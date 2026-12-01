@@ -19,6 +19,19 @@ test("跑完回到空闲：完成，答案取最终回答", () => {
   assert.equal(state.answer, "A 最便宜");
 });
 
+test("先回确认话再给结果：答案取结果，不取确认话", () => {
+  const state = run([{ type: "status", state: "running" }, delivery("ack", "好的，我去看看"), delivery("finding", "A 最便宜"), { type: "status", state: "idle" }]);
+  assert.equal(state.status, "done");
+  assert.equal(state.answer, "A 最便宜");
+});
+
+test("停在付款前后回到空闲：仍是等用户，并且结束跟踪", () => {
+  const state = run([{ type: "status", state: "running" }, event({ kind: "tool_end", heldReason: "pay" }), delivery("finding", "已停在付款前"), { type: "status", state: "idle" }]);
+  assert.equal(state.status, "needs_user");
+  assert.equal(state.ended, true);
+  assert.match(state.waiting ?? "", /付款/);
+});
+
 test("没有最终回答时用流式文字", () => {
   assert.equal(run([{ type: "status", state: "running" }, event({ kind: "text_delta", delta: "只有流式" }), { type: "status", state: "idle" }]).answer, "只有流式");
 });
