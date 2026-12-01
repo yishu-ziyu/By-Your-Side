@@ -18,7 +18,7 @@ export type ConnectorOutbound =
   | { type: "hello"; extensionVersion: string }
   | { type: "accepted"; taskId: string; conversationId: string }
   | { type: "rejected"; taskId: string; reason: string }
-  | { type: "update"; taskId: string; status: ConnectorTaskStatus; answer: string; waiting?: string; error?: string };
+  | { type: "update"; taskId: string; status: ConnectorTaskStatus; answer: string; waiting?: string; error?: string; ended?: true };
 
 const TASK_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
@@ -55,27 +55,31 @@ export interface ConnectorRunState {
   waiting?: string;
   error?: string;
   stopped: boolean;
+  heldForPay: boolean;
+  ended: boolean;
 }
 
 export function initialRunState(): ConnectorRunState {
-  return { started: false, status: "running", answer: "", streamed: "", stopped: false };
+  return { started: false, status: "running", answer: "", streamed: "", stopped: false, heldForPay: false, ended: false };
 }
 
 function finish(state: ConnectorRunState): ConnectorRunState {
   const answer = state.answer || state.streamed.trim();
 
-  if (state.stopped) return { ...state, answer, status: "cancelled", waiting: undefined };
+  if (state.stopped) return { ...state, answer, ended: true, status: "cancelled", waiting: undefined };
 
-  if (state.error && !answer) return { ...state, answer, status: "failed", waiting: undefined };
+  if (state.heldForPay) return { ...state, answer, ended: true, status: "needs_user" };
 
-  return { ...state, answer, status: "done", waiting: undefined };
+  if (state.error && !answer) return { ...state, answer, ended: true, status: "failed", waiting: undefined };
+
+  return { ...state, answer, ended: true, status: "done", waiting: undefined };
 }
 
 export function advanceRun(state: ConnectorRunState, msg: ServerMessage): ConnectorRunState {
-  if (state.status === "done" || state.status === "failed" || state.status === "cancelled") return state;
+  if (state.ended) return state;
 
   if (msg.type === "status") {
-    if (msg.state === "running") return { ...state, started: true, status: "running", waiting: undefined };
+    if (msg.state === "running") return { ...state, started: true, status: "running", waiting: undefined, heldForPay: false };
 
     if (msg.state === "user") return { ...state, started: true, status: "needs_user", waiting: "你在接管页面，交还后任务会继续" };
 
@@ -101,13 +105,13 @@ export function advanceRun(state: ConnectorRunState, msg: ServerMessage): Connec
     case "text_delta":
       return { ...state, streamed: state.streamed + event.delta };
     case "user_delivery":
-      return event.delivery.kind === "reply" || !state.answer ? { ...state, answer: event.delivery.text } : state;
+      return event.delivery.kind === "ack" ? state : { ...state, answer: event.delivery.text };
     case "send_confirm_wait":
       return event.waiting ? { ...state, status: "needs_user", waiting: "等你在侧栏确认是否发送" } : { ...state, status: "running", waiting: undefined };
     case "guide_wait":
       return event.waiting ? { ...state, status: "needs_user", waiting: "等你在网页上完成一步操作" } : { ...state, status: "running", waiting: undefined };
     case "tool_end":
-      return event.heldReason === "pay" ? { ...state, status: "needs_user", waiting: "已停在付款按钮前，需要你亲自点" } : state;
+      return event.heldReason === "pay" ? { ...state, heldForPay: true, status: "needs_user", waiting: "已停在付款按钮前，需要你亲自点" } : state;
     case "run_stopped":
       return { ...state, stopped: true };
     case "error":

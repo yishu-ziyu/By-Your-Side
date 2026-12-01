@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createServer, createConnection } from "node:net";
 import { randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,7 +99,7 @@ function lineReader(stream, onMessage) {
   });
 }
 
-function runNativeHost() {
+async function runNativeHost() {
   const toExtension = frameWriter(process.stdout);
   const owners = new Map();
   let extensionVersion = null;
@@ -107,7 +107,13 @@ function runNativeHost() {
 
   mkdirSync(HOME_DIR, { recursive: true, mode: 0o700 });
 
-  if (existsSync(SOCKET)) unlinkSync(SOCKET);
+  if (existsSync(SOCKET)) {
+    const live = await connectBridge(() => {});
+
+    if (live) { live.end(); process.stderr.write("by-your-side connector: another browser is already connected; this one stays offline.\n"); process.exit(0); }
+    unlinkSync(SOCKET);
+  }
+  let owned = null;
 
   const server = createServer((socket) => {
     const send = (message) => { try { socket.write(`${JSON.stringify(message)}\n`); } catch {} };
@@ -123,14 +129,14 @@ function runNativeHost() {
     socket.on("close", () => { for (const [taskId, owner] of owners) if (owner === send) owners.delete(taskId); });
   });
   server.on("error", (error) => { process.stderr.write(`by-your-side connector: cannot listen on ${SOCKET}: ${error.message}\n`); process.exit(1); });
-  server.listen(SOCKET, () => chmodSync(SOCKET, 0o600));
+  server.listen(SOCKET, () => { chmodSync(SOCKET, 0o600); owned = statSync(SOCKET).ino; });
 
   const shutdown = () => {
     if (closing) return;
     closing = true;
     server.close();
 
-    try { unlinkSync(SOCKET); } catch {}
+    try { if (owned !== null && statSync(SOCKET).ino === owned) unlinkSync(SOCKET); } catch {}
     process.exit(0);
   };
 
@@ -141,7 +147,7 @@ function runNativeHost() {
     if (!owner) return;
     owner(message);
 
-    if (message.type === "rejected" || TERMINAL.has(message.status)) owners.delete(message.taskId);
+    if (message.type === "rejected" || message.ended || TERMINAL.has(message.status)) owners.delete(message.taskId);
   }, shutdown);
   process.on("SIGTERM", shutdown);
 }
@@ -180,6 +186,7 @@ function runMcp() {
       task.answer = message.answer ?? "";
       task.waiting = message.waiting;
       task.error = message.error;
+      task.ended = message.ended === true;
     }
     task.version += 1;
     notify();
@@ -200,7 +207,7 @@ function runMcp() {
 
   const waitFor = (task, seconds, sinceVersion) => new Promise((resolve) => {
     const done = () => { clearTimeout(timer); waiters.delete(check); resolve(); };
-    const check = () => { if (TERMINAL.has(task.status) || task.status === "needs_user" && task.version > sinceVersion) done(); };
+    const check = () => { if (TERMINAL.has(task.status) || task.ended || task.status === "needs_user" && task.version > sinceVersion) done(); };
     const timer = setTimeout(done, Math.min(Math.max(Number(seconds) || DEFAULT_WAIT_SECONDS, 1), MAX_WAIT_SECONDS) * 1000);
     waiters.add(check);
     check();
@@ -215,7 +222,8 @@ function runMcp() {
 
     if (task.status === "running") lines.push("note: still working; call by_your_side_task_status to keep waiting.");
 
-    if (task.status === "needs_user") lines.push("note: the user must act in the By Your Side side panel or on the page; tell them, then call by_your_side_task_status.");
+    if (task.status === "needs_user" && task.ended) lines.push("note: By Your Side stopped at a step only the user can do (such as paying). Tell the user; this task will not report further progress.");
+    else if (task.status === "needs_user") lines.push("note: the user must act in the By Your Side side panel or on the page; tell them, then call by_your_side_task_status.");
     lines.push("", task.answer ? `answer:\n${task.answer}` : "answer: (none yet)");
 
     return lines.join("\n");
@@ -265,7 +273,7 @@ function runMcp() {
 
       if (!record) return text("Unknown task_id (tasks are kept only while this MCP server runs).", true);
 
-      if (!TERMINAL.has(record.status)) await waitFor(record, args?.wait_seconds, record.version);
+      if (!TERMINAL.has(record.status) && !record.ended) await waitFor(record, args?.wait_seconds, record.version);
 
       return text(describe(args.task_id, record));
     }
@@ -374,7 +382,7 @@ async function status() {
 
 const mode = process.argv[2] ?? "help";
 
-if (mode === "native-host" || mode.startsWith("chrome-extension://")) runNativeHost();
+if (mode === "native-host" || mode.startsWith("chrome-extension://")) void runNativeHost();
 else if (mode === "mcp") runMcp();
 else if (mode === "install") install();
 else if (mode === "uninstall") uninstall();

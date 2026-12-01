@@ -15,11 +15,7 @@ interface ConnectorDeps {
 interface TaskRecord { taskId: string; conversationId: string; state: ConnectorRunState; signature: string }
 
 function signature(state: ConnectorRunState): string {
-  return `${state.status}\u0000${state.answer}\u0000${state.waiting ?? ""}`;
-}
-
-function terminal(state: ConnectorRunState): boolean {
-  return state.status === "done" || state.status === "failed" || state.status === "cancelled";
+  return `${state.status}\u0000${state.answer}\u0000${state.waiting ?? ""}\u0000${state.ended}`;
 }
 
 export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void } {
@@ -134,10 +130,10 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
       if (next !== record.signature) {
         record.signature = next;
         const { status, answer, waiting, error } = record.state;
-        post({ type: "update", taskId: record.taskId, status, answer, ...(waiting ? { waiting } : {}), ...(error ? { error } : {}) });
+        post({ type: "update", taskId: record.taskId, status, answer, ...(waiting ? { waiting } : {}), ...(error ? { error } : {}), ...(record.state.ended ? { ended: true as const } : {}) });
       }
 
-      if (terminal(record.state)) forget(record);
+      if (record.state.ended) forget(record);
     },
   };
 }
