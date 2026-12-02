@@ -6,20 +6,22 @@ import { REPO, launchRealPath, requireHeadless, siteAddress, until } from "./har
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
-const cases = ["ax","css","covered","offset","replaced"] as const;
+const cases = ["ax","css","covered","covered-pieces","offset","replaced","css-replaced","hover-child"] as const;
 const hits: string[] = [];
 const server = createServer((req,res) => {
   const path = req.url?.slice(1);
   if (path?.startsWith("hit?")) { hits.push(path.slice(4)); res.writeHead(204).end(); return; }
   const overlay = path === "covered" ? '<div id="overlay" style="position:fixed;inset:0;background:#eee">Cover</div>' : '';
-  const replace = path === "replaced" ? 'document.addEventListener("mousemove",()=>{let el=document.querySelector("a");let copy=el.cloneNode(true);copy.dataset.id="replacement";el.replaceWith(copy)},{once:true});' : '';
-  res.writeHead(200,{"content-type":"text/html;charset=utf-8"}).end(`<!doctype html><title>Link layout</title><style>p{font:16px/32px monospace;width:20ch;margin:80px}a{font:inherit}</style><main><p>abcdefghijkl <a id="record" data-id="original" href="/entry">Retry-<wbr>After</a> end</p><output>Ready</output></main>${overlay}<script>${replace}document.addEventListener("click",e=>{e.preventDefault();const id=e.target.closest("a")?.dataset.id||e.target.id||e.target.tagName;document.querySelector("output").textContent=id;fetch("/hit?"+id)})</script>`);
+  const replace = path?.endsWith("replaced") ? 'document.addEventListener("mousemove",()=>{let el=document.querySelector("a");let copy=el.cloneNode(true);copy.dataset.id="replacement";el.replaceWith(copy)},{once:true});' : '';
+  const fragments = path === "covered-pieces" ? 'for(const r of document.querySelector("a").getClientRects()){const cover=document.createElement("div");cover.id="piece-cover";cover.style.cssText="position:fixed;background:#aaa;left:"+r.x+"px;top:"+r.y+"px;width:"+r.width+"px;height:"+r.height+"px";document.body.append(cover)}' : '';
+  const hover = path === "hover-child" ? 'document.querySelector("a").addEventListener("mousemove",e=>{const span=e.currentTarget.querySelector("span");span.setAttribute("role","button");span.tabIndex=0},{once:true});' : '';
+  res.writeHead(200,{"content-type":"text/html;charset=utf-8"}).end(`<!doctype html><title>Link layout</title><style>p{font:16px/32px monospace;width:20ch;margin:80px}a{font:inherit}</style><main><p>abcdefghijkl <a id="record" data-id="original" href="/entry"><span>Retry-<wbr>After</span></a> end</p><output>Ready</output></main>${overlay}<script>${replace}${fragments}${hover}document.addEventListener("click",e=>{e.preventDefault();const id=e.target.closest("a")?.dataset.id||e.target.id||e.target.tagName;document.querySelector("output").textContent=id;fetch("/hit?"+id)})</script>`);
 });
 await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
 const origin=`http://127.0.0.1:${siteAddress(server).port}`;
 const question=(id:string)=>"检查折行链接 "+id;
 const callbacks = cases.map(id => ({match:question(id), steps:[
-  {tool:{name:"browser_run",args:{code:`const s=await browser.snapshot(); const ref=s.text.match(/\\[ref=(\\d+)\\] link "Retry-/); if(!ref) throw Error('Missing link'); return await browser.click({target:${id==="css"?"'#record'":"'@'+ref[1]"}${id==="offset"?",position:{x:90,y:23}":""}});`}}},
+  {tool:{name:"browser_run",args:{code:`const s=await browser.snapshot(); const ref=s.text.match(/\\[ref=(\\d+)\\] link "Retry-/); if(!ref) throw Error('Missing link'); return await browser.click({target:${id.startsWith("css")?"'#record'":"'@'+ref[1]"}${id==="offset"?",position:{x:90,y:23}":""}});`}}},
   {text:"已结束 "+id},
 ]}));
 const model=await startScriptedModel(callbacks);
