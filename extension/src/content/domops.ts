@@ -1,4 +1,4 @@
-import { wrappedLinkPoint } from "../shared/wrapped-link.js";
+import { linkOwnsPoint, wrappedLinkPoint } from "../shared/wrapped-link.js";
 import {replaceEditableText} from "../shared/editable-text.js";
 import { readInputRange } from "../shared/range-input.js";
 import type { InputRangeReadout } from "../../../shared/page-readout.js";
@@ -330,12 +330,14 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
       if (r.width === 0 && r.height === 0) throw new Error("元素不可见（零尺寸）");
       checkFragmentKey(el, fragmentKey);
       const point = fragmentKey ? wrappedLinkPoint(el) : undefined;
+      const href = el instanceof HTMLAnchorElement ? el.href : "";
+      if (point && !linkOwnsPoint(el, point[0], point[1], href)) throw new Error("链接片段被遮挡，操作未执行。");
       assertHits(el, point?.[0] ?? r.x + r.width / 2, point?.[1] ?? r.y + r.height / 2);
 
-      return point ? { ...r, hitPoint: point } : r;
+      return point ? { ...r, hitPoint: point, fragmentHref: href } : r;
     },
 
-    hitTestAt(target: string, x: number, y: number, fragmentKey?: string | null): { hit: true } {
+    hitTestAt(target: string, x: number, y: number, fragmentKey?: string | null, href?: string | null): { hit: true } {
       const el = mustResolveNamed(target, "点击");
 
       if (!el.isConnected) {
@@ -343,6 +345,7 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
       }
 
       checkFragmentKey(el, fragmentKey);
+      if (href && !linkOwnsPoint(el, x, y, href)) throw new Error("链接命中目标已变化，操作未执行。");
       assertHits(el, x, y);
       nameLock = null;
 

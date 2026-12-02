@@ -1,4 +1,4 @@
-import { wrappedLinkPoint } from "../../shared/wrapped-link.js";
+import { linkOwnsPoint, wrappedLinkPoint } from "../../shared/wrapped-link.js";
 import { recordCircled } from "../located-names.js";
 import { activeTargetTabs } from "../target-window.js";
 import { OVERLAY_ATTR } from "../../shared/overlay.js";
@@ -1252,6 +1252,9 @@ function assertUsable(el) {
   if (el.checkVisibility && !el.checkVisibility({ checkVisibilityCSS: true })) throw new Error("目标不可见，操作未执行。请重新 snapshot 确认当前目标。");
 }`;
 
+type FragmentProof = { href: string; backendNodeId: number } | { href: string; key: string };
+type ConfirmedPoint = { point: [number, number]; targetRect: DomRect; fragment?: FragmentProof };
+
 const CONFIRM_CLICK_JS = `function(allowFragment) {
   ${TARGET_OWNS_HIT_JS}
   const el = this && this.nodeType === 3 ? this.parentElement : this;
@@ -1269,10 +1272,11 @@ const CONFIRM_CLICK_JS = `function(allowFragment) {
   if (!targetOwnsHit(el, top, x, y)) {
     throw new Error("目标被其他元素覆盖，操作未执行。请重新 snapshot 确认当前可点击目标，不要点击原坐标处的其他对象。");
   }
-  return { x: r.x, y: r.y, width: r.width, height: r.height, hitPoint };
+  if (hitPoint && !(${linkOwnsPoint.toString()})(el, x, y, el.href)) throw new Error("链接片段被覆盖，操作未执行。");
+  return { x: r.x, y: r.y, width: r.width, height: r.height, hitPoint, fragmentHref: hitPoint ? el.href : undefined };
 }`;
 
-const HIT_TEST_AT_JS = `function(x, y) {
+const HIT_TEST_AT_JS = `function(x, y, href) {
   ${TARGET_OWNS_HIT_JS}
   const el = this && this.nodeType === 3 ? this.parentElement : this;
   if (!el || !el.isConnected) throw new Error("ref 已失效，操作未执行。请重新 snapshot，在当前页面确认目标并使用新的 ref；不要继续重试旧 ref。");
@@ -1282,6 +1286,7 @@ const HIT_TEST_AT_JS = `function(x, y) {
   if (!targetOwnsHit(el, top, x, y)) {
     throw new Error("目标被其他元素覆盖，操作未执行。请重新 snapshot 确认当前可点击目标，不要点击原坐标处的其他对象。");
   }
+  if (href && !(${linkOwnsPoint.toString()})(el, x, y, href)) throw new Error("链接命中目标已变化，操作未执行。");
   return true;
 }`;
 
@@ -1349,7 +1354,7 @@ async function confirmPointerTarget(
   target: string,
   beforeDispatch?: DispatchGuard,
   fragment?: { key?: string },
-): Promise<{ point: [number, number]; targetRect: DomRect }> {
+): Promise<ConfirmedPoint> {
   try {
     return await checkPointerTarget(tabId, target, beforeDispatch, fragment);
   } catch (error) {
@@ -1362,19 +1367,20 @@ async function checkPointerTarget(
   target: string,
   beforeDispatch?: DispatchGuard,
   fragment?: { key?: string },
-): Promise<{ point: [number, number]; targetRect: DomRect }> {
+): Promise<ConfirmedPoint> {
   const ref = parseRef(target);
   const backendNodeId = axBackendNodeFor(tabId, ref);
 
   if (backendNodeId !== undefined) {
     try {
-      const rect = await callOnBackendNode<(DomRect & {hitPoint?: [number, number]}) | undefined>(tabId, backendNodeId, CONFIRM_CLICK_JS, [!!fragment], undefined, undefined, beforeDispatch);
+      const rect = await callOnBackendNode<(DomRect & {hitPoint?: [number, number]; fragmentHref?: string}) | undefined>(tabId, backendNodeId, CONFIRM_CLICK_JS, [!!fragment], undefined, undefined, beforeDispatch);
 
       if (!rect || typeof rect.x !== "number") throw new Error("无法确认目标位置");
 
       return {
         targetRect: rect,
         point: rect.hitPoint ?? pointInElementRect(rect),
+        ...(rect.fragmentHref && { fragment: { href: rect.fragmentHref, backendNodeId } }),
       };
     } catch (e) {
       if (!isDebuggerUnavailable(e)) {
@@ -1393,7 +1399,7 @@ async function checkPointerTarget(
 
   const res = await callDom(
     tabId,
-    (t: string, key: string | null): { ok: true; rect: DomRect & {hitPoint?: [number, number]} } | { ok: false; error: string } => {
+    (t: string, key: string | null): { ok: true; rect: DomRect & {hitPoint?: [number, number]; fragmentHref?: string} } | { ok: false; error: string } => {
       const dom = window.__sideagent?.dom;
 
       if (!dom) return { ok: false, error: "domops 未注入" };
@@ -1420,20 +1426,24 @@ async function checkPointerTarget(
   return {
     targetRect: res.rect,
     point: res.rect.hitPoint ?? pointInElementRect(res.rect),
+    ...(fragment?.key && res.rect.fragmentHref && {fragment: {href: res.rect.fragmentHref, key: fragment.key}}),
   };
 }
 
-async function hitTestPointerTarget(tabId: number, target: string, x: number, y: number, fragmentKey?: string): Promise<void> {
+async function hitTestPointerTarget(tabId: number, target: string, x: number, y: number, fragment?: FragmentProof): Promise<void> {
   const ref = parseRef(target);
   const backendNodeId = axBackendNodeFor(tabId, ref);
 
+  if (fragment && ("backendNodeId" in fragment ? fragment.backendNodeId !== backendNodeId : backendNodeId !== undefined)) {
+    throw notExecuted(new Error("链接引用已失效，操作未执行。"));
+  }
   if (backendNodeId !== undefined) {
     try {
-      await callOnBackendNode<boolean>(tabId, backendNodeId, HIT_TEST_AT_JS, [x, y]);
+      await callOnBackendNode<boolean>(tabId, backendNodeId, HIT_TEST_AT_JS, [x, y, fragment?.href ?? null]);
 
       return;
     } catch (e) {
-      if (!isDebuggerUnavailable(e)) {
+      if (fragment || !isDebuggerUnavailable(e)) {
         if (TARGET_CHECK_REFUSAL.test(oneLine(e))) throw notExecuted(new Error(await explainRefusal(tabId, backendNodeId, e, [x, y])));
 
         if (e && typeof e === "object" && "executionFact" in e) throw e;
@@ -1449,13 +1459,13 @@ async function hitTestPointerTarget(tabId: number, target: string, x: number, y:
 
   const res = await callDom(
     tabId,
-    (t: string, px: number, py: number, key: string | null): { ok: true } | { ok: false; error: string } => {
+    (t: string, px: number, py: number, key: string | null, href: string | null): { ok: true } | { ok: false; error: string } => {
       const dom = window.__sideagent?.dom;
 
       if (!dom) return { ok: false, error: "domops 未注入" };
 
       try {
-        dom.hitTestAt(t, px, py, key);
+        dom.hitTestAt(t, px, py, key, href);
 
         return { ok: true };
       } catch (err: unknown) {
@@ -1464,7 +1474,7 @@ async function hitTestPointerTarget(tabId: number, target: string, x: number, y:
         return { ok: false, error: message };
       }
     },
-    [target, x, y, fragmentKey ?? null],
+    [target, x, y, fragment && "key" in fragment ? fragment.key : null, fragment?.href ?? null],
   );
 
   if (!res || !res.ok) {
@@ -1717,8 +1727,10 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     if (showCursor) await cursorMove(tabId, x, y, cid);
     clock.mark("cursor");
 
+    let fragment: FragmentProof | undefined;
     if (target && !force) {
       const confirmed = await confirmPointerTarget(tabId, target, beforeDispatch, defaultLinkPoint);
+      fragment = confirmed.fragment;
 
       if (params.position) {
         [x, y] = pointInElementRect(confirmed.targetRect, params.position);
@@ -1762,7 +1774,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
 
       if (!force) {
         if (target) {
-          await hitTestPointerTarget(tabId, target, x, y, defaultLinkPoint?.key);
+          await hitTestPointerTarget(tabId, target, x, y, fragment);
         } else {
           await callPointGuard(tabId, x, y, "confirm");
         }
@@ -1779,6 +1791,10 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       const dialogWatch = watchDialog(tabId);
       clock.mark("preflight");
 
+      const dispatch = fragment && target ? Object.assign(async () => {
+        await pressGuard?.();
+        await hitTestPointerTarget(tabId, target, x, y, fragment);
+      }, {checkNow: pressGuard?.checkNow, noteEffect: pressGuard?.noteEffect}) : pressGuard;
       const pressing = (async () => {
         for (let n = 1; n <= clickCount; n++) {
           await beforeDispatch?.();
@@ -1790,7 +1806,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
             buttons: pressedButtonsMask(button) | buttonsMaskFor(sessionId),
             clickCount: n,
             modifiers,
-          },pressGuard);
+          },dispatch);
           pointer.phase = "press_dispatched";
           await sendCommand(tabId, "Input.dispatchMouseEvent", {
             type: "mouseReleased",

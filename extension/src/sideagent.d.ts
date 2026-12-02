@@ -9,8 +9,8 @@ interface SideAgentRect {
 interface SideAgentDomOps {
   resolve(target: string): Element | null;
   rectOf(target: string): SideAgentRect;
-  confirmForClick(target: string, fragmentKey?: string | null): SideAgentRect & { hitPoint?: [number, number] };
-  hitTestAt(target: string, x: number, y: number, fragmentKey?: string | null): { hit: true };
+  confirmForClick(target: string, fragmentKey?: string | null): SideAgentRect & { hitPoint?: [number, number]; fragmentHref?: string };
+  hitTestAt(target: string, x: number, y: number, fragmentKey?: string | null, href?: string | null): { hit: true };
   rememberPoint(x: number, y: number): { remembered: true; tag: string };
   confirmPoint(x: number, y: number): { same: true };
   click(target: string): { clicked: true };
