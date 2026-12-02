@@ -19,7 +19,7 @@ const server = createServer((req,res) => {
 });
 await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
 const origin=`http://127.0.0.1:${siteAddress(server).port}`;
-const question=(id:string)=>"检查折行链接 "+id;
+const question=(id:string)=>"检查折行链接「"+id+"」";
 const callbacks = cases.map(id => ({match:question(id), steps:[
   {tool:{name:"browser_run",args:{code:`const s=await browser.snapshot(); const ref=s.text.match(/\\[ref=(\\d+)\\] link "Retry-/); if(!ref) throw Error('Missing link'); return await browser.click({target:${id.startsWith("css")?"'#record'":"'@'+ref[1]"}${id==="offset"?",position:{x:90,y:23}":""}});`}}},
   {text:"已结束 "+id},
