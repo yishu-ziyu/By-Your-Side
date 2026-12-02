@@ -1,3 +1,4 @@
+import { wrappedLinkPoint } from "../../shared/wrapped-link.js";
 import { recordCircled } from "../located-names.js";
 import { activeTargetTabs } from "../target-window.js";
 import { OVERLAY_ATTR } from "../../shared/overlay.js";
@@ -119,6 +120,7 @@ function isDebuggerUnavailable(error: unknown): boolean {
 }
 
 interface DomRect {
+  fragmentKey?: string;
   x: number;
   y: number;
   width: number;
@@ -1250,7 +1252,7 @@ function assertUsable(el) {
   if (el.checkVisibility && !el.checkVisibility({ checkVisibilityCSS: true })) throw new Error("目标不可见，操作未执行。请重新 snapshot 确认当前目标。");
 }`;
 
-const CONFIRM_CLICK_JS = `function() {
+const CONFIRM_CLICK_JS = `function(allowFragment) {
   ${TARGET_OWNS_HIT_JS}
   const el = this && this.nodeType === 3 ? this.parentElement : this;
   if (!el || !el.isConnected) throw new Error("ref 已失效，操作未执行。请重新 snapshot，在当前页面确认目标并使用新的 ref；不要继续重试旧 ref。");
@@ -1259,14 +1261,15 @@ const CONFIRM_CLICK_JS = `function() {
   else el.scrollIntoView({ block: "center", inline: "center" });
   const r = el.getBoundingClientRect();
   if (r.width === 0 && r.height === 0) throw new Error("元素不可见（零尺寸）");
-  const x = r.x + r.width / 2;
-  const y = r.y + r.height / 2;
+  const hitPoint = allowFragment ? (${wrappedLinkPoint.toString()})(el) : undefined;
+  const x = hitPoint ? hitPoint[0] : r.x + r.width / 2;
+  const y = hitPoint ? hitPoint[1] : r.y + r.height / 2;
   const top = document.elementFromPoint(x, y);
   if (!top) throw new Error("目标处没有可命中的元素，操作未执行。请重新 snapshot 确认当前目标。");
   if (!targetOwnsHit(el, top, x, y)) {
     throw new Error("目标被其他元素覆盖，操作未执行。请重新 snapshot 确认当前可点击目标，不要点击原坐标处的其他对象。");
   }
-  return { x: r.x, y: r.y, width: r.width, height: r.height };
+  return { x: r.x, y: r.y, width: r.width, height: r.height, hitPoint };
 }`;
 
 const HIT_TEST_AT_JS = `function(x, y) {
@@ -1345,9 +1348,10 @@ async function confirmPointerTarget(
   tabId: number,
   target: string,
   beforeDispatch?: DispatchGuard,
+  fragment?: { key?: string },
 ): Promise<{ point: [number, number]; targetRect: DomRect }> {
   try {
-    return await checkPointerTarget(tabId, target, beforeDispatch);
+    return await checkPointerTarget(tabId, target, beforeDispatch, fragment);
   } catch (error) {
     throw notExecuted(error);
   }
@@ -1357,19 +1361,20 @@ async function checkPointerTarget(
   tabId: number,
   target: string,
   beforeDispatch?: DispatchGuard,
+  fragment?: { key?: string },
 ): Promise<{ point: [number, number]; targetRect: DomRect }> {
   const ref = parseRef(target);
   const backendNodeId = axBackendNodeFor(tabId, ref);
 
   if (backendNodeId !== undefined) {
     try {
-      const rect = await callOnBackendNode<DomRect | undefined>(tabId, backendNodeId, CONFIRM_CLICK_JS, undefined, undefined, undefined, beforeDispatch);
+      const rect = await callOnBackendNode<(DomRect & {hitPoint?: [number, number]}) | undefined>(tabId, backendNodeId, CONFIRM_CLICK_JS, [!!fragment], undefined, undefined, beforeDispatch);
 
       if (!rect || typeof rect.x !== "number") throw new Error("无法确认目标位置");
 
       return {
         targetRect: rect,
-        point: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)],
+        point: rect.hitPoint ?? pointInElementRect(rect),
       };
     } catch (e) {
       if (!isDebuggerUnavailable(e)) {
@@ -1388,20 +1393,20 @@ async function checkPointerTarget(
 
   const res = await callDom(
     tabId,
-    (t: string): { ok: true; rect: DomRect } | { ok: false; error: string } => {
+    (t: string, key: string | null): { ok: true; rect: DomRect & {hitPoint?: [number, number]} } | { ok: false; error: string } => {
       const dom = window.__sideagent?.dom;
 
       if (!dom) return { ok: false, error: "domops 未注入" };
 
       try {
-        return { ok: true, rect: dom.confirmForClick(t) };
+        return { ok: true, rect: dom.confirmForClick(t, key) };
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
 
         return { ok: false, error: message };
       }
     },
-    [target], undefined, beforeDispatch,
+    [target, fragment?.key ?? null], undefined, beforeDispatch,
   );
 
   if (!res || !res.ok) {
@@ -1414,11 +1419,11 @@ async function checkPointerTarget(
 
   return {
     targetRect: res.rect,
-    point: [Math.round(res.rect.x + res.rect.width / 2), Math.round(res.rect.y + res.rect.height / 2)],
+    point: res.rect.hitPoint ?? pointInElementRect(res.rect),
   };
 }
 
-async function hitTestPointerTarget(tabId: number, target: string, x: number, y: number): Promise<void> {
+async function hitTestPointerTarget(tabId: number, target: string, x: number, y: number, fragmentKey?: string): Promise<void> {
   const ref = parseRef(target);
   const backendNodeId = axBackendNodeFor(tabId, ref);
 
@@ -1444,13 +1449,13 @@ async function hitTestPointerTarget(tabId: number, target: string, x: number, y:
 
   const res = await callDom(
     tabId,
-    (t: string, px: number, py: number): { ok: true } | { ok: false; error: string } => {
+    (t: string, px: number, py: number, key: string | null): { ok: true } | { ok: false; error: string } => {
       const dom = window.__sideagent?.dom;
 
       if (!dom) return { ok: false, error: "domops 未注入" };
 
       try {
-        dom.hitTestAt(t, px, py);
+        dom.hitTestAt(t, px, py, key);
 
         return { ok: true };
       } catch (err: unknown) {
@@ -1459,7 +1464,7 @@ async function hitTestPointerTarget(tabId: number, target: string, x: number, y:
         return { ok: false, error: message };
       }
     },
-    [target, x, y],
+    [target, x, y, fragmentKey ?? null],
   );
 
   if (!res || !res.ok) {
@@ -1676,7 +1681,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     }
   })());
 
-  const { point } = await resolvePointerTarget(tabId, params, beforeDispatch);
+  const { point, targetRect } = await resolvePointerTarget(tabId, params, beforeDispatch);
 
   if (point) await assertNotOwnOverlay(tabId, point[0], point[1]);
 
@@ -1703,6 +1708,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   const force = params.force === true;
   const modifiers = modifierMaskFor(sessionId, tab.id);
 
+  const defaultLinkPoint = !params.point && !params.position && button === "left" && clickCount === 1 ? { key: targetRect?.fragmentKey } : undefined;
   const actionId = showCursor ? await beginCursorAction(tabId, cid, "click", target, name) : "";
   const opens = await watchOpenedTabs({ ...tab, id: tabId });
   clock.mark("prepare");
@@ -1712,7 +1718,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     clock.mark("cursor");
 
     if (target && !force) {
-      const confirmed = await confirmPointerTarget(tabId, target, beforeDispatch);
+      const confirmed = await confirmPointerTarget(tabId, target, beforeDispatch, defaultLinkPoint);
 
       if (params.position) {
         [x, y] = pointInElementRect(confirmed.targetRect, params.position);
@@ -1756,7 +1762,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
 
       if (!force) {
         if (target) {
-          await hitTestPointerTarget(tabId, target, x, y);
+          await hitTestPointerTarget(tabId, target, x, y, defaultLinkPoint?.key);
         } else {
           await callPointGuard(tabId, x, y, "confirm");
         }
