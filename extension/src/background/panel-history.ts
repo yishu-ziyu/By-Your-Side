@@ -1,3 +1,4 @@
+import { isLeadSession, type HistoryBoundary } from "../../../shared/protocol.js";
 import type { PanelHistoryEntry, PanelHistoryItem } from "../relay.js";
 import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../../shared/user-facing.js";
@@ -6,9 +7,11 @@ const DEFAULT_PANEL_HISTORY_LIMIT = 5_000;
 
 export const HISTORY_PERSIST_BUDGET_BYTES = 256 * 1024;
 
-export type StoredPanelHistory = { updatedAt: number; entries: PanelHistoryEntry[]; seqFloor?: number };
+export type StoredPanelHistory = { updatedAt: number; entries: PanelHistoryEntry[]; seqFloor?: number; deletedDeliveryIds?: string[] };
 
 const SEQ_RESERVE = 1_000;
+
+const MAX_DELETED_DELIVERY_IDS = 500;
 
 function cleanEntry(entry: PanelHistoryEntry): PanelHistoryEntry | null {
   const item = entry?.item;
@@ -54,6 +57,7 @@ export function historyKeysToDrop(records: Array<{ key: string; updatedAt: numbe
 
 export class PanelHistory {
   private readonly entries: PanelHistoryEntry[] = [];
+  private readonly deletedDeliveryIds = new Set<string>();
   private nextSeq = 1;
 
   constructor(private readonly limit = DEFAULT_PANEL_HISTORY_LIMIT) {
@@ -221,14 +225,119 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
     const floor = value && typeof value === "object" && "seqFloor" in value ? value.seqFloor : undefined;
 
     if (typeof floor === "number" && Number.isSafeInteger(floor) && floor > this.nextSeq) this.nextSeq = floor;
+    const deleted = value && typeof value === "object" && "deletedDeliveryIds" in value ? (value as StoredPanelHistory).deletedDeliveryIds : undefined;
+
+    if (Array.isArray(deleted)) {
+      for (const id of deleted) {
+        if (typeof id === "string" && id) this.rememberDeletedDelivery(id);
+      }
+    }
+  }
+
+  private rememberDeletedDelivery(id: string): void {
+    this.deletedDeliveryIds.delete(id);
+    this.deletedDeliveryIds.add(id);
+
+    if (this.deletedDeliveryIds.size > MAX_DELETED_DELIVERY_IDS) {
+      const oldest = this.deletedDeliveryIds.values().next().value;
+      if (oldest !== undefined) this.deletedDeliveryIds.delete(oldest);
+    }
+  }
+
+  isSuppressed(item: PanelHistoryItem): boolean {
+    const id = deliveryIdOf(item);
+
+    return Boolean(id && this.deletedDeliveryIds.has(id));
+  }
+
+  deletedDeliveries(): string[] {
+    return [...this.deletedDeliveryIds];
   }
 
   seqFloor(): number {
     return this.nextSeq + SEQ_RESERVE;
   }
 
+  historyBoundary(): HistoryBoundary | undefined {
+    if (!this.entries.length || this.entries[0]!.seq === 1) return;
+    const turns = this.retainedTurns(new Set());
+    const first = turns[0];
+    if (!first) return;
+    const text = first.text.trim();
+    const fromEnd = turns.filter(turn => turn.role === first.role && turn.text.trim() === text).length;
+    return { role: first.role, text, fromEnd };
+  }
+
+  retainedTurns(drop: Set<number>): import("../../../shared/protocol.js").ChatTurn[] {
+    const turns: import("../../../shared/protocol.js").ChatTurn[] = [];
+    let partial = "";
+    let startedAt: number | undefined;
+    const finish = () => {
+      if (partial.trim()) turns.push({ role: "assistant", text: partial, timestamp: startedAt });
+      partial = "";
+    };
+    for (const { seq, item, occurredAt } of this.entries) {
+      if (item.kind === "user") {
+        finish();
+        if (drop.has(seq) || item.undelivered) continue;
+        const page = item.context;
+        turns.push({
+          role: "user", text: item.text, attachments: item.attachments, timestamp: occurredAt,
+          context: page ? {
+            tabId: page.tabId ?? -1, title: page.title, url: page.url,
+            ...(page.selection ? { selection: { text: page.selection } } : {}),
+          } : undefined,
+        });
+        continue;
+      }
+      if (item.msg.type !== "agent_event" || !isLeadSession(item.msg.sessionId)) continue;
+      const event = item.msg.event;
+      if (event.kind === "text_delta" && !drop.has(seq)) {
+        if (!partial) startedAt = occurredAt;
+        partial += event.delta;
+      }
+      if (event.kind === "user_delivery") {
+        partial = "";
+        if (!drop.has(seq)) turns.push({ role: "assistant", text: event.delivery.text, timestamp: occurredAt });
+      }
+      if (event.kind === "agent_end") finish();
+    }
+    finish();
+    return turns;
+  }
+
+  deleteEntries(seqs: Iterable<number>): number[] {
+    const drop = new Set<number>();
+
+    for (const seq of seqs) {
+      if (Number.isSafeInteger(seq) && seq > 0) drop.add(seq);
+    }
+
+    if (!drop.size) return [];
+    const removed: number[] = [];
+    let write = 0;
+
+    for (let read = 0; read < this.entries.length; read += 1) {
+      const entry = this.entries[read]!;
+
+      if (drop.has(entry.seq)) {
+        const deletedId = deliveryIdOf(entry.item);
+        if (deletedId) this.rememberDeletedDelivery(deletedId);
+        removed.push(entry.seq);
+      } else {
+        this.entries[write] = entry;
+        write += 1;
+      }
+    }
+
+    this.entries.length = write;
+
+    return removed;
+  }
+
   clear(): void {
     this.entries.length = 0;
+    this.deletedDeliveryIds.clear();
   }
 }
 
@@ -251,6 +360,16 @@ function userDelivery(item: PanelHistoryItem): { id: string; conversationId: str
   return item.kind === 'server' && item.msg.type === 'agent_event' && item.msg.event.kind === 'user_delivery'
     ? (item.msg.event as any).delivery
     : undefined;
+}
+
+function deliveryIdOf(item: PanelHistoryItem): string | undefined {
+  if (item.kind !== "server" || item.msg.type !== "agent_event") return undefined;
+
+  if (item.msg.event.kind === "user_delivery") return item.msg.event.delivery.id;
+
+  if (item.msg.event.kind === "user_delivery_stream") return item.msg.event.stream.id;
+
+  return undefined;
 }
 
 const DELIVERY_STATUS_RANK: Record<string, number> = {

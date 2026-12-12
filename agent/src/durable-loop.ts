@@ -9,7 +9,7 @@ import { isModelTimeoutError } from "../../shared/user-facing.js";
 import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, watchEvents, GenerationTask, type AgentEvent as DurableEvent, type Conversation, type EntryRecord, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { AgentSessionEvent, AgentSessionEventListener, PromptOptions, SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GUIDE_STOPPED_TEXT, guideResultForModel } from "./rpc.js";
-import { RunNotStarted, type AgentLoop } from "./agent-loop.js";
+import { RunNotStarted, type AgentLoop, type HistoryMessage } from "./agent-loop.js";
 import { ExtensionHost, OBSERVED_EVENTS, type HookArgs, type HookMessage } from "./extension-host.js";
 import type { ModelRequestObservation } from "./model-request-trace.js";
 import { ContextFit, RUN_CONTEXT_HEADER } from "./context-fit.js";
@@ -383,7 +383,15 @@ export class DurableAgentLoop implements AgentLoop {
     await this.configure();
     await this.loadTranscript();
     const watch = await watchEvents(this.harness, this.conversation.id, ctx);
-    watch.start(async (events) => { for (const event of events) await this.onDurable(event); });
+    watch.start(async events => {
+      for (const [i, event] of events.entries()) {
+        const next = events[i + 1];
+        // WHY: The durable watcher emits a start/end pair for the first message of a context replacement. It is already on screen.
+        if (event.type === "message_start" && next?.type === "message_end" && next.entry.kind === "sideagent.history") continue;
+        if (event.type === "message_end" && event.entry.kind === "sideagent.history") continue;
+        await this.onDurable(event);
+      }
+    });
   }
 
   private async beforeRequest(messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined> {
@@ -404,14 +412,58 @@ export class DurableAgentLoop implements AgentLoop {
     }, ctx);
   }
 
+  async replaceHistory(turns: readonly HistoryMessage[], windowStart?: import("../../shared/protocol.js").HistoryBoundary): Promise<void> {
+    await this.ready;
+    await this.flushPersistence();
+    if (!this.conversation || this.busy) throw new Error("请先停止任务，再删除消息。");
+    const model: Message[] = [];
+    if (windowStart !== undefined) {
+      // WHY: A reply can start before the sidebar records its first delta. Locate the same native turn, counting repeated text from the end.
+      const active = await this.conversation.context(ctx);
+      let remaining = windowStart.fromEnd;
+      let start = -1;
+      for (let i = active.messages.length - 1; i >= 0; i--) {
+        const message = active.messages[i]!;
+        if (message.role !== windowStart.role) continue;
+        const body = message.role === "assistant"
+          ? message.content.map(part => part.type === "text" ? part.text : "").join("").trim()
+          : textOf(message).trim();
+        if (body.startsWith(RUN_CONTEXT_HEADER)) continue;
+        const hit = body === windowStart.text || (windowStart.text.length > 0 && (message.role === "assistant"
+          ? body.endsWith(windowStart.text)
+          : (`\n${body}\n`).includes(`\n${windowStart.text}\n`)));
+        if (hit && --remaining === 0) { start = i; break; }
+      }
+      if (start < 0) throw new Error("无法定位这条消息在完整对话中的位置，已保留原记录。");
+      const preceding = active.messages[start - 1];
+      if (preceding && textOf(preceding).startsWith(RUN_CONTEXT_HEADER)) start--;
+      for (const message of active.messages.slice(0, start)) if (message.role !== "system") model.push(message);
+    }
+    for (const { role, text, images, timestamp = Date.now() } of turns) {
+      model.push(role === "user"
+        ? { role, content: images?.length ? [{ type: "text", text }, ...images] : text, timestamp }
+        : { ...this.blankAssistant(), timestamp, content: [{ type: "text", text }] });
+    }
+    await this.conversation.submit({ type: "write", entry: { kind: "sideagent.history", head: "self", model } }, ctx);
+    this.messages = model;
+    this.runStart = model.length;
+    this.lastAssistant = undefined;
+  }
+
   private async loadTranscript(): Promise<void> {
     const conversation = this.conversation;
     if (!conversation) return;
     const loaded: Array<{ id: number; message: AgentMessage }> = [];
+    let historyStart = 0;
     let cursor: Parameters<Conversation["entries"]>[2];
     for (let page = 0; page < 20; page += 1) {
       const batch = await conversation.entries({}, 200, cursor, ctx);
       for (const entry of batch.items) {
+        if (entry.kind === "sideagent.history") {
+          historyStart = Math.max(historyStart, entry.id);
+          for (const message of entry.model ?? []) if (message.role !== "system") loaded.push({ id: entry.id, message });
+          continue;
+        }
         const message = entry.model?.[0];
         if (message && message.role !== "system") loaded.push({ id: entry.id, message: withoutRetryMark(message) as AgentMessage });
       }
@@ -420,7 +472,7 @@ export class DurableAgentLoop implements AgentLoop {
     }
     loaded.sort((a, b) => a.id - b.id);
     if (!loaded.length) return;
-    this.messages = loaded.map(item => item.message);
+    this.messages = loaded.filter(item => item.id >= historyStart).map(item => item.message);
     this.runStart = Math.max(0, runFloor(this.messages as Message[], undefined));
   }
 

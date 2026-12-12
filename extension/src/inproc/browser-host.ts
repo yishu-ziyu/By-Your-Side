@@ -11,9 +11,9 @@ import { BrowserSocket } from "./voice/browser-socket.js";
 import { VoiceCaptureRecorder } from "../../../shared/voice-capture-core.js";
 import { createVoiceCaptureSink } from "../shared/trace-store.js";
 import { openConversationStore } from "./conversation-store.js";
-import { listArtifacts, writeArtifact, deleteArtifact } from "../shared/durable-store.js";
+import { listArtifacts, writeArtifact, deleteArtifact, clearAllSessionData, clearConversationsDb } from "../shared/durable-store.js";
 import { openPiSession } from "./pi-session-idb.js";
-import { openDurableStorage } from "./durable-storage.js";
+import { clearDurableStorage, openDurableStorage } from "./durable-storage.js";
 import { IdbDocument } from "./document-idb.js";
 import { TaskRecordStore } from '@sideagent/agent/browser-core';
 import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
@@ -89,6 +89,8 @@ export function startInprocHost(deps: InprocHostDeps): void {
   });
   void models.loadProviderModels().catch((error: unknown) => log(`provider model list unavailable: ${String(error)}`));
 
+  const taskRecords = new TaskRecordStore(deps.document?.("task-records") ?? new IdbDocument("task-records"));
+
   async function ensureCore(): Promise<HostCore> {
     if (runtime.phase === "ready") return runtime.core;
 
@@ -116,7 +118,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
     const siteNotes = new SiteNotesStore(document("site-notes"));
     const learnedOperations = new LearnedOperationStore(document("learned-operations"));
     const pending = openConversationStore(log).then(store => startHostCore({
-      taskRecords: new TaskRecordStore(document('task-records')),
+      taskRecords,
       continuationEnabled: pushedContinuation,
       siteNotes,
       store,
@@ -267,6 +269,36 @@ export function startInprocHost(deps: InprocHostDeps): void {
     }
   }
 
+  async function clearConversations(message: Extract<ClientMessage, { type: "conversations_clear" }>): Promise<void> {
+    if (runtime.phase === "starting") await runtime.pending.catch(() => {});
+    const core = activeCore();
+
+    if (core) {
+      core.handleMessage(message);
+
+      return;
+    }
+
+    deferredCreates.length = 0;
+
+    try {
+      await taskRecords.clear();
+      await clearConversationsDb();
+      await clearAllSessionData();
+      await clearDurableStorage();
+      client?.connection.send({ type: "conversations_cleared", requestId: message.requestId, ok: true, conversations: [] });
+      client?.connection.send({ type: "conversation_list", conversations: [] });
+    } catch (error) {
+      client?.connection.send({
+        type: "conversations_cleared",
+        requestId: message.requestId,
+        ok: false,
+        conversations: [],
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async function handle(message: Inbound): Promise<void> {
     if (message.type === "inproc_key_save_result") return;
     if (message.type === "inproc_catalog") {
@@ -359,6 +391,8 @@ export function startInprocHost(deps: InprocHostDeps): void {
         return;
       }
     }
+
+    if (message.type === "conversations_clear") return clearConversations(message);
 
     if (message.type === "hello" && client) client.phase = "greeted";
 

@@ -261,6 +261,13 @@ export function isHeldReason(v: unknown): v is HeldReason {
 export interface ModelConnectionTarget { provider: string; modelId: string; baseUrl?: string }
 export interface ModelConnectionIdentity { provider: string; modelId: string; runId: string; endpointHash?: string }
 
+export type HistoryBoundary = { role: "user" | "assistant"; text: string; fromEnd: number };
+
+export type ChatTurn = { timestamp?: number } & (
+  | { role: "user"; text: string; context?: PageContext; attachments?: Attachment[] }
+  | { role: "assistant"; text: string }
+);
+
 export type ClientMessage = ConversationEnvelope & (
   | VoiceClientMessage
   | ReadingClientMessage
@@ -292,6 +299,8 @@ export type ClientMessage = ConversationEnvelope & (
   | { type: "site_note_list"; requestId: string }
   | { type: "conversation_create"; requestId: string; title?: string; reading?: ReadingTranscript }
   | { type: "conversation_list"; requestId?: string }
+  | { type: "conversations_clear"; requestId: string }
+  | { type: "conversation_replace_history"; requestId: string; conversationId: string; turns: ChatTurn[]; windowStart?: HistoryBoundary }
   | { type: "hello"; token: string; client: "sidepanel"; protocol?: number; extensionVersion?: string; storageSchema?: number }
   | { type: "user_message"; text: string; context?: PageContext; attachments?: Attachment[]; spoken?: true }
   | { type: "task_action"; request: TaskActionRequest }
@@ -390,6 +399,7 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
   | { type: "conversation_created"; requestId: string; conversation: ConversationSummary }
   | { type: "conversation_list"; requestId?: string; conversations: ConversationSummary[] }
   | { type: "conversation_updated"; conversation: ConversationSummary }
+  | { type: "conversations_cleared"; requestId: string; ok: boolean; conversations: ConversationSummary[]; error?: string }
   | { type: "hello_ok"; version: number; model?: string; models?: ModelOption[]; hostVersion?: string; extensionVersion?: string; storageSchema?: number;  features?: HostFeatures }
   | { type: "hello_error"; error: string }
   | { type: "model_info"; model?: string; models: ModelOption[] }
@@ -896,6 +906,16 @@ const CLIENT_CHECKS: { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) => bool
   task_history_site: (msg) => validRequestId(msg.requestId) && validMemoryId(msg.id) && typeof msg.hostname === "string" && normalizeMemoryHostname(msg.hostname) === msg.hostname && typeof msg.off === "boolean",
   task_history_restore: (msg) => validRequestId(msg.requestId) && isTaskHistoryEntry(msg.task),
   conversation_list: (msg) => msg.requestId === undefined || validRequestId(msg.requestId),
+  conversations_clear: (msg) => validRequestId(msg.requestId),
+  conversation_replace_history: msg => validRequestId(msg.requestId) && validConversationId(msg.conversationId)
+    && (msg.windowStart === undefined || (!!msg.windowStart && typeof msg.windowStart.text === "string"
+      && (msg.windowStart.role === "user" || msg.windowStart.role === "assistant")
+      && Number.isSafeInteger(msg.windowStart.fromEnd) && msg.windowStart.fromEnd > 0))
+    && Array.isArray(msg.turns) && msg.turns.every(turn => turn && typeof turn.text === "string"
+      && (turn.timestamp === undefined || Number.isSafeInteger(turn.timestamp)) && (
+      turn.role === "assistant" || (turn.role === "user" && (turn.context === undefined || isPageContext(turn.context))
+        && (turn.attachments === undefined || (Array.isArray(turn.attachments) && turn.attachments.every(isAttachment))))
+    )),
   set_model: (msg) => typeof msg.model === "string" && Boolean(msg.model),
   set_thinking: (msg) => typeof msg.model === "string" && msg.model.includes("/") && msg.model.length <= 240 && (msg.level === null || isThinkingLevel(msg.level)) && (msg.restore === undefined || msg.restore === true),
   retry_after_error: (msg) => (msg.auto === undefined || msg.auto === true) && (msg.target === undefined || (isModelConnectionTarget(msg.target) && validRequestId(msg.expectedRunId) && validRequestId(msg.keySaveRequestId))) && (msg.expectedRunId === undefined || validRequestId(msg.expectedRunId)),
@@ -1101,6 +1121,7 @@ const SERVER_CHECKS: { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) => bool
   tool_call: (msg) => (!(msg.programId !== undefined && !validRequestId(msg.programId))) && (!(msg.programDeadline !== undefined && (!Number.isSafeInteger(msg.programDeadline) || msg.programDeadline < 0 || !msg.programId))),
   conversation_updated: (msg) => isConversationSummary(msg.conversation),
   conversation_created: (msg) => isConversationSummary(msg.conversation) && validRequestId(msg.requestId),
+  conversations_cleared: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && Array.isArray(msg.conversations) && msg.conversations.every(isConversationSummary) && (msg.error === undefined || isShortText(msg.error)),
   skill_operations_result: (msg) => {
       if (!validRequestId(msg.requestId) || (msg.ok !== true && msg.ok !== false)) return false;
 

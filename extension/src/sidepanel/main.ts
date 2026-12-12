@@ -1,3 +1,4 @@
+import { confirmAction } from "../shared/confirm-action.js";
 import { sourceExcerpts, receiveSourceExcerpts } from "./answer-sources.js";
 import { createMarginalia } from "./marginalia.js";
 import { installDropzone } from "./dropzone.js";
@@ -32,7 +33,7 @@ import type { TaskReceipt, TaskActionRequest } from "../../../shared/task-action
 import DOMPurify from "dompurify";
 import { createElement as icon, ArrowUp, Square, Hand, Check, CircleAlert, Ellipsis, SquarePen, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
 import { Camera, SquareDashedMousePointer, Paperclip } from "lucide";
-import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search } from "lucide";
+import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search, Trash2 } from "lucide";
 import {
   StepChain,
   chipState,
@@ -85,7 +86,7 @@ import type { TaskView } from "../../../shared/task-view.js";
 import { plainStep } from "../../../shared/user-facing.js";
 import { ResumeEntry } from "./resume-entry.js";
 import { deliveryPresentation } from "./delivery-presentation.js";
-import { PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
+import { DRAFT_GENERATION, PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
 import { ASK_STORE, type PendingAsk } from "../shared/ask-selection.js";
 import { NUDGE_DRAFT_KEY } from "../shared/nudge.js";
 import { installProactiveCard } from "./proactive-card.js";
@@ -207,6 +208,7 @@ function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): voi
     answer.insertAdjacentHTML("beforeend", DECLINED_ANSWER);
   }
   attachCopyActions(answer);
+  ensureMessageDeleteButton(answer);
   const run = currentRun ?? lastRun;
 
   if (run) attachSkillUndo(run, answer);
@@ -712,6 +714,8 @@ let draftRevision = 0;
 let currentDraftReady = false;
 
 let draftWrites = Promise.resolve();
+const readDraftGeneration = async () => (await chrome.storage.session.get(DRAFT_GENERATION))[DRAFT_GENERATION] ?? "";
+let draftGeneration = readDraftGeneration();
 
 const DRAFT_KEY = "sideagent_conversation_draft:";
 
@@ -721,7 +725,11 @@ const draftFingerprint = (draft: ConversationDraft): string => JSON.stringify({ 
 
 function writeDraft(id: string, draft: ConversationDraft, withAttachments: boolean): void {
   const { attachments: atts, ...rest } = draft;
-  draftWrites = draftWrites.catch(() => {}).then(() => chrome.storage.local.set({ [DRAFT_KEY + id]: rest, ...(withAttachments ? { [DRAFT_ATTACHMENTS_KEY + id]: atts } : {}) }));
+  const generation = draftGeneration;
+  draftWrites = draftWrites.catch(() => {}).then(() => navigator.locks.request(DRAFT_GENERATION, { mode: "shared" }, async () => {
+    if (generation !== draftGeneration || await generation !== await readDraftGeneration()) return;
+    await chrome.storage.local.set({ [DRAFT_KEY + id]: rest, ...(withAttachments ? { [DRAFT_ATTACHMENTS_KEY + id]: atts } : {}) });
+  }));
 }
 
 function saveDraft(): void {
@@ -778,6 +786,7 @@ let takingNudgeDraft = false;
 
 async function takeNudgeDraft(): Promise<void> {
   if (!starterReady() || takingNudgeDraft) return;
+  const generation = draftGeneration;
   takingNudgeDraft = true;
   let text = "";
 
@@ -786,7 +795,7 @@ async function takeNudgeDraft(): Promise<void> {
     await chrome.storage.session.remove(NUDGE_DRAFT_KEY);
   } finally { takingNudgeDraft = false; }
 
-  if (!text) return;
+  if (!text || generation !== draftGeneration) return;
   inputEl.value = inputEl.value.trim() ? `${inputEl.value.trimEnd()}\n${text}` : text;
   inputEl.dispatchEvent(new Event("input"));
   inputEl.focus();
@@ -1155,6 +1164,7 @@ function resetConversationRender(): void {
   steerRibbon.reset();
   applyHandoffPhase("agent");
   lastHistorySeq = 0;
+  seqElements.clear();
   userBubbles.clear();
   clearPendingRedelivers();
   deliveredBubbles.clear();
@@ -3572,6 +3582,7 @@ function appendLeadAnswer(delta: string): void {
     steerRibbon.decorate(leadAnswer.el, !isReplayingHistory());
   }
 
+  bindHistorySeq(leadAnswer.el);
   leadAnswer.text += delta;
   revealText(leadAnswer.el, leadAnswer.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
 }
@@ -3591,7 +3602,7 @@ function foldLeadAnswer(): void {
 }
 
 function keepOpeningLine(line: HTMLElement, text: string): void {
-  revealText(line, text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
+  revealText(line, text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd, after: () => ensureMessageDeleteButton(line) });
   line.classList.remove("streaming");
   line.classList.add("opening-line");
 
@@ -3661,6 +3672,7 @@ function appendDelta(delta: string): void {
   if (!currentAssistant) {
     currentAssistant = addMsg("msg assistant markdown streaming", "");
   }
+  bindHistorySeq(currentAssistant);
   currentAssistantText += delta;
   revealText(currentAssistant, currentAssistantText, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
 
@@ -4108,6 +4120,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
         if (answer === currentAssistant) currentAssistantText = text;
         revealText(answer, text, { render: renderMarkdown, live: false, final: true, after: () => attachAnswerActions(answer) });
       });
+      bindHistorySeq(answer);
       if (!isReplayingHistory()) uiEvent("ui_fact_check", {
         outcome: answer ? "applied" : "answer_missing",
         problems: ev.problems.length,
@@ -4288,6 +4301,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       const target=bubble??addMsg('msg assistant markdown','');
 
       if(!bubble){target.dataset.deliveryId=s.id;target.dataset.deliveryKind=s.kind;deliveredBubbles.set(s.id,target);}
+      bindHistorySeq(target);
 
       target.dataset.streaming='true';
       revealText(target, s.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });placeStartAcknowledgement(target, s.kind);scrollToEnd();break;
@@ -4356,7 +4370,7 @@ if(previous)previous.textContent=text;else receiptMessages.set(key,addMsg('msg n
 
         if (restoreFocus) receipt.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
         scrollToEnd();
-      } else addMsg("msg notice", ev.message);
+      } else bindHistorySeq(addMsg("msg notice", ev.message));
       break;
     case "error": {
       const copy = describeModelError(ev.message);
@@ -4365,7 +4379,7 @@ if(previous)previous.textContent=text;else receiptMessages.set(key,addMsg('msg n
       else if (!errorCards.recoveryFailed(plainError(ev.message, "重试没有成功。"))) {
         const plain = plainError(ev.message, "");
 
-        if (plain) addMsg("msg error", plain);
+        if (plain) bindHistorySeq(addMsg("msg error", plain));
         else errorCards.show({ kind: "unknown", title: "这一步出错了", copy: "你的话还在，可以重试。", detail: ev.message }, !isReplayingHistory());
       }
       break;
@@ -4421,6 +4435,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
   const plan = deliveryPresentation({ kind: 'delivery' }, existingState);
 
   if (plan === 'status') {
+    bindHistorySeq(existing!);
     const oldStatus = existing!.dataset.deliveryStatus ?? "";
     const oldRank = DELIVERY_STATUS_RANK[oldStatus] ?? -1;
     const newRank = DELIVERY_STATUS_RANK[delivery.status] ?? -1;
@@ -4432,9 +4447,10 @@ function handleUserDelivery(delivery: UserDelivery): void {
 
   if (plan === 'update_text') {
     const answer = existing!;
+    bindHistorySeq(answer);
     delete answer.dataset.streaming;
     revealText(answer, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
-      after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(answer, delivery); attachDeliverySources(answer, delivery); } } });
+      after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(answer, delivery); attachDeliverySources(answer, delivery); } else { ensureMessageDeleteButton(answer); } } });
     existing!.dataset.deliveryKind = delivery.kind;
     placeStartAcknowledgement(existing!, delivery.kind);
     existing!.dataset.deliveryStatus = delivery.status;
@@ -4449,9 +4465,10 @@ function handleUserDelivery(delivery: UserDelivery): void {
   voiceUI.deliver?.(delivery);
 
   const bubble = addMsg("msg assistant markdown", "");
+  bindHistorySeq(bubble);
   steerRibbon.decorate(bubble, !isReplayingHistory());
   revealText(bubble, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
-    after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(bubble, delivery); attachDeliverySources(bubble, delivery); } } });
+    after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(bubble, delivery); attachDeliverySources(bubble, delivery); } else { ensureMessageDeleteButton(bubble); } } });
   bubble.dataset.deliveryId = delivery.id;
   bubble.dataset.deliveryKind = delivery.kind;
   bubble.dataset.deliveryStatus = delivery.status;
@@ -5133,7 +5150,196 @@ function handleBgMessage(envelope: BgToPanel): void {
 
 let lastHistorySeq = 0;
 
+let currentHistorySeq: number | null = null;
+
 let historyOccurredAt: number | undefined;
+
+const messageSeqs = new WeakMap<HTMLElement, Set<number>>();
+
+const seqElements = new Map<number, Set<HTMLElement>>();
+
+function bindHistorySeq(el: HTMLElement | null | undefined, seq: number | null = currentHistorySeq): void {
+  if (!el || seq == null || !Number.isSafeInteger(seq) || seq <= 0) return;
+  let seqs = messageSeqs.get(el);
+
+  if (!seqs) {
+    seqs = new Set<number>();
+    messageSeqs.set(el, seqs);
+  }
+  seqs.add(seq);
+  el.dataset.historySeqs = [...seqs].join(",");
+
+  let els = seqElements.get(seq);
+
+  if (!els) {
+    els = new Set<HTMLElement>();
+    seqElements.set(seq, els);
+  }
+  els.add(el);
+
+  if (!el.matches(".msg.assistant")) ensureMessageDeleteButton(el);
+}
+
+function ensureMessageDeleteButton(el: HTMLElement): void {
+  if (!el.matches(".msg.user, .msg.assistant, .msg.notice, .msg.error")) return;
+  if (!messageSeqs.get(el)?.size) return;
+
+  const actions = el.matches(".msg.assistant") ? el.querySelector<HTMLElement>(":scope > .answer-actions") : null;
+  const existing = el.querySelector<HTMLButtonElement>(":scope > .answer-actions > .msg-delete-btn, :scope > .msg-hover-actions > .msg-delete-btn");
+
+  if (existing) {
+    if (actions && existing.parentElement !== actions) {
+      const oldWrap = existing.parentElement;
+      const anchor = actions.querySelector(".answer-command-btn");
+      if (anchor) anchor.after(existing);
+      else actions.append(existing);
+      if (oldWrap?.matches(".msg-hover-actions") && !oldWrap.childElementCount) oldWrap.remove();
+    }
+
+    return;
+  }
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "msg-delete-btn";
+  button.setAttribute("aria-label", "删除这条消息");
+  button.title = "删除";
+  button.append(icon(Trash2));
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    void requestDeleteMessage(el);
+  });
+
+  if (actions) {
+    const anchor = actions.querySelector(".answer-command-btn");
+    if (anchor) anchor.after(button);
+    else actions.append(button);
+
+    return;
+  }
+
+  const wrap = document.createElement("div");
+  wrap.className = "msg-hover-actions";
+  wrap.append(button);
+  el.append(wrap);
+}
+
+async function requestDeleteMessage(el: HTMLElement): Promise<void> {
+  const seqs = [...(messageSeqs.get(el) ?? [])];
+
+  const conversationId = selectedConversationId;
+  if (!seqs.length || !port || document.querySelector(".confirm-dialog")) return;
+  const confirmed = await confirmAction({
+    title: "删除这条消息？",
+    description: "只删除这一条，其他消息和已保存的记忆会保留。删除后无法恢复。",
+    confirmLabel: "删除",
+  });
+  if (confirmed && el.isConnected && selectedConversationId === conversationId) {
+    port?.postMessage({ kind: "delete_message", seqs, conversationId } satisfies PanelToBg);
+  }
+}
+
+function removeRenderedMessage(el: HTMLElement): void {
+  const wasLatest = el.classList.contains("answer-latest");
+
+  if (el.matches(".msg.user")) {
+    const prev = el.previousElementSibling;
+    const seq = Number(el.dataset.seq);
+
+    if (Number.isSafeInteger(seq) && seq > 0) {
+      clearTimeout(pendingRedelivers.get(seq)?.timer);
+      pendingRedelivers.delete(seq);
+      removeUserBubble(seq, el);
+    } else {
+      const chips = el.nextElementSibling;
+      if (chips instanceof HTMLElement && chips.matches(".ctx-chips")) chips.remove();
+      el.remove();
+    }
+
+    if (prev instanceof HTMLElement && prev.matches(".chapter-divider")) {
+      const next = prev.nextElementSibling;
+      if (!next || next.matches(".chapter-divider") || next.id === "resume-entry-root") prev.remove();
+    }
+  } else {
+    if (el.dataset.deliveryId) deliveredBubbles.delete(el.dataset.deliveryId);
+    if (el === currentAssistant) {
+      currentAssistant = null;
+      currentAssistantText = "";
+    }
+    if (leadAnswer?.el === el) leadAnswer = null;
+    el.remove();
+  }
+
+  if (wasLatest) {
+    const last = Array.from(messagesEl.querySelectorAll<HTMLElement>(".msg.assistant")).pop();
+    last?.classList.add("answer-latest");
+  }
+}
+
+function handleMessagesDeleted(seqs: number[]): void {
+  const toRemove = new Set<HTMLElement>();
+
+  for (const seq of seqs) {
+    const els = seqElements.get(seq);
+
+    if (!els) continue;
+    for (const el of els) toRemove.add(el);
+  }
+
+  for (const el of toRemove) {
+    const owned = messageSeqs.get(el);
+
+    if (owned) {
+      for (const seq of owned) {
+        const els = seqElements.get(seq);
+        els?.delete(el);
+        if (els && els.size === 0) seqElements.delete(seq);
+      }
+      messageSeqs.delete(el);
+    }
+
+    if (el.isConnected) removeRenderedMessage(el);
+  }
+  updateStarterVisibility();
+}
+
+function handleChatHistoryCleared(nextConversations: ConversationSummary[], nextSelectedId: string): void {
+  finishBootSession();
+  if (bootCreateTimer !== null) clearTimeout(bootCreateTimer);
+  bootCreateTimer = null;
+  creation = { phase: "idle" };
+  conversations.clear();
+  for (const c of nextConversations) upsertConversation(c);
+  draftGeneration = readDraftGeneration();
+  draftRevision++;
+  conversationDrafts.clear();
+  draftFingerprints.clear();
+  completedConversations.clear();
+  resultByConversation.clear();
+  separateAskOrigins.clear();
+  conversationOutcomeWas.clear();
+  resendAfterConnect.clear();
+  conversationRowsSig = "";
+  try { sessionStorage.removeItem(PANEL_CONVERSATION_KEY); } catch {  }
+
+  selectedConversationId = nextSelectedId || "default";
+  availability = hasTransport() ? "ready" : "selected_offline";
+  resetConversationRender();
+  restoringDraft = true;
+  inputEl.value = "";
+  autoResize();
+  pendingAsk = null;
+  if (askCiteEl) askCiteEl.hidden = true;
+  attachments.resetAll(selectedConversationId);
+  tabMentions.clear();
+  restoringDraft = false;
+  historyPrimed = true;
+  currentDraftReady = true;
+  renderConversations();
+  renderTaskStrip();
+  taskBar.reset();
+  updateStarterVisibility();
+}
 
 function eventTime(): number { return historyEventTime(isApplyingHistory(), historyOccurredAt); }
 
@@ -5245,6 +5451,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
     for (const entry of entries) {
       if (entry.seq <= lastHistorySeq) continue;
       fresh.push(entry);
+      currentHistorySeq = entry.seq;
       historyOccurredAt = entry.occurredAt;
 
       if (entry.item.kind === "user") {
@@ -5264,6 +5471,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments);
         bubble.dataset.seq = String(entry.seq);
         userBubbles.set(entry.seq, bubble);
+        bindHistorySeq(bubble, entry.seq);
         chapters.noteUserTurn(bubble, entry.item, !panelActivity.running && !panelActivity.userHasPage);
 
         if (entry.item.card) proactiveCard.turn(entry.item.card, bubble, entry.occurredAt);
@@ -5283,6 +5491,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
     }
   } finally {
     historyMode = "live";
+    currentHistorySeq = null;
     historyOccurredAt = undefined;
   }
 
@@ -5310,7 +5519,13 @@ function connect(): void {
     if (port !== p) return;
     lastPortMessage = performance.now();
     pingSentAt = null;
-    handleBgMessage(msg);
+    if (msg.kind === "message_deleted") {
+      if ((msg.conversationId ?? "default") === selectedConversationId) handleMessagesDeleted(msg.seqs);
+    } else if (msg.kind === "chat_history_cleared") {
+      handleChatHistoryCleared(msg.conversations, msg.selectedConversationId);
+    } else {
+      handleBgMessage(msg);
+    }
     flushQueuedSends();
   });
   p.onDisconnect.addListener(() => {
@@ -5531,6 +5746,7 @@ function hostOf(url: string): string {
 }
 
 function removeDraftMaterials(items: TrayRemoval[]): () => void {
+  const generation = draftGeneration;
   const beforeAsk = pendingAsk;
   const beforeMentions = tabMentions.items();
   const beforeAttachments = attachments.getAttachments(selectedConversationId);
@@ -5545,6 +5761,7 @@ function removeDraftMaterials(items: TrayRemoval[]): () => void {
   saveDraft();
 
   return () => {
+    if (generation !== draftGeneration) return;
     if (beforeAsk) {
       applyPendingAsk(beforeAsk);
       void chrome.storage?.session?.set({ [ASK_STORE]: { ...beforeAsk, conversationId: selectedConversationId } });

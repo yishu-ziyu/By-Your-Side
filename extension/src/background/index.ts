@@ -12,7 +12,7 @@ import { installBrowseHabits } from "./browse-habits.js";
 import { installMemoryBackup } from "./memory-backup.js";
 import { migrateVoiceLabs } from "./voice-labs-migration.js";
 import { installSkillPackages } from "./skill-packages.js";
-import type { NudgeCard } from "../shared/nudge.js";
+import { NUDGE_DRAFT_KEY, type NudgeCard } from "../shared/nudge.js";
 import { installPageInteractions } from "./page-interactions.js";
 import { registerToolPage } from "./tool-page.js";
 import { pageTranslation } from "./exec/page-translation.js";
@@ -33,7 +33,7 @@ import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.j
 import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, type ActiveMemberInput, shouldRestoreUserControlBanner, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
-import { PANEL_PORT_NAME, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg, type TransportKind } from "../relay.js";
+import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg, type TransportKind } from "../relay.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, cleanStoredHistory, historyKeysToDrop, historyUpdatedAt, type StoredPanelHistory } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
@@ -65,7 +65,7 @@ import { describeTarget } from "./route-target.js";
 import { isMarkActionId, markActionUserText } from "../shared/mark-actions.js";
 import { bringForwardForUser } from "./foreground.js";
 import { circledNames, locatedRef } from "./located-names.js";
-import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setConversationTitle, assertTargetTabOpen, resolveReadableTab } from "./state.js";
+import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setConversationTitle, clearConversationTitles, assertTargetTabOpen, resolveReadableTab } from "./state.js";
 import { isRestrictedPage, RestrictedPageError } from '../../../shared/restricted-page.js';
 import { approveNetworkOrigin, confirmRequest, confirmUnverifiedNetwork, isDirectPublicHost, isNetworkOriginApproved, markDirectPublicHost, reportSendClick, type SendGuard } from "./send-confirm.js";
 import { readElement } from "./exec/read-element.js";
@@ -270,6 +270,10 @@ const MAX_STORED_HISTORY_KEYS = 8;
 
 const HISTORY_PRUNE_DELAY_MS = 5_000;
 
+const CLEAR_CHAT_TIMEOUT_MS = 6_000;
+
+const pendingClearChat = new Map<string, (msg: Extract<ServerMessage, { type: "conversations_cleared" }>) => void>();
+
 const skillPackages = installSkillPackages({ conversationForWindow, send: message => transport.sendClientMessage(message) });
 
 const transport = new Uplink({
@@ -303,6 +307,17 @@ const transport = new Uplink({
 
    pttCapsule.server(msg);
    reading.server(msg);
+
+   if (msg.type === "conversations_cleared") {
+     const resolve = pendingClearChat.get(msg.requestId);
+
+     if (resolve) {
+       pendingClearChat.delete(msg.requestId);
+       resolve(msg);
+     }
+
+     return;
+   }
 
    if (msg.type === "conversation_created") {
      const requester = msg.requestId ? panelCreations.get(msg.requestId) : undefined;
@@ -691,6 +706,116 @@ async function pruneStoredHistory(keep: number): Promise<void> {
  if (drop.length) await chrome.storage.local.remove(drop);
 }
 
+let changingHistory = false;
+
+async function changeHistory(action: () => Promise<void>): Promise<void> {
+ if (changingHistory) throw new Error("正在更新聊天记录，请稍后重试。");
+ changingHistory = true;
+ try {
+  await Promise.all([...controllers.values()].map(c => c.ready));
+  if (busyConversations.size || [...controllers.values()].some(c => c.running())) throw new Error("有任务正在进行，请先停止任务再删除。");
+  await action();
+ } finally {
+  changingHistory = false;
+ }
+}
+
+async function updateHostHistory(replacement?: { conversationId: string; windowStart?: import("../../../shared/protocol.js").HistoryBoundary; turns: import("../../../shared/protocol.js").ChatTurn[] }) {
+ if (!await transport.ensureInprocPort(4_000)) throw new Error("会话尚未连接，请稍后重试。");
+ const requestId = crypto.randomUUID();
+ const wait = new Promise<Extract<ServerMessage, { type: "conversations_cleared" }> | null>(resolve => {
+  const timer = setTimeout(() => {
+   pendingClearChat.delete(requestId);
+   resolve(null);
+  }, CLEAR_CHAT_TIMEOUT_MS);
+
+  pendingClearChat.set(requestId, msg => {
+   clearTimeout(timer);
+   resolve(msg);
+  });
+ });
+
+ const sent = transport.sendClientMessage(replacement
+   ? { type: "conversation_replace_history", requestId, ...replacement }
+   : { type: "conversations_clear", requestId });
+ if (!sent) {
+  pendingClearChat.delete(requestId);
+  throw new Error("会话尚未连接，请稍后重试。");
+ }
+ const reply = await wait;
+ if (!reply) throw new Error("还未收到删除结果，请重新打开侧栏核对。");
+ if (!reply.ok) throw new Error(reply.error || "无法更新聊天记录。");
+ return reply;
+}
+
+async function clearStoredChatKeys(): Promise<void> {
+ const [local, session] = await Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(null)]);
+ const localKeys = Object.keys(local).filter(key =>
+  key.startsWith(HISTORY_PREFIX)
+  || key.startsWith("sideagent_conversation_draft:")
+  || key.startsWith("sideagent_conversation_draft_attachments:")
+  || key === "selectedConversationId"
+  || key === "sideagent_open_threads_hidden",
+ );
+ const sessionKeys = Object.keys(session).filter(key =>
+  key.startsWith(HISTORY_PREFIX)
+  || key.startsWith("controlGate:")
+  || key === ASK_STORE || key === NUDGE_DRAFT_KEY
+  || key === "selectedConversationId",
+ );
+
+ await Promise.all([
+  localKeys.length ? chrome.storage.local.remove(localKeys) : Promise.resolve(),
+  sessionKeys.length ? chrome.storage.session.remove(sessionKeys) : Promise.resolve(),
+ ]);
+}
+
+async function clearAllChatHistory(): Promise<void> {
+ if (historyPruneTimer) {
+  clearTimeout(historyPruneTimer);
+  historyPruneTimer = undefined;
+ }
+
+ const reply = await updateHostHistory();
+
+ for (const c of controllers.values()) c.clearHistory();
+ await navigator.locks.request(DRAFT_GENERATION, async () => {
+  await chrome.storage.session.set({ [DRAFT_GENERATION]: crypto.randomUUID() });
+  await clearStoredChatKeys();
+ });
+ clearConversationTitles();
+ selectedConversationId = "default";
+ setVisibleConversationId("default");
+
+ for (const port of connectedPanels) panelSelection.set(port, "default");
+ const now = Date.now();
+ conversationSummaries = reply?.conversations?.length
+  ? reply.conversations
+  : [{ id: "default", title: "新会话", mode: "act", state: "idle", createdAt: now, updatedAt: now }];
+ controller("default").clearHistory();
+
+ for (const port of connectedPanels) {
+  try {
+   port.postMessage({
+    kind: "chat_history_cleared",
+    conversations: conversationSummaries,
+    selectedConversationId: "default",
+   } satisfies BgToPanel);
+  } catch {  }
+ }
+}
+
+chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
+ if (sender.id !== chrome.runtime.id || !raw || typeof raw !== "object" || (raw as { type?: unknown }).type !== CLEAR_CHAT_HISTORY) return;
+ if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL("settings.html")) return;
+ void changeHistory(clearAllChatHistory).then(
+  () => sendResponse({ ok: true }),
+  error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+ );
+
+ return true;
+});
+
 void (async () => {
  try {
   const [stored, local] = await Promise.all([chrome.storage.session.get(null), chrome.storage.local.get(null)]);
@@ -895,13 +1020,67 @@ function hasPersistableHistory(): boolean {
 }
 
 function flushHistory() {
+ void saveHistory().catch(error => console.error("[sideagent] 面板历史落盘失败", error));
+}
+
+async function saveHistory() {
  if (historyFlushTimer) clearTimeout(historyFlushTimer);
  historyFlushTimer = undefined;
 
- if (!hasPersistableHistory()) return;
- const stored: StoredPanelHistory = { updatedAt: Date.now(), entries: panelHistory.persistWindow(HISTORY_PERSIST_BUDGET_BYTES), seqFloor: panelHistory.seqFloor() };
- void chrome.storage.local.set({[historyKey]:stored}).catch(error => { console.error("[sideagent] 面板历史落盘失败", error); });
+ const deletedDeliveryIds = panelHistory.deletedDeliveries();
+
+ if (!hasPersistableHistory() && !deletedDeliveryIds.length) {
+  await Promise.all([chrome.storage.local.remove(historyKey), chrome.storage.session.remove(historyKey)]);
+
+  return;
+ }
+ const stored: StoredPanelHistory = {
+  updatedAt: Date.now(),
+  entries: panelHistory.persistWindow(HISTORY_PERSIST_BUDGET_BYTES),
+  seqFloor: panelHistory.seqFloor(),
+  ...(deletedDeliveryIds.length ? { deletedDeliveryIds } : {}),
+ };
+ await chrome.storage.local.set({[historyKey]:stored});
  scheduleHistoryPrune();
+}
+
+function clearHistory(): void {
+ if (historyFlushTimer) {
+  clearTimeout(historyFlushTimer);
+  historyFlushTimer = undefined;
+ }
+ cancelHandbackCapture();
+ cancelDrainingTakeover();
+
+ if (exchange.pending) clearPendingControl(exchange.pending.requestId);
+
+ if (remoteControl) {
+  clearTimeout(remoteControl.timer);
+  const currentRemote = remoteControl;
+  remoteControl = null;
+  currentRemote.settle();
+ }
+
+ const sessions = new Set<string>([LEAD_SESSION_ID, ...statusBySession.keys(), ...(team.view()?.members.map(member => member.sessionId) ?? [])]);
+ for (const sid of sessions) setSessionClaimBlocked(sid, false);
+ void memberTabIds().then(ids => hideControlBannersForOwner(conversationId, ids)).catch(() => {});
+ void hidePresence([...sessions].map(key)).catch(() => {});
+
+ gate.abort();
+ team.clear();
+ handoffAsk = null;
+ epochRunId = undefined;
+ executionEpochs.clear();
+ abortedRuns.clear();
+ resetFillUndo(conversationId);
+ panelHistory.clear();
+ goneRetries.clear();
+ lastTaskViews.delete(conversationId);
+ lastStatus = "idle";
+ statusBySession.clear();
+ activityBySession.clear();
+ noteRunSettle(conversationId, { busy: false, checking: false });
+ void chrome.storage.session.remove(CONTROL_STORE).catch(() => {});
 }
 
 let lastConn: { state: ConnState; transport?: TransportKind; detail?: string } = { state: "connecting" };
@@ -1254,6 +1433,8 @@ function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0]):
 
 function broadcastVisibleServer(msg: PanelHistoryServerMessage): void {
   msg = { ...msg, conversationId };
+
+  if (panelHistory.isSuppressed({ kind: "server", msg })) return;
   recordAndBroadcastHistory({ kind: "server", msg });
 }
 
@@ -2393,6 +2574,7 @@ function ensureAskMenu(): void {
 }
 
 async function deliverAsk(ask: PendingAsk): Promise<void> {
+  if (changingHistory) return;
   await chrome.storage.session.set({ [ASK_STORE]: {...ask, conversationId} });
   broadcast({ kind: "ask_selection", ask } satisfies BgToPanel);
 }
@@ -2556,7 +2738,7 @@ function attachPanel(port: chrome.runtime.Port) {
             const mentioned = wireClient.type === "task_action" ? wireClient.request.pages : undefined;
             if (entry.item.kind === "user" && (enriched.context || mentioned?.length)) {
               const { title, url, selection } = enriched.context ?? { title: "", url: "", selection: undefined };
-              const context: UserTurnContext = { title, url };
+              const context: UserTurnContext = { title, url, tabId: enriched.context?.tabId };
 
               if (selection?.text) context.selection = selection.text;
               if (mentioned?.length) {
@@ -2638,6 +2820,28 @@ function attachPanel(port: chrome.runtime.Port) {
           flushHistory();
         }
         broadcast({ kind: "delivery", seq: request.seq, ok, text: request.text, original: target.original } satisfies BgToPanel);
+        break;
+      }
+
+      case "delete_message": {
+        const request = parseDeleteMessage(msg);
+
+        if (!request) break;
+        void changeHistory(async () => {
+          const drop = new Set(request.seqs);
+          const entries = panelHistory.since();
+          const selected = entries.filter(entry => drop.has(entry.seq));
+          if (!selected.length) return;
+          const changesContext = selected.some(({ item }) => item.kind === "user" ? !item.undelivered :
+            item.msg.type === "agent_event" && ["text_delta", "user_delivery", "user_delivery_stream"].includes(item.msg.event.kind));
+          if (changesContext) {
+            const windowStart = panelHistory.historyBoundary();
+            await updateHostHistory({ conversationId, windowStart, turns: panelHistory.retainedTurns(drop) });
+          }
+          const removed = panelHistory.deleteEntries(drop);
+          await saveHistory();
+          broadcast({ kind: "message_deleted", seqs: removed });
+        }).catch(error => emitNotice(error instanceof Error ? error.message : "删除失败，请重试。", "error"));
         break;
       }
 
@@ -2723,7 +2927,7 @@ function syncPanel(rawPort: chrome.runtime.Port, afterSeq?: number) {
         void chrome.storage.session.get(ASK_STORE).then((stored) => {
           const ask = stored[ASK_STORE] as PendingAsk | undefined;
 
-          if (ask && typeof ask.text === "string" && (!ask.conversationId || ask.conversationId === conversationId)) {
+          if (!changingHistory && ask && typeof ask.text === "string" && (!ask.conversationId || ask.conversationId === conversationId)) {
             port.postMessage({ kind: "ask_selection", ask } satisfies BgToPanel);
           }
         });
@@ -2855,7 +3059,7 @@ const isControllerWorkingOnTab = async (tabId: number): Promise<boolean> => {
   return active && (await memberTabIds()).includes(tabId);
 };
 
-return { importReading, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, attachPanel, handback: () => requestPanelControl('resume'),
+return { importReading, clearHistory, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, attachPanel, handback: () => requestPanelControl('resume'),
 spoken: async (text: string, context?: PageContext, card?: NudgeCard, typed = false) => {
   const sent = uplink.sendClientMessage(await attachPageContext({ type: lastStatus === "idle" ? "user_message" : "steer", text, context, ...(card || typed ? {} : { spoken: true as const }) }));
 
