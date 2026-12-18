@@ -927,6 +927,18 @@ function upsertConversation(c: ConversationSummary): void {
   if (c.id === selectedConversationId) noteRunStarted(c.runId);
 }
 
+// WHY: 广播带来的是全部会话，本地列表必须和它一致，不在名单里的会话要删掉。
+function setConversationList(list: ConversationSummary[]): void {
+  const keep = new Set(list.map(c => c.id));
+  for (const id of conversations.keys()) {
+    if (!keep.has(id)) {
+      conversations.delete(id);
+      completedConversations.delete(id);
+    }
+  }
+  for (const c of list) upsertConversation(c);
+}
+
 let conversationFilter = "";
 let conversationFilterEl: HTMLInputElement | null = null;
 let conversationRowsSig = "";
@@ -4826,7 +4838,7 @@ function handleServerMessage(raw: string): void {
   }
 
   if (msg.type === "conversation_list") {
-    for (const c of msg.conversations) upsertConversation(c);
+    setConversationList(msg.conversations);
     renderConversations();
 
     return;
@@ -4935,7 +4947,7 @@ function handleBgMessage(envelope: BgToPanel): void {
   if (envelope.kind === "conversations") {
     if (envelope.resumeReading) finishBootSession();
 
-    for (const c of envelope.conversations) upsertConversation(c);
+    setConversationList(envelope.conversations);
 
     if (bootDecision.phase !== "decided") resolveBootSession(envelope.selectedConversationId, envelope.conversations.length > 0);
     else if (envelope.selectedConversationId !== selectedConversationId || !hasConversation()) {
