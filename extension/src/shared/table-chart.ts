@@ -85,8 +85,10 @@ function dropTrailingSummaryRow(body: string[][], width: number): string[][] {
   return body;
 }
 
-export function parseSelectionTable(text: string): SelectionTable | null {
-  const rows = text.split("\n").map((line) => line.split("\t").map((cell) => cell.trim())).filter((row) => row.length > 1 && row.some(Boolean));
+export function parseTableRows(rawRows: readonly (readonly string[])[]): SelectionTable | null {
+  const rows = rawRows
+    .map((row) => row.map((cell) => cell.replace(/\s+/g, " ").trim()))
+    .filter((row) => row.length > 1 && row.some(Boolean));
 
   if (rows.length < 2) return null;
   const headed = isHeaderRow(rows);
@@ -105,6 +107,10 @@ export function parseSelectionTable(text: string): SelectionTable | null {
   }
 
   return series.length ? { labels: body.map((row) => row[0] ?? ""), series } : null;
+}
+
+export function parseSelectionTable(text: string): SelectionTable | null {
+  return parseTableRows(text.split("\n").map((line) => line.split("\t")));
 }
 
 function renderVerticalBars(plot: HTMLElement, table: SelectionTable, seriesIndex: number, sort: ChartSortMode): void {
