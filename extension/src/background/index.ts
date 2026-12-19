@@ -50,7 +50,7 @@ import { pageSkimTool, pageTransformTool } from "./exec/phase2-tools.js";
 import { TabSkeletonCache } from "../../../shared/tab-prewarm.js";
 import { isReplayRequest } from "../shared/cursor-trail.js";
 import { commitTrail } from "./exec/trail.js";
-import { click, cursorGaze, doubleClick, hover, clearMarks, cancelMarkHold, fill, selectOption, uploadFile, hideCursorsForSessions, leaveCursorsForSessions, returnCursorsForSessions, inspectStepTarget, clearStepInspect, locatedStillThere, pointAtLocated, takeLastActionTarget, getControlBannerOwner, hideControlBannersForOwner, hideUserControlBanners, mark, playLastTrail, pressKey, pressKeyGuarded, scroll, showHandoffMarks, showTeamControlBanners, stopTrailReplay, typeText } from "./exec/input.js";
+import { click, cursorGaze, doubleClick, hover, clearMarks, cancelMarkHold, fill, selectOption, uploadFile, hideCursorsForSessions, leaveCursorsForSessions, returnCursorsForSessions, inspectStepTarget, clearStepInspect, locatedStillThere, pointAtLocated, takeActionTarget, getControlBannerOwner, hideControlBannersForOwner, hideUserControlBanners, mark, playLastTrail, pressKey, pressKeyGuarded, scroll, showHandoffMarks, showTeamControlBanners, stopTrailReplay, typeText } from "./exec/input.js";
 import { notExecuted } from "./exec/page-call.js";
 import { guideStep } from "./exec/guide.js";
 import { armEvent, waitEvent, disarmEvent, consumeEvents } from "./exec/page-events.js";
@@ -2083,9 +2083,7 @@ return;}
         activityBySession.set(sid, "running");
 
         if (msg.event.name === "click" || msg.event.name === "fill" || msg.event.name === "hover") {
-          const plate = takeLastActionTarget();
-
-          if (plate) msg.event = { ...msg.event, pageTarget: plate };
+          msg.event = attachActionTarget(msg.event, msg.sessionId);
         }
       }
 
@@ -2121,6 +2119,12 @@ const inFlightToolIds = new Set<string>();
 
 const cancelledToolCalls = new Set<string>();
 
+function attachActionTarget<T extends { toolCallId?: string }>(event: T, sessionId?: string): T & { pageTarget?: ReturnType<typeof takeActionTarget> extends infer R ? Exclude<R, null> : never } {
+  const callKey = event.toolCallId ? `${key(normalizeSessionId(sessionId))}\0${event.toolCallId}` : undefined;
+  const plate = takeActionTarget(callKey);
+  return plate ? { ...event, pageTarget: plate } : event;
+}
+
 function handleToolServerMessage(msg: ServerMessage): boolean {
   if (msg.type === "tool_cancel") {
     if (inFlightToolIds.has(msg.id)) cancelledToolCalls.add(msg.id);
@@ -2132,7 +2136,7 @@ function handleToolServerMessage(msg: ServerMessage): boolean {
   noteFillUndoRun(conversationId, msg.runId);
   inFlightToolIds.add(msg.id);
   toolsInFlight += 1;
-  void executeToolCall(msg.id, msg.name, msg.params, msg.sessionId, msg.programId, msg.runId, msg.epochs?.[normalizeSessionId(msg.sessionId)], msg.programDeadline).finally(() => {
+  void executeToolCall(msg.id, msg.name, msg.params, msg.sessionId, msg.programId, msg.runId, msg.epochs?.[normalizeSessionId(msg.sessionId)], msg.programDeadline, msg.sdkId).finally(() => {
     inFlightToolIds.delete(msg.id);
     cancelledToolCalls.delete(msg.id);
     toolsInFlight -= 1;
@@ -2169,6 +2173,7 @@ async function executeToolCall(
   runId?:string|null,
   epoch?:number,
   programDeadline?:number,
+  sdkId?:string,
 ): Promise<void> {
   await controlReady;
   params = structuredClone(params);
@@ -2178,6 +2183,7 @@ async function executeToolCall(
   let result: Extract<ClientMessage, { type: "tool_result" }>;
   let executionFact: import("../../../shared/protocol.js").ToolExecutionFact = "not_executed";
   const sid = normalizeSessionId(sessionId);
+  const actionCallId = `${key(sid)}\0${sdkId ?? id}`;
   const programExpired = () => !!programId && programDeadlineExpired(programDeadline, Date.now());
   let operationGeneration: number | undefined;
 
@@ -2232,7 +2238,7 @@ async function executeToolCall(
     const guardedHandlers: Record<string,Handler> = {
       arm_event:(p,s)=>armEvent(p,s,beforeDispatch),
       screenshot:(p,s)=>screenshot(p,s,beforeDispatch),
-      hover:(p,s)=>hover(p,s,beforeDispatch),
+      hover:(p,s)=>hover(p,s,beforeDispatch,actionCallId),
       scroll:(p,s)=>scroll(p,s,beforeDispatch),
       mark:(p,s)=>mark(p,s,beforeDispatch),
       clear_marks:(p,s)=>clearMarks(s,p.tabId,beforeDispatch),
@@ -2243,7 +2249,7 @@ async function executeToolCall(
       open_tab:(p,s)=>openTab(p,s,beforeDispatch,sendGuard.cancelled),
       close_tab:(p,s)=>closeTab(p,s,beforeDispatch),
       download_url:(p,s)=>downloadUrl(p,s,beforeDispatch),
-      fill:(p,s)=>fill(p,s,beforeDispatch,true),
+      fill:(p,s)=>fill(p,s,beforeDispatch,true,actionCallId),
       select_option:(p,s)=>selectOption(p,s,beforeDispatch),
       upload_file:(p,s)=>uploadFile(p,s,beforeDispatch),
       type_text:(p,s)=>typeText(p,s,beforeDispatch),
@@ -2260,7 +2266,7 @@ async function executeToolCall(
         isDirectPublicHost: host => isDirectPublicHost(conversationId, host),
         confirmUnverifiedNetwork: async request => confirmUnverifiedNetwork(await requestConfirmTab(s), request, sendGuard, conversationId),
       })),
-      click:(p,s)=>reportSendClick(sendGuard, click(p,s,pointerGuard,sendGuard,true)),
+      click:(p,s)=>reportSendClick(sendGuard, click(p,s,pointerGuard,sendGuard,true,actionCallId)),
       guide_step:(p,s)=>guideStep(p,s,sendGuard),
       press_key:(p,s)=>reportSendClick(sendGuard, pressKeyGuarded(p,s,sendGuard,beforeDispatch)),
       js:(p,s)=>evaluateJs(p,s),
