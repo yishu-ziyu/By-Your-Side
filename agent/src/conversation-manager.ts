@@ -2615,9 +2615,12 @@ return true;}
       return true;
     }
 
-    if (message.type === 'task_view_query') { this.emitTaskView(id, true);
+    if (message.type === 'task_view_query') {
+      this.setSelectedConversation(id);
+      this.emitTaskView(id, true);
 
- return true; }
+      return true;
+    }
 
     if (message.type === 'task_receipt_query') {
       const receipt = this.taskQueue.list(id).find(j=>j.request.requestId===message.requestId)?.receipt??this.dispatcher.get(id,message.requestId)??this.dispatcher.store.list(id).find(r=>r.requestId===message.requestId);
@@ -2855,12 +2858,12 @@ return;
 
     if(message.type==='user_message'&&message.context?.tabId!==undefined)this.taskPages.set(id,message.context.tabId);
 
-    if (message.type === "user_message" && isUntitledConversation(entry.summary)) {
-      entry.summary.title = message.text.trim().slice(0, 36) || "新会话";
-      entry.summary.isUntitled = false;
-    }
-
     if (message.type === "user_message") {
+      this.markConversationRead(id);
+      if (isUntitledConversation(entry.summary)) {
+        entry.summary.title = message.text.trim().slice(0, 36) || "新会话";
+        entry.summary.isUntitled = false;
+      }
       const progress = this.progress.get(id);
       const before = progress?.snapshot().runId ?? null;
       progress?.request(message.text,message.context,message.attachments);
@@ -3157,6 +3160,7 @@ return;
     this.dispatcher.clear();
     this.inputDispatcher.clear();
     this.voicePlans.clear();
+    this.selectedConversationId = null;
     await this.taskRecords.clear();
     await this.store?.clear?.();
     await this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);

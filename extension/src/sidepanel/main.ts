@@ -4707,7 +4707,7 @@ function adoptPlanResume(): void {
 }
 
 function queryTaskView(): void {
-  if (availability !== "ready") return;
+  if (availability !== "ready" || bootDecision.phase !== "decided") return;
   send({ type: "task_view_query", requestId: crypto.randomUUID() });
 }
 

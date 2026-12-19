@@ -60,8 +60,8 @@ function createManagerHarness(initial: ConversationSummary[] = []) {
       };
       return {
         session,
-        rpc: {},
-        control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false },
+        rpc: { rejectAll: () => {} },
+        control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false, abortTeam: () => {} },
         onHandToUser: () => {},
         onWaitForCondition: () => {},
         handleMessage: () => {},
@@ -135,10 +135,34 @@ test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，�
   await restarted.ensureDefault();
   const restoredBg = restarted.list().find((item) => item.id === bg.id);
   assert.equal(restoredBg?.unread, true);
-  restarted.setSelectedConversation(bg.id);
+
+  await restarted.handleMessage({ type: "task_view_query", conversationId: bg.id, requestId: "rv-open-bg" });
   assert.equal(restarted.list().find((item) => item.id === bg.id)?.unread, false);
+  assert.equal(harness.getSummaries().find((item) => item.id === bg.id)?.unread, false);
+
+  harness.emitFrom(bg.id, { type: "status", state: "running" });
+  harness.emitFrom(bg.id, { type: "status", state: "idle" });
+  assert.notEqual(harness.getSummaries().find((item) => item.id === bg.id)?.unread, true, "当前正在打开的会话完成任务不应误写 unread:true");
+
+  const thirdBoot = harness.makeManager();
+  await thirdBoot.ensureDefault();
+  assert.equal(thirdBoot.list().find((item) => item.id === bg.id)?.unread, false);
+
+  harness.emitFrom("default", { type: "status", state: "running" });
+  harness.emitFrom("default", { type: "status", state: "idle" });
+  assert.equal(harness.getSummaries().find((item) => item.id === "default")?.unread, true);
+  await thirdBoot.handleMessage({ type: "user_message", conversationId: "default", text: "接着聊" });
+  assert.equal(harness.getSummaries().find((item) => item.id === "default")?.unread, false);
+
+  await thirdBoot.handleMessage({ type: "task_view_query", conversationId: "default", requestId: "rv-default" });
+  await thirdBoot.clearAll();
+  harness.emitFrom("default", { type: "status", state: "running" });
+  harness.emitFrom("default", { type: "status", state: "idle" });
+  assert.equal(harness.getSummaries().find((item) => item.id === "default")?.unread, true, "clearAll 后应重置 selectedConversationId");
+
   manager.dispose();
   restarted.dispose();
+  thirdBoot.dispose();
 });
 
 test("Track B-1c: conversation_create 显式命名「新会话」与 renameConversation 均置 isUntitled:false", async () => {
