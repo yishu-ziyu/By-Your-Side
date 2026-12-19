@@ -899,12 +899,30 @@ function readEntryRequestId(item: unknown): string | undefined {
   return undefined;
 }
 
+function resolveUserEntryRequestId(item: unknown, text: string, restoring: boolean): string | undefined {
+  const explicit = readEntryRequestId(item);
+
+  if (explicit) return explicit;
+
+  if (!restoring && unconfirmedSend && unconfirmedSend.conversationId === selectedConversationId && unconfirmedSend.text === text) {
+    return unconfirmedSend.requestId;
+  }
+
+  return undefined;
+}
+
 function bindUserBubbleRequestId(text: string, requestId?: string): HTMLElement | null {
   const bubble = lastUserBubbleFor(text, requestId);
 
   if (requestId && bubble && !bubble.dataset.requestId) bubble.dataset.requestId = requestId;
 
   return bubble;
+}
+
+function syncReceiptBubbleRequestId(receipt: TaskReceipt): void {
+  if (!receipt.text.trim()) return;
+  if (receipt.conversationId !== selectedConversationId && receipt.originConversationId !== selectedConversationId) return;
+  bindUserBubbleRequestId(receipt.text, receipt.requestId);
 }
 
 function lastUserBubbleFor(text: string, requestId?: string): HTMLElement | null {
@@ -920,6 +938,8 @@ function lastUserBubbleFor(text: string, requestId?: string): HTMLElement | null
 
   for (let i = bubbles.length - 1; i >= 0; i -= 1) {
     const bubble = bubbles[i]!;
+
+    if (requestId && bubble.dataset.requestId && bubble.dataset.requestId !== requestId) continue;
     const body = bubble.querySelector(".user-msg-text")?.textContent ?? bubble.textContent ?? "";
 
     if (body.trim() === text.trim()) return bubble;
@@ -4396,6 +4416,7 @@ if(previous)previous.textContent=text;else receiptMessages.set(key,addMsg('msg n
         }
 
         resumeEntry.noteReceipt(ev.receipt);
+        syncReceiptBubbleRequestId(ev.receipt);
 
         if (isSeparateAsk(ev.receipt)) { renderSeparateAsk(ev.receipt); scrollToEnd(); break; }
         const key=`${ev.receipt.conversationId}:${ev.receipt.requestId}`;
@@ -5507,7 +5528,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         if (!panelActivity.running) {
           runStartAt = eventTime();
         }
-        const entryRequestId = readEntryRequestId(entry.item);
+        const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
         confirmSentText(entry.item.text, entryRequestId);
         const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
         resending = null;
@@ -5516,7 +5537,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
         const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
 
-        if (entryRequestId && !bubble.dataset.requestId) bubble.dataset.requestId = entryRequestId;
+        if (entryRequestId) bubble.dataset.requestId = entryRequestId;
         bubble.dataset.seq = String(entry.seq);
         userBubbles.set(entry.seq, bubble);
         bindHistorySeq(bubble, entry.seq);

@@ -226,7 +226,15 @@ test("VII-3: renderAnswerHtml binds underscore {=total_2026_net} with pure ASCII
 
 test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text fallback", () => {
   const source = fs.readFileSync(path.join(root, "extension/src/sidepanel/main.ts"), "utf8");
-  const code = extractMainFunctions(source, ["lastUserBubble", "lastUserBubbleFor", "bindUserBubbleRequestId", "confirmSentText", "readEntryRequestId"]);
+  const code = extractMainFunctions(source, [
+    "lastUserBubble",
+    "lastUserBubbleFor",
+    "bindUserBubbleRequestId",
+    "syncReceiptBubbleRequestId",
+    "confirmSentText",
+    "readEntryRequestId",
+    "resolveUserEntryRequestId",
+  ]);
 
   const bubble1 = {
     dataset: { requestId: "req-1" } as Record<string, string>,
@@ -241,10 +249,11 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
   const bubbles = [bubble1, bubble2];
 
   const sandbox = {
+    selectedConversationId: "conv-1",
     messagesEl: {
       querySelectorAll: (sel: string) => (sel === ".msg.user" ? bubbles : []),
     },
-    unconfirmedSend: { requestId: "req-2", text: "继续" } as { requestId: string; text: string } | null,
+    unconfirmedSend: { requestId: "req-2", text: "继续", conversationId: "conv-1" } as { requestId: string; text: string; conversationId: string } | null,
   };
 
   vm.createContext(sandbox);
@@ -252,13 +261,26 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
 
   const fnBubbleFor = sandbox as unknown as {
     lastUserBubbleFor: (text: string, requestId?: string) => typeof bubble1 | null;
+    bindUserBubbleRequestId: (text: string, requestId?: string) => typeof bubble1 | null;
+    syncReceiptBubbleRequestId?: (receipt: { text: string; requestId: string; conversationId: string; originConversationId?: string }) => void;
     confirmSentText: (text: string, requestId?: string) => void;
     readEntryRequestId?: (item: unknown) => string | undefined;
+    resolveUserEntryRequestId?: (item: unknown, text: string, restoring: boolean) => string | undefined;
   };
 
   assert.equal(fnBubbleFor.lastUserBubbleFor("继续", "req-1"), bubble1);
   assert.equal(fnBubbleFor.lastUserBubbleFor("继续", "req-missing"), bubble2);
   assert.equal(fnBubbleFor.lastUserBubbleFor("继续"), bubble2);
+
+  delete bubble1.dataset.requestId;
+  assert.equal(fnBubbleFor.lastUserBubbleFor("继续", "req-1"), bubble1);
+
+  assert.equal(typeof fnBubbleFor.syncReceiptBubbleRequestId, "function");
+  fnBubbleFor.syncReceiptBubbleRequestId?.({ text: "继续", requestId: "req-other", conversationId: "conv-other" });
+  assert.equal(bubble1.dataset.requestId, undefined);
+  fnBubbleFor.syncReceiptBubbleRequestId?.({ text: "继续", requestId: "req-1", conversationId: "conv-1" });
+  assert.equal(bubble1.dataset.requestId, "req-1");
+  assert.equal(bubble2.dataset.requestId, "req-2");
 
   fnBubbleFor.confirmSentText("继续", "req-1");
   assert.equal(sandbox.unconfirmedSend?.requestId, "req-2");
@@ -266,7 +288,7 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
   fnBubbleFor.confirmSentText("继续", "req-2");
   assert.equal(sandbox.unconfirmedSend, null);
 
-  sandbox.unconfirmedSend = { requestId: "req-3", text: "继续" };
+  sandbox.unconfirmedSend = { requestId: "req-3", text: "继续", conversationId: "conv-1" };
   fnBubbleFor.confirmSentText("继续");
   assert.equal(sandbox.unconfirmedSend, null);
 
@@ -282,7 +304,20 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
   );
   assert.equal(fnBubbleFor.readEntryRequestId?.({ kind: "user", text: "继续" }), undefined);
 
+  assert.equal(typeof fnBubbleFor.resolveUserEntryRequestId, "function");
+  sandbox.unconfirmedSend = { requestId: "req-live-1", text: "继续", conversationId: "conv-1" };
+  assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续" }, "继续", true), undefined);
+  assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续" }, "继续", false), "req-live-1");
+  assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "其他" }, "其他", false), undefined);
+  assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续", requestId: "req-explicit" }, "继续", false), "req-explicit");
+  const liveResolved = fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续" }, "继续", false);
+  fnBubbleFor.confirmSentText("继续", liveResolved);
+  assert.equal(sandbox.unconfirmedSend, null);
+
   assert.ok(source.includes("div.dataset.requestId = requestId"));
+  assert.ok(source.includes("syncReceiptBubbleRequestId(ev.receipt)"));
+  assert.ok(source.includes("resolveUserEntryRequestId(entry.item, entry.item.text, restoring)"));
+  assert.ok(source.includes("if (entryRequestId) bubble.dataset.requestId = entryRequestId;"));
   assert.ok(source.includes("bindUserBubbleRequestId(ev.receipt.text, ev.receipt.requestId)"));
   assert.ok(source.includes("lastUserBubbleFor(receipt.text, receipt.requestId)"));
   assert.ok(source.includes("queued.msg.request.requestId === unconfirmedSend.requestId"));
