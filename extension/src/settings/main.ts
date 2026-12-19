@@ -1,5 +1,6 @@
 import { mountReadingVoice } from './reading-voice.js';
 import { mountDictationSettings } from "./dictation.js";
+import { createDraftRevisionGuard } from "./draft-revision.js";
 import type { AuthEvent, AuthInteraction, AuthPrompt, Credential } from "@earendil-works/pi-ai";
 import { Check, ChevronDown, ChevronRight, CircleCheck, createElement as icon, KeyRound, Link, Play, Search, X } from "lucide";
 import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCustomCatalog, fetchForModel, PROBE_TIMEOUT_MS, probeModel, type ProviderChoice } from "../inproc/model-runtime.js";
@@ -1720,45 +1721,38 @@ function styleDraft<T extends { id: string }>(
   render: (value: T, picked?: "custom") => void,
 ) {
   let saved = initial;
-  let revision = 0;
-  let commits = 0;
-  type Editor = "savedSelection" | "customSelection" | "editingCustomDraft" | "savedSelectionWithDraft";
-  let editor: Editor = "savedSelection";
-  const dirty = () => editor === "editingCustomDraft" || editor === "savedSelectionWithDraft";
-  const renderCurrent = () => render(saved, editor === "customSelection" || editor === "editingCustomDraft" ? "custom" : undefined);
+  const guard = createDraftRevisionGuard();
+  const renderCurrent = () => render(saved, guard.pickingCustom() ? "custom" : undefined);
 
   return {
-    dirty,
-    commits: () => commits,
+    dirty: () => guard.dirty(),
+    commits: () => guard.commits(),
     openCustom() {
-      revision++;
-      editor = dirty() ? "editingCustomDraft" : "customSelection";
+      guard.openCustom();
       renderCurrent();
     },
     edit() {
-      revision++;
-      editor = "editingCustomDraft";
+      guard.edit();
       setStatus(status, "有修改还没保存。");
     },
     sync(value: T, observedCommit: number) {
-      if (observedCommit !== commits) return;
+      if (!guard.canSync(observedCommit)) return;
       saved = value;
       renderCurrent();
     },
     async save(value: T) {
-      const submitted = ++revision;
+      const submitted = guard.beginSubmit();
       try {
         await navigator.locks.request(`settings-style:${key}`, async () => {
           await chrome.storage.local.set({ [key]: value });
           saved = value;
-          commits++;
-          if (submitted !== revision) return;
-          editor = value.id !== "custom" && dirty() ? "savedSelectionWithDraft" : "savedSelection";
+          const settled = guard.settleSuccess(submitted, value.id === "custom" ? "custom" : "preset");
+          if (settled.stale) return;
           renderCurrent();
           setStatus(status, success, "ok");
         });
       } catch (error) {
-        if (submitted !== revision) return;
+        if (guard.settleFailure(submitted).stale) return;
         renderCurrent();
         setStatus(status, `没有保存：${plainError(error, "请再试一次")}`, "err");
       }

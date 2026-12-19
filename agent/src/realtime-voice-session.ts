@@ -1,4 +1,4 @@
-import { commitVoiceInput, receiveVoiceContext, type VoiceTurnInput as Input } from './voice-turn.js';
+import { commitVoiceInput, notifyVoiceContext, onVoiceContextSettled, receiveVoiceContext, type VoiceTurnInput as Input } from './voice-turn.js';
 import { realtimeBrowserError, type ExecuteRealtimeBrowserTool } from './realtime-browser-tools.js';
 import { aboutTask, progressSpeech, taskName } from './voice-receipt.js';
 import { randomUUID } from 'node:crypto';
@@ -221,10 +221,24 @@ export class RealtimeVoiceSession {
     }, current);
   }
   private async waitForInput(origin: Input): Promise<void> {
-    const end = Date.now() + 5000;
+    if (origin.context.phase === 'pending' && !this.closed && this.input === origin) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let cancelWait: (() => void) | undefined;
+      const settled = new Promise<void>(resolve => {
+        cancelWait = onVoiceContextSettled(origin, resolve);
+      });
+      const timedOut = new Promise<void>(resolve => {
+        timer = setTimeout(resolve, 5000);
+      });
 
-    while (origin.context.phase === 'pending' && !this.closed && this.input === origin && Date.now() < end) {
-      await new Promise(r => setTimeout(r, 20));
+      try {
+        if (origin.context.phase === 'pending' && !this.closed && this.input === origin) {
+          await Promise.race([settled, timedOut]);
+        }
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        cancelWait?.();
+      }
     }
 
     if (this.closed || this.input !== origin || origin.context.phase !== 'ready') {
@@ -251,6 +265,7 @@ export class RealtimeVoiceSession {
         return;
       case 'interrupt':
         if (this.deps.diagnosticMode) {
+          notifyVoiceContext(this.input);
           this.turn = command.turn;
           this.input = { turn: this.turn, snapshot: null, context: { phase: 'ready' } };
         }
@@ -336,6 +351,7 @@ export class RealtimeVoiceSession {
           return;
         }
 
+        notifyVoiceContext(this.input);
         this.turn++;
         this.input = { turn: this.turn, snapshot: this.deps.getSnapshot(), targets: this.deps.getTargets?.(), context: { phase: 'pending' } };
         this.inputHistory.set(this.turn, this.input);
@@ -421,6 +437,7 @@ export class RealtimeVoiceSession {
 
       case 'closed':
         this.phase = 'closed';
+        notifyVoiceContext(this.input);
         this.emit({ kind: 'state', state: 'closed' });
 
         return;
@@ -468,6 +485,7 @@ export class RealtimeVoiceSession {
     }
 
     this.phase = 'closed';
+    notifyVoiceContext(this.input);
     this.mutedEmit = !emit;
     this.connection?.close();
 

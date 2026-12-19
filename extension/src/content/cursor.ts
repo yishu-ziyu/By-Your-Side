@@ -33,7 +33,7 @@ import {
   viewportRectToDocumentBox,
 } from "../shared/overlay.js";
 import { GUIDE_ROUGHNESS, classifyViewportVisibility, placeGuideBubble, sketchFrame, sketchLabelPosition } from "../shared/rough/index.js";
-import { createGuideCanvas, GUIDE_CANVAS_STYLES, type GuideCanvas } from "./guide-canvas.js";
+import { countMarkedLayerChildren, createGuideCanvas, GUIDE_CANVAS_STYLES, MARK_LAYER_ATTR, type GuideCanvas } from "./guide-canvas.js";
 import { createTutorGuide } from "./tutor-guide.js";
 import { feedbackLifetimeMs, type FeedbackPillView } from "../shared/feedback-pill.js";
 import { EDGE_PILL_GET, EDGE_PILL_OPEN, EDGE_PILL_SHOW, EDGE_TASK_ABORT, EDGE_TASK_STEER, isEdgePill, isEdgeTask, type EdgePill } from "../shared/edge-pill.js";
@@ -1550,6 +1550,7 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 
     if (labelEl && label) labelEl.textContent = label;
     applyMarkBox(el, rect, pad, label);
+    el.setAttribute(MARK_LAYER_ATTR, "1");
     marksLayer!.appendChild(el);
 
     if (textRange) drawTextMark(el, textRange);
@@ -2997,7 +2998,7 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
         label: viewRect(m.el.querySelector(".mark-label")),
       };
     });
-  ns.markLayerCount = () => marksLayer?.childElementCount ?? 0;
+  ns.markLayerCount = () => countMarkedLayerChildren(marksLayer);
   ns.marksState = () =>
     liveMarks.map((m) => {
       const node = m.observedNode instanceof Range ? m.observedNode.commonAncestorContainer : m.observedNode;

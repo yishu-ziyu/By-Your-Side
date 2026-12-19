@@ -60,6 +60,70 @@ const MAX_SECTIONS = 500;
 
 const HEADINGS = "h1, h2, h3, h4";
 
+interface SectionFingerprint {
+  level: number;
+  text: string;
+}
+
+type PageSectionsReadResult = {
+  ok: true;
+  title: string;
+  text: string;
+  sections: Array<{ index: number; level: number; text: string }>;
+};
+
+type PageSectionsJumpResult =
+  | { ok: true; matched: true }
+  | { ok: false; reason: "missing" | "shifted" };
+
+const lastSectionsByTab = new Map<number, { documentId: string; sections: SectionFingerprint[] }>();
+
+// WHY: Injected into the page via executeScript so both read and jump share one heading filter and visibility rule without referencing outer closures.
+export function pageSectionsInDocument(
+  selector: string,
+  op: "read" | "jump",
+  maxText: number,
+  maxSections: number,
+  sectionIndex: number,
+  expected: SectionFingerprint | null,
+): PageSectionsReadResult | PageSectionsJumpResult {
+  const headings = [...document.querySelectorAll<HTMLElement>(selector)]
+    .filter(el => Boolean(el.innerText?.trim()) && el.getClientRects().length > 0);
+  const describe = (el: HTMLElement): SectionFingerprint => ({
+    level: Number(el.tagName[1]),
+    text: el.innerText.trim().slice(0, 200),
+  });
+
+  if (op === "read") {
+    return {
+      ok: true,
+      title: document.title,
+      text: (document.body?.innerText ?? "").slice(0, maxText),
+      sections: headings.slice(0, maxSections).map((el, index) => ({ index, ...describe(el) })),
+    };
+  }
+
+  const matches = (el: HTMLElement | undefined): boolean => {
+    if (!el || !expected) return false;
+    const actual = describe(el);
+
+    return actual.level === expected.level && actual.text === expected.text;
+  };
+  let target = headings[sectionIndex];
+
+  if (expected && !matches(target)) {
+    const exact = headings.filter(el => matches(el));
+
+    if (exact.length === 1) target = exact[0];
+    else return { ok: false, reason: target ? "shifted" : "missing" };
+  }
+
+  if (!target) return { ok: false, reason: "missing" };
+  target.scrollIntoView({ block: "start" });
+
+  return { ok: true, matched: true };
+}
+
 async function inPage<Args extends unknown[], Result>(tabId: number, documentId: string, func: (...args: Args) => Result, args: Args): Promise<Result | undefined> {
   const [frame] = await chrome.scripting.executeScript({ target: { tabId, documentIds: [documentId] }, func: func as (...args: unknown[]) => unknown, args });
 
@@ -67,6 +131,9 @@ async function inPage<Args extends unknown[], Result>(tabId: number, documentId:
 }
 
 export function registerToolPage(isPanel: (sender: chrome.runtime.MessageSender) => boolean): void {
+  chrome.tabs?.onRemoved?.addListener(tabId => {
+    lastSectionsByTab.delete(tabId);
+  });
   chrome.runtime.onMessage.addListener((raw: unknown, sender, respond) => {
     const message = raw as Partial<ToolPageRequest> | undefined;
 
@@ -85,29 +152,27 @@ export function registerToolPage(isPanel: (sender: chrome.runtime.MessageSender)
       }
 
       if (message.action === "read") {
-        const value = await inPage(tabId, current.documentId, (selector: string, maxText: number, maxSections: number) => ({
-          title: document.title,
-          text: (document.body?.innerText ?? "").slice(0, maxText),
-          sections: [...document.querySelectorAll<HTMLElement>(selector)].filter(el => el.innerText?.trim() && el.getClientRects().length > 0).slice(0, maxSections).map((el, index) => ({ index, level: Number(el.tagName[1]), text: el.innerText.trim().slice(0, 200) })),
-        }), [HEADINGS, MAX_PAGE_TEXT, MAX_SECTIONS]);
+        const result = await inPage(tabId, current.documentId, pageSectionsInDocument, [HEADINGS, "read", MAX_PAGE_TEXT, MAX_SECTIONS, 0, null]) as PageSectionsReadResult | undefined;
 
-        if (!value) throw new Error("没有读到页面");
-        respond({ ok: true, value });
+        if (!result?.ok) throw new Error("没有读到页面");
+        lastSectionsByTab.set(tabId, {
+          documentId: current.documentId,
+          sections: result.sections.map(({ level, text }) => ({ level, text })),
+        });
+        respond({ ok: true, value: { title: result.title, text: result.text, sections: result.sections } });
 
         return;
       }
 
       if (message.action === "jump") {
         if (!Number.isInteger(message.section) || message.section! < 0) throw new Error("请求无效");
-        const moved = await inPage(tabId, current.documentId, (selector: string, section: number) => {
-          // WHY: 过滤条件要和读取时一模一样，序号才对得上；注入页面的函数不能引用外面的变量。
-          const el = [...document.querySelectorAll<HTMLElement>(selector)].filter(item => item.innerText?.trim() && item.getClientRects().length > 0)[section];
-          if (!el) return false;
-          el.scrollIntoView({ block: "start" });
-          return true;
-        }, [HEADINGS, message.section!]);
+        const cached = lastSectionsByTab.get(tabId);
+        const expected = cached?.documentId === current.documentId ? cached.sections[message.section!] ?? null : null;
+        const moved = await inPage(tabId, current.documentId, pageSectionsInDocument, [HEADINGS, "jump", MAX_PAGE_TEXT, MAX_SECTIONS, message.section!, expected]) as PageSectionsJumpResult | undefined;
 
-        if (!moved) throw new Error("页面上没有这一节");
+        if (!moved?.ok) {
+          throw new Error(moved?.reason === "shifted" ? "页面标题位置已变动，请重新读取后再跳" : "页面上没有这一节");
+        }
         respond({ ok: true, value: { section: message.section } });
 
         return;

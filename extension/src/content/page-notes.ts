@@ -15,6 +15,7 @@ import {
 } from '../shared/page-notes-store.js';
 import type { ReadingRecord } from '../shared/reading-state.js';
 import { PAPER_TOKENS } from './ask-styles.js';
+import { MOTION_CSS_VARS } from '../shared/motion-tokens.js';
 
 export const NOTE_ATTR = 'data-sideagent-note';
 
@@ -33,8 +34,10 @@ const INSIDE = new Set(['LI', 'DD', 'DT', 'TD', 'FIGCAPTION']);
 const FLOW = new Set(['block', 'flow-root', 'list-item', 'table-cell']);
 
 const NOTE_STYLES = `${PAPER_TOKENS}
+:host { ${MOTION_CSS_VARS} }
 * { box-sizing: border-box; }
-.note { position: relative; padding-left: 12px; border-left: 2px solid var(--mark); overflow-wrap: anywhere; animation: note-in .3s var(--ease-out) both; }
+.note { position: relative; padding-left: 12px; border-left: 2px solid var(--mark); overflow-wrap: anywhere; animation: note-in .3s var(--ease-out) both; transition: opacity var(--d-state) var(--e-exit); }
+:host([data-bys-guide-yield="1"]) .note { opacity: .34; }
 .note.margin { position: absolute; left: 0; top: 0; width: ${NOTE_WIDTH}px; padding-left: 10px; font: var(--t-ui)/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; letter-spacing: normal; text-align: start; }
 .label { display: block; margin-bottom: 2px; font-weight: 600; }
 .text { color: color-mix(in srgb, currentColor 76%, transparent); }
@@ -72,7 +75,7 @@ const NOTE_STYLES = `${PAPER_TOKENS}
 @keyframes note-in { from { opacity: 0; transform: translateY(-3px); } }
 @keyframes word-in { from { opacity: 0; } }
 @keyframes thinking { 50% { transform: scale(1.25); } }
-@media (prefers-reduced-motion: reduce) { .note, .text .fresh, .text.thinking::before { animation: none; } .acts { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .note, .text .fresh, .text.thinking::before { animation: none; } .note, .acts { transition: none; } }
 `;
 
 interface Note {

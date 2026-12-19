@@ -2149,8 +2149,17 @@ installPhase2Bridge();
     if (firstBlock?.isConnected) cursorAsk.resumeMultiFrom(firstBlock);
   });
 
+  const onNavigateEvent = () => { queueMicrotask(navigation); };
+  const navApi = (window as unknown as {
+    navigation?: {
+      addEventListener?: (type: string, listener: EventListener, options?: AddEventListenerOptions) => void;
+    };
+  }).navigation;
   window.addEventListener('popstate', navigation, { signal });
-  const navigationTimer = setInterval(navigation, 1000);
+  window.addEventListener('hashchange', navigation, { signal });
+  navApi?.addEventListener?.('navigate', onNavigateEvent, { signal });
+  navApi?.addEventListener?.('currententrychange', navigation, { signal });
+  const navigationTimer = setInterval(navigation, 5000);
   chrome.runtime.onMessage.addListener(raw => {
     if (retired()) {
       return;

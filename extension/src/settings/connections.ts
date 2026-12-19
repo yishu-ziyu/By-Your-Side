@@ -73,15 +73,29 @@ export function readConnectionChecks(stored: Record<string, unknown>): Map<strin
 
 const ROLE_KEYS = [INPROC_CONFIG_KEY, INPROC_FAST_CONFIG_KEY, INPROC_BACKUP_CONFIG_KEY];
 
+const CREDENTIAL_VERIFICATION_KEYS = new Set(['settingsVerificationId']);
+
+function canonicalCredentialValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalCredentialValue);
+  if (!value || typeof value !== 'object') return value;
+
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !CREDENTIAL_VERIFICATION_KEYS.has(key))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => [key, canonicalCredentialValue(item)]),
+  );
+}
+
 export function credentialContents(value: unknown, sameAccount = false): string {
-  if (!value || typeof value !== 'object') return '';
-  const fields = Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'settingsVerificationId'));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const fields = canonicalCredentialValue(value) as Record<string, unknown>;
+
   if (sameAccount && fields.type === 'oauth' && typeof fields.accountId === 'string' && fields.accountId) {
     return JSON.stringify({ type: fields.type, accountId: fields.accountId });
   }
-  return JSON.stringify(fields, (_key, value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
-    : value);
+
+  return JSON.stringify(fields);
 }
 
 export async function credentialFingerprint(value: unknown): Promise<string> {
