@@ -52,7 +52,7 @@ export function describeSavedToolCapabilities(
 ): string {
   const inferred = inferSavedToolCapabilities(tool.html, tool.pageSurface);
   const pageSurface = tool.pageSurface ?? inferred.pageSurface;
-  const canJump = typeof tool.canJump === "boolean" ? tool.canJump : tool.canSeek === true;
+  const canJump = typeof tool.canJump === "boolean" ? tool.canJump : (tool.canSeek === true || inferred.canJump);
 
   if (pageSurface === "page") {
     const sep = style === "menu" ? "，" : "；";

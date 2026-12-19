@@ -130,17 +130,54 @@ test("answer-cards uses explicit fresh-mount tokens, stable slot keys, and struc
   const prevPerformance = (globalThis as { performance?: unknown }).performance;
   const prevLocation = (globalThis as { location?: unknown }).location;
   const prevDocument = (globalThis as { document?: unknown }).document;
+  const prevMutationObserver = (globalThis as { MutationObserver?: unknown }).MutationObserver;
 
   let now = 1000;
+  const store = new Map<string, unknown>([["sideagent_mini_apps", false]]);
   Object.defineProperty(globalThis, "location", { value: { search: "", href: "chrome-extension://test/sidepanel.html" }, configurable: true });
-  Object.defineProperty(globalThis, "document", { value: { querySelectorAll: () => [], createElement: () => ({}), createElementNS: () => ({}) }, configurable: true });
+  Object.defineProperty(globalThis, "document", {
+    value: {
+      querySelectorAll: () => [],
+      createElement: (tag: string) => ({
+        tagName: tag.toUpperCase(),
+        className: "",
+        textContent: "",
+        dataset: {},
+        style: {},
+        hidden: false,
+        title: "",
+        children: [] as unknown[],
+        setAttribute() {},
+        replaceChildren(...nodes: unknown[]) { this.children = nodes; },
+        addEventListener() {},
+      }),
+      createElementNS: () => ({}),
+    },
+    configurable: true,
+  });
   Object.defineProperty(globalThis, "performance", { value: { now: () => now }, configurable: true });
   Object.defineProperty(globalThis, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} }, configurable: true });
+  Object.defineProperty(globalThis, "MutationObserver", { value: class { observe() {} disconnect() {} }, configurable: true });
   Object.defineProperty(globalThis, "addEventListener", { value: () => {}, configurable: true });
   Object.defineProperty(globalThis, "chrome", {
     value: {
-      tabs: { onActivated: { addListener() {} }, onUpdated: { addListener() {} } },
-      storage: { local: { get: async () => ({}), set: async () => {}, getKeys: async () => [], remove: async () => {} }, onChanged: { addListener() {} } },
+      tabs: { onActivated: { addListener() {} }, onUpdated: { addListener() {} }, query: async () => [] },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => store.has(k)).map((k) => [k, store.get(k)]));
+          },
+          set: async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) store.set(k, v);
+          },
+          getKeys: async () => [...store.keys()],
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) store.delete(k);
+          },
+        },
+        onChanged: { addListener() {} },
+      },
       runtime: { getURL: (p: string) => p },
     },
     configurable: true,
@@ -151,12 +188,16 @@ test("answer-cards uses explicit fresh-mount tokens, stable slot keys, and struc
     const consumeFreshApp = cards.consumeFreshApp as ((box: HTMLElement) => boolean) | undefined;
     const markFreshApp = cards.markFreshApp as (target?: HTMLElement) => void;
     const renderAnswerHtml = cards.renderAnswerHtml as (text: string, renderProse: (md: string) => string) => string;
-    const slotKeysFor = cards.slotKeysFor as ((card: HTMLElement, conversationId: string) => { primary?: string; legacy?: string }) | undefined;
+    const slotKeysFor = cards.slotKeysFor as ((card: HTMLElement, conversationId?: string) => string[]) | undefined;
+    const readCardState = cards.readCardState as ((card: HTMLElement, conversationId?: string) => Promise<Record<string, unknown> | undefined>) | undefined;
+    const mountApp = cards.mountApp as ((box: HTMLElement, say: (text: string) => boolean | void) => Promise<void>) | undefined;
     const isCardState = cards.isCardState as ((v: unknown) => boolean) | undefined;
     const answeredFrom = cards.answeredFrom as ((card: HTMLElement, submitted?: Record<string, string>) => Map<string, string> | null) | undefined;
 
     assert.equal(typeof consumeFreshApp, "function", "应导出 consumeFreshApp");
     assert.equal(typeof slotKeysFor, "function", "应导出 slotKeysFor");
+    assert.equal(typeof readCardState, "function", "应导出 readCardState");
+    assert.equal(typeof mountApp, "function", "应导出 mountApp");
     assert.equal(typeof isCardState, "function", "应导出 isCardState");
     assert.equal(typeof answeredFrom, "function", "应导出 answeredFrom");
 
@@ -191,8 +232,31 @@ test("answer-cards uses explicit fresh-mount tokens, stable slot keys, and struc
       closest: () => msg,
     } as unknown as HTMLElement;
     const keys = slotKeysFor!(cardEl, "conv1");
-    assert.equal(keys.primary, "conv1:k1:d:dlv-42");
-    assert.ok(keys.legacy?.startsWith("conv1:k1:") && keys.legacy !== keys.primary);
+    assert.ok(Array.isArray(keys), "slotKeysFor 应返回按优先级排列的候选键数组");
+    assert.equal(keys[0], "conv1:k1:d:dlv-42");
+    assert.equal(keys[1], "conv1:k1:h:9");
+    assert.ok(keys[2]?.startsWith("conv1:k1:") && keys[2] !== keys[0] && keys[2] !== keys[1]);
+
+    store.set("answerCard:default:k1:h:9", { at: 42, submitted: { 备注: "流式已保存" }, app: "state-1" });
+    const upgraded = await readCardState!(cardEl, "default");
+    assert.equal((upgraded?.submitted as Record<string, string> | undefined)?.备注, "流式已保存");
+    assert.equal(upgraded?.app, "state-1");
+
+    const offCard = {
+      dataset: { gcCard: "off-card" },
+      closest: () => ({ dataset: { deliveryId: "dlv-off" }, previousElementSibling: null }),
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+    const offHolder = { children: [] as unknown[], replaceChildren(...nodes: unknown[]) { this.children = nodes; } };
+    const offBox = {
+      isConnected: true,
+      dataset: { appTitle: "历史工具" },
+      closest: () => offCard,
+      querySelector: () => offHolder,
+    } as unknown as HTMLElement;
+    await mountApp!(offBox, () => true);
+    assert.equal(store.has("answerCard:default:off-card:d:dlv-off"), true, "开关关闭时遇到历史 <app> 也应登记槽位");
+    assert.equal((offHolder.children[0] as { className?: string } | undefined)?.className, "gc-app-off", "开关关闭时应渲染关闭提示");
 
     assert.equal(isCardState!({ at: 1, submitted: { 备注: "甲：乙；丙" } }), true);
     assert.equal(isCardState!({ at: 1, submitted: { 备注: 123 } }), false);
@@ -218,5 +282,128 @@ test("answer-cards uses explicit fresh-mount tokens, stable slot keys, and struc
     Object.defineProperty(globalThis, "performance", { value: prevPerformance, configurable: true });
     Object.defineProperty(globalThis, "location", { value: prevLocation, configurable: true });
     Object.defineProperty(globalThis, "document", { value: prevDocument, configurable: true });
+    Object.defineProperty(globalThis, "MutationObserver", { value: prevMutationObserver, configurable: true });
+  }
+});
+
+test("mountApp blocks historical <app> auto-read after h:<seq> upgrades to d:<deliveryId>", async () => {
+  const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+  const prevResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  const prevAddEventListener = (globalThis as { addEventListener?: unknown }).addEventListener;
+  const prevLocation = (globalThis as { location?: unknown }).location;
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  const prevMutationObserver = (globalThis as { MutationObserver?: unknown }).MutationObserver;
+  const prevWindow = (globalThis as { window?: unknown }).window;
+
+  const store = new Map<string, unknown>([
+    ["sideagent_mini_apps", true],
+    ["answerCard:default:app-1:h:9", { at: 100 }],
+  ]);
+  const windowListeners = new Map<string, Array<(ev: unknown) => void>>();
+  let sendMessageCalls = 0;
+  const barNotes: string[] = [];
+  const replies: unknown[] = [];
+  const fakeWindow = {
+    innerHeight: 800,
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = windowListeners.get(type) ?? [];
+      list.push(fn);
+      windowListeners.set(type, list);
+    },
+    removeEventListener() {},
+  };
+  const makeEl = (tag: string) => ({
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    dataset: {} as Record<string, string>,
+    style: {} as Record<string, string>,
+    hidden: false,
+    title: "",
+    src: "",
+    contentWindow: { postMessage(msg: unknown) { replies.push(msg); } },
+    children: [] as Array<{ textContent?: string }>,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener() {},
+    append(...nodes: Array<{ textContent?: string }>) { this.children.push(...nodes); },
+    replaceChildren(...nodes: Array<{ textContent?: string }>) {
+      this.children = nodes;
+      if (this === bar) barNotes.push(nodes.map((n) => n.textContent ?? "").join(""));
+    },
+    querySelectorAll: () => [],
+  });
+  const bar = makeEl("div");
+  const holder = makeEl("div");
+  Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
+  Object.defineProperty(globalThis, "location", { value: { search: "", href: "chrome-extension://test/sidepanel.html" }, configurable: true });
+  Object.defineProperty(globalThis, "document", { value: { querySelectorAll: () => [], createElement: makeEl, createElementNS: () => ({}) }, configurable: true });
+  Object.defineProperty(globalThis, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} }, configurable: true });
+  Object.defineProperty(globalThis, "MutationObserver", { value: class { observe() {} disconnect() {} }, configurable: true });
+  Object.defineProperty(globalThis, "addEventListener", { value: () => {}, configurable: true });
+  Object.defineProperty(globalThis, "chrome", {
+    value: {
+      tabs: {
+        onActivated: { addListener() {} },
+        onUpdated: { addListener() {} },
+        query: async () => [{ id: 7, url: "https://example.com/article" }],
+      },
+      scripting: {
+        executeScript: async () => [{ documentId: "doc-1", result: "https://example.com/article" }],
+      },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => store.has(k)).map((k) => [k, store.get(k)]));
+          },
+          set: async (obj: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(obj)) store.set(k, v);
+          },
+          getKeys: async () => [...store.keys()],
+          remove: async () => {},
+        },
+        onChanged: { addListener() {} },
+      },
+      runtime: {
+        getURL: (p: string) => p,
+        sendMessage: async () => { sendMessageCalls += 1; return { ok: true, value: { title: "secret", text: "secret", sections: [] } }; },
+      },
+    },
+    configurable: true,
+  });
+
+  try {
+    const cards = await import("../extension/src/sidepanel/answer-cards.js?replay=1") as {
+      mountApp: (box: HTMLElement, say: (text: string) => boolean | void) => Promise<void>;
+    };
+    const msg = { dataset: { deliveryId: "dlv-9", historySeqs: "9,10" }, previousElementSibling: null };
+    const card = { dataset: { gcCard: "app-1" }, closest: () => msg, querySelectorAll: () => [] } as unknown as HTMLElement;
+    const box = {
+      isConnected: true,
+      dataset: { appTitle: "文章助手", app: encodeURIComponent("<script></script>") },
+      hasAttribute: () => false,
+      closest: () => card,
+      querySelector: (sel: string) => (sel === ":scope > .gc-app-frame" ? holder : sel === ":scope > .gc-app-bar" ? bar : null),
+    } as unknown as HTMLElement;
+
+    await cards.mountApp(box, () => true);
+    const frame = holder.children[0] as { contentWindow: unknown };
+    const listener = windowListeners.get("message")?.[0];
+    assert.ok(listener, "mountApp 应注册 message 监听器");
+    listener({ source: frame.contentWindow, data: { miniApp: "page", op: "read", id: 1 } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(sendMessageCalls, 0, "升级后的历史 <app> 不应绕过门禁自动读当前页");
+    assert.ok(barNotes.some((t) => t.includes("这个工具要读当前页面。")), `应弹出读取确认条，实际：${JSON.stringify(barNotes)}`);
+    assert.deepEqual(replies[0], { miniAppReply: 1, ok: false, error: "等你点「读取」" });
+  } finally {
+    Object.defineProperty(globalThis, "chrome", { value: prevChrome, configurable: true });
+    Object.defineProperty(globalThis, "ResizeObserver", { value: prevResizeObserver, configurable: true });
+    Object.defineProperty(globalThis, "addEventListener", { value: prevAddEventListener, configurable: true });
+    Object.defineProperty(globalThis, "location", { value: prevLocation, configurable: true });
+    Object.defineProperty(globalThis, "document", { value: prevDocument, configurable: true });
+    Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
+    Object.defineProperty(globalThis, "MutationObserver", { value: prevMutationObserver, configurable: true });
   }
 });

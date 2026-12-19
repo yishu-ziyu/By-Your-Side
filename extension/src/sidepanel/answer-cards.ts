@@ -606,49 +606,38 @@ const currentUserTurn = () => [...document.querySelectorAll("#messages .msg.user
 let actionRevision = 0;
 export const invalidateAppActions = (): void => { actionRevision += 1; };
 
-const slots = new WeakMap<HTMLElement, string>();
-
 const submittedStates = new WeakMap<HTMLElement, Record<string, string>>();
 
-function slotAnchorOf(card: HTMLElement): string | undefined {
-  const msg = card.closest<HTMLElement>(".msg");
-  if (!msg) return undefined;
-  const deliveryId = msg.dataset.deliveryId?.trim();
-  if (deliveryId) return `d:${deliveryId}`;
-  const msgId = msg.dataset.messageId?.trim() || msg.dataset.msgId?.trim();
-  if (msgId) return `m:${msgId}`;
-  const seq = msg.dataset.seq?.trim();
-  if (seq) return `s:${seq}`;
-  const firstHistorySeq = msg.dataset.historySeqs?.split(",").map((part) => part.trim()).find((part) => /^\d+$/.test(part) && Number(part) > 0);
-  if (firstHistorySeq) return `h:${firstHistorySeq}`;
-
-  return undefined;
-}
-
-export function slotKeysFor(card: HTMLElement, conversationId = conversationOf()): { primary?: string; legacy?: string } {
+export function slotKeysFor(card: HTMLElement, conversationId = conversationOf()): string[] {
   const key = card.dataset.gcCard;
 
-  if (!key) return {};
+  if (!key) return [];
+  const msg = card.closest<HTMLElement>(".msg");
+  const anchors: string[] = [];
+
+  if (msg) {
+    const deliveryId = msg.dataset.deliveryId?.trim();
+    const msgId = msg.dataset.messageId?.trim() || msg.dataset.msgId?.trim();
+    const seq = msg.dataset.seq?.trim();
+    const firstHistorySeq = msg.dataset.historySeqs?.split(",").map((part) => part.trim()).find((part) => /^\d+$/.test(part) && Number(part) > 0);
+
+    if (deliveryId) anchors.push(`d:${deliveryId}`);
+    if (msgId) anchors.push(`m:${msgId}`);
+    if (seq) anchors.push(`s:${seq}`);
+    if (firstHistorySeq) anchors.push(`h:${firstHistorySeq}`);
+  }
   let asked = "";
 
-  for (let el = card.closest(".msg")?.previousElementSibling; el; el = el.previousElementSibling) {
+  for (let el = msg?.previousElementSibling; el; el = el.previousElementSibling) {
     if (el.matches(".msg.user")) { asked = el.textContent ?? ""; break; }
   }
-  const legacy = `${conversationId}:${key}:${digest(asked)}`;
-  const anchor = slotAnchorOf(card);
+  anchors.push(digest(asked));
 
-  return { primary: anchor ? `${conversationId}:${key}:${anchor}` : legacy, legacy };
+  return [...new Set(anchors.map((anchor) => `${conversationId}:${key}:${anchor}`))];
 }
 
 function slotOf(card: HTMLElement): string | undefined {
-  const known = slots.get(card);
-
-  if (known) return known;
-  const { primary } = slotKeysFor(card);
-
-  if (primary) slots.set(card, primary);
-
-  return primary;
+  return slotKeysFor(card)[0];
 }
 
 const MAX_SAVED = 300;
@@ -668,19 +657,23 @@ export function isCardState(v: unknown): v is CardState {
     && (checks === undefined || (Array.isArray(checks) && checks.every((n) => Number.isInteger(n))));
 }
 
-async function readState(card: HTMLElement): Promise<CardState | undefined> {
-  const { primary, legacy } = slotKeysFor(card);
-  const slot = slots.get(card) ?? primary;
+export async function readCardState(card: HTMLElement, conversationId = conversationOf()): Promise<CardState | undefined> {
+  const keys = slotKeysFor(card, conversationId);
 
-  if (!slot) return undefined;
-  const raw = (await chrome.storage.local.get(STATE_PREFIX + slot).catch(() => ({})) as Record<string, unknown>)[STATE_PREFIX + slot];
+  if (!keys.length) return undefined;
+  const storageKeys = keys.map((key) => STATE_PREFIX + key);
+  const stored = await chrome.storage.local.get(storageKeys).catch(() => ({})) as Record<string, unknown>;
 
-  if (isCardState(raw)) return raw;
-  if (!legacy || legacy === slot) return undefined;
-  const fallback = (await chrome.storage.local.get(STATE_PREFIX + legacy).catch(() => ({})) as Record<string, unknown>)[STATE_PREFIX + legacy];
+  for (const storageKey of storageKeys) {
+    const raw = stored[storageKey];
 
-  return isCardState(fallback) ? fallback : undefined;
+    if (isCardState(raw)) return raw;
+  }
+
+  return undefined;
 }
+
+const readState = (card: HTMLElement): Promise<CardState | undefined> => readCardState(card);
 
 async function trimStates(): Promise<void> {
   const keys = (await chrome.storage.local.getKeys().catch(() => [])).filter((k) => k.startsWith(STATE_PREFIX));
@@ -1118,7 +1111,7 @@ function appBar(box: HTMLElement, text: string, action?: { label: string; run: (
   bar.hidden = false;
 }
 
-async function mountApp(box: HTMLElement, say: (text: string) => boolean | void): Promise<void> {
+export async function mountApp(box: HTMLElement, say: (text: string) => boolean | void): Promise<void> {
   const ticket = Symbol("mount");
   const current = () => box.isConnected && mountTickets.get(box) === ticket;
 
@@ -1132,10 +1125,12 @@ async function mountApp(box: HTMLElement, say: (text: string) => boolean | void)
   if (!card || !holder) return;
 
   const on = await readMiniAppsOn();
+  const saved = await readState(card);
 
   if (!current()) return;
 
   if (!on) {
+    if (!saved) save(card);
     const off = document.createElement("p");
     off.className = "gc-app-off";
     off.textContent = `这条回答里有一个界面「${title}」。在「设置 → 实验功能」打开「回答里的可操作界面」后显示。`;
@@ -1143,7 +1138,6 @@ async function mountApp(box: HTMLElement, say: (text: string) => boolean | void)
 
     return;
   }
-  const saved = await readState(card);
   const target = await appPage();
   const conversation = conversationOf();
 

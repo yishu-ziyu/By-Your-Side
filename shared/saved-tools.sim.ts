@@ -26,6 +26,7 @@ test("SavedTool distinguishes article page tools from video caption tools and pr
   assert.equal(describe!({ html: articleReadHtml, canSeek: false }, "form"), "读当前页面的文字");
   assert.equal(describe!({ html: articleReadHtml, canSeek: false }, "menu"), "读当前页面的文字");
   assert.equal(describe!({ html: articleJumpHtml, canSeek: true }, "form"), "读当前页面的文字；你点一节时跳到那一节");
+  assert.equal(describe!({ html: articleJumpHtml, canSeek: false }, "form"), "读当前页面的文字；你点一节时跳到那一节");
   assert.equal(describe!({ html: articleJumpHtml, canSeek: false, pageSurface: "page", canJump: true }, "menu"), "读当前页面的文字，你点一节时跳到那一节");
   assert.equal(describe!({ html: captionReadHtml, canSeek: false }, "form"), "读当前视频的字幕");
   assert.equal(describe!({ html: captionSeekHtml, canSeek: true }, "form"), "读当前视频的字幕；你点一句时让视频跳转");
