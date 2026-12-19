@@ -399,9 +399,13 @@ test("B2: promptHandbackAfterStop 追加 @ 标签页文本后仍按锚点核销 
   assert.equal(session.hasCorrectionWaiting(), false, "追加尾部文本后 pendingCorrections 必须核销");
 });
 
-test("B3: js 只读本体统一（无 Excalidraw 写提示、不被写权限连坐、不计入写入与输入值）", async () => {
-  assert.equal(siteHintFor("https://excalidraw.com/"), null);
-  assert.equal(siteHintFor("https://app.excalidraw.com/"), null);
+test("B3: js 只读本体统一（Excalidraw 提示词禁止 js 副作用写操作、js 不被写权限连坐且不计入写入）", async () => {
+  const hint = siteHintFor("https://excalidraw.com/");
+  assert.ok(hint);
+  assert.match(hint.text, /# Site hint \(excalidraw\.com\)/);
+  assert.equal(/__reactFiber|ClipboardEvent|async\s*\(\s*\)\s*=>/.test(hint.text), false);
+  assert.ok(siteHintFor("https://app.excalidraw.com/"));
+  assert.equal(siteHintFor("https://example.com/"), null);
 
   const rpc = new ToolRpc(frame => {
     if (frame.type === "tool_call") queueMicrotask(() => rpc.handleResult(frame.id, true, { value: 42 }, undefined, "executed"));
