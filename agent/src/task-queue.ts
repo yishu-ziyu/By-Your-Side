@@ -19,6 +19,17 @@ export const isMerged = (job: QueuedTask): boolean => job.separatePhase === 'mer
 
 const STOPPED = '扩展后台重启，这件事停下了，还没做完。';
 
+function receiptPhaseOf(phase: QueuedTask['separatePhase']): NonNullable<TaskReceipt['separatePhase']> {
+  return phase === 'merged' ? 'merged' : phase === 'interrupted' ? 'stopped' : 'active';
+}
+
+function queuePhaseFromReceipt(receipt: TaskReceipt): QueuedTask['separatePhase'] {
+  if (receipt.separatePhase === 'merged') return 'merged';
+  if (receipt.separatePhase === 'stopped') return 'interrupted';
+  if (receipt.separatePhase === 'active') return 'open';
+  return receipt.message === MERGED ? 'merged' : receipt.message === STOPPED ? 'interrupted' : 'open';
+}
+
 export interface TaskQueuePersistence {
   load(): readonly unknown[];
   save(jobs: QueuedTask[]): void;
@@ -88,21 +99,21 @@ export class TaskQueue {
   }
   private restore(job: QueuedTask) {
     const updatedAt = Date.now();
-    job.separatePhase ??= job.receipt.message === MERGED ? 'merged' : job.receipt.message === STOPPED ? 'interrupted' : 'open';
+    job.separatePhase ??= queuePhaseFromReceipt(job.receipt);
 
     if (job.state === 'queued') {
       job.separatePhase = 'open';
       job.state = 'suspended';
       job.receipt.taskState = 'interrupted';
-      job.receipt = { ...job.receipt, status: 'queued', message: '连接已重启，这项待办尚未启动；原要求已保留，明确继续后才重新安排。', updatedAt };
+      job.receipt = { ...job.receipt, status: 'queued', separatePhase: 'active', message: '连接已重启，这项待办尚未启动；原要求已保留，明确继续后才重新安排。', updatedAt };
     }
     else if (['starting', 'running'].includes(job.state)) {
       job.state = 'unknown';
       job.receipt.taskState = 'interrupted';
       job.separatePhase = job.request.originConversationId && job.request.source === 'text' ? 'interrupted' : 'open';
       job.receipt = job.separatePhase === 'interrupted'
-        ? { ...job.receipt, status: 'unknown', message: STOPPED, updatedAt }
-        : { ...job.receipt, status: 'unknown', message: '连接已重启，这项要求已保留；请核对后重新安排，不会自动重做。', updatedAt };
+        ? { ...job.receipt, status: 'unknown', separatePhase: 'stopped', message: STOPPED, updatedAt }
+        : { ...job.receipt, status: 'unknown', separatePhase: 'active', message: '连接已重启，这项要求已保留；请核对后重新安排，不会自动重做。', updatedAt };
     }
 
     this.jobs.set(job.request.conversationId, job);
@@ -170,6 +181,7 @@ export class TaskQueue {
       return { ...base, status: 'rejected', message: '待办已满，这项要求尚未接收；可以先取消一项待办。' };
     }
 
+    base.separatePhase = 'active';
     const job: QueuedTask = { request: structuredClone(request), title, state: 'queued', receipt: base, separatePhase: 'open' };
     this.jobs.set(request.conversationId, job);
 
@@ -272,19 +284,21 @@ export class TaskQueue {
     const job = this.get(id);
 
     if (!job?.request.originConversationId || isMerged(job)) return;
+    const nextPhase: QueuedTask['separatePhase'] = 'merged' in outcome ? 'merged' : 'failed' in outcome ? 'open' : job.separatePhase;
+    const receiptPhase = receiptPhaseOf(nextPhase);
     const receipt: TaskReceipt = 'text' in outcome
-      ? { ...job.receipt, status: 'accepted', result: { text: outcome.text.slice(0, 14000), at: Date.now() }, updatedAt: Date.now() }
-      : 'merged' in outcome ? { ...job.receipt, action: 'start', status: 'applied', message: MERGED, updatedAt: Date.now() }
-        : { ...job.receipt, status: 'failed', message: outcome.failed, updatedAt: Date.now() };
-    if (receipt.status === job.receipt.status && receipt.message === job.receipt.message && receipt.result?.text === job.receipt.result?.text) return;
-    this.update(job, { receipt, separatePhase: 'merged' in outcome ? 'merged' : 'failed' in outcome ? 'open' : job.separatePhase });
+      ? { ...job.receipt, status: 'accepted', separatePhase: receiptPhase, result: { text: outcome.text.slice(0, 14000), at: Date.now() }, updatedAt: Date.now() }
+      : 'merged' in outcome ? { ...job.receipt, action: 'start', status: 'applied', separatePhase: 'merged', message: MERGED, updatedAt: Date.now() }
+        : { ...job.receipt, status: 'failed', separatePhase: 'active', message: outcome.failed, updatedAt: Date.now() };
+    if (receipt.status === job.receipt.status && receipt.message === job.receipt.message && receipt.result?.text === job.receipt.result?.text && receipt.separatePhase === job.receipt.separatePhase) return;
+    this.update(job, { receipt, separatePhase: nextPhase });
     this.options.changed(job);
   }
 
   applyControl(id: string, receipt: TaskReceipt): void {
     const job = this.get(id);
     if (!job || !['accepted','applied','queued'].includes(receipt.status)) return;
-    const next = {...job.receipt,taskId:receipt.taskId ?? job.receipt.taskId,runId:receipt.runId,updatedAt:receipt.updatedAt};
+    const next = {...job.receipt,taskId:receipt.taskId ?? job.receipt.taskId,runId:receipt.runId,separatePhase:'active' as const,updatedAt:receipt.updatedAt};
     if (receipt.action === 'abort') {
       delete next.result;
       next.taskState = 'cancelled'; next.action = 'abort'; next.status = 'applied'; next.message = '已取消';
@@ -306,7 +320,7 @@ export class TaskQueue {
     const job = this.get(id);
 
     if (!job?.request.originConversationId || job.state !== 'unknown' || job.separatePhase !== 'interrupted') return;
-    this.update(job, { state: 'running', separatePhase: 'open', receipt: { ...job.receipt, status: 'accepted', message: `正在做：${job.title}`, updatedAt: Date.now() } });
+    this.update(job, { state: 'running', separatePhase: 'open', receipt: { ...job.receipt, status: 'accepted', separatePhase: 'active', message: `正在做：${job.title}`, updatedAt: Date.now() } });
     this.options.changed(job);
   }
 
@@ -365,7 +379,7 @@ export class TaskQueue {
           }
           const receipt = await this.options.execute(job.request);
           if (this.get(job.request.conversationId)?.state === 'cancelled') continue;
-          job.receipt = receipt;
+          job.receipt = receipt.separatePhase ? receipt : { ...receipt, separatePhase: receiptPhaseOf(job.separatePhase) };
 
           if (this.get(job.request.conversationId)?.state === 'starting') {
             if (job.receipt.status === 'accepted') {

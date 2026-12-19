@@ -932,10 +932,17 @@ app.classList.toggle("conversation-empty", conversationEmpty());
 
 mountComposerGlide(app, document.querySelector<HTMLElement>(".composer-dock-wrap")!, document.getElementById("starter")!, [app, messagesEl, document.getElementById("status-pill")!, sendBtn]);
 
-function upsertConversation(c: ConversationSummary): void {
-  if (conversations.get(c.id)?.state === "running" && c.state === "idle" && !c.checkpoint && c.id !== selectedConversationId) completedConversations.add(c.id);
+function isUntitledConversation(summary: Pick<ConversationSummary, "title" | "isUntitled">): boolean {
+  return summary.isUntitled ?? summary.title === "新会话"; // WHY: hardcode-ok 兼容旧存档缺失 isUntitled 字段时的未命名会话回退判断
+}
 
-  if (c.checkpoint) completedConversations.delete(c.id);
+function upsertConversation(c: ConversationSummary): void {
+  const prev = conversations.get(c.id);
+  if (c.id !== selectedConversationId && !c.checkpoint && (c.unread === true || (prev?.state === "running" && c.state === "idle"))) {
+    completedConversations.add(c.id);
+  }
+
+  if (c.checkpoint || c.unread === false) completedConversations.delete(c.id);
   conversations.set(c.id, c);
 
   if (c.id === selectedConversationId) noteRunStarted(c.runId);
@@ -1227,6 +1234,8 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
 
   if (id !== selectedConversationId) { cancelPendingKeySaves(); voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
   completedConversations.delete(id);
+  const currentSummary = conversations.get(id);
+  if (currentSummary?.unread) conversations.set(id, { ...currentSummary, unread: false });
   conversationMenu.hidden = true;
   conversationSwitcher.setAttribute("aria-expanded", "false");
 
@@ -1283,7 +1292,7 @@ function resolveBootSession(inheritedId: string, listKnown: boolean): void {
   if (!inherited && !listKnown && !noModel) return;
 
   const settled = inherited !== undefined && inheritedId !== rememberedConversation() && inherited.state === "idle" && !inherited.checkpoint
-    && inherited.title !== "新会话" && Date.now() - inherited.updatedAt > BOOT_IDLE_NEW_SESSION_MS;
+    && !isUntitledConversation(inherited) && Date.now() - inherited.updatedAt > BOOT_IDLE_NEW_SESSION_MS;
 
   if ((inherited && !settled) || (noModel && !goneRemembered)) {
     finishBootSession();

@@ -6,6 +6,7 @@ import type { TaskProgressSnapshot } from "../../shared/voice.js";
 import { GOAL_CHECK_BOOKKEEPING_TOOLS, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
 import { PageTrail } from "./goal-facts.js";
 import { citationEvidence } from './answer-sources.js';
+import { isHostControlMessageText } from './continue-policy.js';
 
 const replyAsShown = (text: string, sources?: AnswerSourceMap): string => answerMarkdown(text, sources);
 
@@ -128,7 +129,7 @@ export class GoalLedger {
       const content = message.content;
       const text = typeof content === "string" ? content : Array.isArray(content)
         ? content.map((part: unknown) => part && typeof part === "object" && "text" in part && typeof part.text === "string" ? part.text : "").join("\n") : "";
-      if (text && !text.startsWith("[GOAL CHECK]")) readWords(redactCredentialText(text), this.words);
+      if (text && !(message.role === "user" && isHostControlMessageText(text))) readWords(redactCredentialText(text), this.words);
     }
   }
 

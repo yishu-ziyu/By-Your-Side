@@ -4,13 +4,23 @@ const TRIGGER = /(?:我说|说到|提到|听到|一说|说起)\s*[“"「『]?([
 
 const URL = /https?:\/\/[^\s"'<>，。；、）)\]」”]+/gu;
 
-const plain = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+export function normalizeTriggerKey(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+}
+
+export function normalizeInterestTopic(raw: string): string {
+  return raw.trim().replace(/^(?:用户)?对|感兴趣$/gu, "").trim(); // WHY: hardcode-ok 与既有 interestText 存储格式「对<topic>感兴趣」保持一致
+}
+
+export function extractInterestTopic(text: string): string | null {
+  return /^对(.+)感兴趣$/su.exec(text)?.[1] ?? null; // WHY: hardcode-ok 兼容既有 MemoryEntry 中 interestText 的存储格式
+}
 
 export function parseSavedOpen(quote: string): SavedOpen | null {
   if (!/打开|open/i.test(quote) || /不要|别|不用|除了|除外|不包括|不含|except|don'?t|not\b/i.test(quote)) return null;
   const trigger = TRIGGER.exec(quote)?.[1]?.trim();
   const urls = [...new Set((quote.match(URL) ?? []).map(url => url.replace(/[.,]+$/, "")))].slice(0, 8);
-  if (!trigger || plain(trigger).length < 2 || !urls.length) return null;
+  if (!trigger || normalizeTriggerKey(trigger).length < 2 || !urls.length) return null;
   return { trigger, urls };
 }
 
@@ -18,7 +28,28 @@ const FILLER = /听说|据说|好像|似乎|刚刚|刚才|今天|又|了|啊|呀
 
 export function matchesSavedOpen(message: string, saved: SavedOpen): boolean {
   if (/https?:\/\//.test(message) || /记住|以后/.test(message)) return false;
-  const said = plain(message), trigger = plain(saved.trigger);
+  const said = normalizeTriggerKey(message), trigger = normalizeTriggerKey(saved.trigger);
   const at = said.indexOf(trigger);
   return at >= 0 && (said.slice(0, at) + said.slice(at + trigger.length)).replace(FILLER, "") === "";
+}
+
+export function matchSavedOpenEntry(
+  entry: { status: string; experience?: unknown; sourceQuote?: string; kind: string },
+  message: string,
+): SavedOpen | null {
+  if (entry.status !== "active" || entry.experience || !entry.sourceQuote || (entry.kind !== "profile" && entry.kind !== "method")) {
+    return null;
+  }
+  const saved = parseSavedOpen(entry.sourceQuote);
+  return saved && matchesSavedOpen(message, saved) ? saved : null;
+}
+
+export function reconcileSavedOpenQuote(
+  currentQuote: string | undefined,
+  previousText: string,
+  nextText: string,
+  maxChars: number,
+): string | undefined {
+  if (!currentQuote || nextText === previousText || !parseSavedOpen(currentQuote)) return currentQuote;
+  return parseSavedOpen(nextText) ? nextText.slice(0, maxChars) : undefined;
 }

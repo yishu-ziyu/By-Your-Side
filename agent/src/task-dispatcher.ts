@@ -12,7 +12,11 @@ const keyOf = (a: Pick<TaskActionRequest,'conversationId'|'requestId'>) => `${a.
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export class TaskActionRejected extends Error {
-  constructor(message: string, readonly allowNewConversation = false) { super(message); }
+  constructor(
+    message: string,
+    readonly allowNewConversation = false,
+    readonly busyConflict = allowNewConversation,
+  ) { super(message); }
 }
 
 export class TaskActionFailed extends Error {}
@@ -203,7 +207,7 @@ export class TaskDispatcher {
 
 return value?this.store.receipt(value):undefined;
   }
-  dispatch(request:TaskActionRequest, targetTitle:string, execute:()=>Promise<Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'>>>, options?:{deferredResume?:boolean; internal?:boolean}):Promise<TaskReceipt> {
+  dispatch(request:TaskActionRequest, targetTitle:string, execute:()=>Promise<Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'|'busyConflict'|'separatePhase'>>>, options?:{deferredResume?:boolean; internal?:boolean}):Promise<TaskReceipt> {
     const key=keyOf(request), fingerprint=hash(canonicalValue(request));
     const base:TaskReceipt={requestId:request.requestId,conversationId:request.conversationId,source:request.source,action:request.action,runId:request.expectedRunId,text:request.text??'',targetTitle,status:'unknown',message:'执行结果尚无法确认。',updatedAt:Date.now()};
 
@@ -242,7 +246,10 @@ return value?this.store.receipt(value):undefined;
       try { receipt={...base,...await execute(),updatedAt:Date.now()}; }
       catch(error) { receipt={...base,status:error instanceof TaskActionRejected?'rejected':error instanceof TaskActionFailed?'failed':'unknown',message:error instanceof TaskActionRejected||error instanceof TaskActionFailed?error.message:'执行结果尚无法确认；不会自动重做。',updatedAt:Date.now()};
 
- if (error instanceof TaskActionRejected && error.allowNewConversation && request.action === 'start') receipt.newConversationRequest = structuredClone(request); }
+      if (error instanceof TaskActionRejected && request.action === 'start') {
+        if (error.busyConflict) receipt.busyConflict = true;
+        if (error.allowNewConversation) receipt.newConversationRequest = structuredClone(request);
+      } }
 
       try { this.store.finish(key,{...record,pending:false,receipt}); }
       catch { return {...receipt,status:'unknown' as const,message:'请求结果未能保存，执行情况尚无法确认；不会自动重做。'}; }

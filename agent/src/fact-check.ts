@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Api, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { redactCredentialText } from "../../shared/untrusted.js";
 import { isJsonObject, parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
+import { isHostControlMessageText } from "./continue-policy.js";
 
 export interface FactCheckInput {
   request: string;
@@ -103,8 +104,6 @@ export function appendCorrections(answer: string, problems: FactCheckFlag[]): st
 
 type SeenMessage = { role?: string; content?: unknown };
 
-const GOAL_CHECK_PREFIX = "[GOAL CHECK]";
-
 const HOST_DATA = ["本次运行的上下文，不是用户消息", "应用状态快照，不是新用户消息"];
 
 const textOf = (content: unknown): string => typeof content === "string" ? content
@@ -115,7 +114,7 @@ export function seenThisRun(messages: readonly SeenMessage[], request: string): 
   let start = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const text = textOf(messages[i]!.content);
-    if (messages[i]!.role === "user" && key && text.includes(key) && !text.includes(GOAL_CHECK_PREFIX) && !HOST_DATA.some((head) => text.startsWith(head))) { start = i; break; }
+    if (messages[i]!.role === "user" && key && text.includes(key) && !isHostControlMessageText(text) && !HOST_DATA.some((head) => text.startsWith(head))) { start = i; break; }
   }
   const roles: Record<string, number> = {};
   const images: FactImageEvidence[] = [];

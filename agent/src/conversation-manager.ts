@@ -137,6 +137,15 @@ const TRANSIENT_STREAM_EVENTS: ReadonlySet<string> = new Set([
   "context_usage",
 ]);
 
+function isUntitledConversation(summary: Pick<ConversationSummary, "title" | "isUntitled">): boolean {
+  return summary.isUntitled ?? summary.title === "新会话"; // WHY: hardcode-ok 兼容旧存档缺失 isUntitled 字段时的未命名会话回退判断
+}
+
+function updateSummaryUnread(summary: ConversationSummary, prevState: ConversationSummary["state"], isSelected: boolean): void {
+  if (summary.state === "running") summary.unread = false;
+  else if (prevState === "running" && summary.state === "idle" && !summary.checkpoint && !isSelected) summary.unread = true;
+}
+
 export class ConversationManager {
   taskRecords = new TaskRecordStore();
   private readonly taskRecordLock = new InProcessLock();
@@ -144,6 +153,32 @@ export class ConversationManager {
   private readonly taskMutations = new Map<string,number>();
   private readonly skillDrafts = new Map<string, { id: string; plan: DemonstrationPlan; tabId: number; verified: boolean; checkingRepair?: true; original?: { id: string; source: string } }>();
   private readonly skillRuns = new Set<number>();
+  private selectedConversationId: string | null = null;
+
+  setSelectedConversation(id: string | null): void {
+    this.selectedConversationId = id;
+    if (id) this.markConversationRead(id);
+  }
+
+  markConversationRead(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.summary.unread) return;
+    entry.summary.unread = false;
+    this.store?.save(this.list());
+    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
+  }
+
+  renameConversation(id: string, title: string): ConversationSummary | undefined {
+    const entry = this.entries.get(id);
+    const clean = title.trim().slice(0, 120);
+    if (!entry || !clean) return undefined;
+    entry.summary.title = clean;
+    entry.summary.isUntitled = false;
+    entry.summary.updatedAt = Date.now();
+    this.store?.save(this.list());
+    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
+    return { ...entry.summary };
+  }
 
   private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
     await this.taskRecordLock.run(async () => {
@@ -338,7 +373,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
         this.pendingStarts.add(request.conversationId);
 
         try{
-          const entry=await this.create(request.conversationId,request.text?.slice(0,36)||'独立任务');
+          const entry=await this.create(request.conversationId,request.text?.slice(0,36)||'独立任务',undefined,false);
 
           if(this.lifecycle === "disposed"){entry.runtime.dispose();throw new TaskActionRejected('连接已关闭，任务未启动。');}
           if (this.taskQueue.get(request.conversationId)?.state !== 'starting') throw new TaskActionRejected('任务已取消或暂停，没有启动。');
@@ -368,7 +403,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
       }));
     }
 
-    return this.create(DEFAULT_CONVERSATION_ID, "新会话");
+    return this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
   }
   get(id: string): ConversationEntry | undefined { return this.entries.get(id); }
 
@@ -577,7 +612,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
       route.onInputDecision?.(false);
       if (!stillCurrent()) throw new TaskActionRejected('语音已结束或你正在说新指令，本句未发送。');
       this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
-      const entry = await this.create(pending.conversationId, pending.text.slice(0, 36));
+      const entry = await this.create(pending.conversationId, pending.text.slice(0, 36), undefined, false);
       this.emit({ type: 'conversation_updated', conversationId: entry.summary.id, conversation: { ...entry.summary } });
       const receipt = await this.dispatchTaskAction({
         requestId: route.requestId,
@@ -920,7 +955,8 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     journal[index]!.receipt = receipt;
     save();
     if (receipt.status !== 'queued' && receipt.status !== 'accepted' && receipt.status !== 'applied') {
-      if (action === 'start' && receipt.message.includes('另开会话') && route && stepCount === 1) { // WHY: hardcode-ok 保持重构前原有的另开会话回执识别
+      const isBusyConflict = receipt.busyConflict === true || (receipt.busyConflict === undefined && receipt.message.includes('另开会话')); // WHY: hardcode-ok 兼容旧版持久化回执缺失 busyConflict 字段时的回退识别
+      if (action === 'start' && isBusyConflict && route && stepCount === 1) {
         const proposal: VoiceProposal = {
           id: route.requestId,
           conversationId: 'voice-' + createHash('sha256').update(id + ':' + route.requestId).digest('hex').slice(0, 32),
@@ -1209,6 +1245,7 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
 
       if(!title||!entry||!progress||progress.snapshot().runId!==runId||entry.summary.title===title)return;
       entry.summary.title=title;
+      entry.summary.isUntitled=false;
       this.store?.save(this.list());
       this.emit({type:'conversation_updated',conversationId:id,conversation:{...entry.summary}});
     }).catch(()=>{}).finally(()=>{
@@ -1456,7 +1493,10 @@ return;}
     }
 
     this.taskQueue.bindRun(request.conversationId, acceptedRunId);
-    if (entry.summary.title === '新会话') entry.summary.title = (request.text ?? '').trim().slice(0, 36) || entry.summary.title;
+    if (isUntitledConversation(entry.summary)) {
+      entry.summary.title = (request.text ?? '').trim().slice(0, 36) || entry.summary.title;
+      entry.summary.isUntitled = false;
+    }
     this.publishRunIdentity(request.conversationId);
     this.pendingStarts.add(request.conversationId);
     setTimeout(() => { void this.completeQuickNavSwitch(request.conversationId, entry, tab, acceptedRunId); }, 0);
@@ -1556,8 +1596,10 @@ if(request.action==='resume'&&receipt.status==='queued')this.pumpTasks();
 return receipt;
     }
 
-    const currentTitle=this.entries.get(request.conversationId)?.summary.title;
-    const title = request.action==='start'&&currentTitle==='新会话' ? request.text?.trim().slice(0,36)||currentTitle : currentTitle ?? '会话不可用';
+    const currentSummary = this.entries.get(request.conversationId)?.summary;
+    const title = request.action==='start' && currentSummary && isUntitledConversation(currentSummary)
+      ? request.text?.trim().slice(0,36) || currentSummary.title
+      : currentSummary?.title ?? '会话不可用';
     const originalRequest = request;
 
     const receipt = await this.dispatcher.dispatch(
@@ -1791,7 +1833,7 @@ return receipt;
     if ((this.pendingStarts.has(request.conversationId) && !ownsReservation) || snapshot.state === 'running' || entry.runtime.session.isStreaming()) {
       throw new TaskActionRejected('当前任务还在执行。要另开会话处理这个新任务吗？', true);
     }
-    if (snapshot.state === 'paused' || entry.runtime.session.isHeld()) throw new TaskActionRejected('页面现在归你。请继续原任务，或另开会话。');
+    if (snapshot.state === 'paused' || entry.runtime.session.isHeld()) throw new TaskActionRejected('页面现在归你。请继续原任务，或另开会话。', false, true);
     if (this.runningTasks() - (ownsReservation ? 1 : 0) >= 2) {
       await this.yieldGoalContinues(request.conversationId, () => this.runningTasks() - (ownsReservation ? 1 : 0) >= 2);
     }
@@ -1841,7 +1883,10 @@ return receipt;
       throw new TaskActionRejected('任务已取消或暂停，没有启动。');
     }
     this.taskQueue.bindRun(request.conversationId, acceptedRunId);
-    if (entry.summary.title === '新会话') entry.summary.title = title; // WHY: hardcode-ok 保持重构前原有的默认会话标题覆盖协议
+    if (isUntitledConversation(entry.summary)) {
+      entry.summary.title = title;
+      entry.summary.isUntitled = false;
+    }
     this.publishRunIdentity(request.conversationId);
     this.pendingStarts.add(request.conversationId);
 
@@ -1973,7 +2018,7 @@ return receipt;
     return generation !== this.clearGeneration || this.lifecycle === "disposed";
   }
 
-  private create(id: string, title: string, restored?: ConversationSummary): Promise<ConversationEntry> {
+  private create(id: string, title: string, restored?: ConversationSummary, initialUntitled?: boolean): Promise<ConversationEntry> {
     const existing = this.entries.get(id);
 
     if (existing) return Promise.resolve(existing);
@@ -1981,20 +2026,21 @@ return receipt;
 
     if (pending) return pending;
     const generation = this.clearGeneration;
-    const summary: ConversationSummary = { id, title, createdAt: Date.now(), updatedAt: Date.now(), state: "idle", mode: "act", ...restored, runId:null };
+    const summary: ConversationSummary = {
+      id,
+      title,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      state: "idle",
+      mode: "act",
+      ...restored,
+      ...(!restored && initialUntitled !== undefined ? { isUntitled: initialUntitled } : {}),
+      runId: null,
+    };
     const states = new Map<string, "idle" | "running" | "user">();
     const progress = new TaskProgress(id);
     this.progress.set(id, progress);
-
-    for (const method of ["observe", "request", "abort", "recordRequirement", "interrupt", "prepareResume", "restoreResults", "reviseResults", "invalidatePage", "registerResults", "stopAfterFailures", "stopForRestrictedPage"] as const) {
-      const original = progress[method].bind(progress) as (...args: unknown[]) => unknown;
-      (progress as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
-        const result = original(...args);
-        this.queueTaskView(id);
-
-        return result;
-      };
-    }
+    progress.onUpdate = () => this.queueTaskView(id);
 
     const pump = (message: ServerMessage) => {
       if (this.shouldSkipPump(generation, summary)) return;
@@ -2071,9 +2117,11 @@ return receipt;
       if (message.type === 'agent_event' && message.event.kind === 'agent_start') this.emit({type:'conversation_updated',conversationId:id,conversation:{...summary}});
 
       if (message.type === "status") {
+        const prevState = summary.state;
         states.set(message.sessionId ?? "main", message.state);
         summary.state = [...states.values()].includes("running") ? "running" : [...states.values()].includes("user") ? "user" : "idle";
         summary.updatedAt = Date.now();
+        updateSummaryUnread(summary, prevState, id === this.selectedConversationId);
         if (summary.state === "user") summary.ending = "页面现在归你";
         else if (summary.ending === "页面现在归你") delete summary.ending;
         this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
@@ -2355,7 +2403,8 @@ return receipt;
       let request = this.requests.get(message.requestId);
 
       if (!request) {
-        request = this.create(randomUUID(), message.title?.trim() || "新会话").then(async entry => {
+        const explicitTitle = message.title?.trim();
+        request = this.create(randomUUID(), explicitTitle || "新会话", undefined, !explicitTitle).then(async entry => {
           if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
 
           if (message.reading) {
@@ -2538,6 +2587,7 @@ return true;}
         const reply = await this.dispatchTaskAction(routed?.chat ? {...normalized, action:'start'} : normalized, () => true,
           routed?.chat ? {conversationOnly:true, pageObservation:'on-demand'} : undefined, true);
         return {...reply, requestId:request.requestId, text:request.text??'',
+          ...(reply.busyConflict ? {busyConflict:reply.busyConflict} : {}),
           ...(reply.newConversationRequest ? {newConversationRequest:{...reply.newConversationRequest,requestId:request.requestId}} : {})};
       }
       if (routed.question) {
@@ -2805,7 +2855,10 @@ return;
 
     if(message.type==='user_message'&&message.context?.tabId!==undefined)this.taskPages.set(id,message.context.tabId);
 
-    if (message.type === "user_message" && entry.summary.title === "新会话") entry.summary.title = message.text.trim().slice(0, 36) || "新会话"; // WHY: hardcode-ok 保持重构前原有的默认会话标题覆盖协议
+    if (message.type === "user_message" && isUntitledConversation(entry.summary)) {
+      entry.summary.title = message.text.trim().slice(0, 36) || "新会话";
+      entry.summary.isUntitled = false;
+    }
 
     if (message.type === "user_message") {
       const progress = this.progress.get(id);
@@ -2813,9 +2866,27 @@ return;
       progress?.request(message.text,message.context,message.attachments);
       await entry.runtime.session.persistRecoveryAttachments?.(progress?.snapshot().runId??null,message.attachments);
 
-      if(progress)await entry.runtime.session.persistTaskResults?.(progress.snapshot());
-
-      if (progress && (progress.snapshot().runId ?? null) !== before) this.publishRunIdentity(id);
+      if (progress) {
+        const snapshot = progress.snapshot();
+        await entry.runtime.session.persistTaskResults?.(snapshot);
+        const registerTask = async () => {
+          await this.rememberTask({
+            requestId: `user-${snapshot.runId ?? randomUUID()}`,
+            conversationId: id,
+            originConversationId: this.taskQueue.get(id)?.request.originConversationId,
+            source: message.spoken ? 'voice' : 'text',
+            action: 'start',
+            expectedRunId: snapshot.runId ?? null,
+            text: message.text,
+          }, snapshot);
+        };
+        if ((snapshot.runId ?? null) !== before) {
+          await registerTask();
+          this.publishRunIdentity(id);
+        } else if (!await this.syncTask(id, true, snapshot)) {
+          await registerTask();
+        }
+      }
     }
 
     if (message.type === "abort") {this.pendingStarts.delete(id);this.checkpointResumes.delete(id);this.progress.get(id)?.abort();}
@@ -3088,7 +3159,7 @@ return;
     this.voicePlans.clear();
     await this.taskRecords.clear();
     await this.store?.clear?.();
-    await this.create(DEFAULT_CONVERSATION_ID, "新会话");
+    await this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
     const list = this.list();
     this.store?.save(list);
 

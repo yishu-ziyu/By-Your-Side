@@ -23,7 +23,7 @@ import {
   type MemoryValidity,
 } from "../../shared/memory.js";
 import { isRelevantExperience, isRelevantMemory } from "./memory-relevance.js";
-import { parseSavedOpen } from "./saved-opens.js";
+import { extractInterestTopic, normalizeTriggerKey, reconcileSavedOpenQuote } from "./saved-opens.js";
 import { placeMemory, sameMemoryScope, validateMemoryDecision, type MemoryDecision } from "./memory-decision.js";
 import type { DocumentPersistence } from "./document-persistence.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
@@ -66,8 +66,18 @@ const randomUUID = () => globalThis.crypto.randomUUID();
 
 export class ReplaceTargetChanged extends Error {}
 
+const docContentVersions = new WeakMap<DocumentPersistence, number>();
+
+function bumpContentVersion(doc: DocumentPersistence): void {
+  docContentVersions.set(doc, (docContentVersions.get(doc) ?? 0) + 1);
+}
+
 export class MemoryStore {
   constructor(private readonly doc: DocumentPersistence) {}
+
+  contentVersion(): number {
+    return docContentVersions.get(this.doc) ?? 0;
+  }
 
   async list(): Promise<MemoryEntry[]> {
     return cloneEntries(await this.read());
@@ -315,10 +325,9 @@ export class MemoryStore {
         updatedAt: Math.max(Date.now(), current.updatedAt + 1),
       };
 
-      if (current.sourceQuote && text !== current.text && parseSavedOpen(current.sourceQuote)) {
-        if (parseSavedOpen(text)) entry.sourceQuote = text.slice(0, MEMORY_QUOTE_MAX);
-        else delete entry.sourceQuote;
-      }
+      const nextQuote = reconcileSavedOpenQuote(current.sourceQuote, current.text, text, MEMORY_QUOTE_MAX);
+      if (nextQuote !== undefined) entry.sourceQuote = nextQuote;
+      else delete entry.sourceQuote;
 
       entries[index] = entry;
 
@@ -447,7 +456,7 @@ export class MemoryStore {
       }
 
       return used;
-    });
+    }, undefined, undefined, "usage");
   }
 
   async select(query: MemoryQuery): Promise<MemoryEntry[]> {
@@ -539,7 +548,7 @@ export class MemoryStore {
     return { format: MEMORY_FORMAT_VERSION, rev, methodRev: typeof file.methodRev === "number" ? file.methodRev : 0, entries: cloneEntries(entries), forgottenExperiences: (file.forgottenExperiences as string[] | undefined) ?? [] };
   }
 
-  private async withWriteLock<T>(mutate: (entries: MemoryEntry[], forgotten: string[], methodRev: number) => Promise<T> | T, commitGuard?: () => boolean, unchanged?: () => boolean): Promise<T> {
+  private async withWriteLock<T>(mutate: (entries: MemoryEntry[], forgotten: string[], methodRev: number) => Promise<T> | T, commitGuard?: () => boolean, unchanged?: () => boolean, kind: "content" | "usage" = "content"): Promise<T> {
     return this.doc.exclusive(async () => {
       const state = await this.readState();
 
@@ -554,6 +563,7 @@ export class MemoryStore {
 
       if (commitGuard && !commitGuard()) throw new Error("Memory save is no longer authorized");
       await this.doc.write(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: state.rev + 1, methodRev: (state.methodRev ?? 0) + Number(beforeMethods !== methodIdentity(entries)), entries, forgottenExperiences: forgotten } satisfies StoreFile) + "\n", commitGuard);
+      if (kind === "content") bumpContentVersion(this.doc);
 
       return cloneValue(result);
     });
@@ -695,13 +705,13 @@ export function interestText(topic: string): string {
 }
 
 function interestMarks(entry: MemoryEntry): string[] {
-  const topic = /^对(.+)感兴趣$/su.exec(entry.text)?.[1];
+  const topic = extractInterestTopic(entry.text);
 
   return topic ? [interestMark(topic)] : [];
 }
 
 function interestMark(topic: string): string {
-  const key = topic.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+  const key = normalizeTriggerKey(topic);
   let a = 0x811c9dc5, b = 0x01000193;
 
   for (const char of key) {

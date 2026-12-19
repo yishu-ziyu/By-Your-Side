@@ -6,6 +6,19 @@ import { emailStepIsNext, gaveUpWithoutChange, type GoalVerdict } from "./goal-v
 const GOAL_CONTINUE_MAX = 3;
 const GOAL_CONTINUE_WITHIN_MS = 2 * 60_000;
 
+export const HOST_CONTROL_MESSAGE_PREFIXES = [
+  "[GOAL CHECK]",
+  "[CONDITION CONTINUATION]",
+  "[TASK CONTINUATION]",
+  "[RESTART CONTINUATION]",
+  "[HANDOFF BOUNDARY]",
+] as const;
+
+export function isHostControlMessageText(text: string): boolean {
+  const trimmed = text.trimStart();
+  return HOST_CONTROL_MESSAGE_PREFIXES.some(prefix => trimmed.startsWith(prefix));
+}
+
 type RunContext = {
   runId: string | null;
   snapshot: TaskProgressSnapshot | null;
