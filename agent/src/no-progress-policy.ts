@@ -31,7 +31,7 @@ function hasSaveReceipt(text:string):boolean {
 
 const FILE_CHANGES=new Set(['create','update','rewrite','delete']);
 
-const READ_LIKE_WRITES=new Set(['js','cdp']);
+const READ_LIKE_WRITES=new Set(['cdp']);
 
 function isEffectStep(name:string,error?:string):boolean {
   return !error&&isWriteTool(name)&&!READ_LIKE_WRITES.has(name);

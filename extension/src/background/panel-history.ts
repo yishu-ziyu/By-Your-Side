@@ -258,14 +258,19 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
     return this.nextSeq + SEQ_RESERVE;
   }
 
-  historyBoundary(): HistoryBoundary | undefined {
+  historyBoundary(): (HistoryBoundary & { timestamp?: number }) | undefined {
     if (!this.entries.length || this.entries[0]!.seq === 1) return;
     const turns = this.retainedTurns(new Set());
     const first = turns[0];
     if (!first) return;
     const text = first.text.trim();
     const fromEnd = turns.filter(turn => turn.role === first.role && turn.text.trim() === text).length;
-    return { role: first.role, text, fromEnd };
+    return {
+      role: first.role,
+      text,
+      fromEnd,
+      ...(typeof first.timestamp === "number" && Number.isFinite(first.timestamp) ? { timestamp: first.timestamp } : {}),
+    };
   }
 
   retainedTurns(drop: Set<number>): import("../../../shared/protocol.js").ChatTurn[] {

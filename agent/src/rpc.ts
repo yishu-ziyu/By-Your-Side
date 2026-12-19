@@ -1,5 +1,6 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
+import { isWriteTool } from "../../shared/effect-policy.js";
 import { normalizeResultTarget } from '../../shared/task-results.js';
 import { LEAD_SESSION_ID, isHeldReason, isLeadSession, type HeldReason, type ToolExecutionFact, type ToolName, type ToolContract } from "../../shared/protocol.js";
 
@@ -83,6 +84,7 @@ interface DispatchedCall {
   prepareFillReadback?: boolean;
   readTarget?: FillReadbackTarget;
   fillTarget?: FillReadbackTarget;
+  copyProof?: unknown;
   heldReason?: HeldReason;
 }
 
@@ -113,6 +115,13 @@ const DEFAULT_TAB_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const TARGET_CHANGING_TOOLS: ReadonlySet<string> = new Set(["switch_tab", "open_tab", "worker_tabs", "click", "double_click", "navigate"]);
+const SESSION_TARGET_TOOLS: ReadonlySet<string> = new Set(["switch_tab", "open_tab", "worker_tabs"]);
+
+function extractCopyProof(name: string, data: unknown): { data: unknown; copyProof?: unknown } {
+  if (name !== 'fill' || !data || typeof data !== 'object' || !('copyProof' in data)) return { data };
+  const { copyProof, ...clean } = data as Record<string, unknown>;
+  return { data: clean, copyProof };
+}
 
 function numberField(source: unknown, field: string): number | null {
   if (!source || typeof source !== "object") return null;
@@ -130,6 +139,7 @@ export class ToolRpc {
   private sendFn: RpcSend | null;
   public onLateResult?: LateResultHandler;
   private pageTargets = new Map<string, { tabId: number | null; seq: number }>();
+  private readTargets = new Map<string, { sessionKey: string; tabId: number; target: FillReadbackTarget }>();
   private pageTargetSeq = 0;
 
   beforeCall?: () => Promise<void>;
@@ -175,6 +185,20 @@ export class ToolRpc {
 
   getTransportId(id: string): string | undefined { return this.dispatched.get(id)?.id || undefined; }
 
+  getCopyProof(id: string): unknown { return this.dispatched.get(id)?.copyProof; }
+
+  private readTargetKey(sessionId: string | undefined, tabId: number, target: string): string {
+    return JSON.stringify([this.targetKey(sessionId), tabId, normalizeResultTarget(target)]);
+  }
+
+  private invalidateReadTargets(sessionId: string | undefined, tabId?: number): void {
+    const sessionKey = this.targetKey(sessionId);
+    for (const [key, entry] of this.readTargets) {
+      if (entry.sessionKey !== sessionKey) continue;
+      if (tabId === undefined || entry.tabId === tabId) this.readTargets.delete(key);
+    }
+  }
+
   private recordReadTarget(call: DispatchedCall, data: unknown): void {
     if (call.name !== 'read_element' || !call.sdkId || !data || typeof data !== 'object') return;
     const field = data as Partial<ToolContract['read_element']['data']> & {truncated?:boolean}, source = field.anchorSource;
@@ -192,6 +216,14 @@ export class ToolRpc {
     if (field.nodeIdentity?.kind==='ax' && Number.isSafeInteger(field.nodeIdentity.backendNodeId) && field.nodeIdentity.backendNodeId>0
       && field.target===`@${field.nodeIdentity.backendNodeId}`) readTarget.nodeIdentity = {...field.nodeIdentity};
     call.readTarget = readTarget;
+    const key = this.readTargetKey(call.sessionId, readTarget.tabId, readTarget.target);
+    this.readTargets.delete(key);
+    this.readTargets.set(key, { sessionKey: this.targetKey(call.sessionId), tabId: readTarget.tabId, target: readTarget });
+    while (this.readTargets.size > DISPATCHED_MAX) {
+      const oldest = this.readTargets.keys().next().value;
+      if (oldest === undefined) break;
+      this.readTargets.delete(oldest);
+    }
   }
 
   private targetKey(sessionId?: string): string {
@@ -234,6 +266,7 @@ export class ToolRpc {
 
     if (tabId == null) return;
     this.pageTargets.set(key, { tabId, seq: targetSeq });
+    if (name === "click" || name === "double_click" || name === "navigate") this.invalidateReadTargets(sessionId, tabId);
   }
 
   ensureToolCall(sdkId: string, name: ToolName, sessionId?: string): void {
@@ -316,13 +349,10 @@ export class ToolRpc {
 
     const prepared = sdkId ? this.dispatched.get(sdkId) : undefined;
 
-    if (name === 'fill' && prepared?.prepareFillReadback) {
-      const previous = [...new Set(this.dispatched.values())].reverse().find(call => call !== prepared && call.id
-        && call.sessionId === sessionId && call.targetParams?.tabId === outParams.tabId);
+    if (name === 'fill' && prepared?.prepareFillReadback && typeof outParams.tabId === 'number' && typeof outParams.target === 'string') {
+      const target = this.readTargets.get(this.readTargetKey(sessionId, outParams.tabId, outParams.target))?.target;
 
-      const target = previous?.state === 'resolved' ? previous.readTarget : undefined;
-
-      if (target && typeof outParams.target === 'string' && normalizeResultTarget(target.target) === normalizeResultTarget(outParams.target)) {
+      if (target) {
         prepared.fillTarget = {...target};
         outParams = {...outParams, expectedDocumentId:target.documentId};
 
@@ -442,6 +472,10 @@ export class ToolRpc {
     entry.targetParams = targetSeq !== undefined ? targetParams : targetParams ? {tabId:targetParams.tabId,target:targetParams.target} : undefined;
 
     if (targetSeq !== undefined) entry.targetSeq = targetSeq;
+    if (SESSION_TARGET_TOOLS.has(name)) this.invalidateReadTargets(sessionId);
+    else if (TARGET_CHANGING_TOOLS.has(name) || isWriteTool(name) || name === "cdp") {
+      this.invalidateReadTargets(sessionId, typeof targetParams?.tabId === "number" ? targetParams.tabId : undefined);
+    }
     this.dispatched.set(transportId, entry);
 
     if (sdkId) this.dispatched.set(sdkId, entry);
@@ -471,22 +505,24 @@ export class ToolRpc {
 
   handleResult(id: string, ok: boolean, data?: unknown, error?: string, executionFact?: ToolExecutionFact): boolean {
     const entry = this.pending.get(id);
+    const disp = this.dispatched.get(id);
+    const extracted = extractCopyProof(disp?.name ?? entry?.name ?? "", data);
+    if (disp && extracted.copyProof !== undefined) disp.copyProof = extracted.copyProof;
+    const cleanData = extracted.data;
 
     if (!entry) {
-      const disp = this.dispatched.get(id);
-
       if (disp && (disp.state === "timed_out" || disp.state === "disconnected" || disp.state === "sent" || disp.state === "preparing")) {
         disp.state = ok ? "resolved" : "rejected";
         disp.fact = executionFact ?? (ok ? "executed" : "unknown");
 
-        if (ok) this.applyTargetReceipt(disp.name, disp.targetParams, data, disp.sessionId, disp.targetSeq);
+        if (ok) this.applyTargetReceipt(disp.name, disp.targetParams, cleanData, disp.sessionId, disp.targetSeq);
         this.fireLateResult({
           id,
           toolCallId: disp.sdkId,
           name: disp.name,
           sessionId: disp.sessionId,
           ok,
-          data,
+          data: cleanData,
           error,
           executionFact: disp.fact,
         });
@@ -502,13 +538,12 @@ export class ToolRpc {
     this.pending.delete(id);
     this.notifyWait(entry, false);
     const fact: ToolExecutionFact = executionFact ?? (ok ? "executed" : "unknown");
-    const disp = this.dispatched.get(id);
 
     if (disp) {
       disp.state = ok ? "resolved" : "rejected";
       disp.fact = fact;
 
-      const restrictedPage = (data as { restrictedPage?: unknown } | undefined)?.restrictedPage;
+      const restrictedPage = (cleanData as { restrictedPage?: unknown } | undefined)?.restrictedPage;
       if (!ok && fact === 'not_executed' && restrictedPage && typeof restrictedPage === 'object'
         && 'tabId' in restrictedPage && (restrictedPage.tabId === null || typeof restrictedPage.tabId === 'number')
         && 'url' in restrictedPage && typeof restrictedPage.url === 'string') {
@@ -519,13 +554,13 @@ export class ToolRpc {
         }
       }
 
-      const heldReason = (data as { heldReason?: unknown } | undefined)?.heldReason;
+      const heldReason = (cleanData as { heldReason?: unknown } | undefined)?.heldReason;
 
       if (!ok && fact === "not_executed" && isHeldReason(heldReason)) disp.heldReason = heldReason;
 
-      if (ok) this.applyTargetReceipt(disp.name, disp.targetParams, data, disp.sessionId, disp.targetSeq);
+      if (ok) this.applyTargetReceipt(disp.name, disp.targetParams, cleanData, disp.sessionId, disp.targetSeq);
 
-      if (ok && fact === 'executed') this.recordReadTarget(disp, data);
+      if (ok && fact === 'executed') this.recordReadTarget(disp, cleanData);
     }
 
     const ms = Date.now() - entry.startedAt;
@@ -533,7 +568,7 @@ export class ToolRpc {
     console.error(`[sideagent] tool ${entry.name} session=${who} ${ok ? "ok" : "err"} ${ms}ms${error ? ` ${error}` : ""}`);
 
     if (ok) {
-      entry.resolve(data);
+      entry.resolve(cleanData);
     } else {
       const err: ToolExecutionError = new Error(error ?? "Tool call failed");
       err.executionFact = fact;
@@ -544,10 +579,6 @@ export class ToolRpc {
   }
 
   private fireLateResult(info: Parameters<LateResultHandler>[0]): void {
-    if (info.name === 'fill' && info.data && typeof info.data === 'object' && 'copyProof' in info.data) {
-      const { copyProof: _copyProof, ...data } = info.data;
-      info = { ...info, data };
-    }
     try { this.onLateResult?.(info); } catch {  }
 
     for (const listener of [...this.lateListeners]) {

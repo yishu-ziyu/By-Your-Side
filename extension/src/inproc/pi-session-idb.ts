@@ -59,7 +59,6 @@ export async function openPiSession(conversationId: string): Promise<SessionLog>
   const header = SessionLog.header(conversationId, createdAt);
 
   await durableTransaction(true, async store => {
-    for (const directory of ['pi:/', 'pi:/sessions', DIRECTORY]) await put(store, directory, { text: '', directory: true, modifiedAt: createdAt });
     await put(store, key, { text: header, directory: false, modifiedAt: createdAt });
   });
 

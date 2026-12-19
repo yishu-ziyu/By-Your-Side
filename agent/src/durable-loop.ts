@@ -38,7 +38,17 @@ interface DurableLoopOptions extends PiAgentLoopOptions {
   openStorage?: (conversationId: string) => Promise<Storage>;
 }
 
+const CUSTOM_ENTRY_KIND = "sideagent.custom";
+
 type CustomAppMessage = Extract<AgentMessage, { role: "custom" }>;
+
+type StoredCustomData = {
+  customType: string;
+  content: CustomAppMessage["content"];
+  display: boolean;
+  details?: unknown;
+  timestamp: number;
+};
 
 class MemoryEntries {
   private readonly entries: SessionEntry[] = [];
@@ -191,8 +201,9 @@ export class DurableAgentLoop implements AgentLoop {
       return;
     }
     if (options?.triggerTurn) { await this.submitInput(text); return; }
+    await this.writeCustom(appMessage);
     this.messages.push(appMessage);
-    await this.writeUser(text);
+    await this.options.persistence?.appendMessage(appMessage);
   }
 
   clearQueue() {
@@ -387,9 +398,10 @@ export class DurableAgentLoop implements AgentLoop {
     watch.start(async events => {
       for (const [i, event] of events.entries()) {
         const next = events[i + 1];
-        // WHY: The durable watcher emits a start/end pair for the first message of a context replacement. It is already on screen.
-        if (event.type === "message_start" && next?.type === "message_end" && next.entry.kind === "sideagent.history") continue;
-        if (event.type === "message_end" && event.entry.kind === "sideagent.history") continue;
+        // WHY: The durable watcher emits a start/end pair for context replacement and custom entries already recorded locally.
+        if (event.type === "message_start" && next?.type === "message_end" && (next.entry.kind === "sideagent.history" || next.entry.kind === CUSTOM_ENTRY_KIND)) continue;
+        if (event.type === "message_end" && (event.entry.kind === "sideagent.history" || event.entry.kind === CUSTOM_ENTRY_KIND)) continue;
+        if (event.type === "entry_appended" && event.entry.kind === CUSTOM_ENTRY_KIND) continue;
         await this.onDurable(event);
       }
     });
@@ -419,21 +431,34 @@ export class DurableAgentLoop implements AgentLoop {
     if (!this.conversation || this.busy) throw new Error("请先停止任务，再删除消息。");
     const model: Message[] = [];
     if (windowStart !== undefined) {
-      // WHY: A reply can start before the sidebar records its first delta. Locate the same native turn, counting repeated text from the end.
       const active = await this.conversation.context(ctx);
-      let remaining = windowStart.fromEnd;
-      let start = -1;
-      for (let i = active.messages.length - 1; i >= 0; i--) {
-        const message = active.messages[i]!;
-        if (message.role !== windowStart.role) continue;
+      const anchorTimestamp = "timestamp" in windowStart && typeof windowStart.timestamp === "number" && Number.isFinite(windowStart.timestamp)
+        ? windowStart.timestamp
+        : undefined;
+      const matches = (message: Message): boolean => {
+        if (message.role !== windowStart.role) return false;
         const body = message.role === "assistant"
           ? message.content.map(part => part.type === "text" ? part.text : "").join("").trim()
           : textOf(message).trim();
-        if (body.startsWith(RUN_CONTEXT_HEADER)) continue;
-        const hit = body === windowStart.text || (windowStart.text.length > 0 && (message.role === "assistant"
+        if (body.startsWith(RUN_CONTEXT_HEADER)) return false;
+        return body === windowStart.text || (windowStart.text.length > 0 && (message.role === "assistant"
           ? body.endsWith(windowStart.text)
           : (`\n${body}\n`).includes(`\n${windowStart.text}\n`)));
-        if (hit && --remaining === 0) { start = i; break; }
+      };
+      let start = -1;
+      if (anchorTimestamp !== undefined) {
+        for (let i = active.messages.length - 1; i >= 0; i--) {
+          const message = active.messages[i]!;
+          if (message.timestamp === anchorTimestamp && matches(message)) { start = i; break; }
+        }
+      }
+      if (start < 0) {
+        // WHY: A reply can start before the sidebar records its first delta or legacy boundaries may lack a timestamp; fall back to counting repeated text from the end.
+        let remaining = windowStart.fromEnd;
+        for (let i = active.messages.length - 1; i >= 0; i--) {
+          const message = active.messages[i]!;
+          if (matches(message) && --remaining === 0) { start = i; break; }
+        }
       }
       if (start < 0) throw new Error("无法定位这条消息在完整对话中的位置，已保留原记录。");
       const preceding = active.messages[start - 1];
@@ -446,6 +471,7 @@ export class DurableAgentLoop implements AgentLoop {
         : { ...this.blankAssistant(), timestamp, content: [{ type: "text", text }] });
     }
     await this.conversation.submit({ type: "write", entry: { kind: "sideagent.history", head: "self", model } }, ctx);
+    await this.options.persistence?.replaceMessages(model as AgentMessage[]);
     this.messages = model;
     this.runStart = model.length;
     this.lastAssistant = undefined;
@@ -464,6 +490,10 @@ export class DurableAgentLoop implements AgentLoop {
           historyStart = Math.max(historyStart, entry.id);
           for (const message of entry.model ?? []) if (message.role !== "system") loaded.push({ id: entry.id, message });
           continue;
+        }
+        if (entry.kind === CUSTOM_ENTRY_KIND) {
+          const custom = restoreCustomEntry(entry);
+          if (custom) { loaded.push({ id: entry.id, message: custom }); continue; }
         }
         const message = entry.model?.[0];
         if (message && message.role !== "system") loaded.push({ id: entry.id, message: withoutRetryMark(message) as AgentMessage });
@@ -491,7 +521,11 @@ export class DurableAgentLoop implements AgentLoop {
       this.systemPrompt = started.systemPrompt;
       if (started.context.length) await this.writeUser([RUN_CONTEXT_HEADER, ...started.context].join("\n\n"));
     }
-    for (const message of this.pendingNext.splice(0)) await this.writeUser(customText(message.content));
+    for (const message of this.pendingNext.splice(0)) {
+      await this.writeCustom(message);
+      this.messages.push(message);
+      await this.options.persistence?.appendMessage(message);
+    }
     await this.configure();
     if (stopped()) throw new RunNotStarted();
     if (text !== CONTINUE_TEXT) this.runInput = text;
@@ -522,6 +556,25 @@ export class DurableAgentLoop implements AgentLoop {
 
   private async writeUser(text: string): Promise<void> {
     await this.conversation?.submit({ type: "write", entry: { kind: "pi.user", model: [{ role: "user", content: text, timestamp: Date.now() }] } }, ctx);
+  }
+
+  private async writeCustom(message: CustomAppMessage): Promise<void> {
+    const text = customText(message.content);
+    const data: StoredCustomData = {
+      customType: message.customType,
+      content: message.content,
+      display: message.display,
+      ...(message.details !== undefined ? { details: message.details } : {}),
+      timestamp: message.timestamp,
+    };
+    await this.conversation?.submit({
+      type: "write",
+      entry: {
+        kind: CUSTOM_ENTRY_KIND,
+        ...(text ? { model: [{ role: "user", content: text, timestamp: message.timestamp }] } : {}),
+        data: JSON.parse(JSON.stringify(data)),
+      },
+    }, ctx);
   }
 
   private async onDurable(event: DurableEvent): Promise<void> {
@@ -699,6 +752,21 @@ export class DurableAgentLoop implements AgentLoop {
 
 function customText(content: CustomAppMessage["content"]): string {
   return typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text : "").join("");
+}
+
+function restoreCustomEntry(entry: EntryRecord): CustomAppMessage | null {
+  if (entry.kind !== CUSTOM_ENTRY_KIND || !entry.data || typeof entry.data !== "object") return null;
+  const data = entry.data as Record<string, unknown>;
+  if (typeof data.customType !== "string" || typeof data.display !== "boolean" || typeof data.timestamp !== "number") return null;
+  if (typeof data.content !== "string" && !Array.isArray(data.content)) return null;
+  return {
+    role: "custom",
+    customType: data.customType,
+    content: data.content as CustomAppMessage["content"],
+    display: data.display,
+    ...(data.details !== undefined ? { details: data.details } : {}),
+    timestamp: data.timestamp,
+  };
 }
 
 function interruptedResult(toolCallId: string, toolName: string): ToolResultMessage {

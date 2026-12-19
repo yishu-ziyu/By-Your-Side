@@ -67,7 +67,7 @@ function stringsIn(value: unknown): string[] {
 
 export function typedValuesOf(name: string, params: Record<string, unknown>): string[] {
   const direct = (TYPED_ARGS[name] ?? []).flatMap(key => stringsIn(params[key]));
-  const code = (name === "js" || name === "browser_run") && typeof params.code === "string" ? CODE_VALUES.flatMap(re => [...(params.code as string).matchAll(re)].map(match => match[2]!)) : [];
+  const code = name === "browser_run" && typeof params.code === "string" ? CODE_VALUES.flatMap(re => [...(params.code as string).matchAll(re)].map(match => match[2]!)) : [];
 
   return [...direct, ...code].map(value => value.trim()).filter(value => value !== "");
 }

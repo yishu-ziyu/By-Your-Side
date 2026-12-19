@@ -11,9 +11,8 @@ import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js
 import type { Attachment, FileAttachment, TabInfo, ToolContract, ToolName, UploadFilePayload } from "../../shared/protocol.js";
 import { createHash } from "node:crypto";
 import { FOREIGN_TAB_ERROR } from "../../shared/control.js";
-import { WRITE_TOOLS } from "../../shared/effect-policy.js";
-import { plainDownloadError } from "../../shared/user-facing.js";
 import { requiresControlGate } from "../../shared/effect-policy.js";
+import { plainDownloadError } from "../../shared/user-facing.js";
 import { USER_CONFIRM_TIMEOUT_MS, type ToolRpc } from "./rpc.js";
 import { runBrowserProgram, availableProgramHelpers, ProgramAssertError, ProgramWaitInterrupted, type ProgramStep } from "./browser-program.js";
 import type { LearnedOperationRuntime } from "./learned-operations.js";
@@ -288,19 +287,6 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     }
   };
 
-  const unavailableWriteTools = (): ToolName[] =>
-    canExecute ? [...new Set(WRITE_TOOLS.map((name) => modelToolOf(name)))].filter((name) =>
-      !canExecute(name as ToolName)) as ToolName[] : [];
-
-  const assertGenericJsAllowed = () => {
-    const missing = unavailableWriteTools();
-
-    if (missing.length === 0) return;
-    throw new Error(
-      `通用页面 JS 不可用：工具 ${missing.join("、")} 当前未启用，操作未执行。请改用 snapshot 或 read_element 观察页面。`,
-    );
-  };
-
   const registerDownload = async (result: unknown): Promise<unknown> => {
     if (!result || typeof result !== "object") return result;
     const data = result as ToolContract["wait_event"]["data"];
@@ -384,11 +370,6 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
     assertCall(callParams);
 
-    if (name === "js") {
-      try { assertGenericJsAllowed(); }
-      catch (error) { if (sdkId) rpc.markCallRejected?.(sdkId); throw error; }
-    }
-
     if (canExecute && name !== "dialog_info" && name !== "describe_target" && !canExecute(modelToolOf(name) as ToolName)) {
       if (sdkId) rpc.markCallRejected?.(sdkId);
       throw new Error(`工具 ${modelToolOf(name)} 当前未启用，操作未执行`);
@@ -451,12 +432,13 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       const registered = await registerDownload({ download: result });
       if (registered && typeof registered === "object" && "download" in registered) publicResult = registered.download;
     }
-    preparedCopy?.record(publicResult);
-    try { execution?.observeCall?.(name, callParams, publicResult); } catch {  }
-    if (name === 'fill' && publicResult && typeof publicResult === 'object' && 'copyProof' in publicResult) {
-      const { copyProof: _copyProof, ...withoutProof } = publicResult;
-      return withoutProof;
+    if (preparedCopy) {
+      const copyProof = sdkId ? rpc.getCopyProof?.(sdkId) : undefined;
+      preparedCopy.record(copyProof !== undefined && publicResult && typeof publicResult === "object"
+        ? { ...publicResult, copyProof }
+        : publicResult);
     }
+    try { execution?.observeCall?.(name, callParams, publicResult); } catch {  }
     return publicResult;
   };
 
