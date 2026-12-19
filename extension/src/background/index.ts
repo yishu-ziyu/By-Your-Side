@@ -31,7 +31,7 @@ import { createPttVoice } from "./ptt-voice.js";
 import { LEAD_SESSION_ID, isLeadSession, normalizeSessionId, validConversationId } from "../../../shared/protocol.js";
 import type { TaskActionRequest } from "../../../shared/task-actions.js";
 import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.js";
-import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, type ActiveMemberInput, shouldRestoreUserControlBanner, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
+import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, shouldRestoreUserControlBanner, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
 import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg, type TransportKind } from "../relay.js";
@@ -67,7 +67,7 @@ import { describeTarget } from "./route-target.js";
 import { isMarkActionId, markActionUserText } from "../shared/mark-actions.js";
 import { bringForwardForUser } from "./foreground.js";
 import { circledNames, locatedRef } from "./located-names.js";
-import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setConversationTitle, clearConversationTitles, assertTargetTabOpen, resolveReadableTab } from "./state.js";
+import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, assertTargetTabOpen, resolveReadableTab } from "./state.js";
 import { isRestrictedPage, RestrictedPageError } from '../../../shared/restricted-page.js';
 import { approveNetworkOrigin, confirmRequest, confirmUnverifiedNetwork, isDirectPublicHost, isNetworkOriginApproved, markDirectPublicHost, reportSendClick, type SendGuard } from "./send-confirm.js";
 import { readElement } from "./exec/read-element.js";
@@ -171,6 +171,9 @@ function followFocused(id: string): void {
 function selectInPanel(port: chrome.runtime.Port, id: string): void {
   voiceRelay.selectionChanged(port, id);
   panelSelection.set(port, id);
+  const windowId = panelWindow.get(port);
+
+  if (windowId !== undefined) setWindowVisibleConversation(windowId, id);
 
   if (controllers.has(id) || conversationSummaries.some(c => c.id === id)) controller(id);
 
@@ -180,8 +183,18 @@ function selectInPanel(port: chrome.runtime.Port, id: string): void {
 function focusPanel(port: chrome.runtime.Port): void {
   focusedPanel = port;
   const id = panelSelection.get(port);
+  const windowId = panelWindow.get(port);
+
+  if (windowId !== undefined && id !== undefined) setWindowVisibleConversation(windowId, id);
 
   if (id !== undefined && id !== selectedConversationId) followFocused(id);
+}
+
+function syncWindowVisibleConversation(windowId: number): void {
+  const remaining = [...connectedPanels].reverse().find(port => panelWindow.get(port) === windowId);
+
+  if (remaining) setWindowVisibleConversation(windowId, panelConversation(remaining));
+  else clearWindowVisibleConversation(windowId);
 }
 
 function panelForWindow(windowId: number | undefined, sidePanelOnly = false): chrome.runtime.Port | undefined {
@@ -413,11 +426,17 @@ const cursorAsk = installCursorAsk({
 
 const connector = installConnector({
   send: message => transport.sendClientMessage(message),
-  show: id => { if (!connectedPanels.size) { followFocused(id);
+  show: id => {
+    const target = panelForWindow(undefined);
+
+    if (!target) { followFocused(id);
 
  return; }
+    selectInPanel(target, id);
 
- for (const port of connectedPanels) selectInPanel(port, id); },
+    if (target !== focusedPanel) focusPanel(target);
+    broadcastConversations();
+  },
   run: async (id, text) => { const c = controller(id); await c.ready;
 
  return c.spoken(text, undefined, undefined, true); },
@@ -503,7 +522,13 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   const synced = msg.kind === "sync" ? handlePanelSync(port, msg) : null;
   const routed = synced ? synced.syncMsg : msg;
 
-  if (routed.kind === "panel_window" && Number.isInteger(routed.windowId)) panelWindow.set(port, routed.windowId);
+  if (routed.kind === "panel_window" && Number.isInteger(routed.windowId)) {
+    const prevWindowId = panelWindow.get(port);
+    panelWindow.set(port, routed.windowId);
+
+    if (prevWindowId !== undefined && prevWindowId !== routed.windowId) syncWindowVisibleConversation(prevWindowId);
+    setWindowVisibleConversation(routed.windowId, panelConversation(port));
+  }
 
   if (routed.kind === "client" && routed.msg?.type === "conversation_create" && typeof routed.msg.requestId === "string") panelCreations.set(routed.msg.requestId, port);
 
@@ -536,7 +561,11 @@ chrome.runtime.onConnect.addListener(port => {
  const initial = controllers.get(initialId);
  if (initial) void initial.ready.then(() => { if (connectedPanels.has(port) && panelConversation(port) === initialId) initial.syncPanel(port); });
 
- port.onDisconnect.addListener(() => { connectedPanels.delete(port); panelSelection.delete(port); panelWindow.delete(port);
+ port.onDisconnect.addListener(() => {
+   const closedWindowId = panelWindow.get(port);
+   connectedPanels.delete(port); panelSelection.delete(port); panelWindow.delete(port);
+
+   if (closedWindowId !== undefined) syncWindowVisibleConversation(closedWindowId);
 
    for (const [requestId, requester] of panelCreations) if (requester === port) panelCreations.delete(requestId);
 
@@ -1033,8 +1062,14 @@ async function clearAllChatHistory(): Promise<void> {
  clearConversationTitles();
  selectedConversationId = "default";
  setVisibleConversationId("default");
+ clearWindowVisibleConversation();
 
- for (const port of connectedPanels) panelSelection.set(port, "default");
+ for (const port of connectedPanels) {
+  panelSelection.set(port, "default");
+  const windowId = panelWindow.get(port);
+
+  if (windowId !== undefined) setWindowVisibleConversation(windowId, "default");
+ }
  const now = Date.now();
  conversationSummaries = reply?.conversations?.length
   ? reply.conversations
@@ -2708,6 +2743,22 @@ if(!current)return;remoteControl=null;clearTimeout(current.timer);current.abortA
   uplink.sendClientMessage({type:'task_control_result',requestId:current.request.requestId,action:current.request.action,runId:current.request.runId,ok,reason:reason?.slice(0,1000),uncertain,partial});
 }
 
+function pauseEchoSatisfied(request: Extract<ServerMessage, { type: "task_control" }>): boolean {
+  const view = team.view();
+  const scopeIds = request.scope === "page" && view?.members.length ? view.members.map(m => m.sessionId) : undefined;
+  const membersAllBlocked = view ? view.members.every(m => gate.isSessionBlocked(m.sessionId)) : false;
+
+  return shouldAcknowledgePauseEcho({
+    owner: gate.control,
+    teamPhase: view?.phase ?? null,
+    hasRunningStep: gate.hasRunningStep(scopeIds),
+    incomingAsk: request.ask,
+    currentAsk: handoffAsk,
+    scope: request.scope,
+    membersAllBlocked,
+  });
+}
+
 async function runRemoteControl(request:Extract<ServerMessage,{type:'task_control'}>):Promise<void>{
   while(request.action==='abort'&&remoteControl)await remoteControl.settled;
 
@@ -2733,7 +2784,33 @@ return;}
       return;
     }
 
-    if(request.action==='pause')await handleTakeover(request.tabId,request.requestId,request.scope!=='page',request.ask,request.targets);else await handleHandback(request.requestId);
+    if (request.action === "pause") {
+      await controlReady;
+
+      if (exchange.wait) {
+        while (exchange.wait) await exchange.wait.settled;
+
+        if (remoteControl !== current) return;
+
+        if (pauseEchoSatisfied(request)) {
+          finishRemoteControl(true);
+
+          return;
+        }
+
+        if (exchange.pending || (!gate.isUser() && team.view()?.phase !== "user")) {
+          finishRemoteControl(false, "页面控制没有改变。");
+
+          return;
+        }
+      } else if (pauseEchoSatisfied(request)) {
+        finishRemoteControl(true);
+
+        return;
+      }
+
+      await handleTakeover(request.tabId, request.requestId, request.scope !== "page", request.ask, request.targets);
+    } else await handleHandback(request.requestId);
 
     if(remoteControl===current&&exchange.pending?.requestId!==request.requestId){
       if(request.action==='pause'&&(gate.isUser()||team.view()?.phase==='user'))finishRemoteControl(true);
@@ -2753,7 +2830,7 @@ function requestPanelControl(action:'pause'|'resume'|'abort',tabId?:number):void
 return;
   }
 
-  const actionRequest: TaskActionRequest={requestId:crypto.randomUUID(),conversationId,source:'text',action,expectedRunId:runId,scope:action==='pause'?'page':'task'};
+  const actionRequest: TaskActionRequest={requestId:crypto.randomUUID(),conversationId,source:'text',action,expectedRunId:runId,scope:action==='pause'?(tabId==null?'task':'page'):'task'};
 
   if(tabId) actionRequest.tabId = tabId;
 
@@ -2956,7 +3033,8 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
       case "control":
         if (msg.action === "takeover") {
           void handleTakeover(msg.tabId, undefined, msg.tabId == null);
-          requestPanelControl("pause", msg.tabId);
+
+          if (!exchange.wait) requestPanelControl("pause", msg.tabId);
         } else requestPanelControl("resume");
         break;
       case "sync": {
@@ -3166,7 +3244,7 @@ stop: () => requestPanelControl("abort"),
 running: () => lastStatus !== "idle" || [...statusBySession.values()].some((state) => state !== "idle"),
 notice: emitNotice,
 worksOn: isControllerWorkingOnTab,
-pauseFromPage: (tabId: number) => { void handleTakeover(tabId); requestPanelControl("pause", tabId); },
+pauseFromPage: (tabId: number) => { void handleTakeover(tabId); if (!exchange.wait) requestPanelControl("pause", tabId); },
 voiceInput:async(input:import('../../../shared/voice.js').VoiceInputContext)=>{const enriched=await attachPageContext({type:'user_message',text:'',context:input.context,attachments:input.attachments});
 
 return {context:enriched.context,attachments:enriched.attachments};}, ready: Promise.all([controlReady, historyReady]) };

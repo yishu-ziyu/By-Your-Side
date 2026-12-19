@@ -861,6 +861,26 @@ export function reconcileTeamProgress(
   };
 }
 
+export function shouldAcknowledgePauseEcho(opts: {
+  owner: ControlOwner;
+  teamPhase?: TeamView["phase"] | null;
+  hasRunningStep: boolean;
+  incomingAsk?: string;
+  currentAsk?: string | null;
+  scope?: "task" | "page";
+  membersAllBlocked?: boolean;
+}): boolean {
+  if (opts.hasRunningStep) return false;
+
+  if (opts.incomingAsk && opts.incomingAsk !== opts.currentAsk) return false;
+
+  if (opts.scope === "page") {
+    return opts.owner === "user" || (opts.teamPhase === "user" && opts.membersAllBlocked === true);
+  }
+
+  return opts.owner === "user" && (!opts.teamPhase || opts.teamPhase === "user");
+}
+
 export function onUplinkLostDuringControl(opts: {
   owner: ControlOwner;
   draining: boolean;
@@ -1148,12 +1168,8 @@ export class TeamControl {
 
     const someRestored = members.some((m) => m.phase === "restored");
 
-    const stillHeld = members.some(
-      (m) => m.phase === "user" || m.phase === "restoring" || m.phase === "paused_snapshot_failed",
-    );
-
     if (allRestored) this.frozen.phase = "restored";
-    else if (someRestored || someClosed) this.frozen.phase = stillHeld || someClosed ? "partial" : "partial";
+    else if (someRestored || someClosed) this.frozen.phase = "partial";
     else if (members.some((m) => m.phase === "restoring")) this.frozen.phase = "restoring";
   }
 }

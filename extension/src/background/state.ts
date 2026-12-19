@@ -40,6 +40,23 @@ let groupingTail: Promise<void> = Promise.resolve();
 
 let visibleConversationId = DEFAULT_CONVERSATION_ID;
 
+const visibleConversationByWindow = new Map<number, string>();
+
+export class TabAccessDeniedError extends Error {
+  readonly code = "TAB_ACCESS_DENIED" as const;
+  readonly executionFact = "not_executed" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "TabAccessDeniedError";
+  }
+}
+
+export function isTabAccessDeniedError(error: unknown): error is TabAccessDeniedError {
+  return error instanceof TabAccessDeniedError
+    || (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "TAB_ACCESS_DENIED");
+}
+
 function mutateState<T>(fn: () => Promise<T>): Promise<T> {
   const result = mutationTail.then(fn, fn);
   mutationTail = result.then(() => undefined, () => undefined);
@@ -53,14 +70,40 @@ export function setVisibleConversationId(conversationId: string): void {
   visibleConversationId = conversationId || DEFAULT_CONVERSATION_ID;
 }
 
+export function setWindowVisibleConversation(windowId: number, conversationId: string): void {
+  if (!Number.isInteger(windowId)) return;
+  visibleConversationByWindow.set(windowId, conversationId || DEFAULT_CONVERSATION_ID);
+}
+
+export function clearWindowVisibleConversation(windowId?: number): void {
+  if (windowId === undefined) visibleConversationByWindow.clear();
+  else visibleConversationByWindow.delete(windowId);
+}
+
 export function clearConversationTitles(): void {
   titleByConversation.clear();
 }
 
-export function shouldActivateForKey(key: string): boolean {
+export function shouldActivateForKey(key: string, windowId?: number): boolean {
   const identity = parseExecutionKey(keyOf(key));
 
-  return isLeadSession(identity.sessionId) && identity.conversationId === visibleConversationId;
+  if (!isLeadSession(identity.sessionId)) return false;
+
+  if (windowId !== undefined) {
+    const windowVisible = visibleConversationByWindow.get(windowId);
+
+    if (windowVisible !== undefined) return identity.conversationId === windowVisible;
+  }
+
+  if (windowId === undefined && visibleConversationByWindow.size > 0) {
+    for (const visible of visibleConversationByWindow.values()) {
+      if (identity.conversationId === visible) return true;
+    }
+
+    return false;
+  }
+
+  return identity.conversationId === visibleConversationId;
 }
 
 export function setSessionClaimBlocked(key: string, blocked: boolean): boolean {
@@ -115,18 +158,29 @@ async function loadResources(): Promise<TabResourceMap> {
   return cachedResources;
 }
 
-async function persist(map: TabBindingMap, resources?: TabResourceMap): Promise<void> {
+async function persist(map: TabBindingMap, resources: TabResourceMap): Promise<void> {
   cached = map;
-
-  if (resources) cachedResources = resources;
+  cachedResources = resources;
 
   try {
-    if (resources) {
-      await chrome.storage.session.set({ [STORAGE_KEY]: map, [RESOURCE_STORAGE_KEY]: resources });
-    } else {
-      await chrome.storage.session.set({ [STORAGE_KEY]: map });
-    }
+    await chrome.storage.session.set({ [STORAGE_KEY]: map, [RESOURCE_STORAGE_KEY]: resources });
   } catch {  }
+}
+
+function syncMissingResources(map: TabBindingMap, resources: TabResourceMap): TabResourceMap {
+  let next = resources;
+
+  for (const tabId of Object.values(map)) {
+    if (next[String(tabId)]) continue;
+    const inferred = inferredResource(map, tabId);
+
+    if (!inferred) continue;
+
+    if (next === resources) next = { ...resources };
+    next[String(tabId)] = inferred;
+  }
+
+  return next;
 }
 
 function inferredResource(map: TabBindingMap, tabId: number): TabResource | undefined {
@@ -171,7 +225,8 @@ export async function claimGlobalTab(tabId: number, key: string, expectedConvers
     if ((current?.conversationId ?? null) !== expectedConversationId) throw new Error("页面归属已变化，请重新查看后再接手");
 
     for (const member of sessionsForTab(map, tabId)) map = applyTabBinding(map, member, null);
-    await persist(applyTabBinding(map, key, tabId), bindExclusiveResource(resources, tabId, key));
+    const nextMap = applyTabBinding(map, key, tabId);
+    await persist(nextMap, syncMissingResources(nextMap, bindExclusiveResource(resources, tabId, key)));
   });
   await ensureConversationGroup(tabId, parseExecutionKey(key).conversationId);
 }
@@ -285,12 +340,10 @@ function assertResourceAccess(resource: TabResource | undefined, key: string): v
   if (mayAccessResource(resource, key)) return;
   const who = parseExecutionKey(key);
 
-  const blocked = (message: string) => Object.assign(new Error(message), { executionFact: "not_executed" as const });
+  if (resource?.conversationId !== who.conversationId) throw new TabAccessDeniedError(isLeadSession(who.sessionId) ? `${FOREIGN_TAB_ERROR}，请调用 take_tab 协调接手后操作` : "标签页属于其他会话，未分配给当前 worker");
 
-  if (resource?.conversationId !== who.conversationId) throw blocked(isLeadSession(who.sessionId) ? `${FOREIGN_TAB_ERROR}，请调用 take_tab 协调接手后操作` : "标签页属于其他会话，未分配给当前 worker");
-
-  if (isLeadSession(who.sessionId)) throw blocked("该页由同会话 worker 使用；请用 take_tab 接管后操作");
-  throw blocked("标签页未向当前成员共享，请由父 Agent 分配页面");
+  if (isLeadSession(who.sessionId)) throw new TabAccessDeniedError("该页由同会话 worker 使用；请用 take_tab 接管后操作");
+  throw new TabAccessDeniedError("标签页未向当前成员共享，请由父 Agent 分配页面");
 }
 
 export async function reclaimWorkerTabs(leadKey: string, workerKey: string): Promise<number[]> {
@@ -300,15 +353,7 @@ export async function reclaimWorkerTabs(leadKey: string, workerKey: string): Pro
 
   return mutateState(async () => {
     let map = await loadMap();
-    let resources = { ...await loadResources() };
-
-    for (const tabId of Object.values(map)) {
-      if (!resources[String(tabId)]) {
-        const inferred = inferredResource(map, tabId);
-
-        if (inferred) resources[String(tabId)] = inferred;
-      }
-    }
+    const resources = { ...syncMissingResources(map, await loadResources()) };
 
     const tabIds: number[] = [];
 
@@ -339,8 +384,9 @@ export async function setWorkingTab(id: number | null, key: string = LEAD_SESSIO
       map = applyTabBinding(map, normalized, id);
 
       if (!existing) resources = bindExclusiveResource(resources, id, normalized);
+      else if (!resourceForTab(resources, id)) resources = { ...resources, [String(id)]: existing };
     } else map = applyTabBinding(map, normalized, null);
-    await persist(map, resources);
+    await persist(map, syncMissingResources(map, resources));
   });
 
   if (id != null) await ensureConversationGroup(id, parseExecutionKey(keyOf(key)).conversationId);
@@ -385,7 +431,7 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
 
       return await chrome.tabs.get(claimed);
     } catch (error) {
-      if (error instanceof Error && /属于其他会话|未向当前成员|同会话 worker/.test(error.message)) throw error;
+      if (isTabAccessDeniedError(error)) throw error;
       await setWorkingTab(null, normalized);
     }
   }
@@ -399,7 +445,10 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
 
   if (activeResource && !mayAccessResource(activeResource, normalized)) {
     try { assertResourceAccess(activeResource, normalized); }
-    catch (error) { throw Object.assign(new Error(`${error instanceof Error ? error.message : String(error)}；也可使用 open_tab 新建页面`), { executionFact: "not_executed" as const }); }
+    catch (error) {
+      const message = `${error instanceof Error ? error.message : String(error)}；也可使用 open_tab 新建页面`;
+      throw isTabAccessDeniedError(error) ? new TabAccessDeniedError(message) : Object.assign(new Error(message), { executionFact: "not_executed" as const });
+    }
   }
 
   await setWorkingTab(active.id, normalized);

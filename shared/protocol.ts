@@ -936,11 +936,67 @@ const CLIENT_CHECKS: { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) => bool
   page_translate: (msg) => msg.context === undefined || isPageContext(msg.context),
 };
 
-export function parseClientMessage(raw: string): ClientMessage | null {
-  try {
-    const msg = JSON.parse(raw) as ClientMessage;
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-    if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return null;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+
+  return proto === Object.prototype || proto === null;
+}
+
+function hasSafeObjectGraph(value: unknown, seen = new Set<object>(), budget = { remaining: 200_000 }): boolean {
+  if (budget.remaining <= 0) return false;
+  budget.remaining -= 1;
+
+  if (value === null || value === undefined || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return true;
+
+  if (typeof value !== "object") return false;
+
+  if (seen.has(value)) return false;
+  const isArr = Array.isArray(value);
+
+  if (!isArr && !isPlainObject(value)) return false;
+  seen.add(value);
+
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) {
+      seen.delete(value);
+
+      return false;
+    }
+
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+
+    if (!desc || !("value" in desc) || !hasSafeObjectGraph(desc.value, seen, budget)) {
+      seen.delete(value);
+
+      return false;
+    }
+  }
+
+  seen.delete(value);
+
+  return true;
+}
+
+function decodeMessageInput(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === "string") {
+    const parsed: unknown = JSON.parse(raw);
+
+    return isPlainObject(parsed) ? parsed : null;
+  }
+
+  if (!isPlainObject(raw) || !hasSafeObjectGraph(raw)) return null;
+
+  return raw;
+}
+
+export function parseClientMessage(raw: unknown): ClientMessage | null {
+  try {
+    const msg = decodeMessageInput(raw) as ClientMessage | null;
+
+    if (!msg || typeof msg.type !== "string" || UNSAFE_OBJECT_KEYS.has(msg.type)) return null;
 
     if (msg.conversationId !== undefined && !validConversationId(msg.conversationId)) return null;
     const self = checkFor(SELF_CHECKED_CLIENT, msg.type);
@@ -973,11 +1029,61 @@ function isPageContext(v: unknown): v is PageContext {
   return typeof text === "string" && text.length >= 1 && text.length <= 2000;
 }
 
-function upgradeMemoryEntries(value: unknown): value is MemoryEntry[] {
-  if (!Array.isArray(value) || !value.every(isStoredMemoryEntry)) return false;
-  value.forEach((entry, i) => { value[i] = upgradeMemoryEntry(entry); });
+function isValidMemoryEntries(value: unknown): value is MemoryEntry[] {
+  return Array.isArray(value) && value.every(isStoredMemoryEntry);
+}
 
-  return true;
+function mapUpgradedMemoryEntries(value: MemoryEntry[]): MemoryEntry[] {
+  let changed = false;
+  const next = value.map((entry) => {
+    const upgraded = upgradeMemoryEntry(entry);
+
+    if (upgraded !== entry) changed = true;
+
+    return upgraded;
+  });
+
+  return changed ? next : value;
+}
+
+function isValidErrorModelConnection(c: ModelConnectionIdentity | undefined): boolean {
+  if (!c) return false;
+
+  return typeof c.provider === "string" && Boolean(c.provider) && c.provider.length <= 200
+    && typeof c.modelId === "string" && Boolean(c.modelId) && c.modelId.length <= 300
+    && validRequestId(c.runId)
+    && (c.endpointHash === undefined || (typeof c.endpointHash === "string" && /^[a-f0-9]{64}$/.test(c.endpointHash)))
+    && (c.provider !== "custom" || Boolean(c.endpointHash));
+}
+
+function normalizeParsedServerMessage(msg: ServerMessage): ServerMessage {
+  if (msg.type === "memory_result") {
+    const entries = msg.entries !== undefined ? mapUpgradedMemoryEntries(msg.entries) : undefined;
+    const entry = msg.entry !== undefined ? upgradeMemoryEntry(msg.entry) : undefined;
+
+    if (entries === msg.entries && entry === msg.entry) return msg;
+
+    return { ...msg, ...(entries !== undefined ? { entries } : {}), ...(entry !== undefined ? { entry } : {}) };
+  }
+
+  if (msg.type !== "agent_event" || !msg.event || typeof msg.event !== "object") return msg;
+
+  if (msg.event.kind === "memory") {
+    const entries = mapUpgradedMemoryEntries(msg.event.entries);
+    const replaced = msg.event.replaced !== undefined ? mapUpgradedMemoryEntries(msg.event.replaced) : undefined;
+
+    if (entries === msg.event.entries && replaced === msg.event.replaced) return msg;
+
+    return { ...msg, event: { ...msg.event, entries, ...(replaced !== undefined ? { replaced } : {}) } };
+  }
+
+  if (msg.event.kind === "error" && msg.event.modelConnection !== undefined && !isValidErrorModelConnection(msg.event.modelConnection)) {
+    const { modelConnection: _dropped, ...rest } = msg.event;
+
+    return { ...msg, event: rest };
+  }
+
+  return msg;
 }
 
 type ServerOf<T extends ServerMessage["type"]> = Extract<ServerMessage, { type: T }>;
@@ -1089,7 +1195,7 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]?: (msg: Ag
   memory: (msg) => {
       const event = msg.event;
 
-      if (!["saved", "used", "updated", "forgotten"].includes(event.action) || !upgradeMemoryEntries(event.entries)) return false;
+      if (!["saved", "used", "updated", "forgotten"].includes(event.action) || !isValidMemoryEntries(event.entries)) return false;
 
       if (event.message !== undefined && typeof event.message !== "string") return false;
 
@@ -1099,18 +1205,11 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]?: (msg: Ag
 
       if (event.hostname !== undefined && (typeof event.hostname !== "string" || normalizeMemoryHostname(event.hostname) !== event.hostname)) return false;
 
-      if (event.replaced !== undefined && !upgradeMemoryEntries(event.replaced)) return false;
+      if (event.replaced !== undefined && !isValidMemoryEntries(event.replaced)) return false;
 
     return true;
   },
-  error: (msg) => {
-    if (msg.event.modelConnection !== undefined) {
-      const c = msg.event.modelConnection;
-      if (!c || typeof c.provider !== "string" || !c.provider || c.provider.length > 200 || typeof c.modelId !== "string" || !c.modelId || c.modelId.length > 300 || !validRequestId(c.runId) || (c.endpointHash !== undefined && (typeof c.endpointHash !== "string" || !/^[a-f0-9]{64}$/.test(c.endpointHash))) || (c.provider === "custom" && !c.endpointHash)) delete msg.event.modelConnection;
-    }
-
-    return true;
-  },
+  error: () => true,
 };
 
 const SERVER_CHECKS: { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) => boolean } = {
@@ -1153,11 +1252,9 @@ const SERVER_CHECKS: { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) => bool
   memory_result: (msg) => {
       if (!validRequestId(msg.requestId) || typeof msg.ok !== "boolean" || !["list", "update", "forget", "restore", "ask", "site", "unforget"].includes(msg.action)) return false;
 
-      if (msg.entries !== undefined && !upgradeMemoryEntries(msg.entries)) return false;
+      if (msg.entries !== undefined && !isValidMemoryEntries(msg.entries)) return false;
 
       if (msg.entry !== undefined && !isStoredMemoryEntry(msg.entry)) return false;
-
-      if (msg.entry !== undefined) msg.entry = upgradeMemoryEntry(msg.entry);
 
       if (msg.deletedId !== undefined && !validMemoryId(msg.deletedId)) return false;
 
@@ -1211,11 +1308,11 @@ function checkFor(table: object, key: unknown): ((msg: never) => boolean) | unde
   return typeof key === "string" && Object.hasOwn(table, key) ? (table as Record<string, (msg: never) => boolean>)[key] : undefined;
 }
 
-export function parseServerMessage(raw: string): ServerMessage | null {
+export function parseServerMessage(raw: unknown): ServerMessage | null {
   try {
-    const msg = JSON.parse(raw) as ServerMessage;
+    const msg = decodeMessageInput(raw) as ServerMessage | null;
 
-    if (!msg || typeof msg !== "object" || typeof msg.type !== "string" || !validServerEnvelope(msg)) return null;
+    if (!msg || typeof msg.type !== "string" || UNSAFE_OBJECT_KEYS.has(msg.type) || !validServerEnvelope(msg)) return null;
     const self = checkFor(SELF_CHECKED_SERVER, msg.type);
 
     if (self) return self(msg as never) ? msg : null;
@@ -1224,7 +1321,9 @@ export function parseServerMessage(raw: string): ServerMessage | null {
 
     if ("sessionId" in msg && !validOptionalSessionId((msg as { sessionId?: unknown }).sessionId)) return null;
 
-    return checkFor(SERVER_CHECKS, msg.type)?.(msg as never) ?? true ? msg : null;
+    if (!(checkFor(SERVER_CHECKS, msg.type)?.(msg as never) ?? true)) return null;
+
+    return normalizeParsedServerMessage(msg);
   } catch {
     return null;
   }

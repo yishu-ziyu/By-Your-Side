@@ -94,7 +94,7 @@ export class Uplink {
   }
 
   private handleRaw(raw: unknown): void {
-    const msg = parseServerMessage(typeof raw === "string" ? raw : JSON.stringify(raw));
+    const msg = parseServerMessage(raw);
 
     if (!msg) return;
 
@@ -126,7 +126,7 @@ export class Uplink {
     if (rejected) {
       this.link = { phase: "blocked" };
       this.clearReconnectTimer();
-      this.handlers.onConnState("disconnected", wasTransport ?? undefined, detail ?? "认证失败");
+      this.handlers.onConnState("disconnected", wasTransport ?? undefined, detail ?? "助手没有接受连接");
 
       return;
     }
@@ -175,8 +175,8 @@ export class Uplink {
         if (pending) pending.cancelled = true;
         return;
       }
-      if (raw && typeof raw === "object" && raw.type === "inproc_key_save") {
-        const message = parseClientMessage(JSON.stringify({ ...raw, type: "model_key_save" }));
+      if (raw && typeof raw === "object" && !Array.isArray(raw) && raw.type === "inproc_key_save") {
+        const message = parseClientMessage({ ...raw, type: "model_key_save" });
         if (!message || message.type !== "model_key_save" || keySaves.has(message.requestId)) return;
         const pending = { cancelled: false };
         keySaves.set(message.requestId, pending);

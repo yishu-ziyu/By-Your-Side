@@ -36,7 +36,7 @@ export function parseDeliveryReceipt(msg: unknown): DeliveryReceipt | null {
   const { seq, ok } = msg;
   const text = "text" in msg ? msg.text : undefined;
   const reason = "reason" in msg ? msg.reason : undefined;
-  const original = "original" in msg && msg.original ? parseClientMessage(JSON.stringify(msg.original)) : null;
+  const original = "original" in msg && msg.original ? parseClientMessage(msg.original) : null;
 
   if (typeof seq !== "number" || !Number.isInteger(seq) || typeof ok !== "boolean") return null;
 
