@@ -12,6 +12,51 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
   if (ns.dom) return;
   ns.refs ??= new Map<number, Element>();
 
+  function watchFormSubmit(
+    event: { readonly defaultPrevented: boolean },
+    tokens: readonly string[],
+    method: string,
+    report: (tokens: readonly string[], navigated?: true) => void,
+  ): void {
+    const isGet = method === "get";
+    let done = false;
+    let timer: number | undefined;
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+
+      window.removeEventListener("pagehide", onUnload);
+      window.removeEventListener("beforeunload", onUnload);
+    };
+
+    const finish = (shouldReport: boolean, navigated?: true) => {
+      if (done) return;
+      done = true;
+      cleanup();
+
+      if (shouldReport) report(tokens, navigated);
+    };
+
+    const onUnload = () => {
+      finish(true, isGet && !event.defaultPrevented ? true : undefined);
+    };
+
+    window.addEventListener("pagehide", onUnload);
+    window.addEventListener("beforeunload", onUnload);
+    timer = window.setTimeout(() => {
+      if (event.defaultPrevented) {
+        finish(false);
+
+        return;
+      }
+
+      finish(true, isGet ? true : undefined);
+    }, 0);
+  }
+
   document.addEventListener("submit", (event) => {
     const form = event.target;
 
@@ -19,11 +64,10 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
     const tokens = [...form.elements].flatMap((el) => el.getAttribute("data-sideagent-undo") ?? []);
 
     if (!tokens.length) return;
-    const report = (navigated?: true) => void chrome.runtime.sendMessage({ type: FILL_UNDO_SUBMIT, tokens, ...(navigated ? { navigated } : {}) }).catch(() => {  });
-    const method = (event as SubmitEvent).submitter?.getAttribute("formmethod")?.toLowerCase() || form.method;
+    const report = (items: readonly string[], navigated?: true) => void chrome.runtime.sendMessage({ type: FILL_UNDO_SUBMIT, tokens: items, ...(navigated ? { navigated } : {}) }).catch(() => {  });
+    const method = ((event as SubmitEvent).submitter?.getAttribute("formmethod")?.toLowerCase() || form.method || "").toLowerCase();
 
-    if (method !== "get") { report(); return; }
-    setTimeout(() => report(event.defaultPrevented ? undefined : true), 0);
+    watchFormSubmit(event, tokens, method, report);
   }, true);
 
   function mustResolve(target: string): Element {
@@ -262,9 +306,35 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
     if (key && fragmentKeys.get(el) !== key) throw new Error("TARGET_GONE: 链接已替换，操作未执行。");
   }
 
-  let pointLock: Element | null = null;
+  const MAX_DOM_LOCKS = 32;
 
-  let nameLock: { target: string; el: Element } | null = null;
+  function createKeyedLockMap<V>() {
+    const entries = new Map<string, V>();
+
+    return {
+      get: (key: string) => entries.get(key),
+      set: (key: string, value: V) => {
+        entries.delete(key);
+        entries.set(key, value);
+
+        while (entries.size > MAX_DOM_LOCKS) {
+          const oldest = entries.keys().next().value;
+
+          if (oldest === undefined) break;
+          entries.delete(oldest);
+        }
+      },
+      delete: (key: string) => {
+        entries.delete(key);
+      },
+    };
+  }
+
+  const pointLocks = createKeyedLockMap<Element>();
+
+  const nameLocks = createKeyedLockMap<Element>();
+
+  const pointKey = (x: number, y: number) => `${x},${y}`;
 
   function namedTargetLabel(target: string): string | null {
     const parsed = parseTarget(target);
@@ -291,7 +361,9 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
       throw err;
     }
 
-    if (nameLock && nameLock.target === target && nameLock.el !== el) {
+    const locked = nameLocks.get(target);
+
+    if (locked && locked !== el) {
       throw new Error(`TARGET_GONE: 目标文字「${label}」已换到别的元素上，没有${verb}`);
     }
 
@@ -309,7 +381,8 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
 
     rectOf(target: string): SideAgentRect {
       const el = mustResolve(target);
-      nameLock = namedTargetLabel(target) === null ? null : { target, el };
+      if (namedTargetLabel(target) === null) nameLocks.delete(target);
+      else nameLocks.set(target, el);
       scrollIntoView(el);
       const r = topViewportRect(el);
 
@@ -348,7 +421,7 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
       checkFragmentKey(el, fragmentKey);
       if (href && !linkOwnsPoint(el, x, y, href)) throw new Error("链接命中目标已变化，操作未执行。");
       assertHits(el, x, y);
-      nameLock = null;
+      nameLocks.delete(target);
 
       return { hit: true };
     },
@@ -361,7 +434,7 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
         throw new Error("坐标处没有可命中的元素，操作未执行。无法确认该坐标操作。");
       }
 
-      pointLock = el;
+      pointLocks.set(pointKey(x, y), el);
 
       return { remembered: true, tag: el.tagName };
     },
@@ -374,7 +447,9 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
         throw new Error("坐标处没有可命中的元素，操作未执行。无法确认该坐标操作。");
       }
 
-      if (!pointLock || pointLock !== el || !el.isConnected) {
+      const locked = pointLocks.get(pointKey(x, y));
+
+      if (!locked || locked !== el || !el.isConnected) {
         throw new Error("坐标处对象已替换，操作未执行。不要点击原坐标处的其他对象。");
       }
 
@@ -418,7 +493,7 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
         if (message.startsWith("TARGET_GONE:")) return { refused: message };
         throw err;
       } finally {
-        nameLock = null;
+        nameLocks.delete(target);
       }
 
       const tag = el.tagName.toLowerCase();

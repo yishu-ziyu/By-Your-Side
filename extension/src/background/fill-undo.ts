@@ -567,24 +567,52 @@ chrome.runtime.onMessage.addListener((raw: { type?: string; tokens?: unknown; na
 });
 
 const MIN_SCRUB_CHARS = 2;
+const FULL_SCRUB_CHARS = 4;
 const SCRUB_PREFIX_CHARS = 12;
+
+type ScrubToken = { token: string; fullScrub: boolean };
 
 export function undoScrubber(sessionKey: string): (body: string) => string {
   const ledger = ledgers.get(parseExecutionKey(sessionKey).conversationId);
-  const values = ledger ? [...ledger.tabs.values()].flatMap(tab => [...tab.entries.values()])
-    .flatMap(entry => {
-      const v = (entry.sensitive ? "" : entry.before.value ?? "").replace(/\s+/g, " ").trim();
+  const seen = new Set<string>();
+  const tokens: ScrubToken[] = [];
 
-      return v.length >= MIN_SCRUB_CHARS ? [v, JSON.stringify(v).slice(1, -1)] : [];
-    })
-    .sort((a, b) => b.length - a.length) : [];
+  if (ledger) {
+    for (const tab of ledger.tabs.values()) {
+      for (const entry of tab.entries.values()) {
+        const raw = (entry.sensitive ? "" : entry.before.value ?? "").replace(/\s+/g, " ").trim();
+
+        if (raw.length < MIN_SCRUB_CHARS) continue;
+        const fullScrub = raw.length >= FULL_SCRUB_CHARS;
+        const candidates = fullScrub ? [raw, JSON.stringify(raw).slice(1, -1)] : [JSON.stringify(raw), `"${raw}"`];
+
+        for (const candidate of candidates) {
+          const key = `${fullScrub ? "F" : "Q"}\0${candidate}`;
+
+          if (seen.has(key)) continue;
+          seen.add(key);
+          tokens.push({ token: candidate, fullScrub });
+        }
+      }
+    }
+
+    tokens.sort((a, b) => Number(b.fullScrub) - Number(a.fullScrub) || b.token.length - a.token.length);
+  }
 
   return body => {
     let out = body;
 
-    for (const v of values) {
-      if (v.length > SCRUB_PREFIX_CHARS && !out.includes(v) && out.includes(v.slice(0, SCRUB_PREFIX_CHARS))) return "text: <hidden: shows an earlier field value>";
-      out = out.split(v).join("<earlier value hidden>");
+    for (const { token, fullScrub } of tokens) {
+      if (fullScrub) {
+        if (token.length > SCRUB_PREFIX_CHARS && !out.includes(token) && out.includes(token.slice(0, SCRUB_PREFIX_CHARS))) {
+          return "text: <hidden: shows an earlier field value>";
+        }
+
+        out = out.split(token).join("<earlier value hidden>");
+        continue;
+      }
+
+      out = out.split(token).join('"<earlier value hidden>"');
     }
 
     return out;

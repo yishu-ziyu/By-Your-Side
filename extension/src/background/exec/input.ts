@@ -642,22 +642,46 @@ async function resolveOverlayTabId(sessionId: string): Promise<number | null> {
 
 type PageTarget = { target: string; label: string; tabId: number; url: string };
 
-let lastActionTarget: PageTarget | null = null;
+const MAX_ACTION_TARGETS = 64;
+const actionTargets = new Map<string, PageTarget>();
+let legacyActionTarget: PageTarget | null = null;
 
-export function takeLastActionTarget(): PageTarget | null {
-  const next = lastActionTarget;
-  lastActionTarget = null;
+export function recordActionTarget(callId: string | undefined, target: PageTarget): void {
+  if (!callId) {
+    legacyActionTarget = target;
+    return;
+  }
 
+  actionTargets.delete(callId);
+  actionTargets.set(callId, target);
+
+  while (actionTargets.size > MAX_ACTION_TARGETS) {
+    const oldest = actionTargets.keys().next().value;
+    if (oldest === undefined) break;
+    actionTargets.delete(oldest);
+  }
+}
+
+export function takeActionTarget(callId?: string): PageTarget | null {
+  if (!callId) {
+    const next = legacyActionTarget;
+    legacyActionTarget = null;
+    return next;
+  }
+
+  const next = actionTargets.get(callId) ?? null;
+  if (next) actionTargets.delete(callId);
   return next;
 }
 
-async function rememberActionTarget(tabId: number, target: string | undefined, label: string): Promise<PageTarget> {
+async function rememberActionTarget(tabId: number, target: string | undefined, label: string, callId?: string): Promise<PageTarget> {
   let url = "";
 
   try { url = (await chrome.tabs.get(tabId)).url ?? ""; } catch {  }
-  lastActionTarget = { target: target ?? "", label, tabId, url };
+  const entry = { target: target ?? "", label, tabId, url };
+  recordActionTarget(callId, entry);
 
-  return lastActionTarget;
+  return entry;
 }
 
 async function hideCursors(sessionId: string = LEAD_SESSION_ID): Promise<void> {
@@ -1629,6 +1653,7 @@ export async function hover(
   params: ClickParams,
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard,
+  toolCallId?: string,
 ): Promise<{ hovered: true }> {
   await beforeDispatch?.();
   const tab = await resolveWorkingTab(params.tabId, sessionId);
@@ -1652,7 +1677,7 @@ export async function hover(
   }
 
   if (!beforeDispatch) await recordCursorTrail(tab.id, sessionId, x, y, false);
-  await rememberActionTarget(tab.id, params.target, params.label?.trim() ?? "");
+  await rememberActionTarget(tab.id, params.target, params.label?.trim() ?? "", toolCallId);
 
   return { hovered: true };
 }
@@ -1667,17 +1692,18 @@ export async function click(
   beforeDispatch?: PointerDispatchGuard,
   sendGuard?: SendGuard,
   showCursor = !beforeDispatch,
+  toolCallId?: string,
 ): Promise<ClickResult> {
   const clock = phaseClock();
 
   return withUncoveredTarget(params, sessionId, beforeDispatch, () => {
     clock.mark("uncover");
 
-    return clickTarget(params, sessionId, clock, beforeDispatch, sendGuard, showCursor);
+    return clickTarget(params, sessionId, clock, beforeDispatch, sendGuard, showCursor, toolCallId);
   });
 }
 
-async function clickTarget(params: ClickParams, sessionId: string, clock: ReturnType<typeof phaseClock>, beforeDispatch?: PointerDispatchGuard, sendGuard?: SendGuard, showCursor = !beforeDispatch): Promise<ClickResult> {
+async function clickTarget(params: ClickParams, sessionId: string, clock: ReturnType<typeof phaseClock>, beforeDispatch?: PointerDispatchGuard, sendGuard?: SendGuard, showCursor = !beforeDispatch, toolCallId?: string): Promise<ClickResult> {
   const tab = await resolveWorkingTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
@@ -1839,7 +1865,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
           pressing.catch(() => {});
           void endCursorAction(tabId, cid, actionId, "done", [x, y]);
 
-          await rememberActionTarget(tabId, target, name);
+          await rememberActionTarget(tabId, target, name, toolCallId);
 
           return { clicked: true, dialog: settled.dialog, ...(sendConfirmed ? { sendConfirmed: true as const } : {}) };
         }
@@ -1894,7 +1920,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
             fallbackClick.catch(() => {});
             void endCursorAction(tabId, cid, actionId, "done", [x, y]);
 
-            await rememberActionTarget(tabId, target, name);
+            await rememberActionTarget(tabId, target, name, toolCallId);
 
             return { clicked: true, dialog: fallbackSettled.dialog, ...(sendConfirmed ? { sendConfirmed: true as const } : {}) };
           }
@@ -1913,7 +1939,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         if (fallbackAppeared) clicked.appeared = fallbackAppeared;
 
         if (sendConfirmed) clicked.sendConfirmed = true;
-        await rememberActionTarget(tabId, target, name);
+        await rememberActionTarget(tabId, target, name, toolCallId);
         clicked.timing = clock.phases;
 
         return clicked;
@@ -1942,7 +1968,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     // WHY: 脚本里的连续点击不读新页面，不多等；单独的点击工具马上要读新页面，页面画完才读得到内容。
     if (effect?.documentChanged && !newTab) await noteFieldsNotSaved(tabId, sessionId, effect, !!params.awaitPage);
     clock.mark("pageQuiet");
-    await rememberActionTarget(tabId, target, name);
+    await rememberActionTarget(tabId, target, name, toolCallId);
     clicked.timing = clock.phases;
 
     return clicked;
@@ -2202,6 +2228,7 @@ export async function fill(
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard,
   showCursor = !beforeDispatch,
+  toolCallId?: string,
 ): Promise<ToolContract["fill"]["data"]> {
   const hasValue = typeof params.value === "string";
 
@@ -2251,7 +2278,7 @@ export async function fill(
   }
 
   const value = copied ?? params.value!;
-  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copied !== undefined ? { readbackMax: copied.length + 1 } : {}) }, sessionId, beforeDispatch, showCursor));
+  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copied !== undefined ? { readbackMax: copied.length + 1 } : {}) }, sessionId, beforeDispatch, showCursor, toolCallId));
   const copyProof = copied !== undefined && copiedTarget ? { ...copiedTarget, sha256: await textSha256(copied), chars: [...copied].length, ...(range ? { range } : {}), ...(requestedRange ? { requestedRange } : {}) } : undefined;
   const data = copied === undefined ? written : { ...written, source: sourceSummary(copied), ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) };
 
@@ -2365,6 +2392,7 @@ async function fillField(
   sessionId: string,
   beforeDispatch?: DispatchGuard,
   showCursor = !beforeDispatch,
+  toolCallId?: string,
 ): Promise<ToolContract["fill"]["data"] & { copiedTarget?: Awaited<ReturnType<typeof copyTargetIdentity>> }> {
   const tab = await resolveWorkingTab(params.tabId, sessionId);
 
@@ -2463,7 +2491,7 @@ async function fillField(
         if (params.memory) await markMemoryField(tabId, params.memory, backendNodeId, params.target);
 
         const filled = { ...filledResult(range, await readBackField(tabId, { backendNodeId }, params.value, "replace", params.readbackMax), select), ...(typing === "failed" ? { typing } : {}) };
-        await rememberActionTarget(tabId, params.target, params.target);
+        await rememberActionTarget(tabId, params.target, params.target, toolCallId);
 
         return { ...filled, ...(refound ? { refound } : {}), copiedTarget: await copiedTarget() };
       } catch (e) {
@@ -2531,7 +2559,7 @@ async function fillField(
 
     if (params.memory) await markMemoryField(tabId, params.memory, undefined, params.target);
 
-    await rememberActionTarget(tabId, params.target, params.target);
+    await rememberActionTarget(tabId, params.target, params.target, toolCallId);
 
     return { ...filledResult(filled.range, await readBackField(tabId, { target: params.target }, params.value, "replace", params.readbackMax), "select" in filled && filled.select === true), ...(typing === "failed" ? { typing } : {}), copiedTarget: await copiedTarget() };
   } catch (error) {
