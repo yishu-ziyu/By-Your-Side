@@ -2,13 +2,13 @@ import { resolveDiagramCite, type AnswerSourceMap } from "../../../shared/answer
 import DOMPurify from "dompurify";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
-import { parseSelectionTable, renderSelectionChart, type SelectionTable } from "../shared/table-chart.js";
+import { parseTableRows, renderSelectionChart, type SelectionTable } from "../shared/table-chart.js";
 import { type Block, type Card, type CardField, type CardInput, type Cell, type RowSource, type PendingComponent, appStreamProgress, digest, cardEvidence, cardFormulaAudit, cardSpans, evaluate, fillRefs, resolveProse, showFormula, showValue, splitAnswer } from "../../../shared/answer-cards.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citations.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 import { answerUiNet } from "./answer-ui-net.js";
-import { TOOL_PAGE_MESSAGE, siteOf, type ToolCaptionsReply, toolTouchesPage, type ToolPageContent, type ToolPageSection } from "../../../shared/saved-tools.js";
+import { describeSavedToolCapabilities, inferSavedToolCapabilities, TOOL_PAGE_MESSAGE, siteOf, type SavedToolSurface, type ToolCaptionsReply, type ToolPageContent, type ToolPageSection } from "../../../shared/saved-tools.js";
 import { removeTool, saveTool, savedToolWith } from "./saved-tools.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
 
@@ -135,8 +135,9 @@ function formulaAuditHtml(card: Card, hasEvidence: boolean): string {
 function appCardHtml(card: Card, app: Extract<Block, { kind: "app" }>): string {
   if (app.surface === "ui") {
     if (!card.closed) return `<div class="gen-card gen-app-card"><div class="gc-app" data-gc-key="app" data-app-live data-app="${encodeURIComponent(app.html)}" data-app-title="${esc(app.title)}" data-app-surface="ui"><div class="gc-app-frame"></div><div class="gc-app-wait">${BAR}<span>正在做界面…</span></div><div class="gc-app-bar" hidden></div></div></div>`;
+    const freshAttr = takeFreshAppAttr();
 
-    return `<div class="gen-card gen-app-card" data-gc-card="${card.key}">${keyed("app", `<div class="gc-app" data-app="${encodeURIComponent(app.html)}" data-app-title="${esc(app.title)}" data-app-surface="ui"><div class="gc-app-frame"></div><div class="gc-app-bar" hidden></div></div>`)}</div>`;
+    return `<div class="gen-card gen-app-card" data-gc-card="${card.key}">${keyed("app", `<div class="gc-app" data-app="${encodeURIComponent(app.html)}" data-app-title="${esc(app.title)}" data-app-surface="ui"><div class="gc-app-frame"></div><div class="gc-app-bar" hidden></div></div>`).replace(/^<div\b/, `<div${freshAttr}`)}</div>`;
   }
   const head = `<div class="gc-app-head"><span class="gc-app-title">${esc(app.title)}</span><span class="gc-app-note">助手写的小程序 · 不联网</span></div>`;
 
@@ -146,8 +147,9 @@ function appCardHtml(card: Card, app: Extract<Block, { kind: "app" }>): string {
 
     return `<div class="gen-card gen-app-card">${keyed("app", `<div class="gc-app gc-ph" aria-hidden="true">${head}<div class="gc-app-wait">${BAR}<span>${esc(progress.stage)}</span>${meta}</div></div>`)}</div>`;
   }
+  const freshAttr = takeFreshAppAttr();
 
-  return `<div class="gen-card gen-app-card" data-gc-card="${card.key}">${keyed("app", `<div class="gc-app" data-app="${encodeURIComponent(app.html)}" data-app-title="${esc(app.title)}">${head}<div class="gc-app-frame"></div><div class="gc-app-bar" hidden></div></div>`)}</div>`;
+  return `<div class="gen-card gen-app-card" data-gc-card="${card.key}">${keyed("app", `<div class="gc-app" data-app="${encodeURIComponent(app.html)}" data-app-title="${esc(app.title)}">${head}<div class="gc-app-frame"></div><div class="gc-app-bar" hidden></div></div>`).replace(/^<div\b/, `<div${freshAttr}`)}</div>`;
 }
 
 function cardHtml(card: Card, sources?: AnswerSourceMap): string {
@@ -176,7 +178,7 @@ function cardHtml(card: Card, sources?: AnswerSourceMap): string {
   const shared = rows.every((r) => r.source === rows[0]?.source);
   const sourceCell = (r: (typeof rows)[number], i: number) => (shared && i > 0 ? "" : `<td class="s"${shared ? ` rowspan="${rows.length}"` : ""}>${r.source ? esc(r.source) : "—"}</td>`);
   const evidence = rows.length ? keyed("ev", `<div class="gc-evidence" hidden><table><thead><tr><th>项</th><th>结果</th><th>怎么算</th><th>出处</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td>${textHtml(r.label, card.values)}${r.tab ? `<button type="button" class="gc-btn gc-point" data-card-tab="${esc(r.tab)}">指给我看</button>` : ""}</td>${cellHtml(r, "td", ' class="r"')}<td class="f">${r.formula ? formulaHtml(r.formula, r.expr) : "—"}</td>${sourceCell(r, i)}</tr>`).join("")}</tbody></table></div>`) : "";
-  const charted = card.closed && card.blocks.some((b) => b.kind === "table" && parseSelectionTable([b.cols, ...b.rows.map((r) => r.cells.map((c) => c.value))].map((row) => row.join("\t")).join("\n")));
+  const charted = card.closed && card.blocks.some((b) => b.kind === "table" && parseTableRows([b.cols, ...b.rows.map((r) => r.cells.map((c) => c.value))]));
   const chart = charted ? '<div class="gc-chart" data-gc-key="chart" data-gc-sig="chart" hidden></div>' : "";
   const shown = FACES.filter((f) => f.face === "answer" || (f.face === "chart" ? charted : rows.length > 0));
   const faces = shown.length > 1 ? keyed("faces", `<div class="gc-faces" role="group" aria-label="${shown.map((f) => f.label).join(" / ")}">${shown.map((f) => `<button type="button" class="gc-face" data-face="${f.face}" aria-pressed="${f.face === "answer"}" title="${f.label}" aria-label="${f.label}">${svg(f.glyph)}</button>`).join("")}</div>`) : "";
@@ -456,7 +458,8 @@ function showFace(card: HTMLElement, face: string): void {
 
 function chartTable(card: HTMLElement): SelectionTable | null {
   for (const table of card.querySelectorAll(":scope > .gc-body .gc-table")) {
-    const parsed = parseSelectionTable([...table.querySelectorAll("tr")].map((row) => [...row.querySelectorAll("th,td")].map((cell) => (cell.textContent ?? "").replace(/\s+/g, " ").trim()).join("\t")).join("\n"));
+    const rows = [...table.querySelectorAll("tr")].map((row) => [...row.querySelectorAll("th,td")].map((cell) => cell.textContent ?? ""));
+    const parsed = parseTableRows(rows);
 
     if (parsed) return parsed;
   }
@@ -594,7 +597,7 @@ export function patchAnswer(root: HTMLElement, html: string): void {
   }
 }
 
-type CardState = { vars?: Record<string, number>; checks?: number[]; fields?: Record<string, string>; app?: string; at: number };
+type CardState = { vars?: Record<string, number>; checks?: number[]; fields?: Record<string, string>; submitted?: Record<string, string>; app?: string; at: number };
 
 const STATE_PREFIX = "answerCard:";
 
@@ -603,46 +606,74 @@ const currentUserTurn = () => [...document.querySelectorAll("#messages .msg.user
 let actionRevision = 0;
 export const invalidateAppActions = (): void => { actionRevision += 1; };
 
-const slots = new WeakMap<HTMLElement, string>();
+const submittedStates = new WeakMap<HTMLElement, Record<string, string>>();
 
-function slotOf(card: HTMLElement): string | undefined {
-  const known = slots.get(card);
+export function slotKeysFor(card: HTMLElement, conversationId = conversationOf()): string[] {
   const key = card.dataset.gcCard;
 
-  if (known || !key) return known;
+  if (!key) return [];
+  const msg = card.closest<HTMLElement>(".msg");
+  const anchors: string[] = [];
+
+  if (msg) {
+    const deliveryId = msg.dataset.deliveryId?.trim();
+    const msgId = msg.dataset.messageId?.trim() || msg.dataset.msgId?.trim();
+    const seq = msg.dataset.seq?.trim();
+    const firstHistorySeq = msg.dataset.historySeqs?.split(",").map((part) => part.trim()).find((part) => /^\d+$/.test(part) && Number(part) > 0);
+
+    if (deliveryId) anchors.push(`d:${deliveryId}`);
+    if (msgId) anchors.push(`m:${msgId}`);
+    if (seq) anchors.push(`s:${seq}`);
+    if (firstHistorySeq) anchors.push(`h:${firstHistorySeq}`);
+  }
   let asked = "";
 
-  for (let el = card.closest(".msg")?.previousElementSibling; el; el = el.previousElementSibling) {
+  for (let el = msg?.previousElementSibling; el; el = el.previousElementSibling) {
     if (el.matches(".msg.user")) { asked = el.textContent ?? ""; break; }
   }
-  const slot = `${conversationOf()}:${key}:${digest(asked)}`;
+  anchors.push(digest(asked));
 
-  slots.set(card, slot);
+  return [...new Set(anchors.map((anchor) => `${conversationId}:${key}:${anchor}`))];
+}
 
-  return slot;
+function slotOf(card: HTMLElement): string | undefined {
+  return slotKeysFor(card)[0];
 }
 
 const MAX_SAVED = 300;
 
-function isCardState(v: unknown): v is CardState {
+const isStringRecord = (value: unknown): value is Record<string, string> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((t) => typeof t === "string");
+
+export function isCardState(v: unknown): v is CardState {
   if (!v || typeof v !== "object") return false;
-  const { vars, checks, fields, app, at } = v as Record<string, unknown>;
+  const { vars, checks, fields, submitted, app, at } = v as Record<string, unknown>;
 
   return typeof at === "number"
     && (app === undefined || typeof app === "string")
-    && (fields === undefined || (typeof fields === "object" && fields !== null && Object.values(fields).every((t) => typeof t === "string")))
-    && (vars === undefined || (typeof vars === "object" && vars !== null && Object.values(vars).every((n) => typeof n === "number" && Number.isFinite(n))))
+    && (fields === undefined || isStringRecord(fields))
+    && (submitted === undefined || isStringRecord(submitted))
+    && (vars === undefined || (typeof vars === "object" && vars !== null && !Array.isArray(vars) && Object.values(vars).every((n) => typeof n === "number" && Number.isFinite(n))))
     && (checks === undefined || (Array.isArray(checks) && checks.every((n) => Number.isInteger(n))));
 }
 
-async function readState(card: HTMLElement): Promise<CardState | undefined> {
-  const slot = slotOf(card);
+export async function readCardState(card: HTMLElement, conversationId = conversationOf()): Promise<CardState | undefined> {
+  const keys = slotKeysFor(card, conversationId);
 
-  if (!slot) return undefined;
-  const raw = (await chrome.storage.local.get(STATE_PREFIX + slot).catch(() => ({})) as Record<string, unknown>)[STATE_PREFIX + slot];
+  if (!keys.length) return undefined;
+  const storageKeys = keys.map((key) => STATE_PREFIX + key);
+  const stored = await chrome.storage.local.get(storageKeys).catch(() => ({})) as Record<string, unknown>;
 
-  return isCardState(raw) ? raw : undefined;
+  for (const storageKey of storageKeys) {
+    const raw = stored[storageKey];
+
+    if (isCardState(raw)) return raw;
+  }
+
+  return undefined;
 }
+
+const readState = (card: HTMLElement): Promise<CardState | undefined> => readCardState(card);
 
 async function trimStates(): Promise<void> {
   const keys = (await chrome.storage.local.getKeys().catch(() => [])).filter((k) => k.startsWith(STATE_PREFIX));
@@ -661,7 +692,9 @@ function stateOf(card: HTMLElement): CardState {
   const checks = [...card.querySelectorAll<HTMLInputElement>(".gc-check input[type=checkbox]")].flatMap((el, i) => (el.checked ? [i] : []));
   const fields = Object.fromEntries([...card.querySelectorAll<HTMLElement>(".gc-field")].map((f) => [f.dataset.gcField!, fieldValue(f)]));
 
-  return { vars, checks, fields, app: appStates.get(card), at: Date.now() };
+  const submitted = submittedStates.get(card);
+
+  return { vars, checks, fields, ...(submitted ? { submitted } : {}), app: appStates.get(card), at: Date.now() };
 }
 
 function fieldValue(field: HTMLElement): string {
@@ -677,7 +710,8 @@ function setFieldValue(field: HTMLElement, value: string): void {
   if (text) text.value = value;
 }
 
-function answered(card: HTMLElement): Map<string, string> | null {
+export function answeredFrom(card: HTMLElement, submitted?: Record<string, string>): Map<string, string> | null {
+  if (submitted) return new Map(Object.entries(submitted));
   const labels = [...card.querySelectorAll<HTMLElement>(".gc-field")].map((f) => f.dataset.gcLabel ?? "");
 
   for (let el = card.closest(".msg")?.nextElementSibling; el; el = el.nextElementSibling) {
@@ -691,6 +725,10 @@ function answered(card: HTMLElement): Map<string, string> | null {
   }
 
   return null;
+}
+
+function answered(card: HTMLElement): Map<string, string> | null {
+  return answeredFrom(card, submittedStates.get(card));
 }
 
 function refreshForm(card: HTMLElement): void {
@@ -726,8 +764,19 @@ function refreshForm(card: HTMLElement): void {
   }
 }
 
+function formEntries(card: HTMLElement): Record<string, string> {
+  return Object.fromEntries(
+    [...card.querySelectorAll<HTMLElement>(".gc-field")].flatMap((f) => {
+      const label = f.dataset.gcLabel;
+      const value = fieldValue(f);
+
+      return label && value ? [[label, value]] : [];
+    }),
+  );
+}
+
 function formMessage(card: HTMLElement): string {
-  return [...card.querySelectorAll<HTMLElement>(".gc-field")].flatMap((f) => { const v = fieldValue(f); return v ? [`${f.dataset.gcLabel}：${v}`] : []; }).join("；");
+  return Object.entries(formEntries(card)).map(([label, value]) => `${label}：${value}`).join("；");
 }
 
 const touched = new WeakSet<HTMLElement>();
@@ -769,6 +818,7 @@ function apply(card: HTMLElement, saved: CardState): void {
 
     if (v !== undefined) setFieldValue(field, v);
   }
+  if (saved.submitted) submittedStates.set(card, { ...saved.submitted });
   recompute(card);
   refreshForm(card);
 }
@@ -903,11 +953,42 @@ const APP_MIN_HEIGHT = 60;
 
 const appMaxHeight = () => Math.min(720, Math.max(280, Math.round(window.innerHeight * 0.6)));
 
-const FRESH_APP_MS = 3000;
+const freshApps = new WeakSet<HTMLElement>();
 
-let freshAppUntil = 0;
+const freshNonces = new Set<string>();
 
-export const markFreshApp = (): void => { freshAppUntil = performance.now() + FRESH_APP_MS; };
+let pendingFreshApp = false;
+
+export function markFreshApp(target?: HTMLElement): void {
+  if (target) {
+    freshApps.add(target);
+
+    return;
+  }
+  pendingFreshApp = true;
+  queueMicrotask(() => { pendingFreshApp = false; });
+}
+
+function takeFreshAppAttr(): string {
+  if (!pendingFreshApp) return "";
+  pendingFreshApp = false;
+  const nonce = crypto.randomUUID();
+  if (freshNonces.size >= 64) {
+    const oldest = freshNonces.values().next().value;
+    if (oldest !== undefined) freshNonces.delete(oldest);
+  }
+  freshNonces.add(nonce);
+
+  return ` data-app-fresh="${nonce}"`;
+}
+
+export function consumeFreshApp(box: HTMLElement): boolean {
+  const nonce = box.dataset.appFresh;
+  if (nonce !== undefined) delete box.dataset.appFresh;
+  const nonceFresh = nonce !== undefined && freshNonces.delete(nonce);
+
+  return freshApps.delete(box) || nonceFresh;
+}
 
 type PageSession = { tabId: number; url: string; documentId: string; box: HTMLElement; remount: () => void };
 
@@ -943,7 +1024,7 @@ function syncPageSessions(): void {
 chrome.tabs?.onActivated?.addListener(syncPageSessions);
 chrome.tabs?.onUpdated?.addListener((_tabId, info) => { if (info.url) syncPageSessions(); });
 
-function toolFoot(box: HTMLElement, html: string, title: string, site: string): void {
+function toolFoot(box: HTMLElement, html: string, title: string, site: string, surface?: SavedToolSurface): void {
   let foot = box.querySelector<HTMLElement>(":scope > .gc-app-foot");
 
   if (!foot) { foot = document.createElement("div"); foot.className = "gc-app-foot"; box.append(foot); }
@@ -958,7 +1039,8 @@ function toolFoot(box: HTMLElement, html: string, title: string, site: string): 
     return el;
   };
   const line = (text: string) => { const el = document.createElement("span"); el.textContent = text; return el; };
-  const canSeek = toolTouchesPage(html);
+  const { pageSurface, canJump } = inferSavedToolCapabilities(html, surface);
+  const canSeek = pageSurface === "captions" && canJump;
   const paint = () => {
     holder.dataset.mode = savedToolWith(html) ? "saved" : "idle";
 
@@ -975,9 +1057,9 @@ function toolFoot(box: HTMLElement, html: string, title: string, site: string): 
     const actions = document.createElement("div");
     actions.className = "gc-app-save-actions";
     actions.append(button("取消", false, paint), button("保存", true, () => {
-      void saveTool({ name: name.value.trim() || title, site, html, canSeek }).then(paint);
+      void saveTool({ name: name.value.trim() || title, site, html, canSeek, pageSurface, canJump }).then(paint);
     }));
-    holder.replaceChildren(row("名字", name), row("用在", line(`${new URL(site).hostname} 上的页面`)), row("能做", line(canSeek ? "读当前视频的字幕；你点一句时让视频跳转" : "读当前视频的字幕")), actions);
+    holder.replaceChildren(row("名字", name), row("用在", line(`${new URL(site).hostname} 上的页面`)), row("能做", line(describeSavedToolCapabilities({ html, canSeek, pageSurface, canJump }, "form"))), actions);
     holder.scrollIntoView({ block: "nearest" });
     name.focus({ preventScroll: true });
   };
@@ -1029,13 +1111,13 @@ function appBar(box: HTMLElement, text: string, action?: { label: string; run: (
   bar.hidden = false;
 }
 
-async function mountApp(box: HTMLElement, say: (text: string) => boolean | void): Promise<void> {
+export async function mountApp(box: HTMLElement, say: (text: string) => boolean | void): Promise<void> {
   const ticket = Symbol("mount");
   const current = () => box.isConnected && mountTickets.get(box) === ticket;
 
   mountTickets.set(box, ticket);
   mountedApps.set(box, () => {});
-  const opened = performance.now() < freshAppUntil;
+  const opened = consumeFreshApp(box);
   const card = box.closest<HTMLElement>(".gen-card");
   const holder = box.querySelector<HTMLElement>(":scope > .gc-app-frame");
   const title = box.dataset.appTitle ?? "小程序";
@@ -1043,10 +1125,12 @@ async function mountApp(box: HTMLElement, say: (text: string) => boolean | void)
   if (!card || !holder) return;
 
   const on = await readMiniAppsOn();
+  const saved = await readState(card);
 
   if (!current()) return;
 
   if (!on) {
+    if (!saved) save(card);
     const off = document.createElement("p");
     off.className = "gc-app-off";
     off.textContent = `这条回答里有一个界面「${title}」。在「设置 → 实验功能」打开「回答里的可操作界面」后显示。`;
@@ -1054,7 +1138,6 @@ async function mountApp(box: HTMLElement, say: (text: string) => boolean | void)
 
     return;
   }
-  const saved = await readState(card);
   const target = await appPage();
   const conversation = conversationOf();
 
@@ -1084,7 +1167,7 @@ async function mountApp(box: HTMLElement, say: (text: string) => boolean | void)
     mountedApps.delete(box);
     delete box.dataset.pageStale;
     box.querySelector<HTMLElement>(":scope > .gc-app-bar")?.setAttribute("hidden", "");
-    markFreshApp();
+    markFreshApp(box);
     void mountApp(box, say);
   };
   const offerAction = (key: string, text: string, label: string, run: () => void | Promise<void>, cancel?: () => void): boolean => {
@@ -1129,7 +1212,7 @@ async function mountApp(box: HTMLElement, say: (text: string) => boolean | void)
 
       if (op === "read") sections = (result.value as ToolPageContent | undefined)?.sections ?? [];
 
-      if (site && (op === "read" || (result.value as ToolCaptionsReply | undefined)?.status === "ok")) toolFoot(box, decodeURIComponent(box.dataset.app ?? ""), title, site);
+      if (site && (op === "read" || (result.value as ToolCaptionsReply | undefined)?.status === "ok")) toolFoot(box, decodeURIComponent(box.dataset.app ?? ""), title, site, op === "read" ? "page" : "captions");
       else box.querySelector(":scope > .gc-app-foot")?.remove();
       reply(id, true, result.value);
 
@@ -1370,11 +1453,14 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
 
     if (button.dataset.cardSubmit !== undefined) {
       const form = button.closest<HTMLElement>(".gen-card");
+      const entries = form ? formEntries(form) : {};
       const text = form ? formMessage(form) : "";
 
       if (!form || !text || button.disabled) return;
+      if (say(text) === false) { save(form); return; }
+      submittedStates.set(form, entries);
       save(form);
-      say(text);
+      refreshForm(form);
 
       return;
     }

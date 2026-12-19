@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 
-const RUNTIME = /^(extension\/src|agent|native)\/.*\.(ts|tsx|mts|js)$/;
+const RUNTIME = /^(extension\/src|agent|shared|native)\/.*\.(ts|tsx|mts|js)$/;
 const NOT_RUNTIME = /(\.sim\.ts|\.test\.|\/vendor\/)/;
 const LITERAL = String.raw`(["'\`])((?:\\.|(?!\1).)*)\1`;
 const COMPARED = new RegExp(String.raw`(?:\.(?:includes|startsWith|endsWith|indexOf)\(|[!=]==?\s*|\bcase\s+)${LITERAL}`, "g");

@@ -209,10 +209,10 @@ function openedPageTitle(resultText: string): string | null {
   return title.length > 30 ? `${title.slice(0, 29)}…` : title;
 }
 
-export function toolEndForUi<T extends { kind: "tool_end"; name: string; isError: boolean; resultText?: string; reason?: string }>(event: T): Omit<T, "resultText"> & { pageTitle?: string; timeout?: { copy: string; retry: boolean } } {
+export function toolEndForUi<T extends { kind: "tool_end"; name: string; isError: boolean; resultText?: string; reason?: string; pageTitle?: string }>(event: T): Omit<T, "resultText"> & { pageTitle?: string; timeout?: { copy: string; retry: boolean } } {
   const { resultText, ...rest } = event;
   const text = resultText ?? "";
-  const pageTitle = event.isError ? null : openedPageTitle(text);
+  const pageTitle = event.isError ? null : (event.pageTitle?.trim() || openedPageTitle(text));
   const timeout = event.isError ? describeTimeout(text) : null;
 
   return {

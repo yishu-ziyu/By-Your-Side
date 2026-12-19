@@ -6,7 +6,7 @@ import { deleteSkillOperation, knownSkillOperations, onSkillOperationsChange, re
 import { targetWindowId } from "./target-window.js";
 import { onSkillPackagesChange, removeSkillPackageConfig, saveSkillPackageConfig, skillPackageConfig } from "./skill-packages.js";
 import { schemaMatches, type JsonObject, type JsonSchema } from "../../../shared/learned-operations.js";
-import type { SavedTool } from "../../../shared/saved-tools.js";
+import { describeSavedToolCapabilities, type SavedTool } from "../../../shared/saved-tools.js";
 import { allSavedTools, onSavedToolsChange, removeTool, savedToolsFor } from "./saved-tools.js";
 
 interface PromptSkill {
@@ -252,7 +252,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
         const glyph = el("span", "pskill-emoji");
         glyph.append(icon(Zap));
         item.dataset.savedTool = "";
-        item.append(glyph, el("span", "pskill-name", row.tool.name), el("span", "pskill-hint", row.tool.canSeek ? "读当前视频的字幕，点一句让视频跳转" : "读当前视频的字幕"));
+        item.append(glyph, el("span", "pskill-name", row.tool.name), el("span", "pskill-hint", describeSavedToolCapabilities(row.tool, "menu")));
       } else if (row.kind === "operation") {
         const glyph = el("span", "pskill-emoji");
         glyph.append(icon(Zap));

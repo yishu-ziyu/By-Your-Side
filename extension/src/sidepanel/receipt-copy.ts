@@ -19,9 +19,12 @@ export function receiptCopy(receipt: TaskReceipt, selectedConversationId: string
     return { summary: "任务已接收", detail, collapsed: true };
   }
 
-  if (local && receipt.status === "accepted" && receipt.action === "steer") {
+  if (local && receipt.action === "steer" && (receipt.status === "accepted" || receipt.status === "queued")) {
     if (receipt.message.startsWith(RESUME_UNCONFIRMED)) return { summary: receipt.message, detail, collapsed: false };
-    const queued = receipt.message.includes("继续后生效");
+    const queued = receipt.status === "queued"
+      || receipt.taskState === "queued"
+      || receipt.taskState === "paused"
+      || receipt.message.includes("继续后生效"); // WHY: hardcode-ok legacy fallback for steer receipts emitted before structured queued taskState
 
     return { summary: queued ? "修改已保存，点「交还」后生效" : "修改已送达当前任务", detail, collapsed: true };
   }
