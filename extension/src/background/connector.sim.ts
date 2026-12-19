@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { CONNECTOR_ENABLED_KEY } from "../../../shared/connector.js";
+
+function createConnectorHarness() {
+  const sessionStore: Record<string, unknown> = {};
+  const localStore: Record<string, unknown> = { [CONNECTOR_ENABLED_KEY]: true };
+  let activePort: {
+    sent: unknown[];
+    emit: (msg: unknown) => void;
+  } | null = null;
+
+  (globalThis as unknown as { chrome: unknown }).chrome = {
+    runtime: {
+      id: "ext-test-id",
+      lastError: undefined,
+      getManifest: () => ({ version: "1.0.0" }),
+      getURL: (p: string) => `chrome-extension://ext-test-id/${p}`,
+      onMessage: { addListener: () => {} },
+      connectNative: () => {
+        const msgListeners: Array<(msg: unknown) => void> = [];
+        const discListeners: Array<() => void> = [];
+        const sent: unknown[] = [];
+        activePort = {
+          sent,
+          emit: (msg: unknown) => { for (const fn of msgListeners) fn(msg); },
+        };
+        return {
+          onMessage: { addListener: (fn: (msg: unknown) => void) => { msgListeners.push(fn); } },
+          onDisconnect: { addListener: (fn: () => void) => { discListeners.push(fn); } },
+          postMessage: (msg: unknown) => { sent.push(msg); },
+          disconnect: () => { for (const fn of discListeners) fn(); },
+        };
+      },
+    },
+    permissions: {
+      contains: async () => true,
+      onAdded: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+    },
+    storage: {
+      local: {
+        get: async (key: string) => ({ [key]: localStore[key] }),
+        set: async (obj: Record<string, unknown>) => { Object.assign(localStore, obj); },
+        remove: async (key: string) => { delete localStore[key]; },
+      },
+      session: {
+        get: async (key: string) => ({ [key]: sessionStore[key] !== undefined ? structuredClone(sessionStore[key]) : undefined }),
+        set: async (obj: Record<string, unknown>) => { Object.assign(sessionStore, structuredClone(obj)); },
+        remove: async (key: string) => { delete sessionStore[key]; },
+      },
+      onChanged: { addListener: () => {} },
+    },
+    alarms: {
+      onAlarm: { addListener: () => {} },
+      create: async () => {},
+    },
+    tabs: {
+      create: async () => ({}),
+    },
+  };
+
+  return {
+    sessionStore,
+    getPort: () => activePort!,
+  };
+}
+
+test("connector 将活跃任务绑定持久化到 chrome.storage.session 并在重启后恢复关联", async () => {
+  const harness = createConnectorHarness();
+  const { installConnector } = await import("./connector.js");
+  const stopped: string[] = [];
+
+  const first = installConnector({
+    send: () => true,
+    show: () => {},
+    run: async () => true,
+    stop: id => { stopped.push(id); },
+    busy: () => false,
+  });
+
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  harness.getPort().emit({ type: "run", taskId: "task_12345678", text: "帮我查价格" });
+  first.receive({
+    type: "conversation_created",
+    requestId: "connector-task_12345678",
+    conversation: { id: "conv-1", title: "帮我查价格", createdAt: 1, updatedAt: 1, state: "idle", mode: "act" },
+  });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  first.receive({ type: "status", conversationId: "conv-1", state: "running" });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.ok(Object.keys(harness.sessionStore).length > 0, "活跃任务应写入 chrome.storage.session");
+
+  const second = installConnector({
+    send: () => true,
+    show: () => {},
+    run: async () => true,
+    stop: id => { stopped.push(id); },
+    busy: () => false,
+  });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  second.receive({ type: "agent_event", conversationId: "conv-1", event: { kind: "text_delta", delta: "结果是 99 元" } });
+  second.receive({ type: "status", conversationId: "conv-1", state: "idle" });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  const updates = harness.getPort().sent.filter((m): m is { type: string; taskId?: string; answer?: string; ended?: boolean } =>
+    !!m && typeof m === "object" && (m as { type?: string }).type === "update");
+  assert.ok(updates.some(u => u.taskId === "task_12345678" && u.answer === "结果是 99 元" && u.ended === true), "重启后应继续向本机连接器回报任务结果");
+  assert.equal(Object.keys(harness.sessionStore).length, 0, "任务结束后应清理 session 持久化记录");
+});

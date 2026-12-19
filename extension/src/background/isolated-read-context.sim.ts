@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+type EventListener = (source: { tabId?: number }, method: string, params?: unknown) => void;
+type DetachListener = (source: { tabId?: number }) => void;
+type TabUpdatedListener = (tabId: number, info: { status?: string }) => void;
+type TabRemovedListener = (tabId: number) => void;
+
+const eventListeners: EventListener[] = [];
+const detachListeners: DetachListener[] = [];
+const updatedListeners: TabUpdatedListener[] = [];
+const removedListeners: TabRemovedListener[] = [];
+
+const calls: Array<{ tabId: number; method: string; params?: Record<string, unknown> }> = [];
+let nextWorldId = 100;
+let frameIdValue = "frame-main-1";
+let evalHits = 0;
+let hasCursor = true;
+let hasDom = true;
+
+(globalThis as unknown as { chrome: unknown }).chrome = {
+  runtime: { id: "ext-test-id" },
+  debugger: {
+    attach: async () => {},
+    detach: async () => {},
+    sendCommand: async (target: { tabId: number }, method: string, params?: Record<string, unknown>) => {
+      calls.push({ tabId: target.tabId, method, params });
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: frameIdValue } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: ++nextWorldId };
+      if (method === "Runtime.enable") {
+        for (const fn of eventListeners) {
+          fn({ tabId: target.tabId }, "Runtime.executionContextCreated", { context: { id: 10, auxData: { isDefault: false } } });
+          fn({ tabId: target.tabId }, "Runtime.executionContextCreated", { context: { id: 20, auxData: { isDefault: false } } });
+        }
+        return {};
+      }
+      if (method === "Runtime.evaluate") {
+        evalHits += 1;
+        const expr = String(params?.expression ?? "");
+        const cid = params?.contextId;
+        if (expr.includes("__sideagent?.cursor?.for")) return { result: { value: cid === 20 && hasCursor } };
+        if (expr.includes("__sideagent?.dom?.resolve")) return { result: { value: cid === 20 && hasDom } };
+        return { result: { value: true } };
+      }
+      return {};
+    },
+    onEvent: { addListener: (fn: EventListener) => { eventListeners.push(fn); } },
+    onDetach: { addListener: (fn: DetachListener) => { detachListeners.push(fn); } },
+  },
+  tabs: {
+    onUpdated: { addListener: (fn: TabUpdatedListener) => { updatedListeners.push(fn); } },
+    onRemoved: { addListener: (fn: TabRemovedListener) => { removedListeners.push(fn); } },
+  },
+};
+
+const iso = await import("./isolated-read-context.js");
+const cur = await import("./cursor-context.js");
+
+test("isolatedReadContext 按 (tabId, frameId) 复用并响应各类失效事件", async () => {
+  calls.length = 0;
+  const first = await iso.isolatedReadContext(1);
+  const second = await iso.isolatedReadContext(1);
+  assert.equal(first, second, "同页同帧重复调用应复用隔离世界");
+  assert.equal(calls.filter(c => c.method === "Page.createIsolatedWorld").length, 1);
+
+  for (const fn of eventListeners) fn({ tabId: 1 }, "Runtime.executionContextDestroyed", { executionContextId: first });
+  const afterDestroy = await iso.isolatedReadContext(1);
+  assert.notEqual(afterDestroy, first);
+
+  for (const fn of updatedListeners) fn(1, { status: "loading" });
+  const afterLoading = await iso.isolatedReadContext(1);
+  assert.notEqual(afterLoading, afterDestroy);
+
+  for (const fn of eventListeners) fn({ tabId: 1 }, "Runtime.executionContextsCleared", {});
+  const afterCleared = await iso.isolatedReadContext(1);
+  assert.notEqual(afterCleared, afterLoading);
+
+  for (const fn of detachListeners) fn({ tabId: 1 });
+  const afterDetach = await iso.isolatedReadContext(1);
+  assert.notEqual(afterDetach, afterCleared);
+
+  for (const fn of removedListeners) fn(1);
+  const afterRemoved = await iso.isolatedReadContext(1);
+  assert.notEqual(afterRemoved, afterDetach);
+});
+
+test("withIsolatedReadContext 遇到 Cannot find context 时淘汰重建并重试一次", async () => {
+  const seen: number[] = [];
+  let attempt = 0;
+  const out = await iso.withIsolatedReadContext(2, async contextId => {
+    seen.push(contextId);
+    if (attempt++ === 0) throw new Error("Cannot find context with specified id");
+    return "ok";
+  });
+  assert.equal(out, "ok");
+  assert.equal(seen.length, 2);
+  assert.notEqual(seen[0], seen[1]);
+});
+
+test("cursorContext 缓存已验证命中上下文且支持仅注入 domops 的 domContext", async () => {
+  evalHits = 0;
+  hasCursor = true;
+  hasDom = true;
+  const a = await cur.cursorContext(5);
+  const firstHits = evalHits;
+  const b = await cur.cursorContext(5);
+  assert.equal(a, 20);
+  assert.equal(b, 20);
+  assert.equal(evalHits, firstHits, "缓存命中后不应再次遍历 Runtime.evaluate");
+
+  for (const fn of updatedListeners) fn(5, { status: "loading" });
+  const c = await cur.cursorContext(5);
+  assert.equal(c, 20);
+  assert.ok(evalHits > firstHits, "导航失效后应重新探测上下文");
+
+  hasCursor = false;
+  hasDom = true;
+  for (const fn of eventListeners) fn({ tabId: 6 }, "Runtime.executionContextsCleared", {});
+  const domCtx = await cur.domContext(6);
+  assert.equal(domCtx, 20);
+});

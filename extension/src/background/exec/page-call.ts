@@ -76,6 +76,39 @@ export async function ensureCursor(tabId: number, beforeDispatch?: DispatchGuard
   });
 }
 
+export type DomEnvelope<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export function unwrapDomEnvelope<T>(envelope: unknown, missingMessage = "页面脚本未返回结构化结果"): T {
+  if (!envelope || typeof envelope !== "object" || typeof (envelope as { ok?: unknown }).ok !== "boolean") {
+    throw new Error(missingMessage);
+  }
+  const typed = envelope as DomEnvelope<T>;
+  if (!typed.ok) throw new Error(typed.error);
+  return typed.value;
+}
+
+export async function callDomOp<Result>(
+  tabId: number,
+  method: string,
+  args: unknown[],
+  documentId?: string,
+  beforeDispatch?: DispatchGuard,
+): Promise<Result> {
+  const envelope = await callDom(
+    tabId,
+    (name: string, callArgs: unknown[]) => {
+      const ns = window.__sideagent as (SideAgentNamespace & { domEnvelope?: (m: string, a: unknown[]) => unknown }) | undefined;
+      if (!ns?.domEnvelope) return { ok: false as const, error: "domops 未注入" };
+      return ns.domEnvelope(name, callArgs);
+    },
+    [method, args],
+    documentId,
+    beforeDispatch,
+  );
+
+  return unwrapDomEnvelope<Result>(envelope);
+}
+
 export async function callDom<Args extends unknown[], Result>(
   tabId: number,
   func: (...args: Args) => Result,
@@ -97,16 +130,6 @@ export async function callDom<Args extends unknown[], Result>(
   const first = results[0];
 
   if (!first) throw new Error("页面脚本未返回结果");
-
-  if (first.result == null) {
-    const [thrown] = await chrome.scripting.executeScript({
-      target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
-      world: "ISOLATED",
-      func: () => { const ns = window.__sideagent; const error = ns?.lastDomError; if (ns) ns.lastDomError = undefined; return error ?? null; },
-    });
-
-    if (typeof thrown?.result === "string") throw new Error(thrown.result);
-  }
 
   return first.result as Awaited<Result>;
 }

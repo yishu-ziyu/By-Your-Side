@@ -3,6 +3,8 @@ import { advanceRun, CONNECTOR_ENABLE_MESSAGE, CONNECTOR_ENABLED_KEY, CONNECTOR_
 
 const RETRY_ALARM = "connector-retry";
 
+const CONNECTOR_TASKS_KEY = "connectorTasks";
+
 const TITLE_MAX = 40;
 
 const RELOAD_DELAY_MS = 300;
@@ -21,14 +23,51 @@ function signature(state: ConnectorRunState): string {
   return `${state.status}\u0000${state.answer}\u0000${state.waiting ?? ""}\u0000${state.ended}`;
 }
 
+function isRunState(value: unknown): value is ConnectorRunState {
+  if (!value || typeof value !== "object") return false;
+  const s = value as Record<string, unknown>;
+  const validStatus = s.status === "running" || s.status === "needs_user" || s.status === "done" || s.status === "failed" || s.status === "cancelled";
+  return typeof s.started === "boolean"
+    && validStatus
+    && typeof s.answer === "string"
+    && typeof s.streamed === "string"
+    && (s.waiting === undefined || typeof s.waiting === "string")
+    && (s.error === undefined || typeof s.error === "string")
+    && typeof s.stopped === "boolean"
+    && typeof s.heldForPay === "boolean"
+    && typeof s.ended === "boolean";
+}
+
+function isTaskRecord(value: unknown): value is TaskRecord {
+  if (!value || typeof value !== "object") return false;
+  const r = value as Record<string, unknown>;
+  return typeof r.taskId === "string"
+    && r.taskId.length > 0
+    && typeof r.conversationId === "string"
+    && r.conversationId.length > 0
+    && typeof r.signature === "string"
+    && isRunState(r.state);
+}
+
 export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void } {
   let port: chrome.runtime.Port | null = null;
+  let isHydrated = false;
   const pending = new Map<string, { taskId: string; text: string }>();
   const tasks = new Map<string, TaskRecord>();
   const byConversation = new Map<string, string>();
+  const tombstones = new Set<string>();
+  const receiveQueue: ServerMessage[] = [];
 
   const post = (message: ConnectorOutbound) => {
     try { port?.postMessage(message); } catch { port = null; }
+  };
+
+  const persist = () => {
+    if (tasks.size === 0) {
+      void chrome.storage.session.remove(CONNECTOR_TASKS_KEY).catch(() => {});
+      return;
+    }
+    void chrome.storage.session.set({ [CONNECTOR_TASKS_KEY]: [...tasks.values()] }).catch(() => {});
   };
 
   const enabled = async () => {
@@ -40,8 +79,10 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
   };
 
   const forget = (record: TaskRecord) => {
+    if (!isHydrated) tombstones.add(record.taskId);
     tasks.delete(record.taskId);
     byConversation.delete(record.conversationId);
+    persist();
   };
 
   const start = (taskId: string, text: string) => {
@@ -59,6 +100,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     const record: TaskRecord = { taskId, conversationId, state: initialRunState(), signature: "" };
     tasks.set(taskId, record);
     byConversation.set(conversationId, taskId);
+    persist();
     deps.show(conversationId);
     post({ type: "accepted", taskId, conversationId });
 
@@ -67,17 +109,69 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     post({ type: "rejected", taskId, reason: "任务没能交给 By Your Side，请稍后再试" });
   };
 
+  const applyReceive = (msg: ServerMessage) => {
+    if (msg.type === "conversation_created" && msg.requestId && pending.has(msg.requestId)) {
+      const request = pending.get(msg.requestId)!;
+      pending.delete(msg.requestId);
+      void created(request.taskId, request.text, msg.conversation.id);
+
+      return;
+    }
+    const taskId = msg.conversationId ? byConversation.get(msg.conversationId) : undefined;
+    const record = taskId ? tasks.get(taskId) : undefined;
+
+    if (!record) return;
+    const previous = record.state;
+    record.state = advanceRun(record.state, msg);
+    const next = signature(record.state);
+
+    if (next !== record.signature) {
+      record.signature = next;
+      const { status, answer, waiting, error } = record.state;
+      post({ type: "update", taskId: record.taskId, status, answer, ...(waiting ? { waiting } : {}), ...(error ? { error } : {}), ...(record.state.ended ? { ended: true as const } : {}) });
+    }
+
+    if (record.state.ended) forget(record);
+    else if (record.state !== previous) persist();
+  };
+
+  const hydrated = (async () => {
+    try {
+      const stored = (await chrome.storage.session.get(CONNECTOR_TASKS_KEY))[CONNECTOR_TASKS_KEY];
+      if (Array.isArray(stored)) {
+        for (const item of stored) {
+          if (!isTaskRecord(item) || item.state.ended) continue;
+          if (tombstones.has(item.taskId) || tasks.has(item.taskId)) continue;
+          tasks.set(item.taskId, item);
+          byConversation.set(item.conversationId, item.taskId);
+        }
+      }
+    } catch {
+    } finally {
+      tombstones.clear();
+      isHydrated = true;
+      const queued = receiveQueue.splice(0, receiveQueue.length);
+      for (const msg of queued) applyReceive(msg);
+    }
+  })();
+
   const inbound = (value: unknown) => {
     const message = parseConnectorInbound(value);
 
     if (!message) return;
 
-    if (message.type === "run") { start(message.taskId, message.text);
+    if (message.type === "run") {
+      if (isHydrated) start(message.taskId, message.text);
+      else void hydrated.then(() => start(message.taskId, message.text));
+      return;
+    }
 
- return; }
-    const record = tasks.get(message.taskId);
-
-    if (record) deps.stop(record.conversationId);
+    const cancel = () => {
+      const record = tasks.get(message.taskId);
+      if (record) deps.stop(record.conversationId);
+    };
+    if (isHydrated) cancel();
+    else void hydrated.then(cancel);
   };
 
   const connect = () => {
@@ -143,27 +237,8 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
 
   return {
     receive(msg) {
-      if (msg.type === "conversation_created" && msg.requestId && pending.has(msg.requestId)) {
-        const request = pending.get(msg.requestId)!;
-        pending.delete(msg.requestId);
-        void created(request.taskId, request.text, msg.conversation.id);
-
-        return;
-      }
-      const taskId = msg.conversationId ? byConversation.get(msg.conversationId) : undefined;
-      const record = taskId ? tasks.get(taskId) : undefined;
-
-      if (!record) return;
-      record.state = advanceRun(record.state, msg);
-      const next = signature(record.state);
-
-      if (next !== record.signature) {
-        record.signature = next;
-        const { status, answer, waiting, error } = record.state;
-        post({ type: "update", taskId: record.taskId, status, answer, ...(waiting ? { waiting } : {}), ...(error ? { error } : {}), ...(record.state.ended ? { ended: true as const } : {}) });
-      }
-
-      if (record.state.ended) forget(record);
+      if (isHydrated) applyReceive(msg);
+      else receiveQueue.push(msg);
     },
   };
 }

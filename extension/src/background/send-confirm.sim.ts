@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SEND_CONFIRM_PANEL_PORT } from "../relay.js";
+import type { SendConfirmView } from "../../../shared/protocol.js";
+
+type ConnectListener = (port: chrome.runtime.Port) => void;
+type RemovedListener = (tabId: number) => void;
+type UpdatedListener = (tabId: number, info: { url?: string; status?: string }) => void;
+
+function createChromeMock() {
+  const connectListeners: ConnectListener[] = [];
+  const removedListeners: RemovedListener[] = [];
+  const updatedListeners: UpdatedListener[] = [];
+  const executeCalls: Array<{ target: unknown; args: unknown[] }> = [];
+  let executeImpl: (details: { target: { tabId: number }; func: (...args: unknown[]) => unknown; args: unknown[] }) => Promise<unknown> =
+    async () => { throw new Error("Cannot access a chrome:// URL"); };
+
+  const chromeMock = {
+    runtime: {
+      id: "ext-test-id",
+      onConnect: {
+        addListener: (fn: ConnectListener) => { connectListeners.push(fn); },
+      },
+    },
+    tabs: {
+      get: async (tabId: number) => ({ id: tabId, url: "https://example.com/page", windowId: 1 }),
+      update: async () => ({}),
+      onRemoved: {
+        addListener: (fn: RemovedListener) => { removedListeners.push(fn); },
+        removeListener: (fn: RemovedListener) => {
+          const idx = removedListeners.indexOf(fn);
+          if (idx >= 0) removedListeners.splice(idx, 1);
+        },
+      },
+      onUpdated: {
+        addListener: (fn: UpdatedListener) => { updatedListeners.push(fn); },
+        removeListener: (fn: UpdatedListener) => {
+          const idx = updatedListeners.indexOf(fn);
+          if (idx >= 0) updatedListeners.splice(idx, 1);
+        },
+      },
+    },
+    windows: {
+      update: async () => ({}),
+      get: async () => ({ id: 1, focused: true }),
+    },
+    scripting: {
+      executeScript: async (details: { target: { tabId: number }; func: (...args: unknown[]) => unknown; args: unknown[] }) => {
+        executeCalls.push({ target: details.target, args: details.args });
+        return executeImpl(details);
+      },
+    },
+  };
+
+  (globalThis as unknown as { chrome: unknown }).chrome = chromeMock;
+
+  const openPanelPort = () => {
+    const msgListeners: Array<(msg: unknown) => void> = [];
+    const discListeners: Array<() => void> = [];
+    const received: unknown[] = [];
+    const port = {
+      name: SEND_CONFIRM_PANEL_PORT,
+      sender: { id: "ext-test-id", url: "chrome-extension://ext-test-id/sidepanel.html" },
+      onMessage: { addListener: (fn: (msg: unknown) => void) => { msgListeners.push(fn); } },
+      onDisconnect: { addListener: (fn: () => void) => { discListeners.push(fn); } },
+      postMessage: (msg: unknown) => { received.push(msg); },
+      disconnect: () => { for (const fn of discListeners) fn(); },
+    } as unknown as chrome.runtime.Port;
+    for (const fn of connectListeners) fn(port);
+    return {
+      received,
+      answer: (id: string, choice: "send" | "decline") => {
+        for (const fn of msgListeners) fn({ id, choice });
+      },
+      close: () => { for (const fn of discListeners) fn(); },
+    };
+  };
+
+  return {
+    executeCalls,
+    setExecuteImpl: (fn: typeof executeImpl) => { executeImpl = fn; },
+    openPanelPort,
+  };
+}
+
+const mock = createChromeMock();
+const mod = await import("./send-confirm.js");
+
+function makeGuard(task?: string) {
+  let cancelled = false;
+  const views: SendConfirmView[] = [];
+  const cancelListeners = new Set<() => void>();
+  const guard = {
+    inProgram: false,
+    task,
+    cancelled: () => cancelled,
+    onCancel: (listener: () => void) => {
+      cancelListeners.add(listener);
+      return () => { cancelListeners.delete(listener); };
+    },
+    waiting: (_on: boolean, _guide: unknown, send?: SendConfirmView) => {
+      if (send) views.push(send);
+    },
+  };
+  return {
+    guard,
+    views,
+    cancel: () => {
+      cancelled = true;
+      for (const fn of [...cancelListeners]) fn();
+    },
+  };
+}
+
+test("无标签页 confirmUnverifiedNetwork 走纯侧栏审批且可放行", async () => {
+  mock.executeCalls.length = 0;
+  const panel = mock.openPanelPort();
+  const { guard, views } = makeGuard("task-no-tab-1");
+  const pending = mod.confirmUnverifiedNetwork(
+    0,
+    { url: "https://internal.example/api", origin: "https://internal.example", host: "internal.example", method: "GET", path: "/api" },
+    guard,
+    "conv-a",
+  );
+
+  for (let i = 0; i < 20 && !views.length; i++) await new Promise(r => setTimeout(r, 5));
+  assert.ok(views.length >= 1, "应向侧栏发送审批视图");
+  assert.equal(mock.executeCalls.length, 0, "无标签页不应调用 executeScript");
+  panel.answer(views[0]!.id, "send");
+  await pending;
+  panel.close();
+});
+
+test("受限页 executeScript 注入失败时降级为纯侧栏审批而不拒发", async () => {
+  mock.executeCalls.length = 0;
+  mock.setExecuteImpl(async () => { throw new Error("Cannot access a chrome:// URL"); });
+  const panel = mock.openPanelPort();
+  const { guard, views } = makeGuard("task-restricted-1");
+  const pending = mod.confirmUnverifiedNetwork(
+    7,
+    { url: "https://api.example/v1", origin: "https://api.example", host: "api.example", method: "POST", path: "/v1" },
+    guard,
+    "conv-b",
+  );
+
+  for (let i = 0; i < 20 && !views.length; i++) await new Promise(r => setTimeout(r, 5));
+  assert.ok(views.length >= 1, "受限页注入失败仍应展示侧栏审批卡");
+  panel.answer(views[0]!.id, "send");
+  await pending;
+  panel.close();
+});
+
+test("不同任务的无页确认互不阻塞，同一任务的无页确认互斥", async () => {
+  mock.executeCalls.length = 0;
+  const panel = mock.openPanelPort();
+  const first = makeGuard("task-par-a");
+  const second = makeGuard("task-par-b");
+  const reqA = mod.confirmUnverifiedNetwork(
+    0,
+    { url: "https://a.example/x", origin: "https://a.example", host: "a.example", method: "GET", path: "/x" },
+    first.guard,
+    "conv-par-a",
+  );
+  const reqB = mod.confirmUnverifiedNetwork(
+    0,
+    { url: "https://b.example/y", origin: "https://b.example", host: "b.example", method: "GET", path: "/y" },
+    second.guard,
+    "conv-par-b",
+  );
+
+  for (let i = 0; i < 20 && (!first.views.length || !second.views.length); i++) await new Promise(r => setTimeout(r, 5));
+  assert.ok(first.views.length >= 1 && second.views.length >= 1, "两个不同任务应能同时等待侧栏审批");
+
+  await assert.rejects(
+    mod.confirmUnverifiedNetwork(
+      0,
+      { url: "https://a.example/z", origin: "https://a.example", host: "a.example", method: "GET", path: "/z" },
+      first.guard,
+      "conv-par-a",
+    ),
+    (err: unknown) => (err as { heldReason?: string })?.heldReason === "busy",
+  );
+
+  panel.answer(first.views[0]!.id, "send");
+  panel.answer(second.views[0]!.id, "send");
+  await Promise.all([reqA, reqB]);
+  panel.close();
+});
+
+test("SendGuard.onCancel 立即唤醒并结束等待", async () => {
+  const { guard, views, cancel } = makeGuard("task-cancel-fast");
+  const started = Date.now();
+  const pending = mod.confirmUnverifiedNetwork(
+    0,
+    { url: "https://cancel.example/x", origin: "https://cancel.example", host: "cancel.example", method: "GET", path: "/x" },
+    guard,
+    "conv-cancel",
+  );
+  for (let i = 0; i < 20 && !views.length; i++) await new Promise(r => setTimeout(r, 5));
+  cancel();
+  await assert.rejects(pending, (err: unknown) => (err as { heldReason?: string })?.heldReason === "stopped");
+  assert.ok(Date.now() - started < 120, "应通过 onCancel 立即唤醒而非等 150ms 轮询");
+});

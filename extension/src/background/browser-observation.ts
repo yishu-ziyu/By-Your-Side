@@ -50,7 +50,7 @@ function applyControlProps(c: BrowserControl, n: AxNodeLite): void {
 function decisionControls(nodes: readonly AxNodeLite[], refs?: readonly number[]): BrowserControl[] {
   const keep = refs ? new Set(refs) : null;
   const result: BrowserControl[] = [];
-  const seen = new Set<number>();
+  const seenIndex = new Map<number, number>();
   const byId = new Map<string, AxNodeLite>();
   const childrenOf = new Map<string, AxNodeLite[]>();
 
@@ -155,9 +155,12 @@ function decisionControls(nodes: readonly AxNodeLite[], refs?: readonly number[]
     const id = n.backendDOMNodeId;
     const role = n.role?.value ?? '';
 
-    if (n.ignored || !id || seen.has(id) || !decides(n) || (keep && !keep.has(id))) continue;
+    if (n.ignored || !id || !decides(n) || (keep && !keep.has(id))) continue;
+    const prevIdx = seenIndex.get(id);
+    if (prevIdx !== undefined) {
+      if (result[prevIdx]!.role !== 'generic' || role === 'generic') continue;
+    }
 
-    seen.add(id);
     const c: BrowserControl = { ref: `@${id}`, role, name: effectiveName(n), disabled: truth(propValue(n, 'disabled')) };
     applyControlProps(c, n);
 
@@ -180,7 +183,11 @@ function decisionControls(nodes: readonly AxNodeLite[], refs?: readonly number[]
       }
     }
 
-    result.push(c);
+    if (prevIdx !== undefined) result[prevIdx] = c;
+    else {
+      seenIndex.set(id, result.length);
+      result.push(c);
+    }
   }
 
   if (refs) {
@@ -201,7 +208,7 @@ function hasDuplicateObservedBackendId(nodes: readonly AxNodeLite[], controls: r
   const admittedIds = new Set<number>();
 
   for (const control of controls) admittedIds.add(Number(control.ref.slice(1)));
-  const seenObserved = new Set<number>();
+  const seenObserved = new Set<string>();
 
   for (const n of nodes) {
     const id = n.backendDOMNodeId;
@@ -210,9 +217,10 @@ function hasDuplicateObservedBackendId(nodes: readonly AxNodeLite[], controls: r
     const role = n.role?.value ?? '';
 
     if (!allowedRoles.has(role) && role !== 'generic') continue;
+    const key = `${n.frameId ?? 'page'}:${id}:${role}:${n.nodeId}`;
 
-    if (seenObserved.has(id)) return true;
-    seenObserved.add(id);
+    if (seenObserved.has(key)) return true;
+    seenObserved.add(key);
   }
 
   return false;

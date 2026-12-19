@@ -1,37 +1,91 @@
-import {sendCommand} from './debugger.js';
+import { sendCommand } from "./debugger.js";
 
 const contexts = new Map<number, Set<number>>();
+const verifiedCursor = new Map<number, number>();
+const verifiedDom = new Map<number, number>();
 
 let listening = false;
 
-function listen() {
+function clearTab(tabId: number): void {
+  contexts.delete(tabId);
+  verifiedCursor.delete(tabId);
+  verifiedDom.delete(tabId);
+}
+
+export function invalidateExtensionContext(tabId: number, contextId?: number): void {
+  if (contextId === undefined) {
+    clearTab(tabId);
+    return;
+  }
+  contexts.get(tabId)?.delete(contextId);
+  if (verifiedCursor.get(tabId) === contextId) verifiedCursor.delete(tabId);
+  if (verifiedDom.get(tabId) === contextId) verifiedDom.delete(tabId);
+}
+
+function listen(): void {
   if (listening) return;
   listening = true;
-  chrome.debugger.onEvent.addListener((source, method, params) => {
+  chrome.debugger.onEvent?.addListener((source, method, params) => {
     if (source.tabId == null) return;
-    const p = params as {context?: {id:number;auxData?:{isDefault?:boolean}};executionContextId?:number};
+    const p = params as { context?: { id: number; auxData?: { isDefault?: boolean } }; executionContextId?: number };
 
-    if (method === 'Runtime.executionContextCreated' && p.context && !p.context.auxData?.isDefault) {
+    if (method === "Runtime.executionContextCreated" && p.context && !p.context.auxData?.isDefault) {
       const ids = contexts.get(source.tabId) ?? new Set<number>();
-      ids.add(p.context.id); contexts.set(source.tabId, ids);
-    } else if (method === 'Runtime.executionContextDestroyed') contexts.get(source.tabId)?.delete(p.executionContextId!);
-    else if (method === 'Runtime.executionContextsCleared') contexts.delete(source.tabId);
+      ids.add(p.context.id);
+      contexts.set(source.tabId, ids);
+    } else if (method === "Runtime.executionContextDestroyed" && p.executionContextId !== undefined) {
+      invalidateExtensionContext(source.tabId, p.executionContextId);
+    } else if (method === "Runtime.executionContextsCleared") {
+      clearTab(source.tabId);
+    }
   });
-  chrome.debugger.onDetach.addListener(source => {if(source.tabId!=null)contexts.delete(source.tabId);});
+  chrome.debugger.onDetach?.addListener(source => {
+    if (source.tabId != null) clearTab(source.tabId);
+  });
+  chrome.tabs?.onUpdated?.addListener((tabId, info) => {
+    if (info.status === "loading") clearTab(tabId);
+  });
+  chrome.tabs?.onRemoved?.addListener(tabId => {
+    clearTab(tabId);
+  });
+}
+
+async function probeContext(tabId: number, cache: Map<number, number>, predicate: string, errorMessage: string): Promise<number> {
+  listen();
+  const cached = cache.get(tabId);
+  if (cached !== undefined) return cached;
+  await sendCommand(tabId, "Runtime.enable");
+
+  for (const contextId of contexts.get(tabId) ?? []) {
+    const result = await sendCommand<{ result?: { value?: boolean } }>(tabId, "Runtime.evaluate", {
+      contextId,
+      returnByValue: true,
+      expression: `globalThis.chrome?.runtime?.id === ${JSON.stringify(chrome.runtime.id)} && ${predicate}`,
+    }).catch(() => null);
+
+    if (result?.result?.value) {
+      cache.set(tabId, contextId);
+      return contextId;
+    }
+  }
+
+  throw new Error(errorMessage);
 }
 
 export async function cursorContext(tabId: number): Promise<number> {
-  listen();
-  await sendCommand(tabId, 'Runtime.enable');
+  return probeContext(
+    tabId,
+    verifiedCursor,
+    "!!globalThis.__sideagent?.cursor?.for",
+    "标注执行环境已失效，操作未执行；请重新 snapshot 后重试",
+  );
+}
 
-  for (const contextId of contexts.get(tabId) ?? []) {
-    const result = await sendCommand<{result?:{value?:boolean}}>(tabId, 'Runtime.evaluate', {
-      contextId, returnByValue:true,
-      expression:`globalThis.chrome?.runtime?.id === ${JSON.stringify(chrome.runtime.id)} && !!globalThis.__sideagent?.cursor?.for`,
-    }).catch(()=>null);
-
-    if(result?.result?.value) return contextId;
-  }
-
-  throw new Error('标注执行环境已失效，操作未执行；请重新 snapshot 后重试');
+export async function domContext(tabId: number): Promise<number> {
+  return probeContext(
+    tabId,
+    verifiedDom,
+    "!!globalThis.__sideagent?.dom?.resolve",
+    "页面操作执行环境不可用，操作未执行；请重新 snapshot 后重试",
+  );
 }

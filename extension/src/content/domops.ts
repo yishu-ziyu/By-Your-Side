@@ -487,16 +487,21 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
     },
   };
 
-  for (const [name, fn] of Object.entries(ns.dom)) {
-    (ns.dom as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
-      ns.lastDomError = undefined;
-      const fail = (error: unknown): never => { ns.lastDomError = error instanceof Error ? error.message : String(error); throw error; };
-
-      try {
-        const value = (fn as (...a: unknown[]) => unknown)(...args);
-
-        return value instanceof Promise ? value.catch(fail) : value;
-      } catch (error) { return fail(error); }
-    };
-  }
+  const nsWithEnvelope = ns as typeof ns & {
+    domEnvelope?: (name: string, args: unknown[]) => unknown;
+  };
+  nsWithEnvelope.domEnvelope = (name: string, args: unknown[]) => {
+    const table = ns.dom as unknown as Record<string, unknown> | undefined;
+    const fn = table?.[name];
+    if (typeof fn !== "function") return { ok: false, error: `domops 未注入 ${name}` };
+    const toError = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
+    try {
+      const value = (fn as (...a: unknown[]) => unknown)(...args);
+      return value instanceof Promise
+        ? value.then(v => ({ ok: true as const, value: v }), toError)
+        : { ok: true as const, value };
+    } catch (error) {
+      return toError(error);
+    }
+  };
 })();

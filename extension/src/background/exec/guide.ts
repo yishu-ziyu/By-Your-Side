@@ -13,6 +13,7 @@ const PORT_PREFIX = "guide-step:";
 const SHOW_MS = 5_000;
 
 const POLL_MS = 150;
+const CANCEL_FALLBACK_POLL_MS = 1_000;
 
 const NO_CHANGE_LIMIT = 2;
 
@@ -98,33 +99,41 @@ async function waitForUser(tabId: number, params: Params, sessionId: string, gua
   const cleanups: Array<() => void> = [];
 
   const ending = await new Promise<Ending>(done => {
+    let settled = false;
+    const finish = (result: Ending) => {
+      if (settled) return;
+      settled = true;
+      done(result);
+    };
+    if (guard.cancelled()) { finish({ outcome: "stopped" }); return; }
+    if (guard.onCancel) cleanups.push(guard.onCancel(() => finish({ outcome: "stopped" })));
     shown.onMessage.addListener((message: { kind?: unknown; changed?: unknown; after?: unknown; url?: unknown }) => {
       if (message?.kind === "miss") { misses += 1; hitPending = false; }
       else if (message?.kind === "hit") hitPending = true;
       else if (message?.kind === "no_change") {
         noChangeClicks += 1;
 
-        if (noChangeClicks >= NO_CHANGE_LIMIT) { done({ outcome: "no_change" }); return; }
+        if (noChangeClicks >= NO_CHANGE_LIMIT) { finish({ outcome: "no_change" }); return; }
         wait = { ...wait, state: "no_change" };
         guard.waiting(true, wait);
       } else if (message?.kind === "done") {
         const url = typeof message.url === "string" ? ` · url ${clip(message.url, 200)}` : "";
         const changed: GuideStepResult["changed"] =
           message.changed === "url" || message.changed === "input" || message.changed === "select" ? message.changed : "dom";
-        done({ outcome: "done", changed, after: typeof message.after === "string" ? clip(message.after, 120) + url : url.slice(3) || undefined });
+        finish({ outcome: "done", changed, after: typeof message.after === "string" ? clip(message.after, 120) + url : url.slice(3) || undefined });
       }
     });
     const gone = () => {
-      if (!hitPending) { done({ outcome: "left" }); return; }
-      void chrome.tabs.get(tabId).then(tab => tab.url, () => undefined).then(url => done({ outcome: "done", changed: "document", ...(url ? { after: `new page · url ${clip(url, 200)}` } : {}) }));
+      if (!hitPending) { finish({ outcome: "left" }); return; }
+      void chrome.tabs.get(tabId).then(tab => tab.url, () => undefined).then(url => finish({ outcome: "done", changed: "document", ...(url ? { after: `new page · url ${clip(url, 200)}` } : {}) }));
     };
     shown.onDisconnect.addListener(gone);
-    const removed = (closed: number) => { if (closed === tabId) done({ outcome: "left" }); };
+    const removed = (closed: number) => { if (closed === tabId) finish({ outcome: "left" }); };
     const created = (opened: chrome.tabs.Tab) => {
       if (!hitPending || opened.openerTabId !== tabId || opened.id == null) return;
       const targetUrl = opened.pendingUrl || opened.url;
       const detail = targetUrl ? `new tab #${opened.id} · url ${clip(targetUrl, 200)}` : `new tab #${opened.id}`;
-      done({ outcome: "done", changed: "new_tab", after: detail });
+      finish({ outcome: "done", changed: "new_tab", after: detail });
     };
     const updated = (changed: number, info: { url?: string; status?: string }) => {
       if (changed !== tabId || (info.url === undefined && info.status !== "loading")) return;
@@ -133,8 +142,8 @@ async function waitForUser(tabId: number, params: Params, sessionId: string, gua
     chrome.tabs.onRemoved.addListener(removed);
     chrome.tabs.onCreated.addListener(created);
     chrome.tabs.onUpdated.addListener(updated);
-    const poll = setInterval(() => { if (guard.cancelled()) done({ outcome: "stopped" }); }, POLL_MS);
-    const timer = setTimeout(() => done({ outcome: "timeout" }), GUIDE_WAIT_MS);
+    const poll = setInterval(() => { if (guard.cancelled()) finish({ outcome: "stopped" }); }, guard.onCancel ? CANCEL_FALLBACK_POLL_MS : POLL_MS);
+    const timer = setTimeout(() => finish({ outcome: "timeout" }), GUIDE_WAIT_MS);
     cleanups.push(() => { chrome.tabs.onRemoved.removeListener(removed); chrome.tabs.onCreated.removeListener(created); chrome.tabs.onUpdated.removeListener(updated); clearInterval(poll); clearTimeout(timer); });
   });
 

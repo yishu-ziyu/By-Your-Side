@@ -15,11 +15,11 @@ import { axTreeToText, enclosingItem, itemTextOf, RANGE_INPUT_ROLES, repeatedIte
 import type { InputRangeReadout } from "../../../../shared/page-readout.js";
 import { readInputRange } from "../../shared/range-input.js";
 import { addAxRefs, clearAxSnapshot, recordAxSnapshot } from "../axstate.js";
-import { recordLocatedNames } from "../located-names.js";
+import { recordLocatedNodes } from "../located-names.js";
 import { forgetPage, freshLines, hasPageBaseline, knownItems, pageChangesSince, rememberPage } from "../page-changes.js";
 import { withTimeout } from "../timeout.js";
 import { assertNoPendingDialog } from "../page-events.js";
-import { waitForInteractive } from "./page-readiness.js";
+import { readCurrentDocument, waitForInteractive } from "./page-readiness.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { overlayHostSelector } from "../../shared/overlay.js";
 import { pdfText, tabShowsPdf } from "./pdf-text.js";
@@ -71,6 +71,73 @@ export async function snapshot(
 
   if(params.decision&&params.scope==='viewport')throw new Error('DECISION_UNSUPPORTED: 决策观察需要完整控件树，不能退回 viewport DOM 身份。');
 
+  if (params.decision && params.fresh && params.cursor) throw new Error('DECISION_CURSOR: 新采集不能带续读游标。');
+
+  if (params.decision && !params.fresh && (params.cursor || params.viewScopeId)) {
+    const active = browserObservations.readActive(sessionId, tabId);
+
+    if (!active) throw new Error('DECISION_CURSOR: 没有可续读的采集。');
+    const [currentDoc, currentTab, viewport] = await Promise.all([
+      readCurrentDocument(tabId),
+      chrome.tabs.get(tabId),
+      chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: readDecisionViewport }),
+    ]);
+
+    if (!currentDoc?.documentId || active.page.documentId !== currentDoc.documentId || active.page.url !== currentTab.url || viewport[0]?.documentId !== currentDoc.documentId) {
+      throw new Error('DECISION_STALE: 续读时页面身份已变化，请重新观察。');
+    }
+
+    const view = selectObservationView({
+      collected: active.collected,
+      tabs: active.collectedTabs,
+      collectionComplete: active.page.collectionComplete ?? true,
+      collectionLimitReached: active.page.collectionLimitReached,
+      generation: active.generation,
+      textTruncated: !!(active.page.textTruncated ?? active.page.truncated),
+      cursor: params.cursor,
+      viewScopeId: params.viewScopeId,
+    });
+    addAxRefs(tabId, active.collected.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n)));
+    const page: Omit<BrowserObservation, "id" | "observedAt"> = {
+      tabId,
+      documentId: active.page.documentId,
+      url: active.page.url,
+      text: active.page.text,
+      controls: view.controls,
+      truncated: view.truncated,
+      textTruncated: view.textTruncated,
+      controlsTruncated: view.controlsTruncated,
+      collectedCount: view.collectedCount,
+      collectionComplete: view.collectionComplete,
+      generation: view.generation,
+      viewComplete: view.viewComplete,
+      visibleCount: view.visibleCount,
+      hasMore: view.hasMore,
+      dialogs: active.page.dialogs ?? [],
+      source: 'accessibility',
+      viewport: viewport[0]?.result,
+      visibleText: viewport[0]?.result?.text,
+      tabs: view.tabs,
+      tabsTruncated: view.tabsTruncated,
+      tabsHasMore: view.tabsHasMore,
+      ...(view.collectionLimitReached ? { collectionLimitReached: true } : {}),
+      ...(view.viewScopeId ? { viewScopeId: view.viewScopeId, viewScopeLabel: view.viewScopeLabel } : {}),
+      ...(view.nextCursor ? { nextCursor: view.nextCursor } : {}),
+      ...(view.scopes ? { scopes: view.scopes, scopesTruncated: view.scopesTruncated, scopesHasMore: view.scopesHasMore, ...(view.scopesNextCursor ? { scopesNextCursor: view.scopesNextCursor } : {}) } : {}),
+      ...(view.tabsNextCursor ? { tabsNextCursor: view.tabsNextCursor } : {}),
+    };
+    const observation = browserObservations.issue(sessionId, page, { collectedControls: active.collected, collectedTabs: active.collectedTabs, generation: view.generation });
+
+    return {
+      text: active.page.text,
+      tabId,
+      documentId: active.page.documentId,
+      url: active.page.url,
+      ...(currentTab.title ? { title: currentTab.title } : {}),
+      observation,
+    };
+  }
+
   const read = (seen: chrome.tabs.Tab) => withObservedDocumentIdentity(tabId, sessionId, async () => {
     const [result, display] = await Promise.all([
       snapshotTab(tabId, params.scope, params.decision),
@@ -119,32 +186,14 @@ export async function snapshot(
 
   if(viewport[0]?.documentId!==captured.documentId)throw new Error('DECISION_STALE: 页面在观察期间变化。');
   const tabs=(await listTabs(sessionId)).tabs.filter(t=>!t.url.startsWith(chrome.runtime.getURL('')));
-
-  if (params.fresh && params.cursor) throw new Error('DECISION_CURSOR: 新采集不能带续读游标。');
-  const continuing = !params.fresh && !!(params.cursor || params.viewScopeId);
-  const active = continuing ? browserObservations.readActive(sessionId, tabId) : undefined;
-
-  if (continuing) {
-    if (!active) throw new Error('DECISION_CURSOR: 没有可续读的采集。');
-
-    if (active.page.documentId !== captured.documentId || active.page.url !== value.url) {
-      throw new Error('DECISION_STALE: 续读时页面身份已变化，请重新观察。');
-    }
-  }
-
-  const generation = active?.generation ?? crypto.randomUUID();
-  const collectedControls = active?.collected ?? controls;
-  const collectedTabs = active?.collectedTabs ?? tabs;
-
+  const generation = crypto.randomUUID();
   const viewInput = {
-    collected: collectedControls,
-    tabs: collectedTabs,
-    collectionComplete: continuing
-      ? (active!.page.collectionComplete ?? true)
-      : (collectionComplete ?? !(controlsTruncated || false)),
-    collectionLimitReached: continuing ? active!.page.collectionLimitReached : collectionLimitReached,
+    collected: controls,
+    tabs,
+    collectionComplete: collectionComplete ?? !(controlsTruncated || false),
+    collectionLimitReached,
     generation,
-    textTruncated: continuing ? !!(active!.page.textTruncated ?? active!.page.truncated) : !!truncated,
+    textTruncated: !!truncated,
     cursor: params.cursor,
     viewScopeId: params.viewScopeId,
   };
@@ -158,13 +207,13 @@ export async function snapshot(
     view = selectObservationView({ ...viewInput, viewScopeId: undefined });
   }
 
-  addAxRefs(tabId, collectedControls.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n)));
+  addAxRefs(tabId, controls.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n)));
 
   const page: Omit<BrowserObservation, "id" | "observedAt"> = {
     tabId,
     documentId:captured.documentId,
     url:value.url,
-    text: continuing ? active!.page.text : value.text,
+    text:value.text,
     controls:view.controls,
     truncated:view.truncated,
     textTruncated:view.textTruncated,
@@ -175,7 +224,7 @@ export async function snapshot(
     viewComplete:view.viewComplete,
     visibleCount:view.visibleCount,
     hasMore:view.hasMore,
-    dialogs: continuing ? (active!.page.dialogs ?? []) : (dialogs??[]),
+    dialogs:dialogs??[],
     source:'accessibility',
     viewport:viewport[0]?.result,
     visibleText:viewport[0]?.result?.text,
@@ -203,7 +252,7 @@ export async function snapshot(
 
   if(view.tabsNextCursor) page.tabsNextCursor=view.tabsNextCursor;
 
-  const observation=browserObservations.issue(sessionId,page,{collectedControls,collectedTabs,generation:view.generation});
+  const observation=browserObservations.issue(sessionId,page,{collectedControls:controls,collectedTabs:tabs,generation:view.generation});
   const result: Awaited<ReturnType<typeof snapshot>> = {...identified,observation};
 
   if(tab.title) result.title=tab.title;
@@ -385,7 +434,7 @@ async function axSnapshot(tabId: number,decision=false): Promise<{ text: string;
   const { nodes, secret, zeroSize, found, text, backendIds, truncated, shown } = await readAxPage(tabId, decision);
   const textEvidence=axTextEvidence(withoutSecretText(nodes, secret));
   rememberPage(tabId, shown, found);
-  recordLocatedNames(tabId, text);
+  recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && zeroSize.get(n.backendDOMNodeId) !== false));
 
   if(!decision){
     recordAxSnapshot(tabId, backendIds);

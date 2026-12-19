@@ -4,7 +4,9 @@ import { ROUTE_TEXT_ROLES, type RouteTarget } from "../../../shared/route.js";
 import type { AxNodeLite } from "./axtree.js";
 import { axBackendNodeFor } from "./axstate.js";
 import { sendCommand } from "./debugger.js";
-import { callDom, ensureDomOps } from "./exec/page-call.js";
+import { domContext, invalidateExtensionContext } from "./cursor-context.js";
+import { isContextMissingError } from "./isolated-read-context.js";
+import { ensureDomOps } from "./exec/page-call.js";
 import { resolveWorkingTab } from "./state.js";
 
 const ROLES = new Set(["link", "button", "textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "slider", "spinbutton", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem", ...ROUTE_TEXT_ROLES]);
@@ -74,41 +76,36 @@ function routeTargets(nodes: readonly AxNodeLite[]): Map<number, RouteTarget> {
   return new Map(items.map((item) => [item.node.backendDOMNodeId!, item.target]));
 }
 
-type DomNode = { backendNodeId?: number; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[]; contentDocument?: DomNode };
+async function resolveBackendInContext(tabId: number, target: string, contextId: number): Promise<number | undefined> {
+  const evaluated = await sendCommand<{ result?: { objectId?: string } }>(tabId, "Runtime.evaluate", {
+    expression: `globalThis.__sideagent?.dom?.resolve(${JSON.stringify(target)}) ?? null`,
+    contextId,
+    returnByValue: false,
+  }, undefined, 5_000);
+  const objectId = evaluated.result?.objectId;
 
-async function backendOfSelector(tabId: number, target: string): Promise<number | undefined> {
-  const mark = Math.random().toString(36).slice(2);
-  await ensureDomOps(tabId);
-
-  const marked = await callDom(tabId, (target: string, mark: string) => {
-    const el = window.__sideagent?.dom?.resolve(target);
-    el?.setAttribute("data-sideagent-route", mark);
-
-    return !!el;
-  }, [target, mark]);
-
-  if (!marked) return undefined;
+  if (!objectId) return undefined;
 
   try {
-    const { root } = await sendCommand<{ root: DomNode }>(tabId, "DOM.getDocument", { depth: -1, pierce: true }, undefined, 5_000);
+    const { node } = await sendCommand<{ node?: { backendNodeId?: number } }>(tabId, "DOM.describeNode", { objectId }, undefined, 5_000);
 
-    const find = (n: DomNode): number | undefined => {
-      const at = n.attributes?.indexOf("data-sideagent-route") ?? -1;
-
-      if (at >= 0 && at % 2 === 0 && n.attributes![at + 1] === mark) return n.backendNodeId;
-
-      for (const c of [...n.children ?? [], ...n.shadowRoots ?? [], ...(n.contentDocument ? [n.contentDocument] : [])]) {
-        const found = find(c);
-
-        if (found !== undefined) return found;
-      }
-
-      return undefined;
-    };
-
-    return find(root);
+    return node?.backendNodeId;
   } finally {
-    await callDom(tabId, (target: string) => window.__sideagent?.dom?.resolve(target)?.removeAttribute("data-sideagent-route"), [target]).catch(() => undefined);
+    await sendCommand(tabId, "Runtime.releaseObject", { objectId }).catch(() => undefined);
+  }
+}
+
+async function backendOfSelector(tabId: number, target: string): Promise<number | undefined> {
+  await ensureDomOps(tabId);
+  const contextId = await domContext(tabId);
+
+  try {
+    return await resolveBackendInContext(tabId, target, contextId);
+  } catch (error) {
+    if (!isContextMissingError(error)) throw error;
+    invalidateExtensionContext(tabId, contextId);
+
+    return await resolveBackendInContext(tabId, target, await domContext(tabId));
   }
 }
 

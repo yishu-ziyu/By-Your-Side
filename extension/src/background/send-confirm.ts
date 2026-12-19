@@ -2,7 +2,7 @@ import { OVERLAY_ATTR, OVERLAY_KIND_SEND_CONFIRM } from "../shared/overlay.js";
 import { sendLabelKind } from "../shared/mark-actions.js";
 import { readCurrentDocument } from "./exec/page-readiness.js";
 import { bringForwardForUser } from "./foreground.js";
-import { SEND_ARM_MS, SEND_CONFIRM_PANEL_PORT } from "../relay.js";
+import { SEND_CONFIRM_PANEL_PORT } from "../relay.js";
 import type { GuideWait, HeldReason, SendConfirmView } from "../../../shared/protocol.js";
 import { classifyRequest } from "../../../shared/request-confirm.js";
 import { SEND_CONFIRM_MS } from "../../../shared/timeouts.js";
@@ -13,18 +13,15 @@ const PORT_PREFIX = "send-confirm:";
 const SHOW_MS = 5_000;
 
 const POLL_MS = 150;
+const CANCEL_FALLBACK_POLL_MS = 1_000;
 
 export interface SendGuard {
   inProgram: boolean;
   task: string | undefined;
   cancelled(): boolean;
+  onCancel?(listener: () => void): () => void;
   programExpired?(): boolean;
   waiting(on: boolean, guide?: GuideWait, send?: SendConfirmView): void;
-}
-
-function sendSentence(host: string, label: string, content?: string, recipient?: string): string {
-  const to = recipient ? `发给 ${recipient}，` : "";
-  return content ? `把这段 ${[...content.replace(/…$/, "")].length} 字的内容${to}在 ${host} 上` : `点「${label.trim()}」${to}在 ${host} 上`;
 }
 
 export function readRecipientInPage(x: number | null, y: number | null, maxLength = 40, target?: Element | null): string | null {
@@ -112,16 +109,26 @@ export function isDirectPublicHost(scopeKey: string, hostname: string): boolean 
 
 type Confirmation =
   | { phase: "preparing" | "opening" | "checking_outcome" }
-  | { phase: "connecting"; portName: string; take(port: chrome.runtime.Port): void }
+  | { phase: "connecting"; tabId: number; portName: string; take(port: chrome.runtime.Port): void }
   | { phase: "waiting"; id: string; answer(choice: "send" | "decline"): void };
-const confirmations = new Map<number, Confirmation>();
+const confirmations = new Map<string, Confirmation>();
+
+function isTabId(tabId: number): boolean {
+  return Number.isInteger(tabId) && tabId > 0;
+}
+
+function confirmLockKey(tabId: number, scope: string | undefined): string {
+  return isTabId(tabId) ? `tab:${tabId}` : `task:${scope ?? crypto.randomUUID()}`;
+}
 
 chrome.runtime.onConnect.addListener(port => {
   if (!port.name.startsWith(PORT_PREFIX)) return;
   const tabId = port.sender?.tab?.id;
-  const waiting = tabId === undefined ? undefined : confirmations.get(tabId);
-  if (tabId === undefined || waiting?.phase !== "connecting" || port.name !== waiting.portName || port.sender?.id !== chrome.runtime.id || port.sender.frameId !== 0) { port.disconnect(); return; }
-  confirmations.set(tabId, { phase: "opening" });
+  const hit = tabId === undefined ? undefined : [...confirmations.entries()].find(([, entry]) => entry.phase === "connecting" && entry.tabId === tabId && entry.portName === port.name);
+  if (!hit || port.sender?.id !== chrome.runtime.id || port.sender.frameId !== 0) { port.disconnect(); return; }
+  const [lockKey, waiting] = hit;
+  if (waiting.phase !== "connecting") { port.disconnect(); return; }
+  confirmations.set(lockKey, { phase: "opening" });
   waiting.take(port);
 });
 
@@ -191,12 +198,11 @@ function hostOf(url: string | undefined): string {
   try { return url ? new URL(url).host : ""; } catch { return ""; }
 }
 
-function showSendConfirm(attr: string, kind: string, portName: string, label: string, content: string | null, armMs: number, sentence: string, rect: { left: number; top: number; width: number; height: number } | null): void {
+function showSendConfirm(attr: string, kind: string, portName: string, rect: { left: number; top: number; width: number; height: number } | null): void {
   document.querySelectorAll(`[${attr}="${kind}"]`).forEach(node => node.remove());
   const ring = document.createElement("div");
   ring.setAttribute(attr, kind);
   if (rect) ring.style.cssText = `all:initial;position:fixed;z-index:2147483646;pointer-events:none;left:${rect.left - 4}px;top:${rect.top - 4}px;width:${rect.width + 8}px;height:${rect.height + 8}px;border:3px solid #ff9f0a;border-radius:10px;box-shadow:0 0 0 4px rgba(255,159,10,.25)`;
-  void label; void content; void armMs; void sentence;
   const host = document.createElement("div");
   host.setAttribute(attr, kind);
   host.setAttribute("role", "status");
@@ -232,22 +238,24 @@ export async function confirmSendIfNeeded(tabId: number, label: string, guard: S
   return confirmSend(tabId, label, guard, async () => read);
 }
 
-export async function confirmSend(tabId: number, label: string, guard: SendGuard, readContent: () => Promise<string | SendDetails | undefined>): Promise<boolean> {
+export async function confirmSend(tabId: number, label: string, guard: SendGuard, readContent: () => Promise<string | SendDetails | undefined>, lockScope?: string): Promise<boolean> {
 
   const key = guard.task === undefined ? null : guard.task;
 
   if (key && declined.has(key)) throw notSent(REPEAT_TEXT, "repeat");
 
-  if (confirmations.has(tabId)) throw notSent(BUSY_TEXT, "busy");
-  confirmations.set(tabId, { phase: "preparing" });
+  const lockKey = confirmLockKey(tabId, lockScope ?? guard.task);
+
+  if (confirmations.has(lockKey)) throw notSent(BUSY_TEXT, "busy");
+  confirmations.set(lockKey, { phase: "preparing" });
 
   try {
-    await bringForwardForUser(tabId, "send_confirm");
+    if (isTabId(tabId)) await bringForwardForUser(tabId, "send_confirm");
 
     const read = await readContent().catch(() => undefined);
     const original = typeof read === "string" ? { content: read } : read ?? {};
     if (original.binding === "unavailable") throw notSent("无法核对发送内容：没有发送。请检查网页后重试。", "send_unverified");
-    const approved = await askUser(tabId, guard, key, label, original);
+    const approved = await askUser(tabId, guard, key, label, original, lockKey);
     if (approved && original.binding !== undefined) {
       const recheck = async () => {
         const next = await readContent().catch(() => undefined);
@@ -259,7 +267,7 @@ export async function confirmSend(tabId: number, label: string, guard: SendGuard
       confirmedChecks.set(guard, recheck);
     }
     return approved;
-  } finally { confirmations.delete(tabId); }
+  } finally { confirmations.delete(lockKey); }
 }
 
 function secretField(name: string): boolean {
@@ -300,18 +308,20 @@ export async function confirmUnverifiedNetwork(
     throw notSent(`用户这一轮已经拒绝后台访问 ${request.host}：请求未发出，不再重复询问。不要再重试后台读取；如确需查看，请改用可见标签页打开或向用户说明。`, "repeat");
   }
 
-  if (confirmations.has(tabId)) throw notSent(BUSY_TEXT, "busy");
-  confirmations.set(tabId, { phase: "preparing" });
+  const lockKey = confirmLockKey(tabId, guard.task ?? scopeKey);
+
+  if (confirmations.has(lockKey)) throw notSent(BUSY_TEXT, "busy");
+  confirmations.set(lockKey, { phase: "preparing" });
 
   try {
-    await bringForwardForUser(tabId, "send_confirm");
+    if (isTabId(tabId)) await bringForwardForUser(tabId, "send_confirm");
     await askUser(tabId, guard, null, `${request.method} ${request.path}`.slice(0, 60), {
       host: request.host,
       route: "request",
       kind: "network",
       path: request.path,
       method: request.method,
-    });
+    }, lockKey);
   } catch (error) {
     const reason = (error as { heldReason?: HeldReason } | null)?.heldReason;
 
@@ -326,11 +336,11 @@ export async function confirmUnverifiedNetwork(
 
     throw error;
   } finally {
-    confirmations.delete(tabId);
+    confirmations.delete(lockKey);
   }
 }
 
-export async function confirmRequest(tabId: number, request: Readonly<{ url: string; method: string; headers: Readonly<Record<string, string>>; body?: string }>, guard: SendGuard): Promise<void> {
+export async function confirmRequest(tabId: number, request: Readonly<{ url: string; method: string; headers: Readonly<Record<string, string>>; body?: string }>, guard: SendGuard, lockScope?: string): Promise<void> {
   const classified = classifyRequest(request);
   if (!classified.confirm) return;
   let host = classified.host, path = classified.path || request.url;
@@ -345,28 +355,43 @@ export async function confirmRequest(tabId: number, request: Readonly<{ url: str
     path,
     method: classified.method,
     ...(content ? { body: content } : {}),
-  }));
+  }), lockScope);
 }
 
-async function askUser(tabId: number, guard: SendGuard, key: string | null, label: string, details: SendDetails): Promise<boolean> {
+async function askUser(tabId: number, guard: SendGuard, key: string | null, label: string, details: SendDetails, lockKey: string): Promise<boolean> {
   const { content, recipient, rect, route } = details;
+  const hasTab = isTabId(tabId);
   let host = details.host ?? "";
-  if (!host) try { host = hostOf((await chrome.tabs.get(tabId)).url); } catch {  }
-  const portName = `${PORT_PREFIX}${crypto.randomUUID()}`;
-  const connected = new Promise<chrome.runtime.Port>(take => confirmations.set(tabId, { phase: "connecting", portName, take }));
-  let port: chrome.runtime.Port | null = null;
+  if (!host && hasTab) try { host = hostOf((await chrome.tabs.get(tabId)).url); } catch {  }
+  let shown: chrome.runtime.Port | null = null;
 
-  try {
-    await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "ISOLATED", func: showSendConfirm, args: [OVERLAY_ATTR, OVERLAY_KIND_SEND_CONFIRM, portName, label, content ?? null, SEND_ARM_MS, sendSentence(host, label, content, recipient), rect ?? null] });
-    port = await Promise.race([connected, new Promise<null>(done => setTimeout(() => done(null), SHOW_MS))]);
-  } catch {  }
+  if (hasTab) {
+    const portName = `${PORT_PREFIX}${crypto.randomUUID()}`;
+    const connected = new Promise<chrome.runtime.Port>(take => confirmations.set(lockKey, { phase: "connecting", tabId, portName, take }));
+    let showTimer: ReturnType<typeof setTimeout> | undefined;
 
-  if (!port) throw notSent("确认框没能显示在网页上，所以没有点「发送」。先看一眼侧栏，或再打开这个网页后重试。");
-  const shown = port;
+    try {
+      await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "ISOLATED", func: showSendConfirm, args: [OVERLAY_ATTR, OVERLAY_KIND_SEND_CONFIRM, portName, rect ?? null] });
+      shown = await Promise.race([connected, new Promise<null>(done => { showTimer = setTimeout(() => done(null), SHOW_MS); })]);
+    } catch {
+    } finally {
+      if (showTimer !== undefined) clearTimeout(showTimer);
+      const current = confirmations.get(lockKey);
+      if (!shown && current?.phase === "connecting" && current.portName === portName) {
+        confirmations.set(lockKey, { phase: "preparing" });
+      }
+    }
+  }
+
+  if (guard.cancelled()) {
+    shown?.disconnect();
+    throw notSent(stoppedText(guard), "stopped");
+  }
+
   const now = Date.now();
   const view: SendConfirmView = {
     id: crypto.randomUUID(),
-    host: details.host ?? hostOf(shown.sender?.url),
+    host: details.host ?? (shown ? hostOf(shown.sender?.url) : host),
     label: label.trim(),
     ...(content ? { content } : {}),
     ...(recipient ? { recipient } : {}),
@@ -382,29 +407,41 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
   const cleanups: Array<() => void> = [];
 
   const outcome = await new Promise<Outcome>(done => {
-    confirmations.set(tabId, { phase: "waiting", id: view.id, answer: done });
+    let settled = false;
+    const finish = (choice: Outcome) => {
+      if (settled) return;
+      settled = true;
+      done(choice);
+    };
+    confirmations.set(lockKey, { phase: "waiting", id: view.id, answer: finish });
     publishPending();
     guard.waiting(true, undefined, view);
-    shown.onMessage.addListener((message: { choice?: unknown }) => {
-      if (message?.choice === "send" || message?.choice === "decline") done(message.choice);
-    });
-    shown.onDisconnect.addListener(() => done("left"));
-    const removed = (closed: number) => { if (closed === tabId) done("left"); };
-    const updated = (changed: number, info: { url?: string; status?: string }) => {
-      if (changed !== tabId || (info.url === undefined && info.status !== "loading")) return;
-      void readCurrentDocument(tabId).then(now => { if (now && now.documentId !== shown.sender?.documentId) done("left"); });
-    };
-    chrome.tabs.onRemoved.addListener(removed);
-    chrome.tabs.onUpdated.addListener(updated);
-    const poll = setInterval(() => { if (guard.cancelled()) done("stopped"); }, POLL_MS);
-    const timer = setTimeout(() => done("timeout"), SEND_CONFIRM_MS);
-    cleanups.push(() => { chrome.tabs.onRemoved.removeListener(removed); chrome.tabs.onUpdated.removeListener(updated); clearInterval(poll); clearTimeout(timer); });
+    if (guard.cancelled()) { finish("stopped"); return; }
+    if (guard.onCancel) cleanups.push(guard.onCancel(() => finish("stopped")));
+    if (shown) {
+      const pagePort = shown;
+      pagePort.onMessage.addListener((message: { choice?: unknown }) => {
+        if (message?.choice === "send" || message?.choice === "decline") finish(message.choice);
+      });
+      pagePort.onDisconnect.addListener(() => finish("left"));
+      const removed = (closed: number) => { if (closed === tabId) finish("left"); };
+      const updated = (changed: number, info: { url?: string; status?: string }) => {
+        if (changed !== tabId || (info.url === undefined && info.status !== "loading")) return;
+        void readCurrentDocument(tabId).then(now => { if (now && now.documentId !== pagePort.sender?.documentId) finish("left"); });
+      };
+      chrome.tabs.onRemoved.addListener(removed);
+      chrome.tabs.onUpdated.addListener(updated);
+      cleanups.push(() => { chrome.tabs.onRemoved.removeListener(removed); chrome.tabs.onUpdated.removeListener(updated); });
+    }
+    const poll = setInterval(() => { if (guard.cancelled()) finish("stopped"); }, guard.onCancel ? CANCEL_FALLBACK_POLL_MS : POLL_MS);
+    const timer = setTimeout(() => finish("timeout"), SEND_CONFIRM_MS);
+    cleanups.push(() => { clearInterval(poll); clearTimeout(timer); });
   });
 
   for (const cleanup of cleanups) cleanup();
-  confirmations.set(tabId, { phase: "checking_outcome" });
+  confirmations.set(lockKey, { phase: "checking_outcome" });
   publishPending();
-  shown.disconnect();
+  shown?.disconnect();
   const final: Outcome = outcome === "send" && guard.cancelled() ? "stopped" : outcome;
   const { content: _draft, ...withoutDraft } = view;
   guard.waiting(false, undefined, { ...withoutDraft, outcome: final });

@@ -25,6 +25,7 @@ import { wrapPageContent } from "../../../../shared/untrusted.js";
 import { observedNodeRange, observedNodeRect } from "../observed-node-rect.js";
 import { refindDetachedRef } from "../ref-refind.js";
 import { cursorContext } from "../cursor-context.js";
+import { withIsolatedReadContext } from "../isolated-read-context.js";
 import { oneLine } from "../util.js";
 import { isPayLabel, isSendLabel, resolveImplicitMarkActions, sendLabelKind } from "../../shared/mark-actions.js";
 import { confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
@@ -39,7 +40,7 @@ import { switchTab } from "./tabs.js";
 import { beforeWrite, UserChangedFieldError } from "../fill-undo.js";
 import { hiddenFieldHint } from "./hidden-field-hint.js";
 import { UNSAVED_FIELDS_ALERT, type EffectReport, type PageAppeared } from "../../../../shared/effect.js";
-import { CdpObjectArg, callDom, callOnBackendNode, ensureCursor, ensureDomOps, notExecuted, type DispatchGuard } from "./page-call.js";
+import { CdpObjectArg, callDom, callDomOp, callOnBackendNode, ensureCursor, ensureDomOps, notExecuted, unwrapDomEnvelope, type DispatchGuard } from "./page-call.js";
 import {
   pointInElementRect,
   pressedButtonsMask,
@@ -227,7 +228,7 @@ async function readSendDetails(tabId: number, x: number, y: number): Promise<Sen
   const [draft, target] = await Promise.all([readSendContent(tabId, x, y), sendTargetIdentity(tabId, x, y)]);
   try {
     const expression = `(() => { const el = document.elementFromPoint(${x}, ${y}); const b = el?.closest("button,[role=button],input,a") ?? el; let r = b?.getBoundingClientRect(); if (b && r && (r.bottom < 0 || r.top > innerHeight)) { b.scrollIntoView({ block: "center" }); r = b.getBoundingClientRect(); } return { recipient: (${readRecipientInPage.toString()})(${x}, ${y}, 65536), rect: r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null }; })()`;
-    const v = (await sendCommand<{ result?: { value?: { recipient: string | null; rect: SendDetails["rect"] | null } } }>(tabId, "Runtime.evaluate", { expression, returnByValue: true })).result?.value;
+    const v = (await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: { recipient: string | null; rect: SendDetails["rect"] | null } } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true }))).result?.value;
     if (!v || target === null || (v.recipient?.length ?? 0) > 65536) return { ...draft, binding: "unavailable", route: "click" };
     const binding = draft.binding === "unavailable" ? "unavailable" : await sendFingerprint(`${target}\0${draft.binding}\0${v.recipient ?? ""}`);
     return { ...draft, binding, ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect ? { rect: v.rect } : {}), route: "click" };
@@ -235,16 +236,21 @@ async function readSendDetails(tabId: number, x: number, y: number): Promise<Sen
 }
 
 async function sendTargetIdentity(tabId: number, x: number, y: number): Promise<number | null> {
-  let objectId: string | undefined;
   try {
     const expression = `(() => { let el = document.elementFromPoint(${x}, ${y}); while (el?.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(${x}, ${y}); if (!inner || inner === el) break; el = inner; } return el?.closest('button,[role="button"],input[type="submit"],input[type="button"],a') ?? el; })()`;
-    const result = await sendCommand<{ result?: { objectId?: string } }>(tabId, "Runtime.evaluate", { expression });
-    objectId = result.result?.objectId;
-    if (!objectId) return null;
-    const node = await sendCommand<{ node?: { backendNodeId?: number } }>(tabId, "DOM.describeNode", { objectId });
-    return node.node?.backendNodeId ?? null;
+    return await withIsolatedReadContext(tabId, async contextId => {
+      let objectId: string | undefined;
+      try {
+        const result = await sendCommand<{ result?: { objectId?: string } }>(tabId, "Runtime.evaluate", { expression, contextId });
+        objectId = result.result?.objectId;
+        if (!objectId) return null;
+        const node = await sendCommand<{ node?: { backendNodeId?: number } }>(tabId, "DOM.describeNode", { objectId });
+        return node.node?.backendNodeId ?? null;
+      } finally {
+        if (objectId) await sendCommand(tabId, "Runtime.releaseObject", { objectId }).catch(() => {});
+      }
+    });
   } catch { return null; }
-  finally { if (objectId) await sendCommand(tabId, "Runtime.releaseObject", { objectId }).catch(() => {}); }
 }
 
 async function sendFingerprint(value: string): Promise<string> {
@@ -261,7 +267,7 @@ async function readSendContent(tabId: number, x: number, y: number): Promise<Pic
       while (target?.shadowRoot) { const inner = target.shadowRoot.elementFromPoint(${x}, ${y}); if (!inner || inner === target) break; target = inner; }
       return { primary: primary ? read.call(primary, null, 1000000, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}) : null, scope: (${snapshotSendScopeInPage.toString()})(target, read, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}) };
     })()`;
-    const result = await sendCommand<{ result?: { value?: { primary?: PageField | null; scope?: string | null } | null } }>(tabId, "Runtime.evaluate", { expression, returnByValue: true });
+    const result = await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: { primary?: PageField | null; scope?: string | null } | null } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true }));
     if (!result.result || !("value" in result.result)) return { binding: "unavailable" };
     const snapshot = result.result.value;
     if (!snapshot || typeof snapshot.scope !== "string") return { binding: "unavailable" };
@@ -1872,17 +1878,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
           await beforeDispatch?.();
 
           const fallbackClick = (async () => {
-            await callDom(
-              tabId,
-              (t: string) => {
-                const dom = window.__sideagent?.dom;
-
-                if (!dom) throw new Error("domops 未注入");
-
-                return dom.click(t);
-              },
-              [target], undefined, pressGuard,
-            );
+            await callDomOp(tabId, "click", [target], undefined, pressGuard);
 
             clock.mark("press");
 
@@ -2490,25 +2486,31 @@ async function fillField(
       (t: string, v: string) => {
         const dom = window.__sideagent?.dom;
 
-        if (!dom) throw new Error("domops 未注入");
+        if (!dom) return { ok: false as const, error: "domops 未注入" };
 
-        const el = dom.resolve(t);
+        try {
+          const el = dom.resolve(t);
 
-        if (el?.tagName === "INPUT" && (el as HTMLInputElement).type === "time" && v !== "") {
-          const probe = el.ownerDocument.createElement("input");
-          probe.type = "time";
-          probe.value = v;
+          if (el?.tagName === "INPUT" && (el as HTMLInputElement).type === "time" && v !== "") {
+            const probe = el.ownerDocument.createElement("input");
+            probe.type = "time";
+            probe.value = v;
 
-          if (probe.value === "") return { refused: "时间格式无效，请使用 HH:mm（如 19:30）；原值保留，操作未执行" };
+            if (probe.value === "") return { ok: true as const, value: { refused: "时间格式无效，请使用 HH:mm（如 19:30）；原值保留，操作未执行" } };
+          }
+
+          const result = dom.fill(t, v);
+
+          return { ok: true as const, value: el?.tagName === "SELECT" && "filled" in result ? { ...result, select: true as const } : result };
+        } catch (error: unknown) {
+          return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
         }
-
-        const result = dom.fill(t, v);
-
-        return el?.tagName === "SELECT" && "filled" in result ? { ...result, select: true as const } : result;
       },
       [params.target, params.value],
       params.expectedDocumentId, beforeDispatch,
-    ).then(out => {
+    ).then(envelope => {
+      const out = unwrapDomEnvelope<{ refused: string } | { filled: true; range?: InputRangeReadout | null; select?: true }>(envelope);
+
       if (out && "refused" in out) throw new FillRefused(out.refused);
 
       return out ?? {};
@@ -2645,17 +2647,12 @@ async function selectOptions(
   const undo = await trackWrite(sessionId, tabId, { target: params.target }, true);
 
   await beforeDispatch?.();
-  const selected = await callDom(
+  const selected = await callDomOp<{ selected: string[]; labels: string[] }>(
     tabId,
-    (t: string, values: unknown) => {
-      const dom = window.__sideagent?.dom;
-
-      if (!dom?.selectOption) throw new Error("domops 未注入 selectOption");
-
-      return dom.selectOption(t, values as Parameters<NonNullable<typeof dom.selectOption>>[1]);
-    },
+    "selectOption",
     [params.target, params.values],
-    params.expectedDocumentId, beforeDispatch,
+    params.expectedDocumentId,
+    beforeDispatch,
   );
   await undo.done();
 
@@ -2824,10 +2821,10 @@ function enterWouldSendInPage(kindOf: (text: string) => "send" | "reply" | null)
   return { label: sendBtn ? (sendBtn.getAttribute("aria-label") || sendBtn.innerText || (sendBtn as HTMLInputElement).value || "发送").trim() : "回车发送", content: content.length > 120 ? content.slice(0, 120) + "…" : content, rect: { left: r.left, top: r.top, width: r.width, height: r.height }, send };
 }
 
-async function readEnterSendDetails(tabId: number, rect: SendDetails["rect"] | null): Promise<SendDetails> {
+async function readEnterSendDetails(tabId: number, rect: SendDetails["rect"] | null, contextId: number): Promise<SendDetails> {
   try {
     const expression = `(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; return { field: read.call(el, null, 1000000, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), scope: (${snapshotSendScopeInPage.toString()})(el, read, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el) }; })()`;
-    const v = (await sendCommand<{ result?: { value?: { field: PageField | null; scope: string | null; recipient: string | null } | null } }>(tabId, "Runtime.evaluate", { expression, returnByValue: true })).result?.value;
+    const v = (await sendCommand<{ result?: { value?: { field: PageField | null; scope: string | null; recipient: string | null } | null } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })).result?.value;
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
     const text = raw.replace(/\s+/g, " ").trim();
@@ -2859,16 +2856,20 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
 
   if (info && tab.id != null && info.key === "Enter" && !shift) {
     const tabId = tab.id;
-    const read = await sendCommand<{ result?: { value?: ReturnType<typeof enterWouldSendInPage> } }>(tabId, "Runtime.evaluate", { expression: `(${enterWouldSendInPage.toString()})(${sendLabelKind.toString()})`, returnByValue: true }).catch(() => undefined);
-    const hit = read?.result?.value;
+    const probed = await withIsolatedReadContext(tabId, async contextId => ({
+      contextId,
+      value: (await sendCommand<{ result?: { value?: ReturnType<typeof enterWouldSendInPage> } }>(tabId, "Runtime.evaluate", { expression: `(${enterWouldSendInPage.toString()})(${sendLabelKind.toString()})`, contextId, returnByValue: true })).result?.value,
+    })).catch(() => undefined);
+    const hit = probed?.value;
 
-    if (hit?.send) {
+    if (hit?.send && probed) {
+      const enterContextId = probed.contextId;
       try {
-        confirmed = await confirmSend(tabId, hit.label, sendGuard, () => readEnterSendDetails(tabId, hit.rect));
-        await sendCommand(tabId, "Runtime.evaluate", { expression: `(() => { window.__sideagentEnterTarget?.focus(); return true; })()` }).catch(() => undefined);
+        confirmed = await confirmSend(tabId, hit.label, sendGuard, () => readEnterSendDetails(tabId, hit.rect, enterContextId));
+        await sendCommand(tabId, "Runtime.evaluate", { expression: `(() => { window.__sideagentEnterTarget?.focus(); return true; })()`, contextId: enterContextId }).catch(() => undefined);
         if (confirmed) await recheckConfirmedSend(sendGuard);
       } finally {
-        await sendCommand(tabId, "Runtime.evaluate", { expression: `(() => { delete window.__sideagentEnterTarget; return true; })()` }).catch(() => undefined);
+        await sendCommand(tabId, "Runtime.evaluate", { expression: `(() => { delete window.__sideagentEnterTarget; return true; })()`, contextId: enterContextId }).catch(() => undefined);
       }
     }
   }
@@ -2992,32 +2993,12 @@ export async function scroll(
   await ensureDomOps(tab.id, beforeDispatch);
 
   if (params.toBottom) {
-    const res = await callDom(
-      tab.id,
-      (maxSteps: number) => {
-        const dom = window.__sideagent?.dom;
-
-        if (!dom) throw new Error("domops 未注入");
-
-        return dom.scrollToBottom(maxSteps);
-      },
-      [20], undefined, beforeDispatch,
-    );
+    const res = await callDomOp<{ atBottom: boolean }>(tab.id, "scrollToBottom", [20], undefined, beforeDispatch);
 
     return { atBottom: res.atBottom };
   }
 
-  const res = await callDom(
-    tab.id,
-    (dy: number | null) => {
-      const dom = window.__sideagent?.dom;
-
-      if (!dom) throw new Error("domops 未注入");
-
-      return dom.scrollBy(dy);
-    },
-    [params.dy ?? null], undefined, beforeDispatch,
-  );
+  const res = await callDomOp<{ atBottom: boolean }>(tab.id, "scrollBy", [params.dy ?? null], undefined, beforeDispatch);
 
   return { atBottom: res.atBottom };
 }

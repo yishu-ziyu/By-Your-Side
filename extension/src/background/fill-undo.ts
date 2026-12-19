@@ -1,5 +1,7 @@
 import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
 import { FILL_UNDO_SUBMIT, type FillUndoNote, type FillUndoView } from "../relay.js";
+import { sendCommand } from "./debugger.js";
+import { withIsolatedReadContext } from "./isolated-read-context.js";
 import { callDom, callOnBackendNode, ensureDomOps } from "./exec/page-call.js";
 import { readCurrentDocument } from "./exec/page-readiness.js";
 import { parseExecutionKey } from "./tab-bindings.js";
@@ -235,7 +237,17 @@ async function probeInPage(tabId: number, where: UndoWhere): Promise<UndoProbe |
 
 async function byToken<T>(tabId: number, op: "read" | "restore", entry: Entry): Promise<T | null> {
   try {
-    return await callDom(tabId, undoInPage, [op, { entry }]) as T | null;
+    const expression = `(${undoInPage.toString()}).call(null, ${JSON.stringify(op)}, ${JSON.stringify({ entry })})`;
+    const reply = await withIsolatedReadContext(tabId, contextId => sendCommand<{
+      result?: { value?: T };
+      exceptionDetails?: { exception?: { description?: string }; text?: string };
+    }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true }));
+
+    if (reply.exceptionDetails) {
+      throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text ?? "undo 执行失败");
+    }
+
+    return (reply.result?.value ?? null) as T | null;
   } catch (error) {
     console.warn("fill-undo", op, String(error));
 

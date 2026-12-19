@@ -1,3 +1,5 @@
+import { withoutIconGlyphs, type AxNodeLite } from "./axtree.js";
+
 const CONTROL_ROLES = new Set(["button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "combobox", "textbox", "searchbox", "switch", "option", "slider", "spinbutton", "popupbutton"]);
 
 const LINE = /\[ref=(\d+)\]\s+([A-Za-z]+)\s+"((?:[^"\\]|\\.){1,40})"/g;
@@ -12,23 +14,43 @@ function nameKey(name: string): string {
   return name.replace(/\s+/g, "").trim();
 }
 
-export function recordLocatedNames(tabId: number, snapshotText: string): void {
+function saveLocatedEntry(known: Map<string, number | null>, refNames: Map<number, string>, ref: number, role: string, rawName: string): void {
+  const cleaned = rawName.replace(/\s+/g, " ").trim();
+  const key = nameKey(cleaned);
+
+  if (!CONTROL_ROLES.has(role.toLowerCase()) || !key || !Number.isSafeInteger(ref) || ref <= 0) return;
+  refNames.set(ref, cleaned);
+  const had = known.get(key);
+  known.set(key, had === undefined || had === ref ? ref : null);
+}
+
+export function recordLocatedNodes(tabId: number, nodes: readonly AxNodeLite[]): void {
   const known = byTab.get(tabId) ?? new Map<string, number | null>();
+  const refNames = namesByTab.get(tabId) ?? new Map<number, string>();
 
-  for (const match of snapshotText.matchAll(LINE)) {
-    const ref = Number(match[1]);
-    const role = match[2]!.toLowerCase();
-    const key = nameKey(match[3]!.replace(/\\(.)/g, "$1"));
+  for (const node of nodes) {
+    if (node.ignored || node.backendDOMNodeId === undefined) continue;
+    const role = node.role?.value;
+    const rawName = node.name?.value;
 
-    if (!CONTROL_ROLES.has(role) || !key || !Number.isSafeInteger(ref)) continue;
-    const refNames = namesByTab.get(tabId) ?? new Map<number, string>();
-    refNames.set(ref, match[3]!.replace(/\\(.)/g, "$1").replace(/\s+/g, " ").trim());
-    namesByTab.set(tabId, refNames);
-    const had = known.get(key);
-    known.set(key, had === undefined || had === ref ? ref : null);
+    if (typeof role !== "string" || typeof rawName !== "string") continue;
+    saveLocatedEntry(known, refNames, node.backendDOMNodeId, role, withoutIconGlyphs(rawName));
   }
 
   byTab.set(tabId, known);
+  namesByTab.set(tabId, refNames);
+}
+
+export function recordLocatedNames(tabId: number, snapshotText: string): void {
+  const known = byTab.get(tabId) ?? new Map<string, number | null>();
+  const refNames = namesByTab.get(tabId) ?? new Map<number, string>();
+
+  for (const match of snapshotText.matchAll(LINE)) {
+    saveLocatedEntry(known, refNames, Number(match[1]), match[2]!, match[3]!.replace(/\\(.)/g, "$1"));
+  }
+
+  byTab.set(tabId, known);
+  namesByTab.set(tabId, refNames);
 }
 
 export function locatedRef(tabId: number, name: string): number | undefined {
