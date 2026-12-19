@@ -1,6 +1,7 @@
 import { openRealtimeDictation } from "../shared/dictation-realtime.js";
 import { DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, isDictationProvider, readDictationSettings, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
 import { dictationWav, transcribeDictation } from "../shared/dictation-service.js";
+import { createRevisionTracker } from "./draft-revision.js";
 
 export const dictationSettingsView = `
   <section class="sx" aria-labelledby="dictation-title">
@@ -22,8 +23,7 @@ export async function mountDictationSettings(): Promise<void> {
   const save = document.querySelector<HTMLButtonElement>("#dictation-save")!;
   const status = document.getElementById("dictation-status")!;
   let selected: DictationProvider = "chrome";
-  let revision = 0;
-  let verifiedRevision = -1;
+  const revisions = createRevisionTracker();
   let savePhase: "editing" | "saving" | "conflict" = "editing";
   let request: AbortController | undefined;
   const drafts = new Map<DictationProvider, string>();
@@ -33,7 +33,7 @@ export async function mountDictationSettings(): Promise<void> {
   let savedSource = "own";
   const report = (text: string, tone = "") => { status.textContent = text; status.dataset.tone = tone; };
   const markUnsaved = () => { status.dataset.unsaved = String(selected !== savedProvider || source.value !== savedSource || changedKeys.size > 0); };
-  const cancel = () => { request?.abort(); request = undefined; test.disabled = false; revision += 1; };
+  const cancel = () => { request?.abort(); request = undefined; test.disabled = false; revisions.advance(); };
   const render = () => {
     document.getElementById("dictation-description")!.textContent = DICTATION_PROVIDERS[selected].description;
     document.getElementById("dictation-source-row")!.hidden = selected !== "stepfun-realtime";
@@ -42,9 +42,9 @@ export async function mountDictationSettings(): Promise<void> {
     document.getElementById("dictation-test-note")!.textContent = selected === "chrome" ? "检查浏览器支持和麦克风权限；识别服务需实际说话验证。" : selected === "stepfun-realtime" ? "测试只检查连接与听写配置，不录音、不请求回答。按服务商规则计费。" : "测试会发送一小段静音，不录制麦克风；可能消耗少量额度。";
   };
   const loadKey = async () => {
-    const mine = revision;
+    const mine = revisions.current();
     const value: unknown = (await chrome.storage.local.get(`${DICTATION_KEY_PREFIX}${selected}`))[`${DICTATION_KEY_PREFIX}${selected}`];
-    if (mine !== revision) return;
+    if (!revisions.isCurrent(mine)) return;
     originalKeys.set(selected, typeof value === "string" ? value.trim() : "");
     key.value = drafts.get(selected) ?? (typeof value === "string" ? value : "");
   };
@@ -62,7 +62,7 @@ export async function mountDictationSettings(): Promise<void> {
   });
   test.addEventListener("click", async () => {
     cancel();
-    const mine = revision;
+    const mine = revisions.current();
     const controller = new AbortController(); request = controller;
     test.disabled = true; report("正在测试连接…");
     try {
@@ -73,23 +73,23 @@ export async function mountDictationSettings(): Promise<void> {
           await chrome.tabs.create({ url: chrome.runtime.getURL("voice-permission.html") });
           throw new Error("请在打开的页面允许麦克风，然后再次测试。");
         }
-        if (mine === revision) { verifiedRevision = mine; report("浏览器支持，麦克风已授权。请用左侧麦克风说一句话验证识别。", "ok"); }
+        if (revisions.markVerified(mine)) report("浏览器支持，麦克风已授权。请用左侧麦克风说一句话验证识别。", "ok");
       } else if (selected === "stepfun-realtime") {
         const credential = source.value === "voice" ? (await readVoiceDictationKey()).key : key.value;
         if (!credential.trim() && source.value === "voice") throw new Error("请先配置语音对话密钥，或改为单独填写密钥。");
         const connection = await openRealtimeDictation(credential, controller.signal, () => {}, () => {});
         connection.cancel();
-        if (mine === revision) { verifiedRevision = mine; report("Realtime 3 听写连接成功。请保存后用左侧麦克风试说一句。", "ok"); }
+        if (revisions.markVerified(mine)) report("Realtime 3 听写连接成功。请保存后用左侧麦克风试说一句。", "ok");
       } else {
         await transcribeDictation(selected, key.value, dictationWav([new ArrayBuffer(48_000)]), controller.signal);
-        if (mine === revision) { verifiedRevision = mine; report("连接成功。请保存后用左侧麦克风试说一句。", "ok"); }
+        if (revisions.markVerified(mine)) report("连接成功。请保存后用左侧麦克风试说一句。", "ok");
       }
     } catch (error) {
-      if (mine === revision) report(error instanceof Error ? error.message : "连接失败，请重试。", "err");
-    } finally { if (mine === revision) { test.disabled = false; request = undefined; } }
+      if (revisions.isCurrent(mine)) report(error instanceof Error ? error.message : "连接失败，请重试。", "err");
+    } finally { if (revisions.isCurrent(mine)) { test.disabled = false; request = undefined; } }
   });
   save.addEventListener("click", async () => {
-    const tested = verifiedRevision === revision;
+    const tested = revisions.isVerified();
     cancel();
     if (savePhase === "conflict") { report("其他窗口修改了语音转文字设置，请重新打开此页后再保存。", "err"); return; }
     savePhase = "saving"; save.disabled = true;
@@ -121,7 +121,7 @@ export async function mountDictationSettings(): Promise<void> {
   });
   addEventListener("pagehide", cancel);
   const initial = await readDictationSettings();
-  if (revision === 0) {
+  if (revisions.current() === 0) {
     selected = initial.provider; savedProvider = initial.provider; savedSource = initial.keySource;
     provider.value = selected; source.value = initial.keySource; await loadKey(); render(); markUnsaved();
     report(selected !== "chrome" && !initial.key ? "未就绪：缺少识别服务密钥。" : "识别服务尚未验证。可先测试，再用左侧麦克风试说一句。");

@@ -245,6 +245,7 @@ button.send svg { color: var(--ink); width: 12px; height: 12px; stroke-width: 2.
 @media (hover: hover) and (pointer: fine) { .restore:hover { background: var(--ink); } }
 
 .surface { transition: opacity .2s var(--ease-out); }
+:host([data-bys-guide-yield="1"]) .surface, :host([data-bys-guide-yield="1"]) .link { opacity: .34; }
 /* 读者在滚正文：浮在正文上的卡片淡下去让开，停下就回来，不收起、不改内容。 */
 .surface.receding { opacity: .28; transition-duration: .12s; }
 .surface.glide { transition: left .28s var(--ease-out), top .28s var(--ease-out), opacity .2s var(--ease-out); }

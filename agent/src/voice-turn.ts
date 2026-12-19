@@ -8,14 +8,50 @@ export interface VoiceTurnInput {
   context: { phase: "pending" | "ready" } | { phase: "failed"; error: string };
 }
 
+const contextWaiters = new WeakMap<VoiceTurnInput, Set<() => void>>();
+
+export function notifyVoiceContext(turn: VoiceTurnInput): void {
+  const waiters = contextWaiters.get(turn);
+
+  if (!waiters || waiters.size === 0) return;
+  contextWaiters.delete(turn);
+
+  for (const wake of [...waiters]) wake();
+}
+
+export function onVoiceContextSettled(turn: VoiceTurnInput, wake: () => void): () => void {
+  let waiters = contextWaiters.get(turn);
+
+  if (!waiters) {
+    waiters = new Set();
+    contextWaiters.set(turn, waiters);
+  }
+
+  waiters.add(wake);
+
+  return () => {
+    waiters?.delete(wake);
+
+    if (waiters && waiters.size === 0 && contextWaiters.get(turn) === waiters) contextWaiters.delete(turn);
+  };
+}
+
+export function voiceContextWaiterCount(turn: VoiceTurnInput): number {
+  return contextWaiters.get(turn)?.size ?? 0;
+}
+
 export function commitVoiceInput(turn: VoiceTurnInput, input: VoiceInputContext | undefined, pending?: boolean): void {
   turn.input = input;
-  if (turn.context.phase !== "failed") turn.context = { phase: pending ? "pending" : "ready" };
+  if (turn.context.phase !== "failed") {
+    turn.context = { phase: pending ? "pending" : "ready" };
+    if (!pending) notifyVoiceContext(turn);
+  }
 }
 
 export function receiveVoiceContext(turn: VoiceTurnInput, input: VoiceInputContext | undefined, error?: string): void {
   turn.input = input;
   turn.context = error ? { phase: "failed", error } : { phase: "ready" };
+  notifyVoiceContext(turn);
 }
 
 const VOICE_TURN_PHASES = ['PREPARING', 'COMMITTED', 'COMPLETED', 'DISCARDED', 'INTERRUPTED'] as const;

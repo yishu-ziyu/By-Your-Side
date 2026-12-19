@@ -15,7 +15,15 @@ import {
 
 const NOTE_SELECTOR = "[data-sideagent-note], [data-sideagent-ask]";
 
-const YIELD_ATTR = "data-bys-guide-yield";
+export const MARK_LAYER_ATTR = "data-bys-mark";
+
+export const YIELD_ATTR = "data-bys-guide-yield";
+
+export const YIELD_EVENT = "bys:guide-yield";
+
+export function countMarkedLayerChildren(layer: Element | null): number {
+  return layer?.querySelectorAll(`:scope > [${MARK_LAYER_ATTR}="1"]`).length ?? 0;
+}
 
 const OBSTACLE_SELECTOR =
   "button,a,input,textarea,select,[role=button],[role=tab],[role=switch],[role=link],h1,h2,h3,[data-sideagent-note]";
@@ -195,19 +203,18 @@ function collectObstacles(targetEl: Element | null, originX: number, originY: nu
   return out;
 }
 
-function setPageNotesYielding(yielding: boolean): void {
+export function setPageNotesYielding(yielding: boolean): void {
   const notes = document.querySelectorAll<HTMLElement>(NOTE_SELECTOR);
 
   for (const host of notes) {
-    if (yielding) {
-      if (!host.hasAttribute(YIELD_ATTR)) {
-        host.setAttribute(YIELD_ATTR, host.style.opacity);
-        host.style.transition = "opacity 180ms cubic-bezier(.22, 1, .36, 1)";
-      }
-      host.style.opacity = "0.34";
-    } else if (host.hasAttribute(YIELD_ATTR)) {
-      host.style.opacity = host.getAttribute(YIELD_ATTR) ?? "";
+    const currentlyYielding = host.getAttribute(YIELD_ATTR) === "1";
+
+    if (yielding && !currentlyYielding) {
+      host.setAttribute(YIELD_ATTR, "1");
+      host.dispatchEvent(new CustomEvent(YIELD_EVENT, { detail: { yielding: true } }));
+    } else if (!yielding && host.hasAttribute(YIELD_ATTR)) {
       host.removeAttribute(YIELD_ATTR);
+      host.dispatchEvent(new CustomEvent(YIELD_EVENT, { detail: { yielding: false } }));
     }
   }
 }
@@ -236,7 +243,6 @@ export function createGuideCanvas(shadow: ShadowRoot, reducedMotion: MediaQueryL
       ev.stopPropagation();
       beaconAction?.();
     });
-    // WHY: Mount outside marksLayer so marksLayer.childElementCount only counts marks.
     shadow.insertBefore(btn, shadow.firstChild);
     beaconBtn = btn;
 
@@ -256,7 +262,7 @@ export function createGuideCanvas(shadow: ShadowRoot, reducedMotion: MediaQueryL
     defs.append(filter, mask);
     const shade = makeSvg("rect", { class: "guide-spotlight-shade", x: 0, y: 0, width: "100%", height: "100%", mask: `url(#${maskId})` });
     svg.append(defs, shade);
-    // WHY: Insert spotlight before marksLayer so marksLayer.childElementCount only counts marks and bubbles sit above the dim shade.
+    // WHY: Insert spotlight before marksLayer so guide bubbles sit above the dim shade.
     shadow.insertBefore(svg, shadow.firstChild);
     spotSvg = svg;
     spotHole = hole;
