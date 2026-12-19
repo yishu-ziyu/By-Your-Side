@@ -8,6 +8,7 @@ export interface SessionLogPort {
   getEntry(id: string): Promise<SessionLogEntry | undefined>;
   appendMessage(message: AgentMessage): Promise<string>;
   appendCustomEntry(customType: string, data?: JsonValue): Promise<string>;
+  replaceMessages?(messages: readonly AgentMessage[]): Promise<void>;
 }
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
@@ -80,6 +81,56 @@ export class SessionLog implements SessionLogPort {
 
   appendCustomEntry(customType: string, data?: JsonValue): Promise<string> {
     return this.append(data === undefined ? { type: 'custom', id: uuidv7(), customType } : { type: 'custom', id: uuidv7(), customType, data });
+  }
+
+  replaceMessages(messages: readonly AgentMessage[]): Promise<void> {
+    const run = this.tail.then(async () => {
+      const branch = await this.findEntriesOnBranch({ order: 'oldestFirst' });
+      const customEntries = branch.filter(entry => entry.type === 'custom');
+      let nextSeq = this.seq + 1;
+      let parentId: string | null = null;
+      const lines: StoredLine[] = [{ kind: 'lane', lane: 'main', leafId: null, seq: nextSeq++ }];
+
+      for (const entry of customEntries) {
+        const id = uuidv7();
+        const line: StoredLine = {
+          kind: 'entry',
+          lane: 'main',
+          type: 'custom',
+          id,
+          customType: entry.customType ?? '',
+          ...(entry.data === undefined ? {} : { data: structuredClone(entry.data) }),
+          parentId,
+          seq: nextSeq++,
+          timestamp: entry.timestamp,
+        };
+        lines.push(line);
+        parentId = id;
+      }
+
+      for (const message of messages) {
+        const id = uuidv7();
+        const line: StoredLine = {
+          kind: 'entry',
+          lane: 'main',
+          type: 'message',
+          id,
+          message: structuredClone(message),
+          parentId,
+          seq: nextSeq++,
+          timestamp: Date.now(),
+        };
+        lines.push(line);
+        parentId = id;
+      }
+
+      await this.write(`${lines.map(line => JSON.stringify(line)).join('\n')}\n`);
+      for (const line of lines) this.apply(line);
+    });
+
+    this.tail = run.catch(() => {});
+
+    return run;
   }
 
   private append(fields: NewEntry): Promise<string> {

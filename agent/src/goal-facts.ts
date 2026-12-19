@@ -9,8 +9,6 @@ export interface GoalFacts {
 
 const PAGE_WRITES: ReadonlySet<string> = new Set(["click", "double_click", "fill", "type_text", "press_key", "select_option", "upload_file", "accept_dialog"]);
 
-const JS_WRITES = /\.click\(|dispatchEvent\(|\.submit\(|requestSubmit\(|\.value\s*=[^=]|\.checked\s*=[^=]/;
-
 const SEARCH_KEYS = ["q", "query", "search", "search_query", "wd", "keyword"];
 
 function pageKey(url: string): string | null {
@@ -87,7 +85,7 @@ export class PageTrail {
       this.searched.push(...searchTerms(url));
     };
 
-    if (PAGE_WRITES.has(name) || (name === "js" && typeof params.code === "string" && JS_WRITES.test(params.code))) {
+    if (PAGE_WRITES.has(name)) {
       this.actions.push({ tool: name, ...before });
       this.writeCount += 1;
     }

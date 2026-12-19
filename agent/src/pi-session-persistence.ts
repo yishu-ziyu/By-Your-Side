@@ -33,6 +33,18 @@ export class PiSessionPersistence {
 
     return this.enqueue(() => this.native.appendMessage(durable));
   }
+  replaceMessages(messages: readonly AgentMessage[]): Promise<void> {
+    const durable: AgentMessage[] = JSON.parse(JSON.stringify(messages));
+
+    return this.enqueue(async () => {
+      if (!this.native.replaceMessages) throw new Error('会话记录不支持替换消息');
+      await this.native.replaceMessages(durable);
+      const branch = await this.native.findEntriesOnBranch({ order: 'oldestFirst' });
+      this.entries = branch.flatMap(entry => entry.type === 'custom'
+        ? [{ type: 'custom' as const, id: entry.id, parentId: entry.parentId, timestamp: new Date(entry.timestamp).toISOString(), customType: entry.customType ?? '', data: entry.data }]
+        : []);
+    });
+  }
   async flush(): Promise<void> {
     await this.tail;
 

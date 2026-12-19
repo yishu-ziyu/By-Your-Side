@@ -1,0 +1,548 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import { MemoryStorage } from "@earendil-works/pi-durable";
+import { readingHandoffContext } from "../../shared/reading.js";
+import type { AgentLoop, ModelPort } from "./agent-loop.js";
+import { createReadAttachmentTool, indexDocumentParts, partAtOffset } from "./attached-files.js";
+import { PageTrail } from "./goal-facts.js";
+import { NoProgressPolicy } from "./no-progress-policy.js";
+import { PiSessionPersistence } from "./pi-session-persistence.js";
+import { ToolRpc } from "./rpc.js";
+import { SessionLog } from "./session-log.js";
+import { siteHintFor } from "./site-hints.js";
+import { typedValuesOf } from "./site-notes.js";
+import { createBrowserTools } from "./tools.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const { build } = createRequire(path.join(root, "extension/package.json"))("esbuild") as {
+  build: (options: Record<string, unknown>) => Promise<{ outputFiles: Array<{ text: string }> }>;
+};
+
+async function loadBundledModule<T>(entryRel: string): Promise<T> {
+  const pi = path.join(root, "node_modules/@earendil-works");
+  const shims = path.join(root, "extension/src/inproc/shims");
+  const out = await build({
+    absWorkingDir: path.join(root, "extension"),
+    entryPoints: [path.join(root, entryRel)],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "browser",
+    target: "chrome120",
+    define: { "process.env": "{}" },
+    alias: {
+      "@earendil-works/pi-ai": path.join(pi, "pi-ai/dist"),
+      "@earendil-works/pi-agent-core": path.join(pi, "pi-agent-core/dist"),
+      ws: path.join(shims, "ws.ts"),
+      "node:crypto": path.join(shims, "node-crypto.ts"),
+      "node:fs": path.join(shims, "node-fs.ts"),
+      "node:fs/promises": path.join(shims, "node-fs.ts"),
+      fs: path.join(shims, "node-fs.ts"),
+      "fs/promises": path.join(shims, "node-fs.ts"),
+      "node:path": path.join(shims, "node-path.ts"),
+      "node:os": path.join(shims, "node-os.ts"),
+      "node:http": path.join(shims, "node-http.ts"),
+    },
+  });
+  const encoded = Buffer.from(out.outputFiles[0]!.text, "utf8").toString("base64");
+  return import(`data:text/javascript;base64,${encoded}`) as Promise<T>;
+}
+
+const model: Model<Api> = {
+  id: "fixture-model",
+  name: "Fixture",
+  api: "openai-completions",
+  provider: "openai-codex",
+  baseUrl: "https://example.invalid",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 128_000,
+  maxTokens: 4_096,
+};
+
+const makeModels = (): ModelPort => {
+  const pi = {
+    getModel: (provider: string, id: string) => (provider === model.provider && id === model.id ? model : undefined),
+    streamSimple: () => { throw new Error("unused"); },
+    completeSimple: async () => { throw new Error("unused"); },
+    getAvailable: () => [model],
+  } as unknown as Models;
+  return {
+    pi,
+    getModel: pi.getModel,
+    getAvailable: async () => [model],
+    streamSimple: pi.streamSimple,
+    completeSimple: pi.completeSimple,
+  };
+};
+
+const openLog = () => {
+  let stored = SessionLog.header("conv-b1", 1000);
+  const make = () => {
+    const loaded = SessionLog.load(stored, async line => { stored += line; });
+    return loaded.log;
+  };
+  return { open: make, text: () => stored };
+};
+
+test("B1: replaceHistory 同步裁剪 SessionLog 消息分支且保留 custom 账本", async () => {
+  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const store = openLog();
+  const opened = await PiSessionPersistence.open(store.open());
+  await opened.persistence.appendCustomEntry("sideagent-task-results-v1", { marker: "keep-me" });
+  const storage = new MemoryStorage();
+  const loop = await DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: opened.persistence,
+    openStorage: async () => storage,
+  });
+  await loop.replaceHistory([
+    { role: "user", text: "保留的问题", timestamp: 1000 },
+    { role: "assistant", text: "保留的回答", timestamp: 1001 },
+    { role: "user", text: "应该删掉的秘密", timestamp: 2000 },
+  ]);
+  await opened.persistence.appendMessage({ role: "user", content: "直接落盘的旧消息", timestamp: 1999 });
+  await loop.replaceHistory([
+    { role: "user", text: "保留的问题", timestamp: 1000 },
+    { role: "assistant", text: "保留的回答", timestamp: 1001 },
+  ]);
+  await loop.flushPersistence();
+  loop.dispose();
+
+  const reloaded = await PiSessionPersistence.open(store.open());
+  const allText = JSON.stringify(reloaded.messages);
+  assert.ok(!allText.includes("应该删掉的秘密"), `IDB SessionLog 仍残留已删消息: ${allText}`);
+  assert.ok(!allText.includes("直接落盘的旧消息"), `IDB SessionLog 仍残留直接落盘的旧消息: ${allText}`);
+  assert.ok(allText.includes("保留的问题"));
+  assert.ok(reloaded.persistence.getBranch().some(e => e.type === "custom" && e.customType === "sideagent-task-results-v1"));
+});
+
+test("B1: replaceHistory 优先按消息 timestamp 锚点定位，不误用 fromEnd 截错重复文本", async () => {
+  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const storage = new MemoryStorage();
+  const loop = await DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    openStorage: async () => storage,
+  });
+  await loop.replaceHistory([
+    { role: "user", text: "开头消息", timestamp: 500 },
+    { role: "user", text: "好的", timestamp: 1000 },
+    { role: "user", text: "中间消息", timestamp: 1500 },
+    { role: "user", text: "好的", timestamp: 2000 },
+    { role: "user", text: "好的", timestamp: 3000 },
+  ]);
+  const anchor = { role: "user" as const, text: "好的", fromEnd: 1, timestamp: 1000 };
+  await loop.replaceHistory([{ role: "user", text: "新分支", timestamp: 4000 }], anchor);
+  const texts = loop.agent.state.messages.map(m => "content" in m && typeof m.content === "string" ? m.content : "");
+  loop.dispose();
+  assert.deepEqual(texts, ["开头消息", "新分支"]);
+});
+
+test("B1: pi-session-idb 停止写入假 POSIX 目录记录，且仍能读取已有存档", async () => {
+  const dbs = new Map<string, Map<string, Map<string, unknown>>>();
+  const makeReq = <T>(compute: () => T) => {
+    const req: { result?: T; error?: Error; onsuccess?: () => void; onerror?: () => void } = {};
+    queueMicrotask(() => {
+      try { req.result = compute(); req.onsuccess?.(); }
+      catch (err) { req.error = err instanceof Error ? err : new Error(String(err)); req.onerror?.(); }
+    });
+    return req;
+  };
+  const bound = (lower: string, upper: string) => ({ lower: String(lower), upper: String(upper) });
+  Object.assign(globalThis, {
+    IDBKeyRange: { bound },
+    indexedDB: {
+      open(name: string) {
+        let stores = dbs.get(name);
+        const isNew = !stores;
+        if (!stores) { stores = new Map(); dbs.set(name, stores); }
+        const db = {
+          objectStoreNames: { contains: (s: string) => stores!.has(s) },
+          createObjectStore: (s: string) => { if (!stores!.has(s)) stores!.set(s, new Map()); return {}; },
+          close() {},
+          transaction(storeName: string) {
+            const data = stores!.get(storeName)!;
+            const tx: { oncomplete?: () => void; onabort?: () => void; onerror?: () => void; abort: () => void; objectStore: () => unknown } = {
+              abort() { queueMicrotask(() => tx.onabort?.()); },
+              objectStore() {
+                return {
+                  get: (key: string) => makeReq(() => structuredClone(data.get(String(key)))),
+                  getAllKeys: (range?: { lower: string; upper: string }) => makeReq(() => {
+                    const keys = [...data.keys()].sort();
+                    return range ? keys.filter(k => k >= range.lower && k <= range.upper) : keys;
+                  }),
+                  getAll: (range?: { lower: string; upper: string }) => makeReq(() => {
+                    const keys = [...data.keys()].sort();
+                    return (range ? keys.filter(k => k >= range.lower && k <= range.upper) : keys).map(k => structuredClone(data.get(k)));
+                  }),
+                  put: (value: unknown, key: string) => makeReq(() => { data.set(String(key), structuredClone(value)); return String(key); }),
+                  delete: (keyOrRange: string | { lower: string; upper: string }) => makeReq(() => {
+                    if (typeof keyOrRange === "string") data.delete(keyOrRange);
+                    else for (const k of [...data.keys()]) if (k >= keyOrRange.lower && k <= keyOrRange.upper) data.delete(k);
+                    return undefined;
+                  }),
+                };
+              },
+            };
+            setTimeout(() => tx.oncomplete?.(), 0);
+            return tx;
+          },
+        };
+        const req: { result: typeof db; onupgradeneeded?: () => void; onsuccess?: () => void } = { result: db };
+        queueMicrotask(() => { if (isNew) req.onupgradeneeded?.(); req.onsuccess?.(); });
+        return req;
+      },
+    },
+  });
+  const { openPiSession } = await loadBundledModule<{ openPiSession: (id: string) => Promise<SessionLog> }>(
+    "extension/src/inproc/pi-session-idb.ts",
+  );
+  await openPiSession("new-conv-no-dirs");
+  const store = dbs.get("sideagent-session-data")!.get("items")!;
+  assert.equal(store.has("pi:/"), false, "不应再写入假目录 pi:/");
+  assert.equal(store.has("pi:/sessions"), false, "不应再写入假目录 pi:/sessions");
+  assert.equal(store.has("pi:/sessions/----"), false, "不应再写入假目录 pi:/sessions/----");
+
+  const legacyKey = "pi:/sessions/----/2026-01-01T00-00-00-000Z_legacy-conv.jsonl";
+  const legacyHeader = SessionLog.header("legacy-conv", 100);
+  store.set("pi:/", { text: "", directory: true, modifiedAt: 100 });
+  store.set("pi:/sessions", { text: "", directory: true, modifiedAt: 100 });
+  store.set("pi:/sessions/----", { text: "", directory: true, modifiedAt: 100 });
+  store.set(legacyKey, { text: legacyHeader, directory: false, modifiedAt: 100 });
+  const legacyLog = await openPiSession("legacy-conv");
+  assert.ok(legacyLog);
+  await legacyLog.appendCustomEntry("legacy-ok", { v: 1 });
+  const legacyEntries = await legacyLog.findEntriesOnBranch({ order: "oldestFirst" });
+  assert.equal(legacyEntries.length, 1);
+});
+
+test("B1: PanelHistory.historyBoundary 携带首条保留轮次的 timestamp 锚点", async () => {
+  const { PanelHistory } = await loadBundledModule<{
+    PanelHistory: new () => {
+      record: (item: unknown) => { seq: number; occurredAt: number };
+      deleteEntries: (seqs: number[]) => number[];
+      historyBoundary: () => { role: "user" | "assistant"; text: string; fromEnd: number; timestamp?: number } | undefined;
+    };
+  }>("extension/src/background/panel-history.ts");
+  const history = new PanelHistory();
+  const first = history.record({ kind: "user", text: "旧消息" });
+  const second = history.record({ kind: "user", text: "好的" });
+  history.record({ kind: "user", text: "好的" });
+  history.deleteEntries([first.seq]);
+  const boundary = history.historyBoundary();
+  assert.ok(boundary);
+  assert.equal(boundary.timestamp, second.occurredAt, "historyBoundary 应携带首条保留消息时间戳");
+  assert.equal(boundary.fromEnd, 2);
+});
+
+test("B2: sendCustomMessage 经 DurableAgentLoop 落盘重启后保留 role=custom 与 customType 且不重复", async () => {
+  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const backing = new MemoryStorage();
+  const storage = new Proxy(backing, {
+    get(target, prop, receiver) {
+      if (prop === "close") return async () => {};
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const openLoop = () => DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    openStorage: async () => storage,
+  });
+  const first = await openLoop();
+  await first.sendCustomMessage({ customType: "reading-handoff", display: false, content: "阅读摘录甲" }, { triggerTurn: false });
+  assert.equal(first.agent.state.messages.length, 1);
+  first.dispose();
+
+  for (let i = 0; i < 3; i++) {
+    const reopened = await openLoop();
+    const msgs = reopened.agent.state.messages;
+    assert.equal(msgs.length, 1, `重启第 ${i + 1} 次后消息数量翻倍: ${JSON.stringify(msgs)}`);
+    assert.equal(msgs[0]?.role, "custom");
+    if (msgs[0]?.role === "custom") {
+      assert.equal(msgs[0].customType, "reading-handoff");
+      assert.equal(msgs[0].content, "阅读摘录甲");
+      assert.equal(msgs[0].display, false);
+    }
+    reopened.dispose();
+  }
+  await backing.close(BACKGROUND_CONTEXT);
+});
+
+type SessionCtor = new (
+  loop: AgentLoop,
+  rpc: ToolRpc | null,
+  callbacks: { emit: () => void; setStatus: () => void },
+  models: ModelPort,
+  handbackTimeoutMs: number,
+) => {
+  importReading: (transcript: import("../../shared/reading.js").ReadingTranscript) => Promise<void>;
+  hasCorrectionWaiting: () => boolean;
+};
+
+test("B2: importReading 对旧版落盘为 role=user 的阅读记录也能双重去重", async () => {
+  const { BrowserAgentSession } = await loadBundledModule<{ BrowserAgentSession: SessionCtor }>("agent/src/session.ts");
+  const transcript = {
+    threadId: "t1",
+    source: {
+      tabId: 1,
+      url: "https://example.com/article",
+      title: "测试文章",
+      text: "正文",
+      surrounding: "上下文",
+      truncated: false,
+    },
+    turns: [{ question: "讲了什么", answer: "重点", state: "done" as const }],
+  };
+  const handoff = readingHandoffContext(transcript);
+  let sent = 0;
+  const fakeLoop = {
+    model,
+    isStreaming: false,
+    sessionId: "s1",
+    systemPrompt: "",
+    agent: {
+      state: {
+        messages: [{ role: "user", content: handoff, timestamp: 1 } as AgentMessage],
+        tools: [],
+      },
+      continue: async () => {},
+      waitForIdle: async () => {},
+    },
+    sessionManager: { appendCustomEntry: () => "id", getBranch: () => [] },
+    subscribe: () => () => {},
+    sendCustomMessage: async () => { sent += 1; },
+    clearQueue: () => ({ steering: [], followUp: [] }),
+    abort: async () => {},
+    dispose: () => {},
+    prompt: async () => {},
+    steer: async () => "queued",
+    setModel: async () => {},
+    getActiveToolNames: () => [],
+    getToolDefinition: () => undefined,
+    setActiveToolsByName: () => {},
+  } as unknown as AgentLoop;
+
+  const session = new BrowserAgentSession(fakeLoop, null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
+  await session.importReading(transcript);
+  assert.equal(sent, 0, "旧版 user 角色阅读记录不应重复追加");
+});
+
+test("B2: promptHandbackAfterStop 追加 @ 标签页文本后仍按锚点核销 pendingCorrections", async () => {
+  const { BrowserAgentSession } = await loadBundledModule<{ BrowserAgentSession: SessionCtor }>("agent/src/session.ts");
+  let listener: ((event: unknown) => void) | null = null;
+  let prompted = "";
+  const fakeLoop = {
+    model,
+    isStreaming: false,
+    sessionId: "s1",
+    systemPrompt: "",
+    agent: { state: { messages: [], tools: [] }, continue: async () => {}, waitForIdle: async () => {} },
+    sessionManager: { appendCustomEntry: () => "id", getBranch: () => [] },
+    subscribe: (fn: (event: unknown) => void) => { listener = fn; return () => { listener = null; }; },
+    sendCustomMessage: async () => {},
+    clearQueue: () => ({ steering: [], followUp: [] }),
+    abort: async () => {},
+    dispose: () => {},
+    prompt: async (text: string) => {
+      prompted = text;
+      listener?.({ type: "message_start", message: { role: "user", content: `${text}\n[额外尾部注记]`, timestamp: Date.now() } });
+    },
+    steer: async () => "queued",
+    setModel: async () => {},
+    getActiveToolNames: () => [],
+    getToolDefinition: () => undefined,
+    setActiveToolsByName: () => {},
+  } as unknown as AgentLoop;
+
+  const session = new BrowserAgentSession(fakeLoop, null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
+  const internal = session as unknown as {
+    subscribeEvents: () => void;
+    pendingCorrections: Array<{ id: string; input: string | null; text: string }>;
+    handbackDelivery: unknown;
+    pendingHandback: unknown;
+    controlEpoch: number;
+    promptHandbackAfterStop: (epoch: number, text: string) => Promise<void>;
+  };
+  internal.subscribeEvents();
+  internal.pendingCorrections.push({ id: "c1", input: "原始补充", text: "补充" });
+  internal.handbackDelivery = { id: "hb-1", epoch: 1, anchor: "交还基础文本", ids: ["c1"] };
+  internal.controlEpoch = 1;
+  internal.pendingHandback = { epoch: 1, promise: Promise.resolve(true), resolve: () => {}, timer: null };
+  await internal.promptHandbackAfterStop(1, "交还基础文本");
+  assert.equal(prompted, "交还基础文本");
+  assert.equal(session.hasCorrectionWaiting(), false, "追加尾部文本后 pendingCorrections 必须核销");
+});
+
+test("B3: js 只读本体统一（无 Excalidraw 写提示、不被写权限连坐、不计入写入与输入值）", async () => {
+  assert.equal(siteHintFor("https://excalidraw.com/"), null);
+  assert.equal(siteHintFor("https://app.excalidraw.com/"), null);
+
+  const rpc = new ToolRpc(frame => {
+    if (frame.type === "tool_call") queueMicrotask(() => rpc.handleResult(frame.id, true, { value: 42 }, undefined, "executed"));
+  });
+  const tools = createBrowserTools(rpc, undefined, name => name === "js");
+  const jsTool = tools.find(tool => tool.name === "js");
+  assert.ok(jsTool);
+  const res = await jsTool.execute("js-1", { code: "return 42" }, undefined, undefined, undefined as never);
+  assert.match(JSON.stringify(res.content), /42/);
+
+  const trail = new PageTrail();
+  trail.begin({ tabId: 1, url: "https://example.com/" });
+  trail.observe("js", { tabId: 1, code: 'btn.click(); el.value = "abc";' }, {});
+  assert.equal(trail.writeActionCount(), 0);
+  assert.deepEqual(typedValuesOf("js", { code: 'el.value = "secret"; const x = { value: "pw" };' }), []);
+
+  const policy = new NoProgressPolicy(() => {});
+  policy.noteProgramStep({ parentId: "p1", name: "js", phase: "end" });
+  assert.ok(policy);
+});
+
+test("IV-4c: ToolRpc 穿插只读调用后 fill 仍命中 readTarget，并在出口一次性剥离 copyProof", async () => {
+  const sent: Array<{ type: string; id: string; name?: string; params?: Record<string, unknown> }> = [];
+  const proof = { tabId: 1, documentId: "doc-1", backendNodeId: 5, sha256: "a".repeat(64), chars: 4 };
+  const rpc = new ToolRpc(frame => {
+    sent.push(frame as typeof sent[number]);
+    if (frame.type !== "tool_call") return;
+    queueMicrotask(() => {
+      if (frame.name === "read_element") {
+        rpc.handleResult(frame.id, true, {
+          tabId: frame.params.tabId,
+          documentId: "doc-1",
+          target: "@5",
+          tagName: "input",
+          value: "old",
+          anchorSource: { type: "text", autocomplete: null },
+          nodeIdentity: { kind: "ax", backendNodeId: 5 },
+        }, undefined, "executed");
+      } else if (frame.name === "fill") {
+        rpc.handleResult(frame.id, true, { filled: true, copyProof: proof }, undefined, "executed");
+      } else {
+        rpc.handleResult(frame.id, true, { ok: true }, undefined, "executed");
+      }
+    });
+  });
+
+  await rpc.call("read_element", { tabId: 1, target: "@5" }, undefined, undefined, undefined, undefined, "re-1");
+  await rpc.call("read_element", { tabId: 2, target: "@9" }, undefined, undefined, undefined, undefined, "re-2");
+  await rpc.call("snapshot", { tabId: 1 });
+  await rpc.call("read_elements", { tabId: 1, selector: "input" });
+  await rpc.call("click", { tabId: 2, target: "@1" });
+
+  rpc.prepareFillReadback("fill-1");
+  const fillOut = await rpc.call("fill", { tabId: 1, target: "@5", value: "new" }, undefined, undefined, undefined, undefined, "fill-1");
+  const fillFrame = sent.find(frame => frame.name === "fill");
+  assert.equal(fillFrame?.params?.expectedDocumentId, "doc-1");
+  assert.equal(fillFrame?.params?.expectedBackendNodeId, 5);
+  assert.equal(fillOut && typeof fillOut === "object" && "copyProof" in fillOut, false, "RPC 出口必须剥离 copyProof");
+  const withProof = rpc as unknown as { getCopyProof: (id: string) => unknown };
+  assert.deepEqual(withProof.getCopyProof("fill-1"), proof, "DispatchedCall 应保留 copyProof 供内部读取");
+
+  await rpc.call("click", { tabId: 1, target: "@3" });
+  rpc.prepareFillReadback("fill-2");
+  await rpc.call("fill", { tabId: 1, target: "@5", value: "again" }, undefined, undefined, undefined, undefined, "fill-2");
+  const fill2Frame = sent.filter(frame => frame.name === "fill")[1];
+  assert.equal(fill2Frame?.params?.expectedDocumentId, undefined, "同页写操作后必须失效 readTarget");
+
+  const recorded: unknown[] = [];
+  const tools = createBrowserTools(rpc, undefined, undefined, {
+    epoch: () => 0,
+    canWrite: () => true,
+    beforeCopy: async () => ({ record: value => { recorded.push(value); } }),
+  });
+  const fillTool = tools.find(tool => tool.name === "fill")!;
+  const toolRes = await fillTool.execute("fill-3", { target: "@5", from: { target: "@8" } }, undefined, undefined, undefined as never);
+  assert.equal("copyProof" in (toolRes.details as Record<string, unknown>), false);
+  assert.deepEqual((recorded[0] as { copyProof?: unknown })?.copyProof, proof);
+
+  let lateData: unknown;
+  const lateRpc = new ToolRpc(frame => {
+    if (frame.type !== "tool_call") return;
+    setTimeout(() => {
+      lateRpc.handleResult(frame.id, true, { filled: true, copyProof: proof }, undefined, "executed");
+    }, 25);
+  });
+  lateRpc.onLateResult = info => { lateData = info.data; };
+  await assert.rejects(() => lateRpc.call("fill", { tabId: 1, target: "@5", value: "late" }, 0, undefined, undefined, undefined, "fill-late"));
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(lateData && typeof lateData === "object" && "copyProof" in lateData, false, "晚到 fill 结果也必须剥离 copyProof");
+  assert.deepEqual(lateRpc.getCopyProof("fill-late"), proof);
+});
+
+test("III-4: read_attachment 分片偏移索引在 offset=0 命中首片且解耦 earlier: 缺失报错", async () => {
+  const text = "[Page 1]\nalpha intro\n[Sheet: Revenue]\nbeta 100\n[Slide 3]\ngamma end";
+  const tool = createReadAttachmentTool(
+    () => [{
+      type: "file",
+      id: "f1",
+      name: "deck.txt",
+      format: "text",
+      mimeType: "text/plain",
+      size: text.length,
+      sha256: "b".repeat(64),
+      text,
+      parts: { kind: "page", count: 3 },
+    }],
+    undefined,
+    () => false,
+    () => undefined,
+  );
+  const first = await tool.execute("r1", { name: "deck.txt", offset: 0 }, undefined, undefined, undefined as never);
+  assert.match(JSON.stringify(first.content), /starting in Page 1/);
+  const found = await tool.execute("r2", { name: "deck.txt", query: "gamma" }, undefined, undefined, undefined as never);
+  assert.match(JSON.stringify(found.content), /Slide 3/);
+  await assert.rejects(
+    () => tool.execute("r3", { name: "earlier:missing-id" }, undefined, undefined, undefined as never),
+    /历史记录/,
+  );
+
+  let seed = 4242;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const headers = ["Page", "Sheet: S", "Slide"];
+  for (let trial = 0; trial < 20; trial += 1) {
+    const count = 1 + (nextRand() % 12);
+    const chunks = ["preamble\n"];
+    for (let i = 1; i <= count; i += 1) {
+      const kind = headers[nextRand() % 3]!;
+      const label = kind === "Sheet: S" ? `[Sheet: S${i}]` : `[${kind} ${i}]`;
+      chunks.push(`${label}\n${"body".repeat(1 + (nextRand() % 6))}\n`);
+    }
+    const doc = chunks.join("");
+    const parts = indexDocumentParts(doc);
+    for (let q = 0; q < 15; q += 1) {
+      const offset = nextRand() % doc.length;
+      const expected = parts.find(span => offset >= span.start && offset < span.end)?.label ?? null;
+      assert.equal(partAtOffset(parts, offset), expected);
+    }
+    assert.equal(partAtOffset(parts, 0), null);
+    assert.equal(partAtOffset(parts, doc.length), null);
+  }
+});

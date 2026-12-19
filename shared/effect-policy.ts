@@ -147,8 +147,16 @@ export const HOST_PAGE_PROBES = {
   pageInfo: "({href:location.href,title:document.title,readyState:document.readyState,viewport:{width:innerWidth,height:innerHeight},scroll:{x:Math.round(scrollX),y:Math.round(scrollY)},timeOrigin:performance.timeOrigin})",
 } as const;
 
+export type HostPageProbeName = keyof typeof HOST_PAGE_PROBES;
+
 const HOST_PAGE_PROBE_CODES: ReadonlySet<string> = new Set(Object.values(HOST_PAGE_PROBES));
 
-export function isHostPageProbe(name: string, params?: { readonly code?: unknown }): boolean {
-  return name === "js" && HOST_PAGE_PROBE_CODES.has(String(params?.code));
+export function isHostPageProbe(name: string, params?: { readonly code?: unknown; readonly hostProbe?: unknown }): boolean {
+  if (name !== "js") return false;
+  if (params?.hostProbe !== undefined) {
+    if (typeof params.hostProbe !== "string" || !Object.hasOwn(HOST_PAGE_PROBES, params.hostProbe)) return false;
+    const expected = HOST_PAGE_PROBES[params.hostProbe as HostPageProbeName];
+    return params.code === undefined || params.code === expected;
+  }
+  return HOST_PAGE_PROBE_CODES.has(String(params?.code));
 }

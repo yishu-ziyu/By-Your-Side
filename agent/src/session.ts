@@ -232,7 +232,7 @@ function loopModel(models: ModelPort, pattern: string | undefined) {
   return model;
 }
 
-const PAGE_CHANGE_TOOLS = new Set(["page_translation", "navigate", "open_tab", "click", "double_click", "fill", "type_text", "press_key", "js", "mark", "accept_dialog", "dismiss_dialog"]);
+const PAGE_CHANGE_TOOLS = new Set(["page_translation", "navigate", "open_tab", "click", "double_click", "fill", "type_text", "press_key", "mark", "accept_dialog", "dismiss_dialog"]);
 
 const PROGRAM_TOOLS = new Set(["browser_run", "learned_operation"]);
 
@@ -943,7 +943,7 @@ if(required.includes(key))candidates.set(key,attachment);
   }
   private controlEpoch = 0;
   private readonly pendingCorrections: CorrectionRecord[] = [];
-  private handbackDelivery: { text: string; ids: string[] } | null = null;
+  private handbackDelivery: { id: string; epoch: number; anchor: string; ids: string[] } | null = null;
   notifyUser(message: string): void { this.callbacks.emit({ kind: "notice", message }); }
   hasCorrectionWaiting(): boolean { return this.pendingCorrections.length > 0; }
   canWriteCurrentInput(toolCallId?: string): boolean {
@@ -2540,8 +2540,23 @@ return;}
   async importReading(transcript: ReadingTranscript): Promise<void> {
     if (!this.session) throw new Error('会话不可用');
     const content = readingHandoffContext(transcript);
+    const alreadyImported = this.session.agent.state.messages.some(message => {
+      if (message.role === 'custom' && message.customType === 'reading-handoff') {
+        const text = typeof message.content === 'string'
+          ? message.content
+          : message.content.map(part => part.type === 'text' ? part.text : '').join('');
+        return text === content;
+      }
+      if (message.role === 'user') {
+        const text = typeof message.content === 'string'
+          ? message.content
+          : message.content.map(part => part.type === 'text' ? part.text : '').join('');
+        return text === content;
+      }
+      return false;
+    });
 
-    if (this.session.agent.state.messages.some(message => message.role === 'custom' && message.customType === 'reading-handoff' && message.content === content)) return;
+    if (alreadyImported) return;
     await this.session.sendCustomMessage({customType: 'reading-handoff', display: false,
       content,
     }, {triggerTurn: false});
@@ -2821,23 +2836,38 @@ return true;}
 
 return false;}
   }
-  private consumeCorrection(text:string):void{
-    const exact=this.pendingCorrections.findIndex(record=>text===record.input);
+  private consumeCorrection(text:string,deliveryId?:string):void{
+    const batch=this.handbackDelivery;
+    const clearBatch=()=>{
+      if(!batch)return;
+      this.handbackDelivery=null;
+      for(const id of batch.ids){
+        const index=this.pendingCorrections.findIndex(record=>record.id===id);
+        if(index>=0)this.pendingCorrections.splice(index,1);
+      }
+    };
+
+    if(deliveryId){
+      if(batch&&batch.id===deliveryId){clearBatch();return;}
+      const byId=this.pendingCorrections.findIndex(record=>record.id===deliveryId);
+      if(byId>=0){this.pendingCorrections.splice(byId,1);return;}
+    }
+
+    const exact=this.pendingCorrections.findIndex(record=>record.input!==null&&(text===record.input||(text.startsWith(record.input)&&/^\s/.test(text[record.input.length]??''))));
 
     if(exact>=0){this.pendingCorrections.splice(exact,1);
 
 return;}
 
-    const batch=this.handbackDelivery;
+    if(!batch)return;
+    const matchesAnchor=text===batch.anchor||(text.startsWith(batch.anchor)&&/^\s/.test(text[batch.anchor.length]??''));
+    const coversBatch=batch.ids.length>0&&batch.ids.every(id=>{
+      const record=this.pendingCorrections.find(candidate=>candidate.id===id);
+      return !record||(record.input!==null&&text.includes(record.input));
+    });
 
-    if(!batch||text!==batch.text)return;
-    this.handbackDelivery=null;
-
-    for(const id of batch.ids){
-      const index=this.pendingCorrections.findIndex(record=>record.id===id);
-
-      if(index>=0)this.pendingCorrections.splice(index,1);
-    }
+    if(!matchesAnchor&&!coversBatch)return;
+    clearBatch();
   }
   private abandonUnconsumedCorrections(reason:"ended"|"stopped"|"superseded"):boolean{
     for (let i = this.pendingCorrections.length - 1; i >= 0; i--) {
@@ -3029,7 +3059,7 @@ return {kind:'model'};
     this.pendingHandback = { epoch, promise: started, resolve: resolveStarted, timer: null };
     const handbackAttachments = [...unconsumedRecords.flatMap(record=>record.attachments??[]), ...queued.flatMap(q=>q.attachments??[])];
     const finalText = withAttachedFiles(withPageContext(text, context), handbackAttachments, this.modelSeesImages());
-    this.handbackDelivery = unconsumedRecords.length > 0 ? { text: finalText, ids: unconsumedRecords.map(record=>record.id) } : null;
+    this.handbackDelivery = unconsumedRecords.length > 0 ? { id: randomUUID(), epoch, anchor: finalText, ids: unconsumedRecords.map(record=>record.id) } : null;
     void this.promptHandbackAfterStop(epoch, finalText,extractImages(handbackAttachments),context,queued.flatMap(q=>q.pages??[]));
     void started.then(ok=>{if(ok)this.deferredSteers.splice(0,queued.length);});
 
@@ -3101,8 +3131,6 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
       if (epoch !== this.controlEpoch || this.pendingHandback?.epoch !== epoch) return;
       const prompt = text + mentioned;
-
-      if (mentioned && this.handbackDelivery?.text === text) this.handbackDelivery = { ...this.handbackDelivery, text: prompt };
       this.deliveredResultThisRun = false;
     this.pageChangeTally = { attempts: 0, changes: 0 };
       this.handbackPromptEpoch = epoch;
@@ -3193,7 +3221,8 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           if (event.message.role === "user") {
             const content = event.message.content;
             const text = typeof content === "string" ? content : content.filter(p => p.type === "text").map(p => p.text).join("\n");
-            this.consumeCorrection(text);
+            const deliveryId = "id" in event.message && typeof event.message.id === "string" ? event.message.id : undefined;
+            this.consumeCorrection(text, deliveryId);
           }
 
           break;
