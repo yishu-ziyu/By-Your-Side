@@ -6,6 +6,7 @@ const MAX_QUOTE_CHARS = 600;
 const MAX_CONTEXT_CHARS = 48;
 const MAX_QUESTION_CHARS = 400;
 const MAX_ANSWER_CHARS = 4000;
+const MAX_CONVERSATION_ID_CHARS = 200;
 
 const TRACKING_PARAMS = new Set([
   "fbclid",
@@ -23,6 +24,7 @@ const TRACKING_PARAMS = new Set([
 
 export interface PersistedPageNote {
   threadId: string;
+  modelConversationId?: string;
   quote: string;
   prefix: string;
   suffix: string;
@@ -64,8 +66,13 @@ function parseNote(raw: unknown): PersistedPageNote | null {
   if (typeof obj.quote !== "string" || !obj.quote.trim()) return null;
   if (typeof obj.answer !== "string" || !obj.answer.trim()) return null;
 
+  const modelConversationId = typeof obj.modelConversationId === "string" && obj.modelConversationId.length <= MAX_CONVERSATION_ID_CHARS && obj.modelConversationId.trim()
+    ? obj.modelConversationId
+    : undefined;
+
   return {
     threadId: obj.threadId.slice(0, 120),
+    ...(modelConversationId ? { modelConversationId } : {}),
     quote: obj.quote.slice(0, MAX_QUOTE_CHARS),
     prefix: typeof obj.prefix === "string" ? obj.prefix.slice(-MAX_CONTEXT_CHARS) : "",
     suffix: typeof obj.suffix === "string" ? obj.suffix.slice(0, MAX_CONTEXT_CHARS) : "",

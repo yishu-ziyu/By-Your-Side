@@ -128,6 +128,13 @@ function listedThinkingMap(listed: readonly string[]): Model<"openai-completions
   };
 }
 
+function credentialBaseUrl(credential: unknown): string | undefined {
+  if (!isRecord(credential) || typeof credential.baseUrl !== "string") return undefined;
+  const trimmed = credential.baseUrl.trim();
+
+  return trimmed || undefined;
+}
+
 function openAICompatible(id: string, name: string, baseUrl: string, listings: readonly (string | CustomCatalogModel)[]): CompatibleProvider {
   const models = listings.map((listing): Model<"openai-completions"> => {
     const { id: modelId, contextWindow, images, thinking } = typeof listing === "string" ? { id: listing, contextWindow: undefined, images: false, thinking: undefined } : listing;
@@ -146,8 +153,20 @@ function openAICompatible(id: string, name: string, baseUrl: string, listings: r
     id, name, baseUrl,
     auth: { apiKey: { name: "API key", resolve: async ({ credential }) => {
       if (id !== CUSTOM_PROVIDER_ID && !credential?.key) return undefined;
-      const endpoint = id === CUSTOM_PROVIDER_ID ? credential?.env?.[CUSTOM_ENDPOINT_ENV] : undefined;
-      if (endpoint && !["http:", "https:"].includes(new URL(endpoint).protocol)) throw new Error("自定义服务地址无效，请在设置里重新连接。");
+      const rawEnvEndpoint = credential?.env?.[CUSTOM_ENDPOINT_ENV];
+      const envEndpoint = typeof rawEnvEndpoint === "string" && rawEnvEndpoint.trim() ? rawEnvEndpoint.trim() : undefined;
+      const configuredBaseUrl = baseUrl.trim() || undefined;
+      const endpoint = id === CUSTOM_PROVIDER_ID
+        ? (credentialBaseUrl(credential) ?? envEndpoint ?? configuredBaseUrl)
+        : undefined;
+
+      if (endpoint) {
+        let parsed: URL;
+
+        try { parsed = new URL(endpoint); } catch { throw new Error("自定义服务地址无效，请在设置里重新连接。"); }
+        if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("自定义服务地址无效，请在设置里重新连接。");
+      }
+
       return { auth: { apiKey: credential?.key ?? "", ...(endpoint ? { baseUrl: endpoint } : {}) }, source: "设置" };
     } } },
     models, api: openAICompletionsApi(),

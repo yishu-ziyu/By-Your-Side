@@ -885,11 +885,61 @@ function lastUserBubble(): HTMLElement | null {
   return bubbles[bubbles.length - 1] ?? null;
 }
 
-function lastUserBubbleFor(text: string): HTMLElement | null {
+function readEntryRequestId(item: unknown): string | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  const record = item as { requestId?: unknown; undelivered?: { original?: { type?: unknown; request?: { requestId?: unknown } } } };
+
+  if (typeof record.requestId === "string" && record.requestId) return record.requestId;
+  const original = record.undelivered?.original;
+
+  if (original?.type === "task_action" && typeof original.request?.requestId === "string" && original.request.requestId) {
+    return original.request.requestId;
+  }
+
+  return undefined;
+}
+
+function resolveUserEntryRequestId(item: unknown, text: string, restoring: boolean): string | undefined {
+  const explicit = readEntryRequestId(item);
+
+  if (explicit) return explicit;
+
+  if (!restoring && unconfirmedSend && unconfirmedSend.conversationId === selectedConversationId && unconfirmedSend.text === text) {
+    return unconfirmedSend.requestId;
+  }
+
+  return undefined;
+}
+
+function bindUserBubbleRequestId(text: string, requestId?: string): HTMLElement | null {
+  const bubble = lastUserBubbleFor(text, requestId);
+
+  if (requestId && bubble && !bubble.dataset.requestId) bubble.dataset.requestId = requestId;
+
+  return bubble;
+}
+
+function syncReceiptBubbleRequestId(receipt: TaskReceipt): void {
+  if (!receipt.text.trim()) return;
+  if (receipt.conversationId !== selectedConversationId && receipt.originConversationId !== selectedConversationId) return;
+  bindUserBubbleRequestId(receipt.text, receipt.requestId);
+}
+
+function lastUserBubbleFor(text: string, requestId?: string): HTMLElement | null {
   const bubbles = messagesEl.querySelectorAll<HTMLElement>(".msg.user");
+
+  if (requestId) {
+    for (let i = bubbles.length - 1; i >= 0; i -= 1) {
+      const bubble = bubbles[i]!;
+
+      if (bubble.dataset.requestId === requestId) return bubble;
+    }
+  }
 
   for (let i = bubbles.length - 1; i >= 0; i -= 1) {
     const bubble = bubbles[i]!;
+
+    if (requestId && bubble.dataset.requestId && bubble.dataset.requestId !== requestId) continue;
     const body = bubble.querySelector(".user-msg-text")?.textContent ?? bubble.textContent ?? "";
 
     if (body.trim() === text.trim()) return bubble;
@@ -2239,9 +2289,11 @@ toBottomBtn.onclick = () => {
 
 const USER_MSG_FILES_SHOWN = 4;
 
-function addUserMsg(text: string, atts?: Attachment[]): HTMLElement {
+function addUserMsg(text: string, atts?: Attachment[], requestId?: string): HTMLElement {
   const div = document.createElement("div");
   div.className = "msg user";
+
+  if (requestId) div.dataset.requestId = requestId;
 
   if (atts && atts.length > 0) {
     const thumbs = document.createElement("div");
@@ -2464,7 +2516,7 @@ function renderSeparateAsk(receipt: TaskReceipt): void {
   if (previous) previous.replaceWith(root);
   else messagesEl.append(root);
   receiptMessages.set(key, root);
-  let note = lastUserBubbleFor(receipt.text)?.nextElementSibling;
+  let note = lastUserBubbleFor(receipt.text, receipt.requestId)?.nextElementSibling;
   if (note?.matches(".ctx-chips")) note = note.nextElementSibling;
   if (note instanceof HTMLElement && note.matches(".steer-received")) {
     const label = note.querySelector(".steer-received-label");
@@ -4364,6 +4416,7 @@ if(previous)previous.textContent=text;else receiptMessages.set(key,addMsg('msg n
         }
 
         resumeEntry.noteReceipt(ev.receipt);
+        syncReceiptBubbleRequestId(ev.receipt);
 
         if (isSeparateAsk(ev.receipt)) { renderSeparateAsk(ev.receipt); scrollToEnd(); break; }
         const key=`${ev.receipt.conversationId}:${ev.receipt.requestId}`;
@@ -4387,7 +4440,7 @@ if(previous)previous.textContent=text;else receiptMessages.set(key,addMsg('msg n
 
         if (ev.receipt.needsModel && ev.receipt.text.trim()) {
           if (!isReplayingHistory() && lastSentPage?.requestId === ev.receipt.requestId) {
-            const bubble = lastUserBubbleFor(ev.receipt.text);
+            const bubble = bindUserBubbleRequestId(ev.receipt.text, ev.receipt.requestId);
             holdPendingMessage(receipt, bubble);
             resendAfterConnect.set(ev.receipt.conversationId, { text: ev.receipt.text, page: lastSentPage.page, card: receipt, bubble });
           } else noteNeedsModelManual(receipt);
@@ -5475,13 +5528,16 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         if (!panelActivity.running) {
           runStartAt = eventTime();
         }
-        confirmSentText(entry.item.text);
+        const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
+        confirmSentText(entry.item.text, entryRequestId);
         const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
         resending = null;
         resendAfterConnect.delete(selectedConversationId);
         const held = messagesEl.querySelector<HTMLElement>(".msg.user.held-pending");
         const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
-        const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments);
+        const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
+
+        if (entryRequestId) bubble.dataset.requestId = entryRequestId;
         bubble.dataset.seq = String(entry.seq);
         userBubbles.set(entry.seq, bubble);
         bindHistorySeq(bubble, entry.seq);
@@ -5612,7 +5668,7 @@ function flushQueuedSends(): void {
   for (const queued of queuedSends.splice(0)) {
     channel.port.postMessage(queued);
 
-    if (unconfirmedSend?.postedOn === "queued" && queued.kind === "client" && queued.msg.type === "task_action" && queued.msg.request.text === unconfirmedSend.text) unconfirmedSend.postedOn = channel.port;
+    if (unconfirmedSend?.postedOn === "queued" && queued.kind === "client" && queued.msg.type === "task_action" && queued.msg.request.requestId === unconfirmedSend.requestId) unconfirmedSend.postedOn = channel.port;
   }
 }
 
@@ -5832,8 +5888,10 @@ function noticeSendFailed(): void {
 
 let unconfirmedSend: { requestId: string; text: string; ask: PendingAsk | null; attachments: ReturnType<typeof attachments.getAttachments>; conversationId: string; postedOn: chrome.runtime.Port | "queued" } | null = null;
 
-function confirmSentText(text: string): void {
-  if (unconfirmedSend && unconfirmedSend.text === text) unconfirmedSend = null;
+function confirmSentText(text: string, requestId?: string): void {
+  if (!unconfirmedSend) return;
+
+  if (requestId ? unconfirmedSend.requestId === requestId : unconfirmedSend.text === text) unconfirmedSend = null;
 }
 
 function restoreLostSend(): void {

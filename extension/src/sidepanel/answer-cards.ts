@@ -347,13 +347,32 @@ function toggleCite(node: SVGElement): void {
   }
 }
 
+const VALID_REF_ID = /^[A-Za-z_][\w-]*$/;
+
+function encodeRefTokenId(id: string): string {
+  return Array.from(new TextEncoder().encode(id), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function decodeRefTokenId(hex: string): string | null {
+  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) return null;
+  const bytes = new Uint8Array(hex.length / 2);
+
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+
+  return new TextDecoder().decode(bytes);
+}
+
 export function renderAnswerHtml(text: string, renderProse: (markdown: string) => string, sources?: AnswerSourceMap): string {
   const parts = splitAnswer(text);
   const cards = parts.flatMap((p) => ("card" in p && p.card ? [p.card] : []));
   const nonce = crypto.randomUUID().replace(/-/g, "");
-  const bold = (value: string, id: string) => `**\uE000${nonce}${id}\uE001${value}\uE002**`;
-  const ref = new RegExp(`\uE000${nonce}([A-Za-z_][\\w-]*)\uE001([^\uE002<]*)\uE002`, "g");
-  const refs = (html: string) => html.replace(ref, (_all, id: string, value: string) => `<span data-gc-ref="${esc(id)}">${value}</span>`);
+  const bold = (value: string, id: string) => `**bysref${nonce}x${encodeRefTokenId(id)}x${value}x${nonce}end**`;
+  const ref = new RegExp(`bysref${nonce}x([0-9a-f]+)x([^<]*?)x${nonce}end`, "g");
+  const refs = (html: string) => html.replace(ref, (all, hexId: string, value: string) => {
+    const id = decodeRefTokenId(hexId);
+
+    return id && VALID_REF_ID.test(id) ? `<span data-gc-ref="${esc(id)}">${value}</span>` : all;
+  });
 
   const spans = cardSpans(text);
   let spanAt = 0;
@@ -389,17 +408,27 @@ function diagramStart(source: string): number {
 const diagramKind = (source: string) => /^[A-Za-z-]+/.exec(source.slice(diagramStart(source)))?.[0] ?? "";
 
 function withMermaidDiagrams(prose: string, renderProse: (markdown: string) => string): string {
-  const blocks: string[] = [];
-  const marked = prose.replace(MERMAID_FENCE, (fence: string, source: string) => {
-    if (!DRAWABLE.has(diagramKind(source))) return fence;
-    blocks.push(`<div class="gc-diagram" data-diagram="${encodeURIComponent(source)}"><div class="gc-diagram-canvas"></div></div><details class="gc-diagram-code"><summary>Mermaid 代码</summary>${renderProse(fence)}</details>`);
+  const out: string[] = [];
+  let cursor = 0;
 
-    return `\n\n\uE010${blocks.length - 1}\uE011\n\n`;
-  });
+  for (const match of prose.matchAll(MERMAID_FENCE)) {
+    const [fence, source = ""] = match;
 
-  if (!blocks.length) return renderProse(prose);
+    if (!DRAWABLE.has(diagramKind(source))) continue;
+    const start = match.index;
+    const before = prose.slice(cursor, start);
 
-  return renderProse(marked).replace(/<p>\uE010(\d+)\uE011<\/p>/g, (_all, i: string) => blocks[Number(i)] ?? "");
+    if (before.trim()) out.push(renderProse(before));
+    out.push(`<div class="gc-diagram" data-diagram="${encodeURIComponent(source)}"><div class="gc-diagram-canvas"></div></div><details class="gc-diagram-code"><summary>Mermaid 代码</summary>${renderProse(fence)}</details>`);
+    cursor = start + fence.length;
+  }
+
+  if (!out.length) return renderProse(prose);
+  const tail = prose.slice(cursor);
+
+  if (tail.trim()) out.push(renderProse(tail));
+
+  return out.join("");
 }
 
 function same(a: Node, b: Node): boolean {
