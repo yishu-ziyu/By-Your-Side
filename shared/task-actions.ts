@@ -53,6 +53,8 @@ export interface TaskReceipt {
   updatedAt: number;
   diff?: TaskReceiptDiff;
   needsModel?: true;
+  busyConflict?: true;
+  separatePhase?: 'active' | 'merged' | 'stopped';
   result?: { text: string; at: number };
 }
 
@@ -97,5 +99,7 @@ export function isTaskReceipt(v: unknown): v is TaskReceipt {
     && typeof r.message === 'string' && r.message.length <= 14000 && Number.isFinite(r.updatedAt)
     && (r.diff === undefined || receiptDiff(r.diff))
     && (r.needsModel === undefined || r.needsModel === true && r.status === 'rejected')
+    && (r.busyConflict === undefined || r.busyConflict === true && r.status === 'rejected')
+    && (r.separatePhase === undefined || ['active', 'merged', 'stopped'].includes(r.separatePhase))
     && (r.result === undefined || !!r.result && typeof r.result.text === 'string' && r.result.text.length <= 14000 && Number.isFinite(r.result.at) && r.originConversationId !== undefined);
 }

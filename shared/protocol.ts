@@ -52,6 +52,8 @@ export interface ConversationSummary {
   checkpoint?: "interrupted" | "unavailable";
   ending?: string;
   site?: string;
+  isUntitled?: boolean;
+  unread?: boolean;
 }
 
 export function isLeadSession(sessionId?: string | null): boolean {
@@ -1371,7 +1373,9 @@ export function isConversationSummary(value: unknown): value is ConversationSumm
     Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt) && isAgentRunState(item.state) &&
     (item.mode === "act" || (item.mode as string) === "teach") && (item.model === undefined || typeof item.model === "string")
     && (item.runId === undefined || item.runId === null || taskId(item.runId))
-    && (item.checkpoint === undefined || item.checkpoint === "interrupted" || item.checkpoint === "unavailable");
+    && (item.checkpoint === undefined || item.checkpoint === "interrupted" || item.checkpoint === "unavailable")
+    && (item.isUntitled === undefined || typeof item.isUntitled === "boolean")
+    && (item.unread === undefined || typeof item.unread === "boolean");
 }
 
 export interface PageElementSource {
