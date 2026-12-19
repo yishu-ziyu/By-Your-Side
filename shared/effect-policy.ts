@@ -160,3 +160,11 @@ export function isHostPageProbe(name: string, params?: { readonly code?: unknown
   }
   return HOST_PAGE_PROBE_CODES.has(String(params?.code));
 }
+
+export const USER_WAIT_ABORTED_RESULT_TEXT = "用户停下了任务或接管了页面：这一步教学已经结束，圈和光标都收起了。工具没有替用户点任何东西。";
+
+const ABORTABLE_USER_WAIT_TOOLS: ReadonlySet<string> = new Set(["guide_step"]);
+
+export function isAbortableUserWaitTool(name: string): boolean {
+  return ABORTABLE_USER_WAIT_TOOLS.has(name);
+}

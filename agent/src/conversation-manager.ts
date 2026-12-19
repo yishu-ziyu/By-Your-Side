@@ -11,7 +11,7 @@ import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
 import {answerSpeech} from '../../shared/answer-cards.js';
 import { ReadingRequests } from "./reading.js";
 import {join} from "node:path";
-import type {UserInputOptions} from "./session.js";
+import { isHostDirectCallId, type UserInputOptions } from "./session.js";
 import {VoicePlanStore,type VoicePlanStep,type VoiceProposal} from "./voice-plan-store.js";
 import {isControlConfirm,isControlReject,isProposalConfirm,type ControlConfirmSnapshot} from "./voice-confirm.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -795,19 +795,30 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     return null;
   }
 
-  private resolveVoicePlanTargets(id: string, steps: VoiceIntentPlan['steps'], catalog: VoiceTarget[]): string[] | VoiceRouteResult {
+  private resolveVoicePlanTargets(id: string, steps: ReadonlyArray<VoiceIntentPlan['steps'][number] & { targetConversationId?: string | null }>, catalog: VoiceTarget[]): string[] | VoiceRouteResult {
     let previousTarget=id;
     const targetIds:string[]=[];
 
     for(const step of steps){
       let targetId=/当前会话|这个会话/.test(step.text)?id:previousTarget;
+      const explicitId = typeof step.targetConversationId === 'string' ? step.targetConversationId.trim() : '';
 
-      if(step.target!==null){
-        const name=step.target.trim(),exact=catalog.filter(c=>c.title===name);
-        const matches=exact.length?exact:catalog.filter(c=>c.title.includes(name));
+      if (explicitId) {
+        const byId = catalog.find(c => c.id === explicitId);
+        if (!byId) return { kind: 'clarify', message: '没有找到指定的会话，请确认目标会话。' };
+        targetId = byId.id;
+      } else if(step.target!==null){
+        const name=step.target.trim();
+        const byId = name ? catalog.find(c => c.id === name) : undefined;
+        if (byId) {
+          targetId = byId.id;
+        } else {
+          const exact=catalog.filter(c=>c.title===name);
+          const matches=exact.length?exact:catalog.filter(c=>c.title.includes(name));
 
-        if(matches.length!==1)return {kind:'clarify',message:matches.length?'有多个同名会话，请说出完整且唯一的会话名称。':'没有找到这个会话，请确认完整名称。'};
-        targetId=matches[0]!.id;
+          if(matches.length!==1)return {kind:'clarify',message:matches.length?'有多个同名会话，请说出完整且唯一的会话名称。':'没有找到这个会话，请确认完整名称。'};
+          targetId=matches[0]!.id;
+        }
       }
 
       targetIds.push(targetId);previousTarget=targetId;
@@ -2087,7 +2098,7 @@ return receipt;
       const live=this.entries.get(id)?.runtime;
       const carriesIdentity=['tool_call','control_result','team_status','status'].includes(message.type)||(message.type==='agent_event'&&message.event.kind==='agent_start');
       const scoped:ServerMessage = { ...message, conversationId: id, ...(live&&carriesIdentity?{epochs:{...this.epochs(live),...message.epochs}}:{}) };
-      const freshDisplayCall = message.type === 'tool_call' && typeof message.sdkId === 'string' && message.sdkId.startsWith('display-');
+      const freshDisplayCall = message.type === 'tool_call' && typeof message.sdkId === 'string' && isHostDirectCallId(message.sdkId);
 
       if(carriesIdentity&&scoped.type!=='task_control'&&!freshDisplayCall)scoped.runId=progressSnapshot.runId;
       this.emit(scoped);

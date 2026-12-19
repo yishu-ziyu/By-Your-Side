@@ -3,6 +3,10 @@ import type {ExtensionFactory} from '@earendil-works/pi-coding-agent';
 const LADDER_STEPS = [3, 5, 7] as const;
 
 const NOT_FOUND = /未找到目标|未找到元素|无法获取元素位置|无法确认目标位置|下拉框没有匹配选项/;
+
+export function isTargetNotFoundMessage(text: string): boolean {
+  return NOT_FOUND.test(text);
+}
 const OPENED = /expanded [^;\n]*→ true|page top level \+\d+ element/;
 const EXPANDED = /expanded [^;\n]*→ true/;
 const PROBES = new Set(['click', 'double_click']);
@@ -33,6 +37,12 @@ function ownLine(text:string):string {
   return text.split('\n', 1)[0]!.slice(0, 300);
 }
 
+function detailBool(details:unknown, key:string):boolean|undefined {
+  if(!details||typeof details!=='object'||!(key in details))return undefined;
+  const value=(details as Record<string,unknown>)[key];
+  return typeof value==='boolean'?value:undefined;
+}
+
 export class ExploreLadderPolicy {
   private deadEnds=0;
   private openMenu:string|null=null;
@@ -61,8 +71,11 @@ export class ExploreLadderPolicy {
 
 return;}
 
-        const notFound=event.isError&&NOT_FOUND.test(line);
-        const opened=!event.isError&&PROBES.has(event.toolName)&&OPENED.test(line);
+        const structuredNotFound=detailBool(event.details,'targetNotFound');
+        const structuredExpanded=detailBool(event.details,'menuExpanded');
+        const structuredOpened=detailBool(event.details,'menuOpened');
+        const notFound=event.isError&&(structuredNotFound??NOT_FOUND.test(line));
+        const opened=!event.isError&&PROBES.has(event.toolName)&&(structuredOpened??(structuredExpanded===true||OPENED.test(line)));
         const dismissed=event.toolName==='press_key'&&/^esc(ape)?$/i.test(String(event.input.key??''));
         const abandoned=this.openMenu!==null&&(dismissed||opened)?this.openMenu:null;
 
@@ -70,7 +83,7 @@ return;}
 
         if(opened)this.openMenu=intent;
 
-        if(opened&&EXPANDED.test(line))this.menusOpened+=1;
+        if(opened&&(structuredExpanded??EXPANDED.test(line)))this.menusOpened+=1;
 
         if(!notFound&&abandoned===null)return;
         const before=this.deadEnds;

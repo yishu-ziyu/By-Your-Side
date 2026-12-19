@@ -29,6 +29,11 @@ function hasSaveReceipt(text:string):boolean {
   return /"filename":"[^"]{1,120}","chars":\d+/.test(text.replace(/\\+(["\\/])/g,'$1'));
 }
 
+function detailSavedArtifact(details:unknown):boolean|undefined {
+  if(!details||typeof details!=='object'||!('savedArtifact' in details))return undefined;
+  return typeof details.savedArtifact==='boolean'?details.savedArtifact:undefined;
+}
+
 const FILE_CHANGES=new Set(['create','update','rewrite','delete']);
 
 const READ_LIKE_WRITES=new Set(['cdp']);
@@ -85,7 +90,8 @@ export class NoProgressPolicy {
         const fileChange=event.toolName==='artifacts'&&!event.isError&&FILE_CHANGES.has(String(input.command));
 
         if(fileChange&&input.content!==undefined)this.remember(resultSegments(String(input.content)));
-        const programSaved=!event.isError&&hasSaveReceipt(text);
+        const structuredSaved=detailSavedArtifact(details);
+        const programSaved=!event.isError&&(structuredSaved??hasSaveReceipt(text));
         const segments=resultSegments(text);
         let fresh=0;
 

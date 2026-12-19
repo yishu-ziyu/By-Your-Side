@@ -8,7 +8,8 @@ import { isTransientModelError } from "../../shared/provider-busy.js";
 import { isModelTimeoutError } from "../../shared/user-facing.js";
 import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, watchEvents, GenerationTask, type AgentEvent as DurableEvent, type Conversation, type EntryRecord, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { AgentSessionEvent, AgentSessionEventListener, PromptOptions, SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { GUIDE_STOPPED_TEXT, guideResultForModel } from "./rpc.js";
+import { USER_WAIT_ABORTED_RESULT_TEXT, isAbortableUserWaitTool } from "../../shared/effect-policy.js";
+import { guideResultForModel } from "./rpc.js";
 import { RunNotStarted, type AgentLoop, type HistoryMessage } from "./agent-loop.js";
 import { ExtensionHost, OBSERVED_EVENTS, type HookArgs, type HookMessage } from "./extension-host.js";
 import type { ModelRequestObservation } from "./model-request-trace.js";
@@ -347,11 +348,18 @@ export class DurableAgentLoop implements AgentLoop {
         const result = await tool.execute(api.callId, args as never, running.signal, async (partial) => {
           const details = (partial as { details?: unknown }).details;
           if (details !== undefined) await api.details(details as never, context);
-        }, undefined as never).catch((error: unknown) => ({
-          content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }],
-          details: {},
-          isError: true as const,
-        })).finally(() => {
+        }, undefined as never).catch((error: unknown) => {
+          const details: Record<string, unknown> = {};
+          if (error && typeof error === "object") {
+            if ("targetNotFound" in error && typeof error.targetNotFound === "boolean") details.targetNotFound = error.targetNotFound;
+            if ("comparableError" in error && typeof error.comparableError === "string") details.comparableError = error.comparableError;
+          }
+          return {
+            content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }],
+            details,
+            isError: true as const,
+          };
+        }).finally(() => {
           this.runningTools.delete(running);
           context.abortSignal?.removeEventListener("abort", stop);
         });
@@ -770,7 +778,7 @@ function restoreCustomEntry(entry: EntryRecord): CustomAppMessage | null {
 }
 
 function interruptedResult(toolCallId: string, toolName: string): ToolResultMessage {
-  return { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: toolName === "guide_step" ? GUIDE_STOPPED_TEXT : `Tool ${toolName} was interrupted before it finished. Read the page again before doing anything that changes it.` }], isError: true, timestamp: Date.now() };
+  return { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: isAbortableUserWaitTool(toolName) ? USER_WAIT_ABORTED_RESULT_TEXT : `Tool ${toolName} was interrupted before it finished. Read the page again before doing anything that changes it.` }], isError: true, timestamp: Date.now() };
 }
 
 function textOf(message: Message): string {

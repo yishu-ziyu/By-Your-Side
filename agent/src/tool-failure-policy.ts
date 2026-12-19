@@ -18,14 +18,19 @@ function requiresChangedInput(details:unknown):boolean {
   return !!failure&&typeof failure==='object'&&'kind' in failure&&failure.kind==='invalid_arguments'&&'retry' in failure&&failure.retry==='change_input';
 }
 
-function comparableError(error:string):string {
+function detailComparableError(details:unknown):string|undefined {
+  if(!details||typeof details!=='object'||!('comparableError' in details))return undefined;
+  return typeof details.comparableError==='string'?details.comparableError:undefined;
+}
+
+export function comparableError(error:string):string {
   const ends=['\n[After this program','\n\nFresh snapshot of'].map(mark=>error.indexOf(mark)).filter(at=>at>=0);
 
   return ends.length>0?error.slice(0,Math.min(...ends)):error;
 }
 
 export class RepeatedToolFailurePolicy {
-  private failures=new Map<string,{toolName:string;error:string;attempts:number;parameterAttempts:number}>();
+  private failures=new Map<string,{toolName:string;error:string;comparable:string;attempts:number;parameterAttempts:number}>();
   private blocked=new Set<string>();
   constructor(private readonly onRepeat:(failure:RepeatedToolFailure)=>void,private readonly skip?:(toolCallId:string)=>boolean) {}
   reset():void {this.failures.clear();this.blocked.clear();}
@@ -46,12 +51,13 @@ export class RepeatedToolFailurePolicy {
 return;}
 
         const error=event.content.filter(item=>item.type==='text').map(item=>item.text).join('\n');
+        const comparable=detailComparableError(event.details)??comparableError(error);
         const key=operationKey(event);
         const previous=this.failures.get(key);
-        const same=previous&&comparableError(previous.error)===comparableError(error);
+        const same=previous&&previous.comparable===comparable;
         const attempts=same?previous.attempts+1:1;
         const parameterAttempts=requiresChangedInput(event.details)?same?previous.parameterAttempts+1:1:0;
-        this.failures.set(key,{toolName:event.toolName,error,attempts,parameterAttempts});
+        this.failures.set(key,{toolName:event.toolName,error,comparable,attempts,parameterAttempts});
 
         if(attempts===2)this.onRepeat({toolName:event.toolName,error,attempts});
       });

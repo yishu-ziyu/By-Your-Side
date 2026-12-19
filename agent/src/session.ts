@@ -236,11 +236,42 @@ const PAGE_CHANGE_TOOLS = new Set(["page_translation", "navigate", "open_tab", "
 
 const PROGRAM_TOOLS = new Set(["browser_run", "learned_operation"]);
 
+export type RunPhase =
+  | { readonly kind: "normal" }
+  | { readonly kind: "goal_repair"; readonly token: symbol; readonly returnPhase?: "source_preparation" }
+  | { readonly kind: "in_run_guard"; readonly token: symbol; readonly returnPhase?: "source_preparation" }
+  | { readonly kind: "source_preparation" };
+
+export interface HostDirectCall {
+  readonly id: string;
+  readonly kind: "display" | "peek";
+  readonly pageTranslationControl: boolean;
+}
+
+const HOST_DIRECT_CALL_MAX = 256;
+const hostDirectCallIds = new Map<string, HostDirectCall>();
+
+export function createHostDirectCall(kind: HostDirectCall["kind"] = "display", pageTranslationControl = false): HostDirectCall {
+  const id = `host-direct-${randomUUID()}`;
+  const entry: HostDirectCall = { id, kind, pageTranslationControl };
+  hostDirectCallIds.set(id, entry);
+  while (hostDirectCallIds.size > HOST_DIRECT_CALL_MAX) {
+    const oldest = hostDirectCallIds.keys().next().value;
+    if (oldest === undefined) break;
+    hostDirectCallIds.delete(oldest);
+  }
+  return entry;
+}
+
+export function isHostDirectCallId(toolCallId: string | undefined): boolean {
+  return typeof toolCallId === "string" && hostDirectCallIds.has(toolCallId);
+}
+
 export class BrowserAgentSession {
   private activeGoal:string|null=null;
   private activeGoalPage:{tabId:number;url:string}|null=null;
   private displayAbort:AbortController|null=null;
-  private authorizedDisplayCall: { id: string; pageTranslationControl: boolean } | null = null;
+  private authorizedDisplayCall: HostDirectCall | null = null;
   private displayWork:Promise<void>|null=null;
   private starting:object|null=null;
   private deferredSteers:Array<{text:string;context?:PageContext;attachments?:Attachment[];pages?:PageContext[]}>=[];
@@ -544,12 +575,76 @@ export class BrowserAgentSession {
   private readonly quoteSources = new AnswerSources();
   private sourceScope: { key: string; result: Promise<PageReadScope> } | null = null;
   private continuationEnabled: () => boolean = () => false;
-  private sourcePreparationOnly = false;
+  private runPhase: RunPhase = { kind: "normal" };
   private readonly sentQuoteSources = new Set<string>();
   private readonly goalLedger = new GoalLedger(this.quoteSources.records);
   private readonly continuePolicy = new ContinuePolicy();
   private readonly unsavedChecked = new Set<string>();
+  private readonly unsavedFieldsAlerted = new Set<string>();
+  private readonly deliveredObservationDigests = new Set<string>();
+  private observationDigestsHydrated = false;
   private requestStartedAt = 0;
+
+  private get isSourcePreparationOnly(): boolean {
+    return this.runPhase.kind === "source_preparation"
+      || ((this.runPhase.kind === "goal_repair" || this.runPhase.kind === "in_run_guard") && this.runPhase.returnPhase === "source_preparation");
+  }
+
+  private get isGoalRepair(): boolean {
+    return this.runPhase.kind === "goal_repair";
+  }
+
+  private get isInRunGuard(): boolean {
+    return this.runPhase.kind === "in_run_guard";
+  }
+
+  private setSourcePreparation(active: boolean): void {
+    if (active) {
+      if (this.runPhase.kind === "goal_repair" || this.runPhase.kind === "in_run_guard") {
+        this.runPhase = { ...this.runPhase, returnPhase: "source_preparation" };
+      } else {
+        this.runPhase = { kind: "source_preparation" };
+      }
+      return;
+    }
+    if (this.runPhase.kind === "source_preparation") {
+      this.runPhase = { kind: "normal" };
+    } else if ((this.runPhase.kind === "goal_repair" || this.runPhase.kind === "in_run_guard") && this.runPhase.returnPhase === "source_preparation") {
+      this.runPhase = { kind: this.runPhase.kind, token: this.runPhase.token };
+    }
+  }
+
+  private enterTransientPhase(kind: "goal_repair" | "in_run_guard"): symbol {
+    const token = Symbol(kind);
+    const returnPhase = this.isSourcePreparationOnly ? "source_preparation" : undefined;
+    this.runPhase = returnPhase ? { kind, token, returnPhase } : { kind, token };
+    return token;
+  }
+
+  private exitTransientPhase(kind: "goal_repair" | "in_run_guard", token: symbol): void {
+    if (this.runPhase.kind !== kind || this.runPhase.token !== token) return;
+    this.runPhase = this.runPhase.returnPhase === "source_preparation" ? { kind: "source_preparation" } : { kind: "normal" };
+  }
+
+  private clearTransientPhase(): void {
+    if (this.runPhase.kind !== "goal_repair" && this.runPhase.kind !== "in_run_guard") return;
+    this.runPhase = this.runPhase.returnPhase === "source_preparation" ? { kind: "source_preparation" } : { kind: "normal" };
+  }
+
+  private hydrateObservationDigests(): void {
+    if (this.observationDigestsHydrated) return;
+    this.observationDigestsHydrated = true;
+    const messages = this.session?.agent.state.messages ?? [];
+    for (const message of messages) {
+      if (message.role !== "user" && message.role !== "custom") continue;
+      const text = typeof message.content === "string"
+        ? message.content
+        : message.content.map(part => part.type === "text" ? part.text : "").join("");
+      for (const block of extractObservationBlocks(text)) {
+        this.deliveredObservationDigests.add(observationDigest(block));
+      }
+    }
+  }
 
   private conversationSnapshot: () => TaskProgressSnapshot | null = () => null;
   private taskResultsHost: {
@@ -667,6 +762,8 @@ if(required.includes(key))candidates.set(key,attachment);
       images: seesImages ? extractImages(turn.attachments) : [],
       timestamp: turn.timestamp,
     }), windowStart);
+    this.deliveredObservationDigests.clear();
+    this.observationDigestsHydrated = false;
     this.goalLedger.restore(this.session.agent.state.messages);
   }
 
@@ -685,7 +782,9 @@ if(required.includes(key))candidates.set(key,attachment);
       this.goalLedger.recordWholeSource(source.url, source.text);
       this.quoteSources.add(source.text, source.url);
     }
-    this.sourcePreparationOnly = !complete;
+    this.setSourcePreparation(!complete);
+    this.unsavedFieldsAlerted.delete("");
+    this.unsavedChecked.delete("");
     this.runClock?.resumeActive(c.activeMs);
     this.callbacks.setStatus('running');
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset();
@@ -695,7 +794,7 @@ if(required.includes(key))candidates.set(key,attachment);
     void this.session.prompt(prompt).catch(error => this.emitError(error));
   }
   private async assertContinuationTool(name: string, params: Record<string, unknown>): Promise<void> {
-    if (this.sourcePreparationOnly) {
+    if (this.isSourcePreparationOnly) {
       const page = this.conversationSnapshot()?.recoveryInput?.page;
       if (!['snapshot','read_element','read_elements','wait_for_condition','send_user_message'].includes(name)
         || params.tabId !== undefined && params.tabId !== page?.tabId) throw new IncompletePageSource('完整来源尚未就绪，现在只可读取原页面、登记等待条件或向用户说明。');
@@ -773,7 +872,7 @@ if(required.includes(key))candidates.set(key,attachment);
   assertTaskResultExecution(name: string, params: Record<string, unknown>, _toolCallId?: string): void {
     if (this.checkpointReadFailed) throw new Error(TASK_CHECKPOINT_UNAVAILABLE);
     const snapshot=this.conversationSnapshot();
-    assertTaskStepExecution(snapshot,name,params,_toolCallId?.startsWith('display-')===true);
+    assertTaskStepExecution(snapshot,name,params,isHostDirectCallId(_toolCallId));
   }
   private constructor(
     private readonly session: AgentLoop | null,
@@ -823,12 +922,10 @@ if(required.includes(key))candidates.set(key,attachment);
   }
 
   private windDown: WindDown = { phase: 'settled' };
-  private goalRepair: symbol | null = null;
-  private inRunGuard: symbol | null = null;
   private narrationNudgedRun: string | null = null;
 
   private assertGoalRepairTool(name: string, params: Record<string, unknown>): void {
-    if (this.goalRepair && !allowsGoalRepairTool(name, params)) {
+    if (this.isGoalRepair && !allowsGoalRepairTool(name, params)) {
       throw new Error("完成核对期间只能读取和修正回答，未执行这一步。");
     }
   }
@@ -1040,7 +1137,7 @@ if(required.includes(key))candidates.set(key,attachment);
         : null;
 
       let resultHost: BrowserAgentSession | null = null;
-      const productContext = options?.conversationId ? new ProductContext(() => resultHost?.applyActiveTools(), () => resultHost?.activeGoalPage?.url ?? null, () => !!resultHost?.goalRepair) : null;
+      const productContext = options?.conversationId ? new ProductContext(() => resultHost?.applyActiveTools(), () => resultHost?.activeGoalPage?.url ?? null, () => !!resultHost?.isGoalRepair) : null;
       const failurePolicy = new RepeatedToolFailurePolicy(() => resultHost?.mainEffort.raise(resultHost.session?.model, "tool_failures"), id => rpc.heldReason?.(id) !== undefined);
 
       let onNoProgress: ConstructorParameters<typeof NoProgressPolicy>[0] = () => {};
@@ -1141,8 +1238,8 @@ if(required.includes(key))candidates.set(key,attachment);
           resultHost?.modelRequestTrace.observe({ ...request, effort: resultHost.session?.model ? resultHost.mainEffort.level(resultHost.session.model) : undefined, origin: resultHost.modelOrigin() });
           resultHost?.mainRequestStarted();
         },
-        repairingGoal: () => !!resultHost?.goalRepair,
-        inRunContinuation: () => !!resultHost?.goalRepair || !!resultHost?.inRunGuard,
+        repairingGoal: () => !!resultHost?.isGoalRepair,
+        inRunContinuation: () => !!resultHost?.isGoalRepair || !!resultHost?.isInRunGuard,
         onModelResponse: status => resultHost?.modelRequestTrace.response(status),
         onModelHedge: ({ type, ...data }) => resultHost?.runTrace.record(type, data),
         onContextFit: data => resultHost?.runTrace.record("context_fit", data),
@@ -1450,7 +1547,8 @@ if(required.includes(key))candidates.set(key,attachment);
     let translated = 0;
 
     try {
-      const state = await this.rpc.call("page_translation", { action: "peek", tabId: context.tabId, maxBlocks: 1 }, PRE_OBSERVATION_TIMEOUT_MS, undefined, undefined, undefined, `display-${randomUUID()}`) as TranslationReceipt;
+      const peekCall = createHostDirectCall("peek", false);
+      const state = await this.rpc.call("page_translation", { action: "peek", tabId: context.tabId, maxBlocks: 1 }, PRE_OBSERVATION_TIMEOUT_MS, undefined, undefined, undefined, peekCall.id) as TranslationReceipt;
       translated = state.document ? state.translated : 0;
     } catch {  }
     const action = translated > 0 ? "restore" : "translate";
@@ -1649,7 +1747,11 @@ if(required.includes(key))candidates.set(key,attachment);
   waitForStop():Promise<void>{return this.stopCurrentRun();}
 
   sendUserMessage(text: string, context?: PageContext, attachments?: Attachment[], inputOptions?: UserInputOptions): void {
-    if (!this.session?.isStreaming) this.sourcePreparationOnly = false;
+    if (!this.session?.isStreaming) {
+      this.setSourcePreparation(false);
+      this.unsavedFieldsAlerted.delete("");
+      this.unsavedChecked.delete("");
+    }
     if(this.displayWork){void this.steerCurrentTask(text,context,attachments,{pages:inputOptions?.pages,spoken:inputOptions?.spoken}).catch(error=>this.emitError(error));
 
 return;}
@@ -1796,11 +1898,12 @@ return;}
     const tool=session.agent.state.tools.find(t=>t.name===name);
 
     if(!tool)throw new Error(`工具${name}当前不可用。`);
-    const id=`display-${randomUUID()}`;
+    const displayCall = createHostDirectCall("display", pageTranslationControl);
+    const id = displayCall.id;
     onId(id);
     this.callbacks.emit({kind:'tool_start',toolCallId:id,name,params:input});
     const previous=this.authorizedDisplayCall;
-    this.authorizedDisplayCall={id,pageTranslationControl};
+    this.authorizedDisplayCall=displayCall;
 
     try{
       const result=await tool.execute(id,input,signal);
@@ -1915,7 +2018,7 @@ return;}
           const full = pageReading(fullRaw);
           if(epoch!==this.controlEpoch||run!==this.deliveryRunId()||this.hold.isHeld())return null;
           if (!full?.text.trim() || full.url !== (preview?.url ?? context.url) || full.totalChars !== full.text.length) {
-            if (this.wholeSourceUnavailable(preview, full, { exceedsLimit, role, tabId, url: context.url }) === 'prepare') this.sourcePreparationOnly = true;
+            if (this.wholeSourceUnavailable(preview, full, { exceedsLimit, role, tabId, url: context.url }) === 'prepare') this.setSourcePreparation(true);
             main = null;
           } else {
             main = full;
@@ -1940,15 +2043,18 @@ return;}
       await this.persistQuoteSources();
       if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
       const body = [
-        this.sourcePreparationOnly && '[SOURCE NOT READY] The full source is not available. The host permits only same-page reading and wait_for_condition. If the user requested waiting for future results, register an independently checkable condition and end this fragment. Do not analyze, mark or deliver a final answer until the source is ready. If waiting was not authorized, explain that the source is unavailable.',
+        this.isSourcePreparationOnly && '[SOURCE NOT READY] The full source is not available. The host permits only same-page reading and wait_for_condition. If the user requested waiting for future results, register an independently checkable condition and end this fragment. Do not analyze, mark or deliver a final answer until the source is ready. If waiting was not authorized, explain that the source is unavailable.',
         text && (total > text.length ? `${citedText}\n[This is the first ${text.length} of ${total} characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part. Source catalog: unavailable for this partial read; read_element on the complete intended source registers source IDs.]` : citedText),
-        text && !this.sourcePreparationOnly && mainLinks,
+        text && !this.isSourcePreparationOnly && mainLinks,
         ax && `${text ? "[Accessibility tree of the same page, with element refs]\n" : ""}${clip(ax, "Accessibility tree")}`,
       ].filter(Boolean).join("\n\n");
 
       this.noProgressPolicy?.seedObserved(body);
       const observation = freshPageObservationText(context, body, text ? (ax ? "both" : "text") : "tree", role);
-      const repeat = this.session?.agent.state.messages.some(m => (m.role === "user" || m.role === "custom") && (typeof m.content === "string" ? m.content : m.content.map(p => p.type === "text" ? p.text : "").join("")).includes(observation)) ?? false;
+      this.hydrateObservationDigests();
+      const digest = observationDigest(observation);
+      const repeat = this.deliveredObservationDigests.has(digest);
+      if (!repeat) this.deliveredObservationDigests.add(digest);
       this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, chars: body.length, mainText: text.length, tree: ax.length, repeat });
 
       return repeat ? unchangedPageObservationText(context) : observation;
@@ -2698,7 +2804,9 @@ return;}
 
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
     this.continuePolicy.reset();
-    this.sourcePreparationOnly = false;
+    this.setSourcePreparation(false);
+    this.unsavedFieldsAlerted.delete("");
+    this.unsavedChecked.delete("");
     this.deliveredResultThisRun = false;
     this.pageChangeTally = { attempts: 0, changes: 0 };
     this.activeGoal = snapshot.goal;
@@ -2922,8 +3030,7 @@ return {kind:'model'};
     if (this.hold.isHeld()) throw new TaskActionRejected("页面现在归你，请先用侧栏交还。");
 
     if (!session || !this.runningOrStarting(session)) throw new TaskActionRejected("当前没有正在执行的主任务，修改未发送。");
-    this.goalRepair = null;
-    this.inRunGuard = null;
+    this.clearTransientPhase();
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
     this.deliveredResultThisRun = false;
     this.pageChangeTally = { attempts: 0, changes: 0 };
@@ -3287,6 +3394,10 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
               return [part.text];
             }).join("\n") : "";
 
+            if (detailsHaveUnsavedAlert(event.result?.details) || text.includes(UNSAVED_FIELDS_ALERT)) {
+              this.unsavedFieldsAlerted.add(this.deliveryRunId() ?? "");
+            }
+
             if (event.toolName === 'browser_run') this.goalLedger.recordProgramResult(event.toolCallId, text, event.result, event.isError);
             else if (text) this.goalLedger.record(event.toolName, text);
           }
@@ -3373,7 +3484,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           this.deliveryPrefixes.clear();
 
           if (event.willRetry) break;
-          if (this.sourcePreparationOnly && !this.expectedStoppedAgentEnd && !this.hold.isHeld() && this.conversationSnapshot()?.continuation?.state !== 'WAITING_CONDITION'
+          if (this.isSourcePreparationOnly && !this.expectedStoppedAgentEnd && !this.hold.isHeld() && this.conversationSnapshot()?.continuation?.state !== 'WAITING_CONDITION'
             && !this.deliveredResultThisRun && !finalAssistantText(event.messages)) {
             this.windDown = { phase: 'settled' };
             setStatus('idle');
@@ -3435,7 +3546,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
   private tryNudgeUnactedNarration(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): boolean {
     const runId = this.deliveryRunId();
-    if (this.goalRepair || this.inRunGuard || this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld()) return false;
+    if (this.isGoalRepair || this.isInRunGuard || this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld()) return false;
     if (!this.session || !this.activeGoal || !runId || this.narrationNudgedRun === runId || lastAssistantError(event.messages)) return false;
     const lastText = finalAssistantText(event.messages);
     const lastAssistant = [...event.messages].reverse().find(message => message.role === "assistant") as { stopReason?: unknown; content?: unknown } | undefined;
@@ -3444,8 +3555,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       : -1;
     if (!shouldNudgeUnactedNarration({ goal: this.activeGoal, reply: lastText, writeActionsInRun: this.goalLedger.writeActionCount(), lastTurnToolCalls: lastToolCalls })) return false;
     this.narrationNudgedRun = runId;
-    const guard = Symbol();
-    this.inRunGuard = guard;
+    const guard = this.enterTransientPhase("in_run_guard");
     const pending: WindDown = { phase: 'continuing', finish: () => this.finishAgentEnd(event), fallback: null };
     this.windDown = pending;
     this.callbacks.setStatus('running');
@@ -3459,7 +3569,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           this.finishAgentEnd(event);
         }
         this.emitError(error);
-      }).finally(() => { if (this.inRunGuard === guard) this.inRunGuard = null; });
+      }).finally(() => { this.exitTransientPhase("in_run_guard", guard); });
     return true;
   }
 
@@ -3780,9 +3890,10 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         const calculation = calculationIssue(lastReply);
         const unfinishedInterface = interfaceIssue(lastReply);
         const brokenInterface = unfinishedInterface ? null : programIssue(lastReply);
-        const unsaved = !this.unsavedChecked.has(runId ?? "") && unsavedFieldsSeen(event.messages);
+        const runKey = runId ?? "";
+        const unsaved = !this.unsavedChecked.has(runKey) && (this.unsavedFieldsAlerted.has(runKey) || unsavedFieldsSeenInMessages(event.messages));
         if (unsaved) {
-          this.unsavedChecked.add(runId ?? "");
+          this.unsavedChecked.add(runKey);
           verdict = { status: "continue", remaining: "确认填写是否真的保存了", verificationSubject: "answer", verifiedByHost: true, evidence: UNSAVED_FIELDS_ALERT, finding: "保存后页面上还是别的值", correction: "After the save, the page showed a different value in the field you filled, so the save may not have taken effect. Read the place where the saved result shows, such as the list or a reloaded record. Do not submit again. Then tell the user plainly whether it was saved." };
           recordHostGoalCheck(model, checkInput, "unsaved_fields", verdict, newCheck(undefined, checkStarted));
         } else if (calculation) {
@@ -3881,8 +3992,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       flushChecks({ attempt, progressVersion: this.noProgressPolicy?.progressVersion ?? 0 });
       this.mainEffort.raise(session.model, "goal_unfinished");
       this.deliveredResultThisRun = false;
-      const repair = Symbol();
-      this.goalRepair = repair;
+      const repair = this.enterTransientPhase("goal_repair");
       void session.prompt(continuation.prompt)
         .catch(error => {
           if (this.windDown === pending) {
@@ -3891,7 +4001,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
             check.finish();
           }
           this.emitError(error);
-        }).finally(() => { if (this.goalRepair === repair) this.goalRepair = null; });
+        }).finally(() => { this.exitTransientPhase("goal_repair", repair); });
 
       return;
     }
@@ -4184,12 +4294,34 @@ export function extractImages(attachments?: Attachment[]): SessionImageContent[]
 
 type PageRole = "current" | "mentioned";
 
+const FRESH_OBSERVATION_HEADER = "[FRESH PAGE OBSERVATION — read by the runtime just now, before this task started]";
+
+function observationDigest(observation: string): string {
+  return createHash("sha256").update(observation).digest("hex");
+}
+
+function extractObservationBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  const endTag = "</page-content>";
+  let from = 0;
+  while (from < text.length) {
+    const start = text.indexOf(FRESH_OBSERVATION_HEADER, from);
+    if (start < 0) break;
+    const close = text.indexOf(endTag, start);
+    const next = text.indexOf(FRESH_OBSERVATION_HEADER, start + FRESH_OBSERVATION_HEADER.length);
+    const end = close >= 0 && (next < 0 || close < next) ? close + endTag.length : (next >= 0 ? next : text.length);
+    blocks.push(text.slice(start, end));
+    from = end;
+  }
+  return blocks;
+}
+
 function freshPageObservationText(context: PageContext, snapshotText: string, kind: "both" | "text" | "tree" = "tree", role: PageRole = "current"): string {
   const title = (context.title || "(untitled)").replace(/\s+/g, " ");
   const which = role === "mentioned" ? "a page the user pulled in with @ (not the page they are looking at)" : "the page the user is looking at";
 
   return [
-    "[FRESH PAGE OBSERVATION — read by the runtime just now, before this task started]",
+    FRESH_OBSERVATION_HEADER,
     kind === "both"
       ? `[This is tab ${context.tabId} "${title}" — ${context.url}, ${which}: its main text, then its accessibility tree with element refs. Answer questions about it from the main text in your first round; do not re-read it. Act on it with the refs in the tree.]`
       : kind === "text"
@@ -4267,10 +4399,33 @@ function withCircleNotes(text: string, attachments?: Attachment[]): string {
     : `${text}\n${guide}`;
 }
 
-function unsavedFieldsSeen(messages: readonly { role: string }[]): boolean {
+function detailsHaveUnsavedAlert(details: unknown): boolean {
+  if (!details || typeof details !== "object" || !("effect" in details)) return false;
+  const effect = details.effect;
+  if (!effect || typeof effect !== "object" || !("alerts" in effect) || !Array.isArray(effect.alerts)) return false;
+  return effect.alerts.some(alert => typeof alert === "string" && alert.includes(UNSAVED_FIELDS_ALERT));
+}
+
+export function unsavedFieldsSeenInMessages(messages: readonly { role: string; content?: unknown; details?: unknown }[]): boolean {
   let start = messages.length - 1;
   while (start >= 0 && messages[start]?.role !== "user") start -= 1;
-  return JSON.stringify(messages.slice(start + 1)).includes(UNSAVED_FIELDS_ALERT);
+  for (let i = start + 1; i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message?.role !== "toolResult") continue;
+    if (detailsHaveUnsavedAlert(message.details)) return true;
+    const content = message.content;
+    if (typeof content === "string") {
+      if (content.includes(UNSAVED_FIELDS_ALERT)) return true;
+      continue;
+    }
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part && typeof part === "object" && "type" in part && part.type === "text" && "text" in part && typeof part.text === "string" && part.text.includes(UNSAVED_FIELDS_ALERT)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function withPageContext(text: string, context?: PageContext): string {

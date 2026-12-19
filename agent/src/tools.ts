@@ -11,8 +11,10 @@ import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js
 import type { Attachment, FileAttachment, TabInfo, ToolContract, ToolName, UploadFilePayload } from "../../shared/protocol.js";
 import { createHash } from "node:crypto";
 import { FOREIGN_TAB_ERROR } from "../../shared/control.js";
-import { requiresControlGate } from "../../shared/effect-policy.js";
+import { isAbortableUserWaitTool, requiresControlGate } from "../../shared/effect-policy.js";
 import { plainDownloadError } from "../../shared/user-facing.js";
+import { isTargetNotFoundMessage } from "./explore-ladder.js";
+import { comparableError } from "./tool-failure-policy.js";
 import { USER_CONFIRM_TIMEOUT_MS, type ToolRpc } from "./rpc.js";
 import { runBrowserProgram, availableProgramHelpers, ProgramAssertError, ProgramWaitInterrupted, type ProgramStep } from "./browser-program.js";
 import type { LearnedOperationRuntime } from "./learned-operations.js";
@@ -24,6 +26,21 @@ const UPLOAD_TYPES = new Map([["txt", "text/plain"], ["csv", "text/csv"], ["md",
 
 function viewportPoint(options: { description?: string } = {}) {
   return Type.Unsafe<[number, number]>({ type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, ...options });
+}
+
+function probeMenuDetails(effect: EffectReport | undefined): { menuOpened?: boolean; menuExpanded?: boolean } {
+  if (!effect) return {};
+  const menuExpanded = effect.evidence.some(item => /^expanded\b.*→ true$/.test(item));
+  const menuOpened = menuExpanded || effect.evidence.some(item => /^page top level \+\d+ element/.test(item));
+  return { menuOpened, menuExpanded };
+}
+
+function annotateToolError(error: unknown): void {
+  if (!error || typeof error !== "object") return;
+  const target = error as { message?: unknown; comparableError?: unknown; targetNotFound?: unknown };
+  const message = typeof target.message === "string" ? target.message : String(error);
+  if (typeof target.comparableError !== "string") target.comparableError = comparableError(message);
+  if (typeof target.targetNotFound !== "boolean" && isTargetNotFoundMessage(message.split("\n", 1)[0]!.slice(0, 300))) target.targetNotFound = true;
 }
 
 function textResult(text: string, details: unknown) {
@@ -390,8 +407,8 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         return rpc.call(name,callParams,remaining,undefined,programId,executionEpoch,sdkId,signal);
       }
 
-      // WHY: guide_step never clicks for the user and waits up to 2 minutes, so voice interrupt/hangup must abort it and trigger host tool_cancel cleanup.
-      const callSignal = name === "guide_step" ? signal : undefined;
+      // WHY: Abortable user-wait tools never click for the user and wait up to 2 minutes, so voice interrupt/hangup must abort them and trigger host tool_cancel cleanup.
+      const callSignal = isAbortableUserWaitTool(name) ? signal : undefined;
 
       if (sdkId === undefined) {
         if (executionEpoch !== undefined) return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, undefined, callSignal, programDeadline);
@@ -563,6 +580,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           return null;
         };
         const endedSteps: ProgramStep[] = [];
+        let savedArtifact = false;
 
         const programAlreadyRead = (finalUrl: string): boolean => {
           for (let i = endedSteps.length - 1; i >= 0; i--) {
@@ -621,6 +639,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
             if (!store) throw new Error("这个会话没有文件区，saveFile 不可用，未保存。");
 
             const receipt = saveFileFromProgram(store, args);
+            savedArtifact = true;
             await store.flush?.();
 
             return receipt;
@@ -637,17 +656,19 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
             const done = endedSteps.filter(step => !step.error && !PROGRAM_QUIET_STEPS.has(step.name)).map(step => step.name);
             const ended = await endedOn();
 
-            return textResult(`${error.message}${done.length ? ` Already finished: ${done.join(", ")}.` : ""}${ended.text}`, { interrupted: true, ...(ended.page ? { page: ended.page } : {}) });
+            return textResult(`${error.message}${done.length ? ` Already finished: ${done.join(", ")}.` : ""}${ended.text}`, { interrupted: true, ...(savedArtifact ? { savedArtifact: true } : {}), ...(ended.page ? { page: ended.page } : {}) });
           }
           if (!(error instanceof ProgramAssertError)) {
             notePartialProgramExecution(endedSteps, fact => rpc.noteToolFact?.(id, fact));
-            throw new Error(`${error instanceof Error ? error.message : String(error)}${finishedBefore()}${(await endedOn()).text}`, { cause: error });
+            const rawMessage = error instanceof Error ? error.message : String(error);
+            const wrapped = new Error(`${rawMessage}${finishedBefore()}${(await endedOn()).text}`, { cause: error });
+            throw Object.assign(wrapped, { comparableError: rawMessage });
           }
           rpc.noteToolFact?.(id, "executed");
 
           const ended = await endedOn();
 
-          return textResult(`${error.message}${ended.text}`, { assert: error.assert, steps: error.assert.failedAt, programSteps: error.steps, ...(ended.page ? { page: ended.page } : {}) });
+          return textResult(`${error.message}${ended.text}`, { assert: error.assert, steps: error.assert.failedAt, programSteps: error.steps, ...(savedArtifact ? { savedArtifact: true } : {}), ...(ended.page ? { page: ended.page } : {}) });
         }
 
         rpc.noteToolFact?.(id, "executed");
@@ -661,7 +682,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const ended = await endedOn();
         const corrected = result.notes.length ? `\n[${result.notes.join(" ")}]` : "";
 
-        return { content: [{ type: "text" as const, text: wrapPageContent(redactCredentialText(shown)) + corrected + ended.text }, ...result.images], details: { value: result.value, steps: result.steps, ...(ended.page ? { page: ended.page } : {}) } };
+        return { content: [{ type: "text" as const, text: wrapPageContent(redactCredentialText(shown)) + corrected + ended.text }, ...result.images], details: { value: result.value, steps: result.steps, ...(savedArtifact ? { savedArtifact: true } : {}), ...(ended.page ? { page: ended.page } : {}) } };
       },
     }),
 
@@ -945,15 +966,17 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const clicked = data.sendConfirmed ? `The user confirmed sending, then the extension clicked ${what}.` : `Clicked ${what}.`;
 
 
+        const clickDetails = { ...data, ...probeMenuDetails(effect) };
+
         if (effectText) {
           const head = `${clicked} Event dispatch confirmed.${effectText}${newTabText}${appeared}`;
 
-          if (!effect?.documentChanged || opened) return textResult(head, data);
+          if (!effect?.documentChanged || opened) return textResult(head, clickDetails);
 
-          return await withArrivedPage(head, data, effect);
+          return await withArrivedPage(head, clickDetails, effect);
         }
 
-        return textResult(`${clicked} This confirms event dispatch only; observe the page to verify the intended change before continuing or reporting success.${newTabText}${appeared}`, data);
+        return textResult(`${clicked} This confirms event dispatch only; observe the page to verify the intended change before continuing or reporting success.${newTabText}${appeared}`, clickDetails);
       },
     }),
 
@@ -991,9 +1014,11 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const opened = "newTab" in data ? data.newTab : undefined;
         const newTabText = opened ? ` A new tab opened (tab ${opened.tabId}${opened.url ? `, ${opened.url}` : ""}) and it is now your working tab; observe it before continuing.` : "";
 
-        if (effectText) return textResult(`Double-clicked ${what}.${effectText}${newTabText}${appeared}`, data);
+        const doubleClickDetails = { ...data, ...probeMenuDetails(effect) };
 
-        return textResult(`Double-clicked ${what}. This confirms native input dispatch only; observe the page to verify the intended change before reporting success.${newTabText}${appeared}`, data);
+        if (effectText) return textResult(`Double-clicked ${what}.${effectText}${newTabText}${appeared}`, doubleClickDetails);
+
+        return textResult(`Double-clicked ${what}. This confirms native input dispatch only; observe the page to verify the intended change before reporting success.${newTabText}${appeared}`, doubleClickDetails);
       },
     }),
 
@@ -1296,7 +1321,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           await store.flush?.();
           const receipt = { filename, chars, lines, shown };
 
-          return textResult(JSON.stringify(receipt), receipt);
+          return textResult(JSON.stringify(receipt), { ...receipt, savedArtifact: true });
         }
 
         const data = (await call("js", pageParams)) as ToolContract["js"]["data"];
@@ -1490,6 +1515,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
       if (fact) rpc.noteToolFact?.(args[0], fact);
       else rpc.markCallRejected?.(args[0]);
+      annotateToolError(error);
       throw error;
     }
   } })) : definitions;
