@@ -12,7 +12,18 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
   if (ns.dom) return;
   ns.refs ??= new Map<number, Element>();
 
+  function hasInvalidField(form: HTMLFormElement): boolean {
+    return [...form.elements].some((el) => {
+      if (el.getAttribute("aria-invalid") === "true") return true;
+      const validity = (el as { validity?: { valid?: boolean } }).validity;
+
+      return typeof validity?.valid === "boolean" && !validity.valid;
+    });
+  }
+
+  // WHY: SPA forms routinely submit via event.preventDefault() + fetch/state (often with default method="get"), so defaultPrevented alone indicates an SPA submission; only suppress FILL_UNDO_SUBMIT when preventDefault() accompanies an invalid field (aria-invalid="true" or validity.valid === false), and mark unprevented GET submits as navigated:true so search navigations are forgotten rather than locked irreversible.
   function watchFormSubmit(
+    form: HTMLFormElement,
     event: { readonly defaultPrevented: boolean },
     tokens: readonly string[],
     method: string,
@@ -47,13 +58,13 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
     window.addEventListener("pagehide", onUnload);
     window.addEventListener("beforeunload", onUnload);
     timer = window.setTimeout(() => {
-      if (event.defaultPrevented) {
+      if (event.defaultPrevented && hasInvalidField(form)) {
         finish(false);
 
         return;
       }
 
-      finish(true, isGet ? true : undefined);
+      finish(true, isGet && !event.defaultPrevented ? true : undefined);
     }, 0);
   }
 
@@ -67,7 +78,7 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
     const report = (items: readonly string[], navigated?: true) => void chrome.runtime.sendMessage({ type: FILL_UNDO_SUBMIT, tokens: items, ...(navigated ? { navigated } : {}) }).catch(() => {  });
     const method = ((event as SubmitEvent).submitter?.getAttribute("formmethod")?.toLowerCase() || form.method || "").toLowerCase();
 
-    watchFormSubmit(event, tokens, method, report);
+    watchFormSubmit(form, event, tokens, method, report);
   }, true);
 
   function mustResolve(target: string): Element {

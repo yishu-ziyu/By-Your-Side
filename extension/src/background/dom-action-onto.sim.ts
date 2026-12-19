@@ -300,7 +300,7 @@ test("V-3: toolCallId-scoped action target attribution isolates concurrent calls
   }
 });
 
-test("VI-3: prevented non-GET submit keeps fill-undo alive; unprevented or unloading submit locks it", async () => {
+test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefault and unprevented submit lock/navigate it", async () => {
   const waitTick = () => new Promise((resolve) => globalThis.setTimeout(resolve, 15));
 
   env.setDocId("doc-submit-1");
@@ -311,20 +311,24 @@ test("VI-3: prevented non-GET submit keeps fill-undo alive; unprevented or unloa
   assert.equal(fillUndoMod.fillUndoView("conv-submit")?.state, "ready");
 
   env.sentMessages.length = 0;
+  const invalidForm = new StubFormElement(env.doc, "post", ["tok-prevented"]);
   const preventedEvent = {
     isTrusted: true,
-    target: new StubFormElement(env.doc, "post", ["tok-prevented"]),
+    target: invalidForm,
     submitter: null,
     defaultPrevented: false,
   };
   env.doc.addEventListener("submit", (ev) => {
-    if (ev === preventedEvent) (ev as { defaultPrevented: boolean }).defaultPrevented = true;
+    if (ev === preventedEvent) {
+      invalidForm.elements[0]?.setAttribute("aria-invalid", "true");
+      (ev as { defaultPrevented: boolean }).defaultPrevented = true;
+    }
   }, false);
   env.doc.dispatch("submit", preventedEvent);
 
   await waitTick();
   for (const msg of env.sentMessages) env.deliverRuntimeMessage(msg, 7);
-  assert.equal(env.sentMessages.length, 0, "prevented non-GET submit must not emit FILL_UNDO_SUBMIT");
+  assert.equal(env.sentMessages.length, 0, "validation-rejected submit must not emit FILL_UNDO_SUBMIT");
   assert.equal(fillUndoMod.fillUndoView("conv-submit")?.state, "ready");
   assert.equal(env.countWindowListeners("pagehide"), 0);
   assert.equal(env.countWindowListeners("beforeunload"), 0);
@@ -383,16 +387,33 @@ test("VI-3: prevented non-GET submit keeps fill-undo alive; unprevented or unloa
   assert.deepEqual(env.sentMessages[0], { type: FILL_UNDO_SUBMIT, tokens: ["tok-get"], navigated: true });
 
   env.sentMessages.length = 0;
-  const preventedGet = {
+  const spaGet = {
     isTrusted: true,
-    target: new StubFormElement(env.doc, "get", ["tok-get-prev"]),
+    target: new StubFormElement(env.doc, "get", ["tok-get-spa"]),
     submitter: null,
     defaultPrevented: false,
   };
   env.doc.addEventListener("submit", (ev) => {
-    if (ev === preventedGet) (ev as { defaultPrevented: boolean }).defaultPrevented = true;
+    if (ev === spaGet) (ev as { defaultPrevented: boolean }).defaultPrevented = true;
   }, false);
-  env.doc.dispatch("submit", preventedGet);
+  env.doc.dispatch("submit", spaGet);
+  await waitTick();
+  assert.equal(env.sentMessages.length, 1);
+  assert.deepEqual(env.sentMessages[0], { type: FILL_UNDO_SUBMIT, tokens: ["tok-get-spa"] });
+
+  env.sentMessages.length = 0;
+  const invalidGetForm = new StubFormElement(env.doc, "get", ["tok-get-invalid"]);
+  (invalidGetForm.elements[0] as unknown as { validity: { valid: boolean } }).validity = { valid: false };
+  const invalidGet = {
+    isTrusted: true,
+    target: invalidGetForm,
+    submitter: null,
+    defaultPrevented: false,
+  };
+  env.doc.addEventListener("submit", (ev) => {
+    if (ev === invalidGet) (ev as { defaultPrevented: boolean }).defaultPrevented = true;
+  }, false);
+  env.doc.dispatch("submit", invalidGet);
   await waitTick();
   assert.equal(env.sentMessages.length, 0);
 

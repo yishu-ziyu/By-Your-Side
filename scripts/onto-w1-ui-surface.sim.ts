@@ -31,10 +31,15 @@ test("B5: hideTabIdText preserves bare business numbers colliding with openTabId
     assert.equal(mod.hideTabIdText("标签页 12345678 已打开"), "标签页已打开");
     assert.equal(mod.hideTabIdText("标题 (12345678)"), "标题");
     assert.equal(mod.hideTabIdText("标题 (87654321)"), "标题 (87654321)");
+    assert.equal(TAB_HEADER_CHECK(mod), true);
   } finally {
     Object.defineProperty(globalThis, "chrome", { value: prevChrome, configurable: true });
   }
 });
+
+function TAB_HEADER_CHECK(mod: { hideTabIdText: (text: string, ids?: ReadonlySet<string>) => string }): boolean {
+  return mod.hideTabIdText("订单 12345678", new Set(["12345678"])) === "订单 12345678";
+}
 
 test("parseTableRows handles embedded newlines and tabs without splitting cells across rows or columns", () => {
   const parseRows = (tableChart as Record<string, unknown>).parseTableRows as
