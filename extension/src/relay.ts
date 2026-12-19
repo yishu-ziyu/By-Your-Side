@@ -79,7 +79,7 @@ export type PanelToBg =
   | { kind: "select_conversation"; conversationId: string }
   | { kind: "client"; msg: ClientMessage }
   | { kind: "control"; action: "takeover" | "handback"; conversationId?: string; tabId?: number }
-  | { kind: "sync"; afterSeq?: number; conversationId?: string }
+  | { kind: "sync"; afterSeq?: number; conversationId?: string; clearGeneration?: string }
   | { kind: "redeliver"; seq: number; text: string; conversationId?: string }
   | { kind: "delete_message"; seqs: number[]; conversationId?: string }
   | { kind: "retry" }
@@ -110,13 +110,13 @@ export type BgToPanel = BgToPanelPayload & { conversationId?: string };
 type BgToPanelPayload =
   | { kind: "page_section"; update: ViewportSectionUpdate | null; tabId: number }
   | { kind: "marginalia"; update: ViewportSectionUpdate; state: import("../../shared/reading.js").ReadingEvent["state"]; text: string; error?: string }
-  | { kind: "conversations"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; resumeReading?: boolean }
+  | { kind: "conversations"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; resumeReading?: boolean; listKnown?: boolean; clearGeneration?: string }
   | { kind: "server"; msg: ServerMessage }
   | { kind: "pong" }
   | { kind: "conn"; state: ConnState; transport?: TransportKind; detail?: string }
   | { kind: "history"; entries: PanelHistoryEntry[]; replay?: boolean }
   | { kind: "message_deleted"; seqs: number[] }
-  | { kind: "chat_history_cleared"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string }
+  | { kind: "chat_history_cleared"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; clearGeneration?: string }
   | { kind: "ask_selection"; ask: PendingAsk }
   | { kind: "delivery"; seq: number; ok: boolean; text?: string; original?: ClientMessage; reason?: DeliveryReason }
   | { kind: "turn_context"; seq: number; context: UserTurnContext }

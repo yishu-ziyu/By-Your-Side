@@ -86,6 +86,7 @@ import { plainStep } from "../../../shared/user-facing.js";
 import { ResumeEntry } from "./resume-entry.js";
 import { deliveryPresentation } from "./delivery-presentation.js";
 import { DRAFT_GENERATION, PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
+import { didMissClearGeneration, ensureClearedConversations, pruneStaleConversationIds } from "../shared/conversation-sync.js";
 import { ASK_STORE, type PendingAsk } from "../shared/ask-selection.js";
 import { NUDGE_DRAFT_KEY } from "../shared/nudge.js";
 import { installProactiveCard } from "./proactive-card.js";
@@ -674,8 +675,21 @@ let draftRevision = 0;
 let currentDraftReady = false;
 
 let draftWrites = Promise.resolve();
-const readDraftGeneration = async () => (await chrome.storage.session.get(DRAFT_GENERATION))[DRAFT_GENERATION] ?? "";
+const readDraftGeneration = async (): Promise<string> => {
+  const value = (await chrome.storage.session.get(DRAFT_GENERATION))[DRAFT_GENERATION];
+  return typeof value === "string" ? value : "";
+};
 let draftGeneration = readDraftGeneration();
+let observedClearGeneration: string | null = null;
+void draftGeneration.then(gen => {
+  if (observedClearGeneration === null) observedClearGeneration = gen;
+});
+chrome.storage.session.onChanged.addListener(changes => {
+  const next = typeof changes[DRAFT_GENERATION]?.newValue === "string" ? changes[DRAFT_GENERATION].newValue : "";
+  if (!next || next === observedClearGeneration) return;
+  observedClearGeneration = next;
+  handleChatHistoryCleared(ensureClearedConversations([]), "default");
+});
 
 const DRAFT_KEY = "sideagent_conversation_draft:";
 
@@ -925,6 +939,48 @@ function upsertConversation(c: ConversationSummary): void {
   conversations.set(c.id, c);
 
   if (c.id === selectedConversationId) noteRunStarted(c.runId);
+}
+
+// WHY: 仅在后台确认列表已从宿主加载完毕时删掉多余会话，防止后台休眠冷启动的空广播闪空本地列表与未读完成标记。
+function setConversationList(list: ConversationSummary[], listKnown = true): void {
+  for (const id of pruneStaleConversationIds(conversations.keys(), list, listKnown)) {
+    conversations.delete(id);
+    completedConversations.delete(id);
+  }
+  for (const c of list) upsertConversation(c);
+}
+
+function applyServerConversationList(list: ConversationSummary[]): void {
+  setConversationList(list, list.length > 0);
+  renderConversations();
+}
+
+function applyConversationsEnvelope(envelope: Extract<BgToPanel, { kind: "conversations" }>): void {
+  if (didMissClearGeneration(observedClearGeneration, envelope.clearGeneration)) {
+    observedClearGeneration = envelope.clearGeneration;
+    handleChatHistoryCleared(ensureClearedConversations(envelope.conversations), "default");
+
+    return;
+  }
+
+  if (observedClearGeneration === null && envelope.clearGeneration) observedClearGeneration = envelope.clearGeneration;
+
+  if (envelope.resumeReading) finishBootSession();
+
+  const known = envelope.listKnown === true;
+  setConversationList(envelope.conversations, known);
+
+  const nextSelectedId = known && envelope.conversations.length > 0 && !conversations.has(envelope.selectedConversationId)
+    ? "default"
+    : envelope.selectedConversationId;
+
+  if (bootDecision.phase !== "decided") resolveBootSession(nextSelectedId, known || envelope.conversations.length > 0);
+  else if (nextSelectedId !== selectedConversationId || !hasConversation()) {
+    selectConversation(nextSelectedId, nextSelectedId !== envelope.selectedConversationId);
+  }
+
+  renderConversations();
+  refreshOpenThreads();
 }
 
 let conversationFilter = "";
@@ -4826,8 +4882,7 @@ function handleServerMessage(raw: string): void {
   }
 
   if (msg.type === "conversation_list") {
-    for (const c of msg.conversations) upsertConversation(c);
-    renderConversations();
+    applyServerConversationList(msg.conversations);
 
     return;
   }
@@ -4933,17 +4988,7 @@ function handleBgMessage(envelope: BgToPanel): void {
   }
 
   if (envelope.kind === "conversations") {
-    if (envelope.resumeReading) finishBootSession();
-
-    for (const c of envelope.conversations) upsertConversation(c);
-
-    if (bootDecision.phase !== "decided") resolveBootSession(envelope.selectedConversationId, envelope.conversations.length > 0);
-    else if (envelope.selectedConversationId !== selectedConversationId || !hasConversation()) {
-      selectConversation(envelope.selectedConversationId, false);
-    }
-
-    renderConversations();
-    refreshOpenThreads();
+    applyConversationsEnvelope(envelope);
 
     return;
   }
@@ -5485,7 +5530,13 @@ function connect(): void {
     if (msg.kind === "message_deleted") {
       if ((msg.conversationId ?? "default") === selectedConversationId) handleMessagesDeleted(msg.seqs);
     } else if (msg.kind === "chat_history_cleared") {
-      handleChatHistoryCleared(msg.conversations, msg.selectedConversationId);
+      if (msg.clearGeneration && msg.clearGeneration === observedClearGeneration) {
+        setConversationList(msg.conversations, msg.conversations.length > 0);
+        renderConversations();
+      } else {
+        if (msg.clearGeneration) observedClearGeneration = msg.clearGeneration;
+        handleChatHistoryCleared(msg.conversations, msg.selectedConversationId);
+      }
     } else {
       handleBgMessage(msg);
     }
@@ -5499,6 +5550,7 @@ function connect(): void {
     scheduleReconnect();
   });
   const sync: Extract<PanelToBg, { kind: "sync" }> = { kind: "sync", afterSeq: lastHistorySeq };
+  if (observedClearGeneration !== null) sync.clearGeneration = observedClearGeneration;
 
   if (hasConversation()) sync.conversationId = selectedConversationId;
   else {

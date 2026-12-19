@@ -35,6 +35,7 @@ import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyC
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
 import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg, type TransportKind } from "../relay.js";
+import { resolveBackgroundSyncTarget, ensureClearedConversations } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, cleanStoredHistory, historyKeysToDrop, historyUpdatedAt, type StoredPanelHistory } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
@@ -248,8 +249,12 @@ void migrateVoiceLabs().catch(() => {});
 const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), selected: () => selectedConversationId, panelShows: id => [...connectedPanels].some(port => panelConversation(port) === id) });
 
 let conversationSummaries: import("../../../shared/protocol.js").ConversationSummary[] = [];
+let conversationSummariesLoaded = false;
+let clearGeneration = "";
+let startupDone = false;
+let startupReady: Promise<void> | null = null;
 
-function broadcastConversations() { for (const port of connectedPanels) { const selected = panelConversation(port); try { port.postMessage({kind:"conversations",conversations:conversationSummaries,selectedConversationId:selected,resumeReading:reading.resumeOnOpen(selected)}); } catch {  } } }
+function broadcastConversations() { for (const port of connectedPanels) { const selected = panelConversation(port); try { port.postMessage({kind:"conversations",conversations:conversationSummaries,selectedConversationId:selected,resumeReading:reading.resumeOnOpen(selected),listKnown:conversationSummariesLoaded,clearGeneration:clearGeneration||undefined}); } catch {  } } }
 
 const controllers = new Map<string, ReturnType<typeof createConversationController>>();
 
@@ -361,6 +366,7 @@ const transport = new Uplink({
    if (msg.type === "hello_ok") helloSnapshot = msg;
 
    if (msg.type === "conversation_list") { conversationSummaries = msg.conversations;
+   if (msg.conversations.length > 0) conversationSummariesLoaded = true;
 
  for (const conversation of msg.conversations) { void setConversationTitle(conversation.id, conversation.title); } }
 
@@ -442,38 +448,80 @@ function controller(id: string) {
  return c;
 }
 
+function handlePanelSync(port: chrome.runtime.Port, msg: Extract<PanelToBg, { kind: "sync" }>): { targetId: string; syncMsg: Extract<PanelToBg, { kind: "sync" }> } {
+  const knownIds = new Set<string>([...controllers.keys(), ...conversationSummaries.map(c => c.id)]);
+  const resolution = resolveBackgroundSyncTarget({
+    selectedConversationId: panelConversation(port),
+    clearGeneration,
+    listKnown: conversationSummariesLoaded,
+    knownIds,
+    requestedId: msg.conversationId,
+    validRequestedId: validConversationId(msg.conversationId),
+    panelClearGeneration: msg.clearGeneration,
+  });
+
+  if (resolution.shouldSelectInPanel) selectInPanel(port, resolution.targetId);
+
+  if (resolution.missedClear) {
+    try {
+      port.postMessage({
+        kind: "chat_history_cleared",
+        conversations: ensureClearedConversations(conversationSummaries),
+        selectedConversationId: "default",
+        clearGeneration: clearGeneration || undefined,
+      } satisfies BgToPanel);
+    } catch {  }
+  }
+
+  const syncMsg = resolution.missedClear
+    ? { ...msg, conversationId: resolution.targetId, afterSeq: 0 }
+    : msg.conversationId !== undefined && msg.conversationId !== resolution.targetId
+      ? { ...msg, conversationId: resolution.targetId }
+      : msg;
+
+  return { targetId: resolution.targetId, syncMsg };
+}
+
 function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   if (!raw || typeof raw !== "object") return;
   const msg = raw as PanelToBg;
 
   if (typeof msg.kind !== "string") return;
+
+  if (msg.kind === "ping") { port.postMessage({ kind: "pong" } satisfies BgToPanel); return; }
+
+  if (!startupDone && startupReady) {
+    void startupReady.then(() => { if (connectedPanels.has(port)) routePanelPortMessage(port, raw); });
+
+    return;
+  }
+
   const selectedAtReceipt = panelConversation(port);
 
   if (msg.kind === "select_conversation" && validConversationId(msg.conversationId)) selectInPanel(port, msg.conversationId);
 
-  if (msg.kind === "sync" && validConversationId(msg.conversationId)) selectInPanel(port, msg.conversationId);
+  const synced = msg.kind === "sync" ? handlePanelSync(port, msg) : null;
+  const routed = synced ? synced.syncMsg : msg;
 
-  if (msg.kind === "panel_window" && Number.isInteger(msg.windowId)) panelWindow.set(port, msg.windowId);
+  if (routed.kind === "panel_window" && Number.isInteger(routed.windowId)) panelWindow.set(port, routed.windowId);
 
-  if (msg.kind === "client" && msg.msg?.type === "conversation_create" && typeof msg.msg.requestId === "string") panelCreations.set(msg.msg.requestId, port);
+  if (routed.kind === "client" && routed.msg?.type === "conversation_create" && typeof routed.msg.requestId === "string") panelCreations.set(routed.msg.requestId, port);
 
-  if ((msg.kind !== "ping" && msg.kind !== "sync" && msg.kind !== "panel_window") || !focusedPanel) focusPanel(port);
+  if ((routed.kind !== "sync" && routed.kind !== "panel_window") || !focusedPanel) focusPanel(port);
 
-  if (msg.kind === "select_conversation") broadcastConversations();
+  if (routed.kind === "select_conversation") broadcastConversations();
 
-  if (msg.kind === "sync") { broadcastConversations(); transport.sendClientMessage({ type: "conversation_list" }); }
+  if (routed.kind === "sync") { broadcastConversations(); transport.sendClientMessage({ type: "conversation_list" }); }
 
-  if (msg.kind === "ping") { port.postMessage({ kind: "pong" } satisfies BgToPanel); return; }
+  if (routed.kind === "select_conversation" || routed.kind === "panel_window") return;
 
-  if (msg.kind === "select_conversation" || msg.kind === "panel_window") return;
-
-  if (msg.kind === "client" && msg.msg?.type === "voice") return;
-  const requested = msg.kind === "client" ? msg.msg?.conversationId : "conversationId" in msg ? msg.conversationId : undefined;
+  if (routed.kind === "client" && routed.msg?.type === "voice") return;
+  const requested = synced ? synced.targetId : routed.kind === "client" ? routed.msg?.conversationId : "conversationId" in routed ? routed.conversationId : undefined;
   const targetId = validConversationId(requested) ? requested : selectedAtReceipt;
   const target = targetId === "default" ? controller("default") : controllers.get(targetId);
 
   if (!target) return;
-  void target.ready.then(() => target.handlePanelMessage(port, msg));
+  void target.ready.then(() => target.handlePanelMessage(port, routed));
 }
 
 chrome.runtime.onConnect.addListener(port => {
@@ -991,6 +1039,9 @@ async function clearAllChatHistory(): Promise<void> {
  conversationSummaries = reply?.conversations?.length
   ? reply.conversations
   : [{ id: "default", title: "新会话", mode: "act", state: "idle", createdAt: now, updatedAt: now }];
+ conversationSummariesLoaded = true;
+ const nextGeneration = crypto.randomUUID();
+ clearGeneration = nextGeneration;
 
  for (const [id, c] of controllers) {
   if (id === "default") c.clearHistory();
@@ -1001,7 +1052,7 @@ async function clearAllChatHistory(): Promise<void> {
   }
  }
  await navigator.locks.request(DRAFT_GENERATION, async () => {
-  await chrome.storage.session.set({ [DRAFT_GENERATION]: crypto.randomUUID() });
+  await chrome.storage.session.set({ [DRAFT_GENERATION]: nextGeneration });
   await clearStoredChatKeys();
  });
  controller("default").clearHistory();
@@ -1012,6 +1063,7 @@ async function clearAllChatHistory(): Promise<void> {
     kind: "chat_history_cleared",
     conversations: conversationSummaries,
     selectedConversationId: "default",
+    clearGeneration: nextGeneration,
    } satisfies BgToPanel);
   } catch {  }
  }
@@ -1028,9 +1080,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
  return true;
 });
 
-void (async () => {
+startupReady = (async () => {
  try {
   const [stored, local] = await Promise.all([chrome.storage.session.get(null), chrome.storage.local.get(null)]);
+  if (!clearGeneration && typeof stored[DRAFT_GENERATION] === "string") clearGeneration = stored[DRAFT_GENERATION];
   selectedConversationId = validConversationId(local.selectedConversationId) ? local.selectedConversationId : validConversationId(stored.selectedConversationId) ? stored.selectedConversationId : "default";
   setVisibleConversationId(selectedConversationId);
   controller("default");
@@ -1040,6 +1093,8 @@ void (async () => {
   await pruneStoredHistory(MAX_STORED_HISTORY_KEYS);
  } catch (error) {
   console.error("[sideagent] 启动恢复失败，仍继续连接", error);
+ } finally {
+  startupDone = true;
  }
 
  transport.start();
