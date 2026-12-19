@@ -265,6 +265,7 @@ export function installPageNotes(options: Options) {
     if (!quote.trim()) return;
     const saved: PersistedPageNote = {
       threadId: note.threadId,
+      ...(record.modelConversationId ? { modelConversationId: record.modelConversationId } : {}),
       quote,
       prefix: ctx.prefix,
       suffix: ctx.suffix,
@@ -436,7 +437,7 @@ export function installPageNotes(options: Options) {
       const restoredRecord: ReadingRecord = {
         threadId: saved.threadId,
         documentKey: pageKey,
-        modelConversationId: '',
+        modelConversationId: saved.modelConversationId ?? '',
         source: {
           text: saved.quote,
           surrounding: `${saved.prefix}${saved.quote}${saved.suffix}`,
