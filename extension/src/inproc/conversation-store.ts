@@ -46,10 +46,16 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-function validSummaries(value: ConversationSummary[] | undefined): ConversationSummary[] {
+export function validSummaries(value: ConversationSummary[] | undefined): ConversationSummary[] {
   if (!Array.isArray(value)) return [];
 
-  return value.filter(isConversationSummary).map((entry) => ({ ...entry, mode: "act", state: "idle" }));
+  return value.filter(isConversationSummary).map((entry) => ({
+    ...entry,
+    mode: "act",
+    state: "idle",
+    ...(entry.isUntitled !== undefined ? { isUntitled: entry.isUntitled } : {}),
+    ...(entry.unread !== undefined ? { unread: entry.unread } : {}),
+  }));
 }
 
 export async function openConversationStore(log: (message: string) => void): Promise<ConversationPersistence> {

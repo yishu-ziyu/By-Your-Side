@@ -75,6 +75,8 @@ export class TaskProgress {
   private runSources: UserDeliverySourceRef[] = [];
   private turnSources: UserDeliverySourceRef[] = [];
   private readonly pendingNavUrls = new Map<string, string>();
+  onUpdate?: () => void;
+  private notifyUpdate(): void { this.onUpdate?.(); }
   constructor(private readonly conversationId: string, private readonly clock = Date.now) {
     this.ledger = new UserDeliveryLedger(conversationId);
     this.results = new TaskResultBook(clock);
@@ -86,10 +88,10 @@ export class TaskProgress {
     if (folded.length) this.foldedResults = { count: this.foldedResults.count + folded.length, recent: [...this.foldedResults.recent, ...folded].slice(-8) };
   }
 
-  registerResults(intents: readonly TaskResultRegistration[]): void { this.results.register(intents); }
-  reviseResults(): void { this.results.revise();this.failureLimit=false;this.restrictedPage=false; }
-  stopAfterFailures():void { this.failureLimit=true; }
-  stopForRestrictedPage():void { this.restrictedPage=true; }
+  registerResults(intents: readonly TaskResultRegistration[]): void { this.results.register(intents); this.notifyUpdate(); }
+  reviseResults(): void { this.results.revise();this.failureLimit=false;this.restrictedPage=false;this.notifyUpdate(); }
+  stopAfterFailures():void { this.failureLimit=true;this.notifyUpdate(); }
+  stopForRestrictedPage():void { this.restrictedPage=true;this.notifyUpdate(); }
   releaseAfterHandback(): Array<{ id: string; description: string }> { this.failureLimit=false;
 
     return this.results.releaseAfterHandback(); }
@@ -157,10 +159,11 @@ export class TaskProgress {
     this.runSources.push(title ? { url, title } : { url });
   }
   interrupt(reason:NonNullable<TaskProgressSnapshot['interruptionReason']>):boolean {
-    if(!this.runId||!this.goal||this.aborted)return false;
+    if(!this.runId||!this.goal||this.aborted){this.notifyUpdate();return false;}
     const snapshot=this.snapshot();
     this.restoreResults({...snapshot,state:'running',interruptionReason:reason});
     this.lifecycleFrozen=true;
+    this.notifyUpdate();
 
     return true;
   }
@@ -168,6 +171,7 @@ export class TaskProgress {
     this.lifecycleFrozen=false;this.failureLimit=false;this.restrictedPage=false;
 
     if(!this.goals.snapshot()&&this.recoveryInput?.requirements.length)this.goals.require(this.recoveryInput.requirements);
+    this.notifyUpdate();
   }
   recordRequirement(text:string,context?:PageContext,attachments?:Attachment[]):()=>void {
     this.restrictedPage=false;
@@ -194,6 +198,7 @@ export class TaskProgress {
       this.interjections+=1;
       this.foldCompletedResultsIfFull();
     }
+    this.notifyUpdate();
 
     return ()=>{
       if(this.runId!==runId||this.recoveryInput!==recorded)return;
@@ -201,6 +206,7 @@ export class TaskProgress {
       if(interjected)this.interjections-=1;
       this.recoveryInput={...recorded,requirements:prior.requirements,attachmentKeys:prior.attachmentKeys,materials:prior.materials};
       this.goals.restore(priorGoals, false);
+      this.notifyUpdate();
     };
   }
   invalidatePage(tabId?:number,url?:string):void {
@@ -209,6 +215,7 @@ export class TaskProgress {
     const page=tabId!==undefined&&url?pageRecoveryKey(tabId,url):undefined;
 
     if(page&&this.recoveryInput)this.recoveryInput.page=page;
+    this.notifyUpdate();
   }
   restoreResults(snapshot: TaskProgressSnapshot): void {
     if (snapshot.conversationId !== this.conversationId) return;
@@ -256,6 +263,7 @@ export class TaskProgress {
     const delivery = snapshot.conversationContext?.latestDelivery;
 
     if (delivery) this.ledger.record(delivery);
+    this.notifyUpdate();
   }
 
   private pushTurn(role: "user" | "assistant", text: string): void {
@@ -343,6 +351,7 @@ return;}
     this.goalPage = context?.url ? { title: String(context.title ?? "").slice(0, 200), url: context.url.slice(0, 500) } : null;
     this.goalCheck = null;
     this.ledger.beginRun(this.runId);
+    this.notifyUpdate();
   }
   visitedUrls(): string[] { return [...(this.startUrl ? [this.startUrl] : []), ...this.runSources.map(source => source.url)]; }
   visitedPages(): Array<{ url: string; title?: string }> { return [...(this.goalPage ? [this.goalPage] : []), ...this.runSources].map(({ url, title }) => (title ? { url, title } : { url })); }
@@ -353,7 +362,7 @@ return;}
       segmentStartedAt: null, pendingVersion: null, requestId: null,
     };
 
- for (const member of new Set([...this.tools.values()].map(t=>t.member))) this.results.abandonMember(member); this.tools.clear(); this.members.clear(); this.turnText = ""; }
+ for (const member of new Set([...this.tools.values()].map(t=>t.member))) this.results.abandonMember(member); this.tools.clear(); this.members.clear(); this.turnText = ""; this.notifyUpdate(); }
   hasFinding(): boolean { return this.ledger.hasFinding(); }
   markPlayback(id: string, status: "speaking" | "played"): UserDelivery | null { return this.ledger.markPlayback(id, status); }
   observe(message: ServerMessage): void {
@@ -385,7 +394,7 @@ return;}
       else if (this.members.get(member) !== "error") end("idle");
     }
 
-    if (message.type !== "agent_event") return;
+    if (message.type !== "agent_event") { this.notifyUpdate(); return; }
     const e = message.event;
     if (lead && this.continuation?.state === 'RUNNING' && this.continuation.segmentStartedAt !== null && (e.kind === 'turn_start' || e.kind === 'tool_start')) {
       const now = this.clock();
@@ -455,6 +464,7 @@ return;}
 
  if (lead) this.latestResult = null;
 
+ this.notifyUpdate();
  return; }
 
       end("error");
@@ -567,6 +577,7 @@ if(page)this.recoveryInput.page=page;
     } else if (e.kind === "tool_late_result") {
       if (!this.aborted) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact });
     }
+    this.notifyUpdate();
   }
   handleLateResult(toolCallId: string, ok: boolean, data?: unknown): boolean {
     if (this.aborted || this.lifecycleFrozen) return false;

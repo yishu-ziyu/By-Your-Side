@@ -1,6 +1,6 @@
 import { parseTurnReview, TURN_REVIEW_PROMPT, turnReviewInput } from "./memory-review.js";
 import { observeStyle, parseStyleState } from "./memory-signals.js";
-import { matchesSavedOpen, parseSavedOpen, type SavedOpen } from "./saved-opens.js";
+import { matchSavedOpenEntry, normalizeInterestTopic, type SavedOpen } from "./saved-opens.js";
 import type { ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { defineTool } from "./define-tool.js";
 import { Type } from "typebox";
@@ -372,10 +372,9 @@ export class MemoryRuntime {
     const hostname = memoryHostOfUrl(url ?? "");
     const now = Date.now();
     for (const entry of (await this.store.list()).sort((a, b) => b.updatedAt - a.updatedAt)) {
-      if (entry.status !== "active" || entry.experience || !entry.sourceQuote || (entry.kind !== "profile" && entry.kind !== "method")) continue;
       if (entry.scope.kind !== "all" || (hostname && !usableOnHost(entry, hostname)) || !withinValidity(entry.validity, now)) continue;
-      const saved = parseSavedOpen(entry.sourceQuote);
-      if (saved && matchesSavedOpen(text, saved)) return { ...saved, memoryId: entry.id, mark };
+      const saved = matchSavedOpenEntry(entry, text);
+      if (saved) return { ...saved, memoryId: entry.id, mark };
     }
     return null;
   }
@@ -967,23 +966,37 @@ export class MemoryRuntime {
   private async selectContext(turn: ActiveUserTurn): Promise<MemoryContextSelection | null> {
     const hostname = memoryHostOfUrl(turn.query.url);
 
-    const entries = await this.store.list();
-    const tasks = this.options.history ? await this.options.history.list().catch(() => []) : [];
+    const initialVersion = this.store.contentVersion();
+    const [entries, tasks] = await Promise.all([
+      this.store.list(),
+      this.options.history ? this.options.history.list().catch(() => []) : Promise.resolve([]),
+    ]);
 
     if (!this.current(turn)) return null;
     const semantic = await this.store.selectContextSemantic(turn.query, entries, tasks).catch(() => []);
     if (!this.current(turn)) return null;
     const semanticTasks = semantic.flatMap(hit => hit.kind === "task" ? [hit] : []);
-    const [latestEntries, latestTasks] = await Promise.all([this.store.list(), this.options.history?.list().catch(() => []) ?? []]);
+    const storeChangedAfterSemantic = this.store.contentVersion() !== initialVersion;
+    const latestVersion = storeChangedAfterSemantic ? this.store.contentVersion() : initialVersion;
+    const [latestEntries, latestTasks] = await Promise.all([
+      storeChangedAfterSemantic ? this.store.list() : Promise.resolve(entries),
+      this.options.history ? this.options.history.list().catch(() => []) : Promise.resolve(tasks),
+    ]);
     if (!this.current(turn)) return null;
     const semanticIds = new Set(latestEntries.filter(entry => entry.experience && entry.version === 1 && semantic.some(hit => hit.kind !== "task" && hit.id === entry.id && hit.fingerprint === memoryFingerprint(entry))).map(entry => entry.id));
     const selection = selectMemoryContext({ entries: latestEntries, tasks: latestTasks, hostname, text: turn.text, semanticIds: [...semanticIds], semanticTasks, now: Date.now() });
-    await this.store.markUsed(selection.entries.map(({ entry }) => entry));
+    const pickedEntries = selection.entries.map(({ entry }) => entry);
+    const usedEntries = await this.store.markUsed(pickedEntries);
 
     if (!this.current(turn)) return null;
 
     if (selection.tasks.length) await this.options.history?.markUsed(selection.tasks.map(({ task }) => task.id), Date.now()).catch(() => undefined);
-    const [finalEntries, finalTasks] = await Promise.all([this.store.list(), this.options.history?.list().catch(() => []) ?? []]);
+    const reuseEntries = this.store.contentVersion() === latestVersion && usedEntries.length === pickedEntries.length;
+    const usedById = reuseEntries ? new Map(usedEntries.map(entry => [entry.id, entry])) : null;
+    const [finalEntries, finalTasks] = await Promise.all([
+      reuseEntries ? Promise.resolve(latestEntries.map(entry => usedById!.get(entry.id) ?? entry)) : this.store.list(),
+      this.options.history ? this.options.history.list().catch(() => []) : Promise.resolve(latestTasks),
+    ]);
     if (!this.current(turn)) return null;
     const current = new Map(finalEntries.map(entry => [entry.id, entry]));
     const currentTasks = new Map(finalTasks.map(task => [task.id, task]));
@@ -1359,7 +1372,7 @@ export class MemoryRuntime {
     if (this.paused()) return result("none", [], SELF_USE_MEMORY_PAUSED);
 
     if (!recordIntent(turn.text)?.memory) return result("none", [], "这句话没有要求把兴趣记进记忆（没说「记下来」、只点名了别处，或内容是电话、账号这类个人资料）；尚未写入记忆。");
-    const topic = raw.trim().replace(/^(?:用户)?对|感兴趣$/gu, "").trim();
+    const topic = normalizeInterestTopic(raw);
 
     if (!topic || topic.length > 40 || /[\r\n]|https?:|@|\d{5,}/i.test(topic) || looksSecret(topic)) throw new Error("INVALID_ARGUMENT: topic must be a short noun phrase (1–40 characters) naming what the user is interested in, without links, numbers or personal data");
 
