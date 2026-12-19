@@ -434,17 +434,23 @@ async function axSnapshot(tabId: number,decision=false): Promise<{ text: string;
   const { nodes, secret, zeroSize, found, text, backendIds, truncated, shown } = await readAxPage(tabId, decision);
   const textEvidence=axTextEvidence(withoutSecretText(nodes, secret));
   rememberPage(tabId, shown, found);
-  recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && zeroSize.get(n.backendDOMNodeId) !== false));
+  const indexLocated = (registered: readonly number[]) => {
+    const registeredRefs = new Set(registered);
+    recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && registeredRefs.has(n.backendDOMNodeId) && zeroSize.get(n.backendDOMNodeId) !== false));
+  };
 
   if(!decision){
     recordAxSnapshot(tabId, backendIds);
+    indexLocated(backendIds);
 
     return {text,textEvidence,controls:[],truncated,controlsTruncated:false,dialogs:[],collectionComplete:true,collectionLimitReached:false};
   }
 
   const collected = collectDecisionControls(nodes);
   collected.controls = collected.controls.filter(c => zeroSize.get(Number(c.ref.slice(1))) !== false);
-  recordAxSnapshot(tabId, [...backendIds, ...collected.controls.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n))]);
+  const registered = [...backendIds, ...collected.controls.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n))];
+  recordAxSnapshot(tabId, registered);
+  indexLocated(registered);
 
   return {
     text,

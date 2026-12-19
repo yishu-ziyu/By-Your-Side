@@ -12,6 +12,8 @@ const updatedListeners: TabUpdatedListener[] = [];
 const removedListeners: TabRemovedListener[] = [];
 
 const calls: Array<{ tabId: number; method: string; params?: Record<string, unknown> }> = [];
+const runtimeEnabledTabs = new Set<number>();
+const existingContexts = new Map<number, number[]>([[5, [10, 20]], [6, [10, 20]], [7, [10, 20]]]);
 let nextWorldId = 100;
 let frameIdValue = "frame-main-1";
 let evalHits = 0;
@@ -27,10 +29,18 @@ let hasDom = true;
       calls.push({ tabId: target.tabId, method, params });
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: frameIdValue } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: ++nextWorldId };
+      if (method === "Runtime.disable") {
+        runtimeEnabledTabs.delete(target.tabId);
+        return {};
+      }
       if (method === "Runtime.enable") {
-        for (const fn of eventListeners) {
-          fn({ tabId: target.tabId }, "Runtime.executionContextCreated", { context: { id: 10, auxData: { isDefault: false } } });
-          fn({ tabId: target.tabId }, "Runtime.executionContextCreated", { context: { id: 20, auxData: { isDefault: false } } });
+        if (!runtimeEnabledTabs.has(target.tabId)) {
+          runtimeEnabledTabs.add(target.tabId);
+          for (const id of existingContexts.get(target.tabId) ?? []) {
+            for (const fn of eventListeners) {
+              fn({ tabId: target.tabId }, "Runtime.executionContextCreated", { context: { id, auxData: { isDefault: false } } });
+            }
+          }
         }
         return {};
       }
@@ -116,6 +126,21 @@ test("cursorContext 缓存已验证命中上下文且支持仅注入 domops 的 
   hasCursor = false;
   hasDom = true;
   for (const fn of eventListeners) fn({ tabId: 6 }, "Runtime.executionContextsCleared", {});
+  runtimeEnabledTabs.delete(6);
   const domCtx = await cur.domContext(6);
   assert.equal(domCtx, 20);
+});
+
+test("先 isolatedReadContext 启用 Runtime.enable 后再调 domContext 与 cursorContext 仍可命中", async () => {
+  hasCursor = true;
+  hasDom = true;
+  await iso.isolatedReadContext(7);
+  const domCtx = await cur.domContext(7);
+  const cursorCtx = await cur.cursorContext(7);
+  assert.equal(domCtx, 20);
+  assert.equal(cursorCtx, 20);
+
+  for (const fn of eventListeners) fn({ tabId: 7 }, "Runtime.executionContextsCleared", {});
+  const recovered = await cur.domContext(7);
+  assert.equal(recovered, 20, "Runtime 已开启且 contexts 被清空时应 via disable/enable 重枚举恢复");
 });

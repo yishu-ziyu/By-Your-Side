@@ -50,12 +50,7 @@ function listen(): void {
   });
 }
 
-async function probeContext(tabId: number, cache: Map<number, number>, predicate: string, errorMessage: string): Promise<number> {
-  listen();
-  const cached = cache.get(tabId);
-  if (cached !== undefined) return cached;
-  await sendCommand(tabId, "Runtime.enable");
-
+async function scanContexts(tabId: number, predicate: string): Promise<number | undefined> {
   for (const contextId of contexts.get(tabId) ?? []) {
     const result = await sendCommand<{ result?: { value?: boolean } }>(tabId, "Runtime.evaluate", {
       contextId,
@@ -63,14 +58,38 @@ async function probeContext(tabId: number, cache: Map<number, number>, predicate
       expression: `globalThis.chrome?.runtime?.id === ${JSON.stringify(chrome.runtime.id)} && ${predicate}`,
     }).catch(() => null);
 
-    if (result?.result?.value) {
-      cache.set(tabId, contextId);
-      return contextId;
-    }
+    if (result?.result?.value) return contextId;
+  }
+
+  return undefined;
+}
+
+async function probeContext(tabId: number, cache: Map<number, number>, predicate: string, errorMessage: string): Promise<number> {
+  listen();
+  const cached = cache.get(tabId);
+  if (cached !== undefined) return cached;
+  await sendCommand(tabId, "Runtime.enable");
+
+  const first = await scanContexts(tabId, predicate);
+  if (first !== undefined) {
+    cache.set(tabId, first);
+    return first;
+  }
+
+  const disabled = await sendCommand(tabId, "Runtime.disable").then(() => true, () => false);
+  if (disabled) contexts.delete(tabId);
+  await sendCommand(tabId, "Runtime.enable");
+
+  const retried = await scanContexts(tabId, predicate);
+  if (retried !== undefined) {
+    cache.set(tabId, retried);
+    return retried;
   }
 
   throw new Error(errorMessage);
 }
+
+if (typeof chrome !== "undefined" && chrome.debugger) listen();
 
 export async function cursorContext(tabId: number): Promise<number> {
   return probeContext(
