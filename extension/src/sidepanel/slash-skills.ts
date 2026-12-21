@@ -8,6 +8,7 @@ import { onSkillPackagesChange, removeSkillPackageConfig, saveSkillPackageConfig
 import { schemaMatches, type JsonObject, type JsonSchema } from "../../../shared/learned-operations.js";
 import { describeSavedToolCapabilities, type SavedTool } from "../../../shared/saved-tools.js";
 import { allSavedTools, onSavedToolsChange, removeTool, savedToolsFor } from "./saved-tools.js";
+import { plainError } from "../../../shared/user-facing.js";
 
 interface PromptSkill {
   id: string;
@@ -611,7 +612,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
         const input = Object.fromEntries(fields.map(field => [field.name, field.read()]));
         const nameError = (cause: unknown) => {
           saveButton.disabled = false;
-          error.textContent = cause instanceof Error ? cause.message : String(cause);
+          error.textContent = plainError(cause, "没能保存技能，重试一次。");
           error.hidden = false;
         };
         const next = name.value.trim();
@@ -619,7 +620,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
           if (renameError) { nameError(renameError); return; }
           void saveSkillPackageConfig({ ...operation, name: next }, { slash: slash.checked, pageButton: page.checked, input }).then(renderManageList).catch(nameError);
         };
-        if (!next) nameError("请输入技能名称。");
+        if (!next) nameError("填写技能名称。");
         else if (next !== operation.name) renameSkillOperation(operation.id, next, saveConfig);
         else saveConfig();
       } catch {

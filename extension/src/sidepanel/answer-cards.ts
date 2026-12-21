@@ -11,6 +11,7 @@ import { answerUiNet } from "./answer-ui-net.js";
 import { describeSavedToolCapabilities, inferSavedToolCapabilities, TOOL_PAGE_MESSAGE, siteOf, type SavedToolSurface, type ToolCaptionsReply, type ToolPageContent, type ToolPageSection } from "../../../shared/saved-tools.js";
 import { removeTool, saveTool, savedToolWith } from "./saved-tools.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
+import { plainError } from "../../../shared/user-facing.js";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -1215,7 +1216,7 @@ export async function mountApp(box: HTMLElement, say: (text: string) => boolean 
           if (!current() || actionRevision !== revision || currentUserTurn() !== turn || conversationOf() !== conversation || !target || !now || now.tabId !== target.tabId || now.url !== target.url || now.documentId !== target.documentId) throw new Error("页面或对话已经变化，操作未执行。请重新打开工具。");
           await run();
           if (current()) box.querySelector<HTMLElement>(":scope > .gc-app-bar")?.setAttribute("hidden", "");
-        })().catch((error: unknown) => { if (current()) appBar(box, error instanceof Error ? error.message : String(error)); }).finally(() => { action = { phase: "idle", key }; });
+        })().catch((error: unknown) => { if (current()) appBar(box, plainError(error, "没能完成这一步，重试或重新打开工具。")); }).finally(() => { action = { phase: "idle", key }; });
       },
     });
     return true;
@@ -1314,7 +1315,7 @@ export async function mountApp(box: HTMLElement, say: (text: string) => boolean 
 
       const noun = box.dataset.appSurface === "ui" ? "界面" : "小程序";
 
-      appBar(box, `${noun}出错了`, { label: "让助手修好", run: () => { say(`${noun}「${title}」出错了：${message}。请修好它。`); } });
+      appBar(box, `${noun}出错了`, { label: "让助手修好", run: () => { say(`${noun}「${title}」出错了：${message}。请修好它。`); } }); // WHY: copy-ok 紧邻「让助手修好」按钮给出下一步，且验收用例校验该标题。
     }
   };
 

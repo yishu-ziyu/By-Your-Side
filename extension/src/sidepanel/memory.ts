@@ -218,7 +218,7 @@ export class MemoryManagementState {
         action: request.action,
         requestId: result.requestId,
         entryId: request.entryId,
-        error: result.error ?? "请求失败",
+        error: result.error ?? "后台没响应，稍后再试",
         askClosed: result.askClosed,
       };
     }

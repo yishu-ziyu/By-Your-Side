@@ -99,7 +99,7 @@ function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: 
 
   if (view.state === "interrupted") return left ? `任务中断了，${left}` : "任务中断了";
 
-  if (view.state === "error") return left ? `出错了，${left}` : "出错了";
+  if (view.state === "error") return left ? `任务出错未能继续，${left}` : "任务出错未能继续，点下方继续或重发";
 
   if (left) return remaining.some(r => r.status === "unknown") ? `${left}（结果未知）` : left;
 
@@ -114,7 +114,7 @@ function headlineFor(view: TaskView, checkpointUnavailable: boolean, remainingCo
     case "paused": return { tone: "waiting", headline: "已暂停 · 页面归你" };
     case "interrupted": return { tone: "waiting", headline: "已中断 · 可继续" };
     case "aborted": return { tone: "stopped", headline: "已中止" };
-    case "error": return { tone: "blocked", headline: "出错了" };
+    case "error": return { tone: "blocked", headline: "任务出错 · 可重试" };
     case "idle": return remainingCount || view.waiting || view.resumable
       ? { tone: "waiting", headline: "任务已结束 · 仍需处理" }
       : { tone: "running", headline: "任务已结束" };

@@ -3,6 +3,7 @@ import { DICTATION_PROVIDERS, readDictationSettings, type DictationProvider } fr
 import { recordDictation, transcribeDictation, type DictationRecording } from "../shared/dictation-service.js";
 import { microphonePermissionState } from "./voice-permission.js";
 import { bindMotionIcon, setMotionActive } from "./motion-icon.js";
+import { plainError } from "../../../shared/user-facing.js";
 
 type Engine = DictationProvider;
 
@@ -255,7 +256,7 @@ export function mountDictation(opts: {
       if (error instanceof DOMException && error.name === "NotAllowedError") {
         await chrome.tabs.create({ url: chrome.runtime.getURL("voice-permission.html") });
         opts.notice("麦克风还没授权，已打开授权页。");
-      } else opts.notice(error instanceof Error ? error.message : "麦克风没能启动，请检查设备后重试。");
+      } else opts.notice(plainError(error, "麦克风没能启动，检查设备后重试。"));
     } finally { clearTimeout(openingTimer); }
   };
 
@@ -403,7 +404,7 @@ export function mountDictation(opts: {
     }).catch(error => {
       if (!controller.signal.aborted && session === mine) {
         if (provider === "stepfun-realtime" && said && opts.conversation() === conversation) settle(inputEl.value + said);
-        opts.notice(error instanceof Error ? error.message : "识别失败，请重试。");
+        opts.notice(plainError(error, "没能转成文字，检查网络后再试。"));
       }
     }).finally(() => {
       phase = "idle"; button.disabled = false; unlock();

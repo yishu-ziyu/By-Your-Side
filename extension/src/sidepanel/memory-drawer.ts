@@ -510,7 +510,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     if (msg.requestId !== pastTasksRequestId) return;
     pastTasksRequestId = null;
     if (msg.ok) pastTasks = msg.tasks ?? [];
-    else pastTasksError = `未能读取过往任务：${msg.error ?? "未知原因"}`;
+    else pastTasksError = `未能读取过往任务：${msg.error ?? "后台没响应，稍后再试"}`;
 
     if (!memoryDrawer.hidden) renderMemoryDrawer();
     onPastTasksRendered();

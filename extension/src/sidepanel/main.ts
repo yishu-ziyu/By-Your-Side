@@ -247,7 +247,7 @@ app.innerHTML = `
     </div>
     <button id="conversation-new" type="button" aria-label="新会话" title="新会话">＋</button>
     <button id="memory-open" type="button" title="看、改、删助手记住的事" aria-haspopup="dialog" aria-expanded="false">记忆</button>
-    <button id="header-more" type="button" popovertarget="header-menu" aria-label="更多" title="更多"></button>
+    <button id="header-more" type="button" popovertarget="header-menu" aria-label="更多选项" title="更多选项"></button>
     <div id="header-menu" popover="auto" aria-label="更多功能">
       <button id="popout-open" type="button"><span>浮在页面上</span></button>
       <button id="model-settings-open" type="button"><span>模型与语音</span></button>
@@ -338,7 +338,7 @@ app.innerHTML = `
       <textarea id="input" rows="1" placeholder="${PLACEHOLDER_IDLE}"></textarea>
       <div id="composer-bar">
         <div id="composer-bar-inner">
-          <button id="attach-btn" class="composer-icon-btn" type="button" title="添加文件、截图或圈出来问" aria-label="添加文件、截图或圈出来问" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu">+</button>
+          <button id="attach-btn" class="composer-icon-btn" type="button" title="添加文件、截图或去网页指一下" aria-label="添加文件、截图或去网页指一下" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu">+</button>
           <button id="translate-btn" class="composer-icon-btn" type="button" title="翻译这一页（⌥T），再点一次还原" aria-label="翻译这一页"></button>
           <button id="takeover-btn" type="button" title="接管：助手暂停，由你操作页面。操作完，点「交还」。" hidden>接管</button>
           <span id="composer-spacer"></span>
@@ -3471,7 +3471,7 @@ function attachSkillUndo(run: RunHost, answer = run.answer?.el): void {
   undo.className = "skill-undo";
   undo.dataset.skillId = id;
   undo.textContent = "撤销";
-  undo.title = "删掉刚存的这条技能";
+  undo.title = "删除刚存的这条技能";
   undo.addEventListener("click", () => {
     undo.disabled = true;
 

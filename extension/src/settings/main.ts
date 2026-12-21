@@ -1063,7 +1063,7 @@ function onAuthPrompt(prompt: AuthPrompt): Promise<string> {
     const ok = document.createElement("button");
     ok.type = "button";
     ok.className = "btn";
-    ok.textContent = "确定";
+    ok.textContent = "继续登录";
     ok.addEventListener("click", () => done(input.value));
     input.addEventListener("keydown", (event) => { if (event.key === "Enter") done(input.value); });
     box.append(input, ok);
@@ -2202,7 +2202,7 @@ async function showBackupState(): Promise<void> {
   } else if (typeof last?.at === "number" && typeof last.file === "string") {
     backupDesc.textContent = `记忆每次变化都会自动另存到下载文件夹，不上传。上次备份：${new Date(last.at).toLocaleString()}，文件「${last.file}」。`;
   } else {
-    backupDesc.textContent = `卸载扩展会删掉记忆，所以记忆每次变化都会自动另存到下载文件夹的 ${BACKUP_FOLDER} 里，不上传。重装后在这里选那份文件。`;
+    backupDesc.textContent = `卸载扩展会删除记忆，所以记忆每次变化都会自动另存到下载文件夹的 ${BACKUP_FOLDER} 里，不上传。重装后在这里选那份文件。`;
   }
   if (typeof state[BACKUP_ERROR_KEY] === "string") backupDesc.textContent += ` ${state[BACKUP_ERROR_KEY]}`;
 }

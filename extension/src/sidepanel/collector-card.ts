@@ -90,7 +90,7 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
   fieldsInput.type = "text";
   fieldsInput.className = "bys-tray-input";
   fieldsInput.value = "名称, 价格, 亮点";
-  fieldsInput.placeholder = "输入要收集的列名，用逗号隔开";
+  fieldsInput.placeholder = "列名，如：名称, 价格, 亮点";
 
   const tableWrap = document.createElement("div");
   tableWrap.className = "bys-tray-table-wrap";

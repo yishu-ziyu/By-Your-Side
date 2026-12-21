@@ -94,7 +94,7 @@ export function openDemonstration(sheet: HTMLElement, header: HTMLElement, saved
     }
     const trial = button("试跑", () => {
       const input = Object.fromEntries(fields.map(({ key, field }) => [key, field.value.trim()]));
-      if (Object.values(input).some(value => !value)) { status.textContent = "请填写试跑用的查询条件。"; return; }
+      if (Object.values(input).some(value => !value)) { status.textContent = "填写试跑用的查询条件。"; return; }
       show({ phase: "trying" });
       summary.hidden = true;
       status.textContent = "正在试跑…";
@@ -138,7 +138,7 @@ export function openDemonstration(sheet: HTMLElement, header: HTMLElement, saved
       }, reset);
     });
     const commit = button(repair ? "更新技能" : "保存技能", () => {
-      if (!name.value.trim()) { status.textContent = "请输入技能名称。"; name.focus(); return; }
+      if (!name.value.trim()) { status.textContent = "填写技能名称。"; name.focus(); return; }
       show({ phase: "saving" });
       requestDemonstration({ action: "save", draftId, name: name.value.trim() }, result => {
         if (connection.phase === "closed") return;

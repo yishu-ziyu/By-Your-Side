@@ -104,7 +104,7 @@ export function installMemoryMark(): void {
       button.disabled = false;
       const err = pop?.querySelector('.err') ?? pop?.appendChild(Object.assign(document.createElement('div'), { className: 'err' }));
 
-      if (err) err.textContent = '没能忘记。打开侧栏，在「记忆」里删掉这条。';
+      if (err) err.textContent = '没能忘记。打开侧栏，在「记忆」里删除这条。';
     };
 
     tag.onclick = () => {

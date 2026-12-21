@@ -239,7 +239,7 @@ export function renderSettings(): void {
     <div class="sx-head"><h2 id="memory-backup-title">记忆备份</h2></div>
     <div class="surface rows">
       <div class="row">
-        <span class="row-main"><span class="row-title">从备份恢复记忆</span><span id="memory-backup-desc" class="row-desc">卸载扩展会删掉记忆，所以记忆每次变化都会自动另存到下载文件夹的 By-Your-Side 里，不上传。重装后在这里选那份文件。</span></span>
+        <span class="row-main"><span class="row-title">从备份恢复记忆</span><span id="memory-backup-desc" class="row-desc">卸载扩展会删除记忆，所以记忆每次变化都会自动另存到下载文件夹的 By-Your-Side 里，不上传。重装后在这里选那份文件。</span></span>
         <span class="row-ctl inline">
           <button id="memory-backup-pick" type="button" class="btn">选择文件</button>
           <button id="memory-backup-confirm" type="button" class="btn btn-danger" hidden>覆盖并恢复</button>
