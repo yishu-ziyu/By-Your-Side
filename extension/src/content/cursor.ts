@@ -2246,7 +2246,8 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
   let entryLeave: ReturnType<typeof setTimeout> | undefined;
 
   function entryView(): EdgeTabView {
-    return document.querySelector('[data-bys-translation="true"]') ? { tone: "idle", a: "还原", b: "原文", hint: "⌥T" } : { tone: "idle", a: "翻译", b: "这一页", hint: "⌥T" };
+    const translated = document.documentElement.dataset.bysTranslated === "true" || Boolean(document.querySelector('[data-bys-translation="true"]'));
+    return translated ? { tone: "idle", a: "还原", b: "原文", hint: "⌥T" } : { tone: "idle", a: "翻译", b: "这一页", hint: "⌥T" };
   }
 
   function tab(): EdgeTab {

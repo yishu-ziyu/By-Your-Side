@@ -241,7 +241,7 @@ interface BrowserToolExecution {
   assertCall?: (name: string, params: Record<string, unknown>, toolCallId?: string) => void;
   onStep?: (step: ProgramStep) => void;
   beforeCopy?: () => Promise<PreparedCopy>;
-  beforePageTranslation?: (request: TranslationRequest, toolCallId: string, signal?: AbortSignal) => Promise<{ beforeDispatch: () => void; paragraphs?: number[]; concurrency?: number }>;
+  beforePageTranslation?: (request: TranslationRequest, toolCallId: string, signal?: AbortSignal) => Promise<{ beforeDispatch: () => void; concurrency?: number }>;
   files?: () => ArtifactStore | undefined;
   attachments?: () => readonly Attachment[];
   downloadAttachment?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment>;
@@ -482,7 +482,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     defineTool({
       name: "page_translation",
       label: "翻译网页",
-      description: 'Change the translation displayed IN the webpage only when the current user asks for that change. For a translation requested in the sidebar, in chat, or by voice, read the requested source and give the translation in the requested answer channel; leave the webpage unchanged. A request about particular text on a webpage does not by itself authorize writing to it. For requested in-page translation limited to particular paragraphs (including a follow-up to put those translations on the page), pass scope with the observed page URL and one unique source quote per paragraph. Read the original if necessary. Never omit scope to work around a missing or ambiguous quote. Omit scope only for an explicitly requested whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" only when the user wants the webpage to show the translation without the original. action:"display" switches existing results without translating again: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体 or "original" to restore the site font. In display, submit ONLY the fields this request changes; omitted fields keep the current page state (a font-only request must not carry mode or fontSize), and never add display attributes the user did not ask to change. For a font or display-only request, call display ONLY. Its remaining count does not authorize resuming translation; do not call translate unless the user asks to translate or continue. For 宋体, the original font or the size of translations made by this tool, use display, not handwritten JS. action:"restore" restores original text. Keeps links and original nodes. Does not translate editable fields, code, images, PDF or frames. Receipt has translated/remaining/unsupported paragraph counts: report partial work honestly. If incompleteReason is present, keep completed text and report the changing content or limit; do not automatically restart translation.' + TRANSLATION_JS_FALLBACK,
+      description: 'Render, adjust, or restore translations directly IN the webpage. When the user wants translation only in the sidebar, chat, or voice reply (or is translating pasted/quoted text), answer directly without modifying the page. When the user wants translation on the page — including translating the page, translating specific paragraphs/sections, or following up to put earlier translations onto the page — call this tool directly. Pass scope with the observed page URL and one unique source quote per paragraph for partial-page translation; omit scope for whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" when the user wants translation only without original text. action:"display" updates existing translations without re-translating: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体 or "original" to restore the site font; submit only the fields being changed, and for display/font-only requests call display only. action:"restore" restores original text. Keeps links and original nodes; skips editable fields, code, images, PDF, and frames. Report partial counts from the receipt honestly; if incompleteReason is present, keep completed text and do not restart automatically.' + TRANSLATION_JS_FALLBACK,
       parameters: Type.Object({
         action: Type.Union([Type.Literal('translate'), Type.Literal('display'), Type.Literal('restore')]),
         scope: Type.Optional(Type.Object({
@@ -499,12 +499,11 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         let request = params as TranslationRequest;
         let concurrency: number | undefined;
         if (request.action === 'translate') {
-          if (!scope || !execution?.beforePageTranslation) throw new Error('本会话无法核对网页翻译授权，未改动页面。');
+          if (!scope || !execution?.beforePageTranslation) throw new Error('本会话无法准备网页翻译执行环境，未改动页面。');
           request = rpc.resolvePageParams('page_translation', params) as unknown as TranslationRequest;
-          const authorized = await execution.beforePageTranslation(request, id, signal);
-          scope.beforeDispatch = authorized.beforeDispatch;
-          concurrency = authorized.concurrency;
-          if (request.scope) request = { ...request, scope: { url: request.scope.url, quotes: request.scope.quotes, ...(authorized.paragraphs ? { paragraphs: authorized.paragraphs } : {}) } };
+          const prepared = await execution.beforePageTranslation(request, id, signal);
+          scope.beforeDispatch = prepared.beforeDispatch;
+          concurrency = prepared.concurrency;
         }
         const result = await runPageTranslation(request,
           async command => await call('page_translation', {...command}) as TranslationReceipt,

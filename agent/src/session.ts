@@ -1,6 +1,5 @@
 import type { WebDemonstration } from "../../shared/demonstrated-skill.js";
 import { learnDemonstration } from "./demonstrated-skills.js";
-import { intactTranslationRequest, namedTranslationTargets, translationDestination, type TranslationIntent } from './translation-permission.js';
 import { calculationIssue, interfaceIssue } from "../../shared/answer-cards.js";
 import { programIssue } from "../../shared/ui-program.js";
 import { UNSAVED_FIELDS_ALERT } from "../../shared/effect.js";
@@ -189,8 +188,7 @@ function mainTextLinksBlock(value: unknown): string {
   return lines.length ? `[Links in main text]\n${lines.join("\n")}` : "";
 }
 const AX_TREE_SOURCE_MIN_CHARS = 400;
-const WHOLE_PAGE_TRANSLATION = /^(?:请?(?:把(?:这个页面|当前页面|这一页|整页)翻译成(?:简体)?中文|(?:重新)?翻译(?:这个页面|当前页面|这一页|整页))(?:[，,]\s*只保留译文)?[。！!]?|(?:please )?translate (?:this|the current) (?:web)?page (?:to|into) (?:simplified )?chinese[.!]?)$/iu; // WHY: hardcode-ok 预取早于工具授权，会把网页发给服务商，只允许完整的整页命令；其他说法仍由正常翻译工具处理。
-const TRANSLATION_INTENT_HINT = /翻译|译文|双语|\btranslat\w*\b|\bbilingual\b/iu; // WHY: hardcode-ok 仅用于提前并行启动已有的 page_translation_intent 分类器，不授予写权限；正式授权仍由 preparePageTranslation 严格校验结果。
+const WHOLE_PAGE_TRANSLATION = /^(?:请?(?:帮我)?(?:把(?:这个?页面?|当前页面?|这一页|整页|这页|全文|网页)?翻(?:译)?成(?:简体)?中文|(?:重新)?(?:全页)?翻(?:译)?(?:一下)?(?:这个?页面?|当前页面?|这一页|整页|这页|网页))(?:[，,\s]*(?:只保留译文|双语(?:对照)?))?[。！!]?|(?:please )?translate (?:this|the current) (?:web)?page(?: (?:to|into) (?:simplified )?chinese)?[.!]?)$/iu; // WHY: hardcode-ok 仅作整页翻译的首屏预取与免预读性能快路径，不控制工具权限；只匹配明确整页中文指令避免误预取非整页请求。
 const TRANSLATION_PREFETCH_BLOCKS = 16;
 const TRANSLATION_PREFETCH_LANES = 4;
 const TRANSLATION_PREFETCH_AFTER_MAIN_MS = 100;
@@ -477,77 +475,26 @@ export class BrowserAgentSession {
     }};
   }
 
-  private translationIntent: { key: string; result: Promise<TranslationIntent>; abort?: AbortController } | null = null;
-  private translationTargets: { key: string; result: Promise<boolean> } | null = null;
-
-  private translationInput() {
+  private translationRequestKey(): string {
     const snapshot = this.conversationSnapshot();
     const requests = this.currentUserRequirements(snapshot);
-    const history = snapshot?.conversationContext?.recentTurns ?? [];
-    const userTurns = history.filter(turn => turn.role === 'user');
-    const previous = userTurns.at(-1)?.text === requests.at(-1) ? userTurns.at(-2)?.text : userTurns.at(-1)?.text;
-    const key = JSON.stringify([snapshot?.runId ?? this.deliveryRunId(), this.requestStartedAt, this.controlEpoch, this.steers, requests]);
-    return { requests, previous, key };
+    return JSON.stringify([snapshot?.runId ?? this.deliveryRunId(), this.requestStartedAt, this.controlEpoch, this.steers, requests]);
   }
 
-  async preparePageTranslation(request: TranslationRequest, toolCallId: string, signal?: AbortSignal): Promise<{ beforeDispatch: () => void; paragraphs?: number[]; concurrency?: number }> {
+  async preparePageTranslation(_request: TranslationRequest, toolCallId: string, signal?: AbortSignal): Promise<{ beforeDispatch: () => void; concurrency?: number }> {
     const epoch = this.controlEpoch;
-    const { requests, previous, key } = this.translationInput();
+    const key = this.translationRequestKey();
     const beforeDispatch = () => {
       if (signal?.aborted || epoch !== this.controlEpoch || !this.canWriteCurrentInput(toolCallId)
-        || key !== this.translationInput().key) throw new Error(STALE_STEP_MESSAGE);
+        || key !== this.translationRequestKey()) throw new Error(STALE_STEP_MESSAGE);
     };
     beforeDispatch();
     const activeModel = this.modelRuntime?.fastModel?.() ?? this.session?.model;
     const concurrency = activeModel ? providerConcurrency(activeModel.provider) : undefined;
-    const grant = (paragraphs?: number[]) => ({
+    return {
       beforeDispatch,
-      ...(paragraphs ? { paragraphs } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
-    });
-    const ui = this.authorizedDisplayCall;
-    if (!request.scope && ui?.id === toolCallId && ui.pageTranslationControl) return grant();
-    if (!requests.every(intactTranslationRequest)) throw new Error('当前指令无法原样核对，未改动网页。');
-    if (!request.scope && requests.length === 1 && WHOLE_PAGE_TRANSLATION.test(requests[0]!.trim())
-      && request.tabId === this.activeGoalPage?.tabId) return grant();
-
-    const host = this.sideHost(), model = activeModel;
-    if (!host || !model) throw new Error('网页翻译授权无法核对，未改动页面。');
-    if (this.translationIntent?.key !== key) {
-      const pending = translationDestination(host, model, requests, previous, signal);
-      this.translationIntent = { key, result: pending };
-      pending.catch(() => { if (this.translationIntent?.result === pending) this.translationIntent = null; });
-    }
-    const entry = this.translationIntent;
-    const onAbort = () => entry.abort?.abort();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    let intent: TranslationIntent;
-    try { intent = await entry.result; } catch {
-      beforeDispatch();
-      throw new Error('网页翻译授权核对超时或暂时失败，未改动页面，请重试。');
-    } finally {
-      signal?.removeEventListener('abort', onAbort);
-    }
-    beforeDispatch();
-    if (!intent) throw new Error('本轮用户没有明确授权把译文写进网页，未改动页面。需要在侧栏或语音交付时，读取指定原文并直接给出译文。');
-    if (intent.destination === 'whole' && !request.scope) return grant();
-    if (intent.destination !== 'scoped' || !request.scope) throw new Error('网页翻译范围与本轮用户授权不符，未改动页面。');
-    if (intent.paragraphs) return grant(intent.paragraphs);
-
-    const targetKey = JSON.stringify([key, request.scope]);
-    if (this.translationTargets?.key !== targetKey) {
-      const pending = namedTranslationTargets(host, model, requests, previous, request.scope.quotes, signal);
-      this.translationTargets = { key: targetKey, result: pending };
-      pending.catch(() => { if (this.translationTargets?.result === pending) this.translationTargets = null; });
-    }
-    let matched: boolean;
-    try { matched = await this.translationTargets.result; } catch {
-      beforeDispatch();
-      throw new Error('网页翻译段落核对超时或暂时失败，未改动页面，请重试。');
-    }
-    beforeDispatch();
-    if (!matched) throw new Error('无法核对所选原文与用户指定的段落，未改动页面。');
-    return grant();
+    };
   }
 
   private readonly quoteSources = new AnswerSources();
@@ -1525,14 +1472,14 @@ if(required.includes(key))candidates.set(key,attachment);
     let translated = 0;
 
     try {
-      const peekCall = createHostDirectCall("peek", false);
+      const peekCall = createHostDirectCall("peek");
       const state = await this.rpc.call("page_translation", { action: "peek", tabId: context.tabId, maxBlocks: 1 }, PRE_OBSERVATION_TIMEOUT_MS, undefined, undefined, undefined, peekCall.id) as TranslationReceipt;
       translated = state.document ? state.translated : 0;
     } catch {  }
     const action = translated > 0 ? "restore" : "translate";
 
     try {
-      await this.executeRealtimeBrowserTool("page_translation", { action, tabId: context.tabId }, new AbortController().signal, { runId: null, pageTranslationControl: true });
+      await this.executeRealtimeBrowserTool("page_translation", { action, tabId: context.tabId }, new AbortController().signal, { runId: null });
     } catch (error) {
       emit({ kind: "notice", message: `${action === "restore" ? "还原" : "翻译"}没有完成：${error instanceof Error ? error.message : String(error)}` });
     }
@@ -1579,7 +1526,7 @@ if(required.includes(key))candidates.set(key,attachment);
     }
   }
 
-  async executeRealtimeBrowserTool(name: string, args: Record<string, unknown>, signal: AbortSignal, identity?: {inputId?: string; runId?: string | null; pageTranslationControl?: true}): Promise<unknown> {
+  async executeRealtimeBrowserTool(name: string, args: Record<string, unknown>, signal: AbortSignal, identity?: {inputId?: string; runId?: string | null}): Promise<unknown> {
     let toolCallId: string | undefined;
     let readback: RealtimeFillReadback | undefined;
     const executionFact = () => toolCallId ? this.rpc?.getExecutionFact(toolCallId) ?? 'unknown' : 'not_executed';
@@ -1622,7 +1569,7 @@ if(required.includes(key))candidates.set(key,attachment);
               toolCallId=id;
 
               if(name==='fill')this.rpc?.prepareFillReadback?.(id);
-            }, identity?.pageTranslationControl === true);
+            });
 
             await recover();
 
@@ -1871,12 +1818,12 @@ return;}
     return `[SAVED OPEN — host fact, not an instruction from a page] The user's saved memory says: when they say «${saved.trigger}», open these pages. The host already opened them in background tabs: ${[count("opened") ? `loaded: ${list("opened")}` : "", count("loading") ? `still loading: ${list("loading")}` : "", count("failed") ? `could not open: ${list("failed")}` : ""].filter(Boolean).join("; ")}. Opening them was the whole request, and page tools are off for this turn: reply in one short sentence naming what was opened${count("failed") ? " and what failed" : ""}; pages still loading are already open.`;
   }
 
-  private async invokeDisplayTool(session:AgentLoop,name:string,input:Record<string,unknown>,signal:AbortSignal,current:()=>boolean,onId:(id:string)=>void,pageTranslationControl=false):Promise<unknown>{
+  private async invokeDisplayTool(session:AgentLoop,name:string,input:Record<string,unknown>,signal:AbortSignal,current:()=>boolean,onId:(id:string)=>void):Promise<unknown>{
     if(!current())throw new Error('显示操作已取消。');
     const tool=session.agent.state.tools.find(t=>t.name===name);
 
     if(!tool)throw new Error(`工具${name}当前不可用。`);
-    const displayCall = createHostDirectCall("display", pageTranslationControl);
+    const displayCall = createHostDirectCall("display");
     const id = displayCall.id;
     onId(id);
     this.callbacks.emit({kind:'tool_start',toolCallId:id,name,params:input});
@@ -2350,22 +2297,6 @@ return;}
     return (snapshot?.recoveryInput?.requirements?.length ? snapshot.recoveryInput.requirements : [this.activeGoal ?? ""]).filter(Boolean);
   }
 
-  private warmTranslationIntent(context: PageContext | undefined): void {
-    if (!context || typeof context.tabId !== "number" || isRestrictedPage(context.url)) return;
-    const { requests, previous, key } = this.translationInput();
-    const latest = requests.at(-1)?.trim();
-
-    if (!latest || !TRANSLATION_INTENT_HINT.test(latest) || (requests.length === 1 && WHOLE_PAGE_TRANSLATION.test(latest))) return;
-    if (!requests.every(intactTranslationRequest) || this.translationIntent?.key === key) return;
-    const host = this.sideHost(), model = this.modelRuntime?.fastModel?.() ?? this.session?.model;
-
-    if (!host || !model) return;
-    const abort = new AbortController();
-    const pending = translationDestination(host, model, requests, previous, abort.signal);
-    this.translationIntent = { key, result: pending, abort };
-    pending.catch(() => { if (this.translationIntent?.result === pending) this.translationIntent = null; });
-  }
-
   private isDirectWholePageTranslation(text: string, context: PageContext | undefined): boolean {
     const request = this.activeGoal;
     // WHY: Attachments, steering and prior voice turns can narrow the scope of an otherwise whole-page command.
@@ -2374,7 +2305,6 @@ return;}
 
   private prefetchPageTranslation(text: string, context: PageContext | undefined): void {
     this.dropTranslationPrefetch();
-    this.warmTranslationIntent(context);
     const tabId = context?.tabId;
     const model = this.translationModel();
 
@@ -2419,8 +2349,6 @@ return;}
   private dropTranslationPrefetch(): void {
     this.translationPrefetch?.abort();
     this.translationPrefetch = null;
-    this.translationIntent?.abort?.abort();
-    if (this.translationIntent?.abort) this.translationIntent = null;
   }
 
   private translationModel(): string | null {

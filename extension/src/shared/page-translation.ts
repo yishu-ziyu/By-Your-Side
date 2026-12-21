@@ -11,12 +11,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
 
   type Block = {pendingMark?: HTMLElement; families?: FontOverride[]; hadStyles?: Map<HTMLElement, boolean>; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; font?: {value: string; priority: string; hadStyle: boolean; applied: string}};
 
-  type ParagraphAuthority = {
-    body: HTMLElement; root: Element; ordinals: Set<number>;
-    candidates?: Map<Element, HTMLParagraphElement[]>;
-  };
-
-  type Scope = { url: string; targets: Map<HTMLElement, Array<{ node: Text; original: string }>>; authority?: ParagraphAuthority };
+  type Scope = { url: string; targets: Map<HTMLElement, Array<{ node: Text; original: string }>> };
 
   type State = {
     scope?: Scope;
@@ -86,10 +81,14 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   }
 
   const stale = state && state.url !== documentUrl();
-  const constrained = command.scope?.paragraphs !== undefined;
-  const restoreStale = () => { if (state && stale) { mutated = true; state.restore(); delete world.__bysTranslation; state = undefined; } };
+  const syncTranslatedAttr = (owned: State | undefined = state) => {
+    const active = Boolean(owned && [...owned.blocks.values()].some(b => b.segments.some(s => s.translation !== undefined)));
+    if (active) document.documentElement.dataset.bysTranslated = 'true';
+    else delete document.documentElement.dataset.bysTranslated;
+  };
+  const restoreStale = () => { if (state && stale) { mutated = true; state.restore(); delete world.__bysTranslation; state = undefined; syncTranslatedAttr(undefined); } };
   const checkDocument = () => {
-    if (!constrained) restoreStale();
+    restoreStale();
     if (command.document && (stale || command.document !== state?.token)) throw new Error('网页已变化，这批译文未写入。请在当前页面重新翻译。');
   };
   checkDocument();
@@ -142,7 +141,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     restoreFont(block);
   };
 
-  const clear = () => { if (state?.blocks.size) mutated = true; state?.restore(); delete world.__bysTranslation; };
+  const clear = () => { if (state?.blocks.size) mutated = true; state?.restore(); delete world.__bysTranslation; syncTranslatedAttr(undefined); };
 
   const dropManual = () => { for (const el of document.querySelectorAll('[data-bys-translation="manual"]')) { el.remove(); mutated = true; } };
 
@@ -164,64 +163,6 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
 
     return {document: state?.token ?? '', language: state?.language ?? '', mode: state?.mode ?? 'bilingual', fontSize: state?.fontSize ?? null, fontFamily: state?.fontFamily ?? 'original', translated: 0, remaining: 0, unsupported: 0, blocks: []};
   }
-
-  const paragraphRoot = (element: HTMLElement) => {
-    if (element.tagName !== 'P' || element.closest('nav,aside,footer,header,[role="navigation"],[role="complementary"],[role="contentinfo"],[role="banner"]')) return;
-    const parent = element.parentElement;
-    const root = parent?.closest('article,[role="article"]') ?? parent?.closest('main,[role="main"]');
-    return root && document.body.contains(root) ? root : undefined;
-  };
-
-  const paragraphCandidates = () => {
-    const candidates = new Map<Element, HTMLParagraphElement[]>();
-    for (const element of document.body.querySelectorAll('p')) {
-      const root = paragraphRoot(element);
-      if (!root) continue;
-      const group = candidates.get(root);
-      if (group) group.push(element);
-      else candidates.set(root, [element]);
-    }
-    return candidates;
-  };
-
-  const canonicalArticle = () => {
-    const page = new URL(location.href);
-    page.hash = '';
-    if (document.querySelector<HTMLMetaElement>('meta[property="og:type"]')?.content !== 'article' ||
-      document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href !== page.href) return null;
-    const normalize = (value: string) => value.trim().replace(/\s+/g, ' ');
-    const title = normalize(document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.content ?? '');
-    if (!title) return null;
-    const titles = [...document.querySelectorAll<HTMLElement>('h1')].filter(h => h.checkVisibility({opacityProperty: true, visibilityProperty: true}) && normalize(h.innerText) === title);
-    return titles.length === 1 ? titles[0]!.closest('article,[role="article"]') : null;
-  };
-
-  const paragraphMismatch = () => new Error('原文段落与授权序号不符，或正文范围不唯一，未写入译文。');
-
-  const verifyParagraphAuthority = (scope: Scope, readNodes: (element: HTMLElement) => Text[] | undefined) => {
-    const authority = scope.authority;
-    if (!authority) return;
-    if (authority.body !== document.body || !authority.root.isConnected) throw paragraphMismatch();
-    const candidates = authority.candidates ??= paragraphCandidates();
-    const isBodyParagraph = (element: HTMLElement) => element.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
-      readNodes(element)?.some((node, index) => !node.parentElement?.closest('a,[role="link"]') && /[\p{L}\p{N}]/u.test(original(element, node, index)));
-
-    const primary = canonicalArticle();
-    if (primary && primary !== authority.root) throw paragraphMismatch();
-    if (!primary && candidates.size > 1) {
-      for (const [root, elements] of candidates) {
-        if (root !== authority.root && elements.some(isBodyParagraph)) throw paragraphMismatch();
-      }
-    }
-
-    let ordinal = 0, matched = 0;
-    for (const element of candidates.get(authority.root) ?? []) {
-      if (!isBodyParagraph(element) || !authority.ordinals.has(++ordinal)) continue;
-      if (!scope.targets.has(element)) throw paragraphMismatch();
-      if (++matched === authority.ordinals.size) return;
-    }
-    throw paragraphMismatch();
-  };
 
   const resolveScope = () => {
     if (!command.scope) return undefined;
@@ -248,24 +189,9 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       command.fontFamily && command.fontFamily !== state.fontFamily
     )) throw new Error('局部翻译不能改动已有译文的语言或显示方式，请先还原译文。');
 
-    return {scope, groups};
-  };
-
-  const prepareScope = () => {
-    const resolved = resolveScope();
-    if (!resolved) return;
-    const {scope, groups} = resolved;
-    const ordinals = command.scope?.paragraphs;
-    if (!ordinals) return scope;
-    const first = scope.targets.keys().next().value;
-    const root = first && paragraphRoot(first);
-    if (!root) throw paragraphMismatch();
-    scope.authority = {body: document.body, root, ordinals: new Set(ordinals)};
-    verifyParagraphAuthority(scope, element => groups.get(element));
-    restoreStale();
     return scope;
   };
-  const scope = prepareScope();
+  const scope = resolveScope();
   if (command.action === 'begin' && !scope) dropManual();
 
   if (command.action === 'begin' && state && command.language && state.language !== command.language) { clear(); state = undefined; }
@@ -275,6 +201,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     const dropBlock = (owned: State, element: HTMLElement, block: Block) => {
       if (block.segments.every(s => s.translation !== undefined)) owned.reverted.set(element, (owned.reverted.get(element) ?? 0) + 1);
       undo(block); owned.blocks.delete(element);
+      syncTranslatedAttr(owned);
     };
     state = {
       token: crypto.randomUUID(), url: documentUrl(), language: command.language ?? '简体中文',
@@ -284,20 +211,15 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     const owned = state;
     state.restore = () => { clearTimeout(owned.markTimer); owned.observer.disconnect();
 
- for (const b of owned.blocks.values()) undo(b); owned.blocks.clear(); owned.reverted.clear(); };
+ for (const b of owned.blocks.values()) undo(b); owned.blocks.clear(); owned.reverted.clear(); delete document.documentElement.dataset.bysTranslated; };
 
     world.__bysTranslation = state;
-    state.observer = new MutationObserver(records => {
+    state.observer = new MutationObserver(() => {
       if (owned.url !== documentUrl()) { owned.restore();
 
  if (world.__bysTranslation === owned) delete world.__bysTranslation;
 
  return; }
-
-      const authority = owned.scope?.authority;
-      const containsParagraph = (node: Node) => node instanceof Element && (node.matches('p') || !!node.querySelector('p'));
-      if (authority && records.some(record => record.type === 'attributes' ||
-        [...record.addedNodes, ...record.removedNodes].some(containsParagraph))) authority.candidates = undefined;
 
       for (const [element, block] of owned.blocks) {
         if (!element.isConnected || block.segments.some(s => !s.node.isConnected || !element.contains(s.node) || s.node.data !== (owned.mode === 'translated' ? s.translation ?? s.original : s.original)) || (owned.mode === 'bilingual' && !!block.output && !block.output.isConnected)) {
@@ -321,19 +243,11 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       groups.set(element, nodes);
     }
 
-    if (command.action !== 'begin') verifyParagraphAuthority(current.scope, element => groups.get(element) ?? readParagraphs(element).get(element));
     return groups;
   };
   const startScope = () => {
     if (command.action !== 'begin') return;
     if (scope || current.scope) current.token = crypto.randomUUID();
-    const numbered = Boolean(scope?.authority);
-    if (numbered !== Boolean(current.scope?.authority)) {
-      current.observer.disconnect();
-      current.observer.observe(numbered ? document.documentElement : document.body, {
-        subtree: true, childList: true, characterData: true, ...(numbered && {attributeFilter: ['role']}),
-      });
-    }
     current.scope = scope;
   };
   startScope();
@@ -431,6 +345,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       render(block);
       applied++;
     }
+    syncTranslatedAttr(current);
   }
 
   const syncBlocks = () => {
@@ -455,6 +370,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     }
 
     for (const [element, block] of current.blocks) if (inScope(element) && !groups.has(element)) { undo(block); current.blocks.delete(element); }
+    syncTranslatedAttr(current);
 
     return skipped;
   };
