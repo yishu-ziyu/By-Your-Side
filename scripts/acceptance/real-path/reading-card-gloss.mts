@@ -329,6 +329,7 @@ try {
     const hit = await inCard<boolean>(`function(){const e=this.querySelector(${JSON.stringify(selector)});const hit=this.elementFromPoint(${point.x},${point.y});return !!e && (hit===e || e.contains(hit))}`);
     return hit ? point : undefined;
   };
+  await until(async () => (await inCard<boolean>(`function(){return !this.querySelector('.surface').classList.contains('glide')}`)) || undefined, 3_000, "卡片滑行到位");
   await click(await until(() => clickable('.back-card[data-turn="0"]'), 5_000, "后景叠卡可抽回"));
   await sleep(250);
   await click(await until(() => clickable('.head .anchor-pill[data-turn="0"]'), 5_000, "旧出处可点击"));
@@ -341,6 +342,13 @@ try {
   await click(await until(() => clickable('.head .anchor-pill[data-turn="1"]'), 5_000, "当前引用可点击"));
   const financeInView = await until(async () => (await rp.evaluate(work, `(() => {const r=document.querySelector('#finance-bank').getBoundingClientRect();return r.top >= 0 && r.bottom <= innerHeight})()`)) || undefined, 5_000, "回到银行").catch(() => false);
   check("点击旧出处与当前引用，分别回到两处原文", !!riverInView && !!financeInView, {riverInView, financeInView, riverScroll});
+  let lastY = -1;
+  await until(async () => {
+    const y = Number(await rp.evaluate(work, `Math.round(scrollY)`));
+    if (y === lastY) return true;
+    lastY = y;
+    return undefined;
+  }, 3_000, "平滑滚动停稳", 120);
   await rp.evaluate(work, `document.querySelector('#river-bank').textContent = '原文已更新'`);
   await click(await until(() => clickable('.back-card[data-turn="0"]'), 5_000, "抽回第一轮检查失效引用"));
   await sleep(250);
