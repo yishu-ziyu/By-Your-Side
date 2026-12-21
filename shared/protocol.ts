@@ -817,7 +817,7 @@ function isModelConnectionTarget(value: unknown): value is ModelConnectionTarget
 
 type ClientOf<T extends ClientMessage["type"]> = Extract<ClientMessage, { type: T }>;
 
-const SELF_CHECKED_CLIENT: { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) => boolean } = {
+const SELF_CHECKED_CLIENT = {
   reading_request: isReadingClientMessage,
   reading_cancel: isReadingClientMessage,
   reading_route: isReadingClientMessage,
@@ -828,7 +828,7 @@ const SELF_CHECKED_CLIENT: { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) =
   browse_habit_request: isBrowseHabitClientMessage,
   browse_habit_ask: isBrowseHabitClientMessage,
   cursor_ask_request: isCursorAskClientMessage,
-};
+} satisfies { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) => boolean };
 
 type MemoryClientType = Extract<ClientMessage["type"], `memory_${string}`>;
 
@@ -850,7 +850,11 @@ function validUserTurnMessage(msg: ClientOf<"user_message" | "steer">): boolean 
   return true;
 }
 
-const CLIENT_CHECKS: { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) => boolean } = {
+const CLIENT_CHECKS: { [T in Exclude<ClientMessage["type"], MemoryClientType | keyof typeof SELF_CHECKED_CLIENT>]: (msg: ClientOf<T>) => boolean } = {
+  hello: (msg) => typeof msg.token === "string",
+  warm_up: () => true,
+  tool_result: (msg) => typeof msg.id === "string" && typeof msg.ok === "boolean",
+  tool_waiting_user: (msg) => typeof msg.id === "string" && typeof msg.waiting === "boolean",
   conversation_create: (msg) => (msg.reading === undefined || isReadingTranscript(msg.reading)) && validRequestId(msg.requestId) && (msg.title === undefined || (typeof msg.title === "string" && msg.title.length <= 120)),
   voice: (msg) => {
     if (!isVoiceClientMessage(msg)) return false;
@@ -1009,7 +1013,7 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return mem && validRequestId((msg as { requestId?: unknown }).requestId) && mem(msg as never) ? msg : null;
     }
 
-    return (checkFor(CLIENT_CHECKS, msg.type)?.(msg as never) ?? true) ? msg : null;
+    return checkFor(CLIENT_CHECKS, msg.type)?.(msg as never) ? msg : null;
   } catch {
     return null;
   }
@@ -1091,20 +1095,20 @@ type AgentEventMessage = ServerOf<"agent_event">;
 type AgentEventOf<K extends AgentEventMessage["event"]["kind"]> = AgentEventMessage & { event: Extract<AgentEventMessage["event"], { kind: K }> };
 
 // WHY: 这几种消息自己把关，历来不走通用的 sessionId 检查；并入下面的表会改变它们的接收范围。
-const SELF_CHECKED_SERVER: { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) => boolean } = {
-  reading_event: (msg) => isReadingEvent(msg),
-  reading_route_result: (msg) => isReadingRouteResult(msg),
-  reading_kind_result: (msg) => isReadingKindResult(msg),
-  browse_habit_result: (msg) => isBrowseHabitResult(msg),
-  cursor_ask_result: (msg) => isCursorAskResult(msg),
-  task_control: (msg) => validRequestId(msg.requestId)&&taskId(msg.runId)&&['pause','resume','abort'].includes(msg.action)&&(msg.scope===undefined||msg.scope==='task'||msg.scope==='page')&&(msg.tabId===undefined||Number.isSafeInteger(msg.tabId)&&msg.tabId>0)&&(msg.ask===undefined||typeof msg.ask==='string'&&msg.ask.length<=200)&&(msg.targets===undefined||Array.isArray(msg.targets)&&msg.targets.length<=6&&msg.targets.every(t=>typeof t==='string'&&t.length<=200)),
-  task_control_ack: (msg) => validRequestId(msg.requestId)&&msg.action==='abort'&&typeof msg.ok==='boolean',
-  voice: (msg) => isVoiceServerMessage(msg),
-  nudge_result: (msg) => isNudgeResult(msg),
-  nudge_validation: (msg) => isNudgeResult(msg),
-};
+const SELF_CHECKED_SERVER = {
+  reading_event: (msg: ServerOf<"reading_event">) => isReadingEvent(msg),
+  reading_route_result: (msg: ServerOf<"reading_route_result">) => isReadingRouteResult(msg),
+  reading_kind_result: (msg: ServerOf<"reading_kind_result">) => isReadingKindResult(msg),
+  browse_habit_result: (msg: ServerOf<"browse_habit_result">) => isBrowseHabitResult(msg),
+  cursor_ask_result: (msg: ServerOf<"cursor_ask_result">) => isCursorAskResult(msg),
+  task_control: (msg: ServerOf<"task_control">) => validRequestId(msg.requestId)&&taskId(msg.runId)&&['pause','resume','abort'].includes(msg.action)&&(msg.scope===undefined||msg.scope==='task'||msg.scope==='page')&&(msg.tabId===undefined||Number.isSafeInteger(msg.tabId)&&msg.tabId>0)&&(msg.ask===undefined||typeof msg.ask==='string'&&msg.ask.length<=200)&&(msg.targets===undefined||Array.isArray(msg.targets)&&msg.targets.length<=6&&msg.targets.every(t=>typeof t==='string'&&t.length<=200)),
+  task_control_ack: (msg: ServerOf<"task_control_ack">) => validRequestId(msg.requestId)&&msg.action==='abort'&&typeof msg.ok==='boolean',
+  voice: (msg: ServerOf<"voice">) => isVoiceServerMessage(msg),
+  nudge_result: (msg: ServerOf<"nudge_result">) => isNudgeResult(msg),
+  nudge_validation: (msg: ServerOf<"nudge_validation">) => isNudgeResult(msg),
+} satisfies { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) => boolean };
 
-const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]?: (msg: AgentEventOf<K>) => boolean } = {
+const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: AgentEventOf<K>) => boolean } = {
   notice: (msg) => {
     if(msg.event.plan!==undefined){
       const p=msg.event.plan;
@@ -1210,9 +1214,28 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]?: (msg: Ag
     return true;
   },
   error: () => true,
+  text_delta: (msg) => typeof msg.event.delta === "string",
+  thinking_delta: (msg) => typeof msg.event.delta === "string",
+  tool_start: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.name === "string",
+  tool_end: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.name === "string" && typeof msg.event.isError === "boolean",
+  tool_observation: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.text === "string",
+  tool_late_result: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.ok === "boolean",
+  send_confirm_wait: (msg) => typeof msg.event.waiting === "boolean",
+  guide_wait: (msg) => typeof msg.event.waiting === "boolean",
+  goal_check: (msg) => typeof msg.event.status === "string",
+  artifact: (msg) => typeof msg.event.filename === "string" && ["saved", "deleted"].includes(msg.event.action),
+  answer_sources: (msg) => Array.isArray(msg.event.sources),
+  fact_check: (msg) => typeof msg.event.answer === "string" && Array.isArray(msg.event.problems),
+  thinking_level: () => true,
+  turn_start: () => true,
+  turn_end: () => true,
+  agent_start: () => true,
+  agent_end: () => true,
+  run_stopped: () => true,
 };
 
-const SERVER_CHECKS: { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) => boolean } = {
+const SERVER_CHECKS: { [T in Exclude<ServerMessage["type"], keyof typeof SELF_CHECKED_SERVER>]: (msg: ServerOf<T>) => boolean } = {
+  agent_event: (msg) => checkFor(AGENT_EVENT_CHECKS, msg.event?.kind)?.(msg as never) ?? false,
   model_key_save_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean",
   model_key_test_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && (msg.ms === undefined || Number.isFinite(msg.ms)) && (msg.reason === undefined || isShortText(msg.reason)) && (msg.detail === undefined || isShortText(msg.detail)),
   site_note_delete_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && (msg.error === undefined || isShortText(msg.error)),
@@ -1291,6 +1314,9 @@ const SERVER_CHECKS: { [T in ServerMessage["type"]]?: (msg: ServerOf<T>) => bool
     return true;
   },
   tool_cancel: (msg) => typeof msg.id === "string" && msg.id.length > 0 && msg.id.length <= 128,
+  hello_ok: (msg) => typeof msg.version === "number",
+  hello_error: (msg) => typeof msg.error === "string",
+  model_info: (msg) => Array.isArray(msg.models),
 };
 
 function validServerEnvelope(msg: ServerMessage): boolean {
@@ -1317,11 +1343,9 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
 
     if (self) return self(msg as never) ? msg : null;
 
-    if (msg.type === "agent_event" && !(checkFor(AGENT_EVENT_CHECKS, msg.event?.kind)?.(msg as never) ?? true)) return null;
-
     if ("sessionId" in msg && !validOptionalSessionId((msg as { sessionId?: unknown }).sessionId)) return null;
 
-    if (!(checkFor(SERVER_CHECKS, msg.type)?.(msg as never) ?? true)) return null;
+    if (!checkFor(SERVER_CHECKS, msg.type)?.(msg as never)) return null;
 
     return normalizeParsedServerMessage(msg);
   } catch {
