@@ -77,11 +77,15 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
 
   const entries: Array<{ bubble: HTMLElement; number: number; name: string }> = [];
 
-  const sync = () => {
+  const pruneDisconnected = () => {
     if (pending && !pending.bubble.isConnected) pending = null;
     for (let i = entries.length - 1; i >= 0; i--) {
       if (!entries[i]!.bubble.isConnected) entries.splice(i, 1);
     }
+  };
+
+  const sync = () => {
+    pruneDisconnected();
     const key = entries.map((d, idx) => `${idx + 1}\u0000${d.name}`).join("\u0001");
 
     if (key === shown) return;
@@ -107,6 +111,7 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
   new MutationObserver(sync).observe(messages, { childList: true });
 
   const open = (bubble: HTMLElement, text: string) => {
+    pruneDisconnected();
     if (entries.some((entry) => entry.bubble === bubble)) return;
     const number = entries.length + 1;
     const name = chapterName(text);
@@ -116,6 +121,7 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
 
   return {
     noteUserTurn(bubble: HTMLElement, item: Extract<PanelHistoryItem, { kind: "user" }>, idle: boolean): void {
+      pruneDisconnected();
       if (!idle || item.undelivered || item.text.trim() === RESUME_TEXT) return;
 
       if (phase === "ended") phase = "active";

@@ -13,6 +13,15 @@ const SEEN_CAP = 200;
 export class TextFollowUpQueue {
   private readonly queues = new Map<string, QueuedTextFollowUp[]>();
   private readonly seen = new Map<string, Set<string>>();
+  private readonly generations = new Map<string, number>();
+
+  generation(conversationId: string): number {
+    return this.generations.get(conversationId) ?? 0;
+  }
+
+  private bumpGeneration(conversationId: string): void {
+    this.generations.set(conversationId, (this.generations.get(conversationId) ?? 0) + 1);
+  }
 
   enqueue(conversationId: string, item: QueuedTextFollowUp): boolean {
     let ids = this.seen.get(conversationId);
@@ -36,6 +45,15 @@ export class TextFollowUpQueue {
     return true;
   }
 
+  prepend(conversationId: string, item: QueuedTextFollowUp): void {
+    let list = this.queues.get(conversationId);
+    if (!list) {
+      list = [];
+      this.queues.set(conversationId, list);
+    }
+    list.unshift(item);
+  }
+
   peek(conversationId: string): QueuedTextFollowUp | undefined {
     return this.queues.get(conversationId)?.[0];
   }
@@ -55,10 +73,12 @@ export class TextFollowUpQueue {
   clear(conversationId: string): number {
     const count = this.queues.get(conversationId)?.length ?? 0;
     this.queues.delete(conversationId);
+    this.bumpGeneration(conversationId);
     return count;
   }
 
   clearAll(): void {
+    for (const id of new Set([...this.queues.keys(), ...this.generations.keys()])) this.bumpGeneration(id);
     this.queues.clear();
     this.seen.clear();
   }

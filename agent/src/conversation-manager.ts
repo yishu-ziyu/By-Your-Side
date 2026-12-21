@@ -1872,6 +1872,8 @@ return receipt;
       }
     }
 
+    if (!stillCurrent()) throw new TaskActionRejected('任务已取消或暂停，没有启动。');
+
     const targetProgress = this.progress.get(request.conversationId)!;
     const beforeAccept = targetProgress.snapshot();
     targetProgress.request(request.text ?? '', request.context, request.attachments);
@@ -2616,15 +2618,30 @@ return true;}
     if (this.isConversationActivelyRunning(id) || entry.runtime.session.isHeld() || snap.state === 'paused' || this.goalContinuing.has(id)) return;
     const next = this.pendingTextFollowUps.peek(id);
     if (!next) return;
+    const queueGen = this.pendingTextFollowUps.generation(id);
+    const controlVersion = this.controlVersions.get(id) ?? 0;
+    const stillCurrent = () =>
+      this.connected &&
+      this.lifecycle !== 'disposed' &&
+      this.entries.has(id) &&
+      this.pendingTextFollowUps.generation(id) === queueGen &&
+      (this.controlVersions.get(id) ?? 0) === controlVersion &&
+      this.getTaskProgress(id)?.state !== 'aborted';
     this.drainingFollowUps.add(id);
+    let shouldContinue = false;
     try {
       this.pendingTextFollowUps.shift(id);
       const reply = await this.dispatchTaskAction(
         { ...next.request, expectedRunId: snap.runId ?? null },
-        () => this.entries.has(id) && this.lifecycle !== 'disposed',
+        stillCurrent,
         next.inputOptions,
         true,
       );
+      if (reply.busyConflict && stillCurrent()) {
+        this.pendingTextFollowUps.prepend(id, next);
+        return;
+      }
+      if (!stillCurrent()) return;
       if (next.originRequestId) {
         this.emitReceipt({
           ...reply,
@@ -2638,10 +2655,17 @@ return true;}
           updatedAt: Date.now(),
         });
       }
+      shouldContinue = reply.status !== 'accepted' && reply.status !== 'applied';
     } catch (error) {
-      this.emit({ type: 'agent_event', conversationId: id, event: { kind: 'error', message: error instanceof Error ? error.message : '排队提问未能继续，请再发一次。' } });
+      if (stillCurrent()) {
+        this.emit({ type: 'agent_event', conversationId: id, event: { kind: 'error', message: error instanceof Error ? error.message : '排队提问未能继续，请再发一次。' } });
+        shouldContinue = true;
+      }
     } finally {
       this.drainingFollowUps.delete(id);
+    }
+    if (shouldContinue && stillCurrent() && this.pendingTextFollowUps.size(id) > 0 && !this.isConversationActivelyRunning(id)) {
+      void this.drainPendingTextFollowUp(id);
     }
   }
 

@@ -77,7 +77,8 @@ export function shouldShowTurnPageChip(input: TurnPageChipInput): boolean {
 
 export function isForkDecisionSuppressed(receipt: TaskReceipt): boolean {
   if (!receipt.newConversationRequest || receipt.status !== "rejected") return false;
-  return !receipt.message.includes("网页关注"); // WHY: hardcode-ok 兼容已落盘历史回执，旧 TaskReceipt 结构未单独区分普通忙锁与网页关注
+  if (receipt.busyConflict) return true;
+  return receipt.message.includes("当前任务还在执行"); // WHY: hardcode-ok 兼容已落盘历史回执，仅抑制普通忙锁而非页面归用户或网页关注
 }
 
 export function isCollapsedQueuedStart(receipt: TaskReceipt, selectedConversationId: string): boolean {
