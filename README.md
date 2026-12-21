@@ -222,7 +222,7 @@ See [`PRIVACY.md`](./PRIVACY.md) for the full user data and privacy policy (Chin
 - **External model providers**: To answer questions or plan actions, relevant page excerpts, screenshots, prompts, and tool results are transmitted over HTTPS/WSS (`credentials: "omit"`) to whichever model and voice providers you configure.
 - **Open risks**:
   - Indirect prompt injection from hostile webpage content remains a live risk class for all browser agents; untrusted-content wrapping (`shared/untrusted.ts`) and system-prompt rules reduce risk as defense in depth, not absolute isolation.
-  - Background fetch address-space enforcement under local proxy configurations (where Chrome may classify connections as `unknown` or drop `targetAddressSpace` on `new Request(existingRequest)`) is still under active compatibility engineering (`AGENTS.md`).
+  - Background fetch address-space enforcement under local proxy configurations (where Chrome may classify connections as `unknown` or drop `targetAddressSpace` on `new Request(existingRequest)`) is still under active compatibility engineering (`extension/src/AGENTS.md`).
 
 ---
 
@@ -286,7 +286,7 @@ npm run reload:ext
 ### Worktrees and Deeper Docs
 
 - Use `npm run task -- <branch-name>` to create an isolated Git worktree with dependencies wired up, and `npm run lines` to inspect active worktrees.
-- Read [`AGENTS.md`](./AGENTS.md) for engineering conventions (including the strict no-comment policy allowing only `WHY:` and `SAFETY:` prefixes, UI token rules, and real-path testing standards).
+- Read [`AGENTS.md`](./AGENTS.md) for engineering conventions (including the strict no-comment policy allowing only `WHY:` and `SAFETY:` prefixes, and real-path testing standards) and [`extension/src/AGENTS.md`](./extension/src/AGENTS.md) for UI and design rules.
 - Read [`SECURITY_MODEL.md`](./SECURITY_MODEL.md) for trust boundaries, sensitive assets, and security review rules.
 
 ---

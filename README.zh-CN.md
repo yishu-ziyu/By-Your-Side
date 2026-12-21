@@ -220,7 +220,7 @@ sequenceDiagram
 - **外部模型传输**：为完成问答与规划，必要的网页摘录、截图、提示词和工具返回结果会通过 HTTPS/WSS（`credentials: "omit"`）发送给你所选的模型或语音服务商。
 - **当前局限与未闭环风险**：
   - 恶意网页正文的间接提示词注入（Indirect Prompt Injection）仍是浏览器 Agent 领域的共性风险；不可信内容包裹（`shared/untrusted.ts`）与提示词边界属于纵深防御，不等同于硬件级隔离。
-  - 在部分本机代理环境下，Chrome 可能将连接地址空间标为 `unknown` 或在克隆 `Request` 时丢失 `targetAddressSpace`，后台请求的网络隔离兼容方案仍在持续推进（见 `AGENTS.md`）。
+  - 在部分本机代理环境下，Chrome 可能将连接地址空间标为 `unknown` 或在克隆 `Request` 时丢失 `targetAddressSpace`，后台请求的网络隔离兼容方案仍在持续推进（见 `extension/src/AGENTS.md`）。
 
 ---
 
@@ -284,7 +284,7 @@ npm run reload:ext
 ### 工作树与深入文档
 
 - 使用 `npm run task -- <分支名>` 创建自动连好依赖的独立工作树，使用 `npm run lines` 查看当前所有工作线。
-- 开发规范、设计准则与真实路径测试要求见 [`AGENTS.md`](./AGENTS.md)。
+- 开发规范与真实路径测试要求见 [`AGENTS.md`](./AGENTS.md)，界面与设计准则见 [`extension/src/AGENTS.md`](./extension/src/AGENTS.md)。
 - 信任边界、敏感资产定义与安全审阅规则见 [`SECURITY_MODEL.md`](./SECURITY_MODEL.md)。
 
 ---
