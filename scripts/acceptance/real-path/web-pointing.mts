@@ -281,8 +281,10 @@ try {
     const b0 = bars[0].getBoundingClientRect();
     const labels = [...this.querySelectorAll(".plot span")].map((sp) => sp.getBoundingClientRect());
     const labelsAligned = labels.length === 3 && Math.abs(labels[0].bottom - labels[1].bottom) <= 1.5 && labels[1].height >= 12;
+    const shell = this.querySelector(".card-shell");
     return {
       spinePx: getComputedStyle(s).borderLeftWidth,
+      shellRadius: getComputedStyle(shell).borderRadius,
       maxBarW: Math.max(...bars.map((b) => b.getBoundingClientRect().width)),
       peakShare: badges[1]?.dataset?.share ?? "",
       nonPeakOpacity: getComputedStyle(badges[0]).opacity,
@@ -295,7 +297,8 @@ try {
   }`);
   assert.ok(chartAudit);
   assert.equal(chartAudit.labelsAligned, true, "三列底部文字标签必须完整露出并处在同一水平基线");
-  assert.equal(chartAudit.spinePx, "2px", "Gloss 左侧竖向书脊边应为 2px");
+  assert.equal(chartAudit.spinePx, "0px", "新版浮层已取消旧深红竖边");
+  assert.equal(chartAudit.shellRadius, "16px", "新版浮层统一 16px 磨砂外框");
   assert.ok(chartAudit.maxBarW <= 34, `shadcn 瘦圆柱宽度应封顶 <=34px，实际 ${chartAudit.maxBarW}`);
   assert.equal(chartAudit.peakShare, "58%", "峰值浮牌应自动计算百分比占比");
   assert.equal(chartAudit.nonPeakOpacity, "0", "非峰值柱默认隐藏数字不堆砌");

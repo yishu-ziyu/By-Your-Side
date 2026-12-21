@@ -15,19 +15,20 @@ import {
 } from '../shared/page-notes-store.js';
 import type { ReadingRecord } from '../shared/reading-state.js';
 import { PAPER_TOKENS } from './ask-styles.js';
+import { syncColorTone } from '../shared/color-tone.js';
 import { MOTION_CSS_VARS } from '../shared/motion-tokens.js';
 
 export const NOTE_ATTR = 'data-sideagent-note';
 
 export const NOTE_HIGHLIGHT = 'sideagent-note';
 
-const NOTE_WIDTH = 220;
+const NOTE_WIDTH = 240;
 
-const NOTE_GAP = 40;
+const NOTE_GAP = 36;
 
 const STACK_GAP = 10;
 
-const LABEL_LIMIT = 10;
+const LABEL_LIMIT = 14;
 
 const INSIDE = new Set(['LI', 'DD', 'DT', 'TD', 'FIGCAPTION']);
 
@@ -36,43 +37,54 @@ const FLOW = new Set(['block', 'flow-root', 'list-item', 'table-cell']);
 const NOTE_STYLES = `${PAPER_TOKENS}
 :host { ${MOTION_CSS_VARS} }
 * { box-sizing: border-box; }
-.note { position: relative; padding-left: 12px; border-left: 2px solid var(--mark); overflow-wrap: anywhere; animation: note-in .3s var(--ease-out) both; transition: opacity var(--d-state) var(--e-exit); }
+.note { position: relative; font: var(--t-ui)/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; color: var(--ink-fg); overflow-wrap: anywhere; animation: note-in .24s var(--ease-out) both; transition: opacity var(--d-state) var(--e-exit), box-shadow .16s var(--ease-out); }
 :host([data-bys-guide-yield="1"]) .note { opacity: .34; }
-.note.margin { position: absolute; left: 0; top: 0; width: ${NOTE_WIDTH}px; padding-left: 10px; font: var(--t-ui)/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; letter-spacing: normal; text-align: start; }
-.label { display: block; margin-bottom: 2px; font-weight: 600; }
-.text { color: color-mix(in srgb, currentColor 76%, transparent); }
+.note.margin { position: absolute; left: 0; top: 0; width: ${NOTE_WIDTH}px; padding: 10px 12px; border-radius: 12px; background: var(--ink-glass); backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3); box-shadow: 0 0 0 1px var(--ring), 0 8px 22px -10px rgba(15, 23, 42, .14); letter-spacing: normal; text-align: start; }
+.note.margin:hover { box-shadow: 0 0 0 1px var(--pen-soft), 0 12px 26px -10px rgba(15, 23, 42, .18); }
+.note.below { padding: 9px 12px; border-radius: 10px; background: var(--crease-bg); box-shadow: var(--crease-shadow); border-left: 2px solid color-mix(in srgb, var(--pen) 55%, transparent); }
+.label { display: block; margin-bottom: 4px; padding-right: 68px; font-size: var(--t-tiny); font-weight: 600; color: var(--ink-fg); }
+.text { font-size: 12.5px; line-height: 1.58; color: var(--ink-fg-2); }
 .text > :first-child { margin-top: 0; }
 .text > :last-child { margin-bottom: 0; }
-.text p { margin: .5em 0; }
-.text ul, .text ol { margin: .4em 0; padding-left: 1.4em; }
-.text h1, .text h2, .text h3, .text h4 { margin: .5em 0 .2em; font: inherit; font-weight: 600; }
+.text p { margin: .45em 0; }
+.text ul, .text ol { margin: .35em 0; padding-left: 1.3em; }
+.text h1, .text h2, .text h3, .text h4 { margin: .4em 0 .2em; font: inherit; font-weight: 600; color: var(--ink-fg); }
+.text strong { color: var(--ink-fg); font-weight: 600; }
 .text hr { display: none; }
-.text a { color: inherit; }
+.text a { color: var(--pen); }
 .text code { font-family: ui-monospace, SFMono-Regular, monospace; }
 .text .fresh { animation: word-in .4s var(--ease-word) both; }
-.text.thinking::before { content: ""; display: block; width: 8px; height: 8px; margin: .5em 0; border-radius: 50%; background: var(--mark); animation: thinking 1.25s ease-in-out infinite; }
+.text.thinking::before { content: ""; display: block; width: 8px; height: 8px; margin: .4em 0; border-radius: 50%; background: var(--pen); animation: thinking 1.25s ease-in-out infinite; }
 .text.err { color: var(--warn); }
-.acts { display: inline-flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+.acts { display: inline-flex; gap: 2px; opacity: .45; transition: opacity .15s; }
 .note:hover .acts, .acts:focus-within { opacity: 1; }
-.margin .acts { position: absolute; top: -1px; right: 0; }
+.margin .acts { position: absolute; top: 7px; right: 8px; }
 .below .text { display: inline; }
 .below .text > p:last-child { display: inline; }
-.below .text > p:last-child:not(:first-child)::before { content: ""; display: block; height: .5em; }
+.below .text > p:last-child:not(:first-child)::before { content: ""; display: block; height: .45em; }
 .below .acts { margin-left: 6px; vertical-align: middle; }
-.acts button { all: unset; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--r-small); color: color-mix(in srgb, currentColor 55%, transparent); cursor: pointer; }
-.acts button:hover { color: currentColor; background: color-mix(in srgb, currentColor 9%, transparent); }
-.acts button:focus-visible, .dot:focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
-.acts svg { width: 13px; height: 13px; stroke-width: 2; }
-.dot { all: unset; display: none; width: 10px; height: 10px; border-radius: 50%; background: var(--mark); cursor: pointer; }
+.acts button { all: unset; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--r-small); color: var(--ink-mute); cursor: pointer; }
+.acts button:hover { color: var(--ink-fg); background: var(--ink-hover); }
+.acts button:focus-visible, .dot:focus-visible { outline: 2px solid var(--pen); outline-offset: 1px; }
+.acts svg { width: 13px; height: 13px; stroke-width: 1.9; }
+.dot { all: unset; display: none; cursor: pointer; }
 .dot-label { display: none; }
-.note.folded { width: auto; padding: 0; border: 0; }
+.note.folded { width: auto; padding: 0; border: 0; background: transparent; box-shadow: none; backdrop-filter: none; overflow: visible; }
 .note.folded > :not(.dot) { display: none; }
-.note.folded .dot { display: block; }
-.note.below.folded .dot { display: inline-flex; align-items: center; gap: 6px; width: auto; height: auto; padding: 2px 9px 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--mark) 10%, transparent); border: 1px solid color-mix(in srgb, var(--mark) 32%, transparent); font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; color: color-mix(in srgb, currentColor 74%, transparent); }
-.note.below.folded .dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--mark); flex: none; }
-.note.below.folded .dot:hover { background: color-mix(in srgb, var(--mark) 16%, transparent); color: currentColor; }
-.note.below.folded .dot-label { display: inline; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@keyframes note-in { from { opacity: 0; transform: translateY(-3px); } }
+.note.folded .dot { position: relative; display: inline-flex; align-items: center; height: 28px; min-width: 28px; padding: 0; border-radius: 999px; background: transparent; font: 500 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; color: var(--ink); overflow: visible; transition: min-width .36s var(--ease-spring); }
+.note.folded .dot:hover, .note.folded .dot:focus-visible { min-width: 172px; }
+.dot-goo { position: absolute; left: -14px; top: -14px; width: 224px; height: 56px; pointer-events: none; filter: url(#bys-note-goo); }
+.dot-goo-orb { position: absolute; left: 14px; top: 14px; width: 28px; height: 28px; border-radius: 50%; background: var(--ink-fg); transition: transform .34s var(--ease-spring); }
+.dot-goo-pill { position: absolute; left: 14px; top: 14px; width: 28px; height: 28px; border-radius: 999px; background: var(--ink-fg); transform: translateX(0) scale(.7); transition: width .38s var(--ease-spring), transform .38s var(--ease-spring); }
+.note.folded .dot:hover .dot-goo-orb, .note.folded .dot:focus-visible .dot-goo-orb { transform: scale(.92); }
+.note.folded .dot:hover .dot-goo-pill, .note.folded .dot:focus-visible .dot-goo-pill { width: 146px; transform: translateX(26px) scale(1); }
+.dot-fg { position: relative; z-index: 2; display: inline-flex; align-items: center; height: 28px; pointer-events: none; }
+.dot-core { width: 28px; height: 28px; display: grid; place-items: center; flex: none; }
+.dot-core::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); transition: transform .3s var(--ease-spring); }
+.note.folded .dot:hover .dot-core::before, .note.folded .dot:focus-visible .dot-core::before { transform: scale(.82); }
+.note.folded .dot-label { display: inline-block; max-width: 136px; padding: 0 12px 0 10px; line-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0; transform: translateX(-14px); color: var(--ink); transition: opacity .2s var(--ease-out) .06s, transform .34s var(--ease-spring); }
+.note.folded .dot:hover .dot-label, .note.folded .dot:focus-visible .dot-label { opacity: 1; transform: translateX(0); }
+@keyframes note-in { from { opacity: 0; transform: translateY(-3px) scale(.97); } }
 @keyframes word-in { from { opacity: 0; } }
 @keyframes thinking { 50% { transform: scale(1.25); } }
 @media (prefers-reduced-motion: reduce) { .note, .text .fresh, .text.thinking::before { animation: none; } .note, .acts { transition: none; } }
@@ -97,7 +109,7 @@ interface Options {
   blockOf(range: Range | null): Element | null;
   gutterBlank(block: Element, region: { left: number; right: number; top: number; bottom: number }): boolean;
   fade(root: HTMLElement, shown: number): number;
-  wake(record: ReadingRecord, range: Range): void;
+  wake(record: ReadingRecord, range: Range, originRect?: DOMRect): void;
 }
 
 export function inPageNote(node: Node | null): boolean {
@@ -328,11 +340,37 @@ export function installPageNotes(options: Options) {
     const margin = !translation && right <= innerWidth && options.gutterBlank(anchor.block, { left: blockRect.right + 1, right, top: line.top, bottom: line.top + 120 });
     const host = document.createElement('div');
     host.setAttribute(NOTE_ATTR, margin ? 'margin' : 'below');
+    syncColorTone(host);
     const gap = parseFloat(getComputedStyle(anchor.block).marginBottom) || 0;
-    host.style.cssText = `all:initial;display:block;position:relative;font:inherit;color:inherit;text-align:start;${margin ? 'height:0;' : `margin:${anchor.inside ? '6px 0 0' : `${-gap / 2}px 0 ${gap}px`};`}`;
+    // WHY: Establishing a block formatting context via flow-root prevents inline below-notes from bleeding behind floated sidebars or infoboxes.
+    host.style.cssText = `all:initial;display:${margin ? 'block' : 'flow-root'};position:relative;font:inherit;color:inherit;text-align:start;${margin ? 'height:0;' : `margin:${anchor.inside ? '6px 0 0' : `${-gap / 2}px 0 ${gap}px`};`}`;
     const shadow = host.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
     style.textContent = NOTE_STYLES;
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const gooSvg = document.createElementNS(svgNs, 'svg');
+    gooSvg.setAttribute('width', '0');
+    gooSvg.setAttribute('height', '0');
+    gooSvg.style.position = 'absolute';
+    const defs = document.createElementNS(svgNs, 'defs');
+    const filter = document.createElementNS(svgNs, 'filter');
+    filter.setAttribute('id', 'bys-note-goo');
+    const blur = document.createElementNS(svgNs, 'feGaussianBlur');
+    blur.setAttribute('in', 'SourceGraphic');
+    blur.setAttribute('stdDeviation', '4.5');
+    blur.setAttribute('result', 'b');
+    const matrix = document.createElementNS(svgNs, 'feColorMatrix');
+    matrix.setAttribute('in', 'b');
+    matrix.setAttribute('mode', 'matrix');
+    matrix.setAttribute('values', '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9');
+    matrix.setAttribute('result', 'g');
+    const comp = document.createElementNS(svgNs, 'feComposite');
+    comp.setAttribute('in', 'SourceGraphic');
+    comp.setAttribute('in2', 'g');
+    comp.setAttribute('operator', 'atop');
+    filter.append(blur, matrix, comp);
+    defs.append(filter);
+    gooSvg.append(defs);
     const box = document.createElement('div');
     box.className = `note ${margin ? 'margin' : 'below'}`;
     const dot = document.createElement('button');
@@ -340,12 +378,26 @@ export function installPageNotes(options: Options) {
     dot.type = 'button';
     dot.setAttribute('aria-label', '展开');
     dot.title = '展开';
-    const shortQuote = record.source.text.replace(/\s+/g, ' ').trim();
-    const shortLabel = shortQuote.length > LABEL_LIMIT ? `${shortQuote.slice(0, LABEL_LIMIT)}…` : shortQuote;
+    const dotGoo = document.createElement('span');
+    dotGoo.className = 'dot-goo';
+    dotGoo.setAttribute('aria-hidden', 'true');
+    const dotGooOrb = document.createElement('span');
+    dotGooOrb.className = 'dot-goo-orb';
+    const dotGooPill = document.createElement('span');
+    dotGooPill.className = 'dot-goo-pill';
+    dotGoo.append(dotGooOrb, dotGooPill);
+    const dotFg = document.createElement('span');
+    dotFg.className = 'dot-fg';
+    const dotCore = document.createElement('span');
+    dotCore.className = 'dot-core';
+    dotCore.setAttribute('aria-hidden', 'true');
+    const latestQuote = ([...record.turns].reverse().find(t => t.source)?.source?.text ?? record.source.text).replace(/\s+/g, ' ').trim();
+    const shortLabel = latestQuote.length > LABEL_LIMIT ? `${latestQuote.slice(0, LABEL_LIMIT)}…` : latestQuote;
     const dotLabel = document.createElement('span');
     dotLabel.className = 'dot-label';
     dotLabel.textContent = translation ? '译文' : `批注 · ${shortLabel || '展开'}`;
-    dot.append(dotLabel);
+    dotFg.append(dotCore, dotLabel);
+    dot.append(dotGoo, dotFg);
     const body = document.createElement('div');
     body.className = 'text';
     const acts = document.createElement('span');
@@ -366,13 +418,12 @@ export function installPageNotes(options: Options) {
     if (!translation) {
       const label = document.createElement('b');
       label.className = 'label';
-      const text = record.source.text.replace(/\s+/g, ' ');
-      label.textContent = text.length > LABEL_LIMIT ? `${text.slice(0, LABEL_LIMIT)}…` : text;
+      label.textContent = shortLabel;
       box.append(label);
     }
 
     box.append(body, acts);
-    shadow.append(style, box);
+    shadow.append(style, gooSvg, box);
     const note: Note = { threadId: record.threadId, record, range, block: anchor.block, host, box, body, margin, marked: !translation, text: '', words: 0, asleep: false };
     shadow.addEventListener('pointerdown', event => { if ((event.target as Element).closest('button')) event.preventDefault(); });
     shadow.addEventListener('click', event => {
@@ -388,7 +439,7 @@ export function installPageNotes(options: Options) {
         if (pageKey) void mutateNotesStore((store) => setPersistedNoteFolded(store, pageKey, note.threadId, folded));
       }
       else if (button.dataset.act === 'remove') drop(note, true);
-      else if (button.dataset.act === 'ask') options.wake(note.record, note.range);
+      else if (button.dataset.act === 'ask') options.wake(note.record, note.range, box.getBoundingClientRect());
     });
 
     if (anchor.inside) anchor.block.append(host);
@@ -480,11 +531,16 @@ export function installPageNotes(options: Options) {
       }
 
       note.asleep = false;
-      note.host.style.display = 'block';
+      note.host.style.display = note.margin ? 'block' : 'flow-root';
       paint(note, record);
       mark();
 
       return true;
+    },
+    rectOf(threadId: string): DOMRect | null {
+      const note = notes.get(threadId);
+      if (!note?.host.isConnected || note.asleep) return null;
+      return note.box.getBoundingClientRect();
     },
     reveal(threadId: string): boolean {
       const note = notes.get(threadId);

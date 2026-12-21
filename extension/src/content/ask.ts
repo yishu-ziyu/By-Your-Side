@@ -372,6 +372,155 @@ async function handleChartMenuAction(
   syncChartMenu(answerMenu, chart, hasOther);
 }
 
+function createGooFilter(id: string): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '0');
+  svg.setAttribute('height', '0');
+  svg.style.position = 'absolute';
+  svg.setAttribute('aria-hidden', 'true');
+  const defs = document.createElementNS(ns, 'defs');
+  const filter = document.createElementNS(ns, 'filter');
+  filter.setAttribute('id', id);
+  const blur = document.createElementNS(ns, 'feGaussianBlur');
+  blur.setAttribute('in', 'SourceGraphic');
+  blur.setAttribute('stdDeviation', '5.5');
+  blur.setAttribute('result', 'b');
+  const matrix = document.createElementNS(ns, 'feColorMatrix');
+  matrix.setAttribute('in', 'b');
+  matrix.setAttribute('mode', 'matrix');
+  matrix.setAttribute('values', '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9');
+  matrix.setAttribute('result', 'g');
+  const comp = document.createElementNS(ns, 'feComposite');
+  comp.setAttribute('in', 'SourceGraphic');
+  comp.setAttribute('in2', 'g');
+  comp.setAttribute('operator', 'atop');
+  filter.append(blur, matrix, comp);
+  defs.append(filter);
+  svg.append(defs);
+  return svg;
+}
+
+function morphShellFrom(shell: HTMLElement, fromRect: DOMRect | null, fromRadius = '20px'): void {
+  if (!fromRect || fromRect.width < 12 || fromRect.height < 12) return;
+  if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (typeof shell.animate !== 'function') return;
+  const toRect = shell.getBoundingClientRect();
+  if (toRect.width < 12 || toRect.height < 12) return;
+  const dx = fromRect.left - toRect.left;
+  const dy = fromRect.top - toRect.top;
+  const sx = Math.max(0.12, Math.min(1.4, fromRect.width / toRect.width));
+  const sy = Math.max(0.10, Math.min(1.4, fromRect.height / toRect.height));
+  shell.animate(
+    [
+      { transformOrigin: 'top left', transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: fromRadius, opacity: 0.94 },
+      { transformOrigin: 'top left', transform: 'translate(0, 0) scale(1, 1)', borderRadius: '16px', opacity: 1 },
+    ],
+    { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+  );
+  for (const child of shell.children) {
+    if (!(child instanceof HTMLElement) || child.hidden || child.classList.contains('resize')) continue;
+    child.animate(
+      [
+        { opacity: 0, filter: 'blur(5px)', transform: 'translateY(4px)' },
+        { opacity: 1, filter: 'blur(0px)', transform: 'none' },
+      ],
+      { duration: 240, delay: 55, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' },
+    );
+  }
+}
+
+function morphGhost(root: ShadowRoot, fromRect: DOMRect, toRect: DOMRect, toRadius = '999px'): void {
+  if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (fromRect.width < 20 || fromRect.height < 20 || toRect.width < 8 || toRect.height < 8) return;
+  const ghost = document.createElement('div');
+  ghost.className = 'morph-ghost';
+  ghost.style.left = `${fromRect.left}px`;
+  ghost.style.top = `${fromRect.top}px`;
+  ghost.style.width = `${fromRect.width}px`;
+  ghost.style.height = `${fromRect.height}px`;
+  ghost.style.borderRadius = '16px';
+  root.append(ghost);
+  if (typeof ghost.animate !== 'function') {
+    ghost.remove();
+    return;
+  }
+  const dx = toRect.left - fromRect.left;
+  const dy = toRect.top - fromRect.top;
+  const sx = Math.max(0.08, Math.min(1.2, toRect.width / fromRect.width));
+  const sy = Math.max(0.08, Math.min(1.2, toRect.height / fromRect.height));
+  const anim = ghost.animate(
+    [
+      { transformOrigin: 'top left', transform: 'translate(0, 0) scale(1, 1)', borderRadius: '16px', opacity: 0.92 },
+      { transformOrigin: 'top left', transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: toRadius, opacity: 0 },
+    ],
+    { duration: 250, easing: 'cubic-bezier(0.32, 0, 0.2, 1)' },
+  );
+  anim.onfinish = () => ghost.remove();
+  anim.oncancel = () => ghost.remove();
+}
+
+function renderDeckBack(
+  deckBack: HTMLElement,
+  deckWrap: HTMLElement,
+  turns: ReadonlyArray<{ question: string; source?: { text: string } }>,
+  activeIndex: number,
+  actionName: (q: string) => string,
+  isPreset: (q: string) => boolean,
+  sourceOf: (i: number) => string,
+): void {
+  const hidden: Array<{ index: number; action: string; label: string }> = [];
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (i === activeIndex || hidden.length >= 2) continue;
+    const turn = turns[i]!;
+    const custom = !isPreset(turn.question);
+    const action = custom ? (turn.source ? '另选' : '追问') : actionName(turn.question);
+    const label = custom ? turn.question.replace(/\s+/g, ' ').trim() : sourceOf(i).replace(/\s+/g, ' ').trim();
+    hidden.push({ index: i, action, label });
+  }
+  const pad = hidden.length === 0 ? 0 : hidden.length === 1 ? 32 : 60;
+  deckWrap.style.setProperty('--deck-pad', `${pad}px`);
+  deckBack.hidden = hidden.length === 0;
+  if (!hidden.length) {
+    deckBack.replaceChildren();
+    return;
+  }
+  const nodes = hidden.map((item, pos) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'back-card';
+    card.dataset.depth = String(pos + 1);
+    card.dataset.act = 'pull-turn';
+    card.dataset.turn = String(item.index);
+    const num = document.createElement('span');
+    num.className = 'back-card-num';
+    num.textContent = String(item.index + 1);
+    const pill = document.createElement('span');
+    pill.className = 'back-card-pill';
+    const act = document.createElement('b');
+    act.textContent = item.action;
+    const quote = document.createElement('span');
+    quote.textContent = item.label;
+    pill.append(act, quote);
+    const hint = document.createElement('span');
+    hint.className = 'back-card-hint';
+    hint.textContent = '抽回';
+    card.append(num, pill, hint);
+    return card;
+  });
+  deckBack.replaceChildren(...nodes);
+}
+
+function syncCandidateBar(bar: HTMLElement, candidate: SelectionSnapshot | null): void {
+  bar.hidden = !candidate;
+  if (!candidate) return;
+  const label = bar.querySelector('span');
+  if (label) {
+    const clean = candidate.source.text.replace(/\s+/g, ' ').trim();
+    label.textContent = `已另选「${clean.length > 18 ? `${clean.slice(0, 18)}…` : clean}」· 发送将基于此处追问`;
+  }
+}
+
 function boot(): void {
   if (window !== window.top || document.contentType !== 'text/html' || installedAlready()) {
     return;
@@ -398,26 +547,32 @@ installPhase2Bridge();
     <section class="surface" role="dialog" aria-label="划词阅读" hidden>
       <div class="bar" role="toolbar" aria-label="划词"><button class="ctx" hidden></button><button class="ask" data-act="ask">问这段</button><button data-act="explain">解释</button><button data-prompt="translate">翻译</button><button class="point-more" type="button" hidden>+ 再指一处</button><span class="sep" aria-hidden="true"></span><button class="icon more" data-act="more" data-tip="更多问法" aria-label="更多问法" aria-haspopup="menu" aria-expanded="false"></button><button class="icon dismiss" data-act="dismiss" data-tip="关闭" aria-label="关闭"></button></div>
       <div class="bar-tip" id="toolbar-tip" role="tooltip" hidden></div>
-      <div class="head" hidden><strong class="title"></strong><button class="icon small" data-act="close" aria-label="收起" title="收起"></button></div>
-      <div class="messages" tabindex="0" aria-label="阅读问答" hidden></div>
-      <div class="foot" hidden><span class="grow"></span><button type="button" class="icon" data-act="copy" aria-label="复制" title="复制"></button><button type="button" class="icon" data-act="speak" aria-label="朗读" title="朗读" hidden></button><button type="button" class="icon" data-act="answer-more" hidden aria-label="更多回答操作" title="更多回答操作" aria-haspopup="menu" aria-expanded="false"></button><button type="button" class="handoff" data-act="handoff" aria-label="继续聊天" title="继续聊天"></button></div>
-      <div class="error" role="status" hidden></div>
-      <form class="composer" hidden><textarea rows="1" maxlength="2000" aria-label="关于这段继续提问" placeholder="问这段…"></textarea><button type="button" class="depth" data-act="depth" aria-pressed="false" title="换成深度回答">快速回答</button><button class="send" type="submit" aria-label="发送问题" title="发送问题"></button></form>
-      <div class="chips" role="group" aria-label="常用问题" hidden>${QUICK_QUESTIONS.map(prompt => `<button type="button" data-ask="${prompt.question}">${prompt.label}</button>`).join('')}</div>
-      <div class="resize" title="拖动调整大小，双击恢复" aria-hidden="true"></div>
+      <div class="deck-wrap">
+        <div class="deck-back" hidden></div>
+        <div class="card-shell">
+          <div class="head" hidden><span class="turn-count" hidden></span><button type="button" class="anchor-pill" data-act="source-turn" data-turn="0" title="点击定位回原文"><strong class="title"></strong><span class="anchor-quote"></span></button><div class="head-acts"><button type="button" class="icon" data-act="copy" aria-label="复制" title="复制" hidden></button><button type="button" class="icon" data-act="speak" aria-label="朗读" title="朗读" hidden></button><button type="button" class="handoff" data-act="handoff" aria-label="继续聊天" title="继续聊天" hidden></button><button type="button" class="icon" data-act="answer-more" hidden aria-label="更多回答操作" title="更多回答操作" aria-haspopup="menu" aria-expanded="false"></button><button class="icon small" data-act="close" aria-label="收起" title="收起"></button></div></div>
+          <div class="messages" tabindex="0" aria-label="阅读问答" hidden></div>
+          <div class="error" role="status" hidden></div>
+          <div class="candidate-bar" hidden><span></span><button type="button" data-act="clear-candidate">取消</button></div>
+          <form class="composer" hidden><textarea rows="1" maxlength="2000" aria-label="关于这段继续提问" placeholder="问这段…"></textarea><button type="button" class="depth" data-act="depth" aria-pressed="false" title="换成深度回答">快速回答</button><button class="send" type="submit" aria-label="发送问题" title="发送问题"></button></form>
+          <div class="chips" role="group" aria-label="常用问题" hidden>${QUICK_QUESTIONS.map(prompt => `<button type="button" data-ask="${prompt.question}">${prompt.label}</button>`).join('')}</div>
+          <div class="resize" title="拖动调整大小，双击恢复" aria-hidden="true"></div>
+        </div>
+      </div>
       <span class="tail" aria-hidden="true"></span>
     </section>
     <div class="menu" role="menu" aria-label="更多问法" hidden>${MENU_PROMPTS.map(prompt => `<button class="menu-action" role="menuitem" data-prompt="${prompt.id}"><span class="menu-action-icon" data-glyph="${prompt.id}" aria-hidden="true"></span><span>${prompt.label}</span></button>`).join('')}<div class="rule" role="separator"></div><button class="menu-action" role="menuitem" data-act="teach"><span class="menu-action-icon menu-teach-icon" aria-hidden="true"></span><span>教我一步步操作</span></button><button class="menu-action" role="menuitem" data-act="transfer"><span class="menu-action-icon menu-transfer-icon" aria-hidden="true"></span><span>在侧栏打开</span></button><button class="menu-action" role="menuitem" data-act="copy-selection"><span class="menu-action-icon menu-copy-icon" aria-hidden="true"></span><span>复制原文</span><span class="menu-kbd" aria-hidden="true">${COPY_SHORTCUT}</span></button><button class="menu-action" role="menuitem" data-act="read-selection" hidden><span class="menu-action-icon menu-read-icon" aria-hidden="true"></span><span>朗读这段</span></button><div class="rule" role="separator"></div><div class="menu-mute-row" role="group" aria-label="不再自动显示"><span class="menu-mute-label">不再弹出</span><span class="menu-mute-actions"><button role="menuitem" data-act="mute-page" title="此页不再自动显示" aria-label="此页不再自动显示">此页</button><button role="menuitem" data-act="mute-all" title="所有网页不再自动显示" aria-label="所有网页不再自动显示">全部</button></span></div></div>
     <div class="menu answer-menu" role="menu" aria-label="更多回答操作" hidden><div class="answer-menu-chart" hidden><div class="menu-label">图型</div><button role="menuitemradio" data-act="chart-mode" data-mode="bar">柱状图</button><button role="menuitemradio" data-act="chart-mode" data-mode="hbar">横向条形图</button><button role="menuitemradio" data-act="chart-mode" data-mode="line">折线图</button><button role="menuitemcheckbox" data-act="chart-sort">按值降序</button><div class="rule" role="separator"></div><button role="menuitem" data-act="chart-copy">复制图片</button><button role="menuitem" data-act="chart-csv">导出 CSV</button><div class="rule answer-menu-chart-rule" role="separator"></div></div><button role="menuitem" data-act="deep">用深度回答重答</button><button role="menuitem" data-act="details">收起回答</button></div>
     <div class="link" aria-hidden="true" hidden></div>
-    <button class="restore" data-act="restore" hidden>继续阅读</button>`;
+    <div class="restore-wrap" hidden><button class="restore" data-act="restore" aria-label="继续阅读"><span class="restore-goo" aria-hidden="true"><span class="restore-goo-orb"></span><span class="restore-goo-pill"></span></span><span class="restore-fg"><span class="restore-text">继续阅读</span><span class="restore-orb" aria-hidden="true"></span></span></button></div>`;
+  root.prepend(createGooFilter('bys-goo'));
   document.documentElement.append(host);
   const el = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
 
   el('[data-act="more"]').append(icon(Ellipsis));
   el('[data-act="close"]').append(icon(X));
   el('[data-act="answer-more"]').append(icon(Ellipsis));
-  el('[data-act="handoff"]').replaceChildren(icon(PanelRight), document.createTextNode('继续聊天'));
+  el('[data-act="handoff"]').replaceChildren(icon(PanelRight), document.createTextNode('侧栏'));
   el('.answer-menu [data-act="deep"]').prepend(icon(Sparkles));
   el('[data-act="dismiss"]').append(icon(X));
   el('[data-act="copy"]').prepend(icon(Copy));
@@ -432,8 +587,12 @@ installPhase2Bridge();
     if (id in PROMPT_ICONS) glyph.append(icon(PROMPT_ICONS[id]));
   }
 
-  const notes = installPageNotes({ blockOf: contentBlockOf, gutterBlank: (block, region) => gutterBlank(host, block, region), fade: fadeNewWords, wake: (kept, range) => void wake(kept, range).catch(err => report(plainError(err, '这一步没有成功，请再试一次。'))) });
+  const notes = installPageNotes({ blockOf: contentBlockOf, gutterBlank: (block, region) => gutterBlank(host, block, region), fade: fadeNewWords, wake: (kept, range, originRect) => void wake(kept, range, originRect).catch(err => report(plainError(err, '这一步没有成功，请再试一次。'))) });
   const surface = el('.surface');
+  const deckWrap = el('.deck-wrap');
+  const deckBack = el('.deck-back');
+  const cardShell = el('.card-shell');
+  const candidateBar = el('.candidate-bar');
   const bar = el('.bar');
   const barTip = el('.bar-tip');
   const head = el('.head');
@@ -457,7 +616,7 @@ installPhase2Bridge();
   const messages = el('.messages');
   const input = el<HTMLTextAreaElement>('textarea');
   const submit = el<HTMLButtonElement>('.send');
-  const restore = el('.restore');
+  const restore = el('.restore-wrap');
   const error = el('.error');
   const reader = createReadAloud(root);
   let barTipTimer: ReturnType<typeof setTimeout> | undefined;
@@ -471,12 +630,22 @@ installPhase2Bridge();
   const isCard = () => surfaceMode === "card";
   const isVisible = () => !surface.hidden;
   let sending = false;
+  let expectingTurn = false;
   let pageMuted = false;
   let selectionVersion = 0;
   let lastFocus: HTMLElement | null = null;
   let pageUrl = location.href;
   let renderedThread = '';
   let renderedTurns = 0;
+  let activeTurnIndex = 0;
+  let pendingMorph: { rect: DOMRect; radius: string } | null = null;
+
+  function flushPendingMorph(): void {
+    if (!pendingMorph || !isVisible() || !isCard()) return;
+    const { rect, radius } = pendingMorph;
+    pendingMorph = null;
+    morphShellFrom(cardShell, rect, radius);
+  }
 
   const answers: Array<{
     turn: HTMLElement;
@@ -559,6 +728,7 @@ installPhase2Bridge();
   let appliedSize: (ReadingCardSize & { fixedHeight: boolean }) | null = null;
   type PointerOrigin = { pointerId: number; startX: number; startY: number; left: number; top: number; moved: boolean };
   let gesture: (PointerOrigin & ({ kind: "drag" } | { kind: "resize"; width: number; height: number })) | null = null;
+  let swallowDragClick = false;
   const highlightName = `by-your-side-reading`;
 
   const highlights = (CSS as typeof CSS & {
@@ -570,8 +740,9 @@ installPhase2Bridge();
   }).Highlight;
 
   const highlightStyle = document.createElement('style');
-  const markInk = 'rgba(242, 196, 56, .46)';
-  highlightStyle.textContent = `::highlight(${highlightName}) { background: ${markInk}; color: inherit; } ::highlight(${NOTE_HIGHLIGHT}) { text-decoration: underline; text-decoration-color: ${markInk}; text-decoration-thickness: 3px; text-underline-offset: 3px; }`;
+  const markInk = 'rgba(45, 74, 134, .18)';
+  const noteInk = 'rgba(45, 74, 134, .46)';
+  highlightStyle.textContent = `::highlight(${highlightName}) { background: ${markInk}; color: inherit; } ::highlight(${NOTE_HIGHLIGHT}) { text-decoration: underline; text-decoration-color: ${noteInk}; text-decoration-thickness: 2px; text-underline-offset: 4px; }`;
   document.documentElement.append(highlightStyle);
 
   const report = (message = '', informational = false) => {
@@ -686,7 +857,7 @@ installPhase2Bridge();
     const last = lines.at(-1) ?? r;
     const reference = { getBoundingClientRect: () => r, getClientRects: () => lines.length ? lines : [r] };
 
-    if (!isCard() || (!record?.turns.length && !awaitingVoiceAnswer())) {
+    if (!isCard() || (!record?.turns.length && !awaitingVoiceAnswer() && !expectingTurn)) {
       if (!manualSize) surface.style.maxHeight = '';
       const box = surface.getBoundingClientRect();
       const above = first.top - LENS_GAP - box.height >= margin;
@@ -704,6 +875,7 @@ installPhase2Bridge();
         surface.dataset.tail = above ? 'down' : 'up';
         surface.style.setProperty('--tail-x', `${clamp(center - x, 18, box.width - 18)}px`);
         surface.style.setProperty('--origin', `${clamp(center - x, 18, box.width - 18)}px ${above ? 'bottom' : 'top'}`);
+        flushPendingMorph();
       });
       return;
     }
@@ -718,6 +890,7 @@ installPhase2Bridge();
       surface.style.left = `${innerWidth - box.width - margin}px`;
       surface.style.top = `${margin}px`;
       surface.style.setProperty('--origin', 'right top');
+      flushPendingMorph();
       return;
     }
 
@@ -754,6 +927,7 @@ installPhase2Bridge();
         link.style.top = `${lineY}px`;
         link.style.width = `${BESIDE_GAP - LINK_INSET}px`;
       }
+      flushPendingMorph();
       return;
     }
 
@@ -780,6 +954,7 @@ installPhase2Bridge();
       surface.style.left = `${x}px`;
       surface.style.top = `${clamp(y, margin, Math.max(margin, innerHeight - height - margin))}px`;
       surface.style.setProperty('--origin', side === 'above' ? 'bottom center' : 'top center');
+      flushPendingMorph();
     });
   }
 
@@ -845,14 +1020,23 @@ installPhase2Bridge();
   function hide(): void {
     const restoreFocus = Boolean(root.activeElement);
     const shown = isVisible() && isCard();
+    const fromRect = shown ? cardShell.getBoundingClientRect() : null;
     rememberDraft();
     hideBarTip();
     closeMenu();
     cardPositionVersion++;
+    pendingMorph = null;
+    expectingTurn = false;
     surface.hidden = true;
     link.hidden = true;
     const kept = shown && !!record && !record.turns.some(turn => CONTEXT_ACTIONS.some(action => action.attach && action.question === turn.question)) && notes.keep(record, snapshot?.range ?? null);
-    restore.hidden = kept || !record?.turns.length;
+    if (shown) {
+      restore.hidden = kept || !record?.turns.length;
+    }
+    if (fromRect) {
+      const targetRect = kept && record ? notes.rectOf(record.threadId) : (!restore.hidden ? el('.restore-orb').getBoundingClientRect() : null);
+      if (targetRect) morphGhost(root, fromRect, targetRect, kept ? '12px' : '999px');
+    }
     highlights?.delete(highlightName);
     clearPointedHighlight?.();
     candidate = null;
@@ -867,14 +1051,19 @@ installPhase2Bridge();
   }
 
   function startDrag(event: PointerEvent): void {
-    if (event.button !== 0 || !isCard() || gesture || (event.target as Element).closest('button')) return;
+    if (event.button !== 0 || !isCard() || gesture || (event.target as Element).closest('.head-acts button')) return;
 
     const box = surface.getBoundingClientRect();
     gesture = { kind: "drag", pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, left: box.left, top: box.top, moved: false };
-    surface.classList.add('dragging');
-    surface.classList.remove('glide', 'receding');
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    event.preventDefault();
+    if (!(event.target as Element).closest('button')) {
+      surface.classList.add('dragging');
+      surface.classList.remove('glide', 'receding');
+      head.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }
+    window.addEventListener('pointermove', moveDrag, true);
+    window.addEventListener('pointerup', endDrag, true);
+    window.addEventListener('pointercancel', endDrag, true);
   }
 
   function moveDrag(event: PointerEvent): void {
@@ -885,7 +1074,12 @@ installPhase2Bridge();
 
     if (!gesture.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
 
-    gesture.moved = true;
+    if (!gesture.moved) {
+      gesture.moved = true;
+      surface.classList.add('dragging');
+      surface.classList.remove('glide', 'receding');
+      try { head.setPointerCapture(event.pointerId); } catch {  }
+    }
     manualPos = { left: gesture.left + dx, top: gesture.top + dy };
     position();
   }
@@ -893,8 +1087,16 @@ installPhase2Bridge();
   function endDrag(event: PointerEvent): void {
     if (gesture?.kind !== "drag" || event.pointerId !== gesture.pointerId) return;
 
+    const moved = gesture.moved;
     gesture = null;
     surface.classList.remove('dragging');
+    window.removeEventListener('pointermove', moveDrag, true);
+    window.removeEventListener('pointerup', endDrag, true);
+    window.removeEventListener('pointercancel', endDrag, true);
+    if (moved) {
+      swallowDragClick = true;
+      setTimeout(() => { swallowDragClick = false; }, 0);
+    }
   }
 
   function startResize(event: PointerEvent): void {
@@ -1003,9 +1205,10 @@ installPhase2Bridge();
 
   function render(): void {
     const turns = record?.turns ?? [];
+    if (turns.length > 0) expectingTurn = false;
     const waiting = awaitingVoiceAnswer();
-    const answering = isCard() && (turns.length > 0 || waiting);
-    const composing = isCard() && !turns.length && !waiting;
+    const answering = isCard() && (turns.length > 0 || waiting || expectingTurn);
+    const composing = isCard() && !answering;
     if (isCard()) hideBarTip();
     surface.classList.toggle('expanded', isCard());
     surface.classList.toggle('composing', composing);
@@ -1013,14 +1216,18 @@ installPhase2Bridge();
     el('.bar').hidden = isCard();
     el('.head').hidden = !isCard();
     const hasAnswer = turns.some(turn => turn.answer.trim());
-    el('.foot').hidden = !isCard() || !hasAnswer;
-    for (const action of ['copy', 'handoff']) el(`[data-act="${action}"]`).hidden = !hasAnswer;
+    const activeTurn = turns[activeTurnIndex] ?? turns.at(-1);
+    const activeExtra = answers[activeTurnIndex]?.extra;
+    const isEventOnly = Boolean(activeExtra?.settle);
+    el('[data-act="copy"]').hidden = !hasAnswer || isEventOnly;
+    el('[data-act="handoff"]').hidden = !hasAnswer;
     el('[data-act="read-selection"]').hidden = !aloudEnabled;
-    el('[data-act="speak"]').hidden = !hasAnswer || !aloudEnabled;
-    answerMore.hidden = !hasAnswer;
+    el('[data-act="speak"]').hidden = !hasAnswer || !aloudEnabled || isEventOnly;
+    answerMore.hidden = !hasAnswer || isEventOnly;
     messages.hidden = !answering;
     surface.classList.toggle('live', turns.some(turn => turn.state === 'pending' || turn.state === 'streaming') || waiting);
-    el('.composer').hidden = !isCard();
+    el('.composer').hidden = !isCard() || isEventOnly;
+    syncCandidateBar(candidateBar, isCard() && !isEventOnly ? candidate : null);
     el('.chips').hidden = !composing;
     const fitting = isCard() || !snapshot ? undefined : CONTEXT_ACTIONS.find(action => action.fits(snapshot!.source.text, judged.get(snapshot!.source.text) ?? 'none'));
     const ctx = el('.ctx');
@@ -1034,6 +1241,8 @@ installPhase2Bridge();
     }
 
     if (!isCard()) {
+      deckBack.hidden = true;
+      deckWrap.style.setProperty('--deck-pad', '0px');
       position();
 
       return;
@@ -1047,7 +1256,12 @@ installPhase2Bridge();
       deepTurns.clear();
       renderedThread = record?.threadId ?? '';
       renderedTurns = 0;
+      activeTurnIndex = Math.max(0, turns.length - 1);
     }
+    if (turns.length > renderedTurns) {
+      activeTurnIndex = turns.length - 1;
+    }
+    activeTurnIndex = clamp(activeTurnIndex, 0, Math.max(0, turns.length - 1));
 
     const corrected = record?.correctedTurns ?? [];
     const lastIndex = turns.length - 1;
@@ -1076,8 +1290,9 @@ installPhase2Bridge();
       }
 
       const item = answers[index]!;
-      const showsSource = !item.extra?.replacesQuote && (index === 0 || (several && !!turn.source));
-      setSourceQuote(item.turn, showsSource ? sources[index]! : '', index);
+      item.turn.dataset.inactive = index === activeTurnIndex || waiting ? '0' : '1';
+      if (waiting) item.turn.dataset.inactive = '1';
+      setSourceQuote(item.turn, '', index);
       const fixed = corrected.includes(index);
       item.question.replaceChildren(...turn.spoken ? [icon(Mic, { 'aria-label': '说的' })] : [], questionLabel(turn.question));
       item.question.hidden = index === 0 && preset(turn.question) && !corrected.includes(index);
@@ -1144,27 +1359,36 @@ installPhase2Bridge();
         else if (interrupted) say('已停在这里，按新要求接着答');
         else if (turn.state === 'stopped') say('已中止，内容已保留');
 
-        if (hasDetails && index !== lastIndex) parts.push(metaButton(item.detailed ? '收起' : '展开全文', 'details', index));
-
         if (index === lastIndex && (turn.state === 'error' || turn.state === 'stopped')) parts.push(metaButton('重试', 'retry', index));
 
 
         item.meta.replaceChildren(...parts);
       }
-      if (index === lastIndex) {
-        syncAnswerMenu(answerMenu, answerMore, latestChartOf(answers), { index, detailed: item.detailed, hasDetails, done, deep, sending });
+      if (index === activeTurnIndex) {
+        syncAnswerMenu(answerMenu, answerMore, item.extra?.chart ?? latestChartOf(answers), { index, detailed: item.detailed, hasDetails, done, deep, sending });
+        if (item.extra?.settle) answerMore.hidden = true;
       }
     }
 
     renderedTurns = turns.length;
     renderWaitingTurn(several && waitingSource !== sources.at(-1) ? waitingSource! : '');
+    renderDeckBack(deckBack, deckWrap, turns, activeTurnIndex, actionName, preset, sourceOf);
 
     if (atBottom) {
       messages.scrollTop = messages.scrollHeight;
     }
 
-    const latestQuestion = turns.at(-1)?.question ?? '';
-    el('.title').textContent = actionName(latestQuestion);
+    const shownTurn = turns[activeTurnIndex] ?? turns.at(-1);
+    const shownQuestion = shownTurn?.question ?? '';
+    el('.title').textContent = actionName(shownQuestion);
+    const anchorQuote = (turns.length ? sourceOf(activeTurnIndex) : snapshot?.source.text ?? '').replace(/\s+/g, ' ').trim();
+    el('.anchor-quote').textContent = anchorQuote;
+    const anchorPill = el<HTMLButtonElement>('.anchor-pill');
+    anchorPill.dataset.turn = String(activeTurnIndex);
+    anchorPill.title = anchorQuote ? `点击定位回原文：${anchorQuote.slice(0, 120)}` : '点击定位回原文';
+    const turnCount = el('.turn-count');
+    turnCount.hidden = turns.length <= 1;
+    turnCount.textContent = `${activeTurnIndex + 1}/${turns.length}`;
     const busy = readingBusy(record);
     const stops = busy && !input.value.trim();
     const label = stops ? '停止回答' : busy ? '停止这条回答，按新问题重新回答' : '发送问题';
@@ -1172,13 +1396,13 @@ installPhase2Bridge();
     submit.setAttribute('aria-label', label);
     submit.title = label;
     submit.disabled = sending || (!busy && !input.value.trim());
-    input.placeholder = turns.length ? '继续提问…' : '输入问题…';
+    input.placeholder = candidate ? '基于另选的原文继续提问…' : turns.length ? '继续提问…' : '输入问题…';
     const handoff = el<HTMLButtonElement>('[data-act="handoff"]');
     handoff.disabled = busy || sending;
-    const handoffLabel = record?.transferredConversationId ? '回到侧栏' : '继续聊天';
+    const handoffLabel = record?.transferredConversationId ? '回侧栏' : '侧栏';
     handoff.replaceChildren(icon(PanelRight), document.createTextNode(handoffLabel));
     handoff.setAttribute('aria-label', handoffLabel);
-    handoff.title = handoffLabel;
+    handoff.title = record?.transferredConversationId ? '回到侧栏会话' : '带上下文去侧栏继续聊天';
     const depth = el<HTMLButtonElement>('.depth');
     depth.textContent = typedDepth === 'deep' ? '深度回答' : '快速回答';
     depth.setAttribute('aria-pressed', String(typedDepth === 'deep'));
@@ -1264,11 +1488,12 @@ installPhase2Bridge();
     if (pendingTurn.parentElement !== messages || pendingTurn !== messages.lastElementChild) messages.append(pendingTurn);
   }
 
-  function openReading(keyboard = false): Promise<void> {
+  function openReading(keyboard = false, immediate = false): Promise<void> {
     if (!snapshot) {
       return Promise.resolve();
     }
 
+    const fromRect = isVisible() && !isCard() ? surface.getBoundingClientRect() : null;
     const version = selectionVersion;
     const source = snapshot.source;
     rememberDraft();
@@ -1276,6 +1501,8 @@ installPhase2Bridge();
     report();
     record = undefined;
     surfaceMode = "card";
+    expectingTurn = immediate;
+    pendingMorph = fromRect ? { rect: fromRect, radius: '999px' } : null;
     pinned = false;
     side = null;
     manualPos = null;
@@ -1284,8 +1511,14 @@ installPhase2Bridge();
     input.value = '';
     render();
 
-    if (isVisible()) animate('morph');
-    else show(keyboard);
+    if (!fromRect) {
+      if (isVisible()) animate('morph');
+      else show(keyboard);
+    } else {
+      surface.hidden = false;
+      restore.hidden = true;
+      position();
+    }
     highlight();
     input.focus({ preventScroll: true });
 
@@ -1602,7 +1835,7 @@ installPhase2Bridge();
     return true;
   }
 
-  async function wake(kept: ReadingRecord, range: Range): Promise<void> {
+  async function wake(kept: ReadingRecord, range: Range, originRect?: DOMRect): Promise<void> {
     if (isVisible()) hide();
     const threadId = kept.threadId;
     const restored = await rpc('reading_get', { threadId }).catch(() => null);
@@ -1610,6 +1843,7 @@ installPhase2Bridge();
     if (!restored?.record) {
       selectionVersion++;
       snapshot = { source: kept.source, range, rect: range.getBoundingClientRect() };
+      pendingMorph = originRect ? { rect: originRect, radius: '12px' } : null;
       await openReading();
 
       return;
@@ -1620,12 +1854,15 @@ installPhase2Bridge();
     selectionVersion++;
     snapshot = { source: latest ? { ...record!.source, ...latest } : record!.source, range, rect: range.getBoundingClientRect() };
     surfaceMode = "card";
+    pendingMorph = originRect ? { rect: originRect, radius: '12px' } : null;
     pinned = false;
     side = null;
     manualPos = null;
     notes.sleep(threadId);
     render();
-    show();
+    surface.hidden = false;
+    restore.hidden = true;
+    position();
     highlight();
   }
 
@@ -1672,6 +1909,7 @@ installPhase2Bridge();
   }
 
   root.addEventListener('click', event => {
+    if (swallowDragClick) return;
     const target = (event.target as Element).closest<HTMLElement>('[data-act],[data-ask],[data-prompt]');
 
     if (!target) {
@@ -1689,14 +1927,14 @@ installPhase2Bridge();
 
         if (!isCard() && isReadingTranslation(quick) && await inPage(quick)) return;
 
-        if (!isCard()) await openReading();
+        if (!isCard()) await openReading(false, true);
         await typed(quick, 'fast');
       }
       else if (action === 'ask') {
         await openReading();
       }
       else if (action === 'explain') {
-        const opened = openReading();
+        const opened = openReading(false, true);
         await opened;
         await typed(EXPLAIN_PROMPT, 'fast');
       }
@@ -1720,7 +1958,7 @@ installPhase2Bridge();
         hide();
       }
       else if (action === 'copy-selection' || action === 'copy') {
-        const text = action === 'copy' ? answers.at(-1)?.node.innerText ?? '' : snapshot?.source.text ?? '';
+        const text = action === 'copy' ? (answers[activeTurnIndex] ?? answers.at(-1))?.node.innerText ?? '' : snapshot?.source.text ?? '';
 
         await navigator.clipboard.writeText(text);
         flash(target);
@@ -1728,7 +1966,7 @@ installPhase2Bridge();
         if (action === 'copy-selection') setTimeout(hide, 500);
       }
       else if (action === 'speak') {
-        const text = answers.at(-1)?.node.innerText ?? '';
+        const text = (answers[activeTurnIndex] ?? answers.at(-1))?.node.innerText ?? '';
 
         if (text) await reader.start(text, null);
       }
@@ -1744,7 +1982,25 @@ installPhase2Bridge();
         hide();
         await chrome.storage.local.set({ [SELECTION_BAR_KEY]: false });
       }
+      else if (action === 'pull-turn') {
+        activeTurnIndex = Number(target.dataset.turn);
+        render();
+        if (typeof matchMedia === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches && typeof cardShell.animate === 'function') {
+          cardShell.animate(
+            [
+              { transform: 'translateY(-6px) scale(.985)', opacity: 0.88 },
+              { transform: 'none', opacity: 1 },
+            ],
+            { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          );
+        }
+      }
+      else if (action === 'clear-candidate') {
+        candidate = null;
+        render();
+      }
       else if (action === 'restore') {
+        const fromRect = el('.restore-orb').getBoundingClientRect();
         const restored = await rpc('reading_get');
 
         if (!restored.record) {
@@ -1755,8 +2011,11 @@ installPhase2Bridge();
         const latest = [...record!.turns].reverse().find(turn => turn.source)?.source;
         snapshot ??= { source: latest ? { ...record!.source, ...latest } : record!.source, range: null, rect: new DOMRect(innerWidth - 400, 80, 0, 0) };
         surfaceMode = "card";
+        pendingMorph = { rect: fromRect, radius: '999px' };
         render();
-        show();
+        surface.hidden = false;
+        restore.hidden = true;
+        position();
         highlight();
       }
       else if (action === 'details') {
@@ -1941,6 +2200,11 @@ installPhase2Bridge();
     if (isVisible() && isCard() && record?.turns.length) {
       if (next) {
         candidate = !sameSelection(next, snapshot) ? next : null;
+        if (candidate) {
+          clearTimeout(quietTimer);
+          quiet = false;
+          surface.classList.remove('receding');
+        }
         render();
       }
 
