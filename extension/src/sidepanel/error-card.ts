@@ -293,50 +293,58 @@ export function mountErrorCards(host: ErrorCardHost) {
       close();
     });
 
-    input.addEventListener("input", () => { save.disabled = input.value.trim() !== tested || !tested; });
+    input.addEventListener("input", () => {
+      tested = "";
+      status.textContent = "";
+      save.disabled = !input.value.trim();
+    });
     sheet.querySelector(".key-sheet-link")!.addEventListener("click", () => void chrome.runtime.openOptionsPage());
     sheet.querySelector("#key-sheet-close")!.addEventListener("click", close);
-    test.addEventListener("click", async () => {
+    const run = async (shouldSave: boolean) => {
       const key = input.value.trim();
-
-      if (!key) { status.dataset.tone = "err"; status.textContent = "先粘贴新密钥。";
-
- return; }
-
-      test.disabled = true;
-      save.disabled = true;
-      status.dataset.tone = "";
-      status.textContent = "正在测试…";
-      const target = await targetPromise.catch(() => null);
-      const result = target && ownsCard() ? await host.testKey(key, target).catch((): KeyTestResult => ({ ok: false, reason: "测试没有完成，再试一次。" })) : { ok: false, reason: "无法核对原连接，请到设置里检查。" };
-      test.disabled = false;
-
-      if (result.ok && input.value.trim() === key && ownsCard()) {
-        tested = key;
-        save.disabled = false;
-        status.dataset.tone = "ok";
-        status.replaceChildren(icon(Check), document.createTextNode(`连上了 · ${(result.ms ?? 0) < 1000 ? "不到 1 秒" : `${((result.ms ?? 0) / 1000).toFixed(1)} 秒`}`));
-
+      if (!key) {
+        status.dataset.tone = "err";
+        status.textContent = "先粘贴新密钥。";
         return;
       }
-
-      tested = "";
-      status.dataset.tone = "err";
-      status.textContent = `连接失败：${plainError(result.reason, "再试一次。")}`;
-
-    });
-    save.addEventListener("click", async () => {
-      const key = tested;
-
-      if (!key) return;
-      save.disabled = true;
-      const target = await targetPromise.catch(() => null);
-      const saved = target && ownsCard() && await host.saveKey(target, key, () => ownsCard()).catch(() => false);
-      if (!saved || !target) { tested = ""; status.dataset.tone = "err"; status.textContent = "无法确认密钥是否保存，请到设置核对后再继续。"; return; }
-      close();
-      if (!ownsCard()) return;
-      recover("已换密钥", key, false, target);
-    });
+      const current = () => sheet.isConnected && sheet.classList.contains("is-open") && ownsCard() && input.value.trim() === key;
+      input.readOnly = test.disabled = save.disabled = true;
+      try {
+        const target = await targetPromise.catch(() => null);
+        if (!current()) return;
+        if (!shouldSave || tested !== key) {
+          tested = "";
+          status.dataset.tone = "";
+          status.textContent = "正在测试…";
+          const result = target ? await host.testKey(key, target).catch((): KeyTestResult => ({ ok: false, reason: "测试没有完成，再试一次。" })) : { ok: false, reason: "无法核对原连接，请到设置里检查。" };
+          if (!current()) return;
+          if (!result.ok) {
+            status.dataset.tone = "err";
+            status.textContent = `连接失败：${plainError(result.reason, "再试一次。")}`;
+            return;
+          }
+          tested = key;
+          status.dataset.tone = "ok";
+          status.replaceChildren(icon(Check), document.createTextNode(`连上了 · ${(result.ms ?? 0) < 1000 ? "不到 1 秒" : `${((result.ms ?? 0) / 1000).toFixed(1)} 秒`}`));
+        }
+        if (!shouldSave || !target) return;
+        const saved = await host.saveKey(target, key, current).catch(() => false);
+        if (!current()) return;
+        if (!saved) {
+          tested = "";
+          status.dataset.tone = "err";
+          status.textContent = "无法确认密钥是否保存，请到设置核对后再继续。";
+          return;
+        }
+        close();
+        recover("已换密钥", key, false, target);
+      } finally {
+        input.readOnly = test.disabled = false;
+        save.disabled = !tested;
+      }
+    };
+    test.addEventListener("click", () => void run(false));
+    save.addEventListener("click", () => void run(true));
     host.app.append(sheet);
     requestAnimationFrame(() => { sheet.classList.add("is-open"); input.focus(); });
   }
