@@ -25,7 +25,7 @@ const model = await startScriptedModel([
   {
     match: "等待任务结束",
     steps: [
-      { text: "我会先查看当前标签页，再继续处理。", thenTool: { name: "tabs", args: { action: "list" } } },
+      { text: "我会先打开新标签页，再继续处理。", thenTool: { name: "tabs", args: { action: "open" } } },
       { tool: { name: "send_user_message", args: { kind: "ack", content: "好的，正在整理标签页信息。" } } },
       { text: "任务已经完成" },
     ],
@@ -262,7 +262,7 @@ try {
   await until(async () => await rp.evaluate(panel, `(() => {
     const opening = document.querySelector('#messages .opening-line');
     const ack = document.querySelector('#messages .msg.assistant[data-delivery-kind="ack"]');
-    return !!(opening && opening.textContent?.includes('查看当前标签页') && ack && ack.textContent?.includes('整理标签页信息'));
+    return !!(opening && opening.textContent?.includes('打开新标签页') && ack && ack.textContent?.includes('整理标签页信息'));
   })()`) || undefined, 15000, "运行中出现开场白与开工确认");
   await sleep(300);
   await hoverElement(panel, "#messages .opening-line", 0);
