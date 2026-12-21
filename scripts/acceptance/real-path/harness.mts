@@ -38,6 +38,16 @@ export function siteAddress(server: { address(): AddressInfo | string | null }):
 
 export const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
+export const PANEL_READY_EXPRESSION = 'document.readyState === "complete" && !!globalThis.chrome?.storage?.local && document.querySelector("#conversation-new")?.disabled === false && document.querySelector("#send-btn")?.disabled === false';
+
+export function waitForPanelReady(
+  evaluate: (sessionId: string, expression: string) => Promise<unknown>,
+  sessionId: string,
+  timeoutMs = 60_000,
+): Promise<unknown> {
+  return until(async () => (await evaluate(sessionId, PANEL_READY_EXPRESSION)) || undefined, timeoutMs, "侧栏加载并连接就绪");
+}
+
 export async function until<T>(read: () => Promise<T | null | undefined | false>, ms: number, label: string, intervalMs = 250): Promise<T> {
   const deadline = Date.now() + ms;
 
@@ -132,7 +142,7 @@ function browserControls(cdp: ReturnType<typeof createCdp>, id: string) {
     const session = await attach(panel.targetId);
 
     try {
-      await until(async () => await evaluate(session, 'document.readyState === "complete" && !!globalThis.chrome?.storage?.local && document.querySelector("#conversation-new")?.disabled === false && document.querySelector("#send-btn")?.disabled === false'), 60_000, "侧栏加载并连接就绪");
+      await waitForPanelReady(evaluate, session, 60_000);
     } finally {
       await detach(session);
     }

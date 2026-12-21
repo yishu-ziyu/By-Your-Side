@@ -3,6 +3,8 @@ import { CONTINUATION_KEY, PROGRAM_OBSERVATION_KEY } from '../../../shared/task-
 import { SELF_USE_KEY, selfUseActive } from "./self-use.js";
 import { parseTranslationStyle, TRANSLATION_STYLE_KEY, translationStyleText } from "../../../shared/translation-style.js";
 
+export const OPEN_THREADS_KEY = "sideagent_open_threads";
+
 export const CORE_SETTING_KEYS = [SELF_USE_KEY, MINI_APPS_KEY, TRANSLATION_STYLE_KEY, CONTINUATION_KEY, PROGRAM_OBSERVATION_KEY];
 
 let pushed: Record<string, unknown> = {};

@@ -22,6 +22,7 @@
   --e-sweep: cubic-bezier(0.4, 0, 0.2, 1);
 
   --m-starter-glow: 900ms;
+  --m-spin: 900ms;
   --m-starter-glow-intro: 1200ms;
   --m-starter-step: 60ms;
   --m-starter-letter: 520ms;

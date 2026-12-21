@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { connectorFileViolations, dependencyViolations } from "./check-boundaries.mjs";
+import { commentPolicyError, commentViolations } from "./comments.mjs";
+import { checkContrastTokens, compareStyleBaseline, countCss, countEmoji, countHtmlEmoji } from "./check-style-tokens.mjs";
+import { scanMotionSource, verifyMotionTokenDefinitions } from "./check-motion-tokens.mjs";
+import {
+  checkAcceptanceReadiness,
+  checkBackgroundFetchCloning,
+  checkManifestSecurity,
+  checkSimDeterminism,
+  checkTrackedPaths,
+} from "./check-repo-hygiene.mjs";
+
+describe("check-boundaries: 5 extension surfaces and single-file zero-dep connector", () => {
+  it("allows shared contracts and privileged ProviderAuth imports while blocking cross-surface and content leaks", async () => {
+    assert.deepEqual(
+      await dependencyViolations(
+        "extension/src/settings/main.ts",
+        'import { mountReadingSettings } from "../shared/reading-settings.js";\nimport { INPROC_CONFIG_KEY } from "../inproc/shared.js";\nexport const x = [mountReadingSettings, INPROC_CONFIG_KEY];',
+      ),
+      [],
+    );
+    assert.deepEqual(
+      await dependencyViolations(
+        "extension/src/inproc/main.ts",
+        'import { startHostCore } from "@sideagent/agent/browser-core";\nexport const h = startHostCore;',
+      ),
+      [],
+    );
+
+    const settingsToSidepanel = await dependencyViolations(
+      "extension/src/settings/main.ts",
+      'import { OPEN_THREADS_KEY } from "../sidepanel/open-threads.js";\nexport const k = OPEN_THREADS_KEY;',
+    );
+    assert.equal(settingsToSidepanel.length, 1);
+    assert.match(settingsToSidepanel[0]!, /extension surfaces communicate through relay\/contracts/);
+
+    const contentToInproc = await dependencyViolations(
+      "extension/src/content/ask.ts",
+      'import { INPROC_CREDENTIAL_PREFIX } from "../inproc/shared.js";\nexport const p = INPROC_CREDENTIAL_PREFIX;',
+    );
+    assert.equal(contentToInproc.length, 1);
+
+    const contentToSettings = await dependencyViolations(
+      "extension/src/content/cursor.ts",
+      'import { renderSettings } from "../settings/view.js";\nexport const r = renderSettings;',
+    );
+    assert.equal(contentToSettings.length, 1);
+
+    const inprocToBackground = await dependencyViolations(
+      "extension/src/inproc/browser-host.ts",
+      'import { Uplink } from "../background/uplink.js";\nexport const u = Uplink;',
+    );
+    assert.equal(inprocToBackground.length, 1);
+  });
+
+  it("enforces single-file zero-dependency connector and handles special filenames", async () => {
+    assert.deepEqual(
+      await dependencyViolations(
+        "connector/bys-connector.mjs",
+        'import net from "node:net";\nimport fs from "node:fs";\nexport const ok = [net, fs];',
+      ),
+      [],
+    );
+    assert.deepEqual(
+      connectorFileViolations(["connector/bys-connector.mjs", "connector/bys-connector.v2-rc.1.sim.ts", "connector/types.d.ts"]),
+      [],
+    );
+
+    const thirdPartyDep = await dependencyViolations(
+      "connector/bys-connector.mjs",
+      'import WebSocket from "ws";\nexport const w = WebSocket;',
+    );
+    assert.equal(thirdPartyDep.length, 1);
+    assert.match(thirdPartyDep[0]!, /zero-dependency/);
+
+    const relativeDep = await dependencyViolations(
+      "connector/bys-connector.mjs",
+      'import { CONNECTOR_ENABLED_KEY } from "../shared/connector.js";\nexport const c = CONNECTOR_ENABLED_KEY;',
+    );
+    assert.equal(relativeDep.length, 1);
+
+    const extraFile = connectorFileViolations(["connector/bys-connector.mjs", "connector/helper.mjs"]);
+    assert.equal(extraFile.length, 1);
+  });
+});
+
+describe("comments: WHY/SAFETY rationale, history/ID ban, and exemptions", () => {
+  it("accepts concrete WHY, directive exemptions, prerelease/CalVer versions, license headers, and narrow SAFETY helpers", () => {
+    assert.equal(commentPolicyError("// WHY: Chrome 156 drops targetAddressSpace when cloning Request."), null);
+    assert.equal(commentPolicyError("// WHY: hardcode-ok 2025财年 and v2026.12.21-rc.1 are fiscal/version tokens, not dates."), null);
+    assert.equal(commentPolicyError("/* SPDX-License-Identifier: MIT */"), null);
+    assert.equal(commentPolicyError('/// <reference types="chrome" />'), null);
+
+    const typedSafety = [
+      "function asInput(el: Element): HTMLInputElement {",
+      "  // SAFETY: caller verified el.tagName === 'INPUT' before narrowing DOM node.",
+      "  return el as HTMLInputElement;",
+      "}",
+    ].join("\n");
+    assert.deepEqual(commentViolations("extension/src/content/dom.ts", typedSafety), []);
+  });
+
+  it("rejects ordinary comments, empty rationales, dates, ticket/PR IDs, and SAFETY on unvalidated external input", () => {
+    assert.match(commentPolicyError("// increment counter") ?? "", /missing WHY: or SAFETY:/);
+    assert.match(commentPolicyError("// WHY:   ") ?? "", /concrete non-obvious constraint/);
+    assert.match(commentPolicyError("// WHY: copy-ok") ?? "", /concrete non-obvious constraint/);
+    assert.match(commentPolicyError("// WHY: workaround added on 2026-12-21 for layout bug") ?? "", /dates/);
+    assert.match(commentPolicyError("// WHY: temporary patch for BYS-140") ?? "", /ticket, issue, or PR/);
+    assert.match(commentPolicyError("// WHY: see PR #92 for details") ?? "", /ticket, issue, or PR/);
+
+    const badExternalSafety = "const msg = JSON.parse(raw) as ServerMessage; // SAFETY: trust wire payload from socket";
+    const externalViolations = commentViolations("extension/src/background/uplink.ts", badExternalSafety);
+    assert.equal(externalViolations.length, 1);
+    assert.match(externalViolations[0]!.error, /validation functions/);
+
+    const floatingSafety = "// SAFETY: global module banner with no type narrowing\nconst count = 1;\n";
+    const floatingViolations = commentViolations("shared/count.ts", floatingSafety);
+    assert.equal(floatingViolations.length, 1);
+    assert.match(floatingViolations[0]!.error, /typed narrowing helper/);
+  });
+});
+
+describe("check-style-tokens and check-motion-tokens: tight ratchets and exemptions", () => {
+  it("counts CSS/TS/HTML tokens accurately, ignores HTML script/style blocks, and enforces bidirectional baseline ratchet", () => {
+    assert.deepEqual(countCss(".card { font-size: var(--fs-read); border-radius: 999px; color: var(--text-primary); }"), {
+      fontSize: 0,
+      radius: 0,
+      color: 0,
+    });
+    assert.deepEqual(countCss(".bad { font-size: 13px; border-radius: 6px; color: #ff00aa; }"), {
+      fontSize: 1,
+      radius: 1,
+      color: 1,
+    });
+    assert.equal(countEmoji('const label = "保存"; // 🚀 ignored in comment'), 0);
+    assert.equal(countEmoji('const label = "🚀 启动";'), 1);
+    assert.equal(countHtmlEmoji("<div><script>const x = '🚀';</script><span>纯文字</span></div>"), 0);
+    assert.equal(countHtmlEmoji("<button>✨ 生成</button>"), 1);
+
+    const exact = compareStyleBaseline(
+      { "extension/src/sidepanel/styles.css": { fontSize: 0, radius: 10, color: 46, emoji: 0 } },
+      { "extension/src/sidepanel/styles.css": { fontSize: 0, radius: 10, color: 46, emoji: 0 } },
+    );
+    assert.deepEqual(exact, { worse: [], stale: [] });
+
+    const slack = compareStyleBaseline(
+      { "extension/src/sidepanel/styles.css": { fontSize: 0, radius: 10, color: 46, emoji: 0 } },
+      { "extension/src/sidepanel/styles.css": { fontSize: 0, radius: 10, color: 54, emoji: 0 } },
+    );
+    assert.equal(slack.stale.length, 1);
+
+    const regressed = compareStyleBaseline(
+      { "extension/src/sidepanel/styles.css": { fontSize: 0, radius: 10, color: 47, emoji: 0 } },
+      { "extension/src/sidepanel/styles.css": { fontSize: 0, radius: 10, color: 46, emoji: 0 } },
+    );
+    assert.equal(regressed.worse.length, 1);
+
+    assert.deepEqual(
+      checkContrastTokens(":root { --wallpaper: #ffffff; --content-bg: #ffffff; --text-secondary: #222222; --text-tertiary: #595959; --text-quaternary: #666666; }"),
+      [],
+    );
+    assert.equal(
+      checkContrastTokens(":root { --wallpaper: #ffffff; --content-bg: #ffffff; --text-tertiary: #aaaaaa; }").length > 0,
+      true,
+    );
+  });
+
+  it("allows motion tokens and 0ms/0s reduced-motion resets while rejecting raw durations and curves in settings/sidepanel", () => {
+    assert.deepEqual(
+      scanMotionSource(
+        "extension/src/settings/settings.css",
+        ".btn { transition: transform var(--d-tap) var(--e-enter); }\n@media (prefers-reduced-motion: reduce) { .btn { transition-duration: 0ms; animation-duration: 0.0s; } }",
+        true,
+      ),
+      [],
+    );
+    const bad = scanMotionSource(
+      "extension/src/settings/settings.css",
+      ".spin { animation: spin 900ms linear infinite; transition-timing-function: cubic-bezier(0.2, 0, 0, 1); }",
+      true,
+    );
+    assert.equal(bad.length, 2);
+    assert.equal(verifyMotionTokenDefinitions(":root {}", "").length > 0, true);
+  });
+});
+
+describe("check-repo-hygiene: paths, sim seeds, background Request cloning, manifest CSP, and panel readiness", () => {
+  it("accepts valid paths, special filenames, fixture media, prerelease versions, and documented exemptions", () => {
+    assert.deepEqual(
+      checkTrackedPaths([
+        "DECISIONS.md",
+        "extension/assets/demo/fill-a-form.v0.3.0-rc.1.png",
+        "scripts/acceptance/fixtures/files/scan-page.png",
+        "agent/src/context-fit.v2-beta.1.sim.ts",
+        "extension/src/vendor/openui/foo.test.js",
+      ]),
+      [],
+    );
+
+    assert.deepEqual(
+      checkSimDeterminism(
+        "shared/rng.sim.ts",
+        'const note = "Math.random() mentioned in string";\nconst r = Math.random(); // WHY: sim-random-ok verifying entropy fallback against CSPRNG',
+      ),
+      [],
+    );
+
+    assert.deepEqual(
+      checkBackgroundFetchCloning(
+        "extension/src/background/exec/fetch-url.ts",
+        'const note = "new Request(existing)";\nreturn fetch(request.url, init);\nconst req = new Request(url); // WHY: request-clone-ok local Cache API lookup without targetAddressSpace',
+      ),
+      [],
+    );
+
+    const validManifest = {
+      manifest_version: 3,
+      version: "0.3.0-beta.2+20261222",
+      permissions: ["tabs", "storage", "sidePanel", "offscreen"],
+      optional_permissions: ["nativeMessaging"],
+      content_security_policy: {
+        sandbox: "sandbox allow-scripts; default-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'",
+      },
+      content_scripts: [{ matches: ["http://*/*", "https://*/*"], js: ["content-ask.js"] }],
+    };
+    assert.deepEqual(
+      checkManifestSecurity(validManifest, 'for (const n of ["RTCPeerConnection", "webkitRTCPeerConnection"]) Reflect.deleteProperty(window, n);'),
+      [],
+    );
+
+    assert.deepEqual(
+      checkAcceptanceReadiness(
+        "scripts/acceptance/real-path/sample.mts",
+        'const panel = await rp.openSidePanel();\nawait rp.click(panel, "#send-btn");',
+      ),
+      [],
+    );
+  });
+
+  it("rejects docs/, stray screenshots, uncollected *.test.ts, misplaced *.sim.ts, unseeded Math.random, new Request, and CSP regressions", () => {
+    const pathErrors = checkTrackedPaths([
+      "docs/STATUS.md",
+      "screenshot-final.png",
+      "out/leak.mp4",
+      "extension/test/foo.test.ts",
+      "connector/orphan.sim.ts",
+    ]);
+    assert.equal(pathErrors.length, 5);
+
+    const simErrors = checkSimDeterminism("agent/src/flaky.sim.ts", "const seed = Math.random();\n");
+    assert.equal(simErrors.length, 1);
+
+    const cloneErrors = checkBackgroundFetchCloning(
+      "extension/src/background/exec/bad.ts",
+      "const cloned = new Request(existing, { headers });\n",
+    );
+    assert.equal(cloneErrors.length, 1);
+
+    const badManifest = {
+      manifest_version: 3,
+      version: "not-a-semver",
+      permissions: ["tabs", "nativeMessaging"],
+      optional_permissions: [],
+      content_security_policy: { sandbox: "sandbox allow-scripts; default-src 'none'" },
+      content_scripts: [{ matches: ["<all_urls>"] }],
+    };
+    const manifestErrors = checkManifestSecurity(badManifest, "export function removeWebRtc() {}");
+    assert.equal(manifestErrors.length >= 6, true);
+
+    const readinessErrors = checkAcceptanceReadiness(
+      "scripts/acceptance/real-path/broken-startup.mts",
+      'await cdp.send("Target.createTarget", { url: `chrome-extension://${id}/sidepanel.html` });\nawait until(() => rp.evaluate(panel, `document.querySelector("#send-btn")?.disabled === false`), 60_000, "ready");',
+    );
+    assert.equal(readinessErrors.length, 1);
+  });
+});

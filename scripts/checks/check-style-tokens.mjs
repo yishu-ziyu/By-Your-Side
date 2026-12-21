@@ -2,26 +2,27 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const baselineFile = path.join(repo, "scripts/checks/style-baseline.json");
-const update = process.argv.includes("--update");
+const defaultRepo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 const CSS_DIRS = ["extension/src/sidepanel", "extension/src/settings"];
-const TS_DIRS = ["extension/src/sidepanel", "extension/src/content", "extension/src/settings"];
+const TS_DIRS = ["extension/src/sidepanel", "extension/src/content", "extension/src/settings", "extension/src/shared"];
 
 const RADIUS_FREE = /^(0|50%|999px|9999px|inherit)$/;
 const COLOR = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(/gi;
 const EMOJI = /\p{Extended_Pictographic}/u;
+const EMOJI_ALL = /\p{Extended_Pictographic}/gu;
 
-async function filesUnder(dir, match) {
+export const LABEL = { fontSize: "写死的字号", radius: "写死的圆角", color: "写死的颜色", emoji: "界面里的 emoji" };
+
+async function filesUnder(repo, dir, match) {
   const out = [];
 
   for (const entry of await readdir(path.join(repo, dir), { withFileTypes: true })) {
-    const rel = path.join(dir, entry.name);
+    const rel = path.posix.join(dir, entry.name);
 
     if (entry.isDirectory()) {
-      if (entry.name !== "vendor") out.push(...await filesUnder(rel, match));
-    } else if (match.test(entry.name)) out.push(rel);
+      if (entry.name !== "vendor") out.push(...await filesUnder(repo, rel, match));
+    } else if (match.test(entry.name) && !entry.name.endsWith(".sim.ts")) out.push(rel);
   }
 
   return out;
@@ -31,7 +32,7 @@ function declarations(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "").split(/[;{}]/).map(part => part.trim()).filter(part => /^[a-z-]+\s*:/i.test(part) && !part.startsWith("--"));
 }
 
-function countCss(css) {
+export function countCss(css) {
   let fontSize = 0, radius = 0, color = 0;
 
   for (const decl of declarations(css)) {
@@ -69,24 +70,16 @@ function stringLiterals(ts) {
   return out;
 }
 
-function countEmoji(ts) {
+export function countEmoji(ts) {
   return stringLiterals(ts).filter(literal => EMOJI.test(literal)).length;
 }
 
-const counts = {};
-
-for (const file of (await Promise.all(CSS_DIRS.map(dir => filesUnder(dir, /\.css$/)))).flat()) {
-  counts[file] = { ...countCss(await readFile(path.join(repo, file), "utf8")), emoji: 0 };
+export function countHtmlEmoji(html) {
+  const stripped = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
+  return (stripped.match(EMOJI_ALL) ?? []).length;
 }
-
-for (const file of (await Promise.all(TS_DIRS.map(dir => filesUnder(dir, /\.ts$/)))).flat()) {
-  const emoji = countEmoji(await readFile(path.join(repo, file), "utf8"));
-
-  if (emoji) counts[file] = { ...(counts[file] ?? { fontSize: 0, radius: 0, color: 0 }), emoji };
-}
-
-const total = Object.values(counts).reduce((sum, c) => ({ fontSize: sum.fontSize + c.fontSize, radius: sum.radius + c.radius, color: sum.color + c.color, emoji: sum.emoji + c.emoji }), { fontSize: 0, radius: 0, color: 0, emoji: 0 });
-const LABEL = { fontSize: "写死的字号", radius: "写死的圆角", color: "写死的颜色", emoji: "界面里的 emoji" };
 
 function luminance(hex) {
   const n = hex.replace("#", "");
@@ -101,56 +94,106 @@ function contrast(a, b) {
   return (l1 + 0.05) / (l2 + 0.05);
 }
 
-const styles = await readFile(path.join(repo, "extension/src/sidepanel/styles.css"), "utf8");
-const token = (name) => {
-  const m = styles.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{3,8})`));
-  return m?.[1] ?? "";
-};
-const pairs = [
-  ["--text-tertiary", "--wallpaper"],
-  ["--text-tertiary", "--content-bg"],
-  ["--text-quaternary", "--wallpaper"],
-  ["--text-quaternary", "--content-bg"],
-  ["--text-secondary", "--wallpaper"],
-];
-const contrastFails = pairs.flatMap(([fg, bg]) => {
-  const a = token(fg);
-  const b = token(bg);
-  if (!a || !b) return [];
-  const ratio = contrast(a, b);
-  return ratio + 1e-6 < 4.5 ? [`${fg} 在 ${bg} 上 ${ratio.toFixed(2)}:1`] : [];
-});
-
-if (update) {
-  await writeFile(baselineFile, `${JSON.stringify(counts, null, 2)}\n`);
-  console.log(`✓ 样式上限已更新：${Object.entries(total).map(([k, v]) => `${LABEL[k]} ${v}`).join("，")}`);
-  process.exit(0);
+export function checkContrastTokens(styles) {
+  const token = (name) => {
+    const m = styles.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{3,8})`));
+    return m?.[1] ?? "";
+  };
+  const pairs = [
+    ["--text-tertiary", "--wallpaper"],
+    ["--text-tertiary", "--content-bg"],
+    ["--text-quaternary", "--wallpaper"],
+    ["--text-quaternary", "--content-bg"],
+    ["--text-secondary", "--wallpaper"],
+  ];
+  return pairs.flatMap(([fg, bg]) => {
+    const a = token(fg);
+    const b = token(bg);
+    if (!a || !b) return [];
+    const ratio = contrast(a, b);
+    return ratio + 1e-6 < 4.5 ? [`${fg} 在 ${bg} 上 ${ratio.toFixed(2)}:1`] : [];
+  });
 }
 
-const baseline = JSON.parse(await readFile(baselineFile, "utf8"));
-const worse = [];
-const better = [];
+export function compareStyleBaseline(counts, baseline) {
+  const worse = [];
+  const stale = [];
+  const allFiles = new Set([...Object.keys(counts), ...Object.keys(baseline)]);
 
-for (const [file, now] of Object.entries(counts)) {
-  for (const key of Object.keys(LABEL)) {
-    const limit = baseline[file]?.[key] ?? 0;
-
-    if (now[key] > limit) worse.push(`${file}：${LABEL[key]} ${limit} → ${now[key]}`);
-    else if (now[key] < limit) better.push(`${file}：${LABEL[key]} ${limit} → ${now[key]}`);
+  for (const file of [...allFiles].sort()) {
+    const now = counts[file] ?? { fontSize: 0, radius: 0, color: 0, emoji: 0 };
+    for (const key of Object.keys(LABEL)) {
+      const limit = baseline[file]?.[key] ?? 0;
+      const current = now[key] ?? 0;
+      if (current > limit) worse.push(`${file}：${LABEL[key]} ${limit} → ${current}`);
+      else if (current < limit) stale.push(`${file}：${LABEL[key]} ${limit} → ${current}`);
+    }
   }
+
+  return { worse, stale };
 }
 
-console.log(`样式现状：${Object.entries(total).map(([k, v]) => `${LABEL[k]} ${v}`).join("，")}`);
+export async function collectStyleCounts(repo = defaultRepo) {
+  const counts = {};
 
-if (worse.length) {
-  console.error(`✗ 新增了写死的值，请改用 styles.css 开头的 token（--fs-*、--r*、颜色变量）：\n  ${worse.join("\n  ")}`);
-  process.exit(1);
+  for (const file of (await Promise.all(CSS_DIRS.map(dir => filesUnder(repo, dir, /\.css$/)))).flat()) {
+    counts[file] = { ...countCss(await readFile(path.join(repo, file), "utf8")), emoji: 0 };
+  }
+
+  for (const file of (await Promise.all(TS_DIRS.map(dir => filesUnder(repo, dir, /\.ts$/)))).flat()) {
+    const emoji = countEmoji(await readFile(path.join(repo, file), "utf8"));
+    if (emoji) counts[file] = { ...(counts[file] ?? { fontSize: 0, radius: 0, color: 0 }), emoji };
+  }
+
+  for (const name of await readdir(path.join(repo, "extension"))) {
+    if (!name.endsWith(".html")) continue;
+    const rel = `extension/${name}`;
+    const emoji = countHtmlEmoji(await readFile(path.join(repo, rel), "utf8"));
+    if (emoji) counts[rel] = { ...(counts[rel] ?? { fontSize: 0, radius: 0, color: 0 }), emoji };
+  }
+
+  return counts;
 }
 
-if (contrastFails.length) {
-  console.error(`✗ 灰字对比度低于 4.5:1：\n  ${contrastFails.join("\n  ")}`);
-  process.exit(1);
+async function main() {
+  const update = process.argv.includes("--update");
+  const baselineFile = path.join(defaultRepo, "scripts/checks/style-baseline.json");
+  const counts = await collectStyleCounts(defaultRepo);
+  const total = Object.values(counts).reduce((sum, c) => ({ fontSize: sum.fontSize + c.fontSize, radius: sum.radius + c.radius, color: sum.color + c.color, emoji: sum.emoji + c.emoji }), { fontSize: 0, radius: 0, color: 0, emoji: 0 });
+  const contrastFails = checkContrastTokens(await readFile(path.join(defaultRepo, "extension/src/sidepanel/styles.css"), "utf8"));
+
+  if (update) {
+    await writeFile(baselineFile, `${JSON.stringify(counts, null, 2)}\n`);
+    console.log(`✓ 样式上限已更新：${Object.entries(total).map(([k, v]) => `${LABEL[k]} ${v}`).join("，")}`);
+    return;
+  }
+
+  const baseline = JSON.parse(await readFile(baselineFile, "utf8"));
+  const { worse, stale } = compareStyleBaseline(counts, baseline);
+
+  console.log(`样式现状：${Object.entries(total).map(([k, v]) => `${LABEL[k]} ${v}`).join("，")}`);
+
+  if (worse.length) {
+    console.error(`✗ 新增了写死的值，请改用 styles.css 开头的 token（--fs-*、--r*、颜色变量）：\n  ${worse.join("\n  ")}`);
+    process.exit(1);
+  }
+
+  if (contrastFails.length) {
+    console.error(`✗ 灰字对比度低于 4.5:1：\n  ${contrastFails.join("\n  ")}`);
+    process.exit(1);
+  }
+
+  if (stale.length) {
+    console.error(`✗ 样式基线已松弛，请运行 node scripts/checks/check-style-tokens.mjs --update 收紧上限：\n  ${stale.join("\n  ")}`);
+    process.exit(1);
+  }
+
+  console.log("✓ 没有新增写死的样式值");
 }
 
-if (better.length) console.log(`比上限少了，运行 --update 把上限降下来：\n  ${better.join("\n  ")}`);
-console.log("✓ 没有新增写死的样式值");
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+}

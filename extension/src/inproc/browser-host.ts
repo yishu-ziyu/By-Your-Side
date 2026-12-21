@@ -18,7 +18,7 @@ import { clearDurableStorage, openDurableStorage } from "./durable-storage.js";
 import { IdbDocument } from "./document-idb.js";
 import { TaskRecordStore } from '@sideagent/agent/browser-core';
 import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
-import { credentialContents, modelConfig } from "../settings/connections.js";
+import { credentialContents, modelConfig } from "../shared/connections.js";
 
 function originalBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(dataBase64);

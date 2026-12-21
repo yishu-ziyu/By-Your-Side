@@ -120,7 +120,7 @@ label.row { cursor: pointer; }
 @media (hover: hover) and (pointer: fine) {
   .btn:not(:disabled, :focus-visible):active, .icon-btn:not(:disabled, :focus-visible):active { transform: scale(.97); }
 }
-.btn[data-busy="true"]::before { content: ""; width: 12px; height: 12px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: settingsBusySpin 900ms linear infinite; }
+.btn[data-busy="true"]::before { content: ""; width: 12px; height: 12px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: settingsBusySpin var(--m-spin) linear infinite; }
 @keyframes settingsBusySpin { to { transform: rotate(1turn); } }
 .btn[aria-busy="true"] { cursor: progress; }
 .btn[hidden] { display: none; }

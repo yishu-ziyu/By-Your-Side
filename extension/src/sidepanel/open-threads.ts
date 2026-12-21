@@ -2,8 +2,9 @@ import type { ClientMessage, ConversationSummary, ServerMessage } from "../../..
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
 import type { ReadingTurn } from "../../../shared/reading.js";
 import { plainStep } from "../../../shared/user-facing.js";
+import { OPEN_THREADS_KEY } from "../shared/core-settings.js";
 
-export const OPEN_THREADS_KEY = "sideagent_open_threads";
+export { OPEN_THREADS_KEY };
 
 const HIDDEN_KEY = "sideagent_open_threads_hidden";
 

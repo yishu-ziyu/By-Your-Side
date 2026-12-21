@@ -99,7 +99,7 @@ await esbuild.build({
   if ((await readFile(file, "utf8").catch(() => "")) !== next) await writeFile(file, next);
 }
 
-execFileSync(process.execPath, [path.join(root, "../node_modules/tsx/dist/cli.mjs"), path.join(root, "../scripts/voice/export-realtime-tools.mts")], { stdio: "ignore" });
+execFileSync(process.execPath, ["--import", path.join(root, "../node_modules/tsx/dist/loader.mjs"), path.join(root, "../scripts/voice/export-realtime-tools.mts")], { stdio: "ignore" });
 
 const agentSrc = path.join(root, "../agent/src");
 

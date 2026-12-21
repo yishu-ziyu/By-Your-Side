@@ -10,10 +10,59 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const codeFile = /\.(?:[cm]?[jt]s|tsx|jsx|css)$/;
 const skipped = /(^|\/)vendor\//;
 
-const kept = text => {
+const HISTORY_DATE_RE = /(?<![vV])\b(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])\b/;
+const INTERNAL_ID_RE = /\b(?:BYS|YIS)-\d+\b|\b(?:PR|issue)\s*#\d+\b/i;
+const DIRECTIVE_TAG_RE = /^(?:hardcode-ok|copy-ok|sim-random-ok|request-clone-ok|panel-ready-ok)\b\s*/;
+const EXTERNAL_PARSE_RE = /\b(?:JSON\.parse|chrome\.storage|localStorage|fetch)\s*\(/;
+const TYPED_HELPER_RE = /(?:\bfunction\b|=>|\bas\s+[A-Za-z_$]|:\s*[A-Za-z_$<[(])/;
+
+export const hasAllowedPrefix = text => {
   const body = text.replace(/^(?:\/\/+|\/\*+)[\s*]*/, '');
   return /^(?:WHY|SAFETY):/.test(body) || /Copyright|SPDX|@license/.test(text) || /^\/\/\/\s*</.test(text);
 };
+
+export function commentPolicyError(text, context = {}) {
+  if (/Copyright|SPDX|@license/.test(text) || /^\/\/\/\s*</.test(text)) return null;
+  const cleaned = text.replace(/^(?:\/\/+|\/\*+)[\s*]*/, '').replace(/[\s*]*\*\/$/, '').trim();
+  const match = cleaned.match(/^(WHY|SAFETY):([\s\S]*)$/);
+  if (!match) return 'missing WHY: or SAFETY: prefix';
+  const kind = match[1];
+  const rawBody = match[2].trim();
+  const rationale = rawBody.replace(DIRECTIVE_TAG_RE, '').trim();
+  if (rationale.replace(/\s+/g, '').length < 4) {
+    return `${kind}: must explain a concrete non-obvious constraint`;
+  }
+  if (HISTORY_DATE_RE.test(rawBody)) {
+    return `${kind}: must not record dates or changelog history`;
+  }
+  if (INTERNAL_ID_RE.test(rawBody)) {
+    return `${kind}: must not record ticket, issue, or PR identifiers`;
+  }
+  if (kind === 'SAFETY' && typeof context.source === 'string' && typeof context.line === 'number') {
+    const lines = context.source.split('\n');
+    const from = Math.max(0, context.line - 3);
+    const to = Math.min(lines.length, context.line + 4);
+    const windowCode = lines
+      .slice(from, to)
+      .join('\n')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/\/\/.*$/gm, ' ');
+    const nearCode = lines
+      .slice(Math.max(0, context.line - 2), Math.min(lines.length, context.line + 2))
+      .join('\n')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/\/\/.*$/gm, ' ');
+    if (EXTERNAL_PARSE_RE.test(nearCode)) {
+      return 'SAFETY: external storage/network/JSON input must pass validation functions rather than type-assertion comments';
+    }
+    if (!TYPED_HELPER_RE.test(windowCode)) {
+      return 'SAFETY: may only appear inside or adjacent to a typed narrowing helper';
+    }
+  }
+  return null;
+}
+
+export const kept = (text, context) => commentPolicyError(text, context) === null;
 
 const regexAfterWord = /(?:^|[^\w$.])(?:return|typeof|instanceof|case|in|of|delete|void|throw|new|else|do|yield|await)$/;
 
@@ -137,6 +186,15 @@ export function comments(file, source) {
   }));
 }
 
+export function commentViolations(file, source) {
+  const out = [];
+  for (const item of comments(file, source)) {
+    const error = commentPolicyError(item.text, { file, source, line: item.line });
+    if (error) out.push({ ...item, error });
+  }
+  return out;
+}
+
 function strip(source, unwanted) {
   let out = source;
   for (const { pos, end } of [...unwanted].reverse()) {
@@ -186,13 +244,19 @@ async function main() {
   let changed = 0;
   for (const file of trackedFiles()) {
     const source = readFileSync(path.join(root, file), 'utf8');
-    const unwanted = comments(file, source).filter(comment => !kept(comment.text));
-    if (!unwanted.length) continue;
-    removed += unwanted.length;
     if (mode === '--check') {
-      for (const { line, text } of unwanted) failures.push(`${file}:${line} ${text.split('\n')[0].slice(0, 80)}`);
+      for (const { line, text, error } of commentViolations(file, source)) {
+        failures.push(`${file}:${line} [${error}] ${text.split('\n')[0].slice(0, 80)}`);
+      }
       continue;
     }
+    const unwanted = comments(file, source).filter(comment => !hasAllowedPrefix(comment.text));
+    const malformed = commentViolations(file, source).filter(comment => hasAllowedPrefix(comment.text));
+    for (const { line, text, error } of malformed) {
+      failures.push(`${file}:${line} [${error}] ${text.split('\n')[0].slice(0, 80)}`);
+    }
+    if (!unwanted.length) continue;
+    removed += unwanted.length;
     const next = strip(source, unwanted);
     const declaration = /\.d\.[cm]?ts$/.test(file);
     if (!declaration && await compiled(file, source) !== await compiled(file, next)) {
@@ -204,8 +268,8 @@ async function main() {
   }
   if (mode === '--check') {
     if (failures.length) {
-      console.error(`${failures.length} comments without WHY: or SAFETY:\n${failures.slice(0, 40).join('\n')}`);
-      console.error('Delete them, or prefix a constraint the code cannot show with WHY:. `npm run comments:strip` removes the rest.');
+      console.error(`${failures.length} comment policy violations:\n${failures.slice(0, 40).join('\n')}`);
+      console.error('Delete ordinary comments (`npm run comments:strip`), or write a valid WHY:/SAFETY: constraint without dates or ticket IDs.');
       process.exit(1);
     }
     console.log('comments: ok');
@@ -218,4 +282,9 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+}

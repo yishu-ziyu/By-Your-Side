@@ -14,13 +14,13 @@
   "extension/src/sidepanel/styles.css": {
     "fontSize": 0,
     "radius": 10,
-    "color": 54,
+    "color": 46,
     "emoji": 0
   },
   "extension/src/settings/settings.css": {
     "fontSize": 5,
     "radius": 11,
-    "color": 7,
+    "color": 6,
     "emoji": 0
   },
   "extension/src/sidepanel/ghost-bar.ts": {
