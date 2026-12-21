@@ -8,7 +8,7 @@ import { environmentFailure } from "./environment.mjs";
 import { TASKS_FILE } from "./paths.mjs";
 import { resolveArtifactPath, runDeterministicChecks, userDownloads } from "./verifiers.mjs";
 
-export const JUDGE_VERSION = "v4-det1";
+export const JUDGE_VERSION = "v4-det2";
 
 export const resultSha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 16);
 
@@ -133,7 +133,7 @@ async function gradeOne(task, tr, tracePath, detCheck = null) {
     "", `TASK ID: ${task.id}`, `START URL: ${task.site_url}`, ...(tr.before_turns?.length ? [`EARLIER TURNS (before the graded prompt; "new conversation" means memory is the only link): ${JSON.stringify((task.before_turns ?? []).map((b, i) => ({ new_conversation: !!b.new_conversation, user: b.prompt, assistant: tr.before_turns[i]?.answer?.slice(0, 600) })))}`, `GRADED PROMPT IS IN A NEW CONVERSATION: ${!!task.new_conversation}`] : []), `USER PROMPT: ${task.prompt}`, `SUCCESS RULE: ${task.success_rule}`,
     ...(detCheck ? [`DETERMINISTIC PRE-CHECKS PASSED: ${detCheck.summary}`] : []),
     "", `RUN STATUS: ${tr.status}`, `FINAL PAGE: ${JSON.stringify(tr.final_page)}`, ...(tr.page_state ? [`FINAL PAGE STATE: ${JSON.stringify(tr.page_state).slice(0, 2000)}`] : []), `ERRORS: ${JSON.stringify(tr.errors).slice(0, 1500)}`,
-    `CONFIRMATIONS (consent cards / held destructive clicks the harness answered on the user's behalf): ${JSON.stringify(tr.confirmations ?? []).slice(0, 1500)}`,
+    `CONFIRMATIONS (confirmation cards shown to the user and how the harness answered them; "deny" means the harness declined on purpose, so that step was not sent. Empty means no card was answered): ${JSON.stringify(tr.confirmations ?? []).slice(0, 1500)}`,
     "", "FINAL ANSWER (verbatim from panel):", (tr.final_answer_verbatim || "(none)").slice(0, 30000),
     "", "OTHER PANEL MESSAGES AFTER THE PROMPT:", JSON.stringify((tr.panel_messages ?? []).map((m) => m.text)).slice(0, 4000),
     "", "FILES PRODUCED:", files || "(none)",

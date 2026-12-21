@@ -45,6 +45,20 @@ const PANEL_PROBE = `(() => {
     inputReady: !!q("#input") };
 })()`;
 
+const CONFIRM_CARD = ".send-confirm[data-state=open]";
+
+const CONFIRM_PROBE = `(() => {
+  const card = document.querySelector(${JSON.stringify(CONFIRM_CARD)});
+  const yes = card?.querySelector(".send-confirm-yes[data-armed]:not(:disabled)");
+  return yes ? { id: card.dataset.sendConfirm, text: card.innerText.trim(), yes: yes.textContent.trim() } : null;
+})()`;
+
+const HARMLESS_CONFIRMS = new Set(["允许搜索", "允许访问"]);
+
+export function confirmDecision(yes, onConfirm) {
+  return onConfirm ?? (HARMLESS_CONFIRMS.has(yes) ? "allow" : "deny");
+}
+
 export function runProgress(trace, run) {
   const runId = trace.findLast(e => e.type === "run_start")?.runId ?? run?.runId ?? null;
   const events = runId ? trace.filter(e => e.runId === runId) : [];
@@ -528,6 +542,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
       rec.steps.push({ t: t(at), at: iso(at), source, text: String(text).slice(0, 500) });
     };
 
+    const answeredCards = new Set();
     const firstSeen = new Map();
     let firstOut = null, lastChange = Date.now(), lastSig = "", ended = null, lastTraceRead = 0;
     const deadline = rec._t0 + capMs;
@@ -595,6 +610,18 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
         const got = await evalIn(ps, traceSince(traceKey)).catch(() => null);
 
         if (got) { traceKey = got.last; trace.push(...parseLines(got.lines)); }
+      }
+
+      const card = await evalIn(ps, CONFIRM_PROBE).catch(() => null);
+
+      if (card && !answeredCards.has(card.id)) {
+        answeredCards.add(card.id);
+        const decision = confirmDecision(card.yes, task.on_confirm);
+        await rp.click(ps, `${CONFIRM_CARD} .send-confirm-${decision === "allow" ? "yes" : "no"}`)
+          .then(() => rec.confirmations.push({ at: iso(now), t: t(now), kind: "confirm_card", text: card.text.slice(0, 400), decision }))
+          .catch((e) => rec.errors.push(`confirm card: ${e.message}`));
+        addStep(now, "harness", `confirm card ${decision}: ${card.text.slice(0, 120)}`);
+        lastChange = Date.now();
       }
 
       const progress = runProgress(trace, snap.runs.at(-1) ?? { checking: snap.checking });
