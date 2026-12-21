@@ -10,7 +10,7 @@ const modes = {
   verify: ['verify', '--max-steps=10'],
   simulate: ['run', '--max-samples=10000', '--max-steps=20', '--seed=20261117'],
   negative: ['run', '--step=unsafeStep', '--max-samples=10000', '--max-steps=20', '--seed=20261117'],
-  witness: ['run', '--witnesses', 'progressed', 'successorProgressed', '--max-samples=1000', '--max-steps=20', '--seed=20261117'],
+  witness: ['run', '--witnesses', '--max-samples=1000', '--max-steps=20', '--seed=20261117'],
 };
 const output = path.join(root, 'out/formal');
 mkdirSync(output, { recursive: true });
@@ -50,11 +50,16 @@ if (mode === 'draft') {
   console.log(`TLC verified the draft model and rejected a stale save reply. Logs: ${dir}`);
   process.exit(0);
 }
-if (!(mode in modes)) throw new Error('模式：verify / simulate / negative / witness / shared / draft');
-const [command, ...options] = modes[mode];
-const result = spawnSync('npm', ['exec', '--yes', '--package=@informalsystems/quint@0.33.1', '--', 'quint', command, path.join(root, 'scripts/formal/page-control.qnt'), '--main=page_control', '--invariants', 'authorizedDispatch', 'cancelledCannotDispatch', ...options], { cwd: output, encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+const models = {
+  page: { file: 'page-control', main: 'page_control', invariants: ['authorizedDispatch', 'cancelledCannotDispatch'], broken: ['authorizedDispatch'], witnesses: ['progressed', 'successorProgressed'] },
+  send: { file: 'send-confirm', main: 'send_confirm', invariants: ['noUnconfirmedSend', 'noPayClick', 'noCancelledDispatch'], broken: ['noUnconfirmedSend', 'noPayClick'], witnesses: ['progressed'] },
+};
+const model = models[process.argv[3] ?? 'page'];
+if (!(mode in modes) || !model) throw new Error('模式：verify / simulate / negative / witness（可加 send，默认 page）/ shared / draft');
+const [command, ...options] = modes[mode].flatMap(option => option === '--witnesses' ? [option, ...model.witnesses] : [option]);
+const result = spawnSync('npm', ['exec', '--yes', '--package=@informalsystems/quint@0.33.1', '--', 'quint', command, path.join(formal, `${model.file}.qnt`), `--main=${model.main}`, '--invariants', ...model.invariants, ...options], { cwd: output, encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
 const log = `${result.stdout ?? ''}${result.stderr ?? ''}${result.error ? String(result.error) : ''}`;
-writeFileSync(path.join(output, `${mode}.log`), log);
+writeFileSync(path.join(output, `${model.file}-${mode}.log`), log);
 process.stdout.write(log);
-const witnessesReached = ['progressed', 'successorProgressed'].every(name => new RegExp(`${name} was witnessed in [1-9][0-9]* trace`).test(log));
-process.exitCode = mode === 'witness' && !witnessesReached ? 1 : mode === 'negative' ? (result.status === 1 && log.includes('❌ authorizedDispatch') ? 0 : 1) : result.status ?? 1;
+const witnessesReached = model.witnesses.every(name => new RegExp(`${name} was witnessed in [1-9][0-9]* trace`).test(log));
+process.exitCode = mode === 'witness' && !witnessesReached ? 1 : mode === 'negative' ? (result.status === 1 && model.broken.some(name => log.includes(`❌ ${name}`)) ? 0 : 1) : result.status ?? 1;
