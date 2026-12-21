@@ -222,6 +222,22 @@ test("通道分级与卡片视觉预算：记忆走 inspector、普通忙锁另�
     }),
     false,
   );
+  assert.equal(
+    isForkDecisionSuppressed({
+      requestId: "r3",
+      conversationId: "default",
+      source: "text",
+      action: "start",
+      runId: "run1",
+      text: "新问题",
+      targetTitle: "默认",
+      status: "rejected",
+      message: "页面现在归你。请继续原任务，或另开会话。",
+      updatedAt: 1,
+      newConversationRequest: { requestId: "r3", conversationId: "default", source: "text", action: "start", expectedRunId: null, text: "新问题" },
+    }),
+    false,
+  );
 
   const split = splitCardActions(["a", "b", "c", "d"]);
   assert.equal(split.visible.length, MAX_VISIBLE_CARD_ACTIONS);

@@ -217,3 +217,20 @@ test("ConversationManager: 用户中止首轮后，排队的文字追问被清�
   assert.equal(started.length, 1, "中止后排队的追问不得自动启动");
   manager.dispose();
 });
+
+test("TextFollowUpQueue: clear 递增 generation 且 prepend 保持队首顺序", () => {
+  const q = new TextFollowUpQueue();
+  const g0 = q.generation("c1");
+  const a = { request: { requestId: "r-a", conversationId: "c1", source: "text" as const, action: "start" as const, expectedRunId: null, text: "A" } };
+  const b = { request: { requestId: "r-b", conversationId: "c1", source: "text" as const, action: "start" as const, expectedRunId: null, text: "B" } };
+  q.enqueue("c1", a);
+  q.enqueue("c1", b);
+  const first = q.shift("c1")!;
+  assert.equal(first.request.requestId, "r-a");
+  q.prepend("c1", first);
+  assert.equal(q.peek("c1")?.request.requestId, "r-a");
+  assert.equal(q.generation("c1"), g0);
+  q.clear("c1");
+  assert.ok(q.generation("c1") > g0);
+  assert.equal(q.size("c1"), 0);
+});
