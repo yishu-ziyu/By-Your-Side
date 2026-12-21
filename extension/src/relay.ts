@@ -126,4 +126,5 @@ type BgToPanelPayload =
   | { kind: "page_refs_found"; id: string; names: string[] }
   | { kind: "page_ref_pointed"; id: string; ok: boolean }
   | { kind: "handoff_phase"; phase: "leaving" | "user" | "rereading" | "agent" }
-  | { kind: "fill_undo"; undo: FillUndoView | null; refused?: "busy" };
+  | { kind: "fill_undo"; undo: FillUndoView | null; refused?: "busy" }
+  | { kind: "page_translation_state"; translated: boolean; tabId?: number };

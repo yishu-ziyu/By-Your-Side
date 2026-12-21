@@ -108,7 +108,7 @@ const handlers: Record<ToolName, Handler> = {
 
  if (owner.isUserHeld(who.sessionId)) throw new Error("页面现在归你，操作未执行"); }
   }),
-  page_translation: (p, sid) => pageTranslation(p, sid),
+  page_translation: (p, sid) => runPageTranslationTool(p as Parameters<typeof pageTranslation>[0], sid),
   read_element: (p, sid) => readElement(p, sid),
   read_elements: (p, sid) => readElements(p, sid),
   list_tabs: (_p, sid) => listTabs(sid),
@@ -528,6 +528,7 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
 
     if (prevWindowId !== undefined && prevWindowId !== routed.windowId) syncWindowVisibleConversation(prevWindowId);
     setWindowVisibleConversation(routed.windowId, panelConversation(port));
+    void syncPanelTranslationState(port);
   }
 
   if (routed.kind === "client" && routed.msg?.type === "conversation_create" && typeof routed.msg.requestId === "string") panelCreations.set(routed.msg.requestId, port);
@@ -555,6 +556,7 @@ chrome.runtime.onConnect.addListener(port => {
  voiceRelay.attach(port);
  connectedPanels.add(port);
  edgePill.panel(true);
+ void syncPanelTranslationState(port);
  void chrome.tabs.query({ currentWindow: true }).then((tabs) => tabPrewarm.prewarmWindow(tabs)).catch(() => {});
 
  const initialId = panelConversation(port);
@@ -765,19 +767,88 @@ chrome.contextMenus?.onClicked.addListener((info, tab) => {
  });
 });
 
+async function readTabTranslated(tabId: number): Promise<boolean> {
+ try {
+  const [frame] = await chrome.scripting.executeScript({
+   target: { tabId, frameIds: [0] },
+   world: "ISOLATED",
+   func: () => document.documentElement.dataset.bysTranslated === "true" || Boolean(document.querySelector('[data-bys-translation="true"]')),
+  });
+
+  return frame?.result === true;
+ } catch {
+  return false;
+ }
+}
+
+function postTabTranslationState(windowId: number | undefined, tabId: number, translated: boolean): void {
+ const msg: BgToPanel = { kind: "page_translation_state", tabId, translated };
+
+ for (const port of connectedPanels) {
+  const targetWindow = panelWindow.get(port);
+
+  if (windowId !== undefined && targetWindow !== windowId) continue;
+
+  try { port.postMessage(msg); } catch {  }
+ }
+}
+
+async function notifyTabTranslationState(tabId: number, known?: boolean): Promise<void> {
+ const tab = await chrome.tabs.get(tabId).catch(() => null);
+
+ if (!tab?.active) return;
+ const translated = known ?? await readTabTranslated(tabId);
+ const fresh = known === undefined ? await chrome.tabs.get(tabId).catch(() => null) : tab;
+
+ if (!fresh?.active) return;
+ postTabTranslationState(fresh.windowId, tabId, translated);
+}
+
+async function syncPanelTranslationState(port: chrome.runtime.Port): Promise<void> {
+ const windowId = panelWindow.get(port);
+ const tabs = await chrome.tabs.query(windowId !== undefined ? { active: true, windowId } : { active: true, lastFocusedWindow: true }).catch(() => []);
+ const tab = tabs[0];
+ const translated = tab?.id != null ? await readTabTranslated(tab.id) : false;
+
+ if (!connectedPanels.has(port)) return;
+
+ try {
+  port.postMessage({ kind: "page_translation_state", translated, ...(tab?.id != null ? { tabId: tab.id } : {}) } satisfies BgToPanel);
+ } catch {  }
+}
+
+async function runPageTranslationTool(
+ params: Parameters<typeof pageTranslation>[0],
+ sid: string,
+ beforeDispatch?: Parameters<typeof pageTranslation>[2],
+) {
+ const receipt = await pageTranslation(params, sid, beforeDispatch);
+
+ if (params.action === "apply" || params.action === "restore" || params.action === "peek" || params.action === "begin") {
+  void notifyTabTranslationState(receipt.tabId, receipt.translated > 0);
+ }
+
+ return receipt;
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
  tabPrewarm.invalidate(tabId);
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
  if (changeInfo.url || changeInfo.status === "loading") {
   tabPrewarm.invalidate(tabId);
+
+  if (tab.active) postTabTranslationState(tab.windowId, tabId, false);
+ } else if (changeInfo.status === "complete" && tab.active) {
+  void notifyTabTranslationState(tabId);
  }
 
  for (const c of controllers.values()) c.restoreControlBannerOnUpdate(tabId, changeInfo);
 });
 
 chrome.tabs.onActivated.addListener((info) => {
+ void notifyTabTranslationState(info.tabId);
  for (const c of controllers.values()) c.restoreControlBannerOnActivate(info.tabId);
 });
 
@@ -2256,7 +2327,7 @@ async function executeToolCall(
       double_click:(p,s)=>doubleClick(p,s,pointerGuard,true),
       accept_dialog:(p,s)=>acceptDialog(p,s,beforeDispatch),
       dismiss_dialog:(p,s)=>dismissDialog(p,s,beforeDispatch),
-      page_translation:(p,s)=>pageTranslation(p,s,beforeDispatch),
+      page_translation:(p,s)=>runPageTranslationTool(p as Parameters<typeof pageTranslation>[0],s,beforeDispatch),
       fetch:(p,s)=>reportSendClick(sendGuard, fetchUrl(p,{
         beforeDispatch,
         confirmPost: async request => confirmRequest(await requestConfirmTab(s), request, sendGuard),

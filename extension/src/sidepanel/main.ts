@@ -339,7 +339,7 @@ app.innerHTML = `
       <div id="composer-bar">
         <div id="composer-bar-inner">
           <button id="attach-btn" class="composer-icon-btn" type="button" title="添加文件、截图或去网页指一下" aria-label="添加文件、截图或去网页指一下" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu">+</button>
-          <button id="translate-btn" class="composer-icon-btn" type="button" title="翻译这一页（⌥T），再点一次还原" aria-label="翻译这一页"></button>
+          <button id="translate-btn" class="composer-icon-btn" type="button" title="翻译这一页（⌥T），再点一次还原" aria-label="翻译这一页" aria-pressed="false"></button>
           <button id="takeover-btn" type="button" title="接管：助手暂停，由你操作页面。操作完，点「交还」。" hidden>接管</button>
           <span id="composer-spacer"></span>
         </div>
@@ -1492,8 +1492,18 @@ const steerSendBtn = document.getElementById("steer-send-btn") as HTMLButtonElem
 
 steerSendBtn.append(icon(ArrowUp));
 const translateBtn = document.getElementById("translate-btn") as HTMLButtonElement;
-translateBtn.append(icon(Languages));
+const translateBtnLabel = document.createElement("span");
+translateBtnLabel.className = "translate-btn-label";
+translateBtnLabel.textContent = "还原";
+translateBtn.append(icon(Languages), translateBtnLabel);
 translateBtn.addEventListener("click", () => { send({ type: "page_translate" }); });
+
+function setPageTranslated(translated: boolean): void {
+  translateBtn.classList.toggle("is-translated", translated);
+  translateBtn.setAttribute("aria-pressed", String(translated));
+  translateBtn.title = translated ? "还原当前页原文（⌥T）" : "翻译这一页（⌥T），再点一次还原";
+  translateBtn.setAttribute("aria-label", translated ? "还原当前页原文" : "翻译这一页");
+}
 
 steerSendBtn.onclick = () => sendInput();
 
@@ -5030,6 +5040,12 @@ setFillUndoHost({
 });
 
 function handleBgMessage(envelope: BgToPanel): void {
+  if (envelope.kind === "page_translation_state") {
+    setPageTranslated(envelope.translated);
+
+    return;
+  }
+
   if (envelope.kind === "fill_undo") {
     if (envelope.conversationId && envelope.conversationId !== selectedConversationId) return;
     noteFillUndo(envelope.undo, envelope.refused, fillUndoAnswer());
