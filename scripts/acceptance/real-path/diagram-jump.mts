@@ -120,9 +120,22 @@ try {
   }, 20_000, "重新打开后仍跳到那一句");
 
   if (!wiki) {
+    const tabId = await rp.evaluate(panel, `chrome.tabs.query({ url: ${JSON.stringify(url + "*")} }).then((tabs) => tabs[0].id)`) as number;
+    const picked = await rp.evaluate(panel, `(async () => { const base = { type: "PINPOINT_DOM_TARGET", tabId: ${tabId} }; const id = await chrome.runtime.sendMessage({ ...base, action: "identity", url: ${JSON.stringify(url)} }); const found = await chrome.runtime.sendMessage({ ...base, action: "resolve", query: "the rule is simple", before: "Later we repeat that ", near: "the rule is simple", document: id.document, url: id.url }); return (await chrome.runtime.sendMessage({ ...base, action: "reveal", source: found.source })).ok; })()`);
+    assert.equal(picked, true);
+    evidence.repeated = await landed(again, "Later we repeat that the rule is simple", "同一短语出现两次时按前文选对那一处");
+    await rp.evaluate(again, `(() => { const p = document.createElement("pre"); p.id = "huge"; p.textContent = "log line 12345 ok\\n".repeat(50000); document.body.append(p); return true; })()`);
+    const started = Date.now();
+    await press(block("C"));
+    await landed(again, "The needle sentence sits here", "带近百万字日志的页面仍能跳转");
+    evidence.hugePageMs = Date.now() - started;
+    await rp.evaluate(again, `document.querySelector("#huge").remove(), true`);
     await rp.evaluate(again, `document.querySelector("#split").remove(), window.scrollTo({ top: 0, behavior: "instant" }), true`);
     await press(block("A"));
     evidence.missing = await until(async () => await rp.evaluate(panel, `document.querySelector(".source-toast")?.textContent`) || undefined, 8_000, "原文已不在时告诉用户");
+    await rp.evaluate(again, `location.hash = "#/other", true`);
+    await press(block("B"));
+    evidence.hashRoute = await until(async () => await pages() === 2 || undefined, 8_000, "同站另一个前端路由不当成原网页");
   }
 } catch (error) {
   failure = error instanceof Error ? error.stack ?? error.message : String(error);

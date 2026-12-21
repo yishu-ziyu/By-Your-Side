@@ -608,6 +608,52 @@ try {
   await shot("8-reset");
   check("双击右下角：回到默认大小", Math.abs(reset.card.width - 400) < 2, { card: reset.card });
 
+  await openReading("/blank", 1280);
+  const wideGrip = (await pointOf(".resize"))!;
+  await drag(wideGrip, { x: wideGrip.x - 160, y: wideGrip.y });
+  await sleep(250);
+  const slim = await inCard<{ width: number; cut: string[]; pill: number }>(`function(){const s=this.querySelector('.card-shell').getBoundingClientRect();return {width:s.width,pill:this.querySelector('.anchor-pill').getBoundingClientRect().width,cut:[...this.querySelectorAll('.head-acts button')].filter(b=>b.getBoundingClientRect().width&&b.getBoundingClientRect().right>s.right).map(b=>b.dataset.act)}}`);
+  await shot("0-slim-head");
+  check("拉到最窄、原文摘录很长：顶栏按钮都在卡片里，只缩短原文摘录", Math.round(slim.width) === 320 && slim.cut.length === 0 && slim.pill > 40, slim);
+  await doubleClick((await pointOf(".resize"))!);
+  await sleep(250);
+
+  await selectMarker("/blank", 1280);
+  await rp.evaluate(work, "getSelection().removeAllRanges()");
+  await selectBank("#river-bank");
+  await click(await until(() => pointOf('[data-act="explain"]'), 5_000, "河岸解释"));
+  await until(async () => (await inCard<string>(`function(){return this.querySelector('.answer')?.textContent??''}`)).includes("几十年") || undefined, 20_000, "河岸回答");
+  await selectBank("#finance-bank");
+  await click(await until(() => pointOf("textarea"), 5_000, "同词追问"));
+  await rp.typeText(work, "这里是什么意思");
+  await rp.pressEnter(work);
+  await until(async () => (await inCard<string>(`function(){return this.querySelectorAll('.answer')[1]?.textContent??''}`)).includes("已收到") || undefined, 20_000, "第二处回答");
+  await until(async () => (await inCard<boolean>(`function(){return !this.querySelector('.surface').classList.contains('glide')}`)) || undefined, 3_000, "卡片滑行到位");
+  await click(await until(() => clickable('.back-card[data-turn="0"]'), 5_000, "抽回第一轮"));
+  await sleep(300);
+  await click(await until(() => clickable('[data-act="answer-more"]'), 5_000, "第一轮的回答菜单"));
+  const beforeDeep = seen.length;
+  await click(await until(() => pointOf('.answer-menu [data-act="deep"]'), 5_000, "用深度回答重答"));
+  await until(() => seen.length > beforeDeep || undefined, 20_000, "深度重答请求");
+  const deepOld = JSON.parse(seen.at(-1)!.user) as { conversation: Array<{ role?: string; content?: string; question?: string; surrounding?: string }> };
+  const deepTurn = JSON.stringify(deepOld.conversation.at(-1));
+  check("抽回旧一轮后深度重答：重答的是眼前这一轮和它的原文", seen.at(-1)!.depth === "deep" && !deepTurn.includes("这里是什么意思") && deepTurn.includes("River shoreline"), deepOld.conversation.at(-1) as Json);
+  await until(async () => (await inCard<boolean>(`function(){return !this.querySelector('.surface').classList.contains('live')}`)) || undefined, 20_000, "深度重答写完");
+
+  await openReading("/table", 1280);
+  await click({ x: 1100, y: 760 });
+  await until(async () => (await noteOf("margin"))?.shown || undefined, 10_000, "普通回答留在页边");
+  await rp.evaluate(work, "getSelection().removeAllRanges()");
+  await dragOver("#open-day");
+  await click(await until(async () => (await firstButton()) === "加日程" ? pointOf(".bar .ctx") : undefined, 10_000, "加日程"));
+  await until(async () => (await inCard<string>(`function(){return this.querySelector('.event input')?.value??''}`)) || undefined, 20_000, "日程卡");
+  await sleep(400);
+  const onEvent = await inCard<boolean>(`function(){return this.querySelector('.composer').hidden}`);
+  await click((await until(async () => (await noteOf("margin")) ?? undefined, 10_000, "页边批注仍在")).ask);
+  const fromEvent = await until(async () => { const state = await inCard<{ title: string; composer: boolean; copy: boolean }>(`function(){return {title:this.querySelector('.head .title')?.textContent??'',composer:!this.querySelector('.composer').hidden,copy:!this.querySelector('[data-act="copy"]').hidden}}`); return state.title === "解释" ? state : undefined; }, 10_000, "从日程卡回到普通批注");
+  await shot("9-event-to-note");
+  check("从日程卡转到普通批注：输入框和复制按钮都在", onEvent && fromEvent.composer && fromEvent.copy, { onEvent, ...fromEvent });
+
   await selectMarker("/blank", 360);
   const narrowControls = await inCard<{ask:boolean;explain:boolean;translate:boolean;more:boolean;close:boolean}>(`function(){const visible=(selector)=>{const e=this.querySelector(selector),r=e?.getBoundingClientRect();return !!r&&r.width>0&&r.left>=0&&r.right<=innerWidth};return {ask:visible('[data-act="ask"]'),explain:visible('[data-act="explain"]'),translate:visible('[data-prompt="translate"]'),more:visible('[data-act="more"]'),close:visible('[data-act="dismiss"]')}}`);
   check("窄窗口第一层动作完整可见", Object.values(narrowControls).every(Boolean), narrowControls);
