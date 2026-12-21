@@ -20,7 +20,7 @@ export function dictationWav(frames: ArrayBuffer[]): Blob {
 const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 export async function transcribeDictation(provider: CloudDictationProvider, key: string, wav: Blob, signal: AbortSignal): Promise<string> {
-  if (!key.trim()) throw new Error("请先在「模型与语音 → 语音 → 语音转文字」填写密钥并保存。");
+  if (!key.trim()) throw new Error("还没填写识别服务的密钥，配置后再试。");
   const headers: Record<string, string> = { Authorization: `Bearer ${key.trim()}` };
   let body: FormData | string;
   if (provider === "stepfun") {

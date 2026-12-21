@@ -4805,6 +4805,9 @@ dictationUI = mountDictation({
   notice: (text) => addMsg("msg notice", text),
   conversation: () => selectedConversationId,
   voiceBusy: () => document.querySelector<HTMLElement>(".voice-progress")?.hidden === false,
+  app,
+  mountCard: (el) => { appendToMessages(el); scrollToEnd(true); },
+  scrollToEnd: () => scrollToEnd(true),
 });
 
 void chrome.storage.local.get(STEP_VOICE_STORAGE_KEY).then((stored) => {

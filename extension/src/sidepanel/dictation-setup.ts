@@ -1,0 +1,373 @@
+import { createElement as icon, Check } from "lucide";
+import { DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
+import { openRealtimeDictation } from "../shared/dictation-realtime.js";
+import { dictationWav, transcribeDictation } from "../shared/dictation-service.js";
+import { plainError } from "../../../shared/user-facing.js";
+
+type SetupProvider = Exclude<DictationProvider, "chrome">;
+
+const ORDER: SetupProvider[] = ["stepfun-realtime", "stepfun", "siliconflow"];
+
+const INFO: Record<SetupProvider, { desc: string; keyLabel: string; placeholder: string; testNote: string }> = {
+  "stepfun-realtime": {
+    desc: "边说边出字，只转写、不回答。使用按量实时语音额度，不走 Step Plan。",
+    keyLabel: "Realtime 3 密钥（按量）",
+    placeholder: "粘贴 Realtime 3 密钥",
+    testNote: "测试只检查连接与听写配置，不录音、不请求回答。按服务商规则计费。",
+  },
+  stepfun: {
+    desc: "支持中文，说完出字。使用 Step Plan 套餐。",
+    keyLabel: "Step Plan 密钥",
+    placeholder: "粘贴 Step Plan 密钥",
+    testNote: "测试会发送一小段静音，不录制麦克风；可能消耗少量额度。",
+  },
+  siliconflow: {
+    desc: "支持普通话和粤语，说完出字。按服务商规则计费。",
+    keyLabel: "硅基流动 API 密钥",
+    placeholder: "粘贴硅基流动 API 密钥",
+    testNote: "测试会发送一小段静音，不录制麦克风；可能消耗少量额度。",
+  },
+};
+
+const isSetupProvider = (value: DictationProvider): value is SetupProvider => value !== "chrome";
+const reduceMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+const CLOSE_WAIT = 260;
+const CONFIRM_WAIT = 560;
+
+export interface DictationSetupHost {
+  app: HTMLElement;
+  mountCard: (el: HTMLElement) => void;
+  scrollToEnd: () => void;
+  retry: () => void;
+  notice: (text: string) => void;
+}
+
+export function mountDictationSetup(host: DictationSetupHost) {
+  let cardEl: HTMLElement | null = null;
+  let sheetEl: HTMLElement | null = null;
+  let cardSeq = 0;
+
+  const makeButton = (label: string, primary: boolean): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = primary ? "btn-primary" : "btn-quiet";
+    b.textContent = label;
+    return b;
+  };
+
+  const clearCard = (): void => {
+    cardSeq += 1;
+    cardEl?.remove();
+    cardEl = null;
+  };
+
+  const showCard = (title: string, body: string, actions: HTMLButtonElement[]): void => {
+    clearCard();
+    const card = document.createElement("section");
+    card.className = "msg error-card dictation-setup-card";
+    card.setAttribute("role", "alert");
+    const head = document.createElement("strong");
+    head.textContent = title;
+    const text = document.createElement("p");
+    text.textContent = body;
+    const row = document.createElement("div");
+    row.className = "error-card-actions";
+    row.append(...actions);
+    card.append(head, text, row);
+    cardEl = card;
+    host.mountCard(card);
+    host.scrollToEnd();
+  };
+
+  const switchToVoice = async (button: HTMLButtonElement): Promise<void> => {
+    button.disabled = true;
+    try {
+      await chrome.storage.local.set({ [DICTATION_CONFIG_KEY]: { provider: "stepfun-realtime", keySource: "voice" } });
+    } catch {
+      button.disabled = false;
+      host.notice("保存失败，请重试。");
+      return;
+    }
+    clearCard();
+    host.retry();
+  };
+
+  const showChromeUnavailable = async (): Promise<void> => {
+    const mine = ++cardSeq;
+    const voice = await readVoiceDictationKey().catch(() => ({ key: "" }));
+    if (mine !== cardSeq) return;
+    const title = "Chrome 语音识别没连上";
+    if (voice.key.trim()) {
+      const use = makeButton("改用阶跃星辰 · Realtime 3", true);
+      use.addEventListener("click", () => { void switchToVoice(use); });
+      const setup = makeButton("配置其他服务", false);
+      setup.addEventListener("click", () => { void openSheet("stepfun-realtime", setup); });
+      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以直接用你已配好的阶跃星辰密钥。", [use, setup]);
+      return;
+    }
+    const setup = makeButton("配置识别服务", true);
+    setup.addEventListener("click", () => { void openSheet("stepfun-realtime", setup); });
+    const again = makeButton("重试", false);
+    again.addEventListener("click", () => {
+      clearCard();
+      host.retry();
+    });
+    showCard(title, "Chrome 自带识别需要联网，现在连不上。换一个识别服务，配一次以后都能用。", [setup, again]);
+  };
+
+  const showMissingKey = (provider: DictationProvider, keySource: string): void => {
+    if (!isSetupProvider(provider)) return;
+    const actions: HTMLButtonElement[] = [];
+    const fix = makeButton("填写密钥", true);
+    fix.addEventListener("click", () => { void openSheet(provider, fix); });
+    actions.push(fix);
+    if (provider === "stepfun-realtime" && keySource === "voice") {
+      showCard("还没配置语音对话密钥", "语音转文字选了沿用语音对话的密钥，语音对话还没配置阶跃星辰密钥。也可以直接给听写单独填一个。", actions);
+      return;
+    }
+    showCard("还差一个识别服务密钥", `语音转文字已选「${DICTATION_PROVIDERS[provider].name}」，还没填密钥。填上后就能用。`, actions);
+  };
+
+  const openSheet = async (initial: SetupProvider, opener: HTMLElement | null): Promise<void> => {
+    if (sheetEl || host.app.querySelector("#key-sheet")) return;
+    host.app.querySelector("#key-sheet:not(.is-open)")?.remove();
+    const voice = await readVoiceDictationKey().catch(() => ({ key: "" }));
+    if (sheetEl) return;
+    const voiceKey = voice.key.trim();
+    let selected: SetupProvider = initial;
+    let keySource: "own" | "voice" = selected === "stepfun-realtime" && voiceKey ? "voice" : "own";
+    let phase: "idle" | "testing" | "success" = "idle";
+    let seq = 0;
+    let request: AbortController | null = null;
+    const drafts = new Map<SetupProvider, string>();
+
+    const sheet = document.createElement("section");
+    sheet.id = "key-sheet";
+    sheet.className = "ds-sheet";
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-label", "配置识别服务");
+    sheet.setAttribute("aria-modal", "true");
+    const options = ORDER.map(id => `<button type="button" class="ds-option" role="radio" aria-checked="false" data-provider="${id}" tabindex="-1"><span class="ds-radio" aria-hidden="true"></span><span class="ds-option-main"><span class="ds-option-name">${DICTATION_PROVIDERS[id].name}</span><span class="ds-option-desc">${INFO[id].desc}</span></span></button>`).join("");
+    sheet.innerHTML = `<span class="key-sheet-grab" aria-hidden="true"></span>
+      <div class="ds-head">
+        <h3>配置识别服务</h3>
+        <p class="key-sheet-note">选一项服务，粘贴密钥。启用后自动重新开始听写。</p>
+      </div>
+      <div class="ds-options" role="radiogroup" aria-label="识别服务">${options}</div>
+      <div id="ds-key-field" class="ds-key-field">
+        <div class="ds-key-head">
+          <label id="ds-key-label" class="ds-key-label" for="key-sheet-input"></label>
+          <button type="button" id="ds-use-voice-key" class="key-sheet-link" hidden>用回语音对话密钥</button>
+        </div>
+        <input id="key-sheet-input" type="password" autocomplete="off" spellcheck="false" placeholder="" aria-label="识别服务密钥">
+      </div>
+      <div id="ds-voice-row" class="ds-note-row" hidden>
+        <span>沿用语音对话密钥（已保存）</span>
+        <button type="button" class="key-sheet-link" data-act="own-key">改为单独填写</button>
+      </div>
+      <p class="ds-note" id="ds-note"></p>
+      <div class="key-sheet-actions">
+        <button type="button" id="key-sheet-test" class="btn-primary">测试并启用</button>
+        <button type="button" id="key-sheet-close" class="btn-quiet">取消</button>
+      </div>
+      <div id="key-sheet-status" role="status" aria-live="polite"></div>`;
+    const optionEls = [...sheet.querySelectorAll<HTMLButtonElement>(".ds-option")];
+    const group = sheet.querySelector<HTMLElement>(".ds-options")!;
+    const keyField = sheet.querySelector<HTMLElement>("#ds-key-field")!;
+    const keyLabel = sheet.querySelector<HTMLElement>("#ds-key-label")!;
+    const input = sheet.querySelector<HTMLInputElement>("#key-sheet-input")!;
+    const useVoiceBtn = sheet.querySelector<HTMLButtonElement>("#ds-use-voice-key")!;
+    const voiceRow = sheet.querySelector<HTMLElement>("#ds-voice-row")!;
+    const ownKeyBtn = sheet.querySelector<HTMLButtonElement>('[data-act="own-key"]')!;
+    const note = sheet.querySelector<HTMLElement>("#ds-note")!;
+    const testBtn = sheet.querySelector<HTMLButtonElement>("#key-sheet-test")!;
+    const closeBtn = sheet.querySelector<HTMLButtonElement>("#key-sheet-close")!;
+    const status = sheet.querySelector<HTMLElement>("#key-sheet-status")!;
+
+    const clearStatus = (): void => { status.replaceChildren(); delete status.dataset.tone; };
+    const setStatus = (text: string, tone = "", check = false): void => {
+      status.replaceChildren();
+      status.dataset.tone = tone;
+      if (check) status.append(icon(Check), document.createTextNode(text));
+      else status.textContent = text;
+    };
+    const shared = () => selected === "stepfun-realtime" && keySource === "voice" && Boolean(voiceKey);
+    const busy = () => phase !== "idle";
+
+    const render = (): void => {
+      const info = INFO[selected];
+      for (const option of optionEls) {
+        const on = option.dataset.provider === selected;
+        option.setAttribute("aria-checked", String(on));
+        option.tabIndex = on ? 0 : -1;
+        option.disabled = busy();
+      }
+      const useShared = shared();
+      keyField.hidden = useShared;
+      voiceRow.hidden = !useShared;
+      if (useShared) {
+        note.textContent = `沿用语音对话里的阶跃星辰密钥，不用再填写。${info.testNote}`;
+      } else {
+        keyLabel.textContent = info.keyLabel;
+        input.placeholder = info.placeholder;
+        input.value = drafts.get(selected) ?? "";
+        input.disabled = busy();
+        useVoiceBtn.hidden = !(selected === "stepfun-realtime" && Boolean(voiceKey));
+        note.textContent = `${info.testNote} 密钥只存在这个浏览器里。`;
+      }
+      testBtn.disabled = busy();
+      testBtn.textContent = phase === "testing" ? "正在测试…" : phase === "success" ? "已连接" : "测试并启用";
+      closeBtn.textContent = phase === "idle" ? "取消" : "关闭";
+    };
+
+    const close = (restoreFocus: boolean): void => {
+      if (sheetEl !== sheet) return;
+      seq += 1;
+      request?.abort();
+      request = null;
+      phase = "idle";
+      sheetEl = null;
+      sheet.classList.remove("is-open");
+      if (reduceMotion()) sheet.remove();
+      else setTimeout(() => sheet.remove(), CLOSE_WAIT);
+      if (!restoreFocus) return;
+      const target = opener?.isConnected ? opener : document.getElementById("input");
+      target?.focus({ preventScroll: true });
+    };
+
+    const finish = (): void => {
+      seq += 1;
+      request = null;
+      sheetEl = null;
+      sheet.classList.remove("is-open");
+      if (reduceMotion()) sheet.remove();
+      else setTimeout(() => sheet.remove(), CLOSE_WAIT);
+      clearCard();
+      host.retry();
+    };
+
+    const choose = (id: SetupProvider): void => {
+      if (busy() || id === selected) return;
+      selected = id;
+      keySource = id === "stepfun-realtime" && voiceKey ? "voice" : "own";
+      clearStatus();
+      render();
+    };
+
+    const submit = async (): Promise<void> => {
+      if (busy() || sheetEl !== sheet) return;
+      const id = selected;
+      const useShared = shared();
+      const key = useShared ? voiceKey : (drafts.get(id) ?? "").trim();
+      if (!useShared && !key) {
+        setStatus("先粘贴密钥，再测试连接。", "err");
+        input.focus();
+        return;
+      }
+      const mine = ++seq;
+      phase = "testing";
+      clearStatus();
+      render();
+      setStatus("正在测试连接…");
+      const controller = new AbortController();
+      request = controller;
+      try {
+        if (id === "stepfun-realtime") {
+          const connection = await openRealtimeDictation(key, controller.signal, () => {}, () => {});
+          connection.cancel();
+        } else {
+          await transcribeDictation(id, key, dictationWav([new ArrayBuffer(48_000)]), controller.signal);
+        }
+      } catch (error) {
+        if (mine !== seq || sheetEl !== sheet) return;
+        if (request === controller) request = null;
+        phase = "idle";
+        render();
+        setStatus(`连接失败：${plainError(error, "再试一次。")}`, "err");
+        if (!useShared) input.focus();
+        return;
+      }
+      if (mine !== seq || sheetEl !== sheet) return;
+      if (request === controller) request = null;
+      const values: Record<string, unknown> = { [DICTATION_CONFIG_KEY]: { provider: id, keySource: id === "stepfun-realtime" && useShared ? "voice" : "own" } };
+      if (!(id === "stepfun-realtime" && useShared)) values[`${DICTATION_KEY_PREFIX}${id}`] = key;
+      try {
+        await chrome.storage.local.set(values);
+      } catch {
+        if (mine !== seq || sheetEl !== sheet) return;
+        phase = "idle";
+        render();
+        setStatus("保存失败，请重试。", "err");
+        return;
+      }
+      if (mine !== seq || sheetEl !== sheet) return;
+      phase = "success";
+      render();
+      setStatus(`连接成功，已切换到${DICTATION_PROVIDERS[id].name}。`, "ok", true);
+      setTimeout(() => { if (mine === seq && sheetEl === sheet) finish(); }, CONFIRM_WAIT);
+    };
+
+    sheet.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      close(true);
+    });
+    group.addEventListener("keydown", (event) => {
+      if (busy()) return;
+      const dir = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
+      if (!dir) return;
+      event.preventDefault();
+      const next = ORDER[(ORDER.indexOf(selected) + dir + ORDER.length) % ORDER.length]!;
+      choose(next);
+      optionEls.find(o => o.dataset.provider === next)?.focus();
+    });
+    for (const option of optionEls) {
+      option.addEventListener("click", () => {
+        const id = option.dataset.provider;
+        if (id === "stepfun-realtime" || id === "stepfun" || id === "siliconflow") choose(id);
+      });
+    }
+    input.addEventListener("input", () => {
+      if (busy()) return;
+      drafts.set(selected, input.value);
+      if (status.textContent) clearStatus();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        void submit();
+      }
+    });
+    useVoiceBtn.addEventListener("click", () => {
+      if (busy()) return;
+      keySource = "voice";
+      clearStatus();
+      render();
+    });
+    ownKeyBtn.addEventListener("click", () => {
+      if (busy()) return;
+      keySource = "own";
+      clearStatus();
+      render();
+      input.focus();
+    });
+    testBtn.addEventListener("click", () => { void submit(); });
+    closeBtn.addEventListener("click", () => close(true));
+
+    render();
+    sheetEl = sheet;
+    host.app.append(sheet);
+    requestAnimationFrame(() => {
+      sheet.classList.add("is-open");
+      const current = optionEls.find(o => o.dataset.provider === selected);
+      (current ?? testBtn).focus({ preventScroll: true });
+    });
+  };
+
+  return {
+    showChromeUnavailable,
+    showMissingKey,
+    clearCard,
+    sheetOpen: () => sheetEl !== null,
+  };
+}

@@ -4,6 +4,7 @@ import { recordDictation, transcribeDictation, type DictationRecording } from ".
 import { microphonePermissionState } from "./voice-permission.js";
 import { bindMotionIcon, setMotionActive } from "./motion-icon.js";
 import { plainError } from "../../../shared/user-facing.js";
+import { mountDictationSetup } from "./dictation-setup.js";
 
 type Engine = DictationProvider;
 
@@ -40,6 +41,9 @@ export function mountDictation(opts: {
   notice: (text: string) => void;
   conversation: () => string;
   voiceBusy: () => boolean;
+  app: HTMLElement;
+  mountCard: (el: HTMLElement) => void;
+  scrollToEnd: () => void;
 }): { busy: () => boolean; cancel: () => void } {
   const { composer, inputEl } = opts;
   const button = document.createElement("button");
@@ -107,6 +111,7 @@ export function mountDictation(opts: {
   let releaseLock: (() => void) | null = null;
   let cloudRequest: AbortController | null = null;
   let serviceKey = "";
+  let setup!: ReturnType<typeof mountDictationSetup>;
 
   const spoken = (): string => carried + finalText + interim;
 
@@ -209,7 +214,7 @@ export function mountDictation(opts: {
 
   const recognitionFailed = (): void => {
     stop(true);
-    opts.notice("Chrome 识别服务没接上。请检查网络，或在「模型与语音 → 语音 → 语音转文字」选择其他服务。");
+    void setup.showChromeUnavailable();
   };
 
   const unlock = () => { releaseLock?.(); releaseLock = null; };
@@ -308,8 +313,9 @@ export function mountDictation(opts: {
   };
 
   const start = async (): Promise<void> => {
-    if (phase !== "idle") return;
+    if (phase !== "idle" || setup.sheetOpen()) return;
     if (opts.voiceBusy()) { opts.notice("语音对话正在用麦克风。先结束语音对话，再用说话输入。"); return; }
+    setup.clearCard();
     phase = "starting";
     const mine = ++session;
     try {
@@ -320,7 +326,7 @@ export function mountDictation(opts: {
       const settings = await readDictationSettings();
       if (session !== mine) return;
       if (settings.provider !== "chrome" && !settings.key) {
-        opts.notice(settings.provider === "stepfun-realtime" && settings.keySource === "voice" ? "请先配置语音对话密钥，或在语音转文字中改为单独填写密钥。" : "请先在「模型与语音 → 语音 → 语音转文字」填写识别服务密钥并保存。");
+        setup.showMissingKey(settings.provider, settings.keySource);
         return;
       }
       if (await microphonePermissionState() === "denied") {
@@ -412,6 +418,14 @@ export function mountDictation(opts: {
       if (cloudRequest === controller) cloudRequest = null;
     });
   };
+
+  setup = mountDictationSetup({
+    app: opts.app,
+    mountCard: opts.mountCard,
+    scrollToEnd: opts.scrollToEnd,
+    retry: () => { void start(); },
+    notice: opts.notice,
+  });
 
   opts.before.addEventListener("click", event => {
     if (phase === "idle") return;
