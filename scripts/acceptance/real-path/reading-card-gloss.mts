@@ -502,6 +502,8 @@ try {
   await shot("4d-date-bar");
   await click(eventButton);
   const draft = await until(() => inCard<{ title: string; when: string }>(`function(){return {title:this.querySelector('.event input')?.value??'',when:this.querySelector('.event .when')?.textContent??''}}`).then((state) => state.title ? state : undefined), 20_000, "活动名称填好");
+  await until(() => inCard<boolean>(`function(){return !this.querySelector('.surface')?.classList.contains('morphing')}`).then((done) => done || undefined), 2_000, "日程卡变形完成");
+  await sleep(260);
   await shot("4e-date-draft");
   check("选中日期：第一个按钮变成「加日程」，卡片里是填好名称和时间的日程", eventLabel === "加日程" && draft.title === "灯塔开放日" && draft.when.includes("6月3日") && draft.when.includes("14:00"), { eventLabel, ...draft });
   await click((await pointOf('.event .go'))!);
