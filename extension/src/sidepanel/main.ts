@@ -97,7 +97,6 @@ import { mountMemoryDrawer } from "./memory-drawer.js";
 import { mountMemoryInline } from "./memory-inline.js";
 import { createGhostBar } from "./ghost-bar.js";
 import { installChromeQuiet } from "./chrome-quiet.js";
-import { createSteerRibbon } from "./in-flight-steer.js";
 import { isForkDecisionSuppressed, shouldShowTurnPageChip } from "./turn-projection.js";
 import { mountSlashSkills } from "./slash-skills.js";
 import { mountPageOffers } from "./page-offers.js";
@@ -411,8 +410,6 @@ installChromeQuiet({
   hoverZone: "#topbar:hover, #composer-bar:hover",
   menuOpen: () => !!document.querySelector("#header-menu:popover-open") || ["conversation-menu", "attach-menu", "memory-drawer"].some(id => document.getElementById(id)?.hidden === false),
 });
-
-const steerRibbon = createSteerRibbon(composerEl, inputEl, (text) => sendInput(text));
 
 const slashSkills = mountSlashSkills({
   composerEl, inputEl,
@@ -1241,7 +1238,6 @@ function resetConversationRender(): void {
   teamRunId = null;
   panelActivity = panelLive([], null);
   syncMessageDeleteAvailability();
-  steerRibbon.reset();
   applyHandoffPhase("agent");
   lastHistorySeq = 0;
   seqElements.clear();
@@ -3016,7 +3012,6 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
   if (handback) handback.disabled = !flags.userHasPage || handingOver;
   takeoverBtn.textContent = stopping ? "接管中" : flags.userHasPage ? "交还" : "接管";
   takeoverBtn.title = flags.userHasPage ? "交还：助手先重读页面，再接着做。" : "接管：助手暂停，由你操作页面。操作完，点「交还」。";
-  steerRibbon.setRunning(panelActivity.running && !flags.userHasPage);
 
   if (flags.abortVisible) {
     sendBtn.classList.add("stopping");
@@ -3672,7 +3667,6 @@ function appendLeadAnswer(delta: string): void {
   if (!leadAnswer) {
     quietRunForProse();
     leadAnswer = { phase: "streaming", el: addMsg("msg assistant markdown streaming", ""), text: "" };
-    steerRibbon.decorate(leadAnswer.el, !isReplayingHistory());
   }
 
   bindHistorySeq(leadAnswer.el);
@@ -3684,7 +3678,6 @@ function foldLeadAnswer(): void {
   if (!leadAnswer) return;
   const { el: answer, text, phase } = leadAnswer;
   leadAnswer = null;
-  steerRibbon.undecorate(answer);
   answer.remove();
 
   if (!currentRun || !text) return;
@@ -4371,7 +4364,6 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       memoryInline.flushUsedLine();
       foldLeadAnswer();
       leadDeliveryMode = null;
-      steerRibbon.reset();
       artifactCards.settleAfterTurn();
       break;
     case "user_delivery":
@@ -4463,10 +4455,6 @@ function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeli
 
 function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
   materialsTray?.noteReceipt(ev.receipt);
-  if (ev.receipt.taskId && ev.receipt.conversationId === selectedConversationId && ev.receipt.action === 'steer' && ['accepted', 'applied'].includes(ev.receipt.status)) {
-    steerRibbon.noteSteer(ev.receipt.text);
-  }
-  if (ev.receipt.action === "steer" && (ev.receipt.status === "rejected" || ev.receipt.status === "failed")) steerRibbon.reset();
 
   if (ev.receipt.conversationId === selectedConversationId && ev.receipt.action === "abort") {
     if (ev.receipt.status === "accepted" || ev.receipt.status === "applied") {
@@ -4605,7 +4593,6 @@ function handleUserDelivery(delivery: UserDelivery): void {
 
   const bubble = addMsg("msg assistant markdown", "");
   bindHistorySeq(bubble);
-  steerRibbon.decorate(bubble, !isReplayingHistory());
   revealText(bubble, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
     after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(bubble, delivery); attachDeliverySources(bubble, delivery); } } });
   bubble.dataset.deliveryId = delivery.id;
