@@ -104,6 +104,14 @@ export function listResultActions(answer: HTMLElement): ResultAction[] {
   if (sources && !sources.hidden) {
     actions.push({ id: "sources", label: "打开来源", run: async () => { sources.click(); } });
   }
+  const memItems = answer.querySelectorAll(':scope > .answer-panel > section[data-section="memory"] .memory-used-item').length;
+  if (memItems > 0) {
+    actions.push({
+      id: "memory-inspector",
+      label: `本轮参考（${memItems}）`,
+      run: async () => { openAnswerPanelSection(answer, "memory"); },
+    });
+  }
   return actions;
 }
 
@@ -195,7 +203,7 @@ export async function runPrimaryAction(answer: HTMLElement, { keyboard = false }
 
 onFillUndoChange(refreshPrimaryAction);
 
-const SECTION_TITLES = { sources: "读过的网页" } as const;
+const SECTION_TITLES = { sources: "读过的网页", memory: "本轮参考" } as const;
 
 let answerPanelCount = 0;
 
@@ -290,6 +298,17 @@ export function answerPanelSection(answer: HTMLElement, kind: keyof typeof SECTI
   return section.querySelector<HTMLElement>(".answer-panel-body")!;
 }
 
+export function openAnswerPanelSection(answer: HTMLElement, kind: keyof typeof SECTION_TITLES): void {
+  const panel = answer.querySelector<HTMLElement>(":scope > .answer-panel");
+  const sourcesBtn = answer.querySelector<HTMLButtonElement>(":scope > .answer-actions > .answer-sources-btn");
+  if (!panel) return;
+  const section = panel.querySelector<HTMLElement>(`:scope > [data-section="${kind}"]`);
+  if (section) section.hidden = false;
+  panel.hidden = false;
+  if (sourcesBtn && !sourcesBtn.hidden) sourcesBtn.setAttribute("aria-expanded", "true");
+  panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
 export function refreshAnswerPanel(answer: HTMLElement): void {
   const button = answer.querySelector<HTMLButtonElement>(":scope > .answer-actions > .answer-sources-btn");
   const panel = answer.querySelector<HTMLElement>(":scope > .answer-panel");
@@ -300,10 +319,11 @@ export function refreshAnswerPanel(answer: HTMLElement): void {
     section.hidden = !section.querySelector(".answer-panel-body")?.childElementCount;
   }
 
-  const shown = panel.querySelectorAll(":scope > section:not([hidden])");
-  button.hidden = shown.length === 0;
+  const sourcesSection = panel.querySelector<HTMLElement>(':scope > section[data-section="sources"]:not([hidden])');
+  button.hidden = !sourcesSection;
 
-  if (button.hidden) panel.hidden = true;
+  const shown = panel.querySelectorAll(":scope > section:not([hidden])");
+  if (shown.length === 0) panel.hidden = true;
 
   const glyphs = Array.from(panel.querySelectorAll<HTMLElement>(".answer-source-glyph"));
   const hosts = new Map(glyphs.map(node => [node.dataset.host ?? node.textContent ?? "", node]));

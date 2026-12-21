@@ -2,10 +2,9 @@ import { MEMORY_TEXT_MAX, type MemoryEntry, type MemoryScope } from "../../../sh
 import { isPageInteractionMessage, type AgentUiEvent, type ClientMessage } from "../../../shared/protocol.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
 import type { MemoryApplyResult } from "./memory.js";
-import { memoryScopeLabel } from "./memory.js";
 import { createAskCard, stepAsk, type AskInput, type MemoryAskCard, type MemoryAskEvent } from "./memory-ask.js";
 import type { mountMemoryDrawer } from "./memory-drawer.js";
-import { createOrb } from "./orb.js";
+import { answerPanelSection, openAnswerPanelSection, refreshAnswerPanel } from "./answer-actions.js";
 import { uiEvent } from "./ui-trace.js";
 
 type UsedItem = ({ kind: "entry"; entry: MemoryEntry; removed?: MemoryEntry[] } | { kind: "task"; task: TaskHistoryEntry })
@@ -18,10 +17,10 @@ type MemoryUsedLine = {
 
 type UsedLineResult = { ok: boolean; entry?: MemoryEntry; entries?: MemoryEntry[]; error?: string };
 
-const ORB_BOX_RECEIPT = 15;
-
 interface MemoryInlineDeps {
   messagesEl: HTMLElement;
+  asksHost?: HTMLElement | null;
+  onInspectorUpdate?: () => void;
   appendToMessages: (node: HTMLElement) => void;
   scrollToEnd: () => void;
   send: (message: ClientMessage) => boolean;
@@ -30,7 +29,7 @@ interface MemoryInlineDeps {
   drawer: () => ReturnType<typeof mountMemoryDrawer>;
 }
 
-export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, send, conversationId, replaying, drawer }: MemoryInlineDeps) {
+export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, appendToMessages, scrollToEnd, send, conversationId, replaying, drawer }: MemoryInlineDeps) {
   let pendingUsedLine: MemoryUsedLine | null = null;
 
   const usedLineByAnswer = new WeakMap<HTMLElement, MemoryUsedLine>();
@@ -90,8 +89,6 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
 
     if (repeatsEarlierUsedLine(line, null)) return;
     floatingUsedLine = line;
-    messagesEl.appendChild(line.el);
-    scrollToEnd();
   }
 
   function adoptUsedLine(answer: HTMLElement): void {
@@ -107,25 +104,17 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
       line.el.remove();
       line.cite.remove();
       usedLineByAnswer.delete(answer);
+      refreshAnswerPanel(answer);
 
       return;
     }
     line.answer = answer;
     usedLineByAnswer.set(answer, line);
-    const first = answer.firstElementChild;
-    let head: HTMLElement;
-
-    if (first instanceof HTMLElement && /^(P|H[1-6])$/.test(first.tagName)) {
-      head = first;
-    } else {
-      head = document.createElement("p");
-      head.className = "memory-used-cite-row";
-      answer.prepend(head);
-    }
-
-    head.append(line.cite);
-    head.after(line.el);
+    const body = answerPanelSection(answer, "memory");
+    if (!body) return;
+    body.replaceChildren(line.el);
     renderUsedLine(line);
+    refreshAnswerPanel(answer);
   }
 
   const usedLineKey = (line: MemoryUsedLine): string => `${line.hostname ?? ""}\n${[...line.items.keys()].sort().join("\n")}`;
@@ -167,8 +156,8 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
 
     const list = document.createElement("ul");
     list.className = "memory-used-list";
-    list.hidden = !line.open && !line.answer;
-    line.el.dataset.open = String(line.open);
+    list.hidden = false;
+    line.el.dataset.open = "true";
     const items = Array.from(line.items.values());
     const shown = line.showAll ? items : items.slice(0, USED_VISIBLE);
 
@@ -186,7 +175,8 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
       list.appendChild(more);
     }
 
-    line.el.replaceChildren(...(line.answer ? [] : [cite]), list);
+    line.el.replaceChildren(list);
+    if (line.answer) refreshAnswerPanel(line.answer);
   }
 
   function usedButton(label: string, action: string, item: UsedItem, onClick: () => void): HTMLButtonElement {
@@ -261,6 +251,7 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
 
     const { line, item } = found;
     line.open = true;
+    if (line.answer) openAnswerPanelSection(line.answer, "memory");
     runUsedAction(item, "forget", () => {
       if (line.el.isConnected || line === pendingUsedLine) renderUsedLine(line);
 
@@ -323,76 +314,14 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
     }
   }
 
-  function changedPart(now: string, before: string): string {
-    let cut = 0;
-
-    for (let i = 0; i < Math.min(now.length, before.length) && now[i] === before[i]; i++) if ("：: ".includes(now[i]!)) cut = i + 1;
-
-    return before.slice(cut) || before;
+  function renderMemoryReceipt(_event: Extract<AgentUiEvent, { kind: "memory" }>): HTMLElement | null {
+    if (!replaying()) onInspectorUpdate?.();
+    if (!drawer().isListPending()) drawer().requestMemoryList();
+    return null;
   }
 
-  function renderMemoryReceipt(event: Extract<AgentUiEvent, { kind: "memory" }>): HTMLElement {
-    const receipt = document.createElement("div");
-    receipt.className = `memory-receipt memory-receipt-${event.action}`;
-    const mark = document.createElement("span");
-    mark.className = "memory-receipt-mark";
-    mark.appendChild(createOrb("connecting", ORB_BOX_RECEIPT).el);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.memoryReceipt = event.action;
-    button.textContent = event.action === "used"
-      ? `使用了 ${event.entries.length} 条记忆 · 查看`
-      : event.action === "forgotten"
-        ? event.entries.some(entry => entry.experience) ? "旧做法已停用 · 查看" : "已忘记 · 查看"
-        : event.action === "updated"
-          ? "记忆已更新 · 查看"
-          : event.entries.some(entry => entry.experience) ? "已记下这次纠正 · 查看" : "已记住 · 查看";
-    const snapshots = event.entries.map((entry) => ({ ...entry, scope: { ...entry.scope } }));
-    button.onclick = () => drawer().openMemoryDrawer({ action: event.action, entries: snapshots, message: event.message });
-    receipt.append(mark, button);
-    const single = event.entries.length === 1 && !event.entries[0]!.experience ? event.entries[0]! : null;
-    const saved = event.action === "saved" ? single : null;
-    const previous = event.action === "updated" && single && event.replaced?.length === 1 && !event.replaced[0]!.experience ? event.replaced[0]! : null;
-    const quick = saved ?? (previous && single);
-
-    if (quick) {
-      const text = document.createElement("span");
-      text.className = "memory-receipt-text";
-      text.textContent = previous ? `已更新：${quick.text}（原来是${changedPart(quick.text, previous.text)}）` : `已记住：${quick.text}`;
-      text.title = text.textContent;
-      button.textContent = "查看";
-      const undo = document.createElement("button");
-      undo.type = "button";
-      undo.dataset.memoryUndo = quick.id;
-      undo.textContent = "撤销";
-      undo.onclick = () => {
-        undo.disabled = true;
-        const message = previous ? drawer().memoryState.beginRestore(conversationId(), previous) : drawer().memoryState.beginForget(conversationId(), quick);
-        drawer().receiptUndos.set(message.requestId, (ok, error) => {
-          if (ok) { text.textContent = previous ? `已撤销，还是${previous.text}` : "已撤销，不再记住这条"; text.title = text.textContent; undo.remove(); button.remove();
-
-   return; }
-
-          undo.disabled = false;
-          text.textContent = `没能撤销：${error ?? "请重试"}`;
-        });
-        drawer().dispatchMemoryRequest(message, previous ? { action: "restore", entryId: previous.id } : { action: "forget", entryId: quick.id });
-      };
-
-      receipt.replaceChildren(mark, text, undo, button);
-    }
-
-    if (event.entries.length === 1 && !quick) {
-      const scope = document.createElement("span");
-      scope.className = "memory-receipt-scope";
-      scope.textContent = memoryScopeLabel(event.entries[0]!.scope);
-      receipt.appendChild(scope);
-    }
-
-    messagesEl.appendChild(receipt);
-    scrollToEnd();
-
-    return receipt;
+  function askContainer(): HTMLElement {
+    return asksHost ?? messagesEl;
   }
 
   function renderMemoryAsk(event: MemoryAskEvent): void {
@@ -405,15 +334,18 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
       if (!replaying() && card.phase === "open") {
         openMemoryAsks.set(event.askId, Date.now());
         uiEvent("ui_memory_ask_shown", { askId: event.askId, source: askSource(event) });
+        onInspectorUpdate?.();
       }
     }
 
     if (event.outcome) stepMemoryAsk(event.askId, { kind: "outcome", outcome: event.outcome });
 
-    if (messagesEl.querySelector(`[data-memory-ask="${CSS.escape(event.askId)}"]`)) return;
-    appendToMessages(buildMemoryAsk(event.askId));
+    const container = askContainer();
+    if (container.querySelector(`[data-memory-ask="${CSS.escape(event.askId)}"]`)) return;
+    const built = buildMemoryAsk(event.askId);
+    if (asksHost) asksHost.prepend(built);
+    else { appendToMessages(built); scrollToEnd(); }
     if (event.learned && !drawer().isListPending()) drawer().requestMemoryList();
-    scrollToEnd();
   }
 
   const openMemoryAsks = new Map<string, number>();
@@ -448,7 +380,7 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
       if (request && (input.kind === "remember" || input.kind === "once")) openMemoryAsks.delete(askId);
     }
     memoryAskCards.set(askId, card);
-    messagesEl.querySelector(`[data-memory-ask="${CSS.escape(askId)}"]`)?.replaceWith(buildMemoryAsk(askId));
+    askContainer().querySelector(`[data-memory-ask="${CSS.escape(askId)}"]`)?.replaceWith(buildMemoryAsk(askId));
 
     if (!request) return;
 
@@ -683,6 +615,7 @@ export function mountMemoryInline({ messagesEl, appendToMessages, scrollToEnd, s
     resetUsedLines(): void {
       pendingUsedLine = null;
       floatingUsedLine = null;
+      asksHost?.replaceChildren();
     },
     renderReceipt: renderMemoryReceipt,
     renderAsk: renderMemoryAsk,

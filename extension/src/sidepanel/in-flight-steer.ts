@@ -39,29 +39,20 @@ export function createSteerRibbon(composer: HTMLElement, before: HTMLElement, se
   let pending: string | null = null;
 
   return {
-    setRunning(running: boolean) {
-      ribbon.hidden = !running;
-      composer.classList.toggle('steering-active', running);
+    setRunning(_running: boolean) {
+      ribbon.hidden = true;
+      composer.classList.remove('steering-active');
     },
-    noteSteer(text: string) {
-      pending = steerLabel(text);
+    noteSteer(_text: string) {
+      pending = null;
     },
-    decorate(bubble: HTMLElement, animate: boolean) {
-      if (!pending) return;
-      const tag = document.createElement('div');
-      tag.className = 'steer-tag';
-      tag.textContent = `已改方向：${pending}`;
-      bubble.before(tag);
-
-      if (animate) bubble.classList.add('steer-morph');
+    decorate(_bubble: HTMLElement, _animate: boolean) {
       pending = null;
     },
     undecorate(bubble: HTMLElement) {
       const tag = bubble.previousElementSibling;
-
-      if (!tag?.classList.contains('steer-tag')) return;
-      pending = tag.textContent?.replace('已改方向：', '') ?? null;
-      tag.remove();
+      if (tag?.classList.contains('steer-tag')) tag.remove();
+      pending = null;
     },
     reset() {
       pending = null;

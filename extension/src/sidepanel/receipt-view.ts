@@ -45,9 +45,9 @@ export function renderReceipt(receipt: TaskReceipt, conversationId: string, prev
     catch (error) { status.textContent = plainError(error, '未能转交，原任务不变。'); create.disabled = false; dismiss.disabled = false; }
   };
 
-  dismiss.onclick = () => { actions.hidden = true; title.textContent = '新请求暂不处理'; description.textContent = '原请求保留在下方记录中。'; };
+  dismiss.onclick = () => { decision.remove(); };
 
-  actions.append(create,dismiss); decision.append(title,description,actions,status,root);
+  actions.append(create,dismiss); decision.append(title,description,actions,status);
 
   return decision;
 }

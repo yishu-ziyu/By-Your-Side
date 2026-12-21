@@ -2,7 +2,7 @@
   "maxSelfCc": 50,
   "legacy": {
     "agent/src/task-progress.ts#observe": 162,
-    "extension/src/sidepanel/main.ts#handleAgentEvent": 160,
+    "extension/src/sidepanel/main.ts#handleAgentEvent": 129,
     "extension/src/background/exec/read-element.ts#readInPage": 141,
     "agent/src/session.ts#checkGoalThenAct": 110,
     "agent/src/session.ts#subscribeEvents>subscribe:cb": 108,

@@ -176,6 +176,11 @@ export class MaterialsTray {
     this.sync();
   }
 
+  clearPending(conversationId: string): void {
+    if (!this.deliveries.delete(conversationId)) return;
+    this.sync();
+  }
+
   private delivery() {
     return this.deliveries.get(this.opts.conversationId());
   }
@@ -379,7 +384,7 @@ export class MaterialsTray {
       line.setAttribute("role", "status");
       const copy = document.createElement("span");
       copy.className = "mt-delivery-copy";
-      copy.textContent = !receipt || state === "queued" ? "正在发送…" : state === "unknown" ? "尚未确认收到这条消息" : `未送达：${receipt.message}`;
+      copy.textContent = !receipt ? "正在发送…" : state === "queued" ? (receipt.message || "上一件完成后接着回答。") : state === "unknown" ? "尚未确认收到这条消息" : `未送达：${receipt.message}`;
       copy.title = copy.textContent;
       line.append(copy);
 

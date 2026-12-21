@@ -1,5 +1,6 @@
 import { RESUME_UNCONFIRMED } from "../../../shared/handoff-choice.js";
 import type { TaskReceipt, TaskReceiptDiff } from "../../../shared/task-actions.js";
+import { isCollapsedQueuedStart } from "./turn-projection.js";
 
 function diffLine(diff: TaskReceiptDiff): string {
   const changed = diff.changed.map((change) => `${change.attribute}：${change.from} → ${change.to}`).join("；");
@@ -17,6 +18,10 @@ export function receiptCopy(receipt: TaskReceipt, selectedConversationId: string
 
   if (local && receipt.status === "accepted" && receipt.action === "start") {
     return { summary: "任务已接收", detail, collapsed: true };
+  }
+
+  if (isCollapsedQueuedStart(receipt, selectedConversationId)) {
+    return { summary: "上一件完成后接着回答", detail, collapsed: true };
   }
 
   if (local && receipt.action === "steer" && (receipt.status === "accepted" || receipt.status === "queued")) {

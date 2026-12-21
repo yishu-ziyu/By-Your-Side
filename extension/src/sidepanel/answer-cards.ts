@@ -3,6 +3,7 @@ import DOMPurify from "dompurify";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
 import { parseTableRows, renderSelectionChart, type SelectionTable } from "../shared/table-chart.js";
+import { splitCardActions } from "./turn-projection.js";
 import { type Block, type Card, type CardField, type CardInput, type Cell, type RowSource, type PendingComponent, appStreamProgress, digest, cardEvidence, cardFormulaAudit, cardSpans, evaluate, fillRefs, resolveProse, showFormula, showValue, splitAnswer } from "../../../shared/answer-cards.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citations.js";
@@ -119,16 +120,12 @@ function unfinishedAppHtml(tag: "ui" | "app"): string {
   return `<div class="gen-card gen-app-card"><div class="gc-app"><div class="gc-app-wait"><span>${label}</span></div></div></div>`;
 }
 
-function formulaAuditHtml(card: Card, hasEvidence: boolean): string {
+function formulaAuditHtml(card: Card, _hasEvidence: boolean): string {
   if (!card.closed) return "";
   const audit = cardFormulaAudit(card);
 
   if (audit.brokenLabels.length) {
     return `<div class="gc-audit warn"><span>公式未能本地复算：${esc(audit.brokenLabels.join("、"))}，请核对原页</span></div>`;
-  }
-
-  if (audit.verifiedCount > 0 && hasEvidence) {
-    return `<div class="gc-audit"><span>已由本地按公式复算 ${audit.verifiedCount} 项</span><button type="button" class="gc-audit-btn" data-face="evidence">核对算式</button></div>`;
   }
 
   return "";
@@ -175,7 +172,11 @@ function cardHtml(card: Card, sources?: AnswerSourceMap): string {
   }
 
   const body = blocks.join("");
-  const buttons = card.closed ? card.buttons.map((b) => `<button type="button" class="gc-btn${b.primary ? " primary" : ""}" ${b.tab ? `data-card-tab="${esc(b.tab)}"` : b.submit ? `data-card-submit="${esc(b.label)}"` : `data-card-say="${esc(b.label)}"`}>${esc(b.label)}</button>`).join("") : "";
+  const renderCardBtn = (b: Card["buttons"][number]) => `<button type="button" class="gc-btn${b.primary ? " primary" : ""}" ${b.tab ? `data-card-tab="${esc(b.tab)}"` : b.submit ? `data-card-submit="${esc(b.label)}"` : `data-card-say="${esc(b.label)}"`}>${esc(b.label)}</button>`;
+  const actionBudget = card.closed ? splitCardActions(card.buttons) : { visible: [], overflow: [] };
+  const buttons = card.closed
+    ? `${actionBudget.visible.map(renderCardBtn).join("")}${actionBudget.overflow.length ? `<details class="gc-more-actions"><summary class="gc-more-toggle">更多（${actionBudget.overflow.length}）</summary><div class="gc-more-list">${actionBudget.overflow.map(renderCardBtn).join("")}</div></details>` : ""}`
+    : "";
   const rows = cardEvidence(card);
   const shared = rows.every((r) => r.source === rows[0]?.source);
   const sourceCell = (r: (typeof rows)[number], i: number) => (shared && i > 0 ? "" : `<td class="s"${shared ? ` rowspan="${rows.length}"` : ""}>${r.source ? esc(r.source) : "—"}</td>`);

@@ -420,7 +420,19 @@ html, body {
 }
 #header-more svg, #conversation-new svg, #memory-open svg { width: 15px; height: 15px; stroke-width: 1.8; }
 #memory-open[hidden] { display: none; }
-#memory-open { width: auto; padding: 0 8px; font: 500 var(--fs-meta)/1 var(--font);  }
+#memory-open { position: relative; width: auto; padding: 0 8px; font: 500 var(--fs-meta)/1 var(--font);  }
+#memory-open[data-has-updates="true"]::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#memory-asks-host:empty { display: none; }
+#memory-asks-host { display: flex; flex-direction: column; gap: var(--s-2); margin-bottom: var(--s-3); }
 #header-more:active, #conversation-new:active:not(:disabled), #memory-open:active { transform: scale(.95); }
 #header-more:focus-visible, #memory-open:focus-visible, #header-menu button:focus-visible {
   outline: 2px solid var(--accent);

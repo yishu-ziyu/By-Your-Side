@@ -98,6 +98,7 @@ import { mountMemoryInline } from "./memory-inline.js";
 import { createGhostBar } from "./ghost-bar.js";
 import { installChromeQuiet } from "./chrome-quiet.js";
 import { createSteerRibbon } from "./in-flight-steer.js";
+import { isForkDecisionSuppressed, shouldShowTurnPageChip } from "./turn-projection.js";
 import { mountSlashSkills } from "./slash-skills.js";
 import { mountPageOffers } from "./page-offers.js";
 import { mountCollectorCard } from "./collector-card.js";
@@ -276,6 +277,7 @@ app.innerHTML = `
       <input id="memory-search" type="search" placeholder="搜索记忆和过往任务" aria-label="搜索记忆和过往任务" autocomplete="off">
     </label>
     <div id="knowledge-body">
+      <div id="memory-asks-host"></div>
       <details id="site-note-management"><summary>站点用法</summary><button id="site-note-refresh" type="button">刷新</button><div id="site-note-management-body"></div></details>
       <div id="memory-body"></div>
     </div>
@@ -783,7 +785,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 const proactiveCard = installProactiveCard({
   mount: node => { appendToMessages(node); scrollToEnd(); },
   selected: () => selectedConversationId,
-  ready: starterReady,
+  ready: () => starterReady() && conversationEmpty(),
   memory: text => {
     memorySearch.value = text;
     memoryDrawerCtrl.setSearchQuery(text);
@@ -1229,6 +1231,8 @@ function resetConversationRender(): void {
   closeBlocks();
   currentRun = null;
   lastRun = null;
+  pendingOpeningLines.length = 0;
+  droppedOpeningLines.length = 0;
   sendChangedRuns.clear();
   runStartAt = 0;
   toolChips.clear();
@@ -1448,8 +1452,20 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function markMemoryUpdates(has: boolean): void {
+  if (has) {
+    memoryOpen.dataset.hasUpdates = "true";
+    memoryOpen.title = "记忆（有新记录）";
+  } else {
+    delete memoryOpen.dataset.hasUpdates;
+    memoryOpen.title = "记忆";
+  }
+}
+
 const memoryInline = mountMemoryInline({
   messagesEl,
+  asksHost: document.getElementById("memory-asks-host"),
+  onInspectorUpdate: () => markMemoryUpdates(true),
   appendToMessages: (node) => appendToMessages(node),
   scrollToEnd: () => scrollToEnd(),
   send: (msg) => send(msg),
@@ -1866,6 +1882,7 @@ interface RunHost {
   beatEl: HTMLElement;
   lastToolName: string | null;
   readingTools: Map<string, boolean>;
+  openingLines: HTMLElement[];
 }
 
 const ACTION_ICONS = {
@@ -1921,6 +1938,10 @@ function setRunTitle(run: RunHost, text: string, now = false, kind?: IconKind): 
 let currentRun: RunHost | null = null;
 
 let lastRun: RunHost | null = null;
+
+const pendingOpeningLines: HTMLElement[] = [];
+
+const droppedOpeningLines: HTMLElement[] = [];
 const sendChangedRuns = new Set<string>();
 
 const deliveredBubbles = new Map<string, HTMLElement>();
@@ -2383,7 +2404,15 @@ function renderTurnContext(bubble: HTMLElement, context: UserTurnContext): void 
   const pageTitle = [context.title, context.url].filter(Boolean).join("\n");
 
   const pageName = context.title || host;
-  if (pageName && previousPageChipTitle(bubble) !== pageTitle && pageSourceVisible(pageName, bubble)) {
+  const askText = bubble.querySelector(".user-msg-text")?.textContent ?? bubble.textContent ?? "";
+  if (shouldShowTurnPageChip({
+    text: askText,
+    pageName,
+    pageTitleKey: pageTitle,
+    prevPageTitleKey: previousPageChipTitle(bubble),
+    hasSelection: !!context.selection,
+    hasExplicitPages: !!(context.pages && context.pages.length > 0),
+  })) {
     const glyph = siteGlyph(context.url, host);
     glyph.className = "cg";
     const chip = ctxChip(glyph, `来自页面：${clipTitle(pageName, 22)}`, pageTitle);
@@ -2416,15 +2445,6 @@ function renderTurnContext(bubble: HTMLElement, context: UserTurnContext): void 
   row.replaceChildren(...chips);
 
   if (chips.length && row !== next) bubble.after(row);
-}
-
-function pageSourceVisible(title: string, bubble: HTMLElement): boolean {
-  const name = title.trim();
-  if (!name) return false;
-  if ([...name].length <= 24) return true;
-  const ask = bubble.querySelector(".user-msg-text")?.textContent ?? bubble.textContent ?? "";
-  const askChars = new Set([...ask].filter((ch) => /[\u4e00-\u9fffA-Za-z0-9]/.test(ch)));
-  return [...name].filter((ch) => askChars.has(ch)).length >= 4;
 }
 
 function previousPageChipTitle(bubble: HTMLElement): string | null {
@@ -2537,19 +2557,6 @@ function renderSeparateAsk(receipt: TaskReceipt): void {
   }
 }
 
-function markSteerReceived(bubble: HTMLElement): void {
-  const note = document.createElement("div");
-  note.className = "steer-received";
-  const label = document.createElement("span");
-  label.className = "steer-received-label";
-  label.textContent = "已收到";
-  note.append(label);
-  const saveButton = bubble.querySelector<HTMLButtonElement>(".pskill-save");
-  if (saveButton) note.append(saveButton);
-  const chips = bubble.nextElementSibling;
-  (chips instanceof HTMLElement && chips.matches(".ctx-chips") ? chips : bubble).after(note);
-}
-
 function ctxChip(glyph: HTMLElement, label: string, title: string): HTMLElement {
   const chip = document.createElement("span");
   chip.className = "ctx-chip";
@@ -2615,7 +2622,10 @@ function requestSiteNotes(): void {
 }
 siteNoteManagement.addEventListener("toggle", () => { if (siteNoteManagement.open) requestSiteNotes(); });
 document.getElementById("site-note-refresh")!.addEventListener("click", requestSiteNotes);
-memoryOpen.addEventListener("click", () => { if (!memoryDrawer.hidden && siteNoteManagement.open) requestSiteNotes(); });
+memoryOpen.addEventListener("click", () => {
+  markMemoryUpdates(false);
+  if (!memoryDrawer.hidden && siteNoteManagement.open) requestSiteNotes();
+});
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (sender.id === chrome.runtime.id && message?.type === "site_notes_changed" && !memoryDrawer.hidden && siteNoteManagement.open) requestSiteNotes();
 });
@@ -2660,35 +2670,9 @@ function renderSiteNoteList(msg: Extract<ServerMessage, { type: "site_note_list_
   }
 }
 
-function renderSiteNotesReceipt(event: Extract<AgentUiEvent, { kind: "site_notes" }>): void {
-  const receipt = document.createElement("div");
-  receipt.className = "memory-receipt site-notes-receipt";
-  const text = document.createElement("span");
-  text.className = "memory-receipt-text";
-  text.textContent = `记下了 ${siteName(`http://${event.host}/`, event.title)} 的${event.notes.length > 1 ? ` ${event.notes.length} 条` : ""}用法`;
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.textContent = "查看";
-  toggle.setAttribute("aria-expanded", "false");
-  const list = document.createElement("ul");
-  list.className = "site-notes-list";
-  list.hidden = true;
-
-  for (const note of event.notes) {
-    const item = document.createElement("li");
-    item.textContent = note;
-    list.appendChild(item);
-  }
-
-  toggle.onclick = () => {
-    list.hidden = !list.hidden;
-    toggle.textContent = list.hidden ? "查看" : "收起";
-    toggle.setAttribute("aria-expanded", String(!list.hidden));
-  };
-  receipt.append(text, toggle);
-  appendToMessages(receipt);
-  appendToMessages(list);
-  scrollToEnd();
+function renderSiteNotesReceipt(_event: Extract<AgentUiEvent, { kind: "site_notes" }>): void {
+  if (!isReplayingHistory()) markMemoryUpdates(true);
+  if (!memoryDrawer.hidden && siteNoteManagement.open) requestSiteNotes();
 }
 
 function awaitingFirstStep(): boolean {
@@ -2792,6 +2776,7 @@ function ensureRun(): NonNullable<typeof currentRun> {
     beatEl: beat,
     lastToolName: null,
     readingTools: new Map(),
+    openingLines: pendingOpeningLines.splice(0),
   };
   startLiveSeconds(currentRun, start);
 
@@ -3142,6 +3127,12 @@ function finishRun(): void {
       run.root.remove();
       run.graph.el.remove();
 
+      if (run.answer) {
+        for (const line of run.openingLines.splice(0)) line.remove();
+      } else {
+        droppedOpeningLines.push(...run.openingLines.splice(0));
+      }
+
       if (lastRun === run) lastRun = null;
     };
 
@@ -3450,9 +3441,20 @@ function foldAnsweredRun(run: RunHost): void {
     run.receipt.head = finishedRunTitle(run.receipt.steps - run.receipt.failed, "completed");
   }
   const openings: HTMLElement[] = [];
+  const seenOpenings = new Set<HTMLElement>();
+
+  for (const line of run.openingLines.splice(0)) {
+    if (line.isConnected && !seenOpenings.has(line)) {
+      seenOpenings.add(line);
+      openings.push(line);
+    }
+  }
 
   for (let node = run.root.previousElementSibling; node && !node.matches(".msg.user, details.run-steps, .redo-anchor"); node = node.previousElementSibling) {
-    if (node instanceof HTMLElement && node.matches(".opening-line")) openings.unshift(node);
+    if (node instanceof HTMLElement && node.matches(".opening-line") && !seenOpenings.has(node)) {
+      seenOpenings.add(node);
+      openings.unshift(node);
+    }
   }
 
   for (const line of openings.reverse()) {
@@ -3697,7 +3699,12 @@ function keepOpeningLine(line: HTMLElement, text: string): void {
   line.classList.remove("streaming");
   line.classList.add("opening-line");
 
-  if (currentRun) messagesEl.insertBefore(line, currentRun.root);
+  if (currentRun) {
+    messagesEl.insertBefore(line, currentRun.root);
+    currentRun.openingLines.push(line);
+  } else {
+    pendingOpeningLines.push(line);
+  }
   leadAnswer = null;
 }
 
@@ -4375,28 +4382,9 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
     case "artifact":
       artifactCards.apply(ev);
       break;
-    case 'user_delivery_stream': {
-      const s=ev.stream;
-
-      if (s.phase === "streaming") adoptLeadAnswer(s.id, s.kind, s.runId);
-      const bubble=deliveredBubbles.get(s.id);
-      const state=bubble?{official:bubble.dataset.streaming===undefined,streaming:bubble.dataset.streaming==='true',cancelled:bubble.dataset.streaming==='cancelled'}:undefined;
-      const plan=deliveryPresentation({kind:'stream',phase:s.phase},state);
-
-      if(plan==='ignore'||plan==='status')break;
-
-      if(plan==='mark_cancelled'){bubble!.dataset.streaming='cancelled';bubble!.title='这次回答未完成';break;}
-
-      if(!bubble)quietRunForProse();
-
-      const target=bubble??addMsg('msg assistant markdown','');
-
-      if(!bubble){target.dataset.deliveryId=s.id;target.dataset.deliveryKind=s.kind;deliveredBubbles.set(s.id,target);}
-      bindHistorySeq(target);
-
-      target.dataset.streaming='true';
-      revealText(target, s.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });placeStartAcknowledgement(target, s.kind);scrollToEnd();break;
-    }
+    case 'user_delivery_stream':
+      handleUserDeliveryStream(ev.stream);
+      break;
 
     case "turn_start":
       break;
@@ -4410,59 +4398,18 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
         }
       } else if (ev.progress) {
         if (currentRun && !isApplyingHistory()) setRunTitle(currentRun, ev.message);
-      } else if(ev.plan){
-        const key=`plan:${ev.plan.conversationId}:${ev.plan.id}`;
-        const text=`语音计划 · 共${ev.plan.steps.length}步\n`+ev.plan.steps.map((s,i)=>`${i+1}. ${s.targetTitle??'目标会话'} · ${s.receipt?.message??(s.status==='pending'?'结果未知':'没做')}\n${s.text}`).join('\n');
-        const previous=receiptMessages.get(key);
-
-if(previous)previous.textContent=text;else receiptMessages.set(key,addMsg('msg notice',text));
-      }else if (ev.receipt) {
-        materialsTray?.noteReceipt(ev.receipt);
-        if (ev.receipt.taskId && ev.receipt.conversationId === selectedConversationId && ev.receipt.action === 'steer' && ['accepted','applied'].includes(ev.receipt.status)) steerRibbon.noteSteer(ev.receipt.text);
-
-        if (ev.receipt.action === "steer" && (ev.receipt.status === "rejected" || ev.receipt.status === "failed")) steerRibbon.reset();
-
-        if (ev.receipt.conversationId === selectedConversationId) {
-          if (ev.receipt.action === "abort") {
-            if (ev.receipt.status === "accepted" || ev.receipt.status === "applied") taskBar.noteStopAccepted();
-            else if (ev.receipt.status === "rejected" || ev.receipt.status === "failed") taskBar.noteControlResult("stop", false, ev.receipt.message);
-          }
-        }
-
-        resumeEntry.noteReceipt(ev.receipt);
-        syncReceiptBubbleRequestId(ev.receipt);
-
-        if (isSeparateAsk(ev.receipt)) { renderSeparateAsk(ev.receipt); scrollToEnd(); break; }
-        const key=`${ev.receipt.conversationId}:${ev.receipt.requestId}`;
+      } else if (ev.plan) {
+        const key = `plan:${ev.plan.conversationId}:${ev.plan.id}`;
+        const text = `语音计划 · 共${ev.plan.steps.length}步\n` + ev.plan.steps.map((s, i) => `${i + 1}. ${s.targetTitle ?? '目标会话'} · ${s.receipt?.message ?? (s.status === 'pending' ? '结果未知' : '没做')}\n${s.text}`).join('\n');
         const previous = receiptMessages.get(key);
-
-        const copy = receiptCopy(ev.receipt, selectedConversationId);
-
-        if (copy.collapsed) {
-          previous?.remove();
-          receiptMessages.delete(key);
-          break;
-        }
-
-        const restoreFocus = previous?.contains(document.activeElement);
-        const receipt = renderReceipt(ev.receipt, selectedConversationId, previous, forkReceipt);
-
-        if (previous) previous.replaceWith(receipt);
-
-        if (!previous || !copy.inProcess) messagesEl.append(receipt);
-        receiptMessages.set(key, receipt);
-
-        if (ev.receipt.needsModel && ev.receipt.text.trim()) {
-          if (!isReplayingHistory() && lastSentPage?.requestId === ev.receipt.requestId) {
-            const bubble = bindUserBubbleRequestId(ev.receipt.text, ev.receipt.requestId);
-            holdPendingMessage(receipt, bubble);
-            resendAfterConnect.set(ev.receipt.conversationId, { text: ev.receipt.text, page: lastSentPage.page, card: receipt, bubble });
-          } else noteNeedsModelManual(receipt);
-        }
-
-        if (restoreFocus) receipt.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
-        scrollToEnd();
-      } else bindHistorySeq(addMsg("msg notice", ev.message));
+        if (previous) previous.textContent = text;
+        else receiptMessages.set(key, addMsg('msg notice', text));
+      } else if (ev.receipt) {
+        syncReceiptBubbleRequestId(ev.receipt);
+        handleNoticeReceipt({ receipt: ev.receipt });
+      } else {
+        bindHistorySeq(addMsg("msg notice", ev.message));
+      }
       break;
     case "error": {
       const copy = describeModelError(ev.message);
@@ -4486,6 +4433,86 @@ if(previous)previous.textContent=text;else receiptMessages.set(key,addMsg('msg n
   }
 }
 
+function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeliveryStream): void {
+  if (s.kind === "ack") {
+    if (!isReplayingHistory() && currentRun && s.phase === "streaming" && s.text.trim()) {
+      currentRun.aside = s.text.trim();
+      renderTrail(currentRun);
+    }
+    return;
+  }
+
+  if (s.phase === "streaming") adoptLeadAnswer(s.id, s.kind, s.runId);
+  const bubble = deliveredBubbles.get(s.id);
+  const state = bubble ? { official: bubble.dataset.streaming === undefined, streaming: bubble.dataset.streaming === 'true', cancelled: bubble.dataset.streaming === 'cancelled' } : undefined;
+  const plan = deliveryPresentation({ kind: 'stream', phase: s.phase }, state);
+
+  if (plan === 'ignore' || plan === 'status') return;
+  if (plan === 'mark_cancelled') { bubble!.dataset.streaming = 'cancelled'; bubble!.title = '这次回答未完成'; return; }
+  if (!bubble) quietRunForProse();
+
+  const target = bubble ?? addMsg('msg assistant markdown', '');
+  if (!bubble) { target.dataset.deliveryId = s.id; target.dataset.deliveryKind = s.kind; deliveredBubbles.set(s.id, target); }
+  bindHistorySeq(target);
+
+  target.dataset.streaming = 'true';
+  revealText(target, s.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
+  placeStartAcknowledgement(target, s.kind);
+  scrollToEnd();
+}
+
+function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
+  materialsTray?.noteReceipt(ev.receipt);
+  if (ev.receipt.taskId && ev.receipt.conversationId === selectedConversationId && ev.receipt.action === 'steer' && ['accepted', 'applied'].includes(ev.receipt.status)) {
+    steerRibbon.noteSteer(ev.receipt.text);
+  }
+  if (ev.receipt.action === "steer" && (ev.receipt.status === "rejected" || ev.receipt.status === "failed")) steerRibbon.reset();
+
+  if (ev.receipt.conversationId === selectedConversationId && ev.receipt.action === "abort") {
+    if (ev.receipt.status === "accepted" || ev.receipt.status === "applied") {
+      taskBar.noteStopAccepted();
+      materialsTray?.clearPending(selectedConversationId);
+    }
+    else if (ev.receipt.status === "rejected" || ev.receipt.status === "failed") taskBar.noteControlResult("stop", false, ev.receipt.message);
+  }
+
+  resumeEntry.noteReceipt(ev.receipt);
+
+  if (isSeparateAsk(ev.receipt)) { renderSeparateAsk(ev.receipt); scrollToEnd(); return; }
+  const key = `${ev.receipt.conversationId}:${ev.receipt.requestId}`;
+  const previous = receiptMessages.get(key);
+  const copy = receiptCopy(ev.receipt, selectedConversationId);
+
+  if (isForkDecisionSuppressed(ev.receipt)) {
+    previous?.remove();
+    receiptMessages.delete(key);
+    return;
+  }
+
+  if (copy.collapsed) {
+    previous?.remove();
+    receiptMessages.delete(key);
+    return;
+  }
+
+  const restoreFocus = previous?.contains(document.activeElement);
+  const receipt = renderReceipt(ev.receipt, selectedConversationId, previous, forkReceipt);
+  if (previous) previous.replaceWith(receipt);
+  if (!previous || !copy.inProcess) messagesEl.append(receipt);
+  receiptMessages.set(key, receipt);
+
+  if (ev.receipt.needsModel && ev.receipt.text.trim()) {
+    if (!isReplayingHistory() && lastSentPage?.requestId === ev.receipt.requestId) {
+      const bubble = bindUserBubbleRequestId(ev.receipt.text, ev.receipt.requestId);
+      holdPendingMessage(receipt, bubble);
+      resendAfterConnect.set(ev.receipt.conversationId, { text: ev.receipt.text, page: lastSentPage.page, card: receipt, bubble });
+    } else noteNeedsModelManual(receipt);
+  }
+
+  if (restoreFocus) receipt.querySelector<HTMLElement>('summary,button')?.focus({ preventScroll: true });
+  scrollToEnd();
+}
+
 const DELIVERY_STATUS_RANK: Record<string, number> = {
   composed: 0,
   speaking: 1,
@@ -4501,8 +4528,28 @@ function handleUserDelivery(delivery: UserDelivery): void {
   const cid = delivery.conversationId;
 
   if (!cid || cid !== selectedConversationId) return;
+
+  if (delivery.kind === "ack") {
+    if (!isReplayingHistory() && currentRun && delivery.text.trim()) {
+      currentRun.aside = delivery.text.trim();
+      renderTrail(currentRun);
+    }
+    voiceUI.deliver?.(delivery);
+    return;
+  }
+
+  if ((delivery.kind === "reply" || delivery.kind === "finding") && delivery.text.trim()) {
+    for (const line of droppedOpeningLines.splice(0)) line.remove();
+    if (!currentRun) {
+      for (const line of pendingOpeningLines.splice(0)) line.remove();
+    }
+  }
+  if (currentRun?.aside && (delivery.kind === "reply" || delivery.kind === "finding")) {
+    currentRun.aside = null;
+    renderTrail(currentRun);
+  }
   const currentRunId = conversations.get(cid)?.runId ?? null;
-  const staleForStrip = delivery.kind !== "ack" && currentRunId !== null && delivery.runId !== null && delivery.runId !== currentRunId;
+  const staleForStrip = currentRunId !== null && delivery.runId !== null && delivery.runId !== currentRunId;
 
   if ((delivery.kind === "finding" || delivery.kind === "reply") && !staleForStrip) {
     pendingSuperseded = null;
@@ -5575,7 +5622,6 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         if (entry.item.card) proactiveCard.turn(entry.item.card, bubble, entry.occurredAt);
         else if (entry.item.context) renderTurnContext(bubble, entry.item.context);
 
-        if (steering && !reuse) markSteerReceived(bubble);
         if (steering) placeRunAfterSteer(bubble);
 
         if (entry.item.undelivered) handleDeliveryReceipt({ seq: entry.seq, ok: false, text: entry.item.text, original: entry.item.undelivered.original });

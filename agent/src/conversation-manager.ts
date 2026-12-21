@@ -42,7 +42,8 @@ import {VoiceTurnGate} from './voice-turn.js';
 import {isFactFreeClosedUtterance,isVoiceBackchannel,isVoiceSilenceRequest,type VoiceIntentPlan} from './voice-intent.js';
 import {matchQuickNavTab,parseQuickNavIntent} from '../../shared/quick-nav.js';
 import type {VoiceTurnPreparation} from './voice-model.js';
-import {VoiceIntentError} from './voice-errors.js';
+import { VoiceIntentError } from "./voice-errors.js";
+import { TextFollowUpQueue } from "./text-followup-queue.js";
 import {pageRecoveryKey} from './task-recovery.js';
 import {redactTaskSecrets, type TaskHistoryStore} from './task-history.js';
 import { runLearnedOperation, type LearnedOperationStore } from './learned-operations.js';
@@ -344,6 +345,8 @@ export class ConversationManager {
   private readonly voicePlans:VoicePlanStore;
   private readonly voiceTurns=new VoiceTurnGate();
   private readonly voiceTurnAborts=new Map<string,AbortController>();
+  private readonly pendingTextFollowUps=new TextFollowUpQueue();
+  private readonly drainingFollowUps=new Set<string>();
   private readonly messagePumps=new Map<string,(message:ServerMessage)=>void>();
   private clearGeneration = 0;
   voiceTargets(){return [...this.list().map(c=>({id:c.id,title:c.title,runId:this.getTaskProgress(c.id)?.runId??null,controlVersion:this.controlVersions.get(c.id)??0})),...this.taskQueue.list().filter(j=>['queued','suspended'].includes(j.state)&&!this.entries.has(j.request.conversationId)).map(j=>({id:j.request.conversationId,title:j.title,runId:null,controlVersion:0}))];}
@@ -2111,7 +2114,7 @@ return receipt;
       if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'agent_end') this.goalContinuing.delete(id);
 
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && isLeadSession(message.sessionId) && !progressSnapshot.continuation) {
-        void this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
+        void this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); await this.drainPendingTextFollowUp(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
 
         try{this.taskQueue.finish(id,progress.snapshot().state==='aborted'?'cancelled':progress.snapshot().state==='error'?'failed':'completed');}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
 
@@ -2124,7 +2127,10 @@ return receipt;
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && progressSnapshot.continuation) this.pumpTasks();
       if (message.type === 'agent_event' && message.event.kind === 'error' && progressSnapshot.continuation) void this.observers.get(id)?.settled('unavailable').catch(error => console.error('[continuation] failure checkpoint unavailable', error));
 
-      if (message.type === 'agent_event' && message.event.kind === 'goal_check' && message.event.status !== 'continue' && message.event.status !== 'checking' && isLeadSession(message.sessionId) && progress.snapshot().state === 'idle') this.recordTaskHistory(id);
+      if (message.type === 'agent_event' && message.event.kind === 'goal_check' && message.event.status !== 'continue' && message.event.status !== 'checking' && isLeadSession(message.sessionId) && progress.snapshot().state === 'idle') {
+        this.recordTaskHistory(id);
+        void this.drainPendingTextFollowUp(id);
+      }
 
       if (message.type === 'agent_event' && message.event.kind === 'agent_start') this.emit({type:'conversation_updated',conversationId:id,conversation:{...summary}});
 
@@ -2500,6 +2506,7 @@ return receipt;
   }
 
   private async persistAbortedConversation(id: string, entry: ConversationEntry): Promise<void> {
+    this.pendingTextFollowUps.clear(id);
     const progress = this.progress.get(id);
     progress?.abort();
     this.taskQueue.finish(id, 'cancelled');
@@ -2591,13 +2598,76 @@ return true;}
     return false;
   }
 
+  private isConversationActivelyRunning(id: string): boolean {
+    const entry = this.entries.get(id);
+    if (!entry) return false;
+    const snap = this.getTaskProgress(id);
+    return this.pendingStarts.has(id) || snap?.state === 'running' || entry.runtime.session.isStreaming();
+  }
+
+  private async drainPendingTextFollowUp(id: string): Promise<void> {
+    if (!this.connected || this.lifecycle === 'disposed' || this.drainingFollowUps.has(id)) return;
+    const entry = this.entries.get(id);
+    const snap = this.getTaskProgress(id);
+    if (!entry || !snap || snap.state === 'aborted') {
+      this.pendingTextFollowUps.clear(id);
+      return;
+    }
+    if (this.isConversationActivelyRunning(id) || entry.runtime.session.isHeld() || snap.state === 'paused' || this.goalContinuing.has(id)) return;
+    const next = this.pendingTextFollowUps.peek(id);
+    if (!next) return;
+    this.drainingFollowUps.add(id);
+    try {
+      this.pendingTextFollowUps.shift(id);
+      const reply = await this.dispatchTaskAction(
+        { ...next.request, expectedRunId: snap.runId ?? null },
+        () => this.entries.has(id) && this.lifecycle !== 'disposed',
+        next.inputOptions,
+        true,
+      );
+      if (next.originRequestId) {
+        this.emitReceipt({
+          ...reply,
+          requestId: next.originRequestId,
+          conversationId: id,
+          originConversationId: next.request.originConversationId,
+          source: next.request.source,
+          action: next.request.action,
+          text: next.originText ?? next.request.text ?? '',
+          targetTitle: reply.targetTitle || entry.summary.title || '任务安排',
+          updatedAt: Date.now(),
+        });
+      }
+    } catch (error) {
+      this.emit({ type: 'agent_event', conversationId: id, event: { kind: 'error', message: error instanceof Error ? error.message : '排队提问未能继续，请再发一次。' } });
+    } finally {
+      this.drainingFollowUps.delete(id);
+    }
+  }
+
   private async dispatchTextInput(request: TaskActionRequest): Promise<void> {
     const receipt = await this.inputDispatcher.dispatch(request, '任务安排', async () => {
       const normalized = { ...this.normalizeTextRequest(request), requestId: `input-${createHash('sha256').update(request.conversationId+':'+request.requestId).digest('hex').slice(0,32)}` };
       const routed = await this.coordinateInput(normalized, () => true, true);
       if (routed === null || routed.chat) {
+        const entry = this.entries.get(request.conversationId);
+        const snap = this.getTaskProgress(request.conversationId);
+        const busy = this.isConversationActivelyRunning(request.conversationId);
+        const held = !!entry?.runtime.session.isHeld() || snap?.state === 'paused';
+        const hasDelegation = !!snap?.continuation && !['COMPLETED', 'STOPPED', 'FAILED'].includes(snap.continuation.state);
+        const inputOptions = routed?.chat ? { conversationOnly: true, pageObservation: 'on-demand' as const } : undefined;
+        if (busy && !held && !hasDelegation && (routed?.chat || normalized.action === 'start')) {
+          this.pendingTextFollowUps.enqueue(request.conversationId, {
+            request: { ...normalized, action: 'start', expectedRunId: null },
+            inputOptions,
+            originRequestId: request.requestId,
+            originText: request.text ?? '',
+          });
+          if (!this.isConversationActivelyRunning(request.conversationId)) void this.drainPendingTextFollowUp(request.conversationId);
+          return { action: 'start' as const, status: 'queued' as const, runId: snap?.runId ?? null, requestId: request.requestId, text: request.text ?? '', message: '上一件完成后接着回答。' };
+        }
         const reply = await this.dispatchTaskAction(routed?.chat ? {...normalized, action:'start'} : normalized, () => true,
-          routed?.chat ? {conversationOnly:true, pageObservation:'on-demand'} : undefined, true);
+          inputOptions, true);
         return {...reply, requestId:request.requestId, text:request.text??'',
           ...(reply.busyConflict ? {busyConflict:reply.busyConflict} : {}),
           ...(reply.newConversationRequest ? {newConversationRequest:{...reply.newConversationRequest,requestId:request.requestId}} : {})};
@@ -2904,7 +2974,7 @@ return;
       }
     }
 
-    if (message.type === "abort") {this.pendingStarts.delete(id);this.checkpointResumes.delete(id);this.progress.get(id)?.abort();}
+    if (message.type === "abort") {this.pendingTextFollowUps.clear(id);this.pendingStarts.delete(id);this.checkpointResumes.delete(id);this.progress.get(id)?.abort();}
 
     if (message.type === 'user_message' || message.type === 'steer' || message.type === 'abort') this.goalContinuing.delete(id);
 
@@ -3146,6 +3216,8 @@ return;
     this.observers.clear();
     this.voiceTurnAborts.clear();
     this.voiceTurns.clear();
+    this.pendingTextFollowUps.clearAll();
+    this.drainingFollowUps.clear();
     this.entries.clear();
     this.progress.clear();
     this.pendingStarts.clear();
@@ -3182,7 +3254,7 @@ return;
     return list;
   }
 
-  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.reading.clear();this.voiceTurns.clear();this.controls.disconnect();
+  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.reading.clear();this.voiceTurns.clear();this.pendingTextFollowUps.clearAll();this.drainingFollowUps.clear();this.controls.disconnect();
     for (const observer of this.observers.values()) observer.dispose();
 
 for (const { runtime } of this.entries.values()) runtime.dispose(); }

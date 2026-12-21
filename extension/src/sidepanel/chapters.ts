@@ -75,27 +75,28 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
   row.addEventListener("scroll", syncFade, { passive: true });
   new ResizeObserver(syncFade).observe(row);
 
-  const dividers = () => [...messages.querySelectorAll<HTMLElement>(":scope > .chapter-divider")];
+  const entries: Array<{ bubble: HTMLElement; number: number; name: string }> = [];
 
   const sync = () => {
     if (pending && !pending.bubble.isConnected) pending = null;
-    const all = dividers();
-    all.forEach((d, i) => { d.hidden = i === 0 && all.length < 2; });
-    const key = all.map(d => `${d.dataset.chapter}\u0000${d.dataset.name}`).join("\u0001");
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (!entries[i]!.bubble.isConnected) entries.splice(i, 1);
+    }
+    const key = entries.map((d, idx) => `${idx + 1}\u0000${d.name}`).join("\u0001");
 
     if (key === shown) return;
     shown = key;
-    row.hidden = all.length < 3;
-    row.replaceChildren(...(row.hidden ? [] : all.map((d) => {
+    row.hidden = entries.length < 3;
+    row.replaceChildren(...(row.hidden ? [] : entries.map((entry, idx) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "chapter-jump";
-      button.textContent = `${d.dataset.chapter} ${d.dataset.name}`;
-      button.title = d.dataset.name ?? "";
+      button.textContent = `${idx + 1} ${entry.name}`;
+      button.title = entry.name;
       button.onclick = () => {
         onJump();
         const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-        d.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+        entry.bubble.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
       };
 
       return button;
@@ -106,20 +107,10 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
   new MutationObserver(sync).observe(messages, { childList: true });
 
   const open = (bubble: HTMLElement, text: string) => {
-    if (bubble.previousElementSibling?.matches(".chapter-divider")) return;
-    const number = dividers().length + 1;
+    if (entries.some((entry) => entry.bubble === bubble)) return;
+    const number = entries.length + 1;
     const name = chapterName(text);
-    const divider = document.createElement("div");
-    divider.className = "chapter-divider";
-    divider.setAttribute("role", "separator");
-    divider.dataset.chapter = String(number);
-    divider.dataset.name = name;
-
-    if (!replaying()) divider.classList.add("fresh");
-    const label = document.createElement("span");
-    label.textContent = `${number} · ${name}`;
-    divider.append(label);
-    bubble.before(divider);
+    entries.push({ bubble, number, name });
     sync();
   };
 
@@ -129,7 +120,7 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
 
       if (phase === "ended") phase = "active";
 
-      if (dividers().length === 0) { pending = null; open(bubble, item.text); return; }
+      if (entries.length === 0) { pending = null; open(bubble, item.text); return; }
       pending = { bubble, text: item.text };
     },
 
