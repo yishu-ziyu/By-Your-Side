@@ -83,6 +83,8 @@ export function resolveSource(source: PageElementSource): HTMLElement | null {
   return element?.isConnected && elementText(element, source.kind) === source.text ? element : null;
 }
 
+export const sourceBox = (source: PageElementSource, element: HTMLElement): Range | HTMLElement => (source.kind === 'selection' ? selections.get(source.id) : undefined) ?? element;
+
 const selections = new Map<string, Range>();
 
 export function registerSelection(range: Range): PageElementSource | null {
@@ -114,6 +116,66 @@ export function findUniqueSource(query: string): PageElementSource | null {
   if (leaves.length) return leaves.length === 1 && numbers(sourceText(leaves[0]!)).filter(n => n === needle).length === 1 ? registerSource(leaves[0]!) : null;
 
   return uniqueNumberText(needle, numbers);
+}
+
+const foldPhrase = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\u200b-\u200d\u2060\ufeff\u00ad]/g, '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐-―−]/g, '-');
+
+const MAX_PHRASE_PAGE_CHARS = 1_000_000;
+
+export function findPhraseSource(query: string, near: string): PageElementSource | null {
+  const needle = foldPhrase(query);
+
+  if (!needle) return null;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const visible = new Map<Element, boolean>();
+  const places: Array<{ node: Text; at: number }> = [];
+  let page = '';
+
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const parent = node.parentElement;
+
+    if (!parent) continue;
+    let shown = visible.get(parent);
+
+    if (shown === undefined) {
+      shown = !parent.closest('[data-bys-translation],[data-bys-pending],script,style,noscript,input,textarea,[contenteditable]') && parent.checkVisibility({ checkVisibilityCSS: true });
+      visible.set(parent, shown);
+    }
+
+    if (!shown) continue;
+    let at = 0;
+
+    for (const char of node.data) {
+      const folded = foldPhrase(char);
+
+      for (let i = 0; i < folded.length; i += 1) places.push({ node, at });
+      page += folded;
+      at += char.length;
+    }
+
+    if (page.length > MAX_PHRASE_PAGE_CHARS) break;
+  }
+
+  const context = foldPhrase(near);
+  let best = -1;
+  let shared = -1;
+
+  for (let start = page.indexOf(needle); start >= 0; start = page.indexOf(needle, start + 1)) {
+    let same = 0;
+
+    while (same < context.length && page[start + same] === context[same]) same += 1;
+
+    if (same > shared) { best = start; shared = same; }
+  }
+
+  if (best < 0) return null;
+  const from = places[best]!;
+  const to = places[best + needle.length - 1]!;
+  const range = document.createRange();
+  range.setStart(from.node, from.at);
+  range.setEnd(to.node, to.at + String.fromCodePoint(to.node.data.codePointAt(to.at)!).length);
+
+  return registerSelection(range);
 }
 
 const MAX_TEXT_NODES = 20_000;

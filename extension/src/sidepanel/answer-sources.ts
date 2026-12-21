@@ -11,7 +11,7 @@ import { isPopout, targetWindowId } from "./target-window.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
 import { USER_DELIVERY_SOURCE_MAX, type UserDeliverySourceRef } from "../../../shared/voice.js";
 import { sourceLabel } from "./delivery-presentation.js";
-import { captureCitationContext, citationValues, noteFailure, toast } from "./sonar-citations.js";
+import { captureCitationContext, citationValues, clearFailure, noteFailure, toast } from "./sonar-citations.js";
 import { answerPanelSection, refreshAnswerPanel, siteGlyph } from "./answer-actions.js";
 import { createElement as icon, ExternalLink } from "lucide";
 import { bindMotionIcon } from "./motion-icon.js";
@@ -31,7 +31,7 @@ async function bringSourceTab(url: string): Promise<{ tab: chrome.tabs.Tab; reus
   const targetWindow = await targetWindowId();
   const tabs = await chrome.tabs.query({});
   const open = tabs.filter(tab => tab.id && tab.url && pageKey(tab.url) === key);
-  const reuse = open.find(tab => tab.windowId === targetWindow) ?? open[0];
+  const reuse = open.find(tab => tab.active && tab.windowId === targetWindow) ?? open.find(tab => tab.windowId === targetWindow) ?? open[0];
 
   if (reuse?.id) {
     const tab = await chrome.tabs.update(reuse.id, { active: true });
@@ -106,6 +106,42 @@ async function openAnswerSource(from: Element, source: UserDeliverySourceRef, cl
     if (opened.reused) await chrome.scripting.executeScript({ target: { tabId }, func: () => window.scrollTo({ top: 0 }) }).catch(() => undefined);
     toast("已打开来源页");
   }
+}
+
+let citeJump = 0;
+
+export async function openCitedSource(from: Element, cite: { url: string; anchor: string; near: string }): Promise<void> {
+  const jump = ++citeJump;
+  const opened = await bringSourceTab(cite.url).catch(() => null);
+
+  if (jump !== citeJump) return;
+
+  if (!opened?.tab.id) { noteFailure(from, "来源页打不开");
+
+ return; }
+
+  const tabId = opened.tab.id;
+  const tab = await waitForLoad(tabId);
+
+  for (let left = opened.reused ? 2 : 8; left > 0 && tab?.url; left -= 1) {
+    const context = await captureCitationContext({ tabId, url: tab.url });
+    const found = context && await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: cite.anchor, near: cite.near, ...context }).catch(() => null);
+
+    if (jump !== citeJump) return;
+
+    if (found?.ok && isPageElementSource(found.source)) {
+      const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: found.source, tabId }).catch(() => null);
+
+      if (shown?.ok) { clearFailure(from);
+
+ return; }
+    }
+    await new Promise(resolve => setTimeout(resolve, 400));
+
+    if (jump !== citeJump) return;
+  }
+
+  toast("已打开来源页，没找到这句原文");
 }
 
 function hostOf(url: string): string {

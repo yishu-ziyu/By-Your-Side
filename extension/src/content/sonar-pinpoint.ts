@@ -1,6 +1,6 @@
 import { isPageInteractionMessage } from '../../../shared/protocol.js';
 import { LEAD_COLOR } from '../../../shared/cast.js';
-import { findUniqueSource, resolveSource, documentIdentity } from './page-sources.js';
+import { findPhraseSource, findUniqueSource, resolveSource, sourceBox, documentIdentity } from './page-sources.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
 import { GUIDE_DRAW_MS, GUIDE_ROUGHNESS, sketchFrame } from '../shared/rough/index.js';
 
@@ -11,6 +11,10 @@ const SHOW_MS = 1800;
 const DRAW_MS = GUIDE_DRAW_MS;
 
 const PEEK_FADE_MS = 160;
+
+const SETTLE_MS = 1500;
+
+type Box = Pick<Element, 'getBoundingClientRect'>;
 
 export function installSonarPinpoint(): void {
   let host: HTMLElement | null = null;
@@ -45,7 +49,7 @@ export function installSonarPinpoint(): void {
     setTimeout(() => leaving.remove(), PEEK_FADE_MS);
   }
 
-  function showPeek(element: HTMLElement): void {
+  function showPeek(element: Box): void {
     unpeek();
     const hostEl = document.createElement('div');
     hostEl.setAttribute(OVERLAY_ATTR, 'cite-peek');
@@ -70,7 +74,25 @@ export function installSonarPinpoint(): void {
     requestAnimationFrame(() => { hostEl.style.opacity = '1'; });
   }
 
-  function showCircle(element: HTMLElement): void {
+  function circleWhenSettled(element: Box): void {
+    clear();
+    const deadline = performance.now() + SETTLE_MS;
+    let top = element.getBoundingClientRect().top;
+    let still = 0;
+
+    const wait = () => {
+      const now = element.getBoundingClientRect().top;
+      still = now === top ? still + 1 : 0;
+      top = now;
+
+      if (still >= 4 || performance.now() > deadline) showCircle(element);
+      else raf = requestAnimationFrame(wait);
+    };
+
+    raf = requestAnimationFrame(wait);
+  }
+
+  function showCircle(element: Box): void {
     clear();
     host = document.createElement('div');
     host.setAttribute(OVERLAY_ATTR, 'sonar');
@@ -87,13 +109,15 @@ export function installSonarPinpoint(): void {
     shadow.append(svg);
     document.documentElement.append(host);
 
+    const padY = element instanceof Range ? 1 : 6;
+
     const draw = () => {
       const r = element.getBoundingClientRect();
 
       if (r.width <= 0 || r.height <= 0) return;
 
       const outline = sketchFrame(
-        { x: r.left - 6, y: r.top - 6, w: r.width + 12, h: r.height + 12 },
+        { x: r.left - 6, y: r.top - padY, w: r.width + 12, h: r.height + padY * 2 },
         { seed: 42, roughness: GUIDE_ROUGHNESS },
       );
 
@@ -143,7 +167,7 @@ export function installSonarPinpoint(): void {
 
         return; }
 
-      const source = findUniqueSource(message.query);
+      const source = message.near === undefined ? findUniqueSource(message.query) : findPhraseSource(message.query, message.near);
       respond(source ? { ok: true, source } : { ok: false, error: '没有唯一的原文位置，未生成引用。' });
 
       return;
@@ -152,7 +176,7 @@ export function installSonarPinpoint(): void {
     if (message.action === 'peek') {
       const target = message.source ? resolveSource(message.source) : null;
 
-      if (target) showPeek(target);
+      if (target && message.source) showPeek(sourceBox(message.source, target));
       else unpeek();
       respond({ ok: !!target || !message.source });
 
@@ -167,8 +191,16 @@ export function installSonarPinpoint(): void {
 
       return; }
 
-    element.scrollIntoView({ behavior: reduced.matches ? 'instant' : 'smooth', block: 'center' });
-    showCircle(element);
+    const box = sourceBox(message.source, element);
+    const tall = box !== element && element.getBoundingClientRect().height > innerHeight / 2;
+    element.scrollIntoView({ behavior: reduced.matches || tall ? 'instant' : 'smooth', block: 'center' });
+
+    if (tall) {
+      const r = box.getBoundingClientRect();
+      window.scrollBy({ top: r.top + r.height / 2 - innerHeight / 2, behavior: 'instant' });
+    }
+
+    circleWhenSettled(box);
     respond({ ok: true });
   });
   window.addEventListener('pagehide', () => { clear(); unpeek(); });
