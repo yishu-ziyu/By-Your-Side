@@ -178,7 +178,7 @@ button.icon.small svg { width: 14px; height: 14px; stroke-width: 1.85; }
 .head { display: flex; align-items: center; gap: 5px; padding: 11px 11px 6px 14px; font-size: var(--t-meta); color: var(--ink-mute); cursor: grab; user-select: none; touch-action: none; }
 .surface.dragging .head { cursor: grabbing; }
 .turn-count { font: 600 11px/1 ui-monospace, SFMono-Regular, monospace; color: var(--ink-mute); flex: none; padding-right: 2px; }
-.anchor-pill { display: inline-flex; align-items: center; gap: 5px; height: 23px; max-width: 215px; padding: 0 8px; border-radius: 999px; background: var(--ink-raised); font-size: var(--t-tiny); color: var(--ink-fg-2); overflow: hidden; text-align: left; }
+.anchor-pill { display: inline-flex; flex: 0 1 auto; min-width: 0; justify-content: flex-start; align-items: center; gap: 5px; height: 23px; max-width: 215px; padding: 0 8px; border-radius: 999px; background: var(--ink-raised); font-size: var(--t-tiny); color: var(--ink-fg-2); overflow: hidden; text-align: left; }
 .anchor-pill .title { font-weight: 600; color: var(--pen); flex: none; }
 .anchor-pill .anchor-quote { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .anchor-pill:hover { background: var(--ink-hover); color: var(--ink-fg); }

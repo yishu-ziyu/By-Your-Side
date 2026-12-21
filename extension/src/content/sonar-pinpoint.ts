@@ -167,7 +167,7 @@ export function installSonarPinpoint(): void {
 
         return; }
 
-      const source = message.near === undefined ? findUniqueSource(message.query) : findPhraseSource(message.query, message.near);
+      const source = message.near === undefined ? findUniqueSource(message.query) : findPhraseSource(message.query, message.before ?? '', message.near);
       respond(source ? { ok: true, source } : { ok: false, error: '没有唯一的原文位置，未生成引用。' });
 
       return;

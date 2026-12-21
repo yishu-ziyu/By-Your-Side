@@ -179,7 +179,7 @@ function rawEndForFolded(data: string, targetExclusive: number): number {
   return pts[lo]!;
 }
 
-export function findPhraseSource(query: string, near: string): PageElementSource | null {
+export function findPhraseSource(query: string, before: string, near: string): PageElementSource | null {
   const needle = foldPhrase(query);
 
   if (!needle) return null;
@@ -216,6 +216,7 @@ export function findPhraseSource(query: string, near: string): PageElementSource
   if (!spans.length) return null;
   const page = chunks.join('');
   const context = foldPhrase(near);
+  const lead = foldPhrase(before);
   let best = -1;
   let shared = -1;
 
@@ -223,6 +224,10 @@ export function findPhraseSource(query: string, near: string): PageElementSource
     let same = 0;
 
     while (same < context.length && page[start + same] === context[same]) same += 1;
+    let back = 0;
+
+    while (back < lead.length && start > back && page[start - 1 - back] === lead[lead.length - 1 - back]) back += 1;
+    same += back;
 
     if (same > shared) { best = start; shared = same; }
   }

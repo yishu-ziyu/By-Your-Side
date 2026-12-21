@@ -35,10 +35,10 @@ export function capturedCite(cite: DiagramCite, sources?: AnswerSourceMap): { so
   return match ? {source,start:match.index,end:match.index+match[0].length} : undefined;
 }
 
-export function resolveDiagramCite(cite: DiagramCite, sources?: AnswerSourceMap): { text: string; from?: string; url?: string; anchor?: string; near?: string } | undefined {
+export function resolveDiagramCite(cite: DiagramCite, sources?: AnswerSourceMap): { text: string; from?: string; url?: string; anchor?: string; before?: string; near?: string } | undefined {
   if ('text' in cite) return cite;
   const match = capturedCite(cite,sources);
-  return match ? { ...capturedExcerpt(match), anchor: match.source.text.slice(match.start, match.end), near: match.source.text.slice(match.start, match.start + 160) } : undefined;
+  return match ? { ...capturedExcerpt(match), anchor: match.source.text.slice(match.start, match.end), before: match.source.text.slice(Math.max(0, match.start - 160), match.start), near: match.source.text.slice(match.start, match.start + 160) } : undefined;
 }
 
 export function capturedExcerpt(match: NonNullable<ReturnType<typeof capturedCite>>): { text: string; from: string; url?: string } {

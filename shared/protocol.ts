@@ -1492,7 +1492,7 @@ export interface ViewportSectionUpdate { source: PageElementSource; position: nu
 
 export type PageInteractionMessage =
   | { type: 'PINPOINT_DOM_TARGET'; action: 'identity'; tabId: number; url: string }
-  | { type: 'PINPOINT_DOM_TARGET'; action: 'resolve'; query: string; near?: string; tabId: number; document: string; url: string }
+  | { type: 'PINPOINT_DOM_TARGET'; action: 'resolve'; query: string; before?: string; near?: string; tabId: number; document: string; url: string }
   | { type: 'PINPOINT_DOM_TARGET'; action: 'reveal'; source: PageElementSource; tabId: number }
   | { type: 'PINPOINT_DOM_TARGET'; action: 'peek'; source: PageElementSource | null; tabId: number }
   | { type: 'VIEWPORT_ACTIVE_SECTION'; action: 'update'; source: PageElementSource; position: number; viewportHeight: number; index: number }
@@ -1547,6 +1547,7 @@ function isPinpointMessage(message: Partial<Extract<PageInteractionMessage, { ty
 
   return message.action === 'resolve' && token(message.document) && typeof message.url === 'string' && message.url.length <= 4000
     && typeof message.query === 'string' && message.query.length > 0 && message.query.length <= 200
+    && (message.before === undefined || typeof message.before === 'string' && message.before.length <= 400)
     && (message.near === undefined || typeof message.near === 'string' && message.near.length <= 400);
 }
 

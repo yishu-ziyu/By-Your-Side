@@ -2038,7 +2038,10 @@ installPhase2Bridge();
       }
       else if (action === 'deep') {
         closeMenu();
-        await send(record!.turns.at(-1)!.question, false, false, 'deep');
+        const turns = record!.turns;
+        const shown = turns[activeTurnIndex] ?? turns.at(-1)!;
+        const source = turns.slice(0, turns.indexOf(shown) + 1).reverse().find(turn => turn.source)?.source;
+        await send(shown.question, false, false, 'deep', false, shown === turns.at(-1) ? undefined : { ...record!.source, ...source });
       }
       else if (action === 'source-turn') {
         let located = false;

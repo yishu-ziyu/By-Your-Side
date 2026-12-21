@@ -22,7 +22,7 @@ function pageKey(url: string): string | null {
 
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
 
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}${parsed.search}`;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}${parsed.search}${/^#[/!]/.test(parsed.hash) ? parsed.hash : ""}`;
   } catch { return null; }
 }
 
@@ -110,7 +110,7 @@ async function openAnswerSource(from: Element, source: UserDeliverySourceRef, cl
 
 let citeJump = 0;
 
-export async function openCitedSource(from: Element, cite: { url: string; anchor: string; near: string }): Promise<void> {
+export async function openCitedSource(from: Element, cite: { url: string; anchor: string; before: string; near: string }): Promise<void> {
   const jump = ++citeJump;
   const opened = await bringSourceTab(cite.url).catch(() => null);
 
@@ -125,7 +125,7 @@ export async function openCitedSource(from: Element, cite: { url: string; anchor
 
   for (let left = opened.reused ? 2 : 8; left > 0 && tab?.url; left -= 1) {
     const context = await captureCitationContext({ tabId, url: tab.url });
-    const found = context && await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: cite.anchor, near: cite.near, ...context }).catch(() => null);
+    const found = context && await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: cite.anchor, before: cite.before, near: cite.near, ...context }).catch(() => null);
 
     if (jump !== citeJump) return;
 

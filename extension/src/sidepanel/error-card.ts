@@ -250,7 +250,8 @@ export function mountErrorCards(host: ErrorCardHost) {
   }
 
   function openKeySheet(copy: ModelErrorCopy): void {
-    if (host.app.querySelector("#key-sheet")) return;
+    if (host.app.querySelector("#key-sheet.is-open")) return;
+    host.app.querySelector("#key-sheet")?.remove();
     const model = copy.model ?? "";
     const [provider = "", ...rest] = model.split("/");
     const owner = presentation?.el;
