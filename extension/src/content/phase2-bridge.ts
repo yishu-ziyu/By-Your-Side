@@ -1,5 +1,6 @@
 import type { Phase2ContentMessage } from "../../../shared/page-phase2.js";
 import { InteractiveGuideSession } from "./interactive-guide.js";
+import { readLabeledValues } from "./labeled-value.js";
 import { PageSkimLayer } from "./page-skim.js";
 import { PageTransformLedger } from "./page-transform.js";
 
@@ -58,7 +59,7 @@ export function installPhase2Bridge(): void {
         const el = document.querySelector<HTMLElement>(field.selector);
         data[field.name] = el?.innerText?.trim() ?? el?.textContent?.trim() ?? "";
       }
-      sendResponse({ ok: true, data });
+      sendResponse({ ok: true, data, labeled: readLabeledValues(msg.labels ?? []) });
       return true;
     }
     return undefined;

@@ -18,6 +18,12 @@ function defaultFields(raw: string): string[] {
   return list.length > 0 ? list.slice(0, 6) : ["标题", "价格", "亮点"];
 }
 
+const COLUMN_ROLES = {
+  title: new Set(["名称", "标题", "名字", "商品", "产品", "品名", "书名", "酒店", "房源", "餐厅", "店铺", "name", "title", "product"]),
+  price: new Set(["价格", "售价", "价钱", "price"]),
+  note: new Set(["亮点", "简介", "描述", "卖点", "highlight", "description"]),
+};
+
 async function readTabSnapshot(tabId: number, fields: string[]): Promise<CollectedRow | null> {
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -30,7 +36,8 @@ async function readTabSnapshot(tabId: number, fields: string[]): Promise<Collect
         { name: "__price", selector: "[class*='price'], [id*='price'], .prod-price" },
         { name: "__note", selector: ".prod-note, main p:not([class*='price']), article p:not([class*='price']), p:not([class*='price'])" },
       ],
-    }).catch(() => null) as { ok?: boolean; data?: Record<string, string> } | null;
+      labels: fields,
+    }).catch(() => null) as { ok?: boolean; data?: Record<string, string>; labeled?: Record<string, string> } | null;
 
     const raw = extracted?.data ?? {};
     const tabHead = (tab.title ?? "").split(/\s[-–—|_·]\s/)[0]?.trim() ?? "";
@@ -40,11 +47,12 @@ async function readTabSnapshot(tabId: number, fields: string[]): Promise<Collect
     const note = (raw.__note || "").slice(0, 48);
 
     const cells: CollectedRow["cells"] = {};
-    fields.forEach((field, idx) => {
-      if (idx === 0) cells[field] = { value: title, quote: title };
-      else if (idx === 1) cells[field] = { value: price || "—", quote: price || title };
-      else cells[field] = { value: note || "—", quote: note || title };
-    });
+    for (const field of fields) {
+      const name = field.toLowerCase();
+      const guess = COLUMN_ROLES.title.has(name) ? title : COLUMN_ROLES.price.has(name) ? price : COLUMN_ROLES.note.has(name) ? note : "";
+      const value = COLUMN_ROLES.title.has(name) ? title : extracted?.labeled?.[field] || guess;
+      cells[field] = { value: value || "—", quote: value || title };
+    }
 
     return { tabId, url: tab.url, title, cells };
   } catch {

@@ -28,4 +28,4 @@ export type Phase2ContentMessage =
   | { type: "bys_interactive_guide_stop" }
   | { type: "bys_page_transform_apply"; actions: PageTransformAction[] }
   | { type: "bys_page_transform_restore" }
-  | { type: "bys_selector_extract"; fields: SelectorFieldSpec[] };
+  | { type: "bys_selector_extract"; fields: SelectorFieldSpec[]; labels?: string[] };
