@@ -420,7 +420,7 @@ try {
   await selectMarker("/blank", 1280);
   await click(await until(() => pointOf('[data-act="more"]'), 5_000, "更多"));
   const menu = await inCard<{copy:string;pins:number;readHidden:boolean}>(`function(){const m=this.querySelector('.menu');return {copy:m?.querySelector('[data-act="copy-selection"]')?.textContent?.trim()??'',pins:m?.querySelectorAll('[data-pin]').length??0,readHidden:!!m?.querySelector('[data-act="read-selection"]')?.hidden}}`);
-  check("复制和固定问法入口收进更多，没有重复的图钉控件", menu.copy === "复制所选文字" && menu.pins === 0 && menu.readHidden, menu);
+  check("复制和固定问法入口收进更多，没有重复的图钉控件", menu.copy.includes("复制原文") && menu.pins === 0 && menu.readHidden, menu);
   await sleep(300);
   await shot("3-menu");
   await click(await until(() => pointOf('[data-act="more"]'), 5_000, "收起更多"));
