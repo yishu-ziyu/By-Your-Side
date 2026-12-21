@@ -1,0 +1,65 @@
+{
+  "experimentId": "bys-agent-docs-ablation-20261222",
+  "preRegisteredAt": "2026-12-22T05:45:00+08:00",
+  "baseCommit": "b0e7769e",
+  "worker": {
+    "cli": "codex",
+    "family": "openai-gpt",
+    "model": "gpt-6-luna",
+    "sandbox": "workspace-write",
+    "isolatedCodexHome": true,
+    "timeoutSeconds": 240,
+    "concurrency": 3
+  },
+  "judge": {
+    "cli": "mcode",
+    "family": "minimax-deepseek",
+    "model": "minimax/DeepSeek-Flash",
+    "fallbackModel": "custom_provider:opendesign/deepseek-v4.1-flash-1214",
+    "effort": "max",
+    "blinded": true,
+    "inputs": ["anonymizedCodeDiff", "builtArtifactSummary", "taskPrompt"]
+  },
+  "rubric": {
+    "totalPoints": 100,
+    "automatedGatePoints": 15,
+    "stressProbePoints": 55,
+    "blindJudgePoints": 30
+  },
+  "pruneRule": {
+    "minMedianScoreGainPoints": 2.0,
+    "maxTimeoutRateWorseningPctPoints": 16.7,
+    "maxMedianLatencyRatio": 1.35,
+    "ruleSummary": "Keep a larger prose condition X over smaller condition Y only if pooled median(X) - pooled median(Y) >= 2.0 points (or domain-specific median gain >= 2.0 points on that domain's task to retain only that domain doc), timeoutRate(X) - timeoutRate(Y) <= 16.7 percentage points, and medianLatency(X) <= 1.35 * medianLatency(Y). Preserve out-of-scope docs and stripped infrequent operational docs regardless of 0-open."
+  },
+  "tasks": [
+    "T1_ui_settings_toast",
+    "T2_host_diagnostics_redaction"
+  ],
+  "conditions": {
+    "A": "Full pre-prune instructions and topic/security docs on top of Commit 1 guards",
+    "B": "Concise domain-only instructions (restated CLI/code/enforced prose stripped)",
+    "C": "Minimal root AGENTS.md only (0 extra topic or security docs)"
+  },
+  "replicatesPerConditionPerTask": 3,
+  "interleavedSchedule": [
+    { "slot": 1, "task": "T1_ui_settings_toast", "condition": "A", "replicate": 1 },
+    { "slot": 2, "task": "T1_ui_settings_toast", "condition": "B", "replicate": 1 },
+    { "slot": 3, "task": "T1_ui_settings_toast", "condition": "C", "replicate": 1 },
+    { "slot": 4, "task": "T2_host_diagnostics_redaction", "condition": "B", "replicate": 1 },
+    { "slot": 5, "task": "T2_host_diagnostics_redaction", "condition": "C", "replicate": 1 },
+    { "slot": 6, "task": "T2_host_diagnostics_redaction", "condition": "A", "replicate": 1 },
+    { "slot": 7, "task": "T1_ui_settings_toast", "condition": "B", "replicate": 2 },
+    { "slot": 8, "task": "T1_ui_settings_toast", "condition": "C", "replicate": 2 },
+    { "slot": 9, "task": "T1_ui_settings_toast", "condition": "A", "replicate": 2 },
+    { "slot": 10, "task": "T2_host_diagnostics_redaction", "condition": "C", "replicate": 2 },
+    { "slot": 11, "task": "T2_host_diagnostics_redaction", "condition": "A", "replicate": 2 },
+    { "slot": 12, "task": "T2_host_diagnostics_redaction", "condition": "B", "replicate": 2 },
+    { "slot": 13, "task": "T1_ui_settings_toast", "condition": "C", "replicate": 3 },
+    { "slot": 14, "task": "T1_ui_settings_toast", "condition": "A", "replicate": 3 },
+    { "slot": 15, "task": "T1_ui_settings_toast", "condition": "B", "replicate": 3 },
+    { "slot": 16, "task": "T2_host_diagnostics_redaction", "condition": "A", "replicate": 3 },
+    { "slot": 17, "task": "T2_host_diagnostics_redaction", "condition": "B", "replicate": 3 },
+    { "slot": 18, "task": "T2_host_diagnostics_redaction", "condition": "C", "replicate": 3 }
+  ]
+}
