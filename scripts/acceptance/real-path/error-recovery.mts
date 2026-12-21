@@ -121,7 +121,7 @@ try {
   await rp.click(panel, '.error-card [data-act="fix-key"]');
   await waitFor("#key-sheet.is-open", "key sheet");
   await sleep(500);
-  assert.equal(await rp.evaluate(panel, 'document.querySelector("#key-sheet-save").disabled'), true, "save is disabled before a passing test");
+  assert.equal(await rp.evaluate(panel, 'document.querySelector("#key-sheet-save").disabled'), true, "save is disabled with an empty input");
   await rp.click(panel, "#key-sheet-input");
   await rp.typeText(panel, "still-bad");
   await rp.click(panel, "#key-sheet-test");
@@ -130,8 +130,7 @@ try {
   assert.doesNotMatch(String(await rp.evaluate(panel, 'document.querySelector("#key-sheet-status")?.textContent ?? ""')), /\{"error"/, "no raw JSON in the sheet");
   await rp.evaluate(panel, 'document.querySelector("#key-sheet-input").value = ""');
   await rp.typeText(panel, "good-key");
-  await rp.click(panel, "#key-sheet-test");
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#key-sheet-save").disabled === false') || undefined, 20_000, "good key test passes");
+  assert.equal(await rp.evaluate(panel, 'document.querySelector("#key-sheet-save").disabled'), false, "a new key can be saved without a separate test click");
   await rp.screenshot(panel, join(artifacts, "auth-sheet.png"));
   await rp.click(panel, "#key-sheet-save");
   await recovered("auth", /出过错.*换.*密钥.*从出错处继续/);
