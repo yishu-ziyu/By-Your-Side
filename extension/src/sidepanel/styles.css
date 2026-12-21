@@ -633,6 +633,7 @@ html, body {
 .msg.notice,
 .msg.error {
   position: relative;
+  max-width: min(94%, calc(100% - 72px));
 }
 
 .msg-hover-actions {
@@ -650,10 +651,13 @@ html, body {
   padding-right: var(--s-1);
 }
 
-.msg.assistant > .msg-hover-actions,
 .msg.notice > .msg-hover-actions,
 .msg.error > .msg-hover-actions {
-  margin-top: var(--s-1);
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  padding-left: var(--s-1);
 }
 
 .msg:hover > .msg-hover-actions,
@@ -661,6 +665,8 @@ html, body {
   opacity: 1;
 }
 
+#messages.delete-locked .msg-delete-btn,
+#messages.delete-locked .msg-hover-actions,
 .msg.streaming .msg-delete-btn,
 .msg.streaming > .msg-hover-actions {
   display: none;

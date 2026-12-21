@@ -996,6 +996,7 @@ function upsertConversation(c: ConversationSummary): void {
   conversations.set(c.id, c);
 
   if (c.id === selectedConversationId) noteRunStarted(c.runId);
+  syncMessageDeleteAvailability();
 }
 
 // WHY: 仅在后台确认列表已从宿主加载完毕时删掉多余会话，防止后台休眠冷启动的空广播闪空本地列表与未读完成标记。
@@ -1005,6 +1006,7 @@ function setConversationList(list: ConversationSummary[], listKnown = true): voi
     completedConversations.delete(id);
   }
   for (const c of list) upsertConversation(c);
+  syncMessageDeleteAvailability();
 }
 
 function applyServerConversationList(list: ConversationSummary[]): void {
@@ -1234,6 +1236,7 @@ function resetConversationRender(): void {
   teamView = null;
   teamRunId = null;
   panelActivity = panelLive([], null);
+  syncMessageDeleteAvailability();
   steerRibbon.reset();
   applyHandoffPhase("agent");
   lastHistorySeq = 0;
@@ -3005,6 +3008,7 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
   const stopping = teamView?.phase === "draining";
   const previous = panelActivity;
   panelActivity = flags;
+  syncMessageDeleteAvailability();
 
   if (flags.userHasPage !== previous.userHasPage) {
     currentRun?.graph.user(flags.userHasPage);
@@ -3689,7 +3693,7 @@ function foldLeadAnswer(): void {
 }
 
 function keepOpeningLine(line: HTMLElement, text: string): void {
-  revealText(line, text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd, after: () => ensureMessageDeleteButton(line) });
+  revealText(line, text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
   line.classList.remove("streaming");
   line.classList.add("opening-line");
 
@@ -4538,7 +4542,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
     bindHistorySeq(answer);
     delete answer.dataset.streaming;
     revealText(answer, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
-      after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(answer, delivery); attachDeliverySources(answer, delivery); } else { ensureMessageDeleteButton(answer); } } });
+      after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(answer, delivery); attachDeliverySources(answer, delivery); } } });
     existing!.dataset.deliveryKind = delivery.kind;
     placeStartAcknowledgement(existing!, delivery.kind);
     existing!.dataset.deliveryStatus = delivery.status;
@@ -4556,7 +4560,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
   bindHistorySeq(bubble);
   steerRibbon.decorate(bubble, !isReplayingHistory());
   revealText(bubble, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
-    after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(bubble, delivery); attachDeliverySources(bubble, delivery); } else { ensureMessageDeleteButton(bubble); } } });
+    after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(bubble, delivery); attachDeliverySources(bubble, delivery); } } });
   bubble.dataset.deliveryId = delivery.id;
   bubble.dataset.deliveryKind = delivery.kind;
   bubble.dataset.deliveryStatus = delivery.status;
@@ -5265,24 +5269,29 @@ function bindHistorySeq(el: HTMLElement | null | undefined, seq: number | null =
   if (!el.matches(".msg.assistant")) ensureMessageDeleteButton(el);
 }
 
+function hasActiveTask(): boolean {
+  if (panelActivity.live) return true;
+  for (const c of conversations.values()) {
+    if (c.state !== "idle") return true;
+  }
+
+  return false;
+}
+
+function syncMessageDeleteAvailability(): void {
+  messagesEl.classList.toggle("delete-locked", hasActiveTask());
+}
+
 function ensureMessageDeleteButton(el: HTMLElement): void {
   if (!el.matches(".msg.user, .msg.assistant, .msg.notice, .msg.error")) return;
   if (!messageSeqs.get(el)?.size) return;
 
-  const actions = el.matches(".msg.assistant") ? el.querySelector<HTMLElement>(":scope > .answer-actions") : null;
+  const isAssistant = el.matches(".msg.assistant");
+  const actions = isAssistant ? el.querySelector<HTMLElement>(":scope > .answer-actions") : null;
+  if (isAssistant && (!actions || el.matches(".opening-line") || el.dataset.deliveryKind === "ack")) return;
+
   const existing = el.querySelector<HTMLButtonElement>(":scope > .answer-actions > .msg-delete-btn, :scope > .msg-hover-actions > .msg-delete-btn");
-
-  if (existing) {
-    if (actions && existing.parentElement !== actions) {
-      const oldWrap = existing.parentElement;
-      const anchor = actions.querySelector(".answer-command-btn");
-      if (anchor) anchor.after(existing);
-      else actions.append(existing);
-      if (oldWrap?.matches(".msg-hover-actions") && !oldWrap.childElementCount) oldWrap.remove();
-    }
-
-    return;
-  }
+  if (existing) return;
 
   const button = document.createElement("button");
   button.type = "button";
@@ -5310,6 +5319,7 @@ function ensureMessageDeleteButton(el: HTMLElement): void {
 }
 
 async function requestDeleteMessage(el: HTMLElement): Promise<void> {
+  if (hasActiveTask()) return;
   const seqs = [...(messageSeqs.get(el) ?? [])];
 
   const conversationId = selectedConversationId;
@@ -5319,7 +5329,7 @@ async function requestDeleteMessage(el: HTMLElement): Promise<void> {
     description: "只删除这一条，其他消息和已保存的记忆会保留。删除后无法恢复。",
     confirmLabel: "删除",
   });
-  if (confirmed && el.isConnected && selectedConversationId === conversationId) {
+  if (confirmed && !hasActiveTask() && el.isConnected && selectedConversationId === conversationId) {
     channel.port?.postMessage({ kind: "delete_message", seqs, conversationId } satisfies PanelToBg);
   }
 }
