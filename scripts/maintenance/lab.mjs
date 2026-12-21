@@ -244,7 +244,7 @@ function cases() {
 const GALLERY = [
   ["空会话", ["memory-management"]],
   ["输入与菜单", ["composer-expand", "model-menu", "conversation-menu", "mention-plan-actions"]],
-  ["工作中与回答", ["process-block", "answer-cards", "card-form", "card-inputs", "card-row-source", "answer-diagram", "answer-shorten", "mini-apps"]],
+  ["工作中与回答", ["process-block", "answer-cards", "card-form", "card-inputs", "card-row-source", "answer-diagram", "diagram-jump", "answer-shorten", "mini-apps"]],
   ["做完、确认与长会话", ["fill-undo-button", "panel-send-confirm", "guided-teaching", "conversation-chapters"]],
   ["网页上", ["reading-card-gloss", "page-assistance-visual", "ptt-capsule", "edge-tab", "visual-ui-presence", "proactive-card"]],
   ["出错", ["error-recovery-show"]],
