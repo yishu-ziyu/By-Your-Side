@@ -17,8 +17,6 @@ let receiptText = "";
 const model = await startScriptedModel([
   {
     match: "把前两段双语写进网页",
-    pageTranslationTargetsMatch: true,
-    pageTranslationDestination: "scoped",
     steps: [
       { tool: { name: "page_translation", args: { action: "translate", mode: "bilingual", scope: { url, quotes: ["The north station opened in April.", "The harbor received the second instrument on Friday."] } } } },
       { text: "前两段双语译文已写入网页。" },

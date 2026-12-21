@@ -40,7 +40,7 @@ const url = `http://127.0.0.1:${siteAddress(server).port}/article`;
 const scope = (quotes: string[], source = url) => ({ url: source, quotes });
 const paragraphs = ["north station opened in April", "the second instrument on Friday"];
 const attempt = (match: string, args: { scope?: ReturnType<typeof scope>; mode?: "bilingual" | "translated" }) => ({
-  match, pageTranslationTargetsMatch: true, pageTranslationDestination: args.scope ? "scoped" as const : "whole" as const,
+  match,
   steps: [{ tool: { name: "page_translation", args: { action: "translate", ...args } } }, { text: match + "已处理。" }],
 });
 let holdTranslation: Promise<void> | undefined;
@@ -58,6 +58,7 @@ const model = await startScriptedModel([
   attempt("把多语网页整页翻译成中文", {}),
   attempt("继续翻译多语网页剩余段落", {}),
   attempt("核对将要更正的原文", { scope: scope(["The morning observation was provisional."]) }),
+  attempt("处理将要重载的段落", { scope: scope(["The afternoon tide turned at dusk."]) }),
   attempt("处理中途停止的段落", { scope: scope(["The evening reading has just arrived."]) }),
   attempt("只保留译文翻译无字母译文段落", { mode: "translated" }),
   { match: "还原网页原文", steps: [{ tool: { name: "page_translation", args: { action: "restore" } } }, { text: "还原网页原文已处理。" }] },
@@ -120,6 +121,17 @@ try {
   await delivered("核对将要更正的原文");
   const changed = await rp.evaluate(work, `document.querySelector('#first').textContent === "A corrected morning observation." && !document.querySelector('[data-bys-translation]')`);
   check("页面改写原文后拒绝迟到的译文", changed === true, changed);
+
+  await rp.evaluate(work, 'document.querySelector("#third").textContent = "The afternoon tide turned at dusk."; window.reloadDocOld = true');
+  hold();
+  await send("处理将要重载的段落");
+  await until(async () => await rp.evaluate(work, `!!document.querySelector('#third [data-bys-translation="pending"]')`), 15000, "正在处理将重载的第三段");
+  await rp.cdp.send("Page.navigate", { url }, work);
+  await until(async () => await rp.evaluate(work, `!window.reloadDocOld && document.readyState === "complete" && document.querySelectorAll("p").length === 5`), 15000, "重载后的练习页就绪");
+  release();
+  await delivered("处理将要重载的段落");
+  const reloadedClean = await rp.evaluate(work, `document.querySelector('article').outerHTML === ${JSON.stringify(page)} && !document.querySelector('[data-bys-translation]')`);
+  check("同网址页面重载后拒绝迟到的译文", reloadedClean === true, reloadedClean);
 
   await rp.evaluate(work, 'document.querySelector("#second").textContent = "The evening reading has just arrived."');
   hold();

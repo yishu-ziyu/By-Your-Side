@@ -89,7 +89,7 @@ type SessionModule = {
     memoryRuntime?: unknown,
     rpc?: ToolRpc | null,
   ) => Record<string, unknown>;
-  createHostDirectCall?: (kind?: "display" | "peek", pageTranslationControl?: boolean) => { id: string; kind: string; pageTranslationControl: boolean };
+  createHostDirectCall?: (kind?: "display" | "peek") => { id: string; kind: string };
   isHostDirectCallId?: (toolCallId: string | undefined) => boolean;
   unsavedFieldsSeenInMessages?: (messages: readonly { role: string; content?: unknown; details?: unknown }[]) => boolean;
 };
@@ -182,7 +182,7 @@ test("IV-3b: HostDirectCall registry rejects spoofed display- prefixes and allow
   assert.equal(typeof mod.createHostDirectCall, "function");
   assert.equal(typeof mod.isHostDirectCallId, "function");
 
-  const registered = mod.createHostDirectCall!("display", true);
+  const registered = mod.createHostDirectCall!("display");
   assert.equal(mod.isHostDirectCallId!(registered.id), true);
   assert.equal(mod.isHostDirectCallId!("display-spoofed-by-model"), false);
   assert.equal(mod.isHostDirectCallId!(undefined), false);
