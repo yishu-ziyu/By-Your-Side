@@ -129,10 +129,10 @@ export function mountDictationSetup(host: DictationSetupHost) {
   };
 
   const openSheet = async (initial: SetupProvider, opener: HTMLElement | null): Promise<void> => {
-    if (sheetEl || host.app.querySelector("#key-sheet")) return;
     host.app.querySelector("#key-sheet:not(.is-open)")?.remove();
+    if (sheetEl || host.app.querySelector("#key-sheet")) return;
     const voice = await readVoiceDictationKey().catch(() => ({ key: "" }));
-    if (sheetEl) return;
+    if (sheetEl || host.app.querySelector("#key-sheet")) return;
     const voiceKey = voice.key.trim();
     let selected: SetupProvider = initial;
     let keySource: "own" | "voice" = selected === "stepfun-realtime" && voiceKey ? "voice" : "own";
@@ -222,6 +222,10 @@ export function mountDictationSetup(host: DictationSetupHost) {
 
     const close = (restoreFocus: boolean): void => {
       if (sheetEl !== sheet) return;
+      if (phase === "success") {
+        finish();
+        return;
+      }
       seq += 1;
       request?.abort();
       request = null;

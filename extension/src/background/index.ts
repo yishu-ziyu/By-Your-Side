@@ -781,6 +781,16 @@ async function readTabTranslated(tabId: number): Promise<boolean> {
  }
 }
 
+const panelTranslationSeq = new WeakMap<chrome.runtime.Port, number>();
+const tabTranslationSeq = new Map<number, number>();
+
+function nextPanelTranslationSeq(port: chrome.runtime.Port): number {
+ const next = (panelTranslationSeq.get(port) ?? 0) + 1;
+ panelTranslationSeq.set(port, next);
+
+ return next;
+}
+
 function postTabTranslationState(windowId: number | undefined, tabId: number, translated: boolean): void {
  const msg: BgToPanel = { kind: "page_translation_state", tabId, translated };
 
@@ -788,29 +798,40 @@ function postTabTranslationState(windowId: number | undefined, tabId: number, tr
   const targetWindow = panelWindow.get(port);
 
   if (windowId !== undefined && targetWindow !== windowId) continue;
+  nextPanelTranslationSeq(port);
 
   try { port.postMessage(msg); } catch {  }
  }
 }
 
 async function notifyTabTranslationState(tabId: number, known?: boolean): Promise<void> {
+ const seq = (tabTranslationSeq.get(tabId) ?? 0) + 1;
+ tabTranslationSeq.set(tabId, seq);
  const tab = await chrome.tabs.get(tabId).catch(() => null);
 
- if (!tab?.active) return;
+ if (!tab?.active || tabTranslationSeq.get(tabId) !== seq) return;
  const translated = known ?? await readTabTranslated(tabId);
  const fresh = known === undefined ? await chrome.tabs.get(tabId).catch(() => null) : tab;
 
- if (!fresh?.active) return;
+ if (!fresh?.active || tabTranslationSeq.get(tabId) !== seq) return;
  postTabTranslationState(fresh.windowId, tabId, translated);
 }
 
 async function syncPanelTranslationState(port: chrome.runtime.Port): Promise<void> {
+ const seq = nextPanelTranslationSeq(port);
  const windowId = panelWindow.get(port);
  const tabs = await chrome.tabs.query(windowId !== undefined ? { active: true, windowId } : { active: true, lastFocusedWindow: true }).catch(() => []);
  const tab = tabs[0];
  const translated = tab?.id != null ? await readTabTranslated(tab.id) : false;
 
- if (!connectedPanels.has(port)) return;
+ if (!connectedPanels.has(port) || panelTranslationSeq.get(port) !== seq || panelWindow.get(port) !== windowId) return;
+
+ if (tab?.id != null) {
+  const fresh = await chrome.tabs.get(tab.id).catch(() => null);
+
+  if (!connectedPanels.has(port) || panelTranslationSeq.get(port) !== seq || panelWindow.get(port) !== windowId) return;
+  if (!fresh?.active || (windowId !== undefined && fresh.windowId !== windowId)) return;
+ }
 
  try {
   port.postMessage({ kind: "page_translation_state", translated, ...(tab?.id != null ? { tabId: tab.id } : {}) } satisfies BgToPanel);
@@ -833,11 +854,13 @@ async function runPageTranslationTool(
 
 chrome.tabs.onRemoved.addListener((tabId) => {
  tabPrewarm.invalidate(tabId);
+ tabTranslationSeq.delete(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
  if (changeInfo.url || changeInfo.status === "loading") {
   tabPrewarm.invalidate(tabId);
+  tabTranslationSeq.set(tabId, (tabTranslationSeq.get(tabId) ?? 0) + 1);
 
   if (tab.active) postTabTranslationState(tab.windowId, tabId, false);
  } else if (changeInfo.status === "complete" && tab.active) {

@@ -122,16 +122,76 @@ const foldPhrase = (text: string) => text.normalize('NFKC').toLowerCase().replac
 
 const MAX_PHRASE_PAGE_CHARS = 1_000_000;
 
+type FoldedSpan = { node: Text; start: number; end: number };
+
+function spanAt(spans: FoldedSpan[], target: number): FoldedSpan {
+  let lo = 0;
+  let hi = spans.length - 1;
+
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+
+    if (spans[mid]!.end <= target) lo = mid + 1;
+    else hi = mid;
+  }
+
+  return spans[lo]!;
+}
+
+function codePointBoundaries(data: string): number[] {
+  const out = [0];
+
+  for (let i = 0; i < data.length; ) {
+    i += (data.charCodeAt(i) & 0xfc00) === 0xd800 && i + 1 < data.length && (data.charCodeAt(i + 1) & 0xfc00) === 0xdc00 ? 2 : 1;
+    out.push(i);
+  }
+
+  return out;
+}
+
+function rawStartForFolded(data: string, target: number): number {
+  const pts = codePointBoundaries(data);
+  let lo = 0;
+  let hi = pts.length - 1;
+
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+
+    if (foldPhrase(data.slice(0, pts[mid]!)).length <= target) lo = mid;
+    else hi = mid - 1;
+  }
+
+  return pts[lo]!;
+}
+
+function rawEndForFolded(data: string, targetExclusive: number): number {
+  const pts = codePointBoundaries(data);
+  let lo = 0;
+  let hi = pts.length - 1;
+
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+
+    if (foldPhrase(data.slice(0, pts[mid]!)).length < targetExclusive) lo = mid + 1;
+    else hi = mid;
+  }
+
+  return pts[lo]!;
+}
+
 export function findPhraseSource(query: string, near: string): PageElementSource | null {
   const needle = foldPhrase(query);
 
   if (!needle) return null;
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const visible = new Map<Element, boolean>();
-  const places: Array<{ node: Text; at: number }> = [];
-  let page = '';
+  const spans: FoldedSpan[] = [];
+  const chunks: string[] = [];
+  let total = 0;
+  let seen = 0;
 
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null, seen += 1) {
+    if (seen >= MAX_TEXT_NODES) break;
     const parent = node.parentElement;
 
     if (!parent) continue;
@@ -143,19 +203,18 @@ export function findPhraseSource(query: string, near: string): PageElementSource
     }
 
     if (!shown) continue;
-    let at = 0;
+    const folded = foldPhrase(node.data);
 
-    for (const char of node.data) {
-      const folded = foldPhrase(char);
+    if (!folded) continue;
+    spans.push({ node, start: total, end: total + folded.length });
+    chunks.push(folded);
+    total += folded.length;
 
-      for (let i = 0; i < folded.length; i += 1) places.push({ node, at });
-      page += folded;
-      at += char.length;
-    }
-
-    if (page.length > MAX_PHRASE_PAGE_CHARS) break;
+    if (total > MAX_PHRASE_PAGE_CHARS) break;
   }
 
+  if (!spans.length) return null;
+  const page = chunks.join('');
   const context = foldPhrase(near);
   let best = -1;
   let shared = -1;
@@ -169,11 +228,11 @@ export function findPhraseSource(query: string, near: string): PageElementSource
   }
 
   if (best < 0) return null;
-  const from = places[best]!;
-  const to = places[best + needle.length - 1]!;
+  const from = spanAt(spans, best);
+  const to = spanAt(spans, best + needle.length - 1);
   const range = document.createRange();
-  range.setStart(from.node, from.at);
-  range.setEnd(to.node, to.at + String.fromCodePoint(to.node.data.codePointAt(to.at)!).length);
+  range.setStart(from.node, rawStartForFolded(from.node.data, best - from.start));
+  range.setEnd(to.node, rawEndForFolded(to.node.data, best + needle.length - to.start));
 
   return registerSelection(range);
 }

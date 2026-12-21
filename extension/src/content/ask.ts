@@ -1219,18 +1219,10 @@ installPhase2Bridge();
     el('.bar').hidden = isCard();
     el('.head').hidden = !isCard();
     const hasAnswer = turns.some(turn => turn.answer.trim());
-    const activeTurn = turns[activeTurnIndex] ?? turns.at(-1);
-    const activeExtra = answers[activeTurnIndex]?.extra;
-    const isEventOnly = Boolean(activeExtra?.settle);
-    el('[data-act="copy"]').hidden = !hasAnswer || isEventOnly;
     el('[data-act="handoff"]').hidden = !hasAnswer;
     el('[data-act="read-selection"]').hidden = !aloudEnabled;
-    el('[data-act="speak"]').hidden = !hasAnswer || !aloudEnabled || isEventOnly;
-    answerMore.hidden = !hasAnswer || isEventOnly;
     messages.hidden = !answering;
     surface.classList.toggle('live', turns.some(turn => turn.state === 'pending' || turn.state === 'streaming') || waiting);
-    el('.composer').hidden = !isCard() || isEventOnly;
-    syncCandidateBar(candidateBar, isCard() && !isEventOnly ? candidate : null);
     el('.chips').hidden = !composing;
     const fitting = isCard() || !snapshot ? undefined : CONTEXT_ACTIONS.find(action => action.fits(snapshot!.source.text, judged.get(snapshot!.source.text) ?? 'none'));
     const ctx = el('.ctx');
@@ -1244,6 +1236,11 @@ installPhase2Bridge();
     }
 
     if (!isCard()) {
+      el('[data-act="copy"]').hidden = true;
+      el('[data-act="speak"]').hidden = true;
+      answerMore.hidden = true;
+      el('.composer').hidden = true;
+      syncCandidateBar(candidateBar, null);
       deckBack.hidden = true;
       deckWrap.style.setProperty('--deck-pad', '0px');
       position();
@@ -1372,6 +1369,13 @@ installPhase2Bridge();
         if (item.extra?.settle) answerMore.hidden = true;
       }
     }
+
+    const isEventOnly = Boolean(answers[activeTurnIndex]?.extra?.settle);
+    el('[data-act="copy"]').hidden = !hasAnswer || isEventOnly;
+    el('[data-act="speak"]').hidden = !hasAnswer || !aloudEnabled || isEventOnly;
+    if (isEventOnly || !turns.length) answerMore.hidden = true;
+    el('.composer').hidden = isEventOnly;
+    syncCandidateBar(candidateBar, isEventOnly ? null : candidate);
 
     renderedTurns = turns.length;
     renderWaitingTurn(several && waitingSource !== sources.at(-1) ? waitingSource! : '');
