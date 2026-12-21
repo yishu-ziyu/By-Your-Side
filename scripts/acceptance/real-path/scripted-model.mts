@@ -116,6 +116,7 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
   const requests: ModelRequest[] = [];
   let calls = 0;
   let translating = 0;
+  const unmatched: string[] = [];
 
   const server = createServer(async (req, res) => {
     const path = (req.url ?? "/").split("?")[0] ?? "/";
@@ -202,6 +203,8 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
       return;
     }
 
+    if (!found && payload.tools?.length) unmatched.push(textOf(messages.findLast((m) => m.role === "user")?.content).replace(/\s+/g, " ").slice(-160));
+
     const record: ModelRequest = { atMs, rule: found?.rule.match ?? null, step: found?.step ?? 0, status: 200, tools: !!payload.tools?.length };
     requests.push(record);
     res.on("close", () => { record.closedAt = Date.now(); record.finished = res.writableFinished; });
@@ -219,7 +222,14 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
     baseUrl: `http://127.0.0.1:${siteAddress(server).port}/v1`,
     requests,
     translate,
-    close: () => new Promise<void>((done) => { server.closeAllConnections(); server.close(() => done()); }),
+    close: () => new Promise<void>((done) => {
+      if (unmatched.length) {
+        console.error(`脚本模型有 ${unmatched.length} 次主模型请求没匹配到规则，只回了“好的。”，这次不能算通过：\n${unmatched.join("\n")}`);
+        process.exitCode = 1;
+      }
+
+      server.closeAllConnections(); server.close(() => done());
+    }),
   };
 }
 
