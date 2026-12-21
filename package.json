@@ -13,7 +13,7 @@
     "typecheck": "npm run typecheck -w @sideagent/extension && npm run typecheck -w @sideagent/agent",
     "test": "tsx scripts/acceptance/real-path/run-all.mts --core",
     "formal": "node scripts/formal/run.mjs",
-    "sim": "node --import tsx --test \"agent/src/**/*.sim.ts\" \"extension/src/**/*.sim.ts\" \"shared/**/*.sim.ts\" \"scripts/**/*.sim.ts\"",
+    "sim": "node scripts/checks/run-sim.mjs",
     "reload:ext": "node scripts/reload-ext.mjs",
     "capture:clear": "node scripts/clear-voice-capture.mjs",
     "accept:browser": "node scripts/acceptance/run.mjs",

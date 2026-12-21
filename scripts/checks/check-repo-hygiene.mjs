@@ -170,6 +170,101 @@ export function checkAcceptanceReadiness(file, source) {
   return [];
 }
 
+const ARIA_UI_FILE_RE = /^(?:extension\/[^/]+\.html|extension\/src\/(?:sidepanel|settings|content|shared)\/(?!vendor\/).+\.(?:ts|tsx|js|mjs))$/;
+const FOCUSABLE_MARKUP_RE = /<(?:button|select|textarea)\b|<input\b(?![^>]*\btype\s*=\s*["']hidden["'])|<a\b[^>]*\bhref\s*=|\btabindex\s*=\s*["'](?!-1\b)\d+["']/i;
+
+function hasHtmlExemption(snippet, tag) {
+  const m = snippet.match(new RegExp(`<!--\\s*WHY:\\s*${tag}\\b([\\s\\S]*?)-->`));
+  return !!m && m[1].trim().length >= 4;
+}
+
+export function checkAriaHiddenFocus(file, source) {
+  const norm = file.split(path.sep).join("/");
+  if (!ARIA_UI_FILE_RE.test(norm) || norm.endsWith(".sim.ts")) return [];
+  const violations = [];
+  const lines = source.split("\n");
+
+  const containerTagRe = /<(div|span|section|aside|header|footer|p|li|ul|ol|nav)\b[^>]*\baria-hidden\s*=\s*["']true["'][^>]*>((?:(?!<\1\b)[\s\S])*?)<\/\1>/gi;
+  for (const match of source.matchAll(containerTagRe)) {
+    const full = match[0];
+    const inner = match[2] ?? "";
+    if (!FOCUSABLE_MARKUP_RE.test(inner)) continue;
+    const lineNum = source.slice(0, match.index ?? 0).split("\n").length;
+    const rawLine = lines[lineNum - 1] ?? "";
+    if (hasInlineExemption(rawLine, "aria-hidden-ok") || hasHtmlExemption(full, "aria-hidden-ok")) continue;
+    violations.push(
+      `${file}:${lineNum}: aria-hidden="true" container wraps focusable control (WCAG aria-hidden-focus); move aria-hidden to non-interactive child or annotate WHY: aria-hidden-ok`,
+    );
+  }
+
+  if (!norm.endsWith(".html")) {
+    const codeLines = source
+      .replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, " "))
+      .split("\n")
+      .map((line) => line.replace(/\/\/.*$/, ""));
+
+    codeLines.forEach((codeLine, idx) => {
+      const m = codeLine.match(/(?<![.\w$])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.setAttribute\(\s*["']aria-hidden["']\s*,\s*["']true["']\s*\)/);
+      if (!m) return;
+      const containerVar = m[1];
+      const escapedVar = containerVar.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rawLine = lines[idx] ?? "";
+      if (hasInlineExemption(rawLine, "aria-hidden-ok")) return;
+      const guardContext = `${codeLines[idx - 1] ?? ""} ${codeLine}`;
+      if (/!\s*(?:has|with)?(?:Controls|Interactive|Action|Actions|Buttons|Dismiss|Focusable)/i.test(guardContext)) return;
+
+      let scopeStart = Math.max(0, idx - 40);
+      for (let i = idx; i >= scopeStart; i--) {
+        if (/^\s*(?:export\s+)?(?:async\s+)?function\b/.test(codeLines[i])) {
+          scopeStart = i;
+          break;
+        }
+      }
+      let scopeEnd = Math.min(codeLines.length, idx + 65);
+      for (let i = idx + 1; i < scopeEnd; i++) {
+        if (/^\s*(?:export\s+)?(?:async\s+)?function\b/.test(codeLines[i])) {
+          scopeEnd = i;
+          break;
+        }
+      }
+      const scopeSlice = codeLines.slice(scopeStart, scopeEnd).join("\n");
+      const afterSlice = codeLines.slice(idx + 1, scopeEnd).join("\n");
+      const removeRe = new RegExp(`(?<![.\\w$])${escapedVar}\\.removeAttribute\\(\\s*["']aria-hidden["']\\s*\\)`);
+      const inertRe = new RegExp(`(?<![.\\w$])${escapedVar}(?:\\.inert\\s*=\\s*true|\\.setAttribute\\(\\s*["']inert["'])`);
+      if (removeRe.test(afterSlice) || inertRe.test(scopeSlice)) return;
+
+      const focusableVars = new Set();
+      const createRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\.)?(?:createElement|el)\(\s*["'](?:button|input|select|textarea)["']/g;
+      for (const cm of scopeSlice.matchAll(createRe)) focusableVars.add(cm[1]);
+
+      if (focusableVars.size > 0) {
+        const wrapperRe = /(?<![.\w$])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.(?:append|appendChild)\(([^)]*)\)/g;
+        for (const wm of scopeSlice.matchAll(wrapperRe)) {
+          const target = wm[1];
+          const args = wm[2];
+          const touchesFocusable = [...focusableVars].some((v) => new RegExp(`\\b${v}\\b`).test(args));
+          if (touchesFocusable && target !== containerVar) focusableVars.add(target);
+        }
+      }
+
+      const appendRe = new RegExp(`(?<![.\\w$])${escapedVar}\\.(?:append|appendChild)\\(([^)]*)\\)`, "g");
+      for (const am of scopeSlice.matchAll(appendRe)) {
+        const args = am[1];
+        const inlineFocusable = /(?:createElement|el)\(\s*["'](?:button|input|select|textarea)["']/.test(args);
+        const varFocusable = [...focusableVars].some((v) => new RegExp(`\\b${v}\\b`).test(args));
+        if (inlineFocusable || varFocusable) {
+          violations.push(
+            `${file}:${idx + 1}: focusable control appended into "${containerVar}" with aria-hidden="true" (WCAG aria-hidden-focus); put aria-hidden on text child only`,
+          );
+          break;
+        }
+      }
+    });
+  }
+
+  return violations;
+}
+
 export function runRepoHygiene(repo = defaultRepo) {
   const tracked = execFileSync("git", ["ls-files"], { cwd: repo, encoding: "utf8" })
     .split("\n")
@@ -187,6 +282,9 @@ export function runRepoHygiene(repo = defaultRepo) {
     }
     if (file.startsWith("scripts/acceptance/real-path/") && file.endsWith(".mts")) {
       violations.push(...checkAcceptanceReadiness(file, readFileSync(path.join(repo, file), "utf8")));
+    }
+    if (ARIA_UI_FILE_RE.test(file) && !file.endsWith(".sim.ts")) {
+      violations.push(...checkAriaHiddenFocus(file, readFileSync(path.join(repo, file), "utf8")));
     }
   }
 

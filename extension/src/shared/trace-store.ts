@@ -1,5 +1,7 @@
 import { expiredSessions, type TraceSink } from "../../../shared/run-trace-core.js";
-import { redactStoredTrace } from "../../../shared/trace-sanitize.js";
+import { redactDiagnosticJsonlLine } from "../../../shared/trace-sanitize.js";
+
+export { redactDiagnosticJsonlLine };
 import { VOICE_CAPTURE_MAX_AGE_DAYS, voiceCaptureDayKey, type VoiceCaptureSink } from "../../../shared/voice-capture-core.js";
 
 const DB_NAME = "sideagent-diagnostics";
@@ -146,20 +148,6 @@ export function createVoiceCaptureSink(log: (message: string) => void): VoiceCap
 
 interface DiagnosticsExport { traces: string; sessions: number; traceLines: number; voice: string; voiceLines: number }
 
-function redactLine(line: string): string {
-  let event: unknown;
-
-  try {
-    event = JSON.parse(line);
-  } catch {
-    return `${JSON.stringify(redactStoredTrace(line.trimEnd()))}\n`;
-  }
-
-  const record = event as Record<string, unknown> | null;
-
-  return `${JSON.stringify(record && typeof record === "object" && !Array.isArray(record) && "data" in record ? { ...record, data: redactStoredTrace(record.data) } : redactStoredTrace(event))}\n`;
-}
-
 export async function exportDiagnostics(): Promise<DiagnosticsExport> {
   const db = await openDb();
   const names = await sessionNames(db);
@@ -167,8 +155,8 @@ export async function exportDiagnostics(): Promise<DiagnosticsExport> {
   const [traceRows, voiceRows] = await Promise.all([result(tx.objectStore(LINES).getAll()) as Promise<LineRow[]>, result(tx.objectStore(VOICE).getAll()) as Promise<VoiceRow[]>]);
 
   return {
-    traces: traceRows.map((row) => redactLine(row.line)).join(""), sessions: names.length, traceLines: traceRows.length,
-    voice: voiceRows.map((row) => row.line).join(""), voiceLines: voiceRows.length,
+    traces: traceRows.map((row) => redactDiagnosticJsonlLine(row.line)).join(""), sessions: names.length, traceLines: traceRows.length,
+    voice: voiceRows.map((row) => redactDiagnosticJsonlLine(row.line)).join(""), voiceLines: voiceRows.length,
   };
 }
 

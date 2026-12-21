@@ -12,7 +12,7 @@ const skipped = /(^|\/)vendor\//;
 
 const HISTORY_DATE_RE = /(?<![vV])\b(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])\b/;
 const INTERNAL_ID_RE = /\b(?:BYS|YIS)-\d+\b|\b(?:PR|issue)\s*#\d+\b/i;
-const DIRECTIVE_TAG_RE = /^(?:hardcode-ok|copy-ok|sim-random-ok|request-clone-ok|panel-ready-ok)\b\s*/;
+const DIRECTIVE_TAG_RE = /^(?:hardcode-ok|copy-ok|sim-random-ok|request-clone-ok|panel-ready-ok|aria-hidden-ok)\b\s*/;
 const EXTERNAL_PARSE_RE = /\b(?:JSON\.parse|chrome\.storage|localStorage|fetch)\s*\(/;
 const TYPED_HELPER_RE = /(?:\bfunction\b|=>|\bas\s+[A-Za-z_$]|:\s*[A-Za-z_$<[(])/;
 
@@ -40,15 +40,16 @@ export function commentPolicyError(text, context = {}) {
   }
   if (kind === 'SAFETY' && typeof context.source === 'string' && typeof context.line === 'number') {
     const lines = context.source.split('\n');
+    const commentSpan = Math.max(1, text.split('\n').length);
     const from = Math.max(0, context.line - 3);
-    const to = Math.min(lines.length, context.line + 4);
+    const to = Math.min(lines.length, context.line + commentSpan + 4);
     const windowCode = lines
       .slice(from, to)
       .join('\n')
       .replace(/\/\*[\s\S]*?\*\//g, ' ')
       .replace(/\/\/.*$/gm, ' ');
     const nearCode = lines
-      .slice(Math.max(0, context.line - 2), Math.min(lines.length, context.line + 2))
+      .slice(Math.max(0, context.line - 2), Math.min(lines.length, context.line + commentSpan + 3))
       .join('\n')
       .replace(/\/\*[\s\S]*?\*\//g, ' ')
       .replace(/\/\/.*$/gm, ' ');

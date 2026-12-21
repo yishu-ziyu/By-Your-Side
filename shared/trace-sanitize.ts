@@ -7,11 +7,15 @@ export const SENSITIVE_FIELD_NAME = /password|passcode|passwd|pwd|credential|(?<
 const MAX_TEXT = 64_000;
 export const GOAL_CHECK_FORMAT_SUFFIX = "\n\nYour previous reply could not be used. Reply with ONLY the JSON object described above: no other text, no markdown fences, no questions.";
 const GOAL_CHECK_PRIVATE_KEYS = new Set(["input", "replayInput", "modelReply", "verdict", "hostFacts", "remaining", "correction", "finding", "evidence", "items", "verificationTargets", "pageRead", "pageMovedTo"]);
+const IGNORED_TRACE_KEYS = new Set(["partialArgs", "__proto__"]);
+
+const URL_SECRET_PARAM_RE = /([?#&;](?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|api[_-]?key|apikey|auth[_-]?token|session[_-]?token|key|sig|signature|x-amz-signature|x-amz-security-token)=)([^&#;\s"'<>]*)/gi;
 
 function cleanCredentials(text: string): string {
   return text
     .replace(/data:image\/[^;,\s]+;base64,[A-Za-z0-9+/=]+/g, "[image omitted]")
     .replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [redacted]")
+    .replace(URL_SECRET_PARAM_RE, "$1[redacted]")
     .replace(/((?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|密码|口令)["']?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, "[redacted]")
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@");
@@ -33,11 +37,29 @@ export function sanitizeTraceForStore(value: unknown): unknown {
   return scrubTrace(value, false, true);
 }
 
+export function redactDiagnosticJsonlLine(line: string): string {
+  const trimmed = line.replace(/[\r\n]+$/, "");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return `${JSON.stringify(redactStoredTrace(trimmed))}\n`;
+  }
+  return `${JSON.stringify(redactStoredTrace(parsed))}\n`;
+}
+
+function isGoalCheckObject(obj: Record<string, unknown>): boolean {
+  return obj.v === 1 && typeof obj.checkId === "string" && typeof obj.promptSha === "string";
+}
+
 function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
-  const goalCheck = !!value && typeof value === "object" && !Array.isArray(value) && "v" in value && value.v === 1
-    && "checkId" in value && typeof value.checkId === "string" && "promptSha" in value && typeof value.promptSha === "string";
-  const budget = limits ? { chars: goalCheck ? 768_000 : 96_000, nodes: goalCheck ? 4096 : 1024 } : { chars: Infinity, nodes: Infinity };
-  const max = limits ? { text: goalCheck ? 512_000 : MAX_TEXT, depth: 12, entries: 256, key: 256 } : { text: Infinity, depth: Infinity, entries: Infinity, key: Infinity };
+  const rootObj = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  const nestedData = rootObj?.data && typeof rootObj.data === "object" && !Array.isArray(rootObj.data)
+    ? (rootObj.data as Record<string, unknown>)
+    : null;
+  const rootHasGoalCheck = Boolean((rootObj && isGoalCheckObject(rootObj)) || (nestedData && isGoalCheckObject(nestedData)));
+  const budget = limits ? { chars: rootHasGoalCheck ? 768_000 : 96_000, nodes: rootHasGoalCheck ? 4096 : 1024 } : { chars: Infinity, nodes: Infinity };
+  const max = limits ? { text: rootHasGoalCheck ? 512_000 : MAX_TEXT, depth: 12, entries: 256, key: 256 } : { text: Infinity, depth: Infinity, entries: Infinity, key: Infinity };
 
   function visit(value: unknown, depth = 0, redactInput = false, inReadback = false): unknown {
     if (--budget.nodes < 0 || budget.chars <= 0) return "[truncated: shared budget]";
@@ -69,6 +91,7 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
 
     if (!value || typeof value !== "object") return value;
     const object = value as Record<string, unknown>;
+    const goalCheck = isGoalCheckObject(object);
 
     if (object.type === "image" || object.dataBase64 !== undefined || object.imageBase64 !== undefined) {
       const data = object.dataBase64 ?? object.imageBase64 ?? object.data;
@@ -93,7 +116,7 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
     let count = 0;
 
     for (const key in object) {
-      if (!Object.hasOwn(object, key) || key === "partialArgs") continue;
+      if (!Object.hasOwn(object, key) || IGNORED_TRACE_KEYS.has(key)) continue;
 
       if (count++ >= max.entries || budget.nodes <= 0 || budget.chars <= 0) {
         result.traceTruncation = { truncated: true, reason: "shared budget or object entry limit" };

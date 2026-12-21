@@ -6,11 +6,13 @@ import { checkContrastTokens, compareStyleBaseline, countCss, countEmoji, countH
 import { scanMotionSource, verifyMotionTokenDefinitions } from "./check-motion-tokens.mjs";
 import {
   checkAcceptanceReadiness,
+  checkAriaHiddenFocus,
   checkBackgroundFetchCloning,
   checkManifestSecurity,
   checkSimDeterminism,
   checkTrackedPaths,
 } from "./check-repo-hygiene.mjs";
+import { DEFAULT_SIM_GLOBS, buildSimNodeArgs } from "./run-sim.mjs";
 
 describe("check-boundaries: 5 extension surfaces and single-file zero-dep connector", () => {
   it("allows shared contracts and privileged ProviderAuth imports while blocking cross-surface and content leaks", async () => {
@@ -114,6 +116,20 @@ describe("comments: WHY/SAFETY rationale, history/ID ban, and exemptions", () =>
     const externalViolations = commentViolations("extension/src/background/uplink.ts", badExternalSafety);
     assert.equal(externalViolations.length, 1);
     assert.match(externalViolations[0]!.error, /validation functions/);
+
+    const multilineBlockExternalSafety = [
+      "function parseLine(raw: string): Record<string, unknown> {",
+      "  /*",
+      "   * SAFETY: assume diagnostic line is always a valid JSON record",
+      "   */",
+      "  let parsed: unknown;",
+      "  parsed = JSON.parse(raw);",
+      "  return parsed as Record<string, unknown>;",
+      "}",
+    ].join("\n");
+    const blockViolations = commentViolations("shared/trace-sanitize.ts", multilineBlockExternalSafety);
+    assert.equal(blockViolations.length, 1);
+    assert.match(blockViolations[0]!.error, /validation functions/);
 
     const floatingSafety = "// SAFETY: global module banner with no type narrowing\nconst count = 1;\n";
     const floatingViolations = commentViolations("shared/count.ts", floatingSafety);
@@ -274,5 +290,95 @@ describe("check-repo-hygiene: paths, sim seeds, background Request cloning, mani
       'await cdp.send("Target.createTarget", { url: `chrome-extension://${id}/sidepanel.html` });\nawait until(() => rp.evaluate(panel, `document.querySelector("#send-btn")?.disabled === false`), 60_000, "ready");',
     );
     assert.equal(readinessErrors.length, 1);
+  });
+
+  it("enforces WCAG aria-hidden-focus across HTML templates and DOM builders while honoring guards and exemptions", () => {
+    assert.deepEqual(
+      checkAriaHiddenFocus(
+        "extension/src/settings/feedback.ts",
+        [
+          "export function renderToast(liveRegion?: HTMLElement, hasControls = false) {",
+          '  const note = document.createElement("div");',
+          '  if (liveRegion && !hasControls) note.setAttribute("aria-hidden", "true");',
+          '  const textEl = document.createElement("span");',
+          '  if (liveRegion && hasControls) textEl.setAttribute("aria-hidden", "true");',
+          '  const btn = document.createElement("button");',
+          "  note.append(textEl, btn);",
+          "}",
+        ].join("\n"),
+      ),
+      [],
+    );
+
+    assert.deepEqual(
+      checkAriaHiddenFocus(
+        "extension/src/content/ask.ts",
+        'const html = `<button class="act"><span class="icon" aria-hidden="true"></span><span>解释</span></button>`;',
+      ),
+      [],
+    );
+
+    assert.deepEqual(
+      checkAriaHiddenFocus(
+        "extension/settings.html",
+        '<div aria-hidden="true"><!-- WHY: aria-hidden-ok inert offscreen measurement template --><button disabled>measure</button></div>',
+      ),
+      [],
+    );
+
+    assert.deepEqual(
+      checkAriaHiddenFocus(
+        "extension/src/content/edge-tab.ts",
+        [
+          "function mount() {",
+          "  function build() { const el = document.createElement('div'); const b = document.createElement('button'); el.append(b); return { el }; }",
+          "  function fadeOut(item: { el: HTMLElement }) { item.el.setAttribute('aria-hidden', 'true'); item.el.inert = true; }",
+          "  return { build, fadeOut };",
+          "}",
+        ].join("\n"),
+      ),
+      [],
+    );
+
+    const domBug = checkAriaHiddenFocus(
+      "extension/src/settings/feedback.ts",
+      [
+        "export function brokenToast(liveRegion?: HTMLElement) {",
+        '  const note = document.createElement("div");',
+        '  if (liveRegion) note.setAttribute("aria-hidden", "true");',
+        '  const actions = document.createElement("div");',
+        '  const btn = document.createElement("button");',
+        "  actions.append(btn);",
+        "  note.append(actions);",
+        "}",
+      ].join("\n"),
+    );
+    assert.equal(domBug.length, 1);
+    assert.match(domBug[0]!, /aria-hidden-focus/);
+
+    const htmlBug = checkAriaHiddenFocus(
+      "extension/src/sidepanel/card.ts",
+      'const tpl = `<div class="banner" aria-hidden="true"><span>提示</span><button type="button">重试</button></div>`;',
+    );
+    assert.equal(htmlBug.length, 1);
+    assert.match(htmlBug[0]!, /aria-hidden-focus/);
+  });
+});
+
+describe("run-sim: targeted file and flag forwarding", () => {
+  it("uses default workspace globs when no file targets are given and isolates targeted files with flags", () => {
+    assert.deepEqual(buildSimNodeArgs([]), ["--import", "tsx", "--test", ...DEFAULT_SIM_GLOBS]);
+    assert.deepEqual(
+      buildSimNodeArgs(["extension/src/settings/feedback.sim.ts"]),
+      ["--import", "tsx", "--test", "extension/src/settings/feedback.sim.ts"],
+    );
+    assert.deepEqual(
+      buildSimNodeArgs(["extension/src/settings/feedback.sim.ts", "--test-name-pattern", "hover"]),
+      ["--import", "tsx", "--test", "--test-name-pattern", "hover", "extension/src/settings/feedback.sim.ts"],
+    );
+    assert.deepEqual(
+      buildSimNodeArgs(["--test-name-pattern=url", "--", "shared/trace-sanitize.sim.ts"]),
+      ["--import", "tsx", "--test", "--test-name-pattern=url", "shared/trace-sanitize.sim.ts"],
+    );
   });
 });
