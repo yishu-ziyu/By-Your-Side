@@ -1,7 +1,7 @@
 #AOCI-ROOT-MANIFEST: 1
 #Format-Version: cognition-volumes/v1
 #Locale: zh-CN
-#Project: By-Your-Side
-#Global-Invariants: -
+#Project: By Your Side：Chrome 侧栏里的 AI 助手扩展，在用户已登录的浏览器中读网页、执行操作、划词问答、翻译和语音对话；另有电脑端连接程序供外部 AI 工具派任务。
+#Global-Invariants: 发送、提交、删除、付款等不可逆动作必须由用户确认，页内可逆操作直接执行并保留还原；shared/ 只放宿主无关的协议与纯逻辑，不依赖 agent 或 extension；agent/ 只经公开的 browser-core 接口接入浏览器；存储、消息、网络和模型输出等外部数据须经检查函数进入；用户确认过的产品决定以 DECISIONS.md 为准，改表现前先读；代码默认无注释，只允许 WHY: 与 SAFETY: 两种前缀
 #Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
 #Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled
