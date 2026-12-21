@@ -73,7 +73,7 @@
 - 默认检查是 `npm run check:code`，再跑 1 个最相关的真实路径用例。每个 PR 在云端自动跑代码规则和一组关键用例（`PR_CASES`），关键用例目前只报告结果，不挡合并。改界面加 `check:ui`；改界面文案加 `check:copy`；新增跨层模块加 `check:architecture`。不默认跑 `check:all` 或全量 `npm test`。商店发布前、换默认测试模型后跑一次全量。
 - 产品是否好用，以真模型、真网站、有窗口的浏览器为准，最后在日常 Chrome 确认。脚本模型和本机练习页只证明程序那一层，汇报时说清是哪一种。有窗口的测试浏览器在后台启动，不抢焦点。读用户的使用记录用 `npm run logs`。
 - 用 Ego 测试时，读完结果当场关掉自己开的任务空间：`finish()` 关不掉，用 `Target.closeTarget` 逐页关；脚本建空间时名字以 `bys` 开头。
-- 合并后直接更新日常扩展，先备份上一版。
+- 合并后直接更新日常扩展，先备份上一版；定稿上线后只保留最新 1 份备份，同步清掉本轮不再用到的 `.preview/`、临时录屏帧与过期编译缓存。
 - 有用户可见结果的改动，首个可测闭环按 30 分钟控制，到点先交一版再迭代。
 - 真实网站评测用预先构建好的一份扩展（`SIDEAGENT_ACCEPTANCE_DIST`），全量前先用 1 个任务试跑。
 - 后台请求的公网限制要直接传给最终 `fetch` 调用。Chrome 156 会在 `new Request(existingRequest)` 时丢失 `targetAddressSpace`，只检查原对象的属性不能保证连接受限。代理连接还可能被标为 `unknown`，不能当作公网。请求确认、小工具与内容边界的端到端用例：`npm run lab -- case security-fetch security-mini-apps security-content`。
