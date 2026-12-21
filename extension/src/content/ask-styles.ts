@@ -150,14 +150,14 @@ button.icon.small svg { width: 14px; height: 14px; stroke-width: 1.85; }
 
 .tail { display: none; }
 
-.deck-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; padding-top: var(--deck-pad, 0px); transition: padding-top .24s var(--ease-out); }
-.deck-back { position: absolute; left: 0; right: 0; top: var(--deck-pad, 0px); pointer-events: none; }
+.deck-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; padding-top: var(--deck-pad, 0px); }
+.deck-back { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; }
 .surface:not(.expanded) .deck-back { display: none !important; }
-.back-card { position: absolute; left: 0; right: 0; top: 0; min-height: 54px; padding: 8px 13px; border-radius: var(--r-outer); background: var(--ink-back-1); box-shadow: var(--specular), var(--shadow-back); transform-origin: center top; pointer-events: auto; cursor: pointer; display: flex; align-items: flex-start; gap: 6px; transition: transform .28s var(--ease-spring), background-color .18s var(--ease-out), opacity .2s var(--ease-out); }
-.back-card[data-depth="1"] { z-index: 2; transform: translateY(-30px) scale(.955); opacity: 1; }
-.back-card[data-depth="1"]:hover { transform: translateY(-35px) scale(.965); background: var(--ink); }
-.back-card[data-depth="2"] { z-index: 1; background: var(--ink-back-2); transform: translateY(-58px) scale(.91); opacity: .98; }
-.back-card[data-depth="2"]:hover { transform: translateY(-63px) scale(.92); background: var(--ink-back-1); opacity: 1; }
+.back-card { position: absolute; left: 0; right: 0; top: 0; min-height: 54px; padding: 7px 13px; border-radius: var(--r-outer); background: var(--ink-back-1); box-shadow: var(--specular), var(--shadow-back); transform-origin: center top; pointer-events: auto; cursor: pointer; display: flex; align-items: flex-start; gap: 6px; transition: transform .24s var(--ease-spring), background-color .18s var(--ease-out), opacity .2s var(--ease-out); }
+.back-card[data-depth="1"] { z-index: 2; top: calc(var(--deck-pad, 38px) - 38px); transform: scale(.96); opacity: 1; }
+.back-card[data-depth="1"]:hover { transform: translateY(-4px) scale(.97); background: var(--ink); }
+.back-card[data-depth="2"] { z-index: 1; top: calc(var(--deck-pad, 72px) - 72px); background: var(--ink-back-2); transform: scale(.915); opacity: .98; }
+.back-card[data-depth="2"]:hover { transform: translateY(-4px) scale(.925); background: var(--ink-back-1); opacity: 1; }
 .back-card-num { font: 600 11px/22px ui-monospace, SFMono-Regular, monospace; color: var(--ink-mute); flex: none; }
 .back-card-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 245px; padding: 0 8px; border-radius: 999px; background: var(--ink-raised); font-size: var(--t-tiny); color: var(--ink-fg-2); overflow: hidden; }
 .back-card-pill b { color: var(--pen); font-weight: 600; flex: none; }

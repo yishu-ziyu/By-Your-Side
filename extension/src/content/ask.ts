@@ -478,9 +478,12 @@ function renderDeckBack(
     const label = custom ? turn.question.replace(/\s+/g, ' ').trim() : sourceOf(i).replace(/\s+/g, ' ').trim();
     hidden.push({ index: i, action, label });
   }
-  const pad = hidden.length === 0 ? 0 : hidden.length === 1 ? 32 : 60;
+  const pad = hidden.length === 0 ? 0 : hidden.length === 1 ? 38 : 72;
   deckWrap.style.setProperty('--deck-pad', `${pad}px`);
   deckBack.hidden = hidden.length === 0;
+  const key = hidden.map(item => `${item.index}\0${item.action}\0${item.label}`).join('\n');
+  if (deckBack.dataset.key === key) return;
+  deckBack.dataset.key = key;
   if (!hidden.length) {
     deckBack.replaceChildren();
     return;
