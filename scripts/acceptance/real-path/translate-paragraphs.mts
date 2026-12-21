@@ -81,13 +81,13 @@ try {
   await until(async () => await rp.evaluate(work, 'document.querySelectorAll("p").length === 5'), 15000, "练习页就绪");
   const panel = await rp.attach(await rp.openSidePanel());
   await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify({ inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } })}).then(() => true)`);
-  const ready = 'document.querySelector("#conversation-new")?.disabled === false && document.querySelector("#send-btn")?.disabled === false';
+  const ready = 'document.querySelector("#conversation-new")?.disabled === false && document.querySelector("#send-btn")?.disabled === false && !document.querySelector("#status-pill")?.classList.contains("running")';
   await until(async () => await rp.evaluate(panel, ready), 60000, "侧栏就绪");
   await rp.cdp.send("Page.bringToFront", {}, work);
   const send = async (text: string) => {
     await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel);
   };
-  const delivered = (text: string) => until(async () => await rp.evaluate(panel, `${ready} && [...document.querySelectorAll("#messages .msg.assistant")].some(n => n.innerText.includes(${JSON.stringify(text + "已处理。")}))`), 60000, text);
+  const delivered = (text: string) => until(async () => await rp.evaluate(panel, `${ready} && (() => { const user = [...document.querySelectorAll("#messages .msg.user")].at(-1); return user?.innerText.includes(${JSON.stringify(text)}) && [...document.querySelectorAll("#messages .msg.assistant")].some(n => (user.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) && n.innerText.includes(${JSON.stringify(text + "已处理。")})); })()`), 60000, text);
   const say = async (text: string) => { await send(text); await delivered(text); };
   const state = () => rp.evaluate(work, `[...document.querySelectorAll('article [data-bys-translation="true"]')].map(el => el.parentElement.id || el.parentElement.tagName)`) as Promise<string[]>;
   const firstTwo = (ids: string[]) => ids.join(",") === "first,second";
@@ -155,7 +155,7 @@ try {
   await say("继续翻译多语网页剩余段落");
   const completed = await translations();
   check("继续后只补齐原先漏译的两段，剩余零段", Number(remaining) === 0 && JSON.stringify(completed) === JSON.stringify(expected.map(t => t ?? originals[2])) && new Set(continuedSources).size === 2 && continuedSources.every(t => t === originals[3] || t === originals[5]), { remaining: remaining ?? null, completed, continuedSources });
-  await send("还原网页原文");
+  await say("还原网页原文");
   await until(async () => await rp.evaluate(work, "document.querySelector('article').outerHTML") === multilingual, 15000, "还原多语原文");
 
   await rp.cdp.send("Page.navigate", { url: new URL("/letterless", url).href }, work);
