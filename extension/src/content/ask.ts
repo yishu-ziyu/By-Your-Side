@@ -13,7 +13,7 @@ import { installPushToTalkKeys } from "./ptt.js";
 import { installCursorAsk } from "./cursor-ask.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
 import { extensionAlive } from "./alive.js";
-import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Sparkles, Languages, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
+import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Sparkles, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
 import { sanitizeAnswerHtml } from '../shared/answer-html.js';
 import { clipSelection, isDirectAskTypingKey, isEditableTarget, isSelectionArrowOrShiftKey, EXPLAIN_PROMPT, TEACH_SELECTION_DRAFT, SELECTION_BAR_KEY, READING_ALOUD_KEY, isSelectionBarOff, isReadingAloudOn, READING_CARD_SIZE_KEY, readReadingCardSize, type ReadingCardSize } from '../shared/ask-selection.js';
 import { isReadingTranslation, READING_TRANSLATE_QUESTION, READING_CONTEXT_LIMIT, READING_SELECTION_LIMIT, READING_KINDS, READING_KIND_SELECTION_LIMIT, type ReadingKind, type ReadingSource } from '../../../shared/reading.js';
@@ -113,8 +113,11 @@ const PROMPTS = [
   { id: 'evidence', label: '证据是什么', question: '作者的证据是什么？' },
 ] as const;
 
-const PROMPT_ICONS = {
-  translate: Languages,
+const COPY_SHORTCUT = /Mac/i.test(navigator.platform) ? '⌘C' : 'Ctrl+C';
+
+const MENU_PROMPTS = PROMPTS.filter(prompt => prompt.id !== 'translate');
+
+const PROMPT_ICONS: Record<typeof MENU_PROMPTS[number]['id'], typeof SpellCheck> = {
   define: SpellCheck,
   example: Sparkles,
   why: CircleHelp,
@@ -404,7 +407,7 @@ installPhase2Bridge();
       <div class="resize" title="拖动调整大小，双击恢复" aria-hidden="true"></div>
       <span class="tail" aria-hidden="true"></span>
     </section>
-    <div class="menu" role="menu" aria-label="更多问法" hidden><button class="menu-action" role="menuitem" data-act="copy-selection"><span class="menu-action-icon menu-copy-icon" aria-hidden="true"></span>复制所选文字</button><button class="menu-action" role="menuitem" data-act="read-selection" hidden><span class="menu-action-icon menu-read-icon" aria-hidden="true"></span>朗读所选文字</button><div class="rule" role="separator"></div><div class="menu-label">更多问法</div>${PROMPTS.map(prompt => `<div class="menu-row"><span class="menu-glyph" aria-hidden="true"></span><button role="menuitem" data-prompt="${prompt.id}">${prompt.label}</button></div>`).join('')}<div class="rule" role="separator"></div><button class="menu-action" role="menuitem" data-act="teach"><span class="menu-action-icon menu-teach-icon" aria-hidden="true"></span>教我一步步操作</button><button class="menu-action" role="menuitem" data-act="transfer"><span class="menu-action-icon menu-transfer-icon" aria-hidden="true"></span>在侧栏打开</button><div class="rule" role="separator"></div><div class="menu-label">自动显示</div><button role="menuitem" class="dim" data-act="mute-page">此页不再自动显示</button><button role="menuitem" class="dim" data-act="mute-all">所有网页不再自动显示</button></div>
+    <div class="menu" role="menu" aria-label="更多问法" hidden>${MENU_PROMPTS.map(prompt => `<button class="menu-action" role="menuitem" data-prompt="${prompt.id}"><span class="menu-action-icon" data-glyph="${prompt.id}" aria-hidden="true"></span><span>${prompt.label}</span></button>`).join('')}<div class="rule" role="separator"></div><button class="menu-action" role="menuitem" data-act="teach"><span class="menu-action-icon menu-teach-icon" aria-hidden="true"></span><span>教我一步步操作</span></button><button class="menu-action" role="menuitem" data-act="transfer"><span class="menu-action-icon menu-transfer-icon" aria-hidden="true"></span><span>在侧栏打开</span></button><button class="menu-action" role="menuitem" data-act="copy-selection"><span class="menu-action-icon menu-copy-icon" aria-hidden="true"></span><span>复制原文</span><span class="menu-kbd" aria-hidden="true">${COPY_SHORTCUT}</span></button><button class="menu-action" role="menuitem" data-act="read-selection" hidden><span class="menu-action-icon menu-read-icon" aria-hidden="true"></span><span>朗读这段</span></button><div class="rule" role="separator"></div><div class="menu-mute-row" role="group" aria-label="不再自动显示"><span class="menu-mute-label">不再弹出</span><span class="menu-mute-actions"><button role="menuitem" data-act="mute-page" title="此页不再自动显示" aria-label="此页不再自动显示">此页</button><button role="menuitem" data-act="mute-all" title="所有网页不再自动显示" aria-label="所有网页不再自动显示">全部</button></span></div></div>
     <div class="menu answer-menu" role="menu" aria-label="更多回答操作" hidden><div class="answer-menu-chart" hidden><div class="menu-label">图型</div><button role="menuitemradio" data-act="chart-mode" data-mode="bar">柱状图</button><button role="menuitemradio" data-act="chart-mode" data-mode="hbar">横向条形图</button><button role="menuitemradio" data-act="chart-mode" data-mode="line">折线图</button><button role="menuitemcheckbox" data-act="chart-sort">按值降序</button><div class="rule" role="separator"></div><button role="menuitem" data-act="chart-copy">复制图片</button><button role="menuitem" data-act="chart-csv">导出 CSV</button><div class="rule answer-menu-chart-rule" role="separator"></div></div><button role="menuitem" data-act="deep">用深度回答重答</button><button role="menuitem" data-act="details">收起回答</button></div>
     <div class="link" aria-hidden="true" hidden></div>
     <button class="restore" data-act="restore" hidden>继续阅读</button>`;
@@ -424,7 +427,10 @@ installPhase2Bridge();
   el('.menu-read-icon').append(icon(Volume2));
   el('.menu-teach-icon').append(icon(MousePointerClick));
   el('.menu-transfer-icon').append(icon(PanelRight));
-  for (const [index, glyph] of [...root.querySelectorAll('.menu-glyph')].entries()) glyph.append(icon(PROMPT_ICONS[PROMPTS[index]!.id]));
+  for (const glyph of root.querySelectorAll<HTMLElement>('[data-glyph]')) {
+    const id = glyph.dataset.glyph as keyof typeof PROMPT_ICONS;
+    if (id in PROMPT_ICONS) glyph.append(icon(PROMPT_ICONS[id]));
+  }
 
   const notes = installPageNotes({ blockOf: contentBlockOf, gutterBlank: (block, region) => gutterBlank(host, block, region), fade: fadeNewWords, wake: (kept, range) => void wake(kept, range).catch(err => report(plainError(err, '这一步没有成功，请再试一次。'))) });
   const surface = el('.surface');
@@ -601,16 +607,25 @@ installPhase2Bridge();
     answerMore.setAttribute('aria-expanded', 'false');
   }
 
-  function openMenu(button = more, sheet = menu): void {
+  function openMenu(button = more, sheet = menu, trigger?: Event): void {
     closeMenu();
+    sheet.dataset.instant = trigger instanceof UIEvent && trigger.detail === 0 ? '1' : '';
+    sheet.dataset.side = 'bottom';
+    sheet.style.transformOrigin = 'top right';
     sheet.hidden = false;
     button.setAttribute('aria-expanded', 'true');
+    const origins: Record<string, string> = {
+      'bottom-end': 'top right',
+      'bottom-start': 'top left',
+      'top-end': 'bottom right',
+      'top-start': 'bottom left',
+    };
     stopMenuPosition = autoUpdate(button, sheet, () => {
       void computePosition(button, sheet, {
         strategy: 'fixed',
         placement: 'bottom-end',
         middleware: [
-          offset(8),
+          offset(6),
           flip({ fallbackPlacements: ['top-end', 'bottom-start', 'top-start'] }),
           shift({ padding: PLACE_MARGIN }),
           size({
@@ -620,9 +635,11 @@ installPhase2Bridge();
             },
           }),
         ],
-      }).then(({ x, y }) => {
+      }).then(({ x, y, placement }) => {
         sheet.style.left = `${x}px`;
         sheet.style.top = `${y}px`;
+        sheet.style.transformOrigin = origins[placement] ?? 'top right';
+        sheet.dataset.side = placement.startsWith('top') ? 'top' : 'bottom';
       });
     });
   }
@@ -1684,11 +1701,11 @@ installPhase2Bridge();
         await typed(EXPLAIN_PROMPT, 'fast');
       }
       else if (action === 'more') {
-        if (menu.hidden) openMenu();
+        if (menu.hidden) openMenu(more, menu, event);
         else closeMenu();
       }
       else if (action === 'answer-more') {
-        if (answerMenu.hidden) openMenu(answerMore, answerMenu);
+        if (answerMenu.hidden) openMenu(answerMore, answerMenu, event);
         else closeMenu();
       }
       else if (action === 'read-selection') {

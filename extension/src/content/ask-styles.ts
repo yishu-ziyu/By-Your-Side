@@ -226,20 +226,26 @@ button.send svg { color: var(--ink); width: 12px; height: 12px; stroke-width: 2.
 .error { font-size: var(--t-meta); color: var(--warn); padding: 4px 12px 6px; overflow-wrap: anywhere; }
 .error.info { color: var(--ink-mute); }
 
-.menu { position: fixed; pointer-events: auto; width: 248px; padding: 5px; border: 1px solid var(--ink-rule); background: var(--ink); border-radius: var(--r-inner); box-shadow: var(--shadow); display: flex; flex-direction: column; animation: pop-in .18s var(--ease-out); }
-.menu button { justify-content: flex-start; width: 100%; height: 36px; padding: 0 9px; border-radius: var(--r-small); }
+.menu { position: fixed; pointer-events: auto; width: 204px; padding: 4px; border: 1px solid var(--ink-rule); background: var(--ink); border-radius: 10px; box-shadow: var(--shadow); display: flex; flex-direction: column; transform-origin: top right; animation: menu-in .16s var(--ease-out); }
+.menu[data-side="top"] { animation-name: menu-in-up; }
+.menu[data-instant="1"] { animation: none; }
+.menu button { justify-content: flex-start; width: 100%; height: 30px; padding: 0 8px; border-radius: var(--r-small); font-size: 12.5px; }
+.menu button:active:not(:disabled) { transform: scale(.98); }
 .menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; color: var(--pen); }
 .menu button.dim { color: var(--ink-mute); }
 .menu button.dim:hover { color: var(--ink-fg); }
-.menu-label { padding: 6px 9px 3px; font-size: var(--t-tiny); color: var(--ink-mute); }
-.menu-row { display: flex; align-items: center; }
-.menu-row button[data-prompt] { flex: 1; padding-left: 8px; }
-.menu-glyph { display: grid; place-items: center; width: 18px; height: 18px; margin-left: 9px; color: var(--ink-mute); }
-.menu-glyph svg { width: 15px; height: 15px; stroke-width: 1.75; }
+.menu-label { padding: 5px 8px 3px; font-size: var(--t-tiny); color: var(--ink-mute); }
 .menu .menu-action { gap: 8px; }
-.menu-action-icon { display: grid; place-items: center; width: 18px; color: var(--ink-mute); }
-.menu-action-icon svg { width: 15px; height: 15px; }
+.menu-action-icon { display: grid; place-items: center; width: 16px; height: 16px; color: var(--ink-mute); flex: none; }
+.menu-action-icon svg { width: 14px; height: 14px; stroke-width: 1.75; }
+.menu .menu-action:hover .menu-action-icon, .menu .menu-action:hover .menu-action-icon svg { color: var(--ink-fg); }
+.menu-kbd { margin-left: auto; font-size: 11px; color: var(--ink-mute); letter-spacing: .02em; }
 .menu .rule { height: 1px; margin: 4px 6px; background: var(--ink-rule); }
+.menu-mute-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 28px; padding: 2px 4px 2px 8px; }
+.menu-mute-label { font-size: var(--t-tiny); color: var(--ink-mute); white-space: nowrap; }
+.menu-mute-actions { display: inline-flex; align-items: center; gap: 2px; }
+.menu-mute-actions button { width: auto; height: 22px; padding: 0 6px; border-radius: 5px; font-size: var(--t-tiny); color: var(--ink-mute); }
+.menu-mute-actions button:hover { color: var(--ink-fg); }
 
 .restore { position: fixed; right: 18px; bottom: 18px; pointer-events: auto; height: 36px; padding: 0 14px; background: var(--ink); color: var(--ink-fg); border-radius: 999px; box-shadow: var(--shadow); }
 @media (hover: hover) and (pointer: fine) { .restore:hover { background: var(--ink); } }
@@ -249,7 +255,8 @@ button.send svg { color: var(--ink); width: 12px; height: 12px; stroke-width: 2.
 /* 读者在滚正文：浮在正文上的卡片淡下去让开，停下就回来，不收起、不改内容。 */
 .surface.receding { opacity: .28; transition-duration: .12s; }
 .surface.glide { transition: left .28s var(--ease-out), top .28s var(--ease-out), opacity .2s var(--ease-out); }
-@keyframes pop-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes menu-in { from { opacity: 0; transform: scale(.96) translateY(-3px); } to { opacity: 1; transform: none; } }
+@keyframes menu-in-up { from { opacity: 0; transform: scale(.96) translateY(3px); } to { opacity: 1; transform: none; } }
 
 .reader { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px; max-width: calc(100vw - 24px); background: var(--ink); border-radius: 999px; box-shadow: var(--shadow); pointer-events: auto; animation: reader-enter .16s var(--ease-out); }
 .reader button { border-radius: 999px; }
