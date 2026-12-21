@@ -22,11 +22,18 @@ const model = await startScriptedModel([
   { match: "核对剩余消息", steps: [{ text: "上下文检查完成" }] },
   { match: "第一条测试消息", steps: [{ text: "第一条回复内容" }] },
   { match: "第二条测试消息", steps: [{ text: "第二条回复内容" }] },
-  { match: "等待任务结束", steps: [{ text: "任务已经完成" }] },
+  {
+    match: "等待任务结束",
+    steps: [
+      { text: "我会先查看当前标签页，再继续处理。", thenTool: { name: "tabs", args: { action: "list" } } },
+      { tool: { name: "send_user_message", args: { kind: "ack", content: "好的，正在整理标签页信息。" } } },
+      { text: "任务已经完成" },
+    ],
+  },
   { match: "第二会话消息", steps: [{ text: "第二会话回复内容" }] },
 ], undefined, async payload => {
   const messages = JSON.stringify(payload.messages);
-  if (messages?.includes("等待任务结束") && payload.tools?.length) {
+  if (messages?.includes("等待任务结束") && payload.tools?.length && (payload.messages?.filter(m => m.role === "tool").length ?? 0) >= 2) {
     taskStarted = true;
     await blocked;
   }
@@ -252,6 +259,31 @@ try {
   await rp.typeText(panel, "等待任务结束");
   await rp.pressEnter(panel);
   await until(async () => taskStarted || undefined, 15000, "启动任务后再尝试清空");
+  await until(async () => await rp.evaluate(panel, `(() => {
+    const opening = document.querySelector('#messages .opening-line');
+    const ack = document.querySelector('#messages .msg.assistant[data-delivery-kind="ack"]');
+    return !!(opening && opening.textContent?.includes('查看当前标签页') && ack && ack.textContent?.includes('整理标签页信息'));
+  })()`) || undefined, 15000, "运行中出现开场白与开工确认");
+  await sleep(300);
+  await hoverElement(panel, "#messages .opening-line", 0);
+  await rp.screenshot(panel, join(out, "03b-running-opening-line.png"));
+  const runningDeleteState = await rp.evaluate(panel, `(() => {
+    const opening = document.querySelector('#messages .opening-line');
+    const ack = document.querySelector('#messages .msg.assistant[data-delivery-kind="ack"]');
+    const visibleButtons = [...document.querySelectorAll('#messages .msg-delete-btn')].filter(btn => btn.checkVisibility()).length;
+    return {
+      openingHasDelete: !!opening?.querySelector('.msg-delete-btn, .msg-hover-actions'),
+      ackHasDelete: !!ack?.querySelector('.msg-delete-btn, .msg-hover-actions'),
+      visibleButtons,
+    };
+  })()`) as { openingHasDelete: boolean; ackHasDelete: boolean; visibleButtons: number };
+  await hoverElement(panel, "#messages .msg.user", 0);
+  const runningUserVisibleDelete = await rp.evaluate(panel, `[...document.querySelectorAll('#messages .msg-delete-btn')].filter(btn => btn.checkVisibility()).length`) as number;
+  evidence.runningDeleteState = { ...runningDeleteState, runningUserVisibleDelete };
+  assert.equal(runningDeleteState.openingHasDelete, false, "开场白不得挂载删除按钮或占位容器");
+  assert.equal(runningDeleteState.ackHasDelete, false, "开工确认不得挂载删除按钮或占位容器");
+  assert.equal(runningDeleteState.visibleButtons, 0, "任务运行中悬停开场白不得显示任何删除按钮");
+  assert.equal(runningUserVisibleDelete, 0, "任务运行中悬停历史消息不得暴露可点删除按钮");
   const settingsTarget = await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/settings.html#data` });
   const settings = await rp.attach(settingsTarget.targetId);
   await until(async () => await rp.evaluate(settings, `document.querySelector('#chat-history-clear')?.checkVisibility()`) || undefined, 15000, "设置页清空聊天记录按钮可见");
@@ -277,8 +309,38 @@ try {
   releaseTask();
   await until(async () => {
     const state = await panelState(panel);
-    return !state.busy && state.text.includes("任务已经完成") || undefined;
+    return !state.busy && state.text.includes("任务已经完成") ? state : undefined;
   }, 15000, "任务结束后允许清空");
+  await sleep(300);
+  const afterRunDeleteState = await rp.evaluate(panel, `(() => {
+    const plan = document.querySelector('#messages details.run-steps .run-plan');
+    const ack = document.querySelector('#messages .msg.assistant[data-delivery-kind="ack"]');
+    const answers = [...document.querySelectorAll('#messages .msg.assistant')].filter(el => el.textContent?.includes('任务已经完成'));
+    const finalAnswer = answers.at(-1);
+    const btn = finalAnswer?.querySelector(':scope > .answer-actions > .msg-delete-btn');
+    return {
+      planFound: !!plan,
+      planHasDelete: !!plan?.querySelector('.msg-delete-btn, .msg-hover-actions'),
+      ackHasDelete: !!ack?.querySelector('.msg-delete-btn, .msg-hover-actions'),
+      finalHasDeleteInActions: !!btn,
+      finalDeleteOpacityAtRest: btn ? Number(getComputedStyle(btn).opacity) : null,
+    };
+  })()`) as { planFound: boolean; planHasDelete: boolean; ackHasDelete: boolean; finalHasDeleteInActions: boolean; finalDeleteOpacityAtRest: number | null };
+  assert.equal(afterRunDeleteState.planFound, true, "任务结束后开场白应折进步骤明细");
+  assert.equal(afterRunDeleteState.planHasDelete, false, "折进步骤明细的开场白不得残留删除按钮或占位容器");
+  assert.equal(afterRunDeleteState.ackHasDelete, false, "任务结束后开工确认仍不得挂载删除按钮");
+  assert.equal(afterRunDeleteState.finalHasDeleteInActions, true, "正式回答应在操作栏挂载删除按钮");
+  assert.equal(afterRunDeleteState.finalDeleteOpacityAtRest, 0, "任务结束后正式回答删除按钮默认隐藏");
+  const finalIndex = await rp.evaluate(panel, `[...document.querySelectorAll('#messages .msg.assistant')].findIndex(el => el.textContent?.includes('任务已经完成'))`) as number;
+  await hoverElement(panel, "#messages .msg.assistant", finalIndex);
+  const finalDeleteHovered = await rp.evaluate(panel, `(() => {
+    const el = document.querySelectorAll('#messages .msg.assistant')[${finalIndex}];
+    const btn = el?.querySelector(':scope > .answer-actions > .msg-delete-btn');
+    return btn ? { visible: btn.checkVisibility(), opacity: Number(getComputedStyle(btn).opacity) } : null;
+  })()`) as { visible: boolean; opacity: number } | null;
+  await rp.screenshot(panel, join(out, "03c-after-task-idle.png"));
+  assert.ok(finalDeleteHovered?.visible && finalDeleteHovered.opacity > 0.9, "任务结束后悬停正式回答应正常显示删除按钮");
+  evidence.afterRunDeleteState = { ...afterRunDeleteState, finalDeleteHovered };
   await rp.evaluate(panel, `chrome.storage.session.set({ pendingAsk: { conversationId: 'default', tabId: 1, url: 'https://example.invalid/', title: '引用', text: '未发送的引用', draft: '尚未发送的提问' } })`);
   await rp.focusForTyping(panel, "#input");
   await rp.typeText(panel, "尚未发送的草稿");
