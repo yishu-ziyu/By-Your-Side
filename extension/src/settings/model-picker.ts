@@ -1,6 +1,13 @@
-import { ChevronsUpDown, Search, Check, createElement } from 'lucide';
+import { Check, ChevronDown, ChevronUp, ChevronsUpDown, Search, createElement } from 'lucide';
 
-export function mountModelPicker(select: HTMLSelectElement, decorate: (value: string) => HTMLElement | SVGElement | null): void {
+const GROUP_CAP = 4;
+const ROLE_ORDER: Record<string, number> = { '主模型': 0, '快速': 1, '备用': 2 };
+
+export function mountModelPicker(
+  select: HTMLSelectElement,
+  decorate: (value: string) => HTMLElement | SVGElement | null,
+  groupIcon?: (group: HTMLOptGroupElement) => HTMLElement | SVGElement | null,
+): void {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'model-picker-button sel';
@@ -32,6 +39,7 @@ export function mountModelPicker(select: HTMLSelectElement, decorate: (value: st
   (select.closest('dialog') ?? document.body).append(pop);
   let options: HTMLButtonElement[] = [];
   let active = 0;
+  const expanded = new Set<string>();
 
   const place = () => {
     const rect = button.getBoundingClientRect();
@@ -48,40 +56,110 @@ export function mountModelPicker(select: HTMLSelectElement, decorate: (value: st
     option.tabIndex = index === active ? 0 : -1;
     option.classList.toggle('is-active', index === active);
   });
+  const groupOptions = (group: HTMLOptGroupElement) =>
+    [...group.children].filter((child): child is HTMLOptionElement => child instanceof HTMLOptionElement && !child.disabled);
+  const roleWeight = (group: HTMLOptGroupElement) =>
+    Math.min(9, ...groupOptions(group).map((option) => ROLE_ORDER[option.dataset.role ?? ''] ?? 9));
+  const focusMore = (groupLabel: string) => {
+    const target = [...list.querySelectorAll<HTMLButtonElement>('.mp-more')].find((el) => el.dataset.group === groupLabel);
+    if (!target) return;
+    target.tabIndex = 0;
+    target.focus();
+  };
+  const focusGroupOption = (groupLabel: string, index: number) => {
+    const groupChoices = [...list.querySelectorAll<HTMLButtonElement>('.model-picker-option')].filter((el) => el.dataset.group === groupLabel);
+    const target = groupChoices[Math.min(index, groupChoices.length - 1)];
+    if (!target) return;
+    target.tabIndex = 0;
+    target.focus();
+  };
+
+  const optionButton = (option: HTMLOptionElement, groupLabel: string) => {
+    const choice = document.createElement('button');
+    choice.type = 'button';
+    choice.role = 'option';
+    choice.className = 'model-picker-option';
+    choice.setAttribute('aria-selected', String(option.value === select.value));
+    choice.dataset.value = option.value;
+    choice.dataset.group = groupLabel;
+    const main = document.createElement('span');
+    main.className = 'mp-opt-main';
+    const leading = decorate(option.value);
+    if (leading) main.append(leading);
+    main.append(Object.assign(document.createElement('span'), {
+      className: 'mp-opt-name',
+      textContent: option.dataset.shortLabel ?? option.text.split(' · ')[0],
+    }));
+    if (option.dataset.role) main.append(Object.assign(document.createElement('span'), { className: 'mp-tag', textContent: option.dataset.role }));
+    choice.append(main);
+    if (option.value === select.value) choice.append(createElement(Check, { width: 14, height: 14, 'aria-hidden': 'true' }));
+    choice.title = option.text;
+    choice.addEventListener('click', () => {
+      select.value = option.value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      update();
+      pop.hidePopover();
+      button.focus();
+    });
+    return choice;
+  };
+
   const render = () => {
     list.replaceChildren();
     options = [];
     const query = search.value.trim().toLowerCase();
-    let lastGroup = '';
-    for (const option of select.options) {
-      const group = option.parentElement instanceof HTMLOptGroupElement ? option.parentElement.label : '';
-      if (option.disabled || !`${group} ${option.text}`.toLowerCase().includes(query)) continue;
-      if (group && group !== lastGroup) {
-        const heading = document.createElement('div');
-        heading.className = 'model-picker-group';
-        heading.textContent = group;
-        list.append(heading);
+    const groups = [...select.querySelectorAll('optgroup')];
+    // WHY: 在用模型（主模型 / 快速 / 备用）所在分组排前面，一眼看到当前在用的
+    const ordered = [...groups].sort((a, b) => roleWeight(a) - roleWeight(b));
+    for (const group of ordered) {
+      const groupLabel = group.label;
+      const all = groupOptions(group);
+      const matched = all.filter((option) => `${groupLabel} ${option.text}`.toLowerCase().includes(query));
+      if (!matched.length) continue;
+
+      const heading = document.createElement('div');
+      heading.className = 'model-picker-group';
+      const icon = groupIcon?.(group);
+      if (icon) heading.append(icon);
+      heading.append(Object.assign(document.createElement('span'), { textContent: groupLabel }));
+      list.append(heading);
+
+      const open = query.length > 0 || expanded.has(groupLabel);
+      let visible = matched;
+      if (!open && matched.length > GROUP_CAP) {
+        visible = matched.filter((option, index) => index < GROUP_CAP || option.selected || Boolean(option.dataset.role));
       }
-      lastGroup = group;
-      const choice = document.createElement('button');
-      choice.type = 'button';
-      choice.role = 'option';
-      choice.className = 'model-picker-option';
-      choice.setAttribute('aria-selected', String(option.value === select.value));
-      choice.dataset.value = option.value;
-      const name = document.createElement('span');
-      name.textContent = option.text;
-      choice.append(name);
-      if (option.value === select.value) choice.append(createElement(Check, { width: 14, height: 14, 'aria-hidden': 'true' }));
-      choice.addEventListener('click', () => {
-        select.value = option.value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        update();
-        pop.hidePopover();
-        button.focus();
-      });
-      list.append(choice);
-      options.push(choice);
+      for (const option of visible) {
+        const choice = optionButton(option, groupLabel);
+        list.append(choice);
+        options.push(choice);
+      }
+      const hiddenCount = matched.length - visible.length;
+      if (hiddenCount > 0) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'mp-more';
+        more.dataset.group = groupLabel;
+        more.append(Object.assign(document.createElement('span'), { textContent: `展开其余 ${hiddenCount} 个` }), createElement(ChevronDown, { width: 13, height: 13, 'aria-hidden': 'true' }));
+        more.addEventListener('click', () => {
+          expanded.add(groupLabel);
+          render();
+          focusGroupOption(groupLabel, GROUP_CAP);
+        });
+        list.append(more);
+      } else if (query.length === 0 && expanded.has(groupLabel) && matched.length > GROUP_CAP) {
+        const less = document.createElement('button');
+        less.type = 'button';
+        less.className = 'mp-more';
+        less.dataset.group = groupLabel;
+        less.append(Object.assign(document.createElement('span'), { textContent: '收起' }), createElement(ChevronUp, { width: 13, height: 13, 'aria-hidden': 'true' }));
+        less.addEventListener('click', () => {
+          expanded.delete(groupLabel);
+          render();
+          focusMore(groupLabel);
+        });
+        list.append(less);
+      }
     }
     if (!options.length) {
       const empty = document.createElement('p');
@@ -89,7 +167,7 @@ export function mountModelPicker(select: HTMLSelectElement, decorate: (value: st
       empty.textContent = '没有匹配的模型，可以在连接页添加服务商或模型。';
       list.append(empty);
     }
-    active = Math.max(0, options.findIndex(o => o.getAttribute('aria-selected') === 'true'));
+    active = Math.max(0, options.findIndex((o) => o.getAttribute('aria-selected') === 'true'));
     markActive();
   };
   const update = () => {
@@ -99,7 +177,7 @@ export function mountModelPicker(select: HTMLSelectElement, decorate: (value: st
     if (leading) button.append(leading);
     const text = document.createElement('span');
     text.className = 'model-picker-label';
-    text.textContent = option?.text ?? '选择模型';
+    text.textContent = option?.dataset.shortLabel ?? option?.text ?? '选择模型';
     button.append(text, createElement(ChevronsUpDown, { width: 12, height: 14, 'aria-hidden': 'true' }));
     button.title = option?.text ?? '';
     button.setAttribute('aria-label', `${label}：${text.textContent}`);
@@ -110,6 +188,7 @@ export function mountModelPicker(select: HTMLSelectElement, decorate: (value: st
   button.addEventListener('click', () => {
     if (pop.matches(':popover-open')) { pop.hidePopover(); return; }
     search.value = '';
+    expanded.clear();
     render();
     place();
     pop.showPopover();

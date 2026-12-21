@@ -42,7 +42,7 @@ import { confirmAction as confirmSettingsAction } from "../shared/confirm-action
 import { mountReadingSettings } from "../sidepanel/reading-settings.js";
 import { CONNECTION_PREFIX, modelConfig, optionConfig, readConnectionChecks, readConnections, rememberConnections, reusableCustomApiKey, saveConnection, saveModelRole, updateConnectionCheck, withModelSettings, type ConnectionCheck } from "./connections.js";
 import { groupEntries, matchEntry, type Entry } from "./providers.js";
-import { providerIcon } from "../shared/provider-icon.js";
+import { providerIcon, providerModelIcon } from "../shared/provider-icon.js";
 
 syncColorTone();
 syncColorScheme();
@@ -1178,6 +1178,16 @@ async function clearVoiceKey(): Promise<void> {
 function modelOptionGroups(current: InprocModelConfig | null): Array<HTMLOptGroupElement | HTMLOptionElement> {
   const groups: Array<HTMLOptGroupElement | HTMLOptionElement> = [];
   const seen = new Set<string>();
+  const roleValues = new Map<string, string>();
+  if (config) roleValues.set(JSON.stringify(config), "主模型");
+  if (fastConfig && !roleValues.has(JSON.stringify(fastConfig))) roleValues.set(JSON.stringify(fastConfig), "快速");
+  if (backupConfig && !roleValues.has(JSON.stringify(backupConfig))) roleValues.set(JSON.stringify(backupConfig), "备用");
+  const tagged = (option: HTMLOptionElement, value: string, baseUrl: string | undefined, modelId: string): HTMLOptionElement => {
+    if (baseUrl) option.dataset.shortLabel = modelId;
+    const role = roleValues.get(value);
+    if (role) option.dataset.role = role;
+    return option;
+  };
   for (const choice of choices) {
     const saved = savedConnections.get(choice.id);
     if (!credentialNote(choice.id) && !(choice.id === CUSTOM_PROVIDER_ID && saved)) continue;
@@ -1187,16 +1197,20 @@ function modelOptionGroups(current: InprocModelConfig | null): Array<HTMLOptGrou
     for (const selected of [config, fastConfig, backupConfig]) if (selected?.provider === choice.id) configs.push(selected);
     const group = document.createElement('optgroup');
     group.label = labelOf(choice.id);
+    group.dataset.modelProvider = choice.id;
     for (const config of configs) {
       const value = JSON.stringify(config);
       if (seen.has(value)) continue;
       seen.add(value);
       const label = config.baseUrl ? `${config.modelId} · ${new URL(config.baseUrl).host}` : config.modelId;
-      group.append(new Option(label, value));
+      group.append(tagged(new Option(label, value), value, config.baseUrl, config.modelId));
     }
     if (group.children.length) groups.push(group);
   }
-  if (current && !seen.has(JSON.stringify(current))) groups.push(new Option(`${labelOf(current.provider)} · ${current.modelId}`, JSON.stringify(current)));
+  if (current && !seen.has(JSON.stringify(current))) {
+    const value = JSON.stringify(current);
+    groups.push(tagged(new Option(`${labelOf(current.provider)} · ${current.modelId}`, value), value, current.baseUrl, current.modelId));
+  }
   return groups;
 }
 
@@ -1227,7 +1241,7 @@ function renderMainModel(): void {
   $("main-pick").hidden = !none;
   mainSelect.replaceChildren(...config ? [] : [new Option("还没有选择", "")], ...groups);
   mainSelect.value = config ? JSON.stringify(config) : "";
-  $("main-icon").replaceChildren(...config ? [config.provider === CUSTOM_PROVIDER_ID ? svg(Link, 15) : providerIcon(config.provider, labelOf(config.provider))] : []);
+  $("main-icon").replaceChildren(...config ? [providerModelIcon(config.provider, config.modelId, labelOf(config.provider))] : []);
   const check = config && connectionChecks.get(config.provider);
   $("main-desc").textContent = config ? `对话与网页操作 · ${check?.modelId !== config.modelId ? "尚未验证" : check.state === "passed" ? "上次测试通过" : "上次连接失败"}`
     : none ? "还没有连接服务商。在服务商列表里选一家，登录或填好密钥后保存。" : "连接已添加，在这里选择主模型。";
@@ -2097,8 +2111,8 @@ $("connection-add").addEventListener("click", () => {
 });
 for (const select of [mainSelect, fastSelect, backupSelect]) mountModelPicker(select, value => {
   const config = optionConfig(value);
-  return config ? config.provider === CUSTOM_PROVIDER_ID ? svg(Link, 14) : providerIcon(config.provider, labelOf(config.provider)) : null;
-});
+  return config ? providerModelIcon(config.provider, config.modelId, labelOf(config.provider)) : null;
+}, group => providerModelIcon(group.dataset.modelProvider ?? "", "", group.label));
 form.remove();
 await reload();
 void refreshCodexCatalog();

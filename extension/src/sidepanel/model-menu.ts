@@ -1,6 +1,6 @@
 import { isThinkingLevel, type ThinkingLevel, type ThinkingInfo, type ModelOption } from "../../../shared/protocol.js";
 import { displayName, filterModels, groupModelsByProvider, providerLabel } from "./models.js";
-import { providerIcon } from "../shared/provider-icon.js";
+import { providerModelIcon } from "../shared/provider-icon.js";
 
 const LEVEL: Record<string, string> = { off: "关", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "更高", max: "最高" };
 
@@ -175,7 +175,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     chip.innerHTML = `<span class="think-model"></span>${level ? `<span class="think-sep">·</span><span class="think-level"></span>` : ""}${ring ? `<span class="think-ring" aria-hidden="true"></span>` : ""}${CHEVRON}`;
     chip.querySelector(".think-model")!.textContent = name;
 
-    if (option) chip.prepend(providerIcon(option.provider, providerLabel(option.provider)));
+    if (option) chip.prepend(providerModelIcon(option.provider, option.modelId, providerLabel(option.provider)));
 
     if (ring) chip.querySelector<HTMLElement>(".think-ring")!.style.setProperty("--ctx-fill", used.fraction.toFixed(3));
     const label = `模型：${name}${level ? ` · ${level}` : ""}`;
@@ -207,11 +207,19 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     pop.classList.toggle("show", visible);
   };
 
+  const mainRow = (m: ModelOption) => {
+    const r = row(m);
+    r.classList.add("mm-marked");
+    r.prepend(providerModelIcon(m.provider, m.modelId, providerLabel(m.provider)));
+
+    return r;
+  };
+
   const paintMain = () => {
     const option = currentOption();
     const thinking = option?.thinking;
     if (!option || !thinking || thinking.levels.length < 2) {
-      const entries: HTMLElement[] = firstLevel().map(m => row(m));
+      const entries: HTMLElement[] = firstLevel().map(mainRow);
       if (models.length > entries.length) {
         const more = document.createElement('button');
         more.type = 'button'; more.className = 'mm-row mm-more'; more.textContent = '更多模型';
@@ -226,6 +234,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     main.innerHTML = `<div class="mm-power-head"><span class="mm-power-icon" aria-hidden="true">${svg('<path d="m13.5 2.5-9 11.5h7l-1 7.5L20 10h-7l.5-7.5Z"/>',20)}</span><div class="mm-power-center"><span class="mm-power-level"></span><button type="button" class="mm-model-link mm-more"><span></span>${svg('<path d="m9 6 6 6-6 6"/>',12)}</button></div><button type="button" class="mm-power-reset" aria-label="恢复此模型默认档" title="恢复此模型默认档">${svg('<path d="M4 9a8 8 0 1 1 0 6M4 4v5h5"/>',20)}</button></div>
       <div class="mm-power-slider"><div class="mm-power-track"><div class="mm-power-fill"></div><div class="mm-power-ticks"></div></div><span class="mm-power-knob"></span><input type="range" min="0" step="1" aria-label="思考强度"></div><div class="mm-power-note"></div>`;
     main.querySelector('.mm-model-link span')!.textContent = displayName(option);
+    main.querySelector('.mm-model-link')!.prepend(providerModelIcon(option.provider, option.modelId, providerLabel(option.provider)));
     const slider = main.querySelector<HTMLElement>('.mm-power-slider')!;
     const input = slider.querySelector('input')!;
     input.max = String(thinking.levels.length - 1);
@@ -253,7 +262,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   const listRow = (m: ModelOption) => {
     const r = row(m);
     r.querySelector(".mm-desc")!.remove();
-    r.prepend(providerIcon(m.provider, providerLabel(m.provider)));
+    r.prepend(providerModelIcon(m.provider, m.modelId, providerLabel(m.provider)));
 
     return r;
   };
@@ -266,7 +275,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
 
     if (provider) {
       box.dataset.provider = provider;
-      head.append(providerIcon(provider, label));
+      head.append(providerModelIcon(provider, "", label));
     }
     head.append(label);
     box.append(head, ...items.map(listRow));
@@ -280,7 +289,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     button.tabIndex = -1;
     button.dataset.provider = provider;
     button.title = providerLabel(provider);
-    button.append(providerIcon(provider, providerLabel(provider)));
+    button.append(providerModelIcon(provider, "", providerLabel(provider)));
 
     return button;
   };
