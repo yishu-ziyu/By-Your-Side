@@ -57,7 +57,9 @@ export function placeMemory(decision: MemoryDecision, entries: MemoryEntry[] = [
   return { store: false, kind: "none", rule: "8 不是长期事实也没有日期：只进过往任务" };
 }
 
-export type MemoryComplete = (system: string, input: string, signal: AbortSignal) => Promise<string>;
+export type MemoryJob = "remember" | "correction_ask" | "turn_review" | "task_date" | "task_label" | "task_done" | "task_habit" | "browse_habits";
+
+export type MemoryComplete = (system: string, input: string, signal: AbortSignal, job: MemoryJob) => Promise<string>;
 
 export type MemoryConversation = Array<{ role: "user" | "assistant"; text: string }>;
 
@@ -80,7 +82,7 @@ export async function decideMemory(complete: MemoryComplete, userMessage: string
 
   const now = Date.now();
   const today = `${localDateOf(now)} 星期${"日一二三四五六"[new Date(now).getDay()]}`;
-  const raw = await complete(system, JSON.stringify({ userMessage, today, currentHostname, entries, recentTurns }), signal);
+  const raw = await complete(system, JSON.stringify({ userMessage, today, currentHostname, entries, recentTurns }), signal, "remember");
   let decision: unknown;
 
   try { decision = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")); }

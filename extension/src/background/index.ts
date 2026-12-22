@@ -272,7 +272,7 @@ const nudge = installNudge({
 
 installMemoryBackup();
 void migrateVoiceLabs().catch(() => {});
-const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), selected: () => selectedConversationId, panelShows: id => [...connectedPanels].some(port => panelConversation(port) === id) });
+const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), shown: () => { const port = focusedPanel ?? [...connectedPanels].at(-1); return port ? panelConversation(port) : null; }, panelShows: id => [...connectedPanels].some(port => panelConversation(port) === id) });
 
 let conversationSummaries: import("../../../shared/protocol.js").ConversationSummary[] = [];
 let conversationSummariesLoaded = false;
@@ -579,6 +579,7 @@ chrome.runtime.onConnect.addListener(port => {
  voiceRelay.attach(port);
  connectedPanels.add(port);
  edgePill.panel(true);
+ browseHabits.panelOpened();
  void transport.refreshCatalogs();
  void syncPanelTranslationState(port);
  void chrome.tabs.query({ currentWindow: true }).then((tabs) => tabPrewarm.prewarmWindow(tabs)).catch(() => {});

@@ -54,7 +54,7 @@ export function installBrowseLog(paused: () => boolean = () => false): void {
 
   let href = '';
   const visit = () => {
-    if (location.href === href) return;
+    if (document.hidden || location.href === href) return;
     href = location.href;
     setTimeout(() => { if (!paused()) send({ kind: 'visit', title: squash(document.title, 200) }); }, 800);
   };

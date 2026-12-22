@@ -451,7 +451,7 @@ export class MemoryRuntime {
 
   private async correctionVerdict(text: string, recentTurns: MemoryConversation, hostname: string | null, signal: AbortSignal): Promise<CorrectionVerdict> {
     const methods = (await this.store.list()).filter(entry => entry.status === "active" && entry.kind === "method" && (entry.scope.kind === "all" || entry.scope.hostname === hostname));
-    const raw = await this.providerTagged()(CORRECTION_ASK_PROMPT, correctionAskInput(text, recentTurns, hostname, methods), signal);
+    const raw = await this.providerTagged()(CORRECTION_ASK_PROMPT, correctionAskInput(text, recentTurns, hostname, methods), signal, "correction_ask");
 
     return parseCorrectionVerdict(raw);
   }
@@ -831,8 +831,8 @@ export class MemoryRuntime {
   }
 
   private providerTagged(): MemoryComplete {
-    return async (system, input, signal) => {
-      try { return await this.complete!(system, input, signal); } catch (error) { throw new ProviderFailure(error instanceof Error ? error.message : String(error)); }
+    return async (system, input, signal, job) => {
+      try { return await this.complete!(system, input, signal, job); } catch (error) { throw new ProviderFailure(error instanceof Error ? error.message : String(error)); }
     };
   }
 
@@ -1058,7 +1058,7 @@ export class MemoryRuntime {
 
     try {
       const input = JSON.stringify({ today: localDateOf(Date.now()), goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), result: task.summary.slice(0, 600) });
-      const raw = await this.complete(TASK_DATE_PROMPT, input, AbortSignal.timeout(TASK_DATE_TIMEOUT_MS));
+      const raw = await this.complete(TASK_DATE_PROMPT, input, AbortSignal.timeout(TASK_DATE_TIMEOUT_MS), "task_date");
       const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { date?: unknown } | null;
       const answer = parsed?.date;
       date = validLocalDate(answer) ? answer : null;
@@ -1076,7 +1076,7 @@ export class MemoryRuntime {
 
     try {
       const input = JSON.stringify({ goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), unfinished: task.unfinished.slice(0, 8), result: task.summary.slice(0, 400) });
-      const raw = await this.complete(TASK_LABEL_PROMPT, input, AbortSignal.timeout(TASK_LABEL_TIMEOUT_MS));
+      const raw = await this.complete(TASK_LABEL_PROMPT, input, AbortSignal.timeout(TASK_LABEL_TIMEOUT_MS), "task_label");
       const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { title?: unknown; next?: unknown } | null;
       const title = parsed?.title;
       const next = parsed?.next;
@@ -1092,7 +1092,7 @@ export class MemoryRuntime {
 
     try {
       const input = JSON.stringify({ goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), result: task.summary.slice(0, 600), unfinished: task.unfinished.slice(0, 8) });
-      const raw = await this.complete(TASK_DONE_PROMPT, input, AbortSignal.timeout(TASK_DONE_TIMEOUT_MS));
+      const raw = await this.complete(TASK_DONE_PROMPT, input, AbortSignal.timeout(TASK_DONE_TIMEOUT_MS), "task_done");
       const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { done?: unknown } | null;
       const done = typeof parsed?.done === "string" ? parsed.done.replace(/\s+/gu, " ").trim() : "";
 
@@ -1109,7 +1109,7 @@ export class MemoryRuntime {
 
     try {
       const input = JSON.stringify({ goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), hosts: task.hosts.slice(0, 8), result: task.summary.slice(0, 400) });
-      const raw = await this.complete(TASK_HABIT_PROMPT, input, AbortSignal.timeout(TASK_HABIT_TIMEOUT_MS));
+      const raw = await this.complete(TASK_HABIT_PROMPT, input, AbortSignal.timeout(TASK_HABIT_TIMEOUT_MS), "task_habit");
       const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { key?: unknown; habit?: unknown } | null;
 
       if (!validMemoryText(parsed?.key) || !validMemoryText(parsed.habit)) return;
@@ -1153,7 +1153,7 @@ export class MemoryRuntime {
     let reply: unknown;
 
     try {
-      const raw = await this.complete(BROWSE_HABIT_PROMPT, JSON.stringify({ days, known }), AbortSignal.timeout(BROWSE_HABIT_TIMEOUT_MS));
+      const raw = await this.complete(BROWSE_HABIT_PROMPT, JSON.stringify({ days, known }), AbortSignal.timeout(BROWSE_HABIT_TIMEOUT_MS), "browse_habits");
       reply = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, ""));
     } catch {
       return [];
@@ -1238,7 +1238,7 @@ export class MemoryRuntime {
   private async reviewCall(input: string, signal: AbortSignal): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.providerTagged()(TURN_REVIEW_PROMPT, input, signal);
+        return await this.providerTagged()(TURN_REVIEW_PROMPT, input, signal, "turn_review");
       } catch (error) {
         if (!(error instanceof ProviderFailure) || attempt >= 2 || signal.aborted) throw error;
         await new Promise(resolve => setTimeout(resolve, 2000 * 2 ** attempt));

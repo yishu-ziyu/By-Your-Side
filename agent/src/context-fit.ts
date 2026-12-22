@@ -3,6 +3,7 @@ import { isWriteTool } from "../../shared/effect-policy.js";
 import { createHash } from "node:crypto";
 
 export const RUN_CONTEXT_HEADER = "本次运行的上下文，不是用户消息，无需回应这段数据。之前消息前的同类段落只是历史，现状以这一段为准。";
+export const STATE_NOTE_HEADER = "应用状态快照，不是新用户消息";
 export const PAGE_OBSERVATION_MARK = "[FRESH PAGE OBSERVATION";
 
 const EARLIER_RESULT_PREFIX = "earlier:";

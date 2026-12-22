@@ -2,7 +2,7 @@ import { isRecord } from "../../shared/record.js";
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel, SimpleStreamOptions, TextContent } from "@earendil-works/pi-ai";
 import { thinkingProfile } from "../../shared/model-capabilities.js";
 import { GOAL_CHECK_FORMAT_SUFFIX } from "../../shared/trace-sanitize.js";
-import type { ModelPort } from "./agent-loop.js";
+import { forJob, type ModelPort } from "./agent-loop.js";
 
 type SideFailureReason = "rejected_params" | "bad_format" | "timeout" | "provider_error" | "cancelled";
 
@@ -31,6 +31,7 @@ export interface SideCallHost {
 
 export type SideCallRecord = {
   purpose: string;
+  job?: string;
   detail?: string;
   model: string;
   effort: ModelThinkingLevel;
@@ -45,6 +46,7 @@ export type AttemptOutcome = "accepted" | "bad_format" | "rejected_params" | "pr
 
 interface SideCallSpec<T> {
   purpose: string;
+  job?: string;
   systemPrompt: string;
   content: string | (TextContent | ImageContent)[];
   maxTokens: number;
@@ -143,7 +145,7 @@ export async function sideJudgment<T>(host: SideCallHost, model: Model<Api>, spe
 
   const usage = { responses: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, totalTokens: 0 };
   const finish = (outcome: "ok" | "failed", reason?: SideFailureReason) => {
-    const line: SideCallRecord = { purpose: spec.purpose, model: modelKey(model), effort, attempts, ms: Date.now() - calledAt, outcome };
+    const line: SideCallRecord = { purpose: spec.purpose, ...(spec.job ? { job: spec.job } : {}), model: modelKey(model), effort, attempts, ms: Date.now() - calledAt, outcome };
 
     if (usage.responses) line.usage = usage;
     if (reason) line.reason = reason;
@@ -186,7 +188,7 @@ export async function sideJudgment<T>(host: SideCallHost, model: Model<Api>, spe
     };
 
     let reply: AssistantMessage;
-    const options: SimpleStreamOptions = { maxTokens: effort === "off" ? maxTokens : maxTokens + THINKING_ROOM_TOKENS, signal: attemptSignal };
+    const options: SimpleStreamOptions = forJob(spec.job ?? spec.purpose, { maxTokens: effort === "off" ? maxTokens : maxTokens + THINKING_ROOM_TOKENS, signal: attemptSignal });
 
     if (effort !== "off") options.reasoning = effort;
 

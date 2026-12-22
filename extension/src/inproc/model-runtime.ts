@@ -1,7 +1,7 @@
 import { isObjectValue as isRecord } from "../../../shared/record.js";
 import {
   createProvider, InMemoryCredentialStore,
-  type Api, type AuthOperationOptions, type Credential, type Model, type MutableModels, type Provider,
+  type Api, type AssistantMessage, type AuthOperationOptions, type Credential, type Model, type MutableModels, type Provider,
 } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -11,11 +11,11 @@ import { githubCopilotOAuth } from "@earendil-works/pi-ai/auth/oauth/github-copi
 import { kimiCodingOAuth } from "@earendil-works/pi-ai/auth/oauth/kimi-coding";
 import { openaiCodexOAuth } from "@earendil-works/pi-ai/auth/oauth/openai-codex";
 import { xaiOAuth } from "@earendil-works/pi-ai/auth/oauth/xai";
-import type { ModelPort } from "@sideagent/agent/browser-core";
+import type { ModelPort, ModelPortObserver } from "@sideagent/agent/browser-core";
 import { isTransientModelError, retryWhenBusy } from "../../../shared/provider-busy.js";
 import { isProviderBusyError } from "../../../shared/user-facing.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
-import { gatedCall, gatedStream, ProviderGate, type ModelQueueWait, type QueuePurpose } from "./provider-gate.js";
+import { gatedCall, gatedStream, ProviderGate, type QueuePurpose } from "./provider-gate.js";
 import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
 export { fetchCustomCatalog };
 import { codexIdentity, readCodexCatalog } from "./codex-catalog.js";
@@ -437,6 +437,26 @@ export async function probeModel(probe: ModelRuntime, config: InprocModelConfig,
 
 const BUSY_RETRY_DELAYS_MS = [1_500, 3_000];
 
+function contextChars(context: Parameters<ModelPort["streamSimple"]>[1]): number {
+  return JSON.stringify(context, (_key, value: unknown) => value && typeof value === "object" && "type" in value && value.type === "image" ? undefined : value).length;
+}
+
+function reportCall(onCall: ModelPortObserver["onCall"], model: Model<Api>, context: Parameters<ModelPort["streamSimple"]>[1], options: object | undefined, startedAt: number, reply: AssistantMessage | null): void {
+  try {
+    const used = reply?.usage;
+    // WHY: a request cut before its last event reports zeros; writing them down as usage would hide real spend.
+    const known = !!used && used.input + used.cacheRead + used.cacheWrite > 0;
+    onCall({
+      job: options && "job" in options && typeof options.job === "string" ? options.job : "unlabelled",
+      model: `${model.provider}/${model.id}`,
+      outcome: !reply || reply.stopReason === "error" ? "error" : reply.stopReason === "aborted" ? "aborted" : "ok",
+      ms: Date.now() - startedAt,
+      usage: known ? { input: used.input, output: used.output, cacheRead: used.cacheRead, cacheWrite: used.cacheWrite } : null,
+      ...(known ? {} : { inputChars: contextChars(context) }),
+    });
+  } catch {  }
+}
+
 function queueOptions(options: object | undefined): { purpose: QueuePurpose; onQueued?: (sent: Promise<void>) => void } {
   const onQueued = options && "onQueued" in options && typeof options.onQueued === "function" ? options.onQueued : undefined;
 
@@ -487,12 +507,26 @@ function createCoreModelPort(
 
   const gate = new ProviderGate(providerConcurrency);
 
-  const complete = (model: Model<Api>, context: Parameters<ModelPort["completeSimple"]>[1], options: Parameters<ModelPort["completeSimple"]>[2], onWait: (wait: ModelQueueWait) => void) =>
-    gatedCall(gate, model, queueOptions(options).purpose, options?.signal, () => runtime.models.completeSimple(model, context, withHeaders(model, options)), onWait);
+  const complete = (model: Model<Api>, context: Parameters<ModelPort["completeSimple"]>[1], options: Parameters<ModelPort["completeSimple"]>[2], observer: ModelPortObserver) =>
+    gatedCall(gate, model, queueOptions(options).purpose, options?.signal, async () => {
+      const startedAt = Date.now();
+      let reply: AssistantMessage | null = null;
 
-  const completeWhenFree = async (model: Model<Api>, context: Parameters<ModelPort["completeSimple"]>[1], options: Parameters<ModelPort["completeSimple"]>[2], onWait: (wait: ModelQueueWait) => void) => {
-    if (!gate.limited(model.provider)) return retryWhenBusy(() => complete(model, context, options, onWait), options?.signal);
-    let reply = await complete(model, context, options, onWait);
+      try { return reply = await runtime.models.completeSimple(model, context, withHeaders(model, options)); }
+      finally { reportCall(observer.onCall, model, context, options, startedAt, reply); }
+    }, observer.onWait);
+
+  const stream = (model: Model<Api>, context: Parameters<ModelPort["streamSimple"]>[1], options: Parameters<ModelPort["streamSimple"]>[2], observer: ModelPortObserver) => {
+    const startedAt = Date.now();
+    const source = runtime.models.streamSimple(model, context, withHeaders(model, options));
+    void source.result().then(reply => { reportCall(observer.onCall, model, context, options, startedAt, reply); });
+
+    return source;
+  };
+
+  const completeWhenFree = async (model: Model<Api>, context: Parameters<ModelPort["completeSimple"]>[1], options: Parameters<ModelPort["completeSimple"]>[2], observer: ModelPortObserver) => {
+    if (!gate.limited(model.provider)) return retryWhenBusy(() => complete(model, context, options, observer), options?.signal);
+    let reply = await complete(model, context, options, observer);
 
     for (const delayMs of BUSY_RETRY_DELAYS_MS) {
       if (reply.stopReason !== "error" || !isProviderBusyError(reply.errorMessage) || options?.signal?.aborted) break;
@@ -501,13 +535,13 @@ function createCoreModelPort(
       else await pause(delayMs, options?.signal);
 
       if (options?.signal?.aborted) break;
-      reply = await complete(model, context, options, onWait);
+      reply = await complete(model, context, options, observer);
     }
 
     return reply;
   };
 
-  const port = (onWait: (wait: ModelQueueWait) => void): ModelPort => ({
+  const port = (observer: ModelPortObserver): ModelPort => ({
     getModel: (provider, id) => selectedModel(provider, id) ?? runtime.models.getModel(provider, id),
     fastModel: () => resolveOptional(fastConfig()),
     backupModel: () => resolveOptional(backupConfig()),
@@ -525,9 +559,9 @@ function createCoreModelPort(
 
       return [...available, selected];
     },
-    streamSimple: (model, context, options) => gatedStream(gate, model, "main", options?.signal, () => runtime.models.streamSimple(model, context, withHeaders(model, options)), onWait, queueOptions(options).onQueued),
+    streamSimple: (model, context, options) => gatedStream(gate, model, "main", options?.signal, () => stream(model, context, options, observer), observer.onWait, queueOptions(options).onQueued),
     async completeSimple(model, context, options) {
-      const reply = await completeWhenFree(model, context, options, onWait);
+      const reply = await completeWhenFree(model, context, options, observer);
       const backup = resolveOptional(backupConfig());
 
       if (reply.stopReason !== "error" || options?.signal?.aborted || !backup || `${backup.provider}/${backup.id}` === `${model.provider}/${model.id}` || !isTransientModelError(reply)) return reply;
@@ -535,11 +569,11 @@ function createCoreModelPort(
       const [lowest] = thinkingProfile(backup).levels;
       console.debug("[sideagent]", `side call switched to backup: ${model.provider}/${model.id} -> ${backup.provider}/${backup.id}`);
 
-      return complete(backup, context, { ...options, reasoning: lowest === "off" ? undefined : lowest }, onWait);
+      return complete(backup, context, { ...options, reasoning: lowest === "off" ? undefined : lowest }, observer);
     },
-    observeQueue: port,
+    observe: port,
     pi: runtime.models,
   });
 
-  return port(() => {});
+  return port({ onWait: () => {}, onCall: () => {} });
 }

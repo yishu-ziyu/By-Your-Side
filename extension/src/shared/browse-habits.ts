@@ -23,6 +23,11 @@ export type BrowseStep =
 
 export interface BrowseEvent { at: number; day: string; host: string; line: string }
 
+export interface BrowsePace { since: number; lastAt: number; askedAt: number }
+
+export const induceDue = (pace: BrowsePace, at: number): boolean =>
+  pace.since >= BROWSE_INDUCE_AFTER_STEPS && at - pace.lastAt >= BROWSE_INDUCE_EVERY_MS && at - pace.askedAt >= BROWSE_ASK_EVERY_MS;
+
 export const isBrowseOn = (stored: unknown) => stored !== false;
 
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;

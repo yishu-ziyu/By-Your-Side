@@ -34,21 +34,42 @@ export interface AgentLoop extends Pick<
   interruptText?(): boolean;
 }
 
+export interface ModelCallUsage { input: number; output: number; cacheRead: number; cacheWrite: number }
+
+export interface ModelCallRecord {
+  job: string;
+  model: string;
+  outcome: "ok" | "error" | "aborted";
+  ms: number;
+  usage: ModelCallUsage | null;
+  inputChars?: number;
+}
+
+export interface ModelPortObserver {
+  onWait: (wait: { provider: string; purpose: "main" | "side"; waitedMs: number }) => void;
+  onCall: (call: ModelCallRecord) => void;
+}
+
 export type ModelPort = Pick<ModelRuntime, "completeSimple" | "getAvailable" | "getModel" | "streamSimple"> & {
   fastModel?: () => Model<Api> | undefined;
   backupModel?: () => Model<Api> | undefined;
   providerName?: (provider: string) => string | undefined;
-  observeQueue?: (onWait: (wait: { provider: string; purpose: "main" | "side"; waitedMs: number }) => void) => ModelPort;
+  observe?: (observer: ModelPortObserver) => ModelPort;
   pi?: Models;
 };
 
 export interface ModelQueueOptions {
   userWaiting?: true;
+  job?: string;
   onQueued?: (sent: Promise<void>) => void;
 }
 
 export function userWaiting<T extends object>(options: T): T & ModelQueueOptions {
   return { ...options, userWaiting: true };
+}
+
+export function forJob<T extends object>(job: string, options: T): T & ModelQueueOptions {
+  return { ...options, job };
 }
 
 export class RunNotStarted extends Error {

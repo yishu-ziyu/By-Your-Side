@@ -53,7 +53,7 @@ import type {DeliveryStreamDecision} from './voice-turn.js';
 import type { AgentToolResult, ExtensionFactory, ModelRuntime, SessionManager, PromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isJsonObject, isParamRejection, lowestEffort, parseJsonReply, SideCallError, sideJudgment, type RejectedEfforts, type SideCallHost } from "./side-judgment.js";
 import { MainEffort, restingEffort, thinkingChoice } from "./main-effort.js";
-import { RunNotStarted, userWaiting, withModelFailover, type AgentLoop, type ModelPort } from "./agent-loop.js";
+import { forJob, RunNotStarted, userWaiting, withModelFailover, type AgentLoop, type ModelPort } from "./agent-loop.js";
 import { PiSessionPersistence } from "./pi-session-persistence.js";
 import type { SessionLogPort } from "./session-log.js";
 import { earlierResultContent } from "./context-fit.js";
@@ -344,7 +344,7 @@ export class BrowserAgentSession {
           { type: "text", text: material },
           ...(seesImages ? ask.images.flatMap(image => [{ type: "text" as const, text: `第 ${image.number} 处的画面：` }, { type: "image" as const, data: image.dataBase64, mimeType: image.mimeType }]) : []),
         ] }],
-      }, { signal, maxTokens: 3000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === "off" ? {} : { reasoning: effort }) });
+      }, forJob("page_point", { signal, maxTokens: 3000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === "off" ? {} : { reasoning: effort }) }));
 
       for await (const event of stream) {
         if (outer.aborted) throw new SideCallError("cancelled");
@@ -1028,7 +1028,10 @@ if(required.includes(key))candidates.set(key,attachment);
   ): Promise<BrowserAgentSession> {
     try {
       if (!options?.loop) throw new Error("模型运行时不可用");
-      const models: ModelPort = options.loop.models.observeQueue?.(wait => resultHost?.runTrace.record("model_queue", wait)) ?? options.loop.models;
+      const models: ModelPort = options.loop.models.observe?.({
+        onWait: wait => resultHost?.runTrace.record("model_queue", wait),
+        onCall: call => resultHost?.runTrace.record("model_call", { ...call }),
+      }) ?? options.loop.models;
       const systemPrompt = options.systemPrompt ?? leadSystemPrompt();
       const appendPrompt = (base: string[]) => {
         const sections = options.appendPrompt?.(base) ?? base;
@@ -1038,7 +1041,7 @@ if(required.includes(key))candidates.set(key,attachment);
       let memoryHost: AgentLoop | null = null;
 
       const memoryRuntime = options?.memoryStore && options.conversationId
-        ? new MemoryRuntime(options.memoryStore, options.conversationId, callbacks.emit, async (systemPrompt, input, signal) => {
+        ? new MemoryRuntime(options.memoryStore, options.conversationId, callbacks.emit, async (systemPrompt, input, signal, job) => {
           const model = models.fastModel?.() ?? memoryHost?.model;
 
           const side = resultHost?.sideHost();
@@ -1046,7 +1049,7 @@ if(required.includes(key))candidates.set(key,attachment);
           if (!model || !memoryHost || !side) throw new Error("记忆判断模型不可用");
 
           return sideJudgment(side, model, {
-            purpose: "memory", systemPrompt, content: input, signal, maxTokens: 3200, timeoutMs: 45_000,
+            purpose: "memory", job, systemPrompt, content: input, signal, maxTokens: 3200, timeoutMs: 45_000,
             sessionId: memoryHost.sessionId, headers: opencodeSessionHeaders(model, memoryHost.sessionId),
             parse: text => JSON.stringify(parseJsonReply(text, isJsonObject)),
           }).catch((error: Error) => { throw new Error(`记忆判断失败（${error.message}），尚未修改记忆`, { cause: error }); });
@@ -2447,7 +2450,7 @@ return;}
       const reply = await this.modelRuntime.completeSimple(model, {
         systemPrompt: translationPrompt(this.translationStyleText()) + (attempt ? '\nThe previous answer was malformed. Return one complete JSON array only, with every supplied segment id, no prose or extra JSON.' : ''),
         messages: [{role: 'user', content: JSON.stringify({language, blocks:ask}), timestamp: Date.now()}],
-      }, {signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), maxTokens: 10000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})});
+      }, forJob('page_translation', {signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), maxTokens: 10000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})}));
 
       const record = {...meta, phase:'model', attempt, stopReason:reply.stopReason, elapsedMs:Date.now()-startedAt,
         blocks:ask.length, inputChars:JSON.stringify(ask).length, segments:ask.reduce((n,b)=>n+b.segments.length,0), usage:reply.usage,
@@ -2516,7 +2519,7 @@ return;}
       const levels = thinkingChoice(model)?.levels.filter(level => !this.sideRejected?.get(`${model.provider}/${model.id}`)?.has(level));
       const translationEffort = levels?.find(level => level === 'low') ?? levels?.find(level => level !== 'off');
       const effort = deep ? restingEffort(model) : translating && translationEffort ? translationEffort : lowestEffort(model, this.sideRejected);
-      const options: NonNullable<Parameters<ModelPort["streamSimple"]>[2]> = {signal, maxTokens: 1800, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})};
+      const options: NonNullable<Parameters<ModelPort["streamSimple"]>[2]> = forJob(repair ? 'reading_repair' : 'reading_answer', {signal, maxTokens: 1800, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})});
 
       const currentSource = [...transcript.turns].reverse().find(turn => turn.source)?.source ?? transcript.source;
       const context: Parameters<ModelPort['streamSimple']>[1] = {
@@ -2658,7 +2661,7 @@ return;}
 
     const controller=new AbortController();
     const effort=lowestEffort(this.session.model,this.sideRejected);
-    const options={maxTokens:400,...(effort==='off'?{}:{reasoning:effort}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]),sessionId:this.session.sessionId,headers:opencodeSessionHeaders(this.session.model,this.session.sessionId)};
+    const options=forJob('user_delivery',{maxTokens:400,...(effort==='off'?{}:{reasoning:effort}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]),sessionId:this.session.sessionId,headers:opencodeSessionHeaders(this.session.model,this.session.sessionId)});
     let reply;
 
     if(onText){

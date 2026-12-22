@@ -1,13 +1,13 @@
 import { BROWSE_DAY_LIMIT, BROWSE_LINE_LIMIT, type BrowseDay, type BrowseHabitResult } from '../../../shared/browse-habits.js';
 import type { ClientMessage } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
-import { BROWSE_ASK_EVERY_MS, BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_EVENT, BROWSE_FOUND_KEY, BROWSE_INDUCE_AFTER_STEPS, BROWSE_INDUCE_EVERY_MS, BROWSE_LOG_KEY, BROWSE_ON_KEY, isBrowseOn, isBrowseStep, localDay, readBrowseEvents, readBrowseFound, readDismissed, type BrowseEvent, type BrowseStep } from '../shared/browse-habits.js';
+import { BROWSE_ASK_EVERY_MS, BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_EVENT, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, induceDue, isBrowseOn, isBrowseStep, localDay, readBrowseEvents, readBrowseFound, readDismissed, type BrowseEvent, type BrowseStep } from '../shared/browse-habits.js';
 import { watchSelfUse } from '../shared/self-use.js';
 import { debuggerAttached } from './debugger.js';
 import { isPanelUrl } from './target-window.js';
 import { nudgeableUrl } from '../shared/nudge.js';
 
-type Deps = { send: (message: ClientMessage) => boolean; selected: () => string; panelShows: (conversationId: string) => boolean };
+type Deps = { send: (message: ClientMessage) => boolean; shown: () => string | null; panelShows: (conversationId: string) => boolean };
 
 const MAX_EVENTS = 4000;
 
@@ -51,7 +51,13 @@ export function installBrowseHabits(deps: Deps) {
 
   const assistantOn = (tabId: number) => debuggerAttached(tabId) || [...views.values()].some(view => view.state === 'running' && (!view.page || view.page.tabId === tabId));
 
+  const watching = async () => isBrowseOn((await chrome.storage.local.get(BROWSE_ON_KEY))[BROWSE_ON_KEY]);
+
   const induce = async (log: Log) => {
+    const conversationId = deps.shown();
+
+    // WHY: the only use of the answer is a question in the open panel, so a closed panel must not send the whole browsing record.
+    if (!conversationId || !induceDue(log, Date.now())) return;
     const byDay = new Map<string, string[]>();
 
     const hostsByDay = new Map<string, Set<string>>();
@@ -66,8 +72,6 @@ export function installBrowseHabits(deps: Deps) {
     const dismissed = readDismissed((await chrome.storage.local.get(BROWSE_DISMISSED_KEY))[BROWSE_DISMISSED_KEY]).slice(-500);
     const requestId = crypto.randomUUID();
 
-    const conversationId = deps.selected();
-
     if (!deps.send({ type: 'browse_habit_request', requestId, conversationId, days, dismissed })) return;
     pending.set(requestId, conversationId);
     log.since = 0;
@@ -75,15 +79,14 @@ export function installBrowseHabits(deps: Deps) {
   };
 
   const record = async (step: BrowseStep, tabId: number, rawUrl: string) => {
-    if (!isBrowseOn((await chrome.storage.local.get(BROWSE_ON_KEY))[BROWSE_ON_KEY]) || assistantOn(tabId)) return;
+    if (!await watching() || assistantOn(tabId)) return;
     const url = new URL(rawUrl);
     const at = Date.now();
 
     await withLog(async log => {
       log.events = [...log.events.filter(e => at - e.at < KEEP_MS), { at, day: localDay(at), host: url.hostname, line: line(step, url, at) }].slice(-MAX_EVENTS);
       log.since += 1;
-
-      if (log.since >= BROWSE_INDUCE_AFTER_STEPS && at - log.lastAt >= BROWSE_INDUCE_EVERY_MS) await induce(log);
+      await induce(log);
     });
   };
 
@@ -121,6 +124,10 @@ export function installBrowseHabits(deps: Deps) {
 
   return {
     view(view: TaskView) { views.set(view.conversationId, view); },
+    panelOpened() {
+      if (selfUse()) return;
+      void (async () => { if (await watching()) await withLog(induce); })().catch(() => {});
+    },
     disconnected() { views.clear(); pending.clear(); },
     async receive(result: BrowseHabitResult) {
       if (!pending.has(result.requestId) || !result.habits.length) return;
