@@ -4,6 +4,7 @@ import { answerMarkdown, splitAnswer } from "../../shared/answer-cards.js";
 import type { ProgramStep } from "./browser-program.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
 import { GOAL_CHECK_BOOKKEEPING_TOOLS, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
+import { localDateOf } from "../../shared/memory.js";
 import { PageTrail } from "./goal-facts.js";
 import { citationEvidence } from './answer-sources.js';
 import { isHostControlMessageText } from './continue-policy.js';
@@ -173,6 +174,7 @@ export class GoalLedger {
       copies: run.copies,
       goal,
       ...(earlier ? { earlierDone: asked.slice(0, earlier) } : {}),
+      today: localDateOf(Date.now()),
       goalPage: snapshot?.goalPage ?? null,
       facts: this.trail.facts(asked, snapshot?.goalPage ?? null),
       files: run.files,

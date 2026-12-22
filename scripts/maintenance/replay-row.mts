@@ -127,6 +127,7 @@ type TraceRecord = {
     facts?: unknown;
     hostFacts?: { goalFacts?: unknown };
     attempts?: unknown;
+    attempt?: unknown;
     elapsedMs?: unknown;
     usage?: { responses?: unknown; totalTokens?: unknown };
     message?: { role?: unknown; usage?: Partial<Record<"input" | "cacheRead" | "cacheWrite" | "output" | "totalTokens", unknown>> };
@@ -184,6 +185,8 @@ export function settlementOf(records: TraceRecord[], runs: Set<string>): { state
         active = data?.willRetry === true;
         if (!active) ends++;
       }
+      // WHY: a goal check that starts another attempt skips the fact check for the answer it replaces; only the settled answer gets one.
+      if (type === "goal_check" && typeof data?.attempt === "number") ends--;
       if (type === "abort" || type === "takeover" || type === "session_error") failed = type === "session_error" ? "会话出错" : type === "abort" ? "本轮已取消" : "本轮已交给用户";
       if (type === "fact_check") {
         if (typeof data?.skipped === "string") { counts.skipped++; settled++; }

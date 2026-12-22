@@ -5,6 +5,7 @@ import { programIssue } from "../../shared/ui-program.js";
 import { UNSAVED_FIELDS_ALERT } from "../../shared/effect.js";
 import { untranslatedReadingWords, isReadingTranslationRepair } from './reading-translation.js';
 import { AnswerSources, citationEvidence } from "./answer-sources.js";
+import { patchCitations } from "./citation-patch.js";
 import { isAnswerSource } from "../../shared/answer-source.js";
 import { pageReading, pageReadScope, IncompletePageSource, WHOLE_SOURCE_MAX_CHARS, type PageReadScope, type PageReading } from './page-reading.js';
 import { goalEvidence, GOAL_PAGE_EVIDENCE_CHARS } from "./goal-evidence.js";
@@ -3589,12 +3590,42 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     }
   }
 
+  private readonly patchedAnswers = new WeakMap<object, string>();
+
+  private async patchedOr(verdict: GoalVerdict, event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>, model: Parameters<typeof checkGoal>[1], headers: Parameters<typeof checkGoal>[4], recheck: (reply: string) => Promise<GoalVerdict>, adjustLastCheck: (rule: string, next: GoalCheckTrace["verdict"]) => void): Promise<GoalVerdict> {
+    if (!verdict.citationFix) return verdict;
+    const correlation = this.runTrace.traceCorrelation();
+    const startedAt = Date.now();
+    const patched = await patchCitations(this.sideHost()!, model, this.runReplyText(event.messages).trim(), this.quoteSources.records, verdict.citationFix, AbortSignal.timeout(16_000), headers).catch(() => null);
+    // WHY: the patch replaces an answer the user is already reading, so it must pass the same full check the rewritten answer would have faced.
+    const checked = patched === null ? null : await recheck(patched).catch(() => null);
+    const applied = patched !== null && checked?.status === "done";
+    this.runTrace.recordAt(correlation, "citation_patch", { ms: Date.now() - startedAt, citations: verdict.citationFix.length, patched: patched !== null, applied });
+    if (applied) {
+      this.patchedAnswers.set(event, patched);
+      return checked;
+    }
+    if (patched !== null) adjustLastCheck("citation_patch_rejected", verdict);
+    return verdict;
+  }
+
+  private async noteRevisedAnswer(text: string): Promise<void> {
+    await this.session?.sendCustomMessage({ customType: "fact-resolution", display: false,
+      content: `本次运行的上下文，不是用户消息。上一份回答已按证据修订，后续引用以此为准：\n${text}` }, { triggerTurn: false });
+  }
+
   private async checkFactsAfterDelivery(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>, knownPageNow?: string): Promise<void> {
     const epoch = this.controlEpoch;
     const runId = this.deliveryRunId();
     const current = () => epoch === this.controlEpoch && runId === this.deliveryRunId();
     const answerId = factCheckTargetAnswerId(this.heldDelivery() ?? this.conversationSnapshot()?.conversationContext?.latestDelivery, runId);
-    const answer = this.runReplyText(event.messages).trim();
+    const written = this.runReplyText(event.messages).trim();
+    const answer = this.patchedAnswers.get(event) ?? written;
+    if (answer !== written) {
+      this.callbacks.emit({ kind: "fact_check", status: "done", answer: written, problems: [], replacement: answer, ...(answerId ? { answerId } : {}) });
+      await this.noteRevisedAnswer(answer);
+      if (!current()) return;
+    }
     const request = this.activeGoal ?? "";
     const seen = seenThisRun(this.session?.agent.state.messages ?? event.messages, request);
     const input: FactCheckInput = { request, answer, seen: seen.text, images: seen.images, pageNow: "" };
@@ -3629,8 +3660,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       }
       const replacement = problems.length ? appendCorrections(answer, problems) : undefined;
       if (replacement && this.session) {
-        await this.session.sendCustomMessage({ customType: "fact-resolution", display: false,
-          content: `本次运行的上下文，不是用户消息。上一份回答已按证据修订，后续引用以此为准：\n${replacement}` }, { triggerTurn: false });
+        await this.noteRevisedAnswer(replacement);
         if (!current() || this.isStreaming()) return;
       }
       this.callbacks.emit({ kind: "fact_check", status: "done", answer, problems: [], ...(replacement ? { replacement } : {}), ...(answerId ? { answerId } : {}) });
@@ -3813,7 +3843,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       pageNow = page ? `${endedOn}\n${pageText}` : null;
       const delivery = this.heldDelivery() ?? snapshot?.conversationContext?.latestDelivery;
       const partial = this.isPartialDelivery(delivery, runId, lastReply);
-      const inputFor = (copies: GoalCheckInput["copies"]) => this.goalLedger.input({ snapshot, goal: this.activeGoal ?? "", requestStartedAt: this.requestStartedAt, copies, files: this.runFiles(), lastReply, tabId, page, userTookOver: runId !== null && this.handbackRunId === runId });
+      const inputFor = (copies: GoalCheckInput["copies"], reply = lastReply) => this.goalLedger.input({ snapshot, goal: this.activeGoal ?? "", requestStartedAt: this.requestStartedAt, copies, files: this.runFiles(), lastReply: reply, tabId, page, userTookOver: runId !== null && this.handbackRunId === runId });
       checkInput = model ? inputFor([]) : null;
 
       let beforeRule = "email_step";
@@ -3821,6 +3851,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       verdict = this.continuePolicy.beforeCheck({ runId, reply: lastReply, partial, pageNow, pageText, goalPage: snapshot?.goalPage, progress: this.noProgressPolicy?.progressVersion }, (rule, facts) => { beforeRule = rule; beforeFacts = facts; });
       if (verdict && model && checkInput) recordHostGoalCheck(model, checkInput, beforeRule, verdict, newCheck(undefined, checkStarted), beforeFacts);
       if (!verdict && model) {
+        const checkModel = model;
         const sessionId = `${this.session!.sessionId}-goal-check`;
         const intent = this.copiedFields.has(this.copyScope()) ? (await this.copyIntentForRequest(true)).mode : null;
         if (!current()) { letGo(); return; }
@@ -3847,7 +3878,8 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         } else if (brokenInterface) {
           verdict = { status: "continue", remaining: "修好界面程序", verificationSubject: "answer", verifiedByHost: true, evidence: brokenInterface.evidence, finding: "界面程序有错，显示出来会缺内容", correction: brokenInterface.correction };
           recordHostGoalCheck(model, checkInput, "interface_program", verdict, newCheck(undefined, checkStarted), brokenInterface);
-        } else verdict = await checkGoal(this.sideHost()!, model, checkInput, AbortSignal.timeout(20_000), headers, newCheck(undefined, checkStarted));
+        } else verdict = await this.patchedOr(await checkGoal(this.sideHost()!, model, checkInput, AbortSignal.timeout(20_000), headers, newCheck(undefined, checkStarted)), event, model, headers,
+          reply => checkGoal(this.sideHost()!, checkModel, inputFor(copies, reply), AbortSignal.timeout(20_000), headers, newCheck(rootCheckId ?? undefined)), adjustLastCheck);
         if (verdict.status === 'continue') {
           const reverified = await this.reverifyGoal(verdict, checkInput, model, headers, newCheck(rootCheckId ?? undefined), { runId, tabId, pageText, endedOn, pageMissing: page === null, current });
           if (!reverified) { flushChecks(); letGo(); return; }

@@ -2,7 +2,9 @@ export interface GoalItem { text: string; done: boolean }
 
 export interface GoalVerificationTarget { target: string; tabId?: number }
 
-export type GoalVerdict = { status: "done" | "needs_user" | "continue" | "open" | "blocked"; remaining: string | null; cause?: string; correction?: string; finding?: string; items?: GoalItem[]; verificationTargets?: GoalVerificationTarget[]; evidence?: string; verificationSubject?: 'page' | 'file' | 'answer'; verifiedByHost?: true; repair?: "ask_user" | "complete_task"; needsWrite?: boolean };
+export interface CitationFix { index: number; reason: string }
+
+export type GoalVerdict = { status: "done" | "needs_user" | "continue" | "open" | "blocked"; remaining: string | null; cause?: string; correction?: string; finding?: string; items?: GoalItem[]; verificationTargets?: GoalVerificationTarget[]; evidence?: string; verificationSubject?: 'page' | 'file' | 'answer'; verifiedByHost?: true; repair?: "ask_user" | "complete_task"; needsWrite?: boolean; citationFix?: CitationFix[] };
 
 export function asksUser(reply: string): boolean {
   const tail = reply.replace(/https?:\/\/[^\s)）\]」"'<>]+/g, "").trimEnd().slice(-160);
