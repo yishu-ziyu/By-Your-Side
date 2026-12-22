@@ -2,7 +2,8 @@ import { isDemonstrationLabel, isDemonstrationPlan, isDemonstratedStep, isWebDem
 import { isReadingClientMessage, isReadingEvent, isReadingKindResult, isReadingRouteResult, isReadingTranscript, type ReadingClientMessage, type ReadingEvent, type ReadingKindResult, type ReadingRouteResult, type ReadingTranscript } from "./reading.js";
 import { isNudgeClientMessage, isNudgeResult, type NudgeClientMessage, type NudgeResult } from "./nudge.js";
 import { isBrowseHabitClientMessage, isBrowseHabitResult, type BrowseHabitClientMessage, type BrowseHabitResult } from "./browse-habits.js";
-import { isCursorAskClientMessage, isCursorAskResult, type CursorAskClientMessage, type CursorAskResult } from "./cursor-ask.js";
+import { isPagePointClientMessage, isPagePointEvent, type PagePointClientMessage, type PagePointEvent } from "./page-point.js";
+import { isPagePick, type PagePick } from "./page-pick.js";
 import { isExecutionFeedback } from "./execution-feedback.js";
 
 import { isMemoryEntry, isMemoryScope, MEMORY_TEXT_MAX, isStoredMemoryEntry, normalizeMemoryHostname, upgradeMemoryEntry, validMemoryId, validMemoryText, validMemoryVersion, type MemoryEntry, type MemoryScope } from "./memory.js";
@@ -84,6 +85,7 @@ export interface ImageAttachment {
   mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
   note?: string;
   circle?: number;
+  pick?: PagePick;
 }
 
 export const FILE_READ_MAX_BYTES = 50 * 1024 * 1024;
@@ -165,6 +167,8 @@ export function isAttachment(v: unknown): v is Attachment {
   if (typeof a.dataBase64 !== "string" || !a.dataBase64) return false;
 
   if (a.note !== undefined && (typeof a.note !== "string" || a.note.length > CIRCLE_NOTE_MAX)) return false;
+
+  if (a.pick !== undefined && !isPagePick(a.pick)) return false;
 
   if (a.circle !== undefined && !(Number.isSafeInteger(a.circle) && Number(a.circle) >= 1 && Number(a.circle) <= 99)) return false;
 
@@ -277,7 +281,7 @@ export type ClientMessage = ConversationEnvelope & (
   | ReadingClientMessage
   | NudgeClientMessage
   | BrowseHabitClientMessage
-  | CursorAskClientMessage
+  | (PagePointClientMessage & { conversationId?: string })
   | { type: "memory_list"; requestId: string }
   | { type: "memory_update"; requestId: string; id: string; expectedVersion: number; text: string; scope: MemoryScope }
   | { type: "memory_forget"; requestId: string; id: string; expectedVersion: number }
@@ -390,7 +394,7 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
   | ReadingKindResult
   | NudgeResult
   | BrowseHabitResult
-  | CursorAskResult
+  | PagePointEvent
   | {type:'task_control';requestId:string;action:'pause'|'resume'|'abort';runId:string;scope?:'task'|'page';tabId?:number;ask?:string;targets?:string[]}
   | {type:'task_control_ack';requestId:string;action:'abort';ok:boolean}
   | VoiceServerMessage
@@ -829,7 +833,8 @@ const SELF_CHECKED_CLIENT = {
   nudge_validate: isNudgeClientMessage,
   browse_habit_request: isBrowseHabitClientMessage,
   browse_habit_ask: isBrowseHabitClientMessage,
-  cursor_ask_request: isCursorAskClientMessage,
+  page_point_request: (msg) => isPagePointClientMessage(msg),
+  page_point_cancel: (msg) => isPagePointClientMessage(msg),
 } satisfies { [T in ClientMessage["type"]]?: (msg: ClientOf<T>) => boolean };
 
 type MemoryClientType = Extract<ClientMessage["type"], `memory_${string}`>;
@@ -1103,7 +1108,7 @@ const SELF_CHECKED_SERVER = {
   reading_route_result: (msg: ServerOf<"reading_route_result">) => isReadingRouteResult(msg),
   reading_kind_result: (msg: ServerOf<"reading_kind_result">) => isReadingKindResult(msg),
   browse_habit_result: (msg: ServerOf<"browse_habit_result">) => isBrowseHabitResult(msg),
-  cursor_ask_result: (msg: ServerOf<"cursor_ask_result">) => isCursorAskResult(msg),
+  page_point_event: (msg: ServerOf<"page_point_event">) => isPagePointEvent(msg),
   task_control: (msg: ServerOf<"task_control">) => validRequestId(msg.requestId)&&taskId(msg.runId)&&['pause','resume','abort'].includes(msg.action)&&(msg.scope===undefined||msg.scope==='task'||msg.scope==='page')&&(msg.tabId===undefined||Number.isSafeInteger(msg.tabId)&&msg.tabId>0)&&(msg.ask===undefined||typeof msg.ask==='string'&&msg.ask.length<=200)&&(msg.targets===undefined||Array.isArray(msg.targets)&&msg.targets.length<=6&&msg.targets.every(t=>typeof t==='string'&&t.length<=200)),
   task_control_ack: (msg: ServerOf<"task_control_ack">) => validRequestId(msg.requestId)&&msg.action==='abort'&&typeof msg.ok==='boolean',
   voice: (msg: ServerOf<"voice">) => isVoiceServerMessage(msg),

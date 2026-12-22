@@ -30,7 +30,7 @@ import { installPageInteractions } from "./page-interactions.js";
 import { registerToolPage } from "./tool-page.js";
 import { pageTranslation } from "./exec/page-translation.js";
 import { installReading } from "./reading.js";
-import { installCursorAsk } from "./cursor-ask.js";
+import { installPagePoint } from "./page-point.js";
 import type { ReadingRecord } from "../shared/reading-state.js";
 import type { AgentRunState, ClientMessage, HostFeatures, ModelOption, PageContext, ServerMessage, TeamFrozenMember, TeamMemberPhase, TeamMemberView, ToolName } from "../../../shared/protocol.js";
 import { isPttPageMessage, PTT_LEVEL, PTT_TARGET, PTT_WARM, READING_VOICE, type ReadingVoiceMessage, type PttCapsuleAction, type PttCommand, type PttLevelMessage, type PttPageMessage, type PttReply } from "../shared/ptt.js";
@@ -298,6 +298,8 @@ const HISTORY_PREFIX = "history:";
 
 const GONE_RETRY_WINDOW_MS = 10_000;
 
+const NOTE_WAIT_MS = 120_000;
+
 const MAX_STORED_HISTORY_KEYS = 8;
 
 const HISTORY_PRUNE_DELAY_MS = 5_000;
@@ -338,7 +340,7 @@ const transport = new Uplink({
 
  return; }
 
-   if (msg.type === "cursor_ask_result") { cursorAsk.receive(msg);
+   if (msg.type === "page_point_event") { pagePoint.receive(msg);
 
  return; }
 
@@ -363,6 +365,7 @@ const transport = new Uplink({
 
    pttCapsule.server(msg);
    reading.server(msg);
+   pagePoint.server(msg);
 
    if (msg.type === "conversations_cleared") {
      const resolve = pendingClearChat.get(msg.requestId);
@@ -428,13 +431,12 @@ const reading = installReading({
   stopTask: id => controller(id).stop(),
 });
 
-const cursorAsk = installCursorAsk({
+const pagePoint = installPagePoint({
   send: message => transport.sendClientMessage(message),
   conversationForWindow,
-  act: (id, text, context) => controller(id).spoken(text, context, undefined, true),
-  openPanel: async (tab) => {
-    if (tab.windowId !== undefined) await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
-  },
+  act: (id, text, context, attachments) => controller(id).spoken(text, context, undefined, true, attachments),
+  note: async (id, text, answer, attachments) => { const c = controller(id); await c.ready; await c.noteExchange(text, answer, attachments); },
+  stopTask: id => controller(id).stop(),
 });
 
 const connector = installConnector({
@@ -918,6 +920,12 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
    .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "未能转入侧栏，请重试。" }));
 
   return true;
+ }
+
+ if (msg.type === "page_point_open_panel") {
+  if (sender.tab?.windowId !== undefined) void chrome.sidePanel.open({ windowId: sender.tab.windowId }).catch(() => {});
+
+  return;
  }
 
  if (msg.type === "sidepanel_capture_tab") {
@@ -3417,11 +3425,22 @@ const isControllerWorkingOnTab = async (tabId: number): Promise<boolean> => {
   return active && (await memberTabIds()).includes(tabId);
 };
 
-return { importReading, clearHistory, dispose, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
-spoken: async (text: string, context?: PageContext, card?: NudgeCard, typed = false) => {
-  const sent = uplink.sendClientMessage(await attachPageContext({ type: lastStatus === "idle" ? "user_message" : "steer", text, context, ...(card || typed ? {} : { spoken: true as const }) }));
+async function noteExchange(text: string, answer: string, attachments: import("../../../shared/protocol.js").Attachment[]): Promise<void> {
+  // WHY: these rows open and close a run in the panel, so writing them during a real run would end that run on screen.
+  for (let waited = 0; lastStatus !== "idle" && waited < NOTE_WAIT_MS; waited += 1000) await new Promise(done => setTimeout(done, 1000));
+  recordAndBroadcastHistory({ kind: "user", text, ...(attachments.length ? { attachments } : {}) });
+  recordAndBroadcastHistory({ kind: "server", msg: { type: "agent_event", event: { kind: "agent_start" }, conversationId } });
+  recordAndBroadcastHistory({ kind: "server", msg: { type: "agent_event", event: { kind: "text_delta", delta: answer }, conversationId } });
+  recordAndBroadcastHistory({ kind: "server", msg: { type: "agent_event", event: { kind: "agent_end" }, conversationId } });
+  recordAndBroadcastHistory({ kind: "server", msg: { type: "status", state: "idle", conversationId } });
+  flushHistory();
+}
 
-  if (sent) recordAndBroadcastHistory(card ? { kind: "user", text, card } : { kind: "user", text, ...(context?.selection ? { context: { title: context.title, url: context.url, selection: context.selection.text } } : {}) });
+return { importReading, noteExchange, clearHistory, dispose, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
+spoken: async (text: string, context?: PageContext, card?: NudgeCard, typed = false, attachments?: import("../../../shared/protocol.js").Attachment[]) => {
+  const sent = uplink.sendClientMessage(await attachPageContext({ type: lastStatus === "idle" ? "user_message" : "steer", text, context, ...(attachments?.length ? { attachments } : {}), ...(card || typed ? {} : { spoken: true as const }) }));
+
+  if (sent) recordAndBroadcastHistory(card ? { kind: "user", text, card } : { kind: "user", text, ...(attachments?.length ? { attachments } : {}), ...(context?.selection ? { context: { title: context.title, url: context.url, selection: context.selection.text } } : {}) });
 
   return sent;
 },

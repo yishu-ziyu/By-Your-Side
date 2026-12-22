@@ -32,7 +32,7 @@ import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortc
 import type { TaskReceipt, TaskActionRequest } from "../../../shared/task-actions.js";
 import DOMPurify from "dompurify";
 import { createElement as icon, ArrowUp, Square, Hand, Check, CircleAlert, Ellipsis, SquarePen, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
-import { Camera, SquareDashedMousePointer, Paperclip } from "lucide";
+import { Camera, MousePointer2, Paperclip } from "lucide";
 import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search, Trash2 } from "lucide";
 import {
   StepChain,
@@ -65,10 +65,11 @@ import { chipLabel } from "./models.js";
 import { mountReadingSettings } from "../shared/reading-settings.js";
 import { D_STATE, D_TAP } from "../shared/motion-tokens.js";
 import { AttachmentsManager } from "./attachments.js";
+import { PagePicker, pickDetail } from "./page-pick.js";
+import type { PagePick } from "../../../shared/page-pick.js";
 import { MaterialsTray, type TrayRemoval } from "./materials-tray.js";
 import { hideTabIdsInHtml } from "./tab-id-text.js";
 import { fileChip, fileMeta } from "./file-chip.js";
-import { DEFAULT_POINT_SHORTCUT, formatPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY } from "../../../shared/point-mode.js";
 import { LEAD_SESSION_ID, isLeadSession, parseServerMessage } from "../../../shared/protocol.js";
 import { checkNoteForUser, evidenceLine, mergeEvidence, nextWorkingTab, readbackKey } from "./claim-hold.js";
 import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMessage, ConversationSummary, HeldReason, ModelConnectionIdentity, ModelOption, PageContext, ServerMessage, TeamView } from "../../../shared/protocol.js";
@@ -209,6 +210,8 @@ const PLACEHOLDER_IDLE = "说说你想完成什么…";
 
 const PLACEHOLDER_NO_MODEL = "也可以先写下想做的事，连上模型后自动发…";
 
+const PLACEHOLDER_PICKING = "点网页上的一块，加到这里。Esc 退出";
+
 const PLACEHOLDER_RUNNING = "补充或改方向…";
 
 let sendShortcut: SendShortcut = DEFAULT_SEND_SHORTCUT;
@@ -307,10 +310,6 @@ app.innerHTML = `
         <span class="action-menu-item-icon" data-icon="camera"></span>
         <span class="action-menu-item-label">页面截图</span>
       </button>
-      <button type="button" role="menuitem" tabindex="-1" class="action-menu-item pressable" id="menu-action-region" title="在网页上指选表格、拉框圈图片或连点两处填表（Esc 退出）">
-        <span class="action-menu-item-icon" data-icon="region"></span>
-        <span class="action-menu-item-label">去网页指一下 <span class="action-menu-item-key" id="region-key">${formatPointShortcut(DEFAULT_POINT_SHORTCUT, navigator.platform)}</span></span>
-      </button>
       <hr />
       <div role="group" aria-labelledby="marginalia-menu-label">
       <p class="composer-menu-label" id="marginalia-menu-label" title="显示当前段落的原文或解释。">段落提示</p>
@@ -339,7 +338,8 @@ app.innerHTML = `
       <textarea id="input" rows="1" placeholder="${PLACEHOLDER_IDLE}"></textarea>
       <div id="composer-bar">
         <div id="composer-bar-inner">
-          <button id="attach-btn" class="composer-icon-btn" type="button" title="添加文件、截图或去网页指一下" aria-label="添加文件、截图或去网页指一下" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu">+</button>
+          <button id="attach-btn" class="composer-icon-btn" type="button" title="添加文件或截图" aria-label="添加文件或截图" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu">+</button>
+          <button id="pick-btn" class="composer-icon-btn" type="button" title="从网页选取" aria-label="从网页选取" aria-pressed="false"></button>
           <button id="translate-btn" class="composer-icon-btn" type="button" title="翻译这一页（⌥T），再点一次还原" aria-label="翻译这一页" aria-pressed="false"></button>
           <button id="takeover-btn" type="button" title="接管：助手暂停，由你操作页面。操作完，点「交还」。" hidden>接管</button>
           <span id="composer-spacer"></span>
@@ -398,8 +398,6 @@ const inputEl = document.getElementById("input") as HTMLTextAreaElement;
 const sendBtn = document.getElementById("send-btn") as HTMLButtonElement;
 
 sendBtn.disabled = true;
-
-document.getElementById("region-key")!.textContent = /Mac/i.test(navigator.platform) ? "⌘⇧S" : "Ctrl+Shift+S";
 
 const ghostBar = createGhostBar(document.getElementById("ghost-bar")!);
 
@@ -526,18 +524,6 @@ const attachmentsStrip = document.getElementById("attachments-strip") as HTMLEle
 const attachBtn = document.getElementById("attach-btn") as HTMLButtonElement;
 
 const attachMenu = document.getElementById("attach-menu") as HTMLElement;
-
-(() => {
-  const regionKey = document.getElementById("region-key");
-  if (!regionKey) return;
-  const apply = (raw: unknown) => {
-    regionKey.textContent = formatPointShortcut(parsePointShortcut(raw), navigator.platform);
-  };
-  void chrome.storage.local.get(POINT_SHORTCUT_KEY).then((got) => apply(got[POINT_SHORTCUT_KEY]), () => {});
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && POINT_SHORTCUT_KEY in changes) apply(changes[POINT_SHORTCUT_KEY]!.newValue);
-  });
-})();
 
 document.getElementById("composer-bar")!.addEventListener("mousedown", (event) => {
   if (event.button !== 0 || !(event.target instanceof Element) || event.target.closest("button")) return;
@@ -738,6 +724,7 @@ async function restoreDraft(id: string): Promise<void> {
 
   try {
     inputEl.value = typeof draft?.text === "string" ? draft.text : "";
+    pagePicker?.stop();
     attachments.restore(draft?.attachments ?? [], id);
     tabMentions.restore(Array.isArray(draft?.pages) ? draft.pages : []);
     pendingAsk = draft?.ask ?? null;
@@ -805,6 +792,15 @@ function updateStarterVisibility(): void {
 
 let modelConnected: boolean | null = null;
 
+let restingPlaceholder = PLACEHOLDER_IDLE;
+
+let pagePicker: PagePicker | null = null;
+
+function setPlaceholder(text = restingPlaceholder): void {
+  restingPlaceholder = text;
+  inputEl.placeholder = pagePicker?.active ? PLACEHOLDER_PICKING : text;
+}
+
 const idlePlaceholder = () => modelConnected === false ? PLACEHOLDER_NO_MODEL : PLACEHOLDER_IDLE;
 
 function paintStarterModelState(): void {
@@ -812,9 +808,7 @@ function paintStarterModelState(): void {
   app.classList.toggle("no-model", none);
   document.getElementById("starter-title")!.textContent = none ? "先连接模型" : "";
   document.getElementById("starter-sub")!.textContent = none ? "连接以后，助手就能读这个页面、整理信息、在页面上操作。" : "";
-  if (inputEl.placeholder === PLACEHOLDER_IDLE || inputEl.placeholder === PLACEHOLDER_NO_MODEL) {
-    inputEl.placeholder = idlePlaceholder();
-  }
+  if (restingPlaceholder === PLACEHOLDER_IDLE || restingPlaceholder === PLACEHOLDER_NO_MODEL) setPlaceholder(idlePlaceholder());
 }
 
 document.getElementById("starter-connect")!.onclick = () => void chrome.runtime.openOptionsPage();
@@ -1522,7 +1516,7 @@ function setPageTranslated(translated: boolean): void {
 
 steerSendBtn.onclick = () => sendInput();
 
-for (const [key, node] of [["camera", Camera], ["region", SquareDashedMousePointer], ["upload", Paperclip]] as const) {
+for (const [key, node] of [["camera", Camera], ["upload", Paperclip]] as const) {
   document.querySelector(`#attach-menu [data-icon="${key}"]`)?.replaceChildren(icon(node));
 }
 
@@ -2319,6 +2313,27 @@ toBottomBtn.onclick = () => {
 
 const USER_MSG_FILES_SHOWN = 4;
 
+function pickChip(pick: PagePick, src: string): HTMLElement {
+  const chip = document.createElement("div");
+  chip.className = "file-chip user-msg-file user-msg-pick";
+  chip.title = pick.text.slice(0, 300) || pick.title;
+  const thumb = document.createElement("img");
+  thumb.src = src;
+  thumb.alt = "";
+  const text = document.createElement("span");
+  text.className = "file-chip-text";
+  const name = document.createElement("span");
+  name.className = "file-chip-name";
+  name.textContent = pick.title;
+  const meta = document.createElement("span");
+  meta.className = "file-chip-meta";
+  meta.textContent = pickDetail(pick);
+  text.append(name, meta);
+  chip.append(thumb, text);
+
+  return chip;
+}
+
 function addUserMsg(text: string, atts?: Attachment[], requestId?: string): HTMLElement {
   const div = document.createElement("div");
   div.className = "msg user";
@@ -2340,6 +2355,8 @@ function addUserMsg(text: string, atts?: Attachment[], requestId?: string): HTML
 
         if (att.note) chip.title = att.note;
         thumbs.appendChild(chip);
+      } else if (att.pick) {
+        thumbs.appendChild(pickChip(att.pick, `data:${att.mimeType};base64,${att.dataBase64}`));
       } else if (att.type === "image") {
         const img = document.createElement("img");
         img.className = "user-msg-img-thumb";
@@ -3032,7 +3049,7 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
   }
 
   renderTaskStrip();
-  inputEl.placeholder =
+  setPlaceholder(
     teamView?.phase === "draining"
       ? PLACEHOLDER_DRAINING
       : teamView?.phase === "partial" || teamView?.phase === "restoring"
@@ -3041,7 +3058,7 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
           ? (handoffCard?.dataset.choice === "true" ? "回复你的选择，我会接着做" : handoffCard ? "做好了说一声，我接着做" : userTakeoverPlaceholder())
           : flags.composer === "running"
             ? PLACEHOLDER_RUNNING
-            : idlePlaceholder();
+            : idlePlaceholder());
 
   if (flags.userHasPage && currentRun) {
     stopLiveSeconds(currentRun);
@@ -5790,11 +5807,28 @@ attachments = new AttachmentsManager({
     }
   },
   onDisplayChanged: (scope) => {
-    if (!scope || scope === selectedConversationId) materialsTray?.sync();
+    if (scope && scope !== selectedConversationId) return;
+    materialsTray?.sync();
+    pagePicker?.sync();
   },
   onError: (errMsg) => {
     addMsg("msg error", errMsg);
   },
+});
+
+const pickBtn = document.getElementById("pick-btn") as HTMLButtonElement;
+pickBtn.append(icon(MousePointer2));
+pagePicker = new PagePicker({
+  button: pickBtn,
+  picks: () => attachments.picks(),
+  add: async (pick, dataUrl) => { await attachments.addPick(pick, dataUrl); },
+  remove: (id) => attachments.removePick(id),
+  sent: () => { for (const pick of attachments.picks()) attachments.removePick(pick.id); },
+  onActive: () => {
+    setPlaceholder();
+    inputEl.focus({ preventScroll: true });
+  },
+  onError: (message) => { addMsg("msg error", message); },
 });
 
 materialsTray = new MaterialsTray({
@@ -6095,6 +6129,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   tabMentions.clear();
   syncSteerSend();
   clearPendingAsk();
+  pagePicker?.stop();
   attachments.clear();
   autoResize();
   saveDraft();

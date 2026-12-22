@@ -10,7 +10,7 @@ import { installSonarPinpoint } from "./sonar-pinpoint.js";
 import { installMemoryMark } from "./memory-mark.js";
 import { installPhase2Bridge } from "./phase2-bridge.js";
 import { installPushToTalkKeys } from "./ptt.js";
-import { installCursorAsk } from "./cursor-ask.js";
+import { installPagePick } from "./page-pick.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
 import { extensionAlive } from "./alive.js";
 import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Sparkles, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
@@ -37,7 +37,6 @@ interface SelectionSnapshot {
   source: ReadingSource;
   range: Range | null;
   rect: DOMRect;
-  pointedBlock?: HTMLElement;
 }
 
 function selectionLocation(range: Range): string {
@@ -548,7 +547,7 @@ installPhase2Bridge();
   for (const type of ['keydown', 'keypress', 'keyup'] as const) host.addEventListener(type, event => event.stopPropagation());
   root.innerHTML = `<style>${ASK_STYLES}</style>
     <section class="surface" role="dialog" aria-label="划词阅读" hidden>
-      <div class="bar" role="toolbar" aria-label="划词"><button class="ctx" hidden></button><button class="ask" data-act="ask">问这段</button><button data-act="explain">解释</button><button data-prompt="translate">翻译</button><button class="point-more" type="button" hidden>+ 再指一处</button><span class="sep" aria-hidden="true"></span><button class="icon more" data-act="more" data-tip="更多问法" aria-label="更多问法" aria-haspopup="menu" aria-expanded="false"></button><button class="icon dismiss" data-act="dismiss" data-tip="关闭" aria-label="关闭"></button></div>
+      <div class="bar" role="toolbar" aria-label="划词"><button class="ctx" hidden></button><button class="ask" data-act="ask">问这段</button><button data-act="explain">解释</button><button data-prompt="translate">翻译</button><span class="sep" aria-hidden="true"></span><button class="icon more" data-act="more" data-tip="更多问法" aria-label="更多问法" aria-haspopup="menu" aria-expanded="false"></button><button class="icon dismiss" data-act="dismiss" data-tip="关闭" aria-label="关闭"></button></div>
       <div class="bar-tip" id="toolbar-tip" role="tooltip" hidden></div>
       <div class="deck-wrap">
         <div class="deck-back" hidden></div>
@@ -853,8 +852,8 @@ installPhase2Bridge();
       return;
     }
 
-    const live = !anchor.pointedBlock && anchor.range?.startContainer.isConnected ? anchor.range : null;
-    const r = anchor.pointedBlock?.isConnected ? anchor.pointedBlock.getBoundingClientRect() : (live ? live.getBoundingClientRect() : anchor.rect);
+    const live = anchor.range?.startContainer.isConnected ? anchor.range : null;
+    const r = live ? live.getBoundingClientRect() : anchor.rect;
     const lines = live ? [...live.getClientRects()].filter(line => line.width > 0 && line.height > 0) : [];
     const first = lines[0] ?? r;
     const last = lines.at(-1) ?? r;
@@ -897,7 +896,7 @@ installPhase2Bridge();
       return;
     }
 
-    const block = (anchor.pointedBlock?.isConnected ? anchor.pointedBlock : null) ?? contentBlockOf(anchor.range);
+    const block = contentBlockOf(anchor.range);
     const blockRect = block?.getBoundingClientRect();
     const cardWidth = surface.getBoundingClientRect().width || CARD_WIDTH;
     const roomy = !!blockRect && innerWidth - blockRect.right >= cardWidth + BESIDE_GAP + margin;
@@ -999,12 +998,6 @@ installPhase2Bridge();
 
   function highlight(): void {
     const active = voice?.target ?? snapshot;
-    if (active?.pointedBlock) {
-      highlights?.delete(highlightName);
-
-      return;
-    }
-
     const range = active?.range;
 
     if (range && HighlightClass) {
@@ -1041,7 +1034,6 @@ installPhase2Bridge();
       if (targetRect) morphGhost(root, fromRect, targetRect, kept ? '12px' : '999px');
     }
     highlights?.delete(highlightName);
-    clearPointedHighlight?.();
     candidate = null;
     dismissOnUp = false;
     liveResizedHeight = false;
@@ -1227,7 +1219,6 @@ installPhase2Bridge();
     const fitting = isCard() || !snapshot ? undefined : CONTEXT_ACTIONS.find(action => action.fits(snapshot!.source.text, judged.get(snapshot!.source.text) ?? 'none'));
     const ctx = el('.ctx');
     ctx.hidden = !fitting;
-    el('.point-more').hidden = isCard() || !snapshot?.pointedBlock;
     el('.bar').classList.toggle('has-ctx', !!fitting);
 
     if (fitting && ctx.dataset.ask !== fitting.question) {
@@ -2383,46 +2374,11 @@ installPhase2Bridge();
     hide();
     restore.hidden = true;
     notes.clear();
-    cursorAsk.close(false);
+    pagePick.close();
   };
 
-  let clearPointedHighlight: (() => void) | undefined;
-
-  const cursorAsk = installCursorAsk({
-    onSingleBlockPointed(element, text) {
-      const clipped = clipSelection(text) || text.trim().slice(0, READING_SELECTION_LIMIT);
-      if (!clipped) return false;
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      rememberDraft();
-      closeMenu();
-      report();
-      record = undefined;
-      selectionVersion++;
-      snapshot = {
-        source: {
-          text: clipped,
-          surrounding: '',
-          truncated: text.length > READING_SELECTION_LIMIT,
-          tabId: 0,
-          title: document.title,
-          url: location.href,
-        },
-        range,
-        rect: element.getBoundingClientRect(),
-        pointedBlock: element,
-      };
-      surfaceMode = "toolbar";
-      pinned = false;
-      side = null;
-      manualPos = null;
-      gesture = null;
-      render();
-      show();
-
-      return true;
-    },
-    onSelectionShortcut() {
+  const pagePick = installPagePick({
+    selectionShortcut() {
       const sel = selectionSnapshot();
       if (!sel) return false;
       snapshot = sel;
@@ -2431,13 +2387,7 @@ installPhase2Bridge();
 
       return true;
     },
-  });
-  clearPointedHighlight = () => cursorAsk.clearExternalHighlight();
-  el('.point-more').addEventListener('click', (event) => {
-    event.stopPropagation();
-    const firstBlock = snapshot?.pointedBlock ?? null;
-    hide();
-    if (firstBlock?.isConnected) cursorAsk.resumeMultiFrom(firstBlock);
+    sends: event => shouldSendOnKeydown(event, sendShortcut),
   });
 
   const onNavigateEvent = () => { queueMicrotask(navigation); };
@@ -2480,7 +2430,7 @@ installPhase2Bridge();
         input.focus();
       }
       else if (raw?.type === 'ask-hotkey') {
-        cursorAsk.openAt();
+        pagePick.open();
       }
     }
   });
