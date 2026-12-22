@@ -16,7 +16,7 @@ import { isTransientModelError, retryWhenBusy } from "../../../shared/provider-b
 import { isProviderBusyError } from "../../../shared/user-facing.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { gatedCall, gatedStream, ProviderGate, type ModelQueueWait, type QueuePurpose } from "./provider-gate.js";
-import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_PROVIDER_ID, readCustomCatalog, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
+import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
 export { fetchCustomCatalog };
 import { codexIdentity, readCodexCatalog } from "./codex-catalog.js";
 import { compactModelImages } from "./model-image-payload.js";
@@ -263,8 +263,6 @@ const STEPFUN_MODELS = ["step-3.7-flash", "step-3.5-flash-2603", "step-5-preview
 
 const STEPFUN_STEP_PLAN_BASE_URL = "https://api.stepfun.com/step_plan/v1";
 
-const OPENDESIGN_EFFORT = ["low", "high", "max"];
-
 const OPENDESIGN_MODELS: readonly CustomCatalogModel[] = [
   { id: "deepseek-v4.1-flash-1214", name: "DeepSeek V4.1 Flash 1214", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
   { id: "deepseek-v4.1-flash-eco-1214", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
@@ -378,7 +376,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
 
   function applyOpenDesignCatalog(value: unknown): void {
     const next = readCustomCatalog(value);
-    const listings = next?.models.length ? next.models : OPENDESIGN_MODELS;
+    const listings = resolveOpenDesignListings(next, OPENDESIGN_MODELS);
     models.setProvider(openAICompatible(OPENDESIGN_PROVIDER_ID, "OpenDesign", OPENDESIGN_BASE_URL, listings).provider);
   }
 

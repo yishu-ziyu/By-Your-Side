@@ -11,6 +11,7 @@ export const CUSTOM_CATALOG_KEY = "inproc_custom_catalog";
 export const OPENDESIGN_PROVIDER_ID = "opendesign";
 export const OPENDESIGN_BASE_URL = "https://amr-link.open-design.ai/v1";
 export const OPENDESIGN_CATALOG_KEY = "inproc_opendesign_catalog";
+export const OPENDESIGN_EFFORT: readonly string[] = ["low", "high", "max"];
 export const ANTIGRAVITY_ID = "antigravity";
 export const ANTIGRAVITY_CATALOG_KEY = "inproc_antigravity_catalog";
 export const ANTIGRAVITY_PORT = "antigravity-native";
@@ -72,7 +73,7 @@ export interface InprocModelConfig {
 export const CUSTOM_PROVIDER_ID = "custom";
 export const CUSTOM_ENDPOINT_ENV = "SIDEAGENT_CUSTOM_ENDPOINT";
 
-export interface CustomCatalogModel { id: string; name?: string; contextWindow?: number; images?: boolean; reasoning?: boolean; thinking?: string[] }
+export interface CustomCatalogModel { id: string; name?: string; contextWindow?: number; images?: boolean; reasoning?: boolean; thinking?: readonly string[] }
 export interface CustomCatalog { baseUrl: string; models: CustomCatalogModel[] }
 
 export function readCustomCatalog(value: unknown): CustomCatalog | null {
@@ -97,15 +98,35 @@ export function customCatalogListing(value: unknown): CustomCatalogModel | undef
   const label = [value.magpie_label, value.display_name, value.name].find((text): text is string => typeof text === "string" && text.trim().length > 0)?.trim();
   const contextWindow = [value.context_length, value.context_window].find((size): size is number => typeof size === "number" && size > 0);
   const inputs = isRecord(value.modalities) && Array.isArray(value.modalities.input) ? value.modalities.input : [];
+  const archInputs = isRecord(value.architecture) && Array.isArray(value.architecture.input_modalities) ? value.architecture.input_modalities : [];
+  const images = inputs.includes("image") || archInputs.includes("image");
+  const params = Array.isArray(value.supported_parameters) ? value.supported_parameters : [];
+  const reasoning = value.reasoning === true || value.supports_reasoning === true || params.includes("reasoning");
   const thinking = Array.isArray(value.reasoning_levels) ? value.reasoning_levels.filter((level: unknown): level is string => typeof level === "string") : [];
   return {
     id: value.id,
     ...(label && label !== value.id ? { name: label } : {}),
     ...(contextWindow ? { contextWindow } : {}),
-    ...(inputs.includes("image") ? { images: true } : {}),
-    ...(value.reasoning === true ? { reasoning: true } : {}),
+    ...(images ? { images: true } : {}),
+    ...(reasoning ? { reasoning: true } : {}),
     ...(thinking.length ? { thinking } : {}),
   };
+}
+
+export function resolveOpenDesignListings(catalog: CustomCatalog | null, fallback: readonly CustomCatalogModel[]): CustomCatalogModel[] {
+  if (!catalog?.models.length) return [...fallback];
+  const stale = catalog.models.every((item) => !item.reasoning && !item.images && !item.thinking?.length);
+  const knownById = stale ? new Map(fallback.map((item) => [item.id, item])) : undefined;
+  return catalog.models.map((item): CustomCatalogModel => {
+    const known = knownById?.get(item.id);
+    const images = item.images ?? known?.images;
+    const thinking = item.thinking?.length ? item.thinking : item.reasoning ? [...OPENDESIGN_EFFORT] : known?.thinking;
+    return {
+      ...item,
+      ...(images ? { images: true } : {}),
+      ...(thinking?.length ? { thinking } : {}),
+    };
+  });
 }
 
 export async function fetchCustomCatalog(baseUrl: string, key: string, signal?: AbortSignal): Promise<CustomCatalog> {

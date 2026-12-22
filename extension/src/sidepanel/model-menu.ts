@@ -41,7 +41,68 @@ const svg = (path: string, size = 16, stroke = 2) => `<svg width="${size}" heigh
 
 const CHEVRON = svg('<path d="m6 15 6-6 6 6"/>', 10, 2.6);
 
+const CHEVRON_RIGHT = svg('<path d="m9 6 6 6-6 6"/>', 14, 2);
+
+const RESET_ICON = svg('<path d="M4 9a8 8 0 1 1 0 6M4 4v5h5"/>', 15, 2);
+
 const CHECK = svg('<path d="M20 6 9 17l-5-5"/>', 16, 2.2);
+
+function buildPowerPanel(
+  thinking: NonNullable<ModelOption["thinking"]>,
+  level: ThinkingLevel,
+  base: ThinkingLevel | undefined,
+  onSelect: (next: ThinkingLevel) => void,
+): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "mm-power";
+  box.innerHTML = `<div class="mm-power-head"><div class="mm-power-title"><span class="mm-power-caption">思考强度</span><span class="mm-power-sep" aria-hidden="true">·</span><span class="mm-power-level"></span></div><button type="button" class="mm-power-reset" aria-label="恢复此模型默认档" title="恢复此模型默认档">${RESET_ICON}</button></div>
+    <div class="mm-power-slider"><div class="mm-power-track"><div class="mm-power-fill"></div><div class="mm-power-ticks"></div></div><span class="mm-power-knob"></span><input type="range" min="0" step="1" aria-label="思考强度"></div><div class="mm-power-scale"></div><div class="mm-power-note"></div>`;
+  const slider = box.querySelector<HTMLElement>(".mm-power-slider")!;
+  const input = slider.querySelector("input")!;
+  const scale = box.querySelector<HTMLElement>(".mm-power-scale")!;
+  const maxIndex = thinking.levels.length - 1;
+  const index = Math.max(0, thinking.levels.indexOf(level));
+  input.max = String(maxIndex);
+  const pos = (i: number) => `calc(14px + (100% - 28px) * ${i / maxIndex})`;
+  const stops = thinking.levels.map((value, n) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mm-power-stop";
+    btn.tabIndex = -1;
+    btn.style.left = pos(n);
+    btn.textContent = LEVEL[value] ?? value;
+    btn.addEventListener("click", () => { draw(n); onSelect(value); });
+    return btn;
+  });
+  scale.replaceChildren(...stops);
+  const draw = (i: number) => {
+    const value = thinking.levels[i]!;
+    input.value = String(i);
+    input.setAttribute("aria-valuetext", `${LEVEL[value]} ${value}`);
+    box.querySelector(".mm-power-level")!.textContent = LEVEL[value] ?? value;
+    slider.style.setProperty("--effort-position", pos(i));
+    slider.querySelector(".mm-power-ticks")!.replaceChildren(...thinking.levels.map((_, n) => {
+      const tick = document.createElement("i");
+      tick.classList.toggle("selected", n <= i);
+      return tick;
+    }));
+    stops.forEach((btn, n) => btn.classList.toggle("active", n === i));
+  };
+  draw(index);
+  box.querySelector(".mm-power-note")!.textContent = base && level !== base
+    ? `从${LEVEL[base]}自动升至${LEVEL[level]} · 新任务回到${LEVEL[base]}`
+    : "下次调用生效 · 按模型记住起始档";
+  input.addEventListener("input", () => draw(Number(input.value)));
+  input.addEventListener("change", () => onSelect(thinking.levels[Number(input.value)]!));
+  input.addEventListener("pointerdown", () => slider.classList.add("dragging"));
+  input.addEventListener("pointerup", () => slider.classList.remove("dragging"));
+  input.addEventListener("pointercancel", () => { slider.classList.remove("dragging"); draw(index); });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); draw(index); slider.classList.remove("dragging"); }
+    else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) event.stopPropagation();
+  });
+  return box;
+}
 
 const RING_FROM = 0.5;
 
@@ -221,51 +282,34 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   const paintMain = () => {
     const option = currentOption();
     const thinking = option?.thinking;
-    if (!option || !thinking || thinking.levels.length < 2) {
-      const entries: HTMLElement[] = firstLevel().map(mainRow);
-      if (models.length > entries.length) {
-        const more = document.createElement('button');
-        more.type = 'button'; more.className = 'mm-row mm-more'; more.setAttribute('role', 'menuitem'); more.tabIndex = -1; more.textContent = '更多模型';
-        entries.push(more);
-      }
-      const initial = entries.find((el) => el.getAttribute("aria-checked") === "true") ?? entries[0];
-      if (initial) initial.tabIndex = 0;
-      main.setAttribute("role", "menu");
-      main.setAttribute("aria-label", "切换模型");
-      main.replaceChildren(...entries);
+    const hasPower = Boolean(option && thinking && thinking.levels.length >= 2);
+    const limit = hasPower ? FIRST_LEVEL_MIN : FIRST_LEVEL_MAX;
+    const entries: HTMLElement[] = firstLevel().slice(0, limit).map(mainRow);
+    if (models.length > entries.length) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "mm-row mm-more mm-model-link";
+      more.setAttribute("role", "menuitem");
+      more.tabIndex = -1;
+      more.innerHTML = `<span class="mm-name">全部模型</span><span class="mm-chev">${CHEVRON_RIGHT}</span>`;
+      entries.push(more);
+    }
+    const initial = entries.find((el) => el.getAttribute("aria-checked") === "true") ?? entries[0];
+    if (initial) initial.tabIndex = 0;
+    const menuList = document.createElement("div");
+    menuList.className = "mm-main-list";
+    menuList.setAttribute("role", "menu");
+    menuList.setAttribute("aria-label", "切换模型");
+    menuList.replaceChildren(...entries);
+
+    if (!hasPower || !thinking) {
+      main.replaceChildren(menuList);
       return;
     }
-    main.removeAttribute("role");
-    main.removeAttribute("aria-label");
     const level = shownLevel() ?? thinking.default;
-    const index = Math.max(0, thinking.levels.indexOf(level));
     const base = actual && actual.model === current ? actual.base : baseLevel();
-    main.innerHTML = `<div class="mm-power-head"><span class="mm-power-icon" aria-hidden="true">${svg('<path d="m13.5 2.5-9 11.5h7l-1 7.5L20 10h-7l.5-7.5Z"/>',20)}</span><div class="mm-power-center"><span class="mm-power-level"></span><button type="button" class="mm-model-link mm-more"><span></span>${svg('<path d="m9 6 6 6-6 6"/>',12)}</button></div><button type="button" class="mm-power-reset" aria-label="恢复此模型默认档" title="恢复此模型默认档">${svg('<path d="M4 9a8 8 0 1 1 0 6M4 4v5h5"/>',20)}</button></div>
-      <div class="mm-power-slider"><div class="mm-power-track"><div class="mm-power-fill"></div><div class="mm-power-ticks"></div></div><span class="mm-power-knob"></span><input type="range" min="0" step="1" aria-label="思考强度"></div><div class="mm-power-note"></div>`;
-    main.querySelector('.mm-model-link span')!.textContent = displayName(option);
-    main.querySelector('.mm-model-link')!.prepend(providerModelIcon(option.provider, option.modelId, providerLabel(option.provider)));
-    const slider = main.querySelector<HTMLElement>('.mm-power-slider')!;
-    const input = slider.querySelector('input')!;
-    input.max = String(thinking.levels.length - 1);
-    const draw = (i: number) => {
-      const value = thinking.levels[i]!;
-      input.value = String(i);
-      input.setAttribute('aria-valuetext',`${LEVEL[value]} ${value}`);
-      main.querySelector('.mm-power-level')!.textContent = LEVEL[value] ?? value;
-      slider.style.setProperty('--effort-position',`calc(14px + (100% - 28px) * ${i/(thinking.levels.length-1)})`);
-      slider.querySelector('.mm-power-ticks')!.replaceChildren(...thinking.levels.map((_,n)=>{const tick=document.createElement('i');tick.classList.toggle('selected',n<=i);return tick;}));
-    };
-    draw(index);
-    main.querySelector('.mm-power-note')!.textContent = base && level !== base ? `从${LEVEL[base]}自动升至${LEVEL[level]} · 新任务回到${LEVEL[base]}` : '下次调用生效 · 按模型记住起始档';
-    input.addEventListener('input', () => draw(Number(input.value)));
-    input.addEventListener('change', () => setLevel(thinking.levels[Number(input.value)]!));
-    input.addEventListener('pointerdown', () => slider.classList.add('dragging'));
-    input.addEventListener('pointerup', () => slider.classList.remove('dragging'));
-    input.addEventListener('pointercancel', () => {slider.classList.remove('dragging');draw(index);});
-    input.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();draw(index);slider.classList.remove('dragging');}
-      else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key)) event.stopPropagation();
-    });
+    const power = buildPowerPanel(thinking, level, base, (next) => setLevel(next));
+    main.replaceChildren(power, document.createElement("hr"), menuList);
   };
 
   const listRow = (m: ModelOption, index: number) => {
@@ -444,12 +488,15 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     if (on) showPop(false);
 
     if (on && viaKeyboard) {
-      const items = rows();
-      if (items.length) {
-        const checked = items.findIndex((el) => el.getAttribute("aria-checked") === "true");
-        highlight(checked >= 0 ? checked : 0, true, true);
+      const sliderInput = main.querySelector<HTMLInputElement>(".mm-power-slider input");
+      if (sliderInput) {
+        sliderInput.focus({ preventScroll: true });
       } else {
-        main.querySelector<HTMLInputElement>(".mm-power-slider input")?.focus({ preventScroll: true });
+        const items = rows();
+        if (items.length) {
+          const checked = items.findIndex((el) => el.getAttribute("aria-checked") === "true");
+          highlight(checked >= 0 ? checked : 0, true, true);
+        }
       }
     }
 
@@ -578,9 +625,9 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   });
 
   document.addEventListener("click", (event) => {
-    const target = event.target as Node;
+    const path = event.composedPath();
 
-    if (isOpen() && !menu.contains(target) && !chip.contains(target) && !rail.contains(target)) open(false);
+    if (isOpen() && !path.includes(menu) && !path.includes(chip) && !path.includes(rail)) open(false);
   });
 
   const repaint = () => {

@@ -300,6 +300,9 @@ export class ConversationManager {
   }
 
   continuationEnabled: () => boolean = () => false;
+  async refreshCatalogModels(): Promise<void> {
+    await Promise.all([...this.entries.values()].map((entry) => entry.runtime.session.refreshModel()));
+  }
   private readonly observers = new Map<string, TaskContinuationObserver>();
   private async saveContinuation(id: string): Promise<void> {
     const entry = this.entries.get(id);

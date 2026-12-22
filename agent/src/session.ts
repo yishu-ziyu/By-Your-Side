@@ -1433,6 +1433,17 @@ if(required.includes(key))candidates.set(key,attachment);
     this.emitThinkingLevel();
   }
 
+  async refreshModel(): Promise<void> {
+    const current = this.session?.model;
+    if (!this.session || !this.modelRuntime || !current) return;
+    const latest = this.modelRuntime.getModel(current.provider, current.id);
+    if (!latest) return;
+    const sig = (m: typeof current) => JSON.stringify({ r: m.reasoning, t: m.thinkingLevelMap, i: m.input, c: m.contextWindow });
+    if (sig(current) === sig(latest)) return;
+    await this.session.setModel(latest);
+    this.emitThinkingLevel();
+  }
+
   isStreaming(): boolean {
     return !!this.displayWork || (this.session?.isStreaming ?? false) || this.starting !== null;
   }
