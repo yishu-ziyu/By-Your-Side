@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { chromeMajor } from "../chrome-for-testing.mts";
 import { REPO, launchRealPath, requireHeadless, until } from "./harness.mts";
 
 requireHeadless();
@@ -12,7 +13,7 @@ let result: Record<string, unknown> = {};
 try {
   rp = await launchRealPath({ unpackedViaCdp: true });
   const browser = rp.browser;
-  if (!browser.includes("155.")) throw new Error(`不是 Chrome 155：${browser}`);
+  if (chromeMajor(browser) < 155) throw new Error(`需要 Chrome 155 或更新版本：${browser}`);
   let target = (await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/settings.html#data` })).targetId as string;
   let settings = await rp.attach(target);
   await until(() => rp!.evaluate(settings, '!!document.querySelector("#memory-backup-status")').catch(() => false), 30_000, "设置就绪");
