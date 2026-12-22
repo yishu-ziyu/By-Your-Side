@@ -32,6 +32,7 @@ export interface AgentLoop extends Pick<
   warmPromptCache?(next: { toolNames: readonly string[]; systemPrompt: (base: string) => string }): Promise<"sent" | "skipped" | "aborted" | "error">;
   readonly keepsRunAfterDisconnect?: boolean;
   interruptText?(): boolean;
+  showsPageText?(text: string): boolean;
 }
 
 export interface ModelCallUsage { input: number; output: number; cacheRead: number; cacheWrite: number }
@@ -66,10 +67,6 @@ export interface ModelQueueOptions {
 
 export function userWaiting<T extends object>(options: T): T & ModelQueueOptions {
   return { ...options, userWaiting: true };
-}
-
-export function forJob<T extends object>(job: string, options: T): T & ModelQueueOptions {
-  return { ...options, job };
 }
 
 export class RunNotStarted extends Error {
@@ -128,6 +125,7 @@ class FailoverLoop implements AgentLoop {
     if (!this.inner.replaceHistory) throw new Error("当前会话不支持修改记录。");
     await this.inner.replaceHistory(turns, windowStart);
   }
+  showsPageText(text: string) { return this.inner.showsPageText?.(text) ?? true; }
   flushPersistence() { return this.inner.flushPersistence?.() ?? Promise.resolve(); }
   get model() { return this.inner.model; }
 

@@ -53,7 +53,8 @@ import type {DeliveryStreamDecision} from './voice-turn.js';
 import type { AgentToolResult, ExtensionFactory, ModelRuntime, SessionManager, PromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isJsonObject, isParamRejection, lowestEffort, parseJsonReply, SideCallError, sideJudgment, type RejectedEfforts, type SideCallHost } from "./side-judgment.js";
 import { MainEffort, restingEffort, thinkingChoice } from "./main-effort.js";
-import { forJob, RunNotStarted, userWaiting, withModelFailover, type AgentLoop, type ModelPort } from "./agent-loop.js";
+import { forJob } from "./model-job.js";
+import { RunNotStarted, userWaiting, withModelFailover, type AgentLoop, type ModelPort } from "./agent-loop.js";
 import { PiSessionPersistence } from "./pi-session-persistence.js";
 import type { SessionLogPort } from "./session-log.js";
 import { earlierResultContent } from "./context-fit.js";
@@ -88,6 +89,8 @@ import type { TaskHistoryStore } from "./task-history.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
+import { harnessFlag } from "../../shared/harness-flags.js";
+import { treeBesideText } from "./page-tree.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
 import { LearnedOperationStore, embedsValue, learnedOperationHint, runLearnedOperation, validateLearnedCandidate, type LearnedOperationRuntime } from "./learned-operations.js";
@@ -546,6 +549,10 @@ export class BrowserAgentSession {
   private clearTransientPhase(): void {
     if (this.runPhase.kind !== "goal_repair" && this.runPhase.kind !== "in_run_guard") return;
     this.runPhase = this.runPhase.returnPhase === "source_preparation" ? { kind: "source_preparation" } : { kind: "normal" };
+  }
+
+  private alreadyShown(digest: string, observation: string): boolean {
+    return this.deliveredObservationDigests.has(digest) && this.session?.showsPageText?.(observation) !== false;
   }
 
   private hydrateObservationDigests(): void {
@@ -1359,9 +1366,10 @@ if(required.includes(key))candidates.set(key,attachment);
     const legacyPending = snapshot?.results?.some(item => !item.id.startsWith(AUTO_RESULT_ID_PREFIX)
       && (item.status === 'pending' || item.status === 'blocked'));
 
-    const automaticResults = !!snapshot?.runId && !!snapshot.goalPlan && !snapshot.restartRecovery && !legacyPending;
+    // WHY: tools and instructions lead every request; offering this tool on and off (chat turns clear the goal plan) resends the whole conversation uncached.
+    const manualResults = !!snapshot?.restartRecovery || !!legacyPending;
     this.session.setActiveToolsByName(
-      this.permittedToolNames.filter(name => !automaticResults || name !== 'record_task_results'),
+      this.permittedToolNames.filter(name => manualResults || name !== 'record_task_results'),
     );
   }
 
@@ -1994,14 +2002,14 @@ return;}
         this.isSourcePreparationOnly && '[SOURCE NOT READY] The full source is not available. The host permits only same-page reading and wait_for_condition. If the user requested waiting for future results, register an independently checkable condition and end this fragment. Do not analyze, mark or deliver a final answer until the source is ready. If waiting was not authorized, explain that the source is unavailable.',
         text && (total > text.length ? `${citedText}\n[This is the first ${text.length} of ${total} characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part. Source catalog: unavailable for this partial read; read_element on the complete intended source registers source IDs.]` : citedText),
         text && !this.isSourcePreparationOnly && mainLinks,
-        ax && `${text ? "[Accessibility tree of the same page, with element refs]\n" : ""}${clip(ax, "Accessibility tree")}`,
+        ax && treeBesideText(ax, text, value => clip(value, "Accessibility tree")),
       ].filter(Boolean).join("\n\n");
 
       this.noProgressPolicy?.seedObserved(body);
       const observation = freshPageObservationText(context, body, text ? (ax ? "both" : "text") : "tree", role);
       this.hydrateObservationDigests();
       const digest = observationDigest(observation);
-      const repeat = this.deliveredObservationDigests.has(digest);
+      const repeat = this.alreadyShown(digest, observation);
       if (!repeat) this.deliveredObservationDigests.add(digest);
       this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, chars: body.length, mainText: text.length, tree: ax.length, repeat });
 
@@ -3968,7 +3976,8 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       emit(continuing);
       this.callbacks.setStatus('running');
       flushChecks({ attempt, progressVersion: this.noProgressPolicy?.progressVersion ?? 0 });
-      this.mainEffort.raise(session.model, "goal_unfinished");
+      // WHY: another effort level drops the provider's cache for the whole conversation, and rewriting an answer needs no deeper thinking.
+      if (!harnessFlag("steadyRewriteEffort") || (verdict.repair !== "ask_user" && verdict.verificationSubject !== "answer")) this.mainEffort.raise(session.model, "goal_unfinished");
       this.deliveredResultThisRun = false;
       const repair = this.enterTransientPhase("goal_repair");
       void session.prompt(continuation.prompt)

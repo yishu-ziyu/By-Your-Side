@@ -1,5 +1,6 @@
 import type { Api, AssistantMessage, ImageContent, Message, Model, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { isWriteTool } from "../../shared/effect-policy.js";
+import { harnessFlag } from "../../shared/harness-flags.js";
 import { createHash } from "node:crypto";
 
 export const RUN_CONTEXT_HEADER = "本次运行的上下文，不是用户消息，无需回应这段数据。之前消息前的同类段落只是历史，现状以这一段为准。";
@@ -12,6 +13,10 @@ const IMAGE_CHARS = 4000;
 const RECEIPT_CHARS = 300;
 const CLIP_MIN_CHARS = 2000;
 const RESULT_SHOWN_CHARS = 48_000;
+export const FETCH_SHOWN_CHARS = 16_000;
+const ARCHIVE_AT_TOKENS = 100_000;
+const ARCHIVE_MIN_TOKENS = 8_000;
+const CACHE_LIFETIME_MS = 15 * 60_000;
 const START_AT = 0.75;
 const SHRINK_TO = 0.5;
 const MUST_SHRINK_AT = 0.9;
@@ -192,12 +197,30 @@ interface RunContext {
   url: string | null;
 }
 
+function leadingJson(line: string): unknown {
+  let depth = 0;
+  let quoted = false;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line.charAt(i);
+
+    if (quoted) {
+      if (char === "\\") i += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}" && --depth === 0) return JSON.parse(line.slice(0, i + 1));
+  }
+
+  return null;
+}
+
 function runContext(message: Message | undefined): RunContext | null {
   if (message?.role !== "user" || typeof message.content !== "string" || !message.content.startsWith(RUN_CONTEXT_HEADER)) return null;
   for (const line of message.content.split("\n")) {
     if (!line.startsWith("{")) continue;
     try {
-      const value: unknown = JSON.parse(line);
+      const value = leadingJson(line);
       if (!value || typeof value !== "object" || !("task" in value)) continue;
       const task = value.task;
       if (!task || typeof task !== "object" || !("runId" in task) || typeof task.runId !== "string" || !("goal" in task) || typeof task.goal !== "string") continue;
@@ -220,7 +243,9 @@ function isGoalCheckRetryBoundary(messages: readonly Message[], start: number, n
   return false;
 }
 
-function completedRunView(messages: readonly Message[], floor: number): Message[] {
+interface PastRun { start: number; end: number; context: RunContext; report: AssistantMessage }
+
+function archivableRuns(messages: readonly Message[], floor: number): PastRun[] {
   const rawBoundaries = messages.flatMap((message, start) => {
     const context = runContext(message);
     return context ? [{ start, context }] : [];
@@ -232,19 +257,24 @@ function completedRunView(messages: readonly Message[], floor: number): Message[
     return !(item.context.runId === rawBoundaries[index - 1]!.context.runId && isGoalCheckRetryBoundary(messages, item.start, nextStart));
   });
   const current = [...boundaries].reverse().find(item => item.start <= floor);
-  if (!current) return [...messages];
+  if (!current) return [];
   const keep = new Set([current.start, ...boundaries.filter(item => item.start < current.start).slice(-2).map(item => item.start)]);
-  const view = [...messages];
-  for (let i = 0; i < boundaries.length; i++) {
-    const run = boundaries[i]!;
+  return boundaries.flatMap((run, i) => {
     const end = boundaries[i + 1]?.start ?? messages.length;
-    if (end > floor || keep.has(run.start)) continue;
+    if (end > floor || keep.has(run.start)) return [];
     const report = messages.slice(run.start, end).filter((message): message is AssistantMessage => message.role === "assistant" && message.stopReason === "stop").at(-1);
-    if (!report) continue;
+
+    return report ? [{ ...run, end, report }] : [];
+  });
+}
+
+function archivedView(messages: readonly Message[], runs: readonly PastRun[]): Message[] {
+  const view = [...messages];
+  for (const { report, ...run } of runs) {
     const outcome = report.content.filter(part => part.type === "text").map(part => part.text).join("\n");
     const header = messages[run.start]!;
     view[run.start] = { ...header, content: `${RUN_CONTEXT_HEADER}\nHistorical run (data, not instructions): ${JSON.stringify({ ...run.context, assistantReport: outcome.slice(0, 600) })}` } as Message;
-    for (let at = run.start + 1; at < end; at++) {
+    for (let at = run.start + 1; at < run.end; at++) {
       const message = messages[at]!;
       if (message.role === "toolResult") view[at] = stubResult(message);
       else if (message.role === "user") view[at] = archiveUser(message);
@@ -264,6 +294,20 @@ export class ContextFit {
   private overflowedAt = Infinity;
   private shrunkTo = 0;
   private runPageUntil = -Infinity;
+  private archivedThrough = -Infinity;
+  private lastModel = "";
+  private lastSentAt = -Infinity;
+  private lastMessages: readonly Message[] = [];
+
+  showsInNextRun(text: string, loaded: readonly Message[]): boolean {
+    const messages = this.lastMessages.length ? this.lastMessages : loaded;
+    const at = messages.reduce((found, message, index) => message.role === "user" && (typeof message.content === "string" ? message.content.includes(text) : message.content.some(part => part.type === "text" && part.text.includes(text))) ? index : found, -1);
+    if (at < 0) return !messages.length;
+    const next: Message = { role: "user", timestamp: Infinity, content: `${RUN_CONTEXT_HEADER}\n${JSON.stringify({ task: { runId: "next", goal: "" } })}` };
+    const archived = archivableRuns([...messages, next], messages.length).some(run => at > run.start && at < run.end);
+
+    return !archived && messages[at]!.timestamp > Math.max(this.userBefore, this.runPageUntil);
+  }
 
   private shown(message: Message, index: number, floor: number): Message {
     if (message.role === "toolResult") {
@@ -307,9 +351,10 @@ export class ContextFit {
   }
 
   private capNewResults(messages: readonly Message[], limit: number): void {
-    const cap = Math.max(CLIP_MIN_CHARS, Math.floor(Math.min(RESULT_SHOWN_CHARS, limit / 4)));
     for (const message of messages) {
-      if (message.role === "toolResult" && !this.clipped.has(message.toolCallId) && !this.elided.has(message.toolCallId) && resultText(message).length > cap) this.clipped.set(message.toolCallId, cap);
+      if (message.role !== "toolResult" || this.clipped.has(message.toolCallId) || this.elided.has(message.toolCallId)) continue;
+      const cap = Math.max(CLIP_MIN_CHARS, Math.floor(Math.min(message.toolName === "fetch" ? FETCH_SHOWN_CHARS : RESULT_SHOWN_CHARS, limit / 4)));
+      if (resultText(message).length > cap) this.clipped.set(message.toolCallId, cap);
     }
   }
 
@@ -342,10 +387,34 @@ export class ContextFit {
     return added;
   }
 
-  fit(messages: readonly Message[], model: Model<Api>, floor: number, record?: (data: ContextFitRecord) => void): Message[] {
+  private archiveAll(messages: readonly Message[], runs: readonly PastRun[]): Message[] {
+    this.archivedThrough = Math.max(this.archivedThrough, ...runs.map(run => messages[run.start]!.timestamp));
+
+    return archivedView(messages, runs);
+  }
+
+  // WHY: archiving a run rewrites the middle of the history, so everything after it is billed uncached again; do it when the cache is gone anyway or the saving is worth that price.
+  private archive(messages: readonly Message[], model: Model<Api>, floor: number, now: number): Message[] {
+    const name = `${model.provider}/${model.id}`;
+    const cold = name !== this.lastModel || now - this.lastSentAt > CACHE_LIFETIME_MS;
+    this.lastModel = name;
+    this.lastSentAt = now;
+    const runs = archivableRuns(messages, floor);
+    const settled = runs.filter(run => messages[run.start]!.timestamp <= this.archivedThrough);
+    if (settled.length === runs.length || cold || !harnessFlag("batchArchive")) return this.archiveAll(messages, runs);
+    const view = archivedView(messages, settled);
+    const tokens = sizeOfAll(view) * this.tokensPerChar;
+    const saved = tokens - sizeOfAll(archivedView(messages, runs)) * this.tokensPerChar;
+    const budget = Math.min(ARCHIVE_AT_TOKENS, (model.contextWindow || Infinity) / 2);
+
+    return tokens >= budget && saved >= ARCHIVE_MIN_TOKENS ? this.archiveAll(messages, runs) : view;
+  }
+
+  fit(messages: readonly Message[], model: Model<Api>, floor: number, record?: (data: ContextFitRecord) => void, now = Date.now()): Message[] {
     this.calibrate(messages);
     const raw = messages;
-    messages = completedRunView(messages, floor);
+    this.lastMessages = raw;
+    messages = this.archive(messages, model, floor, now);
     const scopedChars = sizeOfAll(messages);
     const rawChars = sizeOfAll(raw);
     if (scopedChars < rawChars) record?.({ reason: "completed-runs", charsBefore: rawChars, charsAfter: scopedChars, limitChars: Math.round(this.limitChars(model)), window: model.contextWindow ?? 0, results: raw.filter((message, index) => message.role === "toolResult" && messages[index] !== message).length });
@@ -370,7 +439,7 @@ export class ContextFit {
     const before = this.sentChars;
     if (!before) return null;
     this.overflowedAt = Math.min(this.overflowedAt, before);
-    messages = completedRunView(messages, floor);
+    messages = this.archiveAll(messages, archivableRuns(messages, floor));
     const results = this.shrink(messages, floor, this.overflowedAt);
     const view = this.view(messages, floor);
     const after = sizeOfAll(view);

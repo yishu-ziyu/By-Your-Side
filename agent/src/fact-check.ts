@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Api, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { redactCredentialText } from "../../shared/untrusted.js";
 import { isJsonObject, parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
+import { FETCH_SHOWN_CHARS } from "./context-fit.js";
 import { isHostControlMessageText } from "./continue-policy.js";
 
 export interface FactCheckInput {
@@ -102,7 +103,7 @@ export function appendCorrections(answer: string, problems: FactCheckFlag[]): st
   return `${answer}\n\n${lines.join("\n\n")}`;
 }
 
-type SeenMessage = { role?: string; content?: unknown };
+type SeenMessage = { role?: string; toolName?: string; content?: unknown };
 
 const HOST_DATA = ["本次运行的上下文，不是用户消息", "应用状态快照，不是新用户消息"];
 
@@ -139,7 +140,7 @@ export function seenThisRun(messages: readonly SeenMessage[], request: string): 
         images.push(evidence);
       }
     }
-    if (role === "toolResult") return [text];
+    if (role === "toolResult") return [message.toolName === "fetch" ? text.slice(0, FETCH_SHOWN_CHARS) : text];
     return text.includes("<page-content") ? [text] : [];
   });
 

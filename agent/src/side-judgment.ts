@@ -2,7 +2,8 @@ import { isRecord } from "../../shared/record.js";
 import type { Api, AssistantMessage, ImageContent, Model, ModelThinkingLevel, SimpleStreamOptions, TextContent } from "@earendil-works/pi-ai";
 import { thinkingProfile } from "../../shared/model-capabilities.js";
 import { GOAL_CHECK_FORMAT_SUFFIX } from "../../shared/trace-sanitize.js";
-import { forJob, type ModelPort } from "./agent-loop.js";
+import type { ModelPort } from "./agent-loop.js";
+import { forJob } from "./model-job.js";
 
 type SideFailureReason = "rejected_params" | "bad_format" | "timeout" | "provider_error" | "cancelled";
 

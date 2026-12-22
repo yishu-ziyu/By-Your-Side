@@ -10,7 +10,8 @@ import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStora
 import type { AgentSessionEvent, AgentSessionEventListener, PromptOptions, SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { USER_WAIT_ABORTED_RESULT_TEXT, isAbortableUserWaitTool } from "../../shared/effect-policy.js";
 import { guideResultForModel } from "./rpc.js";
-import { forJob, RunNotStarted, type AgentLoop, type HistoryMessage } from "./agent-loop.js";
+import { forJob } from "./model-job.js";
+import { RunNotStarted, type AgentLoop, type HistoryMessage } from "./agent-loop.js";
 import { ExtensionHost, OBSERVED_EVENTS, type HookArgs, type HookMessage } from "./extension-host.js";
 import type { ModelRequestObservation } from "./model-request-trace.js";
 import { ContextFit, RUN_CONTEXT_HEADER } from "./context-fit.js";
@@ -170,6 +171,8 @@ export class DurableAgentLoop implements AgentLoop {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
+
+  showsPageText(text: string): boolean { return this.contextFit.showsInNextRun(text, this.messages as Message[]); }
 
   async flushPersistence(): Promise<void> { await this.options.persistence?.flush(); }
 

@@ -1,4 +1,5 @@
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+import { harnessFlag } from "../../shared/harness-flags.js";
 import { firstEventTimeout, hedgeAfter } from "../../shared/model-capabilities.js";
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type Model, type ModelThinkingLevel, type StreamOptions } from "@earendil-works/pi-ai";
 import type { ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -49,8 +50,23 @@ export function streamThrough(models: ModelPort, observe: (context: Parameters<S
       await options?.onResponse?.(response, responseModel);
     };
 
-    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_TIMEOUT_MS, hedgeAfter(model) ?? MODEL_HEDGE_MS, (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge);
+    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_TIMEOUT_MS, hedgeDelay(model), (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge);
   }) as StreamFn;
+}
+
+const HEDGE_PATIENT_MS = 10_000;
+const HEDGE_WASTED_BEFORE_PATIENT = 3;
+const wastedHedges = new Map<string, number>();
+
+export function noteHedge(model: string, winner: "first" | "hedge" | "none"): void {
+  if (winner === "first") wastedHedges.set(model, (wastedHedges.get(model) ?? 0) + 1);
+  else wastedHedges.delete(model);
+}
+
+export function hedgeDelay(model: Pick<Model<Api>, "provider" | "id">): number {
+  const wasted = wastedHedges.get(`${model.provider}/${model.id}`) ?? 0;
+
+  return hedgeAfter(model) ?? (harnessFlag("adaptiveHedge") && wasted >= HEDGE_WASTED_BEFORE_PATIENT ? HEDGE_PATIENT_MS : MODEL_HEDGE_MS);
 }
 
 export type ModelHedgeRecord =
@@ -95,8 +111,11 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     out.end();
 
     if (attempts.length > 1) {
+      const won = winner ? (winner.hedge ? "hedge" : "first") : "none";
+      noteHedge(name, won);
+
       try {
-        onHedge?.({ type: "model_hedge_winner", model: name, winner: winner ? (winner.hedge ? "hedge" : "first") : "none", firstEventMs: wonAt === null ? null : wonAt - sentAt, ...(hedgeError === undefined ? {} : { hedgeError }) });
+        onHedge?.({ type: "model_hedge_winner", model: name, winner: won, firstEventMs: wonAt === null ? null : wonAt - sentAt, ...(hedgeError === undefined ? {} : { hedgeError }) });
       } catch {  }
     }
   };

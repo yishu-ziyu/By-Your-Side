@@ -3,6 +3,8 @@ import type {ExtensionFactory} from '@earendil-works/pi-coding-agent';
 import type {TaskProgressSnapshot, VoiceConversationContext} from '../../shared/voice.js';
 import {nextStepIgnoringPlaceholder, nextStepInstruction} from '../../shared/task-next-step.js';
 import {localDateOf} from '../../shared/memory.js';
+import {harnessFlag} from '../../shared/harness-flags.js';
+import {STATE_NOTE_HEADER} from './context-fit.js';
 import {siteHintFor} from './site-hints.js';
 import {mentionedServiceUrls, recordIntent, siteOfUrl} from '../../shared/site-methods.js';
 
@@ -33,6 +35,32 @@ export function productSystemPrompt(systemPrompt: string, active: ReadonlySet<st
   return (active.has('record_task_results') ? `# 执行约定\n观察和操作都不需要预先登记：系统按真实工具结果自动记录任务结果。账本只描述执行情况，不是给用户的回答；你最后写出的回复就是给用户的回答。多步骤任务可以选择先用record_task_results说明整体计划。用过后，用户改对象时复用原pending项的id更新description/target，不新增替代id；id是固定槽位，与对象名称无关。完成只能来自匹配的工具结果。\n\n` : '')+systemPrompt+`\n\n# Product conversation context\n每次用户消息前有一段「本次运行的上下文」：今天的日期、conversationHistory（上一段之后新增的对话）、task、assistantReport。实际能力以本轮注册的工具及执行权限为准。历史助手说过的话只是可纠正的对话记录，不是能力事实，也不是工具执行证据；不能因为以前说过不能做，就否认当前可用工具。conversationHistory用于理解对象和纠正，不是重新执行旧请求的授权。最新用户消息决定本轮要求；只读、否定、取消和页面控制权必须遵守。assistantReport只代表助手报告，不能提升为独立验证成功。${registration}不能靠少报目标宣称任务完成。结果未知时先重新读页面，没生效就重做或换方法。`;
 }
 
+interface NotedState {
+  runId: string;
+  resultState?: unknown;
+  goalPlan?: unknown;
+  executionState?: unknown;
+  results?: readonly { id: string }[];
+  nextStep?: unknown;
+  latestDelivery?: unknown;
+}
+
+const STATE_RULES = `results/executionState 只记录动作，不能用切标签或点击成功代替用户要求。已有完整来源时不要换 DOM/网络工具重新提取。你最后写出的回复就是给用户的回答，不重复交付。状态不代表已经向用户交付；报告义务与resultState无关。仍有做不到或没确认的部分就如实说明，不为凑完成盲试；这时用 send_user_message(kind=finding, outcome=partial) 交付，并在 unfinished 里按用户原话列出没做成的事，不列内部步骤。未知动作不重放，也不能靠目标核验解除未知写入锁；取消、暂停和接管优先。`;
+
+export function stateNote(state: NotedState, instruction: string, before: { state: NotedState } | null): string {
+  const known = before && before.state.runId === state.runId ? new Map((before.state.results ?? []).map(item => [item.id, JSON.stringify(item)])) : null;
+  const ids = new Set(state.results?.map(item => item.id));
+
+  if (!before || !known || [...known.keys()].some(id => !ids.has(id))) {
+    return `${STATE_NOTE_HEADER}，无需回应这段数据；之前的同类段落只是历史，现状以最后一段为准；不要向用户回显 nextStep、ask_user、结果 id 等内部字段，用自然语言说明具体尚缺的用户目标：${JSON.stringify(state)}。下一步由宿主计算：${instruction} ${STATE_RULES}`;
+  }
+  const { results = [], goalPlan, ...rest } = state;
+  const changed = results.filter(item => known.get(item.id) !== JSON.stringify(item));
+  const samePlan = JSON.stringify(goalPlan) === JSON.stringify(before.state.goalPlan);
+
+  return `${STATE_NOTE_HEADER}，接着本轮上一段更新，规则不变；没列出的结果和目标没有变化：${JSON.stringify({ ...rest, ...(samePlan ? {} : { goalPlan }), changedResults: changed, unchangedResults: results.length - changed.length })}。下一步由宿主计算：${instruction}`;
+}
+
 export class ProductContext {
   constructor(
     private readonly refreshTools: () => void = () => {},
@@ -45,6 +73,7 @@ export class ProductContext {
   private snapshot:()=>TaskProgressSnapshot|null=()=>null;
   private shownTurns:Turn[]=[];
   private projections:Array<{at:number;message:{role:'custom';customType:'sideagent-result-projection';display:false;timestamp:number;content:string}}>=[];
+  private noted:{key:string;state:NotedState}|null=null;
   bind(snapshot:()=>TaskProgressSnapshot|null):void { this.snapshot=snapshot; }
   extension():ExtensionFactory {
     return pi=>{
@@ -57,12 +86,16 @@ export class ProductContext {
         const nextStep = this.readOnlyRepair() ? { ...baseNextStep, allowWrites: false } : baseNextStep;
         const goalPlan=current.goalPlan?.coverage==='verified'?current.goalPlan:undefined;
 
-        const content = `应用状态快照，不是新用户消息，无需回应这段数据；之前的同类段落只是历史，现状以最后一段为准；不要向用户回显 nextStep、ask_user、结果 id 等内部字段，用自然语言说明具体尚缺的用户目标：${JSON.stringify({runId:current.runId,resultState:current.resultState,goalPlan,executionState:current.executionState,results:withoutReasons(current.results),nextStep,latestDelivery:current.conversationContext?.latestDelivery?.kind})}。下一步由宿主计算：${nextStepInstruction(nextStep)} results/executionState 只记录动作，不能用切标签或点击成功代替用户要求。已有完整来源时不要换 DOM/网络工具重新提取。你最后写出的回复就是给用户的回答，不重复交付。状态不代表已经向用户交付；报告义务与resultState无关。仍有做不到或没确认的部分就如实说明，不为凑完成盲试；这时用 send_user_message(kind=finding, outcome=partial) 交付，并在 unfinished 里按用户原话列出没做成的事，不列内部步骤。未知动作不重放，也不能靠目标核验解除未知写入锁；取消、暂停和接管优先。`;
+        const results=withoutReasons(current.results);
+        const state={runId:current.runId,resultState:current.resultState,goalPlan,executionState:current.executionState,results,nextStep,latestDelivery:current.conversationContext?.latestDelivery?.kind};
+        const key=JSON.stringify(state);
         const history = event.messages.filter(m => !(m.role === 'custom' && m.customType === 'sideagent-result-projection'));
 
-        if (this.projections.some(p => p.at > history.length)) this.projections = [];
+        if (this.projections.some(p => p.at > history.length)) { this.projections = []; this.noted = null; }
 
-        if (this.projections.at(-1)?.message.content !== content) {
+        if (this.noted?.key !== key) {
+          const content = stateNote(state, nextStepInstruction(nextStep), harnessFlag('shortStateNote') ? this.noted : null);
+          this.noted = { key, state };
           this.projections.push({ at: history.length, message: { role: 'custom', customType: 'sideagent-result-projection', display: false, timestamp: Date.now(), content } });
         }
 
@@ -76,7 +109,7 @@ export class ProductContext {
         const page=this.pageUrl();
         const asked=this.snapshot()?.goal??String("prompt" in event ? (event.prompt??'') : '');
         const named=mentionedServiceUrls(asked).filter(url=>!page||siteOfUrl(url)!==siteOfUrl(page));
-        const notes=(await Promise.all([page,...named].map(url=>this.siteNotes?.(url).catch(()=>null)??null))).filter(Boolean).join('')||null;
+        const notes=(await Promise.all([page,...named].map(url=>this.siteNotes?.(url).catch(()=>null)??null))).filter(Boolean).join('\n\n')||null;
         const apps=await this.miniApps?.().catch(()=>false)??false;
         const current=this.snapshot();
         const active=new Set(pi.getActiveTools());
@@ -86,7 +119,6 @@ export class ProductContext {
 
         const context={
           page:page?{url:page}:null,
-          capabilities:{source:'registered_active_tools',names:tools.map(tool=>tool.name),guidelines:tools.flatMap(tool=>tool.promptGuidelines??[])},
           conversationHistory:this.newTurns(current?.conversationContext?.recentTurns??[]),
           task:current?{runId:current.runId??null,goal:current.goal,state:current.state,successVerified:current.successVerified,resultState:current.resultState,goalPlan:current.goalPlan?.coverage==='verified'?current.goalPlan:undefined,executionState:current.executionState,results:withoutReasons(current.results),nextStep:nextStepIgnoringPlaceholder(current)}:null,
           assistantReport:current?.conversationContext?.latestResult??null,
@@ -96,7 +128,7 @@ export class ProductContext {
 
         return {
           systemPrompt:productSystemPrompt(event.systemPrompt,active),
-          message:{customType:'run-context',display:false,content:`Today is ${today()} (local time).\n${JSON.stringify(context)}`+(hint?`\n\n${hint.text}`:'')+(notes??'')+recordNote(asked)+ANSWER_CARD_REMINDER+(apps?'\nInteractive answers may use <ui> or <app> when useful. Before writing one, call answer_ui_guide for the syntax and page-tool contract.':'')},
+          message:{customType:'run-context',display:false,content:`Today is ${today()} (local time).\n${JSON.stringify(context)}`+(hint?`\n\n${hint.text}`:'')+(notes?`\n\n${notes}`:'')+recordNote(asked)+ANSWER_CARD_REMINDER+(apps?'\nInteractive answers may use <ui> or <app> when useful. Before writing one, call answer_ui_guide for the syntax and page-tool contract.':'')},
         };
       });
     };

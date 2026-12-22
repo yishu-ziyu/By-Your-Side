@@ -8,6 +8,7 @@ import { localDateOf } from "../../shared/memory.js";
 import { PageTrail } from "./goal-facts.js";
 import { citationEvidence } from './answer-sources.js';
 import { isHostControlMessageText } from './continue-policy.js';
+import { FETCH_SHOWN_CHARS } from './context-fit.js';
 
 const replyAsShown = (text: string, sources?: AnswerSourceMap): string => answerMarkdown(text, sources);
 
@@ -70,7 +71,8 @@ export class GoalLedger {
     return this.trail.writeActionCount();
   }
 
-  record(tool: string, text: string): void {
+  record(tool: string, given: string): void {
+    const text = tool === "fetch" ? given.slice(0, FETCH_SHOWN_CHARS) : given;
     if (tool.startsWith("page_") && text.includes("is unchanged since your earlier observation")) return;
     if (tool === "page_at_start") this.trail.noteStartPage(text);
     const all = [...this.observations, { at: Date.now(), tool, text: redactCredentialText(text) }];
