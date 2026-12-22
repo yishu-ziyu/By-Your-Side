@@ -10,7 +10,7 @@ const TAGS = [
 const ATTRS = ["href", "title", "alt", "src", "width", "height", "align", "colspan", "rowspan", "start", "reversed", "type", "checked", "disabled", "open", "lang", "dir", "datetime", "scope", "class"];
 
 export function sanitizeAnswerHtml(html: string, { images = true }: { images?: boolean } = {}): string {
-  const fragment = DOMPurify.sanitize(html, { ALLOWED_TAGS: images ? TAGS : TAGS.filter((tag) => tag !== "img"), ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false, RETURN_DOM_FRAGMENT: true });
+  const fragment = DOMPurify.sanitize(html, { ALLOWED_TAGS: images ? TAGS : TAGS.filter((tag) => tag !== "img"), ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false, RETURN_DOM_FRAGMENT: true }) ?? document.createDocumentFragment();
 
   for (const el of fragment.querySelectorAll("[class]")) {
     const keep = el.tagName === "CODE" ? [...el.classList].filter((name) => /^language-\S+$/.test(name)) : [];
