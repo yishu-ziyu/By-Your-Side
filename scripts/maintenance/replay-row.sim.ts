@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { median } from "./climb-rules.mts";
-import { attribute, latencyOf, readingsOf, type Row } from "./replay-row.mts";
+import { attribute, latencyOf, readingsOf, recordsOf, settlementOf, type Row } from "./replay-row.mts";
 
 function row(n: number, k: number, ok: boolean, ff: number | null, firstAnswer: number | null, correct: number | null, calls: number | null, tokens: number | null, side: number | null): Row {
   return { n, k, say: `第${n}题第${k}句`, secs: 0, checkSecs: 0, totalSecs: 0, calls: calls ?? 0, load: [0, 0], finished: ok, error: null, cardSaysFailed: false, changedGoal: false, verdict: null, expect: ok ? "pass" : "fail", missed: [], answer: ok ? "答" : "",
@@ -74,4 +74,23 @@ test("首次完整回答取本句第一次不重试的 agent_end；没显示过�
   attribute([answered, silent], [new Set(["r1"]), new Set(["r1"])], lines, []);
   assert.equal((answered.timing as Record<string, unknown>).firstAnswerMs, 1200);
   assert.equal((silent.timing as Record<string, unknown>).firstAnswerMs, null);
+});
+
+test("自查后重答的那一遍不等事实核对，只等最后一遍的", () => {
+  const say = "历史上的今天";
+  const line = (type: string, data: Record<string, unknown> = {}) => JSON.stringify({ type, runId: "r", data });
+  const random = seeded(20261222);
+  for (let trial = 0; trial < 200; trial++) {
+    const redos = Math.floor(random() * 4);
+    const lines = [line("run_start", { text: say }), line("agent_start")];
+    for (let i = 0; i < redos; i++) {
+      lines.push(line("agent_end", { willRetry: false }), line("goal_check_span", { phase: "start" }), line("goal_check", { status: "continue", attempt: i + 1 }), line("goal_check_span", { phase: "end" }), line("agent_start"));
+    }
+    lines.push(line("agent_end", { willRetry: false }), line("goal_check_span", { phase: "start" }), line("goal_check", { status: "done", attempt: null }), line("goal_check_span", { phase: "end" }));
+    const state = () => settlementOf(recordsOf(lines), new Set(["r"]));
+    assert.equal(state().state, "pending", "最后一遍还没核对事实时继续等");
+    lines.push(line("fact_check", { problems: 0, findings: [] }), line("fact_check_delivery", { disposition: "sent_to_ui", problems: 0 }));
+    assert.equal(state().state, "done", `重答 ${redos} 次后正常收尾`);
+    assert.equal(state().counts.expected, 1);
+  }
 });
