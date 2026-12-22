@@ -1,9 +1,9 @@
 name: PR cases
+# 一轮约 8 分半且不挡合并，所以只手动启动，不随每个 PR 自动跑。
 on:
-  pull_request:
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: true
 permissions:
   contents: read
