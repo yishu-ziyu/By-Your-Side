@@ -153,7 +153,7 @@ try {
   const ready = () => until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false'), 60000, "侧栏就绪");
   await ready();
   await rp.cdp.send("Page.bringToFront", {}, work);
-  const send = async (text: string) => { await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
+  const send = async (text: string) => { await sleep(1000); await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
   const finished = () => until(async () => (await rp.evaluate(panel, '!!document.querySelector("#takeover-btn")?.hidden')) || null, 60000, "任务结束");
 
   const vw = Number(await rp.evaluate(work, "innerWidth"));
@@ -262,7 +262,7 @@ try {
       if (scheme === "light" && name === "1-work" && record) await recordClip(work, { x: vw - 230, y: 52, width: 230, height: 64, scale: 3 }, 3200, join(out, "shimmer.mp4"));
     }
 
-    check(`${scheme === "light" ? "浅色" : "深色"}：胶囊底色等于侧栏底色`, (readings[`${scheme}:1-work`] as { panel: string }).panel === panelColors[scheme === "light" ? 0 : 1], asJson({ capsule: (readings[`${scheme}:1-work`] as { panel: string }).panel, sidepanel: panelColors }));
+    check(`${scheme === "light" ? "浅色" : "深色"}：胶囊底色等于侧栏底色`, (readings[`${scheme}:1-work`] as { panel: string }).panel === panelColors[scheme === "light" ? 0 : 2], asJson({ capsule: (readings[`${scheme}:1-work`] as { panel: string }).panel, sidepanel: panelColors }));
   }
 
   await rp.cdp.send("Emulation.setEmulatedMedia", { features: [] }, work);

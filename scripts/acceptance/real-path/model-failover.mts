@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { REPO, launchRealPath, requireHeadless, siteAddress, until } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
+import { openMemoryDrawer } from "../fixtures/memory-profile.mts";
 
 requireHeadless();
 
@@ -195,13 +196,14 @@ async function runCase(c: Case) {
       void rp.evaluate(panel, `(() => { const b = document.querySelector("#send-btn"); const stopping = b.classList.contains("stopping"); if (stopping) b.click(); return stopping; })()`).then(clicked => { evidence.stopClicked = clicked; });
     };
     const messages = () => rp.evaluate(panel, 'document.querySelector("#messages")?.textContent ?? ""').then(String);
-    const receipts = () => rp.evaluate(panel, '[...document.querySelectorAll(".memory-receipt")].map(e => e.innerText)') as Promise<string[]>;
+    const remembered = () => rp.evaluate(panel, '[...document.querySelectorAll("#memory-drawer .memory-row:not(.past-task):not(.memory-history-row) .memory-row-text")].map(e => e.innerText)') as Promise<string[]>;
 
     if (c.side) {
       await until(async () => (await messages()).includes(TASK_REPLY) || undefined, 60_000, "task answer visible");
 
-      if (c.name === "side503") await until(async () => (await receipts()).find(r => /已记住.*北京/.test(r)), 30_000, "「已记住…北京」回执");
-      else await new Promise(resolve => setTimeout(resolve, 8_000));
+      if (c.name !== "side503") await new Promise(resolve => setTimeout(resolve, 8_000));
+      await openMemoryDrawer(rp, panel);
+      if (c.name === "side503") await until(async () => (await remembered()).find(r => /北京/.test(r)), 30_000, "记忆里出现「住在北京」");
     } else if (c.stopAfterMs !== undefined) {
       await until(async () => stopAt !== undefined && await rp.evaluate(panel, '!document.querySelector("#send-btn").classList.contains("stopping")') || undefined, 30_000, "sidebar idle after stop");
       await new Promise(resolve => setTimeout(resolve, 5_000));
@@ -222,7 +224,7 @@ async function runCase(c: Case) {
       backupTaskRequestsAtMs: taskToBackup.map(r => r.at - sentAt),
       sideFailedAtMs: sideFailed.map(at => at - sentAt),
       backupSideRequestsAtMs: backupAsked.filter(r => !r.tools).map(r => r.at - sentAt),
-      receipts: await receipts(),
+      remembered: await remembered(),
       switchNotice: text.match(/[^。]*换成[^。]*接着做。/)?.[0] ?? null,
       sidebarTail: text.slice(-400),
     });
@@ -264,10 +266,10 @@ async function runCase(c: Case) {
 
       if (c.name === "side503") {
         assert.ok(backupAsked.some(r => !r.tools), "备用模型（阶跃星辰）收到了短调用");
-        assert.ok((evidence.receipts as string[]).some(r => /已记住.*北京/.test(r)), "侧栏出现「已记住…北京」");
+        assert.ok((evidence.remembered as string[]).some(r => /北京/.test(r)), "记忆里出现「住在北京」");
       } else {
         assert.equal(backupAsked.length, 0, "401 不换：备用模型一个请求都没收到");
-        assert.ok(!(evidence.receipts as string[]).some(r => /已记住/.test(r)), "没有记住");
+        assert.ok(!(evidence.remembered as string[]).some(r => /北京/.test(r)), "没有记住");
       }
     } else if (c.stopAfterMs !== undefined) {
       evidence.stopAtMs = stopAt! - sentAt;

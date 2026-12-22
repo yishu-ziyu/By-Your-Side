@@ -13,7 +13,7 @@ type Rect = { x: number; y: number; width: number; height: number };
 type Tab = { shown: boolean; tone: string | null; a: string; b: string; end: string | null; endEnabled: boolean; rect: Rect | null; button: Rect | null };
 
 const PAGE = `<!doctype html><meta charset="utf-8"><title>备注 · 订单 1024</title><style>body{margin:40px;font:15px/1.8 -apple-system,"PingFang SC",sans-serif;max-width:560px}textarea{width:100%;height:120px}</style>
-<h1>订单 1024</h1><label>备注<textarea id="note"></textarea></label><script>window.writeLog=[]</script>`;
+<h1>订单 1024</h1><label>备注<textarea id="note" oninput="writeLog.push(Date.now())"></textarea></label><button id="save" onclick="fetch('/save')">记下</button><button id="busy" onclick="const t=Date.now();while(Date.now()-t<25000);">整理</button><script>window.writeLog=[]</script>`;
 
 const saves: number[] = [];
 
@@ -26,17 +26,15 @@ await new Promise<void>(r => site.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${siteAddress(site).port}`;
 
 const GOAL = "把备注慢慢写完再保存";
-const LONG_GOAL = "把长备注慢慢写完再保存";
-const script = (parts: number) => `(async () => {
-  const note = document.querySelector("#note");
-  for (let i = 1; i <= ${parts}; i++) { note.value += "第" + i + "段；"; window.writeLog.push(Date.now()); await new Promise(r => setTimeout(r, 500)); }
-  await fetch("/save");
-  return "saved";
-})()`;
+const FROZEN_GOAL = "点一下整理按钮";
+const program = `let text = "";
+for (let i = 1; i <= 8; i++) { text += "第" + i + "段；"; await browser.fill({ target: "#note", value: text }); await browser.sleep({ ms: 500 }); }
+await browser.click({ target: "#save" });
+return "saved";`;
 
 const model = await startScriptedModel([
-  { match: GOAL, steps: [{ tool: { name: "js", args: { code: script(8) } }, delayMs: 300 }, { text: "备注写好并保存了。" }] },
-  { match: LONG_GOAL, steps: [{ tool: { name: "js", args: { code: script(50) } }, delayMs: 300 }, { text: "长备注写好了。" }] },
+  { match: GOAL, steps: [{ tool: { name: "browser_run", args: { label: "写备注", code: program } }, delayMs: 300 }, { text: "备注写好并保存了。" }] },
+  { match: FROZEN_GOAL, steps: [{ tool: { name: "click", args: { target: "#busy" } }, delayMs: 300 }, { text: "整理好了。" }] },
 ]);
 
 const rp = await launchRealPath();
@@ -132,13 +130,15 @@ try {
     check("点「继续」交还后，助手接着做完", !!done, asJson({ done: !!done }));
   }
 
-  timeline.push({ at: -1, tone: null, a: "第二段", end: null });
-  await ask(LONG_GOAL);
-  const long = await stopMidway("25 秒的脚本", 30000);
-  const waited = long.handAt === null ? null : long.handAt - long.clickedAt;
-  check("那一步一直不结束时，停止等到上限就交给用户，不卡在「正在停住」", waited !== null && waited >= 8000 && waited <= 18000, asJson({ waitedMs: waited }));
-  const said = await until(async () => (await rp.evaluate(panel, '!!document.body.innerText.includes("这一页可能还会被它改动")')) || null, 8000, "侧栏提示").catch(() => null);
-  check("侧栏如实说「这一页可能还会被它改动」", !!said, asJson({ said: !!said }));
+  await ask(FROZEN_GOAL);
+  await until(async () => (await rp.evaluate(panel, '!document.querySelector("#takeover-btn")?.hidden')) || null, 15000, "可以接管");
+  await until(async () => model.requests.some(r => r.rule === FROZEN_GOAL) || null, 15000, "开始点整理");
+  await sleep(1500);
+  const frozenAt = Date.now();
+  await rp.click(panel, "#takeover-btn");
+  const said = await until(async () => (await rp.evaluate(panel, '!!document.body.innerText.includes("这一页可能还会被它改动")')) || null, 20000, "侧栏提示").catch(() => null);
+  const waited = said ? Date.now() - frozenAt : null;
+  check("网页卡住、那一步一直不结束时，停止等到上限就交给用户，并如实说「这一页可能还会被它改动」", waited !== null && waited >= 8000 && waited <= 18000, asJson({ waitedMs: waited }));
 } catch (error) {
   check("流程完成", false, String(error));
 } finally {

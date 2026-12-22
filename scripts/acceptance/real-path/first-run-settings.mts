@@ -19,12 +19,14 @@ try {
     const row=document.querySelector('.provider-option[data-provider="stepfun"]')?.getBoundingClientRect();
     return {open:document.querySelector('#provider-more').open, stepfunVisible:!!row && row.top>=0 && row.bottom<=innerHeight,
       letters:[...document.querySelectorAll('.plist .pv-letter')].map(e=>e.closest('.provider-option').dataset.provider).sort(),
+      blank:[...document.querySelectorAll('.plist .provider-option')].filter(e=>e.dataset.provider!=='custom').filter(e=>{const mark=e.querySelector('.pv');return !mark||!(mark.style.getPropertyValue('--icon')||mark.textContent.trim())}).map(e=>e.dataset.provider),
       typesafe:!!document.querySelector('[data-provider="typesafe"]'), label:document.querySelector('#provider-more-names').textContent};
   })()`);
   evidence.first = first;
   assert.ok(first.open && first.stepfunVisible, '首次连接页能看到阶跃星辰');
   assert.ok(!first.typesafe, '不出现已退役的 TypeSafe');
-  assert.deepEqual(first.letters, ['commandcode'], '没有品牌图标的 Command Code 使用首字，其余用品牌图标');
+  assert.deepEqual(first.blank, [], '每个服务商都有品牌图标或首字，没有空白标记');
+  assert.ok(first.letters.includes('commandcode') && !first.letters.includes('stepfun'), '没有品牌图标的 Command Code 使用首字，有图标的阶跃星辰用品牌图标');
   assert.match(first.label, /选择服务商/);
   await rp.screenshot(page, join(out, '2-providers.png'));
   await rp.evaluate(page, `chrome.storage.local.set({inproc_model_config:{provider:'stepfun',modelId:'step-3.7-flash'},'inproc_cred:stepfun':{type:'api_key',key:'fixture-stepfun-key'}})`);

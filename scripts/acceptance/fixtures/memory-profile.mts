@@ -41,3 +41,13 @@ async function clickMarked(rp: BrowserSession, panel: string, find: string, what
   await rp.click(panel, "[data-acceptance-click]");
   await rp.evaluate(panel, `document.querySelector("[data-acceptance-click]")?.removeAttribute("data-acceptance-click"); true`);
 }
+
+export async function openMemoryDrawer(rp: BrowserSession, panel: string) {
+  for (let i = 0; i < 3 && !(await rp.evaluate(panel, `document.querySelector("#header-menu").matches(":popover-open")`)); i += 1) {
+    await rp.click(panel, "#header-more");
+    await sleep(400);
+  }
+
+  await rp.click(panel, "#memory-open");
+  await sleep(600);
+}

@@ -71,7 +71,7 @@ try {
   await rp.cdp.send('DOM.enable', {}, work);
   const explain = await until(async () => {
     const root = (await rp.cdp.send('DOM.getDocument', { depth: -1, pierce: true }, work)).root as DomNode;
-    const button = findAll(root, n => n.nodeName === 'BUTTON' && (n.attributes ?? []).some((value, i, all) => i % 2 === 1 && all[i - 1] === 'aria-label' && value === '解释'))[0];
+    const button = findAll(root, n => n.nodeName === 'BUTTON' && (n.attributes ?? []).some((value, i, all) => i % 2 === 1 && all[i - 1] === 'data-act' && value === 'explain'))[0];
 
     if (!button) return undefined;
     const { object } = await rp.cdp.send('DOM.resolveNode', { backendNodeId: button.backendNodeId }, work);

@@ -43,9 +43,8 @@ let lastVerdict = "GOAL-CHECK-DONE";
 const modelOrigin = new URL(model.baseUrl).origin;
 const relay = createServer(async (req, res) => {
   try {
-    const parts: Buffer[] = [];
-    req.setEncoding("utf8"); for await (const part of req) parts.push(part as Buffer);
-    let body = Buffer.concat(parts).toString("utf8");
+    let body = "";
+    req.setEncoding("utf8"); for await (const part of req) body += part;
     if (req.method === "POST" && body.includes(GOAL_CHECK_PREFIX)) {
       const again = reverifyContinue(body);
       const verdict = again ? recheckProbe(lastVerdict, again) : !continued && body.includes(ASK_CONT) ? "GOAL-CHECK-CONTINUE" : "GOAL-CHECK-DONE";

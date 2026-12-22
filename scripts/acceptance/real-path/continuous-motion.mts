@@ -10,7 +10,7 @@ const broken = process.argv.includes("--expect-broken") || process.argv.includes
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-continuous-motion`);
 await mkdir(out, { recursive: true });
 console.log(out);
-const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>订阅</title><h1>订阅</h1>${Array.from({ length: 20 }, (_, i) => `<p id="item-${i}">第 ${i + 1} 项订阅 ¥${i + 10}/月${i === 0 ? "核对账单中的地区税费、月付价格和续订条件。".repeat(7) : ""}</p>`).join("")}`));
+const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>订阅</title><h1>订阅</h1>${Array.from({ length: 20 }, (_, i) => `<p id="item-${i}" data-plan="续订条款编号 ${(i + 7) * 7919}">第 ${i + 1} 项订阅 ¥${i + 10}/月${i === 0 ? "核对账单中的地区税费、月付价格和续订条件。".repeat(7) : ""}</p>`).join("")}`));
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 const card = `<card title="订阅一年花多少"><input id="months" label="月数" value="12" min="1" max="24"/><stat label="合计" value="=68*months" unit="¥"/><checklist><check text="核对价格"/></checklist></card>`;
 const model = await startScriptedModel([
@@ -18,7 +18,7 @@ const model = await startScriptedModel([
   { match: "展示订阅卡片", steps: [{ text: card + "\n核对完成。", chunkDelayMs: 8 }] },
   { match: "逐项读取订阅", steps: [{ tools: [
     { name: "navigate", args: { url: `http://127.0.0.1:${siteAddress(site).port}/?note=${encodeURIComponent("核对账单中的地区税费、月付价格和续订条件。".repeat(4))}` } },
-    ...Array.from({ length: 19 }, (_, i) => ({ name: "js", args: { code: `document.querySelector('#item-${i + 1}').textContent`, purpose: `读取第 ${i + 2} 项订阅价格`, readonly: true } })),
+    ...Array.from({ length: 19 }, (_, i) => ({ name: "js", args: { code: `getComputedStyle(document.querySelector('#item-${i + 1}')).order + ' ' + document.querySelector('#item-${i + 1}').dataset.plan`, purpose: `读取第 ${i + 2} 项订阅价格`, readonly: true } })),
   ], delayMs: 1500 }, { text: "逐项读取完成。", delayMs: 25_000 }] },
 ]);
 const rp = await launchRealPath();
@@ -52,8 +52,9 @@ try {
     await sleep(15);
   }
   check("选中背景连续滑向依据", offset > 0 && offset < 26, halfway);
-  await sleep(200);
-  const selected = await rp.evaluate(panel, '({face:document.querySelector(".gen-card").dataset.face, transform:getComputedStyle(document.querySelector(".gc-faces"),"::before").transform, content:getComputedStyle(document.querySelector(".gc-faces"),"::before").content})') as { face: string; transform: string; content: string };
+  const readSelected = async () => await rp.evaluate(panel, '({face:document.querySelector(".gen-card").dataset.face, transform:getComputedStyle(document.querySelector(".gc-faces"),"::before").transform, content:getComputedStyle(document.querySelector(".gc-faces"),"::before").content})') as { face: string; transform: string; content: string };
+  await until(async () => (await readSelected()).transform.includes("26") || undefined, 1_000, "滑动结束", 30).catch(() => undefined);
+  const selected = await readSelected();
   check("依据面有共享选中背景", selected.face === "evidence" && selected.content !== "none" && selected.transform.includes("26"), selected);
   await tap('.gc-face[data-face="answer"]'); await sleep(30); await tap('.gc-face[data-face="evidence"]'); await sleep(230);
   check("快速切换保留依据", await rp.evaluate(panel, 'document.querySelector(".gen-card").dataset.face === "evidence"'), {});

@@ -36,14 +36,23 @@ const base = `http://${HOST}:${siteAddress(site).port}`;
 
 const rp = await launchRealPath({ microphoneWav: wav, chromeArgs: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1:${siteAddress(site).port}`, "--no-proxy-server"] });
 const { checks, check } = createChecks<Json>();
+const settings = await rp.attach((await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/voice-permission.html`, background: true })).targetId);
+await until(async () => await rp.evaluate(settings, "globalThis.chrome?.storage ? chrome.storage.local.get('lab_ptt').then(s => 'lab_ptt' in s) : false") || undefined, 15_000, "旧设置迁移完成");
+await rp.evaluate(settings, "chrome.storage.local.set({ lab_ptt: true }).then(() => true)");
 
 type DomNode = { nodeName?: string; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
 
 try {
   const work = (await rp.targets()).find(t => t.url === "about:blank")!;
   const page = await rp.attach(work.targetId);
+  const contexts: Array<{ id: number; origin: string; auxData?: { type?: string } }> = [];
+  rp.cdp.onEvent("Runtime.executionContextCreated", (m: { sessionId?: string; params: { context: { id: number; origin: string; auxData?: { type?: string } } } }) => { if (m.sessionId === page) contexts.push(m.params.context); });
+  await rp.cdp.send("Runtime.enable", {}, page);
   await rp.cdp.send("Page.navigate", { url: `${base}/` }, page);
   await until(async () => await rp.evaluate(page, `!!document.querySelector("[data-sideagent-ask]") && !!document.querySelector("#fake-shift")`) || undefined, 20_000, "页面脚本装好");
+  // WHY: 这里只验证谁能触发按住说话，听写服务由固定应答代替，不连外部语音服务。
+  const context = contexts.findLast(c => c.origin === `chrome-extension://${rp.extensionId}`)!;
+  await rp.cdp.send("Runtime.evaluate", { contextId: context.id, expression: `(() => { const send = chrome.runtime.sendMessage.bind(chrome.runtime); chrome.runtime.sendMessage = (m, ...rest) => m?.type === "ptt" ? Promise.resolve({ ok: true }) : send(m, ...rest); })()` }, page);
 
   const capsule = () => rp.evaluate(page, `document.querySelector('[data-sideagent-overlay="ptt-capsule"]')?.dataset.phase ?? null`) as Promise<string | null>;
 
