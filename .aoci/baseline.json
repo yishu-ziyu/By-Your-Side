@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T07:18:06Z",
-  "updated_at": "2026-12-22T03:51:12Z",
+  "updated_at": "2026-12-22T03:58:23Z",
   "files": {
     ".devin/blueprint.yaml": {
       "role": "index",
@@ -101,9 +101,9 @@
     },
     "agent/package.json": {
       "role": "index",
-      "sha256": "235f7f54a6b24eb24abd9f25d147f633e1b4c5a5c1579cb4a9e4bd6d4b8dfc04",
+      "sha256": "520ca685b4b640ffe48796d7b28b0345ad66e6140be48fb56f18b6f1c1420beb",
       "size": 543,
-      "normalized_sha256": "235f7f54a6b24eb24abd9f25d147f633e1b4c5a5c1579cb4a9e4bd6d4b8dfc04"
+      "normalized_sha256": "520ca685b4b640ffe48796d7b28b0345ad66e6140be48fb56f18b6f1c1420beb"
     },
     "agent/src/agent-loop.ts": {
       "role": "index",
@@ -935,9 +935,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "49c5b0a78d9ebb291549e2e17a5c983acca15dd55381cfa6d2f93836082e0265",
-      "size": 357600,
-      "normalized_sha256": "49c5b0a78d9ebb291549e2e17a5c983acca15dd55381cfa6d2f93836082e0265"
+      "sha256": "78935234aa0508ecee3b5abfc80ba36caee383c0c563c74c1b334319329f4126",
+      "size": 357958,
+      "normalized_sha256": "78935234aa0508ecee3b5abfc80ba36caee383c0c563c74c1b334319329f4126"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1483,9 +1483,9 @@
     },
     "extension/package.json": {
       "role": "index",
-      "sha256": "fe4c5ba47b62ee2d008b48461ff1d91cb8360101236a8dd9541f74dde9435f79",
-      "size": 848,
-      "normalized_sha256": "fe4c5ba47b62ee2d008b48461ff1d91cb8360101236a8dd9541f74dde9435f79"
+      "sha256": "573fd1c7078c330150164a9dbe6df7f2ff66fdfeb989e2b3476ce2f91ef525d9",
+      "size": 846,
+      "normalized_sha256": "573fd1c7078c330150164a9dbe6df7f2ff66fdfeb989e2b3476ce2f91ef525d9"
     },
     "extension/settings.html": {
       "role": "index",
@@ -2593,9 +2593,9 @@
     },
     "extension/src/shared/answer-html.ts": {
       "role": "index",
-      "sha256": "e5b5568820c99bb3c912d4d364b8f8e3ac3232ee4f1a85d571c847ad71014750",
-      "size": 3928,
-      "normalized_sha256": "e5b5568820c99bb3c912d4d364b8f8e3ac3232ee4f1a85d571c847ad71014750"
+      "sha256": "b5f0865799fd3c0e08efba922f9f5ee907986458c83aa57ab417fc217899080e",
+      "size": 3965,
+      "normalized_sha256": "b5f0865799fd3c0e08efba922f9f5ee907986458c83aa57ab417fc217899080e"
     },
     "extension/src/shared/ask-selection.ts": {
       "role": "index",
@@ -3007,9 +3007,9 @@
     },
     "extension/src/sidepanel/answer-cards.ts": {
       "role": "index",
-      "sha256": "a0a62b4d5380fa0ec45f1e7715e66360479cf2ca76db2a782bca8360e2d94547",
-      "size": 73144,
-      "normalized_sha256": "a0a62b4d5380fa0ec45f1e7715e66360479cf2ca76db2a782bca8360e2d94547"
+      "sha256": "ea31d691a1d5745e479eea9ce0cd7eb3153fa75a9fa1543f40680b68df8c3f30",
+      "size": 73181,
+      "normalized_sha256": "ea31d691a1d5745e479eea9ce0cd7eb3153fa75a9fa1543f40680b68df8c3f30"
     },
     "extension/src/sidepanel/answer-command.ts": {
       "role": "index",
@@ -3805,9 +3805,9 @@
     },
     "package-lock.json": {
       "role": "observe",
-      "sha256": "ec9c07ef59046614ecc3110f700ead2a0d8ac8986adbeeb2830096a8b65fedab",
-      "size": 138566,
-      "normalized_sha256": "ec9c07ef59046614ecc3110f700ead2a0d8ac8986adbeeb2830096a8b65fedab"
+      "sha256": "47bc44794c289f2fc942c1c04f6f5b0df9bac5f977c02f31ed802d1ba8fc5e2b",
+      "size": 138571,
+      "normalized_sha256": "47bc44794c289f2fc942c1c04f6f5b0df9bac5f977c02f31ed802d1ba8fc5e2b"
     },
     "package.json": {
       "role": "index",
@@ -3910,6 +3910,12 @@
       "sha256": "9809471f173019cf47b47daf7ef4d674a674373014c2db623c765fabdff710e4",
       "size": 39373,
       "normalized_sha256": "9809471f173019cf47b47daf7ef4d674a674373014c2db623c765fabdff710e4"
+    },
+    "scripts/acceptance/real-path/answer-math-html.mts": {
+      "role": "index",
+      "sha256": "969026aaa1df5d9ee6354d77b0cf819205d4ba7b3f9b393d568ed5f094ab96c6",
+      "size": 6987,
+      "normalized_sha256": "969026aaa1df5d9ee6354d77b0cf819205d4ba7b3f9b393d568ed5f094ab96c6"
     },
     "scripts/acceptance/real-path/answer-selfcheck.mts": {
       "role": "index",

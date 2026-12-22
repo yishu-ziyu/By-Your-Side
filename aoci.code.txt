@@ -675,6 +675,7 @@ temp-profile.mjs[OR4T]: F:登记验收用的临时浏览器目录，进程正常
 answer-cards.mts[TU4M]: F:验证回答卡片：流式不露标签、公式复算、无理由选项不画、勾选、按钮动作和极端长内容 | R:code:extension/src/sidepanel/answer-cards.ts,code:shared/answer-cards.ts | A:- | S:普通花括号和用户预算数字不得被替换
 answer-cjk-bold.mts[TU2T]: F:验证中文标点旁的粗体斜体能正确显示 | R:code:extension/src/shared/markdown.ts | A:- | S:-
 answer-diagram.mts[TU4L]: F:验证回答里的结构图：流式占位、节点点开原文出处、恶意标记不执行、来源编号核对与读全才登记 | R:code:extension/src/sidepanel/answer-cards.ts,code:shared/answer-cards.ts | A:- | S:--live 用真模型，要求摘录逐字出自网页
+answer-math-html.mts[TS4S]: F:验证公式真的画出来且链接命令不生效；回答内嵌的脚本、事件、表单和内嵌网页都不生效，表格与正常链接照常 | R:code:extension/src/vendor/openui/lib/components/extra.tsx,code:extension/src/sidepanel/main.ts | A:- | S:公式画在沙箱框架里，要接到 answer-ui.html 才查得到
 answer-selfcheck.mts[TB4S]: F:验证回答自查：算错合计、日期不符、漏项会被纠正，已下载文件换成改对的，本来正确的不改 | R:code:agent/src/goal-check.ts | A:- | S:-
 answer-shorten.mts[TU4M]: F:验证把手收短回答：全文、要点、一句三层，拖动跟手，内容均截自原文，复制所见层 | R:code:extension/src/sidepanel/answer-shorten.ts | A:- | S:单段回答不出把手
 answer-sources-grip.mts[TU3T]: F:验证来源面板展开时标题不被文末操作行盖住 | R:code:extension/src/sidepanel/answer-sources.ts | A:- | S:前提是回答够长、已有把手
