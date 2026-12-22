@@ -489,7 +489,7 @@ class Reveal {
     const prev = this.slots[index];
 
     if (prev && prev.frozen && block.frozen && prev.raw === block.raw) {
-      if (block.hasRef && cardsChanged && !prev.nodes.some(isSelectionTouching)) {
+      if (block.kind !== "card" && block.hasRef && cardsChanged && !prev.nodes.some(isSelectionTouching)) {
         this.renderProseSlot(index, prev, block, block.raw, cardsSource, now, false);
         markFrozenNodes(prev.nodes);
       }
