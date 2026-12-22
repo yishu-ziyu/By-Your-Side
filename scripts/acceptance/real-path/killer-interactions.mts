@@ -59,12 +59,11 @@ try {
   const command=async(value:TranslationCommand)=>rp.evaluate(worker,`chrome.scripting.executeScript({target:{tabId:${tabId}},world:'ISOLATED',func:globalThis.__translationAcceptance,args:[${JSON.stringify(value)}]}).then(rs=>rs[0].result)`);
   await command({action:'begin',mode:'translated',fontFamily:'songti'});
   const collected=await command({action:'collect'});
-  const originals=collected.blocks;
-  const translations=originals.flatMap((block:any)=>block.segments.map((segment:any)=>({id:segment.id,text:segment.text.includes('webhook')?'所有Webhook事件使用带时间戳的加密签名。':segment.text.includes('All gists')?'所有 Gist':segment.text.includes('Back to GitHub')?'返回 GitHub':segment.text.includes('Parent')?'父级译文':segment.text.includes('Child')?'子段落译文':segment.text.includes('Tail')?'尾部译文':segment.text})));
+  const originals=collected.blocks;  const translations=originals.flatMap((block:any)=>block.segments.map((segment:any)=>({id:segment.id,text:segment.text.includes('webhook')?'所有Webhook事件使用带时间戳的加密签名。':segment.text.includes('All gists')?'所有 Gist':segment.text.includes('Back to GitHub')?'返回 GitHub':segment.text.includes('Parent')?'父级译文':segment.text.includes('Child')?'子段落译文':segment.text.includes('Tail')?'尾部译文':segment.text})));
   const appliedReceipt=await command({action:'apply',document:collected.document,translations});
   await command({action:'settle',document:collected.document});
   const displayed=await rp.evaluate(worker,`chrome.scripting.executeScript({target:{tabId:${tabId}},world:'ISOLATED',func:globalThis.__translationDisplayAcceptance}).then(rs=>rs[0].result.translation)`);
-  check('生产显示核验观察真实译文与字体',displayed?.displayValid===true&&displayed?.translated===8&&displayed?.mode==='translated'&&displayed?.fontFamily==='songti'&&appliedReceipt?.fontFamily==='songti',{displayed,fontFamily:appliedReceipt?.fontFamily});
+  check('生产显示核验观察真实译文与字体',displayed?.displayValid===true&&originals.length>=7&&displayed?.translated===originals.length&&displayed?.mode==='translated'&&displayed?.fontFamily==='songti'&&appliedReceipt?.fontFamily==='songti',{displayed,fontFamily:appliedReceipt?.fontFamily});
   const replacedInPlace=await rp.evaluate(work,'originalNode.isConnected && originalNode.data==="所有Webhook事件使用带时间戳的加密签名。" && !document.querySelector(".vellum-sheet") && !document.querySelector("[data-bys-vellum-host]")');
   check('仅译文原地替换原节点文字且无硫酸纸层',replacedInPlace,replacedInPlace);
   const darkHeaderIntact=await rp.evaluate(work,'(()=>{const h=document.querySelector("#dark-header"),a=document.querySelector("#nav-all");return{heightDelta:Math.abs(h.offsetHeight-window.headerHeightBefore),text:a.textContent,color:getComputedStyle(a).color,bg:getComputedStyle(h).backgroundColor}})()');

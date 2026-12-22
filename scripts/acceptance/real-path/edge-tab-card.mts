@@ -95,7 +95,12 @@ try {
   };
   await until(stopButton, 10_000, "工作中的胶囊显示停止键");
   await shot(work, "d0-collapsed.png");
-  const beforeButton = await until(stopButton, 10_000, "悬停前取得当前停止键的位置");
+  const beforeButton = await until(async () => {
+    const first = await stopButton();
+    await sleep(120);
+    const second = await stopButton();
+    return first && second && Math.abs(first.y - second.y) < 0.1 ? second : null;
+  }, 10_000, "悬停前停止键停稳");
   await mouse(work, "mouseMoved", beforeButton.x - 30, beforeButton.y + beforeButton.height / 2);
   await until(async () => (await tab())?.card || null, 3000, "进度卡展开").catch(() => null);
   await sleep(600);
