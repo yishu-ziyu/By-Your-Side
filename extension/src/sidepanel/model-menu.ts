@@ -93,8 +93,8 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   menu.inert = true;
   menu.innerHTML = `<div class="mm-views"><div class="mm-view mm-main"></div><div class="mm-view mm-all">
     <div class="mm-head"><button type="button" class="mm-back" aria-label="返回">${svg('<path d="m15 18-6-6 6-6"/>')}</button>
-    <label class="mm-search"><input type="text" placeholder="搜索全部模型" aria-label="搜索全部模型" autocomplete="off" spellcheck="false"></label></div>
-    <div class="mm-list" role="group" aria-label="全部模型"></div></div></div>`;
+    <label class="mm-search"><input type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="mm-list" placeholder="搜索全部模型" aria-label="搜索全部模型" autocomplete="off" spellcheck="false"></label></div>
+    <div id="mm-list" class="mm-list" role="listbox" aria-label="全部模型"></div><div class="mm-none" hidden></div></div></div><div class="mm-status" role="status" aria-live="polite" aria-atomic="true"></div>`;
   options.composer.append(menu);
 
   const rail = document.createElement("div");
@@ -107,7 +107,9 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   const main = menu.querySelector<HTMLElement>(".mm-main")!;
   const all = menu.querySelector<HTMLElement>(".mm-all")!;
   const list = menu.querySelector<HTMLElement>(".mm-list")!;
+  const none = menu.querySelector<HTMLElement>(".mm-none")!;
   const search = menu.querySelector<HTMLInputElement>(".mm-search input")!;
+  const status = menu.querySelector<HTMLElement>(".mm-status")!;
 
   let chosen: Record<string, ThinkingLevel> = {};
   let actual: ThinkingInfo | null = null;
@@ -210,6 +212,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   const mainRow = (m: ModelOption) => {
     const r = row(m);
     r.classList.add("mm-marked");
+    r.tabIndex = -1;
     r.prepend(providerModelIcon(m.provider, m.modelId, providerLabel(m.provider)));
 
     return r;
@@ -222,12 +225,18 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
       const entries: HTMLElement[] = firstLevel().map(mainRow);
       if (models.length > entries.length) {
         const more = document.createElement('button');
-        more.type = 'button'; more.className = 'mm-row mm-more'; more.textContent = '更多模型';
+        more.type = 'button'; more.className = 'mm-row mm-more'; more.setAttribute('role', 'menuitem'); more.tabIndex = -1; more.textContent = '更多模型';
         entries.push(more);
       }
+      const initial = entries.find((el) => el.getAttribute("aria-checked") === "true") ?? entries[0];
+      if (initial) initial.tabIndex = 0;
+      main.setAttribute("role", "menu");
+      main.setAttribute("aria-label", "切换模型");
       main.replaceChildren(...entries);
       return;
     }
+    main.removeAttribute("role");
+    main.removeAttribute("aria-label");
     const level = shownLevel() ?? thinking.default;
     const index = Math.max(0, thinking.levels.indexOf(level));
     const base = actual && actual.model === current ? actual.base : baseLevel();
@@ -259,26 +268,38 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     });
   };
 
-  const listRow = (m: ModelOption) => {
+  const listRow = (m: ModelOption, index: number) => {
     const r = row(m);
+    r.id = `mm-opt-${index}`;
+    r.setAttribute("role", "option");
+    r.removeAttribute("aria-checked");
+    r.setAttribute("aria-selected", String(m.id === current));
+    r.tabIndex = -1;
     r.querySelector(".mm-desc")!.remove();
     r.prepend(providerModelIcon(m.provider, m.modelId, providerLabel(m.provider)));
 
     return r;
   };
 
-  const section = (label: string, items: ModelOption[], provider?: string) => {
+  const section = (label: string, items: ModelOption[], groupIndex: number, startOptionIndex: number, provider?: string) => {
     const box = document.createElement("div");
     box.className = "mm-section";
+    box.setAttribute("role", "group");
+    const groupId = `mm-group-${groupIndex}`;
+    box.setAttribute("aria-labelledby", groupId);
     const head = document.createElement("div");
     head.className = "mm-group";
+    head.id = groupId;
+    const inner = document.createElement("div");
+    inner.className = "mm-group-inner";
 
     if (provider) {
       box.dataset.provider = provider;
-      head.append(providerModelIcon(provider, "", label));
+      inner.append(providerModelIcon(provider, "", label));
     }
-    head.append(label);
-    box.append(head, ...items.map(listRow));
+    inner.append(label);
+    head.append(inner);
+    box.append(head, ...items.map((item, offset) => listRow(item, startOptionIndex + offset)));
 
     return box;
   };
@@ -298,32 +319,59 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     const hits = filterModels(models, search.value, false);
     rail.replaceChildren();
     jumped = undefined;
+    search.removeAttribute("aria-activedescendant");
 
     if (!hits.length) {
-      const none = document.createElement("div");
-      none.className = "mm-none";
-      none.textContent = `没有叫“${search.value.trim()}”的模型`;
-      list.replaceChildren(none);
+      const empty = `没有叫“${search.value.trim()}”的模型`;
+      list.replaceChildren();
+      list.hidden = true;
+      none.textContent = empty;
+      none.hidden = false;
+      search.setAttribute("aria-expanded", "false");
+      if (isOpen() && view === "all") status.textContent = empty;
 
       return;
     }
 
-    if (search.value.trim()) return list.replaceChildren(...hits.map(listRow));
+    list.hidden = false;
+    none.hidden = true;
+    status.textContent = "";
+    search.setAttribute("aria-expanded", String(isOpen() && view === "all"));
+
+    if (search.value.trim()) return list.replaceChildren(...hits.map((m, i) => listRow(m, i)));
     const groups = groupModelsByProvider(hits);
     const featured = hits.filter((m) => m.featured === true);
-    const top = featured.some((m) => m.id !== current) ? [section("推荐", featured)] : [];
-    list.replaceChildren(...top, ...groups.map((group) => section(providerLabel(group.provider), group.models, group.provider)));
+    let optionIndex = 0;
+    let groupIndex = 0;
+    const top = featured.some((m) => m.id !== current) ? [section("推荐", featured, groupIndex++, optionIndex)] : [];
+    if (top.length) optionIndex += featured.length;
+    const sections = groups.map((group) => {
+      const built = section(providerLabel(group.provider), group.models, groupIndex++, optionIndex, group.provider);
+      optionIndex += group.models.length;
+      return built;
+    });
+    list.replaceChildren(...top, ...sections);
 
     if (groups.length > 1) rail.replaceChildren(...groups.map((group) => railButton(group.provider)));
   };
 
   const rows = () => [...(view === "main" ? main : list).querySelectorAll<HTMLButtonElement>(".mm-row")];
 
-  const highlight = (index: number | null) => {
+  const highlight = (index: number | null, scroll = true, focus = false) => {
     const items = rows();
     const at = index === null || !items.length ? -1 : ((index % items.length) + items.length) % items.length;
-    items.forEach((el, i) => el.classList.toggle("mm-nav", i === at));
-    items[at]?.scrollIntoView({ block: "nearest" });
+    items.forEach((el, i) => {
+      el.classList.toggle("mm-nav", i === at);
+      if (view === "main") el.tabIndex = i === at ? 0 : -1;
+    });
+    const active = items[at];
+    if (view === "all") {
+      if (active?.id) search.setAttribute("aria-activedescendant", active.id);
+      else search.removeAttribute("aria-activedescendant");
+    } else if (focus && active) {
+      active.focus({ preventScroll: true });
+    }
+    if (scroll && active) active.scrollIntoView({ block: "nearest" });
   };
 
   const highlighted = () => rows().findIndex((el) => el.classList.contains("mm-nav"));
@@ -356,12 +404,15 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     menu.classList.toggle("mm-in-all", next === "all");
     main.inert = next !== "main";
     all.inert = next !== "all";
+    search.setAttribute("aria-expanded", String(isOpen() && next === "all" && !list.hidden));
 
     if (next === "all") {
       if (seed !== undefined) search.value = seed;
       paintAll();
       search.focus({ preventScroll: true });
     } else {
+      status.textContent = "";
+      search.removeAttribute("aria-activedescendant");
       paintMain();
       menu.focus({ preventScroll: true });
     }
@@ -388,18 +439,31 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
 
     menu.classList.toggle("open", on);
     chip.setAttribute("aria-expanded", String(on));
+    search.setAttribute("aria-expanded", String(on && view === "all" && !list.hidden));
 
     if (on) showPop(false);
 
-    if (on && viaKeyboard) highlight(rows().findIndex((el) => el.getAttribute("aria-checked") === "true"));
+    if (on && viaKeyboard) {
+      const items = rows();
+      if (items.length) {
+        const checked = items.findIndex((el) => el.getAttribute("aria-checked") === "true");
+        highlight(checked >= 0 ? checked : 0, true, true);
+      } else {
+        main.querySelector<HTMLInputElement>(".mm-power-slider input")?.focus({ preventScroll: true });
+      }
+    }
 
-    if (!on) syncRail();
+    if (!on) {
+      status.textContent = "";
+      search.removeAttribute("aria-activedescendant");
+      syncRail();
+    }
 
     if (!on && hadFocus) chip.focus({ preventScroll: true });
   };
 
   const pick = (id: string) => {
-    rows().forEach((el) => el.setAttribute("aria-checked", String(el.dataset.model === id)));
+    rows().forEach((el) => el.setAttribute(el.getAttribute("role") === "option" ? "aria-selected" : "aria-checked", String(el.dataset.model === id)));
     open(false);
 
     if (id === current) return;
@@ -447,9 +511,9 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   menu.addEventListener("pointermove", (event) => {
     const hit = (event.target as Element).closest(".mm-row");
 
-    if (hit) highlight(rows().indexOf(hit as HTMLButtonElement));
+    if (hit) highlight(rows().indexOf(hit as HTMLButtonElement), false, false);
   });
-  menu.addEventListener("pointerleave", () => highlight(null));
+  menu.addEventListener("pointerleave", () => highlight(null, false, false));
 
   search.addEventListener("input", () => { paintAll(); list.scrollTop = 0; fit(); highlight(search.value.trim() ? 0 : null); });
 
@@ -480,9 +544,18 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     }
 
     if (key === "ArrowDown" || key === "ArrowUp") {
+      const items = rows();
+      if (!items.length) return;
       event.preventDefault();
       const at = highlighted();
-      highlight(at < 0 ? (key === "ArrowDown" ? 0 : -1) : at + (key === "ArrowDown" ? 1 : -1));
+      highlight(at < 0 ? (key === "ArrowDown" ? 0 : -1) : at + (key === "ArrowDown" ? 1 : -1), true, view === "main");
+
+      return;
+    }
+
+    if ((key === "Home" || key === "End") && view === "main" && rows().length) {
+      event.preventDefault();
+      highlight(key === "Home" ? 0 : -1, true, true);
 
       return;
     }
