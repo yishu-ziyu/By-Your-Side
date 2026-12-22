@@ -261,15 +261,15 @@ try {
   await until(async () => taskStarted || undefined, 15000, "启动任务后再尝试清空");
   await until(async () => await rp.evaluate(panel, `(() => {
     const opening = document.querySelector('#messages .opening-line');
-    const ack = document.querySelector('#messages .msg.assistant[data-delivery-kind="ack"]');
+    const ack = document.querySelector('#messages .run-trail:not([hidden])');
     return !!(opening && opening.textContent?.includes('打开新标签页') && ack && ack.textContent?.includes('整理标签页信息'));
-  })()`) || undefined, 15000, "运行中出现开场白与开工确认");
+  })()`) || undefined, 15000, "运行中出现开场白与开工说明");
   await sleep(300);
   await hoverElement(panel, "#messages .opening-line", 0);
   await rp.screenshot(panel, join(out, "03b-running-opening-line.png"));
   const runningDeleteState = await rp.evaluate(panel, `(() => {
     const opening = document.querySelector('#messages .opening-line');
-    const ack = document.querySelector('#messages .msg.assistant[data-delivery-kind="ack"]');
+    const ack = document.querySelector('#messages .run-trail:not([hidden])');
     const visibleButtons = [...document.querySelectorAll('#messages .msg-delete-btn')].filter(btn => btn.checkVisibility()).length;
     return {
       openingHasDelete: !!opening?.querySelector('.msg-delete-btn, .msg-hover-actions'),
@@ -281,7 +281,7 @@ try {
   const runningUserVisibleDelete = await rp.evaluate(panel, `[...document.querySelectorAll('#messages .msg-delete-btn')].filter(btn => btn.checkVisibility()).length`) as number;
   evidence.runningDeleteState = { ...runningDeleteState, runningUserVisibleDelete };
   assert.equal(runningDeleteState.openingHasDelete, false, "开场白不得挂载删除按钮或占位容器");
-  assert.equal(runningDeleteState.ackHasDelete, false, "开工确认不得挂载删除按钮或占位容器");
+  assert.equal(runningDeleteState.ackHasDelete, false, "运行中的开工说明不得挂载删除按钮或占位容器");
   assert.equal(runningDeleteState.visibleButtons, 0, "任务运行中悬停开场白不得显示任何删除按钮");
   assert.equal(runningUserVisibleDelete, 0, "任务运行中悬停历史消息不得暴露可点删除按钮");
   const settingsTarget = await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/settings.html#data` });
@@ -314,7 +314,7 @@ try {
   await sleep(300);
   const afterRunDeleteState = await rp.evaluate(panel, `(() => {
     const plan = document.querySelector('#messages details.run-steps .run-plan');
-    const ack = document.querySelector('#messages .msg.assistant[data-delivery-kind="ack"]');
+    const ack = document.querySelector('#messages .run-trail:not([hidden])');
     const answers = [...document.querySelectorAll('#messages .msg.assistant')].filter(el => el.textContent?.includes('任务已经完成'));
     const finalAnswer = answers.at(-1);
     const btn = finalAnswer?.querySelector(':scope > .answer-actions > .msg-delete-btn');

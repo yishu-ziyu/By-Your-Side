@@ -1,4 +1,4 @@
-import { idbOpen, newConversation, putDoc } from "../fixtures/memory-profile.mts";
+import { idbOpen, newConversation, openLatestReferences, putDoc } from "../fixtures/memory-profile.mts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,8 +17,6 @@ const EMAIL = `邮箱：${ADDRESS}`;
 const LANG = "回复用中文";
 
 const ASK = "帮我看看这页，注册要填哪个邮箱";
-
-const PLACEHOLDER = "A memory here was forgotten at the user's request.";
 
 const artifacts = join(REPO, "out/acceptance/forget-scrubs-history");
 
@@ -159,14 +157,7 @@ async function turn(): Promise<string> {
 }
 
 async function clickLine(label: string) {
-  const open = await rp.evaluate(panel, `(() => { const line = [...document.querySelectorAll(".memory-used-line")].at(-1); return !!line && line.dataset.open === "true"; })()`);
-
-  if (!open) {
-    await rp.evaluate(panel, `(() => { const all = [...document.querySelectorAll(".memory-used-line")]; (all.at(-1).closest(".msg") ?? all.at(-1)).querySelector(".memory-used-toggle").setAttribute("data-acceptance-click", "1"); return true; })()`);
-    await rp.click(panel, "[data-acceptance-click]");
-    await rp.evaluate(panel, `document.querySelector("[data-acceptance-click]")?.removeAttribute("data-acceptance-click"); true`);
-    await sleep(600);
-  }
+  await openLatestReferences(rp, panel);
 
   const found = await rp.evaluate(panel, `(() => { const lines = [...document.querySelectorAll(".memory-used-line")];
     const li = lines.map((l) => [...l.querySelectorAll(".memory-used-item")].find((x) => x.dataset.usedId === "seed-email" && [...x.querySelectorAll("button")].some((b) => b.textContent === ${JSON.stringify(label)}))).filter(Boolean).at(-1);
@@ -179,7 +170,7 @@ async function clickLine(label: string) {
   await sleep(1500);
 }
 
-const has = (sent: string) => ({ chars: sent.length, email: sent.split(ADDRESS).length - 1, placeholder: sent.split(PLACEHOLDER).length - 1, lang: sent.includes(LANG) });
+const has = (sent: string) => ({ chars: sent.length, email: sent.split(ADDRESS).length - 1, lang: sent.includes(LANG) });
 
 try {
   const blank = await until(async () => (await rp.targets()).find((t) => t.type === "page" && t.url === "about:blank"), 10_000, "初始标签页");
@@ -209,16 +200,16 @@ try {
   await shot("1-forgotten");
   const inStore = (await storedIds()).includes("seed-email");
   const b2 = has(await turn());
-  check("F2", "同一会话忘掉后：整份请求里没有这条邮箱，旧的那一行换成占位，另一条记忆照常带", !inStore && b2.chars > 0 && b2.email === 0 && b2.placeholder >= 1 && b2.lang, { inStore, b2 });
+  check("F2", "同一会话忘掉后：整份请求里没有这条邮箱，另一条记忆照常带", !inStore && b2.chars > 0 && b2.email === 0 && b2.lang, { inStore, b2 });
 
   await clickLine("撤销");
   const b3 = has(await turn());
-  check("F4", "撤销忘掉后：下一轮请求里又有这条邮箱，没有占位", b3.email >= 2 && b3.placeholder === 0, { b3 });
+  check("F4", "撤销忘掉后：下一轮请求里又有这条邮箱", b3.email >= 2, { b3 });
 
   await clickLine("忘记");
   await switchTo(convA);
   const a2 = has(await turn());
-  check("F3", "另一个旧会话：整份请求里没有这条邮箱，有占位，另一条记忆照常带", a2.chars > 0 && a2.email === 0 && a2.placeholder >= 1 && a2.lang, { convA, a2 });
+  check("F3", "另一个旧会话：整份请求里没有这条邮箱，另一条记忆照常带", a2.chars > 0 && a2.email === 0 && a2.lang, { convA, a2 });
   await shot("2-other-conversation");
 } catch (error) {
   fatal = error instanceof Error ? error.stack ?? error.message : String(error);

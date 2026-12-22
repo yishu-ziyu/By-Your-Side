@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { REPO, launchRealPath, requireHeadless, siteAddress, until } from './harness.mts';
 import { startScriptedModel } from './scripted-model.mts';
+import { openLatestReferences } from '../fixtures/memory-profile.mts';
 
 requireHeadless();
 const out = join(REPO, 'out/acceptance/real-path', `${new Date().toISOString().replace(/[:.]/g, '-')}-memory-cross-site`);
@@ -44,7 +45,7 @@ try {
   checks.relatedAnswer = await rp.evaluate(panel, 'document.querySelector("#messages").innerText.includes("已参考跨站保存的京都路线。")') as boolean;
   await rp.screenshot(panel, join(out, 'recalled.png'));
   assert.equal(checks.relatedAnswer, true, '跨站同主题的历史结论应进入回答');
-  await rp.click(panel, '.memory-used-toggle');
+  await openLatestReferences(rp, panel);
   const found = await rp.evaluate(panel, `(()=>{const row=document.querySelector('[data-used-id="cross-trip"]');const button=[...row?.querySelectorAll('button')??[]].find(b=>b.textContent==='在这个网站不用');if(!button)return false;button.setAttribute('data-cross-disable','');return true})()`);
   assert.ok(found, '已使用的历史任务可在当前网站停用');
   await until(async () => await rp.evaluate(panel, `(()=>{const b=document.querySelector('[data-cross-disable]');if(!b)return false;const r=b.getBoundingClientRect();return r.width>0&&r.height>0&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b})()`) || undefined, 5_000, '停用按钮展开可点', 50);

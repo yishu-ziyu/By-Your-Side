@@ -1,4 +1,4 @@
-import { idbOpen, newConversation, putDoc } from "../fixtures/memory-profile.mts";
+import { idbOpen, newConversation, openLatestReferences, putDoc } from "../fixtures/memory-profile.mts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -189,7 +189,7 @@ async function turn(ask = ASK_EMAIL): Promise<string> {
   return mainRequests[mark] ?? "";
 }
 
-type LineView = { count: number; text: string; inFirstSentence: boolean; listHidden: boolean; items: Array<{ id: string; kind: string; text: string; state: string; note: string; buttons: string[] }> } | null;
+type LineView = { count: number; text: string; inAnswerBody: boolean; listHidden: boolean; items: Array<{ id: string; kind: string; text: string; state: string; note: string; buttons: string[] }> } | null;
 
 const lastLine = async (): Promise<LineView> => (await rp.evaluate(panel, `(() => {
   const all = [...document.querySelectorAll("#messages > *")];
@@ -198,12 +198,10 @@ const lastLine = async (): Promise<LineView> => (await rp.evaluate(panel, `(() =
   const answer = after.find((n) => n.matches(".msg.assistant") && n.textContent.includes("普通商品页"));
   const line = answer?.querySelector(".memory-used-line") ?? after.find((n) => n.matches(".memory-used-line"));
   if (!line) return null;
-  const toggle = (answer ?? line).querySelector(".memory-used-toggle");
-  const first = answer?.firstElementChild;
   return {
-    count: Number(line.dataset.memoryUsedLine), text: toggle.innerText.trim(),
-    inFirstSentence: !!first && first.matches("p") && first.textContent.includes("普通商品页") && first.contains(toggle) && first.nextElementSibling === line,
-    listHidden: answer ? line.dataset.open !== "true" : line.querySelector(".memory-used-list").hidden,
+    count: Number(line.dataset.memoryUsedLine), text: line.querySelector('.memory-used-item[data-used-kind="task"] .memory-used-text')?.textContent.trim() ?? "",
+    inAnswerBody: !line.closest('.answer-panel section[data-section="memory"]'),
+    listHidden: line.getClientRects().length === 0,
     items: [...line.querySelectorAll(".memory-used-item")].map((li) => ({ id: li.dataset.usedId, kind: li.dataset.usedKind, text: li.querySelector(".memory-used-text").textContent, state: li.dataset.state, note: li.querySelector(".memory-used-note")?.textContent ?? "", buttons: [...li.querySelectorAll("button")].map((b) => b.textContent) })),
   };
 })()`)) as LineView;
@@ -211,12 +209,7 @@ const lastLine = async (): Promise<LineView> => (await rp.evaluate(panel, `(() =
 const hasAnswer = async () => await rp.evaluate(panel, `(() => { const all = [...document.querySelectorAll("#messages > *")]; const lastUser = all.map((n) => n.matches(".msg.user")).lastIndexOf(true); return all.slice(lastUser + 1).some((n) => n.matches(".msg.assistant") && n.textContent.includes("普通商品页")); })()`) === true;
 
 async function clickLine(id: string, label: string) {
-  if ((await lastLine())?.listHidden) {
-    await rp.evaluate(panel, `(() => { const all = [...document.querySelectorAll(".memory-used-line")]; (all.at(-1).closest(".msg") ?? all.at(-1)).querySelector(".memory-used-toggle").setAttribute("data-acceptance-click", "1"); return true; })()`);
-    await rp.click(panel, "[data-acceptance-click]");
-    await rp.evaluate(panel, `document.querySelector("[data-acceptance-click]")?.removeAttribute("data-acceptance-click"); true`);
-    await sleep(600);
-  }
+  await openLatestReferences(rp, panel);
 
   const found = await rp.evaluate(panel, `(() => { const line = [...document.querySelectorAll(".memory-used-line")].at(-1);
     const li = [...line.querySelectorAll(".memory-used-item")].find((x) => x.dataset.usedId === ${JSON.stringify(id)});
@@ -279,15 +272,11 @@ try {
   const expectedN = 2;
   check("R1", "请求里带了两条记忆和一条过往任务", sent.email && sent.lang && sent.task, sent);
   check("R1", "过往任务只带做成了什么，不带当时回答里的页面信息（「299 元」）", !sent.oldReply, sent);
-  const named = /^参考了你记住的「(.+?)…?」等 (\d+) 条 ›$/.exec(line1?.text ?? "");
-  check("R1", `问邮箱：首句末尾显示「参考了你记住的「邮箱…」等 ${expectedN} 条 ›」，不算「回复用中文」`, !!line1 && !!named && line1.count === expectedN && Number(named[2]) === expectedN && EMAIL.startsWith(named[1]!), { line: line1?.text ?? null, count: line1?.count ?? null, expectedN });
-  check("R1", "灰字接在回答首句末尾，列表紧跟首句，默认折起", !!line1 && line1.inFirstSentence && line1.listHidden, { inFirstSentence: line1?.inFirstSentence ?? null, listHidden: line1?.listHidden ?? null });
+  check("R1", `问邮箱：本轮参考有 ${expectedN} 条，第一条是邮箱，不算「回复用中文」`, !!line1 && line1.count === expectedN && line1.items[0]?.text === EMAIL, { items: line1?.items.map((i) => i.text) ?? null, expectedN });
+  check("R1", "参考不占回答正文，收在「…」后面，默认折起", !!line1 && !line1.inAnswerBody && line1.listHidden, { inAnswerBody: line1?.inAnswerBody ?? null, listHidden: line1?.listHidden ?? null });
   await shot("R1-collapsed");
 
-  await rp.evaluate(panel, `[...document.querySelectorAll(".memory-used-toggle")].at(-1).setAttribute("data-acceptance-click", "1"); true`);
-  await rp.click(panel, "[data-acceptance-click]");
-  await rp.evaluate(panel, `document.querySelector("[data-acceptance-click]")?.removeAttribute("data-acceptance-click"); true`);
-  await sleep(500);
+  await openLatestReferences(rp, panel);
   const line2 = await lastLine();
   const byId = (id: string) => line2?.items.find((i) => i.id === id);
   check("R2", "展开后列出点名的每条原文；过往任务显示做成了什么；不列「回复用中文」", !line2?.listHidden && byId("seed-email")?.text === EMAIL && !byId("seed-lang") && byId("seed-task")?.text === TASK_DONE, { items: line2?.items ?? null });
@@ -356,17 +345,17 @@ try {
   const notebookLine = await lastLine();
   check("#287", "新会话问笔记本：订会议室那件事照常发给模型", notebook.includes(DATED_DONE), { sent: notebook.includes(DATED_DONE) });
   const notebookAnswered = await hasAnswer();
-  check("#287", "新会话问笔记本：有回答，回答下没有「本轮提供的过往任务…」", notebookAnswered && notebookLine === null, { answered: notebookAnswered, line: notebookLine });
+  check("#287", "新会话问笔记本：有回答，没有「本轮参考」", notebookAnswered && notebookLine === null, { answered: notebookAnswered, line: notebookLine });
   await shot("287-unrelated");
   await newConversation(rp, panel);
   const meeting = await turn(ASK_MEETING);
   const meetingLine = await lastLine();
-  check("#287", "问那天的会议室：请求里有它，回答下点名「本轮提供的过往任务「已成功预订…」」", meeting.includes(DATED_DONE) && /^本轮提供的过往任务「已成功预订/.test(meetingLine?.text ?? "") && meetingLine?.count === 1, { line: meetingLine?.text ?? null, count: meetingLine?.count ?? null });
+  check("#287", "问那天的会议室：请求里有它，「本轮参考」里有「已成功预订…」", meeting.includes(DATED_DONE) && /^已成功预订/.test(meetingLine?.text ?? "") && meetingLine?.count === 1, { line: meetingLine?.text ?? null, count: meetingLine?.count ?? null });
   await shot("287-related");
   await newConversation(rp, panel);
   const lastTime = await turn(ASK_LAST_TIME);
   const lastTimeLine = await lastLine();
-  check("#287", "问「我上次订的那个是几点」：请求里有它，回答下点名「本轮提供的过往任务「已成功预订…」」", lastTime.includes(DATED_DONE) && /^本轮提供的过往任务「已成功预订/.test(lastTimeLine?.text ?? "") && lastTimeLine?.count === 1, { line: lastTimeLine?.text ?? null, count: lastTimeLine?.count ?? null });
+  check("#287", "问「我上次订的那个是几点」：请求里有它，「本轮参考」里有「已成功预订…」", lastTime.includes(DATED_DONE) && /^已成功预订/.test(lastTimeLine?.text ?? "") && lastTimeLine?.count === 1, { line: lastTimeLine?.text ?? null, count: lastTimeLine?.count ?? null });
   await shot("287-asked-past");
   await newConversation(rp, panel);
   const beforePaying = await turn(ASK_BEFORE_PAYING);
@@ -386,7 +375,7 @@ try {
   await newConversation(rp, panel);
   const openSame = await turn(ASK_OPEN_SAME);
   const openSameLine = await lastLine();
-  check("site", "在 A 店说「打开会员页」：请求里有它，回答下点名「本轮提供的过往任务「打开了 A 店的会员页」」", openSame.includes(BROWSE_GOAL) && /^本轮提供的过往任务「打开了 A 店的会员/.test(openSameLine?.text ?? ""), { sent: openSame.includes(BROWSE_GOAL), line: openSameLine?.text ?? null });
+  check("site", "在 A 店说「打开会员页」：请求里有它，「本轮参考」里有「打开了 A 店的会员页」", openSame.includes(BROWSE_GOAL) && /^打开了 A 店的会员/.test(openSameLine?.text ?? ""), { sent: openSame.includes(BROWSE_GOAL), line: openSameLine?.text ?? null });
   await shot("site-shared-object");
   await newConversation(rp, panel);
   const beforeSubmit = await turn(ASK_BEFORE_SUBMIT);
