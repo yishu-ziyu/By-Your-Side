@@ -25,6 +25,7 @@ export function goalEvidence(text: string, budget: number, query: string): strin
     selected.add(index); used += size;
   };
   take(0);
+  chunks.forEach((chunk, index) => { if (/^Source URL: /m.test(text.slice(chunk.start, chunk.end))) take(index); });
   for (const { index } of chunks.map((chunk, index) => ({ index, score: chunk.score })).sort((a, b) => b.score - a.score || a.index - b.index)) take(index);
   if (!selected.size) return text.slice(0, budget);
   const ranges: Array<{ start: number; end: number }> = [];
