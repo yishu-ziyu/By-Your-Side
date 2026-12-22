@@ -8,7 +8,7 @@ import { localDateOf } from "../../shared/memory.js";
 import { PageTrail } from "./goal-facts.js";
 import { citationEvidence } from './answer-sources.js';
 import { isHostControlMessageText } from './continue-policy.js';
-import { FETCH_SHOWN_CHARS } from './context-fit.js';
+import { fetchShown } from './context-fit.js';
 
 const replyAsShown = (text: string, sources?: AnswerSourceMap): string => answerMarkdown(text, sources);
 
@@ -72,7 +72,7 @@ export class GoalLedger {
   }
 
   record(tool: string, given: string): void {
-    const text = tool === "fetch" ? given.slice(0, FETCH_SHOWN_CHARS) : given;
+    const text = tool === "fetch" ? fetchShown(given) : given;
     if (tool.startsWith("page_") && text.includes("is unchanged since your earlier observation")) return;
     if (tool === "page_at_start") this.trail.noteStartPage(text);
     const all = [...this.observations, { at: Date.now(), tool, text: redactCredentialText(text) }];
@@ -126,13 +126,13 @@ export class GoalLedger {
     readWords(redactCredentialText(text), this.words);
   }
 
-  restore(messages: ReadonlyArray<{ role: string; content?: unknown }>): void {
+  restore(messages: ReadonlyArray<{ role: string; toolName?: string; content?: unknown }>): void {
     for (const message of messages) {
       if (message.role !== "toolResult" && message.role !== "user") continue;
       const content = message.content;
       const text = typeof content === "string" ? content : Array.isArray(content)
         ? content.map((part: unknown) => part && typeof part === "object" && "text" in part && typeof part.text === "string" ? part.text : "").join("\n") : "";
-      if (text && !(message.role === "user" && isHostControlMessageText(text))) readWords(redactCredentialText(text), this.words);
+      if (text && !(message.role === "user" && isHostControlMessageText(text))) readWords(redactCredentialText(message.toolName === "fetch" ? fetchShown(text) : text), this.words);
     }
   }
 

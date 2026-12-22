@@ -13,7 +13,7 @@ const IMAGE_CHARS = 4000;
 const RECEIPT_CHARS = 300;
 const CLIP_MIN_CHARS = 2000;
 const RESULT_SHOWN_CHARS = 48_000;
-export const FETCH_SHOWN_CHARS = 16_000;
+const FETCH_SHOWN_CHARS = 16_000;
 const ARCHIVE_AT_TOKENS = 100_000;
 const ARCHIVE_MIN_TOKENS = 8_000;
 const CACHE_LIFETIME_MS = 15 * 60_000;
@@ -77,6 +77,10 @@ function stubResult(message: ToolResultMessage): ToolResultMessage {
   const receipt = text && (isWriteTool(message.toolName) || message.toolName === "browser_run") ? `${closePage(text.slice(0, RECEIPT_CHARS))}\n` : "";
   const note = `[Earlier result elided to fit the context window: ${resultChars(message)} chars. ${recoverable(message.toolCallId)} For a page's current state, read the page again.]`;
   return { ...message, content: [{ type: "text", text: `${receipt}${note}` }] };
+}
+
+export function fetchShown(text: string): string {
+  return text.length <= FETCH_SHOWN_CHARS ? text : `${closePage(text.slice(0, FETCH_SHOWN_CHARS))}\n[Showing the first ${FETCH_SHOWN_CHARS} of ${text.length} characters; the rest is not here.]`;
 }
 
 function clipResult(message: ToolResultMessage, limit: number): ToolResultMessage {
@@ -299,10 +303,12 @@ export class ContextFit {
   private lastSentAt = -Infinity;
   private lastMessages: readonly Message[] = [];
 
+  forgetSent(): void { this.lastMessages = []; }
+
   showsInNextRun(text: string, loaded: readonly Message[]): boolean {
     const messages = this.lastMessages.length ? this.lastMessages : loaded;
     const at = messages.reduce((found, message, index) => message.role === "user" && (typeof message.content === "string" ? message.content.includes(text) : message.content.some(part => part.type === "text" && part.text.includes(text))) ? index : found, -1);
-    if (at < 0) return !messages.length;
+    if (at < 0) return false;
     const next: Message = { role: "user", timestamp: Infinity, content: `${RUN_CONTEXT_HEADER}\n${JSON.stringify({ task: { runId: "next", goal: "" } })}` };
     const archived = archivableRuns([...messages, next], messages.length).some(run => at > run.start && at < run.end);
 
@@ -313,7 +319,7 @@ export class ContextFit {
     if (message.role === "toolResult") {
       if (this.elided.has(message.toolCallId)) return stubResult(message);
       const limit = this.clipped.get(message.toolCallId);
-      return limit === undefined ? message : clipResult(message, limit);
+      return limit === undefined || resultText(message).length <= limit ? message : clipResult(message, limit);
     }
     if (message.role === "assistant") return this.shownAssistant(message);
     // WHY: the user's own words and this run's context stay whole; only product context and page text of earlier runs may go.
@@ -403,8 +409,8 @@ export class ContextFit {
     const settled = runs.filter(run => messages[run.start]!.timestamp <= this.archivedThrough);
     if (settled.length === runs.length || cold || !harnessFlag("batchArchive")) return this.archiveAll(messages, runs);
     const view = archivedView(messages, settled);
-    const tokens = sizeOfAll(view) * this.tokensPerChar;
-    const saved = tokens - sizeOfAll(archivedView(messages, runs)) * this.tokensPerChar;
+    const tokens = sizeOfAll(this.view(view, floor)) * this.tokensPerChar;
+    const saved = tokens - sizeOfAll(this.view(archivedView(messages, runs), floor)) * this.tokensPerChar;
     const budget = Math.min(ARCHIVE_AT_TOKENS, (model.contextWindow || Infinity) / 2);
 
     return tokens >= budget && saved >= ARCHIVE_MIN_TOKENS ? this.archiveAll(messages, runs) : view;
@@ -414,12 +420,12 @@ export class ContextFit {
     this.calibrate(messages);
     const raw = messages;
     this.lastMessages = raw;
+    this.capNewResults(messages, this.limitChars(model));
     messages = this.archive(messages, model, floor, now);
     const scopedChars = sizeOfAll(messages);
     const rawChars = sizeOfAll(raw);
     if (scopedChars < rawChars) record?.({ reason: "completed-runs", charsBefore: rawChars, charsAfter: scopedChars, limitChars: Math.round(this.limitChars(model)), window: model.contextWindow ?? 0, results: raw.filter((message, index) => message.role === "toolResult" && messages[index] !== message).length });
     const limit = this.limitChars(model);
-    this.capNewResults(messages, limit);
     let view = this.view(messages, floor);
     const before = sizeOfAll(view);
     // WHY: what cannot be elided (system prompt, user words) may sit above the target; without regrowth each request would elide again and lose the provider's prompt cache.

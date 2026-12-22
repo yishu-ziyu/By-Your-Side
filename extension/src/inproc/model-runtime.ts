@@ -444,7 +444,7 @@ function contextChars(context: Parameters<ModelPort["streamSimple"]>[1]): number
 function reportCall(onCall: ModelPortObserver["onCall"], model: Model<Api>, context: Parameters<ModelPort["streamSimple"]>[1], options: object | undefined, startedAt: number, reply: AssistantMessage | null): void {
   try {
     const used = reply?.usage;
-    // WHY: a request cut before its last event reports zeros; writing them down as usage would hide real spend.
+    // WHY: many providers report usage only in the last event, so a cut request shows zeros; writing them down as usage would hide real spend.
     const known = !!used && used.input + used.cacheRead + used.cacheWrite > 0;
     onCall({
       job: options && "job" in options && typeof options.job === "string" ? options.job : "unlabelled",

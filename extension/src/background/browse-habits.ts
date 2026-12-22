@@ -4,12 +4,15 @@ import type { TaskView } from '../../../shared/task-view.js';
 import { BROWSE_ASK_EVERY_MS, BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_EVENT, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, induceDue, isBrowseOn, isBrowseStep, localDay, readBrowseEvents, readBrowseFound, readDismissed, type BrowseEvent, type BrowseStep } from '../shared/browse-habits.js';
 import { watchSelfUse } from '../shared/self-use.js';
 import { debuggerAttached } from './debugger.js';
+import { takeFirstView } from './quiet-tabs.js';
 import { isPanelUrl } from './target-window.js';
 import { nudgeableUrl } from '../shared/nudge.js';
 
-type Deps = { send: (message: ClientMessage) => boolean; shown: () => string | null; panelShows: (conversationId: string) => boolean };
+type Deps = { send: (message: ClientMessage) => boolean; shown: () => string | null };
 
 const MAX_EVENTS = 4000;
+
+const PANEL_SETTLE_MS = 2_000;
 
 const KEEP_MS = BROWSE_DAY_LIMIT * 24 * 60 * 60_000;
 
@@ -31,7 +34,8 @@ export function installBrowseHabits(deps: Deps) {
   const selfUse = watchSelfUse();
 
   const views = new Map<string, TaskView>();
-  const pending = new Map<string, string>();
+  const pending = new Set<string>();
+  let waiting: string | null = null;
   let queue: Promise<unknown> = Promise.resolve();
 
   const withLog = <T>(fn: (log: Log) => T | Promise<T>): Promise<T> => {
@@ -73,12 +77,32 @@ export function installBrowseHabits(deps: Deps) {
     const requestId = crypto.randomUUID();
 
     if (!deps.send({ type: 'browse_habit_request', requestId, conversationId, days, dismissed })) return;
-    pending.set(requestId, conversationId);
+    pending.add(requestId);
     log.since = 0;
     log.lastAt = Date.now();
   };
 
+  const ask = (log: Log, key: string): boolean => {
+    const conversationId = deps.shown();
+    waiting = conversationId ? null : key;
+
+    if (!conversationId) return false;
+    log.askedAt = Date.now();
+    deps.send({ type: 'browse_habit_ask', requestId: crypto.randomUUID(), conversationId, key });
+
+    return true;
+  };
+
+  const catchUp = async (log: Log) => {
+    const key = waiting;
+
+    if (key && Date.now() - log.askedAt >= BROWSE_ASK_EVERY_MS && !readDismissed((await chrome.storage.local.get(BROWSE_DISMISSED_KEY))[BROWSE_DISMISSED_KEY]).includes(key) && ask(log, key)) return;
+    await induce(log);
+  };
+
   const record = async (step: BrowseStep, tabId: number, rawUrl: string) => {
+    if (step.kind === 'visit' && takeFirstView(tabId)) return;
+
     if (!await watching() || assistantOn(tabId)) return;
     const url = new URL(rawUrl);
     const at = Date.now();
@@ -92,6 +116,7 @@ export function installBrowseHabits(deps: Deps) {
 
   const control = (message: { action?: unknown; key?: unknown }) => withLog(async log => {
     pending.clear();
+    waiting = null;
 
     if (message.action === 'clear') {
       log.events = [];
@@ -126,25 +151,21 @@ export function installBrowseHabits(deps: Deps) {
     view(view: TaskView) { views.set(view.conversationId, view); },
     panelOpened() {
       if (selfUse()) return;
-      void (async () => { if (await watching()) await withLog(induce); })().catch(() => {});
+      // WHY: an opening panel may move to a fresh conversation at once; asking before that puts the question where nobody looks.
+      setTimeout(() => { void (async () => { if (deps.shown() && await watching()) await withLog(catchUp); })().catch(() => {}); }, PANEL_SETTLE_MS);
     },
-    disconnected() { views.clear(); pending.clear(); },
+    disconnected() { views.clear(); pending.clear(); waiting = null; },
     async receive(result: BrowseHabitResult) {
       if (!pending.has(result.requestId) || !result.habits.length) return;
       await withLog(async log => {
-        const conversationId = pending.get(result.requestId);
-
-        if (!conversationId || !pending.delete(result.requestId)) return;
+        if (!pending.delete(result.requestId)) return;
         const dismissed = readDismissed((await chrome.storage.local.get(BROWSE_DISMISSED_KEY))[BROWSE_DISMISSED_KEY]);
         const kept = result.habits.filter(h => !dismissed.includes(h.key));
         await chrome.storage.local.set({ [BROWSE_FOUND_KEY]: kept });
 
         const next = kept.find(h => h.ready);
-        const at = Date.now();
 
-        if (!next || at - log.askedAt < BROWSE_ASK_EVERY_MS || !deps.panelShows(conversationId)) return;
-        log.askedAt = at;
-        deps.send({ type: 'browse_habit_ask', requestId: crypto.randomUUID(), conversationId, key: next.key });
+        if (next && Date.now() - log.askedAt >= BROWSE_ASK_EVERY_MS) ask(log, next.key);
       });
     },
   };

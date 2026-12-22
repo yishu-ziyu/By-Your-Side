@@ -506,6 +506,7 @@ export class DurableAgentLoop implements AgentLoop {
     await this.conversation.submit({ type: "write", entry: { kind: "sideagent.history", head: "self", model } }, ctx);
     await this.options.persistence?.replaceMessages(model as AgentMessage[]);
     this.messages = model;
+    this.contextFit.forgetSent();
     this.runStart = model.length;
     this.lastAssistant = undefined;
   }

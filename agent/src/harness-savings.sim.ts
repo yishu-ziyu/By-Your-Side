@@ -43,7 +43,8 @@ test("备用请求连续三次白发后晚两秒再发，赢过一次就恢复",
 
 test("请求形状能指出从哪一条消息开始和上次不同", () => {
   const meter = new RequestShapeMeter();
-  const say = (text: string): Message => ({ role: "user", content: text, timestamp: Math.random() });
+  let clock = 0;
+  const say = (text: string): Message => ({ role: "user", content: text, timestamp: clock += 1 });
   meter.measure("p", [say("一"), say("二")]);
   const grown = meter.measure("p", [say("一"), say("二"), say("三")]);
   assert.equal(grown.sharedMessages, 2);

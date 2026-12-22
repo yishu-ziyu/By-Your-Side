@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Api, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { redactCredentialText } from "../../shared/untrusted.js";
 import { isJsonObject, parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
-import { FETCH_SHOWN_CHARS } from "./context-fit.js";
+import { fetchShown } from "./context-fit.js";
 import { isHostControlMessageText } from "./continue-policy.js";
 
 export interface FactCheckInput {
@@ -140,7 +140,7 @@ export function seenThisRun(messages: readonly SeenMessage[], request: string): 
         images.push(evidence);
       }
     }
-    if (role === "toolResult") return [message.toolName === "fetch" ? text.slice(0, FETCH_SHOWN_CHARS) : text];
+    if (role === "toolResult") return [message.toolName === "fetch" ? fetchShown(text) : text];
     return text.includes("<page-content") ? [text] : [];
   });
 

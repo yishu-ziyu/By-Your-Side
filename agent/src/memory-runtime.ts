@@ -317,6 +317,8 @@ interface MemoryToolResult {
 }
 
 
+const browsedByStore = new WeakMap<MemoryStore, Map<string, BrowseHabit>>();
+
 export class MemoryRuntime {
   onRecord?: (type: "memory_decision" | "memory_context" | "memory_ask_decision" | StyleRecord, data: MemoryRecord) => void;
   private epoch = 0;
@@ -332,7 +334,7 @@ export class MemoryRuntime {
   private timerAt = Infinity;
   private readonly asks = new Map<string, OpenAsk>();
 
-  private readonly browsed = new Map<string, BrowseHabit>();
+  private readonly browsed: Map<string, BrowseHabit>;
   private readonly dismissed = new Set<string>();
   private readonly remembered = new Set<string>();
   private visitedUrls: () => string[] = () => [];
@@ -349,6 +351,9 @@ export class MemoryRuntime {
     private readonly options: { history?: TaskHistoryStore;  pending?: DocumentPersistence } = {},
   ) {
     this.pending = pendingQueueFor(store, options.pending);
+    // WHY: a habit found while one conversation was open may be asked in the next one the panel shows.
+    this.browsed = browsedByStore.get(store) ?? new Map();
+    browsedByStore.set(store, this.browsed);
 
     if (complete) queueMicrotask(() => void this.drainPending());
   }

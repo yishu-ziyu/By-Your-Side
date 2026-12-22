@@ -156,6 +156,9 @@ test('“页面没变化”只在原文下一轮还看得到时才能说', () =>
   assert.equal(fit.showsInNextRun(page(2), []), true);
   assert.equal(fit.showsInNextRun(page(1), []), false, '下一轮开始时它已在归档范围内');
   assert.equal(fit.showsInNextRun('从没读过的页面', []), false);
+  assert.equal(new ContextFit().showsInNextRun(page(1), []), false, '还没发过任何内容时不能说没变化');
+  fit.forgetSent();
+  assert.equal(fit.showsInNextRun(page(3), run(1)), false, '删改历史后按现有记录判断');
 });
 
 test('抓取结果超过显示上限时，后面的内容能按名字取回', () => {
@@ -166,4 +169,16 @@ test('抓取结果超过显示上限时，后面的内容能按名字取回', ()
   assert.match(shown, /earlier:f1/);
   assert.ok(!shown.includes('Z9'));
   assert.ok(earlierResultText(messages, 'earlier:f1')?.includes('Z9'));
+});
+
+test('每个任务都抓了很长的网页时，按实际发出的长度决定归档，归档后的说明不自相矛盾', () => {
+  const fetched = (id: number): Message[] => run(id).map(message => message.role === 'toolResult' && message.toolName === 'snapshot'
+    ? { ...message, toolName: 'fetch', content: [{ type: 'text', text: '长'.repeat(100_000) }] } : message);
+  const fit = new ContextFit();
+  const send = (runs: number, now: number) => { const messages = Array.from({ length: runs }, (_, index) => fetched(index + 1)).flat(); return fit.fit(messages, model, messages.length - 5, undefined, now); };
+  let before = send(1, 0);
+  for (let runs = 2; runs <= 5; runs += 1) { const after = send(runs, runs); assert.equal(sharedPrefix(before, after), before.length, `第 ${runs} 个任务`); before = after; }
+  const archived = JSON.stringify(send(6, 60 * 60_000)[2]);
+  assert.match(archived, /earlier:read-1/);
+  assert.ok(!archived.includes('Showing the first'), '已归档的结果不再说“显示前 16000 字”');
 });

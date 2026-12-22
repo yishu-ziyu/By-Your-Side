@@ -272,7 +272,7 @@ const nudge = installNudge({
 
 installMemoryBackup();
 void migrateVoiceLabs().catch(() => {});
-const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), shown: () => { const port = focusedPanel ?? [...connectedPanels].at(-1); return port ? panelConversation(port) : null; }, panelShows: id => [...connectedPanels].some(port => panelConversation(port) === id) });
+const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), shown: () => { const port = focusedPanel ?? [...connectedPanels].at(-1); return port ? panelConversation(port) : null; } });
 
 let conversationSummaries: import("../../../shared/protocol.js").ConversationSummary[] = [];
 let conversationSummariesLoaded = false;
@@ -417,7 +417,7 @@ const transport = new Uplink({
 
  if (args[0] !== "connected") { voiceRelay.disconnected(); reading.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
 
- if (args[0] === "connected") transport.sendClientMessage({type:"conversation_list"});
+ if (args[0] === "connected") { transport.sendClientMessage({type:"conversation_list"}); if (connectedPanels.size) browseHabits.panelOpened(); }
 
  for (const c of controllers.values()) c.callbacks.onConnState(...args); },
 });

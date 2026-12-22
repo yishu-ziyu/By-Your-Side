@@ -33,6 +33,15 @@ test("花费：新旧记录同时存在时不重复计", () => {
   assert.deepEqual(callsOf(events).map(call => call.job), ["main", "main", "goal_check"]);
 });
 
+test("花费：任务结束很久后的调用不算在任务头上，天数按本地日期", () => {
+  const events = [event(0, "run_start", {}), event(5, "agent_settled", {}), event(6, "goal_check", { status: "done" }), event(30, "model_call", { job: "memory", model: "p/f", ms: 1, usage: { input: 7, output: 0 } }), event(3600, "model_call", { job: "task_title", model: "p/f", ms: 1, usage: { input: 1000, output: 0 } })];
+  const cost = costOf(events);
+  assert.equal(cost.perDone, 7);
+  assert.equal(cost.background, 1000);
+  const day = new Date(2026, 11, 22, 7), later = new Date(2026, 11, 22, 23);
+  assert.equal(costOf([day, later].map(time => ({ ...event(0, "model_call", { job: "browse_habits", model: "p/f", ms: 1, usage: { input: 1, output: 0 } }, null), time: time.toISOString() }))).days, 1);
+});
+
 test("花费：旧记录里的大块记忆调用归到浏览习惯", () => {
   const side = (input: number) => event(1, "side_call", { purpose: "memory", model: "p/f", usage: { input, cacheRead: 0, cacheWrite: 0, output: 1 } }, null);
   assert.deepEqual(callsOf([side(20_000), side(900)]).map(call => call.job), ["browse_habits", "memory"]);

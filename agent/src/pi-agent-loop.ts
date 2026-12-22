@@ -112,7 +112,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
 
     if (attempts.length > 1) {
       const won = winner ? (winner.hedge ? "hedge" : "first") : "none";
-      noteHedge(name, won);
+      if (!outer?.aborted) noteHedge(name, won);
 
       try {
         onHedge?.({ type: "model_hedge_winner", model: name, winner: won, firstEventMs: wonAt === null ? null : wonAt - sentAt, ...(hedgeError === undefined ? {} : { hedgeError }) });
