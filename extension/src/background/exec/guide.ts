@@ -1,5 +1,6 @@
 import type { GuideStepResult, GuideWait, ToolContract } from "../../../../shared/protocol.js";
 import { bringForwardForUser } from "../foreground.js";
+import { enterAuthorizedUserPhase, leaveAuthorizedUserPhase } from "../live-tab-activity.js";
 import { readCurrentDocument } from "./page-readiness.js";
 import type { SendGuard } from "../send-confirm.js";
 import { resolveWorkingTab } from "../state.js";
@@ -63,12 +64,17 @@ export async function guideStep(params: Params, sessionId: string, guard: SendGu
 
   if (pendingTabs.has(tabId)) throw notExecuted(new Error(TEXT.busy));
   pendingTabs.add(tabId);
+  const phaseKey = `guide:${crypto.randomUUID()}`;
+  enterAuthorizedUserPhase(tabId, phaseKey);
 
   try {
     await bringForwardForUser(tabId, "guide");
 
     return await waitForUser(tabId, params, sessionId, guard);
-  } finally { pendingTabs.delete(tabId); }
+  } finally {
+    leaveAuthorizedUserPhase(tabId, phaseKey);
+    pendingTabs.delete(tabId);
+  }
 }
 
 async function waitForUser(tabId: number, params: Params, sessionId: string, guard: SendGuard): Promise<GuideStepResult> {

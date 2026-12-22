@@ -1,32 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createCdp, fetchJson } from "./cdp.mjs";
 import { installExecuteToolCallHook } from "./sw-hook.mjs";
 import { trackTempDir } from "./temp-profile.mjs";
-
-function resolveChrome(): string {
-  const override = process.env.EGO_ACCEPTANCE_CHROME;
-
-  if (override) return override;
-  const root = join(homedir(), "Library/Caches/ms-playwright");
-  const suffix = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
-
-  const versions = existsSync(root)
-    ? readdirSync(root).filter(name => /^chromium-\d+$/.test(name)).sort((a, b) => Number(b.slice("chromium-".length)) - Number(a.slice("chromium-".length)))
-    : [];
-
-  for (const version of versions) {
-    const candidate = join(root, version, suffix);
-
-    if (existsSync(candidate)) return candidate;
-  }
-
-  throw new Error("未找到 Chrome for Testing：请安装 Playwright 的 Chromium，或用 EGO_ACCEPTANCE_CHROME 指定可执行文件路径。");
-}
+import { resolveChrome, withoutDownloads } from "./chrome-for-testing.mts";
 
 const CHROME = resolveChrome();
 
@@ -180,7 +160,7 @@ export async function launchIsolatedExtension(options: {hostResolverRules?: stri
     });
     const fixtureOrigin = `http://127.0.0.1:${(fixture!.address() as { port: number }).port}`;
 
-    child = spawn(CHROME, [
+    child = spawn(CHROME, withoutDownloads([
       "--headless=new",
       "--use-mock-keychain",
       "--mute-audio",
@@ -196,7 +176,7 @@ export async function launchIsolatedExtension(options: {hostResolverRules?: stri
       "--autoplay-policy=no-user-gesture-required",
       ...(options.hostResolverRules ? [`--host-resolver-rules=${options.hostResolverRules}`, "--no-proxy-server"] : []),
       "about:blank",
-    ], { stdio: ["ignore", "ignore", "pipe"], env:{...process.env,STEPFUN_API_KEY:undefined,SIDEAGENT_STEP_PLAN_KEY:undefined,TYPESAFE_API_KEY:undefined} });
+    ]), { stdio: ["ignore", "ignore", "pipe"], env:{...process.env,STEPFUN_API_KEY:undefined,SIDEAGENT_STEP_PLAN_KEY:undefined,TYPESAFE_API_KEY:undefined} });
 
     tempDir.setChild(child);
     let spawnError: Error | undefined;

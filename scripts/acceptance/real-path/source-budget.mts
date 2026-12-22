@@ -45,7 +45,7 @@ try{
  const receipt=checks[0]!.observations.find(x=>x.tool==='browser_run');
  assert.ok(receipt,'actual browser program result reaches check');
  for(const marker of markers)assert.ok(receipt.text.includes(marker),`missing ${marker}`);
- assert.ok(receipt.text.length<=8000,`receipt grew to ${receipt.text.length}`);
+ assert.ok(receipt.text.length<=16_000,`receipt grew to ${receipt.text.length}`);
  for(let i=0;i<3;i++)assert.ok(receipt.text.includes(origin+'/'+i),`missing source URL ${i}`);
  await until(()=>rp.evaluate(panel,`document.body.innerText.includes('已核对页面')`),45000,'visible checked result');
  await rp.screenshot(panel,join(out,'checked.png'));

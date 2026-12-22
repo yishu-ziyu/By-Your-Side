@@ -1,4 +1,5 @@
 import { GPT_LIVE_MODEL } from "../../../shared/voice.js";
+import { isObjectValue as isRecord } from "../../../shared/record.js";
 
 export const INPROC_PORT_NAME = "inproc-host";
 
@@ -7,6 +8,9 @@ export const INPROC_CONFIG_KEY = "inproc_model_config";
 export const CODEX_CATALOG_KEY = "inproc_codex_catalog";
 
 export const CUSTOM_CATALOG_KEY = "inproc_custom_catalog";
+export const OPENDESIGN_PROVIDER_ID = "opendesign";
+export const OPENDESIGN_BASE_URL = "https://amr-link.open-design.ai/v1";
+export const OPENDESIGN_CATALOG_KEY = "inproc_opendesign_catalog";
 export const ANTIGRAVITY_ID = "antigravity";
 export const ANTIGRAVITY_CATALOG_KEY = "inproc_antigravity_catalog";
 export const ANTIGRAVITY_PORT = "antigravity-native";
@@ -68,21 +72,55 @@ export interface InprocModelConfig {
 export const CUSTOM_PROVIDER_ID = "custom";
 export const CUSTOM_ENDPOINT_ENV = "SIDEAGENT_CUSTOM_ENDPOINT";
 
-export interface CustomCatalogModel { id: string; contextWindow?: number; images?: boolean; thinking?: string[] }
+export interface CustomCatalogModel { id: string; name?: string; contextWindow?: number; images?: boolean; reasoning?: boolean; thinking?: string[] }
 export interface CustomCatalog { baseUrl: string; models: CustomCatalogModel[] }
 
 export function readCustomCatalog(value: unknown): CustomCatalog | null {
   if (!value || typeof value !== "object" || !("baseUrl" in value) || typeof value.baseUrl !== "string" || !("models" in value) || !Array.isArray(value.models)) return null;
   const models = value.models.flatMap((item: unknown): CustomCatalogModel[] => {
     if (!item || typeof item !== "object" || !("id" in item) || typeof item.id !== "string" || !item.id) return [];
+    const name = "name" in item && typeof item.name === "string" && item.name.trim() ? item.name.trim() : undefined;
     return [{
       id: item.id,
+      ...(name && name !== item.id ? { name } : {}),
       ...("contextWindow" in item && typeof item.contextWindow === "number" && item.contextWindow > 0 ? { contextWindow: item.contextWindow } : {}),
       ...("images" in item && item.images === true ? { images: true } : {}),
+      ...("reasoning" in item && item.reasoning === true ? { reasoning: true } : {}),
       ...("thinking" in item && Array.isArray(item.thinking) ? { thinking: item.thinking.filter((level: unknown): level is string => typeof level === "string") } : {}),
     }];
   });
   return { baseUrl: value.baseUrl, models };
+}
+
+export function customCatalogListing(value: unknown): CustomCatalogModel | undefined {
+  if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined;
+  const label = [value.magpie_label, value.display_name, value.name].find((text): text is string => typeof text === "string" && text.trim().length > 0)?.trim();
+  const contextWindow = [value.context_length, value.context_window].find((size): size is number => typeof size === "number" && size > 0);
+  const inputs = isRecord(value.modalities) && Array.isArray(value.modalities.input) ? value.modalities.input : [];
+  const thinking = Array.isArray(value.reasoning_levels) ? value.reasoning_levels.filter((level: unknown): level is string => typeof level === "string") : [];
+  return {
+    id: value.id,
+    ...(label && label !== value.id ? { name: label } : {}),
+    ...(contextWindow ? { contextWindow } : {}),
+    ...(inputs.includes("image") ? { images: true } : {}),
+    ...(value.reasoning === true ? { reasoning: true } : {}),
+    ...(thinking.length ? { thinking } : {}),
+  };
+}
+
+export async function fetchCustomCatalog(baseUrl: string, key: string, signal?: AbortSignal): Promise<CustomCatalog> {
+  const endpoint = baseUrl.replace(/\/+$/, "");
+  const response = await fetch(`${endpoint}/models`, {
+    credentials: "omit",
+    signal,
+    ...(key ? { headers: { authorization: `Bearer ${key}` } } : {}),
+  });
+
+  if (!response.ok) throw new Error(`模型清单返回 ${response.status}`);
+  const body: unknown = await response.json();
+  const data = isRecord(body) && Array.isArray(body.data) ? body.data : [];
+
+  return { baseUrl, models: data.flatMap((item: unknown) => customCatalogListing(item) ?? []) };
 }
 
 export function modelCredential(config: InprocModelConfig, key: string): StoredCredential {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
+import { openMemoryDrawer } from "../fixtures/memory-profile.mts";
 
 requireHeadless();
 
@@ -95,8 +96,7 @@ try {
   await sleep(2500);
   evidence.cardsAfterToday = await cards();
   assert.equal(evidence.cardsAfterToday, 0, "one day of evidence does not ask");
-  for (let i = 0; i < 3 && !(await rp.evaluate(panel, `document.querySelector("#header-menu").matches(":popover-open")`)); i += 1) { await rp.click(panel, "#header-more"); await sleep(400); }
-  await rp.click(panel, "#memory-open");
+  await openMemoryDrawer(rp, panel);
   const seen = await until(async () => String(await rp.evaluate(panel, `document.querySelector('[data-memory-group="seen"]')?.innerText ?? ""`)).includes(HABIT) ? String(await rp.evaluate(panel, `document.querySelector('[data-memory-group="seen"]').innerText`)) : undefined, 10_000, "seen group shows the habit");
   evidence.seenGroup = seen;
   await rp.evaluate(panel, `document.querySelector('[data-memory-group="seen"]').scrollIntoView({block:"start"}); true`);
@@ -129,6 +129,9 @@ try {
   assert.ok(String(evidence.cardEvidence).includes("来自你自己的浏览"), "the card says where it came from");
 
   evidence.stage = "remember";
+  await openMemoryDrawer(rp, panel);
+  await rp.evaluate(panel, `document.querySelector("[data-memory-ask]").scrollIntoView({block:"center"}); true`);
+  await sleep(300);
   await rp.click(panel, '[data-memory-ask] [data-memory-ask-answer="remember"]');
   await until(async () => await rp.evaluate(panel, `document.querySelector("[data-memory-ask]")?.dataset.state === "remembered"`) || undefined, 15_000, "card shows remembered");
   await rp.screenshot(panel, join(artifacts, "habit-remembered.png"));

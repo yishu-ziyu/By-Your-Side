@@ -29,32 +29,7 @@ try {
   const isolated = (body: string) => rp!.evaluate(panel,
     `chrome.scripting.executeScript({target:{tabId:${tabId}},world:"ISOLATED",func:()=>{${body}}}).then(rs=>rs[0]?.result)`);
   const state = () => isolated("return window.__sideagent?.cursorState?.() ?? null;") as Promise<{ hidden: boolean; resting: boolean; x: number; y: number } | null>;
-  await rp.cdp.send("DOM.enable", {}, page);
-  type DomNode = {
-    attributes?: string[];
-    children?: DomNode[];
-    shadowRoots?: DomNode[];
-    contentDocument?: DomNode;
-  };
-  const edgeClasses = async (session = page): Promise<string[]> => {
-    const response = await rp!.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, session) as {
-      root: DomNode;
-    };
-    const classes: string[] = [];
-    const visit = (node: DomNode | undefined): void => {
-      if (!node) return;
-      const attributes = node.attributes;
-      const ix = attributes?.indexOf("class") ?? -1;
-
-      if (ix >= 0 && attributes?.[ix + 1]?.split(/\s+/).includes("edge")) classes.push(attributes[ix + 1]!);
-      for (const child of node.children ?? []) visit(child);
-      for (const child of node.shadowRoots ?? []) visit(child);
-      if (node.contentDocument) visit(node.contentDocument);
-    };
-    visit(response.root);
-
-    return classes;
-  };
+  const working = () => isolated("const t = window.__sideagent?.edgeTab?.(); return !!t?.shown && t.tone !== 'idle';") as Promise<boolean>;
   await until(async () => (await state())?.resting || undefined, 15_000, "内容脚本自动显示主光标");
   const current = (await state())!;
   assert.equal(current.hidden, false);
@@ -71,7 +46,7 @@ try {
   await rp.screenshot(page, join(out, "02-reading-glow.png"));
   const first = await readFile(join(out, "01-parked.png"));
   const second = await readFile(join(out, "02-reading-glow.png"));
-  assert.notEqual(Buffer.compare(first, second), 0, "亮起彩边后真实网页像素应发生变化");
+  assert.notEqual(Buffer.compare(first, second), 0, "开始工作后右缘胶囊应在网页上显示");
   const receded = () => rp!.evaluate(page, 'document.querySelector("[data-sideagent-overlay=cursor]")?.classList.contains("user-active") === true') as Promise<boolean>;
   const flight = await isolated("return window.__sideagent.cursor.move(120, 90);") as number;
   await sleep(flight + 150);
@@ -79,28 +54,27 @@ try {
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 120, y: 90, button: "left", clickCount: 1 }, page);
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 120, y: 90, button: "left", clickCount: 1 }, page);
   await sleep(100);
-  assert.equal(await receded(), false, "助手在光标落点的点击不能让彩边让位");
+  assert.equal(await receded(), false, "助手在光标落点的点击不能让浮层让位");
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 400, y: 260 }, page);
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 430, y: 280 }, page);
-  await until(async () => (await receded()) || undefined, 2_000, "用户动鼠标后彩边让位");
+  await until(async () => (await receded()) || undefined, 2_000, "用户动鼠标后浮层让位");
   await rp.screenshot(page, join(out, "02b-user-active.png"));
   assert.notEqual(Buffer.compare(await readFile(join(out, "02-reading-glow.png")), await readFile(join(out, "02b-user-active.png"))), 0,
-    "让位时网页上的彩边像素应变化");
-  await until(async () => !(await receded()) || undefined, 3_000, "用户停下后彩边亮回");
+    "让位时网页上的浮层像素应变化");
+  await until(async () => !(await receded()) || undefined, 3_000, "用户停下后浮层恢复");
   await isolated("window.__sideagent.cursor.setGlow(false); window.__sideagent.cursor.hide(); return true;");
   assert.equal((await state())?.hidden, true, "显式停止必须隐藏光标");
   for (let i = 0; i < 2; i++) {
     await isolated("window.__sideagent.cursor.setGlow(true); return true;");
-    assert((await edgeClasses()).some(c => c.split(/\s+/).includes("on")),
-      "对照组：被关闭的旧彩边之前确实处于亮起状态");
+    await until(async () => (await working()) || undefined, 2_000, "对照组：恢复前胶囊确实显示助手在这页工作");
     await rp.evaluate(page, 'dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true}));true');
     await rp.evaluate(page, 'dispatchEvent(new PageTransitionEvent("pageshow", {persisted:true}));true');
     const restored = await until(async () => (await state()) || undefined, 3_000, "BFCache 恢复后的主光标");
     assert(restored.resting && !restored.hidden, "BFCache 恢复后重新出现一个可见的主光标");
     assert.equal(await rp.evaluate(page, 'document.querySelectorAll("[data-sideagent-overlay=cursor]").length'), 1,
       "重复恢复不得创建重叠光标");
-    assert(!(await edgeClasses()).some(c => c.split(/\s+/).includes("on")),
-      "BFCache 恢复时旧任务彩边不能再次点亮");
+    assert(!(await working()),
+      "BFCache 恢复时不能再说助手还在旧任务里工作");
   }
   await rp.screenshot(page, join(out, "03-after-cache-restore.png"));
 
@@ -116,8 +90,8 @@ try {
   await until(async () => (await state())?.resting || undefined, 10_000, "后退后主光标");
   assert.equal((await state())?.hidden, false);
   assert.equal(await rp.evaluate(page, 'document.querySelectorAll("[data-sideagent-overlay=cursor]").length'), 1);
-  assert(!(await edgeClasses()).some(c => c.split(/\s+/).includes("on")),
-    "真实后退返回旧 Document 后，也不得恢复上一轮的彩边");
+  assert(!(await working()),
+    "真实后退返回旧 Document 后，也不得恢复上一轮的工作状态");
   const usedBfCache = await rp.evaluate(page, 'window.__restoredFromCache===true') as boolean;
   console.log("HISTORY_BACK", JSON.stringify({ usedBfCache, cursorVisible: true }));
   const model = await startScriptedModel([{ match: HOVER_TASK, steps: [
@@ -141,24 +115,23 @@ try {
       if (!t || litAfterNavigate) continue;
       try {
         const s = await rp.attach(t.targetId);
-        await rp.cdp.send("DOM.enable", {}, s);
-        litAfterNavigate = (await edgeClasses(s)).some(c => c.split(/\s+/).includes("on"));
+        litAfterNavigate = await rp.evaluate(s, 'document.querySelector("[data-sideagent-overlay=edge-tab]") !== null') === true;
       } catch {  }
     }
     await until(async () => (await answered()) || undefined, 5_000, "悬停任务答复");
-    assert(litAfterNavigate, "跳到新网页后彩边应在新页面上亮起");
+    assert(litAfterNavigate, "跳到新网页后胶囊应在新页面上显示助手在工作");
     const hoverTab = (await rp.targets()).find((t: { url: string }) => t.url.endsWith("/hover"));
     assert(hoverTab, "脚本模型应打开 /hover");
     const hp = await rp.attach(hoverTab.targetId);
     assert.equal(await rp.evaluate(hp, "document.querySelector('[data-sideagent-overlay=cursor]') !== null"), true, "悬停时光效浮层应在页面上");
-    assert.equal(await rp.evaluate(hp, "window.__everUserActive"), false, "助手的悬停不能让彩边让位");
+    assert.equal(await rp.evaluate(hp, "window.__everUserActive"), false, "助手的悬停不能让浮层让位");
   } finally { await model.close(); }
 
   await writeFile(join(out, "result.json"), JSON.stringify({
-    passed: ["真实扩展自动驻留", "点击穿透", "彩边渲染", "显式停止", "BFCache 合成生命周期两轮与旧彩边清理", "Chrome 历史后退"],
+    passed: ["真实扩展自动驻留", "点击穿透", "胶囊显示", "显式停止", "BFCache 合成生命周期两轮与旧工作状态清理", "Chrome 历史后退"],
     usedBfCache, extensionId: rp.extensionId,
   }, null, 2));
-  console.log("PASS 真扩展 · 自动驻留 / 网页点击 / C 彩边 / 显式关闭");
+  console.log("PASS 真扩展 · 自动驻留 / 网页点击 / 右缘胶囊 / 显式关闭");
 } finally {
   if (rp) { await rp.close(); await rp.remove(); }
   await new Promise<void>(resolve => site.close(() => resolve()));

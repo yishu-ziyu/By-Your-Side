@@ -69,21 +69,18 @@ await new Promise<void>(resolve => front.listen(0, "127.0.0.1", resolve));
 const CHAPTERS_JS = `(() => {
   const vis = el => !!el && el.getClientRects().length > 0;
   const msgs = document.querySelector("#messages");
-  const dividers = [...msgs.querySelectorAll(":scope > .chapter-divider")];
-  const users = [...msgs.querySelectorAll(":scope > .msg.user")];
   const row = document.querySelector(".chapter-row");
   const rowRect = vis(row) ? row.getBoundingClientRect() : null;
   const msgRect = msgs.getBoundingClientRect();
   return {
-    dividers: dividers.map(d => vis(d) ? d.innerText.trim() : null),
-    usersWithDivider: users.map(u => ({ text: u.innerText.trim().slice(0, 30), divider: !!u.previousElementSibling?.matches(".chapter-divider") })),
+    dividers: msgs.querySelectorAll(".chapter-divider").length,
     row: vis(row) ? [...row.querySelectorAll("button")].filter(vis).map(b => b.innerText.trim()) : null,
     rowCoversMessages: rowRect ? rowRect.bottom > msgRect.top + 0.5 : false,
     scrollable: msgs.scrollHeight > msgs.clientHeight + 40,
   };
 })()`;
 
-type Chapters = { dividers: Array<string | null>; usersWithDivider: Array<{ text: string; divider: boolean }>; row: string[] | null; rowCoversMessages: boolean; scrollable: boolean };
+type Chapters = { dividers: number; row: string[] | null; rowCoversMessages: boolean; scrollable: boolean };
 
 const rp = await launchRealPath();
 let error: string | null = null;
@@ -165,28 +162,15 @@ try {
   await sleep(400);
   await rp.screenshot(panel, join(artifacts, "four-chapters-bottom.png"));
 
-  const divider = (i: number) => `${i + 1} · ${TASKS[i]!.name}`;
   const button = (i: number) => `${i + 1} ${TASKS[i]!.name}`;
 
-  assert.deepEqual(one.dividers, [null], `one chapter: its divider is not drawn: ${JSON.stringify(one)}`);
-  assert.equal(one.row, null, `one chapter: no top row: ${JSON.stringify(one)}`);
-  assert.deepEqual(followUp.dividers, [null], `a follow-up that only reads the page joins chapter 1: ${JSON.stringify(followUp)}`);
-  assert.deepEqual(memory.dividers, [null], `a turn that only writes memory joins chapter 1: ${JSON.stringify(memory)}`);
-  for (const ask of [FOLLOW_UP.ask, MEMORY.ask]) {
-    const turn = four.usersWithDivider.find(u => u.text.includes(ask));
-    assert.ok(turn && !turn.divider, `no divider above ${ask}: ${JSON.stringify(four.usersWithDivider)}`);
-  }
-  assert.deepEqual(two.dividers, [divider(0), divider(1)], `two chapters: both dividers show number and name: ${JSON.stringify(two)}`);
-  const steerTurn = two.usersWithDivider.find(u => u.text.includes(STEER.ask));
-  assert.ok(steerTurn && !steerTurn.divider, `the steer sent during a running task has no divider: ${JSON.stringify(two.usersWithDivider)}`);
-  assert.equal(two.row, null, `two chapters: no top row: ${JSON.stringify(two)}`);
-  assert.deepEqual(three.dividers, [divider(0), divider(1), divider(2)], `three chapters: dividers: ${JSON.stringify(three)}`);
-  assert.deepEqual(three.row, [button(0), button(1), button(2)], `three chapters: top row: ${JSON.stringify(three)}`);
+  for (const view of [one, followUp, memory, two, three, errored, four]) assert.equal(view.dividers, 0, `the transcript has no chapter dividers: ${JSON.stringify(view)}`);
+  for (const view of [one, followUp, memory, two]) assert.equal(view.row, null, `fewer than three chapters: no top row: ${JSON.stringify(view)}`);
+  assert.deepEqual(three.row, [button(0), button(1), button(2)], `three chapters, without the follow-up, the memory turn or the steer: ${JSON.stringify(three)}`);
   assert.ok(!three.rowCoversMessages, `the top row does not cover the message list: ${JSON.stringify(three)}`);
   assert.ok(three.scrollable, `precondition — the conversation is long enough to scroll: ${JSON.stringify(three)}`);
-  assert.deepEqual(errored.dividers, three.dividers, `the fourth task has no divider while its first request failed: ${JSON.stringify(errored)}`);
-  assert.deepEqual(four.dividers, [divider(0), divider(1), divider(2), divider(3)], `the retried fourth task that clicks opens chapter 4: ${JSON.stringify(four)}`);
-  assert.deepEqual(four.row, [button(0), button(1), button(2), button(3)], `four chapters: top row: ${JSON.stringify(four)}`);
+  assert.deepEqual(errored.row, three.row, `the fourth task has no chapter while its first request failed: ${JSON.stringify(errored)}`);
+  assert.deepEqual(four.row, [button(0), button(1), button(2), button(3)], `the retried fourth task that clicks opens chapter 4: ${JSON.stringify(four)}`);
 
   const checkDrag = async (label: string) => {
     const position = () => rp.evaluate(panel, `(() => {
@@ -199,7 +183,7 @@ try {
     assert.ok(before.overflow > 80, 'precondition: chapters overflow the real sidebar');
     assert.equal(await rp.evaluate(panel, `(() => {
       const m = document.querySelector('#messages').getBoundingClientRect();
-      const d = document.querySelector('#messages > .chapter-divider').getBoundingClientRect();
+      const d = document.querySelector('#messages > .msg.user').getBoundingClientRect();
       return d.top >= m.top && d.bottom <= m.bottom;
     })()`), false, 'precondition: accidentally opening chapter 1 must visibly move the conversation');
     await rp.screenshot(panel, join(artifacts, `${label}-before-drag.png`));
@@ -226,18 +210,14 @@ try {
   };
   await checkDrag('live');
 
-  const firstInView = `(() => { const m = document.querySelector("#messages").getBoundingClientRect(); const d = document.querySelector("#messages > .chapter-divider").getBoundingClientRect(); return d.top >= m.top - 0.5 && d.bottom <= m.bottom + 0.5; })()`;
+  const firstInView = `(() => { const m = document.querySelector("#messages").getBoundingClientRect(); const d = document.querySelector("#messages > .msg.user").getBoundingClientRect(); return d.top >= m.top - 0.5 && d.bottom <= m.bottom + 0.5; })()`;
   assert.equal(await rp.evaluate(panel, firstInView), false, "precondition — chapter 1 is out of view at the bottom of the conversation");
   await rp.click(panel, ".chapter-row button:first-child");
-  await until(async () => await rp.evaluate(panel, firstInView) || undefined, 3_000, "chapter 1 divider scrolled into view", 100);
+  await until(async () => await rp.evaluate(panel, firstInView) || undefined, 3_000, "chapter 1 scrolled into view", 100);
   await sleep(1_500);
   evidence.afterJump = await rp.evaluate(panel, firstInView);
   assert.equal(evidence.afterJump, true, "chapter 1 stays in view after the jump (not pulled back to the bottom)");
   await rp.screenshot(panel, join(artifacts, "jumped-to-chapter-1.png"));
-
-  const freshDividers = `[...document.querySelectorAll("#messages > .chapter-divider")].map((d) => d.classList.contains("fresh"))`;
-  evidence.liveFresh = await rp.evaluate(panel, freshDividers);
-  assert.ok(evidence.liveFresh.length > 0 && evidence.liveFresh.every(Boolean), `live dividers unfold: ${JSON.stringify(evidence.liveFresh)}`);
 
   await rp.evaluate(panel, "location.reload()").catch(() => {});
   await until(async () => (await rp.evaluate(panel, `document.querySelector("#messages")?.innerText.includes("【四完成】")`).catch(() => false)) || undefined, 30_000, "history restored", 200);
@@ -246,9 +226,7 @@ try {
   evidence.restored = restored;
   await rp.screenshot(panel, join(artifacts, "after-reopen.png"));
   await checkDrag("reopened");
-  evidence.replayFresh = await rp.evaluate(panel, freshDividers);
-  assert.ok(evidence.replayFresh.every((f: boolean) => !f), `replayed dividers do not animate: ${JSON.stringify(evidence.replayFresh)}`);
-  assert.deepEqual({ dividers: restored.dividers, row: restored.row, users: restored.usersWithDivider }, { dividers: four.dividers, row: four.row, users: four.usersWithDivider }, `reopened: same chapters: ${JSON.stringify(restored)}`);
+  assert.deepEqual({ dividers: restored.dividers, row: restored.row }, { dividers: four.dividers, row: four.row }, `reopened: same chapters: ${JSON.stringify(restored)}`);
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);
 } finally {

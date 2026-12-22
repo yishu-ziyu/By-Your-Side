@@ -50,6 +50,7 @@ try{
  assert.ok(evidence.length>0,'fact checker called');
  assert.equal(evidence[0]!.images,2,'checker must receive both actual screenshot images');
  assert.ok(evidence[0]!.text.includes(origin+'/one')&&evidence[0]!.text.includes(origin+'/two'),'both source labels preserved');
+ await until(()=>rp.evaluate(panel,`[...document.querySelectorAll('.msg.assistant')].some(e=>e.checkVisibility()&&e.innerText.includes(${JSON.stringify(ANSWER)}))&&!document.querySelector('.msg.assistant[data-revealing]')`),15000,'answer fully revealed');
  const visible=String(await rp.evaluate(panel,`[...document.querySelectorAll('.msg.assistant')].filter(e=>e.checkVisibility()).map(e=>e.innerText).join(' | ')`));
  assert.ok(visible.includes(ANSWER)&&!visible.includes('撤回')&&!visible.includes('无法确认'),'supported image answer remains visible');
  await rp.screenshot(panel,join(out,'answer.png'));

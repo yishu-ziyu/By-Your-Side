@@ -74,10 +74,14 @@ export function pageChangesSince(tabId: number, lines: readonly AxLine[], scrub:
   return { text: truncated ? `${text}\n… [more new lines not shown; snapshot to read them]` : text, refs: keptRefs };
 }
 
-chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.status === "loading") forgetPage(tabId);
-});
+if (typeof chrome !== "undefined" && chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.status === "loading") forgetPage(tabId);
+  });
+}
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-  forgetPage(tabId);
-});
+if (typeof chrome !== "undefined" && chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    forgetPage(tabId);
+  });
+}

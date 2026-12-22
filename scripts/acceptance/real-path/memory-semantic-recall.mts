@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, watchInproc } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
+import { openLatestReferences } from "../fixtures/memory-profile.mts";
 
 requireHeadless();
 
@@ -97,6 +98,7 @@ async function usedItem(id: string): Promise<{ state: string; note: string; butt
 }
 
 async function clickUsed(id: string, label: string): Promise<void> {
+  await openLatestReferences(rp, panel);
   const found = await rp.evaluate(panel, `(() => {
     const items = [...document.querySelectorAll(".memory-used-item")].filter(node => node.dataset.usedId === ${JSON.stringify(id)}).reverse();
     const button = items.map(item => [...item.querySelectorAll("button")].find(node => node.textContent === ${JSON.stringify(label)})).find(Boolean);
@@ -152,23 +154,18 @@ try {
     const usedLine = await rp.evaluate(panel, `(() => {
       const answer = [...document.querySelectorAll("#messages .msg.assistant")].at(-1);
       const line = answer?.querySelector(".memory-used-line");
-      const toggle = answer?.querySelector(".memory-used-toggle");
-      return line && toggle ? {
-        open: line.dataset.open,
-        label: toggle.textContent,
+      return line ? {
+        shown: line.getClientRects().length > 0,
         items: [...line.querySelectorAll(".memory-used-item")].map(item => ({ id: item.dataset.usedId, text: item.querySelector(".memory-used-text")?.textContent })),
       } : null;
-    })()`) as { open: string; label: string; items: Array<{ id: string; text: string }> } | null;
+    })()`) as { shown: boolean; items: Array<{ id: string; text: string }> } | null;
     evidence.usedLine = usedLine;
-    assert.ok(usedLine?.label.startsWith("参考了你记住的"), "回答下说明参考了哪条语义记忆");
-    assert.equal(usedLine.open, "false", "来源默认折起");
+    assert.ok(usedLine, "回答带着本轮参考的语义记忆");
+    assert.equal(usedLine.shown, false, "来源收在「…」后面，默认不占正文");
     assert.deepEqual(usedLine.items, [{ id: "semantic-target", text: TARGET }], "只列出本次语义命中的原文");
     await rp.screenshot(panel, join(artifacts, "semantic-recall.png"));
 
-    await rp.evaluate(panel, `[...document.querySelectorAll("#messages .msg.assistant")].at(-1).querySelector(".memory-used-toggle").setAttribute("data-acceptance-click", "1"); true`);
-    await rp.click(panel, "[data-acceptance-click]");
-    await rp.evaluate(panel, `document.querySelector("[data-acceptance-click]")?.removeAttribute("data-acceptance-click"); true`);
-    await sleep(600);
+    await openLatestReferences(rp, panel);
     const expanded = await rp.evaluate(panel, `(() => {
       const line = [...document.querySelectorAll("#messages .msg.assistant")].at(-1).querySelector(".memory-used-line");
       const item = line.querySelector(".memory-used-item");

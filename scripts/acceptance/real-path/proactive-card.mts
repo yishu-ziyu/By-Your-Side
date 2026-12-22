@@ -147,19 +147,21 @@ try {
   await rp.screenshot(panel, join(out, "6-done.png"));
   check("R2 做完：步骤留着且完成，三句话接在步骤下面", !!done && done.after.slice(0, 2).join(",") === "steps,answer" && done.chips.every(c => !c.error) && done.answer.includes("国贸三期") && done.bubbles === 1, done);
 
+  await rp.click(panel, "#conversation-new");
+  await until(async () => (await rp.evaluate(panel, "document.querySelectorAll('#messages .msg.user').length === 0 && document.querySelector('#send-btn')?.disabled === false")) || undefined, 15_000, "新会话（卡只出在空会话里）");
   await read("/c");
   await until(async () => await rp.evaluate(panel, CARD), 60_000, "第三张卡", 500);
   await sleep(600);
   await rp.click(panel, "#messages .pc .pc-verb");
-  const failed = await until(async () => { const t = await rp.evaluate(panel, TURN); return t.turns === 2 && t.runDone && !t.running && t.answer.includes("寄存") ? t : undefined; }, 30_000, "第三轮做完").catch(() => null);
+  const failed = await until(async () => { const t = await rp.evaluate(panel, TURN); return t.turns === 1 && t.runDone && !t.running && t.answer.includes("寄存") ? t : undefined; }, 30_000, "第三轮做完").catch(() => null);
   await sleep(1500);
   await rp.screenshot(panel, join(out, "7-refused.png"));
   check("R4 没成：同一位置说清原因和下一步，失败的步骤标成失败", !!failed && failed.after.slice(0, 2).join(",") === "steps,answer" && failed.chips.some(c => c.error) && failed.answer.startsWith("酒店没同意"), failed);
   console.log("video", await stopRecording());
 
   await rp.cdp.send("Page.reload", {}, panel);
-  const replayed = await until(async () => { const t = await rp.evaluate(panel, TURN); return t.turns === 2 ? t : undefined; }, 20_000, "回放").catch(() => null);
-  check("重开侧栏：两轮仍是卡，没有长指令气泡", !!replayed && replayed.bubbles === 1 && replayed.verb === "申请", replayed);
+  const replayed = await until(async () => { const t = await rp.evaluate(panel, TURN); return t.turns === 1 ? t : undefined; }, 20_000, "回放").catch(() => null);
+  check("重开侧栏：这一轮仍是卡，没有长指令气泡", !!replayed && replayed.bubbles === 0 && replayed.verb === "申请", replayed);
   await rp.screenshot(panel, join(out, "8-replayed.png"));
 
   await rm(join(out, "downloads"), { recursive: true, force: true });

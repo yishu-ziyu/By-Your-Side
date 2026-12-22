@@ -4161,10 +4161,10 @@ function noteFieldTarget(ev: AgentUiEvent): void {
   fieldTargets.set(ev.toolCallId, { target: ev.params.target, tab: workingTabKey });
 }
 
-function fieldKeyOf(toolCallId: string, readback: FieldReadback): string {
+function fieldKeyOf(toolCallId: string, readback: FieldReadback, pageTarget?: { tabId: number; url: string }): string {
   const start = fieldTargets.get(toolCallId);
 
-  return readbackKey(start?.target, start?.tab ?? workingTabKey, readback);
+  return readbackKey(start?.target, start?.tab ?? workingTabKey, readback, pageTarget);
 }
 
 function syncVoiceGuideStatus(waiting: boolean, guide?: { step: number; target?: string }): void {
@@ -4300,7 +4300,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
     case "tool_end":
       onToolEnd(ev);
 
-      if (ev.readback && !ev.isError) showReadback(ev.readback, fieldKeyOf(ev.toolCallId, ev.readback));
+      if (ev.readback && !ev.isError) showReadback(ev.readback, fieldKeyOf(ev.toolCallId, ev.readback, ev.pageTarget));
       fieldTargets.delete(ev.toolCallId);
       break;
     case "agent_start":

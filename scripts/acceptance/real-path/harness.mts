@@ -1,13 +1,13 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, readdir, stat, writeFile, unlink } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createCdp, fetchJson, findServiceWorker } from "../cdp.mjs";
 import { trackTempDir } from "../temp-profile.mjs";
+import { resolveChrome, withoutDownloads } from "../chrome-for-testing.mts";
 import { recordingDir, render, startRecording } from "./recording.mts";
 import "../runs-ledger.mjs";
 
@@ -65,24 +65,6 @@ export function requireHeadless(): void {
   if (process.argv.includes("--headless")) return;
   console.error("真实路径验收只在无窗口模式下运行，请加 --headless。");
   process.exit(2);
-}
-
-function resolveChrome(): string {
-  if (process.env.EGO_ACCEPTANCE_CHROME) return process.env.EGO_ACCEPTANCE_CHROME;
-  const root = join(homedir(), "Library/Caches/ms-playwright");
-  const suffix = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
-
-  const versions = existsSync(root)
-    ? readdirSync(root).filter((name) => /^chromium-\d+$/.test(name)).sort((a, b) => Number(b.slice(9)) - Number(a.slice(9)))
-    : [];
-
-  for (const version of versions) {
-    const candidate = join(root, version, suffix);
-
-    if (existsSync(candidate)) return candidate;
-  }
-
-  throw new Error("找不到 Chrome for Testing：先 npx playwright install chromium，或设 EGO_ACCEPTANCE_CHROME");
 }
 
 function newExtensionKey() {
@@ -472,7 +454,7 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
 
   for (const name of ["STEPFUN_API_KEY", "SIDEAGENT_STEP_PLAN_KEY", "TYPESAFE_API_KEY", "SIDEAGENT_DATA_DIR"]) delete env[name];
 
-  const chromeArgsFor = () => [
+  const chromeArgsFor = () => withoutDownloads([
     ...(headed ? [] : ["--headless=new"]),
     "--use-mock-keychain",
     ...(process.platform === "linux" ? ["--no-sandbox"] : []),
@@ -487,7 +469,7 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
     ...(microphoneWav ? ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${microphoneWav}%noloop`, "--disable-features=AudioServiceSandbox"] : []),
     ...chromeArgs,
     ...(headed && process.platform === "darwin" ? ["--no-startup-window"] : ["about:blank"]),
-  ];
+  ]);
   const openBackgroundWindow = async (cdp: ReturnType<typeof createCdp>) => {
     if (headed && process.platform === "darwin") await cdp.send("Target.createTarget", { url: "about:blank", newWindow: true, background: true });
   };

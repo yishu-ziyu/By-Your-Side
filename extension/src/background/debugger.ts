@@ -208,11 +208,17 @@ export async function ensureAttached(tabId: number): Promise<void> {
   }
 }
 
+export type CommandGuard = (() => void | Promise<void>) & {
+  readonly kind?: "read" | "write";
+  checkNow?: () => void;
+  noteEffect?: () => void;
+};
+
 export async function sendCommand<T = unknown>(
   tabId: number,
   method: string,
   params?: Record<string, unknown>,
-  checkBeforeDispatch?: (() => void | Promise<void>) & {checkNow?: () => void; noteEffect?: () => void},
+  checkBeforeDispatch?: CommandGuard,
   timeoutMs?: number,
 ): Promise<T> {
   holdAttach(tabId);
@@ -227,10 +233,16 @@ export async function sendCommand<T = unknown>(
       throw Object.assign(new Error(oneLine(error)), { executionFact: "not_executed" });
     }
 
+    const readOnlyGuard = checkBeforeDispatch?.kind === "read";
+    const hasWriteEffect = !readOnlyGuard && typeof checkBeforeDispatch?.noteEffect === "function";
+    const alwaysMutating = method.startsWith("Input.") || method === "DOM.setFileInputFiles" || method === "Page.handleJavaScriptDialog";
+    const scriptCommand = method === "Runtime.evaluate" || method === "Runtime.callFunctionOn";
+    const mutating = !readOnlyGuard && (alwaysMutating || (scriptCommand && hasWriteEffect));
+
     try {
       const pending = chrome.debugger.sendCommand({ tabId }, method, params ?? {});
 
-      if (method.startsWith("Input.") || method === "Runtime.evaluate" || method === "Runtime.callFunctionOn" || method === "DOM.setFileInputFiles" || method === "Page.handleJavaScriptDialog") checkBeforeDispatch?.noteEffect?.();
+      if (mutating) checkBeforeDispatch?.noteEffect?.();
 
       return await (timeoutMs === undefined ? pending : withTimeout(pending, timeoutMs,
         `CDP ${method} ACK ${timeoutMs}ms timeout; execution unknown; re-read the page before retrying`)) as T;
@@ -245,7 +257,9 @@ export async function sendCommand<T = unknown>(
         notePageEventsDetached(tabId);
       }
 
-      throw Object.assign(new Error(message), { executionFact: "unknown" });
+      const executionFact = mutating || (!readOnlyGuard && !checkBeforeDispatch && scriptCommand) ? "unknown" : "not_executed";
+
+      throw Object.assign(new Error(message), { executionFact });
     }
   } finally {
     releaseAttachHold(tabId);

@@ -16,8 +16,31 @@ describe("protocol messages without a check", () => {
       { type: "hello", token: "", client: "sidepanel" },
       { type: "warm_up" },
       { type: "tool_result", id: "t1", ok: true },
+      {
+        type: "tool_result",
+        id: "t2",
+        ok: true,
+        tabActivity: {
+          tabId: 7,
+          tabRevision: 3,
+          events: [{ kind: "user_submit", rev: 3, tabId: 7, via: "click", buttonLabel: "Send", clearedFieldLabel: "Message", fieldSlot: "editable:Message#0" }],
+        },
+      },
+      {
+        type: "tab_activity",
+        tabId: 7,
+        activity: {
+          tabId: 7,
+          tabRevision: 4,
+          events: [{ kind: "user_navigate", rev: 4, tabId: 7, via: "spa_push", fromUrl: "https://x.com/i/chat/1", toUrl: "https://x.com/home" }],
+        },
+      },
       { type: "tool_waiting_user", id: "t1", waiting: false },
     ]) assert.ok(parseClientMessage(message), message.type);
+
+    assert.equal(parseClientMessage({ type: "tab_activity", tabId: -1, activity: { tabId: -1, tabRevision: 1, events: [] } }), null);
+    assert.equal(parseClientMessage({ type: "tab_activity", tabId: 7, activity: { tabId: 7, tabRevision: 1, events: [{ kind: "made_up", rev: 1, tabId: 7 }] } }), null);
+    assert.equal(parseClientMessage({ type: "tool_result", id: "t3", ok: true, tabActivity: { tabId: 7, tabRevision: -2, events: [] } }), null);
 
     for (const message of [
       { type: "hello_ok", version: 1 },

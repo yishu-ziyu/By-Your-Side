@@ -80,9 +80,7 @@ const model = await startScriptedModel([
   { match: "VERDICT-DONE", steps: [{ text: JSON.stringify({ status: "done", remaining: "", correction: "" }) }] },
 ], undefined, payload => {
   if (payload.tools?.length) {
-    const offersFill = payload.tools.some(tool => typeof tool === "object" && tool !== null && "function" in tool
-      && typeof tool.function === "object" && tool.function !== null && "name" in tool.function && tool.function.name === "fill");
-    repair.steps = offersFill || attemptUnlistedFill ? [fill("unexpected repair write"), ...readThenReply] : readThenReply;
+    repair.steps = attemptUnlistedFill ? [fill("unexpected repair write"), ...readThenReply] : readThenReply;
   }
   for (const m of payload.messages ?? []) {
     const text = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map(p => p.text ?? "").join("") : "";

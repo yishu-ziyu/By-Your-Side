@@ -5,6 +5,7 @@ import { withTimeout } from "../timeout.js";
 import { hasPageBaseline } from "../page-changes.js";
 import { readPageChanges } from "./snapshot.js";
 import { isOwnBackupDownload } from "../../shared/memory-backup.js";
+import { flushDeferredPageChanges } from "../live-tab-activity.js";
 import { ERROR_PAGE_NOTE, waitForInteractive } from "./page-readiness.js";
 
 const CONTENT_FILE = "content-effect.js";
@@ -158,11 +159,19 @@ async function withDocumentChange(tabId: number, token: string, report: EffectRe
 const PAGE_CHANGES_TIMEOUT_MS = 1500;
 
 export async function pageChangesAfter(tabId: number, sessionKey: string, report: EffectReport | undefined): Promise<PageAppeared | undefined> {
-  if (!report || report.documentChanged) return undefined;
+  if (!report || report.documentChanged) {
+    flushDeferredPageChanges(tabId);
+
+    return undefined;
+  }
 
   const changed = changedRoots.get(report);
 
-  return await finishAppeared(tabId, sessionKey, changed?.roots ?? null, changed?.since ?? Date.now(), 0, "effect");
+  try {
+    return await finishAppeared(tabId, sessionKey, changed?.roots ?? null, changed?.since ?? Date.now(), 0, "effect");
+  } finally {
+    flushDeferredPageChanges(tabId);
+  }
 }
 
 type Roots = Array<{ sel: string; field?: true }> | "many";

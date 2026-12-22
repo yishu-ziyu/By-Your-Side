@@ -13,6 +13,7 @@ import { isTaskActionRequest, isTaskReceipt, taskId, type TaskActionRequest, typ
 import { isTaskView } from "./task-view.js";
 import type { CopyTextRange } from "./copy-range.js";
 import { isJsonObject, isJsonSchema, isLearnedOperationResult, type JsonObject, type JsonSchema, type LearnedOperationResult } from "./learned-operations.js";
+import { isLiveTabActivityPayload, type LiveTabActivityPayload } from "./tab-activity.js";
 export type { CopyTextRange } from "./copy-range.js";
 
 export const PROTOCOL_VERSION = 1;
@@ -40,7 +41,7 @@ export function normalizeConversationId(id?: string | null): string { return id 
 
 export type FieldReadbackMatch = "same" | "reformatted" | "not_held" | "different" | "unreadable";
 
-export interface FieldReadback { name: string; match: FieldReadbackMatch; requested?: string; observed?: string; sensitive?: true; truncated?: true;  select?: true }
+export interface FieldReadback { name: string; match: FieldReadbackMatch; requested?: string; observed?: string; sensitive?: true; truncated?: true;  select?: true;  slot?: string }
 
 export const FIELD_READBACK_MAX = 1000;
 
@@ -339,7 +340,8 @@ export type ClientMessage = ConversationEnvelope & (
   | { type: "model_key_test"; requestId: string; key: string; target: ModelConnectionTarget; expectedRunId: string }
   | { type: "model_key_save"; requestId: string; key: string; target: ModelConnectionTarget; expectedRunId: string; roles: string; connection: string; credentialHash: string }
   | { type: "model_key_cancel"; requestId: string }
-  | { type: "tool_result"; id: string; ok: boolean; data?: unknown; error?: string; executionFact?: ToolExecutionFact }
+  | { type: "tool_result"; id: string; ok: boolean; data?: unknown; error?: string; executionFact?: ToolExecutionFact; tabActivity?: LiveTabActivityPayload }
+  | { type: "tab_activity"; tabId: number; activity: LiveTabActivityPayload }
   | { type: "tool_waiting_user"; id: string; waiting: boolean;  guide?: GuideWait;  send?: SendConfirmView });
 
 export type SendConfirmOutcome = "send" | "decline" | "stopped" | "left" | "timeout";
@@ -853,7 +855,8 @@ function validUserTurnMessage(msg: ClientOf<"user_message" | "steer">): boolean 
 const CLIENT_CHECKS: { [T in Exclude<ClientMessage["type"], MemoryClientType | keyof typeof SELF_CHECKED_CLIENT>]: (msg: ClientOf<T>) => boolean } = {
   hello: (msg) => typeof msg.token === "string",
   warm_up: () => true,
-  tool_result: (msg) => typeof msg.id === "string" && typeof msg.ok === "boolean",
+  tool_result: (msg) => typeof msg.id === "string" && typeof msg.ok === "boolean" && (msg.tabActivity === undefined || isLiveTabActivityPayload(msg.tabActivity)),
+  tab_activity: (msg) => typeof msg.tabId === "number" && Number.isSafeInteger(msg.tabId) && msg.tabId >= 0 && isLiveTabActivityPayload(msg.activity) && msg.activity.tabId === msg.tabId,
   tool_waiting_user: (msg) => typeof msg.id === "string" && typeof msg.waiting === "boolean",
   conversation_create: (msg) => (msg.reading === undefined || isReadingTranscript(msg.reading)) && validRequestId(msg.requestId) && (msg.title === undefined || (typeof msg.title === "string" && msg.title.length <= 120)),
   voice: (msg) => {

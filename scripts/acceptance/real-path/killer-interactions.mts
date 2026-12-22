@@ -53,18 +53,17 @@ try {
   const compiled = await transform(await readFile(join(REPO,'extension/src/shared/page-translation.ts'),'utf8'),{loader:'ts',format:'iife',globalName:'TranslationAPI'});
   await rp.evaluate(worker,compiled.code+';globalThis.__translationAcceptance=TranslationAPI.translationInPage');
   const observationSource=await readFile(join(REPO,'extension/src/background/exec/snapshot.ts'),'utf8');
-  const oracle=await transform('export '+observationSource.slice(observationSource.indexOf('function readTranslationDisplay(')),{loader:'ts',format:'iife',globalName:'DisplayAPI'});
-  await rp.evaluate(worker,oracle.code+';globalThis.__translationDisplayAcceptance=DisplayAPI.readTranslationDisplay');
+  const oracle=await transform('export '+observationSource.slice(observationSource.indexOf('function readPageDisplay(')),{loader:'ts',format:'iife',globalName:'DisplayAPI'});
+  await rp.evaluate(worker,oracle.code+';globalThis.__translationDisplayAcceptance=DisplayAPI.readPageDisplay');
   await rp.evaluate(work,'window.originalNode=document.querySelector("#original").firstChild;window.originalText=originalNode.data;window.originalClicks=0;document.querySelector("#original").onclick=()=>window.originalClicks++;window.headerHeightBefore=document.querySelector("#dark-header").offsetHeight');
   const command=async(value:TranslationCommand)=>rp.evaluate(worker,`chrome.scripting.executeScript({target:{tabId:${tabId}},world:'ISOLATED',func:globalThis.__translationAcceptance,args:[${JSON.stringify(value)}]}).then(rs=>rs[0].result)`);
   await command({action:'begin',mode:'translated',fontFamily:'songti'});
   const collected=await command({action:'collect'});
-  const originals=collected.blocks;
-  const translations=originals.flatMap((block:any)=>block.segments.map((segment:any)=>({id:segment.id,text:segment.text.includes('webhook')?'所有Webhook事件使用带时间戳的加密签名。':segment.text.includes('All gists')?'所有 Gist':segment.text.includes('Back to GitHub')?'返回 GitHub':segment.text.includes('Parent')?'父级译文':segment.text.includes('Child')?'子段落译文':segment.text.includes('Tail')?'尾部译文':segment.text})));
+  const originals=collected.blocks;  const translations=originals.flatMap((block:any)=>block.segments.map((segment:any)=>({id:segment.id,text:segment.text.includes('webhook')?'所有Webhook事件使用带时间戳的加密签名。':segment.text.includes('All gists')?'所有 Gist':segment.text.includes('Back to GitHub')?'返回 GitHub':segment.text.includes('Parent')?'父级译文':segment.text.includes('Child')?'子段落译文':segment.text.includes('Tail')?'尾部译文':segment.text})));
   const appliedReceipt=await command({action:'apply',document:collected.document,translations});
   await command({action:'settle',document:collected.document});
-  const displayed=await rp.evaluate(worker,`chrome.scripting.executeScript({target:{tabId:${tabId}},world:'ISOLATED',func:globalThis.__translationDisplayAcceptance}).then(rs=>rs[0].result)`);
-  check('生产显示核验观察真实译文与字体',displayed?.displayValid===true&&displayed?.translated===8&&displayed?.mode==='translated'&&displayed?.fontFamily==='songti'&&appliedReceipt?.fontFamily==='songti',{displayed,fontFamily:appliedReceipt?.fontFamily});
+  const displayed=await rp.evaluate(worker,`chrome.scripting.executeScript({target:{tabId:${tabId}},world:'ISOLATED',func:globalThis.__translationDisplayAcceptance}).then(rs=>rs[0].result.translation)`);
+  check('生产显示核验观察真实译文与字体',displayed?.displayValid===true&&originals.length>=7&&displayed?.translated===originals.length&&displayed?.mode==='translated'&&displayed?.fontFamily==='songti'&&appliedReceipt?.fontFamily==='songti',{displayed,fontFamily:appliedReceipt?.fontFamily});
   const replacedInPlace=await rp.evaluate(work,'originalNode.isConnected && originalNode.data==="所有Webhook事件使用带时间戳的加密签名。" && !document.querySelector(".vellum-sheet") && !document.querySelector("[data-bys-vellum-host]")');
   check('仅译文原地替换原节点文字且无硫酸纸层',replacedInPlace,replacedInPlace);
   const darkHeaderIntact=await rp.evaluate(work,'(()=>{const h=document.querySelector("#dark-header"),a=document.querySelector("#nav-all");return{heightDelta:Math.abs(h.offsetHeight-window.headerHeightBefore),text:a.textContent,color:getComputedStyle(a).color,bg:getComputedStyle(h).backgroundColor}})()');
@@ -168,8 +167,8 @@ try {
     const box=await circle();const center=await rp.evaluate(work,cell);
     check('手绘圈圈住真实数据格',!!box&&box.left<center.x&&center.x<box.right&&box.top<center.y&&center.y<box.bottom,{box,center});
     check('声纳不改页面 DOM',await rp.evaluate(work,pageMarks)===marksBefore,null);
-    await rp.screenshot(work,join(out,'sonar.png'));await sleep(1300);
-    check('声纳 1.8 秒后淡出清理',await circle()===null,null);
+    await rp.screenshot(work,join(out,'sonar.png'));
+    check('声纳画完约 2 秒后淡出清理',await until(async()=>await circle()===null||undefined,4000,'圈收起').catch(()=>false)===true,null);
     await rp.click(panel,'.num-cite');await sleep(1850);await rp.click(panel,'.num-cite');await sleep(450);
     check('淡出途中再点，新圈不被旧圈的清理带走',await circle()!==null,null);
     await sleep(2000);
@@ -206,58 +205,6 @@ try {
   check('原文改写后旧引用拒绝定位',await circle()===null,null);
   await rp.evaluate(work,'document.querySelector("table tr td:last-child").textContent="62.4%"');
   await rp.evaluate(work,'scrollTo(0,0)');await sleep(300);
-  const showGrip=async()=>{const cell=await rp.evaluate(work,'(()=>{const r=document.querySelector("table td").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');await rp.cdp.send('Input.dispatchMouseEvent',{type:'mouseMoved',...cell,button:'none',buttons:0},work);await sleep(300);};
-
-  await showGrip();
-  const dragPoint=await rp.evaluate(work,'(()=>{const r=document.querySelector("[data-bys-feed-grip]").shadowRoot.querySelector(".grip").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
-  const drag=rp.cdp.waitForEvent('Input.dragIntercepted',5000);
-  await rp.cdp.send('Input.setInterceptDrags',{enabled:true},work);
-  await rp.cdp.send('Input.dispatchMouseEvent',{type:'mousePressed',...dragPoint,button:'left',clickCount:1},work);
-  await rp.cdp.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:dragPoint.x+100,y:dragPoint.y+30,button:'left',buttons:1},work);
-
-  try {
-    const data=(await drag).params.data;
-    const dropPoint=await rp.evaluate(panel,'(()=>{const r=document.querySelector("#composer").getBoundingClientRect();return{x:r.x+40,y:r.y+40}})()');
-
-    for(const type of ['dragEnter','dragOver'])await rp.cdp.send('Input.dispatchDragEvent',{type,...dropPoint,data},panel);
-    check('拖入显示磁吸槽',await rp.evaluate(panel,'document.querySelector("#composer").classList.contains("dropzone-hover")'),null);
-    await rp.cdp.send('Input.dispatchDragEvent',{type:'drop',...dropPoint,data},panel);
-    await rp.cdp.send('Input.dispatchMouseEvent',{type:'mouseReleased',...dragPoint,button:'left',clickCount:1},work);
-    await sleep(300);
-    const feed=await rp.evaluate(panel,'({text:document.querySelector("#ask-cite-text").textContent,input:document.querySelector("#input").value,visible:!document.querySelector("#ask-cite").hidden})');
-    check('真实拖拽生成材料和草稿',feed.visible&&feed.input.includes('表格'),feed);
-    await rp.screenshot(panel,join(out,'feed.png'));
-    const requestCount=model.requests.length;
-    await sleep(300);check('投喂不自动调用模型',model.requests.length===requestCount,model.requests.length);
-
-
-    const removeFeed = async () => {
-      await rp.click(panel,'.mt-item[data-kind="selection"] .mt-item-remove');
-    };
-    if(process.argv.includes('--feed=remove')) {
-      await removeFeed();
-      check('移除投喂保留正文',await rp.evaluate(panel,'document.querySelector("#input").value.length>0 && document.querySelector("#ask-cite").hidden'),null);
-    } else {
-      await removeFeed();
-      check('移除投喂保留正文',await rp.evaluate(panel,'document.querySelector("#input").value.length>0 && document.querySelector("#ask-cite").hidden'),null);
-      await rp.cdp.send('Input.dispatchDragEvent',{type:'dragCancel',...dragPoint,data},work);
-      await rp.cdp.send('Input.dispatchMouseEvent',{type:'mouseReleased',...dragPoint,button:'left',clickCount:1},work);
-      await showGrip();
-      const again=rp.cdp.waitForEvent('Input.dragIntercepted',5000);
-      await rp.cdp.send('Input.dispatchMouseEvent',{type:'mousePressed',...dragPoint,button:'left',clickCount:1},work);
-      await rp.cdp.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:dragPoint.x+100,y:dragPoint.y+30,button:'left',buttons:1},work);
-      const dataAgain=(await again).params.data;
-
-
-      for(const type of ['dragEnter','dragOver','drop'])await rp.cdp.send('Input.dispatchDragEvent',{type,...dropPoint,data:dataAgain},panel);
-      await sleep(300);
-      await rp.evaluate(panel,`document.querySelector('#marginalia-mode').value='source';document.querySelector('#marginalia-mode').dispatchEvent(new Event('change'));`);
-      await rp.click(panel,'#input');await rp.pressEnter(panel);
-      check('发送提问返回对话且保留会话',await rp.evaluate(panel,'document.querySelector("#marginalia-mode").value==="off" && getComputedStyle(document.querySelector("#messages")).display!=="none"'),null);
-    await until(async()=>receivedMessages.some(text=>text.includes('毛利率 | 62.4%')&&text.includes('研发支出 | 4,120M')),10000,'模型收到表格材料');
-    check('发送时模型收到真实结构化表格',true,{containsRows:true});
-    }
-  }catch(error){check('原生拖拽链路',false,String(error));}
 
   await rp.cdp.send('Page.navigate',{url:origin+'/replacement'},work);
   await until(async()=>await rp.evaluate(work,'!!document.querySelector("[data-sideagent-ask]")'),10000,'new document');

@@ -70,7 +70,8 @@ try {
   await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, panel);
   const configured = await configureViaSettings(rp, panel, { providerId: "custom", modelId: "demo-model", credential: { type: "api_key", key: "local-demo-no-secret" } }, { baseUrl: model.baseUrl });
   await rp.cdp.send("Target.closeTarget", { targetId: configured.settingsTargetId });
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#send-btn")?.disabled===false') || undefined, 60_000, "sidebar ready");
+  await sleep(3000);
+  await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.getAttribute("aria-busy") === "false" && document.querySelector("#send-btn")?.disabled===false') || undefined, 60_000, "sidebar ready");
   await rp.click(panel, "#input");
   await rp.typeText(panel, `${MARK}：读当前页的字幕全文，存成 page-data.txt。`);
   await rp.pressEnter(panel);

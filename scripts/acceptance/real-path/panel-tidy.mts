@@ -95,7 +95,7 @@ const PANEL = `(() => {
     idle: document.querySelector("#send-btn")?.disabled === false && !document.querySelector("#status-pill")?.classList.contains("running"),
     users: m.querySelectorAll(".msg.user").length,
     lastTurn: all.slice(lastUser + 1).map(n => n.textContent.trim()).join("\\n"),
-    usedLine: [...all.slice(lastUser + 1)].map(n => n.matches(".memory-used-toggle") ? n : n.querySelector(".memory-used-toggle")).find(Boolean)?.textContent.trim() ?? null,
+    usedLine: all.slice(lastUser + 1).map(n => n.querySelector('.memory-used-item[data-used-kind="task"] .memory-used-text')).find(Boolean)?.textContent.trim() ?? null,
     answers: [...m.querySelectorAll(".msg.assistant[data-delivery-id]")].map(n => n.textContent.trim()),
     // 判继续后续做那一轮过程行第二行的「核对发现：… / 还差：…」（收尾后隐藏，文字还在）。
     fixes: [...m.querySelectorAll("details.run-steps > summary > .run-meta")].map(n => n.textContent.trim()).filter(t => /^(核对发现|还差)/.test(t)),
@@ -148,7 +148,7 @@ try {
   assert.ok(unrelated.system.length > 0 && !unrelated.system.includes(TASKS_HEADER), "a: 无关请求的系统提示里没有过往任务");
   assert.ok(!unrelated.view.usedLine, `a: 无关请求的回答下没有记忆行（实际：${unrelated.view.usedLine}）`);
   assert.ok(related.system.includes(TASKS_HEADER) && related.system.includes(PAST_GOAL), "a: 相关请求的系统提示里有这条过往任务");
-  assert.ok(related.view.usedLine?.startsWith("本轮提供的过往任务"), `a: 相关请求的回答下有「本轮提供的过往任务」（实际：${related.view.usedLine}）`);
+  assert.ok(related.view.usedLine === PAST_GOAL, `a: 相关请求的「本轮参考」里有这条过往任务（实际：${related.view.usedLine}）`);
 
   await turn(ASK.work, "已整理好");
   const afterWork = await read();

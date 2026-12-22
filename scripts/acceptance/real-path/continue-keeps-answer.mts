@@ -13,6 +13,7 @@ await mkdir(out, { recursive: true });
 const TASK = "续做留底验收：1. 读一下这页的标题；2. 说出页面上的房间数。";
 const ANSWER = "标题是「故宫简介」，页面写着有 8886 间房。";
 const CONTINUE_JSON = JSON.stringify({ items: [{ text: "读标题", done: true }, { text: "说房间数", done: false }], status: "continue", remaining: "房间数", correction: "还没说房间数", finding: "房间数没说" });
+const STILL_MISSING_JSON = JSON.stringify({ ...JSON.parse(CONTINUE_JSON), verificationSubject: "page", evidence: "有 8886 间房。" });
 const NEW_ANSWER = "接着做的回答：页面上有 8886 间房。";
 const DONE_JSON = JSON.stringify({ items: [{ text: "读标题", done: true }, { text: "说房间数", done: true }], status: "done", remaining: "" });
 const FAILURE = JSON.stringify({ error: { message: "scripted continue failure", type: "invalid_request_error" } });
@@ -28,6 +29,7 @@ const running = `document.querySelector("#status-pill")?.classList.contains("run
 async function runCase(name: "a" | "b" | "d", continueStep: Step): Promise<void> {
   const model = await startScriptedModel([
     { match: NEW_ANSWER, steps: [{ text: DONE_JSON }] },
+    { match: `"verification":{"finding"`, steps: [{ text: STILL_MISSING_JSON }] },
     { match: `"lastReply"`, steps: [{ text: CONTINUE_JSON }] },
     { match: "[GOAL CHECK]", steps: [continueStep] },
     { match: TASK, steps: [{ tool: { name: "navigate", args: { url: `http://127.0.0.1:${siteAddress(site).port}/` } } }, { text: ANSWER }] },

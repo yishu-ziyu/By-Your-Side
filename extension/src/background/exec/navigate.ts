@@ -1,5 +1,6 @@
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import { ensureAttached } from "../debugger.js";
+import { assertNavigateAllowedByActivity, getTabDiversion, withNavigationLease } from "../live-tab-activity.js";
 import { resolveWorkingTab, setWorkingTab } from "../state.js";
 import { openTab } from "./tabs.js";
 
@@ -24,6 +25,7 @@ export async function navigate(
   const tab = await resolveWorkingTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
+  await assertNavigateAllowedByActivity(sessionId, tab.id, tab.active === true, url);
 
   const kept = params.inPlace === true ? null : await keepUserPage(tab, url, sessionId, beforeDispatch, cancelled);
 
@@ -37,7 +39,7 @@ export async function navigate(
   await beforeDispatch?.();
   beforeDispatch?.checkNow?.();
   const tabId = tab.id;
-  const {ready,retry}=await retryTransientErrorPage(tabId,url,await waitForInteractive(tabId,timeoutMs,{previousDocumentId:before?.documentId,requestedUrl:url,dispatch:()=>chrome.tabs.update(tabId, { url }),cancelled}),timeoutMs,cancelled);
+  const {ready,retry}=await withNavigationLease(tabId, async () => retryTransientErrorPage(tabId,url,await waitForInteractive(tabId,timeoutMs,{previousDocumentId:before?.documentId,requestedUrl:url,dispatch:()=>chrome.tabs.update(tabId, { url }),cancelled}),timeoutMs,cancelled));
 
   if (settlesContent(ready.readiness)) { ready.quietMs = await waitForQuietDom(tabId); ready.waitMs += ready.quietMs; }
 
@@ -84,7 +86,7 @@ async function keepUserPage(
       return null;
     }
 
-    if (tab.active) await chrome.tabs.update(open.id, { active: true });
+    if (tab.active && !getTabDiversion(sessionId, tab.id!)) await chrome.tabs.update(open.id, { active: true });
 
     return { url: open.url ?? url, title: open.title ?? "", readiness: "complete", waitMs: 0, workingTabId: open.id, note: `This address is already open in tab ${open.id} of the same window, so that tab is now the working tab instead of loading a duplicate; its reading position and marks are kept.` };
   }

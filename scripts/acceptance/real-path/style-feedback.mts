@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { REPO, launchRealPath, requireHeadless, sleep, until, type Json } from "./harness.mts";
+import { openMemoryDrawer } from "../fixtures/memory-profile.mts";
 
 requireHeadless();
 
@@ -63,9 +64,7 @@ async function turn(text: string): Promise<void> {
 }
 
 const lastAsk = async () => await rp.evaluate(panel, `(() => {
-  const all = [...document.querySelectorAll("#messages > *")];
-  const lastUser = all.map((n) => n.matches(".msg.user")).lastIndexOf(true);
-  const card = all.slice(lastUser + 1).flatMap((n) => n.matches(".memory-ask") ? [n] : [...n.querySelectorAll(".memory-ask")]).at(-1);
+  const card = [...document.querySelectorAll("#memory-asks-host .memory-ask")][0];
   if (!card) return null;
   return { line: card.querySelector(".memory-ask-line")?.textContent ?? "", evidence: [...card.querySelectorAll("[data-memory-ask-evidence] div")].map((d) => d.textContent), summary: card.querySelector("[data-memory-ask-evidence] summary")?.textContent ?? "" };
 })()`) as { line: string; evidence: string[]; summary: string } | null;
@@ -115,6 +114,7 @@ try {
   check("询问卡给出依据原话", !!ask && ask.evidence.some((t) => t.includes("以后讲解都给我用卡片")), ask?.evidence ?? null);
 
   if (ask) {
+    await openMemoryDrawer(rp, panel);
     await rp.click(panel, '.memory-ask [data-memory-ask-answer="remember"]');
     const saved = await until(async () => { const text = await memories(); return text && /卡片|图/.test(text) && text.includes('"method"') ? text : undefined; }, 20_000, "做法写进记忆").catch(() => null);
     const entry = saved ? (JSON.parse(saved).entries as Array<{ kind: string; text: string; scope: { kind: string }; status: string }>).find((e) => e.kind === "method" && e.status === "active") : null;

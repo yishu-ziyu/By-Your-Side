@@ -281,7 +281,10 @@ export async function createConversationRuntime(
         if (!session.retryAfterModelError(msg.auto ? "automatic" : "user") && !msg.auto) sendCurrent({ type: "agent_event", event: { kind: "notice", message: "没有要接着做的出错任务：任务已经在跑，或已经结束。" } });
         break;
       case "tool_result":
-        rpc.handleResult(msg.id, msg.ok, msg.data, msg.error, msg.executionFact);
+        rpc.handleResult(msg.id, msg.ok, msg.data, msg.error, msg.executionFact, msg.tabActivity);
+        break;
+      case "tab_activity":
+        session.noteLiveTabActivity(msg.activity);
         break;
       case "tool_waiting_user":
         rpc.waitingForUser(msg.id, msg.waiting);

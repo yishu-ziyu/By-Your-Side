@@ -46,9 +46,11 @@ try {
   check("新开会话 B：不再挂「你在操作」", !inB.shown, inB);
   await rp.screenshot(panel, join(out, "2-b-new-conversation.png"));
 
-  const back = await until(async () => (await rp.evaluate(panel, '(()=>{const b=document.querySelector("#conversation-background");return b&&!b.hidden?b.textContent:null})()')) || null, 10000, "顶上出现回到会话 A 的入口").catch(() => null);
-  check("顶上出现回到会话 A 的入口", !!back, back as Json);
-  if (back) await rp.click(panel, "#conversation-background");
+  await rp.click(panel, "#conversation-switcher");
+  await sleep(400);
+  const back = await until(async () => (await rp.evaluate(panel, '(()=>{const b=document.querySelector("#conversation-other");return b?.checkVisibility()?b.textContent:null})()')) || null, 10000, "会话菜单顶上有回到会话 A 的入口").catch(() => null);
+  check("会话菜单顶上有回到会话 A 的入口", !!back, back as Json);
+  if (back) await rp.click(panel, "#conversation-other button");
   const backInA = await settle(b => b.shown && b.text === OPERATING, 8000);
   check("切回会话 A：页面仍归用户，「你在操作」回来", backInA.shown && backInA.text === OPERATING, backInA);
   await rp.screenshot(panel, join(out, "3-back-to-a.png"));

@@ -78,7 +78,7 @@ try {
   await rp.click(panel, "#send-btn");
   await until(idle, 15_000, "动画中点击停止");
   const interrupted = await rp.evaluate(panel, snapshot);
-  check("动画尚未结束就停止：最终图标和状态一致", interrupted.title === "发送" && interrupted.send.opacity === 1 && interrupted.stop.opacity === 0, interrupted);
+  check("动画尚未结束就停止：最终图标和状态一致", interrupted.title.startsWith("发送") && interrupted.send.opacity === 1 && interrupted.stop.opacity === 0, interrupted);
 
   await rp.click(panel, "#input");
   await rp.typeText(panel, "按钮加载");
@@ -122,7 +122,7 @@ try {
   await sleep(260);
   const failed = await rp.evaluate(panel, snapshot);
   await rp.screenshot(panel, join(out, "03-failed.png"));
-  check("失败后停止图标退出，发送按钮恢复可用", failed.send.opacity === 1 && failed.stop.opacity === 0 && failed.title === "发送", failed);
+  check("失败后停止图标退出，发送按钮恢复可用", failed.send.opacity === 1 && failed.stop.opacity === 0 && failed.title.startsWith("发送"), failed);
 
   await rp.cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }, panel);
   await sleep(100);

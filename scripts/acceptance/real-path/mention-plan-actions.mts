@@ -77,7 +77,7 @@ try {
   const primary = await rp.evaluate(panel, `[...document.querySelectorAll("#messages .answer-primary")].at(-1)?.querySelector(".answer-face:not(.answer-face-done)")?.textContent.trim() ?? ""`);
   check("表格回答的主动作是复制为表格", String(primary).replace("↵", "").trim() === "复制为表格", primary);
   const tidy = await rp.evaluate(panel, `({ usedLines: [...document.querySelectorAll("#messages .memory-used-toggle")].filter(e => e.getClientRects().length).map(e => e.textContent.trim()), stale: document.querySelector("#messages").innerText.includes("恢复记录已失效") })`) as { usedLines: string[]; stale: boolean };
-  check("同样的「本轮提供的过往任务」只挂一次，不留「恢复记录已失效」", tidy.usedLines.length === 1 && !tidy.stale, tidy);
+  check("正文里不出现「本轮提供的过往任务」，不留「恢复记录已失效」", tidy.usedLines.length === 0 && !tidy.stale, tidy);
   await rp.click(panel, "#messages");
   await key("k", "KeyK", 75, 2);
   await sleep(300);
@@ -93,7 +93,7 @@ try {
   await key("Escape", "Escape", 27);
   await sleep(300);
   const closed = await rp.evaluate(panel, `!document.querySelector("#answer-command-menu:not([hidden])")`);
-  check("Ctrl+K 不开动作列表；Shift+K 组合键打开，有复制为 Markdown，Esc 关掉", !ctrlK && /复制为 Markdown/.test(list) && closed === true, { ctrlK, list, closed });
+  check("Ctrl+K 不开动作列表；Shift+K 组合键打开，有复制为 Markdown 和本轮参考，Esc 关掉", !ctrlK && /复制为 Markdown/.test(list) && /本轮参考（1）/.test(list) && closed === true, { ctrlK, list, closed });
 
   await rp.click(panel, "#input");
   await rp.typeText(panel, "@");

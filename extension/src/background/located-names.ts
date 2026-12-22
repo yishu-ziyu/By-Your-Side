@@ -72,8 +72,18 @@ export function circledNames(tabId: number): string[] {
   return [...(circledByTab.get(tabId)?.values() ?? [])].flatMap(ref => refNames?.get(ref) ?? []);
 }
 
-chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.status === "loading") { byTab.delete(tabId); namesByTab.delete(tabId); circledByTab.delete(tabId); }
-});
+export function clearLocatedNames(tabId: number): void {
+  byTab.delete(tabId);
+  namesByTab.delete(tabId);
+  circledByTab.delete(tabId);
+}
 
-chrome.tabs.onRemoved.addListener((tabId) => { byTab.delete(tabId); namesByTab.delete(tabId); circledByTab.delete(tabId); });
+if (typeof chrome !== "undefined" && chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.status === "loading") clearLocatedNames(tabId);
+  });
+}
+
+if (typeof chrome !== "undefined" && chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => { clearLocatedNames(tabId); });
+}

@@ -99,11 +99,11 @@ try {
   await rp.pressEnter(panel);
 
   await until(async () => await rp.evaluate(panel, `!document.querySelector("#status-pill")?.classList.contains("running") && document.querySelector("#send-btn")?.disabled===false && document.querySelector("#messages")?.textContent.includes(${JSON.stringify(FINAL)})`) || undefined, 150_000, "final answer");
-  const idleAt = Date.now();
-  const detachedAt = await until(async () => ((await rp.evaluate(worker, "globalThis.__detachAt")) as number[]).find(at => at >= idleAt - 1000) ?? undefined, 20_000, "debugger detach").catch(() => NaN);
-  detachMs = detachedAt - idleAt;
   const verdictAt = await until(async () => model.requests.find(r => r.rule === '"goalPage"')?.firstTextAt, 15_000, "goal check verdict").catch(() => NaN);
-  beforeVerdictMs = verdictAt - detachedAt;
+  const askedAt = verdictAt - CHECK_DELAY_MS;
+  const detachedAt = await until(async () => ((await rp.evaluate(worker, "globalThis.__detachAt")) as number[]).find(at => at >= askedAt - 1000) ?? undefined, 20_000, "debugger detach").catch(() => NaN);
+  detachMs = Math.round(detachedAt - askedAt);
+  beforeVerdictMs = Math.round(verdictAt - detachedAt);
   await sleep(1500);
 
   const last = payloads.at(-1);
@@ -136,7 +136,7 @@ try {
   check(`(g) navigate without url returned in ${durations[6]} ms`, durations[6]! < LIMIT_MS);
   check("(g) receipt says navigate needs a url and points at .value", /navigate 需要 url/.test(g) && /\.value/.test(g));
 
-  check(`(h) debugger detached ${detachMs} ms after the panel went idle, ${beforeVerdictMs} ms before the goal check verdict`, detachMs < 3000 && beforeVerdictMs > 0);
+  check(`(h) debugger detached ${detachMs} ms after the goal check had read the page, ${beforeVerdictMs} ms before the goal check verdict`, detachMs < 3000 && beforeVerdictMs > 0);
 
   if (checks.some(item => !item.pass)) throw new Error(`failed: ${checks.filter(item => !item.pass).map(item => item.name).join(" | ")}`);
 } catch (caught) {

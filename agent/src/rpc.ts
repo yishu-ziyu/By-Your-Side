@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { USER_WAIT_ABORTED_RESULT_TEXT, isAbortableUserWaitTool, isWriteTool } from "../../shared/effect-policy.js";
 import { normalizeResultTarget } from '../../shared/task-results.js';
 import { LEAD_SESSION_ID, isHeldReason, isLeadSession, type HeldReason, type ToolExecutionFact, type ToolName, type ToolContract } from "../../shared/protocol.js";
+import { mergeLiveTabActivityPayloads, type LiveTabActivityPayload } from "../../shared/tab-activity.js";
 
 import { TOOL_DEFAULT_MS, TOOL_SLOW_MS, TOOL_USER_CONFIRM_MS } from "../../shared/timeouts.js";
 
@@ -140,6 +141,7 @@ export class ToolRpc {
   public onLateResult?: LateResultHandler;
   private pageTargets = new Map<string, { tabId: number | null; seq: number }>();
   private readTargets = new Map<string, { sessionKey: string; tabId: number; target: FillReadbackTarget }>();
+  private pendingTabActivity = new Map<string, LiveTabActivityPayload>();
   private pageTargetSeq = 0;
 
   beforeCall?: () => Promise<void>;
@@ -168,6 +170,15 @@ export class ToolRpc {
     const page = this.restrictedCalls.get(id);
     this.restrictedCalls.delete(id);
     return page;
+  }
+
+  drainTabActivity(sessionId?: string): LiveTabActivityPayload | null {
+    const key = this.targetKey(sessionId);
+    const pending = this.pendingTabActivity.get(key) ?? null;
+
+    if (pending) this.pendingTabActivity.delete(key);
+
+    return pending;
   }
 
   prepareFillReadback(id: string, sessionId?: string): void {
@@ -503,12 +514,26 @@ export class ToolRpc {
     }
   }
 
-  handleResult(id: string, ok: boolean, data?: unknown, error?: string, executionFact?: ToolExecutionFact): boolean {
+  handleResult(
+    id: string,
+    ok: boolean,
+    data?: unknown,
+    error?: string,
+    executionFact?: ToolExecutionFact,
+    tabActivity?: LiveTabActivityPayload,
+  ): boolean {
     const entry = this.pending.get(id);
     const disp = this.dispatched.get(id);
     const extracted = extractCopyProof(disp?.name ?? entry?.name ?? "", data);
     if (disp && extracted.copyProof !== undefined) disp.copyProof = extracted.copyProof;
     const cleanData = extracted.data;
+
+    if (tabActivity && tabActivity.events.length > 0) {
+      const activityKey = this.targetKey(disp?.sessionId ?? entry?.sessionId);
+      const merged = mergeLiveTabActivityPayloads(this.pendingTabActivity.get(activityKey) ?? null, tabActivity);
+
+      if (merged) this.pendingTabActivity.set(activityKey, merged);
+    }
 
     if (!entry) {
       if (disp && (disp.state === "timed_out" || disp.state === "disconnected" || disp.state === "sent" || disp.state === "preparing")) {
