@@ -79,6 +79,7 @@ class FailoverLoop implements AgentLoop {
   private get running(): boolean { return this.phase === "running" || this.phase === "stopping"; }
   private get stopped(): boolean { return this.phase === "stopping" || this.phase === "stopped"; }
   private switchedThisRun = false;
+  private innerAborted = false;
   private fallback: { at: number; primary: Model<Api> } | null = null;
   private readonly idleWaiters: Array<() => void> = [];
 
@@ -174,6 +175,7 @@ class FailoverLoop implements AgentLoop {
   private async run(start: () => Promise<void>): Promise<void> {
     this.phase = "running";
     this.switchedThisRun = false;
+    this.innerAborted = false;
 
     try {
       await start();
@@ -223,8 +225,9 @@ class FailoverLoop implements AgentLoop {
       if (this.heldEnd) this.emit(this.heldEnd);
 
       this.heldEnd = undefined;
+      const aborted = this.stopped || this.innerAborted;
       this.phase = this.stopped ? "stopped" : "idle";
-      this.emit({ type: "agent_settled" });
+      this.emit({ type: "agent_settled", aborted });
 
       for (const resolve of this.idleWaiters.splice(0)) resolve();
     }
@@ -251,7 +254,10 @@ class FailoverLoop implements AgentLoop {
       return;
     }
 
-    if (event.type === "agent_settled" && this.running) return;
+    if (event.type === "agent_settled" && this.running) {
+      if (event.aborted) this.innerAborted = true;
+      return;
+    }
 
     this.emit(event);
   }

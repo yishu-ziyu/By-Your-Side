@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model, type Models } from "@earendil-works/pi-ai";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { readingHandoffContext } from "../../shared/reading.js";
 import type { AgentLoop, ModelPort } from "./agent-loop.js";
@@ -549,4 +549,142 @@ test("III-4: read_attachment 分片偏移索引在 offset=0 命中首片且解�
     assert.equal(partAtOffset(parts, 0), null);
     assert.equal(partAtOffset(parts, doc.length), null);
   }
+});
+
+test("pi-durable 1.10: observeConversation 完整发出流式增量、工具参数与进度、多轮切换和中止标记", async () => {
+  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { Type } = await import("typebox");
+  let callIndex = 0;
+  const seenContexts: unknown[] = [];
+  let releaseAbortTool!: () => void;
+  const abortToolStarted = new Promise<void>(resolve => { releaseAbortTool = resolve; });
+  const makeUsage = () => ({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+  const baseAssistant = (stopReason: AssistantMessage["stopReason"], content: AssistantMessage["content"]): AssistantMessage => ({
+    role: "assistant",
+    content,
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: makeUsage(),
+    stopReason,
+    timestamp: 1000 + callIndex,
+  });
+
+  const streamSimple = (_m: unknown, context: unknown) => {
+    const step = ++callIndex;
+    seenContexts.push(context);
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => {
+      if (step === 1) {
+        const partial = baseAssistant("toolUse", [
+          { type: "thinking", thinking: "先查一下" },
+          { type: "text", text: "正在查询" },
+          { type: "toolCall", id: "call-1", name: "lookup", arguments: { query: "abc" } },
+        ]);
+        stream.push({ type: "start", partial });
+        stream.push({ type: "thinking_delta", contentIndex: 0, delta: "先查一下", partial });
+        stream.push({ type: "text_delta", contentIndex: 1, delta: "正在查询", partial });
+        stream.push({ type: "done", reason: "toolUse", message: partial });
+      } else if (step === 2) {
+        const partial = baseAssistant("stop", [{ type: "text", text: "查到了结果 42" }]);
+        stream.push({ type: "start", partial });
+        stream.push({ type: "text_delta", contentIndex: 0, delta: "查到了结果 42", partial });
+        stream.push({ type: "done", reason: "stop", message: partial });
+      } else {
+        const partial = baseAssistant("toolUse", [
+          { type: "toolCall", id: "call-abort", name: "hang", arguments: { wait: true } },
+        ]);
+        stream.push({ type: "start", partial });
+        stream.push({ type: "done", reason: "toolUse", message: partial });
+      }
+      stream.end();
+    });
+    return stream;
+  };
+
+  const pi = {
+    getModel: (provider: string, id: string) => (provider === model.provider && id === model.id ? model : undefined),
+    streamSimple,
+    completeSimple: async () => { throw new Error("unused"); },
+    getAvailable: () => [model],
+  } as unknown as Models;
+  const models: ModelPort = {
+    pi,
+    getModel: pi.getModel,
+    getAvailable: async () => [model],
+    streamSimple: streamSimple as never,
+    completeSimple: pi.completeSimple,
+  };
+
+  const loop = await DurableAgentLoop.open({
+    models,
+    model,
+    tools: [
+      {
+        name: "lookup",
+        label: "lookup",
+        description: "lookup test",
+        parameters: Type.Object({ query: Type.String() }),
+        execute: async (_id, params, _signal, onUpdate) => {
+          await onUpdate?.({ content: [], details: { stage: "halfway" } });
+          return { content: [{ type: "text", text: `found:${(params as { query: string }).query}` }], details: { stage: "done" } };
+        },
+      },
+      {
+        name: "hang",
+        label: "hang",
+        description: "hang until aborted",
+        parameters: Type.Object({ wait: Type.Boolean() }),
+        execute: async (_id, _params, signal) => {
+          releaseAbortTool();
+          await new Promise<void>(resolve => {
+            if (signal?.aborted) resolve();
+            else signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return { content: [{ type: "text", text: "stopped" }], details: {} };
+        },
+      },
+    ],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    openStorage: async () => new MemoryStorage(),
+  });
+
+  const events: Array<{ type: string; [key: string]: unknown }> = [];
+  loop.subscribe(event => { events.push(event as unknown as { type: string; [key: string]: unknown }); });
+
+  await loop.prompt("帮我查一下 abc");
+  const types = events.map(event => event.type);
+  assert.ok(types.includes("agent_start"), `缺少 agent_start: ${types.join(",")}`);
+  assert.ok(types.includes("turn_start"), `缺少 turn_start: ${types.join(",")}`);
+  assert.ok(types.includes("turn_end"), `缺少 turn_end: ${types.join(",")}`);
+  assert.ok(types.includes("agent_end"), `缺少 agent_end: ${types.join(",")}`);
+  const toolStart = events.find(event => event.type === "tool_execution_start");
+  assert.equal(toolStart?.toolName, "lookup");
+  assert.deepEqual(toolStart?.args, { query: "abc" }, "tool_execution_start 应保留模型传入的工具参数");
+  const toolUpdate = events.find(event => event.type === "tool_execution_update");
+  assert.deepEqual((toolUpdate?.partialResult as { details?: unknown })?.details, { stage: "halfway" }, "应收到工具进度更新");
+  const toolEnd = events.find(event => event.type === "tool_execution_end");
+  assert.equal(toolEnd?.toolName, "lookup");
+  assert.equal(toolEnd?.isError, false);
+  assert.match(JSON.stringify(toolEnd?.result), /found:abc/, "tool_execution_end 应带回工具输出内容");
+  assert.match(JSON.stringify(seenContexts[1]), /found:abc/, "第二轮模型请求必须收到工具返回文本");
+  const textDeltas = events
+    .filter(event => event.type === "message_update" && (event.assistantMessageEvent as { type?: string })?.type === "text_delta")
+    .map(event => (event.assistantMessageEvent as { delta?: string }).delta ?? "")
+    .join("");
+  assert.ok(textDeltas.includes("查到了结果 42"), `流式文本未完整送出: ${textDeltas}`);
+  const settledOk = [...events].reverse().find(event => event.type === "agent_settled");
+  assert.equal(settledOk?.aborted, false, "正常完成时 agent_settled.aborted 应为 false");
+
+  events.length = 0;
+  const abortedRun = loop.prompt("开始挂起任务").catch(() => {});
+  await abortToolStarted;
+  await loop.abort();
+  await abortedRun;
+  const settledAborted = [...events].reverse().find(event => event.type === "agent_settled");
+  assert.equal(settledAborted?.aborted, true, "中止任务后 agent_settled.aborted 应为 true");
+  loop.dispose();
 });

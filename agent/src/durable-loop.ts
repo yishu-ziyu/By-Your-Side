@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, isContextOverflow, type Api, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type ImageContent, type Message, type Model, type Models, type TextContent, type ToolResultMessage } from "@earendil-works/pi-ai";
@@ -6,7 +6,7 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import { isTransientModelError } from "../../shared/provider-busy.js";
 import { isModelTimeoutError } from "../../shared/user-facing.js";
-import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, watchEvents, GenerationTask, type AgentEvent as DurableEvent, type Conversation, type EntryRecord, type Storage, type SubmissionId, type ToolRegistration } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, GenerationTask, type Conversation, type ConversationView, type EntryRecord, type LiveState, type Observation, type Storage, type SubmissionId, type ToolExecutionResult, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { AgentSessionEvent, AgentSessionEventListener, PromptOptions, SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { USER_WAIT_ABORTED_RESULT_TEXT, isAbortableUserWaitTool } from "../../shared/effect-policy.js";
 import { guideResultForModel } from "./rpc.js";
@@ -103,6 +103,11 @@ export class DurableAgentLoop implements AgentLoop {
   private steerPhase: "idle" | "cut" | "end_deferred" = "idle";
   private skippedEndTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly runningTools = new Set<AbortController>();
+  private observation: Observation<ConversationView> | undefined;
+  private viewQueue: Promise<void> = Promise.resolve();
+  private lastSeenEntryId = 0;
+  private readonly toolCallArgs = new Map<string, Record<string, unknown>>();
+  private runAborted = false;
 
   readonly agent: AgentLoop["agent"];
 
@@ -216,6 +221,7 @@ export class DurableAgentLoop implements AgentLoop {
 
   async abort(): Promise<void> {
     this.abortVersion += 1;
+    this.runAborted = true;
     this.warming?.abort();
     for (const running of this.runningTools) running.abort();
     const skipped = this.steerPhase === "end_deferred";
@@ -261,6 +267,8 @@ export class DurableAgentLoop implements AgentLoop {
   dispose(): void {
     this.warming?.abort();
     this.listeners.clear();
+    this.observation?.detach();
+    this.observation = undefined;
     void this.harness?.close(ctx);
   }
 
@@ -339,7 +347,7 @@ export class DurableAgentLoop implements AgentLoop {
         if (blocked?.block) {
           const content = [{ type: "text" as const, text: blocked.reason ?? "已阻止" }];
           const hooked = this.hooks.has("tool_result") ? await this.hooks.toolResult({ toolName: tool.name, toolCallId: api.callId, input: args as HookArgs, content, details: blocked.details, isError: true }) : undefined;
-          return { content: [...(hooked?.content ?? content)], details: (hooked?.details ?? blocked.details) as never, isError: hooked?.isError ?? true };
+          return { output: [...(hooked?.content ?? content)], details: (hooked?.details ?? blocked.details) as never, isError: hooked?.isError ?? true } satisfies ToolExecutionResult;
         }
         const running = new AbortController();
         const stop = () => running.abort();
@@ -367,7 +375,7 @@ export class DurableAgentLoop implements AgentLoop {
         const hooked = this.hooks.has("tool_result") ? await this.hooks.toolResult({ toolName: tool.name, toolCallId: api.callId, input: args as HookArgs, content: result.content, details: result.details as never, isError: result.isError === true }) : undefined;
         const content = [...(hooked?.content ?? result.content), ...(repeated ? [{ type: "text" as const, text: repeated }] : [])];
         const terminate = "terminate" in result && result.terminate === true;
-        return { content, details: (hooked?.details ?? result.details) as never, isError: hooked?.isError ?? result.isError === true, ...(terminate ? { control: { terminate: true as const } } : {}) };
+        return { output: content, details: (hooked?.details ?? result.details) as never, isError: hooked?.isError ?? result.isError === true, ...(terminate ? { control: { terminate: true as const } } : {}) } satisfies ToolExecutionResult;
       },
     });
   }
@@ -387,6 +395,8 @@ export class DurableAgentLoop implements AgentLoop {
     const storage = this.options.openStorage ? await this.options.openStorage(this.sessionId || "default") : new MemoryStorage();
     this.harness = await Harness.open(storage, {
       models,
+      // WHY: pi-durable 1.10 defaults to attaching pi attribution headers; preserve our existing outgoing request headers.
+      identity: { attribution: null },
       registry,
       settings: {
         get retry() { return { maxRetries: loop.retryGate?.(loop.transientProbe()) === false ? 0 : loop.retryLimit, baseDelayMs: 500 }; },
@@ -402,17 +412,29 @@ export class DurableAgentLoop implements AgentLoop {
     if (recovered.tasks.length) await this.harness.waitForIdle(ctx);
     await this.configure();
     await this.loadTranscript();
-    const watch = await watchEvents(this.harness, this.conversation.id, ctx);
-    watch.start(async events => {
-      for (const [i, event] of events.entries()) {
-        const next = events[i + 1];
-        // WHY: The durable watcher emits a start/end pair for context replacement and custom entries already recorded locally.
-        if (event.type === "message_start" && next?.type === "message_end" && (next.entry.kind === "sideagent.history" || next.entry.kind === CUSTOM_ENTRY_KIND)) continue;
-        if (event.type === "message_end" && (event.entry.kind === "sideagent.history" || event.entry.kind === CUSTOM_ENTRY_KIND)) continue;
-        if (event.type === "entry_appended" && event.entry.kind === CUSTOM_ENTRY_KIND) continue;
-        await this.onDurable(event);
-      }
-    });
+    await this.attachObserver();
+  }
+
+  private async attachObserver(): Promise<void> {
+    if (!this.harness || !this.conversation) return;
+    let currentView: ConversationView | undefined;
+    const buffered: ConversationView[] = [];
+    const enqueue = (next: ConversationView) => {
+      if (!currentView) { buffered.push(next); return; }
+      const before = currentView;
+      currentView = next;
+      this.viewQueue = this.viewQueue.then(() => this.onViewChange(before, next)).catch(() => {});
+    };
+    // WHY: observeConversation delivers every commit without folding so fast tool runs cannot collapse start/end transitions.
+    const observation = await this.harness.observeConversation(this.conversation.id, {
+      advance: (call) => { if (call.kind === "value") enqueue(call.value); },
+      end: () => {},
+    }, ctx);
+    currentView = observation.value;
+    this.lastSeenEntryId = observation.value.entries.at(-1)?.id ?? 0;
+    this.recordToolArgs(observation.value.entries);
+    this.observation = observation;
+    for (const pending of buffered.splice(0)) enqueue(pending);
   }
 
   private async beforeRequest(messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined> {
@@ -540,6 +562,7 @@ export class DurableAgentLoop implements AgentLoop {
     const content = images?.length ? [{ type: "text" as const, text }, ...images] : text;
     this.prompts += 1;
     this.busy = true;
+    this.runAborted = false;
     this.runEnd = new Promise(resolve => { this.markRunEnd = resolve; });
     try {
       const submission = await conversation.submit({ type: "input", content, requestId: crypto.randomUUID() }, ctx);
@@ -549,7 +572,7 @@ export class DurableAgentLoop implements AgentLoop {
       this.prompts -= 1;
       this.markRunEnd?.();
       this.markRunEnd = undefined;
-      if (this.prompts === 0 && !this.busy) this.emit({ type: "agent_settled" });
+      if (this.prompts === 0 && !this.busy) this.emit({ type: "agent_settled", aborted: this.runAborted });
     }
   }
 
@@ -585,80 +608,135 @@ export class DurableAgentLoop implements AgentLoop {
     }, ctx);
   }
 
-  private async onDurable(event: DurableEvent): Promise<void> {
-    if (event.type === "run_start") {
-      if (this.steerPhase !== "idle") { this.clearSkippedEnd(); return; }
-      let start = this.messages.length;
-      while (start > 0 && (this.messages[start - 1]!.role === "user" || this.messages[start - 1]!.role === "custom")) start -= 1;
-      this.runStart = start;
-      this.busy = true;
-      this.emit({ type: "agent_start" });
-      return;
-    }
-    if (event.type === "turn_start") { this.emit({ type: "turn_start" }); return; }
-    if (event.type === "turn_end") {
-      const message = this.lastAssistant ?? this.messages.at(-1);
-      if (message) this.emit({ type: "turn_end", message, toolResults: [] });
-      return;
-    }
-    if (event.type === "message_start") {
-      if (event.message.role === "assistant") {
-        this.partial = event.message;
-        this.streamedText = "";
-        this.streamedThinking = "";
-        this.emit({ type: "message_start", message: event.message as AgentMessage });
-        this.emitUnsent(event.message);
-      } else if (event.message.role !== "system") this.emit({ type: "message_start", message: event.message as AgentMessage });
-      return;
-    }
-    if (event.type === "message_update") { this.onUpdate(event); return; }
-    if (event.type === "message_end") { await this.onMessageEnd(event.entry); return; }
-    if (event.type === "tool_execution_start") {
-      this.emit({ type: "tool_execution_start", toolCallId: event.toolCallId, toolName: event.toolName, args: event.args });
-      return;
-    }
-    if (event.type === "tool_execution_update") {
-      this.emit({ type: "tool_execution_update", toolCallId: event.toolCallId, toolName: event.toolName, args: {}, partialResult: { details: event.details } });
-      return;
-    }
-    if (event.type === "tool_execution_end") { this.onToolEnd(event.toolCallId, event.toolName, event.entry); return; }
-    if (event.type === "auto_retry_start") {
-      this.emit({ type: "auto_retry_start", attempt: event.attempt, maxAttempts: this.retryLimit, delayMs: Math.max(0, event.at - Date.now()), errorMessage: event.errorMessage.replace(RETRY_MARK, "") });
-      return;
-    }
-    if (event.type === "auto_retry_end") { this.retryAttempt = event.attempt; return; }
-    if (event.type === "compaction_start") { this.emit({ type: "compaction_start", reason: event.reason === "overflow" ? "overflow" : event.reason === "manual" ? "manual" : "threshold" }); return; }
-    if (event.type === "run_end") await this.onRunEnd();
-  }
-
-  private onUpdate(event: Extract<DurableEvent, { type: "message_update" }>): void {
-    for (const change of event.changes) {
-      if (change.type === "message") this.partial = change.message;
-      else if (change.type === "text_delta" || change.type === "thinking_delta") this.appendDelta(change.type, change.contentIndex, change.delta);
-      else if (change.type === "text_start" || change.type === "thinking_start" || change.type === "toolcall_start" || change.type === "block") this.ensureBlock(change.contentIndex, change.block);
-      if (!this.partial) continue;
-      if (change.type === "message" || change.type === "text_start" || change.type === "thinking_start" || change.type === "block") this.emitUnsent(this.partial);
-      const assistantMessageEvent = change.type === "text_delta" || change.type === "thinking_delta"
-        ? { type: change.type, contentIndex: change.contentIndex, delta: change.delta, partial: this.partial }
-        : { type: "text_delta" as const, contentIndex: 0, delta: "", partial: this.partial };
-      if (change.type === "text_delta" || change.type === "thinking_delta" || change.type === "toolcall_delta" || change.type === "block") {
-        this.emit({ type: "message_update", message: this.partial, assistantMessageEvent: change.type === "toolcall_delta" || change.type === "block" ? { type: "toolcall_delta", contentIndex: "contentIndex" in change ? change.contentIndex : 0, delta: "", partial: this.partial } : assistantMessageEvent });
+  private recordToolArgs(entries: readonly EntryRecord[]): void {
+    for (const entry of entries) {
+      const message = entry.model?.[0];
+      if (message?.role !== "assistant") continue;
+      for (const block of message.content) {
+        if (block.type === "toolCall") this.toolCallArgs.set(block.id, block.arguments);
       }
     }
   }
 
-  private appendDelta(kind: "text_delta" | "thinking_delta", index: number, delta: string): void {
-    const partial = this.partial ?? this.blankAssistant();
-    this.partial = partial;
-    const block = partial.content[index];
-    if (kind === "text_delta" && block?.type === "text") { block.text += delta; this.streamedText += delta; }
-    else if (kind === "thinking_delta" && block?.type === "thinking") { block.thinking += delta; this.streamedThinking += delta; }
+  private async onViewChange(before: ConversationView, after: ConversationView): Promise<void> {
+    const was = (before.docs["pi.live"] ?? {}) as LiveState;
+    const now = (after.docs["pi.live"] ?? {}) as LiveState;
+    const added = after.entries.filter(entry => entry.id > this.lastSeenEntryId);
+    if (added.length) {
+      this.lastSeenEntryId = added.at(-1)!.id;
+      this.recordToolArgs(added);
+    }
+    this.onLiveProgress(was, now);
+    await this.onEntriesAndTools(was, now, added);
+    await this.onRunTransition(was, now);
   }
 
-  private ensureBlock(index: number, block: AssistantMessage["content"][number]): void {
-    const partial = this.partial ?? this.blankAssistant();
-    this.partial = partial;
-    partial.content[index] = block;
+  private onLiveProgress(was: LiveState, now: LiveState): void {
+    const slotsBefore = new Map((was.tools ?? []).map(slot => [slot.callId, slot]));
+    const slots = now.tools ?? [];
+    for (const slot of slots) {
+      if (slot.status === "running" && slotsBefore.get(slot.callId)?.status !== "running") {
+        this.emit({ type: "tool_execution_start", toolCallId: slot.callId, toolName: slot.name, args: this.toolCallArgs.get(slot.callId) ?? {} });
+      }
+    }
+    const partialBefore = was.generation?.message as AssistantMessage | undefined;
+    const partial = now.generation?.message as AssistantMessage | undefined;
+    if (partial !== undefined && partialBefore === undefined) {
+      this.partial = partial;
+      this.streamedText = "";
+      this.streamedThinking = "";
+      this.emit({ type: "message_start", message: partial as AgentMessage });
+      this.emitUnsent(partial);
+    } else if (partial !== undefined && partial !== partialBefore) {
+      this.partial = partial;
+      this.emitUnsent(partial);
+      this.emitToolCallDeltas(partialBefore, partial);
+    }
+    for (const slot of slots) {
+      const previous = slotsBefore.get(slot.callId);
+      if (slot.status === "running" && previous?.status === "running" && slot.details !== previous.details) {
+        this.emit({ type: "tool_execution_update", toolCallId: slot.callId, toolName: slot.name, args: {}, partialResult: { details: slot.details ?? null } });
+      }
+    }
+    if (now.generation?.retry !== undefined && was.generation?.retry === undefined) {
+      const { at, error } = now.generation.retry;
+      this.emit({ type: "auto_retry_start", attempt: now.generation.attempt, maxAttempts: this.retryLimit, delayMs: Math.max(0, at - Date.now()), errorMessage: error.replace(RETRY_MARK, "") });
+    }
+    if (was.generation?.retry !== undefined && now.generation?.retry === undefined) {
+      this.retryAttempt = was.generation.attempt;
+    }
+  }
+
+  private emitToolCallDeltas(before: AssistantMessage | undefined, after: AssistantMessage): void {
+    for (const [index, block] of after.content.entries()) {
+      if (block.type !== "toolCall") continue;
+      if (before?.content[index] === block) continue;
+      this.emit({ type: "message_update", message: after, assistantMessageEvent: { type: "toolcall_delta", contentIndex: index, delta: "", partial: after } });
+    }
+  }
+
+  private async onEntriesAndTools(was: LiveState, now: LiveState, added: readonly EntryRecord[]): Promise<void> {
+    const toolEnds = collectToolEnds(was, now, added);
+    const partialBefore = was.generation?.message as AssistantMessage | undefined;
+    let assistantAppended = false;
+    for (const entry of added) {
+      for (const end of toolEnds) if (end.entry === entry) this.onToolEnd(end.toolCallId, end.toolName, end.entry);
+      // WHY: Context replacement and custom entries are already reflected in local state by the caller.
+      if (entry.kind === "sideagent.history" || entry.kind === CUSTOM_ENTRY_KIND) continue;
+      const message = entry.model?.[0];
+      if (!message || message.role === "system") continue;
+      if (message.role === "assistant") {
+        const streamed = partialBefore !== undefined && !assistantAppended;
+        assistantAppended = true;
+        if (!streamed) {
+          this.partial = message;
+          this.streamedText = "";
+          this.streamedThinking = "";
+          this.emit({ type: "message_start", message: message as AgentMessage });
+          this.emitUnsent(message);
+        }
+        await this.onMessageEnd(entry);
+        this.partial = undefined;
+      } else {
+        this.emit({ type: "message_start", message: message as AgentMessage });
+        await this.onMessageEnd(entry);
+      }
+    }
+    for (const end of toolEnds) if (end.entry === undefined) this.onToolEnd(end.toolCallId, end.toolName, undefined);
+  }
+
+  private async onRunTransition(was: LiveState, now: LiveState): Promise<void> {
+    const runBefore = was.run;
+    const run = now.run;
+    const sameRun = run !== undefined && runBefore !== undefined
+      && (run.inputs.length > 0 && runBefore.inputs.length > 0 ? run.inputs[0] === runBefore.inputs[0] : run.taskId === runBefore.taskId);
+    if (runBefore !== undefined && run?.taskId !== runBefore.taskId) {
+      const message = this.lastAssistant ?? this.messages.at(-1);
+      if (message) this.emit({ type: "turn_end", message, toolResults: [] });
+    }
+    if (runBefore !== undefined && !sameRun) {
+      if (now.runFailure?.reason === "aborted") this.runAborted = true;
+      this.toolCallArgs.clear();
+      await this.onRunEnd();
+    }
+    const compactionsBefore = was.compactions ?? [];
+    for (const compaction of now.compactions ?? []) {
+      if (!compactionsBefore.some(item => item.taskId === compaction.taskId)) {
+        this.emit({ type: "compaction_start", reason: compaction.trigger === "overflow" ? "overflow" : compaction.trigger === "manual" ? "manual" : "threshold" });
+      }
+    }
+    if (run !== undefined && !sameRun) {
+      this.runAborted = false;
+      if (this.steerPhase !== "idle") this.clearSkippedEnd();
+      else {
+        let start = this.messages.length;
+        while (start > 0 && (this.messages[start - 1]!.role === "user" || this.messages[start - 1]!.role === "custom")) start -= 1;
+        this.runStart = start;
+        this.busy = true;
+        this.emit({ type: "agent_start" });
+      }
+    }
+    if (run !== undefined && run.taskId !== runBefore?.taskId) this.emit({ type: "turn_start" });
   }
 
   private blankAssistant(): AssistantMessage {
@@ -724,7 +802,7 @@ export class DurableAgentLoop implements AgentLoop {
     this.emit(end);
     this.markRunEnd?.();
     this.markRunEnd = undefined;
-    if (this.prompts === 0) this.emit({ type: "agent_settled" });
+    if (this.prompts === 0) this.emit({ type: "agent_settled", aborted: this.runAborted });
   }
 
   private noteRepeat(name: string, args: unknown, content: readonly (TextContent | ImageContent)[]): string | null {
@@ -834,11 +912,37 @@ function forModel(messages: readonly Message[]): Message[] {
   });
 }
 
+function collectToolEnds(was: LiveState, now: LiveState, added: readonly EntryRecord[]): Array<{ toolCallId: string; toolName: string; entry: EntryRecord | undefined }> {
+  const slotsBefore = new Map((was.tools ?? []).map(slot => [slot.callId, slot]));
+  const slots = now.tools ?? [];
+  const ends: Array<{ toolCallId: string; toolName: string; entry: EntryRecord | undefined }> = [];
+  const resultOf = (callId: string) => added.find(entry => {
+    const message = entry.model?.[0];
+    return message?.role === "toolResult" && message.toolCallId === callId;
+  });
+  const pushEnd = (callId: string, name: string, entryId: number | undefined) => {
+    const entry = entryId === undefined ? resultOf(callId) : added.find(candidate => candidate.id === entryId) ?? resultOf(callId);
+    ends.push({ toolCallId: callId, toolName: name, entry });
+  };
+  for (const previous of slotsBefore.values()) {
+    if (previous.status === "done") continue;
+    const slot = slots.find(candidate => candidate.callId === previous.callId);
+    if (slot?.status === "done") pushEnd(previous.callId, previous.name, slot.entry);
+    else if (slot === undefined) pushEnd(previous.callId, previous.name, undefined);
+  }
+  for (const slot of slots) {
+    if (slot.status === "done" && !slotsBefore.has(slot.callId)) pushEnd(slot.callId, slot.name, slot.entry);
+  }
+  return ends;
+}
+
 function withStream(models: Models, streamSimple: Models["streamSimple"], current: () => Model<Api> | undefined): Models {
   return new Proxy(models, {
     get(target, prop, receiver) {
       if (prop === "streamSimple") return streamSimple;
       if (prop === "getModel") return (provider: string, id: string) => target.getModel(provider, id) ?? (current()?.provider === provider && current()?.id === id ? current() : undefined);
+      // WHY: pi-durable 1.10 wraps models via withClientIdentity, which binds getAuth; test doubles may omit getAuth.
+      if (prop === "getAuth") return typeof target.getAuth === "function" ? target.getAuth.bind(target) : async () => undefined;
       const value = Reflect.get(target, prop, receiver);
       return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
     },

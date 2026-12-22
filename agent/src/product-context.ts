@@ -74,7 +74,7 @@ export class ProductContext {
       });
       pi.on('before_agent_start',async event=>{
         const page=this.pageUrl();
-        const asked=this.snapshot()?.goal??String(event.prompt??'');
+        const asked=this.snapshot()?.goal??String("prompt" in event ? (event.prompt??'') : '');
         const named=mentionedServiceUrls(asked).filter(url=>!page||siteOfUrl(url)!==siteOfUrl(page));
         const notes=(await Promise.all([page,...named].map(url=>this.siteNotes?.(url).catch(()=>null)??null))).filter(Boolean).join('')||null;
         const apps=await this.miniApps?.().catch(()=>false)??false;

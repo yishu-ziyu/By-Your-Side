@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { err, FileError, ok, type FileInfo, type FileSystem, type Result } from "@earendil-works/pi-durable/env";
 import type { OpfsWorkerEvent, OpfsWorkerRequest, OpfsWorkerResponse } from "./opfs-worker.js";
 
@@ -129,6 +129,7 @@ export function createOpfsFileSystem(): FileSystem {
     appendFile: (path: string, content: string | Uint8Array) => write(path, { op: "append", data: typeof content === "string" ? bytes(content) : content.slice() }),
     truncateFile: (path: string, size: number) => write(path, { op: "truncate", size }),
     flushFile: async () => ok(undefined),
+    flushDir: async () => ok(undefined),
     renameFile: (source: string, destination: string): R<void> => serial(source, async () => {
       try {
         const handle = await file(source, false);

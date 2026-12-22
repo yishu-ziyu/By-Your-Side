@@ -12,9 +12,10 @@
     "esbuild": "0.28.2"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.0.4",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-agent-core": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-durable": "1.0.4",
+    "@earendil-works/pi-durable": "1.10.0",
     "@floating-ui/dom": "1.8.0",
     "@huggingface/transformers": "4.3.2",
     "@sideagent/agent": "file:../agent",
@@ -26,8 +27,8 @@
     "marked": "18.0.11",
     "pdfjs-dist": "6.4.299",
     "pele": "1.6.0",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "rememori": "0.7.0",
     "zod": "4.6.6"
   }
