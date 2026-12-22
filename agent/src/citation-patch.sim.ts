@@ -36,18 +36,20 @@ function host(replies: unknown[], seen: string[] = []): SideCallHost {
 const checks = (bad: number[]) => [0, 1, 2].map(index => ({ index, supported: !bad.includes(index), reason: "看过原文" }));
 const input = (last: string) => ({ goal: ["论证结构是什么"], goalPage: null, page: null, lastReply: "核心是亲手招募。", sourceCitations: citationEvidence(answer(last), sources) });
 const verdictFor = (reply: Record<string, unknown>) => checkGoal(host([reply]), model, input(BAD), AbortSignal.timeout(5_000));
-const done = { items: [{ text: "论证结构", done: true }], status: "done", remaining: "" };
+const only = { items: [{ text: "论证结构", done: false }], status: "continue", repair: "correct_result", verificationSubject: "answer", correction: "出处不对", remaining: "修正出处", needsWrite: false };
 
-test("只有个别出处不对、其余都做到时，标出要换的那几条", async () => {
-  const verdict = await verdictFor({ ...done, citationChecks: checks([2]) });
+test("只有个别出处不对时，标出要换的那几条", async () => {
+  const verdict = await verdictFor({ ...only, citationChecks: checks([2]) });
   assert.equal(verdict.status, "continue");
   assert.deepEqual(verdict.citationFix?.map(item => item.index), [2]);
 });
 
-test("多数出处不对，或别的要求也没做到，仍然整篇重答", async () => {
-  assert.equal((await verdictFor({ ...done, citationChecks: checks([1, 2]) })).citationFix, undefined);
-  assert.equal((await verdictFor({ ...done, status: "continue", repair: "correct_result", verificationSubject: "answer", correction: "漏了结论", citationChecks: checks([2]) })).citationFix, undefined);
-  assert.equal((await verdictFor({ ...done, items: [{ text: "论证结构", done: false }], citationChecks: checks([2]) })).citationFix, undefined);
+test("多数出处不对，或还要动手才能完成，仍然整篇重答", async () => {
+  for (const reply of [{ ...only, citationChecks: checks([1, 2]) }, { ...only, needsWrite: true, citationChecks: checks([2]) }, { ...only, repair: "complete_task", citationChecks: checks([2]) }]) {
+    const verdict = await verdictFor(reply);
+    assert.equal(verdict.status, "continue");
+    assert.equal(verdict.citationFix, undefined);
+  }
 });
 
 test("换引用只动那一条，其余文字一字不差", async () => {
