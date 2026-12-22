@@ -100,7 +100,8 @@ try {
   await rp.screenshot(panel, screenshot);
 
   assert.ok(ref, "snapshot exposed a @ref for the 保存 button");
-  assert.match(receipts[3] ?? "", /结果未知/, "first click came back with an unknown result");
+  assert.match(receipts[3] ?? "", /操作未执行/, "first click on the hidden button came back as not executed");
+  assert.doesNotMatch(receipts[3] ?? "", /结果未知/, "first click does not claim an unknown result");
   assert.equal(savesAtReceipt[4], 0, "first click did not reach the site");
   assert.doesNotMatch(receipts[5] ?? "", /结果未知|已暂停|不能自动重做|不重复执行|未执行/, "retry on the same target was not refused");
   assert.equal(saves, 1, "retry click reached the site once");
