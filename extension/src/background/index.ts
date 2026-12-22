@@ -1242,6 +1242,11 @@ function noteRunSettle(conversationId: string, change: { busy?: boolean; checkin
   if (!busyConversations.size && !checkingConversations.size) detachSoon();
 }
 
+function noteGoalCheck(conversationId: string, status: string, pageRead: boolean): void {
+  const checking = status === "checking";
+  noteRunSettle(conversationId, checking && pageRead ? { busy: false, checking: false } : { checking, ...(status === "continue" ? { busy: true } : {}) });
+}
+
 function createConversationController(conversationId: string) {
 const key = (sid: string = LEAD_SESSION_ID) => executionKey(conversationId, sid);
 watchFillUndo(conversationId, undo => broadcast({ kind: "fill_undo", undo }));
@@ -2170,7 +2175,7 @@ return;}
     } else if (msg.type === "agent_event") {
       const sid = msg.sessionId ?? LEAD_SESSION_ID;
 
-      if (msg.event.kind === "goal_check") noteRunSettle(conversationId, { checking: msg.event.status === "checking" && !msg.event.pageRead });
+      if (msg.event.kind === "goal_check") noteGoalCheck(conversationId, msg.event.status, msg.event.pageRead === true);
 
       if (msg.event.kind === "tool_start") {
         activityBySession.set(sid, msg.event.name === "await_message" ? "waiting_message" : "waiting_tool");
