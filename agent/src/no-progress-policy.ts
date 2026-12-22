@@ -17,12 +17,14 @@ const VOLATILE = [
   /\d{10,}/g,
 ];
 
+const PAGE_WRAPPER = /^<\/?page-content\b[^>]*>$/;
+
 function resultSegments(text:string):Set<string> {
   let plain=text.replace(/\\+n/g,'\n').replace(/\\+(["\\/])/g,'$1').replace(/\\+/g,'');
 
   for(const pattern of VOLATILE)plain=plain.replace(pattern,'#');
 
-  return new Set(plain.split(/[\n\r"{}[\],]+/).map(part=>part.trim()).filter(Boolean));
+  return new Set(plain.split(/[\n\r"{}[\],]+/).map(part=>part.trim()).filter(part=>part&&!PAGE_WRAPPER.test(part)));
 }
 
 function hasSaveReceipt(text:string):boolean {
@@ -104,8 +106,7 @@ export class NoProgressPolicy {
           if(!this.seen.has(key))newImage=true;
           this.remember([key]);
         }
-        const wrapperOnly=segments.size<=2||text.startsWith('<page-content')&&fresh<=2;
-        const novel=newImage||(!wrapperOnly&&fresh>0&&fresh>=segments.size*NOVELTY_MIN_SHARE);
+        const novel=newImage||fresh>0&&fresh>=segments.size*NOVELTY_MIN_SHARE;
         if(novel&&!event.isError&&!GOAL_CHECK_BOOKKEEPING_TOOLS.has(event.toolName))this.evidenceVersion++;
         const effect=!event.isError&&(isEffectStep(event.toolName)||event.toolName==='send_user_message'||fileChange||programSaved||step.effect);
 

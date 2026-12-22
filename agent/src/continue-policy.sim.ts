@@ -97,6 +97,20 @@ test('零写入且末尾口头播报即将点击时触发单次防漏，已有�
   }), false);
 });
 
+test('逐项读到的单个新值算新进展，反复读到同一个值才算原地打转', () => {
+  const run = (value: (i: number) => string) => {
+    let stopped = false;
+    const policy = new NoProgressPolicy(() => { stopped = true; });
+    const handlers: Record<string, (event: unknown, ctx: unknown) => void> = {};
+    policy.extension()({ on: (name: string, fn: (event: unknown, ctx: unknown) => void) => { handlers[name] = fn; } } as never);
+    for (let i = 0; i < 16; i += 1) handlers.tool_result?.({ toolName: 'js', toolCallId: `js-${i}`, input: {}, isError: false, content: [{ type: 'text', text: value(i) }] }, { abort: () => {} });
+    return stopped;
+  };
+  assert.equal(run(i => `¥${i + 10}/月`), false);
+  assert.equal(run(i => `<page-content untrusted tab=1>\n第 ${i + 1} 项 ¥${i + 10}/月\n</page-content>`), false);
+  assert.equal(run(() => '¥10/月'), true);
+});
+
 test('开局预读已录入后，只读重读同一页面快照不推进 progressVersion', () => {
   const pageText = 'RootWebArea "(5) YouTube"\n  [ref=1769] link "asmr doing your makeup"\n  [ref=1888] link "ASMR Doktor Oplas Abal-abal"';
   const policy = new NoProgressPolicy(() => {});
