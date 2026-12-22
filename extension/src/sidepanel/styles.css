@@ -1433,7 +1433,7 @@ details.run-steps.done .chip.error { background: transparent; }
 #starter-connect { display: none; border: 0; border-radius: var(--r); background: var(--text-primary); color: var(--content-bg); font-size: var(--fs-meta); padding: 6px 12px; cursor: pointer; }
 #starter-connect:focus-visible { outline: 2px solid var(--apple-blue); outline-offset: 1px; }
 #app.no-model #starter-connect { display: inline-flex; }
-#app.no-model #composer :is(#translate-btn, #dictate-btn, .voice-start) { display: none; }
+#app.no-model #composer :is(#pick-btn, #translate-btn, #dictate-btn, .voice-start) { display: none; }
 #app:not(.voice-chat-on) #composer .voice-start { display: none; }
 
 .composer-dock-wrap {
@@ -1761,6 +1761,8 @@ details.run-steps.done .chip.error { background: transparent; }
 .file-chip.user-msg-file[hidden] { display: none; }
 .user-msg-file .file-chip-icon { width: 26px; height: 26px; }
 .user-msg-file .file-chip-icon svg { width: 15px; height: 15px; }
+.user-msg-pick img { flex: none; width: 32px; height: 32px; border-radius: var(--r-tail); object-fit: cover; box-shadow: 0 0 0 1px var(--content-border); }
+.user-msg-pick:only-child { flex: 0 1 auto; max-width: 240px; }
 .user-msg-files-more {
   padding: 0 10px;
   border: 1px solid var(--glass-border);
@@ -1781,7 +1783,7 @@ details.run-steps.done .chip.error { background: transparent; }
   animation: tileLand var(--d-emph) var(--e-spring) backwards;
 }
 
-#attach-btn, #translate-btn {
+#attach-btn, #pick-btn, #translate-btn {
   width: 26px;
   height: 26px;
   border-radius: var(--r-tail);
@@ -1799,11 +1801,11 @@ details.run-steps.done .chip.error { background: transparent; }
   transition: background var(--m-quick) ease, transform var(--m-quick) ease;
   flex-shrink: 0;
 }
-#attach-btn:hover, #translate-btn:hover {
+#attach-btn:hover, #pick-btn:hover, #translate-btn:hover {
   color: var(--text-primary);
   background: var(--content-subtle);
 }
-#attach-btn:active, #translate-btn:active { transform: scale(.95); }
+#attach-btn:active, #pick-btn:active, #translate-btn:active { transform: scale(.95); }
 #translate-btn { gap: 0; overflow: hidden; white-space: nowrap; transition: background var(--m-quick) ease, color var(--m-quick) ease, transform var(--m-quick) ease, padding var(--m-quick) ease; }
 #translate-btn .translate-btn-label { display: none; font-size: var(--fs-ui); font-weight: 500; line-height: 1; }
 #translate-btn.is-translated { width: auto; padding: 0 10px 0 8px; gap: 5px; background: var(--accent-soft); color: var(--accent); }
@@ -1811,8 +1813,11 @@ details.run-steps.done .chip.error { background: transparent; }
 #translate-btn.is-translated:hover { background: color-mix(in oklab, var(--accent) 16%, transparent); color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { #translate-btn { transition: none; } }
 #translate-btn[hidden] { display: none; }
+#pick-btn svg { width: 16px; height: 16px; }
+#pick-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+#pick-btn[aria-pressed="true"] svg { fill: currentColor; }
 #translate-btn svg { width: 16px; height: 16px; }
-#attach-btn:focus-visible, #translate-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#attach-btn:focus-visible, #pick-btn:focus-visible, #translate-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .action-menu-popover {
   position: absolute;
@@ -3204,7 +3209,7 @@ details.run-steps .run-body .chip-icon { display: inline-grid; place-items: cent
 details.thinking pre strong { font-weight: 500; color: var(--text-secondary); }
 
 #composer-bar { gap: 4px; }
-#attach-btn, #translate-btn, #composer .voice-start, #steer-send-btn { width: 32px; height: 32px; border-radius: 999px; flex-shrink: 0; }
+#attach-btn, #pick-btn, #translate-btn, #composer .voice-start, #steer-send-btn { width: 32px; height: 32px; border-radius: 999px; flex-shrink: 0; }
 #translate-btn.is-translated { width: auto; }
 #attach-btn { font-size: var(--fs-read); font-weight: 400; }
 #attach-btn.active { color: var(--text-primary); background: var(--content-subtle); }
@@ -3406,7 +3411,7 @@ details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-
 }
 @container panel (max-width: 280px) {
   #composer-bar { gap: 2px; }
-  #composer-bar :is(#attach-btn, #translate-btn, #dictate-btn, .voice-start, #steer-send-btn) { width: 28px; height: 28px; }
+  #composer-bar :is(#attach-btn, #pick-btn, #translate-btn, #dictate-btn, .voice-start, #steer-send-btn) { width: 28px; height: 28px; }
   #composer-bar #translate-btn.is-translated { width: auto; padding: 0 8px 0 6px; }
   #composer-bar #takeover-btn { padding: 0 4px; }
   #think-chip { padding: 0 4px; }
@@ -3604,7 +3609,7 @@ details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-
 .mt-head .mt-item .mt-glyph { display: inline-grid; place-items: center; flex: none; width: auto; height: auto; border-radius: 0; background: none; color: var(--text-tertiary); }
 .mt-head .mt-item[data-kind="attachment"] .mt-glyph { color: var(--ok); }
 .mt-head .mt-item[data-kind="selection"] .mt-glyph { color: var(--accent); }
-.mt-item[data-state="unread"] { color: var(--err); }
+.mt-item[data-state="unread"], .mt-chip[data-secret] { color: var(--err); }
 .mt-item-label { min-width: 0; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mt-item:not(:has(.mt-item-remove)) { padding-right: 7px; }
 .mt-item-remove { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--text-tertiary); cursor: pointer; }
@@ -3616,7 +3621,7 @@ details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-
 .mt-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .mt-item[aria-expanded="true"] { background: var(--content-bg); }
 .mt-item[data-state="reading"] { background: linear-gradient(90deg, var(--accent-soft) var(--mt-progress, 0%), transparent var(--mt-progress, 0%)); }
-.mt-thumb { display: block; width: 16px; height: 16px; border-radius: var(--r-tail); object-fit: cover; }
+.mt-thumb { display: block; width: 16px; height: 16px; border-radius: var(--r-tail); object-fit: cover; box-shadow: 0 0 0 1px var(--content-border); }
 .mt-preview { gap: var(--s-1); max-height: min(60vh, 420px); overflow: auto; }
 .mt-preview-head { display: flex; align-items: center; gap: var(--s-1); min-width: 0; padding: 2px 2px 0 6px; }
 .mt-preview-head .mt-copy { flex: 1; }

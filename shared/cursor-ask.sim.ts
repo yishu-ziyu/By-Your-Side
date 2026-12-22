@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { evaluateCursorPrivacy, needsCursorScreenshot, normalizeCursorRef, sanitizeCursorAnswer, sanitizeCursorFills } from "./cursor-ask.js";
+import { evaluateCursorPrivacy } from "./cursor-ask.js";
 
 const sensitiveSites = [
   { url: "https://mybank.cmbchina.com/transfer", pwd: false, text: "转出卡号 6222021234567890" },
@@ -53,36 +53,3 @@ for (const url of publicDocs) {
   const verdict = evaluateCursorPrivacy({ url, hasPasswordInput: false, visibleTextSample: "公开技术文档内容" });
   assert.equal(verdict.blocked, false, `must not false-positive block doc site: ${url}`);
 }
-
-assert.equal(needsCursorScreenshot({ question: "这个柱子什么颜色？", hover: { x: 100, y: 100, tag: "div", text: "图表" } }), true);
-assert.equal(needsCursorScreenshot({ question: "这里是什么意思？", hover: { x: 100, y: 100, tag: "canvas", text: "" } }), true);
-assert.equal(needsCursorScreenshot({ question: "周四为什么涨了？", hover: { x: 100, y: 100, tag: "div", text: "" }, hasRegionTarget: true }), true);
-assert.equal(needsCursorScreenshot({ question: "这个套餐多少钱？", hover: { x: 100, y: 100, tag: "div", text: "专业版 $19/月" } }), false);
-
-assert.equal(normalizeCursorRef("@40"), "40");
-assert.equal(normalizeCursorRef("54"), "54");
-assert.equal(normalizeCursorRef("[ref=12]"), "12");
-assert.equal(normalizeCursorRef("loc=css:.btn"), null);
-
-const valid = new Set(["38", "41", "50"]);
-const good = sanitizeCursorAnswer({ reply: "已圈出开通按钮。", ref: "@50", label: "开通企业版", validRefs: valid });
-assert.deepEqual(good, { reply: "已圈出开通按钮。", ref: "50", label: "开通企业版" });
-
-const bad = sanitizeCursorAnswer({ reply: "错误码是 E_TIMEOUT_GW，已在页面上圈出。", ref: "37", label: "编造项", validRefs: valid });
-assert.equal(bad.ref, null);
-assert.equal(bad.label, null);
-assert.equal(bad.reply.includes("圈出"), false, `must strip false pointing claim: ${bad.reply}`);
-
-const fills = sanitizeCursorFills(
-  [
-    { fieldId: "f1", value: "周六 19:00" },
-    { fieldId: "f1", value: "重复覆盖" },
-    { fieldId: "unknown", value: "越界字段" },
-    { fieldId: "f2", value: 6 },
-  ],
-  new Set(["f1", "f2"]),
-);
-assert.deepEqual(fills, [
-  { fieldId: "f1", value: "周六 19:00" },
-  { fieldId: "f2", value: "6" },
-]);

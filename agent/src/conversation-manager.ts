@@ -10,6 +10,7 @@ import {isMerged, TaskQueue} from "./task-queue.js";
 import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
 import {answerSpeech} from '../../shared/answer-cards.js';
 import { ReadingRequests } from "./reading.js";
+import { PagePointRequests } from "./page-point.js";
 import {join} from "node:path";
 import { isHostDirectCallId } from "./host-direct-call.js";
 import type { UserInputOptions } from "./session.js";
@@ -332,6 +333,7 @@ export class ConversationManager {
   private readonly taskPages=new Map<string,number>();
   private readonly taskNames=new Map<string,{key:string;busy:boolean;count:number}>();
   private readonly reading = new ReadingRequests();
+  private readonly pagePoint = new PagePointRequests(event => this.emit(event));
   private readonly memoryForgetRequests = new Map<string, { id: string; version: number; result: Promise<MemoryEntry[]> }>();
   private readonly entries = new Map<string, ConversationEntry>();
   private readonly pending = new Map<string, Promise<ConversationEntry>>();
@@ -2352,12 +2354,10 @@ return receipt;
       return true;
     }
 
-    if (message.type === 'cursor_ask_request') {
-      const entry = await this.entryOrDefault(message.conversationId);
-      const result = entry
-        ? await entry.runtime.session.answerCursorAsk(message)
-        : { type: 'cursor_ask_result' as const, requestId: message.requestId, ok: false, reply: '', error: '助手尚未连上，请先连接模型。' };
-      this.emit(result);
+    if (message.type === 'page_point_request' || message.type === 'page_point_cancel') {
+      const entry = message.type === 'page_point_request' ? await this.entryOrDefault(message.conversationId) : undefined;
+      await this.pagePoint.handle(message, entry && ((ask, signal, onText, onRestart) => entry.runtime.session.answerPagePoint(ask, signal, onText, onRestart)));
+
       return true;
     }
 
@@ -3241,6 +3241,7 @@ return;
     this.requests.clear();
 
     this.reading.clear();
+    this.pagePoint.clear();
     for (const observer of this.observers.values()) observer.dispose();
     for (const abort of this.voiceTurnAborts.values()) abort.abort();
     await Promise.all([...this.entries.values()].map(entry => entry.runtime.session.flushPersistence?.()));
@@ -3289,7 +3290,7 @@ return;
     return list;
   }
 
-  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.reading.clear();this.voiceTurns.clear();this.pendingTextFollowUps.clearAll();this.drainingFollowUps.clear();this.controls.disconnect();
+  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.reading.clear();this.pagePoint.clear();this.voiceTurns.clear();this.pendingTextFollowUps.clearAll();this.drainingFollowUps.clear();this.controls.disconnect();
     for (const observer of this.observers.values()) observer.dispose();
 
 for (const { runtime } of this.entries.values()) runtime.dispose(); }

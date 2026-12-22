@@ -1,0 +1,162 @@
+import { answerMarkdown } from "../../../shared/answer-cards.js";
+import type { PagePick, PickRect } from "../../../shared/page-pick.js";
+import { isPointAsk, PAGE_POINT_PORT, type PagePointEvent, type PointFromBackground, type PointImage, type PointToBackground } from "../../../shared/page-point.js";
+import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from "../../../shared/protocol.js";
+import type { ReadingTranscript } from "../../../shared/reading.js";
+
+const IMAGE_SIDE_MAX = 1400;
+const CAPTURE_RETRY_MS = 600;
+const SETTLE_MS = 800;
+const ANSWER_MAX = 6000;
+
+interface Dependencies {
+  send(message: ClientMessage): boolean;
+  conversationForWindow(windowId: number): string;
+  act(conversationId: string, text: string, context: PageContext, attachments: ImageAttachment[]): Promise<boolean>;
+  note(conversationId: string, text: string, answer: string, attachments: ImageAttachment[]): Promise<void>;
+  stopTask(conversationId: string): void;
+}
+
+interface AgentRun { port: chrome.runtime.Port; requestId: string; saw: boolean; deliveries: string[]; text: string; settle?: ReturnType<typeof setTimeout> }
+
+async function capture(windowId: number, rect: PickRect, viewport: { width: number; height: number }): Promise<string> {
+  const shoot = () => chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+  // WHY: Chrome allows two captures a second, so quick picks in a row need one spaced retry.
+  const shot = await shoot().catch(() => new Promise<string>((done, fail) => setTimeout(() => shoot().then(done, fail), CAPTURE_RETRY_MS)));
+  const bitmap = await createImageBitmap(await (await fetch(shot)).blob());
+
+  try {
+    const sx = bitmap.width / viewport.width, sy = bitmap.height / viewport.height;
+    const width = Math.round(rect.width * sx), height = Math.round(rect.height * sy);
+
+    if (width < 2 || height < 2) throw new Error("这一块不在画面里");
+    const scale = Math.min(1, IMAGE_SIDE_MAX / Math.max(width, height));
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+    const ctx = canvas.getContext("2d");
+
+    if (!ctx) throw new Error("画面没截出来");
+    ctx.drawImage(bitmap, Math.round(rect.x * sx), Math.round(rect.y * sy), width, height, 0, 0, canvas.width, canvas.height);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.88 })).arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+
+    return `data:image/jpeg;base64,${btoa(binary)}`;
+  } finally { bitmap.close(); }
+}
+
+const attachmentsOf = (picks: readonly PagePick[], images: readonly PointImage[], tabId: number): ImageAttachment[] => picks.flatMap((pick, index) => {
+  const image = images.find(item => item.number === index + 1);
+
+  return image ? [{ id: `pick_${pick.id}`.slice(0, 120), type: "image" as const, name: `${index + 1}. ${pick.title}`, mimeType: image.mimeType, dataBase64: image.dataBase64, pick: { ...pick, tabId } }] : [];
+});
+
+export function installPagePoint(deps: Dependencies) {
+  const asks = new Map<string, chrome.runtime.Port>();
+  const runs = new Map<string, AgentRun>();
+  const post = (port: chrome.runtime.Port, message: PointFromBackground) => { try { port.postMessage(message); } catch { } };
+
+  chrome.runtime.onConnect.addListener(port => {
+    const tab = port.sender?.tab;
+
+    if (port.name !== PAGE_POINT_PORT || port.sender?.id !== chrome.runtime.id || tab?.id === undefined || port.sender.frameId !== 0) return;
+    const tabId = tab.id, windowId = tab.windowId;
+    const context = (): PageContext => ({ tabId, title: port.sender?.tab?.title ?? tab.title ?? "", url: port.sender?.url ?? tab.url ?? "" });
+
+    const receive = async (message: PointToBackground) => {
+      if (message.type === "capture") {
+        const [shown] = await chrome.tabs.query({ active: true, windowId });
+        const dataUrl = shown?.id === tabId ? await capture(windowId, message.rect, message.viewport).catch(() => null) : null;
+        post(port, { type: "captured", id: message.id, dataUrl });
+
+        return;
+      }
+
+      if (message.type === "stop") {
+        if (asks.delete(message.requestId)) deps.send({ type: "page_point_cancel", requestId: message.requestId });
+        for (const [conversationId, run] of runs) if (run.requestId === message.requestId) { clearTimeout(run.settle); runs.delete(conversationId); deps.stopTask(conversationId); }
+
+        return;
+      }
+
+      const conversationId = deps.conversationForWindow(windowId);
+
+      if (message.type === "exchange") {
+        await deps.note(conversationId, message.shown, message.answer, attachmentsOf(message.picks, message.images, tabId));
+        const transcript: ReadingTranscript = { threadId: crypto.randomUUID(), source: { text: message.picks.map((pick, i) => `[${i + 1}] ${pick.title}\n${pick.text}`).join("\n\n").slice(0, 6000) || "网页选取", surrounding: "", truncated: false, ...context() }, turns: [{ question: message.shown.slice(0, 2000), answer: message.answer.slice(0, ANSWER_MAX), state: "done" }] };
+        deps.send({ type: "reading_import", requestId: crypto.randomUUID(), conversationId, transcript });
+
+        return;
+      }
+
+      const ask = message.type === "ask" ? message : message.ask;
+
+      if (!isPointAsk(ask)) { post(port, { type: "result", requestId: message.requestId, text: "", error: "选的内容太多。去掉几处再试。" }); return; }
+
+      if (message.type === "ask") {
+        asks.set(message.requestId, port);
+        const { question, title, url, picks, slots, images, history } = message;
+
+        if (!deps.send({ type: "page_point_request", requestId: message.requestId, conversationId, question, title, url, picks, slots, images, history })) {
+          asks.delete(message.requestId);
+          post(port, { type: "reply", requestId: message.requestId, state: "error", text: "", error: "还没连上助手。请先连接模型。" });
+        }
+
+        return;
+      }
+
+      runs.set(conversationId, { port, requestId: message.requestId, saw: false, deliveries: [], text: "" });
+
+      if (!await deps.act(conversationId, message.shown, context(), attachmentsOf(ask.picks, ask.images, tabId))) {
+        runs.delete(conversationId);
+        post(port, { type: "result", requestId: message.requestId, text: "", error: "没能交给助手。请先连接模型。" });
+      }
+    };
+
+    port.onMessage.addListener((message: PointToBackground) => { void receive(message).catch(error => console.warn("[page-point]", error)); });
+    port.onDisconnect.addListener(() => {
+      for (const [requestId, owner] of asks) if (owner === port) { asks.delete(requestId); deps.send({ type: "page_point_cancel", requestId }); }
+      for (const [conversationId, run] of runs) if (run.port === port) { clearTimeout(run.settle); runs.delete(conversationId); }
+    });
+  });
+
+  return {
+    receive(event: PagePointEvent): void {
+      const port = asks.get(event.requestId);
+
+      if (!port) return;
+      if (event.state === "done" || event.state === "error") asks.delete(event.requestId);
+      post(port, { type: "reply", requestId: event.requestId, state: event.state, text: event.text, ...(event.error ? { error: event.error } : {}) });
+    },
+    server(msg: ServerMessage): void {
+      const conversationId = msg.type === "task_view" ? msg.view.conversationId : msg.type === "agent_event" ? msg.conversationId : undefined;
+      const run = conversationId ? runs.get(conversationId) : undefined;
+
+      if (!conversationId || !run) return;
+
+      if (msg.type === "agent_event") {
+        const event = msg.event;
+
+        if (event.kind === "user_delivery" && event.delivery.kind !== "ack") run.deliveries.push(answerMarkdown(event.delivery.text));
+        else if (event.kind === "text_delta") run.text += event.delta;
+        else if (event.kind === "tool_start") run.text = "";
+
+        return;
+      }
+
+      if (msg.type !== "task_view") return;
+      const { view } = msg;
+      clearTimeout(run.settle);
+
+      if (view.state === "running") {
+        run.saw = true;
+        post(run.port, { type: "step", requestId: run.requestId, text: (view.active.at(-1)?.action ?? view.lastAction?.action ?? "正在处理").slice(0, 120) });
+      } else if (view.state === "paused") post(run.port, { type: "step", requestId: run.requestId, text: "等你操作。做完在侧栏点「交还」" });
+      else if (run.saw) run.settle = setTimeout(() => {
+        runs.delete(conversationId);
+        const text = (run.deliveries.join("\n\n") || answerMarkdown(run.text)).slice(0, ANSWER_MAX);
+        const failed = view.state === "error" || !text.trim();
+        post(run.port, { type: "result", requestId: run.requestId, text, ...(failed && !text.trim() ? { error: view.state === "aborted" ? "已中止。" : "没做完。在侧栏看过程。" } : {}) });
+      }, SETTLE_MS);
+    },
+  };
+}

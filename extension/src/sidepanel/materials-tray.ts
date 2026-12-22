@@ -24,6 +24,7 @@ export interface TrayMaterial {
   tabId?: number;
   attachmentId?: string;
   progress?: number;
+  secret?: boolean;
 }
 
 export interface TrayRemoval {
@@ -242,14 +243,17 @@ export class MaterialsTray {
         label: attachment.name,
         detail: attachment.detail,
         state: attachment.state,
-        status: attachment.state === "ready" ? "已读" : "在读取",
+        status: attachment.pick ? "已选" : attachment.state === "ready" ? "已读" : "在读取",
+        ...(attachment.pick?.secret ? { secret: true } : {}),
         removable: attachment.state === "ready",
         attachmentId: attachment.id,
         progress: attachment.progress,
       });
     }
 
-    return out;
+    const picked = (item: TrayMaterial) => this.attachmentOf(item)?.pick ? 0 : 1;
+
+    return out.sort((a, b) => picked(a) - picked(b));
   }
 
   private render(draft: boolean): void {
@@ -409,6 +413,7 @@ export class MaterialsTray {
     const label = () => {
       const rest = chips.length - shown;
       countNumber.textContent = rest > 0 ? `+${rest}` : "";
+      toggle.toggleAttribute("data-secret", chips.some((chip) => chip.hidden && chip.dataset.secret !== undefined));
       toggle.hidden = rest <= 0 && !this.expanded;
       if (rest <= 0 && this.expanded) countNumber.textContent = "收起";
     };
@@ -477,6 +482,7 @@ export class MaterialsTray {
     chip.setAttribute("aria-label", `预览 ${item.label}`);
     chip.setAttribute("aria-expanded", String(this.previewKey === item.key));
     if (item.progress !== undefined) chip.style.setProperty("--mt-progress", `${item.progress}%`);
+    if (item.secret) chip.dataset.secret = "";
     if (this.shownKeys && !this.shownKeys.has(item.key)) chip.classList.add("tile-landing");
     chip.addEventListener("click", () => {
       this.previewKey = this.previewKey === item.key ? null : item.key;
@@ -545,12 +551,16 @@ export class MaterialsTray {
       image.src = attachment.imageUrl;
       image.alt = item.label;
       preview.append(image);
-    } else if (text !== undefined) {
+    }
+
+    if (text !== undefined && (!attachment?.imageUrl || text.trim())) {
       const body = document.createElement("p");
       body.className = "mt-preview-text";
       const trimmed = text.trim();
       body.textContent = !trimmed ? "没有读出文字" : trimmed.length > PREVIEW_TEXT_MAX ? `${trimmed.slice(0, PREVIEW_TEXT_MAX)}…` : trimmed;
       preview.append(body);
+    } else if (attachment?.imageUrl) {
+      return preview;
     } else if (page?.url) {
       const url = document.createElement("p");
       url.className = "mt-preview-url";

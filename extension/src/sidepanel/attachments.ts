@@ -1,7 +1,8 @@
 import { loadFileRead } from "../shared/file-read.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type ImageAttachment } from "../../../shared/protocol.js";
-import { activeTargetTab } from "./target-window.js";
+import type { PagePick } from "../../../shared/page-pick.js";
+import { pickDetail } from "./page-pick.js";
 import { fileChip, fileMeta } from "./file-chip.js";
 import { readableFormat, unsupportedReason } from "./file-read/formats.js";
 
@@ -36,6 +37,7 @@ export interface AttachmentSnapshot {
   progress?: number;
   imageUrl?: string;
   text?: string;
+  pick?: PagePick;
 }
 
 interface FileItem {
@@ -57,6 +59,7 @@ interface AttachmentItem {
   dataUrl: string;
   circle?: number;
   note?: string;
+  pick?: PagePick;
   width?: number;
   height?: number;
   dom: {
@@ -217,13 +220,6 @@ export class AttachmentsManager {
       void this.captureActiveTab();
     });
 
-    const regionBtn = this.menuEl.querySelector("#menu-action-region");
-    regionBtn?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.closeMenu();
-      void this.captureRegion();
-    });
-
     const uploadBtn = this.menuEl.querySelector("#menu-action-upload");
     uploadBtn?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -366,21 +362,6 @@ export class AttachmentsManager {
     }
   }
 
-  public async captureRegion(): Promise<void> {
-    try {
-      const tab = await activeTargetTab();
-
-      if (tab?.id == null || !/^https?:/i.test(tab.url ?? "")) {
-        throw new Error("请先切到一个普通网页再指认。");
-      }
-
-      await chrome.tabs.sendMessage(tab.id, { type: "point-enter" });
-    } catch (err) {
-      if (this.onError) this.onError(`没能进入网页指认：${plainError(err, "请刷新页面后再试")}`);
-      else console.error("[sideagent-attachments] captureRegion failed:", err);
-    }
-  }
-
   public async addFiles(files: File[], staggerMs = 80): Promise<void> {
     const generation = this.generation;
     const scope = this.scopeId;
@@ -481,7 +462,7 @@ export class AttachmentsManager {
     return Promise.all(this.scopeItems(scope).flatMap(item => (item.kind === "file" ? [item.ready] : []))).then(() => {});
   }
 
-  public async addFromDataUrl(dataUrl: string, name?: string, scope = this.scopeId, circle?: number): Promise<AttachmentItem | undefined> {
+  public async addFromDataUrl(dataUrl: string, name?: string, scope = this.scopeId, circle?: number, pick?: PagePick): Promise<AttachmentItem | undefined> {
     const generation = this.generation;
     const { mimeType, dataBase64 } = parseDataUrl(dataUrl);
     const { width, height } = await getImageDimensions(dataUrl);
@@ -505,6 +486,7 @@ export class AttachmentsManager {
 
 
     if (circle) item.circle = circle;
+    if (pick) item.pick = pick;
     this.scopeItems(scope).push(item);
 
     if (scope === this.scopeId) {
@@ -674,6 +656,8 @@ export class AttachmentsManager {
 
       if (item.circle) attachment.circle = item.circle;
 
+      if (item.pick) attachment.pick = item.pick;
+
       return [attachment];
     });
   }
@@ -682,8 +666,34 @@ export class AttachmentsManager {
     return this.items.length > 0;
   }
 
+  public picks(scope = this.scopeId): PagePick[] {
+    return this.scopeItems(scope).flatMap(item => item.kind === "image" && item.pick ? [item.pick] : []);
+  }
+
+  public addPick(pick: PagePick, dataUrl: string, scope = this.scopeId): Promise<unknown> {
+    const taken = new Set(this.scopeItems(scope).map(item => item.name));
+    let name = pick.title;
+    for (let n = 2; taken.has(name); n++) name = `${pick.title} (${n})`;
+
+    return this.addFromDataUrl(dataUrl, name, scope, undefined, pick);
+  }
+
+  public removePick(pickId: string, scope = this.scopeId): void {
+    const item = this.scopeItems(scope).find(entry => entry.kind === "image" && entry.pick?.id === pickId);
+
+    if (item) this.removeItem(item.id, scope);
+  }
+
   public snapshot(scope = this.scopeId): AttachmentSnapshot[] {
+    const picks = this.picks(scope);
+
     return this.scopeItems(scope).map((item): AttachmentSnapshot => {
+      if (item.kind === "image" && item.pick) {
+        const number = picks.length > 1 ? `${picks.indexOf(item.pick) + 1}. ` : "";
+
+        return { id: item.id, name: `${number}${item.pick.title}`, detail: pickDetail(item.pick), state: "ready", imageUrl: item.dataUrl, text: item.pick.text, pick: item.pick };
+      }
+
       if (item.kind === "image") {
         return {
           id: item.id,

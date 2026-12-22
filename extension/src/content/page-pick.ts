@@ -1,0 +1,831 @@
+import { evaluateCursorPrivacy, hasSecretText } from "../../../shared/cursor-ask.js";
+import { PAGE_POINT_PORT, parsePointReply, pointHistory, type PointAsk, type PointFromBackground, type PointToBackground, type PointTurn } from "../../../shared/page-point.js";
+import { DEFAULT_POINT_SHORTCUT, matchesPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY, type PointShortcut } from "../../../shared/point-mode.js";
+import { isEditableTarget } from "../shared/ask-selection.js";
+import { sanitizeAnswerHtml } from "../shared/answer-html.js";
+import { renderMarkdownHtml } from "../shared/markdown.js";
+import { parseSelectionTable, renderSelectionChartWidget } from "../shared/table-chart.js";
+import { extensionAlive } from "./alive.js";
+import { PageEdits } from "./page-edits.js";
+import { BUBBLE_STYLES, PointBubble } from "./page-point-bubble.js";
+import { PAGE_PICK_PORT, PICK_LINKS_MAX, PICK_MAX, PICK_MEDIA_MAX, PICK_NEAR_MAX, PICK_TEXT_MAX, PICK_TITLE_MAX, type PagePick, type PagePickLink, type PagePickMedia, type PickFromPage, type PickRect, type PickToPage } from "../../../shared/page-pick.js";
+import { OVERLAY_ATTR } from "../shared/overlay.js";
+import { syncColorTone } from "../shared/color-tone.js";
+import { CHART_STYLES, PAPER_TOKENS } from "./ask-styles.js";
+import { buildAimStack, rectOfElement, serializeElementText } from "./point-dom.js";
+
+const HOST_ATTR = "data-sideagent-page-pick";
+const DRAG_PX = 10;
+const REGION_MIN_PX = 20;
+const CAPTURE_WAIT_MS = 5_000;
+const SPARSE_TEXT = 40;
+const TABLE_SCREENS = 1.5;
+const LEAP_TIMES = 40;
+const WRAPPER_SHARE = 0.7;
+const REVEAL_MIN = 1;
+const REVEAL_FRAMES = 14;
+const SLOW_MS = 8_000;
+const HEADINGS = "h1,h2,h3,h4,figcaption,caption";
+const OVERLAYS = `[${OVERLAY_ATTR}],[${HOST_ATTR}],[data-sideagent-ask],[data-sideagent-cursor-ask]`;
+
+const STYLES = `${PAPER_TOKENS}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.catcher { position: fixed; inset: 0; cursor: crosshair; user-select: none; -webkit-user-select: none; touch-action: none; }
+.box { position: fixed; border-radius: 6px; pointer-events: none; }
+.aim { background: color-mix(in srgb, var(--pen) 20%, transparent); }
+.drag { background: color-mix(in srgb, var(--pen) 12%, transparent); box-shadow: inset 0 0 0 1.5px var(--pen); }
+.kept { box-shadow: 0 0 0 2px var(--pen), 0 0 0 4px var(--ink-glass); }
+.kept.fresh { animation: pk-in .2s var(--ease-out); }
+.number { position: absolute; left: -8px; top: -8px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--pen); color: var(--on-pen); font: 600 12px/20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; text-align: center; }
+@keyframes pk-in { from { opacity: 0; } to { opacity: 1; } }
+.kept.resting { box-shadow: 0 0 0 1px var(--pen-soft); }
+.writing { box-shadow: 0 0 0 1.5px var(--pen), 0 0 18px 2px var(--pen-soft); background: linear-gradient(100deg, transparent 30%, var(--pen-soft) 50%, transparent 70%) 0 0 / 220% 100%; animation: pk-sweep 1.2s linear infinite; opacity: .8; }
+@keyframes pk-sweep { from { background-position: 160% 0; } to { background-position: -60% 0; } }
+@media (prefers-reduced-motion: reduce) { .kept.fresh, .writing { animation: none; } }
+${CHART_STYLES}
+${BUBBLE_STYLES}`;
+
+interface Kept { id: string; element: HTMLElement; offset: PickRect | null; fresh: boolean; pick: PagePick; image: string }
+
+const squash = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+
+const webHref = (raw: string | null | undefined): string | null => {
+  try {
+    const url = new URL(raw ?? "", location.href);
+
+    return /^https?:$/.test(url.protocol) && url.href.length <= 2000 ? url.href : null;
+  } catch { return null; }
+};
+
+const overlaps = (a: PickRect, b: DOMRect | PickRect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+function headingBefore(el: Element): string {
+  for (let cur: Element | null = el; cur && cur !== document.body; cur = cur.parentElement) {
+    for (let prev = cur.previousElementSibling; prev; prev = prev.previousElementSibling) {
+      const heading = prev.matches(HEADINGS) ? prev : [...prev.querySelectorAll(HEADINGS)].at(-1);
+      const text = squash(heading?.textContent);
+
+      if (text) return text;
+    }
+  }
+
+  return "";
+}
+
+function linksOf(root: HTMLElement, within?: PickRect): PagePickLink[] {
+  const own = root.closest<HTMLAnchorElement>("a[href]");
+  const out = new Map<string, PagePickLink>();
+
+  for (const anchor of [...(own ? [own] : []), ...root.querySelectorAll<HTMLAnchorElement>("a[href]")]) {
+    const href = webHref(anchor.getAttribute("href"));
+
+    if (!href || out.has(href) || (within && !overlaps(within, anchor.getBoundingClientRect()))) continue;
+    out.set(href, { text: squash(anchor.innerText || anchor.getAttribute("aria-label") || anchor.querySelector("img")?.alt).slice(0, 120), href });
+    if (out.size >= PICK_LINKS_MAX) break;
+  }
+
+  return [...out.values()];
+}
+
+function mediaOf(root: HTMLElement, within?: PickRect): PagePickMedia[] {
+  const out = new Map<string, PagePickMedia>();
+
+  for (const el of [root, ...root.querySelectorAll<HTMLElement>("img,video")]) {
+    const kind = el instanceof HTMLImageElement ? "image" : el instanceof HTMLVideoElement ? "video" : null;
+
+    if (!kind || (within && !overlaps(within, el.getBoundingClientRect()))) continue;
+    const media = el as HTMLImageElement | HTMLVideoElement;
+    const src = webHref(media.currentSrc || media.getAttribute("src"));
+
+    if (!src || (el.getBoundingClientRect().width < 24)) continue;
+    out.set(src, { kind, src });
+    if (out.size >= PICK_MEDIA_MAX) break;
+  }
+
+  return [...out.values()];
+}
+
+function textWithin(root: HTMLElement, rect: PickRect): string {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  const parts: string[] = [];
+  let size = 0;
+
+  for (let node = walker.nextNode(); node && size < PICK_TEXT_MAX; node = walker.nextNode()) {
+    const text = squash(node.nodeValue);
+    const parent = node.parentElement;
+
+    if (!text || !parent || parent.closest("script,style,noscript,template") || !parent.checkVisibility({ visibilityProperty: true })) continue;
+    range.selectNodeContents(node);
+
+    if (![...range.getClientRects()].some(line => overlaps(rect, line))) continue;
+    parts.push(text);
+    size += text.length + 1;
+  }
+
+  return parts.join("\n").slice(0, PICK_TEXT_MAX);
+}
+
+function locatorOf(el: Element): string | undefined {
+  const unique = (selector: string) => {
+    try { return selector.length <= 300 && document.querySelectorAll(selector).length === 1; } catch { return false; }
+  };
+  let path = "";
+
+  for (let cur: Element | null = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+    const id = cur.id && `#${CSS.escape(cur.id)}`;
+
+    if (id && unique(id)) return unique(`${id}${path}`) ? `${id}${path}` : undefined;
+    const tag = cur.tagName.toLowerCase();
+    const same = [...(cur.parentElement?.children ?? [])].filter(sibling => sibling.tagName === cur!.tagName);
+    path = ` > ${tag}${same.length > 1 ? `:nth-of-type(${same.indexOf(cur) + 1})` : ""}${path}`;
+    const selector = path.slice(3);
+
+    if (unique(selector)) return selector;
+  }
+
+  return undefined;
+}
+
+function nameOf(el: HTMLElement, text: string): string {
+  const own = squash(el.getAttribute("aria-label") || (el instanceof HTMLImageElement ? el.alt : "") || el.querySelector(HEADINGS)?.textContent);
+  const graphic = el.matches("svg,canvas,img,video,table,figure,form,fieldset,ul,ol") || squash(text).length < 2;
+  const name = own || (graphic ? headingBefore(el) : "") || squash(text) || squash(el.querySelector("img[alt]")?.getAttribute("alt"));
+
+  return (name || { img: "图片", video: "视频", svg: "图形", canvas: "图形", table: "表格", form: "表单", ul: "列表", ol: "列表" }[el.tagName.toLowerCase()] || "网页区域").slice(0, PICK_TITLE_MAX);
+}
+
+function nearOf(el: Element, text: string): string {
+  if (squash(text).length >= SPARSE_TEXT) return "";
+
+  let cur = el.parentElement;
+
+  for (let level = 0; cur && level < 4 && !cur.matches("body,main,[role=main]"); level++, cur = cur.parentElement) {
+    const around = squash(cur.innerText);
+
+    if (around.length > PICK_NEAR_MAX) break;
+
+    if (around && around !== squash(text) && !hasSecretText(around)) return around;
+  }
+
+  const heading = headingBefore(el).slice(0, PICK_NEAR_MAX);
+
+  return heading !== squash(text) && !hasSecretText(heading) ? heading : "";
+}
+
+function describe(el: HTMLElement, region: PickRect | null): Omit<PagePick, "tabId" | "id"> {
+  const text = (region ? textWithin(el, region) : serializeElementText(el)).slice(0, PICK_TEXT_MAX);
+  const near = nearOf(el, text);
+  const links = linksOf(el, region ?? undefined);
+  const media = mediaOf(el, region ?? undefined);
+  const locator = region ? undefined : locatorOf(el);
+
+  return {
+    title: region ? (headingBefore(el) || squash(text) || "框选的画面").slice(0, PICK_TITLE_MAX) : nameOf(el, text),
+    url: location.href.slice(0, 2000),
+    pageTitle: document.title.slice(0, 300),
+    text,
+    ...(near ? { near } : {}),
+    ...(links.length ? { links } : {}),
+    ...(media.length ? { media } : {}),
+    ...(locator ? { locator } : {}),
+    ...(hasSecretText(text) ? { secret: true as const } : {}),
+  };
+}
+
+function hitAt(x: number, y: number): Element | null {
+  let hit = document.elementFromPoint(x, y);
+
+  while (hit?.shadowRoot) {
+    const inner = hit.shadowRoot.elementFromPoint(x, y);
+
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+
+  return hit;
+}
+
+const area = (el: Element) => { const r = el.getBoundingClientRect(); return Math.max(1, r.width * r.height); };
+
+function wholeTable(el: HTMLElement): HTMLElement {
+  const table = el.matches("td,th,tr") ? el.closest<HTMLElement>("table") : null;
+
+  if (!table) return el;
+  // WHY: some sites lay out whole pages with <table>; only a table with its own headers is one thing to point at.
+  const data = !!table.querySelector("th,caption") && !table.querySelector("table");
+
+  return data && table.getBoundingClientRect().height <= innerHeight * TABLE_SCREENS ? table : el.closest<HTMLElement>("tr") ?? el;
+}
+
+function targetAt(x: number, y: number): HTMLElement | null {
+  const hit = hitAt(x, y);
+  const stack = buildAimStack(hit, OVERLAY_ATTR, HOST_ATTR);
+  const plain = hit instanceof HTMLElement && hit !== document.body && hit !== document.documentElement && !hit.closest(OVERLAYS) && squash(hit.innerText).length > 0 ? hit : null;
+  // WHY: in the gap between blocks the hit is the page's own wrapper, which nobody means to point at.
+  const wrapper = plain && (plain.matches("main,[role=main]") || area(plain) > innerWidth * innerHeight * WRAPPER_SHARE);
+  const nearest = stack[0]?.element ?? (wrapper ? null : plain);
+  // WHY: rows a few pixels tall are skipped as containers, which would jump from one line to the whole list.
+  const leap = plain && nearest && nearest !== plain && area(nearest) > area(plain) * LEAP_TIMES && !nearest.matches("table,figure,svg,canvas,img");
+
+  return nearest && (leap || (plain && nearest.matches("table") && plain.closest("td,th")) ? wholeTable(plain!.closest<HTMLElement>("td,th") ?? plain!) : wholeTable(nearest));
+}
+
+function regionHost(rect: PickRect): HTMLElement {
+  let el: Element | null = hitAt(rect.x + rect.width / 2, rect.y + rect.height / 2);
+
+  while (el && el !== document.body) {
+    const box = el.getBoundingClientRect();
+
+    if (el instanceof HTMLElement && box.left <= rect.x + 1 && box.top <= rect.y + 1 && box.right >= rect.x + rect.width - 1 && box.bottom >= rect.y + rect.height - 1) return el;
+    el = el.parentElement;
+  }
+
+  return document.body;
+}
+
+function scrollerAt(from: Element | null, dx: number, dy: number): Element | null {
+  for (let el = from; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    const vertical = dy && /auto|scroll/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1 && (dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1);
+    const sideways = dx && /auto|scroll/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 1;
+
+    if (vertical || sideways) return el;
+  }
+
+  return null;
+}
+
+const box = (cls: string, rect: PickRect): HTMLDivElement => {
+  const el = document.createElement("div");
+  el.className = `box ${cls}`;
+  Object.assign(el.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+
+  return el;
+};
+
+interface SessionOptions { panel?: chrome.runtime.Port; at?: { x: number; y: number }; sends(event: KeyboardEvent): boolean; closed(): void }
+
+type Stage = "write" | "work" | "done";
+
+class PointSession {
+  private readonly host = document.createElement("div");
+  private readonly root = this.host.attachShadow({ mode: "closed" });
+  private readonly boxes = document.createElement("div");
+  private readonly catcher = document.createElement("div");
+  private readonly bubble: PointBubble;
+  private readonly listening = new AbortController();
+  private readonly kept = new Map<string, Kept>();
+  private readonly captured = new Map<string, (dataUrl: string | null) => void>();
+  private readonly untone: () => void;
+  private readonly back: chrome.runtime.Port;
+  private readonly following: ReturnType<typeof setInterval>;
+  private panel: chrome.runtime.Port | null;
+  private order: string[] = [];
+  private aiming = true;
+  private aimed: HTMLElement | null = null;
+  private pointer: { x: number; y: number } | null = null;
+  private from: { x: number; y: number } | null = null;
+  private touch: { id: string; dx: number; dy: number } | null = null;
+  private busy = false;
+  private stopped = false;
+  private stage: Stage = "write";
+  private warned = "";
+  private requestId = "";
+  private shown = "";
+  private ask: PointAsk | null = null;
+  private edits: PageEdits | null = null;
+  private history: PointTurn[] = [];
+  private listed = new Set<string>();
+  private readonly held = new Set<string>();
+  private frame = 0;
+  private reply: { text: string; done: boolean } | null = null;
+  private revealed = 0;
+  private slow: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly options: SessionOptions) {
+    this.panel = options.panel ?? null;
+    this.pointer = options.at ?? null;
+    this.host.setAttribute(HOST_ATTR, "");
+    this.host.setAttribute(OVERLAY_ATTR, "page-pick");
+    Object.assign(this.host.style, { position: "fixed", inset: "0", zIndex: "2147483646" });
+    this.untone = syncColorTone(this.host);
+    const style = document.createElement("style");
+    style.textContent = STYLES;
+    this.catcher.className = "catcher";
+    this.root.append(style, this.boxes, this.catcher);
+    this.bubble = new PointBubble(this.root, {
+      submit: () => this.submit(),
+      stop: () => this.halt(),
+      undo: () => this.undo(),
+      aim: () => this.setAiming(true),
+      panel: () => { void chrome.runtime.sendMessage({ type: "page_point_open_panel" }).catch(() => {}); },
+      close: () => this.stop(),
+      dropped: ids => this.setOrder(this.order.filter(id => !ids.includes(id))),
+      resized: () => this.place(),
+    });
+    document.documentElement.append(this.host);
+    this.back = chrome.runtime.connect({ name: PAGE_POINT_PORT });
+    this.back.onMessage.addListener((message: PointFromBackground) => this.hear(message));
+    this.back.onDisconnect.addListener(() => { void chrome.runtime.lastError; this.stop(); });
+    this.panel?.onMessage.addListener((message: PickToPage) => this.follow(message.ids));
+    this.panel?.onDisconnect.addListener(() => { if (this.panel) this.stop(); });
+    this.listen();
+    this.setAiming(true);
+    if (!this.panel) { this.bubble.show(); this.place(); this.bubble.focus(); }
+    this.following = setInterval(() => { if (!this.from && (this.order.length || this.edits)) this.paint(); }, 300);
+    this.tell({ type: "ready" });
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.halt();
+    this.listening.abort();
+    clearInterval(this.following);
+    clearTimeout(this.slow);
+    cancelAnimationFrame(this.frame);
+    for (const done of this.captured.values()) done(null);
+    this.untone();
+    this.host.remove();
+    for (const port of [this.panel, this.back]) try { port?.disconnect(); } catch { }
+    this.panel = null;
+    this.options.closed();
+  }
+
+  private tell(message: PickFromPage): void { try { this.panel?.postMessage(message); } catch { } }
+
+  private post(message: PointToBackground): void { try { this.back.postMessage(message); } catch { this.stop(); } }
+
+  private setAiming(on: boolean): void {
+    this.aiming = on;
+    this.catcher.hidden = !on;
+    this.host.style.pointerEvents = on ? "auto" : "none";
+    if (!on) this.aimed = null;
+    this.aim();
+    this.paint();
+  }
+
+  private beneath<T>(read: () => T): T {
+    const was = this.host.style.pointerEvents;
+    this.host.style.pointerEvents = "none";
+    this.catcher.style.pointerEvents = "none";
+    try { return this.bubble.beneath(read); } finally { this.host.style.pointerEvents = was; this.catcher.style.pointerEvents = ""; }
+  }
+
+  private keptRect(item: Kept): PickRect | null {
+    if (!item.element.isConnected) return null;
+    const rect = item.element.getBoundingClientRect();
+
+    return item.offset ? { x: rect.x + item.offset.x, y: rect.y + item.offset.y, width: item.offset.width, height: item.offset.height } : { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+
+  private dragged(): PickRect | null {
+    const { from, pointer } = this;
+
+    if (!from || !pointer || Math.hypot(pointer.x - from.x, pointer.y - from.y) < DRAG_PX) return null;
+
+    return { x: Math.min(from.x, pointer.x), y: Math.min(from.y, pointer.y), width: Math.abs(pointer.x - from.x), height: Math.abs(pointer.y - from.y) };
+  }
+
+  private paint(): void {
+    if (this.stopped) return;
+    const region = this.dragged();
+    const nodes: HTMLElement[] = [];
+    const writing = this.edits?.active ?? null;
+
+    if (this.stage !== "done") for (const [index, id] of this.order.entries()) {
+      const item = this.kept.get(id);
+      const rect = item && this.keptRect(item);
+
+      if (!rect) continue;
+      const el = box(`kept${item.fresh ? " fresh" : ""}${this.stage === "work" ? " resting" : ""}`, rect);
+      item.fresh = false;
+
+      if (this.order.length > 1) {
+        const number = document.createElement("span");
+        number.className = "number";
+        number.textContent = String(index + 1);
+        el.append(number);
+      }
+
+      nodes.push(el);
+    }
+
+    if (writing) nodes.push(box("writing", rectOfElement(writing)));
+    if (region) nodes.push(box("drag", region));
+    else if (this.aiming && this.aimed?.isConnected && !this.busy && !this.order.some(id => { const item = this.kept.get(id); return item?.element === this.aimed && !item?.offset; })) nodes.push(box("aim", rectOfElement(this.aimed)));
+    this.boxes.replaceChildren(...nodes);
+    this.place();
+  }
+
+  private place(): void {
+    if (!this.bubble.visible) return;
+    const touched = this.edits?.touched.filter(el => el.isConnected).map(el => rectOfElement(el)) ?? [];
+
+    if (touched.length) {
+      const x = Math.min(...touched.map(r => r.x)), y = Math.min(...touched.map(r => r.y));
+      this.bubble.place({ x, y, width: Math.max(...touched.map(r => r.x + r.width)) - x, height: Math.max(...touched.map(r => r.y + r.height)) - y }, null);
+
+      return;
+    }
+
+    if (!this.order.length && this.stage === "write") { this.bubble.trail(this.pointer ?? { x: innerWidth / 2 - 120, y: innerHeight / 3 }); return; }
+
+    const last = this.touch && this.kept.get(this.touch.id) ? this.touch : null;
+    const item = this.kept.get(last?.id ?? this.order.at(-1) ?? "");
+    const rect = item ? this.keptRect(item) : null;
+    this.bubble.place(rect, rect && last ? { x: rect.x + last.dx, y: rect.y + last.dy } : this.pointer);
+  }
+
+  private aim(): void {
+    if (!this.aiming || !this.pointer || this.from) return;
+    const { x, y } = this.pointer;
+
+    if (this.bubble.covers(x, y)) { this.aimed = null; return; }
+    this.aimed = this.beneath(() => targetAt(x, y));
+  }
+
+  private async take(element: HTMLElement, region: PickRect | null, at: { x: number; y: number }): Promise<void> {
+    if (this.busy || this.stopped) return;
+
+    if (this.stage === "write" && this.order.length >= PICK_MAX) { this.bubble.setHead(this.bubble.note(`一次最多选 ${PICK_MAX} 处。`, "", true)); return; }
+
+    if (this.stage === "done") this.restart();
+    this.busy = true;
+    const id = crypto.randomUUID();
+    const raw = region ?? rectOfElement(element);
+    const left = Math.max(0, raw.x), top = Math.max(0, raw.y);
+    const rect = { x: left, y: top, width: Math.min(innerWidth, raw.x + raw.width) - left, height: Math.min(innerHeight, raw.y + raw.height) - top };
+    const pick: PagePick = { id, tabId: 0, ...describe(element, region) };
+    const hide = document.createElement("style");
+    hide.textContent = `${OVERLAYS} { visibility: hidden !important; }`;
+    document.documentElement.append(hide);
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const shot = new Promise<string | null>(resolve => {
+      const timer = setTimeout(() => resolve(null), CAPTURE_WAIT_MS);
+      this.captured.set(id, dataUrl => { clearTimeout(timer); resolve(dataUrl); });
+    });
+    this.post({ type: "capture", id, rect, viewport: { width: innerWidth, height: innerHeight } });
+    const dataUrl = await shot;
+    this.captured.delete(id);
+    hide.remove();
+    this.busy = false;
+
+    if (this.stopped) return;
+    const base = element.getBoundingClientRect();
+    this.kept.set(id, { id, element, offset: region ? { ...region, x: region.x - base.x, y: region.y - base.y } : null, fresh: true, pick, image: dataUrl?.split(",")[1] ?? "" });
+    this.touch = { id, dx: at.x - raw.x, dy: at.y - raw.y };
+    this.bubble.resetSpot();
+    this.setOrder([...this.order, id]);
+    this.tell({ type: "pick", pick, image: dataUrl });
+    this.bubble.show();
+    this.paint();
+    this.bubble.focus();
+  }
+
+  private setOrder(ids: string[]): void {
+    const next = ids.slice(0, PICK_MAX);
+
+    if (this.stage !== "write" || next.join() === this.order.join()) return;
+    const gone = this.order.filter(id => !next.includes(id));
+    this.order = next;
+    this.warned = "";
+    this.bubble.setHead();
+    this.bubble.setTokens(next.map((id, index) => { const { pick } = this.kept.get(id)!; return { id, number: index + 1, title: pick.title.length > 14 ? `${pick.title.slice(0, 13)}…` : pick.title, secret: !!pick.secret }; }));
+    if (next.length || !this.panel || this.bubble.read().written) this.bubble.show();
+    else this.bubble.hide();
+    for (const id of gone) this.tell({ type: "unpick", id });
+    this.aim();
+    this.paint();
+  }
+
+  // WHY: the panel adds a pick a moment after the page does, so an id it has never listed is still on its way, not removed.
+  private follow(ids: string[]): void {
+    const next = this.order.filter(id => !this.listed.has(id) || ids.includes(id));
+    this.listed = new Set(ids);
+    this.setOrder([...next, ...ids.filter(id => !next.includes(id) && this.kept.has(id))]);
+  }
+
+  private restart(): void {
+    this.stage = "write";
+    this.order = [];
+    this.edits = null;
+    this.bubble.setHead();
+    this.bubble.clear("想怎么处理？");
+  }
+
+  private freshEdits(): PageEdits {
+    return new PageEdits(this.order.map((id, index) => { const item = this.kept.get(id)!; return { number: index + 1, element: item.element, region: !!item.offset }; }));
+  }
+
+  private submit(): void {
+    if (this.stage === "work") return;
+    const { question, shown, written } = this.bubble.read();
+
+    if (!written) return;
+
+    if (!this.order.length) { this.bubble.setHead(this.bubble.note("先点一下网页上的内容。", "", true)); this.place(); return; }
+    const items = this.order.map(id => this.kept.get(id)!);
+    const verdict = evaluateCursorPrivacy({
+      url: location.href, scopedByUser: true,
+      hasPasswordInput: items.some(item => item.element.matches('input[type="password"]') || !!item.element.querySelector('input[type="password"]')),
+      visibleTextSample: items.map(item => item.pick.text).join("\n"),
+    });
+
+    if (verdict.blocked && this.warned !== verdict.code) {
+      this.warned = verdict.code ?? "blocked";
+      this.bubble.setHead(this.bubble.note(`${verdict.reason}要发送，再按一次回车。`, "", true));
+      this.place();
+
+      return;
+    }
+
+    this.edits = this.freshEdits();
+    this.ask = {
+      question: question.slice(0, 2000), title: document.title.slice(0, 500), url: location.href.slice(0, 4096),
+      picks: items.map(item => item.pick), slots: this.edits.slots,
+      images: items.flatMap((item, index) => item.image ? [{ number: index + 1, dataBase64: item.image, mimeType: "image/jpeg" as const }] : []),
+      history: pointHistory(this.history),
+    };
+    this.shown = shown.slice(0, 2000);
+    this.reply = null;
+    this.revealed = 0;
+    clearTimeout(this.slow);
+    this.slow = setTimeout(() => { if (this.stage === "work" && !this.reply) { this.bubble.setHead(this.bubble.status("模型回应有点慢，再等等…")); this.place(); } }, SLOW_MS);
+    this.requestId = crypto.randomUUID();
+    this.stage = "work";
+    this.tell({ type: "sent" });
+    const panel = this.panel;
+    this.panel = null;
+    try { panel?.disconnect(); } catch { }
+    this.setAiming(false);
+    this.bubble.setBusy(true);
+    this.bubble.setHead(this.bubble.status("正在看…"));
+    this.paint();
+    this.post({ type: "ask", requestId: this.requestId, shown: this.shown, ...this.ask });
+  }
+
+  private halt(): void {
+    if (this.stage !== "work") return;
+    this.post({ type: "stop", requestId: this.requestId });
+    this.requestId = "";
+    clearTimeout(this.slow);
+    if (!this.stopped) this.fail("已中止。");
+  }
+
+  // WHY: a failed try must leave the page as it was and keep the user's sentence, so Enter alone tries again.
+  private fail(reason: string): void {
+    clearTimeout(this.slow);
+    this.edits?.undo();
+    this.edits = null;
+    this.reply = null;
+    this.stage = "write";
+    this.bubble.setBusy(false);
+    this.bubble.setHead(this.bubble.note(`${reason} 按回车重试。`, "", true));
+    this.setAiming(true);
+    this.bubble.focus();
+  }
+
+  private undo(): void {
+    this.edits?.undo();
+    this.edits = null;
+    this.history.push({ question: "撤回刚才的改动", answer: "已撤回，网页恢复原样。" });
+    this.post({ type: "exchange", shown: "撤回刚才的改动", answer: "已撤回，网页恢复原样。", picks: [], images: [] });
+    this.bubble.setHead(this.bubble.note("已撤回。"), this.bubble.actions(false));
+    this.paint();
+  }
+
+  private hear(message: PointFromBackground): void {
+    if (message.type === "captured") { this.captured.get(message.id)?.(message.dataUrl); return; }
+
+    if (message.requestId !== this.requestId || this.stage !== "work") return;
+
+    if (message.type === "step") { this.bubble.setHead(this.bubble.status(message.text)); this.place(); return; }
+
+    if (message.type === "result") {
+      if (message.error) this.fail(message.error);
+      else { this.remember(message.text); this.finish([this.bubble.output(answerNode(message.text))]); }
+
+      return;
+    }
+
+    if (message.state === "restart") {
+      this.edits?.undo();
+      this.edits = this.freshEdits();
+      this.reply = null;
+      this.revealed = 0;
+      this.bubble.setHead(this.bubble.status("正在重新写…"));
+      this.paint();
+
+      return;
+    }
+
+    if (message.state === "error") { this.fail(message.error ?? "这次没有完成。"); return; }
+    this.reply = { text: message.text, done: message.state === "done" };
+    clearTimeout(this.slow);
+    this.frame ||= requestAnimationFrame(() => this.reveal());
+  }
+
+  // WHY: replies often arrive in one burst; writing them out at an even pace is what makes the change readable as it happens.
+  private reveal(): void {
+    this.frame = 0;
+    const { reply } = this;
+
+    if (!reply || this.stage !== "work") return;
+    const left = reply.text.length - this.revealed;
+    this.revealed = calm() ? reply.text.length : Math.min(reply.text.length, this.revealed + Math.max(REVEAL_MIN, Math.ceil(left / REVEAL_FRAMES)));
+    const whole = this.revealed >= reply.text.length;
+    this.show(reply.text.slice(0, this.revealed), reply.done && whole);
+    if (!whole) this.frame = requestAnimationFrame(() => this.reveal());
+  }
+
+  private show(text: string, done: boolean): void {
+    const { edits, ask } = this;
+
+    if (!edits || !ask) return;
+    const blocks = parsePointReply(text, done);
+    const only = blocks[0]?.op === "agent";
+
+    if (!only) edits.apply(blocks);
+    const parts: HTMLElement[] = [];
+    const chart = blocks.find(block => block.op === "chart");
+    const table = chart && parseSelectionTable(ask.picks[Number(chart.slot) - 1]?.text ?? "");
+    const answer = blocks.filter(block => block.op === "answer").map(block => block.text).join("\n\n").trim();
+    const say = blocks.filter(block => block.op === "say").map(block => block.text).join(" ").trim();
+
+    if (table || answer) parts.push(this.bubble.output(...(table ? [renderSelectionChartWidget(table, { externalMenu: true }).element] : []), ...(answer ? [answerNode(answer)] : [])));
+
+    if (!done) {
+      this.bubble.setHead(...parts, ...(parts.length ? [] : [this.bubble.status(edits.active ? "正在改…" : "正在看…")]));
+      this.paint();
+
+      return;
+    }
+
+    this.reply = null;
+    const { count, page } = edits.outcome();
+
+    if (only || (!count && !parts.length && !say)) {
+      this.bubble.setHead(this.bubble.status("交给助手…"));
+      this.edits = null;
+      this.paint();
+      this.post({ type: "agent", requestId: this.requestId, shown: this.shown, ask });
+
+      return;
+    }
+
+    if (count) parts.push(this.bubble.note(say || `改好了 ${count} 处。`, page ? "只改了你眼前这一页，刷新会恢复。" : "还没有提交。"));
+    else if (say && !parts.length) parts.push(this.bubble.note(say));
+    const changes = edits.changes();
+    const told = [answer || say || (table ? "已画成图表。" : "改好了。"), ...(changes.length ? [changes.map(change => `- ${change}`).join("\n")] : [])].join("\n\n");
+    this.remember(told);
+    this.post({ type: "exchange", shown: this.shown, answer: told, picks: ask.picks, images: ask.images });
+    this.finish(parts);
+  }
+
+  private remember(answer: string): void { if (this.ask) this.history.push({ question: this.ask.question, answer }); }
+
+  private finish(parts: HTMLElement[]): void {
+    this.stage = "done";
+    this.bubble.setBusy(false);
+    this.bubble.clear("继续…");
+    this.bubble.setHead(...parts, this.bubble.actions((this.edits?.outcome().count ?? 0) > 0));
+    this.paint();
+    this.bubble.focus();
+  }
+
+  private listen(): void {
+    const { signal } = this.listening;
+    const swallow = (event: Event) => { if (event.cancelable) event.preventDefault(); event.stopImmediatePropagation(); };
+
+    // WHY: page scripts often listen on document in the capture phase; only a window capture listener runs before them.
+    const on = (type: string, run?: (event: PointerEvent) => void) => window.addEventListener(type, raw => {
+      const event = raw as PointerEvent;
+
+      if (!this.aiming || !event.composedPath().includes(this.host)) return;
+
+      if (!this.from && this.bubble.covers(event.clientX, event.clientY)) {
+        if (type === "pointermove" && this.aimed) { this.aimed = null; this.paint(); }
+
+        return;
+      }
+      swallow(event);
+      run?.(event);
+    }, { capture: true, signal });
+    for (const type of ["mousedown", "mouseup", "mousemove", "click", "dblclick", "auxclick", "contextmenu"]) on(type);
+
+    on("pointermove", event => {
+      this.pointer = { x: event.clientX, y: event.clientY };
+      this.aim();
+      this.paint();
+    });
+    this.catcher.addEventListener("pointerleave", () => { if (!this.from) { this.aimed = null; this.paint(); } }, { signal });
+    on("pointerdown", event => {
+      if (event.button !== 0 || this.busy) return;
+      this.pointer = { x: event.clientX, y: event.clientY };
+      this.aim();
+      this.from = this.pointer;
+      this.catcher.setPointerCapture(event.pointerId);
+    });
+    on("pointerup", event => {
+      if (!this.from) return;
+      const at = this.pointer = { x: event.clientX, y: event.clientY };
+      const region = this.dragged();
+      this.from = null;
+
+      if (region) {
+        if (region.width >= REGION_MIN_PX && region.height >= REGION_MIN_PX) void this.take(this.beneath(() => regionHost(region)), region, at);
+        this.paint();
+
+        return;
+      }
+
+      const target = this.aimed;
+
+      if (!target) return;
+      const again = this.stage === "write" ? this.order.map(id => this.kept.get(id)).find(item => item && !item.offset && item.element === target) : undefined;
+
+      if (again) this.setOrder(this.order.filter(id => id !== again.id));
+      else void this.take(target, null, at);
+    });
+    on("pointercancel", () => { this.from = null; this.paint(); });
+    this.catcher.addEventListener("wheel", event => {
+      const scroller = scrollerAt(this.beneath(() => hitAt(event.clientX, event.clientY)), event.deltaX, event.deltaY);
+
+      if (!scroller) return;
+      event.preventDefault();
+      scroller.scrollBy(event.deltaX, event.deltaY);
+    }, { passive: false, signal });
+    window.addEventListener("pointerdown", event => {
+      if (this.aiming || this.stage !== "done" || event.composedPath().includes(this.host) || (this.edits?.outcome().count ?? 0) > 0) return;
+      this.stop();
+    }, { capture: true, signal });
+
+    // WHY: many sites bind single letters; typing in the bubble must not reach them.
+    for (const type of ["keydown", "keypress", "keyup"] as const) window.addEventListener(type, event => {
+      const inside = event.composedPath().includes(this.host);
+
+      if (type === "keydown" && event.key === "Escape" && !event.isComposing && (inside || this.aiming)) {
+        swallow(event);
+
+        if (this.from) { this.from = null; this.paint(); }
+        else if (this.stage === "work") this.halt();
+        else { this.tell({ type: "end" }); this.stop(); }
+
+        return;
+      }
+
+      if (type === "keydown" && inside) this.held.add(event.code);
+      // WHY: sending moves focus out of the input, so the key's release would otherwise land on the page.
+      const released = type === "keyup" && this.held.delete(event.code);
+
+      if (!inside && !released) return;
+      event.stopImmediatePropagation();
+      if (type === "keydown" && this.bubble.focused && this.options.sends(event)) { event.preventDefault(); this.submit(); }
+    }, { capture: true, signal });
+    addEventListener("scroll", () => { this.aim(); this.paint(); }, { capture: true, passive: true, signal });
+    addEventListener("resize", () => { this.aim(); this.paint(); }, { passive: true, signal });
+  }
+}
+
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function answerNode(markdown: string): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "answer";
+  el.innerHTML = sanitizeAnswerHtml(renderMarkdownHtml(markdown), { images: false });
+  for (const anchor of el.querySelectorAll("a")) { anchor.target = "_blank"; anchor.rel = "noopener noreferrer"; }
+
+  return el;
+}
+
+export function installPagePick(hooks: { selectionShortcut(): boolean; sends(event: KeyboardEvent): boolean }) {
+  let session: PointSession | null = null;
+  let shortcut: PointShortcut = { ...DEFAULT_POINT_SHORTCUT };
+  let pointer: { x: number; y: number } | undefined;
+
+  const open = (panel?: chrome.runtime.Port) => {
+    session?.stop();
+    const next: PointSession = new PointSession({ ...(panel ? { panel } : {}), ...(pointer ? { at: pointer } : {}), sends: hooks.sends, closed: () => { if (session === next) session = null; } });
+    session = next;
+  };
+
+  void chrome.storage.local.get(POINT_SHORTCUT_KEY).then(got => { shortcut = parsePointShortcut(got[POINT_SHORTCUT_KEY]); }, () => {});
+  chrome.storage.onChanged.addListener((changes, area) => { if (area === "local" && POINT_SHORTCUT_KEY in changes) shortcut = parsePointShortcut(changes[POINT_SHORTCUT_KEY]!.newValue); });
+  chrome.runtime.onConnect.addListener(port => { if (port.name === PAGE_PICK_PORT && port.sender?.id === chrome.runtime.id) open(port); });
+  addEventListener("pointermove", event => { if (event.isTrusted && !session) pointer = { x: event.clientX, y: event.clientY }; }, { passive: true });
+  addEventListener("keydown", event => {
+    if (!event.isTrusted || !extensionAlive() || !matchesPointShortcut(event, shortcut, navigator.platform)) return;
+
+    if (!session && isEditableTarget(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (session) session.stop();
+    else if (!hooks.selectionShortcut()) open();
+  }, true);
+
+  return { open: () => open(), close: () => session?.stop() };
+}

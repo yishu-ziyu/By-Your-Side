@@ -114,21 +114,6 @@ interface SideAgentNamespace {
     target: { text: string; rect: SideAgentRect; inView: boolean } | null;
   };
   cursorHidden?: () => boolean;
-  openCursorAsk?: (x?: number, y?: number) => void;
-  submitCursorAsk?: (question: string, allowSensitive?: boolean) => Promise<void>;
-  cursorAskState?: () => {
-    open: boolean;
-    phase: string | null;
-    hover: { x: number; y: number; tag: string; text: string; label?: string };
-    question: string;
-    reply: string;
-    pointedRef: string | null;
-    label: string | null;
-    usedImage: boolean;
-    needsConsent: boolean;
-    reason: string;
-    rect: SideAgentRect | null;
-  };
   cursorState?: (id?: string) => {
     action: string | null; phase: string | null; label: string; labelRect: SideAgentRect | null;
     targetRect: SideAgentRect | null; hidden: boolean; resting: boolean; x: number; y: number; size: number;
