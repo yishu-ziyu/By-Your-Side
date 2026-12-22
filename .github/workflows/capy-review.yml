@@ -49,13 +49,16 @@ jobs:
           REQ_ID=$(echo "$RESP" | jq -r '.requestId // ""')
 
           # 旧空间自动审查可能在 PR 刚推送后占住 pending 约 35s 再因余额不足失败；
-          # 若本次被服务端去重复用（adopted=true），等待旧轮次落地失败后立即用 AP's workspace 重发一次。
+          # 通过 /reviews/pulls 查该 PR 轮次状态，一旦旧轮次失败立即用 AP's workspace 重发一次。
           if [ "$ADOPTED" = "true" ] && [ -n "$REQ_ID" ]; then
             for _ in 1 2 3 4 5 6 7 8 9; do
               sleep 10
-              ROUND=$(curl -sS --retry 2 \
-                "https://api.capy.ai/api/v1/reviews/rounds/${REQ_ID}" \
-                -H "Authorization: Bearer ${CAPY_API_KEY}")
+              ROUND=$(curl -sS --retry 2 -G \
+                "https://api.capy.ai/api/v1/reviews/pulls" \
+                --data-urlencode "repo=${REPO_NAME}" \
+                --data-urlencode "prNumber=${PR_NUMBER}" \
+                -H "Authorization: Bearer ${CAPY_API_KEY}" \
+                | jq -c --arg id "$REQ_ID" '(.rounds // [])[] | select(.requestId == $id)')
               STATUS=$(echo "$ROUND" | jq -r '.status // ""')
               REASON=$(echo "$ROUND" | jq -r '.failureReason // ""')
               echo "Adopted round ${REQ_ID}: status=${STATUS} reason=${REASON}"
