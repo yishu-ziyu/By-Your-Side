@@ -478,7 +478,11 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       input.value = "";
       input.placeholder = "已交给助手，下一步前会看到";
       live.textContent = "已交给助手";
-      setTimeout(() => { input.placeholder = "补一句，下一步前会看到…"; }, 2400);
+      setTimeout(() => {
+        input.placeholder = "补一句，下一步前会看到…";
+        // WHY: disabling the focused input drops its focus without a blur event, so the leave handlers never get to collapse the card.
+        if (!busy() && !clip.matches(":hover")) setCard(false);
+      }, 2400);
     });
   });
   more.querySelector<HTMLButtonElement>(".open")!.addEventListener("click", () => handlers.open?.());
