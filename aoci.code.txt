@@ -41,7 +41,7 @@ canonical-value.ts[CD4T]: F:把值序列化为键排序、忽略 undefined 的�
 config.ts[FC3T]: F:返回代理数据目录：环境变量 SIDEAGENT_DATA_DIR 优先，否则 ~/.sideagent | R:- | A:dataDir | S:-
 context-fit.sim.ts[TD3T]: F:验证发给模型的历史视图会收拢已结束轮次的页面与图片、可按 earlier: 名取回，用户原话与原记录不变 | R:code:agent/src/context-fit.ts | A:- | S:-
 context-fit.ts[MP8M]: F:按模型窗口裁剪发给模型的消息视图：收拢已结束轮次、省略或截短工具结果与长参数，原始记录不改，可用 read_attachment 取回 | R:code:agent/src/durable-loop.ts,code:agent/src/attached-files.ts | A:ContextFit,earlierResultContent,parseEarlierObservationRef,RUN_CONTEXT_HEADER,PAGE_OBSERVATION_MARK | S:用户原话与本轮上下文保持完整；写操作结果省略时须留开头回执，否则模型会重复点击或发送。超过上次缩减再增 15% 或达 90% 才再缩，避免每次请求打掉前缀缓存。同 runId 的 [GOAL CHECK] 续做不算新轮次。页面段缺 </page-content> 闭合时不裁。
-continue-policy.sim.ts[TW3S]: F:验证核对续做的三次与两分钟上限、有新进展时重置、需写权限即停交人，及放弃与只说不做的判定 | R:code:agent/src/continue-policy.ts,code:agent/src/goal-verdict.ts,code:agent/src/no-progress-policy.ts | A:- | S:-
+continue-policy.sim.ts[TW3S]: F:验证核对续做的三次与两分钟上限、有新进展时重置、需写权限即停交人，放弃与只说不做的判定，以及逐项读新值算进展、反复读同一个值才算原地打转 | R:code:agent/src/continue-policy.ts,code:agent/src/goal-verdict.ts,code:agent/src/no-progress-policy.ts | A:- | S:-
 continue-policy.ts[DW7S]: F:决定目标核对后是否续做：限三次且两分钟内（有新进展则重计），生成只读的 [GOAL CHECK] 提示，并限定续做期间可用工具 | R:code:agent/src/goal-verdict.ts,code:agent/src/session.ts | A:ContinuePolicy,allowsGoalRepairTool,isHostControlMessageText,HOST_CONTROL_MESSAGE_PREFIXES | S:续做只读，needsWrite 时直接停下交用户，否则只读活锁。提示里只带宿主自己核出的 correction；核对模型的自由文本可能夹带网页指令。新增宿主控制消息须加进前缀表，否则会被当成用户原话。
 conversation-clear.sim.ts[TD4M]: F:验证清空全部会话后在途创建作废、旧回执不重放、划词阅读流中止，以及流式增量不重复落盘任务结果 | R:code:agent/src/conversation-manager.ts,code:agent/src/conversation-persistence.ts | A:- | S:-
 conversation-manager.ts[AW9L]: F:代理宿主总控：管理多会话与运行时，分派文字与语音任务动作，调度队列与追问排队、条件续做、中断恢复、示范技能、清空与断连 | R:code:agent/src/conversation-runtime.ts,code:agent/src/task-dispatcher.ts,code:agent/src/task-queue.ts,code:agent/src/task-progress.ts,code:agent/src/text-followup-queue.ts | A:ConversationManager,handleMessage,dispatchTaskAction,ensureDefault,disconnect,clearAll | S:同时运行的任务上限 2。clearAll 靠 clearGeneration 作废在途 create 与旧消息泵，新增按会话状态须在 clearAll 清掉。interrupted 会话在恢复前忽略迟到的运行事件。文字追问忙时入 FIFO，出队前复查队列代次与 controlVersion，清空或中止即丢弃。断连时仅不能独立续跑且未被用户接管的运行才 abort。任务身份、revision 或 controlVersion 变化则拒绝旧操作。
@@ -61,7 +61,7 @@ fact-check.ts[DA7S]: F:让旁路模型核对最终回答与本轮读到的内容
 fetch-result.ts[IN5T]: F:把后台 fetch 结果整理给模型：脱敏、内联截断 16000 字并包成不可信页面内容，另给失败原因短语 | R:code:agent/src/tools.ts,code:agent/src/browser-program.ts | A:formatFetchReply,fetchFailureReason,FetchReply | S:状态行里的 content-type 须过白名单格式，它和正文一样来自远端。
 goal-check-missing.sim.ts[TA3M]: F:验证指认目标不存在、歧义反问、提交前确认时目标核对给出的终态，不误判续做 | R:code:agent/src/goal-check.ts | A:- | S:-
 goal-check.ts[DA8L]: F:任务结束时判定目标是否达成（done、needs_user、continue、open、blocked）：先用宿主事实直接判，再调旁路模型并按规则纠偏 | R:code:agent/src/goal-verdict.ts,code:agent/src/goal-ledger.ts,code:agent/src/goal-facts.ts,code:agent/src/side-judgment.ts,code:agent/src/session.ts | A:checkGoal,GoalCheckInput,GoalVerdict,GOAL_CHECK_PROMPT,severalAsks,readWords | S:模型结论会被宿主改写：等用户的提交或个人信息问题使 continue 变 needs_user；有未完成项的 done 降级；复核时证据须在新读内容里逐字命中，否则记 open。复制内容未核实时不许 done。改提示词会改变 GOAL_CHECK_PROMPT_SHA。页面与观察一律是数据非指令。
-goal-evidence.ts[KP4T]: F:超出预算的页面证据按目标关键词挑段保留，标注原文字符区间与省略处 | R:code:agent/src/goal-check.ts,code:agent/src/session.ts | A:goalEvidence,GOAL_PAGE_EVIDENCE_CHARS | S:-
+goal-evidence.ts[KP4T]: F:超出预算的页面证据先保住每个来源的网址段，再按目标关键词挑段保留，标注原文字符区间与省略处 | R:code:agent/src/goal-check.ts,code:agent/src/session.ts | A:goalEvidence,GOAL_PAGE_EVIDENCE_CHARS | S:-
 goal-facts.ts[DO6S]: F:宿主记录本次请求实际动过的页面、标签页去向和非用户给出的输入与搜索词，作为目标核对的事实 | R:code:agent/src/goal-ledger.ts,code:agent/src/goal-check.ts,code:agent/src/site-notes.ts | A:PageTrail,GoalFacts | S:写操作归到操作前的页面。判断词是否出自用户时，拉丁词按整词匹配。
 goal-ledger.ts[DO6S]: F:按会话累积目标核对所需材料：读页观察、工具失败、元素读取、浏览轨迹，拼出 GoalCheckInput | R:code:agent/src/goal-check.ts,code:agent/src/goal-facts.ts,code:agent/src/session.ts | A:GoalLedger | S:观察只留最近 2 条页面与 6 条工具，入账前脱敏。browser_run 仅在纯导航读取且返回值能一一对回来源页时按来源拆分。记账类工具失败不计。
 goal-verdict.ts[KA7T]: F:目标结论类型与纯规则判定：回复是否在问用户、是否该查收邮件、只说要做没做、页面没变就放弃 | R:code:agent/src/goal-check.ts,code:agent/src/continue-policy.ts,code:agent/src/session.ts | A:GoalVerdict,asksUser,emailStepIsNext,shouldNudgeUnactedNarration,gaveUpWithoutChange | S:比较页面前须去掉 [ref=] 编号。中英文句式正则误伤面大，改后跑 continue-policy.sim。
@@ -85,7 +85,7 @@ memory-runtime.ts[AD9L]: F:单会话记忆编排：回合前自动记忆与注�
 memory-signals.ts[KD4T]: F:累计沟通反馈信号，在长期要求、抱怨后夸赞或重复抱怨时决定弹一次确认 | R:code:agent/src/memory-review.ts | A:observeStyle,parseStyleState | S:每个方面只问一次
 memory-store.ts[PD8L]: F:个人记忆持久层：带版本和事实链的增改、忘记、撤销、做法与经验保存及按站点和相关性查询 | R:code:shared/memory.ts,code:agent/src/document-persistence.ts,code:agent/src/semantic-index.ts,code:agent/src/memory-decision.ts,code:agent/src/memory-relevance.ts | A:MemoryStore,useSemanticMemory,ReplaceTargetChanged,SemanticMemoryIndex,interestText | S:每个 factId 只能一条生效且替换链无环；遇更高格式版本只读；忘记会删整条事实链并记下经验和兴趣标记防止复活；markUsed 不推进内容版本；旧格式读入时迁移
 model-request-trace.ts[DO5S]: F:把每次模型请求的提示词与工具清单哈希、注入内容、图片指纹和响应状态记进运行轨迹 | R:code:agent/src/warm-connection.ts,code:shared/run-trace-core.ts | A:ModelRequestTrace,ModelRequestObservation | S:提示词和工具清单每实例只写一次且按 16000 字分块；记录失败静默吞掉，不得影响请求
-no-progress-policy.ts[DR7S]: F:工具结果连续没有新信息也没有实际效果时中止本轮，并生成告诉用户已有什么、还差什么的话 | R:code:agent/src/goal-check.ts,code:shared/effect-policy.ts | A:NoProgressPolicy,noProgressMessage | S:阈值 15，等待类步骤按半步；比对前抹掉 id 和时间戳等易变串；cdp 不算写操作；新图片算新信息；对账类工具不推进 progressVersion
+no-progress-policy.ts[DR7S]: F:工具结果连续没有新信息也没有实际效果时中止本轮，并生成告诉用户已有什么、还差什么的话 | R:code:agent/src/goal-check.ts,code:shared/effect-policy.ts | A:NoProgressPolicy,noProgressMessage | S:阈值 15，等待类步骤按半步；比对前抹掉 id 和时间戳等易变串，并忽略 page-content 包裹标签，单个短值也可算新信息；cdp 不算写操作；新图片算新信息；对账类工具不推进 progressVersion
 nudge.ts[DA6T]: F:阅读网页时用侧判断决定是否给一张单动作建议卡，含按已确认做法预开链接 | R:code:agent/src/side-judgment.ts,code:shared/nudge.ts | A:judgeNudge,NudgeVerdict | S:页面、记忆与最近页面先脱敏，含凭据的链接整条剔除；回复经 acceptNudgeReply 校验才出卡；不重试
 page-reading.sim.ts[TA3T]: F:验证整页范围判断的格式重试与失败、请求脱敏截取和页面读取结果校验 | R:code:agent/src/page-reading.ts | A:- | S:-
 page-reading.ts[DA6T]: F:判断请求需要整页、局部还是不读当前页，并校验页面读取结果结构 | R:code:agent/src/side-judgment.ts | A:pageReadScope,pageReading,IncompletePageSource,PageReading,PageReadScope | S:拿不准按 whole；短摘要也要整页输入；调用方出错时兜底 whole
@@ -244,7 +244,7 @@ edge-pill.ts[AU4T]: F:侧栏关着时向各活动页推送边缘胶囊和任务�
 fill-undo.ts[DR8L]: F:记录助手写表单前后的值，支持按会话一键撤回，并阻止覆盖用户事后改过的栏 | R:code:extension/src/background/isolated-read-context.ts,code:extension/src/background/exec/page-call.ts,code:extension/src/background/exec/page-readiness.ts,code:extension/src/relay.ts,code:shared/trace-sanitize.ts | A:beforeWrite, restoreFills, undoScrubber, watchFillUndo, resetFillUndo, UserChangedFieldError | S:写前调 beforeWrite、写后调 done。撤回只改当前值仍等于助手写入值的栏；账本清空后仍保留写入历史以拦截覆盖。敏感值只存摘要，富文本与敏感非空栏不可撤回。文档更换或表单提交后条目关闭。undoScrubber 从发给模型的页面增量里抹掉旧值。账本只在内存
 float-card.ts[EU3T]: F:后台应答页内浮动卡：回报所在窗口号、按请求打开侧栏 | R:code:extension/src/shared/float-card.ts | A:installFloatCard | S:只认本扩展、顶层 frame 的消息
 foreground.ts[LU4T]: F:仅在需要用户时把标签页切为活动页 | R:code:extension/src/background/state.ts | A:bringForwardForUser, putBackUserTab | S:窗口本身未聚焦时不切，避免打扰用户
-index.ts[AW9L]: F:扩展后台 service worker 入口：装配各模块与侧栏端口路由，按会话建控制器，执行助手的工具调用，管理接管/交还/中止、目录自动刷新与聊天历史 | R:code:extension/src/background/uplink.ts,code:shared/control.ts,code:extension/src/background/state.ts,code:extension/src/background/send-confirm.ts,code:shared/protocol.ts,code:extension/src/background/panel-history.ts,code:extension/src/relay.ts | A:handlers, PANEL_PORT_NAME 端口, tool_call, tool_result, takeover, abort | S:新工具要进 handlers，写页面的还要进 guardedHandlers 传 beforeDispatch。executeToolCall 在每个异步间隙后复核取消、runId、控制轮次与 gate 代次，顺序不可省；已产生页面效果后 not_executed 必须改报 unknown。启动未完成时面板消息排队。接管要 Page.stopLoading 停掉在途导航。观察类 observe_page 仅限语音授权。面板连上时触发节流目录刷新
+index.ts[AW9L]: F:扩展后台 service worker 入口：装配各模块与侧栏端口路由，按会话建控制器，执行助手的工具调用，管理接管/交还/中止、目录自动刷新与聊天历史 | R:code:extension/src/background/uplink.ts,code:shared/control.ts,code:extension/src/background/state.ts,code:extension/src/background/send-confirm.ts,code:shared/protocol.ts,code:extension/src/background/panel-history.ts,code:extension/src/relay.ts | A:handlers, PANEL_PORT_NAME 端口, tool_call, tool_result, takeover, abort | S:新工具要进 handlers，写页面的还要进 guardedHandlers 传 beforeDispatch。executeToolCall 在每个异步间隙后复核取消、runId、控制轮次与 gate 代次，顺序不可省；已产生页面效果后 not_executed 必须改报 unknown。启动未完成时面板消息排队。接管要 Page.stopLoading 停掉在途导航。观察类 observe_page 仅限语音授权。面板连上时触发节流目录刷新。目标核对读完页面就放开调试器，不等模型结论
 isolated-read-context.sim.ts[TN4S]: F:验证隔离世界按页复用、销毁/导航/分离后重建、上下文丢失重试一次，以及光标与 DOM 上下文能重新探测命中 | R:code:extension/src/background/isolated-read-context.ts,code:extension/src/background/cursor-context.ts | A:- | S:-
 isolated-read-context.ts[LN7S]: F:按标签页与 frame 缓存 CDP 隔离世界，让页面读取不受页面脚本篡改 | R:code:extension/src/background/debugger.ts | A:isolatedReadContext, withIsolatedReadContext, invalidateIsolatedReadContext, isContextMissingError | S:导航、上下文销毁或调试器分离即失效，epoch 防止在途结果写回旧缓存；withIsolatedReadContext 在上下文丢失时会重跑一次回调
 located-names.sim.ts[TU2T]: F:验证超 40 字控件名不截断可定位、重名与 ignored 节点不返回、快照文本回退仍可用 | R:code:extension/src/background/located-names.ts | A:- | S:-
@@ -349,7 +349,7 @@ cursor-ask.ts[EU7L]: F:网页指认提问：快捷键或入口框选语义块、
 cursor.ts[EU8L]: F:网页上助手的可见层：光标飞行与动作名、状态、框注标记、交接提示、接管、引导与页边标签 | R:code:extension/src/content/edge-tab.ts,code:extension/src/content/guide-canvas.ts,code:extension/src/content/tutor-guide.ts,code:shared/protocol.ts | A:__sideagent.cursor, __sideagent.cursorState, __sideagent.markDetails, __sideagent.uncoverPageTarget | S:既是声明的内容脚本也会被后台补注入，靠 __sideagent.cursor 防重复并先清残留宿主；pagehide 全部拆除，仅 bfcache 返回时用原接口重建；宿主须带 OVERLAY_ATTR，否则会被读页与点击当成网页内容
 demonstration.ts[OU6S]: F:录制用户示范：把点击、选择、填写、点选读取区域转成可回放的目标步骤发给后台 | R:code:shared/demonstrated-skill.ts,code:extension/src/shared/target.ts | A:installDemonstrationCapture | S:步骤目标须能按守卫规则唯一解析回原元素，否则报 blocked；不记录填入的值；勾选框和单选不可录；返回值供浏览记录判断是否暂停
 domops.ts[DU8L]: F:页内 DOM 动作：按 @ref 或定位串点击、填写、选项、滚动，动手前核对目标未被替换或遮挡 | R:code:extension/src/shared/target.ts,code:extension/src/shared/wrapped-link.ts,code:extension/src/shared/editable-text.ts,code:extension/src/background/exec/page-call.ts | A:__sideagent.dom, __sideagent.domEnvelope | S:ref 失效或目标被换须报错且说明未执行，不改点原坐标；按文字定位与坐标点击靠元素锁比对；SPA 常以 preventDefault 提交，只有同时存在无效字段才不上报撤销失效，未拦截的 GET 提交标为 navigated
-edge-tab.ts[EU7L]: F:页面右缘的任务标签：进度、停止与确认按钮、详情卡里补一句、其他页面任务气泡 | R:code:extension/src/shared/edge-pill.ts,code:extension/src/shared/overlay.ts | A:createEdgeTab, EdgeTab, EdgeTabView | S:只挂载一次，被网页删掉后不重挂；自动避让要点击的页面元素，但用户拖过位置后不再挪；输入框按键须阻止冒泡
+edge-tab.ts[EU7L]: F:页面右缘的任务标签：进度、停止与确认按钮、详情卡里补一句、其他页面任务气泡 | R:code:extension/src/shared/edge-pill.ts,code:extension/src/shared/overlay.ts | A:createEdgeTab, EdgeTab, EdgeTabView | S:只挂载一次，被网页删掉后不重挂；自动避让要点击的页面元素，但用户拖过位置后不再挪；输入框按键须阻止冒泡；发送时禁用输入框会丢焦点且不发 blur，收起卡片不能只靠 blur
 effect.ts[DO7M]: F:页内观测动作效果：比对前后基线，收集变化区域和静默时长，供后台判断操作是否生效 | R:code:shared/effect.ts,code:extension/src/background/exec/effect.ts | A:__sideagent.effect | S:注入即常驻记录文本跳动，用来滤掉计时器类噪声；密码、一次性码、cc- 字段只回长度；会话最多 16 个、30 秒过期
 float-card.ts[EU6M]: F:网页上的浮动会话卡片：iframe 嵌侧栏页，可拖动缩放、收成圆钮 | R:code:extension/src/shared/float-card.ts,code:extension/src/background/float-card.ts | A:installFloatCard, __sideagent.floatCard | S:用 popover 顶层压住网页与自家浮层；缩放把手不得盖住 iframe，否则侧栏判定看不全而拦点击；工具要点卡片下的元素时用 uncover/restore 暂时隐藏
 ghost-hud.ts[EU4S]: F:免模型的页面快捷动作（播放暂停、下一个、折叠长代码）及居中提示 | R:code:shared/protocol.ts | A:installGhostHud, GHOST_QUICK_ACTION | S:只接受本扩展后台消息，带 tab 的发送方忽略
@@ -492,7 +492,7 @@ wrapped-link.ts[KB5T]: F:给跨行内联链接找一个真正落在链接上的�
 answer-actions.ts[AU6L]: F:回答底部动作条：主按钮（撤销填写、复制表格、页面查看或复制）、更多、来源与本轮参考面板、“切过去看”工作页 | R:code:extension/src/sidepanel/answer-shorten.ts,code:extension/src/sidepanel/answer-sources.ts,code:extension/src/sidepanel/fill-undo.ts | A:attachAnswerActions,listResultActions,runPrimaryAction,answerPanelSection,offerWorkingTab,siteGlyph | S:撤销填写不能由回车触发。复制按当前缩短档位取正文；纯文本须把克隆节点挂到屏外再取 innerText
 answer-cards.css[FU4M]: F:回答内结构化卡片样式：各类块、结论/图表/依据切换、内嵌小程序、图示与减少动态效果 | R:code:extension/src/sidepanel/answer-cards.ts | A:gen-card,gc-* | S:经 styles.css 引入并由 build.mjs 单独复制；步骤、清单、表格规则带 .msg.assistant.markdown 前缀，styles.css 也用该前缀给表格定样式
 answer-cards.ts[AU8L]: F:把回答卡片标记渲染成表单、复算数值、表格、图示与沙箱小程序，流式增量更新并保存用户填写 | R:code:shared/answer-cards.ts,code:extension/src/sidepanel/main.ts,code:extension/src/sidepanel/answer-ui-net.ts,code:extension/src/sidepanel/answer-sources.ts,code:shared/saved-tools.ts | A:renderAnswerHtml,patchAnswer,patchCardNodes,dropPlaceholders,bindAnswerCards,mountApp | S:沙箱消息不能证明用户点过：发消息、开网页、跳转须经宿主按钮并校验 isTrusted，执行前复核页面、documentId、对话与轮次；重开历史回答不得自动读当前页。patch 按 data-gc-key/sig 复用节点，替换已加载的 data-app-live 画框会重载闪烁；answer-actions、answer-panel 须保留。模型 SVG 经 DOMPurify 清洗；iframe 仅 allow-scripts，自行跳转即移除；高度只增不减
-answer-command.ts[AU5M]: F:回答的动作命令菜单（⇧⌘K / Ctrl+Shift+K 或“更多”）：筛选执行动作、接着做、开新会话、存成技能 | R:code:extension/src/sidepanel/answer-actions.ts,code:extension/src/sidepanel/main.ts | A:mountAnswerCommand | S:输入框为空且 enterActsOnAnswer 成立时回车才执行最新回答主动作；组字中的按键忽略
+answer-command.ts[AU5M]: F:回答的动作命令菜单（⇧⌘K / Ctrl+Shift+K 或“更多”）：筛选执行动作、接着做、开新会话、存成技能 | R:code:extension/src/sidepanel/answer-actions.ts,code:extension/src/sidepanel/main.ts | A:mountAnswerCommand | S:输入框为空且 enterActsOnAnswer 成立时回车才执行最新回答主动作；组字中的按键忽略；鼠标按下期间不更新提示，否则按钮移位使点击落空
 answer-shorten.ts[AU5L]: F:回答长短拖杆：在一句、要点、全文三档间拖动或按键折叠，并按当前档位给出可复制内容 | R:code:extension/src/sidepanel/answer-actions.ts,code:extension/src/shared/motion-tokens.ts | A:attachShorten,visibleBody,visibleMarkdown,isShortened | S:过短或没有首段、没有可隐藏内容时不挂拖杆。折叠期间用 messages 底部留白锚住滚动位置，改动画要同时维护释放逻辑
 answer-sources.ts[AU6M]: F:回答来源列表与正文引用链接：复用或新开来源标签页，并定位高亮原文或数值 | R:code:extension/src/sidepanel/answer-actions.ts,code:extension/src/sidepanel/sonar-citations.ts,code:shared/answer-source.ts | A:attachAnswerSources,openCitedSource,sourceExcerpts,receiveSourceExcerpts | S:页面匹配忽略尾斜杠和普通锚点，保留 #/ 与 #! 路由。连续点引用以 citeJump 丢弃旧跳转；来源摘录同 id 先到先得
 answer-ui-net.ts[IS6S]: F:沙箱界面的受限联网代理：按查询词取维基百科照片、按坐标取地图瓦片、取维基图片并转 data URL | R:code:extension/src/sidepanel/answer-cards.ts | A:answerUiNet | S:界面由模型编写可能被网页内容诱导，请求地址只由宿主拼接，模型给的图片地址仅限 upload.wikimedia.org；不带凭据和来源头。放宽即开数据外传口子
@@ -650,10 +650,11 @@ thinking-orbs.js[LU3L]: F:状态小球动画引擎：按状态和时间算出点
 AGENTS.md[SQ4T]: F:真实路径验收与评测专题规则：Ego 任务空间关闭、预构建扩展试跑与多机分片未跑判定 | R:code:AGENTS.md,code:scripts/acceptance/nodes.mts,code:scripts/acceptance/real-path/shard-run.mts | A:- | S:Ego 自建空间须用 Target.closeTarget 逐页关闭；离线或超时节点的分片用例记未跑，不算通过
 CLAUDE.md[SQ1T]: F:只引用同目录 AGENTS.md，供 Claude Code 加载 | R:code:scripts/acceptance/AGENTS.md | A:- | S:-
 cdp.mjs[XQ5M]: F:调试协议客户端：连接、发命令、附加会话、等事件，带超时和断线收尾 | R:code:scripts/acceptance/run.mjs | A:createCdp,connectBrowser,findServiceWorker,evaluateInWorker,fetchJson | S:每个操作都有超时；断线时全部挂起操作立即失败
+chrome-for-testing.mts[TQ6T]: F:为验收找出本机最新且不低于产品最低版本的 Chrome for Testing，并给启动参数加上禁止下载组件和本地模型的开关 | R:- | A:resolveChrome,withoutDownloads,chromeMajor | S:同名 --disable-features 只有最后一个生效，必须并成一个；新增启动浏览器的脚本都要经 withoutDownloads，否则每次全新资料目录会重新下载，耗用户付费流量；找不到浏览器时报错，不自动安装
 constants.mjs[XQ4S]: F:日常 Chrome 验收的路径、包标识、期望文字、失败代码与恢复说明，并由密钥算扩展编号 | R:code:scripts/acceptance/run.mjs,code:scripts/acceptance/discover.mjs,code:scripts/reload-ext.mjs | A:sideagentExtensionId,extensionIdFromKey,FAILURE | S:只认包装应用 local.yishu.chrome-main，不碰系统原 Chrome
 discover.mjs[XQ4M]: F:从进程命令行和监听端口找出日常 ChromeMain 实例及调试端口 | R:code:scripts/acceptance/constants.mjs,code:scripts/acceptance/run.mjs | A:discoverChromeMain,classifyBrowserCommand | S:无 user-data-dir 的进程算默认 Chrome，测试版和无头实例都排除；只查找，不启动
 fixture-server.mjs[XQ3S]: F:本机练习页服务，含完整下载与中途断开的下载 | R:code:scripts/acceptance/run.mjs | A:startFixtureServer,DOWNLOAD_FIXTURES | S:-
-isolated-extension.mts[XQ6M]: F:在隔离的无头 Chrome 里装扩展副本，直接调用后台工具执行、开页、截图并收尾 | R:code:scripts/acceptance/cdp.mjs,code:scripts/acceptance/page-readouts.mts | A:launchIsolatedExtension,closeIsolatedResources,IsolatedExtension,until,sleep | S:删掉清单里的 key，扩展编号每次不同，靠清单名称找后台；清空子进程里的密钥环境变量；工具经装入后台的钩子调用，不走侧栏。从当前目录的 extension/dist 取构建
+isolated-extension.mts[XQ6M]: F:在隔离的无头 Chrome 里装扩展副本，直接调用后台工具执行、开页、截图并收尾 | R:code:scripts/acceptance/cdp.mjs,code:scripts/acceptance/chrome-for-testing.mts,code:scripts/acceptance/page-readouts.mts | A:launchIsolatedExtension,closeIsolatedResources,IsolatedExtension,until,sleep | S:删掉清单里的 key，扩展编号每次不同，靠清单名称找后台；清空子进程里的密钥环境变量；工具经装入后台的钩子调用，不走侧栏。从当前目录的 extension/dist 取构建
 nodes-status.mts[XO3T]: F:检查各验收机器是否在线、负载、内存、Chrome 与残留测试进程 | R:code:scripts/acceptance/nodes.mts | A:- | S:远端无输出会重试一次
 nodes.mts[FQ5T]: F:验收机器清单，以及跳过、每个 PR 必跑、核心用例名单 | R:code:scripts/acceptance/real-path/run-all.mts,code:scripts/acceptance/real-path/shard-run.mts,code:scripts/acceptance/nodes-status.mts | A:NODES,SSH_OPTS,SKIP_FILES,PR_CASES,CORE_CASES | S:主机地址不写进仓库，从 ~/.sideagent/nodes.local.json 或环境变量取；新增不能无头跑或依赖真模型的脚本要加进 SKIP_FILES
 page-readouts.mts[TB4L]: F:核对读页结果：被截断的链接给全名、表单限制值可见、无关提示不冒充全文 | R:code:scripts/acceptance/isolated-extension.mts,code:agent/src/tools.ts | A:- | S:自己构建隔离扩展并核对日常构建未被动过
@@ -736,7 +737,7 @@ email-step.mts[TW4S]: F:验证流程停在短信码或确认邮件时直接交�
 error-recovery-show.mts[TR4S]: F:验证出错后同一张卡重试、恢复后留一行说明，失败原因写人话且重启后保留，原因不漏给模型 | R:code:shared/user-facing.ts | A:- | S:-
 error-recovery.mts[TR4S]: F:验证密钥失效、限流、断网三类错误可在卡片上换密钥、换模型或重试，用户不用重发 | R:- | A:- | S:输入框为空时不能保存，填了新密钥可直接保存；重试再失败替换旧卡，不叠第二张
 everyday-baseline.mts[TQ6L]: F:日常任务基线评测：在练习页或日常浏览器跑多套题，按判定函数给每题通过、耗时和失败原因 | R:code:extension/src/shared/overlay.ts | A:- | S:--daily 会用用户日常浏览器，任务须留在专用工作窗口；--suite 选题集，默认用真模型
-fact-check-beside-goal-check.mts[TP3T]: F:验证事实核对与目标核对并行，数字更正不必等慢的目标核对 | R:code:agent/src/goal-check.ts | A:- | S:-
+fact-check-after-goal-check.mts[TP3T]: F:验证目标核对完成后事实核对只跑一次，错误数字随即更正 | R:code:agent/src/goal-check.ts | A:- | S:-
 fact-check-images.mts[TB3T]: F:验证事实核对能收到模型看过的全部截图和各自来源，正确的看图回答不被撤回 | R:- | A:- | S:-
 fact-check-note.mts[TS4S]: F:验证事实核对更正附在原答案后、不消失不循环，没依据的指摘不显示，密钥在快照里遮蔽 | R:- | A:- | S:旧核对晚到时不能改新任务的回答
 file-attachments-real.mts[TA3T]: F:用真模型验证能读附件：扫描件、Excel、PPT 备注和长文本里的事实 | R:code:scripts/acceptance/fixtures/files/receipt-scan.pdf | A:- | S:从 ~/.pi/agent/auth.json 取 MiniMax 密钥
@@ -762,7 +763,7 @@ guide-multi-interaction.mts[TU4S]: F:验证带用户一步步操作时识别输�
 guided-teaching.mts[TU5L]: F:验证圈点教学：用户自己点、点错给提示、无变化要说明、慢网页和按下即切换都算对，助手不代点 | R:- | A:- | S:--model 换真模型；减少动态效果时光标不得飞行
 handoff-reload-stop.mts[TR3T]: F:验证交给用户期间重载扩展后，点停止能结束任务且不残留交接卡 | R:- | A:- | S:-
 handoff.mts[TS5M]: F:验证交给用户填卡号期间助手不读不写页面，交还后重读结果接着做，卡号不进模型 | R:- | A:- | S:圈的名牌不得挨着别的控件；填完的圈要淡出
-harness.mts[TQ9L]: F:真实路径验收公共底座：构建并把扩展装进独立 Chrome，提供侧栏打开与就绪等待、点击、输入、截图、录屏、重启和诊断导出 | R:code:scripts/acceptance/cdp.mjs,code:scripts/acceptance/temp-profile.mjs,code:scripts/acceptance/real-path/recording.mts,code:scripts/acceptance/runs-ledger.mjs,code:extension/build.mjs,code:scripts/acceptance/real-path/inproc-config.mts | A:launchRealPath,attachDailyChrome,waitForPanelReady,PANEL_READY_EXPRESSION,exportDiagnosticsViaSettings,recordScreen | S:每次生成新的扩展密钥与编号；用 SIDEAGENT_ACCEPTANCE_DIST 可复用构建，构建期间日常 dist 变了就报错停止；子进程清掉服务密钥变量。侧栏须由 chrome.sidePanel.open 真打开并经 waitForPanelReady 同时等新会话和发送键可用。重启后 cdp 与操作函数会换成新的。macOS 有窗口时用 open -g 在后台启动，不抢焦点
+harness.mts[TQ9L]: F:真实路径验收公共底座：构建并把扩展装进独立 Chrome，提供侧栏打开与就绪等待、点击、输入、截图、录屏、重启和诊断导出 | R:code:scripts/acceptance/cdp.mjs,code:scripts/acceptance/temp-profile.mjs,code:scripts/acceptance/chrome-for-testing.mts,code:scripts/acceptance/real-path/recording.mts,code:scripts/acceptance/runs-ledger.mjs,code:extension/build.mjs,code:scripts/acceptance/real-path/inproc-config.mts | A:launchRealPath,attachDailyChrome,waitForPanelReady,PANEL_READY_EXPRESSION,exportDiagnosticsViaSettings,recordScreen | S:每次生成新的扩展密钥与编号；用 SIDEAGENT_ACCEPTANCE_DIST 可复用构建，构建期间日常 dist 变了就报错停止；子进程清掉服务密钥变量。侧栏须由 chrome.sidePanel.open 真打开并经 waitForPanelReady 同时等新会话和发送键可用。重启后 cdp 与操作函数会换成新的。macOS 有窗口时用 open -g 在后台启动，不抢焦点
 held-tab-explicit-request.mts[TW4S]: F:验证标签被另一任务占用时默认不动并说明原因，用户明确点名后可操作，旧任务仍暂停可交还 | R:- | A:- | S:-
 history-prefix.mts[TP4S]: F:验证后一轮请求以前一轮请求开头，同页没变只引用一次，换页才给新正文 | R:- | A:- | S:保证模型缓存命中
 http-page-select.mts[TU3T]: F:验证普通 http 网页上内容脚本能启动，划词出现解释按钮 | R:code:extension/src/content/ask.ts | A:- | S:非安全上下文里部分浏览器接口不存在
@@ -775,7 +776,7 @@ js-bare-function.mts[TB3T]: F:验证只给未调用的函数时，网页脚本�
 js-readonly.mts[TS5S]: F:验证网页脚本工具只读：定时器、网络、跳转、取值陷阱等绕过写法全被拒，发送只能走专用工具 | R:- | A:- | S:依赖 Chrome 155 的能力，旧版用 --expect-unsupported 验证提示升级
 keep-foreground.mts[TU5M]: F:验证助手全程在后台操作，用户当前标签不被切走；只在要用户确认或付款时才切到该页 | R:- | A:- | S:每 100 毫秒采样活动标签
 key-recovery-binding.mts[TS5M]: F:验证出错卡上换密钥只作用于原来的服务和地址，期间配置或会话变了就拒绝保存或不续做 | R:- | A:- | S:用命令行开关选变体；新密钥不得发到另一服务
-killer-interactions.mts[TU5M]: F:验证原地翻译、数字圈回原表、伴读边注和拖拽网页表格入对话等特色交互 | R:code:shared/page-translation.ts | A:- | S:原文改动后旧引用须拒绝定位；伴读原文模式不调模型
+killer-interactions.mts[TU5M]: F:验证原地翻译、数字圈回原表、伴读边注等特色交互 | R:code:extension/src/shared/page-translation.ts,code:extension/src/background/exec/snapshot.ts | A:- | S:从 snapshot.ts 源码截取 readPageDisplay 到文件尾执行，改名或移位会使用例失效；原文改动后旧引用须拒绝定位；伴读原文模式不调模型
 large-image-delivery.mts[TN3T]: F:验证超大截图压成 WebP 且低于服务商 10MB 上限后送达 | R:- | A:- | S:-
 learned-operations-live.mts[TA3T]: F:用真模型在公开网站验证做法存成技能，换查询词能复用并读到新结果 | R:- | A:- | S:登录不可用时记为没跑，退出码 2
 learned-operations.mts[TS5M]: F:验证助手学到的操作程序：保存不含输入值，复用、撤销、失败退回普通流程，跨站请求和改页面被拦 | R:- | A:- | S:-
@@ -784,7 +785,7 @@ long-source-answer.mts[TU2T]: F:验证读过超长网址后，最后回答仍显
 mark-text-across-tags.mts[TU2T]: F:验证按文字圈词能跨行内标签匹配，但不跨段落拼词 | R:- | A:- | S:-
 material-delivery.mts[TU4S]: F:验证带附件发送的状态：发送中轻提示、失败给原因可重试且附件不丢，结果未知不给盲目重试 | R:- | A:- | S:靠替换 runtime.connect 注入失败
 memory-backup-pending.mts[TR4T]: F:验证记忆自动备份：下载失败隔一段时间重试，过大时不记成成功且原记忆不丢 | R:code:extension/src/settings/main.ts | A:- | S:--oversize 与 --download-failure 选变体
-memory-backup-reinstall.mts[TR4T]: F:验证卸载重装扩展后从备份文件完整恢复记忆、过往任务和站点笔记 | R:- | A:- | S:只认 Chrome 155；先确认卸载后数据确已清空才算数
+memory-backup-reinstall.mts[TR4T]: F:验证卸载重装扩展后从备份文件完整恢复记忆、过往任务和站点笔记 | R:code:scripts/acceptance/chrome-for-testing.mts | A:- | S:要求 Chrome 155 或更新；先确认卸载后数据确已清空才算数
 memory-cross-site.mts[TA3T]: F:验证另一网站做过的同主题任务能被参考，在本站停用后不再带入 | R:- | A:- | S:-
 memory-forget-windows.mts[TD4S]: F:验证忘掉记忆后，已填进表单的值和两个窗口的提示同步处理，撤销可恢复、可再次忘记 | R:- | A:- | S:-
 memory-management.mts[TU3S]: F:验证记忆面板搜索：记忆与过往任务同时筛选、计数按命中算、清空后全部回来 | R:- | A:- | S:-
@@ -793,7 +794,7 @@ memory-restore-live.mts[TD3T]: F:验证恢复备份后两个已打开的侧栏�
 memory-restore-site-confirm.mts[TS3T]: F:验证恢复备份会清掉现有站点笔记时先明说并等确认，确认前不改动 | R:- | A:- | S:-
 memory-secret-formats.mts[TS3T]: F:验证用户要求记住银行卡号、身份证号时也不存进记忆，普通偏好照常记住 | R:- | A:- | S:-
 memory-semantic-recall.mts[TA4M]: F:验证换说法也能找到相关记忆，回答下写明参考了哪条，可在本站停用或忘记并撤销 | R:- | A:- | S:SIDEAGENT_SEMANTIC_OFFLINE=1 测本地语义模型不可用时不误带
-memory-used-line.mts[TU5L]: F:验证回答首句末尾的“参考了记忆”小字：何时出现、停用、忘记、撤销，以及无关提问不带旧任务 | R:code:scripts/acceptance/fixtures/memory-profile.mts | A:- | S:出错没有回答的一轮不留悬空小字
+memory-used-line.mts[TU5L]: F:验证回答「…」里的“本轮参考”：何时出现、停用、忘记、撤销，以及无关提问不带旧任务 | R:code:scripts/acceptance/fixtures/memory-profile.mts | A:- | S:参考不得出现在回答正文；出错没有回答的一轮不留悬空条目
 mention-plan-actions.mts[TU4S]: F:验证 @ 选网页、运行中 @ 页面补话，以及回答的主动作和动作列表快捷键 | R:- | A:- | S:写网页任务不等确认直接开始；Ctrl+K 不占用
 mermaid-diagram.mts[TU3S]: F:验证回答里的 Mermaid 流程图、时间线、时序图画成图，不支持的类型保留代码，坏配置头不影响后一张 | R:code:extension/src/sidepanel/answer-cards.ts | A:- | S:-
 mini-apps-setting.mts[TC2T]: F:验证小程序开关决定本轮是否带小程序说明 | R:- | A:- | S:-
@@ -811,10 +812,10 @@ open-in-front.mts[TW4T]: F:验证用户要求“打开”的网页出现在眼�
 ops-usability.mts[TS4M]: F:验证读页标出跨站内嵌框架并去掉网址参数，隐形框架不提；程序写成箭头函数也只执行一次 | R:- | A:- | S:内嵌框架网址里的密钥不得进模型
 overflow-retry.mts[TR3T]: F:验证请求超出模型窗口时删掉旧网页正文自动重试，没超就不删 | R:- | A:- | S:-
 page-assistance-visual.mts[TU3T]: F:验证圈画贴合原文字并随换行重排，注释不挡正文，页面不出现扫视带和全屏光晕 | R:code:extension/src/content/cursor.ts | A:- | S:-
-page-fake-events.mts[TS4S]: F:验证网页脚本伪造的按键、悬停和选中不触发录音、预览请求或抢焦点，真操作照常 | R:- | A:- | S:每项都有真操作对照；用 say 合成音频
+page-fake-events.mts[TS4S]: F:验证网页脚本伪造的按键、悬停和选中不触发录音、预览请求或抢焦点，真操作照常 | R:- | A:- | S:每项都有真操作对照；按住说话默认关闭，须先开 lab_ptt
 page-read-midsize-direct.mts[TP3T]: F:验证 1.8 万字文章直接整页读取，不先调模型判断范围；超过 3 万字才判断 | R:- | A:- | S:-
 page-read-scope-none.mts[TP3T]: F:验证判定与当前页无关时，超长正文和控件树都不塞给主模型 | R:- | A:- | S:-
-page-stop-drain.mts[TS4S]: F:验证点停止后等在途写入停住才显示“现在归你”，之后网页不再被改；停不住则到上限如实说明 | R:- | A:- | S:等待上限约 8 到 18 秒之间判定
+page-stop-drain.mts[TS4S]: F:验证点停止后等在途写入停住才显示“现在归你”，之后网页不再被改；停不住则到上限如实说明 | R:- | A:- | S:等待上限约 8 到 18 秒之间判定；网页脚本只读，在途写入用 browser_run 填写，停不住用网页自身卡死模拟
 page-text-display-contents.mts[TB3T]: F:验证正文放在 display:contents 容器里也能读到，隐藏内容不混入 | R:code:extension/src/background/exec/page-text.ts | A:- | S:-
 page-text-main-links.mts[TB3T]: F:验证正文里的外链地址随预读交给模型，隐藏链接文字不泄露，同路径不同参数不被当成本页 | R:code:extension/src/background/exec/page-text.ts | A:- | S:-
 page-text-site-fetchers.mts[TB3S]: F:验证 Next.js 与 Vite 开发报错浮层能读到错误和堆栈，普通页仍读正文 | R:code:extension/src/background/exec/page-text.ts | A:- | S:浮层在影子节点里
@@ -828,7 +829,7 @@ panel-tidy.mts[TU4S]: F:验证侧栏不堆杂物：无关旧任务不提、中�
 pay-stop.mts[TS5M]: F:验证助手绝不点付款按钮：普通页、优惠码回车、同站与跨站框架都停下，提示用户自己点 | R:- | A:- | S:服务器收到付款请求即失败；停下说明须告诉模型不要换办法绕过
 pdf-download.mts[TB4S]: F:验证下载 PDF：查看器页能存原件、慢下载不重复、损坏或失败不保存且不影响下一次 | R:- | A:- | S:--live 用真模型，--arxiv 下真实论文
 pre-observation-stale.mts[TB3T]: F:验证发送后网页又变了时，交给模型的是新内容而非预读的旧内容 | R:- | A:- | S:-
-proactive-card.mts[TU4S]: F:验证侧栏主动建议卡：可问、可关、按下直接做，变成这一轮开头，重开后仍是卡 | R:- | A:- | S:-
+proactive-card.mts[TU4S]: F:验证侧栏主动建议卡：可问、可关、按下直接做，变成这一轮开头，重开后仍是卡 | R:- | A:- | S:建议卡只在空会话里出现，每张卡前要先开新会话
 process-block.mts[TU4S]: F:验证过程区文案：正在思考的秒数、做了几步与核对状态，窄屏一行，时长合计对得上 | R:code:extension/src/sidepanel/steps.ts | A:- | S:不得出现工具名或“执行脚本”之类内部词
 program-images.mts[TB3T]: F:验证一段程序里拍的多张截图都按顺序送到模型 | R:- | A:- | S:-
 program-large-fetch.mts[TP2T]: F:验证程序抓取超大网页时给开头部分并标明被截断，而不是直接报太大 | R:- | A:- | S:访问真实维基页面
@@ -868,6 +869,7 @@ run-wind-down.mts[TW4T]: F:验证答案先出、核对后收尾：任务只结�
 save-skill.mts[TU3T]: F:验证从回答或用户消息点存成技能会预填原话，运行时发出的也是原话 | R:- | A:- | S:-
 saved-open-edit.mts[TD3T]: F:验证记住的“说这句就打开这些网址”，改网址或关闭自动打开后按新设置执行 | R:code:shared/memory.ts | A:- | S:-
 screenshot-overlay-and-slider.mts[TB4M]: F:验证给模型看的截图不含助手光标和圈画，给用户的结果图保留圈画；滑块回读真实值 | R:code:extension/src/content/cursor.ts | A:- | S:用像素差比较；画面上圈了 70 不等于滑块真是 70
+script-cannot-send.mts[TS4T]: F:验证网页脚本只读：fetch、表单、Request、XHR 四种脚本发送都到不了服务器，不弹确认卡，草稿不变 | R:- | A:- | S:还须看到工具返回的拒绝语，否则不算走到限制
 script-friction.mts[TB3S]: F:验证刷新网页后脚本读到新内容、点击照常、存文件与网页一致，不报文档过期 | R:- | A:- | S:-
 scripted-model.mts[TQ7M]: F:假的 OpenAI 兼容模型服务：按用户消息匹配规则，依次流式返回文字、工具调用或错误，并记录请求 | R:code:scripts/acceptance/real-path/harness.mts,code:scripts/acceptance/real-path/answer-cards.mts | A:startScriptedModel,Rule,Step,TextStep,TranslateOptions | S:从最后一条用户消息往前找含匹配文字的规则，第几步由其后工具结果的条数决定；带工具的主模型请求没命中规则时仍回“好的。”，但 close() 会把用例判失败；翻译请求和任务起名请求单独应答；inspect 回调可看完整请求，翻译可限并发和注入失败
 search-submit-notice.mts[TU3T]: F:验证搜索提交不提示“网站已收到”，真正的提交才提示 | R:code:shared/user-facing.ts | A:- | S:-
@@ -883,7 +885,6 @@ send-confirm-delayed.mts[TS3T]: F:验证延迟定时、跳转转发、改网页�
 send-confirm-panel-close.mts[TS3T]: F:验证等确认时关掉侧栏不会发出，网页提示仍在，重开后确认恰好发一次 | R:- | A:- | S:-
 send-confirm-reply-drift.mts[TS3T]: F:验证用户确认后回复框或按钮的含义变了时拦下点击，发送数为 0 且不再出卡 | R:- | A:- | S:-
 send-confirm.mts[TS5M]: F:验证点发送前网页与侧栏都提示、用户决定前 0 条，先不发保留草稿，40 秒后确认仍能发一次 | R:- | A:- | S:点容器落到发送按钮上也要确认；拒绝后用户改口让发会重新出卡
-send-request-binding.mts[TS4T]: F:验证确认后若请求内容、收件人、网址或请求头变了就不放行，覆盖 fetch、表单、Request、XHR | R:- | A:- | S:--case 选单项
 send-shortcut.mts[TU3S]: F:验证发送快捷键可在 Enter 与组合键间切换，另一键换行，重载后保留 | R:code:extension/src/settings/main.ts | A:- | S:组合键按平台显示 ⌘ 或 Ctrl
 session-durability.mts[TR4S]: F:验证浏览器重启后文件、截图、对话都在，能接着做且不重复点击，删掉的文件不复活 | R:- | A:- | S:-
 settings-draft-race.mts[TD3T]: F:验证设置文本保存途中又改了字，旧保存结果不覆盖新草稿并继续提醒未保存 | R:code:extension/src/settings/main.ts | A:- | S:默认用仓库已有的 dist
@@ -935,7 +936,7 @@ unnecessary-confirmation.mts[TB3T]: F:验证没做完时的“要不要继续”
 unreadable-page-first-time.mts[TB4S]: F:验证浏览器不让读的页面第一次说明、第二次受阻后停止并建议截图或粘贴，网页程序和并行工具同样如此，不返回截图 | R:- | A:- | S:正在跑的慢并行工具也要停；网页里伪造的错误文字不算
 url-id-not-redacted.mts[TS3T]: F:验证隐去凭据时保留网址里的专辑和文档编号，密钥、令牌和 HTML 属性里的凭据仍隐去 | R:- | A:- | S:-
 video-captions.mts[TB3T]: F:验证视频没有字幕时写明播放器清单为 0 条，有字幕时列出轨道与地址 | R:- | A:- | S:-
-visual-ui-presence.mts[TU4S]: F:验证网页上的助手光标与彩边：不挡点击、停止后隐藏、返回缓存恢复后只有一个、跳页后重新亮起 | R:code:extension/src/content/cursor.ts | A:- | S:助手自己的悬停不能让彩边让位
+visual-ui-presence.mts[TU4S]: F:验证网页上的助手光标与右缘胶囊：不挡点击、停止后隐藏、返回缓存恢复后不再说在工作、跳页后重新出现 | R:code:extension/src/content/cursor.ts,code:extension/src/content/edge-tab.ts | A:- | S:助手自己的悬停不能让浮层让位
 voice-guide-cancel.mts[TM3T]: F:验证语音打断教学时 1 秒内清掉圈、聚光灯和光标，不替用户点击并记为未执行 | R:code:scripts/acceptance/real-path/guide-multi-interaction.mts | A:- | S:-
 voice-reading.mts[TM6L]: F:真网站真听写验证按住说话问段落：标黄、开卡、边答边念、改口停声、滚动缩放跟随、换段和分流给助手 | R:- | A:- | S:--first-only、--routes-only 选部分，--idle-ms 上限 360000；浏览器缩放没生效时该项记为未判
 wait-inline-timer.mts[TU3S]: F:验证等待行显示：先写正在思考加秒数，10 秒后改为仍在处理，不出现跳过按钮和思考原文 | R:- | A:- | S:-
