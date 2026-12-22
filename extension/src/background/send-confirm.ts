@@ -2,6 +2,7 @@ import { OVERLAY_ATTR, OVERLAY_KIND_SEND_CONFIRM } from "../shared/overlay.js";
 import { sendLabelKind } from "../shared/mark-actions.js";
 import { readCurrentDocument } from "./exec/page-readiness.js";
 import { bringForwardForUser } from "./foreground.js";
+import { enterAuthorizedUserPhase, leaveAuthorizedUserPhase } from "./live-tab-activity.js";
 import { SEND_CONFIRM_PANEL_PORT } from "../relay.js";
 import type { GuideWait, HeldReason, SendConfirmView } from "../../../shared/protocol.js";
 import { classifyRequest } from "../../../shared/request-confirm.js";
@@ -248,6 +249,8 @@ export async function confirmSend(tabId: number, label: string, guard: SendGuard
 
   if (confirmations.has(lockKey)) throw notSent(BUSY_TEXT, "busy");
   confirmations.set(lockKey, { phase: "preparing" });
+  const phaseKey = `confirm:${lockKey}`;
+  if (isTabId(tabId)) enterAuthorizedUserPhase(tabId, phaseKey);
 
   try {
     if (isTabId(tabId)) await bringForwardForUser(tabId, "send_confirm");
@@ -267,7 +270,10 @@ export async function confirmSend(tabId: number, label: string, guard: SendGuard
       confirmedChecks.set(guard, recheck);
     }
     return approved;
-  } finally { confirmations.delete(lockKey); }
+  } finally {
+    if (isTabId(tabId)) leaveAuthorizedUserPhase(tabId, phaseKey);
+    confirmations.delete(lockKey);
+  }
 }
 
 function secretField(name: string): boolean {

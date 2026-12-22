@@ -2289,6 +2289,17 @@ return receipt;
   private editingHistory = false;
 
   async handleMessage(message: ClientMessage): Promise<void> {
+    if (message.type === "tab_activity") {
+      const id = normalizeConversationId(message.conversationId);
+      const entry = this.entries.get(id);
+
+      if (entry && entry.summary.checkpoint !== "unavailable") {
+        entry.runtime.session.noteLiveTabActivity(message.activity);
+      }
+
+      return;
+    }
+
     if (this.editingHistory && message.type !== "conversation_list") throw new Error("正在更新聊天记录，请稍后重试。");
     if (await this.handleReadingOrNudgeMessage(message)) return;
     if (await this.handleConversationLifecycleMessage(message)) return;

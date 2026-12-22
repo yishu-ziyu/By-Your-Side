@@ -1,6 +1,19 @@
 import { installQuietTabs } from "./quiet-tabs.js";
 import { installContinuationWakeup } from './continuation-wakeup.js';
-import { assertSameDocument } from './observation-document.js';
+import { assertSameDocument, refreshObservedDocument } from './observation-document.js';
+import { readCurrentDocument } from './exec/page-readiness.js';
+import {
+  advanceConversationTurn,
+  bindConversationWorkingTab,
+  clearConversationTabActivity,
+  drainConversationTabActivity,
+  enterAuthorizedUserPhase,
+  handleTabHandback,
+  installLiveTabActivity,
+  leaveAuthorizedUserPhase,
+  leaveAuthorizedUserPhaseEverywhere,
+  setConversationRunActivity,
+} from './live-tab-activity.js';
 import { activeTargetTabs, isPanelUrl, popoutSource } from "./target-window.js";
 import { installEdgePill } from "./edge-pill.js";
 import { EDGE_TASK_ABORT, EDGE_TASK_STEER } from "../shared/edge-pill.js";
@@ -51,7 +64,7 @@ import { TabSkeletonCache } from "../../../shared/tab-prewarm.js";
 import { isReplayRequest } from "../shared/cursor-trail.js";
 import { commitTrail } from "./exec/trail.js";
 import { click, cursorGaze, doubleClick, hover, clearMarks, cancelMarkHold, fill, selectOption, uploadFile, hideCursorsForSessions, leaveCursorsForSessions, returnCursorsForSessions, inspectStepTarget, clearStepInspect, locatedStillThere, pointAtLocated, takeActionTarget, getControlBannerOwner, hideControlBannersForOwner, hideUserControlBanners, mark, playLastTrail, pressKey, pressKeyGuarded, scroll, showHandoffMarks, showTeamControlBanners, stopTrailReplay, typeText } from "./exec/input.js";
-import { notExecuted } from "./exec/page-call.js";
+import { notExecuted, type GuardPair, type ReadGuard, type WriteGuard } from "./exec/page-call.js";
 import { guideStep } from "./exec/guide.js";
 import { armEvent, waitEvent, disarmEvent, consumeEvents } from "./exec/page-events.js";
 import { acceptDialog, dismissDialog, dialogInfo } from "./exec/dialog.js";
@@ -444,10 +457,18 @@ const connector = installConnector({
   busy: () => [...controllers.values()].some(c => c.running()),
 });
 
-const voiceRelay = new VoiceRelay(msg => transport.sendClientMessage(msg), panelConversation,async(id,input)=>{
+const voiceRelay = new VoiceRelay(msg => {
+  if (msg.type === "voice" && msg.command.kind === "commit") advanceConversationTurn(msg.conversationId ?? "default");
+
+  return transport.sendClientMessage(msg);
+}, panelConversation,async(id,input)=>{
   const enriched=await controller(id).voiceInput(input);
 
 return enriched;
+});
+
+installLiveTabActivity((cid, activity) => {
+  void transport.sendClientMessage({ type: "tab_activity", conversationId: cid, tabId: activity.tabId, activity });
 });
 
 function controller(id: string) {
@@ -1466,6 +1487,8 @@ function clearHistory(): void {
  executionEpochs.clear();
  abortedRuns.clear();
  resetFillUndo(conversationId);
+ clearConversationTabActivity(conversationId);
+ leaveAuthorizedUserPhaseEverywhere(`takeover:${conversationId}`);
  panelHistory.clear();
  goneRetries.clear();
  lastTaskViews.delete(conversationId);
@@ -1550,6 +1573,7 @@ function beginTakeoverWait(): TakeoverWait {
 }
 
 function cancelTakeover(pending: Extract<PendingControl, {action:"takeover"}>) {
+ leaveAuthorizedUserPhaseEverywhere(`takeover:${conversationId}`);
  if (pending.pageTabId != null) {
   for (const member of team.view()?.members ?? []) { gate.releaseSession(member.sessionId); setSessionClaimBlocked(member.sessionId, false); }
  } else gate.cancelTakeover(pending.generation);
@@ -2160,7 +2184,10 @@ return;}
       persistControl();
       noteRunSettle(conversationId, msg.state === "running" ? { busy: true, checking: false } : { busy: lastStatus !== "idle" });
 
-      if (msg.state === "idle") commitTrail(key(sid));
+      if (msg.state === "idle") {
+        commitTrail(key(sid));
+        if (isLeadSession(sid)) setConversationRunActivity(conversationId, null);
+      }
 
       if (msg.state === "running") {
         resumeCursorStatus(key(sid));
@@ -2182,7 +2209,7 @@ return;}
       } else if (msg.event.kind === "tool_end") {
         activityBySession.set(sid, "running");
 
-        if (msg.event.name === "click" || msg.event.name === "fill" || msg.event.name === "hover") {
+        if (ACTION_TARGET_TOOLS.has(msg.event.name)) {
           msg.event = attachActionTarget(msg.event, msg.sessionId);
         }
       }
@@ -2247,7 +2274,10 @@ function handleToolServerMessage(msg: ServerMessage): boolean {
 
 const uplink = {
  sendClientMessage: (msg: ClientMessage) => {
-   if (msg.type === "user_message" || msg.type === "steer" || (msg.type === "task_action" && (msg.request.action === "start" || msg.request.action === "steer"))) userTurn += 1;
+   if (msg.type === "user_message" || msg.type === "steer" || (msg.type === "task_action" && (msg.request.action === "start" || msg.request.action === "steer"))) {
+     userTurn += 1;
+     advanceConversationTurn(conversationId);
+   }
 
    if (msg.type === "user_message" || (msg.type === "task_action" && msg.request.action === "start")) resetFillUndo(conversationId);
 
@@ -2255,6 +2285,21 @@ const uplink = {
  },
  retry: () => transport.retry(),
 };
+
+const ACTION_TARGET_TOOLS: ReadonlySet<string> = new Set(["click", "fill", "hover", "type_text"]);
+
+const MIGRATED_GUARD_TOOLS: ReadonlySet<ToolName> = new Set([
+  "click",
+  "double_click",
+  "hover",
+  "fill",
+  "select_option",
+  "upload_file",
+  "type_text",
+  "press_key",
+  "mark",
+  "scroll",
+]);
 
 const TABLESS_TOOLS: ReadonlySet<string> = new Set(["open_tab", "list_tabs", "get_active_tab", "worker_tabs", "fetch", "observe_page"]);
 
@@ -2278,12 +2323,20 @@ async function executeToolCall(
   await controlReady;
   params = structuredClone(params);
   let pageEffectStarted = false;
-  const beforeDispatch = Object.assign(async () => { checkIdentity(); await checkContinuationPage(); checkIdentity(); }, { checkNow: () => checkIdentity(), noteEffect: () => { pageEffectStarted = true; } });
-  const pointerGuard = Object.assign(async () => beforeDispatch(), { checkNow: beforeDispatch.checkNow, notePointerEffect: beforeDispatch.noteEffect });
+  const readGuard: ReadGuard = Object.assign(async () => { checkIdentity(); await checkContinuationPage(); checkIdentity(); }, { kind: "read" as const, checkNow: () => checkIdentity() });
+  const writeGuard: WriteGuard = Object.assign(async () => { checkIdentity(); await checkContinuationPage(); checkIdentity(); }, { kind: "write" as const, checkNow: () => checkIdentity(), noteEffect: () => { pageEffectStarted = true; } });
+  const guardPair: GuardPair = { read: readGuard, write: writeGuard };
+  const beforeDispatch = writeGuard;
+  const pointerGuard = Object.assign(async () => readGuard(), { kind: "read" as const, checkNow: readGuard.checkNow, notePointerEffect: writeGuard.noteEffect });
+  const isMigratedGuardTool = MIGRATED_GUARD_TOOLS.has(name);
   let result: Extract<ClientMessage, { type: "tool_result" }>;
   let executionFact: import("../../../shared/protocol.js").ToolExecutionFact = "not_executed";
   const sid = normalizeSessionId(sessionId);
   const actionCallId = `${key(sid)}\0${sdkId ?? id}`;
+  if (runId && isLeadSession(sid)) {
+    const bound = await workingTabForKey(key(sid)).catch(() => null);
+    setConversationRunActivity(conversationId, runId, bound ?? (typeof params.tabId === "number" ? params.tabId : undefined));
+  }
   const programExpired = () => !!programId && programDeadlineExpired(programDeadline, Date.now());
   let operationGeneration: number | undefined;
 
@@ -2311,11 +2364,16 @@ async function executeToolCall(
     checkIdentity();
   };
 
+  const isConfirmedNotExecuted = (error: unknown): boolean =>
+    Boolean(error && typeof error === "object" && "confirmedNotExecuted" in error && (error as { confirmedNotExecuted?: unknown }).confirmedNotExecuted === true);
+
   const rememberFact = (error: unknown): void => {
     if (error && typeof error === "object" && "executionFact" in error) {
       const reported = (error as { executionFact?: import("../../../shared/protocol.js").ToolExecutionFact }).executionFact;
 
-      if (reported) executionFact = pageEffectStarted && reported === "not_executed" ? "unknown" : reported;
+      if (reported) executionFact = pageEffectStarted && reported === "not_executed" && !isConfirmedNotExecuted(error) ? "unknown" : reported;
+    } else if (isMigratedGuardTool) {
+      executionFact = pageEffectStarted ? "unknown" : "not_executed";
     }
   };
 
@@ -2323,13 +2381,13 @@ async function executeToolCall(
     if (!error || typeof error !== "object") return;
     const existing = (error as { executionFact?: string }).executionFact;
 
-    if (pageEffectStarted && existing === "not_executed") { Object.assign(error,{executionFact:"unknown"});
+    if (pageEffectStarted && existing === "not_executed" && !isConfirmedNotExecuted(error)) { Object.assign(error,{executionFact:"unknown"});
 
  return; }
 
     if (existing === "not_executed" || existing === "unknown" || existing === "executed") return;
 
-    try { (error as { executionFact?: string }).executionFact = executionFact; } catch {  }
+    try { (error as { executionFact?: string }).executionFact = isMigratedGuardTool ? (pageEffectStarted ? "unknown" : "not_executed") : executionFact; } catch {  }
   };
 
   try {
@@ -2338,9 +2396,9 @@ async function executeToolCall(
     const guardedHandlers: Record<string,Handler> = {
       arm_event:(p,s)=>armEvent(p,s,beforeDispatch),
       screenshot:(p,s)=>screenshot(p,s,beforeDispatch),
-      hover:(p,s)=>hover(p,s,beforeDispatch,actionCallId),
-      scroll:(p,s)=>scroll(p,s,beforeDispatch),
-      mark:(p,s)=>mark(p,s,beforeDispatch),
+      hover:(p,s)=>hover(p,s,guardPair,actionCallId),
+      scroll:(p,s)=>scroll(p,s,guardPair),
+      mark:(p,s)=>mark(p,s,guardPair),
       clear_marks:(p,s)=>clearMarks(s,p.tabId,beforeDispatch),
       page_skim:(p,s)=>pageSkimTool(p,s,beforeDispatch),
       page_transform:(p,s)=>pageTransformTool(p,s,beforeDispatch),
@@ -2349,10 +2407,10 @@ async function executeToolCall(
       open_tab:(p,s)=>openTab(p,s,beforeDispatch,sendGuard.cancelled),
       close_tab:(p,s)=>closeTab(p,s,beforeDispatch),
       download_url:(p,s)=>downloadUrl(p,s,beforeDispatch),
-      fill:(p,s)=>fill(p,s,beforeDispatch,true,actionCallId),
-      select_option:(p,s)=>selectOption(p,s,beforeDispatch),
-      upload_file:(p,s)=>uploadFile(p,s,beforeDispatch),
-      type_text:(p,s)=>typeText(p,s,beforeDispatch),
+      fill:(p,s)=>fill(p,s,guardPair,true,actionCallId),
+      select_option:(p,s)=>selectOption(p,s,guardPair),
+      upload_file:(p,s)=>uploadFile(p,s,guardPair),
+      type_text:(p,s)=>typeText(p,s,guardPair,actionCallId),
       double_click:(p,s)=>doubleClick(p,s,pointerGuard,true),
       accept_dialog:(p,s)=>acceptDialog(p,s,beforeDispatch),
       dismiss_dialog:(p,s)=>dismissDialog(p,s,beforeDispatch),
@@ -2368,7 +2426,7 @@ async function executeToolCall(
       })),
       click:(p,s)=>reportSendClick(sendGuard, click(p,s,pointerGuard,sendGuard,true,actionCallId)),
       guide_step:(p,s)=>guideStep(p,s,sendGuard),
-      press_key:(p,s)=>reportSendClick(sendGuard, pressKeyGuarded(p,s,sendGuard,beforeDispatch)),
+      press_key:(p,s)=>reportSendClick(sendGuard, pressKeyGuarded(p,s,sendGuard,guardPair)),
       js:(p,s)=>evaluateJs(p,s),
     };
 
@@ -2420,7 +2478,7 @@ async function executeToolCall(
         checkIdentity();
 
         if(gate.gen!==operationGeneration||workerTabControl.isStopped(key(sid)))throw new Error('操作所属控制轮次已失效，操作未执行。');
-        executionFact = "unknown";
+        executionFact = isMigratedGuardTool ? "not_executed" : "unknown";
 
         try {
           const r = name==='read_element'&&params.readback
@@ -2443,6 +2501,11 @@ async function executeToolCall(
 
     const data = name === "worker_tabs" ? await execute() : await workerTabControl.run(key(sid), execute);
 
+    if (isLeadSession(sid)) {
+      const latestBound = await workingTabForKey(key(sid)).catch(() => null);
+      if (latestBound != null) bindConversationWorkingTab(key(sid), latestBound);
+    }
+
     result = { type: "tool_result", id, ok: true, data, executionFact: "executed" };
   } catch (e) {
     rememberFact(e);
@@ -2451,6 +2514,11 @@ async function executeToolCall(
     if (e instanceof RestrictedPageError) result.data = { restrictedPage: { tabId: e.tabId, url: e.url } };
 
     if (e && typeof e === "object" && "heldReason" in e) result.data = { heldReason: e.heldReason };
+  }
+
+  if (runId && isLeadSession(sid)) {
+    const activity = drainConversationTabActivity(conversationId);
+    if (activity) result.tabActivity = activity;
   }
 
   if (WRITE_TOOL_SET.has(name)) persistControl();
@@ -2580,12 +2648,17 @@ async function stopThenRequestTakeover(wait: TakeoverWait, members: ActiveMember
     wait.undo = () => { gate.cancelTakeover(generation); };
   }
   await stopRunningLoad(sessionIds, targetTabId);
+  if (targetTabId != null) enterAuthorizedUserPhase(targetTabId, `takeover:${conversationId}`);
   const result = await draining;
-  if (!ownsTakeover(wait)) return;
+  if (!ownsTakeover(wait)) {
+    if (targetTabId != null) leaveAuthorizedUserPhase(targetTabId, `takeover:${conversationId}`);
+    return;
+  }
 
   if ("stillBusy" in result && result.stillBusy) emitNotice(STEP_STILL_RUNNING);
 
   if (result.superseded) {
+    leaveAuthorizedUserPhaseEverywhere(`takeover:${conversationId}`);
     clearTeam();
 
     return;
@@ -2718,6 +2791,11 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
     if (bound) {
       try {
         snapshot = (await snapshotTab(bound.id)).text;
+        const currentDoc = await readCurrentDocument(bound.id).catch(() => null);
+        const liveUrl = currentDoc?.url ?? bound.url;
+        leaveAuthorizedUserPhase(bound.id, `takeover:${conversationId}`);
+        handleTabHandback(conversationId, bound.id, liveUrl, currentDoc?.documentId ?? null);
+        refreshObservedDocument(bound.id, key(member.sessionId), currentDoc?.documentId ?? null, liveUrl);
       } catch (e) {
         snapshotError = oneLine(e);
         emitNotice(`读不了 ${displayNameFor(member.sessionId)} 的页面：${snapshotError}。这个页面仍归你。`, "error");
@@ -2804,6 +2882,7 @@ async function handleAbort(taskRequestId?:string): Promise<void> {
   }
 
   const aborted = gate.abort();
+  leaveAuthorizedUserPhaseEverywhere(`takeover:${conversationId}`);
   const sessions = [...new Set([LEAD_SESSION_ID, ...statusBySession.keys(), ...(team.view()?.members.map(member => member.sessionId) ?? [])])];
   team.abort();
 

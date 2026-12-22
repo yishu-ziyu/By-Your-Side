@@ -31,6 +31,7 @@ import {redactCredentialText, wrapPageContent} from "../../shared/untrusted.js";
 import {plainToolError} from "../../shared/user-facing.js";
 import {createHash, randomUUID} from "node:crypto";
 import {FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback} from "../../shared/protocol.js";
+import { formatLiveTabActivityForModel, isFieldSlot, mergeLiveTabActivityPayloads, type LiveTabActivityPayload } from "../../shared/tab-activity.js";
 import {RepeatedToolFailurePolicy} from "./tool-failure-policy.js";
 import {NoProgressPolicy, noProgressMessage} from "./no-progress-policy.js";
 import { RestrictedPagePolicy } from './restricted-page-policy.js';
@@ -46,7 +47,7 @@ import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
 import {type VoiceIntentPlan} from './voice-intent.js';
 import {answerVoiceObservation, classifyVoiceEdit, classifyVoiceInput, prepareVoiceTurn, type VoiceModelCall, type VoiceTurnPrepareInput, type VoiceTurnPrepareOptions, type VoiceTurnPreparation} from "./voice-model.js";
 import type {DeliveryStreamDecision} from './voice-turn.js';
-import type { AgentToolResult, ModelRuntime, SessionManager, PromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionFactory, ModelRuntime, SessionManager, PromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isJsonObject, isParamRejection, lowestEffort, parseJsonReply, SideCallError, sideJudgment, type RejectedEfforts, type SideCallHost } from "./side-judgment.js";
 import { MainEffort, restingEffort, thinkingChoice } from "./main-effort.js";
 import { RunNotStarted, userWaiting, withModelFailover, type AgentLoop, type ModelPort } from "./agent-loop.js";
@@ -1073,6 +1074,16 @@ if(required.includes(key))candidates.set(key,attachment);
       const exploreLadder = new ExploreLadderPolicy();
       const runClock = new RunClock();
 
+      const liveTabActivityExtension: ExtensionFactory = (api) => {
+        api.on("tool_result", (event) => {
+          const note = resultHost?.drainLiveTabActivityText();
+
+          if (!note) return;
+
+          return { content: [...event.content, { type: "text" as const, text: note }] };
+        });
+      };
+
       const extensionFactories = [
         { name: "sideagent-restricted-page-boundary", hidden: true, factory: restrictedPolicy.extension() },
         { name: "sideagent-tool-failure-boundary", hidden: true, factory: failurePolicy.extension() },
@@ -1081,6 +1092,7 @@ if(required.includes(key))candidates.set(key,attachment);
         { name: "sideagent-run-clock", hidden: true, factory: runClock.extension() },
         ...(memoryRuntime ? [{ name: "sideagent-memory-context", hidden: true, factory: memoryRuntime.extension() }] : []),
         ...(productContext ? [{ name: "sideagent-product-context", hidden: true, factory: productContext.extension() }] : []),
+        { name: "sideagent-live-tab-activity", hidden: true, factory: liveTabActivityExtension },
       ];
 
       const deliveryEmit: {current: ((event: AgentUiEvent) => void) | null} = {current: null};
@@ -1591,12 +1603,18 @@ if(required.includes(key))candidates.set(key,attachment);
       try {
         const result = await work;
         const feedback = feedbackFor(executionFact(), (result as {details?:unknown}).details, false);
+        const liveActivity = this.drainLiveTabActivityText();
+        const rawContent = (result as { content: unknown }).content;
+        const content = liveActivity && Array.isArray(rawContent)
+          ? [...rawContent, { type: "text", text: liveActivity }]
+          : rawContent;
 
-        return {ok:true, content:(result as {content:unknown}).content,
+        return {ok:true, content,
           toolCallId, executionFact:executionFact(),
           ...(readback?{readback,transportId:toolCallId?this.rpc?.getTransportId?.(toolCallId):undefined}:{}),
           ...(feedback?{feedback}:{})};
       } finally {
+        this.drainLiveTabActivityText();
         if (this.displayAbort === controller) {
           this.displayAbort = null;
           this.displayWork = null;
@@ -2039,6 +2057,21 @@ return;}
       rejected: side.rejected,
       record: side.record,
     };
+  }
+
+  private pendingLiveTabActivity: LiveTabActivityPayload | null = null;
+
+  noteLiveTabActivity(activity: LiveTabActivityPayload): void {
+    this.pendingLiveTabActivity = mergeLiveTabActivityPayloads(this.pendingLiveTabActivity, activity);
+  }
+
+  drainLiveTabActivityText(): string {
+    const fromRpc = this.rpc?.drainTabActivity() ?? null;
+    const merged = mergeLiveTabActivityPayloads(this.pendingLiveTabActivity, fromRpc);
+
+    this.pendingLiveTabActivity = null;
+
+    return formatLiveTabActivityForModel(merged);
   }
 
   private sideRejected?: RejectedEfforts;
@@ -2965,7 +2998,8 @@ return {kind:'model'};
       this.requestStartedAt = Date.now();
 
       if (observation) this.goalLedger.record("page_at_steer", observation);
-      const asked = withAttachments(withPageContext(text, context), attachments, this.modelSeesImages()) + mentioned;
+      const liveActivity = this.drainLiveTabActivityText();
+      const asked = withAttachments(withPageContext(text, context), attachments, this.modelSeesImages()) + mentioned + liveActivity;
       const base = observation ? `${asked}\n\n${observation}` : asked;
       const input = `${base}\n${STEER_CONTRACT_NOTE}`;
       record.input = input;
@@ -2983,6 +3017,8 @@ return {kind:'model'};
   }
 
   abort(): void {
+    this.pendingLiveTabActivity = null;
+    this.rpc?.drainTabActivity();
     this.abandonUnconsumedCorrections("stopped");
     this.deferredSteers=[];
     this.runTrace.record("abort");
@@ -4360,7 +4396,8 @@ function fieldReadbackOf(data: unknown): { readback?: FieldReadback } {
   const readback = (data as { readback?: unknown } | null | undefined)?.readback as Partial<FieldReadback> | undefined;
 
   if (!readback || typeof readback !== "object" || typeof readback.name !== "string" || !READBACK_MATCHES.has(String(readback.match))) return {};
-  const clean: FieldReadback = { name: readback.name.slice(0, 40), match: readback.match! };
+  const slot = isFieldSlot(readback.slot) ? readback.slot : undefined;
+  const clean: FieldReadback = { name: readback.name.slice(0, 40), match: readback.match!, ...(slot ? { slot } : {}) };
 
   if (readback.sensitive === true) return { readback: { ...clean, match: "unreadable", sensitive: true } };
 

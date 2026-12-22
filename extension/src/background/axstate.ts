@@ -132,19 +132,25 @@ export function snapshotRefKind(tabId: number): "ax" | "dom" | undefined {
   return latestKind.get(tabId);
 }
 
-chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.status === "loading") {
-    byTab.delete(tabId);
-    movedByTab.delete(tabId);
-    latestKind.delete(tabId);
-    supersededAxByTab.delete(tabId);
-    bumpGeneration(tabId);
-  }
-});
-
-chrome.tabs.onRemoved.addListener((tabId) => {
+export function invalidateAxOnRouteChange(tabId: number): void {
   byTab.delete(tabId);
   movedByTab.delete(tabId);
   latestKind.delete(tabId);
   supersededAxByTab.delete(tabId);
-});
+  bumpGeneration(tabId);
+}
+
+if (typeof chrome !== "undefined" && chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.status === "loading") invalidateAxOnRouteChange(tabId);
+  });
+}
+
+if (typeof chrome !== "undefined" && chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    byTab.delete(tabId);
+    movedByTab.delete(tabId);
+    latestKind.delete(tabId);
+    supersededAxByTab.delete(tabId);
+  });
+}

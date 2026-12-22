@@ -51,7 +51,13 @@ if (mode === 'draft') {
   process.exit(0);
 }
 const models = {
-  page: { file: 'page-control', main: 'page_control', invariants: ['authorizedDispatch', 'cancelledCannotDispatch'], broken: ['authorizedDispatch'], witnesses: ['progressed', 'successorProgressed'] },
+  page: {
+    file: 'page-control',
+    main: 'page_control',
+    invariants: ['authorizedDispatch', 'cancelledCannotDispatch', 'noDivertedOverwrite', 'preflightNoDispatch'],
+    broken: ['authorizedDispatch', 'noDivertedOverwrite', 'preflightNoDispatch'],
+    witnesses: ['progressed', 'successorProgressed', 'divertBlocked'],
+  },
   send: { file: 'send-confirm', main: 'send_confirm', invariants: ['noUnconfirmedSend', 'noPayClick', 'noCancelledDispatch'], broken: ['noUnconfirmedSend', 'noPayClick'], witnesses: ['progressed'] },
 };
 const model = models[process.argv[3] ?? 'page'];

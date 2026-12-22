@@ -35,6 +35,7 @@ import {
 import { GUIDE_ROUGHNESS, classifyViewportVisibility, placeGuideBubble, sketchFrame, sketchLabelPosition } from "../shared/rough/index.js";
 import { countMarkedLayerChildren, createGuideCanvas, GUIDE_CANVAS_STYLES, MARK_LAYER_ATTR, type GuideCanvas } from "./guide-canvas.js";
 import { createTutorGuide } from "./tutor-guide.js";
+import { installUserActivity } from "./user-activity.js";
 import { feedbackLifetimeMs, type FeedbackPillView } from "../shared/feedback-pill.js";
 import { EDGE_PILL_GET, EDGE_PILL_OPEN, EDGE_PILL_SHOW, EDGE_TASK_ABORT, EDGE_TASK_STEER, isEdgePill, isEdgeTask, type EdgePill } from "../shared/edge-pill.js";
 import { CURSOR_SPOT_SAVE, CURSOR_SPOT_TAKE, isCursorSpots, type CursorSpot } from "../shared/cursor-spot.js";
@@ -2453,8 +2454,12 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
     askTaskPill();
   } catch {  }
 
+  let userActivity = installUserActivity();
+
   function teardown(event: PageTransitionEvent): void {
     tornDown = true;
+    userActivity?.stop();
+    userActivity = null;
     saveSpots();
     lifetime++;
 
@@ -2526,6 +2531,7 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted || !ns.cursor) return;
     tornDown = false;
+    userActivity = installUserActivity();
     if (!host?.isConnected || !instances.has(DEFAULT_ID)) appear();
     askTaskPill();
   });
