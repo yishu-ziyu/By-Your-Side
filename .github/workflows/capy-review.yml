@@ -1,0 +1,41 @@
+name: Capy Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: capy-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  trigger-capy-review:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Capy Review (AP's workspace)
+        env:
+          CAPY_API_KEY: ${{ secrets.CAPY_API_KEY }}
+          REPO_NAME: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CAPY_API_KEY:-}" ]; then
+            echo "CAPY_API_KEY secret is not configured; skipping Capy Review."
+            exit 0
+          fi
+          PAYLOAD=$(jq -n \
+            --arg repo "$REPO_NAME" \
+            --argjson pr "$PR_NUMBER" \
+            '{repo: $repo, prNumber: $pr}')
+          curl -sS --fail-with-body --retry 2 --retry-delay 2 \
+            -X POST "https://api.capy.ai/api/v1/reviews" \
+            -H "Authorization: Bearer ${CAPY_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD"
+          echo ""
