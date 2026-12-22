@@ -16,7 +16,8 @@ import { isTransientModelError, retryWhenBusy } from "../../../shared/provider-b
 import { isProviderBusyError } from "../../../shared/user-facing.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { gatedCall, gatedStream, ProviderGate, type ModelQueueWait, type QueuePurpose } from "./provider-gate.js";
-import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, readCustomCatalog, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
+import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_PROVIDER_ID, readCustomCatalog, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
+export { fetchCustomCatalog };
 import { codexIdentity, readCodexCatalog } from "./codex-catalog.js";
 import { compactModelImages } from "./model-image-payload.js";
 import { antigravityProvider } from "./antigravity.js";
@@ -114,6 +115,7 @@ export interface ModelRuntime {
   loadProviderModels(signal?: AbortSignal): Promise<void>;
   applyCodexCatalog(value: unknown): Promise<void>;
   applyCustomCatalog(value: unknown): void;
+  applyOpenDesignCatalog(value: unknown): void;
   applyAntigravityCatalog(value: unknown): void;
 }
 
@@ -137,13 +139,15 @@ function credentialBaseUrl(credential: unknown): string | undefined {
 
 function openAICompatible(id: string, name: string, baseUrl: string, listings: readonly (string | CustomCatalogModel)[]): CompatibleProvider {
   const models = listings.map((listing): Model<"openai-completions"> => {
-    const { id: modelId, contextWindow, images, thinking } = typeof listing === "string" ? { id: listing, contextWindow: undefined, images: false, thinking: undefined } : listing;
+    const { id: modelId, name: catalogName, contextWindow, images, reasoning: catalogReasoning, thinking } = typeof listing === "string"
+      ? { id: listing, name: undefined, contextWindow: undefined, images: false, reasoning: undefined, thinking: undefined }
+      : listing;
     const qwenTemplate = id === CUSTOM_PROVIDER_ID && !thinking?.length && isCustomQwenThinkingModel(modelId);
-    const reasoning = qwenTemplate || !!thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level));
+    const reasoning = qwenTemplate || catalogReasoning === true || !!thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level));
     const thinkingLevelMap = thinking?.length ? listedThinkingMap(thinking) : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
 
     return withMeasuredCapability({
-      id: modelId, name: modelId, api: "openai-completions", provider: id, baseUrl,
+      id: modelId, name: catalogName || modelId, api: "openai-completions", provider: id, baseUrl,
       reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}), ...(qwenTemplate ? { compat: { thinkingFormat: "qwen-chat-template" as const } } : {}),
       input: images ? ["text", "image"] : ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: contextWindow ?? 128_000, maxTokens: 16_384,
     });
@@ -173,25 +177,6 @@ function openAICompatible(id: string, name: string, baseUrl: string, listings: r
   });
 
   return { provider, models };
-}
-
-function customListing(value: unknown): CustomCatalogModel | undefined {
-  if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined;
-  const contextWindow = [value.context_length, value.context_window].find((size): size is number => typeof size === "number" && size > 0);
-  const inputs = isRecord(value.modalities) && Array.isArray(value.modalities.input) ? value.modalities.input : [];
-  const thinking = Array.isArray(value.reasoning_levels) ? value.reasoning_levels.filter((level: unknown): level is string => typeof level === "string") : [];
-
-  return { id: value.id, ...(contextWindow ? { contextWindow } : {}), ...(inputs.includes("image") ? { images: true } : {}), ...(thinking.length ? { thinking } : {}) };
-}
-
-export async function fetchCustomCatalog(baseUrl: string, key: string, signal?: AbortSignal): Promise<CustomCatalog> {
-  const response = await omitCookies(`${baseUrl}/models`, { signal, ...(key ? { headers: { authorization: `Bearer ${key}` } } : {}) });
-
-  if (!response.ok) throw new Error(`模型清单返回 ${response.status}`);
-  const body: unknown = await response.json();
-  const data = isRecord(body) && Array.isArray(body.data) ? body.data : [];
-
-  return { baseUrl, models: data.flatMap((item: unknown) => customListing(item) ?? []) };
 }
 
 const COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider";
@@ -281,6 +266,8 @@ const STEPFUN_STEP_PLAN_BASE_URL = "https://api.stepfun.com/step_plan/v1";
 const OPENDESIGN_EFFORT = ["low", "high", "max"];
 
 const OPENDESIGN_MODELS: readonly CustomCatalogModel[] = [
+  { id: "deepseek-v4.1-flash-1214", name: "DeepSeek V4.1 Flash 1214", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
+  { id: "deepseek-v4.1-flash-eco-1214", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
   { id: "claude-haiku-5.5", contextWindow: 1_000_000, images: true, thinking: OPENDESIGN_EFFORT },
   { id: "deepseek-v4.1-flash", contextWindow: 1_048_000, images: true, thinking: OPENDESIGN_EFFORT },
   { id: "deepseek-v4.1-flash-eco", contextWindow: 1_048_000, thinking: OPENDESIGN_EFFORT },
@@ -308,7 +295,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   let codexCatalogGeneration = 0;
   models.setProvider(openAICompatible(STEPFUN_PROVIDER_ID, "阶跃星辰", STEPFUN_STEP_PLAN_BASE_URL, STEPFUN_MODELS).provider);
   models.setProvider(openAICompatible("inception", "Inception", "https://api.inceptionlabs.ai/v1", ["mercury-3"]).provider);
-  models.setProvider(openAICompatible("opendesign", "OpenDesign", "https://amr-link.open-design.ai/v1", OPENDESIGN_MODELS).provider);
+  models.setProvider(openAICompatible(OPENDESIGN_PROVIDER_ID, "OpenDesign", OPENDESIGN_BASE_URL, OPENDESIGN_MODELS).provider);
   const anthropicCatalog = models.getModels("anthropic");
   models.setProvider(commandCodeProvider(COMMANDCODE_FALLBACK, anthropicCatalog));
   models.setProvider(antigravityProvider(null));
@@ -389,6 +376,12 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
     models.setProvider(openAICompatible(CUSTOM_PROVIDER_ID, "自定义 OpenAI 兼容", next?.baseUrl ?? "", next?.models ?? []).provider);
   }
 
+  function applyOpenDesignCatalog(value: unknown): void {
+    const next = readCustomCatalog(value);
+    const listings = next?.models.length ? next.models : OPENDESIGN_MODELS;
+    models.setProvider(openAICompatible(OPENDESIGN_PROVIDER_ID, "OpenDesign", OPENDESIGN_BASE_URL, listings).provider);
+  }
+
   async function applyCodexCatalog(value: unknown): Promise<void> {
     if (!codexProvider) return;
     const generation = ++codexCatalogGeneration;
@@ -423,7 +416,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   }
 
   const runtime: ModelRuntime = {
-    sessionId, credentials, models, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog,
+    sessionId, credentials, models, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog, applyOpenDesignCatalog,
     applyAntigravityCatalog: value => models.setProvider(antigravityProvider(value)),
     createCoreModels: (selectedConfig, fastConfig, backupConfig) => createCoreModelPort(runtime, selectedConfig, fastConfig, backupConfig),
   };

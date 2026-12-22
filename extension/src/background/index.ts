@@ -556,6 +556,7 @@ chrome.runtime.onConnect.addListener(port => {
  voiceRelay.attach(port);
  connectedPanels.add(port);
  edgePill.panel(true);
+ void transport.refreshCatalogs();
  void syncPanelTranslationState(port);
  void chrome.tabs.query({ currentWindow: true }).then((tabs) => tabPrewarm.prewarmWindow(tabs)).catch(() => {});
 

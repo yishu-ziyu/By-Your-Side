@@ -44,6 +44,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   commandcode: "Command Code",
   "opencode-go": "OpenCode Go",
   "step-plan": "阶跃星辰",
+  stepfun: "阶跃星辰",
   "zai-coding-cn": "智谱",
   "xiaomi-token-plan-cn": "小米 MiMo",
   deepseek: "DeepSeek",

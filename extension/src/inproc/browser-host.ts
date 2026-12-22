@@ -30,8 +30,8 @@ function originalBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
 }
 
 type Inbound = ClientMessage
-  | { type: "inproc_config"; config: InprocModelConfig | null; fast?: InprocModelConfig | null; backup?: InprocModelConfig | null; connections?: unknown; credentials: StoredCredentials; codexCatalog?: unknown; customCatalog?: unknown; antigravityCatalog?: unknown }
-  | { type: "inproc_catalog"; codexCatalog?: unknown; customCatalog?: unknown; antigravityCatalog?: unknown }
+  | { type: "inproc_config"; config: InprocModelConfig | null; fast?: InprocModelConfig | null; backup?: InprocModelConfig | null; connections?: unknown; credentials: StoredCredentials; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown }
+  | { type: "inproc_catalog"; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown }
   | { type: "inproc_settings"; values: unknown }
   | { type: "inproc_voice"; configured: boolean; model?: unknown }
   | { type: "inproc_key_save_result"; requestId: string; ok: boolean };
@@ -294,6 +294,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
     if (message.type === "inproc_catalog") {
       await models.applyCodexCatalog(message.codexCatalog);
       models.applyCustomCatalog(message.customCatalog);
+      models.applyOpenDesignCatalog(message.opendesignCatalog);
       models.applyAntigravityCatalog(message.antigravityCatalog);
       const core = activeCore();
       if (core && client) client.connection.send({ type: "model_info", models: await core.session.availableModels() });
@@ -322,6 +323,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
       await models.credentials.load(storedCredentials);
       await models.applyCodexCatalog(message.codexCatalog);
       models.applyCustomCatalog(message.customCatalog);
+      models.applyOpenDesignCatalog(message.opendesignCatalog);
       models.applyAntigravityCatalog(message.antigravityCatalog);
 
       if (!selected) return;

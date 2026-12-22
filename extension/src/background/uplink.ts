@@ -8,7 +8,7 @@ import {
 } from "../../../shared/protocol.js";
 import type { ConnState, TransportKind } from "../relay.js";
 import {
-  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, modelCredential, pickCredentials, resolveVoiceKey, type StoredCredential,
+  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, type StoredCredential,
 } from "../inproc/shared.js";
 import { CORE_SETTING_KEYS } from "../shared/core-settings.js";
 import { CONNECTION_PREFIX, credentialFingerprint, modelConfig, readConnections, withModelSettings } from "../shared/connections.js";
@@ -27,6 +27,8 @@ export class Uplink {
   private retryAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectStarted = 0;
+  private catalogRefreshPending: Promise<void> | null = null;
+  private lastCatalogRefreshAt = 0;
 
   constructor(handlers: UplinkHandlers) {
     this.handlers = handlers;
@@ -38,7 +40,7 @@ export class Uplink {
       const keys = Object.keys(changes);
 
       if (keys.some((key) => key === INPROC_CONFIG_KEY || key === INPROC_FAST_CONFIG_KEY || key === INPROC_BACKUP_CONFIG_KEY || key.startsWith(INPROC_CREDENTIAL_PREFIX) || key.startsWith(CONNECTION_PREFIX))) void this.pushModelConfig();
-      if (keys.includes(CODEX_CATALOG_KEY) || keys.includes(CUSTOM_CATALOG_KEY) || keys.includes(ANTIGRAVITY_CATALOG_KEY)) void this.pushModelCatalog();
+      if (keys.includes(CODEX_CATALOG_KEY) || keys.includes(CUSTOM_CATALOG_KEY) || keys.includes(OPENDESIGN_CATALOG_KEY) || keys.includes(ANTIGRAVITY_CATALOG_KEY)) void this.pushModelCatalog();
 
       if (keys.some((key) => CORE_SETTING_KEYS.includes(key))) void this.pushCoreSettings();
 
@@ -216,17 +218,54 @@ export class Uplink {
     performance.measure("sideagent.startup.settings", { start: settingsStarted });
     if (this.inprocPort !== port) return;
     port.postMessage({ type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION, extensionVersion: "0.2.0", storageSchema: STORAGE_SCHEMA_VERSION });
+    void this.refreshCatalogs();
+  }
+
+  refreshCatalogs(force = false): Promise<void> {
+    if (this.catalogRefreshPending) return this.catalogRefreshPending;
+    if (!force && Date.now() - this.lastCatalogRefreshAt < 30_000) return Promise.resolve();
+    this.lastCatalogRefreshAt = Date.now();
+    this.catalogRefreshPending = this.runCatalogRefresh().finally(() => { this.catalogRefreshPending = null; });
+    return this.catalogRefreshPending;
+  }
+
+  private async runCatalogRefresh(): Promise<void> {
+    const stored = await chrome.storage.local.get(null);
+    const connections = readConnections(stored);
+    const credentials = pickCredentials(Object.entries(stored));
+    const customBaseUrl = connections.get(CUSTOM_PROVIDER_ID)?.baseUrl
+      ?? (modelConfig(stored[INPROC_CONFIG_KEY])?.provider === CUSTOM_PROVIDER_ID ? modelConfig(stored[INPROC_CONFIG_KEY])?.baseUrl : undefined);
+    const tasks: Promise<void>[] = [];
+    if (customBaseUrl) {
+      const cred = credentials[CUSTOM_PROVIDER_ID];
+      const key = cred?.type === "api_key" ? cred.key ?? "" : "";
+      tasks.push(refreshStoredCatalog(CUSTOM_CATALOG_KEY, customBaseUrl, key, stored[CUSTOM_CATALOG_KEY], async () => {
+        const latest = await chrome.storage.local.get([CONNECTION_PREFIX + CUSTOM_PROVIDER_ID, INPROC_CONFIG_KEY]);
+        const activeUrl = readConnections(latest).get(CUSTOM_PROVIDER_ID)?.baseUrl
+          ?? (modelConfig(latest[INPROC_CONFIG_KEY])?.provider === CUSTOM_PROVIDER_ID ? modelConfig(latest[INPROC_CONFIG_KEY])?.baseUrl : undefined);
+        return activeUrl === customBaseUrl;
+      }));
+    }
+    const opendesignCred = credentials[OPENDESIGN_PROVIDER_ID];
+    if (opendesignCred?.type === "api_key" && opendesignCred.key) {
+      tasks.push(refreshStoredCatalog(OPENDESIGN_CATALOG_KEY, OPENDESIGN_BASE_URL, opendesignCred.key, stored[OPENDESIGN_CATALOG_KEY], async () => {
+        const latest = await chrome.storage.local.get(INPROC_CREDENTIAL_PREFIX + OPENDESIGN_PROVIDER_ID);
+        const current = pickCredentials(Object.entries(latest))[OPENDESIGN_PROVIDER_ID];
+        return current?.type === "api_key" && Boolean(current.key);
+      }));
+    }
+    await Promise.all(tasks);
   }
 
   private async pushModelConfig(): Promise<void> {
     if (!this.inprocPort) return;
     const stored = await chrome.storage.local.get(null);
-    this.inprocPort?.postMessage({ type: "inproc_config", config: stored[INPROC_CONFIG_KEY] ?? null, fast: stored[INPROC_FAST_CONFIG_KEY] ?? null, backup: stored[INPROC_BACKUP_CONFIG_KEY] ?? null, connections: Object.fromEntries(readConnections(stored)), credentials: pickCredentials(Object.entries(stored)), codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY] });
+    this.inprocPort?.postMessage({ type: "inproc_config", config: stored[INPROC_CONFIG_KEY] ?? null, fast: stored[INPROC_FAST_CONFIG_KEY] ?? null, backup: stored[INPROC_BACKUP_CONFIG_KEY] ?? null, connections: Object.fromEntries(readConnections(stored)), credentials: pickCredentials(Object.entries(stored)), codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY] });
   }
 
   private async pushModelCatalog(): Promise<void> {
-    const stored = await chrome.storage.local.get([CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, ANTIGRAVITY_CATALOG_KEY]);
-    this.inprocPort?.postMessage({ type: "inproc_catalog", codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY] });
+    const stored = await chrome.storage.local.get([CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, OPENDESIGN_CATALOG_KEY, ANTIGRAVITY_CATALOG_KEY]);
+    this.inprocPort?.postMessage({ type: "inproc_catalog", codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY] });
   }
 
   private async pushCoreSettings(): Promise<void> {
@@ -249,6 +288,22 @@ function isKeepalive(raw: unknown): raw is { type: "inproc_keepalive" } {
 
 function isCredentialWrite(raw: unknown): raw is { type: "inproc_credential"; providerId: string; credential: StoredCredential | null } {
   return typeof raw === "object" && raw !== null && "type" in raw && raw.type === "inproc_credential" && "providerId" in raw && typeof raw.providerId === "string";
+}
+
+async function refreshStoredCatalog(
+  storageKey: string,
+  baseUrl: string,
+  apiKey: string,
+  previous: unknown,
+  stillValid: () => Promise<boolean>,
+): Promise<void> {
+  try {
+    const catalog = await fetchCustomCatalog(baseUrl, apiKey, AbortSignal.timeout(15_000));
+    if (!catalog.models.length || JSON.stringify(previous) === JSON.stringify(catalog)) return;
+    if (!(await stillValid())) return;
+    await chrome.storage.local.set({ [storageKey]: catalog });
+  } catch {
+  }
 }
 
 async function persistCredential(providerId: string, credential: StoredCredential | null): Promise<void> {

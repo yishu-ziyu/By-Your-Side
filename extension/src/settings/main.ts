@@ -7,7 +7,7 @@ import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCustomCata
 import { CODEX_CATALOG_TTL_MS, codexIdentity, fetchCodexCatalog, readCodexCatalog } from "../inproc/codex-catalog.js";
 import { ANTIGRAVITY_CONNECTOR_COMMAND, ANTIGRAVITY_CONNECTOR_URL, ANTIGRAVITY_MISSING_HOST, ANTIGRAVITY_SETUP_URL, connectAntigravity, readAntigravityCatalog } from "../inproc/antigravity.js";
 import {
-  ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, pickCredentials, modelCredential, resolveVoiceKey, resolveVoiceModel,
+  ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, pickCredentials, modelCredential, resolveVoiceKey, resolveVoiceModel,
   STEPFUN_PROVIDER_ID,
   type InprocModelConfig, type StoredCredential, type StoredCredentials,
 } from "../inproc/shared.js";
@@ -79,8 +79,14 @@ const connectionClose = $<HTMLButtonElement>("connection-close");
 const connectionHeading = $("connection-heading");
 let savedConnections = new Map<string, InprocModelConfig>();
 let customCatalog: CustomCatalog | null = null;
+let opendesignCatalog: CustomCatalog | null = null;
 let antigravityCatalog: unknown;
 let customCatalogAsked = "";
+let opendesignCatalogAsked = false;
+let customRefreshMessage = "";
+let customRefreshPending: Promise<void> | undefined;
+let opendesignRefreshMessage = "";
+let opendesignRefreshPending: Promise<void> | undefined;
 let connectionChecks = new Map<string, ConnectionCheck>();
 let addingConnection = false;
 
@@ -481,9 +487,7 @@ function select(choice: ProviderChoice): void {
   keyInput.value = pending?.key ?? "";
   modelInput.value = pending?.modelId ?? defaultModel(choice);
   $("model-toggle").hidden = connectionModels().length === 0;
-  modelMeta.textContent = modelCount(choice);
-  codexRefreshButton.hidden = choice.id !== "openai-codex" || credentials[choice.id]?.type !== "oauth";
-  if (choice.id === "openai-codex" && codexRefreshMessage) modelMeta.textContent += ` · ${codexRefreshMessage}`;
+  syncRefreshControl(choice);
   closeModelList();
   oauthFlow.hidden = true;
   oauthFlow.replaceChildren();
@@ -498,11 +502,64 @@ function select(choice: ProviderChoice): void {
   renderProviders();
 }
 
+function validHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function activeCustomBaseUrl(): string {
+  return (selected?.id === CUSTOM_PROVIDER_ID ? baseUrlInput.value.trim() : "")
+    || savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl
+    || "";
+}
+
+function customCatalogModels(baseUrl: string | undefined): CustomCatalog["models"] {
+  return baseUrl && customCatalog?.baseUrl === baseUrl ? customCatalog.models : [];
+}
+
+function customModelLabel(baseUrl: string | undefined, modelId: string): string {
+  return customCatalogModels(baseUrl).find((m) => m.id === modelId)?.name ?? modelId;
+}
+
 const modelCount = (choice: ProviderChoice) => {
-  const count = choice.models.length + (choice.id === "openai-codex" ? codexDiscoveryModels.length : 0);
+  const count = choice.id === CUSTOM_PROVIDER_ID
+    ? customModelIds(activeCustomBaseUrl()).length
+    : choice.models.length + (choice.id === "openai-codex" ? codexDiscoveryModels.length : 0);
   if (choice.id === ANTIGRAVITY_ID) return count ? `账号可用模型 · ${count} 个` : "登录后加载账号可用模型";
   return count ? `列表里有 ${count} 个模型，也可以直接填模型名` : "填模型名";
 };
+
+function refreshButtonVisible(choice: ProviderChoice): boolean {
+  if (choice.id === "openai-codex") return credentials[choice.id]?.type === "oauth";
+  if (choice.id === CUSTOM_PROVIDER_ID) return validHttpUrl(activeCustomBaseUrl());
+  if (choice.id === OPENDESIGN_PROVIDER_ID) return Boolean(keyInput.value.trim() || credentialNote(OPENDESIGN_PROVIDER_ID));
+  return false;
+}
+
+function refreshStatusMessage(choice: ProviderChoice): string {
+  if (choice.id === "openai-codex") return codexRefreshMessage;
+  if (choice.id === CUSTOM_PROVIDER_ID) return customRefreshMessage;
+  if (choice.id === OPENDESIGN_PROVIDER_ID) return opendesignRefreshMessage;
+  return "";
+}
+
+function refreshButtonBusy(choice: ProviderChoice): boolean {
+  if (choice.id === "openai-codex") return Boolean(codexRefreshPending);
+  if (choice.id === CUSTOM_PROVIDER_ID) return Boolean(customRefreshPending);
+  if (choice.id === OPENDESIGN_PROVIDER_ID) return Boolean(opendesignRefreshPending);
+  return false;
+}
+
+function syncRefreshControl(choice: ProviderChoice): void {
+  const note = refreshStatusMessage(choice);
+  modelMeta.textContent = note ? `${modelCount(choice)} · ${note}` : modelCount(choice);
+  codexRefreshButton.hidden = !refreshButtonVisible(choice);
+  codexRefreshButton.disabled = refreshButtonBusy(choice);
+}
 
 function syncModelChoices(): void {
   for (const fresh of runtime.providerChoices()) {
@@ -511,11 +568,19 @@ function syncModelChoices(): void {
   }
   if (selected) {
     $("model-toggle").hidden = connectionModels().length === 0;
-    modelMeta.textContent = modelCount(selected) + (selected.id === "openai-codex" && codexRefreshMessage ? ` · ${codexRefreshMessage}` : "");
-    codexRefreshButton.hidden = selected.id !== "openai-codex" || credentials[selected.id]?.type !== "oauth";
+    syncRefreshControl(selected);
     if (modelOptions.matches(":popover-open")) renderModelList();
   }
   renderProviders();
+}
+
+async function ensureFreshCodexCredential(credential: StoredCredential, identity: string): Promise<StoredCredential | undefined> {
+  if (credential.type !== "oauth" || !credential.refresh || credential.expires > Date.now() + 60_000) return credential;
+  await runtime.models.getAuth("openai-codex");
+  const key = `${INPROC_CREDENTIAL_PREFIX}openai-codex`;
+  const latest = pickCredentials(Object.entries(await chrome.storage.local.get(key)))["openai-codex"];
+  if (!latest || await codexIdentity(latest) !== identity) return undefined;
+  return latest;
 }
 
 async function refreshCodexCatalog(force = false): Promise<void> {
@@ -529,13 +594,14 @@ async function refreshCodexCatalog(force = false): Promise<void> {
     const cached = readCodexCatalog(initial[CODEX_CATALOG_KEY], identity);
     if (!force && cached && Date.now() - cached.checkedAt < CODEX_CATALOG_TTL_MS) return;
     codexRefreshMessage = "正在更新";
-    codexRefreshButton.disabled = true;
     syncModelChoices();
     try {
-      const result = await fetchCodexCatalog(credential, AbortSignal.timeout(15_000));
+      const activeCredential = await ensureFreshCodexCredential(credential, identity);
+      if (!activeCredential) return;
+      const result = await fetchCodexCatalog(activeCredential, AbortSignal.timeout(15_000));
       const saved = await navigator.locks.request("codex-model-catalog", async () => {
         const current = pickCredentials(Object.entries(await chrome.storage.local.get(key)))["openai-codex"];
-        if (await codexIdentity(current) !== identity || current?.type !== "oauth" || credential.type !== "oauth" || current.access !== credential.access) return false;
+        if (await codexIdentity(current) !== identity || current?.type !== "oauth" || activeCredential.type !== "oauth" || current.access !== activeCredential.access) return false;
         await chrome.storage.local.set({ [CODEX_CATALOG_KEY]: result });
         return true;
       });
@@ -547,14 +613,25 @@ async function refreshCodexCatalog(force = false): Promise<void> {
       codexRefreshMessage = cached ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
       console.debug("[sideagent]", "Codex model list unavailable", error instanceof Error ? error.message : String(error));
     } finally {
-      codexRefreshButton.disabled = false;
+      codexRefreshPending = undefined;
       syncModelChoices();
     }
-  })().finally(() => { codexRefreshPending = undefined; });
+  })();
   return codexRefreshPending;
 }
 
-codexRefreshButton.addEventListener("click", () => void refreshCodexCatalog(true));
+codexRefreshButton.addEventListener("click", () => {
+  if (!selected) return;
+  if (selected.id === "openai-codex") { void refreshCodexCatalog(true); return; }
+  if (selected.id === CUSTOM_PROVIDER_ID) {
+    const url = activeCustomBaseUrl();
+    if (validHttpUrl(url)) void refreshCustomCatalog(url, true, keyInput.value.trim() || undefined);
+    return;
+  }
+  if (selected.id === OPENDESIGN_PROVIDER_ID) {
+    void refreshOpenDesignCatalog(true, keyInput.value.trim() || undefined);
+  }
+});
 
 void runtime.loadProviderModels().then(() => {
   syncModelChoices();
@@ -565,29 +642,90 @@ let modelActive = -1;
 let modelFilter = "";
 
 function customModelIds(baseUrl: string | undefined): string[] {
-  return baseUrl && customCatalog?.baseUrl === baseUrl ? customCatalog.models.map((m) => m.id) : [];
+  return customCatalogModels(baseUrl).map((m) => m.id);
 }
 
-async function refreshCustomCatalog(baseUrl: string): Promise<void> {
+async function refreshCustomCatalog(baseUrl: string, force = false, overrideKey?: string): Promise<void> {
+  if (customRefreshPending) return force ? customRefreshPending.then(() => refreshCustomCatalog(baseUrl, true, overrideKey)) : customRefreshPending;
   customCatalogAsked = baseUrl;
   const credential = credentials[CUSTOM_PROVIDER_ID];
-  try {
-    const catalog = await fetchCustomCatalog(baseUrl, credential?.type === "api_key" ? credential.key ?? "" : "", AbortSignal.timeout(PROBE_TIMEOUT_MS));
-    if (catalog.models.length && savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl === baseUrl) await chrome.storage.local.set({ [CUSTOM_CATALOG_KEY]: catalog });
-  } catch (error) {
-    console.debug("[sideagent]", `custom model list failed: ${error instanceof Error ? error.message : String(error)}`);
+  const savedKey = reusableCustomApiKey({ provider: CUSTOM_PROVIDER_ID, modelId: "_", baseUrl }, credential, savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl);
+  const apiKey = overrideKey ?? savedKey;
+  if (force) {
+    customRefreshMessage = "正在更新";
+    syncModelChoices();
   }
+  customRefreshPending = (async () => {
+    try {
+      const catalog = await fetchCustomCatalog(baseUrl, apiKey, AbortSignal.timeout(PROBE_TIMEOUT_MS));
+      if (!catalog.models.length) {
+        if (force) customRefreshMessage = customCatalog?.models.length ? "更新失败，显示上次结果" : "未返回模型";
+        return;
+      }
+      customCatalog = catalog;
+      runtime.applyCustomCatalog(catalog);
+      if (savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl === baseUrl) {
+        await chrome.storage.local.set({ [CUSTOM_CATALOG_KEY]: catalog });
+      }
+      if (force) customRefreshMessage = "已更新";
+    } catch (error) {
+      if (force) customRefreshMessage = customCatalog?.models.length ? "更新失败，显示上次结果" : "更新失败";
+      console.debug("[sideagent]", `custom model list failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      customRefreshPending = undefined;
+      syncModelChoices();
+    }
+  })();
+  return customRefreshPending;
+}
+
+async function refreshOpenDesignCatalog(force = false, overrideKey?: string): Promise<void> {
+  if (opendesignRefreshPending) return force ? opendesignRefreshPending.then(() => refreshOpenDesignCatalog(true, overrideKey)) : opendesignRefreshPending;
+  const credential = credentials[OPENDESIGN_PROVIDER_ID];
+  const apiKey = overrideKey ?? (credential?.type === "api_key" ? credential.key ?? "" : "");
+  if (!apiKey) return;
+  opendesignCatalogAsked = true;
+  if (force) {
+    opendesignRefreshMessage = "正在更新";
+    syncModelChoices();
+  }
+  opendesignRefreshPending = (async () => {
+    try {
+      const catalog = await fetchCustomCatalog(OPENDESIGN_BASE_URL, apiKey, AbortSignal.timeout(PROBE_TIMEOUT_MS));
+      if (!catalog.models.length) {
+        if (force) opendesignRefreshMessage = opendesignCatalog?.models.length ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
+        return;
+      }
+      opendesignCatalog = catalog;
+      runtime.applyOpenDesignCatalog(catalog);
+      if (credentials[OPENDESIGN_PROVIDER_ID]?.type === "api_key") {
+        await chrome.storage.local.set({ [OPENDESIGN_CATALOG_KEY]: catalog });
+      }
+      if (force) opendesignRefreshMessage = "已更新";
+    } catch (error) {
+      if (force) opendesignRefreshMessage = opendesignCatalog?.models.length ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
+      console.debug("[sideagent]", `opendesign model list failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      opendesignRefreshPending = undefined;
+      syncModelChoices();
+    }
+  })();
+  return opendesignRefreshPending;
 }
 
 function connectionModels(): string[] {
   const saved = selected && savedConnections.get(selected.id);
-  return [...new Set([...(selected?.models ?? []), ...(selected?.id === "openai-codex" ? codexDiscoveryModels : []), ...(selected?.id === CUSTOM_PROVIDER_ID ? customModelIds(saved?.baseUrl) : []), ...(saved ? [saved.modelId] : [])])];
+  const customBaseUrl = selected?.id === CUSTOM_PROVIDER_ID ? activeCustomBaseUrl() : undefined;
+  return [...new Set([...(selected?.models ?? []), ...(selected?.id === "openai-codex" ? codexDiscoveryModels : []), ...(selected?.id === CUSTOM_PROVIDER_ID ? customModelIds(customBaseUrl) : []), ...(saved ? [saved.modelId] : [])])];
 }
 
 function renderModelList(): void {
   const models = connectionModels();
   const query = modelFilter.toLowerCase();
-  const shown = query ? models.filter((m) => m.toLowerCase().includes(query)) : models;
+  const customBaseUrl = selected?.id === CUSTOM_PROVIDER_ID ? activeCustomBaseUrl() : undefined;
+  const shown = query
+    ? models.filter((m) => m.toLowerCase().includes(query) || (customBaseUrl ? customModelLabel(customBaseUrl, m).toLowerCase().includes(query) : false))
+    : models;
 
   if (!shown.length) { closeModelList(); modelOptions.replaceChildren(); return; }
   const rows = shown.map((m, i) => {
@@ -597,7 +735,10 @@ function renderModelList(): void {
     option.setAttribute("aria-selected", String(m === modelInput.value));
     option.dataset.id = m;
     option.append(Object.assign(document.createElement("span"), { textContent: m }));
-    if (selected?.id === "openai-codex" && codexDiscoveryModels.includes(m)) {
+    const customLabel = customBaseUrl ? customModelLabel(customBaseUrl, m) : "";
+    if (customLabel && customLabel !== m) {
+      option.append(Object.assign(document.createElement("span"), { className: "d-label-meta", textContent: ` · ${customLabel}` }));
+    } else if (selected?.id === "openai-codex" && codexDiscoveryModels.includes(m)) {
       option.append(Object.assign(document.createElement("span"), { className: "d-label-meta", textContent: " · 新模型，先验证连接" }));
     } else if (selected?.id === "openai-codex" && !selected.models.includes(m)) {
       option.append(Object.assign(document.createElement("span"), { className: "d-label-meta", textContent: " · 已保存，未确认当前账号可用" }));
@@ -954,7 +1095,11 @@ async function disconnectProvider(): Promise<boolean> {
   const id = selected.id;
   const result = await withModelSettings(async () => {
     const stored = await chrome.storage.local.get([INPROC_CONFIG_KEY, INPROC_FAST_CONFIG_KEY, INPROC_BACKUP_CONFIG_KEY]);
-    const keys = [CONNECTION_PREFIX + id, ...(id === CUSTOM_PROVIDER_ID ? [CUSTOM_CATALOG_KEY] : [])];
+    const keys = [
+      CONNECTION_PREFIX + id,
+      ...(id === CUSTOM_PROVIDER_ID ? [CUSTOM_CATALOG_KEY] : []),
+      ...(id === OPENDESIGN_PROVIDER_ID ? [OPENDESIGN_CATALOG_KEY] : []),
+    ];
     if (id === ANTIGRAVITY_ID) keys.push(ANTIGRAVITY_CATALOG_KEY);
     const notes: string[] = [];
     if (modelConfig(stored[INPROC_CONFIG_KEY])?.provider === id) { keys.push(INPROC_CONFIG_KEY); notes.push("主模型已清空，到模型页重新选一个。"); }
@@ -1202,8 +1347,9 @@ function modelOptionGroups(current: InprocModelConfig | null): Array<HTMLOptGrou
       const value = JSON.stringify(config);
       if (seen.has(value)) continue;
       seen.add(value);
-      const label = config.baseUrl ? `${config.modelId} · ${new URL(config.baseUrl).host}` : config.modelId;
-      group.append(tagged(new Option(label, value), value, config.baseUrl, config.modelId));
+      const friendly = config.baseUrl ? customModelLabel(config.baseUrl, config.modelId) : config.modelId;
+      const label = config.baseUrl ? `${friendly} · ${new URL(config.baseUrl).host}` : config.modelId;
+      group.append(tagged(new Option(label, value), value, config.baseUrl, friendly));
     }
     if (group.children.length) groups.push(group);
   }
@@ -1376,6 +1522,8 @@ async function measureSpeeds(list: Array<{ config: InprocModelConfig; role: stri
   const probe = createModelRuntime((id, credential) => (credential?.type === "oauth" ? writeCredential(id, credential) : undefined));
   await probe.credentials.load(credentials);
   await probe.applyCodexCatalog(codexCatalog);
+  probe.applyCustomCatalog(customCatalog);
+  probe.applyOpenDesignCatalog(opendesignCatalog);
   probe.applyAntigravityCatalog(antigravityCatalog);
   const started = performance.now();
   const rows = list.map(({ config: c, role }) => {
@@ -1492,8 +1640,13 @@ async function reloadSettings(): Promise<void> {
   runtime.applyAntigravityCatalog(antigravityCatalog);
   customCatalog = readCustomCatalog(stored[CUSTOM_CATALOG_KEY]);
   runtime.applyCustomCatalog(customCatalog);
+  opendesignCatalog = readCustomCatalog(stored[OPENDESIGN_CATALOG_KEY]);
+  runtime.applyOpenDesignCatalog(opendesignCatalog);
   const customBaseUrl = savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl ?? "";
   if (customBaseUrl !== customCatalogAsked) { if (customBaseUrl) void refreshCustomCatalog(customBaseUrl); else customCatalogAsked = ""; }
+  const hasOpenDesignKey = credentials[OPENDESIGN_PROVIDER_ID]?.type === "api_key" && Boolean(credentials[OPENDESIGN_PROVIDER_ID].key);
+  if (hasOpenDesignKey && !opendesignCatalogAsked) void refreshOpenDesignCatalog();
+  else if (!hasOpenDesignKey) opendesignCatalogAsked = false;
   codexDiscoveryModels = readCodexCatalog(codexCatalog, identity)?.models.filter(m => m.discoveryOnly).map(m => m.id) ?? [];
   syncModelChoices();
   const storedVoiceKey = stored[INPROC_VOICE_KEY];
@@ -2060,8 +2213,8 @@ $("connection-remove").addEventListener("click", () => void (async () => {
   if (await confirmDisconnect("移除连接")) await deleteKey();
 })());
 
-baseUrlInput.addEventListener("input", markConnectionDraft);
-keyInput.addEventListener("input", () => { markConnectionDraft(); hideKeyReason(); });
+baseUrlInput.addEventListener("input", () => { markConnectionDraft(); if (selected) syncRefreshControl(selected); });
+keyInput.addEventListener("input", () => { markConnectionDraft(); hideKeyReason(); if (selected) syncRefreshControl(selected); });
 
 testButton.addEventListener("click", () => void testConnection());
 
@@ -2085,7 +2238,7 @@ bindToggle(speakToggle, PTT_SPEAK_RESULT, renderSpeechState);
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && ANTIGRAVITY_CATALOG_KEY in changes) { void reload(); return; }
-  if (area === "local" && Object.keys(changes).some((k) => k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === IDLE_CURSOR_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
+  if (area === "local" && Object.keys(changes).some((k) => k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === OPENDESIGN_CATALOG_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === IDLE_CURSOR_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
 });
 
 const autoConnect = new URLSearchParams(location.search).get("connect");
