@@ -193,7 +193,13 @@ export function mountAnswerCommand(opts: {
     return false;
   }
 
+  // WHY: 提示会改变「…」的位置；按下和松开之间移动按钮，点击就落空，所以等松手后再更新。
+  let pressing = false;
+  document.addEventListener("pointerdown", () => { pressing = true; }, true);
+  for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => { pressing = false; window.setTimeout(syncHint); }, true);
+
   const syncHint = (): void => {
+    if (pressing) return;
     const latest = opts.latestAnswer();
     const hint = latest?.querySelector<HTMLElement>(".answer-enter-hint");
     if (!hint) return;
