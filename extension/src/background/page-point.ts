@@ -1,8 +1,10 @@
 import { answerMarkdown } from "../../../shared/answer-cards.js";
 import type { PagePick, PickRect } from "../../../shared/page-pick.js";
 import { isPointAsk, PAGE_POINT_PORT, type PagePointEvent, type PointFromBackground, type PointImage, type PointTab, type PointToBackground } from "../../../shared/page-point.js";
+import { tabFileKind } from "../../../shared/tab-icon.js";
 import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from "../../../shared/protocol.js";
 import type { ReadingTranscript } from "../../../shared/reading.js";
+import { resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
 
 const IMAGE_SIDE_MAX = 1400;
 const CAPTURE_RETRY_MS = 600;
@@ -29,8 +31,12 @@ async function resolvePointTab(tabId: number | undefined, sourceTabId: number, w
 
   try { host = new URL(url).host.replace(/^www\./, ""); } catch { }
   const title = (tab.title || host).trim().slice(0, 80);
+  const fileKind = tabFileKind(url, tab.title);
 
-  return { id: tab.id, title, host };
+  if (fileKind) return { id: tab.id, title, host, fileKind };
+  const iconDataUrl = await resolveRealFaviconDataUrl(url, tab.favIconUrl);
+
+  return { id: tab.id, title, host, ...(iconDataUrl ? { iconDataUrl } : {}) };
 }
 
 async function capture(windowId: number, rect: PickRect, viewport: { width: number; height: number }): Promise<string> {

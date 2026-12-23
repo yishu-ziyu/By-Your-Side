@@ -2,7 +2,10 @@ import { sourceExcerpts } from "./answer-sources.js";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { Check, createElement as icon, Ellipsis, Undo2 } from "lucide";
 import { WORKING_TABS_STORAGE_KEY, executionKey } from "../../../shared/protocol.js";
+import { tabFileKind } from "../../../shared/tab-icon.js";
 import { imagePlaceholdersAsText } from "../shared/answer-html.js";
+import { cachedFaviconDataUrl, resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
+import { createTabFileIcon } from "../shared/tab-file-icon.js";
 import { noteFailure } from "./sonar-citations.js";
 import { answerMarkdown } from "../../../shared/answer-cards.js";
 import { answerFillUndoOf as fillUndoOf, fillUndoLabel, isFillUndoPending, onFillUndoChange, requestFillUndo } from "./fill-undo.js";
@@ -332,25 +335,45 @@ export function refreshAnswerPanel(answer: HTMLElement): void {
   button.replaceChildren(...squares, "来源");
 }
 
-export function siteGlyph(url: string, host: string): HTMLElement {
+export function siteGlyph(url: string, host: string, opts?: { title?: string; favIconUrl?: string }): HTMLElement {
   const glyph = document.createElement("span");
   glyph.className = "answer-source-glyph";
   glyph.dataset.host = host;
   glyph.setAttribute("aria-hidden", "true");
-  const letter = host.charAt(0).toUpperCase();
+  const fileKind = tabFileKind(url, opts?.title);
 
-  if (!chrome.runtime?.getURL) {
-    glyph.textContent = letter;
+  if (fileKind) {
+    glyph.dataset.fileKind = fileKind;
+    glyph.append(createTabFileIcon(fileKind));
 
     return glyph;
   }
 
-  const img = document.createElement("img");
-  img.alt = "";
-  img.src = `${chrome.runtime.getURL("/_favicon/")}?pageUrl=${encodeURIComponent(url)}&size=32`;
-  img.onerror = () => { glyph.textContent = letter; };
+  const letter = host.charAt(0).toUpperCase();
+  glyph.textContent = letter;
 
-  glyph.append(img);
+  const setLogo = (src: string, onFail?: () => void) => {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.onload = () => { if (img.naturalWidth > 0) glyph.replaceChildren(img); else onFail?.(); };
+    img.onerror = () => { if (onFail) onFail(); else glyph.textContent = letter; };
+    img.src = src;
+  };
+
+  const loadLocal = () => {
+    const cached = cachedFaviconDataUrl(url, opts?.favIconUrl);
+
+    if (cached) { setLogo(cached); return; }
+    void resolveRealFaviconDataUrl(url, opts?.favIconUrl).then(dataUrl => { if (dataUrl) setLogo(dataUrl); });
+  };
+
+  if (opts?.favIconUrl && /^(?:https?:|data:image\/)/i.test(opts.favIconUrl)) {
+    setLogo(opts.favIconUrl, () => { glyph.textContent = letter; loadLocal(); });
+
+    return glyph;
+  }
+
+  loadLocal();
 
   return glyph;
 }
@@ -391,7 +414,7 @@ export async function offerWorkingTab(answer: HTMLElement, conversationId: strin
   button.dataset.tabId = String(tabId);
   button.title = label;
   button.setAttribute("aria-label", label);
-  button.append(siteGlyph(tabUrl, host), "切过去看");
+  button.append(siteGlyph(tabUrl, host, { title: tab.title, favIconUrl: tab.favIconUrl }), "切过去看");
 
   button.onclick = async () => {
     uiEvent("ui_answer_show_tab");

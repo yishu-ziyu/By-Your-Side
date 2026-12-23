@@ -14,6 +14,8 @@ const MINIMAL_PDF = Buffer.from(
   "utf8",
 );
 
+const SITE_LOGO_SVG = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M9 22L16 9l7 13h-4.5l-2.5-5-2.5 5z" fill="#fff"/></svg>');
+
 const ARTICLE_HTML = `<!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><title>论文笔记页</title></head>
@@ -23,8 +25,16 @@ const ARTICLE_HTML = `<!doctype html>
     6. <strong>Michael C. Jensen &amp; William H. Meckling (1976)</strong>, Theory of the Firm: Managerial Behavior,
     Agency Costs and Ownership Structure:
     <a id="pdf-link" href="/redirect" target="_blank" rel="noopener">馆藏论文全文 PDF</a>
+    |
+    <a id="site-link" href="/site-ref" target="_blank" rel="noopener">研究主页</a>
   </p>
 </body>
+</html>`;
+
+const SITE_REF_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>经典论文研究站</title><link rel="icon" href="${SITE_LOGO_SVG}"></head>
+<body style="font:16px/1.6 -apple-system,sans-serif;margin:48px"><h1>经典论文研究站</h1></body>
 </html>`;
 
 const pdfHost = createServer((req, res) => {
@@ -32,14 +42,24 @@ const pdfHost = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/pdf", "content-disposition": 'inline; filename="jensen-1976.pdf"' }).end(MINIMAL_PDF);
     return;
   }
+  if (req.url === "/research-site") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(SITE_REF_HTML);
+    return;
+  }
   res.writeHead(404).end();
 });
 await new Promise<void>(done => pdfHost.listen(0, "127.0.0.1", done));
-const pdfUrl = `http://127.0.0.1:${siteAddress(pdfHost).port}/paper.pdf`;
+const pdfPort = siteAddress(pdfHost).port;
+const pdfUrl = `http://127.0.0.1:${pdfPort}/paper.pdf`;
+const siteRefUrl = `http://127.0.0.1:${pdfPort}/research-site`;
 
 const articleHost = createServer((req, res) => {
   if (req.url === "/redirect") {
     res.writeHead(302, { location: pdfUrl }).end();
+    return;
+  }
+  if (req.url === "/site-ref") {
+    res.writeHead(302, { location: siteRefUrl }).end();
     return;
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(ARTICLE_HTML);
@@ -49,13 +69,16 @@ const articleUrl = `http://127.0.0.1:${siteAddress(articleHost).port}/article`;
 
 const ASK_OPEN = "打开原文";
 const ASK_BG = "帮我先点这个链接留着稍后看";
+const ASK_SITE = "帮我先点研究主页留着稍后看";
 const REPLY_OPEN = "已经在新标签页打开了论文原文 PDF。";
 const REPLY_BG = "已经在新标签页打开了论文原文 PDF，你可以直接切过去阅读。";
+const REPLY_SITE = "已经在新标签页打开了研究主页，你可以随时切过去看。";
 
 const model = await startScriptedModel([
   { match: '"goalPage"', steps: [{ text: JSON.stringify({ status: "done", remaining: "", correction: "" }) }] },
   { match: `${ASK_OPEN}","page":`, steps: [{ text: "@@agent\n@@end" }] },
   { match: `${ASK_BG}","page":`, steps: [{ text: "@@agent\n@@end" }] },
+  { match: `${ASK_SITE}","page":`, steps: [{ text: "@@agent\n@@end" }] },
   {
     match: ASK_OPEN,
     steps: [
@@ -68,6 +91,13 @@ const model = await startScriptedModel([
     steps: [
       { tool: { name: "click", args: { target: "#pdf-link", label: "馆藏论文全文 PDF" } } },
       { text: REPLY_BG },
+    ],
+  },
+  {
+    match: ASK_SITE,
+    steps: [
+      { tool: { name: "click", args: { target: "#site-link", label: "研究主页" } } },
+      { text: REPLY_SITE },
     ],
   },
 ]);
@@ -137,11 +167,15 @@ try {
   }, 5_000, "论文 PDF 切到眼前").catch(activeTab);
   check("A 明确说「打开原文」点链接开 PDF：自动切到论文页", afterOpen?.url === pdfUrl, { afterOpen, pdfUrl });
 
-  await rp.evaluate(panel, `chrome.tabs.update(${articleTabId}, { active: true }).then(() => true)`);
-  await rp.cdp.send("Target.activateTarget", { targetId: workTarget });
-  await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, work);
-  await key("Escape", "Escape", 27);
-  await until(() => rp.evaluate(work, '!document.querySelector("[data-sideagent-page-pick]")') as Promise<boolean>, 5_000, "关闭上一轮悬浮泡").catch(() => {});
+  const resetBubble = async () => {
+    await rp.evaluate(panel, `chrome.tabs.update(${articleTabId}, { active: true }).then(() => true)`);
+    await rp.cdp.send("Target.activateTarget", { targetId: workTarget });
+    await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, work);
+    await inside("this.querySelector('.close')?.click()");
+    await until(() => rp.evaluate(work, '!document.querySelector("[data-sideagent-page-pick]")') as Promise<boolean>, 5_000, "关闭上一轮悬浮泡");
+  };
+
+  await resetBubble();
 
   await pointAndAsk(ASK_BG);
   await until(async () => await rp.evaluate(panel, `[...document.querySelectorAll(".msg.assistant")].some(m => m.textContent.includes(${JSON.stringify(REPLY_BG)}))`) || undefined, 60_000, "后台留页回答");
@@ -151,14 +185,14 @@ try {
   const stayed = await activeTab();
   check("B 非明确打开指令点链接开 PDF：原页保持在眼前", stayed?.id === articleTabId, { stayed, articleTabId });
 
-  const panelBtn = await until(async () => (await rp.evaluate(panel, `(() => { const b = document.querySelector(".answer-latest .answer-show-tab"); return b ? { text: b.textContent?.trim(), tabId: Number(b.dataset.tabId) } : null; })()`)) || undefined, 5_000, "侧栏出现切过去看按钮").catch(() => null) as { text: string; tabId: number } | null;
-  check("B 侧栏最新回答显示「切过去看」按钮（无来源 PDF 也稳定出现）", !!panelBtn && panelBtn.text.includes("切过去看") && Number.isFinite(panelBtn.tabId), { panelBtn });
+  const panelBtn = await until(async () => (await rp.evaluate(panel, `(() => { const b = document.querySelector(".answer-latest .answer-show-tab"); const g = b?.querySelector(".answer-source-glyph"); return b ? { text: b.textContent?.trim(), tabId: Number(b.dataset.tabId), fileKind: g?.dataset.fileKind ?? null, hasSvg: !!g?.querySelector("svg") } : null; })()`)) || undefined, 5_000, "侧栏出现切过去看按钮").catch(() => null) as { text: string; tabId: number; fileKind: string | null; hasSvg: boolean } | null;
+  check("B 侧栏最新回答显示「切过去看」按钮且 PDF 显示文件类型图标", !!panelBtn && panelBtn.text.includes("切过去看") && Number.isFinite(panelBtn.tabId) && panelBtn.fileKind === "pdf" && panelBtn.hasSvg, { panelBtn });
 
-  const bubbleBtn = await until(async () => (await inside<{ text: string; visible: boolean } | null>("const b=this.querySelector('.acts .open-tab');return b?{text:b.textContent.trim(),visible:b.getBoundingClientRect().width>0}:null")) || undefined, 5_000, "悬浮泡出现切过去看按钮").catch(() => null);
-  check("B 网页悬浮泡显示「切过去看」按钮", !!bubbleBtn && bubbleBtn.visible && bubbleBtn.text.includes("切过去看"), { bubbleBtn });
+  const bubbleBtn = await until(async () => (await inside<{ text: string; visible: boolean; fileKind: string | null; hasSvg: boolean } | null>("const b=this.querySelector('.acts .open-tab');const g=b?.querySelector('.tab-glyph');return b?{text:b.textContent.trim(),visible:b.getBoundingClientRect().width>0,fileKind:g?.dataset.fileKind??null,hasSvg:!!g?.querySelector('svg')}:null")) || undefined, 5_000, "悬浮泡出现切过去看按钮").catch(() => null);
+  check("B 网页悬浮泡显示「切过去看」按钮且 PDF 显示文件类型图标", !!bubbleBtn && bubbleBtn.visible && bubbleBtn.text.includes("切过去看") && bubbleBtn.fileKind === "pdf" && bubbleBtn.hasSvg, { bubbleBtn });
 
-  await rp.screenshot(work, join(out, "b-bubble.png"));
-  await rp.screenshot(panel, join(out, "b-panel.png"));
+  await rp.screenshot(work, join(out, "b-pdf-bubble.png"));
+  await rp.screenshot(panel, join(out, "b-pdf-panel.png"));
 
   if (bubbleBtn?.visible) {
     await inside("this.querySelector('.acts .open-tab')?.click()");
@@ -174,6 +208,22 @@ try {
     check("B 点击悬浮泡「切过去看」直接切换到论文 PDF 标签页", false, "悬浮泡缺少 .open-tab 按钮");
     check("B 切过去后侧栏「切过去看」自动消失", false, "前置按钮缺失");
   }
+
+  await resetBubble();
+
+  await pointAndAsk(ASK_SITE);
+  await until(async () => await rp.evaluate(panel, `[...document.querySelectorAll(".msg.assistant")].some(m => m.textContent.includes(${JSON.stringify(REPLY_SITE)}))`) || undefined, 60_000, "网站后台留页回答");
+  await until(async () => await rp.evaluate(panel, panelReady), 60_000, "第三轮结束");
+  await until(async () => (await inside<boolean>("return !!this.querySelector('.acts')")) || undefined, 10_000, "悬浮泡显示网站结果");
+
+  const sitePanelIcon = await until(async () => (await rp.evaluate(panel, `(() => { const img = document.querySelector(".answer-latest .answer-show-tab .answer-source-glyph img"); return img && img.complete && img.naturalWidth > 0 ? { src: img.src.slice(0, 60), w: img.naturalWidth } : null; })()`)) || undefined, 5_000, "侧栏显示网站真实 Logo").catch(() => null);
+  check("C 网站后台页：侧栏「切过去看」显示真实网站 Logo", !!sitePanelIcon && sitePanelIcon.w > 0, { sitePanelIcon });
+
+  const siteBubbleIcon = await until(async () => (await inside<{ src: string; w: number } | null>("const img=this.querySelector('.acts .open-tab .tab-glyph img');return img&&img.complete&&img.naturalWidth>0?{src:img.src.slice(0,60),w:img.naturalWidth}:null")) || undefined, 5_000, "悬浮泡显示网站真实 Logo").catch(() => null);
+  check("C 网站后台页：网页悬浮泡「切过去看」显示真实网站 Logo", !!siteBubbleIcon && siteBubbleIcon.w > 0, { siteBubbleIcon });
+
+  await rp.screenshot(work, join(out, "c-site-bubble.png"));
+  await rp.screenshot(panel, join(out, "c-site-panel.png"));
 } catch (error) {
   check("流程完成", false, String(error));
 } finally {

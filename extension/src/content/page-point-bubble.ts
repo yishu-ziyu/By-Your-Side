@@ -1,6 +1,7 @@
 import { createElement as icon, ArrowUp, ArrowUpRight, LocateFixed, MousePointer2, PanelRight, RotateCcw, Square, X } from "lucide";
 import type { PickRect } from "../../../shared/page-pick.js";
 import type { PointTab } from "../../../shared/page-point.js";
+import { createTabFileIcon } from "../shared/tab-file-icon.js";
 
 const GAP = 10;
 const MARGIN = 10;
@@ -21,7 +22,7 @@ export const BUBBLE_STYLES = `
 .status { display: flex; align-items: center; gap: 8px; padding: 10px 14px 2px; color: var(--ink-fg-2); font-size: var(--t-meta); }
 .status::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--pen); animation: bb-pulse 1.1s ease-in-out infinite; }
 .note { padding: 9px 14px 0; font-size: var(--t-meta); color: var(--ink-fg-2); } .note b { color: var(--ink-fg); font-weight: 600; } .note.warn { color: var(--warn); }
-.acts { display: flex; align-items: center; gap: 2px; padding: 5px 8px 0; } .acts .grow { flex: 1; } .bubble .acts .undo, .bubble .acts .open-tab { color: var(--ink-fg); font-weight: 600; background: var(--ink-raised); } .bubble .acts .open-tab:disabled { opacity: .65; cursor: default; background: transparent; color: var(--ink-mute); } .bubble .acts .locate { color: var(--pen); font-weight: 500; } .bubble .acts .locate:hover { background: color-mix(in srgb, var(--pen) 11%, transparent); color: var(--pen); }
+.acts { display: flex; align-items: center; gap: 2px; padding: 5px 8px 0; } .acts .grow { flex: 1; } .bubble .acts .undo, .bubble .acts .open-tab { color: var(--ink-fg); font-weight: 600; background: var(--ink-raised); } .bubble .acts .open-tab { gap: 5px; } .bubble .acts .open-tab:disabled { opacity: .65; cursor: default; background: transparent; color: var(--ink-mute); } .bubble .acts .tab-glyph { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 4px; overflow: hidden; flex: none; } .bubble .acts .tab-glyph img { width: 14px; height: 14px; object-fit: contain; display: block; } .bubble .acts .tab-glyph[data-file-kind] { background: color-mix(in srgb, var(--pen) 12%, transparent); color: var(--pen); } .bubble .acts .tab-glyph[data-file-kind="pdf"] { background: color-mix(in srgb, var(--warn) 13%, transparent); color: var(--warn); } .bubble .acts .tab-glyph[data-file-kind="sheet"], .bubble .acts .tab-glyph[data-file-kind="audio"] { background: color-mix(in srgb, var(--ink-fg) 9%, transparent); color: var(--ink-fg-2); } .bubble .acts .tab-glyph svg { width: 11.5px; height: 11.5px; } .bubble .acts .locate { color: var(--pen); font-weight: 500; } .bubble .acts .locate:hover { background: color-mix(in srgb, var(--pen) 11%, transparent); color: var(--pen); }
 .row { display: flex; align-items: flex-end; gap: 4px; padding: 7px 7px 7px 13px; }
 .editor { position: relative; flex: 1; min-width: 0; min-height: 26px; max-height: 120px; padding: 3px 0; overflow: auto; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 20px; cursor: text; user-select: text; -webkit-user-select: text; }
 .editor[data-hint]::after { content: attr(data-hint); color: var(--ink-mute); pointer-events: none; }
@@ -36,6 +37,33 @@ export const BUBBLE_STYLES = `
 `;
 
 const viewWidth = () => document.documentElement.clientWidth || innerWidth;
+
+function pointTabGlyph(tab: PointTab): HTMLElement {
+  const glyph = document.createElement("span");
+  glyph.className = "tab-glyph";
+  glyph.setAttribute("aria-hidden", "true");
+
+  if (tab.fileKind) {
+    glyph.dataset.fileKind = tab.fileKind;
+    glyph.append(createTabFileIcon(tab.fileKind));
+
+    return glyph;
+  }
+
+  if (tab.iconDataUrl) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = tab.iconDataUrl;
+    img.onerror = () => { glyph.replaceChildren(icon(ArrowUpRight)); };
+    glyph.append(img);
+
+    return glyph;
+  }
+
+  glyph.append(icon(ArrowUpRight));
+
+  return glyph;
+}
 
 export interface BubbleToken { id: string; number: number; title: string; secret: boolean }
 
@@ -312,7 +340,11 @@ export class PointBubble {
 
     if (tab) {
       const label = `切过去看：${tab.title.length > 30 ? `${tab.title.slice(0, 30)}…` : tab.title}`;
-      const openBtn = button("切过去看", ArrowUpRight, () => { openBtn.disabled = true; this.hooks.openTab(tab.id); }, "open-tab");
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "open-tab";
+      openBtn.append(pointTabGlyph(tab), "切过去看");
+      openBtn.addEventListener("click", () => { openBtn.disabled = true; this.hooks.openTab(tab.id); });
       openBtn.title = label;
       openBtn.setAttribute("aria-label", label);
       this.tabBtn = openBtn;

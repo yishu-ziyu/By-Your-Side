@@ -1,5 +1,6 @@
 import type { PagePick } from "./page-pick.js";
 import { isPagePick, PICK_MAX } from "./page-pick.js";
+import type { TabFileKind } from "./tab-icon.js";
 
 export const PAGE_POINT_PORT = "page-point";
 
@@ -24,7 +25,7 @@ export interface PointImage { number: number; dataBase64: string; mimeType: "ima
 
 export interface PointTurn { question: string; answer: string }
 
-export interface PointTab { id: number; title: string; host: string }
+export interface PointTab { id: number; title: string; host: string; fileKind?: TabFileKind; iconDataUrl?: string }
 
 export interface PointAsk {
   question: string;
