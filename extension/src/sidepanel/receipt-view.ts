@@ -66,7 +66,7 @@ function needsModelCard(resends: boolean): HTMLElement {
   const title = document.createElement("strong");
   title.textContent = "还没有连接模型";
   const description = document.createElement("p");
-  description.textContent = resends ? "连接好之后，您的提问会自动发出。" : "连接好之后，请把刚才的提问再发一次。";
+  description.textContent = resends ? "连接好之后，你的提问会自动发出。" : "连接好之后，请把刚才的提问再发一次。";
   const held = document.createElement("aside");
   held.className = "held-slot";
   const actions = document.createElement("div");
