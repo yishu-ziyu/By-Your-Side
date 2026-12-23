@@ -18,7 +18,7 @@ import { comparableError } from "./tool-failure-policy.js";
 import { USER_CONFIRM_TIMEOUT_MS, type ToolRpc } from "./rpc.js";
 import { runBrowserProgram, availableProgramHelpers, ProgramAssertError, ProgramWaitInterrupted, type ProgramStep } from "./browser-program.js";
 import type { LearnedOperationRuntime } from "./learned-operations.js";
-import { assertArtifactFilename, saveFileFromProgram, type ArtifactStore } from "./artifacts-tool.js";
+import { assertArtifactFilename, renderImageFromProgram, saveFileFromProgram, type ArtifactStore, type ImageRenderer } from "./artifacts-tool.js";
 
 const MAX_JS_RESULT_CHARS = 20_000;
 
@@ -160,7 +160,7 @@ export const JS_FALLBACK = new RegExp([TRANSLATION_JS_FALLBACK, MARK_JS_FALLBACK
 
 const PROGRAM_PAGE_LABEL = "Fresh snapshot of the page the program ended on (no separate snapshot needed):";
 
-const PROGRAM_QUIET_STEPS: ReadonlySet<string> = new Set(["sleep", "wait_for", "check", "assert", "pageInfo", "waitForLoad", "waitForNetworkIdle", "saveFile"]);
+const PROGRAM_QUIET_STEPS: ReadonlySet<string> = new Set(["sleep", "wait_for", "check", "assert", "pageInfo", "waitForLoad", "waitForNetworkIdle", "saveFile", "renderImage"]);
 
 function notePartialProgramExecution(
   endedSteps: readonly { error?: string; name: string }[],
@@ -243,6 +243,7 @@ interface BrowserToolExecution {
   beforeCopy?: () => Promise<PreparedCopy>;
   beforePageTranslation?: (request: TranslationRequest, toolCallId: string, signal?: AbortSignal) => Promise<{ beforeDispatch: () => void; concurrency?: number }>;
   files?: () => ArtifactStore | undefined;
+  renderImage?: ImageRenderer;
   attachments?: () => readonly Attachment[];
   downloadAttachment?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment>;
   downloadOriginal?: (attachment: Attachment) => string | undefined;
@@ -260,7 +261,8 @@ interface BrowserToolExecution {
 export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => Promise<unknown>, canExecute?: (name: ToolName) => boolean, execution?: BrowserToolExecution, translateBatch?: TranslateBatch): ToolDefinition[] {
   const siteNotesAfter = async (url: string): Promise<string> => (await execution?.siteNotesFor?.(url).catch(() => null)) ?? "";
   const files = execution?.files;
-  const programHelpers = availableProgramHelpers({ saveFile: !!files });
+  const renderImage = execution?.renderImage;
+  const programHelpers = availableProgramHelpers({ saveFile: !!files, renderImage: !!(files && renderImage) });
 
   const uploadPayload = async (name: string): Promise<UploadFilePayload> => {
     const store = files?.();
@@ -572,7 +574,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     defineTool({
       name: "browser_run",
       label: "Browser program",
-      description: 'Run an async JavaScript program that drives the browser tools through the browser object; it has no page globals (no window, document, fetch, Blob, setTimeout, Node or require), so read-only page expressions go inside browser.js({code:"..."}); all changes and requests use their dedicated browser tools. Its methods use the SAME object parameters and return raw data from the regular tools: snapshot()->{text}, navigate({url})->{url, title, readiness, text} (text is a fresh snapshot of the new page unless readiness is timeout, download or error_page); when click, pressKey, selectOption or fill with submit loads a new page, its result has effect.arrived {url, title, readiness, text} with the same fresh snapshot, so do not sleep or snapshot after it, js({code})->{value}, hover/click({target or point}), fill({target,value} or {target,from}), and the other browser tools; browser.doubleClick({target|point}) is also available. Composed helpers: ' + programHelpers.map(h => h.name).join(", ") + ' (host-implemented, no new RPC).' + (files ? ' browser.saveFile({filename, content, deliver}) saves text the program already holds as a file in this conversation (same file list as the artifacts tool; same filename rule, 256000-character limit; saving the same name overwrites it) and returns only {filename, chars, lines, overwritten, shown}. Set deliver: true only when the user asked for this file (an export, download or table to keep): only then it shows as a side-panel card; without it the file is a working file the user does not see (e.g. one you will upload). For large data you obtained with tools (page or API extraction longer than a few thousand characters), build the CSV/JSON/text inside the program and save it with browser.saveFile instead of returning it and retyping it through artifacts; return just the receipt and a short summary such as the row count.' : '') + ' Every snake_case method also answers to its camelCase name (pressKey = press_key, readElement = read_element). browser.waitFor({selector,timeoutMs:5000}) waits for one visible enabled target (@ref / CSS / xpath= / text=); browser.sleep({ms}) waits up to 10000ms. browser.check({text, selector?, state:"appears"|"disappears", timeoutMs:3000}) polls for a text or target without a model round trip and returns {ok, waitedMs, polls} (ok:false on timeout, never an error) — use it right after an action to confirm the outcome instead of a new snapshot. browser.assert({ok, name, reason}) stops the whole program when ok is false: no later action runs, and the result says which step stopped and why. Use await for every operation and return JSON-serializable evidence. For one known action on a page you have not read yet, fold the observation into this same program (snapshot → pick the target → click → read back) instead of spending a separate round on snapshot. Prefer this for a known sequence with conditions/waits; observe first when targets are unknown. For custom page logic, prefer browser.js({code: () => { return document.title; }}): the host serializes the function, so nested quotes and newlines need no extra escaping. The function runs in the page and cannot capture program variables; string code is also accepted. For ordinary page text use browser.readElement({target}) instead. A takeover or cancellation stops the entire program even if caught. Do not bypass user control with page JS.',
+      description: 'Run an async JavaScript program that drives the browser tools through the browser object; it has no page globals (no window, document, fetch, Blob, setTimeout, Node or require), so read-only page expressions go inside browser.js({code:"..."}); all changes and requests use their dedicated browser tools. Its methods use the SAME object parameters and return raw data from the regular tools: snapshot()->{text}, navigate({url})->{url, title, readiness, text} (text is a fresh snapshot of the new page unless readiness is timeout, download or error_page); when click, pressKey, selectOption or fill with submit loads a new page, its result has effect.arrived {url, title, readiness, text} with the same fresh snapshot, so do not sleep or snapshot after it, js({code})->{value}, hover/click({target or point}), fill({target,value} or {target,from}), and the other browser tools; browser.doubleClick({target|point}) is also available. Composed helpers: ' + programHelpers.map(h => h.name).join(", ") + ' (host-implemented, no new RPC).' + (files ? ' browser.saveFile({filename, content, deliver}) saves text the program already holds as a file in this conversation (same file list as the artifacts tool; same filename rule, 256000-character limit; saving the same name overwrites it) and returns only {filename, chars, lines, overwritten, shown}. Set deliver: true only when the user asked for this file (an export, download or table to keep): only then it shows as a side-panel card; without it the file is a working file the user does not see (e.g. one you will upload). For large data you obtained with tools (page or API extraction longer than a few thousand characters), build the CSV/JSON/text inside the program and save it with browser.saveFile instead of returning it and retyping it through artifacts; return just the receipt and a short summary such as the row count.' : '') + (files && renderImage ? ' browser.renderImage({filename, content, width?, height?, scale?, deliver?}) renders offline HTML+CSS or SVG straight to a .png image in this conversation (same file list as artifacts; set deliver: true to show each image card with preview and download) and returns only {filename, width, height, bytes, overwritten, shown}. Use it with ONE shared HTML/SVG template function + compact JSON array to batch-render a multi-card visual series in one call without repeating layout CSS.' : '') + ' Every snake_case method also answers to its camelCase name (pressKey = press_key, readElement = read_element). browser.waitFor({selector,timeoutMs:5000}) waits for one visible enabled target (@ref / CSS / xpath= / text=); browser.sleep({ms}) waits up to 10000ms. browser.check({text, selector?, state:"appears"|"disappears", timeoutMs:3000}) polls for a text or target without a model round trip and returns {ok, waitedMs, polls} (ok:false on timeout, never an error) — use it right after an action to confirm the outcome instead of a new snapshot. browser.assert({ok, name, reason}) stops the whole program when ok is false: no later action runs, and the result says which step stopped and why. Use await for every operation and return JSON-serializable evidence. For one known action on a page you have not read yet, fold the observation into this same program (snapshot → pick the target → click → read back) instead of spending a separate round on snapshot. Prefer this for a known sequence with conditions/waits; observe first when targets are unknown. For custom page logic, prefer browser.js({code: () => { return document.title; }}): the host serializes the function, so nested quotes and newlines need no extra escaping. The function runs in the page and cannot capture program variables; string code is also accepted. For ordinary page text use browser.readElement({target}) instead. A takeover or cancellation stops the entire program even if caught. Do not bypass user control with page JS.',
       parameters: Type.Object({
         code: Type.String({ description: 'Async function body; await browser methods and return concise evidence. Example: await browser.hover({target:"#card"}); await browser.waitFor({selector:"#edit"}); await browser.click({target:"#edit"}); return (await browser.snapshot()).text;' }),
         label: Type.Optional(Type.String({ description: "Short user-facing goal for this sequence" })),
@@ -654,6 +656,17 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
             if (!store) throw new Error("这个会话没有文件区，saveFile 不可用，未保存。");
 
             const receipt = saveFileFromProgram(store, args);
+            savedArtifact = true;
+            await store.flush?.();
+
+            return receipt;
+          } : undefined,
+          renderImage: files && renderImage ? async (args) => {
+            const store = files();
+
+            if (!store) throw new Error("这个会话没有文件区，renderImage 不可用，未保存。");
+
+            const receipt = await renderImageFromProgram(store, renderImage, args);
             savedArtifact = true;
             await store.flush?.();
 

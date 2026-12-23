@@ -20,6 +20,7 @@ import { IdbDocument } from "./document-idb.js";
 import { TaskRecordStore } from '@sideagent/agent/browser-core';
 import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
 import { credentialContents, modelConfig } from "../shared/connections.js";
+import { renderMarkupToPng } from "./render-image.js";
 
 const LIVE_MODELS_TIMEOUT_MS = 15_000;
 
@@ -135,6 +136,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
         miniApps: async () => pushedMiniApps(),
         continuationEnabled: pushedContinuation,
         translationStyle: () => pushedTranslationStyle(),
+        renderImage: renderMarkupToPng,
         readDownloadedFile: async input => {
           const read = await loadFileRead();
           const file = new File([originalBytes(input.dataBase64)], input.name, { type: input.mimeType });

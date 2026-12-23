@@ -66,7 +66,7 @@ import type { AgentMode, AgentRunState, AgentUiEvent, Attachment, FileAttachment
 import { annotateReachableModels } from "./reachable-models.js";
 import type { UserDelivery, UserDeliveryFacts, UserDeliverySourceRef, UserDeliveryStream, VoiceConversationContext, TaskProgressSnapshot } from "../../shared/voice.js";
 import { attachedPageImages, createReadAttachmentTool, withAttachedFiles } from "./attached-files.js";
-import { createAnswerUiGuideTool, createArtifactStore, createArtifactsTool, type ArtifactStore, type ArtifactPersistence } from "./artifacts-tool.js";
+import { createAnswerUiGuideTool, createArtifactStore, createArtifactsTool, type ArtifactStore, type ArtifactPersistence, type ImageRenderer } from "./artifacts-tool.js";
 import { COMPOSE_USER_DELIVERY_PROMPT, assertDeliveryText, composeUserDeliveryInput, createSendUserMessageTool, createUserDelivery, deliverUserMessage, deliveryMetrics, isLeadDeliveryHost, toolDeliveryId, projectDeliveryFacts, type DeliveryFactInput, type PageChangeTally, type SendUserMessageOptions } from "./user-delivery.js";
 import { HELD_BY_OTHER_TASK_ERROR, SessionHold, handbackContinueText } from "../../shared/control.js";
 import { leadSystemPrompt } from "./prompt.js";
@@ -160,6 +160,7 @@ export interface SessionCreateOptions {
   modelRuntime?: ModelRuntime;
   loop?: { models: ModelPort; cwd: string; session?: SessionLogPort; openStorage?: (conversationId: string) => Promise<Storage> };
   artifactPersistence?: ArtifactPersistence;
+  renderImage?: ImageRenderer;
   customTools?: ToolDefinition[];
   systemPrompt?: string;
   appendPrompt?: (base: string[]) => string[];
@@ -851,6 +852,7 @@ if(required.includes(key))candidates.set(key,attachment);
 
   private windDown: WindDown = { phase: 'settled' };
   private narrationNudgedRun: string | null = null;
+  private lengthRecovery: { key: string; count: number } | null = null;
 
   private assertGoalRepairTool(name: string, params: Record<string, unknown>): void {
     if (this.isGoalRepair && !allowsGoalRepairTool(name, params)) {
@@ -1133,6 +1135,7 @@ if(required.includes(key))candidates.set(key,attachment);
             beforePageTranslation: (request, id, signal) => resultHost!.preparePageTranslation(request, id, signal),
             canWrite: () => resultHost?.canWriteCurrentInput() ?? false,
             files: () => resultHost?.fileStore(),
+            renderImage: options?.renderImage,
             attachments: () => resultHost?.userAttachments() ?? [],
             memoryForValue: value => memoryRuntime?.memoryForValue(value),
             siteNotesFor: url => resultHost?.siteNotesFor(url) ?? Promise.resolve(null),
@@ -1158,7 +1161,7 @@ if(required.includes(key))candidates.set(key,attachment);
  return !!schema?.properties?.target; },
           })] : []),
           ...(sendOptions ? [createSendUserMessageTool(sendOptions)] : []),
-          ...(artifactStore ? [createArtifactsTool({ emit: event => callbacks.emit(event), store: artifactStore })] : []),
+          ...(artifactStore ? [createArtifactsTool({ emit: event => callbacks.emit(event), store: artifactStore, renderImage: options?.renderImage, modelSeesImages: () => resultHost?.modelSeesImages() ?? false })] : []),
           createAnswerUiGuideTool(() => productContext?.miniApps?.() ?? Promise.resolve(false)),
           createReadAttachmentTool(() => resultHost?.userAttachments() ?? [], file => resultHost?.downloadedOriginal(file), () => resultHost?.modelSeesImages() ?? false, name => earlierResultContent(resultHost?.session?.agent.state.messages, name)),
         ];
@@ -3477,6 +3480,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   }
 
   private handleAgentEndSettlement(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): void {
+    if (this.tryRecoverTruncatedTurn(event)) return;
     if (this.tryNudgeUnactedNarration(event)) return;
 
     const checkGoal = this.goalCheckEligible(event.messages);
@@ -3497,6 +3501,45 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     this.settleRun();
     this.finishAgentEnd(event);
     void this.checkFactsAfterDelivery(event);
+  }
+
+  private tryRecoverTruncatedTurn(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): boolean {
+    if (this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld() || lastAssistantError(event.messages)) return false;
+    if (lastAssistantStopReason(event.messages) !== "length") return false;
+    const runId = this.deliveryRunId();
+    const recoveryKey = runId ?? String(this.requestStartedAt);
+    const attempts = this.lengthRecovery?.key === recoveryKey ? this.lengthRecovery.count : 0;
+    const hasText = Boolean(finalAssistantText(event.messages));
+    const hasToolCall = lastAssistantHasToolCall(event.messages);
+
+    if (attempts >= 1 || this.isGoalRepair || this.isInRunGuard || !this.session) {
+      this.runTrace.record("length_truncation", { runId, action: "stopped", attempt: attempts + 1, hasText, hasToolCall });
+
+      return false;
+    }
+
+    this.lengthRecovery = { key: recoveryKey, count: attempts + 1 };
+    const guard = this.enterTransientPhase("in_run_guard");
+    const pending: WindDown = { phase: 'continuing', finish: () => this.finishAgentEnd(event), fallback: null };
+    this.windDown = pending;
+    this.callbacks.setStatus('running');
+    this.deliveredResultThisRun = false;
+    this.callbacks.emit({ kind: "notice", message: "回复较长，正在分段继续生成", progress: true });
+    this.runTrace.record("length_truncation", { runId, action: "continue", attempt: 1, hasText, hasToolCall });
+    const prompt = hasToolCall || !hasText
+      ? "Your previous turn hit the output length limit before finishing its tool call, so nothing from that call ran. Keep reasoning brief and execute the next step in smaller chunks (for multi-item HTML/images, render one item or use a compact template loop inside browser_run)."
+      : "Your previous reply was cut off by the output length limit. Continue cleanly from where it stopped without repeating earlier text, and keep the remainder concise.";
+    // WHY: pi-durable 把 stopReason=length 当作正常结束并丢弃未完整生成的工具调用；宿主仅自动追续 1 次，避免静默吞掉长任务或陷入死循环。
+    void this.session.prompt(prompt)
+      .catch(error => {
+        if (this.windDown === pending) {
+          this.windDown = { phase: 'settled' };
+          this.finishAgentEnd(event);
+        }
+        this.emitError(error);
+      }).finally(() => { this.exitTransientPhase("in_run_guard", guard); });
+
+    return true;
   }
 
   private tryNudgeUnactedNarration(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): boolean {
@@ -3543,7 +3586,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     if (continuation && !['RUNNING','VERIFYING'].includes(continuation.state)) return false;
     if (!this.session || !this.modelRuntime || !this.activeGoal) return false;
 
-    if (this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld() || lastAssistantError(messages)) return false;
+    if (this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld() || lastAssistantError(messages) || lastAssistantStopReason(messages) === "length") return false;
     const snapshot = this.conversationSnapshot();
 
     if (snapshot?.runId && this.savedOpenRun === snapshot.runId) return false;
@@ -4128,6 +4171,11 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           ? { provider: model.provider, modelId: model.id, runId, ...(model.provider === "custom" ? { endpointHash: createHash("sha256").update(model.baseUrl).digest("hex") } : {}) }
           : undefined;
         emit({ kind: "error", message: `${head}${errText}`, ...(modelConnection ? { modelConnection } : {}) });
+      } else if (lastAssistantStopReason(event.messages) === "length") {
+        emit({
+          kind: "notice",
+          message: "这次输出达到单次长度上限，内容可能不完整。你可以发「继续」，或让我拆成几步完成。",
+        });
       } else if (!this.deliveredResultThisRun && (this.explicitDelivery || runProducedNothing(event.messages))) {
         const lastAssistant = event.messages.filter(message => message.role === "assistant").at(-1);
 
@@ -4477,6 +4525,20 @@ function finalAssistantText(messages: ReadonlyArray<{ role: string; content?: un
 
   return last.content.filter((part): part is { type: "text"; text: string } => part?.type === "text" && typeof part.text === "string")
     .map(part => part.text).join("").trim();
+}
+
+function lastAssistantStopReason(messages: ReadonlyArray<{ role: string; stopReason?: unknown }>): string | null {
+  const last = [...messages].reverse().find(message => message.role === "assistant");
+
+  return typeof last?.stopReason === "string" ? last.stopReason : null;
+}
+
+function lastAssistantHasToolCall(messages: ReadonlyArray<{ role: string; content?: unknown }>): boolean {
+  const last = [...messages].reverse().find(message => message.role === "assistant");
+
+  if (!last || !Array.isArray(last.content)) return false;
+
+  return last.content.some(part => !!part && typeof part === "object" && (part as { type?: unknown }).type === "toolCall");
 }
 
 function failedModel(messages: ReadonlyArray<{ role: string; errorMessage?: string; provider?: string; model?: string }>): string | null {

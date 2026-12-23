@@ -212,7 +212,7 @@ export function antigravityProvider(value: unknown) {
   const models = (catalog?.models ?? []).map(({ id, name }): Model<"antigravity-acp"> => ({
     id, name, api: "antigravity-acp", provider: ANTIGRAVITY_ID, baseUrl: "",
     reasoning: false, input: catalog?.images ? ["text", "image"] : ["text"],
-    contextWindow: 128_000, maxTokens: 16_384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000, maxTokens: 65_536, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   }));
   return createProvider<"antigravity-acp">({
     id: ANTIGRAVITY_ID, name: "Antigravity", models,

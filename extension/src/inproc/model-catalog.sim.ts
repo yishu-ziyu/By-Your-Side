@@ -1,7 +1,45 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { customCatalogListing, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, readCustomCatalog, resolveOpenDesignListings } from "./shared.js";
 import { displayName, providerLabel } from "../sidepanel/models.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const { build } = createRequire(path.join(root, "extension/package.json"))("esbuild") as {
+  build: (options: Record<string, unknown>) => Promise<{ outputFiles: Array<{ text: string }> }>;
+};
+
+async function loadModelRuntime(): Promise<typeof import("./model-runtime.js")> {
+  const pi = path.join(root, "node_modules/@earendil-works");
+  const shims = path.join(root, "extension/src/inproc/shims");
+  const out = await build({
+    absWorkingDir: path.join(root, "extension"),
+    entryPoints: [path.join(root, "extension/src/inproc/model-runtime.ts")],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "browser",
+    target: "chrome120",
+    define: { "process.env": "{}" },
+    alias: {
+      "@earendil-works/pi-ai": path.join(pi, "pi-ai/dist"),
+      "@earendil-works/pi-agent-core": path.join(pi, "pi-agent-core/dist"),
+      ws: path.join(shims, "ws.ts"),
+      "node:crypto": path.join(shims, "node-crypto.ts"),
+      "node:fs": path.join(shims, "node-fs.ts"),
+      "node:fs/promises": path.join(shims, "node-fs.ts"),
+      fs: path.join(shims, "node-fs.ts"),
+      "fs/promises": path.join(shims, "node-fs.ts"),
+      "node:path": path.join(shims, "node-path.ts"),
+      "node:os": path.join(shims, "node-os.ts"),
+      "node:http": path.join(shims, "node-http.ts"),
+    },
+  });
+  const encoded = Buffer.from(out.outputFiles[0]!.text, "utf8").toString("base64");
+  return import(`data:text/javascript;base64,${encoded}`);
+}
 
 test("readCustomCatalog preserves friendly name and reasoning flag while supporting legacy entries", () => {
   const parsed = readCustomCatalog({
@@ -141,4 +179,73 @@ test("resolveOpenDesignListings attaches verified effort levels and heals legacy
   }, fallback);
   assert.deepEqual(stale[0]?.thinking, ["low", "high", "max"]);
   assert.equal(stale[1]?.images, true);
+});
+
+test("customCatalogListing and readCustomCatalog parse and preserve provider maxTokens fields", () => {
+  const fromCompletion = customCatalogListing({
+    id: "kimi-k3.2-flash",
+    context_length: 1_048_000,
+    max_completion_tokens: 131_072,
+    supports_reasoning: true,
+  });
+  assert.equal((fromCompletion as { maxTokens?: number } | undefined)?.maxTokens, 131_072);
+
+  const fromTopProvider = customCatalogListing({
+    id: "deepseek-v4.1-flash",
+    context_length: 1_048_000,
+    top_provider: { max_completion_tokens: 65_536 },
+  });
+  assert.equal((fromTopProvider as { maxTokens?: number } | undefined)?.maxTokens, 65_536);
+
+  const fromLimit = customCatalogListing({
+    id: "custom-limit",
+    limit: { context: 200_000, output: 48_000 },
+  });
+  assert.equal(fromLimit?.contextWindow, 200_000);
+  assert.equal((fromLimit as { maxTokens?: number } | undefined)?.maxTokens, 48_000);
+
+  const roundTrip = readCustomCatalog({
+    baseUrl: OPENDESIGN_BASE_URL,
+    models: [{ id: "kimi-k3.2-flash", contextWindow: 1_048_000, maxTokens: 131_072, reasoning: true }],
+  });
+  assert.equal((roundTrip?.models[0] as { maxTokens?: number } | undefined)?.maxTokens, 131_072);
+});
+
+test("createModelRuntime lifts hardcoded 16K cap for OpenDesign, reasoning custom/stepfun, and catalog maxTokens", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+
+  runtime.applyOpenDesignCatalog({
+    baseUrl: OPENDESIGN_BASE_URL,
+    models: [
+      { id: "kimi-k3.2-flash", contextWindow: 1_048_000, images: true, reasoning: true },
+      { id: "big-out", contextWindow: 1_048_000, maxTokens: 131_072, reasoning: true },
+      { id: "tiny-ctx", contextWindow: 8_192, maxTokens: 32_768 },
+    ],
+  });
+
+  const kimi = runtime.resolveModel({ provider: "opendesign", modelId: "kimi-k3.2-flash" });
+  assert.ok(kimi.maxTokens >= 65_536, `expected opendesign kimi maxTokens >= 65536, got ${kimi.maxTokens}`);
+
+  const big = runtime.resolveModel({ provider: "opendesign", modelId: "big-out" });
+  assert.equal(big.maxTokens, 131_072);
+
+  const tiny = runtime.resolveModel({ provider: "opendesign", modelId: "tiny-ctx" });
+  assert.equal(tiny.maxTokens, 8_192);
+
+  const stepfun = runtime.resolveModel({ provider: "stepfun", modelId: "step-3.7-flash" });
+  assert.ok(stepfun.maxTokens >= 32_768, `expected stepfun reasoning maxTokens >= 32768, got ${stepfun.maxTokens}`);
+
+  runtime.applyCustomCatalog({
+    baseUrl: "http://127.0.0.1:3425/v1",
+    models: [
+      { id: "qoder-cn/jmodel", contextWindow: 1_000_000, reasoning: true },
+      { id: "plain-small", contextWindow: 128_000 },
+    ],
+  });
+  const customReasoning = runtime.resolveModel({ provider: "custom", modelId: "qoder-cn/jmodel", baseUrl: "http://127.0.0.1:3425/v1" });
+  assert.ok(customReasoning.maxTokens >= 32_768, `expected custom reasoning maxTokens >= 32768, got ${customReasoning.maxTokens}`);
+
+  const customPlain = runtime.resolveModel({ provider: "custom", modelId: "plain-small", baseUrl: "http://127.0.0.1:3425/v1" });
+  assert.equal(customPlain.maxTokens, 16_384);
 });

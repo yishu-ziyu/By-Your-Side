@@ -12,12 +12,34 @@ const IMAGE_ARTIFACT_MAX_CHARS = 8_000_000;
 
 const FILENAME = /^[^/\\:*?"<>|.][^/\\:*?"<>|]{0,99}\.[A-Za-z0-9]{1,8}$/;
 
+export interface RenderImageRequest {
+  content: string;
+  width?: number;
+  height?: number;
+  scale?: number;
+}
+
+export interface RenderImageResult {
+  base64: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+export type ImageRenderer = (request: RenderImageRequest) => Promise<RenderImageResult>;
+
+export interface SaveImageOptions {
+  filename?: string;
+  deliver?: boolean;
+  at?: Date;
+}
+
 export interface ArtifactStore {
   get(filename: string): string | undefined;
   isImage(filename: string): boolean;
   names(): string[];
   save(filename: string, content: string, deliver?: boolean): { overwritten: boolean; shown: boolean };
-  saveImage(base64: string, at?: Date): { filename: string };
+  saveImage(base64: string, options?: Date | SaveImageOptions): { filename: string; overwritten: boolean; shown: boolean };
   delete(filename: string): boolean;
   flush?(): Promise<void>;
 }
@@ -98,20 +120,33 @@ export function createArtifactStore(emit: (event: AgentUiEvent) => void, persist
 
       return { overwritten, shown: shown.has(filename) };
     },
-    saveImage(base64, at = new Date()) {
-      if (!base64) throw new Error("截图是空的，没有交给用户。");
+    saveImage(base64, options) {
+      if (!base64) throw new Error("图片内容是空的，未保存。");
 
-      if (base64.length > IMAGE_ARTIFACT_MAX_CHARS) throw new Error(`截图过大（${base64.length} 字符，上限 ${IMAGE_ARTIFACT_MAX_CHARS}），没有交给用户。请改截可见区域或一块区域。`);
-      const stem = `截图-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
-      let filename = `${stem}.png`;
+      if (base64.length > IMAGE_ARTIFACT_MAX_CHARS) throw new Error(`图片过大（${base64.length} 字符，上限 ${IMAGE_ARTIFACT_MAX_CHARS}），未保存。请缩小画布尺寸或拆分内容。`);
+      const opts = options instanceof Date || options === undefined ? { at: options ?? new Date(), deliver: true } : options;
+      let filename: string;
 
-      for (let n = 2; files.has(filename); n += 1) filename = `${stem}-${n}.png`;
+      if (opts.filename !== undefined) {
+        filename = opts.filename.trim();
+        assertArtifactFilename(filename);
+        if (!/\.png$/i.test(filename)) throw new Error(`图片文件名必须以 .png 结尾：${JSON.stringify(filename)}。`);
+      } else {
+        const at = opts.at ?? new Date();
+        const stem = `截图-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
+        filename = `${stem}.png`;
+
+        for (let n = 2; files.has(filename); n += 1) filename = `${stem}-${n}.png`;
+      }
+
+      const overwritten = files.has(filename);
       files.set(filename, base64);
       images.add(filename);
-      shown.add(filename);
-      publish({ kind: "artifact", action: "saved", filename, content: base64, encoding: "base64" });
+      if (opts.deliver === true) shown.add(filename);
+      const isShown = shown.has(filename);
+      publish({ kind: "artifact", action: "saved", filename, content: base64, encoding: "base64" }, isShown);
 
-      return { filename };
+      return { filename, overwritten, shown: isShown };
     },
     delete(filename) {
       if (!files.delete(filename)) return false;
@@ -146,9 +181,50 @@ export function saveFileFromProgram(store: ArtifactStore, params: SaveFileParams
   return { filename, chars: content.length, lines, overwritten, shown };
 }
 
-type ArtifactsToolOptions = { emit: (event: AgentUiEvent) => void;  store?: ArtifactStore };
+export type RenderedImageReceipt = { filename: string; width: number; height: number; bytes: number; overwritten: boolean; shown: boolean };
 
-type Command = "create" | "update" | "rewrite" | "get" | "delete";
+const RENDER_IMAGE_PARAMS = Type.Object({
+  filename: Type.String(),
+  content: Type.String({ minLength: 1 }),
+  width: Type.Optional(Type.Number()),
+  height: Type.Optional(Type.Number()),
+  scale: Type.Optional(Type.Number()),
+  deliver: Type.Optional(Type.Boolean()),
+});
+
+export type RenderImageParams = Static<typeof RENDER_IMAGE_PARAMS>;
+
+export function isRenderImageParams(value: unknown): value is RenderImageParams {
+  return Check(RENDER_IMAGE_PARAMS, value);
+}
+
+export function rejectRenderImageParams(): never {
+  throw new Error("INVALID_ARGUMENT: renderImage 需要 {filename: 'xxx.png', content: 非空 HTML 或 SVG 字符串, width?: 数字, height?: 数字, scale?: 1–2, deliver?: 布尔}。");
+}
+
+export async function renderImageFromProgram(store: ArtifactStore, render: ImageRenderer, params: RenderImageParams): Promise<RenderedImageReceipt> {
+  const filename = params.filename.trim();
+  assertArtifactFilename(filename);
+  if (!/\.png$/i.test(filename)) throw new Error(`图片文件名必须以 .png 结尾：${JSON.stringify(filename)}。`);
+  const rendered = await render({
+    content: params.content,
+    ...(params.width !== undefined ? { width: params.width } : {}),
+    ...(params.height !== undefined ? { height: params.height } : {}),
+    ...(params.scale !== undefined ? { scale: params.scale } : {}),
+  });
+  const { overwritten, shown } = store.saveImage(rendered.base64, { filename, deliver: params.deliver === true });
+
+  return { filename, width: rendered.width, height: rendered.height, bytes: rendered.bytes, overwritten, shown };
+}
+
+type ArtifactsToolOptions = {
+  emit: (event: AgentUiEvent) => void;
+  store?: ArtifactStore;
+  renderImage?: ImageRenderer;
+  modelSeesImages?: () => boolean;
+};
+
+type Command = "create" | "update" | "rewrite" | "get" | "delete" | "render";
 
 export function createAnswerUiGuideTool(miniApps: () => Promise<boolean> = async () => false): ToolDefinition {
   return defineTool({
@@ -173,27 +249,93 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
       : `${verb} ${filename}（${content.length} 字符）。这是工作文件：用户看不到，侧栏没有卡片。要交给用户时用 rewrite 再存一次并带 deliver: true。`;
   };
 
+  const renderHint = opts.renderImage
+    ? " For visual cards, posters, whiteboard notes, diagrams, or slides that the user expects as images: use command \"render\" with a .png filename and compact offline HTML+CSS or SVG (defaults 1080×1350; zero scripts, zero network requests — inline CSS/SVG only). When you can view images, render returns the rendered PNG so you can inspect Card 1 visually before generating the rest; for a multi-card series (3+ cards), write ONE template function + compact JSON array and call browser.renderImage inside browser_run instead of repeating HTML/CSS boilerplate."
+    : "";
+
+  const executeRender = async (
+    filename: string,
+    params: { source?: string; content?: string; width?: number; height?: number; scale?: number; deliver?: boolean },
+  ) => {
+    if (!opts.renderImage) throw new Error("当前会话不支持图片渲染。");
+    if (!/\.png$/i.test(filename)) throw new Error(`render 的目标文件名必须以 .png 结尾：${JSON.stringify(filename)}。`);
+    let markup = typeof params.content === "string" && params.content.trim() ? params.content : undefined;
+
+    if (!markup && typeof params.source === "string" && params.source.trim()) {
+      const sourceName = params.source.trim();
+      const saved = store.get(sourceName);
+      if (saved === undefined) throw new Error(`找不到源文档 ${sourceName}。${listed()}`);
+      if (store.isImage(sourceName)) throw new Error(`${sourceName} 已经是图片，不能作为 render 的源文档。`);
+      markup = saved;
+    }
+    if (!markup) throw new Error("render 需要 content（HTML 或 SVG 代码）或 source（已保存的 .html/.svg 文件名）。");
+    const rendered = await opts.renderImage({
+      content: markup,
+      ...(params.width !== undefined ? { width: params.width } : {}),
+      ...(params.height !== undefined ? { height: params.height } : {}),
+      ...(params.scale !== undefined ? { scale: params.scale } : {}),
+    });
+    const { overwritten, shown } = store.saveImage(rendered.base64, { filename, deliver: params.deliver === true });
+    await store.flush?.();
+    const kb = Math.max(1, Math.round(rendered.bytes / 1024));
+    const note = shown
+      ? "侧栏已显示图片卡片，用户可查看大图和下载。"
+      : "当前为工作图片（用户看不到）；确认效果后带 deliver: true 再渲染即可交付。";
+    const summary = `${overwritten ? "已重新渲染" : "已渲染"} ${filename}（${rendered.width}×${rendered.height}，${kb} KB）。${note}`;
+
+    return {
+      content: opts.modelSeesImages?.()
+        ? [{ type: "text" as const, text: summary }, { type: "image" as const, data: rendered.base64, mimeType: "image/png" }]
+        : [{ type: "text" as const, text: summary }],
+      details: { filename, width: rendered.width, height: rendered.height, bytes: rendered.bytes, overwritten, shown },
+    };
+  };
+
   return defineTool({
     name: "artifacts",
     label: "Files for the user",
     description:
-      "Create text files the user can download from the side panel: .csv, .md, .txt, .json, .html, .svg, .js, .css. Use it when the user asks for a file, an export, a document, a table to download, or a small standalone tool that needs nothing from the open page, and set deliver: true on that save: only then the file appears as a card with download/open buttons. Without deliver the file is a working file (for example one you will upload with upload_file): saved and readable here, but the user does not see it. Files are sealed: they cannot read the open page or its captions or control its video, so do not promise that. An HTML card also has an opt-in in-conversation interactive preview in an isolated sandbox. HTML files run offline: external scripts, stylesheets, fonts, images and network requests are blocked, so inline all CSS and JavaScript, draw charts with inline SVG or canvas, and embed images as data: URLs. A clickable choice inside HTML may call window.parent.postMessage({sideagentResultChoice:1,label:'Route B'}, '*'); this only offers the user a button to put that text in their unsent input draft and never executes a browser action. Never claim a choice has been submitted until the user actually sends it. Commands: create (filename + content; fails if it exists), update (replace old_str with new_str; preferred for small edits), rewrite (replace the whole content), get (read it back), delete. Files live only in this conversation. For CSV include a header row. Do not retype large data you already obtained with tools (page or API extraction longer than a few thousand characters): build the file inside browser_run with browser.saveFile({filename, content}) instead; pass deliver: true there too when the user asked for the file; it lands in this same file list, and you can get or update it here afterwards. Binary formats (pdf, docx, xlsx) are not supported.",
+      "Create text files the user can download from the side panel: .csv, .md, .txt, .json, .html, .svg, .js, .css" +
+      (opts.renderImage ? ", or render HTML/SVG directly to .png image cards with command \"render\"." : ".") +
+      " Use it when the user asks for a file, an export, a document, a table to download, or a small standalone tool that needs nothing from the open page, and set deliver: true on that save: only then the file appears as a card with download/open buttons. Without deliver the file is a working file (for example one you will upload with upload_file): saved and readable here, but the user does not see it. Files are sealed: they cannot read the open page or its captions or control its video, so do not promise that. An HTML card also has an opt-in in-conversation interactive preview in an isolated sandbox. HTML files run offline: external scripts, stylesheets, fonts, images and network requests are blocked, so inline all CSS and JavaScript, draw charts with inline SVG or canvas, and embed images as data: URLs. A clickable choice inside HTML may call window.parent.postMessage({sideagentResultChoice:1,label:'Route B'}, '*'); this only offers the user a button to put that text in their unsent input draft and never executes a browser action. Never claim a choice has been submitted until the user actually sends it. Commands: create (filename + content; fails if it exists), update (replace old_str with new_str; preferred for small edits), rewrite (replace the whole content), get (read it back), delete" +
+      (opts.renderImage ? ", render (rasterize offline HTML/CSS or SVG from content or an existing source file into a .png image; overwrites if filename exists)." : ".") +
+      renderHint +
+      " Files live only in this conversation. For CSV include a header row. Do not retype large data you already obtained with tools (page or API extraction longer than a few thousand characters): build the file inside browser_run with browser.saveFile({filename, content}) instead; pass deliver: true there too when the user asked for the file; it lands in this same file list, and you can get or update it here afterwards. Binary formats (pdf, docx, xlsx) are not supported.",
     parameters: Type.Object({
-      command: Type.Unsafe<Command>(Type.String({ description: "create, update, rewrite, get or delete" })),
-      filename: Type.String({ description: "File name with extension, no folders, e.g. products.csv" }),
-      content: Type.Optional(Type.String({ description: "Full file content, for create and rewrite" })),
+      command: Type.Unsafe<Command>(Type.String({ description: opts.renderImage ? "create, update, rewrite, get, delete or render" : "create, update, rewrite, get or delete" })),
+      filename: Type.String({ description: "File name with extension, no folders, e.g. products.csv or card-01.png" }),
+      content: Type.Optional(Type.String({ description: "Full file content, for create, rewrite, or inline HTML/SVG for render" })),
+      ...(opts.renderImage ? {
+        source: Type.Optional(Type.String({ description: "For render: existing .html or .svg filename in this conversation to render instead of passing content" })),
+        width: Type.Optional(Type.Number({ description: "For render: canvas width in pixels (32–2400; defaults to 1080 or intrinsic SVG width)" })),
+        height: Type.Optional(Type.Number({ description: "For render: canvas height in pixels (32–2400; defaults to 1350 or intrinsic SVG height)" })),
+        scale: Type.Optional(Type.Number({ description: "For render: pixel scale factor (1–2, default 1)" })),
+      } : {}),
       old_str: Type.Optional(Type.String({ description: "Exact text to replace, for update" })),
       new_str: Type.Optional(Type.String({ description: "Replacement text, for update" })),
-      deliver: Type.Optional(Type.Boolean({ description: "true only when this file is what the user asked for (a file, export, download, table or tool to keep); it then shows as a card. Omit it for working files (e.g. a file you will upload with upload_file)." })),
+      deliver: Type.Optional(Type.Boolean({ description: "true only when this file is what the user asked for (a file, image card, export, download, table or tool to keep); it then shows as a card. Omit it for working files (e.g. a file you will upload with upload_file, or a draft image you want to inspect first)." })),
     }),
     execute: async (_id, params) => {
       const filename = String(params.filename ?? "").trim();
 
       assertArtifactFilename(filename);
 
+      if (params.command === "render") {
+        return executeRender(filename, params as { source?: string; content?: string; width?: number; height?: number; scale?: number; deliver?: boolean });
+      }
+
       if (store.isImage(filename) && params.command !== "delete" && params.command !== "create") {
-        if (params.command === "get") return { content: [{ type: "text" as const, text: `${filename} 是交给用户的截图，已在侧栏显示成图片；图片内容不能当文字读取。` }], details: undefined };
-        throw new Error(`${filename} 是截图图片，不能用 ${String(params.command)} 修改；需要新图请重新截图。`);
+        if (params.command === "get") {
+          const base64 = store.get(filename);
+          const msg = `${filename} 是图片文件，已在会话中保存；图片内容不能当文字读取。`;
+          return {
+            content: base64 && opts.modelSeesImages?.()
+              ? [{ type: "text" as const, text: msg }, { type: "image" as const, data: base64, mimeType: "image/png" }]
+              : [{ type: "text" as const, text: msg }],
+            details: undefined,
+          };
+        }
+        throw new Error(`${filename} 是图片文件，不能用 ${String(params.command)} 修改；需要更新请用 render 重新渲染。`);
       }
 
       const existing = store.get(filename);
@@ -230,7 +372,7 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
           text = `已删除 ${filename}。`;
           break;
         default:
-          throw new Error(`未知命令 ${String(params.command)}；可用 create、update、rewrite、get、delete。`);
+          throw new Error(`未知命令 ${String(params.command)}；可用 create、update、rewrite、get、delete${opts.renderImage ? "、render" : ""}。`);
       }
 
       await store.flush?.();

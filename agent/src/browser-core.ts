@@ -29,6 +29,6 @@ export { SiteNotesStore } from "./site-notes.js";
 
 export { LearnedOperationStore } from "./learned-operations.js";
 
-export type { ArtifactPersistence } from "./artifacts-tool.js";
+export type { ArtifactPersistence, ImageRenderer, RenderImageRequest, RenderImageResult } from "./artifacts-tool.js";
 
 export { SessionLog, type SessionLogPort } from "./session-log.js";

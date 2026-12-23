@@ -146,20 +146,34 @@ function credentialBaseUrl(credential: unknown): string | undefined {
   return trimmed || undefined;
 }
 
+const OPENDESIGN_DEFAULT_MAX_TOKENS = 65_536;
+const REASONING_DEFAULT_MAX_TOKENS = 32_768;
+const COMPAT_DEFAULT_MAX_TOKENS = 16_384;
+
+function resolvedCompatMaxTokens(providerId: string, contextWindow: number, catalogMaxTokens: number | undefined, reasoning: boolean): number {
+  const target = catalogMaxTokens
+    ?? (providerId === OPENDESIGN_PROVIDER_ID ? OPENDESIGN_DEFAULT_MAX_TOKENS
+      : reasoning ? REASONING_DEFAULT_MAX_TOKENS
+      : COMPAT_DEFAULT_MAX_TOKENS);
+
+  return Math.min(target, contextWindow);
+}
+
 function openAICompatible(id: string, name: string, baseUrl: string, listings: readonly (string | CustomCatalogModel)[]): CompatibleProvider {
   const models = listings.map((listing): Model<"openai-completions"> => {
-    const { id: modelId, name: catalogName, contextWindow, images, reasoning: catalogReasoning, thinking } = typeof listing === "string"
-      ? { id: listing, name: undefined, contextWindow: undefined, images: false, reasoning: undefined, thinking: undefined }
+    const { id: modelId, name: catalogName, contextWindow, maxTokens: catalogMaxTokens, images, reasoning: catalogReasoning, thinking } = typeof listing === "string"
+      ? { id: listing, name: undefined, contextWindow: undefined, maxTokens: undefined, images: false, reasoning: undefined, thinking: undefined }
       : listing;
     const qwenTemplate = id === CUSTOM_PROVIDER_ID && !thinking?.length && isCustomQwenThinkingModel(modelId);
     const reasoning = qwenTemplate || catalogReasoning === true || !!thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level));
     const thinkingLevelMap = thinking?.length ? listedThinkingMap(thinking) : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
-
-    return withMeasuredCapability({
+    const base = withMeasuredCapability({
       id: modelId, name: catalogName || modelId, api: "openai-completions", provider: id, baseUrl,
       reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}), ...(qwenTemplate ? { compat: { thinkingFormat: "qwen-chat-template" as const } } : {}),
-      input: images ? ["text", "image"] : ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: contextWindow ?? 128_000, maxTokens: 16_384,
+      input: images ? ["text", "image"] : ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: contextWindow ?? 128_000, maxTokens: COMPAT_DEFAULT_MAX_TOKENS,
     });
+
+    return { ...base, maxTokens: resolvedCompatMaxTokens(id, base.contextWindow, catalogMaxTokens, base.reasoning) };
   });
 
   const provider = createProvider({
