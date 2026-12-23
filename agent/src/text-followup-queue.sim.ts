@@ -218,6 +218,25 @@ test("ConversationManager: 用户中止首轮后，排队的文字追问被清�
   manager.dispose();
 });
 
+test("ConversationManager: 点停止后、助手还没真正停稳时发的下一句，停稳后照常回答", async () => {
+  const { manager, started, finishRun } = createConcurrentTextHarness();
+  await manager.ensureDefault();
+  const say = (requestId: string, text: string) => manager.handleMessage({
+    type: "task_action",
+    request: { requestId, conversationId: "default", source: "text", action: "start", expectedRunId: manager.getTaskProgress("default")?.runId ?? null, text },
+  });
+
+  await say("req-s1", "翻译这一页");
+  await say("req-s2", "停止前排的话");
+  await manager.handleMessage({ type: "abort", conversationId: "default" });
+  await say("req-s3", "停止后新发的话");
+  finishRun("default");
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.deepEqual(started.map((s) => s.text), ["翻译这一页", "停止后新发的话"], "停止前排的丢掉，停止后发的要执行");
+  manager.dispose();
+});
+
 test("TextFollowUpQueue: clear 递增 generation 且 prepend 保持队首顺序", () => {
   const q = new TextFollowUpQueue();
   const g0 = q.generation("c1");

@@ -1714,7 +1714,10 @@ return receipt;
       this.controlVersions.set(request.conversationId, (this.controlVersions.get(request.conversationId) ?? 0) + 1);
       this.queueTaskView(request.conversationId);
       if (entry.runtime.session.isStreaming()) entry.runtime.session.abort();
-      if (request.action === 'abort') this.progress.get(request.conversationId)!.abort();
+      if (request.action === 'abort') {
+        this.pendingTextFollowUps.clear(request.conversationId);
+        this.progress.get(request.conversationId)!.abort();
+      }
       await this.saveContinuation(request.conversationId);
       return { snapshot, receipt: { status: 'applied', runId: snapshot.runId ?? null, message: request.action === 'abort' ? '关注已停止，已有结果保留。' : '关注已暂停，等待你继续。' } };
     }
@@ -2625,7 +2628,7 @@ return true;}
     if (!this.connected || this.lifecycle === 'disposed' || this.drainingFollowUps.has(id)) return;
     const entry = this.entries.get(id);
     const snap = this.getTaskProgress(id);
-    if (!entry || !snap || snap.state === 'aborted') {
+    if (!entry || !snap) {
       this.pendingTextFollowUps.clear(id);
       return;
     }
@@ -2639,8 +2642,7 @@ return true;}
       this.lifecycle !== 'disposed' &&
       this.entries.has(id) &&
       this.pendingTextFollowUps.generation(id) === queueGen &&
-      (this.controlVersions.get(id) ?? 0) === controlVersion &&
-      this.getTaskProgress(id)?.state !== 'aborted';
+      (this.controlVersions.get(id) ?? 0) === controlVersion;
     this.drainingFollowUps.add(id);
     let shouldContinue = false;
     try {
