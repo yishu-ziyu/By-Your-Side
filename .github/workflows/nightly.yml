@@ -1,0 +1,58 @@
+name: Nightly
+# 北京时间每天 05:17。主线自上次通过后没变就不跑；没过会开一个 issue，修好后自动关掉。
+on:
+  schedule:
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+concurrency:
+  group: nightly
+permissions:
+  contents: read
+jobs:
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=$(gh run list --workflow nightly.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$passed" = "$GITHUB_SHA" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "主线自上次通过后没有改动，这次不跑。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+  browser:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    uses: ./.github/workflows/browser.yml
+  report:
+    needs: browser
+    if: always() && github.ref == 'refs/heads/main' && contains(fromJSON('["success", "failure"]'), needs.browser.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.browser.result }}
+          FAILED: ${{ needs.browser.outputs.failed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="每晚浏览器测试没过"
+          open=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ "$RESULT" = success ]; then
+            [ -z "$open" ] || gh issue close "$open" --comment "已恢复，全部通过：$RUN_URL"
+            exit 0
+          fi
+          body=$(printf '没过的测试：%s\n\n提交：%s\n运行记录和截图：%s\n' "${FAILED:-没有跑起来}" "$GITHUB_SHA" "$RUN_URL")
+          if [ -n "$open" ]; then gh issue comment "$open" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

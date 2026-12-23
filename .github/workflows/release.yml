@@ -5,10 +5,16 @@ on:
       - 'v*'
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
+  # 真浏览器测试全部通过才打包发布。
+  browser:
+    uses: ./.github/workflows/browser.yml
   release:
+    needs: browser
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
