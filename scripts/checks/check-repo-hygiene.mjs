@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkRoster } from "../acceptance/promises.mjs";
 
 const defaultRepo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -271,7 +272,7 @@ export function runRepoHygiene(repo = defaultRepo) {
     .map((line) => line.trim())
     .filter(Boolean);
 
-  const violations = [...checkTrackedPaths(tracked)];
+  const violations = [...checkTrackedPaths(tracked), ...checkRoster(tracked)];
 
   for (const file of tracked) {
     if (file.endsWith(".sim.ts")) {

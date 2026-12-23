@@ -11,7 +11,7 @@ const assets = join(here, "dev-atlas");
 const port = Number(process.env.BYS_ATLAS_PORT ?? 43187);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("交互地图端口无效");
 export const atlasURL = `http://127.0.0.1:${port}/`;
-const names = { "open-in-front": "打开目标页面", "panel-send-confirm": "发送前确认", "file-attachments": "附上文件再发送", "answer-ui": "回答中的小工具", "composer-expand": "展开输入区", "error-recovery": "失败后继续", handoff: "接管与交还", "pay-stop": "付款前停下", "readback-privacy": "读取时保护隐私", "restart-resume": "重启后继续", "retry-after-unknown": "结果不明时重试", "self-use-isolation": "用户操作时让行", "sidebar-interaction": "侧栏对话", "site-hint": "理解网站操作提示", "snapshot-privacy": "页面快照保护隐私", "target-gone": "目标页面已关闭" };
+const names = { "open-in-front": "打开目标页面", "panel-send-confirm": "发送前确认", "file-attachments": "附上文件再发送", "composer-expand": "展开输入区", "error-recovery": "失败后继续", handoff: "接管与交还", "pay-stop": "付款前停下", "readback-privacy": "读取时保护隐私", "restart-resume": "重启后继续", "retry-after-unknown": "结果不明时重试", "sidebar-interaction": "侧栏对话", "snapshot-privacy": "页面快照保护隐私", "target-gone": "目标页面已关闭" };
 const labels = { "a-panel": "开始状态", "d-panel": "完成后的侧栏", "a-composer": "附加文件", "b-sent-folded": "发送后收起", "b-sent": "发送后的内容", "c-quick": "快捷输入", "p1-panel-waiting": "等待确认", "p1-panel-done": "发送完成", "p2-panel-card": "页面确认卡", "p4-panel-reopened": "重开侧栏", "p4-panel-replay": "回看结果", "p6-other-conversation": "切换会话", "p6-other-task-row": "找到原任务", overview: "录屏总览" };
 const sha = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 const revision = s => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);

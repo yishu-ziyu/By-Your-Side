@@ -13,6 +13,7 @@ import {
   checkTrackedPaths,
 } from "./check-repo-hygiene.mjs";
 import { DEFAULT_SIM_GLOBS, buildSimNodeArgs } from "./run-sim.mjs";
+import { CASES, MAX_CASES, checkRoster } from "../acceptance/promises.mjs";
 
 describe("check-boundaries: 5 extension surfaces and single-file zero-dep connector", () => {
   it("allows shared contracts and privileged ProviderAuth imports while blocking cross-surface and content leaks", async () => {
@@ -199,6 +200,24 @@ describe("check-style-tokens and check-motion-tokens: tight ratchets and exempti
     );
     assert.equal(bad.length, 2);
     assert.equal(verifyMotionTokenDefinitions(":root {}", "").length > 0, true);
+  });
+});
+
+describe("browser case roster: one in, one out", () => {
+  const dir = "scripts/acceptance/real-path";
+  const promises = { "发送前要用户点头": ["send-confirm"], "停得下来": ["handoff"] };
+  const listed = [`${dir}/send-confirm.mts`, `${dir}/handoff.mts`, `${dir}/harness.mts`];
+
+  it("accepts listed cases and support files", () => {
+    assert.deepEqual(checkRoster(listed, promises, 2), []);
+    assert.equal(CASES.length <= MAX_CASES, true);
+  });
+
+  it("rejects a case that guards no promise, a missing file, a duplicate and going over the cap", () => {
+    assert.match(checkRoster([...listed, `${dir}/fix-typo-once.mts`], promises, 2).join(), /fix-typo-once\.mts: guards none/);
+    assert.match(checkRoster(listed.slice(1), promises, 2).join(), /"send-confirm" has no file/);
+    assert.match(checkRoster(listed, { ...promises, again: ["handoff"] }, 3).join(), /listed twice/);
+    assert.match(checkRoster(listed, promises, 1).join(), /exceed the cap of 1/);
   });
 });
 

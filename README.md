@@ -242,7 +242,7 @@ See [`PRIVACY.md`](./PRIVACY.md) for the full user data and privacy policy (Chin
 | [`scripts/checks/`](./scripts/checks) | Architecture boundary, complexity, zero-comment, UI style/motion token, copy, and contributor checks |
 | [`scripts/formal/`](./scripts/formal) | Quint formal state models (`page-control.qnt`, `send-confirm.qnt`) for cancellation, takeover, and confirmation invariants |
 | [`scripts/acceptance/`](./scripts/acceptance) | Real-extension end-to-end acceptance runner in isolated Chrome instances |
-| [`eval/`](./eval) & [`scripts/gym/`](./scripts/gym) | Benchmark task suites (`tasks.jsonl`, `duplex.jsonl`, `tasks/browser-perf-replay.json`) and evaluation harnesses |
+| [`eval/`](./eval) | Benchmark task suites (`tasks.jsonl`, `duplex.jsonl`, `tasks/browser-perf-replay.json`) and evaluation harnesses |
 
 ### Common Commands
 
@@ -277,7 +277,7 @@ npm run lab -- env
 
 # Run headless real-extension smoke test or a specific acceptance case
 npm run smoke
-npm run lab -- case security-fetch security-mini-apps security-content
+npm run lab -- case security-fetch-isolation security-mini-apps security-content
 
 # Reload the extension in a running development browser
 npm run reload:ext

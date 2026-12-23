@@ -1,34 +1,31 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, open, readFile, readdir, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { REPO } from "./harness.mts";
-import { CORE_CASES, PR_CASES, SKIP_FILES as SKIP } from "../nodes.mts";
+import { PR_CASES } from "../nodes.mts";
+import { CASES } from "../promises.mjs";
 
 const HERE = join(REPO, "scripts/acceptance/real-path");
 
-const CORE = process.argv.includes("--pr") ? PR_CASES : CORE_CASES;
-
-const core = process.argv.includes("--core") || process.argv.includes("--pr");
+const pr = process.argv.includes("--pr");
 
 const onlyArg = process.argv.find((arg) => arg.startsWith("--only="));
 
-const only = core ? new Set(CORE) : onlyArg ? new Set(onlyArg.slice("--only=".length).split(",")) : null;
+const only = pr ? new Set(PR_CASES) : onlyArg ? new Set(onlyArg.slice("--only=".length).split(",")) : null;
 
-const cases = (await readdir(HERE))
-  .filter((file) => file.endsWith(".mts") && !SKIP.has(file))
-  .map((file) => file.replace(/\.mts$/, ""))
-  .sort();
+const cases = [...new Set([...CASES, ...(only ?? [])])].sort();
 
-const missing = only ? [...only].filter((name) => !cases.includes(name)) : [];
+const missing = cases.filter((name) => !existsSync(join(HERE, `${name}.mts`)));
 
 const jobsArg = process.argv.find((arg) => arg.startsWith("--jobs="));
 const JOBS = 2;
 const jobs = Math.max(1, Number(jobsArg?.slice("--jobs=".length)) || JOBS);
 
 if (missing.length) {
-  console.error(`核心用例不存在：${missing.join("、")}`);
+  console.error(`用例不存在：${missing.join("、")}`);
   process.exit(1);
 }
 
@@ -100,10 +97,10 @@ const summary = {
   logDir,
   selectedCases: only ? [...only].sort() : cases,
   buildSha256: createHash("sha256").update(await readFile(join(dist, "background.js"))).digest("hex"),
-  runKind: core ? "core" : only ? "filtered" : "full",
+  runKind: pr ? "pr" : only ? "filtered" : "full",
   jobs,
   wallSeconds: Math.round((Date.now() - suiteStarted) / 1000),
-  ok: (core || !only) && results.every((row) => row.status !== "fail") && results.some((row) => row.status === "pass"),
+  ok: (pr || !only) && results.every((row) => row.status !== "fail") && results.some((row) => row.status === "pass"),
   results,
 };
 

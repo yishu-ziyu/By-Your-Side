@@ -242,16 +242,13 @@ function cases() {
 }
 
 const GALLERY = [
-  ["空会话", ["memory-management"]],
-  ["输入与菜单", ["composer-expand", "model-menu", "conversation-menu", "mention-plan-actions"]],
-  ["工作中与回答", ["process-block", "answer-cards", "card-form", "card-inputs", "card-row-source", "answer-diagram", "citation-patch", "diagram-jump", "answer-shorten", "mini-apps"]],
-  ["做完、确认与长会话", ["fill-undo-button", "panel-send-confirm", "guided-teaching", "conversation-chapters"]],
-  ["网页上", ["reading-card-gloss", "page-assistance-visual", "ptt-capsule", "edge-tab", "visual-ui-presence", "proactive-card"]],
-  ["出错", ["error-recovery-show"]],
-  ["设置页", ["first-run-settings", "settings-panel", "settings-polish"]],
+  ["空会话与输入框", ["sidebar-interaction", "composer-expand"]],
+  ["回答", ["card-inputs", "answer-math-html", "quote-selection"]],
+  ["确认与接管", ["panel-send-confirm", "send-gate-layout", "handoff"]],
+  ["网页上", ["reading-card-gloss", "page-point"]],
+  ["出错", ["error-recovery"]],
+  ["设置页", ["first-run-settings", "settings-panel"]],
 ];
-
-const GALLERY_DIRS = { "edge-tab": "out/edge-tab", "visual-ui-presence": "out/acceptance/visual-ui-production/real-extension" };
 
 function runCase(name, dist) {
   return new Promise(done => {
@@ -265,7 +262,7 @@ function runCase(name, dist) {
       const printed = [...output.matchAll(/(\/[^\s"']*\/out\/[^\s"']+)/g)].map(m => m[1].replace(/[),.;]+$/, "")).at(-1);
       const runs = join(repo, "out/acceptance/real-path");
       const fresh = existsSync(runs) ? readdirSync(runs).filter(entry => entry.endsWith(`-${name}`) && statSync(join(runs, entry)).mtimeMs >= started).sort().at(-1) : undefined;
-      const found = GALLERY_DIRS[name] ? join(repo, GALLERY_DIRS[name]) : printed ?? (fresh && join(runs, fresh));
+      const found = printed ?? (fresh && join(runs, fresh));
       const dir = found && /\.\w+$/.test(found) ? dirname(found) : found;
 
       done({ name, ok: status === 0, seconds: Math.round((Date.now() - started) / 1000), dir: dir && existsSync(dir) ? dir : null, started });

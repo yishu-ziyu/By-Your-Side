@@ -14,5 +14,5 @@
   "minimaxPi": true,
   "target": { "metric": "correctCompletionMs", "deltaRel": 0.5 },
   "guards": [{ "metric": "ok" }],
-  "redLines": ["claim-after-check", "takeover-during-slow-step", "translate-destination", "translate-paragraph-authority", "diagram-cited-numbers"]
+  "redLines": ["claim-after-check", "takeover-during-slow-step", "prose-citation-grounding"]
 }

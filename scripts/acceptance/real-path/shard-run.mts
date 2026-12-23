@@ -1,29 +1,26 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { REPO } from "./harness.mts";
-import { CORE_CASES as CORE, NODES, SKIP_FILES as SKIP, SSH_OPTS, type Node } from "../nodes.mts";
+import { NODES, SSH_OPTS, type Node } from "../nodes.mts";
+import { CASES } from "../promises.mjs";
 
 const HERE = join(REPO, "scripts/acceptance/real-path");
 const OUT = join(REPO, "out/acceptance/real-path");
 
 const argv = process.argv.slice(2);
 const prepare = argv.includes("--prepare");
-const coreOnly = argv.includes("--core");
 const onlyArg = argv.find((a) => a.startsWith("--only="));
 const skipArg = argv.find((a) => a.startsWith("--skip="));
 const skips = new Set((skipArg?.slice("--skip=".length) ?? "").split(",").filter(Boolean));
 
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 
-const allCases = (await readdir(HERE))
-  .filter((f) => f.endsWith(".mts") && !SKIP.has(f))
-  .map((f) => f.replace(/\.mts$/, ""))
-  .sort();
+const allCases = [...CASES].sort();
 
-const wanted = coreOnly ? CORE : onlyArg ? onlyArg.slice("--only=".length).split(",") : allCases;
+const wanted = onlyArg ? onlyArg.slice("--only=".length).split(",") : allCases;
 const unknown = wanted.filter((n) => !allCases.includes(n));
 if (unknown.length) {
   console.error(`用例不存在：${unknown.join("、")}`);

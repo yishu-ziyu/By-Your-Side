@@ -64,17 +64,7 @@ export const NODES: Node[] = BASE_NODES.map((node) => ({
 export const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ConnectionAttempts=3",
   "-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/bys-ssh-%C", "-o", "ControlPersist=120"];
 
-export const SKIP_FILES = new Set(["harness.mts", "inproc-config.mts", "scripted-model.mts", "recording.mts", "run-all.mts", "shard-run.mts", "background-tab-input.mts", "attention-cues.mts", "learned-operations-live.mts", "occluded-window-click.mts", "write-readback-live.mts"]);
-
 export const PR_CASES = [
   "sidebar-interaction", "composer-expand", "handoff", "panel-send-confirm", "pay-stop", "error-recovery", "retry-after-unknown",
-  "target-gone", "restart-resume", "file-attachments", "self-use-isolation", "snapshot-privacy", "readback-privacy", "open-in-front", "site-hint", "answer-ui",
-];
-
-export const CORE_CASES = [
-  "sidebar-interaction", "composer-expand", "script-friction", "target-gone", "pdf-download", "memory-used-line",
-  "session-durability", "error-recovery", "model-failover", "claim-after-check", "refill-after-check", "readback-privacy", "snapshot-privacy",
-  "send-confirm", "panel-send-confirm", "pay-stop", "handoff", "takeover-during-slow-step", "answer-straight", "retry-after-unknown", "site-hint", "panel-tidy", "keep-foreground", "navigate-wait",
-  "program-long-wait", "held-tab-explicit-request", "double-click-new-tab", "reading-correction", "http-page-select", "reading-card-after-reinject", "click-blocked-reason", "settle-after-requests", "slot-yields-to-new-task", "history-prefix", "program-receipt", "process-block", "wait-inline-timer", "overflow-retry",
-  "restart-resume", "file-attachments", "self-use-isolation", "tab-id-hidden", "open-in-front", "video-captions", "quiet-background-tabs", "mermaid-diagram", "caveat-not-unfinished", "stream-stall-retry", "network-before-recording", "mini-apps-setting", "goal-continue-budget", "run-clock", "check-window-card", "long-source-answer",
+  "target-gone", "restart-resume", "file-attachments", "snapshot-privacy", "readback-privacy", "open-in-front",
 ];

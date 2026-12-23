@@ -239,8 +239,8 @@ sequenceDiagram
 | [`shared/`](./shared) | 宿主无关通信协议、`ControlGate`、工具副作用分级、请求确认分类与日志脱敏 |
 | [`scripts/checks/`](./scripts/checks) | 架构边界、复杂度、无注释规范、样式/动效 Token、界面用词与贡献者白名单检查 |
 | [`scripts/formal/`](./scripts/formal) | 取消、接管与发送确认的 Quint 形式化状态模型（`page-control.qnt`、`send-confirm.qnt`） |
-| [`scripts/acceptance/`](./scripts/acceptance) | 隔离 Chrome 实例下的真实扩展端到端验收用例 |
-| [`eval/`](./eval) 与 [`scripts/gym/`](./scripts/gym) | 任务评测集（`tasks.jsonl`、`duplex.jsonl`、`tasks/browser-perf-replay.json`）与评测运行器 |
+| [`scripts/acceptance/`](./scripts/acceptance) | 隔离 Chrome 实例下的真实扩展端到端验收用例，清单与上限见 [`promises.mjs`](./scripts/acceptance/promises.mjs) |
+| [`eval/`](./eval) | 任务评测集（`tasks.jsonl`、`duplex.jsonl`、`tasks/browser-perf-replay.json`）与评测运行器 |
 
 ### 常用命令
 
@@ -275,7 +275,7 @@ npm run lab -- env
 
 # 运行无头真实扩展冒烟测试或指定安全验收用例
 npm run smoke
-npm run lab -- case security-fetch security-mini-apps security-content
+npm run lab -- case security-fetch-isolation security-mini-apps security-content
 
 # 在开发浏览器中热重载扩展
 npm run reload:ext
