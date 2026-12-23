@@ -72,6 +72,7 @@ const model = await startScriptedModel([
   if (payload.messages?.some(m => m.role === "system" && typeof m.content === "string" && m.content.startsWith("Translate the supplied webpage text"))) await holdTranslation;
 });
 const rp = await launchRealPath({ chromeArgs: ["--host-resolver-rules=MAP plain-site.test 127.0.0.1", "--no-proxy-server"] });
+let panel = "";
 const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
 const check = (name: string, pass: boolean, actual: Json) => {
   checks.push({ name, pass, actual }); console.log(pass ? "PASS" : "FAIL", name, JSON.stringify(actual));
@@ -80,7 +81,7 @@ try {
   const work = await rp.attach((await rp.targets()).find(t => t.url === "about:blank")!.targetId);
   await rp.cdp.send("Page.navigate", { url }, work);
   await until(async () => await rp.evaluate(work, 'document.querySelectorAll("p").length === 5'), 15000, "练习页就绪");
-  const panel = await rp.attach(await rp.openSidePanel());
+  panel = await rp.attach(await rp.openSidePanel());
   await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify({ inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } })}).then(() => true)`);
   const ready = 'document.querySelector("#conversation-new")?.disabled === false && document.querySelector("#send-btn")?.disabled === false && !document.querySelector("#status-pill")?.classList.contains("running")';
   await until(async () => await rp.evaluate(panel, ready), 60000, "侧栏就绪");
@@ -169,7 +170,14 @@ try {
     await send("还原网页原文");
     await until(async () => await rp.evaluate(work, "document.querySelector('article').outerHTML") === letterless, 15000, "还原无字母译文原文");
   }
-} catch (error) { check("流程完成", false, String(error)); } finally {
+} catch (error) {
+  check("流程完成", false, String(error));
+  if (panel) {
+    await rp.screenshot(panel, join(out, "failure.png")).catch(() => {});
+    console.log("失败时侧栏", JSON.stringify(await rp.evaluate(panel, '({ text: document.body.innerText.slice(-900), input: document.querySelector("#input")?.value, stopping: document.querySelector("#send-btn")?.classList.contains("stopping"), running: document.querySelector("#status-pill")?.className })').catch(String)));
+    console.log("模型请求", JSON.stringify(model.requests.slice(-8)));
+  }
+} finally {
   release();
   await writeFile(join(out, "result.json"), JSON.stringify({ checks, passed: checks.length > 0 && checks.every(c => c.pass) }, null, 2));
   await rp.close(); await rp.remove(); await model.close(); await new Promise<void>(resolve => server.close(() => resolve()));
