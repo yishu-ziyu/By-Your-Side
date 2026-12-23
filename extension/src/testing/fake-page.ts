@@ -1,0 +1,136 @@
+type Rect = readonly [left: number, top: number, width: number, height: number];
+type Props = { rect?: Rect; style?: Record<string, string>; [attribute: string]: unknown };
+
+const NO_BOX: Rect = [0, 0, 0, 0];
+const DEFAULT_STYLE = { display: "block", visibility: "visible", opacity: "1", position: "static", overflowX: "visible", overflowY: "visible", clip: "auto", clipPath: "none" };
+
+export class FakeText {
+  readonly nodeType = 3;
+  parentElement: FakeElement | null = null;
+  constructor(readonly textContent: string) {}
+}
+
+export class FakeElement {
+  readonly nodeType = 1;
+  readonly tagName: string;
+  readonly attributes = new Map<string, string>();
+  readonly computed: Record<string, string>;
+  readonly style = { cssText: "", display: "" };
+  parentElement: FakeElement | null = null;
+  childNodes: Array<FakeElement | FakeText> = [];
+  rect: Rect;
+  textRect?: Rect;
+  shadowRoot = null;
+  tabIndex = -1;
+  offsetWidth = 110;
+  offsetHeight = 26;
+  isConnected = true;
+
+  constructor(tag: string, props: Props = {}, children: Array<FakeElement | string> = []) {
+    this.tagName = tag.toUpperCase();
+    const { rect, style, ...attributes } = props;
+    this.computed = { ...DEFAULT_STYLE, ...style };
+    this.rect = this.computed.display === "contents" ? NO_BOX : rect ?? [0, 0, 100, 20];
+    for (const [name, value] of Object.entries(attributes)) this.setAttribute(name, String(value));
+    for (const child of children) this.appendChild(child);
+  }
+
+  get id() { return this.getAttribute("id") ?? ""; }
+  get isContentEditable(): boolean { return this.getAttribute("contenteditable") === "true" || !!this.parentElement?.isContentEditable; }
+  get children() { return this.childNodes.filter((node): node is FakeElement => node instanceof FakeElement); }
+  get textContent(): string { return this.childNodes.map(node => node.textContent).join(""); }
+  set textContent(text: string) { this.childNodes = []; this.appendChild(text); }
+  get innerText(): string { return this.textContent; }
+
+  appendChild(child: FakeElement | string) {
+    const node = typeof child === "string" ? new FakeText(child) : child;
+    node.parentElement = this;
+    this.childNodes.push(node);
+    return node;
+  }
+
+  remove() { if (this.parentElement) this.parentElement.childNodes = this.parentElement.childNodes.filter(node => node !== this); this.parentElement = null; this.isConnected = false; }
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  getRootNode() { return globalThis.document; }
+  getClientRects() { return this.rect[2] > 0 && this.rect[3] > 0 ? [this.getBoundingClientRect()] : []; }
+  getBoundingClientRect() { const [left, top, width, height] = this.rect; return { left, top, width, height, x: left, y: top, right: left + width, bottom: top + height }; }
+  scrollIntoView() {}
+
+  checkVisibility() {
+    if (this.computed.display === "contents") return false;
+    for (let el: FakeElement | null = this; el; el = el.parentElement) if (el.computed.display === "none" || el.computed.opacity === "0") return false;
+    return this.computed.visibility === "visible";
+  }
+
+  matches(selector: string): boolean {
+    return selector.split(",").some(part => {
+      const parsed = /^([a-z0-9]*|\*)(?:#([\w-]+))?((?:\[[^\]]+\])*)$/i.exec(part.trim());
+      if (!parsed) throw new Error("测试页不认识选择器：" + part);
+      const [, tag, id, conditions = ""] = parsed;
+      if (tag && tag !== "*" && tag.toUpperCase() !== this.tagName) return false;
+      if (id && id !== this.id) return false;
+      return [...conditions.matchAll(/\[([\w-]+)(?:(\*?=)"?([^"\]]*?)"?( i)?)?\]/g)].every(([, name = "", operator, wanted = "", fold]) => {
+        const own = this.getAttribute(name);
+        if (own === null) return false;
+        const [left, right] = fold ? [own.toLowerCase(), wanted.toLowerCase()] : [own, wanted];
+        return !operator || (operator === "=" ? left === right : left.includes(right));
+      });
+    });
+  }
+
+  closest(selector: string): FakeElement | null {
+    for (let el: FakeElement | null = this; el; el = el.parentElement) if (el.matches(selector)) return el;
+    return null;
+  }
+
+  contains(other: FakeElement | null): boolean {
+    for (let el = other; el; el = el.parentElement) if (el === this) return true;
+    return false;
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+
+  querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
+}
+
+export const h = (tag: string, props?: Props, ...children: Array<FakeElement | string>) => new FakeElement(tag, props, children);
+export const contents = (...children: Array<FakeElement | string>) => h("div", { style: { display: "contents" } }, ...children);
+
+export function installFakePage(body: FakeElement, options: { title?: string; active?: FakeElement; width?: number; height?: number } = {}) {
+  const { width = 900, height = 700 } = options;
+  const html = h("html", { rect: [0, 0, width, height] }, body);
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const at = (el: FakeElement, x: number, y: number): FakeElement | null => {
+    for (const child of [...el.children].reverse()) { const hit = at(child, x, y); if (hit) return hit; }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom && !el.getAttribute("data-sideagent-overlay") ? el : null;
+  };
+  const document = {
+    title: options.title ?? "", body, documentElement: html, activeElement: options.active ?? body,
+    querySelector: (selector: string) => html.querySelector(selector),
+    querySelectorAll: (selector: string) => html.querySelectorAll(selector),
+    elementFromPoint: (x: number, y: number) => at(html, x, y),
+    createElement: (tag: string) => h(tag),
+    createRange: () => {
+      let rect: Rect = NO_BOX;
+      return { selectNodeContents: (text: FakeText) => { rect = text.parentElement?.textRect ?? text.parentElement?.rect ?? NO_BOX; }, getBoundingClientRect: () => h("span", { rect }).getBoundingClientRect() };
+    },
+  };
+  const page = {
+    document, Element: FakeElement, HTMLElement: FakeElement, ShadowRoot: class {}, CSS: { escape: (text: string) => text },
+    getComputedStyle: (el: FakeElement) => el.computed,
+    innerWidth: width, innerHeight: height, scrollX: 0, scrollY: 0,
+    addEventListener: (type: string, listener: (event: unknown) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)); },
+    removeEventListener: (type: string, listener: (event: unknown) => void) => { listeners.get(type)?.delete(listener); },
+    requestAnimationFrame: (run: () => void) => setTimeout(run, 0),
+  };
+  Object.assign(globalThis, page, { window: globalThis });
+  return {
+    resize: (nextWidth: number, nextHeight: number) => Object.assign(globalThis, { innerWidth: nextWidth, innerHeight: nextHeight }),
+    fire: (type: string) => { for (const listener of [...listeners.get(type) ?? []]) listener({ type }); },
+    listening: () => [...listeners.values()].reduce((sum, set) => sum + set.size, 0),
+  };
+}

@@ -2,7 +2,15 @@ import { OVERLAY_ATTR, OVERLAY_KIND_PAY_STOP } from "../shared/overlay.js";
 import { bringForwardForUser } from "./foreground.js";
 import type { HeldReason } from "../../../shared/protocol.js";
 
-function showPayStop(attr: string, kind: string, label: string, x: number, y: number): void {
+type PayStopWindow = Window & { __sideagentPayStop?: Element | null };
+
+// WHY: 切到前台后网页会变窄，原坐标可能指向别处；切之前先记住按钮本身。
+function rememberPayButton(x: number, y: number): void {
+  const target = document.elementFromPoint(x, y);
+  (window as PayStopWindow).__sideagentPayStop = target?.closest('button,[role="button"],input[type="submit"],input[type="button"],a') ?? target;
+}
+
+function showPayStop(attr: string, kind: string, label: string): void {
   document.querySelectorAll(`[${attr}="${kind}"]`).forEach(node => node.remove());
   const host = document.createElement("div");
   host.setAttribute(attr, kind);
@@ -17,10 +25,10 @@ button:focus-visible{outline:2px solid #0a84ff;outline-offset:2px}
 </style><div class="cap" role="status"><span class="say"></span><button type="button">知道了</button></div>`;
   root.querySelector(".say")!.textContent = `${location.host} · 「${label.trim()}」 这一步要你自己点`;
 
-  const target = document.elementFromPoint(x, y);
-  const button = target?.closest('button,[role="button"],input[type="submit"],input[type="button"],a') ?? target;
+  const button = (window as PayStopWindow).__sideagentPayStop;
+  delete (window as PayStopWindow).__sideagentPayStop;
 
-  if (button) {
+  if (button?.isConnected) {
     const r = button.getBoundingClientRect();
     const ring = document.createElement("div");
     ring.className = "ring";
@@ -38,10 +46,12 @@ export const payStopText = (label: string) =>
   "If the page shows the amount, the merchant or the payment method, tell the user; then stop.";
 
 export async function showPayStopOnPage(tabId: number, label: string, x: number, y: number): Promise<void> {
+  const page = { target: { tabId, frameIds: [0] }, world: "ISOLATED" as const };
+  await chrome.scripting.executeScript({ ...page, func: rememberPayButton, args: [x, y] }).catch(() => {});
   await bringForwardForUser(tabId, "pay_stop");
 
   try {
-    await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "ISOLATED", func: showPayStop, args: [OVERLAY_ATTR, OVERLAY_KIND_PAY_STOP, label, x, y] });
+    await chrome.scripting.executeScript({ ...page, func: showPayStop, args: [OVERLAY_ATTR, OVERLAY_KIND_PAY_STOP, label] });
   } catch {  }
 }
 

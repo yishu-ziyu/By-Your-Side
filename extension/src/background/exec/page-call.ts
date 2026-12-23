@@ -233,6 +233,15 @@ export async function callDomOp<Result>(
   return unwrapDomEnvelope<Result>(envelope);
 }
 
+// WHY: Chrome 的 executeScript 见到 undefined 参数会整次拒绝，脚本不执行。末尾省略的可选参数本来就等于没传，去掉即可；中间的照旧报错。
+function withoutTrailingUndefined<Args extends unknown[]>(args: Args): Args {
+  let end = args.length;
+
+  while (end > 0 && args[end - 1] === undefined) end -= 1;
+
+  return (end === args.length ? args : args.slice(0, end)) as Args;
+}
+
 export async function readDom<Args extends unknown[], Result>(
   tabId: number,
   func: (...args: Args) => Result,
@@ -250,7 +259,7 @@ export async function readDom<Args extends unknown[], Result>(
       target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
       world: "ISOLATED",
       func,
-      args,
+      args: withoutTrailingUndefined(args),
     });
     const first = results[0];
 
@@ -283,7 +292,7 @@ export async function callDom<Args extends unknown[], Result>(
     target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
     world: "ISOLATED",
     func,
-    args,
+    args: withoutTrailingUndefined(args),
   });
 
   writeGuard?.noteEffect();

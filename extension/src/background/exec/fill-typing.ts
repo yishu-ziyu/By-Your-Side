@@ -197,6 +197,7 @@ export async function typeIntoField(tabId: number, run: PageRun, value: string, 
     if (repaired === 'inserted') {
       guard?.noteEffect?.();
       const repairedGrade = await grade(run, value, first.beforeLen, first.beforeHash);
+      if (repairedGrade === null) throw new TypingInterrupted('段落修正后读不到这个输入框，无法核对正文是否完整，已停止；请读取当前内容。');
       if (!written(repairedGrade)) throw new TypingInterrupted('段落修正后正文未保持完整，已停止；请读取当前内容。');
       return { grade: repairedGrade };
     }
@@ -247,7 +248,10 @@ export function submitProbeInPage(this: unknown, target: string | null): { refus
   if (!region) {
     region = el.parentElement;
 
-    for (let n = 1; n < 3 && region?.parentElement && region.parentElement !== el.ownerDocument.body; n++) region = region.parentElement;
+    // WHY: display:contents 的外层没有版面，不算一层；算进去就够不到旁边的发送按钮。
+    for (let boxes = 0; region?.parentElement && region.parentElement !== el.ownerDocument.body; region = region.parentElement) {
+      if (getComputedStyle(region).display !== "contents" && ++boxes >= 3) break;
+    }
   }
 
   if (!region || region === el.ownerDocument.body || region === el.ownerDocument.documentElement) return { labels: [] };

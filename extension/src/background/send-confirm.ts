@@ -34,7 +34,36 @@ export function readRecipientInPage(x: number | null, y: number | null, maxLengt
     if (/(^|\s)(to|recipients?|收件人|发给)\b/i.test(name) || /收件人|发给/.test(name)) { const v = clip(el.value ?? el.textContent); if (v) return v; }
   }
   const who = (t: string | null) => t?.replace(/^(?:和|与|跟|同)\s*(.+?)\s*的(?:对话|聊天|私信|会话)$/, "$1").replace(/^(?:chat|conversation)\s+with\s+/i, "") ?? null;
-  const name = who(clip(document.querySelector("h1,h2")?.textContent));
+  const onlyForScreenReader = (el: Element, st: CSSStyleDeclaration) => {
+    const r = el.getBoundingClientRect();
+    return /^(absolute|fixed)$/.test(st.position) && ((r.width <= 1 && r.height <= 1) || /^rect\(0(px)?[, ]/.test(st.clip) || /^inset\((50|100)%/.test(st.clipPath));
+  };
+  const shownText = (el: Element): string => {
+    const st = getComputedStyle(el);
+    if (st.visibility !== "visible" || (st.display !== "contents" && !el.checkVisibility({ checkOpacity: true })) || onlyForScreenReader(el, st)) return "";
+    return [...el.childNodes].map(node => node.nodeType === 3 ? node.textContent ?? "" : node.nodeType === 1 ? shownText(node as Element) : "").join("");
+  };
+  // WHY: 导航、侧栏里的标题和聊天记录里的小标题都不是对话对象；但输入框自己就在那块区域里时，那里的标题才是。
+  const ELSEWHERE = 'nav,aside,[role="navigation"],[role="complementary"],[id*="sidebar" i],article,[role="article"],[role="log"],[role="feed"]';
+  const elsewhere = (heading: Element) => {
+    for (let part = heading.closest(ELSEWHERE); part; part = part.parentElement?.closest(ELSEWHERE) ?? null) if (!at || !part.contains(at)) return true;
+    return false;
+  };
+  const titleIn = (area: ParentNode): string | null => {
+    for (const heading of area.querySelectorAll("h1,h2")) {
+      const r = heading.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || elsewhere(heading)) continue;
+      const text = clip(shownText(heading));
+      if (text) return text;
+    }
+    return null;
+  };
+  const AREA = "form,[role=dialog],[role=form],main,[role=main],aside,[role=complementary]";
+  const areas: Element[] = [];
+  for (let area = at?.closest(AREA); area; area = area.parentElement?.closest(AREA)) areas.push(area);
+  let heading: string | null = null;
+  for (const area of [...(areas.length ? areas : [document.querySelector("main,[role=main]")]), document]) if (area && (heading = titleIn(area))) break;
+  const name = who(heading);
   const where = clip(document.title)?.replace(/^(?:和|与|跟|同)\s*(.+?)\s*的(?:对话|聊天|私信|会话)$/, "") || null;
   if (!name) return clip(document.title);
   return where && where !== name && !where.includes(name) ? `${name}（${where}）` : name;
@@ -201,29 +230,83 @@ function hostOf(url: string | undefined): string {
 
 function showSendConfirm(attr: string, kind: string, portName: string, rect: { left: number; top: number; width: number; height: number } | null): void {
   document.querySelectorAll(`[${attr}="${kind}"]`).forEach(node => node.remove());
+  const up = (el: Element): Element | null => { const root = el.getRootNode(); return el.parentElement ?? (root instanceof ShadowRoot ? root.host : null); };
+  const isTarget = (el: Element) => { const r = el.getBoundingClientRect(); return !!rect && [r.left - rect.left, r.top - rect.top, r.width - rect.width, r.height - rect.height].every(gap => Math.abs(gap) <= 1); };
+  const findTarget = (): Element | null => {
+    if (!rect) return null;
+    const left = Math.max(0, rect.left), top = Math.max(0, rect.top), right = Math.min(innerWidth, rect.left + rect.width), bottom = Math.min(innerHeight, rect.top + rect.height);
+    if (right <= left || bottom <= top) return null;
+    const spots = [0.5, 0.25, 0.75, 0.05, 0.95];
+    for (const fy of spots) for (const fx of spots) {
+      const x = left + (right - left) * fx, y = top + (bottom - top) * fy;
+      let el = document.elementFromPoint(x, y);
+      while (el?.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+      for (; el; el = up(el)) if (isTarget(el)) return el;
+    }
+    return null;
+  };
+  const target = findTarget();
+  let moved = false;
+  const visiblePart = (): { left: number; top: number; right: number; bottom: number } | null => {
+    if (!rect || (target ? !target.isConnected : moved)) return null;
+    const r = target?.getBoundingClientRect() ?? rect;
+    let left = Math.max(0, r.left), top = Math.max(0, r.top), right = Math.min(innerWidth, r.left + r.width), bottom = Math.min(innerHeight, r.top + r.height);
+    if (target && getComputedStyle(target).position !== "fixed") for (let el = up(target); el && el !== document.body && el !== document.documentElement; el = up(el)) {
+      const st = getComputedStyle(el);
+      if (st.display === "contents") continue;
+      const box = el.getBoundingClientRect(), clips = /^(auto|scroll|hidden|clip)$/;
+      if (clips.test(st.overflowX)) { left = Math.max(left, box.left); right = Math.min(right, box.right); }
+      if (clips.test(st.overflowY)) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom); }
+      if (st.position === "fixed") break;
+    }
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  };
   const ring = document.createElement("div");
   ring.setAttribute(attr, kind);
-  if (rect) ring.style.cssText = `all:initial;position:fixed;z-index:2147483646;pointer-events:none;left:${rect.left - 4}px;top:${rect.top - 4}px;width:${rect.width + 8}px;height:${rect.height + 8}px;border:3px solid #ff9f0a;border-radius:10px;box-shadow:0 0 0 4px rgba(255,159,10,.25)`;
   const host = document.createElement("div");
   host.setAttribute(attr, kind);
   host.setAttribute("role", "status");
   host.textContent = "等你在侧栏确认";
+  const ringBase = "all:initial;box-sizing:border-box;position:fixed;z-index:2147483646;pointer-events:none;border:3px solid #ff9f0a;border-radius:10px;box-shadow:0 0 0 4px rgba(255,159,10,.25)";
   const base = "all:initial;display:block;position:fixed;z-index:2147483647;pointer-events:none;padding:4px 10px;border-radius:99px;background:#ff9f0a;color:#1a1a1a;font:600 13px/1.4 -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.25)";
   host.style.cssText = base + ";visibility:hidden";
+  let placed = "";
+  const place = () => {
+    const part = visiblePart(), w = host.offsetWidth, h = host.offsetHeight, vw = innerWidth, vh = innerHeight;
+    const key = JSON.stringify([part, w, h, vw, vh]);
+    if (key === placed) return;
+    placed = key;
+    if (part) {
+      const left = Math.max(0, part.left - 7), top = Math.max(0, part.top - 7);
+      ring.style.cssText = `${ringBase};left:${left}px;top:${top}px;width:${Math.min(vw, part.right + 7) - left}px;height:${Math.min(vh, part.bottom + 7) - top}px`;
+    } else ring.style.cssText = "display:none";
+    let left = part ? part.left : (vw - w) / 2, top = part ? part.bottom + 13 : vh - h - 24;
+    if (part && top + h > vh - 8) top = part.top - h - 13;
+    left = Math.max(8, Math.min(left, vw - w - 8));
+    top = Math.max(8, Math.min(top, vh - h - 8));
+    host.style.cssText = `${base};left:${left}px;top:${top}px`;
+  };
+  const onLayout = () => { moved = true; place(); };
   const port = chrome.runtime.connect({ name: portName });
-  const close = () => { host.remove(); ring.remove(); window.removeEventListener("keydown", onKey, true); };
+  // WHY: 网页自己收起侧栏、输入框变高时没有 resize 或 scroll 事件，靠低频核对跟上。
+  const follow = setInterval(place, 250);
+  const close = () => {
+    host.remove();
+    ring.remove();
+    clearInterval(follow);
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", onLayout);
+    window.removeEventListener("scroll", onLayout, true);
+  };
   const onKey = (event: KeyboardEvent) => { if (event.isTrusted && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); port.postMessage({ choice: "decline" }); } };
   window.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", onLayout);
+  window.addEventListener("scroll", onLayout, true);
   port.onDisconnect.addListener(close);
 
   (document.body ?? document.documentElement).appendChild(host);
   if (rect) (document.body ?? document.documentElement).appendChild(ring);
-  const w = host.offsetWidth, h = host.offsetHeight, vw = window.innerWidth, vh = window.innerHeight;
-  let left = rect ? rect.left : (vw - w) / 2, top = rect ? rect.top + rect.height + 10 : vh - h - 24;
-  if (rect && top + h > vh - 8) top = rect.top - h - 10;
-  left = Math.max(8, Math.min(left, vw - w - 8));
-  top = Math.max(8, Math.min(top, vh - h - 8));
-  host.style.cssText = `${base};left:${left}px;top:${top}px`;
+  place();
 }
 
 export async function confirmSendIfNeeded(tabId: number, label: string, guard: SendGuard | undefined, readContent: () => Promise<string | SendDetails | undefined>): Promise<boolean> {
@@ -236,7 +319,7 @@ export async function confirmSendIfNeeded(tabId: number, label: string, guard: S
 
   if (!(typeof read === "string" ? read : read?.content)) return false;
 
-  return confirmSend(tabId, label, guard, async () => read);
+  return confirmSend(tabId, label, guard, readContent);
 }
 
 export async function confirmSend(tabId: number, label: string, guard: SendGuard, readContent: () => Promise<string | SendDetails | undefined>, lockScope?: string): Promise<boolean> {

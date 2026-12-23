@@ -34,6 +34,7 @@ import { getMarkMotion } from "../mark-motion.js";
 import { parseExecutionKey } from "../tab-bindings.js";
 import { beginEffect, beginWatch, collectEffect, endWatch, pageChangesAfter, watchChangesAfter } from "./effect.js";
 import { waitForQuietDom } from "./page-readiness.js";
+import { enterSendButtonInPage, enterSendRectInPage, enterWouldSendInPage, keyPayCandidatesInPage } from "./enter-send-in-page.js";
 import { regrade, submitProbeInPage, typeIntoField, typingWritten, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
@@ -1846,7 +1847,19 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   await beforeDispatch?.();
   clock.mark("locate");
   let [x, y] = point!;
-  let sendConfirmed = await confirmSendIfNeeded(tabId, sendName, sendGuard, () => readSendDetails(tabId, x, y));
+  // WHY: 确认前会把后台页切到前台，侧栏把网页挤窄，旧坐标就指向别处。切完重新定位，并核对还是同一个按钮；对不上就按无法核对处理，不发。
+  const confirmSendHere = async (label: string): Promise<boolean> => {
+    if (!sendGuard || !isSendLabel(label)) return false;
+    const pressed = await sendTargetIdentity(tabId, x, y);
+    // WHY: 只在等用户确认期间重新定位；按下前最后那次核对用原位置，目标再动就拒发。
+    let asking = true;
+    return confirmSendIfNeeded(tabId, label, sendGuard, async () => {
+      if (target && asking) [x, y] = (await resolvePointerTarget(tabId, params, beforeDispatch)).point;
+      if (pressed === null || await sendTargetIdentity(tabId, x, y) !== pressed) return { binding: "unavailable", route: "click" };
+      return readSendDetails(tabId, x, y);
+    }).finally(() => { asking = false; });
+  };
+  let sendConfirmed = await confirmSendHere(sendName);
   clock.mark("sendConfirm");
 
   if (!target) {
@@ -1902,7 +1915,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         const finalName = finalButtons.find(isSendLabel) ?? "";
 
         if (finalName && clickCount > 1) throw notExecuted(new Error(SEND_MULTI_CLICK));
-        sendConfirmed = await confirmSendIfNeeded(tabId, finalName, sendGuard, () => readSendDetails(tabId, x, y));
+        sendConfirmed = await confirmSendHere(finalName);
       }
 
       await beforeDispatch?.();
@@ -2953,66 +2966,21 @@ export async function typeText(
   return { typed: true, readback };
 }
 
-function keyPayCandidatesInPage(enter: boolean): { focused: boolean; frame: boolean; names: string[] } {
-  let el = document.activeElement as HTMLElement | null;
-  while (el && (el as HTMLIFrameElement).contentDocument === undefined && el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement;
-  const focused = document.hasFocus();
-  if (!el) return { focused, frame: false, names: [] };
-  if (/^(IFRAME|FRAME)$/.test(el.tagName)) return { focused, frame: true, names: [] };
-  const nameOf = (node: Element) => (node.getAttribute("aria-label") || (node.tagName === "INPUT" ? (node as HTMLInputElement).value : (node as HTMLElement).innerText ?? node.textContent ?? "") || node.getAttribute("title") || "").trim().replace(/\s+/g, " ");
-  const own = el.closest('button,[role="button"],input[type="submit"],input[type="button"],input[type="image"],a');
-  if (own) return { focused, frame: false, names: [nameOf(own)] };
-  if (!enter || el.tagName === "TEXTAREA" || el.isContentEditable) return { focused, frame: false, names: [] };
-  const form = (el as HTMLInputElement).form ?? el.closest("form");
-  let region: Element | null = form ?? el.closest('[role="dialog"],[role="form"]');
-  if (!region) {
-    region = el.parentElement;
-    for (let n = 1; n < 3 && region?.parentElement && region.parentElement !== el.ownerDocument.body; n++) region = region.parentElement;
-  }
-  const BUTTONS = 'button,[role="button"],input[type="submit"],input[type="button"],input[type="image"]';
-  const nodes = [...(form ? [...form.elements] : []), ...(region && region !== el.ownerDocument.body && region !== el.ownerDocument.documentElement ? region.querySelectorAll(`${BUTTONS},a,[onclick]`) : [])];
-  const names: string[] = [];
-  for (const node of nodes) {
-    if (node === el) continue;
-    const button = node.matches(BUTTONS);
-    if (!button && !node.matches("a,[onclick]")) continue;
-    const name = nameOf(node);
-    if (name && (button || name.length <= 40)) names.push(name);
-  }
-  return { focused, frame: false, names };
-}
-
 function isKeyPayCandidates(value: unknown): value is ReturnType<typeof keyPayCandidatesInPage> {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Record<string, unknown>;
   return typeof candidate.focused === "boolean" && typeof candidate.frame === "boolean" && Array.isArray(candidate.names) && candidate.names.every(name => typeof name === "string");
 }
 
-function enterWouldSendInPage(kindOf: (text: string) => "send" | "reply" | null): { label: string; content: string; rect: { left: number; top: number; width: number; height: number } | null; send: boolean } | null {
-  let el = document.activeElement as HTMLElement | null;
-  while (el && (el as HTMLIFrameElement).contentDocument === undefined && el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement;
-  if (!el) return null;
-  Object.defineProperty(window, "__sideagentEnterTarget", { value: el, configurable: true, enumerable: false });
-  const multi = el.tagName === "TEXTAREA" || el.isContentEditable;
-  const content = ((el as HTMLTextAreaElement).value ?? el.innerText ?? "").replace(/\s+/g, " ").trim();
-  const isSend = (t: string) => { const kind = kindOf(t); return kind === "send" || (kind === "reply" && !!content); };
-  const scope = el.closest("form,[role=dialog],[role=form]") ?? el.parentElement?.parentElement?.parentElement ?? null;
-  const sendBtn = scope ? [...scope.querySelectorAll<HTMLElement>("button,[role=button],input[type=submit]")].find(b => isSend(b.getAttribute("aria-label") || b.innerText || (b as HTMLInputElement).value || "")) : undefined;
-  const send = (multi && !!content) || (!!sendBtn && !!el.closest("form"));
-  let r = (sendBtn ?? el).getBoundingClientRect();
-  if (r.bottom < 0 || r.top > innerHeight) { (sendBtn ?? el).scrollIntoView({ block: "center" }); r = (sendBtn ?? el).getBoundingClientRect(); }
-  return { label: sendBtn ? (sendBtn.getAttribute("aria-label") || sendBtn.innerText || (sendBtn as HTMLInputElement).value || "发送").trim() : "回车发送", content: content.length > 120 ? content.slice(0, 120) + "…" : content, rect: { left: r.left, top: r.top, width: r.width, height: r.height }, send };
-}
-
-async function readEnterSendDetails(tabId: number, rect: SendDetails["rect"] | null, contextId: number): Promise<SendDetails> {
+async function readEnterSendDetails(tabId: number, contextId: number): Promise<SendDetails> {
   try {
-    const expression = `(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; return { field: read.call(el, null, 1000000, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), scope: (${snapshotSendScopeInPage.toString()})(el, read, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el) }; })()`;
-    const v = (await sendCommand<{ result?: { value?: { field: PageField | null; scope: string | null; recipient: string | null } | null } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })).result?.value;
+    const expression = `(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; return { field: read.call(el, null, 1000000, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), scope: (${snapshotSendScopeInPage.toString()})(el, read, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el), rect: (${enterSendRectInPage.toString()})(el, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}) }; })()`;
+    const v = (await sendCommand<{ result?: { value?: { field: PageField | null; scope: string | null; recipient: string | null; rect: SendDetails["rect"] } | null } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })).result?.value;
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
     const text = raw.replace(/\s+/g, " ").trim();
     const binding = await sendFingerprint(`${v.field ? "field" : "none"}\0${raw}\0${v.scope}\0${v.recipient ?? ""}`);
-    return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(rect ? { rect } : {}), route: "enter" };
+    return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect ? { rect: v.rect } : {}), route: "enter" };
   } catch { return { binding: "unavailable", route: "enter" }; }
 }
 
@@ -3042,14 +3010,14 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
     const tabId = tab.id;
     const probed = await withIsolatedReadContext(tabId, async contextId => ({
       contextId,
-      value: (await sendCommand<{ result?: { value?: ReturnType<typeof enterWouldSendInPage> } }>(tabId, "Runtime.evaluate", { expression: `(${enterWouldSendInPage.toString()})(${sendLabelKind.toString()})`, contextId, returnByValue: true })).result?.value,
+      value: (await sendCommand<{ result?: { value?: ReturnType<typeof enterWouldSendInPage> } }>(tabId, "Runtime.evaluate", { expression: `(${enterWouldSendInPage.toString()})(${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()})`, contextId, returnByValue: true })).result?.value,
     })).catch(() => undefined);
     const hit = probed?.value;
 
     if (hit?.send && probed) {
       const enterContextId = probed.contextId;
       try {
-        confirmed = await confirmSend(tabId, hit.label, sendGuard, () => readEnterSendDetails(tabId, hit.rect, enterContextId));
+        confirmed = await confirmSend(tabId, hit.label, sendGuard, () => readEnterSendDetails(tabId, enterContextId));
         await sendCommand(tabId, "Runtime.evaluate", { expression: `(() => { window.__sideagentEnterTarget?.focus(); return true; })()`, contextId: enterContextId }).catch(() => undefined);
         if (confirmed) await recheckConfirmedSend(sendGuard);
       } finally {

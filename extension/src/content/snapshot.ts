@@ -9,6 +9,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
   const MAX_WALK_ELEMENTS = 15_000;
   const MAX_TEXT_LINE = 200;
   const MAX_LABEL = 60;
+  const MAX_LOC = 160;
 
   const SKIP_TAGS = new Set([
     "script",
@@ -98,6 +99,13 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
       return n;
     }
 
+    // WHY: display:contents 自己没有版面，checkVisibility() 恒为 false、尺寸恒为 0，但子元素照常显示；不能因此剪掉整棵子树。
+    function hasNoOwnBox(el: Element): boolean {
+      const st = getComputedStyle(el);
+
+      return st.display === "contents" && st.visibility !== "hidden" && st.visibility !== "collapse";
+    }
+
     function isVisible(el: Element): boolean {
       const anyEl = el as unknown as { checkVisibility?: (o?: CheckVisibilityOptions) => boolean };
 
@@ -126,8 +134,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
       return root instanceof ShadowRoot ? root.host : null;
     }
 
-    function inViewport(el: Element): boolean {
-      const r = el.getBoundingClientRect();
+    function inViewport(el: Element, r: DOMRect = el.getBoundingClientRect()): boolean {
       let left = Math.max(r.left, 0);
       let top = Math.max(r.top, 0);
       let right = Math.min(r.right, window.innerWidth);
@@ -139,6 +146,8 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 
       while (cur && cur !== document.body && cur !== document.documentElement) {
         const st = getComputedStyle(cur);
+
+        if (st.display === "contents") { cur = parentAcrossShadow(cur); continue; }
         const clipX = /^(auto|scroll|hidden|clip)$/.test(st.overflowX);
         const clipY = /^(auto|scroll|hidden|clip)$/.test(st.overflowY);
 
@@ -207,11 +216,18 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
       return full ? ` full="${clean(full, MAX_TEXT_LINE)}"` : "";
     }
 
+    function textOrName(el: Element): string {
+      return clean(el.textContent ?? "", MAX_LABEL) || clean(el.getAttribute("aria-label") ?? el.getAttribute("title") ?? "", MAX_LABEL);
+    }
+
     function emitLine(el: Element, text: string): string {
       const n = assignRef(el);
       described.add(el);
 
-      return `[ref=${n}] ${text} loc=css:${cssLoc(el)}`;
+      const loc = cssLoc(el);
+
+      // WHY: 外层很深的网页一条路径就近千字，会吃光整份快照的篇幅，把后面的输入框和按钮截掉；用编号就能操作，过长的路径不写。
+      return loc.length > MAX_LOC ? `[ref=${n}] ${text}` : `[ref=${n}] ${text} loc=css:${loc}`;
     }
 
     function describe(el: Element): string | null {
@@ -266,10 +282,10 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 
       if (tag === "a") {
         kind = "link";
-        label = clean(el.textContent ?? "", MAX_LABEL);
+        label = textOrName(el);
       } else if (tag === "button") {
         kind = "button";
-        label = clean(el.textContent ?? "", MAX_LABEL);
+        label = textOrName(el);
       } else if (tag === "select") {
         kind = "select";
         const se = el as HTMLSelectElement;
@@ -299,6 +315,14 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
       return emitLine(el, label ? `${kind} "${label}"${fullPart(el, el.textContent ?? "")}` : kind);
     }
 
+    function textInViewport(node: Text, parent: Element): boolean {
+      if (!hasNoOwnBox(parent)) return inViewport(parent);
+      const range = document.createRange();
+      range.selectNodeContents(node);
+
+      return inViewport(parent, range.getBoundingClientRect());
+    }
+
     function processText(node: Text, depth: number): void {
       const parent = node.parentElement;
 
@@ -309,7 +333,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 
       if (!s) return;
 
-      if (viewportOnly && !inViewport(parent)) return;
+      if (viewportOnly && !textInViewport(node, parent)) return;
       const line = s.length > MAX_TEXT_LINE ? `${s.slice(0, MAX_TEXT_LINE - 3)}...` : s;
       pushLine(`${pad(depth)}text: ${line}${fullPart(parent, s)}`);
     }
@@ -329,7 +353,9 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 
       if (SKIP_TAGS.has(tag)) return;
 
-      if (!isVisible(el)) return;
+      const boxless = hasNoOwnBox(el);
+
+      if (!boxless && !isVisible(el)) return;
 
       if (tag === "iframe") {
         const src = clean(el.getAttribute("src") ?? "about:blank", 120);
@@ -355,7 +381,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
         return;
       }
 
-      if (!viewportOnly || inViewport(el)) {
+      if (!boxless && (!viewportOnly || inViewport(el))) {
         const d = describe(el);
 
         if (d) pushLine(pad(depth) + d);
