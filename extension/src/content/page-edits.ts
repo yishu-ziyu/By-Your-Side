@@ -1,50 +1,216 @@
 import { POINT_SLOT_VALUE_MAX, POINT_SLOTS_MAX, type PointBlock, type PointSlot } from "../../../shared/page-point.js";
 import { extractEditableFields } from "./point-dom.js";
 
-const TEXT_BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,figcaption,dt,dd,label,a,span,div";
+const ATOMIC_BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,figcaption,dt,dd";
+const FALLBACK_BLOCKS = "label,a,span,div";
+const EDITABLE_INNER = 'input,textarea,select,[contenteditable]:not([contenteditable="false"])';
+const BLOCK_DESCENDANT = "p,li,h1,h2,h3,h4,h5,h6,blockquote,ul,ol,table,form,article,section";
 const INSERTABLE = "p,li,dd,dt,blockquote,div";
+const SKIP_EL = "script,style,noscript,template,svg,canvas,video,select,textarea,input,button,[aria-hidden=true]";
+const EDIT_HOST_ATTR = "data-bys-edit-host";
+const ORIG_HIDDEN_ATTR = "data-bys-orig-hidden";
+const STYLE_ATTR = "data-bys-edit-styles";
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+function ensureEditStyles(): void {
+  if (document.querySelector(`style[${STYLE_ATTR}="1"]`)) return;
+  const style = document.createElement("style");
+  style.setAttribute(STYLE_ATTR, "1");
+  style.textContent = `[${ORIG_HIDDEN_ATTR}="1"] { display: none !important; }`;
+  (document.head ?? document.documentElement).append(style);
+}
+
+function cleanCloneShell(target: HTMLElement): HTMLElement {
+  const shell = document.createElement(target.matches("td,th,li,p,blockquote,figcaption,dt,dd,h1,h2,h3,h4,h5,h6") ? target.tagName.toLowerCase() : "div");
+  if (target.className && typeof target.className === "string") shell.className = target.className;
+
+  if (target instanceof HTMLTableCellElement && shell instanceof HTMLTableCellElement) {
+    shell.colSpan = target.colSpan;
+    shell.rowSpan = target.rowSpan;
+  }
+
+  const cs = getComputedStyle(target);
+  // WHY: grid items rely on explicit placement tracks; copying them keeps the hidden original's cell occupied without shifting neighbors.
+  if (cs.gridColumn && cs.gridColumn !== "auto") shell.style.gridColumn = cs.gridColumn;
+  if (cs.gridRow && cs.gridRow !== "auto") shell.style.gridRow = cs.gridRow;
+
+  return shell;
+}
+
+class TextEditOverlay {
+  readonly host: HTMLElement;
+  private readonly observer: MutationObserver;
+  private readonly versions: Array<{ turnId: string; text: string }> = [];
+  private liveTurnId = "";
+  private liveText = "";
+  private destroyed = false;
+
+  constructor(readonly original: HTMLElement, private readonly onDestroy: () => void) {
+    ensureEditStyles();
+    this.host = cleanCloneShell(original);
+    this.host.setAttribute(EDIT_HOST_ATTR, "1");
+    original.after(this.host);
+    original.setAttribute(ORIG_HIDDEN_ATTR, "1");
+
+    // WHY: SPA frameworks unmount nodes on route transitions; remove the sibling overlay automatically if the original detaches.
+    this.observer = new MutationObserver(() => {
+      if (!this.destroyed && !original.isConnected) this.destroy();
+    });
+    if (original.parentElement) this.observer.observe(original.parentElement, { childList: true });
+  }
+
+  get text(): string { return this.liveText || this.versions.at(-1)?.text || ""; }
+
+  beginTurn(turnId: string): void {
+    if (this.destroyed) return;
+    this.liveTurnId = turnId;
+    this.liveText = "";
+    this.host.replaceChildren();
+  }
+
+  stream(turnId: string, next: string, done: boolean): void {
+    if (this.destroyed || turnId !== this.liveTurnId) return;
+
+    if (done) {
+      this.host.textContent = next;
+      this.liveText = next;
+      const existing = this.versions.findIndex(v => v.turnId === turnId);
+      if (existing >= 0) this.versions[existing] = { turnId, text: next };
+      else this.versions.push({ turnId, text: next });
+      return;
+    }
+
+    if (!next.startsWith(this.liveText) || next === this.liveText) return;
+    const piece = document.createElement("span");
+    piece.textContent = next.slice(this.liveText.length);
+    this.host.append(piece);
+    this.liveText = next;
+    if (!calm()) piece.animate([{ opacity: 0, filter: "blur(3px)" }, { opacity: 1, filter: "blur(0)" }], { duration: 260, easing: "cubic-bezier(.22,1,.36,1)" });
+  }
+
+  revertTurn(turnId: string): void {
+    if (this.destroyed) return;
+    const idx = this.versions.findIndex(v => v.turnId === turnId);
+    if (idx >= 0) this.versions.splice(idx, 1);
+
+    if (!this.versions.length) { this.destroy(); return; }
+    const prev = this.versions.at(-1)!;
+    this.liveTurnId = prev.turnId;
+    this.liveText = prev.text;
+    this.host.textContent = prev.text;
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.observer.disconnect();
+    if (this.original.isConnected) this.original.removeAttribute(ORIG_HIDDEN_ATTR);
+    this.host.remove();
+    this.onDestroy();
+  }
+}
+
+const overlaysByOriginal = new WeakMap<HTMLElement, TextEditOverlay>();
+const originalByOverlayHost = new WeakMap<HTMLElement, HTMLElement>();
+
+export function resolveOriginalElement(el: HTMLElement): HTMLElement {
+  const host = el.closest<HTMLElement>(`[${EDIT_HOST_ATTR}="1"]`);
+  return (host && originalByOverlayHost.get(host)) ?? el;
+}
+
+export function visibleEditElement(el: HTMLElement): HTMLElement {
+  const origin = resolveOriginalElement(el);
+  return overlaysByOriginal.get(origin)?.host ?? origin;
+}
+
+function ensureOverlay(el: HTMLElement): TextEditOverlay {
+  const origin = resolveOriginalElement(el);
+  const existing = overlaysByOriginal.get(origin);
+  if (existing) return existing;
+  const entry = new TextEditOverlay(origin, () => {
+    overlaysByOriginal.delete(origin);
+    originalByOverlayHost.delete(entry.host);
+  });
+  overlaysByOriginal.set(origin, entry);
+  originalByOverlayHost.set(entry.host, origin);
+  return entry;
+}
+
+function cleanBlockText(root: HTMLElement): string {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const parts: string[] = [];
+
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest(SKIP_EL)) continue;
+    const text = node.nodeValue ?? "";
+    if (text.trim()) parts.push(text);
+  }
+
+  return squash(parts.join(""));
+}
+
 function textBlocks(root: HTMLElement): HTMLElement[] {
+  const origin = resolveOriginalElement(root);
   const out: HTMLElement[] = [];
 
   const visit = (el: HTMLElement) => {
-    if (el.matches("script,style,noscript,template,svg,canvas,video,select,textarea,input,button,[aria-hidden=true]") || !el.checkVisibility({ visibilityProperty: true })) return;
+    if (el.matches(SKIP_EL) || el.hasAttribute(EDIT_HOST_ATTR)) return;
+    const isHiddenOriginal = el.getAttribute(ORIG_HIDDEN_ATTR) === "1";
+    if (!isHiddenOriginal && !el.checkVisibility({ visibilityProperty: true })) return;
+
+    // WHY: keeping atomic blocks whole prevents fragmenting inline citations or icons into separate spans that leave stray trailing punctuation.
+    if (el.matches(ATOMIC_BLOCKS) && !el.querySelector(EDITABLE_INNER) && !el.querySelector(BLOCK_DESCENDANT)) {
+      if (cleanBlockText(el)) { out.push(el); return; }
+    }
+
     const own = [...el.childNodes].some(node => node.nodeType === Node.TEXT_NODE && squash(node.nodeValue ?? ""));
-    const children = [...el.children].filter((child): child is HTMLElement => child instanceof HTMLElement);
+    if (own && el.matches(FALLBACK_BLOCKS) && !el.querySelector("input,textarea,select,button,img,svg,video")) {
+      out.push(el);
+      return;
+    }
 
-    if (own && el.matches(TEXT_BLOCKS) && !el.querySelector("input,textarea,select,button,img,svg,video")) { out.push(el); return; }
-
-    for (const child of children) visit(child);
+    for (const child of [...el.children]) if (child instanceof HTMLElement) visit(child);
   };
 
-  visit(root);
+  visit(origin);
 
   return out;
 }
 
-interface Writing { op: "edit" | "insert"; slot: PointSlot; target: HTMLElement; undo(): void; text: string; settled: boolean }
+interface Writing { op: "edit" | "insert"; slot: PointSlot; target: HTMLElement; overlay?: TextEditOverlay; undo(): void; text: string; settled: boolean }
 
 export interface EditOutcome { count: number; page: boolean; missed: number }
 
+let turnSeq = 0;
+
 export class PageEdits {
   readonly slots: PointSlot[] = [];
+  private readonly turnId = `t${++turnSeq}`;
   private readonly elements = new Map<string, HTMLElement>();
   private readonly writings = new Map<number, Writing | null>();
   private readonly undos: Array<() => void> = [];
 
   constructor(picks: ReadonlyArray<{ number: number; element: HTMLElement; region: boolean }>) {
     for (const { number, element, region } of picks) {
-      const { fields, elements } = extractEditableFields(element, `p${number}f`);
+      const origin = resolveOriginalElement(element);
+      const { fields, elements } = extractEditableFields(origin, `p${number}f`);
 
       for (const field of fields) this.add({ id: field.fieldId, pick: number, kind: field.kind === "text" ? "field" : field.kind === "checkbox" ? "check" : "select", label: field.label, value: field.currentValue, ...(field.options ? { options: field.options } : {}) }, elements.get(field.fieldId)!);
-      const editor = element.isContentEditable ? element : element.querySelector<HTMLElement>('[contenteditable]:not([contenteditable="false"])');
+      const editor = origin.isContentEditable ? origin : origin.querySelector<HTMLElement>('[contenteditable]:not([contenteditable="false"])');
 
       if (editor) this.add({ id: `p${number}e_1`, pick: number, kind: "field", label: "正文", value: editor.innerText }, editor);
-      else if (!region) for (const [index, block] of textBlocks(element).entries()) this.add({ id: `p${number}t_${index + 1}`, pick: number, kind: "text", label: block.tagName.toLowerCase(), value: block.innerText }, block);
+      else if (!region) for (const [index, block] of textBlocks(origin).entries()) {
+        const overlay = overlaysByOriginal.get(block);
+        this.add({
+          id: `p${number}t_${index + 1}`, pick: number, kind: "text", label: block.tagName.toLowerCase(),
+          value: overlay ? overlay.text : cleanBlockText(block),
+          ...(overlay ? { edited: true } : {}),
+        }, block);
+      }
     }
   }
 
@@ -55,11 +221,16 @@ export class PageEdits {
   }
 
   get active(): HTMLElement | null {
-    return [...this.writings.values()].filter(writing => writing && !writing.settled).at(-1)?.target ?? null;
+    const writing = [...this.writings.values()].filter(item => item && !item.settled).at(-1);
+    return writing?.overlay?.host ?? writing?.target ?? null;
   }
 
   get touched(): HTMLElement[] {
-    return [...this.writings.values()].flatMap(writing => writing ? [writing.target] : []);
+    return [...this.writings.values()].flatMap(writing => {
+      if (!writing) return [];
+      const el = writing.overlay?.host ?? writing.target;
+      return el.isConnected ? [el] : [];
+    });
   }
 
   apply(blocks: readonly PointBlock[]): void {
@@ -100,7 +271,10 @@ export class PageEdits {
       const earlier = [...this.writings.values()].filter(writing => writing?.op === "insert" && writing.slot.id === id).at(-1);
       const added = element.cloneNode(false) as HTMLElement;
       added.removeAttribute("id");
-      (earlier?.target ?? element).after(added);
+      // WHY: cloning framework data-* attributes onto synthetic list items can collide with host click delegation or keyed diffing.
+      for (const attr of [...added.attributes]) if (attr.name.startsWith("data-")) added.removeAttribute(attr.name);
+      const anchor = earlier?.target ?? overlaysByOriginal.get(element)?.host ?? element;
+      anchor.after(added);
       const undo = () => added.remove();
       this.undos.push(undo);
 
@@ -108,12 +282,12 @@ export class PageEdits {
     }
 
     if (slot.kind === "text") {
-      const kept = [...element.childNodes];
-      const undo = () => { if (element.isConnected) element.replaceChildren(...kept); };
-      element.replaceChildren();
+      const overlay = ensureOverlay(element);
+      overlay.beginTurn(this.turnId);
+      const undo = () => overlay.revertTurn(this.turnId);
       this.undos.push(undo);
 
-      return { op, slot, target: element, undo, text: "", settled: false };
+      return { op, slot, target: overlay.host, overlay, undo, text: "", settled: false };
     }
 
     const undo = this.keepField(element);
@@ -148,6 +322,13 @@ export class PageEdits {
   }
 
   private write(writing: Writing, text: string, done: boolean): void {
+    if (writing.overlay) {
+      writing.overlay.stream(this.turnId, text, done);
+      writing.text = text;
+      writing.settled = done;
+      return;
+    }
+
     const { target, slot } = writing;
 
     if (target instanceof HTMLSelectElement) {

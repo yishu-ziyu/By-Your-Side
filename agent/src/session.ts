@@ -330,11 +330,14 @@ export class BrowserAgentSession {
     const sessionId = `point-${randomUUID()}`;
     const enough = new AbortController();
     const signal = AbortSignal.any([outer, enough.signal]);
+    const formFields = ask.slots.filter(slot => slot.kind !== "text");
+    const pageBlocks = ask.slots.filter(slot => slot.kind === "text");
     const material = JSON.stringify({
       request: ask.question,
       page: { title: ask.title, url: ask.url },
       picked: ask.picks.map((pick, index) => ({ number: index + 1, title: pick.title, text: pick.text, ...(pick.near ? { around: pick.near } : {}), ...(pick.links ? { links: pick.links } : {}), ...(pick.media ? { media: pick.media } : {}) })),
-      slots: ask.slots,
+      ...(formFields.length ? { form_fields: formFields } : {}),
+      ...(pageBlocks.length ? { page_blocks: pageBlocks } : {}),
       ...(ask.history.length ? { earlier: ask.history } : {}),
       ...(ask.images.length && !seesImages ? { note: "当前模型看不了图片。问题要靠画面才能答时，直说看不了图，请用户换一个能看图的模型。" } : {}),
     });
