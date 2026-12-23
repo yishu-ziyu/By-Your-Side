@@ -7,7 +7,7 @@ import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCustomCata
 import { CODEX_CATALOG_TTL_MS, codexIdentity, fetchCodexCatalog, readCodexCatalog } from "../inproc/codex-catalog.js";
 import { ANTIGRAVITY_CONNECTOR_COMMAND, ANTIGRAVITY_CONNECTOR_URL, ANTIGRAVITY_MISSING_HOST, ANTIGRAVITY_SETUP_URL, connectAntigravity, readAntigravityCatalog } from "../inproc/antigravity.js";
 import {
-  ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, pickCredentials, modelCredential, resolveVoiceKey, resolveVoiceModel,
+  ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, LIVE_MODELS_KEY, pickCredentials, REFRESH_LIVE_MODELS, modelCredential, resolveVoiceKey, resolveVoiceModel,
   STEPFUN_PROVIDER_ID,
   type InprocModelConfig, type StoredCredential, type StoredCredentials,
 } from "../inproc/shared.js";
@@ -41,6 +41,7 @@ import { notifySettings } from "./feedback.js";
 import { confirmAction as confirmSettingsAction } from "../shared/confirm-action.js";
 import { mountReadingSettings } from "../shared/reading-settings.js";
 import { CONNECTION_PREFIX, modelConfig, optionConfig, readConnectionChecks, readConnections, rememberConnections, reusableCustomApiKey, saveConnection, saveModelRole, updateConnectionCheck, withModelSettings, type ConnectionCheck } from "../shared/connections.js";
+import { isObjectValue as isRecord } from "../../../shared/record.js";
 import { groupEntries, matchEntry, type Entry } from "./providers.js";
 import { providerIcon, providerModelIcon } from "../shared/provider-icon.js";
 
@@ -88,6 +89,10 @@ let customRefreshPending: Promise<void> | undefined;
 let opendesignRefreshMessage = "";
 let opendesignRefreshPending: Promise<void> | undefined;
 let connectionChecks = new Map<string, ConnectionCheck>();
+let liveModels: unknown;
+type LiveListState = { phase: "asking" | "read" | "failed"; at: number };
+const liveLists = new Map<string, LiveListState>();
+const LIVE_LIST_REOPEN_MS = 60_000;
 let addingConnection = false;
 
 const regionRow = $("region-row");
@@ -488,6 +493,7 @@ function select(choice: ProviderChoice): void {
   modelInput.value = pending?.modelId ?? defaultModel(choice);
   $("model-toggle").hidden = connectionModels().length === 0;
   syncRefreshControl(choice);
+  if (Date.now() - (liveLists.get(choice.id)?.at ?? 0) > LIVE_LIST_REOPEN_MS) void refreshLiveLists([choice.id], true);
   closeModelList();
   oauthFlow.hidden = true;
   oauthFlow.replaceChildren();
@@ -537,21 +543,23 @@ function refreshButtonVisible(choice: ProviderChoice): boolean {
   if (choice.id === "openai-codex") return credentials[choice.id]?.type === "oauth";
   if (choice.id === CUSTOM_PROVIDER_ID) return validHttpUrl(activeCustomBaseUrl());
   if (choice.id === OPENDESIGN_PROVIDER_ID) return Boolean(keyInput.value.trim() || credentialNote(OPENDESIGN_PROVIDER_ID));
-  return false;
+  return readsLiveList(choice.id);
 }
 
 function refreshStatusMessage(choice: ProviderChoice): string {
   if (choice.id === "openai-codex") return codexRefreshMessage;
   if (choice.id === CUSTOM_PROVIDER_ID) return customRefreshMessage;
   if (choice.id === OPENDESIGN_PROVIDER_ID) return opendesignRefreshMessage;
-  return "";
+  const phase = liveLists.get(choice.id)?.phase;
+  if (phase === "failed") return isRecord(liveModels) && choice.id in liveModels ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
+  return phase === "asking" ? "正在更新" : phase === "read" ? "已更新" : "";
 }
 
 function refreshButtonBusy(choice: ProviderChoice): boolean {
   if (choice.id === "openai-codex") return Boolean(codexRefreshPending);
   if (choice.id === CUSTOM_PROVIDER_ID) return Boolean(customRefreshPending);
   if (choice.id === OPENDESIGN_PROVIDER_ID) return Boolean(opendesignRefreshPending);
-  return false;
+  return liveLists.get(choice.id)?.phase === "asking";
 }
 
 function syncRefreshControl(choice: ProviderChoice): void {
@@ -572,6 +580,22 @@ function syncModelChoices(): void {
     if (modelOptions.matches(":popover-open")) renderModelList();
   }
   renderProviders();
+}
+
+function readsLiveList(providerId: string): boolean {
+  return providerId in credentials && choiceOf(providerId)?.liveList === true;
+}
+
+async function refreshLiveLists(wanted: readonly string[], force: boolean): Promise<void> {
+  const ids = wanted.filter((id) => readsLiveList(id) && liveLists.get(id)?.phase !== "asking");
+  if (!ids.length) return;
+  for (const id of ids) liveLists.set(id, { phase: "asking", at: Date.now() });
+  syncModelChoices();
+  const answer: unknown = await chrome.runtime.sendMessage({ type: REFRESH_LIVE_MODELS, providers: ids, force }).catch(() => undefined);
+  liveModels = (await chrome.storage.local.get(LIVE_MODELS_KEY))[LIVE_MODELS_KEY];
+  runtime.applyLiveModels(liveModels);
+  for (const id of ids) liveLists.set(id, { phase: isRecord(answer) && answer[id] === true ? "read" : "failed", at: Date.now() });
+  syncModelChoices();
 }
 
 async function ensureFreshCodexCredential(credential: StoredCredential, identity: string): Promise<StoredCredential | undefined> {
@@ -630,7 +654,9 @@ codexRefreshButton.addEventListener("click", () => {
   }
   if (selected.id === OPENDESIGN_PROVIDER_ID) {
     void refreshOpenDesignCatalog(true, keyInput.value.trim() || undefined);
+    return;
   }
+  void refreshLiveLists([selected.id], true);
 });
 
 void runtime.loadProviderModels().then(() => {
@@ -959,6 +985,7 @@ async function runProbe(): Promise<ProbeOk | ProbeFail> {
     await probe.credentials.load(probeCredentials);
     await probe.applyCodexCatalog(codexCatalog);
     probe.applyAntigravityCatalog(antigravityCatalog);
+    probe.applyLiveModels(liveModels);
     await probeModel(probe, value.config, AbortSignal.any([timeout, cancel.signal]));
 
     return { ok: true, config: value.config, key: value.key, elapsed: performance.now() - started, credential };
@@ -1269,6 +1296,7 @@ async function startLogin(hasNativePermission = false): Promise<void> {
     await reload();
     if (selected?.id === providerId) openedCredential = connectionCredential(providerId);
     if (providerId === "openai-codex") void refreshCodexCatalog(true);
+    else void refreshLiveLists([providerId], true);
     oauthState.textContent = providerId === ANTIGRAVITY_ID ? "已连接，选择要使用的模型。" : "登录成功。";
   } catch (error) {
     if (login !== attempt) return;
@@ -1525,6 +1553,7 @@ async function measureSpeeds(list: Array<{ config: InprocModelConfig; role: stri
   probe.applyCustomCatalog(customCatalog);
   probe.applyOpenDesignCatalog(opendesignCatalog);
   probe.applyAntigravityCatalog(antigravityCatalog);
+  probe.applyLiveModels(liveModels);
   const started = performance.now();
   const rows = list.map(({ config: c, role }) => {
     const row = document.createElement("div");
@@ -1642,6 +1671,10 @@ async function reloadSettings(): Promise<void> {
   runtime.applyCustomCatalog(customCatalog);
   opendesignCatalog = readCustomCatalog(stored[OPENDESIGN_CATALOG_KEY]);
   runtime.applyOpenDesignCatalog(opendesignCatalog);
+  liveModels = stored[LIVE_MODELS_KEY];
+  runtime.applyLiveModels(liveModels);
+  for (const id of liveLists.keys()) if (!(id in credentials)) liveLists.delete(id);
+  void refreshLiveLists(Object.keys(credentials).filter((id) => !liveLists.has(id)), false);
   const customBaseUrl = savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl ?? "";
   if (customBaseUrl !== customCatalogAsked) { if (customBaseUrl) void refreshCustomCatalog(customBaseUrl); else customCatalogAsked = ""; }
   const hasOpenDesignKey = credentials[OPENDESIGN_PROVIDER_ID]?.type === "api_key" && Boolean(credentials[OPENDESIGN_PROVIDER_ID].key);
@@ -2238,7 +2271,7 @@ bindToggle(speakToggle, PTT_SPEAK_RESULT, renderSpeechState);
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && ANTIGRAVITY_CATALOG_KEY in changes) { void reload(); return; }
-  if (area === "local" && Object.keys(changes).some((k) => k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === OPENDESIGN_CATALOG_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === IDLE_CURSOR_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
+  if (area === "local" && Object.keys(changes).some((k) => k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === OPENDESIGN_CATALOG_KEY || k === LIVE_MODELS_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === IDLE_CURSOR_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
 });
 
 const autoConnect = new URLSearchParams(location.search).get("connect");

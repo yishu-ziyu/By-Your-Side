@@ -7,6 +7,7 @@ import { describeModelError } from "../../../shared/user-facing.js";
 import type { TaskActionRequest, TaskReceipt } from "../../../shared/task-actions.js";
 import { PROBE_TIMEOUT_MS, probeModel, type createModelRuntime, type ModelRuntime } from "./model-runtime.js";
 import { GPT_LIVE_MODEL } from "../../../shared/voice.js";
+import type { LiveModel } from "./live-models.js";
 import { CUSTOM_ENDPOINT_ENV, INPROC_KEEPALIVE_MS, INPROC_PORT_NAME, modelCredential, resolveVoiceModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
 import { BrowserSocket } from "./voice/browser-socket.js";
 import { VoiceCaptureRecorder } from "../../../shared/voice-capture-core.js";
@@ -20,6 +21,8 @@ import { TaskRecordStore } from '@sideagent/agent/browser-core';
 import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
 import { credentialContents, modelConfig } from "../shared/connections.js";
 
+const LIVE_MODELS_TIMEOUT_MS = 15_000;
+
 function originalBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(dataBase64);
   const bytes = new Uint8Array(new ArrayBuffer(binary.length));
@@ -30,8 +33,9 @@ function originalBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
 }
 
 type Inbound = ClientMessage
-  | { type: "inproc_config"; config: InprocModelConfig | null; fast?: InprocModelConfig | null; backup?: InprocModelConfig | null; connections?: unknown; credentials: StoredCredentials; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown }
-  | { type: "inproc_catalog"; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown }
+  | { type: "inproc_config"; config: InprocModelConfig | null; fast?: InprocModelConfig | null; backup?: InprocModelConfig | null; connections?: unknown; credentials: StoredCredentials; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown; liveModels?: unknown }
+  | { type: "inproc_catalog"; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown; liveModels?: unknown }
+  | { type: "inproc_list_models"; requestId: string; providers: string[] }
   | { type: "inproc_settings"; values: unknown }
   | { type: "inproc_voice"; configured: boolean; model?: unknown }
   | { type: "inproc_key_save_result"; requestId: string; ok: boolean };
@@ -289,13 +293,32 @@ export function startInprocHost(deps: InprocHostDeps): void {
     }
   }
 
+  async function listModels(requestId: string, providers: readonly string[], port: chrome.runtime.Port): Promise<void> {
+    const results = await Promise.all(providers.map(async (id): Promise<[string, LiveModel[] | null | undefined]> => {
+      try { return [id, await models.fetchLiveModels(id, AbortSignal.timeout(LIVE_MODELS_TIMEOUT_MS))]; }
+      catch (error) {
+        log(`model list unavailable: ${id}: ${error instanceof Error ? error.message : String(error)}`);
+
+        return [id, null];
+      }
+    }));
+
+    try { port.postMessage({ type: "inproc_model_list", requestId, results: Object.fromEntries(results.filter(([, live]) => live !== undefined)) }); } catch {  }
+  }
+
   async function handle(message: Inbound): Promise<void> {
     if (message.type === "inproc_key_save_result") return;
+    if (message.type === "inproc_list_models") {
+      if (client) void listModels(message.requestId, message.providers, client.port);
+
+      return;
+    }
     if (message.type === "inproc_catalog") {
       await models.applyCodexCatalog(message.codexCatalog);
       models.applyCustomCatalog(message.customCatalog);
       models.applyOpenDesignCatalog(message.opendesignCatalog);
       models.applyAntigravityCatalog(message.antigravityCatalog);
+      models.applyLiveModels(message.liveModels);
       const core = activeCore();
       if (core) {
         await core.conversations.refreshCatalogModels();
@@ -328,6 +351,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
       models.applyCustomCatalog(message.customCatalog);
       models.applyOpenDesignCatalog(message.opendesignCatalog);
       models.applyAntigravityCatalog(message.antigravityCatalog);
+      models.applyLiveModels(message.liveModels);
 
       if (!selected) return;
       const model = models.resolveModel(selected);

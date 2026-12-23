@@ -8,10 +8,15 @@ import {
 } from "../../../shared/protocol.js";
 import type { ConnState, TransportKind } from "../relay.js";
 import {
-  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, type StoredCredential,
+  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, LIVE_MODELS_KEY, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, type StoredCredential,
 } from "../inproc/shared.js";
+import { isObjectValue as isRecord } from "../../../shared/record.js";
 import { CORE_SETTING_KEYS } from "../shared/core-settings.js";
 import { CONNECTION_PREFIX, credentialFingerprint, modelConfig, readConnections, withModelSettings } from "../shared/connections.js";
+
+const LIVE_LIST_FRESH_MS = 10 * 60_000;
+
+const LIVE_LIST_ANSWER_MS = 25_000;
 
 export interface UplinkHandlers {
   onServerMessage(msg: ServerMessage): void;
@@ -29,6 +34,9 @@ export class Uplink {
   private connectStarted = 0;
   private catalogRefreshPending: Promise<void> | null = null;
   private lastCatalogRefreshAt = 0;
+  private readonly liveListAsked = new Map<string, number>();
+  private readonly liveListWaiting = new Map<string, (results: unknown) => void>();
+  private liveListSaved = Promise.resolve();
 
   constructor(handlers: UplinkHandlers) {
     this.handlers = handlers;
@@ -40,7 +48,7 @@ export class Uplink {
       const keys = Object.keys(changes);
 
       if (keys.some((key) => key === INPROC_CONFIG_KEY || key === INPROC_FAST_CONFIG_KEY || key === INPROC_BACKUP_CONFIG_KEY || key.startsWith(INPROC_CREDENTIAL_PREFIX) || key.startsWith(CONNECTION_PREFIX))) void this.pushModelConfig();
-      if (keys.includes(CODEX_CATALOG_KEY) || keys.includes(CUSTOM_CATALOG_KEY) || keys.includes(OPENDESIGN_CATALOG_KEY) || keys.includes(ANTIGRAVITY_CATALOG_KEY)) void this.pushModelCatalog();
+      if (keys.includes(CODEX_CATALOG_KEY) || keys.includes(CUSTOM_CATALOG_KEY) || keys.includes(OPENDESIGN_CATALOG_KEY) || keys.includes(ANTIGRAVITY_CATALOG_KEY) || keys.includes(LIVE_MODELS_KEY)) void this.pushModelCatalog();
 
       if (keys.some((key) => CORE_SETTING_KEYS.includes(key))) void this.pushCoreSettings();
 
@@ -201,6 +209,7 @@ export class Uplink {
         return;
       }
       if (isKeepalive(raw)) return;
+      if (isModelList(raw)) { this.liveListWaiting.get(raw.requestId)?.(raw.results); return; }
 
       if (isCredentialWrite(raw)) void persistCredential(raw.providerId, raw.credential);
       else this.handleRaw(raw);
@@ -254,18 +263,58 @@ export class Uplink {
         return current?.type === "api_key" && Boolean(current.key);
       }));
     }
+    tasks.push(this.refreshLiveModels(Object.keys(credentials)).then(() => {}));
     await Promise.all(tasks);
+  }
+
+  /** Reads the current model list of connected providers. True means the list is up to date, false that it could not be read. */
+  async refreshLiveModels(providers: readonly string[], force = false): Promise<Record<string, boolean>> {
+    const now = Date.now();
+    const due = providers.filter((id) => force || now - (this.liveListAsked.get(id) ?? 0) >= LIVE_LIST_FRESH_MS);
+    const fresh = Object.fromEntries(providers.filter((id) => !due.includes(id)).map((id) => [id, true]));
+
+    if (!due.length) return fresh;
+    if (!await this.ensureInprocPort(10_000)) return { ...fresh, ...Object.fromEntries(due.map((id) => [id, false])) };
+    await this.pushModelConfig();
+    const requestId = crypto.randomUUID();
+    const answer = await new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => { resolve(null); }, LIVE_LIST_ANSWER_MS);
+      this.liveListWaiting.set(requestId, (results) => { clearTimeout(timer); resolve(results); });
+      this.inprocPort?.postMessage({ type: "inproc_list_models", requestId, providers: due });
+    });
+    this.liveListWaiting.delete(requestId);
+    const lists: Record<string, unknown> = isRecord(answer) ? answer : Object.fromEntries(due.map((id) => [id, null]));
+    const read = Object.entries(lists).filter(([, list]) => Array.isArray(list));
+    for (const id of due) {
+      if (Array.isArray(lists[id])) this.liveListAsked.set(id, now);
+      else this.liveListAsked.delete(id);
+    }
+    await this.saveLiveModels(Object.fromEntries(read));
+
+    return { ...fresh, ...Object.fromEntries(Object.entries(lists).map(([id, list]) => [id, Array.isArray(list)])) };
+  }
+
+  private saveLiveModels(lists: Record<string, unknown>): Promise<void> {
+    this.liveListSaved = this.liveListSaved.then(async () => {
+      const stored = await chrome.storage.local.get(LIVE_MODELS_KEY);
+      const before: Record<string, unknown> = isRecord(stored[LIVE_MODELS_KEY]) ? stored[LIVE_MODELS_KEY] : {};
+      const changed = Object.entries(lists).filter(([id, list]) => JSON.stringify(before[id] ?? []) !== JSON.stringify(list));
+
+      if (changed.length) await chrome.storage.local.set({ [LIVE_MODELS_KEY]: { ...before, ...Object.fromEntries(changed) } });
+    }).catch((error: unknown) => { console.debug("[sideagent]", "model lists were not saved", error instanceof Error ? error.message : String(error)); });
+
+    return this.liveListSaved;
   }
 
   private async pushModelConfig(): Promise<void> {
     if (!this.inprocPort) return;
     const stored = await chrome.storage.local.get(null);
-    this.inprocPort?.postMessage({ type: "inproc_config", config: stored[INPROC_CONFIG_KEY] ?? null, fast: stored[INPROC_FAST_CONFIG_KEY] ?? null, backup: stored[INPROC_BACKUP_CONFIG_KEY] ?? null, connections: Object.fromEntries(readConnections(stored)), credentials: pickCredentials(Object.entries(stored)), codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY] });
+    this.inprocPort?.postMessage({ type: "inproc_config", config: stored[INPROC_CONFIG_KEY] ?? null, fast: stored[INPROC_FAST_CONFIG_KEY] ?? null, backup: stored[INPROC_BACKUP_CONFIG_KEY] ?? null, connections: Object.fromEntries(readConnections(stored)), credentials: pickCredentials(Object.entries(stored)), codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY], liveModels: stored[LIVE_MODELS_KEY] });
   }
 
   private async pushModelCatalog(): Promise<void> {
-    const stored = await chrome.storage.local.get([CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, OPENDESIGN_CATALOG_KEY, ANTIGRAVITY_CATALOG_KEY]);
-    this.inprocPort?.postMessage({ type: "inproc_catalog", codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY] });
+    const stored = await chrome.storage.local.get([CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, OPENDESIGN_CATALOG_KEY, ANTIGRAVITY_CATALOG_KEY, LIVE_MODELS_KEY]);
+    this.inprocPort?.postMessage({ type: "inproc_catalog", codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY], liveModels: stored[LIVE_MODELS_KEY] });
   }
 
   private async pushCoreSettings(): Promise<void> {
@@ -280,6 +329,10 @@ export class Uplink {
     this.inprocPort?.postMessage({ type: "inproc_voice", configured, model: stored[INPROC_VOICE_MODEL_KEY] });
   }
 
+}
+
+function isModelList(raw: unknown): raw is { type: "inproc_model_list"; requestId: string; results: unknown } {
+  return isRecord(raw) && raw.type === "inproc_model_list" && typeof raw.requestId === "string";
 }
 
 function isKeepalive(raw: unknown): raw is { type: "inproc_keepalive" } {
