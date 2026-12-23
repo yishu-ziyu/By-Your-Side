@@ -1,16 +1,16 @@
-const NUMBER_RE = /[+−-]?\d[\d,]*(?:\.\d+)?(?:%|％|M|B|K|万|亿|元|美元|USD|CNY|RMB)?/g;
+const NUMBER_RE = /[+−-]?\d[\d,]*(?:\.\d+)?(?:%|％|M|B|K|万|亿|元|美元|USD|CNY|RMB)?/g; // WHY: hardcode-ok 数字后的数量级和货币单位是通用写法，用来完整截出数字
 const BEFORE_FORBIDDEN = /[A-Za-z0-9_.:/@#]/;
 const AFTER_FORBIDDEN = /[A-Za-z0-9_.:/]/;
-const STRONG_MARKER = /[.%,％MBK万亿元]|USD|CNY|RMB/;
+const STRONG_MARKER = /[.%,％MBK万亿元]|USD|CNY|RMB/; // WHY: hardcode-ok 带数量级或货币单位的数字才足够独特，可用于核对
 const WORD_CHAR = /[A-Za-z0-9]/;
 
 const EN_MONTH = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
 const EN_MONTH_BEFORE = new RegExp(`${EN_MONTH}\\.?\\s+$`, "i");
 const EN_MONTH_AFTER = new RegExp(`^\\s+${EN_MONTH}\\b`, "i");
-const ZH_DATE_AFTER = /^\s*[年月日号]/;
-const ZH_DATE_BEFORE = /[年月]\s*$/;
+const ZH_DATE_AFTER = /^\s*[年月日号]/; // WHY: hardcode-ok 年月日是日期单位，用来把日期排除在数字核对之外
+const ZH_DATE_BEFORE = /[年月]\s*$/; // WHY: hardcode-ok 年月日是日期单位，用来把日期排除在数字核对之外
 const ZH_ORDINAL_BEFORE = /第\s*$/;
-const ZH_ORDINAL_AFTER = /^\s*(?:稿|章|节|条|步|页|期|版|名|位|个|项|处|次|天|小时|分钟|秒|分多钟|届)/;
+const ZH_ORDINAL_AFTER = /^\s*(?:稿|章|节|条|步|页|期|版|名|位|个|项|处|次|天|小时|分钟|秒|分多钟|届)/; // WHY: hardcode-ok 量词和时长单位表示序数或计数，不是要核对的数据
 const ISO_DATE_BEFORE = /\d{4}[/-](?:\d{1,2}[/-])?$/;
 const ISO_DATE_AFTER = /^[/-]\d{1,2}(?:[/-]\d{1,2})?(?!\d)/;
 const LIST_HEAD_BEFORE = /(?:^|\n)\s*$/;
