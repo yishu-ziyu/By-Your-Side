@@ -65,7 +65,8 @@ const model = await startScriptedModel([
 ], { delayMs: 100, textFor }, async payload => {
   const lastTool = payload.messages?.filter(m => m.role === "tool").at(-1);
   if (typeof lastTool?.content === "string" && lastTool.content.startsWith("{")) {
-    const result = JSON.parse(lastTool.content);
+    // WHY: 用户动过网页时，工具结果后面会另起几行附上这些操作，只有第一行是数据。
+    const result = JSON.parse(lastTool.content.split("\n")[0]!);
     if (typeof result.remaining === "number") remaining = result.remaining;
   }
   if (payload.messages?.some(m => m.role === "system" && typeof m.content === "string" && m.content.startsWith("Translate the supplied webpage text"))) await holdTranslation;
