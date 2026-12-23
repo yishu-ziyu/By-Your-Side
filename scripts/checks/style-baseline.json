@@ -39,7 +39,7 @@
     "fontSize": 0,
     "radius": 0,
     "color": 0,
-    "emoji": 8
+    "emoji": 4
   },
   "extension/src/content/edge-tab.ts": {
     "fontSize": 0,
