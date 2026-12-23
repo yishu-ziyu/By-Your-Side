@@ -29,7 +29,7 @@ import { dropPendingMessage, holdPendingMessage, noteNeedsModelManual, playConne
 import { receiptCopy } from "./receipt-copy.js";
 import { handoffChoices } from "../../../shared/handoff-choice.js";
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortcutLabel, shouldSendOnKeydown, type SendShortcut } from "../../../shared/send-shortcut.js";
-import type { TaskReceipt, TaskActionRequest } from "../../../shared/task-actions.js";
+import { TASK_TEXT_MAX, type TaskReceipt, type TaskActionRequest } from "../../../shared/task-actions.js";
 import DOMPurify from "dompurify";
 import { createElement as icon, ArrowUp, Square, Hand, Check, CircleAlert, Ellipsis, SquarePen, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
 import { Camera, MousePointer2, Paperclip } from "lucide";
@@ -6084,6 +6084,13 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   const pendingAtts = quick ? [] : attachments.getAttachments();
 
   if (!text && pendingAtts.length === 0) return false;
+
+  if (text.length > TASK_TEXT_MAX) {
+    addMsg("msg notice", `写得太长，没有发出。这次一共 ${text.length} 字，最多 ${TASK_TEXT_MAX} 字。内容都还在，删短一些或分几次发。`);
+    scrollToEnd(true);
+
+    return false;
+  }
 
   for (const oldBtn of messagesEl.querySelectorAll(".notice-continue-btn")) oldBtn.remove();
 

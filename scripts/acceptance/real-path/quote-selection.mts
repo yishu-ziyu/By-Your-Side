@@ -17,6 +17,7 @@ const ASK_TWO = "这个类比成立吗";
 const WHOLE = "都用大白话讲";
 const LONG = "再把评论逐条讲一遍";
 const STEER = "这句话是谁说的";
+const HELD = "接管时引用的这段什么意思";
 const JOKE = "无法定义笑话，但知道什么不好笑";
 const SLOW_FIRST = "先看读者甲：他质疑作者在没有定义时下了绝对判断。";
 const PASSAGE = "既然承认“还不知道怎么定义心智”（第 2 点），凭什么又百分百断定“AI 没有心智”（第 1、3 点）？";
@@ -36,6 +37,7 @@ await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 
 const received = new Map<string, string>();
 const model = live ? null : await startScriptedModel([
+  { match: HELD, steps: [{ text: "意思是定义都没有，就不该下绝对判断。" }] },
   { match: STEER, steps: [{ text: "这句话是读者甲说的。" }] },
   { match: LONG, steps: [{ text: `${SLOW_FIRST}\n\n${"再看读者乙和读者丙，他们分别从举证责任和类比两个角度补充。".repeat(14)}`, chunkDelayMs: 160 }] },
   { match: ASK_ONE, steps: [{ text: "1. 作者**没有正面回答读者甲**，只说主张 AI 有心智的一方该举证。\n2. 类比只成立一半：不好笑能当场感觉到，有没有心智却没法直接感觉。" }] },
@@ -46,6 +48,8 @@ const model = live ? null : await startScriptedModel([
     const text = Array.isArray(content) ? content.map(part => part.text ?? "").join("\n") : content ?? "";
 
     if (message.role !== "user") continue;
+
+    if (text.includes(HELD) && text.includes("[HANDOFF BOUNDARY]")) received.set(HELD, text);
 
     for (const ask of [ASK_ONE, STEER]) {
       if (text.includes(ask) && text.includes("<quoted")) received.set(ask, text);
@@ -113,7 +117,10 @@ try {
   };
   const quote = async (text: string, note: string, selected = false) => {
     if (!selected) await select(text);
-    await rp.click(panel, ".quote-pop");
+    const icon = await js<{ x: number; y: number }>('(() => { const r = document.querySelector(".quote-pop svg").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()');
+    await mouse("mouseMoved", icon, 0);
+    await mouse("mousePressed", icon, 1);
+    await mouse("mouseReleased", icon, 0);
     await sleep(350);
     assert.equal(await js('document.activeElement.className'), "quote-note", "光标直接进新的一块");
     await type(note);
@@ -187,6 +194,21 @@ try {
     assert.ok(received.get(STEER)!.includes(SLOW_FIRST), "回答中的引用带着原话");
     await until(() => js<boolean>('!document.querySelector("#send-btn.stopping")'), 90_000, "这一轮结束");
 
+    await rp.click(panel, "#input");
+    await type(LONG);
+    await rp.pressEnter(panel);
+    await until(() => js<boolean>('!!document.querySelector("#send-btn.stopping") && !document.querySelector("#takeover-btn").hidden'), 30_000, "可以接管");
+    await sleep(800);
+    await rp.click(panel, "#takeover-btn");
+    await until(() => js<boolean>('document.querySelector("#takeover-btn").textContent.includes("交还")'), 20_000, "已接管");
+    await quote(PASSAGE, HELD);
+    await rp.pressEnter(panel);
+    await sleep(1000);
+    await rp.click(panel, "#takeover-btn");
+    await until(async () => received.has(HELD), 60_000, "交还后送到助手");
+    assert.ok(received.get(HELD)!.includes(PASSAGE) && received.get(HELD)!.includes(`<asks about="1">${HELD}`), "接管时引用的原话完整，和问题成对");
+    await until(() => js<boolean>('!document.querySelector("#send-btn.stopping")'), 90_000, "这一轮结束");
+
     for (const [text, note] of [[PASSAGE, "一"], [JOKE, ""], ["她承认定义仍然缺失", "三"], ["能做什么、有何局限", "四"]] as const) await quote(text, note);
     await js('document.querySelectorAll("#quote-strip .quote-remove")[1].click(), true');
     await sleep(400);
@@ -197,6 +219,19 @@ try {
     await rp.cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }, panel);
     await sleep(500);
     await shot("8-dark");
+    const fill = (length: number) => js(`document.querySelectorAll("#quote-strip textarea").forEach(t => { t.value = "长".repeat(${length}); t.dispatchEvent(new Event("input", { bubbles: true })); }), true`);
+    const userTurns = () => js<number>('document.querySelectorAll(".msg.user").length');
+    const turns = await userTurns();
+    for (const text of [JOKE, "目前没有任何依据把心智归于 AI", "但认为这不妨碍判断", "作者的核心主张有三点"]) await quote(text, "");
+    await fill(1990);
+    await rp.click(panel, "#input");
+    await rp.pressEnter(panel);
+    await sleep(1200);
+    assert.equal(await userTurns(), turns, "写得太长时不假装发出去");
+    assert.equal((await blocks("#quote-strip .quote-tile")).length, 7, "太长没发出时，块和写的话都还在");
+    assert.match(await js<string>('[...document.querySelectorAll("#messages .notice")].at(-1)?.innerText ?? ""'), /太长/, "说明为什么没发出");
+    assert.equal(await js('(() => { const n = [...document.querySelectorAll("#messages .notice")].at(-1).getBoundingClientRect(), v = document.querySelector("#messages").getBoundingClientRect(); return n.top >= v.top && n.bottom <= v.bottom + 1; })()'), true, "正往上翻时也看得到这条说明");
+    await shot("9-too-long");
   }
   await writeFile(join(out, "answers.json"), JSON.stringify(await js(`${DONE}.map(m => m.innerText)`), null, 1));
   console.log("PASS", out);
