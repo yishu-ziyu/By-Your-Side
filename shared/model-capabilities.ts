@@ -96,7 +96,8 @@ export function firstEventTimeout(model: Pick<Model<Api>, "provider" | "id">): n
 }
 
 export function hedgeAfter(model: Pick<Model<Api>, "provider" | "id">): number | undefined {
-  return MEASURED.get(key(model))?.hedgeMs;
+  // WHY: a provider that takes one request at a time would queue the spare request behind the slow one.
+  return MEASURED.get(key(model))?.hedgeMs ?? (providerConcurrency(model.provider) === 1 ? 0 : undefined);
 }
 
 interface ThinkingProfile {

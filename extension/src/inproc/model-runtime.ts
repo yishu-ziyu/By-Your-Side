@@ -20,6 +20,7 @@ import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_END
 export { fetchCustomCatalog };
 import { codexIdentity, readCodexCatalog } from "./codex-catalog.js";
 import { compactModelImages } from "./model-image-payload.js";
+import { listEndpoint, LISTED_THINKING_LEVELS, listedThinkingMap, readLiveModels, requestLiveModels, withLiveModels, type LiveModel } from "./live-models.js";
 import { antigravityProvider } from "./antigravity.js";
 
 const unsupported = (name: string) => () => { throw new Error(`${name} 登录暂不支持在浏览器里完成`); };
@@ -37,6 +38,9 @@ const LOGIN_LABELS = new Map([["kimi-coding", "用 Kimi Code 账号登录"], ["x
 const NEEDS_EXTRA_CONFIG = new Set(["amazon-bedrock", "google-vertex", "azure", "cloudflare-ai-gateway", "cloudflare-workers-ai", "radius"]);
 
 const RETIRED_JEV_PROVIDER = "typesafe";
+
+// WHY: these read their list another way: their own catalog request, a local program, or the list recorded at login.
+const OWN_MODEL_LIST = new Set(["openai-codex", CUSTOM_PROVIDER_ID, OPENDESIGN_PROVIDER_ID, COMMANDCODE_PROVIDER_ID, ANTIGRAVITY_ID, "github-copilot", "google-ai-ultra", RETIRED_JEV_PROVIDER, ...NEEDS_EXTRA_CONFIG]);
 
 const omitCookies: typeof fetch = (input, init) => fetch(input, { ...init, credentials: "omit" });
 
@@ -72,6 +76,7 @@ export interface ProviderChoice {
   apiKey: boolean;
   oauthLabel?: string;
   models: string[];
+  liveList?: boolean;
 }
 
 export class MirroredCredentialStore extends InMemoryCredentialStore {
@@ -79,12 +84,21 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
     super();
   }
 
+  private readonly loaded = new Map<string, string>();
+
   async load(all: StoredCredentials): Promise<void> {
     for (const { providerId } of await super.list()) {
-      if (!(providerId in all)) await super.delete(providerId);
+      if (providerId in all) continue;
+      this.loaded.delete(providerId);
+      await super.delete(providerId);
     }
 
     for (const [providerId, credential] of Object.entries(all)) {
+      const stored = JSON.stringify(credential);
+
+      // WHY: storage lags behind a login being renewed here; loading the same old copy again would bring back a spent refresh token.
+      if (this.loaded.get(providerId) === stored) continue;
+      this.loaded.set(providerId, stored);
       await super.modify(providerId, async () => credential as Credential);
     }
   }
@@ -99,6 +113,7 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
   }
 
   override async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
+    this.loaded.delete(providerId);
     await super.delete(providerId, options);
     await this.persist(providerId, undefined);
   }
@@ -117,18 +132,12 @@ export interface ModelRuntime {
   applyCustomCatalog(value: unknown): void;
   applyOpenDesignCatalog(value: unknown): void;
   applyAntigravityCatalog(value: unknown): void;
+  // WHY: undefined means this provider's list is read another way, which is not a failure.
+  fetchLiveModels(providerId: string, signal: AbortSignal): Promise<LiveModel[] | undefined>;
+  applyLiveModels(value: unknown): void;
 }
 
 interface CompatibleProvider { provider: Provider; models: Model<"openai-completions">[] }
-
-const LISTED_THINKING_LEVELS: readonly string[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
-
-function listedThinkingMap(listed: readonly string[]): Model<"openai-completions">["thinkingLevelMap"] {
-  return {
-    ...Object.fromEntries(LISTED_THINKING_LEVELS.map((level) => [level, listed.includes(level) ? level : null])),
-    ...(listed.includes("none") || listed.includes("off") ? {} : { off: null }),
-  };
-}
 
 function credentialBaseUrl(credential: unknown): string | undefined {
   if (!isRecord(credential) || typeof credential.baseUrl !== "string") return undefined;
@@ -297,6 +306,8 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   const anthropicCatalog = models.getModels("anthropic");
   models.setProvider(commandCodeProvider(COMMANDCODE_FALLBACK, anthropicCatalog));
   models.setProvider(antigravityProvider(null));
+  const bundled = new Map(models.getProviders().filter((p) => !OWN_MODEL_LIST.has(p.id)).map((p) => [p.id, p]));
+  const appliedLive = new Map<string, string>();
   const sessionId = crypto.randomUUID();
 
   function resolveModel(config: InprocModelConfig | null): Model<Api> {
@@ -355,6 +366,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
         apiKey: p.id !== ANTIGRAVITY_ID && !!p.auth.apiKey,
         oauthLabel: p.id === ANTIGRAVITY_ID ? "用 Google 账号登录" : p.auth.oauth && BROWSER_OAUTH.has(p.id) ? LOGIN_LABELS.get(p.id) ?? p.auth.oauth.loginLabel ?? `用 ${p.name} 账号登录` : undefined,
         models: listedModels(p.id),
+        liveList: !!listEndpoint(bundled.get(p.id)?.getModels() ?? []),
       }));
 
     return choices.sort((a, b) => (featured.get(a.id) ?? 99) - (featured.get(b.id) ?? 99) || a.name.localeCompare(b.name));
@@ -364,6 +376,29 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
     const listings = await fetchCommandCodeModels(signal);
 
     if (listings.length) models.setProvider(commandCodeProvider(listings, anthropicCatalog));
+  }
+
+  async function fetchLiveModels(providerId: string, signal: AbortSignal): Promise<LiveModel[] | undefined> {
+    const provider = bundled.get(providerId);
+
+    return provider && listEndpoint(provider.getModels())
+      ? requestLiveModels(provider.getModels(), (await models.getAuth(providerId, { signal }))?.auth, signal)
+      : undefined;
+  }
+
+  function applyLiveModels(value: unknown): void {
+    const stored = isRecord(value) ? value : {};
+
+    for (const [id, provider] of bundled) {
+      const live = readLiveModels(stored[id]);
+      const mark = live.length ? JSON.stringify(live) : "";
+
+      if (mark === (appliedLive.get(id) ?? "")) continue;
+      appliedLive.set(id, mark);
+      const merged = withLiveModels(provider.getModels(), live);
+      const others = (provider.getAllModels?.() ?? []).filter((model) => !provider.getModels().some((chat) => chat === model));
+      models.setProvider(live.length ? { ...provider, getModels: () => merged, getAllModels: () => [...merged, ...others] } : provider);
+    }
   }
 
   function applyCustomCatalog(value: unknown): void {
@@ -414,7 +449,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   }
 
   const runtime: ModelRuntime = {
-    sessionId, credentials, models, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog, applyOpenDesignCatalog,
+    sessionId, credentials, models, resolveModel, headersFor, providerChoices, loadProviderModels, applyCodexCatalog, applyCustomCatalog, applyOpenDesignCatalog, fetchLiveModels, applyLiveModels,
     applyAntigravityCatalog: value => models.setProvider(antigravityProvider(value)),
     createCoreModels: (selectedConfig, fastConfig, backupConfig) => createCoreModelPort(runtime, selectedConfig, fastConfig, backupConfig),
   };

@@ -15,6 +15,7 @@ import {
   setConversationRunActivity,
 } from './live-tab-activity.js';
 import { activeTargetTabs, isPanelUrl, popoutSource } from "./target-window.js";
+import { REFRESH_LIVE_MODELS } from "../inproc/shared.js";
 import { installEdgePill } from "./edge-pill.js";
 import { EDGE_TASK_ABORT, EDGE_TASK_STEER } from "../shared/edge-pill.js";
 import { installFloatCard } from "./float-card.js";
@@ -1236,6 +1237,16 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   () => sendResponse({ ok: true }),
   error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
  );
+
+ return true;
+});
+
+chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
+ if (sender.id !== chrome.runtime.id || !raw || typeof raw !== "object" || (raw as { type?: unknown }).type !== REFRESH_LIVE_MODELS) return;
+ if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL("settings.html")) return;
+ const { providers, force } = raw as { providers?: unknown; force?: unknown };
+ const ids = Array.isArray(providers) ? providers.filter((id): id is string => typeof id === "string") : [];
+ void transport.refreshLiveModels(ids, force === true).then(sendResponse, () => sendResponse({}));
 
  return true;
 });

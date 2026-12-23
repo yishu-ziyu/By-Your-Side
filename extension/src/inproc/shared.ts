@@ -16,6 +16,10 @@ export const ANTIGRAVITY_ID = "antigravity";
 export const ANTIGRAVITY_CATALOG_KEY = "inproc_antigravity_catalog";
 export const ANTIGRAVITY_PORT = "antigravity-native";
 
+// WHY: only the background writes this key, so two settings windows cannot overwrite each other.
+export const LIVE_MODELS_KEY = "inproc_live_models";
+export const REFRESH_LIVE_MODELS = "refresh_live_models";
+
 export const INPROC_FAST_CONFIG_KEY = "inproc_fast_model_config";
 
 export const INPROC_BACKUP_CONFIG_KEY = "inproc_backup_model_config";
