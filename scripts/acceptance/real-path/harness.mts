@@ -133,12 +133,23 @@ function browserControls(cdp: ReturnType<typeof createCdp>, id: string) {
   };
 
   const click = async (sessionId: string, selector: string, button: "left" | "right" = "left") => {
-    const point = await evaluate(sessionId, `(() => {
+    const read = () => evaluate(sessionId, `(() => {
       const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
       return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null;
-    })()`);
+    })()`) as Promise<{ x: number; y: number } | null>;
+    let point = await read();
 
     if (!point) throw new Error(`找不到 ${selector}`);
+
+    // WHY: 版面还在移动时量到的位置，点下去会落到旁边的按钮上；连续两次位置不变才点。
+    for (let tries = 0; tries < 20; tries++) {
+      await sleep(50);
+      const next = await read();
+
+      if (!next || (next.x === point.x && next.y === point.y)) break;
+      point = next;
+    }
+
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y }, sessionId);
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount: 1 }, sessionId);
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount: 1 }, sessionId);

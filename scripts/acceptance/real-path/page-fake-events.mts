@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -12,7 +11,14 @@ await mkdir(out, { recursive: true });
 
 const wav = join(out, "microphone.wav");
 
-execFileSync("say", ["-v", "Tingting", "-o", wav, "--data-format=LEI16@24000", "[[slnc 200]]测试一下[[slnc 400]]"]);
+const RATE = 24_000;
+const pcm = Buffer.alloc(RATE * 2);
+for (let i = RATE * 0.2; i < RATE * 0.6; i++) pcm.writeInt16LE(Math.round(9_000 * Math.sin((2 * Math.PI * 220 * i) / RATE)), i * 2);
+const header = Buffer.alloc(44);
+header.write("RIFF", 0); header.writeUInt32LE(36 + pcm.length, 4); header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16);
+header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(RATE, 24); header.writeUInt32LE(RATE * 2, 28);
+header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(pcm.length, 40);
+await writeFile(wav, Buffer.concat([header, pcm]));
 
 const hits = new Map<string, number>();
 
@@ -38,7 +44,7 @@ const rp = await launchRealPath({ microphoneWav: wav, chromeArgs: [`--host-resol
 const { checks, check } = createChecks<Json>();
 const settings = await rp.attach((await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/voice-permission.html`, background: true })).targetId);
 await until(async () => await rp.evaluate(settings, "globalThis.chrome?.storage ? chrome.storage.local.get('lab_ptt').then(s => 'lab_ptt' in s) : false") || undefined, 15_000, "旧设置迁移完成");
-await rp.evaluate(settings, "chrome.storage.local.set({ lab_ptt: true }).then(() => true)");
+await rp.evaluate(settings, "chrome.storage.local.set({ lab_ptt: true, ptt_key: 'AltRight' }).then(() => true)");
 
 type DomNode = { nodeName?: string; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
 

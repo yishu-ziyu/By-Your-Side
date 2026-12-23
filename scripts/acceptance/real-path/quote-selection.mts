@@ -165,9 +165,9 @@ try {
   assert.equal((await blocks("#quote-strip .quote-tile")).length, 0, "发送后输入区清空");
   await sleep(500);
   await js('[...document.querySelectorAll(".user-msg-quotes .quote-text")].at(-1).click(), true');
+  assert.equal(await js('CSS.highlights.has("quote-flash")'), true, "点第二块的引用，原文高亮");
   await sleep(750);
   await shot("5-jump-back");
-  assert.equal(await js('CSS.highlights.has("quote-flash")'), true, "点第二块的引用，原文高亮");
   await sleep(1200);
   await stop();
 

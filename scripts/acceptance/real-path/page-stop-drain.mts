@@ -13,12 +13,14 @@ type Rect = { x: number; y: number; width: number; height: number };
 type Tab = { shown: boolean; tone: string | null; a: string; b: string; end: string | null; endEnabled: boolean; rect: Rect | null; button: Rect | null };
 
 const PAGE = `<!doctype html><meta charset="utf-8"><title>备注 · 订单 1024</title><style>body{margin:40px;font:15px/1.8 -apple-system,"PingFang SC",sans-serif;max-width:560px}textarea{width:100%;height:120px}</style>
-<h1>订单 1024</h1><label>备注<textarea id="note" oninput="writeLog.push(Date.now())"></textarea></label><button id="save" onclick="fetch('/save')">记下</button><button id="busy" onclick="const t=Date.now();while(Date.now()-t<25000);">整理</button><script>window.writeLog=[]</script>`;
+<h1>订单 1024</h1><label>备注<textarea id="note" oninput="writeLog.push(Date.now())"></textarea></label><button id="save" onclick="fetch('/save')">记下</button><button id="busy" onclick="const x=new XMLHttpRequest();x.open('GET','/busy',false);x.send();const t=Date.now();while(Date.now()-t<25000);">整理</button><script>window.writeLog=[]</script>`;
 
 const saves: number[] = [];
+let frozen = false;
 
 const site = createServer((q, r) => {
   if ((q.url ?? "").startsWith("/save")) saves.push(Date.now());
+  if (q.url === "/busy") frozen = true;
   r.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(PAGE);
 });
 
@@ -87,6 +89,9 @@ try {
   const stopMidway = async (label: string, waitMs: number) => {
     const before = Number(await rp.evaluate(work, "window.writeLog.length"));
     await until(async () => Number(await rp.evaluate(work, "window.writeLog.length")) >= before + 2 || null, 30000, `${label}：脚本开始往备注里写`);
+    const states = new Set<string>();
+    for (const end = Date.now() + 1500; Date.now() < end; await sleep(40)) { const t = await tab(); states.add(t?.shown && t.end === "stop" ? "有停止键" : `${t?.a ?? ""}：没有停止键`); }
+    check(`${label}：一步接一步做的时候，停止键一直都在`, states.size === 1 && states.has("有停止键"), asJson([...states]));
     const stopTab = await until(async () => { const t = await tab(); return t?.shown && t.end === "stop" && t.button ? t : null; }, 5000, "胶囊上有停止键").catch(() => null);
     check(`${label}：脚本在写时胶囊上有停止键`, !!stopTab, asJson(stopTab));
 
@@ -132,8 +137,7 @@ try {
 
   await ask(FROZEN_GOAL);
   await until(async () => (await rp.evaluate(panel, '!document.querySelector("#takeover-btn")?.hidden')) || null, 15000, "可以接管");
-  await until(async () => model.requests.some(r => r.rule === FROZEN_GOAL) || null, 15000, "开始点整理");
-  await sleep(1500);
+  await until(async () => frozen || null, 15000, "点了整理，网页卡住");
   const frozenAt = Date.now();
   await rp.click(panel, "#takeover-btn");
   const said = await until(async () => (await rp.evaluate(panel, '!!document.body.innerText.includes("这一页可能还会被它改动")')) || null, 20000, "侧栏提示").catch(() => null);

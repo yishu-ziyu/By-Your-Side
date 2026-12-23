@@ -74,9 +74,11 @@ try {
   const other = await rp.attach(otherId);
   await load(other);
   check("b 新开一页停在拖过的高度", await atEdge(other, MID_Y + 300) === "edge-tab", await atEdge(other, MID_Y + 300));
-  await drag(other, MID_Y + 300, height - 1);
-  const bottom = height - 8 - 20;
-  check("c 拖到窗口底不出界", await atEdge(other, bottom) === "edge-tab", { height, bottom, at: await atEdge(other, bottom) });
+  const otherHeight = await rp.evaluate(other, "innerHeight") as number;
+  await drag(other, MID_Y + 300, otherHeight - 1);
+  const otherBottom = otherHeight - 8 - 20;
+  const bottom = Math.min(height, otherHeight) - 8 - 20;
+  check("c 拖到窗口底不出界", await atEdge(other, otherBottom) === "edge-tab", { height, otherHeight, otherWidth: await rp.evaluate(other, "document.documentElement.clientWidth") as number, width, at: await atEdge(other, otherBottom) });
   await sleep(500);
   check("b2 第一页跟着同步", await atEdge(work, bottom) === "edge-tab", await atEdge(work, bottom));
   await rp.cdp.send("Target.closeTarget", { targetId: otherId });

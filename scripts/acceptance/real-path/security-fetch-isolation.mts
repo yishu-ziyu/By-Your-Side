@@ -278,7 +278,7 @@ try {
 
     await until(() => proxyRp.evaluate(proxyPanel, IDLE_JS), 15_000, "准备开新会话");
     await proxyRp.click(proxyPanel, "#conversation-new");
-    await until(() => proxyRp.evaluate(proxyPanel, IDLE_JS), 15_000, "新会话就绪");
+    await until(() => proxyRp.evaluate(proxyPanel, `!document.querySelector("#messages")?.innerText.includes("代理提交仍需确认") && ${IDLE_JS}`), 15_000, "新会话就绪");
     const p3 = publicHits.length;
     await sendPrompt(proxyRp, proxyPanel, "新会话重新确认");
     const s4 = await waitOpenCardOrDone(proxyRp, proxyPanel, "新会话重新确认结束");
@@ -292,6 +292,13 @@ try {
       s4 === "confirm" && !publicHits.slice(p3).some(h => h.path === "/proxy-3"),
       { s4, hits: publicHits.slice(p3) },
     );
+  } catch (error) {
+    if (proxyPanel) {
+      await proxyRp.screenshot(proxyPanel, join(out, "proxy-failure.png")).catch(() => {});
+      console.log("失败时侧栏", await proxyRp.evaluate(proxyPanel, '({ text: document.body.innerText.slice(-1200), input: document.querySelector("#input")?.value, send: document.querySelector("#send-btn")?.outerHTML.slice(0, 200) })').catch(String));
+      console.log("模型请求", JSON.stringify(proxyModel.requests.slice(-4)));
+    }
+    throw error;
   } finally {
     await proxyRp.close();
     await proxyRp.remove();

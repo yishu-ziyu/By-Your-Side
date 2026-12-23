@@ -36,7 +36,7 @@ function textFor(source: string): string {
 }
 const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(req.url === "/multilingual" ? multilingual : req.url === "/letterless" ? letterless : page));
 await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-const url = `http://127.0.0.1:${siteAddress(server).port}/article`;
+const url = `http://plain-site.test:${siteAddress(server).port}/article`;
 const scope = (quotes: string[], source = url) => ({ url: source, quotes });
 const paragraphs = ["north station opened in April", "the second instrument on Friday"];
 const attempt = (match: string, args: { scope?: ReturnType<typeof scope>; mode?: "bilingual" | "translated" }) => ({
@@ -70,7 +70,7 @@ const model = await startScriptedModel([
   }
   if (payload.messages?.some(m => m.role === "system" && typeof m.content === "string" && m.content.startsWith("Translate the supplied webpage text"))) await holdTranslation;
 });
-const rp = await launchRealPath();
+const rp = await launchRealPath({ chromeArgs: ["--host-resolver-rules=MAP plain-site.test 127.0.0.1", "--no-proxy-server"] });
 const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
 const check = (name: string, pass: boolean, actual: Json) => {
   checks.push({ name, pass, actual }); console.log(pass ? "PASS" : "FAIL", name, JSON.stringify(actual));

@@ -36,7 +36,7 @@ const site = createServer((req, res) => {
 });
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 const origin = "http://127.0.0.1:" + siteAddress(site).port;
-const rp = await launchRealPath();
+const rp = await launchRealPath({ chromeArgs: ["--host-resolver-rules=MAP plain-site.test 127.0.0.1", "--no-proxy-server"] });
 type DomNode = { backendNodeId: number; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
 const find = (node: DomNode): DomNode | null => {
   if ((node.attributes ?? []).includes("data-sideagent-page-pick") && node.shadowRoots?.length) return node.shadowRoots[0]!;
@@ -48,7 +48,7 @@ try {
   const workTarget = (await rp.targets()).find(t => t.url === "about:blank")!.targetId;
   const work = await rp.attach(workTarget);
   await rp.cdp.send("Page.enable", {}, work);
-  await rp.cdp.send("Page.navigate", { url: origin + "/board" }, work);
+  await rp.cdp.send("Page.navigate", { url: origin.replace("127.0.0.1", "plain-site.test") + "/board" }, work);
   await until(() => rp.evaluate(work, 'document.readyState==="complete"&&!!document.querySelector("[data-sideagent-ask]")') as Promise<boolean>, 15_000, "网页就绪");
   await rp.evaluate(work, 'window.__keys=0;for(const t of ["keydown","keypress","keyup"])document.addEventListener(t,()=>{window.__keys++},true)');
   const panel = await rp.attach(await rp.openSidePanel());
