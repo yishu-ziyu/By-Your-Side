@@ -2404,7 +2404,7 @@ async function showBackupState(): Promise<void> {
   const last = state[BACKUP_LAST_KEY] as { at?: unknown; file?: unknown } | undefined;
 
   if (!Object.keys(documents).length) {
-    backupDesc.textContent = `重装过扩展？下载文件夹的 ${BACKUP_FOLDER} 里有「记忆备份-日期.json」，选最近的一份可以恢复之前的记忆。`;
+    backupDesc.textContent = `选下载文件夹 ${BACKUP_FOLDER} 里最近的一份「记忆备份-日期.json」。`;
   } else if (typeof last?.at === "number" && typeof last.file === "string") {
     backupDesc.textContent = `记忆每次变化都会自动另存到下载文件夹，不上传。上次备份：${new Date(last.at).toLocaleString()}，文件「${last.file}」。`;
   } else {

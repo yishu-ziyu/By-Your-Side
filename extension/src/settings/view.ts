@@ -127,21 +127,16 @@ export function renderSettings(): void {
     <div class="sx-head"><h2 id="send-shortcut-title">发送快捷键</h2></div>
     <div class="surface rows">
       <div class="row stack">
-        <span class="row-main"><span id="send-shortcut-label" class="row-title">聊天框发送方式</span><span class="row-desc">选择后立即生效。</span></span>
+        <span class="row-main"><span id="send-shortcut-label" class="row-title">聊天框发送方式</span></span>
         <div id="send-shortcut-list" class="radio-rows" role="radiogroup" aria-labelledby="send-shortcut-label"></div>
       </div>
     </div>
   </section>
   <section class="sx" aria-labelledby="open-threads-title">
-    <div class="sx-head"><h2 id="open-threads-title">继续上次的事</h2></div>
+    <div class="sx-head"><h2 id="open-threads-title">提醒</h2></div>
     <div class="surface rows">
-      ${toggleRow("open-threads", "新会话里显示没做完的事", "最多显示 3 张卡：中断的任务、归你的页面、没答完的追问。卡片来自这个浏览器里的记录。点 ×，这张卡 7 天内不再显示。")}
-    </div>
-  </section>
-  <section class="sx" aria-labelledby="cues-title">
-    <div class="sx-head"><h2 id="cues-title">提示音</h2></div>
-    <div class="surface rows">
-      ${toggleRow("attention-cues", "任务状态提示音", "你没在看开着侧栏的窗口时，任务做完响一声；要你确认或动手时响另一声。")}
+      ${toggleRow("open-threads", "新会话里显示没做完的事", '<span title="点卡片上的 ×，这张卡 7 天内不再显示。记录只来自这个浏览器。">中断的任务、归你的页面和没答完的追问，最多 3 条。</span>')}
+      ${toggleRow("attention-cues", "任务状态提示音", "没在看侧栏时，做完或等你确认会响一声。")}
     </div>
   </section>
   ${dictationSettingsView}
@@ -235,8 +230,8 @@ export function renderSettings(): void {
     </div>
     <details class="settings-detail"><summary>记录哪些内容，怎样删除？</summary><p><strong>本机记什么：</strong>网页标题、网址、点击内容、搜索词和填写内容。会尝试排除密码、卡号和验证码字段，但不能保证识别所有敏感内容；助手替你做事时的操作不记。</p><p><strong>什么时候发：</strong>侧栏开着、累计至少 ${BROWSE_INDUCE_AFTER_STEPS} 步、距离上次归纳至少 ${BROWSE_INDUCE_EVERY_MS / 60_000} 分钟时，记录可能发给快速模型；没有快速模型时发给主模型，可能产生费用。同一件事出现在 2 天里时，再问你要不要记住；问过一次后，24 小时内不再发送。</p><p><strong>暂停和删除：</strong>暂停保留已有记录；已发出的请求可能仍返回。侧栏「记忆 → 看到的操作」可查看最近 50 步并清除记录；清除不会删除另存的记忆。「主动建议」是网页体验里的独立开关，也可能发送页面摘录。</p></details>
   </section>
-  <section class="sx" aria-labelledby="memory-backup-title">
-    <div class="sx-head"><h2 id="memory-backup-title">记忆备份</h2></div>
+  <section class="sx" aria-labelledby="records-title">
+    <div class="sx-head"><h2 id="records-title">备份与清理</h2></div>
     <div class="surface rows">
       <div class="row">
         <span class="row-main"><span class="row-title">从备份恢复记忆</span><span id="memory-backup-desc" class="row-desc">卸载扩展会删除记忆，所以记忆每次变化都会自动另存到下载文件夹的 By-Your-Side 里，不上传。重装后在这里选那份文件。</span></span>
@@ -246,32 +241,23 @@ export function renderSettings(): void {
           <input id="memory-backup-file" type="file" accept=".json,application/json" hidden />
         </span>
       </div>
-    </div>
-    <p id="memory-backup-status" class="settings-status" role="status" aria-live="polite"></p>
-  </section>
-  <section class="sx" aria-labelledby="chat-history-title">
-    <div class="sx-head"><h2 id="chat-history-title">聊天记录</h2></div>
-    <div class="surface rows">
       <div class="row">
-        <span class="row-main"><span class="row-title">清空聊天记录</span><span class="row-desc">删除这个浏览器里的全部会话和消息记录，不可恢复。记忆、已保存做法和模型连接不受影响。</span></span>
+        <span class="row-main"><span class="row-title">聊天记录</span><span class="row-desc">清空后不可恢复，记忆和模型连接不受影响。</span></span>
         <span class="row-ctl inline">
-          <button id="chat-history-clear" type="button" class="btn btn-danger">清空聊天记录</button>
+          <button id="chat-history-clear" type="button" class="btn btn-danger" aria-label="清空聊天记录">清空</button>
         </span>
       </div>
-    </div>
-    <p id="chat-history-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
-  </section>
-  <section class="sx" aria-labelledby="trace-title">
-    <div class="sx-head"><h2 id="trace-title">诊断记录</h2></div>
-    <div class="surface rows">
       <div class="row">
-        <span class="row-main"><span class="row-title">任务步骤与语音识别记录</span><span class="row-desc">只存在这个浏览器里，不上传。导出前，我们去掉能识别出的密码和密钥。不存录音。任务保留 ${TRACE_MAX_AGE_DAYS} 天，语音保留 ${VOICE_CAPTURE_MAX_AGE_DAYS} 天。排查问题时导出给开发者。</span></span>
+        <span class="row-main"><span class="row-title">诊断记录</span><span class="row-desc">只存在这个浏览器里，排查问题时导出给开发者。</span></span>
         <span class="row-ctl inline">
           <button id="trace-export" type="button" class="btn">导出</button>
-          <button id="trace-clear" type="button" class="btn btn-danger">清空</button>
+          <button id="trace-clear" type="button" class="btn btn-danger" aria-label="清空诊断记录">清空</button>
         </span>
       </div>
     </div>
+    <details class="settings-detail"><summary>诊断记录里有什么？</summary><p>任务步骤与语音识别记录，不上传，不存录音。导出前会去掉能识别出的密码和密钥。任务保留 ${TRACE_MAX_AGE_DAYS} 天，语音保留 ${VOICE_CAPTURE_MAX_AGE_DAYS} 天。</p></details>
+    <p id="memory-backup-status" class="settings-status" role="status" aria-live="polite"></p>
+    <p id="chat-history-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
     <p id="trace-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
   </section>
     </div>
