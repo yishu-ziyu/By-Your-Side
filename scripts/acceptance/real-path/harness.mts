@@ -618,7 +618,7 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
         return (await readFile(join(dirs.profile, "DevToolsActivePort"), "utf8").catch(() => "")).split("\n")[0] || undefined;
       }, 60_000, "同配置Chrome重启");
 
-      const next = await fetchJson(`http://127.0.0.1:${nextPort}/json/version`);
+      const next = await fetchJson(`http://127.0.0.1:${nextPort}/json/version`, 20_000);
       cdp = createCdp(next.webSocketDebuggerUrl);
       await cdp.ready();
       await loadExtension(cdp);

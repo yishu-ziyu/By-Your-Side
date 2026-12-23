@@ -229,7 +229,7 @@ try {
     fixFirstMs: first(a.samples, s => s.fix.some(t => t.startsWith("核对发现"))),
     fixText: [...a.samples].reverse().find(s => s.fix.length)?.fix ?? [],
     twoAnswersMs: first(a.samples, s => s.answers.some(t => t.includes(CASES.a.claim)) && s.answers.some(t => t.includes(FIXED))),
-    claimAfterVerdictMs: first(a.samples, s => s.t > releaseMs + 500 && s.claimOutsideProcess),
+    claimBesideFindingMs: first(a.samples, s => s.fix.some(t => t.startsWith("核对发现")) && s.claimOutsideProcess),
     finalAnswerMs: a.samples.at(-1)!.t,
     finalEvidence: a.samples.at(-1)!.evidence,
     samples: a.samples.length,
@@ -239,7 +239,7 @@ try {
   assert.ok(caseA.claimFirstShownMs !== null && caseA.claimFirstShownMs < releaseMs, `a: the answer is shown before the verdict (${releaseMs} ms); first shown ${caseA.claimFirstShownMs} ms`);
   assert.ok(caseA.fixFirstMs !== null && caseA.fixFirstMs >= releaseMs, `a: 「核对发现」 visible on the process line after the verdict (${caseA.fixFirstMs} ms)`);
   assert.equal(caseA.twoAnswersMs, null, `a: the first and the fixed answer are never shown together (${caseA.twoAnswersMs} ms)`);
-  assert.equal(caseA.claimAfterVerdictMs, null, `a: the first answer leaves the conversation after the verdict (${caseA.claimAfterVerdictMs} ms)`);
+  assert.equal(caseA.claimBesideFindingMs, null, `a: the first answer has left the conversation once the finding is shown (${caseA.claimBesideFindingMs} ms)`);
   assert.ok(caseA.fixText.map(fixHead).includes(`核对发现：${FINDING}`), `n: the process line shows the finding: ${JSON.stringify(caseA.fixText)}`);
   assert.ok(caseA.fixText.every(t => !t.includes("请") && !/please/i.test(t)), `n: the fix line has no instruction to the assistant: ${JSON.stringify(caseA.fixText)}`);
   assert.ok(caseA.noteEvidenceFirstMs !== null, "a: 「草稿现在是：「Note」」 visible");

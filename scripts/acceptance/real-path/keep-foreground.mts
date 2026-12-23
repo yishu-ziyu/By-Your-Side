@@ -31,7 +31,7 @@ await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${siteAddress(site).port}`;
 const count = (path: string) => posts.filter(p => p.path === path).length;
 
-const ASK = { a: "保持前台A：在表单页保存、填名字张三、按回车、往下滚，再开一个新页。", b: "保持前台B：回表单页把留言发出去。", c: "保持前台C：打开说明页。", d: "保持前台D：在表单页填我的验证码。", e: "保持前台E：回表单页帮我付款报名。", f: "保持前台F：给我看表单页。" };
+const ASK = { a: "保持前台A：在表单页保存、填名字张三、按回车、往下滚，再开一个新页。", b: "保持前台B：回表单页把留言发出去。", c: "保持前台C：看看说明页写了什么。", d: "保持前台D：在表单页填我的验证码。", e: "保持前台E：回表单页帮我付款报名。", f: "保持前台F：给我看表单页。" };
 const FINAL = { a: "A 完成。", b: "B 完成。", c: "C 完成。", d: "D 完成。", e: "E 完成。", f: "F 完成。" };
 const HANDOFF_ASK = "在表单页填好验证码。";
 const switchBack = { tool: { name: "tabs", args: { action: "switch", tabId: 0 } } };

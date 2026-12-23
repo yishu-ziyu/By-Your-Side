@@ -214,7 +214,7 @@ try {
     for (const c of document.querySelectorAll(".send-confirm")) { const id = c.dataset.sendConfirm; if (c.querySelector(".send-confirm-yes")) window.__arm[id] ??= performance.now();
       const line = c.querySelector(".send-confirm-line")?.textContent; if (line) { const seen = (window.__lines[id] ??= []); if (seen.at(-1) !== line) seen.push(line); } }
   }).observe(document.body, { childList: true, subtree: true, characterData: true });
-  document.addEventListener("click", e => { if (e.target.closest?.(".send-confirm-yes")) window.__yesClick = performance.now(); }, true); return true; })()`);
+  document.addEventListener("click", e => { const yes = e.target.closest?.(".send-confirm-yes"); if (yes) window.__yesClick = { at: performance.now(), arming: yes.hasAttribute("data-arming") }; }, true); return true; })()`);
   const before5 = sent();
   await ask(ASK.p5);
   const c5 = await until(async () => await rp.evaluate(panel, `(() => {
@@ -227,9 +227,9 @@ try {
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: c5.x, y: c5.y }, panel);
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: c5.x, y: c5.y, button: "left", clickCount: 1 }, panel);
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: c5.x, y: c5.y, button: "left", clickCount: 1 }, panel);
-  const early5 = Number(await rp.evaluate(panel, `window.__yesClick - window.__arm[${JSON.stringify(c5.id)}]`));
+  const early5 = await rp.evaluate(panel, `({ ms: window.__yesClick.at - window.__arm[${JSON.stringify(c5.id)}], arming: window.__yesClick.arming })`) as { ms: number; arming: boolean };
   await sleep(1200);
-  check("p5 卡上「发送」露出来 300 毫秒内就点：不发，卡还能点", early5 < 300 && sent() === before5 && !!(await card(panel))?.buttons.includes("发送"), { early5, sentDelta: sent() - before5 });
+  check("p5 卡上「发送」刚露出来、还没生效时就点：不发，卡还能点", early5.arming && sent() === before5 && !!(await card(panel))?.buttons.includes("发送"), { early5, sentDelta: sent() - before5 });
   const focused = await rp.evaluate(panel, `(() => { const b = document.querySelector('[data-send-confirm="${c5.id}"] .send-confirm-yes'); b.focus(); return document.activeElement === b; })()`);
   await rp.pressEnter(panel);
   const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 };
