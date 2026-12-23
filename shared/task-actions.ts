@@ -1,6 +1,8 @@
 import type { Attachment, PageContext } from './protocol.js';
 import { TASK_RECORD_STATES, type TaskRecord } from './task-record.js';
 
+export const TASK_TEXT_MAX = 12_000;
+
 export const TASK_ACTIONS = ['start', 'steer', 'status', 'pause', 'resume', 'abort'] as const;
 
 export type TaskAction = typeof TASK_ACTIONS[number];
@@ -70,7 +72,7 @@ export function isTaskActionRequest(v: unknown): v is TaskActionRequest {
     && (a.expectedControlVersion===undefined||Number.isSafeInteger(a.expectedControlVersion)&&a.expectedControlVersion>=0)
     && TASK_ACTIONS.includes(a.action) && (a.expectedRunId === null || taskId(a.expectedRunId))
     && (a.scope===undefined||a.scope==='task'||a.scope==='page') && (a.tabId===undefined||Number.isSafeInteger(a.tabId)&&a.tabId>0)
-    && (a.text === undefined || typeof a.text === 'string' && a.text.length <= 12000)
+    && (a.text === undefined || typeof a.text === 'string' && a.text.length <= TASK_TEXT_MAX)
     && (a.supplement === undefined || a.supplement === true && a.action === 'abort')
     && (!['start','steer'].includes(a.action) || typeof a.text === 'string' && !!a.text.trim() || Array.isArray(a.attachments)&&a.attachments.length>0);
 }

@@ -4393,7 +4393,7 @@ details.plan-card:not([open]) > .plan-fill-scope { display: none; }
 .quote-remove { display: grid; flex: none; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-pill); background: none; color: var(--text-tertiary); cursor: pointer; }
 .quote-remove:hover { background: var(--content-subtle); color: var(--text-primary); }
 .quote-remove svg { width: 13px; height: 13px; }
-.quote-note { field-sizing: content; box-sizing: border-box; width: 100%; max-height: 96px; margin: 0; padding: 1px 6px 0 23px; border: 0; outline: 0; resize: none; background: none; color: var(--text-primary); font: var(--fs-read)/1.5 var(--font); }
+.quote-note { field-sizing: content; box-sizing: border-box; width: 100%; max-height: 96px; margin: 0; padding: 1px 6px 0 23px; border: 0; outline: 0; resize: none; background: none; color: var(--text-primary); font: var(--fs-read)/1.5 var(--font); scrollbar-width: thin; scrollbar-color: var(--text-quaternary) transparent; }
 .quote-note::placeholder { color: var(--text-tertiary); }
 
 .user-msg-quotes { display: grid; gap: 9px; white-space: normal; }
