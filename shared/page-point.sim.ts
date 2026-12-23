@@ -28,6 +28,13 @@ test("a reply without directives is still an answer", () => {
   assert.deepEqual(plain(parsePointReply("看不出原因。", true)), [{ op: "answer", slot: "", text: "看不出原因。" }]);
 });
 
+test("triple-at directives parse cleanly without leaking markers", () => {
+  assert.deepEqual(plain(parsePointReply("@@@answer\n大体是这样。\n@@@end", true)), [
+    { op: "answer", slot: "", text: "大体是这样。" },
+  ]);
+  assert.equal(pointReplyEnded("@@@answer\n好\n@@@end"), true);
+});
+
 test("text that arrives in pieces never shows a directive and never takes back what it wrote", () => {
   const next = random(20261222);
   const words = ["周六", " 19:00", "@", "a@b.com", "\n", "第二行", "@@", "6 人", " ", "@@edit"];
@@ -43,7 +50,7 @@ test("text that arrives in pieces never shows a directive and never takes back w
     for (let end = 1; end <= reply.length; end += 1 + Math.floor(next() * 5)) {
       for (const [index, block] of parsePointReply(reply.slice(0, end), false).entries()) {
         assert.equal(block.slot, final[index]!.slot, `round ${round}: slot changed while arriving`);
-        assert.ok(!/^@@(edit|insert|answer|chart|say|agent)\b/m.test(block.text), `round ${round}: a directive leaked into the page: ${JSON.stringify(block.text)}`);
+        assert.ok(!/^@{2,3}(edit|insert|answer|chart|say|agent)\b/m.test(block.text), `round ${round}: a directive leaked into the page: ${JSON.stringify(block.text)}`);
         const before = seen.get(index) ?? "";
         assert.ok(block.text.trimEnd().startsWith(before.trimEnd()), `round ${round}: written text was taken back`);
         assert.ok(final[index]!.text.startsWith(block.text.trimEnd()), `round ${round}: showed text that is not in the final reply`);
