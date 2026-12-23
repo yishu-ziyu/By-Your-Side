@@ -15,7 +15,8 @@ html, body.settings-page { height: auto; min-height: 100%; overflow-x: clip; }
 #settings-nav button { display: flex; align-items: center; gap: var(--s-2); padding: 9px var(--s-2); border: 0; border-radius: var(--r-tail); background: transparent; text-align: left; cursor: pointer; color: var(--text-secondary); }
 #settings-nav button svg { flex: none; color: var(--text-tertiary); }
 #settings-nav button:hover { background: var(--hover); }
-#settings-nav button.active { background: var(--content-bg); color: var(--text-primary); box-shadow: var(--sh-1); }
+#settings-nav button.active { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
+#settings-nav button.active svg { color: var(--text-primary); }
 #settings-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .settings-brand-note { margin-top: auto; padding: var(--s-5) var(--s-2) 0; font-size: var(--fs-micro); color: var(--text-tertiary); }
 .settings-pane { width: 100%; max-width: 760px; min-width: 0; margin: 0 auto; padding: var(--s-3) var(--s-5) var(--s-5); }
