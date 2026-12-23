@@ -1,3 +1,4 @@
+import { createElement as icon, X } from "lucide";
 import { TabCollectorController, type CollectedRow, type CollectorSession } from "../../../shared/tab-collector.js";
 
 export interface CollectorCardHandle {
@@ -88,11 +89,13 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "bys-tray-btn";
-  closeBtn.textContent = "收起";
+  closeBtn.className = "bys-tray-close";
+  closeBtn.title = "收起";
+  closeBtn.setAttribute("aria-label", "收起");
+  closeBtn.append(icon(X, { width: 16, height: 16, "aria-hidden": "true" }));
 
-  actionsEl.append(toggleBtn, sendBtn, closeBtn);
-  header.append(titleEl, actionsEl);
+  actionsEl.append(toggleBtn, sendBtn);
+  header.append(titleEl, closeBtn);
 
   const fieldsInput = document.createElement("input");
   fieldsInput.type = "text";
@@ -103,12 +106,15 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
   const tableWrap = document.createElement("div");
   tableWrap.className = "bys-tray-table-wrap";
 
-  root.append(header, fieldsInput, tableWrap);
+  root.append(header, fieldsInput, tableWrap, actionsEl);
 
   const render = (session: CollectorSession): void => {
     toggleBtn.textContent = session.active ? "结束收集" : "开始收集";
     fieldsInput.disabled = session.active;
+    fieldsInput.hidden = session.active;
     sendBtn.hidden = session.rows.length < 2;
+    toggleBtn.classList.toggle("primary", sendBtn.hidden && !session.active);
+    sendBtn.classList.toggle("primary", !sendBtn.hidden);
 
     if (session.rows.length === 0) {
       const hint = document.createElement("p");

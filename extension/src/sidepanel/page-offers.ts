@@ -33,7 +33,7 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
     return {
       key: `${cluster.key}:${cluster.tabs.length}`,
       label: cluster.label,
-      note: "跨标签页",
+      note: "",
       run: () => {
         const current = cluster;
         if (!current) return;
@@ -61,7 +61,7 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
     return {
       key: "collector:open",
       label: "边逛边吸",
-      note: "收集表",
+      note: "",
       run: () => onOpenCollector(),
     };
   };
@@ -82,9 +82,8 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
       button.type = "button";
       button.className = "page-offer";
       button.dataset.offer = action.key;
-      const note = document.createElement("small");
-      note.textContent = action.note;
-      button.append(action.label, note);
+      button.append(action.label);
+      if (action.note) button.append(Object.assign(document.createElement("small"), { textContent: action.note }));
       button.addEventListener("click", () => { root.hidden = true; shown = ""; action.run(); });
 
       return button;
