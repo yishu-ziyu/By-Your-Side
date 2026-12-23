@@ -2847,8 +2847,9 @@ details.run-steps.done .run-body > details.thinking.narration > pre { color: var
 .pskill-item[aria-selected="true"] { background: var(--content-subtle); }
 .pskill-manage-entry { border-top: 1px solid var(--glass-border-subtle); border-radius: 0 0 var(--radius-inner) var(--radius-inner); color: var(--text-secondary); margin-top: 2px; }
 .pskill-emoji { text-align: center; }
-.pskill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; white-space: nowrap; }
+.pskill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; white-space: nowrap; }
 .pskill-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--text-tertiary); }
+.pskill-item:not([aria-selected="true"]) .pskill-hint { visibility: hidden; }
 .pskill-empty { padding: 8px 10px; font-size: var(--fs-meta); color: var(--text-tertiary); }
 .pskill-clarify { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
 .pskill-clarify-title { font-size: var(--fs-ui); font-weight: 600; color: var(--text-primary); }
@@ -2868,12 +2869,15 @@ details.run-steps.done .run-body > details.thinking.narration > pre { color: var
 .pskill-note { margin: 0; font-size: var(--fs-meta); color: var(--text-tertiary); }
 .pskill-error { margin: 0; font-size: var(--fs-meta); color: var(--err); }
 .pskill-list { display: flex; flex-direction: column; gap: 2px; }
-.pskill-row { display: grid; grid-template-columns: 22px 1fr auto auto; align-items: center; gap: 6px; padding: 6px 4px; font-size: var(--fs-ui); color: var(--text-primary); border-bottom: 1px solid var(--glass-border-subtle); }
+.pskill-row { display: grid; grid-template-columns: 22px 1fr auto auto; align-items: center; gap: 6px; min-height: 40px; font-size: var(--fs-ui); color: var(--text-primary); }
+.pskill-row .pskill-btn { padding: 5px 9px; border-color: transparent; }
+.pskill-row .pskill-btn.danger:not([data-armed]) { color: var(--text-tertiary); }
+.pskill-row .pskill-btn.danger:hover { color: var(--err); background: var(--err-soft); }
 .pskill-row .pskill-name { overflow: hidden; text-overflow: ellipsis; }
 .pskill-sheet > .pskill-btn.primary { align-self: flex-start; }
 .pskill-item.pskill-op { grid-template-columns: 22px minmax(0, max-content) auto minmax(0, 1fr); }
-.pskill-emoji svg { width: 14px; height: 14px; vertical-align: -2px; color: var(--accent); }
-.pskill-badge { font-size: var(--fs-micro); color: var(--accent); border: 1px solid var(--accent-soft); border-radius: var(--radius-pill); padding: 0 6px; white-space: nowrap; }
+.pskill-emoji svg { width: 16px; height: 16px; vertical-align: -3px; stroke-width: 1.8; color: var(--text-secondary); }
+.pskill-badge { font-size: var(--fs-micro); color: var(--text-tertiary); white-space: nowrap; }
 .pskill-check { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-meta); color: var(--text-secondary); }
 .pskill-check input { margin: 2px 0 0; accent-color: var(--accent); }
 .answer-actions .skill-undo { width: auto; padding: 0 8px; font-size: var(--fs-code); color: var(--text-secondary); }

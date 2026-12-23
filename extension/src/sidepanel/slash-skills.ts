@@ -1,6 +1,6 @@
 import { el } from "../shared/display.js";
 import { openDemonstration } from "./demonstration.js";
-import { Zap, createElement as icon } from "lucide";
+import { ChartColumn, FileText, MessageCircle, Settings2, Zap, createElement as icon } from "lucide";
 import type { SkillOperationSummary } from "../../../shared/protocol.js";
 import { deleteSkillOperation, knownSkillOperations, onSkillOperationsChange, refreshSkillOperations, renameSkillOperation, skillOperationsFor } from "./skill-operations.js";
 import { targetWindowId } from "./target-window.js";
@@ -23,18 +23,34 @@ const PROMPT_SKILLS_KEY = "sideagent_prompt_skills";
 const MAX_QUESTIONS = 2;
 
 const DEFAULT_PROMPT_SKILLS: PromptSkill[] = [
-  { id: "default-summary", emoji: "📝", name: "概括这页", body: "请概括当前页面的要点：先用一句话说结论，再列 3–5 条关键信息。" },
+  { id: "default-summary", name: "概括这页", body: "请概括当前页面的要点：先用一句话说结论，再列 3–5 条关键信息。" },
   {
-    id: "default-key-data", emoji: "📊", name: "找出关键数据",
+    id: "default-key-data", name: "找出关键数据",
     body: "找出当前页面里的关键数据（数字、日期、价格、指标），整理成表格并说明每条在页面上的出处。重点关注：{1}",
     questions: ["你最关心哪类数据？（可留空）"],
   },
   {
-    id: "default-plain", emoji: "💬", name: "用大白话解释",
+    id: "default-plain", name: "用大白话解释",
     body: "用大白话解释当前页面在讲什么，就当我是{1}。少用术语，必要时打个比方。",
     questions: ["解释给谁听？（例如：完全外行、中学生）"],
   },
 ];
+
+const DEFAULT_GLYPHS: Record<string, { icon: typeof Zap; emoji: string }> = {
+  "default-summary": { icon: FileText, emoji: "📝" },
+  "default-key-data": { icon: ChartColumn, emoji: "📊" },
+  "default-plain": { icon: MessageCircle, emoji: "💬" },
+};
+
+function skillGlyph(skill: PromptSkill): HTMLElement {
+  const box = el("span", "pskill-emoji");
+  const own = DEFAULT_GLYPHS[skill.id];
+
+  if (skill.emoji && skill.emoji !== own?.emoji) box.textContent = skill.emoji;
+  else box.append(icon(own?.icon ?? Zap));
+
+  return box;
+}
 
 function fillSkillBody(skill: PromptSkill, answers: string[]): string {
   let body = skill.body;
@@ -259,11 +275,13 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
         glyph.append(icon(Zap));
         item.append(glyph, el("span", "pskill-name", row.operation.name), el("span", "pskill-badge", "直接运行"), el("span", "pskill-hint", row.operation.purpose));
       } else if (row.kind === "skill") {
-        item.append(el("span", "pskill-emoji", row.skill.emoji ?? "⚡"), el("span", "pskill-name", row.skill.name));
+        item.append(skillGlyph(row.skill), el("span", "pskill-name", row.skill.name));
         const hint = row.skill.body.replace(/\{\d\}/g, "…").replace(/\s+/g, " ");
         item.append(el("span", "pskill-hint", hint));
       } else {
-        item.append(el("span", "pskill-emoji", "⚙"), el("span", "pskill-name", "管理技能"));
+        const glyph = el("span", "pskill-emoji");
+        glyph.append(icon(Settings2));
+        item.append(glyph, el("span", "pskill-name", "管理技能"));
       }
 
       item.addEventListener("mousedown", (e) => e.preventDefault());
@@ -376,7 +394,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     setInput("");
     const card = el("form", "pskill-clarify");
     card.setAttribute("aria-label", `运行「${skill.name}」前先确认`);
-    card.append(el("div", "pskill-clarify-title", `${skill.emoji ?? "⚡"} ${skill.name}`));
+    card.append(el("div", "pskill-clarify-title", skill.name));
 
     const fields = questions.map((question, i) => {
       const label = el("label", "pskill-field");
@@ -471,7 +489,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
 
     for (const skill of skills) {
       const row = el("div", "pskill-row");
-      row.append(el("span", "pskill-emoji", skill.emoji ?? "⚡"), el("span", "pskill-name", skill.name));
+      row.append(skillGlyph(skill), el("span", "pskill-name", skill.name));
       const edit = el("button", "pskill-btn", "编辑");
       edit.type = "button";
       edit.addEventListener("click", () => renderEditor(skill));
