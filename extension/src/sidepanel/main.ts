@@ -66,6 +66,8 @@ import { mountReadingSettings } from "../shared/reading-settings.js";
 import { D_STATE, D_TAP } from "../shared/motion-tokens.js";
 import { AttachmentsManager } from "./attachments.js";
 import { PagePicker, pickDetail } from "./page-pick.js";
+import { QuoteSelection, sentQuotes } from "./quote-selection.js";
+import { withoutQuoteHeads, withQuoteHeads } from "../../../shared/quote.js";
 import type { PagePick } from "../../../shared/page-pick.js";
 import { MaterialsTray, type TrayRemoval } from "./materials-tray.js";
 import { hideTabIdsInHtml } from "./tab-id-text.js";
@@ -213,6 +215,7 @@ const PLACEHOLDER_NO_MODEL = "也可以先写下想做的事，连上模型后�
 const PLACEHOLDER_PICKING = "点网页上的一块，加到这里。Esc 退出";
 
 const PLACEHOLDER_RUNNING = "补充或改方向…";
+const PLACEHOLDER_QUOTES = "还有要一起说的吗（可不写）";
 
 let sendShortcut: SendShortcut = DEFAULT_SEND_SHORTCUT;
 
@@ -333,6 +336,7 @@ app.innerHTML = `
         <button type="button" id="ask-cite-close" aria-label="去掉这段引用" title="去掉这段引用">×</button>
       </div>
       <div id="attachments-strip" class="attachments-strip" hidden></div>
+      <div id="quote-strip" aria-label="引用的话" hidden></div>
       <p id="handoff-banner" hidden role="status"></p>
       <div id="mention-strip" class="mention-strip" hidden></div>
       <textarea id="input" rows="1" placeholder="${PLACEHOLDER_IDLE}"></textarea>
@@ -503,7 +507,7 @@ let pendingContinueDraft: string | null = null;
 
 const answerCommand = mountAnswerCommand({
   inputEl,
-  enterActsOnAnswer: () => sendShortcut === "enter",
+  enterActsOnAnswer: () => sendShortcut === "enter" && !attachments.quotes().length,
   latestAnswer: () => document.querySelector<HTMLElement>(".msg.assistant.answer-latest"),
   saveSkill: (text) => slashSkills.saveFromText(text),
   continueInNew: (text) => {
@@ -680,7 +684,9 @@ const DRAFT_KEY = "sideagent_conversation_draft:";
 
 const DRAFT_ATTACHMENTS_KEY = "sideagent_conversation_draft_attachments:";
 
-const draftFingerprint = (draft: ConversationDraft): string => JSON.stringify({ ...draft, attachments: draft.attachments.map(a => a.id) });
+const draftAttachmentKeys = (draft: ConversationDraft): string[] => draft.attachments.map(a => a.type === "quote" ? `${a.id}:${a.note ?? ""}` : a.id);
+
+const draftFingerprint = (draft: ConversationDraft): string => JSON.stringify({ ...draft, attachments: draftAttachmentKeys(draft) });
 
 function writeDraft(id: string, draft: ConversationDraft, withAttachments: boolean): void {
   const { attachments: atts, ...rest } = draft;
@@ -699,7 +705,7 @@ function saveDraft(): void {
   const previous = draftFingerprints.get(id);
 
   if (previous === fingerprint) return;
-  const attachmentsChanged = !previous || JSON.parse(previous).attachments.join() !== draft.attachments.map(a => a.id).join();
+  const attachmentsChanged = !previous || JSON.parse(previous).attachments.join() !== draftAttachmentKeys(draft).join();
   draftRevision += 1;
   draftFingerprints.set(id, fingerprint);
   conversationDrafts.set(id, draft);
@@ -798,7 +804,7 @@ let pagePicker: PagePicker | null = null;
 
 function setPlaceholder(text = restingPlaceholder): void {
   restingPlaceholder = text;
-  inputEl.placeholder = pagePicker?.active ? PLACEHOLDER_PICKING : text;
+  inputEl.placeholder = pagePicker?.active ? PLACEHOLDER_PICKING : attachments?.quotes().length ? PLACEHOLDER_QUOTES : text;
 }
 
 const idlePlaceholder = () => modelConnected === false ? PLACEHOLDER_NO_MODEL : PLACEHOLDER_IDLE;
@@ -933,7 +939,7 @@ function lastUserBubbleFor(text: string, requestId?: string): HTMLElement | null
     const bubble = bubbles[i]!;
 
     if (requestId && bubble.dataset.requestId && bubble.dataset.requestId !== requestId) continue;
-    const body = bubble.querySelector(".user-msg-text")?.textContent ?? bubble.textContent ?? "";
+    const body = bubble.dataset.sentText ?? bubble.querySelector(".user-msg-text")?.textContent ?? bubble.textContent ?? "";
 
     if (body.trim() === text.trim()) return bubble;
   }
@@ -1535,7 +1541,7 @@ function syncSteerSend(): void {
   const send = document.getElementById("send-btn");
   const input = document.getElementById("input") as HTMLTextAreaElement | null;
 
-  if (steer && send && input) steer.hidden = !panelActivity.abortVisible || !input.value.trim();
+  if (steer && send && input) steer.hidden = !panelActivity.abortVisible || !input.value.trim() && !attachments?.quotes().length;
 
   if (send && input) {
     const idle = !panelActivity.abortVisible && !input.value.trim() && !attachments?.getAttachments().length;
@@ -2334,11 +2340,20 @@ function pickChip(pick: PagePick, src: string): HTMLElement {
   return chip;
 }
 
-function addUserMsg(text: string, atts?: Attachment[], requestId?: string): HTMLElement {
+function addUserMsg(text: string, all?: Attachment[], requestId?: string): HTMLElement {
   const div = document.createElement("div");
   div.className = "msg user";
 
   if (requestId) div.dataset.requestId = requestId;
+  const quotes = (all ?? []).filter(att => att.type === "quote");
+  const atts = all?.filter(att => att.type !== "quote");
+
+  const said = withoutQuoteHeads(text, quotes);
+
+  if (quotes.length) {
+    div.dataset.sentText = text;
+    div.append(sentQuotes(quotes, quote => quoteSelection.jump(quote)));
+  }
 
   if (atts && atts.length > 0) {
     const thumbs = document.createElement("div");
@@ -2388,13 +2403,13 @@ function addUserMsg(text: string, atts?: Attachment[], requestId?: string): HTML
     div.appendChild(thumbs);
   }
 
-  if (text) {
+  if (said) {
     const textEl = document.createElement("div");
     textEl.className = "user-msg-text";
-    textEl.textContent = text;
+    textEl.textContent = said;
     div.appendChild(textEl);
-    slashSkills.decorateUserMessage(div, text);
-  } else if (!atts || atts.length === 0) {
+    slashSkills.decorateUserMessage(div, said);
+  } else if (!all || all.length === 0) {
     div.textContent = "";
   }
 
@@ -5446,6 +5461,7 @@ function handleMessagesDeleted(seqs: number[]): void {
 
     if (el.isConnected) removeRenderedMessage(el);
   }
+  quoteSelection.mark(attachments.quotes());
   updateStarterVisibility();
 }
 
@@ -5614,7 +5630,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         resending = null;
         resendAfterConnect.delete(selectedConversationId);
         const held = messagesEl.querySelector<HTMLElement>(".msg.user.held-pending");
-        const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
+        const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.dataset.sentText ?? held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
         const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
 
         if (entryRequestId) bubble.dataset.requestId = entryRequestId;
@@ -5645,6 +5661,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
 
   if (currentRun && !restoring) syncRunOrb(currentRun);
   historyPrimed = true;
+  quoteSelection.mark(attachments.quotes());
   updateStarterVisibility();
   scrollToEnd(false);
 }
@@ -5788,9 +5805,23 @@ new ResizeObserver(() => {
   autoResize();
 }).observe(inputEl);
 
+const quoteSelection = new QuoteSelection({
+  messages: messagesEl,
+  add: (quote) => attachments.addQuote(quote),
+  onJump: () => { pinned = false; },
+});
+
 attachments = new AttachmentsManager({
   composerEl,
   stripEl: attachmentsStrip,
+  quoteStripEl: document.getElementById("quote-strip")!,
+  onQuoteOpen: (quote) => quoteSelection.jump(quote),
+  onQuoteKeydown: (event) => {
+    if (event.key === "Escape" && !event.isComposing) inputEl.focus({ preventScroll: true });
+    if (!shouldSendOnKeydown(event, sendShortcut)) return;
+    event.preventDefault();
+    if (sendInput()) inputEl.focus({ preventScroll: true });
+  },
   inputEl,
   attachBtn,
   menuEl: attachMenu,
@@ -5810,6 +5841,8 @@ attachments = new AttachmentsManager({
     if (scope && scope !== selectedConversationId) return;
     materialsTray?.sync();
     pagePicker?.sync();
+    quoteSelection.mark(attachments?.quotes() ?? []);
+    setPlaceholder();
   },
   onError: (errMsg) => {
     addMsg("msg error", errMsg);
@@ -6000,7 +6033,7 @@ function restoreLostSend(): void {
   if (resending?.conversationId === lost.conversationId && resending.text === lost.text) resending = null;
 
   if (!inputEl.value.trim() && !pendingAsk) {
-    inputEl.value = lost.text;
+    inputEl.value = withoutQuoteHeads(lost.text, lost.attachments.filter(a => a.type === "quote"));
 
     if (lost.attachments.length > 0) attachments.restore(lost.attachments, selectedConversationId);
 
@@ -6025,11 +6058,12 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   if (creation.phase !== "idle" && !quick) { creation.phase = "send_when_created"; return false; }
   const held=panelLive(sessionRun.values(), teamView).userHasPage;
 
-  const text = Array.from(quick ?? inputEl.value).filter((ch) => {
+  const typed = Array.from(quick ?? inputEl.value).filter((ch) => {
     const code = ch.charCodeAt(0);
 
     return code === 9 || code === 10 || code === 13 || (code >= 32 && code !== 127);
   }).join("").trim();
+  const text = quick ? typed : withQuoteHeads(typed, attachments.quotes());
 
   if (!quick && attachments.reading()) {
     const conversation = selectedConversationId;

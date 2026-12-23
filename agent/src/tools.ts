@@ -267,7 +267,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     const saved = store?.get(name);
 
     if (store && saved !== undefined) return { name, type: UPLOAD_TYPES.get(name.split(".").pop()?.toLowerCase() ?? "") ?? "", ...(store.isImage(name) ? { base64: saved } : { text: saved }) };
-    const attached = execution?.attachments?.() ?? [];
+    const attached = (execution?.attachments?.() ?? []).filter(a => a.type !== "quote");
     const match = attached.filter(a => a.name === name).at(-1);
     const base64 = match?.type === "file" ? execution?.downloadOriginal?.(match) ?? match.dataBase64 : match?.dataBase64;
 

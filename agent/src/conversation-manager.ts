@@ -241,7 +241,7 @@ export class ConversationManager {
     const catalog = await this.taskCatalog(origin);
     if (!catalog.some(task => !['completed','cancelled','failed'].includes(task.state))) return null;
     let steps: Awaited<ReturnType<typeof session.routeTaskInput>>;
-    try { steps = await session.routeTaskInput(request.text, catalog); }
+    try { steps = await session.routeTaskInput(request.text, catalog, request.attachments?.some(a => a.type === 'quote')); }
     catch (error) {
       if (error instanceof SideCallError) return null;
       throw error;
