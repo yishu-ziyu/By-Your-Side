@@ -8,6 +8,7 @@ const HARD_SPACE = String.fromCharCode(160);
 export const BUBBLE_STYLES = `
 .bubble { position: fixed; left: 0; top: 0; width: max-content; min-width: 240px; max-width: min(348px, calc(100vw - 20px)); pointer-events: auto; border-radius: var(--r-outer); background: var(--ink-glass); backdrop-filter: blur(22px) saturate(1.4); -webkit-backdrop-filter: blur(22px) saturate(1.4); box-shadow: var(--specular), var(--shadow); color: var(--ink-fg); font: var(--t-ui)/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; -webkit-font-smoothing: antialiased; transition: transform .26s var(--ease-out); animation: bb-in .18s var(--ease-out); cursor: default; }
 .bubble button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 8px; border: 0; border-radius: var(--r-small); background: transparent; color: var(--ink-mute); font: inherit; font-size: var(--t-tiny); cursor: pointer; white-space: nowrap; }
+.bubble button[hidden] { display: none; }
 .bubble button:hover { background: var(--ink-hover); color: var(--ink-fg); }
 .bubble button:focus-visible { outline: 2px solid var(--pen); outline-offset: -1px; }
 .bubble button svg { width: 13px; height: 13px; }
@@ -57,6 +58,8 @@ export class PointBubble {
   private readonly head = document.createElement("div");
   private readonly tokens = new Map<string, HTMLElement>();
   private locateBtn: HTMLButtonElement | null = null;
+  private panelBtn: HTMLButtonElement | null = null;
+  private panelOpen = false;
   private caret: Range | null = null;
   private busy = false;
   private away = false;
@@ -91,6 +94,11 @@ export class PointBubble {
   }
 
   get visible(): boolean { return !this.el.hidden; }
+
+  setPanelOpen(open: boolean): void {
+    this.panelOpen = open;
+    if (this.panelBtn) this.panelBtn.hidden = open;
+  }
 
   get focused(): boolean { return this.root.activeElement === this.editor; }
 
@@ -283,7 +291,10 @@ export class PointBubble {
     this.locateBtn = locate;
     const grow = document.createElement("span");
     grow.className = "grow";
-    el.append(locate, grow, button("再指一处", MousePointer2, () => this.hooks.aim()), button("侧栏", PanelRight, () => this.hooks.panel()));
+    const panel = button("侧栏", PanelRight, () => this.hooks.panel());
+    panel.hidden = this.panelOpen;
+    this.panelBtn = panel;
+    el.append(locate, grow, button("再指一处", MousePointer2, () => this.hooks.aim()), panel);
 
     return el;
   }

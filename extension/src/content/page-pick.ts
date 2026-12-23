@@ -358,6 +358,7 @@ class PointSession {
     this.panel?.onMessage.addListener((message: PickToPage) => this.follow(message.ids));
     this.panel?.onDisconnect.addListener(() => { if (this.panel) this.stop(); });
     this.listen();
+    this.watchPanel();
     this.setAiming(true);
     if (!this.panel) { this.bubble.show(); this.place(); this.bubble.focus(); }
     this.following = setInterval(() => { if (!this.from && (this.order.length || this.edits)) this.paint(); }, 300);
@@ -841,6 +842,19 @@ class PointSession {
     this.bubble.setHead(...parts, this.bubble.actions((this.edits?.outcome().count ?? 0) > 0));
     this.paint();
     this.bubble.focus();
+  }
+
+  // WHY: the 「侧栏」 button only opens the side panel, so it is noise while the panel is already open in this window.
+  private watchPanel(): void {
+    const apply = (open: unknown) => { if (!this.stopped) this.bubble.setPanelOpen(open === true); };
+    const hear = (message: unknown, sender: chrome.runtime.MessageSender) => {
+      const msg = message as { type?: unknown; open?: unknown } | null;
+
+      if (sender.id === chrome.runtime.id && msg?.type === "page_point_panel_state") apply(msg.open);
+    };
+    chrome.runtime.onMessage.addListener(hear);
+    this.listening.signal.addEventListener("abort", () => chrome.runtime.onMessage.removeListener(hear));
+    void chrome.runtime.sendMessage({ type: "page_point_panel_state" }).then((reply: { open?: unknown } | undefined) => apply(reply?.open), () => {});
   }
 
   private listen(): void {

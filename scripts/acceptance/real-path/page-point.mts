@@ -110,6 +110,8 @@ try {
   assert.equal(done.sent, 0, "没有替用户提交");
   assert.equal(await rp.evaluate(work, "window.__keys"), 0, "打字没有触发网页自己的快捷键");
   assert.match(await text() ?? "", /已填 3 项.*还没有提交/s);
+  const panelButton = () => inside<boolean>("return [...this.querySelectorAll('.acts button')].some(b => b.textContent.trim() === '侧栏' && b.getBoundingClientRect().width > 0)");
+  assert.equal(await panelButton(), false, "侧栏已经开着时，不再显示「侧栏」按钮");
   await rp.screenshot(work, join(out, "2-filled.png"));
   await until(() => rp.evaluate(panel, 'document.querySelector("#messages").innerText.includes("到店时间：周六 19:00")') as Promise<boolean>, 10_000, "侧栏留下记录");
   await sleep(800);
@@ -157,6 +159,15 @@ try {
   assert.equal(asks.length, count, "提醒时还没有发给模型");
   assert.ok(!JSON.stringify(asks).includes("abc"), "密码框里的内容从不外发");
   await writeFile(join(out, "ask.json"), asks[0] ?? "");
+  await key("Escape", "Escape", 27);
+
+  await rp.evaluate(panel, "window.close()").catch(() => {});
+  await until(async () => !(await rp.targets()).some(t => /sidepanel\.html/.test(t.url)), 10_000, "侧栏关掉");
+  await open(); await rp.typeText(work, "把"); await pick("#note"); await rp.typeText(work, "填到"); await pick("#book");
+  await key("Enter", "Enter", 13);
+  await until(() => inside<boolean>("return !!this.querySelector('.acts')"), 20_000, "侧栏关着时也能填完");
+  await until(async () => await panelButton() === true, 5_000, "侧栏关着时，显示「侧栏」按钮");
+  await rp.screenshot(work, join(out, "5-panel-closed.png"));
   console.log("PASS 指针旁输入：先写后指、实时填写、撤回、跑偏重来、失败还原、密钥提醒");
 } finally {
   await rp.close();

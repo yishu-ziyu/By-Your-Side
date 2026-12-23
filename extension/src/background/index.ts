@@ -171,6 +171,17 @@ let focusedPanel: chrome.runtime.Port | undefined;
 
 const panelWindow = new Map<chrome.runtime.Port, number>();
 
+// WHY: a panel that has not reported its window yet still counts, so a just-opened panel never shows a redundant 「侧栏」 button.
+function panelOpenInWindow(windowId: number): boolean {
+  return [...connectedPanels].some(port => { const id = panelWindow.get(port); return id === undefined || id === windowId; });
+}
+
+function publishPanelState(): void {
+  void chrome.tabs.query({ active: true }).then(tabs => {
+    for (const tab of tabs) if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, { type: "page_point_panel_state", open: panelOpenInWindow(tab.windowId) }).catch(() => {});
+  }).catch(() => {});
+}
+
 const panelCreations = new Map<string, chrome.runtime.Port>();
 
 function panelConversation(port: chrome.runtime.Port): string { return panelSelection.get(port) ?? selectedConversationId; }
@@ -549,6 +560,7 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   if (routed.kind === "panel_window" && Number.isInteger(routed.windowId)) {
     const prevWindowId = panelWindow.get(port);
     panelWindow.set(port, routed.windowId);
+    publishPanelState();
 
     if (prevWindowId !== undefined && prevWindowId !== routed.windowId) syncWindowVisibleConversation(prevWindowId);
     setWindowVisibleConversation(routed.windowId, panelConversation(port));
@@ -579,6 +591,7 @@ chrome.runtime.onConnect.addListener(port => {
  if (port.name !== PANEL_PORT_NAME || port.sender?.id !== chrome.runtime.id || !isPanelUrl(port.sender?.url)) return;
  voiceRelay.attach(port);
  connectedPanels.add(port);
+ publishPanelState();
  edgePill.panel(true);
  browseHabits.panelOpened();
  void transport.refreshCatalogs();
@@ -599,6 +612,7 @@ chrome.runtime.onConnect.addListener(port => {
 
    if (focusedPanel === port) { focusedPanel = undefined; const next = [...connectedPanels].at(-1); if (next) focusPanel(next); }
 
+   publishPanelState();
    if (!connectedPanels.size) { marginalia.stopAll(); edgePill.panel(false); } });
  port.onMessage.addListener((raw: unknown) => { routePanelPortMessage(port, raw); });
 });
@@ -922,6 +936,12 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
    .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "未能转入侧栏，请重试。" }));
 
   return true;
+ }
+
+ if (msg.type === "page_point_panel_state") {
+  sendResponse({ open: sender.tab?.windowId !== undefined && panelOpenInWindow(sender.tab.windowId) });
+
+  return;
  }
 
  if (msg.type === "page_point_open_panel") {
