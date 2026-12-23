@@ -32,7 +32,7 @@ import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortc
 import { TASK_TEXT_MAX, type TaskReceipt, type TaskActionRequest } from "../../../shared/task-actions.js";
 import DOMPurify from "dompurify";
 import { createElement as icon, ArrowUp, Square, Hand, Check, CircleAlert, Ellipsis, SquarePen, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
-import { Camera, MousePointer2, Paperclip } from "lucide";
+import { Camera, MousePointer2, Paperclip, Plus } from "lucide";
 import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search, Trash2 } from "lucide";
 import {
   StepChain,
@@ -342,7 +342,7 @@ app.innerHTML = `
       <textarea id="input" rows="1" placeholder="${PLACEHOLDER_IDLE}"></textarea>
       <div id="composer-bar">
         <div id="composer-bar-inner">
-          <button id="attach-btn" class="composer-icon-btn" type="button" title="添加文件或截图" aria-label="添加文件或截图" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu">+</button>
+          <button id="attach-btn" class="composer-icon-btn" type="button" title="添加文件或截图" aria-label="添加文件或截图" aria-haspopup="menu" aria-expanded="false" aria-controls="attach-menu"></button>
           <button id="pick-btn" class="composer-icon-btn" type="button" title="从网页选取" aria-label="从网页选取" aria-pressed="false"></button>
           <button id="translate-btn" class="composer-icon-btn" type="button" title="翻译这一页（⌥T），再点一次还原" aria-label="翻译这一页" aria-pressed="false"></button>
           <button id="takeover-btn" type="button" title="接管：助手暂停，由你操作页面。操作完，点「交还」。" hidden>接管</button>
@@ -526,6 +526,7 @@ const takeoverBtn = document.getElementById("takeover-btn") as HTMLButtonElement
 const attachmentsStrip = document.getElementById("attachments-strip") as HTMLElement;
 
 const attachBtn = document.getElementById("attach-btn") as HTMLButtonElement;
+attachBtn.append(icon(Plus, { "aria-hidden": "true" }));
 
 const attachMenu = document.getElementById("attach-menu") as HTMLElement;
 

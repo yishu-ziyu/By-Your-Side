@@ -1453,19 +1453,12 @@ details.run-steps.done .chip.error { background: transparent; }
   border-radius: var(--r-shape);
   background: var(--well);
   backdrop-filter: var(--glass-blur);
-  box-shadow:
-    inset 0 0 0 1px transparent,
-    inset 0 1px 0 var(--well-highlight);
+  box-shadow: none;
   flex-shrink: 0;
   transition: border-color var(--m-quick) ease, box-shadow var(--m-quick) ease;
 }
 
-#composer:focus-within {
-  border-color: color-mix(in srgb, var(--text-primary) 18%, transparent);
-  box-shadow:
-    inset 0 0 0 1px transparent,
-    inset 0 1px 0 var(--well-highlight);
-}
+#composer:focus-within { border-color: color-mix(in srgb, var(--text-primary) 10%, transparent); }
 
 #ask-cite {
   display: flex;
@@ -1816,7 +1809,7 @@ details.run-steps.done .chip.error { background: transparent; }
 #pick-btn svg { width: 16px; height: 16px; }
 #pick-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 #pick-btn[aria-pressed="true"] svg { fill: currentColor; }
-#translate-btn svg { width: 16px; height: 16px; }
+#translate-btn svg { width: 18px; height: 18px; stroke-width: 1.8; }
 #attach-btn:focus-visible, #pick-btn:focus-visible, #translate-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .action-menu-popover {
@@ -3215,11 +3208,11 @@ details.thinking pre strong { font-weight: 500; color: var(--text-secondary); }
 #composer-bar { gap: 4px; }
 #attach-btn, #pick-btn, #translate-btn, #composer .voice-start, #steer-send-btn { width: 32px; height: 32px; border-radius: 999px; flex-shrink: 0; }
 #translate-btn.is-translated { width: auto; }
-#attach-btn { font-size: var(--fs-read); font-weight: 400; }
+#attach-btn svg { width: 18px; height: 18px; stroke-width: 1.8; }
 #attach-btn.active { color: var(--text-primary); background: var(--content-subtle); }
 #composer .voice-start { display: inline-grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--text-secondary); }
 #composer .voice-start:hover, #composer .voice-start[aria-expanded="true"] { background: var(--content-subtle); color: var(--text-primary); }
-#composer .voice-start svg { width: 17px; height: 17px; stroke-width: 1.8; }
+#composer .voice-start svg { width: 18px; height: 18px; stroke-width: 1.8; }
 #takeover-btn { flex: none; height: 32px; padding: 0 12px; background: transparent;  box-shadow: inset 0 0 0 1px var(--content-border); font-weight: 400; font-size: var(--fs-ui); }
 #takeover-btn:hover { opacity: 1; transform: none; background: var(--content-subtle); color: var(--text-primary); }
 #steer-send-btn { display: inline-grid; place-items: center; padding: 0; border: 0; background: var(--text-primary); color: var(--content-bg); cursor: pointer; }
@@ -3231,6 +3224,7 @@ details.thinking pre strong { font-weight: 500; color: var(--text-secondary); }
 #send-btn.kinetic-morph-button.stopping { border-radius: 999px; background: var(--text-primary) !important; color: var(--content-bg) !important; }
 #send-btn.kinetic-morph-button[aria-disabled="true"]:not(.stopping) { background: var(--content-subtle); color: var(--text-quaternary); cursor: default; transform: none; }
 #send-btn.kinetic-morph-button.stopping .morph-icon-stop svg { width: 12px; height: 12px; fill: currentColor; }
+#send-btn.kinetic-morph-button .morph-icon-send svg { width: 18px; height: 18px; }
 
 .action-menu-popover { width: 200px; }
 .action-menu-item { font-size: var(--fs-ui); }
@@ -4019,7 +4013,7 @@ details.run-steps.run-quieting .run-time { animation: none; }
 #dictation-row .dictation-ok { background: var(--text-primary); color: var(--content-bg); }
 #dictate-btn { width: 32px; height: 32px; border-radius: 999px; flex-shrink: 0; display: inline-grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 #dictate-btn:hover { background: var(--content-subtle); color: var(--text-primary); }
-#dictate-btn svg { width: 17px; height: 17px; stroke-width: 1.8; }
+#dictate-btn svg { width: 18px; height: 18px; stroke-width: 1.8; }
 @media (prefers-reduced-motion: reduce) {
   #dictation-row { animation-name: fadeOnlyIn; }
   #dictation-text .dictation-caret { animation: none; }
