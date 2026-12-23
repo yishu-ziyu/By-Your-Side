@@ -13,6 +13,7 @@ import { OVERLAY_ATTR } from "../shared/overlay.js";
 import { syncColorTone } from "../shared/color-tone.js";
 import { CHART_STYLES, PAPER_TOKENS } from "./ask-styles.js";
 import { buildAimStack, rectOfElement, serializeElementText } from "./point-dom.js";
+import { intersectRect, isRectAway, isScrollDrifted, locateBehavior, scrollDrift, type ScrollMark } from "./point-locate.js";
 
 const HOST_ATTR = "data-sideagent-page-pick";
 const DRAG_PX = 10;
@@ -25,6 +26,7 @@ const WRAPPER_SHARE = 0.7;
 const REVEAL_MIN = 1;
 const REVEAL_FRAMES = 14;
 const SLOW_MS = 8_000;
+const BEACON_MS = 1_100;
 const HEADINGS = "h1,h2,h3,h4,figcaption,caption";
 const OVERLAYS = `[${OVERLAY_ATTR}],[${HOST_ATTR}],[data-sideagent-ask],[data-sideagent-cursor-ask]`;
 
@@ -40,13 +42,33 @@ const STYLES = `${PAPER_TOKENS}
 .number { position: absolute; left: -8px; top: -8px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--pen); color: var(--on-pen); font: 600 12px/20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; text-align: center; }
 @keyframes pk-in { from { opacity: 0; } to { opacity: 1; } }
 .kept.resting { box-shadow: 0 0 0 1px var(--pen-soft); }
+.kept.beacon { background: color-mix(in srgb, var(--pen) 10%, transparent); }
 .writing { box-shadow: 0 0 0 1.5px var(--pen), 0 0 18px 2px var(--pen-soft); background: linear-gradient(100deg, transparent 30%, var(--pen-soft) 50%, transparent 70%) 0 0 / 220% 100%; animation: pk-sweep 1.2s linear infinite; opacity: .8; }
 @keyframes pk-sweep { from { background-position: 160% 0; } to { background-position: -60% 0; } }
 @media (prefers-reduced-motion: reduce) { .kept.fresh, .writing { animation: none; } }
 ${CHART_STYLES}
 ${BUBBLE_STYLES}`;
 
-interface Kept { id: string; element: HTMLElement; offset: PickRect | null; fresh: boolean; pick: PagePick; image: string }
+interface OriginScroller { el: Element; top: number; left: number }
+
+interface PickOrigin { win: ScrollMark; scrollers: OriginScroller[]; rect: PickRect }
+
+interface Kept { id: string; element: HTMLElement; offset: PickRect | null; origin: PickOrigin; fresh: boolean; pick: PagePick; image: string }
+
+interface LiveOutput { box: HTMLElement; chartSlot: string; chart: HTMLElement | null; answerText: string; answer: HTMLElement | null }
+
+const viewRect = (): PickRect => ({ x: 0, y: 0, width: document.documentElement.clientWidth || innerWidth, height: innerHeight });
+
+function captureOrigin(element: HTMLElement, rect: PickRect): PickOrigin {
+  const scrollers: OriginScroller[] = [];
+
+  for (let el = element.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    if (/auto|scroll|overlay/.test(style.overflowY) || /auto|scroll|overlay/.test(style.overflowX)) scrollers.push({ el, top: el.scrollTop, left: el.scrollLeft });
+  }
+
+  return { win: { top: scrollY, left: scrollX }, scrollers, rect };
+}
 
 const squash = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
 
@@ -303,6 +325,9 @@ class PointSession {
   private reply: { text: string; done: boolean } | null = null;
   private revealed = 0;
   private slow: ReturnType<typeof setTimeout> | undefined;
+  private output: LiveOutput | null = null;
+  private beaconUntil = 0;
+  private beaconTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly options: SessionOptions) {
     this.panel = options.panel ?? null;
@@ -319,6 +344,7 @@ class PointSession {
       submit: () => this.submit(),
       stop: () => this.halt(),
       undo: () => this.undo(),
+      locate: () => this.locate(),
       aim: () => this.setAiming(true),
       panel: () => { void chrome.runtime.sendMessage({ type: "page_point_open_panel" }).catch(() => {}); },
       close: () => this.stop(),
@@ -345,6 +371,7 @@ class PointSession {
     this.listening.abort();
     clearInterval(this.following);
     clearTimeout(this.slow);
+    clearTimeout(this.beaconTimer);
     cancelAnimationFrame(this.frame);
     for (const done of this.captured.values()) done(null);
     this.untone();
@@ -394,13 +421,14 @@ class PointSession {
     const region = this.dragged();
     const nodes: HTMLElement[] = [];
     const writing = this.edits?.active ?? null;
+    const beacon = this.stage === "done" && Date.now() < this.beaconUntil;
 
-    if (this.stage !== "done") for (const [index, id] of this.order.entries()) {
+    if (this.stage !== "done" || beacon) for (const [index, id] of this.order.entries()) {
       const item = this.kept.get(id);
       const rect = item && this.keptRect(item);
 
       if (!rect) continue;
-      const el = box(`kept${item.fresh ? " fresh" : ""}${this.stage === "work" ? " resting" : ""}`, rect);
+      const el = box(`kept${item.fresh ? " fresh" : ""}${this.stage === "work" ? " resting" : ""}${beacon ? " beacon" : ""}`, rect);
       item.fresh = false;
 
       if (this.order.length > 1) {
@@ -416,8 +444,40 @@ class PointSession {
     if (writing) nodes.push(box("writing", rectOfElement(writing)));
     if (region) nodes.push(box("drag", region));
     else if (this.aiming && this.aimed?.isConnected && !this.busy && !this.order.some(id => { const item = this.kept.get(id); return item?.element === this.aimed && !item?.offset; })) nodes.push(box("aim", rectOfElement(this.aimed)));
-    this.boxes.replaceChildren(...nodes);
+    if (nodes.length || this.boxes.childElementCount) this.boxes.replaceChildren(...nodes);
     this.place();
+  }
+
+  private anchorItem(): Kept | undefined {
+    const last = this.touch && this.kept.get(this.touch.id) ? this.touch : null;
+
+    return this.kept.get(last?.id ?? this.order.at(-1) ?? "");
+  }
+
+  private isAway(item: Kept | undefined, rect: PickRect | null): boolean {
+    if (!item) return false;
+
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      let clip = viewRect();
+
+      for (const { el } of item.origin.scrollers) if (el.isConnected) clip = intersectRect(clip, rectOfElement(el));
+
+      return isRectAway(rect, clip);
+    }
+
+    const saved = [item.origin.win, ...item.origin.scrollers.filter(s => s.el.isConnected).map(s => ({ top: s.top, left: s.left }))];
+    const current = [{ top: scrollY, left: scrollX }, ...item.origin.scrollers.filter(s => s.el.isConnected).map(s => ({ top: s.el.scrollTop, left: s.el.scrollLeft }))];
+
+    return isScrollDrifted(saved, current);
+  }
+
+  private estimatedRect(item: Kept): PickRect {
+    let dx = item.origin.win.left - scrollX;
+    let dy = item.origin.win.top - scrollY;
+
+    for (const s of item.origin.scrollers) if (s.el.isConnected) { dx += s.left - s.el.scrollLeft; dy += s.top - s.el.scrollTop; }
+
+    return { ...item.origin.rect, x: item.origin.rect.x + dx, y: item.origin.rect.y + dy };
   }
 
   private place(): void {
@@ -426,17 +486,55 @@ class PointSession {
 
     if (touched.length) {
       const x = Math.min(...touched.map(r => r.x)), y = Math.min(...touched.map(r => r.y));
-      this.bubble.place({ x, y, width: Math.max(...touched.map(r => r.x + r.width)) - x, height: Math.max(...touched.map(r => r.y + r.height)) - y }, null);
+      const rect = { x, y, width: Math.max(...touched.map(r => r.x + r.width)) - x, height: Math.max(...touched.map(r => r.y + r.height)) - y };
+      this.bubble.setAway(isRectAway(rect, viewRect()));
+      this.bubble.place(rect, null);
 
       return;
     }
 
-    if (!this.order.length && this.stage === "write") { this.bubble.trail(this.pointer ?? { x: innerWidth / 2 - 120, y: innerHeight / 3 }); return; }
+    if (!this.order.length && this.stage === "write") {
+      this.bubble.setAway(false);
+      this.bubble.trail(this.pointer ?? { x: innerWidth / 2 - 120, y: innerHeight / 3 });
 
-    const last = this.touch && this.kept.get(this.touch.id) ? this.touch : null;
-    const item = this.kept.get(last?.id ?? this.order.at(-1) ?? "");
+      return;
+    }
+
+    const item = this.anchorItem();
     const rect = item ? this.keptRect(item) : null;
-    this.bubble.place(rect, rect && last ? { x: rect.x + last.dx, y: rect.y + last.dy } : this.pointer);
+    const away = this.isAway(item, rect);
+    this.bubble.setAway(away);
+    const anchor = rect ?? (item ? this.estimatedRect(item) : null);
+    const touch = this.touch && item && this.touch.id === item.id ? this.touch : null;
+    const near = anchor && touch ? { x: anchor.x + touch.dx, y: anchor.y + touch.dy } : (rect ? this.pointer : null);
+    this.bubble.place(anchor, near);
+  }
+
+  private locate(): void {
+    const edited = this.edits?.touched.find(el => el.isConnected) ?? null;
+    const item = this.anchorItem();
+    const reduced = calm();
+
+    if (edited) {
+      const r = rectOfElement(edited);
+      edited.scrollIntoView({ block: r.height > innerHeight * 0.85 ? "start" : "center", inline: "nearest", behavior: locateBehavior(Math.abs(r.y + r.height / 2 - innerHeight / 2), innerHeight, reduced) });
+    } else if (item && item.element.isConnected && !item.offset) {
+      const r = this.keptRect(item) ?? rectOfElement(item.element);
+      item.element.scrollIntoView({ block: r.height > innerHeight * 0.85 ? "start" : "center", inline: "nearest", behavior: locateBehavior(Math.abs(r.y + r.height / 2 - innerHeight / 2), innerHeight, reduced) });
+    } else if (item) {
+      const connected = item.origin.scrollers.filter(s => s.el.isConnected);
+      const saved = [item.origin.win, ...connected.map(s => ({ top: s.top, left: s.left }))];
+      const current = [{ top: scrollY, left: scrollX }, ...connected.map(s => ({ top: s.el.scrollTop, left: s.el.scrollLeft }))];
+      const behavior = locateBehavior(scrollDrift(saved, current), innerHeight, reduced);
+
+      for (const s of connected) s.el.scrollTo({ left: s.left, top: s.top, behavior });
+      scrollTo({ left: item.origin.win.left, top: item.origin.win.top, behavior });
+    }
+
+    this.beaconUntil = Date.now() + BEACON_MS;
+    clearTimeout(this.beaconTimer);
+    this.beaconTimer = setTimeout(() => { this.beaconUntil = 0; this.paint(); }, BEACON_MS + 40);
+    this.paint();
   }
 
   private aim(): void {
@@ -475,7 +573,8 @@ class PointSession {
 
     if (this.stopped) return;
     const base = element.getBoundingClientRect();
-    this.kept.set(id, { id, element, offset: region ? { ...region, x: region.x - base.x, y: region.y - base.y } : null, fresh: true, pick, image: dataUrl?.split(",")[1] ?? "" });
+    const origin = captureOrigin(element, region ?? rectOfElement(element));
+    this.kept.set(id, { id, element, offset: region ? { ...region, x: region.x - base.x, y: region.y - base.y } : null, origin, fresh: true, pick, image: dataUrl?.split(",")[1] ?? "" });
     this.touch = { id, dx: at.x - raw.x, dy: at.y - raw.y };
     this.bubble.resetSpot();
     this.setOrder([...this.order, id]);
@@ -512,6 +611,10 @@ class PointSession {
     this.stage = "write";
     this.order = [];
     this.edits = null;
+    this.output = null;
+    this.beaconUntil = 0;
+    clearTimeout(this.beaconTimer);
+    this.bubble.setAway(false);
     this.bubble.setHead();
     this.bubble.clear("想怎么处理？");
   }
@@ -551,6 +654,7 @@ class PointSession {
     };
     this.shown = shown.slice(0, 2000);
     this.reply = null;
+    this.output = null;
     this.revealed = 0;
     clearTimeout(this.slow);
     this.slow = setTimeout(() => { if (this.stage === "work" && !this.reply) { this.bubble.setHead(this.bubble.status("模型回应有点慢，再等等…")); this.place(); } }, SLOW_MS);
@@ -581,6 +685,7 @@ class PointSession {
     this.edits?.undo();
     this.edits = null;
     this.reply = null;
+    this.output = null;
     this.stage = "write";
     this.bubble.setBusy(false);
     this.bubble.setHead(this.bubble.note(`${reason} 按回车重试。`, "", true));
@@ -606,7 +711,11 @@ class PointSession {
 
     if (message.type === "result") {
       if (message.error) this.fail(message.error);
-      else { this.remember(message.text); this.finish([this.bubble.output(answerNode(message.text))]); }
+      else {
+        this.remember(message.text);
+        const out = this.syncOutput(null, "", message.text);
+        this.finish(out ? [out] : []);
+      }
 
       return;
     }
@@ -615,6 +724,7 @@ class PointSession {
       this.edits?.undo();
       this.edits = this.freshEdits();
       this.reply = null;
+      this.output = null;
       this.revealed = 0;
       this.bubble.setHead(this.bubble.status("正在重新写…"));
       this.paint();
@@ -641,6 +751,41 @@ class PointSession {
     if (!whole) this.frame = requestAnimationFrame(() => this.reveal());
   }
 
+  private syncOutput(table: ReturnType<typeof parseSelectionTable>, chartSlot: string, answer: string): HTMLElement | null {
+    if (!table && !answer) return null;
+    const live = this.output ??= { box: this.bubble.output(), chartSlot: "", chart: null, answerText: "", answer: null };
+
+    if (table) {
+      if (!live.chart || live.chartSlot !== chartSlot) {
+        live.chart?.remove();
+        live.chart = renderSelectionChartWidget(table, { externalMenu: true }).element;
+        live.chartSlot = chartSlot;
+        live.box.insertBefore(live.chart, live.answer);
+      }
+    } else if (live.chart) {
+      live.chart.remove();
+      live.chart = null;
+      live.chartSlot = "";
+    }
+
+    if (answer) {
+      if (!live.answer) {
+        live.answer = answerNode(answer);
+        live.box.append(live.answer);
+      } else if (answer !== live.answerText) {
+        patchAnswer(live.answer, answer);
+      }
+
+      live.answerText = answer;
+    } else if (live.answer) {
+      live.answer.remove();
+      live.answer = null;
+      live.answerText = "";
+    }
+
+    return live.box;
+  }
+
   private show(text: string, done: boolean): void {
     const { edits, ask } = this;
 
@@ -651,11 +796,12 @@ class PointSession {
     if (!only) edits.apply(blocks);
     const parts: HTMLElement[] = [];
     const chart = blocks.find(block => block.op === "chart");
-    const table = chart && parseSelectionTable(ask.picks[Number(chart.slot) - 1]?.text ?? "");
+    const table = chart ? parseSelectionTable(ask.picks[Number(chart.slot) - 1]?.text ?? "") : null;
     const answer = blocks.filter(block => block.op === "answer").map(block => block.text).join("\n\n").trim();
     const say = blocks.filter(block => block.op === "say").map(block => block.text).join(" ").trim();
+    const out = this.syncOutput(table, chart?.slot ?? "", answer);
 
-    if (table || answer) parts.push(this.bubble.output(...(table ? [renderSelectionChartWidget(table, { externalMenu: true }).element] : []), ...(answer ? [answerNode(answer)] : [])));
+    if (out) parts.push(out);
 
     if (!done) {
       this.bubble.setHead(...parts, ...(parts.length ? [] : [this.bubble.status(edits.active ? "正在改…" : "正在看…")]));
@@ -668,6 +814,7 @@ class PointSession {
     const { count, page } = edits.outcome();
 
     if (only || (!count && !parts.length && !say)) {
+      this.output = null;
       this.bubble.setHead(this.bubble.status("交给助手…"));
       this.edits = null;
       this.paint();
@@ -759,7 +906,9 @@ class PointSession {
       scroller.scrollBy(event.deltaX, event.deltaY);
     }, { passive: false, signal });
     window.addEventListener("pointerdown", event => {
-      if (this.aiming || this.stage !== "done" || event.composedPath().includes(this.host) || (this.edits?.outcome().count ?? 0) > 0) return;
+      const onBar = event.clientX >= (document.documentElement.clientWidth || innerWidth) || event.clientY >= (document.documentElement.clientHeight || innerHeight);
+
+      if (this.aiming || this.stage !== "done" || onBar || event.composedPath().includes(this.host) || (this.edits?.outcome().count ?? 0) > 0) return;
       this.stop();
     }, { capture: true, signal });
 
@@ -799,6 +948,15 @@ function answerNode(markdown: string): HTMLElement {
   for (const anchor of el.querySelectorAll("a")) { anchor.target = "_blank"; anchor.rel = "noopener noreferrer"; }
 
   return el;
+}
+
+function patchAnswer(target: HTMLElement, markdown: string): void {
+  const next = answerNode(markdown);
+  let i = 0;
+
+  while (i < target.childNodes.length && i < next.childNodes.length && target.childNodes[i]!.isEqualNode(next.childNodes[i]!)) i += 1;
+  while (target.childNodes.length > i) target.lastChild!.remove();
+  while (next.childNodes.length > i) target.append(next.childNodes[i]!);
 }
 
 export function installPagePick(hooks: { selectionShortcut(): boolean; sends(event: KeyboardEvent): boolean }) {
