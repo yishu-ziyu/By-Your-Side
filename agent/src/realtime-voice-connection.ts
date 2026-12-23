@@ -836,6 +836,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     }
 
     this.finalizeResponseText(id, asString(response?.transcript) ?? asString(response?.text));
+    if (asRecord(response?.usage)) this.log({type: 'response_usage', responseId: id, usage: asRecord(response?.usage)});
     this.markGenerationDone(id);
     this.finishResponseDone(id, status, null);
   }

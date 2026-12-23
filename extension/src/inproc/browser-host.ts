@@ -297,7 +297,10 @@ export function startInprocHost(deps: InprocHostDeps): void {
       models.applyOpenDesignCatalog(message.opendesignCatalog);
       models.applyAntigravityCatalog(message.antigravityCatalog);
       const core = activeCore();
-      if (core && client) client.connection.send({ type: "model_info", models: await core.session.availableModels() });
+      if (core) {
+        await core.conversations.refreshCatalogModels();
+        if (client) client.connection.send({ type: "model_info", models: await core.session.availableModels() });
+      }
       return;
     }
     if (message.type === "inproc_voice") {

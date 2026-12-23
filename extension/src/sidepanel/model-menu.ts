@@ -41,7 +41,68 @@ const svg = (path: string, size = 16, stroke = 2) => `<svg width="${size}" heigh
 
 const CHEVRON = svg('<path d="m6 15 6-6 6 6"/>', 10, 2.6);
 
+const CHEVRON_RIGHT = svg('<path d="m9 6 6 6-6 6"/>', 14, 2);
+
+const RESET_ICON = svg('<path d="M4 9a8 8 0 1 1 0 6M4 4v5h5"/>', 15, 2);
+
 const CHECK = svg('<path d="M20 6 9 17l-5-5"/>', 16, 2.2);
+
+function buildPowerPanel(
+  thinking: NonNullable<ModelOption["thinking"]>,
+  level: ThinkingLevel,
+  base: ThinkingLevel | undefined,
+  onSelect: (next: ThinkingLevel) => void,
+): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "mm-power";
+  box.innerHTML = `<div class="mm-power-head"><div class="mm-power-title"><span class="mm-power-caption">思考强度</span><span class="mm-power-sep" aria-hidden="true">·</span><span class="mm-power-level"></span></div><button type="button" class="mm-power-reset" aria-label="恢复此模型默认档" title="恢复此模型默认档">${RESET_ICON}</button></div>
+    <div class="mm-power-slider"><div class="mm-power-track"><div class="mm-power-fill"></div><div class="mm-power-ticks"></div></div><span class="mm-power-knob"></span><input type="range" min="0" step="1" aria-label="思考强度"></div><div class="mm-power-scale"></div><div class="mm-power-note"></div>`;
+  const slider = box.querySelector<HTMLElement>(".mm-power-slider")!;
+  const input = slider.querySelector("input")!;
+  const scale = box.querySelector<HTMLElement>(".mm-power-scale")!;
+  const maxIndex = thinking.levels.length - 1;
+  const index = Math.max(0, thinking.levels.indexOf(level));
+  input.max = String(maxIndex);
+  const pos = (i: number) => `calc(14px + (100% - 28px) * ${i / maxIndex})`;
+  const stops = thinking.levels.map((value, n) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mm-power-stop";
+    btn.tabIndex = -1;
+    btn.style.left = pos(n);
+    btn.textContent = LEVEL[value] ?? value;
+    btn.addEventListener("click", () => { draw(n); onSelect(value); });
+    return btn;
+  });
+  scale.replaceChildren(...stops);
+  const draw = (i: number) => {
+    const value = thinking.levels[i]!;
+    input.value = String(i);
+    input.setAttribute("aria-valuetext", `${LEVEL[value]} ${value}`);
+    box.querySelector(".mm-power-level")!.textContent = LEVEL[value] ?? value;
+    slider.style.setProperty("--effort-position", pos(i));
+    slider.querySelector(".mm-power-ticks")!.replaceChildren(...thinking.levels.map((_, n) => {
+      const tick = document.createElement("i");
+      tick.classList.toggle("selected", n <= i);
+      return tick;
+    }));
+    stops.forEach((btn, n) => btn.classList.toggle("active", n === i));
+  };
+  draw(index);
+  box.querySelector(".mm-power-note")!.textContent = base && level !== base
+    ? `从${LEVEL[base]}自动升至${LEVEL[level]} · 新任务回到${LEVEL[base]}`
+    : "下次调用生效 · 按模型记住起始档";
+  input.addEventListener("input", () => draw(Number(input.value)));
+  input.addEventListener("change", () => onSelect(thinking.levels[Number(input.value)]!));
+  input.addEventListener("pointerdown", () => slider.classList.add("dragging"));
+  input.addEventListener("pointerup", () => slider.classList.remove("dragging"));
+  input.addEventListener("pointercancel", () => { slider.classList.remove("dragging"); draw(index); });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); draw(index); slider.classList.remove("dragging"); }
+    else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) event.stopPropagation();
+  });
+  return box;
+}
 
 const RING_FROM = 0.5;
 
@@ -93,8 +154,8 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   menu.inert = true;
   menu.innerHTML = `<div class="mm-views"><div class="mm-view mm-main"></div><div class="mm-view mm-all">
     <div class="mm-head"><button type="button" class="mm-back" aria-label="返回">${svg('<path d="m15 18-6-6 6-6"/>')}</button>
-    <label class="mm-search"><input type="text" placeholder="搜索全部模型" aria-label="搜索全部模型" autocomplete="off" spellcheck="false"></label></div>
-    <div class="mm-list" role="group" aria-label="全部模型"></div></div></div>`;
+    <label class="mm-search"><input type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="mm-list" placeholder="搜索全部模型" aria-label="搜索全部模型" autocomplete="off" spellcheck="false"></label></div>
+    <div id="mm-list" class="mm-list" role="listbox" aria-label="全部模型"></div><div class="mm-none" hidden></div></div></div><div class="mm-status" role="status" aria-live="polite" aria-atomic="true"></div>`;
   options.composer.append(menu);
 
   const rail = document.createElement("div");
@@ -107,7 +168,9 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   const main = menu.querySelector<HTMLElement>(".mm-main")!;
   const all = menu.querySelector<HTMLElement>(".mm-all")!;
   const list = menu.querySelector<HTMLElement>(".mm-list")!;
+  const none = menu.querySelector<HTMLElement>(".mm-none")!;
   const search = menu.querySelector<HTMLInputElement>(".mm-search input")!;
+  const status = menu.querySelector<HTMLElement>(".mm-status")!;
 
   let chosen: Record<string, ThinkingLevel> = {};
   let actual: ThinkingInfo | null = null;
@@ -210,6 +273,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   const mainRow = (m: ModelOption) => {
     const r = row(m);
     r.classList.add("mm-marked");
+    r.tabIndex = -1;
     r.prepend(providerModelIcon(m.provider, m.modelId, providerLabel(m.provider)));
 
     return r;
@@ -218,67 +282,68 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   const paintMain = () => {
     const option = currentOption();
     const thinking = option?.thinking;
-    if (!option || !thinking || thinking.levels.length < 2) {
-      const entries: HTMLElement[] = firstLevel().map(mainRow);
-      if (models.length > entries.length) {
-        const more = document.createElement('button');
-        more.type = 'button'; more.className = 'mm-row mm-more'; more.textContent = '更多模型';
-        entries.push(more);
-      }
-      main.replaceChildren(...entries);
+    const hasPower = Boolean(option && thinking && thinking.levels.length >= 2);
+    const limit = hasPower ? FIRST_LEVEL_MIN : FIRST_LEVEL_MAX;
+    const entries: HTMLElement[] = firstLevel().slice(0, limit).map(mainRow);
+    if (models.length > entries.length) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "mm-row mm-more mm-model-link";
+      more.setAttribute("role", "menuitem");
+      more.tabIndex = -1;
+      more.innerHTML = `<span class="mm-name">全部模型</span><span class="mm-chev">${CHEVRON_RIGHT}</span>`;
+      entries.push(more);
+    }
+    const initial = entries.find((el) => el.getAttribute("aria-checked") === "true") ?? entries[0];
+    if (initial) initial.tabIndex = 0;
+    const menuList = document.createElement("div");
+    menuList.className = "mm-main-list";
+    menuList.setAttribute("role", "menu");
+    menuList.setAttribute("aria-label", "切换模型");
+    menuList.replaceChildren(...entries);
+
+    if (!hasPower || !thinking) {
+      main.replaceChildren(menuList);
       return;
     }
     const level = shownLevel() ?? thinking.default;
-    const index = Math.max(0, thinking.levels.indexOf(level));
     const base = actual && actual.model === current ? actual.base : baseLevel();
-    main.innerHTML = `<div class="mm-power-head"><span class="mm-power-icon" aria-hidden="true">${svg('<path d="m13.5 2.5-9 11.5h7l-1 7.5L20 10h-7l.5-7.5Z"/>',20)}</span><div class="mm-power-center"><span class="mm-power-level"></span><button type="button" class="mm-model-link mm-more"><span></span>${svg('<path d="m9 6 6 6-6 6"/>',12)}</button></div><button type="button" class="mm-power-reset" aria-label="恢复此模型默认档" title="恢复此模型默认档">${svg('<path d="M4 9a8 8 0 1 1 0 6M4 4v5h5"/>',20)}</button></div>
-      <div class="mm-power-slider"><div class="mm-power-track"><div class="mm-power-fill"></div><div class="mm-power-ticks"></div></div><span class="mm-power-knob"></span><input type="range" min="0" step="1" aria-label="思考强度"></div><div class="mm-power-note"></div>`;
-    main.querySelector('.mm-model-link span')!.textContent = displayName(option);
-    main.querySelector('.mm-model-link')!.prepend(providerModelIcon(option.provider, option.modelId, providerLabel(option.provider)));
-    const slider = main.querySelector<HTMLElement>('.mm-power-slider')!;
-    const input = slider.querySelector('input')!;
-    input.max = String(thinking.levels.length - 1);
-    const draw = (i: number) => {
-      const value = thinking.levels[i]!;
-      input.value = String(i);
-      input.setAttribute('aria-valuetext',`${LEVEL[value]} ${value}`);
-      main.querySelector('.mm-power-level')!.textContent = LEVEL[value] ?? value;
-      slider.style.setProperty('--effort-position',`calc(14px + (100% - 28px) * ${i/(thinking.levels.length-1)})`);
-      slider.querySelector('.mm-power-ticks')!.replaceChildren(...thinking.levels.map((_,n)=>{const tick=document.createElement('i');tick.classList.toggle('selected',n<=i);return tick;}));
-    };
-    draw(index);
-    main.querySelector('.mm-power-note')!.textContent = base && level !== base ? `从${LEVEL[base]}自动升至${LEVEL[level]} · 新任务回到${LEVEL[base]}` : '下次调用生效 · 按模型记住起始档';
-    input.addEventListener('input', () => draw(Number(input.value)));
-    input.addEventListener('change', () => setLevel(thinking.levels[Number(input.value)]!));
-    input.addEventListener('pointerdown', () => slider.classList.add('dragging'));
-    input.addEventListener('pointerup', () => slider.classList.remove('dragging'));
-    input.addEventListener('pointercancel', () => {slider.classList.remove('dragging');draw(index);});
-    input.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();draw(index);slider.classList.remove('dragging');}
-      else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key)) event.stopPropagation();
-    });
+    const power = buildPowerPanel(thinking, level, base, (next) => setLevel(next));
+    main.replaceChildren(power, document.createElement("hr"), menuList);
   };
 
-  const listRow = (m: ModelOption) => {
+  const listRow = (m: ModelOption, index: number) => {
     const r = row(m);
+    r.id = `mm-opt-${index}`;
+    r.setAttribute("role", "option");
+    r.removeAttribute("aria-checked");
+    r.setAttribute("aria-selected", String(m.id === current));
+    r.tabIndex = -1;
     r.querySelector(".mm-desc")!.remove();
     r.prepend(providerModelIcon(m.provider, m.modelId, providerLabel(m.provider)));
 
     return r;
   };
 
-  const section = (label: string, items: ModelOption[], provider?: string) => {
+  const section = (label: string, items: ModelOption[], groupIndex: number, startOptionIndex: number, provider?: string) => {
     const box = document.createElement("div");
     box.className = "mm-section";
+    box.setAttribute("role", "group");
+    const groupId = `mm-group-${groupIndex}`;
+    box.setAttribute("aria-labelledby", groupId);
     const head = document.createElement("div");
     head.className = "mm-group";
+    head.id = groupId;
+    const inner = document.createElement("div");
+    inner.className = "mm-group-inner";
 
     if (provider) {
       box.dataset.provider = provider;
-      head.append(providerModelIcon(provider, "", label));
+      inner.append(providerModelIcon(provider, "", label));
     }
-    head.append(label);
-    box.append(head, ...items.map(listRow));
+    inner.append(label);
+    head.append(inner);
+    box.append(head, ...items.map((item, offset) => listRow(item, startOptionIndex + offset)));
 
     return box;
   };
@@ -298,32 +363,59 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     const hits = filterModels(models, search.value, false);
     rail.replaceChildren();
     jumped = undefined;
+    search.removeAttribute("aria-activedescendant");
 
     if (!hits.length) {
-      const none = document.createElement("div");
-      none.className = "mm-none";
-      none.textContent = `没有叫“${search.value.trim()}”的模型`;
-      list.replaceChildren(none);
+      const empty = `没有叫“${search.value.trim()}”的模型`;
+      list.replaceChildren();
+      list.hidden = true;
+      none.textContent = empty;
+      none.hidden = false;
+      search.setAttribute("aria-expanded", "false");
+      if (isOpen() && view === "all") status.textContent = empty;
 
       return;
     }
 
-    if (search.value.trim()) return list.replaceChildren(...hits.map(listRow));
+    list.hidden = false;
+    none.hidden = true;
+    status.textContent = "";
+    search.setAttribute("aria-expanded", String(isOpen() && view === "all"));
+
+    if (search.value.trim()) return list.replaceChildren(...hits.map((m, i) => listRow(m, i)));
     const groups = groupModelsByProvider(hits);
     const featured = hits.filter((m) => m.featured === true);
-    const top = featured.some((m) => m.id !== current) ? [section("推荐", featured)] : [];
-    list.replaceChildren(...top, ...groups.map((group) => section(providerLabel(group.provider), group.models, group.provider)));
+    let optionIndex = 0;
+    let groupIndex = 0;
+    const top = featured.some((m) => m.id !== current) ? [section("推荐", featured, groupIndex++, optionIndex)] : [];
+    if (top.length) optionIndex += featured.length;
+    const sections = groups.map((group) => {
+      const built = section(providerLabel(group.provider), group.models, groupIndex++, optionIndex, group.provider);
+      optionIndex += group.models.length;
+      return built;
+    });
+    list.replaceChildren(...top, ...sections);
 
     if (groups.length > 1) rail.replaceChildren(...groups.map((group) => railButton(group.provider)));
   };
 
   const rows = () => [...(view === "main" ? main : list).querySelectorAll<HTMLButtonElement>(".mm-row")];
 
-  const highlight = (index: number | null) => {
+  const highlight = (index: number | null, scroll = true, focus = false) => {
     const items = rows();
     const at = index === null || !items.length ? -1 : ((index % items.length) + items.length) % items.length;
-    items.forEach((el, i) => el.classList.toggle("mm-nav", i === at));
-    items[at]?.scrollIntoView({ block: "nearest" });
+    items.forEach((el, i) => {
+      el.classList.toggle("mm-nav", i === at);
+      if (view === "main") el.tabIndex = i === at ? 0 : -1;
+    });
+    const active = items[at];
+    if (view === "all") {
+      if (active?.id) search.setAttribute("aria-activedescendant", active.id);
+      else search.removeAttribute("aria-activedescendant");
+    } else if (focus && active) {
+      active.focus({ preventScroll: true });
+    }
+    if (scroll && active) active.scrollIntoView({ block: "nearest" });
   };
 
   const highlighted = () => rows().findIndex((el) => el.classList.contains("mm-nav"));
@@ -356,12 +448,15 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     menu.classList.toggle("mm-in-all", next === "all");
     main.inert = next !== "main";
     all.inert = next !== "all";
+    search.setAttribute("aria-expanded", String(isOpen() && next === "all" && !list.hidden));
 
     if (next === "all") {
       if (seed !== undefined) search.value = seed;
       paintAll();
       search.focus({ preventScroll: true });
     } else {
+      status.textContent = "";
+      search.removeAttribute("aria-activedescendant");
       paintMain();
       menu.focus({ preventScroll: true });
     }
@@ -388,18 +483,34 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
 
     menu.classList.toggle("open", on);
     chip.setAttribute("aria-expanded", String(on));
+    search.setAttribute("aria-expanded", String(on && view === "all" && !list.hidden));
 
     if (on) showPop(false);
 
-    if (on && viaKeyboard) highlight(rows().findIndex((el) => el.getAttribute("aria-checked") === "true"));
+    if (on && viaKeyboard) {
+      const sliderInput = main.querySelector<HTMLInputElement>(".mm-power-slider input");
+      if (sliderInput) {
+        sliderInput.focus({ preventScroll: true });
+      } else {
+        const items = rows();
+        if (items.length) {
+          const checked = items.findIndex((el) => el.getAttribute("aria-checked") === "true");
+          highlight(checked >= 0 ? checked : 0, true, true);
+        }
+      }
+    }
 
-    if (!on) syncRail();
+    if (!on) {
+      status.textContent = "";
+      search.removeAttribute("aria-activedescendant");
+      syncRail();
+    }
 
     if (!on && hadFocus) chip.focus({ preventScroll: true });
   };
 
   const pick = (id: string) => {
-    rows().forEach((el) => el.setAttribute("aria-checked", String(el.dataset.model === id)));
+    rows().forEach((el) => el.setAttribute(el.getAttribute("role") === "option" ? "aria-selected" : "aria-checked", String(el.dataset.model === id)));
     open(false);
 
     if (id === current) return;
@@ -447,9 +558,9 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   menu.addEventListener("pointermove", (event) => {
     const hit = (event.target as Element).closest(".mm-row");
 
-    if (hit) highlight(rows().indexOf(hit as HTMLButtonElement));
+    if (hit) highlight(rows().indexOf(hit as HTMLButtonElement), false, false);
   });
-  menu.addEventListener("pointerleave", () => highlight(null));
+  menu.addEventListener("pointerleave", () => highlight(null, false, false));
 
   search.addEventListener("input", () => { paintAll(); list.scrollTop = 0; fit(); highlight(search.value.trim() ? 0 : null); });
 
@@ -480,9 +591,18 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     }
 
     if (key === "ArrowDown" || key === "ArrowUp") {
+      const items = rows();
+      if (!items.length) return;
       event.preventDefault();
       const at = highlighted();
-      highlight(at < 0 ? (key === "ArrowDown" ? 0 : -1) : at + (key === "ArrowDown" ? 1 : -1));
+      highlight(at < 0 ? (key === "ArrowDown" ? 0 : -1) : at + (key === "ArrowDown" ? 1 : -1), true, view === "main");
+
+      return;
+    }
+
+    if ((key === "Home" || key === "End") && view === "main" && rows().length) {
+      event.preventDefault();
+      highlight(key === "Home" ? 0 : -1, true, true);
 
       return;
     }
@@ -505,9 +625,9 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   });
 
   document.addEventListener("click", (event) => {
-    const target = event.target as Node;
+    const path = event.composedPath();
 
-    if (isOpen() && !menu.contains(target) && !chip.contains(target) && !rail.contains(target)) open(false);
+    if (isOpen() && !path.includes(menu) && !path.includes(chip) && !path.includes(rail)) open(false);
   });
 
   const repaint = () => {

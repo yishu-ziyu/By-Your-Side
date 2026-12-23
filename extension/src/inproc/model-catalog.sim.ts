@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { customCatalogListing, fetchCustomCatalog, readCustomCatalog } from "./shared.js";
+import { customCatalogListing, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, readCustomCatalog, resolveOpenDesignListings } from "./shared.js";
 import { displayName, providerLabel } from "../sidepanel/models.js";
 
 test("readCustomCatalog preserves friendly name and reasoning flag while supporting legacy entries", () => {
@@ -88,4 +88,57 @@ test("customCatalogListing ignores blank names and prefers magpie_label over dis
 test("sidepanel providerLabel maps stepfun to 阶跃星辰 and displayName keeps custom friendly label", () => {
   assert.equal(providerLabel("stepfun"), "阶跃星辰");
   assert.equal(displayName({ id: "custom/qoder-cn/jmodel", provider: "custom", modelId: "qoder-cn/jmodel", name: "Step-5 · Qoder CN" }), "Step-5 · Qoder CN");
+});
+
+test("customCatalogListing parses supports_reasoning, supported_parameters and architecture.input_modalities", () => {
+  const kimi = customCatalogListing({
+    id: "kimi-k3.2-flash",
+    context_length: 1_048_000,
+    supports_reasoning: true,
+    supported_parameters: ["reasoning", "include_reasoning"],
+    architecture: { input_modalities: ["text", "image", "video"], output_modalities: ["text"] },
+    metadata: { reasoning_effort: "high" },
+  });
+  assert.deepEqual(kimi, {
+    id: "kimi-k3.2-flash",
+    contextWindow: 1_048_000,
+    images: true,
+    reasoning: true,
+  });
+
+  const viaParams = customCatalogListing({
+    id: "deepseek-v4.1-flash-eco",
+    context_length: 1_048_000,
+    supported_parameters: ["reasoning"],
+    architecture: { input_modalities: ["text"] },
+  });
+  assert.equal(viaParams?.reasoning, true);
+  assert.equal(viaParams?.images, undefined);
+});
+
+test("resolveOpenDesignListings attaches verified effort levels and heals legacy stale cache", () => {
+  const fallback = [
+    { id: "deepseek-v4.1-flash-eco", contextWindow: 1_048_000, thinking: [...OPENDESIGN_EFFORT] },
+    { id: "gpt-6-luna", contextWindow: 1_050_000, images: true, thinking: [...OPENDESIGN_EFFORT] },
+  ];
+  const fresh = resolveOpenDesignListings({
+    baseUrl: OPENDESIGN_BASE_URL,
+    models: [
+      { id: "kimi-k3.2-flash", contextWindow: 1_048_000, images: true, reasoning: true },
+      { id: "claude-haiku-5.5", contextWindow: 1_000_000, images: true },
+    ],
+  }, fallback);
+  assert.deepEqual(fresh[0]?.thinking, ["low", "high", "max"]);
+  assert.equal(fresh[0]?.images, true);
+  assert.equal(fresh[1]?.thinking, undefined);
+
+  const stale = resolveOpenDesignListings({
+    baseUrl: OPENDESIGN_BASE_URL,
+    models: [
+      { id: "deepseek-v4.1-flash-eco", contextWindow: 1_048_000 },
+      { id: "gpt-6-luna", contextWindow: 1_050_000 },
+    ],
+  }, fallback);
+  assert.deepEqual(stale[0]?.thinking, ["low", "high", "max"]);
+  assert.equal(stale[1]?.images, true);
 });

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Message, Tool } from "@earendil-works/pi-ai";
 import type { TraceRecorder } from "../../shared/run-trace-core.js";
+import { RequestShapeMeter } from "./request-shape.js";
 import { warmUpSummary } from "./warm-connection.js";
 
 export interface ModelRequestTool extends Tool {
@@ -11,7 +12,6 @@ export interface ModelRequestObservation {
   systemPrompt: string;
   tools: readonly ModelRequestTool[];
   messages: readonly Message[];
-  injected: ReadonlyArray<{ customType: string; text: string }>;
   effort?: string;
   promptWarm?: { sinceMs: number; ms: number | null; outcome: string };
   origin?: string;
@@ -45,6 +45,7 @@ type ImageRef = { sha256: string; mimeType: string; bytes: number };
 export class ModelRequestTrace {
   private readonly written = new Set<string>();
   private readonly imageCache = new Map<string, { sha256: string; bytes: number }>();
+  private readonly shape = new RequestShapeMeter();
   private requestAt = 0;
 
   constructor(private readonly record: (...args: Parameters<TraceRecorder["record"]>) => void) {}
@@ -62,7 +63,7 @@ export class ModelRequestTrace {
       this.record("model_request", {
         systemPromptSha256, systemPromptChars: request.systemPrompt.length,
         toolsSha256, toolCount: request.tools.length, effort: request.effort,
-        injected: request.injected.map(item => ({ customType: item.customType, text: item.text })),
+        shape: this.shape.measure(`${systemPromptSha256}${toolsSha256}`, request.messages),
         images: this.images(request.messages),
         warmUp: warmUpSummary(request.origin, this.requestAt),
         ...(request.promptWarm ? { promptWarm: request.promptWarm } : {}),

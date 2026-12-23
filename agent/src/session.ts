@@ -53,6 +53,7 @@ import type {DeliveryStreamDecision} from './voice-turn.js';
 import type { AgentToolResult, ExtensionFactory, ModelRuntime, SessionManager, PromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isJsonObject, isParamRejection, lowestEffort, parseJsonReply, SideCallError, sideJudgment, type RejectedEfforts, type SideCallHost } from "./side-judgment.js";
 import { MainEffort, restingEffort, thinkingChoice } from "./main-effort.js";
+import { forJob } from "./model-job.js";
 import { RunNotStarted, userWaiting, withModelFailover, type AgentLoop, type ModelPort } from "./agent-loop.js";
 import { PiSessionPersistence } from "./pi-session-persistence.js";
 import type { SessionLogPort } from "./session-log.js";
@@ -88,6 +89,8 @@ import type { TaskHistoryStore } from "./task-history.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
+import { harnessFlag } from "../../shared/harness-flags.js";
+import { treeBesideText } from "./page-tree.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
 import { LearnedOperationStore, embedsValue, learnedOperationHint, runLearnedOperation, validateLearnedCandidate, type LearnedOperationRuntime } from "./learned-operations.js";
@@ -344,7 +347,7 @@ export class BrowserAgentSession {
           { type: "text", text: material },
           ...(seesImages ? ask.images.flatMap(image => [{ type: "text" as const, text: `第 ${image.number} 处的画面：` }, { type: "image" as const, data: image.dataBase64, mimeType: image.mimeType }]) : []),
         ] }],
-      }, { signal, maxTokens: 3000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === "off" ? {} : { reasoning: effort }) });
+      }, forJob("page_point", { signal, maxTokens: 3000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === "off" ? {} : { reasoning: effort }) }));
 
       for await (const event of stream) {
         if (outer.aborted) throw new SideCallError("cancelled");
@@ -546,6 +549,10 @@ export class BrowserAgentSession {
   private clearTransientPhase(): void {
     if (this.runPhase.kind !== "goal_repair" && this.runPhase.kind !== "in_run_guard") return;
     this.runPhase = this.runPhase.returnPhase === "source_preparation" ? { kind: "source_preparation" } : { kind: "normal" };
+  }
+
+  private alreadyShown(digest: string, observation: string): boolean {
+    return this.deliveredObservationDigests.has(digest) && this.session?.showsPageText?.(observation) !== false;
   }
 
   private hydrateObservationDigests(): void {
@@ -1028,7 +1035,10 @@ if(required.includes(key))candidates.set(key,attachment);
   ): Promise<BrowserAgentSession> {
     try {
       if (!options?.loop) throw new Error("模型运行时不可用");
-      const models: ModelPort = options.loop.models.observeQueue?.(wait => resultHost?.runTrace.record("model_queue", wait)) ?? options.loop.models;
+      const models: ModelPort = options.loop.models.observe?.({
+        onWait: wait => resultHost?.runTrace.record("model_queue", wait),
+        onCall: call => resultHost?.runTrace.record("model_call", { ...call }),
+      }) ?? options.loop.models;
       const systemPrompt = options.systemPrompt ?? leadSystemPrompt();
       const appendPrompt = (base: string[]) => {
         const sections = options.appendPrompt?.(base) ?? base;
@@ -1038,7 +1048,7 @@ if(required.includes(key))candidates.set(key,attachment);
       let memoryHost: AgentLoop | null = null;
 
       const memoryRuntime = options?.memoryStore && options.conversationId
-        ? new MemoryRuntime(options.memoryStore, options.conversationId, callbacks.emit, async (systemPrompt, input, signal) => {
+        ? new MemoryRuntime(options.memoryStore, options.conversationId, callbacks.emit, async (systemPrompt, input, signal, job) => {
           const model = models.fastModel?.() ?? memoryHost?.model;
 
           const side = resultHost?.sideHost();
@@ -1046,7 +1056,7 @@ if(required.includes(key))candidates.set(key,attachment);
           if (!model || !memoryHost || !side) throw new Error("记忆判断模型不可用");
 
           return sideJudgment(side, model, {
-            purpose: "memory", systemPrompt, content: input, signal, maxTokens: 3200, timeoutMs: 45_000,
+            purpose: "memory", job, systemPrompt, content: input, signal, maxTokens: 3200, timeoutMs: 45_000,
             sessionId: memoryHost.sessionId, headers: opencodeSessionHeaders(model, memoryHost.sessionId),
             parse: text => JSON.stringify(parseJsonReply(text, isJsonObject)),
           }).catch((error: Error) => { throw new Error(`记忆判断失败（${error.message}），尚未修改记忆`, { cause: error }); });
@@ -1356,9 +1366,10 @@ if(required.includes(key))candidates.set(key,attachment);
     const legacyPending = snapshot?.results?.some(item => !item.id.startsWith(AUTO_RESULT_ID_PREFIX)
       && (item.status === 'pending' || item.status === 'blocked'));
 
-    const automaticResults = !!snapshot?.runId && !!snapshot.goalPlan && !snapshot.restartRecovery && !legacyPending;
+    // WHY: tools and instructions lead every request; offering this tool on and off (chat turns clear the goal plan) resends the whole conversation uncached.
+    const manualResults = !!snapshot?.restartRecovery || !!legacyPending;
     this.session.setActiveToolsByName(
-      this.permittedToolNames.filter(name => !automaticResults || name !== 'record_task_results'),
+      this.permittedToolNames.filter(name => manualResults || name !== 'record_task_results'),
     );
   }
 
@@ -1430,6 +1441,17 @@ if(required.includes(key))candidates.set(key,attachment);
 
     await this.session.setModel(model);
     this.mainEffort.reset(model);
+    this.emitThinkingLevel();
+  }
+
+  async refreshModel(): Promise<void> {
+    const current = this.session?.model;
+    if (!this.session || !this.modelRuntime || !current) return;
+    const latest = this.modelRuntime.getModel(current.provider, current.id);
+    if (!latest) return;
+    const sig = (m: typeof current) => JSON.stringify({ r: m.reasoning, t: m.thinkingLevelMap, i: m.input, c: m.contextWindow });
+    if (sig(current) === sig(latest)) return;
+    await this.session.setModel(latest);
     this.emitThinkingLevel();
   }
 
@@ -1980,14 +2002,14 @@ return;}
         this.isSourcePreparationOnly && '[SOURCE NOT READY] The full source is not available. The host permits only same-page reading and wait_for_condition. If the user requested waiting for future results, register an independently checkable condition and end this fragment. Do not analyze, mark or deliver a final answer until the source is ready. If waiting was not authorized, explain that the source is unavailable.',
         text && (total > text.length ? `${citedText}\n[This is the first ${text.length} of ${total} characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part. Source catalog: unavailable for this partial read; read_element on the complete intended source registers source IDs.]` : citedText),
         text && !this.isSourcePreparationOnly && mainLinks,
-        ax && `${text ? "[Accessibility tree of the same page, with element refs]\n" : ""}${clip(ax, "Accessibility tree")}`,
+        ax && treeBesideText(ax, text, value => clip(value, "Accessibility tree")),
       ].filter(Boolean).join("\n\n");
 
       this.noProgressPolicy?.seedObserved(body);
       const observation = freshPageObservationText(context, body, text ? (ax ? "both" : "text") : "tree", role);
       this.hydrateObservationDigests();
       const digest = observationDigest(observation);
-      const repeat = this.deliveredObservationDigests.has(digest);
+      const repeat = this.alreadyShown(digest, observation);
       if (!repeat) this.deliveredObservationDigests.add(digest);
       this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, chars: body.length, mainText: text.length, tree: ax.length, repeat });
 
@@ -2436,7 +2458,7 @@ return;}
       const reply = await this.modelRuntime.completeSimple(model, {
         systemPrompt: translationPrompt(this.translationStyleText()) + (attempt ? '\nThe previous answer was malformed. Return one complete JSON array only, with every supplied segment id, no prose or extra JSON.' : ''),
         messages: [{role: 'user', content: JSON.stringify({language, blocks:ask}), timestamp: Date.now()}],
-      }, {signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), maxTokens: 10000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})});
+      }, forJob('page_translation', {signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), maxTokens: 10000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})}));
 
       const record = {...meta, phase:'model', attempt, stopReason:reply.stopReason, elapsedMs:Date.now()-startedAt,
         blocks:ask.length, inputChars:JSON.stringify(ask).length, segments:ask.reduce((n,b)=>n+b.segments.length,0), usage:reply.usage,
@@ -2505,7 +2527,7 @@ return;}
       const levels = thinkingChoice(model)?.levels.filter(level => !this.sideRejected?.get(`${model.provider}/${model.id}`)?.has(level));
       const translationEffort = levels?.find(level => level === 'low') ?? levels?.find(level => level !== 'off');
       const effort = deep ? restingEffort(model) : translating && translationEffort ? translationEffort : lowestEffort(model, this.sideRejected);
-      const options: NonNullable<Parameters<ModelPort["streamSimple"]>[2]> = {signal, maxTokens: 1800, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})};
+      const options: NonNullable<Parameters<ModelPort["streamSimple"]>[2]> = forJob(repair ? 'reading_repair' : 'reading_answer', {signal, maxTokens: 1800, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})});
 
       const currentSource = [...transcript.turns].reverse().find(turn => turn.source)?.source ?? transcript.source;
       const context: Parameters<ModelPort['streamSimple']>[1] = {
@@ -2647,7 +2669,7 @@ return;}
 
     const controller=new AbortController();
     const effort=lowestEffort(this.session.model,this.sideRejected);
-    const options={maxTokens:400,...(effort==='off'?{}:{reasoning:effort}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]),sessionId:this.session.sessionId,headers:opencodeSessionHeaders(this.session.model,this.session.sessionId)};
+    const options=forJob('user_delivery',{maxTokens:400,...(effort==='off'?{}:{reasoning:effort}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]),sessionId:this.session.sessionId,headers:opencodeSessionHeaders(this.session.model,this.session.sessionId)});
     let reply;
 
     if(onText){
@@ -3954,7 +3976,8 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       emit(continuing);
       this.callbacks.setStatus('running');
       flushChecks({ attempt, progressVersion: this.noProgressPolicy?.progressVersion ?? 0 });
-      this.mainEffort.raise(session.model, "goal_unfinished");
+      // WHY: another effort level drops the provider's cache for the whole conversation, and rewriting an answer needs no deeper thinking.
+      if (!harnessFlag("steadyRewriteEffort") || (verdict.repair !== "ask_user" && verdict.verificationSubject !== "answer")) this.mainEffort.raise(session.model, "goal_unfinished");
       this.deliveredResultThisRun = false;
       const repair = this.enterTransientPhase("goal_repair");
       void session.prompt(continuation.prompt)

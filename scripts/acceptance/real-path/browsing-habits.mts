@@ -62,7 +62,8 @@ try {
   const blank = await until(async () => (await rp.targets()).find(t => t.type === "page" && t.url === "about:blank"), 10_000, "fixture tab");
   const work = await rp.attach(blank.targetId);
   await rp.cdp.send("Page.navigate", { url: `http://${HOST}/` }, work);
-  panel = await rp.attach(await rp.openSidePanel());
+  const panelTarget = await rp.openSidePanel();
+  panel = await rp.attach(panelTarget);
   await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, panel);
   const configured = await configureViaSettings(rp, panel, { providerId: "custom", modelId: "demo-model", credential: { type: "api_key", key: "local-demo-no-secret" } }, { baseUrl: model.baseUrl });
   await rp.cdp.send("Target.closeTarget", { targetId: configured.settingsTargetId });
@@ -140,23 +141,27 @@ try {
   const saved = (memories?.entries ?? []).filter(e => e.status === "active").map(e => ({ text: e.text, kind: e.kind, scope: e.scope }));
   evidence.memory = saved;
   assert.deepEqual(saved, [{ text: HABIT, kind: "method", scope: { kind: "site", hostname: HOST } }], "remember stores the habit as a site method");
-  const induceAgain = async (n: number, patch: string) => {
+  const browseMore = async (patch: string) => {
     await rp.evaluate(ext, `chrome.storage.local.get("sideagent_browse_log").then(s => { const log = s.sideagent_browse_log; log.lastAt = 0; log.since = 4; ${patch} return chrome.storage.local.set({ sideagent_browse_log: log }); }).then(() => true)`);
     await rp.cdp.send("Page.bringToFront", {}, work);
     await rp.click(work, "#q");
     await rp.typeText(work, " more");
     await rp.pressEnter(work);
+  };
+  const induceAgain = async (n: number, patch: string) => {
+    await browseMore(patch);
     await until(async () => inductions() >= n || undefined, 30_000, `induction ${n}`);
   };
 
   evidence.stage = "same day";
-  await induceAgain(3, "");
-  await sleep(3000);
+  await browseMore("");
+  await sleep(5000);
+  assert.equal(inductions(), 2, "nothing is sent for the rest of the day once a habit was asked");
   evidence.openSameDay = await openCards();
   assert.equal(evidence.openSameDay, 0, "a second habit is not asked on the same day");
 
   evidence.stage = "next day";
-  await induceAgain(4, "log.askedAt = 0;");
+  await induceAgain(3, "log.askedAt = 0;");
   await until(async () => await openCards() === 1 || undefined, 20_000, "next habit asked a day later");
   evidence.nextCardText = String(await rp.evaluate(panel, `document.querySelector('[data-memory-ask][data-state="open"] .memory-ask-line')?.textContent ?? ""`));
   assert.ok(LATER.some(habit => evidence.nextCardText === `你好像每次都这样做：${habit}。要我记住吗？`), "the next card asks one of the waiting habits");
@@ -169,6 +174,15 @@ try {
   await rp.screenshot(panel, join(artifacts, "reopened.png"));
   evidence.openAfterReopen = await openCards();
   assert.equal(evidence.openAfterReopen, 0, "an unanswered habit question is not waiting when the panel opens");
+
+  evidence.stage = "panel closed";
+  await rp.cdp.send("Target.closeTarget", { targetId: panelTarget });
+  await sleep(1000);
+  await browseMore("log.askedAt = 0;");
+  await sleep(5000);
+  assert.equal(inductions(), 3, "a closed panel sends nothing");
+  panel = await rp.attach(await rp.openSidePanel());
+  await until(async () => inductions() >= 4 || undefined, 30_000, "opening the panel catches up once");
   evidence.stage = "done";
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);

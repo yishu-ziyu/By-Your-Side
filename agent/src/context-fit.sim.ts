@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai';
 import { ContextFit, PAGE_OBSERVATION_MARK, RUN_CONTEXT_HEADER, earlierResultText, earlierResultContent } from './context-fit.js';
+import { receiveHarnessFlags } from '../../shared/harness-flags.js';
 import { createReadAttachmentTool } from './attached-files.js';
 
 const model = { contextWindow: 1_000_000 } as Model<Api>;
@@ -94,4 +95,90 @@ test('同轮内的 [GOAL CHECK] 续做片段不会把首轮观察和截图当作
   const snap = view.find(m => m.role === 'toolResult' && m.toolCallId === 'read-1')!;
   assert.ok(JSON.stringify(snap).includes(image.data), '同轮核对重试不应裁掉首轮截图');
   assert.ok(JSON.stringify(snap).includes('页面内容'), '同轮核对重试不应裁掉首轮观察');
+});
+
+const fitAll = (fit: ContextFit, runs: number, target: Model<Api>, now: number): Message[] => {
+  const messages = Array.from({ length: runs }, (_, index) => run(index + 1)).flat();
+
+  return fit.fit(messages, target, messages.length - 5, undefined, now);
+};
+
+const sharedPrefix = (before: readonly Message[], after: readonly Message[]): number => {
+  let same = 0;
+  while (same < before.length && JSON.stringify(before[same]) === JSON.stringify(after[same])) same += 1;
+
+  return same;
+};
+
+test('接连开新任务时，已发过的历史逐字不变；缓存过期、换模型或攒够体量才一次归档', () => {
+  const fit = new ContextFit();
+  let before = fitAll(fit, 1, model, 0);
+  for (let runs = 2; runs <= 6; runs += 1) {
+    const after = fitAll(fit, runs, model, runs * 60_000);
+    assert.equal(sharedPrefix(before, after), before.length, `第 ${runs} 个任务改写了前面的历史`);
+    before = after;
+  }
+  const expired = fitAll(fit, 7, model, 6 * 60_000 + 16 * 60_000);
+  assert.ok(!JSON.stringify(expired[2]).includes('页面内容'), '缓存过期后应归档');
+  assert.ok(JSON.stringify(expired[27]).includes('页面内容'), '最近两轮不归档');
+  const next = fitAll(fit, 8, model, 23 * 60_000);
+  assert.equal(sharedPrefix(expired, next), expired.length, '归档之后又重新保持不变');
+  const switched = fitAll(fit, 9, { ...model, id: 'other' } as Model<Api>, 24 * 60_000);
+  assert.ok(!JSON.stringify(switched[27]).includes('页面内容'), '换模型时一次归档到位');
+});
+
+test('历史超过体量时归档，关掉开关则每个任务都归档', () => {
+  const small = { contextWindow: 20_000 } as Model<Api>;
+  const fit = new ContextFit();
+  for (let runs = 1; runs <= 3; runs += 1) fitAll(fit, runs, small, runs);
+  assert.ok(!JSON.stringify(fitAll(fit, 6, small, 6)[2]).includes('页面内容'));
+  receiveHarnessFlags({ batchArchive: false });
+  const old = new ContextFit();
+  for (let runs = 1; runs <= 3; runs += 1) fitAll(old, runs, model, runs);
+  const fourth = fitAll(old, 4, model, 4);
+  receiveHarnessFlags(undefined);
+  assert.ok(!JSON.stringify(fourth[2]).includes('页面内容'));
+});
+
+test('运行说明的 JSON 后面紧跟网站提示时，仍认得出是一次独立任务', () => {
+  const messages = [1, 2, 3, 4].flatMap(run).map(message => message.role === 'user' && typeof message.content === 'string'
+    ? { ...message, content: `${message.content}# Built-in website methods\nUse {"a":1}` } : message);
+  const view = new ContextFit().fit(messages, model, 15);
+  assert.ok(!JSON.stringify(view[2]).includes('页面内容'));
+  assert.deepEqual(view.slice(5), messages.slice(5));
+});
+
+test('“页面没变化”只在原文下一轮还看得到时才能说', () => {
+  const fit = new ContextFit();
+  const page = (id: number) => `用户原话${id}\n\n${PAGE_OBSERVATION_MARK}]`;
+  fitAll(fit, 3, model, 0);
+  assert.equal(fit.showsInNextRun(page(3), []), true);
+  assert.equal(fit.showsInNextRun(page(2), []), true);
+  assert.equal(fit.showsInNextRun(page(1), []), false, '下一轮开始时它已在归档范围内');
+  assert.equal(fit.showsInNextRun('从没读过的页面', []), false);
+  assert.equal(new ContextFit().showsInNextRun(page(1), []), false, '还没发过任何内容时不能说没变化');
+  fit.forgetSent();
+  assert.equal(fit.showsInNextRun(page(3), run(1)), false, '删改历史后按现有记录判断');
+});
+
+test('抓取结果超过显示上限时，后面的内容能按名字取回', () => {
+  const body = `${'前'.repeat(20_000)}尾部编号 Z9`;
+  const messages: Message[] = [...run(1).slice(0, 2), { role: 'toolResult', isError: false, toolName: 'fetch', toolCallId: 'f1', timestamp: 12, content: [{ type: 'text', text: body }] }];
+  const shown = JSON.stringify(new ContextFit().fit(messages, model, 0)[2]);
+  assert.ok(shown.length < 17_000);
+  assert.match(shown, /earlier:f1/);
+  assert.ok(!shown.includes('Z9'));
+  assert.ok(earlierResultText(messages, 'earlier:f1')?.includes('Z9'));
+});
+
+test('每个任务都抓了很长的网页时，按实际发出的长度决定归档，归档后的说明不自相矛盾', () => {
+  const fetched = (id: number): Message[] => run(id).map(message => message.role === 'toolResult' && message.toolName === 'snapshot'
+    ? { ...message, toolName: 'fetch', content: [{ type: 'text', text: '长'.repeat(100_000) }] } : message);
+  const fit = new ContextFit();
+  const send = (runs: number, now: number) => { const messages = Array.from({ length: runs }, (_, index) => fetched(index + 1)).flat(); return fit.fit(messages, model, messages.length - 5, undefined, now); };
+  let before = send(1, 0);
+  for (let runs = 2; runs <= 5; runs += 1) { const after = send(runs, runs); assert.equal(sharedPrefix(before, after), before.length, `第 ${runs} 个任务`); before = after; }
+  const archived = JSON.stringify(send(6, 60 * 60_000)[2]);
+  assert.match(archived, /earlier:read-1/);
+  assert.ok(!archived.includes('Showing the first'), '已归档的结果不再说“显示前 16000 字”');
 });

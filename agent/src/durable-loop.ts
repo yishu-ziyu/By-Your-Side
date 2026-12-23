@@ -3,13 +3,14 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, isContextOverflow, type Api, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type ImageContent, type Message, type Model, type Models, type TextContent, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
-import { toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
+import { getCurrentSystemPrompt, getCurrentTools, toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import { isTransientModelError } from "../../shared/provider-busy.js";
 import { isModelTimeoutError } from "../../shared/user-facing.js";
 import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, GenerationTask, type Conversation, type ConversationView, type EntryRecord, type LiveState, type Observation, type Storage, type SubmissionId, type ToolExecutionResult, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { AgentSessionEvent, AgentSessionEventListener, PromptOptions, SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { USER_WAIT_ABORTED_RESULT_TEXT, isAbortableUserWaitTool } from "../../shared/effect-policy.js";
 import { guideResultForModel } from "./rpc.js";
+import { forJob } from "./model-job.js";
 import { RunNotStarted, type AgentLoop, type HistoryMessage } from "./agent-loop.js";
 import { ExtensionHost, OBSERVED_EVENTS, type HookArgs, type HookMessage } from "./extension-host.js";
 import type { ModelRequestObservation } from "./model-request-trace.js";
@@ -171,6 +172,8 @@ export class DurableAgentLoop implements AgentLoop {
     return () => { this.listeners.delete(listener); };
   }
 
+  showsPageText(text: string): boolean { return this.contextFit.showsInNextRun(text, this.messages as Message[]); }
+
   async flushPersistence(): Promise<void> { await this.options.persistence?.flush(); }
 
   interruptText(): boolean {
@@ -253,7 +256,7 @@ export class DurableAgentLoop implements AgentLoop {
       const level = this.options.effort?.(model) ?? "off";
       const stream = this.options.models.streamSimple(model, {
         messages: [system, { role: "user", content: PROMPT_WARM_TEXT, timestamp: Date.now() }],
-      }, { sessionId, maxTokens: 16, signal: AbortSignal.any([warming.signal, AbortSignal.timeout(PROMPT_WARM_TIMEOUT_MS)]), ...(level === "off" ? {} : { reasoning: level }) });
+      }, forJob("prompt_warm", { sessionId, maxTokens: 16, signal: AbortSignal.any([warming.signal, AbortSignal.timeout(PROMPT_WARM_TIMEOUT_MS)]), ...(level === "off" ? {} : { reasoning: level }) }));
       let failed = false;
       for await (const event of stream) if (event.type === "error") failed = true;
       return settle(warming.signal.aborted ? "aborted" : failed ? "error" : "sent");
@@ -503,6 +506,7 @@ export class DurableAgentLoop implements AgentLoop {
     await this.conversation.submit({ type: "write", entry: { kind: "sideagent.history", head: "self", model } }, ctx);
     await this.options.persistence?.replaceMessages(model as AgentMessage[]);
     this.messages = model;
+    this.contextFit.forgetSent();
     this.runStart = model.length;
     this.lastAssistant = undefined;
   }
@@ -818,12 +822,10 @@ export class DurableAgentLoop implements AgentLoop {
     this.modelCalledAt = Date.now();
     if (!this.options.onModelRequest) return;
     try {
-      const system = context.messages.find(message => message.role === "system");
       const observation: ModelRequestObservation = {
-        systemPrompt: this.systemPrompt,
-        tools: (system?.role === "system" ? system.toolsAdded ?? [] : []).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
+        systemPrompt: getCurrentSystemPrompt(context.messages),
+        tools: getCurrentTools(context.messages).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
         messages: context.messages.filter(message => message.role !== "system"),
-        injected: [],
         ...(this.lastWarm ? { promptWarm: { sinceMs: Date.now() - this.lastWarm.startedAt, ms: this.lastWarm.endedAt === undefined ? null : this.lastWarm.endedAt - this.lastWarm.startedAt, outcome: this.lastWarm.outcome } } : {}),
       };
       this.options.onModelRequest(observation);

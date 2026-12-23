@@ -2,6 +2,7 @@ import { findSessionsForTab } from "./state.js";
 
 const KEY = "sideagent_quieted_tabs";
 const opened = new Set<number>();
+const unseen = new Set<number>();
 let installed = false;
 
 async function quieted(): Promise<number[]> {
@@ -28,8 +29,12 @@ export async function quietIfBackground(tabId: number): Promise<void> {
 
 export async function quietOpenedTab(tabId: number): Promise<void> {
   opened.add(tabId);
+  unseen.add(tabId);
   await quietIfBackground(tabId).catch(() => {});
 }
+
+// WHY: a page the assistant opened in the background counts as visited only when the user first looks at it; that look is not the user's own browsing.
+export const takeFirstView = (tabId: number): boolean => unseen.delete(tabId);
 
 async function requiet(): Promise<void> {
   const ids = await quieted();
@@ -58,6 +63,7 @@ export function installQuietTabs(): void {
   });
   chrome.tabs.onRemoved.addListener(tabId => {
     opened.delete(tabId);
+    unseen.delete(tabId);
     void quieted().then(ids => (ids.includes(tabId) ? setQuieted(ids.filter(id => id !== tabId)) : undefined)).catch(() => {});
   });
 }
