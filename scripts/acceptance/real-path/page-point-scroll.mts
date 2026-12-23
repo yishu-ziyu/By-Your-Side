@@ -96,7 +96,6 @@ try {
     "const o=this.querySelector('.out');o.dataset.keep='1';const r=o.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2,right:r.right,top:r.top,bottom:r.bottom,height:r.height,barW:o.offsetWidth-o.clientWidth}"
   ))!;
 
-  // 1a. Mouse wheel scroll down while streaming
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x, y: box.y }, work);
   await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: box.x, y: box.y, deltaX: 0, deltaY: 110 }, work);
   await sleep(320);
@@ -107,7 +106,6 @@ try {
   assert.equal(mid.kept, true, "流式生成过程中不重建滚动容器");
   assert.ok(mid.scrollTop >= 60, `生成中滚轮下滑应保持位置，实际 scrollTop=${mid.scrollTop}`);
 
-  // 1b. Grab the actual scrollbar thumb and drag down while more chunks arrive
   if (box.barW >= 6) {
     const bx = box.right - Math.max(3, box.barW / 2);
     const endY = box.bottom - 14;
@@ -131,7 +129,6 @@ try {
   assert.ok(later.scrollTop > mid.scrollTop + 20, `继续往下滚/拖后 scrollTop 应增加：${mid.scrollTop} -> ${later.scrollTop}`);
   await rp.screenshot(work, join(out, "1-streaming-scrolled.png"));
 
-  // 1c. Scroll position preserved when generation finishes
   await until(() => inside<boolean>("return !!this.querySelector('.acts')"), 20_000, "生成完成");
   const finished = (await inside<{ scrollTop: number; kept: boolean; locateVisible: boolean }>(
     "const o=this.querySelector('.out');const l=this.querySelector('.locate');return{scrollTop:o?.scrollTop??-1,kept:o?.dataset.keep==='1',locateVisible:!!l&&!l.hidden}"
@@ -141,7 +138,6 @@ try {
   assert.equal(finished.locateVisible, false, "原位置还在视口内时不显示回到原处按钮");
   await rp.screenshot(work, join(out, "2-in-view.png"));
 
-  // 2. Scroll away -> locate button appears -> click returns smoothly to target
   const settledBubble = async () => {
     let prev = "";
     await until(async () => {
@@ -171,7 +167,6 @@ try {
   await settledBubble();
   await rp.screenshot(work, join(out, "4-returned.png"));
 
-  // 3. Virtualized feed fallback (element unmounted while off-screen, like X.com)
   await rp.evaluate(work, "window.scrollTo(0, 1300); document.querySelector('#sec-chart')?.remove(); window.dispatchEvent(new Event('scroll'));");
   await until(() => inside<boolean>("const l=this.querySelector('.locate');return !!l&&!l.hidden"), 5_000, "虚拟列表卸载原节点后仍显示回到原处");
   await settledBubble();
@@ -180,7 +175,6 @@ try {
   await clickAt(vLoc.x, vLoc.y);
   await until(async () => Math.abs((await rp.evaluate(work, "window.scrollY") as number) - target.scrollY) <= 60, 5_000, "原节点卸载后仍按记录的滚动坐标回到原处");
 
-  // 4. Dark mode + reduced motion check
   await rp.cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }, { name: "prefers-reduced-motion", value: "reduce" }] }, work);
   await rp.evaluate(work, "window.scrollTo(0, 1300)");
   await until(() => inside<boolean>("const l=this.querySelector('.locate');return !!l&&!l.hidden"), 5_000, "深色减弱动效下出现回到原处");
