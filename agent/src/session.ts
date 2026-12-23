@@ -44,7 +44,7 @@ import { VoiceIntentError } from "./voice-errors.js";
 import { TaskActionRejected } from "./task-dispatcher.js";
 import {isAttachment} from '../../shared/protocol.js';
 import {pickNotes} from '../../shared/page-pick.js';
-import {quoteNotes} from '../../shared/quote.js';
+import {earlierQuoteNotes,quoteNotes} from '../../shared/quote.js';
 import {pageRecoveryKey,attachmentRecoveryKey,recoveryPage} from './task-recovery.js';
 import {assertTaskStepExecution, nextStepIgnoringPlaceholder} from '../../shared/task-next-step.js';
 import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
@@ -2862,7 +2862,8 @@ return;}
       "Current page references must come from this fresh observation. A failed obsolete method does not erase a user goal. Verify the requested state before final delivery.",
     ].join("\n");
 
-    const quoted = quoteNotes((attachments ?? []).filter(a => a.type === "quote"));
+    const earlier = restoredAttachments.filter(a => a.type === "quote").filter(quote => !attachments?.some(sent => sent.id === quote.id));
+    const quoted = earlierQuoteNotes(earlier) + quotesOf(attachments);
     const prompt = `${withPageContext(continuation, context)}${quoted}${mentioned}\n\n${freshPageObservationText(context, clipped)}`;
     this.requestStartedAt = Date.now();
     this.goalLedger.beginRequest(context);
@@ -3090,7 +3091,7 @@ return {kind:'model'};
     if (released.length) this.runTrace.record("handback_released_unknown", { items: released });
     const unconsumedRecords = this.pendingCorrections.filter(record=>record.input!==null);
     const unconsumed = unconsumedRecords.map(record=>record.input as string);
-    const text = handbackContinueText(context, snapshot,this.activeGoal??undefined)+(released.length?`\n[Steps interrupted by the takeover are no longer tracked; the current page shows their result. Do not re-check them: ${released.map(item=>item.description).join("; ")}]`:'')+(unconsumed.length?`\n用户已经接受但尚未消费的补充：\n${unconsumed.join('\n')}`:'')+(queued.length?`\n用户暂停时补充了以下要求：\n${queued.map(q=>withPageContext(q.text,q.context)).join('\n')}\n用户现在已明确要求继续，先前等待继续的条件已经满足。按以上最新要求继续原任务。`:'');
+    const text = handbackContinueText(context, snapshot,this.activeGoal??undefined)+(released.length?`\n[Steps interrupted by the takeover are no longer tracked; the current page shows their result. Do not re-check them: ${released.map(item=>item.description).join("; ")}]`:'')+(unconsumed.length?`\n用户已经接受但尚未消费的补充：\n${unconsumed.join('\n')}`:'')+(queued.length?`\n用户暂停时补充了以下要求：\n${queued.map(q=>withPageContext(q.text,q.context)+quotesOf(q.attachments)).join('\n')}\n用户现在已明确要求继续，先前等待继续的条件已经满足。按以上最新要求继续原任务。`:'');
     const session = this.session;
 
     if (!session || !session.model) {
@@ -4376,7 +4377,11 @@ function withAttachments(text: string, attachments: Attachment[] | undefined, se
   const unseen = images && !seesImages ? `\n[The user attached ${images} image(s), but the current model cannot see images, so they were not sent. Tell the user you cannot see them and suggest switching to a model that reads images.]` : "";
   const named = images && seesImages ? `\n[Attached image(s), in the order sent: ${imageNames.map(name => JSON.stringify(name)).join(", ")}. They are already in this message; read_attachment with one of these names returns that original again.]` : "";
 
-  return withAttachedFiles(withCircleNotes(text, attachments), attachments, seesImages) + unseen + named + pickedParts(attachments, seesImages) + quoteNotes((attachments ?? []).filter(a => a.type === "quote"));
+  return withAttachedFiles(withCircleNotes(text, attachments), attachments, seesImages) + unseen + named + pickedParts(attachments, seesImages) + quotesOf(attachments);
+}
+
+function quotesOf(attachments: Attachment[] | undefined): string {
+  return quoteNotes((attachments ?? []).filter(a => a.type === "quote"));
 }
 
 function pickedParts(attachments: Attachment[] | undefined, seesImages: boolean): string {

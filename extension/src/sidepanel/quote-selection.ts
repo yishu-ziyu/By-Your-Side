@@ -125,7 +125,7 @@ export class QuoteSelection {
     this.pop.addEventListener("pointerdown", event => event.preventDefault());
     this.pop.addEventListener("mousedown", event => event.preventDefault());
     this.pop.addEventListener("click", () => this.take());
-    document.addEventListener("pointerdown", event => { if (event.target !== this.pop) this.hide(); });
+    document.addEventListener("pointerdown", event => { if (!(event.target instanceof Node && this.pop.contains(event.target))) this.hide(); });
     document.addEventListener("pointerup", event => { if (event.target instanceof Node && !this.pop.contains(event.target)) setTimeout(() => this.offer()); });
     document.addEventListener("dragend", () => this.offer());
     document.addEventListener("keydown", event => { if (event.key === "Escape") this.hide(); });
