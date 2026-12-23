@@ -77,18 +77,25 @@ export interface InprocModelConfig {
 export const CUSTOM_PROVIDER_ID = "custom";
 export const CUSTOM_ENDPOINT_ENV = "SIDEAGENT_CUSTOM_ENDPOINT";
 
-export interface CustomCatalogModel { id: string; name?: string; contextWindow?: number; images?: boolean; reasoning?: boolean; thinking?: readonly string[] }
+export interface CustomCatalogModel { id: string; name?: string; contextWindow?: number; maxTokens?: number; images?: boolean; reasoning?: boolean; thinking?: readonly string[] }
 export interface CustomCatalog { baseUrl: string; models: CustomCatalogModel[] }
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
+}
 
 export function readCustomCatalog(value: unknown): CustomCatalog | null {
   if (!value || typeof value !== "object" || !("baseUrl" in value) || typeof value.baseUrl !== "string" || !("models" in value) || !Array.isArray(value.models)) return null;
   const models = value.models.flatMap((item: unknown): CustomCatalogModel[] => {
     if (!item || typeof item !== "object" || !("id" in item) || typeof item.id !== "string" || !item.id) return [];
     const name = "name" in item && typeof item.name === "string" && item.name.trim() ? item.name.trim() : undefined;
+    const contextWindow = "contextWindow" in item ? positiveInt(item.contextWindow) : undefined;
+    const maxTokens = "maxTokens" in item ? positiveInt(item.maxTokens) : undefined;
     return [{
       id: item.id,
       ...(name && name !== item.id ? { name } : {}),
-      ...("contextWindow" in item && typeof item.contextWindow === "number" && item.contextWindow > 0 ? { contextWindow: item.contextWindow } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(maxTokens ? { maxTokens } : {}),
       ...("images" in item && item.images === true ? { images: true } : {}),
       ...("reasoning" in item && item.reasoning === true ? { reasoning: true } : {}),
       ...("thinking" in item && Array.isArray(item.thinking) ? { thinking: item.thinking.filter((level: unknown): level is string => typeof level === "string") } : {}),
@@ -100,7 +107,10 @@ export function readCustomCatalog(value: unknown): CustomCatalog | null {
 export function customCatalogListing(value: unknown): CustomCatalogModel | undefined {
   if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined;
   const label = [value.magpie_label, value.display_name, value.name].find((text): text is string => typeof text === "string" && text.trim().length > 0)?.trim();
-  const contextWindow = [value.context_length, value.context_window].find((size): size is number => typeof size === "number" && size > 0);
+  const limit = isRecord(value.limit) ? value.limit : undefined;
+  const topProvider = isRecord(value.top_provider) ? value.top_provider : undefined;
+  const contextWindow = [value.context_length, value.context_window, limit?.context].map(positiveInt).find((size): size is number => size !== undefined);
+  const maxTokens = [value.max_completion_tokens, value.max_output_tokens, value.max_tokens, value.outputTokenLimit, topProvider?.max_completion_tokens, limit?.output].map(positiveInt).find((size): size is number => size !== undefined);
   const inputs = isRecord(value.modalities) && Array.isArray(value.modalities.input) ? value.modalities.input : [];
   const archInputs = isRecord(value.architecture) && Array.isArray(value.architecture.input_modalities) ? value.architecture.input_modalities : [];
   const images = inputs.includes("image") || archInputs.includes("image");
@@ -111,6 +121,7 @@ export function customCatalogListing(value: unknown): CustomCatalogModel | undef
     id: value.id,
     ...(label && label !== value.id ? { name: label } : {}),
     ...(contextWindow ? { contextWindow } : {}),
+    ...(maxTokens ? { maxTokens } : {}),
     ...(images ? { images: true } : {}),
     ...(reasoning ? { reasoning: true } : {}),
     ...(thinking.length ? { thinking } : {}),
@@ -124,9 +135,11 @@ export function resolveOpenDesignListings(catalog: CustomCatalog | null, fallbac
   return catalog.models.map((item): CustomCatalogModel => {
     const known = knownById?.get(item.id);
     const images = item.images ?? known?.images;
+    const maxTokens = item.maxTokens ?? known?.maxTokens;
     const thinking = item.thinking?.length ? item.thinking : item.reasoning ? [...OPENDESIGN_EFFORT] : known?.thinking;
     return {
       ...item,
+      ...(maxTokens ? { maxTokens } : {}),
       ...(images ? { images: true } : {}),
       ...(thinking?.length ? { thinking } : {}),
     };

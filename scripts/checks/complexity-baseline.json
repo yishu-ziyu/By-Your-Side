@@ -21,7 +21,6 @@
     "agent/src/site-methods.ts#runSiteMethod": 65,
     "shared/task-view.ts#isTaskView": 65,
     "agent/src/realtime-voice-connection.ts#dispatchProviderEvent": 64,
-    "agent/src/browser-program.ts#runBrowserProgram>newFunction:cb>then:cb": 63,
     "extension/src/sidepanel/main.ts#handleServerMessage": 61,
     "extension/src/sidepanel/answer-cards.ts#mountApp>onMessage": 59,
     "shared/protocol.ts#isPageInteractionMessage": 59,

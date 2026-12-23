@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { AgentUiEvent, ToolName } from "../../shared/protocol.js";
+import { createArtifactStore, createArtifactsTool } from "./artifacts-tool.js";
+import { runBrowserProgram } from "./browser-program.js";
+
+const SAMPLE_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+test("ArtifactStore.saveImage supports named .png with deliver control and keeps screenshot Date compatibility", () => {
+  const events: AgentUiEvent[] = [];
+  const store = createArtifactStore(event => events.push(event));
+
+  const shot = store.saveImage(SAMPLE_PNG_BASE64, new Date(2026, 11, 23, 21, 30, 0));
+  assert.equal(shot.filename, "截图-20261223-213000.png");
+  assert.equal(store.isImage(shot.filename), true);
+  assert.equal(events.length, 1);
+
+  const hidden = (store.saveImage as unknown as (b: string, o: { filename: string; deliver?: boolean }) => { filename: string; overwritten: boolean; shown: boolean })(
+    SAMPLE_PNG_BASE64,
+    { filename: "card-01.png", deliver: false },
+  );
+  assert.deepEqual(hidden, { filename: "card-01.png", overwritten: false, shown: false });
+  assert.equal(store.isImage("card-01.png"), true);
+  assert.equal(events.length, 1);
+
+  const delivered = (store.saveImage as unknown as (b: string, o: { filename: string; deliver?: boolean }) => { filename: string; overwritten: boolean; shown: boolean })(
+    SAMPLE_PNG_BASE64,
+    { filename: "card-01.png", deliver: true },
+  );
+  assert.deepEqual(delivered, { filename: "card-01.png", overwritten: true, shown: true });
+  assert.equal(events.length, 2);
+  assert.equal(events[1]?.kind, "artifact");
+  if (events[1]?.kind === "artifact") {
+    assert.equal(events[1].filename, "card-01.png");
+    assert.equal(events[1].encoding, "base64");
+  }
+
+  assert.throws(() => {
+    (store.saveImage as unknown as (b: string, o: { filename: string }) => unknown)(SAMPLE_PNG_BASE64, { filename: "card-01.jpg" });
+  }, /\.png/);
+});
+
+test("artifacts command=render rasterizes HTML/SVG or existing source file and gates image return on modelSeesImages", async () => {
+  const events: AgentUiEvent[] = [];
+  const store = createArtifactStore(event => events.push(event));
+  let seesImages = true;
+  const seenRequests: Array<{ content: string; width?: number; height?: number; scale?: number }> = [];
+
+  const tool = createArtifactsTool({
+    emit: event => events.push(event),
+    store,
+    renderImage: async (req: { content: string; width?: number; height?: number; scale?: number }) => {
+      seenRequests.push(req);
+      return { base64: SAMPLE_PNG_BASE64, width: req.width ?? 1080, height: req.height ?? 1350, bytes: 68 };
+    },
+    modelSeesImages: () => seesImages,
+  } as Parameters<typeof createArtifactsTool>[0]);
+
+  const r1 = await tool.execute("c1", {
+    command: "render",
+    filename: "card-01.png",
+    content: "<div>Confused Deputy & Powerbox</div>",
+    width: 1080,
+    height: 1350,
+    deliver: true,
+  } as never, undefined, undefined, undefined as never);
+
+  assert.equal(seenRequests.length, 1);
+  assert.equal(store.isImage("card-01.png"), true);
+  assert.equal(r1.content.length, 2);
+  assert.equal(r1.content[1]?.type, "image");
+
+  store.save("card-02.html", "<div>Jensen & Meckling</div>", false);
+  seesImages = false;
+  const r2 = await tool.execute("c2", {
+    command: "render",
+    filename: "card-02.png",
+    source: "card-02.html",
+    deliver: true,
+  } as never, undefined, undefined, undefined as never);
+
+  assert.equal(seenRequests.length, 2);
+  assert.equal(seenRequests[1]?.content, "<div>Jensen & Meckling</div>");
+  assert.equal(r2.content.length, 1);
+  assert.equal(r2.content[0]?.type, "text");
+});
+
+test("browser_run supports browser.renderImage in a template loop without returning base64 to QuickJS", async () => {
+  const rendered: Array<{ filename: string; content: string; width?: number; height?: number; deliver?: boolean }> = [];
+  const res = await runBrowserProgram({
+    code: `
+      const cards = [
+        { file: "card-01.png", title: "困惑代理人" },
+        { file: "card-02.png", title: "Jensen & Meckling" },
+      ];
+      const out = [];
+      for (const c of cards) {
+        out.push(await browser.renderImage({
+          filename: c.file,
+          content: \`<section><h1>\${c.title}</h1></section>\`,
+          width: 1080,
+          height: 1350,
+          deliver: true,
+        }));
+      }
+      return out;
+    `,
+    call: async (_name: ToolName) => ({ ok: true }),
+    renderImage: async (params: { filename: string; content: string; width?: number; height?: number; deliver?: boolean }) => {
+      rendered.push(params);
+      return { filename: params.filename, width: params.width ?? 1080, height: params.height ?? 1350, bytes: 1200, overwritten: false, shown: params.deliver === true };
+    },
+  } as Parameters<typeof runBrowserProgram>[0]);
+
+  assert.equal(rendered.length, 2);
+  assert.deepEqual(res.value, [
+    { filename: "card-01.png", width: 1080, height: 1350, bytes: 1200, overwritten: false, shown: true },
+    { filename: "card-02.png", width: 1080, height: 1350, bytes: 1200, overwritten: false, shown: true },
+  ]);
+  assert.equal(JSON.stringify(res.value).includes(SAMPLE_PNG_BASE64), false);
+});

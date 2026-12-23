@@ -3,7 +3,7 @@ import { TOOL_NAMES, type ToolName } from "../../shared/protocol.js";
 import { FETCH_MAX_BYTES } from "../../shared/fetch.js";
 import { redactUrlCredentials } from "../../shared/network.js";
 import { HOST_PAGE_PROBES } from "../../shared/effect-policy.js";
-import { isSaveFileParams, rejectSaveFileParams, type SaveFileParams, type SavedFileReceipt } from "./artifacts-tool.js";
+import { isRenderImageParams, isSaveFileParams, rejectRenderImageParams, rejectSaveFileParams, type RenderImageParams, type RenderedImageReceipt, type SaveFileParams, type SavedFileReceipt } from "./artifacts-tool.js";
 import { fetchFailureReason, type FetchReply } from "./fetch-result.js";
 import { runSiteMethod } from "./site-methods.js";
 import { ProgramBudget } from "./program-budget.js";
@@ -45,6 +45,7 @@ interface ProgramOptions {
   onStep?(step: ProgramStep): void;
   userMessageWaiting?(): boolean;
   saveFile?(params: SaveFileParams): SavedFileReceipt | Promise<SavedFileReceipt>;
+  renderImage?(params: RenderImageParams): RenderedImageReceipt | Promise<RenderedImageReceipt>;
 }
 
 const NOT_IN_PROGRAMS = new Set<string>(["worker_tabs", "guide_step", "page_text"]);
@@ -69,10 +70,11 @@ const BROWSER_PROGRAM_HELPERS = [
   { name: "disarmEvent", summary: "取消尚未消费的 arm", composed: "disarm_event" },
   { name: "consumeEvents", summary: "读清本页缓冲事件", composed: "consume_events" },
   { name: "saveFile", summary: "saveFile({filename,content,deliver?}) 把程序手上的文本存成本会话文件（与 artifacts 同一文件区；deliver 为真才有侧栏卡片），返回 {filename,chars,lines,overwritten,shown}，内容不回到上下文", composed: "宿主会话文件区" },
+  { name: "renderImage", summary: "renderImage({filename,content,width?,height?,scale?,deliver?}) 把离线 HTML+CSS 或 SVG 直接渲染成 .png 图片并存进本会话文件区（deliver 为真才有侧栏图片卡片），返回 {filename,width,height,bytes,overwritten,shown}，适合用模板函数加数据数组批量出图", composed: "宿主离屏图片渲染" },
 ] as const;
 
-export function availableProgramHelpers(offer: { saveFile: boolean }) {
-  return BROWSER_PROGRAM_HELPERS.filter(h => h.name !== "saveFile" || offer.saveFile);
+export function availableProgramHelpers(offer: { saveFile: boolean; renderImage?: boolean }) {
+  return BROWSER_PROGRAM_HELPERS.filter(h => (h.name !== "saveFile" || offer.saveFile) && (h.name !== "renderImage" || !!offer.renderImage));
 }
 
 const HELPER_SNAKE_ALIASES: Record<string, string> = Object.fromEntries(BROWSER_PROGRAM_HELPERS
@@ -83,7 +85,7 @@ function availableRpcAliases(): string[] {
   return Object.keys(RPC_ALIASES);
 }
 
-function programMethods(offer: { saveFile: boolean }): string[] {
+function programMethods(offer: { saveFile: boolean; renderImage?: boolean }): string[] {
   return [
     ...TOOL_NAMES.filter(name => !NOT_IN_PROGRAMS.has(name)),
     ...availableRpcAliases(),
@@ -496,7 +498,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 }> {
   if (options.code.length > 64_000) throw new Error("Browser program exceeds 64000 characters");
   const allowed = options.allowedMethods ? new Set(options.allowedMethods) : null;
-  const METHODS = programMethods({ saveFile: !!options.saveFile })
+  const METHODS = programMethods({ saveFile: !!options.saveFile, renderImage: !!options.renderImage })
     .filter(name => !allowed || allowed.has(name) || allowed.has(RPC_ALIASES[name] ?? name));
   const SNAKE = Object.fromEntries(Object.entries(HELPER_SNAKE_ALIASES).filter(([, name]) => METHODS.includes(name)));
   const FACADE = [...METHODS, ...Object.keys(SNAKE), ...(METHODS.includes("list_tabs") ? ["tabs"] : [])];
@@ -989,6 +991,43 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     throw new Error(`scrollToBottomUntil timed out after ${timeout}ms (${stepsTaken} steps)`);
   }
 
+  function stepParamsFor(name: string, params: Record<string, unknown>): Record<string, unknown> {
+    if (name === "saveFile") {
+      return { filename: params.filename, chars: typeof params.content === "string" ? params.content.length : null };
+    }
+    if (name === "renderImage") {
+      return {
+        filename: params.filename,
+        chars: typeof params.content === "string" ? params.content.length : null,
+        ...(params.width !== undefined ? { width: params.width } : {}),
+        ...(params.height !== undefined ? { height: params.height } : {}),
+      };
+    }
+
+    return params;
+  }
+
+  async function dispatchStep(name: string, canonical: string, params: Record<string, unknown>, id: string, stepIndex: number): Promise<unknown> {
+    if (name === "sleep") return sleep(Number(params.ms ?? 0));
+    if (name === "waitFor" || name === "waitForElement") return waitFor(params, id);
+    if (name === "check") return check(params, id);
+    if (name === "assert") return assert(params, stepIndex);
+    if (name === "pageInfo") return pageInfo(params, id);
+    if (name === "waitForLoad") return waitForLoad(params, id);
+    if (name === "waitForNetworkIdle") return waitForNetworkIdle(params, id);
+    if (name === "scrollToBottomUntil") return scrollToBottomUntil(params, id);
+    if (name === "armEvent") return armEvent(params, id);
+    if (name === "siteMethod") {
+      const sub = nextSubId(id);
+
+      return runSiteMethod(params, { check: guard, call: (tool: ToolName, args: Record<string, unknown>) => options.call(tool, args, sub()) });
+    }
+    if (name === "saveFile" && options.saveFile) return isSaveFileParams(params) ? options.saveFile(params) : rejectSaveFileParams();
+    if (name === "renderImage" && options.renderImage) return isRenderImageParams(params) ? options.renderImage(params) : rejectRenderImageParams();
+
+    return options.call(canonical as ToolName, params, id);
+  }
+
   const bridge = vm.newFunction("browserCall", (nameHandle, paramsHandle) => {
     guard();
 
@@ -1031,7 +1070,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       if (lifecycle.phase !== "running" || options.signal?.aborted) return;
       const id = `${options.id ?? "program"}/${++steps}`;
       const stepName = RPC_ALIASES[name] ?? (name === "waitFor" || name === "waitForElement" ? "wait_for" : name);
-      const stepParams = name === "saveFile" ? { filename: params.filename, chars: typeof params.content === "string" ? params.content.length : null } : params;
+      const stepParams = stepParamsFor(name, params);
       const step = { parentId: options.id ?? "program", id, name: stepName, params: stepParams };
       const started = Date.now();
       let actualResult: unknown;
@@ -1040,19 +1079,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       try {
         guard();
         const canonical = RPC_ALIASES[name] ?? name;
-
-        const result = actualResult = name === "sleep" ? await sleep(Number(params.ms ?? 0))
-          : name === "waitFor" || name === "waitForElement" ? await waitFor(params, id)
-          : name === "check" ? await check(params, id)
-          : name === "assert" ? assert(params, steps)
-          : name === "pageInfo" ? await pageInfo(params, id)
-          : name === "waitForLoad" ? await waitForLoad(params, id)
-          : name === "waitForNetworkIdle" ? await waitForNetworkIdle(params, id)
-          : name === "scrollToBottomUntil" ? await scrollToBottomUntil(params, id)
-          : name === "armEvent" ? await armEvent(params, id)
-          : name === "siteMethod" ? await runSiteMethod(params, { check: guard, call: (() => { const sub = nextSubId(id); return (tool: ToolName, args: Record<string, unknown>) => options.call(tool, args, sub()); })() })
-          : name === "saveFile" && options.saveFile ? (isSaveFileParams(params) ? await options.saveFile(params) : rejectSaveFileParams())
-          : await options.call(canonical as ToolName, params, id);
+        const result = actualResult = await dispatchStep(name, canonical, params, id, steps);
 
         await maybeShowOpenedTab(tabs?.showOpened, result, options.call, nextSubId(id)());
 

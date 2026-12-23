@@ -19,6 +19,7 @@ export interface PointSlot {
   label: string;
   value: string;
   options?: string[];
+  edited?: boolean;
 }
 
 export interface PointImage { number: number; dataBase64: string; mimeType: "image/jpeg" }
@@ -68,9 +69,9 @@ export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "agent";
 
 export interface PointBlock { op: PointOp; slot: string; text: string; open: boolean }
 
-const END = /^@@end[ \t]*$/;
+const END = /^@{2,3}end[ \t]*$/;
 
-const DIRECTIVE = /^@@(edit|insert|answer|chart|say|agent)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
+const DIRECTIVE = /^@{2,3}(edit|insert|answer|chart|say|agent)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
 
 // WHY: the reply is applied to the page while it is still arriving, so a last line that may yet turn into a directive must wait instead of being typed into a field.
 const maybeDirective = (line: string) => line.startsWith("@@") || line === "@";
@@ -134,7 +135,8 @@ function isSlot(v: unknown): v is PointSlot {
 
   return !!s && typeof s === "object" && string(s.id, 40) && /^[\w-]+$/.test(s.id) && Number.isSafeInteger(s.pick)
     && ["field", "select", "check", "text"].includes(s.kind) && string(s.label, 160) && string(s.value, POINT_SLOT_VALUE_MAX)
-    && (s.options === undefined || (Array.isArray(s.options) && s.options.length <= 30 && s.options.every(o => string(o, 160))));
+    && (s.options === undefined || (Array.isArray(s.options) && s.options.length <= 30 && s.options.every(o => string(o, 160))))
+    && (s.edited === undefined || typeof s.edited === "boolean");
 }
 
 export function isPointAsk(v: unknown): v is PointAsk {
