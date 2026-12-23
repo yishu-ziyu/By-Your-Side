@@ -3150,7 +3150,7 @@ details.run-steps .run-body .chip-icon { display: inline-grid; place-items: cent
 
 .msg.assistant .shorten-off { display: none; }
 .msg.assistant[data-shortening] > [data-shorten] { transition: none; }
-.answer-actions.has-grip { position: sticky; bottom: calc(-1 * var(--s-5)); z-index: 1; padding-bottom: var(--s-5); margin-bottom: calc(-1 * var(--s-5)); background: var(--wallpaper); }
+.answer-actions.has-grip { position: sticky; bottom: 0; z-index: 1; background: var(--wallpaper); }
 .answer-actions.has-grip::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: var(--s-3); background: linear-gradient(to bottom, transparent, var(--wallpaper)); pointer-events: none; }
 .answer-actions.has-grip:has(+ .answer-panel:not([hidden])) { position: static; padding-bottom: 0; margin-bottom: 0; }
 .shorten-grip { display: flex; align-items: center; margin: 0 auto; padding: 6px 18px; border-radius: var(--r); cursor: ns-resize; touch-action: none; user-select: none; }
