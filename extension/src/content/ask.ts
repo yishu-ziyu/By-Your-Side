@@ -11,6 +11,7 @@ import { installMemoryMark } from "./memory-mark.js";
 import { installPhase2Bridge } from "./phase2-bridge.js";
 import { installPushToTalkKeys } from "./ptt.js";
 import { installPagePick } from "./page-pick.js";
+import { copyText } from "../shared/copy-text.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
 import { extensionAlive } from "./alive.js";
 import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Lightbulb, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
@@ -1958,7 +1959,7 @@ installPhase2Bridge();
       else if (action === 'copy-selection' || action === 'copy') {
         const text = action === 'copy' ? (answers[activeTurnIndex] ?? answers.at(-1))?.node.innerText ?? '' : snapshot?.source.text ?? '';
 
-        await navigator.clipboard.writeText(text);
+        await copyText(text);
         flash(target);
 
         if (action === 'copy-selection') setTimeout(hide, 500);

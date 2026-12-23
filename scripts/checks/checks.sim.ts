@@ -8,6 +8,7 @@ import {
   checkAcceptanceReadiness,
   checkAriaHiddenFocus,
   checkBackgroundFetchCloning,
+  checkInsecurePageApis,
   checkManifestSecurity,
   checkSimDeterminism,
   checkTrackedPaths,
@@ -200,6 +201,15 @@ describe("check-style-tokens and check-motion-tokens: tight ratchets and exempti
     );
     assert.equal(bad.length, 2);
     assert.equal(verifyMotionTokenDefinitions(":root {}", "").length > 0, true);
+  });
+});
+
+describe("page code runs on plain http sites", () => {
+  it("rejects secure-context-only APIs in page code and leaves other surfaces alone", () => {
+    assert.equal(checkInsecurePageApis("extension/src/content/page-pick.ts", "const id = crypto.randomUUID();\nawait navigator.clipboard.writeText(id);").length, 2);
+    assert.equal(checkInsecurePageApis("extension/src/shared/page-translation.ts", "const id = crypto.randomUUID();").length, 1);
+    assert.deepEqual(checkInsecurePageApis("extension/src/content/page-pick.ts", 'const id = randomId(); const note = "crypto.randomUUID()";'), []);
+    assert.deepEqual(checkInsecurePageApis("extension/src/sidepanel/main.ts", "const id = crypto.randomUUID();"), []);
   });
 });
 

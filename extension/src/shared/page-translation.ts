@@ -24,6 +24,8 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
 
  return url.href; };
 
+  const newToken = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join('-');
+
   const world = globalThis as typeof globalThis & {__bysTranslation?: State};
   let state = world.__bysTranslation;
 
@@ -204,7 +206,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       syncTranslatedAttr(owned);
     };
     state = {
-      token: crypto.randomUUID(), url: documentUrl(), language: command.language ?? '简体中文',
+      token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
       mode: command.mode ?? 'bilingual', fontSize: command.fontSize ?? null, fontFamily: command.fontFamily ?? 'original', next: 0,
       blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
     };
@@ -247,7 +249,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   };
   const startScope = () => {
     if (command.action !== 'begin') return;
-    if (scope || current.scope) current.token = crypto.randomUUID();
+    if (scope || current.scope) current.token = newToken();
     current.scope = scope;
   };
   startScope();

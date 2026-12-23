@@ -1,3 +1,5 @@
+import { randomId } from '../shared/random-id.js';
+
 export const EVENT_QUESTION = '这个时间对应的是什么活动？只回活动名称，不超过 16 个字，不要标点，不要解释。';
 
 export interface SelectionEvent {
@@ -69,7 +71,7 @@ export function eventFile(event: SelectionEvent, title: string, source: { text: 
 
   return [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//By Your Side//Selection//ZH', 'BEGIN:VEVENT',
-    `UID:${crypto.randomUUID()}`, `DTSTAMP:${stamp}`,
+    `UID:${randomId()}`, `DTSTAMP:${stamp}`,
     event.timed ? `DTSTART:${moment(event.start)}` : `DTSTART;VALUE=DATE:${day(event.start)}`,
     event.timed ? `DTEND:${moment(end)}` : `DTEND;VALUE=DATE:${day(end)}`,
     `SUMMARY:${escaped(title)}`, `DESCRIPTION:${escaped(`${source.text}\n${source.url}`)}`, `URL:${source.url}`,

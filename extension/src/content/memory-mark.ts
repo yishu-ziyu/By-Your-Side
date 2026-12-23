@@ -1,5 +1,6 @@
 import { isPageInteractionMessage, type PageInteractionMessage } from '../../../shared/protocol.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
+import { randomId } from '../shared/random-id.js';
 
 const FIELD_ATTR = 'data-sideagent-memory-field';
 
@@ -95,7 +96,7 @@ export function installMemoryMark(): void {
  return; }
 
       button.disabled = true;
-      const result = await chrome.runtime.sendMessage({ type: 'MEMORY_FIELD_FORGET', id: memory.id, requestId: crypto.randomUUID() }).catch(() => null) as { ok?: boolean } | null;
+      const result = await chrome.runtime.sendMessage({ type: 'MEMORY_FIELD_FORGET', id: memory.id, requestId: randomId() }).catch(() => null) as { ok?: boolean } | null;
 
       if (result?.ok) { clearField(); remove();
 

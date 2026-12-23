@@ -114,6 +114,17 @@ export function checkBackgroundFetchCloning(file, source) {
   return violations;
 }
 
+const PAGE_CODE_RE = /^extension\/src\/(?:content\/|shared\/page-translation\.ts$)/;
+
+export function checkInsecurePageApis(file, source) {
+  const norm = file.split(path.sep).join("/");
+  if (!PAGE_CODE_RE.test(norm) || norm.endsWith(".sim.ts")) return [];
+  return stripLiteralsAndBlockComments(source).split("\n").flatMap((line, index) => {
+    const used = line.replace(/\/\/.*$/, "").match(/\bcrypto\.randomUUID\b|\bnavigator\.clipboard\b/)?.[0];
+    return used ? [`${file}:${index + 1}: ${used} is missing on plain http sites; use shared/random-id or shared/copy-text`] : [];
+  });
+}
+
 export function checkManifestSecurity(manifest, sandboxOfflineSource) {
   const violations = [];
   if (!manifest || typeof manifest !== "object") {
@@ -281,6 +292,7 @@ export function runRepoHygiene(repo = defaultRepo) {
     if (file.startsWith("extension/src/background/") && /\.(?:ts|tsx|mts|js|mjs)$/.test(file) && !file.endsWith(".sim.ts")) {
       violations.push(...checkBackgroundFetchCloning(file, readFileSync(path.join(repo, file), "utf8")));
     }
+    if (PAGE_CODE_RE.test(file)) violations.push(...checkInsecurePageApis(file, readFileSync(path.join(repo, file), "utf8")));
     if (file.startsWith("scripts/acceptance/real-path/") && file.endsWith(".mts")) {
       violations.push(...checkAcceptanceReadiness(file, readFileSync(path.join(repo, file), "utf8")));
     }

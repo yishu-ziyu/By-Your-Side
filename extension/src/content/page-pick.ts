@@ -11,6 +11,7 @@ import { BUBBLE_STYLES, PointBubble } from "./page-point-bubble.js";
 import { PAGE_PICK_PORT, PICK_LINKS_MAX, PICK_MAX, PICK_MEDIA_MAX, PICK_NEAR_MAX, PICK_TEXT_MAX, PICK_TITLE_MAX, type PagePick, type PagePickLink, type PagePickMedia, type PickFromPage, type PickRect, type PickToPage } from "../../../shared/page-pick.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
 import { syncColorTone } from "../shared/color-tone.js";
+import { randomId } from "../shared/random-id.js";
 import { CHART_STYLES, PAPER_TOKENS } from "./ask-styles.js";
 import { buildAimStack, rectOfElement, serializeElementText } from "./point-dom.js";
 import { intersectRect, isRectAway, isScrollDrifted, locateBehavior, scrollDrift, type ScrollMark } from "./point-locate.js";
@@ -556,7 +557,7 @@ class PointSession {
 
     if (this.stage === "done") this.restart();
     this.busy = true;
-    const id = crypto.randomUUID();
+    const id = randomId();
     const raw = region ?? rectOfElement(element);
     const left = Math.max(0, raw.x), top = Math.max(0, raw.y);
     const rect = { x: left, y: top, width: Math.min(innerWidth, raw.x + raw.width) - left, height: Math.min(innerHeight, raw.y + raw.height) - top };
@@ -662,7 +663,7 @@ class PointSession {
     this.revealed = 0;
     clearTimeout(this.slow);
     this.slow = setTimeout(() => { if (this.stage === "work" && !this.reply) { this.bubble.setHead(this.bubble.status("模型回应有点慢，再等等…")); this.place(); } }, SLOW_MS);
-    this.requestId = crypto.randomUUID();
+    this.requestId = randomId();
     this.stage = "work";
     this.tell({ type: "sent" });
     const panel = this.panel;
