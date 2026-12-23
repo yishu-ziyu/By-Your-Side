@@ -36,17 +36,12 @@ export function mountSettingsNavigation(beforeLeave: () => void): (page: Setting
       else button.removeAttribute('aria-current');
     });
     document.getElementById('settings-page-title')!.textContent = pages.find(p => p.id === id)!.label;
-    document.getElementById('manage-connections')!.hidden = id !== 'models';
     history.replaceState(null, '', `#${id}`);
   };
   const fromHash = () => {
     const hash = location.hash.slice(1);
     show(pages.some(page => page.id === hash) || Object.hasOwn(aliases, hash) ? hash as SettingsDestination : 'models');
   };
-  document.getElementById('manage-connections')!.addEventListener('click', () => {
-    show('models');
-    document.getElementById('connections-title')?.scrollIntoView({ block: 'start' });
-  });
   window.addEventListener('hashchange', fromHash);
   fromHash();
   return show;

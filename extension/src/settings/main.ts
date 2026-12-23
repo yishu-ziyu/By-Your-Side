@@ -360,13 +360,12 @@ function renderProviders(): void {
   const subscriptions = offered.filter(([entry]) => entry.members.some(member => choiceOf(member.id)?.oauthLabel));
   const keys = offered.filter(item => !subscriptions.includes(item));
   $("provider-others").replaceChildren(
-    ...subscriptions.length ? [groupLabel("订阅账号 · 登录已有账号"), ...subscriptions.map(([entry, match]) => providerRow(entry, match.models))] : [],
-    ...keys.length ? [groupLabel("使用密钥 · 连接服务商"), ...keys.map(([entry, match]) => providerRow(entry, match.models))] : [],
+    ...subscriptions.length ? [groupLabel("用已有订阅登录"), ...subscriptions.map(([entry, match]) => providerRow(entry, match.models))] : [],
+    ...keys.length ? [groupLabel("用密钥连接"), ...keys.map(([entry, match]) => providerRow(entry, match.models))] : [],
   );
   const adding = addingConnection || !mine.length;
   $("provider-connected").hidden = addingConnection;
   more.hidden = !offered.length || !adding;
-  $("connection-count").textContent = `${entries.filter(e => e.key !== CUSTOM_PROVIDER_ID && connected(e)).length} 家服务商已添加`;
   $("connection-add").textContent = addingConnection ? "返回已添加" : "添加连接";
   $("provider-more-names").replaceChildren(groupLabel(`选择服务商 · ${offered.length}`), Object.assign(document.createElement("span"), {
     className: "more-names", textContent: `${rest.slice(0, 4).map(([e]) => e.name).join("、")}${rest.length > 4 ? ` 等 ${rest.length} 家` : ""}`,

@@ -26,11 +26,12 @@ html, body.settings-page { height: auto; min-height: 100%; overflow-x: clip; }
 .lab-detail { display: flex; flex-direction: column; gap: var(--s-5); }
 .lab-detail[hidden] { display: none; }
 #settings.is-unconnected [data-settings-panel="models"] > .connections-section { order: -1; }
-#settings.is-unconnected .fast-model-row, #settings.is-unconnected .backup-model-row, #settings.is-unconnected .backup-note, #settings.is-unconnected .speed-settings { display: none; }
+#settings.is-unconnected .fast-model-row, #settings.is-unconnected .backup-model-row, #settings.is-unconnected .speed-settings { display: none; }
 .settings-panel > .sx:first-child > .sx-head h2:not(#dictation-title) { display: none; }
 .settings-panel > .sx:first-child > .sx-head:has(.sx-sub:empty), .sx-sub:empty { display: none; }
 .settings-note { margin: var(--s-1) 2px var(--s-2); color: var(--text-tertiary); font-size: var(--fs-micro); line-height: var(--lh-meta); }
-.connection-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); color: var(--text-tertiary); font-size: var(--fs-meta); }
+.connection-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
+#settings.is-unconnected #connection-add, #settings.is-unconnected #provider-more > .more { display: none; }
 .connection-dialog, .confirm-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--content-bg); color: var(--text-primary); box-shadow: var(--popover-shadow); }
 .confirm-dialog { width: min(440px, calc(100vw - 32px)); }
 .connection-dialog::backdrop, .confirm-dialog::backdrop { background: color-mix(in srgb, var(--text-primary) 22%, transparent); backdrop-filter: blur(4px); }

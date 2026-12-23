@@ -21,7 +21,7 @@ export function renderSettings(): void {
     <span class="settings-brand-note">By Your Side</span>
   </aside>
   <div class="settings-pane">
-    <header class="settings-page-head"><h1 id="settings-page-title">模型与连接</h1><button class="btn btn-quiet" type="button" id="manage-connections">管理连接</button></header>
+    <header class="settings-page-head"><h1 id="settings-page-title">模型与连接</h1></header>
     <div class="settings-panel" data-settings-panel="models">
   <section class="sx model-section" aria-labelledby="model-title">
     <div class="sx-head">
@@ -38,13 +38,12 @@ export function renderSettings(): void {
         <span class="row-ctl"><select id="fast-model" class="sel" aria-label="快速模型"></select></span>
       </div>
       <div class="row backup-model-row">
-        <span class="row-main"><span class="row-title">备用模型</span><span class="row-desc">主模型出错时接手</span></span>
+        <span class="row-main"><span class="row-title">备用模型</span><span class="row-desc">主模型出错时接手，会话会发给它的服务商</span></span>
         <span class="row-ctl"><select id="backup-model" class="sel" aria-label="备用模型"></select></span>
       </div>
     </div>
     <p id="backup-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
     <p id="connection-draft-note" class="settings-note" hidden>连接有未保存的修改。<button id="connection-draft-return" type="button" class="btn btn-quiet">返回继续填写</button></p>
-    <p class="settings-note backup-note">备用模型接手时，会话会发送给它的服务商。</p>
     <div class="surface rows speed-settings">
       <div class="row">
         <span class="row-main"><span class="row-title">比较模型速度</span><span class="row-desc">用同一个简单问题问一遍已连接的模型，看几秒开口、答没答对。</span></span>
@@ -54,8 +53,7 @@ export function renderSettings(): void {
     </div>
   </section>
   <section class="sx connections-section" aria-labelledby="connections-title">
-    <div class="sx-head"><h2 id="connections-title">连接服务商</h2><p class="sx-sub">用已有订阅登录，或添加服务商密钥。添加连接后，再选择使用的模型。</p></div>
-    <div class="connection-toolbar"><span id="connection-count"></span><button type="button" class="btn" id="connection-add">添加连接</button></div>
+    <div class="sx-head connection-head"><h2 id="connections-title">服务商</h2><button type="button" class="btn" id="connection-add">添加连接</button></div>
     <div class="surface plist">
       <div class="search">
         <input id="provider-search" type="search" placeholder="搜索服务商或模型，比如 glm、claude" aria-label="搜索服务商或模型" spellcheck="false" autocomplete="off" />
