@@ -2369,7 +2369,7 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 
     entryShown = view?.tone === "idle";
 
-    if (view && !view.end && (view.tone === "unk" || view.tone === "err") && (activeMembers.size || local.some(([, inst]) => inst.status?.state === "waiting" || inst.status?.state === "reading" || inst.status?.state === "translating"))) view = { ...view, end: "stop" };
+    if (view && !view.end && (view.tone === "ok" || view.tone === "unk" || view.tone === "err") && (activeMembers.size || local.some(([, inst]) => inst.status?.state === "waiting" || inst.status?.state === "reading" || inst.status?.state === "translating"))) view = { ...view, end: "stop" };
 
     const others: EdgeTabOther[] = remote.map(m => ({ id: m.sessionId, name: displayNameFor(m.sessionId), title: m.title, local: false }));
 
