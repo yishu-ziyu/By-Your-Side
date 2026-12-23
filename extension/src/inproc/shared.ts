@@ -16,7 +16,7 @@ export const ANTIGRAVITY_ID = "antigravity";
 export const ANTIGRAVITY_CATALOG_KEY = "inproc_antigravity_catalog";
 export const ANTIGRAVITY_PORT = "antigravity-native";
 
-/** Provider id -> models its own list offers that this build does not know. Only the background writes it. */
+// WHY: only the background writes this key, so two settings windows cannot overwrite each other.
 export const LIVE_MODELS_KEY = "inproc_live_models";
 export const REFRESH_LIVE_MODELS = "refresh_live_models";
 
@@ -97,23 +97,16 @@ export function readCustomCatalog(value: unknown): CustomCatalog | null {
   return { baseUrl: value.baseUrl, models };
 }
 
-function listedEfforts(value: Record<string, unknown>): string[] {
-  const at = (from: unknown, ...path: string[]) => path.reduce<unknown>((part, name) => isRecord(part) ? part[name] : undefined, from);
-  const listed = [value.reasoning_levels, at(value, "think_efforts", "valid_efforts"), at(value, "reasoning", "effort", "valid"), at(value, "reasoning", "supported_efforts"), at(value, "capabilities", "reasoning", "effort")].find(Array.isArray) ?? [];
-
-  return listed.filter((level: unknown): level is string => typeof level === "string");
-}
-
 export function customCatalogListing(value: unknown): CustomCatalogModel | undefined {
   if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined;
   const label = [value.magpie_label, value.display_name, value.name].find((text): text is string => typeof text === "string" && text.trim().length > 0)?.trim();
-  const contextWindow = [value.context_length, value.context_window, isRecord(value.limit) ? value.limit.context : undefined].find((size): size is number => typeof size === "number" && size > 0);
+  const contextWindow = [value.context_length, value.context_window].find((size): size is number => typeof size === "number" && size > 0);
   const inputs = isRecord(value.modalities) && Array.isArray(value.modalities.input) ? value.modalities.input : [];
   const archInputs = isRecord(value.architecture) && Array.isArray(value.architecture.input_modalities) ? value.architecture.input_modalities : [];
-  const images = [...inputs, ...archInputs].some((kind: unknown) => typeof kind === "string" && kind.split("/", 1)[0] === "image");
+  const images = inputs.includes("image") || archInputs.includes("image");
   const params = Array.isArray(value.supported_parameters) ? value.supported_parameters : [];
   const reasoning = value.reasoning === true || value.supports_reasoning === true || params.includes("reasoning");
-  const thinking = listedEfforts(value);
+  const thinking = Array.isArray(value.reasoning_levels) ? value.reasoning_levels.filter((level: unknown): level is string => typeof level === "string") : [];
   return {
     id: value.id,
     ...(label && label !== value.id ? { name: label } : {}),

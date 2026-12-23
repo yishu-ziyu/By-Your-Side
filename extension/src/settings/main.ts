@@ -92,6 +92,8 @@ let connectionChecks = new Map<string, ConnectionCheck>();
 let liveModels: unknown;
 type LiveListState = { phase: "asking" | "read" | "failed"; at: number };
 const liveLists = new Map<string, LiveListState>();
+// WHY: an account or key can change while its list is being read; that answer belongs to the old one, so ask once more.
+const liveListsAgain = new Set<string>();
 const LIVE_LIST_REOPEN_MS = 60_000;
 let addingConnection = false;
 
@@ -551,7 +553,7 @@ function refreshStatusMessage(choice: ProviderChoice): string {
   if (choice.id === CUSTOM_PROVIDER_ID) return customRefreshMessage;
   if (choice.id === OPENDESIGN_PROVIDER_ID) return opendesignRefreshMessage;
   const phase = liveLists.get(choice.id)?.phase;
-  if (phase === "failed") return isRecord(liveModels) && choice.id in liveModels ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
+  if (phase === "failed") return isRecord(liveModels) && Array.isArray(liveModels[choice.id]) && (liveModels[choice.id] as unknown[]).length ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
   return phase === "asking" ? "正在更新" : phase === "read" ? "已更新" : "";
 }
 
@@ -587,6 +589,7 @@ function readsLiveList(providerId: string): boolean {
 }
 
 async function refreshLiveLists(wanted: readonly string[], force: boolean): Promise<void> {
+  if (force) for (const id of wanted) if (liveLists.get(id)?.phase === "asking") liveListsAgain.add(id);
   const ids = wanted.filter((id) => readsLiveList(id) && liveLists.get(id)?.phase !== "asking");
   if (!ids.length) return;
   for (const id of ids) liveLists.set(id, { phase: "asking", at: Date.now() });
@@ -596,6 +599,8 @@ async function refreshLiveLists(wanted: readonly string[], force: boolean): Prom
   runtime.applyLiveModels(liveModels);
   for (const id of ids) liveLists.set(id, { phase: isRecord(answer) && answer[id] === true ? "read" : "failed", at: Date.now() });
   syncModelChoices();
+  const again = ids.filter((id) => liveListsAgain.delete(id));
+  if (again.length) await refreshLiveLists(again, true);
 }
 
 async function ensureFreshCodexCredential(credential: StoredCredential, identity: string): Promise<StoredCredential | undefined> {
@@ -1091,6 +1096,7 @@ async function finishSave(result: ProbeOk | ProbeFail): Promise<void> {
   openedConnection = value.config;
   if (value.config.provider === CUSTOM_PROVIDER_ID) openedBaseUrl = value.config.baseUrl ?? "";
   await reload();
+  if (value.key) void refreshLiveLists([value.config.provider], true);
   openedCredential = connectionCredential(value.config.provider);
   keyInput.value = "";
   changingKey = false;

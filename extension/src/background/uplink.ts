@@ -12,7 +12,7 @@ import {
 } from "../inproc/shared.js";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
 import { CORE_SETTING_KEYS } from "../shared/core-settings.js";
-import { CONNECTION_PREFIX, credentialFingerprint, modelConfig, readConnections, withModelSettings } from "../shared/connections.js";
+import { CONNECTION_PREFIX, credentialContents, credentialFingerprint, modelConfig, readConnections, withModelSettings } from "../shared/connections.js";
 
 const LIVE_LIST_FRESH_MS = 10 * 60_000;
 
@@ -36,6 +36,7 @@ export class Uplink {
   private lastCatalogRefreshAt = 0;
   private readonly liveListAsked = new Map<string, number>();
   private readonly liveListWaiting = new Map<string, (results: unknown) => void>();
+  private readonly credentialEpoch = new Map<string, number>();
   private liveListSaved = Promise.resolve();
 
   constructor(handlers: UplinkHandlers) {
@@ -46,6 +47,7 @@ export class Uplink {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
       const keys = Object.keys(changes);
+      for (const key of keys) if (key.startsWith(INPROC_CREDENTIAL_PREFIX)) this.credentialChanged(key.slice(INPROC_CREDENTIAL_PREFIX.length), changes[key]!);
 
       if (keys.some((key) => key === INPROC_CONFIG_KEY || key === INPROC_FAST_CONFIG_KEY || key === INPROC_BACKUP_CONFIG_KEY || key.startsWith(INPROC_CREDENTIAL_PREFIX) || key.startsWith(CONNECTION_PREFIX))) void this.pushModelConfig();
       if (keys.includes(CODEX_CATALOG_KEY) || keys.includes(CUSTOM_CATALOG_KEY) || keys.includes(OPENDESIGN_CATALOG_KEY) || keys.includes(ANTIGRAVITY_CATALOG_KEY) || keys.includes(LIVE_MODELS_KEY)) void this.pushModelCatalog();
@@ -101,6 +103,10 @@ export class Uplink {
     } catch {
     }
 
+    if (!this.liveListWaiting.size) return;
+    for (const settle of this.liveListWaiting.values()) settle(null);
+    this.liveListWaiting.clear();
+    this.lastCatalogRefreshAt = 0;
   }
 
   private handleRaw(raw: unknown): void {
@@ -267,7 +273,15 @@ export class Uplink {
     await Promise.all(tasks);
   }
 
-  /** Reads the current model list of connected providers. True means the list is up to date, false that it could not be read. */
+  private credentialChanged(providerId: string, change: chrome.storage.StorageChange): void {
+    const renewed = isRecord(change.oldValue) && isRecord(change.newValue) && change.oldValue.type === "oauth" && change.newValue.type === "oauth";
+
+    if (renewed || credentialContents(change.oldValue) === credentialContents(change.newValue)) return;
+    this.liveListAsked.delete(providerId);
+    this.credentialEpoch.set(providerId, (this.credentialEpoch.get(providerId) ?? 0) + 1);
+    if (change.oldValue) void this.saveLiveModels({ [providerId]: [] });
+  }
+
   async refreshLiveModels(providers: readonly string[], force = false): Promise<Record<string, boolean>> {
     const now = Date.now();
     const due = providers.filter((id) => force || now - (this.liveListAsked.get(id) ?? 0) >= LIVE_LIST_FRESH_MS);
@@ -277,13 +291,17 @@ export class Uplink {
     if (!await this.ensureInprocPort(10_000)) return { ...fresh, ...Object.fromEntries(due.map((id) => [id, false])) };
     await this.pushModelConfig();
     const requestId = crypto.randomUUID();
+    const epochs = new Map(due.map((id) => [id, this.credentialEpoch.get(id)]));
     const answer = await new Promise<unknown>((resolve) => {
       const timer = setTimeout(() => { resolve(null); }, LIVE_LIST_ANSWER_MS);
       this.liveListWaiting.set(requestId, (results) => { clearTimeout(timer); resolve(results); });
-      this.inprocPort?.postMessage({ type: "inproc_list_models", requestId, providers: due });
+      if (this.inprocPort) this.inprocPort.postMessage({ type: "inproc_list_models", requestId, providers: due });
+      else this.liveListWaiting.get(requestId)?.(null);
     });
     this.liveListWaiting.delete(requestId);
-    const lists: Record<string, unknown> = isRecord(answer) ? answer : Object.fromEntries(due.map((id) => [id, null]));
+    const answered: Record<string, unknown> = isRecord(answer) ? answer : Object.fromEntries(due.map((id) => [id, null]));
+    // WHY: a list read with the previous account or key must not be shown as the new one's.
+    const lists = Object.fromEntries(Object.entries(answered).map(([id, list]) => [id, epochs.get(id) === this.credentialEpoch.get(id) ? list : null]));
     const read = Object.entries(lists).filter(([, list]) => Array.isArray(list));
     for (const id of due) {
       if (Array.isArray(lists[id])) this.liveListAsked.set(id, now);

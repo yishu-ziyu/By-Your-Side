@@ -61,6 +61,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
   type Runtime = { phase: "idle" } | { phase: "starting"; pending: Promise<HostCore> } | { phase: "ready"; core: HostCore };
   let runtime: Runtime = { phase: "idle" };
   const activeCore = () => runtime.phase === "ready" ? runtime.core : null;
+  let liveModels: unknown;
   let selected: InprocModelConfig | null = null;
   let fastSelected: InprocModelConfig | null = null;
   let backupSelected: InprocModelConfig | null = null;
@@ -293,7 +294,13 @@ export function startInprocHost(deps: InprocHostDeps): void {
     }
   }
 
-  async function listModels(requestId: string, providers: readonly string[], port: chrome.runtime.Port): Promise<void> {
+  function applyLiveModels(value: unknown): void {
+    liveModels = value;
+    models.applyLiveModels(value);
+  }
+
+  async function listModels(requestId: string, providers: readonly string[]): Promise<void> {
+    const port = client?.port;
     const results = await Promise.all(providers.map(async (id): Promise<[string, LiveModel[] | null | undefined]> => {
       try { return [id, await models.fetchLiveModels(id, AbortSignal.timeout(LIVE_MODELS_TIMEOUT_MS))]; }
       catch (error) {
@@ -303,22 +310,18 @@ export function startInprocHost(deps: InprocHostDeps): void {
       }
     }));
 
-    try { port.postMessage({ type: "inproc_model_list", requestId, results: Object.fromEntries(results.filter(([, live]) => live !== undefined)) }); } catch {  }
+    try { port?.postMessage({ type: "inproc_model_list", requestId, results: Object.fromEntries(results.filter(([, live]) => live !== undefined)) }); } catch {  }
   }
 
   async function handle(message: Inbound): Promise<void> {
     if (message.type === "inproc_key_save_result") return;
-    if (message.type === "inproc_list_models") {
-      if (client) void listModels(message.requestId, message.providers, client.port);
-
-      return;
-    }
+    if (message.type === "inproc_list_models") { void listModels(message.requestId, message.providers); return; }
     if (message.type === "inproc_catalog") {
       await models.applyCodexCatalog(message.codexCatalog);
       models.applyCustomCatalog(message.customCatalog);
       models.applyOpenDesignCatalog(message.opendesignCatalog);
       models.applyAntigravityCatalog(message.antigravityCatalog);
-      models.applyLiveModels(message.liveModels);
+      applyLiveModels(message.liveModels);
       const core = activeCore();
       if (core) {
         await core.conversations.refreshCatalogModels();
@@ -351,7 +354,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
       models.applyCustomCatalog(message.customCatalog);
       models.applyOpenDesignCatalog(message.opendesignCatalog);
       models.applyAntigravityCatalog(message.antigravityCatalog);
-      models.applyLiveModels(message.liveModels);
+      applyLiveModels(message.liveModels);
 
       if (!selected) return;
       const model = models.resolveModel(selected);
@@ -481,6 +484,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
     try {
       await probe.credentials.load({ ...storedCredentials, [config.provider]: modelCredential(config, message.key) });
+      probe.applyLiveModels(liveModels);
       await probeModel(probe, config, timeout);
       if (binding !== JSON.stringify([selected, fastSelected, backupSelected, storedConnections[config.provider], storedCredentials[config.provider]]) || !configuredTarget(message.target) || !sameErrorTask(message.conversationId, message.expectedRunId) || !activeCore()?.conversations.get(message.conversationId ?? "default")?.runtime.session.matchesModelConnection(config)) return reply({ ok: false, reason: "测试期间连接已变化，请重新打开并核对。" });
       reply({ ok: true, ms: Math.round(performance.now() - started) });

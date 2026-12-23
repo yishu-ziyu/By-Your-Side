@@ -5,7 +5,6 @@ import { REPO, launchRealPath, requireHeadless, sleep, until, type JsonRecord } 
 import { loadModelPlan } from "./inproc-config.mts";
 
 requireHeadless();
-// --live asks Kimi itself with the test login; without it the list comes from this file.
 const live = process.argv.includes("--live");
 const dist = process.argv.find((arg) => arg.startsWith("--dist="))?.slice("--dist=".length);
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}-live-model-list`);
@@ -29,19 +28,33 @@ try {
   const host = await until(async () => (await rp.targets()).find((t) => t.url.endsWith("/inproc.html")), 30_000, "后台模型宿主");
   const hostSession = await rp.attach(host.targetId);
   const asked: string[] = [];
+  const renewals: string[] = [];
 
   if (!live) {
-    rp.cdp.onEvent("Fetch.requestPaused", (event: { sessionId?: string; params?: { requestId: string; request: { url: string } } }) => {
-      if (event.sessionId !== hostSession || !event.params) return;
-      asked.push(event.params.request.url);
-      const body = Buffer.from(JSON.stringify(broken ? { error: "busy" } : { data: offered.map(entry) })).toString("base64");
-      void rp.cdp.send("Fetch.fulfillRequest", { requestId: event.params.requestId, responseCode: broken ? 503 : 200, responseHeaders: [{ name: "Content-Type", value: "application/json" }, { name: "Access-Control-Allow-Origin", value: "*" }], body }, hostSession);
+    rp.cdp.onEvent("Fetch.requestPaused", (event: { sessionId?: string; params?: { requestId: string; request: { url: string; postData?: string } } }) => {
+      if (!event.sessionId || ![hostSession, page].includes(event.sessionId) || !event.params) return;
+      const { requestId, request } = event.params;
+      const answer = (code: number, type: string, body: string) => rp.cdp.send("Fetch.fulfillRequest", { requestId, responseCode: code, responseHeaders: [{ name: "Content-Type", value: type }, { name: "Access-Control-Allow-Origin", value: "*" }, { name: "Access-Control-Allow-Headers", value: "*" }], body: Buffer.from(body).toString("base64") }, event.sessionId);
+
+      if (request.url.includes("auth.kimi.com")) {
+        const spent = new URLSearchParams(request.postData ?? "").get("refresh_token") ?? "";
+        renewals.push(spent);
+        const reused = renewals.filter((token) => token === spent).length > 1;
+        void sleep(800).then(() => answer(reused ? 400 : 200, "application/json", JSON.stringify(reused ? { error: "invalid_grant" } : { access_token: "fixture-access-1", refresh_token: "fixture-refresh-1", expires_in: 900, token_type: "Bearer" })));
+      } else if (request.url.endsWith("/chat/completions")) {
+        const chunk = (delta: JsonRecord, finish: string | null) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+        void answer(200, "text/event-stream", chunk({ role: "assistant", content: "OK" }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
+      } else {
+        asked.push(request.url);
+        void answer(broken ? 503 : 200, "application/json", JSON.stringify(broken ? { error: "busy" } : { data: offered.map(entry) }));
+      }
     });
-    await rp.cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*api.kimi.com/*", requestStage: "Request" }] }, hostSession);
+    await rp.cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*.kimi.com/*", requestStage: "Request" }] }, hostSession);
   }
 
   const target = await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/settings.html` });
   page = await rp.attach(target.targetId);
+  if (!live) await rp.cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*.kimi.com/*", requestStage: "Request" }] }, page);
   const ready = () => until(async () => await rp.evaluate(page, `document.readyState === "complete" && !!document.querySelector('[data-settings-page="models"]')`) || undefined, 15_000, "设置页");
   const meta = async () => String(await rp.evaluate(page, `document.querySelector("#model-meta")?.innerText ?? ""`));
   const options = async () => {
@@ -100,6 +113,25 @@ try {
     assert.deepEqual(await options(), second, "重开设置后仍显示上次的列表");
     await rp.screenshot(page, join(out, "2-offline.png"));
     evidence.asked = asked.length;
+    await closeList();
+
+    broken = false;
+    offered = [...offered, "k9-new-key"];
+    await rp.click(page, "#key-change");
+    await rp.click(page, "#api-key");
+    await rp.typeText(page, "fixture-second-key");
+    await rp.click(page, "#model-save");
+    await until(async () => String(await rp.evaluate(page, `document.querySelector("#model-status").innerText`)).includes("已保存连接") || undefined, 20_000, "换密钥后保存");
+    await until(async () => (await meta()).includes("已更新") || undefined, 15_000, "换密钥后自动重新查询");
+    assert.ok((await options()).includes("k9-new-key"), "列表来自新密钥");
+    await closeList();
+
+    await rp.evaluate(page, `chrome.storage.local.set({ "inproc_cred:kimi-coding": { type: "oauth", access: "fixture-access-0", refresh: "fixture-refresh-0", expires: 1 } })`);
+    await sleep(500);
+    const twice = await rp.evaluate(page, `Promise.all([1, 2].map((_, i) => new Promise((done) => setTimeout(done, i * 200)).then(() => chrome.runtime.sendMessage({ type: "refresh_live_models", providers: ["kimi-coding"], force: true }))))`);
+    evidence.renewals = renewals;
+    assert.deepEqual(twice, [{ "kimi-coding": true }, { "kimi-coding": true }], "同时查两次都成功");
+    assert.deepEqual(renewals, ["fixture-refresh-0"], "一份登录凭据只用一次");
     assert.ok(asked.length > 0 && asked.every((url) => url === "https://api.kimi.com/coding/v1/models"), "只向服务商自己的清单地址请求");
   }
 

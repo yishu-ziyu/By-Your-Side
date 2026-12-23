@@ -84,12 +84,21 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
     super();
   }
 
+  private readonly loaded = new Map<string, string>();
+
   async load(all: StoredCredentials): Promise<void> {
     for (const { providerId } of await super.list()) {
-      if (!(providerId in all)) await super.delete(providerId);
+      if (providerId in all) continue;
+      this.loaded.delete(providerId);
+      await super.delete(providerId);
     }
 
     for (const [providerId, credential] of Object.entries(all)) {
+      const stored = JSON.stringify(credential);
+
+      // WHY: storage lags behind a login being renewed here; loading the same old copy again would bring back a spent refresh token.
+      if (this.loaded.get(providerId) === stored) continue;
+      this.loaded.set(providerId, stored);
       await super.modify(providerId, async () => credential as Credential);
     }
   }
@@ -104,6 +113,7 @@ export class MirroredCredentialStore extends InMemoryCredentialStore {
   }
 
   override async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
+    this.loaded.delete(providerId);
     await super.delete(providerId, options);
     await this.persist(providerId, undefined);
   }
@@ -122,7 +132,7 @@ export interface ModelRuntime {
   applyCustomCatalog(value: unknown): void;
   applyOpenDesignCatalog(value: unknown): void;
   applyAntigravityCatalog(value: unknown): void;
-  /** Asks a connected provider which models it offers now. Undefined when this provider's list is read another way. */
+  // WHY: undefined means this provider's list is read another way, which is not a failure.
   fetchLiveModels(providerId: string, signal: AbortSignal): Promise<LiveModel[] | undefined>;
   applyLiveModels(value: unknown): void;
 }

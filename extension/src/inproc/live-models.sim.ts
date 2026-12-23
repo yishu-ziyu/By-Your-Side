@@ -93,6 +93,31 @@ test("a list with ids only adds plain text models without guessing thinking leve
   assert.deepEqual(model?.input, ["text"]);
 });
 
+test("a stranger without a stated limit is not given a relative's long context", () => {
+  const bundled = bundledModels("zai-coding-cn");
+  const merged = withLiveModels(bundled, newLiveModels({ data: [{ id: "glm-99" }, { id: "stranger-1" }, { id: "hosted-1", providers: [{ context_length: 64_000 }, { context_length: 32_000 }] }] }, bundled));
+  const context = (id: string) => merged.find((item) => item.id === id)?.contextWindow;
+  assert.ok(context("glm-99")! > 128_000);
+  assert.equal(context("stranger-1"), 128_000);
+  assert.equal(context("hosted-1"), 32_000);
+});
+
+test("stated abilities and limits are read from each provider's own format", () => {
+  const rows = (provider: string, data: object[]) => { const bundled = bundledModels(provider); const merged = withLiveModels(bundled, afterReload(newLiveModels({ data }, bundled))); return (id: string) => merged.find((item) => item.id === id); };
+  const claude = rows("anthropic", [{ id: "claude-opus-99", type: "model", max_input_tokens: 1_000_000, max_tokens: 9_000, capabilities: { image_input: { supported: true }, effort: { supported: true, low: { supported: true }, high: { supported: true }, xhigh: { supported: false } } } }])("claude-opus-99")!;
+  assert.deepEqual([claude.contextWindow, claude.maxTokens, claude.input], [1_000_000, 9_000, ["text", "image"]]);
+  assert.deepEqual(thinkingProfile(claude).levels, ["low", "high"]);
+  const mistral = rows("mistral", [{ id: "mistral-large-99", type: "base", max_context_length: 131_072, capabilities: { completion_chat: true, vision: true } }, { id: "mistral-x-99", type: "base", capabilities: { completion_chat: false } }]);
+  assert.deepEqual([mistral("mistral-large-99")?.contextWindow, mistral("mistral-large-99")?.input], [131_072, ["text", "image"]]);
+  assert.equal(mistral("mistral-x-99"), undefined);
+  const groq = rows("groq", [{ id: "llama-99", context_window: 131_072, max_completion_tokens: 8_192 }, { id: "canopylabs/orpheus-v9" }, { id: "whisper-99" }]);
+  assert.equal(groq("llama-99")?.maxTokens, 8_192, "a real reply never asks for more than the provider allows");
+  assert.equal(groq("canopylabs/orpheus-v9"), undefined);
+  const optional = rows("huggingface", [{ id: "lab/thinks-99", reasoning: { mandatory: false, supported_efforts: ["low", "high"] } }, { id: "lab/flag-99", supports_chat: false }]);
+  assert.deepEqual(thinkingProfile(optional("lab/thinks-99")!).levels, ["off", "low", "high"]);
+  assert.equal(optional("lab/flag-99"), undefined);
+});
+
 test("each provider family is asked at its own address with its own header", () => {
   const at = (api: Api, baseUrl: string) => listEndpoint([{ api, baseUrl } as Model<Api>]);
   assert.equal(at("anthropic-messages", "https://api.minimaxi.com/anthropic")?.url, "https://api.minimaxi.com/anthropic/v1/models?limit=1000");
