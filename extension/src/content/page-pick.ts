@@ -1,5 +1,5 @@
 import { evaluateCursorPrivacy, hasSecretText } from "../../../shared/cursor-ask.js";
-import { PAGE_POINT_PORT, parsePointReply, pointHistory, type PointAsk, type PointFromBackground, type PointToBackground, type PointTurn } from "../../../shared/page-point.js";
+import { PAGE_POINT_PORT, parsePointReply, pointHistory, type PointAsk, type PointFromBackground, type PointTab, type PointToBackground, type PointTurn } from "../../../shared/page-point.js";
 import { DEFAULT_POINT_SHORTCUT, matchesPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY, type PointShortcut } from "../../../shared/point-mode.js";
 import { isEditableTarget } from "../shared/ask-selection.js";
 import { sanitizeAnswerHtml } from "../shared/answer-html.js";
@@ -344,6 +344,7 @@ class PointSession {
       submit: () => this.submit(),
       stop: () => this.halt(),
       undo: () => this.undo(),
+      openTab: tabId => this.post({ type: "switch_tab", tabId }),
       locate: () => this.locate(),
       aim: () => this.setAiming(true),
       panel: () => { void chrome.runtime.sendMessage({ type: "page_point_open_panel" }).catch(() => {}); },
@@ -706,6 +707,8 @@ class PointSession {
   private hear(message: PointFromBackground): void {
     if (message.type === "captured") { this.captured.get(message.id)?.(message.dataUrl); return; }
 
+    if (message.type === "tab_gone") { this.bubble.dropTab(message.tabId, message.closed === true); return; }
+
     if (message.requestId !== this.requestId || this.stage !== "work") return;
 
     if (message.type === "step") { this.bubble.setHead(this.bubble.status(message.text)); this.place(); return; }
@@ -715,7 +718,7 @@ class PointSession {
       else {
         this.remember(message.text);
         const out = this.syncOutput(null, "", message.text);
-        this.finish(out ? [out] : []);
+        this.finish(out ? [out] : [], message.tab ?? null);
       }
 
       return;
@@ -835,11 +838,11 @@ class PointSession {
 
   private remember(answer: string): void { if (this.ask) this.history.push({ question: this.ask.question, answer }); }
 
-  private finish(parts: HTMLElement[]): void {
+  private finish(parts: HTMLElement[], tab: PointTab | null = null): void {
     this.stage = "done";
     this.bubble.setBusy(false);
     this.bubble.clear("继续…");
-    this.bubble.setHead(...parts, this.bubble.actions((this.edits?.outcome().count ?? 0) > 0));
+    this.bubble.setHead(...parts, this.bubble.actions((this.edits?.outcome().count ?? 0) > 0, tab));
     this.paint();
     this.bubble.focus();
   }

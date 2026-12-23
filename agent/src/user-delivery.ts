@@ -72,6 +72,7 @@ export function createUserDelivery(input: {
   facts?: UserDeliveryFacts;
   unfinished?: string[];
   sources?: UserDeliverySourceRef[];
+  tabId?: number;
   hostNote?: string;
 }): UserDelivery {
   const delivery = {
@@ -93,6 +94,8 @@ export function createUserDelivery(input: {
   const sources = input.sources?.length ? fitDeliverySources(input.sources) : [];
 
   if (sources.length) delivery.sources = sources;
+
+  if (typeof input.tabId === "number" && Number.isSafeInteger(input.tabId) && input.tabId > 0) delivery.tabId = input.tabId;
 
   if (input.hostNote) delivery.hostNote = input.hostNote;
 
@@ -126,6 +129,7 @@ export type SendUserMessageOptions = {
   getNextStep?: () => TaskNextStep | null;
   getDeliveryFacts?: () => DeliveryFactInput | null;
   getSources?: () => readonly UserDeliverySourceRef[] | null;
+  getTabId?: () => number | undefined;
 };
 
 export type PageChangeTally = { attempts: number; changes: number };
@@ -180,6 +184,10 @@ export function deliverUserMessage(opts: SendUserMessageOptions, input: { id: st
   const sources = input.kind === "ack" ? null : opts.getSources?.() ?? null;
 
   if (sources?.length) deliveryInput.sources = [...sources];
+
+  const tabId = input.kind === "ack" ? undefined : opts.getTabId?.();
+
+  if (typeof tabId === "number" && Number.isSafeInteger(tabId) && tabId > 0) deliveryInput.tabId = tabId;
 
   if (input.kind === "finding" && requested === "partial") {
     const unfinished = cleanUnfinished(input.unfinished);

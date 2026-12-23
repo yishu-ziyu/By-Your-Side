@@ -465,6 +465,22 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
   const call = makeCall(undefined);
   const readAfterNavigate = call;
 
+  const showOpenedForUser = async (scopedCall: ReturnType<typeof makeCall>, tabId: number): Promise<boolean> => {
+    if (!execution?.openForUser?.()) return false;
+    await scopedCall("switch_tab", { tabId, show: true }).catch(() => undefined);
+    const front = await (readAfterNavigate("get_active_tab", {}) as Promise<ToolContract["get_active_tab"]["data"]>).then((d) => d.tab, () => null);
+
+    return front?.id === tabId;
+  };
+
+  const describeOpenedTab = async (scopedCall: ReturnType<typeof makeCall>, opened: { tabId: number; url?: string } | undefined): Promise<string> => {
+    if (!opened) return "";
+    const shown = await showOpenedForUser(scopedCall, opened.tabId);
+    const view = shown ? " The user is looking at this new tab." : "";
+
+    return ` A new tab opened (tab ${opened.tabId}${opened.url ? `, ${opened.url}` : ""}) and it is now your working tab; observe it before continuing.${view}`;
+  };
+
   const withArrivedPage = async <T extends object>(head: string, data: T, effect: EffectReport) => {
     if (effect.arrived && effect.arrived.readiness !== "interactive" && effect.arrived.readiness !== "complete") return textResult(head, data);
 
@@ -862,7 +878,11 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       }),
       execute: async (_id, params) => {
         const data = (await call("navigate", params)) as ToolContract["navigate"]["data"];
-        const head = `Navigation result: ${data.url} — ${data.title}; document: ${data.readiness ?? "not checked"}${data.retry ? `\n${data.retry}` : ""}${data.note && data.readiness !== "download" && data.readiness !== "error_page" && (data.workingTabId != null || data.readiness === "complete") ? `\n${data.note}` : ""}`;
+        const openedInBackground = typeof data.workingTabId === "number" && data.readiness !== "download" && data.readiness !== "error_page"
+          && typeof data.note === "string" && data.note.includes("Opened in new background tab");
+        const shown = openedInBackground && await showOpenedForUser(call, data.workingTabId!);
+        const noteLine = shown ? "\nThe user is looking at this new tab." : data.note && data.readiness !== "download" && data.readiness !== "error_page" && (data.workingTabId != null || data.readiness === "complete") ? `\n${data.note}` : "";
+        const head = `Navigation result: ${data.url} — ${data.title}; document: ${data.readiness ?? "not checked"}${data.retry ? `\n${data.retry}` : ""}${noteLine}`;
 
         if (data.readiness === "download" || data.readiness === "error_page") return textResult(data.note ? `${head}\n${data.note}` : head, data);
         const notes = await siteNotesAfter(data.url);
@@ -961,7 +981,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const effectText = formatEffectReport(effect);
         const appeared = appearedNote("appeared" in data ? data.appeared : undefined, !!effect && !effect.changed);
         const opened = "newTab" in data ? data.newTab : undefined;
-        const newTabText = opened ? ` A new tab opened (tab ${opened.tabId}${opened.url ? `, ${opened.url}` : ""}) and it is now your working tab; observe it before continuing.` : "";
+        const newTabText = await describeOpenedTab(call, opened);
         const clicked = data.sendConfirmed ? `The user confirmed sending, then the extension clicked ${what}.` : `Clicked ${what}.`;
 
 
@@ -1011,7 +1031,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const effectText = formatEffectReport(effect);
         const appeared = appearedNote("appeared" in data ? data.appeared : undefined, !!effect && !effect.changed);
         const opened = "newTab" in data ? data.newTab : undefined;
-        const newTabText = opened ? ` A new tab opened (tab ${opened.tabId}${opened.url ? `, ${opened.url}` : ""}) and it is now your working tab; observe it before continuing.` : "";
+        const newTabText = await describeOpenedTab(call, opened);
 
         const doubleClickDetails = { ...data, ...probeMenuDetails(effect) };
 

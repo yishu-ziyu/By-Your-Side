@@ -1,5 +1,6 @@
-import { createElement as icon, ArrowUp, LocateFixed, MousePointer2, PanelRight, RotateCcw, Square, X } from "lucide";
+import { createElement as icon, ArrowUp, ArrowUpRight, LocateFixed, MousePointer2, PanelRight, RotateCcw, Square, X } from "lucide";
 import type { PickRect } from "../../../shared/page-pick.js";
+import type { PointTab } from "../../../shared/page-point.js";
 
 const GAP = 10;
 const MARGIN = 10;
@@ -20,7 +21,7 @@ export const BUBBLE_STYLES = `
 .status { display: flex; align-items: center; gap: 8px; padding: 10px 14px 2px; color: var(--ink-fg-2); font-size: var(--t-meta); }
 .status::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--pen); animation: bb-pulse 1.1s ease-in-out infinite; }
 .note { padding: 9px 14px 0; font-size: var(--t-meta); color: var(--ink-fg-2); } .note b { color: var(--ink-fg); font-weight: 600; } .note.warn { color: var(--warn); }
-.acts { display: flex; align-items: center; gap: 2px; padding: 5px 8px 0; } .acts .grow { flex: 1; } .bubble .acts .undo { color: var(--ink-fg); font-weight: 600; background: var(--ink-raised); } .bubble .acts .locate { color: var(--pen); font-weight: 500; } .bubble .acts .locate:hover { background: color-mix(in srgb, var(--pen) 11%, transparent); color: var(--pen); }
+.acts { display: flex; align-items: center; gap: 2px; padding: 5px 8px 0; } .acts .grow { flex: 1; } .bubble .acts .undo, .bubble .acts .open-tab { color: var(--ink-fg); font-weight: 600; background: var(--ink-raised); } .bubble .acts .open-tab:disabled { opacity: .65; cursor: default; background: transparent; color: var(--ink-mute); } .bubble .acts .locate { color: var(--pen); font-weight: 500; } .bubble .acts .locate:hover { background: color-mix(in srgb, var(--pen) 11%, transparent); color: var(--pen); }
 .row { display: flex; align-items: flex-end; gap: 4px; padding: 7px 7px 7px 13px; }
 .editor { position: relative; flex: 1; min-width: 0; min-height: 26px; max-height: 120px; padding: 3px 0; overflow: auto; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 20px; cursor: text; user-select: text; -webkit-user-select: text; }
 .editor[data-hint]::after { content: attr(data-hint); color: var(--ink-mute); pointer-events: none; }
@@ -42,6 +43,7 @@ interface BubbleHooks {
   submit(): void;
   stop(): void;
   undo(): void;
+  openTab(tabId: number): void;
   locate(): void;
   aim(): void;
   panel(): void;
@@ -58,6 +60,8 @@ export class PointBubble {
   private readonly head = document.createElement("div");
   private readonly tokens = new Map<string, HTMLElement>();
   private locateBtn: HTMLButtonElement | null = null;
+  private tabBtn: HTMLButtonElement | null = null;
+  private tabId: number | null = null;
   private panelBtn: HTMLButtonElement | null = null;
   private panelOpen = false;
   private caret: Range | null = null;
@@ -237,6 +241,24 @@ export class PointBubble {
     }
 
     if (this.locateBtn && !this.head.contains(this.locateBtn)) this.locateBtn = null;
+    if (this.tabBtn && !this.head.contains(this.tabBtn)) { this.tabBtn = null; this.tabId = null; }
+  }
+
+  dropTab(tabId: number, closed = false): void {
+    if (!this.tabBtn || this.tabId !== tabId) return;
+
+    if (closed) {
+      this.tabBtn.disabled = true;
+      this.tabBtn.replaceChildren(icon(ArrowUpRight), "那一页已关掉");
+      this.tabBtn.title = "那一页已经关掉了";
+      this.tabBtn.setAttribute("aria-label", "那一页已经关掉了");
+
+      return;
+    }
+
+    this.tabBtn.remove();
+    this.tabBtn = null;
+    this.tabId = null;
   }
 
   setAway(away: boolean): void {
@@ -272,7 +294,7 @@ export class PointBubble {
     return el;
   }
 
-  actions(undo: boolean): HTMLElement {
+  actions(undo: boolean, tab: PointTab | null = null): HTMLElement {
     const el = document.createElement("div");
     el.className = "acts";
     const button = (label: string, glyph: Parameters<typeof icon>[0], run: () => void, cls = "") => {
@@ -285,6 +307,19 @@ export class PointBubble {
       return item;
     };
     if (undo) el.append(button("撤回", RotateCcw, () => this.hooks.undo(), "undo"));
+    this.tabBtn = null;
+    this.tabId = null;
+
+    if (tab) {
+      const label = `切过去看：${tab.title.length > 30 ? `${tab.title.slice(0, 30)}…` : tab.title}`;
+      const openBtn = button("切过去看", ArrowUpRight, () => { openBtn.disabled = true; this.hooks.openTab(tab.id); }, "open-tab");
+      openBtn.title = label;
+      openBtn.setAttribute("aria-label", label);
+      this.tabBtn = openBtn;
+      this.tabId = tab.id;
+      el.append(openBtn);
+    }
+
     const locate = button("回到原处", LocateFixed, () => this.hooks.locate(), "locate");
     locate.title = "回到刚才指的位置";
     locate.hidden = !this.away;

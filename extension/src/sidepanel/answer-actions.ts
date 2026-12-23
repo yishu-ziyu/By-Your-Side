@@ -355,27 +355,34 @@ export function siteGlyph(url: string, host: string): HTMLElement {
   return glyph;
 }
 
-export async function offerWorkingTab(answer: HTMLElement, conversationId: string, sources: ReadonlyArray<{ url: string }>): Promise<void> {
-  if (!chrome.storage?.session || !chrome.tabs?.get) return;
-  const stored = await chrome.storage.session.get(WORKING_TABS_STORAGE_KEY).catch(() => null);
-  const map = stored?.[WORKING_TABS_STORAGE_KEY] as Record<string, unknown> | undefined;
-  const tabId = map?.[executionKey(conversationId)];
+export async function offerWorkingTab(answer: HTMLElement, conversationId: string, sources: ReadonlyArray<{ url: string }>, deliveryTabId?: number): Promise<void> {
+  if (!chrome.tabs?.get) return;
+  let tabId: unknown = deliveryTabId;
+  const authoritative = typeof deliveryTabId === "number" && Number.isSafeInteger(deliveryTabId) && deliveryTabId > 0;
+
+  if (!authoritative) {
+    if (!chrome.storage?.session) return;
+    const stored = await chrome.storage.session.get(WORKING_TABS_STORAGE_KEY).catch(() => null);
+    const map = stored?.[WORKING_TABS_STORAGE_KEY] as Record<string, unknown> | undefined;
+    tabId = map?.[executionKey(conversationId)];
+  }
 
   if (typeof tabId !== "number") return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const targetWindow = await targetWindowId();
+  const tabUrl = tab?.url || tab?.pendingUrl;
 
-  if (!tab?.url || !/^https?:/.test(tab.url) || (tab.active && tab.windowId === targetWindow)) return;
+  if (!tabUrl || !/^https?:/.test(tabUrl) || (tab.active && tab.windowId === targetWindow)) return;
   const origin = (url: string) => { try { return new URL(url).origin; } catch { return null; } };
 
-  if (!sources.some(source => origin(source.url) === origin(tab.url!))) return;
+  if (!authoritative && !sources.some(source => origin(source.url) === origin(tabUrl))) return;
   const time = answer.querySelector<HTMLElement>(":scope > .answer-actions > .answer-time");
 
   if (!time || !answer.isConnected || !answer.classList.contains("answer-latest") || answer.querySelector(".answer-show-tab")) return;
   document.querySelectorAll(".answer-show-tab").forEach(removeShowTab);
-  let host = tab.url;
+  let host = tabUrl;
 
-  try { host = new URL(tab.url).host.replace(/^www\./, ""); } catch {  }
+  try { host = new URL(tabUrl).host.replace(/^www\./, ""); } catch {  }
   const title = (tab.title || host).trim();
   const label = `切过去看：${title.length > 30 ? `${title.slice(0, 30)}…` : title}`;
   const button = document.createElement("button");
@@ -384,7 +391,7 @@ export async function offerWorkingTab(answer: HTMLElement, conversationId: strin
   button.dataset.tabId = String(tabId);
   button.title = label;
   button.setAttribute("aria-label", label);
-  button.append(siteGlyph(tab.url, host), "切过去看");
+  button.append(siteGlyph(tabUrl, host), "切过去看");
 
   button.onclick = async () => {
     uiEvent("ui_answer_show_tab");

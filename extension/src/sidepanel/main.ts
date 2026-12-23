@@ -176,7 +176,7 @@ function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): voi
   scrollToEnd();
 
   if (delivered && !isReplayingHistory()) void markPageRefs(answer);
-  if (delivered && !isReplayingHistory()) void offerWorkingTab(answer, selectedConversationId, delivered.sources ?? delivered.facts?.sources ?? []);
+  if (delivered && !isReplayingHistory()) void offerWorkingTab(answer, selectedConversationId, delivered.sources ?? delivered.facts?.sources ?? [], delivered.tabId);
   const source = answerSources.get(answer);
 
   if (source) void source.then(context => attachSourceCitations(answer, context, delivered?.sources ?? delivered?.facts?.sources));

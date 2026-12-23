@@ -1,6 +1,6 @@
 import { answerMarkdown } from "../../../shared/answer-cards.js";
 import type { PagePick, PickRect } from "../../../shared/page-pick.js";
-import { isPointAsk, PAGE_POINT_PORT, type PagePointEvent, type PointFromBackground, type PointImage, type PointToBackground } from "../../../shared/page-point.js";
+import { isPointAsk, PAGE_POINT_PORT, type PagePointEvent, type PointFromBackground, type PointImage, type PointTab, type PointToBackground } from "../../../shared/page-point.js";
 import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from "../../../shared/protocol.js";
 import type { ReadingTranscript } from "../../../shared/reading.js";
 
@@ -17,7 +17,21 @@ interface Dependencies {
   stopTask(conversationId: string): void;
 }
 
-interface AgentRun { port: chrome.runtime.Port; requestId: string; saw: boolean; deliveries: string[]; text: string; settle?: ReturnType<typeof setTimeout> }
+interface AgentRun { port: chrome.runtime.Port; requestId: string; sourceTabId: number; windowId: number; saw: boolean; deliveries: string[]; text: string; tabId?: number; settle?: ReturnType<typeof setTimeout> }
+
+async function resolvePointTab(tabId: number | undefined, sourceTabId: number, windowId: number): Promise<PointTab | undefined> {
+  if (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId <= 0 || tabId === sourceTabId) return undefined;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const url = tab?.url || tab?.pendingUrl;
+
+  if (!tab?.id || !url || !/^https?:/.test(url) || (tab.active && tab.windowId === windowId)) return undefined;
+  let host = url;
+
+  try { host = new URL(url).host.replace(/^www\./, ""); } catch { }
+  const title = (tab.title || host).trim().slice(0, 80);
+
+  return { id: tab.id, title, host };
+}
 
 async function capture(windowId: number, rect: PickRect, viewport: { width: number; height: number }): Promise<string> {
   const shoot = () => chrome.tabs.captureVisibleTab(windowId, { format: "png" });
@@ -53,13 +67,23 @@ const attachmentsOf = (picks: readonly PagePick[], images: readonly PointImage[]
 export function installPagePoint(deps: Dependencies) {
   const asks = new Map<string, chrome.runtime.Port>();
   const runs = new Map<string, AgentRun>();
+  const offered = new Map<chrome.runtime.Port, Set<number>>();
   const post = (port: chrome.runtime.Port, message: PointFromBackground) => { try { port.postMessage(message); } catch { } };
+  const notifyGone = (tabId: number, closed: boolean) => {
+    for (const [port, ids] of offered) {
+      if (ids.delete(tabId)) post(port, { type: "tab_gone", tabId, ...(closed ? { closed: true } : {}) });
+    }
+  };
+
+  chrome.tabs.onRemoved.addListener(tabId => notifyGone(tabId, true));
+  chrome.tabs.onActivated.addListener(info => notifyGone(info.tabId, false));
 
   chrome.runtime.onConnect.addListener(port => {
     const tab = port.sender?.tab;
 
     if (port.name !== PAGE_POINT_PORT || port.sender?.id !== chrome.runtime.id || tab?.id === undefined || port.sender.frameId !== 0) return;
     const tabId = tab.id, windowId = tab.windowId;
+    offered.set(port, new Set());
     const context = (): PageContext => ({ tabId, title: port.sender?.tab?.title ?? tab.title ?? "", url: port.sender?.url ?? tab.url ?? "" });
 
     const receive = async (message: PointToBackground) => {
@@ -67,6 +91,21 @@ export function installPagePoint(deps: Dependencies) {
         const [shown] = await chrome.tabs.query({ active: true, windowId });
         const dataUrl = shown?.id === tabId ? await capture(windowId, message.rect, message.viewport).catch(() => null) : null;
         post(port, { type: "captured", id: message.id, dataUrl });
+
+        return;
+      }
+
+      if (message.type === "switch_tab") {
+        const allowed = offered.get(port);
+
+        if (!allowed?.has(message.tabId)) return;
+        allowed.delete(message.tabId);
+        const target = await chrome.tabs.get(message.tabId).catch(() => null);
+
+        if (!target) { post(port, { type: "tab_gone", tabId: message.tabId, closed: true }); return; }
+        await chrome.tabs.update(message.tabId, { active: true }).catch(() => undefined);
+        if (target.windowId !== windowId) await chrome.windows.update(target.windowId, { focused: true }).catch(() => undefined);
+        post(port, { type: "tab_gone", tabId: message.tabId });
 
         return;
       }
@@ -104,7 +143,7 @@ export function installPagePoint(deps: Dependencies) {
         return;
       }
 
-      runs.set(conversationId, { port, requestId: message.requestId, saw: false, deliveries: [], text: "" });
+      runs.set(conversationId, { port, requestId: message.requestId, sourceTabId: tabId, windowId, saw: false, deliveries: [], text: "" });
 
       if (!await deps.act(conversationId, message.shown, context(), attachmentsOf(ask.picks, ask.images, tabId))) {
         runs.delete(conversationId);
@@ -114,6 +153,7 @@ export function installPagePoint(deps: Dependencies) {
 
     port.onMessage.addListener((message: PointToBackground) => { void receive(message).catch(error => console.warn("[page-point]", error)); });
     port.onDisconnect.addListener(() => {
+      offered.delete(port);
       for (const [requestId, owner] of asks) if (owner === port) { asks.delete(requestId); deps.send({ type: "page_point_cancel", requestId }); }
       for (const [conversationId, run] of runs) if (run.port === port) { clearTimeout(run.settle); runs.delete(conversationId); }
     });
@@ -136,8 +176,10 @@ export function installPagePoint(deps: Dependencies) {
       if (msg.type === "agent_event") {
         const event = msg.event;
 
-        if (event.kind === "user_delivery" && event.delivery.kind !== "ack") run.deliveries.push(answerMarkdown(event.delivery.text));
-        else if (event.kind === "text_delta") run.text += event.delta;
+        if (event.kind === "user_delivery" && event.delivery.kind !== "ack") {
+          run.deliveries.push(answerMarkdown(event.delivery.text));
+          if (typeof event.delivery.tabId === "number") run.tabId = event.delivery.tabId;
+        } else if (event.kind === "text_delta") run.text += event.delta;
         else if (event.kind === "tool_start") run.text = "";
 
         return;
@@ -155,7 +197,10 @@ export function installPagePoint(deps: Dependencies) {
         runs.delete(conversationId);
         const text = (run.deliveries.join("\n\n") || answerMarkdown(run.text)).slice(0, ANSWER_MAX);
         const failed = view.state === "error" || !text.trim();
-        post(run.port, { type: "result", requestId: run.requestId, text, ...(failed && !text.trim() ? { error: view.state === "aborted" ? "已中止。" : "没做完。在侧栏看过程。" } : {}) });
+        void resolvePointTab(run.tabId, run.sourceTabId, run.windowId).then(tab => {
+          if (tab) offered.get(run.port)?.add(tab.id);
+          post(run.port, { type: "result", requestId: run.requestId, text, ...(tab ? { tab } : {}), ...(failed && !text.trim() ? { error: view.state === "aborted" ? "已中止。" : "没做完。在侧栏看过程。" } : {}) });
+        });
       }, SETTLE_MS);
     },
   };

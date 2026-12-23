@@ -38,7 +38,8 @@ import {RepeatedToolFailurePolicy} from "./tool-failure-policy.js";
 import {NoProgressPolicy, noProgressMessage} from "./no-progress-policy.js";
 import { RestrictedPagePolicy } from './restricted-page-policy.js';
 import { isRestrictedPage, RESTRICTED_PAGE_FACT, RESTRICTED_PAGE_MESSAGE } from '../../shared/restricted-page.js';
-import {ExploreLadderPolicy} from "./explore-ladder.js";
+import { ExploreLadderPolicy } from "./explore-ladder.js";
+import { RunTabTracker } from "./run-tab-tracker.js";
 import {RunClock} from "./run-clock.js";
 import { VoiceIntentError } from "./voice-errors.js";
 import { TaskActionRejected } from "./task-dispatcher.js";
@@ -588,6 +589,7 @@ export class BrowserAgentSession {
   bindConversationContext(snapshot:()=>TaskProgressSnapshot|null):void { this.conversationSnapshot = snapshot; this.productContext?.bind(snapshot); }
   observeBrowserCall(name: string, params: Record<string, unknown>, result: unknown): void {
     this.goalLedger.observeCall(name, params, result);
+    this.runTabs.noteCall(this.deliveryRunId(), name, params, result, this.rpc?.getPageTarget?.() ?? null);
   }
 
   observeProgramStep(step: ProgramStep): void {
@@ -987,7 +989,7 @@ if(required.includes(key))candidates.set(key,attachment);
   private handbackRunId: string | null = null;
   handbackFailureReason: string | null = null;
   private expectedStoppedAgentEnd = false;
-  private openedTabs: { runId: string | null; ids: Set<number> } = { runId: null, ids: new Set() };
+  private readonly runTabs = new RunTabTracker();
   private deliveredResultThisRun = false;
   private pageChangeTally = { attempts: 0, changes: 0 };
 
@@ -1113,6 +1115,7 @@ if(required.includes(key))candidates.set(key,attachment);
         },
         getDeliveryFacts: () => resultHost?.conversationSnapshot()?.goalPlan?.coverage === 'verified' ? resultHost.taskResultsHost?.deliveryFacts?.() ?? null : null,
         getSources: () => resultHost?.taskResultsHost?.answerSources?.() ?? null,
+        getTabId: () => resultHost?.deliveryTabId(),
         hasUnfinishedWork: () => {
           const snapshot = resultHost?.taskResultsHost?.getSnapshot();
 
@@ -3274,15 +3277,6 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
       if (event.type === "tool_execution_start" && !GOAL_CHECK_BOOKKEEPING_TOOLS.has(event.toolName)) this.toolUseRun = this.deliveryRunId();
 
-      if (event.type === "tool_execution_end" && event.toolName === "tabs" && !event.isError && this.toolArgs.get(event.toolCallId)?.action === "open") {
-        const tabId = (event.result?.details as { tabId?: unknown } | undefined)?.tabId;
-        const runId = this.deliveryRunId();
-
-        if (this.openedTabs.runId !== runId) this.openedTabs = { runId, ids: new Set() };
-
-        if (typeof tabId === "number") this.openedTabs.ids.add(tabId);
-      }
-
       switch (event.type) {
         case "message_start": {
           if (event.message.role === "assistant") this.sentQuoteSources.clear();
@@ -4052,11 +4046,15 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     return OPEN_INTENT.test(this.activeGoal ?? "");
   }
 
+  deliveryTabId(): number | undefined {
+    return this.runTabs.deliveryTabId(this.deliveryRunId(), this.rpc?.getPageTarget?.() ?? null, this.activeGoalPage?.tabId ?? null);
+  }
+
   private async showOpenedPage(): Promise<void> {
     const runId = this.deliveryRunId();
     const working = this.rpc?.getPageTarget?.() ?? null;
 
-    if (this.expectedStoppedAgentEnd || this.hold.isHeld() || this.openedTabs.runId !== runId || working === null || !this.openedTabs.ids.has(working) || !OPEN_INTENT.test(this.activeGoal ?? "")) return;
+    if (this.expectedStoppedAgentEnd || this.hold.isHeld() || working === null || !this.runTabs.wasOpenedInRun(runId, working) || !OPEN_INTENT.test(this.activeGoal ?? "")) return;
     const front = await (this.rpc!.call("get_active_tab", {}, 2_000) as Promise<{ tab?: { id?: unknown } | null } | null>).then(data => (typeof data?.tab?.id === "number" ? data.tab.id : null), () => null);
     const start = this.activeGoalPage?.tabId ?? null;
 

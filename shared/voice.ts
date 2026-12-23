@@ -62,6 +62,7 @@ export interface UserDelivery {
   facts?: UserDeliveryFacts;
   unfinished?: string[];
   sources?: UserDeliverySourceRef[];
+  tabId?: number;
   hostNote?: string;
 }
 
@@ -423,6 +424,7 @@ export function isUserDelivery(v: unknown): v is UserDelivery {
     && (d.unfinished === undefined || Array.isArray(d.unfinished) && d.unfinished.length >= 1 && d.unfinished.length <= USER_DELIVERY_FACT_ITEM_MAX
       && d.unfinished.every(isUnfinishedItem))
     && (d.sources === undefined || isDeliverySourceList(d.sources))
+    && (d.tabId === undefined || Number.isSafeInteger(d.tabId) && d.tabId > 0)
     && (d.hostNote === undefined || shortText(d.hostNote, USER_DELIVERY_HOST_NOTE_MAX));
 }
 

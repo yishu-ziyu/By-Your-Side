@@ -93,15 +93,28 @@ function programMethods(offer: { saveFile: boolean }): string[] {
 
 const TABS_METHODS: Record<string, string> = { list: "list_tabs", active: "get_active_tab", open: "open_tab", switch: "switch_tab", show: "switch_tab", close: "close_tab" };
 
-function tabsCall(raw: unknown): { name: string; params: Record<string, unknown> } {
+function tabsCall(raw: unknown): { name: string; params: Record<string, unknown>; showOpened?: true } {
   const { action, ...params } = isFields(raw) ? raw : {};
   const name = typeof action === "string" ? TABS_METHODS[action] : undefined;
 
   if (!name) throw new Error(`browser.tabs takes action: ${Object.keys(TABS_METHODS).join(", ")}.`);
   if (action === "list" || action === "active") return { name, params: {} };
-  if (action === "show") return typeof params.tabId === "number" ? { name, params: { ...params, show: true } } : { name: "open_tab", params };
+  if (action === "show") return typeof params.tabId === "number" ? { name, params: { ...params, show: true } } : { name: "open_tab", params, showOpened: true };
 
   return { name, params };
+}
+
+async function maybeShowOpenedTab(
+  showOpened: true | undefined,
+  result: unknown,
+  call: ProgramOptions["call"],
+  stepId: string,
+): Promise<void> {
+  if (!showOpened || !result || typeof result !== "object") return;
+  const opened = result as { tabClosed?: unknown; tabId?: unknown };
+
+  if (opened.tabClosed || typeof opened.tabId !== "number") return;
+  await call("switch_tab", { tabId: opened.tabId, show: true }, stepId);
 }
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -1040,6 +1053,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
           : name === "siteMethod" ? await runSiteMethod(params, { check: guard, call: (() => { const sub = nextSubId(id); return (tool: ToolName, args: Record<string, unknown>) => options.call(tool, args, sub()); })() })
           : name === "saveFile" && options.saveFile ? (isSaveFileParams(params) ? await options.saveFile(params) : rejectSaveFileParams())
           : await options.call(canonical as ToolName, params, id);
+
+        await maybeShowOpenedTab(tabs?.showOpened, result, options.call, nextSubId(id)());
 
         guard();
         let value = (canonical === "navigate" || canonical === "open_tab") && result && typeof result === "object" ? withoutLoadTimings(result as Record<string, unknown>) : result;

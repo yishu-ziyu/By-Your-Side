@@ -24,6 +24,8 @@ export interface PointImage { number: number; dataBase64: string; mimeType: "ima
 
 export interface PointTurn { question: string; answer: string }
 
+export interface PointTab { id: number; title: string; host: string }
+
 export interface PointAsk {
   question: string;
   title: string;
@@ -51,13 +53,15 @@ export type PointToBackground =
   | ({ type: "ask"; requestId: string; shown: string } & PointAsk)
   | { type: "agent"; requestId: string; shown: string; ask: PointAsk }
   | { type: "exchange"; shown: string; answer: string; picks: PagePick[]; images: PointImage[] }
+  | { type: "switch_tab"; tabId: number }
   | { type: "stop"; requestId: string };
 
 export type PointFromBackground =
   | { type: "captured"; id: string; dataUrl: string | null }
   | { type: "reply"; requestId: string; state: PagePointEvent["state"]; text: string; error?: string }
   | { type: "step"; requestId: string; text: string }
-  | { type: "result"; requestId: string; text: string; error?: string };
+  | { type: "result"; requestId: string; text: string; error?: string; tab?: PointTab }
+  | { type: "tab_gone"; tabId: number; closed?: boolean };
 
 export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "agent";
 
