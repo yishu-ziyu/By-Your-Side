@@ -13,7 +13,7 @@ import { installPushToTalkKeys } from "./ptt.js";
 import { installPagePick } from "./page-pick.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
 import { extensionAlive } from "./alive.js";
-import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Sparkles, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
+import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Lightbulb, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
 import { sanitizeAnswerHtml } from '../shared/answer-html.js';
 import { clipSelection, isDirectAskTypingKey, isEditableTarget, isSelectionArrowOrShiftKey, EXPLAIN_PROMPT, TEACH_SELECTION_DRAFT, SELECTION_BAR_KEY, READING_ALOUD_KEY, isSelectionBarOff, isReadingAloudOn, READING_CARD_SIZE_KEY, readReadingCardSize, type ReadingCardSize } from '../shared/ask-selection.js';
 import { isReadingTranslation, READING_TRANSLATE_QUESTION, READING_CONTEXT_LIMIT, READING_SELECTION_LIMIT, READING_KINDS, READING_KIND_SELECTION_LIMIT, type ReadingKind, type ReadingSource } from '../../../shared/reading.js';
@@ -118,7 +118,7 @@ const MENU_PROMPTS = PROMPTS.filter(prompt => prompt.id !== 'translate');
 
 const PROMPT_ICONS: Record<typeof MENU_PROMPTS[number]['id'], typeof SpellCheck> = {
   define: SpellCheck,
-  example: Sparkles,
+  example: Lightbulb,
   why: CircleHelp,
   evidence: BookOpenText,
 };
@@ -575,7 +575,7 @@ installPhase2Bridge();
   el('[data-act="close"]').append(icon(X));
   el('[data-act="answer-more"]').append(icon(Ellipsis));
   el('[data-act="handoff"]').replaceChildren(icon(PanelRight), document.createTextNode('侧栏'));
-  el('.answer-menu [data-act="deep"]').prepend(icon(Sparkles));
+  el('.answer-menu [data-act="deep"]').prepend(icon(Lightbulb));
   el('[data-act="dismiss"]').append(icon(X));
   el('[data-act="copy"]').prepend(icon(Copy));
   el('[data-act="copy"]').append(Object.assign(document.createElement('span'), { className: 'copy-label', textContent: '复制' }));
