@@ -1,4 +1,4 @@
-import { createElement as icon, ArrowUp, MousePointer2, PanelRight, RotateCcw, Square, X } from "lucide";
+import { createElement as icon, ArrowUp, LocateFixed, MousePointer2, PanelRight, RotateCcw, Square, X } from "lucide";
 import type { PickRect } from "../../../shared/page-pick.js";
 
 const GAP = 10;
@@ -11,7 +11,7 @@ export const BUBBLE_STYLES = `
 .bubble button:hover { background: var(--ink-hover); color: var(--ink-fg); }
 .bubble button:focus-visible { outline: 2px solid var(--pen); outline-offset: -1px; }
 .bubble button svg { width: 13px; height: 13px; }
-.out { padding: 11px 14px 0; max-height: min(320px, 46vh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.out { padding: 11px 14px 4px; max-height: min(320px, 46vh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .out .answer { font-size: 13.5px; line-height: 1.65; overflow-wrap: anywhere; }
 .out .answer > :first-child { margin-top: 0; } .out .answer > :last-child { margin-bottom: 0; }
 .out .answer p, .out .answer ul, .out .answer ol { margin: 6px 0; } .out .answer ul, .out .answer ol { padding-left: 18px; }
@@ -19,7 +19,7 @@ export const BUBBLE_STYLES = `
 .status { display: flex; align-items: center; gap: 8px; padding: 10px 14px 2px; color: var(--ink-fg-2); font-size: var(--t-meta); }
 .status::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--pen); animation: bb-pulse 1.1s ease-in-out infinite; }
 .note { padding: 9px 14px 0; font-size: var(--t-meta); color: var(--ink-fg-2); } .note b { color: var(--ink-fg); font-weight: 600; } .note.warn { color: var(--warn); }
-.acts { display: flex; align-items: center; gap: 2px; padding: 5px 8px 0; } .acts .grow { flex: 1; } .bubble .acts .undo { color: var(--ink-fg); font-weight: 600; background: var(--ink-raised); }
+.acts { display: flex; align-items: center; gap: 2px; padding: 5px 8px 0; } .acts .grow { flex: 1; } .bubble .acts .undo { color: var(--ink-fg); font-weight: 600; background: var(--ink-raised); } .bubble .acts .locate { color: var(--pen); font-weight: 500; } .bubble .acts .locate:hover { background: color-mix(in srgb, var(--pen) 11%, transparent); color: var(--pen); }
 .row { display: flex; align-items: flex-end; gap: 4px; padding: 7px 7px 7px 13px; }
 .editor { position: relative; flex: 1; min-width: 0; min-height: 26px; max-height: 120px; padding: 3px 0; overflow: auto; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 20px; cursor: text; user-select: text; -webkit-user-select: text; }
 .editor[data-hint]::after { content: attr(data-hint); color: var(--ink-mute); pointer-events: none; }
@@ -41,6 +41,7 @@ interface BubbleHooks {
   submit(): void;
   stop(): void;
   undo(): void;
+  locate(): void;
   aim(): void;
   panel(): void;
   close(): void;
@@ -55,8 +56,10 @@ export class PointBubble {
   private readonly closer = document.createElement("button");
   private readonly head = document.createElement("div");
   private readonly tokens = new Map<string, HTMLElement>();
+  private locateBtn: HTMLButtonElement | null = null;
   private caret: Range | null = null;
   private busy = false;
+  private away = false;
   private spot = "";
   private trailing = false;
   private hint = "点一下网页内容，说说怎么处理";
@@ -124,7 +127,8 @@ export class PointBubble {
     ];
     const chosen = options.find(([name, x, y]) => name === this.spot && fits(x, y)) ?? options.find(([, x, y]) => fits(x, y)) ?? ["over", clampX((near?.x ?? r.x) + 14), clampY((near?.y ?? r.y) + 18)] as [string, number, number];
     this.spot = chosen[0];
-    this.el.style.transform = `translate(${Math.round(chosen[1])}px, ${Math.round(chosen[2])}px)`;
+    const next = `translate(${Math.round(chosen[1])}px, ${Math.round(chosen[2])}px)`;
+    if (this.el.style.transform !== next) this.el.style.transform = next;
   }
 
   trail(pointer: { x: number; y: number }): void {
@@ -212,7 +216,25 @@ export class PointBubble {
     this.refresh();
   }
 
-  setHead(...parts: HTMLElement[]): void { this.head.replaceChildren(...parts); }
+  // WHY: keep existing scrollable nodes mounted in place so streaming updates and finish transitions do not reset scrollTop or cancel scrollbar dragging.
+  setHead(...parts: HTMLElement[]): void {
+    const keep = new Set(parts);
+
+    for (const child of [...this.head.children]) if (!keep.has(child as HTMLElement)) child.remove();
+    let cursor = this.head.firstElementChild;
+
+    for (const part of parts) {
+      if (part === cursor) { cursor = cursor.nextElementSibling; continue; }
+      this.head.insertBefore(part, cursor);
+    }
+
+    if (this.locateBtn && !this.head.contains(this.locateBtn)) this.locateBtn = null;
+  }
+
+  setAway(away: boolean): void {
+    this.away = away;
+    if (this.locateBtn) this.locateBtn.hidden = !away;
+  }
 
   status(text: string): HTMLElement {
     const el = document.createElement("div");
@@ -255,9 +277,13 @@ export class PointBubble {
       return item;
     };
     if (undo) el.append(button("撤回", RotateCcw, () => this.hooks.undo(), "undo"));
+    const locate = button("回到原处", LocateFixed, () => this.hooks.locate(), "locate");
+    locate.title = "回到刚才指的位置";
+    locate.hidden = !this.away;
+    this.locateBtn = locate;
     const grow = document.createElement("span");
     grow.className = "grow";
-    el.append(grow, button("再指一处", MousePointer2, () => this.hooks.aim()), button("侧栏", PanelRight, () => this.hooks.panel()));
+    el.append(locate, grow, button("再指一处", MousePointer2, () => this.hooks.aim()), button("侧栏", PanelRight, () => this.hooks.panel()));
 
     return el;
   }
