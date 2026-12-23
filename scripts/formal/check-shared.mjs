@@ -1,14 +1,12 @@
-import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { graphs as recorded } from "./record-esbuild.mjs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const extension = path.join(root, "extension");
-const output = path.join(root, "out/formal/shared-boundary");
 const args = process.argv.slice(2);
 const supplied = args.find(arg => arg.startsWith("--graphs="))?.slice(9);
 const negative = args.includes("--negative");
@@ -52,7 +50,7 @@ for (const { cwd, graph } of graphs) {
   function index(key, file) {
     if (!ids.has(key)) {
       ids.set(key, rows.length);
-      rows.push({ file, inside: false, deps: [] });
+      rows.push({ file, deps: [] });
     }
     return ids.get(key);
   }
@@ -87,29 +85,16 @@ const roots = rows.flatMap((row, i) => row.file.startsWith("shared/") ? [i] : []
 if (!roots.length || !rows.some(row => row.file.startsWith("extension/src/background/")) || negative && !injected) {
   throw new Error("The graph must include shared modules and the extension background entry");
 }
-const pending = [...roots];
-while (pending.length) {
-  const row = rows[pending.pop()];
-  if (row.inside) continue;
-  row.inside = true;
-  for (const target of row.deps) pending.push(target);
+const cameFrom = new Map(roots.map(root => [root, null]));
+for (const current of cameFrom.keys()) {
+  for (const target of rows[current].deps) if (!cameFrom.has(target)) cameFrom.set(target, current);
 }
-await mkdir(output, { recursive: true });
-const name = negative ? "negative" : "current";
-await writeFile(path.join(output, name + ".json"), JSON.stringify(rows));
-const model = await readFile(new URL("./SharedBoundary.lean", import.meta.url), "utf8");
-const proof = path.join(output, name + ".lean");
-await writeFile(proof, model + `
-def source := include_str "${name}.json"
-theorem buildCertificate : checkSource source = true := by native_decide
-theorem buildBoundary {g : Graph} (decoded : decodeGraph source = .ok g)
-    {n} (p : FromShared g n) : n.host = false := noHostInCertificate buildCertificate decoded p
-`);
-function runLean(exe) {
-  return spawnSync(exe, [proof], { cwd: output, stdio: "inherit" });
+const isHost = ({ file }) => /^(?:agent|extension)\//.test(file) && file !== emptyModule;
+const violations = [...cameFrom.keys()].filter(i => isHost(rows[i]));
+for (const violation of violations) {
+  const route = [];
+  for (let i = violation; i !== null; i = cameFrom.get(i)) route.unshift(rows[i].file);
+  console.error(`Shared code reaches host code: ${route.join(" → ")}`);
 }
-let result = runLean(process.env.LEAN ?? "lean");
-if (result.error?.code === "ENOENT" && !process.env.LEAN) result = runLean(path.join(homedir(), ".elan/bin/lean"));
-if (result.error) throw result.error;
-if (result.status !== 0) process.exit(result.status || 1);
-console.log(`Lean verified ${graphs.length} build graphs, ${roots.length} shared roots, ${rows.filter(r => r.inside).length} reachable module instances.`);
+if (violations.length) process.exit(1);
+console.log(`Checked ${graphs.length} build graphs, ${roots.length} shared roots, ${cameFrom.size} reachable module instances.`);

@@ -263,7 +263,7 @@ npm run sim
 # 运行 Quint 形式化状态模型验证（verify | simulate | negative | witness）
 npm run formal -- verify
 
-# 用 Lean 4 证明共享代码的导入边界，并验证越界导入会被拒绝。
+# 沿构建依赖图检查共享代码的导入边界，并验证越界导入会被拒绝。
 npm run formal -- shared
 npm run formal -- shared --negative
 

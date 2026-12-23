@@ -265,7 +265,7 @@ npm run sim
 # Run Quint formal verification of cancellation & tab-takeover invariants (verify | simulate | negative | witness)
 npm run formal -- verify
 
-# Prove the shared import boundary with Lean 4, including the negative control.
+# Check the shared import boundary across the build graph, including the negative control.
 npm run formal -- shared
 npm run formal -- shared --negative
 

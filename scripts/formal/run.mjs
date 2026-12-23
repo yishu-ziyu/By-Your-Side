@@ -26,9 +26,10 @@ if (mode === 'shared') {
   if (!negative) process.exit(result.status ?? 1);
   const log = result.stdout + result.stderr;
   process.stdout.write(log);
-  const rejected = result.status === 1 && log.includes('Negative control:') &&
-    /native_decide` evaluated that the proposition\s+checkSource source = true\s+is false/.test(log);
-  if (rejected) console.log('Lean rejected the injected shared-to-host dependency.');
+  const injected = log.match(/^Negative control: (.+)$/m)?.[1];
+  const rejected = result.status === 1 && injected !== undefined &&
+    log.split('\n').includes(`Shared code reaches host code: ${injected}`);
+  if (rejected) console.log('Rejected the injected shared-to-host dependency.');
   process.exit(rejected ? 0 : 1);
 }
 if (mode === 'draft') {
