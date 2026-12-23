@@ -124,7 +124,7 @@ async function runCase(c: Case) {
       if (message.sessionId !== offscreenSession) return;
       const { requestId, request } = message.params;
       const path = new URL(request.url).pathname.replace(/^\/step_plan\/v1/, "");
-      backupAsked.push({ at: Date.now(), tools: /"tools"\s*:\s*\[\s*\{/.test(request.postData ?? "") });
+      if (request.method === "POST") backupAsked.push({ at: Date.now(), tools: /"tools"\s*:\s*\[\s*\{/.test(request.postData ?? "") });
       void (async () => {
         const upstream = await fetch(`${backup.baseUrl.replace(/\/$/, "")}${path}`, { method: request.method, headers: { "content-type": "application/json" }, body: request.postData });
         const body = Buffer.from(await upstream.arrayBuffer()).toString("base64");

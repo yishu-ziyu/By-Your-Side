@@ -163,17 +163,15 @@ function nearestSibling(listing: LiveModel, bundled: readonly Model<Api>[]): Mod
   return candidates.reduce((best, model) => best && sharedPrefix(model.id, listing.id) > sharedPrefix(best.id, listing.id) ? model : best, first);
 }
 
-const FAMILY_PREFIX = 3;
-
-const UNKNOWN_CONTEXT = 128_000;
+const UNSTATED_CONTEXT = 128_000;
 
 function describe(listing: LiveModel, bundled: readonly Model<Api>[]): Model<Api> | undefined {
   const sibling = nearestSibling(listing, bundled);
   const base = sibling && unlistedModel(sibling.provider, listing.id, [sibling]);
 
   if (!base) return undefined;
-  const related = sharedPrefix(sibling.id, listing.id) >= FAMILY_PREFIX;
-  const contextWindow = listing.contextWindow ?? (related ? base.contextWindow : Math.min(base.contextWindow, UNKNOWN_CONTEXT));
+  // WHY: older members of a family often hold far less than the newest one; guessing high makes long conversations fail.
+  const contextWindow = listing.contextWindow ?? Math.min(base.contextWindow, UNSTATED_CONTEXT);
   // WHY: a level the provider did not list may be refused, so thinking is offered only when the list names its levels.
   const thinking = listing.thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level)) ? listing.thinking : undefined;
 

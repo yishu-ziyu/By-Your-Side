@@ -93,12 +93,11 @@ test("a list with ids only adds plain text models without guessing thinking leve
   assert.deepEqual(model?.input, ["text"]);
 });
 
-test("a stranger without a stated limit is not given a relative's long context", () => {
+test("a model without a stated limit is not given a relative's long context", () => {
   const bundled = bundledModels("zai-coding-cn");
-  const merged = withLiveModels(bundled, newLiveModels({ data: [{ id: "glm-99" }, { id: "stranger-1" }, { id: "hosted-1", providers: [{ context_length: 64_000 }, { context_length: 32_000 }] }] }, bundled));
+  const merged = withLiveModels(bundled, newLiveModels({ data: [{ id: "glm-99" }, { id: "hosted-1", providers: [{ context_length: 64_000 }, { context_length: 32_000 }] }] }, bundled));
   const context = (id: string) => merged.find((item) => item.id === id)?.contextWindow;
-  assert.ok(context("glm-99")! > 128_000);
-  assert.equal(context("stranger-1"), 128_000);
+  assert.equal(context("glm-99"), 128_000);
   assert.equal(context("hosted-1"), 32_000);
 });
 
