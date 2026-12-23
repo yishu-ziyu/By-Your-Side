@@ -129,30 +129,30 @@
 
 @media (prefers-color-scheme: dark) {
   :root, [data-tone-preview="blue"] {
-    --wallpaper: #131924;
+    --wallpaper: #141414;
 
-    --glass-surface: #131924;
-    --glass-surface-elevated: #1b2332;
-    --glass-border: #2e3b52;
-    --glass-border-subtle: #243044;
+    --glass-surface: #141414;
+    --glass-surface-elevated: #1c1c1c;
+    --glass-border: #363636;
+    --glass-border-subtle: #2a2a2a;
     --glass-specular: 0 0 0 transparent;
     --glass-shadow: 0 3px 14px rgba(0,0,0,.12);
     --glass-blur: none;
-    --chrome-frame: #111722;
+    --chrome-frame: #111111;
 
-    --content-bg: #1b2332;
-    --content-subtle: #232d40;
-    --content-subtle-hover: #2b374f;
-    --content-border: #2e3b52;
+    --content-bg: #1c1c1c;
+    --content-subtle: #262626;
+    --content-subtle-hover: #303030;
+    --content-border: #333333;
     --well: var(--content-subtle);
     --well-outline: rgb(255 255 255 / 0.06);
     --well-highlight: rgb(255 255 255 / 0.06);
 
-    --text-primary: #e6ecf5;
-    --text-secondary: #a9b6ca;
-    --text-tertiary: #92a0b5;
-    --text-quaternary: #808fa4;
-    --orb-ink: #c8d3e3;
+    --text-primary: #ededed;
+    --text-secondary: #b5b5b5;
+    --text-tertiary: #9c9c9c;
+    --text-quaternary: #8c8c8c;
+    --orb-ink: #d0d0d0;
 
     --apple-blue: #7aa2f7;
     --apple-blue-soft: rgba(122,162,247,.12);
