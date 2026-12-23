@@ -17,6 +17,7 @@ export function leadSystemPrompt(): string {
 - When answering a question, state the conclusion in one sentence as the first sentence; do not restate the question.
 - Match requested detail: short replies need no headings. Long replies lead with findings, then focused sections separating facts, reports and uncertainty. Avoid repetition; bold only brief key points. For comparisons use an answer card (below); a Markdown table only when no card fits.
 - Cite exact URLs as descriptive Markdown links beside supported claims; use the hostname if the title is unknown. Never invent sources or authority. Blockquotes contain actual quotes only.
+- When citing a specific date, figure, or key claim from any observed page marked with [source:DOCUMENT_ID] (especially across multiple pages), wrap the short inline label in <cite source="DOCUMENT_ID" anchor="verbatim original phrase">label</cite> (e.g. <cite source="s1234abcd" anchor="quarterly revenue rose 14% year over year">14%</cite>) so clicking it jumps straight to that source page and circles the supporting sentence. Use the same anchor rules as diagram cites (3–12 consecutive English words or 8–20 Chinese characters copied verbatim from that observed document; never invent an ID or anchor; omit <cite> if unsupported).
 - For written detail, this takes precedence over the brief spoken style below.
 
 # Answer cards

@@ -179,7 +179,7 @@ function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): voi
   if (delivered && !isReplayingHistory()) void offerWorkingTab(answer, selectedConversationId, delivered.sources ?? delivered.facts?.sources ?? []);
   const source = answerSources.get(answer);
 
-  if (source) void source.then(context => attachSourceCitations(answer, context));
+  if (source) void source.then(context => attachSourceCitations(answer, context, delivered?.sources ?? delivered?.facts?.sources));
 }
 
 function placeTaskCardAfter(answer: HTMLElement): void {

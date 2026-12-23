@@ -596,6 +596,7 @@ export class BrowserAgentSession {
 
     if (step.phase === 'start') this.callbacks.emit({kind:'tool_start',toolCallId:step.id,name:step.name,params:step.params});
     else {
+      if (!step.error && step.read?.text && step.read?.url) this.quoteSources.add(step.read.text, step.read.url);
       const held = step.error ? this.rpc?.heldReason?.(step.id) : undefined;
       this.callbacks.emit({kind:'tool_end',toolCallId:step.id,name:step.name,isError:!!step.error,
         executionFact:this.rpc?.getExecutionFact(step.id),
@@ -4154,13 +4155,14 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
   private collectQuoteSources(name: string, result: unknown): void {
     const details = result && typeof result === "object" && "details" in result ? result.details : result;
-    if (["navigate", "tabs", "browser_run", "click"].includes(name)) {
+    if (["navigate", "tabs", "open_tab", "browser_run", "click"].includes(name)) {
       if (details && typeof details === "object" && "page" in details) this.collectQuoteSources("snapshot", details.page);
+      if (name === "browser_run" && details && typeof details === "object" && "value" in details) this.quoteSources.addProgramSlices(details.value);
       return;
     }
-    if (name !== "read_element") return;
+    if (name !== "read_element" && name !== "snapshot") return;
     const read = readObservationOf(name, result);
-    if (!read) return;
+    if (!read || !read.text.trim()) return;
     const from = read.url ?? "读取的页面片段";
     this.quoteSources.add(read.text, from);
   }
@@ -4174,7 +4176,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   }
 
   private async referenceReadResult(name: string, result: Awaited<ReturnType<ToolDefinition["execute"]>>): Promise<Awaited<ReturnType<ToolDefinition["execute"]>>> {
-    if (!["read_element", "browser_run"].includes(name) || ("isError" in result && result.isError)) return result;
+    if (!["read_element", "snapshot", "navigate", "tabs", "browser_run"].includes(name) || ("isError" in result && result.isError)) return result;
     this.collectQuoteSources(name, result);
     const content = result.content.map(part => part.type === "text" ? { ...part, text: this.quoteSources.mark(part.text) } : part);
     await this.persistQuoteSources();

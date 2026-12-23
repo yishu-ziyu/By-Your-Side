@@ -1,4 +1,14 @@
 import type { PageElementSource } from '../../../shared/protocol.js';
+import {
+  extractStrictNumberSpans,
+  hasContextOverlap,
+  isStrongNumber,
+  isWordBoundarySplit,
+  normalizeComparableNumber,
+  scorePhraseCandidate,
+  selectDisambiguatedPhrase,
+  type PhraseCandidate,
+} from '../../../shared/citation-match.js';
 
 export function newId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -101,21 +111,58 @@ export function registerSelection(range: Range): PageElementSource | null {
   return { document: documentToken, id, url: location.href, title: (heading ?? document.title).trim().slice(0, 160), text, kind: 'selection' };
 }
 
-export function findUniqueSource(query: string): PageElementSource | null {
-  const comparable = (text: string) => normalizeSourceText(text).replace(/[,，]/g, '').replace('％', '%').replace(/−/g, '-').replace(/^\+/, '');
-  const numbers = (text: string) => (text.match(/[+−-]?\d[\d,]*(?:\.\d+)?(?:%|％|M|亿|万|元)?/g) ?? []).map(comparable);
-  const needle = comparable(query);
+const NOISE_CONTAINER = 'time,nav,aside,header,footer';
+
+function contextTextOf(element: HTMLElement): string {
+  const row = element.closest<HTMLElement>('tr');
+  if (row) {
+    const table = row.closest('table');
+    const headers = table ? Array.from(table.querySelectorAll<HTMLElement>('caption,thead th')).map(h => sourceText(h)).join(' ') : '';
+    return `${headers} ${sourceText(row)}`.trim();
+  }
+  const block = element.closest<HTMLElement>('li,p,blockquote,dd,figcaption,article,section');
+  const text = block ? sourceText(block) : sourceText(element);
+  return text || sourceText(element);
+}
+
+function elementStrictNumbers(element: HTMLElement): string[] {
+  return extractStrictNumberSpans(sourceText(element)).map(span => span.comparable);
+}
+
+function matchesContextRequirement(element: HTMLElement, context: readonly string[], strictContext: boolean): boolean {
+  if (!context.length) return !strictContext;
+  const matched = hasContextOverlap(context, contextTextOf(element));
+  if (matched) return true;
+  if (strictContext) return false;
+  return !element.closest('article,[role="article"]');
+}
+
+export function findUniqueSource(query: string, context: readonly string[] = [], strictContext = false): PageElementSource | null {
+  const needle = normalizeComparableNumber(query);
 
   if (!needle || needle.length > 200) return null;
-  const elements = Array.from(document.querySelectorAll<HTMLElement>('tr,p,li,pre,blockquote,h1,h2,h3'));
+  const requireContext = strictContext || !isStrongNumber(query);
+  if (requireContext && !context.length) return null;
+
+  const elements = Array.from(document.querySelectorAll<HTMLElement>('td,th,tr,p,li,pre,blockquote,h1,h2,h3,dd,figcaption'));
 
   if (elements.length > 5000) return null;
-  const matches = elements.filter(element => comparable(element.textContent ?? '').includes(needle) && element.checkVisibility() && numbers(sourceText(element)).includes(needle));
+  const matches = elements.filter(element =>
+    !element.closest(NOISE_CONTAINER)
+    && element.checkVisibility()
+    && elementStrictNumbers(element).includes(needle),
+  );
   const leaves = matches.filter(element => !matches.some(other => other !== element && element.contains(other)));
 
-  if (leaves.length) return leaves.length === 1 && numbers(sourceText(leaves[0]!)).filter(n => n === needle).length === 1 ? registerSource(leaves[0]!) : null;
+  if (leaves.length) {
+    const eligible = leaves.filter(leaf =>
+      elementStrictNumbers(leaf).filter(n => n === needle).length === 1
+      && matchesContextRequirement(leaf, context, requireContext),
+    );
+    return eligible.length === 1 ? registerSource(eligible[0]!) : null;
+  }
 
-  return uniqueNumberText(needle, numbers);
+  return context.length ? groundedFallbackNumber(needle, context) : null;
 }
 
 const foldPhrase = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\u200b-\u200d\u2060\ufeff\u00ad]/g, '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐-―−]/g, '-');
@@ -179,6 +226,32 @@ function rawEndForFolded(data: string, targetExclusive: number): number {
   return pts[lo]!;
 }
 
+function neighborRawChar(spans: readonly FoldedSpan[], spanIndex: number, offset: number, dir: -1 | 1): string {
+  const current = spans[spanIndex]!;
+  if (dir === -1) {
+    if (offset > 0) return current.node.data[offset - 1] ?? '';
+    const prev = spans[spanIndex - 1];
+    return prev ? (prev.node.data[prev.node.data.length - 1] ?? '') : '';
+  }
+  if (offset < current.node.data.length) return current.node.data[offset] ?? '';
+  const next = spans[spanIndex + 1];
+  return next ? (next.node.data[0] ?? '') : '';
+}
+
+function spanIndexAt(spans: readonly FoldedSpan[], target: number): number {
+  let lo = 0;
+  let hi = spans.length - 1;
+
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+
+    if (spans[mid]!.end <= target) lo = mid + 1;
+    else hi = mid;
+  }
+
+  return lo;
+}
+
 export function findPhraseSource(query: string, before: string, near: string): PageElementSource | null {
   const needle = foldPhrase(query);
 
@@ -217,22 +290,27 @@ export function findPhraseSource(query: string, before: string, near: string): P
   const page = chunks.join('');
   const context = foldPhrase(near);
   const lead = foldPhrase(before);
-  let best = -1;
-  let shared = -1;
+  const candidates: PhraseCandidate[] = [];
 
   for (let start = page.indexOf(needle); start >= 0; start = page.indexOf(needle, start + 1)) {
-    let same = 0;
+    const fromIdx = spanIndexAt(spans, start);
+    const toIdx = spanIndexAt(spans, start + needle.length - 1);
+    const from = spans[fromIdx]!;
+    const to = spans[toIdx]!;
+    const rawStart = rawStartForFolded(from.node.data, start - from.start);
+    const rawEnd = rawEndForFolded(to.node.data, start + needle.length - to.start);
+    const charBefore = neighborRawChar(spans, fromIdx, rawStart, -1);
+    const charAfter = neighborRawChar(spans, toIdx, rawEnd, 1);
 
-    while (same < context.length && page[start + same] === context[same]) same += 1;
-    let back = 0;
-
-    while (back < lead.length && start > back && page[start - 1 - back] === lead[lead.length - 1 - back]) back += 1;
-    same += back;
-
-    if (same > shared) { best = start; shared = same; }
+    if (isWordBoundarySplit(needle, charBefore, charAfter)) continue;
+    const extraContextScore = scorePhraseCandidate(page, start, needle, lead, context);
+    candidates.push({ start, extraContextScore });
   }
 
-  if (best < 0) return null;
+  const hasProvidedContext = lead.length > 0 || context.length > needle.length;
+  const best = selectDisambiguatedPhrase(candidates, needle.length, hasProvidedContext);
+
+  if (best === null) return null;
   const from = spanAt(spans, best);
   const to = spanAt(spans, best + needle.length - 1);
   const range = document.createRange();
@@ -244,7 +322,7 @@ export function findPhraseSource(query: string, before: string, near: string): P
 
 const MAX_TEXT_NODES = 20_000;
 
-function uniqueNumberText(needle: string, numbers: (text: string) => string[]): PageElementSource | null {
+function groundedFallbackNumber(needle: string, context: readonly string[]): PageElementSource | null {
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let found: HTMLElement | null = null;
   let seen = 0;
@@ -253,10 +331,14 @@ function uniqueNumberText(needle: string, numbers: (text: string) => string[]): 
     if (seen >= MAX_TEXT_NODES) return null;
     const parent = node.parentElement;
 
-    if (!parent || parent.closest('[data-bys-translation],[data-bys-pending],script,style,noscript,input,textarea,[contenteditable]')) continue;
-    const hits = numbers(node.textContent ?? '').filter(n => n === needle).length;
+    if (!parent || parent.closest(`[data-bys-translation],[data-bys-pending],script,style,noscript,input,textarea,[contenteditable],${NOISE_CONTAINER}`)) continue;
+    const hits = extractStrictNumberSpans(node.textContent ?? '').filter(span => span.comparable === needle).length;
 
     if (!hits || !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+    const scope = parent.closest<HTMLElement>('article,[role="article"],li,tr,p,section,div') ?? parent;
+    const scopeText = sourceText(scope);
+
+    if (!scopeText || scopeText.length > 1200 || !hasContextOverlap(context, scopeText)) continue;
 
     if (found || hits > 1) return null;
     found = parent;

@@ -1,4 +1,5 @@
-import { isAnswerSource, type AnswerSource } from '../../../shared/answer-source.js';
+import { isAnswerSource, capturedCite, type AnswerSource } from '../../../shared/answer-source.js';
+import { canonicalPageKey, extractClaimQuotes } from '../../../shared/citation-match.js';
 
 export const sourceExcerpts = new Map<string, AnswerSource>();
 
@@ -11,19 +12,13 @@ import { isPopout, targetWindowId } from "./target-window.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
 import { USER_DELIVERY_SOURCE_MAX, type UserDeliverySourceRef } from "../../../shared/voice.js";
 import { sourceLabel } from "./delivery-presentation.js";
-import { captureCitationContext, citationValues, clearFailure, noteFailure, toast } from "./sonar-citations.js";
+import { captureCitationContext, clearFailure, noteFailure, toast } from "./sonar-citations.js";
 import { answerPanelSection, refreshAnswerPanel, siteGlyph } from "./answer-actions.js";
 import { createElement as icon, ExternalLink } from "lucide";
 import { bindMotionIcon } from "./motion-icon.js";
 
 function pageKey(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}${parsed.search}${/^#[/!]/.test(parsed.hash) ? parsed.hash : ""}`;
-  } catch { return null; }
+  return canonicalPageKey(url);
 }
 
 async function bringSourceTab(url: string): Promise<{ tab: chrome.tabs.Tab; reused: boolean } | null> {
@@ -67,18 +62,44 @@ async function waitForLoad(tabId: number, timeoutMs = 10_000): Promise<chrome.ta
   return chrome.tabs.get(tabId).catch(() => null);
 }
 
-async function pinpointClaim(tabId: number, url: string, claim: string): Promise<PageElementSource | null> {
-  const values = citationValues(claim);
+function quoteLocatorsFor(url: string, claim: string): Array<{ query: string; before: string; near: string }> {
+  const targetKey = pageKey(url);
+  const quotes = extractClaimQuotes(claim);
+  if (!quotes.length) return [];
+  const matchingSources = [...sourceExcerpts.values()].filter(source => pageKey(source.from) === targetKey);
+  const out: Array<{ query: string; before: string; near: string }> = [];
 
-  if (!values.length) return null;
+  for (const quote of quotes) {
+    let matched = false;
+    for (const source of matchingSources) {
+      const hit = capturedCite({ source: source.id, anchor: quote }, new Map([[source.id, source]]));
+      if (!hit) continue;
+      out.push({
+        query: source.text.slice(hit.start, hit.end),
+        before: source.text.slice(Math.max(0, hit.start - 160), hit.start),
+        near: source.text.slice(hit.start, hit.start + 160),
+      });
+      matched = true;
+      break;
+    }
+    if (!matched) out.push({ query: quote, before: "", near: quote });
+  }
+
+  return out;
+}
+
+async function pinpointClaim(tabId: number, url: string, claim: string): Promise<PageElementSource | null> {
+  const locators = quoteLocatorsFor(url, claim);
+
+  if (!locators.length) return null;
   let context = await captureCitationContext({ tabId, url });
 
   if (!context) { await new Promise(resolve => setTimeout(resolve, 400)); context = await captureCitationContext({ tabId, url }); }
 
   if (!context) return null;
 
-  for (const value of values) {
-    const found = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: value, ...context }).catch(() => null);
+  for (const locator of locators) {
+    const found = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", ...locator, ...context }).catch(() => null);
 
     if (!found?.ok || !isPageElementSource(found.source)) continue;
     const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: found.source, tabId }).catch(() => null);
@@ -142,6 +163,35 @@ export async function openCitedSource(from: Element, cite: { url: string; anchor
   }
 
   toast("已打开来源页，没找到这句原文");
+}
+
+let citePeekTimer: ReturnType<typeof setTimeout> | undefined;
+let citePeekTab: number | null = null;
+let citePeekGen = 0;
+
+export function peekCitedSource(cite: { url: string; anchor: string; before: string; near: string } | null): void {
+  clearTimeout(citePeekTimer);
+  const gen = ++citePeekGen;
+  if (!cite) {
+    if (citePeekTab === null) return;
+    const tabId = citePeekTab;
+    citePeekTab = null;
+    void chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "peek", source: null, tabId }).catch(() => undefined);
+    return;
+  }
+  citePeekTimer = setTimeout(() => {
+    void (async () => {
+      const targetWindow = await targetWindowId();
+      const [active] = await chrome.tabs.query({ active: true, windowId: targetWindow ?? chrome.windows.WINDOW_ID_CURRENT });
+      if (gen !== citePeekGen || !active?.id || !active.url || pageKey(active.url) !== pageKey(cite.url)) return;
+      const context = await captureCitationContext({ tabId: active.id, url: active.url });
+      if (gen !== citePeekGen || !context) return;
+      const found = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: cite.anchor, before: cite.before, near: cite.near, ...context }).catch(() => null);
+      if (gen !== citePeekGen || !found?.ok || !isPageElementSource(found.source)) return;
+      citePeekTab = active.id;
+      void chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "peek", source: found.source, tabId: active.id }).catch(() => undefined);
+    })();
+  }, 120);
 }
 
 function hostOf(url: string): string {

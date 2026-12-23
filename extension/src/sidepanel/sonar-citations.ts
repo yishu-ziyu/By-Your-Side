@@ -1,4 +1,11 @@
 import { isPageElementSource, isPageDocumentIdentity, type PageElementSource } from '../../../shared/protocol.js';
+import type { UserDeliverySourceRef } from '../../../shared/voice.js';
+import {
+  extractGroundedNumberCandidates,
+  isDateOrOrdinalSpan,
+  isSinglePageCitationScope,
+  isWordBoundarySplit,
+} from '../../../shared/citation-match.js';
 import { D_MICRO } from '../shared/motion-tokens.js';
 import { uiEvent } from './ui-trace.js';
 
@@ -38,7 +45,7 @@ export async function captureCitationContext(page: { id: number; url: string } |
 }
 
 export function citationValues(text: string): string[] {
-  return [...new Set(text.match(/[+−-]?\d[\d,]*(?:\.\d+)?(?:%|％|M|亿|万|元)?/g) ?? [])].filter(value => value.length >= 2).slice(0, 8);
+  return extractGroundedNumberCandidates(text).map(candidate => candidate.value);
 }
 
 export function toast(text: string): void {
@@ -72,18 +79,20 @@ export function clearFailure(from: Element): void {
 
 function findNumberText(answer: HTMLElement, value: string): { node: Text; at: number } | null {
   const walker = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT, {
-    acceptNode: node => node.parentElement?.closest("svg,.gc-diagram,a,code,pre,button,.num-cite,.answer-actions,.answer-panel,.memory-used-line,.gen-card [data-gc-tab]") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    acceptNode: node => node.parentElement?.closest("svg,.gc-diagram,a,code,pre,button,.num-cite,.prose-cite,.answer-actions,.answer-panel,.memory-used-line,.gen-card [data-gc-tab]") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
 
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node.textContent ?? "";
     let at = text.indexOf(value);
 
-    while (at >= 0 && (/[\d.,]/.test(text[at - 1] ?? "") || /\d/.test(text[at + value.length] ?? ""))) at = text.indexOf(value, at + 1);
-
-    if (at < 0) continue;
-
-    return { node: node as Text, at };
+    while (at >= 0) {
+      const before = text[at - 1] ?? "";
+      const after = text[at + value.length] ?? "";
+      const blocked = isWordBoundarySplit(value, before, after) || /[\d.,:/@#]/.test(before) || /[\d.,:/]/.test(after) || isDateOrOrdinalSpan(text, at, at + value.length);
+      if (!blocked) return { node: node as Text, at };
+      at = text.indexOf(value, at + 1);
+    }
   }
 
   return null;
@@ -91,37 +100,56 @@ function findNumberText(answer: HTMLElement, value: string): { node: Text; at: n
 
 const generations = new WeakMap<HTMLElement, number>();
 
-export async function attachSourceCitations(answer: HTMLElement, context: CitationContext | null): Promise<void> {
+export async function attachSourceCitations(
+  answer: HTMLElement,
+  context: CitationContext | null,
+  deliveredSources?: readonly UserDeliverySourceRef[],
+): Promise<void> {
   if (!context) return;
+  const linkUrls = [
+    ...Array.from(answer.querySelectorAll<HTMLAnchorElement>('a[href]')).map(a => a.href),
+    ...Array.from(answer.querySelectorAll<HTMLElement>('.prose-cite[data-cite-url]')).map(el => el.dataset.citeUrl ?? ''),
+  ];
+  const deliveredUrls = (deliveredSources ?? []).map(item => item.url);
+  if (!isSinglePageCitationScope(context.url, deliveredUrls, linkUrls)) return;
+
   const { tabId } = context;
   const generation = (generations.get(answer) ?? 0) + 1;
   generations.set(answer, generation);
   answer.querySelector('.citation-row')?.remove();
   const body = answer.cloneNode(true) as HTMLElement;
-  body.querySelectorAll('svg,.gc-diagram,.answer-sources,.source-fav,.answer-actions,.answer-panel,.memory-used-line').forEach(node => node.remove());
-  const values = citationValues(body.textContent ?? '');
+  body.querySelectorAll('svg,.gc-diagram,a,code,pre,.prose-cite,.answer-sources,.source-fav,.answer-actions,.answer-panel,.memory-used-line').forEach(node => node.remove());
+  const candidates = extractGroundedNumberCandidates(body.textContent ?? '');
 
-  for (const value of values) {
+  for (const candidate of candidates) {
     let result;
 
-    try { result = await chrome.runtime.sendMessage({ type: 'PINPOINT_DOM_TARGET', action: 'resolve', query: value, ...context }); }
-    catch { continue; }
+    try {
+      result = await chrome.runtime.sendMessage({
+        type: 'PINPOINT_DOM_TARGET',
+        action: 'resolve',
+        query: candidate.value,
+        context: candidate.context,
+        strictContext: !candidate.strong,
+        ...context,
+      });
+    } catch { continue; }
 
     if (!answer.isConnected || generations.get(answer) !== generation) return;
 
     if (!result?.ok || !isPageElementSource(result.source)) continue;
     const source = result.source;
-    const found = findNumberText(answer, value);
+    const found = findNumberText(answer, candidate.value);
 
     if (!found) continue;
     const rest = found.node.splitText(found.at);
-    rest.splitText(value.length);
+    rest.splitText(candidate.value.length);
     const mark = document.createElement('span');
     mark.className = 'num-cite';
     mark.tabIndex = 0;
     mark.setAttribute('role', 'button');
     mark.title = `回原页核对：${source.text}`;
-    mark.setAttribute('aria-label', `回原页定位 ${value}`);
+    mark.setAttribute('aria-label', `回原页定位 ${candidate.value}`);
     rest.replaceWith(mark);
     mark.append(rest);
 

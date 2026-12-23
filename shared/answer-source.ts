@@ -55,3 +55,83 @@ export function capturedExcerpt(match: NonNullable<ReturnType<typeof capturedCit
   try { const parsed = new URL(source.from); if (['http:', 'https:'].includes(parsed.protocol)) url = parsed.href; } catch {  }
   return { text: (start ? '…' : '') + prefix + (prefix.length < text.length ? '…' : ''), from: source.from, ...(url ? { url } : {}) };
 }
+
+export interface ProseCite {
+  raw: string;
+  start: number;
+  end: number;
+  source: string;
+  anchor: string;
+  label: string;
+  claim: string;
+}
+
+const CODE_OR_LINK_SPLIT = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
+const PROSE_CITE_RE = /<cite\s+([^>\n]+)>([^<\n]{1,120})<\/cite>/g;
+const OPEN_PROSE_CITE_TAIL_RE = /<cite\s+([^>\n]+)>([^<\n]{0,120})$/;
+const PARTIAL_CITE_TAIL_RE = /(?:<cite(?:\s[^>\n]*)?|<\/c(?:i(?:t(?:e)?)?)?)$/;
+
+function citeAttr(rawAttrs: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(rawAttrs);
+  const value = match?.[1]?.trim();
+  return value || undefined;
+}
+
+function surroundingSentence(text: string, start: number, end: number): string {
+  const left = text.slice(Math.max(0, start - 90), start);
+  const right = text.slice(end, Math.min(text.length, end + 90));
+  const leftCut = Math.max(left.lastIndexOf("\n"), left.lastIndexOf("。"), left.lastIndexOf("！"), left.lastIndexOf("？"));
+  const rightMatch = /[\n。！？]/.exec(right);
+  const head = leftCut >= 0 ? left.slice(leftCut + 1) : left;
+  const tail = rightMatch ? right.slice(0, rightMatch.index) : right;
+  return stripProseCites(`${head}${text.slice(start, end)}${tail}`).replace(/\s+/g, " ").trim().slice(0, 220);
+}
+
+export function extractProseCites(prose: string): ProseCite[] {
+  const out: ProseCite[] = [];
+  const parts = prose.split(CODE_OR_LINK_SPLIT);
+  let offset = 0;
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? "";
+    if (i % 2 === 0) {
+      for (const match of part.matchAll(PROSE_CITE_RE)) {
+        const rawAttrs = match[1] ?? "";
+        if (citeAttr(rawAttrs, "node")) continue;
+        const source = citeAttr(rawAttrs, "source");
+        const anchor = citeAttr(rawAttrs, "anchor");
+        const label = match[2] ?? "";
+        if (!source || !anchor || !label.trim()) continue;
+        const start = offset + match.index;
+        const end = start + match[0].length;
+        out.push({ raw: match[0], start, end, source, anchor, label, claim: surroundingSentence(prose, start, end) });
+      }
+    }
+    offset += part.length;
+  }
+
+  return out;
+}
+
+export function replaceProseCites(
+  prose: string,
+  render: (cite: { source: string; anchor: string; label: string }) => string,
+): string {
+  return prose.split(CODE_OR_LINK_SPLIT).map((part, i) => {
+    if (i % 2 === 1) return part;
+    const replaced = part.replace(PROSE_CITE_RE, (raw, rawAttrs: string, label: string) => {
+      if (citeAttr(rawAttrs, "node")) return raw;
+      const source = citeAttr(rawAttrs, "source");
+      const anchor = citeAttr(rawAttrs, "anchor");
+      if (!source || !anchor || !label.trim()) return label;
+      return render({ source, anchor, label });
+    });
+    return replaced
+      .replace(OPEN_PROSE_CITE_TAIL_RE, (raw, rawAttrs: string, partial: string) => (citeAttr(rawAttrs, "node") ? raw : partial))
+      .replace(PARTIAL_CITE_TAIL_RE, "");
+  }).join("");
+}
+
+export function stripProseCites(prose: string): string {
+  return replaceProseCites(prose, ({ label }) => label);
+}

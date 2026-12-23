@@ -1,4 +1,5 @@
-import { resolveDiagramCite, type AnswerSourceMap } from "../../../shared/answer-source.js";
+import { resolveDiagramCite, replaceProseCites, type AnswerSourceMap } from "../../../shared/answer-source.js";
+import { extractContextTokens, isStrongNumber } from "../../../shared/citation-match.js";
 import DOMPurify from "dompurify";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
@@ -7,7 +8,7 @@ import { splitCardActions } from "./turn-projection.js";
 import { type Block, type Card, type CardField, type CardInput, type Cell, type RowSource, type PendingComponent, appStreamProgress, digest, cardEvidence, cardFormulaAudit, cardSpans, evaluate, fillRefs, resolveProse, showFormula, showValue, splitAnswer } from "../../../shared/answer-cards.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citations.js";
-import { openCitedSource } from "./answer-sources.js";
+import { openCitedSource, peekCitedSource } from "./answer-sources.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 import { answerUiNet } from "./answer-ui-net.js";
 import { describeSavedToolCapabilities, inferSavedToolCapabilities, TOOL_PAGE_MESSAGE, siteOf, type SavedToolSurface, type ToolCaptionsReply, type ToolPageContent, type ToolPageSection } from "../../../shared/saved-tools.js";
@@ -374,17 +375,29 @@ export function renderAnswerHtml(text: string, renderProse: (markdown: string) =
   const nonce = crypto.randomUUID().replace(/-/g, "");
   const bold = (value: string, id: string) => `**bysref${nonce}x${encodeRefTokenId(id)}x${value}x${nonce}end**`;
   const ref = new RegExp(`bysref${nonce}x([0-9a-f]+)x([^<]*?)x${nonce}end`, "g");
-  const refs = (html: string) => html.replace(ref, (all, hexId: string, value: string) => {
-    const id = decodeRefTokenId(hexId);
-
-    return id && VALID_REF_ID.test(id) ? `<span data-gc-ref="${esc(id)}">${value}</span>` : all;
+  const proseCiteHtml: string[] = [];
+  const citeTokenRe = new RegExp(`byscite${nonce}x(\\d+)x${nonce}end`, "g");
+  const prepareProse = (prose: string) => replaceProseCites(resolveProse(prose, cards, bold), ({ source, anchor, label }) => {
+    const resolved = resolveDiagramCite({ source, anchor }, sources);
+    if (!resolved?.url || !resolved.anchor) return label;
+    const idx = proseCiteHtml.push(
+      `<span class="prose-cite" role="button" tabindex="0" data-cite-url="${esc(resolved.url)}" data-cite-anchor="${esc(resolved.anchor)}" data-cite-before="${esc(resolved.before ?? "")}" data-cite-near="${esc(resolved.near ?? "")}" title="${esc(`回原页核对：${resolved.text}`)}">${esc(label)}</span>`,
+    ) - 1;
+    return `byscite${nonce}x${idx}x${nonce}end`;
   });
+  const restoreTokens = (html: string) => html
+    .replace(ref, (all, hexId: string, value: string) => {
+      const id = decodeRefTokenId(hexId);
+
+      return id && VALID_REF_ID.test(id) ? `<span data-gc-ref="${esc(id)}">${value}</span>` : all;
+    })
+    .replace(citeTokenRe, (all, rawIdx: string) => proseCiteHtml[Number(rawIdx)] ?? all);
 
   const spans = cardSpans(text);
   let spanAt = 0;
 
   return parts.map((p) => {
-    if ("prose" in p) return p.prose.trim() ? refs(withMermaidDiagrams(resolveProse(p.prose, cards, bold), renderProse)) : "";
+    if ("prose" in p) return p.prose.trim() ? restoreTokens(withMermaidDiagrams(prepareProse(p.prose), renderProse)) : "";
     const span = spans[spanAt++];
 
     if (p.card) return cardHtml(p.card, sources);
@@ -953,7 +966,17 @@ async function linkRow(row: HTMLElement): Promise<void> {
   const context = await captureCitationContext({ tabId, url: tab.url });
 
   if (!context) return;
-  const result = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: row.dataset.gcFind, ...context }).catch(() => null);
+  const find = row.dataset.gcFind ?? "";
+  const rowText = (row.textContent ?? "").replace(find, " ");
+  const rowContext = extractContextTokens(rowText);
+  const result = await chrome.runtime.sendMessage({
+    type: "PINPOINT_DOM_TARGET",
+    action: "resolve",
+    query: find,
+    context: rowContext,
+    strictContext: !isStrongNumber(find),
+    ...context,
+  }).catch(() => null);
 
   if (!result?.ok || !isPageElementSource(result.source) || !row.isConnected) return;
   rowSources.set(row, { source: result.source, tabId });
@@ -1448,6 +1471,7 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
     if (el.dataset.gcVar !== undefined) setVar(el, Number.isFinite(Number(el.value)) && el.value.trim() !== "" ? Number(el.value) : Number(el.defaultValue));
     else if ((el.type === "checkbox" && el.closest(".gc-check")) || el.classList.contains("gc-text")) save(card);
   });
+  bindProseCites(root);
   root.addEventListener("click", async (event) => {
     const node = (event.target as Element).closest<SVGElement>(".gc-diagram [data-cited]");
 
@@ -1521,5 +1545,43 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
     const targetWindow = await targetWindowId();
 
     if (tab.windowId !== targetWindow || isPopout) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+  });
+}
+
+function proseCiteOf(el: Element | null) {
+  const cite = el?.closest<HTMLElement>(".prose-cite[data-cite-url][data-cite-anchor]");
+  if (!cite) return null;
+  const { citeUrl: url, citeAnchor: anchor, citeBefore: before = "", citeNear: near = "" } = cite.dataset;
+  return url && anchor ? { el: cite, url, anchor, before, near } : null;
+}
+
+function bindProseCites(root: HTMLElement): void {
+  root.addEventListener("mouseover", (event) => {
+    const hit = proseCiteOf(event.target as Element);
+    if (hit) peekCitedSource(hit);
+  });
+  root.addEventListener("mouseout", (event) => {
+    if (proseCiteOf(event.target as Element) && !proseCiteOf(event.relatedTarget as Element | null)) peekCitedSource(null);
+  });
+  root.addEventListener("focusin", (event) => {
+    const hit = proseCiteOf(event.target as Element);
+    if (hit) peekCitedSource(hit);
+  });
+  root.addEventListener("focusout", (event) => {
+    if (proseCiteOf(event.target as Element)) peekCitedSource(null);
+  });
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const hit = proseCiteOf(event.target as Element);
+    if (!hit) return;
+    event.preventDefault();
+    peekCitedSource(null);
+    void openCitedSource(hit.el, hit);
+  });
+  root.addEventListener("click", (event) => {
+    const hit = proseCiteOf(event.target as Element);
+    if (!hit) return;
+    peekCitedSource(null);
+    void openCitedSource(hit.el, hit);
   });
 }

@@ -1,4 +1,4 @@
-import { resolveDiagramCite, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
+import { resolveDiagramCite, stripProseCites, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
 
 export type RowSource = { tab: string; find: string };
 
@@ -532,7 +532,7 @@ export function splitAnswer(text: string): AnswerPart[] {
     at = span.end;
   }
 
-  if (at < text.length) parts.push({ prose: text.slice(at).replace(/(?:<(?:c(?:a(?:r(?:d)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|\{=[\w-]*)$/, "") });
+  if (at < text.length) parts.push({ prose: text.slice(at).replace(/(?:<(?:c(?:a(?:r(?:d)?)?|i(?:t(?:e(?:\s[^>\n]*)?)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|<\/c(?:i(?:t(?:e)?)?)?|\{=[\w-]*)$/, "") });
 
   return parts;
 }
@@ -662,10 +662,10 @@ export function calculationIssue(text: string): { evidence: string; correction: 
 }
 
 export function answerSpeech(text: string): string {
-  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=")) return text;
+  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return text;
   const parts = splitAnswer(text);
   const cards = parts.flatMap((p) => ("card" in p && p.card ? [p.card] : []));
-  const prose = parts.map((p) => ("prose" in p ? resolveProse(p.prose, cards) : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
+  const prose = parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards)) : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
 
   return prose || cards.map(card => {
     const results = card.formulas ? card.blocks.flatMap(block => block.kind === "stats" ? block.items.filter(stat => stat.computed !== undefined).map(stat => `${stat.label} ${stat.value}`) : []) : [];
@@ -680,7 +680,7 @@ export function diagramLabel(source: string, node: string): string {
 }
 
 export function answerMarkdown(text: string, sources?: AnswerSourceMap): string {
-  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=")) return text;
+  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return text;
   const parts = splitAnswer(text);
   const cards = parts.flatMap((p) => ("card" in p && p.card ? [p.card] : []));
   const values = new Map(cards.flatMap((c) => [...c.values]).reverse());
@@ -700,7 +700,7 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
     }
   }), c.source ? `来源：${c.source}` : ""].filter(Boolean).join("\n\n");
 
-  return parts.map((p) => ("prose" in p ? resolveProse(p.prose, cards) : p.card ? `\n\n${md(p.card)}\n\n` : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
+  return parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards)) : p.card ? `\n\n${md(p.card)}\n\n` : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export type CardPreview = { title: string; rows: Array<{ label: string; value?: string; tag?: string }>; more: number };

@@ -1527,7 +1527,7 @@ export interface ViewportSectionUpdate { source: PageElementSource; position: nu
 
 export type PageInteractionMessage =
   | { type: 'PINPOINT_DOM_TARGET'; action: 'identity'; tabId: number; url: string }
-  | { type: 'PINPOINT_DOM_TARGET'; action: 'resolve'; query: string; before?: string; near?: string; tabId: number; document: string; url: string }
+  | { type: 'PINPOINT_DOM_TARGET'; action: 'resolve'; query: string; before?: string; near?: string; context?: string[]; strictContext?: boolean; tabId: number; document: string; url: string }
   | { type: 'PINPOINT_DOM_TARGET'; action: 'reveal'; source: PageElementSource; tabId: number }
   | { type: 'PINPOINT_DOM_TARGET'; action: 'peek'; source: PageElementSource | null; tabId: number }
   | { type: 'VIEWPORT_ACTIVE_SECTION'; action: 'update'; source: PageElementSource; position: number; viewportHeight: number; index: number }
@@ -1580,10 +1580,15 @@ function isPinpointMessage(message: Partial<Extract<PageInteractionMessage, { ty
 
   if (message.action === 'identity') return typeof message.url === 'string' && message.url.length > 0 && message.url.length <= 4000;
 
-  return message.action === 'resolve' && token(message.document) && typeof message.url === 'string' && message.url.length <= 4000
+  if (message.action !== 'resolve') return false;
+  const validContext = message.context === undefined || (Array.isArray(message.context) && message.context.length <= 16 && message.context.every(item => typeof item === 'string' && item.length > 0 && item.length <= 40));
+  const validStrict = message.strictContext === undefined || typeof message.strictContext === 'boolean';
+
+  return token(message.document) && typeof message.url === 'string' && message.url.length <= 4000
     && typeof message.query === 'string' && message.query.length > 0 && message.query.length <= 200
     && (message.before === undefined || typeof message.before === 'string' && message.before.length <= 400)
-    && (message.near === undefined || typeof message.near === 'string' && message.near.length <= 400);
+    && (message.near === undefined || typeof message.near === 'string' && message.near.length <= 400)
+    && validContext && validStrict;
 }
 
 export function isPageInteractionMessage(value: unknown): value is PageInteractionMessage {
