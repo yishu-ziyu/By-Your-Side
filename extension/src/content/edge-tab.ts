@@ -78,7 +78,7 @@ const STYLE = `
   -webkit-font-smoothing:antialiased}
 :host([data-tone="warm"]) .root{--panel:oklch(0.980 0.0055 88);--ink:#141413;--ink2:#4a4944;--btn:rgb(20 20 19 / .07);--btnh:rgb(20 20 19 / .13)}
 @media (prefers-color-scheme:dark){
-  .root{--panel:#131924;--ink:#e6ecf5;--ink2:#a9b6ca;--btn:rgba(255,255,255,.09);--btnh:rgba(255,255,255,.17);--accent:#7aa2f7;--ok:#82b88e;--on-ok:#0f1c14;--warn:#e6a95c;--on-warn:#1d1b18;--err:#eb9284;--on-err:#1a0f0e;--objw:500;--hi:color-mix(in oklch,var(--ink2) 55%,#e6ecf5)}
+  .root{--panel:#141414;--ink:#ededed;--ink2:#b5b5b5;--btn:rgba(255,255,255,.09);--btnh:rgba(255,255,255,.17);--accent:#7aa2f7;--ok:#82b88e;--on-ok:#0f1c14;--warn:#e6a95c;--on-warn:#1d1b18;--err:#eb9284;--on-err:#1a0f0e;--objw:500;--hi:color-mix(in oklch,var(--ink2) 55%,#ededed)}
   :host([data-tone="warm"]) .root{--panel:#211f1b;--ink:#eee9df;--ink2:#bbb3a5;--accent:#d6aa83;--hi:color-mix(in oklch,var(--ink2) 55%,#eee9df)}
 }
 .root[hidden]{display:none}

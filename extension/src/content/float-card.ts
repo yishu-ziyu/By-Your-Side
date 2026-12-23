@@ -20,7 +20,7 @@ const STYLES = `
 }
 :host([data-tone="warm"]) { --fc-bg: oklch(0.980 0.0055 88); --fc-line: #e3dfd5; --fc-ink: #5f5e58; --fc-hover: #ebe7de; --fc-bubble: #3d3a33; }
 @media (prefers-color-scheme: dark) {
-  :host { --fc-bg: #131924; --fc-line: #2c3646; --fc-ink: #a9b6ca; --fc-hover: #1f2838; --fc-shadow: 0 12px 40px rgba(0, 0, 0, .5); --fc-bubble: #9fb3ff; --fc-bubble-ink: #131924; }
+  :host { --fc-bg: #141414; --fc-line: #333333; --fc-ink: #b5b5b5; --fc-hover: #262626; --fc-shadow: 0 12px 40px rgba(0, 0, 0, .5); --fc-bubble: #9fb3ff; --fc-bubble-ink: #141414; }
   :host([data-tone="warm"]) { --fc-bg: #211f1b; --fc-line: #484237; --fc-ink: #bbb3a5; --fc-hover: #2b2822; --fc-bubble: #eee9df; --fc-bubble-ink: #211f1b; }
 }
 * { box-sizing: border-box; }

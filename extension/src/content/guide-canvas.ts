@@ -41,13 +41,13 @@ export const GUIDE_CANVAS_STYLES = `
   }
   @media (prefers-color-scheme: dark) {
     :host {
-      --guide-ink: #1b2332;
-      --guide-fg: #e6ecf5;
+      --guide-ink: #1c1c1c;
+      --guide-fg: #ededed;
       --guide-border: rgba(255, 255, 255, .14);
       --guide-shadow: 0 0 0 1px rgba(255, 255, 255, .1), 0 14px 32px -8px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .25);
       --guide-pen: #7aa2f7;
       --guide-warn: #eb9284;
-      --guide-step-bg: #243044;
+      --guide-step-bg: #2a2a2a;
       --guide-spot-fill: rgb(0 0 0);
     }
   }

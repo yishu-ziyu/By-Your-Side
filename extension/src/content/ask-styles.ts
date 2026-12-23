@@ -61,15 +61,15 @@ export const PAPER_TOKENS = `
 @media (prefers-color-scheme: dark) {
   :host {
     color-scheme: dark;
-    --ink: #1b2332;
-    --ink-glass: rgba(25, 33, 47, .94);
-    --ink-raised: #141b27;
-    --ink-hover: #273247;
-    --ink-back-1: #161e2c;
-    --ink-back-2: #111824;
-    --ink-fg: #e8eef7;
-    --ink-fg-2: #a9b6ca;
-    --ink-mute: #8896ab;
+    --ink: #1c1c1c;
+    --ink-glass: rgba(28, 28, 28, .94);
+    --ink-raised: #141414;
+    --ink-hover: #303030;
+    --ink-back-1: #181818;
+    --ink-back-2: #121212;
+    --ink-fg: #ededed;
+    --ink-fg-2: #b5b5b5;
+    --ink-mute: #9c9c9c;
     --ink-rule: rgb(255 255 255 / .09);
     --ring: rgb(255 255 255 / .13);
     --specular: inset 0 1px 0 rgba(255, 255, 255, .08);
@@ -79,7 +79,7 @@ export const PAPER_TOKENS = `
     --spine: #82aaff;
     --bar-rest: color-mix(in srgb, var(--ink-mute) 28%, var(--ink-raised));
     --warn: #eb9284;
-    --crease-bg: #121927;
+    --crease-bg: #131313;
     --crease-shadow: inset 0 8px 16px -10px rgba(0, 0, 0, .7), inset 0 -8px 16px -10px rgba(0, 0, 0, .55);
     --shadow: 0 0 0 1px var(--ring), 0 26px 56px -12px rgba(0, 0, 0, .64), 0 6px 18px rgba(0, 0, 0, .36);
     --shadow-back: 0 0 0 1px var(--ring), 0 12px 26px rgba(0, 0, 0, .48);
