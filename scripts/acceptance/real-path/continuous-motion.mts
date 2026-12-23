@@ -53,9 +53,10 @@ try {
   }
   check("选中背景连续滑向依据", offset > 0 && offset < 26, halfway);
   const readSelected = async () => await rp.evaluate(panel, '({face:document.querySelector(".gen-card").dataset.face, transform:getComputedStyle(document.querySelector(".gc-faces"),"::before").transform, content:getComputedStyle(document.querySelector(".gc-faces"),"::before").content})') as { face: string; transform: string; content: string };
-  await until(async () => (await readSelected()).transform.includes("26") || undefined, 1_000, "滑动结束", 30).catch(() => undefined);
+  const settled = (transform: string) => Math.abs(Number(/matrix\((?:[^,]+,){4}\s*([^,]+)/.exec(transform)?.[1]) - 26) < 0.01;
+  await until(async () => settled((await readSelected()).transform) || undefined, 3_000, "滑动结束", 30).catch(() => undefined);
   const selected = await readSelected();
-  check("依据面有共享选中背景", selected.face === "evidence" && selected.content !== "none" && selected.transform.includes("26"), selected);
+  check("依据面有共享选中背景", selected.face === "evidence" && selected.content !== "none" && settled(selected.transform), selected);
   await tap('.gc-face[data-face="answer"]'); await sleep(30); await tap('.gc-face[data-face="evidence"]'); await sleep(230);
   check("快速切换保留依据", await rp.evaluate(panel, 'document.querySelector(".gen-card").dataset.face === "evidence"'), {});
   await rp.screenshot(panel, join(out, "2-evidence.png"));
