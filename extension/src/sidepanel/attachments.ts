@@ -1,6 +1,8 @@
 import { loadFileRead } from "../shared/file-read.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type ImageAttachment } from "../../../shared/protocol.js";
+import type { QuoteAttachment } from "../../../shared/quote.js";
+import { quoteTile, syncQuoteStrip } from "./quote-selection.js";
 import type { PagePick } from "../../../shared/page-pick.js";
 import { pickDetail } from "./page-pick.js";
 import { fileChip, fileMeta } from "./file-chip.js";
@@ -20,6 +22,9 @@ type SupportedImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif
 interface AttachmentsManagerOptions {
   composerEl: HTMLElement;
   stripEl: HTMLElement;
+  quoteStripEl: HTMLElement;
+  onQuoteOpen: (quote: QuoteAttachment) => void;
+  onQuoteKeydown: (event: KeyboardEvent) => void;
   inputEl: HTMLTextAreaElement;
   attachBtn: HTMLButtonElement;
   menuEl: HTMLElement;
@@ -49,6 +54,16 @@ interface FileItem {
   ready: Promise<void>;
   dom: AttachmentItem["dom"];
 }
+
+interface QuoteItem {
+  kind: "quote";
+  id: string;
+  name: string;
+  attachment: QuoteAttachment;
+  dom: { tile: HTMLElement };
+}
+
+type Item = AttachmentItem | FileItem | QuoteItem;
 
 interface AttachmentItem {
   kind: "image";
@@ -106,7 +121,7 @@ async function getImageDimensions(dataUrl: string): Promise<{ width: number; hei
 }
 
 export class AttachmentsManager {
-  private readonly itemsByScope = new Map<string, Array<AttachmentItem | FileItem>>();
+  private readonly itemsByScope = new Map<string, Item[]>();
   private scopeId = "default";
   private generation = 0;
 
@@ -116,9 +131,9 @@ export class AttachmentsManager {
     this.restore([], scope);
   }
 
-  private get items(): Array<AttachmentItem | FileItem> { return this.scopeItems(this.scopeId); }
-  private set items(items: Array<AttachmentItem | FileItem>) { this.itemsByScope.set(this.scopeId, items); }
-  private scopeItems(scope: string): Array<AttachmentItem | FileItem> {
+  private get items(): Item[] { return this.scopeItems(this.scopeId); }
+  private set items(items: Item[]) { this.itemsByScope.set(this.scopeId, items); }
+  private scopeItems(scope: string): Item[] {
     let items = this.itemsByScope.get(scope);
 
     if (!items) { items = []; this.itemsByScope.set(scope, items); }
@@ -130,7 +145,10 @@ export class AttachmentsManager {
     this.scopeId = scope;
     this.closeMenu();
     this.stripEl.replaceChildren();
-    this.items = (Array.isArray(attachments) ? attachments : []).filter(isAttachment).map((att): AttachmentItem | FileItem => {
+    this.quoteStripEl.replaceChildren();
+    this.items = (Array.isArray(attachments) ? attachments : []).filter(isAttachment).map((att): Item => {
+      if (att.type === "quote") return this.quoteItem(att, scope);
+
       if (att.type === "file") {
         const dom = this.createFileTileDom(att.id, att, scope);
         dom.tile.classList.add("complete");
@@ -155,6 +173,9 @@ export class AttachmentsManager {
   }
   private readonly composerEl: HTMLElement;
   private readonly stripEl: HTMLElement;
+  private readonly quoteStripEl: HTMLElement;
+  private readonly onQuoteOpen: (quote: QuoteAttachment) => void;
+  private readonly onQuoteKeydown: (event: KeyboardEvent) => void;
   private readonly inputEl: HTMLTextAreaElement;
   private readonly attachBtn: HTMLButtonElement;
   private readonly menuEl: HTMLElement;
@@ -166,6 +187,9 @@ export class AttachmentsManager {
   constructor(opts: AttachmentsManagerOptions) {
     this.composerEl = opts.composerEl;
     this.stripEl = opts.stripEl;
+    this.quoteStripEl = opts.quoteStripEl;
+    this.onQuoteOpen = opts.onQuoteOpen;
+    this.onQuoteKeydown = opts.onQuoteKeydown;
     this.inputEl = opts.inputEl;
     this.attachBtn = opts.attachBtn;
     this.menuEl = opts.menuEl;
@@ -650,6 +674,8 @@ export class AttachmentsManager {
   public getAttachments(scope = this.scopeId): Attachment[] {
     return this.scopeItems(scope).flatMap((item): Attachment[] => {
       if (item.kind === "file") return item.attachment ? [item.attachment] : [];
+
+      if (item.kind === "quote") return [item.attachment];
       const attachment: ImageAttachment = { type: "image", id: item.id, name: item.name, mimeType: item.mimeType, dataBase64: item.dataBase64 };
 
       if (item.note) attachment.note = item.note;
@@ -660,6 +686,48 @@ export class AttachmentsManager {
 
       return [attachment];
     });
+  }
+
+  public quotes(scope = this.scopeId): QuoteAttachment[] {
+    return this.scopeItems(scope).flatMap(item => item.kind === "quote" ? [item.attachment] : []);
+  }
+
+  public addQuote(quote: QuoteAttachment, scope = this.scopeId): void {
+    const items = this.scopeItems(scope);
+
+    const same = items.find(item => item.kind === "quote" && item.attachment.text === quote.text && item.attachment.before === quote.before);
+
+    if (same?.kind === "quote") return this.focusNote(same);
+
+    if (items.length >= ATTACHMENTS_MAX) {
+      this.onError?.(`一次最多带 ${ATTACHMENTS_MAX} 项，先去掉几项再引用。`);
+
+      return;
+    }
+    const added = this.quoteItem(quote, scope);
+    items.push(added);
+    this.updateVisibility(scope);
+    this.notifyDisplayChanged(scope);
+    this.focusNote(added);
+  }
+
+  private focusNote(item: QuoteItem): void {
+    item.dom.tile.querySelector("textarea")?.focus({ preventScroll: true });
+    this.quoteStripEl.scrollTop = item.dom.tile.offsetTop - this.quoteStripEl.offsetTop;
+  }
+
+  private quoteItem(quote: QuoteAttachment, scope: string): QuoteItem {
+    const tile = quoteTile(quote, {
+      jump: this.onQuoteOpen,
+      remove: () => { this.removeItem(quote.id, scope); this.inputEl.focus({ preventScroll: true }); },
+      write: (note) => { item.attachment = { ...quote, note }; this.updateVisibility(scope); },
+      keydown: this.onQuoteKeydown,
+    });
+    const item: QuoteItem = { kind: "quote", id: quote.id, name: quote.name, attachment: quote, dom: { tile } };
+
+    if (scope === this.scopeId) this.quoteStripEl.append(tile);
+
+    return item;
   }
 
   public hasPending(): boolean {
@@ -687,7 +755,7 @@ export class AttachmentsManager {
   public snapshot(scope = this.scopeId): AttachmentSnapshot[] {
     const picks = this.picks(scope);
 
-    return this.scopeItems(scope).map((item): AttachmentSnapshot => {
+    return this.scopeItems(scope).filter(item => item.kind !== "quote").map((item): AttachmentSnapshot => {
       if (item.kind === "image" && item.pick) {
         const number = picks.length > 1 ? `${picks.indexOf(item.pick) + 1}. ` : "";
 
@@ -727,7 +795,10 @@ export class AttachmentsManager {
   private updateVisibility(scope = this.scopeId): void {
     const items = this.scopeItems(scope);
 
-    if (scope === this.scopeId) this.stripEl.hidden = items.length === 0;
+    if (scope === this.scopeId) {
+      this.stripEl.hidden = items.every(item => item.kind === "quote");
+      syncQuoteStrip(this.quoteStripEl);
+    }
 
     if (this.onChanged) this.onChanged(items.length, scope);
   }

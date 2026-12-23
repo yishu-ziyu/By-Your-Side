@@ -44,6 +44,7 @@ import { VoiceIntentError } from "./voice-errors.js";
 import { TaskActionRejected } from "./task-dispatcher.js";
 import {isAttachment} from '../../shared/protocol.js';
 import {pickNotes} from '../../shared/page-pick.js';
+import {quoteNotes} from '../../shared/quote.js';
 import {pageRecoveryKey,attachmentRecoveryKey,recoveryPage} from './task-recovery.js';
 import {assertTaskStepExecution, nextStepIgnoringPlaceholder} from '../../shared/task-next-step.js';
 import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
@@ -284,14 +285,14 @@ export class BrowserAgentSession {
     return requirements?.length ? requirements : [this.activeGoal ?? ''];
   }
 
-  async routeTaskInput(text: string, tasks: readonly import('../../shared/task-record.js').TaskRecord[]): Promise<import('./task-routing.js').TaskRoutingStep[]> {
+  async routeTaskInput(text: string, tasks: readonly import('../../shared/task-record.js').TaskRecord[], whole = false): Promise<import('./task-routing.js').TaskRoutingStep[]> {
     const host = this.sideHost(), model = this.session?.model;
     if (!host || !model) throw new Error('模型暂不可用，未分派任务。');
     const { TASK_ROUTING_PROMPT, parseTaskRouting, taskInputClauses } = await import('./task-routing.js');
     return sideJudgment(host, model, {
       purpose: 'task_routing', systemPrompt: TASK_ROUTING_PROMPT,
-      content: JSON.stringify({ message: text, clauses: taskInputClauses(text), tasks: tasks.map(({ id, goal, state, revision }) => ({ id, goal: goal.slice(0,500), latestRequirement: goal.length > 500 ? goal.slice(-500) : undefined, state, revision })), recent: this.conversationSnapshot()?.conversationContext?.recentTurns.slice(-6) ?? [] }),
-      timeoutMs: 12_000, maxTokens: 1000, retry: 'format', parse: raw => parseTaskRouting(raw, tasks, text),
+      content: JSON.stringify({ message: text, clauses: taskInputClauses(text, whole), tasks: tasks.map(({ id, goal, state, revision }) => ({ id, goal: goal.slice(0,500), latestRequirement: goal.length > 500 ? goal.slice(-500) : undefined, state, revision })), recent: this.conversationSnapshot()?.conversationContext?.recentTurns.slice(-6) ?? [] }),
+      timeoutMs: 12_000, maxTokens: 1000, retry: 'format', parse: raw => parseTaskRouting(raw, tasks, text, whole),
     });
   }
 
@@ -1301,7 +1302,7 @@ if(required.includes(key))candidates.set(key,attachment);
         if (entry.type !== 'custom' || !['sideagent-recovery-attachments-v1', 'sideagent-task-acceptance-v1'].includes(entry.customType)) continue;
         const attachments = (entry.data as { attachments?: unknown } | undefined)?.attachments;
 
-        if (Array.isArray(attachments)) saved.push(...attachments.filter(isAttachment));
+        if (Array.isArray(attachments)) saved.push(...attachments.filter(isAttachment).filter(a => a.type !== "quote"));
       }
 
       const byId = new Map([...saved, ...this.attachedFiles].map(a => [a.id, a] as const));
@@ -1311,7 +1312,9 @@ if(required.includes(key))candidates.set(key,attachment);
     return this.attachedFiles;
   }
 
-  private rememberAttachments(attachments?: Attachment[]): void {
+  private rememberAttachments(sent?: Attachment[]): void {
+    const attachments = sent?.filter(a => a.type !== "quote");
+
     if (attachments?.length) this.attachedFiles = [...this.attachedFiles.filter(a => !attachments.some(b => b.id === a.id)), ...attachments].slice(-16);
   }
 
@@ -2858,7 +2861,8 @@ return;}
       "Current page references must come from this fresh observation. A failed obsolete method does not erase a user goal. Verify the requested state before final delivery.",
     ].join("\n");
 
-    const prompt = `${withPageContext(continuation, context)}${mentioned}\n\n${freshPageObservationText(context, clipped)}`;
+    const quoted = quoteNotes((attachments ?? []).filter(a => a.type === "quote"));
+    const prompt = `${withPageContext(continuation, context)}${quoted}${mentioned}\n\n${freshPageObservationText(context, clipped)}`;
     this.requestStartedAt = Date.now();
     this.goalLedger.beginRequest(context);
     this.goalLedger.record("page_at_start", freshPageObservationText(context, clipped));
@@ -4370,7 +4374,7 @@ function withAttachments(text: string, attachments: Attachment[] | undefined, se
   const unseen = images && !seesImages ? `\n[The user attached ${images} image(s), but the current model cannot see images, so they were not sent. Tell the user you cannot see them and suggest switching to a model that reads images.]` : "";
   const named = images && seesImages ? `\n[Attached image(s), in the order sent: ${imageNames.map(name => JSON.stringify(name)).join(", ")}. They are already in this message; read_attachment with one of these names returns that original again.]` : "";
 
-  return withAttachedFiles(withCircleNotes(text, attachments), attachments, seesImages) + unseen + named + pickedParts(attachments, seesImages);
+  return withAttachedFiles(withCircleNotes(text, attachments), attachments, seesImages) + unseen + named + pickedParts(attachments, seesImages) + quoteNotes((attachments ?? []).filter(a => a.type === "quote"));
 }
 
 function pickedParts(attachments: Attachment[] | undefined, seesImages: boolean): string {

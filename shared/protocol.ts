@@ -4,6 +4,7 @@ import { isNudgeClientMessage, isNudgeResult, type NudgeClientMessage, type Nudg
 import { isBrowseHabitClientMessage, isBrowseHabitResult, type BrowseHabitClientMessage, type BrowseHabitResult } from "./browse-habits.js";
 import { isPagePointClientMessage, isPagePointEvent, type PagePointClientMessage, type PagePointEvent } from "./page-point.js";
 import { isPagePick, type PagePick } from "./page-pick.js";
+import { isQuoteAttachment, type QuoteAttachment } from "./quote.js";
 import { isExecutionFeedback } from "./execution-feedback.js";
 
 import { isMemoryEntry, isMemoryScope, MEMORY_TEXT_MAX, isStoredMemoryEntry, normalizeMemoryHostname, upgradeMemoryEntry, validMemoryId, validMemoryText, validMemoryVersion, type MemoryEntry, type MemoryScope } from "./memory.js";
@@ -116,7 +117,7 @@ export interface FileAttachment {
   note?: string;
 }
 
-export type Attachment = ImageAttachment | FileAttachment;
+export type Attachment = ImageAttachment | FileAttachment | QuoteAttachment;
 
 function isFileAttachment(a: Record<string, unknown>): boolean {
   if (typeof a.name !== "string" || !a.name || a.name.length > 256) return false;
@@ -159,6 +160,8 @@ export function isAttachment(v: unknown): v is Attachment {
   if (typeof a.id !== "string" || !a.id || a.id.length > 128) return false;
 
   if (a.type === "file") return isFileAttachment(a);
+
+  if (a.type === "quote") return isQuoteAttachment(a);
 
   if (a.type !== "image") return false;
 
