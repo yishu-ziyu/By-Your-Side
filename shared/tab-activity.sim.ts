@@ -97,6 +97,17 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
     assert.equal(refill(), false, "the user was on the page when the field changed");
   });
 
+  it("credits a form submit to the user when the user has just acted, even while the assistant is busy elsewhere", () => {
+    let now = 60_000;
+    const engine = new TabActivityEngine(() => now);
+    engine.setConversationRun("c1", "run-1", 7);
+    engine.observeTabUrl(7, "https://shop.example/", { via: "load" });
+    engine.beginLease(7, { id: "scroll", kind: "effect" });
+    engine.ingestPageEvent(7, { kind: "pointerdown", x: 40, y: 60, wallTime: now });
+    now += 20;
+    assert.equal(engine.ingestPageEvent(7, { kind: "submit_intent", via: "form", hadContent: true, wallTime: now }).attributed, "user");
+  });
+
   it("promotes pending route change when user gesture arrives within 150ms MV3 race window", () => {
     let now = 20_000;
     const engine = new TabActivityEngine(() => now);
