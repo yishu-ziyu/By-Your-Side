@@ -1,6 +1,6 @@
 import type { VoiceTimingPoint } from '../../../shared/voice.js';
 
-// The WebRTC data channel can be open while the mic or the return audio is silent.
+// WHY: The WebRTC data channel can be open while the mic or the return audio is silent.
 // Track only the first exchange. Silence by itself is never a reason to end a call.
 interface AudioSenderStats {
   getStats(): Promise<{forEach(fn:(row:{type:string;kind?:string;packetsSent?:number})=>void):void}>;
@@ -65,6 +65,6 @@ export class LiveFirstResponse {
         }
         this.firstPackets = row.packetsSent;
       });
-    } catch { /* Stats are optional; don't treat missing measurements as a network error. */ }
+    } catch { /* WHY: Stats are optional; don't treat missing measurements as a network error. */ }
   }
 }
