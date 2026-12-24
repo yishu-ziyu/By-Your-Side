@@ -40,7 +40,7 @@ import { installPttCapsule } from "./ptt-capsule.js";
 import { readVoiceDictationKey } from "../shared/dictation-config.js";
 import { createVoiceCaptureSink } from "../shared/trace-store.js";
 import { pttTimingLine, voiceCaptureDayKey } from "../../../shared/voice-capture-core.js";
-import { installReinject } from "./reinject.js";
+import { injectPageScripts, installReinject } from "./reinject.js";
 import { installCursorSpots } from "./cursor-spot.js";
 import { createPttVoice } from "./ptt-voice.js";
 import { LEAD_SESSION_ID, isLeadSession, normalizeSessionId, validConversationId } from "../../../shared/protocol.js";
@@ -768,10 +768,12 @@ chrome.commands?.onCommand.addListener((command) => {
 
  if (command === "ask-selection") {
   void activeTargetTabs().then((tabs) => {
-   const tab = tabs[0];
+   const tabId = tabs[0]?.id;
 
-   if (!tab?.id) return;
-   void chrome.tabs.sendMessage(tab.id, { type: "ask-hotkey" }).catch(() => {});
+   if (!tabId) return;
+   const ask = () => chrome.tabs.sendMessage(tabId, { type: "ask-hotkey" });
+   // WHY: Chrome holds the page scripts back until the page has finished loading, so on a slow page the shortcut did nothing.
+   void ask().catch(() => injectPageScripts(tabId, true).then(ask)).catch(() => {});
   });
  }
 });
