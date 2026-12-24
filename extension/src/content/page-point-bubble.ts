@@ -31,7 +31,13 @@ export const BUBBLE_STYLES = `
 .bubble .send { flex: none; width: 26px; padding: 0; border-radius: 50%; background: var(--ink-fg); color: var(--ink); } .bubble .send:hover { background: var(--ink-fg); color: var(--ink); } .bubble .send:disabled { opacity: .3; cursor: default; } .bubble .close { width: 26px; padding: 0; }
 .bubble:has(.out, .acts) { width: min(348px, calc(100vw - 20px)); }
 .out .chart { line-height: 1.45; } .out .plot { padding-bottom: 8px; height: 166px; }
-.busy .editor { color: var(--ink-mute); }
+.elapsed { display: none; flex: none; color: var(--ink-mute); font-size: var(--t-tiny); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.busy .editor, .busy .close { display: none; }
+.busy .row { align-items: center; justify-content: flex-end; gap: 6px; padding: 6px 6px 6px 8px; }
+.bubble.busy:not(:has(.out)) { display: flex; align-items: center; min-width: 0; }
+.bubble.busy:not(:has(.out)) .status { padding: 0 4px 0 14px; white-space: nowrap; }
+.bubble.busy:not(:has(.out)) .elapsed:not(:empty) { display: inline; }
+.bubble.busy:has(.out) .row { padding: 4px 8px 8px 14px; }
 @keyframes bb-in { from { opacity: 0; } } @keyframes bb-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .bubble { transition: none; animation: none; } .status::before { animation: none; } }
 `;
@@ -83,6 +89,7 @@ interface BubbleHooks {
 export class PointBubble {
   private readonly el = document.createElement("div");
   private readonly editor = document.createElement("div");
+  private readonly elapsed = document.createElement("span");
   private readonly send = document.createElement("button");
   private readonly closer = document.createElement("button");
   private readonly head = document.createElement("div");
@@ -97,6 +104,8 @@ export class PointBubble {
   private away = false;
   private spot = "";
   private trailing = false;
+  private startedAt = 0;
+  private clock: ReturnType<typeof setInterval> | undefined;
   private hint = "点一下网页内容，说说怎么处理";
 
   constructor(private readonly root: ShadowRoot, private readonly hooks: BubbleHooks) {
@@ -106,6 +115,8 @@ export class PointBubble {
     this.editor.contentEditable = "plaintext-only";
     this.editor.setAttribute("role", "textbox");
     this.editor.setAttribute("aria-label", "说说怎么处理选中的内容");
+    this.elapsed.className = "elapsed";
+    this.elapsed.setAttribute("aria-hidden", "true");
     this.send.type = this.closer.type = "button";
     this.send.className = "send";
     this.closer.className = "close";
@@ -114,7 +125,7 @@ export class PointBubble {
     this.closer.setAttribute("aria-label", "关闭");
     const row = document.createElement("div");
     row.className = "row";
-    row.append(this.editor, this.closer, this.send);
+    row.append(this.editor, this.elapsed, this.closer, this.send);
     this.el.append(this.head, row);
     root.append(this.el);
     this.editor.addEventListener("input", () => { this.keepCaret(); this.reconcile(); this.refresh(); });
@@ -165,7 +176,10 @@ export class PointBubble {
       ["above", clampX(px), r.y - h - GAP],
       ["left", r.x - w - GAP, clampY(near ? near.y - 16 : r.y)],
     ];
-    const chosen = options.find(([name, x, y]) => name === this.spot && fits(x, y)) ?? options.find(([, x, y]) => fits(x, y)) ?? ["over", clampX((near?.x ?? r.x) + 14), clampY((near?.y ?? r.y) + 18)] as [string, number, number];
+    const over: [string, number, number] = this.busy
+      ? ["over", clampX(r.x + r.width - w), Math.max(MARGIN, innerHeight - h - MARGIN)]
+      : ["over", clampX((near?.x ?? r.x) + 14), clampY((near?.y ?? r.y) + 18)];
+    const chosen = options.find(([name, x, y]) => name === this.spot && fits(x, y)) ?? options.find(([, x, y]) => fits(x, y)) ?? over;
     this.spot = chosen[0];
     const next = `translate(${Math.round(chosen[1])}px, ${Math.round(chosen[2])}px)`;
     if (this.el.style.transform !== next) this.el.style.transform = next;
@@ -253,7 +267,30 @@ export class PointBubble {
     this.busy = busy;
     this.el.classList.toggle("busy", busy);
     this.editor.contentEditable = busy ? "false" : "plaintext-only";
+    clearInterval(this.clock);
+    this.clock = undefined;
+
+    if (busy) {
+      this.startedAt = Date.now();
+      this.elapsed.textContent = "";
+      this.clock = setInterval(() => this.tick(), 1_000);
+    } else {
+      this.startedAt = 0;
+      this.elapsed.textContent = "";
+    }
+
     this.refresh();
+  }
+
+  destroy(): void {
+    clearInterval(this.clock);
+    this.clock = undefined;
+  }
+
+  private tick(): void {
+    const seconds = Math.floor((Date.now() - this.startedAt) / 1_000);
+
+    if (seconds > 0) this.elapsed.textContent = `${seconds} 秒`;
   }
 
   // WHY: keep existing scrollable nodes mounted in place so streaming updates and finish transitions do not reset scrollTop or cancel scrollbar dragging.

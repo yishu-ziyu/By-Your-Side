@@ -17,7 +17,7 @@ import { realtimeBrowserError, REALTIME_FILL_READBACK_TIMEOUT_MS, type RealtimeF
 import { classifyDirectExecutionFeedback, type ExecutionFeedback } from '../../shared/execution-feedback.js';
 import { isPageTextEvidence } from '../../shared/page-text-evidence.js';
 import { isTransientModelError } from "../../shared/provider-busy.js";
-import { providerConcurrency } from "../../shared/model-capabilities.js";
+import { hedgeAfter, providerConcurrency } from "../../shared/model-capabilities.js";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { elementText, redactObservedText } from './task-evidence.js';
 import { translationPrompt, isUntranslatedSentence, isProviderThrottle, salvageTranslations, needsTranslation, translationModelBlocks, restoreTranslationWhitespace, translateWithMemory, type TranslateMeta } from "./page-translation.js";
@@ -25,6 +25,7 @@ import type { TranslationBlock, TranslationReceipt, TranslationRequest, Translat
 import { readingContext, readingHandoffContext, isReadingTranslation, READING_ACT_MARKER, READING_ANSWER_LIMIT, READING_KINDS, READING_KIND_SELECTION_LIMIT, type ReadingKind, type ReadingTranscript } from "../../shared/reading.js";
 import { pointReplyEnded, pointReplyStrays, type PointAsk } from "../../shared/page-point.js";
 import { PAGE_POINT_PROMPT } from "./page-point.js";
+import { racePointLanes, type PointLane } from "./point-race.js";
 import {createTaskResultsTool} from "./task-results.js";
 import { AUTO_RESULT_ID_PREFIX, normalizeResultTarget, RESULT_OBSERVATION_TEXT_MAX, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration} from "../../shared/task-results.js";
 import {deliveryTextWithNote, isTaskProgressSnapshot} from "../../shared/voice.js";
@@ -184,9 +185,9 @@ const OPEN_INTENT = /打开|开一下|\bopen\b|go to|带我去|给我看/i;
 
 const RESULT_TEXT_MAX = 500;
 
-const FIRST_TEXT_MS = 10_000;
+const POINT_MAIN_JOINS_MS = 3_000;
 
-const SECOND_TEXT_MS = 15_000;
+const POINT_BACKUP_JOINS_MS = 8_000;
 
 const PRE_OBSERVATION_TIMEOUT_MS = 4_000;
 
@@ -309,35 +310,71 @@ export class BrowserAgentSession {
     return learnDemonstration(host, model, demonstration, options);
   }
 
-  async answerPagePoint(ask: PointAsk, signal: AbortSignal, onText: (text: string) => void, onRestart: () => void): Promise<string> {
-    const fast = this.modelRuntime?.fastModel?.(), main = this.session?.model;
-    const sees = (m: typeof main) => !!m?.input?.includes("image");
-    const candidates = [fast, main].filter((m): m is NonNullable<typeof main> => !!m);
-    const model = (ask.images.length ? candidates.find(sees) : undefined) ?? candidates[0];
+  async answerPagePoint(ask: PointAsk, signal: AbortSignal, onText: (text: string) => void, onRestart: () => void, onJoin?: () => void): Promise<string> {
+    const main = this.session?.model, fast = this.modelRuntime?.fastModel?.(), backup = this.modelRuntime?.backupModel?.();
+    type PointModel = NonNullable<typeof main>;
+    const sees = (m: PointModel) => m.input.includes("image");
+    const same = (a: PointModel, b: PointModel) => a.provider === b.provider && a.id === b.id;
+    // WHY: a model that cannot see tends to answer about a picture anyway, so it only goes first when every part has text and no media.
+    const needsEyes = ask.images.length > 0 && ask.picks.some(pick => !pick.text.trim() || !!pick.media?.length);
+    const first = fast && !(needsEyes && !sees(fast) && main && sees(main)) ? fast : main;
 
-    if (!model || !this.modelRuntime) throw new Error("请先连接模型后再试。");
-    const quick = lowestEffort(model, this.sideRejected);
-    // WHY: about one request in thirty sits silent for most of a minute, and a second try answers in the usual two seconds.
-    let reply = await this.streamPagePoint(model, sees(model), quick, ask, signal, onText, FIRST_TEXT_MS);
-    if (reply === undefined) reply = await this.streamPagePoint(model, sees(model), quick, ask, signal, onText, SECOND_TEXT_MS);
-    if (reply === undefined) throw new SideCallError("timeout");
+    if (!first || !this.modelRuntime) throw new Error("请先连接模型后再试。");
+    const order: PointModel[] = [first];
 
+    if (main && !same(main, first)) order.push(main);
+    const second = backup && !order.some(m => same(m, backup)) && (!ask.images.length || sees(backup)) ? backup : undefined;
+
+    if (second) order.push(second);
+    else if (main && hedgeAfter(main) !== 0) order.push(main);
+
+    const lanes: PointLane[] = order.map((model, index) => ({
+      waitMs: index === 0 ? 0 : main && same(model, main) && !same(model, first) ? POINT_MAIN_JOINS_MS : POINT_BACKUP_JOINS_MS,
+      run: async (laneSignal, text) => {
+        let wrote = false;
+        const once = () => this.streamPagePoint(model, {
+          seesImages: sees(model),
+          mayLook: !sees(model) && order.slice(index + 1).some(sees),
+          effort: lowestEffort(model, this.sideRejected),
+        }, ask, laneSignal, next => { wrote = true; text(next); });
+
+        // WHY: with no other model to take over, one dropped connection would otherwise end the whole request.
+        try { return await once(); } catch (error) {
+          if (order.length > 1 || wrote || laneSignal.aborted) throw error;
+
+          return once();
+        }
+      },
+    }));
+
+    const reply = await racePointLanes(lanes, signal, { onText, onRestart, onJoin: () => onJoin?.() });
     if (reply) return reply;
+
     onRestart();
-    const steady = await this.streamPagePoint(model, sees(model), thinkingChoice(model)?.levels.find(level => level !== "off") ?? quick, ask, signal, onText);
+    const retryModel = (ask.images.length ? order.find(sees) : undefined) ?? main ?? first;
+    const quick = lowestEffort(retryModel, this.sideRejected);
+    const steady = await this.streamPagePoint(retryModel, {
+      seesImages: sees(retryModel),
+      mayLook: false,
+      effort: thinkingChoice(retryModel)?.levels.find(level => level !== "off") ?? quick,
+    }, ask, signal, onText);
 
     if (!steady) throw new SideCallError("bad_format");
 
     return steady;
   }
 
-  private async streamPagePoint(model: NonNullable<AgentLoop["model"]>, seesImages: boolean, effort: ReturnType<typeof lowestEffort>, ask: PointAsk, outer: AbortSignal, onText: (text: string) => void, firstTextMs?: number): Promise<string | null | undefined> {
+  private async streamPagePoint(model: NonNullable<AgentLoop["model"]>, options: { seesImages: boolean; mayLook: boolean; effort: ReturnType<typeof lowestEffort> }, ask: PointAsk, outer: AbortSignal, onText: (text: string) => void): Promise<string | null> {
+    const { seesImages, mayLook, effort } = options;
     const started = Date.now();
     const sessionId = `point-${randomUUID()}`;
     const enough = new AbortController();
     const signal = AbortSignal.any([outer, enough.signal]);
     const formFields = ask.slots.filter(slot => slot.kind !== "text");
     const pageBlocks = ask.slots.filter(slot => slot.kind === "text");
+    const visionNote = mayLook
+      ? "你看不到画面。必须看画面才能处理时，只输出 @@look 和 @@end。"
+      : "当前模型看不了图片。问题要靠画面才能答时，直说看不了图，请用户换一个能看图的模型。";
     const material = JSON.stringify({
       request: ask.question,
       page: { title: ask.title, url: ask.url },
@@ -345,10 +382,15 @@ export class BrowserAgentSession {
       ...(formFields.length ? { form_fields: formFields } : {}),
       ...(pageBlocks.length ? { page_blocks: pageBlocks } : {}),
       ...(ask.history.length ? { earlier: ask.history } : {}),
-      ...(ask.images.length && !seesImages ? { note: "当前模型看不了图片。问题要靠画面才能答时，直说看不了图，请用户换一个能看图的模型。" } : {}),
+      ...(ask.images.length && !seesImages ? { note: visionNote } : {}),
     });
-    let text = "", firstMs = 0, outcome = "no_end";
-    const silent = firstTextMs ? setTimeout(() => { outcome = "silent"; enough.abort(); }, firstTextMs) : undefined;
+    let text = "", firstEventMs = 0, firstMs = 0, outcome = "no_end";
+    const abortedOutcome = (): string | null => {
+      if (outer.reason === "lost") { outcome = "lost"; return null; }
+      if (outer.reason === "pass") { outcome = pointReplyStrays(text) ? "strayed" : "look"; return null; }
+      outcome = "cancelled";
+      throw new SideCallError("cancelled");
+    };
 
     try {
       const stream = this.modelRuntime!.streamSimple(model, {
@@ -357,35 +399,36 @@ export class BrowserAgentSession {
           { type: "text", text: material },
           ...(seesImages ? ask.images.flatMap(image => [{ type: "text" as const, text: `第 ${image.number} 处的画面：` }, { type: "image" as const, data: image.dataBase64, mimeType: image.mimeType }]) : []),
         ] }],
-      }, forJob("page_point", { signal, maxTokens: 3000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === "off" ? {} : { reasoning: effort }) }));
+      }, forJob("page_point", { signal, maxTokens: 8000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === "off" ? {} : { reasoning: effort }) }));
 
       for await (const event of stream) {
-        if (outer.aborted) throw new SideCallError("cancelled");
+        if (outer.aborted) return abortedOutcome();
+        if (event.type !== "start") firstEventMs ||= Date.now() - started;
         if (event.type !== "text_delta") continue;
         firstMs ||= Date.now() - started;
-        clearTimeout(silent);
         text += event.delta;
 
         if (pointReplyStrays(text)) { outcome = "strayed"; return null; }
         onText(text);
+        if (outer.aborted) return abortedOutcome();
 
         if (pointReplyEnded(text)) { outcome = "done"; return text; }
       }
 
+      if (outer.aborted) return abortedOutcome();
       const result = await stream.result();
+      if (outer.aborted) return abortedOutcome();
 
-      if (outcome === "silent" && !outer.aborted) return undefined;
-
-      if (result.stopReason === "error" || result.stopReason === "aborted") { outcome = "failed"; throw new SideCallError(outer.aborted ? "cancelled" : "provider_error"); }
+      if (result.stopReason === "error" || result.stopReason === "aborted") { outcome = "failed"; throw new SideCallError("provider_error"); }
 
       return null;
     } catch (error) {
-      if (outcome === "silent" && !outer.aborted) return undefined;
+      if (outer.aborted) return abortedOutcome();
+      outcome = "failed";
       throw error;
     } finally {
-      clearTimeout(silent);
       enough.abort();
-      this.runTrace.record("page_point", { model: `${model.provider}/${model.id}`, effort, outcome, picks: ask.picks.length, slots: ask.slots.length, images: seesImages ? ask.images.length : 0, firstMs, ms: Date.now() - started, chars: text.length });
+      this.runTrace.record("page_point", { model: `${model.provider}/${model.id}`, effort, outcome, picks: ask.picks.length, slots: ask.slots.length, images: seesImages ? ask.images.length : 0, firstEventMs, firstMs, ms: Date.now() - started, chars: text.length });
     }
   }
 
