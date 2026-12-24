@@ -195,6 +195,7 @@ function assertBounded(data: ElementsPage): ElementsPage {
 
 async function readInDocument(tabId: number, member: string, css: string, limit: number): Promise<{ data: ElementsPage; documentId?: string }> {
   const results = await chrome.scripting.executeScript({
+    injectImmediately: true,
     target: { tabId },
     world: "ISOLATED",
     func: readElementsInPage,

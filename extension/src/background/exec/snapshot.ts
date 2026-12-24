@@ -83,7 +83,7 @@ export async function snapshot(
     const [currentDoc, currentTab, viewport] = await Promise.all([
       readCurrentDocument(tabId),
       chrome.tabs.get(tabId),
-      chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: readDecisionViewport }),
+      chrome.scripting.executeScript({ injectImmediately: true, target: { tabId }, world: 'ISOLATED', func: readDecisionViewport }),
     ]);
 
     if (!currentDoc?.documentId || active.page.documentId !== currentDoc.documentId || active.page.url !== currentTab.url || viewport[0]?.documentId !== currentDoc.documentId) {
@@ -186,7 +186,7 @@ export async function snapshot(
 
   if(!captured.documentId||!value.url||!controls)throw new Error('DECISION_UNSUPPORTED: 缺少文档身份或结构化控件。');
   const gridLink=await locateVoiceGridLink(tabId,params.voiceGrid);
-  const viewport=await chrome.scripting.executeScript({target:{tabId},world:'ISOLATED',func:readDecisionViewport});
+  const viewport=await chrome.scripting.executeScript({injectImmediately:true,target:{tabId},world:'ISOLATED',func:readDecisionViewport});
 
   if(viewport[0]?.documentId!==captured.documentId)throw new Error('DECISION_STALE: 页面在观察期间变化。');
   const tabs=(await listTabs(sessionId)).tabs.filter(t=>!t.url.startsWith(chrome.runtime.getURL('')));
@@ -665,12 +665,14 @@ function withoutSecretText(nodes: readonly AxNodeLite[], secret: ReadonlySet<num
 
 async function domSnapshot(tabId: number, scope: "full_page" | "viewport"): Promise<{ text: string }> {
   await chrome.scripting.executeScript({
+    injectImmediately: true,
     target: { tabId },
     files: ["content-snapshot.js"],
     world: "ISOLATED",
   });
 
   const results = await chrome.scripting.executeScript({
+    injectImmediately: true,
     target: { tabId },
     world: "ISOLATED",
     func: (s: string) => {

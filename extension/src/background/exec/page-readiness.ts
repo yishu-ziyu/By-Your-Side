@@ -13,9 +13,9 @@ export interface PageReadiness {
   download?:NavigationDownload;
 }
 
-async function probeDocument(tabId:number):Promise<{doc:{documentId:string;url:string;readyState:DocumentReadyState}|null;error?:string}> {
+async function probeDocument(tabId:number):Promise<{doc:{documentId:string;url:string;readyState:DocumentReadyState;size:number}|null;error?:string}> {
   try {
-    const [frame]=await chrome.scripting.executeScript({target:{tabId},injectImmediately:true,world:'ISOLATED',func:()=>({url:location.href,readyState:document.readyState})});
+    const [frame]=await chrome.scripting.executeScript({target:{tabId},injectImmediately:true,world:'ISOLATED',func:()=>({url:location.href,readyState:document.readyState,size:document.body?.getElementsByTagName('*').length??0})});
 
     return {doc:frame?.documentId&&frame.result?{documentId:frame.documentId,...frame.result}:null};
   } catch (error) { return {doc:null,error:error instanceof Error?error.message:String(error)}; }
@@ -209,6 +209,8 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
   },timeoutMs);});
 
   const poll=async():Promise<PageReadiness>=>{
+    let seen='',since=Date.now();
+
     while(!stopped){
       const probe=await probeDocument(tabId);
       const first=probe.doc;
@@ -222,6 +224,12 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
 
         if(tab&&tab.status==='complete'&&!tab.pendingUrl&&(!requested||sameUrl(tab.url,requested)))return {readiness:'error_page',waitMs:Date.now()-started};
       }
+
+      // WHY: one script that never answers keeps the whole document "loading" long after its content is on screen and usable.
+      const now=first&&first.documentId!==previousDocumentId&&first.size?`${first.documentId}:${first.size}`:'';
+
+      if(now!==seen){seen=now;since=Date.now();}
+      else if(now&&first!.readyState==='loading'&&Date.now()-since>=LOADING_STILL_MS)return {readiness:'timeout',documentId:first!.documentId,waitMs:Date.now()-started};
 
       if(first&&first.documentId!==previousDocumentId&&first.url!=='about:blank'&&first.readyState!=='loading'){
         const second=await readCurrentDocument(tabId);
@@ -267,11 +275,12 @@ if(onTab)chrome.tabs.onUpdated.removeListener(onTab);}
 }
 
 const DOM_QUIET_MS=400;
+const LOADING_STILL_MS=4000;
 
 const DOM_QUIET_BOUND_MS=3000;
 
 export function settlesContent(readiness:PageReadinessValue|undefined):boolean {
-  return readiness==='interactive'||readiness==='complete'||readiness==='timeout';
+  return readiness==='interactive'||readiness==='complete';
 }
 
 export async function waitForQuietDom(tabId:number):Promise<number> {

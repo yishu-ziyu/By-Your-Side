@@ -177,6 +177,7 @@ export async function ensureDomOps(tabId: number, beforeDispatch?: DispatchGuard
   await guard?.();
   guard?.checkNow?.();
   await chrome.scripting.executeScript({
+    injectImmediately: true,
     target: { tabId },
     files: ["content-domops.js"],
     world: "ISOLATED",
@@ -189,6 +190,7 @@ export async function ensureCursor(tabId: number, beforeDispatch?: DispatchGuard
   await guard?.();
   guard?.checkNow?.();
   await chrome.scripting.executeScript({
+    injectImmediately: true,
     target: { tabId },
     files: ["content-cursor.js"],
     world: "ISOLATED",
@@ -256,6 +258,7 @@ export async function readDom<Args extends unknown[], Result>(
 
   try {
     const results = await chrome.scripting.executeScript<Args, Result>({
+      injectImmediately: true,
       target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
       world: "ISOLATED",
       func,
@@ -289,6 +292,7 @@ export async function callDom<Args extends unknown[], Result>(
   (writeGuard ?? readGuard)?.checkNow?.();
   writeGuard?.noteEffect();
   const results = await chrome.scripting.executeScript<Args, Result>({
+    injectImmediately: true,
     target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
     world: "ISOLATED",
     func,
