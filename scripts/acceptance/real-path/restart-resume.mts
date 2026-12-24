@@ -19,7 +19,7 @@ const site = createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8"><title>提交练习</title>
-<body><button id="submit" type="button">提交</button><p id="n">0</p>
+<body><button id="submit" type="button">记一次</button><p id="n">0</p>
 <script>document.querySelector("#submit").onclick=()=>fetch("/hit",{method:"POST"}).then(r=>r.text()).then(t=>{document.querySelector("#n").textContent=t})</script>`);
 });
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
@@ -27,7 +27,7 @@ await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
 const answer = { text: ANSWER, delayMs: 30_000 };
 let sawToolResult = false;
 let continuationCarriesClick: boolean | null = null;
-const submitRule = { match: "提交按钮", steps: [{ tool: { name: "click", args: { target: "#submit", label: "提交" } } }, answer] as Step[] };
+const submitRule = { match: "提交按钮", steps: [{ tool: { name: "click", args: { target: "#submit", label: "记一次" } } }, answer] as Step[] };
 const model = await startModel();
 
 function startModel() {
