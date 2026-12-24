@@ -4,8 +4,7 @@ import { activeTargetTabs } from "../target-window.js";
 import { OVERLAY_ATTR } from "../../shared/overlay.js";
 import {assertObservedDocument, assertSameDocument} from "../observation-document.js";
 import { chooseOptions, type OptionSpec } from "../../shared/choose-options.js";
-import { lockedField, replaceEditableText } from "../../shared/editable-text.js";
-import { readInputRange } from "../../shared/range-input.js";
+import { WRITE_VALUE_JS, type Written } from "../../shared/write-value.js";
 import { rangeIssueOf, type InputRangeReadout } from "../../../../shared/page-readout.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSource, type PageInteractionMessage, type ToolContract } from "../../../../shared/protocol.js";
@@ -56,7 +55,6 @@ import {
   readDom,
   readGuardOf,
   readOnBackendNode,
-  unwrapDomEnvelope,
   writeGuardOf,
   type DispatchGuard,
   type GuardPair,
@@ -428,46 +426,10 @@ async function finalizeFieldWrite(
 }
 
 async function fillBackendNode(tabId: number, backendNodeId: number, value: string, expectedDocumentId?:string, beforeDispatch?: DispatchGuard | GuardPair): Promise<{ range?: InputRangeReadout | null; select?: true }> {
-  const outcome = await mutateOnBackendNode<{ refused: string } | { filled: true; range?: InputRangeReadout | null; select?: true }>(
+  const outcome = await mutateOnBackendNode<Written>(
     tabId,
     backendNodeId,
-    `function(v) {
-      let el = this;
-      // A native time AX child belongs to the browser's shadow tree. Follow only
-      // its exact host, never a nearby input or a matching label.
-      const host = el.getRootNode?.()?.host;
-      if (host?.tagName === "INPUT" && host.type === "time") el = host;
-      const tag = el.tagName.toLowerCase();
-      if (tag !== "select" && tag !== "input" && tag !== "textarea" && !el.isContentEditable) {
-        return { refused: "元素不可填充（非 input/textarea/select/contenteditable），操作未执行" };
-      }
-      if (tag === "input" && el.type === "time" && v !== "") {
-        const probe = el.ownerDocument.createElement("input");
-        probe.type = "time";
-        probe.value = v;
-        if (probe.value === "") return { refused: "时间格式无效，请使用 HH:mm（如 19:30）；原值保留，操作未执行" };
-      }
-      if (tag === "select") {
-        const chosen = (${chooseOptions.toString()})(el, v);
-        if ("refused" in chosen) return chosen;
-        return { filled: true, select: true };
-      }
-      el.focus();
-      if (tag === "input" || tag === "textarea") {
-        // Checked after focus: some sites keep a field read-only only until the user enters it.
-        const locked = (${lockedField.toString()})(el);
-        if (locked) return { refused: locked };
-        const proto = tag === "input" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-        const desc = Object.getOwnPropertyDescriptor(proto, "value");
-        if (desc && desc.set) desc.set.call(el, v);
-        else el.value = v;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        return { filled: true, range: (${readInputRange.toString()})(el) };
-      }
-      (${replaceEditableText.toString()})(el, v);
-      return { filled: true };
-    }`,
+    WRITE_VALUE_JS,
     [value],
     undefined,
     expectedDocumentId, beforeDispatch,
@@ -2494,39 +2456,10 @@ async function fillField(
     await readGuard?.();
     const run: PageRun = (fn, args) => readDom(tabId, fn as (...a: unknown[]) => unknown, [params.target, ...args], params.expectedDocumentId, readGuard) as never;
     let typing: Awaited<ReturnType<typeof writeField>>["typing"];
-    const filled = await writeField(tabId, run, () => callDom(
-      tabId,
-      (t: string, v: string) => {
-        const dom = window.__sideagent?.dom;
+    const filled = await writeField(tabId, run, () => callDomOp<Written>(tabId, "fill", [params.target, params.value], params.expectedDocumentId, writeGuard ?? readGuard).then(out => {
+      if ("refused" in out) throw new FillRefused(out.refused);
 
-        if (!dom) return { ok: false as const, error: "domops 未注入" };
-
-        try {
-          const el = dom.resolve(t);
-
-          if (el?.tagName === "INPUT" && (el as HTMLInputElement).type === "time" && v !== "") {
-            const probe = el.ownerDocument.createElement("input");
-            probe.type = "time";
-            probe.value = v;
-
-            if (probe.value === "") return { ok: true as const, value: { refused: "时间格式无效，请使用 HH:mm（如 19:30）；原值保留，操作未执行" } };
-          }
-
-          const result = dom.fill(t, v);
-
-          return { ok: true as const, value: el?.tagName === "SELECT" && "filled" in result ? { ...result, select: true as const } : result };
-        } catch (error: unknown) {
-          return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
-        }
-      },
-      [params.target, params.value],
-      params.expectedDocumentId, writeGuard ?? readGuard,
-    ).then(envelope => {
-      const out = unwrapDomEnvelope<{ refused: string } | { filled: true; range?: InputRangeReadout | null; select?: true }>(envelope);
-
-      if (out && "refused" in out) throw new FillRefused(out.refused);
-
-      return out ?? {};
+      return out;
     }), params.value, beforeDispatch, targetRect).then(out => { typing = out.typing; return out; });
     await undo.done();
 
