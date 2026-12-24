@@ -19,7 +19,7 @@
   },
   "extension/src/settings/settings.css": {
     "fontSize": 5,
-    "radius": 11,
+    "radius": 9,
     "color": 6,
     "emoji": 0
   },
