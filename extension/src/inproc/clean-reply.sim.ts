@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEvent } from "@earendil-works/pi-ai";
+import { cleanReply, cleanReplyStream } from "./clean-reply.js";
+
+const ZWSP = String.fromCodePoint(0x200b);
+const EMAIL = "smoke@example.com";
+
+const message = (content: AssistantMessage["content"]): AssistantMessage => ({
+  role: "assistant", content, api: "openai-completions", provider: "demo", model: "m", stopReason: "stop", timestamp: 1,
+  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+});
+
+async function collect(events: AssistantMessageEvent[]) {
+  const source = createAssistantMessageEventStream();
+  const out = cleanReplyStream(source);
+  for (const event of events) source.push(event);
+  const seen: AssistantMessageEvent[] = [];
+  for await (const event of out) seen.push(event);
+
+  return { seen, result: await out.result() };
+}
+
+test("回答里的邮箱：边出字边显示的、最后定稿的，都不夹看不见的字符", async () => {
+  const pieces = ["邮箱是 sm", ZWSP, "oke@example", `${ZWSP}.com`];
+  let text = "";
+  const events: AssistantMessageEvent[] = [{ type: "start", partial: message([]) }];
+  for (const delta of pieces) { text += delta; events.push({ type: "text_delta", contentIndex: 0, delta, partial: message([{ type: "text", text }]) }); }
+  events.push({ type: "text_end", contentIndex: 0, content: text, partial: message([{ type: "text", text }]) }, { type: "done", reason: "stop", message: message([{ type: "text", text }]) });
+  const { seen, result } = await collect(events);
+
+  assert.equal(seen.flatMap(event => event.type === "text_delta" ? [event.delta] : []).join(""), `邮箱是 ${EMAIL}`);
+  assert.equal(seen.length, events.length, "事件一个不少");
+  assert.deepEqual(result.content, [{ type: "text", text: `邮箱是 ${EMAIL}` }]);
+  assert.equal(JSON.stringify(seen).includes(ZWSP), false);
+});
+
+test("要填进网页的值也干净；思考内容带签名，一个字都不改", async () => {
+  const dirty = `sm${ZWSP}oke@example.com`;
+  const reply = message([{ type: "thinking", thinking: dirty, thinkingSignature: "sig" }, { type: "toolCall", id: "t", name: "fill", arguments: { target: "@1", value: dirty } }]);
+  const expected = [{ type: "thinking", thinking: dirty, thinkingSignature: "sig" }, { type: "toolCall", id: "t", name: "fill", arguments: { target: "@1", value: EMAIL } }];
+  assert.deepEqual(cleanReply(reply).content, expected);
+  const { result } = await collect([{ type: "done", reason: "toolUse", message: reply }]);
+  assert.deepEqual(result.content, expected);
+});
+
+test("没有这种字符时原样通过，不复制、不改动", async () => {
+  const partial = message([{ type: "text", text: "正常" }]);
+  const events: AssistantMessageEvent[] = [{ type: "text_delta", contentIndex: 0, delta: "正常", partial }, { type: "done", reason: "stop", message: partial }];
+  const { seen, result } = await collect(events);
+  assert.equal(seen[0], events[0]);
+  assert.equal(result, partial);
+});
+
+test("出错和中断照样传到，不会一直等", async () => {
+  const failed = { ...message([]), stopReason: "error" as const, errorMessage: "503" };
+  const { seen, result } = await collect([{ type: "error", reason: "error", error: failed }]);
+  assert.equal(seen.length, 1);
+  assert.equal(result.errorMessage, "503");
+});
