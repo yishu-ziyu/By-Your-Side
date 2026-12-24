@@ -27,6 +27,8 @@ const PAGE = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>填
 <div class="bar"><div class="field"><input id="quiet" type="text" aria-label="写点什么"><button type="button">😀</button></div><div class="go" role="button" tabindex="0">发送</div></div>
 <p><textarea id="note" aria-label="备忘"></textarea></p>
 <p><label for="r1">回复</label> <input id="r1" type="text"></p>
+<p><label>入住日期 <input id="day" aria-label="入住日期" readonly></label> <label>账号 <input id="acct" aria-label="账号" readonly onfocus="this.removeAttribute('readonly')"></label></p>
+<p><button id="ask" type="button" onclick="this.textContent = '收到：' + prompt('要加什么？')">添加一项</button></p>
 <script>
 const hit = (k, v) => fetch("/hit?k=" + k + "&v=" + encodeURIComponent(v));
 // a 只认可信输入：脚本派发的 input、keydown 一概不算。
@@ -93,6 +95,10 @@ const model = await startScriptedModel([
     { tool: { name: "fill", args: t.quiet } },
     { tool: { name: "fill", args: t.note } },
     { tool: { name: "fill", args: t.reply } },
+    { tool: { name: "fill", args: { target: "#day", value: "2027-02-14" } } },
+    { tool: { name: "fill", args: { target: "#acct", value: "lilei" } } },
+    { tool: { name: "click", args: { target: "#ask" } } },
+    { tool: { name: "accept_dialog", args: { promptText: "鸡蛋" } } },
     { text: FINAL },
   ] },
 ], undefined, payload => onPayload(payload));
@@ -170,6 +176,10 @@ try {
   const refusals = Object.fromEntries(boxes.map(k => [k, receiptOf(t[k].target)]));
   const left = await rp.evaluate(work, `JSON.stringify(${JSON.stringify(boxes.map(k => ids[k]))}.map(id => document.getElementById(id).value))`);
   check("d 回车即发送的四个框：「填完回车」都被拒绝，网站一条没收到，框里留着字", boxes.every(k => got(ids[k]).length === 0 && /Did not press Enter/.test(refusals[k]!)) && left === JSON.stringify([CHAT, QUIET, NOTE, REPLY]), { sent: Object.fromEntries(boxes.map(k => [k, got(ids[k])])), refusals, left });
+  const extra = JSON.parse(String(await rp.evaluate(work, 'JSON.stringify([document.getElementById("day").value, document.getElementById("acct").value, document.getElementById("ask").textContent])'))) as string[];
+  check("e 只读的日期框没有被硬写并说明要点开选；光标进去才解锁的框照常填", extra[0] === "" && /只读/.test(receiptOf("#day")) && extra[1] === "lilei", { extra, day: receiptOf("#day") });
+  const asked = receipts.find(r => r.name === "click" && r.args.includes('"#ask"'))?.text ?? "";
+  check("f 点了会弹出系统对话框的按钮：立刻拿到弹窗文字，并能填好关掉", asked.includes("要加什么？") && extra[2] === "收到：鸡蛋", { asked, extra });
   const sorted = timings.map(x => x.ms).sort((a, b) => a - b);
   check("每次填写用键盘写入并读回的耗时（记录，不设门槛）", sorted.length >= 4, { median: sorted[Math.floor((sorted.length - 1) / 2)] ?? null, timings });
   await rp.screenshot(work, join(out, "page.png"));

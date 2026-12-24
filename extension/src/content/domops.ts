@@ -1,5 +1,5 @@
 import { linkOwnsPoint, wrappedLinkPoint } from "../shared/wrapped-link.js";
-import {replaceEditableText} from "../shared/editable-text.js";
+import { lockedField, replaceEditableText } from "../shared/editable-text.js";
 import { readInputRange } from "../shared/range-input.js";
 import { DEMONSTRATION_GUARDS } from "../../../shared/demonstrated-skill.js";
 import type { InputRangeReadout } from "../../../shared/page-readout.js";
@@ -523,6 +523,9 @@ import { tell } from "./alive.js";
       }
 
       if (tag === "input" || tag === "textarea") {
+        const locked = lockedField(el as HTMLInputElement | HTMLTextAreaElement);
+
+        if (locked) return { refused: locked };
         const proto = tag === "input" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, "value");
 
