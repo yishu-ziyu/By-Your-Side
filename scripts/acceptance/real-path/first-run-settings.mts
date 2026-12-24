@@ -30,11 +30,11 @@ try {
   assert.match(first.label, /选择服务商/);
   await rp.screenshot(page, join(out, '2-providers.png'));
   await rp.evaluate(page, `chrome.storage.local.set({inproc_model_config:{provider:'stepfun',modelId:'step-3.7-flash'},'inproc_cred:stepfun':{type:'api_key',key:'fixture-stepfun-key'}})`);
-  await until(async () => await rp.evaluate(page, `document.querySelector('#provider-connected').textContent.includes('已添加 · 1')`) || undefined, 5000, '连接状态同步');
+  await until(async () => await rp.evaluate(page, `document.querySelectorAll('#provider-connected .provider-option').length === 1`) || undefined, 5000, '连接状态同步');
   await rp.click(page, '[data-settings-page="models"]');
   await until(async () => await rp.evaluate(page, `document.querySelector('#main-model-picker').textContent.includes('step-3.7-flash')`) || undefined, 5000, '主模型同步');
   assert.equal(await rp.evaluate(page, `document.querySelector('#main-pick').checkVisibility()`), false);
-  await rp.click(page, '[data-settings-page="labs"]');
+  await rp.click(page, '[data-settings-page="voice"]');
   await rp.click(page, '#lab-voice-chat');
   await until(async () => await rp.evaluate(page, `!document.querySelector('[data-lab-detail="voice-chat"]').hidden`) || undefined, 5000, '打开语音对话后展开细项');
   const note = await rp.evaluate(page, `document.querySelector('#voice-key-note').textContent + document.querySelector('#voice-model-state').textContent`);

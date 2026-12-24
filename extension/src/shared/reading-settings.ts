@@ -538,7 +538,11 @@ export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettings
 
   const specimen = make("div", "markdown reading-specimen");
   specimen.setAttribute("aria-hidden", "true");
-  specimen.innerHTML = SPECIMEN_HTML;
+  specimen.innerHTML = host.inline ? `<h2>网页上的文字怎么翻译？</h2>
+<p>想快速看懂一篇外文文章，可以先按 <code>⌥T</code> 翻译整页，再按一次就能恢复原文。</p>
+<blockquote>只想读其中一段？选中那段文字，点「翻译」。</blockquote>
+<p>在<a>网页设置</a>里，还可以选择翻译风格。</p>
+<ul><li>读新闻，选自然流畅。</li><li>核对术语，选贴近原文。</li></ul>` : SPECIMEN_HTML;
 
   const status = make("p", "reading-settings-status");
   status.id = "reading-settings-status";

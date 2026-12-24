@@ -164,7 +164,7 @@ export function mountModelPicker(
     if (!options.length) {
       const empty = document.createElement('p');
       empty.className = 'empty';
-      empty.textContent = '没有匹配的模型，可以在连接页添加服务商或模型。';
+      empty.textContent = '没有匹配的模型，可以在「模型与连接」中添加服务商。';
       list.append(empty);
     }
     active = Math.max(0, options.findIndex((o) => o.getAttribute('aria-selected') === 'true'));
@@ -178,9 +178,15 @@ export function mountModelPicker(
     const text = document.createElement('span');
     text.className = 'model-picker-label';
     text.textContent = option?.dataset.shortLabel ?? option?.text ?? '选择模型';
+    const source = option?.parentElement;
+    if (source instanceof HTMLOptGroupElement) {
+      const name = Object.assign(document.createElement('span'), { textContent: text.textContent });
+      const provider = Object.assign(document.createElement('small'), { textContent: source.label });
+      text.replaceChildren(name, provider);
+    }
     button.append(text, createElement(ChevronsUpDown, { width: 12, height: 14, 'aria-hidden': 'true' }));
     button.title = option?.text ?? '';
-    button.setAttribute('aria-label', `${label}：${text.textContent}`);
+    button.setAttribute('aria-label', `${label}：${[...text.childNodes].map(n => n.textContent).join('，')}`);
     button.hidden = select.hidden;
     button.disabled = select.disabled;
     if (pop.matches(':popover-open')) render();

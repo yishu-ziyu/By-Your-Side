@@ -16,9 +16,9 @@ const toggleRow = (id: string, title: string, desc: string) => `
 export function renderSettings(): void {
   document.getElementById("settings")!.innerHTML = `
   <aside class="settings-sidebar">
-    <div class="settings-brand"><img src="icons/brand-mark.svg" alt="" /><span>设置</span></div>
+    <div class="settings-brand"><img src="icons/brand-mark.svg" alt="" /><span>By Your Side</span></div>
     <nav id="settings-nav" aria-label="设置页面"></nav>
-    <span class="settings-brand-note">By Your Side</span>
+
   </aside>
   <div class="settings-pane">
     <header class="settings-page-head"><h1 id="settings-page-title">模型与连接</h1></header>
@@ -38,7 +38,7 @@ export function renderSettings(): void {
         <span class="row-ctl"><select id="fast-model" class="sel" aria-label="快速模型"></select></span>
       </div>
       <div class="row backup-model-row">
-        <span class="row-main"><span class="row-title">备用模型</span><span class="row-desc">主模型出错时接手，会话会发给它的服务商</span></span>
+        <span class="row-main"><span class="row-title">备用模型</span><span class="row-desc">主模型出错时，会话将发给备用服务商</span></span>
         <span class="row-ctl"><select id="backup-model" class="sel" aria-label="备用模型"></select></span>
       </div>
     </div>
@@ -49,7 +49,7 @@ export function renderSettings(): void {
     <div class="sx-head connection-head"><h2 id="connections-title">服务商</h2><button type="button" class="btn" id="connection-add">添加连接</button></div>
     <div class="surface plist">
       <div class="search">
-        <input id="provider-search" type="search" placeholder="搜索服务商或模型，比如 glm、claude" aria-label="搜索服务商或模型" spellcheck="false" autocomplete="off" />
+        <input id="provider-search" type="search" placeholder="搜索服务商或模型" aria-label="搜索服务商或模型" spellcheck="false" autocomplete="off" />
         <kbd>/</kbd>
       </div>
       <div id="provider-connected"></div>
@@ -64,10 +64,9 @@ export function renderSettings(): void {
     </div>
     <div class="settings-panel" data-settings-panel="appearance" hidden>
   <section class="sx" aria-labelledby="reading-appearance-title"><div class="sx-head"><h2 id="reading-appearance-title">阅读与界面</h2></div><div id="settings-reading-inline"></div></section>
-  <section class="sx" aria-labelledby="appearance-title"><div class="sx-head"><h2 id="appearance-title">光球</h2><p class="sx-sub">侧栏首屏和语音里的光球。点一下就换。</p></div><div class="surface rows">
+  <section class="sx" aria-labelledby="appearance-title"><div class="sx-head"><h2 id="appearance-title">光球</h2><p class="sx-sub">用于侧栏首页和语音对话。</p></div><div class="surface rows">
       <div class="row stack">
-        <span class="row-main"><span id="orb-title" class="row-title">样式</span><span class="row-desc">选择后立即生效。</span></span>
-        <div id="orb-list" class="radio-rows" role="radiogroup" aria-labelledby="orb-title"></div>
+        <div id="orb-list" class="radio-rows" role="radiogroup" aria-labelledby="appearance-title"></div>
       </div>
 </div></section>
     </div>
@@ -90,8 +89,8 @@ export function renderSettings(): void {
   <section class="sx" aria-labelledby="translation-title">
     <div class="sx-head"><h2 id="translation-title">翻译</h2><p class="sx-sub">在网页上按 ⌥T 整页翻译，再按一次还原。</p></div>
     <div class="surface rows">
-      <div class="row stack">
-        <span class="row-main"><span id="translation-style-title" class="row-title">翻译风格</span><span class="row-desc">整页翻译用的语气和措辞。换了风格，再翻时按新风格重译。</span></span>
+      <details class="style-choice">
+        <summary class="row"><span id="translation-style-title" class="row-title">翻译风格</span><span id="translation-current"></span></summary>
         <div id="translation-style-list" class="radio-rows" role="radiogroup" aria-labelledby="translation-style-title"></div>
         <div id="translation-style-custom" class="persona-custom" hidden>
           <textarea id="translation-style-text" class="d-input" rows="3" maxlength="${CUSTOM_TRANSLATION_STYLE_MAX_CHARS}" placeholder="用一两句话说你想要的译文，比如：术语保留英文，语气口语一点"></textarea>
@@ -101,8 +100,8 @@ export function renderSettings(): void {
             <button id="translation-style-save" type="button" class="btn btn-primary">保存</button>
           </div>
         </div>
-      </div>
-      ${toggleRow("edge-entry", "网页右边缘的翻译入口", "平时在网页右边露一条窄边，鼠标靠近就展开「翻译 这一页」。关掉后 ⌥T 和侧栏按钮照常可用。")}
+      </details>
+      ${toggleRow("edge-entry", "网页右边缘的翻译入口", "鼠标靠近时展开。关闭后仍可使用快捷键和侧栏按钮。")}
     </div>
     <p id="translation-status" class="settings-status" role="status" aria-live="polite"></p>
   </section>
@@ -118,7 +117,7 @@ export function renderSettings(): void {
     <div class="sx-head"><h2 id="send-shortcut-title">发送快捷键</h2></div>
     <div class="surface rows">
       <div class="row stack">
-        <span class="row-main"><span id="send-shortcut-label" class="row-title">聊天框发送方式</span></span>
+        <span class="row-main"><span id="send-shortcut-label" class="row-title">发送方式</span></span>
         <div id="send-shortcut-list" class="radio-rows" role="radiogroup" aria-labelledby="send-shortcut-label"></div>
       </div>
     </div>
@@ -126,11 +125,10 @@ export function renderSettings(): void {
   <section class="sx" aria-labelledby="open-threads-title">
     <div class="sx-head"><h2 id="open-threads-title">提醒</h2></div>
     <div class="surface rows">
-      ${toggleRow("open-threads", "新会话里显示没做完的事", '<span title="点卡片上的 ×，这张卡 7 天内不再显示。记录只来自这个浏览器。">中断的任务、归你的页面和没答完的追问，最多 3 条。</span>')}
+      ${toggleRow("open-threads", "在新会话中继续上次的任务", '<span title="点卡片上的 ×，这张卡 7 天内不再显示。记录只来自这个浏览器。">中断的任务、归你的页面和没答完的追问，最多 3 条。</span>')}
       ${toggleRow("attention-cues", "任务状态提示音", "没在看侧栏时，做完或等你确认会响一声。")}
     </div>
   </section>
-  ${dictationSettingsView}
     </div>
     <div class="settings-panel" data-settings-panel="labs" hidden>
   <section class="sx" aria-labelledby="labs-title">
@@ -143,20 +141,19 @@ export function renderSettings(): void {
     <details class="settings-detail"><summary>这些界面可以访问什么？</summary><p>界面在侧栏的沙箱里运行，不能联网，碰不到你的登录。地图底图来自 Esri，配图来自维基百科，由侧栏代取，这两家能看到地图位置和配图的搜索词。小程序需要时能读当前视频的字幕，也能在你点击时让视频跳转，其他网页内容都碰不到。只有你点界面里的按钮时，才会把内容发给助手或打开网页。你改过的东西重开侧栏还在。做界面比写文字慢几秒。</p></details>
     <p id="labs-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
   </section>
-  <section class="sx" aria-labelledby="voice-labs-title">
-    <div class="sx-head"><h2 id="voice-labs-title">语音（还在做）</h2><p class="sx-sub">这些语音功能还没做完，默认关闭。打开后在下面设置。</p></div>
+    </div>
+    <div class="settings-panel" data-settings-panel="voice" hidden>
+  ${dictationSettingsView}
+  <section class="sx">
     <div class="surface rows">
-      ${toggleRow("lab-voice-chat", "语音对话", "用声音和助手实时交谈。打开后，侧栏输入框旁会出现语音按钮。")}
-      ${toggleRow("lab-ptt", "读网页时用声音提问", "在网页上按住一个键说话提问，做完可以念给你听。")}
-      ${toggleRow("reading-aloud", "在划词工具条和回答卡里显示朗读", "默认关闭。开启后才会出现朗读；用浏览器自带的声音，只在本页出声。")}
-      ${toggleRow("voice-diagnostics", "语音诊断", "排查语音问题时打开。打开后，输入框“+”菜单里会多一项“语音诊断”。")}
+      ${toggleRow("lab-voice-chat", "语音对话 <span class='lab-mark'>实验</span>", "在侧栏和助手实时交谈。")}
     </div>
   </section>
   <div class="lab-detail" data-lab-detail="voice-chat" hidden>
   <section class="sx" aria-labelledby="voice-title">
     <div class="sx-head">
       <h2 id="voice-title">语音对话</h2>
-      <p class="sx-sub">用声音和助手交谈。语音会发给所选服务商，按账号或套餐规则使用。先选语音模型，下面的密钥和音色跟着它变。<span id="voice-key-note"></span></p>
+      <p class="sx-sub">语音会发给所选服务商，按账号或套餐规则使用。<span id="voice-key-note"></span></p>
     </div>
     <div class="surface rows">
       <div class="row stack">
@@ -191,6 +188,11 @@ export function renderSettings(): void {
     <p id="persona-status" class="settings-status" role="status" aria-live="polite"></p>
   </section>
   </div>
+  <section class="sx">
+    <div class="surface rows">
+      ${toggleRow("lab-ptt", "按住说话 <span class='lab-mark'>实验</span>", "浏览网页时按住快捷键提问，可选择朗读结果。")}
+    </div>
+  </section>
   <div class="lab-detail" data-lab-detail="ptt" hidden>
   ${readingVoiceView}
   <section class="sx" aria-labelledby="speech-title">
@@ -212,6 +214,12 @@ export function renderSettings(): void {
     <p id="speech-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
   </section>
   </div>
+  <section class="sx">
+    <div class="surface rows">
+      ${toggleRow("reading-aloud", "划词与回答朗读 <span class='lab-mark'>实验</span>", "在划词工具条和回答卡里显示朗读，使用浏览器自带的声音。")}
+      ${toggleRow("voice-diagnostics", "语音诊断 <span class='lab-mark'>实验</span>", "在输入框的「+」菜单中显示诊断入口。")}
+    </div>
+  </section>
     </div>
     <div class="settings-panel" data-settings-panel="data" hidden>
   <section class="sx" aria-labelledby="habits-title">
@@ -219,7 +227,7 @@ export function renderSettings(): void {
     <div class="surface rows">
       ${toggleRow("browse-habits", "从我的浏览里学习习惯", '<span id="browse-state"></span>')}
     </div>
-    <details class="settings-detail"><summary>记录哪些内容，怎样删除？</summary><p><strong>本机记什么：</strong>网页标题、网址、点击内容、搜索词和填写内容。会尝试排除密码、卡号和验证码字段，但不能保证识别所有敏感内容；助手替你做事时的操作不记。</p><p><strong>什么时候发：</strong>侧栏开着、累计至少 ${BROWSE_INDUCE_AFTER_STEPS} 步、距离上次归纳至少 ${BROWSE_INDUCE_EVERY_MS / 60_000} 分钟时，记录可能发给快速模型；没有快速模型时发给主模型，可能产生费用。同一件事出现在 2 天里时，再问你要不要记住；问过一次后，24 小时内不再发送。</p><p><strong>暂停和删除：</strong>暂停保留已有记录；已发出的请求可能仍返回。侧栏「记忆 → 看到的操作」可查看最近 50 步并清除记录；清除不会删除另存的记忆。「主动建议」是网页体验里的独立开关，也可能发送页面摘录。</p></details>
+    <details class="settings-detail"><summary>记录哪些内容，怎样删除？</summary><p><strong>本机记什么：</strong>网页标题、网址、点击内容、搜索词和填写内容。会尝试排除密码、卡号和验证码字段，但不能保证识别所有敏感内容；助手替你做事时的操作不记。</p><p><strong>什么时候发：</strong>侧栏开着、累计至少 ${BROWSE_INDUCE_AFTER_STEPS} 步、距离上次归纳至少 ${BROWSE_INDUCE_EVERY_MS / 60_000} 分钟时，记录可能发给快速模型；没有快速模型时发给主模型，可能产生费用。同一件事出现在 2 天里时，再问你要不要记住；问过一次后，24 小时内不再发送。</p><p><strong>暂停和删除：</strong>暂停保留已有记录；已发出的请求可能仍返回。侧栏「记忆 → 看到的操作」可查看最近 50 步并清除记录；清除不会删除另存的记忆。「主动建议」是「网页」里的独立开关，也可能发送页面摘录。</p></details>
   </section>
   <section class="sx" aria-labelledby="records-title">
     <div class="sx-head"><h2 id="records-title">备份与清理</h2></div>

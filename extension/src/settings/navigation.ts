@@ -1,21 +1,25 @@
-import { Database, FlaskConical, MessageSquare, MousePointer2, Palette, SlidersHorizontal, createElement } from 'lucide';
+import { AudioLines, Database, FlaskConical, MessageSquare, MousePointer2, Palette, SlidersHorizontal, createElement } from 'lucide';
 import { clearSettingsNotice } from './feedback.js';
 
 const pages = [
   { id: 'models', label: '模型与连接', icon: SlidersHorizontal },
-  { id: 'web', label: '网页体验', icon: MousePointer2 },
-  { id: 'tasks', label: '对话与通知', icon: MessageSquare },
+  { id: 'tasks', label: '对话', icon: MessageSquare },
+  { id: 'web', label: '网页', icon: MousePointer2 },
+  { id: 'voice', label: '语音', icon: AudioLines },
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'data', label: '记忆与数据', icon: Database },
   { id: 'labs', label: '实验功能', icon: FlaskConical },
 ] as const;
 type SettingsPage = typeof pages[number]['id'];
-type SettingsDestination = SettingsPage | 'connections' | 'preferences' | 'voice';
-const aliases = { connections: 'models', preferences: 'web', voice: 'labs' } as const;
+type SettingsDestination = SettingsPage | 'connections' | 'preferences';
+const aliases = { connections: 'models', preferences: 'web' } as const;
 
 export function mountSettingsNavigation(beforeLeave: () => void): (page: SettingsDestination) => void {
   const nav = document.getElementById('settings-nav')!;
+  const groups: Partial<Record<SettingsPage, string>> = { models: '基础', appearance: '个性化', labs: '高级' };
   const buttons = pages.map(page => {
+    const heading = groups[page.id];
+    if (heading) nav.append(Object.assign(document.createElement('span'), { className: 'nav-heading', textContent: heading }));
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.settingsPage = page.id;
@@ -35,11 +39,14 @@ export function mountSettingsNavigation(beforeLeave: () => void): (page: Setting
       if (button.dataset.settingsPage === id) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
+    const active = nav.querySelector<HTMLElement>('.active');
+    if (active && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2;
     document.getElementById('settings-page-title')!.textContent = pages.find(p => p.id === id)!.label;
     history.replaceState(null, '', `#${id}`);
   };
   const fromHash = () => {
     const hash = location.hash.slice(1);
+    if (hash === 'labs' && new URLSearchParams(location.search).has('readingTab')) return show('voice');
     show(pages.some(page => page.id === hash) || Object.hasOwn(aliases, hash) ? hash as SettingsDestination : 'models');
   };
   window.addEventListener('hashchange', fromHash);
