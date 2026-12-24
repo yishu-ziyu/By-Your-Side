@@ -86,6 +86,29 @@ type DelegationGroup = {
   late: Delegation[];
 };
 
+// WHY: Delegation may precede the final transcript. Never bind a browser action to the assistant's paraphrase.
+export class LiveSpeech {
+  private active?: { id:string; cancel:AbortController; ready:Promise<void>; wake:()=>void };
+  begin(id:string):void {
+    if (this.active?.id === id) return;
+    this.close();
+    let wake!:()=>void;
+    const ready = new Promise<void>(done=>{ wake = done; });
+    this.active = {id,ready,wake,cancel:new AbortController()};
+  }
+  finish(id:string):void { if (this.active?.id === id) this.active.wake(); }
+  close():void { this.active?.cancel.abort(); this.active?.wake(); this.active = undefined; }
+  async confirmed(id:string):Promise<AbortSignal|undefined> {
+    const active=this.active;
+    if (!active || active.id !== id) return;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try {
+      const done=await Promise.race([active.ready.then(()=>true),new Promise<false>(resolve=>{timer=setTimeout(()=>resolve(false),1500);})]);
+      if (done && !active.cancel.signal.aborted) return active.cancel.signal;
+    } finally { clearTimeout(timer); }
+  }
+}
+
 export class GptLiveSession {
   private closed = false;
   private turn = 1;
@@ -93,6 +116,7 @@ export class GptLiveSession {
   private readonly delegations = new Map<string, Delegation>();
   private readonly groups = new Map<string, DelegationGroup>();
   private fixSeq = 0;
+  private readonly speech = new LiveSpeech();
   private readonly notices = new Set<string>();
   private readonly cancelled = new Set<string>();
   private readonly dialogue = new Map<string, { role: 'user' | 'assistant'; text: string }>();
@@ -125,6 +149,9 @@ export class GptLiveSession {
         this.close();
 
         return;
+      case 'gpt_live_user_start':
+        this.speech.begin(command.turnId);
+        return;
       case 'gpt_live_connected':
         this.deps.emit({ kind: 'state', state: 'ready', detail: '已连接，可以说了', inputMode: 'server_vad' });
 
@@ -139,6 +166,7 @@ export class GptLiveSession {
         while (this.dialogue.size > 12) this.dialogue.delete(this.dialogue.keys().next().value!);
 
         if (command.role === 'user') {
+          this.speech.finish(command.turnId);
           this.delivery.handle({ type: 'user_spoke' });
           this.repairWithUserWords(command.turnId, command.text);
           this.gate(command.turnId, command.text);
@@ -187,6 +215,13 @@ export class GptLiveSession {
 
     this.gateTimers.add(timer);
   }
+  private async confirmInput(origin:Input,turnId?:string):Promise<{text?:string;signal?:AbortSignal}|null> {
+    const [,signal] = await Promise.all([this.waitForInput(origin),turnId ? this.speech.confirmed(turnId) : undefined]);
+    if (!turnId) return {};
+    const original=this.dialogue.get(turnId);
+    if (!signal || signal.aborted || original?.role !== 'user' || !original.text.trim()) return null;
+    return {signal,text:original.text};
+  }
   private async delegate(id: string, text: string, userTurnId?: string, viaSession = false): Promise<void> {
     if (this.delegations.has(id) || !this.deps.route) return;
     const group = this.groupFor(id, userTurnId);
@@ -207,30 +242,40 @@ export class GptLiveSession {
     let userWords: string | undefined;
     let delegated = '';
     let requestText = '';
+    let signal:AbortSignal|undefined;
 
     try {
-      await this.waitForInput(origin);
+      const confirmed = await this.confirmInput(origin,userTurnId);
+      if (!confirmed) {
+        record.state = {phase:'done'};
+        group.phase = 'routed';
+        this.answer(record,'commentary','这句话没有确认完整或已被新话替代，没有发起操作。');
+        this.resolveLate(group);
+        return;
+      }
       this.deps.diagnostic?.('gpt_live_route_start', { delegationId: id });
-      userWords = userTurnId ? this.dialogue.get(userTurnId)?.text : undefined;
+      userWords = confirmed.text;
+      signal = confirmed.signal;
       delegated = group.texts.join('');
-      requestText = userWords && !covers(delegated, userWords) ? userWords : delegated;
+      requestText = userWords ?? delegated;
       group.usedText = requestText;
       const snapshot = origin.snapshot;
-      result = await this.deps.route(requestText, snapshot?.startedAt ?? null, () => !this.closed, {
+      result = await this.deps.route(requestText, snapshot?.startedAt ?? null, () => !this.closed && !signal?.aborted, {
+        directSignal: viaSession ? undefined : signal,
         nativeChat: true, requestId, runId: snapshot?.runId ?? null, controlVersion: snapshot?.controlVersion,
         voiceId: this.deps.voiceId ?? 'gpt-live', turn: origin.turn, input: origin.input, targets: origin.targets, recentTurns,
       });
     } catch (error) {
-      const message = error instanceof VoiceIntentError
-        ? error.code === 'classifier_timeout' ? '处理请求的服务超时，这句话还没有执行，原任务没有改变。'
-          : '处理语音请求的服务暂时失败，这句话还没有执行，原任务没有改变。'
-        : `这句没有执行：${error instanceof Error ? error.message : String(error)}`;
-
-      if (record.viaSession) { this.deps.diagnostic?.('gpt_live_host_gate_failed', { delegationId: id, detail: message.slice(0, 120) }); record.state = { phase: 'done' }; }
-      else this.answer(record, 'speakable', message);
-      group.phase = 'routed';
-      this.resolveLate(group);
-
+      if (signal?.aborted || this.closed) {
+        record.state = {phase:'done'};
+        group.phase = 'routed';
+        if (!this.closed) {
+          this.answer(record,'commentary','用户已经改口，忽略上一次待处理的请求。');
+          this.resolveLate(group);
+        }
+        return;
+      }
+      this.reportRouteFailure(record,group,error);
       return;
     } finally {
       this.inputs.delete(origin.turn);
@@ -289,6 +334,18 @@ export class GptLiveSession {
 
     this.resolveLate(group);
     record.state = { phase: 'done' };
+  }
+  private reportRouteFailure(record:Delegation,group:DelegationGroup,error:unknown):void {
+    const message = error instanceof VoiceIntentError
+      ? error.code === 'classifier_timeout' ? '处理请求的服务超时，这句话还没有执行，原任务没有改变。'
+        : '处理语音请求的服务暂时失败，这句话还没有执行，原任务没有改变。'
+      : `这句没有执行：${error instanceof Error ? error.message : String(error)}`;
+
+    if (record.viaSession) { this.deps.diagnostic?.('gpt_live_host_gate_failed', { delegationId: record.id, detail: message.slice(0, 120) }); record.state = { phase: 'done' }; }
+    else this.answer(record, 'speakable', message);
+    group.phase = 'routed';
+    this.resolveLate(group);
+
   }
   private groupFor(id: string, userTurnId?: string): DelegationGroup {
     const key = userTurnId ?? `item:${id}`;
@@ -437,6 +494,7 @@ export class GptLiveSession {
   close(emit = true): void {
     if (this.closed) return;
     this.closed = true;
+    this.speech.close();
 
     if (this.progressTimer) clearInterval(this.progressTimer);
     this.progressTimer = null;

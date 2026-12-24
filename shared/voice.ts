@@ -133,6 +133,7 @@ export type RealtimeVoiceModel = typeof STEP_REALTIME_MODEL | "stepaudio-2.5-rea
 
 export interface VoiceRouteContext {
   nativeChat?: boolean;
+  directSignal?: AbortSignal;
   awaitInputDecision?: () => Promise<void>;
   onInputDecision?: (readOnly: boolean, incomplete?:boolean) => void;
   pendingDelegation?: boolean;
@@ -245,6 +246,7 @@ export type VoiceCommand =
   | { kind: "barge_in"; turn: number }
   | { kind: "capture"; turn: number; data?: string; sampleRate?: number; serverText?: string; displayText?: string; mark?: true; note?: string }
   | { kind: "gpt_live_connected" }
+  | { kind: "gpt_live_user_start"; turnId: string }
   | { kind: "gpt_live_transcript"; turnId: string; role: 'user' | 'assistant'; text: string }
   | { kind: "delegation"; delegationId: string; text: string; userTurnId?: string }
   | { kind: "timing"; point: VoiceTimingPoint; at: number; turn?: number; key?: string; ref?: string };
@@ -334,6 +336,10 @@ function isVoiceStart(c: Record<string, unknown>): boolean {
   return (c.reconnectOf === undefined || id(c.reconnectOf)) && (c.diagnostic === undefined || c.diagnostic === true) && (c.capture === undefined || c.capture === true) && (c.voice === undefined || typeof c.voice === "string" && c.voice.length <= 64) && (c.model === undefined || typeof c.model === "string" && c.model.length <= 64);
 }
 
+function validTranscript(c: Extract<VoiceCommand,{kind:"gpt_live_transcript"}>): boolean {
+  return id(c.turnId) && (c.role === 'user' || c.role === 'assistant') && shortText(c.text, 4000);
+}
+
 export function isVoiceClientMessage(v: unknown): v is VoiceClientMessage {
   if (!v || typeof v !== "object") return false;
   const m = v as VoiceClientMessage;
@@ -351,7 +357,8 @@ export function isVoiceClientMessage(v: unknown): v is VoiceClientMessage {
     case "playback_done": return id(c.responseId);
     case "barge_in": return turn(c.turn);
     case "gpt_live_connected": return true;
-    case "gpt_live_transcript": return id(c.turnId) && (c.role === 'user' || c.role === 'assistant') && shortText(c.text, 4000);
+    case "gpt_live_user_start": return id(c.turnId);
+    case "gpt_live_transcript": return validTranscript(c);
     case "delegation": return id(c.delegationId) && c.delegationId.length <= 48 && shortText(c.text, 2000) && (c.userTurnId === undefined || id(c.userTurnId));
     case "capture": return turn(c.turn)
       && (c.data !== undefined || c.mark === true || c.serverText !== undefined || c.displayText !== undefined)

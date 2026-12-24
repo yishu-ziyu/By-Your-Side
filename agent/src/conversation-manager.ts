@@ -1,3 +1,5 @@
+import {runDirect, type DirectAction} from './voice-direct.js';
+import type {ToolContract} from '../../shared/protocol.js';
 import { demonstrationInputs, type DemonstrationPlan } from "../../shared/demonstrated-skill.js";
 import { schemaMatches } from "../../shared/learned-operations.js";
 import { demonstrationSchema, runDemonstration } from "./demonstrated-skills.js";
@@ -541,6 +543,9 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
       this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
     }
 
+    if (route?.directSignal && plan.direct && !pending && !control && !route.input?.attachments?.length && !route.input?.context?.selection && ['none','idle'].includes(before.state)) {
+      return this.quickVoiceAction(id,text,plan.direct,route,route.directSignal,stillCurrent);
+    }
     if(!route?.resumeReadOnly)this.progress.get(id)?.recordUserTurn(text,route?.requestId);
     const versions=new Map(catalog.map(c=>[c.id,c.controlVersion??0]));
     versions.set(id,route?.controlVersion??before.controlVersion??0);
@@ -1076,7 +1081,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     let prepared:VoiceTurnPreparation;
 
     try{
-      prepared=await session.prepareVoiceTurn({text,state:before.state,conversationTitles:titles,task:{goal:before.goal,requestId:route?.requestId},conversation:before.conversationContext},{cancel:abort.signal,protocol});
+      prepared=await session.prepareVoiceTurn({text,state:before.state,allowDirect:!!route?.directSignal && ['none','idle'].includes(before.state),conversationTitles:titles,task:{goal:before.goal,requestId:route?.requestId},conversation:before.conversationContext},{cancel:abort.signal,protocol});
     }catch(error){
       if(this.voiceTurnAborts.get(id)===abort)this.voiceTurnAborts.delete(id);
       this.releaseVoiceOutput(id,this.voiceTurns.discard(turnId));
@@ -1444,6 +1449,24 @@ return;}
     this.store?.save(this.list());
     this.emit({ type: "conversation_updated", conversationId, conversation: { ...entry.summary } });
   }
+  private async quickVoiceAction(id:string,text:string,action:DirectAction,route:VoiceRouteContext,signal:AbortSignal,stillCurrent:()=>boolean):Promise<VoiceRouteResult> {
+    const runtime=this.entries.get(id)?.runtime;
+    if (!runtime) return {kind:'silent'};
+    const current=()=>{
+      const live=this.getTaskProgress(id);
+      return stillCurrent() && this.entries.get(id)?.runtime===runtime && !!live && live.runId===route.runId &&
+        (live.controlVersion??0)===(route.controlVersion??0) && ['idle','none'].includes(live.state) && !runtime.session.isHeld() && !runtime.session.isStreaming();
+    };
+    const read=async <K extends 'snapshot'|'get_active_tab'>(name:K,params:ToolContract[K]['params'])=>
+      await runtime.rpc.call(name,params,3000,undefined,undefined,undefined,undefined,signal) as ToolContract[K]['data'];
+    return runDirect(action,{
+      current,signal,inputId:route.requestId,text,tabId:route.input?.observation?.tabId,
+      active:async()=>(await read('get_active_tab',{})).tab,
+      observe:async(tabId,voiceGrid)=>(await read('snapshot',{tabId,decision:true,fresh:true,voiceGrid})).observation,
+      run:call=>this.executeRealtimeBrowserTool(id,call,route.input??{},signal),
+    });
+  }
+
   private readonly directVoiceInputs = new Map<string, {inputId: string; runId: string | null}>();
 
   async executeRealtimeBrowserTool(id: string, call: RealtimeBrowserCall, input: VoiceInputContext, signal: AbortSignal): Promise<unknown> {
@@ -2401,7 +2424,7 @@ return receipt;
       try {
         const entry = await this.entryOrDefault(message.conversationId);
         await entry?.runtime.session.askBrowsing(message.key);
-      } catch {  }
+      } catch { return true; }
 
       return true;
     }

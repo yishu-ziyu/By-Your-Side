@@ -58,7 +58,7 @@ export function extractSearchQuery(body?: string, url?: string): string | undefi
         const value = q.get(key);
         if (value) return clip(value);
       }
-    } catch {  }
+    } catch { if (!body?.trim()) return undefined; }
   }
 
   if (!body?.trim()) return undefined;
@@ -77,6 +77,11 @@ export function extractSearchQuery(body?: string, url?: string): string | undefi
   }
 
   return undefined;
+}
+
+export function knownSiteHome(label: string): string | undefined {
+  const host = Object.keys(SITE_NAMES).find(key => SITE_NAMES[key]?.toLowerCase() === label.toLowerCase());
+  return host ? `https://${host}/` : undefined;
 }
 
 export function siteDisplayName(host: string): string {

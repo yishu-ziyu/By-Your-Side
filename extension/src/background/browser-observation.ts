@@ -7,13 +7,16 @@ import { locateVoiceGridLink, type VoiceGridLink } from './voice-grid.js';
 
 const allowedRoles = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'textbox', 'searchbox', 'combobox', 'spinbutton']);
 
-function propValue(n: AxNodeLite, name: string): unknown {
+function propValue(n: AxNodeLite, name: string): string | boolean | number | undefined {
   const props = n.properties;
 
   if (!props) return undefined;
 
   for (let i = 0; i < props.length; i++) {
-    if (props[i]!.name === name) return props[i]!.value?.value;
+    if (props[i]!.name === name) {
+      const raw = props[i]!.value?.value;
+      return typeof raw === 'string' || typeof raw === 'boolean' || typeof raw === 'number' ? raw : undefined;
+    }
   }
 
   return undefined;
@@ -703,7 +706,8 @@ export async function assertBrowserDecision(member: string, operation: string, p
     const now = await locateVoiceGridLink(page.tabId, page.voiceGrid!);
 
     if (now?.target !== target || now.url !== url || now.layout !== layout) {
-      throw new Error('DECISION_STALE: 这一行列的链接位置已变化或无法确认，未执行。');
+      const reason = !now ? '视口内找不到明确的网格' : now.target !== target ? '链接已替换' : now.url !== url ? '地址已改变' : '排列已变化';
+      throw new Error(`DECISION_STALE: ${reason}，未执行。`);
     }
   }
 

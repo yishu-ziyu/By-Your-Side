@@ -98,7 +98,7 @@ export function readGridInPage(pick: typeof pickGridCell, row: number, column: n
   if (!/^https?:$/.test(element.protocol) || element.hasAttribute('download') || (role !== null && role !== 'link')
     || element.closest('[aria-disabled="true"],[inert]') || (element.hash && element.href.split('#')[0] === location.href.split('#')[0])) return null;
 
-  return { element, url: element.href, layout: JSON.stringify([innerWidth, innerHeight, picked.through.map(i => {
+  return { element, url: element.href, layout: JSON.stringify([innerWidth, picked.through.map(i => {
     const { element: link, box } = all[i]!;
 
     return [link.href, Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)];

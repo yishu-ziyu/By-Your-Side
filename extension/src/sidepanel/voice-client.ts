@@ -487,7 +487,7 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
 
       if (role === 'user') live.userAt = Date.now(); else live.assistantAt = Date.now();
 
-      if (role === 'user') { this.turn++; this.clearUnstartedSpeech(live); }
+      if (role === 'user') { this.turn++; this.clearUnstartedSpeech(live); this.command({kind:'gpt_live_user_start',turnId:turn.id}); }
 
       if (role === 'user' && live.muted?.reason === 'barge') live.muted.userHeard = true;
       live.turns.set(turn.id, { role, turn: this.turn, text: turn.transcript ?? '' });
