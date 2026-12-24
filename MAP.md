@@ -15,10 +15,26 @@ flowchart TD
 1. `extension/src/sidepanel/main.ts`：收下输入，显示过程和回答。
 2. `extension/src/background/index.ts`：转发消息；助手要读写网页时，也由这里核对归属、确认和付款限制后执行。
 3. `agent/src/conversation-manager.ts`：决定这句话是新任务、补充还是控制，管理排队和多个对话。
-4. `agent/src/session.ts`：执行一轮任务，管理提示词、工具、回答和答后核对。
+4. `agent/src/session.ts`：执行一轮任务，管理提示词、工具和回答；答完后交给下面的“答后核对”。
 5. `agent/src/durable-loop.ts`：真正的“调模型 → 用工具 → 再调模型”循环，重启后能接着跑。
 
 第 3 到 5 步运行在扩展的隐藏页面里（`extension/src/inproc/`），没有服务器，也没有要另外启动的本机程序。网页里的划词、光标和浮层在 `extension/src/content/`。几边共用的消息格式在 `shared/protocol.ts`。
+
+## 答后核对
+
+助手答完，先核对有没有做完、说得对不对，再决定收尾还是让它补一次。从 `agent/src/answer-check.ts` 读起。
+
+| 文件（`agent/src/`） | 管什么 |
+| --- | --- |
+| `answer-check.ts` | 主流程：读网页 → 判断 → 收尾或重答 |
+| `answer-gate.ts` | 核对期间留住回答，决定什么时候放给用户；重答失败时把原回答还回来 |
+| `goal-check.ts` | 让模型判断“做完没有” |
+| `goal-recheck.ts` | 模型说没做完时，重读网页再判断一次 |
+| `fact-review.ts` | 收尾后检查说法和读到的内容是否矛盾，把更正补进回答 |
+| `continue-policy.ts` | 最多补几次、什么情况不再补 |
+| `goal-ledger.ts` | 记着这一轮读过什么、做过什么，作为核对依据 |
+| `goal-check-log.ts` | 写诊断记录 |
+| `answer-check-host.ts` | 核对需要“任务执行”提供的全部东西，都列在这里 |
 
 ## 容易混的词
 

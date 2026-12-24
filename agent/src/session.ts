@@ -1,18 +1,18 @@
 import type { WebDemonstration } from "../../shared/demonstrated-skill.js";
 import { learnDemonstration } from "./demonstrated-skills.js";
-import { calculationIssue, interfaceIssue } from "../../shared/answer-cards.js";
-import { programIssue } from "../../shared/ui-program.js";
 import { UNSAVED_FIELDS_ALERT } from "../../shared/effect.js";
 import { untranslatedReadingWords, isReadingTranslationRepair } from './reading-translation.js';
-import { AnswerSources, citationEvidence } from "./answer-sources.js";
-import { patchCitations } from "./citation-patch.js";
+import { AnswerSources } from "./answer-sources.js";
 import { isAnswerSource } from "../../shared/answer-source.js";
 import { pageReading, pageReadScope, IncompletePageSource, WHOLE_SOURCE_MAX_CHARS, type PageReadScope, type PageReading } from './page-reading.js';
-import { goalEvidence, GOAL_PAGE_EVIDENCE_CHARS } from "./goal-evidence.js";
 import { parseCopyTextRange, type CopyTextRange } from "../../shared/copy-range.js";
 import type { PreparedCopy } from "../../shared/copied-field.js";
 type CopyIntent = { mode: 'preserve' | 'change' | 'consume' | 'unknown' | 'unavailable'; range?: CopyTextRange };
-import { CopiedFields } from "./copied-fields.js";
+import { CopiedFields, type CopyCheck } from "./copied-fields.js";
+import { AnswerCheck } from "./answer-check.js";
+import type { VerifiedRun } from "./answer-check-host.js";
+import { AnswerGate } from "./answer-gate.js";
+import { detailsHaveUnsavedAlert, finalAssistantText, lastAssistantError, lastAssistantHasToolCall, lastAssistantStopReason, type AgentEndEvent } from "./run-messages.js";
 import { realtimeBrowserError, REALTIME_FILL_READBACK_TIMEOUT_MS, type RealtimeFillReadback } from './realtime-browser-tools.js';
 import { classifyDirectExecutionFeedback, type ExecutionFeedback } from '../../shared/execution-feedback.js';
 import { isPageTextEvidence } from '../../shared/page-text-evidence.js';
@@ -29,7 +29,7 @@ import { racePointLanes, type PointLane } from "./point-race.js";
 import {createTaskResultsTool} from "./task-results.js";
 import { AUTO_RESULT_ID_PREFIX, normalizeResultTarget, RESULT_OBSERVATION_TEXT_MAX, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration} from "../../shared/task-results.js";
 import { fromStoredState, toStoredState } from "../../shared/task-state.js";
-import {deliveryTextWithNote, isTaskProgressSnapshot} from "../../shared/voice.js";
+import {isTaskProgressSnapshot} from "../../shared/voice.js";
 import {ProductContext, productSystemPrompt} from "./product-context.js";
 import {redactCredentialText, wrapPageContent} from "../../shared/untrusted.js";
 import { NO_MODEL_TEXT, plainError, plainToolError } from "../../shared/user-facing.js";
@@ -84,16 +84,14 @@ import { MEMORY_ASK_EXPIRED, MemoryAskClosed, MemoryRuntime, type MemoryAskAnswe
 import { judgeNudge, type NudgeVerdict } from "./nudge.js";
 import type { BrowseDay, BrowseHabit } from "../../shared/browse-habits.js";
 import type { Nudge, NudgeContext, NudgeMemory } from "../../shared/nudge.js";
-import { appendCorrections, canFactCheckModel, checkFacts, seenThisRun, worthChecking, type FactCheckInput } from "./fact-check.js";
-import { asksUser, checkGoal, goalReadEvidence, defersWork, recordHostGoalCheck, recordUnavailableGoalCheck, GOAL_CHECK_BOOKKEEPING_TOOLS, GOAL_CHECK_PROMPT, GOAL_CHECK_PROMPT_SHA, GOAL_GATE_WAIT_MS, severalAsks, type GoalCheckFile, type GoalCheckInput, type GoalCheckTrace, type GoalCheckTraceContext, type GoalVerification, type GoalVerdict } from "./goal-check.js";
+import { checkGoal, GOAL_CHECK_BOOKKEEPING_TOOLS, severalAsks, type GoalCheckFile, type GoalCheckInput } from "./goal-check.js";
 import { shouldNudgeUnactedNarration } from "./goal-verdict.js";
 import { GoalLedger } from "./goal-ledger.js";
-import { allowsGoalRepairTool, ContinuePolicy } from "./continue-policy.js";
+import { allowsGoalRepairTool } from "./continue-policy.js";
 import type { TaskHistoryStore } from "./task-history.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
-import { harnessFlag } from "../../shared/harness-flags.js";
 import { treeBesideText } from "./page-tree.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
@@ -133,23 +131,7 @@ function unansweredRunNotice(hasFinalText: boolean, toolUsedThisRun: boolean): s
   return "模型这次没有回答，可能是请求太频繁或服务暂时不可用。可以再发一次，或换一个模型。";
 }
 
-function factCheckTargetAnswerId(delivery: { id?: string; runId?: string | null; kind?: string } | null | undefined, runId: string | null): string | undefined {
-  if (!delivery?.id || delivery.runId !== runId) return undefined;
-
-  return delivery.kind === "reply" || delivery.kind === "finding" ? delivery.id : undefined;
-}
-
-function factCheckSuperseded(answerId: string | undefined, latestId: string | undefined): boolean {
-  return Boolean(answerId && latestId && latestId !== answerId);
-}
-
 type SteerOutcome={kind:'model'};
-
-type WindDown =
-  | { phase: 'working'; held: AgentUiEvent[]; fallback: (() => void) | null }
-  | { phase: 'checking'; held: AgentUiEvent[] | null; finish: () => void }
-  | { phase: 'continuing'; finish: () => void; fallback: (() => void) | null }
-  | { phase: 'settled' };
 
 type CorrectionRecord = {
   id:string;input:string|null;text:string;attachments?:Attachment[];
@@ -552,9 +534,6 @@ export class BrowserAgentSession {
   private runPhase: RunPhase = { kind: "normal" };
   private readonly sentQuoteSources = new Set<string>();
   private readonly goalLedger = new GoalLedger(this.quoteSources.records);
-  private readonly continuePolicy = new ContinuePolicy();
-  private readonly unsavedChecked = new Set<string>();
-  private readonly unsavedFieldsAlerted = new Set<string>();
   private readonly deliveredObservationDigests = new Set<string>();
   private observationDigestsHydrated = false;
   private requestStartedAt = 0;
@@ -763,8 +742,7 @@ if(required.includes(key))candidates.set(key,attachment);
       this.quoteSources.add(source.text, source.url);
     }
     this.setSourcePreparation(!complete);
-    this.unsavedFieldsAlerted.delete("");
-    this.unsavedChecked.delete("");
+    this.answerCheck.forgetUnsavedFields();
     this.runClock?.resumeActive(c.activeMs);
     this.callbacks.setStatus('running');
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset();
@@ -891,7 +869,7 @@ if(required.includes(key))candidates.set(key,attachment);
     this.emitGatedUiEvent(event);
   }
   private emitGatedUiEvent(event: AgentUiEvent): void {
-    const held = this.heldAnswers();
+    const held = this.answerGate.held;
 
     if (held && this.holdsAnswer(event)) {
       held.push(event);
@@ -902,7 +880,7 @@ if(required.includes(key))candidates.set(key,attachment);
     this.passVoiceGate(event);
   }
 
-  private windDown: WindDown = { phase: 'settled' };
+  private readonly answerGate = new AnswerGate(event => this.passVoiceGate(event));
   private narrationNudgedRun: string | null = null;
   private lengthRecovery: { key: string; count: number } | null = null;
 
@@ -912,10 +890,6 @@ if(required.includes(key))candidates.set(key,attachment);
     }
   }
   private spokenAsk = false;
-
-  private heldAnswers(): AgentUiEvent[] | null {
-    return this.windDown.phase === 'working' || this.windDown.phase === 'checking' ? this.windDown.held : null;
-  }
 
   private severalAsksNow(): boolean {
     const snapshot = this.conversationSnapshot();
@@ -932,39 +906,12 @@ if(required.includes(key))candidates.set(key,attachment);
     return this.spokenAsk || this.severalAsksNow();
   }
 
-  private showAnswer(): void {
-    const state = this.windDown;
-
-    if (state.phase !== 'working' && state.phase !== 'checking') return;
-    const events = state.held ?? [];
-
-    if (state.phase === 'working') state.held = [];
-    else state.held = null;
-
-    for (const event of events) this.passVoiceGate(event);
-  }
-
-  private settleRun(): void {
-    const state = this.windDown;
-
-    this.showAnswer();
-    this.windDown = { phase: 'settled' };
-
-    if (state.phase === 'checking') state.finish();
-  }
-
   settleAnswerGate(): boolean {
-    if (this.windDown.phase !== 'checking') return false;
+    if (!this.answerGate.checking) return false;
     this.runTrace.record("goal_gate", { released: "user_action" });
-    this.settleRun();
+    this.answerGate.settle();
 
     return true;
-  }
-
-  private heldDelivery(): UserDelivery | null {
-    for (const event of [...this.heldAnswers() ?? []].reverse()) if (event.kind === 'user_delivery') return event.delivery;
-
-    return null;
   }
 
   private passVoiceGate(event: AgentUiEvent): void {
@@ -1767,8 +1714,7 @@ if(required.includes(key))candidates.set(key,attachment);
   sendUserMessage(text: string, context?: PageContext, attachments?: Attachment[], inputOptions?: UserInputOptions): void {
     if (!this.session?.isStreaming) {
       this.setSourcePreparation(false);
-      this.unsavedFieldsAlerted.delete("");
-      this.unsavedChecked.delete("");
+      this.answerCheck.forgetUnsavedFields();
     }
     if(this.displayWork){void this.steerCurrentTask(text,context,attachments,{pages:inputOptions?.pages,spoken:inputOptions?.spoken}).catch(error=>this.emitError(error));
 
@@ -2198,7 +2144,7 @@ return;}
 
   private learnedOperations: LearnedOperationStore | null = null;
   private learnedOperationsShown: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
-  private lastVerifiedOperationSource: { runId: string; goal: string[]; goalPage: GoalCheckInput["goalPage"]; endedOn: string; at: number } | null = null;
+  private lastVerifiedOperationSource: VerifiedRun | null = null;
   private learnedOperationsFailed: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
   private readonly skillFacts = new Map<string, { id: string; name: string; outcome: "saved" | "used" | "unused" }>();
   private learnedOperationWriteRun: string | null = null;
@@ -2817,10 +2763,9 @@ return;}
     }
 
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
-    this.continuePolicy.reset();
+    this.answerCheck.reset();
     this.setSourcePreparation(false);
-    this.unsavedFieldsAlerted.delete("");
-    this.unsavedChecked.delete("");
+    this.answerCheck.forgetUnsavedFields();
     this.deliveredResultThisRun = false;
     this.pageChangeTally = { attempts: 0, changes: 0 };
     this.activeGoal = snapshot.goal;
@@ -3408,7 +3353,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
             }).join("\n") : "";
 
             if (detailsHaveUnsavedAlert(event.result?.details) || text.includes(UNSAVED_FIELDS_ALERT)) {
-              this.unsavedFieldsAlerted.add(this.deliveryRunId() ?? "");
+              this.answerCheck.noteUnsavedFields(this.deliveryRunId());
             }
 
             if (event.toolName === 'browser_run') this.goalLedger.recordProgramResult(event.toolCallId, text, event.result, event.isError);
@@ -3465,12 +3410,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         }
         case "agent_start":
           this.starting = null;
-          {
-            const fallback = this.windDown.phase === 'continuing' ? this.windDown.fallback : null;
-
-            if (this.windDown.phase !== 'continuing') this.settleRun();
-            this.windDown = { phase: 'working', held: [], fallback };
-          }
+          this.answerGate.runStarted();
 
           if (
             this.handbackPromptEpoch !== null &&
@@ -3499,22 +3439,15 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           if (event.willRetry) break;
           if (this.isSourcePreparationOnly && !this.expectedStoppedAgentEnd && !this.hold.isHeld() && this.conversationSnapshot()?.continuation?.state !== 'WAITING_CONDITION'
             && !this.deliveredResultThisRun && !finalAssistantText(event.messages)) {
-            this.windDown = { phase: 'settled' };
+            this.answerGate.drop();
             setStatus('idle');
             emit({ kind: 'error', message: '没有读到同一页面的完整正文，也未登记有效等待条件；分析尚未开始。' });
             emit({ kind: 'agent_end' });
             break;
           }
 
-          {
-            const kept = this.windDown.phase === 'working' ? this.windDown.fallback : null;
-
-            if (this.windDown.phase === 'working') this.windDown.fallback = null;
-            const answered = !this.expectedStoppedAgentEnd && !this.pendingToolFailure && !this.hold.isHeld() && !lastAssistantError(event.messages)
-              && (this.deliveredResultThisRun || !!finalAssistantText(event.messages));
-
-            if (kept && !answered) kept();
-          }
+          this.answerGate.runEnded(!this.expectedStoppedAgentEnd && !this.pendingToolFailure && !this.hold.isHeld() && !lastAssistantError(event.messages)
+            && (this.deliveredResultThisRun || !!finalAssistantText(event.messages)));
 
           void this.showOpenedPage();
           this.handleAgentEndSettlement(event);
@@ -3534,31 +3467,97 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     });
   }
 
-  private handleAgentEndSettlement(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): void {
+  private handleAgentEndSettlement(event: AgentEndEvent): void {
     if (this.tryRecoverTruncatedTurn(event)) return;
     if (this.tryNudgeUnactedNarration(event)) return;
+    const finish = () => this.finishAgentEnd(event);
 
-    const checkGoal = this.goalCheckEligible(event.messages);
+    if (this.goalCheckEligible(event.messages)) {
+      this.answerCheck.start(event, this.spokenAsk || this.severalAsksNow(), finish);
 
-    if (checkGoal) {
-      const heldNow = this.spokenAsk || this.severalAsksNow();
-      this.windDown = { phase: 'checking', held: this.heldAnswers() ?? [], finish: () => this.finishAgentEnd(event) };
-      this.callbacks.emit({ kind: "goal_check", status: "checking", ...(heldNow ? { held: true } : {}) });
-
-      if (!heldNow) {
-        this.showAnswer();
-        this.deliverUnsentFinalText(event);
-      }
-      void this.checkGoalAfterDelivery(event);
       return;
     }
 
-    this.settleRun();
-    this.finishAgentEnd(event);
-    void this.checkFactsAfterDelivery(event);
+    this.answerGate.settle();
+    finish();
+    void this.answerCheck.facts.review(event);
   }
 
-  private tryRecoverTruncatedTurn(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): boolean {
+  private keepRunning(event: AgentEndEvent, prompt: string, noted: () => void): void {
+    const continued = this.answerGate.continueRun(() => this.finishAgentEnd(event));
+    this.callbacks.setStatus('running');
+    this.deliveredResultThisRun = false;
+    noted();
+    this.promptAgain("in_run_guard", prompt, () => this.answerGate.continueFailed(continued));
+  }
+
+  private promptAgain(kind: "goal_repair" | "in_run_guard", prompt: string, failed: () => void): void {
+    const phase = this.enterTransientPhase(kind);
+    void this.session!.prompt(prompt)
+      .catch(error => {
+        failed();
+        this.emitError(error);
+      }).finally(() => { this.exitTransientPhase(kind, phase); });
+  }
+
+  private readonly answerCheck = new AnswerCheck({
+    gate: this.answerGate,
+    run: {
+      id: () => this.deliveryRunId(),
+      epoch: () => this.controlEpoch,
+      goal: () => this.activeGoal ?? "",
+      requestStartedAt: () => this.requestStartedAt,
+      snapshot: () => this.conversationSnapshot(),
+      streaming: () => this.isStreaming(),
+      stoppedByUser: () => this.expectedStoppedAgentEnd,
+      userHasPage: () => this.hold.isHeld(),
+      userTookOver: () => this.handbackRunId === this.deliveryRunId(),
+      progress: () => this.noProgressPolicy,
+    },
+    output: {
+      emit: event => this.callbacks.emit(event),
+      running: () => this.callbacks.setStatus('running'),
+      emitHeld: event => this.emitGatedUiEvent(event),
+      delivered: () => this.deliveredResultThisRun,
+      markDelivered: () => { this.deliveredResultThisRun = true; },
+      deliverText: text => this.deliverFinalText(text),
+      deliverUnsentText: event => this.deliverUnsentFinalText(event),
+    },
+    evidence: {
+      ledger: this.goalLedger,
+      sources: this.quoteSources.records,
+      files: () => this.runFiles(),
+      copyScope: () => this.copyScope(),
+      copies: current => this.checkCopies(current),
+    },
+    page: () => {
+      const rpc = this.rpc;
+
+      return rpc && { tab: () => rpc.getPageTarget?.() ?? null, call: (name, params, timeoutMs) => rpc.call(name, params, timeoutMs) };
+    },
+    trace: () => this.runTrace,
+    loop: () => this.session,
+    models: () => this.modelRuntime,
+    side: () => this.sideHost(),
+    headers: model => opencodeSessionHeaders(model, `${this.session!.sessionId}-goal-check`),
+    repair: (prompt, { raiseEffort, failed }) => {
+      if (raiseEffort) this.mainEffort.raise(this.session!.model, "goal_unfinished");
+      this.deliveredResultThisRun = false;
+      this.promptAgain("goal_repair", prompt, failed);
+    },
+    verified: run => { if (run.runId !== this.learnedOperationWriteRun) this.lastVerifiedOperationSource = run; },
+  });
+
+  private async checkCopies(current: () => boolean): Promise<{ checks: CopyCheck[]; unavailable: boolean } | null> {
+    const mode = this.copiedFields.has(this.copyScope()) ? (await this.copyIntentForRequest(true)).mode : null;
+
+    if (!current()) return null;
+    const checkable = this.rpc && mode !== "change" && mode !== "consume" && mode !== "unavailable";
+
+    return { checks: checkable ? await this.copiedFields.check(this.rpc!, this.copyScope(), current) : [], unavailable: mode === "unavailable" };
+  }
+
+  private tryRecoverTruncatedTurn(event: AgentEndEvent): boolean {
     if (this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld() || lastAssistantError(event.messages)) return false;
     if (lastAssistantStopReason(event.messages) !== "length") return false;
     const runId = this.deliveryRunId();
@@ -3574,30 +3573,19 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     }
 
     this.lengthRecovery = { key: recoveryKey, count: attempts + 1 };
-    const guard = this.enterTransientPhase("in_run_guard");
-    const pending: WindDown = { phase: 'continuing', finish: () => this.finishAgentEnd(event), fallback: null };
-    this.windDown = pending;
-    this.callbacks.setStatus('running');
-    this.deliveredResultThisRun = false;
-    this.callbacks.emit({ kind: "notice", message: "回复较长，正在分段继续生成", progress: true });
-    this.runTrace.record("length_truncation", { runId, action: "continue", attempt: 1, hasText, hasToolCall });
     const prompt = hasToolCall || !hasText
       ? "Your previous turn hit the output length limit before finishing its tool call, so nothing from that call ran. Keep reasoning brief and execute the next step in smaller chunks (for multi-item HTML/images, render one item or use a compact template loop inside browser_run)."
       : "Your previous reply was cut off by the output length limit. Continue cleanly from where it stopped without repeating earlier text, and keep the remainder concise.";
     // WHY: pi-durable 把 stopReason=length 当作正常结束并丢弃未完整生成的工具调用；宿主仅自动追续 1 次，避免静默吞掉长任务或陷入死循环。
-    void this.session.prompt(prompt)
-      .catch(error => {
-        if (this.windDown === pending) {
-          this.windDown = { phase: 'settled' };
-          this.finishAgentEnd(event);
-        }
-        this.emitError(error);
-      }).finally(() => { this.exitTransientPhase("in_run_guard", guard); });
+    this.keepRunning(event, prompt, () => {
+      this.callbacks.emit({ kind: "notice", message: "回复较长，正在分段继续生成", progress: true });
+      this.runTrace.record("length_truncation", { runId, action: "continue", attempt: 1, hasText, hasToolCall });
+    });
 
     return true;
   }
 
-  private tryNudgeUnactedNarration(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): boolean {
+  private tryNudgeUnactedNarration(event: AgentEndEvent): boolean {
     const runId = this.deliveryRunId();
     if (this.isGoalRepair || this.isInRunGuard || this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld()) return false;
     if (!this.session || !this.activeGoal || !runId || this.narrationNudgedRun === runId || lastAssistantError(event.messages)) return false;
@@ -3608,47 +3596,23 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       : -1;
     if (!shouldNudgeUnactedNarration({ goal: this.activeGoal, reply: lastText, writeActionsInRun: this.goalLedger.writeActionCount(), lastTurnToolCalls: lastToolCalls })) return false;
     this.narrationNudgedRun = runId;
-    const guard = this.enterTransientPhase("in_run_guard");
-    const pending: WindDown = { phase: 'continuing', finish: () => this.finishAgentEnd(event), fallback: null };
-    this.windDown = pending;
-    this.callbacks.setStatus('running');
-    this.deliveredResultThisRun = false;
-    this.runTrace.record("narration_guard", { runId, replyChars: lastText.length });
     // WHY: 仅在可信宿主事实证明本轮 0 写入、0 工具调用且回复口头播报即将操作时追发 1 次，不经过核对器、不注入网页文本，并保留原工具表以命中缓存。
-    void this.session.prompt("You stated that you are about to perform the action, but emitted no tool call. Call the required tool now, or if you cannot perform it or need user confirmation, explain plainly why.")
-      .catch(error => {
-        if (this.windDown === pending) {
-          this.windDown = { phase: 'settled' };
-          this.finishAgentEnd(event);
-        }
-        this.emitError(error);
-      }).finally(() => { this.exitTransientPhase("in_run_guard", guard); });
+    this.keepRunning(event, "You stated that you are about to perform the action, but emitted no tool call. Call the required tool now, or if you cannot perform it or need user confirmation, explain plainly why.", () => {
+      this.runTrace.record("narration_guard", { runId, replyChars: lastText.length });
+    });
+
     return true;
   }
 
-  private runReplyText(messages: ReadonlyArray<{ role: string; content?: unknown }>): string {
-    const text = finalAssistantText(messages);
-
-    if (text) return text;
+  private goalCheckEligible(messages: AgentEndEvent["messages"]): boolean {
     const snapshot = this.conversationSnapshot();
-    const delivery = this.heldDelivery() ?? snapshot?.conversationContext?.latestDelivery;
 
-    return delivery && delivery.runId === snapshot?.runId ? deliveryTextWithNote(delivery) : "";
-  }
-
-  private goalCheckEligible(messages: ReadonlyArray<{ role: string; content?: unknown }>): boolean {
-    const continuation = this.conversationSnapshot()?.continuation;
-    if (continuation && !['RUNNING','VERIFYING'].includes(continuation.state)) return false;
+    if (snapshot?.continuation && !["RUNNING", "VERIFYING"].includes(snapshot.continuation.state)) return false;
     if (!this.session || !this.modelRuntime || !this.activeGoal) return false;
-
     if (this.expectedStoppedAgentEnd || this.pendingToolFailure || this.hold.isHeld() || lastAssistantError(messages) || lastAssistantStopReason(messages) === "length") return false;
-    const snapshot = this.conversationSnapshot();
+    if (!snapshot?.runId || this.savedOpenRun === snapshot.runId) return false;
 
-    if (snapshot?.runId && this.savedOpenRun === snapshot.runId) return false;
-    const reply = this.runReplyText(messages);
-    if (!snapshot?.runId || (this.toolUseRun !== snapshot.runId && !asksUser(reply) && !defersWork(reply) && !citationEvidence(reply, this.quoteSources.records).items.length && !calculationIssue(reply) && !interfaceIssue(reply) && !programIssue(reply))) return false;
-
-    return this.continuePolicy.mayCheck(snapshot.runId);
+    return this.answerCheck.needed(snapshot.runId, messages, this.toolUseRun === snapshot.runId);
   }
 
   noteSavedFile(event: AgentUiEvent): void {
@@ -3683,462 +3647,6 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     this.savedOpenRun = null;
     this.steers += 1;
   }
-  private async checkGoalAfterDelivery(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): Promise<void> {
-    const check = this.windDown;
-    const letGo = () => { if (this.windDown === check) this.settleRun(); };
-    const timer = setTimeout(() => { if (this.windDown === check && check.phase === 'checking' && check.held) { this.runTrace.record("goal_gate", { released: "timeout" }); this.showAnswer(); this.deliverUnsentFinalText(event); } }, GOAL_GATE_WAIT_MS);
-
-    const correlation = this.runTrace.traceCorrelation();
-    this.runTrace.recordAt(correlation, "goal_check_span", { phase: "start" });
-
-    try {
-      await this.checkGoalThenAct(event, letGo);
-    } finally {
-      clearTimeout(timer);
-      letGo();
-      this.runTrace.recordAt(correlation, "goal_check_span", { phase: "end" });
-    }
-  }
-
-  private readonly patchedAnswers = new WeakMap<object, string>();
-
-  private async patchedOr(verdict: GoalVerdict, event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>, model: Parameters<typeof checkGoal>[1], headers: Parameters<typeof checkGoal>[4], recheck: (reply: string) => Promise<GoalVerdict>, adjustLastCheck: (rule: string, next: GoalCheckTrace["verdict"]) => void): Promise<GoalVerdict> {
-    if (!verdict.citationFix) return verdict;
-    const correlation = this.runTrace.traceCorrelation();
-    const startedAt = Date.now();
-    const patched = await patchCitations(this.sideHost()!, model, this.runReplyText(event.messages).trim(), this.quoteSources.records, verdict.citationFix, AbortSignal.timeout(16_000), headers).catch(() => null);
-    // WHY: the patch replaces an answer the user is already reading, so it must pass the same full check the rewritten answer would have faced.
-    const checked = patched === null ? null : await recheck(patched).catch(() => null);
-    const applied = patched !== null && checked?.status === "done";
-    this.runTrace.recordAt(correlation, "citation_patch", { ms: Date.now() - startedAt, citations: verdict.citationFix.length, patched: patched !== null, applied });
-    if (applied) {
-      this.patchedAnswers.set(event, patched);
-      return checked;
-    }
-    if (patched !== null) adjustLastCheck("citation_patch_rejected", verdict);
-    return verdict;
-  }
-
-  private async noteRevisedAnswer(text: string): Promise<void> {
-    await this.session?.sendCustomMessage({ customType: "fact-resolution", display: false,
-      content: `本次运行的上下文，不是用户消息。上一份回答已按证据修订，后续引用以此为准：\n${text}` }, { triggerTurn: false });
-  }
-
-  private async checkFactsAfterDelivery(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>, knownPageNow?: string): Promise<void> {
-    const epoch = this.controlEpoch;
-    const runId = this.deliveryRunId();
-    const current = () => epoch === this.controlEpoch && runId === this.deliveryRunId();
-    const answerId = factCheckTargetAnswerId(this.heldDelivery() ?? this.conversationSnapshot()?.conversationContext?.latestDelivery, runId);
-    const written = this.runReplyText(event.messages).trim();
-    const answer = this.patchedAnswers.get(event) ?? written;
-    if (answer !== written) {
-      this.callbacks.emit({ kind: "fact_check", status: "done", answer: written, problems: [], replacement: answer, ...(answerId ? { answerId } : {}) });
-      await this.noteRevisedAnswer(answer);
-      if (!current()) return;
-    }
-    const request = this.activeGoal ?? "";
-    const seen = seenThisRun(this.session?.agent.state.messages ?? event.messages, request);
-    const input: FactCheckInput = { request, answer, seen: seen.text, images: seen.images, pageNow: "" };
-    const host = this.sideHost(), model = this.modelRuntime?.fastModel?.() ?? this.session?.model;
-
-    const correlation = this.runTrace.traceCorrelation();
-    const skip = (reason: string) => { this.runTrace.recordAt(correlation, "fact_check", { skipped: reason, seenChars: input.seen.length, images: seen.images.length, roles: seen.roles }); };
-
-    if (lastAssistantError(event.messages)) return skip("model_error");
-    if (this.expectedStoppedAgentEnd || this.hold.isHeld()) return skip("stopped");
-    if (!input.request) return skip("no_request");
-    if (!host || !model) return skip("no_model");
-    if (!worthChecking(input)) return skip("nothing_to_check");
-    if (!canFactCheckModel(model, seen.images)) return skip("model_no_image");
-    for (let waited = 0; this.isStreaming() && waited < 5_000; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
-    if (this.isStreaming() || !current()) return skip("busy");
-    const startedAt = Date.now();
-
-    try {
-      if (knownPageNow !== undefined) {
-        input.pageNow = knownPageNow;
-      } else {
-        const tabId = this.rpc?.getPageTarget?.() ?? null;
-        const page = tabId !== null && this.rpc ? await (this.rpc.call("snapshot", { tabId }, 4_000) as Promise<{ text?: unknown }>).catch(() => null) : null;
-        input.pageNow = typeof page?.text === "string" ? page.text : "";
-      }
-      const problems = await checkFacts(host, model, input, AbortSignal.timeout(100_000));
-      this.runTrace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, problems: problems.length, findings: problems, pageNow: input.pageNow.length > 0, seenChars: input.seen.length, images: seen.images.length, roles: seen.roles });
-      if (!current() || this.isStreaming() || factCheckSuperseded(answerId, (this.heldDelivery() ?? this.conversationSnapshot()?.conversationContext?.latestDelivery)?.id)) {
-        this.runTrace.recordAt(correlation, "fact_check_delivery", { disposition: "superseded", problems: problems.length });
-        return;
-      }
-      const replacement = problems.length ? appendCorrections(answer, problems) : undefined;
-      if (replacement && this.session) {
-        await this.noteRevisedAnswer(replacement);
-        if (!current() || this.isStreaming()) return;
-      }
-      this.callbacks.emit({ kind: "fact_check", status: "done", answer, problems: [], ...(replacement ? { replacement } : {}), ...(answerId ? { answerId } : {}) });
-      this.runTrace.recordAt(correlation, "fact_check_delivery", { disposition: "sent_to_ui", problems: problems.length });
-    } catch (error) {
-      this.runTrace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, failed: error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160) });
-    }
-  }
-
-  private async reverifyGoal(original: GoalVerdict, checkInput: GoalCheckInput, model: Parameters<typeof checkGoal>[1], headers: Parameters<typeof checkGoal>[4], trace: GoalCheckTraceContext, context: { runId: string | null; tabId: number | null; pageText: string; endedOn: string; pageMissing: boolean; current: () => boolean }): Promise<{ verdict: GoalVerdict; retryFingerprint: string | null } | null> {
-    const { runId, tabId, pageText, endedOn, current } = context;
-    const lastReply = checkInput.lastReply;
-    let verdict = original;
-    let retryFingerprint: string | null = null;
-    const reads: GoalVerification['reads'] = [];
-    const readContents: string[] = [];
-    let readFailed = false;
-    const needsPageReread = !original.verifiedByHost && original.verificationSubject !== 'file' && original.verificationSubject !== 'answer';
-    const requested = original.verificationTargets?.length ? original.verificationTargets : [{ target: 'body' }];
-    const priorReads = this.goalLedger.targets(this.copyScope());
-    const targets = !needsPageReread
-      ? [] : [...new Map([...requested, ...priorReads].map(probe => [`${probe.tabId ?? tabId}:${probe.target}`, probe])).values()];
-    if (tabId !== null && this.rpc && targets.length > 0) {
-      const fetched = await Promise.all(targets.map(async (probe) => {
-        const { target } = probe;
-        const readTabId: number = probe.tabId ?? tabId;
-        const unreadable = () => ({ failed: true as const, bodySnapshot: target === 'body' && readTabId === tabId });
-        if (!current()) return null;
-        try {
-          let referencePage = pageText;
-          if (readTabId !== tabId) {
-            const fresh = await this.rpc!.call('snapshot', { tabId: readTabId }, 4_000);
-            referencePage = fresh && typeof fresh === 'object' && 'text' in fresh && typeof fresh.text === 'string' ? fresh.text : '';
-            if (!current()) return null;
-          }
-          if (/^@/.test(target) && (!/^@\d+$/.test(target) || !referencePage.includes(`[ref=${target.slice(1)}]`))) return unreadable();
-          const value = await this.rpc!.call('read_element', { tabId: readTabId, target }, 4_000);
-          const evidence = goalReadEvidence(value);
-          if (evidence === null) return unreadable();
-          const data = redactCredentialText(evidence);
-          const content = value && typeof value === 'object' && 'value' in value && typeof value.value === 'string' ? value.value
-            : value && typeof value === 'object' && 'text' in value && typeof value.text === 'string' ? value.text : '';
-          return { failed: false as const, target, readTabId, data, content };
-        } catch {
-          return unreadable();
-        }
-      }));
-      for (const item of fetched) {
-        if (!item) break;
-        if (item.failed && item.bodySnapshot) continue;
-        if (item.failed || item.data.length + reads.reduce((sum, read) => sum + read.data.length, 0) > 64_000) { readFailed = true; break; }
-        reads.push({ target: item.target, tabId: item.readTabId, data: item.data });
-        readContents.push(item.content);
-      }
-    }
-    const contentMatches = readContents.flatMap((text, left) => readContents.flatMap((other, right) => right > left && text && other ? [{ left, right, equal: text === other }] : []));
-    let freshPage = checkInput.page;
-    if (needsPageReread && tabId !== null && this.rpc && current()) {
-      try {
-        const fresh = await this.rpc.call('snapshot', { tabId }, 4_000);
-        if (!fresh || typeof fresh !== 'object' || !('text' in fresh) || typeof fresh.text !== 'string'
-          || !('url' in fresh) || typeof fresh.url !== 'string' || (endedOn && fresh.url !== endedOn)) {
-          readFailed = true;
-        } else {
-          const text = redactCredentialText(fresh.text);
-          freshPage = { title: checkInput.page?.title ?? '', url: fresh.url, tabId, text };
-          reads.push({ target: 'body', tabId, source: 'page_snapshot', truncated: text.length > GOAL_PAGE_EVIDENCE_CHARS, data: goalEvidence(text, GOAL_PAGE_EVIDENCE_CHARS, [...checkInput.goal, original.evidence ?? '', original.correction ?? ''].join('\n')) });
-        }
-      } catch { readFailed = true; }
-    }
-    const verificationInput = { ...checkInput, page: freshPage, verification: { finding: original, reads, contentMatches } };
-    if (!current()) {
-      recordUnavailableGoalCheck(model, verificationInput, trace, "cancelled", "host:cancelled");
-      return null;
-    }
-    if (readFailed || (targets.length > 0 && !reads.length)) {
-      verdict = { ...original, status: 'open', cause: 'retry_read_unavailable' };
-      recordHostGoalCheck(model, verificationInput, "retry_read_unavailable", verdict, trace, { readFailed, targets: targets.map(read => read.target), reads: reads.length });
-    } else {
-      const scope = JSON.stringify([runId, checkInput.goal]);
-      const proof = original.verificationSubject === 'file' ? checkInput.files?.map(file => [file.filename, file.content])
-        : original.verificationSubject === 'answer' ? lastReply
-          : reads.length ? [endedOn, reads.map(read => [read.tabId, read.target, (read.source === "page_snapshot" ? freshPage?.text ?? read.data : read.data).replace(/\[ref=\d+\]/g, "")])] : [endedOn, pageText];
-      const fingerprint = createHash('sha256').update(JSON.stringify([original.verificationSubject ?? 'page', proof, original.repair === 'complete_task' ? this.noProgressPolicy?.progressVersion ?? 0 : null])).digest('hex');
-      if (this.continuePolicy.seenEvidence(scope, fingerprint)) {
-        verdict = { ...original, status: 'open', cause: 'retry_evidence_unchanged' };
-        recordHostGoalCheck(model, verificationInput, "retry_evidence_unchanged", verdict, trace, { fingerprint, seenEvidence: true });
-      } else {
-        const samePageText = (text: string) => text.replace(/\[ref=\d+\]/g, "");
-        const confirmsOriginal = needsPageReread && checkInput.page !== null && freshPage !== null
-          && checkInput.page.text.length <= GOAL_PAGE_EVIDENCE_CHARS
-          && samePageText(checkInput.page.text) === samePageText(freshPage.text)
-          && !!original.evidence && reads.some(read => read.data.includes(original.evidence!))
-          && reads.every(read => read.tabId === tabId)
-          && readContents.length > 0 && readContents.every((content, index) => content.length > 0
-            && reads[index]?.data === `text:\n${content}` && checkInput.page!.text.includes(content))
-          && !contentMatches.some(match => match.equal);
-        if (confirmsOriginal) recordHostGoalCheck(model, verificationInput, "fresh_evidence_unchanged", original, trace, { needsPageReread, confirmsOriginal });
-        else if (needsPageReread) verdict = await checkGoal(this.sideHost()!, model, verificationInput, AbortSignal.timeout(20_000), headers, trace);
-        if (verdict.status === 'continue') retryFingerprint = fingerprint;
-      }
-    }
-    this.runTrace.record('goal_reverification', { initial: original.status, status: verdict.status, cause: verdict.cause, targets: reads.map(read => read.target) });
-    return { verdict, retryFingerprint };
-  }
-
-  private async checkGoalThenAct(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>, letGo: () => void): Promise<void> {
-    const { emit } = this.callbacks;
-    const check = this.windDown;
-    const answerHeld = () => this.windDown === check && check.phase === 'checking' && !!check.held;
-    let lastPageText: string | undefined;
-    const conclude = (result?: Extract<AgentUiEvent, { kind: "goal_check" }>) => {
-      if (this.windDown === check) this.showAnswer();
-      if (result) emit(result);
-      letGo();
-      if (result && result.status !== "continue") void this.checkFactsAfterDelivery(event, lastPageText);
-    };
-    const runId = this.deliveryRunId();
-    const epoch = this.controlEpoch;
-    const delegationVersion = this.conversationSnapshot()?.continuation;
-    const current = () => {
-      const live = this.conversationSnapshot()?.continuation;
-      return this.deliveryRunId() === runId && epoch === this.controlEpoch && !this.hold.isHeld()
-        && (!delegationVersion || live?.goalVersion === delegationVersion.goalVersion && live.controlVersion === delegationVersion.controlVersion && ['RUNNING','VERIFYING'].includes(live.state));
-    };
-    const snapshot = this.conversationSnapshot();
-    let verdict: GoalVerdict | null = null;
-    let model: Parameters<typeof checkGoal>[1] | null = null;
-    let checkInput: GoalCheckInput | null = null;
-    const tabId = this.rpc?.getPageTarget?.() ?? null;
-    let endedOn = "";
-    let pageNow: string | null = null;
-    let copyPolicyUnavailable = false;
-    let retryFingerprint: string | null = null;
-    let pageRead: { ok: boolean; tabId: number | null; url?: string; chars?: number; error?: string } | null = null;
-    const checkCorrelation = this.runTrace.traceCorrelation();
-    const pendingChecks: GoalCheckTrace[] = [];
-    let rootCheckId: string | null = null;
-    let writtenChecks = 0;
-    const newCheck = (parentCheckId?: string, startedAt = Date.now()): GoalCheckTraceContext => {
-      const checkId = randomUUID();
-      if (!parentCheckId && !rootCheckId) rootCheckId = checkId;
-      return { checkId, ...(parentCheckId ? { parentCheckId } : {}), startedAt, savePrompt: (hash, text) => this.runTrace.prompt(hash, text), record: check => { pendingChecks.push(check); } };
-    };
-    const adjustLastCheck = (rule: string, next: GoalCheckTrace["verdict"]) => {
-      const check = pendingChecks.at(-1);
-      if (!check) return;
-      check.decidedBy = `host:${rule}`;
-      check.adjustedBy = check.adjustedBy ? `${check.adjustedBy}+${rule}` : rule;
-      check.verdict = next;
-    };
-    const flushChecks = (extra: { attempt?: number; pageMovedTo?: string; overBudget?: boolean; progressVersion?: number } = {}) => {
-      const pending = pendingChecks.slice(writtenChecks);
-      for (const [index, check] of pending.entries()) {
-        const last = index === pending.length - 1;
-        this.runTrace.recordAt(checkCorrelation, "goal_check", { ...check, ...check.verdict, attempt: last && extra.attempt !== undefined ? extra.attempt : null, ...(pageRead ? { pageRead } : {}),
-          ...(last && extra.pageMovedTo ? { pageMovedTo: extra.pageMovedTo } : {}), ...(last && extra.overBudget ? { overBudget: true } : {}), ...(last && extra.progressVersion !== undefined ? { progressVersion: extra.progressVersion } : {}) });
-      }
-      writtenChecks = pendingChecks.length;
-    };
-    this.runTrace.prompt(GOAL_CHECK_PROMPT_SHA, GOAL_CHECK_PROMPT);
-
-    try {
-      const checkStarted = Date.now();
-      model = this.modelRuntime!.fastModel?.() ?? this.session!.model ?? null;
-
-      let readError: string | undefined;
-      const page = tabId !== null && this.rpc
-        ? await (this.rpc.call("snapshot", { tabId }, 4_000) as Promise<{ text?: unknown; url?: unknown; title?: unknown; translation?: unknown }>).catch((error: unknown) => { readError = (error instanceof Error ? error.message : String(error)).slice(0, 160); return null; })
-        : null;
-
-      pageRead = page ? { ok: true, tabId, url: String(page.url ?? ""), chars: String(page.text ?? "").length } : { ok: false, tabId, ...(readError ? { error: readError } : {}) };
-
-      if (this.deliveryRunId() === runId) emit({ kind: "goal_check", status: "checking", pageRead: true });
-
-      const lastReply = this.runReplyText(event.messages);
-      const pageText = page ? String(page.text ?? "") : "";
-      lastPageText = page ? pageText : undefined;
-      endedOn = page ? String(page.url ?? "") : "";
-      pageNow = page ? `${endedOn}\n${pageText}` : null;
-      const delivery = this.heldDelivery() ?? snapshot?.conversationContext?.latestDelivery;
-      const partial = this.isPartialDelivery(delivery, runId, lastReply);
-      const inputFor = (copies: GoalCheckInput["copies"], reply = lastReply) => this.goalLedger.input({ snapshot, goal: this.activeGoal ?? "", requestStartedAt: this.requestStartedAt, copies, files: this.runFiles(), lastReply: reply, tabId, page, userTookOver: runId !== null && this.handbackRunId === runId });
-      checkInput = model ? inputFor([]) : null;
-
-      let beforeRule = "email_step";
-      let beforeFacts: Record<string, unknown> | undefined;
-      verdict = this.continuePolicy.beforeCheck({ runId, reply: lastReply, partial, pageNow, pageText, goalPage: snapshot?.goalPage, progress: this.noProgressPolicy?.progressVersion }, (rule, facts) => { beforeRule = rule; beforeFacts = facts; });
-      if (verdict && model && checkInput) recordHostGoalCheck(model, checkInput, beforeRule, verdict, newCheck(undefined, checkStarted), beforeFacts);
-      if (!verdict && model) {
-        const checkModel = model;
-        const sessionId = `${this.session!.sessionId}-goal-check`;
-        const intent = this.copiedFields.has(this.copyScope()) ? (await this.copyIntentForRequest(true)).mode : null;
-        if (!current()) { letGo(); return; }
-        const copies = this.rpc && intent !== 'change' && intent !== 'consume' && intent !== 'unavailable' ? await this.copiedFields.check(this.rpc, this.copyScope(), current) : [];
-        if (copies.length) this.runTrace.record("copy_check", { copies });
-        copyPolicyUnavailable = intent === 'unavailable';
-        checkInput = inputFor(copies);
-        const headers = opencodeSessionHeaders(model, sessionId);
-        const calculation = calculationIssue(lastReply);
-        const unfinishedInterface = interfaceIssue(lastReply);
-        const brokenInterface = unfinishedInterface ? null : programIssue(lastReply);
-        const runKey = runId ?? "";
-        const unsaved = !this.unsavedChecked.has(runKey) && (this.unsavedFieldsAlerted.has(runKey) || unsavedFieldsSeenInMessages(event.messages));
-        if (unsaved) {
-          this.unsavedChecked.add(runKey);
-          verdict = { status: "continue", remaining: "确认填写是否真的保存了", verificationSubject: "answer", verifiedByHost: true, evidence: UNSAVED_FIELDS_ALERT, finding: "保存后页面上还是别的值", correction: "After the save, the page showed a different value in the field you filled, so the save may not have taken effect. Read the place where the saved result shows, such as the list or a reloaded record. Do not submit again. Then tell the user plainly whether it was saved." };
-          recordHostGoalCheck(model, checkInput, "unsaved_fields", verdict, newCheck(undefined, checkStarted));
-        } else if (calculation) {
-          verdict = { status: "continue", remaining: "给出可计算且一致的结果", verificationSubject: "answer", verifiedByHost: true, evidence: calculation.evidence, finding: "计算结果还未完成核对", correction: calculation.correction };
-          recordHostGoalCheck(model, checkInput, "calculation_contract", verdict, newCheck(undefined, checkStarted), calculation);
-        } else if (unfinishedInterface) {
-          verdict = { status: "continue", remaining: "把没写完的界面补完", verificationSubject: "answer", verifiedByHost: true, evidence: unfinishedInterface.evidence, finding: "界面没有写完", correction: unfinishedInterface.correction };
-          recordHostGoalCheck(model, checkInput, "interface_contract", verdict, newCheck(undefined, checkStarted), unfinishedInterface);
-        } else if (brokenInterface) {
-          verdict = { status: "continue", remaining: "修好界面程序", verificationSubject: "answer", verifiedByHost: true, evidence: brokenInterface.evidence, finding: "界面程序有错，显示出来会缺内容", correction: brokenInterface.correction };
-          recordHostGoalCheck(model, checkInput, "interface_program", verdict, newCheck(undefined, checkStarted), brokenInterface);
-        } else verdict = await this.patchedOr(await checkGoal(this.sideHost()!, model, checkInput, AbortSignal.timeout(20_000), headers, newCheck(undefined, checkStarted)), event, model, headers,
-          reply => checkGoal(this.sideHost()!, checkModel, inputFor(copies, reply), AbortSignal.timeout(20_000), headers, newCheck(rootCheckId ?? undefined)), adjustLastCheck);
-        if (verdict.status === 'continue') {
-          const reverified = await this.reverifyGoal(verdict, checkInput, model, headers, newCheck(rootCheckId ?? undefined), { runId, tabId, pageText, endedOn, pageMissing: page === null, current });
-          if (!reverified) { flushChecks(); letGo(); return; }
-          ({ verdict, retryFingerprint } = reverified);
-        }
-        if (copyPolicyUnavailable && verdict.status === 'done') {
-          verdict = null;
-          adjustLastCheck("copy_policy", { status: "unavailable" });
-        }
-      }
-    } catch (error) {
-      verdict = null;
-      if (model && checkInput && pendingChecks.at(-1)?.verdict.status !== "unavailable") {
-        const reason = error instanceof SideCallError ? error.reason : undefined;
-        if (pendingChecks.length) adjustLastCheck("check_error", { status: "unavailable", ...(reason ? { reason } : {}) });
-        else recordUnavailableGoalCheck(model, checkInput, newCheck(undefined), reason, "host:check_setup");
-      }
-    }
-
-    if (!verdict && asksUser(this.runReplyText(event.messages))) {
-      verdict = { status: "needs_user", remaining: "回复助手的问题" };
-      adjustLastCheck("asksUser", verdict);
-    }
-    if (!verdict) flushChecks();
-
-    const abandon = () => {
-      const unfinished = verdict as GoalVerdict | null;
-      const sameRun = this.deliveryRunId() === runId, sameEpoch = epoch === this.controlEpoch, held = this.hold.isHeld();
-      this.runTrace.recordAt(checkCorrelation, "goal_continue_skipped", { verdict: unfinished?.status ?? null, sameRun, sameEpoch, held, streaming: !!this.session?.isStreaming, continuation: this.conversationSnapshot()?.continuation?.state ?? null });
-      flushChecks();
-      if (!sameRun) conclude();
-      else if (unfinished?.status === "continue" && sameEpoch && !held) conclude({ kind: "goal_check", status: "open", ...(unfinished.remaining ? { remaining: unfinished.remaining } : {}), ...(unfinished.finding ? { finding: unfinished.finding } : {}) });
-      else conclude({ kind: "goal_check", status: "unavailable" });
-    };
-
-    if (!current()) { abandon(); return; }
-    if (copyPolicyUnavailable) emit({ kind: 'notice', message: '原样搬运要求暂时无法判断，复制结果没有完成独立核对。' });
-    if (verdict?.status === "done") this.goalLedger.confirmGoal(snapshot?.recoveryInput?.requirements ?? []);
-
-    if (!verdict) conclude({ kind: "goal_check", status: "unavailable" });
-
-    const movedTo = verdict?.status === "continue" && endedOn && tabId !== null ? await this.tabMovedFrom(endedOn, tabId) : null;
-
-    if (!current()) { abandon(); return; }
-
-    const continuation = verdict ? this.continuePolicy.next(verdict, { runId, snapshot, goal: this.activeGoal ?? "", failed: this.goalLedger.failuresFor(runId), progress: this.noProgressPolicy?.progressVersion, stoppedForNoProgress: this.noProgressPolicy?.hasStopped }) : null;
-
-    if (verdict && continuation && "prompt" in continuation && this.session && !movedTo) {
-      const session = this.session;
-
-      for (let waited = 0; session.isStreaming && waited < 3_000; waited += 50) await new Promise(done => setTimeout(done, 50));
-
-      if (!current() || session.isStreaming || this.windDown !== check || check.phase !== 'checking') { abandon(); return; }
-      const attempt = this.continuePolicy.started(runId, retryFingerprint, pageNow);
-      const continuing: Extract<AgentUiEvent, { kind: "goal_check" }> = { kind: "goal_check", status: "continue" };
-
-      if (verdict.remaining) continuing.remaining = verdict.remaining;
-
-      if (verdict.correction) continuing.correction = verdict.correction;
-
-      if (verdict.finding) continuing.finding = verdict.finding;
-
-      const dropped = check.held;
-      let fallback: (() => void) | null = null;
-
-      if (dropped) {
-        const finalText = !this.deliveredResultThisRun && !lastAssistantError(event.messages) ? finalAssistantText(event.messages) : "";
-        fallback = () => {
-          for (const kept of dropped) this.emitGatedUiEvent(kept);
-          if (dropped.some(kept => kept.kind === "user_delivery" && kept.delivery.kind !== "ack")) this.deliveredResultThisRun = true;
-          if (finalText) this.deliverFinalText(finalText);
-        };
-        this.runTrace.record("goal_gate", { released: "continue" });
-        continuing.held = true;
-        const items = verdict.items ?? [];
-        const at = items.findIndex(item => !item.done);
-
-        if (items.length >= 2 && at >= 0) continuing.step = { at: at + 1, of: items.length };
-      }
-      const pending: WindDown = { phase: 'continuing', finish: check.finish, fallback };
-      this.windDown = pending;
-      emit(continuing);
-      this.callbacks.setStatus('running');
-      flushChecks({ attempt, progressVersion: this.noProgressPolicy?.progressVersion ?? 0 });
-      // WHY: another effort level drops the provider's cache for the whole conversation, and rewriting an answer needs no deeper thinking.
-      if (!harnessFlag("steadyRewriteEffort") || (verdict.repair !== "ask_user" && verdict.verificationSubject !== "answer")) this.mainEffort.raise(session.model, "goal_unfinished");
-      this.deliveredResultThisRun = false;
-      const repair = this.enterTransientPhase("goal_repair");
-      void session.prompt(continuation.prompt)
-        .catch(error => {
-          if (this.windDown === pending) {
-            this.windDown = { phase: 'settled' };
-            fallback?.();
-            check.finish();
-          }
-          this.emitError(error);
-        }).finally(() => { this.exitTransientPhase("goal_repair", repair); });
-
-      return;
-    }
-
-    if (verdict) {
-      if (verdict.status === "done" && snapshot?.runId && snapshot.goal && endedOn && snapshot.runId !== this.learnedOperationWriteRun) {
-        this.lastVerifiedOperationSource = {
-          runId: snapshot.runId,
-          goal: snapshot.recoveryInput?.requirements ?? [snapshot.goal],
-          goalPage: snapshot.goalPage ?? null,
-          endedOn,
-          at: Date.now(),
-        };
-      }
-      const settled = this.buildSettledGoalEvent(verdict, continuation, adjustLastCheck);
-
-      if (answerHeld()) this.runTrace.record("goal_gate", { released: "verdict" });
-      conclude(settled);
-      if (verdict.cause === 'copy_changed' || verdict.cause === 'copy_unverified') emit({ kind: "notice", message: verdict.cause === 'copy_changed' ? "核对发现：复制后的内容已变化，尚未确认符合你的要求。" : "复制结果暂时无法核对，不能确认已完成。" });
-      flushChecks({ ...(movedTo ? { pageMovedTo: movedTo } : {}), ...(continuation && "overBudget" in continuation ? { overBudget: true } : {}) });
-    }
-  }
-
-  private isPartialDelivery(delivery: UserDelivery | null | undefined, runId: string | null, lastReply: string): boolean {
-    if (!delivery || delivery.runId !== runId) return false;
-    if (delivery.facts?.outcome !== "partial" && !delivery.unfinished?.length) return false;
-    return deliveryTextWithNote(delivery) === lastReply || this.deliveredResultThisRun;
-  }
-
-  private buildSettledGoalEvent(
-    verdict: GoalVerdict,
-    continuation: ReturnType<ContinuePolicy["next"]> | null,
-    adjustLastCheck: (rule: string, next: GoalCheckTrace["verdict"]) => void,
-  ): Extract<AgentUiEvent, { kind: "goal_check" }> {
-    const needsWriteStop = !!(continuation && "needsWrite" in continuation && continuation.needsWrite);
-    const settled: Extract<AgentUiEvent, { kind: "goal_check" }> = {
-      kind: "goal_check",
-      status: continuation && "settle" in continuation ? continuation.settle : "open",
-      ...(needsWriteStop ? { canContinue: true } : {}),
-    };
-    if (verdict.remaining) settled.remaining = verdict.remaining;
-    if (settled.status === "open" && (verdict.verificationSubject === "answer" || needsWriteStop) && verdict.finding) settled.finding = verdict.finding;
-    if (needsWriteStop) {
-      adjustLastCheck("needs_write_continuation", {
-        status: "open",
-        remaining: verdict.remaining,
-        ...(verdict.finding ? { finding: verdict.finding } : {}),
-        cause: "needs_write_continuation",
-      });
-    }
-    return settled;
-  }
 
   userAskedToOpen(): boolean {
     return OPEN_INTENT.test(this.activeGoal ?? "");
@@ -4160,14 +3668,6 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     await this.rpc!.call("switch_tab", { tabId: working, show: true }, 4_000).catch(() => {});
   }
 
-  private async tabMovedFrom(url: string, tabId: number): Promise<string | null> {
-    const page = await (this.rpc!.call("snapshot", { tabId }, 4_000) as Promise<{ url?: unknown } | null>).catch(() => null);
-    const now = page?.url ? String(page.url) : "";
-    const withoutHash = (value: string) => value.split("#")[0];
-
-    return now && withoutHash(now) !== withoutHash(url) ? now : null;
-  }
-
   private deliverFinalText(text: string): void {
     if (!this.sendOptions) return;
 
@@ -4179,14 +3679,14 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     }
   }
 
-  private deliverUnsentFinalText(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): void {
+  private deliverUnsentFinalText(event: AgentEndEvent): void {
     if (!this.sendOptions || this.deliveredResultThisRun || lastAssistantError(event.messages)) return;
     const finalText = finalAssistantText(event.messages);
 
     if (finalText) this.deliverFinalText(finalText);
   }
 
-  private finishAgentEnd(event: Extract<Parameters<Parameters<AgentLoop["subscribe"]>[0]>[0], { type: "agent_end" }>): void {
+  private finishAgentEnd(event: AgentEndEvent): void {
     const { emit, setStatus } = this.callbacks;
     const correctionsCleared = this.hold.isHeld() || this.abandonUnconsumedCorrections("ended");
     const stoppedByUser = this.expectedStoppedAgentEnd;
@@ -4502,35 +4002,6 @@ function withCircleNotes(text: string, attachments?: Attachment[]): string {
     : `${text}\n${guide}`;
 }
 
-function detailsHaveUnsavedAlert(details: unknown): boolean {
-  if (!details || typeof details !== "object" || !("effect" in details)) return false;
-  const effect = details.effect;
-  if (!effect || typeof effect !== "object" || !("alerts" in effect) || !Array.isArray(effect.alerts)) return false;
-  return effect.alerts.some(alert => typeof alert === "string" && alert.includes(UNSAVED_FIELDS_ALERT));
-}
-
-export function unsavedFieldsSeenInMessages(messages: readonly { role: string; content?: unknown; details?: unknown }[]): boolean {
-  let start = messages.length - 1;
-  while (start >= 0 && messages[start]?.role !== "user") start -= 1;
-  for (let i = start + 1; i < messages.length; i += 1) {
-    const message = messages[i];
-    if (message?.role !== "toolResult") continue;
-    if (detailsHaveUnsavedAlert(message.details)) return true;
-    const content = message.content;
-    if (typeof content === "string") {
-      if (content.includes(UNSAVED_FIELDS_ALERT)) return true;
-      continue;
-    }
-    if (!Array.isArray(content)) continue;
-    for (const part of content) {
-      if (part && typeof part === "object" && "type" in part && part.type === "text" && "text" in part && typeof part.text === "string" && part.text.includes(UNSAVED_FIELDS_ALERT)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 function withPageContext(text: string, context?: PageContext): string {
   if (!context) return text;
   const title = (context.title || "(untitled)").replace(/\s+/g, " ");
@@ -4573,47 +4044,10 @@ function fieldReadbackOf(data: unknown): { readback?: FieldReadback } {
   return { readback: clean };
 }
 
-function finalAssistantText(messages: ReadonlyArray<{ role: string; content?: unknown }>): string {
-  const last = messages.filter(message => message.role === "assistant").at(-1);
-
-  if (!last || !Array.isArray(last.content)) return "";
-
-  return last.content.filter((part): part is { type: "text"; text: string } => part?.type === "text" && typeof part.text === "string")
-    .map(part => part.text).join("").trim();
-}
-
-function lastAssistantStopReason(messages: ReadonlyArray<{ role: string; stopReason?: unknown }>): string | null {
-  const last = [...messages].reverse().find(message => message.role === "assistant");
-
-  return typeof last?.stopReason === "string" ? last.stopReason : null;
-}
-
-function lastAssistantHasToolCall(messages: ReadonlyArray<{ role: string; content?: unknown }>): boolean {
-  const last = [...messages].reverse().find(message => message.role === "assistant");
-
-  if (!last || !Array.isArray(last.content)) return false;
-
-  return last.content.some(part => !!part && typeof part === "object" && (part as { type?: unknown }).type === "toolCall");
-}
-
 function failedModel(messages: ReadonlyArray<{ role: string; errorMessage?: string; provider?: string; model?: string }>): string | null {
   const failed = [...messages].reverse().find(m => m.role === "assistant" && !!m.errorMessage);
 
   return failed?.provider && failed.model ? `${failed.provider}/${failed.model}` : null;
-}
-
-function lastAssistantError(messages: unknown): string | null {
-  if (!Array.isArray(messages)) return null;
-
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i] as { role?: string; errorMessage?: unknown };
-
-    if (m && m.role === "assistant" && typeof m.errorMessage === "string" && m.errorMessage) {
-      return m.errorMessage;
-    }
-  }
-
-  return null;
 }
 
 function shouldSurfaceAgentEndIssue(
