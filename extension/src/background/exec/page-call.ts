@@ -184,6 +184,10 @@ export async function ensureDomOps(tabId: number, beforeDispatch?: DispatchGuard
   });
 }
 
+export async function ensureEffectScript(tabId: number): Promise<void> {
+  await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId }, files: ["content-effect.js"], world: "ISOLATED" });
+}
+
 export async function ensureCursor(tabId: number, beforeDispatch?: DispatchGuard | GuardPair): Promise<void> {
   const guard = readGuardOf(beforeDispatch);
 

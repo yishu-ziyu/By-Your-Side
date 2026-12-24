@@ -11,7 +11,7 @@ import {
 import { isTabUserActivityMessage } from "../shared/user-activity.js";
 import { invalidateAxOnRouteChange } from "./axstate.js";
 import { clearLocatedNames } from "./located-names.js";
-import { forgetPage } from "./page-changes.js";
+import { forgetPage, forgetPageLater } from "./page-changes.js";
 import { parseExecutionKey } from "./tab-bindings.js";
 
 type HighPrioritySink = (conversationId: string, payload: LiveTabActivityPayload) => void;
@@ -19,8 +19,6 @@ type HighPrioritySink = (conversationId: string, payload: LiveTabActivityPayload
 const engine = new TabActivityEngine();
 
 const highPrioritySinks = new Set<HighPrioritySink>();
-
-const deferredPageChangeTabs = new Set<number>();
 
 let installed = false;
 
@@ -36,17 +34,8 @@ function invalidateTabCaches(tabId: number, clearPageChangesNow: boolean): void 
   invalidateAxOnRouteChange(tabId);
   clearLocatedNames(tabId);
 
-  if (clearPageChangesNow) {
-    deferredPageChangeTabs.delete(tabId);
-    forgetPage(tabId);
-  } else {
-    deferredPageChangeTabs.add(tabId);
-  }
-}
-
-export function flushDeferredPageChanges(tabId: number): void {
-  if (!deferredPageChangeTabs.delete(tabId)) return;
-  forgetPage(tabId);
+  if (clearPageChangesNow) forgetPage(tabId);
+  else forgetPageLater(tabId);
 }
 
 export function installLiveTabActivity(onHighPriority?: HighPrioritySink): () => void {
@@ -74,7 +63,6 @@ export function installLiveTabActivity(onHighPriority?: HighPrioritySink): () =>
     });
 
     chrome.tabs?.onRemoved?.addListener((tabId) => {
-      deferredPageChangeTabs.delete(tabId);
       engine.clearTab(tabId);
     });
   }

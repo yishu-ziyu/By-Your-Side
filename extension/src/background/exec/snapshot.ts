@@ -23,6 +23,7 @@ import { assertNoPendingDialog } from "../page-events.js";
 import { readCurrentDocument, waitForInteractive } from "./page-readiness.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { overlayHostSelector } from "../../shared/overlay.js";
+import { ensureEffectScript } from "./page-call.js";
 import { readPdfTab } from "./pdf-text.js";
 
 const URL_MOVED_DURING_READ = '读取期间页面地址已变化，请重新读取当前页面。';
@@ -306,6 +307,8 @@ export async function snapshotTab(
   }
 
   try {
+    // WHY: telling what an action changed needs to know whether the page was moving before it, so watching starts when the page is read, not at the first action.
+    if (!decision) void ensureEffectScript(tabId).catch(() => {});
     const ax = await axSnapshot(tabId,decision);
 
     return decision?{...ax,tabId}:{text:ax.text,textEvidence:ax.textEvidence,tabId};

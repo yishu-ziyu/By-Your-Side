@@ -2,13 +2,11 @@ import { EMPTY_EFFECT_REPORT, downloadEvidence, pendingRequests, requestEvidence
 import { undoScrubber } from "../fill-undo.js";
 import { networkRingFor } from "../network-log.js";
 import { withTimeout } from "../timeout.js";
-import { hasPageBaseline } from "../page-changes.js";
+import { ensureEffectScript } from "./page-call.js";
+import { flushDeferredPageChanges, hasPageBaseline } from "../page-changes.js";
 import { readPageChanges } from "./snapshot.js";
 import { isOwnBackupDownload } from "../../shared/memory-backup.js";
-import { flushDeferredPageChanges } from "../live-tab-activity.js";
 import { ERROR_PAGE_NOTE, settlesContent, waitForInteractive, type PageReadiness } from "./page-readiness.js";
-
-const CONTENT_FILE = "content-effect.js";
 
 const changedRoots = new WeakMap<EffectReport, { roots: Array<{ sel: string; field?: true }> | "many"; since: number }>();
 
@@ -45,10 +43,6 @@ async function callPage<Args extends unknown[], Result>(
   args: Args,
 ): Promise<Awaited<Result>> {
   return (await callPageFrame(tabId, func, args)).result;
-}
-
-async function ensureEffectScript(tabId: number): Promise<void> {
-  await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId }, files: [CONTENT_FILE], world: "ISOLATED" });
 }
 
 export async function beginEffect(
