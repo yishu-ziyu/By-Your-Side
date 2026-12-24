@@ -14,11 +14,11 @@ globalThis.chrome?.tabs?.onRemoved.addListener(id => { openTabIds.delete(String(
 
 const TAB_WORD = "(?:tab|Tab|TAB|标签页|标签)";
 
-const TRAILING = new RegExp(`\\s*[·•|｜]\\s*${TAB_WORD}\\s*#?\\s*\\d{6,}`, "g");
+const TRAILING = new RegExp(`(?<!\\s)\\s*[·•|｜]\\s*${TAB_WORD}\\s*#?\\s*\\d{6,}`, "g");
 
-const PAREN = new RegExp(`\\s*[（(]\\s*${TAB_WORD}\\s*[:：#]?\\s*\\d{6,}\\s*[)）]`, "g");
+const PAREN = new RegExp(`(?<!\\s)\\s*[（(]\\s*${TAB_WORD}\\s*[:：#]?\\s*\\d{6,}\\s*[)）]`, "g");
 
-const BARE_PAREN = /\s*[（(]\s*(?:编号\s*[:：]?\s*)?(\d{6,12})\s*[)）]/g;
+const BARE_PAREN = /(?<!\s)\s*[（(]\s*(?:编号\s*[:：]?\s*)?(\d{6,12})\s*[)）]/g; // WHY: hardcode-ok 只清掉助手写出的标签页编号，不判断用户意图
 
 const AFTER_WORD = new RegExp(`(${TAB_WORD})\\s*#?\\s*\\d{6,}(?:\\s+(?=[\\u4e00-\\u9fff，。、；：）]))?`, "g");
 

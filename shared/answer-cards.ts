@@ -50,10 +50,10 @@ function attrsOf(source: string): Attrs {
 
 const str = (v: string | true | undefined) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-const FUNCS: Record<string, (...a: number[]) => number> = {
+const FUNCS: Record<string, (...a: number[]) => number> = Object.assign(Object.create(null), {
   min: Math.min, max: Math.max, abs: Math.abs, floor: Math.floor, ceil: Math.ceil,
-  round: (x, digits = 0) => Math.round(x * 10 ** digits) / 10 ** digits,
-};
+  round: (x: number, digits = 0) => Math.round(x * 10 ** digits) / 10 ** digits,
+});
 
 function calc(expression: string): number | undefined {
   const s = expression.replace(/[−–]/g, "-").replace(/×/g, "*").replace(/÷/g, "/").replace(/≥/g, ">=").replace(/≤/g, "<=").replace(/\s+/g, "");
@@ -168,7 +168,14 @@ export function showFormula(expression: string, vars: ReadonlyMap<string, number
 
 export const showValue = (n: number, unit?: string) => withUnit(formatNumber(n), unit);
 
-const formatNumber = (n: number) => n.toLocaleString("zh-CN", { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
+function formatNumber(n: number): string {
+  // WHY: 0.1+0.2-0.3 这类浮点误差就是 0；真有意义的小数（如每次 0.0036 美元）不能显示成 0.00。
+  const value = Math.abs(n) < 1e-9 ? 0 : n;
+
+  if (value && Math.abs(value) < 0.01) return value.toLocaleString("zh-CN", { maximumSignificantDigits: 2 });
+
+  return value.toLocaleString("zh-CN", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 });
+}
 
 const prettyFormula = (f: string) => f.replace(/\s+/g, "").replace(/\*/g, " × ").replace(/\//g, " ÷ ").replace(/\+/g, " + ").replace(/(\d|\))-/g, "$1 − ").replace(/>=/g, " ≥ ").replace(/<=/g, " ≤ ").replace(/([^ ≥≤])([<>])/g, "$1 $2 ").replace(/\?/g, " ? ").replace(/:/g, " : ").replace(/,/g, ", ");
 
@@ -177,7 +184,7 @@ const plain = (n: string) => String(Number(n.replace(/,/g, "")));
 function withUnit(value: string, unit: string | undefined): string {
   if (!unit || !/^-?[\d,]+(?:\.\d+)?$/.test(value)) return value;
 
-  return CURRENCY.test(unit) ? `${unit}${value}` : unit === "%" ? `${value}%` : `${value} ${unit}`;
+  return CURRENCY.test(unit) ? value.replace(/^(-?)/, `$1${unit.replace("$", "$$$$")}`) : unit === "%" ? `${value}%` : `${value} ${unit}`;
 }
 
 const MAX_INPUTS = 6;

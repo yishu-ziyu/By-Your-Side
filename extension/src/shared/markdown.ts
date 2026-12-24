@@ -79,9 +79,22 @@ function cjkEmphasisTokenizer(this: TokenizerThis, src: string): Tokens.Strong |
   return { type: strong ? "strong" : "em", raw, text, tokens: this.lexer.inlineTokens(text) };
 }
 
+// WHY: 模型卡壳时会连着吐几千个 > 或列表符号，逐层嵌套会撑爆解析器；这样的行按普通文字显示。
+const RUNAWAY_LINE = /^ {0,3}(?:>[ \t]*|[-*+][ \t]+|\d{1,9}[.)][ \t]+){40}[^\n]*(?:\n|$)/;
+
+function runawayTokenizer(this: TokenizerThis, src: string): Tokens.Paragraph | undefined {
+  const raw = RUNAWAY_LINE.exec(src)?.[0];
+
+  if (!raw) return undefined;
+  const text = raw.trim();
+
+  return { type: "paragraph", raw, text, tokens: this.lexer.inline(text) };
+}
+
 const marked = new Marked({ breaks: true, gfm: true });
 
 marked.use({ extensions: [
+  { name: "runawayLine", level: "block", tokenizer: runawayTokenizer },
   { name: "bareUrl", level: "inline", tokenizer: bareUrlTokenizer },
   { name: "cjkEmphasis", level: "inline", tokenizer: cjkEmphasisTokenizer },
 ] });

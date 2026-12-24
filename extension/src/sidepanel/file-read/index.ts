@@ -6,7 +6,9 @@ import { cleanText, decodeText, htmlText } from "./text.js";
 import { ZipError, ZipReader } from "./zip.js";
 import { readableFormat, unsupportedReason } from "./formats.js";
 
-export class FileReadError extends Error {}
+export class FileReadError extends Error {
+  override readonly name = "FileReadError";
+}
 
 function base64(bytes: Uint8Array): string {
   let binary = "";
