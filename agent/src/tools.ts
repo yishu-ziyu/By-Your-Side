@@ -1031,12 +1031,11 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
             description: 'Mouse button (default "left")',
           }),
         ),
-        clickCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: "CDP clickCount (double-click path still uses 1→2 when omitted)" })),
         force: Type.Optional(Type.Boolean({ description: "Skip hit-target confirmation and still dispatch" })),
         label: Type.Optional(Type.String({ description: "Short human-readable description of what you double-click" })),
       }),
       execute: async (_id, params) => {
-        const data = (await call("double_click", params)) as ToolContract["double_click"]["data"];
+        const data = (await call("double_click", { ...params, awaitPage: true })) as ToolContract["double_click"]["data"];
         const what = params.label ?? params.target ?? (params.point ? `(${params.point[0]}, ${params.point[1]})` : "element");
 
         if ("dialog" in data && data.dialog) return textResult(`${data.doubleClicked ? "Native double-click input dispatched" : "Double-click interrupted before its full input sequence"}; the page opened a native ${data.dialog.type}: ${data.dialog.message}. The dialog type and message are given here; use accept_dialog or dismiss_dialog as the user asked (browser.pageInfo() in browser_run also reports a pending dialog).`, data);
@@ -1049,7 +1048,11 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
         const doubleClickDetails = { ...data, ...probeMenuDetails(effect) };
 
-        if (effectText) return textResult(`Double-clicked ${what}.${effectText}${newTabText}${appeared}`, doubleClickDetails);
+        if (effectText) {
+          const head = `Double-clicked ${what}.${effectText}${newTabText}${appeared}`;
+
+          return effect?.documentChanged && !opened ? await withArrivedPage(head, doubleClickDetails, effect) : textResult(head, doubleClickDetails);
+        }
 
         return textResult(`Double-clicked ${what}. This confirms native input dispatch only; observe the page to verify the intended change before reporting success.${newTabText}${appeared}`, doubleClickDetails);
       },

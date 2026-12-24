@@ -658,9 +658,9 @@ export interface ToolContract {
       point?: [number, number];
       position?: import('./pointer-input.js').ElementPosition;
       button?: import('./pointer-input.js').MouseButton;
-      clickCount?: number;
       force?: boolean;
       label?: string;
+      awaitPage?: boolean;
     };
     data: { doubleClicked: true; effect?: import('./effect.js').EffectReport; appeared?: import('./effect.js').PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } } | { doubleClicked: false; dialog: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } };
   };
