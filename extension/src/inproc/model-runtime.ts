@@ -15,6 +15,7 @@ import type { ModelPort, ModelPortObserver } from "@sideagent/agent/browser-core
 import { isTransientModelError, retryWhenBusy } from "../../../shared/provider-busy.js";
 import { isProviderBusyError } from "../../../shared/user-facing.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
+import { servedModelId } from "../../../shared/retired-models.js";
 import { gatedCall, gatedStream, ProviderGate, type QueuePurpose } from "./provider-gate.js";
 import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
 export { fetchCustomCatalog };
@@ -282,7 +283,7 @@ function withoutThinkingBlocks(payload: unknown): unknown {
   return { ...payload, messages: messages.filter((message: unknown) => !isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content) || message.content.length > 0) };
 }
 
-const STEPFUN_MODELS = ["step-3.7-flash", "step-3.5-flash-2603", "step-5-preview"];
+const STEPFUN_MODELS = ["step-3.7-flash", "step-3.5-flash-2603", "step-5"];
 
 const STEPFUN_STEP_PLAN_BASE_URL = "https://api.stepfun.com/step_plan/v1";
 
@@ -308,6 +309,9 @@ const OPENDESIGN_MODELS: readonly CustomCatalogModel[] = [
 export function createModelRuntime(persist: (providerId: string, credential: Credential | undefined) => Promise<void> | void): ModelRuntime {
   const credentials = new MirroredCredentialStore(persist);
   const models = builtinModels({ credentials, authContext: { env: async () => undefined, fileExists: async () => false } });
+  const findModel = models.getModel.bind(models);
+  // WHY: saved conversations and unfinished runs look models up by the id they were recorded with.
+  models.getModel = (provider: string, id: string) => findModel(provider, servedModelId(provider, id));
   const codexProvider = models.getProvider("openai-codex");
   const codexBuiltins = models.getModels("openai-codex");
   let codexOnline = false;

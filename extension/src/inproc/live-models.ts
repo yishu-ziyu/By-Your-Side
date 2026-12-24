@@ -1,6 +1,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
 import { unlistedModel, withMeasuredCapability } from "../../../shared/model-capabilities.js";
+import { servedModelId } from "../../../shared/retired-models.js";
 import { customCatalogListing, type CustomCatalogModel } from "./shared.js";
 
 export interface LiveModel extends CustomCatalogModel { api?: Api; maxTokens?: number }
@@ -184,8 +185,10 @@ function describe(listing: LiveModel, bundled: readonly Model<Api>[]): Model<Api
 
 export function withLiveModels(bundled: readonly Model<Api>[], live: readonly LiveModel[]): Model<Api>[] {
   const merged = [...bundled];
+  const provider = bundled[0]?.provider ?? "";
 
   for (const listing of live) {
+    if (servedModelId(provider, listing.id) !== listing.id) continue;
     if (merged.some((model) => model.id === listing.id)) continue;
     const model = describe(listing, bundled);
 

@@ -1,4 +1,5 @@
 import { ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CUSTOM_ENDPOINT_ENV, CUSTOM_PROVIDER_ID, INPROC_CONFIG_KEY, INPROC_FAST_CONFIG_KEY, INPROC_BACKUP_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, modelCredential, type InprocModelConfig } from '../inproc/shared.js';
+import { servedConfig } from '../../../shared/retired-models.js';
 
 export function sameCustomOrigin(a?: string, b?: string): boolean {
   if (!a || !b) return false;
@@ -36,7 +37,7 @@ export function modelConfig(value: unknown): InprocModelConfig | null {
     } catch { return null; }
     config.baseUrl = value.baseUrl;
   }
-  return config;
+  return servedConfig(config);
 }
 
 export function optionConfig(value: string): InprocModelConfig | null {

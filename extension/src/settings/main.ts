@@ -1499,7 +1499,7 @@ backupSelect.addEventListener("change", () => void saveSelection(saveBackupModel
 const SPEED_MODELS: Record<string, readonly string[]> = {
   "kimi-coding": ["kimi-for-coding", "kimi-for-coding-highspeed", "k3"],
   "openai-codex": ["gpt-6-luna", "gpt-6.1-sol"],
-  stepfun: ["step-5-preview", "step-3.7-flash"],
+  stepfun: ["step-5", "step-3.7-flash"],
   "minimax-cn": ["MiniMax-M2.7-highspeed"],
 };
 
