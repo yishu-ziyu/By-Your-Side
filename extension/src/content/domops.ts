@@ -1,9 +1,7 @@
 import { linkOwnsPoint, wrappedLinkPoint } from "../shared/wrapped-link.js";
 import { chooseOptions, type OptionSpec } from "../shared/choose-options.js";
-import { lockedField, replaceEditableText } from "../shared/editable-text.js";
-import { readInputRange } from "../shared/range-input.js";
+import { WRITE_PARTS, writeValue, type Written } from "../shared/write-value.js";
 import { DEMONSTRATION_GUARDS } from "../../../shared/demonstrated-skill.js";
-import type { InputRangeReadout } from "../../../shared/page-readout.js";
 import { parseTarget, resolveArgs, resolveTargetSelector } from "../shared/target.js";
 import { FILL_UNDO_SUBMIT } from "../relay.js";
 import { tell } from "./alive.js";
@@ -437,7 +435,7 @@ import { tell } from "./alive.js";
       return { clicked: true };
     },
 
-    fill(target: string, value: string): { filled: true; range?: InputRangeReadout | null } | { refused: string } {
+    fill(target: string, value: string): Written {
       let el: HTMLElement;
 
       try {
@@ -451,38 +449,7 @@ import { tell } from "./alive.js";
         nameLocks.delete(target);
       }
 
-      const tag = el.tagName.toLowerCase();
-
-      if (tag !== "select" && tag !== "input" && tag !== "textarea" && !el.isContentEditable) {
-        return { refused: "元素不可填充（非 input/textarea/select/contenteditable），操作未执行" };
-      }
-
-      if (tag === "select") {
-        const chosen = chooseOptions(el as HTMLSelectElement, value);
-
-        return "refused" in chosen ? chosen : { filled: true };
-      }
-
-      el.focus();
-
-      if (tag === "input" || tag === "textarea") {
-        const locked = lockedField(el as HTMLInputElement | HTMLTextAreaElement);
-
-        if (locked) return { refused: locked };
-        const proto = tag === "input" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-        const desc = Object.getOwnPropertyDescriptor(proto, "value");
-
-        if (desc?.set) desc.set.call(el, value);
-        else (el as HTMLInputElement | HTMLTextAreaElement).value = value;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-
-        return { filled: true, range: readInputRange(el) };
-      }
-
-      replaceEditableText(el,value);
-
-      return { filled: true };
+      return writeValue(el, value, WRITE_PARTS);
     },
 
     selectOption(
