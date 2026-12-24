@@ -12,7 +12,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
   region.className = 'voice-progress';
   region.hidden = true;
   region.setAttribute('aria-label', '语音对话');
-  region.innerHTML = '<canvas class="voice-orb" aria-label="语音光球"></canvas><button class="voice-end" type="button">结束</button><div class="voice-state" role="status"></div><div class="voice-state-detail"></div><div class="voice-hint">随时插话 · 可指挥或圈点当前网页</div><div class="voice-question voice-transcript"></div><div class="voice-transcript voice-answer"></div><div class="voice-facts"></div><div class="voice-sources"></div><div class="voice-actions"></div>';
+  region.innerHTML = '<canvas class="voice-orb" aria-label="语音光球"></canvas><div class="voice-state" role="status"></div><div class="voice-meta"><span class="voice-facts"></span><span class="voice-sources"></span></div><div class="voice-actions"><button class="voice-end" type="button">结束</button></div><div class="voice-state-detail"></div><div class="voice-question voice-transcript"></div><div class="voice-transcript voice-answer"></div>';
   composer.querySelector('#input')!.before(region);
   const button = document.createElement('button');
   button.type = 'button';
@@ -46,6 +46,14 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
   };
 
   const renderAnswer = (): void => {
+    const following = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 8;
+    question.hidden = answerText !== '';
+    drawAnswer();
+
+    if (following) transcript.scrollTop = transcript.scrollHeight;
+  };
+
+  const drawAnswer = (): void => {
     const sentences = phase === 'speaking' ? answerText.match(/[^。！？!?；;\n]+[。！？!?；;\n]*/g) ?? [] : [];
 
     if (sentences.length === 0) {
@@ -362,7 +370,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
     button.setAttribute('aria-expanded', String(next !== 'idle'));
     button.setAttribute('aria-label', next === 'idle' ? '开始语音对话' : '结束语音对话');
     const plainDetail = detail && detail !== '正在处理这句话' ? detail : '';
-    const stateText: Partial<Record<VoicePhase, string>> = { listening: plainDetail || '在听', thinking: plainDetail || '在想', speaking: '在说', connecting: '正在连接', error: '语音不可用' };
+    const stateText: Partial<Record<VoicePhase, string>> = { listening: plainDetail || '在听', thinking: plainDetail || '在想', speaking: '正在说话', connecting: '正在连接', error: '语音不可用' };
     status.textContent = stateText[next] ?? (next === 'idle' ? '' : detail ?? '');
 
     if (next === 'idle') {
@@ -472,7 +480,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
       });
     }
   });
-  const disposeLarge = mountVoiceOrb(region.querySelector('canvas')!, 160, () => phase, () => client.level);
+  const disposeLarge = mountVoiceOrb(region.querySelector('canvas')!, 26, () => phase, () => client.level);
   window.addEventListener('pagehide', () => {
     if (renderTimer) {
       clearTimeout(renderTimer);
