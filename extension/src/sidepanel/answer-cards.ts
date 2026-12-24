@@ -91,7 +91,7 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
     case "stats":
       return `<div class="gc-stats${wideStats(b.items.map((s) => tidyNumber(s.value))) ? " wide" : ""}" data-gc-key="b${i}">${b.items.map((s, j) => {
         const broken = Boolean(s.expr && s.computed === undefined);
-        const noteParts = [s.note && t(s.note), s.formula && formulaHtml(s.formula, s.expr), broken ? "公式未复算，请核对" : ""].filter(Boolean);
+        const noteParts = [s.note && t(s.note), broken ? "公式未复算，请核对" : ""].filter(Boolean);
 
         return keyed(key(j), `<div class="gc-stat${s.tag ? " best" : ""}${broken ? " gc-warn" : ""}"${fromAttrs(s.from)}><div class="k"><span>${t(s.label)}</span>${s.tag ? `<span class="tag">${esc(s.tag)}</span>` : ""}</div><div class="v"${live(s)}${s.id ? ` data-gc-id="${esc(s.id)}"${!s.expr && s.computed !== undefined ? ` data-gc-number="${s.computed}"` : ""}` : ""}>${esc(tidyNumber(s.value))}</div><div class="n">${noteParts.join(" · ")}</div></div>`);
       }).join("")}${extra}</div>`;
@@ -180,8 +180,9 @@ function cardHtml(card: Card, sources?: AnswerSourceMap): string {
     : "";
   const rows = cardEvidence(card);
   const shared = rows.every((r) => r.source === rows[0]?.source);
-  const sourceCell = (r: (typeof rows)[number], i: number) => (shared && i > 0 ? "" : `<td class="s"${shared ? ` rowspan="${rows.length}"` : ""}>${r.source ? esc(r.source) : "—"}</td>`);
-  const evidence = rows.length ? keyed("ev", `<div class="gc-evidence" hidden><table><thead><tr><th>项</th><th>结果</th><th>怎么算</th><th>出处</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td>${textHtml(r.label, card.values)}${r.tab ? `<button type="button" class="gc-btn gc-point" data-card-tab="${esc(r.tab)}">指给我看</button>` : ""}</td>${cellHtml(r, "td", ' class="r"')}<td class="f">${r.formula ? formulaHtml(r.formula, r.expr) : "—"}</td>${sourceCell(r, i)}</tr>`).join("")}</tbody></table></div>`) : "";
+  const sourced = rows.some((r) => r.source);
+  const sourceCell = (r: (typeof rows)[number], i: number) => (!sourced || (shared && i > 0) ? "" : `<td class="s"${shared ? ` rowspan="${rows.length}"` : ""}>${r.source ? esc(r.source) : "—"}</td>`);
+  const evidence = rows.length ? keyed("ev", `<div class="gc-evidence" hidden><table><thead><tr><th>项</th><th>结果</th><th>怎么算</th>${sourced ? "<th>出处</th>" : ""}</tr></thead><tbody>${rows.map((r, i) => `<tr><td>${textHtml(r.label, card.values)}${r.tab ? `<button type="button" class="gc-btn gc-point" data-card-tab="${esc(r.tab)}">指给我看</button>` : ""}</td>${cellHtml(r, "td", ' class="r"')}<td class="f">${r.formula ? formulaHtml(r.formula, r.expr) : "—"}</td>${sourceCell(r, i)}</tr>`).join("")}</tbody></table></div>`) : "";
   const charted = card.closed && card.blocks.some((b) => b.kind === "table" && parseTableRows([b.cols, ...b.rows.map((r) => r.cells.map((c) => c.value))]));
   const chart = charted ? '<div class="gc-chart" data-gc-key="chart" data-gc-sig="chart" hidden></div>' : "";
   const shown = FACES.filter((f) => f.face === "answer" || (f.face === "chart" ? charted : rows.length > 0));

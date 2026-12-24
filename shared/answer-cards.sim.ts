@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { showValue, splitAnswer } from "./answer-cards.js";
+import { showFormula, showValue, splitAnswer } from "./answer-cards.js";
 
 const stat = (value: string) => {
   const card = splitAnswer(`<card title="t"><stat label="a" value="${value}" unit="$" /></card>`).flatMap((part) => "card" in part && part.card ? [part.card] : [])[0]!;
@@ -21,4 +21,12 @@ test("很小的结果不显示成 0，也不出现负零", () => {
 test("公式里只认自己提供的函数", () => {
   assert.equal(stat("=constructor(5)+1"), "—");
   assert.equal(stat("=max(1,2)"), "$2");
+});
+
+test("the shown working leaves out rounding, which is bookkeeping and not arithmetic", () => {
+  const vars = new Map([["rate", 10]]);
+  assert.equal(showFormula("round(90 * (1 + rate / 100), 2)", vars), "90 × (1 + 10 ÷ 100)");
+  assert.equal(showFormula("round(rate) + round(3)", vars), "round(10) + round(3)");
+  assert.equal(showFormula("rate * 2", vars), "10 × 2");
+  assert.equal(showFormula("a + 1", new Map([["a", 90 * 1.1]])), "99 + 1");
 });
