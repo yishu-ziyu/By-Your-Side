@@ -7,6 +7,7 @@ import type { Api, Context, Credential, InMemoryCredentialStore as CredentialSto
 import type { builtinModels as BuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { REPO } from "../acceptance/real-path/harness.mts";
 import { DEFAULT_TEST_MODEL, loadModelPlan } from "../acceptance/real-path/inproc-config.mts";
+import { unlistedModel } from "../../shared/model-capabilities.js";
 import { MAIN } from "./goal-check-labels.mts";
 import { poolOf, type Row } from "./replay-row.mts";
 import { sortFindings, type Box, type Finding, type ScreenLine, type Seen, type Severity } from "./ux-evidence.mts";
@@ -42,7 +43,7 @@ if (plan.credential.type === "oauth") plan.credential.refresh = "";
 const credentials = new InMemoryCredentialStore();
 await credentials.modify(plan.providerId, async () => plan.credential as unknown as Credential);
 const models = builtinModels({ credentials });
-const model: Model<Api> | undefined = models.getModel(plan.providerId, plan.modelId);
+const model: Model<Api> | undefined = models.getModel(plan.providerId, plan.modelId) ?? unlistedModel(plan.providerId, plan.modelId, models.getModels(plan.providerId));
 if (!model) throw new Error(`pi-ai 目录里没有 ${DEFAULT_TEST_MODEL}`);
 
 const SYSTEM = [

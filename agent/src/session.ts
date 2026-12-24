@@ -31,7 +31,7 @@ import { AUTO_RESULT_ID_PREFIX, normalizeResultTarget, RESULT_OBSERVATION_TEXT_M
 import {deliveryTextWithNote, isTaskProgressSnapshot} from "../../shared/voice.js";
 import {ProductContext, productSystemPrompt} from "./product-context.js";
 import {redactCredentialText, wrapPageContent} from "../../shared/untrusted.js";
-import {plainToolError} from "../../shared/user-facing.js";
+import {plainError, plainToolError} from "../../shared/user-facing.js";
 import {createHash, randomUUID} from "node:crypto";
 import {FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback} from "../../shared/protocol.js";
 import { formatLiveTabActivityForModel, isFieldSlot, mergeLiveTabActivityPayloads, type LiveTabActivityPayload } from "../../shared/tab-activity.js";
@@ -104,6 +104,14 @@ const DELETE_OPERATION_INTENT = /删除|删掉|删了|忘掉|忘记|不要.*做�
 const LEARNED_SOURCE_TTL_MS = 30 * 60_000;
 
 export interface UserInputOptions { conversationOnly?: boolean; pageObservation?: "on-demand"; pages?: PageContext[]; voiceHistory?: VoiceConversationContext['recentTurns']; spoken?: boolean }
+
+function pageTranslationProblem(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+
+  if (text === RESTRICTED_PAGE_FACT || /Cannot access|cannot be scripted/i.test(text)) return "浏览器不允许改动这一页，换到普通网页再试。";
+
+  return plainError(error, "这一页没有翻译成，刷新网页后再试。");
+}
 
 function errorText(message: string): string {
   return /<(html|head|body|style)[\s>]/i.test(message)
@@ -1562,7 +1570,7 @@ if(required.includes(key))candidates.set(key,attachment);
     try {
       await this.executeRealtimeBrowserTool("page_translation", { action, tabId: context.tabId }, new AbortController().signal, { runId: null });
     } catch (error) {
-      emit({ kind: "notice", message: `${action === "restore" ? "还原" : "翻译"}没有完成：${error instanceof Error ? error.message : String(error)}` });
+      emit({ kind: "notice", message: `${action === "restore" ? "还原" : "翻译"}没有完成：${pageTranslationProblem(error)}` });
     }
   }
 

@@ -32,7 +32,8 @@ const PLOT_HEIGHT = 104;
 
 const SCALE: Record<string, number> = { 万: 1e4, 亿: 1e8, k: 1e3, K: 1e3, m: 1e6, M: 1e6 };
 
-const NUMBER = new RegExp(`^[¥￥$€£]?\\s*([+−-]?\\d[\\d,]*(?:\\.\\d+)?)\\s*([%${Object.keys(SCALE).join("")}])?\\s*[^\\d\\s]{0,3}$`);
+// WHY: 小写 m 只有紧跟数字且后面没有字母才是「百万」；800 m 是米，30 min 是分钟，10 ms、5 mg 的 m 是千分之一。
+const NUMBER = /^[¥￥$€£]?\s*([+−-]?\d[\d,]*(?:\.\d+)?)(?:\s*([%万亿kKM])|(m)(?![a-z])|\s*(m)(?=[sglmAVW]\b))?\s*[^\d\s]{0,3}$/; // WHY: hardcode-ok 数量级单位是固定写法，只用来换算柱子高度
 
 const PERIOD_CELL_RE = /^(?:(?:19|20)\d{2}\s*(?:财年|年度|年|Q[1-4])|(?:FY|CY)\s*\d{2,4}|Q[1-4](?:\s*(?:19|20)?\d{2})?|\d{1,2}月)$/i; // WHY: hardcode-ok calendar/fiscal labels like 2025财年 are column headers, not numeric metrics
 
@@ -49,7 +50,9 @@ function numberOf(cell: string): number | null {
   if (!match) return null;
   const value = Number(match[1]!.replace(/,/g, "").replace("−", "-"));
 
-  return Number.isFinite(value) ? value * (SCALE[match[2] ?? ""] ?? 1) : null;
+  if (!Number.isFinite(value)) return null;
+
+  return match[4] ? value / 1000 : value * (SCALE[match[2] ?? match[3] ?? ""] ?? 1);
 }
 
 function isHeaderRow(rows: string[][]): boolean {

@@ -240,7 +240,16 @@ const PANEL_HTML = { FORBID_TAGS: ["style", "link", "meta", "base", "form", "ifr
 const DECLINED_ANSWER = '<div class="gen-card send-declined-card"><div class="gc-actions"><button type="button" class="gc-btn primary" data-card-say="现在发送吧">现在发送吧</button></div></div>';
 
 function renderMarkdown(text: string): string {
-  return hideTabIdsInHtml(DOMPurify.sanitize(renderAnswerHtml(text, renderMarkdownHtml, sourceExcerpts), PANEL_HTML));
+  try {
+    return hideTabIdsInHtml(DOMPurify.sanitize(renderAnswerHtml(text, renderMarkdownHtml, sourceExcerpts), PANEL_HTML));
+  } catch (error) {
+    // WHY: 一条回答排版失败若往外抛，重开侧栏时它后面的整段对话都不会显示；退回纯文字。
+    console.error("answer render failed", error);
+    const plain = document.createElement("p");
+    plain.innerText = text;
+
+    return plain.outerHTML;
+  }
 }
 
 const app = document.getElementById("app")!;

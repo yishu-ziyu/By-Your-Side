@@ -12,7 +12,7 @@ export interface ModelPlan {
   baseUrl?: string;
 }
 
-export const DEFAULT_TEST_MODEL = "openai-codex/gpt-6-luna";
+export const DEFAULT_TEST_MODEL = "kimi-coding/k3.2-flash";
 
 export async function loadModelPlan(modelArg: string): Promise<ModelPlan> {
   const [providerId = "", ...idParts] = modelArg.split("/");

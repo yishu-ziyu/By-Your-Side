@@ -78,6 +78,13 @@ const tidy = (text: string): string => text.replace(/[ \t ]+\n/g, "\n").replace
 
 const tableRow = (cells: string[]): string => `| ${cells.map(cell => cell.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim()).join(" | ")} |`;
 
+// WHY: Word 用 0–8 表示标题级别，9 是「正文文本」，不能当标题。
+function outlineLevel(value: string | null): number | null {
+  const level = Number(value ?? Number.NaN);
+
+  return level >= 0 && level < 9 ? Math.min(6, level + 1) : null;
+}
+
 interface WordStyles { headings: Map<string, number>; lists: Set<string> }
 
 async function wordStyles(zip: ZipReader): Promise<WordStyles> {
@@ -89,7 +96,7 @@ async function wordStyles(zip: ZipReader): Promise<WordStyles> {
     const id = attr(style, "styleId");
     const name = (attr(child(style, "name"), "val") ?? "").toLowerCase();
     const outline = attr(child(child(style, "pPr"), "outlineLvl"), "val");
-    const level = name === "title" ? 1 : /^heading\s*(\d)$/.exec(name)?.[1] ?? (outline !== null ? String(Number(outline) + 1) : null);
+    const level = name === "title" ? 1 : /^heading\s*(\d)$/.exec(name)?.[1] ?? outlineLevel(outline);
 
     if (id && level) headings.set(id, Math.min(6, Number(level)));
 
@@ -123,11 +130,11 @@ function wordParagraph(p: Element, styles: WordStyles): string {
   if (!text) return "";
   const styleId = attr(child(pPr, "pStyle"), "val");
   const outline = attr(child(pPr, "outlineLvl"), "val");
-  const level = (styleId && styles.headings.get(styleId)) || (outline !== null ? Math.min(6, Number(outline) + 1) : 0);
+  const level = (styleId && styles.headings.get(styleId)) || outlineLevel(outline);
 
   if (level) return `${"#".repeat(level)} ${text}`;
 
-  if (child(pPr, "numPr") || (styleId && styles.lists.has(styleId))) return `${"  ".repeat(Number(attr(child(child(pPr, "numPr"), "ilvl"), "val") ?? 0))}- ${text}`;
+  if (child(pPr, "numPr") || (styleId && styles.lists.has(styleId))) return `${"  ".repeat(Math.min(8, Math.max(0, Number(attr(child(child(pPr, "numPr"), "ilvl"), "val")) || 0)))}- ${text}`;
 
   return text;
 }
@@ -187,6 +194,8 @@ function isDateFormat(code: string): boolean {
 
   return /[ymdhs]/i.test(bare) && !/^[#0.,%\s]*$/.test(bare);
 }
+
+const EXCEL_DATE_MAX = 2_958_465;
 
 function excelDate(serial: number, date1904: boolean): string {
   const days = date1904 ? serial + 1462 : serial < 60 ? serial + 1 : serial;
@@ -279,7 +288,7 @@ export async function readXlsx(zip: ZipReader): Promise<{ text: string; sheets: 
         else if (type === "inlineStr") value = child(c, "is") ? stringItem(child(c, "is")!) : "";
         else if (type === "b") value = v === "1" ? "TRUE" : "FALSE";
         else if (type === "str" || type === "e") value = v;
-        else if (v && dateStyles[Number(attr(c, "s") ?? 0)]) value = excelDate(Number(v), date1904);
+        else if (v && dateStyles[Number(attr(c, "s") ?? 0)] && Number(v) >= 0 && Number(v) <= EXCEL_DATE_MAX) value = excelDate(Number(v), date1904);
         else value = v ? excelNumber(v) : "";
 
         if (!value && child(c, "f")?.textContent) value = `=${child(c, "f")!.textContent}`;

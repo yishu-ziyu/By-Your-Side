@@ -11,19 +11,30 @@ const MAX_CHARS = 48;
 
 const TITLE_LIMIT = 60;
 
-const AFTERNOON: Record<string, boolean> = { 上午: false, 早上: false, 中午: true, 下午: true, 晚上: true, am: false, pm: true };
-
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 const LOCAL = /(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*(?:日|号)/;
 
-const NUMERIC = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/;
+const NUMERIC = /(?<![\w.])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/;
 
-const NAMED = new RegExp(`\\b(${MONTHS.join('|')})[a-z]*\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?`, 'i');
+const NAMED = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/i;
 
 const CLOCK = /(\d{1,2})\s*(?::|：|点|时)\s*(\d{1,2}|半)?/;
 
-const HALF_DAY = new RegExp(Object.keys(AFTERNOON).join('|'), 'i');
+const HALF_DAY = /凌晨|早上|上午|中午|下午|傍晚|晚上|夜里|晚(?=\s*\d)|(?<![a-z])[ap]m\b/i; // WHY: hardcode-ok 日期时间写法本身就是固定词表，只用来换算钟点
+
+const PERIOD: Record<string, 'dawn' | 'noon' | 'afternoon' | 'night'> = { 凌晨: 'dawn', am: 'dawn', 中午: 'noon', 下午: 'afternoon', 傍晚: 'afternoon', pm: 'afternoon', 晚上: 'night', 晚: 'night', 夜里: 'night' };
+
+function hourOfDay(hour: number, half = ''): number {
+  switch (PERIOD[half]) {
+    case 'dawn': return hour === 12 ? 0 : hour;
+    case 'noon': return hour < 10 ? hour + 12 : hour;
+    case 'afternoon': return hour < 12 ? hour + 12 : hour;
+    // WHY: 「31日晚上12点」「晚上1点」说的是过了零点，日期要落到第二天。
+    case 'night': return hour < 5 ? hour + 24 : hour <= 12 ? hour + 12 : hour;
+    default: return hour;
+  }
+}
 
 export function parseSelectionEvent(text: string, now = new Date()): SelectionEvent | null {
   if (text.length > MAX_CHARS) return null;
@@ -33,25 +44,25 @@ export function parseSelectionEvent(text: string, now = new Date()): SelectionEv
   const found = local ?? numeric ?? named;
 
   if (!found) return null;
-  const month = local ? Number(local[2]) : numeric ? Number(numeric[2]) : MONTHS.indexOf(named![1]!.toLowerCase()) + 1;
+  const month = local ? Number(local[2]) : numeric ? Number(numeric[2]) : MONTHS.indexOf(named![1]!.slice(0, 3).toLowerCase()) + 1;
   const day = Number(local ? local[3] : numeric ? numeric[3] : named![2]);
   const stated = local ? local[1] : numeric ? numeric[1] : named![3];
   const rest = text.slice(found.index + found[0].length);
   const clock = CLOCK.exec(rest) ?? /(\d{1,2})\s*(am|pm)/i.exec(rest);
   const half = HALF_DAY.exec(rest)?.[0].toLowerCase();
-  let hour = clock ? Number(clock[1]) : 0;
+  const hour = clock ? Number(clock[1]) : 0;
   const minute = clock?.[2] === '半' ? 30 : Number(clock?.[2]) || 0;
 
-  if (clock && half && AFTERNOON[half] && hour < 12) hour += 12;
   let year = stated ? Number(stated) : now.getFullYear();
-  const at = () => new Date(year, month - 1, day, hour, minute);
+  const shifted = clock ? hourOfDay(hour, half) : 0;
+  const at = () => new Date(year, month - 1, day, shifted, minute);
 
   if (!stated && at().getTime() < now.getTime() - 86_400_000) year += 1;
-  const start = at();
+  const date = new Date(year, month - 1, day);
 
-  if (start.getMonth() !== month - 1 || start.getDate() !== day || hour > 23 || minute > 59) return null;
+  if (date.getMonth() !== month - 1 || date.getDate() !== day || hour > 23 || minute > 59) return null;
 
-  return { start, timed: !!clock };
+  return { start: at(), timed: !!clock };
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');

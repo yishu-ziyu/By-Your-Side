@@ -11,7 +11,7 @@ const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split("
 const learn = process.argv.includes("--learn");
 const record = process.argv.includes("--record");
 const reply = process.argv.find((a) => a.startsWith("--reply="))?.slice(8);
-const MODEL = process.argv.find((a) => a.startsWith("--model="))?.slice(8) ?? "openai-codex/gpt-6-luna";
+const MODEL = process.argv.find((a) => a.startsWith("--model="))?.slice(8) ?? "kimi-coding/k3.2-flash";
 const think = process.argv.find((a) => a.startsWith("--think="))?.slice(8);
 const composeMs = Number(process.argv.find((a) => a.startsWith("--compose-ms="))?.slice(13) ?? 0);
 const splitArg = process.argv.find((a) => a.startsWith("--split="))?.slice(8);

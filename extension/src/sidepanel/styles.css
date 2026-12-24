@@ -3322,12 +3322,12 @@ details.run-steps.done > summary > .run-meta { display: none; }
 .ai-task-card .ai-task-trigger, .ai-task-card .ai-task-reveal { display: none; }
 .ai-task-card:not(:has(#resume-entry-root:not([hidden]) > *)) { display: none; }
 .ai-task-footer:has(#resume-entry-root:not([hidden])) { padding: 0; border-top: 0; }
-.ai-task-footer .resume-action { border: 1px solid var(--content-border); border-radius: var(--r-pill); background: var(--content-bg); color: var(--text-primary); font-size: var(--fs-ui); padding: 5px 12px; }
+.ai-task-footer .resume-action { border: 1px solid var(--content-border); border-radius: var(--r-sm); background: var(--content-bg); color: var(--text-primary); font-size: var(--fs-ui); padding: 5px 12px; }
 .ai-task-footer .resume-action:hover { background: var(--content-subtle); }
 
 .msg.notice { color: var(--text-tertiary); font-size: var(--fs-meta); }
 .msg.notice.has-action { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s-2); }
-.notice-continue-btn { border: 0; border-radius: var(--r-pill); background: var(--text-primary); color: var(--content-bg); font: inherit; font-size: var(--fs-ui); font-weight: 500; padding: var(--s-1) var(--s-3); cursor: pointer; }
+.notice-continue-btn { border: 0; border-radius: var(--r-sm); background: var(--text-primary); color: var(--content-bg); font: inherit; font-size: var(--fs-ui); font-weight: 500; padding: var(--s-1) var(--s-3); cursor: pointer; }
 .notice-continue-btn:hover:not(:disabled) { background: var(--text-secondary); }
 .notice-continue-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .notice-continue-btn:disabled { opacity: .6; cursor: default; }
@@ -3396,7 +3396,7 @@ details.run-steps .run-body .chip-icon { display: inline-grid; place-items: cent
 .ai-task-card resume-entry .resume-line { font-size: var(--fs-read); line-height: 20px; font-weight: 500; color: var(--text-primary); }
 .ai-task-card resume-entry .resume-note, .ai-task-card resume-entry .resume-action { grid-column: 2; }
 .ai-task-card resume-entry .resume-note { order: 0; font-size: var(--fs-ui); color: var(--text-tertiary); }
-.ai-task-footer .ai-task-card resume-entry .resume-action, .ai-task-card resume-entry .resume-action { justify-self: start; border: 0; border-radius: 999px; background: var(--text-primary); color: var(--content-bg); font-size: var(--fs-ui); font-weight: 500; padding: 6px 13px; }
+.ai-task-footer .ai-task-card resume-entry .resume-action, .ai-task-card resume-entry .resume-action { justify-self: start; border: 0; border-radius: var(--r-sm); background: var(--text-primary); color: var(--content-bg); font-size: var(--fs-ui); font-weight: 500; padding: 6px 13px; }
 .ai-task-card resume-entry .resume-action:hover:not([disabled]) { background: var(--text-secondary); }
 
 .msg.user { position: relative; padding: 8px 14px; line-height: 1.6; }
@@ -3459,7 +3459,7 @@ details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-
 .ctx-chips { display: flex; flex-wrap: wrap; align-self: flex-end; justify-content: flex-end; gap: 4px; max-width: 90%; min-width: 0; margin-top: calc(var(--gap-turn) * -1 + 6px); }
 .ctx-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 7px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--content-border); color: var(--text-tertiary); font-size: var(--fs-meta); line-height: 22px; white-space: nowrap; }
 .ctx-chip.page-from { height: auto; padding: 0; border-radius: 0; box-shadow: none; background: transparent; color: var(--text-tertiary); font-size: var(--fs-meta); }
-.ctx-chip .cg { display: inline-grid; flex: none; place-items: center; width: 12px; height: 12px; overflow: hidden; border-radius: var(--s-1); font-size: var(--fs-glyph); color: var(--text-tertiary); }
+.ctx-chip .cg { display: inline-grid; flex: none; place-items: center; width: 12px; height: 12px; overflow: hidden; border-radius: var(--s-1); font-size: var(--fs-glyph); line-height: 1; color: var(--text-tertiary); }
 .ctx-chip .cg img, .ctx-chip .cg svg { width: 12px; height: 12px; }
 .ctx-chip .cg svg { stroke-width: 1.9; }
 .ctx-chip .cl { min-width: 0; max-width: 22em; overflow: hidden; text-overflow: ellipsis; }
@@ -3491,7 +3491,7 @@ details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-
 }
 
 .error-card {
-  --err-tint: color-mix(in srgb, var(--err) 7%, var(--well));
+  --err-tint: color-mix(in srgb, var(--err) 6%, var(--content-bg));
   --err-line: color-mix(in srgb, var(--err) 16%, var(--well-outline));
   --err-hi: color-mix(in srgb, var(--err) 8%, var(--well-highlight));
   align-self: stretch; display: flex; flex-direction: column; gap: 4px; padding: 12px 15px;
@@ -3511,11 +3511,11 @@ details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-
 .error-card > p { margin: 0; color: var(--text-secondary); text-wrap: pretty; }
 .error-card .error-card-note { font-size: var(--fs-meta); color: var(--text-tertiary); }
 .error-card-actions { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
-.error-card .btn-primary, .error-card .btn-quiet, #key-sheet .btn-primary, #key-sheet .btn-quiet { font: 600 var(--fs-ui)/1 var(--font); padding: 8px 14px; border-radius: var(--r-pill); cursor: pointer; }
+.error-card .btn-primary, .error-card .btn-quiet, #key-sheet .btn-primary, #key-sheet .btn-quiet { font: 600 var(--fs-ui)/1 var(--font); padding: 8px 14px; border-radius: var(--r-sm); cursor: pointer; }
 #key-sheet .btn-primary { border: 0; background: var(--text-primary); color: var(--content-bg); }
 #key-sheet .btn-quiet { border: 1px solid var(--content-border); background: transparent; color: var(--text-primary); }
-.error-card .btn-primary { padding: 6px 12px; border: 0; background: var(--text-primary); color: var(--content-bg); }
-.error-card .btn-quiet { padding: 6px 10px; font-weight: 500; border: 0; background: transparent; color: var(--text-secondary); }
+.error-card .btn-primary { padding: 8px 12px; border: 0; background: var(--text-primary); color: var(--content-bg); }
+.error-card .btn-quiet { padding: 8px 10px; font-weight: 500; border: 0; background: transparent; color: var(--text-secondary); }
 .error-card button:disabled, #key-sheet button:disabled { opacity: .45; cursor: default; }
 .error-card-menu { display: flex; flex-direction: column; border: 1px solid var(--content-border); border-radius: var(--r); background: var(--content-bg); box-shadow: var(--popover-shadow); overflow: hidden; }
 .error-card-menu button { border: 0; background: none; text-align: left; font: var(--fs-ui)/1.5 var(--font); color: var(--text-primary); padding: 8px 12px; cursor: pointer; }
@@ -3758,7 +3758,7 @@ details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-
 .handoff-card > p { margin: 0; color: var(--text-primary); }
 .handoff-card .handoff-note { margin: 0; font-size: var(--fs-meta); color: var(--text-tertiary); }
 .handoff-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.handoff-card .btn-primary { font: 600 var(--fs-ui)/1 var(--font); padding: 8px 14px; border: 0; border-radius: var(--r-pill); background: var(--text-primary); color: var(--content-bg); cursor: pointer; }
+.handoff-card .btn-primary { font: 600 var(--fs-ui)/1 var(--font); padding: 8px 14px; border: 0; border-radius: var(--r-sm); background: var(--text-primary); color: var(--content-bg); cursor: pointer; }
 .handoff-done { font-size: var(--fs-meta); color: var(--text-tertiary); }
 
 .mention-strip { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px; }
@@ -4057,7 +4057,7 @@ details.run-steps.plan-card.plan-stopped .run-body .chip-dot.running::before { c
 .plan-undo-result { margin: 4px 2px 0; }
 .plan-resume resume-entry { margin: 6px 0 4px; }
 .plan-resume resume-entry .resume-line { display: none; }
-.plan-resume resume-entry .resume-action { border: 1px solid var(--content-border); border-radius: var(--r-pill); background: var(--content-bg); color: var(--text-primary); font-size: var(--fs-ui); padding: 5px 12px; }
+.plan-resume resume-entry .resume-action { border: 1px solid var(--content-border); border-radius: var(--r-sm); background: var(--content-bg); color: var(--text-primary); font-size: var(--fs-ui); padding: 5px 12px; }
 .plan-resume resume-entry .resume-action:hover:not([disabled]) { background: var(--content-subtle); }
 details.run-steps.plan-card.plan-done summary:hover .plan-details { color: var(--text-primary); }
 .plan-undo { all: unset; cursor: pointer; color: var(--accent); }
@@ -4162,6 +4162,7 @@ details.run-steps.run-quieting .run-time { animation: none; }
 
 #input { min-height: 22px; line-height: 22px; font-size: var(--fs-read); }
 #composer { gap: 6px; padding: 10px 8px 8px 14px; }
+#composer-bar { margin-left: calc(var(--s-2) * -1); }
 
 #takeover-btn { box-shadow: none; color: var(--text-secondary); padding: 0 10px; }
 
