@@ -14,6 +14,7 @@ interface CaptureRecord extends CapturedDownloadFile {
 
 const CAPTURE_TOTAL_MAX = 50 * 1024 * 1024;
 const BODY_READ_TIMEOUT_MS = 10_000;
+const DOCUMENT_NAME = /filename\*?=[^;]*\.(?:csv|tsv|xlsx?|docx?|pptx?|pdf|json|xml|html?|txt|md)["']?\s*(?:;|$)/i;
 
 const enabledTabs = new Set<number>();
 const activeTokens = new Map<number, Set<string>>();
@@ -40,21 +41,22 @@ function header(params: Record<string, unknown>, name: string): string {
   return "";
 }
 
-function eligible(params: Record<string, unknown>): { bytes: number; mimeType: string } | null {
+function eligibleType(params: Record<string, unknown>, direct: boolean): string | null {
   if (params.responseErrorReason !== undefined || params.responseStatusCode !== 200) return null;
-  const length = header(params, "content-length");
-  if (!/^\d+$/.test(length)) return null;
-  const bytes = Number(length);
-  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > FILE_READ_MAX_BYTES) return null;
+  const length = header(params, "content-length"), disposition = header(params, "content-disposition");
+  if (length && !(Number(length) > 0 && Number(length) <= FILE_READ_MAX_BYTES)) return null;
   const mimeType = header(params, "content-type").split(";", 1)[0]!.trim().toLowerCase();
-  const attachment = /^\s*attachment(?:\s*;|\s*$)/i.test(header(params, "content-disposition"));
+  const attachment = /^\s*attachment(?:\s*;|\s*$)/i.test(disposition);
   const readable = mimeType === "application/pdf" || mimeType === "application/json" || mimeType === "application/octet-stream"
     || /^image\/(png|jpeg|gif|webp|avif|bmp|x-icon)$/.test(mimeType)
     || mimeType.startsWith("text/") || /(?:wordprocessingml|spreadsheetml|presentationml)/.test(mimeType);
 
   if (!attachment && !readable) return null;
 
-  return { bytes, mimeType };
+  // WHY: exports made on the fly do not state their size. Reading one holds it all in memory and holds up whoever waits for it, so only a real download of a document is read then, never a page's own stream or an unnamed blob.
+  if (!length && !((attachment || direct) && (DOCUMENT_NAME.test(disposition) || readable && mimeType !== "application/octet-stream"))) return null;
+
+  return mimeType;
 }
 
 function textBase64(text: string): string {
@@ -149,8 +151,8 @@ export async function handleDownloadBodyCapture(
         ? `attachment; filename*=UTF-8''${encodeURIComponent(direct.filename)}` : header(params, "content-disposition").replace(/^inline/i, "attachment") || "attachment" }]
     : undefined;
   const resume = () => continueResponse(tabId, requestId, responseHeaders, status);
-  const wanted = token && (!direct || matchesDirect) ? eligible(params) : null;
-  if (!token || !wanted) {
+  const mimeType = token && (!direct || matchesDirect) ? eligibleType(params, !!direct) : null;
+  if (!token || mimeType === null) {
     await resume();
     return;
   }
@@ -171,7 +173,7 @@ export async function handleDownloadBodyCapture(
     if (capturedBytes - previousBytes + actualBytes > CAPTURE_TOTAL_MAX) return;
     if (typeof requestUrl !== "string") return;
     if (previous) abandonDownloadBodyCapture(token);
-    captures.set(token, { tabId, token, url: requestUrl, bytes: actualBytes, dataBase64, mimeType: wanted.mimeType });
+    captures.set(token, { tabId, token, url: requestUrl, bytes: actualBytes, dataBase64, mimeType });
     capturedBytes += actualBytes;
   } catch {
   } finally {
