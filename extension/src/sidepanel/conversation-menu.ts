@@ -1,59 +1,34 @@
 import { createElement as icon, Check, ChevronDown, Search, X as XIcon } from "lucide";
 import type { ConversationSummary } from "../../../shared/protocol.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
-import { conversationDayGroup, conversationOutcome, conversationRelativeTime, otherTaskCopy, type ConversationOutcome } from "./selectors.js";
+import { conversationDayGroup, conversationDaysAgo, conversationOutcome, conversationRelativeTime, otherTaskCopy, type ConversationOutcome } from "./selectors.js";
 
-export type ConversationDotKind = "running" | "waiting" | "error" | null;
+export interface ConversationStatus { kind: "running" | "waiting" | "error"; label: string }
 
-export function isConversationAttention(
+export function conversationStatus(
   c: Pick<ConversationSummary, "state" | "checkpoint">,
   outcome: Pick<ConversationOutcome, "kind">,
-): boolean {
-  return c.state === "running" || c.state === "user" || c.checkpoint === "interrupted" || outcome.kind === "waiting";
-}
-
-export function conversationMenuTier(
-  c: Pick<ConversationSummary, "state" | "checkpoint">,
-  outcome: Pick<ConversationOutcome, "kind">,
-): 0 | 1 | 2 {
-  if (c.state === "running") return 0;
-  if (c.state === "user" || c.checkpoint === "interrupted" || outcome.kind === "waiting") return 1;
-  return 2;
-}
-
-export function conversationMenuGroup(
-  c: Pick<ConversationSummary, "state" | "checkpoint" | "updatedAt">,
-  outcome: Pick<ConversationOutcome, "kind">,
-  now: number,
-): string {
-  const tier = conversationMenuTier(c, outcome);
-  if (tier === 0) return "进行中";
-  if (tier === 1) return "等你";
-  return conversationDayGroup(c.updatedAt, now);
-}
-
-export function conversationDotKind(
-  c: Pick<ConversationSummary, "state" | "checkpoint">,
-  outcome: Pick<ConversationOutcome, "kind">,
-): ConversationDotKind {
-  if (c.state === "running") return "running";
-  if (c.state === "user" || c.checkpoint === "interrupted" || outcome.kind === "waiting") return "waiting";
-  if (outcome.kind === "error") return "error";
+): ConversationStatus | null {
+  if (c.state === "running") return { kind: "running", label: "进行中" };
+  if (c.state === "user" || outcome.kind === "waiting") return { kind: "waiting", label: "等你" };
+  if (c.checkpoint === "interrupted") return { kind: "waiting", label: "没做完" };
+  if (outcome.kind === "error") return { kind: "error", label: "出错" };
   return null;
 }
 
-export function shouldShowConversationEnding(
-  outcome: Pick<ConversationOutcome, "kind" | "line" | "generic">,
-  query: string,
-  attention: boolean,
-): boolean {
-  const line = outcome.line.trim();
-  if (!line) return false;
-  if (attention || outcome.kind === "error") return true;
-  if (query && line.toLowerCase().includes(query)) return true;
-  if (outcome.kind === "stopped") return false;
-  if (outcome.generic) return false;
-  return true;
+export function conversationMenuTier(status: ConversationStatus | null): 0 | 1 | 2 {
+  if (status?.kind === "waiting") return 0;
+  if (status?.kind === "running") return 1;
+  return 2;
+}
+
+// WHY: the group heading already says 昨天 or 更早, so the row adds the part it does not say.
+export function conversationMenuTime(at: number, now: number): string {
+  const days = conversationDaysAgo(at, now);
+  if (days === 0) return conversationRelativeTime(at, now);
+  const d = new Date(at);
+  if (days === 1) return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
 export function moveConversationIndex(current: number, delta: number, total: number): number {
@@ -88,19 +63,17 @@ interface ConversationMenuMountOptions {
 
 function buildRow(params: {
   summary: ConversationSummary;
-  outcome: ConversationOutcome;
-  attention: boolean;
+  status: ConversationStatus | null;
   selected: boolean;
-  dotKind: ConversationDotKind;
-  showEnding: boolean;
-  updatedText: string;
+  line: string;
+  matchedLine: boolean;
+  time: string;
   flash: boolean;
   index: number;
   onSelect: (id: string) => void;
   onHover: (index: number) => void;
 }): HTMLButtonElement {
-  const { summary, outcome, attention, selected, dotKind, showEnding, updatedText, flash, index, onSelect, onHover } = params;
-  const titleText = summary.title || "新会话";
+  const { summary, status, selected, line, matchedLine, time, flash, index, onSelect, onHover } = params;
   const button = document.createElement("button");
   button.type = "button";
   button.id = `conv-opt-${index}`;
@@ -108,71 +81,33 @@ function buildRow(params: {
   button.setAttribute("role", "menuitemradio");
   button.setAttribute("aria-checked", String(selected));
   button.dataset.conversationId = summary.id;
-  button.dataset.outcome = outcome.kind;
-  button.dataset.attention = String(attention);
-  button.title = summary.site ? `${titleText} · ${summary.site}` : titleText;
-
-  const head = document.createElement("div");
-  head.className = "conversation-menu-head";
-
-  if (dotKind) {
-    const dot = document.createElement("span");
-    dot.className = "conversation-menu-dot";
-    dot.dataset.dot = dotKind;
-    dot.setAttribute("aria-hidden", "true");
-    head.append(dot);
-  }
+  button.title = [summary.title || "新会话", line, summary.site].filter(Boolean).join("\n");
 
   const title = document.createElement("span");
   title.className = "conversation-menu-title";
-  title.textContent = titleText;
-  head.append(title);
+  title.textContent = summary.title || "新会话";
+  button.append(title);
 
-  const right = document.createElement("div");
-  right.className = "conversation-menu-right";
-  if (attention && !selected) {
-    const cta = document.createElement("span");
-    cta.className = summary.state === "running" ? "conversation-menu-cta is-live" : "conversation-menu-cta";
-    cta.textContent = summary.state === "running" ? "查看" : "继续";
-    right.append(cta);
-  } else {
-    const updated = document.createElement("small");
-    updated.className = "conversation-menu-updated";
-    updated.textContent = updatedText;
-    right.append(updated);
-    if (selected) {
-      const check = document.createElement("span");
-      check.className = "conversation-menu-check";
-      check.setAttribute("aria-hidden", "true");
-      check.append(icon(Check));
-      right.append(check);
-    }
+  if (!summary.title || summary.isUntitled) {
+    title.classList.add("is-untitled");
+    if (summary.site) title.append(` · ${summary.site.replace(/^www\./, "")}`);
   }
-  head.append(right);
-  button.append(head);
 
-  if (showEnding) {
-    const sub = document.createElement("div");
-    sub.className = dotKind ? "conversation-menu-sub has-dot" : "conversation-menu-sub";
-    const ending = document.createElement("small");
-    ending.className = "conversation-menu-ending";
-    ending.textContent = outcome.line;
-    sub.append(ending);
-    if (attention && !selected) {
-      const sep = document.createElement("span");
-      sep.className = "conversation-menu-sep";
-      sep.setAttribute("aria-hidden", "true");
-      sep.textContent = "·";
-      const updated = document.createElement("small");
-      updated.className = "conversation-menu-updated";
-      updated.textContent = updatedText;
-      sub.append(sep, updated);
-    }
-    button.append(sub);
+  const side = document.createElement("span");
+  side.className = "conversation-menu-side";
+  side.textContent = status?.label ?? time;
+  if (status) side.dataset.status = status.kind;
+  button.append(side);
+
+  if (matchedLine) {
+    const found = document.createElement("span");
+    found.className = "conversation-menu-line";
+    found.textContent = line;
+    button.append(found);
   }
 
   if (flash) button.classList.add("conversation-row-flash");
-  button.addEventListener("pointerenter", () => onHover(index));
+  button.addEventListener("pointermove", () => onHover(index));
   button.addEventListener("click", () => onSelect(summary.id));
   return button;
 }
@@ -297,9 +232,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
         completed: input.completedIds.has(summary.id),
         task: input.latestTaskFor(summary.id),
       });
-      const attention = isConversationAttention(summary, outcome);
-      const tier = conversationMenuTier(summary, outcome);
-      return { summary, outcome, attention, tier };
+      const status = conversationStatus(summary, outcome);
+      return { summary, outcome, status, tier: conversationMenuTier(status) };
     });
 
     entries.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : b.summary.updatedAt - a.summary.updatedAt));
@@ -319,43 +253,32 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     const nodes: HTMLElement[] = [];
     const sig: string[] = [query];
     let lastGroup = "";
-    let prevAttentionGroup = false;
 
-    shown.forEach(({ summary, outcome, attention, tier }, index) => {
-      const group = conversationMenuGroup(summary, outcome, now);
-      const isAttentionGroup = tier < 2;
+    shown.forEach(({ summary, outcome, status, tier }, index) => {
+      const group = tier < 2 ? "" : conversationDayGroup(summary.updatedAt, now);
       if (group !== lastGroup) {
-        if (lastGroup && prevAttentionGroup && !isAttentionGroup) {
-          const divider = document.createElement("hr");
-          divider.className = "conversation-menu-divider";
-          nodes.push(divider);
-          sig.push("---");
-        }
         lastGroup = group;
-        prevAttentionGroup = isAttentionGroup;
         const head = document.createElement("div");
-        head.className = isAttentionGroup ? "conversation-menu-group is-attention" : "conversation-menu-group";
+        head.className = "conversation-menu-group";
         head.textContent = group;
         nodes.push(head);
         sig.push(group);
       }
 
       const selected = summary.id === input.selectedId;
-      const dotKind = conversationDotKind(summary, outcome);
-      const showEnding = shouldShowConversationEnding(outcome, query, attention);
-      const updatedText = conversationRelativeTime(summary.updatedAt, now);
+      const matchedLine = !!query && !(summary.title || "新会话").toLowerCase().includes(query) && outcome.line.toLowerCase().includes(query);
+      const time = conversationMenuTime(summary.updatedAt, now);
       const prev = outcomeWas.get(summary.id);
       const flash = !!prev && prev !== outcome.kind && !menu.hidden;
       outcomeWas.set(summary.id, outcome.kind);
 
       const row = buildRow({
         summary,
-        outcome,
-        attention,
+        status,
         selected,
-        dotKind,
-        showEnding,
-        updatedText,
+        line: outcome.line,
+        matchedLine,
+        time,
         flash,
         index,
         onSelect: (id) => {
@@ -369,7 +292,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
         },
       });
       nodes.push(row);
-      sig.push([summary.id, summary.title, summary.site ?? "", outcome.kind, outcome.line, showEnding, attention, updatedText, selected, flash].join("\u0001"));
+      sig.push([summary.id, summary.title, summary.site ?? "", outcome.kind, outcome.line, status?.label ?? "", matchedLine, time, selected, flash].join("\u0001"));
     });
 
     if (shown.length === 0) {

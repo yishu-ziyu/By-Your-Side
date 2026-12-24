@@ -1,65 +1,32 @@
 import assert from "node:assert/strict";
-import { conversationDotKind, conversationMenuGroup, conversationMenuTier, isConversationAttention, moveConversationIndex, shouldShowConversationEnding } from "./conversation-menu.js";
+import test from "node:test";
+import { conversationMenuTier, conversationMenuTime, conversationStatus, moveConversationIndex } from "./conversation-menu.js";
 import { conversationOutcome } from "./selectors.js";
 
-const now = new Date("2026-12-24T20:20:00+08:00").getTime();
+const now = new Date(2026, 11, 24, 20, 20).getTime();
 const hour = 3_600_000;
+const statusOf = (c: Parameters<typeof conversationOutcome>[0], extra?: Parameters<typeof conversationOutcome>[1]) => conversationStatus(c, conversationOutcome(c, extra));
 
-{
-  const interrupted = { state: "idle" as const, checkpoint: "interrupted" as const, ending: "页面现在归你", title: "Risolino 申请", updatedAt: now - hour };
-  const outcome = conversationOutcome(interrupted);
-  assert.equal(isConversationAttention(interrupted, outcome), true);
-  assert.equal(conversationMenuTier(interrupted, outcome), 1);
-  assert.equal(conversationMenuGroup(interrupted, outcome, now), "等你");
-  assert.equal(conversationDotKind(interrupted, outcome), "waiting");
-  assert.equal(shouldShowConversationEnding(outcome, "", true), true);
-}
+test("each conversation says its state once, and only when there is something to do or fix", () => {
+  assert.deepEqual(statusOf({ state: "user", title: "申请" }), { kind: "waiting", label: "等你" });
+  assert.deepEqual(statusOf({ state: "idle", checkpoint: "interrupted", ending: "页面现在归你", title: "申请" }), { kind: "waiting", label: "没做完" });
+  assert.deepEqual(statusOf({ state: "running", title: "整理" }), { kind: "running", label: "进行中" });
+  assert.deepEqual(statusOf({ state: "idle", checkpoint: "unavailable", title: "文档" }), { kind: "error", label: "出错" });
+  assert.equal(statusOf({ state: "idle", title: "视频" }, { task: { outcome: "stopped", done: "", unfinished: [], next: "" } }), null);
+  assert.equal(statusOf({ state: "idle", title: "天气" }, { completed: true }), null);
+});
 
-{
-  const running = { state: "running" as const, title: "整理表格", updatedAt: now - 10_000 };
-  const outcome = conversationOutcome(running);
-  assert.equal(isConversationAttention(running, outcome), true);
-  assert.equal(conversationMenuTier(running, outcome), 0);
-  assert.equal(conversationMenuGroup(running, outcome, now), "进行中");
-  assert.equal(conversationDotKind(running, outcome), "running");
-}
+test("what waits for the user comes first, then what is running, then everything by time", () => {
+  const tiers = [{ kind: "waiting", label: "" }, { kind: "running", label: "" }, { kind: "error", label: "" }, null] as const;
+  assert.deepEqual(tiers.map(conversationMenuTier), [0, 1, 2, 2]);
+});
 
-{
-  const aborted = { state: "idle" as const, title: "YouTube 视频", updatedAt: now - 6 * hour };
-  const outcome = conversationOutcome(aborted, { task: { outcome: "stopped", done: "", unfinished: [], next: "" } });
-  assert.equal(isConversationAttention(aborted, outcome), false);
-  assert.equal(conversationMenuTier(aborted, outcome), 2);
-  assert.equal(conversationMenuGroup(aborted, outcome, now), "今天");
-  assert.equal(conversationDotKind(aborted, outcome), null);
-  assert.equal(shouldShowConversationEnding(outcome, "", false), false);
-  assert.equal(shouldShowConversationEnding(outcome, "中止", false), true);
-}
+test("the time never repeats its group heading", () => {
+  assert.equal(conversationMenuTime(now - 3 * hour, now), "3 小时前");
+  assert.equal(conversationMenuTime(new Date(2026, 11, 23, 9, 5).getTime(), now), "09:05");
+  assert.equal(conversationMenuTime(new Date(2026, 11, 2, 9, 5).getTime(), now), "12月2日");
+});
 
-{
-  const genericDone = { state: "idle" as const, title: "查天气", updatedAt: now - 26 * hour };
-  const outcome = conversationOutcome(genericDone, { completed: true });
-  assert.equal(conversationMenuGroup(genericDone, outcome, now), "昨天");
-  assert.equal(shouldShowConversationEnding(outcome, "", false), false);
-
-  const detailedDone = { state: "idle" as const, title: "对比方案", ending: "已整理 4 项差异", updatedAt: now - 26 * hour };
-  const detailedOutcome = conversationOutcome(detailedDone);
-  assert.equal(shouldShowConversationEnding(detailedOutcome, "", false), true);
-}
-
-{
-  const errored = { state: "idle" as const, checkpoint: "unavailable" as const, title: "打开文档", updatedAt: now - 2 * hour };
-  const outcome = conversationOutcome(errored);
-  assert.equal(conversationDotKind(errored, outcome), "error");
-  assert.equal(shouldShowConversationEnding(outcome, "", false), true);
-}
-
-{
-  assert.equal(moveConversationIndex(-1, 1, 4), 0);
-  assert.equal(moveConversationIndex(-1, -1, 4), 3);
-  assert.equal(moveConversationIndex(0, 1, 4), 1);
-  assert.equal(moveConversationIndex(3, 1, 4), 0);
-  assert.equal(moveConversationIndex(0, -1, 4), 3);
-  assert.equal(moveConversationIndex(0, 1, 0), -1);
-}
-
-console.log("conversation-menu.sim.ts: ok");
+test("arrow keys wrap around", () => {
+  assert.deepEqual([[-1, 1, 4], [-1, -1, 4], [3, 1, 4], [0, -1, 4], [0, 1, 0]].map(([at, by, total]) => moveConversationIndex(at!, by!, total!)), [0, 3, 0, 3, -1]);
+});

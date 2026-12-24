@@ -1,13 +1,12 @@
 import type { ConversationSummary } from '../../../shared/protocol.js';
 import type { TaskHistoryEntry } from '../../../shared/task-history.js';
 
-export type ConversationOutcomeKind = "done" | "waiting" | "stopped" | "error" | "running" | "new";
+type ConversationOutcomeKind = "done" | "waiting" | "stopped" | "error" | "running" | "new";
 
 export interface ConversationOutcome {
   kind: ConversationOutcomeKind;
   icon: string;
   line: string;
-  generic?: boolean;
 }
 
 export function conversationOutcome(
@@ -21,24 +20,29 @@ export function conversationOutcome(
 
   const task = extra?.task;
   if (task?.outcome === "error") return { kind: "error", icon: "!", line: c.ending || "上次出错" };
-  if (task?.outcome === "stopped") return { kind: "stopped", icon: "‖", line: c.ending || "你中止了任务", generic: !c.ending };
-  if (task?.outcome === "partial") return { kind: "stopped", icon: "‖", line: c.ending || task.unfinished[0] || "上次没做完", generic: !c.ending && !task.unfinished[0] };
+  if (task?.outcome === "stopped") return { kind: "stopped", icon: "‖", line: c.ending || "你中止了任务" };
+  if (task?.outcome === "partial") return { kind: "stopped", icon: "‖", line: c.ending || task.unfinished[0] || "上次没做完" };
   if (c.ending) {
     if (/出错|失败/.test(c.ending)) return { kind: "error", icon: "!", line: c.ending };
     if (/中止|中断|没做完/.test(c.ending)) return { kind: "stopped", icon: "‖", line: c.ending };
 
     return { kind: "done", icon: "✓", line: c.ending };
   }
-  if (task?.outcome === "complete") return { kind: "done", icon: "✓", line: task.done || "做完了", generic: !task.done };
-  if (extra?.completed) return { kind: "done", icon: "✓", line: "做完了", generic: true };
-  if (c.title) return { kind: "new", icon: "", line: "", generic: true };
+  if (task?.outcome === "complete") return { kind: "done", icon: "✓", line: task.done || "做完了" };
+  if (extra?.completed) return { kind: "done", icon: "✓", line: "做完了" };
+  if (c.title) return { kind: "new", icon: "", line: "" };
 
-  return { kind: "new", icon: "", line: "", generic: true };
+  return { kind: "new", icon: "", line: "" };
+}
+
+export function conversationDaysAgo(at: number, now: number): number {
+  const day = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+  return Math.max(0, Math.round((day(now) - day(at)) / 86_400_000));
 }
 
 export function conversationDayGroup(at: number, now: number): "今天" | "昨天" | "更早" {
-  const day = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
-  const days = Math.round((day(now) - day(at)) / 86_400_000);
+  const days = conversationDaysAgo(at, now);
 
   return days <= 0 ? "今天" : days === 1 ? "昨天" : "更早";
 }
