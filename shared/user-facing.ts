@@ -174,7 +174,7 @@ export function plainError(raw: unknown, fallback: string): string {
   return text && /[一-鿿]/.test(text) && !INTERNAL_ERROR_TEXT.test(text) ? text : fallback;
 }
 
-export const BLOCKED_CAUSES = ["unreachable", "missing", "refused", "unresponsive"] as const;
+export const BLOCKED_CAUSES = ["unreachable", "missing", "refused", "unresponsive", "unsupported"] as const;
 
 type BlockedCause = typeof BLOCKED_CAUSES[number];
 
@@ -183,6 +183,7 @@ const BLOCKED_REASONS: Record<BlockedCause, string> = {
   missing: "网站上没有要找的页面或内容",
   refused: "网站拒绝了访问，稍后可以让我再试",
   unresponsive: "页面上的按钮没有反应，这次做不成",
+  unsupported: "助手做不到，原因写在回答里",
 };
 
 export function plainBlockedReason(cause: BlockedCause | null): string {
