@@ -227,3 +227,37 @@ test("同意删除后，只有紧接着的下一次点击才免问；别的删�
   assert.equal(await mod.takeDeleteAgreement(9, guard), false, "中间点过别处就作废");
   panel.close();
 });
+
+test("没人应答的确认，这一轮换什么办法都不再弹，也不说成用户拒绝；下一轮照常问", async t => {
+  mock.setExecuteImpl(async () => { throw new Error("Cannot access a chrome:// URL"); });
+  const reasonOf = (work: Promise<unknown>) => work.then(() => "sent", (error: Error & { heldReason?: string }) => `${error.heldReason}：${error.message}`);
+  const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+  const { guard, views, cancel } = makeGuard("task-away");
+  t.after(cancel);
+  const send = () => reasonOf(mod.confirmSend(11, "发送", guard, async () => "会议改到 B203"));
+  const submit = () => reasonOf(mod.confirmCommit(11, { kind: "submit", label: "提交预订", dialog: false }, false, guard, async () => ({ content: "4 人" })));
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const ask of [send, submit]) {
+    const first = ask(), shown = views.length;
+    await flush();
+    assert.ok(views.length > shown, "第一次要问");
+    t.mock.timers.tick(121_000);
+    assert.match(await first, /timeout：用户 2 分钟内没有确认/);
+
+    const asked = views.length, second = ask();
+    await flush();
+    assert.equal(views.length, asked, "不再弹第二次");
+    const again = await second;
+    assert.match(again, /timeout：用户 2 分钟内没有确认/);
+    assert.doesNotMatch(again, /拒绝|选了/);
+  }
+  t.mock.timers.reset();
+
+  const next = makeGuard("task-away-2"), panel = mock.openPanelPort();
+  const pending = reasonOf(mod.confirmSend(11, "发送", next.guard, async () => "会议改到 B203"));
+  for (let i = 0; i < 20 && !next.views.length; i++) await new Promise(r => setTimeout(r, 5));
+  panel.answer(next.views[0]!.id, "send");
+  assert.equal(await pending, "sent");
+  panel.close();
+});
