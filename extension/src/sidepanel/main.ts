@@ -80,7 +80,8 @@ import { normalizeMemoryHostname,} from "../../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
 import { panelLive, shouldFinishRunOnDisconnect } from "../../../shared/control.js";
 import { isWriteTool } from "../../../shared/effect-policy.js";
-import { conversationDayGroup, conversationOutcome, conversationRelativeTime, otherTaskCopy, resultCardCopy } from "./selectors.js";
+import { resultCardCopy } from "./selectors.js";
+import { mountConversationMenu } from "./conversation-menu.js";
 import { liveStatus, runMetaLine, STEER_OTHER_WAY } from "../../../shared/run-status.js";
 import { TaskBar, hostOf, stateHeadline } from "./task-bar.js";
 import { mountComposerGlide } from "./composer-glide.js";
@@ -268,7 +269,8 @@ app.innerHTML = `
       <div id="task-result-secondary"></div>
     </div>
   </div>
-  <div id="conversation-menu" role="menu" hidden></div>
+  <button id="conversation-shade" type="button" aria-label="关闭会话列表" hidden></button>
+  <div id="conversation-menu" role="dialog" aria-label="切换会话" hidden></div>
   <button id="memory-shade" type="button" aria-label="关闭记忆" hidden></button>
   <section id="memory-drawer" role="dialog" aria-label="记忆" aria-modal="false" hidden>
     <div class="memory-drawer-head">
@@ -637,6 +639,8 @@ const conversationSwitcher = document.getElementById("conversation-switcher") as
 const conversationNew = document.getElementById("conversation-new") as HTMLButtonElement;
 
 const conversationMenu = document.getElementById("conversation-menu")!;
+
+const conversationShade = document.getElementById("conversation-shade") as HTMLButtonElement;
 
 const conversationBackground = document.getElementById("conversation-background") as HTMLButtonElement;
 
@@ -1042,11 +1046,15 @@ function applyConversationsEnvelope(envelope: Extract<BgToPanel, { kind: "conver
   refreshOpenThreads();
 }
 
-let conversationFilter = "";
-let conversationFilterEl: HTMLInputElement | null = null;
-let conversationRowsSig = "";
-
-const conversationOutcomeWas = new Map<string, string>();
+const conversationMenuCtrl = mountConversationMenu({
+  switcher: conversationSwitcher,
+  menu: conversationMenu,
+  shade: conversationShade,
+  onBeforeOpen: () => {
+    if (!memoryDrawerCtrl.isPastTasksPending()) requestPastTasks();
+  },
+  onSelect: (id) => selectConversation(id),
+});
 
 function latestTaskFor(id: string): TaskHistoryEntry | undefined {
   let latest: TaskHistoryEntry | undefined;
@@ -1060,162 +1068,20 @@ function latestTaskFor(id: string): TaskHistoryEntry | undefined {
 }
 
 function renderConversations(): void {
-  const current = conversations.get(selectedConversationId);
-  const currentTitle = document.createElement("span");
-  currentTitle.className = "conversation-title";
-  currentTitle.textContent = current?.title || "新会话";
-  conversationSwitcher.replaceChildren(currentTitle);
-  conversationSwitcher.title = current?.title || "切换会话";
   conversationNew.disabled = availability !== "ready" || creation.phase !== "idle";
   conversationNew.replaceChildren(icon(creation.phase !== "idle" ? LoaderCircle : SquarePen));
   conversationNew.setAttribute("aria-label", creation.phase !== "idle" ? "正在新建会话" : "新会话");
   conversationNew.setAttribute("aria-busy", String(creation.phase !== "idle"));
   conversationNew.title = creation.phase !== "idle" ? "正在新建会话" : "新会话";
-  const now = Date.now();
-  const list = [...conversations.values()].sort((a, b) => {
-    const waitA = conversationOutcome(a, { completed: completedConversations.has(a.id), task: latestTaskFor(a.id) }).kind === "waiting";
-    const waitB = conversationOutcome(b, { completed: completedConversations.has(b.id), task: latestTaskFor(b.id) }).kind === "waiting";
-    if (waitA !== waitB) return waitA ? -1 : 1;
-
-    return b.updatedAt - a.updatedAt;
-  });
-  const query = conversationFilter.trim().toLowerCase();
-  const shown = list.filter((c) => {
-    if (!query) return true;
-    const outcome = conversationOutcome(c, { completed: completedConversations.has(c.id), task: latestTaskFor(c.id) });
-
-    return (c.title || "新会话").toLowerCase().includes(query) || outcome.line.toLowerCase().includes(query) || (c.site ?? "").toLowerCase().includes(query);
-  });
-  if (!conversationFilterEl) {
-    const el = document.createElement("input");
-    el.type = "search";
-    el.className = "conversation-menu-filter";
-    el.placeholder = "筛选会话";
-    el.setAttribute("aria-label", "筛选会话");
-    el.oninput = () => { conversationFilter = el.value; renderConversations(); };
-    el.onkeydown = (e) => {
-      if (e.key !== "Enter" || e.isComposing) return;
-      e.preventDefault();
-      conversationMenu.querySelector<HTMLButtonElement>("button[data-conversation-id]")?.click();
-    };
-    conversationFilterEl = el;
-  }
-  const filter = conversationFilterEl;
-  if (filter.value !== conversationFilter) filter.value = conversationFilter;
-  const nodes: HTMLElement[] = [];
-  const sig: string[] = [];
-  let lastGroup = "";
-
-  for (const c of shown) {
-    const outcome = conversationOutcome(c, { completed: completedConversations.has(c.id), task: latestTaskFor(c.id) });
-    const group = outcome.kind === "waiting" ? "等你" : conversationDayGroup(c.updatedAt, now);
-
-    if (group !== lastGroup) {
-      lastGroup = group;
-      const head = document.createElement("div");
-      head.className = "conversation-menu-group";
-      head.textContent = group;
-      nodes.push(head);
-      sig.push(group);
-    }
-
-    const button = document.createElement("button");
-    button.type = "button";
-    button.setAttribute("role", "menuitemradio");
-    button.setAttribute("aria-checked", String(c.id === selectedConversationId));
-    button.dataset.conversationId = c.id;
-    button.dataset.outcome = outcome.kind;
-    button.title = c.title || "新会话";
-    const mark = document.createElement("span");
-    mark.className = "conversation-menu-mark";
-    mark.dataset.kind = outcome.kind;
-    mark.textContent = outcome.icon;
-    if (outcome.kind === "waiting") {
-      const dot = document.createElement("i");
-      dot.className = "conversation-menu-wait-dot";
-      mark.append(dot);
-    }
-    const info = document.createElement("div");
-    info.className = "conversation-menu-info";
-    const title = document.createElement("span");
-    title.className = "conversation-menu-title";
-    title.textContent = c.title || "新会话";
-    const ending = document.createElement("small");
-    ending.className = "conversation-menu-ending";
-    ending.textContent = outcome.line;
-    info.append(title, ending);
-    const meta = document.createElement("div");
-    meta.className = "conversation-menu-meta";
-    if (c.site) {
-      const site = document.createElement("span");
-      site.className = "conversation-menu-site";
-      site.textContent = c.site.charAt(0).toUpperCase();
-      site.title = c.site;
-      meta.append(site);
-    }
-    const updated = document.createElement("small");
-    updated.className = "conversation-menu-updated";
-    updated.textContent = conversationRelativeTime(c.updatedAt, now);
-    meta.append(updated);
-    button.append(mark, info, meta);
-    button.onclick = () => selectConversation(c.id);
-    const prev = conversationOutcomeWas.get(c.id);
-    const flash = !!prev && prev !== outcome.kind && !conversationMenu.hidden;
-    if (flash) button.classList.add("conversation-row-flash");
-    conversationOutcomeWas.set(c.id, outcome.kind);
-    nodes.push(button);
-    sig.push([c.id, c.title, c.site ?? "", outcome.kind, outcome.line, updated.textContent, c.id === selectedConversationId, flash].join("\u0001"));
-  }
-
-  const signature = sig.join("\u0002");
-
-  if (filter.parentElement !== conversationMenu || signature !== conversationRowsSig) {
-    conversationRowsSig = signature;
-    if (filter.parentElement !== conversationMenu) conversationMenu.replaceChildren(filter);
-    while (filter.nextSibling) filter.nextSibling.remove();
-    conversationMenu.append(...nodes);
-  }
-
-  const elsewhere = (c: ConversationSummary) => c.id !== selectedConversationId && separateAskOrigins.get(c.id) !== selectedConversationId;
-  const other = list.find((c) => elsewhere(c) && c.state === "running")
-    ?? list.find((c) => elsewhere(c) && c.state === "user")
-    ?? list.find((c) => elsewhere(c) && c.checkpoint === "interrupted")
-    ?? list.find((c) => elsewhere(c) && completedConversations.has(c.id));
-
   conversationBackground.hidden = true;
   conversationBackground.replaceChildren();
-  conversationSwitcher.dataset.other = "";
-  conversationSwitcher.removeAttribute("data-other");
-
-  const waiting = list.filter((c) => elsewhere(c) && (c.state === "running" || c.state === "user" || c.checkpoint === "interrupted"));
-  const cue = waiting[0] ?? other;
-  const otherKey = cue && waiting.length ? `${waiting.length}:${cue.id}:${cue.title}` : "";
-  const existingOther = document.getElementById("conversation-other");
-
-  if (cue && waiting.length) {
-    conversationSwitcher.dataset.other = String(waiting.length);
-    conversationSwitcher.title = otherTaskCopy(waiting.length, cue.title).line;
-  }
-
-  if ((existingOther?.dataset.other ?? "") !== otherKey) {
-    existingOther?.remove();
-
-    if (cue && waiting.length) {
-      const row = document.createElement("div");
-      row.id = "conversation-other";
-      row.dataset.other = otherKey;
-      row.className = "conversation-other";
-      const copy = otherTaskCopy(waiting.length, cue.title);
-      const line = document.createElement("p");
-      line.textContent = copy.line;
-      const go = document.createElement("button");
-      go.type = "button";
-      go.textContent = copy.action;
-      go.onclick = (event) => { event.stopPropagation(); selectConversation(cue.id); };
-      row.append(line, go);
-      conversationMenu.prepend(row);
-    }
-  }
+  conversationMenuCtrl.render({
+    conversations: [...conversations.values()],
+    selectedId: selectedConversationId,
+    completedIds: completedConversations,
+    latestTaskFor,
+    isElsewhere: (c) => c.id !== selectedConversationId && separateAskOrigins.get(c.id) !== selectedConversationId,
+  });
 }
 
 function resetConversationRender(): void {
@@ -1290,8 +1156,7 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
   completedConversations.delete(id);
   const currentSummary = conversations.get(id);
   if (currentSummary?.unread) conversations.set(id, { ...currentSummary, unread: false });
-  conversationMenu.hidden = true;
-  conversationSwitcher.setAttribute("aria-expanded", "false");
+  conversationMenuCtrl.close(false);
 
   if (id !== selectedConversationId || !hasConversation()) {
     const typed = previousDraft !== null && inputEl.value !== previousDraft ? inputEl.value : null;
@@ -1416,38 +1281,10 @@ function requestNewConversation(): boolean {
   return true;
 }
 
-conversationSwitcher.onclick = () => {
-  conversationMenu.hidden = !conversationMenu.hidden;
-  conversationSwitcher.setAttribute("aria-expanded", String(!conversationMenu.hidden));
-  if (conversationMenu.hidden) conversationFilter = "";
-  else {
-    conversationFilter = "";
-    if (!memoryDrawerCtrl.isPastTasksPending()) requestPastTasks();
-    renderConversations();
-    conversationFilterEl?.focus();
-  }
-};
-
 conversationNew.onclick = () => {
   if (!hasConversation() || creation.phase !== "idle") return;
   requestNewConversation();
 };
-
-document.addEventListener("click", (e) => {
-  const path = e.composedPath();
-  if (!path.includes(conversationMenu) && !path.includes(conversationSwitcher)) {
-    conversationMenu.hidden = true;
-    conversationSwitcher.setAttribute("aria-expanded", "false");
-  }
-});
-
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !conversationMenu.hidden) {
-    conversationMenu.hidden = true;
-    conversationSwitcher.setAttribute("aria-expanded", "false");
-    conversationSwitcher.focus();
-  }
-});
 
 function markMemoryUpdates(has: boolean): void {
   if (has) {
@@ -5480,9 +5317,8 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   completedConversations.clear();
   resultByConversation.clear();
   separateAskOrigins.clear();
-  conversationOutcomeWas.clear();
+  conversationMenuCtrl.reset();
   resendAfterConnect.clear();
-  conversationRowsSig = "";
   try { sessionStorage.removeItem(PANEL_CONVERSATION_KEY); } catch {  }
 
   selectedConversationId = nextSelectedId || "default";
