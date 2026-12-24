@@ -3,6 +3,7 @@ import { recordCircled } from "../located-names.js";
 import { activeTargetTabs } from "../target-window.js";
 import { OVERLAY_ATTR } from "../../shared/overlay.js";
 import {assertObservedDocument, assertSameDocument} from "../observation-document.js";
+import { chooseOptions, type OptionSpec } from "../../shared/choose-options.js";
 import { lockedField, replaceEditableText } from "../../shared/editable-text.js";
 import { readInputRange } from "../../shared/range-input.js";
 import { rangeIssueOf, type InputRangeReadout } from "../../../../shared/page-readout.js";
@@ -447,15 +448,8 @@ async function fillBackendNode(tabId: number, backendNodeId: number, value: stri
         if (probe.value === "") return { refused: "时间格式无效，请使用 HH:mm（如 19:30）；原值保留，操作未执行" };
       }
       if (tag === "select") {
-        const wanted = String(v).trim();
-        const opts = [...el.options].map((o) => ({ text: o.text, value: o.value }));
-        const exact = opts.find((o) => o.text.trim() === wanted || o.value === wanted);
-        const match = exact ?? opts.find((o) => o.text.includes(wanted) || (wanted && wanted.includes(o.text.trim())));
-        if (!match || !match.text.trim()) return { refused: "下拉框没有这个选项，操作未执行" };
-        el.focus();
-        el.value = match.value;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
+        const chosen = (${chooseOptions.toString()})(el, v);
+        if ("refused" in chosen) return chosen;
         return { filled: true, select: true };
       }
       el.focus();
@@ -2559,11 +2553,6 @@ async function fillField(
   }
 }
 
-type SelectOptionValue =
-  | string
-  | { value?: string; label?: string; index?: number }
-  | null;
-
 export async function selectOption(
   params: Parameters<typeof selectOptions>[0],
   sessionId: string = LEAD_SESSION_ID,
@@ -2575,7 +2564,7 @@ export async function selectOption(
 async function selectOptions(
   params: {
     target: string;
-    values: SelectOptionValue | SelectOptionValue[];
+    values: OptionSpec | OptionSpec[];
     tabId?: number;
     expectedDocumentId?: string;
     expectedBackendNodeId?: number;
@@ -2615,47 +2604,16 @@ async function selectOptions(
       await readGuard?.();
       await assertFieldCasAllowed(sessionId, tabId, tab.url, { backendNodeId }, readGuard);
       const undo = await trackWrite(sessionId, tabId, { backendNodeId }, true);
-      const result = await withEffectLease(tabId, () => mutateOnBackendNode<{ selected: string[]; labels: string[] }>(
+      const result = await withEffectLease(tabId, () => mutateOnBackendNode<ReturnType<typeof chooseOptions>>(
         tabId,
         backendNodeId,
-        `function(values) {
-          const el = this;
-          if (String(el.tagName || "").toLowerCase() !== "select") throw new Error("selectOption 仅用于原生 <select>");
-          const requested = values === null ? [] : Array.isArray(values) ? values : [values];
-          if (!el.multiple && requested.length > 1) throw new Error("非 multiple 的 select 不能一次选多项");
-          for (let i = 0; i < el.options.length; i++) el.options[i].selected = false;
-          for (const item of requested) {
-            if (item === null) continue;
-            let match;
-            if (typeof item === "string") {
-              const wanted = String(item).trim();
-              match = [...el.options].find((o) => o.value === wanted || o.text.trim() === wanted)
-                || [...el.options].find((o) => o.text.includes(wanted) || (wanted && wanted.includes(o.text.trim())));
-            } else if (typeof item.index === "number") {
-              match = el.options[item.index];
-              if (!match) throw new Error("select 没有该 index");
-            } else if (typeof item.value === "string") {
-              match = [...el.options].find((o) => o.value === item.value);
-            } else if (typeof item.label === "string") {
-              const wanted = item.label.trim();
-              match = [...el.options].find((o) => o.text.trim() === wanted)
-                || [...el.options].find((o) => o.label === wanted || o.text.includes(wanted));
-            }
-            if (!match) throw new Error("下拉框没有匹配选项");
-            match.selected = true;
-          }
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          return {
-            selected: [...el.selectedOptions].map((o) => o.value),
-            labels: [...el.selectedOptions].map((o) => o.text.trim()),
-          };
-        }`,
+        `function(values) { return (${chooseOptions.toString()})(this, values); }`,
         [params.values],
         undefined,
         params.expectedDocumentId, writeGuard ?? readGuard,
       ));
 
+      if ("refused" in result) throw new FillRefused(result.refused);
       await undo.done();
       await finalizeFieldWrite(sessionId, tabId, tab.url, { backendNodeId }, result.labels.join(", "), "replace");
 
@@ -2673,13 +2631,14 @@ async function selectOptions(
   const undo = await trackWrite(sessionId, tabId, { target: params.target }, true);
 
   await readGuard?.();
-  const selected = await withEffectLease(tabId, () => callDomOp<{ selected: string[]; labels: string[] }>(
+  const selected = await withEffectLease(tabId, () => callDomOp<ReturnType<typeof chooseOptions>>(
     tabId,
     "selectOption",
     [params.target, params.values],
     params.expectedDocumentId,
     writeGuard ?? readGuard,
   ));
+  if ("refused" in selected) throw new FillRefused(selected.refused);
   await undo.done();
   await finalizeFieldWrite(sessionId, tabId, tab.url, { target: params.target }, selected.labels.join(", "), "replace");
 

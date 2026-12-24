@@ -1,4 +1,5 @@
 import { linkOwnsPoint, wrappedLinkPoint } from "../shared/wrapped-link.js";
+import { chooseOptions, type OptionSpec } from "../shared/choose-options.js";
 import { lockedField, replaceEditableText } from "../shared/editable-text.js";
 import { readInputRange } from "../shared/range-input.js";
 import { DEMONSTRATION_GUARDS } from "../../../shared/demonstrated-skill.js";
@@ -121,64 +122,6 @@ import { tell } from "./alive.js";
     }
 
     return { x, y, width: r.width, height: r.height };
-  }
-
-  type SelectSpec = string | { value?: string; label?: string; index?: number } | null;
-
-  function applySelectOption(select: HTMLSelectElement, values: SelectSpec | SelectSpec[]): {
-    selected: string[];
-    labels: string[];
-  } {
-    const requested: SelectSpec[] =
-      values === null ? [] : Array.isArray(values) ? values : [values];
-
-    const clear = requested.length === 0;
-
-    if (!select.multiple && requested.length > 1) {
-      throw new Error("非 multiple 的 select 不能一次选多项。操作未执行。");
-    }
-
-    const matches: HTMLOptionElement[] = [];
-
-    if (!clear) {
-      for (const item of requested) {
-        let match: HTMLOptionElement | undefined;
-
-        if (item === null) continue;
-
-        if (typeof item === "string") {
-          const wanted = item.trim();
-          match =
-            [...select.options].find((o) => o.value === wanted || o.text.trim() === wanted) ??
-            [...select.options].find((o) => o.text.includes(wanted) || (wanted && wanted.includes(o.text.trim())));
-        } else if (typeof item.index === "number") {
-          match = select.options[item.index];
-
-          if (!match) throw new Error(`select 没有 index=${item.index} 的选项。操作未执行。`);
-        } else if (typeof item.value === "string") {
-          match = [...select.options].find((o) => o.value === item.value);
-        } else if (typeof item.label === "string") {
-          const wanted = item.label.trim();
-          match =
-            [...select.options].find((o) => o.text.trim() === wanted) ??
-            [...select.options].find((o) => o.label === wanted || o.text.includes(wanted));
-        }
-
-        if (!match) throw new Error(`下拉框没有匹配选项: ${JSON.stringify(item)}。可选：${[...select.options].map((o) => o.text.trim()).join(" / ")}。操作未执行；不要往网页里加选项，告诉用户这里没有这一项。`);
-        matches.push(match);
-      }
-    }
-
-    for (let i = 0; i < select.options.length; i++) select.options[i]!.selected = false;
-
-    for (const match of matches) match.selected = true;
-
-    select.dispatchEvent(new Event("input", { bubbles: true }));
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    const selected = [...select.selectedOptions].map((o) => o.value);
-    const labels = [...select.selectedOptions].map((o) => o.text.trim());
-
-    return { selected, labels };
   }
 
   function scrollIntoView(el: Element): void {
@@ -514,13 +457,13 @@ import { tell } from "./alive.js";
         return { refused: "元素不可填充（非 input/textarea/select/contenteditable），操作未执行" };
       }
 
-      el.focus();
-
       if (tag === "select") {
-        applySelectOption(el as HTMLSelectElement, value);
+        const chosen = chooseOptions(el as HTMLSelectElement, value);
 
-        return { filled: true };
+        return "refused" in chosen ? chosen : { filled: true };
       }
+
+      el.focus();
 
       if (tag === "input" || tag === "textarea") {
         const locked = lockedField(el as HTMLInputElement | HTMLTextAreaElement);
@@ -544,17 +487,9 @@ import { tell } from "./alive.js";
 
     selectOption(
       target: string,
-      values: SelectSpec | SelectSpec[],
-    ): { selected: string[]; labels: string[] } {
-      const el = mustResolve(target) as HTMLElement;
-
-      if (el.tagName.toLowerCase() !== "select") {
-        throw new Error("selectOption 仅用于原生 <select>。操作未执行。");
-      }
-
-      el.focus();
-
-      return applySelectOption(el as HTMLSelectElement, values);
+      values: OptionSpec | OptionSpec[],
+    ): ReturnType<typeof chooseOptions> {
+      return chooseOptions(mustResolve(target) as HTMLSelectElement, values);
     },
 
     scrollBy(dy: number | null): { atBottom: boolean } {

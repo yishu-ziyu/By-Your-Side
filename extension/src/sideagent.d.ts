@@ -15,10 +15,7 @@ interface SideAgentDomOps {
   confirmPoint(x: number, y: number): { same: true };
   click(target: string): { clicked: true };
   fill(target: string, value: string): { filled: true; range?: import("../../shared/page-readout.js").InputRangeReadout | null } | { refused: string };
-  selectOption(
-    target: string,
-    values: string | { value?: string; label?: string; index?: number } | Array<string | { value?: string; label?: string; index?: number }> | null,
-  ): { selected: string[]; labels: string[] };
+  selectOption(target: string, values: import("./shared/choose-options.js").OptionSpec | Array<import("./shared/choose-options.js").OptionSpec>): ReturnType<typeof import("./shared/choose-options.js").chooseOptions>;
   scrollBy(dy: number | null): { atBottom: boolean };
   scrollToBottom(maxSteps?: number): Promise<{ atBottom: boolean }>;
 }
