@@ -487,7 +487,7 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
 
       if (role === 'user') live.userAt = Date.now(); else live.assistantAt = Date.now();
 
-      if (role === 'user') this.turn++;
+      if (role === 'user') { this.turn++; this.clearUnstartedSpeech(live); }
 
       if (role === 'user' && live.muted?.reason === 'barge') live.muted.userHeard = true;
       live.turns.set(turn.id, { role, turn: this.turn, text: turn.transcript ?? '' });
@@ -588,6 +588,14 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
 
       if (text) this.command({ kind: 'delegation', delegationId: e.item.id, text, userTurnId: e.item.user_bidi_turn_id });
     }
+  }
+  private clearUnstartedSpeech(live: LiveCall): void {
+    // WHY: A new user turn breaks the link between pending speech and the next assistant turn.
+    for (const [key, speech] of live.speakables) {
+      if (!speech.turn) live.speakables.delete(key);
+    }
+    live.resultsAwaitingAudio.length = 0;
+    live.unvoiced.clear();
   }
   private awaitVoice(live: LiveCall, key: string, ref: string, message: Record<string, unknown>): void {
     live.unvoiced.set(key, { message, ref, sentAt: Date.now(), ackedAt: null, ...(message.event_id ? { seq: live.sessionSent } : {}), resent: false });
