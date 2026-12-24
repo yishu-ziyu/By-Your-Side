@@ -7,7 +7,7 @@ import { startScriptedModel } from "./scripted-model.mts";
 requireHeadless();
 const out = join(REPO, "out/acceptance/real-path", new Date().toISOString().replace(/[:.]/g, "-") + "-translate-paragraphs");
 await mkdir(out, { recursive: true });
-const page = '<article><h1>Weather notes</h1><p id="first">The north station <em>opened in April</em>.</p><p id="second">The harbor received <a href="/data">the second instrument</a> on Friday.</p><p id="third">The river rose after midnight.</p><p>Shared note.</p><p>Shared note.</p></article>';
+const page = '<article><h1>Weather notes</h1><p id="first">The north station <em>opened in April</em>.</p><p id="second">The harbor received <a href="/data">the second instrument</a> on Friday.</p><p id="third" style="color: teal;">The river rose after midnight.</p><p>Shared note.</p><p>Shared note.</p></article>';
 const originals = [
   "This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.",
   "هذا النطاق مُخصص للاستخدام في أمثلة التوثيق دون الحاجة إلى إذن. هذه ليست خدمة، يُرجى تجنب الاعتماد عليها لأغراض الاختبار والمراقبة.",
@@ -61,6 +61,7 @@ const model = await startScriptedModel([
   attempt("处理将要重载的段落", { scope: scope(["The afternoon tide turned at dusk."]) }),
   attempt("处理中途停止的段落", { scope: scope(["The evening reading has just arrived."]) }),
   attempt("只保留译文翻译无字母译文段落", { mode: "translated" }),
+  ...([["把译文改成紫色宋体大字", { color: "purple", fontFamily: "songti", fontSize: 22 }], ["网页上只留译文", { mode: "translated" }], ["换成一个不存在的颜色", { color: "purplish" }]] as const).map(([match, args]) => ({ match, steps: [{ tool: { name: "page_translation", args: { action: "display", ...args } } }, { text: match + "已处理。" }] })),
   { match: "还原网页原文", steps: [{ tool: { name: "page_translation", args: { action: "restore" } } }, { text: "还原网页原文已处理。" }] },
 ], { delayMs: 100, textFor }, async payload => {
   const lastTool = payload.messages?.filter(m => m.role === "tool").at(-1);
@@ -110,6 +111,15 @@ try {
   await say("继续翻译整篇");
   const all = await state();
   check("整页操作可以接着翻译剩余四段", all.length === 6 && all.includes("third"), all);
+  const looks = (selector: string) => rp.evaluate(work, `[...document.querySelectorAll(${JSON.stringify(selector)})].map(el => { const s = getComputedStyle(el); return [s.color, s.fontFamily.includes("Songti SC"), s.fontSize].join(); })`) as Promise<string[]>;
+  const purple = (seen: string[], count: number) => seen.length === count && seen.every(look => look === "rgb(128, 0, 128),true,22px");
+  await say("把译文改成紫色宋体大字");
+  const styled = await looks('[data-bys-translation=true],[data-bys-translation=true] a');
+  check("译文和译文里的链接一起换成紫色宋体大字", purple(styled, 7), styled);
+  await say("换成一个不存在的颜色");
+  await say("网页上只留译文");
+  const only = await looks("#first,#second,#second a,#third");
+  check("只看译文时样式照旧，不认识的颜色不会改动网页", purple(only, 4), only);
   await say("还原网页原文");
   const restored = await rp.evaluate(work, "document.querySelector('article').outerHTML");
   check("还原了全部原文、链接和段落结构", restored === page, restored);

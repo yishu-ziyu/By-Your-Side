@@ -7,18 +7,25 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   try {
   type Segment = {id: string; node: Text; original: string; translation?: string};
 
-  type FontOverride = {element: HTMLElement; value: string; priority: string; hadStyle: boolean; applied: string};
+  type Override = {element: HTMLElement; property: string; value: string; priority: string; hadStyle: boolean; applied: string};
 
-  type Block = {pendingMark?: HTMLElement; families?: FontOverride[]; hadStyles?: Map<HTMLElement, boolean>; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; font?: {value: string; priority: string; hadStyle: boolean; applied: string}};
+  type Block = {pendingMark?: HTMLElement; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; overrides?: Override[]};
 
   type Scope = { url: string; targets: Map<HTMLElement, Array<{ node: Text; original: string }>> };
 
   type State = {
     scope?: Scope;
-    token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont;
+    token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont; color: string;
     next: number; blocks: Map<HTMLElement, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
     restore: () => void; markTimer?: ReturnType<typeof setTimeout>;
   };
+
+  const looks = (owner?: {mode?: TranslationMode; fontSize?: number | null; fontFamily?: TranslationFont; color?: string}) => ({mode: owner?.mode ?? 'bilingual' as const, fontSize: owner?.fontSize ?? null, fontFamily: owner?.fontFamily ?? 'original' as const, color: owner?.color ?? 'original'});
+
+  const lookKeys = ['mode', 'fontSize', 'fontFamily', 'color'] as const;
+  const looksDifferent = (owner: State) => lookKeys.some(key => command[key] !== undefined && command[key] !== owner[key]);
+
+  if (command.color && command.color !== 'original' && !CSS.supports('color', command.color)) throw new Error('浏览器不认识这个译文颜色，请换成颜色英文名或 #7c3aed 这样的色号');
 
   const documentUrl = () => { const url = new URL(location.href); url.hash = '';
 
@@ -67,7 +74,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     if (state && state.url === documentUrl()) {
       const done = [...state.blocks.values()].filter(b => b.segments.every(s => s.translation !== undefined)).length;
 
-      return {document: state.token, language: state.language, mode: state.mode, fontSize: state.fontSize, fontFamily: state.fontFamily, translated: done, remaining: state.blocks.size - done, unsupported: 0, blocks: []};
+      return {document: state.token, language: state.language, ...looks(state), translated: done, remaining: state.blocks.size - done, unsupported: 0, blocks: []};
     }
 
     if (!state) {
@@ -79,7 +86,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       }
     }
 
-    return {document: '', language: command.language ?? '简体中文', mode: 'bilingual', fontSize: null, fontFamily: 'original', translated: 0, remaining: found.length, unsupported: 0, blocks: found};
+    return {document: '', language: command.language ?? '简体中文', ...looks(), translated: 0, remaining: found.length, unsupported: 0, blocks: found};
   }
 
   const stale = state && state.url !== documentUrl();
@@ -96,38 +103,16 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   checkDocument();
   const songti = '"Songti SC", "STSong", "SimSun", serif';
 
-  const restoreFamily = (block: Block) => {
-    for (const saved of block.families ?? []) {
-      if (saved.element.style.fontFamily !== saved.applied) continue;
+  const restoreLook = (block: Block) => {
+    for (const {element, property, value, priority, hadStyle, applied: ours} of block.overrides ?? []) {
+      if (element.style.getPropertyValue(property) !== ours) continue;
       mutated = true;
+      element.style.setProperty(property, value, priority);
 
-      if (saved.value) saved.element.style.setProperty('font-family', saved.value, saved.priority);
-      else saved.element.style.removeProperty('font-family');
-      const style = saved.element.getAttribute('style');
-
-      if (!saved.hadStyle && style !== null && !style.trim()) saved.element.removeAttribute('style');
+      if (!hadStyle && !element.getAttribute('style')?.trim()) element.removeAttribute('style');
     }
 
-    block.families = undefined;
-    block.hadStyles = undefined;
-  };
-
-  const restoreFont = (block: Block) => {
-    if (!block.font) { restoreFamily(block);
-
- return; }
-
-    const currentStyle = block.element.getAttribute('style');
-
-    if (block.element.style.fontSize === block.font.applied) {
-      mutated = true;
-
-      if (!block.font.hadStyle && currentStyle !== null && block.element.style.length === 1) block.element.removeAttribute('style');
-      else block.element.style.setProperty('font-size', block.font.value, block.font.priority);
-    }
-
-    block.font = undefined;
-    restoreFamily(block);
+    block.overrides = undefined;
   };
 
   const unmark = (block: Block) => { if (block.pendingMark) { mutated = true; block.pendingMark.remove(); block.pendingMark = undefined; } };
@@ -140,7 +125,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     for (const s of block.segments) if (s.translation !== undefined && s.node.data === s.translation) s.node.data = s.original;
     block.output?.remove();
     block.output = undefined;
-    restoreFont(block);
+    restoreLook(block);
   };
 
   const clear = () => { if (state?.blocks.size) mutated = true; state?.restore(); delete world.__bysTranslation; syncTranslatedAttr(undefined); };
@@ -150,7 +135,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   if (command.action === 'restore') {
     clear(); dropManual();
 
-    return {document: '', language: '', mode: 'bilingual', fontSize: null, fontFamily: 'original', translated: 0, remaining: 0, unsupported: 0, blocks: []};
+    return {document: '', language: '', ...looks(), translated: 0, remaining: 0, unsupported: 0, blocks: []};
   }
 
   if (command.action === 'settle') {
@@ -163,7 +148,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       else { for (const b of owned.blocks.values()) unmark(b); }
     }
 
-    return {document: state?.token ?? '', language: state?.language ?? '', mode: state?.mode ?? 'bilingual', fontSize: state?.fontSize ?? null, fontFamily: state?.fontFamily ?? 'original', translated: 0, remaining: 0, unsupported: 0, blocks: []};
+    return {document: state?.token ?? '', language: state?.language ?? '', ...looks(state), translated: 0, remaining: 0, unsupported: 0, blocks: []};
   }
 
   const resolveScope = () => {
@@ -185,10 +170,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     }
 
     if (state && !stale && (
-      command.language && command.language !== state.language ||
-      command.mode && command.mode !== state.mode ||
-      command.fontSize !== undefined && command.fontSize !== state.fontSize ||
-      command.fontFamily && command.fontFamily !== state.fontFamily
+      command.language && command.language !== state.language || looksDifferent(state)
     )) throw new Error('局部翻译不能改动已有译文的语言或显示方式，请先还原译文。');
 
     return scope;
@@ -207,7 +189,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     };
     state = {
       token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
-      mode: command.mode ?? 'bilingual', fontSize: command.fontSize ?? null, fontFamily: command.fontFamily ?? 'original', next: 0,
+      ...looks(command), next: 0,
       blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
     };
     const owned = state;
@@ -256,13 +238,10 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   const scopedGroups = bindScope();
   const inScope = (element: HTMLElement) => current.scope?.targets.has(element) ?? true;
 
-  const hadStyleBeforeTypography = (block: Block, element: HTMLElement) => {
-    block.hadStyles ??= new Map();
-
-    if (!block.hadStyles.has(element)) block.hadStyles.set(element, element.hasAttribute('style'));
-
-    return block.hadStyles.get(element)!;
-  };
+  const lookStyles = () => [
+    ...(current.fontFamily === 'songti' ? [['font-family', songti]] : []),
+    ...(current.color === 'original' ? [] : [['color', current.color]]),
+  ] as Array<[string, string]>;
 
   const render = (block: Block) => {
     mutated = true;
@@ -273,7 +252,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     for (const segment of block.segments) segment.node.data = current.mode === 'translated' ? segment.translation ?? segment.original : segment.original;
 
     if (current.mode === 'bilingual') {
-      restoreFont(block);
+      restoreLook(block);
 
       if (!block.segments.every(s => s.translation !== undefined)) return;
       const output = document.createElement('span');
@@ -281,7 +260,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       output.lang = current.language === '简体中文' ? 'zh-CN' : current.language;
       output.style.cssText = 'display:block;white-space:pre-wrap;line-height:1.6;margin-block:0.35em 0.65em;overflow-wrap:anywhere;text-align:inherit;';
 
-      if (current.fontFamily === 'songti') output.style.fontFamily = songti;
+      for (const [property, value] of lookStyles()) output.style.setProperty(property, value, 'important');
 
       if (current.fontSize) output.style.fontSize = `${current.fontSize}px`;
 
@@ -292,44 +271,36 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
           const link = document.createElement('a'); link.href = anchor.href;
           link.target = anchor.target; link.rel = anchor.rel;
 
-          if (current.fontFamily === 'songti') link.style.setProperty('font-family', 'inherit', 'important');
+          for (const [property] of lookStyles()) link.style.setProperty(property, 'inherit', 'important');
           link.textContent = segment.translation!; output.append(link);
         } else output.append(document.createTextNode(segment.translation!));
       }
 
       block.element.append(output); block.output = output;
-    } else if (current.fontSize) {
-      block.font ??= {value: block.element.style.getPropertyValue('font-size'), priority: block.element.style.getPropertyPriority('font-size'), hadStyle: hadStyleBeforeTypography(block, block.element), applied: `${current.fontSize}px`};
-      block.element.style.setProperty('font-size', `${current.fontSize}px`);
-    }
+    } else if (!block.overrides) {
+      const override = (element: HTMLElement, property: string, value: string, priority: string) => {
+        const {style} = element, saved = {element, property, value: style.getPropertyValue(property), priority: style.getPropertyPriority(property), hadStyle: element.hasAttribute('style')};
+        style.setProperty(property, value, priority);
 
-    if (current.mode === 'translated' && current.fontFamily === 'songti' && !block.families) {
+        return {...saved, applied: style.getPropertyValue(property)};
+      };
       const elements = new Set([block.element, ...block.segments.map(s => s.node.parentElement!).filter(Boolean)]);
-      block.families = [...elements].map(element => ({element, value: element.style.getPropertyValue('font-family'), priority: element.style.getPropertyPriority('font-family'), hadStyle: hadStyleBeforeTypography(block, element), applied: ''}));
-
-      for (const saved of block.families) {
-        saved.element.style.setProperty('font-family', songti, 'important');
-        saved.applied = saved.element.style.fontFamily;
-      }
+      block.overrides = [
+        ...[...elements].flatMap(element => lookStyles().map(([property, value]) => override(element, property, value, 'important'))),
+        ...(current.fontSize ? [override(block.element, 'font-size', `${current.fontSize}px`, '')] : []),
+      ].reverse();
     }
   };
 
   const applyDisplay = () => {
-    if (scope || (!command.mode && command.fontSize === undefined && command.fontFamily === undefined)) return;
+    if (scope || lookKeys.every(key => command[key] === undefined)) return;
     if (current.scope && [...current.blocks.values()].some(b => !inScope(b.element) && b.segments.some(s => s.translation !== undefined))) {
-      const changes = (command.mode !== undefined && command.mode !== current.mode)
-        || (command.fontSize !== undefined && command.fontSize !== current.fontSize)
-        || (command.fontFamily !== undefined && command.fontFamily !== current.fontFamily);
-      if (changes) throw new Error('页面上还有其他范围的译文，无法只切换当前几段的显示方式。');
+      if (looksDifferent(current)) throw new Error('页面上还有其他范围的译文，无法只切换当前几段的显示方式。');
       return;
     }
-    for (const block of current.blocks.values()) restoreFont(block);
+    for (const block of current.blocks.values()) restoreLook(block);
 
-    if (command.fontFamily) current.fontFamily = command.fontFamily;
-
-    if (command.mode) current.mode = command.mode;
-
-    if (command.fontSize !== undefined) current.fontSize = command.fontSize;
+    for (const key of lookKeys) if (command[key] !== undefined) Object.assign(current, {[key]: command[key]});
 
     for (const block of current.blocks.values()) if (block.segments.every(s => s.translation !== undefined)) render(block);
   };
@@ -420,7 +391,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     chars += size; segments += block.segments.length;
   }
 
-  const receipt: Omit<TranslationReceipt, 'tabId'> = {document: current.token, language: current.language, mode: current.mode, fontSize: current.fontSize, fontFamily: current.fontFamily,
+  const receipt: Omit<TranslationReceipt, 'tabId'> = {document: current.token, language: current.language, ...looks(current),
     translated: eligible.length - pending.length, remaining: pending.length, unsupported, blocks};
 
   if (command.action === 'apply') receipt.applied = applied;

@@ -815,7 +815,7 @@ function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostD
   const crossOriginIframes = readCrossOriginIframes();
   type Block={element:HTMLElement;output?:HTMLElement;segments:Array<{node:Text;original:string;translation?:string}>};
 
-  const state=(globalThis as typeof globalThis & {__bysTranslation?:{token:string;url:string;mode:'bilingual'|'translated';fontFamily:'original'|'songti';blocks:Map<HTMLElement,Block>}}).__bysTranslation;
+  const state=(globalThis as typeof globalThis & {__bysTranslation?:{token:string;url:string;mode:'bilingual'|'translated';fontFamily:'original'|'songti';color:string;blocks:Map<HTMLElement,Block>}}).__bysTranslation;
   const url=new URL(location.href);url.hash='';
 
   if(!state||state.url!==url.href)return {translation:null,marks,crossOriginIframes};
@@ -835,5 +835,5 @@ function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostD
     return state.fontFamily!=='songti'||/Songti SC|STSong|SimSun/.test(style.fontFamily);
   });
 
-  return {translation:{document:state.token,mode:state.mode,fontFamily:state.fontFamily,translated:blocks.length,displayValid},marks,crossOriginIframes};
+  return {translation:{document:state.token,mode:state.mode,fontFamily:state.fontFamily,color:state.color,translated:blocks.length,displayValid},marks,crossOriginIframes};
 }
