@@ -17,7 +17,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
 
   const sessions = new Map<string, { base: EffectBaseline | null; el: Element | null; at: number; watch: Watch; still?: boolean }>();
 
-  interface Watch { observer: MutationObserver; added: Set<Element>; structural: Set<Element>; text: Set<Element>; take: (records: MutationRecord[]) => void; at: number; last: number }
+  interface Watch { observer: MutationObserver; words: Map<Element, { gone: string; came: string }>; added: Set<Element>; structural: Set<Element>; text: Set<Element>; take: (records: MutationRecord[]) => void; at: number; last: number }
 
   const MAX_ROOTS = 12;
   const BIG_ROOT = 1500;
@@ -53,12 +53,25 @@ import { overlayHostSelector } from "../shared/overlay.js";
 
   const ticking = (el: Element, at: number) => (textTimes.get(el) ?? []).filter(t => t < at && t >= at - NOISE_WINDOW_MS).length >= 2;
 
+  // WHY: pages often write the same words again, so what went is weighed against what came.
+  function countWords(watch: Watch, record: MutationRecord): void {
+    const el = record.type === "childList" ? record.target as Element : record.type === "characterData" ? record.target.parentElement : null;
+
+    if (!el) return;
+    const words = watch.words.get(el) ?? { gone: "", came: "" }, read = (nodes: NodeList) => [...nodes].map(node => node.textContent ?? "").join("");
+
+    if (record.type === "childList") { words.gone += read(record.removedNodes); words.came += read(record.addedNodes); }
+    else { words.gone += record.oldValue ?? ""; words.came += record.target.textContent ?? ""; }
+    watch.words.set(el, words);
+  }
+
   function watchChanges(): Watch {
-    const watch: Watch = { observer: null as unknown as MutationObserver, added: new Set(), structural: new Set(), text: new Set(), take: () => {}, at: Date.now(), last: 0 };
+    const watch: Watch = { observer: null as unknown as MutationObserver, words: new Map(), added: new Set(), structural: new Set(), text: new Set(), take: () => {}, at: Date.now(), last: 0 };
 
     watch.take = (records: MutationRecord[]) => {
       for (const record of records) {
         const text = textTarget(record);
+        countWords(watch, record);
 
         if (text && ticking(text, watch.at)) continue;
         watch.last = Date.now();
@@ -71,7 +84,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       }
     };
     watch.observer = new MutationObserver(watch.take);
-    watch.observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: SHOWING_ATTRS });
+    watch.observer.observe(document, { childList: true, subtree: true, characterData: true, characterDataOldValue: true, attributes: true, attributeFilter: SHOWING_ATTRS });
     setTimeout(() => watch.observer.disconnect(), SESSION_TTL_MS);
 
     return watch;
@@ -269,7 +282,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
   function textChanged(watch: Watch): boolean {
     watch.take(watch.observer.takeRecords());
 
-    return [...watch.text, ...watch.added].some(el => el.isConnected && !ours(el) && !ticking(el, watch.at) && el.checkVisibility({ checkVisibilityCSS: true }) && !!(el as HTMLElement).innerText?.trim());
+    return [...watch.words].some(([el, { gone, came }]) => gone.trim() !== came.trim() && el.isConnected && !ours(el) && !ticking(el, watch.at) && el.checkVisibility?.({ checkVisibilityCSS: true }));
   }
 
   function stats(el: Element | null, c: ReturnType<typeof cheap>, elsewhere = false): EffectStats {
