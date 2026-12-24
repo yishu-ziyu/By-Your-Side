@@ -1,5 +1,6 @@
 import { isThinkingLevel, type ThinkingLevel, type ThinkingInfo, type ModelOption } from "../../../shared/protocol.js";
 import { displayName, filterModels, groupModelsByProvider, providerLabel } from "./models.js";
+import { servedModelKey } from "../../../shared/retired-models.js";
 import { providerModelIcon } from "../shared/provider-icon.js";
 
 const LEVEL: Record<string, string> = { off: "关", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "更高", max: "最高" };
@@ -7,11 +8,12 @@ const LEVEL: Record<string, string> = { off: "关", minimal: "最低", low: "低
 const KEY = "sideagent.thinkingLevels";
 const LEGACY_KEY = "sideagent.thinkingDeep";
 
-function readEffortChoices(raw: string | null): Record<string, ThinkingLevel> {
+export function readEffortChoices(raw: string | null): Record<string, ThinkingLevel> {
   try {
     const saved: unknown = JSON.parse(raw ?? '{}');
-    return saved && typeof saved === 'object' && !Array.isArray(saved)
-      ? Object.fromEntries(Object.entries(saved).filter(([id,level]) => id.includes('/') && isThinkingLevel(level))) : {};
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+    const choices = Object.entries(saved).filter((entry): entry is [string, ThinkingLevel] => entry[0].includes('/') && isThinkingLevel(entry[1]));
+    return Object.fromEntries([...choices.map(([id, level]): [string, ThinkingLevel] => [servedModelKey(id), level]), ...choices]);
   } catch { return {}; }
 }
 
@@ -31,7 +33,7 @@ function readRecent(): string[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
 
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+    return Array.isArray(parsed) ? [...new Set(parsed.filter((id): id is string => typeof id === "string").map(servedModelKey))] : [];
   } catch {
     return [];
   }
@@ -522,7 +524,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
 
   const setLevel = (level: ThinkingLevel | null) => {
     if (!current || level !== null && !currentOption()?.thinking?.levels.includes(level)) return;
-    if (level === null) delete chosen[current];
+    if (level === null) chosen = Object.fromEntries(Object.entries(chosen).filter(([id]) => servedModelKey(id) !== current));
     else chosen[current] = level;
     saveChoices();
     options.sendThinking(current,level);
