@@ -249,6 +249,14 @@ import { overlayHostSelector } from "../shared/overlay.js";
 
   const renderedLen = (node: Element | null): number => ((node as HTMLElement | null)?.innerText ?? "").length;
 
+  function jump(): string {
+    try {
+      return document.getElementById(decodeURIComponent(location.hash.slice(1))) ? location.hash.slice(0, 80) : "";
+    } catch {
+      return "";
+    }
+  }
+
   function stats(el: Element | null, c: ReturnType<typeof cheap>): EffectStats {
     const box = (el && el.isConnected ? el.closest(EFFECT_SCOPE_SEL) : null) ?? document.body;
     const bodyTextLen = renderedLen(document.body);
@@ -263,6 +271,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       scopeKids: box ? box.getElementsByTagName("*").length : 0,
       scopeTextLen: box === document.body ? bodyTextLen : renderedLen(box),
       alerts: collectAlerts(),
+      jump: jump(),
     };
   }
 
