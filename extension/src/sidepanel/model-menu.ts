@@ -7,7 +7,7 @@ const LEVEL: Record<string, string> = { off: "关", minimal: "最低", low: "低
 const KEY = "sideagent.thinkingLevels";
 const LEGACY_KEY = "sideagent.thinkingDeep";
 
-function readEffortChoices(raw: string | null): Record<string, ThinkingLevel> {
+export function readEffortChoices(raw: string | null): Record<string, ThinkingLevel> {
   try {
     const saved: unknown = JSON.parse(raw ?? '{}');
     return saved && typeof saved === 'object' && !Array.isArray(saved)
