@@ -326,11 +326,21 @@ export class BrowserAgentSession {
 
     const lanes: PointLane[] = order.map((model, index) => ({
       waitMs: index === 0 ? 0 : main && same(model, main) && !same(model, first) ? POINT_MAIN_JOINS_MS : POINT_BACKUP_JOINS_MS,
-      run: (laneSignal, text) => this.streamPagePoint(model, {
-        seesImages: sees(model),
-        mayLook: !sees(model) && order.slice(index + 1).some(sees),
-        effort: lowestEffort(model, this.sideRejected),
-      }, ask, laneSignal, text),
+      run: async (laneSignal, text) => {
+        let wrote = false;
+        const once = () => this.streamPagePoint(model, {
+          seesImages: sees(model),
+          mayLook: !sees(model) && order.slice(index + 1).some(sees),
+          effort: lowestEffort(model, this.sideRejected),
+        }, ask, laneSignal, next => { wrote = true; text(next); });
+
+        // WHY: with no other model to take over, one dropped connection would otherwise end the whole request.
+        try { return await once(); } catch (error) {
+          if (order.length > 1 || wrote || laneSignal.aborted) throw error;
+
+          return once();
+        }
+      },
     }));
 
     const reply = await racePointLanes(lanes, signal, { onText, onRestart, onJoin: () => onJoin?.() });
