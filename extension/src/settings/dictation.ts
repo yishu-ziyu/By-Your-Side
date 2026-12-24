@@ -1,5 +1,5 @@
 import { openRealtimeDictation } from "../shared/dictation-realtime.js";
-import { DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, isDictationProvider, readDictationSettings, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
+import { DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, isDictationProvider, MINIMAX_CONNECTION_KEY, MINIMAX_CONNECTION_NOTES, readDictationSettings, readMiniMaxConnection, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
 import { dictationWav, transcribeDictation } from "../shared/dictation-service.js";
 import { createRevisionTracker } from "./draft-revision.js";
 
@@ -9,6 +9,7 @@ export const dictationSettingsView = `
     <div class="surface rows">
       <label class="row"><span class="row-main"><span class="row-title">识别服务</span><span id="dictation-description" class="row-desc"></span></span><span class="row-ctl"><select id="dictation-provider" class="sel" aria-label="语音转文字识别服务">${Object.entries(DICTATION_PROVIDERS).map(([id, info]) => `<option value="${id}">${info.name}</option>`).join("")}</select></span></label>
       <label id="dictation-source-row" class="row" hidden><span class="row-main"><span class="row-title">密钥来源</span><span id="dictation-key-source-note" class="row-desc"></span></span><span class="row-ctl"><select id="dictation-key-source" class="sel" aria-label="听写密钥来源"><option value="own">单独填写</option><option value="voice">沿用语音对话密钥</option></select></span></label>
+      <div id="dictation-plan-row" class="row" hidden><span class="row-main"><span class="row-title">密钥</span><span id="dictation-plan-note" class="row-desc"></span></span><span class="row-ctl"><button id="dictation-plan-connect" type="button" class="btn">去连接</button></span></div>
       <label id="dictation-key-row" class="row" hidden><span class="row-main"><span id="dictation-key-label" class="row-title">识别服务密钥</span><span class="row-desc">仅用于左侧麦克风。留空并保存可清除已存密钥。</span></span><span class="row-ctl"><input id="dictation-key" class="d-input" type="password" autocomplete="off" spellcheck="false" aria-label="语音转文字密钥" /></span></label>
       <div class="row"><span class="row-main"><span id="dictation-test-note" class="row-desc"></span></span><span class="row-ctl"><button id="dictation-test" type="button" class="btn">测试连接</button><button id="dictation-save" type="button" class="btn btn-primary">保存</button></span></div>
     </div>
@@ -31,13 +32,15 @@ export async function mountDictationSettings(): Promise<void> {
   const changedKeys = new Set<DictationProvider>();
   let savedProvider: DictationProvider = "chrome";
   let savedSource = "own";
+  const ownKey = () => selected !== "chrome" && selected !== "minimax-cn" && !(selected === "stepfun-realtime" && source.value === "voice");
   const report = (text: string, tone = "") => { status.textContent = text; status.dataset.tone = tone; };
   const markUnsaved = () => { status.dataset.unsaved = String(selected !== savedProvider || source.value !== savedSource || changedKeys.size > 0); };
   const cancel = () => { request?.abort(); request = undefined; test.disabled = false; revisions.advance(); };
   const render = () => {
     document.getElementById("dictation-description")!.textContent = DICTATION_PROVIDERS[selected].description;
     document.getElementById("dictation-source-row")!.hidden = selected !== "stepfun-realtime";
-    document.getElementById("dictation-key-row")!.hidden = selected === "chrome" || selected === "stepfun-realtime" && source.value === "voice";
+    document.getElementById("dictation-plan-row")!.hidden = selected !== "minimax-cn";
+    document.getElementById("dictation-key-row")!.hidden = !ownKey();
     document.getElementById("dictation-key-label")!.textContent = selected === "stepfun" ? "Step Plan 密钥" : selected === "stepfun-realtime" ? "Realtime 3 密钥（按量）" : "硅基流动 API 密钥";
     document.getElementById("dictation-test-note")!.textContent = selected === "chrome" ? "检查浏览器支持和麦克风权限；识别服务需实际说话验证。" : selected === "stepfun-realtime" ? "测试只检查连接与听写配置，不录音、不请求回答。按服务商规则计费。" : "测试会发送一小段静音，不录制麦克风；可能消耗少量额度。";
   };
@@ -81,7 +84,9 @@ export async function mountDictationSettings(): Promise<void> {
         connection.cancel();
         if (revisions.markVerified(mine)) report("Realtime 3 听写连接成功。请保存后用左侧麦克风试说一句。", "ok");
       } else {
-        await transcribeDictation(selected, key.value, dictationWav([new ArrayBuffer(48_000)]), controller.signal);
+        const minimax = selected === "minimax-cn" ? await readMiniMaxConnection() : null;
+        if (minimax && !minimax.key) throw new Error(`${MINIMAX_CONNECTION_NOTES[minimax.state]}先连接，或选择其他服务。`);
+        await transcribeDictation(selected, minimax?.key ?? key.value, dictationWav([new ArrayBuffer(48_000)]), controller.signal);
         if (revisions.markVerified(mine)) report("连接成功。请保存后用左侧麦克风试说一句。", "ok");
       }
     } catch (error) {
@@ -94,15 +99,17 @@ export async function mountDictationSettings(): Promise<void> {
     if (savePhase === "conflict") { report("其他窗口修改了语音转文字设置，请重新打开此页后再保存。", "err"); return; }
     savePhase = "saving"; save.disabled = true;
     try {
+      const minimax = selected === "minimax-cn" ? await readMiniMaxConnection() : null;
+      if (minimax && !minimax.key) { report(`没有保存。${MINIMAX_CONNECTION_NOTES[minimax.state]}`, "err"); return; }
       const values: Record<string, unknown> = { [DICTATION_CONFIG_KEY]: { provider: selected, keySource: source.value === "voice" ? "voice" : "own" } };
-      if (selected !== "chrome" && !(selected === "stepfun-realtime" && source.value === "voice")) values[`${DICTATION_KEY_PREFIX}${selected}`] = key.value.trim();
+      if (ownKey()) values[`${DICTATION_KEY_PREFIX}${selected}`] = key.value.trim();
       await chrome.storage.local.set(values);
-      if (selected !== "chrome" && !(selected === "stepfun-realtime" && source.value === "voice")) {
+      if (ownKey()) {
         originalKeys.set(selected, key.value.trim());
         changedKeys.delete(selected);
       }
       savedProvider = selected; savedSource = source.value; markUnsaved();
-      const message = selected !== "chrome" && !(selected === "stepfun-realtime" && source.value === "voice") && !key.value.trim()
+      const message = ownKey() && !key.value.trim()
         ? "已保存并清除密钥。填写密钥后才能使用此服务。"
         : tested ? "已保存，下次点击左侧麦克风时生效。刚才的检查已通过，识别仍需试说。"
           : "已保存，下次点击左侧麦克风时生效。识别服务尚未验证。";
@@ -113,7 +120,17 @@ export async function mountDictationSettings(): Promise<void> {
   const updateSourceNote = async () => {
     document.getElementById("dictation-key-source-note")!.textContent = (await readVoiceDictationKey()).description;
   };
+  const updatePlanNote = async () => {
+    const { state } = await readMiniMaxConnection();
+    document.getElementById("dictation-plan-note")!.textContent = MINIMAX_CONNECTION_NOTES[state];
+    document.getElementById("dictation-plan-connect")!.hidden = state === "plan";
+  };
+  document.getElementById("dictation-plan-connect")!.addEventListener("click", () => { location.hash = "connections"; });
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && MINIMAX_CONNECTION_KEY in changes) {
+      if (selected === "minimax-cn") { cancel(); report("MiniMax 连接有变化，请重新测试。"); }
+      void updatePlanNote();
+    }
     if (area === "local" && ("inproc_voice_key" in changes || "inproc_cred:stepfun" in changes)) { cancel(); void updateSourceNote(); }
     if (area !== "local" || savePhase === "saving" || !Object.keys(changes).some(name => name === DICTATION_CONFIG_KEY || name.startsWith(DICTATION_KEY_PREFIX))) return;
     cancel(); savePhase = "conflict";
@@ -124,7 +141,8 @@ export async function mountDictationSettings(): Promise<void> {
   if (revisions.current() === 0) {
     selected = initial.provider; savedProvider = initial.provider; savedSource = initial.keySource;
     provider.value = selected; source.value = initial.keySource; await loadKey(); render(); markUnsaved();
-    report(selected !== "chrome" && !initial.key ? "未就绪：缺少识别服务密钥。" : "识别服务尚未验证。可先测试，再用左侧麦克风试说一句。");
+    report(selected !== "chrome" && !initial.key ? selected === "minimax-cn" ? "未就绪：没有可用的 MiniMax 套餐连接。连接后再试，或选择其他服务。" : "未就绪：缺少识别服务密钥。" : "识别服务尚未验证。可先测试，再用左侧麦克风试说一句。");
   }
   await updateSourceNote();
+  await updatePlanNote();
 }
