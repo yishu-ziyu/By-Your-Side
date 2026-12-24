@@ -45,7 +45,7 @@ export type PagePointClientMessage =
 export interface PagePointEvent {
   type: "page_point_event";
   requestId: string;
-  state: "writing" | "restart" | "done" | "error";
+  state: "writing" | "waiting" | "restart" | "done" | "error";
   text: string;
   error?: string;
 }
@@ -65,13 +65,13 @@ export type PointFromBackground =
   | { type: "result"; requestId: string; text: string; error?: string; tab?: PointTab }
   | { type: "tab_gone"; tabId: number; closed?: boolean };
 
-export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "agent";
+export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "agent" | "look";
 
 export interface PointBlock { op: PointOp; slot: string; text: string; open: boolean }
 
 const END = /^@{2,3}end[ \t]*$/;
 
-const DIRECTIVE = /^@{2,3}(edit|insert|answer|chart|say|agent)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
+const DIRECTIVE = /^@{2,3}(edit|insert|answer|chart|say|agent|look)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
 
 // WHY: the reply is applied to the page while it is still arriving, so a last line that may yet turn into a directive must wait instead of being typed into a field.
 const maybeDirective = (line: string) => line.startsWith("@@") || line === "@";
@@ -158,5 +158,5 @@ export function isPagePointClientMessage(v: PagePointClientMessage): boolean {
 }
 
 export function isPagePointEvent(v: PagePointEvent): boolean {
-  return string(v.requestId, 120) && !!v.requestId && ["writing", "restart", "done", "error"].includes(v.state) && string(v.text, 40_000) && (v.error === undefined || string(v.error, 500));
+  return string(v.requestId, 120) && !!v.requestId && ["writing", "waiting", "restart", "done", "error"].includes(v.state) && string(v.text, 40_000) && (v.error === undefined || string(v.error, 500));
 }

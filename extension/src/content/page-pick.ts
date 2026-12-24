@@ -739,6 +739,8 @@ class PointSession {
       return;
     }
 
+    if (message.state === "waiting") return;
+
     if (message.state === "error") { this.fail(message.error ?? "这次没有完成。"); return; }
     this.reply = { text: message.text, done: message.state === "done" };
     clearTimeout(this.slow);

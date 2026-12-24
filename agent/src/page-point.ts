@@ -46,7 +46,7 @@ export class PagePointRequests {
 
   constructor(private readonly emit: (event: PagePointEvent) => void) {}
 
-  async handle(message: PagePointClientMessage, answer: ((ask: PointAsk, signal: AbortSignal, onText: (text: string) => void, onRestart: () => void) => Promise<string>) | undefined): Promise<void> {
+  async handle(message: PagePointClientMessage, answer: ((ask: PointAsk, signal: AbortSignal, onText: (text: string) => void, onRestart: () => void, onJoin: () => void) => Promise<string>) | undefined): Promise<void> {
     const { requestId } = message;
 
     if (message.type === "page_point_cancel") { this.active.get(requestId)?.abort(); return; }
@@ -63,7 +63,8 @@ export class PagePointRequests {
       text = await answer(message, AbortSignal.any([abort.signal, late]), next => {
         text = next;
         if (!abort.signal.aborted) this.emit({ type: "page_point_event", requestId, state: "writing", text });
-      }, () => { if (!abort.signal.aborted) this.emit({ type: "page_point_event", requestId, state: "restart", text: "" }); });
+      }, () => { if (!abort.signal.aborted) this.emit({ type: "page_point_event", requestId, state: "restart", text: "" }); },
+      () => { if (!abort.signal.aborted) this.emit({ type: "page_point_event", requestId, state: "waiting", text: "" }); });
       if (!abort.signal.aborted) this.emit({ type: "page_point_event", requestId, state: "done", text });
     } catch (error) {
       if (!abort.signal.aborted) this.emit({ type: "page_point_event", requestId, state: "error", text, error: late.aborted || (error instanceof SideCallError && error.reason === "timeout") ? "模型一直没回应。" : error instanceof SideCallError ? `这次没有完成（${error.message}）。` : error instanceof Error ? error.message.slice(0, 300) : "这次没有完成。" });
