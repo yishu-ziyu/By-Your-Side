@@ -211,3 +211,11 @@ test("evidence 外层带成对引号时仍保留 complete_task，并透传 needs
   assert.equal(verdict.needsWrite, true);
   assert.match(GOAL_CHECK_PROMPT, /needsWrite/);
 });
+
+test("a step the user refused settles only that step", async () => {
+  const input = { ...baseInput, goal: ["提交预订，再看菜单"], lastReply: "你选了先不要，预订没有提交。", refusedByUser: ["提交预订"] };
+  const judge = async (items: Array<{ text: string; done: boolean }>, refusedByUser = input.refusedByUser) => (await checkGoal(stubHost({ status: "open", remaining: "提交预订", items }), model, { ...input, refusedByUser }, AbortSignal.timeout(5_000))).status;
+  assert.equal(await judge([{ text: "提交预订", done: true }]), "done");
+  assert.equal(await judge([{ text: "提交预订", done: true }, { text: "看菜单", done: false }]), "open");
+  assert.equal(await judge([{ text: "提交预订", done: true }], []), "open");
+});

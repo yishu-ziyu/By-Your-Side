@@ -65,9 +65,6 @@ function writtenAnswerIssue(reply: string): HostIssue | null {
   return broken ? answerIssue("interface_program", "修好界面程序", "界面程序有错，显示出来会缺内容", broken) : null;
 }
 
-// WHY: the user pressing 「先不要」 is a fact the extension saw; asking them to continue the step they just refused reads as nagging.
-const DECLINED: HostIssue = { rule: "user_declined", verdict: { status: "done", remaining: null } };
-
 const UNSAVED_ISSUE: HostIssue = {
   rule: "unsaved_fields",
   verdict: { status: "continue", remaining: "确认填写是否真的保存了", verificationSubject: "answer", verifiedByHost: true, evidence: UNSAVED_FIELDS_ALERT, finding: "保存后页面上还是别的值", correction: "After the save, the page showed a different value in the field you filled, so the save may not have taken effect. Read the place where the saved result shows, such as the list or a reloaded record. Do not submit again. Then tell the user plainly whether it was saved." },
@@ -294,7 +291,7 @@ export class AnswerCheck {
   private async firstVerdict(pass: Pass, model: Model<Api>, input: GoalCheckInput, reply: string, startedAt: number, inputFor: (reply: string) => GoalCheckInput): Promise<GoalVerdict> {
     const { host } = this;
     const { log } = pass;
-    const issue = this.unsavedIssue(pass) ?? writtenAnswerIssue(reply) ?? (input.userDeclined ? DECLINED : null);
+    const issue = this.unsavedIssue(pass) ?? writtenAnswerIssue(reply);
 
     if (issue) {
       recordHostGoalCheck(model, input, issue.rule, issue.verdict, log.begin(startedAt), issue.facts);

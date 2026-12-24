@@ -414,7 +414,7 @@ export class BrowserAgentSession {
   }
 
   noteConfirmation(view: SendConfirmView): void {
-    if ((view.kind === "submit" || view.kind === "delete") && view.outcome) this.goalLedger.recordAnswer(view.outcome === "decline");
+    if ((view.kind === "submit" || view.kind === "delete") && view.outcome) this.goalLedger.recordAnswer(view.label, view.outcome === "decline");
   }
 
   async judgeReadingKind(selection: string): Promise<ReadingKind> {
