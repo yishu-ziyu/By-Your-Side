@@ -100,3 +100,17 @@ test('播报中停声，不算播放完成',t=>{
   assert.deepEqual(c.played,[]);
   assert.deepEqual(c.refs('result_audio'),['stopped']);
 });
+
+test('用户先开口，未开始的旧播报不归到新一轮，即便两次事件在同一毫秒',t=>{
+  const c=call(t);c.result('old');c.progress();nextExchange(c,true);
+  assert.deepEqual(c.played,[]);
+  assert.deepEqual(c.refs('result_audio'),[]);
+  assert.equal(c.refs('remote_audio').length,1);
+});
+
+test('插话后才送来的新结果仍可正常确认',t=>{
+  const c=call(t);c.result('old');c.wait(3000);c.acked();
+  c.begin('u2','user');c.wait(500);c.end('u2','user');c.result('new');
+  c.begin('a2','assistant');c.sound();c.end('a2','assistant');
+  assert.deepEqual(c.played,['new']);assert.deepEqual(c.refs('result_audio'),['new']);
+});
