@@ -1994,6 +1994,9 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
 
         return { dialog };
       });
+      const checkOpen = () => { if (interrupted) throw new FillRefused("原生弹窗中断了输入序列，剩余输入未派发。"); };
+      // WHY: input still queued when a dialog opens would reach the page after the user has answered it.
+      const unlessDialog = (guard?: PointerDispatchGuard) => Object.assign(async () => { await guard?.(); checkOpen(); }, { kind: "write" as const, checkNow: () => { checkOpen(); guard?.checkNow?.(); }, noteEffect: () => { guard?.noteEffect?.(); } });
       const pressing = withEffectLease(tabId, async () => {
         await withPointerLease(tabId, x, y, async () => {
           for (let n = 1; n <= clickCount && !interrupted; n++) {
@@ -2006,7 +2009,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
               buttons: pressedButtonsMask(button),
               clickCount: n,
               modifiers,
-            }, dispatch);
+            }, unlessDialog(dispatch));
             pointer.phase = "press_dispatched";
             presses = n;
             await sendCommand(tabId, "Input.dispatchMouseEvent", {
@@ -2017,7 +2020,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
               buttons: 0,
               clickCount: n,
               modifiers,
-            });
+            }, unlessDialog());
           }
         });
         clock.mark("press");
@@ -2155,7 +2158,7 @@ type DoubleClickResult =
 export async function doubleClick(params: ClickParams, sessionId: string = LEAD_SESSION_ID, beforeDispatch?: PointerDispatchGuard, showCursor = !beforeDispatch): Promise<DoubleClickResult> {
   const { clicked: _clicked, presses, ...result } = await click({ ...params, clickCount: 2 }, sessionId, beforeDispatch, undefined, showCursor);
 
-  return result.dialog && presses ? { doubleClicked: false, dialog: result.dialog } : { doubleClicked: true, ...result };
+  return result.dialog && presses !== undefined ? { doubleClicked: false, dialog: result.dialog } : { doubleClicked: true, ...result };
 }
 
 async function markMemoryField(tabId: number, memory: NonNullable<ToolContract["fill"]["params"]["memory"]>, backendNodeId: number | undefined, target: string): Promise<void> {
