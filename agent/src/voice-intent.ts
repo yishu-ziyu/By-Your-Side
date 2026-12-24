@@ -11,6 +11,7 @@ export interface VoiceIntentStep {
 
 export interface VoiceIntentPlan {
   steps: VoiceIntentStep[];
+  direct?: import('./voice-direct.js').DirectAction;
 }
 
 export function isVoiceSilenceRequest(text: string): boolean {

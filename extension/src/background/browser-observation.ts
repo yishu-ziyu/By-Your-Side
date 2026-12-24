@@ -3,16 +3,22 @@ import { browserContextChange } from '../../../shared/browser-decision-context.j
 import type { AxNodeLite } from './axtree.js';
 import { sendCommand } from './debugger.js';
 import { readCurrentDocument } from './exec/page-readiness.js';
+import { locateVoiceGridLink, type VoiceGridLink } from './voice-grid.js';
 
 const allowedRoles = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'textbox', 'searchbox', 'combobox', 'spinbutton']);
 
-function propValue(n: AxNodeLite, name: string): unknown {
+type ControlProperty = string | boolean | number;
+
+function propValue(n: AxNodeLite, name: string): ControlProperty | undefined {
   const props = n.properties;
 
   if (!props) return undefined;
 
   for (let i = 0; i < props.length; i++) {
-    if (props[i]!.name === name) return props[i]!.value?.value;
+    if (props[i]!.name === name) {
+      const raw = props[i]!.value?.value;
+      return typeof raw === 'string' || typeof raw === 'boolean' || typeof raw === 'number' ? raw : undefined;
+    }
   }
 
   return undefined;
@@ -520,6 +526,7 @@ class BrowserObservationRegistry {
     collected: BrowserControl[];
     collectedTabs: import('../../../shared/protocol.js').TabInfo[];
     generation: string;
+    voiceGridLink?: VoiceGridLink;
   }>();
   issue(
     member: string,
@@ -528,6 +535,7 @@ class BrowserObservationRegistry {
       collectedControls?: BrowserControl[];
       collectedTabs?: import('../../../shared/protocol.js').TabInfo[];
       generation?: string;
+      voiceGridLink?: VoiceGridLink;
     },
   ): BrowserObservation {
     const key = `${member}:${page.tabId}`;
@@ -551,7 +559,7 @@ class BrowserObservationRegistry {
       this.pages.delete(this.pages.keys().next().value!);
     }
 
-    this.pages.set(key, { member, page: structuredClone(value), collected, collectedTabs, generation });
+    this.pages.set(key, { member, page: structuredClone(value), collected, collectedTabs, generation, voiceGridLink: extras?.voiceGridLink });
 
     return value;
   }
@@ -575,7 +583,7 @@ class BrowserObservationRegistry {
       generation: entry.generation,
     };
   }
-  consume(member: string, tabId: number, operation: string, params: Record<string, unknown>): BrowserObservation {
+  consume(member: string, tabId: number, operation: string, params: Record<string, unknown>): BrowserObservation & { voiceGridLink?: VoiceGridLink } {
     const guard = params.decisionGuard as BrowserActionGuard | undefined;
     const sourceTabId = operation === 'switch_tab' ? guard?.sourceTabId : tabId;
     const entry = this.pages.get(`${member}:${sourceTabId}`);
@@ -627,7 +635,15 @@ class BrowserObservationRegistry {
       }
     }
 
-    return { ...entry.page, controls: entry.collected };
+    const grid = entry.page.voiceGrid;
+
+    if (!grid || operation !== 'click' || guard.target !== grid.target) return { ...entry.page, controls: entry.collected };
+
+    if (!entry.voiceGridLink || params.force || params.position !== undefined || (params.button ?? 'left') !== 'left' || (params.clickCount ?? 1) !== 1) {
+      throw new Error('DECISION_INVALID: 按行列选中的链接只支持普通单击。');
+    }
+
+    return { ...entry.page, controls: entry.collected, voiceGridLink: entry.voiceGridLink };
   }
 }
 
@@ -685,6 +701,16 @@ export async function assertBrowserDecision(member: string, operation: string, p
 
   if (changed) {
     throw new Error(`DECISION_STALE: ${changed}，请重新观察。`);
+  }
+
+  if (page.voiceGridLink) {
+    const { target, url, layout } = page.voiceGridLink;
+    const now = await locateVoiceGridLink(page.tabId, page.voiceGrid!);
+
+    if (now?.target !== target || now.url !== url || now.layout !== layout) {
+      const reason = !now ? '视口内找不到明确的网格' : now.target !== target ? '链接已替换' : now.url !== url ? '地址已改变' : '排列已变化';
+      throw new Error(`DECISION_STALE: ${reason}，未执行。`);
+    }
   }
 
   const final = await readCurrentDocument(page.tabId);

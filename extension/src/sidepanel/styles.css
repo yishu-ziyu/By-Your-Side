@@ -2483,14 +2483,8 @@ details.run-steps.done .chip.error { background: transparent; }
 
 .voice-start{display:inline-flex;align-items:center;gap:0;flex-shrink:0;border:1px solid var(--content-border);border-radius:18px;background:var(--content-bg);color:var(--text-secondary);padding:0 7px 0 0;font-size:var(--fs-micro);cursor:pointer}
 .voice-start canvas{width:30px;height:30px}.voice-start[aria-expanded="true"]{background:var(--content-subtle);border-color:var(--content-border)}
-.voice-progress{position:relative;text-align:center;padding:var(--s-2) 0 var(--s-3);margin-bottom:var(--s-2);flex-shrink:0}
-.voice-progress[hidden]{display:none}.voice-progress .voice-orb{width:112px;height:112px;display:block;margin:0 auto}
-.voice-end,.voice-stop-speech{position:absolute;right:0;top:8px;border:0;background:transparent;color:var(--text-secondary);font-size:var(--fs-micro);cursor:pointer}
-.voice-stop-speech{right:40px}
-.voice-stop-speech[hidden]{display:none}
-.voice-state{font-size:var(--fs-meta);color:var(--text-secondary)}.voice-hint,.voice-facts{font-size:var(--fs-micro);color:var(--text-tertiary);margin-top:3px}
-.voice-transcript{font-size:var(--fs-meta);color:var(--text-secondary);max-height:60px;overflow:auto;text-align:left;margin-top:6px;overflow-wrap:anywhere}.voice-transcript:empty,.voice-facts:empty{display:none}
-.voice-start:focus-visible,.voice-end:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.voice-progress[hidden]{display:none}
+.voice-start:focus-visible,.voice-end:focus-visible,.voice-stop-speech:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .voice-progress:not([hidden]){animation:voice-reveal var(--d-state) var(--e-enter)}
 @keyframes voice-reveal{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.voice-progress:not([hidden]){animation-name:fadeOnlyIn}}
@@ -2786,28 +2780,33 @@ button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disable
 .separate-ask-actions button:disabled { opacity:.5; cursor:default; }
 @media(prefers-reduced-motion:reduce) { #ghost-bar .ghost-action { transition:none; } }
 
-.voice-progress .voice-state { margin-top: var(--s-1); font-size: var(--fs-meta); color: var(--text-tertiary); }
-.voice-progress[data-state="speaking"] .voice-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.voice-progress[data-state="error"] .voice-state { color: var(--err); }
-.voice-progress .voice-hint, .voice-progress .voice-state-detail { display: none; }
-.voice-progress[data-state="error"] .voice-state-detail { display: block; margin-top: var(--s-1); font-size: var(--fs-meta); color: var(--err); }
-.voice-progress .voice-question { margin-top: var(--s-3); max-height: 72px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-secondary); text-align: left; }
-.voice-progress .voice-answer {
-  margin-top: var(--s-2); max-height: 168px; padding: var(--s-3) var(--s-4);
-  background: var(--content-bg); border: 1px solid var(--content-border); border-radius: var(--r);
-  font-size: var(--fs-read); line-height: var(--lh-read); color: var(--text-quaternary); text-align: left;
+.voice-progress:not([hidden]) {
+  display: grid; grid-template-columns: 26px auto minmax(0, 1fr) auto; align-items: center; column-gap: var(--s-2); row-gap: var(--s-1);
+  flex-shrink: 0; padding-right: 6px;
 }
-.voice-progress:not([data-state="speaking"]) .voice-answer { color: var(--text-primary); }
-.voice-current-sentence { color: var(--text-primary); }
-.voice-progress .voice-sources { display: block; margin-top: var(--s-2); font-size: var(--fs-meta); color: var(--text-tertiary); text-align: left; }
-.voice-progress .voice-sources:empty, .voice-progress .voice-sources[hidden] { display: none; }
-.voice-progress .voice-actions { display: flex; justify-content: center; gap: var(--s-2); margin-top: var(--s-3); }
-.voice-progress .voice-actions .voice-end, .voice-progress .voice-actions .voice-stop-speech {
-  position: static; padding: 5px 18px; border: 1px solid var(--glass-border); border-radius: var(--r-pill);
-  background: var(--content-bg); color: var(--text-primary); font-size: var(--fs-ui); cursor: pointer;
+.voice-progress .voice-orb { display: block; width: 26px; height: 26px; }
+.voice-progress .voice-state { font-size: var(--fs-ui); color: var(--text-secondary); }
+.voice-progress .voice-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-micro); color: var(--text-tertiary); }
+.voice-progress .voice-facts:not(:empty) + .voice-sources:not(:empty) { margin-left: var(--s-2); }
+.voice-progress .voice-actions { display: flex; gap: var(--s-1); }
+.voice-progress .voice-actions button {
+  padding: 3px 12px; border: 1px solid var(--glass-border); border-radius: var(--r-pill);
+  background: var(--content-bg); color: var(--text-primary); font-size: var(--fs-meta); white-space: nowrap; cursor: pointer;
 }
 .voice-progress .voice-actions button:hover { background: var(--content-subtle); }
 .voice-progress .voice-actions .voice-stop-speech[hidden] { display: none; }
+.voice-progress .voice-state-detail { display: none; }
+.voice-progress .voice-transcript {
+  grid-column: 1 / -1; max-height: calc(2 * var(--lh-ui) * 1em); overflow-y: auto; overflow-wrap: anywhere;
+  font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-secondary); text-align: left;
+}
+.voice-progress .voice-transcript:is(:empty, [hidden]) { display: none; }
+.voice-progress[data-state="speaking"] .voice-answer { color: var(--text-tertiary); }
+.voice-progress .voice-current-sentence { color: var(--text-primary); }
+.voice-progress[data-state="error"] { grid-template-columns: 26px minmax(0, 1fr) auto; }
+.voice-progress[data-state="error"] .voice-state { color: var(--err); }
+.voice-progress[data-state="error"] :is(.voice-meta, .voice-transcript) { display: none; }
+.voice-progress[data-state="error"] .voice-state-detail { display: block; grid-column: 1 / -1; font-size: var(--fs-meta); color: var(--err); }
 
 .chip-row { flex-direction: column; flex-wrap: nowrap; gap: 4px; }
 .chip { align-self: stretch; min-width: 0; text-align: left; }

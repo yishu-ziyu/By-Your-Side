@@ -1,3 +1,4 @@
+import {DIRECT_PROMPT, parseDirectPlan} from './voice-direct.js';
 import {randomUUID} from "node:crypto";
 import {userWaiting, type ModelPort} from "./agent-loop.js";
 import type {VoiceConversationContext} from "../../shared/voice.js";
@@ -89,11 +90,11 @@ async function runVoicePlan(
 
   try {
     const plan = await sideJudgment(voiceSideHost(call), call.model, {
-      purpose: "voice_plan", systemPrompt: VOICE_PLAN_PROMPT, content: JSON.stringify(planPayload),
+      purpose: "voice_plan", systemPrompt: input.allowDirect ? VOICE_PLAN_PROMPT + DIRECT_PROMPT : VOICE_PLAN_PROMPT, content: JSON.stringify(planPayload),
       maxTokens: 1400, temperature: 0, sessionId: call.sessionId, headers: call.headers, signal: cancel,
       timeoutMs: VOICE_PLAN_TIMEOUT_MS, attemptTimeoutsMs: VOICE_PLAN_ATTEMPT_TIMEOUTS_MS, retry: "any",
       retryPrompt: parseError => (parseError === undefined ? "" : rejectionHint(rejectionOf(parseError))) + VOICE_INTENT_RETRY_HINT,
-      parse: text => parseVoiceDecision(text, input.text, input.conversationTitles),
+      parse: text => input.allowDirect ? parseDirectPlan(text, input.text, input.conversationTitles) : parseVoiceDecision(text, input.text, input.conversationTitles),
       onAttempt: ({attempt, elapsedMs, outcome, parseError}) => {
         attempts = attempt;
         lastElapsedMs = elapsedMs;
@@ -143,6 +144,7 @@ export async function classifyVoiceInput(
 }
 
 export interface VoiceTurnPrepareInput {
+  allowDirect?: boolean;
   text: string;
   state: string;
   conversationTitles?: string[];

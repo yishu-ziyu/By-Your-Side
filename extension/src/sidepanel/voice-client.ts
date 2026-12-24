@@ -1,4 +1,5 @@
 import {GPT_LIVE_MODEL,isVoiceDiagRecord,VOICE_DIAG_TEXT_MAX,type VoiceTimingPoint,type VoiceClientMessage,type VoiceCommand,type VoiceServerMessage,type VoiceEvent,type VoiceInputContext,type VoiceDiagRecord,type StepVoice,type VoicePersona,DEFAULT_VOICE_PERSONA} from '../../../shared/voice.js';
+import { LiveFirstResponse } from './live-first-response.js';
 import { VoicePlayer } from './voice-player.js';
 import { pcmBase64 } from './voice-signal.js';
 import type { VoiceDiagnosticLog, VoiceDiagTrack } from './voice-diagnostic.js';
@@ -66,7 +67,7 @@ type LiveCall = {
   pageContextRevision: number;
   unwatchPage: (() => void) | null;
   lastUserTurn: string | null;
-  resultsAwaitingAudio: string[];
+  resultsAwaitingAudio: Array<{ key: string; ref: string }>;
   unvoiced: Map<string, { message: Record<string, unknown>; ref: string; sentAt: number; ackedAt: number | null; seq?: number; resent: boolean }>;
   sessionSent: number;
   sessionAcked: number;
@@ -113,6 +114,7 @@ export class VoiceClient {
   voice: StepVoice | undefined;
   persona: VoicePersona = DEFAULT_VOICE_PERSONA;
   voiceModel: unknown;
+  private firstResponse: LiveFirstResponse | null = null;
   private live: LiveCall | null = null;
   private analyser: AnalyserNode | null = null;
   private inputLevel = 0;
@@ -371,8 +373,10 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
     this.live = live;
     live.bargeTimer = setInterval(() => this.watchLiveBargeIn(live), 20);
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
-    pc.ontrack = ({ streams: [remote] }) => {
-      if (!remote || this.live !== live) return;
+    pc.ontrack = ({ streams, track }) => {
+      if (this.live !== live || track.kind !== 'audio') return;
+      const remote = streams[0] ?? new MediaStream([track]);
+      this.mark('live_track');
       sink.srcObject = remote; void sink.play().catch(() => {});
       live.remoteTrack = remote.getAudioTracks()[0] ?? null;
       const source = context.createMediaStreamSource(remote);
@@ -387,7 +391,12 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
     dc.onmessage = ({ data }) => {
       const event = parseLiveEvent(String(data));
 
-      if (event) this.onLiveEvent(live, event);
+      if (!event || this.live !== live) return;
+      if (event.type === 'session.closed') { this.fail('GPT-Live 已结束通话，请重试。'); return; }
+      if (event.type === 'session.started') this.mark('live_session');
+      if (event.type === 'session.input_transcript.delta' && !live.userAt) { live.userAt = Date.now(); this.mark('live_input'); }
+      if (event.type === 'input_transcript.added' && !live.userAt) this.mark('live_input');
+      this.onLiveEvent(live, event);
     };
 
     try {
@@ -478,7 +487,7 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
 
       if (role === 'user') live.userAt = Date.now(); else live.assistantAt = Date.now();
 
-      if (role === 'user') this.turn++;
+      if (role === 'user') { this.turn++; this.clearUnstartedSpeech(live); this.command({kind:'gpt_live_user_start',turnId:turn.id}); }
 
       if (role === 'user' && live.muted?.reason === 'barge') live.muted.userHeard = true;
       live.turns.set(turn.id, { role, turn: this.turn, text: turn.transcript ?? '' });
@@ -580,6 +589,14 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
       if (text) this.command({ kind: 'delegation', delegationId: e.item.id, text, userTurnId: e.item.user_bidi_turn_id });
     }
   }
+  private clearUnstartedSpeech(live: LiveCall): void {
+    // WHY: A new user turn breaks the link between pending speech and the next assistant turn.
+    for (const [key, speech] of live.speakables) {
+      if (!speech.turn) live.speakables.delete(key);
+    }
+    live.resultsAwaitingAudio.length = 0;
+    live.unvoiced.clear();
+  }
   private awaitVoice(live: LiveCall, key: string, ref: string, message: Record<string, unknown>): void {
     live.unvoiced.set(key, { message, ref, sentAt: Date.now(), ackedAt: null, ...(message.event_id ? { seq: live.sessionSent } : {}), resent: false });
     live.unvoicedTimer ??= setInterval(() => this.checkUnvoiced(live), 250);
@@ -600,7 +617,12 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
       const resend = !gaveUp && !pending.resent && live.dc.readyState === 'open';
       this.mark(resend ? 'result_resent' : 'result_unvoiced', { ref: pending.ref });
 
-      if (!resend) { live.unvoiced.delete(key); continue; }
+      if (!resend) {
+        live.unvoiced.delete(key);
+        live.speakables.delete(key);
+        live.resultsAwaitingAudio = live.resultsAwaitingAudio.filter(result => result.key !== key);
+        continue;
+      }
       const again = { type: 'session.context.append', event_id: crypto.randomUUID(), channel: 'speakable', content: pending.message.content };
       live.dc.send(JSON.stringify(again));
       pending.message = again; pending.seq = ++live.sessionSent;
@@ -628,7 +650,7 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
       if (Date.now() - live.audibleAt > LIVE_AUDIBLE_HOLD_MS) {
         this.mark('remote_audio', { key: live.lastUserTurn, ref: live.assistantTurn });
 
-        for (const ref of live.resultsAwaitingAudio.splice(0)) this.mark('result_audio', { ref });
+        for (const { ref } of live.resultsAwaitingAudio.splice(0)) this.mark('result_audio', { ref });
       }
 
       live.audibleAt = Date.now();
@@ -639,13 +661,15 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
       this.diagnostic?.('local_barge_in_cleared', { turn: this.turn });
     }
 
+    const level = rms(live.mic);
+    this.firstResponse?.observe(Date.now(), level, Boolean(live.audibleAt || live.assistantAt || live.delegated.size), live.pc);
+    if (this.live !== live) return;
     if (live.muted || Date.now() - live.audibleAt > LIVE_AUDIBLE_HOLD_MS) {
       this.loudFrames = 0;
 
       return;
     }
 
-    const level = rms(live.mic);
     this.loudFrames = level > BARGE_IN_RMS ? this.loudFrames + 1 : Math.max(0, this.loudFrames - 1);
 
     if (this.loudFrames < BARGE_IN_FRAMES) return;
@@ -674,6 +698,7 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
 
     if (!live) return;
     this.live = null;
+    this.firstResponse = null;
     live.unwatchPage?.();
     live.dc.onmessage = null; live.dc.onclose = null; live.pc.ontrack = null; live.pc.onconnectionstatechange = null;
     live.pc.close();
@@ -1021,7 +1046,7 @@ return;}
         const sent={type:'delegation.context.append',delegation_item_id:e.delegationId,channel:e.channel,content:[{type:'input_text',text:e.text}]};
         this.live.dc.send(JSON.stringify(sent));
 
-        if(e.channel==='speakable'){this.live.speakables.set(e.delegationId,{state:'sent'});this.live.resultsAwaitingAudio.push(e.delegationId);this.mark('result_sent',{ref:e.delegationId});this.awaitVoice(this.live,e.delegationId,e.delegationId,sent);}
+        if(e.channel==='speakable'){this.live.speakables.set(e.delegationId,{state:'sent'});this.live.resultsAwaitingAudio.push({key:e.delegationId,ref:e.delegationId});this.mark('result_sent',{ref:e.delegationId});this.awaitVoice(this.live,e.delegationId,e.delegationId,sent);}
       }
 
       return;
@@ -1033,7 +1058,7 @@ return;}
         this.live.dc.send(JSON.stringify(sent));
         this.live.sessionSent++;
 
-        if(e.channel==='speakable'){this.live.resultsAwaitingAudio.push('live-context');this.mark('result_sent',{ref:'live-context'});this.awaitVoice(this.live,sent.event_id,'live-context',sent);}
+        if(e.channel==='speakable'){this.live.resultsAwaitingAudio.push({key:sent.event_id,ref:'live-context'});this.mark('result_sent',{ref:'live-context'});this.awaitVoice(this.live,sent.event_id,'live-context',sent);}
       }
 
       return;
@@ -1122,7 +1147,12 @@ return;}
 
     if(this.recoveryTimer){clearTimeout(this.recoveryTimer);this.recoveryTimer=null;}
 
-    if(!this.speaking&&this.phase!=='speaking')this.setPhase('listening',this.sayAgainAfterRecovery?'刚才语音服务没有响应，请再说一遍':e.detail);
+    const live = this.live;
+    if (live && !this.firstResponse) {
+      this.firstResponse = new LiveFirstResponse(Date.now(), point => { if (this.live === live) this.mark(point); },
+        text => { if (this.phase === 'listening') this.setPhase('listening', text); });
+    }
+    if(!this.speaking&&this.phase!=='speaking')this.setPhase('listening',this.sayAgainAfterRecovery?'刚才语音服务没有响应，请再说一遍':live?'请说话':e.detail);
 
     this.sayAgainAfterRecovery=false;
     this.diagnostic?.('voice_recovered', { turn: this.turn, attempt: this.recoveryAttempts, at: performance.now() });

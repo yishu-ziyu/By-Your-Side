@@ -68,6 +68,7 @@ export interface BrowserObservation {
   scopesNextCursor?: string;
   tabsHasMore?: boolean;
   tabsNextCursor?: string;
+  voiceGrid?: { row: number; column: number; target: string };
 }
 
 export interface BrowserActionGuard {
