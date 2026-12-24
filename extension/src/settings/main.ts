@@ -262,47 +262,55 @@ function labelOf(providerId: string): string {
   return entry ? region ? `${entry.name}（${region}）` : entry.name : providerId;
 }
 
-function credentialNote(providerId: string): "已登录" | "已存密钥" | "" {
-  if (providerId === ANTIGRAVITY_ID) return readAntigravityCatalog(antigravityCatalog) ? "已登录" : "";
+function credentialKind(providerId: string) {
+  if (providerId === ANTIGRAVITY_ID) return readAntigravityCatalog(antigravityCatalog) ? "oauth" : "";
   const credential = credentials[providerId];
+  if (credential?.type === "oauth") return "oauth";
 
-  if (credential?.type === "oauth") return "已登录";
+  return credential?.type === "api_key" && credential.key ? "key" : "";
+}
 
-  if (credential?.type === "api_key" && credential.key) return "已存密钥";
+function credentialNote(providerId: string): "已登录" | "已存密钥" | "" {
+  const kind = credentialKind(providerId);
 
-  return "";
+  return kind === "oauth" ? "已登录" : kind ? "已存密钥" : "";
 }
 
 const connectionCredential = (provider: string) => structuredClone(provider === ANTIGRAVITY_ID ? antigravityCatalog : credentials[provider]);
 
 const connected = (entry: Entry) => entry.members.some((m) => credentialNote(m.id) || m.id === CUSTOM_PROVIDER_ID && savedConnections.has(m.id) || m.id === config?.provider);
 
-interface EntryStatus { kind: "use" | "oauth" | "key" | "saved" | ""; text: string; region?: string }
+interface EntryStatus {
+  kind: "use" | "oauth" | "key" | "saved" | "";
+  text: string;
+  region?: string;
+  failed?: boolean;
+}
 
 function entryStatus(entry: Entry): EntryStatus {
-  const checked = (id: string) => connectionChecks.get(id)?.state === "passed" ? "上次测试通过" : connectionChecks.get(id)?.state === "failed" ? "上次连接失败" : "尚未验证";
-  const use = entry.members.find((m) => m.id === config?.provider);
+  const use = entry.members.find(m => m.id === config?.provider);
+  const member = use ?? entry.members.find(m => credentialKind(m.id) === "oauth")
+    ?? entry.members.find(m => credentialNote(m.id)) ?? entry.members.find(m => savedConnections.has(m.id));
+  if (!member) return { kind: "", text: "" };
 
-  if (use) return { kind: "use", text: `主模型使用 · ${connectionChecks.get(use.id)?.modelId === config?.modelId ? checked(use.id) : "尚未验证"}`, region: use.region };
+  const credential = credentialNote(member.id);
+  const kind = use ? "use" : credentialKind(member.id) || "saved";
+  const check = connectionChecks.get(member.id);
+  const state = use && check?.modelId !== config?.modelId ? undefined : check?.state;
+  const result = state === "failed" ? "上次连接失败" : state === "passed" ? "上次测试通过" : "尚未验证";
+  const text = use ? result : `${credential || "已保存"} · ${result}`;
 
-  for (const [kind, text] of [["oauth", "已登录"], ["key", "已存密钥"]] as const) {
-    const member = entry.members.find((m) => credentialNote(m.id) === text);
-
-    if (member) return { kind, text: `${text} · ${checked(member.id)}`, region: member.region };
-  }
-
-  const saved = entry.members.find((member) => savedConnections.has(member.id));
-  if (saved) return { kind: "saved", text: `已保存 · ${checked(saved.id)}`, region: saved.region };
-  return { kind: "", text: "" };
+  return { kind, text, region: member.region, failed: state === "failed" };
 }
 
 function statusEl(entry: Entry): HTMLElement {
-  const { kind, text, region } = entryStatus(entry);
+  const { kind, text, region, failed } = entryStatus(entry);
   const el = document.createElement("span");
   el.className = `st st-${kind || "none"}`;
+  if (failed) el.classList.add("st-failed");
 
   if (!kind) return el;
-  el.append(kind === "key" ? svg(KeyRound, 12) : Object.assign(document.createElement("i"), { className: "dot" }));
+  if (kind === "key") el.append(svg(KeyRound, 12));
   el.append(entry.members.length > 1 && region ? `${text} · ${region}` : text);
 
   return el;
@@ -354,7 +362,7 @@ function renderProviders(): void {
   const custom = entries.find((e) => e.key === CUSTOM_PROVIDER_ID)!;
   const customHit = !query || matchEntry(custom, choices, query).hit || !matches.length;
 
-  $("provider-connected").replaceChildren(...mine.length ? [groupLabel(`已添加 · ${mine.length}`), ...mine.map(([e, m]) => providerRow(e, m.models))] : []);
+  $("provider-connected").replaceChildren(...mine.length ? mine.map(([e, m]) => providerRow(e, m.models)) : []);
   const offered = addingConnection && query ? matches : rest;
   const subscriptions = offered.filter(([entry]) => entry.members.some(member => choiceOf(member.id)?.oauthLabel));
   const keys = offered.filter(item => !subscriptions.includes(item));
@@ -1420,8 +1428,7 @@ function renderMainModel(): void {
   mainSelect.replaceChildren(...config ? [] : [new Option("还没有选择", "")], ...groups);
   mainSelect.value = config ? JSON.stringify(config) : "";
   $("main-icon").replaceChildren(...config ? [providerModelIcon(config.provider, config.modelId, labelOf(config.provider))] : []);
-  const check = config && connectionChecks.get(config.provider);
-  $("main-desc").textContent = config ? `对话与网页操作 · ${check?.modelId !== config.modelId ? "尚未验证" : check.state === "passed" ? "上次测试通过" : "上次连接失败"}`
+  $("main-desc").textContent = config ? "对话与网页操作"
     : none ? "还没有连接服务商。在服务商列表里选一家，登录或填好密钥后保存。" : "连接已添加，在这里选择主模型。";
 }
 
@@ -1455,7 +1462,7 @@ $("main-pick").addEventListener("click", () => {
 
 const alwaysThinks = (c: InprocModelConfig | null) => c?.provider === STEPFUN_PROVIDER_ID;
 
-const THINKS_NOTE = "阶跃模型总会先想一下，解释和翻译因此会慢几秒。还嫌慢，可以选一个快速模型。";
+const THINKS_NOTE = "解释与翻译。沿用阶跃模型时，可能多等几秒。";
 
 function renderFastModels(): void {
   fastSelect.replaceChildren(new Option("和主模型相同", ""), ...modelOptionGroups(fastConfig));
@@ -1886,6 +1893,7 @@ const translationDraft = styleDraft(TRANSLATION_STYLE_KEY, parseTranslationStyle
 const TRANSLATION_STYLE_OPTIONS = [...TRANSLATION_STYLES.map(({ id, label, summary }) => ({ id, label, summary })), { id: "custom", label: "自定义", summary: "用你自己的话说想要的译文" }] as const;
 
 function renderTranslationStyles(saved: TranslationStyle, picked: TranslationStyle["id"] = saved.id): void {
+  $("translation-current").textContent = TRANSLATION_STYLE_OPTIONS.find(option => option.id === picked)?.label ?? "";
   translationStyleList.replaceChildren(...TRANSLATION_STYLE_OPTIONS.map((option) => {
     const row = document.createElement("div");
     row.className = "radio-row";

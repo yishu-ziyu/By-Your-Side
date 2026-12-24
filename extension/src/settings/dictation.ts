@@ -5,7 +5,7 @@ import { createRevisionTracker } from "./draft-revision.js";
 
 export const dictationSettingsView = `
   <section class="sx" aria-labelledby="dictation-title">
-    <div class="sx-head"><h2 id="dictation-title">语音转文字</h2><p class="sx-sub">左侧麦克风用来输入文字，确认后留在输入框，由你发送。</p></div>
+    <div class="sx-head"><h2 id="dictation-title">听写</h2><p class="sx-sub">用麦克风把语音转成文字，确认后由你发送。</p></div>
     <div class="surface rows">
       <label class="row"><span class="row-main"><span class="row-title">识别服务</span><span id="dictation-description" class="row-desc"></span></span><span class="row-ctl"><select id="dictation-provider" class="sel" aria-label="语音转文字识别服务">${Object.entries(DICTATION_PROVIDERS).map(([id, info]) => `<option value="${id}">${info.name}</option>`).join("")}</select></span></label>
       <label id="dictation-source-row" class="row" hidden><span class="row-main"><span class="row-title">密钥来源</span><span id="dictation-key-source-note" class="row-desc"></span></span><span class="row-ctl"><select id="dictation-key-source" class="sel" aria-label="听写密钥来源"><option value="own">单独填写</option><option value="voice">沿用语音对话密钥</option></select></span></label>

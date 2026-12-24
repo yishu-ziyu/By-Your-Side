@@ -672,7 +672,7 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
   console.debug("[ptt] background_received", raw.phase, tabId);
   if (raw.phase === "start" && !(await readVoiceDictationKey()).key) {
    console.debug("[ptt] setup_required", tabId);
-   await chrome.tabs.create({ url: chrome.runtime.getURL(`settings.html?readingTab=${tabId}#labs`) });
+   await chrome.tabs.create({ url: chrome.runtime.getURL(`settings.html?readingTab=${tabId}#voice`) });
    console.debug("[ptt] setup_opened", tabId);
    sendResponse({ ok: false, reason: "failed", message: "请先配置网页语音。" });
    return;

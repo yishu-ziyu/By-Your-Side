@@ -52,18 +52,19 @@ try {
   await rp.evaluate(page, `location.hash = 'connections'`);
   await until(async () => await rp.evaluate(page, `location.hash === '#models' && document.querySelector('[data-settings-panel="models"] .connections-section').checkVisibility()`) || undefined, 5000, '旧连接链接并入模型页');
   await rp.screenshot(page, join(out, '01-first-use.png'));
-  assert.equal(await rp.evaluate(page, `document.querySelectorAll('[data-settings-page]').length`), 6, '设置页应有六个独立入口');
+  assert.equal(await rp.evaluate(page, `document.querySelectorAll('[data-settings-page]').length`), 7, '设置页应有七个独立入口');
   await rp.evaluate(page, `location.hash = 'voice'`);
-  await until(async () => await rp.evaluate(page, `location.hash === '#labs' && document.querySelector('[data-settings-panel="labs"]').checkVisibility()`) || undefined, 5000, '旧语音链接进入实验功能');
+  await until(async () => await rp.evaluate(page, `location.hash === '#voice' && document.querySelector('[data-settings-panel="voice"]').checkVisibility()`) || undefined, 5000, '语音链接进入语音页');
   await rp.evaluate(page, `location.hash = 'models'`);
   assert.equal(await rp.evaluate(page, `['.fast-model-row','.backup-model-row'].every(s => !document.querySelector(s).checkVisibility())`), true, '首次无连接时不显示快速模型和备用模型');
   const firstOrder = await rp.evaluate(page, `({connection:document.querySelector('.connections-section').getBoundingClientRect().top,models:document.querySelector('.model-section').getBoundingClientRect().top})`) as { connection: number; models: number };
   assert.ok(firstOrder.connection < firstOrder.models, '首次无连接时先看到连接服务商');
-  checked.push('六页导航、旧语音链接进实验功能、首次空状态隐藏无意义模型设置、连接优先');
+  checked.push('七页导航、语音链接进语音页、首次空状态隐藏无意义模型设置、连接优先');
   if (!process.argv.includes('--navigation-only')) {
     await rp.evaluate(page, `chrome.storage.local.set({inproc_model_config:{provider:'stepfun',modelId:'step-3.7-flash'},'inproc_cred:stepfun':{type:'api_key',key:'acceptance-not-a-real-key'}})`);
     await until(async () => (await text('#main-model-picker')).includes('step-3.7-flash') || undefined, 5000, '主模型显示');
     assert.equal(await rp.evaluate(page, `['.fast-model-row','.backup-model-row'].every(s => document.querySelector(s).checkVisibility())`), true, '连接后显示快速模型和备用模型');
+    assert.equal(await text('#main-model-picker small'), '阶跃星辰', '主模型旁标明连接来源');
     await rp.screenshot(page, join(out, '02-models.png'));
     const secondTarget = await rp.cdp.send('Target.createTarget', { url: `chrome-extension://${rp.extensionId}/settings.html#models`, newWindow: true, background: true });
     const second = await rp.attach(secondTarget.targetId);
@@ -134,8 +135,9 @@ try {
     await choose('main', 'stepfun', 'step-3.7-flash');
     checked.push('更新地址与密钥配对、旧模型对象仍发往新地址、Esc 与焦点返回');
 
-    assert.equal(await rp.evaluate(page, `document.querySelector('[data-settings-page="voice"]')`), null, '导航里不再有单独的语音分区');
-    await nav('labs');
+    await nav('voice');
+    assert.equal(await rp.evaluate(page, `['#dictation-title','#lab-voice-chat','#lab-ptt','#reading-aloud'].every(s => document.querySelector(s).checkVisibility())`), true, '听写、通话、按住说话和朗读在同一页');
+    await rp.screenshot(page, join(out, '05a-voice-default.png'));
     assert.equal(await rp.evaluate(page, `document.querySelector('[data-lab-detail="voice-chat"]').hidden && !document.querySelector('#lab-voice-chat').checked`), true, '新用户的语音对话默认关闭，细项收起');
     await click('#lab-voice-chat');
     await until(async () => await stored('lab_voice_chat') === true || undefined, 5000, '打开语音对话实验开关');
@@ -155,6 +157,10 @@ try {
     await nav('appearance');
     await rp.screenshot(page, join(out, '06-appearance.png'));
     await nav('web');
+    await click('.style-choice summary');
+    await click('[data-translation-style="faithful"]');
+    await until(async () => await text('#translation-current') === '贴近原文' || undefined, 5000, '翻译风格同步');
+    await click('.style-choice summary');
     const before = await rp.evaluate(page, `document.querySelector('#selection-bar').checked`);
     await click('#selection-bar');
     await until(async () => await rp.evaluate(second, `document.querySelector('#selection-bar').checked === ${JSON.stringify(!before)}`) || undefined, 5000, '另一窗口同步偏好');
@@ -165,6 +171,7 @@ try {
 
       return (now && now.origin !== documentBeforeReload && now.ready === 'complete' && now.page === 'web' && now.checked === !before) || undefined;
     }, 15000, '重开后保留页面和偏好');
+    await until(async () => await text('#translation-current') === '贴近原文' || undefined, 5000, '重新打开保留翻译风格');
     await rp.screenshot(page, join(out, '07-preferences.png'));
     await nav('tasks');
     assert.equal(await rp.evaluate(page, `document.querySelector('#open-threads').checkVisibility() && document.querySelector('#attention-cues').checkVisibility()`), true, '继续任务与提示音同在任务页');
