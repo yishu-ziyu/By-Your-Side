@@ -47,8 +47,8 @@ export function progressSpeech(snapshot: TaskProgressSnapshot, name?: string): s
       return `${subject}因${reason}而中断，${kept}${uncertain}说“继续原任务”后，我会先重新读取当前页面。`;
     }
 
-    case 'aborted':return `${subject}已终止。`;
-    case 'error':return `${subject}遇到了问题，请查看侧栏的错误记录。`;
+    case 'cancelled':return `${subject}已中止。`;
+    case 'failed':return `${subject}遇到了问题，请查看侧栏的错误记录。`;
     case 'idle':return name?aboutTask(name,idleSpeech(snapshot,view)):idleSpeech(snapshot,view);
   }
 }

@@ -66,7 +66,7 @@ const SUBMIT_HINT = /提交|发送|submit|send/i;
 
 export function endingFromResults(
   results: ReadonlyArray<Pick<TaskResultItem, "tool" | "status" | "target" | "description" | "evidence">>,
-  outcome: "complete" | "partial" | "stopped" | "error",
+  outcome: import("./task-state.js").TaskOutcome,
 ): string {
   const fills = results.filter((item) => FILL_RESULT_TOOLS.has(item.tool) && item.status === "satisfied");
   const submitted = results.some((item) => item.status === "satisfied" && (

@@ -1,11 +1,12 @@
 import { isTaskActionRequest, isTaskReceipt, type TaskActionRequest, type TaskReceipt } from '../../shared/task-actions.js';
 import { parseClientMessage, type PageContext } from '../../shared/protocol.js';
+import { QUEUED_TASK_STATES, type QueuedTaskState } from '../../shared/task-state.js';
 import { attachmentRecoveryKey } from './task-recovery.js';
 
 export interface QueuedTask {
   request: TaskActionRequest;
   title: string;
-  state: 'queued' | 'suspended' | 'starting' | 'running' | 'completed' | 'cancelled' | 'failed' | 'unknown';
+  state: QueuedTaskState;
   receipt: TaskReceipt;
   separatePhase?: 'open' | 'interrupted' | 'merged';
 }
@@ -33,14 +34,12 @@ export interface TaskQueuePersistence {
   flush?(): Promise<void>;
 }
 
-const QUEUE_STATES: ReadonlyArray<QueuedTask['state']> = ['queued', 'suspended', 'starting', 'running', 'completed', 'cancelled', 'failed', 'unknown'];
-
 function isQueuedTask(value: unknown): value is QueuedTask {
   if (typeof value !== 'object' || value === null) return false;
   const job = value as Partial<QueuedTask>;
 
   if (job.separatePhase !== undefined && !['open', 'interrupted', 'merged'].includes(job.separatePhase)) return false;
-  try { return isTaskActionRequest(job.request) && isTaskReceipt(job.receipt) && typeof job.title === 'string' && QUEUE_STATES.includes(job.state as QueuedTask['state']); }
+  try { return isTaskActionRequest(job.request) && isTaskReceipt(job.receipt) && typeof job.title === 'string' && QUEUED_TASK_STATES.includes(job.state as QueuedTaskState); }
   catch { return false; }
 }
 

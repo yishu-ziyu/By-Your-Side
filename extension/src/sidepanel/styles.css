@@ -297,7 +297,7 @@ body {
 .task-bar[data-state="running"] .tb-dot { background: var(--accent); }
 .task-bar[data-state="paused"] .tb-dot { background: var(--apple-orange); }
 .task-bar[data-state="interrupted"] .tb-dot { background: var(--warn); }
-.task-bar[data-state="error"] .tb-dot { background: var(--err); }
+.task-bar[data-state="failed"] .tb-dot { background: var(--err); }
 .task-bar[data-outcome="open"] .tb-dot { background: var(--apple-orange); }
 .task-bar[data-outcome="done"] .tb-dot { background: var(--ok); }
 .tb-goal {
@@ -312,8 +312,8 @@ body {
 .tb-revisions { flex: none; color: var(--text-tertiary); font-size: var(--fs-micro); }
 .tb-status { margin: 0; color: var(--text-primary); }
 .tb-waiting { margin: 0; color: var(--apple-orange); }
-.task-bar[data-state="error"] .tb-waiting,
-.task-bar[data-state="aborted"] .tb-waiting { color: var(--err); }
+.task-bar[data-state="failed"] .tb-waiting,
+.task-bar[data-state="cancelled"] .tb-waiting { color: var(--err); }
 .tb-page { margin: 0; color: var(--text-tertiary); font-size: var(--fs-micro); }
 .tb-control-retry {
   flex: none;

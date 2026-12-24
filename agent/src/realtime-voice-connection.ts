@@ -819,7 +819,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     this.consumedInputIds.add(input.id);
     void this.options.runClaimed(input.text).then(text => {
       if (text) this.notifyTask(text, undefined, undefined, true);
-    }).catch(() => this.notifyTask('任务没有停止：终止请求出错。', undefined, undefined, true));
+    }).catch(() => this.notifyTask('任务没有停止：中止请求出错。', undefined, undefined, true));
   }
 
   private onResponseDone(event: Record<string, unknown>): void {

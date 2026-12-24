@@ -225,20 +225,7 @@ test("installQuietTabs registers chrome.tabs listeners once across repeated invo
   assert.equal(listeners.removed, 1, "onRemoved 只能注册 1 次");
 });
 
-test("BrowserAgentSession.persistTaskResults deduplicates identical in-flight checkpoint writes", async () => {
-  const { BrowserAgentSession } = await loadBundledModule<typeof import("../agent/src/session.js")>("agent/src/session.ts");
-  const { SessionLog } = await loadBundledModule<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
-
-  let releaseWrite!: () => void;
-  const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
-  let checkpointWrites = 0;
-
-  const { log } = SessionLog.load(SessionLog.header("default", 1), async (line) => {
-    if (line.includes("sideagent-task-results-v1")) {
-      checkpointWrites += 1;
-      if (checkpointWrites === 1) await writeGate;
-    }
-  });
+async function openSession(Session: typeof import("../agent/src/session.js").BrowserAgentSession, log: import("../agent/src/session-log.js").SessionLog) {
   const demoModel = {
     id: "model",
     name: "model",
@@ -261,16 +248,30 @@ test("BrowserAgentSession.persistTaskResults deduplicates identical in-flight ch
     streamSimple: (() => { throw new Error("unused"); }) as never,
     complete: (async () => { throw new Error("unused"); }) as never,
   };
-  const session = await BrowserAgentSession.create(
-    {} as never,
-    { emit() {}, setStatus() {} },
-    {
-      conversationId: "default",
-      modelPattern: "demo/model",
-      customTools: [],
-      loop: { cwd: "/", session: log, models: models as never },
-    },
-  );
+
+  return Session.create({} as never, { emit() {}, setStatus() {} }, {
+    conversationId: "default",
+    modelPattern: "demo/model",
+    customTools: [],
+    loop: { cwd: "/", session: log, models: models as never },
+  });
+}
+
+test("BrowserAgentSession.persistTaskResults deduplicates identical in-flight checkpoint writes", async () => {
+  const { BrowserAgentSession } = await loadBundledModule<typeof import("../agent/src/session.js")>("agent/src/session.ts");
+  const { SessionLog } = await loadBundledModule<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
+
+  let releaseWrite!: () => void;
+  const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  let checkpointWrites = 0;
+
+  const { log } = SessionLog.load(SessionLog.header("default", 1), async (line) => {
+    if (line.includes("sideagent-task-results-v1")) {
+      checkpointWrites += 1;
+      if (checkpointWrites === 1) await writeGate;
+    }
+  });
+  const session = await openSession(BrowserAgentSession, log);
   assert.equal(session.available, true);
 
   const snapshot = {
@@ -314,4 +315,32 @@ test("没有可用模型时，提示用户去设置里连接，不叫人运行�
   assert.equal(shown.length, 1);
   assert.match(shown[0]!, /模型与语音/);
   assert.doesNotMatch(shown[0]!, /npx|API_KEY|login|进程|初始化错误/);
+});
+
+test("已停止和出错的任务：旧存档能打开，新存档仍写旧词，退回旧版也能打开", async () => {
+  const { BrowserAgentSession } = await loadBundledModule<typeof import("../agent/src/session.js")>("agent/src/session.ts");
+  const { SessionLog } = await loadBundledModule<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
+  const task = {
+    conversationId: "default", observedAt: 0, goal: "比价", startedAt: 1, runId: "run-1", active: [], lastAction: null,
+    successVerified: false as const, results: [],
+  };
+
+  for (const [live, stored] of [["cancelled", "aborted"], ["failed", "error"], ["idle", "idle"]] as const) {
+    const old = SessionLog.load(SessionLog.header("default", 1), async () => {}).log;
+    await old.appendCustomEntry("sideagent-task-results-v1", { ...task, state: stored });
+    const reopened = await openSession(BrowserAgentSession, old);
+    assert.equal(reopened.readPersistedTaskResults()?.state, live, `旧存档的 ${stored}`);
+    reopened.dispose();
+
+    const lines: string[] = [];
+    const fresh = await openSession(BrowserAgentSession, SessionLog.load(SessionLog.header("default", 1), async (line) => { lines.push(line); }).log);
+    await fresh.persistTaskResults({ ...task, state: live });
+    await fresh.persistAcceptedTask({ ...task, state: live });
+    await fresh.flushPersistence();
+    const written = lines.map((line) => JSON.parse(line) as { customType?: string; data?: { state?: string; snapshot?: { state?: string } } });
+    assert.equal(written.find((line) => line.customType === "sideagent-task-results-v1")?.data?.state, stored);
+    assert.equal(written.find((line) => line.customType === "sideagent-task-acceptance-v1")?.data?.snapshot?.state, stored);
+    assert.equal(fresh.readPersistedTaskResults()?.state, live);
+    fresh.dispose();
+  }
 });

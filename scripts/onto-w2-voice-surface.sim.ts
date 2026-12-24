@@ -110,7 +110,8 @@ test("VoiceTurnInput 与 waitForInput 在收到上下文后立即唤醒且无 wa
     close: (emit?: boolean) => void;
   };
   const origin = session.input;
-  const start = performance.now();
+  let timerFired = false;
+  const timer = setTimeout(() => { timerFired = true; }, 0);
   const waitA = session.waitForInput(origin);
   const waitB = session.waitForInput(origin);
 
@@ -124,9 +125,9 @@ test("VoiceTurnInput 与 waitForInput 在收到上下文后立即唤醒且无 wa
   });
 
   await Promise.all([waitA, waitB]);
-  const elapsed = performance.now() - start;
+  clearTimeout(timer);
 
-  assert.ok(elapsed < 5, `期望微任务立即唤醒 (<5ms)，实际耗时 ${elapsed.toFixed(2)}ms`);
+  assert.equal(timerFired, false, "收到上下文后应立即唤醒，不能等到下一次定时器");
   assert.equal(voiceContextWaiterCount(origin), 0);
 
   const commitTurn: VoiceTurnInput = { turn: 2, snapshot: null, context: { phase: "pending" } };
@@ -136,7 +137,8 @@ test("VoiceTurnInput 与 waitForInput 在收到上下文后立即唤醒且无 wa
   assert.equal(woke, 1);
   assert.equal(voiceContextWaiterCount(commitTurn), 0);
 
-  const closeStart = performance.now();
+  let closeTimerFired = false;
+  const closeTimer = setTimeout(() => { closeTimerFired = true; }, 0);
   const closingSession = new RealtimeVoiceSession({ getSnapshot: () => null, emit: () => {} }) as unknown as {
     input: VoiceTurnInput;
     waitForInput: (origin: VoiceTurnInput) => Promise<void>;
@@ -147,7 +149,8 @@ test("VoiceTurnInput 与 waitForInput 在收到上下文后立即唤醒且无 wa
 
   queueMicrotask(() => closingSession.close(false));
   await assert.rejects(closingWait, /页面资料没有及时到达/);
-  assert.ok(performance.now() - closeStart < 5);
+  clearTimeout(closeTimer);
+  assert.equal(closeTimerFired, false, "关闭会话应立即结束等待");
   assert.equal(voiceContextWaiterCount(closingOrigin), 0);
 });
 

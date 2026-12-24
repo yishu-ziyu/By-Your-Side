@@ -190,7 +190,7 @@ test("IV-3b: HostDirectCall registry rejects spoofed display- prefixes and allow
   const session = new mod.BrowserAgentSession(makeFakeLoop(), null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
   (session.bindConversationContext as (fn: () => unknown) => void)(() => ({
     goal: "test",
-    state: "aborted",
+    state: "cancelled",
     runId: "r1",
     controlVersion: 1,
     active: [],

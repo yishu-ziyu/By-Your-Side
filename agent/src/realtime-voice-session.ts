@@ -2,6 +2,7 @@ import { commitVoiceInput, notifyVoiceContext, onVoiceContextSettled, receiveVoi
 import { realtimeBrowserError, type ExecuteRealtimeBrowserTool } from './realtime-browser-tools.js';
 import { aboutTask, progressSpeech, taskName } from './voice-receipt.js';
 import { randomUUID } from 'node:crypto';
+import { stateIs } from '../../shared/task-state.js';
 import type WebSocket from 'ws';
 import { RealtimeVoiceConnection, type RealtimeTaskAction } from './realtime-voice-connection.js';
 import { isExplicitTaskAbort } from './voice-confirm.js';
@@ -138,7 +139,7 @@ export class RealtimeVoiceSession {
     const origin = this.input;
     const snapshot = origin.snapshot;
 
-    if (!snapshot || !this.deps.dispatchTask) return '任务没有停止：当前没有可终止的任务。';
+    if (!snapshot || !this.deps.dispatchTask) return '任务没有停止：当前没有可中止的任务。';
 
     try {
       const receipt = await this.deps.dispatchTask({
@@ -146,7 +147,7 @@ export class RealtimeVoiceSession {
         expectedRunId: snapshot.runId ?? null, expectedControlVersion: snapshot.controlVersion, text,
       }, () => !this.closed) as { status?: string; message?: string } | undefined;
 
-      return receipt?.status === 'applied' || receipt?.status === 'accepted' ? null : `任务没有停止：${receipt?.message ?? '终止未生效'}`;
+      return receipt?.status === 'applied' || receipt?.status === 'accepted' ? null : `任务没有停止：${receipt?.message ?? '中止没有生效'}`;
     } catch (error) {
       return `任务没有停止：${error instanceof Error ? error.message : String(error)}`;
     }
@@ -474,7 +475,7 @@ export class RealtimeVoiceSession {
     const accepted = this.connection.notifyTask(text, delivery.id, () => {
       const current = this.deps.getDeliverySnapshot?.({ ...delivery, phase: 'streaming' }) ?? this.deps.getSnapshot();
 
-      return !this.closed && !this.cancelled.has(delivery.id) && current?.runId === delivery.runId && !['aborted', 'error'].includes(current.state);
+      return !this.closed && !this.cancelled.has(delivery.id) && current?.runId === delivery.runId && !stateIs(current.state, 'cancelled', 'failed');
     });
     if (accepted === false) this.notices.delete(delivery.id);
     return accepted !== false;

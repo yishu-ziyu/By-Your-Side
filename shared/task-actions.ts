@@ -1,5 +1,5 @@
 import type { Attachment, PageContext } from './protocol.js';
-import { TASK_RECORD_STATES, type TaskRecord } from './task-record.js';
+import { TASK_RECORD_STATES, type TaskRecordState } from './task-state.js';
 
 export const TASK_TEXT_MAX = 12_000;
 
@@ -40,7 +40,7 @@ export interface TaskReceiptDiff {
 
 export interface TaskReceipt {
   taskId?: string;
-  taskState?: TaskRecord['state'];
+  taskState?: TaskRecordState;
   newConversationRequest?: TaskActionRequest;
   requestId: string;
   conversationId: string;

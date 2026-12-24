@@ -10,7 +10,7 @@ export function installEdgePill(capsuleTab: () => number | null = () => null) {
   const runKey = (view: TaskView) => `${view.conversationId}:${view.runId ?? ''}`;
 
   const stateOf = (view: TaskView): NonNullable<EdgePill>['state'] | null =>
-    view.state === 'running' ? 'running' : view.state === 'paused' ? 'paused' : view.state === 'error' && !seenErrors.has(errorKey(view)) ? 'error' : null;
+    view.state === 'running' ? 'running' : view.state === 'paused' ? 'paused' : view.state === 'failed' && !seenErrors.has(errorKey(view)) ? 'error' : null;
 
   const current = (): EdgePill => {
     if (panelOpen) return null;
@@ -56,14 +56,14 @@ export function installEdgePill(capsuleTab: () => number | null = () => null) {
 
   return {
     view(view: TaskView) {
-      if (panelOpen && view.state === 'error') seenErrors.add(errorKey(view));
+      if (panelOpen && view.state === 'failed') seenErrors.add(errorKey(view));
       if (view.state === 'running' && !startedAt.has(runKey(view))) startedAt.set(runKey(view), view.observedAt);
       views.set(view.conversationId, view); publish();
     },
     refresh: publish,
     disconnected() { views.clear(); publish(); },
     panel(open: boolean) {
-      if (open) for (const view of views.values()) if (view.state === 'error') seenErrors.add(errorKey(view));
+      if (open) for (const view of views.values()) if (view.state === 'failed') seenErrors.add(errorKey(view));
       panelOpen = open; publish();
     },
   };

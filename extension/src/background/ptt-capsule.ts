@@ -133,11 +133,11 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
 
     if (!t) return;
 
-    if (view.state === 'aborted' || view.state === 'error') silence(t);
+    if (view.state === 'cancelled' || view.state === 'failed') silence(t);
 
-    if (view.state === 'aborted') return show(t.tabId, { phase: 'stopped', heard: t.heard });
+    if (view.state === 'cancelled') return show(t.tabId, { phase: 'stopped', heard: t.heard });
 
-    if (view.state === 'error') return show(t.tabId, { phase: 'failed', reason: '出错了，回侧栏看看。' });
+    if (view.state === 'failed') return show(t.tabId, { phase: 'failed', reason: '出错了，回侧栏看看。' });
 
     const goal = view.goalStatus;
 
@@ -160,7 +160,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
       show(t.tabId, current(t)!);
     } else if (view.state === 'paused') {
       showAndSay(t, { phase: 'waiting', heard: t.heard, reason: '页面现在归你。操作完，点「交还」。' });
-    } else if (t.sawRun && (view.state === 'idle' || view.state === 'aborted' || view.state === 'error')) {
+    } else if (t.sawRun && (view.state === 'idle' || view.state === 'cancelled' || view.state === 'failed')) {
       mark(t, 'task_end');
 
       if (view.state !== 'idle') { silence(t); show(t.tabId, { phase: 'doing', heard: t.heard, step: stepOf(view), ack: t.ack }); }

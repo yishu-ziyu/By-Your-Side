@@ -41,7 +41,7 @@ export function decideTaskNextStep(snapshot: TaskProgressSnapshot, facts: NextSt
   const results = snapshot.results ?? [];
   const decide = (action: TaskNextStep['action'], reason: TaskNextStep['reason'], allowWrites: boolean, delivery: TaskNextStep['delivery'], resultIds: string[] = []): TaskNextStep => ({ action, reason, allowWrites, delivery, resultIds });
 
-  if (snapshot.state === 'aborted') {
+  if (snapshot.state === 'cancelled') {
     return decide('stop', 'cancelled', false, 'none');
   }
 
@@ -91,7 +91,7 @@ export function decideTaskNextStep(snapshot: TaskProgressSnapshot, facts: NextSt
     return decide('wait', 'in_flight', true, 'none');
   }
 
-  if (snapshot.state === 'error') {
+  if (snapshot.state === 'failed') {
     return decide('ask_user', 'runtime_error', false, 'partial');
   }
 

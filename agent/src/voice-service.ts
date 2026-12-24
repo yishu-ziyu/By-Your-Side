@@ -3,6 +3,7 @@ import { projectTaskView } from '../../shared/task-view.js';
 import { RealtimeVoiceSession, type RealtimeVoiceDependencies } from './realtime-voice-session.js';
 import { isLeadSession } from '../../shared/protocol.js';
 import { aboutTask, queuedEndSpeech, taskName } from './voice-receipt.js';
+import { stateIs } from "../../shared/task-state.js";
 import type { ServerMessage } from "../../shared/protocol.js";
 import { DEFAULT_STEP_VOICE, parseVoicePersona, STEP_VOICES, voicePersonaText, type TaskProgressSnapshot, type UserDelivery, type UserDeliveryStream, type VoiceClientMessage, type VoiceRouteContext, type VoiceTarget } from "../../shared/voice.js";
 
@@ -199,7 +200,7 @@ export class VoiceService {
       const task = `${owner}:${snapshot.runId}`;
       if (snapshot.runId && !active.boundTasks.has(task) && active.session.bindQueued?.(owner, snapshot.runId)) active.boundTasks.add(task);
 
-      if (['aborted', 'error', 'paused'].includes(snapshot.state)) {
+      if (stateIs(snapshot.state, 'cancelled', 'failed', 'paused')) {
         for (const [id, target] of this.deliveryOwners) {
           if (target === owner) {
             active.session.streamDelivery?.({ id, runId: snapshot.runId ?? null, kind: 'finding', text: '', phase: 'cancelled' });
@@ -265,7 +266,7 @@ export class VoiceService {
       if (['pause', 'resume', 'abort'].includes(r.action)) {
         active.controls.delete(r.requestId);
 
-        if (!active.notifiedControls.has(r.requestId) && r.status === 'applied' && r.updatedAt >= active.startedAt && r.runId === snapshot.runId && ['paused', 'aborted'].includes(snapshot.state)) {
+        if (!active.notifiedControls.has(r.requestId) && r.status === 'applied' && r.updatedAt >= active.startedAt && r.runId === snapshot.runId && stateIs(snapshot.state, 'paused', 'cancelled')) {
           active.notifiedControls.add(r.requestId);
           active.session.notify(snapshot);
         }
@@ -301,7 +302,7 @@ export class VoiceService {
 
     active.observed = key;
 
-    if (!active.controls.size && snapshot.state === 'error' && snapshot.runId) {
+    if (!active.controls.size && snapshot.state === 'failed' && snapshot.runId) {
       active.session.notify(snapshot);
     }
     else if (!active.controls.size && snapshot.state === 'idle' && snapshot.runId && !delivery && hasUnresolvedObstacle(snapshot)) {
@@ -342,7 +343,7 @@ export class VoiceService {
       if (this.active !== active || !this.canDeliver(active)) return;
       const snapshot = this.snapshot(pending.owner);
       active.pending.delete(id);
-      if (!snapshot || snapshot.runId !== pending.delivery.runId || ['aborted', 'error', 'paused'].includes(snapshot.state)) continue;
+      if (!snapshot || snapshot.runId !== pending.delivery.runId || stateIs(snapshot.state, 'cancelled', 'failed', 'paused')) continue;
       if (snapshot.conversationContext?.latestDelivery?.id === id && snapshot.conversationContext.latestDelivery.status === 'played') continue;
 
       this.offerDelivery(active, snapshot, pending);

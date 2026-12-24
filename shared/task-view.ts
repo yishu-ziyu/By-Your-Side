@@ -2,10 +2,9 @@ import { isUnfinishedItem, USER_DELIVERY_KINDS, type TaskProgressSnapshot, type 
 import { nextStepIgnoringPlaceholder, TASK_NEXT_REASONS, type TaskNextStep } from "./task-next-step.js";
 import { isSupersededUnknown, TASK_RESULT_ITEM_STATUSES, type TaskResultItemStatus } from "./task-results.js";
 import { waitingCopy } from './task-status-copy.js';
+import { isLiveTaskState, stateIs, type LiveTaskState } from "./task-state.js";
 import { isTaskMaterials, type TaskMaterialReference } from './task-recovery.js';
 import { isTaskContinuation, type TaskContinuation } from './task-continuation.js';
-
-export const TASK_VIEW_STATES = ["none", "running", "paused", "interrupted", "idle", "aborted", "error"] as const;
 
 export interface TaskViewPage { tabId: number; urlHash: string }
 
@@ -16,7 +15,7 @@ export interface TaskView {
   runId: string | null;
   controlVersion: number;
   observedAt: number;
-  state: (typeof TASK_VIEW_STATES)[number];
+  state: LiveTaskState;
   goal: string | null;
   revisions: string[];
   page: TaskViewPage | null;
@@ -42,7 +41,7 @@ function waitingFor(snapshot: TaskProgressSnapshot, nextStep: TaskNextStep | und
 
   if (snapshot.state === "interrupted") return waitingCopy("restart_checkpoint", snapshot.interruptionReason ?? null);
 
-  if (snapshot.state === "aborted") return waitingCopy("cancelled", null);
+  if (snapshot.state === "cancelled") return waitingCopy("cancelled", null);
 
   if (nextStep) {
     switch (nextStep.reason) {
@@ -71,7 +70,7 @@ function waitingFor(snapshot: TaskProgressSnapshot, nextStep: TaskNextStep | und
     }
   }
 
-  if (snapshot.state === "error") return waitingCopy("runtime_error", null);
+  if (snapshot.state === "failed") return waitingCopy("runtime_error", null);
 
   return null;
 }
@@ -101,7 +100,7 @@ export function projectTaskView(snapshot: TaskProgressSnapshot): TaskView {
     outstanding,
     goalsListed: snapshot.goalPlan?.coverage === 'verified',
     latestDelivery: latestDeliveryRef(snapshot.conversationContext?.latestDelivery),
-    resumable: (snapshot.state === "interrupted" || (["idle", "error"].includes(snapshot.state) && ((snapshot.nextStep ? nextStepIgnoringPlaceholder(snapshot).delivery : undefined) === "partial"||outstanding.length>0||(!!snapshot.goalCheck&&snapshot.goalCheck.status!=="done")))) && !!snapshot.recoveryInput,
+    resumable: (snapshot.state === "interrupted" || (stateIs(snapshot.state, "idle", "failed") && ((snapshot.nextStep ? nextStepIgnoringPlaceholder(snapshot).delivery : undefined) === "partial"||outstanding.length>0||(!!snapshot.goalCheck&&snapshot.goalCheck.status!=="done")))) && !!snapshot.recoveryInput,
     ...(snapshot.goalCheck ? { goalStatus: { status: snapshot.goalCheck.status === "done" ? "done" as const : snapshot.goalCheck.status === "needs_user" ? "waiting" as const : snapshot.goalCheck.status === "blocked" ? "blocked" as const : "open" as const, remaining: snapshot.goalCheck.remaining } } : {}),
   };
 
@@ -144,7 +143,7 @@ export function isTaskView(value: unknown): value is TaskView {
 
   if (typeof v.observedAt !== "number" || !Number.isFinite(v.observedAt)) return false;
 
-  if (!TASK_VIEW_STATES.includes(v.state)) return false;
+  if (!isLiveTaskState(v.state)) return false;
 
   if (v.goal !== null && typeof v.goal !== "string") return false;
 

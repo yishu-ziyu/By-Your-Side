@@ -97,7 +97,7 @@ export function advanceRun(state: ConnectorRunState, msg: ServerMessage): Connec
   if (msg.type === "task_view") {
     const view = msg.view;
 
-    if (view.state === "aborted" && state.started) return finish({ ...state, stopped: true });
+    if (view.state === "cancelled" && state.started) return finish({ ...state, stopped: true });
 
     if (view.waiting && view.state !== "running") return { ...state, started: true, status: "needs_user", waiting: view.waiting.text };
 

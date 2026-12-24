@@ -132,14 +132,14 @@ test("非流式 interrupted 任务收到无 taskRequestId 的 abort 后重启不
   assert.equal(first.manager.getTaskProgress(id)?.state, "interrupted");
 
   await first.manager.handleMessage({ type: "abort", conversationId: id });
-  assert.equal(first.manager.getTaskProgress(id)?.state, "aborted");
+  assert.equal(first.manager.getTaskProgress(id)?.state, "cancelled");
 
   const secondEmitted: ServerMessage[] = [];
   const second = storage.makeManager(secondEmitted);
   await second.manager.ensureDefault();
   const summary = second.manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);
-  assert.equal(second.manager.getTaskProgress(id)?.state, "aborted");
+  assert.equal(second.manager.getTaskProgress(id)?.state, "cancelled");
   assert.equal(
     secondEmitted.some((msg) => msg.type === "agent_event" && msg.conversationId === id && msg.event.kind === "notice" && msg.event.message.includes("中断")),
     false,
@@ -195,7 +195,7 @@ test("非流式 paused 任务收到带 taskRequestId 的 abort 后重启保持�
   await second.manager.ensureDefault();
   const summary = second.manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);
-  assert.equal(second.manager.getTaskProgress(id)?.state, "aborted");
+  assert.equal(second.manager.getTaskProgress(id)?.state, "cancelled");
 });
 
 test("后台还在等待停稳时，取消记录已可用于重启恢复", async () => {
@@ -223,7 +223,7 @@ test("后台还在等待停稳时，取消记录已可用于重启恢复", async
     assert.equal((await storage.taskRecords.get("task-stop"))?.state, "cancelled", "等待旧运行停稳前先保存取消");
     const restarted = storage.makeManager([]).manager;
     await restarted.ensureDefault();
-    assert.equal(restarted.getTaskProgress(id)?.state, "aborted");
+    assert.equal(restarted.getTaskProgress(id)?.state, "cancelled");
   } finally {
     release();
     await stopping;
@@ -265,8 +265,8 @@ test("崩溃窗口恢复：taskRecords 已记 cancelled 但会话快照停留在
   const summary = manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);
   assert.equal(summary?.state, "idle");
-  assert.equal(manager.getTaskProgress(id)?.state, "aborted");
-  assert.equal(storage.getSnapshot()?.state, "aborted");
+  assert.equal(manager.getTaskProgress(id)?.state, "cancelled");
+  assert.equal(storage.getSnapshot()?.state, "cancelled");
   assert.equal(
     emitted.some((msg) => msg.type === "agent_event" && msg.conversationId === id && msg.event.kind === "notice"),
     false,
