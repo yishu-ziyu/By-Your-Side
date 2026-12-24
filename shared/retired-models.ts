@@ -1,4 +1,4 @@
-// WHY: StepFun stopped serving this id on Step Plan on 2026-12-18; choices saved before then still hold it.
+// WHY: StepFun no longer serves this id on Step Plan, but choices people saved earlier still hold it.
 const RETIRED_MODELS = new Map([["stepfun/step-5-preview", "step-5"]]);
 
 export function servedModelId(provider: string, id: string): string {
