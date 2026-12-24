@@ -826,7 +826,8 @@ export class TabActivityEngine {
     // WHY: Enter in a form makes the browser click its submit button itself, at 0,0; that click belongs to the key press.
     if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now);
 
-    if (input.kind === "submit_intent" && input.via === "form" && hasActiveNavOrEffectLease(tab.leases.values(), now)) return true;
+    // WHY: a submit event does not say who caused it, but a user who submits has just pressed or clicked something.
+    if (input.kind === "submit_intent" && input.via === "form") return now - tab.lastRealUserGestureAt > USER_GESTURE_CAUSAL_WINDOW_MS;
 
     return input.kind !== "field_state" && input.kind !== "spa_nav" && matchesKeyboardLease(tab.leases.values(), now);
   }

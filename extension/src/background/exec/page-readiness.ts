@@ -13,9 +13,9 @@ export interface PageReadiness {
   download?:NavigationDownload;
 }
 
-async function probeDocument(tabId:number):Promise<{doc:{documentId:string;url:string;readyState:DocumentReadyState;size:number}|null;error?:string}> {
+async function probeDocument(tabId:number):Promise<{doc:{documentId:string;url:string;readyState:DocumentReadyState;shown:number}|null;error?:string}> {
   try {
-    const [frame]=await chrome.scripting.executeScript({target:{tabId},injectImmediately:true,world:'ISOLATED',func:()=>({url:location.href,readyState:document.readyState,size:document.body?.getElementsByTagName('*').length??0})});
+    const [frame]=await chrome.scripting.executeScript({target:{tabId},injectImmediately:true,world:'ISOLATED',func:()=>({url:location.href,readyState:document.readyState,shown:document.readyState==='loading'?document.body?.innerText.trim().length??0:0})});
 
     return {doc:frame?.documentId&&frame.result?{documentId:frame.documentId,...frame.result}:null};
   } catch (error) { return {doc:null,error:error instanceof Error?error.message:String(error)}; }
@@ -226,10 +226,10 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
       }
 
       // WHY: one script that never answers keeps the whole document "loading" long after its content is on screen and usable.
-      const now=first&&first.documentId!==previousDocumentId&&first.size?`${first.documentId}:${first.size}`:'';
+      const now=first&&first.documentId!==previousDocumentId&&first.shown?`${first.documentId}:${first.shown}`:'';
 
       if(now!==seen){seen=now;since=Date.now();}
-      else if(now&&first!.readyState==='loading'&&Date.now()-since>=LOADING_STILL_MS)return {readiness:'timeout',documentId:first!.documentId,waitMs:Date.now()-started};
+      else if(now&&Date.now()-since>=LOADING_STILL_MS)return {readiness:'timeout',documentId:first!.documentId,waitMs:Date.now()-started};
 
       if(first&&first.documentId!==previousDocumentId&&first.url!=='about:blank'&&first.readyState!=='loading'){
         const second=await readCurrentDocument(tabId);
