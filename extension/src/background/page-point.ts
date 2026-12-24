@@ -1,6 +1,6 @@
 import { answerMarkdown } from "../../../shared/answer-cards.js";
 import type { PagePick, PickRect } from "../../../shared/page-pick.js";
-import { isPointAsk, PAGE_POINT_PORT, type PagePointEvent, type PointFromBackground, type PointImage, type PointTab, type PointToBackground } from "../../../shared/page-point.js";
+import { isPointAsk, PAGE_POINT_PORT, pickedUrl, type PagePointEvent, type PointFromBackground, type PointImage, type PointTab, type PointToBackground } from "../../../shared/page-point.js";
 import { tabFileKind } from "../../../shared/tab-icon.js";
 import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from "../../../shared/protocol.js";
 import type { ReadingTranscript } from "../../../shared/reading.js";
@@ -89,6 +89,8 @@ export function installPagePoint(deps: Dependencies) {
 
     if (port.name !== PAGE_POINT_PORT || port.sender?.id !== chrome.runtime.id || tab?.id === undefined || port.sender.frameId !== 0) return;
     const tabId = tab.id, windowId = tab.windowId;
+    const stopped = new Set<string>();
+    let disconnected = false;
     offered.set(port, new Set());
     const context = (): PageContext => ({ tabId, title: port.sender?.tab?.title ?? tab.title ?? "", url: port.sender?.url ?? tab.url ?? "" });
 
@@ -117,6 +119,8 @@ export function installPagePoint(deps: Dependencies) {
       }
 
       if (message.type === "stop") {
+        stopped.add(message.requestId);
+        if (stopped.size > 64) stopped.delete(stopped.values().next().value!);
         if (asks.delete(message.requestId)) deps.send({ type: "page_point_cancel", requestId: message.requestId });
         for (const [conversationId, run] of runs) if (run.requestId === message.requestId) { clearTimeout(run.settle); runs.delete(conversationId); deps.stopTask(conversationId); }
 
@@ -149,6 +153,29 @@ export function installPagePoint(deps: Dependencies) {
         return;
       }
 
+      if (message.type === "open") {
+        asks.delete(message.requestId);
+        if (disconnected || stopped.has(message.requestId)) return;
+        const url = pickedUrl(ask, message.url);
+
+        if (!url) { post(port, { type: "result", requestId: message.requestId, text: "", error: "没找到可打开的网页地址。" }); return; }
+
+        try {
+          const source = await chrome.tabs.get(tabId);
+          if (disconnected || stopped.has(message.requestId)) return;
+          await chrome.tabs.create({ url, active: true, windowId: source.windowId, index: source.index + 1, openerTabId: tabId });
+        } catch {
+          post(port, { type: "result", requestId: message.requestId, text: "", error: "没能打开这个网页。" });
+
+          return;
+        }
+
+        post(port, { type: "result", requestId: message.requestId, text: `已打开 ${url}` });
+        void deps.note(conversationId, message.shown, `已打开 ${url}`, attachmentsOf(ask.picks, ask.images, tabId)).catch(error => console.warn("[page-point]", error));
+
+        return;
+      }
+
       runs.set(conversationId, { port, requestId: message.requestId, sourceTabId: tabId, windowId, saw: false, deliveries: [], text: "" });
 
       if (!await deps.act(conversationId, message.shown, context(), attachmentsOf(ask.picks, ask.images, tabId))) {
@@ -159,6 +186,7 @@ export function installPagePoint(deps: Dependencies) {
 
     port.onMessage.addListener((message: PointToBackground) => { void receive(message).catch(error => console.warn("[page-point]", error)); });
     port.onDisconnect.addListener(() => {
+      disconnected = true;
       offered.delete(port);
       for (const [requestId, owner] of asks) if (owner === port) { asks.delete(requestId); deps.send({ type: "page_point_cancel", requestId }); }
       for (const [conversationId, run] of runs) if (run.port === port) { clearTimeout(run.settle); runs.delete(conversationId); }
