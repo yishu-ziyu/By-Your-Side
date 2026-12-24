@@ -79,13 +79,14 @@ export interface PdfRead {
   note?: string;
 }
 
-export async function readPdf(bytes: Uint8Array, onProgress: (fraction: number) => void): Promise<PdfRead> {
+export function pdfAssets() {
   GlobalWorkerOptions.workerSrc ||= chrome.runtime.getURL("pdf.worker.mjs");
-  const task = getDocument({
-    data: bytes,
-    cMapUrl: chrome.runtime.getURL("pdfjs/cmaps/"), cMapPacked: true,
-    standardFontDataUrl: chrome.runtime.getURL("pdfjs/standard_fonts/"),
-  });
+
+  return { cMapUrl: chrome.runtime.getURL("pdfjs/cmaps/"), cMapPacked: true, standardFontDataUrl: chrome.runtime.getURL("pdfjs/standard_fonts/") };
+}
+
+export async function readPdf(bytes: Uint8Array, onProgress: (fraction: number) => void): Promise<PdfRead> {
+  const task = getDocument({ data: bytes, ...pdfAssets() });
   let password: number | null = null;
   task.onPassword = (_update: unknown, reason: number) => {
     password = reason;

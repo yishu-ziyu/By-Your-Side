@@ -3,6 +3,7 @@ import { FILE_BYTES_KEEP_MAX, FILE_READ_MAX_BYTES, FILE_TEXT_MAX, type FileAttac
 import { OfficeError, readDocx, readPptx, readXlsx } from "./ooxml.js";
 import { PdfError, readPdf } from "./pdf.js";
 import { cleanText, decodeText, htmlText } from "./text.js";
+export { pdfTabText } from "./pdf-tab.js";
 import { ZipError, ZipReader } from "./zip.js";
 import { readableFormat, unsupportedReason } from "./formats.js";
 
