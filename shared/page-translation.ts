@@ -15,6 +15,7 @@ export interface TranslationReceipt {
   mode: TranslationMode;
   fontSize: number | null;
   fontFamily?: TranslationFont;
+  color?: string;
   translated: number;
   remaining: number;
   unsupported: number;
@@ -38,6 +39,7 @@ export interface TranslationCommand {
   mode?: TranslationMode;
   fontSize?: number;
   fontFamily?: TranslationFont;
+  color?: string;
   translations?: TranslationSegment[];
   delayMs?: number;
   exclude?: string[];
@@ -52,6 +54,7 @@ export interface TranslationRequest {
   mode?: TranslationMode;
   fontSize?: number;
   fontFamily?: TranslationFont;
+  color?: string;
   document?: string;
 }
 
@@ -65,6 +68,8 @@ export function validateTranslationCommand(p: TranslationCommand): void {
   if (p.fontSize !== undefined && (!Number.isFinite(p.fontSize) || p.fontSize < 10 || p.fontSize > 48)) throw new Error('译文字号范围为 10–48 像素');
 
   if (p.fontFamily !== undefined && !['original', 'songti'].includes(p.fontFamily)) throw new Error('无效的译文字体');
+
+  if (p.color !== undefined && (typeof p.color !== 'string' || !p.color || p.color.length > 40)) throw new Error('无效的译文颜色');
 
   if (p.document !== undefined && (typeof p.document !== 'string' || p.document.length > 100)) throw new Error('无效的文档身份');
 
@@ -83,6 +88,7 @@ export interface TranslationDisplayState {
   document: string;
   mode: TranslationMode;
   fontFamily: TranslationFont;
+  color: string;
   translated: number;
   displayValid: boolean;
 }
