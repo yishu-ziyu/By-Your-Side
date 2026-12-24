@@ -455,7 +455,7 @@ export class AttachmentsManager {
       } catch (error) {
         if (generation !== this.generation) return;
         this.removeItem(id, scope);
-        this.onError?.(plainError(error, "这个文件没有加上，请再试一次。"));
+        this.onError?.(error instanceof Error && error.name === "FileReadError" ? error.message : plainError(error, `${file.name} 没有加上，请再试一次。`));
       }
     })();
 
