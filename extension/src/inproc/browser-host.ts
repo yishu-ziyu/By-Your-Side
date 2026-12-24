@@ -3,7 +3,7 @@ import { createConversationRuntime, GptLiveSession, LearnedOperationStore, Memor
 import type { SessionLogPort } from "@sideagent/agent/browser-core";
 import { BrowserSemanticMemory } from "./semantic-memory.js";
 import { HOST_VERSION, PROTOCOL_VERSION, STORAGE_SCHEMA_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
-import { describeModelError } from "../../../shared/user-facing.js";
+import { NO_MODEL_TEXT, describeModelError } from "../../../shared/user-facing.js";
 import type { TaskActionRequest, TaskReceipt } from "../../../shared/task-actions.js";
 import { PROBE_TIMEOUT_MS, probeModel, type createModelRuntime, type ModelRuntime } from "./model-runtime.js";
 import { GPT_LIVE_MODEL } from "../../../shared/voice.js";
@@ -91,7 +91,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
   async function ensureCore(): Promise<HostCore> {
     if (runtime.phase === "ready") return runtime.core;
 
-    if (!selected) throw new Error("还没有连接模型。打开「更多 → 模型与语音」，选一个服务商。");
+    if (!selected) throw new Error(NO_MODEL_TEXT);
 
     if (runtime.phase === "starting") return runtime.pending;
 
@@ -227,7 +227,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
     if (message.type === "task_action") {
       const request: TaskActionRequest = message.request;
-      const detail = "还没有连接模型。打开「更多 → 模型与语音」，选一个服务商。";
+      const detail = NO_MODEL_TEXT;
 
       const receipt: TaskReceipt = {
         requestId: request.requestId, conversationId: request.conversationId, source: request.source,

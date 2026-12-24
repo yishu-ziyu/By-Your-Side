@@ -1,4 +1,4 @@
-import type { PageTransformAction } from "../../../shared/page-phase2.js";
+import type { PageTransformAction } from "../../../shared/page-assist.js";
 import { cssPathOf } from "../shared/css-path.js";
 
 interface UndoRecord {

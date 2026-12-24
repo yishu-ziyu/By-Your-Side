@@ -1,4 +1,4 @@
-import type { PageTransformAction, SelectorFieldSpec } from "./page-phase2.js";
+import type { PageTransformAction, SelectorFieldSpec } from "./page-assist.js";
 
 export type FastActionPayload =
   | { kind: "page_transform"; actions: PageTransformAction[] }

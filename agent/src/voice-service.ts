@@ -3,9 +3,6 @@ import { projectTaskView } from '../../shared/task-view.js';
 import { RealtimeVoiceSession, type RealtimeVoiceDependencies } from './realtime-voice-session.js';
 import { isLeadSession } from '../../shared/protocol.js';
 import { aboutTask, queuedEndSpeech, taskName } from './voice-receipt.js';
-import { readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { ServerMessage } from "../../shared/protocol.js";
 import { DEFAULT_STEP_VOICE, parseVoicePersona, STEP_VOICES, voicePersonaText, type TaskProgressSnapshot, type UserDelivery, type UserDeliveryStream, type VoiceClientMessage, type VoiceRouteContext, type VoiceTarget } from "../../shared/voice.js";
 
@@ -17,34 +14,6 @@ type VoiceSession = Pick<RealtimeVoiceSession, 'start' | 'command' | 'close' | '
 };
 type PendingVoiceDelivery = { delivery: UserDelivery; owner: string; notify?: true };
 type ReconnectTicket = { voiceId: string; conversationId: string; startedAt: number; endedAt: number; pending: Map<string, PendingVoiceDelivery> };
-
-async function readStepVoiceKey(): Promise<string> {
-  const environment = process.env.STEPFUN_API_KEY?.trim();
-
-  if (environment) {
-    return environment;
-  }
-
-  const file = join(homedir(), ".sideagent", "stepfun-api.key");
-
-  try {
-    const info = await stat(file);
-
-    if (info.mode & 0o077) {
-      throw new Error("permissions");
-    }
-
-    const key = (await readFile(file, "utf8")).trim();
-
-    if (key) {
-      return key;
-    }
-  }
-  catch {
-  }
-
-  throw new Error("请先配置本机 StepFun 开放平台 API Key，再重试。");
-}
 
 function hasUnresolvedObstacle(snapshot: TaskProgressSnapshot): boolean {
   return projectTaskView(snapshot).outstanding.some(item => item.status === 'unknown' || item.status === 'blocked');
@@ -92,7 +61,7 @@ export class VoiceService {
     boundTasks: Set<string>;
     terminalTasks: Set<string>;
   } | null = null;
-  constructor(private readonly snapshot: (id: string) => TaskProgressSnapshot | null, private readonly emit: (msg: ServerMessage) => void, private readonly getKey = readStepVoiceKey, private readonly createSession = (deps: RealtimeVoiceDependencies): VoiceSession => new RealtimeVoiceSession(deps), private readonly route?: (id: string, text: string, startedAt: number | null, stillCurrent: () => boolean, context: VoiceRouteContext) => ReturnType<NonNullable<RealtimeVoiceDependencies["route"]>>, private readonly diagnostic?: RealtimeVoiceDependencies["diagnostic"], private readonly targets?: () => VoiceTarget[], private readonly onPlayback?: (conversationId: string, deliveryId: string, status: "speaking" | "played") => void, private readonly relatedTask: (origin: string, target: string) => boolean = () => false, private readonly readPage?: (conversationId: string, input: import('../../shared/voice.js').VoiceInputContext) => Promise<unknown>, private readonly dispatchTask?: RealtimeVoiceDependencies['dispatchTask'], private readonly browserTool?: (id: string, ...args: Parameters<NonNullable<RealtimeVoiceDependencies['browserTool']>>) => Promise<unknown>) {
+  constructor(private readonly snapshot: (id: string) => TaskProgressSnapshot | null, private readonly emit: (msg: ServerMessage) => void, private readonly getKey: () => Promise<string>, private readonly createSession = (deps: RealtimeVoiceDependencies): VoiceSession => new RealtimeVoiceSession(deps), private readonly route?: (id: string, text: string, startedAt: number | null, stillCurrent: () => boolean, context: VoiceRouteContext) => ReturnType<NonNullable<RealtimeVoiceDependencies["route"]>>, private readonly diagnostic?: RealtimeVoiceDependencies["diagnostic"], private readonly targets?: () => VoiceTarget[], private readonly onPlayback?: (conversationId: string, deliveryId: string, status: "speaking" | "played") => void, private readonly relatedTask: (origin: string, target: string) => boolean = () => false, private readonly readPage?: (conversationId: string, input: import('../../shared/voice.js').VoiceInputContext) => Promise<unknown>, private readonly dispatchTask?: RealtimeVoiceDependencies['dispatchTask'], private readonly browserTool?: (id: string, ...args: Parameters<NonNullable<RealtimeVoiceDependencies['browserTool']>>) => Promise<unknown>) {
   }
   async handle(conversationId: string, message: VoiceClientMessage): Promise<void> {
     if (message.command.kind === "start") {

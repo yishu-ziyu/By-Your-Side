@@ -14,7 +14,6 @@ import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
 import {answerSpeech} from '../../shared/answer-cards.js';
 import { ReadingRequests } from "./reading.js";
 import { PagePointRequests } from "./page-point.js";
-import {join} from "node:path";
 import { isHostDirectCallId } from "./host-direct-call.js";
 import type { UserInputOptions } from "./session.js";
 import {VoicePlanStore,type VoicePlanStep,type VoiceProposal} from "./voice-plan-store.js";
@@ -375,8 +374,8 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
     private readonly store?: ConversationPersistence,
     private readonly memoryStore?: MemoryStore,
     readonly dispatcher = new TaskDispatcher(),
-  ) {this.inputDispatcher=new TaskDispatcher(dispatcher.store);this.controls=new TaskControlBroker(emit);this.voicePlans=new VoicePlanStore(dispatcher.store.directory?join(dispatcher.store.directory,"voice-plans"):undefined);
-    this.taskQueue=new TaskQueue({directory:dispatcher.store.directory?join(dispatcher.store.directory,'requirements'):undefined,persist:dispatcher.store.directory?undefined:store?.taskQueue,maxRunning:2,maxWaiting:8,
+  ) {this.inputDispatcher=new TaskDispatcher(dispatcher.store);this.controls=new TaskControlBroker(emit);this.voicePlans=new VoicePlanStore();
+    this.taskQueue=new TaskQueue({persist:store?.taskQueue,maxRunning:2,maxWaiting:8,
       enabled:()=>this.connected,
       running:()=>this.runningTasks(),
       blocked:request=>request.context?.tabId!==undefined&&[...this.taskPages].some(([id,tab])=>tab===request.context!.tabId&&(this.pendingStarts.has(id)||['running','paused'].includes(this.getTaskProgress(id)?.state??''))),

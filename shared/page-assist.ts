@@ -21,7 +21,7 @@ export interface SelectorFieldSpec {
   selector: string;
 }
 
-export type Phase2ContentMessage =
+export type PageAssistMessage =
   | { type: "bys_page_skim"; points: SkimPoint[] }
   | { type: "bys_page_skim_clear" }
   | { type: "bys_interactive_guide_start"; steps: GuideStepSpec[] }

@@ -110,17 +110,17 @@ export class TabControl {
   }
 
   async takeTab(tabId?: number, userNamedThisPage = false): Promise<{ tabId: number; pausedTask?: string }> {
-    const info = await this.rpc.call("worker_tabs", tabId != null ? { action: "inspect", tabId } : { action: "inspect" }) as { tabId: number; workers: string[]; owned?: boolean; conversationId?: string | null; foreign?: boolean; members?: string[] };
+    const info = await this.rpc.call("tab_ownership", tabId != null ? { action: "inspect", tabId } : { action: "inspect" }) as { tabId: number; owned?: boolean; conversationId?: string | null; foreign?: boolean; members?: string[] };
 
     let pausedTask: string | undefined;
 
     if (info.foreign) {
       if (!this.coordinateTab) throw new Error("页面协调器尚未就绪，请重连后再试");
-      pausedTask = (await this.coordinateTab(info.conversationId!, info.members ?? info.workers, userNamedThisPage)).pausedTask;
+      pausedTask = (await this.coordinateTab(info.conversationId!, info.members ?? [], userNamedThisPage)).pausedTask;
     }
 
     if (info.owned !== false || info.conversationId !== undefined) {
-      await this.rpc.call("worker_tabs", info.conversationId !== undefined ? { action: "claim", tabId: info.tabId, expectedConversationId: info.conversationId, ...(pausedTask !== undefined ? { overrideUserHold: true } : {}) } : { action: "claim", tabId: info.tabId });
+      await this.rpc.call("tab_ownership", info.conversationId !== undefined ? { action: "claim", tabId: info.tabId, expectedConversationId: info.conversationId, ...(pausedTask !== undefined ? { overrideUserHold: true } : {}) } : { action: "claim", tabId: info.tabId });
     }
 
     return { tabId: info.tabId, ...(pausedTask !== undefined ? { pausedTask } : {}) };
@@ -142,7 +142,7 @@ export class TabControl {
 
     type TabInfo = { tabId: number; foreign?: boolean; conversationId?: string | null };
 
-    const inspect = () => this.rpc.call("worker_tabs", tabId != null ? { action: "inspect", tabId } : { action: "inspect", orActive: true }) as Promise<TabInfo>;
+    const inspect = () => this.rpc.call("tab_ownership", tabId != null ? { action: "inspect", tabId } : { action: "inspect", orActive: true }) as Promise<TabInfo>;
     let info: TabInfo;
 
     try { info = await inspect(); } catch { return false; }
@@ -154,7 +154,7 @@ export class TabControl {
     if (!this.ownerIdle(info.conversationId)) return false;
 
     try {
-      await this.rpc.call("worker_tabs", { action: "claim", tabId: info.tabId, expectedConversationId: info.conversationId });
+      await this.rpc.call("tab_ownership", { action: "claim", tabId: info.tabId, expectedConversationId: info.conversationId });
     } catch {
       return inspect().then(now => now.foreign === false && !!now.conversationId, () => false);
     }

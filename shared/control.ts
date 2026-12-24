@@ -998,10 +998,6 @@ export class TeamControl {
     return this.view()!;
   }
 
-  tryAddMember(_member: ActiveMemberInput): boolean {
-    return false;
-  }
-
   beginDrain(): TeamView {
     if (!this.frozen || this.frozen.phase === "aborted") {
       throw new Error("no frozen team");

@@ -48,7 +48,7 @@ interface ProgramOptions {
   renderImage?(params: RenderImageParams): RenderedImageReceipt | Promise<RenderedImageReceipt>;
 }
 
-const NOT_IN_PROGRAMS = new Set<string>(["worker_tabs", "guide_step", "page_text"]);
+const NOT_IN_PROGRAMS = new Set<string>(["tab_ownership", "guide_step", "page_text"]);
 
 const RPC_ALIASES: Record<string, string> = Object.fromEntries(TOOL_NAMES
   .filter(name => name.includes("_") && !NOT_IN_PROGRAMS.has(name))

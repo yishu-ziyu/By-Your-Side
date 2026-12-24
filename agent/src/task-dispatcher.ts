@@ -1,7 +1,4 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { isTaskReceipt, type TaskActionRequest, type TaskReceipt } from '../../shared/task-actions.js';
 import { canonicalValue } from './canonical-value.js';
 
@@ -26,166 +23,34 @@ export class TaskReceiptError extends Error {
 }
 
 class TaskReceiptStore {
-  private readonly memory = new Map<string, RecordEntry>();
-  private indexMem: Record<string, string[]> | null = null;
-  private readonly membership = new Map<string, Set<string>>();
-  private indexDirty = false;
-  private indexRecovery: "unneeded" | "scan_pending" | "scanned" = "unneeded";
-  private readonly loadedConversations = new Set<string>();
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  constructor(readonly directory?: string) { if (directory) mkdirSync(directory,{recursive:true,mode:0o700}); }
-  private file(key: string): string { return join(this.directory!, `${hash(key)}.json`); }
-  private remember(key: string, record: RecordEntry): void {
-    this.memory.set(key, record);
-    this.addKey(record.receipt.conversationId, key);
+  private readonly records = new Map<string, RecordEntry>();
+  private readonly keysByConversation = new Map<string, Set<string>>();
 
-    if (record.receipt.originConversationId) this.addKey(record.receipt.originConversationId, key);
+  save(key: string, record: RecordEntry): void {
+    this.records.set(key, record);
+    this.index(record.receipt.conversationId, key);
+
+    if (record.receipt.originConversationId) this.index(record.receipt.originConversationId, key);
   }
-  read(key: string): RecordEntry | undefined {
-    const cached = this.memory.get(key);
-
-    if (cached) return cached;
-
-    if (!this.directory) return;
-
-    try {
-      const record = JSON.parse(readFileSync(this.file(key),'utf8')) as RecordEntry;
-
-      if (typeof record.fingerprint !== 'string' || typeof record.pending !== 'boolean' || !isTaskReceipt(record.receipt)) throw new Error('Invalid task receipt');
-      this.remember(key, record);
-
-      return record;
-    } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-  }
-  claim(key: string, record: RecordEntry): boolean {
-    if (!this.directory) {
-      if (this.memory.has(key)) return false;
-      this.remember(key, record);
-
-      return true;
-    }
-
-    try {
-      writeFileSync(this.file(key),JSON.stringify(record),{flag:'wx',mode:0o600});
-      this.remember(key, record);
-      this.scheduleFlush();
-
-      return true;
-    }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
-  }
-  finish(key: string, record: RecordEntry): void {
-    this.remember(key, record);
-
-    if (!this.directory) return;
-    const file = this.file(key), staged = `${file}.${randomUUID()}.tmp`;
-
-    try { writeFileSync(staged,JSON.stringify(record),{mode:0o600});renameSync(staged,file); this.scheduleFlush(); }
-    finally { rmSync(staged,{force:true}); }
-  }
-  sync(): void {
-    if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null; }
-
-    this.flushIndex();
-  }
-  private indexPath(): string { return join(this.directory!, "_index.json"); }
-  private loadIndex(): Record<string, string[]> {
-    if (this.indexMem) return this.indexMem;
-
-    try { this.indexMem = JSON.parse(readFileSync(this.indexPath(), "utf8")) as Record<string, string[]>; }
-    catch { this.indexMem = {}; this.indexRecovery = "scan_pending"; }
-
-    this.membership.clear();
-
-    for (const [id, keys] of Object.entries(this.indexMem)) this.membership.set(id, new Set(keys));
-
-    return this.indexMem;
-  }
-  private flushIndex(): void {
-    if (!this.directory || !this.indexDirty || !this.indexMem) return;
-    const staged = `${this.indexPath()}.${randomUUID()}.tmp`;
-
-    try { writeFileSync(staged, JSON.stringify(this.indexMem), { mode: 0o600 }); renameSync(staged, this.indexPath()); this.indexDirty = false; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    finally { rmSync(staged, { force: true }); }
-  }
-  private addKey(conversationId: string, key: string): void {
-    if (this.directory) this.loadIndex();
-    else this.indexMem ??= {};
-    const index = this.indexMem!;
-    const list = index[conversationId] ?? (index[conversationId] = []);
-    let set = this.membership.get(conversationId);
-
-    if (!set) { set = new Set(list); this.membership.set(conversationId, set); }
-
-    if (set.has(key)) return;
-    set.add(key);
-    list.push(key);
-    this.indexDirty = true;
-  }
-  private scheduleFlush(): void {
-    if (!this.directory || this.flushTimer) return;
-    this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flushIndex(); }, 250);
-    this.flushTimer.unref?.();
-  }
-  private hydrateConversation(conversationId: string): void {
-    if (this.loadedConversations.has(conversationId)) return;
-    this.loadedConversations.add(conversationId);
-
-    if (!this.directory) return;
-    const keys = this.loadIndex()[conversationId] ?? [];
-
-    if (keys.length === 0 && this.indexRecovery === "scan_pending") {
-      this.indexRecovery = "scanned";
-
-      for (const name of readdirSync(this.directory).filter((f) => f.endsWith(".json") && !f.startsWith("_"))) {
-        try {
-          const record = JSON.parse(readFileSync(join(this.directory, name), "utf8")) as RecordEntry;
-
-          if (typeof record.fingerprint === "string" && typeof record.pending === "boolean" && isTaskReceipt(record.receipt)) {
-            this.remember(`${record.receipt.conversationId}:${record.receipt.requestId}`, record);
-          }
-        } catch {  }
-      }
-
-      return;
-    }
-
-    for (const key of keys.slice(-5000)) {
-      if (this.memory.has(key)) continue;
-
-      try { this.read(key); } catch {  }
-    }
+  read(key: string): RecordEntry | undefined { return this.records.get(key); }
+  private index(conversationId: string, key: string): void {
+    const keys = this.keysByConversation.get(conversationId) ?? new Set<string>();
+    keys.add(key);
+    this.keysByConversation.set(conversationId, keys);
   }
   list(conversationId: string): TaskReceipt[] {
-    this.hydrateConversation(conversationId);
-    const keys = (this.indexMem?.[conversationId] ?? []).slice(-5000);
-
-    const records = keys.length > 0
-      ? keys.map((key) => this.memory.get(key)).filter((r): r is RecordEntry => !!r)
-      : [...this.memory.values()].filter((r) => r.receipt.conversationId===conversationId||r.receipt.originConversationId===conversationId);
-
-    return records.filter(r => !r.internal && isTaskReceipt(r.receipt))
-      .map(r=>this.receipt(r)).sort((a,b)=>a.updatedAt-b.updatedAt).slice(-5000);
+    return [...(this.keysByConversation.get(conversationId) ?? [])].slice(-5000)
+      .flatMap(key => this.records.get(key) ?? [])
+      .filter(r => !r.internal && isTaskReceipt(r.receipt))
+      .map(r => this.receipt(r)).sort((a, b) => a.updatedAt - b.updatedAt);
   }
   receipt(record: RecordEntry): TaskReceipt {
     return record.pending ? {...record.receipt,status:'unknown',message:'这条请求的执行结果尚无法确认；不会自动重做。'} : {...record.receipt};
   }
-  isInternal(receipt: TaskReceipt): boolean { return this.memory.get(keyOf(receipt))?.internal === true; }
+  isInternal(receipt: TaskReceipt): boolean { return this.records.get(keyOf(receipt))?.internal === true; }
   clear(): void {
-    if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null; }
-    this.memory.clear();
-    this.indexMem = {};
-    this.membership.clear();
-    this.indexDirty = false;
-    this.indexRecovery = "scanned";
-    this.loadedConversations.clear();
-
-    if (!this.directory) return;
-
-    for (const name of readdirSync(this.directory)) {
-      if (name.endsWith(".json") || name.endsWith(".tmp")) rmSync(join(this.directory, name), { force: true });
-    }
+    this.records.clear();
+    this.keysByConversation.clear();
   }
 }
 
@@ -222,24 +87,10 @@ return value?this.store.receipt(value):undefined;
 
     const promise=prior.catch(()=>{}).then(async()=>{
       const record:RecordEntry={fingerprint,pending:true,receipt:base,...(options?.internal?{internal:true}: {})};
-      let existing:RecordEntry|undefined;
-
-      try { existing=this.store.read(key); }
-      catch { return {...base,status:'unknown' as const,message:'已有请求记录无法读取，执行结果尚无法确认；不会自动重做。'}; }
+      const existing=this.store.read(key);
 
       if(existing)return existing.fingerprint===fingerprint?this.store.receipt(existing):conflict();
-
-      try {
-        if(!this.store.claim(key,record)) {
-          let raced:RecordEntry|undefined;
-
-          try { raced=this.store.read(key); } catch { return {...base,status:'unknown' as const,message:'已有请求记录无法读取；不会自动重做。'}; }
-
-          if(!raced)return {...base,status:'unknown' as const,message:'请求记录状态发生变化；不会自动重做。'};
-
-          return raced.fingerprint===fingerprint?this.store.receipt(raced):conflict();
-        }
-      } catch { return {...base,status:'rejected' as const,message:'无法保存请求记录，操作未执行。'}; }
+      this.store.save(key,record);
 
       let receipt:TaskReceipt;
 
@@ -251,8 +102,7 @@ return value?this.store.receipt(value):undefined;
         if (error.allowNewConversation) receipt.newConversationRequest = structuredClone(request);
       } }
 
-      try { this.store.finish(key,{...record,pending:false,receipt}); }
-      catch { return {...receipt,status:'unknown' as const,message:'请求结果未能保存，执行情况尚无法确认；不会自动重做。'}; }
+      this.store.save(key,{...record,pending:false,receipt});
 
       return receipt;
     });

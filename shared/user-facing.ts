@@ -1,6 +1,8 @@
 import { describeTimeout } from "./timeouts.js";
 import type { ModelConnectionIdentity } from "./protocol.js";
 
+export const NO_MODEL_TEXT = "还没有连接模型。打开「更多 → 模型与语音」，选一个服务商。";
+
 const TOOL_ACTIONS = new Map<string, string>(Object.entries({
   tabs: "查看标签页", list_tabs: "查看标签页", get_active_tab: "确认当前页面", open_tab: "打开标签页", switch_tab: "切换标签页", close_tab: "关闭标签页",
   navigate: "打开页面", snapshot: "读取页面", screenshot: "查看页面截图", read_page: "读取页面", read_element: "读取页面内容", read_elements: "读取页面内容",
@@ -13,7 +15,7 @@ const TOOL_ACTIONS = new Map<string, string>(Object.entries({
   js: "检查页面", cdp: "调用浏览器", mark: "标注页面", clear_marks: "清除标注", page_skim: "在原页标重点", page_transform: "整理页面", guide_step: "在网页上教你", ask_user_to_point: "等你在页面上点选", fetch: "读取网页数据",
   browser_request: "发送网络请求", artifacts: "生成文件", saveFile: "保存文件", renderImage: "渲染图片", remember_user_preference: "记住偏好", user_memory: "查看记忆",
   spawn_worker: "安排助手", list_workers: "查看助手", stop_worker: "让助手暂停", post: "发送消息", await_message: "等待助手结果", share_tab: "安排同页协作",
-  take_tab: "接手页面", worker_tabs: "调整页面归属", task_goals: "核对目标", task_status: "核对进度", record_task_results: "整理剩余步骤",
+  take_tab: "接手页面", tab_ownership: "调整页面归属", worker_tabs: "调整页面归属", task_goals: "核对目标", task_status: "核对进度", record_task_results: "整理剩余步骤",
   resolve_unknown_result: "核对结果", send_user_message: "整理回答",
 }));
 

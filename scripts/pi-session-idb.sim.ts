@@ -300,3 +300,18 @@ test("BrowserAgentSession.persistTaskResults deduplicates identical in-flight ch
   assert.equal(checkpointWrites, 1, "首个检查点尚在落盘时重复传入等价快照只应写入 1 次");
   session.dispose();
 });
+
+test("没有可用模型时，提示用户去设置里连接，不叫人运行命令或重启已经不存在的进程", async () => {
+  const { BrowserAgentSession } = await loadBundledModule<typeof import("../agent/src/session.js")>("agent/src/session.ts");
+  const shown: string[] = [];
+  const session = await BrowserAgentSession.create({} as never, {
+    emit: (event) => { if (event.kind === "error") shown.push(event.message); },
+    setStatus: () => {},
+  });
+
+  session.sendUserMessage("帮我总结这页");
+
+  assert.equal(shown.length, 1);
+  assert.match(shown[0]!, /模型与语音/);
+  assert.doesNotMatch(shown[0]!, /npx|API_KEY|login|进程|初始化错误/);
+});

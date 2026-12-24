@@ -1,4 +1,4 @@
-import type { GuideStepSpec } from "../../../shared/page-phase2.js";
+import type { GuideStepSpec } from "../../../shared/page-assist.js";
 import { createGuideCanvas, GUIDE_CANVAS_STYLES, type GuideCanvas } from "./guide-canvas.js";
 
 const GUIDE_HOST_ATTR = "data-sideagent-interactive-guide";

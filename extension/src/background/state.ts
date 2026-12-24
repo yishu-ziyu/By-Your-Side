@@ -346,31 +346,6 @@ function assertResourceAccess(resource: TabResource | undefined, key: string): v
   throw new TabAccessDeniedError("标签页未向当前成员共享，请由父 Agent 分配页面");
 }
 
-export async function reclaimWorkerTabs(leadKey: string, workerKey: string): Promise<number[]> {
-  const lead = parseExecutionKey(leadKey);
-
-  if (!isLeadSession(lead.sessionId) || parseExecutionKey(workerKey).conversationId !== lead.conversationId) throw new Error("不能把页面交给另一个会话");
-
-  return mutateState(async () => {
-    let map = await loadMap();
-    const resources = { ...syncMissingResources(map, await loadResources()) };
-
-    const tabIds: number[] = [];
-
-    for (const [id, resource] of Object.entries(resources)) {
-      if (resource.conversationId !== lead.conversationId || !resource.collaborators.includes(workerKey)) continue;
-      const collaborators = [...new Set([leadKey, ...resource.collaborators.filter(k => k !== workerKey)])];
-      resources[id] = { ...resource, collaborators, mode: collaborators.length === 1 ? "exclusive" : "shared" };
-      tabIds.push(resource.tabId);
-    }
-
-    map = applyTabBinding(map, workerKey, null);
-    await persist(map, resources);
-
-    return tabIds;
-  });
-}
-
 export async function setWorkingTab(id: number | null, key: string = LEAD_SESSION_ID): Promise<void> {
   await mutateState(async () => {
     const normalized = keyOf(key);
@@ -393,7 +368,7 @@ export async function setWorkingTab(id: number | null, key: string = LEAD_SESSIO
 }
 
 export async function guardToolAccess(name: string, key: string, explicitTabId?: number): Promise<void> {
-  if (name === "worker_tabs" || name === "list_tabs" || name === "get_active_tab") return;
+  if (name === "tab_ownership" || name === "list_tabs" || name === "get_active_tab") return;
 
   if (isLeadSession(parseExecutionKey(key).sessionId) && ["snapshot", "page_text", "read_element", "read_elements"].includes(name)) return;
   const normalized = keyOf(key);

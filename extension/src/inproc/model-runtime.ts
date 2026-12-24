@@ -13,7 +13,7 @@ import { openaiCodexOAuth } from "@earendil-works/pi-ai/auth/oauth/openai-codex"
 import { xaiOAuth } from "@earendil-works/pi-ai/auth/oauth/xai";
 import type { ModelPort, ModelPortObserver } from "@sideagent/agent/browser-core";
 import { isTransientModelError, retryWhenBusy } from "../../../shared/provider-busy.js";
-import { isProviderBusyError } from "../../../shared/user-facing.js";
+import { NO_MODEL_TEXT, isProviderBusyError } from "../../../shared/user-facing.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
 import { gatedCall, gatedStream, ProviderGate, type QueuePurpose } from "./provider-gate.js";
@@ -329,7 +329,7 @@ export function createModelRuntime(persist: (providerId: string, credential: Cre
   const sessionId = crypto.randomUUID();
 
   function resolveModel(config: InprocModelConfig | null): Model<Api> {
-    if (!config?.provider || !config.modelId) throw new Error("还没有连接模型。打开「更多 → 模型与语音」，选一个服务商。");
+    if (!config?.provider || !config.modelId) throw new Error(NO_MODEL_TEXT);
 
     if (config.provider === CUSTOM_PROVIDER_ID) {
       if (!config.baseUrl) throw new Error("自定义服务缺少地址：在「模型与语音」里填写。");

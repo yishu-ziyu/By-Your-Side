@@ -97,7 +97,7 @@ test("readToolCalls parses raw and fenced JSON arrays and rejects disallowed too
 
 test("streamThrough preserves progress past 15s without hedging and still fails on real stall", async (t) => {
   const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
-  const { streamThrough } = await import("../agent/src/pi-agent-loop.js");
+  const { streamThrough } = await import("../agent/src/model-stream.js");
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const fakeModel = { id: "g4", name: "G4", api: "antigravity-acp", provider: "antigravity", baseUrl: "", reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<"antigravity-acp">;
 

@@ -9,7 +9,7 @@ import type { ModelRequestObservation } from "./model-request-trace.js";
 import type { PiSessionPersistence } from "./pi-session-persistence.js";
 import { MODEL_FIRST_EVENT_MS, MODEL_HEDGE_MS, MODEL_STALL_AFTER_START_MS, MODEL_STALL_MID_STREAM_MS, MODEL_STREAM_PROGRESS } from "../../shared/timeouts.js";
 
-export interface PiAgentLoopOptions {
+export interface AgentLoopOptions {
   models: ModelPort;
   model: Model<Api>;
   tools: readonly ToolDefinition[];

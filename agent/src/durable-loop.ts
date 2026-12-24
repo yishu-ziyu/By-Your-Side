@@ -15,7 +15,7 @@ import { RunNotStarted, type AgentLoop, type HistoryMessage } from "./agent-loop
 import { ExtensionHost, OBSERVED_EVENTS, type HookArgs, type HookMessage } from "./extension-host.js";
 import type { ModelRequestObservation } from "./model-request-trace.js";
 import { ContextFit, RUN_CONTEXT_HEADER } from "./context-fit.js";
-import { streamThrough, type PiAgentLoopOptions } from "./pi-agent-loop.js";
+import { streamThrough, type AgentLoopOptions } from "./model-stream.js";
 import type { PiSessionPersistence } from "./pi-session-persistence.js";
 import { composeSystemPrompt } from "./system-prompt.js";
 
@@ -34,7 +34,7 @@ const PROMPT_WARM_TEXT = "Reply with OK.";
 const PROMPT_WARM_TIMEOUT_MS = 15_000;
 const RETRY_MARK = " (network error)";
 
-interface DurableLoopOptions extends PiAgentLoopOptions {
+interface DurableLoopOptions extends AgentLoopOptions {
   repairingGoal?: () => boolean;
   inRunContinuation?: () => boolean;
   openStorage?: (conversationId: string) => Promise<Storage>;
