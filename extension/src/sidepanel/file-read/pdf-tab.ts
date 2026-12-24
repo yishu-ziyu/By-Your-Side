@@ -20,7 +20,7 @@ async function openPdf(documentId: string, url: string): Promise<PDFDocumentProx
   const source = size > 0 ? { url: new URL(url) } : { data: await downloadCapped(url) };
   const task = getDocument({ ...source, ...pdfAssets(), disableAutoFetch: true, disableStream: true, withCredentials: true });
   open.set(documentId, task);
-  task.promise.catch(() => open.delete(documentId));
+  task.promise.catch(() => { open.delete(documentId); void task.destroy(); });
 
   return ready(task);
 }
