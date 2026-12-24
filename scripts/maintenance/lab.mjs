@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, loadavg, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -193,9 +193,14 @@ function frozenDist() {
   }
 
   console.log(`冻结扩展：按 ${key} 构建到 ${dist}`);
-  const result = spawnSync(process.execPath, [join(repo, "extension/build.mjs")], { cwd: repo, stdio: "inherit", env: { ...process.env, SIDEAGENT_BUILD_DIST: dist } });
+  // WHY: cases started together build the same version at the same time; each builds aside and the first one done puts it in place.
+  const mine = `${dist}-${process.pid}`;
+  const built = spawnSync(process.execPath, [join(repo, "extension/build.mjs")], { cwd: repo, stdio: "inherit", env: { ...process.env, SIDEAGENT_BUILD_DIST: mine } });
 
-  if (result.status !== 0 || !existsSync(join(dist, "manifest.json"))) {
+  try { if (built.status === 0) renameSync(mine, dist); } catch {  }
+  rmSync(mine, { recursive: true, force: true });
+
+  if (!existsSync(join(dist, "manifest.json"))) {
     console.error("✗ 冻结扩展构建失败，没有开跑。");
     process.exit(1);
   }
