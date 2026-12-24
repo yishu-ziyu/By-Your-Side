@@ -52,7 +52,7 @@ try {
   await rp.evaluate(page, `location.hash = 'connections'`);
   await until(async () => await rp.evaluate(page, `location.hash === '#models' && document.querySelector('[data-settings-panel="models"] .connections-section').checkVisibility()`) || undefined, 5000, '旧连接链接并入模型页');
   await rp.screenshot(page, join(out, '01-first-use.png'));
-  assert.equal(await rp.evaluate(page, `document.querySelectorAll('[data-settings-page]').length`), 7, '设置页应有七个独立入口');
+  assert.equal(await rp.evaluate(page, `document.querySelectorAll('[data-settings-page]').length`), 8, '设置页应有八个独立入口');
   await rp.evaluate(page, `location.hash = 'voice'`);
   await until(async () => await rp.evaluate(page, `location.hash === '#voice' && document.querySelector('[data-settings-panel="voice"]').checkVisibility()`) || undefined, 5000, '语音链接进入语音页');
   await rp.evaluate(page, `location.hash = 'models'`);

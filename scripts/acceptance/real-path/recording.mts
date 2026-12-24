@@ -12,15 +12,22 @@ type ScreencastFrame = { sessionId?: string; params: { data: string; sessionId: 
 
 const REPO = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 const ROOT = join(REPO, "out", "recordings");
+// WHY: macOS search skips folders whose name ends in .noindex; it was cataloguing every frame.
+const FRAMES = "frames.noindex";
+const NORM = "norm.noindex";
 const TRACKS: Track[] = ["page", "panel"];
 const SLOW = 4;
 const SLOW_HOLD_MAX = 1.5;
 const HEIGHT_MAX = 900;
+// WHY: a 36-minute run once left 127,000 frames (5 GB) for the disk and the system search index to chew on.
+const FULL_RATE_SECONDS = Number(process.env.SIDEAGENT_RECORD_FULL_SECONDS ?? 120);
+const LONG_RUN_FPS = 2;
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 export function recordingDir(): string | null {
   if (process.env.SIDEAGENT_RECORD === "0") return null;
+  if (process.env.SIDEAGENT_RECORD !== "1" && !process.env.SIDEAGENT_RECORD_DIR) return null;
   if (process.env.SIDEAGENT_RECORD_DIR) return resolve(process.env.SIDEAGENT_RECORD_DIR);
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -45,7 +52,7 @@ function recordingsUnder(dir: string): string[] {
     return [];
   }
 
-  return entries.filter((e) => e.isDirectory() && e.name !== "frames").flatMap((e) => {
+  return entries.filter((e) => e.isDirectory() && e.name !== FRAMES && e.name !== "frames").flatMap((e) => {
     const path = join(dir, e.name);
 
     return existsSync(join(path, "recording.json")) ? [path] : recordingsUnder(path);
@@ -54,12 +61,12 @@ function recordingsUnder(dir: string): string[] {
 
 export async function startRecording(dir: string, extensionId: string, { fps }: { fps?: number } = {}) {
   for (const recording of recordingsUnder(join(REPO, "out"))) {
-    const old = join(recording, "frames");
-
-    if (existsSync(old) && Date.now() - statSync(old).mtimeMs > 3 * 86_400_000) await rm(old, { recursive: true, force: true });
+    for (const old of [FRAMES, "frames"].map((name) => join(recording, name))) {
+      if (existsSync(old) && Date.now() - statSync(old).mtimeMs > 3 * 86_400_000) await rm(old, { recursive: true, force: true });
+    }
   }
 
-  await mkdir(join(dir, "frames"), { recursive: true });
+  await mkdir(join(dir, FRAMES), { recursive: true });
   const started = Date.now() / 1000;
   await writeFile(join(dir, "recording.json"), JSON.stringify({ started }));
 
@@ -86,7 +93,7 @@ export async function startRecording(dir: string, extensionId: string, { fps }: 
       return targets;
     };
 
-    const gap = fps ? 1 / fps : 0;
+    const gapAt = (at: number) => at > FULL_RATE_SECONDS ? 1 / Math.min(fps ?? LONG_RUN_FPS, LONG_RUN_FPS) : fps ? 1 / fps : 0;
     const paced = new Map<string, { last: number; pending?: () => void; timer?: ReturnType<typeof setTimeout> }>();
     const flush = () => {
       for (const state of paced.values()) {
@@ -108,12 +115,14 @@ export async function startRecording(dir: string, extensionId: string, { fps }: 
           if (active && !active.has(source.target)) return;
 
           const file = `${String(count++).padStart(6, "0")}.jpg`;
-          await writeFile(join(dir, "frames", file), Buffer.from(message.params.data, "base64"));
+          await writeFile(join(dir, FRAMES, file), Buffer.from(message.params.data, "base64"));
           await appendFile(join(dir, "frames.jsonl"), `${JSON.stringify({ track: source.track, file, at, target: source.target.slice(0, 8) })}\n`);
         })().catch(() => {});
         writes.add(write);
         void write.then(() => writes.delete(write));
       };
+
+      const gap = gapAt(at);
 
       if (!gap || stopped) return save();
       const state = paced.get(message.sessionId!) ?? { last: -Infinity };
@@ -218,7 +227,7 @@ function jpegSize(data: Buffer): string | null {
 }
 
 async function prepare(dir: string, frames: Frame[]): Promise<Prepared[]> {
-  await rm(join(dir, "norm"), { recursive: true, force: true });
+  await rm(join(dir, NORM), { recursive: true, force: true });
   const prepared: Prepared[] = [];
 
   for (const track of TRACKS) {
@@ -228,7 +237,7 @@ async function prepare(dir: string, frames: Frame[]): Promise<Prepared[]> {
     const sizes = new Map<string, number>();
 
     for (const f of own) {
-      const size = jpegSize(await readFile(join(dir, "frames", f.file)));
+      const size = jpegSize(await readFile(join(dir, FRAMES, f.file)));
 
       if (size) sizes.set(size, (sizes.get(size) ?? 0) + 1);
     }
@@ -237,9 +246,9 @@ async function prepare(dir: string, frames: Frame[]): Promise<Prepared[]> {
 
     if (!size) continue;
     const [width, height] = size.split("x").map((n) => Number(n) & ~1);
-    const out = join("norm", track);
+    const out = join(NORM, track);
     await mkdir(join(dir, out), { recursive: true });
-    await writeFile(join(dir, out, "list.txt"), own.map((f) => `file '../../frames/${f.file}'\nduration 1`).join("\n"));
+    await writeFile(join(dir, out, "list.txt"), own.map((f) => `file '../../${FRAMES}/${f.file}'\nduration 1`).join("\n"));
     ffmpeg(dir, ["-f", "concat", "-safe", "0", "-i", join(out, "list.txt"), "-vf", `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:0:0:color=0x202124,setsar=1`, "-fps_mode", "passthrough", "-q:v", "2", "-start_number", "0", join(out, "%06d.jpg")]);
     ffmpeg(dir, ["-f", "lavfi", "-i", `color=c=black:s=${width}x${height}`, "-frames:v", "1", join(out, "black.jpg")]);
     const probe = spawnSync(`${ffmpegDir()}ffmpeg`, ["-hide_banner", "-framerate", "1", "-start_number", "0", "-i", join(out, "%06d.jpg"), "-vf", "mpdecimate,showinfo", "-f", "null", "-"], { cwd: dir, encoding: "utf8" });
@@ -329,7 +338,7 @@ export async function render(dir: string): Promise<{ run: string; slow: string; 
 
     return { run, slow, overview };
   } finally {
-    await rm(join(dir, "norm"), { recursive: true, force: true });
+    await rm(join(dir, NORM), { recursive: true, force: true });
   }
 }
 
@@ -347,7 +356,7 @@ export async function zoom(dir: string, from: number, to: number, { only, all = 
 
     return { files: await sheet(dir, shown, spread(inside, 48), name, panelOnly ? 4 : 2, panelOnly ? 2 : 4, panelOnly ? 380 : 760), total: inside.length };
   } finally {
-    await rm(join(dir, "norm"), { recursive: true, force: true });
+    await rm(join(dir, NORM), { recursive: true, force: true });
   }
 }
 

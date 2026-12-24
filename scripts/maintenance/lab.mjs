@@ -17,6 +17,12 @@ function load() {
   return loadavg()[0];
 }
 
+function noteLoad() {
+  const now = load();
+
+  if (now > LOAD_LIMIT) console.log(`⚠ 机器忙（负载 ${now.toFixed(1)}），照跑。超时先和改动前的版本对照，别直接当成改坏了；耗时数字不能和别的比。`);
+}
+
 function loadGate() {
   const now = load();
 
@@ -222,7 +228,7 @@ function cases() {
     process.exit(1);
   }
 
-  loadGate();
+  noteLoad();
   const dist = frozenDist();
   const extra = passThrough(rest.filter(arg => arg.startsWith("--")));
   const outcomes = [];
@@ -284,7 +290,7 @@ async function gallery() {
   const picked = rest.filter(arg => !arg.startsWith("--"));
   const groups = picked.length ? [["选中的用例", picked]] : GALLERY;
   const compare = option("compare") && resolve(option("compare"));
-  loadGate();
+  noteLoad();
   const dist = distOption() ?? frozenDist();
   const queue = groups.flatMap(([, names]) => names);
   const results = new Map();
