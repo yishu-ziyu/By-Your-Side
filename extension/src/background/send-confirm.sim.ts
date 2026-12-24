@@ -201,3 +201,29 @@ test("SendGuard.onCancel 立即唤醒并结束等待", async () => {
   await assert.rejects(pending, (err: unknown) => (err as { heldReason?: string })?.heldReason === "stopped");
   assert.ok(Date.now() - started < 120, "应通过 onCancel 立即唤醒而非等 150ms 轮询");
 });
+
+test("同意删除后，只有紧接着的下一次点击才免问；别的删除、别的任务照样要问", async () => {
+  mock.setExecuteImpl(async () => { throw new Error("Cannot access a chrome:// URL"); });
+  const panel = mock.openPanelPort();
+  const { guard, views } = makeGuard("task-delete");
+  const button = { kind: "delete" as const, label: "删除", dialog: false };
+  const inDialog = { ...button, dialog: true };
+  const details = async () => ({ binding: "row-1", content: "旧照片.zip" });
+  const ask = async (commit: typeof button, follows: boolean) => {
+    const seen = views.length, pending = mod.confirmCommit(9, commit, follows, guard, details);
+    for (let i = 0; i < 20 && views.length === seen; i++) await new Promise(r => setTimeout(r, 5));
+    const asked = views.length > seen;
+    if (asked) panel.answer(views.at(-1)!.id, "send");
+    assert.equal(await pending, true);
+    return asked;
+  };
+
+  assert.equal(await ask(button, await mod.takeDeleteAgreement(9, guard)), true, "第一次删除要问");
+  assert.equal(await ask(inDialog, await mod.takeDeleteAgreement(9, guard)), false, "网页自己的二次确认不再问");
+  assert.equal(await ask(inDialog, await mod.takeDeleteAgreement(9, guard)), true, "那次同意已经用掉，下一个弹窗要问");
+
+  await ask(button, false);
+  assert.equal(await mod.takeDeleteAgreement(9, makeGuard("task-other").guard), false, "别的任务用不了");
+  assert.equal(await mod.takeDeleteAgreement(9, guard), false, "中间点过别处就作废");
+  panel.close();
+});

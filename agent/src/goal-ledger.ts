@@ -49,16 +49,16 @@ export class GoalLedger {
   private readonly trail = new PageTrail();
   private wholeSource: { url: string; text: string } | null = null;
   private confirmed: readonly string[] = [];
-  private declined = false;
+  private refused: string[] = [];
 
   beginRequest(page: { tabId?: number; url?: string } | null): void {
     this.trail.begin(page);
     this.wholeSource = null;
-    this.declined = false;
+    this.refused = [];
   }
 
-  recordAnswer(declined: boolean): void {
-    this.declined = declined;
+  recordAnswer(button: string, refused: boolean): void {
+    this.refused = [...this.refused.filter(item => item !== button), ...(refused ? [button] : [])];
   }
 
   confirmGoal(requirements: readonly string[]): void {
@@ -195,7 +195,7 @@ export class GoalLedger {
       replyForm: splitAnswer(run.lastReply).some(part => "card" in part && !!part.card?.blocks.some(block => block.kind === "fields")) || undefined,
       page: page ? { ...(tabId === null ? {} : { tabId }), title: String(page.title ?? ""), url: String(page.url ?? ""), ...(page.translation ? { translation: page.translation } : {}), text: redactCredentialText(String(page.text ?? "")) } : null,
       userTookOver: run.userTookOver,
-      ...(this.declined ? { userDeclined: true } : {}),
+      refusedByUser: this.refused,
     };
   }
 }

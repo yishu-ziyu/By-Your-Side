@@ -28,7 +28,7 @@ import { cursorContext } from "../cursor-context.js";
 import { withIsolatedReadContext } from "../isolated-read-context.js";
 import { oneLine } from "../util.js";
 import { isPayLabel, isSendLabel, resolveImplicitMarkActions, sendLabelKind } from "../../shared/mark-actions.js";
-import { confirmCommit, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
+import { confirmCommit, takeDeleteAgreement, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
 import { stopBeforePay } from "../pay-stop.js";
 import { getMarkMotion } from "../mark-motion.js";
 import { parseExecutionKey } from "../tab-bindings.js";
@@ -1891,6 +1891,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       return readSendDetails(tabId, x, y);
     }).finally(() => { asking = false; });
   };
+  const followsDelete = await takeDeleteAgreement(tabId, sendGuard);
   const confirmCommitHere = async (names: readonly string[]): Promise<boolean> => {
     if (!sendGuard) return false;
     const commit = await commitAt(tabId, x, y, names, frame);
@@ -1900,7 +1901,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     const pressed = await sendTargetIdentity(tabId, x, y);
     let asking = true;
 
-    return confirmCommit(tabId, commit.kind, commit.label, commit.dialog, sendGuard, async () => {
+    return confirmCommit(tabId, commit, followsDelete, sendGuard, async () => {
       if (target && asking) [x, y] = (await resolvePointerTarget(tabId, params, beforeDispatch)).point;
       if (pressed === null || await sendTargetIdentity(tabId, x, y) !== pressed) return { binding: "unavailable", route: "click", kind: commit.kind };
 
@@ -2193,6 +2194,7 @@ async function doubleClickTarget(params: ClickParams, sessionId: string, beforeD
 
   if (payName) await stopBeforePay(tabId, payName, point[0], point[1]);
 
+  await takeDeleteAgreement(tabId, undefined);
   const commit = await commitAt(tabId, point![0], point![1], buttons, frame);
 
   if (commit) throw notExecuted(new Error(`「${commit.label}」不能双击：双击不会先问用户。这次没有点；请用 click 工具单击，扩展会先问用户。`));
@@ -3051,10 +3053,11 @@ async function keyCommit(tabId: number, space: boolean): ReturnType<typeof commi
 }
 
 async function confirmKeyCommit(tabId: number, space: boolean, sendGuard: SendGuard): Promise<boolean> {
+  const followsDelete = await takeDeleteAgreement(tabId, sendGuard);
   const commit = await keyCommit(tabId, space).catch(() => null);
 
   if (!commit) return false;
-  const confirmed = await confirmCommit(tabId, commit.kind, commit.label, commit.dialog, sendGuard, async () => {
+  const confirmed = await confirmCommit(tabId, commit, followsDelete, sendGuard, async () => {
     const now = await locateKeyButton(tabId, space).catch(() => null);
 
     return now ? readCommitDetails(tabId, now.x, now.y, commit.kind, "enter") : { binding: "unavailable", route: "enter", kind: commit.kind };

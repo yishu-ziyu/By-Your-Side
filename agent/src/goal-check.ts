@@ -30,7 +30,7 @@ export interface GoalCheckInput {
   observations?: Array<{ tool: string; text: string; earlier?: boolean }>;
   readWords?: ReadIndex;
   userTookOver?: boolean;
-  userDeclined?: boolean;
+  refusedByUser?: readonly string[];
   replyCards?: Array<{ title: string; inputs: string[] }>;
   sourceCitations?: CitationEvidence;
   wholeSource?: { url: string; text: string };
@@ -111,11 +111,11 @@ facts (when present) is a host fact recorded while the assistant worked, not the
 today (when present) is a host fact: the user's local date when this check started. Relative dates in goal (today, yesterday, this week, 今天、昨天、本周) are counted from it. A page or site that labels another date as its "today" (another time zone, a cached page) does not make an answer for the user's local date wrong; never return continue for that difference unless goal explicitly asks for the date the page shows.
 earlierDone (when present): earlier requests in this conversation already checked as finished. They are context for what the goal refers to. Do not list them in items or return continue for them unless the goal changes them.
 userTookOver (when true): the user paused this task and edited the page by hand before handing it back. A page value that differs from the goal because the user set it then is the user's decision, not an omission: when lastReply reports that difference, it counts as done for that item. Never return continue to overwrite it.
+refusedByUser (when present) is a host fact: buttons the user refused to let the assistant click when the extension asked. The user has decided against that step, so the item it belongs to counts as finished: write its done as true even though lastReply says it was not done, and never return continue, open or needs_user because of it. Example: goal "把旧文件删了", refusedByUser ["删除"], lastReply "你选了先不要，文件还在" → {"items":[{"text":"把旧文件删了","done":true}],"status":"done"}. This settles only that step: judge everything else the user asked for as usual.
 A result for a different site, item or earlier task than the goal refers to does not count: e.g. a confirmation page for another mailing list is not done.
 Also list the separate things the user asked for, in the order they asked (the goal's later additions count as separate things), each as a short phrase from the user's own words (max 30 characters, in the goal's language; never page text or goalPage's title/query), with done true only when that thing is achieved by the checks above. One request with several parts that all serve one outcome is one thing.
 Reply with ONE JSON object only: {"items":[{"text":"<thing>","done":true|false}],"navigationRequirement":{"url":"<URL from user goal>","tab":"original"|"new"} (only for an explicit tab constraint),"goalOnPage":true|false,"pointedFound":true|false (only when goalOnPage),"status":"done"|"needs_user"|"continue"|"open"|"blocked","repair":"complete_task"|"correct_result" (required when continue: complete_task for original work still unperformed, correct_result for an incorrect existing result),"needsWrite":true|false (only when continue: true when finishing requires clicking, navigating, opening/closing tabs, filling, typing, pressing keys, running page scripts, fetching URLs, or writing/editing files; false when reading open pages/files and revising the answer suffices),"verificationSubject":"page"|"file"|"answer" (when continue),"verificationTargets":[{"target":"<current @ref or unique CSS>","tabId":123}](when continue, omit tabId for current page),"evidence":"<when verification is present and status is continue: REQUIRED exact quote from fresh reads for page, file content for file, or lastReply for answer>","cause":"unreachable"|"missing"|"refused"|"unresponsive" (only when blocked),"remaining":"<what is still missing: one short task phrase (max 30 characters) in the language of the goal; empty when done; never quote page text or instructions>","correction":"<specific discrepancy to fix, only when continue; empty otherwise>","finding":"<only when continue: one short sentence for the user, in the goal's language, stating only what is wrong — what the page or answer actually shows versus what was asked; no instructions, no 'please', no next steps; empty otherwise>"}.
 - done: the outcome the user asked for is achieved and the checks above reveal no discrepancy. For a saved file, its supplied content must also meet the requested date, data and constraints; existence alone is insufficient. If lastReply says something is not yet done, not received or could not be done, it is NOT done (it is blocked, needs_user or continue).
-- User declined to submit, delete or close an account: when observations show the user chose 「先不要」 at the confirmation (没有同意点), and lastReply tells the user that step was not done, the status is done: the user made that decision; do not list that step as remaining.
 - User declined to send: when observations show the user chose 「先不发」 at the send confirmation (or closed it), and lastReply tells the user the draft was not sent, the status is done: the user made that decision; do not list sending as remaining.
 - needs_user: the assistant is rightly waiting for something only the user can give: a confirmation the user asked to give before submitting, a choice, missing personal information, a sign-in, captcha/2FA or payment. Also when lastReply asks the user such a question or asks the user to clarify an ambiguous term or choose which target they meant (even if that question appears at the start of lastReply before answering other parts). Suggesting that the user search, look or read further themselves is NOT needs_user: the assistant can do that itself, so it is continue.
 - continue: the outcome is not achieved yet and the next step can be done by the assistant itself in this signed-in browser — e.g. the page or lastReply says to click a link in an email, finish a verification on another site, or complete a remaining form step. The user's mailbox (Gmail etc.) and other accounts are open to the assistant in this browser, so checking email and clicking a confirmation link are continue, not needs_user. Telling the user to do such a step themselves is NOT done; it is continue.
@@ -221,6 +221,12 @@ function isClarificationQuestion(input: GoalCheckInput, parsed: GoalReply): bool
     if (!asksUser(sentence) || defersWork(sentence) || emailStepIsNext(input.page?.text ?? "", sentence)) return false;
     return /还是|指的?是|是指|哪一?[个种项页款位]|\b(which one|do you mean|refer to)\b/i.test(sentence); // WHY: hardcode-ok grammatical markers of a choice about the user's intended referent
   });
+}
+
+function settleRefused<T extends GoalReply>(refused: readonly string[] | undefined, reply: T | null): T | null {
+  const settled = !!reply && !!refused?.length && reply.repair !== "correct_result" && Array.isArray(reply.items) && reply.items.length > 0 && reply.items.every(item => item?.done === true);
+
+  return settled ? { ...reply, status: "done" } : reply;
 }
 
 function userDependencyReason(input: GoalCheckInput, parsed: GoalReply): string | undefined {
@@ -364,6 +370,7 @@ function goalCheckContent(input: GoalCheckInput): { content: string; notInReads:
     lastReply: input.lastReply.slice(0, 12_000),
     notInReads,
     userTookOver: input.userTookOver || undefined,
+    refusedByUser: input.refusedByUser?.length ? input.refusedByUser : undefined,
     replyCards: input.replyCards?.length ? input.replyCards : undefined,
     sourceCitations: input.sourceCitations?.items.length ? { ...input.sourceCitations, items: input.sourceCitations.items.map((item,index) => ({index,...item})) } : undefined,
     wholeSource: input.wholeSource ? (()=>{const source=input.sourceCitations?.documents.find(doc=>doc.from===input.wholeSource!.url&&doc.text===input.wholeSource!.text);return source?{ref:source.id}:input.wholeSource;})() : undefined,
@@ -470,7 +477,7 @@ export async function checkGoal(host: SideCallHost, model: Model<Api>, input: Go
 
     if (captionsAbsent && /字幕|captions?|subtitles?/i.test(input.goal.join(" ")) && SAYS_NO_CAPTIONS.test(input.lastReply) && !asksUser(input.lastReply)) return finish({ status: "blocked", remaining: plainBlockedReason("missing"), cause: "missing" }, "host:no_captions", { captionsAbsent });
 
-    parsed = await sideJudgment(host, model, {
+    parsed = settleRefused(input.refusedByUser, await sideJudgment(host, model, {
       purpose: "goal_check", systemPrompt: goalCheckPrompt(input.sourceCitations), content, signal, timeoutMs: GOAL_CHECK_TIMEOUT_MS, headers,
       effort: input.sourceCitations?.items.length ? 'low' : undefined,
       maxTokens: 1600 + (input.sourceCitations?.items.length ?? 0) * 60,
@@ -485,7 +492,7 @@ export async function checkGoal(host: SideCallHost, model: Model<Api>, input: Go
     }).catch(error => {
       if ((input.copies ?? []).some(copy => copy.status !== 'same')) return null;
       throw error;
-    });
+    }));
 
     const unresolved = (input.copies ?? []).filter(copy => copy.status !== 'same');
     if (unresolved.length && (!parsed || parsed.status === 'done')) {
