@@ -13,7 +13,7 @@ import { installPushToTalkKeys } from "./ptt.js";
 import { installPagePick } from "./page-pick.js";
 import { copyText } from "../shared/copy-text.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
-import { extensionAlive } from "./alive.js";
+import { extensionAlive, tell } from "./alive.js";
 import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Lightbulb, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
 import { sanitizeAnswerHtml } from '../shared/answer-html.js';
 import { clipSelection, isDirectAskTypingKey, isEditableTarget, isSelectionArrowOrShiftKey, EXPLAIN_PROMPT, TEACH_SELECTION_DRAFT, SELECTION_BAR_KEY, READING_ALOUD_KEY, isSelectionBarOff, isReadingAloudOn, READING_CARD_SIZE_KEY, readReadingCardSize, type ReadingCardSize } from '../shared/ask-selection.js';
@@ -1671,7 +1671,7 @@ installPageAssist();
 
     if (speakingThread) {
       speakingThread = '';
-      void chrome.runtime.sendMessage({ type: 'ptt_capsule_action', action: 'hush' } satisfies PttCapsuleAction).catch(() => {});
+      void tell({ type: 'ptt_capsule_action', action: 'hush' } satisfies PttCapsuleAction);
     }
 
     window.__sideagent?.cursor?.companion?.(null);
@@ -2203,7 +2203,7 @@ installPageAssist();
     const next = selectionSnapshot();
 
     if (next) {
-      void chrome.runtime.sendMessage({ type: PTT_WARM }).catch(() => {});
+      void tell({ type: PTT_WARM });
     }
 
     if (isVisible() && isCard() && record?.turns.length) {

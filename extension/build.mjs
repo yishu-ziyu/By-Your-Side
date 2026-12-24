@@ -22,6 +22,11 @@ const common = {
   target: "chrome120",
   outdir: dist,
   logLevel: "info",
+  charset: "utf8",
+  // WHY: names and lines stay readable so an error from a user's browser still points at a function; dropping whitespace alone already removes a quarter.
+  minifyWhitespace: true,
+  minifySyntax: true,
+  lineLimit: 200,
 };
 
 await esbuild.build({

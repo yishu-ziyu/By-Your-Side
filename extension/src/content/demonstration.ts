@@ -3,6 +3,7 @@ import { redactCredentialText } from "../../../shared/untrusted.js";
 import type { DemonstrationCapture, DemonstrationPageControl } from "../shared/demonstration-messages.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
 import { resolveTargetSelector } from "../shared/target.js";
+import { tell } from "./alive.js";
 
 const CLICKABLE = "a[href],button,summary,[role=button],[role=tab],input[type=button],input[type=submit]";
 const READABLE = "table,[role=table],[role=grid],ol,ul,dl,[role=status],[role=list],[role=region],article,section,p,h1,h2,h3";
@@ -58,7 +59,7 @@ export function installDemonstrationCapture(): () => boolean {
   );
   let capture: Capture | null = null;
 
-  const send = (message: DemonstrationCapture): void => { void chrome.runtime.sendMessage(message).catch(() => {}); };
+  const send = (message: DemonstrationCapture): void => { void tell(message); };
   const record = (el: Element, action: DemonstrationAction): void => {
     if (!capture?.id) return;
     const { id } = capture;

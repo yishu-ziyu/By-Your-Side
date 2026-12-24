@@ -44,6 +44,7 @@ import { EDGE_ENTRY_KEY, EDGE_Y_KEY, edgeY, isEdgeEntryOff } from "../shared/edg
 import { IDLE_CURSOR_KEY, isIdleCursorOff } from "../shared/idle-cursor.js";
 import { createEdgeTab, type EdgeTab, type EdgeTabOther, type EdgeTabView } from "./edge-tab.js";
 import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
+import { tell } from "./alive.js";
 
 (function () {
   const ns = (window.__sideagent ??= {});
@@ -1400,12 +1401,7 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 
         for (const b of labelEl.querySelectorAll("button")) b.disabled = true;
 
-        try {
-          chrome.runtime.sendMessage({ type: "mark_action", action: action.id }, () => {
-            void chrome.runtime.lastError;
-          });
-        } catch {
-        }
+        void tell({ type: "mark_action", action: action.id });
       });
       labelEl.appendChild(btn);
     }
@@ -2226,20 +2222,14 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 
   const SAME_RESULT_MS = 3000;
 
-  function send(message: Record<string, unknown>): Promise<boolean> {
-    return new Promise(resolve => {
-      try {
-        chrome.runtime.sendMessage(message, (res: { ok?: boolean } | undefined) => resolve(!chrome.runtime.lastError && res?.ok === true));
-      } catch { resolve(false); }
-    });
-  }
+  const send = async (message: Record<string, unknown>) => (await tell(message) as { ok?: boolean } | undefined)?.ok === true;
 
   function jumpToMember(member: CrossPageMember): void {
     void send({ type: "cross_page_click", sessionId: member.sessionId, tabId: member.tabId }).then(ok => { if (!ok) hideCrossPill(); });
   }
 
   function openPanel(): void {
-    try { void chrome.runtime.sendMessage({ type: EDGE_PILL_OPEN }).catch(() => {  }); } catch {  }
+    void tell({ type: EDGE_PILL_OPEN });
   }
 
   let entryPeek = false;
@@ -2429,17 +2419,14 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
     renderAmbient();
   }
 
-  function askTaskPill(): void {
-    try {
-      void chrome.runtime.sendMessage({ type: EDGE_PILL_GET }).then((reply: unknown) => {
-        const pill = (reply as { pill?: unknown } | undefined)?.pill ?? null;
-        taskPill = isEdgePill(pill) ? pill : null;
-        const task = (reply as { task?: unknown } | undefined)?.task ?? null;
-        tab().setTask(isEdgeTask(task) ? task : null);
-        voiceHere = (reply as { voice?: unknown } | undefined)?.voice === true;
-        renderAmbient();
-      }, () => {  });
-    } catch {  }
+  async function askTaskPill(): Promise<void> {
+    const reply = await tell({ type: EDGE_PILL_GET }) as { pill?: unknown; task?: unknown; voice?: unknown } | undefined;
+
+    if (!reply) return;
+    taskPill = isEdgePill(reply.pill) ? reply.pill : null;
+    tab().setTask(isEdgeTask(reply.task) ? reply.task : null);
+    voiceHere = reply.voice === true;
+    renderAmbient();
   }
 
   try {
@@ -2545,20 +2532,13 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 
     if (spots.length === 0) return;
 
-    try {
-      void chrome.runtime.sendMessage({ type: CURSOR_SPOT_SAVE, spots }).catch(() => {  });
-    } catch {  }
+    void tell({ type: CURSOR_SPOT_SAVE, spots });
   }
 
   async function takeSpots(): Promise<CursorSpot[]> {
-    try {
-      const reply: unknown = await chrome.runtime.sendMessage({ type: CURSOR_SPOT_TAKE });
-      const spots = (reply as { spots?: unknown } | undefined)?.spots;
+    const spots = (await tell({ type: CURSOR_SPOT_TAKE }) as { spots?: unknown } | undefined)?.spots;
 
-      return isCursorSpots(spots) ? spots : [];
-    } catch {
-      return [];
-    }
+    return isCursorSpots(spots) ? spots : [];
   }
 
   let idleCursorReady: Promise<void> = Promise.resolve();

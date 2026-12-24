@@ -2,6 +2,7 @@ import { createElement as icon, GripHorizontal, Minus, PanelRight, X, MessageSqu
 import { OVERLAY_ATTR, OVERLAY_KIND_FLOAT_CARD } from "../shared/overlay.js";
 import { FLOAT_CARD_KEY, FLOAT_CARD_TO_PANEL, FLOAT_CARD_WHERE, readFloatCard, type FloatCardRect, type FloatCardState } from "../shared/float-card.js";
 import { syncColorTone } from "../shared/color-tone.js";
+import { tell } from "./alive.js";
 
 const MIN = { width: 300, height: 360 };
 const EDGE = 8;
@@ -120,7 +121,7 @@ export function installFloatCard(): void {
   };
 
   const mount = async (opening: Mount) => {
-    const where = await chrome.runtime.sendMessage({ type: FLOAT_CARD_WHERE }).catch(() => null) as { windowId?: number } | null;
+    const where = await tell({ type: FLOAT_CARD_WHERE }) as { windowId?: number } | null;
     if (surface !== opening || typeof where?.windowId !== "number" || !state?.open || document.hidden) return;
 
     const host = document.createElement("div");
@@ -143,7 +144,7 @@ export function installFloatCard(): void {
     bar.append(
       grip,
       button("回到侧栏", PanelRight, () => {
-        void chrome.runtime.sendMessage({ type: FLOAT_CARD_TO_PANEL }).catch(() => {});
+        void tell({ type: FLOAT_CARD_TO_PANEL });
         save({ open: false });
       }),
       button("收起", Minus, () => save({ collapsed: true })),

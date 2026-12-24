@@ -5,7 +5,7 @@ import { isEditableTarget } from "../shared/ask-selection.js";
 import { sanitizeAnswerHtml } from "../shared/answer-html.js";
 import { renderMarkdownHtml } from "../shared/markdown.js";
 import { parseSelectionTable, renderSelectionChartWidget } from "../shared/table-chart.js";
-import { extensionAlive } from "./alive.js";
+import { extensionAlive, tell } from "./alive.js";
 import { PageEdits, resolveOriginalElement, visibleEditElement } from "./page-edits.js";
 import { BUBBLE_STYLES, PointBubble } from "./page-point-bubble.js";
 import { PAGE_PICK_PORT, PICK_LINKS_MAX, PICK_MAX, PICK_MEDIA_MAX, PICK_NEAR_MAX, PICK_TEXT_MAX, PICK_TITLE_MAX, type PagePick, type PagePickLink, type PagePickMedia, type PickFromPage, type PickRect, type PickToPage } from "../../../shared/page-pick.js";
@@ -358,7 +358,7 @@ class PointSession {
       openTab: tabId => this.post({ type: "switch_tab", tabId }),
       locate: () => this.locate(),
       aim: () => this.setAiming(true),
-      panel: () => { void chrome.runtime.sendMessage({ type: "page_point_open_panel" }).catch(() => {}); },
+      panel: () => { void tell({ type: "page_point_open_panel" }); },
       close: () => this.stop(),
       dropped: ids => this.setOrder(this.order.filter(id => !ids.includes(id))),
       resized: () => this.place(),
@@ -901,7 +901,7 @@ class PointSession {
     };
     chrome.runtime.onMessage.addListener(hear);
     this.listening.signal.addEventListener("abort", () => chrome.runtime.onMessage.removeListener(hear));
-    void chrome.runtime.sendMessage({ type: "page_point_panel_state" }).then((reply: { open?: unknown } | undefined) => apply(reply?.open), () => {});
+    void tell({ type: "page_point_panel_state" }).then(reply => apply((reply as { open?: unknown } | undefined)?.open));
   }
 
   private listen(): void {

@@ -79,7 +79,7 @@ async function runVoicePlan(
     const reasonPiece = reason ? { reason } : {};
     const actionsPiece = actions ? { actions } : {};
     const log = { requestId, attempt, elapsedMs, outcome, ...protocolPiece, ...reasonPiece, ...actionsPiece };
-    console.error(`${diagnosePrefix} ${JSON.stringify(log)}`);
+    console.info(`${diagnosePrefix} ${JSON.stringify(log)}`);
   };
 
   const rejectionOf = (error: Error) => (error instanceof VoiceIntentError ? error.reason ?? "semantics" : "unknown");
@@ -184,7 +184,7 @@ async function freeReplyTurn(call: VoiceModelCall, input: VoiceTurnPrepareInput,
   const diagnose = (outcome: string, reason?: string) => {
     const reasonPiece = reason ? { reason } : {};
     const log = { requestId, attempt: 1, elapsedMs: Date.now() - startedAt, outcome, protocol: 'free_reply', ...reasonPiece };
-    console.error(`[voice-turn] ${JSON.stringify(log)}`);
+    console.info(`[voice-turn] ${JSON.stringify(log)}`);
   };
 
   let text: string;

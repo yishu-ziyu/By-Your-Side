@@ -15,7 +15,7 @@ import { isWaitCondition } from '../../shared/task-continuation.js';
 import type { ConditionRegistration } from './task-continuation.js';
 import { handoffChoices } from '../../shared/handoff-choice.js';
 
-const log = (message: string) => console.error(`[sideagent] ${message}`);
+const log = (message: string) => console.info(`[sideagent] ${message}`);
 
 export async function createConversationRuntime(
   conversationId: string,

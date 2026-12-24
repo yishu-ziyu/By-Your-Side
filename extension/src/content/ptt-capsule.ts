@@ -5,6 +5,7 @@ import { PAPER_TOKENS } from './ask-styles.js';
 import { EDGE_PILL_OPEN } from '../shared/edge-pill.js';
 import { OVERLAY_ATTR, OVERLAY_KIND_PTT_CAPSULE } from '../shared/overlay.js';
 import { PTT_CAPSULE, PTT_LEVEL, type PttCapsule, type PttCapsuleAction } from '../shared/ptt.js';
+import { tell } from './alive.js';
 
 const BARS = 18;
 
@@ -61,7 +62,7 @@ button:focus-visible{outline:2px solid var(--pen);outline-offset:2px}
 
 const send = (action: PttCapsuleAction['action'], text?: string) => {
   const message: PttCapsuleAction = text ? { type: 'ptt_capsule_action', action, text } : { type: 'ptt_capsule_action', action };
-  void chrome.runtime.sendMessage(message).catch(() => {});
+  void tell(message);
 };
 
 export function createPttCapsule() {
@@ -192,7 +193,7 @@ export function createPttCapsule() {
 
     if (capsule.phase === 'failed' && capsule.heard) { const text = capsule.heard; side.append(button('重发', () => send('resend', text), 'primary')); }
 
-    if (capsule.phase === 'waiting' || capsule.phase === 'done') side.append(button('在侧栏看', () => { void chrome.runtime.sendMessage({ type: EDGE_PILL_OPEN }); }, capsule.phase === 'waiting' ? 'primary' : ''));
+    if (capsule.phase === 'waiting' || capsule.phase === 'done') side.append(button('在侧栏看', () => { void tell({ type: EDGE_PILL_OPEN }); }, capsule.phase === 'waiting' ? 'primary' : ''));
 
     if (capsule.phase !== 'listening' && capsule.phase !== 'transcribing') side.append(button('✕', () => hide(), 'x'));
 

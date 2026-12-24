@@ -1,5 +1,6 @@
 import { NUDGE_ACT, NUDGE_AUTO_HIDE_MS, NUDGE_DISMISS, NUDGE_DWELL_MS, NUDGE_KEY, NUDGE_PAGE, NUDGE_SHOW, isNudgeCard, isNudgeOn, nudgeableUrl, type NudgeCard, type NudgePageMessage } from '../shared/nudge.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
+import { tell } from './alive.js';
 
 const TICK_MS = 1000;
 
@@ -62,8 +63,8 @@ export function installNudge(): void {
   card.addEventListener('pointerenter', () => clearTimeout(hideTimer));
   card.addEventListener('pointerleave', () => { if (shown) armHide(); });
   card.addEventListener('focusin', () => clearTimeout(hideTimer));
-  action.addEventListener('click', () => { if (shown) void chrome.runtime.sendMessage({ type: NUDGE_ACT, id: shown.id }).catch(() => {}); hide(); });
-  root.querySelector('.close')!.addEventListener('click', () => { if (shown) void chrome.runtime.sendMessage({ type: NUDGE_DISMISS, id: shown.id }).catch(() => {}); hide(); });
+  action.addEventListener('click', () => { if (shown) void tell({ type: NUDGE_ACT, id: shown.id }); hide(); });
+  root.querySelector('.close')!.addEventListener('click', () => { if (shown) void tell({ type: NUDGE_DISMISS, id: shown.id }); hide(); });
 
   const show = (next: NudgeCard) => {
     shown = next;
@@ -111,10 +112,7 @@ export function installNudge(): void {
     const observed = interacted ? "interaction_reported" : "view_reported";
     reporting.phase = "sending";
     reporting.lastSent = Date.now();
-    void chrome.runtime.sendMessage(message).then(
-      (reply: { again?: boolean } | undefined) => { reporting.phase = reply?.again ? observed : "done"; },
-      () => { reporting.phase = observed; },
-    );
+    void tell(message).then(reply => { reporting.phase = (reply as { again?: boolean } | undefined)?.again === false ? "done" : observed; });
   };
 
   setInterval(() => {

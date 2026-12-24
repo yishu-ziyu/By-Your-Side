@@ -590,7 +590,7 @@ export class ToolRpc {
 
     const ms = Date.now() - entry.startedAt;
     const who = entry.sessionId ?? "main";
-    console.error(`[sideagent] tool ${entry.name} session=${who} ${ok ? "ok" : "err"} ${ms}ms${error ? ` ${error}` : ""}`);
+    console[ok ? "info" : "warn"](`[sideagent] tool ${entry.name} session=${who} ${ok ? "ok" : "err"} ${ms}ms${error ? ` ${error}` : ""}`);
 
     if (ok) {
       entry.resolve(cleanData);
