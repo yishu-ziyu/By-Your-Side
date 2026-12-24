@@ -233,7 +233,7 @@ export function installUserActivity(): UserActivityHandle | null {
       ? squash(control.getAttribute("aria-label") || control.innerText || (control as HTMLInputElement).value || control.title, 40)
       : "";
     const role = control ? (control.getAttribute("role") || control.tagName.toLowerCase()).slice(0, 32) : undefined;
-    const isSend = Boolean(label && isSendLabel(label)) || (control instanceof HTMLInputElement && control.type === "submit") || (control instanceof HTMLButtonElement && control.type === "submit");
+    const isSend = Boolean(label && isSendLabel(label)) || (control instanceof HTMLInputElement || control instanceof HTMLButtonElement) && control.type === "submit" && !!control.form;
 
     emit({ kind: "click", x: Math.round(event.clientX), y: Math.round(event.clientY), wallTime: wall, ...(label ? { label } : {}), ...(role ? { role } : {}), ...(isSend ? { isSendLike: true } : {}) });
 

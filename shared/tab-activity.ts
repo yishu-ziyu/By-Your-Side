@@ -62,7 +62,7 @@ export interface TrackedFieldWrite {
   sensitive: boolean;
   writtenDigest: string;
   writtenEmpty: boolean;
-  writtenAtRev: number;
+  writtenAt: number;
   userTouched?: "edited" | "cleared" | "submitted";
   touchedTurnEpoch?: number;
   touchedAtRev?: number;
@@ -659,7 +659,7 @@ export class TabActivityEngine {
       sensitive: input.sensitive,
       writtenDigest: input.digest,
       writtenEmpty: input.isEmpty,
-      writtenAtRev: tab.tabRevision,
+      writtenAt: this.clock(),
     };
 
     tab.trackedWrites.set(key, entry);
@@ -823,15 +823,17 @@ export class TabActivityEngine {
   }
 
   private matchesAssistantLease(tab: TabState, input: PageActivityInput, now: number): boolean {
-    if (input.kind === "pointerdown" || input.kind === "click") return matchesPointerLease(tab.leases.values(), input.x, input.y, now);
+    // WHY: Enter in a form makes the browser click its submit button itself, at 0,0; that click belongs to the key press.
+    if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now);
 
-    if (input.kind === "keydown" || input.kind === "input") return matchesKeyboardLease(tab.leases.values(), now);
+    if (input.kind === "submit_intent" && input.via === "form" && hasActiveNavOrEffectLease(tab.leases.values(), now)) return true;
 
-    if (input.kind !== "submit_intent") return false;
+    return input.kind !== "field_state" && input.kind !== "spa_nav" && matchesKeyboardLease(tab.leases.values(), now);
+  }
 
-    if (input.x !== undefined && input.y !== undefined) return matchesPointerLease(tab.leases.values(), input.x, input.y, now);
-
-    return input.via === "enter" && matchesKeyboardLease(tab.leases.values(), now);
+  // WHY: sites empty or rebuild a field on their own after a submit or a reload; only a gesture on the page after the write shows that the user did it.
+  private userActedSince(tab: TabState, write: TrackedFieldWrite): boolean {
+    return tab.lastRealUserGestureAt >= write.writtenAt;
   }
 
   private handleUserFieldEvent(
@@ -847,7 +849,7 @@ export class TabActivityEngine {
       const isCleared = input.isEmpty === true || (input.kind === "field_state" && input.detached === true);
       const isChanged = isCleared ? !write.writtenEmpty : (input.digest !== undefined && input.digest !== write.writtenDigest);
 
-      if (!isChanged) continue;
+      if (!isChanged || input.kind === "field_state" && !this.userActedSince(tab, write)) continue;
       const touch: "edited" | "cleared" | "submitted" = isCleared && recentSubmit ? "submitted" : isCleared ? "cleared" : "edited";
       const submitMeta = touch === "submitted" ? { via: tab.lastSubmitVia ?? "click", buttonLabel: tab.lastSubmitButtonLabel } : undefined;
 
@@ -1070,7 +1072,7 @@ export class TabActivityEngine {
     if (!entry) return { allowed: true };
     let touch = entry.userTouched && entry.touchedTurnEpoch === conv.turnEpoch ? entry.userTouched : undefined;
 
-    if (!touch && entry.turnEpoch === conv.turnEpoch && liveState && !entry.sensitive && !liveState.sensitive) {
+    if (!touch && entry.turnEpoch === conv.turnEpoch && liveState && !entry.sensitive && !liveState.sensitive && this.userActedSince(tab, entry)) {
       if (liveState.isEmpty !== entry.writtenEmpty || liveState.digest !== entry.writtenDigest) {
         touch = liveState.isEmpty && !entry.writtenEmpty ? "cleared" : "edited";
         entry.userTouched = touch;
