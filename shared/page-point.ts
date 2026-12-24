@@ -82,6 +82,13 @@ const linesOf = (text: string) => text.replace(/\r\n?/g, "\n").split("\n");
 // WHY: without thinking, some models keep going after the reply with unrelated text; the end line is the only reliable place to stop listening.
 export const pointReplyEnded = (text: string): boolean => linesOf(text).some(line => END.test(line));
 
+// WHY: some models finish an answer normally but leave out the end line; throwing it away makes the user wait for a second model to say the same thing. A reply that writes into the page still needs the end line, because a half-written field is worse than a wait.
+export const pointReplyWhole = (text: string): boolean => {
+  const blocks = parsePointReply(text, true);
+
+  return blocks.length > 0 && !pointReplyStrays(text) && blocks.every(block => block.op !== "edit" && block.op !== "insert" && (block.op === "agent" || block.op === "look" || block.op === "chart" || (!!block.text.trim() && !linesOf(block.text).some(maybeDirective))));
+};
+
 export const pointReplyStrays = (text: string): boolean => {
   const start = text.trimStart().slice(0, 2);
 

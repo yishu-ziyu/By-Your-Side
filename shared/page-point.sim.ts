@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePointReply, pickedUrl, pointReplyEnded, pointReplyStrays, type PointBlock } from "./page-point.js";
+import { parsePointReply, pickedUrl, pointReplyEnded, pointReplyStrays, pointReplyWhole, type PointBlock } from "./page-point.js";
 
 const random = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
 
@@ -22,6 +22,11 @@ test("nothing after the end line reaches the page", () => {
 
   assert.equal(pointReplyEnded("@@say\n好\n@@en"), false);
   assert.deepEqual(["@", "@@", "\n@@edit", "", "delines and", "[END]"].map(pointReplyStrays), [false, false, false, false, true, true]);
+});
+
+test("a finished reply that only lacks the end line is kept, a hollow one is not", () => {
+  for (const text of ["@@answer\n中小家庭先受影响。", "@@agent", "@@chart 1\n@@answer\n上海最高。"]) assert.equal(pointReplyWhole(text), true, text);
+  for (const text of ["", "@@", "@@answer\n", "@@edit p1f_1\n李雷\n@@say\n已填好", "@@edit p1f_1\n", "@@edit p1f_1\n李雷\n@@say", "delines and"]) assert.equal(pointReplyWhole(text), false, text);
 });
 
 test("a reply without directives is still an answer", () => {

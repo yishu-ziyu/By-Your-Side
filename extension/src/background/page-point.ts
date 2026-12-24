@@ -15,6 +15,8 @@ interface Dependencies {
   send(message: ClientMessage): boolean;
   conversationForWindow(windowId: number): string;
   act(conversationId: string, text: string, context: PageContext, attachments: ImageAttachment[]): Promise<boolean>;
+  heldByUser(conversationId: string): Promise<boolean>;
+  openConversation(windowId: number): Promise<string | null>;
   note(conversationId: string, text: string, answer: string, attachments: ImageAttachment[]): Promise<void>;
   stopTask(conversationId: string): void;
 }
@@ -176,10 +178,15 @@ export function installPagePoint(deps: Dependencies) {
         return;
       }
 
-      runs.set(conversationId, { port, requestId: message.requestId, sourceTabId: tabId, windowId, saw: false, deliveries: [], text: "" });
+      // WHY: a conversation that is waiting for the user only stores new requests, so work handed to it would never start.
+      const target = await deps.heldByUser(conversationId) ? await deps.openConversation(windowId) : conversationId;
 
-      if (!await deps.act(conversationId, message.shown, context(), attachmentsOf(ask.picks, ask.images, tabId))) {
-        runs.delete(conversationId);
+      if (disconnected || stopped.has(message.requestId)) return;
+      if (!target) { post(port, { type: "result", requestId: message.requestId, text: "", error: "没能交给助手。在侧栏新建一个会话再试。" }); return; }
+      runs.set(target, { port, requestId: message.requestId, sourceTabId: tabId, windowId, saw: false, deliveries: [], text: "" });
+
+      if (!await deps.act(target, message.shown, context(), attachmentsOf(ask.picks, ask.images, tabId))) {
+        runs.delete(target);
         post(port, { type: "result", requestId: message.requestId, text: "", error: "没能交给助手。请先连接模型。" });
       }
     };

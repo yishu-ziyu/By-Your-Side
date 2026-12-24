@@ -115,7 +115,7 @@ export function advanceRun(state: ConnectorRunState, msg: ServerMessage): Connec
     case "user_delivery":
       return event.delivery.kind === "ack" ? state : { ...state, answer: event.delivery.text };
     case "send_confirm_wait":
-      return event.waiting ? { ...state, status: "needs_user", waiting: "等你在侧栏确认是否发送" } : { ...state, status: "running", waiting: undefined };
+      return event.waiting ? { ...state, status: "needs_user", waiting: "等你在侧栏确认" } : { ...state, status: "running", waiting: undefined };
     case "guide_wait":
       return event.waiting ? { ...state, status: "needs_user", waiting: "等你在网页上完成一步操作" } : { ...state, status: "running", waiting: undefined };
     case "tool_end":

@@ -10,7 +10,7 @@ import { mountLiveGraph, type LiveGraph } from "./branch-view.js";
 import { reducedMotion } from "./branch-graph.js";
 import { mountVoiceUI } from "./voice-ui.js";
 import { observeForCue } from "./cue.js";
-import { resetSendConfirmCards, sendConfirmCard } from "./send-confirm-card.js";
+import { declinedToSend, resetSendConfirmCards, sendConfirmCard } from "./send-confirm-card.js";
 import { mountDictation } from "./dictation.js";
 import { createOrb, type OrbHandle } from "./orb.js";
 import { renderMarkdownHtml } from "./markdown.js";
@@ -4140,7 +4140,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       break;
     case "send_confirm_wait": {
       const run = currentRun;
-      if (run && ev.confirm?.outcome === "decline") run.sendDeclined = true;
+      if (run && declinedToSend(ev.confirm)) run.sendDeclined = true;
       const resultRun = run ?? lastRun;
       const resultRunId = runId ?? resultRun?.root.dataset.runId;
       if (resultRunId && (ev.confirm?.clicked === "changed" || ev.confirm?.clicked === "unverified")) {

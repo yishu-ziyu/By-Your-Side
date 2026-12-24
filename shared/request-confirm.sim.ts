@@ -56,6 +56,10 @@ test("确认卡标题是人话，JSON 只进技术细节", () => {
   assert.ok(searchCard.quote?.includes("Comprehensive Study"));
   assert.equal(searchCard.tech?.path, "/rest/search");
 
+  const submitCard = confirmCopy({ host: "eat.example", label: "提交预订", content: "姓名：李雷；人数：4", route: "click", kind: "submit" });
+  assert.deepEqual([submitCard.headline, submitCard.quote, submitCard.yes, submitCard.no], ["要在 eat.example 上点「提交预订」吗？", "姓名：李雷；人数：4", "提交预订", "先不要"]);
+  const deleteCard = confirmCopy({ host: "files.example", label: "删除", content: "旧照片.zip", route: "click", kind: "delete" });
+  assert.deepEqual([deleteCard.impact, deleteCard.yes], ["点了可能无法恢复。", "删除"]);
   const sendCard = confirmCopy({ host: "mail.example", label: "发送", content: "周五下午三点开会。", route: "click" });
   assert.equal(sendCard.kind, "send");
   assert.equal(sendCard.yes, "发送");

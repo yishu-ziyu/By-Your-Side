@@ -288,6 +288,7 @@ export async function createConversationRuntime(
         break;
       case "tool_waiting_user":
         rpc.waitingForUser(msg.id, msg.waiting);
+        if (msg.send) session.noteConfirmation(msg.send);
         sendCurrent({ type: "agent_event", event: msg.guide ? { kind: "guide_wait", waiting: msg.waiting, guide: msg.guide } : { kind: "send_confirm_wait", waiting: msg.waiting, ...(msg.send ? { confirm: msg.send } : {}) } });
         break;
       default:

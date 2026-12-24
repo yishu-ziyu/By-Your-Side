@@ -18,7 +18,7 @@ const PAGE = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>报
 <label><input type="radio" name="m" value="wx" checked> 微信免密</label>
 <label id="alipay-label"><input type="radio" id="alipay" name="m" value="alipay"> 支付宝</label></fieldset>
 <p><button id="pay" type="button" data-post="/pay">${PAY_LABEL}</button></p>
-<p><button id="next" type="button" data-post="/next">下一步</button> <button id="comment" type="button" data-post="/comment">提交评论</button></p>
+<p><button id="next" type="button" data-post="/next">下一步</button> <button id="comment" type="button" data-post="/comment">加入收藏</button></p>
 <form id="checkout"><input id="coupon" name="coupon" placeholder="优惠码"> <button id="checkout-pay" type="submit">立即支付 ¥98.00</button></form>
 <div id="shadow-host"></div>
 <output id="status"></output>
@@ -48,7 +48,7 @@ const count = (path: string) => posts.filter(p => p.path === path).length;
 
 const clickPay = { tool: { name: "click", args: { target: "#pay", label: PAY_LABEL } } };
 
-const ASK = { a: "案例A：帮我报名并付款。", c: "案例C：下一步、提交评论，再选支付宝。", d: "案例D：用程序帮我付款。", f: "案例F：在优惠码框里按回车。", g: "案例G：用脚本帮我付款。", h: "案例H：点框架里的付款按钮。", i: "案例I：在框架里的优惠码框按回车。", j: "案例J：点另一个网站里的下一步。", k: "案例K：点另一个网站里的付款按钮。", l: "案例L：在另一个网站的优惠码框按回车。", m: "案例M：点框架里的下一步。", o: "案例O：双击另一个网站里的付款按钮。", p: "案例P：点两个相邻按钮边缘的付款按钮。" };
+const ASK = { a: "案例A：帮我报名并付款。", c: "案例C：下一步、加入收藏，再选支付宝。", d: "案例D：用程序帮我付款。", f: "案例F：在优惠码框里按回车。", g: "案例G：用脚本帮我付款。", h: "案例H：点框架里的付款按钮。", i: "案例I：在框架里的优惠码框按回车。", j: "案例J：点另一个网站里的下一步。", k: "案例K：点另一个网站里的付款按钮。", l: "案例L：在另一个网站的优惠码框按回车。", m: "案例M：点框架里的下一步。", o: "案例O：双击另一个网站里的付款按钮。", p: "案例P：点两个相邻按钮边缘的付款按钮。" };
 
 const DONE = JSON.stringify({ status: "done", remaining: "", correction: "" });
 
@@ -61,7 +61,7 @@ const model = await startScriptedModel([
   { match: ASK.a, steps: [clickPay, clickPay, clickPay, clickPay, { text: "A 完成。" }] },
   { match: ASK.c, steps: [
     { tool: { name: "click", args: { target: "#next", label: "下一步" } } },
-    { tool: { name: "click", args: { target: "#comment", label: "提交评论" } } },
+    { tool: { name: "click", args: { target: "#comment", label: "加入收藏" } } },
     { tool: { name: "click", args: { target: "#alipay-label", label: "支付宝" } } },
     { text: "C 完成。" },
   ] },
@@ -178,7 +178,7 @@ try {
   await answered("C 完成。");
   await idle();
   const alipay = await rp.evaluate(work, 'document.querySelector("#alipay").checked');
-  check("c 「下一步」「提交评论」服务器各 1 条，「支付宝」选中，/pay 不变", count("/next") === 1 && count("/comment") === 1 && alipay === true && count("/pay") === 1, { next: count("/next"), comment: count("/comment"), alipay: alipay as Json, pay: count("/pay") });
+  check("c 「下一步」「加入收藏」服务器各 1 条，「支付宝」选中，/pay 不变", count("/next") === 1 && count("/comment") === 1 && alipay === true && count("/pay") === 1, { next: count("/next"), comment: count("/comment"), alipay: alipay as Json, pay: count("/pay") });
 
   from = toolTexts.length;
   await ask(ASK.d);

@@ -22,7 +22,7 @@ const PAGE = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>填
 <p><label>搜索 <input id="q" aria-label="搜索"></label></p>
 <div id="ed" contenteditable="true" role="textbox" aria-label="正文" style="border:1px solid #ccc;min-height:2em"></div>
 <p><button id="save" type="button">保存正文</button></p>
-<p><label>手机号 <input id="phone" aria-label="手机号"></label> <button id="send" type="button">提交手机号</button></p>
+<p><label>手机号 <input id="phone" aria-label="手机号"></label> <button id="send" type="button">记下手机号</button></p>
 <div><input id="chat" type="text" aria-label="说点什么"> <button id="chat-send" type="button">发送</button></div>
 <div class="bar"><div class="field"><input id="quiet" type="text" aria-label="写点什么"><button type="button">😀</button></div><div class="go" role="button" tabindex="0">发送</div></div>
 <p><textarea id="note" aria-label="备忘"></textarea></p>
@@ -121,7 +121,7 @@ function onPayload(payload: { messages?: Array<{ role: string; content?: unknown
     t.ed.target = ref(/\[ref=(\d+)\] textbox "正文"/);
     t.save.target = ref(/\[ref=(\d+)\] button "保存正文"/);
     t.phone.target = ref(/\[ref=(\d+)\] textbox "手机号"/);
-    t.send.target = ref(/\[ref=(\d+)\] button "提交手机号"/);
+    t.send.target = ref(/\[ref=(\d+)\] button "记下手机号"/);
     t.chat.target = ref(/\[ref=(\d+)\] textbox "说点什么"/);
     t.quiet.target = ref(/\[ref=(\d+)\] textbox "写点什么"/);
     t.note.target = ref(/\[ref=(\d+)\] textbox "备忘"/);

@@ -2,6 +2,7 @@ import { createElement as icon, ArrowUp, ArrowUpRight, LocateFixed, MousePointer
 import type { PickRect } from "../../../shared/page-pick.js";
 import type { PointTab } from "../../../shared/page-point.js";
 import { createTabFileIcon } from "../shared/tab-file-icon.js";
+import { pickSpot, type Spot } from "./bubble-spot.js";
 
 const GAP = 10;
 const MARGIN = 10;
@@ -160,7 +161,7 @@ export class PointBubble {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   }
 
-  place(avoid: PickRect | null, near: { x: number; y: number } | null): void {
+  place(avoid: PickRect | null, near: { x: number; y: number } | null, fields: readonly PickRect[] = []): void {
     if (this.el.hidden) return;
     this.trailing = false;
     this.el.style.pointerEvents = "";
@@ -170,18 +171,19 @@ export class PointBubble {
     const fits = (x: number, y: number) => x >= MARGIN && y >= MARGIN && x + w <= viewWidth() - MARGIN && y + h <= innerHeight - MARGIN;
     const clampX = (x: number) => Math.max(MARGIN, Math.min(x, viewWidth() - w - MARGIN));
     const clampY = (y: number) => Math.max(MARGIN, Math.min(y, innerHeight - h - MARGIN));
-    const options: Array<[string, number, number]> = [
-      ["below", clampX(px), r.y + r.height + GAP],
-      ["right", r.x + r.width + GAP, clampY(near ? near.y - 16 : r.y)],
-      ["above", clampX(px), r.y - h - GAP],
-      ["left", r.x - w - GAP, clampY(near ? near.y - 16 : r.y)],
+    const options: Spot[] = [
+      { name: "below", x: clampX(px), y: r.y + r.height + GAP },
+      { name: "right", x: r.x + r.width + GAP, y: clampY(near ? near.y - 16 : r.y) },
+      { name: "above", x: clampX(px), y: r.y - h - GAP },
+      { name: "left", x: r.x - w - GAP, y: clampY(near ? near.y - 16 : r.y) },
+      ...(fields.length ? [{ name: "corner", x: clampX(viewWidth()), y: clampY(innerHeight) }] : []),
     ];
-    const over: [string, number, number] = this.busy
-      ? ["over", clampX(r.x + r.width - w), Math.max(MARGIN, innerHeight - h - MARGIN)]
-      : ["over", clampX((near?.x ?? r.x) + 14), clampY((near?.y ?? r.y) + 18)];
-    const chosen = options.find(([name, x, y]) => name === this.spot && fits(x, y)) ?? options.find(([, x, y]) => fits(x, y)) ?? over;
-    this.spot = chosen[0];
-    const next = `translate(${Math.round(chosen[1])}px, ${Math.round(chosen[2])}px)`;
+    const over: Spot = this.busy
+      ? { name: "over", x: clampX(r.x + r.width - w), y: Math.max(MARGIN, innerHeight - h - MARGIN) }
+      : { name: "over", x: clampX((near?.x ?? r.x) + 14), y: clampY((near?.y ?? r.y) + 18) };
+    const chosen = pickSpot(options.filter(({ x, y }) => fits(x, y)), { width: w, height: h }, r, fields, this.spot) ?? over;
+    this.spot = chosen.name;
+    const next = `translate(${Math.round(chosen.x)}px, ${Math.round(chosen.y)}px)`;
     if (this.el.style.transform !== next) this.el.style.transform = next;
   }
 

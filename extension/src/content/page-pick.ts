@@ -170,8 +170,18 @@ function locatorOf(el: Element): string | undefined {
   return undefined;
 }
 
+const FIELDS = "input:not([type=hidden]),textarea,select,[contenteditable=true]";
+
+function fieldName(el: HTMLElement): string {
+  if (!el.matches(FIELDS)) return "";
+  const label = "labels" in el ? (el as HTMLInputElement).labels?.[0] : undefined;
+  const words = label ? [...label.childNodes].filter(node => !node.contains(el)).map(node => node.textContent).join(" ") : "";
+
+  return squash(words) || squash(el.getAttribute("placeholder")) || squash(el.getAttribute("name"));
+}
+
 function nameOf(el: HTMLElement, text: string): string {
-  const own = squash(el.getAttribute("aria-label") || (el instanceof HTMLImageElement ? el.alt : "") || el.querySelector(HEADINGS)?.textContent);
+  const own = squash(el.getAttribute("aria-label") || fieldName(el) || (el instanceof HTMLImageElement ? el.alt : "") || el.querySelector(HEADINGS)?.textContent);
   const graphic = el.matches("svg,canvas,img,video,table,figure,form,fieldset,ul,ol") || squash(text).length < 2;
   const name = own || (graphic ? headingBefore(el) : "") || squash(text) || squash(el.querySelector("img[alt]")?.getAttribute("alt"));
 
@@ -323,6 +333,7 @@ class PointSession {
   private listed = new Set<string>();
   private readonly held = new Set<string>();
   private frame = 0;
+  private fieldsNear: { picked: HTMLElement; at: number; rects: PickRect[] } | null = null;
   private reply: { text: string; done: boolean } | null = null;
   private revealed = 0;
   private output: LiveOutput | null = null;
@@ -510,7 +521,16 @@ class PointSession {
     const anchor = rect ?? (item ? this.estimatedRect(item) : null);
     const touch = this.touch && item && this.touch.id === item.id ? this.touch : null;
     const near = anchor && touch ? { x: anchor.x + touch.dx, y: anchor.y + touch.dy } : (rect ? this.pointer : null);
-    this.bubble.place(anchor, near);
+    this.bubble.place(anchor, near, this.stage === "write" && item ? this.otherFields(item.element) : []);
+  }
+
+  private otherFields(picked: HTMLElement): PickRect[] {
+    if (!picked.matches(FIELDS)) return [];
+    if (this.fieldsNear?.picked === picked && Date.now() - this.fieldsNear.at < 250) return this.fieldsNear.rects;
+    const rects = [...document.querySelectorAll<HTMLElement>(FIELDS)].filter(el => el !== picked && el.checkVisibility()).map(rectOfElement).filter(r => r.width > 0 && r.y + r.height > 0 && r.y < innerHeight);
+    this.fieldsNear = { picked, at: Date.now(), rects };
+
+    return rects;
   }
 
   private locate(): void {

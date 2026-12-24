@@ -186,10 +186,34 @@ function wrapRanges(nodes: ChildNode[], fades: Fade[], now: number): void {
   }
 }
 
+const INLINE = "a,abbr,b,cite,code,del,em,i,img,kbd,mark,q,s,small,span,strong,sub,sup,u,br";
+
+// WHY: text left loose after an inline <blockquote> gets split by the fade-in, and the split-off pieces were no longer tracked, so every frame left another copy on screen.
+function wrapLooseText(content: DocumentFragment): void {
+  let run: ChildNode[] = [];
+
+  const close = () => {
+    if (run.some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) {
+      const p = document.createElement("p");
+
+      run[0]!.before(p);
+      p.append(...run);
+    }
+    run = [];
+  };
+
+  for (const node of [...content.childNodes]) {
+    if (node.nodeType === Node.TEXT_NODE || (node instanceof Element && node.matches(INLINE))) run.push(node);
+    else close();
+  }
+  close();
+}
+
 function topNodes(html: string, answer: HTMLElement): ChildNode[] {
   const template = document.createElement("template");
 
   template.innerHTML = html;
+  wrapLooseText(template.content);
   keepOpenedImages(template.content, answer);
 
   return [...template.content.childNodes].filter((node) => !(node.nodeType === Node.TEXT_NODE && !node.textContent?.trim()));

@@ -24,6 +24,21 @@ const NETWORK_SENT_TEXT: Record<NonNullable<SendConfirmView["clicked"]>, string>
   unverified: "无法核对目标地址，未发出",
 };
 
+export const declinedToSend = (view: SendConfirmView | undefined): boolean => view?.outcome === "decline" && view.kind !== "submit" && view.kind !== "delete";
+
+const commitText = (view: SendConfirmView): string | null => {
+  if (view.kind !== "submit" && view.kind !== "delete") return null;
+  const button = `「${view.label.trim()}」`;
+
+  if (view.outcome === "send") {
+    if (!view.clicked) return `你同意点${button}`;
+
+    return { yes: `你确认过，已点${button}`, no: `你确认了，但没点到${button}`, unknown: `你确认了，没能核实${button}点成没有，请看一眼网页`, changed: `确认后网页内容变了，没有点${button}；请检查后重新确认`, unverified: `无法核对网页内容，没有点${button}` }[view.clicked];
+  }
+
+  return { decline: `你选择先不要：没有点${button}`, stopped: `没有点${button}：你中止了任务`, left: `没有点${button}：你离开了这个页面`, timeout: `没有点${button}：2 分钟没确认` }[view.outcome!];
+};
+
 const OUTCOME_TEXT: Record<Exclude<SendConfirmOutcome, "send">, string> = {
   decline: HELD_TEXT.declined,
   stopped: HELD_TEXT.stopped,
@@ -33,7 +48,7 @@ const OUTCOME_TEXT: Record<Exclude<SendConfirmOutcome, "send">, string> = {
 
 const OPTIONAL_STR = ["content", "recipient", "query", "path", "method", "body"] as const;
 const OPTIONAL_NUM = ["startedAt", "expiresAt"] as const;
-const KINDS = ["search", "send", "request", "network"] as const;
+const KINDS = ["search", "send", "request", "network", "submit", "delete"] as const;
 
 function isSendConfirmView(v: unknown): v is SendConfirmView {
   if (!v || typeof v !== "object") return false;
@@ -163,9 +178,9 @@ function paint(card: Card): void {
   if (view.outcome) {
     if (view.outcome === "timeout" && card.announced) announce(OUTCOME_TEXT.timeout);
     const network = view.kind === "network";
-    const text = view.outcome === "send"
+    const text = commitText(view) ?? (view.outcome === "send"
       ? view.clicked ? (network ? NETWORK_SENT_TEXT : SENT_TEXT)[view.clicked] : network ? "你确认了访问" : "你确认了发送"
-      : network && view.outcome === "decline" ? "你拒绝了这次后台访问" : OUTCOME_TEXT[view.outcome];
+      : network && view.outcome === "decline" ? "你拒绝了这次后台访问" : OUTCOME_TEXT[view.outcome]);
     resultLine(card, text, "done");
     return;
   }
