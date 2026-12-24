@@ -1,12 +1,12 @@
 import { createElement as icon, Check } from "lucide";
-import { DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
+import { chooseMiniMaxDictation, DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, MINIMAX_CONNECTION_NOTES, readMiniMaxConnection, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
 import { openRealtimeDictation } from "../shared/dictation-realtime.js";
 import { dictationWav, transcribeDictation } from "../shared/dictation-service.js";
 import { plainError } from "../../../shared/user-facing.js";
 
 type SetupProvider = Exclude<DictationProvider, "chrome">;
 
-const ORDER: SetupProvider[] = ["stepfun-realtime", "stepfun", "siliconflow"];
+const ORDER: SetupProvider[] = ["stepfun-realtime", "stepfun", "minimax-cn", "siliconflow"];
 
 const INFO: Record<SetupProvider, { desc: string; keyLabel: string; placeholder: string; testNote: string }> = {
   "stepfun-realtime": {
@@ -20,6 +20,12 @@ const INFO: Record<SetupProvider, { desc: string; keyLabel: string; placeholder:
     keyLabel: "Step Plan 密钥",
     placeholder: "粘贴 Step Plan 密钥",
     testNote: "测试会发送一小段静音，不录制麦克风；可能消耗少量额度。",
+  },
+  "minimax-cn": {
+    desc: "支持中文，说完出字。录音发给 MiniMax。",
+    keyLabel: "",
+    placeholder: "",
+    testNote: "测试只发一小段静音，不录音。测试和听写都计入套餐用量，额度用完后可能扣积分包。",
   },
   siliconflow: {
     desc: "支持普通话和粤语，说完出字。按服务商规则计费。",
@@ -79,30 +85,32 @@ export function mountDictationSetup(host: DictationSetupHost) {
     host.scrollToEnd();
   };
 
-  const switchToVoice = async (button: HTMLButtonElement): Promise<void> => {
-    button.disabled = true;
-    try {
-      await chrome.storage.local.set({ [DICTATION_CONFIG_KEY]: { provider: "stepfun-realtime", keySource: "voice" } });
-    } catch {
-      button.disabled = false;
-      host.notice("保存失败，请重试。");
-      return;
-    }
-    clearCard();
-    host.retry();
-  };
-
   const showChromeUnavailable = async (): Promise<void> => {
     const mine = ++cardSeq;
-    const voice = await readVoiceDictationKey().catch(() => ({ key: "" }));
+    const [voice, minimax] = await Promise.all([readVoiceDictationKey().catch(() => ({ key: "" })), readMiniMaxConnection().catch(() => ({ key: "" }))]);
     if (mine !== cardSeq) return;
     const title = "Chrome 语音识别没连上";
+    if (minimax.key) {
+      const use = makeButton("试试 MiniMax…", true);
+      use.addEventListener("click", () => { void openSheet("minimax-cn", use); });
+      const second = makeButton(voice.key.trim() ? "阶跃星辰 · 按量…" : "重试", false);
+      second.addEventListener("click", () => {
+        if (voice.key.trim()) { void openSheet("stepfun-realtime", second); return; }
+        clearCard();
+        host.retry();
+      });
+      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以试试已连接的 MiniMax，测试通过才会启用。", [use, second]);
+      return;
+    }
     if (voice.key.trim()) {
-      const use = makeButton("改用阶跃星辰 · Realtime 3", true);
-      use.addEventListener("click", () => { void switchToVoice(use); });
-      const setup = makeButton("配置其他服务", false);
-      setup.addEventListener("click", () => { void openSheet("stepfun-realtime", setup); });
-      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以直接用你已配好的阶跃星辰密钥。", [use, setup]);
+      const use = makeButton("试试阶跃星辰 · 按量…", true);
+      use.addEventListener("click", () => { void openSheet("stepfun-realtime", use); });
+      const again = makeButton("重试", false);
+      again.addEventListener("click", () => {
+        clearCard();
+        host.retry();
+      });
+      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以试试已有的阶跃星辰密钥，测试通过才会启用。", [use, again]);
       return;
     }
     const setup = makeButton("配置识别服务", true);
@@ -117,6 +125,14 @@ export function mountDictationSetup(host: DictationSetupHost) {
 
   const showMissingKey = (provider: DictationProvider, keySource: string): void => {
     if (!isSetupProvider(provider)) return;
+    if (provider === "minimax-cn") {
+      const connect = makeButton("去连接 MiniMax", true);
+      connect.addEventListener("click", () => void chrome.runtime.openOptionsPage());
+      const other = makeButton("其他服务", false);
+      other.addEventListener("click", () => { void openSheet("stepfun-realtime", other); });
+      showCard("用不了已选的 MiniMax", "语音转文字选的是 MiniMax 国内套餐，现在没有可用的套餐连接。连接后再试，或选其他服务。", [connect, other]);
+      return;
+    }
     const actions: HTMLButtonElement[] = [];
     const fix = makeButton("填写密钥", true);
     fix.addEventListener("click", () => { void openSheet(provider, fix); });
@@ -131,7 +147,9 @@ export function mountDictationSetup(host: DictationSetupHost) {
   const openSheet = async (initial: SetupProvider, opener: HTMLElement | null): Promise<void> => {
     host.app.querySelector("#key-sheet:not(.is-open)")?.remove();
     if (sheetEl || host.app.querySelector("#key-sheet")) return;
-    const voice = await readVoiceDictationKey().catch(() => ({ key: "" }));
+    const readMiniMax = () => readMiniMaxConnection().catch(() => ({ state: "missing" as const, key: "" }));
+    const [voice, connected] = await Promise.all([readVoiceDictationKey().catch(() => ({ key: "" })), readMiniMax()]);
+    let minimax = connected;
     if (sheetEl || host.app.querySelector("#key-sheet")) return;
     const voiceKey = voice.key.trim();
     let selected: SetupProvider = initial;
@@ -151,7 +169,7 @@ export function mountDictationSetup(host: DictationSetupHost) {
     sheet.innerHTML = `<span class="key-sheet-grab" aria-hidden="true"></span>
       <div class="ds-head">
         <h3>配置识别服务</h3>
-        <p class="key-sheet-note">选一项服务，粘贴密钥。启用后自动重新开始听写。</p>
+        <p class="key-sheet-note">选一项服务。启用后自动重新开始听写。</p>
       </div>
       <div class="ds-options" role="radiogroup" aria-label="识别服务">${options}</div>
       <div id="ds-key-field" class="ds-key-field">
@@ -203,9 +221,11 @@ export function mountDictationSetup(host: DictationSetupHost) {
         option.disabled = busy();
       }
       const useShared = shared();
-      keyField.hidden = useShared;
+      keyField.hidden = useShared || selected === "minimax-cn";
       voiceRow.hidden = !useShared;
-      if (useShared) {
+      if (selected === "minimax-cn") {
+        note.textContent = minimax.key ? `${MINIMAX_CONNECTION_NOTES.plan}${info.testNote}` : MINIMAX_CONNECTION_NOTES[minimax.state];
+      } else if (useShared) {
         note.textContent = `沿用语音对话里的阶跃星辰密钥，不用再填写。${info.testNote}`;
       } else {
         keyLabel.textContent = info.keyLabel;
@@ -216,7 +236,7 @@ export function mountDictationSetup(host: DictationSetupHost) {
         note.textContent = `${info.testNote} 密钥只存在这个浏览器里。`;
       }
       testBtn.disabled = busy();
-      testBtn.textContent = phase === "testing" ? "正在测试…" : phase === "success" ? "已连接" : "测试并启用";
+      testBtn.textContent = phase === "testing" ? "正在测试…" : phase === "success" ? "已连接" : selected === "minimax-cn" && !minimax.key ? "去连接 MiniMax" : "测试并启用";
       closeBtn.textContent = phase === "idle" ? "取消" : "关闭";
     };
 
@@ -258,11 +278,20 @@ export function mountDictationSetup(host: DictationSetupHost) {
       render();
     };
 
+    const askAgain = (current: typeof minimax): void => {
+      minimax = current;
+      request = null;
+      phase = "idle";
+      render();
+      setStatus(current.key ? "MiniMax 连接刚才换过，还没有启用。要用现在的连接，请再点一次「测试并启用」。" : "MiniMax 连接现在不能用，还没有启用。重新连接，或选其他服务。", "err");
+    };
+
     const submit = async (): Promise<void> => {
       if (busy() || sheetEl !== sheet) return;
       const id = selected;
+      if (id === "minimax-cn" && !minimax.key) { close(false); void chrome.runtime.openOptionsPage(); return; }
       const useShared = shared();
-      const key = useShared ? voiceKey : (drafts.get(id) ?? "").trim();
+      const key = id === "minimax-cn" ? minimax.key : useShared ? voiceKey : (drafts.get(id) ?? "").trim();
       if (!useShared && !key) {
         setStatus("先粘贴密钥，再测试连接。", "err");
         input.focus();
@@ -275,6 +304,11 @@ export function mountDictationSetup(host: DictationSetupHost) {
       setStatus("正在测试连接…");
       const controller = new AbortController();
       request = controller;
+      if (id === "minimax-cn") {
+        const current = await readMiniMax();
+        if (mine !== seq || sheetEl !== sheet) return;
+        if (current.key !== key) { askAgain(current); return; }
+      }
       try {
         if (id === "stepfun-realtime") {
           const connection = await openRealtimeDictation(key, controller.signal, () => {}, () => {});
@@ -296,7 +330,12 @@ export function mountDictationSetup(host: DictationSetupHost) {
       const values: Record<string, unknown> = { [DICTATION_CONFIG_KEY]: { provider: id, keySource: id === "stepfun-realtime" && useShared ? "voice" : "own" } };
       if (!(id === "stepfun-realtime" && useShared)) values[`${DICTATION_KEY_PREFIX}${id}`] = key;
       try {
-        await chrome.storage.local.set(values);
+        if (id !== "minimax-cn") await chrome.storage.local.set(values);
+        else if (!await chooseMiniMaxDictation(key)) {
+          const current = await readMiniMax();
+          if (mine === seq && sheetEl === sheet) askAgain(current);
+          return;
+        }
       } catch {
         if (mine !== seq || sheetEl !== sheet) return;
         phase = "idle";
@@ -328,7 +367,7 @@ export function mountDictationSetup(host: DictationSetupHost) {
     for (const option of optionEls) {
       option.addEventListener("click", () => {
         const id = option.dataset.provider;
-        if (id === "stepfun-realtime" || id === "stepfun" || id === "siliconflow") choose(id);
+        if (id === "stepfun-realtime" || id === "stepfun" || id === "minimax-cn" || id === "siliconflow") choose(id);
       });
     }
     input.addEventListener("input", () => {
