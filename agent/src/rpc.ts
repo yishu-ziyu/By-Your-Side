@@ -115,8 +115,8 @@ const DEFAULT_TAB_TOOLS: ReadonlySet<string> = new Set([
   "js", "navigate", "screenshot", "mark", "clear_marks", "page_skim", "page_transform", "guide_step", "ask_user_to_point",
 ]);
 
-const TARGET_CHANGING_TOOLS: ReadonlySet<string> = new Set(["switch_tab", "open_tab", "worker_tabs", "click", "double_click", "navigate"]);
-const SESSION_TARGET_TOOLS: ReadonlySet<string> = new Set(["switch_tab", "open_tab", "worker_tabs"]);
+const TARGET_CHANGING_TOOLS: ReadonlySet<string> = new Set(["switch_tab", "open_tab", "tab_ownership", "click", "double_click", "navigate"]);
+const SESSION_TARGET_TOOLS: ReadonlySet<string> = new Set(["switch_tab", "open_tab", "tab_ownership"]);
 
 function extractCopyProof(name: string, data: unknown): { data: unknown; copyProof?: unknown } {
   if (name !== 'fill' || !data || typeof data !== 'object' || !('copyProof' in data)) return { data };
@@ -270,7 +270,7 @@ export class ToolRpc {
     let tabId: number | null;
 
     if (name === "switch_tab") tabId = numberField(params, "tabId");
-    else if (name === "worker_tabs") tabId = params?.action === "claim" ? numberField(data, "tabId") : null;
+    else if (name === "tab_ownership") tabId = params?.action === "claim" ? numberField(data, "tabId") : null;
     else if (name === "click" || name === "double_click") tabId = numberField((data as {newTab?:unknown} | undefined)?.newTab, "tabId");
     else if (name === "navigate") tabId = numberField(data, "workingTabId");
     else tabId = (data as { tabClosed?: unknown } | undefined)?.tabClosed === true ? null : numberField(data, "tabId");

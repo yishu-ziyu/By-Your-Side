@@ -1,4 +1,4 @@
-import type { SkimPoint } from "../../../shared/page-phase2.js";
+import type { SkimPoint } from "../../../shared/page-assist.js";
 import { PAPER_TOKENS } from "./ask-styles.js";
 import { collectTextNodes } from "./page-notes.js";
 

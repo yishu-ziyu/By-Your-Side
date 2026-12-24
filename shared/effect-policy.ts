@@ -1,7 +1,7 @@
 import type { ToolName } from "./protocol.js";
 
 export const WRITE_TOOLS = [
-  "worker_tabs",
+  "tab_ownership",
   "page_translation",
   "open_tab",
   "switch_tab",

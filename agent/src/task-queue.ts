@@ -1,6 +1,3 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { isTaskActionRequest, isTaskReceipt, type TaskActionRequest, type TaskReceipt } from '../../shared/task-actions.js';
 import { parseClientMessage, type PageContext } from '../../shared/protocol.js';
 import { attachmentRecoveryKey } from './task-recovery.js';
@@ -58,7 +55,6 @@ export class TaskQueue {
     return rerun;
   }
   constructor(private readonly options: {
-    directory?: string;
     persist?: TaskQueuePersistence;
     maxRunning: number;
     maxWaiting: number;
@@ -68,34 +64,7 @@ export class TaskQueue {
     execute: (request: TaskActionRequest) => Promise<TaskReceipt>;
     changed: (job: QueuedTask) => void;
   }) {
-    if (options.persist) {
-      for (const job of options.persist.load()) if (isQueuedTask(job)) this.restore(job);
-
-      return;
-    }
-
-    if (!options.directory) {
-      return;
-    }
-
-    mkdirSync(options.directory, { recursive: true, mode: 0o700 });
-
-    try {
-      const records = readdirSync(options.directory).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(options.directory!, f), 'utf8')) as unknown);
-
-      for (const job of records) {
-        if (!isQueuedTask(job)) {
-          throw Error('Invalid task queue entry');
-        }
-
-        this.restore(job);
-      }
-    }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error;
-      }
-    }
+    for (const job of options.persist?.load() ?? []) if (isQueuedTask(job)) this.restore(job);
   }
   private restore(job: QueuedTask) {
     const updatedAt = Date.now();
@@ -128,33 +97,8 @@ export class TaskQueue {
     this.jobs.clear();
     this.options.persist?.save([]);
   }
-  private save(job: QueuedTask, claim = false) {
-    if (this.options.persist) {
-      this.options.persist.save([...this.jobs.values()].map(j => j.request.conversationId === job.request.conversationId ? job : j));
-
-      return;
-    }
-
-    if (!this.options.directory) {
-      return;
-    }
-
-    const file = join(this.options.directory, job.request.conversationId + '.json');
-    const temp = `${file}.${randomUUID()}.tmp`;
-
-    if (claim) {
-      writeFileSync(file, JSON.stringify(job), { flag: 'wx', mode: 0o600 });
-
-      return;
-    }
-
-    try {
-      writeFileSync(temp, JSON.stringify(job), { mode: 0o600 });
-      renameSync(temp, file);
-    }
-    finally {
-      rmSync(temp, { force: true });
-    }
+  private save(job: QueuedTask) {
+    this.options.persist?.save([...this.jobs.values()].map(j => j.request.conversationId === job.request.conversationId ? job : j));
   }
   private update(job: QueuedTask, change: Partial<QueuedTask>) {
     const next = { ...job, ...change };
@@ -186,7 +130,7 @@ export class TaskQueue {
     this.jobs.set(request.conversationId, job);
 
     try {
-      this.save(job, true);
+      this.save(job);
     }
     catch (error) {
       this.jobs.delete(request.conversationId);

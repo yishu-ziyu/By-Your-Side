@@ -435,7 +435,6 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
 
 export type AgentUiEvent =
   | ({ kind: "thinking_level" } & ThinkingInfo)
-  | { kind: "worker_task"; task: string; output: string; spawnToolCallId?: string }
   | { kind: "memory"; action: "saved" | "used" | "updated" | "forgotten"; entries: MemoryEntry[]; message?: string;  rev?: number;
       tasks?: TaskHistoryEntry[];
       hostname?: string;
@@ -472,7 +471,7 @@ export const TOOL_NAMES = [
   "fetch",
   "network",
   "video_captions",
-  "worker_tabs",
+  "tab_ownership",
   "page_translation",
   "read_element",
   "read_elements",
@@ -607,7 +606,7 @@ export interface ToolContract {
     };
   };
   video_captions: { params: { tabId?: number }; data: { text: string; tabId: number; tracks: number; lists: number; loginRequired?: boolean; sourceUrl?: string; videoId?: string | null; title?: string; part?: { index: number; title: string; count: number } | null; identityVerified?: boolean; captionTracks?: Array<{ source: string; lang: string; label: string; auto: boolean; url?: string; cues?: number | null }> } };
-  worker_tabs: { params: { action: "inspect" | "release" | "claim"; tabId?: number; workerId?: string; expectedConversationId?: string | null; orActive?: boolean; overrideUserHold?: boolean }; data: { tabId?: number; tabIds?: number[]; workers: string[]; owned?: boolean; conversationId?: string | null; foreign?: boolean; members?: string[] } };
+  tab_ownership: { params: { action: "inspect" | "claim"; tabId?: number; expectedConversationId?: string | null; orActive?: boolean; overrideUserHold?: boolean }; data: { tabId?: number; owned?: boolean; conversationId?: string | null; foreign?: boolean; members?: string[] } };
   read_element: {
     params: { tabId?: number; target: string;  readback?: {documentId:string;deadline:number;nodeIdentity?: {kind:'ax';backendNodeId:number}};  copyRead?: {documentId:string;deadline:number;nodeIdentity:{kind:'ax';backendNodeId:number}} } & import('./element-state.js').ElementReadOptions;
     data: { tabId: number; target: string; tagName: string; persistentTarget?: string; url?: string; text?: string; value?: string; scopeLabels?:string[]; documentId?: string; nodeIdentity?: {kind:'ax';backendNodeId:number}; anchorSource?: AnchorSource;  fullText?: string;  inputRange?: import('./page-readout.js').InputRange & { problem?: import('./page-readout.js').RangeProblem };  properties?: Partial<Record<import('./element-state.js').ElementProperty, import('./element-state.js').ElementValue | null>>;  note?: string; check?: { matched: true; property: import('./element-state.js').ElementProperty; elapsedMs: number } };
@@ -1160,17 +1159,6 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: Age
       if (!msg.conversationId || !s || !validRequestId(s.id) || (s.runId !== null && !validRequestId(s.runId))
         || !['ack','finding','reply'].includes(s.kind) || !['streaming','cancelled'].includes(s.phase)
         || typeof s.text !== 'string' || s.text.length > 2000) return false;
-
-    return true;
-  },
-  worker_task: (msg) => {
-      const e = msg.event;
-
-      if (!msg.sessionId || isLeadSession(msg.sessionId)) return false;
-
-      if (![e.task, e.output].every((v) => typeof v === "string" && v.trim().length > 0 && v.length <= 80)) return false;
-
-      if (e.spawnToolCallId !== undefined && !validRequestId(e.spawnToolCallId)) return false;
 
     return true;
   },

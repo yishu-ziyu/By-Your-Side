@@ -202,7 +202,7 @@ Because By Your Side operates inside your signed-in browser, all visited web con
 
 ### Enforced Technical Controls
 
-- **Read vs. write gating (`shared/effect-policy.ts`, `shared/control.ts`)**: Declarative read tools (`snapshot`, `page_text`, `read_element`, `video_captions`, `screenshot`) are separated from write tools (`click`, `fill`, `navigate`, `upload_file`, `cdp`, and authenticated `fetch`). Every write operation checks turn identity and `WorkerTabControl` ownership before dispatch.
+- **Read vs. write gating (`shared/effect-policy.ts`, `shared/control.ts`)**: Declarative read tools (`snapshot`, `page_text`, `read_element`, `video_captions`, `screenshot`) are separated from write tools (`click`, `fill`, `navigate`, `upload_file`, `cdp`, and authenticated `fetch`). Every write operation checks turn identity and `TabOwnership` ownership before dispatch.
 - **Send and mutating-request confirmation (`extension/src/background/send-confirm.ts`, `shared/request-confirm.ts`)**: Clicking send/publish buttons or issuing non-search `POST` requests pauses execution, highlights the target on the page, and waits for explicit approval in the Side Panel. Pressing `Escape` or declining blocks alternative retry paths (Enter key, script submission, other buttons) for the remainder of that turn.
 - **Hard stop before payment (`extension/src/background/pay-stop.ts`)**: The extension refuses to click payment or checkout buttons. It brings the tab forward, outlines the button on the page, and hands the final click to you.
 - **Immediate cancellation and tab takeover**: Pressing Stop or taking over a tab occupied by a paused task immediately invalidates the old turn's dispatch token so late model callbacks cannot fire stale browser actions. Cancellation and takeover invariants are checked with bounded verification and 10,000-trace simulation in Quint (`scripts/formal/`).
@@ -286,6 +286,7 @@ npm run reload:ext
 ### Worktrees and Deeper Docs
 
 - Use `npm run task -- <branch-name>` to create an isolated Git worktree with dependencies wired up, and `npm run lines` to inspect active worktrees.
+- New to the code? Start with [`MAP.md`](./MAP.md) (Chinese): how one message travels through the system, a glossary, and known traps.
 - Read [`AGENTS.md`](./AGENTS.md) for engineering conventions (including the strict no-comment policy allowing only `WHY:` and `SAFETY:` prefixes, and real-path testing standards) and [`extension/src/AGENTS.md`](./extension/src/AGENTS.md) for UI and design rules.
 - Read [`SECURITY_MODEL.md`](./SECURITY_MODEL.md) for trust boundaries, sensitive assets, and security review rules.
 

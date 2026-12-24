@@ -1,6 +1,6 @@
 import { RESUME_UNCONFIRMED } from "../../../shared/handoff-choice.js";
 import type { TaskReceipt, TaskReceiptDiff } from "../../../shared/task-actions.js";
-import { isCollapsedQueuedStart } from "./turn-projection.js";
+import { isCollapsedQueuedStart } from "./turn-display.js";
 
 function diffLine(diff: TaskReceiptDiff): string {
   const changed = diff.changed.map((change) => `${change.attribute}：${change.from} → ${change.to}`).join("；");

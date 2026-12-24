@@ -23,7 +23,7 @@ import {
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
 
 
-const AUTO_RESULT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(["worker_tabs", "share_tab", "js", "scroll", "hover", "ask_user_to_point"]);
+const AUTO_RESULT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(["tab_ownership", "share_tab", "js", "scroll", "hover", "ask_user_to_point"]);
 
 export class TaskResultBook {
   private items: TaskResultItem[] = [];

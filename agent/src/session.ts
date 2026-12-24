@@ -30,7 +30,7 @@ import { AUTO_RESULT_ID_PREFIX, normalizeResultTarget, RESULT_OBSERVATION_TEXT_M
 import {deliveryTextWithNote, isTaskProgressSnapshot} from "../../shared/voice.js";
 import {ProductContext, productSystemPrompt} from "./product-context.js";
 import {redactCredentialText, wrapPageContent} from "../../shared/untrusted.js";
-import {plainError, plainToolError} from "../../shared/user-facing.js";
+import { NO_MODEL_TEXT, plainError, plainToolError } from "../../shared/user-facing.js";
 import {createHash, randomUUID} from "node:crypto";
 import {FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback} from "../../shared/protocol.js";
 import { formatLiveTabActivityForModel, isFieldSlot, mergeLiveTabActivityPayloads, type LiveTabActivityPayload } from "../../shared/tab-activity.js";
@@ -219,10 +219,6 @@ const TRANSLATION_PREFETCH_WAIT_MAIN_MS = 5_000;
 const HANDBACK_RESTORE_TIMEOUT_MS = 30_000;
 
 const HANDBACK_RESTORE_TIMEOUT_REASON = "恢复超时，原会话仍归你。";
-
-const SETUP_GUIDANCE =
-  "Agent 会话不可用：未找到可用的模型凭据。请运行 `npx @earendil-works/pi-coding-agent` 并执行 /login 完成登录，" +
-  "或设置 ANTHROPIC_API_KEY / OPENAI_API_KEY 等环境变量后重启伴随进程。";
 
 function opencodeSessionHeaders(
   model: { provider?: string; baseUrl?: string } | null | undefined,
@@ -1445,7 +1441,7 @@ if(required.includes(key))candidates.set(key,attachment);
 
   async setModel(modelId: string): Promise<void> {
     if (!this.session || !this.modelRuntime) {
-      throw new Error("会话不可用（模型凭据未配置），无法切换模型");
+      throw new Error(this.guidanceMessage());
     }
 
     const slash = modelId.indexOf("/");
@@ -1748,7 +1744,7 @@ return;}
     }
 
     if (!session.model) {
-      this.callbacks.emit({ kind: "error", message: SETUP_GUIDANCE });
+      this.callbacks.emit({ kind: "error", message: NO_MODEL_TEXT });
 
       return;
     }
@@ -3158,7 +3154,10 @@ return {kind:'model'};
   }
 
   private guidanceMessage(): string {
-    return this.initError ? `${SETUP_GUIDANCE}\n（初始化错误：${this.initError}）` : SETUP_GUIDANCE;
+    if (!this.initError) return NO_MODEL_TEXT;
+    this.runTrace.record("session_unavailable", { error: this.initError });
+
+    return "助手没能启动。打开「更多 → 模型与语音」，检查或换一个模型后再试。";
   }
 
   private emitError(err: unknown): void {

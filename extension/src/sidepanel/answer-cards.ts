@@ -4,7 +4,7 @@ import DOMPurify from "dompurify";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
 import { parseTableRows, renderSelectionChart, type SelectionTable } from "../shared/table-chart.js";
-import { splitCardActions } from "./turn-projection.js";
+import { splitCardActions } from "./turn-display.js";
 import { type Block, type Card, type CardField, type CardInput, type Cell, type RowSource, type PendingComponent, appStreamProgress, digest, cardEvidence, cardFormulaAudit, cardSpans, evaluate, fillRefs, resolveProse, showFormula, showValue, splitAnswer } from "../../../shared/answer-cards.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citations.js";

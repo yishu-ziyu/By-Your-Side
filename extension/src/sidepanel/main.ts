@@ -101,7 +101,7 @@ import { mountMemoryDrawer } from "./memory-drawer.js";
 import { mountMemoryInline } from "./memory-inline.js";
 import { createGhostBar } from "./ghost-bar.js";
 import { installChromeQuiet } from "./chrome-quiet.js";
-import { isForkDecisionSuppressed, shouldShowTurnPageChip } from "./turn-projection.js";
+import { isForkDecisionSuppressed, shouldShowTurnPageChip } from "./turn-display.js";
 import { mountSlashSkills } from "./slash-skills.js";
 import { mountPageOffers } from "./page-offers.js";
 import { mountCollectorCard } from "./collector-card.js";

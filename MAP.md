@@ -1,0 +1,62 @@
+# 项目地图与词表
+
+给第一次接手的人：先看懂一句话怎么走完全程，再查词。产品规则见 `DECISIONS.md`，做事规矩见 `AGENTS.md`，信任边界见 `SECURITY_MODEL.md`。
+
+## 一句话怎么走完全程
+
+```mermaid
+flowchart TD
+  A[侧栏 sidepanel] --> B[后台 background]
+  B --> C[对话调度 agent]
+  C --> D[任务执行 agent]
+  D --> E[模型]
+```
+
+1. `extension/src/sidepanel/main.ts`：收下输入，显示过程和回答。
+2. `extension/src/background/index.ts`：转发消息；助手要读写网页时，也由这里核对归属、确认和付款限制后执行。
+3. `agent/src/conversation-manager.ts`：决定这句话是新任务、补充还是控制，管理排队和多个对话。
+4. `agent/src/session.ts`：执行一轮任务，管理提示词、工具、回答和答后核对。
+5. `agent/src/durable-loop.ts`：真正的“调模型 → 用工具 → 再调模型”循环，重启后能接着跑。
+
+第 3 到 5 步运行在扩展的隐藏页面里（`extension/src/inproc/`），没有服务器，也没有要另外启动的本机程序。网页里的划词、光标和浮层在 `extension/src/content/`。几边共用的消息格式在 `shared/protocol.ts`。
+
+## 容易混的词
+
+| 词 | 指什么 |
+| --- | --- |
+| `conversation` | 用户在列表里看到的一个对话 |
+| `session` | 对话里的执行者。现在每个对话只有一个，编号固定为 `main`；登录态、语音连接里的 session 是另一回事 |
+| `run` | 助手从开始干活到停下的一轮，编号是 `runId` |
+| `request` | 用户的一次请求，编号用来防止重复执行 |
+| `epoch` / `generation` | 停止或接管后加一，让迟到的旧操作失效 |
+| `lead` / `worker` / `team` | 旧的多助手设计留下的词。现在不会产生 worker；`team` 只负责暂停、归你、交还这几个状态 |
+| `delivery` | 给用户看的一段话：`ack` 是先应一声，`finding` 是中途发现，`reply` 是正式回答 |
+| `receipt` | 一次请求被接受、排队或拒绝的结果 |
+| `reading` | 网页上的划词问答，不是助手读取网页 |
+| `page-point` / `page-pick` | 前者是指着网页直接说；后者是从网页选内容放进侧栏输入框 |
+| `page-assist` | 原页标重点、分步引导、整理页面 |
+| `nudge` | 页面右下角的主动建议 |
+| `marginalia` | 侧栏里跟随阅读位置的边注 |
+| `inproc` | 上面说的隐藏页面；名字来自“不另开进程” |
+| `sideagent` / `bys` | 都是 By Your Side 的旧名或简称 |
+
+## “任务”的五份数据
+
+同一件事在五处各存一份，用途不同，状态的叫法也不同。改状态前先确认动的是哪一份。
+
+| 数据 | 用途 | 位置 | “停下”叫什么 |
+| --- | --- | --- | --- |
+| `TaskProgressSnapshot` | 正在跑的这一轮 | `shared/voice.ts` | `aborted` |
+| `TaskView` | 给界面看的摘要，由上一份算出 | `shared/task-view.ts` | `aborted` |
+| `TaskRecord` | 跨对话的任务目录 | `shared/task-record.ts` | `cancelled` |
+| `QueuedTask` | 排队等着跑的任务 | `agent/src/task-queue.ts` | `cancelled` |
+| `TaskHistoryEntry` | 做完后留给记忆用 | `shared/task-history.ts` | `stopped` |
+
+任务进度和回答的格式写在 `shared/voice.ts` 是历史原因，打字聊天也用它们。
+
+## 不知道就会踩的坑
+
+- **打包会换代码**：`extension/build.mjs` 的 `browserSwaps` 会把 `agent/` 里的 `run-trace.ts`、`ws` 和 `node:*` 换成 `extension/src/inproc/shims/` 里的版本。扩展里没有本机文件，`node:fs` 一调用就报错。
+- **看着像全局，其实不是**：`extension/src/background/index.ts` 的 `createConversationController` 有两千多行，里面没有缩进；每个对话各有一份这些变量。
+- **旧名字不能随便改**：存储键、`sideagent-*` 记录名和旧动作名（如 `worker_tabs`）还在用户已存的数据里。改名要继续认得旧名。
+- **注释只留原因**：普通注释会被检查拦下，只允许 `WHY:` 和 `SAFETY:`。

@@ -1,4 +1,4 @@
-import type { PageTransformAction, SkimPoint } from "../../../../shared/page-phase2.js";
+import type { PageTransformAction, SkimPoint } from "../../../../shared/page-assist.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import { cssPathOf } from "../../shared/css-path.js";
 import { parseTarget } from "../../shared/target.js";

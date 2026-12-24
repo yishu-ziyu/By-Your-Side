@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Message } from "@earendil-works/pi-ai";
-import { hedgeDelay, noteHedge } from "./pi-agent-loop.js";
+import { hedgeDelay, noteHedge } from "./model-stream.js";
 import { withoutRepeatedText } from "./page-tree.js";
 import { productSystemPrompt, stateNote } from "./product-context.js";
 import { RequestShapeMeter } from "./request-shape.js";

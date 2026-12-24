@@ -1,4 +1,4 @@
-import type { Phase2ContentMessage } from "../../../shared/page-phase2.js";
+import type { PageAssistMessage } from "../../../shared/page-assist.js";
 import { InteractiveGuideSession } from "./interactive-guide.js";
 import { readLabeledValues } from "./labeled-value.js";
 import { PageSkimLayer } from "./page-skim.js";
@@ -6,7 +6,7 @@ import { PageTransformLedger } from "./page-transform.js";
 
 let installed = false;
 
-export function installPhase2Bridge(): void {
+export function installPageAssist(): void {
   if (installed) return;
   installed = true;
 
@@ -16,7 +16,7 @@ export function installPhase2Bridge(): void {
 
   chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
     if (!raw || typeof raw !== "object" || !("type" in raw)) return;
-    const msg = raw as Phase2ContentMessage;
+    const msg = raw as PageAssistMessage;
 
     try {
       return answer(msg, sendResponse);
@@ -26,7 +26,7 @@ export function installPhase2Bridge(): void {
     }
   });
 
-  function answer(msg: Phase2ContentMessage, sendResponse: (response: unknown) => void): true | undefined {
+  function answer(msg: PageAssistMessage, sendResponse: (response: unknown) => void): true | undefined {
     if (msg.type === "bys_page_skim") {
       sendResponse({ ok: true, ...skim.apply(msg.points) });
       return true;

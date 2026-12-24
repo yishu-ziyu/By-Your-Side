@@ -376,7 +376,7 @@ const KIND_OF_TOOL: Record<string, ActionKind> = {
   hover: "look", read_attachment: "look", answer_ui_guide: "look",
   select_option: "pick",
   mark: "mark", guide_step: "mark",
-  switch_tab: "tab", worker_tabs: "tab", share_tab: "tab", take_tab: "tab",
+  switch_tab: "tab", tab_ownership: "tab", worker_tabs: "tab", share_tab: "tab", take_tab: "tab",
   close_tab: "close",
   page_translation: "translate",
   download_url: "download",

@@ -8,7 +8,7 @@ import { installBrowseLog } from "./browse-log.js";
 import { installFloatCard } from "./float-card.js";
 import { installSonarPinpoint } from "./sonar-pinpoint.js";
 import { installMemoryMark } from "./memory-mark.js";
-import { installPhase2Bridge } from "./phase2-bridge.js";
+import { installPageAssist } from "./page-assist-bridge.js";
 import { installPushToTalkKeys } from "./ptt.js";
 import { installPagePick } from "./page-pick.js";
 import { copyText } from "../shared/copy-text.js";
@@ -531,7 +531,7 @@ function boot(): void {
 
   installSonarPinpoint();
   installMemoryMark();
-installPhase2Bridge();
+installPageAssist();
   installMarginaliaTracker();
   installGhostHud();
   installNudge();

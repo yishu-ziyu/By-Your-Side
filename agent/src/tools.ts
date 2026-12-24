@@ -225,7 +225,7 @@ const MODEL_TOOL_OF: Record<string, string> = {
   close_tab: "tabs",
   clear_marks: "mark",
   disarm_event: "arm_event",
-  worker_tabs: "take_tab",
+  tab_ownership: "take_tab",
 };
 
 const modelToolOf = (rpcName: string): string => MODEL_TOOL_OF[rpcName] ?? rpcName;

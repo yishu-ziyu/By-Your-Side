@@ -26,7 +26,7 @@ export interface HostCoreOptions {
   learnedOperations?: LearnedOperationStore;
   siteNotes?: SiteNotesStore;
   dispatcher?: TaskDispatcher;
-  voiceKey?: ConstructorParameters<typeof VoiceService>[2];
+  voiceKey: ConstructorParameters<typeof VoiceService>[2];
   voiceSession?: ConstructorParameters<typeof VoiceService>[3];
   observe?: (msg: ServerMessage) => void;
   onVoiceCommand?: (msg: Extract<ClientMessage, { type: "voice" }>, conversationId: string) => boolean;

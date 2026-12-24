@@ -60,7 +60,7 @@ import { closeTab, getActiveTab, listTabs, openTab, switchTab } from "./exec/tab
 import { navigate } from "./exec/navigate.js";
 import { snapshot, snapshotTab } from "./exec/snapshot.js";
 import { pageText } from "./exec/page-text.js";
-import { pageSkimTool, pageTransformTool } from "./exec/phase2-tools.js";
+import { pageSkimTool, pageTransformTool } from "./exec/page-assist-tools.js";
 import { TabSkeletonCache } from "../../../shared/tab-prewarm.js";
 import { isReplayRequest } from "../shared/cursor-trail.js";
 import { commitTrail } from "./exec/trail.js";
@@ -90,7 +90,7 @@ import { PendingControlTimeout } from "./control-pending.js";
 import { programDeadlineExpired } from "../../../shared/timeouts.js";
 import { ASK_MENU_ID, ASK_STORE, EXPLAIN_PROMPT, TEACH_MENU_ID, TEACH_PAGE_DRAFT, TEACH_SELECTION_DRAFT, clipSelection, type PendingAsk } from "../shared/ask-selection.js";
 
-import { workerTabControl } from "./worker-tab-control.js";
+import { tabOwnership } from "./tab-ownership.js";
 import { installConnector } from "./connector.js";
 import { attachAntigravityHost } from "./antigravity.js";
 import { fillUndoView, noteFillUndoRun, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo } from "./fill-undo.js";
@@ -114,7 +114,7 @@ const handlers: Record<ToolName, Handler> = {
   fetch: (p) => fetchUrl(p),
   network: (p, sid) => network(p, sid),
   video_captions: (p, sid) => videoCaptions(p, sid),
-  worker_tabs: (p, sid) => workerTabControl.manage(p, sid, async keys => {
+  tab_ownership: (p, sid) => tabOwnership.manage(p, sid, async keys => {
 
     for (const key of keys) { const who = parseExecutionKey(key); const owner = controller(who.conversationId); await owner.ready;
 
@@ -2341,7 +2341,7 @@ const MIGRATED_GUARD_TOOLS: ReadonlySet<ToolName> = new Set([
   "scroll",
 ]);
 
-const TABLESS_TOOLS: ReadonlySet<string> = new Set(["open_tab", "list_tabs", "get_active_tab", "worker_tabs", "fetch", "observe_page"]);
+const TABLESS_TOOLS: ReadonlySet<string> = new Set(["open_tab", "list_tabs", "get_active_tab", "tab_ownership", "fetch", "observe_page"]);
 
 async function requestConfirmTab(key: string): Promise<number> {
   const tab = await resolveReadableTab(undefined, key).catch(() => null);
@@ -2389,7 +2389,7 @@ async function executeToolCall(
     if(runId&&(abortedRuns.has(runId)||current!==runId))throw new Error('原任务已停止或发生变化，操作未执行。');
 
     if(epoch!==undefined&&epoch<(executionEpochs.get(sid)??0))throw new Error('操作所属控制轮次已失效，操作未执行。');
-    if(operationGeneration!==undefined&&(gate.gen!==operationGeneration||!gate.canLand(name,sid,params)||workerTabControl.isStopped(key(sid))))throw new Error('操作所属控制轮次已失效，操作未执行。');
+    if(operationGeneration!==undefined&&(gate.gen!==operationGeneration||!gate.canLand(name,sid,params)))throw new Error('操作所属控制轮次已失效，操作未执行。');
   };
   const checkContinuationPage = async () => {
     const guard = params.continuationPage;
@@ -2489,7 +2489,7 @@ async function executeToolCall(
 
         try { checkIdentity(); } catch { return true; }
 
-        return gate.gen !== operationGeneration || gate.isSessionBlocked(sid) || workerTabControl.isStopped(key(sid));
+        return gate.gen !== operationGeneration || gate.isSessionBlocked(sid);
       },
       waiting: (on, guide, send) => { uplink.sendClientMessage({ type: "tool_waiting_user", id, waiting: on, ...(guide ? { guide } : {}), ...(send ? { send } : {}) }); },
     };
@@ -2511,13 +2511,11 @@ async function executeToolCall(
 
       if(gate.gen!==operationGeneration)throw new Error('操作所属控制轮次已失效，操作未执行。');
 
-      if (workerTabControl.isStopped(key(sid))) throw new Error("worker 已停止，操作未执行");
-
       return gate.run(id, name, async () => {
         await assertBrowserDecision(key(sid),name,params);
         checkIdentity();
 
-        if(gate.gen!==operationGeneration||workerTabControl.isStopped(key(sid)))throw new Error('操作所属控制轮次已失效，操作未执行。');
+        if(gate.gen!==operationGeneration)throw new Error('操作所属控制轮次已失效，操作未执行。');
         executionFact = isMigratedGuardTool ? "not_executed" : "unknown";
 
         try {
@@ -2525,7 +2523,7 @@ async function executeToolCall(
             ? await readElement(params as unknown as import('../../../shared/protocol.js').ToolContract['read_element']['params'],key(sid),()=>{
               checkIdentity();
 
-              if(gate.gen!==operationGeneration||gate.isSessionBlocked(sid)||workerTabControl.isStopped(key(sid)))throw new Error('READBACK_CANCELLED');
+              if(gate.gen!==operationGeneration||gate.isSessionBlocked(sid))throw new Error('READBACK_CANCELLED');
             })
             : await handler(params, key(sid));
 
@@ -2539,7 +2537,7 @@ async function executeToolCall(
       }, sid, params);
     };
 
-    const data = name === "worker_tabs" ? await execute() : await workerTabControl.run(key(sid), execute);
+    const data = name === "tab_ownership" ? await execute() : await tabOwnership.run(key(sid), execute);
 
     if (isLeadSession(sid)) {
       const latestBound = await workingTabForKey(key(sid)).catch(() => null);
