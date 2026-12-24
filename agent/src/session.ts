@@ -311,7 +311,9 @@ export class BrowserAgentSession {
     type PointModel = NonNullable<typeof main>;
     const sees = (m: PointModel) => m.input.includes("image");
     const same = (a: PointModel, b: PointModel) => a.provider === b.provider && a.id === b.id;
-    const first = fast ?? main;
+    // WHY: a model that cannot see tends to answer about a picture anyway, so it only goes first when every part has text and no media.
+    const needsEyes = ask.images.length > 0 && ask.picks.some(pick => !pick.text.trim() || !!pick.media?.length);
+    const first = fast && !(needsEyes && !sees(fast) && main && sees(main)) ? fast : main;
 
     if (!first || !this.modelRuntime) throw new Error("请先连接模型后再试。");
     const order: PointModel[] = [first];
