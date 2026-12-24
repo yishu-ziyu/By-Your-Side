@@ -4,24 +4,27 @@ import type { TaskRecord } from '../../shared/task-record.js';
 import { firstRouting, parseTaskRouting, taskInputClauses, type TaskRoutingStep } from './task-routing.js';
 
 const task = (id: string, state = 'running') => ({ id, state, goal: id, revision: 0 }) as unknown as TaskRecord;
-const tasks = [task('t1'), task('t2')];
+const tasks = [task('t1'), task('t2'), task('t3')];
 const route = (steps: object[], text: string) => parseTaskRouting(JSON.stringify({ steps }), tasks, text).map(({ action, taskId, text: part }) => [action, taskId, part]);
 
-test('one sentence can act on several tasks', () => {
-  assert.deepEqual(route([{ action: 'abort', taskId: 't1', through: 0 }, { action: 'abort', taskId: 't2' }], '两件都停'), [['abort', 't1', '两件都停'], ['abort', 't2', '两件都停']]);
+test('an instruction shared by several tasks reaches each of them whole', () => {
+  assert.deepEqual(route([{ action: 'abort', taskId: 't1', clauses: [0] }, { action: 'abort', taskId: 't2', clauses: [0] }], '两件都停'), [['abort', 't1', '两件都停'], ['abort', 't2', '两件都停']]);
+  assert.deepEqual(route([{ action: 'steer', taskId: 't1', clauses: [0, 1] }, { action: 'steer', taskId: 't2', clauses: [0, 1] }, { action: 'abort', taskId: 't3', clauses: [2] }], '比较和总结都只看免费方案，并且必须能导出；邮件那件停掉'), [['steer', 't1', '比较和总结都只看免费方案，并且必须能导出；'], ['steer', 't2', '比较和总结都只看免费方案，并且必须能导出；'], ['abort', 't3', '邮件那件停掉']]);
 });
 
-test('whatever index the model gives the last step, nothing the user said is dropped', () => {
+test('whatever clauses the model lists, nothing the user said is dropped', () => {
   const text = '比较时只看免费方案，总结那件停掉，谢谢';
-  assert.deepEqual(route([{ action: 'steer', taskId: 't1', through: 0 }, { action: 'abort', taskId: 't2', through: 1 }], text), [['steer', 't1', '比较时只看免费方案，'], ['abort', 't2', '总结那件停掉，谢谢']]);
-  assert.deepEqual(route([{ action: 'abort', taskId: 't1', through: 0 }], text), [['abort', 't1', text]]);
+  assert.deepEqual(route([{ action: 'steer', taskId: 't1', clauses: [0] }, { action: 'abort', taskId: 't2', clauses: [1] }], text), [['steer', 't1', '比较时只看免费方案，'], ['abort', 't2', '总结那件停掉，谢谢']]);
+  assert.deepEqual(route([{ action: 'steer', taskId: 't1', clauses: [1] }, { action: 'abort', taskId: 't2' }], text), [['steer', 't1', '总结那件停掉，'], ['abort', 't2', text]]);
+  assert.deepEqual(route([{ action: 'abort', taskId: 't1', clauses: [0] }], text), [['abort', 't1', text]]);
   assert.equal(taskInputClauses(text).join(''), text);
 });
 
-test('steps that go backwards or point at unknown tasks are refused', () => {
-  assert.throws(() => route([{ action: 'steer', taskId: 't1', through: 1 }, { action: 'abort', taskId: 't2', through: 0 }, { action: 'pause', taskId: 't1' }], '甲，乙，丙'));
+test('steps with unknown clauses, unknown tasks or the same work twice are refused', () => {
+  assert.throws(() => route([{ action: 'steer', taskId: 't1', clauses: [0] }, { action: 'abort', taskId: 't2', clauses: [3] }], '甲，乙，丙'));
+  assert.throws(() => route([{ action: 'steer', taskId: 't1', clauses: [0] }, { action: 'steer', taskId: 't1', clauses: [0] }], '甲'));
   assert.throws(() => route([{ action: 'abort', taskId: 't9' }], '停'));
-  assert.throws(() => route([{ action: 'steer', taskId: 't1' }, { action: 'chat', taskId: null }], '甲，乙'));
+  assert.throws(() => route([{ action: 'steer', taskId: 't1', clauses: [0] }, { action: 'chat', taskId: null, clauses: [1] }], '甲，乙'));
 });
 
 test('the fast model decides about known tasks at once; everything else is left to the main model', async () => {

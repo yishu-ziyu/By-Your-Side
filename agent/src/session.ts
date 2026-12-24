@@ -279,7 +279,7 @@ export class BrowserAgentSession {
     const judge = (judged: typeof model, effort?: 'low') => sideJudgment(host, judged, {
       purpose: 'task_routing', systemPrompt: TASK_ROUTING_PROMPT, signal: settled.signal, effort,
       content: JSON.stringify({ message: text, clauses: taskInputClauses(text, whole), tasks: tasks.map(({ id, goal, state, revision }) => ({ id, goal: goal.slice(0,500), latestRequirement: goal.length > 500 ? goal.slice(-500) : undefined, state, revision })), recent: this.conversationSnapshot()?.conversationContext?.recentTurns.slice(-6) ?? [] }),
-      timeoutMs: 12_000, maxTokens: 1000, retry: 'format', parse: raw => parseTaskRouting(raw, tasks, text, whole),
+      timeoutMs: 12_000, maxTokens: 2000, retry: 'format', parse: raw => parseTaskRouting(raw, tasks, text, whole),
     });
     const fast = this.modelRuntime?.fastModel?.();
     const main = judge(model);
