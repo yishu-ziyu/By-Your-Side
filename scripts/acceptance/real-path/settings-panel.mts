@@ -56,14 +56,14 @@ try {
   await rp.evaluate(page, `location.hash = 'voice'`);
   await until(async () => await rp.evaluate(page, `location.hash === '#labs' && document.querySelector('[data-settings-panel="labs"]').checkVisibility()`) || undefined, 5000, '旧语音链接进入实验功能');
   await rp.evaluate(page, `location.hash = 'models'`);
-  assert.equal(await rp.evaluate(page, `['.fast-model-row','.backup-model-row','.speed-settings'].every(s => !document.querySelector(s).checkVisibility())`), true, '首次无连接时不显示快速、备用和测速');
+  assert.equal(await rp.evaluate(page, `['.fast-model-row','.backup-model-row'].every(s => !document.querySelector(s).checkVisibility())`), true, '首次无连接时不显示快速模型和备用模型');
   const firstOrder = await rp.evaluate(page, `({connection:document.querySelector('.connections-section').getBoundingClientRect().top,models:document.querySelector('.model-section').getBoundingClientRect().top})`) as { connection: number; models: number };
   assert.ok(firstOrder.connection < firstOrder.models, '首次无连接时先看到连接服务商');
   checked.push('六页导航、旧语音链接进实验功能、首次空状态隐藏无意义模型设置、连接优先');
   if (!process.argv.includes('--navigation-only')) {
     await rp.evaluate(page, `chrome.storage.local.set({inproc_model_config:{provider:'stepfun',modelId:'step-3.7-flash'},'inproc_cred:stepfun':{type:'api_key',key:'acceptance-not-a-real-key'}})`);
     await until(async () => (await text('#main-model-picker')).includes('step-3.7-flash') || undefined, 5000, '主模型显示');
-    assert.equal(await rp.evaluate(page, `['.fast-model-row','.backup-model-row','.speed-settings'].every(s => document.querySelector(s).checkVisibility())`), true, '连接后显示快速、备用和测速');
+    assert.equal(await rp.evaluate(page, `['.fast-model-row','.backup-model-row'].every(s => document.querySelector(s).checkVisibility())`), true, '连接后显示快速模型和备用模型');
     await rp.screenshot(page, join(out, '02-models.png'));
     const secondTarget = await rp.cdp.send('Target.createTarget', { url: `chrome-extension://${rp.extensionId}/settings.html#models`, newWindow: true, background: true });
     const second = await rp.attach(secondTarget.targetId);

@@ -3,7 +3,7 @@ import { mountDictationSettings } from "./dictation.js";
 import { createDraftRevisionGuard } from "./draft-revision.js";
 import type { AuthEvent, AuthInteraction, AuthPrompt, Credential } from "@earendil-works/pi-ai";
 import { Check, ChevronDown, ChevronRight, CircleCheck, createElement as icon, KeyRound, Link, Play, Search, X } from "lucide";
-import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCustomCatalog, fetchForModel, PROBE_TIMEOUT_MS, probeModel, type ProviderChoice } from "../inproc/model-runtime.js";
+import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCustomCatalog, PROBE_TIMEOUT_MS, probeModel, type ProviderChoice } from "../inproc/model-runtime.js";
 import { CODEX_CATALOG_TTL_MS, codexIdentity, fetchCodexCatalog, readCodexCatalog } from "../inproc/codex-catalog.js";
 import { ANTIGRAVITY_CONNECTOR_COMMAND, ANTIGRAVITY_CONNECTOR_URL, ANTIGRAVITY_MISSING_HOST, ANTIGRAVITY_SETUP_URL, connectAntigravity, readAntigravityCatalog } from "../inproc/antigravity.js";
 import {
@@ -11,7 +11,6 @@ import {
   STEPFUN_PROVIDER_ID,
   type InprocModelConfig, type StoredCredential, type StoredCredentials,
 } from "../inproc/shared.js";
-import { thinkingProfile } from "../../../shared/model-capabilities.js";
 import { clearDiagnostics, exportDiagnostics } from "../shared/trace-store.js";
 import { CLEAR_CHAT_HISTORY } from "../relay.js";
 import { BACKUP_ERROR_KEY, BACKUP_FOLDER, BACKUP_LAST_KEY, BACKUP_STORAGE_KEYS, MAX_BACKUP_BYTES, MEMORY_CHANGED, MEMORY_RESTORED, countBackup, parseBackup, readMemoryDocuments, restoreBackup, writeBrowseSetting, type MemoryBackup } from "../shared/memory-backup.js";
@@ -1495,146 +1494,6 @@ async function saveBackupModel(): Promise<void> {
 }
 
 backupSelect.addEventListener("change", () => void saveSelection(saveBackupModel));
-
-const SPEED_MODELS: Record<string, readonly string[]> = {
-  "kimi-coding": ["kimi-for-coding", "kimi-for-coding-highspeed", "k3"],
-  "openai-codex": ["gpt-6-luna", "gpt-6.1-sol"],
-  stepfun: ["step-5", "step-3.7-flash"],
-  "minimax-cn": ["MiniMax-M2.7-highspeed"],
-};
-
-const SPEED_QUESTION = "网页上写着：『会议室金桂可容纳 9 人，带投影仪。』金桂能坐 8 个人开带投影的会吗？先答「能」或「不能」，再用一句话说明。";
-
-function speedAnswerRight(text: string): boolean {
-  const head = text.trim().split(/[，,。.!！？?\n]/)[0] ?? "";
-
-  return /能|可以|没问题|yes/i.test(head) && !/不能|不可以|无法|^no\b/i.test(head);
-}
-
-function speedCandidates(): Array<{ config: InprocModelConfig; role: string }> {
-  const out: Array<{ config: InprocModelConfig; role: string }> = [];
-  const add = (c: InprocModelConfig | null, role: string) => {
-    if (!c || c.provider === CUSTOM_PROVIDER_ID || out.some((o) => o.config.provider === c.provider && o.config.modelId === c.modelId)) return;
-    out.push({ config: { provider: c.provider, modelId: c.modelId }, role });
-  };
-
-  add(config, "主模型");
-  add(fastConfig, "快速模型");
-  add(backupConfig, "备用模型");
-
-  for (const [provider, ids] of Object.entries(SPEED_MODELS)) {
-    if (credentialNote(provider)) for (const modelId of ids) add({ provider, modelId }, "");
-  }
-
-  return out;
-}
-
-async function runSpeedTest(): Promise<void> {
-  const list = speedCandidates();
-  const box = $("speed-results");
-  const button = $<HTMLButtonElement>("speed-test");
-  box.hidden = false;
-
-  if (!list.length) {
-    box.textContent = "还没有连接服务商。先在下面的服务商列表里登录或填好密钥。";
-    return;
-  }
-  button.disabled = true;
-
-  try {
-    await measureSpeeds(list, box);
-  } finally {
-    button.disabled = false;
-    button.textContent = "再测一次";
-  }
-}
-
-const SPEED_TIMEOUT_MS = 60_000;
-
-async function measureSpeeds(list: Array<{ config: InprocModelConfig; role: string }>, box: HTMLElement): Promise<void> {
-  const probe = createModelRuntime((id, credential) => (credential?.type === "oauth" ? writeCredential(id, credential) : undefined));
-  await probe.credentials.load(credentials);
-  await probe.applyCodexCatalog(codexCatalog);
-  probe.applyCustomCatalog(customCatalog);
-  probe.applyOpenDesignCatalog(opendesignCatalog);
-  probe.applyAntigravityCatalog(antigravityCatalog);
-  probe.applyLiveModels(liveModels);
-  const started = performance.now();
-  const rows = list.map(({ config: c, role }) => {
-    const row = document.createElement("div");
-    row.className = "speed-row";
-    row.dataset.model = `${c.provider}/${c.modelId}`;
-    const name = Object.assign(document.createElement("span"), { className: "speed-name" });
-    name.append(
-      Object.assign(document.createElement("span"), { className: "speed-id", textContent: c.modelId }),
-      Object.assign(document.createElement("span"), { className: "speed-meta", textContent: role ? `${role} · ${labelOf(c.provider)}` : labelOf(c.provider) }),
-    );
-    const bar = Object.assign(document.createElement("span"), { className: "speed-bar" });
-    const result = Object.assign(document.createElement("span"), { className: "speed-result", textContent: "在问…" });
-    row.append(name, bar, result);
-    return { c, row, bar, result, first: null as number | null };
-  });
-  box.replaceChildren(...rows.map((r) => r.row));
-  const longest = () => Math.max(10, ...rows.map((r) => r.first ?? 0));
-  const redraw = () => rows.forEach((r) => { if (r.first != null) r.bar.style.setProperty("--w-scale", String(r.first / longest())); });
-
-  const byProvider = new Map<string, typeof rows>();
-  for (const r of rows) byProvider.set(r.c.provider, [...byProvider.get(r.c.provider) ?? [], r]);
-
-  await Promise.all([...byProvider.values()].map(async (group) => {
-    for (const r of group) await measureOne(r);
-  }));
-
-  async function measureOne(r: (typeof rows)[number]): Promise<void> {
-    const t0 = performance.now();
-    const signal = AbortSignal.timeout(SPEED_TIMEOUT_MS);
-    let text = "";
-    let cutShort = false;
-
-    try {
-      const model = probe.resolveModel(r.c);
-      const [lowest] = thinkingProfile(model).levels;
-      const stream = probe.models.streamSimple(model, { messages: [{ role: "user", content: SPEED_QUESTION, timestamp: Date.now() }] }, {
-        maxTokens: 2048, signal, fetch: fetchForModel(model), headers: probe.headersFor(model), sessionId: probe.sessionId,
-        reasoning: lowest === "off" ? undefined : lowest,
-        ...(model.api === "openai-codex-responses" ? { transport: "sse" as const } : {}),
-      });
-
-      for await (const event of stream) {
-        if (event.type === "text_delta") {
-          if (r.first == null && event.delta.trim()) { r.first = (performance.now() - t0) / 1000; redraw(); r.result.textContent = `${r.first.toFixed(1)} 秒开口…`; }
-          text += event.delta;
-        }
-
-        if (event.type === "error") throw new Error(event.error.errorMessage ?? "服务商返回了错误");
-
-        if (event.type === "done" && event.reason === "length") cutShort = true;
-      }
-
-      if (r.first == null) {
-        r.row.dataset.state = "fail";
-        r.result.textContent = cutShort ? "能连上，但思考太长，没来得及回答" : "能连上，但没有回答";
-        return;
-      }
-      const right = speedAnswerRight(text);
-      r.row.dataset.state = right ? "ok" : "wrong";
-      r.result.textContent = `${r.first.toFixed(1)} 秒开口 · ${right ? "答对" : "答错"}`;
-      r.result.title = text.trim();
-    } catch (error) {
-      r.row.dataset.state = "fail";
-
-      if (signal.aborted) {
-        r.result.textContent = r.first != null ? `${r.first.toFixed(1)} 秒开口 · ${SPEED_TIMEOUT_MS / 1000} 秒内没答完` : `${SPEED_TIMEOUT_MS / 1000} 秒内没开口`;
-        return;
-      }
-      r.result.textContent = `不能用：${explainFailure(error instanceof Error ? error.message : String(error))}`;
-    }
-  }
-
-  box.append(Object.assign(document.createElement("p"), { className: "speed-note", textContent: `共用 ${((performance.now() - started) / 1000).toFixed(0)} 秒。同一个模型每次快慢会差好几秒，拿不准就再测一次。` }));
-}
-
-$("speed-test").addEventListener("click", () => void runSpeedTest());
 
 let reloadQueue = Promise.resolve();
 

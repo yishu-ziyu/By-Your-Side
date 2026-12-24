@@ -44,13 +44,6 @@ export function renderSettings(): void {
     </div>
     <p id="backup-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
     <p id="connection-draft-note" class="settings-note" hidden>连接有未保存的修改。<button id="connection-draft-return" type="button" class="btn btn-quiet">返回继续填写</button></p>
-    <div class="surface rows speed-settings">
-      <div class="row">
-        <span class="row-main"><span class="row-title">比较模型速度</span><span class="row-desc">用同一个简单问题问一遍已连接的模型，看几秒开口、答没答对。</span></span>
-        <span class="row-ctl"><button id="speed-test" type="button" class="btn">测一下</button></span>
-      </div>
-      <div id="speed-results" class="speed" hidden></div>
-    </div>
   </section>
   <section class="sx connections-section" aria-labelledby="connections-title">
     <div class="sx-head connection-head"><h2 id="connections-title">服务商</h2><button type="button" class="btn" id="connection-add">添加连接</button></div>
