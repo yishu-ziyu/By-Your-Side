@@ -131,8 +131,9 @@ await esbuild.build({
   ...common,
   format: "esm",
   // WHY: provider SDKs and the local memory model are only imported when first used; without splitting they were all glued into every start.
+  // Chunks sit beside inproc.js because the program sandbox looks for its .wasm next to the file that loads it.
   splitting: true,
-  chunkNames: "chunks/[name]-[hash]",
+  chunkNames: "chunk-[name]-[hash]",
   entryPoints: { inproc: "src/inproc/main.ts", "opfs-worker": "src/inproc/opfs-worker.ts", settings: "src/settings/main.ts" },
   external: ["node:*"],
   plugins: [browserSwaps],
