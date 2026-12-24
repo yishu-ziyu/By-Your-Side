@@ -6,7 +6,7 @@ import { hasPageBaseline } from "../page-changes.js";
 import { readPageChanges } from "./snapshot.js";
 import { isOwnBackupDownload } from "../../shared/memory-backup.js";
 import { flushDeferredPageChanges } from "../live-tab-activity.js";
-import { ERROR_PAGE_NOTE, waitForInteractive } from "./page-readiness.js";
+import { ERROR_PAGE_NOTE, settlesContent, waitForInteractive, type PageReadiness } from "./page-readiness.js";
 
 const CONTENT_FILE = "content-effect.js";
 
@@ -17,6 +17,8 @@ const effectStarts = new Map<string, number>();
 const effectDocuments = new Map<string, string>();
 
 const ARRIVE_TIMEOUT_MS = 10_000;
+const TRANSIT_WAIT_MS = 500;
+const TRANSIT_TEXT_MAX = 200;
 
 interface EffectInput {
   token: string;
@@ -28,8 +30,9 @@ async function callPageFrame<Args extends unknown[], Result>(
   tabId: number,
   func: (...args: Args) => Result,
   args: Args,
+  injectImmediately = false,
 ): Promise<{ result: Awaited<Result>; documentId?: string }> {
-  const results = await chrome.scripting.executeScript<Args, Result>({ target: { tabId }, world: "ISOLATED", func, args });
+  const results = await chrome.scripting.executeScript<Args, Result>({ target: { tabId }, world: "ISOLATED", injectImmediately, func, args });
   const first = results[0];
 
   if (!first) throw new Error("页面脚本未返回结果");
@@ -85,33 +88,32 @@ export async function beginEffect(
 
 export async function collectEffect(tabId: number, token: string | null, mark?: (phase: string) => void): Promise<EffectReport | undefined> {
   if (!token) return undefined;
-  let finishedInPage = false;
+  let finishedInPage = false, replaced = false;
 
   try {
     const since = effectStarts.get(token);
     const startUrl = since === undefined ? "" : await chrome.tabs.get(tabId).then(tab => tab.url ?? "", () => "");
 
     const settled = await settleEffectReport(async () => {
-      try {
-        return await callPage(tabId, (t: string) => window.__sideagent?.effect?.diff?.(t) ?? null, [token]);
-      } catch {
-        return null;
-      }
-    }, { pending: () => since === undefined ? 0 : pendingRequests(networkRingFor(tabId)?.entries ?? [], since, startUrl) });
+      const reply = await callPageFrame(tabId, (t: string) => window.__sideagent?.effect?.diff?.(t) ?? null, [token], true).catch(() => null);
+      replaced = !!reply?.documentId && reply.documentId !== (effectDocuments.get(token) ?? reply.documentId);
+
+      return reply?.result;
+    }, { replaced: () => replaced, pending: () => since === undefined ? 0 : pendingRequests(networkRingFor(tabId)?.entries ?? [], since, startUrl) });
     mark?.("settle");
 
     const rootsAt = Date.now();
     const downloadsPending = since === undefined ? Promise.resolve<EffectDownload[]>([]) : clickDownloads(tabId, since).catch(() => []);
     const [pageUrl, finishReply] = await Promise.all([
       since === undefined ? Promise.resolve("") : chrome.tabs.get(tabId).then(tab => tab.url ?? "", () => ""),
-      callPage(tabId, (t: string) => window.__sideagent?.effect?.finish?.(t) ?? null, [token]).then(
+      replaced ? { ok: true as const, value: null } : callPage(tabId, (t: string) => window.__sideagent?.effect?.finish?.(t) ?? null, [token]).then(
         value => ({ ok: true as const, value }),
         () => ({ ok: false as const, value: null }),
       ),
     ]);
     finishedInPage = finishReply.ok;
 
-    const replaced = settled !== undefined && (!finishReply.ok || finishReply.value === null);
+    replaced ||= settled !== undefined && (!finishReply.ok || finishReply.value === null);
     const report = await withDocumentChange(tabId, token, settled, startUrl, pageUrl, replaced);
     const roots = finishReply.value?.roots ?? null;
     const downloads = await downloadsPending;
@@ -141,12 +143,26 @@ export async function collectEffect(tabId: number, token: string | null, mark?: 
 
 const withoutHash = (url: string) => url.split("#")[0];
 
+// WHY: a nearly empty page is often a stop on the way ("redirecting…"), so it gets a moment to move on before it is reported as the place the click led to.
+async function arrive(tabId: number, previousDocumentId: string | undefined): Promise<PageReadiness["readiness"]> {
+  const ready = async () => (await waitForInteractive(tabId, ARRIVE_TIMEOUT_MS, { previousDocumentId })).readiness;
+  const readiness = await ready();
+
+  if (!settlesContent(readiness)) return readiness;
+  const full = await callPageFrame(tabId, (max: number) => (document.body?.innerText.trim().length ?? 0) > max, [TRANSIT_TEXT_MAX], true).then(reply => reply.result, () => false);
+
+  if (full) return readiness;
+  await new Promise(resolve => setTimeout(resolve, TRANSIT_WAIT_MS));
+
+  return ready();
+}
+
 async function withDocumentChange(tabId: number, token: string, report: EffectReport | undefined, startUrl: string, pageUrl: string, replaced: boolean): Promise<EffectReport | undefined> {
   const moved = !!startUrl && !!pageUrl && withoutHash(startUrl) !== withoutHash(pageUrl);
 
   if (!moved && !replaced) return report;
   const base = report ?? EMPTY_EFFECT_REPORT;
-  const readiness = replaced ? (await waitForInteractive(tabId, ARRIVE_TIMEOUT_MS, { previousDocumentId: effectDocuments.get(token) })).readiness : "complete";
+  const readiness = replaced ? await arrive(tabId, effectDocuments.get(token)) : "complete";
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = URL.canParse(tab?.url ?? pageUrl) ? new URL(tab?.url ?? pageUrl) : null;
   const where = [tab?.title ? `"${tab.title.slice(0, 120)}"` : "", url ? `${url.origin}${url.pathname}` : ""].filter(Boolean).join(" — ");

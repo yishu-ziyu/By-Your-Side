@@ -41,6 +41,7 @@ export interface EffectStats {
   scopeKids: number;
   scopeTextLen: number;
   alerts: string[];
+  jump: string;
 }
 
 export interface EffectBaseline extends EffectStats {
@@ -92,6 +93,8 @@ export function diffEffect(base: EffectBaseline, now: EffectStats): EffectReport
 
     if (bt.cls !== undefined && bt.cls !== nt.cls) evidence.push("target class changed");
   }
+
+  if (now.jump && now.jump !== base.jump) evidence.push(`the page jumped to ${now.jump}`);
 
   const fresh = now.alerts.filter((alert) => !base.alerts.includes(alert));
 
@@ -264,7 +267,7 @@ export function formatEffectReport(report: EffectReport | undefined, action = "c
 
 export async function settleEffectReport(
   poll: () => Promise<EffectReport | null | undefined>,
-  opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; timeoutMs?: number; intervalMs?: number; maxMs?: number; pending?: () => number } = {},
+  opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; timeoutMs?: number; intervalMs?: number; maxMs?: number; pending?: () => number; replaced?: () => boolean } = {},
 ): Promise<EffectReport | undefined> {
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -280,6 +283,8 @@ export async function settleEffectReport(
     const report = await poll();
 
     if (report) last = report;
+
+    if (opts.replaced?.()) return last;
     const busy = (opts.pending?.() ?? 0) > 0;
 
     if (busy) {
