@@ -92,7 +92,7 @@ const TEXT: Record<Exclude<Outcome, "send">, string> = {
   decline: `用户拒绝发送（选了「先不发」）：没有点「发送」，草稿还留在页面上。这一轮之后的发送都会被拦下，不会再问。不要再试，${NO_OTHER_WAY}现在就收尾：告诉用户没有发送，或者问用户要不要发。`,
   stopped: `用户停下了任务或接管了页面：没有点「发送」，草稿还留在页面上。${NO_OTHER_WAY}`,
   left: `用户离开或关掉了这个网页：没有点「发送」。${NO_OTHER_WAY}在回复里告诉用户没有发送。`,
-  timeout: `用户 2 分钟内没有确认：没有点「发送」，草稿还留在页面上。${NO_OTHER_WAY}在回复里告诉用户还没发送，等用户自己决定。`,
+  timeout: `用户 2 分钟内没有确认：没有点「发送」，草稿还留在页面上。这一轮不会再问。${NO_OTHER_WAY}现在就收尾：在回复里告诉用户还没发送，等用户自己决定。`,
 };
 
 const NO_OTHER_COMMIT = "不要换别的办法做同一件事：不要按回车，不要点别的按钮，也不要用脚本。";
@@ -101,7 +101,7 @@ const commitTexts = (label: string): Record<Exclude<Outcome, "send">, string> =>
   decline: `用户没有同意点「${label}」（选了「先不要」）：没有点，页面保持原样。这一轮不会再问。${NO_OTHER_COMMIT}现在就收尾：告诉用户这一步没有做，或者问用户要不要做。`,
   stopped: `用户停下了任务或接管了页面：没有点「${label}」。${NO_OTHER_COMMIT}`,
   left: `用户离开或关掉了这个网页：没有点「${label}」。${NO_OTHER_COMMIT}在回复里告诉用户这一步没有做。`,
-  timeout: `用户 2 分钟内没有确认：没有点「${label}」。${NO_OTHER_COMMIT}在回复里告诉用户这一步还没做，等用户自己决定。`,
+  timeout: `用户 2 分钟内没有确认：没有点「${label}」。这一轮不会再问。${NO_OTHER_COMMIT}现在就收尾：在回复里告诉用户这一步还没做，等用户自己决定。`,
 });
 interface CommitAsk { texts: ReturnType<typeof commitTexts>; key: string | null }
 const COMMIT_HELD: Record<Exclude<Outcome, "send">, HeldReason> = { decline: "commit_declined", stopped: "commit_stopped", left: "commit_left", timeout: "commit_timeout" };
@@ -117,7 +117,8 @@ function notSent(message: string, heldReason?: HeldReason): Error {
   return Object.assign(new Error(message), { executionFact: "not_executed" as const }, heldReason ? { heldReason } : {});
 }
 
-const declined = new Set<string>();
+// WHY: told in words not to try another way, the assistant still pressed Enter instead and asked an absent user again; how a question ended is kept for the rest of the turn.
+const closed = new Map<string, "decline" | "timeout">();
 const approvedNetworkOrigins = new Map<string, Set<string>>();
 const declinedNetworkOrigins = new Map<string, Set<string>>();
 const directPublicHosts = new Map<string, Set<string>>();
@@ -349,7 +350,9 @@ export async function confirmCommit(tabId: number, commit: { kind: CommitKind; l
   const { kind, label, dialog } = commit;
   const task = guard.task === undefined ? null : `${guard.task}:${kind}`;
 
-  if (task && declined.has(task)) throw notSent(commitTexts(label).decline, "commit_declined");
+  const before = task && closed.get(task);
+
+  if (before) throw notSent(commitTexts(label)[before], COMMIT_HELD[before]);
   if (kind === "delete" && dialog && followsDelete) return true;
   const approved = await confirmSend(tabId, label, guard, readContent, undefined, { texts: commitTexts(label), key: task });
 
@@ -362,7 +365,9 @@ export async function confirmSend(tabId: number, label: string, guard: SendGuard
 
   const key = commit ? commit.key : guard.task === undefined ? null : guard.task;
 
-  if (key && declined.has(key)) throw notSent(REPEAT_TEXT, "repeat");
+  const before = key && closed.get(key);
+
+  if (before) throw before === "decline" ? notSent(REPEAT_TEXT, "repeat") : notSent(TEXT.timeout, "timeout");
 
   const lockKey = confirmLockKey(tabId, lockScope ?? guard.task);
 
@@ -581,9 +586,9 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
 
   if (outcome === "send") return true;
 
-  if (outcome === "decline" && key) {
-    if (declined.size >= 200) declined.delete(declined.values().next().value!);
-    declined.add(key);
+  if ((outcome === "decline" || outcome === "timeout") && key) {
+    if (closed.size >= 200) closed.delete(closed.keys().next().value!);
+    closed.set(key, outcome);
   }
 
   if (commit) throw notSent(commit.texts[outcome], COMMIT_HELD[outcome]);
