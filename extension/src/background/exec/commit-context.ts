@@ -27,8 +27,10 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
 
   const form = ("form" in owner && owner.form instanceof HTMLFormElement ? owner.form : null) ?? owner.closest("form");
   let scope: Element | null = form;
-  const FIELDS = "input,textarea,select,[contenteditable=true]";
-  for (let node = owner.parentElement; !scope && node && node !== document.body; node = node.parentElement) if (node.querySelector(FIELDS)) scope = node;
+  const FIELDS = "input,textarea,select,[contenteditable=true]", LOOSE_FIELDS_MAX = 6;
+  for (let node = owner.parentElement; !scope && node; node = node.parentElement) if (node.querySelector(FIELDS)) scope = node;
+  // WHY: with no closer container the whole page is all there is; on a page full of fields that would list unrelated ones.
+  if (scope === document.body && scope.querySelectorAll(FIELDS).length > LOOSE_FIELDS_MAX) scope = null;
   const secret = new RegExp(sensitiveName, "i");
   const shown: string[] = [], values: string[] = [];
 

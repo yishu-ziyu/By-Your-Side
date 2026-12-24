@@ -23,7 +23,7 @@ import { assertNoPendingDialog } from "../page-events.js";
 import { readCurrentDocument, waitForInteractive } from "./page-readiness.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { overlayHostSelector } from "../../shared/overlay.js";
-import { pdfText, tabShowsPdf } from "./pdf-text.js";
+import { readPdfTab } from "./pdf-text.js";
 
 const URL_MOVED_DURING_READ = '读取期间页面地址已变化，请重新读取当前页面。';
 
@@ -281,12 +281,13 @@ export async function snapshotTab(
     };
   }
 
-  if (!decision && await tabShowsPdf(tabId)) {
-    const text = await pdfText(tabId, (await chrome.tabs.get(tabId)).url ?? "");
+  const pdf = decision ? null : await readPdfTab(tabId);
+
+  if (pdf !== null) {
     clearAxSnapshot(tabId);
     forgetPage(tabId);
 
-    return { text, tabId };
+    return { text: pdf, tabId };
   }
 
   if (!decision) {

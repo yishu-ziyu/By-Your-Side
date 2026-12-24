@@ -33,13 +33,15 @@ export async function navigate(
   const timeoutMs = Math.max(1, params.timeout ?? 30) * 1000;
 
   const before=await readCurrentDocument(tab.id);
+  // WHY: another #part of the open page keeps the same document, so waiting for a new one used up the whole time limit.
+  const staysHere=url.includes("#")&&!!before&&isWebPage(before.url)&&sameDocument(before.url,url);
 
   try{await ensureAttached(tab.id);}catch{}
 
   await beforeDispatch?.();
   beforeDispatch?.checkNow?.();
   const tabId = tab.id;
-  const {ready,retry}=await withNavigationLease(tabId, async () => retryTransientErrorPage(tabId,url,await waitForInteractive(tabId,timeoutMs,{previousDocumentId:before?.documentId,requestedUrl:url,dispatch:()=>chrome.tabs.update(tabId, { url }),cancelled}),timeoutMs,cancelled));
+  const {ready,retry}=await withNavigationLease(tabId, async () => retryTransientErrorPage(tabId,url,await waitForInteractive(tabId,timeoutMs,{previousDocumentId:staysHere?undefined:before?.documentId,requestedUrl:url,dispatch:()=>chrome.tabs.update(tabId, { url }),cancelled}),timeoutMs,cancelled));
 
   if (settlesContent(ready.readiness)) { ready.quietMs = await waitForQuietDom(tabId); ready.waitMs += ready.quietMs; }
 

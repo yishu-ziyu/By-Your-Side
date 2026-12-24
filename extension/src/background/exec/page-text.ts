@@ -2,7 +2,7 @@ import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import type { PageTextSource } from "../../../../shared/site-fetchers/index.js";
 import { assertNoPendingDialog } from "../page-events.js";
 import { resolveReadableTab } from "../state.js";
-import { pdfText, tabShowsPdf } from "./pdf-text.js";
+import { readPdfTab } from "./pdf-text.js";
 import { trySiteFetchers } from "./site-fetchers/host.js";
 
 export async function pageText(params: { tabId?: number; max?: number }, sessionId: string = LEAD_SESSION_ID): Promise<{ text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }>; source?: PageTextSource }> {
@@ -12,11 +12,9 @@ export async function pageText(params: { tabId?: number; max?: number }, session
   assertNoPendingDialog(tab.id);
   const max = params.max ?? 12_000;
 
-  if (await tabShowsPdf(tab.id)) {
-    const text = await pdfText(tab.id, tab.url ?? "");
+  const pdf = await readPdfTab(tab.id);
 
-    return { text: text.slice(0, max), totalChars: text.length, tabId: tab.id, url: tab.url, title: tab.title, source: "pdf" };
-  }
+  if (pdf !== null) return { text: pdf.slice(0, max), totalChars: pdf.length, tabId: tab.id, url: tab.url, title: tab.title, source: "pdf" };
 
   const fetched = await trySiteFetchers(tab, max);
 

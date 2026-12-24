@@ -2,6 +2,7 @@ import { createModelRuntime } from "./model-runtime.js";
 import { startInprocHost } from "./browser-host.js";
 import { installPushToTalk } from "./ptt-capture.js";
 import { installPttSpeech } from "./ptt-speech.js";
+import { installPdfTabReader } from "./pdf-tab.js";
 
 startInprocHost({
   createRuntime: createModelRuntime,
@@ -10,3 +11,4 @@ startInprocHost({
 
 installPushToTalk();
 installPttSpeech();
+installPdfTabReader();
