@@ -48,6 +48,7 @@ export class VoiceObservation {
 
     const read = async () => {
       const results = await chrome.scripting.executeScript({
+        injectImmediately: true,
         target: { tabId: grant!.tabId }, world: 'ISOLATED', func: () => {
           const pieces: string[] = [];
           let size = 0;

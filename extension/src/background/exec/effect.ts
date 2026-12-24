@@ -30,9 +30,8 @@ async function callPageFrame<Args extends unknown[], Result>(
   tabId: number,
   func: (...args: Args) => Result,
   args: Args,
-  injectImmediately = false,
 ): Promise<{ result: Awaited<Result>; documentId?: string }> {
-  const results = await chrome.scripting.executeScript<Args, Result>({ target: { tabId }, world: "ISOLATED", injectImmediately, func, args });
+  const results = await chrome.scripting.executeScript<Args, Result>({ target: { tabId }, world: "ISOLATED", injectImmediately: true, func, args });
   const first = results[0];
 
   if (!first) throw new Error("页面脚本未返回结果");
@@ -49,7 +48,7 @@ async function callPage<Args extends unknown[], Result>(
 }
 
 async function ensureEffectScript(tabId: number): Promise<void> {
-  await chrome.scripting.executeScript({ target: { tabId }, files: [CONTENT_FILE], world: "ISOLATED" });
+  await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId }, files: [CONTENT_FILE], world: "ISOLATED" });
 }
 
 export async function beginEffect(
@@ -95,7 +94,7 @@ export async function collectEffect(tabId: number, token: string | null, mark?: 
     const startUrl = since === undefined ? "" : await chrome.tabs.get(tabId).then(tab => tab.url ?? "", () => "");
 
     const settled = await settleEffectReport(async () => {
-      const reply = await callPageFrame(tabId, (t: string) => window.__sideagent?.effect?.diff?.(t) ?? null, [token], true).catch(() => null);
+      const reply = await callPageFrame(tabId, (t: string) => window.__sideagent?.effect?.diff?.(t) ?? null, [token]).catch(() => null);
       replaced = !!reply?.documentId && reply.documentId !== (effectDocuments.get(token) ?? reply.documentId);
 
       return reply?.result;
@@ -149,7 +148,7 @@ async function arrive(tabId: number, previousDocumentId: string | undefined): Pr
   const readiness = await ready();
 
   if (!settlesContent(readiness)) return readiness;
-  const full = await callPageFrame(tabId, (max: number) => (document.body?.innerText.trim().length ?? 0) > max, [TRANSIT_TEXT_MAX], true).then(reply => reply.result, () => false);
+  const full = await callPageFrame(tabId, (max: number) => (document.body?.innerText.trim().length ?? 0) > max, [TRANSIT_TEXT_MAX]).then(reply => reply.result, () => false);
 
   if (full) return readiness;
   await new Promise(resolve => setTimeout(resolve, TRANSIT_WAIT_MS));

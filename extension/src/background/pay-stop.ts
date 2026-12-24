@@ -47,11 +47,11 @@ export const payStopText = (label: string) =>
 
 export async function showPayStopOnPage(tabId: number, label: string, x: number, y: number): Promise<void> {
   const page = { target: { tabId, frameIds: [0] }, world: "ISOLATED" as const };
-  await chrome.scripting.executeScript({ ...page, func: rememberPayButton, args: [x, y] }).catch(() => {});
+  await chrome.scripting.executeScript({ injectImmediately: true, ...page, func: rememberPayButton, args: [x, y] }).catch(() => {});
   await bringForwardForUser(tabId, "pay_stop");
 
   try {
-    await chrome.scripting.executeScript({ ...page, func: showPayStop, args: [OVERLAY_ATTR, OVERLAY_KIND_PAY_STOP, label] });
+    await chrome.scripting.executeScript({ injectImmediately: true, ...page, func: showPayStop, args: [OVERLAY_ATTR, OVERLAY_KIND_PAY_STOP, label] });
   } catch {  }
 }
 

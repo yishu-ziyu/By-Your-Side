@@ -2509,7 +2509,7 @@ function rememberFilled(readback: FieldReadback | undefined, sessionId: string, 
 
 async function noteFieldsNotSaved(tabId: number, sessionId: string, effect: EffectReport, awaitPage: boolean): Promise<void> {
   const fields = filledFields.get(sessionId);
-  if (awaitPage || fields?.length) await waitForQuietDom(tabId);
+  if ((awaitPage || fields?.length) && effect.arrived?.readiness !== "timeout") await waitForQuietDom(tabId);
   if (!fields?.length) return;
   filledFields.delete(sessionId);
   const changed = await callDom(tabId, (wanted: { name: string; value: string }[]) => {
@@ -3079,7 +3079,7 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
     if (!isKeyPayCandidates(read?.result?.value)) throw notExecuted(new Error("无法核对焦点所在页面中回车或空格的作用，没有按；请由用户自己操作。"));
     let names = read.result.value.names;
     if (read.result.value.frame) {
-      const frames = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, world: "ISOLATED", func: keyPayCandidatesInPage, args: [info.key === "Enter"] }).catch(() => []);
+      const frames = await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: tab.id, allFrames: true }, world: "ISOLATED", func: keyPayCandidatesInPage, args: [info.key === "Enter"] }).catch(() => []);
       const focused = frames.flatMap(frame => isKeyPayCandidates(frame.result) && frame.result.focused && !frame.result.frame ? [frame.result] : []);
       if (!focused.length) throw notExecuted(new Error("无法核对内嵌页面中回车或空格的作用，没有按；请由用户自己操作。"));
       names = focused.flatMap(frame => frame.names);

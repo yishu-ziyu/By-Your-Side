@@ -496,7 +496,7 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
     let showTimer: ReturnType<typeof setTimeout> | undefined;
 
     try {
-      await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: "ISOLATED", func: showSendConfirm, args: [OVERLAY_ATTR, OVERLAY_KIND_SEND_CONFIRM, portName, rect ?? null] });
+      await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId, frameIds: [0] }, world: "ISOLATED", func: showSendConfirm, args: [OVERLAY_ATTR, OVERLAY_KIND_SEND_CONFIRM, portName, rect ?? null] });
       shown = await Promise.race([connected, new Promise<null>(done => { showTimer = setTimeout(() => done(null), SHOW_MS); })]);
     } catch {
     } finally {

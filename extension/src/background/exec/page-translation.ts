@@ -9,7 +9,7 @@ function requirePlugin(action: TranslationCommand['action'], on: boolean): void 
   if (!on && NEEDS_PLUGIN.has(action)) throw Object.assign(new Error('翻译插件已关闭，没有改动网页。可以在「设置 → 插件」里打开。'), {executionFact: 'not_executed' as const});
 }
 
-const runInPage = (tabId: number, command: TranslationCommand) => chrome.scripting.executeScript({target: {tabId}, world: 'ISOLATED', func: translationInPage, args: [command]});
+const runInPage = (tabId: number, command: TranslationCommand) => chrome.scripting.executeScript({injectImmediately:true,target: {tabId}, world: 'ISOLATED', func: translationInPage, args: [command]});
 
 export async function restoreTranslation(tabId: number): Promise<void> {
   await runInPage(tabId, {action: 'restore'});

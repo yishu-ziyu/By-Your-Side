@@ -838,6 +838,7 @@ chrome.contextMenus?.onClicked.addListener((info, tab) => {
 async function readTabTranslated(tabId: number): Promise<boolean> {
  try {
   const [frame] = await chrome.scripting.executeScript({
+   injectImmediately: true,
    target: { tabId, frameIds: [0] },
    world: "ISOLATED",
    func: () => document.documentElement.dataset.bysTranslated === "true" || Boolean(document.querySelector('[data-bys-translation="true"]')),

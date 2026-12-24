@@ -688,7 +688,7 @@ export async function assertBrowserDecision(member: string, operation: string, p
   let viewport: BrowserObservation['viewport'];
 
   if (operation === 'scroll' && page.viewport) {
-    const result = await chrome.scripting.executeScript({ target: { tabId: page.tabId }, world: 'ISOLATED', func: () => ({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight }) });
+    const result = await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: page.tabId }, world: 'ISOLATED', func: () => ({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight }) });
 
     if (result[0]?.documentId !== page.documentId) {
       throw new Error('DECISION_STALE: 滚动观察所属页面已变化。');

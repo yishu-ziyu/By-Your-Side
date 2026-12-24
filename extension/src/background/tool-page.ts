@@ -125,7 +125,7 @@ export function pageSectionsInDocument(
 }
 
 async function inPage<Args extends unknown[], Result>(tabId: number, documentId: string, func: (...args: Args) => Result, args: Args): Promise<Result | undefined> {
-  const [frame] = await chrome.scripting.executeScript({ target: { tabId, documentIds: [documentId] }, func: func as (...args: unknown[]) => unknown, args });
+  const [frame] = await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId, documentIds: [documentId] }, func: func as (...args: unknown[]) => unknown, args });
 
   return frame?.result as Result | undefined;
 }
@@ -183,6 +183,7 @@ export function registerToolPage(isPanel: (sender: chrome.runtime.MessageSender)
 
       if (tab.url !== message.url) throw new Error("页面已经换了");
       const [frame] = await chrome.scripting.executeScript({
+        injectImmediately: true,
         target: { tabId, documentIds: [current.documentId] },
         func: (seconds: number) => {
           const video = [...document.querySelectorAll("video")].sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];

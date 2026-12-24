@@ -95,7 +95,7 @@ export function pdfProblem(error: unknown): Error {
 
 export async function readPdf(bytes: Uint8Array, onProgress: (fraction: number) => void): Promise<PdfRead> {
   const task = getDocument({ data: bytes, ...pdfAssets() });
-  const doc = await task.promise.catch(error => { throw pdfProblem(error); });
+  const doc = await task.promise.catch(error => { void task.destroy(); throw pdfProblem(error); });
 
   try {
     const blocks: string[] = [];

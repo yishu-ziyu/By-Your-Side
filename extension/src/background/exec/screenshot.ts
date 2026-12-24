@@ -36,6 +36,7 @@ async function curtain(tabId: number, hidden: boolean, beforeDispatch?: Dispatch
   try {
     if (hidden) { onDispatch?.(); beforeDispatch?.noteEffect?.(); }
     const run = chrome.scripting.executeScript({
+      injectImmediately: true,
       target: { tabId },
       world: "ISOLATED",
       func: async (attr: string, mark: string, hide: boolean, keepKind: string | null) => {
