@@ -213,6 +213,7 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
     });
     assert.equal(sameLive.allowed, true);
 
+    engine.ingestPageEvent(12, { kind: "pointerdown", x: 20, y: 30, wallTime: 50_000 });
     const clearedLive = engine.checkFieldWriteCas("c1", 12, "https://x.com/i/chat/77", "editable:Message#0", {
       digest: digestFieldValue(""),
       isEmpty: true,
