@@ -53,8 +53,7 @@ export function validSummaries(value: ConversationSummary[] | undefined): Conver
     ...entry,
     mode: "act",
     state: "idle",
-    ...(entry.isUntitled !== undefined ? { isUntitled: entry.isUntitled } : {}),
-    ...(entry.unread !== undefined ? { unread: entry.unread } : {}),
+    waiting: undefined,
   }));
 }
 

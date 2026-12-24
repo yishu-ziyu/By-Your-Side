@@ -57,6 +57,7 @@ export interface ConversationSummary {
   site?: string;
   isUntitled?: boolean;
   unread?: boolean;
+  waiting?: boolean;
 }
 
 export function isLeadSession(sessionId?: string | null): boolean {
@@ -1497,7 +1498,8 @@ export function isConversationSummary(value: unknown): value is ConversationSumm
     && (item.runId === undefined || item.runId === null || taskId(item.runId))
     && (item.checkpoint === undefined || item.checkpoint === "interrupted" || item.checkpoint === "unavailable")
     && (item.isUntitled === undefined || typeof item.isUntitled === "boolean")
-    && (item.unread === undefined || typeof item.unread === "boolean");
+    && (item.unread === undefined || typeof item.unread === "boolean")
+    && (item.waiting === undefined || typeof item.waiting === "boolean");
 }
 
 export interface PageElementSource {

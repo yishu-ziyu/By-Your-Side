@@ -152,6 +152,17 @@ function updateSummaryUnread(summary: ConversationSummary, prevState: Conversati
   else if (prevState === "running" && summary.state === "idle" && !summary.checkpoint && !isSelected) summary.unread = true;
 }
 
+// WHY: a run stopped at a question for the user still counts as running, so the list would say 进行中 while nothing moves until the user answers.
+function noteSummary(summary: ConversationSummary, message: ServerMessage): boolean {
+  if (message.type === "status" && message.state !== "running") delete summary.waiting;
+
+  if (message.type === "model_info") summary.model = message.model;
+  else if (message.type === "agent_event" && (message.event.kind === "send_confirm_wait" || message.event.kind === "guide_wait")) summary.waiting = message.event.waiting;
+  else return false;
+
+  return true;
+}
+
 export class ConversationManager {
   taskRecords = new TaskRecordStore();
   private readonly taskRecordLock = new InProcessLock();
@@ -2177,10 +2188,7 @@ return receipt;
         this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
       }
 
-      if (message.type === "model_info") {
-        summary.model = message.model;
-        this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
-      }
+      if (noteSummary(summary, message)) this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
 
       if (message.type === "status" || message.type === "model_info") this.store?.save(this.list());
     };

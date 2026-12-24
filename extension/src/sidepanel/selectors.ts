@@ -10,11 +10,12 @@ export interface ConversationOutcome {
 }
 
 export function conversationOutcome(
-  c: Pick<ConversationSummary, "state" | "checkpoint" | "ending" | "title">,
+  c: Pick<ConversationSummary, "state" | "checkpoint" | "ending" | "title" | "waiting">,
   extra?: { completed?: boolean; task?: Pick<TaskHistoryEntry, "outcome" | "done" | "unfinished" | "next"> },
 ): ConversationOutcome {
   if (c.checkpoint === "unavailable") return { kind: "error", icon: "!", line: c.ending || "恢复失败" };
   if (c.checkpoint === "interrupted") return { kind: "stopped", icon: "‖", line: c.ending || "任务中断了" };
+  if (c.state === "running" && c.waiting) return { kind: "waiting", icon: "●", line: "停在这一步，等你确认" };
   if (c.state === "running") return { kind: "running", icon: "·", line: "正在做" };
   if (c.state === "user") return { kind: "waiting", icon: "●", line: extra?.task?.next || c.ending || "页面现在归你" };
 
