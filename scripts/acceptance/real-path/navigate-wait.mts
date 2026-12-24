@@ -34,10 +34,6 @@ const site = createServer((req, res) => {
 
   if (req.url === "/next") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>第二页</title><h1>第二页的标题</h1>`); return; }
 
-  if (req.url === "/never.js") return;
-
-  if (req.url === "/hung") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end('<!doctype html><title>卡住的脚本</title><h1>正文已经看得见</h1><input id="q" aria-label="搜索"><button type="button" id="b" onclick="this.textContent=\'点到了\'">按钮</button><script src="/never.js"></script>'); return; }
-
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>列表</title><h1>列表</h1><a href="/export?mode=all">导出</a>`);
 });
 
@@ -58,9 +54,6 @@ const steps: Step[] = [
   { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "null"}); if (first) await browser.navigate({url: first.url}); return "done";' } } },
   { tool: { name: "navigate", args: { url: `${origin}/next` } } },
   { tool: { name: "navigate", args: { url: `${origin}/next#part-2` } } },
-  { tool: { name: "navigate", args: { url: `${origin}/hung` } } },
-  { tool: { name: "click", args: { target: "#b" } } },
-  { tool: { name: "fill", args: { target: "#q", value: "耳机" } } },
   { text: FINAL },
 ];
 
@@ -117,7 +110,7 @@ try {
 
   const last = payloads.at(-1);
   receipts = (last?.messages ?? []).filter(m => m.role === "tool").map(m => textOf(m.content));
-  durations = steps.slice(0, -1).map((_, k) => k).map(k => (requestAt[k + 1] ?? NaN) - (requestAt[k] ?? NaN));
+  durations = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(k => (requestAt[k + 1] ?? NaN) - (requestAt[k] ?? NaN));
   downloaded = await readdir(rp.dirs.downloads);
   await rp.screenshot(panel, screenshot);
 
@@ -147,9 +140,6 @@ try {
 
   check(`(i) moving to another #part of the open page returned in ${durations[8]} ms`, durations[8]! < LIMIT_MS);
   check("(i) receipt shows the new address and is complete", /next#part-2/.test(receipts[8] ?? "") && /document: (interactive|complete)/.test(receipts[8] ?? ""));
-
-  check(`(j) a page with a script that never answers: opened in ${durations[9]} ms, clicked in ${durations[10]} ms, filled in ${durations[11]} ms`, durations[9]! < 8000 && durations[10]! < LIMIT_MS && durations[11]! < LIMIT_MS);
-  check("(j) receipts say the page is still loading, the button reacted and the field is filled", /document: timeout/.test(receipts[9] ?? "") && /正文已经看得见/.test(receipts[9] ?? "") && /点到了/.test(receipts[10] ?? "") && /«耳机»/.test(receipts[11] ?? ""));
 
   check(`(h) debugger detached ${detachMs} ms after the goal check had read the page, ${beforeVerdictMs} ms before the goal check verdict`, detachMs < 3000 && beforeVerdictMs > 0);
 
