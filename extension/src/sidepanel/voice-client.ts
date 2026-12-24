@@ -3,33 +3,35 @@ import { LiveFirstResponse } from './live-first-response.js';
 import { VoicePlayer } from './voice-player.js';
 import { pcmBase64 } from './voice-signal.js';
 import type { VoiceDiagnosticLog, VoiceDiagTrack } from './voice-diagnostic.js';
-import { Type, type Static } from 'typebox';
-import { Check } from 'typebox/value';
+import { schemaMatches } from '../../../shared/learned-operations.js';
 import { clipUtf8, GPT_LIVE_CONTEXT_BYTES, utf8Bytes } from '../../../shared/gpt-live.js';
 
 const HOST_REATTACH_MS = 30_000;
 
-const LiveEventSchema = Type.Object({
-  type: Type.String(),
-  turn: Type.Optional(Type.Object({ id: Type.Optional(Type.String()), role: Type.Optional(Type.String()), transcript: Type.Optional(Type.String()) })),
-  turn_id: Type.Optional(Type.String()),
-  delta: Type.Optional(Type.String()),
-  delegation_item_id: Type.Optional(Type.String()),
-  item: Type.Optional(Type.Object({
-    id: Type.Optional(Type.String()),
-    user_bidi_turn_id: Type.Optional(Type.String()),
-    content: Type.Optional(Type.Array(Type.Object({ type: Type.Optional(Type.String()), text: Type.Optional(Type.String()) }))),
-  })),
-  error: Type.Optional(Type.Object({ code: Type.Optional(Type.Union([Type.String(), Type.Null()])), message: Type.Optional(Type.String()) })),
-});
+interface LiveEvent {
+  type: string;
+  turn?: { id?: string; role?: string; transcript?: string };
+  turn_id?: string;
+  delta?: string;
+  delegation_item_id?: string;
+  item?: { id?: string; user_bidi_turn_id?: string; content?: Array<{ type?: string; text?: string }> };
+  error?: { code?: string | null; message?: string };
+}
 
-type LiveEvent = Static<typeof LiveEventSchema>;
+const TEXT = { type: 'string' };
+const object = (properties: object, required: string[] = []) => ({ type: 'object', properties, required });
+const LIVE_EVENT = object({
+  type: TEXT, turn_id: TEXT, delta: TEXT, delegation_item_id: TEXT,
+  turn: object({ id: TEXT, role: TEXT, transcript: TEXT }),
+  item: object({ id: TEXT, user_bidi_turn_id: TEXT, content: { type: 'array', items: object({ type: TEXT, text: TEXT }) } }),
+  error: object({ code: { type: ['string', 'null'] }, message: TEXT }),
+}, ['type']);
 
 function parseLiveEvent(raw: string): LiveEvent | undefined {
   try {
     const value: unknown = JSON.parse(raw);
 
-    return Check(LiveEventSchema, value) ? value : undefined;
+    return schemaMatches(LIVE_EVENT, value) ? value as LiveEvent : undefined;
   } catch {
     return undefined;
   }

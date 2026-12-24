@@ -1,6 +1,4 @@
 import { isRecord as isJsonObject } from "./record.js";
-import { Value } from "typebox/value";
-import type { TSchema } from "typebox";
 import { isWebDemonstration, type WebDemonstration } from "./demonstrated-skill.js";
 
 export type JsonObject = Record<string, unknown>;
@@ -165,12 +163,28 @@ export function isLearnedOperationFile(value: unknown): value is LearnedOperatio
   return new Set(value.operations.map(operation => operation.id)).size === value.operations.length;
 }
 
+const typeOf = (value: unknown) => value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+
+// WHY: schemas here only ever use the keywords isSchemaNode allows, so these lines cover them in full; a validation library added 266 KB to every script that imports this file, including the ones loaded into every web page.
 export function schemaMatches(schema: JsonSchema, value: unknown): boolean {
-  try {
-    return Value.Check(schema as TSchema, value);
-  } catch {
-    return false;
-  }
+  const { type, properties = {}, required = [], additionalProperties = true, items, anyOf } = schema as {
+    type?: string | string[]; properties?: Record<string, JsonSchema>; required?: string[]; additionalProperties?: boolean | JsonSchema; items?: JsonSchema; anyOf?: JsonSchema[];
+  };
+  const kind = typeOf(value);
+  const within = (size: number, low: string, high: string) => !(size < Number(schema[low])) && !(size > Number(schema[high]));
+
+  if (type !== undefined && ![type].flat().some(name => name === kind || (name === "integer" && Number.isInteger(value)))) return false;
+  if (anyOf && !anyOf.some(option => schemaMatches(option, value))) return false;
+  if (typeof value === "number") return within(value, "minimum", "maximum");
+  if (typeof value === "string") return within([...value].length, "minLength", "maxLength");
+  if (Array.isArray(value)) return within(value.length, "minItems", "maxItems") && (!items || value.every(item => schemaMatches(items, item)));
+  if (!isJsonObject(value)) return true;
+
+  return within(Object.keys(value).length, "minProperties", "maxProperties") && required.every(name => Object.hasOwn(value, name)) && Object.entries(value).every(([name, child]) => {
+    const rule = Object.hasOwn(properties, name) ? properties[name]! : additionalProperties;
+
+    return typeof rule === "boolean" ? rule : schemaMatches(rule, child);
+  });
 }
 
 export function isOperationSuccessValue(value: unknown): value is Omit<LearnedOperationSuccess, "operationId" | "steps" | "images"> {
