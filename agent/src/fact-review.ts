@@ -1,0 +1,100 @@
+import type { AnswerCheckHost } from "./answer-check-host.js";
+import { appendCorrections, canFactCheckModel, checkFacts, seenThisRun, worthChecking, type FactCheckInput } from "./fact-check.js";
+import { lastAssistantError, type AgentEndEvent } from "./run-messages.js";
+
+const BUSY_WAIT_MS = 5_000;
+const BUSY_POLL_MS = 100;
+
+export class FactReview {
+  private readonly revised = new WeakMap<AgentEndEvent, string>();
+
+  constructor(private readonly host: AnswerCheckHost, private readonly replyText: (messages: AgentEndEvent["messages"]) => string) {}
+
+  useRevised(event: AgentEndEvent, answer: string): void {
+    this.revised.set(event, answer);
+  }
+
+  async review(event: AgentEndEvent, knownPage?: string): Promise<void> {
+    const { host } = this;
+    const { run, output } = host;
+    const epoch = run.epoch(), runId = run.id();
+    const current = () => epoch === run.epoch() && runId === run.id();
+    const answerId = this.answerIdOf(runId);
+    const written = this.replyText(event.messages).trim();
+    const answer = this.revised.get(event) ?? written;
+    const withId = answerId ? { answerId } : {};
+
+    if (answer !== written) {
+      output.emit({ kind: "fact_check", status: "done", answer: written, problems: [], replacement: answer, ...withId });
+      await this.noteRevised(answer);
+
+      if (!current()) return;
+    }
+
+    const request = run.goal();
+    const seen = seenThisRun(host.loop()?.agent.state.messages ?? event.messages, request);
+    const input: FactCheckInput = { request, answer, seen: seen.text, images: seen.images, pageNow: "" };
+    const side = host.side(), model = host.models()?.fastModel?.() ?? host.loop()?.model;
+    const trace = host.trace(), correlation = trace.traceCorrelation();
+    const facts = { seenChars: seen.text.length, images: seen.images.length, roles: seen.roles };
+    const skip = (reason: string) => trace.recordAt(correlation, "fact_check", { skipped: reason, ...facts });
+
+    if (lastAssistantError(event.messages)) return skip("model_error");
+    if (run.stoppedByUser() || run.userHasPage()) return skip("stopped");
+    if (!request) return skip("no_request");
+    if (!side || !model) return skip("no_model");
+    if (!worthChecking(input)) return skip("nothing_to_check");
+    if (!canFactCheckModel(model, seen.images)) return skip("model_no_image");
+    for (let waited = 0; run.streaming() && waited < BUSY_WAIT_MS; waited += BUSY_POLL_MS) await new Promise(resolve => setTimeout(resolve, BUSY_POLL_MS));
+    if (run.streaming() || !current()) return skip("busy");
+    const startedAt = Date.now();
+
+    try {
+      input.pageNow = knownPage ?? await this.readPage();
+      const problems = await checkFacts(side, model, input, AbortSignal.timeout(100_000));
+      trace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, problems: problems.length, findings: problems, pageNow: input.pageNow.length > 0, ...facts });
+      const latestId = this.latestDelivery()?.id;
+
+      if (!current() || run.streaming() || (answerId && latestId && latestId !== answerId)) {
+        trace.recordAt(correlation, "fact_check_delivery", { disposition: "superseded", problems: problems.length });
+
+        return;
+      }
+
+      const replacement = problems.length ? appendCorrections(answer, problems) : undefined;
+
+      if (replacement) {
+        await this.noteRevised(replacement);
+
+        if (!current() || run.streaming()) return;
+      }
+
+      output.emit({ kind: "fact_check", status: "done", answer, problems: [], ...(replacement ? { replacement } : {}), ...withId });
+      trace.recordAt(correlation, "fact_check_delivery", { disposition: "sent_to_ui", problems: problems.length });
+    } catch (error) {
+      trace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, failed: (error instanceof Error ? error.message : String(error)).slice(0, 160) });
+    }
+  }
+
+  private latestDelivery() {
+    return this.host.gate.heldDelivery() ?? this.host.run.snapshot()?.conversationContext?.latestDelivery;
+  }
+
+  private answerIdOf(runId: string | null): string | undefined {
+    const delivery = this.latestDelivery();
+
+    return delivery?.runId === runId && (delivery.kind === "reply" || delivery.kind === "finding") ? delivery.id : undefined;
+  }
+
+  private async readPage(): Promise<string> {
+    const page = this.host.page(), tabId = page?.tab() ?? null;
+    const shown = page && tabId !== null ? await page.call("snapshot", { tabId }, 4_000).catch(() => null) : null;
+
+    return shown && typeof shown === "object" && "text" in shown && typeof shown.text === "string" ? shown.text : "";
+  }
+
+  private async noteRevised(answer: string): Promise<void> {
+    await this.host.loop()?.sendCustomMessage({ customType: "fact-resolution", display: false,
+      content: `本次运行的上下文，不是用户消息。上一份回答已按证据修订，后续引用以此为准：\n${answer}` }, { triggerTurn: false });
+  }
+}

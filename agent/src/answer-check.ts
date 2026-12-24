@@ -1,0 +1,463 @@
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { calculationIssue, interfaceIssue } from "../../shared/answer-cards.js";
+import { UNSAVED_FIELDS_ALERT } from "../../shared/effect.js";
+import { harnessFlag } from "../../shared/harness-flags.js";
+import type { AgentUiEvent } from "../../shared/protocol.js";
+import { programIssue } from "../../shared/ui-program.js";
+import { deliveryTextWithNote, type TaskProgressSnapshot, type UserDelivery } from "../../shared/voice.js";
+import type { AnswerCheckHost } from "./answer-check-host.js";
+import type { CheckingAnswer } from "./answer-gate.js";
+import { citationEvidence } from "./answer-sources.js";
+import { patchCitations } from "./citation-patch.js";
+import { ContinuePolicy } from "./continue-policy.js";
+import type { CopyCheck } from "./copied-fields.js";
+import { FactReview } from "./fact-review.js";
+import { asksUser, checkGoal, defersWork, GOAL_CHECK_PROMPT, GOAL_CHECK_PROMPT_SHA, GOAL_GATE_WAIT_MS, recordHostGoalCheck, recordUnavailableGoalCheck, type GoalCheckInput, type GoalVerdict } from "./goal-check.js";
+import { GoalCheckLog } from "./goal-check-log.js";
+import { recheckGoal } from "./goal-recheck.js";
+import { finalAssistantText, lastAssistantError, unsavedFieldsSeenInMessages, type AgentEndEvent } from "./run-messages.js";
+import { SideCallError } from "./side-judgment.js";
+
+type GoalCheckEvent = Extract<AgentUiEvent, { kind: "goal_check" }>;
+type Continuation = ReturnType<ContinuePolicy["next"]>;
+type PageView = { text?: unknown; url?: unknown; title?: unknown; translation?: unknown };
+
+interface Pass {
+  event: AgentEndEvent;
+  check: CheckingAnswer;
+  log: GoalCheckLog;
+  runId: string | null;
+  epoch: number;
+  tabId: number | null;
+  snapshot: TaskProgressSnapshot | null;
+  current: () => boolean;
+  pageText?: string;
+  endedOn: string;
+  pageNow: string | null;
+}
+
+interface Judgement {
+  verdict: GoalVerdict | null;
+  retryFingerprint: string | null;
+  copyUnavailable: boolean;
+}
+
+interface HostIssue {
+  rule: string;
+  verdict: GoalVerdict;
+  facts?: Record<string, unknown>;
+}
+
+const answerIssue = (rule: string, remaining: string, finding: string, issue: { evidence: string; correction: string }): HostIssue => ({
+  rule, facts: { ...issue },
+  verdict: { status: "continue", remaining, verificationSubject: "answer", verifiedByHost: true, evidence: issue.evidence, finding, correction: issue.correction },
+});
+
+function writtenAnswerIssue(reply: string): HostIssue | null {
+  const calculation = calculationIssue(reply);
+
+  if (calculation) return answerIssue("calculation_contract", "给出可计算且一致的结果", "计算结果还未完成核对", calculation);
+  const unfinished = interfaceIssue(reply);
+
+  if (unfinished) return answerIssue("interface_contract", "把没写完的界面补完", "界面没有写完", unfinished);
+  const broken = programIssue(reply);
+
+  return broken ? answerIssue("interface_program", "修好界面程序", "界面程序有错，显示出来会缺内容", broken) : null;
+}
+
+const UNSAVED_ISSUE: HostIssue = {
+  rule: "unsaved_fields",
+  verdict: { status: "continue", remaining: "确认填写是否真的保存了", verificationSubject: "answer", verifiedByHost: true, evidence: UNSAVED_FIELDS_ALERT, finding: "保存后页面上还是别的值", correction: "After the save, the page showed a different value in the field you filled, so the save may not have taken effect. Read the place where the saved result shows, such as the list or a reloaded record. Do not submit again. Then tell the user plainly whether it was saved." },
+};
+
+export class AnswerCheck {
+  readonly facts: FactReview;
+  private readonly policy = new ContinuePolicy();
+  private readonly unsavedSeen = new Set<string>();
+  private readonly unsavedRaised = new Set<string>();
+
+  constructor(private readonly host: AnswerCheckHost) {
+    this.facts = new FactReview(host, messages => this.replyText(messages));
+  }
+
+  reset(): void {
+    this.policy.reset();
+  }
+
+  noteUnsavedFields(runId: string | null): void {
+    this.unsavedSeen.add(runId ?? "");
+  }
+
+  forgetUnsavedFields(): void {
+    this.unsavedSeen.delete("");
+    this.unsavedRaised.delete("");
+  }
+
+  needed(runId: string, messages: AgentEndEvent["messages"], usedTools: boolean): boolean {
+    const reply = this.replyText(messages);
+
+    if (!usedTools && !asksUser(reply) && !defersWork(reply) && !citationEvidence(reply, this.host.evidence.sources).items.length && !writtenAnswerIssue(reply)) return false;
+
+    return this.policy.mayCheck(runId);
+  }
+
+  start(event: AgentEndEvent, holdAnswer: boolean, finish: () => void): void {
+    const { gate, output } = this.host;
+    const check = gate.startCheck(finish);
+    output.emit({ kind: "goal_check", status: "checking", ...(holdAnswer ? { held: true } : {}) });
+
+    if (!holdAnswer) {
+      gate.release();
+      output.deliverUnsentText(event);
+    }
+
+    void this.run(event, check);
+  }
+
+  private async run(event: AgentEndEvent, check: CheckingAnswer): Promise<void> {
+    const { gate, output } = this.host;
+    const trace = this.host.trace(), correlation = trace.traceCorrelation();
+
+    const timer = setTimeout(() => {
+      if (!gate.isCurrent(check) || !check.held) return;
+      trace.record("goal_gate", { released: "timeout" });
+      gate.release();
+      output.deliverUnsentText(event);
+    }, GOAL_GATE_WAIT_MS);
+
+    trace.recordAt(correlation, "goal_check_span", { phase: "start" });
+
+    try {
+      await this.checkThenAct(this.begin(event, check));
+    } finally {
+      clearTimeout(timer);
+      this.letGo(check);
+      trace.recordAt(correlation, "goal_check_span", { phase: "end" });
+    }
+  }
+
+  private begin(event: AgentEndEvent, check: CheckingAnswer): Pass {
+    const { run } = this.host;
+    const runId = run.id(), epoch = run.epoch(), snapshot = run.snapshot();
+    const delegation = snapshot?.continuation;
+
+    const current = () => {
+      if (run.id() !== runId || run.epoch() !== epoch || run.userHasPage()) return false;
+
+      if (!delegation) return true;
+      const live = run.snapshot()?.continuation;
+
+      return live?.goalVersion === delegation.goalVersion && live.controlVersion === delegation.controlVersion && ["RUNNING", "VERIFYING"].includes(live.state);
+    };
+
+    return { event, check, runId, epoch, snapshot, current, tabId: this.host.page()?.tab() ?? null, log: new GoalCheckLog(this.host.trace()), endedOn: "", pageNow: null };
+  }
+
+  private async checkThenAct(pass: Pass): Promise<void> {
+    const { log, current } = pass;
+    this.host.trace().prompt(GOAL_CHECK_PROMPT_SHA, GOAL_CHECK_PROMPT);
+    const judged = await this.judge(pass);
+
+    if (!judged) {
+      log.flush();
+      this.letGo(pass.check);
+
+      return;
+    }
+
+    let { verdict } = judged;
+
+    if (!verdict && asksUser(this.replyText(pass.event.messages))) {
+      verdict = { status: "needs_user", remaining: "回复助手的问题" };
+      log.adjustLast("asksUser", verdict);
+    }
+
+    if (!verdict) log.flush();
+
+    if (!current()) return this.abandon(pass, verdict);
+
+    if (judged.copyUnavailable) this.host.output.emit({ kind: "notice", message: "原样搬运要求暂时无法判断，复制结果没有完成独立核对。" });
+
+    if (!verdict) return this.conclude(pass, { kind: "goal_check", status: "unavailable" });
+
+    if (verdict.status === "done") this.host.evidence.ledger.confirmGoal(pass.snapshot?.recoveryInput?.requirements ?? []);
+    const movedTo = verdict.status === "continue" ? await this.pageMovedTo(pass) : null;
+
+    if (!current()) return this.abandon(pass, verdict);
+    const progress = this.host.run.progress();
+    const next = this.policy.next(verdict, { runId: pass.runId, snapshot: pass.snapshot, goal: this.host.run.goal(), failed: this.host.evidence.ledger.failuresFor(pass.runId), progress: progress?.progressVersion, stoppedForNoProgress: progress?.hasStopped });
+
+    if ("prompt" in next && !movedTo) return this.askAgain(pass, verdict, next.prompt, judged.retryFingerprint);
+    this.settle(pass, verdict, next, movedTo);
+  }
+
+  private async judge(pass: Pass): Promise<Judgement | null> {
+    const { host } = this;
+    const { log } = pass;
+    const found: Judgement = { verdict: null, retryFingerprint: null, copyUnavailable: false };
+    let model: Model<Api> | null = null;
+    let input: GoalCheckInput | null = null;
+
+    try {
+      const startedAt = Date.now();
+      model = host.models()?.fastModel?.() ?? host.loop()?.model ?? null;
+      const page = await this.readPage(pass);
+
+      if (host.run.id() === pass.runId) host.output.emit({ kind: "goal_check", status: "checking", pageRead: true });
+      const reply = this.replyText(pass.event.messages);
+      const inputFor = (copies: CopyCheck[], lastReply = reply) => host.evidence.ledger.input({ snapshot: pass.snapshot, goal: host.run.goal(), requestStartedAt: host.run.requestStartedAt(), copies, files: host.evidence.files(), lastReply, tabId: pass.tabId, page, userTookOver: pass.runId !== null && host.run.userTookOver() });
+      input = model ? inputFor([]) : null;
+      const ruled = this.ruleBeforeModel(pass, reply);
+
+      if (!model || !input) return { ...found, verdict: ruled?.verdict ?? null };
+
+      if (ruled) {
+        recordHostGoalCheck(model, input, ruled.rule, ruled.verdict, log.begin(startedAt), ruled.facts);
+
+        return { ...found, verdict: ruled.verdict };
+      }
+
+      const copies = await host.evidence.copies(pass.current);
+
+      if (!copies) return null;
+
+      if (copies.checks.length) host.trace().record("copy_check", { copies: copies.checks });
+      found.copyUnavailable = copies.unavailable;
+      input = inputFor(copies.checks);
+      const verdict = await this.firstVerdict(pass, model, input, reply, startedAt, lastReply => inputFor(copies.checks, lastReply));
+      found.verdict = verdict;
+
+      if (verdict.status === "continue") {
+        const rechecked = await recheckGoal(verdict, input, {
+          model, side: host.side()!, headers: host.headers(model), trace: log.followUp(), page: host.page(), runId: pass.runId, tabId: pass.tabId,
+          pageText: pass.pageText ?? "", endedOn: pass.endedOn, priorReads: host.evidence.ledger.targets(host.evidence.copyScope()), policy: this.policy,
+          progressVersion: () => host.run.progress()?.progressVersion ?? 0, current: pass.current, record: data => host.trace().record("goal_reverification", data),
+        });
+
+        if (!rechecked) return null;
+        Object.assign(found, rechecked);
+      }
+
+      if (found.copyUnavailable && found.verdict.status === "done") {
+        found.verdict = null;
+        log.adjustLast("copy_policy", { status: "unavailable" });
+      }
+
+      return found;
+    } catch (error) {
+      if (model && input && log.last?.verdict.status !== "unavailable") {
+        const reason = error instanceof SideCallError ? error.reason : undefined;
+
+        if (log.last) log.adjustLast("check_error", { status: "unavailable", ...(reason ? { reason } : {}) });
+        else recordUnavailableGoalCheck(model, input, log.begin(), reason, "host:check_setup");
+      }
+
+      return { ...found, verdict: null };
+    }
+  }
+
+  private async readPage(pass: Pass): Promise<PageView | null> {
+    const page = this.host.page(), { tabId } = pass;
+    let failure: string | undefined;
+
+    const view = page && tabId !== null
+      ? await (page.call("snapshot", { tabId }, 4_000) as Promise<PageView | null>).catch((error: unknown) => { failure = (error instanceof Error ? error.message : String(error)).slice(0, 160); return null; })
+      : null;
+
+    if (!view) {
+      pass.log.pageRead = { ok: false, tabId, ...(failure ? { error: failure } : {}) };
+
+      return null;
+    }
+
+    pass.pageText = String(view.text ?? "");
+    pass.endedOn = String(view.url ?? "");
+    pass.pageNow = `${pass.endedOn}\n${pass.pageText}`;
+    pass.log.pageRead = { ok: true, tabId, url: pass.endedOn, chars: pass.pageText.length };
+
+    return view;
+  }
+
+  private ruleBeforeModel(pass: Pass, reply: string): HostIssue | null {
+    let rule = "email_step";
+    let facts: Record<string, unknown> | undefined;
+    const delivery = this.host.gate.heldDelivery() ?? pass.snapshot?.conversationContext?.latestDelivery;
+    const verdict = this.policy.beforeCheck({ runId: pass.runId, reply, partial: this.isPartial(delivery, pass.runId, reply), pageNow: pass.pageNow, pageText: pass.pageText ?? "", goalPage: pass.snapshot?.goalPage, progress: this.host.run.progress()?.progressVersion },
+      (seenRule, seenFacts) => { rule = seenRule; facts = seenFacts; });
+
+    return verdict ? { rule, verdict, ...(facts ? { facts } : {}) } : null;
+  }
+
+  private async firstVerdict(pass: Pass, model: Model<Api>, input: GoalCheckInput, reply: string, startedAt: number, inputFor: (reply: string) => GoalCheckInput): Promise<GoalVerdict> {
+    const { host } = this;
+    const { log } = pass;
+    const issue = this.unsavedIssue(pass) ?? writtenAnswerIssue(reply);
+
+    if (issue) {
+      recordHostGoalCheck(model, input, issue.rule, issue.verdict, log.begin(startedAt), issue.facts);
+
+      return issue.verdict;
+    }
+
+    const headers = host.headers(model);
+    const verdict = await checkGoal(host.side()!, model, input, AbortSignal.timeout(20_000), headers, log.begin(startedAt));
+
+    return this.withCitationsPatched(pass, verdict, model, headers, patched => checkGoal(host.side()!, model, inputFor(patched), AbortSignal.timeout(20_000), headers, log.followUp()));
+  }
+
+  private unsavedIssue(pass: Pass): HostIssue | null {
+    const key = pass.runId ?? "";
+
+    if (this.unsavedRaised.has(key) || !(this.unsavedSeen.has(key) || unsavedFieldsSeenInMessages(pass.event.messages))) return null;
+    this.unsavedRaised.add(key);
+
+    return UNSAVED_ISSUE;
+  }
+
+  private async withCitationsPatched(pass: Pass, verdict: GoalVerdict, model: Model<Api>, headers: Record<string, string> | undefined, recheck: (reply: string) => Promise<GoalVerdict>): Promise<GoalVerdict> {
+    if (!verdict.citationFix) return verdict;
+    const trace = this.host.trace(), correlation = trace.traceCorrelation(), startedAt = Date.now();
+    const patched = await patchCitations(this.host.side()!, model, this.replyText(pass.event.messages).trim(), this.host.evidence.sources, verdict.citationFix, AbortSignal.timeout(16_000), headers).catch(() => null);
+    // WHY: the patch replaces an answer the user is already reading, so it must pass the same full check the rewritten answer would have faced.
+    const checked = patched === null ? null : await recheck(patched).catch(() => null);
+    const applied = patched !== null && checked?.status === "done";
+    trace.recordAt(correlation, "citation_patch", { ms: Date.now() - startedAt, citations: verdict.citationFix.length, patched: patched !== null, applied });
+
+    if (applied) {
+      this.facts.useRevised(pass.event, patched);
+
+      return checked;
+    }
+
+    if (patched !== null) pass.log.adjustLast("citation_patch_rejected", verdict);
+
+    return verdict;
+  }
+
+  private async askAgain(pass: Pass, verdict: GoalVerdict, prompt: string, retryFingerprint: string | null): Promise<void> {
+    const { gate, output, run } = this.host;
+    const { check } = pass;
+    const loop = this.host.loop()!;
+
+    for (let waited = 0; loop.isStreaming && waited < 3_000; waited += 50) await new Promise(done => setTimeout(done, 50));
+
+    if (!pass.current() || loop.isStreaming || !gate.isCurrent(check)) return this.abandon(pass, verdict);
+    const attempt = this.policy.started(pass.runId, retryFingerprint, pass.pageNow);
+
+    const event: GoalCheckEvent = {
+      kind: "goal_check", status: "continue",
+      ...(verdict.remaining ? { remaining: verdict.remaining } : {}),
+      ...(verdict.correction ? { correction: verdict.correction } : {}),
+      ...(verdict.finding ? { finding: verdict.finding } : {}),
+    };
+
+    if (check.held) {
+      this.host.trace().record("goal_gate", { released: "continue" });
+      event.held = true;
+      const items = verdict.items ?? [], at = items.findIndex(item => !item.done);
+
+      if (items.length >= 2 && at >= 0) event.step = { at: at + 1, of: items.length };
+    }
+
+    const continued = gate.continueRun(check.finish, check.held ? this.earlierAnswer(pass.event, check.held) : null);
+    output.emit(event);
+    output.running();
+    pass.log.flush({ attempt, progressVersion: run.progress()?.progressVersion ?? 0 });
+
+    this.host.repair(prompt, {
+      // WHY: another effort level drops the provider's cache for the whole conversation, and rewriting an answer needs no deeper thinking.
+      raiseEffort: !harnessFlag("steadyRewriteEffort") || (verdict.repair !== "ask_user" && verdict.verificationSubject !== "answer"),
+      failed: () => gate.continueFailed(continued),
+    });
+  }
+
+  private earlierAnswer(event: AgentEndEvent, held: AgentUiEvent[]): () => void {
+    const { output } = this.host;
+    const finalText = !output.delivered() && !lastAssistantError(event.messages) ? finalAssistantText(event.messages) : "";
+
+    return () => {
+      for (const kept of held) output.emitHeld(kept);
+
+      if (held.some(kept => kept.kind === "user_delivery" && kept.delivery.kind !== "ack")) output.markDelivered();
+
+      if (finalText) output.deliverText(finalText);
+    };
+  }
+
+  private settle(pass: Pass, verdict: GoalVerdict, next: Continuation, movedTo: string | null): void {
+    const { gate, output } = this.host;
+    const { snapshot, log, check } = pass;
+
+    if (verdict.status === "done" && snapshot?.runId && snapshot.goal && pass.endedOn) {
+      this.host.verified({ runId: snapshot.runId, goal: snapshot.recoveryInput?.requirements ?? [snapshot.goal], goalPage: snapshot.goalPage ?? null, endedOn: pass.endedOn, at: Date.now() });
+    }
+
+    const needsWrite = "needsWrite" in next && !!next.needsWrite;
+    const event: GoalCheckEvent = { kind: "goal_check", status: "settle" in next ? next.settle : "open", ...(needsWrite ? { canContinue: true } : {}), ...(verdict.remaining ? { remaining: verdict.remaining } : {}) };
+
+    if (event.status === "open" && (verdict.verificationSubject === "answer" || needsWrite) && verdict.finding) event.finding = verdict.finding;
+
+    if (needsWrite) log.adjustLast("needs_write_continuation", { status: "open", remaining: verdict.remaining, ...(verdict.finding ? { finding: verdict.finding } : {}), cause: "needs_write_continuation" });
+
+    if (gate.isCurrent(check) && check.held) this.host.trace().record("goal_gate", { released: "verdict" });
+    this.conclude(pass, event);
+
+    if (verdict.cause === "copy_changed") output.emit({ kind: "notice", message: "核对发现：复制后的内容已变化，尚未确认符合你的要求。" });
+
+    if (verdict.cause === "copy_unverified") output.emit({ kind: "notice", message: "复制结果暂时无法核对，不能确认已完成。" });
+    log.flush({ ...(movedTo ? { pageMovedTo: movedTo } : {}), ...("overBudget" in next ? { overBudget: true } : {}) });
+  }
+
+  private abandon(pass: Pass, verdict: GoalVerdict | null): void {
+    const { run } = this.host;
+    const sameRun = run.id() === pass.runId, sameEpoch = run.epoch() === pass.epoch, held = run.userHasPage();
+    pass.log.record("goal_continue_skipped", { verdict: verdict?.status ?? null, sameRun, sameEpoch, held, streaming: !!this.host.loop()?.isStreaming, continuation: run.snapshot()?.continuation?.state ?? null });
+    pass.log.flush();
+
+    if (!sameRun) this.conclude(pass);
+    else if (verdict?.status === "continue" && sameEpoch && !held) this.conclude(pass, { kind: "goal_check", status: "open", ...(verdict.remaining ? { remaining: verdict.remaining } : {}), ...(verdict.finding ? { finding: verdict.finding } : {}) });
+    else this.conclude(pass, { kind: "goal_check", status: "unavailable" });
+  }
+
+  private conclude(pass: Pass, result?: GoalCheckEvent): void {
+    const { gate, output } = this.host;
+
+    if (gate.isCurrent(pass.check)) gate.release();
+
+    if (result) output.emit(result);
+    this.letGo(pass.check);
+
+    if (result) void this.facts.review(pass.event, pass.pageText);
+  }
+
+  private letGo(check: CheckingAnswer): void {
+    if (this.host.gate.isCurrent(check)) this.host.gate.settle();
+  }
+
+  private replyText(messages: AgentEndEvent["messages"]): string {
+    const text = finalAssistantText(messages);
+
+    if (text) return text;
+    const snapshot = this.host.run.snapshot();
+    const delivery = this.host.gate.heldDelivery() ?? snapshot?.conversationContext?.latestDelivery;
+
+    return delivery && delivery.runId === snapshot?.runId ? deliveryTextWithNote(delivery) : "";
+  }
+
+  private isPartial(delivery: UserDelivery | null | undefined, runId: string | null, reply: string): boolean {
+    if (!delivery || delivery.runId !== runId || (delivery.facts?.outcome !== "partial" && !delivery.unfinished?.length)) return false;
+
+    return deliveryTextWithNote(delivery) === reply || this.host.output.delivered();
+  }
+
+  private async pageMovedTo(pass: Pass): Promise<string | null> {
+    const page = this.host.page();
+
+    if (!page || !pass.endedOn || pass.tabId === null) return null;
+    const view = await (page.call("snapshot", { tabId: pass.tabId }, 4_000) as Promise<PageView | null>).catch(() => null);
+    const now = view?.url ? String(view.url) : "";
+    const withoutHash = (url: string) => url.split("#")[0];
+
+    return now && withoutHash(now) !== withoutHash(pass.endedOn) ? now : null;
+  }
+}

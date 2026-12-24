@@ -12,6 +12,7 @@ import type { AgentLoop, ModelPort } from "./agent-loop.js";
 import { ExploreLadderPolicy } from "./explore-ladder.js";
 import { NoProgressPolicy } from "./no-progress-policy.js";
 import { GUIDE_STOPPED_TEXT, ToolRpc, guideResultForModel } from "./rpc.js";
+import { unsavedFieldsSeenInMessages } from "./run-messages.js";
 import { RepeatedToolFailurePolicy } from "./tool-failure-policy.js";
 import { createBrowserTools } from "./tools.js";
 
@@ -91,7 +92,6 @@ type SessionModule = {
   ) => Record<string, unknown>;
   createHostDirectCall?: (kind?: "display" | "peek") => { id: string; kind: string };
   isHostDirectCallId?: (toolCallId: string | undefined) => boolean;
-  unsavedFieldsSeenInMessages?: (messages: readonly { role: string; content?: unknown; details?: unknown }[]) => boolean;
 };
 
 type ConversationManagerModule = {
@@ -275,19 +275,17 @@ test("V-3: declarative abortable user-wait tool capability replaces hardcoded gu
 
 test("III-3: structured unsavedFieldsAlerted avoids JSON.stringify and ignores assistant/user echoes", async () => {
   const mod = await loadBundledModule<SessionModule>("agent/src/session.ts");
-  assert.equal(typeof mod.unsavedFieldsSeenInMessages, "function");
-
-  assert.equal(mod.unsavedFieldsSeenInMessages!([
+  assert.equal(unsavedFieldsSeenInMessages([
     { role: "user", content: "save it" },
     { role: "assistant", content: [{ type: "text", text: `Note: ${UNSAVED_FIELDS_ALERT}` }] },
   ]), false);
 
-  assert.equal(mod.unsavedFieldsSeenInMessages!([
+  assert.equal(unsavedFieldsSeenInMessages([
     { role: "user", content: "save it" },
     { role: "toolResult", content: [{ type: "text", text: `alert: ${UNSAVED_FIELDS_ALERT}` }] },
   ]), true);
 
-  assert.equal(mod.unsavedFieldsSeenInMessages!([
+  assert.equal(unsavedFieldsSeenInMessages([
     { role: "user", content: "save it" },
     { role: "toolResult", content: [{ type: "text", text: "ok" }], details: { effect: { alerts: [UNSAVED_FIELDS_ALERT] } } },
   ]), true);
@@ -305,12 +303,12 @@ test("III-3: structured unsavedFieldsAlerted avoids JSON.stringify and ignores a
     isError: false,
     result: { content: [{ type: "text", text: "ok" }], details: { effect: { alerts: [`field ${UNSAVED_FIELDS_ALERT}`] } } },
   });
-  const alerted = session.unsavedFieldsAlerted as Set<string> | undefined;
+  const alerted = (session.answerCheck as { unsavedSeen?: Set<string> }).unsavedSeen;
   assert.ok(alerted instanceof Set);
   assert.equal(alerted!.has("run-unsaved"), true);
 
-  const sessionSource = readFileSync(path.join(root, "agent/src/session.ts"), "utf8");
-  assert.equal(sessionSource.includes("JSON.stringify(messages.slice("), false);
+  const messagesSource = readFileSync(path.join(root, "agent/src/run-messages.ts"), "utf8");
+  assert.equal(messagesSource.includes("JSON.stringify("), false);
 });
 
 test("III-4: observation SHA-256 digest tracking hydrates once on cold restore and resets on replaceHistory", async () => {
