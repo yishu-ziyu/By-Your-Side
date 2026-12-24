@@ -429,7 +429,7 @@ function evaluate() {
   const runDir = join(repo, "eval/runs", runId);
   const hasModels = extra.includes("--models");
   console.log(`运行目录：${runDir}（插话评测没有进度页，进度在下面的输出里）`);
-  const run = spawnSync(process.execPath, ["eval/harness/run.mjs", ...(hasModels ? [] : ["--models", "openai-codex/gpt-6-luna"]), "--run-id", runId, "--concurrency", "2", ...extra],
+  const run = spawnSync(process.execPath, ["eval/harness/run.mjs", ...(hasModels ? [] : ["--models", "kimi-coding/k3.2-flash"]), "--run-id", runId, "--concurrency", "1", ...extra],
     { cwd: repo, stdio: "inherit", env: { ...env, BYS_TASKS: "eval/tasks/duplex.jsonl" } });
 
   if (run.status === 0) spawnSync(process.execPath, ["eval/harness/duplex-metrics.mjs", runDir], { cwd: repo, stdio: "inherit" });

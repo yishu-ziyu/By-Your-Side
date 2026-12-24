@@ -18,7 +18,7 @@ const ladder = JSON.parse(readFileSync(join(EVAL_DIR, "tasks/ladder.json"), "utf
 
 const levels = (arg("levels") ?? Object.keys(ladder).join(",")).split(",");
 
-const models = arg("models", "openai-codex/gpt-6-luna");
+const models = arg("models", "kimi-coding/k3.2-flash");
 
 const repeats = Number(arg("repeats", "3"));
 
