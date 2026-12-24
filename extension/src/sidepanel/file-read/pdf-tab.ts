@@ -7,6 +7,7 @@ const PDF_MAX_BYTES = 150 * 1024 * 1024;
 const OPEN_MAX = 2;
 
 const open = new Map<string, PDFDocumentLoadingTask>();
+let reading = 0;
 
 async function openPdf(documentId: string, url: string): Promise<PDFDocumentProxy> {
   const known = open.get(documentId);
@@ -20,8 +21,6 @@ async function openPdf(documentId: string, url: string): Promise<PDFDocumentProx
   const task = getDocument({ ...source, ...pdfAssets(), disableAutoFetch: true, disableStream: true, withCredentials: true });
   open.set(documentId, task);
   task.promise.catch(() => open.delete(documentId));
-
-  for (const [id, old] of [...open].slice(0, -OPEN_MAX)) { open.delete(id); void old.destroy(); }
 
   return task.promise;
 }
@@ -76,7 +75,15 @@ async function outlineLines(doc: PDFDocumentProxy): Promise<string[]> {
   return lines;
 }
 
+// WHY: opening the panel reads several tabs at once, and closing a document that is still being read fails that read.
 export async function pdfTabText(documentId: string, url: string): Promise<string> {
+  reading++;
+  try { return await readText(documentId, url); } finally {
+    if (!--reading) for (const [id, task] of [...open].slice(0, -OPEN_MAX)) { open.delete(id); void task.destroy(); }
+  }
+}
+
+async function readText(documentId: string, url: string): Promise<string> {
   const file = url.replace(/#.*$/, "");
   const doc = await openPdf(documentId, file);
   const start = Math.min(Math.max(Number(/#(?:.*&)?page=(\d+)/.exec(url)?.[1]) || 1, 1), doc.numPages);
