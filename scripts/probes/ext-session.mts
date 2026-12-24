@@ -27,10 +27,15 @@ export async function send(rp: any, panel: string, prompt: string) {
   await rp.click(panel, "#input"); await rp.typeText(panel, prompt); await rp.pressEnter(panel);
 }
 
+const AGREE = ".send-confirm[data-state=open] .send-confirm-yes";
+
 export async function waitIdle(rp: any, panel: string, t0: number, capMs: number, tick?: () => Promise<void>) {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   for (const by = Date.now() + 20_000; Date.now() < by && !(await rp.evaluate(panel, BUSY).catch(() => false));) await sleep(250);
   let quietSince = 0, quiet = false;
-  while (Date.now() - t0 < capMs) { await tick?.(); const b = await rp.evaluate(panel, BUSY); quietSince = b ? 0 : (quietSince || Date.now()); if (quietSince && Date.now() - quietSince > 4000) { quiet = true; break; } await sleep(250); }
+  while (Date.now() - t0 < capMs) {
+    // WHY: these tasks tell the assistant to submit, so the person giving them would agree.
+    if (await rp.evaluate(panel, `!!document.querySelector("${AGREE}[data-armed]")`)) await rp.click(panel, AGREE);
+    await tick?.(); const b = await rp.evaluate(panel, BUSY); quietSince = b ? 0 : (quietSince || Date.now()); if (quietSince && Date.now() - quietSince > 4000) { quiet = true; break; } await sleep(250); }
   return { ms: (quietSince || Date.now()) - t0, capped: !quiet };
 }

@@ -52,6 +52,8 @@ const steps: Step[] = [
   { tool: { name: "tabs", args: { action: "open", url: `${origin}/report?month=1` } } },
   { tool: { name: "navigate", args: { url: `${origin}/slow`, timeout: 1 } } },
   { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "null"}); if (first) await browser.navigate({url: first.url}); return "done";' } } },
+  { tool: { name: "navigate", args: { url: `${origin}/next` } } },
+  { tool: { name: "navigate", args: { url: `${origin}/next#part-2` } } },
   { text: FINAL },
 ];
 
@@ -108,7 +110,7 @@ try {
 
   const last = payloads.at(-1);
   receipts = (last?.messages ?? []).filter(m => m.role === "tool").map(m => textOf(m.content));
-  durations = [0, 1, 2, 3, 4, 5, 6].map(k => (requestAt[k + 1] ?? NaN) - (requestAt[k] ?? NaN));
+  durations = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(k => (requestAt[k + 1] ?? NaN) - (requestAt[k] ?? NaN));
   downloaded = await readdir(rp.dirs.downloads);
   await rp.screenshot(panel, screenshot);
 
@@ -135,6 +137,9 @@ try {
 
   check(`(g) navigate without url returned in ${durations[6]} ms`, durations[6]! < LIMIT_MS);
   check("(g) receipt says navigate needs a url and points at .value", /navigate 需要 url/.test(g) && /\.value/.test(g));
+
+  check(`(i) moving to another #part of the open page returned in ${durations[8]} ms`, durations[8]! < LIMIT_MS);
+  check("(i) receipt shows the new address and is complete", /next#part-2/.test(receipts[8] ?? "") && /document: (interactive|complete)/.test(receipts[8] ?? ""));
 
   check(`(h) debugger detached ${detachMs} ms after the goal check had read the page, ${beforeVerdictMs} ms before the goal check verdict`, detachMs < 3000 && beforeVerdictMs > 0);
 

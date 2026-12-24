@@ -129,7 +129,16 @@ try {
   const work = await rp.cdp.send("Target.createTarget", { url: `http://127.0.0.1:${siteAddress(site).port}/` });
   await rp.cdp.send("Target.activateTarget", { targetId: work.targetId });
   await sleep(800);
+  const agreed = until(async () => {
+    const card = await rp.evaluate(panel, `(() => { const c = document.querySelector('.send-confirm[data-state="open"]'); return c?.querySelector(".send-confirm-yes[data-armed]") ? c.innerText : ""; })()`) as string;
+    if (!card) return undefined;
+    await rp.click(panel, '.send-confirm[data-state="open"] .send-confirm-yes');
+
+    return card;
+  }, 90_000, "提交前出确认卡");
   evidence.step3Answer = await ask(`请在当前网页的「代号」输入框里填入 ${fillValue}，然后点「提交」按钮。`);
+  evidence.step3Card = await agreed;
+  assert.ok(evidence.step3Card.includes(fillValue), `step 3: 确认卡写明要提交的内容，实际 ${evidence.step3Card}`);
   await until(async () => received.length > 0 || undefined, 30_000, "页面服务器收到提交");
   evidence.step3Received = received;
   assert.ok(received.includes(fillValue), `step 3: 服务器收到提交的值 ${fillValue}，实际 ${JSON.stringify(received)}`);
