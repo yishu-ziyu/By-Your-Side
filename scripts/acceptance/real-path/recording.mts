@@ -227,6 +227,7 @@ function jpegSize(data: Buffer): string | null {
 }
 
 async function prepare(dir: string, frames: Frame[]): Promise<Prepared[]> {
+  const source = existsSync(join(dir, FRAMES)) ? FRAMES : "frames";
   await rm(join(dir, NORM), { recursive: true, force: true });
   const prepared: Prepared[] = [];
 
@@ -237,7 +238,7 @@ async function prepare(dir: string, frames: Frame[]): Promise<Prepared[]> {
     const sizes = new Map<string, number>();
 
     for (const f of own) {
-      const size = jpegSize(await readFile(join(dir, FRAMES, f.file)));
+      const size = jpegSize(await readFile(join(dir, source, f.file)));
 
       if (size) sizes.set(size, (sizes.get(size) ?? 0) + 1);
     }
@@ -248,7 +249,7 @@ async function prepare(dir: string, frames: Frame[]): Promise<Prepared[]> {
     const [width, height] = size.split("x").map((n) => Number(n) & ~1);
     const out = join(NORM, track);
     await mkdir(join(dir, out), { recursive: true });
-    await writeFile(join(dir, out, "list.txt"), own.map((f) => `file '../../${FRAMES}/${f.file}'\nduration 1`).join("\n"));
+    await writeFile(join(dir, out, "list.txt"), own.map((f) => `file '../../${source}/${f.file}'\nduration 1`).join("\n"));
     ffmpeg(dir, ["-f", "concat", "-safe", "0", "-i", join(out, "list.txt"), "-vf", `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:0:0:color=0x202124,setsar=1`, "-fps_mode", "passthrough", "-q:v", "2", "-start_number", "0", join(out, "%06d.jpg")]);
     ffmpeg(dir, ["-f", "lavfi", "-i", `color=c=black:s=${width}x${height}`, "-frames:v", "1", join(out, "black.jpg")]);
     const probe = spawnSync(`${ffmpegDir()}ffmpeg`, ["-hide_banner", "-framerate", "1", "-start_number", "0", "-i", join(out, "%06d.jpg"), "-vf", "mpdecimate,showinfo", "-f", "null", "-"], { cwd: dir, encoding: "utf8" });
