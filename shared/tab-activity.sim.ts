@@ -68,6 +68,35 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
     assert.equal(afterTail.attributed, "user");
   });
 
+  it("blames the user for a changed field only when the user touched the page after the write", () => {
+    let now = 50_000;
+    const engine = new TabActivityEngine(() => now);
+    const url = "https://shop.example/";
+    engine.setConversationRun("c1", "run-1", 7);
+    engine.observeTabUrl(7, url, { via: "load" });
+    const write = () => engine.recordAssistantFieldWrite({ conversationId: "c1", runId: "run-1", tabId: 7, url, writeId: "w1", fieldSlot: "input:#q", label: "搜索", sensitive: false, digest: digestFieldValue("耳机"), isEmpty: false });
+    const refill = () => engine.checkFieldWriteCas("c1", 7, url, "input:#q", { digest: digestFieldValue(""), isEmpty: true }).allowed;
+
+    write();
+    now += 50;
+    engine.beginLease(7, { id: "enter", kind: "effect" });
+    engine.beginLease(7, { id: "key", kind: "keyboard" });
+    assert.equal(engine.ingestPageEvent(7, { kind: "click", x: 0, y: 0, label: "搜索", isSendLike: true, wallTime: now }).attributed, "assistant", "the browser's own click on the submit button");
+    assert.equal(engine.ingestPageEvent(7, { kind: "submit_intent", via: "form", writeId: "w1", hadContent: true, wallTime: now }).attributed, "assistant");
+    engine.endLease(7, "key", 0);
+    engine.endLease(7, "enter", 0);
+    now += 300;
+    engine.ingestPageEvent(7, { kind: "field_state", writeId: "w1", isEmpty: true, afterSubmit: true, wallTime: now });
+    assert.equal(refill(), true, "the page emptied the field after the assistant submitted it");
+    assert.equal(engine.drainEvents("c1"), null);
+
+    write();
+    now += 50;
+    engine.ingestPageEvent(7, { kind: "pointerdown", x: 5, y: 5, wallTime: now });
+    now += 50;
+    assert.equal(refill(), false, "the user was on the page when the field changed");
+  });
+
   it("promotes pending route change when user gesture arrives within 150ms MV3 race window", () => {
     let now = 20_000;
     const engine = new TabActivityEngine(() => now);
@@ -184,6 +213,7 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
     });
     assert.equal(sameLive.allowed, true);
 
+    engine.ingestPageEvent(12, { kind: "pointerdown", x: 20, y: 30, wallTime: 50_000 });
     const clearedLive = engine.checkFieldWriteCas("c1", 12, "https://x.com/i/chat/77", "editable:Message#0", {
       digest: digestFieldValue(""),
       isEmpty: true,
