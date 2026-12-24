@@ -6,6 +6,7 @@ import type {HostDrawnMark} from '../../../../shared/host-marks.js';
 import {withObservedDocumentIdentity} from "../observation-document.js";
 import {browserObservations,collectDecisionControls,readDecisionTree,decisionDialogs,selectObservationView} from '../browser-observation.js';
 import type {BrowserObservation,BrowserControl} from '../../../../shared/browser-decision.js';
+import {assertVoiceGridParams,locateVoiceGridLink,placeVoiceGridLink,type VoiceGridCell} from '../voice-grid.js';
 import {listTabs} from './tabs.js';
 import { sendCommand } from "../debugger.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
@@ -60,7 +61,7 @@ interface SnapshotRead extends SnapshotBody {
 }
 
 export async function snapshot(
-  params: { tabId?: number; scope?: "full_page" | "viewport"; decision?:boolean; cursor?: string; viewScopeId?: string; fresh?: boolean },
+  params: { tabId?: number; scope?: "full_page" | "viewport"; decision?:boolean; cursor?: string; viewScopeId?: string; fresh?: boolean; voiceGrid?: VoiceGridCell },
   sessionId: string = LEAD_SESSION_ID,
 ): Promise<{ text: string; tabId: number; documentId?:string; textEvidence?:PageTextEvidence; url?:string; title?:string; translation?:TranslationDisplayState|null; marks?:HostDrawnMark[]; observation?:BrowserObservation }> {
   let tab = await resolveReadableTab(params.tabId, sessionId);
@@ -70,6 +71,8 @@ export async function snapshot(
   assertNoPendingDialog(tabId);
 
   if(params.decision&&params.scope==='viewport')throw new Error('DECISION_UNSUPPORTED: 决策观察需要完整控件树，不能退回 viewport DOM 身份。');
+
+  assertVoiceGridParams(params);
 
   if (params.decision && params.fresh && params.cursor) throw new Error('DECISION_CURSOR: 新采集不能带续读游标。');
 
@@ -182,6 +185,7 @@ export async function snapshot(
   if(!params.decision)return identified;
 
   if(!captured.documentId||!value.url||!controls)throw new Error('DECISION_UNSUPPORTED: 缺少文档身份或结构化控件。');
+  const gridLink=await locateVoiceGridLink(tabId,params.voiceGrid);
   const viewport=await chrome.scripting.executeScript({target:{tabId},world:'ISOLATED',func:readDecisionViewport});
 
   if(viewport[0]?.documentId!==captured.documentId)throw new Error('DECISION_STALE: 页面在观察期间变化。');
@@ -252,7 +256,8 @@ export async function snapshot(
 
   if(view.tabsNextCursor) page.tabsNextCursor=view.tabsNextCursor;
 
-  const observation=browserObservations.issue(sessionId,page,{collectedControls:controls,collectedTabs:tabs,generation:view.generation});
+  const voiceGridLink=placeVoiceGridLink(page,params.voiceGrid,gridLink,controls);
+  const observation=browserObservations.issue(sessionId,page,{collectedControls:controls,collectedTabs:tabs,generation:view.generation,voiceGridLink});
   const result: Awaited<ReturnType<typeof snapshot>> = {...identified,observation};
 
   if(tab.title) result.title=tab.title;
