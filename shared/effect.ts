@@ -185,7 +185,7 @@ export function requestEvidence(requests: readonly EffectRequest[], since: numbe
 
 const WAITED_TYPES = new Set(["xhr", "fetch", "document"]);
 
-export function pendingRequests(requests: readonly EffectRequest[], since: number, pageUrl: string): number {
+export function pendingRequests(requests: readonly EffectRequest[], since: number, pageUrl: string, untilBody = false): number {
   let pageSite: string;
 
   try {
@@ -195,7 +195,7 @@ export function pendingRequests(requests: readonly EffectRequest[], since: numbe
   }
 
   return requests.filter(r => {
-    if (r.startedAt < since || r.status !== undefined || r.endedTs !== undefined || r.failed !== undefined || r.canceled || !WAITED_TYPES.has(r.resourceType)) return false;
+    if (r.startedAt < since || (r.status !== undefined && !untilBody) || r.endedTs !== undefined || r.failed !== undefined || r.canceled || !WAITED_TYPES.has(r.resourceType)) return false;
 
     try {
       return siteOf(new URL(r.url).hostname) === pageSite;

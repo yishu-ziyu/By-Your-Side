@@ -302,7 +302,9 @@ export async function waitForQuietDom(tabId:number):Promise<number> {
       if(grew){seen={documentId:frame.documentId,text:now.text,controls:now.controls};since=Date.now();}
       const still=Math.min(Date.now()-since,now.loadedMs);
 
-      if(still>=DOM_QUIET_MS&&(now.text>=SPARSE_TEXT||now.complete&&!pendingRequests(networkRingFor(tabId)?.entries??[],now.openedAt,now.url)))break;
+      const settled=now.text>=SPARSE_TEXT||now.complete&&now.text+now.controls>0&&!pendingRequests(networkRingFor(tabId)?.entries??[],now.openedAt,now.url,true);
+
+      if(still>=DOM_QUIET_MS&&settled)break;
       await new Promise(resolve=>setTimeout(resolve,100));
     }
   }catch{}

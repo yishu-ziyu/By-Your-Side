@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diffEffect, settleEffectReport, type EffectBaseline, type EffectReport } from "./effect.js";
+import { diffEffect, pendingRequests, settleEffectReport, type EffectBaseline, type EffectReport } from "./effect.js";
 
 const still: EffectReport = { changed: false, evidence: [], weak: [], volatile: false, alerts: [] };
 
@@ -22,6 +22,12 @@ test("a click with no visible effect still gets its full time to react", async (
   const time = clock();
   await settleEffectReport(async () => still, time);
   assert.equal(time.now(), 600);
+});
+
+test("an answered request still counts as pending for whoever needs its body", () => {
+  const sent = { method: "GET", url: "https://api.a.example/feed", resourceType: "fetch", startedAt: 5 };
+  const count = (request: object, untilBody?: boolean) => pendingRequests([{ ...sent, ...request }], 0, "https://a.example/", untilBody);
+  assert.deepEqual([count({}), count({ status: 200 }), count({ status: 200 }, true), count({ status: 200, endedTs: 9 }, true)], [1, 0, 1, 0]);
 });
 
 test("jumping to a place in the same page is an effect; an address no element answers to is not", () => {
