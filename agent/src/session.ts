@@ -72,6 +72,7 @@ import { COMPOSE_USER_DELIVERY_PROMPT, assertDeliveryText, composeUserDeliveryIn
 import { HELD_BY_OTHER_TASK_ERROR, SessionHold, handbackContinueText } from "../../shared/control.js";
 import { leadSystemPrompt } from "./prompt.js";
 import { createBrowserTools, STALE_STEP_MESSAGE } from "./tools.js";
+import { isPluginOn, toolsTurnedOff } from "../../shared/plugins.js";
 import { asksForWholePageTranslation, PageTranslator } from "./page-translator.js";
 import { isUserCorrection } from "./memory-correction.js";
 import type { ToolRpc } from "./rpc.js";
@@ -160,6 +161,7 @@ export interface SessionCreateOptions {
   learnedOperations?: LearnedOperationStore;
   miniApps?: () => Promise<boolean>;
   translationStyle?: () => string;
+  plugins?: () => unknown;
   conversationId?: string;
 }
 
@@ -1272,6 +1274,8 @@ if(required.includes(key))candidates.set(key,attachment);
       if(productContext)productContext.onProjection=data=>wrapper.runTrace.record("harness_context",data);
       wrapper.learnedOperations = options?.learnedOperations ?? null;
       wrapper.translationStyle = options?.translationStyle ?? null;
+      wrapper.plugins = options?.plugins ?? (() => undefined);
+      if (productContext) productContext.plugins = wrapper.plugins;
 
       if (productContext && wrapper.learnedOperations) productContext.siteNotes = url => wrapper.siteNotesFor(url, 1_000);
 
@@ -1382,8 +1386,9 @@ if(required.includes(key))candidates.set(key,attachment);
 
     // WHY: tools and instructions lead every request; offering this tool on and off (chat turns clear the goal plan) resends the whole conversation uncached.
     const manualResults = !!snapshot?.restartRecovery || !!legacyPending;
+    const turnedOff = toolsTurnedOff(this.plugins());
     this.session.setActiveToolsByName(
-      this.permittedToolNames.filter(name => manualResults || name !== 'record_task_results'),
+      this.permittedToolNames.filter(name => (manualResults || name !== 'record_task_results') && !turnedOff.has(name)),
     );
   }
 
@@ -1392,7 +1397,8 @@ if(required.includes(key))candidates.set(key,attachment);
 
     if (snapshot?.restartRecovery || snapshot?.results?.some(item => !item.id.startsWith(AUTO_RESULT_ID_PREFIX) && (item.status === 'pending' || item.status === 'blocked'))) return Promise.resolve("skipped");
     const permitted = this.permittedToolNames ?? this.session?.getActiveToolNames() ?? [];
-    const toolNames = permitted.filter(name => name !== 'record_task_results');
+    const turnedOff = toolsTurnedOff(this.plugins());
+    const toolNames = permitted.filter(name => name !== 'record_task_results' && !turnedOff.has(name));
 
     return this.session?.warmPromptCache?.({ toolNames, systemPrompt: base => productSystemPrompt(base, new Set(toolNames)) }) ?? Promise.resolve("skipped");
   }
@@ -1581,6 +1587,7 @@ if(required.includes(key))candidates.set(key,attachment);
 
     try {
       if (!this.session || this.isStreaming() || !this.canWriteCurrentInput()) throw new Error('当前任务正在执行或页面由用户接管，未执行语音工具。');
+      this.applyActiveTools();
       const epoch = this.controlEpoch, runId = this.deliveryRunId();
       const revision = this.conversationSnapshot()?.goalPlan?.revision;
       const controller = new AbortController();
@@ -2156,6 +2163,7 @@ return;}
   private readonly skillFacts = new Map<string, { id: string; name: string; outcome: "saved" | "used" | "unused" }>();
   private learnedOperationWriteRun: string | null = null;
   private translationStyle: (() => string) | null = null;
+  private plugins: () => unknown = () => undefined;
 
   private siteMethodsShown: { runId: string | null; hosts: Set<string> } = { runId: null, hosts: new Set() };
   async siteNotesFor(url: string | null, timeoutMs?: number): Promise<string | null> {
@@ -2342,7 +2350,7 @@ return;}
 
     const onVerdict = (verdict: NudgeVerdict) => this.runTrace?.record("nudge_verdict", { title: context.page.title, url: context.page.url, recent: context.recent.length, ...verdict });
 
-    return judgeNudge(this.sideHost()!, model, context, { memories, sessionId, headers: opencodeSessionHeaders(model, sessionId), onVerdict, ...(signal ? { signal } : {}) });
+    return judgeNudge(this.sideHost()!, model, context, { memories, sessionId, canTranslate: isPluginOn(this.plugins(), "translation"), headers: opencodeSessionHeaders(model, sessionId), onVerdict, ...(signal ? { signal } : {}) });
   }
 
   async validateNudgeMemory(memory: Pick<NudgeMemory, "id" | "version">, url: string): Promise<boolean> {
@@ -2358,7 +2366,7 @@ return;}
   private isDirectWholePageTranslation(text: string, context: PageContext | undefined): boolean {
     const request = this.activeGoal;
     // WHY: Attachments, steering and prior voice turns can narrow the scope of an otherwise whole-page command.
-    return !!request && !context?.selection?.text && asksForWholePageTranslation(request) && text === withPageContext(request, context);
+    return !!request && isPluginOn(this.plugins(), "translation") && !context?.selection?.text && asksForWholePageTranslation(request) && text === withPageContext(request, context);
   }
 
   async answerReading(transcript: ReadingTranscript, signal: AbortSignal, onText: (text: string) => void, requestId: string): Promise<string> {

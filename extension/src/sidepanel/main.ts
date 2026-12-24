@@ -57,6 +57,7 @@ import {
 import { isStepName, type StepDetail } from "../../../shared/tool-event-for-ui.js";
 import { ArtifactCards } from "./artifact-card.js";
 import { mountErrorCards, type KeyTarget, type KeyTestResult } from "./error-card.js";
+import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { describeModelError, plainError } from "../../../shared/user-facing.js";
 import { INPROC_CONFIG_KEY, INPROC_FAST_CONFIG_KEY, INPROC_BACKUP_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_VOICE_MODEL_KEY } from "../inproc/shared.js";
 import { CONNECTION_PREFIX, credentialFingerprint, modelConfig, withModelSettings } from "../shared/connections.js";
@@ -1359,6 +1360,22 @@ translateBtnLabel.className = "translate-btn-label";
 translateBtnLabel.textContent = "还原";
 translateBtn.append(icon(Languages), translateBtnLabel);
 translateBtn.addEventListener("click", () => { send({ type: "page_translate" }); });
+let translationOn = false;
+
+function showTranslateButton(): void {
+  translateBtn.hidden = !translationOn || !takeoverBtn.hidden;
+}
+
+function applyPlugins(stored: unknown): void {
+  translationOn = isPluginOn(stored, "translation");
+  showTranslateButton();
+}
+
+showTranslateButton();
+void chrome.storage.local.get(PLUGINS_KEY).then(stored => applyPlugins(stored[PLUGINS_KEY]), () => applyPlugins(undefined));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && PLUGINS_KEY in changes) applyPlugins(changes[PLUGINS_KEY]!.newValue);
+});
 
 function setPageTranslated(translated: boolean): void {
   translateBtn.classList.toggle("is-translated", translated);
@@ -2883,7 +2900,7 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
   if (!stopping && document.getElementById("handoff-banner")?.dataset.phase === "leaving") applyHandoffPhase(flags.userHasPage ? "user" : "agent");
 
   takeoverBtn.hidden = !flags.takeoverVisible && !flags.userHasPage;
-  translateBtn.hidden = !takeoverBtn.hidden;
+  showTranslateButton();
   takeoverBtn.dataset.mode = flags.userHasPage ? "handback" : "takeover";
   const handingOver = teamView?.phase === "draining" || teamView?.phase === "restoring";
   takeoverBtn.disabled = handingOver;

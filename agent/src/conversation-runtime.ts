@@ -21,7 +21,7 @@ export async function createConversationRuntime(
   conversationId: string,
   emit: (msg: ServerMessage) => void,
   modelPattern?: string,
-  options?: Pick<SessionCreateOptions, "customTools" | "loop" | "fallbackModelPattern" | "onModelFailover" | "artifactPersistence" | "continuationEnabled" | "renderImage"> & { memoryStore?: MemoryStore; taskHistory?: TaskHistoryStore; learnedOperations?: LearnedOperationStore; miniApps?: () => Promise<boolean>; translationStyle?: () => string; readDownloadedFile?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment> },
+  options?: Pick<SessionCreateOptions, "customTools" | "loop" | "fallbackModelPattern" | "onModelFailover" | "artifactPersistence" | "continuationEnabled" | "renderImage"> & { memoryStore?: MemoryStore; taskHistory?: TaskHistoryStore; learnedOperations?: LearnedOperationStore; miniApps?: () => Promise<boolean>; translationStyle?: () => string; plugins?: () => unknown; readDownloadedFile?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment> },
 ) {
   const sendCurrent = (msg: ServerMessage) => emit({ ...msg, conversationId });
   const rpc = new ToolRpc((frame) => sendCurrent(frame));

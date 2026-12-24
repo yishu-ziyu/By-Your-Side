@@ -156,11 +156,12 @@ try {
     checked.push('音色跟着语音模型变、左栏滚动时不动');
     await nav('appearance');
     await rp.screenshot(page, join(out, '06-appearance.png'));
-    await nav('web');
+    await nav('plugins');
     await click('.style-choice summary');
     await click('[data-translation-style="faithful"]');
     await until(async () => await text('#translation-current') === '贴近原文' || undefined, 5000, '翻译风格同步');
     await click('.style-choice summary');
+    await nav('web');
     const before = await rp.evaluate(page, `document.querySelector('#selection-bar').checked`);
     await click('#selection-bar');
     await until(async () => await rp.evaluate(second, `document.querySelector('#selection-bar').checked === ${JSON.stringify(!before)}`) || undefined, 5000, '另一窗口同步偏好');

@@ -52,6 +52,7 @@ flowchart TD
 | `page-point` / `page-pick` | 前者是指着网页直接说；后者是从网页选内容放进侧栏输入框 |
 | `page-assist` | 原页标重点、分步引导、整理页面 |
 | `nudge` | 页面右下角的主动建议 |
+| `plugin` | 用户能开关的一项能力，登记在 `shared/plugins.ts`；关掉后入口和工具一起收起。现在只有「翻译」，整页翻译的做法在 `agent/src/page-translator.ts` |
 | `marginalia` | 侧栏里跟随阅读位置的边注 |
 | `inproc` | 上面说的隐藏页面；名字来自“不另开进程” |
 | `sideagent` / `bys` | 都是 By Your Side 的旧名或简称 |

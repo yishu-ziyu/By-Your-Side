@@ -17,6 +17,7 @@ import { extensionAlive } from "./alive.js";
 import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Lightbulb, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
 import { sanitizeAnswerHtml } from '../shared/answer-html.js';
 import { clipSelection, isDirectAskTypingKey, isEditableTarget, isSelectionArrowOrShiftKey, EXPLAIN_PROMPT, TEACH_SELECTION_DRAFT, SELECTION_BAR_KEY, READING_ALOUD_KEY, isSelectionBarOff, isReadingAloudOn, READING_CARD_SIZE_KEY, readReadingCardSize, type ReadingCardSize } from '../shared/ask-selection.js';
+import { isPluginOn, PLUGINS_KEY } from '../../../shared/plugins.js';
 import { isReadingTranslation, READING_TRANSLATE_QUESTION, READING_CONTEXT_LIMIT, READING_SELECTION_LIMIT, READING_KINDS, READING_KIND_SELECTION_LIMIT, type ReadingKind, type ReadingSource } from '../../../shared/reading.js';
 import { judgeReadingKindFast } from '../../../shared/reading-fast-kind.js';
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, shouldSendOnKeydown, type SendShortcut } from '../../../shared/send-shortcut.js';
@@ -2127,6 +2128,10 @@ installPageAssist();
     }
   };
 
+  const applyPlugins = (stored: unknown) => {
+    el('.bar [data-prompt="translate"]').hidden = !isPluginOn(stored, 'translation');
+  };
+
   const applyAloudSetting = (on: boolean) => {
     aloudEnabled = on;
     el('[data-act="read-selection"]').hidden = !on;
@@ -2150,7 +2155,8 @@ installPageAssist();
     }
   };
 
-  void chrome.storage.local.get([SELECTION_BAR_KEY, READING_ALOUD_KEY, READING_CARD_SIZE_KEY, SEND_SHORTCUT_KEY]).then(stored => {
+  void chrome.storage.local.get([SELECTION_BAR_KEY, PLUGINS_KEY, READING_ALOUD_KEY, READING_CARD_SIZE_KEY, SEND_SHORTCUT_KEY]).then(stored => {
+    applyPlugins(stored[PLUGINS_KEY]);
     applyBarSetting(isSelectionBarOff(stored[SELECTION_BAR_KEY]));
     applyAloudSetting(isReadingAloudOn(stored[READING_ALOUD_KEY]));
     applyCardSize(stored[READING_CARD_SIZE_KEY]);
@@ -2166,6 +2172,7 @@ installPageAssist();
       applyBarSetting(isSelectionBarOff(changes[SELECTION_BAR_KEY]!.newValue));
     }
 
+    if (area === 'local' && PLUGINS_KEY in changes) applyPlugins(changes[PLUGINS_KEY]!.newValue);
     if (area === 'local' && READING_ALOUD_KEY in changes) applyAloudSetting(isReadingAloudOn(changes[READING_ALOUD_KEY]!.newValue));
     if (area === 'local' && READING_CARD_SIZE_KEY in changes) applyCardSize(changes[READING_CARD_SIZE_KEY]!.newValue);
     if (area === 'local' && SEND_SHORTCUT_KEY in changes) sendShortcut = parseSendShortcut(changes[SEND_SHORTCUT_KEY]?.newValue);

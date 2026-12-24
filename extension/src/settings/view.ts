@@ -3,6 +3,7 @@ import { dictationSettingsView } from "./dictation.js";
 import { TRACE_MAX_AGE_DAYS } from '../../../shared/run-trace-core.js';
 import { VOICE_CAPTURE_MAX_AGE_DAYS } from '../../../shared/voice-capture-core.js';
 import { CUSTOM_PERSONA_MAX_CHARS } from '../../../shared/voice.js';
+import { OFFICIAL_PLUGINS } from '../../../shared/plugins.js';
 import { CUSTOM_TRANSLATION_STYLE_MAX_CHARS } from '../../../shared/translation-style.js';
 import { BROWSE_INDUCE_AFTER_STEPS, BROWSE_INDUCE_EVERY_MS } from '../shared/browse-habits.js';
 
@@ -86,8 +87,22 @@ export function renderSettings(): void {
     </div>
     <details class="settings-detail"><summary>主动建议会读取什么？</summary><p>如果助手能帮上忙，就在页面右下角显示一张小卡。点小卡，侧栏就开始做。每次判断会把当前页面和最近页面的摘录发给快速模型，没设快速模型时发给主模型。同一个页面只判断一次。</p></details>
   </section>
-  <section class="sx" aria-labelledby="translation-title">
-    <div class="sx-head"><h2 id="translation-title">翻译</h2><p class="sx-sub">在网页上按 ⌥T 整页翻译，再按一次还原。</p></div>
+  <section class="sx" aria-labelledby="cursor-title">
+    <div class="sx-head"><h2 id="cursor-title">助手鼠标</h2></div>
+    <div class="surface rows">
+      ${toggleRow("idle-cursor", "待机时显示助手鼠标", "关掉后，助手操作网页时仍会显示鼠标。")}
+    </div>
+  </section>
+    </div>
+    <div class="settings-panel" data-settings-panel="plugins" hidden>
+  <section class="sx" aria-label="官方插件">
+    <p class="sx-sub">不用的可以关掉：它的按钮、快捷键和助手的这项能力一起收起，设置会留着。</p>
+    <div class="surface rows">
+      ${OFFICIAL_PLUGINS.map(plugin => toggleRow(`plugin-${plugin.id}`, plugin.name, plugin.summary)).join("")}
+    </div>
+  </section>
+  <section class="lab-detail" data-plugin-detail="translation" aria-label="翻译设置">
+    <p class="sx-sub">在网页上按 ⌥T 整页翻译，再按一次还原。</p>
     <div class="surface rows">
       <details class="style-choice">
         <summary class="row"><span id="translation-style-title" class="row-title">翻译风格</span><span id="translation-current"></span></summary>
@@ -104,12 +119,6 @@ export function renderSettings(): void {
       ${toggleRow("edge-entry", "网页右边缘的翻译入口", "鼠标靠近时展开。关闭后仍可使用快捷键和侧栏按钮。")}
     </div>
     <p id="translation-status" class="settings-status" role="status" aria-live="polite"></p>
-  </section>
-  <section class="sx" aria-labelledby="cursor-title">
-    <div class="sx-head"><h2 id="cursor-title">助手鼠标</h2></div>
-    <div class="surface rows">
-      ${toggleRow("idle-cursor", "待机时显示助手鼠标", "关掉后，助手操作网页时仍会显示鼠标。")}
-    </div>
   </section>
     </div>
     <div class="settings-panel" data-settings-panel="tasks" hidden>

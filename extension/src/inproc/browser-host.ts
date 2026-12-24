@@ -18,7 +18,7 @@ import { openPiSession } from "./pi-session-idb.js";
 import { clearDurableStorage, openDurableStorage } from "./durable-storage.js";
 import { IdbDocument } from "./document-idb.js";
 import { TaskRecordStore } from '@sideagent/agent/browser-core';
-import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
+import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedPlugins, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
 import { credentialContents, modelConfig } from "../shared/connections.js";
 import { servedConfig } from "../../../shared/retired-models.js";
 import { renderMarkupToPng } from "./render-image.js";
@@ -137,6 +137,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
         miniApps: async () => pushedMiniApps(),
         continuationEnabled: pushedContinuation,
         translationStyle: () => pushedTranslationStyle(),
+        plugins: pushedPlugins,
         renderImage: renderMarkupToPng,
         readDownloadedFile: async input => {
           const read = await loadFileRead();

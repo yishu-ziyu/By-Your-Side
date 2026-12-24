@@ -39,6 +39,7 @@ import { installUserActivity } from "./user-activity.js";
 import { feedbackLifetimeMs, type FeedbackPillView } from "../shared/feedback-pill.js";
 import { EDGE_PILL_GET, EDGE_PILL_OPEN, EDGE_PILL_SHOW, EDGE_TASK_ABORT, EDGE_TASK_STEER, isEdgePill, isEdgeTask, type EdgePill } from "../shared/edge-pill.js";
 import { CURSOR_SPOT_SAVE, CURSOR_SPOT_TAKE, isCursorSpots, type CursorSpot } from "../shared/cursor-spot.js";
+import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { EDGE_ENTRY_KEY, EDGE_Y_KEY, edgeY, isEdgeEntryOff } from "../shared/edge-entry.js";
 import { IDLE_CURSOR_KEY, isIdleCursorOff } from "../shared/idle-cursor.js";
 import { createEdgeTab, type EdgeTab, type EdgeTabOther, type EdgeTabView } from "./edge-tab.js";
@@ -3067,7 +3068,9 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
       };
     });
 
-  const applyEntrySetting = (off: boolean) => { entryOff = off; renderAmbient(); };
+  let edgeEntryStored: unknown;
+  let pluginsStored: unknown;
+  const applyEntrySetting = () => { entryOff = isEdgeEntryOff(edgeEntryStored) || !isPluginOn(pluginsStored, "translation"); if (entryOff) entryPeek = false; renderAmbient(); };
 
   try {
     idleCursorReady = chrome.storage.local.get(IDLE_CURSOR_KEY).then(
@@ -3084,20 +3087,24 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
         }
       },
     );
-    void chrome.storage.local.get(EDGE_ENTRY_KEY).then(stored => applyEntrySetting(isEdgeEntryOff(stored[EDGE_ENTRY_KEY])), () => applyEntrySetting(false));
+    void chrome.storage.local.get([EDGE_ENTRY_KEY, PLUGINS_KEY]).then(stored => { edgeEntryStored = stored[EDGE_ENTRY_KEY]; pluginsStored = stored[PLUGINS_KEY]; applyEntrySetting(); }, applyEntrySetting);
     void chrome.storage.local.get(EDGE_Y_KEY).then(stored => tab().setOffset(edgeY(stored[EDGE_Y_KEY])), () => {});
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === "local" && IDLE_CURSOR_KEY in changes) {
         idleCursorKnown = true;
         applyIdleCursorSetting(isIdleCursorOff(changes[IDLE_CURSOR_KEY]!.newValue), true);
       }
-      if (area === "local" && EDGE_ENTRY_KEY in changes) applyEntrySetting(isEdgeEntryOff(changes[EDGE_ENTRY_KEY]!.newValue));
+      if (area === "local" && (EDGE_ENTRY_KEY in changes || PLUGINS_KEY in changes)) {
+        if (EDGE_ENTRY_KEY in changes) edgeEntryStored = changes[EDGE_ENTRY_KEY]!.newValue;
+        if (PLUGINS_KEY in changes) pluginsStored = changes[PLUGINS_KEY]!.newValue;
+        applyEntrySetting();
+      }
       if (area === "local" && EDGE_Y_KEY in changes) tab().setOffset(edgeY(changes[EDGE_Y_KEY]!.newValue));
     });
   } catch {
     idleCursorKnown = true;
     applyIdleCursorSetting(false, false);
-    applyEntrySetting(false);
+    applyEntrySetting();
   }
   appear();
 })();
