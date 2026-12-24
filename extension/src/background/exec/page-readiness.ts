@@ -1,8 +1,9 @@
 import type {NavigationDownload,PageReadinessValue} from "../../../../shared/protocol.js";
-import {overlayHostSelector} from "../../shared/overlay.js";
 import {sendCommand} from "../debugger.js";
 import {withTimeout} from "../timeout.js";
 import {isRestrictedPage} from '../../../../shared/restricted-page.js';
+import {pendingRequests} from '../../../../shared/effect.js';
+import {networkRingFor} from '../network-log.js';
 
 export interface PageReadiness {
   readiness:PageReadinessValue;
@@ -278,90 +279,47 @@ const DOM_QUIET_MS=400;
 const LOADING_STILL_MS=4000;
 
 const DOM_QUIET_BOUND_MS=3000;
+const SPARSE_TEXT=200;
 
 export function settlesContent(readiness:PageReadinessValue|undefined):boolean {
   return readiness==='interactive'||readiness==='complete';
 }
 
+// WHY: ads, clocks and carousels change real pages all the time, so waiting for the whole page to hold still used up the limit on most sites, while a page that shows a shell first was read before its content came. Only the content counts: how much text there is, how many things can be used, and, while there is hardly any, whether the page is still fetching.
 export async function waitForQuietDom(tabId:number):Promise<number> {
   const started=Date.now();
   const left=()=>DOM_QUIET_BOUND_MS-(Date.now()-started);
-  const bounded=<T>(work:Promise<T>)=>withTimeout(work,Math.max(left(),0)+500,'DOM 安静等待超时');
-  let target:{tabId:number;documentIds:string[]}|undefined;
+  let seen:{documentId?:string;text:number;controls:number}|undefined,since=started;
 
   try{
-    let documentId:string|undefined;
-
-    for(;;){
-      const doc=await bounded(readCurrentDocument(tabId));
-
-      if(!doc||(documentId!==undefined&&doc.documentId!==documentId))return Date.now()-started;
-      documentId=doc.documentId;
-
-      if(doc.readyState!=='loading')break;
-
-      if(left()<=0)return Date.now()-started;
-      await new Promise(resolve=>setTimeout(resolve,Math.min(100,left())));
-    }
-
-    target={tabId,documentIds:[documentId]};
-    await bounded(chrome.scripting.executeScript({target,injectImmediately:true,world:'ISOLATED',func:watchBodyInPage,args:[left(),overlayHostSelector()]}));
-
     while(left()>0){
-      const [frame]=await bounded(chrome.scripting.executeScript({target,injectImmediately:true,world:'ISOLATED',func:readQuietInPage}));
-      const state=frame?.result;
+      const [frame]=await withTimeout(chrome.scripting.executeScript({target:{tabId},injectImmediately:true,world:'ISOLATED',func:readContentInPage}),left()+500,'等页面内容稳定超时');
+      const now=frame?.result;
 
-      if(!state||(state.quietMs>=DOM_QUIET_MS&&!state.empty))break;
-      await new Promise(resolve=>setTimeout(resolve,Math.min(100,Math.max(left(),0))));
+      if(!now||(seen&&frame.documentId!==seen.documentId))break;
+      const grew=!seen||Math.abs(now.text-seen.text)>Math.max(20,seen.text/50)||Math.abs(now.controls-seen.controls)>Math.max(2,seen.controls/50);
+
+      if(grew){seen={documentId:frame.documentId,text:now.text,controls:now.controls};since=Date.now();}
+      const still=Math.min(Date.now()-since,now.loadedMs);
+
+      if(still>=DOM_QUIET_MS&&(now.text>=SPARSE_TEXT||now.complete&&!pendingRequests(networkRingFor(tabId)?.entries??[],now.openedAt,now.url)))break;
+      await new Promise(resolve=>setTimeout(resolve,100));
     }
   }catch{}
-  finally{
-    if(target)void chrome.scripting.executeScript({target,injectImmediately:true,world:'ISOLATED',func:stopWatchInPage}).catch(()=>{});
-  }
 
   return Date.now()-started;
 }
 
-interface QuietDomState {last:number;stop:()=>void}
-
-declare global {
-  var __sideagentQuietDom:QuietDomState|undefined;
-}
-
-function watchBodyInPage(boundMs:number,ownSelector:string):void {
-  globalThis.__sideagentQuietDom?.stop();
-  const own=(node:Node)=>node instanceof Element&&!!node.closest(ownSelector);
-  const inBody=(node:Node)=>!!document.body?.contains(node);
-  const state:QuietDomState={last:performance.now(),stop:()=>{}};
-
-  const mutations=new MutationObserver(records=>{
-    if(records.some(r=>inBody(r.target)&&!own(r.target)&&!(r.type==='childList'&&[...r.addedNodes,...r.removedNodes].every(own))))state.last=performance.now();
-  });
-
-  mutations.observe(document,{subtree:true,childList:true,characterData:true});
-  const bound=setTimeout(()=>state.stop(),boundMs+1000);
-
-  state.stop=()=>{
-    mutations.disconnect();
-    clearTimeout(bound);
-
-    if(globalThis.__sideagentQuietDom===state)delete globalThis.__sideagentQuietDom;
-  };
-  globalThis.__sideagentQuietDom=state;
-}
-
-function readQuietInPage():{quietMs:number;empty:boolean}|null {
-  const state=globalThis.__sideagentQuietDom;
-
-  if(!state)return null;
+function readContentInPage():{text:number;controls:number;complete:boolean;loadedMs:number;openedAt:number;url:string} {
   const navigation=performance.getEntriesByType('navigation')[0];
-  const contentLoaded=navigation instanceof PerformanceNavigationTiming?navigation.domContentLoadedEventEnd:state.last;
-  const body=document.body;
-  const empty=!!body&&!body.innerText.trim()&&!body.querySelector('a[href],button,input,select,textarea,img,svg,canvas,video,embed,object,iframe,frame');
+  const loadedAt=navigation instanceof PerformanceNavigationTiming?navigation.domContentLoadedEventEnd:0;
 
-  return {quietMs:contentLoaded>0?performance.now()-Math.max(state.last,contentLoaded):0,empty};
-}
-
-function stopWatchInPage():void {
-  globalThis.__sideagentQuietDom?.stop();
+  return {
+    text:document.body?.innerText.trim().length??0,
+    controls:document.querySelectorAll('a[href],button,input,select,textarea,img,video,canvas,iframe').length,
+    complete:document.readyState==='complete',
+    loadedMs:document.readyState==='loading'?0:performance.now()-loadedAt,
+    openedAt:performance.timeOrigin,
+    url:location.href,
+  };
 }
