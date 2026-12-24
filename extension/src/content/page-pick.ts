@@ -26,7 +26,6 @@ const LEAP_TIMES = 40;
 const WRAPPER_SHARE = 0.7;
 const REVEAL_MIN = 1;
 const REVEAL_FRAMES = 14;
-const SLOW_MS = 8_000;
 const BEACON_MS = 1_100;
 const HEADINGS = "h1,h2,h3,h4,figcaption,caption";
 const OVERLAYS = `[${OVERLAY_ATTR}],[${HOST_ATTR}],[data-sideagent-ask],[data-sideagent-cursor-ask]`;
@@ -326,7 +325,6 @@ class PointSession {
   private frame = 0;
   private reply: { text: string; done: boolean } | null = null;
   private revealed = 0;
-  private slow: ReturnType<typeof setTimeout> | undefined;
   private output: LiveOutput | null = null;
   private beaconUntil = 0;
   private beaconTimer: ReturnType<typeof setTimeout> | undefined;
@@ -374,9 +372,9 @@ class PointSession {
     this.halt();
     this.listening.abort();
     clearInterval(this.following);
-    clearTimeout(this.slow);
     clearTimeout(this.beaconTimer);
     cancelAnimationFrame(this.frame);
+    this.bubble.destroy();
     for (const done of this.captured.values()) done(null);
     this.untone();
     this.host.remove();
@@ -663,8 +661,6 @@ class PointSession {
     this.reply = null;
     this.output = null;
     this.revealed = 0;
-    clearTimeout(this.slow);
-    this.slow = setTimeout(() => { if (this.stage === "work" && !this.reply) { this.bubble.setHead(this.bubble.status("模型回应有点慢，再等等…")); this.place(); } }, SLOW_MS);
     this.requestId = randomId();
     this.opening = false;
     this.stage = "work";
@@ -684,13 +680,11 @@ class PointSession {
     this.post({ type: "stop", requestId: this.requestId });
     this.requestId = "";
     this.opening = false;
-    clearTimeout(this.slow);
     if (!this.stopped) this.fail("已中止。");
   }
 
   // WHY: a failed try must leave the page as it was and keep the user's sentence, so Enter alone tries again.
   private fail(reason: string): void {
-    clearTimeout(this.slow);
     this.opening = false;
     this.edits?.undo();
     this.edits = null;
@@ -747,11 +741,14 @@ class PointSession {
       return;
     }
 
-    if (message.state === "waiting") return;
+    if (message.state === "waiting") {
+      if (!this.reply) { this.bubble.setHead(this.bubble.status("换个模型一起等")); this.place(); }
+
+      return;
+    }
 
     if (message.state === "error") { this.fail(message.error ?? "这次没有完成。"); return; }
     this.reply = { text: message.text, done: message.state === "done" };
-    clearTimeout(this.slow);
     this.frame ||= requestAnimationFrame(() => this.reveal());
   }
 
@@ -960,7 +957,7 @@ class PointSession {
     for (const type of ["keydown", "keypress", "keyup"] as const) window.addEventListener(type, event => {
       const inside = event.composedPath().includes(this.host);
 
-      if (type === "keydown" && event.key === "Escape" && !event.isComposing && (inside || this.aiming)) {
+      if (type === "keydown" && event.key === "Escape" && !event.isComposing && (inside || this.aiming || this.stage === "work")) {
         swallow(event);
 
         if (this.from) { this.from = null; this.paint(); }
