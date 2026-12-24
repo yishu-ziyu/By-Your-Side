@@ -80,9 +80,7 @@ import {
 
 type HeldInputState = {
   tabId?: number;
-  mouseButtons: Set<MouseButton>;
   keys: Map<string, KeyInfo>;
-  pointer: [number, number] | null;
 };
 
 const heldInputs = new Map<string, HeldInputState>();
@@ -91,7 +89,7 @@ function heldOf(sessionId: string): HeldInputState {
   let state = heldInputs.get(sessionId);
 
   if (!state) {
-    state = { mouseButtons: new Set(), keys: new Map(), pointer: null };
+    state = { keys: new Map() };
     heldInputs.set(sessionId, state);
   }
 
@@ -108,22 +106,12 @@ function modifierMaskFor(sessionId: string, tabId?: number): number {
   let mask = 0;
   const state = heldOf(sessionId);
 
-  if (tabId !== undefined && state.tabId !== undefined && state.tabId !== tabId && (state.keys.size || state.mouseButtons.size)) {
+  if (tabId !== undefined && state.tabId !== undefined && state.tabId !== tabId && state.keys.size) {
     throw notExecuted(new Error("先释放原标签页可能按住的输入；不能把按住状态带到其他页面。"));
   }
 
   for (const info of state.keys.values()) {
     mask |= keyModifierMask(info);
-  }
-
-  return mask;
-}
-
-function buttonsMaskFor(sessionId: string): number {
-  let mask = 0;
-
-  for (const button of heldOf(sessionId).mouseButtons) {
-    mask |= pressedButtonsMask(button);
   }
 
   return mask;
@@ -733,7 +721,7 @@ type KeyEventParams = {
   text?: string;
 };
 
-type ClickResult = { clicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: OpenedDialog; sendConfirmed?: true; timing?: Record<string, number> };
+type ClickResult = { clicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: OpenedDialog; presses?: number; sendConfirmed?: true; timing?: Record<string, number> };
 
 function phaseClock() {
   const phases: Record<string, number> = {};
@@ -1175,7 +1163,7 @@ async function assertPointerTargetsSafeBeforePress(
   options: {
     wasFrame: boolean | undefined;
     sendConfirmed: boolean;
-    allowSendButton: boolean;
+    single: boolean;
     sendGuard?: SendGuard;
   },
 ): Promise<void> {
@@ -1193,14 +1181,14 @@ async function assertPointerTargetsSafeBeforePress(
   const pay = current.buttons.find(isPayLabel);
   if (pay) await stopBeforePay(tabId, pay, x, y);
 
-  if (!options.sendConfirmed && options.sendGuard && await commitAt(tabId, x, y, current.buttons, current.frame)) {
+  if (!options.sendConfirmed && (options.sendGuard || !options.single) && await commitAt(tabId, x, y, current.buttons, current.frame)) {
     throw prePressNotExecuted("操作目标已变为提交或删除按钮，未点击；请重新查看页面。");
   }
 
   if (options.sendConfirmed || !current.buttons.some(isSendLabel)) return;
 
-  if (!options.allowSendButton) {
-    throw prePressNotExecuted("操作目标已变为发送按钮，不能双击，未点击；请重新查看页面。");
+  if (!options.single) {
+    throw prePressNotExecuted("操作目标已变为发送按钮，不能连点，未点击；请重新查看页面。");
   }
 
   if (current.frame) {
@@ -1856,6 +1844,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   const tabId = tab.id;
   const cid = cursorId(sessionId);
   const target = params.target;
+  const clickCount = Math.max(1, Math.floor(params.clickCount ?? 1));
   const pressGuard = beforeDispatch && Object.assign(async () => beforeDispatch(), { kind: "write" as const, checkNow: beforeDispatch.checkNow, noteEffect: beforeDispatch.notePointerEffect ?? beforeDispatch.noteEffect });
 
   const tabsBefore = new Set<number>(await (async () => {
@@ -1878,7 +1867,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   if (payName) await stopBeforePay(tabId, payName, point[0], point[1]);
   const sendName = buttons.find(isSendLabel) ?? "";
 
-  if (sendName && (params.clickCount ?? 1) > 1) throw notExecuted(new Error(SEND_MULTI_CLICK));
+  if (sendName && clickCount > 1) throw notExecuted(new Error(SEND_MULTI_CLICK));
 
   await beforeDispatch?.();
   clock.mark("locate");
@@ -1897,11 +1886,10 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   };
   const followsDelete = await takeDeleteAgreement(tabId, sendGuard);
   const confirmCommitHere = async (names: readonly string[]): Promise<boolean> => {
-    if (!sendGuard) return false;
-    const commit = await commitAt(tabId, x, y, names, frame);
+    const commit = sendGuard || clickCount > 1 ? await commitAt(tabId, x, y, names, frame) : null;
 
     if (!commit) return false;
-    if ((params.clickCount ?? 1) > 1) throw notExecuted(new Error(`「${commit.label}」不能连点：一次确认只能做一次。这次没有点；请用 click 工具单击（不带 clickCount）。`));
+    if (clickCount > 1 || !sendGuard) throw notExecuted(new Error(`「${commit.label}」不能连点：一次确认只能做一次。这次没有点；请用 click 工具单击（不带 clickCount）。`));
     const pressed = await sendTargetIdentity(tabId, x, y);
     let asking = true;
 
@@ -1921,7 +1909,6 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   }
 
   const button: MouseButton = params.button ?? "left";
-  const clickCount = Math.max(1, Math.floor(params.clickCount ?? 1));
   const force = params.force === true;
   const modifiers = modifierMaskFor(sessionId, tab.id);
 
@@ -1975,7 +1962,6 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       await beforeDispatch?.();
       await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers },beforeDispatch);
       pointer.phase = "moved";
-      heldOf(sessionId).pointer = [x, y];
       const effectPending = beginEffect(tabId, { point: [x, y] });
       const undoPending = trackWrite(sessionId, tabId, { point: [x, y] });
 
@@ -1992,7 +1978,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       await assertPointerTargetsSafeBeforePress(tabId, x, y, {
         wasFrame: frame,
         sendConfirmed,
-        allowSendButton: true,
+        single: clickCount === 1,
         sendGuard,
       });
       const dialogWatch = watchDialog(tabId);
@@ -2002,26 +1988,33 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         await pressGuard?.();
         await hitTestPointerTarget(tabId, target, x, y, fragment);
       }, { kind: "write" as const, checkNow: pressGuard?.checkNow, noteEffect: pressGuard?.noteEffect }) : pressGuard;
+      let presses = 0, interrupted = false;
+      const opened = dialogWatch.opened.then(dialog => {
+        interrupted = true;
+
+        return { dialog };
+      });
       const pressing = withEffectLease(tabId, async () => {
         await withPointerLease(tabId, x, y, async () => {
-          for (let n = 1; n <= clickCount; n++) {
+          for (let n = 1; n <= clickCount && !interrupted; n++) {
             await beforeDispatch?.();
             await sendCommand(tabId, "Input.dispatchMouseEvent", {
               type: "mousePressed",
               x,
               y,
               button,
-              buttons: pressedButtonsMask(button) | buttonsMaskFor(sessionId),
+              buttons: pressedButtonsMask(button),
               clickCount: n,
               modifiers,
             }, dispatch);
             pointer.phase = "press_dispatched";
+            presses = n;
             await sendCommand(tabId, "Input.dispatchMouseEvent", {
               type: "mouseReleased",
               x,
               y,
               button,
-              buttons: buttonsMaskFor(sessionId),
+              buttons: 0,
               clickCount: n,
               modifiers,
             });
@@ -2029,14 +2022,11 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         });
         clock.mark("press");
 
-        return await collectEffect(tabId, effectToken, clock.mark);
+        return interrupted ? undefined : await collectEffect(tabId, effectToken, clock.mark);
       });
 
       try {
-        const settled = await Promise.race([
-          pressing.then(report => ({ effect: report })),
-          dialogWatch.opened.then(opened => ({ dialog: opened })),
-        ]);
+        const settled = await Promise.race([pressing.then(report => ({ effect: report })), opened]);
 
         if ("dialog" in settled) {
           pressing.catch(() => {});
@@ -2044,7 +2034,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
 
           await rememberActionTarget(tabId, target, name, toolCallId);
 
-          return { clicked: true, dialog: settled.dialog, ...(sendConfirmed ? { sendConfirmed: true as const } : {}) };
+          return { clicked: true, dialog: settled.dialog, ...(presses < clickCount ? { presses } : {}), ...(sendConfirmed ? { sendConfirmed: true as const } : {}) };
         }
 
         effect = settled.effect;
@@ -2162,224 +2152,11 @@ type DoubleClickResult =
   | { doubleClicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: OpenedDialog }
   | { doubleClicked: false; dialog: OpenedDialog };
 
-export async function doubleClick(
-  params: ClickParams,
-  sessionId: string = LEAD_SESSION_ID,
-  beforeDispatch?: PointerDispatchGuard,
-  showCursor = !beforeDispatch,
-): Promise<DoubleClickResult> {
-  return withUncoveredTarget(params, sessionId, beforeDispatch, () => doubleClickTarget(params, sessionId, beforeDispatch, showCursor));
+export async function doubleClick(params: ClickParams, sessionId: string = LEAD_SESSION_ID, beforeDispatch?: PointerDispatchGuard, showCursor = !beforeDispatch): Promise<DoubleClickResult> {
+  const { clicked: _clicked, presses, ...result } = await click({ ...params, clickCount: 2 }, sessionId, beforeDispatch, undefined, showCursor);
+
+  return result.dialog && presses ? { doubleClicked: false, dialog: result.dialog } : { doubleClicked: true, ...result };
 }
-
-async function doubleClickTarget(params: ClickParams, sessionId: string, beforeDispatch?: PointerDispatchGuard, showCursor = !beforeDispatch): Promise<DoubleClickResult> {
-  const tab = await resolveWorkingTab(params.tabId, sessionId);
-
-  if (tab.id == null) throw notExecuted(new Error("工作标签页无效"));
-  await assertObservedDocument(tab.id, sessionId, [params.target]);
-  await assertWriteAllowedByActivity(sessionId, tab.id, tab.url);
-  const tabId = tab.id;
-  const cid = cursorId(sessionId);
-
-  const tabsBefore = new Set<number>(await (async () => {
-    try {
-      const tabs = await chrome.tabs.query({});
-
-      return tabs.map(t => t.id).filter((id): id is number => id !== undefined);
-    } catch {
-      return [];
-    }
-  })());
-
-  const { point } = await resolvePointerTarget(tabId, params, beforeDispatch);
-
-  if (point) await assertNotOwnOverlay(tabId, point[0], point[1]);
-  const { plate: name, buttons, frame } = await namesOfClickTarget(tabId, params, point);
-  const payName = buttons.find(isPayLabel);
-
-  if (payName) await stopBeforePay(tabId, payName, point[0], point[1]);
-
-  await takeDeleteAgreement(tabId, undefined);
-  const commit = await commitAt(tabId, point![0], point![1], buttons, frame);
-
-  if (commit) throw notExecuted(new Error(`「${commit.label}」不能双击：双击不会先问用户。这次没有点；请用 click 工具单击，扩展会先问用户。`));
-
-  if (buttons.some(isSendLabel)) throw notExecuted(new Error("「发送」按钮不能双击：双击可能发出两次，也不会先问用户。这次没有点；要发送请用 click 工具单击，扩展会先在网页上问用户。"));
-
-  await beforeDispatch?.();
-
-  let [x, y] = point!;
-
-  if (!params.target) {
-    await callPointGuard(tabId, x, y, "remember");
-  }
-
-  const button: MouseButton = params.button ?? "left";
-  const force = params.force === true;
-  const modifiers = modifierMaskFor(sessionId, tab.id);
-  const actionId = showCursor ? await beginCursorAction(tabId, cid, "click", params.target, name) : "";
-  const opens = await watchOpenedTabs({ ...tab, id: tabId });
-
-  try {
-    if (showCursor) await cursorMove(tabId, x, y, cid);
-
-    if (params.target && !force) {
-      const confirmed = await confirmPointerTarget(tabId, params.target, beforeDispatch);
-
-      if (params.position) {
-        [x, y] = pointInElementRect(confirmed.targetRect, params.position);
-      } else {
-        x = confirmed.point[0];
-        y = confirmed.point[1];
-      }
-
-      if (x !== point![0] || y !== point![1]) {
-        if (showCursor) await cursorMove(tabId, x, y, cid);
-      }
-    }
-
-    const pointer: { phase: "untouched" | "moved" | "press_dispatched" } = { phase: "untouched" };
-    let effect: EffectReport | undefined;
-
-    try {
-      const finalNames = x !== point![0] || y !== point![1] ? await sendNamesAt(tabId, x, y).catch(() => ({ buttons: [] as string[] })) : { buttons: [] as string[] };
-      if ("unverified" in finalNames && finalNames.unverified) throw notExecuted(new Error("无法核对内嵌页面中的操作目标，未点击；请由用户自己操作。"));
-      const finalButtons = finalNames.buttons;
-      const finalPay = finalButtons.find(isPayLabel);
-
-      if (finalPay) await stopBeforePay(tabId, finalPay, x, y);
-
-      if (finalButtons.some(isSendLabel)) {
-        throw notExecuted(new Error("「发送」按钮不能双击：双击可能发出两次，也不会先问用户。这次没有点；要发送请用 click 工具单击，扩展会先在网页上问用户。"));
-      }
-
-      await beforeDispatch?.();
-      await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers },beforeDispatch);
-      pointer.phase = "moved";
-      heldOf(sessionId).pointer = [x, y];
-      const effectPending = beginEffect(tabId, { point: [x, y] });
-
-      if (!force) {
-        if (params.target) {
-          await hitTestPointerTarget(tabId, params.target, x, y);
-        } else {
-          await callPointGuard(tabId, x, y, "confirm");
-        }
-      }
-
-      const effectToken = await effectPending;
-      await assertPointerTargetsSafeBeforePress(tabId, x, y, {
-        wasFrame: frame,
-        sendConfirmed: false,
-        allowSendButton: false,
-      });
-      const btnMask = pressedButtonsMask(button);
-      await beforeDispatch?.();
-      const dialogWatch = watchDialog(tabId);
-      let interrupted = false;
-      let nativeInputs = 0;
-
-      const checkSequence = () => {
-        if (interrupted) throw new FillRefused("原生弹窗中断了输入序列，剩余输入未派发。");
-        beforeDispatch?.checkNow?.();
-      };
-
-      const sequenceGuard = Object.assign(async () => {
-        checkSequence();
-        await beforeDispatch?.();
-        checkSequence();
-      }, { kind: "write" as const, checkNow: checkSequence, noteEffect: () => {
-        nativeInputs++;
-        const held = heldOf(sessionId);
-        held.tabId = tabId;
-
-        if (nativeInputs % 2) held.mouseButtons.add(button);
-        else held.mouseButtons.delete(button);
-        (beforeDispatch?.notePointerEffect ?? beforeDispatch?.noteEffect)?.();
-      }});
-
-      const opened = dialogWatch.opened.then(dialog => {
-        interrupted = true;
-
-        return { dialog };
-      });
-
-      const pressing = withEffectLease(tabId, async () => {
-        await withPointerLease(tabId, x, y, async () => {
-          await sendCommand(tabId, "Input.dispatchMouseEvent", {
-            type: "mousePressed", x, y, button, buttons: btnMask | buttonsMaskFor(sessionId), clickCount: 1, modifiers,
-          }, sequenceGuard);
-          pointer.phase = "press_dispatched";
-          await sendCommand(tabId, "Input.dispatchMouseEvent", {
-            type: "mouseReleased", x, y, button, buttons: buttonsMaskFor(sessionId) & ~btnMask, clickCount: 1, modifiers,
-          }, sequenceGuard);
-
-          if (interrupted) return;
-          await beforeDispatch?.();
-          await sendCommand(tabId, "Input.dispatchMouseEvent", {
-            type: "mousePressed", x, y, button, buttons: btnMask | buttonsMaskFor(sessionId), clickCount: 2, modifiers,
-          }, sequenceGuard);
-          await sendCommand(tabId, "Input.dispatchMouseEvent", {
-            type: "mouseReleased", x, y, button, buttons: buttonsMaskFor(sessionId) & ~btnMask, clickCount: 2, modifiers,
-          }, sequenceGuard);
-        });
-
-        if (interrupted) return undefined;
-
-        return await collectEffect(tabId, effectToken);
-      });
-
-      try {
-        const settled = await Promise.race([pressing.then(effect => ({ effect })), opened]);
-
-        if ("dialog" in settled) {
-          pressing.catch(() => {});
-
-          return nativeInputs === 4 ? { doubleClicked: true, dialog: settled.dialog } : { doubleClicked: false, dialog: settled.dialog };
-        }
-
-        effect = settled.effect;
-      } finally {
-        dialogWatch.stop();
-      }
-    } catch (e) {
-      if (pointer.phase === "press_dispatched") {
-        throw new Error(`双击可能已送达，后续 CDP 返回异常（${oneLine(e)}）。请 snapshot 看当前页面：双击没生效就再双击一次。`);
-      }
-
-      if (e instanceof FillRefused || (e as { executionFact?: string })?.executionFact === "not_executed") throw e;
-
-      if (pointer.phase !== "untouched") {
-        if (isPrePressTargetError(e)) throw notExecuted(e);
-        throw new Error(`双击是否送达无法确认，后续 CDP 返回异常（${oneLine(e)}）。请 snapshot 看当前页面：双击没生效就再双击一次。`);
-      }
-
-      if (isPrePressTargetError(e)) throw notExecuted(e);
-      throw notExecuted(new Error(`双击未执行（${oneLine(e)}）。本工具不提供 DOM 伪造回退；请 snapshot 核验目标与调试器状态后重试。`));
-    }
-
-    await endCursorAction(tabId, cid, actionId, "done", [x, y]);
-    await recordCursorTrail(tabId, sessionId, x, y, true);
-    const newTab = tabsBefore.size ? await followOpenedTab(tabsBefore, opens, sessionId) : undefined;
-
-    const doubleClicked: Extract<DoubleClickResult, { doubleClicked: true }> = { doubleClicked: true };
-
-    if (effect) doubleClicked.effect = effect;
-    const appeared = newTab ? undefined : await pageChangesAfter(tabId, sessionId, effect);
-
-    if (appeared) doubleClicked.appeared = appeared;
-
-    if (newTab) doubleClicked.newTab = newTab;
-
-    return doubleClicked;
-  } catch (error) {
-    const unknown = /可能已送达|是否送达无法确认/.test(oneLine(error));
-    await endCursorAction(tabId, cid, actionId, unknown ? "unknown" : "failed");
-    throw error;
-  } finally {
-    opens.stop();
-  }
-}
-
 
 async function markMemoryField(tabId: number, memory: NonNullable<ToolContract["fill"]["params"]["memory"]>, backendNodeId: number | undefined, target: string): Promise<void> {
   const token = crypto.randomUUID();
