@@ -6,6 +6,7 @@ import type { builtinModels as BuiltinModels } from "@earendil-works/pi-ai/provi
 import { checkFacts } from "../../agent/src/fact-check.ts";
 import { REPO } from "../acceptance/real-path/harness.mts";
 import { DEFAULT_TEST_MODEL, loadModelPlan } from "../acceptance/real-path/inproc-config.mts";
+import { unlistedModel } from "../../shared/model-capabilities.js";
 
 type Kind = "数字" | "日期" | "名字" | "状态" | "操作";
 type Scene = { id: string; request: string; page: string; now?: string; right: string; wrong: Array<{ kind: Kind; from: string; to: string }> };
@@ -50,7 +51,7 @@ if (plan.credential.type === "oauth") plan.credential.refresh = "";
 const credentials = new InMemoryCredentialStore();
 await credentials.modify(plan.providerId, async () => plan.credential as unknown as Credential);
 const models = builtinModels({ credentials });
-const model: Model<Api> | undefined = models.getModel(plan.providerId, plan.modelId);
+const model: Model<Api> | undefined = models.getModel(plan.providerId, plan.modelId) ?? unlistedModel(plan.providerId, plan.modelId, models.getModels(plan.providerId));
 if (!model) throw new Error(`模型目录里没有 ${modelName}`);
 
 type Row = { scene: string; kind: Kind | "正确"; claim: string; shown: number; raw: number; hit: boolean; tokens: number; error?: string };
