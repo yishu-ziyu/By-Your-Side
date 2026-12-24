@@ -5,6 +5,7 @@ import { DEMONSTRATION_GUARDS } from "../../../shared/demonstrated-skill.js";
 import type { InputRangeReadout } from "../../../shared/page-readout.js";
 import { parseTarget, resolveArgs, resolveTargetSelector } from "../shared/target.js";
 import { FILL_UNDO_SUBMIT } from "../relay.js";
+import { tell } from "./alive.js";
 
 (function () {
   const ns = (window.__sideagent ??= {});
@@ -75,7 +76,7 @@ import { FILL_UNDO_SUBMIT } from "../relay.js";
     const tokens = [...form.elements].flatMap((el) => el.getAttribute("data-sideagent-undo") ?? []);
 
     if (!tokens.length) return;
-    const report = (items: readonly string[], navigated?: true) => void chrome.runtime.sendMessage({ type: FILL_UNDO_SUBMIT, tokens: items, ...(navigated ? { navigated } : {}) }).catch(() => {  });
+    const report = (items: readonly string[], navigated?: true) => void tell({ type: FILL_UNDO_SUBMIT, tokens: items, ...(navigated ? { navigated } : {}) });
     const method = ((event as SubmitEvent).submitter?.getAttribute("formmethod")?.toLowerCase() || form.method || "").toLowerCase();
 
     watchFormSubmit(form, event, tokens, method, report);

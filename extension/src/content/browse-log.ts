@@ -1,7 +1,7 @@
 import { BROWSE_EVENT, type BrowseStep } from '../shared/browse-habits.js';
 import { nudgeableUrl } from '../shared/nudge.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
-import { extensionAlive } from './alive.js';
+import { extensionAlive, tell } from './alive.js';
 
 const CLICKABLE = 'a,button,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[role=radio],input[type=submit],input[type=button],input[type=checkbox],input[type=radio]';
 
@@ -10,11 +10,7 @@ const SECRET_FIELD = /pass|pwd|card|cc-|cvc|cvv|csc|one-time|otp|验证码|密�
 const squash = (s: string | null | undefined, max: number) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 function send(step: BrowseStep): void {
-  if (!extensionAlive()) return;
-
-  try {
-    void chrome.runtime.sendMessage({ type: BROWSE_EVENT, step }).catch(() => {});
-  } catch {  }
+  void tell({ type: BROWSE_EVENT, step });
 }
 
 function fieldLabel(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): string {

@@ -143,7 +143,6 @@ export class PageTranslator {
         blocks:ask.length, inputChars:JSON.stringify(ask).length, segments:ask.reduce((n,b)=>n+b.segments.length,0), usage:reply.usage,
         ...(reply.errorMessage ? {error:redactCredentialText(this.host.errorText(reply.errorMessage)).slice(0,600)} : {})};
 
-      console.error('[page-translation]', JSON.stringify(record));
       this.host.trace('page_translation_request', record);
 
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted' || reply.stopReason === 'length') throw Object.assign(new Error(`这批翻译未完成（${reply.stopReason}），已保留之前的译文。可以继续翻译。`), {stopReason: reply.stopReason, throttled: reply.stopReason === 'error' && isProviderThrottle(reply.errorMessage)});
@@ -156,7 +155,6 @@ export class PageTranslator {
       if (missing.length) {
         const invalid = {...meta, phase:'validation', attempt, reason: got.size ? 'partial' : 'no_segments', missingBlocks: missing.map(b => b.id), reply: redactCredentialText(text.slice(0, 200))};
 
-        console.error('[page-translation]', JSON.stringify(invalid));
         this.host.trace('page_translation_request', invalid);
       }
 

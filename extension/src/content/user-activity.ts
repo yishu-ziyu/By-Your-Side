@@ -3,7 +3,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
 import { isSendLabel } from "../shared/mark-actions.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
 import { TAB_USER_ACTIVITY, WRITE_SLOT_ATTR, WRITE_TRACK_ATTR } from "../shared/user-activity.js";
-import { extensionAlive } from "./alive.js";
+import { extensionAlive, tell } from "./alive.js";
 
 const CLICKABLE = "a,button,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[role=radio],input[type=submit],input[type=button]";
 
@@ -157,15 +157,8 @@ export function installUserActivity(): UserActivityHandle | null {
   const emit = (event: PageActivityInput) => {
     if (stopped) return;
 
-    if (!extensionAlive()) { stop(); return; }
-
-    try {
-      void chrome.runtime.sendMessage({ type: TAB_USER_ACTIVITY, event }).catch(() => {
-        if (!extensionAlive()) stop();
-      });
-    } catch {
-      stop();
-    }
+    if (extensionAlive()) void tell({ type: TAB_USER_ACTIVITY, event });
+    else stop();
   };
 
   const scheduleTrackedRecheck = (targets: Array<{ el: HTMLElement; writeId?: string; fieldSlot?: string; label?: string; sensitive: boolean }>, afterSubmit: boolean) => {
@@ -274,7 +267,8 @@ export function installUserActivity(): UserActivityHandle | null {
 
     emit({
       kind: "keydown",
-      key: event.key.slice(0, 32),
+      // WHY: when the browser fills in a saved login it fires a key event that has no key.
+      key: (event.key ?? "").slice(0, 32),
       wallTime: wall,
       ...(isSubmitKey ? { isSubmitKey: true } : {}),
       ...(snap?.writeId ? { writeId: snap.writeId } : {}),
