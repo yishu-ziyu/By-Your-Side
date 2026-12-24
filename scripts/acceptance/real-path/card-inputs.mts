@@ -51,7 +51,7 @@ const SEEN = `(() => {
     slider: card?.querySelector('.gc-range[data-gc-var="people"]')?.value ?? null,
     monthsSlider: !!card?.querySelector('.gc-range[data-gc-var="months"]'),
     stats: [...card.querySelectorAll(".gc-stat .v")].map(v => v.textContent),
-    formula: card.querySelectorAll(".gc-stat .n")[2]?.textContent ?? "",
+    formula: [...card.querySelectorAll(".gc-evidence td.f")].map(td => td.textContent).join(" | "),
     notes: [...card.querySelectorAll(".gc-stat .n")].map(n => n.textContent),
     labels: [...card.querySelectorAll(".gc-stat .k")].map(n => n.textContent),
     option: card.querySelector(".gc-option .price")?.textContent,

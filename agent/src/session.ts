@@ -274,12 +274,17 @@ export class BrowserAgentSession {
   async routeTaskInput(text: string, tasks: readonly import('../../shared/task-record.js').TaskRecord[], whole = false): Promise<import('./task-routing.js').TaskRoutingStep[]> {
     const host = this.sideHost(), model = this.session?.model;
     if (!host || !model) throw new Error('模型暂不可用，未分派任务。');
-    const { TASK_ROUTING_PROMPT, parseTaskRouting, taskInputClauses } = await import('./task-routing.js');
-    return sideJudgment(host, model, {
-      purpose: 'task_routing', systemPrompt: TASK_ROUTING_PROMPT,
+    const { TASK_ROUTING_PROMPT, firstRouting, parseTaskRouting, taskInputClauses } = await import('./task-routing.js');
+    const settled = new AbortController();
+    const judge = (judged: typeof model, effort?: 'low') => sideJudgment(host, judged, {
+      purpose: 'task_routing', systemPrompt: TASK_ROUTING_PROMPT, signal: settled.signal, effort,
       content: JSON.stringify({ message: text, clauses: taskInputClauses(text, whole), tasks: tasks.map(({ id, goal, state, revision }) => ({ id, goal: goal.slice(0,500), latestRequirement: goal.length > 500 ? goal.slice(-500) : undefined, state, revision })), recent: this.conversationSnapshot()?.conversationContext?.recentTurns.slice(-6) ?? [] }),
       timeoutMs: 12_000, maxTokens: 1000, retry: 'format', parse: raw => parseTaskRouting(raw, tasks, text, whole),
     });
+    const fast = this.modelRuntime?.fastModel?.();
+    const main = judge(model);
+
+    try { return await (fast && fast.provider !== model.provider ? firstRouting(judge(fast, 'low'), main) : main); } finally { settled.abort(); }
   }
 
   async learnWebDemonstration(demonstration: WebDemonstration, options?: { preserveSteps: true }) {

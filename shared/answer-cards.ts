@@ -163,7 +163,7 @@ export function evaluate(expression: string, vars: ReadonlyMap<string, number>):
 const usesVars = (expression: string, vars: ReadonlyMap<string, number>) => [...expression.matchAll(NAME)].some((m) => vars.has(m[0]));
 
 export function showFormula(expression: string, vars: ReadonlyMap<string, number>): string {
-  return prettyFormula(expression.replace(NAME, (name) => (name in FUNCS ? name : String(vars.get(name) ?? name))));
+  return prettyFormula(expression.replace(NAME, (name) => (name in FUNCS ? name : String(vars.has(name) ? Number(vars.get(name)!.toPrecision(12)) : name))));
 }
 
 export const showValue = (n: number, unit?: string) => withUnit(formatNumber(n), unit);
@@ -177,7 +177,14 @@ function formatNumber(n: number): string {
   return value.toLocaleString("zh-CN", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 });
 }
 
-const prettyFormula = (f: string) => f.replace(/\s+/g, "").replace(/\*/g, " × ").replace(/\//g, " ÷ ").replace(/\+/g, " + ").replace(/(\d|\))-/g, "$1 − ").replace(/>=/g, " ≥ ").replace(/<=/g, " ≤ ").replace(/([^ ≥≤])([<>])/g, "$1 $2 ").replace(/\?/g, " ? ").replace(/:/g, " : ").replace(/,/g, ", ");
+function withoutRounding(formula: string): string {
+  const inner = /^round\((.+?)(?:,\d+)?\)$/.exec(formula)?.[1];
+  let depth = 0;
+
+  return inner && [...inner].every((ch) => (depth += ch === "(" ? 1 : ch === ")" ? -1 : 0) >= 0) && !depth ? inner : formula;
+}
+
+const prettyFormula = (f: string) => withoutRounding(f.replace(/\s+/g, "")).replace(/\*/g, " × ").replace(/\//g, " ÷ ").replace(/\+/g, " + ").replace(/(\d|\))-/g, "$1 − ").replace(/>=/g, " ≥ ").replace(/<=/g, " ≤ ").replace(/([^ ≥≤])([<>])/g, "$1 $2 ").replace(/\?/g, " ? ").replace(/:/g, " : ").replace(/,/g, ", ");
 
 const plain = (n: string) => String(Number(n.replace(/,/g, "")));
 
