@@ -9,8 +9,8 @@ export function conversationStatus(
   c: Pick<ConversationSummary, "state" | "checkpoint">,
   outcome: Pick<ConversationOutcome, "kind">,
 ): ConversationStatus | null {
+  if (outcome.kind === "waiting") return { kind: "waiting", label: "等你" };
   if (c.state === "running") return { kind: "running", label: "进行中" };
-  if (c.state === "user" || outcome.kind === "waiting") return { kind: "waiting", label: "等你" };
   if (c.checkpoint === "interrupted") return { kind: "waiting", label: "没做完" };
   if (outcome.kind === "error") return { kind: "error", label: "出错" };
   return null;

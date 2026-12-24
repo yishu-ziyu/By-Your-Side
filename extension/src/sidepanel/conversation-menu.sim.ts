@@ -11,6 +11,7 @@ test("each conversation says its state once, and only when there is something to
   assert.deepEqual(statusOf({ state: "user", title: "申请" }), { kind: "waiting", label: "等你" });
   assert.deepEqual(statusOf({ state: "idle", checkpoint: "interrupted", ending: "页面现在归你", title: "申请" }), { kind: "waiting", label: "没做完" });
   assert.deepEqual(statusOf({ state: "running", title: "整理" }), { kind: "running", label: "进行中" });
+  assert.deepEqual(statusOf({ state: "running", waiting: true, title: "订位" }), { kind: "waiting", label: "等你" });
   assert.deepEqual(statusOf({ state: "idle", checkpoint: "unavailable", title: "文档" }), { kind: "error", label: "出错" });
   assert.equal(statusOf({ state: "idle", title: "视频" }, { task: { outcome: "stopped", done: "", unfinished: [], next: "" } }), null);
   assert.equal(statusOf({ state: "idle", title: "天气" }, { completed: true }), null);
