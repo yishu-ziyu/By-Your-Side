@@ -312,12 +312,12 @@ export function renderSettings(): void {
         <button id="model-test" type="button" class="btn btn-quiet">测试连接</button>
         <button id="codex-refresh" type="button" class="btn btn-quiet" hidden>刷新模型列表</button>
         <button id="model-fast" type="button" class="btn btn-quiet">选择模型</button>
-        <button id="connection-remove" type="button" class="btn btn-danger" hidden>移除连接</button>
         <span class="grow"></span>
         <button id="model-save" type="button" class="btn btn-primary">验证并保存</button>
       </div>
       <p class="d-hint">测试会向服务商发送一次模型请求，可能产生少量费用。</p>
       <p id="model-status" class="settings-status" role="status" aria-live="polite"></p>
+      <div class="d-foot"><button id="connection-remove" type="button" class="btn btn-danger" hidden>移除连接</button></div>
     </div>
   </dialog>
 `;
