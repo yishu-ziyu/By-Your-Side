@@ -77,6 +77,7 @@ export interface DispatchLease {
   y?: number;
   radius?: number;
   active: boolean;
+  startedAt: number;
   expiresAt: number;
 }
 
@@ -558,7 +559,7 @@ export class TabActivityEngine {
     const now = this.clock();
 
     this.pruneExpiredLeases(tab, now);
-    tab.leases.set(lease.id, { ...lease, active: true, expiresAt: Number.POSITIVE_INFINITY });
+    tab.leases.set(lease.id, { ...lease, active: true, startedAt: now, expiresAt: Number.POSITIVE_INFINITY });
   }
 
   endLease(tabId: number, leaseId: string, tailMs = DEFAULT_LEASE_TAIL_MS): void {
@@ -826,8 +827,12 @@ export class TabActivityEngine {
     // WHY: Enter in a form makes the browser click its submit button itself, at 0,0; that click belongs to the key press.
     if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now);
 
-    // WHY: a submit event does not say who caused it, but a user who submits has just pressed or clicked something.
-    if (input.kind === "submit_intent" && input.via === "form") return now - tab.lastRealUserGestureAt > USER_GESTURE_CAUSAL_WINDOW_MS;
+    // WHY: a submit event does not say who caused it: it belongs to whoever pressed or clicked last, and to no user when none has touched the page lately.
+    if (input.kind === "submit_intent" && input.via === "form") {
+      const user = tab.lastRealUserGestureAt;
+
+      return now - user > USER_GESTURE_CAUSAL_WINDOW_MS || [...tab.leases.values()].some(lease => (lease.kind === "keyboard" || lease.kind === "pointer") && lease.startedAt > user);
+    }
 
     return input.kind !== "field_state" && input.kind !== "spa_nav" && matchesKeyboardLease(tab.leases.values(), now);
   }

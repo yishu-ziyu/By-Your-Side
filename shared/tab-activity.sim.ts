@@ -106,6 +106,11 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
     engine.ingestPageEvent(7, { kind: "pointerdown", x: 40, y: 60, wallTime: now });
     now += 20;
     assert.equal(engine.ingestPageEvent(7, { kind: "submit_intent", via: "form", hadContent: true, wallTime: now }).attributed, "user");
+
+    now += 800;
+    engine.beginLease(7, { id: "enter", kind: "keyboard" });
+    now += 10;
+    assert.equal(engine.ingestPageEvent(7, { kind: "submit_intent", via: "form", hadContent: true, wallTime: now }).attributed, "assistant", "the assistant pressed a key after the user's last click");
   });
 
   it("promotes pending route change when user gesture arrives within 150ms MV3 race window", () => {

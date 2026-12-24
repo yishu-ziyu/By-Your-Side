@@ -3,11 +3,13 @@ import { test } from "node:test";
 
 let executeCount = 0;
 let nextResult: unknown = undefined;
+let lastDetails: { injectImmediately?: boolean } = {};
 
 (globalThis as unknown as { chrome: unknown }).chrome = {
   scripting: {
-    executeScript: async () => {
+    executeScript: async (details: typeof lastDetails) => {
       executeCount += 1;
+      lastDetails = details;
       return [{ result: nextResult }];
     },
   },
@@ -21,6 +23,13 @@ test("callDom 不再发起二次 executeScript 读取 lastDomError", async () =>
   const result = await pageCall.callDom(1, () => undefined, []);
   assert.equal(result, undefined);
   assert.equal(executeCount, 1, "只应执行一次 executeScript");
+});
+
+test("操作网页不等它加载完：有脚本一直没响应的网页也能点、能填", async () => {
+  for (const call of [() => pageCall.callDom(1, () => 1, []), () => pageCall.readDom(1, () => 1, []), () => pageCall.ensureDomOps(1), () => pageCall.ensureCursor(1)]) {
+    await call();
+    assert.equal(lastDetails.injectImmediately, true);
+  }
 });
 
 test("callDomOp 使用结构化信封在单次往返中返回正常值或抛出异常", async () => {
