@@ -1,4 +1,6 @@
-const DICTATION_URL = "wss://api.stepfun.com/v1/realtime?model=stepaudio-3-realtime-preview";
+import { STEP_REALTIME_MODEL } from "../../../shared/voice.js";
+
+const DICTATION_URL = `wss://api.stepfun.com/v1/realtime?model=${STEP_REALTIME_MODEL}`;
 
 export interface DictationSocket {
   send: (data: string) => void;

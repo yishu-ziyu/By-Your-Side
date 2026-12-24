@@ -1,4 +1,4 @@
-import { GPT_LIVE_MODEL } from "../../../shared/voice.js";
+import { GPT_LIVE_MODEL, STEP_REALTIME_MODEL } from "../../../shared/voice.js";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
 
 export const INPROC_PORT_NAME = "inproc-host";
@@ -32,12 +32,15 @@ export const INPROC_VOICE_KEY = "inproc_voice_key";
 
 export const INPROC_VOICE_MODEL_KEY = "inproc_voice_model";
 
-export type InprocVoiceModel = "stepaudio-3-realtime-preview" | "stepaudio-2.5-realtime" | typeof GPT_LIVE_MODEL;
+// WHY: StepFun retires this id, but choices people saved earlier still hold it.
+const RETIRED_STEP_REALTIME_MODEL = "stepaudio-3-realtime-preview";
+
+export type InprocVoiceModel = typeof STEP_REALTIME_MODEL | "stepaudio-2.5-realtime" | typeof GPT_LIVE_MODEL;
 
 export function resolveVoiceModel(value: unknown): InprocVoiceModel {
-  if (value === undefined) return "stepaudio-3-realtime-preview";
+  if (value === undefined || value === RETIRED_STEP_REALTIME_MODEL) return STEP_REALTIME_MODEL;
 
-  if (value === "stepaudio-3-realtime-preview" || value === "stepaudio-2.5-realtime" || value === GPT_LIVE_MODEL) return value;
+  if (value === STEP_REALTIME_MODEL || value === "stepaudio-2.5-realtime" || value === GPT_LIVE_MODEL) return value;
   throw new Error("语音模型设置无效，请在「模型与语音」重新选择后再开启。");
 }
 

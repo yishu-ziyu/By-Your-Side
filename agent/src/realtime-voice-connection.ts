@@ -2,9 +2,9 @@ import { asRecord } from "../../shared/record.js";
 import { REALTIME_BROWSER_TOOL_NAMES, realtimeBrowserError, REALTIME_BROWSER_TOOLS, REALTIME_BROWSER_INSTRUCTIONS, validateRealtimeBrowserTool, type RealtimeBrowserCall } from './realtime-browser-tools.js';
 import { isExecutionFeedback, type ExecutionFeedback } from '../../shared/execution-feedback.js';
 import WebSocket, {type RawData} from 'ws';
-import { DEFAULT_STEP_VOICE, type RealtimeVoiceModel } from '../../shared/voice.js';
+import { DEFAULT_STEP_VOICE, STEP_REALTIME_MODEL, type RealtimeVoiceModel } from '../../shared/voice.js';
 
-export const MODEL = 'stepaudio-3-realtime-preview';
+export const MODEL = STEP_REALTIME_MODEL;
 
 function withPersona(persona: string | undefined, instructions: string): string {
   const text = persona?.trim();
