@@ -45,6 +45,10 @@ test("a page is settled when its content stops growing, whatever else keeps movi
   page(() => Math.min(ticks++, 15) * 300);
   assert.ok((await clocked(t, () => waitForQuietDom(1)))! >= 1_800, "text that keeps arriving");
 
+  page(() => 0);
+  result = (() => { const read = result as () => { controls: number }; return () => ({ ...read(), controls: 0 }); })();
+  assert.ok((await clocked(t, () => waitForQuietDom(1)))! >= 3_000, "a blank page");
+
   page(() => 60, false);
   assert.ok((await clocked(t, () => waitForQuietDom(1)))! >= 3_000, "a shell with hardly any text while the page still loads");
 });
