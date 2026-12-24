@@ -128,7 +128,7 @@ function describe(node: AxNodeLite, parent: AxNodeLite | undefined, inputs: Read
 
   if (typeof level === "number") parts.push(`level=${level}`);
 
-  for (const key of ["checked", "selected", "expanded", "disabled", "focused", "required"] as const) {
+  for (const key of ["checked", "selected", "expanded", "disabled", "readonly", "focused", "required"] as const) {
     const v = propValue(node, key);
 
     if (v === true || typeof v === "string") parts.push(v === true ? key : `${key}=${JSON.stringify(String(v))}`);

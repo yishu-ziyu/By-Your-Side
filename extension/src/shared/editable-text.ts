@@ -50,3 +50,10 @@ export function replaceEditableText(element: HTMLElement, value: string): void {
     throw new Error('富文本编辑器未确认完整文本插入；请先读回字段，不要自动重试');
   }
 }
+
+// WHY: a value written past a read-only field shows in the field but never reaches the site (date pickers keep their own state), so the page looks filled while the site has nothing.
+export function lockedField(el: HTMLInputElement | HTMLTextAreaElement): string | null {
+  if (el.readOnly) return "这个框是只读的：要点它，在弹出的日历或列表里选；直接写进去网站不会认。没有填写。";
+
+  return el.matches(":disabled") ? "这个框现在不可用：先满足页面的条件（例如先选好前一项）。没有填写。" : null;
+}

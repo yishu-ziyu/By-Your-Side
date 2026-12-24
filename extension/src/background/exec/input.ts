@@ -3,7 +3,7 @@ import { recordCircled } from "../located-names.js";
 import { activeTargetTabs } from "../target-window.js";
 import { OVERLAY_ATTR } from "../../shared/overlay.js";
 import {assertObservedDocument, assertSameDocument} from "../observation-document.js";
-import {replaceEditableText} from "../../shared/editable-text.js";
+import { lockedField, replaceEditableText } from "../../shared/editable-text.js";
 import { readInputRange } from "../../shared/range-input.js";
 import { rangeIssueOf, type InputRangeReadout } from "../../../../shared/page-readout.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
@@ -472,6 +472,9 @@ async function fillBackendNode(tabId: number, backendNodeId: number, value: stri
       }
       el.focus();
       if (tag === "input" || tag === "textarea") {
+        // Checked after focus: some sites keep a field read-only only until the user enters it.
+        const locked = (${lockedField.toString()})(el);
+        if (locked) return { refused: locked };
         const proto = tag === "input" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
         const desc = Object.getOwnPropertyDescriptor(proto, "value");
         if (desc && desc.set) desc.set.call(el, v);
@@ -1745,7 +1748,8 @@ async function withUncoveredTarget<T>(params: ClickParams, sessionId: string, be
   try {
     return await action();
   } finally {
-    await callDom(tabId, (id: string) => { window.__sideagent?.restorePageTarget?.(id); }, [token]).catch(() => {});
+    // WHY: not awaited: while the dialog this click opened is showing, no page script answers.
+    void callDom(tabId, (id: string) => { window.__sideagent?.restorePageTarget?.(id); }, [token]).catch(() => {});
   }
 }
 
