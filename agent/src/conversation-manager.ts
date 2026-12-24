@@ -55,6 +55,7 @@ import {memoryHostOfUrl} from '../../shared/memory.js';
 import type {BrowseHabit} from '../../shared/browse-habits.js';
 import {asksUser} from './goal-check.js';
 import {endingFromResults,resultHasWriteEffect,resultLocksWhenUnknown} from '../../shared/task-results.js';
+import { outcomeOf, queueEndOf, recordStateOf, stateIs } from '../../shared/task-state.js';
 import type {TaskHistoryEntry} from '../../shared/task-history.js';
 import { warmUpStarted } from './warm-connection.js';
 import { RESUME_UNCONFIRMED } from '../../shared/handoff-choice.js';
@@ -203,12 +204,8 @@ export class ConversationManager {
       const prior = await this.taskRecords.findExecution(id,snapshot?.runId ?? null);
       if (!prior) return;
       if (snapshot?.runId && prior.runId && snapshot.runId !== prior.runId) return prior;
-      if (prior.state === 'cancelled' && snapshot?.state !== 'aborted') return prior;
-      const state: TaskRecord['state'] = job?.state === 'cancelled' || snapshot?.state === 'aborted' ? 'cancelled'
-        : job && ['queued','suspended'].includes(job.state) ? job.state === 'queued' ? 'queued' : 'interrupted'
-        : snapshot?.state === 'paused' ? 'paused' : snapshot?.state === 'interrupted' || job?.state === 'unknown' ? 'interrupted'
-        : snapshot?.state === 'error' ? 'failed' : snapshot?.state === 'running' ? 'running'
-        : snapshot?.goalCheck?.status === 'done' || snapshot?.state === 'idle' && !projectTaskView(snapshot).resumable ? 'completed' : 'waiting';
+      if (prior.state === 'cancelled' && snapshot?.state !== 'cancelled') return prior;
+      const state = recordStateOf({ live: snapshot?.state, queued: job?.state, checkedDone: snapshot?.goalCheck?.status === 'done', resumable: () => !!snapshot && projectTaskView(snapshot).resumable });
       const delivery = snapshot?.conversationContext?.latestDelivery;
       const revision = prior.revision + (revised ? 1 : 0);
       const next: TaskRecord = { ...prior, runId: snapshot?.runId ?? prior.runId, state,
@@ -961,7 +958,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     if (['pause', 'resume', 'abort'].includes(action)) route?.reportStage?.('controlling');
     journal[index]!.status = 'pending';
     save();
-    const resumeCheckpoint = action === 'resume' && (['interrupted', 'idle', 'error'].includes(this.getTaskProgress(targetId)?.state ?? '') || this.taskQueue.get(targetId)?.state === 'suspended');
+    const resumeCheckpoint = action === 'resume' && (stateIs(this.getTaskProgress(targetId)?.state, 'interrupted', 'idle', 'failed') || this.taskQueue.get(targetId)?.state === 'suspended');
     const inputOptions = action === 'start' && targetId === id && route?.nativeChat && route.recentTurns?.length ? { voiceHistory: route.recentTurns } : undefined;
     const receipt = await this.dispatchTaskAction({
       expectedControlVersion: versions.get(targetId) ?? 0,
@@ -1132,7 +1129,7 @@ return {kind:'none',resumeReadOnly:'chat'};}
     return {id,onText:(text:string)=>{
       const now=this.getTaskProgress(conversationId);
 
-      if(!stillCurrent()||!now||now.runId!==runId||(this.controlVersions.get(conversationId)??0)!==control||['paused','aborted','error'].includes(now.state))return false;
+      if(!stillCurrent()||!now||now.runId!==runId||(this.controlVersions.get(conversationId)??0)!==control||stateIs(now.state,'paused','cancelled','failed'))return false;
       sent=true;this.emit({type:'agent_event',conversationId,event:{kind:'user_delivery_stream',stream:{id,runId,kind,text,phase:'streaming',...(voiceTurn!==undefined?{voiceTurn}:{})}}});
 
 return true;
@@ -1160,7 +1157,7 @@ return true;
 
 return { kind: "silent" };}
 
-      if (now.state !== before.state && ["error", "aborted", "paused"].includes(now.state)) {streaming.cancel();
+      if (now.state !== before.state && stateIs(now.state, "failed", "cancelled", "paused")) {streaming.cancel();
 
 return { kind: "silent" };}
 
@@ -1216,7 +1213,7 @@ return { kind: "silent" };}
   private async continuesOpenTask(request:TaskActionRequest,snapshot:TaskProgressSnapshot,entry:ConversationEntry):Promise<boolean>{
     if(request.source!=='text'||request.action!=='start'||request.forkedFrom||!request.text?.trim())return false;
 
-    if(!['idle','error'].includes(snapshot.state)||!snapshot.runId||!snapshot.goal||!snapshot.recoveryInput||!request.context?.tabId)return false;
+    if(!stateIs(snapshot.state,'idle','failed')||!snapshot.runId||!snapshot.goal||!snapshot.recoveryInput||!request.context?.tabId)return false;
     if(!openTaskMatchesRequestSite(request,snapshot,this.progress.get(request.conversationId)?.visitedUrls()??[]))return false;
     const delegating=!!snapshot.continuation&&!['COMPLETED','STOPPED','FAILED'].includes(snapshot.continuation.state);
     const view=projectTaskView(snapshot);
@@ -1286,7 +1283,7 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
   private recordTaskHistory(id: string): void {
     const history=this.taskHistory,progress=this.progress.get(id),snap=this.getTaskProgress(id);
 
-    if(!history||!progress||!snap?.runId||!snap.goal||!['idle','aborted','error'].includes(snap.state))return;
+    if(!history||!progress||!snap?.runId||!snap.goal||!stateIs(snap.state,'idle','cancelled','failed'))return;
 
     const acted=(snap.results??[]).some(item=>resultHasWriteEffect(item));
     const committed=(snap.results??[]).some(item=>resultLocksWhenUnknown(item));
@@ -1305,7 +1302,7 @@ return host?[host]:[];}))].slice(0,16);
       id:snap.runId,conversationId:id,goal:clip(snap.goal,600),
       revisions:(snap.recoveryInput?.requirements??[]).filter(text=>text!==snap.goal).slice(-16).map(text=>clip(text,600)),
       hosts,
-      outcome:snap.state==='aborted'?'stopped':snap.state==='error'?'error':snap.goalCheck?(snap.goalCheck.status==='done'?'complete':'partial'):view.resumable||unfinished.length?'partial':'complete',
+      outcome:outcomeOf(snap.state,snap.goalCheck?snap.goalCheck.status==='done':!view.resumable&&!unfinished.length),
       summary:clip(answerSpeech((delivery?deliveryTextWithNote(delivery):'')||lastReply).replace(/\s+/g,' ').trim(),600),
       unfinished,startedAt:snap.startedAt,endedAt:Date.now(),
     };
@@ -1429,8 +1426,8 @@ return;}
     if(!job?.request.originConversationId)return;
     if (this.taskMutations.has(id) || snapshot?.state==='running' || record && record.runId !== snapshot?.runId) return;
 
-    if(snapshot?.state!=='aborted'&&snapshot?.state!=='error'&&delivery&&delivery.kind!=='ack'&&delivery.text.trim()&&delivery.runId===snapshot?.runId)this.taskQueue.settleSeparate(id,{text:delivery.text});
-    else if(snapshot?.state==='error'||snapshot?.state==='aborted')this.taskQueue.settleSeparate(id,{failed:snapshot.state==='aborted'?'已停下，没有做完。':'没做成，出错了。'});
+    if(snapshot?.state!=='cancelled'&&snapshot?.state!=='failed'&&delivery&&delivery.kind!=='ack'&&delivery.text.trim()&&delivery.runId===snapshot?.runId)this.taskQueue.settleSeparate(id,{text:delivery.text});
+    else if(snapshot?.state==='failed'||snapshot?.state==='cancelled')this.taskQueue.settleSeparate(id,{failed:snapshot.state==='cancelled'?'已停下，没有做完。':'没做成，出错了。'});
   }
 
   private emitReceipt(receipt: TaskReceipt): void {
@@ -1651,7 +1648,7 @@ return receipt;
       originalRequest,
       title,
       () => this.executeDispatchedTaskAction(originalRequest, title, stillCurrent, inputOptions),
-      { internal, deferredResume: request.action === 'resume' && ['interrupted', 'idle', 'error'].includes(this.getTaskProgress(request.conversationId)?.state ?? '') },
+      { internal, deferredResume: request.action === 'resume' && stateIs(this.getTaskProgress(request.conversationId)?.state, 'interrupted', 'idle', 'failed') },
     );
 
     return receipt;
@@ -1706,7 +1703,7 @@ return receipt;
 
     let request = settledRequest.source === 'text' && settledRequest.action === 'start' && !settledRequest.forkedFrom
       && continuation
-      && (snapshot.state === 'interrupted' || ['idle', 'error'].includes(snapshot.state) && (projectTaskView(snapshot).resumable || explicitAmendment))
+      && (snapshot.state === 'interrupted' || stateIs(snapshot.state, 'idle', 'failed') && (projectTaskView(snapshot).resumable || explicitAmendment))
       ? { ...originalRequest, action: 'resume' as const } : originalRequest;
 
     if (!conversationOnly && snapshot.continuation && !['COMPLETED', 'STOPPED', 'FAILED'].includes(snapshot.continuation.state) && originalRequest.source === 'text' && originalRequest.action === 'start') {
@@ -1788,7 +1785,7 @@ return receipt;
     let request = initialRequest;
     let snapshot = initialSnapshot;
     const amendment = request.action === 'resume' && originalRequest.source === 'text' ? continuation?.amendment : undefined;
-    if (amendment && (snapshot.state === 'interrupted' || ['idle', 'error'].includes(snapshot.state) && explicitAmendment)) {
+    if (amendment && (snapshot.state === 'interrupted' || stateIs(snapshot.state, 'idle', 'failed') && explicitAmendment)) {
       const progress = this.progress.get(request.conversationId)!;
       const rollback = progress.recordRequirement(amendment, undefined, request.attachments);
       try {
@@ -1798,7 +1795,7 @@ return receipt;
       progress.recordUserTurn(originalRequest.text ?? '', request.requestId);
       snapshot = progress.snapshot();
     }
-    if (request.action === 'steer' && ['idle', 'error'].includes(snapshot.state) && !entry.runtime.session.isStreaming()) {
+    if (request.action === 'steer' && stateIs(snapshot.state, 'idle', 'failed') && !entry.runtime.session.isStreaming()) {
       if (!snapshot.runId || !snapshot.recoveryInput || !request.context?.tabId || !entry.runtime.session.available) {
         throw new TaskActionRejected('续接需要原任务记录、当前页面和可用模型；补充尚未发送。');
       }
@@ -1814,7 +1811,7 @@ return receipt;
       snapshot = progress.snapshot();
       request = { ...request, action: 'resume' };
     }
-    if (['idle', 'error'].includes(snapshot.state) && (projectTaskView(snapshot).resumable || explicitAmendment)
+    if (stateIs(snapshot.state, 'idle', 'failed') && (projectTaskView(snapshot).resumable || explicitAmendment)
       && (request.action === 'resume' || request.action === 'start' && isInterruptedResumeText(request.text ?? ''))) {
       if (request.action !== 'resume') throw new TaskActionRejected('请继续原任务，不要将未完成事项重新登记为新任务。');
       if (!request.context?.tabId || !entry.runtime.session.available) throw new TaskActionRejected('继续前需要当前页面和可用模型，原任务的未完成记录保持不变。');
@@ -1962,9 +1959,9 @@ return receipt;
   ) {
     if (!request.expectedRunId) throw new TaskActionRejected('当前没有可控制的任务。');
     if (action === 'resume' && !entry.runtime.session.isHeld() && !entry.runtime.control.isGroupHeld()) {
-      throw new TaskActionRejected(snapshot.state === 'aborted' ? '任务已经中止，不能继续原任务。' : '原任务没有暂停，未执行交还。');
+      throw new TaskActionRejected(snapshot.state === 'cancelled' ? '任务已经中止，不能继续原任务。' : '原任务没有暂停，未执行交还。');
     }
-    if (action !== 'resume' && !['running', 'paused', ...(action === 'abort' ? ['aborted', 'interrupted'] : [])].includes(snapshot.state)) {
+    if (action !== 'resume' && !stateIs(snapshot.state, 'running', 'paused', ...(action === 'abort' ? ['cancelled', 'interrupted'] as const : []))) {
       throw new TaskActionRejected('当前没有正在执行的任务，操作未执行。');
     }
     this.controlVersions.set(request.conversationId, (this.controlVersions.get(request.conversationId) ?? 0) + 1);
@@ -1977,7 +1974,7 @@ return receipt;
     if (this.getTaskProgress(request.conversationId)?.runId !== request.expectedRunId) throw new Error('Run changed during control');
     const message = action === 'pause'
       ? (request.scope === 'page' ? '当前页面已接管，你可以操作。' : '任务已暂停，页面现在归你。')
-      : action === 'resume' ? '原任务已恢复。' : '任务已终止。';
+      : action === 'resume' ? '原任务已恢复。' : '任务已中止。';
     return { status: 'applied' as const, runId: request.expectedRunId, message };
   }
 
@@ -2151,7 +2148,7 @@ return receipt;
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && isLeadSession(message.sessionId) && !progressSnapshot.continuation) {
         void this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); await this.drainPendingTextFollowUp(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
 
-        try{this.taskQueue.finish(id,progress.snapshot().state==='aborted'?'cancelled':progress.snapshot().state==='error'?'failed':'completed');}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
+        try{this.taskQueue.finish(id,queueEndOf(progress.snapshot().state));}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
 
         this.pumpTasks();
       }
@@ -2246,7 +2243,7 @@ return receipt;
         stopAfterFailures: () => { progress.stopAfterFailures(); runtime.session.persistTaskResults?.(progress.snapshot()); },
         stopForRestrictedPage: () => { progress.stopForRestrictedPage(); runtime.session.persistTaskResults?.(progress.snapshot()); },
         register: items => {
-          if (!progress.snapshot().runId || progress.snapshot().state === "aborted") throw new Error("当前没有可登记结果的任务");
+          if (!progress.snapshot().runId || progress.snapshot().state === "cancelled") throw new Error("当前没有可登记结果的任务");
           progress.registerResults(items); runtime.session.persistTaskResults?.(progress.snapshot());
         },
         deliveryFacts: () => progress.deliveryFacts(),
@@ -3070,7 +3067,7 @@ return;
         return true;
       }
 
-      if(checkpoint&&(checkpoint.state==='interrupted'||['idle','error'].includes(checkpoint.state)&&checkpoint.nextStep?.delivery==='partial')&&isInterruptedResumeText(message.text)){
+      if(checkpoint&&(checkpoint.state==='interrupted'||stateIs(checkpoint.state,'idle','failed')&&checkpoint.nextStep?.delivery==='partial')&&isInterruptedResumeText(message.text)){
         const requestId=`restart-${randomUUID()}`;
         this.progress.get(id)?.recordUserTurn(message.text,requestId);
         entry.summary.updatedAt=Date.now();

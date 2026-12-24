@@ -1,3 +1,4 @@
+import { stateIs } from '../../shared/task-state.js';
 import {NAVIGATION_HINT} from './live-navigation.js';
 import { commitVoiceInput, receiveVoiceContext, type VoiceTurnInput as Input } from './voice-turn.js';
 import { aboutTask, progressSpeech, taskName } from './voice-receipt.js';
@@ -453,7 +454,7 @@ export class GptLiveSession {
       return this.completeDelivery(name ? { ...delivery, text: aboutTask(name, delivery.text) } : delivery);
     }
 
-    const record = ['error', 'aborted', 'idle'].includes(snapshot.state) ? this.settle(snapshot.runId) : undefined;
+    const record = stateIs(snapshot.state, 'failed', 'cancelled', 'idle') ? this.settle(snapshot.runId) : undefined;
     return record ? this.answer(record, 'speakable', progressSpeech(snapshot, name)) : false;
   }
   streamDelivery(stream: UserDeliveryStream): void {

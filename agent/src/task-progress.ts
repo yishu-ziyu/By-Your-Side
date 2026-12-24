@@ -43,8 +43,8 @@ export class TaskProgress {
   private goal: string | null = null;
   private startedAt: number | null = null;
   private runId: string | null = null;
-  private runDisposition: "normal" | "interrupted" | "aborted" = "normal";
-  private get aborted(): boolean { return this.runDisposition === "aborted"; }
+  private runDisposition: "normal" | "interrupted" | "cancelled" = "normal";
+  private get cancelled(): boolean { return this.runDisposition === "cancelled"; }
   private get interrupted(): boolean { return this.runDisposition === "interrupted"; }
   private clearInterruption(): void {
     if (this.interrupted) this.runDisposition = "normal";
@@ -63,7 +63,7 @@ export class TaskProgress {
   private turnText = "";
   private latestResult: NonNullable<VoiceConversationContext["latestResult"]> | null = null;
   private readonly ledger: UserDeliveryLedger;
-  private readonly members = new Map<string, "running" | "paused" | "idle" | "error">();
+  private readonly members = new Map<string, "running" | "paused" | "idle" | "failed">();
   private readonly tools = new Map<string, { member: string; name: string; action: string; since: number; target: string | null; tabId:number|null; readVersion:number; write:boolean; durableEffect:boolean; tabAction?:string }>();
   private readonly readback=new TaskReadback();
   private readonly completedReads=new Map<string,{name:string;readVersion:number}>();
@@ -159,7 +159,7 @@ export class TaskProgress {
     this.runSources.push(title ? { url, title } : { url });
   }
   interrupt(reason:NonNullable<TaskProgressSnapshot['interruptionReason']>):boolean {
-    if(!this.runId||!this.goal||this.aborted){this.notifyUpdate();return false;}
+    if(!this.runId||!this.goal||this.cancelled){this.notifyUpdate();return false;}
     const snapshot=this.snapshot();
     this.restoreResults({...snapshot,state:'running',interruptionReason:reason});
     this.lifecycleFrozen=true;
@@ -233,7 +233,7 @@ export class TaskProgress {
     const checkingEnded = snapshot.checking === true;
     this.checking = false;
     const interrupted = !checkingEnded && !!this.runId && !!this.goal && snapshot.continuation?.state !== 'WAITING_CONDITION' && ["none", "running", "paused", "interrupted"].includes(snapshot.state);
-    this.runDisposition = snapshot.state === "aborted" ? "aborted" : interrupted ? "interrupted" : "normal";
+    this.runDisposition = snapshot.state === "cancelled" ? "cancelled" : interrupted ? "interrupted" : "normal";
     this.restartRecovery = snapshot.restartRecovery === true || this.interrupted;
     this.interruptionReason=this.interrupted?(snapshot.interruptionReason??'host_restart'):undefined;
     this.lifecycleFrozen=false;
@@ -355,7 +355,7 @@ return;}
   }
   visitedUrls(): string[] { return [...(this.startUrl ? [this.startUrl] : []), ...this.runSources.map(source => source.url)]; }
   visitedPages(): Array<{ url: string; title?: string }> { return [...(this.goalPage ? [this.goalPage] : []), ...this.runSources].map(({ url, title }) => (title ? { url, title } : { url })); }
-  abort(): void { this.runDisposition = "aborted"; this.checking = false; this.restartRecovery = false;
+  abort(): void { this.runDisposition = "cancelled"; this.checking = false; this.restartRecovery = false;
     if (this.continuation && !['COMPLETED','STOPPED','FAILED'].includes(this.continuation.state)) this.continuation = {
       ...this.continuation, state: 'STOPPED', stopReason: '用户停止', controlVersion: this.continuation.controlVersion + 1,
       activeMs: this.continuation.activeMs + (this.continuation.segmentStartedAt === null ? 0 : this.clock() - this.continuation.segmentStartedAt),
@@ -374,7 +374,7 @@ return;}
     if(this.lifecycleFrozen&&(message.type==='status'||message.type==='agent_event'&&message.event.kind!=='tool_late_result'))return;
     const lead = member === "main";
 
-    const end = (state: "idle" | "paused" | "error") => {
+    const end = (state: "idle" | "paused" | "failed") => {
       this.members.set(member, state);
       this.results.abandonMember(member);
 
@@ -391,7 +391,7 @@ return;}
         this.members.set(member, "running");
       }
       else if (message.state === "user") end("paused");
-      else if (this.members.get(member) !== "error") end("idle");
+      else if (this.members.get(member) !== "failed") end("idle");
     }
 
     if (message.type !== "agent_event") { this.notifyUpdate(); return; }
@@ -442,17 +442,17 @@ return;}
       if (lead && this.ledger.record(e.delivery)) {
         this.pushTurn("assistant", deliveryTextWithNote(e.delivery));
 
-        if(!this.aborted&&e.delivery.runId===this.runId&&e.delivery.kind==='finding'&&e.delivery.facts?.outcome==='complete')this.goals.recordAnswerDelivery(e.delivery.id,e.delivery.composedAt);
+        if(!this.cancelled&&e.delivery.runId===this.runId&&e.delivery.kind==='finding'&&e.delivery.facts?.outcome==='complete')this.goals.recordAnswerDelivery(e.delivery.id,e.delivery.composedAt);
       }
     } else if (e.kind === "agent_end") {
       if (lead) { this.hostContinuation = false; this.checking = false; }
 
-      if (this.members.get(member) !== "paused" && this.members.get(member) !== "error") end("idle");
+      if (this.members.get(member) !== "paused" && this.members.get(member) !== "failed") end("idle");
 
       if (lead) {
         const text = this.turnText.trim();
 
-        if (!this.aborted && this.startedAt !== null && this.members.get("main") === "idle" && text && this.runId) {
+        if (!this.cancelled && this.startedAt !== null && this.members.get("main") === "idle" && text && this.runId) {
           this.latestResult = { runId: this.runId, text: text.slice(0, 6000), observedAt: this.clock(), source: "assistant_output" };
         }
 
@@ -467,7 +467,7 @@ return;}
  this.notifyUpdate();
  return; }
 
-      end("error");
+      end("failed");
 
       if (lead) { this.turnText = "";
 
@@ -496,22 +496,22 @@ return;}
       const write=isWriteTool(e.name)||(e.name==='fetch'&&classifyToolEffect(e.name,e.params).class==='write')||browserControl;
       const durableEffect=resultToolHasWriteEffect(e.name)||(browserControl&&tabAction!=='switch')||(e.name==='fetch'&&classifyToolEffect(e.name,e.params).class==='write');
 
-      if(!this.aborted&&this.tools.size>=100&&(durableEffect||e.name==='fetch'))this.executionAuditComplete=false;
+      if(!this.cancelled&&this.tools.size>=100&&(durableEffect||e.name==='fetch'))this.executionAuditComplete=false;
 
-      if(!this.aborted&&write)this.readback.beginWrite();
+      if(!this.cancelled&&write)this.readback.beginWrite();
 
-      if (!this.aborted && this.tools.size < 100) {
+      if (!this.cancelled && this.tools.size < 100) {
         const entry: Parameters<typeof this.tools.set>[1] = { member, name: e.name, action: stepLabel(e.name, e.params), since: this.clock(), target,
         tabId:this.readback.pageFor(member,typeof e.params.tabId==='number'?e.params.tabId:undefined),readVersion:this.readback.version(),write,durableEffect,tabAction };
 
         this.tools.set(`${member}:${e.toolCallId}`, entry);
       }
 
-      if (!this.aborted) {
+      if (!this.cancelled) {
         this.results.noteStart({ toolCallId: e.toolCallId, name: e.name, target, member, runId: this.runId, description: deriveResultDescription(e.name, e.params, target),effectful:durableEffect,recordResult:browserControl });
       }
     } else if (e.kind === "tool_observation") {
-      if (!this.aborted && this.runId) {
+      if (!this.cancelled && this.runId) {
         if (typeof e.url === "string") this.noteRunSource(e.url, e.title);
         const key=`${member}:${e.toolCallId}`,read=this.completedReads.get(key);
 
@@ -543,7 +543,7 @@ if(page)this.recoveryInput.page=page;
 
       const fact = e.executionFact;
 
-      if (!this.aborted) {
+      if (!this.cancelled) {
         this.lastAction = { action: started.action, failed: e.isError, at: this.clock() };
 
         if(!isResultMetaTool(e.name))this.lastBrowserFailed=e.isError;
@@ -575,12 +575,12 @@ if(page)this.recoveryInput.page=page;
         this.foldCompletedResultsIfFull();
       }
     } else if (e.kind === "tool_late_result") {
-      if (!this.aborted) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact });
+      if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact });
     }
     this.notifyUpdate();
   }
   handleLateResult(toolCallId: string, ok: boolean, data?: unknown): boolean {
-    if (this.aborted || this.lifecycleFrozen) return false;
+    if (this.cancelled || this.lifecycleFrozen) return false;
 
     return this.results.resolveLateResult({ toolCallId, runId: this.runId ?? "", ok, data });
   }
@@ -588,14 +588,14 @@ if(page)this.recoveryInput.page=page;
     const phases = [...this.members.values()];
     let state: TaskProgressSnapshot['state'];
 
-    if (this.aborted) {
-      state = "aborted";
+    if (this.cancelled) {
+      state = "cancelled";
     } else if (phases.includes("running")) {
       state = "running";
     } else if (phases.includes("paused")) {
       state = "paused";
-    } else if (phases.includes("error")) {
-      state = "error";
+    } else if (phases.includes("failed")) {
+      state = "failed";
     } else if (this.interrupted) {
       state = "interrupted";
     } else if (this.startedAt !== null) {

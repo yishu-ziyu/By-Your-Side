@@ -230,10 +230,10 @@ export function installPagePoint(deps: Dependencies) {
       else if (run.saw) run.settle = setTimeout(() => {
         runs.delete(conversationId);
         const text = (run.deliveries.join("\n\n") || answerMarkdown(run.text)).slice(0, ANSWER_MAX);
-        const failed = view.state === "error" || !text.trim();
+        const failed = view.state === "failed" || !text.trim();
         void resolvePointTab(run.tabId, run.sourceTabId, run.windowId).then(tab => {
           if (tab) offered.get(run.port)?.add(tab.id);
-          post(run.port, { type: "result", requestId: run.requestId, text, ...(tab ? { tab } : {}), ...(failed && !text.trim() ? { error: view.state === "aborted" ? "已中止。" : "没做完。在侧栏看过程。" } : {}) });
+          post(run.port, { type: "result", requestId: run.requestId, text, ...(tab ? { tab } : {}), ...(failed && !text.trim() ? { error: view.state === "cancelled" ? "已中止。" : "没做完。在侧栏看过程。" } : {}) });
         });
       }, SETTLE_MS);
     },

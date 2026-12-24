@@ -1,3 +1,4 @@
+import { TASK_OUTCOMES, type TaskOutcome } from "./task-state.js";
 import { isMemoryValidity, validLocalDate, validNotOnHosts, type MemoryValidity } from "./memory.js";
 
 export interface TaskHistoryEntry {
@@ -7,7 +8,7 @@ export interface TaskHistoryEntry {
   page?: string;
   revisions: string[];
   hosts: string[];
-  outcome: "complete" | "partial" | "stopped" | "error";
+  outcome: TaskOutcome;
   summary: string;
   done?: string;
   unfinished: string[];
@@ -25,8 +26,6 @@ export interface TaskHistoryEntry {
 const TASK_LABEL_MAX = 24;
 
 export const TASK_HISTORY_MAX = 200;
-
-const OUTCOMES = new Set(["complete", "partial", "stopped", "error"]);
 
 function isTextList(value: unknown, max: number, each: number): value is string[] {
   if (!Array.isArray(value) || value.length > max) return false;
@@ -48,7 +47,7 @@ export function isTaskHistoryEntry(value: unknown): value is TaskHistoryEntry {
     && typeof e.conversationId === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(e.conversationId)
     && typeof e.goal === "string" && e.goal.length > 0 && e.goal.length <= 600
     && isTextList(e.revisions, 16, 600) && isTextList(e.hosts, 16, 253) && isTextList(e.unfinished, 16, 300)
-    && OUTCOMES.has(e.outcome) && typeof e.summary === "string" && e.summary.length <= 600
+    && TASK_OUTCOMES.includes(e.outcome) && typeof e.summary === "string" && e.summary.length <= 600
     && (e.page === undefined || (typeof e.page === "string" && e.page.length <= 200))
     && (e.date === undefined || validLocalDate(e.date)) && (e.validity === undefined || isMemoryValidity(e.validity))
     && (e.useCount === undefined || (Number.isInteger(e.useCount) && e.useCount >= 0)) && (e.lastUsedAt === undefined || Number.isFinite(e.lastUsedAt))

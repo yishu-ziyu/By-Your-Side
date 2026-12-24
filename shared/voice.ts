@@ -1,3 +1,4 @@
+import { isLiveTaskState, type LiveTaskState } from "./task-state.js";
 import { isTaskGoalPlan, type TaskGoalPlan } from './task-goals.js';
 import type {TaskReceipt} from './task-actions.js';
 import {isTaskNextStep} from './task-next-step.js';
@@ -93,7 +94,7 @@ export interface VoiceConversationContext {
 export interface TaskProgressSnapshot {
   conversationId: string;
   observedAt: number;
-  state: "none" | "running" | "paused" | "interrupted" | "idle" | "aborted" | "error";
+  state: LiveTaskState;
   goal: string | null;
   startedAt: number | null;
   runId?: string | null;
@@ -453,7 +454,7 @@ export function isTaskProgressSnapshot(v: unknown): v is TaskProgressSnapshot {
   if (!v || typeof v !== "object") return false;
   const s = v as TaskProgressSnapshot;
 
-  return id(s.conversationId) && Number.isFinite(s.observedAt) && ["none", "running", "paused", "interrupted", "idle", "aborted", "error"].includes(s.state)
+  return id(s.conversationId) && Number.isFinite(s.observedAt) && isLiveTaskState(s.state)
     && (s.goal === null || typeof s.goal === "string" && s.goal.length <= 600) && (s.startedAt === null || Number.isFinite(s.startedAt))
     && (s.runId === undefined || s.runId === null || id(s.runId))
     && (s.restartRecovery === undefined || typeof s.restartRecovery === "boolean")

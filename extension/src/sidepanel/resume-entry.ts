@@ -1,3 +1,4 @@
+import { stateIs } from "../../../shared/task-state.js";
 import { clipText } from "../shared/display.js";
 import type { TaskView } from "../../../shared/task-view.js";
 import type { TaskActionRequest } from "../../../shared/task-actions.js";
@@ -23,11 +24,11 @@ function resumeAvailability(view: TaskView | null, checkpointUnavailable: boolea
 
   if (view.state === "paused") return { available: false, reason: "页面现在归你。点「交还」后，我会继续原任务。" };
 
-  if (view.state === "aborted") return { available: false, reason: "任务已中止。这里不能重新开始它。" };
+  if (view.state === "cancelled") return { available: false, reason: "任务已中止。这里不能重新开始它。" };
 
   if (declaredUnfinished(view).length) return { available: false, reason: "回答里已说明没做完的部分，直接回复就行" };
 
-  if (view.state === "interrupted" || ["idle", "error"].includes(view.state)) {
+  if (view.state === "interrupted" || stateIs(view.state, "idle", "failed")) {
     if (!view.resumable) return { available: false, reason: "找不到原任务的记录，不会自己继续" };
 
     if (!view.runId) return { available: false, reason: "找不到原任务，不能接着做" };
@@ -79,7 +80,7 @@ function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: 
   if (view.state === "paused") return "页面现在归你，点「交还」后接着做";
   const declared = declaredUnfinished(view);
 
-  const verb = view.state === "interrupted" || view.state === "aborted" ? "还没做" : view.goalStatus?.status === "waiting" ? "等你决定" : "没做成";
+  const verb = view.state === "interrupted" || view.state === "cancelled" ? "还没做" : view.goalStatus?.status === "waiting" ? "等你决定" : "没做成";
   const phrase = (head: string, items: string[]) => `${head}：${clipText(items[0]!, 24)}${items.length > 1 ? ` 等 ${items.length} 件` : ""}`;
   const notDone = (items: string[], reason?: string) => phrase(verb, reason && verb === "没做成" ? [reason, ...items.slice(1)] : items);
 
@@ -93,13 +94,13 @@ function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: 
 
   const midway = !told && remaining.length > 0 && remaining.every((r) => r.status === "unknown");
 
-  if (view.state === "aborted" && midway) return `已中止，${clipText(listed[0]!, 24)}${listed.length > 1 ? ` 等 ${listed.length} 件` : ""}停在中途，不会自己继续`;
+  if (view.state === "cancelled" && midway) return `已中止，${clipText(listed[0]!, 24)}${listed.length > 1 ? ` 等 ${listed.length} 件` : ""}停在中途，不会自己继续`;
 
-  if (view.state === "aborted") return left ? `已中止，${left}，不会自己继续` : "已中止";
+  if (view.state === "cancelled") return left ? `已中止，${left}，不会自己继续` : "已中止";
 
   if (view.state === "interrupted") return left ? `任务中断了，${left}` : "任务中断了";
 
-  if (view.state === "error") return left ? `任务出错未能继续，${left}` : "任务出错未能继续，点下方继续或重发";
+  if (view.state === "failed") return left ? `任务出错未能继续，${left}` : "任务出错未能继续，点下方继续或重发";
 
   if (left) return remaining.some(r => r.status === "unknown") ? `${left}（结果未知）` : left;
 
@@ -113,8 +114,8 @@ function headlineFor(view: TaskView, checkpointUnavailable: boolean, remainingCo
     case "running": return { tone: "running", headline: "正在做" };
     case "paused": return { tone: "waiting", headline: "已暂停 · 页面归你" };
     case "interrupted": return { tone: "waiting", headline: "已中断 · 可继续" };
-    case "aborted": return { tone: "stopped", headline: "已中止" };
-    case "error": return { tone: "blocked", headline: "任务出错 · 可重试" };
+    case "cancelled": return { tone: "stopped", headline: "已中止" };
+    case "failed": return { tone: "blocked", headline: "任务出错 · 可重试" };
     case "idle": return remainingCount || view.waiting || view.resumable
       ? { tone: "waiting", headline: "任务已结束 · 仍需处理" }
       : { tone: "running", headline: "任务已结束" };
@@ -153,7 +154,7 @@ function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false
 
     if (view.state === "paused") return "点「交还」后，我会先重读页面，再做原任务剩下的部分。";
 
-    if (view.state === "aborted") return "你中止了任务。会话记录还在。要做新任务，就重新说一遍。";
+    if (view.state === "cancelled") return "你中止了任务。会话记录还在。要做新任务，就重新说一遍。";
 
     if (unknown) return "结果未知的步骤，要等你决定。助手不会重复提交。";
 
@@ -169,7 +170,7 @@ function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false
   const gaps: string[] = [];
 
   if (checkpointUnavailable) gaps.push("原任务无法接着做。原来的记录还在。新任务要另开一个会话");
-  else if (view.state !== "interrupted" && view.state !== "running" && view.state !== "aborted" && view.state !== "paused") gaps.push(resume.reason ?? "");
+  else if (view.state !== "interrupted" && view.state !== "running" && view.state !== "cancelled" && view.state !== "paused") gaps.push(resume.reason ?? "");
 
   if (unknown) gaps.push(`${unknown} 步结果未知。助手不会重复提交，要等你决定`);
 
@@ -179,8 +180,8 @@ function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false
   const waitingShows = !!view.waiting && !(coveredByCheck && CHECK_COVERS_WAITING.has(view.waiting.reason));
 
   const visible = checkpointUnavailable
-    || ["interrupted", "error"].includes(view.state)
-    || (view.state === "aborted" && (remaining.length > 0 || !!view.waiting))
+    || stateIs(view.state, "interrupted", "failed")
+    || (view.state === "cancelled" && (remaining.length > 0 || !!view.waiting))
     || (view.state === "idle" && (remaining.some((r) => !(coveredByCheck && (r.status === "unknown" || r.status === "blocked"))) || waitingShows));
 
   return {

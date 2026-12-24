@@ -1,4 +1,4 @@
-export const TASK_RECORD_STATES = ['queued', 'running', 'waiting', 'paused', 'interrupted', 'completed', 'cancelled', 'failed'] as const;
+import { TASK_RECORD_STATES, type TaskRecordState } from './task-state.js';
 
 export interface TaskRecord {
   id: string;
@@ -8,7 +8,7 @@ export interface TaskRecord {
   goal: string;
   revision: number;
   controlVersion: number;
-  state: typeof TASK_RECORD_STATES[number];
+  state: TaskRecordState;
   updatedAt: number;
   delivery?: { id: string; text: string; revision: number };
 }

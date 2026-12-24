@@ -28,6 +28,7 @@ import { PAGE_POINT_PROMPT } from "./page-point.js";
 import { racePointLanes, type PointLane } from "./point-race.js";
 import {createTaskResultsTool} from "./task-results.js";
 import { AUTO_RESULT_ID_PREFIX, normalizeResultTarget, RESULT_OBSERVATION_TEXT_MAX, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration} from "../../shared/task-results.js";
+import { fromStoredState, toStoredState } from "../../shared/task-state.js";
 import {deliveryTextWithNote, isTaskProgressSnapshot} from "../../shared/voice.js";
 import {ProductContext, productSystemPrompt} from "./product-context.js";
 import {redactCredentialText, wrapPageContent} from "../../shared/untrusted.js";
@@ -668,8 +669,8 @@ export class BrowserAgentSession {
 
     return projectDeliveryFacts(hostFacts, next);
   }
-  private durableTaskSnapshot(snapshot:TaskProgressSnapshot):TaskProgressSnapshot {
-    return {...snapshot,observedAt:0,active:[],lastAction:null};
+  private durableTaskSnapshot(snapshot:TaskProgressSnapshot):Omit<TaskProgressSnapshot,'state'>&{state:string} {
+    return {...snapshot,state:toStoredState(snapshot.state),observedAt:0,active:[],lastAction:null};
   }
   persistAcceptedTask(snapshot:TaskProgressSnapshot,attachments?:Attachment[]):void | Promise<void> {
     if(this.checkpointReadFailed||!this.session?.sessionManager)throw new Error('任务会话存储不可用');
@@ -835,7 +836,8 @@ if(required.includes(key))candidates.set(key,attachment);
       if (!entry) return null;
 
       if(entry.type!=="custom")throw new Error(TASK_CHECKPOINT_UNAVAILABLE);
-      const data=entry.customType==='sideagent-task-acceptance-v1'?(entry.data as {snapshot?:unknown})?.snapshot:entry.data;
+      const stored=entry.customType==='sideagent-task-acceptance-v1'?(entry.data as {snapshot?:unknown})?.snapshot:entry.data;
+      const data:unknown=stored&&typeof stored==='object'&&'state' in stored?{...stored,state:fromStoredState(stored.state)}:stored;
 
       if (!isTaskProgressSnapshot(data) || !data.results) throw new Error(TASK_CHECKPOINT_UNAVAILABLE);
       if (!this.persistedResults && !this.queuedResults) {

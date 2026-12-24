@@ -1,3 +1,4 @@
+import { stateIs } from '../../../shared/task-state.js';
 import { answerMarkdown } from '../../../shared/answer-cards.js';
 import type { PageContext } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
@@ -212,8 +213,8 @@ export function installReading(deps: Dependencies) {
 
     if (!turn.answer.trim() && run?.text.trim()) turn.answer = answerMarkdown(run.text).slice(0, READING_ANSWER_LIMIT);
 
-    if (view.state === 'aborted') turn.state = 'stopped';
-    else if (view.state === 'error' || !turn.answer.trim()) Object.assign(turn, {state: 'error', error: '助手没做完。点「继续聊天」在侧栏看过程。'});
+    if (view.state === 'cancelled') turn.state = 'stopped';
+    else if (view.state === 'failed' || !turn.answer.trim()) Object.assign(turn, {state: 'error', error: '助手没做完。点「继续聊天」在侧栏看过程。'});
     else turn.state = 'done';
     publish(record);
   };
@@ -572,7 +573,7 @@ export function installReading(deps: Dependencies) {
 
       if (view.state === 'running') { run.sawRun = true; turn.step = stepOf(view); publish(record); }
       else if (view.state === 'paused') { turn.step = '页面现在归你，操作完在侧栏点「交还」'; publish(record); }
-      else if (run.sawRun && ['idle', 'aborted', 'error', 'interrupted'].includes(view.state)) run.settle = setTimeout(() => finishAgent(record, view), SETTLE_MS);
+      else if (run.sawRun && stateIs(view.state, 'idle', 'cancelled', 'failed', 'interrupted')) run.settle = setTimeout(() => finishAgent(record, view), SETTLE_MS);
     },
     disconnected() {
       void ready.then(() => { for (const r of records.values()) if (readingBusy(r)) { Object.assign(r.turns.at(-1)!, {state: 'error', error: '连接中断，已保留回答。恢复连接后可以重试。'}); publish(r); } });

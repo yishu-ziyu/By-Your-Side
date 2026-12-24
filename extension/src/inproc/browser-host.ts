@@ -434,7 +434,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
   function sameErrorTask(conversationId: string | undefined, runId: string | undefined): boolean {
     const task = activeCore()?.conversations.getTaskProgress(conversationId ?? "default");
-    return !!runId && task?.runId === runId && task.state === "error";
+    return !!runId && task?.runId === runId && task.state === "failed";
   }
 
   function readConnectionMap(value: unknown): Record<string, InprocModelConfig> {

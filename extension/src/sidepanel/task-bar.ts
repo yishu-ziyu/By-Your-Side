@@ -7,8 +7,8 @@ export function stateHeadline(state: TaskView["state"], resumable?: boolean): st
     case "running": return "正在做";
     case "paused": return "已暂停 · 页面归你";
     case "interrupted": return resumable === false ? "已中断 · 没有可恢复的依据" : "已中断 · 可继续";
-    case "aborted": return "已中止";
-    case "error": return "出错";
+    case "cancelled": return "已中止";
+    case "failed": return "出错";
     case "idle": return "本轮已结束";
     default: return "";
   }
@@ -62,7 +62,7 @@ function controlCopy(control: ControlState, state: TaskView["state"] | null, now
     return { phase: "unconfirmed", tone: "fail", retry: "takeover", text: `接管未生效：${clip(control.takeover.failReason, 40)}` };
   }
 
-  if (control.takeover.pending && state !== "paused" && state !== "idle" && state !== "aborted") {
+  if (control.takeover.pending && state !== "paused" && state !== "idle" && state !== "cancelled") {
     const waited = control.takeover.since != null ? now - control.takeover.since : 0;
 
     return waited > CONTROL_PENDING_TIMEOUT_MS

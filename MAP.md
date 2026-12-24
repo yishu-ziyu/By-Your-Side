@@ -42,15 +42,20 @@ flowchart TD
 
 ## “任务”的五份数据
 
-同一件事在五处各存一份，用途不同，状态的叫法也不同。改状态前先确认动的是哪一份。
+同一件事在五处各存一份，用途不同。状态词都定义在 `shared/task-state.ts`，几份之间怎么换算也只写在那里；要加状态或改换算，只改这一处。
 
-| 数据 | 用途 | 位置 | “停下”叫什么 |
-| --- | --- | --- | --- |
-| `TaskProgressSnapshot` | 正在跑的这一轮 | `shared/voice.ts` | `aborted` |
-| `TaskView` | 给界面看的摘要，由上一份算出 | `shared/task-view.ts` | `aborted` |
-| `TaskRecord` | 跨对话的任务目录 | `shared/task-record.ts` | `cancelled` |
-| `QueuedTask` | 排队等着跑的任务 | `agent/src/task-queue.ts` | `cancelled` |
-| `TaskHistoryEntry` | 做完后留给记忆用 | `shared/task-history.ts` | `stopped` |
+| 数据 | 用途 | 位置 | 用户停下 | 出错 |
+| --- | --- | --- | --- | --- |
+| `TaskProgressSnapshot` | 正在跑的这一轮 | `shared/voice.ts` | `cancelled` | `failed` |
+| `TaskView` | 给界面看的摘要，由上一份算出 | `shared/task-view.ts` | `cancelled` | `failed` |
+| `TaskRecord` | 跨对话的任务目录 | `shared/task-record.ts` | `cancelled` | `failed` |
+| `QueuedTask` | 排队等着跑的任务 | `agent/src/task-queue.ts` | `cancelled` | `failed` |
+| `TaskHistoryEntry` | 做完后留给记忆用的结果 | `shared/task-history.ts` | `stopped` | `error` |
+
+- `idle` 只说明这一轮停下来了，不等于做完；做没做完看答后核对和未完成项。
+- 最后一份是“结果”，不是“状态”。它的词写在用户的记忆和导出的备份里，还参与记忆去重，所以保留原词。
+- 对话存档里仍写旧词 `aborted` / `error`，读写时由 `fromStoredState` / `toStoredState` 换算。不要改存档里的词，否则退回旧版时对话会打不开。
+- 给用户看的文字统一说“中止”。
 
 任务进度和回答的格式写在 `shared/voice.ts` 是历史原因，打字聊天也用它们。
 
