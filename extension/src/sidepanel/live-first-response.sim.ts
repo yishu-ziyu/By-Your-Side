@@ -15,3 +15,24 @@ test('GPT-Live 不把通道就绪当作已经收到麦克风声音',()=>{
   const {client,states,marks}=probe();
   try { assert.notEqual(states.at(-1),'已连接，可以说了');assert.ok(marks.includes('live_open')); } finally {client.stop()}
 });
+
+test('GPT-Live 收到无流标记的音轨时仍接入播放器', async t=>{
+  let pc:any,received:unknown;
+  const track={kind:'audio'};
+  class Stream { constructor(public tracks:unknown[]){} getAudioTracks(){return this.tracks} }
+  class Peer {constructor(){pc=this} createDataChannel(){return {}} addTrack(){} createOffer(){return new Promise(()=>{})} close(){} }
+  const node={connect(){},disconnect(){}};
+  const ctx={createGain:()=>node,createAnalyser:()=>node,createMediaStreamSource(s:unknown){received=s;return node}};
+  for(const [key,value] of Object.entries({RTCPeerConnection:Peer,MediaStream:Stream,Audio:class {play(){return Promise.resolve()}}})){
+    const prev=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>{if(prev)Object.defineProperty(globalThis,key,prev);else Reflect.deleteProperty(globalThis,key)});
+  }
+  const client=new VoiceClient(()=>true,()=>{},()=>{});
+  Object.assign(client,{context:ctx,stream:{getTracks:()=>[]},voiceModel:'gpt-live-1-codex',id:'test'});
+  try {
+    void (client as any).connectLive('test',{});
+    pc.ontrack({track,streams:[]});
+    assert.deepEqual(received,new Stream([track]));
+  } finally {Object.assign(client,{context:null});client.stop()}
+});
