@@ -1,5 +1,5 @@
 import { createElement as icon, Check } from "lucide";
-import { DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, MINIMAX_CONNECTION_NOTES, readMiniMaxConnection, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
+import { chooseMiniMaxDictation, DICTATION_CONFIG_KEY, DICTATION_KEY_PREFIX, DICTATION_PROVIDERS, MINIMAX_CONNECTION_NOTES, readMiniMaxConnection, readVoiceDictationKey, type DictationProvider } from "../shared/dictation-config.js";
 import { openRealtimeDictation } from "../shared/dictation-realtime.js";
 import { dictationWav, transcribeDictation } from "../shared/dictation-service.js";
 import { plainError } from "../../../shared/user-facing.js";
@@ -159,7 +159,9 @@ export function mountDictationSetup(host: DictationSetupHost) {
   const openSheet = async (initial: SetupProvider, opener: HTMLElement | null): Promise<void> => {
     host.app.querySelector("#key-sheet:not(.is-open)")?.remove();
     if (sheetEl || host.app.querySelector("#key-sheet")) return;
-    const [voice, minimax] = await Promise.all([readVoiceDictationKey().catch(() => ({ key: "" })), readMiniMaxConnection().catch(() => ({ state: "missing" as const, key: "" }))]);
+    const readMiniMax = () => readMiniMaxConnection().catch(() => ({ state: "missing" as const, key: "" }));
+    const [voice, connected] = await Promise.all([readVoiceDictationKey().catch(() => ({ key: "" })), readMiniMax()]);
+    let minimax = connected;
     if (sheetEl || host.app.querySelector("#key-sheet")) return;
     const voiceKey = voice.key.trim();
     let selected: SetupProvider = initial;
@@ -288,6 +290,14 @@ export function mountDictationSetup(host: DictationSetupHost) {
       render();
     };
 
+    const askAgain = (current: typeof minimax): void => {
+      minimax = current;
+      request = null;
+      phase = "idle";
+      render();
+      setStatus(current.key ? "MiniMax 连接刚才换过，还没有启用。要用现在的连接，请再点一次「测试并启用」。" : "MiniMax 连接现在不能用，还没有启用。重新连接，或选其他服务。", "err");
+    };
+
     const submit = async (): Promise<void> => {
       if (busy() || sheetEl !== sheet) return;
       const id = selected;
@@ -306,6 +316,11 @@ export function mountDictationSetup(host: DictationSetupHost) {
       setStatus("正在测试连接…");
       const controller = new AbortController();
       request = controller;
+      if (id === "minimax-cn") {
+        const current = await readMiniMax();
+        if (mine !== seq || sheetEl !== sheet) return;
+        if (current.key !== key) { askAgain(current); return; }
+      }
       try {
         if (id === "stepfun-realtime") {
           const connection = await openRealtimeDictation(key, controller.signal, () => {}, () => {});
@@ -325,9 +340,14 @@ export function mountDictationSetup(host: DictationSetupHost) {
       if (mine !== seq || sheetEl !== sheet) return;
       if (request === controller) request = null;
       const values: Record<string, unknown> = { [DICTATION_CONFIG_KEY]: { provider: id, keySource: id === "stepfun-realtime" && useShared ? "voice" : "own" } };
-      if (id !== "minimax-cn" && !(id === "stepfun-realtime" && useShared)) values[`${DICTATION_KEY_PREFIX}${id}`] = key;
+      if (!(id === "stepfun-realtime" && useShared)) values[`${DICTATION_KEY_PREFIX}${id}`] = key;
       try {
-        await chrome.storage.local.set(values);
+        if (id !== "minimax-cn") await chrome.storage.local.set(values);
+        else if (!await chooseMiniMaxDictation(key)) {
+          const current = await readMiniMax();
+          if (mine === seq && sheetEl === sheet) askAgain(current);
+          return;
+        }
       } catch {
         if (mine !== seq || sheetEl !== sheet) return;
         phase = "idle";

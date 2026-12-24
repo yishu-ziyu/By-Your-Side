@@ -1,4 +1,5 @@
 import { INPROC_VOICE_KEY, INPROC_CREDENTIAL_PREFIX, pickCredentials, resolveVoiceKey } from "../inproc/shared.js";
+import { withModelSettings } from "./connections.js";
 import { isSubscriptionKey } from "./ptt.js";
 
 export const DICTATION_CONFIG_KEY = "dictation_config";
@@ -39,6 +40,13 @@ export async function readMiniMaxConnection(): Promise<{ state: MiniMaxConnectio
   const key = credential?.type === "api_key" ? credential.key?.trim() ?? "" : "";
   if (!key) return { state: "missing", key: "" };
   return isSubscriptionKey(key) ? { state: "plan", key } : { state: "not_plan", key: "" };
+}
+export function chooseMiniMaxDictation(testedKey: string): Promise<boolean> {
+  return withModelSettings(async () => {
+    if ((await readMiniMaxConnection()).key !== testedKey) return false;
+    await chrome.storage.local.set({ [DICTATION_CONFIG_KEY]: { provider: "minimax-cn", keySource: "own" } });
+    return true;
+  });
 }
 export async function readDictationSettings(): Promise<{ provider: DictationProvider; key: string; keySource: DictationKeySource }> {
   const stored = await chrome.storage.local.get([DICTATION_CONFIG_KEY, `${DICTATION_KEY_PREFIX}stepfun-realtime`, `${DICTATION_KEY_PREFIX}stepfun`, `${DICTATION_KEY_PREFIX}siliconflow`]);

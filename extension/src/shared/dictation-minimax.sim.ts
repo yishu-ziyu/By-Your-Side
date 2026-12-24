@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { DICTATION_CONFIG_KEY, readDictationSettings, readMiniMaxConnection } from "./dictation-config.js";
+import { chooseMiniMaxDictation, DICTATION_CONFIG_KEY, readDictationSettings, readMiniMaxConnection } from "./dictation-config.js";
+import { withModelSettings } from "./connections.js";
 import { dictationWav, transcribeDictation } from "./dictation-service.js";
 
 const PLAN_KEY = "sk-cp-fixture-not-real";
 const chosen = { [DICTATION_CONFIG_KEY]: { provider: "minimax-cn", keySource: "own" } };
 const connected = (key: string, provider = "minimax-cn") => ({ [`inproc_cred:${provider}`]: { type: "api_key", key } });
 let stored: Record<string, unknown> = {};
+let lastLock: Promise<unknown> = Promise.resolve();
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "sim", locks: { request: (_name: string, run: () => Promise<unknown>) => (lastLock = lastLock.then(run)) } } });
 
 beforeEach(() => {
   stored = {};
-  Object.assign(globalThis, { chrome: { storage: { local: { get: async (keys: string | string[]) => Object.fromEntries([keys].flat().filter((key) => key in stored).map((key) => [key, stored[key]])) } } } });
+  Object.assign(globalThis, { chrome: { storage: { local: { set: async (values: Record<string, unknown>) => { Object.assign(stored, values); }, get: async (keys: string | string[]) => Object.fromEntries([keys].flat().filter((key) => key in stored).map((key) => [key, stored[key]])) } } } });
 });
 
 test("the connected plan key is used as it is now, without a second copy", async () => {
@@ -36,6 +39,33 @@ test("losing the connection keeps the choice, and connecting alone chooses nothi
   assert.equal((await readDictationSettings()).provider, "chrome");
   stored = { ...stored, [DICTATION_CONFIG_KEY]: { provider: "siliconflow", keySource: "own" }, "dictation_key:siliconflow": "fixture-other" };
   assert.deepEqual(await readDictationSettings(), { provider: "siliconflow", keySource: "own", key: "fixture-other" });
+});
+
+test("only the connection that was tested can be switched on", async () => {
+  stored = connected(PLAN_KEY);
+  assert.equal(await chooseMiniMaxDictation(PLAN_KEY), true);
+  assert.equal((await readDictationSettings()).provider, "minimax-cn");
+
+  for (const now of [connected(`${PLAN_KEY}-other`), connected("sk-api-fixture-not-real"), {}]) {
+    stored = { ...now };
+    assert.equal(await chooseMiniMaxDictation(PLAN_KEY), false);
+    assert.deepEqual(stored, now);
+  }
+});
+
+test("a change of connection already under way is waited for before switching on", async () => {
+  stored = connected(PLAN_KEY);
+  let finish: () => void = () => {};
+  const changing = withModelSettings(async () => {
+    await new Promise<void>((done) => { finish = done; });
+    stored = connected(`${PLAN_KEY}-other`);
+  });
+  const choosing = chooseMiniMaxDictation(PLAN_KEY);
+  await new Promise((done) => setImmediate(done));
+  finish();
+  await changing;
+  assert.equal(await choosing, false);
+  assert.equal(stored[DICTATION_CONFIG_KEY], undefined);
 });
 
 async function answering<T>(status: number, body: unknown, run: (seen: Request[]) => Promise<T>): Promise<T> {
