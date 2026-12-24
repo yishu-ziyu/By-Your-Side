@@ -1,4 +1,5 @@
 import {GPT_LIVE_MODEL,isVoiceDiagRecord,VOICE_DIAG_TEXT_MAX,type VoiceTimingPoint,type VoiceClientMessage,type VoiceCommand,type VoiceServerMessage,type VoiceEvent,type VoiceInputContext,type VoiceDiagRecord,type StepVoice,type VoicePersona,DEFAULT_VOICE_PERSONA} from '../../../shared/voice.js';
+import { LiveFirstResponse } from './live-first-response.js';
 import { VoicePlayer } from './voice-player.js';
 import { pcmBase64 } from './voice-signal.js';
 import type { VoiceDiagnosticLog, VoiceDiagTrack } from './voice-diagnostic.js';
@@ -113,6 +114,7 @@ export class VoiceClient {
   voice: StepVoice | undefined;
   persona: VoicePersona = DEFAULT_VOICE_PERSONA;
   voiceModel: unknown;
+  private firstResponse: LiveFirstResponse | null = null;
   private live: LiveCall | null = null;
   private analyser: AnalyserNode | null = null;
   private inputLevel = 0;
@@ -371,8 +373,10 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
     this.live = live;
     live.bargeTimer = setInterval(() => this.watchLiveBargeIn(live), 20);
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
-    pc.ontrack = ({ streams: [remote] }) => {
-      if (!remote || this.live !== live) return;
+    pc.ontrack = ({ streams, track }) => {
+      if (this.live !== live || track.kind !== 'audio') return;
+      const remote = streams[0] ?? new MediaStream([track]);
+      this.mark('live_track');
       sink.srcObject = remote; void sink.play().catch(() => {});
       live.remoteTrack = remote.getAudioTracks()[0] ?? null;
       const source = context.createMediaStreamSource(remote);
@@ -387,7 +391,12 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
     dc.onmessage = ({ data }) => {
       const event = parseLiveEvent(String(data));
 
-      if (event) this.onLiveEvent(live, event);
+      if (!event || this.live !== live) return;
+      if (event.type === 'session.closed') { this.fail('GPT-Live 已结束通话，请重试。'); return; }
+      if (event.type === 'session.started') this.mark('live_session');
+      if (event.type === 'session.input_transcript.delta' && !live.userAt) { live.userAt = Date.now(); this.mark('live_input'); }
+      if (event.type === 'input_transcript.added' && !live.userAt) this.mark('live_input');
+      this.onLiveEvent(live, event);
     };
 
     try {
@@ -639,13 +648,15 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
       this.diagnostic?.('local_barge_in_cleared', { turn: this.turn });
     }
 
+    const level = rms(live.mic);
+    this.firstResponse?.observe(Date.now(), level, Boolean(live.audibleAt || live.assistantAt || live.delegated.size), live.pc);
+    if (this.live !== live) return;
     if (live.muted || Date.now() - live.audibleAt > LIVE_AUDIBLE_HOLD_MS) {
       this.loudFrames = 0;
 
       return;
     }
 
-    const level = rms(live.mic);
     this.loudFrames = level > BARGE_IN_RMS ? this.loudFrames + 1 : Math.max(0, this.loudFrames - 1);
 
     if (this.loudFrames < BARGE_IN_FRAMES) return;
@@ -674,6 +685,7 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
 
     if (!live) return;
     this.live = null;
+    this.firstResponse = null;
     live.unwatchPage?.();
     live.dc.onmessage = null; live.dc.onclose = null; live.pc.ontrack = null; live.pc.onconnectionstatechange = null;
     live.pc.close();
@@ -1122,7 +1134,12 @@ return;}
 
     if(this.recoveryTimer){clearTimeout(this.recoveryTimer);this.recoveryTimer=null;}
 
-    if(!this.speaking&&this.phase!=='speaking')this.setPhase('listening',this.sayAgainAfterRecovery?'刚才语音服务没有响应，请再说一遍':e.detail);
+    const live = this.live;
+    if (live && !this.firstResponse) {
+      this.firstResponse = new LiveFirstResponse(Date.now(), point => { if (this.live === live) this.mark(point); },
+        text => { if (this.phase === 'listening') this.setPhase('listening', text); });
+    }
+    if(!this.speaking&&this.phase!=='speaking')this.setPhase('listening',this.sayAgainAfterRecovery?'刚才语音服务没有响应，请再说一遍':live?'请说话':e.detail);
 
     this.sayAgainAfterRecovery=false;
     this.diagnostic?.('voice_recovered', { turn: this.turn, attempt: this.recoveryAttempts, at: performance.now() });

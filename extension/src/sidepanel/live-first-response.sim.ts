@@ -36,3 +36,34 @@ test('GPT-Live 收到无流标记的音轨时仍接入播放器', async t=>{
     assert.deepEqual(received,new Stream([track]));
   } finally {Object.assign(client,{context:null});client.stop()}
 });
+
+import {LiveFirstResponse} from './live-first-response.js';
+
+function meter(){
+  const states:string[]=[], marks:string[]=[];
+  const first=new LiveFirstResponse(0,point=>marks.push(point),text=>states.push(text));
+  const observe=async (time:number,volume:number,packets:number,reply=false)=>{
+    const peer={getStats:async()=>[{type:'outbound-rtp',kind:'audio',packetsSent:packets}]};
+    first.observe(time,volume,reply,peer);
+    await Promise.resolve();await Promise.resolve();
+  };
+  return {states,marks,observe};
+}
+
+test('静音包不能证明收到了人声；开口后能区分没有上传、没有回应、迟到的回复',async()=>{
+  for(const sent of [true,false]){
+    const {marks,states,observe}=meter();
+    await observe(0,0,0);await observe(6100,0,40);
+    assert.deepEqual(marks,['live_open','live_no_signal']);
+    for(let i=0;i<12;i++)await observe(6200+20*i,.02,40);
+    await observe(7300,0,sent?60:40);await observe(16000,0,sent?60:40);
+    assert.equal(marks.includes('live_uplink'),sent); assert.equal(marks.at(-1),'live_unanswered');
+    assert.match(states.at(-1)!,sent?/尚未收到回复/:/未确认发出/);
+    await observe(17500,0,61,true);assert.equal(marks.at(-1),'live_response');
+  }
+});
+
+test('正常收到回应，不再弹首轮提示',async()=>{
+  const {marks,observe}=meter();await observe(0,0,0);await observe(400,.1,4,true);await observe(20000,0,60);
+  assert.deepEqual(marks,['live_open','live_response']);
+});

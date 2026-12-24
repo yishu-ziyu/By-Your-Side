@@ -249,7 +249,7 @@ export type VoiceCommand =
   | { kind: "delegation"; delegationId: string; text: string; userTurnId?: string }
   | { kind: "timing"; point: VoiceTimingPoint; at: number; turn?: number; key?: string; ref?: string };
 
-export const VOICE_TIMING_POINTS = ["user_done", "remote_audio", "delegation", "result_sent", "result_audio", "panel_audio", "result_resent", "result_unvoiced"] as const;
+export const VOICE_TIMING_POINTS = ["user_done", "remote_audio", "delegation", "result_sent", "result_audio", "panel_audio", "live_open", "live_mic", "live_uplink", "live_no_signal", "live_response", "live_unanswered", "live_input", "live_session", "live_track", "result_resent", "result_unvoiced"] as const;
 
 export type VoiceTimingPoint = typeof VOICE_TIMING_POINTS[number];
 
