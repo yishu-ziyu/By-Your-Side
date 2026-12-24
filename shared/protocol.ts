@@ -262,7 +262,7 @@ export type TeamMemberHandback =
 
 export type ToolExecutionFact = "not_executed" | "unknown" | "executed";
 
-const HELD_REASONS = ["pay", "declined", "repeat", "busy", "stopped", "left", "timeout", "send_changed", "send_unverified", "guide_stopped", "guide_left", "guide_no_change", "guide_timeout"] as const;
+const HELD_REASONS = ["pay", "declined", "commit_declined", "commit_stopped", "commit_left", "commit_timeout", "repeat", "busy", "stopped", "left", "timeout", "send_changed", "send_unverified", "guide_stopped", "guide_left", "guide_no_change", "guide_timeout"] as const;
 export type HeldReason = typeof HELD_REASONS[number];
 
 export function isHeldReason(v: unknown): v is HeldReason {
@@ -362,7 +362,7 @@ export interface SendConfirmView {
   route?: "click" | "script" | "enter" | "request";
   outcome?: SendConfirmOutcome;
   clicked?: "yes" | "no" | "unknown" | "changed" | "unverified";
-  kind?: "search" | "send" | "request" | "network";
+  kind?: "search" | "send" | "request" | "network" | "submit" | "delete";
   query?: string;
   path?: string;
   method?: string;

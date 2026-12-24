@@ -345,6 +345,7 @@ const skillPackages = installSkillPackages({ conversationForWindow, send: messag
 const transport = new Uplink({
  onServerMessage(msg) {
    connector.receive(msg);
+   if (msg.type === "conversation_created" && msg.requestId) queueMicrotask(() => openingConversations.get(msg.requestId)?.(msg.conversation.id));
 
    if (skillPackages.receive(msg)) return;
 
@@ -443,7 +444,33 @@ const reading = installReading({
   stopTask: id => controller(id).stop(),
 });
 
+const CONVERSATION_OPEN_MS = 10_000;
+const openingConversations = new Map<string, (id: string | null) => void>();
+
+function openConversation(windowId: number): Promise<string | null> {
+  const requestId = `page-point-${crypto.randomUUID()}`;
+
+  return new Promise<string | null>(resolve => {
+    const timer = setTimeout(() => done(null), CONVERSATION_OPEN_MS);
+    const done = (id: string | null) => {
+      if (!openingConversations.delete(requestId)) return;
+      clearTimeout(timer);
+      if (id) {
+        const port = panelForWindow(windowId);
+        if (port) selectInPanel(port, id);
+        else followFocused(id);
+        broadcastConversations();
+      }
+      resolve(id);
+    };
+    openingConversations.set(requestId, done);
+    if (!transport.sendClientMessage({ type: "conversation_create", requestId })) done(null);
+  });
+}
+
 const pagePoint = installPagePoint({
+  heldByUser: async id => { const c = controller(id); await c.ready; return c.isUserHeld(LEAD_SESSION_ID); },
+  openConversation,
   send: message => transport.sendClientMessage(message),
   conversationForWindow,
   act: (id, text, context, attachments) => controller(id).spoken(text, context, undefined, true, attachments),
@@ -2377,7 +2404,9 @@ async function executeToolCall(
     const bound = await workingTabForKey(key(sid)).catch(() => null);
     setConversationRunActivity(conversationId, runId, bound ?? (typeof params.tabId === "number" ? params.tabId : undefined));
   }
-  const programExpired = () => !!programId && programDeadlineExpired(programDeadline, Date.now());
+  let userWaitFrom = 0, userWaited = 0;
+  // WHY: the program's own clock stops while the user decides; counting that time here cancelled the card after 60 s although it promises two minutes.
+  const programExpired = () => !!programId && !userWaitFrom && programDeadlineExpired(programDeadline === undefined ? undefined : programDeadline + userWaited, Date.now());
   let operationGeneration: number | undefined;
 
   const checkIdentity=()=>{
@@ -2491,7 +2520,10 @@ async function executeToolCall(
 
         return gate.gen !== operationGeneration || gate.isSessionBlocked(sid);
       },
-      waiting: (on, guide, send) => { uplink.sendClientMessage({ type: "tool_waiting_user", id, waiting: on, ...(guide ? { guide } : {}), ...(send ? { send } : {}) }); },
+      waiting: (on, guide, send) => {
+        if (on) userWaitFrom ||= Date.now();
+        else if (userWaitFrom) { userWaited += Date.now() - userWaitFrom; userWaitFrom = 0; }
+        uplink.sendClientMessage({ type: "tool_waiting_user", id, waiting: on, ...(guide ? { guide } : {}), ...(send ? { send } : {}) }); },
     };
 
     const execute = async () => {

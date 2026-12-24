@@ -28,12 +28,14 @@ import { cursorContext } from "../cursor-context.js";
 import { withIsolatedReadContext } from "../isolated-read-context.js";
 import { oneLine } from "../util.js";
 import { isPayLabel, isSendLabel, resolveImplicitMarkActions, sendLabelKind } from "../../shared/mark-actions.js";
-import { confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
+import { confirmCommit, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
 import { stopBeforePay } from "../pay-stop.js";
 import { getMarkMotion } from "../mark-motion.js";
 import { parseExecutionKey } from "../tab-bindings.js";
 import { beginEffect, beginWatch, collectEffect, endWatch, pageChangesAfter, watchChangesAfter } from "./effect.js";
 import { waitForQuietDom } from "./page-readiness.js";
+import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "../../shared/commit-label.js";
+import { commitContextInPage, enterCommitButtonInPage } from "./commit-context.js";
 import { enterSendButtonInPage, enterSendRectInPage, enterWouldSendInPage, keyPayCandidatesInPage } from "./enter-send-in-page.js";
 import { regrade, submitProbeInPage, typeIntoField, typingWritten, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
@@ -258,6 +260,32 @@ async function readSendDetails(tabId: number, x: number, y: number): Promise<Sen
     const binding = draft.binding === "unavailable" ? "unavailable" : await sendFingerprint(`${target}\0${draft.binding}\0${v.recipient ?? ""}`);
     return { ...draft, binding, ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect ? { rect: v.rect } : {}), route: "click" };
   } catch { return { ...draft, binding: "unavailable", route: "click" }; }
+}
+
+const ANY_PLACE: ButtonPlace = { submits: true, search: false, dialog: false, link: false };
+
+async function commitAt(tabId: number, x: number, y: number, buttons: readonly string[], frame?: boolean): Promise<{ kind: CommitKind; label: string; dialog: boolean } | null> {
+  if (!commitOf(buttons, ANY_PLACE)) return null;
+  if (frame) { const hit = commitOf(buttons); return hit && { ...hit, dialog: false }; }
+  const expression = `(() => { let el = document.elementFromPoint(${x}, ${y}); while (el?.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(${x}, ${y}); if (!inner || inner === el) break; el = inner; } return el ? (${buttonPlaceInPage.toString()})(el) : null; })()`;
+  const place = await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: ButtonPlace | null } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })).then(read => read.result?.value ?? undefined, () => undefined);
+  const hit = commitOf(buttons, place);
+
+  return hit && { ...hit, dialog: place?.dialog === true };
+}
+
+async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind, route: "click" | "enter"): Promise<SendDetails> {
+  try {
+    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)})`;
+    const [read, target] = await Promise.all([
+      withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: ReturnType<typeof commitContextInPage> } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })),
+      sendTargetIdentity(tabId, x, y),
+    ]);
+    const found = read.result?.value;
+    if (!found || target === null) return { binding: "unavailable", route, kind };
+
+    return { binding: await sendFingerprint(`${target}\0${found.values}`), rect: found.rect, route, kind, ...(found.content ? { content: found.content } : {}) };
+  } catch { return { binding: "unavailable", route, kind }; }
 }
 
 async function sendTargetIdentity(tabId: number, x: number, y: number): Promise<number | null> {
@@ -1162,6 +1190,10 @@ async function assertPointerTargetsSafeBeforePress(
   const pay = current.buttons.find(isPayLabel);
   if (pay) await stopBeforePay(tabId, pay, x, y);
 
+  if (!options.sendConfirmed && options.sendGuard && await commitAt(tabId, x, y, current.buttons, current.frame)) {
+    throw prePressNotExecuted("操作目标已变为提交或删除按钮，未点击；请重新查看页面。");
+  }
+
   if (options.sendConfirmed || !current.buttons.some(isSendLabel)) return;
 
   if (!options.allowSendButton) {
@@ -1859,7 +1891,24 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       return readSendDetails(tabId, x, y);
     }).finally(() => { asking = false; });
   };
-  let sendConfirmed = await confirmSendHere(sendName);
+  const confirmCommitHere = async (names: readonly string[]): Promise<boolean> => {
+    if (!sendGuard) return false;
+    const commit = await commitAt(tabId, x, y, names, frame);
+
+    if (!commit) return false;
+    if ((params.clickCount ?? 1) > 1) throw notExecuted(new Error(`「${commit.label}」不能连点：一次确认只能做一次。这次没有点；请用 click 工具单击（不带 clickCount）。`));
+    const pressed = await sendTargetIdentity(tabId, x, y);
+    let asking = true;
+
+    return confirmCommit(tabId, commit.kind, commit.label, commit.dialog, sendGuard, async () => {
+      if (target && asking) [x, y] = (await resolvePointerTarget(tabId, params, beforeDispatch)).point;
+      if (pressed === null || await sendTargetIdentity(tabId, x, y) !== pressed) return { binding: "unavailable", route: "click", kind: commit.kind };
+
+      return readCommitDetails(tabId, x, y, commit.kind, "click");
+    }).finally(() => { asking = false; });
+  };
+  const confirmHere = async (label: string, names: readonly string[]) => await confirmSendHere(label) || await confirmCommitHere(names);
+  let sendConfirmed = await confirmHere(sendName, buttons);
   clock.mark("sendConfirm");
 
   if (!target) {
@@ -1915,7 +1964,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         const finalName = finalButtons.find(isSendLabel) ?? "";
 
         if (finalName && clickCount > 1) throw notExecuted(new Error(SEND_MULTI_CLICK));
-        sendConfirmed = await confirmSendHere(finalName);
+        sendConfirmed = await confirmHere(finalName, finalButtons);
       }
 
       await beforeDispatch?.();
@@ -2143,6 +2192,10 @@ async function doubleClickTarget(params: ClickParams, sessionId: string, beforeD
   const payName = buttons.find(isPayLabel);
 
   if (payName) await stopBeforePay(tabId, payName, point[0], point[1]);
+
+  const commit = await commitAt(tabId, point![0], point![1], buttons, frame);
+
+  if (commit) throw notExecuted(new Error(`「${commit.label}」不能双击：双击不会先问用户。这次没有点；请用 click 工具单击，扩展会先问用户。`));
 
   if (buttons.some(isSendLabel)) throw notExecuted(new Error("「发送」按钮不能双击：双击可能发出两次，也不会先问用户。这次没有点；要发送请用 click 工具单击，扩展会先在网页上问用户。"));
 
@@ -2495,6 +2548,9 @@ async function submitAfterFill(params: { target: string; tabId?: number }, sessi
     const risky = probe.labels.find(label => isSendLabel(label) || isPayLabel(label));
 
     if (risky) return { refused: `这个框旁边有「${risky.slice(0, 12)}」，回车可能直接发出去或付款：已填好，没有回车。要做这一步请点那个按钮，会先问用户。` };
+    const commit = await keyCommit(tabId, false).catch(() => null);
+
+    if (commit) return { refused: `回车会触发「${commit.label.slice(0, 12)}」：已填好，没有回车。要做这一步请点那个按钮，会先问用户。` };
     let pressed: Awaited<ReturnType<typeof pressKey>>;
 
     try {
@@ -2984,6 +3040,30 @@ async function readEnterSendDetails(tabId: number, contextId: number): Promise<S
   } catch { return { binding: "unavailable", route: "enter" }; }
 }
 
+async function locateKeyButton(tabId: number, space: boolean): Promise<{ x: number; y: number } | null> {
+  return (await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: { x: number; y: number } | null } }>(tabId, "Runtime.evaluate", { expression: `(${enterCommitButtonInPage.toString()})(${space})`, contextId, returnByValue: true }))).result?.value ?? null;
+}
+
+async function keyCommit(tabId: number, space: boolean): ReturnType<typeof commitAt> {
+  const at = await locateKeyButton(tabId, space);
+
+  return at && commitAt(tabId, at.x, at.y, (await sendNamesAt(tabId, at.x, at.y)).buttons);
+}
+
+async function confirmKeyCommit(tabId: number, space: boolean, sendGuard: SendGuard): Promise<boolean> {
+  const commit = await keyCommit(tabId, space).catch(() => null);
+
+  if (!commit) return false;
+  const confirmed = await confirmCommit(tabId, commit.kind, commit.label, commit.dialog, sendGuard, async () => {
+    const now = await locateKeyButton(tabId, space).catch(() => null);
+
+    return now ? readCommitDetails(tabId, now.x, now.y, commit.kind, "enter") : { binding: "unavailable", route: "enter", kind: commit.kind };
+  });
+  if (confirmed) await recheckConfirmedSend(sendGuard);
+
+  return confirmed;
+}
+
 export async function pressKeyGuarded(params: { key: string; tabId?: number }, sessionId: string, sendGuard: SendGuard, beforeDispatch?: DispatchGuard | GuardPair) {
   const info = resolveKey(params.key);
   const tab = await resolveWorkingTab(params.tabId, sessionId);
@@ -3025,6 +3105,7 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
       }
     }
   }
+  if (info && !confirmed && tab.id != null && ((info.key === "Enter" && !shift) || info.key === " ")) confirmed = await confirmKeyCommit(tab.id, info.key === " ", sendGuard);
   const result = await pressKey(params, sessionId, beforeDispatch);
 
   return Object.assign(result, confirmed ? { sendConfirmed: true as const } : {}) as typeof result & { sendConfirmed?: true };

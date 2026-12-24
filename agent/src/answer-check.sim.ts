@@ -16,12 +16,14 @@ const page = (text: string, url = URL_A) => ({ text, url, title: "商品" });
 const missing = { status: "continue", remaining: "补上运费", finding: "没写运费", correction: "补上运费", verificationSubject: "answer", evidence: REPLY };
 const wrongPrice = { status: "continue", remaining: "价格不对", finding: "页面不是 12 元", correction: "改", verificationSubject: "page", evidence: "价格 13 元", verificationTargets: [{ target: "@1" }] };
 
-interface Options { reply?: string; hold?: boolean; checks: object[]; pages?: object[]; onModel?: (state: { epoch: number }) => void; repairFails?: boolean }
+interface Options { reply?: string; hold?: boolean; checks: object[]; pages?: object[]; onModel?: (state: { epoch: number }) => void; repairFails?: boolean; declined?: boolean }
 
 async function runCheck(options: Options) {
   const events: AgentUiEvent[] = [], prompts: string[] = [], checked: string[] = [];
   const state = { epoch: 1, finished: 0, delivered: false };
   const checks = [...options.checks], pages = [...options.pages ?? [page("[ref=1] 价格 12 元")]];
+  const ledger = new GoalLedger();
+  if (options.declined !== undefined) ledger.recordAnswer(options.declined);
   const gate = new AnswerGate(event => { events.push(event); });
 
   const models = { fastModel: () => model, completeSimple: async (_model: unknown, context: { systemPrompt?: string; messages: unknown[] }) => {
@@ -40,7 +42,7 @@ async function runCheck(options: Options) {
     gate,
     run: { id: () => "run-1", epoch: () => state.epoch, goal: () => "查价格", requestStartedAt: () => 0, snapshot: () => snapshot, streaming: () => false, stoppedByUser: () => false, userHasPage: () => false, userTookOver: () => false, progress: () => null },
     output: { emit: event => { events.push(event); }, running: () => {}, emitHeld: event => { events.push(event); }, delivered: () => state.delivered, markDelivered: () => { state.delivered = true; }, deliverText: text => { events.push({ kind: "notice", message: text }); }, deliverUnsentText: () => {} },
-    evidence: { ledger: new GoalLedger(), sources: new Map(), files: () => [], copyScope: () => "s", copies: async () => ({ checks: [], unavailable: false }) },
+    evidence: { ledger, sources: new Map(), files: () => [], copyScope: () => "s", copies: async () => ({ checks: [], unavailable: false }) },
     page: () => ({ tab: () => 7, call: async name => { const view = pages.length > 1 && name === "snapshot" ? pages.shift()! : pages[0]!; return structuredClone(view); } }),
     trace: () => ({ record: () => {}, recordAt: (_at: unknown, type: string, data?: Record<string, unknown>) => { if (type === "goal_check_span" && data?.phase === "end") settled(); }, prompt: () => {}, traceCorrelation: () => ({ runId: "run-1", goalRevision: null, turn: 1 }) }),
     loop: () => loop, models: () => models, side: () => ({ models }), headers: () => undefined, verified: () => {},
@@ -95,4 +97,11 @@ test("要重读的网页已经跳走：不拿新网页当证据，如实说没�
   assert.equal(checked.length, 1);
   assert.deepEqual(results.map(item => item.status), ["open"]);
   assert.equal(prompts.length, 0);
+});
+
+test("用户在确认卡上选了先不要：这一步有了结论，不再催着继续；同意之后照常核对", async () => {
+  const refused = await runCheck({ declined: true, checks: [missing] });
+  assert.deepEqual([refused.results.map(item => item.status), refused.prompts.length, refused.checked.length, refused.state.finished], [["done"], 0, 0, 1]);
+  const agreed = await runCheck({ declined: false, checks: [missing] });
+  assert.deepEqual(agreed.results.map(item => item.status), ["continue"]);
 });

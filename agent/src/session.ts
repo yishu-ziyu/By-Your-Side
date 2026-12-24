@@ -23,7 +23,7 @@ import { elementText, redactObservedText } from './task-evidence.js';
 import { translationPrompt, isUntranslatedSentence, isProviderThrottle, salvageTranslations, needsTranslation, translationModelBlocks, restoreTranslationWhitespace, translateWithMemory, type TranslateMeta } from "./page-translation.js";
 import type { TranslationBlock, TranslationReceipt, TranslationRequest, TranslationSegment } from "../../shared/page-translation.js";
 import { readingContext, readingHandoffContext, isReadingTranslation, READING_ACT_MARKER, READING_ANSWER_LIMIT, READING_KINDS, READING_KIND_SELECTION_LIMIT, type ReadingKind, type ReadingTranscript } from "../../shared/reading.js";
-import { pointReplyEnded, pointReplyStrays, type PointAsk } from "../../shared/page-point.js";
+import { pointReplyEnded, pointReplyWhole, pointReplyStrays, type PointAsk } from "../../shared/page-point.js";
 import { PAGE_POINT_PROMPT } from "./page-point.js";
 import { racePointLanes, type PointLane } from "./point-race.js";
 import {createTaskResultsTool} from "./task-results.js";
@@ -64,7 +64,7 @@ import type { SessionLogPort } from "./session-log.js";
 import { earlierResultContent } from "./context-fit.js";
 import { DurableAgentLoop } from "./durable-loop.js";
 import type { Storage } from "@earendil-works/pi-durable";
-import type { AgentMode, AgentRunState, AgentUiEvent, Attachment, FileAttachment, ImageAttachment, ModelOption, PageContext, TabInfo } from "../../shared/protocol.js";
+import type { AgentMode, AgentRunState, AgentUiEvent, Attachment, FileAttachment, ImageAttachment, ModelOption, PageContext, SendConfirmView, TabInfo } from "../../shared/protocol.js";
 import { annotateReachableModels } from "./reachable-models.js";
 import type { UserDelivery, UserDeliveryFacts, UserDeliverySourceRef, UserDeliveryStream, VoiceConversationContext, TaskProgressSnapshot } from "../../shared/voice.js";
 import { attachedPageImages, createReadAttachmentTool, withAttachedFiles } from "./attached-files.js";
@@ -299,7 +299,7 @@ export class BrowserAgentSession {
     const sees = (m: PointModel) => m.input.includes("image");
     const same = (a: PointModel, b: PointModel) => a.provider === b.provider && a.id === b.id;
     // WHY: a model that cannot see tends to answer about a picture anyway, so it only goes first when every part has text and no media.
-    const needsEyes = ask.images.length > 0 && ask.picks.some(pick => !pick.text.trim() || !!pick.media?.length);
+    const needsEyes = ask.images.length > 0 && ask.picks.some((pick, index) => !!pick.media?.length || (!pick.text.trim() && !ask.slots.some(slot => slot.pick === index + 1 && slot.kind !== "text")));
     const first = fast && !(needsEyes && !sees(fast) && main && sees(main)) ? fast : main;
 
     if (!first || !this.modelRuntime) throw new Error("请先连接模型后再试。");
@@ -404,6 +404,8 @@ export class BrowserAgentSession {
 
       if (result.stopReason === "error" || result.stopReason === "aborted") { outcome = "failed"; throw new SideCallError("provider_error"); }
 
+      if (result.stopReason === "stop" && pointReplyWhole(text)) { outcome = "done_without_end"; return text; }
+
       return null;
     } catch (error) {
       if (outer.aborted) return abortedOutcome();
@@ -413,6 +415,10 @@ export class BrowserAgentSession {
       enough.abort();
       this.runTrace.record("page_point", { model: `${model.provider}/${model.id}`, effort, outcome, picks: ask.picks.length, slots: ask.slots.length, images: seesImages ? ask.images.length : 0, firstEventMs, firstMs, ms: Date.now() - started, chars: text.length });
     }
+  }
+
+  noteConfirmation(view: SendConfirmView): void {
+    if ((view.kind === "submit" || view.kind === "delete") && view.outcome) this.goalLedger.recordAnswer(view.outcome === "decline");
   }
 
   async judgeReadingKind(selection: string): Promise<ReadingKind> {

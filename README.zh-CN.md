@@ -201,7 +201,7 @@ sequenceDiagram
 ### 代码已强制执行的控制机制
 
 - **读写分级与控制闸门（`shared/effect-policy.ts`、`shared/control.ts`）**：只读观测工具与改变页面状态的工具严格分离；所有写工具、`cdp` 调用、文件上传及带登录态的 `fetch` 均须通过 `ControlGate` 轮次校验与 `TabOwnership` 标签页所有权检查。
-- **外发与写请求确认（`extension/src/background/send-confirm.ts`、`shared/request-confirm.ts`）**：点击发送/发布按钮或发起非搜索类 `POST` 请求时，扩展会框选网页目标并在侧栏弹出确认卡；一旦你选择「先不发」或按 `Escape`，当前轮次后续所有变相重试（按回车、换按钮、跑脚本提交）都会被直接拦截。
+- **外发与写请求确认（`extension/src/background/send-confirm.ts`、`shared/request-confirm.ts`）**：点击发送、发布、提交、删除按钮或发起非搜索类 `POST` 请求时，扩展会框选网页目标并在侧栏弹出确认卡；一旦你选择「先不发」或按 `Escape`，当前轮次后续所有变相重试（按回车、换按钮、跑脚本提交）都会被直接拦截。
 - **付款前强制停手（`extension/src/background/pay-stop.ts`）**：扩展拒绝代点付款、购买和结账按钮，遇到时会将目标标签页切到前台、高亮该按钮并交给你本人完成点击。
 - **即时停止与页面接管**：点击停止或直接动手接管另一个暂停任务占用的页面时，旧轮次的派发令牌立即作废，防止迟到的模型回调继续操作页面。取消与接管的不变量通过 Quint 形式化模型（`scripts/formal/`）做 10 步有界穷举与 10,000 条随机轨迹模拟检查。
 - **无网络 CSP 沙箱（`extension/manifest.json`、`sandbox-offline.ts`）**：回答内生成的图表、卡片与小工具运行在 `connect-src 'none'`、`frame-src 'none'`、`worker-src 'none'`、`form-action 'none'` 且移除 WebRTC 的 MV3 沙箱页中，无法调用扩展特权接口或自行联网；现场小工具只有你点击后才触发页面操作。

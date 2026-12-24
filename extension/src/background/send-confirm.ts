@@ -1,4 +1,5 @@
 import { OVERLAY_ATTR, OVERLAY_KIND_SEND_CONFIRM } from "../shared/overlay.js";
+import type { CommitKind } from "../shared/commit-label.js";
 import { sendLabelKind } from "../shared/mark-actions.js";
 import { readCurrentDocument } from "./exec/page-readiness.js";
 import { bringForwardForUser } from "./foreground.js";
@@ -93,6 +94,19 @@ const TEXT: Record<Exclude<Outcome, "send">, string> = {
   left: `用户离开或关掉了这个网页：没有点「发送」。${NO_OTHER_WAY}在回复里告诉用户没有发送。`,
   timeout: `用户 2 分钟内没有确认：没有点「发送」，草稿还留在页面上。${NO_OTHER_WAY}在回复里告诉用户还没发送，等用户自己决定。`,
 };
+
+const NO_OTHER_COMMIT = "不要换别的办法做同一件事：不要按回车，不要点别的按钮，也不要用脚本。";
+
+const commitTexts = (label: string): Record<Exclude<Outcome, "send">, string> => ({
+  decline: `用户没有同意点「${label}」（选了「先不要」）：没有点，页面保持原样。这一轮不会再问。${NO_OTHER_COMMIT}现在就收尾：告诉用户这一步没有做，或者问用户要不要做。`,
+  stopped: `用户停下了任务或接管了页面：没有点「${label}」。${NO_OTHER_COMMIT}`,
+  left: `用户离开或关掉了这个网页：没有点「${label}」。${NO_OTHER_COMMIT}在回复里告诉用户这一步没有做。`,
+  timeout: `用户 2 分钟内没有确认：没有点「${label}」。${NO_OTHER_COMMIT}在回复里告诉用户这一步还没做，等用户自己决定。`,
+});
+interface CommitAsk { texts: ReturnType<typeof commitTexts>; key: string | null }
+const COMMIT_HELD: Record<Exclude<Outcome, "send">, HeldReason> = { decline: "commit_declined", stopped: "commit_stopped", left: "commit_left", timeout: "commit_timeout" };
+const DIALOG_FOLLOWS_MS = 60_000;
+const deleteAgreed = new Map<string, number>();
 
 const REPEAT_TEXT = `用户这一轮已经拒绝发送（选了「先不发」）：这一轮所有发送都已拦下，不会再问，这次也没有发出去。不要再试任何办法发送（点按钮、回车、提交表单、requestSubmit、脚本都一样会被拦）。现在就收尾：告诉用户没有发送，或者问用户要不要发。`;
 
@@ -322,9 +336,31 @@ export async function confirmSendIfNeeded(tabId: number, label: string, guard: S
   return confirmSend(tabId, label, guard, readContent);
 }
 
-export async function confirmSend(tabId: number, label: string, guard: SendGuard, readContent: () => Promise<string | SendDetails | undefined>, lockScope?: string): Promise<boolean> {
+export async function confirmCommit(tabId: number, kind: CommitKind, label: string, inDialog: boolean, guard: SendGuard, readContent: () => Promise<SendDetails>): Promise<boolean> {
+  const task = guard.task === undefined ? null : `${guard.task}:${kind}`;
+  const agreed = `${guard.task ?? ""}:${tabId}`;
 
-  const key = guard.task === undefined ? null : guard.task;
+  if (task && declined.has(task)) throw notSent(commitTexts(label).decline, "commit_declined");
+
+  if (kind === "delete") {
+    const until = deleteAgreed.get(agreed) ?? 0;
+    deleteAgreed.delete(agreed);
+    // WHY: many sites ask "delete?" in their own dialog after the first button; the user has just agreed to exactly that.
+    if (inDialog && Date.now() < until) return true;
+  }
+  const approved = await confirmSend(tabId, label, guard, readContent, undefined, { texts: commitTexts(label), key: task });
+
+  if (approved && kind === "delete" && !inDialog) {
+    if (deleteAgreed.size >= 50) deleteAgreed.clear();
+    deleteAgreed.set(agreed, Date.now() + DIALOG_FOLLOWS_MS);
+  }
+
+  return approved;
+}
+
+export async function confirmSend(tabId: number, label: string, guard: SendGuard, readContent: () => Promise<string | SendDetails | undefined>, lockScope?: string, commit?: CommitAsk): Promise<boolean> {
+
+  const key = commit ? commit.key : guard.task === undefined ? null : guard.task;
 
   if (key && declined.has(key)) throw notSent(REPEAT_TEXT, "repeat");
 
@@ -341,7 +377,7 @@ export async function confirmSend(tabId: number, label: string, guard: SendGuard
     const read = await readContent().catch(() => undefined);
     const original = typeof read === "string" ? { content: read } : read ?? {};
     if (original.binding === "unavailable") throw notSent("无法核对发送内容：没有发送。请检查网页后重试。", "send_unverified");
-    const approved = await askUser(tabId, guard, key, label, original, lockKey);
+    const approved = await askUser(tabId, guard, key, label, original, lockKey, commit);
     if (approved && original.binding !== undefined) {
       const recheck = async () => {
         const next = await readContent().catch(() => undefined);
@@ -447,7 +483,7 @@ export async function confirmRequest(tabId: number, request: Readonly<{ url: str
   }), lockScope);
 }
 
-async function askUser(tabId: number, guard: SendGuard, key: string | null, label: string, details: SendDetails, lockKey: string): Promise<boolean> {
+async function askUser(tabId: number, guard: SendGuard, key: string | null, label: string, details: SendDetails, lockKey: string, commit?: CommitAsk): Promise<boolean> {
   const { content, recipient, rect, route } = details;
   const hasTab = isTabId(tabId);
   let host = details.host ?? "";
@@ -541,7 +577,7 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
     confirmedViews.set(guard, list);
   }
 
-  if (outcome === "send" && final === "stopped") throw notSent(stoppedText(guard), "stopped");
+  if (outcome === "send" && final === "stopped") throw commit ? notSent(commit.texts.stopped, "commit_stopped") : notSent(stoppedText(guard), "stopped");
 
   if (outcome === "send") return true;
 
@@ -549,6 +585,8 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
     if (declined.size >= 200) declined.delete(declined.values().next().value!);
     declined.add(key);
   }
+
+  if (commit) throw notSent(commit.texts[outcome], COMMIT_HELD[outcome]);
 
   throw notSent(outcome === "stopped" ? stoppedText(guard) : TEXT[outcome], outcome === "decline" ? "declined" : outcome);
 }

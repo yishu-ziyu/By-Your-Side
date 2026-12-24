@@ -8,7 +8,7 @@ export interface ConfirmCopy {
   quote?: string;
   yes: string;
   no: string;
-  kind: "search" | "send" | "request" | "network";
+  kind: "search" | "send" | "request" | "network" | "submit" | "delete";
   tech?: { method: string; path: string; body?: string };
 }
 
@@ -62,6 +62,19 @@ export function confirmCopy(view: Pick<SendConfirmView, "host" | "label" | "cont
       no: "先不发",
       kind,
       tech,
+    };
+  }
+
+  if (kind === "submit" || kind === "delete") {
+    const named = view.label.trim() || (kind === "delete" ? "删除" : "提交");
+
+    return {
+      headline: site ? `要在 ${site} 上点「${named}」吗？` : `要点「${named}」吗？`,
+      impact: kind === "delete" ? "点了可能无法恢复。" : "提交后可能无法撤回。",
+      quote,
+      yes: named.length <= 6 ? named : kind === "delete" ? "确认删除" : "确认提交",
+      no: "先不要",
+      kind,
     };
   }
 
