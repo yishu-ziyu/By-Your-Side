@@ -7,7 +7,9 @@ import { locateVoiceGridLink, type VoiceGridLink } from './voice-grid.js';
 
 const allowedRoles = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'textbox', 'searchbox', 'combobox', 'spinbutton']);
 
-function propValue(n: AxNodeLite, name: string): string | boolean | number | undefined {
+type ControlProperty = string | boolean | number;
+
+function propValue(n: AxNodeLite, name: string): ControlProperty | undefined {
   const props = n.properties;
 
   if (!props) return undefined;
