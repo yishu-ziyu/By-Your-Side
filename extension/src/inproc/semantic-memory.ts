@@ -1,4 +1,4 @@
-import { env, pipeline, type FeatureExtractionPipeline } from "@huggingface/transformers";
+import type { FeatureExtractionPipeline } from "@huggingface/transformers";
 import { IndexedDBStorage, Memory, type MemoryRecord, type StorageAdapter } from "rememori";
 import { BackgroundSemanticIndex, type MemoryQuery, type SemanticDocument, type SemanticMemoryHit, type SemanticMemoryIndex } from "@sideagent/agent/browser-core";
 import type { MemoryEntry } from "../../../shared/memory.js";
@@ -8,8 +8,13 @@ const MODEL_ID = "Xenova/multilingual-e5-small";
 const EMBED_TIMEOUT_MS = 1500;
 const MIN_SIMILARITY = 0.86;
 
-env.allowLocalModels = false;
-env.backends.onnx.wasm!.wasmPaths = chrome.runtime.getURL("ort/");
+async function loadModel(): Promise<FeatureExtractionPipeline> {
+  const { env, pipeline } = await import("@huggingface/transformers");
+  env.allowLocalModels = false;
+  env.backends.onnx.wasm!.wasmPaths = chrome.runtime.getURL("ort/");
+
+  return pipeline("feature-extraction", MODEL_ID, { device: "wasm", dtype: "q8" });
+}
 
 async function within<T>(promise: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,7 +81,7 @@ export class BrowserSemanticMemory implements SemanticMemoryIndex {
 
   private model(): Promise<FeatureExtractionPipeline> {
     if (this.extractor.phase !== "cold") return this.extractor.model;
-    const loading = pipeline("feature-extraction", MODEL_ID, { device: "wasm", dtype: "q8" }).then(model => {
+    const loading = loadModel().then(model => {
       this.extractor = { phase: "ready", model: loading };
       return model;
     }).catch(error => { this.extractor = { phase: "cold" }; throw error; });

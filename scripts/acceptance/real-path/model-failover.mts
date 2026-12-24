@@ -141,17 +141,18 @@ async function runCase(c: Case) {
       await rp.cdp.send("Debugger.enable", {}, offscreenSession);
       const script = await until(async () => scripts.find(s => s.url.endsWith("/inproc.js")), 10_000, "inproc.js 已加载");
       const { scriptSource } = await rp.cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId }, offscreenSession) as { scriptSource: string };
-      const lines = scriptSource.split("\n");
-      const lineNumber = lines.findIndex(line => line.includes("this.onSwitch(from, to, \"fallback\");"));
-      assert.ok(lineNumber >= 0, "找到切换提示那一行");
+      const spot = (code: RegExp) => {
+        const before = scriptSource.slice(0, scriptSource.search(code) + 1).split("\n");
+        assert.ok(before.length > 1, `打包结果里找到 ${code}`);
+
+        return { scriptId: script.scriptId, lineNumber: before.length - 1, columnNumber: before.at(-1)!.length - 1 };
+      };
 
       if (c.slowSwitchMs) {
-        const write = lines.findIndex(line => line.includes('appendCustomEntry("sideagent-model-fallback-v1"'));
-        assert.ok(write >= 0, "找到换模型记录那一行");
-        await rp.cdp.send("Debugger.setBreakpoint", { location: { scriptId: script.scriptId, lineNumber: write, columnNumber: lines[write]!.search(/\S/) }, condition: `(() => { const sm = this.inner.sessionManager; const write = sm.appendCustomEntry; sm.appendCustomEntry = (...a) => { sm.appendCustomEntry = write; return new Promise(r => setTimeout(r, ${c.slowSwitchMs})).then(() => write.apply(sm, a)); }; })(), false` }, offscreenSession);
+        await rp.cdp.send("Debugger.setBreakpoint", { location: spot(/[\w.]*appendCustomEntry\(\s*"sideagent-model-fallback-v1"/), condition: `(() => { const sm = this.inner.sessionManager; const write = sm.appendCustomEntry; sm.appendCustomEntry = (...a) => { sm.appendCustomEntry = write; return new Promise(r => setTimeout(r, ${c.slowSwitchMs})).then(() => write.apply(sm, a)); }; })(), false` }, offscreenSession);
       }
 
-      await rp.cdp.send("Debugger.setBreakpoint", { location: { scriptId: script.scriptId, lineNumber, columnNumber: lines[lineNumber]!.indexOf("this.onSwitch") }, condition: "(globalThis.__r2 = { at: Date.now(), stopped: this.stopped }), false" }, offscreenSession);
+      await rp.cdp.send("Debugger.setBreakpoint", { location: spot(/this\.onSwitch\(\s*from,\s*to,\s*"fallback"\s*\)/), condition: "(globalThis.__r2 = { at: Date.now(), stopped: this.stopped }), false" }, offscreenSession);
     }
 
     const panel = await rp.attach(await rp.openSidePanel());
