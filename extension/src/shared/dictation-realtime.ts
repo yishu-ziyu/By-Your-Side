@@ -1,4 +1,5 @@
-const MODEL = "stepaudio-3-realtime-preview";
+import { STEP_REALTIME_MODEL as MODEL } from "../../../shared/voice.js";
+
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 export interface RealtimeDictation {

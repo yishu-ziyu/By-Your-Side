@@ -20,6 +20,7 @@ import { IdbDocument } from "./document-idb.js";
 import { TaskRecordStore } from '@sideagent/agent/browser-core';
 import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
 import { credentialContents, modelConfig } from "../shared/connections.js";
+import { servedConfig } from "../../../shared/retired-models.js";
 import { renderMarkupToPng } from "./render-image.js";
 
 const LIVE_MODELS_TIMEOUT_MS = 15_000;
@@ -345,10 +346,11 @@ export function startInprocHost(deps: InprocHostDeps): void {
     }
 
     if (message.type === "inproc_config") {
-      const mainChanged = JSON.stringify(selected) !== JSON.stringify(message.config);
-      selected = message.config;
-      fastSelected = message.fast ?? null;
-      backupSelected = message.backup ?? null;
+      const main = servedConfig(message.config);
+      const mainChanged = JSON.stringify(selected) !== JSON.stringify(main);
+      selected = main;
+      fastSelected = servedConfig(message.fast);
+      backupSelected = servedConfig(message.backup);
       storedConnections = readConnectionMap(message.connections);
       storedCredentials = message.credentials ?? {};
       await models.credentials.load(storedCredentials);
@@ -442,8 +444,9 @@ export function startInprocHost(deps: InprocHostDeps): void {
     return result;
   }
 
-  function configuredTarget(target: { provider: string; modelId: string; baseUrl?: string } | undefined): InprocModelConfig | null {
-    if (!target) return null;
+  function configuredTarget(requested: { provider: string; modelId: string; baseUrl?: string } | undefined): InprocModelConfig | null {
+    if (!requested) return null;
+    const target = servedConfig(requested);
     const credential = storedCredentials[target.provider];
     const boundEndpoint = credential?.type === "api_key" ? credential.env?.[CUSTOM_ENDPOINT_ENV] : undefined;
     if (target.provider === "custom" && boundEndpoint && boundEndpoint !== target.baseUrl) return null;

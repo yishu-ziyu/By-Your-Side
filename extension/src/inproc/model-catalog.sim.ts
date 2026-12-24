@@ -5,6 +5,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { customCatalogListing, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, readCustomCatalog, resolveOpenDesignListings } from "./shared.js";
 import { displayName, providerLabel } from "../sidepanel/models.js";
+import { readEffortChoices } from "../sidepanel/model-menu.js";
+import { modelConfig, optionConfig, readConnectionChecks, readConnections, rememberConnections } from "../shared/connections.js";
+import { hedgeAfter, thinkingProfile } from "../../../shared/model-capabilities.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const { build } = createRequire(path.join(root, "extension/package.json"))("esbuild") as {
@@ -248,4 +251,91 @@ test("createModelRuntime lifts hardcoded 16K cap for OpenDesign, reasoning custo
 
   const customPlain = runtime.resolveModel({ provider: "custom", modelId: "plain-small", baseUrl: "http://127.0.0.1:3425/v1" });
   assert.equal(customPlain.maxTokens, 16_384);
+});
+
+const RETIRED = { provider: "stepfun", modelId: "step-5-preview" };
+const SERVED = { provider: "stepfun", modelId: "step-5" };
+
+async function requestedModels(run: () => Promise<unknown>): Promise<{ model: string; body: string }[]> {
+  const original = globalThis.fetch;
+  const seen: { model: string; body: string }[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const body = input instanceof Request ? await input.text() : String(init?.body);
+    seen.push({ model: (JSON.parse(body) as { model: string }).model, body });
+    const chunk = { id: "1", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: "stop" }] };
+
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as typeof fetch;
+
+  try { await run(); } finally { globalThis.fetch = original; }
+
+  return seen;
+}
+
+test("Step 5 keeps what the retired preview could do: images, the same three levels and the same starting level", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  const model = runtime.resolveModel(SERVED);
+  assert.deepEqual(thinkingProfile(model), { levels: ["low", "medium", "high"], canDisable: false, image: true, start: "low" });
+  assert.deepEqual([model.contextWindow, model.maxTokens, hedgeAfter(model)], [128_000, 32_768, 11_000]);
+  assert.deepEqual(runtime.providerChoices().find((choice) => choice.id === "stepfun")?.models, ["step-3.7-flash", "step-3.5-flash-2603", "step-5"]);
+});
+
+test("main, fast, backup, a saved conversation and the speed test never request the retired Step 5 id", async () => {
+  const { createModelRuntime, probeModel } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({ stepfun: { type: "api_key", key: "fixture" } });
+  runtime.applyLiveModels({ stepfun: [{ id: "step-5-preview" }, { id: "step-9" }] });
+  const port = runtime.createCoreModels(() => RETIRED, () => RETIRED, () => RETIRED);
+  const models = [port.getModel("stepfun", "step-5-preview"), port.fastModel?.(), port.backupModel?.(), runtime.resolveModel(RETIRED)];
+  assert.deepEqual(models.map((model) => model?.id), ["step-5", "step-5", "step-5", "step-5"]);
+  assert.ok((await port.getAvailable("stepfun")).every((model) => model.id !== "step-5-preview"));
+
+  const image = { role: "user" as const, content: [{ type: "text" as const, text: "看图" }, { type: "image" as const, data: "AAAA", mimeType: "image/png" }], timestamp: 1 };
+  const sent = await requestedModels(async () => {
+    for (const model of models) await port.completeSimple(model!, { messages: [image] }, { reasoning: "low" });
+    await port.streamSimple(models[0]!, { messages: [image] }, { reasoning: "low" }).result();
+    await probeModel(runtime, RETIRED, AbortSignal.timeout(5_000));
+  });
+  assert.deepEqual(sent.map((request) => request.model), Array.from({ length: 6 }, () => "step-5"));
+  assert.ok(sent.slice(0, 5).every((request) => request.body.includes("image_url") && request.body.includes('"reasoning_effort":"low"')));
+});
+
+test("a refreshed list cannot bring the retired Step 5 id back, and still adds new models", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  runtime.applyLiveModels({ stepfun: [{ id: "step-5-preview" }, { id: "step-5" }, { id: "step-9" }] });
+  const listed = runtime.providerChoices().find((choice) => choice.id === "stepfun")!.models;
+  assert.deepEqual([...listed].sort(), ["step-3.5-flash-2603", "step-3.7-flash", "step-5", "step-9"]);
+});
+
+test("a custom service keeps requesting step-5-preview", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  const custom = { provider: "custom", modelId: "step-5-preview", baseUrl: "https://api.stepfun.com/v1" };
+  assert.deepEqual(modelConfig(custom), custom);
+  assert.equal(runtime.resolveModel(custom).id, "step-5-preview");
+});
+
+test("saved Step 5 preview choices read as step-5, show as unverified, and stay as stored", async () => {
+  const stored = {
+    inproc_model_config: RETIRED,
+    "settings_connection:stepfun": { ...RETIRED, check: { state: "passed", modelId: "step-5-preview", credentialId: "c1" } },
+    "inproc_cred:stepfun": { type: "api_key", key: "fixture", settingsVerificationId: "c1" },
+  };
+  const before = structuredClone(stored);
+  assert.deepEqual(modelConfig(stored.inproc_model_config), SERVED);
+  assert.deepEqual(optionConfig(JSON.stringify(RETIRED)), SERVED);
+  assert.deepEqual(readConnections(stored).get("stepfun"), SERVED);
+  assert.equal(readConnectionChecks(stored).has("stepfun"), false);
+  await rememberConnections([modelConfig(stored.inproc_model_config)], readConnections(stored));
+  assert.deepEqual(stored, before);
+  assert.deepEqual(modelConfig({ provider: "stepfun", modelId: "step-3.7-flash" }), { provider: "stepfun", modelId: "step-3.7-flash" });
+});
+
+test("the thinking level chosen for Step 5 preview carries over without replacing a newer choice", () => {
+  const old = { "stepfun/step-5-preview": "high", "custom/step-5-preview": "low" };
+  assert.deepEqual(readEffortChoices(JSON.stringify(old)), { ...old, "stepfun/step-5": "high" });
+  const chosen = { ...old, "stepfun/step-5": "medium" };
+  assert.deepEqual(readEffortChoices(JSON.stringify(chosen)), chosen);
 });

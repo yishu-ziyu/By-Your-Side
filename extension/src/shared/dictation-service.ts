@@ -2,6 +2,7 @@ import type { CloudDictationProvider } from "./dictation-config.js";
 
 const ENDPOINTS: Record<CloudDictationProvider, string> = {
   stepfun: "https://api.stepfun.com/step_plan/v1/audio/asr/sse",
+  "minimax-cn": "https://api.minimax.cn/v1/speech_to_text",
   siliconflow: "https://api.siliconflow.cn/v1/audio/transcriptions",
 };
 
@@ -33,7 +34,7 @@ export async function transcribeDictation(provider: CloudDictationProvider, key:
   } else {
     body = new FormData();
     body.append("file", wav, "dictation.wav");
-    body.append("model", "FunAudioLLM/SenseVoiceSmall");
+    body.append("model", provider === "minimax-cn" ? "asr-1.0" : "FunAudioLLM/SenseVoiceSmall");
   }
   let response: Response;
   try {
@@ -44,7 +45,7 @@ export async function transcribeDictation(provider: CloudDictationProvider, key:
       if (response.status === 402 || response.status === 429) throw new Error("识别服务额度不足或请求过多，请检查套餐后再试。");
       throw new Error(`识别服务暂时不可用（${response.status}），请稍后再试。`);
     }
-    if (provider === "siliconflow") {
+    if (provider !== "stepfun") {
       const result: unknown = await response.json();
       if (!object(result) || typeof result.text !== "string") throw new Error("识别服务返回的文字格式不正确。");
       return result.text.trim();
