@@ -85,19 +85,6 @@ export function mountDictationSetup(host: DictationSetupHost) {
     host.scrollToEnd();
   };
 
-  const switchToVoice = async (button: HTMLButtonElement): Promise<void> => {
-    button.disabled = true;
-    try {
-      await chrome.storage.local.set({ [DICTATION_CONFIG_KEY]: { provider: "stepfun-realtime", keySource: "voice" } });
-    } catch {
-      button.disabled = false;
-      host.notice("保存失败，请重试。");
-      return;
-    }
-    clearCard();
-    host.retry();
-  };
-
   const showChromeUnavailable = async (): Promise<void> => {
     const mine = ++cardSeq;
     const [voice, minimax] = await Promise.all([readVoiceDictationKey().catch(() => ({ key: "" })), readMiniMaxConnection().catch(() => ({ key: "" }))]);
@@ -116,11 +103,14 @@ export function mountDictationSetup(host: DictationSetupHost) {
       return;
     }
     if (voice.key.trim()) {
-      const use = makeButton("改用阶跃星辰 · Realtime 3", true);
-      use.addEventListener("click", () => { void switchToVoice(use); });
-      const setup = makeButton("配置其他服务", false);
-      setup.addEventListener("click", () => { void openSheet("stepfun-realtime", setup); });
-      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以直接用你已配好的阶跃星辰密钥。", [use, setup]);
+      const use = makeButton("试试阶跃星辰 · 按量…", true);
+      use.addEventListener("click", () => { void openSheet("stepfun-realtime", use); });
+      const again = makeButton("重试", false);
+      again.addEventListener("click", () => {
+        clearCard();
+        host.retry();
+      });
+      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以试试已有的阶跃星辰密钥，测试通过才会启用。", [use, again]);
       return;
     }
     const setup = makeButton("配置识别服务", true);
