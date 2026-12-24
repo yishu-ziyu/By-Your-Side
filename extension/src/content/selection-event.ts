@@ -54,16 +54,15 @@ export function parseSelectionEvent(text: string, now = new Date()): SelectionEv
   const minute = clock?.[2] === '半' ? 30 : Number(clock?.[2]) || 0;
 
   let year = stated ? Number(stated) : now.getFullYear();
-  const at = () => new Date(year, month - 1, day, hour, minute);
+  const shifted = clock ? hourOfDay(hour, half) : 0;
+  const at = () => new Date(year, month - 1, day, shifted, minute);
 
   if (!stated && at().getTime() < now.getTime() - 86_400_000) year += 1;
-  const start = at();
+  const date = new Date(year, month - 1, day);
 
-  if (start.getMonth() !== month - 1 || start.getDate() !== day || hour > 23 || minute > 59) return null;
+  if (date.getMonth() !== month - 1 || date.getDate() !== day || hour > 23 || minute > 59) return null;
 
-  if (clock) start.setHours(hourOfDay(hour, half), minute);
-
-  return { start, timed: !!clock };
+  return { start: at(), timed: !!clock };
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');

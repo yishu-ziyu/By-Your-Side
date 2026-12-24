@@ -25,6 +25,10 @@ test("晚上12点是当天结束，落在第二天零点", () => {
   assert.equal(at("12月31日 晚上12点"), time(1, 1, 0, 0, 2027));
 });
 
+test("不到一天前的晚间时间仍算今年", () => {
+  assert.equal(at("12月23日 晚上11点"), time(12, 23, 23));
+});
+
 test("只有真正的月份名才算日期", () => {
   assert.equal(at("December 30"), time(12, 30));
   assert.equal(at("Sept. 5, 2026"), time(9, 5));
