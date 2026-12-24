@@ -1,5 +1,5 @@
 import { evaluateCursorPrivacy, hasSecretText } from "../../../shared/cursor-ask.js";
-import { PAGE_POINT_PORT, parsePointReply, pointHistory, type PointAsk, type PointFromBackground, type PointTab, type PointToBackground, type PointTurn } from "../../../shared/page-point.js";
+import { PAGE_POINT_PORT, parsePointReply, pickedUrl, pointHistory, type PointAsk, type PointFromBackground, type PointTab, type PointToBackground, type PointTurn } from "../../../shared/page-point.js";
 import { DEFAULT_POINT_SHORTCUT, matchesPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY, type PointShortcut } from "../../../shared/point-mode.js";
 import { isEditableTarget } from "../shared/ask-selection.js";
 import { sanitizeAnswerHtml } from "../shared/answer-html.js";
@@ -313,6 +313,7 @@ class PointSession {
   private touch: { id: string; dx: number; dy: number } | null = null;
   private busy = false;
   private stopped = false;
+  private opening = false;
   private stage: Stage = "write";
   private warned = "";
   private requestId = "";
@@ -614,6 +615,7 @@ class PointSession {
 
   private restart(): void {
     this.stage = "write";
+    this.opening = false;
     this.order = [];
     this.edits = null;
     this.output = null;
@@ -664,6 +666,7 @@ class PointSession {
     clearTimeout(this.slow);
     this.slow = setTimeout(() => { if (this.stage === "work" && !this.reply) { this.bubble.setHead(this.bubble.status("模型回应有点慢，再等等…")); this.place(); } }, SLOW_MS);
     this.requestId = randomId();
+    this.opening = false;
     this.stage = "work";
     this.tell({ type: "sent" });
     const panel = this.panel;
@@ -680,6 +683,7 @@ class PointSession {
     if (this.stage !== "work") return;
     this.post({ type: "stop", requestId: this.requestId });
     this.requestId = "";
+    this.opening = false;
     clearTimeout(this.slow);
     if (!this.stopped) this.fail("已中止。");
   }
@@ -687,6 +691,7 @@ class PointSession {
   // WHY: a failed try must leave the page as it was and keep the user's sentence, so Enter alone tries again.
   private fail(reason: string): void {
     clearTimeout(this.slow);
+    this.opening = false;
     this.edits?.undo();
     this.edits = null;
     this.reply = null;
@@ -717,7 +722,10 @@ class PointSession {
     if (message.type === "step") { this.bubble.setHead(this.bubble.status(message.text)); this.place(); return; }
 
     if (message.type === "result") {
+      const wasOpening = this.opening;
+      this.opening = false;
       if (message.error) this.fail(message.error);
+      else if (wasOpening) { this.stage = "done"; this.requestId = ""; this.stop(); }
       else {
         this.remember(message.text);
         const out = this.syncOutput(null, "", message.text);
@@ -800,7 +808,8 @@ class PointSession {
 
     if (!edits || !ask) return;
     const blocks = parsePointReply(text, done);
-    const only = blocks[0]?.op === "agent";
+    const opening = blocks[0]?.op === "open";
+    const only = blocks[0]?.op === "agent" || opening;
 
     if (!only) edits.apply(blocks);
     const parts: HTMLElement[] = [];
@@ -820,6 +829,19 @@ class PointSession {
     }
 
     this.reply = null;
+    const url = opening ? pickedUrl(ask, blocks[0]!.text) : null;
+
+    if (url) {
+      this.opening = true;
+      this.output = null;
+      this.edits = null;
+      this.bubble.setHead(this.bubble.status("正在打开…"));
+      this.paint();
+      this.post({ type: "open", requestId: this.requestId, url, shown: this.shown, ask });
+
+      return;
+    }
+
     const { count, page } = edits.outcome();
 
     if (only || (!count && !parts.length && !say)) {

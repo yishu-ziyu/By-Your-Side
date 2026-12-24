@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePointReply, pointReplyEnded, pointReplyStrays, type PointBlock } from "./page-point.js";
+import { parsePointReply, pickedUrl, pointReplyEnded, pointReplyStrays, type PointBlock } from "./page-point.js";
 
 const random = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
 
@@ -33,6 +33,28 @@ test("triple-at directives parse cleanly without leaking markers", () => {
     { op: "answer", slot: "", text: "大体是这样。" },
   ]);
   assert.equal(pointReplyEnded("@@@answer\n好\n@@@end"), true);
+});
+
+test("open directive parses cleanly", () => {
+  assert.deepEqual(plain(parsePointReply("@@open\nhttps://github.com/vitejs/vite\n@@end", true)), [
+    { op: "open", slot: "", text: "https://github.com/vitejs/vite" },
+  ]);
+});
+
+test("pickedUrl accepts exact picked links and text urls while rejecting fabricated, prefix-spoofed, or unsafe urls", () => {
+  const makePick = (text: string, links?: Array<{ text: string; href: string }>) => ({
+    picks: [{ id: "p1", tabId: 1, title: "t", url: "https://host.test", pageTitle: "p", text, ...(links ? { links } : {}) }],
+  });
+
+  assert.equal(pickedUrl(makePick("源码地址：https://github.com/vitejs/vite"), "https://github.com/vitejs/vite"), "https://github.com/vitejs/vite");
+  assert.equal(pickedUrl(makePick("Vite 仓库", [{ text: "Vite", href: "https://github.com/vitejs/vite" }]), "https://github.com/vitejs/vite"), "https://github.com/vitejs/vite");
+  assert.equal(pickedUrl(makePick("见（https://github.com/vitejs/vite）。"), "https://github.com/vitejs/vite"), "https://github.com/vitejs/vite");
+  assert.equal(pickedUrl(makePick("See https://example.test/docs, and https://en.wikipedia.org/wiki/React_(software)."), "https://example.test/docs"), "https://example.test/docs");
+  assert.equal(pickedUrl(makePick("See https://en.wikipedia.org/wiki/React_(software)."), "https://en.wikipedia.org/wiki/React_(software)"), "https://en.wikipedia.org/wiki/React_(software)");
+  assert.equal(pickedUrl(makePick("纯文字说明没有地址"), "https://github.com/vitejs/vite"), null);
+  assert.equal(pickedUrl(makePick("https://a.com.evil.test"), "https://a.com"), null);
+  assert.equal(pickedUrl(makePick("https://a.com"), "https://a.com.evil.test"), null);
+  assert.equal(pickedUrl(makePick("javascript:alert(1)", [{ text: "x", href: "javascript:alert(1)" }]), "javascript:alert(1)"), null);
 });
 
 test("text that arrives in pieces never shows a directive and never takes back what it wrote", () => {

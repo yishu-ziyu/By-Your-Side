@@ -53,6 +53,7 @@ export interface PagePointEvent {
 export type PointToBackground =
   | { type: "capture"; id: string; rect: { x: number; y: number; width: number; height: number }; viewport: { width: number; height: number } }
   | ({ type: "ask"; requestId: string; shown: string } & PointAsk)
+  | { type: "open"; requestId: string; url: string; shown: string; ask: PointAsk }
   | { type: "agent"; requestId: string; shown: string; ask: PointAsk }
   | { type: "exchange"; shown: string; answer: string; picks: PagePick[]; images: PointImage[] }
   | { type: "switch_tab"; tabId: number }
@@ -65,13 +66,13 @@ export type PointFromBackground =
   | { type: "result"; requestId: string; text: string; error?: string; tab?: PointTab }
   | { type: "tab_gone"; tabId: number; closed?: boolean };
 
-export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "agent" | "look";
+export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "agent" | "open" | "look";
 
 export interface PointBlock { op: PointOp; slot: string; text: string; open: boolean }
 
 const END = /^@{2,3}end[ \t]*$/;
 
-const DIRECTIVE = /^@{2,3}(edit|insert|answer|chart|say|agent|look)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
+const DIRECTIVE = /^@{2,3}(edit|insert|answer|chart|say|agent|open|look)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
 
 // WHY: the reply is applied to the page while it is still arriving, so a last line that may yet turn into a directive must wait instead of being typed into a field.
 const maybeDirective = (line: string) => line.startsWith("@@") || line === "@";
@@ -159,4 +160,53 @@ export function isPagePointClientMessage(v: PagePointClientMessage): boolean {
 
 export function isPagePointEvent(v: PagePointEvent): boolean {
   return string(v.requestId, 120) && !!v.requestId && ["writing", "waiting", "restart", "done", "error"].includes(v.state) && string(v.text, 40_000) && (v.error === undefined || string(v.error, 500));
+}
+
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`\u3000\u3002\uff0c\uff1b\uff1a\uff01\uff1f\u3001\u300d\u300f\u3011\uff09\u201d\u2019\u300b\u3009]+/gi;
+const TRAILING_PUNCT = /[.,;:!?'"`\]}>]+$/;
+
+function normalizeWebUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim());
+
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+  } catch { return null; }
+}
+
+function trimCandidateUrl(raw: string): string {
+  let out = raw;
+
+  while (out) {
+    const stripped = out.replace(TRAILING_PUNCT, "");
+
+    if (stripped !== out) { out = stripped; continue; }
+
+    if (out.endsWith(")") && out.split(")").length > out.split("(").length) { out = out.slice(0, -1); continue; }
+    break;
+  }
+
+  return out;
+}
+
+export function pickedUrl(ask: Pick<PointAsk, "picks">, wanted: string): string | null {
+  const target = normalizeWebUrl(wanted);
+
+  if (!target) return null;
+  const allowed = new Set<string>();
+
+  for (const pick of ask.picks) {
+    for (const link of pick.links ?? []) {
+      const href = normalizeWebUrl(link.href);
+
+      if (href) allowed.add(href);
+    }
+
+    for (const match of pick.text.matchAll(URL_IN_TEXT)) {
+      const href = normalizeWebUrl(trimCandidateUrl(match[0]));
+
+      if (href) allowed.add(href);
+    }
+  }
+
+  return allowed.has(target) ? target : null;
 }
