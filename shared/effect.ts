@@ -42,6 +42,7 @@ export interface EffectStats {
   scopeTextLen: number;
   alerts: string[];
   jump: string;
+  elsewhere: boolean;
 }
 
 export interface EffectBaseline extends EffectStats {
@@ -120,6 +121,8 @@ export function diffEffect(base: EffectBaseline, now: EffectStats): EffectReport
       evidence.push(`target region text ${signed(dScopeText)} char(s)`);
     }
   }
+
+  if (!evidence.length && now.elsewhere) evidence.push("text elsewhere on the page changed");
 
   const dEls = now.els - base.els;
 

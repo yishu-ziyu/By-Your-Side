@@ -15,7 +15,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
 
   if (ns.effect) return;
 
-  const sessions = new Map<string, { base: EffectBaseline | null; el: Element | null; at: number; watch: Watch }>();
+  const sessions = new Map<string, { base: EffectBaseline | null; el: Element | null; at: number; watch: Watch; still?: boolean }>();
 
   interface Watch { observer: MutationObserver; added: Set<Element>; structural: Set<Element>; text: Set<Element>; take: (records: MutationRecord[]) => void; at: number; last: number }
 
@@ -23,6 +23,8 @@ import { overlayHostSelector } from "../shared/overlay.js";
   const BIG_ROOT = 1500;
   const SHOWING_ATTRS = ["hidden", "style", "class", "open", "aria-hidden", "aria-expanded", "aria-modal", "aria-valuenow", "aria-valuetext"];
   const NOISE_WINDOW_MS = 3000;
+  const STILL_MS = 1500;
+  const HOVER_MS = 200;
 
   const textTarget = (record: MutationRecord): Element | null => {
     if (record.type === "characterData") return record.target.parentElement;
@@ -33,8 +35,14 @@ import { overlayHostSelector } from "../shared/overlay.js";
   };
 
   const textTimes = new WeakMap<Element, number[]>();
+  const ours = (node: Node) => !!(node.nodeType === 1 ? node as Element : node.parentElement)?.closest(overlayHostSelector());
+  const byUs = (record: MutationRecord) => ours(record.target) || record.addedNodes.length + record.removedNodes.length > 0 && [...record.addedNodes, ...record.removedNodes].every(ours);
+  // WHY: this script starts watching when it loads, so before that the page counts as moving.
+  let changes = [Date.now()];
   new MutationObserver(records => {
     const now = Date.now();
+
+    if (now - changes.at(-1)! > 50 && !records.every(byUs)) changes = [...changes.filter(t => t > now - STILL_MS - HOVER_MS), now];
 
     for (const record of records) {
       const el = textTarget(record);
@@ -257,7 +265,14 @@ import { overlayHostSelector } from "../shared/overlay.js";
     }
   }
 
-  function stats(el: Element | null, c: ReturnType<typeof cheap>): EffectStats {
+  // WHY: a cart count going from 3 to 4 changes no length, so on a page that was standing still any new text counts as the effect of the action; on one that moves by itself it proves nothing.
+  function textChanged(watch: Watch): boolean {
+    watch.take(watch.observer.takeRecords());
+
+    return [...watch.text, ...watch.added].some(el => el.isConnected && !ours(el) && !ticking(el, watch.at) && el.checkVisibility({ checkVisibilityCSS: true }) && !!(el as HTMLElement).innerText?.trim());
+  }
+
+  function stats(el: Element | null, c: ReturnType<typeof cheap>, elsewhere = false): EffectStats {
     const box = (el && el.isConnected ? el.closest(EFFECT_SCOPE_SEL) : null) ?? document.body;
     const bodyTextLen = renderedLen(document.body);
 
@@ -272,6 +287,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       scopeTextLen: box === document.body ? bodyTextLen : renderedLen(box),
       alerts: collectAlerts(),
       jump: jump(),
+      elsewhere,
     };
   }
 
@@ -304,7 +320,8 @@ import { overlayHostSelector } from "../shared/overlay.js";
 
   ns.effect = {
     async begin(input: { token: string; point?: [number, number]; selector?: string }): Promise<{ ok: true }> {
-      const el = resolve(input);
+      const el = resolve(input), now = Date.now();
+      const still = !changes.some(t => t > now - STILL_MS && t < now - HOVER_MS);
       const first = cheap();
       await new Promise((resolve) => setTimeout(resolve, EFFECT_VOLATILE_WINDOW_MS));
       const second = cheap();
@@ -315,7 +332,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       };
 
       prune();
-      sessions.set(input.token, { base, el, at: Date.now(), watch: watchChanges() });
+      sessions.set(input.token, { base, el, at: Date.now(), watch: watchChanges(), still });
 
       return { ok: true };
     },
@@ -333,7 +350,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       if (!session?.base) return null;
       session.at = Date.now();
 
-      return diffEffect(session.base, stats(session.el, cheap()));
+      return diffEffect(session.base, stats(session.el, cheap(), session.still && textChanged(session.watch)));
     },
 
     roots(token: string): Array<{ sel: string; field?: true }> | "many" | null {

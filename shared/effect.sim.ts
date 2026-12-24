@@ -31,7 +31,8 @@ test("an answered request still counts as pending for whoever needs its body", (
 });
 
 test("jumping to a place in the same page is an effect; an address no element answers to is not", () => {
-  const base: EffectBaseline = { els: 9, bodyKids: 2, active: null, bodyTextLen: 40, target: { gone: false, tag: "a" }, targetActive: false, scopeKids: 9, scopeTextLen: 40, alerts: [], jump: "", volatile: false };
+  const base: EffectBaseline = { els: 9, bodyKids: 2, active: null, bodyTextLen: 40, target: { gone: false, tag: "a" }, targetActive: false, scopeKids: 9, scopeTextLen: 40, alerts: [], jump: "", elsewhere: false, volatile: false };
+  assert.deepEqual(diffEffect(base, { ...base, elsewhere: true }).evidence, ["text elsewhere on the page changed"]);
   assert.deepEqual(diffEffect(base, { ...base, jump: "#chapter-2" }).evidence, ["the page jumped to #chapter-2"]);
   assert.equal(diffEffect(base, base).changed, false);
 });

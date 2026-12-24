@@ -8,12 +8,25 @@ const baselines = new Map<number, Map<number, string>>();
 
 const pageItems = new Map<number, RepeatedItems>();
 
+const outdated = new Set<number>();
+
+// WHY: when the assistant's own action opens another page, what that action changed is still compared with the page before it.
+export function forgetPageLater(tabId: number): void {
+  outdated.add(tabId);
+}
+
+export function flushDeferredPageChanges(tabId: number): void {
+  if (outdated.has(tabId)) forgetPage(tabId);
+}
+
 export function rememberPage(tabId: number, lines: readonly AxLine[], items: RepeatedItems): void {
+  outdated.delete(tabId);
   baselines.set(tabId, new Map(lines.flatMap(line => line.ref === undefined ? [] : [[line.ref, line.body] as const])));
   pageItems.set(tabId, items);
 }
 
 export function forgetPage(tabId: number): void {
+  outdated.delete(tabId);
   baselines.delete(tabId);
   pageItems.delete(tabId);
 }
