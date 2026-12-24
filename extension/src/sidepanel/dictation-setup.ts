@@ -22,10 +22,10 @@ const INFO: Record<SetupProvider, { desc: string; keyLabel: string; placeholder:
     testNote: "测试会发送一小段静音，不录制麦克风；可能消耗少量额度。",
   },
   "minimax-cn": {
-    desc: "支持中文，说完出字。录音发给 MiniMax，计入套餐用量。",
+    desc: "支持中文，说完出字。录音发给 MiniMax。",
     keyLabel: "",
     placeholder: "",
-    testNote: "测试会发送一小段静音，不录制麦克风；计入少量套餐用量。套餐额度用完后，可能扣你买过的积分包。",
+    testNote: "测试只发一小段静音，不录音。测试和听写都计入套餐用量，额度用完后可能扣积分包。",
   },
   siliconflow: {
     desc: "支持普通话和粤语，说完出字。按服务商规则计费。",
@@ -104,17 +104,15 @@ export function mountDictationSetup(host: DictationSetupHost) {
     if (mine !== cardSeq) return;
     const title = "Chrome 语音识别没连上";
     if (minimax.key) {
-      const use = makeButton("改用 MiniMax…", true);
+      const use = makeButton("试试 MiniMax…", true);
       use.addEventListener("click", () => { void openSheet("minimax-cn", use); });
-      const other = makeButton("其他服务", false);
-      other.addEventListener("click", () => { void openSheet("stepfun-realtime", other); });
-      const second = makeButton(voice.key.trim() ? "改用阶跃星辰 · Realtime 3" : "重试", false);
+      const second = makeButton(voice.key.trim() ? "阶跃星辰 · 按量…" : "重试", false);
       second.addEventListener("click", () => {
-        if (voice.key.trim()) { void switchToVoice(second); return; }
+        if (voice.key.trim()) { void openSheet("stepfun-realtime", second); return; }
         clearCard();
         host.retry();
       });
-      showCard(title, "Chrome 自带识别需要联网，现在连不上。你已连接 MiniMax 国内套餐，不用再填密钥，确认后就能改用它。", [use, second, other]);
+      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以试试已连接的 MiniMax，测试通过才会启用。", [use, second]);
       return;
     }
     if (voice.key.trim()) {
@@ -142,7 +140,7 @@ export function mountDictationSetup(host: DictationSetupHost) {
       connect.addEventListener("click", () => void chrome.runtime.openOptionsPage());
       const other = makeButton("其他服务", false);
       other.addEventListener("click", () => { void openSheet("stepfun-realtime", other); });
-      showCard("用不了已选的 MiniMax", "语音转文字选了 MiniMax 国内套餐，但现在没有可用的套餐连接。没有替你换成别的服务。", [connect, other]);
+      showCard("用不了已选的 MiniMax", "语音转文字选的是 MiniMax 国内套餐，现在没有可用的套餐连接。连接后再试，或选其他服务。", [connect, other]);
       return;
     }
     const actions: HTMLButtonElement[] = [];
