@@ -334,7 +334,8 @@ try {
   evidence.o = { fix: [...new Set(fixO)] };
   assert.deepEqual([...new Set(fixO)], ["还差：填入第一句"], `o: without a finding the process line says what is still missing: ${JSON.stringify(fixO)}`);
 
-  verdicts.push({ holdMs: 0, probe: "VERDICT-CONTINUE" }, { holdMs: 0, probe: "VERDICT-DONE" });
+  // WHY: 核对结果当场就回来时，先显示的回答只停几十毫秒，忙的机器上采样会漏掉它。
+  verdicts.push({ holdMs: 1_000, probe: "VERDICT-CONTINUE" }, { holdMs: 0, probe: "VERDICT-DONE" });
   const fixedBeforeR = Number(await rp.evaluate(panel, `[...document.querySelectorAll("#messages .msg.assistant[data-delivery-id]")].filter(m => m.textContent.includes(${JSON.stringify(FIXED)})).length`));
   const fixedR = (s: Sample) => s.answers.filter(t => t.includes(FIXED)).length > fixedBeforeR;
   const claimR = (t: string) => t.includes(CASES.r.claim) || (!!t.trim() && CASES.r.claim.startsWith(t.trim()));
