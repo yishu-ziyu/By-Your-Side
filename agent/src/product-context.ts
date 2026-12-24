@@ -6,6 +6,7 @@ import {localDateOf} from '../../shared/memory.js';
 import {harnessFlag} from '../../shared/harness-flags.js';
 import {STATE_NOTE_HEADER} from './context-fit.js';
 import {siteHintFor} from './site-hints.js';
+import {pluginsNote, type PluginId} from '../../shared/plugins.js';
 import {mentionedServiceUrls, recordIntent, siteOfUrl} from '../../shared/site-methods.js';
 
 function today(now = new Date()): string {
@@ -69,6 +70,8 @@ export class ProductContext {
   ) {}
   siteNotes?: (url: string | null) => Promise<string | null>;
   miniApps?: () => Promise<boolean>;
+  plugins: () => unknown = () => undefined;
+  private toldOff: ReadonlySet<PluginId> = new Set();
   onProjection?: (data: {capabilityVersion:string;tools:string[];historyTurns:number;reportSource:string|null})=>void;
   private snapshot:()=>TaskProgressSnapshot|null=()=>null;
   private shownTurns:Turn[]=[];
@@ -128,10 +131,17 @@ export class ProductContext {
 
         return {
           systemPrompt:productSystemPrompt(event.systemPrompt,active),
-          message:{customType:'run-context',display:false,content:`Today is ${today()} (local time).\n${JSON.stringify(context)}`+(hint?`\n\n${hint.text}`:'')+(notes?`\n\n${notes}`:'')+recordNote(asked)+ANSWER_CARD_REMINDER+(apps?'\nInteractive answers may use <ui> or <app> when useful. Before writing one, call answer_ui_guide for the syntax and page-tool contract.':'')},
+          message:{customType:'run-context',display:false,content:`Today is ${today()} (local time).\n${JSON.stringify(context)}`+(hint?`\n\n${hint.text}`:'')+(notes?`\n\n${notes}`:'')+recordNote(asked)+ANSWER_CARD_REMINDER+this.pluginsNote()+(apps?'\nInteractive answers may use <ui> or <app> when useful. Before writing one, call answer_ui_guide for the syntax and page-tool contract.':'')},
         };
       });
     };
+  }
+
+  private pluginsNote(): string {
+    const { text, off } = pluginsNote(this.plugins(), this.toldOff);
+    this.toldOff = off;
+
+    return text;
   }
 
   private newTurns(turns:Turn[]):Turn[] {

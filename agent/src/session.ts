@@ -20,8 +20,7 @@ import { isTransientModelError } from "../../shared/provider-busy.js";
 import { hedgeAfter, providerConcurrency } from "../../shared/model-capabilities.js";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { elementText, redactObservedText } from './task-evidence.js';
-import { translationPrompt, isUntranslatedSentence, isProviderThrottle, salvageTranslations, needsTranslation, translationModelBlocks, restoreTranslationWhitespace, translateWithMemory, type TranslateMeta } from "./page-translation.js";
-import type { TranslationBlock, TranslationReceipt, TranslationRequest, TranslationSegment } from "../../shared/page-translation.js";
+import type { TranslationReceipt, TranslationRequest } from "../../shared/page-translation.js";
 import { readingContext, readingHandoffContext, isReadingTranslation, READING_ACT_MARKER, READING_ANSWER_LIMIT, READING_KINDS, READING_KIND_SELECTION_LIMIT, type ReadingKind, type ReadingTranscript } from "../../shared/reading.js";
 import { pointReplyEnded, pointReplyStrays, type PointAsk } from "../../shared/page-point.js";
 import { PAGE_POINT_PROMPT } from "./page-point.js";
@@ -73,7 +72,8 @@ import { COMPOSE_USER_DELIVERY_PROMPT, assertDeliveryText, composeUserDeliveryIn
 import { HELD_BY_OTHER_TASK_ERROR, SessionHold, handbackContinueText } from "../../shared/control.js";
 import { leadSystemPrompt } from "./prompt.js";
 import { createBrowserTools, STALE_STEP_MESSAGE } from "./tools.js";
-import { translationMemory } from "./translation-memory.js";
+import { isPluginOn, toolsTurnedOff } from "../../shared/plugins.js";
+import { asksForWholePageTranslation, PageTranslator } from "./page-translator.js";
 import { isUserCorrection } from "./memory-correction.js";
 import type { ToolRpc } from "./rpc.js";
 import { RunTrace } from "./run-trace.js";
@@ -161,6 +161,7 @@ export interface SessionCreateOptions {
   learnedOperations?: LearnedOperationStore;
   miniApps?: () => Promise<boolean>;
   translationStyle?: () => string;
+  plugins?: () => unknown;
   conversationId?: string;
 }
 
@@ -194,11 +195,6 @@ function mainTextLinksBlock(value: unknown): string {
   return lines.length ? `[Links in main text]\n${lines.join("\n")}` : "";
 }
 const AX_TREE_SOURCE_MIN_CHARS = 400;
-const WHOLE_PAGE_TRANSLATION = /^(?:请?(?:帮我)?(?:把(?:这个?页面?|当前页面?|这一页|整页|这页|全文|网页)?翻(?:译)?成(?:简体)?中文|(?:重新)?(?:全页)?翻(?:译)?(?:一下)?(?:这个?页面?|当前页面?|这一页|整页|这页|网页))(?:[，,\s]*(?:只保留译文|双语(?:对照)?))?[。！!]?|(?:please )?translate (?:this|the current) (?:web)?page(?: (?:to|into) (?:simplified )?chinese)?[.!]?)$/iu; // WHY: hardcode-ok 仅作整页翻译的首屏预取与免预读性能快路径，不控制工具权限；只匹配明确整页中文指令避免误预取非整页请求。
-const TRANSLATION_PREFETCH_BLOCKS = 16;
-const TRANSLATION_PREFETCH_LANES = 4;
-const TRANSLATION_PREFETCH_AFTER_MAIN_MS = 100;
-const TRANSLATION_PREFETCH_WAIT_MAIN_MS = 5_000;
 
 const HANDBACK_RESTORE_TIMEOUT_MS = 30_000;
 
@@ -1006,8 +1002,19 @@ if(required.includes(key))candidates.set(key,attachment);
     if (!isError && steps > 0) this.pageChangeTally.changes += 1;
   }
 
-  private translationPrefetch: AbortController | null = null;
-  private mainRequestWaiters: Array<() => void> = [];
+  readonly translator = new PageTranslator({
+    model: () => (this.session && this.modelRuntime ? this.modelRuntime.fastModel?.() ?? this.session.model ?? null : null),
+    style: () => this.translationStyle?.() ?? "",
+    effort: model => lowestEffort(model, this.sideRejected),
+    complete: (model, context, options) => {
+      const sessionId = `${this.session!.sessionId}-translation`;
+
+      return this.modelRuntime!.completeSimple(model, context, forJob("page_translation", { ...options, sessionId, headers: opencodeSessionHeaders(model, sessionId) }));
+    },
+    peek: command => this.rpc!.call("page_translation", { ...command }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<TranslationReceipt>,
+    trace: (type, data) => this.runTrace?.record(type, data),
+    errorText,
+  });
 
   private warmedObservation: {
     tabId: number;
@@ -1147,7 +1154,7 @@ if(required.includes(key))candidates.set(key,attachment);
             },
           }, (blocks, language, signal, meta) => { if (!resultHost) throw new Error("翻译会话不可用");
 
- return resultHost.translatePageBatch(blocks, language, signal, meta); })),
+ return resultHost.translator.translateBatch(blocks, language, signal, meta); })),
           ...(memoryRuntime?.tools() ?? []),
           ...(leadConversationId ? [createTaskResultsTool({
             getSnapshot: () => { if (!resultHost?.taskResultsHost) throw new Error("任务结果尚未接线");
@@ -1181,7 +1188,7 @@ if(required.includes(key))candidates.set(key,attachment);
         onHookError: (event, message) => console.error(`[sideagent] 钩子 ${event} 出错：${message}`),
         onModelRequest: request => {
           resultHost?.modelRequestTrace.observe({ ...request, effort: resultHost.session?.model ? resultHost.mainEffort.level(resultHost.session.model) : undefined, origin: resultHost.modelOrigin() });
-          resultHost?.mainRequestStarted();
+          resultHost?.translator.mainRequestStarted();
         },
         repairingGoal: () => !!resultHost?.isGoalRepair,
         inRunContinuation: () => !!resultHost?.isGoalRepair || !!resultHost?.isInRunGuard,
@@ -1267,6 +1274,8 @@ if(required.includes(key))candidates.set(key,attachment);
       if(productContext)productContext.onProjection=data=>wrapper.runTrace.record("harness_context",data);
       wrapper.learnedOperations = options?.learnedOperations ?? null;
       wrapper.translationStyle = options?.translationStyle ?? null;
+      wrapper.plugins = options?.plugins ?? (() => undefined);
+      if (productContext) productContext.plugins = wrapper.plugins;
 
       if (productContext && wrapper.learnedOperations) productContext.siteNotes = url => wrapper.siteNotesFor(url, 1_000);
 
@@ -1377,8 +1386,9 @@ if(required.includes(key))candidates.set(key,attachment);
 
     // WHY: tools and instructions lead every request; offering this tool on and off (chat turns clear the goal plan) resends the whole conversation uncached.
     const manualResults = !!snapshot?.restartRecovery || !!legacyPending;
+    const turnedOff = toolsTurnedOff(this.plugins());
     this.session.setActiveToolsByName(
-      this.permittedToolNames.filter(name => manualResults || name !== 'record_task_results'),
+      this.permittedToolNames.filter(name => (manualResults || name !== 'record_task_results') && !turnedOff.has(name)),
     );
   }
 
@@ -1387,7 +1397,8 @@ if(required.includes(key))candidates.set(key,attachment);
 
     if (snapshot?.restartRecovery || snapshot?.results?.some(item => !item.id.startsWith(AUTO_RESULT_ID_PREFIX) && (item.status === 'pending' || item.status === 'blocked'))) return Promise.resolve("skipped");
     const permitted = this.permittedToolNames ?? this.session?.getActiveToolNames() ?? [];
-    const toolNames = permitted.filter(name => name !== 'record_task_results');
+    const turnedOff = toolsTurnedOff(this.plugins());
+    const toolNames = permitted.filter(name => name !== 'record_task_results' && !turnedOff.has(name));
 
     return this.session?.warmPromptCache?.({ toolNames, systemPrompt: base => productSystemPrompt(base, new Set(toolNames)) }) ?? Promise.resolve("skipped");
   }
@@ -1576,6 +1587,7 @@ if(required.includes(key))candidates.set(key,attachment);
 
     try {
       if (!this.session || this.isStreaming() || !this.canWriteCurrentInput()) throw new Error('当前任务正在执行或页面由用户接管，未执行语音工具。');
+      this.applyActiveTools();
       const epoch = this.controlEpoch, runId = this.deliveryRunId();
       const revision = this.conversationSnapshot()?.goalPlan?.revision;
       const controller = new AbortController();
@@ -1809,8 +1821,10 @@ return;}
     this.callbacks.setStatus("running");
     this.requestStartedAt = Date.now();
     this.goalLedger.beginRequest(context ?? null);
-    this.prefetchPageTranslation(finalText, context);
-    const skipObservation = !images.length && !pages?.length && !!context && typeof context.tabId === "number" && !isRestrictedPage(context.url) && this.isDirectWholePageTranslation(finalText, context);
+    const wholePageTranslation = this.isDirectWholePageTranslation(finalText, context);
+    this.translator.dropPrefetch();
+    if (wholePageTranslation && this.rpc && typeof context?.tabId === "number") this.translator.prefetch(context.tabId);
+    const skipObservation = wholePageTranslation && !images.length && !pages?.length && !!context && typeof context.tabId === "number" && !isRestrictedPage(context.url);
     const [observation, openTabs, mentioned, savedOpen] = await Promise.all([
       skipObservation
         ? (this.runTrace.record("pre_observation", { phase: "task", tabId: context.tabId, ms: 0, chars: 0, mainText: 0, tree: 0, repeat: false, omitted: "whole_page_translation" }), Promise.resolve(null))
@@ -2149,10 +2163,8 @@ return;}
   private readonly skillFacts = new Map<string, { id: string; name: string; outcome: "saved" | "used" | "unused" }>();
   private learnedOperationWriteRun: string | null = null;
   private translationStyle: (() => string) | null = null;
+  private plugins: () => unknown = () => undefined;
 
-  private translationStyleText(): string {
-    return this.translationStyle?.() ?? "";
-  }
   private siteMethodsShown: { runId: string | null; hosts: Set<string> } = { runId: null, hosts: new Set() };
   async siteNotesFor(url: string | null, timeoutMs?: number): Promise<string | null> {
     if (!url) return null;
@@ -2338,7 +2350,7 @@ return;}
 
     const onVerdict = (verdict: NudgeVerdict) => this.runTrace?.record("nudge_verdict", { title: context.page.title, url: context.page.url, recent: context.recent.length, ...verdict });
 
-    return judgeNudge(this.sideHost()!, model, context, { memories, sessionId, headers: opencodeSessionHeaders(model, sessionId), onVerdict, ...(signal ? { signal } : {}) });
+    return judgeNudge(this.sideHost()!, model, context, { memories, sessionId, canTranslate: isPluginOn(this.plugins(), "translation"), headers: opencodeSessionHeaders(model, sessionId), onVerdict, ...(signal ? { signal } : {}) });
   }
 
   async validateNudgeMemory(memory: Pick<NudgeMemory, "id" | "version">, url: string): Promise<boolean> {
@@ -2354,149 +2366,7 @@ return;}
   private isDirectWholePageTranslation(text: string, context: PageContext | undefined): boolean {
     const request = this.activeGoal;
     // WHY: Attachments, steering and prior voice turns can narrow the scope of an otherwise whole-page command.
-    return !!request && !context?.selection?.text && WHOLE_PAGE_TRANSLATION.test(request.trim()) && text === withPageContext(request, context);
-  }
-
-  private prefetchPageTranslation(text: string, context: PageContext | undefined): void {
-    this.dropTranslationPrefetch();
-    const tabId = context?.tabId;
-    const model = this.translationModel();
-
-    if (!this.rpc || !model || typeof tabId !== "number" || !this.isDirectWholePageTranslation(text, context)) return;
-    const language = "简体中文";
-    const abort = new AbortController();
-    this.translationPrefetch = abort;
-    const startedAt = Date.now();
-
-    const mainSent = new Promise<boolean>(resolve => {
-      const timer = setTimeout(() => resolve(false), TRANSLATION_PREFETCH_WAIT_MAIN_MS);
-      this.mainRequestWaiters.push(() => { clearTimeout(timer); setTimeout(() => resolve(true), TRANSLATION_PREFETCH_AFTER_MAIN_MS); });
-    });
-    const peek = this.rpc.call("page_translation", { action: "peek", tabId, language, maxBlocks: TRANSLATION_PREFETCH_BLOCKS }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<TranslationReceipt>;
-
-    void Promise.all([peek, mainSent]).then(([peeked, sent]) => {
-      if (this.translationPrefetch !== abort || !sent || !Array.isArray(peeked?.blocks)) return;
-      const unknown = (block: TranslationBlock) => !translationMemory.get(translationMemory.key(model, language, this.translationStyleText(), block));
-      const fresh = peeked.blocks.filter(unknown);
-      const batches: TranslationBlock[][] = [];
-
-      for (let at = 0; at < fresh.length; at += 2) batches.push(fresh.slice(at, at + 2));
-      let next = 0;
-
-      const lane = async () => {
-        while (next < batches.length && !abort.signal.aborted) {
-          const batch = batches[next++]!.filter(unknown);
-
-          if (batch.length) await this.translateAndRemember(batch, language, abort.signal, { batch: 0, depth: 0, retry: false, prefetch: true }).catch(() => {});
-        }
-      };
-
-      for (let i = 0; i < TRANSLATION_PREFETCH_LANES; i += 1) void lane();
-      this.runTrace.record("page_translation_prefetch", { tabId, blocks: peeked.blocks.length, remembered: peeked.blocks.length - fresh.length, ms: Date.now() - startedAt });
-    }, () => {});
-  }
-
-  mainRequestStarted(): void {
-    for (const release of this.mainRequestWaiters.splice(0)) release();
-  }
-
-  private dropTranslationPrefetch(): void {
-    this.translationPrefetch?.abort();
-    this.translationPrefetch = null;
-  }
-
-  private translationModel(): string | null {
-    const model = this.modelRuntime?.fastModel?.() ?? this.session?.model;
-
-    return model ? `${model.provider}/${model.id}` : null;
-  }
-
-  private usableTranslation(block: TranslationBlock, language: string, texts: Array<string | undefined>): texts is string[] {
-    return texts.length === block.segments.length && texts.every((text, i) => text !== undefined && !isUntranslatedSentence(block.segments[i]!.text, text, language));
-  }
-
-  private translateAndRemember(blocks: TranslationBlock[], language: string, signal: AbortSignal, meta: TranslateMeta): Promise<TranslationSegment[]> {
-    const model = this.translationModel();
-    const request = this.requestPageTranslation(blocks, language, signal, meta);
-
-    if (model) {
-      const texts = request.then(segments => new Map(segments.map(segment => [segment.id, segment.text])), () => new Map<string, string>());
-
-      for (const block of blocks) {
-        const key = translationMemory.key(model, language, this.translationStyleText(), block);
-        translationMemory.remember(key, texts.then(got => {
-          const values = block.segments.map(segment => got.get(segment.id));
-          return this.usableTranslation(block, language, values) ? values : null;
-        }));
-      }
-    }
-
-    return request;
-  }
-
-  async translatePageBatch(blocks: TranslationBlock[], language: string, signal: AbortSignal, meta?: TranslateMeta): Promise<TranslationSegment[]> {
-    const model = this.translationModel();
-    const style = this.translationStyleText();
-    const batchMeta = meta ?? { batch: 0, depth: 0, retry: false };
-
-    return translateWithMemory(blocks, signal, {
-      lookup: block => model && !meta?.retry ? translationMemory.get(translationMemory.key(model, language, style, block)) : undefined,
-      isUsable: (block, texts) => this.usableTranslation(block, language, texts),
-      translate: missing => this.translateAndRemember(missing, language, signal, batchMeta),
-      onRemembered: (count, waitedMs) => this.runTrace?.record("page_translation_request", { ...meta, phase: "remembered", blocks: count, waitedMs }),
-    });
-  }
-
-  private async requestPageTranslation(blocks: TranslationBlock[], language: string, signal: AbortSignal, meta?: TranslateMeta): Promise<TranslationSegment[]> {
-    const model = this.modelRuntime?.fastModel?.() ?? this.session?.model;
-
-    if (!model || !this.modelRuntime || !this.session) throw new Error('当前翻译模型不可用。');
-    const sessionId = `${this.session.sessionId}-translation`;
-    const modelBlocks = translationModelBlocks(blocks);
-
-    if (!modelBlocks.length) return restoreTranslationWhitespace([], blocks);
-
-    const effort = lowestEffort(model, this.sideRejected);
-    const done = new Map<string, string>();
-    let ask = modelBlocks;
-
-    for (let attempt = 0; attempt < 2 && ask.length; attempt++) {
-      const startedAt = Date.now();
-
-      const reply = await this.modelRuntime.completeSimple(model, {
-        systemPrompt: translationPrompt(this.translationStyleText()) + (attempt ? '\nThe previous answer was malformed. Return one complete JSON array only, with every supplied segment id, no prose or extra JSON.' : ''),
-        messages: [{role: 'user', content: JSON.stringify({language, blocks:ask}), timestamp: Date.now()}],
-      }, forJob('page_translation', {signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), maxTokens: 10000, sessionId, headers: opencodeSessionHeaders(model, sessionId), ...(effort === 'off' ? {} : {reasoning: effort})}));
-
-      const record = {...meta, phase:'model', attempt, stopReason:reply.stopReason, elapsedMs:Date.now()-startedAt,
-        blocks:ask.length, inputChars:JSON.stringify(ask).length, segments:ask.reduce((n,b)=>n+b.segments.length,0), usage:reply.usage,
-        ...(reply.errorMessage ? {error:redactCredentialText(errorText(reply.errorMessage)).slice(0,600)} : {})};
-
-      console.error('[page-translation]', JSON.stringify(record));
-      this.runTrace?.record('page_translation_request', record);
-
-      if (reply.stopReason === 'error' || reply.stopReason === 'aborted' || reply.stopReason === 'length') throw Object.assign(new Error(`这批翻译未完成（${reply.stopReason}），已保留之前的译文。可以继续翻译。`), {stopReason: reply.stopReason, throttled: reply.stopReason === 'error' && isProviderThrottle(reply.errorMessage)});
-      const text = reply.content.filter(part => part.type === 'text').map(part => part.text).join('');
-      const got = salvageTranslations(text, ask);
-
-      for (const [id, value] of got) done.set(id, value);
-      const missing = ask.filter(b => b.segments.some(s => !done.has(s.id)));
-
-      if (missing.length) {
-        const invalid = {...meta, phase:'validation', attempt, reason: got.size ? 'partial' : 'no_segments', missingBlocks: missing.map(b => b.id), reply: redactCredentialText(text.slice(0, 200))};
-
-        console.error('[page-translation]', JSON.stringify(invalid));
-        this.runTrace?.record('page_translation_request', invalid);
-      }
-
-      ask = missing;
-    }
-
-    const complete = blocks.filter(b => b.segments.every(s => !needsTranslation(s.text) || done.has(s.id)));
-
-    if (!complete.length) throw Object.assign(new Error('模型未返回完整对应的译文，本批未写入。可以继续翻译。'), {malformed: true});
-
-    return restoreTranslationWhitespace([...done].map(([id, text]) => ({id, text})), complete);
+    return !!request && isPluginOn(this.plugins(), "translation") && !context?.selection?.text && asksForWholePageTranslation(request) && text === withPageContext(request, context);
   }
 
   async answerReading(transcript: ReadingTranscript, signal: AbortSignal, onText: (text: string) => void, requestId: string): Promise<string> {
@@ -3044,7 +2914,7 @@ return {kind:'model'};
     this.abandonUnconsumedCorrections("stopped");
     this.deferredSteers=[];
     this.runTrace.record("abort");
-    this.dropTranslationPrefetch();
+    this.translator.dropPrefetch();
     this.controlEpoch += 1;
     if (this.starting !== null) { this.starting = null; if (!this.session?.isStreaming) this.session?.clearQueue(); }
     this.cancelPendingHandback();
@@ -3060,7 +2930,7 @@ return {kind:'model'};
 
   holdForUser(opts?: { abortStream?: boolean }): AgentRunState {
     this.runTrace.record("takeover", { abortStream: opts?.abortStream });
-    this.dropTranslationPrefetch();
+    this.translator.dropPrefetch();
 
     for(const record of this.pendingCorrections.filter(candidate=>candidate.input===null))this.unreserveCorrection(record);
 

@@ -38,12 +38,12 @@ export type NudgeVerdict =
   | { verdict: "no_offer" }
   | { verdict: "rejected"; reply: string };
 
-export function judgeNudge(host: SideCallHost, model: Model<Api>, context: NudgeContext, options: { memories?: readonly NudgeMemory[]; sessionId?: string; headers?: Record<string, string>; signal?: AbortSignal; onVerdict?: (verdict: NudgeVerdict) => void } = {}): Promise<Nudge | null> {
-  const { onVerdict, memories = [], ...call } = options;
+export function judgeNudge(host: SideCallHost, model: Model<Api>, context: NudgeContext, options: { memories?: readonly NudgeMemory[]; sessionId?: string; headers?: Record<string, string>; signal?: AbortSignal; canTranslate?: boolean; onVerdict?: (verdict: NudgeVerdict) => void } = {}): Promise<Nudge | null> {
+  const { onVerdict, memories = [], canTranslate = true, ...call } = options;
 
   return sideJudgment(host, model, {
     purpose: "nudge",
-    systemPrompt: NUDGE_PROMPT,
+    systemPrompt: canTranslate ? NUDGE_PROMPT : NUDGE_PROMPT.replace(" translate,", ""),
     content: payload(context, memories),
     maxTokens: 800,
     timeoutMs: NUDGE_TIMEOUT_MS,

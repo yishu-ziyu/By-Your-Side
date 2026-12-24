@@ -53,7 +53,7 @@ async function collectMedia(repo, root, path, files, depth = 0) {
   if (stat.isDirectory()) {
     if (depth > 8) throw new Error("证据目录层级过深");
     for (const name of (await readdir(safe)).sort()) {
-      if (name !== "frames") await collectMedia(repo, root, join(safe, name), files, depth + 1);
+      if (name !== "frames" && name !== "frames.noindex") await collectMedia(repo, root, join(safe, name), files, depth + 1);
     }
   } else if (stat.isFile()) {
     const extension = extname(safe).toLowerCase();

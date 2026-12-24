@@ -1,10 +1,11 @@
-import { AudioLines, Database, FlaskConical, MessageSquare, MousePointer2, Palette, SlidersHorizontal, createElement } from 'lucide';
+import { AudioLines, Database, FlaskConical, MessageSquare, MousePointer2, Palette, Puzzle, SlidersHorizontal, createElement } from 'lucide';
 import { clearSettingsNotice } from './feedback.js';
 
 const pages = [
   { id: 'models', label: '模型与连接', icon: SlidersHorizontal },
   { id: 'tasks', label: '对话', icon: MessageSquare },
   { id: 'web', label: '网页', icon: MousePointer2 },
+  { id: 'plugins', label: '插件', icon: Puzzle },
   { id: 'voice', label: '语音', icon: AudioLines },
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'data', label: '记忆与数据', icon: Database },

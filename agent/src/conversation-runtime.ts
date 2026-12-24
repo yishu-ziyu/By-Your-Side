@@ -21,7 +21,7 @@ export async function createConversationRuntime(
   conversationId: string,
   emit: (msg: ServerMessage) => void,
   modelPattern?: string,
-  options?: Pick<SessionCreateOptions, "customTools" | "loop" | "fallbackModelPattern" | "onModelFailover" | "artifactPersistence" | "continuationEnabled" | "renderImage"> & { memoryStore?: MemoryStore; taskHistory?: TaskHistoryStore; learnedOperations?: LearnedOperationStore; miniApps?: () => Promise<boolean>; translationStyle?: () => string; readDownloadedFile?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment> },
+  options?: Pick<SessionCreateOptions, "customTools" | "loop" | "fallbackModelPattern" | "onModelFailover" | "artifactPersistence" | "continuationEnabled" | "renderImage"> & { memoryStore?: MemoryStore; taskHistory?: TaskHistoryStore; learnedOperations?: LearnedOperationStore; miniApps?: () => Promise<boolean>; translationStyle?: () => string; plugins?: () => unknown; readDownloadedFile?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment> },
 ) {
   const sendCurrent = (msg: ServerMessage) => emit({ ...msg, conversationId });
   const rpc = new ToolRpc((frame) => sendCurrent(frame));
@@ -91,7 +91,7 @@ export async function createConversationRuntime(
       },
       customTools: [...createBrowserTools(rpc, tabId => control.takeTab(tabId), name => toolSession?.isToolActive(name === "tab_ownership" ? "take_tab" : name) ?? false, { releaseIdleTab: tabId => control.releaseIdleForeignTab(tabId), epoch: () => toolSession?.executionEpoch() ?? 0, canWrite: (toolCallId?:string) => toolSession?.canWriteCurrentInput(toolCallId) ?? false, assertCall: (name, params, toolCallId) => toolSession?.assertTaskResultExecution(name, params, toolCallId), onStep: step => toolSession?.observeProgramStep(step), beforeCopy: async () => toolSession ? toolSession.prepareCopyCheck() : {record() {}}, beforePageTranslation: (request, id, signal) => toolSession!.preparePageTranslation(request, id, signal), files: () => toolSession?.fileStore(), renderImage: options?.renderImage, attachments: () => toolSession?.userAttachments() ?? [], downloadAttachment: async input => { if (!toolSession || !options?.readDownloadedFile) throw new Error("当前会话不能读取下载文件"); const attachment = await options.readDownloadedFile(input); return toolSession.rememberDownloadedAttachment(attachment, input.dataBase64); }, downloadOriginal: attachment => toolSession?.downloadedOriginal(attachment), memoryForValue: value => toolSession?.memoryForValue(value), siteNotesFor: url => toolSession?.siteNotesFor(url) ?? Promise.resolve(null), openForUser: () => toolSession?.userAskedToOpen() ?? false, observeCall: (name, params, result) => toolSession?.observeBrowserCall(name, params, result), learnedOperations: { save: (candidate, runtime) => toolSession!.saveLearnedOperation(candidate, runtime), run: (id, input, runtime) => toolSession!.runSavedLearnedOperation(id, input, runtime), delete: (id, runtime) => toolSession!.deleteLearnedOperation(id, runtime) } }, (blocks, language, signal, meta) => { if (!toolSession) throw new Error("翻译会话不可用");
 
- return toolSession.translatePageBatch(blocks, language, signal, meta); }), ...(options?.customTools ?? []), createTakeTabTool(control), handToUserTool, conditionTool],
+ return toolSession.translator.translateBatch(blocks, language, signal, meta); }), ...(options?.customTools ?? []), createTakeTabTool(control), handToUserTool, conditionTool],
     },
   );
 

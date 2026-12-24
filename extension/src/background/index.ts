@@ -29,7 +29,8 @@ import { installSkillPackages } from "./skill-packages.js";
 import { NUDGE_DRAFT_KEY, type NudgeCard } from "../shared/nudge.js";
 import { installPageInteractions } from "./page-interactions.js";
 import { registerToolPage } from "./tool-page.js";
-import { pageTranslation } from "./exec/page-translation.js";
+import { pageTranslation, restoreTranslation } from "./exec/page-translation.js";
+import { pluginOn, watchPlugins } from "./plugins.js";
 import { installReading } from "./reading.js";
 import { installPagePoint } from "./page-point.js";
 import type { ReadingRecord } from "../shared/reading-state.js";
@@ -723,7 +724,7 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
 });
 
 async function translateTab(tab: { id?: number; title?: string; url?: string; windowId?: number }): Promise<boolean> {
- if (tab.id == null) return false;
+ if (tab.id == null || !await pluginOn("translation")) return false;
  const msg: ClientMessage = { type: "page_translate", context: { tabId: tab.id, title: tab.title ?? "", url: tab.url ?? "" }, conversationId: conversationForWindow(tab.windowId) };
 
  for (const end = Date.now() + 5_000; Date.now() < end; await new Promise(done => setTimeout(done, 200))) if (transport.sendClientMessage(msg)) return true;
@@ -877,6 +878,18 @@ async function syncPanelTranslationState(port: chrome.runtime.Port): Promise<voi
   port.postMessage({ kind: "page_translation_state", translated, ...(tab?.id != null ? { tabId: tab.id } : {}) } satisfies BgToPanel);
  } catch {  }
 }
+
+async function restoreTranslatedTabs(): Promise<void> {
+ const tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"], discarded: false });
+
+ await Promise.all(tabs.map(async ({ id }) => {
+  if (id === undefined || !await readTabTranslated(id)) return;
+  await restoreTranslation(id).catch(() => {});
+  await notifyTabTranslationState(id);
+ }));
+}
+
+watchPlugins({ translation: () => { void restoreTranslatedTabs(); } });
 
 async function runPageTranslationTool(
  params: Parameters<typeof pageTranslation>[0],
