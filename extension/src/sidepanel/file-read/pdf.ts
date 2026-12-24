@@ -1,5 +1,5 @@
 import { plainError } from "../../../../shared/user-facing.js";
-import { getDocument, GlobalWorkerOptions, PasswordResponses, type PDFDocumentProxy } from "pdfjs-dist";
+import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from "pdfjs-dist";
 import { FILE_PAGE_IMAGES_MAX } from "../../../../shared/protocol.js";
 
 export class PdfError extends Error {}
@@ -85,26 +85,17 @@ export function pdfAssets() {
   return { cMapUrl: chrome.runtime.getURL("pdfjs/cmaps/"), cMapPacked: true, standardFontDataUrl: chrome.runtime.getURL("pdfjs/standard_fonts/") };
 }
 
+export function pdfProblem(error: unknown): Error {
+  const name = (error as { name?: string } | null)?.name;
+
+  if (name === "PasswordException") return new PdfError("PDF 加了密码，先在电脑上去掉密码再附上");
+
+  return new PdfError(name === "InvalidPDFException" ? "这不是有效的 PDF 文件，或者文件已损坏" : `读不了这份 PDF：${plainError(error, "文件可能已损坏或被加密")}`);
+}
+
 export async function readPdf(bytes: Uint8Array, onProgress: (fraction: number) => void): Promise<PdfRead> {
   const task = getDocument({ data: bytes, ...pdfAssets() });
-  let password: number | null = null;
-  task.onPassword = (_update: unknown, reason: number) => {
-    password = reason;
-    void task.destroy();
-  };
-
-  let doc: PDFDocumentProxy;
-
-  try {
-    doc = await task.promise;
-  } catch (error) {
-    if (password !== null) throw new PdfError(password === PasswordResponses.INCORRECT_PASSWORD ? "PDF 的密码不对" : "PDF 加了密码，先在电脑上去掉密码再附上");
-    const name = (error as { name?: string } | null)?.name;
-
-    if (name === "PasswordException") throw new PdfError("PDF 加了密码，先在电脑上去掉密码再附上");
-
-    throw new PdfError(name === "InvalidPDFException" ? "这不是有效的 PDF 文件，或者文件已损坏" : `读不了这份 PDF：${plainError(error, "文件可能已损坏或被加密")}`);
-  }
+  const doc = await task.promise.catch(error => { throw pdfProblem(error); });
 
   try {
     const blocks: string[] = [];

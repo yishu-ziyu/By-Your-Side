@@ -1,5 +1,5 @@
 import { getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from "pdfjs-dist";
-import { pdfAssets } from "./pdf.js";
+import { pdfAssets, pdfProblem } from "./pdf.js";
 
 const PDF_TEXT_BUDGET = 14_000;
 const OUTLINE_MAX = 40;
@@ -12,7 +12,7 @@ let reading = 0;
 async function openPdf(documentId: string, url: string): Promise<PDFDocumentProxy> {
   const known = open.get(documentId);
 
-  if (known) return known.promise;
+  if (known) return ready(known);
   const head = await fetch(url, { method: "HEAD", credentials: "include", signal: AbortSignal.timeout(5_000) }).catch(() => null);
   const size = head?.ok ? Number(head.headers.get("content-length") ?? 0) : 0;
 
@@ -22,8 +22,10 @@ async function openPdf(documentId: string, url: string): Promise<PDFDocumentProx
   open.set(documentId, task);
   task.promise.catch(() => open.delete(documentId));
 
-  return task.promise;
+  return ready(task);
 }
+
+const ready = (task: PDFDocumentLoadingTask) => task.promise.catch(error => { throw pdfProblem(error); });
 
 async function downloadCapped(url: string): Promise<Uint8Array> {
   const response = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(60_000) });
