@@ -32,7 +32,7 @@ import { OPEN_THREADS_KEY } from "../shared/core-settings.js";
 import { ATTENTION_CUES_KEY, isCuesOn } from "../shared/cues.js";
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortcutOptions, type SendShortcut } from "../../../shared/send-shortcut.js";
 import { DEFAULT_POINT_SHORTCUT, formatPointShortcut, isDefaultPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY, recordPointShortcut, type PointShortcut } from "../../../shared/point-mode.js";
-import { CUSTOM_PERSONA_MAX_CHARS, DEFAULT_STEP_VOICE, GPT_LIVE_MODEL, isStepVoice, ORB_STYLE_STORAGE_KEY, ORB_STYLES, parseOrbStyle, parseVoicePersona, STEP_VOICE_STORAGE_KEY, STEP_VOICES, VOICE_PERSONA_STORAGE_KEY, VOICE_PERSONAS, type OrbStyle, type VoicePersona } from "../../../shared/voice.js";
+import { CUSTOM_PERSONA_MAX_CHARS, DEFAULT_STEP_VOICE, GPT_LIVE_MODEL, isStepVoice, ORB_STYLE_STORAGE_KEY, ORB_STYLES, parseOrbStyle, parseVoicePersona, STEP_REALTIME_MODEL, STEP_VOICE_STORAGE_KEY, STEP_VOICES, VOICE_PERSONA_STORAGE_KEY, VOICE_PERSONAS, type OrbStyle, type VoicePersona } from "../../../shared/voice.js";
 import { syncColorScheme, syncColorTone } from "../shared/color-tone.js";
 import { renderSettings } from "./view.js";
 import { mountSettingsNavigation } from "./navigation.js";
@@ -1791,7 +1791,7 @@ function renderVoiceModels(raw: unknown): void {
     : voiceKeySource === "own" ? "用语音那一行保存的阶跃星辰密钥，实时语音尚未验证。下次开启语音时生效。"
     : "要先有阶跃星辰密钥。填在「阶跃星辰密钥（语音用）」，或在服务商列表里连接阶跃星辰。下次开启语音时生效。";
   $("voice-model-list").replaceChildren(...[
-    { model: "stepaudio-3-realtime-preview", label: "按量 Realtime 3", note: "按量使用；闲聊由语音模型回答，页面操作交给助手。" },
+    { model: STEP_REALTIME_MODEL, label: "按量 Realtime 3", note: "按量使用；闲聊由语音模型回答，页面操作交给助手。" },
     { model: "stepaudio-2.5-realtime", label: "套餐 Realtime 2.5", note: "按套餐规则使用；闲聊由语音模型回答，页面操作交给助手。" },
     { model: GPT_LIVE_MODEL, label: "GPT-Live（ChatGPT 登录）", note: "闲聊由语音模型回答。页面操作交给助手。" },
   ].map(option => {

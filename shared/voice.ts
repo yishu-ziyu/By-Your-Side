@@ -127,7 +127,9 @@ export interface VoiceTarget {id:string;title:string;runId:string|null;controlVe
 
 export const GPT_LIVE_MODEL = "gpt-live-1-codex";
 
-export type RealtimeVoiceModel = "stepaudio-3-realtime-preview" | "stepaudio-2.5-realtime" | typeof GPT_LIVE_MODEL;
+export const STEP_REALTIME_MODEL = "stepaudio-3-realtime";
+
+export type RealtimeVoiceModel = typeof STEP_REALTIME_MODEL | "stepaudio-2.5-realtime" | typeof GPT_LIVE_MODEL;
 
 export interface VoiceRouteContext {
   nativeChat?: boolean;
