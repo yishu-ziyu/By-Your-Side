@@ -13,6 +13,7 @@ import { openaiCodexOAuth } from "@earendil-works/pi-ai/auth/oauth/openai-codex"
 import { xaiOAuth } from "@earendil-works/pi-ai/auth/oauth/xai";
 import type { ModelPort, ModelPortObserver } from "@sideagent/agent/browser-core";
 import { isTransientModelError, retryWhenBusy } from "../../../shared/provider-busy.js";
+import { cleanReply, cleanReplyStream } from "./clean-reply.js";
 import { NO_MODEL_TEXT, isProviderBusyError } from "../../../shared/user-facing.js";
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
@@ -565,7 +566,7 @@ function createCoreModelPort(
       const startedAt = Date.now();
       let reply: AssistantMessage | null = null;
 
-      try { return reply = await runtime.models.completeSimple(model, context, withHeaders(model, options)); }
+      try { return reply = cleanReply(await runtime.models.completeSimple(model, context, withHeaders(model, options))); }
       finally { reportCall(observer.onCall, model, context, options, startedAt, reply); }
     }, observer.onWait);
 
@@ -574,7 +575,7 @@ function createCoreModelPort(
     const source = runtime.models.streamSimple(model, context, withHeaders(model, options));
     void source.result().then(reply => { reportCall(observer.onCall, model, context, options, startedAt, reply); });
 
-    return source;
+    return cleanReplyStream(source);
   };
 
   const completeWhenFree = async (model: Model<Api>, context: Parameters<ModelPort["completeSimple"]>[1], options: Parameters<ModelPort["completeSimple"]>[2], observer: ModelPortObserver) => {
