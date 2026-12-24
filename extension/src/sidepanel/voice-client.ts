@@ -67,7 +67,7 @@ type LiveCall = {
   pageContextRevision: number;
   unwatchPage: (() => void) | null;
   lastUserTurn: string | null;
-  resultsAwaitingAudio: string[];
+  resultsAwaitingAudio: Array<{ key: string; ref: string }>;
   unvoiced: Map<string, { message: Record<string, unknown>; ref: string; sentAt: number; ackedAt: number | null; seq?: number; resent: boolean }>;
   sessionSent: number;
   sessionAcked: number;
@@ -609,7 +609,12 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
       const resend = !gaveUp && !pending.resent && live.dc.readyState === 'open';
       this.mark(resend ? 'result_resent' : 'result_unvoiced', { ref: pending.ref });
 
-      if (!resend) { live.unvoiced.delete(key); continue; }
+      if (!resend) {
+        live.unvoiced.delete(key);
+        live.speakables.delete(key);
+        live.resultsAwaitingAudio = live.resultsAwaitingAudio.filter(result => result.key !== key);
+        continue;
+      }
       const again = { type: 'session.context.append', event_id: crypto.randomUUID(), channel: 'speakable', content: pending.message.content };
       live.dc.send(JSON.stringify(again));
       pending.message = again; pending.seq = ++live.sessionSent;
@@ -637,7 +642,7 @@ if(!this.speaking)this.setPhase('listening');}},this.analyser);
       if (Date.now() - live.audibleAt > LIVE_AUDIBLE_HOLD_MS) {
         this.mark('remote_audio', { key: live.lastUserTurn, ref: live.assistantTurn });
 
-        for (const ref of live.resultsAwaitingAudio.splice(0)) this.mark('result_audio', { ref });
+        for (const { ref } of live.resultsAwaitingAudio.splice(0)) this.mark('result_audio', { ref });
       }
 
       live.audibleAt = Date.now();
@@ -1033,7 +1038,7 @@ return;}
         const sent={type:'delegation.context.append',delegation_item_id:e.delegationId,channel:e.channel,content:[{type:'input_text',text:e.text}]};
         this.live.dc.send(JSON.stringify(sent));
 
-        if(e.channel==='speakable'){this.live.speakables.set(e.delegationId,{state:'sent'});this.live.resultsAwaitingAudio.push(e.delegationId);this.mark('result_sent',{ref:e.delegationId});this.awaitVoice(this.live,e.delegationId,e.delegationId,sent);}
+        if(e.channel==='speakable'){this.live.speakables.set(e.delegationId,{state:'sent'});this.live.resultsAwaitingAudio.push({key:e.delegationId,ref:e.delegationId});this.mark('result_sent',{ref:e.delegationId});this.awaitVoice(this.live,e.delegationId,e.delegationId,sent);}
       }
 
       return;
@@ -1045,7 +1050,7 @@ return;}
         this.live.dc.send(JSON.stringify(sent));
         this.live.sessionSent++;
 
-        if(e.channel==='speakable'){this.live.resultsAwaitingAudio.push('live-context');this.mark('result_sent',{ref:'live-context'});this.awaitVoice(this.live,sent.event_id,'live-context',sent);}
+        if(e.channel==='speakable'){this.live.resultsAwaitingAudio.push({key:sent.event_id,ref:'live-context'});this.mark('result_sent',{ref:'live-context'});this.awaitVoice(this.live,sent.event_id,'live-context',sent);}
       }
 
       return;
