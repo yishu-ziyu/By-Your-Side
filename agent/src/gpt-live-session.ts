@@ -1,3 +1,4 @@
+import {NAVIGATION_HINT} from './live-navigation.js';
 import { commitVoiceInput, receiveVoiceContext, type VoiceTurnInput as Input } from './voice-turn.js';
 import { aboutTask, progressSpeech, taskName } from './voice-receipt.js';
 import { createVoiceDelivery } from './voice-delivery.js';
@@ -12,7 +13,7 @@ const INSTRUCTIONS = `你是浏览器助手的实时语音层，自己没有任�
 委派的事在做的时候，可以自然地接话，但不要说进度，不要说"我这就去查""马上好"这类话。
 commentary 通道送来的内容是静默背景，可以参考，但不要念出来。
 speakable 通道送来的内容就是要交给用户的答案：照原意说出来，不加任何事实，不加客套、确认或进度说法。不要提通道或委派。
-一律用中文回答，简短，一般一两句话。`;
+一律用中文回答，简短，一般一两句话。${NAVIGATION_HINT}`;
 
 function chatgptAccountId(access: string): string | null {
   try {
@@ -215,9 +216,10 @@ export class GptLiveSession {
 
     this.gateTimers.add(timer);
   }
-  private async confirmInput(origin:Input,turnId?:string):Promise<{text?:string;signal?:AbortSignal}|null> {
+  private async confirmInput(origin:Input,proposal:string,turnId?:string):Promise<{text?:string;signal?:AbortSignal}|null> {
     const [,signal] = await Promise.all([this.waitForInput(origin),turnId ? this.speech.confirmed(turnId) : undefined]);
-    if (!turnId) return {};
+    // SAFETY: A structured proposal without a turn cannot be used as the user's own words. The transcript gate handles the real turn separately.
+    if (!turnId) return proposal.includes('browser_action') ? null : {};
     const original=this.dialogue.get(turnId);
     if (!signal || signal.aborted || original?.role !== 'user' || !original.text.trim()) return null;
     return {signal,text:original.text};
@@ -245,11 +247,11 @@ export class GptLiveSession {
     let signal:AbortSignal|undefined;
 
     try {
-      const confirmed = await this.confirmInput(origin,userTurnId);
+      const confirmed = await this.confirmInput(origin,text,userTurnId);
       if (!confirmed) {
-        record.state = {phase:'done'};
         group.phase = 'routed';
         this.answer(record,'commentary','这句话没有确认完整或已被新话替代，没有发起操作。');
+        record.state = {phase:'done'};
         this.resolveLate(group);
         return;
       }
@@ -262,15 +264,16 @@ export class GptLiveSession {
       const snapshot = origin.snapshot;
       result = await this.deps.route(requestText, snapshot?.startedAt ?? null, () => !this.closed && !signal?.aborted, {
         directSignal: viaSession ? undefined : signal,
+        navigationProposal: group.texts.length === 1 ? text : undefined,
         nativeChat: true, requestId, runId: snapshot?.runId ?? null, controlVersion: snapshot?.controlVersion,
         voiceId: this.deps.voiceId ?? 'gpt-live', turn: origin.turn, input: origin.input, targets: origin.targets, recentTurns,
       });
     } catch (error) {
       if (signal?.aborted || this.closed) {
-        record.state = {phase:'done'};
         group.phase = 'routed';
         if (!this.closed) {
           this.answer(record,'commentary','用户已经改口，忽略上一次待处理的请求。');
+          record.state = {phase:'done'};
           this.resolveLate(group);
         }
         return;

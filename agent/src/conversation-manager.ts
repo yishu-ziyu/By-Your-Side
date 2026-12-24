@@ -1,3 +1,4 @@
+import {immediateNavigation} from './live-navigation.js';
 import {runDirect, type DirectAction} from './voice-direct.js';
 import type {ToolContract} from '../../shared/protocol.js';
 import { demonstrationInputs, type DemonstrationPlan } from "../../shared/demonstrated-skill.js";
@@ -519,6 +520,8 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
 
     const coordinatedReply = await this.tryCoordinateVoiceInput(id, text, before, session, stillCurrent, route, control, pending);
     if (coordinatedReply) return coordinatedReply;
+    const navigation = immediateNavigation(route,text,before.state,Boolean(pending || control));
+    if (navigation && route?.directSignal) return this.quickVoiceAction(id,text,navigation,route,route.directSignal,stillCurrent);
 
     const prepared=route?.resumeReadOnly
       ?{plan:{steps:[{action:route.resumeReadOnly,target:null,text}]},replyText:null,protocol:'plan' as const}

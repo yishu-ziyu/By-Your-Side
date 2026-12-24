@@ -134,6 +134,7 @@ export type RealtimeVoiceModel = typeof STEP_REALTIME_MODEL | "stepaudio-2.5-rea
 export interface VoiceRouteContext {
   nativeChat?: boolean;
   directSignal?: AbortSignal;
+  navigationProposal?: string;
   awaitInputDecision?: () => Promise<void>;
   onInputDecision?: (readOnly: boolean, incomplete?:boolean) => void;
   pendingDelegation?: boolean;
