@@ -396,18 +396,18 @@ describe("check-repo-hygiene: paths, sim seeds, background Request cloning, mani
 
 describe("run-sim: targeted file and flag forwarding", () => {
   it("uses default workspace globs when no file targets are given and isolates targeted files with flags", () => {
-    assert.deepEqual(buildSimNodeArgs([]), ["--import", "tsx", "--test", ...DEFAULT_SIM_GLOBS]);
+    assert.deepEqual(buildSimNodeArgs([]), ["--import", "tsx", "--test", "--test-force-exit", ...DEFAULT_SIM_GLOBS]);
     assert.deepEqual(
       buildSimNodeArgs(["extension/src/settings/feedback.sim.ts"]),
-      ["--import", "tsx", "--test", "extension/src/settings/feedback.sim.ts"],
+      ["--import", "tsx", "--test", "--test-force-exit", "extension/src/settings/feedback.sim.ts"],
     );
     assert.deepEqual(
       buildSimNodeArgs(["extension/src/settings/feedback.sim.ts", "--test-name-pattern", "hover"]),
-      ["--import", "tsx", "--test", "--test-name-pattern", "hover", "extension/src/settings/feedback.sim.ts"],
+      ["--import", "tsx", "--test", "--test-force-exit", "--test-name-pattern", "hover", "extension/src/settings/feedback.sim.ts"],
     );
     assert.deepEqual(
       buildSimNodeArgs(["--test-name-pattern=url", "--", "shared/trace-sanitize.sim.ts"]),
-      ["--import", "tsx", "--test", "--test-name-pattern=url", "shared/trace-sanitize.sim.ts"],
+      ["--import", "tsx", "--test", "--test-force-exit", "--test-name-pattern=url", "shared/trace-sanitize.sim.ts"],
     );
   });
 });
