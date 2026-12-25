@@ -51,7 +51,7 @@ const steps: Step[] = [
   { tool: { name: "navigate", args: { url: unreachable } } },
   { tool: { name: "tabs", args: { action: "open", url: `${origin}/report?month=1` } } },
   { tool: { name: "navigate", args: { url: `${origin}/slow`, timeout: 1 } } },
-  { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "null"}); if (first) await browser.navigate({url: first.url}); return "done";' } } },
+  { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "({})"}); await browser.navigate({url: first.url}); return "done";' } } },
   { tool: { name: "navigate", args: { url: `${origin}/next` } } },
   { tool: { name: "navigate", args: { url: `${origin}/next#part-2` } } },
   { text: FINAL },
