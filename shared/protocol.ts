@@ -445,7 +445,7 @@ export type AgentUiEvent =
       replaced?: MemoryEntry[] }
   | { kind: "memory_ask"; askId: string; rule: string; scope: MemoryScope; replaces?: { id: string; text: string }; hostname?: string; outcome?: "remembered" | "already" | "once" | "closed"; learned?: MemoryEntry;  habit?: true;  evidence?: string[];  quotes?: string[] }
   | { kind: "site_notes"; host: string; title?: string; notes: string[] }
-  | { kind: "experience_ask"; id: string; site: string; problem: string; fix: string; outcome?: "kept" | "declined" }
+  | { kind: "experience_ask"; id: string; site: string; problem: string; fix: string; outcome?: "kept" | "declined"; answerId?: string }
   | { kind: "answer_sources"; sources: import("./answer-source.js").AnswerSource[] }
   | { kind: "fact_check"; status: "done"; answer: string; problems: string[]; replacement?: string; answerId?: string }
   | { kind: "text_delta"; delta: string }
@@ -1192,7 +1192,7 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: Age
 
     return true;
   },
-  experience_ask: ({ event }) => isExperienceId(event.id) && isShortText(event.site) && isExperienceText(event.problem, PROBLEM_MAX) && isExperienceText(event.fix, FIX_MAX) && (event.outcome === undefined || event.outcome === "kept" || event.outcome === "declined"),
+  experience_ask: ({ event }) => isExperienceId(event.id) && isShortText(event.site) && isExperienceText(event.problem, PROBLEM_MAX) && isExperienceText(event.fix, FIX_MAX) && (event.outcome === undefined || event.outcome === "kept" || event.outcome === "declined") && (event.answerId === undefined || typeof event.answerId === "string"),
   site_notes: (msg) => {
       const event = msg.event;
 

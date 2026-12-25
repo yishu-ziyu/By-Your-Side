@@ -55,6 +55,7 @@ export interface VerifiedRun {
   goalPage: GoalCheckInput["goalPage"];
   endedOn: string;
   at: number;
+  answerId?: string;
 }
 
 export interface AnswerCheckHost {
@@ -70,4 +71,10 @@ export interface AnswerCheckHost {
   headers(model: Model<Api>): Record<string, string> | undefined;
   repair(prompt: string, options: { raiseEffort: boolean; failed: () => void }): void;
   verified(run: VerifiedRun): void;
+}
+
+export function answerIdOf(host: Pick<AnswerCheckHost, "gate" | "run">, runId: string | null): { answerId?: string } {
+  const delivery = host.gate.heldDelivery() ?? host.run.snapshot()?.conversationContext?.latestDelivery;
+
+  return delivery?.runId === runId && (delivery.kind === "reply" || delivery.kind === "finding") ? { answerId: delivery.id } : {};
 }

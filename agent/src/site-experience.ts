@@ -83,6 +83,13 @@ export function enteredValues(name: string, params: Record<string, unknown>): st
   return [...typedValuesOf(name, params), ...(name === "fill" && typeof params.replace === "string" ? [params.replace.trim()] : [])];
 }
 
+export function copiedValues(name: string, result: unknown): string[] {
+  const source = name === "fill" && isJsonObject(result) && "source" in result && isJsonObject(result.source) ? result.source as { head?: unknown; tail?: unknown } : {};
+  const ends = [source.head, source.tail].filter(part => typeof part === "string");
+
+  return [ends.join(""), ...ends].map(part => part.trim()).filter(Boolean);
+}
+
 const shapeOf = (value: string) => value.trim().split(/\s+/).map(word => {
   const mark = /^[#@>*+/-]{1,2}(?=[\p{L}\p{N}])/u.exec(word)?.[0] ?? "";
 
@@ -124,8 +131,8 @@ function safeArgs(name: string, args: Record<string, unknown>, typed: readonly s
 
 export interface RunDigest { steps: Array<Record<string, unknown>>; rounds: number; errors: number; typed: string[] }
 
-export function digestRun(messages: readonly RunMessage[], programTyped: readonly string[] = []): RunDigest {
-  const typed = meaningful([...programTyped, ...messages.filter(m => m.role === "assistant").flatMap(m => toolCalls(m).flatMap(call => enteredValues(call.name, call.args)))]);
+export function digestRun(messages: readonly RunMessage[], unlistedTyped: readonly string[] = []): RunDigest {
+  const typed = meaningful([...unlistedTyped, ...messages.filter(m => m.role === "assistant").flatMap(m => toolCalls(m).flatMap(call => enteredValues(call.name, call.args)))]);
   const steps: Array<Record<string, unknown>> = [];
   let rounds = 0;
   let errors = 0;

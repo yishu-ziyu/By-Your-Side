@@ -6,35 +6,32 @@ type ExperienceAsk = Extract<AgentUiEvent, { kind: "experience_ask" }>;
 type AnswerResult = Extract<ServerMessage, { type: "experience_answer_result" }>;
 
 interface Options {
-  append: (card: HTMLElement) => void;
+  place: (card: HTMLElement, answerId?: string) => void;
   send: (message: ClientMessage) => boolean;
   replaying: () => boolean;
 }
 
-export function mountExperienceAsk({ append, send, replaying }: Options): { render: (event: ExperienceAsk) => void; receive: (message: AnswerResult) => void } {
-  let shown: { id: string; card: HTMLElement } | null = null;
+export function mountExperienceAsk({ place, send, replaying }: Options): { render: (event: ExperienceAsk) => void; receive: (message: AnswerResult) => void } {
+  const shown = new Map<string, HTMLElement>();
   const waiting = new Map<string, (result: Pick<AnswerResult, "ok" | "error">) => void>();
 
-  function close(): void {
-    shown?.card.remove();
-    shown = null;
-  }
-
   function settled(event: ExperienceAsk): void {
-    if (shown?.id !== event.id) return;
-    if (event.outcome === "declined" || replaying()) return close();
-    shown.card.dataset.state = "kept";
+    const card = shown.get(event.id);
+    if (!card) return;
+    shown.delete(event.id);
+    if (event.outcome === "declined" || replaying()) return card.remove();
+    card.dataset.state = "kept";
     const line = el("p", "memory-ask-line", `已留下。下次到 ${event.site}，助手会先用上。`);
     const manage = el("button", "memory-ask-undo", "管理");
     manage.type = "button";
     manage.addEventListener("click", () => { void chrome.tabs.create({ url: chrome.runtime.getURL("settings.html#plugins") }); });
     line.append(manage);
-    shown.card.replaceChildren(line);
+    card.replaceChildren(line);
   }
 
   function render(event: ExperienceAsk): void {
     if (event.outcome) return settled(event);
-    close();
+    shown.get(event.id)?.remove();
     const card = el("section", "memory-ask experience-ask");
     card.dataset.state = "open";
     card.setAttribute("aria-label", "要不要留下这条经验");
@@ -72,8 +69,8 @@ export function mountExperienceAsk({ append, send, replaying }: Options): { rend
       el("p", "experience-ask-fix", event.fix),
       pills, error,
     );
-    append(card);
-    shown = { id: event.id, card };
+    place(card, event.answerId);
+    shown.set(event.id, card);
   }
 
   function receive(message: AnswerResult): void {

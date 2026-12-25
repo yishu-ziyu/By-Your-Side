@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DocumentPersistence } from "./document-persistence.js";
-import { acceptLesson, digestRun, experienceHint, keptLessons, SiteExperienceStore, tookDetour } from "./site-experience.js";
+import { acceptLesson, copiedValues, digestRun, experienceHint, keptLessons, SiteExperienceStore, tookDetour } from "./site-experience.js";
 import { SiteNotesStore } from "./site-notes.js";
 
 function memoryDocument(initial: string | null = null): DocumentPersistence & { text: () => string | null } {
@@ -73,6 +73,18 @@ test("交给模型的步骤里没有用户填的值和网址参数，只留开�
   assert.ok(text.includes("#«value» «value»"));
   assert.equal(digest.errors, 1);
   for (const value of ["程序里填的值", "项目猎鹰", "项目青鸟"]) assert.ok(digest.typed.includes(value), value);
+});
+
+test("浏览器从网页复制过来的内容也不交给模型，写进经验的也不收", () => {
+  const copied = copiedValues("fill", { filled: true, source: { chars: 4, head: "项目猎鹰", tail: "" } });
+  const digest = digestRun([
+    { role: "assistant", content: [{ type: "toolCall", name: "fill", arguments: { target: "@2", from: { target: "@1" } } }] },
+    { role: "toolResult", toolName: "fill", content: [{ type: "text", text: "Filled @2. Copied 4 characters from @1; the text «项目猎鹰»." }] },
+  ], copied);
+  assert.ok(!JSON.stringify(digest.steps).includes("项目猎鹰"));
+  assert.deepEqual(acceptLesson({ lesson: { problem: "直接搜项目猎鹰没有结果", fix: lesson.fix } }, digest.typed, []), { refused: "task_value" });
+  assert.deepEqual(copiedValues("fill", { source: { chars: 44, head: "开头二十个字", tail: "末尾二十个字" } }), ["开头二十个字末尾二十个字", "开头二十个字", "末尾二十个字"]);
+  assert.deepEqual([copiedValues("fill", { filled: true }), copiedValues("snapshot", { source: { head: "x" } })], [[], []]);
 });
 
 test("没走弯路就不去提炼", () => {
