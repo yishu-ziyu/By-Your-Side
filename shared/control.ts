@@ -198,18 +198,6 @@ export function applyControlSnapshot(
   return { restoredUser: false, lastStatus: snap.lastStatus === "running" ? "running" : "idle" };
 }
 
-export function uplinkLostWhileHeld(owner: ControlOwner): {
-  abortGate: boolean;
-  hideBanner: boolean;
-  lastStatus: AgentRunState;
-} {
-  if (owner === "user") {
-    return { abortGate: false, hideBanner: false, lastStatus: "user" };
-  }
-
-  return { abortGate: true, hideBanner: true, lastStatus: "idle" };
-}
-
 export function handbackContinueText(context: PageContext, snapshot: string,originalGoal?:string): string {
   const title = (context.title || "(untitled)").replace(/\s+/g, " ");
 
@@ -291,7 +279,7 @@ export class ControlGate {
   }
 
   canLand(name: ToolName, sessionId?: string | null, params?: Record<string, unknown>): boolean {
-    if (!WRITE_TOOL_SET.has(name) && !requiresControlGate(name, params)) return true;
+    if (!WRITE_TOOL_SET.has(name) && !requiresControlGate(name)) return true;
 
     if (this.isDraining) return false;
 
@@ -303,7 +291,7 @@ export class ControlGate {
   }
 
   async run<T>(id: string, name: ToolName, fn: () => Promise<T>, sessionId?: string | null, params?: Record<string, unknown>): Promise<T> {
-    if (!WRITE_TOOL_SET.has(name) && !requiresControlGate(name, params)) {
+    if (!WRITE_TOOL_SET.has(name) && !requiresControlGate(name)) {
       if (!this.canLand(name, sessionId, params)) throw new Error(USER_BLOCKED_ERROR);
 
       return fn();

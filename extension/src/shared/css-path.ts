@@ -15,3 +15,23 @@ export function cssPathOf(node: Node): string {
 
   return ["body", ...parts].join(" > ");
 }
+
+export function positionPath(el: Element): string {
+  const parts: string[] = [];
+
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    if ((cur as HTMLElement).id) { parts.unshift(`#${CSS.escape((cur as HTMLElement).id)}`); break; }
+    const tag = cur.tagName.toLowerCase();
+
+    if (tag === "html" || tag === "body" || !cur.parentElement) { parts.unshift(tag); break; }
+    let idx = 1;
+
+    for (const sib of Array.from(cur.parentElement.children)) {
+      if (sib === cur) break;
+      if (sib.tagName === cur.tagName) idx += 1;
+    }
+    parts.unshift(`${tag}:nth-of-type(${idx})`);
+  }
+
+  return parts.join(" > ");
+}

@@ -9,6 +9,7 @@ import {
   type EffectTargetState,
 } from "../../../shared/effect.js";
 import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
+import { positionPath } from "../shared/css-path.js";
 import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { overlayHostSelector } from "../shared/overlay.js";
 
@@ -92,26 +93,6 @@ import { overlayHostSelector } from "../shared/overlay.js";
     return watch;
   }
 
-  function cssPath(el: Element): string {
-    const parts: string[] = [];
-
-    for (let cur: Element | null = el; cur; cur = cur.parentElement) {
-      if ((cur as HTMLElement).id) { parts.unshift(`#${CSS.escape((cur as HTMLElement).id)}`); break; }
-      const tag = cur.tagName.toLowerCase();
-
-      if (tag === "html" || tag === "body" || !cur.parentElement) { parts.unshift(tag); break; }
-      let idx = 1;
-
-      for (const sib of Array.from(cur.parentElement.children)) {
-        if (sib === cur) break;
-        if (sib.tagName === cur.tagName) idx += 1;
-      }
-      parts.unshift(`${tag}:nth-of-type(${idx})`);
-    }
-
-    return parts.join(" > ");
-  }
-
   function fieldOf(el: Element): { el: Element; field: boolean } {
     let field = el.closest("input,textarea,select") ?? el;
     let editable = field !== el || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
@@ -163,7 +144,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       top = outermost(new Set(top.map(el => el.parentElement && (siblings.get(el.parentElement) ?? 0) > 1 && !big(el.parentElement) ? el.parentElement : el)));
     }
 
-    return top.length > MAX_ROOTS ? "many" : top.map(el => fields.has(el) ? { sel: cssPath(el), field: true as const } : { sel: cssPath(el) });
+    return top.length > MAX_ROOTS ? "many" : top.map(el => fields.has(el) ? { sel: positionPath(el), field: true as const } : { sel: positionPath(el) });
   }
 
   const SESSION_KEEP = 16;

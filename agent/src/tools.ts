@@ -387,7 +387,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
     if (sdkId) rpc.ensureToolCall?.(sdkId, name);
     const recoveryRead = name === 'read_element' ? (params as {readback?:{documentId:string;deadline:number}}).readback : undefined;
-    const gated = !!(execution && (requiresControlGate(name, params) || recoveryRead));
+    const gated = !!(execution && (requiresControlGate(name) || recoveryRead));
     const rejectCall = () => { if (sdkId) rpc.markCallRejected?.(sdkId); };
 
     const assertNotAborted = () => {
@@ -638,7 +638,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
             if (!step.error && step.read?.url === finalUrl) return true;
 
-            if (!PROGRAM_QUIET_STEPS.has(step.name) && requiresControlGate(step.name, step.params)) return false;
+            if (!PROGRAM_QUIET_STEPS.has(step.name) && requiresControlGate(step.name)) return false;
           }
 
           return false;
