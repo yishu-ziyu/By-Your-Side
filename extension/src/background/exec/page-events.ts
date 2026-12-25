@@ -29,7 +29,6 @@ export async function armEvent(
 
   const arm = await armEventForTab({
     tabId: tab.id,
-    sessionKey: sessionId,
     type,
     timeoutMs: params.timeoutMs,
   },beforeDispatch);
@@ -54,7 +53,6 @@ export async function waitEvent(
       popup: {
         tabId: popupTabId,
         url: typeof payload.url === "string" ? payload.url : undefined,
-        targetId: typeof payload.targetId === "string" ? payload.targetId : undefined,
         label: `tab:${popupTabId}`,
       },
     };
@@ -76,13 +74,7 @@ export async function waitEvent(
 
     if (payload.danger !== undefined) download.danger = String(payload.danger);
 
-    if (payload.capturedFile && typeof payload.capturedFile === "object") {
-      const captured = payload.capturedFile as Record<string, unknown>;
-
-      if (typeof captured.dataBase64 === "string" && typeof captured.mimeType === "string") {
-        download.capturedFile = { dataBase64: captured.dataBase64, mimeType: captured.mimeType };
-      }
-    }
+    if (payload.capturedFile) download.capturedFile = payload.capturedFile as typeof download.capturedFile;
 
     return { ...base, download };
   }

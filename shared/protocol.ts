@@ -10,7 +10,6 @@ import { isExecutionFeedback } from "./execution-feedback.js";
 
 import { isMemoryEntry, isMemoryScope, MEMORY_TEXT_MAX, isStoredMemoryEntry, normalizeMemoryHostname, upgradeMemoryEntry, validMemoryId, validMemoryText, validMemoryVersion, type MemoryEntry, type MemoryScope } from "./memory.js";
 import { isTaskHistoryEntry, type TaskHistoryEntry } from "./task-history.js";
-import type { RouteTarget } from "./route.js";
 import { isUserDelivery, isVoiceClientMessage, isVoiceServerMessage, type UserDelivery, type VoiceClientMessage, type VoiceServerMessage } from "./voice.js";
 import { isTaskActionRequest, isTaskReceipt, taskId, type TaskActionRequest, type TaskReceipt } from "./task-actions.js";
 import { isTaskView } from "./task-view.js";
@@ -20,10 +19,6 @@ import { isLiveTabActivityPayload, type LiveTabActivityPayload } from "./tab-act
 export type { CopyTextRange } from "./copy-range.js";
 
 export const PROTOCOL_VERSION = 1;
-
-export const STORAGE_SCHEMA_VERSION = 1;
-
-export const HOST_VERSION = "0.2.0";
 
 export const LEAD_SESSION_ID = "main";
 
@@ -197,20 +192,13 @@ function isAgentRunState(v: unknown): v is AgentRunState {
 
 export type TeamMemberRole = "lead" | "worker";
 
-export type TeamMemberPhase =
-  | "running"
-  | "waiting_tool"
-  | "waiting_message"
-  | "draining"
-  | "user"
-  | "restoring"
-  | "restored"
-  | "paused_tab_closed"
-  | "paused_snapshot_failed"
-  | "aborted"
-  | "idle";
+const TEAM_MEMBER_PHASES = ["running", "waiting_tool", "waiting_message", "draining", "user", "restoring", "restored", "paused_tab_closed", "paused_snapshot_failed", "aborted", "idle"] as const;
 
-export type TeamPhase = "idle" | "draining" | "user" | "restoring" | "partial" | "restored" | "aborted";
+export type TeamMemberPhase = (typeof TEAM_MEMBER_PHASES)[number];
+
+const TEAM_PHASES = ["idle", "draining", "user", "restoring", "partial", "restored", "aborted"] as const;
+
+export type TeamPhase = (typeof TEAM_PHASES)[number];
 
 export interface TeamMemberView {
   sessionId: string;
@@ -316,7 +304,7 @@ export type ClientMessage = ConversationEnvelope & (
   | { type: "conversation_list"; requestId?: string }
   | { type: "conversations_clear"; requestId: string }
   | { type: "conversation_replace_history"; requestId: string; conversationId: string; turns: ChatTurn[]; windowStart?: HistoryBoundary }
-  | { type: "hello"; token: string; client: "sidepanel"; protocol?: number; extensionVersion?: string; storageSchema?: number }
+  | { type: "hello"; token: string; client: "sidepanel"; protocol?: number }
   | { type: "user_message"; text: string; context?: PageContext; attachments?: Attachment[]; spoken?: true }
   | { type: "task_action"; request: TaskActionRequest }
   | { type: "task_view_query"; requestId: string }
@@ -417,8 +405,7 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
   | { type: "conversation_list"; requestId?: string; conversations: ConversationSummary[] }
   | { type: "conversation_updated"; conversation: ConversationSummary }
   | { type: "conversations_cleared"; requestId: string; ok: boolean; conversations: ConversationSummary[]; error?: string }
-  | { type: "hello_ok"; version: number; model?: string; models?: ModelOption[]; hostVersion?: string; extensionVersion?: string; storageSchema?: number;  features?: HostFeatures }
-  | { type: "hello_error"; error: string }
+  | { type: "hello_ok"; version: number; model?: string; models?: ModelOption[]; features?: HostFeatures }
   | { type: "model_info"; model?: string; models: ModelOption[] }
   | { type: "status"; state: AgentRunState; sessionId?: string }
   | { type: "task_view"; view: import('./task-view.js').TaskView }
@@ -509,7 +496,6 @@ export const TOOL_NAMES = [
   "accept_dialog",
   "dismiss_dialog",
   "dialog_info",
-  "describe_target",
   "download_url",
   "select_option",
   "upload_file",
@@ -718,10 +704,6 @@ export interface ToolContract {
   dialog_info: {
     params: { tabId?: number };
     data: { dialog: null | { type: string; message: string; tabId: number; url?: string; defaultPrompt?: string } };
-  };
-  describe_target: {
-    params: { tabId?: number; target: string };
-    data: { target: RouteTarget | null };
   };
   download_url: {
     params: { url: string; filename?: string; timeoutMs?: number; tabId?: number };
@@ -1166,11 +1148,7 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: Age
 
     return true;
   },
-  execution_feedback: (msg) => {
-      if (!isExecutionFeedback(msg.event.feedback)) return false;
-
-    return true;
-  },
+  execution_feedback: (msg) => isExecutionFeedback(msg.event.feedback),
   memory_ask: (msg) => {
       const event = msg.event;
 
@@ -1313,14 +1291,9 @@ const SERVER_CHECKS: { [T in Exclude<ServerMessage["type"], keyof typeof SELF_CH
 
     return true;
   },
-  team_status: (msg) => {
-      if (msg.team !== null && !isTeamView(msg.team)) return false;
-
-    return true;
-  },
+  team_status: (msg) => msg.team === null || isTeamView(msg.team),
   tool_cancel: (msg) => typeof msg.id === "string" && msg.id.length > 0 && msg.id.length <= 128,
   hello_ok: (msg) => typeof msg.version === "number",
-  hello_error: (msg) => typeof msg.error === "string",
   model_info: (msg) => Array.isArray(msg.models),
 };
 
@@ -1368,53 +1341,12 @@ function validRequestId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 96;
 }
 
-const TEAM_PHASES: ReadonlySet<string> = new Set([
-  "idle",
-  "draining",
-  "user",
-  "restoring",
-  "partial",
-  "restored",
-  "aborted",
-]);
-
-const TEAM_MEMBER_PHASES: ReadonlySet<string> = new Set([
-  "running",
-  "waiting_tool",
-  "waiting_message",
-  "draining",
-  "user",
-  "restoring",
-  "restored",
-  "paused_tab_closed",
-  "paused_snapshot_failed",
-  "aborted",
-  "idle",
-]);
 
 function isTeamMemberView(v: unknown): v is TeamMemberView {
-  if (!v || typeof v !== "object") return false;
+  if (!isTeamFrozenMember(v)) return false;
   const m = v as TeamMemberView;
 
-  if (typeof m.sessionId !== "string" || !m.sessionId || m.sessionId.length > 32) return false;
-
-  if (m.role !== "lead" && m.role !== "worker") return false;
-
-  if (!TEAM_MEMBER_PHASES.has(m.phase)) return false;
-
-  if (m.activity !== undefined && m.activity !== "running" && m.activity !== "waiting_tool" && m.activity !== "waiting_message") return false;
-
-  if (m.tabId !== undefined && typeof m.tabId !== "number") return false;
-
-  if (m.title !== undefined && typeof m.title !== "string") return false;
-
-  if (m.url !== undefined && typeof m.url !== "string") return false;
-
-  if (m.reason !== undefined && typeof m.reason !== "string") return false;
-
-  if (m.capturedAt !== undefined && typeof m.capturedAt !== "number") return false;
-
-  return true;
+  return TEAM_MEMBER_PHASES.includes(m.phase) && (m.reason === undefined || typeof m.reason === "string") && (m.capturedAt === undefined || typeof m.capturedAt === "number");
 }
 
 export function isTeamView(v: unknown): v is TeamView {
@@ -1425,7 +1357,7 @@ export function isTeamView(v: unknown): v is TeamView {
 
   if (typeof t.generation !== "number" || !Number.isFinite(t.generation)) return false;
 
-  if (!TEAM_PHASES.has(t.phase)) return false;
+  if (!TEAM_PHASES.includes(t.phase)) return false;
 
   if (typeof t.capturedAt !== "number" || !Number.isFinite(t.capturedAt)) return false;
 
@@ -1529,14 +1461,9 @@ export type PageInteractionMessage =
   | { type: 'VIEWPORT_ACTIVE_SECTION'; action: 'track'; tabId: number; mode: MarginaliaMode }
   | { type: 'VIEWPORT_ACTIVE_SECTION'; action: 'track'; enabled: boolean }
   | { type: 'VIEWPORT_ACTIVE_SECTION'; action: 'ready' | 'clear' }
-  | { type: 'FEED_DROPPED_ELEMENT'; action: 'offer'; token: string; source: PageElementSource }
-  | { type: 'FEED_DROPPED_ELEMENT'; action: 'consume'; token: string }
-  | { type: 'FEED_DROPPED_ELEMENT'; action: 'validate'; source: PageElementSource }
   | { type: 'GHOST_QUICK_ACTION'; action: GhostQuickAction | 'probe' }
   | { type: 'MEMORY_FIELD_MARK'; token: string; memory: { id: string; text: string; createdAt: number } }
   | { type: 'MEMORY_FIELD_FORGET'; id: string; requestId: string }
-  | { type: 'CIRCLE_DRAWN'; n: number; rect: { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number };  text?: string }
-  | { type: 'CIRCLE_EXIT' };
 
 export const GHOST_QUICK_ACTIONS = ['toggle_play', 'next', 'toggle_code'] as const;
 
@@ -1602,27 +1529,7 @@ export function isPageInteractionMessage(value: unknown): value is PageInteracti
 
   if (message.type === 'MEMORY_FIELD_FORGET') return token(message.id) && token(message.requestId);
 
-  if (message.type === 'CIRCLE_EXIT') return true;
-
-  if (message.type === 'CIRCLE_DRAWN') {
-    const rect = message.rect;
-    const size = (v: number) => Number.isFinite(v) && v >= 0;
-
-    if (message.text !== undefined && (typeof message.text !== 'string' || message.text.length > CIRCLE_NOTE_MAX)) return false;
-
-    return Number.isSafeInteger(message.n) && (message.n ?? 0) > 0 && !!rect && typeof rect === 'object'
-      && size(rect.x) && size(rect.y) && size(rect.width) && size(rect.height) && size(rect.viewportWidth) && size(rect.viewportHeight) && rect.viewportWidth > 0 && rect.viewportHeight > 0;
-  }
-
   if (message.type === 'GHOST_QUICK_ACTION') return message.action === 'probe' || GHOST_QUICK_ACTIONS.includes(message.action as GhostQuickAction);
-
-  if (message.type === 'FEED_DROPPED_ELEMENT') {
-    if (message.action === 'validate') return isPageElementSource(message.source);
-
-    if (message.action === 'consume') return token(message.token);
-
-    return message.action === 'offer' && token(message.token) && isPageElementSource(message.source);
-  }
 
   if (message.type !== 'VIEWPORT_ACTIVE_SECTION') return false;
 

@@ -162,14 +162,18 @@ function redactPath(pathname: string): string {
   return pathname.split("/").map(seg => (seg.length >= 8 && /\d/.test(seg) && /[a-z]/i.test(seg)) || seg.length >= 24 ? "*" : seg).join("/");
 }
 
-export function requestEvidence(requests: readonly EffectRequest[], since: number, until: number, pageUrl: string): string[] {
-  let pageSite: string;
-
+function siteOfUrl(url: string): string | null {
   try {
-    pageSite = siteOf(new URL(pageUrl).hostname);
+    return siteOf(new URL(url).hostname);
   } catch {
-    return [];
+    return null;
   }
+}
+
+export function requestEvidence(requests: readonly EffectRequest[], since: number, until: number, pageUrl: string): string[] {
+  const pageSite = siteOfUrl(pageUrl);
+
+  if (pageSite === null) return [];
 
   const sent = requests.flatMap(r => {
     if (r.startedAt < since || r.startedAt > until || QUIET_METHODS.has(r.method.toUpperCase()) || QUIET_TYPES.has(r.resourceType)) return [];
@@ -189,22 +193,14 @@ export function requestEvidence(requests: readonly EffectRequest[], since: numbe
 const WAITED_TYPES = new Set(["xhr", "fetch", "document"]);
 
 export function pendingRequests(requests: readonly EffectRequest[], since: number, pageUrl: string, untilBody = false): number {
-  let pageSite: string;
+  const pageSite = siteOfUrl(pageUrl);
 
-  try {
-    pageSite = siteOf(new URL(pageUrl).hostname);
-  } catch {
-    return 0;
-  }
+  if (pageSite === null) return 0;
 
   return requests.filter(r => {
     if (r.startedAt < since || (r.status !== undefined && !untilBody) || r.endedTs !== undefined || r.failed !== undefined || r.canceled || !WAITED_TYPES.has(r.resourceType)) return false;
 
-    try {
-      return siteOf(new URL(r.url).hostname) === pageSite;
-    } catch {
-      return false;
-    }
+    return siteOfUrl(r.url) === pageSite;
   }).length;
 }
 
@@ -220,21 +216,10 @@ export interface EffectDownload {
 }
 
 export function downloadEvidence(downloads: readonly EffectDownload[], pageUrl: string): string[] {
-  let pageSite: string;
+  const pageSite = siteOfUrl(pageUrl);
 
-  try {
-    pageSite = siteOf(new URL(pageUrl).hostname);
-  } catch {
-    return [];
-  }
-
-  const sameSite = (raw: string) => {
-    try {
-      return siteOf(new URL(raw).hostname) === pageSite;
-    } catch {
-      return false;
-    }
-  };
+  if (pageSite === null) return [];
+  const sameSite = (raw: string) => siteOfUrl(raw) === pageSite;
 
   return downloads.filter(d => sameSite(d.referrer) || sameSite(d.url)).map(d => {
     const head = `a download "${d.filename}" started while this click was processed`;
@@ -270,15 +255,13 @@ export function formatEffectReport(report: EffectReport | undefined, action = "c
 
 export async function settleEffectReport(
   poll: () => Promise<EffectReport | null | undefined>,
-  opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; timeoutMs?: number; intervalMs?: number; maxMs?: number; pending?: () => number; replaced?: () => boolean } = {},
+  opts: { now?: () => number; sleep?: (ms: number) => Promise<void>; pending?: () => number; replaced?: () => boolean } = {},
 ): Promise<EffectReport | undefined> {
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const timeoutMs = opts.timeoutMs ?? EFFECT_SETTLE_TIMEOUT_MS;
-  const intervalMs = opts.intervalMs ?? EFFECT_SETTLE_INTERVAL_MS;
   const start = now();
-  const deadline = start + timeoutMs;
-  const hardDeadline = start + (opts.maxMs ?? EFFECT_SETTLE_MAX_MS);
+  const deadline = start + EFFECT_SETTLE_TIMEOUT_MS;
+  const hardDeadline = start + EFFECT_SETTLE_MAX_MS;
   let last: EffectReport | undefined;
   let waited = false;
 
@@ -298,6 +281,6 @@ export async function settleEffectReport(
       waited = false;
     } else if (last?.changed || now() >= deadline) return last;
 
-    await sleep(intervalMs);
+    await sleep(EFFECT_SETTLE_INTERVAL_MS);
   }
 }

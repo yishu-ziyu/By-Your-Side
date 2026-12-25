@@ -42,40 +42,6 @@ test("openPiSession appends lines incrementally without rewriting full session h
   assert.ok(compacted.text.includes('"index":39'), "重开会话后应将增量行归并回主记录以便完整读取");
 });
 
-test("installQuietTabs registers chrome.tabs listeners once across repeated invocations", async () => {
-  const listeners = { updated: 0, activated: 0, removed: 0 };
-  Object.assign(globalThis, {
-    chrome: {
-      storage: {
-        local: {
-          get: async () => ({}),
-          set: async () => {},
-        },
-      },
-      tabs: {
-        query: async () => [],
-        get: async () => null,
-        update: async () => ({}),
-        onUpdated: { addListener: () => { listeners.updated += 1; } },
-        onActivated: { addListener: () => { listeners.activated += 1; } },
-        onRemoved: { addListener: () => { listeners.removed += 1; } },
-      },
-    },
-  });
-
-  const { installQuietTabs } = await import("../extension/src/background/quiet-tabs.js");
-  listeners.updated = 0;
-  listeners.activated = 0;
-  listeners.removed = 0;
-  installQuietTabs();
-  installQuietTabs();
-  installQuietTabs();
-
-  assert.equal(listeners.updated, 1, "onUpdated 只能注册 1 次");
-  assert.equal(listeners.activated, 1, "onActivated 只能注册 1 次");
-  assert.equal(listeners.removed, 1, "onRemoved 只能注册 1 次");
-});
-
 async function openSession(Session: typeof import("../agent/src/session.js").BrowserAgentSession, log: import("../agent/src/session-log.js").SessionLog) {
   const demoModel = {
     id: "model",

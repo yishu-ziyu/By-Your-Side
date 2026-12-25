@@ -21,7 +21,6 @@ interface MeasuredCapability {
   template?: string;
   contextWindow?: number;
   start?: ModelThinkingLevel;
-  firstEventMs?: number;
   hedgeMs?: number;
 }
 
@@ -30,7 +29,7 @@ const MEASURED = new Map<string, MeasuredCapability>([
   ...(["gpt-6-luna", "gpt-6-sol", "gpt-6-astra", "gpt-6.1-sol"] as const).map((id): [string, MeasuredCapability] => [
     `openai-codex/${id}`,
     {
-      reasoning: true, input: ["text", "image"], start: "low", firstEventMs: 30_000,
+      reasoning: true, input: ["text", "image"], start: "low",
       ...(id === "gpt-6-luna" ? { hedgeMs: 6_000 } : id === "gpt-6.1-sol" ? { hedgeMs: 8_000 } : {}),
       thinkingLevelMap: id === "gpt-6.1-sol" ? { off: null, minimal: null, xhigh: "xhigh", max: "max" } : { xhigh: "xhigh", max: "max", minimal: "low" },
     },
@@ -45,7 +44,6 @@ const MEASURED = new Map<string, MeasuredCapability>([
   ["stepfun/step-5", { reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: null }, systemRole: true, start: "low", hedgeMs: 11_000 }],
   ["stepfun/step-3.5-flash-2603", { reasoning: true, input: ["text"], thinkingLevelMap: { off: null, minimal: null, medium: null }, systemRole: true }],
   ["kimi-coding/k3.2-flash", { reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: null, medium: null, max: "max" }, contextWindow: 1_048_576, hedgeMs: 0 }],
-  ...(["kimi-for-coding", "kimi-for-coding-highspeed", "k3", "k3-256k"] as const).map((id): [string, MeasuredCapability] => [`kimi-coding/${id}`, { hedgeMs: 0 }]),
 ]);
 
 const key = (model: Pick<Model<Api>, "provider" | "id">) => `${model.provider}/${model.id}`;
@@ -93,7 +91,7 @@ export function unlistedModel(provider: string, id: string, siblings: readonly M
 }
 
 export function firstEventTimeout(model: Pick<Model<Api>, "provider" | "id">): number | undefined {
-  return MEASURED.get(key(model))?.firstEventMs ?? (model.provider === "openai-codex" ? 30_000 : undefined);
+  return model.provider === "openai-codex" ? 30_000 : undefined;
 }
 
 export function hedgeAfter(model: Pick<Model<Api>, "provider" | "id">): number | undefined {
@@ -134,9 +132,7 @@ function stripChatTemplateKwargs(body: string): string | null {
   }
 }
 
-function isChatTemplateRejection(status: number, bodyText: string): boolean {
-  if (status !== 400 && status !== 422) return false;
-
+function isChatTemplateRejection(bodyText: string): boolean {
   return /chat_template_kwargs/i.test(bodyText)
     || /extra[_ ]?(?:inputs?|fields?|params?).*not permitted|unrecognized request argument|unknown (?:field|parameter)|additional properties are not allowed/i.test(bodyText);
 }
@@ -150,7 +146,7 @@ export function withChatTemplateFallback(baseFetch: typeof fetch, endpointKey: s
     const response = await baseFetch(input, init);
     if (response.status !== 400 && response.status !== 422) return response;
     const text = await response.clone().text().catch(() => "");
-    if (!isChatTemplateRejection(response.status, text)) return response;
+    if (!isChatTemplateRejection(text)) return response;
     rejected.add(endpointKey);
 
     return baseFetch(input, { ...init, body: stripped });

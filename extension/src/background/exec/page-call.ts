@@ -137,51 +137,17 @@ export async function mutateOnBackendNode<T>(
   return value;
 }
 
-export async function callOnBackendNode<T>(
-  tabId: number,
-  backendNodeId: number,
-  functionDeclaration: string,
-  args?: unknown[],
-  executionContextId?: number,
-  expectedDocumentId?: string,
-  beforeDispatch?: DispatchGuard | GuardPair,
-): Promise<T> {
-  if (beforeDispatch && !writeGuardOf(beforeDispatch)) {
-    return readOnBackendNode(tabId, backendNodeId, functionDeclaration, args, executionContextId, expectedDocumentId, beforeDispatch);
-  }
-
-  return mutateOnBackendNode(tabId, backendNodeId, functionDeclaration, args, executionContextId, expectedDocumentId, beforeDispatch);
-}
-
-export async function ensureDomOps(tabId: number, beforeDispatch?: DispatchGuard | GuardPair): Promise<void> {
+async function injectContentScript(tabId: number, file: string, beforeDispatch?: DispatchGuard | GuardPair): Promise<void> {
   const guard = readGuardOf(beforeDispatch);
 
   await guard?.();
   guard?.checkNow?.();
-  await chrome.scripting.executeScript({
-    injectImmediately: true,
-    target: { tabId },
-    files: ["content-domops.js"],
-    world: "ISOLATED",
-  });
+  await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId }, files: [file], world: "ISOLATED" });
 }
 
-export async function ensureEffectScript(tabId: number): Promise<void> {
-  await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId }, files: ["content-effect.js"], world: "ISOLATED" });
-}
-
-export async function ensureCursor(tabId: number, beforeDispatch?: DispatchGuard | GuardPair): Promise<void> {
-  const guard = readGuardOf(beforeDispatch);
-
-  await guard?.();
-  guard?.checkNow?.();
-  await chrome.scripting.executeScript({
-    injectImmediately: true,
-    target: { tabId },
-    files: ["content-cursor.js"],
-    world: "ISOLATED",
-  });
-}
+export const ensureDomOps = (tabId: number, beforeDispatch?: DispatchGuard | GuardPair) => injectContentScript(tabId, "content-domops.js", beforeDispatch);
+export const ensureEffectScript = (tabId: number) => injectContentScript(tabId, "content-effect.js");
+export const ensureCursor = (tabId: number, beforeDispatch?: DispatchGuard | GuardPair) => injectContentScript(tabId, "content-cursor.js", beforeDispatch);
 
 export type DomEnvelope<T> = { ok: true; value: T } | { ok: false; error: string };
 

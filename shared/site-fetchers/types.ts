@@ -40,7 +40,6 @@ export interface SiteFetchContext {
 export interface SiteFetchResult {
   text: string;
   title?: string;
-  url?: string;
   links?: Array<{ text: string; href: string }>;
   fetcherId: string;
   partial?: boolean;

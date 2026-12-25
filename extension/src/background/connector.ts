@@ -55,7 +55,6 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
   const pending = new Map<string, { taskId: string; text: string }>();
   const tasks = new Map<string, TaskRecord>();
   const byConversation = new Map<string, string>();
-  const tombstones = new Set<string>();
   const receiveQueue: ServerMessage[] = [];
 
   const post = (message: ConnectorOutbound) => {
@@ -79,7 +78,6 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
   };
 
   const forget = (record: TaskRecord) => {
-    if (!isHydrated) tombstones.add(record.taskId);
     tasks.delete(record.taskId);
     byConversation.delete(record.conversationId);
     persist();
@@ -141,14 +139,12 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
       if (Array.isArray(stored)) {
         for (const item of stored) {
           if (!isTaskRecord(item) || item.state.ended) continue;
-          if (tombstones.has(item.taskId) || tasks.has(item.taskId)) continue;
           tasks.set(item.taskId, item);
           byConversation.set(item.conversationId, item.taskId);
         }
       }
     } catch {
     } finally {
-      tombstones.clear();
       isHydrated = true;
       const queued = receiveQueue.splice(0, receiveQueue.length);
       for (const msg of queued) applyReceive(msg);

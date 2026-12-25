@@ -45,26 +45,21 @@ function waitingFor(snapshot: TaskProgressSnapshot, nextStep: TaskNextStep | und
 
   if (nextStep) {
     switch (nextStep.reason) {
+      case "condition_wait":
+        return waitingCopy(nextStep.reason, snapshot.continuation?.condition.description ?? null);
+      case "condition_invalid":
+        return waitingCopy(nextStep.reason, snapshot.continuation?.lastError ?? null);
+      case "continuation_stopped":
+        return waitingCopy(nextStep.reason, snapshot.continuation?.stopReason ?? null);
       case "failure_limit":
-        return waitingCopy("failure_limit", null);
       case "unknown_with_baseline":
       case "unknown_without_baseline":
-        return waitingCopy(nextStep.reason, null);
       case "readback_required":
-        return waitingCopy("readback_required", null);
       case "tool_failed":
-        return waitingCopy("tool_failed", null);
       case "runtime_error":
-        return waitingCopy("runtime_error", null);
-      case "condition_wait":
-        return waitingCopy("condition_wait", snapshot.continuation?.condition.description ?? null);
-      case "condition_invalid":
-        return waitingCopy("condition_invalid", snapshot.continuation?.lastError ?? null);
       case "deadline":
       case "budget":
         return waitingCopy(nextStep.reason, null);
-      case "continuation_stopped":
-        return waitingCopy(nextStep.reason, snapshot.continuation?.stopReason ?? null);
       default:
         break;
     }

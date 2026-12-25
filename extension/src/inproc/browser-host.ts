@@ -1,7 +1,7 @@
 import { loadFileRead } from "../shared/file-read.js";
 import { createConversationRuntime, GptLiveSession, LearnedOperationStore, MemoryStore, RealtimeVoiceSession, SiteExperienceStore, SiteNotesStore, TaskHistoryStore, startHostCore, useMemoryHabits, usePausedMemory, usePendingMemoryJudgments, useStyleSignals, type ArtifactPersistence, type ClientConn, type DocumentPersistence, type HostCore } from "@sideagent/agent/browser-core";
 import type { SessionLogPort } from "@sideagent/agent/browser-core";
-import { HOST_VERSION, PROTOCOL_VERSION, STORAGE_SCHEMA_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
+import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
 import { NO_MODEL_TEXT, describeModelError } from "../../../shared/user-facing.js";
 import type { TaskActionRequest, TaskReceipt } from "../../../shared/task-actions.js";
 import { PROBE_TIMEOUT_MS, probeModel, type createModelRuntime, type ModelRuntime } from "./model-runtime.js";
@@ -181,7 +181,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
           return true;
         }
 
-        if (msg.command.kind === "start") voiceCapture.begin(msg.voiceId, conversationId, { persistAudio: false });
+        if (msg.command.kind === "start") voiceCapture.begin(msg.voiceId);
 
         return false;
       },
@@ -210,7 +210,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
   function sendUnavailable(message: ClientMessage): void {
     if (message.type === "hello") {
-      client?.connection.send({ type: "hello_ok", version: PROTOCOL_VERSION, models: [], hostVersion: HOST_VERSION, extensionVersion: "0.2.0", storageSchema: STORAGE_SCHEMA_VERSION });
+      client?.connection.send({ type: "hello_ok", version: PROTOCOL_VERSION, models: [] });
       client?.connection.send({ type: "conversation_list", conversations: [] });
 
       return;

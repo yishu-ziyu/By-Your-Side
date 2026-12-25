@@ -690,10 +690,6 @@ function readDecisionViewport():{x:number;y:number;width:number;height:number;te
   let ok=true;
   if(parent.closest('script,style,noscript,template,[aria-hidden="true"],[inert],[data-sideagent-overlay],[data-sideagent-ask]'))ok=false;
   else if(parent.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true})===false)ok=false;
-  else{
-   const style=getComputedStyle(parent);
-   if(style.visibility==='hidden'||style.display==='none'||style.opacity==='0')ok=false;
-  }
   visibleParent.set(parent,ok);
   return ok;
  };
@@ -750,8 +746,6 @@ function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostD
     for (const frame of document.querySelectorAll("iframe")) {
       if (frame.closest("[data-sideagent-overlay],[data-sideagent-ask]")) continue;
       if (frame.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
-      const style = getComputedStyle(frame);
-      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0") continue;
       if (frame.getClientRects().length === 0) continue;
       const box = frame.getBoundingClientRect();
       const width = Math.round(box.width);

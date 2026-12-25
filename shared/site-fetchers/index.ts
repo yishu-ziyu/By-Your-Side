@@ -39,26 +39,13 @@ export {
   DEFAULT_SITE_FETCH_TIMEOUT_MS,
   isAllowedSiteFetchTarget,
   runSiteFetchers,
-  type RunSiteFetchersInput,
-  type RunSiteFetchersOptions,
 } from "./registry.js";
-
-export {
-  csvToMarkdownTable,
-  csvToMarkdownTableWithMeta,
-  decodeHtmlEntities,
-  finalizeSiteFetch,
-  htmlToCleanText,
-  parseCsvRows,
-} from "./text-utils.js";
 
 export type {
   FinalizedSiteFetch,
   PageTextSource,
-  SiteFetchContext,
   SiteFetchRequest,
   SiteFetchResponse,
-  SiteFetchResult,
   SiteFetcher,
   SitePageProbe,
 } from "./types.js";

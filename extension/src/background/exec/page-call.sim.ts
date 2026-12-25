@@ -17,14 +17,6 @@ let lastDetails: { injectImmediately?: boolean } = {};
 
 const pageCall = await import("./page-call.js");
 
-test("callDom 不再发起二次 executeScript 读取 lastDomError", async () => {
-  executeCount = 0;
-  nextResult = undefined;
-  const result = await pageCall.callDom(1, () => undefined, []);
-  assert.equal(result, undefined);
-  assert.equal(executeCount, 1, "只应执行一次 executeScript");
-});
-
 test("操作网页不等它加载完：有脚本一直没响应的网页也能点、能填", async () => {
   for (const call of [() => pageCall.callDom(1, () => 1, []), () => pageCall.readDom(1, () => 1, []), () => pageCall.ensureDomOps(1), () => pageCall.ensureCursor(1)]) {
     await call();

@@ -196,7 +196,6 @@ interface CappedRead {
   totalBytes: number | null;
   truncated: boolean;
   stoppedReason: CappedStopReason;
-  bytes: number;
 }
 
 function headerTotalBytes(response: Response): number | null {
@@ -243,7 +242,6 @@ export async function readCappedText(
   const chunks: Uint8Array[] = [];
   let retainedBytes = 0;
   let readBytes = 0;
-  let stoppedReason: CappedStopReason = "complete";
 
   const finish = (reason: CappedStopReason): CappedRead => {
     const retained = new Uint8Array(retainedBytes);
@@ -264,7 +262,6 @@ export async function readCappedText(
       totalBytes,
       truncated: reason === "limit" || reason === "deadline" || reason === "abort" || (totalBytes !== null && totalBytes > retainedBytes),
       stoppedReason: reason,
-      bytes: retainedBytes,
     };
   };
 
@@ -307,13 +304,12 @@ export async function readCappedText(
 
       const { done, value } = await reader.read();
 
-      if (done) return finish(stoppedReason);
+      if (done) return finish("complete");
 
       if (!value || value.byteLength === 0) continue;
       readBytes += value.byteLength;
 
       if (retainedBytes >= maxBytes) {
-        stoppedReason = "limit";
         await reader.cancel().catch(() => {});
 
         return finish("limit");
@@ -324,7 +320,6 @@ export async function readCappedText(
       if (value.byteLength > room) {
         chunks.push(value.subarray(0, room));
         retainedBytes += room;
-        stoppedReason = "limit";
         await reader.cancel().catch(() => {});
 
         return finish("limit");
@@ -334,11 +329,6 @@ export async function readCappedText(
       retainedBytes += value.byteLength;
     }
   } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-    }
+    reader.releaseLock();
   }
-
-  return finish(stoppedReason);
 }

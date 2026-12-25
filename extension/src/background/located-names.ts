@@ -2,8 +2,6 @@ import { withoutIconGlyphs, type AxNodeLite } from "./axtree.js";
 
 const CONTROL_ROLES = new Set(["button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "combobox", "textbox", "searchbox", "switch", "option", "slider", "spinbutton", "popupbutton"]);
 
-const LINE = /\[ref=(\d+)\]\s+([A-Za-z]+)\s+"((?:[^"\\]|\\.){1,40})"/g;
-
 const byTab = new Map<number, Map<string, number | null>>();
 
 const namesByTab = new Map<number, Map<number, string>>();
@@ -35,18 +33,6 @@ export function recordLocatedNodes(tabId: number, nodes: readonly AxNodeLite[]):
 
     if (typeof role !== "string" || typeof rawName !== "string") continue;
     saveLocatedEntry(known, refNames, node.backendDOMNodeId, role, withoutIconGlyphs(rawName));
-  }
-
-  byTab.set(tabId, known);
-  namesByTab.set(tabId, refNames);
-}
-
-export function recordLocatedNames(tabId: number, snapshotText: string): void {
-  const known = byTab.get(tabId) ?? new Map<string, number | null>();
-  const refNames = namesByTab.get(tabId) ?? new Map<number, string>();
-
-  for (const match of snapshotText.matchAll(LINE)) {
-    saveLocatedEntry(known, refNames, Number(match[1]), match[2]!, match[3]!.replace(/\\(.)/g, "$1"));
   }
 
   byTab.set(tabId, known);

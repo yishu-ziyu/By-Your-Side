@@ -331,7 +331,7 @@ function clearArmTimer(token: string): void {
   armTimers.delete(token);
 }
 
-export async function enablePageEventCapture(tabId: number, _opts?: { mode?: "fresh" | "late" }): Promise<void> {
+export async function enablePageEventCapture(tabId: number): Promise<void> {
   listenPageEvents();
   listenTabPopups();
   listenDownloads();
@@ -361,7 +361,6 @@ export function notePageEventsDetached(tabId: number): void {
 
 export async function armEventForTab(input: {
   tabId: number;
-  sessionKey: string;
   type: PageEventKind;
   timeoutMs?: number;
 }, beforeDispatch?: (() => Promise<void>) & {checkNow?: () => void;noteEffect?: () => void}): Promise<ArmedPageEvent> {
@@ -374,7 +373,6 @@ export async function armEventForTab(input: {
   const arm = armPageEvent(ledger, {
     kind: input.type,
     tabId: input.tabId,
-    sessionKey: input.sessionKey,
     timeoutMs: input.timeoutMs,
   });
 
@@ -470,10 +468,6 @@ export async function waitArmedEvent(token: string, timeoutMs?: number): Promise
     : Math.max(1, arm.timeoutMs - (Date.now() - arm.createdAt));
 
   const matched = await new Promise<ArmedPageEvent>((resolve, reject) => {
-    const list = waiters.get(token) ?? [];
-    list.push({ resolve, reject });
-    waiters.set(token, list);
-
     const timer = setTimeout(() => {
       const still = getArm(ledger, token);
 
@@ -486,19 +480,12 @@ export async function waitArmedEvent(token: string, timeoutMs?: number): Promise
       }
     }, waitMs);
 
-    const prevReject = reject;
-    const prevResolve = resolve;
-    const idx = list.length - 1;
-    list[idx] = {
-      resolve: (a) => {
-        clearTimeout(timer);
-        prevResolve(a);
-      },
-      reject: (e) => {
-        clearTimeout(timer);
-        prevReject(e);
-      },
-    };
+    const list = waiters.get(token) ?? [];
+    list.push({
+      resolve: (arm) => { clearTimeout(timer); resolve(arm); },
+      reject: (error) => { clearTimeout(timer); reject(error); },
+    });
+    waiters.set(token, list);
   });
 
   return consumedPayload(consumeArm(ledger, matched.token), timeoutMs);
@@ -550,7 +537,6 @@ export function readDialogInfo(tabId: number) {
       type: dialog.type,
       message: dialog.message,
       tabId: dialog.tabId,
-      url: dialog.url,
       defaultPrompt: dialog.defaultPrompt,
     },
   };
@@ -568,18 +554,14 @@ export async function handleJsDialog(
   accept: boolean,
   promptText?: string,
   beforeDispatch?: (() => Promise<void>) & {checkNow?: () => void},
-): Promise<{ ok: boolean; dialog?: { type: string; message: string; tabId: number; url?: string } }> {
+): Promise<{ ok: boolean; dialog?: { type: string; message: string; tabId: number } }> {
   const dialog = pendingDialog(ledger, tabId);
 
   if (!dialog) return { ok: false };
 
   await beforeDispatch?.();
   beforeDispatch?.checkNow?.();
-  if (accept && promptText !== undefined) {
-    await chrome.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept, promptText });
-  } else {
-    await chrome.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept });
-  }
+  await chrome.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept, ...(accept && promptText !== undefined ? { promptText } : {}) });
 
   if (pendingDialog(ledger, tabId) === dialog) {
     clearPendingDialog(ledger, tabId);
@@ -587,7 +569,7 @@ export async function handleJsDialog(
 
   return {
     ok: true,
-    dialog: { type: dialog.type, message: dialog.message, tabId: dialog.tabId, url: dialog.url },
+    dialog: { type: dialog.type, message: dialog.message, tabId: dialog.tabId },
   };
 }
 
@@ -601,4 +583,3 @@ export function consumeTabEvents(tabId: number, clear = true) {
     })),
   };
 }
-

@@ -14,7 +14,6 @@ const PORT_PREFIX = "guide-step:";
 const SHOW_MS = 5_000;
 
 const POLL_MS = 150;
-const CANCEL_FALLBACK_POLL_MS = 1_000;
 
 const NO_CHANGE_LIMIT = 2;
 
@@ -104,15 +103,8 @@ async function waitForUser(tabId: number, params: Params, sessionId: string, gua
   let hitPending = false;
   const cleanups: Array<() => void> = [];
 
-  const ending = await new Promise<Ending>(done => {
-    let settled = false;
-    const finish = (result: Ending) => {
-      if (settled) return;
-      settled = true;
-      done(result);
-    };
+  const ending = await new Promise<Ending>(finish => {
     if (guard.cancelled()) { finish({ outcome: "stopped" }); return; }
-    if (guard.onCancel) cleanups.push(guard.onCancel(() => finish({ outcome: "stopped" })));
     shown.onMessage.addListener((message: { kind?: unknown; changed?: unknown; after?: unknown; url?: unknown }) => {
       if (message?.kind === "miss") { misses += 1; hitPending = false; }
       else if (message?.kind === "hit") hitPending = true;
@@ -148,7 +140,7 @@ async function waitForUser(tabId: number, params: Params, sessionId: string, gua
     chrome.tabs.onRemoved.addListener(removed);
     chrome.tabs.onCreated.addListener(created);
     chrome.tabs.onUpdated.addListener(updated);
-    const poll = setInterval(() => { if (guard.cancelled()) finish({ outcome: "stopped" }); }, guard.onCancel ? CANCEL_FALLBACK_POLL_MS : POLL_MS);
+    const poll = setInterval(() => { if (guard.cancelled()) finish({ outcome: "stopped" }); }, POLL_MS);
     const timer = setTimeout(() => finish({ outcome: "timeout" }), GUIDE_WAIT_MS);
     cleanups.push(() => { chrome.tabs.onRemoved.removeListener(removed); chrome.tabs.onCreated.removeListener(created); chrome.tabs.onUpdated.removeListener(updated); clearInterval(poll); clearTimeout(timer); });
   });

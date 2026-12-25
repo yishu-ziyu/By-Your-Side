@@ -1,10 +1,6 @@
 import { asRecord } from "./record.js";
 import type { ToolExecutionFact } from './protocol.js';
 
-const EXECUTION_FEEDBACK_CHANNELS = ['capsule', 'voice', 'none'] as const;
-
-export type ExecutionFeedbackChannel = (typeof EXECUTION_FEEDBACK_CHANNELS)[number];
-
 const EXECUTION_FEEDBACK_KINDS = ['success', 'pending', 'unknown', 'failure'] as const;
 
 export type ExecutionFeedbackKind = (typeof EXECUTION_FEEDBACK_KINDS)[number];
@@ -18,8 +14,6 @@ const CAPSULE_SUCCESS: Record<string, string> = {
   'fill': '已填入',
 };
 
-const CAPSULE_CLOSE_ON_SUCCESS = new Set(['tabs:switch']);
-
 export interface ExecutionFeedbackFacts {
   tool: string;
   action?: string;
@@ -30,11 +24,8 @@ export interface ExecutionFeedbackFacts {
 
 export interface ExecutionFeedback {
   id: string;
-  channel: ExecutionFeedbackChannel;
   kind: ExecutionFeedbackKind;
   text: string;
-  bounce: boolean;
-  capsuleCanCloseAction: boolean;
   facts: ExecutionFeedbackFacts;
   inputId?: string;
   runId?: string | null;
@@ -81,7 +72,7 @@ export function classifyDirectExecutionFeedback(input: ExecutionFeedbackInput): 
 
   if (tabId != null) facts.tabId = tabId;
 
-  const base: Omit<ExecutionFeedback, 'channel' | 'kind' | 'text' | 'bounce' | 'capsuleCanCloseAction'> = {
+  const base: Omit<ExecutionFeedback, 'kind' | 'text'> = {
     id: identity,
     facts,
     runId: input.runId ?? null,
@@ -97,16 +88,13 @@ export function classifyDirectExecutionFeedback(input: ExecutionFeedbackInput): 
 
     return {
       ...base,
-      channel: 'capsule',
       kind: unknown ? 'unknown' : 'failure',
       text: unknown ? '结果未知' : '没有执行',
-      bounce: false,
-      capsuleCanCloseAction: false,
     };
   }
 
   if (input.failed) {
-    return { ...base, channel: 'capsule', kind: 'unknown', text: '结果未知', bounce: false, capsuleCanCloseAction: false };
+    return { ...base, kind: 'unknown', text: '结果未知' };
   }
 
   const gate = successEvidence(key, input.args, receipt);
@@ -118,22 +106,16 @@ export function classifyDirectExecutionFeedback(input: ExecutionFeedbackInput): 
 
     return {
       ...base,
-      channel: 'capsule',
       kind: 'unknown',
       text: '结果未知',
-      bounce: false,
-      capsuleCanCloseAction: false,
       facts: gatedFacts,
     };
   }
 
   return {
     ...base,
-    channel: 'capsule',
     kind: 'success',
     text: successText,
-    bounce: true,
-    capsuleCanCloseAction: CAPSULE_CLOSE_ON_SUCCESS.has(key),
   };
 }
 
@@ -190,13 +172,9 @@ export function isExecutionFeedback(value: unknown): value is ExecutionFeedback 
 
   if (typeof v.id !== 'string' || v.id.length < 1 || v.id.length > 160) return false;
 
-  if (!EXECUTION_FEEDBACK_CHANNELS.includes(v.channel as ExecutionFeedbackChannel)) return false;
-
   if (!EXECUTION_FEEDBACK_KINDS.includes(v.kind as ExecutionFeedbackKind)) return false;
 
   if (typeof v.text !== 'string' || v.text.trim().length < 1 || v.text.length > EXECUTION_FEEDBACK_TEXT_MAX) return false;
-
-  if (typeof v.bounce !== 'boolean' || typeof v.capsuleCanCloseAction !== 'boolean') return false;
 
   if (!Number.isFinite(v.createdAt)) return false;
 

@@ -39,9 +39,6 @@ export interface NumberSpan {
 
 export interface GroundedNumberCandidate {
   value: string;
-  comparable: string;
-  start: number;
-  end: number;
   context: string[];
   strong: boolean;
 }
@@ -79,10 +76,8 @@ export function extractStrictNumberSpans(text: string, options: { skipDates?: bo
     const next = end < text.length ? text[end]! : "";
     if (prev && BEFORE_FORBIDDEN.test(prev)) continue;
     if (next && AFTER_FORBIDDEN.test(next)) continue;
-    if (raw.startsWith("-") && prev && /\d/.test(prev)) continue;
     if (options.skipDates && isDateOrOrdinalSpan(text, start, end)) continue;
     const comparable = normalizeComparableNumber(raw);
-    if (!comparable) continue;
     out.push({ raw, comparable, start, end, strong: isStrongNumber(raw) });
   }
   return out;
@@ -152,7 +147,7 @@ export function extractGroundedNumberCandidates(text: string): GroundedNumberCan
     if (seen.has(span.raw)) continue;
     seen.add(span.raw);
     const context = extractContextTokens(localSentenceWindow(text, span.start, span.end));
-    out.push({ value: span.raw, comparable: span.comparable, start: span.start, end: span.end, context, strong: span.strong });
+    out.push({ value: span.raw, context, strong: span.strong });
     if (out.length >= 8) break;
   }
   return out;

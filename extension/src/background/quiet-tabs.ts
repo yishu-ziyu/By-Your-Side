@@ -3,7 +3,6 @@ import { findSessionsForTab } from "./state.js";
 const KEY = "sideagent_quieted_tabs";
 const opened = new Set<number>();
 const unseen = new Set<number>();
-let installed = false;
 
 async function quieted(): Promise<number[]> {
   const value = (await chrome.storage.local.get(KEY))[KEY];
@@ -48,8 +47,6 @@ async function requiet(): Promise<void> {
 }
 
 export function installQuietTabs(): void {
-  if (installed) return;
-  installed = true;
   void requiet().catch(() => {});
   chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
     if (change.audible && !tab.active) void isAssistantTab(tabId).then(mine => (mine ? quietIfBackground(tabId) : undefined)).catch(() => {});

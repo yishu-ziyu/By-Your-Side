@@ -44,7 +44,6 @@ describe("protocol messages without a check", () => {
 
     for (const message of [
       { type: "hello_ok", version: 1 },
-      { type: "hello_error", error: "x" },
       { type: "model_info", models: [] },
       ...[
         { kind: "text_delta", delta: "a" },

@@ -409,7 +409,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
     assertCall(callParams);
 
-    if (canExecute && name !== "dialog_info" && name !== "describe_target" && !canExecute(modelToolOf(name) as ToolName)) {
+    if (canExecute && name !== "dialog_info" && !canExecute(modelToolOf(name) as ToolName)) {
       if (sdkId) rpc.markCallRejected?.(sdkId);
       throw new Error(`工具 ${modelToolOf(name)} 当前未启用，操作未执行`);
     }

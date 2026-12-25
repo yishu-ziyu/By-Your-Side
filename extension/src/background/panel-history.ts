@@ -47,10 +47,6 @@ export function historyUpdatedAt(value: unknown): number {
 }
 
 export function historyKeysToDrop(records: Array<{ key: string; updatedAt: number }>, keep: number): string[] {
-  if (keep <= 0) return records.map((record) => record.key);
-
-  if (records.length <= keep) return [];
-
   return [...records]
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(keep)
@@ -358,13 +354,7 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
   }
 
   deleteEntries(seqs: Iterable<number>): number[] {
-    const drop = new Set<number>();
-
-    for (const seq of seqs) {
-      if (Number.isSafeInteger(seq) && seq > 0) drop.add(seq);
-    }
-
-    if (!drop.size) return [];
+    const drop = new Set(seqs);
     const removed: number[] = [];
     let write = 0;
 
@@ -407,10 +397,8 @@ function taskReceipt(item:PanelHistoryItem) {
 
 function taskPlan(item:PanelHistoryItem){return item.kind==='server'&&item.msg.type==='agent_event'&&item.msg.event.kind==='notice'?item.msg.event.plan:undefined;}
 
-function userDelivery(item: PanelHistoryItem): { id: string; conversationId: string; status: string; text: string } | undefined {
-  return item.kind === 'server' && item.msg.type === 'agent_event' && item.msg.event.kind === 'user_delivery'
-    ? (item.msg.event as any).delivery
-    : undefined;
+function userDelivery(item: PanelHistoryItem) {
+  return item.kind === 'server' && item.msg.type === 'agent_event' && item.msg.event.kind === 'user_delivery' ? item.msg.event.delivery : undefined;
 }
 
 function deliveryIdOf(item: PanelHistoryItem): string | undefined {

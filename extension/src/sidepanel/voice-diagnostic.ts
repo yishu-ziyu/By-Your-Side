@@ -230,14 +230,6 @@ export class VoiceDiagnosticLog {
       case 'item': capture.itemId = record.itemId; break;
       case 'asr': capture.rawAsr = { text: record.text, outcome: record.outcome, turn: record.turn, at: Date.now() }; break;
       case 'forward': capture.forwarded = { text: record.text, itemId: record.itemId, at: Date.now() }; break;
-      case 'gap': {
-        const entry: VoiceDiagNote = { code: record.code, at: Date.now() };
-
-        if (record.detail) entry.detail = record.detail;
-        capture.notes.push(entry);
-        break;
-      }
-
       default: break;
     }
 

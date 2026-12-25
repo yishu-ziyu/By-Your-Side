@@ -201,7 +201,6 @@ export async function fetchUrl(
         if (request.method !== "GET") throw new FetchRefused("POST 请求不能沿用原授权重定向，后续请求未执行。");
         request.url = next;
 
-        if (request.method === "GET") request.body = undefined;
         continue;
       }
 

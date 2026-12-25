@@ -294,7 +294,7 @@ class SiteFetcherHarness {
             if (probe.kind === "shadow-errors") {
               if (routeAtStart === "localhost-err" && faultAtStart !== "empty") {
                 return {
-                  overlays: [{ framework: "Next.js", hostTag: "nextjs-portal", message: "ReferenceError: boom", stack: "at Page (app/page.tsx:10:5)" }],
+                  overlays: [{ framework: "Next.js", message: "ReferenceError: boom", stack: "at Page (app/page.tsx:10:5)" }],
                 } as T;
               }
               return null;

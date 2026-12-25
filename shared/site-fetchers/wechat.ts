@@ -23,8 +23,7 @@ function isWeChatArticleUrl(url: URL): boolean {
 }
 
 export function extractElementInnerHtmlById(html: string, id: string): string | null {
-  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const openRe = new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*\\bid=(?:"${escaped}"|'${escaped}')[^>]*>`, "i");
+  const openRe = new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*\\bid=(?:"${id}"|'${id}')[^>]*>`, "i");
 
   return extractBalancedElement(html, openRe);
 }
@@ -54,10 +53,9 @@ export function stripWeChatFooters(text: string): string {
 }
 
 function extractMetaContent(html: string, key: string): string {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const patterns = [
-    new RegExp(`<meta\\b[^>]*\\b(?:property|name)=["']${escaped}["'][^>]*\\bcontent=["']([^"']*)["'][^>]*>`, "i"),
-    new RegExp(`<meta\\b[^>]*\\bcontent=["']([^"']*)["'][^>]*\\b(?:property|name)=["']${escaped}["'][^>]*>`, "i"),
+    new RegExp(`<meta\\b[^>]*\\b(?:property|name)=["']${key}["'][^>]*\\bcontent=["']([^"']*)["'][^>]*>`, "i"),
+    new RegExp(`<meta\\b[^>]*\\bcontent=["']([^"']*)["'][^>]*\\b(?:property|name)=["']${key}["'][^>]*>`, "i"),
   ];
   for (const pattern of patterns) {
     const match = pattern.exec(html);
@@ -67,8 +65,7 @@ function extractMetaContent(html: string, key: string): string {
 }
 
 function extractJsVar(html: string, varName: string): string {
-  const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`\\bvar\\s+${escaped}\\s*=\\s*(?:htmlDecode\\()?["']([^"'\\n]{1,300})["']`, "i").exec(html);
+  const match = new RegExp(`\\bvar\\s+${varName}\\s*=\\s*(?:htmlDecode\\()?["']([^"'\\n]{1,300})["']`, "i").exec(html);
   return match?.[1] ? cleanSingleLine(decodeHtmlEntities(match[1])) : "";
 }
 

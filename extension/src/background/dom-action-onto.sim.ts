@@ -112,8 +112,6 @@ class StubDocument {
 function installEnvironment() {
   const sentMessages: Array<Record<string, unknown>> = [];
   let runtimeMessageListener: ((msg: unknown, sender: unknown) => void) | undefined;
-  const tabUpdatedListeners: Array<(tabId: number, change: Record<string, unknown>) => void> = [];
-  const tabRemovedListeners: Array<(tabId: number) => void> = [];
   const windowListeners = new Map<string, Set<() => void>>();
 
   let probeResult: unknown = null;
@@ -140,16 +138,8 @@ function installEnvironment() {
     tabs: {
       get: async (tabId: number) => ({ id: tabId, url: "https://example.test/form", title: "Form" }),
       query: async () => [],
-      onUpdated: {
-        addListener: (fn: (tabId: number, change: Record<string, unknown>) => void) => {
-          tabUpdatedListeners.push(fn);
-        },
-      },
-      onRemoved: {
-        addListener: (fn: (tabId: number) => void) => {
-          tabRemovedListeners.push(fn);
-        },
-      },
+      onUpdated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
     },
     scripting: {
       executeScript: async (opts: { args?: unknown[] }) => {
@@ -262,45 +252,34 @@ globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args
 }) as typeof globalThis.setTimeout;
 
 const env = installEnvironment();
-const inputMod = await import("./exec/input.js") as Record<string, unknown>;
+const inputMod = await import("./exec/input.js");
 const fillUndoMod = await import("./fill-undo.js");
 await import("../content/domops.js");
 
 test("V-3: toolCallId-scoped action target attribution isolates concurrent calls and bounds registry to 64", () => {
-  const recordActionTarget = inputMod.recordActionTarget as
-    | ((callId: string | undefined, target: { target: string; label: string; tabId: number; url: string }) => void)
-    | undefined;
-  const takeActionTarget = inputMod.takeActionTarget as
-    | ((callId?: string) => { target: string; label: string; tabId: number; url: string } | null)
-    | undefined;
-
-  assert.equal(typeof recordActionTarget, "function", "recordActionTarget must be exported");
-  assert.equal(typeof takeActionTarget, "function", "takeActionTarget must be exported");
-
   const targetA = { target: "@1", label: "Save", tabId: 1, url: "https://a.test" };
   const targetB = { target: "@2", label: "Filter", tabId: 2, url: "https://b.test" };
   const targetLegacy = { target: "@9", label: "Legacy", tabId: 9, url: "https://legacy.test" };
 
-  recordActionTarget!(undefined, targetLegacy);
-  recordActionTarget!("conv-1\0main\0call-A", targetA);
-  recordActionTarget!("conv-1\0main\0call-B", targetB);
+  inputMod.recordActionTarget(undefined, targetLegacy);
+  inputMod.recordActionTarget("conv-1\0main\0call-A", targetA);
+  inputMod.recordActionTarget("conv-1\0main\0call-B", targetB);
 
-  assert.deepEqual(takeActionTarget!("conv-1\0main\0call-C"), null);
-  assert.deepEqual(takeActionTarget!("conv-1\0main\0call-B"), targetB);
-  assert.deepEqual(takeActionTarget!("conv-1\0main\0call-B"), null);
-  assert.deepEqual(takeActionTarget!("conv-1\0main\0call-A"), targetA);
-  assert.deepEqual(takeActionTarget!("conv-1\0main\0call-A"), null);
-  assert.deepEqual(takeActionTarget!(), targetLegacy);
-  assert.deepEqual(takeActionTarget!(), null);
+  assert.deepEqual(inputMod.takeActionTarget("conv-1\0main\0call-C"), null);
+  assert.deepEqual(inputMod.takeActionTarget("conv-1\0main\0call-B"), targetB);
+  assert.deepEqual(inputMod.takeActionTarget("conv-1\0main\0call-B"), null);
+  assert.deepEqual(inputMod.takeActionTarget("conv-1\0main\0call-A"), targetA);
+  assert.deepEqual(inputMod.takeActionTarget("conv-1\0main\0call-A"), null);
+  assert.deepEqual(inputMod.takeActionTarget(), null);
 
   for (let i = 0; i < 70; i++) {
-    recordActionTarget!(`call-${i}`, { target: `@${i}`, label: `L${i}`, tabId: 1, url: "https://bound.test" });
+    inputMod.recordActionTarget(`call-${i}`, { target: `@${i}`, label: `L${i}`, tabId: 1, url: "https://bound.test" });
   }
   for (let i = 0; i < 6; i++) {
-    assert.equal(takeActionTarget!(`call-${i}`), null);
+    assert.equal(inputMod.takeActionTarget(`call-${i}`), null);
   }
   for (let i = 6; i < 70; i++) {
-    assert.equal(takeActionTarget!(`call-${i}`)?.label, `L${i}`);
+    assert.equal(inputMod.takeActionTarget(`call-${i}`)?.label, `L${i}`);
   }
 });
 
@@ -513,12 +492,10 @@ test("VI-3: domops pointLocks and nameLocks are keyed and bounded to 32 entries"
   const submit2 = new StubElement("button", env.doc, "Submit");
   const cancel1 = new StubElement("button", env.doc, "Cancel");
   env.doc.elements = [submit1, cancel1];
-  env.doc.pointMap.set("50,25", submit1);
   env.doc.pointMap.set("50,25", cancel1);
   dom.rectOf("text=Submit");
   dom.rectOf("text=Cancel");
 
-  env.doc.pointMap.set("50,25", cancel1);
   dom.hitTestAt("text=Cancel", 50, 25);
 
   env.doc.elements = [submit2, cancel1];

@@ -70,7 +70,7 @@ function clip(text: string, max: number): string {
   return oneLine.length > max ? `${oneLine.slice(0, max - 3)}...` : oneLine;
 }
 
-function propValue(node: AxNodeLite, name: string): unknown {
+export function propValue(node: AxNodeLite, name: string): unknown {
   const p = node.properties?.find((x) => x.name === name);
 
   return p?.value?.value;
@@ -87,10 +87,6 @@ export function withoutIconGlyphs(text: string): string {
 // WHY: an editor without a role of its own is reported as a plain group, so nothing said it could be written in.
 export function withEditors(nodes: readonly AxNodeLite[]): AxNodeLite[] {
   return nodes.map(node => node.role?.value === "generic" && propValue(node, "editable") === "richtext" && propValue(node, "focusable") === true ? { ...node, role: { value: "textbox" } } : node);
-}
-
-function staticTextOf(node: AxNodeLite): string | null {
-  return (node.role?.value ?? "") === "StaticText" ? withoutIconGlyphs(String(node.name?.value ?? "")) : null;
 }
 
 function describe(node: AxNodeLite, parent: AxNodeLite | undefined, inputs: ReadonlyMap<number, InputRangeReadout>, secret: ReadonlySet<number>, nameMax = MAX_NAME, textMax = MAX_LINE_TEXT): string | null {
@@ -166,7 +162,7 @@ export interface AxLine {
 
 const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox"]);
 
-function renderBudgeted(entries: readonly AxLine[], budget: number): { text: string; truncated: boolean; keptRefs: number[]; kept: AxLine[]; droppedRefs: number; droppedText: number } {
+export function renderBudgeted(entries: readonly AxLine[], budget: number): { text: string; truncated: boolean; keptRefs: number[]; kept: AxLine[]; droppedRefs: number; droppedText: number } {
   let spare = budget - entries.reduce((sum, entry) => sum + entry.text.length + 1, 0);
   if (spare > 0) entries = entries.map(entry => {
     if (!entry.expandedBody) return entry;
@@ -178,46 +174,24 @@ function renderBudgeted(entries: readonly AxLine[], budget: number): { text: str
   });
   const interactiveCost = entries.reduce((sum, entry) => sum + (entry.interactive ? entry.text.length + 1 : 0), 0);
 
-  if (interactiveCost > budget) {
-    const kept: AxLine[] = [];
-    const keptRefs: number[] = [];
-    let used = 0;
-    let droppedRefs = 0, droppedText = 0;
-
-    for (const entry of entries) {
-      const cost = entry.text.length + 1;
-
-      if (used + cost > budget) { if (entry.interactive) droppedRefs++; else droppedText++; continue; }
-
-      used += cost;
-      kept.push(entry);
-
-      if (entry.ref !== undefined) keptRefs.push(entry.ref);
-    }
-
-    return { text: kept.map(entry => entry.text).join("\n"), truncated: droppedRefs + droppedText > 0, keptRefs, kept, droppedRefs, droppedText };
-  }
-
-  let left = budget - interactiveCost;
+  const interactivePaid = interactiveCost <= budget;
+  let left = interactivePaid ? budget - interactiveCost : budget;
   const kept: AxLine[] = [];
   const keptRefs: number[] = [];
-  let droppedText = 0;
+  let droppedRefs = 0, droppedText = 0;
 
   for (const entry of entries) {
-    if (entry.interactive) {
-      kept.push(entry);
+    const cost = interactivePaid && entry.interactive ? 0 : entry.text.length + 1;
 
-      if (entry.ref !== undefined) keptRefs.push(entry.ref);
-      continue;
-    }
+    if (cost > left) { if (entry.interactive) droppedRefs++; else droppedText++; continue; }
 
-    if (entry.text.length + 1 > left) { droppedText++; continue; }
-
-    left -= entry.text.length + 1;
+    left -= cost;
     kept.push(entry);
+
+    if (entry.ref !== undefined) keptRefs.push(entry.ref);
   }
 
-  return { text: kept.map(entry => entry.text).join("\n"), truncated: droppedText > 0, keptRefs, kept, droppedRefs: 0, droppedText };
+  return { text: kept.map(entry => entry.text).join("\n"), truncated: droppedRefs + droppedText > 0, keptRefs, kept, droppedRefs, droppedText };
 }
 
 export function axTreeToText(nodes: AxNodeLite[], budget: number = MAX_OUTPUT_CHARS, inputs: ReadonlyMap<number, InputRangeReadout> = new Map(), secret: ReadonlySet<number> = new Set(), zeroSize: ReadonlyMap<number, boolean> = new Map(), items: ReadonlyMap<number, ItemNote> = new Map()): AxTextResult & { entries: AxLine[]; shown: AxLine[] } {
@@ -231,10 +205,6 @@ export function axTreeToText(nodes: AxNodeLite[], budget: number = MAX_OUTPUT_CH
       : `${text}\n... [truncated，带 ref 的行都在；${droppedText} 行不带 ref 的文本超出 ${budget} 字符预算没有给出。${recover}]`;
 
   return { text: finalText, backendIds: keptRefs, truncated, entries: truncated ? entries : kept, shown: kept };
-}
-
-export function renderLines(entries: readonly AxLine[], budget: number): { text: string; truncated: boolean; keptRefs: number[] } {
-  return renderBudgeted(entries, budget);
 }
 
 function axTreeLines(nodes: AxNodeLite[], inputs: ReadonlyMap<number, InputRangeReadout>, secret: ReadonlySet<number>, zeroSize: ReadonlyMap<number, boolean>, items: ReadonlyMap<number, ItemNote>): AxLine[] {
@@ -303,7 +273,7 @@ function axTreeLines(nodes: AxNodeLite[], inputs: ReadonlyMap<number, InputRange
     const nameMax = FULL_NAME_ROLES.has(role) && name.length > MAX_NAME && !textBelowSaysIt(node, name) ? MAX_LINE_TEXT : MAX_NAME;
     const shown = zero === false && (!name || role === "StaticText") ? null : describe(node, node.parentId ? byId.get(node.parentId) : undefined, inputs, secret, nameMax);
     const described = shown !== null && flatSelf ? `${shown} zero-size` : shown;
-    const textPayload = staticTextOf(node);
+    const textPayload = role === "StaticText" ? name : null;
     let childDepth = depth;
     const words: string[] = [];
 
@@ -325,11 +295,7 @@ function axTreeLines(nodes: AxNodeLite[], inputs: ReadonlyMap<number, InputRange
 
         if (name) { say(name); words.push(name); }
 
-        if (textPayload && textPayload !== name) { say(textPayload); words.push(textPayload); }
-
         childDepth = depth + 1;
-      } else {
-        childDepth = depth;
       }
     }
 

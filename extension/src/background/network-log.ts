@@ -67,12 +67,10 @@ export function networkRingFor(tabId: number): NetworkRing | null {
   return life ? life.ring : null;
 }
 
-export function networkIdleFor(tabId: number, idleMs: number = 0, now: number = Date.now()): IdleObservation | null {
+export function networkIdleFor(tabId: number): IdleObservation | null {
   const life = lifecycles.get(tabId);
 
-  if (!life) return null;
-
-  return idleObservation(life, { now, idleMs });
+  return life ? idleObservation(life) : null;
 }
 
 export function clearNetworkRing(tabId: number): number {
@@ -83,15 +81,11 @@ export function clearNetworkRing(tabId: number): number {
   return cleared;
 }
 
-export async function enableNetworkCapture(tabId: number, opts?: { mode?: "fresh" | "late" }): Promise<void> {
+export async function enableNetworkCapture(tabId: number): Promise<void> {
   listenNetworkEvents();
-  const mode = opts?.mode ?? "late";
-
-  if (!enabled.has(tabId)) {
-    setLife(tabId, markCaptureEnabled(lifeFor(tabId), { mode }));
-  }
 
   if (enabled.has(tabId)) return;
+  setLife(tabId, markCaptureEnabled(lifeFor(tabId), { mode: "late" }));
   enabled.add(tabId);
 
   try {

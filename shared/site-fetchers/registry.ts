@@ -21,7 +21,6 @@ export interface RunSiteFetchersInput {
 
 export interface RunSiteFetchersOptions {
   timeoutMs?: number;
-  signal?: AbortSignal;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
 }
@@ -56,17 +55,6 @@ function parseHttpUrl(raw: string): URL | null {
   }
 }
 
-function matchFetchers(fetchers: readonly SiteFetcher[], url: URL): SiteFetcher[] {
-  const matched: SiteFetcher[] = [];
-  for (const fetcher of fetchers) {
-    try {
-      if (fetcher.match(url)) matched.push(fetcher);
-    } catch {
-    }
-  }
-  return matched;
-}
-
 export async function runSiteFetchers(
   fetchers: readonly SiteFetcher[],
   input: RunSiteFetchersInput,
@@ -75,9 +63,8 @@ export async function runSiteFetchers(
   const parsedUrl = parseHttpUrl(input.url);
   if (!parsedUrl) return null;
 
-  const matched = matchFetchers(fetchers, parsedUrl);
+  const matched = fetchers.filter(fetcher => fetcher.match(parsedUrl));
   if (!matched.length) return null;
-  if (opts.signal?.aborted) return null;
 
   const controller = new AbortController();
   const timeoutMs = opts.timeoutMs ?? DEFAULT_SITE_FETCH_TIMEOUT_MS;
@@ -94,7 +81,6 @@ export async function runSiteFetchers(
     resolveTimeout(TIMED_OUT);
   };
 
-  opts.signal?.addEventListener("abort", abortAndStop, { once: true });
   const timerHandle = setTimer(abortAndStop, timeoutMs);
 
   const ctx: SiteFetchContext = {
@@ -136,6 +122,5 @@ export async function runSiteFetchers(
     return null;
   } finally {
     clearTimer(timerHandle);
-    opts.signal?.removeEventListener("abort", abortAndStop);
   }
 }

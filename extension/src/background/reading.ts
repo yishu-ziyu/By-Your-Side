@@ -2,7 +2,7 @@ import { stateIs } from '../../../shared/task-state.js';
 import { answerMarkdown } from '../../../shared/answer-cards.js';
 import type { PageContext } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
-import { isReadingTranslation, isReadingTranscript, isReadingTurnSource, READING_ANSWER_LIMIT, READING_KIND_SELECTION_LIMIT, READING_ROUTE_SELECTION_LIMIT, READING_TURN_LIMIT, type ReadingEvent, type ReadingKind, type ReadingKindResult, type ReadingRoute, type ReadingRouteResult, type ReadingSource, type ReadingTurnSource } from '../../../shared/reading.js';
+import { isReadingTranslation, isReadingTranscript, isReadingTurnSource, READING_ANSWER_LIMIT, READING_KIND_SELECTION_LIMIT, READING_ROUTE_SELECTION_LIMIT, READING_TURN_LIMIT, type ReadingEvent, type ReadingKind, type ReadingKindResult, type ReadingRoute, type ReadingRouteResult, type ReadingSource } from '../../../shared/reading.js';
 import type { ClientMessage, ServerMessage } from '../../../shared/protocol.js';
 import { readingBusy, type ReadingRecord } from '../shared/reading-state.js';
 import type { PttVoice } from './ptt-capsule.js';
@@ -96,14 +96,11 @@ export function installReading(deps: Dependencies) {
   };
   let speaking: { threadId: string; requestId: string; said: number; busy: boolean } | null = null;
   let voiced: ReadingRecord | null = null;
-  let prefetched: { threadId: string; requestId: string; key: string; latest?: ReadingEvent; timer: ReturnType<typeof setTimeout>; at: number; decide: (route: ReadingRoute | null) => void } | null = null;
+  let prefetched: { threadId: string; requestId: string; key: string; latest?: ReadingEvent; timer: ReturnType<typeof setTimeout>; decide: (route: ReadingRoute | null) => void } | null = null;
   const runs = new Map<string, { threadId: string; sawRun: boolean; settle?: ReturnType<typeof setTimeout>; deliveries: string[]; text: string }>();
 
-  const notePrefetch = (outcome: string, extra: Record<string, unknown> = {}) => console.info('[reading] prefetch', JSON.stringify({outcome, ...extra}));
-
-  const cancelPrefetch = (reason = 'cancelled') => {
+  const cancelPrefetch = () => {
     if (!prefetched) return;
-    notePrefetch(reason, {ms: Date.now() - prefetched.at, chars: prefetched.latest?.text.length ?? 0});
     clearTimeout(prefetched.timer);
     prefetched.decide(null);
     deps.send({type: 'reading_cancel', threadId: prefetched.threadId, requestId: prefetched.requestId});
@@ -127,14 +124,13 @@ export function installReading(deps: Dependencies) {
       ? {text: given.text, surrounding: given.surrounding, ...(typeof given.truncated === 'boolean' ? {truncated: given.truncated} : {}), ...(typeof given.location === 'string' ? {location: given.location} : {})} : retry ? last.source : undefined;
 
     if (pointed && !isReadingTurnSource(pointed)) throw new Error('选中的文字太长，或读不出来。');
-    const turnSource: ReadingTurnSource | undefined = pointed;
     const source = pointed ?? [...previousTurns].reverse().find(turn => turn.source)?.source ?? record.source;
     if (isReadingTranslation(question) && source.truncated) throw new Error('选中的文字太长，无法完整翻译。请缩小选区后重试。');
 
     if (previousTurns.length >= READING_TURN_LIMIT) throw new Error('这段问答太长了。点「在侧栏继续」。');
     const depth = raw.depth === 'deep' ? 'deep' as const : 'fast' as const;
     const spoken = raw.spoken === true;
-    const turn = {question, answer: '', state: 'pending' as const, ...(spoken ? {spoken} : {}), ...(turnSource ? {source: turnSource} : {})};
+    const turn = {question, answer: '', state: 'pending' as const, ...(spoken ? {spoken} : {}), ...(pointed ? {source: pointed} : {})};
     const candidate = {...record, depth, turns: [...previousTurns, turn]};
 
     if (!isReadingTranscript(candidate) || JSON.stringify(candidate).length + READING_ANSWER_LIMIT > 64000) throw new Error('这段问答太长了。点「在侧栏继续」。');
@@ -397,7 +393,7 @@ export function installReading(deps: Dependencies) {
         advance(record, composed);
         const adopted = prefetched && prefetched.threadId === record.threadId && prefetched.key === transcriptKey(record) ? prefetched : null;
 
-        if (adopted) { clearTimeout(adopted.timer); adopted.decide('reading'); prefetched = null; notePrefetch('adopted', {ms: Date.now() - adopted.at, chars: adopted.latest?.text.length ?? 0}); } else cancelPrefetch(prefetched ? 'mismatch' : 'none');
+        if (adopted) { clearTimeout(adopted.timer); adopted.decide('reading'); prefetched = null; } else cancelPrefetch();
         record.requestId = adopted?.requestId ?? crypto.randomUUID();
         beginDiagnostic(record);
         hush();
@@ -463,7 +459,7 @@ export function installReading(deps: Dependencies) {
   return {
     interrupt(tabId: number) {
       hush();
-      cancelPrefetch('pressed_again');
+      cancelPrefetch();
       void ready.then(() => {
         for (const r of records.values()) {
           if (r.source.tabId !== tabId || !readingBusy(r) || agentTurn(r)) continue;
@@ -473,29 +469,24 @@ export function installReading(deps: Dependencies) {
       });
     },
     prefetch(tabId: number, question: string, source: unknown): Promise<ReadingRoute | null> {
-      cancelPrefetch('replaced');
+      cancelPrefetch();
       return ready.then(() => {
         const record = [...records.values()].filter(r => r.source.tabId === tabId).sort((a, b) => a.updatedAt - b.updatedAt).at(-1);
 
-        if (!record || readingBusy(record)) { notePrefetch('skipped', {reason: record ? 'busy' : 'no_card'});
-
- return null; }
+        if (!record || readingBusy(record)) return null;
         let next: ReadingRecord;
 
         try {
           next = structuredClone(record);
           advance(next, compose(next, {question, correction: true, depth: 'fast', spoken: true, source}));
-        } catch (error) { notePrefetch('skipped', {reason: error instanceof Error ? error.message : 'compose'});
-
- return null; }
+        } catch { return null; }
         const requestId = crypto.randomUUID();
 
         const transcript: ReadingRecord = {...next, requestId};
 
         if (!deps.send({type: 'reading_request', requestId, transcript, conversationId: next.modelConversationId})) return null;
         return new Promise<ReadingRoute | null>(resolve => {
-          prefetched = {threadId: record.threadId, requestId, key: transcriptKey(next), timer: setTimeout(() => cancelPrefetch('expired'), PREFETCH_MS), at: Date.now(), decide: resolve};
-          notePrefetch('started');
+          prefetched = {threadId: record.threadId, requestId, key: transcriptKey(next), timer: setTimeout(() => cancelPrefetch(), PREFETCH_MS), decide: resolve};
         });
       });
     },

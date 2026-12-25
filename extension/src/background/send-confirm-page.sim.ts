@@ -63,13 +63,12 @@ test("输入框自己就在侧栏里时，侧栏的标题就是对话对象", ()
 });
 
 function guard() {
-  const cancels: Array<() => void> = [];
   let stopped = false;
   const views: SendConfirmView[] = [];
   return {
     views,
-    stop: () => { stopped = true; for (const cancel of cancels) cancel(); },
-    guard: { inProgram: false, task: undefined, cancelled: () => stopped, onCancel: (listener: () => void) => { cancels.push(listener); return () => {}; }, waiting: (_on: boolean, _guide: unknown, send?: SendConfirmView) => { if (send) views.push(send); } },
+    stop: () => { stopped = true; },
+    guard: { inProgram: false, task: undefined, cancelled: () => stopped, waiting: (_on: boolean, _guide: unknown, send?: SendConfirmView) => { if (send) views.push(send); } },
   };
 }
 

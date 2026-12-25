@@ -33,8 +33,6 @@ export interface ToolPageSection { index: number; level: number; text: string }
 
 export interface ToolPageContent { title: string; text: string; sections: ToolPageSection[] }
 
-export const toolTouchesPage = (html: string): boolean => /bys\.page\.(seek|jump)/.test(html);
-
 export function inferSavedToolCapabilities(html: string, surface?: SavedToolSurface): SavedToolCapabilities {
   const readsPage = /bys\.page\.read\b/.test(html);
   const jumpsPage = /bys\.page\.jump\b/.test(html);
@@ -51,10 +49,9 @@ export function describeSavedToolCapabilities(
   style: "form" | "menu" = "form",
 ): string {
   const inferred = inferSavedToolCapabilities(tool.html, tool.pageSurface);
-  const pageSurface = tool.pageSurface ?? inferred.pageSurface;
   const canJump = typeof tool.canJump === "boolean" ? tool.canJump : (tool.canSeek === true || inferred.canJump);
 
-  if (pageSurface === "page") {
+  if (inferred.pageSurface === "page") {
     const sep = style === "menu" ? "，" : "；";
 
     return canJump ? `读当前页面的文字${sep}你点一节时跳到那一节` : "读当前页面的文字";
@@ -88,9 +85,8 @@ export function sanitizeSavedTools(raw: unknown): SavedTool[] {
 
     const rawSurface = tool.pageSurface === "captions" || tool.pageSurface === "page" ? tool.pageSurface : undefined;
     const inferred = inferSavedToolCapabilities(tool.html, rawSurface);
-    const pageSurface = rawSurface ?? inferred.pageSurface;
     const canJump = typeof tool.canJump === "boolean" ? tool.canJump : (tool.canSeek === true || inferred.canJump);
 
-    return [{ id: tool.id, name: tool.name, site: tool.site, html: tool.html, canSeek: tool.canSeek === true, pageSurface, canJump }];
+    return [{ id: tool.id, name: tool.name, site: tool.site, html: tool.html, canSeek: tool.canSeek === true, pageSurface: inferred.pageSurface, canJump }];
   }).slice(0, 50);
 }

@@ -41,7 +41,6 @@ interface PendingJsDialog {
   type: JsDialogType;
   message: string;
   tabId: number;
-  url?: string;
   defaultPrompt?: string;
   openedAt: number;
 }
@@ -65,7 +64,6 @@ export interface ArmedPageEvent {
   token: string;
   kind: PageEventKind;
   tabId: number;
-  sessionKey: string;
   createdAt: number;
   timeoutMs: number;
   status: ArmStatus;
@@ -75,9 +73,6 @@ export interface ArmedPageEvent {
   chooserId?: string;
   popupTabId?: number;
   popupUrl?: string;
-  popupTargetId?: string;
-  matchedAt?: number;
-  consumedAt?: number;
   disposedReason?: string;
 }
 
@@ -96,9 +91,6 @@ interface DownloadRecord {
   danger?: string;
   failure: string | null;
   completed: boolean;
-  cancelled: boolean;
-  deleted: boolean;
-  createdAt: number;
 }
 
 interface PageEventLedger {
@@ -169,7 +161,6 @@ export function armPageEvent(
   input: {
     kind: PageEventKind;
     tabId: number;
-    sessionKey: string;
     timeoutMs?: number;
     now?: number;
   },
@@ -194,7 +185,6 @@ export function armPageEvent(
     token: mintToken(ledger, input.kind, input.tabId),
     kind: input.kind,
     tabId: input.tabId,
-    sessionKey: input.sessionKey,
     createdAt: now,
     timeoutMs: clampTimeout(input.timeoutMs),
     status: "armed",
@@ -223,17 +213,15 @@ export function requireArm(ledger: PageEventLedger, token: unknown): ArmedPageEv
 
 export function matchPopup(
   ledger: PageEventLedger,
-  input: { openerTabId: number; popupTabId: number; url?: string; targetId?: string; now?: number },
+  input: { openerTabId: number; popupTabId: number; url?: string; now?: number },
 ): ArmedPageEvent | undefined {
   const now = input.now ?? Date.now();
 
   for (const arm of ledger.arms.values()) {
     if (arm.kind !== "popup" || arm.status !== "armed" || arm.tabId !== input.openerTabId) continue;
     arm.status = "matched";
-    arm.matchedAt = now;
     arm.popupTabId = input.popupTabId;
     arm.popupUrl = input.url;
-    arm.popupTargetId = input.targetId;
     pushBuffer(ledger, {
       kind: "popup",
       tabId: arm.tabId,
@@ -242,7 +230,6 @@ export function matchPopup(
         token: arm.token,
         popupTabId: input.popupTabId,
         url: input.url,
-        targetId: input.targetId,
       },
     });
 
@@ -268,7 +255,6 @@ export function matchDownloadBegin(
     if (arm.kind !== "download" || arm.status !== "armed" || arm.tabId !== input.tabId) continue;
     const downloadId = mintDownloadId(ledger);
     arm.status = "matched";
-    arm.matchedAt = now;
     arm.downloadId = downloadId;
 
     const download: DownloadRecord = {
@@ -280,9 +266,6 @@ export function matchDownloadBegin(
       suggestedFilename: input.suggestedFilename,
       failure: null,
       completed: false,
-      cancelled: false,
-      deleted: false,
-      createdAt: now,
     };
 
     ledger.downloads.set(downloadId, download);
@@ -311,7 +294,7 @@ export function bindChromeDownload(
   for (const download of ledger.downloads.values()) if (download.chromeId === input.chromeId) return download;
 
   for (const download of ledger.downloads.values()) {
-    if (download.chromeId !== undefined || download.deleted) continue;
+    if (download.chromeId !== undefined) continue;
 
     if (download.url !== input.url && download.url !== input.finalUrl) continue;
     download.chromeId = input.chromeId;
@@ -329,7 +312,7 @@ export function applyChromeDownload(
   for (const download of ledger.downloads.values()) {
     if (download.chromeId !== input.chromeId) continue;
 
-    if (download.deleted || download.completed || download.failure) return download;
+    if (download.completed || download.failure) return download;
 
     if (input.filename) download.path = input.filename;
 
@@ -342,7 +325,6 @@ export function applyChromeDownload(
       download.danger = undefined;
     } else if (input.state === "interrupted") {
       download.failure = input.error || "INTERRUPTED";
-      download.cancelled = input.error === "USER_CANCELED";
     }
 
     return download;
@@ -352,7 +334,7 @@ export function applyChromeDownload(
 }
 
 export function downloadSettled(download: DownloadRecord): boolean {
-  return download.completed || download.failure !== null || download.deleted;
+  return download.completed || download.failure !== null;
 }
 
 export function matchFileChooser(
@@ -369,7 +351,6 @@ export function matchFileChooser(
   for (const arm of ledger.arms.values()) {
     if (arm.kind !== "filechooser" || arm.status !== "armed" || arm.tabId !== input.tabId) continue;
     arm.status = "matched";
-    arm.matchedAt = now;
     arm.backendNodeId = input.backendNodeId;
     arm.multiple = input.mode === "selectMultiple";
     arm.chooserId = mintChooserId(ledger);
@@ -403,7 +384,6 @@ export function setPendingDialog(
     payload: {
       type: dialog.type,
       message: dialog.message,
-      url: dialog.url,
       defaultPrompt: dialog.defaultPrompt,
     },
   });
@@ -420,11 +400,7 @@ export function pendingDialog(ledger: PageEventLedger, tabId: number): PendingJs
   return ledger.dialogs.get(tabId);
 }
 
-export function consumeArm(
-  ledger: PageEventLedger,
-  token: unknown,
-  now: number = Date.now(),
-): ArmedPageEvent {
+export function consumeArm(ledger: PageEventLedger, token: unknown): ArmedPageEvent {
   const arm = requireArm(ledger, token);
 
   if (arm.status === "consumed") {
@@ -440,7 +416,6 @@ export function consumeArm(
   }
 
   arm.status = "consumed";
-  arm.consumedAt = now;
 
   return arm;
 }
@@ -513,9 +488,8 @@ export function armPayload(arm: ArmedPageEvent, downloads?: PageEventLedger["dow
       ...base,
       popupTabId: arm.popupTabId,
       url: arm.popupUrl,
-      targetId: arm.popupTargetId,
       popups: arm.popupTabId != null
-        ? [{ label: `tab:${arm.popupTabId}`, targetId: arm.popupTargetId ?? String(arm.popupTabId), tabId: arm.popupTabId }]
+        ? [{ label: `tab:${arm.popupTabId}`, targetId: String(arm.popupTabId), tabId: arm.popupTabId }]
         : [],
     };
   }
