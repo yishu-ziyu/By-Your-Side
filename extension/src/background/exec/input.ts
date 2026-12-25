@@ -261,7 +261,7 @@ async function commitAt(tabId: number, x: number, y: number, buttons: readonly s
   return hit && { ...hit, dialog: place?.dialog === true };
 }
 
-async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind, route: "click" | "enter"): Promise<SendDetails> {
+async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind): Promise<SendDetails> {
   try {
     const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)})`;
     const [read, target] = await Promise.all([
@@ -269,10 +269,10 @@ async function readCommitDetails(tabId: number, x: number, y: number, kind: Comm
       sendTargetIdentity(tabId, x, y),
     ]);
     const found = read.result?.value;
-    if (!found || target === null) return { binding: "unavailable", route, kind };
+    if (!found || target === null) return { binding: "unavailable", route: "click", kind };
 
-    return { binding: await sendFingerprint(`${target}\0${found.values}`), rect: found.rect, route, kind, ...(found.content ? { content: found.content } : {}) };
-  } catch { return { binding: "unavailable", route, kind }; }
+    return { binding: await sendFingerprint(`${target}\0${found.values}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}) };
+  } catch { return { binding: "unavailable", route: "click", kind }; }
 }
 
 async function sendTargetIdentity(tabId: number, x: number, y: number): Promise<number | null> {
@@ -1814,7 +1814,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       if (target && asking) [x, y] = (await resolvePointerTarget(tabId, params, beforeDispatch)).point;
       if (pressed === null || await sendTargetIdentity(tabId, x, y) !== pressed) return { binding: "unavailable", route: "click", kind: commit.kind };
 
-      return readCommitDetails(tabId, x, y, commit.kind, "click");
+      return readCommitDetails(tabId, x, y, commit.kind);
     }).finally(() => { asking = false; });
   };
   const confirmHere = async (label: string, names: readonly string[]) => await confirmSendHere(label) || await confirmCommitHere(names);
@@ -2690,29 +2690,10 @@ async function readEnterSendDetails(tabId: number, contextId: number): Promise<S
   } catch { return { binding: "unavailable", route: "enter" }; }
 }
 
-async function locateKeyButton(tabId: number, space: boolean): Promise<{ x: number; y: number } | null> {
-  return (await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: { x: number; y: number } | null } }>(tabId, "Runtime.evaluate", { expression: `(${enterCommitButtonInPage.toString()})(${space})`, contextId, returnByValue: true }))).result?.value ?? null;
-}
-
 async function keyCommit(tabId: number, space: boolean): ReturnType<typeof commitAt> {
-  const at = await locateKeyButton(tabId, space);
+  const at = (await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: { x: number; y: number } | null } }>(tabId, "Runtime.evaluate", { expression: `(${enterCommitButtonInPage.toString()})(${space})`, contextId, returnByValue: true }))).result?.value;
 
-  return at && commitAt(tabId, at.x, at.y, (await sendNamesAt(tabId, at.x, at.y)).buttons);
-}
-
-async function confirmKeyCommit(tabId: number, space: boolean, sendGuard: SendGuard): Promise<boolean> {
-  const followsDelete = await takeDeleteAgreement(tabId, sendGuard);
-  const commit = await keyCommit(tabId, space).catch(() => null);
-
-  if (!commit) return false;
-  const confirmed = await confirmCommit(tabId, commit, followsDelete, sendGuard, async () => {
-    const now = await locateKeyButton(tabId, space).catch(() => null);
-
-    return now ? readCommitDetails(tabId, now.x, now.y, commit.kind, "enter") : { binding: "unavailable", route: "enter", kind: commit.kind };
-  });
-  if (confirmed) await recheckConfirmedSend(sendGuard);
-
-  return confirmed;
+  return at ? commitAt(tabId, at.x, at.y, (await sendNamesAt(tabId, at.x, at.y)).buttons) : null;
 }
 
 export async function pressKeyGuarded(params: { key: string; tabId?: number }, sessionId: string, sendGuard: SendGuard, beforeDispatch?: DispatchGuard | GuardPair) {
@@ -2756,7 +2737,13 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
       }
     }
   }
-  if (info && !confirmed && tab.id != null && ((info.key === "Enter" && !shift) || info.key === " ")) confirmed = await confirmKeyCommit(tab.id, info.key === " ", sendGuard);
+
+  if (info && !confirmed && tab.id != null && ((info.key === "Enter" && !shift) || info.key === " ")) {
+    const commit = await keyCommit(tab.id, info.key === " ").catch(() => null);
+
+    // WHY: Enter in a form is mostly meant to accept a date or a suggestion, so asking the user about submitting interrupts them for nothing; a step really meant is made by clicking its button, which asks.
+    if (commit) throw notExecuted(new Error(`按${info.key === " " ? "空格" : "回车"}会触发「${commit.label.slice(0, 12)}」：没有按。只是要选中候选项或收起日历，就直接点，或按 Tab、Escape；真要做这一步请点那个按钮，会先问用户。`));
+  }
   const result = await pressKey(params, sessionId, beforeDispatch);
 
   return Object.assign(result, confirmed ? { sendConfirmed: true as const } : {}) as typeof result & { sendConfirmed?: true };
