@@ -13,6 +13,8 @@ export interface TaskRecord {
   delivery?: { id: string; text: string; revision: number };
 }
 
+export const TASK_RECORD_TEXT_MAX = 14000;
+
 const KEYS = new Set(['id', 'originConversationId', 'executionConversationId', 'runId', 'goal', 'revision', 'controlVersion', 'state', 'updatedAt', 'delivery']);
 const DELIVERY_KEYS = new Set(['id', 'text', 'revision']);
 const id = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
@@ -37,6 +39,6 @@ export function isTaskRecord(value: unknown): value is TaskRecord {
   return !!delivery && typeof delivery === 'object' && !Array.isArray(delivery)
     && Object.keys(delivery).length === DELIVERY_KEYS.size && Object.keys(delivery).every(key => DELIVERY_KEYS.has(key))
     && 'id' in delivery && id(delivery.id)
-    && 'text' in delivery && text(delivery.text, 14000)
+    && 'text' in delivery && text(delivery.text, TASK_RECORD_TEXT_MAX)
     && 'revision' in delivery && delivery.revision === value.revision;
 }

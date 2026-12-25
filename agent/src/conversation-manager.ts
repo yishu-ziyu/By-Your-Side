@@ -61,7 +61,7 @@ import { warmUpStarted } from './warm-connection.js';
 import { RESUME_UNCONFIRMED } from '../../shared/handoff-choice.js';
 import { HELD_BY_OTHER_TASK_ERROR } from "../../shared/control.js";
 import { TaskRecordStore } from './task-record-store.js';
-import type { TaskRecord } from '../../shared/task-record.js';
+import { TASK_RECORD_TEXT_MAX, type TaskRecord } from '../../shared/task-record.js';
 import { InProcessLock } from './document-persistence.js';
 import { normalizeStaleTextSteer } from './text-task-routing.js';
 
@@ -223,7 +223,7 @@ export class ConversationManager {
         revision, controlVersion: Math.max(prior.controlVersion, snapshot?.controlVersion ?? 0), updatedAt: Date.now() };
       if (revised) delete next.delivery;
       else if (!this.taskMutations.has(id) && state === 'completed' && delivery?.kind === 'finding' && delivery.runId === next.runId) {
-        next.delivery = { id: delivery.id, text: delivery.text, revision };
+        next.delivery = { id: delivery.id, text: delivery.text.slice(0, TASK_RECORD_TEXT_MAX), revision };
       }
       if (!revised && next.goal === prior.goal && next.state === prior.state && next.runId === prior.runId && next.controlVersion === prior.controlVersion && JSON.stringify(next.delivery) === JSON.stringify(prior.delivery)) return prior;
       await this.taskRecords.put(next);
