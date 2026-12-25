@@ -17,7 +17,7 @@ async function cssSelectorOf(tabId: number, target: string): Promise<string> {
   return mutateOnBackendNode<string>(tabId, backendNodeId, `function() { return (${cssPathOf.toString()})(this); }`);
 }
 
-async function rememberTransform(url: string, actions: PageTransformAction[]): Promise<void> {
+async function rememberTransform(tabId: number, url: string, actions: PageTransformAction[]): Promise<void> {
   const stored = await chrome.storage.local.get(LAST_PAGE_TRANSFORM_KEY);
   const last = stored[LAST_PAGE_TRANSFORM_KEY] as { url?: string; payload?: { actions?: PageTransformAction[] } } | undefined;
   const earlier = last?.url === url && Array.isArray(last.payload?.actions) ? last.payload.actions : [];
@@ -27,7 +27,7 @@ async function rememberTransform(url: string, actions: PageTransformAction[]): P
     return seen.has(key) ? false : (seen.add(key), true);
   });
   await chrome.storage.local.set({
-    [LAST_PAGE_TRANSFORM_KEY]: { url, name: "整理当前页", payload: { kind: "page_transform", actions: merged }, at: Date.now() },
+    [LAST_PAGE_TRANSFORM_KEY]: { tabId, url, name: "整理当前页", payload: { kind: "page_transform", actions: merged }, at: Date.now() },
   });
 }
 
@@ -66,6 +66,6 @@ export async function pageTransformTool(
   const res = (await chrome.tabs.sendMessage(tabId, { type: "bys_page_transform_apply", actions })) as { ok?: boolean; affected?: number; counts?: number[]; report?: string[]; count?: number } | undefined;
   const counts = Array.isArray(res?.counts) ? res.counts : [];
   const effective = actions.filter((_, i) => (counts[i] ?? 0) > 0);
-  if (effective.length > 0 && tab.url) void rememberTransform(tab.url, effective).catch(() => {});
+  if (effective.length > 0 && tab.url) void rememberTransform(tabId, tab.url, effective).catch(() => {});
   return { ok: Boolean(res?.ok), affected: res?.affected ?? 0, report: Array.isArray(res?.report) ? res.report : [], count: res?.count ?? 0 };
 }

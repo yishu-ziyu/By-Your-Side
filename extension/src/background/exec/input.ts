@@ -18,7 +18,7 @@ import { recordTrailPoint, trailForReplay } from "./trail.js";
 import { childFrameSession, holdAttach, releaseAttachHold, sendChildCommand, sendCommand } from "../debugger.js";
 import { bringForwardForUser, putBackUserTab } from "../foreground.js";
 import { getWorkingTabId, resolveWorkingTab } from "../state.js";
-import { resolveKey, type KeyInfo } from "../../shared/keymap.js";
+import { resolveKey } from "../../shared/keymap.js";
 import { addAxRefs, axBackendNodeFor, isAxNode } from "../axstate.js";
 import type { AxNodeLite } from "../axtree.js";
 import { wrapPageContent } from "../../../../shared/untrusted.js";
@@ -71,45 +71,6 @@ import {
   type ElementPosition,
   type MouseButton,
 } from "../../../../shared/pointer-input.js";
-
-type HeldInputState = {
-  tabId?: number;
-  keys: Map<string, KeyInfo>;
-};
-
-const heldInputs = new Map<string, HeldInputState>();
-
-function heldOf(sessionId: string): HeldInputState {
-  let state = heldInputs.get(sessionId);
-
-  if (!state) {
-    state = { keys: new Map() };
-    heldInputs.set(sessionId, state);
-  }
-
-  return state;
-}
-
-function keyModifierMask(info: KeyInfo): number {
-  const bit = info.key === "Shift" ? 8 : info.key === "Control" ? 2 : info.key === "Meta" ? 4 : info.key === "Alt" ? 1 : 0;
-
-  return info.modifiers | bit;
-}
-
-function modifierMaskFor(sessionId: string, tabId?: number): number {
-  let mask = 0;
-  const state = heldOf(sessionId);
-
-  if (tabId !== undefined && state.tabId !== undefined && state.tabId !== tabId && state.keys.size) {
-    throw notExecuted(new Error("先释放原标签页可能按住的输入；不能把按住状态带到其他页面。"));
-  }
-
-  for (const info of state.keys.values()) {
-    mask |= keyModifierMask(info);
-  }
-
-  return mask;
-}
 
 class FillRefused extends Error {
   readonly executionFact = "not_executed" as const;
@@ -778,19 +739,35 @@ export async function inspectStepTarget(tabId: number, target: string, caption: 
           const el = dom.resolve(t);
 
           if (!el || el === document.body || el === document.documentElement) return false;
-          const box = el.getBoundingClientRect();
-          const off = box.bottom < 0 || box.top > innerHeight || box.right < 0 || box.left > innerWidth;
+          const turns = window as unknown as { __sideagentInspectTurn?: number };
+          const turn = turns.__sideagentInspectTurn = (turns.__sideagentInspectTurn ?? 0) + 1;
+          let now = el.getBoundingClientRect();
+          const meets = (r: { top: number; bottom: number; left: number; right: number }) => now.bottom > r.top && now.top < r.bottom && now.right > r.left && now.left < r.right;
+          const inView = () => {
+            for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+              if (getComputedStyle(p).overflow !== "visible" && !meets(p.getBoundingClientRect())) return false;
+            }
 
-          if (off) {
+            return meets({ top: 0, left: 0, bottom: innerHeight, right: innerWidth });
+          };
+
+          if (!inView()) {
             const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
             el.scrollIntoView({ block: "center", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
 
-            if (!reduced) await new Promise<void>((done) => document.addEventListener("scrollend", () => done(), { once: true }));
+            // WHY: the page and a panel inside it scroll separately, so being still is the only sign that both have arrived.
+            for (let still = 0, i = 0; still < 3 && i < 30; i++) {
+              await new Promise((done) => setTimeout(done, 50));
+              const next = el.getBoundingClientRect();
+              still = next.x === now.x && next.y === now.y ? still + 1 : 0;
+              now = next;
+            }
           }
 
-          const now = el.getBoundingClientRect();
+          // WHY: while the page scrolled, the pointer may have moved on to another step or away.
+          if (turns.__sideagentInspectTurn !== turn) return true;
 
-          if (!now.width && !now.height) return false;
+          if (!now.width && !now.height || !inView()) return false;
           cursor.inspect?.({ x: now.x, y: now.y, width: now.width, height: now.height }, say);
 
           return true;
@@ -813,7 +790,12 @@ export async function inspectStepTarget(tabId: number, target: string, caption: 
 
 export async function clearStepInspect(tabId: number): Promise<void> {
   try {
-    await callDom(tabId, () => window.__sideagent?.cursor?.clearInspect?.() ?? Promise.resolve(), []);
+    await callDom(tabId, () => {
+      const turns = window as unknown as { __sideagentInspectTurn?: number };
+      turns.__sideagentInspectTurn = (turns.__sideagentInspectTurn ?? 0) + 1;
+
+      return window.__sideagent?.cursor?.clearInspect?.() ?? Promise.resolve();
+    }, []);
   } catch {  }
 }
 
@@ -1715,7 +1697,6 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
 
   const button: MouseButton = params.button ?? "left";
   const force = params.force === true;
-  const modifiers = modifierMaskFor(sessionId, tab.id);
 
   const defaultLinkPoint = !params.point && !params.position && button === "left" && clickCount === 1 ? { key: targetRect?.fragmentKey } : undefined;
   const actionId = await beginCursorAction(tabId, cid, "click", target, name);
@@ -1765,7 +1746,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       }
 
       await beforeDispatch?.();
-      await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers },beforeDispatch);
+      await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y },beforeDispatch);
       pointer.phase = "moved";
       const effectPending = beginEffect(tabId, { point: [x, y] });
       const undoPending = trackWrite(sessionId, tabId, { point: [x, y] });
@@ -1813,7 +1794,6 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
               button,
               buttons: pressedButtonsMask(button),
               clickCount: n,
-              modifiers,
             }, unlessDialog(dispatch));
             pointer.phase = "press_dispatched";
             presses = n;
@@ -1824,7 +1804,6 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
               button,
               buttons: 0,
               clickCount: n,
-              modifiers,
             }, unlessDialog());
           }
         });
@@ -2571,7 +2550,7 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
   const tab = await resolveWorkingTab(params.tabId, sessionId);
   if (tab.id != null) await assertWriteAllowedByActivity(sessionId, tab.id, tab.url);
   let confirmed = false;
-  const shift = info && tab.id != null ? ((info.modifiers | modifierMaskFor(sessionId, tab.id)) & 8) !== 0 : false;
+  const shift = info && tab.id != null ? (info.modifiers & 8) !== 0 : false;
 
   if (info && tab.id != null && ((info.key === "Enter" && !shift) || info.key === " ")) {
     const read = await sendCommand<{ result?: { value?: unknown } }>(tab.id, "Runtime.evaluate", { expression: `(${keyPayCandidatesInPage.toString()})(${info.key === "Enter"})`, returnByValue: true }).catch(() => undefined);
@@ -2640,22 +2619,20 @@ export async function pressKey(
   await assertWriteAllowedByActivity(sessionId, tab.id, tab.url);
   await readGuard?.();
 
-  const heldMods = modifierMaskFor(sessionId, tab.id);
-
   const base = {
     key: info.key,
     code: info.code,
     windowsVirtualKeyCode: info.windowsVirtualKeyCode,
-    modifiers: info.modifiers | heldMods,
+    modifiers: info.modifiers,
   };
 
   const rawKeyDown: KeyEventParams = { type: info.text === undefined ? "rawKeyDown" : "keyDown", ...base };
 
-  if (info.code === "KeyA" && (info.modifiers | heldMods) === 4 && navigator.platform.startsWith("Mac")) {
+  if (info.code === "KeyA" && info.modifiers === 4 && navigator.platform.startsWith("Mac")) {
     rawKeyDown.commands = ["selectAll"];
   }
 
-  if (info.code === "KeyV" && ((info.modifiers | heldMods) & 6) !== 0) {
+  if (info.code === "KeyV" && (info.modifiers & 6) !== 0) {
     rawKeyDown.commands = ["paste"];
   }
 
@@ -2678,11 +2655,6 @@ export async function pressKey(
     checkSequence();
   }, { kind: "write" as const, checkNow: checkSequence, noteEffect: () => {
     nativeInputs++;
-    const held = heldOf(sessionId);
-    held.tabId = keyboardTabId;
-
-    if (nativeInputs === 1) held.keys.set(info.key, info);
-    else held.keys.delete(info.key);
     writeGuard?.noteEffect();
   }});
 

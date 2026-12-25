@@ -818,11 +818,11 @@ modelInput.addEventListener("input", () => {
 });
 
 modelInput.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") openModelList();
   const options = [...modelOptions.querySelectorAll<HTMLElement>(".combo-opt")];
 
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
-    openModelList();
     modelActive = Math.max(0, Math.min(options.length - 1, modelActive + (event.key === "ArrowDown" ? 1 : -1)));
     options.forEach((o, i) => o.classList.toggle("is-hi", i === modelActive));
     options[modelActive]?.scrollIntoView({ block: "nearest" });

@@ -193,13 +193,13 @@ export function createReadAloud(root: ShadowRoot): ReadAloud {
     toggle.replaceChildren(icon(playing ? Pause : Play));
     toggle.setAttribute('aria-label', playing ? '暂停朗读' : '继续朗读');
     toggle.title = playing ? '暂停' : '继续';
-    toggle.disabled = failed;
+    toggle.disabled = failed || phase === 'loading';
     rateButton.disabled = failed;
     rateButton.textContent = `${RATES[rate]}×`;
     rateButton.setAttribute('aria-label', `朗读速度 ${RATES[rate]} 倍`);
 
     if (!failed) {
-      label.textContent = playing ? '正在朗读' : '已暂停';
+      label.textContent = playing ? '正在朗读' : phase === 'loading' ? '正在准备…' : '已暂停';
     }
   }
 

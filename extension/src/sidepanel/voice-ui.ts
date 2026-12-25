@@ -242,6 +242,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
       for (const value of fields.values()) {
         value.textContent = '';
       }
+      loadC0.disabled = loadC1.disabled = true;
 
       return;
     }

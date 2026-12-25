@@ -18,6 +18,7 @@ export interface LocalFastAction {
 export interface FastActionRunResult {
   ok: boolean;
   summary: string;
+  tabId?: number;
 }
 
 export function rankFastActionsForSite(actions: readonly LocalFastAction[], site: string, limit = 4): LocalFastAction[] {

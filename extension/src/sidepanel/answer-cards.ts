@@ -1207,7 +1207,9 @@ export async function mountApp(box: HTMLElement, say: (text: string) => boolean 
     void mountApp(box, say);
   };
   const offerAction = (key: string, text: string, label: string, run: () => void | Promise<void>, cancel?: () => void): boolean => {
-    if (!current() || action.phase !== "idle" || action.key === key) return false;
+    // WHY: only a click inside the tool may bring back a request the user has already answered; otherwise a tool could keep asking on its own.
+    const clickedInTool = navigator.userActivation?.isActive === true && document.activeElement === frame;
+    if (!current() || action.phase !== "idle" || (action.key === key && !clickedInTool)) return false;
     action = { phase: "offered", key };
     const turn = currentUserTurn();
     const revision = actionRevision;

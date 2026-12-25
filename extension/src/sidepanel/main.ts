@@ -2218,7 +2218,10 @@ function addUserMsg(text: string, all?: Attachment[], requestId?: string): HTMLE
         img.title = att.name || "点击查看原图";
         img.onclick = (e) => {
           e.stopPropagation();
-          window.open(img.src, "_blank");
+          // WHY: Chrome refuses to open a data: address in a tab, so the picture goes through a short-lived one of its own.
+          const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(att.dataBase64), char => char.charCodeAt(0))], { type: att.mimeType }));
+          window.open(url, "_blank");
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
         };
 
         thumbs.appendChild(img);

@@ -232,6 +232,7 @@ button.icon.small svg { width: 14px; height: 14px; stroke-width: 1.85; }
 .question { font-size: var(--t-meta); line-height: 1.5; margin-bottom: 6px; color: var(--ink-mute); overflow-wrap: anywhere; white-space: pre-wrap; }
 .question svg { width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; stroke-width: 2; color: var(--ink-mute); }
 .voice-pending .question { color: var(--ink-fg-2); }
+.voice-pending > .source { margin: 0 0 6px; font-size: var(--t-meta); line-height: 1.5; color: var(--ink-mute); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .answer, .answer-summary { font-size: 13.5px; line-height: 1.68; color: var(--ink-fg-2); overflow-wrap: anywhere; }
 .answer:not(:has(.lead)) { color: var(--ink-fg); }
 .answer .lead { display: block; margin-bottom: 5px; font-size: var(--t-body); font-weight: 600; line-height: 1.48; color: var(--ink-fg); }

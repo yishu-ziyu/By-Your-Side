@@ -201,6 +201,16 @@ export function installPagePoint(deps: Dependencies) {
   });
 
   return {
+    disconnected(): void {
+      for (const [requestId, port] of asks) post(port, { type: "reply", requestId, state: "error", text: "", error: "助手断线了，这次没答完。稍等再问一次。" });
+      asks.clear();
+      for (const run of runs.values()) {
+        clearTimeout(run.settle);
+        // WHY: not sent as an error, because the card answers an error with "press Enter to retry", and this work may already be done.
+        post(run.port, { type: "result", requestId: run.requestId, text: "助手断线了。在侧栏看做到哪了，没做完就点「继续原任务」。" });
+      }
+      runs.clear();
+    },
     receive(event: PagePointEvent): void {
       const port = asks.get(event.requestId);
 

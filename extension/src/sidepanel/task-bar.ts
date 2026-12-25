@@ -306,9 +306,6 @@ export class TaskBar {
     }
     if (target.closest(".tb-expand")) {
       this.expanded = !this.expanded;
-      const label = this.expanded ? "收起任务详情" : "展开任务详情";
-      this.expandEl.setAttribute("aria-label", label);
-      this.expandEl.title = label;
       this.render();
 
       return;
@@ -402,6 +399,8 @@ export class TaskBar {
     this.expandEl.hidden = !hasDetail;
     this.el.toggleAttribute("data-expanded", this.expanded && hasDetail);
     this.expandEl.setAttribute("aria-expanded", String(this.expanded && hasDetail));
+    this.expandEl.title = this.expanded ? "收起任务详情" : "展开任务详情";
+    this.expandEl.setAttribute("aria-label", this.expandEl.title);
     this.renderControl(model.control);
     const continuation = this.view?.continuation;
     if (continuation && !['COMPLETED','STOPPED','FAILED','VERIFYING'].includes(continuation.state) && !model.control) {

@@ -146,13 +146,16 @@ export function mountTabMentions(opts: {
     if (!found || picked.length >= MAX || dismissedFor === inputEl.value) { choices.hide(); return; }
     if (dismissedFor !== null) dismissedFor = null;
     const tabs = await listTabs();
-    if (mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length)?.start !== found.start) return;
+    const now = mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
+    if (now?.start !== found.start || now.query !== found.query) return;
+    if (!choices.isOpen() || shownQuery !== found.query) choices.first();
+    shownQuery = found.query;
     paint(tabs, found.query);
   }
 
   async function pick(index: number): Promise<void> {
-    const tab = rows[index];
     const found = mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
+    const tab = rows[index];
     const from = menu.querySelector<HTMLElement>(`#tab-mention-opt-${index}`)?.getBoundingClientRect();
     choices.hide();
     if (!tab?.id || !found) return;
@@ -172,6 +175,20 @@ export function mountTabMentions(opts: {
     if (from && chip && !reducedMotion()) fly(from, chip);
   }
 
+  // WHY: Enter pressed right after a letter comes before the list for that letter; it would pick from the old list, or send the message without the page.
+  function handleKeydown(event: KeyboardEvent): boolean {
+    const found = mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || !found || found.query === shownQuery || picked.length >= MAX || dismissedFor === inputEl.value) return choices.handleKeydown(event);
+    event.preventDefault();
+    const { metaKey, ctrlKey, altKey } = event;
+    void refresh().then(() => {
+      if (shownQuery !== found.query) return;
+      if (choices.isOpen() && rows.length) void pick(0);
+      else inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey, ctrlKey, altKey, bubbles: true, cancelable: true }));
+    });
+    return true;
+  }
+
   function fly(from: DOMRect, to: HTMLElement): void {
     const dest = to.getBoundingClientRect();
     const ghost = to.cloneNode(true) as HTMLElement;
@@ -189,6 +206,7 @@ export function mountTabMentions(opts: {
     window.setTimeout(() => { ghost.remove(); to.style.opacity = ""; }, FLIP_MS);
   }
 
+  let shownQuery = "";
   let timer = 0;
   inputEl.addEventListener("input", () => {
     window.clearTimeout(timer);
@@ -201,7 +219,7 @@ export function mountTabMentions(opts: {
   });
 
   return {
-    handleKeydown: choices.handleKeydown,
+    handleKeydown,
     pages: () => picked.filter((p) => p.status !== "unread").map(({ tabId, title, url }) => ({ tabId, title, url })),
     items: () => picked.map((p) => ({ ...p })),
     clear: () => { picked.length = 0; syncStrip(); choices.hide(); },

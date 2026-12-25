@@ -8,14 +8,15 @@ export interface HighlightResult {
 }
 
 type ReadyCallback = (res: HighlightResult) => void;
+type Job = { code: string; lang: string; onReady: ReadyCallback };
 
 const MAX_CACHE = 256;
 
 class CodeHighlighter {
   private worker: Worker | null = null;
   private cache = new Map<string, string>();
-  private queued = new Map<string, { code: string; lang: string; onReady: ReadyCallback }>();
-  private active = new Map<string, ReadyCallback>();
+  private queued = new Map<string, Job>();
+  private active = new Map<string, Job>();
 
   constructor() {
     this.initWorker();
@@ -35,6 +36,7 @@ class CodeHighlighter {
       this.worker.onerror = () => {
         this.worker?.terminate();
         this.worker = null;
+        for (const [key, job] of this.active) this.dispatch(key, job);
       };
     } catch {
       this.worker = null;
@@ -78,13 +80,14 @@ class CodeHighlighter {
 
       return null;
     }
-    this.dispatch(key, code, lang, onReady);
+    this.dispatch(key, { code, lang, onReady });
 
     return null;
   }
 
-  private dispatch(key: string, code: string, lang: string, onReady: ReadyCallback): void {
-    this.active.set(key, onReady);
+  private dispatch(key: string, job: Job): void {
+    const { code, lang } = job;
+    this.active.set(key, job);
     if (this.worker) {
       this.worker.postMessage({ key, code, lang });
 
@@ -97,16 +100,16 @@ class CodeHighlighter {
 
   private finish(res: HighlightResult): void {
     this.putCache(res.lang, res.code, res.html);
-    const cb = this.active.get(res.key);
+    const job = this.active.get(res.key);
 
     this.active.delete(res.key);
-    cb?.(res);
+    job?.onReady(res);
 
     const next = this.queued.get(res.key);
 
     if (next) {
       this.queued.delete(res.key);
-      this.dispatch(res.key, next.code, next.lang, next.onReady);
+      this.dispatch(res.key, next);
     }
   }
 }
