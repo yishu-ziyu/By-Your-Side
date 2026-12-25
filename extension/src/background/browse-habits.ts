@@ -1,7 +1,8 @@
 import { BROWSE_DAY_LIMIT, BROWSE_LINE_LIMIT, type BrowseDay, type BrowseHabitResult } from '../../../shared/browse-habits.js';
 import type { ClientMessage } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
-import { BROWSE_ASK_EVERY_MS, BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_EVENT, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, induceDue, isBrowseOn, isBrowseStep, localDay, readBrowseEvents, readBrowseFound, readDismissed, type BrowseEvent, type BrowseStep } from '../shared/browse-habits.js';
+import { BROWSE_ASK_EVERY_MS, BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_EVENT, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, induceDue, isBrowseOn, isBrowseStep, localDay, readBrowseEvents, readBrowseFound, readDismissed, type BrowseStep } from '../shared/browse-habits.js';
+import { browseLogStore } from '../shared/browse-log-store.js';
 import { watchSelfUse } from '../shared/self-use.js';
 import { debuggerAttached } from './debugger.js';
 import { takeFirstView } from './quiet-tabs.js';
@@ -16,7 +17,7 @@ const PANEL_SETTLE_MS = 2_000;
 
 const KEEP_MS = BROWSE_DAY_LIMIT * 24 * 60 * 60_000;
 
-type Log = { events: BrowseEvent[]; since: number; lastAt: number; askedAt: number };
+type Pace = { since: number; lastAt: number; askedAt: number };
 
 function line(step: BrowseStep, url: URL, at: number): string {
   const d = new Date(at);
@@ -30,7 +31,7 @@ function line(step: BrowseStep, url: URL, at: number): string {
   return `${time} 在 ${url.hostname} 的「${step.label}」${step.kind === 'submit' ? '输入并回车' : '填'}「${step.value}」`;
 }
 
-export function installBrowseHabits(deps: Deps) {
+export function installBrowseHabits(deps: Deps, steps: typeof browseLogStore = browseLogStore) {
   const selfUse = watchSelfUse();
 
   const views = new Map<string, TaskView>();
@@ -38,11 +39,13 @@ export function installBrowseHabits(deps: Deps) {
   let waiting: string | null = null;
   let queue: Promise<unknown> = Promise.resolve();
 
-  const withLog = <T>(fn: (log: Log) => T | Promise<T>): Promise<T> => {
+  const withLog = <T>(fn: (log: Pace) => T | Promise<T>): Promise<T> => {
     const next = queue.then(async () => {
       const stored: unknown = (await chrome.storage.local.get(BROWSE_LOG_KEY))[BROWSE_LOG_KEY];
-      const meta = stored && typeof stored === 'object' ? stored as Partial<Log> : {};
-      const log: Log = { events: readBrowseEvents(stored), since: typeof meta.since === 'number' ? meta.since : 0, lastAt: typeof meta.lastAt === 'number' ? meta.lastAt : 0, askedAt: typeof meta.askedAt === 'number' ? meta.askedAt : 0 };
+      const meta = stored && typeof stored === 'object' ? stored as Partial<Pace> : {};
+      const earlier = readBrowseEvents(stored);
+      if (earlier.length) await steps.add(earlier, Date.now() - KEEP_MS, MAX_EVENTS);
+      const log: Pace = { since: typeof meta.since === 'number' ? meta.since : 0, lastAt: typeof meta.lastAt === 'number' ? meta.lastAt : 0, askedAt: typeof meta.askedAt === 'number' ? meta.askedAt : 0 };
       const out = await fn(log);
       await chrome.storage.local.set({ [BROWSE_LOG_KEY]: log });
 
@@ -57,7 +60,7 @@ export function installBrowseHabits(deps: Deps) {
 
   const watching = async () => isBrowseOn((await chrome.storage.local.get(BROWSE_ON_KEY))[BROWSE_ON_KEY]);
 
-  const induce = async (log: Log) => {
+  const induce = async (log: Pace) => {
     const conversationId = deps.shown();
 
     // WHY: the only use of the answer is a question in the open panel, so a closed panel must not send the whole browsing record.
@@ -66,7 +69,7 @@ export function installBrowseHabits(deps: Deps) {
 
     const hostsByDay = new Map<string, Set<string>>();
 
-    for (const event of log.events) {
+    for (const event of await steps.all()) {
       byDay.set(event.day, [...byDay.get(event.day) ?? [], event.line]);
       hostsByDay.set(event.day, (hostsByDay.get(event.day) ?? new Set()).add(event.host));
     }
@@ -82,7 +85,7 @@ export function installBrowseHabits(deps: Deps) {
     log.lastAt = Date.now();
   };
 
-  const ask = (log: Log, key: string): boolean => {
+  const ask = (log: Pace, key: string): boolean => {
     const conversationId = deps.shown();
     waiting = conversationId ? null : key;
 
@@ -93,7 +96,7 @@ export function installBrowseHabits(deps: Deps) {
     return true;
   };
 
-  const catchUp = async (log: Log) => {
+  const catchUp = async (log: Pace) => {
     const key = waiting;
 
     if (key && Date.now() - log.askedAt >= BROWSE_ASK_EVERY_MS && !readDismissed((await chrome.storage.local.get(BROWSE_DISMISSED_KEY))[BROWSE_DISMISSED_KEY]).includes(key) && ask(log, key)) return;
@@ -108,7 +111,7 @@ export function installBrowseHabits(deps: Deps) {
     const at = Date.now();
 
     await withLog(async log => {
-      log.events = [...log.events.filter(e => at - e.at < KEEP_MS), { at, day: localDay(at), host: url.hostname, line: line(step, url, at) }].slice(-MAX_EVENTS);
+      await steps.add([{ at, day: localDay(at), host: url.hostname, line: line(step, url, at) }], at - KEEP_MS, MAX_EVENTS);
       log.since += 1;
       await induce(log);
     });
@@ -119,7 +122,7 @@ export function installBrowseHabits(deps: Deps) {
     waiting = null;
 
     if (message.action === 'clear') {
-      log.events = [];
+      await steps.clear();
       log.since = 0;
       await chrome.storage.local.remove(BROWSE_FOUND_KEY);
 
@@ -134,6 +137,9 @@ export function installBrowseHabits(deps: Deps) {
       [BROWSE_FOUND_KEY]: readBrowseFound(stored[BROWSE_FOUND_KEY]).filter(h => h.key !== key),
     });
   });
+
+  // WHY: moves a log kept the old way over as soon as this version starts, instead of at the next step taken.
+  chrome.runtime.onInstalled.addListener(() => { void withLog(() => {}).catch(() => {}); });
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.type === BROWSE_CONTROL && sender.id === chrome.runtime.id && isPanelUrl(sender.url)) {

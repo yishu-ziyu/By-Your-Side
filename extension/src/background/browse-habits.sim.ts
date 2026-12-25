@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BROWSE_ASK_EVERY_MS, BROWSE_EVENT, BROWSE_INDUCE_EVERY_MS, BROWSE_LOG_KEY, readBrowseEvents } from "../shared/browse-habits.js";
+import { BROWSE_ASK_EVERY_MS, BROWSE_EVENT, BROWSE_INDUCE_EVERY_MS, BROWSE_LOG_KEY, type BrowseEvent } from "../shared/browse-habits.js";
 
 type Handler = (message: unknown, sender: unknown, respond: () => void) => void;
 
+let installed = () => {};
+
 async function setup() {
+  let kept: BrowseEvent[] = [];
+  const steps = {
+    add: async (events: readonly BrowseEvent[], oldest: number, max: number) => { kept = [...kept, ...events].filter(event => event.at > oldest).slice(-max); }, all: async () => [...kept], clear: async () => { kept = []; },
+  };
   const store: Record<string, unknown> = {};
   const handlers: Handler[] = [];
   const local = { get: async (key: string | string[]) => Object.fromEntries([key].flat().map(name => [name, structuredClone(store[name])])), set: async (values: object) => { Object.assign(store, structuredClone(values)); }, remove: async (key: string) => { delete store[key]; } };
-  Object.assign(globalThis, { chrome: { runtime: { id: "ext", onMessage: { addListener: (handler: Handler) => handlers.push(handler) }, getURL: (path: string) => `chrome-extension://ext/${path}` }, storage: { local, onChanged: { addListener() {} }, session: local }, tabs: { onRemoved: { addListener() {} }, onUpdated: { addListener() {} }, onActivated: { addListener() {} } }, windows: { onRemoved: { addListener() {} } }, alarms: { onAlarm: { addListener() {} } }, debugger: { onEvent: { addListener() {} }, onDetach: { addListener() {} } } } });
+  Object.assign(globalThis, { chrome: { runtime: { id: "ext", onInstalled: { addListener: (listener: () => void) => { installed = listener; } }, onMessage: { addListener: (handler: Handler) => handlers.push(handler) }, getURL: (path: string) => `chrome-extension://ext/${path}` }, storage: { local, onChanged: { addListener() {} }, session: local }, tabs: { onRemoved: { addListener() {} }, onUpdated: { addListener() {} }, onActivated: { addListener() {} } }, windows: { onRemoved: { addListener() {} } }, alarms: { onAlarm: { addListener() {} } }, debugger: { onEvent: { addListener() {} }, onDetach: { addListener() {} } } } });
   const { installBrowseHabits } = await import("./browse-habits.js");
   const sent: Array<{ type: string; requestId?: string; conversationId?: string }> = [];
   const panel = { open: false, conversation: "c1" };
-  const habits = installBrowseHabits({ send: message => { sent.push(message as { type: string }); return true; }, shown: () => panel.open ? panel.conversation : null });
+  const habits = installBrowseHabits({ send: message => { sent.push(message as { type: string }); return true; }, shown: () => panel.open ? panel.conversation : null }, steps);
   const settle = async () => { for (let i = 0; i < 30; i += 1) await new Promise(resolve => setImmediate(resolve)); };
   const opened = async () => { habits.panelOpened(); await new Promise(resolve => setTimeout(resolve, 2_050)); await settle(); };
   const browse = async (steps: number) => {
@@ -20,7 +26,7 @@ async function setup() {
     await settle();
   };
 
-  return { store, sent, panel, habits, browse, opened };
+  return { store, steps, sent, panel, habits, browse, opened };
 }
 
 test("浏览习惯：侧栏关着不外发，打开时补一次；半小时内不重发；问过后停一天", async t => {
@@ -74,13 +80,18 @@ test("浏览习惯：归纳途中换了对话就在新对话里问；侧栏关�
   assert.equal(requests().length, 2, "不为补问重新归纳");
 });
 
-test("浏览习惯：以前记下的证件号、口令，下一次写入时一并清掉，别的留着", async () => {
-  const { store, browse } = await setup();
-  const old = (line: string) => ({ at: Date.now(), day: "2026-12-25", host: "a.example", line });
+test("浏览习惯：旧记录一装上新版就搬走，证件号、口令和过期的不搬；每一步只写一小条", async () => {
+  const { store, steps, browse } = await setup();
+  const old = (line: string, at = Date.now()) => ({ at, day: "2026-12-25", host: "a.example", line });
   const keep = ["11:23 在 a.example 的「收货地址」填「人民路 8 号」", "11:23 在 a.example 点「忘记密码」 → a.example/reset"];
-  store[BROWSE_LOG_KEY] = { events: ["身份证号", "动态口令", "Security code", "Social security number", "护照号码"].map(label => old(`11:23 在 a.example 的「${label}」填「884213」`)).concat(keep.map(old)), since: 0, lastAt: 0, askedAt: 0 };
-  await browse(1);
-  const lines = readBrowseEvents(store[BROWSE_LOG_KEY]).map(event => event.line);
-  assert.doesNotMatch(JSON.stringify(store[BROWSE_LOG_KEY]), /884213/);
-  assert.deepEqual(lines.slice(0, 2), keep);
+  store[BROWSE_LOG_KEY] = { events: ["身份证号", "动态口令", "Security code", "Social security number", "护照号码"].map(label => old(`11:23 在 a.example 的「${label}」填「884213」`)).concat(keep.map(line => old(line)), old("很久以前", Date.now() - 15 * 24 * 60 * 60_000)), since: 3, lastAt: 0, askedAt: 7 };
+  installed();
+  await browse(0);
+  assert.deepEqual((await steps.all()).map(event => event.line), keep);
+  assert.equal(JSON.stringify(store[BROWSE_LOG_KEY]), JSON.stringify({ since: 3, lastAt: 0, askedAt: 7 }));
+
+  await browse(2);
+  assert.deepEqual((await steps.all()).map(event => event.line).slice(0, 2), keep);
+  assert.equal((await steps.all()).length, 4);
+  assert.ok(JSON.stringify(store[BROWSE_LOG_KEY]).length < 100);
 });
