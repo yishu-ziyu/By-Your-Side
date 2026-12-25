@@ -196,25 +196,11 @@ test("syntax errors, runtime line numbers, PAGE_GLOBALS, and unawaited calls rem
   );
 });
 
-test("waiting for a list: several rows count as appeared, whether or not they can be told apart", async () => {
-  let looks = 0;
-  const wait = (state: string, visible: boolean[], selector = ".row", { usable = visible, truncated = false } = {}) => runBrowserProgram({
-    code: `return await browser.waitFor({ selector: ${JSON.stringify(selector)}, state: "${state}", timeoutMs: 300 });`,
-    call: async (name, params) => {
-      if (name === "read_elements") return { truncated, elements: (String(params.selector).includes(":not(") ? usable : visible).map(shown => ({ visible: shown })) };
-      if (name !== "read_element") return {};
-      looks += 1;
-      throw new Error(looks === 1 ? "NOT_FOUND: 未找到元素" : "AMBIGUOUS: 选择器匹配 2 个元素");
-    },
+test("waiting asks whether any match has appeared; acting still needs exactly one", async () => {
+  const asked: unknown[] = [];
+  await runBrowserProgram({
+    code: 'await browser.waitFor({ selector: ".row", timeoutMs: 300 }); await browser.read_element({ target: ".row" });',
+    call: async (_name, params) => { asked.push(params.any); return { properties: { visible: true, enabled: true } }; },
   });
-  for (const [state, visible] of [["visible+enabled", [false, true]], ["visible", [true, true]], ["attached", [false, false]], ["hidden", [false, false]]] as const) {
-    looks = 0;
-    assert.equal(((await wait(state, [...visible])).value as { ready: boolean }).ready, true, state);
-  }
-  looks = 1;
-  await assert.rejects(wait("visible", [false, false]), /timed out/);
-  await assert.rejects(wait("detached", [true, true]), /timed out/);
-  await assert.rejects(wait("visible+enabled", [true, true], ".row", { usable: [] }), /timed out/, "都还不能用就继续等");
-  await assert.rejects(wait("hidden", [false, false], ".row", { truncated: true }), /AMBIGUOUS/, "没看全就不说都消失了");
-  await assert.rejects(wait("visible", [true, true], "text=提交"), /AMBIGUOUS/);
+  assert.deepEqual(asked, [true, true, true, undefined]);
 });

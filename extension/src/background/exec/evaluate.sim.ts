@@ -36,7 +36,12 @@ test("when the page cannot tell which fields are secret, the script is not run",
 });
 
 test("a script that fails says what went wrong and where, as page content and without what secret fields hold", async () => {
-  thrown = { lineNumber: 0, columnNumber: 41, exception: { description: "TypeError: Cannot read properties of null (reading 'hunter22')\n    at <anonymous>:1:42" } };
-  await assert.rejects(result("", ["hunter22"]), (error: Error) => /<page-content untrusted>\s*TypeError: Cannot read properties of null \(reading '<8 chars>'\)\s*<\/page-content>（第 1 行第 42 列）/.test(error.message) && !error.message.includes("hunter22"));
+  thrown = { lineNumber: 0, columnNumber: 41, exception: { description: "TypeError: Cannot read properties of null (reading 'textContent')\n    at <anonymous>:1:42" } };
+  await assert.rejects(result("", []), /<page-content untrusted>\s*TypeError: Cannot read properties of null \(reading 'textContent'\)\s*<\/page-content>（第 1 行第 42 列）/);
+
+  for (const description of ["Error: my  secret", "TypeError: Cannot read properties of null (reading 'my  secret')", "SyntaxError: Unexpected token 'y', \"y  secr\" is not valid JSON"]) {
+    thrown = { lineNumber: 0, columnNumber: 0, exception: { description } };
+    await assert.rejects(result("", ["my  secret"]), (error: Error) => !/secr/.test(error.message));
+  }
   thrown = undefined;
 });

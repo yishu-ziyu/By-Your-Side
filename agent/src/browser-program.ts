@@ -1,5 +1,5 @@
 import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSHandle } from "quickjs-emscripten";
-import { TOOL_NAMES, type ToolName, type ToolContract } from "../../shared/protocol.js";
+import { TOOL_NAMES, type ToolName } from "../../shared/protocol.js";
 import { FETCH_MAX_BYTES } from "../../shared/fetch.js";
 import { redactUrlCredentials } from "../../shared/network.js";
 import { HOST_PAGE_PROBES } from "../../shared/effect-policy.js";
@@ -608,25 +608,12 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     let polls = 0;
     const sub = nextSubId(stepId);
 
-    // WHY: waiting asks whether something has appeared, not which one to act on, so a list with several rows is an answer and not an ambiguity.
-    const anyShown = async (error: unknown, usable = false): Promise<boolean> => {
-      const css = target.replace(/^loc=css:/, "");
-
-      if (/^(?:@|loc=|text=|xpath=|\/\/)/.test(css)) throw error;
-      const selector = usable ? `:is(${css}):not(${[":disabled", '[aria-disabled="true"]', "[inert]"].flatMap(off => [off, `${off} *`]).join()})` : css;
-      const { elements, truncated } = await options.call("read_elements", { selector, limit: 200 }, sub(), "readonly-poll") as ToolContract["read_elements"]["data"];
-      const shown = elements.some(element => element.visible);
-
-      if (!shown && truncated) throw error;
-
-      return shown;
-    };
-
+    // WHY: waiting asks whether something has appeared, not which one to act on, so any of several matches may answer.
     const probeVisible = async (): Promise<"yes" | "no" | "missing" | "pending"> => {
       try {
         const data = (await options.call(
           "read_element",
-          { target, properties: ["visible"] },
+          { target, any: true, properties: ["visible"] },
           sub(),
           "readonly-poll",
         )) as { check?: { matched?: boolean }; properties?: { visible?: boolean } };
@@ -642,8 +629,6 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         if (errorCode(text) === "NOT_FOUND") return "missing";
 
         if (errorCode(text) === "NOT_READY") return "pending";
-
-        if (errorCode(text) === "AMBIGUOUS") return await anyShown(error) ? "yes" : "no";
         throw error;
       }
     };
@@ -652,7 +637,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       try {
         const data = (await options.call(
           "read_element",
-          { target, properties: ["enabled"] },
+          { target, any: true, properties: ["enabled"] },
           sub(),
           "readonly-poll",
         )) as { check?: { matched?: boolean }; properties?: { enabled?: boolean } };
@@ -662,15 +647,13 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         const text = message(error);
 
         if (isRetryableWait(text)) return false;
-
-        if (errorCode(text) === "AMBIGUOUS") return anyShown(error, true);
         throw error;
       }
     };
 
     const probeAttached = async (): Promise<boolean | null> => {
       try {
-        await options.call("read_element", { target, properties: ["visible"] }, sub(), "readonly-poll");
+        await options.call("read_element", { target, any: true, properties: ["visible"] }, sub(), "readonly-poll");
 
         return true;
       } catch (error) {
@@ -680,8 +663,6 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         if (errorCode(text) === "NOT_FOUND") return false;
 
         if (errorCode(text) === "NOT_READY") return null;
-
-        if (errorCode(text) === "AMBIGUOUS") return true;
         throw error;
       }
     };

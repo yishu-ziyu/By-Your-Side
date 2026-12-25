@@ -350,11 +350,12 @@ async function readResolvedNode(
   check: () => void,
   layout = false,
   captureIdentity = false,
+  any = false,
 ): Promise<ElementData> {
   check();
   const contextId = await isolatedReadContext(tabId);
   check();
-  const expression = `(${resolveTargetSelector.toString()})(${JSON.stringify(target.kind)}, ${JSON.stringify(target.selector)}, ${JSON.stringify(DEMONSTRATION_GUARDS)})`;
+  const expression = `(${resolveTargetSelector.toString()})(${JSON.stringify(target.kind)}, ${JSON.stringify(target.selector)}, ${JSON.stringify(DEMONSTRATION_GUARDS)}, ${any})`;
 
   const evaluated = await sendCommand<{ result?: { objectId?: string }; exceptionDetails?: { exception?: { description?: string }; text?: string } }>(
     tabId,
@@ -560,7 +561,7 @@ async function readElementInner(
     if (target.kind === 'xpath' || target.kind === 'text' || target.kind === 'role' || target.kind === 'href' || target.kind === 'demonstration') {
       const kind = target.kind;
       const selector = target.selector ?? "";
-      const observed = await withObservedDocumentIdentity(tabId, executionKey, () => readResolvedNode(tabId, { kind, selector }, properties, check, fillSource, captureIdentity), check);
+      const observed = await withObservedDocumentIdentity(tabId, executionKey, () => readResolvedNode(tabId, { kind, selector }, properties, check, fillSource, captureIdentity, params.any), check);
 
       const read: ElementRead = {data:observed.value};
 
@@ -570,7 +571,7 @@ async function readElementInner(
     }
 
     if (target.kind === 'css') {
-      const observed = await withObservedDocumentIdentity(tabId, executionKey, () => readResolvedNode(tabId, { kind: "css", selector: target.selector ?? "" }, properties, check, fillSource, captureIdentity), check);
+      const observed = await withObservedDocumentIdentity(tabId, executionKey, () => readResolvedNode(tabId, { kind: "css", selector: target.selector ?? "" }, properties, check, fillSource, captureIdentity, params.any), check);
 
       const read: ElementRead = {data:observed.value};
 
