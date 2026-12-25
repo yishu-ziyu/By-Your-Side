@@ -8,12 +8,20 @@ import { environmentFailure } from "./environment.mjs";
 import { TASKS_FILE } from "./paths.mjs";
 import { countCsvDataRows, resolveArtifactPath, runDeterministicChecks, userDownloads } from "./verifiers.mjs";
 
+export const specOf = (arm, rep, model) => arm ? `${arm}--r${rep}--${model}` : model;
+
+export function specsOf({ arms, repeats = 1, models }) {
+  if (!arms) return models;
+
+  return Array.from({ length: repeats }, (_, i) => Object.keys(arms).flatMap((arm) => models.map((model) => specOf(arm, i + 1, model)))).flat();
+}
+
 export const JUDGE_VERSION = "v4-det2";
 
 export const resultSha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 16);
 
 export function verdictFresh(resultPath, judgePath) {
-  if (!existsSync(judgePath)) return false;
+  if (!existsSync(judgePath) || !existsSync(resultPath)) return false;
 
   try {
     const j = JSON.parse(readFileSync(judgePath, "utf8"));
@@ -170,7 +178,7 @@ export async function judgeRun(runDir, tasks, models, { concurrency = 4, onlyExi
     if (onlyExisting && !existsSync(join(runDir, slugOf(model), `${task.id}.json`))) continue;
 
     if (skipJudged && verdictFresh(join(runDir, slugOf(model), `${task.id}.json`), join(runDir, "judge", slugOf(model), `${task.id}.json`))) {
-      results.push({ ...JSON.parse(readFileSync(join(runDir, "judge", slugOf(model), `${task.id}.json`), "utf8")), tr: JSON.parse(readFileSync(join(runDir, slugOf(model), `${task.id}.json`), "utf8")) });
+      results.push({ ...JSON.parse(readFileSync(join(runDir, "judge", slugOf(model), `${task.id}.json`), "utf8")), model, tr: JSON.parse(readFileSync(join(runDir, slugOf(model), `${task.id}.json`), "utf8")) });
       continue;
     }
 
@@ -186,8 +194,11 @@ export async function judgeRun(runDir, tasks, models, { concurrency = 4, onlyExi
       const tr = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null;
       const v = await judgeOne(task, tr, p.replace(/\.json$/, ".trace.jsonl"));
       const out = { task: task.id, model, ...v, success_rule: task.success_rule, judge_version: JUDGE_VERSION, result_sha: tr ? resultSha(p) : null, judged_at: new Date().toISOString() };
+      const saved = join(runDir, "judge", slug, `${task.id}.json`);
+
+      if (v.verdict === "judge_error" && verdictFresh(p, saved)) { results.push({ ...JSON.parse(readFileSync(saved, "utf8")), model, tr, kept: true }); continue; }
       mkdirSync(join(runDir, "judge", slug), { recursive: true });
-      writeFileSync(join(runDir, "judge", slug, `${task.id}.json`), JSON.stringify(out, null, 2));
+      writeFileSync(saved, JSON.stringify(out, null, 2));
       results.push({ ...out, tr });
     }
   }));
@@ -195,12 +206,26 @@ export async function judgeRun(runDir, tasks, models, { concurrency = 4, onlyExi
   return results;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const runDir = process.argv[2];
+// WHY: a run and a later re-judge both replace the whole table, so both go through here: the table changes only when every earlier row is still there and something was judged.
+export async function updateSummary(runDir, { concurrency, skipJudged = false } = {}) {
+  const { summaryKeys, writeSummary } = await import("./summary.mjs");
   const meta = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
   const all = readFileSync(TASKS_FILE, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const tasks = meta.tasks.map((id) => all.find((t) => t.id === id));
-  const { writeSummary } = await import("./summary.mjs");
-  const res = await judgeRun(runDir, tasks, meta.models, { onlyExisting: true, skipJudged: process.argv.includes("--skip-judged") });
+  const res = await judgeRun(runDir, tasks, specsOf(meta), { onlyExisting: true, skipJudged, concurrency });
+  const found = new Set(res.map((r) => `${r.task}|${r.model}`));
+  const lost = summaryKeys(runDir).filter((key) => !found.has(key));
+  const broken = res.filter((r) => r.verdict === "judge_error" || r.kept).length;
+  const why = !res.length ? "没有找到可以判分的结果" : lost.length ? `原来成绩里的 ${lost.length} 条这次没找到（${lost.slice(0, 3).join("、")}）` : res.every((r) => r.verdict === "judge_error") ? "判分程序全部出错" : "";
+
+  if (why) { console.error(`${runDir}：${why}，成绩表没有动。`); return false; }
   writeSummary(runDir, res);
+
+  if (broken) console.error(`有 ${broken} 条这次没判成，已有的成绩保留。用 judge.mjs --skip-judged 只补判没有成绩的。`);
+
+  return !broken;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!await updateSummary(process.argv[2], { skipJudged: process.argv.includes("--skip-judged") })) process.exit(1);
 }

@@ -17,6 +17,7 @@ const SOCKET = join(HOME_DIR, "connector.sock");
 const TERMINAL = new Set(["done", "failed", "cancelled", "rejected"]);
 const DEFAULT_WAIT_SECONDS = 50;
 const MAX_WAIT_SECONDS = 600;
+const MAX_TASK_CHARS = 4000;
 const SELF = fileURLToPath(import.meta.url);
 
 const SETUP_HINT = [
@@ -38,8 +39,9 @@ returns its final answer to you.
 Tools (MCP server "by-your-side"):
 - by_your_side_run_task {task, wait_seconds?}: start a task and wait for it.
   Write the task the way the user would say it, including the site or page.
-  Returns status running | needs_user | done | failed | cancelled | rejected,
-  plus task_id and the answer so far.
+  Returns status starting | running | needs_user | done | failed | cancelled |
+  rejected, plus task_id and the answer so far. starting means not confirmed
+  yet: ask for its status, do not run the task again.
 - by_your_side_task_status {task_id, wait_seconds?}: wait for further progress.
 - by_your_side_cancel_task {task_id}: stop the task.
 
@@ -392,7 +394,7 @@ function runMcp() {
 
     if (!task) return;
 
-    if (message.type === "accepted") task.status = "running";
+    if (message.type === "accepted") { task.status = "running"; task.error = undefined; }
 
     if (message.type === "rejected") { task.status = "rejected"; task.error = message.reason; }
 
@@ -435,6 +437,8 @@ function runMcp() {
 
     if (task.error) lines.push(`error: ${task.error}`);
 
+    if (task.status === "starting") lines.push("note: the task was handed over but By Your Side has not confirmed it yet. Do not run it again, or it may be done twice; call by_your_side_task_status. If it stays like this, make sure Chrome is open and the extension is up to date.");
+
     if (task.status === "running") lines.push("note: still working; call by_your_side_task_status to keep waiting.");
 
     if (task.status === "needs_user" && task.ended) lines.push("note: By Your Side stopped at a step only the user can do (such as paying). Tell the user; this task will not report further progress.");
@@ -448,7 +452,7 @@ function runMcp() {
     {
       name: "by_your_side_run_task",
       description: "Hand a browser task to By Your Side, an AI agent in the user's own signed-in Chrome. It works with the user's logins and open tabs, shows its work in the Chrome side panel, pauses for the user's approval before sending or submitting, and never clicks payment buttons. Returns status, task_id and the final answer.",
-      inputSchema: { type: "object", properties: { task: { type: "string", description: "The task in plain language, including the site or page to use." }, wait_seconds: { type: "number", description: `How long to wait before returning (default ${DEFAULT_WAIT_SECONDS}, max ${MAX_WAIT_SECONDS}).` } }, required: ["task"] },
+      inputSchema: { type: "object", properties: { task: { type: "string", description: "The task in plain language, including the site or page to use. At most 4000 characters." }, wait_seconds: { type: "number", description: `How long to wait before returning (default ${DEFAULT_WAIT_SECONDS}, max ${MAX_WAIT_SECONDS}).` } }, required: ["task"] },
     },
     {
       name: "by_your_side_task_status",
@@ -469,6 +473,8 @@ function runMcp() {
       const task = typeof args?.task === "string" ? args.task.trim() : "";
 
       if (!task) return text("task is required.", true);
+
+      if (task.length > MAX_TASK_CHARS) return text(`The task is ${task.length} characters; By Your Side takes at most ${MAX_TASK_CHARS}. It was not sent. Shorten it, or point to a page that holds the material.`, true);
       const link = await bridge();
 
       if (!link) return text(SETUP_HINT, true);
@@ -477,8 +483,6 @@ function runMcp() {
       tasks.set(taskId, record);
       link.write(`${JSON.stringify({ type: "run", taskId, text: task, client: clientName })}\n`);
       await waitFor(record, args?.wait_seconds, 0);
-
-      if (record.status === "starting") { record.status = "failed"; record.error = "By Your Side did not answer. Make sure Chrome is open and the extension is up to date."; }
 
       return text(describe(taskId, record), record.status === "failed" || record.status === "rejected");
     }

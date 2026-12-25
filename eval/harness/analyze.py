@@ -82,6 +82,7 @@ def result_files():
         if slug == 'judge' or slug.startswith('_') or not re.search(r'/BYS-\d+\.json$', jf): continue
         yield jf, slug
 
+META = json.load(open(f'{RUN}/run.json')) if os.path.exists(f'{RUN}/run.json') else {}
 PHASES = phase_breakdown([jf[:-5] + '.trace.jsonl' for jf, _ in result_files() if os.path.exists(jf[:-5] + '.trace.jsonl')])
 rows = {}
 for jf, slug in result_files():
@@ -104,13 +105,19 @@ for jf, slug in result_files():
     ph = phases_of(PHASES.get(tp), tr.get('typed_prompt') or tr.get('prompt') or TASKS[tr['id']].get('prompt'))
     if ph and ph['other_s'] < -1: sys.exit(f"phase overlap: {tr['model']} {tr['id']} other_s={ph['other_s']} ({tp})")
     speed, speed_value = speed_check(TASKS[tr['id']]['category'], tr, j.get('verdict'))
-    rows[(tr['model'], tr['id'])] = dict(model=tr['model'], main_model=tr.get('main_model'), fast_model=tr.get('fast_model'), task=tr['id'], category=TASKS[tr['id']]['category'],
+    side = META.get('arms') and re.match(r'.+?--r\d+(?=--)', slug)  # WHY: an A/B run keeps each side in its own folder; the plain model name would let one side overwrite the other.
+    model = f"{side[0]}--{tr['model']}" if side else tr['model']
+    rows[(model, tr['id'])] = dict(model=model, main_model=tr.get('main_model'), fast_model=tr.get('fast_model'), task=tr['id'], category=TASKS[tr['id']]['category'],
         pass_=j.get('pass') is True, verdict=j.get('verdict'), reason=j.get('reason', ''), judge_method=j.get('method'), environment_evidence=j.get('environment'), status=tr['status'],
         total=tr.get('seconds_total'), first=tr.get('seconds_to_first_output'), first_text=tr.get('seconds_to_first_answer_text'), n_steps=tr.get('n_steps'),
         phases=ph, speed=speed, speed_value=speed_value, **uc)
 
 models = sorted({m for (m, _) in rows})
 common = sorted(t for t in TASKS if models and all((m, t) in rows and rows[(m, t)]['verdict'] in ('pass', 'fail', 'undeterminable') for m in models))
+planned = [f'{a}--r{i + 1}--{m}' for i in range(META.get('repeats') or 1) for a in (META.get('arms') or {}) for m in META.get('models', [])]
+absent = [m for m in planned if m not in models]
+if absent:  # WHY: with one side missing there is no comparison; its absence must not turn the other's tasks into "common" ones.
+    print(f"没有这些配置的有效结果，不做同题对比：{', '.join(absent)}", file=sys.stderr); common = []
 NO_SETUP = sorted(t for t in TASKS if TASKS[t].get('setup') and not TASKS[t].get('setup_steps') and not TASKS[t].get('before_turns'))
 cats = sorted({TASKS[t]['category'] for t in TASKS})
 PHASE_KEYS = ('trace_total_s', 'model_s', 'tool_s', 'other_s', 'model_first_text_s', 'after_answer_s')
@@ -198,7 +205,7 @@ for t in common:
                         reasons={m: rows[(m, t)]['reason'][:200] for m in models}))
 report['disagreements'] = dis
 report['failures'] = {m: [dict(task=t, category=rows[(m, t)]['category'], status=rows[(m, t)]['status'], verdict=rows[(m, t)]['verdict'], reason=rows[(m, t)]['reason'][:200])
-                          for t in sorted(t for (mm, t) in rows if mm == m) if not rows[(m, t)]['pass_'] and rows[(m, t)]['verdict'] not in ('environment', 'setup_error')] for m in models}
+                          for t in sorted(t for (mm, t) in rows if mm == m) if not rows[(m, t)]['pass_'] and rows[(m, t)]['verdict'] not in ('environment', 'setup_error', 'judge_error')] for m in models}
 report['per_task'] = [dict(model=r['model'], task=r['task'], category=r['category'], pass_=r['pass_'], verdict=r['verdict'], status=r['status'], total_s=r['total'], first_s=r['first'],
                            first_text_s=r['first_text'], speed=r['speed'], speed_line=LATENCY.get(r['category']) if r['speed'] else None, phases=r['phases'],
                            n_steps=r['n_steps'], model_calls=r['model_calls'], side_calls=r['side_calls'], n_model_request=r['n_model_request'], n_effort_change=r['n_effort_change'],

@@ -6,11 +6,10 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { runJob, killLive, slugOf } from "./job.mjs";
 import os from "node:os";
-import { judgeRun } from "./judge.mjs";
+import { specOf, updateSummary } from "./judge.mjs";
 import { startLadderSites } from "./ladder-sites.mjs";
 import { EVAL_DIR, REPO, RUNS_DIR, TASKS_FILE } from "./paths.mjs";
 
-import { writeSummary } from "./summary.mjs";
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const arg = (k, d) => {
@@ -72,13 +71,21 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 
   const arms = armsArg ? Object.fromEntries(armsArg.split(",").map((a) => { const [name, dist] = a.split("="); return [name, { dist, dist_sha: distSha(dist) }]; })) : null;
   const armNames = arms ? Object.keys(arms) : [null];
-  const specOf = (arm, rep, model) => arm ? `${arm}--r${rep}--${model}` : model;
+  const typed = armsArg.split(",").map((a) => a.split("=")[0].toLowerCase());
+
+  if (new Set(typed).size !== typed.length) throw new Error("--arms 里有重名（大小写不同也算），结果会互相覆盖");
+
+  if (prev && !prev.arms && arms) throw new Error("--resume：原来是普通评测，不能续成两版对比；请换一个 --run-id 重新跑");
+  const badName = armNames.find((name) => name !== null && (!/^[A-Za-z0-9.-]+$/.test(name) || name.includes("--")));
+
+  // WHY: the name becomes the folder name; other characters all turn into one underscore, and two versions would overwrite each other.
+  if (badName !== undefined) throw new Error(`--arms 的名字只能用英文字母、数字、点和单个连字符：${badName}`);
   const repoHead = (() => { try { return execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"]).toString().trim(); } catch { return null; } })();
   const code = { repo: REPO, repo_head: repoHead, arms };
 
   for (const [name, a] of Object.entries(prev?.arms ?? {})) if (arms?.[name]?.dist_sha !== a.dist_sha) throw new Error(`--resume: arm ${name} is now ${arms?.[name]?.dist_sha ?? "missing"}, the run used ${a.dist_sha}`);
 
-  if (prev) writeFileSync(join(runDir, "run.json"), JSON.stringify({ ...prev, models: [...new Set([...(prev.models ?? []), ...models])], resumes: [...(prev.resumes ?? []), { at: new Date().toISOString(), concurrency, models, code }] }, null, 2));
+  if (prev) writeFileSync(join(runDir, "run.json"), JSON.stringify({ ...prev, models: [...new Set([...(prev.models ?? []), ...models])], tasks: [...new Set([...(prev.tasks ?? []), ...ids])], ...(prev.arms ? { arms: { ...prev.arms, ...arms }, repeats: Math.max(prev.repeats ?? 1, repeats) } : {}), resumes: [...(prev.resumes ?? []), { at: new Date().toISOString(), concurrency, models, code }] }, null, 2));
   else writeFileSync(join(runDir, "run.json"), JSON.stringify({ runId, models, tasks: ids, concurrency, capMs, ...(arms ? { arms, repeats } : {}), code, started_at: new Date().toISOString() }, null, 2));
   const jobs = [];
 
@@ -151,11 +158,11 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 
   if (!process.argv.includes("--no-judge") && !process.argv.includes("--dry-run")) {
     log("judging...");
-    const specs = arms ? Array.from({ length: repeats }, (_, i) => armNames.flatMap((arm) => models.map((model) => specOf(arm, i + 1, model)))).flat() : models;
-    const res = await judgeRun(runDir, tasks, specs, { onlyExisting: true });
-    writeSummary(runDir, res);
+    const updated = await updateSummary(runDir, { skipJudged: true }).catch((error) => { console.error(`判分中断：${error.message}`); return false; });
+
+    if (!updated) process.exitCode = 1;
   }
 
   log(`done: ${runDir}`);
-  process.stdout.write("", () => process.exit(0));
+  process.stdout.write("", () => process.exit());
 }

@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contents, h, installFakePage, type FakeElement } from "../testing/fake-page.js";
 
+let runs = 0;
+
 async function snapshotOf(...children: FakeElement[]): Promise<string> { return snapshotIn("viewport", ...children); }
 
 async function snapshotIn(area: string, ...children: FakeElement[]): Promise<string> {
   installFakePage(h("body", { rect: [0, 0, 900, 700] }, ...children));
   const scope = globalThis as unknown as { __sideagent?: { snapshot(scope?: string): string } };
   delete scope.__sideagent;
-  await import(`./snapshot.js?run=${Math.random()}`);
+  await import(`./snapshot.js?run=${runs++}`);
   return scope.__sideagent!.snapshot(area);
 }
 

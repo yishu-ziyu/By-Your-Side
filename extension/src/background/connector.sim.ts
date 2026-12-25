@@ -110,3 +110,19 @@ test("connector 将活跃任务绑定持久化到 chrome.storage.session 并在�
   assert.ok(updates.some(u => u.taskId === "task_12345678" && u.answer === "结果是 99 元" && u.ended === true), "重启后应继续向本机连接器回报任务结果");
   assert.equal(Object.keys(harness.sessionStore).length, 0, "任务结束后应清理 session 持久化记录");
 });
+
+test("会话还没建好时取消派来的任务：真的取消，迟到的会话不再启动它", async () => {
+  const harness = createConnectorHarness();
+  const { installConnector } = await import(`./connector.js?cancel=${Object.keys(harness).length}`) as typeof import("./connector.js");
+  const ran: string[] = [];
+  const connector = installConnector({ send: () => true, show: () => {}, run: async (id) => { ran.push(id); return true; }, stop: () => {}, busy: () => false });
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  await settle();
+  harness.getPort().emit({ type: "run", taskId: "task_late0001", text: "看一下" });
+  await settle();
+  harness.getPort().emit({ type: "cancel", taskId: "task_late0001" });
+  connector.receive({ type: "conversation_created", requestId: "connector-task_late0001", conversation: { id: "conv-9" } } as never);
+  await settle();
+  assert.deepEqual(ran, []);
+  assert.ok(harness.getPort().sent.some((m) => (m as { status?: string; taskId?: string }).status === "cancelled" && (m as { taskId?: string }).taskId === "task_late0001"));
+});
