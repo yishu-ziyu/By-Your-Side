@@ -40,7 +40,7 @@ const inSpace = (url: string, targetAddressSpace: AddressSpace, init: RequestIni
 
 const HOME_ANSWERS_MS = 3_000;
 
-// WHY: Chrome connects only when the claimed place is the real one, so a public name that leads to this computer or the home network gives itself away here; anything that near answers at once. Behind a proxy neither claim connects: nothing can tell, and a page is then read without asking (owner decision 2026-12-25). The question itself carries no cookies and no path.
+// WHY: Chrome connects only when the claimed place is the real one, so a public name that leads to this computer or the home network gives itself away here; anything that near answers at once. Behind a proxy neither claim connects: nothing can tell, and a page is then read without asking (the owner's decision, in DECISIONS.md). The question itself carries no cookies and no path.
 async function leadsHome(url: string, signal: AbortSignal): Promise<boolean> {
   const soon = AbortSignal.any([signal, AbortSignal.timeout(HOME_ANSWERS_MS)]);
   const answers = await Promise.all((["local", "loopback"] as const).map(space =>
@@ -62,8 +62,8 @@ const noteView = async (sees: AddressView["sees"]) => { await session()?.set({ [
 let finding = false;
 
 // WHY: asked only about a site that has just been read, so a claim that is refused means the address is hidden, not that the site is down.
-async function findView(url: string): Promise<void> {
-  if (finding) return;
+async function findView(url: string, known?: AddressView): Promise<void> {
+  if (finding || known && Date.now() - known.at <= RECHECK_MS) return;
   finding = true;
   await inSpace(new URL("/", url).href, "public", { method: "HEAD", credentials: "omit", redirect: "manual", signal: AbortSignal.timeout(FETCH_READ_DEADLINE_MS) })
     .then(() => noteView("addresses"), (error: unknown) => (error as Error)?.name === "TimeoutError" ? undefined : noteView("proxy"));
@@ -93,7 +93,8 @@ export async function fetchUrl(
     signal?: AbortSignal;
     beforeDispatch?: (() => Promise<void>) & { checkNow?: () => void };
     confirmPost?: (request: Readonly<{ url: string; method: string; headers: Readonly<Record<string, string>>; body?: string }>) => Promise<void>;
-    isUnverifiedNetworkApproved?: (origin: string) => boolean;
+    isUnverifiedNetworkApproved?: (origin: string, reads: boolean) => boolean;
+    onUnverifiedRead?: (origin: string) => void;
     onUnverifiedNetworkApproved?: (origin: string) => void;
     onDirectPublicSuccess?: (hostname: string) => void;
     isDirectPublicHost?: (hostname: string) => boolean;
@@ -142,7 +143,10 @@ export async function fetchUrl(
         responseTime += performance.now() - responseStart;
 
         if (claims) opts?.onDirectPublicSuccess?.(new URL(request.url).hostname);
-        else if (!view || Date.now() - view.at > RECHECK_MS) void findView(request.url);
+        else {
+          opts?.onUnverifiedRead?.(new URL(request.url).origin);
+          void findView(request.url, view);
+        }
       } catch (error) {
         if (controller.signal.aborted) {
           dispatched = true;
@@ -151,7 +155,8 @@ export async function fetchUrl(
 
         if (view && !claims) { await session()?.remove(VIEW_KEY); continue; }
         const parsed = new URL(request.url);
-        const approvedAlready = opts?.isUnverifiedNetworkApproved?.(parsed.origin) === true;
+        const approvedAlready = opts?.isUnverifiedNetworkApproved?.(parsed.origin, reads) === true;
+        let asked = false;
 
         if (!approvedAlready) {
           if (!claims && !home || isReservedInvalidHost(parsed.hostname) || opts?.isDirectPublicHost?.(parsed.hostname) === true) {
@@ -172,7 +177,7 @@ export async function fetchUrl(
               path: parsed.pathname || "/",
             }));
             confirmation += Math.round(performance.now() - confirmStart);
-            networkConfirmed = true;
+            asked = networkConfirmed = true;
           }
 
           const retryDispatchStart = performance.now();
@@ -188,9 +193,12 @@ export async function fetchUrl(
           const retryStart = performance.now();
           response = await dispatchRawFetch(request, controller.signal, false);
           responseTime += performance.now() - retryStart;
-          if (!approvedAlready) opts?.onUnverifiedNetworkApproved?.(parsed.origin);
 
-          if (reads && !approvedAlready && !networkConfirmed) await noteView("proxy");
+          if (asked) opts?.onUnverifiedNetworkApproved?.(parsed.origin);
+          else if (reads && !approvedAlready) {
+            opts?.onUnverifiedRead?.(parsed.origin);
+            await noteView("proxy");
+          }
         } catch (retryError) {
           if (controller.signal.aborted) throw new Error(opts?.signal?.aborted ? "fetch 已取消，请求结果未知。" : `fetch 超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应），请求结果未知。`);
           throw new Error(`fetch 请求失败（送达情况未知或网络错误）：${oneLine(retryError)}。不是页面结果，不要据此判断接口不存在。`);

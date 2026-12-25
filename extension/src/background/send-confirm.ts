@@ -122,6 +122,8 @@ const closed = new Map<string, "decline" | "timeout">();
 const approvedNetworkOrigins = new Map<string, Set<string>>();
 const declinedNetworkOrigins = new Map<string, Set<string>>();
 const directPublicHosts = new Map<string, Set<string>>();
+// WHY: kept apart from what the user allowed. It only spares a second card when something is then submitted there; a site that later turns out to lead home is still asked about.
+const readNetworkOrigins = new Map<string, Set<string>>();
 
 function addScopedOrigin(store: Map<string, Set<string>>, scopeKey: string, origin: string): void {
   let set = store.get(scopeKey);
@@ -142,6 +144,14 @@ export function isNetworkOriginApproved(scopeKey: string, origin: string): boole
 
 export function approveNetworkOrigin(scopeKey: string, origin: string): void {
   addScopedOrigin(approvedNetworkOrigins, scopeKey, origin);
+}
+
+export function markNetworkOriginRead(scopeKey: string, origin: string): void {
+  addScopedOrigin(readNetworkOrigins, scopeKey, origin);
+}
+
+export function isNetworkOriginRead(scopeKey: string, origin: string): boolean {
+  return readNetworkOrigins.get(scopeKey)?.has(origin) === true;
 }
 
 export function markDirectPublicHost(scopeKey: string, hostname: string): void {
