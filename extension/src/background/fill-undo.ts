@@ -398,10 +398,9 @@ export async function beforeWrite(sessionKey: string, tabId: number, where: Undo
     const known = rememberedWrite(conversationId, tabId, doc.documentId, probe.token);
     if (known) {
       const live = probe.state ?? await byToken<UndoState>(tabId, "read", known);
-      if (live && JSON.stringify(live) !== JSON.stringify(known.after)) {
-        const restoringSnapshot = next === undefined || JSON.stringify(next) === JSON.stringify(known.before);
-        if (restoringSnapshot) throw new UserChangedFieldError(known.name || probe.name);
-      }
+      const same = (a: UndoState | undefined, b: UndoState) => JSON.stringify(a) === JSON.stringify(b);
+      // WHY: a field back at what it held before the first write (a tag box that empties itself once the tag is taken) holds nothing of the user's to lose.
+      if (live && !same(live, known.after) && !same(live, known.before) && (next === undefined || same(next, known.before))) throw new UserChangedFieldError(known.name || probe.name);
     }
   }
 
