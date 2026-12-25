@@ -2222,8 +2222,9 @@ export async function fill(
   const copyProof = copy && copiedTarget ? { ...copiedTarget, sha256: await textSha256(value), chars: [...value].length, ...copy.ranges } : undefined;
   const data = copy ? { ...written, source: sourceSummary(value), ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) } : written;
 
-  if (params.replace === undefined) rememberFilled(data.readback, sessionId, value);
-  else if (data.readback) data.readback = data.readback.match === "same" ? withoutText(data.readback) : { ...data.readback, observed: data.readback.observed?.slice(0, FIELD_READBACK_MAX) };
+  rememberFilled(data.readback, sessionId, params.replace === undefined ? value : data.readback?.observed ?? "");
+
+  if (params.replace !== undefined && data.readback) data.readback = data.readback.match === "same" ? withoutText(data.readback) : { ...data.readback, observed: data.readback.observed?.slice(0, FIELD_READBACK_MAX) };
   const failed = data.typing === "failed" || data.readback?.match === "not_held" || data.readback?.match === "different";
 
   if (params.blur && !failed) {
@@ -2243,9 +2244,9 @@ export async function fill(
 const filledFields = new Map<string, { name: string; value: string }[]>();
 
 function rememberFilled(readback: FieldReadback | undefined, sessionId: string, value: string): void {
-  if (!readback?.name || readback.sensitive || readback.match !== "same" || !value) return;
-  const fields = (filledFields.get(sessionId) ?? []).filter(field => field.name !== readback.name);
-  filledFields.set(sessionId, [...fields, { name: readback.name, value }].slice(-20));
+  if (!readback?.name) return;
+  const others = (filledFields.get(sessionId) ?? []).filter(field => field.name !== readback.name);
+  filledFields.set(sessionId, readback.sensitive || readback.match !== "same" || !value ? others : [...others, { name: readback.name, value }].slice(-20));
 }
 
 async function noteFieldsNotSaved(tabId: number, sessionId: string, effect: EffectReport, awaitPage: boolean): Promise<void> {
