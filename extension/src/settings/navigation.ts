@@ -50,6 +50,7 @@ export function mountSettingsNavigation(beforeLeave: () => void): (page: Setting
   };
   const fromHash = () => {
     const hash = location.hash.slice(1);
+    if (hash === 'labs' && new URLSearchParams(location.search).has('readingTab')) return show('voice');
     show(pages.some(page => page.id === hash) || Object.hasOwn(aliases, hash) ? hash as SettingsDestination : 'models');
   };
   window.addEventListener('hashchange', fromHash);
