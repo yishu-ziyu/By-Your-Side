@@ -42,19 +42,26 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     return segment?.node === node && node.data === (state?.mode === 'translated' ? segment.translation ?? segment.original : segment.original) ? segment.original : node.data;
   };
 
+  const excluded = 'script,style,noscript,textarea,input,select,button,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
+
+  const paragraphOf = (text: Text): HTMLElement | null => {
+    const parent = text.parentElement;
+
+    if (!parent || !text.data.length || parent.closest(excluded)) return null;
+    if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') return null;
+
+    return (parent.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,div,section,article,main') ?? parent) as HTMLElement;
+  };
+
   const readParagraphs = (root: HTMLElement = document.body) => {
-    const excluded = 'script,style,noscript,textarea,input,select,button,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
     const groups = new Map<HTMLElement, Text[]>();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node: Node | null;
 
     while ((node = walker.nextNode())) {
-      const text = node as Text, parent = text.parentElement;
+      const text = node as Text, element = paragraphOf(text);
 
-      if (!parent || !text.data.length || parent.closest(excluded)) continue;
-      const element = (parent.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,div,section,article,main') ?? parent) as HTMLElement;
-
-      if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') continue;
+      if (!element) continue;
       const list = groups.get(element) ?? []; list.push(text); groups.set(element, list);
     }
 
@@ -216,7 +223,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       }
     };
     state.observer = new MutationObserver(state.pageChanged);
-    state.observer.observe(document.body, {subtree: true, childList: true, characterData: true});
+    state.observer.observe(document.documentElement, {subtree: true, childList: true, characterData: true});
   }
 
   const current = state;
@@ -372,8 +379,8 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   };
   refreshPage();
 
-  const eligible = eligibleBlocks();
-  const pending = untranslated(eligible);
+  let eligible = eligibleBlocks();
+  let pending = untranslated(eligible);
   const priority = (b: Block) => { const d = fromViewport(b.element); return d < innerHeight * 2 ? d : b.segments.length > 12 || b.segments.reduce((n, s) => n + s.original.length, 0) > 1000 ? innerHeight * 2 : innerHeight * 2 + d; };
   const nearestFirst = () => {
     if (command.action === 'apply') return;
@@ -381,6 +388,37 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     pending.sort((a, b) => rank.get(a)! - rank.get(b)!);
   };
   nearestFirst();
+
+  const nextBatch = () => {
+    const picked: Block[] = [], busy = new Set(command.exclude ?? []);
+    let chars = 0, segments = 0;
+
+    if (command.action === 'collect') for (const block of pending) {
+      if (busy.has(block.id)) continue;
+      const size = block.segments.reduce((n, s) => n + s.original.length, 0);
+
+      if (picked.length && (picked.length >= (command.maxBlocks ?? 8) || chars + size > 1000 || segments + block.segments.length > 14)) break;
+      picked.push(block);
+      chars += size; segments += block.segments.length;
+    }
+
+    return picked;
+  };
+
+  const asRead = (block: Block) => block.segments.every(s => s.node.isConnected && s.node.data === s.original && paragraphOf(s.node) === block.element);
+
+  // WHY: the page may have hidden this text, or marked it not to be translated, since it was read; then it must not be sent to the model.
+  const checkedBatch = () => {
+    const picked = nextBatch();
+    if (picked.every(asRead)) return picked;
+    scanPage();
+    eligible = eligibleBlocks();
+    pending = untranslated(eligible);
+    nearestFirst();
+
+    return nextBatch();
+  };
+  const blocks: TranslationReceipt['blocks'] = checkedBatch().map(block => ({id: block.id, segments: block.segments.map(s => ({id: s.id, text: s.original}))}));
 
   if (command.action === 'begin' || command.action === 'collect' || command.action === 'apply') {
     if (command.action !== 'apply') for (const block of pending) {
@@ -403,20 +441,6 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     current.markTimer = setTimeout(() => {
       for (const b of owned.blocks.values()) unmark(b);
     }, 185_000);
-  }
-
-  const blocks: TranslationReceipt['blocks'] = [];
-  let chars = 0, segments = 0;
-
-  const busy = new Set(command.exclude ?? []);
-
-  if (command.action === 'collect') for (const block of pending) {
-    if (busy.has(block.id)) continue;
-    const size = block.segments.reduce((n, s) => n + s.original.length, 0);
-
-    if (blocks.length && (blocks.length >= (command.maxBlocks ?? 8) || chars + size > 1000 || segments + block.segments.length > 14)) break;
-    blocks.push({id: block.id, segments: block.segments.map(s => ({id: s.id, text: s.original}))});
-    chars += size; segments += block.segments.length;
   }
 
   const receipt: Omit<TranslationReceipt, 'tabId'> = {document: current.token, language: current.language, ...looks(current),
