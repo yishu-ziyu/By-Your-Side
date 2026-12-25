@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 
 let secrets: unknown = [];
 let returned: unknown = "";
@@ -24,7 +25,7 @@ Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Chrome/158
   storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } },
 };
 
-const { evaluateJs } = await import("./evaluate.js");
+const { evaluateJs, PLAIN_LOOKUPS } = await import("./evaluate.js");
 const result = async (value: unknown, hidden: unknown) => { returned = value; secrets = hidden; ran = []; return (await evaluateJs({ code: "1", tabId: 1 })).value; };
 
 test("a script's result never carries what sits in a password or code field", async () => {
@@ -59,4 +60,18 @@ test("a script refused for acting on the page is told which tools act instead", 
   thrown = { lineNumber: 0, columnNumber: 0, exception: { description: "EvalError: Possible side-effect in debug-evaluate" } };
   await assert.rejects(result("", []), /点击、填写、导航和请求请使用对应的专用工具/);
   thrown = undefined;
+});
+
+test("只读脚本里写着网址也能照常执行，结尾的分号和注释照样去掉", async () => {
+  const run = async (code: string) => { returned = ""; secrets = []; thrown = undefined; ran = []; await evaluateJs({ code, tabId: 1 }); return ran[0]!; };
+  for (const [code, kept] of [['() => document.querySelector("a[href^=\'https://x.example/\']")', "https://x.example/"], ['() => "https://x.example"; // 找链接', "https://x.example"]] as const) {
+    const expression = await run(code);
+    assert.ok(expression.includes(kept));
+    assert.doesNotThrow(() => new Function(expression), expression);
+  }
+});
+
+test("只读脚本里不带参数的 matchAll 和浏览器里一样能用", () => {
+  const count = runInNewContext(`var Document = function () {}, Element = function () {}; ${PLAIN_LOOKUPS}; [..."ab".matchAll()].length`);
+  assert.equal(count, 3);
 });

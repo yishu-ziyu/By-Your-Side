@@ -18,14 +18,15 @@ const state = (over: object = {}) => ({ runId: "r1", resultState: "pending", goa
 
 test("状态说明：同一任务里只写变了的结果；换任务或少了结果时重写全文", () => {
   const first = stateNote(state(), "继续", null);
-  assert.match(first, /未知动作不重放/);
+  assert.match(first, /没生效再重做/);
+  assert.doesNotMatch(first, /不重放|写入锁/);
   const changed = state({ results: [{ id: "a", status: "satisfied" }, { id: "b", status: "satisfied" }, { id: "c", status: "pending" }] });
   const second = stateNote(changed, "汇报", { state: state() });
   assert.ok(second.length < first.length);
   assert.deepEqual(JSON.parse(/\{.*\}/.exec(second)![0]), { runId: "r1", resultState: "pending", changedResults: [{ id: "a", status: "satisfied" }, { id: "c", status: "pending" }], unchangedResults: 1 });
   assert.match(second, /汇报/);
-  assert.match(stateNote(state({ runId: "r2" }), "继续", { state: state() }), /未知动作不重放/);
-  assert.match(stateNote(state({ results: [{ id: "a", status: "pending" }] }), "继续", { state: state() }), /未知动作不重放/);
+  assert.match(stateNote(state({ runId: "r2" }), "继续", { state: state() }), /没生效再重做/);
+  assert.match(stateNote(state({ results: [{ id: "a", status: "pending" }] }), "继续", { state: state() }), /没生效再重做/);
 });
 
 test("普通对话和任务的系统提示词开头一致", () => {

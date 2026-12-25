@@ -46,7 +46,7 @@ interface NotedState {
   latestDelivery?: unknown;
 }
 
-const STATE_RULES = `results/executionState 只记录动作，不能用切标签或点击成功代替用户要求。已有完整来源时不要换 DOM/网络工具重新提取。你最后写出的回复就是给用户的回答，不重复交付。状态不代表已经向用户交付；报告义务与resultState无关。仍有做不到或没确认的部分就如实说明，不为凑完成盲试；这时用 send_user_message(kind=finding, outcome=partial) 交付，并在 unfinished 里按用户原话列出没做成的事，不列内部步骤。未知动作不重放，也不能靠目标核验解除未知写入锁；取消、暂停和接管优先。`;
+const STATE_RULES = `results/executionState 只记录动作，不能用切标签或点击成功代替用户要求。已有完整来源时不要换 DOM/网络工具重新提取。你最后写出的回复就是给用户的回答，不重复交付。状态不代表已经向用户交付；报告义务与resultState无关。仍有做不到或没确认的部分就如实说明，不为凑完成盲试；这时用 send_user_message(kind=finding, outcome=partial) 交付，并在 unfinished 里按用户原话列出没做成的事，不列内部步骤。结果未知的动作先重新读页面，没生效再重做；取消、暂停和接管优先。`;
 
 export function stateNote(state: NotedState, instruction: string, before: { state: NotedState } | null): string {
   const known = before && before.state.runId === state.runId ? new Map((before.state.results ?? []).map(item => [item.id, JSON.stringify(item)])) : null;

@@ -1,5 +1,5 @@
 import { createElement as icon, X } from "lucide";
-import { TabCollectorController, type CollectedRow, type CollectorSession } from "../../../shared/tab-collector.js";
+import { MISSING_CELL, TabCollectorController, type CollectedRow, type CollectorSession } from "../../../shared/tab-collector.js";
 
 export interface CollectorCardHandle {
   open: () => void;
@@ -48,7 +48,7 @@ async function readTabSnapshot(tabId: number, fields: string[]): Promise<Collect
       const name = field.toLowerCase();
       const guess = COLUMN_ROLES.title.has(name) ? title : COLUMN_ROLES.price.has(name) ? price : COLUMN_ROLES.note.has(name) ? note : "";
       const value = COLUMN_ROLES.title.has(name) ? title : extracted?.labeled?.[field] || guess;
-      cells[field] = { value: value || "—", quote: value || title };
+      cells[field] = { value: value || MISSING_CELL, quote: value || title };
     }
 
     return { tabId, url: tab.url, title, cells };
@@ -166,7 +166,7 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
     if (!controller.snapshot.active) return;
     try {
       const tab = await chrome.tabs.get(tabId);
-      if (tab.url) await controller.onTabVisited(tabId, tab.url);
+      if (tab.url) await controller.onTabVisited(tabId, tab.url, tab.status === "loading");
     } catch {
     }
   };
@@ -178,7 +178,7 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
     }
     controller.start(defaultFields(fieldsInput.value));
     void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-      if (tab?.id && tab.url) void controller.onTabVisited(tab.id, tab.url);
+      if (tab?.id && tab.url) void controller.onTabVisited(tab.id, tab.url, tab.status === "loading");
     }).catch(() => {});
   });
 

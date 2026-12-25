@@ -1,4 +1,5 @@
 import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
+import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
 
 (function () {
   const ns = (window.__sideagent ??= {});
@@ -265,12 +266,10 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
       }
 
       if (tag === "textarea") {
-        let d = "textarea";
-        const ph = el.getAttribute("placeholder");
+        const ph = clean(el.getAttribute("placeholder") ?? "", MAX_LABEL);
+        const name = clean(el.getAttribute("aria-label") ?? (el as HTMLTextAreaElement).labels?.[0]?.textContent ?? el.getAttribute("name") ?? "", MAX_LABEL);
 
-        if (ph) d += ` placeholder="${clean(ph, MAX_LABEL)}"`;
-
-        return emitLine(el, d);
+        return emitLine(el, `textarea${name ? ` "${name}"` : ""}${ph ? ` placeholder="${ph}"` : ""}`);
       }
 
       let kind: string | null = null;
@@ -303,12 +302,19 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
         label = clean(el.textContent ?? "", MAX_LABEL);
       } else if (he.isContentEditable || el.getAttribute("onclick") !== null || he.tabIndex >= 0) {
         kind = explicitRole ?? tag;
-        label = clean(el.textContent ?? "", MAX_LABEL);
+        label = clean((he.isContentEditable ? el.getAttribute("aria-label") : null) ?? el.textContent ?? "", MAX_LABEL);
       } else {
         return null;
       }
 
-      return emitLine(el, label ? `${kind} "${label}"${fullPart(el, el.textContent ?? "")}` : kind);
+      return emitLine(el, label ? `${kind} "${label}"${draftIn(el, label)}${fullPart(el, el.textContent ?? "")}` : kind);
+    }
+
+    function draftIn(el: Element, label: string): string {
+      if (el.getAttribute("contenteditable") === null || SENSITIVE_FIELD_NAME.test(label)) return "";
+      const written = clean(el.textContent ?? "", MAX_LABEL);
+
+      return written && written !== label ? ` value="${written}"` : "";
     }
 
     function textInViewport(node: Text, parent: Element): boolean {

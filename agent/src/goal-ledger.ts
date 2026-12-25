@@ -3,7 +3,7 @@ import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js
 import { answerMarkdown, splitAnswer } from "../../shared/answer-cards.js";
 import type { ProgramStep } from "./browser-program.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
-import { GOAL_CHECK_BOOKKEEPING_TOOLS, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
+import { GOAL_CHECK_BOOKKEEPING_TOOLS, isPageReading, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
 import { localDateOf } from "../../shared/memory.js";
 import { PageTrail } from "./goal-facts.js";
 import { readsBehind } from "./goal-evidence.js";
@@ -81,12 +81,12 @@ export class GoalLedger {
 
   record(tool: string, given: string): void {
     const text = tool === "fetch" ? fetchShown(given) : given;
-    if (tool.startsWith("page_") && text.includes("is unchanged since your earlier observation")) return;
+    if (isPageReading(tool) && text.includes("is unchanged since your earlier observation")) return;
     if (tool === "page_at_start") this.trail.noteStartPage(text);
     const all = [...this.observations, { at: Date.now(), tool, text: redactCredentialText(text) }];
     readWords(redactCredentialText(text), this.words);
-    const pages = all.filter(item => item.tool.startsWith("page_")).slice(-2);
-    const tools = all.filter(item => !item.tool.startsWith("page_")).slice(-READS_KEPT);
+    const pages = all.filter(item => isPageReading(item.tool)).slice(-2);
+    const tools = all.filter(item => !isPageReading(item.tool)).slice(-READS_KEPT);
     this.observations = all.filter(item => pages.includes(item) || tools.includes(item));
   }
 
@@ -180,7 +180,7 @@ export class GoalLedger {
     const asked = snapshot?.recoveryInput?.requirements?.length ? snapshot.recoveryInput.requirements : [run.goal];
     const earlier = asked.length > this.confirmed.length && this.confirmed.every((text, index) => asked[index] === text) ? this.confirmed.length : 0;
     const goal = asked.slice(earlier);
-    const reads = readsBehind(this.observations.filter(item => !item.tool.startsWith("page_")), run.lastReply, READS_CHECKED);
+    const reads = readsBehind(this.observations.filter(item => !isPageReading(item.tool)), run.lastReply, READS_CHECKED);
     return {
       copies: run.copies,
       goal,
@@ -189,7 +189,7 @@ export class GoalLedger {
       goalPage: snapshot?.goalPage ?? null,
       facts: this.trail.facts(asked, snapshot?.goalPage ?? null),
       files: run.files,
-      observations: this.observations.filter(item => item.tool.startsWith("page_") || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
+      observations: this.observations.filter(item => isPageReading(item.tool) || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
       readWords: this.words,
       lastReply: answerMarkdown(run.lastReply, this.sources),
       replyCards: replyCards(run.lastReply),

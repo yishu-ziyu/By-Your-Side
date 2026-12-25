@@ -90,7 +90,7 @@ function sourceNote(source: NonNullable<ToolContract["fill"]["data"]["source"]>,
   else if (readback?.match === "different") check = " Problem: the field now holds different text from the copied text.";
   else if (readback) check = " Could not read the field back from the page.";
 
-  return ` Copied ${source.chars} characters${where} by the browser, not retyped; the text ${wrapPageContent(redactCredentialText(ends))}.${check}`;
+  return ` Copied ${source.chars} characters${where} by the browser, not retyped; the text ${wrapPageContent(redactCredentialText(ends))}.${source.early ? " The source page had not finished loading, so this may be stand-in text: read the source again and copy it again if it changed." : ""}${check}`;
 }
 
 function appearedNote(appeared: import("../../shared/effect.js").PageAppeared | undefined, unattributed = false): string {
@@ -104,6 +104,14 @@ function appearedNote(appeared: import("../../shared/effect.js").PageAppeared | 
   return `\n${head} (refs are usable directly; no snapshot needed for these; lines you already saw that only moved are not listed):\n${wrapPageContent(redactCredentialText(appeared.text))}`;
 }
 
+// WHY: the page writes this text, so it is marked and cut like any other page content; otherwise it would read as the tool's own words.
+function dialogNote({ type, message }: { type: string; message: string }): string {
+  // WHY: the total or the warning often comes last, so a long text keeps both ends and says that something is missing.
+  const shown = message.length > 1_200 ? `${message.slice(0, 800)}\n[… ${message.length - 1_200} characters not shown …]\n${message.slice(-400)}` : message;
+
+  return `the page opened a native ${type} dialog; its text: ${wrapPageContent(shown)}`;
+}
+
 function submitNote(submit: ToolContract["fill"]["data"]["submit"]): string {
   if (!submit) return "";
 
@@ -111,7 +119,7 @@ function submitNote(submit: ToolContract["fill"]["data"]["submit"]): string {
 
   if ("uncertain" in submit) return `\nEnter may have reached the page; the result is unknown: ${submit.uncertain}`;
 
-  if (submit.dialog) return `\n${submit.pressed ? "Pressed Enter" : "Enter not dispatched"}; the page opened a native ${submit.dialog.type}: ${submit.dialog.message}. Use accept_dialog or dismiss_dialog as the user asked.`;
+  if (submit.dialog) return `\n${submit.pressed ? "Pressed Enter" : "Enter not dispatched"}; ${dialogNote(submit.dialog)}\nUse accept_dialog or dismiss_dialog as the user asked.`;
 
   return `\nPressed Enter.${formatEffectReport(submit.pressed && submit.effect?.changed ? submit.effect : undefined, "key press")}${appearedNote(submit.pressed ? submit.appeared : undefined)}`;
 }
@@ -994,7 +1002,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const dialog = "dialog" in data ? data.dialog : undefined;
 
         if (dialog) {
-          return textResult(`Clicked ${what}. The page opened a native ${dialog.type} dialog; its text: ${wrapPageContent(dialog.message.slice(0, 500))}\nThe page is blocked until it is handled; use accept_dialog (promptText for a prompt) or dismiss_dialog as the user asked, then observe the page.`, data);
+          return textResult(`Clicked ${what}; ${dialogNote(dialog)}\nThe page is blocked until it is handled; use accept_dialog (promptText for a prompt) or dismiss_dialog as the user asked, then observe the page.`, data);
         }
 
         const effect = "effect" in data ? data.effect : undefined;
@@ -1035,7 +1043,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const data = (await call("double_click", { ...params, awaitPage: true })) as ToolContract["double_click"]["data"];
         const what = params.label ?? params.target ?? (params.point ? `(${params.point[0]}, ${params.point[1]})` : "element");
 
-        if ("dialog" in data && data.dialog) return textResult(`${data.doubleClicked ? "Native double-click input dispatched" : "Double-click interrupted before its full input sequence"}; the page opened a native ${data.dialog.type}: ${data.dialog.message}. The dialog type and message are given here; use accept_dialog or dismiss_dialog as the user asked (browser.pageInfo() in browser_run also reports a pending dialog).`, data);
+        if ("dialog" in data && data.dialog) return textResult(`${data.doubleClicked ? "Native double-click input dispatched" : "Double-click interrupted before its full input sequence"}; ${dialogNote(data.dialog)}\nThe dialog type and message are given here; use accept_dialog or dismiss_dialog as the user asked (browser.pageInfo() in browser_run also reports a pending dialog).`, data);
 
         const effect = "effect" in data ? data.effect : undefined;
         const effectText = formatEffectReport(effect);
@@ -1238,7 +1246,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       execute: async (_id, params) => {
         const data = (await call("press_key", params)) as ToolContract["press_key"]["data"];
 
-        if (data.dialog) return textResult(`${data.pressed ? "Key input dispatched" : "Key input not dispatched"}; the page opened a native ${data.dialog.type}: ${data.dialog.message}. The remaining input sequence stopped. The dialog type and message are given here; use accept_dialog or dismiss_dialog as the user asked (browser.pageInfo() in browser_run also reports a pending dialog).`, data);
+        if (data.dialog) return textResult(`${data.pressed ? "Key input dispatched" : "Key input not dispatched"}; ${dialogNote(data.dialog)}\nThe remaining input sequence stopped. The dialog type and message are given here; use accept_dialog or dismiss_dialog as the user asked (browser.pageInfo() in browser_run also reports a pending dialog).`, data);
 
         const effect = "effect" in data && (data.effect?.changed || data.singleLineInput) ? data.effect : undefined;
 

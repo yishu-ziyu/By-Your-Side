@@ -17,7 +17,7 @@ const MAX_ELEMENT_CHARS = 1_000_000;
 
 type ReadElementResult = ToolContract["read_element"]["data"];
 
-type ElementData = Omit<ReadElementResult, 'tabId' | 'target' | 'check' | 'documentId'> & { textContent: string; editable?: true; secret?: true; layoutText?: string; unrendered?: true };
+type ElementData = Omit<ReadElementResult, 'tabId' | 'target' | 'check' | 'documentId'> & { textContent: string; editable?: true; secret?: true; layoutText?: string; unrendered?: true; early?: true };
 
 type InternalReadResult = ReadElementResult & ElementData;
 
@@ -416,6 +416,20 @@ async function readAxRef(tabId: number, ref: number, properties: ElementProperty
   } finally { await sendCommand(tabId, 'Runtime.releaseObject', {objectId}).catch(() => {}); }
 }
 
+const LOADING_PATIENCE_MS = 3_000;
+
+const readNow = (injection: chrome.scripting.ScriptInjection<Parameters<typeof readInPage>, ReadReply>) => chrome.scripting.executeScript({ ...injection, injectImmediately: true });
+
+// WHY: a page still loading may show stand-in text, so it gets a moment to finish; one whose script never answers must still be readable.
+async function readOnceLoaded(injection: chrome.scripting.ScriptInjection<Parameters<typeof readInPage>, ReadReply>): ReturnType<typeof readNow> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>(resolve => { timer = setTimeout(resolve, LOADING_PATIENCE_MS); }).then(() => readNow(injection));
+  try {
+    return await Promise.race([chrome.scripting.executeScript(injection), late.then(results => results.map(item => item.result?.ok ? { ...item, result: { ...item.result, data: { ...item.result.data, early: true as const } } } : item))]);
+  }
+  finally { clearTimeout(timer); }
+}
+
 async function readDom(tabId: number, target: ReturnType<typeof parseTarget>, member: string, properties: ElementProperty[], readback?: {documentId:string;deadline:number;originalNode?:boolean}, check=()=>{}, layout = false): Promise<ElementRead> {
   check();
 
@@ -428,10 +442,9 @@ async function readDom(tabId: number, target: ReturnType<typeof parseTarget>, me
     args,
   };
 
-  if (readback) injection.injectImmediately = true;
   await ensureDomOps(tabId);
 
-  const results = await chrome.scripting.executeScript(injection);
+  const results = await (readback ? readNow(injection) : readOnceLoaded(injection));
 
   check();
   const first = results[0] as (chrome.scripting.InjectionResult<ReadReply> & { error?: unknown }) | undefined;
@@ -458,9 +471,10 @@ export async function readElement(
 ): Promise<ReadElementResult> {
   try {
     const result = await readElementInner(params, executionKey, checkCurrent);
-    const { secret: _secret, layoutText, unrendered: _unrendered, editable: _editable, textContent: _rawText, ...data } = result;
-    return { ...data, ...(layoutText !== undefined ? { text: layoutText } : {}),
-      ...(_unrendered ? { note: [data.note, "元素当前未显示，未返回显示文字；需要原始 DOM 文字时请用 properties:['textContent']。"].filter(Boolean).join(' ') } : {}) };
+    const { secret: _secret, layoutText, unrendered: _unrendered, early, editable: _editable, textContent: _rawText, ...data } = result;
+    const note = [data.note, _unrendered && "元素当前未显示，未返回显示文字；需要原始 DOM 文字时请用 properties:['textContent']。", early && "网页还没加载完，这里的内容可能还会变。"].filter(Boolean).join(' ');
+
+    return { ...data, ...(layoutText !== undefined ? { text: layoutText } : {}), ...(note ? { note } : {}) };
 
   } catch (error) {
     throw typedReadElementError(error);
@@ -473,7 +487,7 @@ export async function copyTargetIdentity(params: { tabId?: number; target: strin
   return { tabId: data.tabId, documentId: data.documentId, backendNodeId: data.nodeIdentity.backendNodeId };
 }
 
-export async function readFillSource(source: {tabId?: number; target: string}, executionKey: string = LEAD_SESSION_ID): Promise<string> {
+export async function readFillSource(source: {tabId?: number; target: string}, executionKey: string = LEAD_SESSION_ID): Promise<{ text: string; early?: true }> {
   let data: ElementData & {tabId: number};
 
   try {
@@ -493,7 +507,7 @@ export async function readFillSource(source: {tabId?: number; target: string}, e
 
   if (!text) throw new Error('NOT_READY: from 指向的元素没有可见文字；填写未执行。请确认 from 指的是那段文字所在的元素。');
 
-  return text;
+  return data.early ? { text, early: true } : { text };
 }
 
 async function readElementInner(

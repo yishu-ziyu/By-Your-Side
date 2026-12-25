@@ -63,3 +63,23 @@ test("内容太多没读完时，不编一个剩余数量", async () => {
   assert.match(text, /truncated/);
   assert.doesNotMatch(text, /\d+ more elements/);
 });
+
+test("几个大输入框各有名字：快照里分得清", async () => {
+  const labelled = h("textarea", { rect: [10, 60, 300, 80] });
+  Object.assign(labelled, { labels: [{ textContent: "发票抬头" }] });
+  const text = await snapshotOf(
+    h("textarea", { rect: [10, 10, 300, 40], "aria-label": "收货备注" }), labelled,
+    h("textarea", { rect: [10, 150, 300, 40], placeholder: "写点什么" }),
+    h("textarea", { rect: [10, 250, 300, 40], placeholder: "请输入内容", "aria-label": "审核意见" }),
+    h("div", { rect: [10, 200, 300, 40], contenteditable: "true", "aria-label": "评论" }, "已经写的字"),
+    h("div", { rect: [10, 300, 300, 40], contenteditable: "true", role: "textbox", "aria-label": "留言" }, "改成周六"),
+    h("textarea", { rect: [10, 350, 300, 40], placeholder: "请填写", name: "reason" }),
+  );
+  assert.match(text, /textarea "收货备注"/);
+  assert.match(text, /textarea "发票抬头"/);
+  assert.match(text, /textarea placeholder="写点什么"/);
+  assert.match(text, /textbox "留言" value="改成周六"/);
+  assert.match(text, /textarea "reason" placeholder="请填写"/);
+  assert.match(text, /textarea "审核意见" placeholder="请输入内容"/);
+  assert.match(text, /div "评论" value="已经写的字"/);
+});
