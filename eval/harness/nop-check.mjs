@@ -66,7 +66,7 @@ function auditSplits() {
       if (t.setup && !t.setup_steps?.length && !t.before_turns?.length) {
         errors.push(`${splitName}:${id} has prose-only setup without setup_steps/before_turns`);
       }
-      const checkKeys = Object.keys(t.checks ?? {}).filter((k) => k !== "verdict_mode");
+      const checkKeys = Object.keys(t.checks ?? {});
       if (!checkKeys.length) {
         errors.push(`${splitName}:${id} has no deterministic checks declared`);
       }
@@ -151,11 +151,6 @@ async function runNopSuite(ids, withLlmJudge) {
       const det = runDeterministicChecks(task, tr, null);
       if (!det.passed) {
         detFail++;
-        continue;
-      }
-      if (det.verdict_mode === "deterministic") {
-        falsePass++;
-        falsePasses.push({ id, variant: v, method: "deterministic", reason: det.summary });
         continue;
       }
       fallthrough++;

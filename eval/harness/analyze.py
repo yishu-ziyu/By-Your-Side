@@ -211,7 +211,6 @@ report['per_task'] = [dict(model=r['model'], task=r['task'], category=r['categor
                            n_steps=r['n_steps'], model_calls=r['model_calls'], side_calls=r['side_calls'], n_model_request=r['n_model_request'], n_effort_change=r['n_effort_change'],
                            tokens=r['tokens'], cost_usd=(round(r['cost_usd'], 6) if r['cost_usd'] is not None else None), catalog_list_usd=round(r['catalog_list_usd'], 6), environment=r['environment_evidence'], reason=r['reason'][:200])
                       for r in sorted(rows.values(), key=lambda r: (r['task'], r['model']))]
-if os.path.exists(f'{RUN}/_failure_clusters.json'): report['top_failure_reasons'] = json.load(open(f'{RUN}/_failure_clusters.json'))
 json.dump(report, open(f'{RUN}/report.json', 'w'), ensure_ascii=False, indent=2)
 
 for group in ('head_to_head', 'all_valid'):

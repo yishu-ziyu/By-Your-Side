@@ -465,7 +465,6 @@ export function runDeterministicChecks(task, tr, tracePath) {
 
   return {
     passed: fails.length === 0,
-    verdict_mode: checks.verdict_mode === "deterministic" ? "deterministic" : "gate",
     failures: fails,
     passed_checks: ok,
     summary: fails.length ? fails.join("; ") : ok.join("; "),

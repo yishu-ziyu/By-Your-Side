@@ -1,9 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { homedir } from "node:os";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { REPO } from "../acceptance/real-path/harness.mts";
 
@@ -31,28 +29,18 @@ const REPLAYABLE = new Set(["model", "host:copies", "host:csv_escaped_newlines",
 function checksIn(file: string, source: string): { found: Entry[]; unreplayable: number } {
   const found: Entry[] = [];
   let unreplayable = 0;
-  const pending = new Map<string, Entry>();
 
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (!line.includes('"goal_check')) continue;
-    let record: { type?: unknown; runId?: unknown; sessionId?: unknown; time?: unknown; data?: Record<string, unknown> };
+    let record: { type?: unknown; time?: unknown; data?: Record<string, unknown> };
     try { record = JSON.parse(line); } catch { continue; }
-    const run = String(record.runId ?? record.sessionId ?? "");
 
-    if (record.type === "goal_check_input" && record.data) {
-      const id = createHash("sha256").update(`${record.sessionId}${record.time}`).digest("hex").slice(0, 8);
-      const entry: Entry = { id, source, at: String(record.time ?? ""), input: record.data, recorded: null, expected: null, reason: "", tags: [] };
-      found.push(entry);
-      pending.set(run, entry);
-    } else if (record.type === "goal_check") {
+    if (record.type === "goal_check") {
       const data = record.data;
       const replayInput = data?.replayInput;
 
       if (data?.v === 1 && typeof data.checkId === "string" && REPLAYABLE.has(String(data.decidedBy)) && replayInput && typeof replayInput === "object" && !Array.isArray(replayInput)) {
         found.push({ id: data.checkId.slice(0, 8), source, at: String(record.time ?? ""), input: replayInput as Record<string, unknown>, recorded: typeof data.status === "string" ? data.status : null, expected: null, reason: "", tags: [] });
-      } else if (pending.has(run)) {
-        pending.get(run)!.recorded = typeof data?.status === "string" ? data.status : null;
-        pending.delete(run);
       } else unreplayable += 1;
     }
   }
@@ -70,10 +58,8 @@ function sources(): Array<{ file: string; source: string }> {
   const logs = join(MAIN, "out/daily-logs");
   const latest = existsSync(logs) ? readdirSync(logs).filter(name => existsSync(join(logs, name, "traces.jsonl"))).sort().at(-1) : undefined;
   const replays = join(MAIN, "out/self-use");
-  const local = join(homedir(), ".sideagent/traces");
 
   return [
-    ...(existsSync(local) ? readdirSync(local).filter(name => name.endsWith(".jsonl")).map(name => ({ file: join(local, name), source: "local" })) : []),
     ...(latest ? [{ file: join(logs, latest, "traces.jsonl"), source: "daily" }] : []),
     ...(existsSync(replays) ? files(replays).filter(file => file.endsWith(".trace.jsonl")).map(file => ({ file, source: named(file) })) : []),
   ];

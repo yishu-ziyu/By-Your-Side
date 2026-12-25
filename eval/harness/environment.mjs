@@ -9,7 +9,6 @@ export function siteBlock(page) {
     && /performing security verification|verify you are human|just a moment|checking (?:if the site connection is secure|your browser)|人机验证|安全验证/i.test(combined)
     && text.length < 4000;
   const isForbidden = (status === 403 || /^403\b|forbidden/i.test(title.trim()))
-    && !readableResponse
     && text.length < 3000
     && /403\b|forbidden|access denied|request (?:was )?blocked|permission to access|访问.*拒绝|拒绝访问/i.test(combined);
   const isServerError = status >= 500 && status < 600

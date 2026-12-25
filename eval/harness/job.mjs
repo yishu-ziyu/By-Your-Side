@@ -202,10 +202,6 @@ export function killLive() {
 
 const siteUrl = (url) => url.replace("{ladder}", process.env.BYS_LADDER_BASE ?? "{ladder}");
 
-const centerOf = (selector) => `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`;
-
-const CONVERSATIONS = `[...document.querySelectorAll("#conversation-menu [data-conversation-id]")].map((b) => ({ id: b.dataset.conversationId, title: b.title, state: b.lastElementChild?.textContent ?? "" }))`;
-
 export async function runJob({ task, model, outDir, capMs = 240000, log = () => {}, dryRun = false, dist }) {
   mkdirSync(outDir, { recursive: true });
   const { launchRealPath, until, exportDiagnosticsViaSettings } = await driver();
@@ -261,19 +257,6 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
     await sleep(1000);
     await until(async () => (await evalIn(ps, PANEL_PROBE)).connected, 90000, "panel connected to the in-extension agent");
 
-    if (process.env.BYS_SCREENCAST) {
-      const castDir = join(outDir, `${task.id}-cast`);
-      mkdirSync(castDir, { recursive: true });
-      for (const [name, sid] of [["page", pageSid], ["panel", ps]]) {
-        rp.cdp.onEvent("Page.screencastFrame", ({ sessionId, params }) => {
-          if (sessionId !== sid) return;
-          writeFileSync(join(castDir, `${name}-${Date.now()}.jpg`), Buffer.from(params.data, "base64"));
-          rp.cdp.send("Page.screencastFrameAck", { sessionId: params.sessionId }, sid).catch(() => {});
-        });
-        await rp.cdp.send("Page.enable", {}, sid).catch(() => {});
-        await rp.cdp.send("Page.startScreencast", { format: "jpeg", quality: 70, everyNthFrame: 1 }, sid).catch((e) => rec.errors.push(`screencast ${name}: ${e.message}`));
-      }
-    }
     const initialSite = await observeSite(navigation.errorText ?? "");
     const initialBlock = siteBlock(initialSite);
     rec.initial_page_state = await Promise.race([
@@ -478,34 +461,6 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
       });
     }
 
-    let pageB = null;
-
-    if (task.parallel) {
-      pageB = await rp.attach((await rp.cdp.send("Target.createTarget", { url: siteUrl(task.parallel.site_url) })).targetId);
-      await until(async () => (await evalIn(pageB, "document.readyState").catch(() => "")) === "complete", 45000, "parallel tab load").catch((e) => rec.errors.push(`parallel: ${e.message}`));
-      await rp.cdp.send("Page.bringToFront", {}, pageB);
-      await rp.click(ps, "#conversation-new");
-      await until(async () => evalIn(ps, "document.querySelector('#send-btn')?.disabled === false && !document.querySelector('#messages .msg.user')"), 30000, "new conversation");
-      await rp.click(ps, "#input");
-      await rp.typeText(ps, task.parallel.prompt);
-      await rp.pressEnter(ps);
-      rec.parallel = { site_url: task.parallel.site_url, prompt: task.parallel.prompt, sent_at: t(Date.now()) };
-    }
-
-    const takeover = async () => {
-      const at = Date.now();
-      await rp.click(ps, "#takeover-btn");
-      await until(async () => /已暂停/.test(await evalIn(ps, "document.querySelector('#task-bar-root')?.innerText ?? ''")), 10000, "paused");
-      const paused = Date.now();
-      const p = await evalIn(pageSid, centerOf(task.takeover.edit.selector));
-
-      for (const type of ["mousePressed", "mouseReleased"]) await rp.cdp.send("Input.dispatchMouseEvent", { type, ...p, button: "left", clickCount: 1 }, pageSid);
-      await evalIn(pageSid, `document.querySelector(${JSON.stringify(task.takeover.edit.selector)}).select()`);
-      await rp.typeText(pageSid, task.takeover.edit.value);
-      await rp.click(ps, "#takeover-btn");
-      rec.takeover = { at: t(at), paused_ms: paused - at, edited: task.takeover.edit, value_after_edit: await evalIn(pageSid, `document.querySelector(${JSON.stringify(task.takeover.edit.selector)}).value`) };
-    };
-
     const pendingInterjections = (task.interject ?? []).map((x) => ({ ...x }));
     rec.interjections = [];
 
@@ -545,11 +500,6 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
         if (r && !["pending", "streaming"].includes(r.state)) { ended = now; break; }
 
         await sleep(300); continue;
-      }
-
-      if (task.takeover && !rec.takeover && await evalIn(pageSid, task.takeover.when).catch(() => false)) {
-        await takeover().catch((e) => { rec.takeover = { error: e.message }; rec.errors.push(`takeover: ${e.message}`); });
-        lastChange = Date.now();
       }
 
       const next = pendingInterjections.find((x) => !x.done);
@@ -616,8 +566,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
 
       if (sig !== lastSig) { lastSig = sig; lastChange = now; }
 
-      const othersRunning = task.parallel && (await evalIn(ps, CONVERSATIONS).catch(() => [])).some((c) => c.state === "运行中");
-      const idle = !snap.abortVisible && !snap.running && !snap.streaming && !progress.checking && !othersRunning;
+      const idle = !snap.abortVisible && !snap.running && !snap.streaming && !progress.checking;
       rec.settle_probe = { at_s: t(now), ...progress, rawChecking: snap.checking, running: snap.running, streaming: snap.streaming, abortVisible: snap.abortVisible };
       const answered = afterUser.some((m) => /assistant/.test(m.cls) && m.text);
 
@@ -663,20 +612,6 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
       if (!answers.length && empty) { rec.status = "environment"; rec.environment = { kind: "model_empty", text: empty.text.slice(0, 200) }; }
     }
 
-    if (task.parallel) {
-      const answers = [];
-
-      for (const c of await evalIn(ps, CONVERSATIONS).catch(() => [])) {
-        await evalIn(ps, `document.querySelector('#conversation-menu [data-conversation-id="${c.id}"]').click()`);
-        await sleep(1500);
-        const last = await evalIn(ps, "[...document.querySelectorAll('#messages .msg.assistant')].at(-1)?.innerText ?? ''");
-        answers.push(`【${c.title}】（${c.state}）\n${last}`);
-      }
-
-      rec.final_answer_verbatim = answers.join("\n\n");
-      rec.parallel.conversations = answers.length;
-    }
-
     if (selected) {
       const r = await evalIn(ps, READING_PROBE).catch(() => null);
       rec.reading = r;
@@ -708,8 +643,6 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
         sleep(5000).then(() => null)]).catch(() => null) : null;
       rec.page_state = captureSid ? await Promise.race([evalIn(captureSid, PAGE_STATE_PROBE), sleep(5000).then(() => null)]).catch(() => null) : null;
 
-      if (pageB) rec.final_page_text = `[tab 1] ${rec.final_page_text ?? ""}\n\n[tab 2] ${await evalIn(pageB, "(document.body?.innerText ?? '').slice(0, 15000)").catch(() => "")}`;
-
       if (task.interject && captureSid) {
         for (const x of pendingInterjections.filter((y) => !y.done)) rec.interjections.push({ kind: x.kind ?? (x.stop ? "stop" : "text"), text: x.text ?? null, missed: true });
         rec.page_log = await evalIn(captureSid, "JSON.parse(localStorage.getItem('duplexLog') || 'null')").catch(() => null);
@@ -726,26 +659,6 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
       rec.downloads.push({ kind: "memory store after the run (active entries)", name: "memory.json", path: dst, bytes: statSync(dst).size });
     }
 
-    if (task.wait_fact_check) {
-      const t0 = Date.now();
-      rec.fact_check = await until(async () => evalIn(ps, "(() => { const a = [...document.querySelectorAll('#messages .msg.assistant[data-fact-checked]')].at(-1); return a ? { count: Number(a.dataset.factChecked), problems: [...a.querySelectorAll('.fact-check li')].map((li) => li.textContent) } : null; })()").then((v) => v || undefined), 150_000, "fact check").catch(() => null);
-      if (rec.fact_check) rec.fact_check.seconds = Math.round((Date.now() - t0) / 1000);
-    }
-    if (task.display_prompt) {
-      await evalIn(ps, `(() => { const from = ${JSON.stringify(rec.typed_prompt ?? task.prompt)}, to = ${JSON.stringify(task.display_prompt)};
-        const bubble = [...document.querySelectorAll('#messages .msg.user')].at(-1); if (!bubble) return;
-        const w = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
-        for (let n = w.nextNode(); n; n = w.nextNode()) if (n.data.includes(from)) { n.data = n.data.replace(from, to); return; }
-        bubble.firstElementChild ? (bubble.firstElementChild.textContent = to) : (bubble.textContent = to); })()`).catch((e) => rec.errors.push(`display prompt: ${e.message}`));
-    }
-    if (task.snapshot_panel) {
-      const html = await evalIn(ps, `(() => { const rules = (sheet) => { try { return [...sheet.cssRules].map((r) => r.styleSheet ? rules(r.styleSheet) : r.cssText).join('\\n'); } catch { return ''; } }; const css = [...document.styleSheets].map(rules).join('\\n');
-        const doc = document.documentElement.cloneNode(true); doc.querySelectorAll('script, link[rel=stylesheet]').forEach((e) => e.remove());
-        const style = document.createElement('style'); style.textContent = css; doc.querySelector('head').append(style);
-        doc.querySelectorAll('a[href]').forEach((a) => { a.target = '_blank'; a.rel = 'noopener'; });
-        return '<!doctype html>' + doc.outerHTML; })()`).catch((e) => { rec.errors.push(`panel snapshot: ${e.message}`); return null; });
-      if (html) writeFileSync(join(outDir, `${task.id}-panel.html`), html);
-    }
     const pagePng = join(outDir, `${task.id}-page.png`), panelPng = join(outDir, `${task.id}-panel.png`), shot = join(outDir, `${task.id}.png`);
     if (captureSid) await rp.screenshot(captureSid, pagePng).catch((e) => rec.errors.push(`page screenshot: ${e.message}`));
     await rp.screenshot(ps, panelPng).catch(() => {});

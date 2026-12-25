@@ -158,9 +158,6 @@ export async function judgeOne(task, tr, tracePath) {
     if (environment) return { verdict: "environment", pass: null, environment, reason: `站点不可用：${environment.kind}（${detCheck.summary.slice(0, 120)}）`, method: "browser-evidence" };
     return { verdict: "fail", pass: false, reason: detCheck.summary.slice(0, 220), method: "deterministic-gate", checks: detCheck };
   }
-  if (detCheck.verdict_mode === "deterministic") {
-    return { verdict: "pass", pass: true, reason: detCheck.summary.slice(0, 220), method: "deterministic", checks: detCheck };
-  }
 
   const verdict = await gradeOne(task, tr, tracePath, detCheck);
 
