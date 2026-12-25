@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -44,7 +44,9 @@ await mkdir(logDir, { recursive: true });
 let dist = process.env.SIDEAGENT_ACCEPTANCE_DIST;
 
 if (!dist) {
-  dist = join(await mkdtemp(join(tmpdir(), "sideagent-suite-dist-")), "extension");
+  const suiteDir = await mkdtemp(join(tmpdir(), "sideagent-suite-dist-"));
+  process.on("exit", () => rmSync(suiteDir, { recursive: true, force: true }));
+  dist = join(suiteDir, "extension");
   execFileSync(process.execPath, [join(REPO, "extension/build.mjs")], { env: { ...process.env, SIDEAGENT_BUILD_DIST: dist }, stdio: ["ignore", "ignore", "inherit"] });
 }
 

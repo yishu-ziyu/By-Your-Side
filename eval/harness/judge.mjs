@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, existsSync, mkdtempSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -80,6 +80,7 @@ function codexJudge(prompt, images = []) {
 
     const child = execFile("codex", ["exec", "--skip-git-repo-check", "-s", "read-only", "-m", JUDGE_MODEL, "--output-last-message", out, ...images.flatMap((i) => ["-i", i]), "-"], { cwd: dir, timeout: 300000, maxBuffer: 20 << 20 }, (err, _stdout, stderr) => {
       const text = existsSync(out) ? readFileSync(out, "utf8") : "";
+      rmSync(dir, { recursive: true, force: true });
       const m = text.match(/\{[\s\S]*\}/);
 
       try {

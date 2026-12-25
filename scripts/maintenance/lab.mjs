@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, loadavg, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -141,14 +141,13 @@ async function sites(sub) {
 const TEMP_PREFIXES = ["sideagent-real-path-", "sideagent-acceptance-", "sideagent-daily-", "sideagent-video-", "sideagent-suite-dist-", "sideagent-isolated-", "bys-judge-"];
 
 function tempDirs() {
-  const roots = [...new Set([tmpdir(), "/tmp", "/private/tmp"])].filter(existsSync);
+  const roots = [...new Map([tmpdir(), "/tmp", "/private/tmp"].filter(existsSync).map(root => [resolveReal(root), root])).values()];
 
-  return roots.flatMap(root => readdirSync(root).filter(name => TEMP_PREFIXES.some(prefix => name.startsWith(prefix))).map(name => join(root, name)))
-    .filter((path, i, all) => all.findIndex(other => resolveReal(other) === resolveReal(path)) === i);
+  return roots.flatMap(root => readdirSync(root).filter(name => TEMP_PREFIXES.some(prefix => name.startsWith(prefix))).map(name => join(root, name)));
 }
 
 function resolveReal(path) {
-  try { return execFileSync("realpath", [path], { encoding: "utf8" }).trim(); } catch { return path; }
+  try { return realpathSync(path); } catch { return path; }
 }
 
 function testBrowsers() {
