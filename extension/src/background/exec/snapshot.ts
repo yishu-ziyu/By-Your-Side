@@ -22,6 +22,7 @@ import { withTimeout } from "../timeout.js";
 import { assertNoPendingDialog } from "../page-events.js";
 import { readCurrentDocument, waitForInteractive } from "./page-readiness.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
+import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { overlayHostSelector } from "../../shared/overlay.js";
 import { ensureEffectScript, readOnBackendNode } from "./page-call.js";
 import { readPdfTab } from "./pdf-text.js";
@@ -640,7 +641,7 @@ async function readSecretFields(tabId: number, nodes: readonly AxNodeLite[], get
 
       const response = await sendCommand<{ result?: { value?: boolean[] } }>(tabId, "Runtime.callFunctionOn", {
         objectId: resolved[0]!.objectId,
-        functionDeclaration: `function(sensitiveName, ...elements){return elements.map(el => (${isSecretFieldInPage.toString()})(el, sensitiveName));}`,
+        functionDeclaration: `function(sensitiveName, ...elements){const read = ${readFieldInPage.toString()}; return elements.map(el => !!read.call(el, null, 0, sensitiveName)?.sensitive);}`,
         arguments: [{ value: SENSITIVE_FIELD_NAME.source }, ...resolved.map(r => ({ objectId: r.objectId }))],
         returnByValue: true,
       });
@@ -653,24 +654,6 @@ async function readSecretFields(tabId: number, nodes: readonly AxNodeLite[], get
   }
 
   return secret;
-}
-
-function isSecretFieldInPage(el: Element, sensitiveName: string): boolean {
-  const field = el as HTMLElement & HTMLInputElement;
-  const tag = field.tagName.toLowerCase();
-
-  if (!(tag === "input" || tag === "textarea" || field.isContentEditable)) return false;
-
-  if (tag === "input" && field.type === "password") field.setAttribute("data-bys-was-password", "");
-  const by = field.getAttribute("aria-labelledby");
-  const name = field.getAttribute("aria-label")
-    || (by ? by.split(/\s+/).map((id) => field.ownerDocument.getElementById(id)?.textContent ?? "").join(" ") : "")
-    || ("labels" in field && field.labels?.[0]?.textContent) || "";
-  const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
-
-  return (tag === "input" && (field.type === "password" || field.hasAttribute("data-bys-was-password")))
-    || /one-time-code|cc-(number|csc|exp)/i.test(String(field.getAttribute("autocomplete") ?? ""))
-    || new RegExp(sensitiveName, "i").test([field.getAttribute("name"), field.id, name, field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => normalize(String(part ?? ""))).join(" "));
 }
 
 function withoutSecretText(nodes: readonly AxNodeLite[], secret: ReadonlySet<number>): AxNodeLite[] {

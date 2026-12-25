@@ -1,5 +1,5 @@
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
-import { readFieldInPage } from "./field-read-in-page.js";
+import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { sendCommand } from "../debugger.js";
 
 export class TypingInterrupted extends Error {}
@@ -20,9 +20,10 @@ function prepareInPage(this: unknown, target: string | null, requested?: string)
 
   if (!el) return null;
   const tag = el.tagName.toLowerCase();
-  const prevReq = el.getAttribute("data-bys-last-requested");
-  if (typeof requested === "string") el.setAttribute("data-bys-last-requested", requested);
-  const sameRequest = typeof requested === "string" && prevReq === requested;
+  const request = typeof requested === "string" ? String(hash(requested)) : null;
+  const sameRequest = request !== null && el.getAttribute("data-bys-last-requested") === request;
+  // WHY: a fingerprint, not the text itself: it may be a password, and tools that record pages keep attributes even where they mask fields.
+  if (request !== null) el.setAttribute("data-bys-last-requested", request);
   const holdsFocus = (node: Element) => (node.getRootNode() as Document | ShadowRoot).activeElement === node;
 
   if (tag === "input" || tag === "textarea") {

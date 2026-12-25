@@ -1,6 +1,8 @@
 import { recordObservedDocument } from "../observation-document.js";
 import { LEAD_SESSION_ID, type ToolContract } from "../../../../shared/protocol.js";
+import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { assertNoPendingDialog } from "../page-events.js";
+import { ensureDomOps } from "./page-call.js";
 import { getWorkingTabId, resolveReadableTab } from "../state.js";
 
 const MIN_LIMIT = 1;
@@ -21,7 +23,7 @@ type ElementsReply = { ok: true; data: ElementsPage } | { ok: false; error: stri
 
 type ElementsRead = { data: ElementsPage; documentId?: string };
 
-function readElementsInPage(selector: string, limit: number): ElementsReply {
+function readElementsInPage(selector: string, limit: number, sensitiveName: string): ElementsReply {
   try {
     let matches: NodeListOf<Element>;
 
@@ -89,7 +91,7 @@ function readElementsInPage(selector: string, limit: number): ElementsReply {
 
     const elements: ElementSummary[] = Array.from(matches).slice(0, limit).map((element, index) => {
       const tagName = String(element.tagName || "").toLowerCase();
-      const text = String(element.textContent ?? "").trim().slice(0, 200);
+      const text = window.__sideagent!.dom!.readField.call(element, null, 0, sensitiveName)?.sensitive ? "" : String(element.textContent ?? "").trim().slice(0, 200);
       const style = getComputedStyle(element);
       const visible = element.getClientRects().length > 0 && style.visibility !== "hidden" && style.visibility !== "collapse" && style.display !== "none";
       const box = element.getBoundingClientRect();
@@ -194,12 +196,13 @@ function assertBounded(data: ElementsPage): ElementsPage {
 }
 
 async function readInDocument(tabId: number, member: string, css: string, limit: number): Promise<{ data: ElementsPage; documentId?: string }> {
+  await ensureDomOps(tabId);
   const results = await chrome.scripting.executeScript({
     injectImmediately: true,
     target: { tabId },
     world: "ISOLATED",
     func: readElementsInPage,
-    args: [css, limit],
+    args: [css, limit, SENSITIVE_FIELD_NAME.source],
   });
 
   const first = results[0] as (chrome.scripting.InjectionResult<ElementsReply> & { error?: unknown }) | undefined;

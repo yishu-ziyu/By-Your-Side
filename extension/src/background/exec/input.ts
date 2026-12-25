@@ -11,7 +11,7 @@ import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSourc
 import { textSha256 } from "../../../../shared/copied-field.js";
 import { copyUnitCount, parseCopyTextRange, selectCopyText, type CopyTextRange } from "../../../../shared/copy-range.js";
 import { copyTargetIdentity, readFillSource } from "./read-element.js";
-import { readFieldInPage, type PageField } from "./field-read-in-page.js";
+import { readFieldInPage, type PageField } from "../../shared/field-read-in-page.js";
 import { snapshotSendScopeInPage } from "./send-context.js";
 import { documentPoint, pointsOnTab } from "../../shared/cursor-trail.js";
 import { recordTrailPoint, trailForReplay } from "./trail.js";

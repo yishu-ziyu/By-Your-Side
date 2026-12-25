@@ -1,5 +1,6 @@
 import { digestFieldValue, type PageActivityInput } from "../../../shared/tab-activity.js";
 import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
+import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { isSendLabel } from "../shared/mark-actions.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
 import { TAB_USER_ACTIVITY, WRITE_SLOT_ATTR, WRITE_TRACK_ATTR } from "../shared/user-activity.js";
@@ -91,34 +92,13 @@ function readEditableRawValue(el: HTMLElement): string {
   return "";
 }
 
-function isSensitiveField(el: HTMLElement, rawValue: string): boolean {
-  const tag = el.tagName.toLowerCase();
-
-  if (tag === "input") {
-    const input = el as HTMLInputElement;
-
-    if (input.type === "password" || input.hasAttribute("data-bys-was-password")) return true;
-  }
-
-  const auto = String(el.getAttribute("autocomplete") ?? "");
-
-  if (/one-time-code|cc-(number|csc|exp)/i.test(auto)) return true;
-
-  if (rawValue && looksLikeCard(rawValue)) return true;
-  const combined = [el.getAttribute("name"), el.id, fieldLabelOf(el), el.getAttribute("placeholder"), el.getAttribute("aria-label"), el.getAttribute("title")]
-    .map(part => String(part ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase())
-    .join(" ");
-
-  return SENSITIVE_FIELD_NAME.test(combined);
-}
-
 function trackedElements(): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(`[${WRITE_TRACK_ATTR}]`)];
 }
 
 function fieldSnapshot(el: HTMLElement): { writeId?: string; fieldSlot?: string; label?: string; sensitive: boolean; digest: string; isEmpty: boolean } {
   const raw = readEditableRawValue(el);
-  const sensitive = isSensitiveField(el, raw);
+  const sensitive = looksLikeCard(raw) || !!readFieldInPage.call(el, null, 0, SENSITIVE_FIELD_NAME.source)?.sensitive;
   const writeId = el.getAttribute(WRITE_TRACK_ATTR) || undefined;
   const fieldSlot = el.getAttribute(WRITE_SLOT_ATTR) || undefined;
   const label = sensitive ? undefined : fieldLabelOf(el) || undefined;

@@ -3,6 +3,7 @@ import { FILL_UNDO_SUBMIT, type FillUndoNote, type FillUndoView } from "../relay
 import { sendCommand } from "./debugger.js";
 import { withIsolatedReadContext } from "./isolated-read-context.js";
 import { callDom, callOnBackendNode, ensureDomOps } from "./exec/page-call.js";
+import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { readCurrentDocument } from "./exec/page-readiness.js";
 import { parseExecutionKey } from "./tab-bindings.js";
 
@@ -32,7 +33,7 @@ function undoInPage(this: unknown, op: "probe" | "read" | "restore", arg: {
   where?: { target?: string; point?: [number, number]; focused?: true };
   tokens?: string[]; sensitiveName?: string;
   entry?: { token: string; kind: UndoKind; sensitive: boolean; before: UndoState; after: UndoState };
-}): unknown {
+}, readField?: typeof readFieldInPage): unknown {
   const ATTR = "data-sideagent-undo";
   const self = this && typeof this === "object" && (this as Node).nodeType === 1 ? this as Element : null;
   const fresh = [...(arg.tokens ?? [])];
@@ -184,10 +185,7 @@ function undoInPage(this: unknown, op: "probe" | "read" | "restore", arg: {
     || (by ? by.split(/\s+/).map((id) => field.ownerDocument.getElementById(id)?.textContent ?? "").join(" ") : "")
     || (label && (label.textContent ?? "").replace(label.contains(field) ? field.textContent ?? "" : "", "")) || field.getAttribute("placeholder") || field.getAttribute("title") || field.getAttribute("name") || "")
     .replace(/\s+/g, " ").trim().slice(0, 40);
-  const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
-  const sensitive = kind === "text" && ((field.tagName === "INPUT" && (field.type === "password" || field.hasAttribute("data-bys-was-password")))
-    || /one-time-code|cc-(number|csc|exp)/i.test(String(field.getAttribute("autocomplete") ?? ""))
-    || new RegExp(arg.sensitiveName ?? "$^", "i").test([field.getAttribute("name"), field.id, fieldName, field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => normalize(String(part ?? ""))).join(" ")));
+  const sensitive = kind === "text" && !!(readField ?? window.__sideagent!.dom!.readField).call(field, null, 0, arg.sensitiveName!)?.sensitive;
 
   const labelText = (node: Element | null): string => {
     if (!node || ("isContentEditable" in node && node.isContentEditable === true) || node.matches("input, textarea, select, [contenteditable]:not([contenteditable=false]), fieldset, section, form, [role=group], [role=region]")
@@ -209,8 +207,6 @@ function undoInPage(this: unknown, op: "probe" | "read" | "restore", arg: {
 
   const name = regionName && fieldName && regionName !== fieldName ? `${regionName} › ${fieldName}` : fieldName;
 
-  if (field.tagName === "INPUT" && field.type === "password") field.setAttribute("data-bys-was-password", "");
-
   if (kind !== "text" && kind !== "select" && kind !== "check" && kind !== "radio") return { token: null, name, kind, sensitive, state: null } satisfies UndoProbe;
   const anchor = kind === "radio" ? groupOf(field)[0] ?? field : el;
   const marked = anchor.hasAttribute(ATTR);
@@ -225,7 +221,7 @@ async function probeInPage(tabId: number, where: UndoWhere): Promise<UndoProbe |
   const arg = { tokens: [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()], sensitiveName: SENSITIVE_FIELD_NAME.source };
 
   try {
-    if ("backendNodeId" in where) return await callOnBackendNode<UndoProbe | null>(tabId, where.backendNodeId, `function(op, arg) { return (${undoInPage.toString()}).call(this, op, arg); }`, ["probe", arg]);
+    if ("backendNodeId" in where) return await callOnBackendNode<UndoProbe | null>(tabId, where.backendNodeId, `function(op, arg) { return (${undoInPage.toString()}).call(this, op, arg, ${readFieldInPage.toString()}); }`, ["probe", arg]);
 
     return await callDom(tabId, undoInPage, ["probe", { ...arg, where }]) as UndoProbe | null;
   } catch (error) {

@@ -8,6 +8,8 @@ import {
   type EffectStats,
   type EffectTargetState,
 } from "../../../shared/effect.js";
+import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
+import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { overlayHostSelector } from "../shared/overlay.js";
 
 (function () {
@@ -179,17 +181,10 @@ import { overlayHostSelector } from "../shared/overlay.js";
     return `${tag}${id}${cls}`;
   }
 
-  function isSecretField(el: Element): boolean {
-    if (el instanceof HTMLInputElement && el.type === "password") return true;
-    const auto = String(el.getAttribute("autocomplete") ?? "").toLowerCase();
-
-    return auto.includes("one-time-code") || auto.startsWith("cc-");
-  }
-
   function fieldValue(el: Element): string | undefined {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
       const raw = el.value ?? "";
-      const masked = isSecretField(el);
+      const masked = readFieldInPage.call(el, null, 0, SENSITIVE_FIELD_NAME.source)?.sensitive;
       const shown = raw.length > 60 ? `${raw.slice(0, 60)}…` : raw;
 
       return masked ? (raw ? `<${raw.length} chars>` : raw) : shown;

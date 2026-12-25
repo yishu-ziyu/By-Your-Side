@@ -3,6 +3,7 @@ import { chooseOptions, type OptionSpec } from "../shared/choose-options.js";
 import { WRITE_PARTS, writeValue, type Written } from "../shared/write-value.js";
 import { DEMONSTRATION_GUARDS } from "../../../shared/demonstrated-skill.js";
 import { parseTarget, resolveArgs, resolveTargetSelector } from "../shared/target.js";
+import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { FILL_UNDO_SUBMIT } from "../relay.js";
 import { tell } from "./alive.js";
 
@@ -324,6 +325,7 @@ import { tell } from "./alive.js";
   }
 
   ns.dom = {
+    readField: readFieldInPage,
     resolve(target: string): Element | null {
       try {
         return mustResolve(target);
