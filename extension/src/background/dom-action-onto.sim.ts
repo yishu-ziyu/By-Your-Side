@@ -538,3 +538,20 @@ test("VI-3: domops pointLocks and nameLocks are keyed and bounded to 32 entries"
   env.doc.pointMap.set("50,25", nameSwaps[3]!);
   assert.throws(() => dom.confirmForClick("text=Btn-3"), /TARGET_GONE/);
 });
+
+test("typing again is refused only where it would run over what someone else wrote, not in a box the page has emptied", async () => {
+  const at = (value: string) => env.setProbe({ token: "tok-tags", name: "颜色", kind: "text", sensitive: false, state: { value } });
+  const type = async () => fillUndoMod.beforeWrite(executionKey("conv-tags"), 7, { focused: true }, true);
+
+  env.setDocId("doc-tags");
+  at("");
+  env.setRead({ value: "绿色" });
+  await (await type()).done();
+
+  at("");
+  await type();
+  at("绿色");
+  await type();
+  at("用户写的");
+  await assert.rejects(type(), /被改过/);
+});
