@@ -1087,7 +1087,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         guard();
         let value = (canonical === "navigate" || canonical === "open_tab") && result && typeof result === "object" ? withoutLoadTimings(result as Record<string, unknown>) : result;
 
-        const note = canonical === "read_element" && result && typeof result === "object" && "note" in result ? result.note : undefined;
+        const note = (canonical === "read_element" || canonical === "js") && result && typeof result === "object" && "note" in result ? result.note : undefined;
 
         if (typeof note === "string") notes.add(note);
 

@@ -37,3 +37,35 @@ export function goalEvidence(text: string, budget: number, query: string): strin
   }
   return ranges.map(range => `[source chars ${range.start}-${range.end} of ${text.length}]\n${text.slice(range.start, range.end)}`).join('\n[omitted source text]\n');
 }
+
+export const digits = (text: string): string => text.replace(/(?<=\d)[,，](?=\d{3})/g, "");
+
+function claimsOf(reply: string): string[] {
+  const text = digits(reply.replace(/https?:\/\/\S+/g, " "));
+
+  return [...new Set([...(text.match(/\d[\d.]{2,}/g) ?? []).map(figure => figure.replace(/\.$/, "")), ...[...text.matchAll(/[《「“"]([^《》「」“”"\n]{3,60})[》」”"]/g)].map(match => match[1]!.trim().toLowerCase())])];
+}
+
+export function backing(reply: string): (text: string) => string[] {
+  const claims = claimsOf(reply);
+
+  return text => { const held = digits(text).toLowerCase(); return claims.filter(claim => held.includes(claim)); };
+}
+
+// WHY: the read an answer rests on may be followed by several that led nowhere. Keeping only the latest told the checker the figure was made up, and a right answer was sent back three times.
+export function readsBehind<T extends { text: string }>(reads: readonly T[], reply: string, room: number): T[] {
+  const holds = backing(reply), kept = reads.slice(-room), found = new Set(kept.flatMap(read => holds(read.text)));
+
+  for (const read of reads.slice(0, -room).reverse()) {
+    const adds = holds(read.text).filter(claim => !found.has(claim));
+    const spare = kept.findIndex(item => !holds(item.text).length);
+
+    if (!adds.length) continue;
+    if (spare < 0) break;
+    kept.splice(spare, 1);
+    kept.push(read);
+    for (const claim of adds) found.add(claim);
+  }
+
+  return reads.filter(read => kept.includes(read));
+}

@@ -750,7 +750,7 @@ export interface ToolContract {
   type_text: { params: { tabId?: number; text: string; }; data: { typed: true;  readback?: FieldReadback } };
   press_key: { params: { tabId?: number; key: string; }; data: { pressed: true; effect?: import('./effect.js').EffectReport; appeared?: import('./effect.js').PageAppeared;  singleLineInput?: true; dialog?: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } } | { pressed: false; dialog: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } } };
   scroll: { params: { tabId?: number; dy?: number; toBottom?: boolean }; data: { atBottom: boolean } };
-  js: { params: { tabId?: number; code: string }; data: { value: unknown } };
+  js: { params: { tabId?: number; code: string }; data: { value: unknown; note?: string } };
   observe_page: {params:{token:string;mode?:'text'|'image'};data:unknown};
   screenshot: {
     params: {
