@@ -34,24 +34,57 @@ export interface FetchUnverifiedNetworkRequest {
   path: string;
 }
 
-type PublicFetchInit = RequestInit & { targetAddressSpace?: "public" };
+type AddressSpace = "public" | "local" | "loopback";
+
+const inSpace = (url: string, targetAddressSpace: AddressSpace, init: RequestInit) => fetch(url, { ...init, targetAddressSpace } as RequestInit);
+
+const HOME_ANSWERS_MS = 3_000;
+
+// WHY: Chrome connects only when the claimed place is the real one, so a public name that leads to this computer or the home network gives itself away here; anything that near answers at once. Behind a proxy neither claim connects: nothing can tell, and a page is then read without asking (owner decision 2026-12-25). The question itself carries no cookies and no path.
+async function leadsHome(url: string, signal: AbortSignal): Promise<boolean> {
+  const soon = AbortSignal.any([signal, AbortSignal.timeout(HOME_ANSWERS_MS)]);
+  const answers = await Promise.all((["local", "loopback"] as const).map(space =>
+    inSpace(new URL("/", url).href, space, { method: "HEAD", credentials: "omit", redirect: "manual", signal: soon }).then(() => true, () => false)));
+
+  return answers.includes(true);
+}
+
+// WHY: behind a real proxy a claim takes seconds to fail, and it would for every new site. Whether this network lets Chrome see addresses is kept until the browser closes and found out in the background; no read waits for it.
+const VIEW_KEY = "network_address_view";
+const RECHECK_MS = 10 * 60_000;
+
+type AddressView = { sees: "addresses" | "proxy"; at: number };
+
+const session = () => globalThis.chrome?.storage?.session;
+const readView = async () => (await session()?.get(VIEW_KEY).catch(() => undefined))?.[VIEW_KEY] as AddressView | undefined;
+const noteView = async (sees: AddressView["sees"]) => { await session()?.set({ [VIEW_KEY]: { sees, at: Date.now() } satisfies AddressView }).catch(() => {}); };
+
+let finding = false;
+
+// WHY: asked only about a site that has just been read, so a claim that is refused means the address is hidden, not that the site is down.
+async function findView(url: string): Promise<void> {
+  if (finding) return;
+  finding = true;
+  await inSpace(new URL("/", url).href, "public", { method: "HEAD", credentials: "omit", redirect: "manual", signal: AbortSignal.timeout(FETCH_READ_DEADLINE_MS) })
+    .then(() => noteView("addresses"), (error: unknown) => (error as Error)?.name === "TimeoutError" ? undefined : noteView("proxy"));
+  finding = false;
+}
 
 function dispatchRawFetch(
   request: { url: string; method: string; headers: Record<string, string>; body?: string },
   signal: AbortSignal,
   requirePublic: boolean,
 ): Promise<Response> {
-  const init: PublicFetchInit = {
+  const init: RequestInit = {
     method: request.method,
     headers: request.headers,
     body: request.body,
     credentials: "include",
     redirect: request.method === "GET" ? "manual" : "error",
     signal,
-    ...(requirePublic ? { targetAddressSpace: "public" } : {}),
   };
   // WHY: Chrome 会在克隆 Request 时丢失 targetAddressSpace，必须直接传给最终 fetch。
-  return fetch(request.url, init);
+  return requirePublic ? inSpace(request.url, "public", init) : fetch(request.url, init);
 }
 
 export async function fetchUrl(
@@ -92,46 +125,56 @@ export async function fetchUrl(
 
     for (;;) {
       let response: Response;
+      const reads = request.method === "GET", view = reads ? await readView() : undefined;
+      const claims = !reads || view?.sees === "addresses";
 
       const dispatchStart = performance.now();
       await opts?.beforeDispatch?.();
       opts?.beforeDispatch?.checkNow?.();
       dispatch += performance.now() - dispatchStart;
       if (controller.signal.aborted) throw Object.assign(new Error("fetch 已取消，操作未执行。"), { executionFact: "not_executed" });
+      const home = reads && !view && await leadsHome(request.url, controller.signal);
       try {
+        if (home) throw new Error("指向本机或内网");
         const responseStart = performance.now();
-        response = await dispatchRawFetch(request, controller.signal, true);
+        response = await dispatchRawFetch(request, controller.signal, claims);
         dispatched = true;
         responseTime += performance.now() - responseStart;
-        opts?.onDirectPublicSuccess?.(new URL(request.url).hostname);
+
+        if (claims) opts?.onDirectPublicSuccess?.(new URL(request.url).hostname);
+        else if (!view || Date.now() - view.at > RECHECK_MS) void findView(request.url);
       } catch (error) {
         if (controller.signal.aborted) {
           dispatched = true;
           throw new Error(opts?.signal?.aborted ? "fetch 已取消，请求结果未知。" : `fetch 超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应），请求结果未知。`);
         }
 
+        if (view && !claims) { await session()?.remove(VIEW_KEY); continue; }
         const parsed = new URL(request.url);
         const approvedAlready = opts?.isUnverifiedNetworkApproved?.(parsed.origin) === true;
 
         if (!approvedAlready) {
-          if (isReservedInvalidHost(parsed.hostname) || opts?.isDirectPublicHost?.(parsed.hostname) === true) {
+          if (!claims && !home || isReservedInvalidHost(parsed.hostname) || opts?.isDirectPublicHost?.(parsed.hostname) === true) {
             throw new Error(`fetch 请求失败（送达情况未知或网络错误）：${oneLine(error)}。不是页面结果，不要据此判断接口不存在。`);
           }
 
-          if (!opts?.confirmUnverifiedNetwork) {
-            throw new FetchRefused(`fetch 未能确认 ${parsed.host} 属于公网地址（可能指向本机或内网，或当前网络经由代理无法核验），请求未发出。`);
+          if (!reads || home || await leadsHome(request.url, controller.signal)) {
+            if (!opts?.confirmUnverifiedNetwork) {
+              throw new FetchRefused(`fetch 未能确认 ${parsed.host} 属于公网地址（可能指向本机或内网，或当前网络经由代理无法核验），请求未发出。`);
+            }
+            clearDeadline();
+            const confirmStart = performance.now();
+            await opts.confirmUnverifiedNetwork(Object.freeze({
+              url: request.url,
+              origin: parsed.origin,
+              host: parsed.host,
+              method: request.method,
+              path: parsed.pathname || "/",
+            }));
+            confirmation += Math.round(performance.now() - confirmStart);
+            networkConfirmed = true;
           }
-          clearDeadline();
-          const confirmStart = performance.now();
-          await opts.confirmUnverifiedNetwork(Object.freeze({
-            url: request.url,
-            origin: parsed.origin,
-            host: parsed.host,
-            method: request.method,
-            path: parsed.pathname || "/",
-          }));
-          confirmation += Math.round(performance.now() - confirmStart);
-          networkConfirmed = true;
+
           const retryDispatchStart = performance.now();
           await opts?.beforeDispatch?.();
           opts?.beforeDispatch?.checkNow?.();
@@ -146,6 +189,8 @@ export async function fetchUrl(
           response = await dispatchRawFetch(request, controller.signal, false);
           responseTime += performance.now() - retryStart;
           if (!approvedAlready) opts?.onUnverifiedNetworkApproved?.(parsed.origin);
+
+          if (reads && !approvedAlready && !networkConfirmed) await noteView("proxy");
         } catch (retryError) {
           if (controller.signal.aborted) throw new Error(opts?.signal?.aborted ? "fetch 已取消，请求结果未知。" : `fetch 超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应），请求结果未知。`);
           throw new Error(`fetch 请求失败（送达情况未知或网络错误）：${oneLine(retryError)}。不是页面结果，不要据此判断接口不存在。`);
