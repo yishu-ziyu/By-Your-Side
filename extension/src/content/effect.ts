@@ -291,7 +291,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
   }
 
   function frameWords(): string {
-    return [...document.querySelectorAll("iframe")].map(frame => { try { return frame.contentDocument?.body?.innerText ?? ""; } catch { return ""; } }).join("\n");
+    return [...document.querySelectorAll("iframe")].filter(frame => frame.clientWidth > 1 && frame.clientHeight > 1 && frame.checkVisibility({ checkVisibilityCSS: true })).map(frame => { try { return frame.contentDocument?.body?.innerText ?? ""; } catch { return ""; } }).join("\n");
   }
 
   function stats(el: Element | null, c: ReturnType<typeof cheap>, elsewhere = false): EffectStats {

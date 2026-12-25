@@ -1207,6 +1207,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       parameters: Type.Object({
         target: Type.String({ description: '"@N" ref, "loc=css:..." locator, or raw CSS selector' }),
         value: Type.Optional(Type.String({ description: "Value to set. Give exactly one of value and from." })),
+        replace: Type.Optional(Type.String({ description: "To change part of what a field or editor already holds: the exact existing words, found once in it. Only they become value; the rest, with its formatting, links and pictures, stays. Prefer this over rewriting the whole text." })),
         from: Type.Optional(Type.Object({
           target: Type.String({ description: 'The element that holds the text: "@N" ref or unique CSS selector' }),
           tabId: Type.Optional(Type.Integer({ description: "Source tab; omit for the working tab" })),
@@ -1217,6 +1218,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       execute: async (_id, params) => {
         const data = (await call("fill", params)) as ToolContract["fill"]["data"];
         const failed = data.typing === "failed" ? " Keyboard input and the direct write both failed to put the value in; do not retry the same way — tell the user the field did not take it." : "";
+        if (params.replace !== undefined && data.readback?.match === "same") return textResult(`Replaced those words in ${params.target}; the rest of it is unchanged.` + appearedNote(data.appeared) + submitNote(data.submit), data);
         const copied = data.source ? sourceNote(data.source, params.from, data.readback) : readbackNote(data.readback, "field");
 
         return textResult((data.rangeIssue ? `Filled ${params.target}, but the value is not accepted by the page. ${data.rangeIssue.message}` : `Filled ${params.target}.`) + copied + failed + appearedNote(data.appeared) + submitNote(data.submit), data.source ? { ...data, source: { chars: data.source.chars } } : data);
