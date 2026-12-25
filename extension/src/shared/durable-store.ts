@@ -10,7 +10,11 @@ export function localStore(name: string, table: string, durability: IDBTransacti
   const open = () => database ??= new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(name, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(table);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      // WHY: the browser can cut the connection by itself; kept, a dead one would fail every later save until the extension restarts.
+      req.result.onclose = () => { database = undefined; };
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
   }).catch(error => { database = undefined; throw error; });
 
@@ -19,8 +23,9 @@ export function localStore(name: string, table: string, durability: IDBTransacti
 
 export const durableTransaction = localStore('sideagent-session-data', 'items', 'strict');
 
-async function committed<T>(tx: IDBTransaction, table: string, fn: (store: IDBObjectStore) => Promise<T>): Promise<T> {
+export const conversationsDb = localStore('sideagent-conversations', 'kv', 'strict');
 
+async function committed<T>(tx: IDBTransaction, table: string, fn: (store: IDBObjectStore) => Promise<T>): Promise<T> {
   const done = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('保存失败'));
@@ -62,29 +67,12 @@ export async function listArtifacts(conversationId: string): Promise<StoredArtif
   return durableTransaction(false, store => readRequest<StoredArtifact[]>(store.getAll(IDBKeyRange.bound(prefix, prefix+'\uffff'))));
 }
 
-export async function clearAllSessionData(): Promise<void> {
-  await durableTransaction(true, async store => { await readRequest(store.clear()); });
+export function clearAllSessionData(): Promise<void> {
+  return durableTransaction(true, store => readRequest(store.clear()));
 }
 
-export async function clearConversationsDb(): Promise<void> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('sideagent-conversations', 1);
-    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv'); };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('会话列表没能打开'));
-  });
-
-  try {
-    const tx = db.transaction('kv', 'readwrite', { durability: 'strict' });
-    const committed = new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('会话列表未能清空'));
-    });
-    await readRequest(tx.objectStore('kv').clear());
-    await committed;
-  } finally {
-    db.close();
-  }
+export function clearConversationsDb(): Promise<void> {
+  return conversationsDb(true, store => readRequest(store.clear()));
 }
 
 export async function clearDurableStorage(): Promise<void> {
