@@ -3,37 +3,27 @@ import { test } from "node:test";
 import * as savedTools from "./saved-tools.js";
 
 test("SavedTool distinguishes article page tools from video caption tools and preserves legacy records", () => {
-  const describe = (savedTools as Record<string, unknown>).describeSavedToolCapabilities as
-    | ((tool: Pick<savedTools.SavedTool, "html" | "canSeek"> & { pageSurface?: "captions" | "page"; canJump?: boolean }, style?: "form" | "menu") => string)
-    | undefined;
-  const infer = (savedTools as Record<string, unknown>).inferSavedToolCapabilities as
-    | ((html: string, surface?: "captions" | "page") => { pageSurface: "captions" | "page"; canJump: boolean })
-    | undefined;
-
-  assert.equal(typeof describe, "function", "应导出 describeSavedToolCapabilities");
-  assert.equal(typeof infer, "function", "应导出 inferSavedToolCapabilities");
-
   const articleReadHtml = "<script>bys.page.read().then(console.log)</script>";
   const articleJumpHtml = "<script>bys.page.read().then(() => bys.page.jump(0))</script>";
   const captionReadHtml = "<script>bys.page.captions().then(console.log)</script>";
   const captionSeekHtml = "<script>bys.page.captions().then(() => bys.page.seek(12))</script>";
 
-  assert.deepEqual(infer!(articleReadHtml), { pageSurface: "page", canJump: false });
-  assert.deepEqual(infer!(articleJumpHtml), { pageSurface: "page", canJump: true });
-  assert.deepEqual(infer!(captionReadHtml), { pageSurface: "captions", canJump: false });
-  assert.deepEqual(infer!(captionSeekHtml), { pageSurface: "captions", canJump: true });
+  assert.deepEqual(savedTools.inferSavedToolCapabilities(articleReadHtml), { pageSurface: "page", canJump: false });
+  assert.deepEqual(savedTools.inferSavedToolCapabilities(articleJumpHtml), { pageSurface: "page", canJump: true });
+  assert.deepEqual(savedTools.inferSavedToolCapabilities(captionReadHtml), { pageSurface: "captions", canJump: false });
+  assert.deepEqual(savedTools.inferSavedToolCapabilities(captionSeekHtml), { pageSurface: "captions", canJump: true });
 
-  assert.equal(describe!({ html: articleReadHtml, canSeek: false }, "form"), "读当前页面的文字");
-  assert.equal(describe!({ html: articleReadHtml, canSeek: false }, "menu"), "读当前页面的文字");
-  assert.equal(describe!({ html: articleJumpHtml, canSeek: true }, "form"), "读当前页面的文字；你点一节时跳到那一节");
-  assert.equal(describe!({ html: articleJumpHtml, canSeek: false }, "form"), "读当前页面的文字；你点一节时跳到那一节");
-  assert.equal(describe!({ html: articleJumpHtml, canSeek: false, pageSurface: "page", canJump: true }, "menu"), "读当前页面的文字，你点一节时跳到那一节");
-  assert.equal(describe!({ html: captionReadHtml, canSeek: false }, "form"), "读当前视频的字幕");
-  assert.equal(describe!({ html: captionSeekHtml, canSeek: true }, "form"), "读当前视频的字幕；你点一句时让视频跳转");
-  assert.equal(describe!({ html: captionSeekHtml, canSeek: true }, "menu"), "读当前视频的字幕，点一句让视频跳转");
-  assert.equal(describe!({ html: "<div>ok</div>", canSeek: true }, "form"), "读当前视频的字幕；你点一句时让视频跳转");
-  assert.equal(describe!({ html: captionSeekHtml, canSeek: true, pageSurface: "captions", canJump: false }, "form"), "读当前视频的字幕");
-  assert.equal(describe!({ html: articleReadHtml, canSeek: true, pageSurface: "page", canJump: false }, "form"), "读当前页面的文字");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: articleReadHtml, canSeek: false }, "form"), "读当前页面的文字");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: articleReadHtml, canSeek: false }, "menu"), "读当前页面的文字");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: articleJumpHtml, canSeek: true }, "form"), "读当前页面的文字；你点一节时跳到那一节");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: articleJumpHtml, canSeek: false }, "form"), "读当前页面的文字；你点一节时跳到那一节");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: articleJumpHtml, canSeek: false, pageSurface: "page", canJump: true }, "menu"), "读当前页面的文字，你点一节时跳到那一节");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: captionReadHtml, canSeek: false }, "form"), "读当前视频的字幕");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: captionSeekHtml, canSeek: true }, "form"), "读当前视频的字幕；你点一句时让视频跳转");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: captionSeekHtml, canSeek: true }, "menu"), "读当前视频的字幕，点一句让视频跳转");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: "<div>ok</div>", canSeek: true }, "form"), "读当前视频的字幕；你点一句时让视频跳转");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: captionSeekHtml, canSeek: true, pageSurface: "captions", canJump: false }, "form"), "读当前视频的字幕");
+  assert.equal(savedTools.describeSavedToolCapabilities({ html: articleReadHtml, canSeek: true, pageSurface: "page", canJump: false }, "form"), "读当前页面的文字");
 
   const sanitized = savedTools.sanitizeSavedTools([
     { id: "a1", name: "目录导航", site: "https://example.com", html: articleJumpHtml, canSeek: true },

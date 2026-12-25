@@ -133,7 +133,6 @@ export function formatMarkdownTable(rows: string[][]): string {
   const nonEmpty = rows.filter(row => row.some(cell => cell.trim().length > 0));
   if (!nonEmpty.length) return "";
   const colCount = Math.max(...nonEmpty.map(r => r.length));
-  if (colCount === 0) return "";
   const escapeCell = (raw: string): string => raw.replace(/\r\n?|\n/g, " ").replace(/[ \t\u00A0]+/g, " ").trim().replace(/\|/g, "\\|");
   const formatRow = (row: string[]): string => {
     const padded = Array.from({ length: colCount }, (_, idx) => escapeCell(row[idx] ?? ""));
@@ -261,10 +260,6 @@ export function csvToMarkdownTableWithMeta(csv: string, maxRows = 500): { text: 
   };
 }
 
-export function csvToMarkdownTable(csv: string, maxRows = 500): string {
-  return csvToMarkdownTableWithMeta(csv, maxRows).text;
-}
-
 export function finalizeSiteFetch(
   result: SiteFetchResult | null,
   fallbackUrl: string,
@@ -276,14 +271,13 @@ export function finalizeSiteFetch(
   if (!fullText) return null;
   const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : fullText.length;
   const text = fullText.slice(0, limit);
-  const url = result.url?.trim() || fallbackUrl;
   const title = result.title?.trim() || fallbackTitle;
   const links = result.links?.filter(link => link.text.trim() && link.href.trim());
   const totalChars = result.partial ? Math.max(fullText.length, text.length + 1) : fullText.length;
   return {
     text,
     totalChars,
-    url,
+    url: fallbackUrl,
     title,
     ...(links?.length ? { links } : {}),
     fetcherId: result.fetcherId,

@@ -217,7 +217,6 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
     },
     hush() { voice.hush(); },
     conversationId: () => trackedTask()?.conversationId ?? null,
-    heard: () => trackedTask()?.heard ?? null,
     server(msg: ServerMessage) {
       if (msg.type === 'task_view') onView(msg.view);
 

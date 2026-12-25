@@ -5,7 +5,8 @@ import { aboutTask, progressSpeech, taskName } from './voice-receipt.js';
 import { createVoiceDelivery } from './voice-delivery.js';
 import { spokenDeliveryText, type RealtimeVoiceDependencies } from './realtime-voice-session.js';
 import type { VoiceCommand, VoiceRouteResult, TaskProgressSnapshot, UserDelivery, UserDeliveryStream } from '../../shared/voice.js';
-import { GPT_LIVE_CONTEXT_BYTES, utf8Bytes } from '../../shared/gpt-live.js';
+import { utf8ByteLength } from '../../shared/bytes.js';
+import { GPT_LIVE_CONTEXT_BYTES } from '../../shared/gpt-live.js';
 import { VoiceIntentError } from './voice-errors.js';
 
 const INSTRUCTIONS = `你是浏览器助手的实时语音层，自己没有任何工具。
@@ -34,7 +35,7 @@ function speechText(text: string): string {
 function liveContextText(raw: string, channel: 'speakable' | 'commentary', hostNote?: string): string {
   const text = speechText(raw);
 
-  if (utf8Bytes(text) <= GPT_LIVE_CONTEXT_BYTES) return text;
+  if (utf8ByteLength(text) <= GPT_LIVE_CONTEXT_BYTES) return text;
   const note = hostNote ? speechText(hostNote) : '';
   const suffix = channel === 'speakable' ? ' 完整内容在侧栏。' : ' 完整结果保留在客户端。';
   const prefix = `${note ? `${note} ` : ''}${channel === 'speakable' ? '先说开头：' : ''}`;
@@ -45,13 +46,13 @@ function liveContextText(raw: string, channel: 'speakable' | 'commentary', hostN
 
     if (/^(?:\d+|[a-z])\.$/i.test(next.split('\n').at(-1)?.trim() ?? '')) continue;
 
-    if (utf8Bytes(`${prefix}${next}${suffix}`) > GPT_LIVE_CONTEXT_BYTES) break;
+    if (utf8ByteLength(`${prefix}${next}${suffix}`) > GPT_LIVE_CONTEXT_BYTES) break;
     excerpt = next;
   }
 
   if (excerpt) return `${prefix}${excerpt}${suffix}`;
 
-  if (note) return utf8Bytes(note + suffix) <= GPT_LIVE_CONTEXT_BYTES ? note + suffix : '结果还有需要核对的部分，完整内容在侧栏。';
+  if (note) return utf8ByteLength(note + suffix) <= GPT_LIVE_CONTEXT_BYTES ? note + suffix : '结果还有需要核对的部分，完整内容在侧栏。';
 
   return channel === 'speakable' ? '回答较长，完整内容在侧栏。' : '结果较长，完整内容保留在客户端。';
 }

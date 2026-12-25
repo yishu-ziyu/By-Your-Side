@@ -209,7 +209,6 @@ async function readInDocument(tabId: number, member: string, css: string, limit:
 
   if (!first) throw new Error("页面读取没有返回结果");
 
-  if (first.error) throw new Error(`页面读取失败: ${String(first.error)}`);
   const reply = first.result;
 
   if (!reply || typeof reply.ok !== "boolean") throw new Error("页面读取未返回结构化结果");

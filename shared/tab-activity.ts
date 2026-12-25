@@ -53,7 +53,6 @@ export interface PageRouteIdentity {
 export interface TrackedFieldWrite {
   writeId: string;
   conversationId: string;
-  runId: string;
   turnEpoch: number;
   tabId: number;
   baseRouteKey: string;
@@ -65,7 +64,6 @@ export interface TrackedFieldWrite {
   writtenAt: number;
   userTouched?: "edited" | "cleared" | "submitted";
   touchedTurnEpoch?: number;
-  touchedAtRev?: number;
 }
 
 export type DispatchLeaseKind = "pointer" | "keyboard" | "navigation" | "effect";
@@ -105,8 +103,6 @@ interface PendingRouteChange {
   toUrl: string;
   fromBaseKey: string;
   toBaseKey: string;
-  fromFullKey: string;
-  toFullKey: string;
   via: "spa_push" | "traverse" | "load";
   detectedAt: number;
   graceUntil: number;
@@ -511,8 +507,7 @@ export class TabActivityEngine {
     if (workingTabId !== undefined) conv.workingTabId = workingTabId;
 
     if (changedRun) {
-      this.clearDiversionForConversation(conversationId);
-      this.clearEventsForConversation(conversationId);
+      this.clearDiversionAndEvents(conversationId);
     }
   }
 
@@ -524,8 +519,7 @@ export class TabActivityEngine {
     const conv = this.ensureConversation(conversationId);
 
     conv.turnEpoch += 1;
-    this.clearDiversionForConversation(conversationId);
-    this.clearEventsForConversation(conversationId);
+    this.clearDiversionAndEvents(conversationId);
 
     return conv.turnEpoch;
   }
@@ -548,10 +542,6 @@ export class TabActivityEngine {
 
   leaveAuthorizedUserPhaseEverywhere(phaseKey: string): void {
     for (const tab of this.tabs.values()) tab.authorizedPhases.delete(phaseKey);
-  }
-
-  isAuthorizedUserPhase(tabId: number): boolean {
-    return (this.tabs.get(tabId)?.authorizedPhases.size ?? 0) > 0;
   }
 
   beginLease(tabId: number, lease: { id: string; kind: DispatchLeaseKind; x?: number; y?: number; radius?: number }): void {
@@ -599,17 +589,6 @@ export class TabActivityEngine {
     return diversion.turnEpoch === conv.turnEpoch ? diversion : null;
   }
 
-  hasActiveNavOrEffectLease(tabId: number): boolean {
-    const tab = this.tabs.get(tabId);
-
-    if (!tab) return false;
-    const now = this.clock();
-
-    this.pruneExpiredLeases(tab, now);
-
-    return hasActiveNavOrEffectLease(tab.leases.values(), now);
-  }
-
   pendingRouteGraceRemainingMs(tabId: number): number {
     const pending = this.tabs.get(tabId)?.pendingRouteChange;
 
@@ -651,7 +630,6 @@ export class TabActivityEngine {
     const entry: TrackedFieldWrite = {
       writeId: input.writeId,
       conversationId: input.conversationId,
-      runId: input.runId,
       turnEpoch: conv.turnEpoch,
       tabId: input.tabId,
       baseRouteKey,
@@ -793,7 +771,6 @@ export class TabActivityEngine {
       tab.tabRevision += 1;
       write.userTouched = touch;
       write.touchedTurnEpoch = conv.turnEpoch;
-      write.touchedAtRev = tab.tabRevision;
 
       if (!emitEvents || !conv.activeRunId) continue;
       const event: LiveTabEvent = touch === "submitted"
@@ -937,7 +914,7 @@ export class TabActivityEngine {
   observeTabUrl(
     tabId: number,
     rawUrl: string,
-    opts: { via: "spa_push" | "traverse" | "load"; documentId?: string | null; loading?: boolean },
+    opts: { via: "spa_push" | "traverse" | "load" },
   ): UrlObserveResult {
     const tab = this.ensureTab(tabId);
     const now = this.clock();
@@ -945,8 +922,6 @@ export class TabActivityEngine {
     this.pruneExpiredLeases(tab, now);
     const nextBase = normalizeBaseRouteUrl(rawUrl);
     const nextFull = normalizeFullRouteUrl(rawUrl);
-
-    if (opts.documentId !== undefined) tab.documentId = opts.documentId;
 
     if (!tab.url) {
       tab.url = rawUrl;
@@ -967,7 +942,6 @@ export class TabActivityEngine {
 
     const prevUrl = tab.url;
     const prevBase = tab.baseRouteKey;
-    const prevFull = tab.fullRouteKey;
 
     tab.url = rawUrl;
     tab.baseRouteKey = nextBase;
@@ -1013,8 +987,6 @@ export class TabActivityEngine {
         toUrl: rawUrl,
         fromBaseKey: prevBase,
         toBaseKey: nextBase,
-        fromFullKey: prevFull,
-        toFullKey: nextFull,
         via: opts.via,
         detectedAt: now,
         graceUntil: now + RETROACTIVE_GESTURE_GRACE_MS,
@@ -1025,7 +997,7 @@ export class TabActivityEngine {
     return { routeChanged: baseChanged, clearPageChangesNow: baseChanged, divertedConversations: [], highPriority: [] };
   }
 
-  noteSnapshotObserved(conversationId: string, tabId: number, url?: string, documentId?: string | null): void {
+  private noteTabPage(tabId: number, url: string | undefined, documentId: string | null | undefined): TabState {
     const tab = this.ensureTab(tabId);
 
     if (url) {
@@ -1035,21 +1007,19 @@ export class TabActivityEngine {
     }
 
     if (documentId !== undefined) tab.documentId = documentId;
+
+    return tab;
+  }
+
+  noteSnapshotObserved(conversationId: string, tabId: number, url?: string, documentId?: string | null): void {
+    const tab = this.noteTabPage(tabId, url, documentId);
     const diversion = tab.sessions.get(conversationId)?.diversion;
 
     if (diversion) diversion.observedAfterDivert = true;
   }
 
   handleHandback(conversationId: string, tabId: number, url: string, documentId?: string | null): PageRouteIdentity {
-    const tab = this.ensureTab(tabId);
-
-    if (url) {
-      tab.url = url;
-      tab.baseRouteKey = normalizeBaseRouteUrl(url);
-      tab.fullRouteKey = normalizeFullRouteUrl(url);
-    }
-
-    if (documentId !== undefined) tab.documentId = documentId;
+    const tab = this.noteTabPage(tabId, url, documentId);
     tab.pendingRouteChange = null;
     const session = tab.sessions.get(conversationId);
 
@@ -1084,7 +1054,6 @@ export class TabActivityEngine {
         entry.userTouched = touch;
         entry.touchedTurnEpoch = conv.turnEpoch;
         tab.tabRevision += 1;
-        entry.touchedAtRev = tab.tabRevision;
       }
     }
 
@@ -1149,19 +1118,11 @@ export class TabActivityEngine {
     return combined;
   }
 
-  clearDiversionForConversation(conversationId: string): void {
+  clearDiversionAndEvents(conversationId: string): void {
     for (const tab of this.tabs.values()) {
       const session = tab.sessions.get(conversationId);
 
-      if (session) session.diversion = null;
-    }
-  }
-
-  clearEventsForConversation(conversationId: string): void {
-    for (const tab of this.tabs.values()) {
-      const session = tab.sessions.get(conversationId);
-
-      if (session) session.events = [];
+      if (session) { session.diversion = null; session.events = []; }
     }
   }
 

@@ -310,9 +310,7 @@ export const notionFetcher: SiteFetcher = {
         return { text: fromProbe.text, title: fromProbe.title ?? ctx.title, fetcherId: "notion" };
       }
     }
-    const probeText = asString(probed.text).trim();
-    if (!probeText) return null;
-    return { text: probeText, title: asString(probed.title) || ctx.title, fetcherId: "notion" };
+    return null;
   },
 };
 
@@ -353,13 +351,11 @@ export const yuqueFetcher: SiteFetcher = {
     let probeSlug: string | undefined;
 
     if (isRecord(probed)) {
-      const doc = isRecord(probed.doc) ? probed.doc : probed;
-      const title = asString(doc.title) || asString(probed.title);
-      const body = asString(doc.body);
-      const content = asString(doc.content) || asString(doc.body_html);
-      const rawBookId = doc.book_id ?? probed.bookId ?? (isRecord(probed.book) ? probed.book.id : undefined);
-      if (typeof rawBookId === "string" || typeof rawBookId === "number") bookId = String(rawBookId);
-      probeSlug = asString(doc.slug) || asString(probed.slug) || undefined;
+      const title = asString(probed.title);
+      const body = asString(probed.body);
+      const content = asString(probed.content);
+      if (typeof probed.bookId === "string" || typeof probed.bookId === "number") bookId = String(probed.bookId);
+      probeSlug = asString(probed.slug) || undefined;
       const text = formatYuqueDoc(title, body, content);
       if (text) return { text, title: title || ctx.title, fetcherId: "yuque" };
     }

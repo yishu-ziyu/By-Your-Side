@@ -1,16 +1,6 @@
-export function probeShadowErrors(): {
-  overlays: Array<{
-    framework: string;
-    hostTag: string;
-    title?: string;
-    message?: string;
-    file?: string;
-    codeFrame?: string;
-    stack?: string;
-    rawText?: string;
-  }>;
-  pageExcerpt?: string;
-} | null {
+import type { ShadowErrorEntry, ShadowErrorsProbe } from "../../../../../shared/site-fetchers/dev-errors.js";
+
+export function probeShadowErrors(): ShadowErrorsProbe | null {
   try {
     const KNOWN_FRAMEWORKS: Record<string, string> = {
       "nextjs-portal": "Next.js",
@@ -98,16 +88,7 @@ export function probeShadowErrors(): {
       return null;
     };
 
-    const overlays: Array<{
-      framework: string;
-      hostTag: string;
-      title?: string;
-      message?: string;
-      file?: string;
-      codeFrame?: string;
-      stack?: string;
-      rawText?: string;
-    }> = [];
+    const overlays: ShadowErrorEntry[] = [];
     const overlayHosts = new Set<Element>();
     let visited = 0;
     const MAX_VISITED = 4_000;
@@ -135,7 +116,6 @@ export function probeShadowErrors(): {
             const stackText = singleStack && singleStack !== codeFrame ? singleStack : undefined;
             overlays.push({
               framework,
-              hostTag: el.tagName.toLowerCase(),
               ...(title ? { title } : {}),
               ...(message ? { message } : {}),
               ...(file ? { file } : {}),
@@ -266,7 +246,6 @@ export function probeFeishuState(): {
   docxToken?: string;
   block_map?: Record<string, unknown>;
   block_sequence?: string[];
-  text?: string;
 } | null {
   try {
     const win = window as unknown as Record<string, unknown>;
@@ -366,7 +345,6 @@ export function probeYuqueState(): {
 export function probeNotionState(): {
   title?: string;
   recordMap?: { block: Record<string, unknown> };
-  text?: string;
 } | null {
   try {
     const win = window as unknown as Record<string, unknown>;
@@ -432,7 +410,7 @@ export function probeNotionState(): {
   }
 }
 
-export function probeXThread(): {
+interface XThreadProbe {
   article?: {
     title?: string;
     authorName?: string;
@@ -454,7 +432,9 @@ export function probeXThread(): {
       text: string;
     };
   }>;
-} | null {
+}
+
+export function probeXThread(): XThreadProbe | null {
   try {
     const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEMPLATE"]);
     const MAX_TWEETS = 40;
@@ -599,14 +579,7 @@ export function probeXThread(): {
       document.body;
     if (!scope) return null;
 
-    let article: {
-      title?: string;
-      authorName?: string;
-      authorHandle?: string;
-      timestamp?: string;
-      html?: string;
-      text?: string;
-    } | undefined;
+    let article: XThreadProbe["article"];
 
     const articleView = scope.querySelector('[data-testid="twitterArticleRichTextView"]');
     if (articleView && !isNoise(articleView)) {
@@ -631,19 +604,7 @@ export function probeXThread(): {
       }
     }
 
-    const tweets: Array<{
-      statusId?: string;
-      authorName?: string;
-      authorHandle?: string;
-      timestamp?: string;
-      text: string;
-      quoted?: {
-        authorName?: string;
-        authorHandle?: string;
-        timestamp?: string;
-        text: string;
-      };
-    }> = [];
+    const tweets: XThreadProbe["tweets"] = [];
 
     for (const articleEl of scope.querySelectorAll('article[data-testid="tweet"]')) {
       if (tweets.length >= MAX_TWEETS) break;
@@ -753,7 +714,7 @@ export function probeWeChatArticle(): {
   }
 }
 
-export function probeZhihuInitialData(): {
+interface ZhihuProbe {
   question?: {
     id?: string;
     title?: string;
@@ -783,7 +744,9 @@ export function probeZhihuInitialData(): {
   };
   answersTruncated?: boolean;
   scriptTruncated?: boolean;
-} | null {
+}
+
+export function probeZhihuInitialData(): ZhihuProbe | null {
   try {
     const MAX_SCRIPT_CHARS = 500_000;
     const MAX_ANSWERS = 20;
@@ -806,33 +769,9 @@ export function probeZhihuInitialData(): {
     const routeAnswerId = qMatch?.[2];
     const routeArticleId = pMatch?.[1];
 
-    let question: {
-      id?: string;
-      title?: string;
-      detailHtml?: string;
-      excerpt?: string;
-      answerCount?: number;
-    } | undefined;
-    let answers: Array<{
-      id?: string;
-      questionId?: string;
-      authorName?: string;
-      voteupCount?: number;
-      createdTime?: number;
-      updatedTime?: number;
-      contentHtml?: string;
-      excerpt?: string;
-    }> = [];
-    let article: {
-      id?: string;
-      title?: string;
-      authorName?: string;
-      voteupCount?: number;
-      created?: number;
-      updated?: number;
-      contentHtml?: string;
-      excerpt?: string;
-    } | undefined;
+    let question: ZhihuProbe["question"];
+    let answers: NonNullable<ZhihuProbe["answers"]> = [];
+    let article: ZhihuProbe["article"];
     let answersTruncated = false;
     let scriptTruncated = false;
 

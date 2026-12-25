@@ -19,8 +19,4 @@ export class PendingControlTimeout {
     clearTimeout(this.timer);
     this.timer = null;
   }
-
-  clear(): void {
-    this.pause();
-  }
 }

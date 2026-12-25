@@ -58,7 +58,7 @@ class LiveTabFenceHarness {
   constructor(plantBug: boolean) {
     this.plantBug = plantBug;
     this.engine.setConversationRun("c1", "run-1", 1);
-    this.engine.observeTabUrl(1, CHAT_URL, { via: "load", documentId: "doc-1" });
+    this.engine.observeTabUrl(1, CHAT_URL, { via: "load" });
     this.engine.noteSnapshotObserved("c1", 1, CHAT_URL, "doc-1");
   }
 
@@ -194,7 +194,7 @@ class LiveTabFenceHarness {
       if (overwroteDivertedActiveTab) this.violations += 1;
       this.engine.beginLease(1, { id: "nav-1", kind: "navigation" });
       this.currentUrl = targetUrl;
-      this.engine.observeTabUrl(1, targetUrl, { via: "load", loading: true });
+      this.engine.observeTabUrl(1, targetUrl, { via: "load" });
       this.engine.endLease(1, "nav-1", 250);
       return { op: act.op, allowed: true, executionFact: "executed", effectStarted: true, overwroteDivertedActiveTab };
     }

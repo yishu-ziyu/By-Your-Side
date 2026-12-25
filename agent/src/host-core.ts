@@ -1,4 +1,4 @@
-import { DEFAULT_CONVERSATION_ID, PROTOCOL_VERSION, STORAGE_SCHEMA_VERSION, HOST_VERSION, type ClientMessage, type ServerMessage } from "../../shared/protocol.js";
+import { DEFAULT_CONVERSATION_ID, PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from "../../shared/protocol.js";
 import type { ConversationPersistence } from "./conversation-persistence.js";
 import { ConversationManager } from "./conversation-manager.js";
 import type { MemoryStore } from "./memory-store.js";
@@ -131,7 +131,7 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
     sendHelloOk(conn) {
       const session = activeSession();
       void session.availableModels().then((models) => {
-        conn.send({ type: "hello_ok", version: PROTOCOL_VERSION, model: session.modelName(), models, hostVersion: HOST_VERSION, extensionVersion: "0.2.0", storageSchema: STORAGE_SCHEMA_VERSION, features: { memory: !!options.memoryStore } });
+        conn.send({ type: "hello_ok", version: PROTOCOL_VERSION, model: session.modelName(), models, features: { memory: !!options.memoryStore } });
         conn.send({ type: "conversation_list", conversations: conversations.catalog() });
         conversations.replayState((msg) => conn.send(msg));
       });

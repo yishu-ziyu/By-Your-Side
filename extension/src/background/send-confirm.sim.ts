@@ -89,15 +89,10 @@ const mod = await import("./send-confirm.js");
 function makeGuard(task?: string) {
   let cancelled = false;
   const views: SendConfirmView[] = [];
-  const cancelListeners = new Set<() => void>();
   const guard = {
     inProgram: false,
     task,
     cancelled: () => cancelled,
-    onCancel: (listener: () => void) => {
-      cancelListeners.add(listener);
-      return () => { cancelListeners.delete(listener); };
-    },
     waiting: (_on: boolean, _guide: unknown, send?: SendConfirmView) => {
       if (send) views.push(send);
     },
@@ -107,7 +102,6 @@ function makeGuard(task?: string) {
     views,
     cancel: () => {
       cancelled = true;
-      for (const fn of [...cancelListeners]) fn();
     },
   };
 }
@@ -185,21 +179,6 @@ test("不同任务的无页确认互不阻塞，同一任务的无页确认互�
   panel.answer(second.views[0]!.id, "send");
   await Promise.all([reqA, reqB]);
   panel.close();
-});
-
-test("SendGuard.onCancel 立即唤醒并结束等待", async () => {
-  const { guard, views, cancel } = makeGuard("task-cancel-fast");
-  const started = Date.now();
-  const pending = mod.confirmUnverifiedNetwork(
-    0,
-    { url: "https://cancel.example/x", origin: "https://cancel.example", host: "cancel.example", method: "GET", path: "/x" },
-    guard,
-    "conv-cancel",
-  );
-  for (let i = 0; i < 20 && !views.length; i++) await new Promise(r => setTimeout(r, 5));
-  cancel();
-  await assert.rejects(pending, (err: unknown) => (err as { heldReason?: string })?.heldReason === "stopped");
-  assert.ok(Date.now() - started < 120, "应通过 onCancel 立即唤醒而非等 150ms 轮询");
 });
 
 test("同意删除后，只有紧接着的下一次点击才免问；别的删除、别的任务照样要问", async () => {

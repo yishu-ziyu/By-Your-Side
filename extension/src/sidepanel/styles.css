@@ -2951,8 +2951,6 @@ button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disable
 .citation-btn { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border:1px solid var(--content-border); border-radius:var(--r-tail); background:var(--content-subtle); color:var(--accent); font:inherit; font-size:var(--fs-micro); cursor:pointer; }
 .citation-btn:hover { background:var(--content-subtle-hover); }
 .citation-row { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
-.dropzone-hover { outline:2px dashed var(--accent); outline-offset:3px; background:var(--accent-soft) !important; }
-.dropzone-hint { padding:8px; border:1px dashed var(--accent); border-radius: var(--r-sm); color:var(--accent); font-size:var(--fs-meta); }
 #ask-cite.feed-token { align-self:flex-start; max-width:100%; border:1px solid var(--content-border); border-radius: var(--r-sm); }
 #ask-cite.feed-token #ask-cite-text { display:block; white-space:nowrap; text-overflow:ellipsis; }
 #marginalia-rail { position:relative; flex:1; min-height:0; margin:0 14px 8px; border-left:1px solid color-mix(in srgb,var(--accent) 20%,transparent); overflow:hidden; }

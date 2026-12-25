@@ -24,8 +24,3 @@ test("recordLocatedNodes 直接索引超过 40 字的结构化控件名而不截
   assert.equal(mod.locatedRef(11, "保存"), undefined);
   assert.equal(mod.locatedRef(11, "隐藏按钮"), undefined);
 });
-
-test("recordLocatedNames 继续兼容短 DOM 回退文本", () => {
-  mod.recordLocatedNames(12, '[ref=42] button "提交订单"');
-  assert.equal(mod.locatedRef(12, "提交订单"), 42);
-});

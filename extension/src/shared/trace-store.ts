@@ -123,9 +123,6 @@ export function createVoiceCaptureSink(log: (message: string) => void): VoiceCap
         return done(tx);
       }).catch(fail);
     },
-    writeAudio() {
-      throw new Error("扩展暂不保存语音音频");
-    },
     cleanup(now) {
       const cutoff = voiceCaptureDayKey(now - VOICE_CAPTURE_MAX_AGE_DAYS * 24 * 60 * 60 * 1000);
 

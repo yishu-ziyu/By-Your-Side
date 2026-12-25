@@ -6,27 +6,7 @@ import { resolveWorkingTab } from "../state.js";
 import { oneLine } from "../util.js";
 import { withTimeout } from "../timeout.js";
 
-interface ScreenshotResult {
-  imageBase64: string;
-  mediaType: "image/png";
-  width: number;
-  height: number;
-  pixelWidth: number;
-  pixelHeight: number;
-  cssWidth: number;
-  cssHeight: number;
-  devicePixelRatio: number;
-  tabId: number;
-  url: string;
-  title: string;
-  capturedAt: number;
-  source: "cdp" | "visible-tab";
-  fullPage?: boolean;
-  clip?: { x: number; y: number; width: number; height: number; scale?: number };
-  scale?: "css" | "raw";
-  documentId?: string;
-  coordinates?: ToolContract["screenshot"]["data"]["coordinates"];
-}
+type ScreenshotResult = ToolContract["screenshot"]["data"];
 
 async function curtain(tabId: number, hidden: boolean, beforeDispatch?: DispatchGuard, onDispatch?: () => void, keepMarks = false): Promise<void> {
   if (hidden) {
@@ -132,43 +112,12 @@ async function cropFractionalRegion(dataUrl: string, captured: CaptureRegion, re
   }
 }
 
-
 interface ViewportMetrics {
   cssWidth: number;
   cssHeight: number;
   devicePixelRatio: number;
   scrollX: number;
   scrollY: number;
-}
-
-interface RawViewportReading {
-  w?: unknown;
-  h?: unknown;
-  dpr?: unknown;
-  x?: unknown;
-  y?: unknown;
-}
-
-function isPositiveNumber(value: unknown): value is number {
-  return typeof value === "number" && value > 0;
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function parseViewport(reading: RawViewportReading | undefined): ViewportMetrics | null {
-  const { w, h, dpr, x = 0, y = 0 } = reading ?? {};
-
-  if (!isPositiveNumber(w) || !isPositiveNumber(h)) return null;
-
-  return {
-    cssWidth: Math.round(w),
-    cssHeight: Math.round(h),
-    devicePixelRatio: isPositiveNumber(dpr) ? dpr : 0,
-    scrollX: isFiniteNumber(x) ? x : 0,
-    scrollY: isFiniteNumber(y) ? y : 0,
-  };
 }
 
 async function queryViewport(
@@ -187,12 +136,13 @@ async function queryViewport(
     }), 3000, "Screenshot viewport read timed out");
 
     const first = results[0];
-    const v = first?.result as { w?: unknown; h?: unknown; dpr?: unknown; x?: unknown; y?: unknown } | undefined;
-    const parsed = parseViewport(v);
 
-    if (parsed) return first?.documentId ? { ...parsed, documentId: first.documentId } : parsed;
+    const v = first?.result;
+    const read: ViewportMetrics = v && v.w > 0 && v.h > 0
+      ? { cssWidth: Math.round(v.w), cssHeight: Math.round(v.h), devicePixelRatio: v.dpr, scrollX: v.x, scrollY: v.y }
+      : unknown;
 
-    return first?.documentId ? { ...unknown, documentId: first.documentId } : unknown;
+    return first?.documentId ? { ...read, documentId: first.documentId } : read;
   } catch {
   }
 
@@ -347,13 +297,7 @@ function assertValidClip(clip: { x: number; y: number; width: number; height: nu
 }
 
 export async function screenshot(
-  params: {
-    tabId?: number;
-    fullPage?: boolean;
-    clip?: { x: number; y: number; width: number; height: number; scale?: number };
-    scale?: "css" | "raw";
-    keepMarks?: boolean;
-  } = {},
+  params: ToolContract["screenshot"]["params"] = {},
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard,
 ): Promise<ScreenshotResult> {

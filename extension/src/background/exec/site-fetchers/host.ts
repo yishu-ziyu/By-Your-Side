@@ -35,17 +35,6 @@ const PROBE_SPECS: Record<SitePageProbe["kind"], { world: "ISOLATED" | "MAIN"; f
   "arxiv-page": { world: "ISOLATED", func: probeArxivPage },
 };
 
-function sanitizeHeaders(raw?: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!raw) return out;
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value !== "string") continue;
-    if (/^(host|cookie|content-length)$/i.test(key)) continue;
-    out[key] = value;
-  }
-  return out;
-}
-
 export async function fetchSameSession(
   req: SiteFetchRequest,
   pageUrl: URL,
@@ -61,11 +50,10 @@ export async function fetchSameSession(
   if (!isAllowedSiteFetchTarget(currentUrl, pageUrl, req.allowHosts)) return null;
 
   const method = req.method === "POST" ? "POST" : "GET";
-  const headers = sanitizeHeaders(req.headers);
+  const headers = req.headers;
   const body = method === "POST" && typeof req.body === "string" ? req.body : undefined;
 
   try {
-    if (signal.aborted) return null;
     // WHY: Chrome's redirect:"manual" hides Location in an opaqueredirect, and targetAddressSpace:"public" blocks local proxies (unknown space); this helper only reads the user's open tab origin and allowlisted SaaS CDNs (same boundary as pdf-text.ts) and re-checks final response.url before reading the body.
     const response = await fetch(currentUrl.toString(), {
       method,
@@ -76,14 +64,7 @@ export async function fetchSameSession(
       signal,
     });
 
-    const finalHref = response.url || currentUrl.toString();
-    let finalUrl: URL;
-    try {
-      finalUrl = new URL(finalHref);
-    } catch {
-      void response.body?.cancel();
-      return null;
-    }
+    const finalUrl = new URL(response.url || currentUrl.toString());
     if (!isAllowedSiteFetchTarget(finalUrl, pageUrl, req.allowHosts)) {
       void response.body?.cancel();
       return null;
@@ -111,7 +92,6 @@ export async function fetchSameSession(
 
 async function readPageProbe<T = unknown>(tabId: number, probe: SitePageProbe): Promise<T | null> {
   const spec = PROBE_SPECS[probe.kind];
-  if (!spec) return null;
   try {
     const [result] = await chrome.scripting.executeScript({
       target: { tabId },

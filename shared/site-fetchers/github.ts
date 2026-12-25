@@ -52,28 +52,12 @@ function extractRawLines(probed: unknown): string[] | null {
   if (Array.isArray(probed.blobRawLines) && probed.blobRawLines.every((x): x is string => typeof x === "string")) {
     return probed.blobRawLines;
   }
-  const payloads = collectEmbeddedPayloads(probed);
-  for (const payload of payloads) {
-    const blob = isRecord(payload.blob) ? payload.blob : null;
-    if (blob && Array.isArray(blob.rawLines) && blob.rawLines.every((x): x is string => typeof x === "string")) {
-      return blob.rawLines;
-    }
-  }
   return null;
 }
 
 function collectEmbeddedPayloads(probed: Record<string, unknown>): Record<string, unknown>[] {
-  const out: Record<string, unknown>[] = [];
-  if (isRecord(probed.payload)) out.push(probed.payload);
-  if (isRecord(probed.embedded) && isRecord(probed.embedded.payload)) out.push(probed.embedded.payload);
-  if (Array.isArray(probed.embeddedPayloads)) {
-    for (const item of probed.embeddedPayloads) {
-      if (isRecord(item)) {
-        out.push(isRecord(item.payload) ? item.payload : item);
-      }
-    }
-  }
-  return out;
+  if (!Array.isArray(probed.embeddedPayloads)) return [];
+  return probed.embeddedPayloads.filter(isRecord).map(item => item.payload).filter(isRecord);
 }
 
 function parseCommentList(raw: unknown): GitHubComment[] {
@@ -168,7 +152,6 @@ function formatConversation(conv: GitHubConversation, route: Extract<ParsedGitHu
 
 function extractEmbeddedDiff(probed: unknown): string | null {
   if (!isRecord(probed)) return null;
-  if (typeof probed.diffText === "string" && probed.diffText.trim()) return probed.diffText.trim();
   for (const payload of collectEmbeddedPayloads(probed)) {
     const summaries = Array.isArray(payload.diffSummaries) ? payload.diffSummaries : null;
     if (!summaries?.length) continue;

@@ -1,4 +1,5 @@
 import { FILE_READ_MAX_BYTES } from "../../../shared/protocol.js";
+import { withTimeout } from "./timeout.js";
 
 export interface CapturedDownloadFile {
   dataBase64: string;
@@ -7,7 +8,6 @@ export interface CapturedDownloadFile {
 
 interface CaptureRecord extends CapturedDownloadFile {
   tabId: number;
-  token: string;
   url: string;
   bytes: number;
 }
@@ -157,14 +157,10 @@ export async function handleDownloadBodyCapture(
     return;
   }
 
-  let settled = false;
-
   try {
     const command = chrome.debugger.sendCommand({ tabId }, "Fetch.getResponseBody", { requestId });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("download body capture timed out")), BODY_READ_TIMEOUT_MS); });
-    const result = await Promise.race([command, timeout]).finally(() => { if (timer) clearTimeout(timer); }) as { body?: unknown; base64Encoded?: unknown };
-    if (settled || typeof result.body !== "string") return;
+    const result = await withTimeout(command, BODY_READ_TIMEOUT_MS, "download body capture timed out") as { body?: unknown; base64Encoded?: unknown };
+    if (typeof result.body !== "string") return;
     const dataBase64 = result.base64Encoded === true ? result.body : textBase64(result.body);
     const actualBytes = dataBase64.length * 3 / 4 - (dataBase64.endsWith("==") ? 2 : dataBase64.endsWith("=") ? 1 : 0);
     if (!Number.isSafeInteger(actualBytes) || actualBytes <= 0 || actualBytes > FILE_READ_MAX_BYTES) return;
@@ -173,11 +169,10 @@ export async function handleDownloadBodyCapture(
     if (capturedBytes - previousBytes + actualBytes > CAPTURE_TOTAL_MAX) return;
     if (typeof requestUrl !== "string") return;
     if (previous) abandonDownloadBodyCapture(token);
-    captures.set(token, { tabId, token, url: requestUrl, bytes: actualBytes, dataBase64, mimeType });
+    captures.set(token, { tabId, url: requestUrl, bytes: actualBytes, dataBase64, mimeType });
     capturedBytes += actualBytes;
   } catch {
   } finally {
-    settled = true;
     await resume();
   }
 }

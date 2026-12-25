@@ -1,5 +1,5 @@
 import { isRecord } from "../record.js";
-import { cleanSingleLine, htmlToCleanText } from "./text-utils.js";
+import { asString, cleanSingleLine, htmlToCleanText } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 type ParsedXRoute =
@@ -32,12 +32,6 @@ interface XArticleItem {
 
 const X_HOSTS = new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.x.com"]);
 
-function cleanStr(value: unknown): string {
-  return typeof value === "string"
-    ? value.replace(/\r\n?/g, "\n").replace(/[ \t\u00A0]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim()
-    : "";
-}
-
 function parseXRoute(url: URL): ParsedXRoute | null {
   if (!X_HOSTS.has(url.hostname.toLowerCase())) return null;
   const statusMatch = /^\/([^/]+)\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(url.pathname);
@@ -58,7 +52,7 @@ function formatAuthorLabel(name?: string, handle?: string): string {
 
 function parseQuoted(raw: unknown): QuotedTweet | undefined {
   if (!isRecord(raw)) return undefined;
-  const text = cleanStr(raw.text);
+  const text = asString(raw.text);
   if (!text) return undefined;
   const authorName = cleanSingleLine(raw.authorName) || undefined;
   const authorHandle = cleanSingleLine(raw.authorHandle) || undefined;
@@ -70,7 +64,7 @@ function parseArticle(raw: unknown): XArticleItem | null {
   if (!isRecord(raw)) return null;
   const html = typeof raw.html === "string" ? raw.html : "";
   const cleanedHtml = html ? htmlToCleanText(html) : "";
-  const body = cleanedHtml || cleanStr(raw.text);
+  const body = cleanedHtml || asString(raw.text);
   if (!body) return null;
   const title = cleanSingleLine(raw.title) || undefined;
   const authorName = cleanSingleLine(raw.authorName) || undefined;
@@ -94,7 +88,7 @@ function parseTweets(raw: unknown): TweetItem[] {
 
   for (const item of raw) {
     if (!isRecord(item)) continue;
-    const text = cleanStr(item.text);
+    const text = asString(item.text);
     const quoted = parseQuoted(item.quoted);
     if (!text && !quoted) continue;
 

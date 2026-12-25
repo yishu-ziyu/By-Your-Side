@@ -39,7 +39,6 @@ type EffectClass = "read" | "write" | "unknown";
 interface EffectDecision {
   class: EffectClass;
   requiresControlGate: boolean;
-  reason: string;
 }
 
 const READ_TOOLS = new Set([
@@ -56,7 +55,6 @@ const READ_TOOLS = new Set([
   "observe_page",
   "consume_events",
   "dialog_info",
-  "describe_target",
   "read_attachment",
   "answer_ui_guide",
 ]);
@@ -77,14 +75,12 @@ export function classifyToolEffect(name: string, params?: Record<string, unknown
       return {
         class: "write",
         requiresControlGate: true,
-        reason: "fetch POST（或带 body）可能改变服务端状态，不能当只读。",
       };
     }
 
     return {
       class: "unknown",
       requiresControlGate: true,
-      reason: "GET 名字不能证明业务无副作用；带着登录态的请求仍走控制闸门。",
     };
   }
 
@@ -92,7 +88,6 @@ export function classifyToolEffect(name: string, params?: Record<string, unknown
     return {
       class: "write",
       requiresControlGate: true,
-      reason: "通用 CDP escape hatch 是 power tool：不做 read/write 分类，全部按写操作走控制闸门。",
     };
   }
 
@@ -100,7 +95,6 @@ export function classifyToolEffect(name: string, params?: Record<string, unknown
     return {
       class: "write",
       requiresControlGate: true,
-      reason: "文件上传改变页面状态，按写操作处理。",
     };
   }
 
@@ -108,18 +102,13 @@ export function classifyToolEffect(name: string, params?: Record<string, unknown
     return {
       class: "write",
       requiresControlGate: true,
-      reason: "处理网页 JS dialog 会解除页面阻塞并可能继续业务流，按写操作处理；不等于危险业务授权。",
     };
   }
 
   if (name === "press_key") {
-    const key = String(params?.key ?? params?.keys ?? "").toLowerCase();
-    const submits = key === "enter" || key === "return" || key.includes("enter");
-
     return {
-      class: submits ? "write" : "write",
+      class: "write",
       requiresControlGate: true,
-      reason: submits ? "回车/提交可能提交表单。" : "键盘输入按写操作处理。",
     };
   }
 
@@ -127,14 +116,12 @@ export function classifyToolEffect(name: string, params?: Record<string, unknown
     return {
       class: "read",
       requiresControlGate: false,
-      reason: "声明式只读。",
     };
   }
 
   return {
     class: "unknown",
     requiresControlGate: true,
-    reason: `未知工具 ${name}，按有副作用处理。`,
   };
 }
 
@@ -147,17 +134,10 @@ export const HOST_PAGE_PROBES = {
   pageInfo: "({href:location.href,title:document.title,readyState:document.readyState,viewport:{width:innerWidth,height:innerHeight},scroll:{x:Math.round(scrollX),y:Math.round(scrollY)},timeOrigin:performance.timeOrigin})",
 } as const;
 
-export type HostPageProbeName = keyof typeof HOST_PAGE_PROBES;
-
 const HOST_PAGE_PROBE_CODES: ReadonlySet<string> = new Set(Object.values(HOST_PAGE_PROBES));
 
-export function isHostPageProbe(name: string, params?: { readonly code?: unknown; readonly hostProbe?: unknown }): boolean {
+export function isHostPageProbe(name: string, params?: { readonly code?: unknown }): boolean {
   if (name !== "js") return false;
-  if (params?.hostProbe !== undefined) {
-    if (typeof params.hostProbe !== "string" || !Object.hasOwn(HOST_PAGE_PROBES, params.hostProbe)) return false;
-    const expected = HOST_PAGE_PROBES[params.hostProbe as HostPageProbeName];
-    return params.code === undefined || params.code === expected;
-  }
   return HOST_PAGE_PROBE_CODES.has(String(params?.code));
 }
 

@@ -29,19 +29,18 @@ const SITE_NAMES: Record<string, string> = {
   "bilibili.com": "B站",
 };
 
-export function requestShape(method: string, url: string, base = "https://invalid.invalid"): { intent: RequestIntent; host: string; path: string; search: string } {
+export function requestShape(method: string, url: string): { intent: RequestIntent; host: string; path: string } {
   const verb = method.toUpperCase();
-  let host = "", path = url.slice(0, 80), search = "";
+  let host = "", path = url.slice(0, 80);
   try {
-    const u = new URL(url, base);
+    const u = new URL(url, "https://invalid.invalid");
     host = u.host;
     path = u.pathname || "/";
-    search = u.search;
-  } catch { return { intent: "unknown", host, path, search }; }
+  } catch { return { intent: "unknown", host, path }; }
 
-  if (verb === "GET" || verb === "HEAD" || verb === "OPTIONS") return { intent: "search", host, path, search };
+  if (verb === "GET" || verb === "HEAD" || verb === "OPTIONS") return { intent: "search", host, path };
 
-  return { intent: "unknown", host, path, search };
+  return { intent: "unknown", host, path };
 }
 
 export function extractSearchQuery(body?: string, url?: string): string | undefined {

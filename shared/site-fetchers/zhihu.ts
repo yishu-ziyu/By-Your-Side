@@ -1,5 +1,5 @@
 import { isRecord } from "../record.js";
-import { cleanSingleLine, htmlToCleanText } from "./text-utils.js";
+import { asString, cleanSingleLine, htmlToCleanText } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 type ParsedZhihuRoute =
@@ -38,12 +38,6 @@ interface NormalizedZhihuPayload {
   partial: boolean;
 }
 
-const MAX_ANSWERS = 20;
-
-function asStr(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 function asNum(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -78,10 +72,10 @@ function parseZhihuRoute(url: URL): ParsedZhihuRoute | null {
 }
 
 function cleanBody(contentHtml: unknown, excerpt: unknown): string {
-  const html = asStr(contentHtml);
+  const html = asString(contentHtml);
   const fromHtml = html ? htmlToCleanText(html) : "";
   if (fromHtml) return fromHtml;
-  const rawExcerpt = asStr(excerpt);
+  const rawExcerpt = asString(excerpt);
   return rawExcerpt ? htmlToCleanText(rawExcerpt) : "";
 }
 
@@ -125,7 +119,7 @@ function parseAnswerRecord(raw: Record<string, unknown>): ZhihuAnswerData | null
 function dedupeAndOrderAnswers(
   rawList: ZhihuAnswerData[],
   route: Extract<ParsedZhihuRoute, { kind: "question" }>,
-): { answers: ZhihuAnswerData[]; capped: boolean } {
+): ZhihuAnswerData[] {
   const filtered = rawList.filter(a => !a.questionId || a.questionId === route.questionId);
   const sorted = [...filtered].sort((a, b) => {
     if (route.answerId && a.id === route.answerId && b.id !== route.answerId) return -1;
@@ -136,66 +130,27 @@ function dedupeAndOrderAnswers(
   const seenIds = new Set<string>();
   const seenText = new Set<string>();
   const out: ZhihuAnswerData[] = [];
-  let capped = false;
 
   for (const item of sorted) {
     if (item.id && seenIds.has(item.id)) continue;
     const textKey = item.body.replace(/\s+/g, " ").trim().toLowerCase();
     if (seenText.has(textKey)) continue;
-    if (out.length >= MAX_ANSWERS) {
-      capped = true;
-      break;
-    }
     if (item.id) seenIds.add(item.id);
     seenText.add(textKey);
     out.push(item);
   }
-  return { answers: out, capped };
+  return out;
 }
 
 function normalizePayload(probed: unknown, route: ParsedZhihuRoute): NormalizedZhihuPayload | null {
   if (!isRecord(probed)) return null;
 
-  const initialState = isRecord(probed.initialState) ? probed.initialState : null;
-  const entities = isRecord(initialState?.entities) ? initialState.entities : null;
-
-  let question: ZhihuQuestionData | undefined;
-  let article: ZhihuArticleData | undefined;
   const rawAnswers: ZhihuAnswerData[] = [];
-  let partial = probed.answersTruncated === true || probed.scriptTruncated === true;
+  const partial = probed.answersTruncated === true || probed.scriptTruncated === true;
 
-  if (entities) {
-    const qMap = isRecord(entities.questions) ? entities.questions : null;
-    if (qMap && route.kind === "question") {
-      const directQ = qMap[route.questionId];
-      const qRec = (isRecord(directQ) ? directQ : null)
-        ?? Object.values(qMap).find(isRecord)
-        ?? null;
-      if (qRec) question = parseQuestionRecord(qRec);
-    }
-
-    const aMap = isRecord(entities.articles) ? entities.articles : null;
-    if (aMap && route.kind === "article") {
-      const directA = aMap[route.articleId];
-      const aRec = (isRecord(directA) ? directA : null)
-        ?? Object.values(aMap).find(isRecord)
-        ?? null;
-      if (aRec) article = parseArticleRecord(aRec);
-    }
-
-    const ansMap = isRecord(entities.answers) ? entities.answers : null;
-    if (ansMap && route.kind === "question") {
-      for (const val of Object.values(ansMap)) {
-        if (!isRecord(val)) continue;
-        const parsed = parseAnswerRecord(val);
-        if (parsed) rawAnswers.push(parsed);
-      }
-    }
-  }
-
-  if (!question && isRecord(probed.question)) question = parseQuestionRecord(probed.question);
-  if (!article && isRecord(probed.article)) article = parseArticleRecord(probed.article);
-  if (rawAnswers.length === 0 && Array.isArray(probed.answers)) {
+  const question = isRecord(probed.question) ? parseQuestionRecord(probed.question) : undefined;
+  const article = isRecord(probed.article) ? parseArticleRecord(probed.article) : undefined;
+  if (Array.isArray(probed.answers)) {
     for (const item of probed.answers) {
       if (!isRecord(item)) continue;
       const parsed = parseAnswerRecord(item);
@@ -207,10 +162,9 @@ function normalizePayload(probed: unknown, route: ParsedZhihuRoute): NormalizedZ
     return article ? { article, answers: [], partial } : null;
   }
 
-  const ordered = dedupeAndOrderAnswers(rawAnswers, route);
-  if (ordered.capped) partial = true;
-  if (!question?.detail && ordered.answers.length === 0) return null;
-  return { question, answers: ordered.answers, partial };
+  const answers = dedupeAndOrderAnswers(rawAnswers, route);
+  if (!question?.detail && answers.length === 0) return null;
+  return { question, answers, partial };
 }
 
 function formatArticleResult(article: ZhihuArticleData, partial: boolean, fallbackTitle: string): SiteFetchResult {

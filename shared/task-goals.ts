@@ -18,8 +18,6 @@ export interface TaskGoalPlan {
   amendments?: Array<{ at: number; reason: string; removed: string[]; added: string[] }>;
 }
 
-export type TaskGoalDefinition = Pick<TaskGoal, 'id' | 'description' | 'criterion' | 'requirements' | 'kind' | 'materialId' | 'appendSourceUrl'>;
-
 export function isTaskGoalPlan(value: unknown): value is TaskGoalPlan {
   if (!value || typeof value !== 'object') return false;
   const plan = value as TaskGoalPlan;

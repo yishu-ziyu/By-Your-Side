@@ -28,7 +28,7 @@ export async function downloadUrl(params: ToolContract["download_url"]["params"]
   let token: string | undefined;
   try {
     await ensureAttached(downloadTab.id);
-    const arm = await armEventForTab({ tabId: downloadTab.id, type: "download", sessionKey: sessionId, timeoutMs: timeoutMs + 15000 });
+    const arm = await armEventForTab({ tabId: downloadTab.id, type: "download", timeoutMs: timeoutMs + 15000 });
     token = arm.token;
     captureDirectLink(downloadTab.id, token, url.href, params.filename);
     beforeDispatch?.checkNow?.();

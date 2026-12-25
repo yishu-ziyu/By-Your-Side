@@ -1,7 +1,6 @@
 import { confirmAction } from "../shared/confirm-action.js";
 import { sourceExcerpts, receiveSourceExcerpts } from "./answer-sources.js";
 import { createMarginalia } from "./marginalia.js";
-import { installDropzone } from "./dropzone.js";
 import { attachSourceCitations, captureCitationContext, type CitationContext } from "./sonar-citations.js";
 import { attachAnswerSources } from "./answer-sources.js";
 import { factCheckAnswerId, renderFactCheck } from "./fact-check-note.js";
@@ -79,7 +78,7 @@ import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMess
 import { DEFAULT_STEP_VOICE, isStepVoice, parseVoicePersona, STEP_VOICE_STORAGE_KEY, VOICE_PERSONA_STORAGE_KEY, type UserDelivery, type VoiceInputContext } from "../../../shared/voice.js";
 import { normalizeMemoryHostname,} from "../../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
-import { panelLive, shouldFinishRunOnDisconnect } from "../../../shared/control.js";
+import { panelLive } from "../../../shared/control.js";
 import { isWriteTool } from "../../../shared/effect-policy.js";
 import { resultCardCopy } from "./selectors.js";
 import { mountConversationMenu } from "./conversation-menu.js";
@@ -4942,10 +4941,6 @@ function handleServerMessage(raw: string): void {
       keyTests.get(msg.requestId)?.(msg);
       keyTests.delete(msg.requestId);
       break;
-    case "hello_error":
-      addMsg("msg error", msg.error);
-      setStatus("off", "未连接");
-      break;
     case "status":
       setSessionState(msg.sessionId ?? LEAD_SESSION_ID, msg.state);
 
@@ -5164,7 +5159,7 @@ function handleBgMessage(envelope: BgToPanel): void {
   } else if (envelope.state === "connecting") {
     setStatus("retry", "连接中…");
   } else {
-    if (shouldFinishRunOnDisconnect(panelLive(sessionRun.values(), teamView).userHasPage)) {
+    if (!panelLive(sessionRun.values(), teamView).userHasPage) {
       closeBlocks();
       finishRun();
       sessionRun.clear();
@@ -6145,14 +6140,6 @@ takeoverBtn.onclick = () => {
 };
 
 const marginalia = createMarginalia(document.querySelector<HTMLSelectElement>("#marginalia-mode")!, document.getElementById("marginalia-rail")!);
-
-installDropzone(document.getElementById("composer")!, (source, tabId) => {
-  applyPendingAsk({ text: source.text, tabId, title: source.title, url: source.url, element: source });
-  const template = source.kind === "table" ? "请分析此表格，说明关键指标及其依据。" : source.kind === "code" ? "请解释这段代码，并指出值得注意的问题。" : source.kind === "selection" ? "请解释这段内容，并说明依据。" : "请总结这张卡片，并说明重要信息的依据。";
-  inputEl.value = inputEl.value.trim() ? `${inputEl.value}\n${template}` : template;
-  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-  inputEl.focus({ preventScroll: true });
-}, () => ({ ready: currentDraftReady && hasConversation(), scope: selectedConversationId, revision: draftRevision }));
 
 armBootDecisionTimeout();
 

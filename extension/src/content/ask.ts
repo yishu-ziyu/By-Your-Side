@@ -2156,9 +2156,9 @@ installPageAssist();
 
     if (text.length > READING_KIND_SELECTION_LIMIT || judged.has(text) || CONTEXT_ACTIONS.some(action => action.fits(text, 'none'))) return;
     const fast = judgeReadingKindFast(text);
-    if (fast.decided) {
+    if (fast) {
       if (judged.size >= JUDGED_LIMIT) judged.delete(judged.keys().next().value!);
-      judged.set(text, fast.kind);
+      judged.set(text, fast);
       if (snapshot === target && isVisible() && !isCard()) render();
       return;
     }

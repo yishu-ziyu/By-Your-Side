@@ -138,7 +138,7 @@ const STATUSES = new Set<MemoryStatus>(["active", "replaced", "invalid"]);
 
 type StatusFields = Omit<MemoryEntry, "factId" | "formatVersion">;
 
-function hasStatusFields(value: unknown): value is StatusFields {
+export function hasStatusFields(value: unknown): value is StatusFields {
   if (!isLegacyMemoryEntry(value)) return false;
   const entry = value as StatusFields;
 
@@ -176,10 +176,6 @@ export function withNotOnHost<T extends { notOnHosts?: string[] }>(item: T, host
 
 export function isMemoryEntry(value: unknown): value is MemoryEntry {
   return hasStatusFields(value) && "formatVersion" in value && value.formatVersion === MEMORY_FORMAT_VERSION && "factId" in value && validMemoryId(value.factId);
-}
-
-export function hasMemoryDisplayFields(value: unknown): value is StatusFields {
-  return hasStatusFields(value);
 }
 
 export function isFormat2MemoryEntry(value: unknown): value is Format2MemoryEntry {

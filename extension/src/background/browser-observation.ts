@@ -1,28 +1,11 @@
 import { clickableRoles, type BrowserObservation, type BrowserControl, type BrowserActionGuard } from '../../../shared/browser-decision.js';
 import { browserContextChange } from '../../../shared/browser-decision-context.js';
-import type { AxNodeLite } from './axtree.js';
+import { propValue, type AxNodeLite } from './axtree.js';
 import { sendCommand } from './debugger.js';
 import { readCurrentDocument } from './exec/page-readiness.js';
 import { locateVoiceGridLink, type VoiceGridLink } from './voice-grid.js';
 
 const allowedRoles = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'textbox', 'searchbox', 'combobox', 'spinbutton']);
-
-type ControlProperty = string | boolean | number;
-
-function propValue(n: AxNodeLite, name: string): ControlProperty | undefined {
-  const props = n.properties;
-
-  if (!props) return undefined;
-
-  for (let i = 0; i < props.length; i++) {
-    if (props[i]!.name === name) {
-      const raw = props[i]!.value?.value;
-      return typeof raw === 'string' || typeof raw === 'boolean' || typeof raw === 'number' ? raw : undefined;
-    }
-  }
-
-  return undefined;
-}
 
 function focusableGeneric(n: AxNodeLite, textName: (n: AxNodeLite) => string): boolean {
   if ((n.role?.value ?? '') !== 'generic') return false;
@@ -543,10 +526,6 @@ class BrowserObservationRegistry {
     const collected = extras?.collectedControls ? structuredClone(extras.collectedControls) : structuredClone(page.controls);
     const collectedTabs = extras?.collectedTabs ? structuredClone(extras.collectedTabs) : structuredClone(page.tabs ?? []);
 
-    if (collected.length > MAX_COLLECTED_CONTROLS) {
-      throw new Error('DECISION_UNSUPPORTED: 采集控件超出宿主登记上限。');
-    }
-
     const value: BrowserObservation = {
       ...page,
       id: crypto.randomUUID(),
@@ -562,9 +541,6 @@ class BrowserObservationRegistry {
     this.pages.set(key, { member, page: structuredClone(value), collected, collectedTabs, generation, voiceGridLink: extras?.voiceGridLink });
 
     return value;
-  }
-  peekCollected(member: string, tabId: number): BrowserControl[] | undefined {
-    return this.pages.get(`${member}:${tabId}`)?.collected.map(c => ({ ...c }));
   }
   readActive(member: string, tabId: number): {
     page: BrowserObservation;

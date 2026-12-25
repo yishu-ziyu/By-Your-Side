@@ -1,6 +1,5 @@
 import {
   PROTOCOL_VERSION,
-  STORAGE_SCHEMA_VERSION,
   parseServerMessage,
   parseClientMessage,
   type ClientMessage,
@@ -25,8 +24,8 @@ export interface UplinkHandlers {
 
 export class Uplink {
   private readonly handlers: UplinkHandlers;
-  private link: { phase: "idle" | "opening" | "blocked" } | {
-    phase: "handshaking" | "connected" | "rejected"; port: chrome.runtime.Port;
+  private link: { phase: "idle" | "opening" } | {
+    phase: "handshaking" | "connected"; port: chrome.runtime.Port;
   } = { phase: "idle" };
   private get inprocPort(): chrome.runtime.Port | null { return "port" in this.link ? this.link.port : null; }
   private retryAttempt = 0;
@@ -65,7 +64,7 @@ export class Uplink {
     this.wake();
     const deadline = Date.now() + timeoutMs;
 
-    while (!this.inprocPort && this.link.phase !== "blocked" && Date.now() < deadline) {
+    while (!this.inprocPort && Date.now() < deadline) {
       if (this.link.phase === "idle") this.wake();
       await new Promise((done) => setTimeout(done, 50));
     }
@@ -121,8 +120,6 @@ export class Uplink {
       this.retryAttempt = 0;
       this.link = { phase: "connected", port };
       this.handlers.onConnState("connected", "inproc", msg.model);
-    } else if (msg.type === "hello_error") {
-      this.link = { phase: "rejected", port };
     }
 
     this.handlers.onServerMessage(msg);
@@ -135,18 +132,7 @@ export class Uplink {
   }
 
   private handleDisconnect(detail: string | undefined): void {
-    const wasTransport = this.inprocPort ? "inproc" : undefined;
-    const rejected = this.link.phase === "rejected";
     this.teardown();
-
-    if (rejected) {
-      this.link = { phase: "blocked" };
-      this.clearReconnectTimer();
-      this.handlers.onConnState("disconnected", wasTransport ?? undefined, detail ?? "助手没有接受连接");
-
-      return;
-    }
-
     this.handlers.onConnState("connecting", undefined, detail);
     const delay = Math.min(15_000, 1000 * 2 ** this.retryAttempt);
     this.retryAttempt += 1;
@@ -232,7 +218,7 @@ export class Uplink {
     await this.pushVoiceKey();
     performance.measure("sideagent.startup.settings", { start: settingsStarted });
     if (this.inprocPort !== port) return;
-    port.postMessage({ type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION, extensionVersion: "0.2.0", storageSchema: STORAGE_SCHEMA_VERSION });
+    port.postMessage({ type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION });
     void this.refreshCatalogs();
   }
 

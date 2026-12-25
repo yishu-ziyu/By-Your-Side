@@ -52,14 +52,7 @@ export class VoiceRelay {
         return;
       }
 
-      let message: ClientMessage | null;
-
-      try {
-        message = parseClientMessage(JSON.stringify(raw.msg));
-      }
-      catch {
-        return;
-      }
+      const message = parseClientMessage(raw.msg);
 
       if (!message || message.type !== "voice" || !message.conversationId) {
         return;

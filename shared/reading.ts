@@ -8,7 +8,6 @@ export function isReadingTranslation(question: string): boolean {
   return ['翻译', '翻译一下', '翻译这段', '翻译这段文字', 'translate', 'translate this'].includes(command);
 }
 
-
 export const READING_CONTEXT_LIMIT = 3000;
 
 export const READING_ANSWER_LIMIT = 12000;
@@ -141,14 +140,13 @@ export function isReadingEvent(v: ReadingEvent): boolean {
 }
 
 export function readingContext(transcript: ReadingTranscript, preserveHistory = false): string {
-  const depth = transcript.depth === 'deep' ? 'deep' : transcript.depth === 'fast' ? 'fast' : undefined;
   let source = transcript.source;
   const conversation = transcript.turns.map(({question, answer, state, spoken, source: next, agent}, index) => {
     if (next) source = {...source, ...next, truncated: next.truncated ?? false};
     return {...(next || index === 0 ? {source: source.text, surrounding: source.surrounding} : {}), question, answer, state, ...(spoken ? {spoken} : {}), ...(agent ? {agent} : {})};
   });
   const translating = isReadingTranslation(transcript.turns.at(-1)?.question ?? '');
-  return JSON.stringify({ ...(depth ? { depth } : {}), source, conversation: translating && !preserveHistory ? conversation.slice(-1) : conversation });
+  return JSON.stringify({ ...(transcript.depth ? { depth: transcript.depth } : {}), source, conversation: translating && !preserveHistory ? conversation.slice(-1) : conversation });
 }
 
 export function readingHandoffContext(transcript: ReadingTranscript): string {
