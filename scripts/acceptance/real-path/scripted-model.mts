@@ -102,8 +102,8 @@ async function body(req: IncomingMessage): Promise<string> {
 
 export type TranslateOptions = { delayMs?: number; textFor?: (source: string) => string };
 
-// WHY: 有的用例收尾后自己 process.exit(0)，会盖掉先设好的退出码，所以在真正退出时再改。
-const failRun = () => { process.once("exit", () => { process.exitCode = 1; }); };
+// WHY: 有的用例收尾后自己 process.exit(0)，会盖掉先设好的退出码，所以真正退出时再改一次；要排在运行台账前面，台账才记得到失败。
+const failRun = () => { process.exitCode = 1; process.prependOnceListener("exit", () => { process.exitCode = 1; }); };
 
 export async function startScriptedModel(rules: Rule[], translate?: TranslateOptions, inspect?: (payload: { messages?: ChatMessage[]; stream?: boolean; tools?: unknown[] }) => void | Promise<void>) {
   const origin = Date.now();

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { judgeNudge } from "./nudge.js";
 import { runBrowserProgram } from "./browser-program.js";
 import { ToolRpc } from "./rpc.js";
+import { loadBundled } from "../../scripts/checks/bundled.js";
 import { fixtureModel, scriptedHost } from "../../scripts/acceptance/fixtures/agent-session.js";
 
 test("小程序不带原因地停下：说清是程序自己停的，不报成网页或工具出错", async () => {
@@ -19,6 +20,8 @@ test("关掉翻译后：不再教模型提议翻译，提了也不显示", async
   assert.doesNotMatch(seen[0]!, /\[翻译\]/);
   assert.ok(await judgeNudge(scriptedHost([offer]), fixtureModel, context, { canTranslate: true }));
   assert.equal(await judgeNudge(scriptedHost([{ ...offer, actionLabel: "转成" }]), fixtureModel, context, { canTranslate: false }), null);
+  assert.equal(await judgeNudge(scriptedHost([{ ...offer, actionLabel: "转成", prompt: "把《A long article》全文转成中文 https://a.example/" }]), fixtureModel, context, { canTranslate: false }), null);
+  assert.ok(await judgeNudge(scriptedHost([{ ...offer, actionLabel: "总结", prompt: "总结《A long article 中文版使用指南》的要点 https://a.example/" }]), fixtureModel, context, { canTranslate: false }));
   assert.ok(await judgeNudge(scriptedHost([{ ...offer, actionLabel: "编译", prompt: "编译《A long article》里的示例 https://a.example/" }]), fixtureModel, context, { canTranslate: false }));
 });
 
@@ -41,4 +44,22 @@ test("等用户确认之后仍没结果：报的是真正等了多久；用户�
   const answered = await run([true, false])();
   assert.equal(await answered(60_000), "");
   assert.match(await answered(31_000), /after 90000ms/);
+});
+
+test("没读到的补充：确认撤掉了才让用户重发；没撤掉就说先别重发", async () => {
+  const { BrowserAgentSession } = await loadBundled<typeof import("./session.js")>("agent/src/session.ts");
+  const told = async (reason: string, withdrawn: boolean) => {
+    const said: string[] = [];
+    const session = Object.assign(Object.create(BrowserAgentSession.prototype), {
+      pendingCorrections: [{ id: "1", input: "改成八折", text: "改成八折" }], runTrace: { record() {} }, handbackDelivery: null,
+      session: { clearQueue: () => ({ steering: [], followUp: [], withdrawn: Promise.resolve(withdrawn) }) }, callbacks: { emit: (event: { message: string }) => said.push(event.message) },
+    });
+    session.abandonUnconsumedCorrections(reason);
+    assert.deepEqual(said, [], "还不知道撤没撤掉时先不说");
+    await new Promise((done) => setImmediate(done));
+    return said.join();
+  };
+  for (const reason of ["ended", "stopped"]) assert.match(await told(reason, true), /改成八折.*请重新发送/);
+  assert.match(await told("stopped", false), /先别重新发送/);
+  assert.match(await told("ended", false), /不用重发/);
 });

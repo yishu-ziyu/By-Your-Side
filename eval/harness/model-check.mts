@@ -20,7 +20,7 @@ for (const full of process.argv.slice(2)) {
     secrets = secretsOf(credential);
     const reply = await rt.completeSimple(r.model, { messages: [{ role: "user", content: "Reply with exactly: OK", timestamp: startedAt }] }, { apiKey: credential.key ?? credential.access, maxTokens: 800 });
     const text = reply.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-    const failed = reply.stopReason !== "stop" || !/\bOK\b/i.test(text);
+    const failed = reply.stopReason !== "stop" || !/^\W*OK\W*$/i.test(text);
 
     if (failed) bad++;
     console.log(full, `api=${r.model.api}`, failed ? "FAIL" : "OK", JSON.stringify(text.slice(0, 40)), `${Date.now() - startedAt}ms`, failed ? `${reply.stopReason} ${clean(reply.errorMessage ?? "")}` : "");

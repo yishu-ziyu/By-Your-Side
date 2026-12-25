@@ -86,11 +86,11 @@ export async function finishCase({ artifacts, error, rp, model, site, result, pr
   result: Record<string, unknown>;
   printed?: Record<string, unknown>;
 }): Promise<void> {
-  const status = error ? "FAIL" : "PASS";
+  await model.close();
+  const status = error || process.exitCode ? "FAIL" : "PASS";
   await writeFile(join(artifacts, "result.json"), JSON.stringify({ status, ...result, error }, null, 2));
   await rp.close();
   await rp.remove();
-  await model.close();
   site.closeAllConnections();
   site.close();
   console.log(JSON.stringify({ status, artifacts, ...printed, error: error?.split("\n")[0] ?? null }, null, 2));

@@ -37,6 +37,8 @@ function payload(context: NudgeContext, memories: readonly NudgeMemory[]): strin
   return JSON.stringify({ page, confirmedMethods: memories.map(memory => ({ ...memory, text: redactCredentialText(memory.text) })), recent: context.recent.map(r => ({ ...r, excerpt: redactCredentialText(r.excerpt) })) });
 }
 
+const OFFERS_TRANSLATION = /(?<!编)译|翻成|(?:转|换|改写)(?:成|为)[^，。]{0,4}[中英日韩法德俄]文|中文版/; // WHY: hardcode-ok 判断建议是不是翻译，不是用户原句
+
 export type NudgeVerdict =
   | { verdict: "offer"; actionLabel: string; sentence: string; party?: string; evidence: string; memoryId?: string }
   | { verdict: "no_offer" }
@@ -56,7 +58,7 @@ export function judgeNudge(host: SideCallHost, model: Model<Api>, context: Nudge
     parse: text => {
       const reply = parseJsonReply(text, isRecord);
       const accepted = acceptNudgeReply(reply, context, memories);
-      const nudge = accepted && !canTranslate && /(?<!编)译|翻成|中文版/.test(`${accepted.actionLabel} ${accepted.prompt}`) ? null : accepted; // WHY: hardcode-ok the offered task's own words decide whether it is the switched-off feature.
+      const nudge = accepted && !canTranslate && OFFERS_TRANSLATION.test(`${accepted.actionLabel} ${accepted.prompt.replace(/《[^》]*》|「[^」]*」|“[^”]*”/g, "")}`) ? null : accepted; // WHY: hardcode-ok the offered task's own words decide whether it is the switched-off feature.
 
       onVerdict?.(nudge ? { verdict: "offer", actionLabel: nudge.actionLabel, sentence: nudge.sentence, ...(nudge.party ? { party: nudge.party } : {}), evidence: nudge.evidence[0]!.text, ...(nudge.preparation ? { memoryId: nudge.preparation.memory.id } : {}) }
         : "offer" in reply && reply.offer === true ? { verdict: "rejected", reply: text.slice(0, 400) } : { verdict: "no_offer" });

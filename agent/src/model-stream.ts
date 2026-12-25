@@ -23,7 +23,6 @@ export interface AgentLoopOptions {
   retry?: { maxRetries: number; baseDelayMs: number };
   firstEventTimeoutMs?: number;
   onHookError?: (event: string, message: string) => void;
-  onQueueStuck?: () => void;
   onModelRequest?: (request: ModelRequestObservation) => void;
   onModelResponse?: (status: number) => void;
   onModelHedge?: (record: ModelHedgeRecord) => void;

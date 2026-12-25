@@ -300,7 +300,7 @@ describe("check-repo-hygiene: paths, sim seeds, background Request cloning, mani
 
     const hidden = checkSimDeterminism("agent/src/flaky.sim.ts", 'const q = /["\'`]/g;\nconst id = `x-${Math.random()}-${{ a: 1 }.a}`;\nconst note = `Math.random() in ${"text"} only`;\nconst half = a / 2; const r = Math.random() / 2;\n');
     assert.deepEqual(hidden.map(line => Number(/:(\d+):/.exec(line)?.[1])), [2, 4]);
-    const slashes = checkSimDeterminism("agent/src/flaky.sim.ts", 'if (ok) /["]/.test(s); Math.random();\nif (ok) /["]/.test(s); say("Math.random()");\ni++ / Math.random() / 2;\n');
+    const slashes = checkSimDeterminism("agent/src/flaky.sim.ts", 'if (ok(s.trim())) /["]/.test(s); Math.random();\nif (ok) /["]/.test(s); say("Math.random()");\ni++ / Math.random() / 2;\n');
     assert.deepEqual(slashes.map(line => Number(/:(\d+):/.exec(line)?.[1])), [1, 3]);
     assert.equal(checkInsecurePageApis("extension/src/content/a.ts", "const id = `x-${crypto.randomUUID()}`;\n").length, 1);
 
