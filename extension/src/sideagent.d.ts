@@ -10,7 +10,7 @@ interface SideAgentDomOps {
   readField: typeof import("./shared/field-read-in-page.js").readFieldInPage;
   resolve(target: string): Element | null;
   rectOf(target: string): SideAgentRect;
-  confirmForClick(target: string, fragmentKey?: string | null): SideAgentRect & { hitPoint?: [number, number]; fragmentHref?: string };
+  confirmForClick(target: string, fragmentKey?: string | null): import("./shared/aim.js").AimedRect;
   hitTestAt(target: string, x: number, y: number, fragmentKey?: string | null, href?: string | null): { hit: true };
   rememberPoint(x: number, y: number): { remembered: true; tag: string };
   confirmPoint(x: number, y: number): { same: true };

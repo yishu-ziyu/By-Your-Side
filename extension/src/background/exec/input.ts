@@ -1,4 +1,4 @@
-import { linkOwnsPoint, wrappedLinkPoint } from "../../shared/wrapped-link.js";
+import { AIM_JS, STILL_AIMED_JS, type AimedRect } from "../../shared/aim.js";
 import { recordCircled } from "../located-names.js";
 import { activeTargetTabs } from "../target-window.js";
 import { OVERLAY_ATTR } from "../../shared/overlay.js";
@@ -1277,89 +1277,6 @@ async function locatePointerTarget(
   return { point, targetRect };
 }
 
-const TARGET_OWNS_HIT_JS = `function ownsUpward(el, hit) {
-  if (!el || !hit) return false;
-  if (el === hit) return true;
-  if (el.contains && el.contains(hit)) return true;
-  var n = hit;
-  var seen = [];
-  while (n) {
-    if (n === el) return true;
-    if (seen.indexOf(n) >= 0) break;
-    seen.push(n);
-    var root = n.getRootNode && n.getRootNode();
-    if (root && root.host && root.host !== n) { n = root.host; continue; }
-    n = n.parentElement;
-  }
-  return false;
-}
-function targetOwnsHit(el, top, x, y) {
-  if (ownsUpward(el, top)) return true;
-  var node = el;
-  var seen = [];
-  while (node) {
-    if (seen.indexOf(node) >= 0) break;
-    seen.push(node);
-    var root = node.getRootNode && node.getRootNode();
-    var host = root && root.host;
-    if (host && root && typeof root.elementFromPoint === "function") {
-      if (top === host) {
-        var inner = root.elementFromPoint(x, y);
-        if (!inner || inner === top) return false;
-        if (ownsUpward(el, inner)) return true;
-        return targetOwnsHit(el, inner, x, y);
-      }
-      node = host;
-      continue;
-    }
-    node = node.parentElement;
-  }
-  return false;
-}
-function assertUsable(el) {
-  var control = el.closest("button,input,select,textarea,option,optgroup");
-  if ((control && control.matches(":disabled")) || el.closest('[inert],[aria-disabled="true"]')) throw new Error("目标不可用（disabled），操作未执行。点了也不会有反应：先满足页面的条件（例如填完必填项）再点，或换别的目标。");
-  if (el.checkVisibility && !el.checkVisibility({ checkVisibilityCSS: true })) throw new Error("目标不可见，操作未执行。请重新 snapshot 确认当前目标。");
-}`;
-
-type FragmentProof = { href: string; backendNodeId: number } | { href: string; key: string };
-type ConfirmedPoint = { point: [number, number]; targetRect: DomRect; fragment?: FragmentProof };
-
-const CONFIRM_CLICK_JS = `function(allowFragment) {
-  ${TARGET_OWNS_HIT_JS}
-  const el = this && this.nodeType === 3 ? this.parentElement : this;
-  if (!el || !el.isConnected) throw new Error("ref 已失效，操作未执行。请重新 snapshot，在当前页面确认目标并使用新的 ref；不要继续重试旧 ref。");
-  assertUsable(el);
-  if (typeof el.scrollIntoViewIfNeeded === "function") el.scrollIntoViewIfNeeded({ block: "center", inline: "center" });
-  else el.scrollIntoView({ block: "center", inline: "center" });
-  const r = el.getBoundingClientRect();
-  if (r.width === 0 && r.height === 0) throw new Error("元素不可见（零尺寸）");
-  const hitPoint = allowFragment ? (${wrappedLinkPoint.toString()})(el) : undefined;
-  const x = hitPoint ? hitPoint[0] : r.x + r.width / 2;
-  const y = hitPoint ? hitPoint[1] : r.y + r.height / 2;
-  const top = document.elementFromPoint(x, y);
-  if (!top) throw new Error("目标处没有可命中的元素，操作未执行。请重新 snapshot 确认当前目标。");
-  if (!targetOwnsHit(el, top, x, y)) {
-    throw new Error("目标被其他元素覆盖，操作未执行。请重新 snapshot 确认当前可点击目标，不要点击原坐标处的其他对象。");
-  }
-  if (hitPoint && !(${linkOwnsPoint.toString()})(el, x, y, el.href)) throw new Error("链接片段被覆盖，操作未执行。");
-  return { x: r.x, y: r.y, width: r.width, height: r.height, hitPoint, fragmentHref: hitPoint ? el.href : undefined };
-}`;
-
-const HIT_TEST_AT_JS = `function(x, y, href) {
-  ${TARGET_OWNS_HIT_JS}
-  const el = this && this.nodeType === 3 ? this.parentElement : this;
-  if (!el || !el.isConnected) throw new Error("ref 已失效，操作未执行。请重新 snapshot，在当前页面确认目标并使用新的 ref；不要继续重试旧 ref。");
-  assertUsable(el);
-  const top = document.elementFromPoint(x, y);
-  if (!top) throw new Error("目标处没有可命中的元素，操作未执行。请重新 snapshot 确认当前目标。");
-  if (!targetOwnsHit(el, top, x, y)) {
-    throw new Error("目标被其他元素覆盖，操作未执行。请重新 snapshot 确认当前可点击目标，不要点击原坐标处的其他对象。");
-  }
-  if (href && !(${linkOwnsPoint.toString()})(el, x, y, href)) throw new Error("链接命中目标已变化，操作未执行。");
-  return true;
-}`;
-
 function isPrePressTargetError(e: unknown): boolean {
   if (e && typeof e === "object" && ("prePressRefused" in e || "heldReason" in e)) return true;
 
@@ -1419,6 +1336,9 @@ async function explainRefusal(tabId: number, backendNodeId: number, error: unkno
   }
 }
 
+type FragmentProof = { href: string; backendNodeId: number } | { href: string; key: string };
+type ConfirmedPoint = { point: [number, number]; targetRect: AimedRect; fragment?: FragmentProof };
+
 async function confirmPointerTarget(
   tabId: number,
   target: string,
@@ -1444,7 +1364,7 @@ async function checkPointerTarget(
 
   if (backendNodeId !== undefined) {
     try {
-      const rect = await readOnBackendNode<(DomRect & {hitPoint?: [number, number]; fragmentHref?: string}) | undefined>(tabId, backendNodeId, CONFIRM_CLICK_JS, [!!fragment], undefined, undefined, readGuard);
+      const rect = await readOnBackendNode<AimedRect | undefined>(tabId, backendNodeId, AIM_JS, [!!fragment], undefined, undefined, readGuard);
 
       if (!rect || typeof rect.x !== "number") throw Object.assign(notExecuted(new Error("无法确认目标位置")), { staleNode: true as const });
 
@@ -1470,7 +1390,7 @@ async function checkPointerTarget(
 
   const res = await readDom(
     tabId,
-    (t: string, key: string | null): { ok: true; rect: DomRect & {hitPoint?: [number, number]; fragmentHref?: string} } | { ok: false; error: string } => {
+    (t: string, key: string | null): { ok: true; rect: AimedRect } | { ok: false; error: string } => {
       const dom = window.__sideagent?.dom;
 
       if (!dom) return { ok: false, error: "domops 未注入" };
@@ -1510,7 +1430,7 @@ async function hitTestPointerTarget(tabId: number, target: string, x: number, y:
   }
   if (backendNodeId !== undefined) {
     try {
-      await readOnBackendNode<boolean>(tabId, backendNodeId, HIT_TEST_AT_JS, [x, y, fragment?.href ?? null]);
+      await readOnBackendNode<boolean>(tabId, backendNodeId, STILL_AIMED_JS, [x, y, fragment?.href ?? null]);
 
       return;
     } catch (e) {
