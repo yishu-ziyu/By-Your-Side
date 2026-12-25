@@ -181,7 +181,7 @@ export class ConversationManager {
     const entry = this.entries.get(id);
     if (!entry || !entry.summary.unread) return;
     entry.summary.unread = false;
-    this.store?.save(this.list());
+    this.saveCatalog();
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
   }
 
@@ -192,7 +192,7 @@ export class ConversationManager {
     entry.summary.title = clean;
     entry.summary.isUntitled = false;
     entry.summary.updatedAt = Date.now();
-    this.store?.save(this.list());
+    this.saveCatalog();
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
     return { ...entry.summary };
   }
@@ -410,20 +410,45 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
       changed:job=>{ const receipt=structuredClone(job.receipt); void this.taskQueue.persisted().then(()=>this.emitReceipt(receipt),()=>this.emitReceipt({...receipt,status:'unknown',message:'任务状态未能保存，请核对已有结果；不会自动重做。'})); },
     });}
 
-  async ensureDefault(): Promise<ConversationEntry> {
-    const summaries = this.store?.load() ?? [];
-    for (let at = 0; at < summaries.length; at += 4) {
-      await Promise.all(summaries.slice(at, at + 4).map(async summary => {
-        const restoring = !this.entries.has(summary.id) && !this.pending.has(summary.id);
-        const entry = await this.create(summary.id, summary.title, summary);
-        const reading = restoring ? this.store?.readingFor?.(summary.id) : undefined;
+  // WHY: a saved conversation that would not open stays in the saved list, and is opened again when the user goes back to it.
+  private readonly unopened = new Map<string, ConversationSummary>();
 
-        if (reading) await entry.runtime.session.importReading(reading);
-      }));
+  async ensureDefault(): Promise<ConversationEntry> {
+    const generation = this.clearGeneration;
+    const summaries = this.store?.load() ?? [];
+    for (const summary of summaries) if (!this.entries.has(summary.id)) this.unopened.set(summary.id, summary);
+
+    for (let at = 0; at < summaries.length; at += 4) {
+      await Promise.all(summaries.slice(at, at + 4).map(summary => this.reopen(summary).catch((error: unknown) => {
+        console.error("[conversation] could not open a saved conversation", error);
+      })));
+      if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
     }
 
-    return this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
+    const own = this.unopened.get(DEFAULT_CONVERSATION_ID);
+
+    return own ? this.reopen(own) : this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
   }
+
+  private async reopen(summary: ConversationSummary): Promise<ConversationEntry> {
+    const restoring = !this.entries.has(summary.id) && !this.pending.has(summary.id);
+    const entry = await this.create(summary.id, summary.title, summary);
+    const reading = restoring ? this.store?.readingFor?.(summary.id) : undefined;
+
+    if (reading) await entry.runtime.session.importReading(reading);
+
+    return entry;
+  }
+
+  private async openEntry(id: string): Promise<ConversationEntry | undefined> {
+    if (id === DEFAULT_CONVERSATION_ID) return this.ensureDefault();
+    const summary = this.unopened.get(id);
+
+    return summary && this.reopen(summary).catch(() => { throw new Error("这个会话暂时打不开，内容没有丢。请稍后再试，或点右上角「＋」先用新会话。"); });
+  }
+
+  catalog(): ConversationSummary[] { return [...this.list(), ...[...this.unopened.values()].map(summary => ({ ...summary }))]; }
+  private saveCatalog(): void { this.store?.save(this.catalog()); }
   get(id: string): ConversationEntry | undefined { return this.entries.get(id); }
 
   private warmedAt = new Map<string, number>();
@@ -1281,7 +1306,7 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
       if(!title||!entry||!progress||progress.snapshot().runId!==runId||entry.summary.title===title)return;
       entry.summary.title=title;
       entry.summary.isUntitled=false;
-      this.store?.save(this.list());
+      this.saveCatalog();
       this.emit({type:'conversation_updated',conversationId:id,conversation:{...entry.summary}});
     }).catch(()=>{}).finally(()=>{
       const latest=this.taskNames.get(id),progress=this.progress.get(id);
@@ -1456,7 +1481,7 @@ return;}
     if(snapshot.state==='interrupted')entry.summary.checkpoint='interrupted';
     else delete entry.summary.checkpoint;
     entry.summary.updatedAt = Date.now();
-    this.store?.save(this.list());
+    this.saveCatalog();
     this.emit({ type: "conversation_updated", conversationId, conversation: { ...entry.summary } });
   }
   private async quickVoiceAction(id:string,text:string,action:DirectAction,route:VoiceRouteContext,signal:AbortSignal,stillCurrent:()=>boolean):Promise<VoiceRouteResult> {
@@ -2190,7 +2215,7 @@ return receipt;
 
       if (noteSummary(summary, message)) this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
 
-      if (message.type === "status" || message.type === "model_info") this.store?.save(this.list());
+      if (message.type === "status" || message.type === "model_info") this.saveCatalog();
     };
     this.messagePumps.set(id, pump);
     const promise = this.factory(id, pump, summary).then(async (runtime) => {
@@ -2271,12 +2296,13 @@ return receipt;
       runtime.session.bindVoiceTurnGate?.(this.voiceTurns);
       runtime.session.bindConversationContext?.(() => this.getTaskProgress(id));
       runtime.session.bindVisitedUrls?.(() => this.progress.get(id)?.visitedUrls() ?? []);
-      const savedTask = await this.taskRecords.findExecution(id,progress.snapshot().runId ?? null);
+      const savedTask = await this.taskRecords.findExecution(id,progress.snapshot().runId ?? null).catch((error: unknown) => { runtime.dispose(); throw error; });
       if (this.isInvalidCreation(generation)) {
         this.disposeStaleRuntime(runtime);
         throw new Error("CONVERSATION_CLEARED");
       }
       this.entries.set(id, entry);
+      this.unopened.delete(id);
       if (savedTask) this.controlVersions.set(id,Math.max(this.controlVersions.get(id) ?? 0,savedTask.controlVersion));
       restoredInterrupted = reconcileCancelledRestore(savedTask?.state, progress, summary, snapshot => runtime.session.persistTaskResults?.(snapshot), restoredInterrupted);
       const observer = new TaskContinuationObserver({
@@ -2303,7 +2329,7 @@ return receipt;
       };
       runtime.onWaitForCondition?.(input => observer.register(input));
       if (shouldRestoreContinuation(restoredResults, savedTask?.state)) void observer.restore().catch(error => console.error('[continuation] restore stopped', error));
-      this.store?.save(this.list());
+      this.saveCatalog();
       if (this.pending.get(id) === promise) this.pending.delete(id);
 
       if (summary.checkpoint === 'unavailable') {
@@ -2317,7 +2343,7 @@ return receipt;
       }
 
       return entry;
-    }, (error: unknown) => { if (this.pending.get(id) === promise) this.pending.delete(id); throw error; });
+    }).catch((error: unknown) => { if (this.pending.get(id) === promise) this.pending.delete(id); throw error; });
 
     this.pending.set(id, promise);
 
@@ -2345,7 +2371,7 @@ return receipt;
     const id = normalizeConversationId((message as { conversationId?: string }).conversationId);
     if (await this.handlePreEntryMessage(id, message)) return;
 
-    const entry = this.entries.get(id) ?? (id === DEFAULT_CONVERSATION_ID ? await this.ensureDefault() : undefined);
+    const entry = this.entries.get(id) ?? await this.openEntry(id);
     if (!entry) throw new Error(`CONVERSATION_NOT_FOUND: ${id}`);
 
     if (entry.summary.checkpoint === 'unavailable' && message.type !== 'task_action' && message.type !== 'task_receipt_query' && message.type !== 'task_view_query') {
@@ -2508,7 +2534,7 @@ return receipt;
     }
 
     if (message.type === "conversation_list") {
-      this.emit({ type: "conversation_list", requestId: message.requestId, conversations: this.list() });
+      this.emit({ type: "conversation_list", requestId: message.requestId, conversations: this.catalog() });
       this.replayState(this.emit);
 
       return true;
@@ -2531,7 +2557,7 @@ return receipt;
           const progress = this.progress.get(message.conversationId)!;
           progress.replaceTurns(message.turns);
           await entry.runtime.session.persistTaskResults(progress.snapshot());
-          this.emit({ type: "conversations_cleared", requestId: message.requestId, ok: true, conversations: this.list() });
+          this.emit({ type: "conversations_cleared", requestId: message.requestId, ok: true, conversations: this.catalog() });
           return true;
         }
         const conversations = await this.clearAll();
@@ -2542,7 +2568,7 @@ return receipt;
           type: "conversations_cleared",
           requestId: message.requestId,
           ok: false,
-          conversations: this.list(),
+          conversations: this.catalog(),
           error: error instanceof Error ? error.message : String(error),
         });
       } finally {
@@ -2576,7 +2602,7 @@ return receipt;
       }
       if (progress.snapshot().runId !== cancelled.runId) return;
     }
-    this.store?.save(this.list());
+    this.saveCatalog();
     this.emit({ type: 'conversation_updated', conversationId: id, conversation: { ...entry.summary } });
   }
 
@@ -3076,7 +3102,7 @@ return;
 
     if (message.type === "user_message") {
       entry.summary.updatedAt = Date.now();
-      this.store?.save(this.list());
+      this.saveCatalog();
       this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
     }
   }
@@ -3093,7 +3119,7 @@ return;
         const requestId=`restart-${randomUUID()}`;
         this.progress.get(id)?.recordUserTurn(message.text,requestId);
         entry.summary.updatedAt=Date.now();
-        this.store?.save(this.list());
+        this.saveCatalog();
         await this.dispatchTaskAction({requestId,conversationId:id,source:'text',action:'resume',expectedRunId:checkpoint.runId??null,expectedControlVersion:this.controlVersions.get(id)??0,text:message.text,context:message.context,attachments:message.attachments});
 
         return true;
@@ -3304,6 +3330,7 @@ return;
     this.pendingTextFollowUps.clearAll();
     this.drainingFollowUps.clear();
     this.entries.clear();
+    this.unopened.clear();
     this.progress.clear();
     this.pendingStarts.clear();
     this.merging.clear();

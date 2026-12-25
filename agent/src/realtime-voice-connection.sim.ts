@@ -17,7 +17,6 @@ function setup(t: TestContext) {
     on(event: string, listener: (data: string) => void) { listeners.set(event, listener); },
     send(data: string) { provider.push(JSON.parse(data)); },
     close() {},
-    removeAllListeners() {},
   };
   const connection = new RealtimeVoiceConnection({
     key: 'sim',

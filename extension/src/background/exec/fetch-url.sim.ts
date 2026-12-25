@@ -136,6 +136,34 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
     await assert.rejects(() => fetchUrl({ url: "https://portal.example.net/save", method: "POST", body: "{}" }, { confirmPost: async () => {} }), FetchRefused);
   });
 
+  it("a confirmed POST reaches the site at most once, whatever the site answers", async () => {
+    const body = '{"qty":1}', url = "https://shop.example/orders";
+    for (const place of ["public", "proxy"] as const) for (const answer of ["redirect", "dropped"] as const) for (const approved of [true, false]) {
+      const posts: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const space = (init as { targetAddressSpace?: string } | undefined)?.targetAddressSpace;
+        if (space && space !== place) throw new TypeError("Failed to fetch");
+        if (init?.method !== "POST") return new Response("首页");
+        posts.push(String(input));
+        if (answer === "dropped" || init.redirect === "error") throw new TypeError("Failed to fetch");
+
+        return Object.defineProperties(new Response(null), { status: { value: 0 }, type: { value: "opaqueredirect" } });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => fetchUrl({ url, method: "POST", body }, { confirmPost: async () => {}, isUnverifiedNetworkApproved: () => approved, confirmUnverifiedNetwork: async () => {} }),
+        (error: Error & { executionFact?: string }) => error.executionFact === "unknown" && (answer === "dropped" || /跳转/.test(error.message)),
+      );
+      assert.deepEqual(posts, [url], `${place} ${answer} ${approved}`);
+    }
+  });
+
+  it("a POST to a name that leads home is asked about before anything is submitted", async () => {
+    const calls = network("local");
+    await assert.rejects(() => fetchUrl({ url: "https://nas.example.net/save", method: "POST", body: "{}" }, { confirmPost: async () => {} }), (error: Error & { executionFact?: string }) => error instanceof FetchRefused && error.executionFact === "not_executed");
+    assert.ok(calls.every(call => call.method !== "POST" && call.credentials === "omit"));
+  });
+
   it("requires confirmation for non-search POST and refuses POST redirects", async () => {
     await assert.rejects(
       () => fetchUrl({ url: "https://example.com/api/orders", method: "POST", body: '{"qty":1}' }),
