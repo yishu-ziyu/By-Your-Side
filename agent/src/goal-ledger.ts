@@ -6,6 +6,7 @@ import type { TaskProgressSnapshot } from "../../shared/voice.js";
 import { GOAL_CHECK_BOOKKEEPING_TOOLS, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
 import { localDateOf } from "../../shared/memory.js";
 import { PageTrail } from "./goal-facts.js";
+import { readsBehind } from "./goal-evidence.js";
 import { citationEvidence } from './answer-sources.js';
 import { isHostControlMessageText } from './continue-policy.js';
 import { fetchShown } from './context-fit.js';
@@ -17,6 +18,9 @@ function replyCards(text: string): NonNullable<GoalCheckInput["replyCards"]> {
     .map(card => ({ title: card.title, inputs: card.blocks.flatMap(block => (block.kind === "inputs" ? block.items.map(item => item.label) : [])) }))
     .filter(card => card.inputs.length);
 }
+
+const READS_KEPT = 24;
+const READS_CHECKED = 6;
 
 type Failure = { tool: string; reason: string };
 type GoalRun = {
@@ -84,7 +88,7 @@ export class GoalLedger {
     const all = [...this.observations, { at: Date.now(), tool, text: redactCredentialText(text) }];
     readWords(redactCredentialText(text), this.words);
     const pages = all.filter(item => item.tool.startsWith("page_")).slice(-2);
-    const tools = all.filter(item => !item.tool.startsWith("page_")).slice(-6);
+    const tools = all.filter(item => !item.tool.startsWith("page_")).slice(-READS_KEPT);
     this.observations = all.filter(item => pages.includes(item) || tools.includes(item));
   }
 
@@ -178,6 +182,7 @@ export class GoalLedger {
     const asked = snapshot?.recoveryInput?.requirements?.length ? snapshot.recoveryInput.requirements : [run.goal];
     const earlier = asked.length > this.confirmed.length && this.confirmed.every((text, index) => asked[index] === text) ? this.confirmed.length : 0;
     const goal = asked.slice(earlier);
+    const reads = readsBehind(this.observations.filter(item => !item.tool.startsWith("page_")), run.lastReply, READS_CHECKED);
     return {
       copies: run.copies,
       goal,
@@ -186,7 +191,7 @@ export class GoalLedger {
       goalPage: snapshot?.goalPage ?? null,
       facts: this.trail.facts(asked, snapshot?.goalPage ?? null),
       files: run.files,
-      observations: this.observations.map(item => ({ tool: item.tool, text: item.text, ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
+      observations: this.observations.filter(item => item.tool.startsWith("page_") || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
       readWords: this.words,
       lastReply: replyAsShown(run.lastReply, this.sources),
       replyCards: replyCards(run.lastReply),

@@ -54,10 +54,13 @@ const HIDE_SECRETS = `(() => {
     const { get } = Object.getOwnPropertyDescriptor(kind.prototype, "value");
     Object.defineProperty(kind.prototype, "value", { get() { const value = get.call(this); return value && hidden.has(this) ? "<" + value.length + " chars>" : value; } });
   }
-  return secrets.filter(secret => secret?.length >= ${SHORT_SECRET});
+  const drawn = roots.slice(1).filter(root => root.host).reduce((sum, root) => sum + [...root.children].reduce((length, el) => length + (/^(STYLE|SCRIPT|TEMPLATE)$/.test(el.tagName) ? 0 : el.textContent.trim().length), 0), 0);
+  return { secrets: secrets.filter(secret => secret?.length >= ${SHORT_SECRET}), inComponents: drawn > 300 && drawn > (document.body?.innerText.trim().length ?? 0) };
 })()`;
 
-async function readContext(tabId: number): Promise<{ contextId: number; secrets: string[] }> {
+const IN_COMPONENTS = "Most of this page is drawn inside web components: document.querySelector and innerText do not reach it, so an empty result does not mean the page failed to load. Read it with snapshot or read_element.";
+
+async function readContext(tabId: number): Promise<{ contextId: number; secrets: string[]; inComponents: boolean }> {
   const tree = await sendCommand<{ frameTree?: { frame?: { id?: unknown } } }>(tabId, "Page.getFrameTree", {}, undefined, 5_000);
   const frameId = tree.frameTree?.frame?.id;
   if (typeof frameId !== "string" || !frameId) throw refused("无法确认读取文档。");
@@ -66,9 +69,10 @@ async function readContext(tabId: number): Promise<{ contextId: number; secrets:
   }, undefined, 5_000);
   const contextId = world.executionContextId;
   if (typeof contextId !== "number" || !Number.isInteger(contextId)) throw refused("无法建立隔离只读环境。");
-  const found = await sendCommand<{ result?: { value?: unknown } }>(tabId, "Runtime.evaluate", { expression: `(() => { const secrets = ${HIDE_SECRETS}; ${PLAIN_LOOKUPS}; return secrets; })()`, contextId, returnByValue: true }, undefined, 5_000);
-  if (!Array.isArray(found.result?.value)) throw refused("没能确认页面上哪些内容要保密。");
-  return { contextId, secrets: found.result.value as string[] };
+  const found = await sendCommand<{ result?: { value?: { secrets?: unknown; inComponents?: unknown } } }>(tabId, "Runtime.evaluate", { expression: `(() => { const page = ${HIDE_SECRETS}; ${PLAIN_LOOKUPS}; return page; })()`, contextId, returnByValue: true }, undefined, 5_000);
+  const page = found.result?.value;
+  if (!Array.isArray(page?.secrets)) throw refused("没能确认页面上哪些内容要保密。");
+  return { contextId, secrets: page.secrets as string[], inComponents: page.inComponents === true };
 }
 
 const READ_ONLY_MESSAGE = "JS 只允许读取页面和计算数据；点击、填写、导航和请求请使用对应的专用工具。";
@@ -153,14 +157,14 @@ export async function evaluateJs(
   params: { code: string; tabId?: number },
   sessionId: string = LEAD_SESSION_ID,
   beforeExecute?: (() => Promise<void>) & { checkNow?: () => void },
-): Promise<{ value: unknown }> {
+): Promise<{ value: unknown; note?: string }> {
   const tab = await resolveWorkingTab(params.tabId, sessionId);
   if (tab.id == null) throw refused("工作标签页无效。");
   const tabId = tab.id;
   const major = Number(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1]);
   if (!Number.isInteger(major) || major < 155) throw refused("当前浏览器无法安全执行只读 JS，请升级 Chrome 155 或更新版本；现在可使用 snapshot 和 read_element 读取页面。");
   const code = invokeBareFunction(params.code);
-  const { contextId, secrets } = await readContext(tabId);
+  const { contextId, secrets, inComponents } = await readContext(tabId);
   const objectGroup = `sideagent-read-${crypto.randomUUID()}`;
   try {
     const run = (expression: string) => sendCommand<CdpEvalResult>(tabId, "Runtime.evaluate", {
@@ -178,7 +182,7 @@ export async function evaluateJs(
     // WHY: a function body is what programs often send; nothing in it has run when it is refused for its return.
     const result = first.exceptionDetails?.exception?.description?.startsWith("SyntaxError: Illegal return") ? await run(`(() => {${code}\n})()`) : first;
     if (result.exceptionDetails) throw Object.assign(new Error(readFailure(result.exceptionDetails, secrets)), { executionFact: "not_executed" as const });
-    return { value: await readData(tabId, result.result, secrets) };
+    return { value: await readData(tabId, result.result, secrets), ...(inComponents ? { note: IN_COMPONENTS } : {}) };
   } finally {
     await sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }, undefined, 1_000).catch(error => { console.warn("[readonly-js] releaseObjectGroup failed:", oneLine(error)); });
   }

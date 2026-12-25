@@ -3,7 +3,7 @@ import type { CopyCheck } from "./copied-fields.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { lowestEffort, parseJsonReply, SideCallError, sideJudgment, type SideCallHost, type SideCallRecord } from "./side-judgment.js";
 import { BLOCKED_CAUSES, plainBlockedReason } from "../../shared/user-facing.js";
-import { goalEvidence, GOAL_PAGE_EVIDENCE_CHARS as PAGE_CHARS } from "./goal-evidence.js";
+import { backing, digits, goalEvidence, GOAL_PAGE_EVIDENCE_CHARS as PAGE_CHARS } from "./goal-evidence.js";
 import { csvTotalMismatches } from "./csv-total.js";
 import type { GoalFacts } from "./goal-facts.js";
 import type { CitationEvidence } from './answer-sources.js';
@@ -359,7 +359,7 @@ function goalCheckContent(input: GoalCheckInput): { content: string; notInReads:
   const notInReads = namesNotRead(input);
   let fileBudget = 12_000;
   let observationBudget = 16_000;
-  const query = [...input.goal, input.lastReply, input.verification?.finding.evidence ?? ""].join("\n");
+  const query = [...input.goal, digits(input.lastReply), input.verification?.finding.evidence ?? ""].join("\n");
   const content = JSON.stringify({
     goal: input.goal.map(text => text.slice(0, 600)).slice(-8),
     earlierDone: input.earlierDone?.length ? input.earlierDone.map(text => text.slice(0, 300)).slice(-8) : undefined,
@@ -388,14 +388,24 @@ function goalCheckContent(input: GoalCheckInput): { content: string; notInReads:
     observations: (() => {
       const stale = input.page ? staleReads(input.observations ?? []) : new Set();
       const items = (input.observations ?? []).slice(-8).reverse();
-      const pageShare = new Map(items.filter(item => item.tool.startsWith("page_")).map(item => [item, Math.min(item.text.length, 4_000)]));
-      observationBudget -= [...pageShare.values()].reduce((sum, n) => sum + n, 0);
+      const shares = new Map(items.filter(item => item.tool.startsWith("page_")).map(item => [item, Math.min(item.text.length, 4_000)]));
+      observationBudget -= [...shares.values()].reduce((sum, n) => sum + n, 0);
+
+      const holds = backing(input.lastReply);
+
+      const reads = items.filter(item => !shares.has(item)), behind = reads.filter(item => holds(item.text).length);
+
+      // WHY: shared out shortest first, each getting an even part of what is left, so one long page cannot leave the read that proves the answer with nothing.
+      for (const group of [behind, reads.filter(item => !behind.includes(item))]) {
+        for (const [i, item] of group.sort((a, b) => a.text.length - b.text.length).entries()) {
+          const share = Math.max(0, Math.min(item.text.length, Math.floor(observationBudget / (group.length - i))));
+          shares.set(item, share);
+          observationBudget -= share;
+        }
+      }
 
       return items.map(item => {
-        const share = pageShare.get(item) ?? Math.max(0, Math.min(item.text.length, observationBudget));
-
-        if (!pageShare.has(item)) observationBudget -= share;
-        const text = goalEvidence(item.text, share, query);
+        const text = goalEvidence(item.text, shares.get(item)!, query);
 
         return { tool: item.tool, earlier: item.earlier, stale: stale.has(item) || undefined, text, truncated: text.length < item.text.length || undefined };
       });

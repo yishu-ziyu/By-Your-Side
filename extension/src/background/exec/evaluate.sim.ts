@@ -16,7 +16,7 @@ Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Chrome/158
       if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
       if (method === "Runtime.evaluate" && !params.returnByValue) ran.push(params.expression!);
       if (method === "Runtime.evaluate" && thrown && !params.returnByValue && ran.length < 2) return { result: {}, exceptionDetails: thrown };
-      if (method === "Runtime.evaluate") return { result: params.returnByValue ? { value: secrets } : { type: typeof returned, value: returned } };
+      if (method === "Runtime.evaluate") return { result: params.returnByValue ? { value: { secrets } } : { type: typeof returned, value: returned } };
       return {};
     },
   },

@@ -36,6 +36,7 @@ const REPAIR_COMMANDS = new Map<string, { field: string; values: string[] }>([
 ]);
 
 export function allowsGoalRepairTool(name: string, params: Record<string, unknown>): boolean {
+  if (name === "fetch") return String(params.method ?? "GET").toUpperCase() === "GET" && !params.body;
   const command = REPAIR_COMMANDS.get(name);
   if (!command) return REPAIR_READS.has(name);
   const value = params[command.field];

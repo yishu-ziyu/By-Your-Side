@@ -1368,7 +1368,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           ? "JavaScript returned undefined. No observable value was returned; this does not confirm a page change. For extraction, use one IIFE with an explicit return of JSON-serializable findings. For hover-only controls, use hover, then observe the page."
           : wrapPageContent(redactCredentialText(truncate(typeof data.value === "string" ? data.value : JSON.stringify(data.value, null, 2), MAX_JS_RESULT_CHARS)));
 
-        return textResult(rendered, data);
+        return textResult(data.note ? `${rendered}\n${data.note}` : rendered, data);
       },
     }),
 
