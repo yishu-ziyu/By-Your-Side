@@ -163,3 +163,13 @@ test("deliverUserMessage attaches tabId on finding deliveries and omits it on ac
   assert.equal(finding.delivery.tabId, 55);
   assert.equal(emitted.at(-1)?.kind, "user_delivery");
 });
+
+test("点击后弹出的新标签没接手成：说清工作页没变，不去切换它", async () => {
+  const { rpc, calls } = makeMockRpc((name) => name === "click" ? { clicked: true, untakenTab: { tabId: 43, url: "https://gone.example/" } } : {});
+  const tools = createBrowserTools(rpc, undefined, undefined, { epoch: () => 1, canWrite: () => true, openForUser: () => true });
+  const result = await toolBy(tools, "click").execute("tc-1", { target: "#x" }, undefined, undefined, undefined as never);
+  const text = result.content.map(c => ("text" in c ? c.text : "")).join("\n");
+  assert.match(text, /could not be taken over/);
+  assert.doesNotMatch(text, /now your working tab/);
+  assert.ok(!calls.some(c => c.name === "switch_tab"));
+});

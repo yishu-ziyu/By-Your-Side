@@ -136,6 +136,14 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
     await assert.rejects(() => fetchUrl({ url: "https://portal.example.net/save", method: "POST", body: "{}" }, { confirmPost: async () => {} }), FetchRefused);
   });
 
+  it("a page that redirects is not reported as an empty success, and no other address is guessed", async () => {
+    const redirected = () => Object.defineProperties(new Response(null), { status: { value: 0 }, type: { value: "opaqueredirect" } });
+    const asked: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => { asked.push(String(input)); return redirected(); }) as typeof fetch;
+    await assert.rejects(() => fetchUrl({ url: "http://short.example/x" }), (error: Error) => /跳转/.test(error.message) && /navigate/.test(error.message) && !/结果未知/.test(error.message));
+    assert.deepEqual(asked, ["http://short.example/x"]);
+  });
+
   it("a confirmed POST reaches the site at most once, whatever the site answers", async () => {
     const body = '{"qty":1}', url = "https://shop.example/orders";
     for (const place of ["public", "proxy"] as const) for (const answer of ["redirect", "dropped"] as const) for (const approved of [true, false]) {

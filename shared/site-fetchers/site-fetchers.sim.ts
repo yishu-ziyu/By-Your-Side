@@ -1239,3 +1239,35 @@ test("a removed block takes its own closing tag with it and nothing after, and a
   assert.equal(removeElements('<p>前</p><div class="ad">没有结尾', /<(div) class="ad">/i), '<p>前</p><div class="ad">没有结尾');
   assert.equal(formatMarkdownTable([["a|b"], ["c"]]), "| a\\|b |\n| --- |\n| c |");
 });
+
+test("GitHub 文件只拿到开头时改读全文，读不到就标明不完整", async () => {
+  const read = (raw: SiteFetchResponse | null) => runSiteFetchers(defaultSiteFetchers, {
+    url: "https://github.com/org/repo/blob/main/big.txt", title: "big.txt", max: 100_000,
+    fetchSameSession: async () => raw,
+    readPageProbe: async <T,>() => ({ blobRawLines: ["第一行", "第二行"], blobTruncated: true } as T),
+  });
+  const whole = await read(okResponse("https://github.com/org/repo/raw/main/big.txt", "第一行\n第二行\n第三行"));
+  assert.ok(whole?.text.includes("第三行") && whole.totalChars === whole.text.length);
+  const part = await read(null);
+  assert.ok(part?.text.includes("第二行") && part.totalChars > part.text.length);
+});
+
+test("GitHub 议题的内置数据没有评论时，用页面上看得到的评论和正文补上", async () => {
+  const result = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://github.com/org/repo/issues/5", title: "T", max: 10_000, fetchSameSession: async () => null,
+    readPageProbe: async <T,>() => ({ embeddedPayloads: [{ payload: { issue: { title: "标题" } } }], body: "页面正文", comments: [{ author: "bob", body: "页面评论" }] } as T),
+  });
+  assert.ok(result?.text.includes("页面正文") && result.text.includes("页面评论"));
+});
+
+test("GitHub 页面上的评论比内置数据多时用页面的；没读完要标明", async () => {
+  const read = (extra: object) => runSiteFetchers(defaultSiteFetchers, {
+    url: "https://github.com/org/repo/issues/5", title: "T", max: 10_000, fetchSameSession: async () => null,
+    readPageProbe: async <T,>() => ({ embeddedPayloads: [{ payload: { issue: { title: "标题", comments: [{ body: "early" }, { body: "**middle**" }] } } }], comments: [{ body: "middle" }, { body: "late" }], ...extra } as T),
+  });
+  const whole = await read({});
+  assert.deepEqual(["early", "middle", "late"].map(word => whole!.text.split(word).length - 1), [1, 1, 1]);
+  assert.equal(whole!.totalChars, whole!.text.length);
+  const cut = await read({ conversationTruncated: true });
+  assert.ok(cut && cut.totalChars > cut.text.length);
+});

@@ -345,7 +345,7 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
           if (!params.old_str || params.new_str === undefined) throw new Error("update 需要 old_str 和 new_str。");
 
           if (!existing.includes(params.old_str)) throw new Error(`${filename} 里找不到要替换的文字。当前全文：\n\n${existing}`);
-          text = save(filename, existing.replace(params.old_str, params.new_str), "已修改", params.deliver === true);
+          text = save(filename, existing.replace(params.old_str, () => params.new_str!), "已修改", params.deliver === true);
           break;
         case "rewrite":
           if (existing === undefined) throw new Error(`找不到 ${filename}。${listed()}`);

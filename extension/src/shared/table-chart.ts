@@ -31,10 +31,21 @@ const MAX_ROWS = 24;
 
 const PLOT_HEIGHT = 104;
 
-const SCALE: Record<string, number> = { 万: 1e4, 亿: 1e8, k: 1e3, K: 1e3, m: 1e6, M: 1e6 };
+const SCALE: Record<string, number> = { 千: 1e3, 万: 1e4, 十万: 1e5, 百万: 1e6, 千万: 1e7, 亿: 1e8, 十亿: 1e9, 百亿: 1e10, 千亿: 1e11, 万亿: 1e12, k: 1e3, K: 1e3, m: 1e6, M: 1e6, G: 1e9, B: 1e9, T: 1e12 };
+
+type Unit = readonly [kind: string, factor: number];
+
+const UNITS: Record<string, Unit> = {
+  ...Object.fromEntries(Object.entries({ s: 1, sec: 1, 秒: 1, min: 60, 分: 60, 分钟: 60, h: 3600, hr: 3600, hrs: 3600, 时: 3600, 小时: 3600, d: 86_400, day: 86_400, 天: 86_400 }).map(([unit, factor]): [string, Unit] => [unit, ["时间", factor]])),
+  B: ["字节", 1], iB: ["字节", 1], g: ["重量", 1], 克: ["重量", 1], t: ["重量", 1e6], 吨: ["重量", 1e6], 斤: ["重量", 500],
+  m: ["长度", 1], 米: ["长度", 1], cm: ["长度", 0.01], 厘米: ["长度", 0.01], 里: ["长度", 500], 公里: ["长度", 1000],
+  元: ["¥", 1], 块: ["¥", 1], RMB: ["¥", 1], CNY: ["¥", 1], 美元: ["$", 1], USD: ["$", 1], 欧元: ["€", 1], EUR: ["€", 1], 英镑: ["£", 1], GBP: ["£", 1],
+};
+
+const BINARY_POWER: Record<string, number> = { k: 1, K: 1, M: 2, G: 3, T: 4 };
 
 // WHY: 小写 m 只有紧跟数字且后面没有字母才是「百万」；800 m 是米，30 min 是分钟，10 ms、5 mg 的 m 是千分之一。
-const NUMBER = /^[¥￥$€£]?\s*([+−-]?\d[\d,]*(?:\.\d+)?)(?:\s*([%万亿kKM])|(m)(?![a-z])|\s*(m)(?=[sglmAVW]\b))?\s*[^\d\s]{0,3}$/; // WHY: hardcode-ok 数量级单位是固定写法，只用来换算柱子高度
+const NUMBER = /^([¥￥$€£]?)\s*([+−-]?\d[\d,]*(?:\.\d+)?)(?:\s*([十百千万]?[万亿]|千|[%kKM]|B(?=n?$)|[GT](?=$|i?B|Hz|W|bps))|(m)(?![a-z])|\s*(m)(?=[sglmAVW]\b))?\s*([^\d\s]{0,3})$/; // WHY: hardcode-ok 数量级单位是固定写法，只用来换算柱子高度
 
 const PERIOD_CELL_RE = /^(?:(?:19|20)\d{2}\s*(?:财年|年度|年|Q[1-4])|(?:FY|CY)\s*\d{2,4}|Q[1-4](?:\s*(?:19|20)?\d{2})?|\d{1,2}月)$/i; // WHY: hardcode-ok calendar/fiscal labels like 2025财年 are column headers, not numeric metrics
 
@@ -42,18 +53,43 @@ const PLAIN_YEAR_RE = /^(?:19|20)\d{2}$/;
 
 const SUMMARY_ROW_RE = /^(?:合计|总计|小计|汇总|总和|total|subtotal|sum|grand\s+total)(?:[\s（(].*)?$/i; // WHY: hardcode-ok trailing total rows skew component bar scales
 
-function numberOf(cell: string): number | null {
+interface Quantity { value: number; scale: string; currency: string; unit: string }
+
+function quantityOf(cell: string): Quantity | null {
   const trimmed = cell.trim();
 
   if (PERIOD_CELL_RE.test(trimmed)) return null;
   const match = NUMBER.exec(trimmed);
 
   if (!match) return null;
-  const value = Number(match[1]!.replace(/,/g, "").replace("−", "-"));
+  const value = Number(match[2]!.replace(/,/g, "").replace("−", "-"));
 
   if (!Number.isFinite(value)) return null;
 
-  return match[4] ? value / 1000 : value * (SCALE[match[2] ?? match[3] ?? ""] ?? 1);
+  const scale = match[3] ?? match[4] ?? "";
+
+  return { value: match[5] ? value / 1000 : value * (SCALE[scale] ?? 1), scale, currency: match[1]!.replace("￥", "¥"), unit: match[6]! };
+}
+
+const numberOf = (cell: string): number | null => quantityOf(cell)?.value ?? null;
+
+// WHY: bars are only comparable in one unit: units of one kind are converted, and a column that mixes kinds, or two units we do not know, is not charted.
+function columnValues(cells: string[]): (number | null)[] | null {
+  const found = cells.map(quantityOf);
+  const present = found.filter((item) => item !== null);
+  const unitOf = (item: Quantity): Unit => UNITS[item.unit] ?? [item.scale === "B" ? "" : item.scale === "%" ? "%" : item.unit, 1];
+  const kinds = new Set(present.flatMap((item) => [item.currency, unitOf(item)[0]]).filter(Boolean));
+
+  if (kinds.size > 1) return null;
+  const convert = new Set(present.filter((item) => item.unit).map((item) => unitOf(item)[1])).size > 1;
+
+  return found.map((item) => {
+    if (!item) return null;
+    if (kinds.has("字节") && item.scale === "B") return item.value / SCALE.B!;
+    const value = item.unit === "iB" ? item.value / (SCALE[item.scale] ?? 1) * 1024 ** (BINARY_POWER[item.scale] ?? 0) : item.value;
+
+    return convert ? value * unitOf(item)[1] : value;
+  });
 }
 
 function isHeaderRow(rows: string[][]): boolean {
@@ -104,7 +140,8 @@ export function parseTableRows(rawRows: readonly (readonly string[])[]): Selecti
 
   for (let column = 1; column < width; column++) {
     const cells = body.map((row) => row[column] ?? "");
-    const values = cells.map(numberOf);
+    const values = columnValues(cells);
+    if (!values) continue;
     const numeric = values.filter((value) => value !== null).length;
 
     if (numeric >= 2 && numeric * 2 > body.length) series.push({ name: (headed && rows[0]![column]) || `第 ${column + 1} 列`, cells, values });

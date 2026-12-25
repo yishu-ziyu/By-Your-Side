@@ -9,7 +9,9 @@ export function normalizeTriggerKey(text: string): string {
 }
 
 export function normalizeInterestTopic(raw: string): string {
-  return raw.trim().replace(/^(?:用户)?对|感兴趣$/gu, "").trim(); // WHY: hardcode-ok 与既有 interestText 存储格式「对<topic>感兴趣」保持一致
+  const text = raw.trim();
+
+  return (/^(?:用户)?对(.+)感兴趣$/su.exec(text)?.[1] ?? text.replace(/^用户对|感兴趣$/gu, "")).trim(); // WHY: hardcode-ok 与既有 interestText 存储格式「对<topic>感兴趣」保持一致；「对象存储」开头的「对」是主题的一部分
 }
 
 export function extractInterestTopic(text: string): string | null {

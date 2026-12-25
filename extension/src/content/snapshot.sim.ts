@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contents, h, installFakePage, type FakeElement } from "../testing/fake-page.js";
 
-async function snapshotOf(...children: FakeElement[]): Promise<string> {
+async function snapshotOf(...children: FakeElement[]): Promise<string> { return snapshotIn("viewport", ...children); }
+
+async function snapshotIn(area: string, ...children: FakeElement[]): Promise<string> {
   installFakePage(h("body", { rect: [0, 0, 900, 700] }, ...children));
   const scope = globalThis as unknown as { __sideagent?: { snapshot(scope?: string): string } };
   delete scope.__sideagent;
   await import(`./snapshot.js?run=${Math.random()}`);
-  return scope.__sideagent!.snapshot("viewport");
+  return scope.__sideagent!.snapshot(area);
 }
 
 test("视口快照穿过 display:contents 外层，看得到正文、输入框和发送按钮", async () => {
@@ -53,4 +55,11 @@ test("display:contents 自己没有版面：不发编号；隐藏的仍整棵剪
 test("display:contents 上写的 overflow 不生效，不能拿它的零尺寸去裁子元素", async () => {
   const text = await snapshotOf(h("div", { style: { display: "contents", overflowX: "hidden", overflowY: "hidden" } }, h("button", { rect: [10, 10, 60, 20] }, "保存")));
   assert.match(text, /button "保存"/);
+});
+
+test("内容太多没读完时，不编一个剩余数量", async () => {
+  const text = await snapshotIn("full", ...Array.from({ length: 1000 }, (_, i) => h("button", { rect: [10, i, 80, 18] }, `按钮${i}`)));
+  assert.doesNotMatch(text, /按钮999/);
+  assert.match(text, /truncated/);
+  assert.doesNotMatch(text, /\d+ more elements/);
 });

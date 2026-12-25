@@ -27,7 +27,7 @@ interface ActiveUserTurn {
   query: MemoryQuery;
   abort: AbortController;
   change?: Promise<MemoryToolResult>;
-  interest?: Promise<MemoryToolResult>;
+  interests?: Map<string, Promise<MemoryToolResult>>;
   auto?: Promise<AutoOutcome | null>;
   memoryOnly?: boolean;
   recentTurns: MemoryConversation;
@@ -1339,9 +1339,14 @@ export class MemoryRuntime {
         }
 
         if (params.action === "interest") {
-          if (!turn.interest) turn.interest = this.interest(turn, String(params.topic ?? ""), signal);
+          const topic = String(params.topic ?? "");
+          const interests = turn.interests ??= new Map();
+          const key = normalizeInterestTopic(topic);
+          const running = interests.get(key) ?? this.interest(turn, topic, signal);
+          interests.set(key, running);
+          void running.catch(() => interests.delete(key));
 
-          return turn.interest;
+          return running;
         }
 
         if (params.action !== "change") throw new Error("记忆操作无效");
