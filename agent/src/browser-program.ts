@@ -510,7 +510,9 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   const budget = new ProgramBudget(Date.now, Math.min(Math.max(options.timeoutMs ?? 60_000, 1), 120_000));
   const call = options.call;
   options = { ...options, call: (name, params, stepId, origin) => call(name, params, stepId, origin, budget.deadline) };
-  let cpuDeadline = Date.now() + 100;
+  // WHY: finding a word with its surroundings in a 100 KB page takes the engine half a second; an endless loop must still not hold the agent for long.
+  const CPU_MS = 1_000;
+  let cpuDeadline = Date.now() + CPU_MS;
   type Lifecycle = { phase: "running" } | { phase: "stopped"; error: Error } | { phase: "closed"; error?: Error };
   let lifecycle: Lifecycle = { phase: "running" };
   const isClosed = () => lifecycle.phase === "closed";
@@ -537,7 +539,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   };
 
   vm.runtime.setInterruptHandler(() => {
-    if (Date.now() >= cpuDeadline) stop("Browser program CPU budget exceeded");
+    if (Date.now() >= cpuDeadline) stop("Browser program computed for over 1 second without a pause and was stopped. In long text find words with indexOf and slice; a regex with .{0,N} around the word is slow");
 
     if (options.signal?.aborted) stop("Browser program aborted");
 
@@ -1168,7 +1170,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   consoleUsed.dispose();
 
   try {
-    cpuDeadline = Date.now() + 100;
+    cpuDeadline = Date.now() + CPU_MS;
     const bootstrap = vm.evalCode(`{
       const call=globalThis.__browserCall; delete globalThis.__browserCall;
       const consoleUsed=globalThis.__consoleUsed; delete globalThis.__consoleUsed;
@@ -1185,9 +1187,9 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     vm.unwrapResult(bootstrap).dispose();
     guard();
-    cpuDeadline = Date.now() + 100;
+    cpuDeadline = Date.now() + CPU_MS;
     const source = programSource(options, vm);
-    cpuDeadline = Date.now() + 100;
+    cpuDeadline = Date.now() + CPU_MS;
     const evaluated = vm.evalCode(source, "browser-program.js");
 
     if (evaluated.error) {
@@ -1200,7 +1202,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     for (;;) {
       guard();
-      cpuDeadline = Date.now() + 100;
+      cpuDeadline = Date.now() + CPU_MS;
       const jobs = vm.runtime.executePendingJobs(100);
 
       if (jobs.error) {
