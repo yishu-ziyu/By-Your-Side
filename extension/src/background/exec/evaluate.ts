@@ -82,7 +82,7 @@ function refused(detail: string): Error {
 }
 
 function readFailure(details: NonNullable<CdpEvalResult["exceptionDetails"]>, secrets: readonly string[]): string {
-  if (details.exception?.description?.startsWith("EvalError: Possible side-effect")) return "脚本无法作为只读表达式执行：浏览器判定这个调用可能改动页面（例如 localStorage.getItem、localStorage.key、canvas 的 getImageData），换写法也会被拒绝。不要再试这个调用，改用 snapshot、read_element 或 screenshot 获取信息。";
+  if (details.exception?.description?.startsWith("EvalError: Possible side-effect")) return `脚本无法作为只读表达式执行：浏览器判定这个调用可能改动页面（例如 localStorage.getItem、localStorage.key、canvas 的 getImageData），换写法也会被拒绝。不要再试这个调用，改用 snapshot、read_element 或 screenshot 获取信息。${READ_ONLY_MESSAGE}`;
   const raw = withoutSecrets(details.exception?.description ?? "", secrets).split(/\n\s+at /)[0]!;
   // WHY: messages quote pieces of what a script read, and a piece of a secret matches none of them; on such a page the quotes are left out.
   const what = oneLine(secrets.length ? raw.replace(/(["'`])[\s\S]*?\1/g, "$1…$1") : raw).slice(0, 200);

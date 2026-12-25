@@ -54,3 +54,9 @@ test("a script sent as a function body, with its own return, is run as one", asy
   assert.deepEqual(ran, ["1", "(() => {1\n})()"]);
   thrown = undefined;
 });
+
+test("a script refused for acting on the page is told which tools act instead", async () => {
+  thrown = { lineNumber: 0, columnNumber: 0, exception: { description: "EvalError: Possible side-effect in debug-evaluate" } };
+  await assert.rejects(result("", []), /点击、填写、导航和请求请使用对应的专用工具/);
+  thrown = undefined;
+});
