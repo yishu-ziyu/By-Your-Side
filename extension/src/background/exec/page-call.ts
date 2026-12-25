@@ -86,6 +86,14 @@ async function resolveBackendObjectId(
   return objectId;
 }
 
+async function callOnObject<T>(tabId: number, objectId: string, functionDeclaration: string, args: unknown[] | undefined, guard: DispatchGuard | undefined): Promise<{ value: T; failed?: string }> {
+  const { result, exceptionDetails } = await sendCommand<{ result?: { value?: T }; exceptionDetails?: { exception?: { description?: string }; text?: string } }>(tabId, "Runtime.callFunctionOn", {
+    objectId, functionDeclaration, returnByValue: true, ...(args ? { arguments: args.map(value => value instanceof CdpObjectArg ? { objectId: value.objectId } : { value }) } : {}),
+  }, guard);
+
+  return { value: result?.value as T, ...(exceptionDetails ? { failed: exceptionDetails.exception?.description ?? exceptionDetails.text ?? "" } : {}) };
+}
+
 export async function readOnBackendNode<T>(
   tabId: number,
   backendNodeId: number,
@@ -97,25 +105,11 @@ export async function readOnBackendNode<T>(
 ): Promise<T> {
   const readGuard = readGuardOf(guard) ?? Object.assign(async () => {}, { kind: "read" as const });
   const objectId = await resolveBackendObjectId(tabId, backendNodeId, executionContextId, expectedDocumentId, readGuard);
-  const result = await sendCommand<{
-    result?: { value?: T };
-    exceptionDetails?: { exception?: { description?: string }; text?: string };
-  }>(
-    tabId,
-    "Runtime.callFunctionOn",
-    args
-      ? { objectId, functionDeclaration, arguments: args.map((value) => (value instanceof CdpObjectArg ? { objectId: value.objectId } : { value })), returnByValue: true }
-      : { objectId, functionDeclaration, returnByValue: true },
-    readGuard,
-  );
+  const { value, failed } = await callOnObject<T>(tabId, objectId, functionDeclaration, args, readGuard);
 
-  if (result.exceptionDetails) {
-    throw Object.assign(notExecuted(new Error(
-      result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? "页面内读取失败",
-    )), { staleNode: true as const });
-  }
+  if (failed !== undefined) throw Object.assign(notExecuted(new Error(failed || "页面内读取失败")), { staleNode: true as const });
 
-  return result.result?.value as T;
+  return value;
 }
 
 export async function mutateOnBackendNode<T>(
@@ -130,29 +124,17 @@ export async function mutateOnBackendNode<T>(
   const readGuard = readGuardOf(beforeDispatch);
   const writeGuard = writeGuardOf(beforeDispatch);
   const objectId = await resolveBackendObjectId(tabId, backendNodeId, executionContextId, expectedDocumentId, readGuard);
-  const result = await sendCommand<{
-    result?: { value?: T };
-    exceptionDetails?: { exception?: { description?: string }; text?: string };
-  }>(
-    tabId,
-    "Runtime.callFunctionOn",
-    args
-      ? { objectId, functionDeclaration, arguments: args.map((value) => (value instanceof CdpObjectArg ? { objectId: value.objectId } : { value })), returnByValue: true }
-      : { objectId, functionDeclaration, returnByValue: true },
-    writeGuard ?? readGuard,
-  );
+  const { value, failed } = await callOnObject<T>(tabId, objectId, functionDeclaration, args, writeGuard ?? readGuard);
 
   writeGuard?.noteEffect();
 
-  if (result.exceptionDetails) {
+  if (failed !== undefined) {
     const fact: ToolExecutionFact = writeGuard || !readGuard ? "unknown" : "not_executed";
 
-    throw Object.assign(new Error(
-      result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? "页面内执行失败",
-    ), { executionFact: fact });
+    throw Object.assign(new Error(failed || "页面内执行失败"), { executionFact: fact });
   }
 
-  return result.result?.value as T;
+  return value;
 }
 
 export async function callOnBackendNode<T>(

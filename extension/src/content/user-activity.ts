@@ -97,6 +97,9 @@ function fieldSnapshot(el: HTMLElement): { writeId?: string; fieldSlot?: string;
   };
 }
 
+const submitIntent = (via: "click" | "enter" | "form", wallTime: number, field?: { writeId?: string; fieldSlot?: string; label?: string; sensitive: boolean; isEmpty: boolean } | null) =>
+  ({ kind: "submit_intent" as const, via, wallTime, writeId: field?.writeId, fieldSlot: field?.fieldSlot, fieldLabel: field?.label, sensitive: field?.sensitive || undefined, hadContent: !field?.isEmpty });
+
 export function installUserActivity(): UserActivityHandle | null {
   if (window.top !== window || !/^https?:/i.test(location.href)) return null;
   const global = globalThis as GlobalWithActivity;
@@ -205,19 +208,7 @@ export function installUserActivity(): UserActivityHandle | null {
       const tracked = trackedDescriptors();
       const nonEmpty = tracked.find(item => !item.isEmpty) ?? tracked[0];
 
-      emit({
-        kind: "submit_intent",
-        via: "click",
-        wallTime: wall,
-        x: Math.round(event.clientX),
-        y: Math.round(event.clientY),
-        ...(label ? { buttonLabel: label } : {}),
-        ...(nonEmpty?.writeId ? { writeId: nonEmpty.writeId } : {}),
-        ...(nonEmpty?.fieldSlot ? { fieldSlot: nonEmpty.fieldSlot } : {}),
-        ...(nonEmpty?.label ? { fieldLabel: nonEmpty.label } : {}),
-        ...(nonEmpty?.sensitive ? { sensitive: true } : {}),
-        hadContent: nonEmpty ? !nonEmpty.isEmpty : true,
-      });
+      emit({ ...submitIntent("click", wall, nonEmpty), x: Math.round(event.clientX), y: Math.round(event.clientY), buttonLabel: label || undefined });
       scheduleTrackedRecheck(tracked, true);
     }
   };
@@ -246,16 +237,7 @@ export function installUserActivity(): UserActivityHandle | null {
       const tracked = trackedDescriptors(editable);
 
       if (snap?.writeId || snap?.fieldSlot || tracked.length > 0) {
-        emit({
-          kind: "submit_intent",
-          via: "enter",
-          wallTime: wall,
-          ...(snap?.writeId ? { writeId: snap.writeId } : {}),
-          ...(snap?.fieldSlot ? { fieldSlot: snap.fieldSlot } : {}),
-          ...(snap?.label ? { fieldLabel: snap.label } : {}),
-          ...(snap?.sensitive ? { sensitive: true } : {}),
-          hadContent: snap ? !snap.isEmpty : true,
-        });
+        emit(submitIntent("enter", wall, snap));
         scheduleTrackedRecheck(tracked, true);
       }
     }
@@ -287,16 +269,7 @@ export function installUserActivity(): UserActivityHandle | null {
     const tracked = trackedDescriptors();
     const nonEmpty = tracked.find(item => !item.isEmpty) ?? tracked[0];
 
-    emit({
-      kind: "submit_intent",
-      via: "form",
-      wallTime: wall,
-      ...(nonEmpty?.writeId ? { writeId: nonEmpty.writeId } : {}),
-      ...(nonEmpty?.fieldSlot ? { fieldSlot: nonEmpty.fieldSlot } : {}),
-      ...(nonEmpty?.label ? { fieldLabel: nonEmpty.label } : {}),
-      ...(nonEmpty?.sensitive ? { sensitive: true } : {}),
-      hadContent: nonEmpty ? !nonEmpty.isEmpty : true,
-    });
+    emit(submitIntent("form", wall, nonEmpty));
     scheduleTrackedRecheck(tracked, true);
   };
 

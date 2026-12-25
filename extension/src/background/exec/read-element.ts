@@ -329,6 +329,20 @@ function parseTarget(target: string): {
   return { kind: args.kind as "css" | "xpath" | "text" | "role" | "href" | "demonstration", selector: args.selector, normalized: args.kind === "css" ? `loc=css:${args.selector}` : target };
 }
 
+async function readObject(tabId: number, objectId: string, properties: ElementProperty[], check: () => void, layout: boolean, readback?: { deadline: number; originalNode?: boolean }): Promise<ElementData> {
+  const { result, exceptionDetails } = await sendCommand<{ result?: { value?: ReadReply }; exceptionDetails?: { exception?: { description?: string }; text?: string } }>(tabId, "Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: `function() { return (${readInPage.toString()})("css", null, null, ${JSON.stringify(properties)}, this, ${JSON.stringify(readback ?? null)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${layout}, ${readFieldInPage.toString()}); }`,
+    returnByValue: true,
+  });
+
+  check();
+
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text ?? "读取目标失败");
+
+  return dataOf(result?.value);
+}
+
 async function readResolvedNode(
   tabId: number,
   target: { kind: "xpath" | "text" | "role" | "href" | "css" | "demonstration"; selector: string },
@@ -356,25 +370,7 @@ async function readResolvedNode(
   try {
     check();
 
-    const response = await sendCommand<{
-      result?: { value?: ReadReply };
-      exceptionDetails?: { exception?: { description?: string }; text?: string };
-    }>(tabId, "Runtime.callFunctionOn", {
-      objectId,
-      functionDeclaration: `function() { return (${readInPage.toString()})("css", null, null, ${JSON.stringify(properties)}, this, null, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${layout}, ${readFieldInPage.toString()}); }`,
-      returnByValue: true,
-    });
-
-    check();
-
-    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text ?? "读取目标失败");
-    const reply = response.result?.value;
-
-    if (!reply || typeof reply.ok !== "boolean") throw new Error("读取目标未返回结构化结果");
-
-    if (!reply.ok) throw new Error(reply.error);
-
-    const data = assertComplete(reply.data);
+    const data = await readObject(tabId, objectId, properties, check, layout);
     if (captureIdentity) {
       const described = await sendCommand<{ node: { backendNodeId: number } }>(tabId, 'DOM.describeNode', { objectId });
       data.nodeIdentity = { kind: 'ax', backendNodeId: described.node.backendNodeId };
@@ -385,7 +381,12 @@ async function readResolvedNode(
   }
 }
 
-function assertComplete(data: ElementData): ElementData {
+function dataOf(reply: ReadReply | undefined): ElementData {
+  if (!reply || typeof reply.ok !== "boolean") throw new Error("页面读取未返回结构化结果");
+
+  if (!reply.ok) throw new Error(reply.error);
+  const { data } = reply;
+
   if (!data || typeof data.tagName !== "string" || typeof data.textContent !== "string") throw new Error("页面未返回完整元素数据");
 
   if (data.textContent.length > MAX_ELEMENT_CHARS) throw new Error(`元素文本超过安全上限 ${MAX_ELEMENT_CHARS} 字符，未返回部分内容`);
@@ -414,25 +415,7 @@ async function readAxRef(tabId: number, ref: number, properties: ElementProperty
 
     if(readback) { await assertSameDocument(tabId,readback.documentId); check(); }
 
-    const response = await sendCommand<{
-      result?: { value?: ReadReply };
-      exceptionDetails?: { exception?: { description?: string }; text?: string };
-    }>(tabId, "Runtime.callFunctionOn", {
-      objectId,
-      functionDeclaration: `function() { return (${readInPage.toString()})("ref", ${ref}, null, ${JSON.stringify(properties)}, this, ${JSON.stringify(readback??null)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${layout}, ${readFieldInPage.toString()}); }`,
-      returnByValue: true,
-    });
-
-    check();
-
-    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text ?? "读取 ref 失败");
-    const reply = response.result?.value;
-
-    if (!reply || typeof reply.ok !== "boolean") throw new Error("读取 ref 未返回结构化结果");
-
-    if (!reply.ok) throw new Error(reply.error);
-
-    return {...assertComplete(reply.data),nodeIdentity:{kind:'ax',backendNodeId}};
+    return {...await readObject(tabId, objectId, properties, check, layout, readback),nodeIdentity:{kind:'ax',backendNodeId}};
   } finally { await sendCommand(tabId, 'Runtime.releaseObject', {objectId}).catch(() => {}); }
 }
 
@@ -459,12 +442,7 @@ async function readDom(tabId: number, target: ReturnType<typeof parseTarget>, me
   if (!first) throw new Error("页面读取没有返回结果");
 
   if (first.error) throw new Error(`页面读取失败: ${String(first.error)}`);
-  const reply = first.result;
-
-  if (!reply || typeof reply.ok !== "boolean") throw new Error("页面读取未返回结构化结果");
-
-  if (!reply.ok) throw new Error(reply.error);
-  const data = assertComplete(reply.data);
+  const data = dataOf(first.result);
 
   if(readback&&first.documentId!==readback.documentId)throw new Error('READBACK_DOCUMENT_CHANGED');
 

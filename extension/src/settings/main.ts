@@ -1786,155 +1786,90 @@ function renderOrbStyles(current: OrbStyle): void {
   }));
 }
 
-function styleDraft<T extends { id: string }>(
-  key: string,
-  initial: T,
-  status: HTMLElement,
-  success: string,
-  render: (value: T, picked?: "custom") => void,
-) {
-  let saved = initial;
+function stylePicker<T extends { id: string }>(name: "persona" | "translation-style", { key, initial, presets, summary, status, saved: savedNote, empty, max, onShow }: {
+  key: string; initial: T; presets: ReadonlyArray<{ id: string; label: string; summary: string }>; summary: string; status: HTMLElement; saved: string; empty: string; max: number; onShow?: (label: string) => void;
+}) {
+  const field = $<HTMLTextAreaElement>(`${name}-text`);
+  const options = [...presets, { id: "custom", label: "自定义", summary }];
   const guard = createDraftRevisionGuard();
-  const renderCurrent = () => render(saved, guard.pickingCustom() ? "custom" : undefined);
+  let saved = initial;
+  const count = () => { $(`${name}-count`).textContent = `${field.value.length}/${max}`; };
+
+  const render = () => {
+    const picked = guard.pickingCustom() ? "custom" : saved.id;
+    onShow?.(options.find(option => option.id === picked)?.label ?? "");
+    $(`${name}-list`).replaceChildren(...options.map((option) => {
+      const row = document.createElement("div");
+      row.className = "radio-row";
+      const pick = radioRow(`${name}-option`, option.label, option.id === picked, option.summary);
+      pick.setAttribute(`data-${name}`, option.id);
+      pick.addEventListener("click", () => {
+        if (option.id !== "custom") return void save({ id: option.id } as T);
+        guard.openCustom();
+        render();
+        field.focus();
+      });
+      row.append(pick);
+
+      return row;
+    }));
+    $(`${name}-custom`).hidden = picked !== "custom";
+
+    if ("text" in saved && !guard.dirty() && document.activeElement !== field) field.value = String(saved.text);
+    count();
+  };
+
+  async function save(value: T): Promise<void> {
+    const submitted = guard.beginSubmit();
+    try {
+      await navigator.locks.request(`settings-style:${key}`, async () => {
+        await chrome.storage.local.set({ [key]: value });
+        saved = value;
+        if (guard.settleSuccess(submitted, value.id === "custom" ? "custom" : "preset").stale) return;
+        render();
+        setStatus(status, savedNote, "ok");
+      });
+    } catch (error) {
+      if (guard.settleFailure(submitted).stale) return;
+      render();
+      setStatus(status, `没有保存：${plainError(error, "请再试一次")}`, "err");
+    }
+  }
+
+  field.addEventListener("input", () => { guard.edit(); setStatus(status, "有修改还没保存。"); count(); });
+  $(`${name}-save`).addEventListener("click", () => {
+    const text = field.value.trim();
+
+    if (!text) return setStatus(status, empty, "err");
+    void save({ id: "custom", text } as unknown as T);
+  });
 
   return {
     dirty: () => guard.dirty(),
     commits: () => guard.commits(),
-    openCustom() {
-      guard.openCustom();
-      renderCurrent();
-    },
-    edit() {
-      guard.edit();
-      setStatus(status, "有修改还没保存。");
-    },
     sync(value: T, observedCommit: number) {
       if (!guard.canSync(observedCommit)) return;
       saved = value;
-      renderCurrent();
-    },
-    async save(value: T) {
-      const submitted = guard.beginSubmit();
-      try {
-        await navigator.locks.request(`settings-style:${key}`, async () => {
-          await chrome.storage.local.set({ [key]: value });
-          saved = value;
-          const settled = guard.settleSuccess(submitted, value.id === "custom" ? "custom" : "preset");
-          if (settled.stale) return;
-          renderCurrent();
-          setStatus(status, success, "ok");
-        });
-      } catch (error) {
-        if (guard.settleFailure(submitted).stale) return;
-        renderCurrent();
-        setStatus(status, `没有保存：${plainError(error, "请再试一次")}`, "err");
-      }
+      render();
     },
   };
 }
 
-const personaList = $("persona-list");
-
-const personaCustom = $("persona-custom");
-
-const personaText = $<HTMLTextAreaElement>("persona-text");
-
-const personaStatus = $("persona-status");
-
-const personaCount = $("persona-count");
-const personaDraft = styleDraft(VOICE_PERSONA_STORAGE_KEY, parseVoicePersona(undefined), personaStatus, "已保存，下次语音对话生效。", renderPersonas);
-
-const PERSONA_OPTIONS = [...VOICE_PERSONAS.map(({ id, label, summary }) => ({ id, label, summary })), { id: "custom", label: "自定义", summary: "用你自己的描述" }] as const;
-
-function renderPersonas(saved: VoicePersona, picked: VoicePersona["id"] = saved.id): void {
-  personaList.replaceChildren(...PERSONA_OPTIONS.map((option) => {
-    const row = document.createElement("div");
-    row.className = "radio-row";
-    const pick = radioRow("persona-option", option.label, option.id === picked, option.summary);
-    pick.dataset.persona = option.id;
-    pick.addEventListener("click", () => {
-      if (option.id === "custom") {
-        personaDraft.openCustom();
-        personaText.focus();
-
-        return;
-      }
-
-      void personaDraft.save({ id: option.id });
-    });
-    row.append(pick);
-
-    return row;
-  }));
-  personaCustom.hidden = picked !== "custom";
-
-  if (saved.id === "custom" && !personaDraft.dirty() && document.activeElement !== personaText) personaText.value = saved.text;
-  personaCount.textContent = `${personaText.value.length}/${CUSTOM_PERSONA_MAX_CHARS}`;
-}
-
-personaText.addEventListener("input", () => { personaDraft.edit(); personaCount.textContent = `${personaText.value.length}/${CUSTOM_PERSONA_MAX_CHARS}`; });
-
-$("persona-save").addEventListener("click", () => {
-  const text = personaText.value.trim();
-
-  if (!text) return setStatus(personaStatus, "先写几句你想要的语气和措辞。", "err");
-  void personaDraft.save({ id: "custom", text });
+const personaDraft = stylePicker("persona", {
+  key: VOICE_PERSONA_STORAGE_KEY, initial: parseVoicePersona(undefined), presets: VOICE_PERSONAS, summary: "用你自己的描述", max: CUSTOM_PERSONA_MAX_CHARS,
+  status: $("persona-status"), saved: "已保存，下次语音对话生效。", empty: "先写几句你想要的语气和措辞。",
 });
 
-const translationStyleList = $("translation-style-list");
-
-const translationStyleCustom = $("translation-style-custom");
-
-const translationStyleInput = $<HTMLTextAreaElement>("translation-style-text");
-
-const translationStatus = $("translation-status");
-
-const translationStyleCount = $("translation-style-count");
-const translationDraft = styleDraft(TRANSLATION_STYLE_KEY, parseTranslationStyle(undefined), translationStatus, "已保存，下次翻译起生效。", renderTranslationStyles);
-
-const TRANSLATION_STYLE_OPTIONS = [...TRANSLATION_STYLES.map(({ id, label, summary }) => ({ id, label, summary })), { id: "custom", label: "自定义", summary: "用你自己的话说想要的译文" }] as const;
-
-function renderTranslationStyles(saved: TranslationStyle, picked: TranslationStyle["id"] = saved.id): void {
-  $("translation-current").textContent = TRANSLATION_STYLE_OPTIONS.find(option => option.id === picked)?.label ?? "";
-  translationStyleList.replaceChildren(...TRANSLATION_STYLE_OPTIONS.map((option) => {
-    const row = document.createElement("div");
-    row.className = "radio-row";
-    const pick = radioRow("translation-style-option", option.label, option.id === picked, option.summary);
-    pick.dataset.translationStyle = option.id;
-    pick.addEventListener("click", () => {
-      if (option.id === "custom") {
-        translationDraft.openCustom();
-        translationStyleInput.focus();
-
-        return;
-      }
-
-      void translationDraft.save({ id: option.id });
-    });
-    row.append(pick);
-
-    return row;
-  }));
-  translationStyleCustom.hidden = picked !== "custom";
-
-  if (saved.id === "custom" && !translationDraft.dirty() && document.activeElement !== translationStyleInput) translationStyleInput.value = saved.text;
-  translationStyleCount.textContent = `${translationStyleInput.value.length}/${CUSTOM_TRANSLATION_STYLE_MAX_CHARS}`;
-}
-
-translationStyleInput.addEventListener("input", () => { translationDraft.edit(); translationStyleCount.textContent = `${translationStyleInput.value.length}/${CUSTOM_TRANSLATION_STYLE_MAX_CHARS}`; });
+const translationDraft = stylePicker("translation-style", {
+  key: TRANSLATION_STYLE_KEY, initial: parseTranslationStyle(undefined), presets: TRANSLATION_STYLES, summary: "用你自己的话说想要的译文", max: CUSTOM_TRANSLATION_STYLE_MAX_CHARS,
+  status: $("translation-status"), saved: "已保存，下次翻译起生效。", empty: "先写一两句你想要的译文。", onShow: label => { $("translation-current").textContent = label; },
+});
 
 addEventListener("beforeunload", (event) => {
   if (!connectionDrafts.size && connectionEdit !== "dirty" && !voiceInput.value && !speechInput.value && !personaDraft.dirty() && !translationDraft.dirty()
     && $("dictation-status").dataset.unsaved !== "true") return;
   event.preventDefault();
   event.returnValue = "";
-});
-
-$("translation-style-save").addEventListener("click", () => {
-  const text = translationStyleInput.value.trim();
-
-  if (!text) return setStatus(translationStatus, "先写一两句你想要的译文。", "err");
-  void translationDraft.save({ id: "custom", text });
 });
 
 const voiceLabs = [["voice-chat", VOICE_CHAT_LAB_KEY], ["ptt", PTT_LAB_KEY]] as const;

@@ -583,77 +583,54 @@ async function readZeroSizeNodes(tabId: number): Promise<Map<number, boolean>> {
 
 const MAX_RANGE_INPUTS = 40;
 
+async function askNodes<T>(tabId: number, ids: readonly number[], functionDeclaration: string, args: readonly unknown[], getContextId: () => Promise<number>): Promise<Map<number, T>> {
+  const answers = new Map<number, T>();
+
+  if (!ids.length) return answers;
+  const objectGroup = `bys-ask-nodes-${crypto.randomUUID()}`;
+
+  try {
+    await withTimeout((async () => {
+      const executionContextId = await getContextId();
+      const resolved = (await Promise.all(ids.map(id => sendCommand<{ object?: { objectId?: string } }>(tabId, "DOM.resolveNode", { backendNodeId: id, objectGroup, executionContextId })
+        .then(node => node.object?.objectId ? [{ id, objectId: node.object.objectId }] : [], () => [])))).flat();
+
+      if (!resolved.length) return;
+
+      const response = await sendCommand<{ result?: { value?: T[] } }>(tabId, "Runtime.callFunctionOn", {
+        objectId: resolved[0]!.objectId, functionDeclaration, arguments: [...args.map(value => ({ value })), ...resolved.map(({ objectId }) => ({ objectId }))], returnByValue: true,
+      });
+
+      response.result?.value?.forEach((answer, i) => answers.set(resolved[i]!.id, answer));
+    })(), 3_000, "页面元素 3 秒内没有回答");
+  } catch {
+  } finally {
+    await sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
+  }
+
+  return answers;
+}
+
 async function readInputRanges(tabId: number, nodes: readonly AxNodeLite[], getContextId: () => Promise<number> = () => isolatedReadContext(tabId)): Promise<Map<number, InputRangeReadout>> {
-  const ranges = new Map<number, InputRangeReadout>();
   const byId = new Map(nodes.map(n => [n.nodeId, n]));
   const insideDateTime = (n: AxNodeLite) => ["InputTime", "Date", "DateTime"].includes(byId.get(n.parentId ?? "")?.role?.value ?? "");
 
   const ids = nodes
     .flatMap(n => !n.ignored && n.backendDOMNodeId !== undefined && RANGE_INPUT_ROLES.has(n.role?.value ?? "") && !insideDateTime(n) ? [n.backendDOMNodeId] : [])
     .slice(0, MAX_RANGE_INPUTS);
+  const answers = await askNodes<InputRangeReadout | null>(tabId, ids, `function(...elements){return elements.map(${readInputRange.toString()});}`, [], getContextId);
 
-  if (!ids.length) return ranges;
-  const objectGroup = `bys-range-inputs-${crypto.randomUUID()}`;
-
-  try {
-    await withTimeout((async () => {
-      const executionContextId = await getContextId();
-      const resolved = (await Promise.all(ids.map(id => sendCommand<{ object?: { objectId?: string } }>(tabId, "DOM.resolveNode", { backendNodeId: id, objectGroup, executionContextId })
-        .then(node => node.object?.objectId ? { id, objectId: node.object.objectId } : null, () => null))))
-        .filter((r): r is { id: number; objectId: string } => r !== null);
-
-      if (!resolved.length) return;
-
-      const response = await sendCommand<{ result?: { value?: Array<InputRangeReadout | null> } }>(tabId, "Runtime.callFunctionOn", {
-        objectId: resolved[0]!.objectId,
-        functionDeclaration: `function(...elements){return elements.map(${readInputRange.toString()});}`,
-        arguments: resolved.map(r => ({ objectId: r.objectId })),
-        returnByValue: true,
-      });
-
-      response.result?.value?.forEach((readout, i) => { if (readout) ranges.set(resolved[i]!.id, readout); });
-    })(), 3_000, "范围输入框读取 3 秒内没有返回");
-  } catch {
-  } finally {
-    await sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
-  }
-
-  return ranges;
+  return new Map([...answers].flatMap(([id, readout]) => readout ? [[id, readout] as const] : []));
 }
 
 const FIELD_ROLES = new Set(["textbox", "searchbox", "spinbutton", "combobox"]);
 
+// WHY: a field stays hidden unless the page answers that it holds no secret.
 async function readSecretFields(tabId: number, nodes: readonly AxNodeLite[], getContextId: () => Promise<number> = () => isolatedReadContext(tabId)): Promise<Set<number>> {
   const ids = nodes.flatMap(n => !n.ignored && n.backendDOMNodeId !== undefined && FIELD_ROLES.has(n.role?.value ?? "") ? [n.backendDOMNodeId] : []);
-  const secret = new Set(ids);
+  const answers = await askNodes<boolean>(tabId, ids, `function(sensitiveName, ...elements){const read = ${readFieldInPage.toString()}; return elements.map(el => !!read.call(el, null, 0, sensitiveName)?.sensitive);}`, [SENSITIVE_FIELD_NAME.source], getContextId);
 
-  if (!ids.length) return secret;
-  const objectGroup = `bys-secret-fields-${crypto.randomUUID()}`;
-
-  try {
-    await withTimeout((async () => {
-      const executionContextId = await getContextId();
-      const resolved = (await Promise.all(ids.map(id => sendCommand<{ object?: { objectId?: string } }>(tabId, "DOM.resolveNode", { backendNodeId: id, objectGroup, executionContextId })
-        .then(node => node.object?.objectId ? { id, objectId: node.object.objectId } : null, () => null))))
-        .filter((r): r is { id: number; objectId: string } => r !== null);
-
-      if (!resolved.length) return;
-
-      const response = await sendCommand<{ result?: { value?: boolean[] } }>(tabId, "Runtime.callFunctionOn", {
-        objectId: resolved[0]!.objectId,
-        functionDeclaration: `function(sensitiveName, ...elements){const read = ${readFieldInPage.toString()}; return elements.map(el => !!read.call(el, null, 0, sensitiveName)?.sensitive);}`,
-        arguments: [{ value: SENSITIVE_FIELD_NAME.source }, ...resolved.map(r => ({ objectId: r.objectId }))],
-        returnByValue: true,
-      });
-
-      response.result?.value?.forEach((isSecret, i) => { if (isSecret === false) secret.delete(resolved[i]!.id); });
-    })(), 3_000, "敏感栏判定 3 秒内没有返回");
-  } catch {
-  } finally {
-    await sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
-  }
-
-  return secret;
+  return new Set(ids.filter(id => answers.get(id) !== false));
 }
 
 function withoutSecretText(nodes: readonly AxNodeLite[], secret: ReadonlySet<number>): AxNodeLite[] {
