@@ -85,7 +85,7 @@ npm install
 npm run build
 ```
 
-This bundles the Service Worker, Side Panel, Offscreen Agent Runtime, Content Scripts, PDF/ONNX/QuickJS WebAssembly assets, and `manifest.json` into **`extension/dist/`**.
+This bundles the Service Worker, Side Panel, Offscreen Agent Runtime, Content Scripts, PDF/QuickJS WebAssembly assets, and `manifest.json` into **`extension/dist/`**.
 
 #### 3. Load unpacked in Chrome
 

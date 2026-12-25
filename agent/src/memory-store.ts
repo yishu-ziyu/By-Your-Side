@@ -27,7 +27,6 @@ import { extractInterestTopic, normalizeTriggerKey, reconcileSavedOpenQuote } fr
 import { placeMemory, sameMemoryScope, validateMemoryDecision, type MemoryDecision } from "./memory-decision.js";
 import type { DocumentPersistence } from "./document-persistence.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
-import { retrieveSemantic, taskFingerprint } from "./semantic-index.js";
 
 interface StoreFile {
   format: typeof MEMORY_FORMAT_VERSION;
@@ -44,22 +43,6 @@ interface StoreState extends StoreFile {
 export interface MemoryQuery {
   text: string;
   url?: string;
-}
-
-export type SemanticMemoryHit =
-  | { kind?: "memory"; id: string; version: number; fingerprint?: string; score?: number }
-  | { kind: "task"; id: string; fingerprint: string; score?: number };
-
-export interface SemanticMemoryIndex {
-  sync(entries: MemoryEntry[], tasks?: TaskHistoryEntry[]): Promise<void>;
-  select(query: MemoryQuery): Promise<SemanticMemoryHit[]>;
-}
-
-const semanticIndexes = new WeakMap<MemoryStore, SemanticMemoryIndex>();
-
-export function useSemanticMemory(store: MemoryStore, index: SemanticMemoryIndex): MemoryStore {
-  semanticIndexes.set(store, index);
-  return store;
 }
 
 const randomUUID = () => globalThis.crypto.randomUUID();
@@ -465,25 +448,9 @@ export class MemoryStore {
     const entries = await this.read();
     const applicable = entries.filter(entry => entry.status === "active" && scopeAllows(entry.scope, hostname) && usableOnHost(entry, hostname));
     const literal = applicable.filter(entry => isEntryRelevant(entry, query.text));
-    const index = semanticIndexes.get(this);
 
-    if (!index) return cloneEntries(literal);
-
-    const semantic = new Map((await retrieveSemantic(index, entries, undefined, query)).flatMap(hit => hit.kind !== "task" ? [[hit.id, hit.version] as const] : []));
-    return cloneEntries(applicable.filter(entry => isEntryRelevant(entry, query.text) || semantic.get(entry.id) === entry.version));
-  }
-
-  async selectContextSemantic(query: MemoryQuery, entries: MemoryEntry[], tasks: TaskHistoryEntry[]): Promise<SemanticMemoryHit[]> {
-    assertQuery(query);
-    const index = semanticIndexes.get(this);
-    if (!index) return [];
-    const hostname = hostnameFromUrl(query.url);
-    const now = Date.now();
-    const memories = new Map(entries.filter(entry => entry.status === "active" && scopeAllows(entry.scope, hostname) && usableOnHost(entry, hostname) && withinValidity(entry.validity, now)).map(entry => [entry.id, entry]));
-    const history = new Map(tasks.filter(task => usableOnHost(task, hostname) && withinValidity(task.validity, now)).map(task => [task.id, task]));
-    return (await retrieveSemantic(index, entries, tasks, query)).filter(hit => hit.kind === "task"
-      ? history.has(hit.id) && taskFingerprint(history.get(hit.id)!) === hit.fingerprint
-      : memories.get(hit.id)?.version === hit.version);
+    // WHY: a different wording shares no words with the entry. The model that asked can tell which one is meant, so it gets the list instead of a "not found".
+    return cloneEntries(literal.length ? literal : applicable);
   }
 
   async resolveSelected(selected: Array<{ id: string; version: number }>, query: MemoryQuery): Promise<MemoryEntry[]> {
@@ -753,7 +720,7 @@ function scopeAllows(scope: MemoryScope, hostname: string | null): boolean {
   return scope.kind === "all" || (hostname !== null && scope.hostname === hostname);
 }
 
-function isEntryRelevant(entry: MemoryEntry, query: string): boolean {
+export function isEntryRelevant(entry: MemoryEntry, query: string): boolean {
   if (entry.version === 1 && entry.experience) return isRelevantExperience(entry.experience.topic ?? entry.text, query);
 
   return isRelevantMemory(entry.text, query);

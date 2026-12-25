@@ -169,6 +169,12 @@ export class TaskHistoryStore {
   }
 }
 
+export function listedTask(task: TaskHistoryEntry): string {
+  const goal = task.goal.replace(/\s+/g, " ");
+
+  return `- ${task.id} ${new Date(task.endedAt).toISOString().slice(0, 10)} ${goal.length > 60 ? `${goal.slice(0, 59)}…` : goal} @ ${task.hosts.slice(0, 2).join(", ") || "no site"}`;
+}
+
 export function formatTaskHistory(tasks: TaskHistoryEntry[], withReply = false): string {
   return tasks.map(task => {
     const date = new Date(task.endedAt).toISOString().slice(0, 10);

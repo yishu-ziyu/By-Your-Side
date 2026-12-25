@@ -8,7 +8,7 @@ import { TaskProgress } from "./task-progress.js";
 import { TaskDispatcher, TaskActionRejected } from "./task-dispatcher.js";
 import { TaskQueue, type QueuedTask } from "./task-queue.js";
 import { MemoryRuntime } from "./memory-runtime.js";
-import { MemoryStore, useSemanticMemory } from "./memory-store.js";
+import { MemoryStore } from "./memory-store.js";
 import { ExtensionHost } from "./extension-host.js";
 import { GoalLedger } from "./goal-ledger.js";
 import { seenThisRun } from "./fact-check.js";
@@ -310,14 +310,9 @@ test("Track B-4: MemoryRuntime.selectContext 无并发写入时只读一次 stor
   const origList = store.list.bind(store);
   store.list = async () => { listCalls += 1; return origList(); };
 
-  let onSelect: (() => Promise<void>) | null = null;
-  useSemanticMemory(store, {
-    sync: async () => {},
-    select: async () => {
-      if (onSelect) await onSelect();
-      return [{ kind: "memory", id: entry.id, version: entry.version, score: 0.99 }];
-    },
-  });
+  let beforeUse: (() => Promise<void>) | null = null;
+  const markUsed = store.markUsed.bind(store);
+  store.markUsed = async picked => { await beforeUse?.(); return markUsed(picked); };
 
   const runtime = new MemoryRuntime(store, "cur", () => {});
   const host = new ExtensionHost({ factories: [runtime.extension()], allTools: () => [], activeToolNames: () => [], abort: () => {} });
@@ -329,7 +324,7 @@ test("Track B-4: MemoryRuntime.selectContext 无并发写入时只读一次 stor
   assert.equal(listCalls, 1, `无并发写入时 store.list() 应仅读取 1 次，实际 ${listCalls} 次`);
 
   listCalls = 0;
-  onSelect = async () => { await store.forget({ id: entry.id, expectedVersion: entry.version }); };
+  beforeUse = async () => { await store.forget({ id: entry.id, expectedVersion: entry.version }); };
   runtime.beginUserTurn("再看一下上海天气", page);
   const second = await host.beforeAgentStart("再看一下上海天气", "base");
   assert.ok(!second.context.join("\n").includes("上海"), "检索期间 forget 后不能复活已遗忘记忆");
