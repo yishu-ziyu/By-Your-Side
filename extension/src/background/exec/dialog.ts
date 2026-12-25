@@ -3,49 +3,36 @@ import { ensureAttached } from "../debugger.js";
 import { handleJsDialog, readDialogInfo } from "../page-events.js";
 import { resolveWorkingTab } from "../state.js";
 
-export async function acceptDialog(
-  params: ToolContract["accept_dialog"]["params"],
-  sessionId: string = LEAD_SESSION_ID,
-  beforeDispatch?: (() => Promise<void>) & {checkNow?: () => void},
-): Promise<ToolContract["accept_dialog"]["data"]> {
-  const tab = await resolveWorkingTab(params.tabId, sessionId);
+type Guard = (() => Promise<void>) & { checkNow?: () => void };
+
+async function workingTabId(tabId: number | undefined, sessionId: string): Promise<number> {
+  const tab = await resolveWorkingTab(tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
-  await ensureAttached(tab.id);
-  const result = await handleJsDialog(tab.id, true, params.promptText, beforeDispatch);
 
-  const data: ToolContract["accept_dialog"]["data"] = { accepted: result.ok };
-
-  if (result.dialog) data.dialog = result.dialog;
-
-  return data;
+  return tab.id;
 }
 
-export async function dismissDialog(
-  params: ToolContract["dismiss_dialog"]["params"],
-  sessionId: string = LEAD_SESSION_ID,
-  beforeDispatch?: (() => Promise<void>) & {checkNow?: () => void},
-): Promise<ToolContract["dismiss_dialog"]["data"]> {
-  const tab = await resolveWorkingTab(params.tabId, sessionId);
+async function answerDialog(accept: boolean, tabIdParam: number | undefined, promptText: string | undefined, sessionId: string, beforeDispatch?: Guard) {
+  const tabId = await workingTabId(tabIdParam, sessionId);
+  await ensureAttached(tabId);
+  const { ok, dialog } = await handleJsDialog(tabId, accept, promptText, beforeDispatch);
 
-  if (tab.id == null) throw new Error("工作标签页无效");
-  await ensureAttached(tab.id);
-  const result = await handleJsDialog(tab.id, false, undefined, beforeDispatch);
-
-  const data: ToolContract["dismiss_dialog"]["data"] = { dismissed: result.ok };
-
-  if (result.dialog) data.dialog = result.dialog;
-
-  return data;
+  return { ok, ...(dialog ? { dialog } : {}) };
 }
 
-export async function dialogInfo(
-  params: ToolContract["dialog_info"]["params"],
-  sessionId: string = LEAD_SESSION_ID,
-): Promise<ToolContract["dialog_info"]["data"]> {
-  const tab = await resolveWorkingTab(params.tabId, sessionId);
+export async function acceptDialog(params: ToolContract["accept_dialog"]["params"], sessionId: string = LEAD_SESSION_ID, beforeDispatch?: Guard): Promise<ToolContract["accept_dialog"]["data"]> {
+  const { ok, ...rest } = await answerDialog(true, params.tabId, params.promptText, sessionId, beforeDispatch);
 
-  if (tab.id == null) throw new Error("工作标签页无效");
+  return { accepted: ok, ...rest };
+}
 
-  return readDialogInfo(tab.id);
+export async function dismissDialog(params: ToolContract["dismiss_dialog"]["params"], sessionId: string = LEAD_SESSION_ID, beforeDispatch?: Guard): Promise<ToolContract["dismiss_dialog"]["data"]> {
+  const { ok, ...rest } = await answerDialog(false, params.tabId, undefined, sessionId, beforeDispatch);
+
+  return { dismissed: ok, ...rest };
+}
+
+export async function dialogInfo(params: ToolContract["dialog_info"]["params"], sessionId: string = LEAD_SESSION_ID): Promise<ToolContract["dialog_info"]["data"]> {
+  return readDialogInfo(await workingTabId(params.tabId, sessionId));
 }

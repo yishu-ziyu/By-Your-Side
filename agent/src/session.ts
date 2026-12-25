@@ -1690,15 +1690,12 @@ if(required.includes(key))candidates.set(key,attachment);
 
     if(!target)return {status:'skipped',reason:'original_field_identity_missing'};
 
-    if(target.protected)return {status:'skipped',reason:'protected_field'};
-
     if(!target.nodeIdentity)return {status:'skipped',reason:'original_node_identity_missing'};
-    const {protected:_protected,...identity}=target;
     const deadline=Date.now()+REALTIME_FILL_READBACK_TIMEOUT_MS;
     const stop=AbortSignal.any([signal,AbortSignal.timeout(REALTIME_FILL_READBACK_TIMEOUT_MS)]);
     const valid=()=>current()&&!stop.aborted&&this.rpc?.getExecutionFact(fillId)==='unknown';
     let toolCallId:string|undefined;
-    const ids=()=>({toolCallId,...(toolCallId?{transportId:this.rpc?.getTransportId?.(toolCallId)}:{}),target:identity});
+    const ids=()=>({toolCallId,...(toolCallId?{transportId:this.rpc?.getTransportId?.(toolCallId)}:{}),target});
 
     try {
       if(!valid())return {status:'skipped',reason:'input_no_longer_current'};

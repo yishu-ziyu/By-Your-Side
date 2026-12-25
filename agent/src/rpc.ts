@@ -66,7 +66,6 @@ interface FillReadbackTarget {
   documentId: string;
   target: string;
   nodeIdentity?: ToolContract['read_element']['data']['nodeIdentity'];
-  protected: boolean;
   sourceToolCallId: string;
   sourceTransportId: string;
 }
@@ -212,16 +211,14 @@ export class ToolRpc {
 
   private recordReadTarget(call: DispatchedCall, data: unknown): void {
     if (call.name !== 'read_element' || !call.sdkId || !data || typeof data !== 'object') return;
-    const field = data as Partial<ToolContract['read_element']['data']> & {truncated?:boolean}, source = field.anchorSource;
+    const field = data as Partial<ToolContract['read_element']['data']> & {truncated?:boolean};
 
     if (typeof field.tabId !== 'number' || !Number.isSafeInteger(field.tabId) || field.tabId !== call.targetParams?.tabId
       || typeof field.documentId !== 'string' || !field.documentId || typeof field.target !== 'string'
       || typeof call.targetParams?.target !== 'string' || normalizeResultTarget(field.target) !== normalizeResultTarget(call.targetParams.target)
-      || field.truncated || typeof field.value !== 'string' || !['input','textarea','select'].includes(field.tagName??'') || !source || typeof source !== 'object'
-      || !(source.type===null||typeof source.type==='string') || !(source.autocomplete===null||typeof source.autocomplete==='string')) return;
+      || field.truncated || typeof field.value !== 'string' || !['input','textarea','select'].includes(field.tagName??'')) return;
 
     const readTarget: FillReadbackTarget = {tabId:field.tabId, documentId:field.documentId, target:field.target,
-      protected:String(source.type??'').toLowerCase() === 'password' || /one-time-code|cc-(number|csc|exp)/i.test(String(source.autocomplete ?? '')),
       sourceToolCallId:call.sdkId, sourceTransportId:call.id};
 
     if (field.nodeIdentity?.kind==='ax' && Number.isSafeInteger(field.nodeIdentity.backendNodeId) && field.nodeIdentity.backendNodeId>0

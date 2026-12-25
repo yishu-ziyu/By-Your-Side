@@ -755,67 +755,28 @@ async function rememberActionTarget(tabId: number, target: string | undefined, l
   return entry;
 }
 
-async function hideCursors(sessionId: string = LEAD_SESSION_ID): Promise<void> {
-  const cid = cursorId(sessionId);
+async function onCursor(sessionId: string, act: (id: string) => unknown): Promise<void> {
   const tabId = await resolveOverlayTabId(sessionId);
 
   if (tabId == null) return;
 
   try {
     await ensureCursor(tabId);
-    await callDom(
-      tabId,
-      (id: string) => {
-        window.__sideagent?.cursor?.for(id)?.hide();
-        window.__sideagent?.cursor?.hide();
-      },
-      [cid],
-    );
+    await callDom(tabId, act, [cursorId(sessionId)]);
   } catch {
   }
 }
 
-async function leaveCursorsTowardPanel(sessionId: string = LEAD_SESSION_ID): Promise<void> {
-  const cid = cursorId(sessionId);
-  const tabId = await resolveOverlayTabId(sessionId);
+const hideCursors = (sessionId: string = LEAD_SESSION_ID) => onCursor(sessionId, (id) => {
+  window.__sideagent?.cursor?.for(id)?.hide();
+  window.__sideagent?.cursor?.hide();
+});
 
-  if (tabId == null) return;
+const leaveCursorsTowardPanel = (sessionId: string = LEAD_SESSION_ID) => onCursor(sessionId, (id) =>
+  window.__sideagent?.cursor?.for(id)?.leaveTowardPanel?.() ?? window.__sideagent?.cursor?.leaveTowardPanel?.());
 
-  try {
-    await ensureCursor(tabId);
-    await callDom(
-      tabId,
-      (id: string) => {
-        const leave = window.__sideagent?.cursor?.for(id)?.leaveTowardPanel?.() ?? window.__sideagent?.cursor?.leaveTowardPanel?.();
-
-        return leave ?? Promise.resolve();
-      },
-      [cid],
-    );
-  } catch {
-  }
-}
-
-async function returnCursorsFromPanel(sessionId: string = LEAD_SESSION_ID): Promise<void> {
-  const cid = cursorId(sessionId);
-  const tabId = await resolveOverlayTabId(sessionId);
-
-  if (tabId == null) return;
-
-  try {
-    await ensureCursor(tabId);
-    await callDom(
-      tabId,
-      (id: string) => {
-        const back = window.__sideagent?.cursor?.for(id)?.returnFromPanel?.() ?? window.__sideagent?.cursor?.returnFromPanel?.();
-
-        return back ?? Promise.resolve();
-      },
-      [cid],
-    );
-  } catch {
-  }
-}
+const returnCursorsFromPanel = (sessionId: string = LEAD_SESSION_ID) => onCursor(sessionId, (id) =>
+  window.__sideagent?.cursor?.for(id)?.returnFromPanel?.() ?? window.__sideagent?.cursor?.returnFromPanel?.());
 
 export async function inspectStepTarget(tabId: number, target: string, caption: string, expectedUrl?: string): Promise<boolean> {
   let url = "";

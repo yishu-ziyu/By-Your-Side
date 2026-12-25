@@ -1,3 +1,4 @@
+import { createGooFilter } from '../shared/goo-filter.js';
 import { autoUpdate, computePosition, flip, inline, offset, shift, size } from "@floating-ui/dom";
 import { plainError } from "../../../shared/user-facing.js";
 import { installGhostHud } from "./ghost-hud.js";
@@ -373,35 +374,6 @@ async function handleChartMenuAction(
   syncChartMenu(answerMenu, chart, hasOther);
 }
 
-function createGooFilter(id: string): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('width', '0');
-  svg.setAttribute('height', '0');
-  svg.style.position = 'absolute';
-  svg.setAttribute('aria-hidden', 'true');
-  const defs = document.createElementNS(ns, 'defs');
-  const filter = document.createElementNS(ns, 'filter');
-  filter.setAttribute('id', id);
-  const blur = document.createElementNS(ns, 'feGaussianBlur');
-  blur.setAttribute('in', 'SourceGraphic');
-  blur.setAttribute('stdDeviation', '5.5');
-  blur.setAttribute('result', 'b');
-  const matrix = document.createElementNS(ns, 'feColorMatrix');
-  matrix.setAttribute('in', 'b');
-  matrix.setAttribute('mode', 'matrix');
-  matrix.setAttribute('values', '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9');
-  matrix.setAttribute('result', 'g');
-  const comp = document.createElementNS(ns, 'feComposite');
-  comp.setAttribute('in', 'SourceGraphic');
-  comp.setAttribute('in2', 'g');
-  comp.setAttribute('operator', 'atop');
-  filter.append(blur, matrix, comp);
-  defs.append(filter);
-  svg.append(defs);
-  return svg;
-}
-
 function morphShellFrom(shell: HTMLElement, fromRect: DOMRect | null, fromRadius = '20px'): void {
   if (!fromRect || fromRect.width < 12 || fromRect.height < 12) return;
   if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -569,7 +541,7 @@ installPageAssist();
     <div class="menu answer-menu" role="menu" aria-label="更多回答操作" hidden><div class="answer-menu-chart" hidden><div class="menu-label">图型</div><button role="menuitemradio" data-act="chart-mode" data-mode="bar">柱状图</button><button role="menuitemradio" data-act="chart-mode" data-mode="hbar">横向条形图</button><button role="menuitemradio" data-act="chart-mode" data-mode="line">折线图</button><button role="menuitemcheckbox" data-act="chart-sort">按值降序</button><div class="rule" role="separator"></div><button role="menuitem" data-act="chart-copy">复制图片</button><button role="menuitem" data-act="chart-csv">导出 CSV</button><div class="rule answer-menu-chart-rule" role="separator"></div></div><button role="menuitem" data-act="deep">用深度回答重答</button><button role="menuitem" data-act="details">收起回答</button></div>
     <div class="link" aria-hidden="true" hidden></div>
     <div class="restore-wrap" hidden><button class="restore" data-act="restore" aria-label="继续阅读"><span class="restore-goo" aria-hidden="true"><span class="restore-goo-orb"></span><span class="restore-goo-pill"></span></span><span class="restore-fg"><span class="restore-text">继续阅读</span><span class="restore-orb" aria-hidden="true"></span></span></button></div>`;
-  root.prepend(createGooFilter('bys-goo'));
+  root.prepend(createGooFilter('bys-goo', 5.5));
   document.documentElement.append(host);
   const el = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
 
