@@ -22,7 +22,6 @@ interface TabMentions {
   clear: () => void;
   remove: (tabId: number) => void;
   restore: (items: MentionedTab[], options?: { keepStatus?: boolean }) => void;
-  isOpen: () => boolean;
 }
 
 const MAX = 6;
@@ -186,7 +185,6 @@ export function mountTabMentions(opts: {
     to.style.opacity = "0";
     requestAnimationFrame(() => {
       ghost.style.transform = "translate(0,0)";
-      ghost.style.width = `${dest.width}px`;
     });
     window.setTimeout(() => { ghost.remove(); to.style.opacity = ""; }, FLIP_MS);
   }
@@ -216,6 +214,5 @@ export function mountTabMentions(opts: {
       syncStrip();
       choices.hide();
     },
-    isOpen: choices.isOpen,
   };
 }

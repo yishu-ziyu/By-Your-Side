@@ -11,7 +11,6 @@ export function sourceLabel(url: string): string {
 }
 
 interface DeliveryBubbleState {
-  official: boolean;
   streaming: boolean;
   cancelled: boolean;
 }

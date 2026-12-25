@@ -1,7 +1,5 @@
 import { expiredSessions, type TraceSink } from "../../../shared/run-trace-core.js";
 import { redactDiagnosticJsonlLine } from "../../../shared/trace-sanitize.js";
-
-export { redactDiagnosticJsonlLine };
 import { VOICE_CAPTURE_MAX_AGE_DAYS, voiceCaptureDayKey, type VoiceCaptureSink } from "../../../shared/voice-capture-core.js";
 
 const DB_NAME = "sideagent-diagnostics";

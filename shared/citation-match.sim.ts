@@ -29,6 +29,12 @@ test("extractGroundedNumberCandidates skips Chinese/English dates and ordinals w
   assert.equal(hasContextOverlap(metrics[2]!.context, "活动编号：6459"), true);
 });
 
+test("extractGroundedNumberCandidates rejects numbers inside units, versions, timestamps and paths", () => {
+  const text = "Aiden Bai @aidenybai 18h 前发布了 v18，图标 18px，时间 18:30，路径 /post/18，2026-12-18 更新。";
+  const values = extractGroundedNumberCandidates(text).map(m => m.value);
+  assert.equal(values.includes("18"), false, `unexpected unit-stripped number in ${JSON.stringify(values)}`);
+});
+
 test("context overlap handles Chinese bigrams and English words without matching noise", () => {
   const ctx = extractContextTokens("他自己确认的状态是寒假攻坚，12月18日发长文说 lily");
   assert.equal(hasContextOverlap(ctx, "Aiden Bai @aidenybai 18h I used this prompt to find 1,000+ bugs"), false);

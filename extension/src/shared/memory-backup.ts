@@ -1,3 +1,6 @@
+import { bytesToBase64 } from "../../../shared/bytes.js";
+import { textSha256 } from "../../../shared/copied-field.js";
+import { isRecord } from "../../../shared/record.js";
 import { BROWSE_ON_KEY } from "./browse-habits.js";
 import { localStore, readRequest } from "./durable-store.js";
 
@@ -17,7 +20,7 @@ const BACKUP_URL_PREFIX = "data:application/x-by-your-side-memory-backup+json;ba
 export const BACKUP_STORAGE_KEYS = [BROWSE_ON_KEY] as const;
 
 const BACKUP_DOCUMENTS = ["memories", "tasks", "site-notes", "learned-operations"] as const;
-export function isBackupDocumentKey(key: string): boolean { return BACKUP_DOCUMENTS.some(name => name === key); }
+export function isBackupDocumentKey(key: unknown): key is (typeof BACKUP_DOCUMENTS)[number] { return BACKUP_DOCUMENTS.some(name => name === key); }
 
 const FORMAT = "by-your-side-memory-backup";
 const VERSION = 1;
@@ -39,13 +42,8 @@ export interface MemoryBackup {
 const BACKUP_DOWNLOAD_KEY = "memory_backup_download";
 let startingBackupDownload: Promise<number> | null = null;
 
-async function downloadUrlHash(url: string): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
-  return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export async function startBackupDownload(options: chrome.downloads.DownloadOptions): Promise<number> {
-  const urlHash = await downloadUrlHash(options.url);
+  const urlHash = await textSha256(options.url);
   const started = chrome.downloads.download(options).then(async id => {
     await chrome.storage.local.set({ [BACKUP_DOWNLOAD_KEY]: { id, urlHash } });
     return id;
@@ -62,7 +60,7 @@ export async function isOwnBackupDownload(item: { id: number; url?: string; fina
   await startingBackupDownload?.catch(() => undefined);
   const saved: unknown = (await chrome.storage.local.get(BACKUP_DOWNLOAD_KEY))[BACKUP_DOWNLOAD_KEY];
   return !!saved && typeof saved === "object" && "id" in saved && saved.id === item.id
-    && "urlHash" in saved && saved.urlHash === await downloadUrlHash(url);
+    && "urlHash" in saved && saved.urlHash === await textSha256(url);
 }
 
 export function backupFileName(installAt: number): string {
@@ -78,7 +76,7 @@ export function readMemoryDocuments(): Promise<Record<string, string>> {
 
     if (keys.includes(MEMORY_RESTORE_JOURNAL)) throw new Error("记忆恢复尚未完成，暂不能读取或备份。");
 
-    return Object.fromEntries(keys.flatMap((key, i) => { const value = values[i]; return isBackupDocument(key) && typeof value === "string" ? [[key, value]] : []; }));
+    return Object.fromEntries(keys.flatMap((key, i) => { const value = values[i]; return isBackupDocumentKey(key) && typeof value === "string" ? [[key, value]] : []; }));
   });
 }
 
@@ -121,7 +119,7 @@ async function readRestoreJournal(): Promise<RestoreJournal | null> {
   const documents: Record<string, string> = {};
 
   for (const [key, text] of Object.entries(value.documents)) {
-    if (!isBackupDocument(key) || typeof text !== "string") throw new Error("恢复记录损坏，不能覆盖已有记忆。");
+    if (!isBackupDocumentKey(key) || typeof text !== "string") throw new Error("恢复记录损坏，不能覆盖已有记忆。");
     documents[key] = text;
   }
 
@@ -168,12 +166,6 @@ export function collectBackup(): Promise<MemoryBackup> {
   });
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-function isBackupDocument(key: unknown): key is (typeof BACKUP_DOCUMENTS)[number] {
-  return typeof key === "string" && (BACKUP_DOCUMENTS as readonly string[]).includes(key);
-}
-
 function isDocumentText(text: string): boolean {
   try {
     return isRecord(JSON.parse(text));
@@ -200,7 +192,7 @@ export function parseBackup(text: string): MemoryBackup | string {
   const documents: Record<string, string> = {};
 
   for (const [key, value] of Object.entries(raw.documents)) {
-    if (!isBackupDocument(key) || typeof value !== "string" || !isDocumentText(value)) return "备份文件里有看不懂的内容。";
+    if (!isBackupDocumentKey(key) || typeof value !== "string" || !isDocumentText(value)) return "备份文件里有看不懂的内容。";
     documents[key] = value;
   }
 
@@ -258,9 +250,5 @@ export async function restoreBackup(backup: MemoryBackup): Promise<void> {
 export function backupDataUrl(text: string): string {
   const bytes = new TextEncoder().encode(text);
   if (bytes.byteLength > MAX_BACKUP_BYTES) throw new Error("记忆备份超过 8 MB，无法保存。");
-  let binary = "";
-
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-
-  return BACKUP_URL_PREFIX + btoa(binary);
+  return BACKUP_URL_PREFIX + bytesToBase64(bytes);
 }

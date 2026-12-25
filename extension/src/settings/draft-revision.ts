@@ -20,8 +20,6 @@ export interface DraftRevisionGuard {
   dirty(): boolean;
   pickingCustom(): boolean;
   commits(): number;
-  revision(): number;
-  editor(): DraftEditorState;
   snapshot(): DraftGuardSnapshot;
   openCustom(): DraftEditorState;
   edit(): DraftEditorState;
@@ -45,8 +43,6 @@ export function createDraftRevisionGuard(options: DraftGuardOptions = {}): Draft
     dirty: () => hasUnsavedDraft(editor),
     pickingCustom: () => editor === "customSelection" || editor === "editingCustomDraft",
     commits: () => commits,
-    revision: () => revision,
-    editor: () => editor,
     snapshot: () => ({ editor, revision, commits }),
     openCustom(): DraftEditorState {
       revision++;

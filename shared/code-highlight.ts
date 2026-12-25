@@ -18,7 +18,7 @@ const TOKEN_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.
 
 const HASH_COMMENT_LANG = /^(py|python|sh|bash|shell|yaml|yml|toml|ruby|rb)$/i;
 
-const escHtml = (s: string) =>
+export const escHtml = (s: string) =>
   s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
 
 export function highlightCodeTokens(code: string, lang: string): string {

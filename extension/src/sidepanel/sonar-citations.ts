@@ -44,10 +44,6 @@ export async function captureCitationContext(page: { id: number; url: string } |
   } catch { return null; }
 }
 
-export function citationValues(text: string): string[] {
-  return extractGroundedNumberCandidates(text).map(candidate => candidate.value);
-}
-
 export function toast(text: string): void {
   document.querySelector(".source-toast")?.remove();
   const note = document.createElement("div");

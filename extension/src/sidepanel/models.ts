@@ -74,17 +74,12 @@ export function chipLabel(model: string | undefined, models: readonly ModelOptio
   return slash >= 0 ? model.slice(slash + 1) : model;
 }
 
-export function filterModels(
-  models: readonly ModelOption[],
-  query: string,
-  featuredOnly = false,
-): ModelOption[] {
+export function filterModels(models: readonly ModelOption[], query: string): ModelOption[] {
   const q = query.trim().toLowerCase();
-  const base = featuredOnly ? models.filter((m) => m.featured === true) : [...models];
 
-  if (!q) return base;
+  if (!q) return [...models];
 
-  return base.filter((m) => {
+  return models.filter((m) => {
     const hay = [m.id, m.name, m.modelId, m.provider, providerLabel(m.provider), displayName(m)]
       .join("\n")
       .toLowerCase();

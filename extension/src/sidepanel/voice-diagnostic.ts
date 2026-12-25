@@ -85,7 +85,6 @@ export class VoiceDiagnosticLog {
   constructor(private readonly change: () => void = () => {}) {}
 
   private notify(): void { try { this.change(); } catch {  } }
-  get recording(): boolean { return this.open !== null; }
   get isDiagnostic(): boolean { return this.diagnosticPhase !== 'off'; }
   get isConfirmed(): boolean { return this.diagnosticPhase === 'confirmed'; }
   get limitSeconds(): number { return this.maxSeconds; }
@@ -107,12 +106,11 @@ export class VoiceDiagnosticLog {
     this.notify();
   }
   note(code: string, detail?: string): void {
-    const entry: VoiceDiagNote = { code, at: Date.now() };
-
-    if (detail) entry.detail = detail;
-
-    if (this.open) this.open.notes.push(entry); else this.looseNotes.push(entry);
+    this.addNote(this.open?.notes ?? this.looseNotes, code, detail);
     this.notify();
+  }
+  private addNote(notes: VoiceDiagNote[], code: string, detail?: string): void {
+    notes.push({ code, at: Date.now(), ...(detail ? { detail } : {}) });
   }
   noteCapture(turn: number, code: string, detail?: string): void {
     const capture = this.captureFor(turn) ?? this.items[this.items.length - 1];
@@ -121,14 +119,11 @@ export class VoiceDiagnosticLog {
 
  return; }
 
-    const entry: VoiceDiagNote = { code, at: Date.now() };
-
-    if (detail) entry.detail = detail;
-    capture.notes.push(entry);
+    this.addNote(capture.notes, code, detail);
     this.notify();
   }
-  captureStarted(info: { turn: number; sampleRate: number; track: VoiceDiagTrack | null }): VoiceDiagCapture | null {
-    if (!this.voiceId) return null;
+  captureStarted(info: { turn: number; sampleRate: number; track: VoiceDiagTrack | null }): void {
+    if (!this.voiceId) return;
     this.captureEnded('superseded');
 
     const capture: VoiceDiagCapture = {
@@ -158,8 +153,6 @@ export class VoiceDiagnosticLog {
     this.trim();
     this.open = capture;
     this.notify();
-
-    return capture;
   }
   captureFrame(pcm: Int16Array): 'ok' | 'full' | 'ignored' {
     const capture = this.open;
@@ -241,10 +234,7 @@ export class VoiceDiagnosticLog {
     return [...this.items].reverse().find(c => c.turn === turn && c.voiceId === this.voiceId) ?? null;
   }
   private trim(): void {
-    while (this.items.length > VOICE_DIAG_MAX_CAPTURES) {
-      const dropped = this.items.shift();
-      dropped?.frames.splice(0, dropped.frames.length);
-    }
+    while (this.items.length > VOICE_DIAG_MAX_CAPTURES) this.items.shift();
 
     const withAudio = this.items.filter(c => c.frames.length);
 
@@ -311,11 +301,7 @@ export class VoiceDiagnosticLog {
 
     if (!this.c1Ready(capture)) return null;
 
-    const chunks = [...capture.upstream].sort((a, b) => a.seq - b.seq).map(entry => {
-      const pcm = decodePcm(entry.audio);
-
-      return pcm.length === entry.samples ? pcm : pcm.subarray(0, entry.samples);
-    });
+    const chunks = [...capture.upstream].sort((a, b) => a.seq - b.seq).map(entry => decodePcm(entry.audio).subarray(0, entry.samples));
 
     return { chunks, samples: chunks.reduce((sum, chunk) => sum + chunk.length, 0), sampleRate: capture.sampleRate };
   }
@@ -368,7 +354,6 @@ export class VoiceDiagnosticLog {
     }, null, 2);
   }
   clear(): void {
-    for (const capture of this.items) capture.frames.splice(0, capture.frames.length);
     this.items.splice(0, this.items.length);
     this.looseNotes.splice(0, this.looseNotes.length);
     this.open = null;

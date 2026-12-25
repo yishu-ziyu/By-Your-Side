@@ -61,6 +61,21 @@ export function mountDictationSetup(host: DictationSetupHost) {
     return b;
   };
 
+  const sheetButton = (label: string, primary: boolean, provider: SetupProvider): HTMLButtonElement => {
+    const b = makeButton(label, primary);
+    b.addEventListener("click", () => { void openSheet(provider, b); });
+    return b;
+  };
+
+  const retryButton = (): HTMLButtonElement => {
+    const b = makeButton("重试", false);
+    b.addEventListener("click", () => {
+      clearCard();
+      host.retry();
+    });
+    return b;
+  };
+
   const clearCard = (): void => {
     cardSeq += 1;
     cardEl?.remove();
@@ -90,37 +105,17 @@ export function mountDictationSetup(host: DictationSetupHost) {
     const [voice, minimax] = await Promise.all([readVoiceDictationKey().catch(() => ({ key: "" })), readMiniMaxConnection().catch(() => ({ key: "" }))]);
     if (mine !== cardSeq) return;
     const title = "Chrome 语音识别没连上";
+    const lead = "Chrome 自带识别需要联网，现在连不上。";
     if (minimax.key) {
-      const use = makeButton("试试 MiniMax…", true);
-      use.addEventListener("click", () => { void openSheet("minimax-cn", use); });
-      const second = makeButton(voice.key.trim() ? "阶跃星辰 · 按量…" : "重试", false);
-      second.addEventListener("click", () => {
-        if (voice.key.trim()) { void openSheet("stepfun-realtime", second); return; }
-        clearCard();
-        host.retry();
-      });
-      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以试试已连接的 MiniMax，测试通过才会启用。", [use, second]);
-      return;
+      showCard(title, `${lead}可以试试已连接的 MiniMax，测试通过才会启用。`, [
+        sheetButton("试试 MiniMax…", true, "minimax-cn"),
+        voice.key.trim() ? sheetButton("阶跃星辰 · 按量…", false, "stepfun-realtime") : retryButton(),
+      ]);
+    } else if (voice.key.trim()) {
+      showCard(title, `${lead}可以试试已有的阶跃星辰密钥，测试通过才会启用。`, [sheetButton("试试阶跃星辰 · 按量…", true, "stepfun-realtime"), retryButton()]);
+    } else {
+      showCard(title, `${lead}换一个识别服务，配一次以后都能用。`, [sheetButton("配置识别服务", true, "stepfun-realtime"), retryButton()]);
     }
-    if (voice.key.trim()) {
-      const use = makeButton("试试阶跃星辰 · 按量…", true);
-      use.addEventListener("click", () => { void openSheet("stepfun-realtime", use); });
-      const again = makeButton("重试", false);
-      again.addEventListener("click", () => {
-        clearCard();
-        host.retry();
-      });
-      showCard(title, "Chrome 自带识别需要联网，现在连不上。可以试试已有的阶跃星辰密钥，测试通过才会启用。", [use, again]);
-      return;
-    }
-    const setup = makeButton("配置识别服务", true);
-    setup.addEventListener("click", () => { void openSheet("stepfun-realtime", setup); });
-    const again = makeButton("重试", false);
-    again.addEventListener("click", () => {
-      clearCard();
-      host.retry();
-    });
-    showCard(title, "Chrome 自带识别需要联网，现在连不上。换一个识别服务，配一次以后都能用。", [setup, again]);
   };
 
   const showMissingKey = (provider: DictationProvider, keySource: string): void => {
@@ -128,15 +123,10 @@ export function mountDictationSetup(host: DictationSetupHost) {
     if (provider === "minimax-cn") {
       const connect = makeButton("去连接 MiniMax", true);
       connect.addEventListener("click", () => void chrome.runtime.openOptionsPage());
-      const other = makeButton("其他服务", false);
-      other.addEventListener("click", () => { void openSheet("stepfun-realtime", other); });
-      showCard("用不了已选的 MiniMax", "语音转文字选的是 MiniMax 国内套餐，现在没有可用的套餐连接。连接后再试，或选其他服务。", [connect, other]);
+      showCard("用不了已选的 MiniMax", "语音转文字选的是 MiniMax 国内套餐，现在没有可用的套餐连接。连接后再试，或选其他服务。", [connect, sheetButton("其他服务", false, "stepfun-realtime")]);
       return;
     }
-    const actions: HTMLButtonElement[] = [];
-    const fix = makeButton("填写密钥", true);
-    fix.addEventListener("click", () => { void openSheet(provider, fix); });
-    actions.push(fix);
+    const actions = [sheetButton("填写密钥", true, provider)];
     if (provider === "stepfun-realtime" && keySource === "voice") {
       showCard("还没配置语音对话密钥", "语音转文字选了沿用语音对话的密钥，语音对话还没配置阶跃星辰密钥。也可以直接给听写单独填一个。", actions);
       return;
@@ -240,32 +230,31 @@ export function mountDictationSetup(host: DictationSetupHost) {
       closeBtn.textContent = phase === "idle" ? "取消" : "关闭";
     };
 
+    const hide = (): void => {
+      seq += 1;
+      request = null;
+      sheetEl = null;
+      sheet.classList.remove("is-open");
+      if (reduceMotion()) sheet.remove();
+      else setTimeout(() => sheet.remove(), CLOSE_WAIT);
+    };
+
     const close = (restoreFocus: boolean): void => {
       if (sheetEl !== sheet) return;
       if (phase === "success") {
         finish();
         return;
       }
-      seq += 1;
       request?.abort();
-      request = null;
       phase = "idle";
-      sheetEl = null;
-      sheet.classList.remove("is-open");
-      if (reduceMotion()) sheet.remove();
-      else setTimeout(() => sheet.remove(), CLOSE_WAIT);
+      hide();
       if (!restoreFocus) return;
       const target = opener?.isConnected ? opener : document.getElementById("input");
       target?.focus({ preventScroll: true });
     };
 
     const finish = (): void => {
-      seq += 1;
-      request = null;
-      sheetEl = null;
-      sheet.classList.remove("is-open");
-      if (reduceMotion()) sheet.remove();
-      else setTimeout(() => sheet.remove(), CLOSE_WAIT);
+      hide();
       clearCard();
       host.retry();
     };

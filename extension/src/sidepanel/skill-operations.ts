@@ -30,10 +30,8 @@ export function skillOperationsLoaded(): boolean {
   return loaded;
 }
 
-export function onSkillOperationsChange(listener: () => void): () => void {
+export function onSkillOperationsChange(listener: () => void): void {
   listeners.add(listener);
-
-  return () => listeners.delete(listener);
 }
 
 function request(msg: ClientMessage & { requestId: string }, settle: Settle): boolean {

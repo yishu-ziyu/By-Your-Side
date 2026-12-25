@@ -138,14 +138,12 @@ export function readLiveModels(value: unknown): LiveModel[] {
   if (!Array.isArray(value)) return [];
 
   return value.flatMap((item: unknown): LiveModel[] => {
-    const listing = isRecord(item) ? customCatalogListing({ ...item, context_length: item.contextWindow, reasoning_levels: item.thinking }) : undefined;
+    const listing = isRecord(item) ? customCatalogListing({ ...item, max_tokens: item.maxTokens, context_length: item.contextWindow, reasoning_levels: item.thinking }) : undefined;
 
     if (!listing || !isRecord(item)) return [];
     const api = [...LIST_ROUTES.keys()].find((known) => known === item.api);
 
-    const maxTokens = firstSize(item.maxTokens);
-
-    return [{ ...listing, ...(item.images === true ? { images: true } : {}), ...(api ? { api } : {}), ...(maxTokens ? { maxTokens } : {}) }];
+    return [{ ...listing, ...(item.images === true ? { images: true } : {}), ...(api ? { api } : {}) }];
   });
 }
 

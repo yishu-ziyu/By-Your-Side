@@ -89,7 +89,6 @@ export function createPttCapsule() {
 
   let shown: PttCapsule | null = null;
   let level = 0;
-  let peak = 0;
   let disposeOrb: (() => void) | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -102,9 +101,7 @@ export function createPttCapsule() {
       const fromCenter = Math.abs(i - (BARS - 1) / 2) / (BARS / 2);
       const height = 3 + 21 * levels[BARS - 1 - Math.floor(fromCenter * (BARS - 1))]! * (1 - fromCenter * 0.45);
       bar.style.height = `${height.toFixed(1)}px`;
-      peak = Math.max(peak, height);
     });
-    host.dataset.peak = peak.toFixed(1);
   };
 
   const button = (label: string, onClick: () => void, kind = '') => {
@@ -122,7 +119,6 @@ export function createPttCapsule() {
     disposeOrb?.(); disposeOrb = null;
     host.remove();
     delete host.dataset.phase;
-    delete host.dataset.speaking;
 
     if (tell) send('closed');
   };
@@ -170,11 +166,10 @@ export function createPttCapsule() {
     const fresh = !shown;
     shown = capsule;
     host.dataset.phase = cap.dataset.phase = capsule.phase;
-    host.dataset.speaking = String(speaking());
     word.textContent = WORD[capsule.phase];
     $<HTMLElement>('.bars').hidden = capsule.phase !== 'listening';
 
-    if (capsule.phase === 'listening' && fresh) { peak = 0; levels.fill(0); drawLevel(0); }
+    if (capsule.phase === 'listening' && fresh) { levels.fill(0); drawLevel(0); }
     const said = 'heard' in capsule ? capsule.heard ?? '' : '';
     heard.textContent = said ? `“${said}”` : '';
     heard.hidden = !said;

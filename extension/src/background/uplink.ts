@@ -5,7 +5,7 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from "../../../shared/protocol.js";
-import type { ConnState, TransportKind } from "../relay.js";
+import type { ConnState } from "../relay.js";
 import {
   ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, LIVE_MODELS_KEY, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, type StoredCredential,
 } from "../inproc/shared.js";
@@ -19,7 +19,7 @@ const LIVE_LIST_ANSWER_MS = 25_000;
 
 export interface UplinkHandlers {
   onServerMessage(msg: ServerMessage): void;
-  onConnState(state: ConnState, transport: TransportKind | undefined, detail?: string): void;
+  onConnState(state: ConnState, detail?: string): void;
 }
 
 export class Uplink {
@@ -119,7 +119,7 @@ export class Uplink {
       performance.measure("sideagent.startup.ready", { start: this.connectStarted });
       this.retryAttempt = 0;
       this.link = { phase: "connected", port };
-      this.handlers.onConnState("connected", "inproc", msg.model);
+      this.handlers.onConnState("connected", msg.model);
     }
 
     this.handlers.onServerMessage(msg);
@@ -133,7 +133,7 @@ export class Uplink {
 
   private handleDisconnect(detail: string | undefined): void {
     this.teardown();
-    this.handlers.onConnState("connecting", undefined, detail);
+    this.handlers.onConnState("connecting", detail);
     const delay = Math.min(15_000, 1000 * 2 ** this.retryAttempt);
     this.retryAttempt += 1;
     this.clearReconnectTimer();
@@ -148,7 +148,7 @@ export class Uplink {
     if (this.link.phase !== "idle") return;
     const opening = { phase: "opening" } as const;
     this.link = opening;
-    this.handlers.onConnState("connecting", undefined);
+    this.handlers.onConnState("connecting");
     this.connectStarted = performance.now();
 
     try {

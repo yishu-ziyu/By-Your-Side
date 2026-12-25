@@ -7,7 +7,7 @@ import { VoiceDiagnosticLog, type VoiceDiagCapture } from './voice-diagnostic.js
 import { type StepVoice, type UserDelivery, type VoiceInputContext, type VoicePersona } from '../../../shared/voice.js';
 import { bindMotionIcon, setMotionActive } from './motion-icon.js';
 
-export function mountVoiceUI(composer: HTMLElement, getConversation: () => string, send: (m: ClientMessage) => boolean, getInput: () => VoiceInputContext = () => ({}), diagnostic?: (event: string, fields: Record<string, string | number | boolean | null | undefined>) => void) {
+export function mountVoiceUI(composer: HTMLElement, getConversation: () => string, send: (m: ClientMessage) => boolean, getInput: () => VoiceInputContext = () => ({})) {
   const region = document.createElement('section');
   region.className = 'voice-progress';
   region.hidden = true;
@@ -57,7 +57,6 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
     const sentences = phase === 'speaking' ? answerText.match(/[^。！？!?；;\n]+[。！？!?；;\n]*/g) ?? [] : [];
 
     if (sentences.length === 0) {
-      transcript.replaceChildren();
       transcript.textContent = answerText;
 
       return;
@@ -90,7 +89,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
   let answeredSinceQuestion = true;
 
   const showQuestion = () => {
-    question.textContent = questionParts.length ? questionParts.reduce((all, part) => (all && !/[。！？!?，,、；;…]$/.test(all) ? `${all}，${part}` : all + part), '') : '';
+    question.textContent = questionParts.reduce((all, part) => (all && !/[。！？!?，,、；;…]$/.test(all) ? `${all}，${part}` : all + part), '');
   };
 
   let currentDeliveryKind: UserDelivery['kind'] | null = null;
@@ -432,10 +431,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
     if (event.startsWith('voice_recover') || event.startsWith('voice_host_') || event === 'voice_reconnect_attempt') {
       console.info(`[voice] ${event}`, { event, turn: fields.turn, attempt: fields.attempt, at: fields.at });
     }
-
-    diagnostic?.(event, fields);
   }, log);
-
 
   renderDiag();
 

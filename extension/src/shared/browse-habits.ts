@@ -61,9 +61,3 @@ export function readBrowseFound(v: unknown): BrowseHabit[] {
 export function readDismissed(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
 }
-
-export function localDay(at: number): string {
-  const d = new Date(at);
-
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}

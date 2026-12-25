@@ -1,3 +1,5 @@
+import { bytesToBase64 } from "../../../shared/bytes.js";
+
 const MAX_BYTES = 32_768;
 const MAX_CACHE = 128;
 const PROBE_URL = "https://favicon-default-probe.invalid/";
@@ -11,14 +13,6 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
 
   return true;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-
-  return btoa(binary);
 }
 
 async function fetchFaviconBytes(pageUrl: string): Promise<{ bytes: Uint8Array; mime: string } | null> {

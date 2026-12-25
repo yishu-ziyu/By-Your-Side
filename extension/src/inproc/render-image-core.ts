@@ -116,15 +116,3 @@ export function resolveRenderSize(input: { width?: number; height?: number; scal
 export function buildForeignObjectSvg(xhtmlDocument: string, width: number, height: number): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject x="0" y="0" width="100%" height="100%">${xhtmlDocument}</foreignObject></svg>`;
 }
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let binary = "";
-
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-
-  return btoa(binary);
-}

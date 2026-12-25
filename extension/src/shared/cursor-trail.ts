@@ -39,7 +39,5 @@ export function isReplayRequest(text: string): boolean {
 
   if (/再(看|演)一遍/.test(t) && /刚才|刚刚|上一次|上次/.test(t)) return true;
 
-  if (/^(please\s+)?replay(\b.*)?$/i.test(t)) return true;
-
-  return false;
+  return /^(please\s+)?replay(\b.*)?$/i.test(t);
 }

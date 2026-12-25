@@ -63,7 +63,7 @@ export function clip(text: string, max = 16): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
-function hostOf(url: unknown): string | null {
+export function hostOf(url: unknown): string | null {
   if (typeof url !== "string" || !url) {
     return null;
   }
@@ -142,16 +142,11 @@ export function describeTool(name: string, params: Record<string, unknown>): Too
     case "arm_event":
       return params.type === "download" ? { short: "准备接收下载", full: "准备接收下载" } : { short, full: short };
 
-    case "navigate": {
-      const host = hostOf(params.url);
-
-      return { short, full: host ? `打开页面 ${host}` : short };
-    }
-
+    case "navigate":
     case "open_tab": {
       const host = hostOf(params.url);
 
-      return { short, full: host ? `打开标签页 ${host}` : short };
+      return { short, full: host ? `${short} ${host}` : short };
     }
 
     case "fetch": {
@@ -250,20 +245,6 @@ export class StepChain {
 
     return prefix + shown.join(" → ");
   }
-}
-
-type ChipState = "running" | "done" | "error";
-
-export function chipState(ended: boolean, isError: boolean): ChipState {
-  if (!ended) {
-    return "running";
-  }
-
-  return isError ? "error" : "done";
-}
-
-export function loaderSubtitle(lastToolShort: string | null): string {
-  return lastToolShort ?? "思考";
 }
 
 export function formatDuration(ms: number): string {

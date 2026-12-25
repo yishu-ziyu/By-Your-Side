@@ -16,7 +16,6 @@ class CodeHighlighter {
   private cache = new Map<string, string>();
   private queued = new Map<string, { code: string; lang: string; onReady: ReadyCallback }>();
   private active = new Map<string, ReadyCallback>();
-  private reqId = 0;
 
   constructor() {
     this.initWorker();
@@ -61,7 +60,7 @@ class CodeHighlighter {
   private putCache(lang: string, code: string, html: string): void {
     const key = this.cacheKey(lang, code);
 
-    if (this.cache.has(key)) this.cache.delete(key);
+    this.cache.delete(key);
     this.cache.set(key, html);
     if (this.cache.size > MAX_CACHE) {
       const oldest = this.cache.keys().next().value;
@@ -87,8 +86,7 @@ class CodeHighlighter {
   private dispatch(key: string, code: string, lang: string, onReady: ReadyCallback): void {
     this.active.set(key, onReady);
     if (this.worker) {
-      this.reqId += 1;
-      this.worker.postMessage({ id: this.reqId, key, code, lang });
+      this.worker.postMessage({ key, code, lang });
 
       return;
     }

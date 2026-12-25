@@ -18,8 +18,6 @@ export function createMarginalia(select: HTMLSelectElement, rail: HTMLElement) {
     frame = requestAnimationFrame(() => {
       if (!update) return;
       const travel = Math.max(0, rail.clientHeight - card.offsetHeight);
-      rail.dataset.pageY = String(update.position * update.viewportHeight);
-      rail.dataset.pageHeight = String(update.viewportHeight);
       const nativeHeader = update.viewportHeight - innerHeight;
       const target = update.position * update.viewportHeight - nativeHeader - rail.getBoundingClientRect().top - card.offsetHeight / 2;
       card.style.transform = `translateY(${Math.round(Math.max(0, Math.min(travel, target)))}px)`;
@@ -32,7 +30,6 @@ export function createMarginalia(select: HTMLSelectElement, rail: HTMLElement) {
   const sync = async () => {
     const current = ++generation;
     update = null; rail.hidden = mode() === 'off';
-
 
     if (mode() !== 'off') { title.textContent = '正在找当前段落'; text.textContent = ''; }
 

@@ -1,4 +1,4 @@
-import { MEMORY_KIND_LABEL, type MemoryEntry, type MemoryScope } from "../../../shared/memory.js";
+import { type MemoryEntry, type MemoryScope } from "../../../shared/memory.js";
 import type { ClientMessage, ServerMessage } from "../../../shared/protocol.js";
 
 type MemoryClientMessage = Extract<ClientMessage, { type: "memory_list" | "memory_update" | "memory_forget" | "memory_restore" | "memory_ask_answer" | "memory_site" | "memory_unforget" }>;
@@ -51,10 +51,6 @@ export class MemoryManagementState {
     const entry = this.entries.get(id);
 
     return entry ? cloneEntry(entry) : undefined;
-  }
-
-  get rev(): number | undefined {
-    return this.listRev;
   }
 
   isStale(rev: number | undefined): boolean {
@@ -330,10 +326,6 @@ export class MemoryManagementState {
 
 export function memoryScopeLabel(scope: MemoryScope): string {
   return scope.kind === "all" ? "所有网站" : `仅 ${scope.hostname}`;
-}
-
-export function memoryKindLabel(entry: Pick<MemoryEntry, "kind">): string {
-  return MEMORY_KIND_LABEL[entry.kind];
 }
 
 export function memoryUseLabel(entry: Pick<MemoryEntry, "scope" | "validity">, now = Date.now()): string {

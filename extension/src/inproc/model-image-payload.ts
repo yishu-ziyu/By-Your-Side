@@ -1,8 +1,10 @@
+import { bytesToBase64 } from '../../../shared/bytes.js';
+import { isRecord } from '../../../shared/record.js';
+
 const MIN_IMAGE_CHARS = 128 * 1024;
 const CACHE_CHARS = 32 * 1024 * 1024;
 const images = new Map<string, { result: Promise<string>; chars: number }>();
 let retainedChars = 0;
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 async function encode(source: string): Promise<string> {
   const original = await (await fetch(source)).blob();
@@ -14,10 +16,7 @@ async function encode(source: string): Promise<string> {
     context.drawImage(bitmap, 0, 0);
     const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.94 });
     if (blob.type !== 'image/webp' || blob.size >= original.size * 0.8) return source;
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    let binary = '';
-    for (let offset = 0; offset < bytes.length; offset += 32768) binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
-    return `data:image/webp;base64,${btoa(binary)}`;
+    return `data:image/webp;base64,${bytesToBase64(new Uint8Array(await blob.arrayBuffer()))}`;
   } finally { bitmap.close(); }
 }
 
@@ -48,12 +47,12 @@ async function compact(source: string): Promise<string> {
 async function contentParts(parts: unknown[]): Promise<unknown[]> {
   const result: unknown[] = [];
   for (const part of parts) {
-    if (!record(part)) { result.push(part); continue; }
+    if (!isRecord(part)) { result.push(part); continue; }
     if (part.type === 'input_image' && typeof part.image_url === 'string') {
       result.push({ ...part, ...(part.detail === 'auto' ? { detail: 'high' } : {}), image_url: await compact(part.image_url) });
-    } else if (part.type === 'image_url' && record(part.image_url) && typeof part.image_url.url === 'string') {
+    } else if (part.type === 'image_url' && isRecord(part.image_url) && typeof part.image_url.url === 'string') {
       result.push({ ...part, image_url: { ...part.image_url, url: await compact(part.image_url.url) } });
-    } else if (part.type === 'image' && record(part.source) && part.source.type === 'base64'
+    } else if (part.type === 'image' && isRecord(part.source) && part.source.type === 'base64'
       && part.source.media_type === 'image/png' && typeof part.source.data === 'string') {
       const encoded = await compact(`data:image/png;base64,${part.source.data}`);
       const comma = encoded.indexOf(',');
@@ -66,14 +65,14 @@ async function contentParts(parts: unknown[]): Promise<unknown[]> {
 }
 
 export async function compactModelImages(payload: unknown): Promise<unknown> {
-  if (!record(payload)) return payload;
+  if (!isRecord(payload)) return payload;
   const field = Array.isArray(payload.input) ? 'input' : Array.isArray(payload.messages) ? 'messages' : null;
   if (!field) return payload;
   const messages = payload[field];
   if (!Array.isArray(messages)) return payload;
   const transformed: unknown[] = [];
   for (const item of messages) {
-    if (!record(item)) { transformed.push(item); continue; }
+    if (!isRecord(item)) { transformed.push(item); continue; }
     const field = Array.isArray(item.content) ? 'content' : Array.isArray(item.output) ? 'output' : null;
     const parts = field ? item[field] : null;
     transformed.push(field && Array.isArray(parts) ? { ...item, [field]: await contentParts(parts) } : item);

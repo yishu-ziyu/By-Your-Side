@@ -1,3 +1,4 @@
+import { sha256Hex } from "./bytes.js";
 import { parseCopyTextRange, type CopyTextRange } from "./copy-range.js";
 
 export interface PreparedCopy { record(result: unknown): void; range?: CopyTextRange }
@@ -26,7 +27,4 @@ export function copiedFieldProof(value: unknown): CopiedFieldProof | null {
   return { ...(range ? { range } : {}), ...(requestedRange ? { requestedRange } : {}), tabId: Number(p.tabId), documentId: p.documentId, backendNodeId: Number(p.backendNodeId), sha256: p.sha256, chars: Number(p.chars) };
 }
 
-export async function textSha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-}
+export const textSha256 = (text: string): Promise<string> => sha256Hex(new TextEncoder().encode(text));

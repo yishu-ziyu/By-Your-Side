@@ -56,7 +56,7 @@ function isPreparationResult(v: unknown): v is NudgePreparationResult {
 
 export function isStoredNudgeOffer(v: unknown): v is StoredNudgeOffer {
   return isNudgePanelOffer(v) && 'prompt' in v && typeof v.prompt === 'string'
-    && 'url' in v && nudgeableUrl(typeof v.url === 'string' ? v.url : undefined)
+    && 'url' in v && isHttpUrl(typeof v.url === 'string' ? v.url : undefined)
     && 'tabId' in v && Number.isSafeInteger(v.tabId) && optional(v, 'documentId', 'string');
 }
 
@@ -88,7 +88,7 @@ export const NUDGE_COOLDOWN_MS = 3 * 60_000;
 
 export const NUDGE_AUTO_HIDE_MS = 12_000;
 
-export function nudgeableUrl(raw: string | undefined): boolean {
+export function isHttpUrl(raw: string | undefined): boolean {
   if (!raw) return false;
 
   try {

@@ -5,7 +5,7 @@ import { BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_FOUND_KEY, BROWSE_LOG_KEY,
 import { browseLogStore } from "../shared/browse-log-store.js";
 import { MEMORY_RESTORED, writeBrowseSetting } from "../shared/memory-backup.js";
 import type { BrowseHabit } from "../../../shared/browse-habits.js";
-import { MemoryManagementState, memoryKindLabel, memoryScopeLabel, memoryUseLabel, sameMemorySnapshot, type MemoryApplyResult } from "./memory.js";
+import { MemoryManagementState, memoryScopeLabel, memoryUseLabel, sameMemorySnapshot, type MemoryApplyResult } from "./memory.js";
 import { MemoryHistoryOpen } from "./memory-history-open.js";
 import { uiEvent } from "./ui-trace.js";
 
@@ -61,7 +61,6 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
   const memoryState = new MemoryManagementState();
   const memoryUiRequests = new Map<string, MemoryUiRequest>();
-  const receiptUndos = new Map<string, (ok: boolean, error?: string) => void>();
   const memoryHistoryOpen = new MemoryHistoryOpen();
 
   type MemoryList = { phase: "empty" | "loaded" } | { phase: "loading" | "refreshing"; id: string };
@@ -299,7 +298,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     const kind = document.createElement("span");
     kind.className = "memory-kind";
     kind.dataset.kind = entry.kind;
-    kind.textContent = memoryKindLabel(entry);
+    kind.textContent = MEMORY_KIND_LABEL[entry.kind];
     const scope = document.createElement("span");
     scope.className = "memory-scope";
     scope.textContent = memoryUseLabel(entry);
@@ -386,14 +385,14 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
   function requestPastTasks(forget?: string | null): void {
     if (forget !== undefined) uiEvent(forget === null ? "ui_past_tasks_clear" : "ui_past_task_delete", forget === null ? {} : { taskId: forget });
+    sendPastTasks(ids => forget === undefined ? { type: "task_history_list", ...ids } : { type: "task_history_forget", ...ids, id: forget });
+  }
+
+  function sendPastTasks(message: (ids: { requestId: string; conversationId: string }) => ClientMessage): void {
     pastTasksRequestId = crypto.randomUUID();
     pastTasksError = "";
-    const conversationId = selectedConversationId();
-    const message: ClientMessage = forget === undefined
-      ? { type: "task_history_list", requestId: pastTasksRequestId, conversationId }
-      : { type: "task_history_forget", requestId: pastTasksRequestId, conversationId, id: forget };
 
-    if (!send(message)) {
+    if (!send(message({ requestId: pastTasksRequestId, conversationId: selectedConversationId() }))) {
       pastTasksRequestId = null;
       pastTasksError = "侧栏和扩展后台断开了。稍后再试。";
     }
@@ -401,12 +400,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
   function requestPastTaskSite(id: string, hostname: string): void {
     uiEvent("ui_past_task_site_restore", { taskId: id });
-    pastTasksRequestId = crypto.randomUUID();
-    pastTasksError = "";
-    if (!send({ type: "task_history_site", requestId: pastTasksRequestId, conversationId: selectedConversationId(), id, hostname, off: false })) {
-      pastTasksRequestId = null;
-      pastTasksError = "侧栏和扩展后台断开了。稍后再试。";
-    }
+    sendPastTasks(ids => ({ type: "task_history_site", ...ids, id, hostname, off: false }));
   }
 
   function renderPastTasks(shown: TaskHistoryEntry[]): HTMLElement {
@@ -551,7 +545,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
       const kind = document.createElement("span");
       kind.className = "memory-kind";
       kind.dataset.kind = entry.kind;
-      kind.textContent = memoryKindLabel(entry);
+      kind.textContent = MEMORY_KIND_LABEL[entry.kind];
       facts.append(status, kind);
 
       if (replacer) {
@@ -563,11 +557,9 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
       const actions = document.createElement("div");
       const pending = memoryRestore?.id === entry.id && memoryRestore.pendingRequestId !== null;
-      if (entry.status === "replaced" || entry.status === "invalid") {
-        const restore = memoryButton(pending ? "正在恢复…" : entry.status === "replaced" ? "撤销替换" : "恢复这条", "restore", entry.id);
-        restore.disabled = pending;
-        actions.append(restore);
-      }
+      const restore = memoryButton(pending ? "正在恢复…" : entry.status === "replaced" ? "撤销替换" : "恢复这条", "restore", entry.id);
+      restore.disabled = pending;
+      actions.append(restore);
 
       const forget = memoryButton("删除", "forget", entry.id);
       forget.classList.add("memory-danger");
@@ -722,6 +714,18 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     return group;
   }
 
+  function beginEdit(entry: MemoryEntry): void {
+    memoryEdit = {
+      id: entry.id,
+      text: entry.text,
+      scopeKind: entry.scope.kind,
+      hostname: entry.scope.kind === "site" ? entry.scope.hostname : currentMemoryHostname,
+      pendingRequestId: null,
+      error: "",
+    };
+    renderMemoryDrawer();
+  }
+
   function renderMemoryFacts(): number {
     const all = memoryState.getEntries();
     const active = all.filter(entry => entry.status === "active");
@@ -765,7 +769,12 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
       return 0;
     }
 
-    if (entries.length === 0 && history.length === 0) {
+    if (entries.length || history.length) {
+      const list = document.createElement("div");
+      list.className = "memory-list";
+      for (const entry of entries) list.appendChild(renderMemoryEntry(entry));
+      memoryBody.appendChild(list);
+    } else if (!methods.length && !memoryQuery) {
       const empty = document.createElement("div");
       empty.className = "memory-empty";
       const heading = document.createElement("strong");
@@ -773,16 +782,9 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
       const text = document.createElement("p");
       text.textContent = "你在会话里说过的邮箱、姓名，会自动记在这里。";
       empty.append(heading, text);
-      if (!methods.length && !memoryQuery) memoryBody.appendChild(empty);
-      if (!memoryQuery) memoryBody.appendChild(renderSeenGroup());
-      memoryBody.appendChild(renderMethodGroup(methods));
-      return matched;
+      memoryBody.appendChild(empty);
     }
 
-    const list = document.createElement("div");
-    list.className = "memory-list";
-    for (const entry of entries) list.appendChild(renderMemoryEntry(entry));
-    memoryBody.appendChild(list);
     if (!memoryQuery) memoryBody.appendChild(renderSeenGroup());
     memoryBody.appendChild(renderMethodGroup(methods));
     if (history.length) memoryBody.appendChild(renderMemoryHistory(history));
@@ -792,11 +794,6 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
   function processMemoryOutcome(outcome: MemoryApplyResult): void {
     if (outcome.kind === "ignored") return;
-    const undo = receiptUndos.get(outcome.requestId);
-    if (undo) {
-      receiptUndos.delete(outcome.requestId);
-      undo(outcome.kind === "success", outcome.kind === "failure" ? outcome.error : undefined);
-    }
 
     onOutcome(outcome);
 
@@ -926,15 +923,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
     if (action === "edit") {
       memoryForget = null;
-      memoryEdit = {
-        id,
-        text: entry.text,
-        scopeKind: entry.scope.kind,
-        hostname: entry.scope.kind === "site" ? entry.scope.hostname : currentMemoryHostname,
-        pendingRequestId: null,
-        error: "",
-      };
-      renderMemoryDrawer();
+      beginEdit(entry);
       memoryBody.querySelector<HTMLTextAreaElement>(`textarea[data-memory-id="${CSS.escape(id)}"]`)?.focus();
       return;
     }
@@ -1016,22 +1005,11 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
   return {
     memoryState,
-    receiptUndos,
     openMemoryDrawer,
     openForEdit(entry: MemoryEntry): void {
       openMemoryDrawer();
-      memoryEdit = {
-        id: entry.id,
-        text: entry.text,
-        scopeKind: entry.scope.kind,
-        hostname: entry.scope.kind === "site" ? entry.scope.hostname : currentMemoryHostname,
-        pendingRequestId: null,
-        error: "",
-      };
-      renderMemoryDrawer();
+      beginEdit(entry);
     },
-    closeMemoryDrawer,
-    renderMemoryDrawer,
     requestMemoryList,
     requestPastTasks,
     dispatchMemoryRequest,

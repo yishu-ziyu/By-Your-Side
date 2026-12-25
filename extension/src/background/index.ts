@@ -49,7 +49,7 @@ import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.j
 import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, shouldRestoreUserControlBanner, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
-import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg, type TransportKind } from "../relay.js";
+import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
 import { resolveBackgroundSyncTarget, ensureClearedConversations } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, historyKeysToDrop, historyUpdatedAt, type StoredPanelHistory } from "./panel-history.js";
@@ -306,7 +306,7 @@ installDemonstrations(async tabId => {
   return active.includes(true);
 });
 
-let connectionSnapshot: [ConnState, TransportKind | undefined, string?] = ["connecting", undefined];
+let connectionSnapshot: [ConnState, string?] = ["connecting"];
 
 let helloSnapshot: Extract<ServerMessage, {type:"hello_ok"}> | null = null;
 
@@ -1576,7 +1576,7 @@ function dispose(): void {
  clearHistory();
 }
 
-let lastConn: { state: ConnState; transport?: TransportKind; detail?: string } = { state: "connecting" };
+let lastConn: { state: ConnState; detail?: string } = { state: "connecting" };
 let lastHelloOk: { version: number; model?: string; models?: ModelOption[]; features?: HostFeatures } | null = null;
 let lastStatus: AgentRunState = "idle";
 const statusBySession = new Map<string, AgentRunState>();
@@ -1812,14 +1812,14 @@ async function hydrateControl(): Promise<void> {
 
 const controlReady = hydrateControl();
 
-function handleConnState(state: ConnState, transport: TransportKind | undefined, detail?: string): void {
-  lastConn = { state, transport, detail };
+function handleConnState(state: ConnState, detail?: string): void {
+  lastConn = { state, detail };
 
   if(state!=='connected'&&remoteControl)finishRemoteControl(false,'连接中断，页面控制结果尚无法确认。',true);
 
   if (state !== "connected" && teamHeld() && !gate.isUser() && !exchange.pending) {
     persistControl();
-    broadcast({kind:"conn",state,transport,detail});
+    broadcast({kind:"conn",state,detail});
 
     return;
   }
@@ -1878,7 +1878,7 @@ function handleConnState(state: ConnState, transport: TransportKind | undefined,
     void showUserControlGuarded();
   }
 
-  broadcast({ kind: "conn", state, transport, detail });
+  broadcast({ kind: "conn", state, detail });
 }
 
 let lastModelInfo: Extract<ServerMessage, { type: "model_info" }> | null = null;
@@ -2281,8 +2281,8 @@ return;}
       broadcast({ kind: "server", msg });
     }
   },
-  onConnState(state, transport, detail) {
-    void controlReady.then(() => handleConnState(state, transport, detail));
+  onConnState(state, detail) {
+    void controlReady.then(() => handleConnState(state, detail));
   },
 };
 

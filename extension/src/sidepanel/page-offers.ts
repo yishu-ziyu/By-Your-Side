@@ -117,14 +117,12 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
   onSkillOperationsChange(sync);
   onPluginsChange(sync);
   inputEl.addEventListener("input", render);
-  if (typeof chrome !== "undefined") {
-    chrome.tabs?.onCreated?.addListener(refreshAsync);
-    chrome.tabs?.onRemoved?.addListener(refreshAsync);
-    chrome.tabs?.onUpdated?.addListener(refreshAsync);
-    chrome.storage?.onChanged?.addListener((changes, area) => {
-      if (area === "local" && LOCAL_FAST_ACTIONS_KEY in changes) refreshAsync();
-    });
-  }
+  chrome.tabs?.onCreated?.addListener(refreshAsync);
+  chrome.tabs?.onRemoved?.addListener(refreshAsync);
+  chrome.tabs?.onUpdated?.addListener(refreshAsync);
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area === "local" && LOCAL_FAST_ACTIONS_KEY in changes) refreshAsync();
+  });
   refreshAsync();
 
   return { setPage: (url) => { pageUrl = url; sync(); }, sync };

@@ -142,10 +142,10 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     if (state && (!command.document || command.document === state.token)) {
       clearTimeout(state.markTimer);
       const owned = state;
-      const release = () => { for (const b of owned.blocks.values()) { b.pendingMark?.remove(); b.pendingMark = undefined; } };
+      const release = () => { for (const b of owned.blocks.values()) unmark(b); };
 
       if (command.delayMs) owned.markTimer = setTimeout(release, command.delayMs);
-      else { for (const b of owned.blocks.values()) unmark(b); }
+      else release();
     }
 
     return {document: state?.token ?? '', language: state?.language ?? '', ...looks(state), translated: 0, remaining: 0, unsupported: 0, blocks: []};
@@ -373,7 +373,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     clearTimeout(current.markTimer);
     const owned = current;
     current.markTimer = setTimeout(() => {
-      for (const b of owned.blocks.values()) { b.pendingMark?.remove(); b.pendingMark = undefined; }
+      for (const b of owned.blocks.values()) unmark(b);
     }, 185_000);
   }
 

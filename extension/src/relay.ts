@@ -53,8 +53,6 @@ export const SEND_ARM_MS = 800;
 
 export type ConnState = "connecting" | "connected" | "disconnected";
 
-export type TransportKind = "inproc";
-
 export type PanelHistoryServerMessage = Extract<ServerMessage, { type: "status" | "agent_event" | "team_status" }>;
 
 export type PanelHistoryItem =
@@ -114,7 +112,7 @@ type BgToPanelPayload =
   | { kind: "conversations"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; resumeReading?: boolean; listKnown?: boolean; clearGeneration?: string }
   | { kind: "server"; msg: ServerMessage }
   | { kind: "pong" }
-  | { kind: "conn"; state: ConnState; transport?: TransportKind; detail?: string }
+  | { kind: "conn"; state: ConnState; detail?: string }
   | { kind: "history"; entries: PanelHistoryEntry[]; replay?: boolean }
   | { kind: "message_deleted"; seqs: number[] }
   | { kind: "chat_history_cleared"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; clearGeneration?: string }

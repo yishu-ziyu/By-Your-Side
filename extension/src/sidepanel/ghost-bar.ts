@@ -93,7 +93,6 @@ export function createGhostBar(root: HTMLElement): GhostBar {
     }
 
     showTiming(reply.ok ? `${elapsed} ms · ${reply.message} · 没用模型` : reply.message, reply.ok);
-    root.dataset.lastElapsedMs = String(elapsed);
 
     if (reply.ok) void probe(current, false);
     else retry = setTimeout(() => void probe(current, false), TIMING_VISIBLE_MS);

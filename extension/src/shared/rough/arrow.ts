@@ -74,11 +74,9 @@ function boxAnchor(fromBox: RectBox, toPt: Point2D, inset = 0): Point2D {
 export function sketchArrow(
   bubble: RectBox,
   targetFrame: RectBox,
-  options?: { seed?: number; roughness?: number; curvePx?: number },
+  options?: { seed?: number },
 ): ArrowOutline | null {
   const seed = options?.seed ?? 1;
-  const roughness = options?.roughness ?? GUIDE_ROUGHNESS;
-  const curvePx = options?.curvePx ?? GUIDE_ARROW_CURVE_PX;
 
   const tCenter = { x: targetFrame.x + targetFrame.w / 2, y: targetFrame.y + targetFrame.h / 2 };
   const bCenter = { x: bubble.x + bubble.w / 2, y: bubble.y + bubble.h / 2 };
@@ -92,7 +90,7 @@ export function sketchArrow(
   if (dist < 14) return null;
 
   const sign = bCenter.x >= tCenter.x ? -1 : 1;
-  const bend = Math.min(curvePx, dist * 0.34) * sign;
+  const bend = Math.min(GUIDE_ARROW_CURVE_PX, dist * 0.34) * sign;
   const mx = (start.x + end.x) / 2 + (-dy / dist) * bend;
   const my = (start.y + end.y) / 2 + (dx / dist) * bend;
 
@@ -109,7 +107,7 @@ export function sketchArrow(
   }
 
   const rand = mulberry32(seed + 131);
-  const amp = 0.85 * roughness;
+  const amp = 0.85 * GUIDE_ROUGHNESS;
   const shaft = toPath(jitter(pts, rand, amp), false);
 
   const ang = Math.atan2(end.y - my, end.x - mx);

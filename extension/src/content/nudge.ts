@@ -1,4 +1,4 @@
-import { NUDGE_ACT, NUDGE_AUTO_HIDE_MS, NUDGE_DISMISS, NUDGE_DWELL_MS, NUDGE_KEY, NUDGE_PAGE, NUDGE_SHOW, isNudgeCard, isNudgeOn, nudgeableUrl, type NudgeCard, type NudgePageMessage } from '../shared/nudge.js';
+import { NUDGE_ACT, NUDGE_AUTO_HIDE_MS, NUDGE_DISMISS, NUDGE_DWELL_MS, NUDGE_KEY, NUDGE_PAGE, NUDGE_SHOW, isNudgeCard, isNudgeOn, isHttpUrl, type NudgeCard, type NudgePageMessage } from '../shared/nudge.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
 import { tell } from './alive.js';
 
@@ -42,7 +42,7 @@ function selectedText(): string {
 }
 
 export function installNudge(): void {
-  if (!nudgeableUrl(location.href)) return;
+  if (!isHttpUrl(location.href)) return;
 
   const host = document.createElement('div');
   host.setAttribute(OVERLAY_ATTR, 'nudge');

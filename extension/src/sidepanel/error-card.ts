@@ -19,7 +19,7 @@ interface ErrorCardHost {
   models(): ModelOption[];
   currentModel(): string | undefined;
   switchModel(id: string): Promise<void>;
-  retry(key?: string, auto?: boolean, target?: KeyTarget): void;
+  retry(auto?: boolean, target?: KeyTarget): void;
   ownsAutoRetry(): Promise<boolean>;
   resolveKeyTarget(identity: ModelConnectionIdentity): Promise<KeyTarget | null>;
   testKey(key: string, target: KeyTarget): Promise<KeyTestResult>;
@@ -50,7 +50,7 @@ export function mountErrorCards(host: ErrorCardHost) {
 
   const superseded = (el: HTMLElement) => [...document.querySelectorAll(".msg.user")].some(u => (el.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
 
-  function recover(source: string, key?: string, autoSent = false, target?: KeyTarget): void {
+  function recover(source: string, autoSent = false, target?: KeyTarget): void {
     if (!presentation) return;
     clearTimers();
     const card = presentation.el;
@@ -60,7 +60,7 @@ export function mountErrorCards(host: ErrorCardHost) {
     line.textContent = `${source}，正在从出错处继续…`;
     card.classList.add("is-recovering");
     card.replaceChildren(line);
-    host.retry(key, autoSent, target);
+    host.retry(autoSent, target);
   }
 
   function modelMenu(row: HTMLElement, trigger: HTMLButtonElement): HTMLElement {
@@ -146,7 +146,7 @@ export function mountErrorCards(host: ErrorCardHost) {
       const left = Math.ceil((due - Date.now()) / 1000);
 
       if (left <= 0) {
-        if (owner) { autoUsed = attempt; recover("已自动重试", undefined, true); }
+        if (owner) { autoUsed = attempt; recover("已自动重试", true); }
 
         return;
       }
@@ -337,7 +337,7 @@ export function mountErrorCards(host: ErrorCardHost) {
           return;
         }
         close();
-        recover("已换密钥", key, false, target);
+        recover("已换密钥", false, target);
       } finally {
         input.readOnly = test.disabled = false;
         save.disabled = !tested;

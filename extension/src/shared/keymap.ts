@@ -19,18 +19,6 @@ const MODIFIER_BITS: Record<string, number> = {
   shift: 8,
 };
 
-function hostPlatform(): string {
-  try {
-    return typeof navigator !== "undefined" ? navigator.platform : process.platform;
-  } catch {
-    return "unknown";
-  }
-}
-
-function expandControlOrMeta(input: string, platform: string = hostPlatform()): string {
-  return input.replace(/\bControlOrMeta\b/gi, controlOrMetaKey(platform));
-}
-
 interface BaseKey {
   key: string;
   code: string;
@@ -69,9 +57,9 @@ function withText(info: KeyInfo, text: string | undefined): KeyInfo {
   return info;
 }
 
-export function resolveKey(input: string, platform: string = hostPlatform()): KeyInfo | null {
+export function resolveKey(input: string): KeyInfo | null {
   if (typeof input !== "string") return null;
-  const expanded = expandControlOrMeta(input, platform);
+  const expanded = input.replace(/\bControlOrMeta\b/gi, controlOrMetaKey(navigator.platform));
   const parts = expanded.split("+").map((p) => p.trim());
 
   if (parts.length === 0 || parts.some((p) => p === "")) return null;

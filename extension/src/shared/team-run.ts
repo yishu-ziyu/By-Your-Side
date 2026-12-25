@@ -13,10 +13,6 @@ export function emptyTeamRun(): TeamRunState {
   return { team: null, runId: null };
 }
 
-function conflictingRuns(a: string | null | undefined, b: string | null | undefined): boolean {
-  return isRunId(a) && isRunId(b) && a !== b;
-}
-
 export function observeRunStarted(state: TeamRunState, runId: string | null | undefined): TeamRunState {
   if (!isRunId(runId)) return state;
 
@@ -41,7 +37,7 @@ export function acceptTeamStatus(
   if (historical && isRunId(state.runId) && !isRunId(runId)) return {accept:false, state};
 
   if (isRunId(runId)) {
-    if (conflictingRuns(runId, state.runId)) return { accept: false, state };
+    if (isRunId(state.runId) && runId !== state.runId) return { accept: false, state };
 
     return { accept: true, state: { team, runId } };
   }

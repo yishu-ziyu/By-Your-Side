@@ -15,7 +15,7 @@ function chapterName(text: string): string {
   return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX - 1).join("")}…` : plain;
 }
 
-export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump: () => void, replaying: () => boolean) {
+export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump: () => void) {
   const row = document.createElement("nav");
   row.className = "chapter-row";
   row.setAttribute("aria-label", "章节");
@@ -75,7 +75,7 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
   row.addEventListener("scroll", syncFade, { passive: true });
   new ResizeObserver(syncFade).observe(row);
 
-  const entries: Array<{ bubble: HTMLElement; number: number; name: string }> = [];
+  const entries: Array<{ bubble: HTMLElement; name: string }> = [];
 
   const pruneDisconnected = () => {
     if (pending && !pending.bubble.isConnected) pending = null;
@@ -113,9 +113,8 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
   const open = (bubble: HTMLElement, text: string) => {
     pruneDisconnected();
     if (entries.some((entry) => entry.bubble === bubble)) return;
-    const number = entries.length + 1;
     const name = chapterName(text);
-    entries.push({ bubble, number, name });
+    entries.push({ bubble, name });
     sync();
   };
 

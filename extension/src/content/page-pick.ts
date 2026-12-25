@@ -6,7 +6,7 @@ import { sanitizeAnswerHtml } from "../shared/answer-html.js";
 import { renderMarkdownHtml } from "../shared/markdown.js";
 import { parseSelectionTable, renderSelectionChartWidget } from "../shared/table-chart.js";
 import { extensionAlive, tell } from "./alive.js";
-import { PageEdits, resolveOriginalElement, visibleEditElement } from "./page-edits.js";
+import { calm, PageEdits, resolveOriginalElement, visibleEditElement } from "./page-edits.js";
 import { BUBBLE_STYLES, PointBubble } from "./page-point-bubble.js";
 import { PAGE_PICK_PORT, PICK_LINKS_MAX, PICK_MAX, PICK_MEDIA_MAX, PICK_NEAR_MAX, PICK_TEXT_MAX, PICK_TITLE_MAX, type PagePick, type PagePickLink, type PagePickMedia, type PickFromPage, type PickRect, type PickToPage } from "../../../shared/page-pick.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
@@ -539,12 +539,11 @@ class PointSession {
     const live = item ? visibleEditElement(item.element) : null;
     const reduced = calm();
 
-    if (edited) {
-      const r = rectOfElement(edited);
-      edited.scrollIntoView({ block: r.height > innerHeight * 0.85 ? "start" : "center", inline: "nearest", behavior: locateBehavior(Math.abs(r.y + r.height / 2 - innerHeight / 2), innerHeight, reduced) });
-    } else if (item && live?.isConnected && !item.offset) {
-      const r = this.keptRect(item) ?? rectOfElement(live);
-      live.scrollIntoView({ block: r.height > innerHeight * 0.85 ? "start" : "center", inline: "nearest", behavior: locateBehavior(Math.abs(r.y + r.height / 2 - innerHeight / 2), innerHeight, reduced) });
+    const shown = edited ?? (item && live?.isConnected && !item.offset ? live : null);
+
+    if (shown) {
+      const r = (!edited && item && this.keptRect(item)) || rectOfElement(shown);
+      shown.scrollIntoView({ block: r.height > innerHeight * 0.85 ? "start" : "center", inline: "nearest", behavior: locateBehavior(Math.abs(r.y + r.height / 2 - innerHeight / 2), innerHeight, reduced) });
     } else if (item) {
       const connected = item.origin.scrollers.filter(s => s.el.isConnected);
       const saved = [item.origin.win, ...connected.map(s => ({ top: s.top, left: s.left }))];
@@ -1000,9 +999,7 @@ class PointSession {
   }
 }
 
-const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-function answerNode(markdown: string): HTMLElement {
+export function answerNode(markdown: string): HTMLElement {
   const el = document.createElement("div");
   el.className = "answer";
   el.innerHTML = sanitizeAnswerHtml(renderMarkdownHtml(markdown), { images: false });

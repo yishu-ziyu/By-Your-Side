@@ -1,3 +1,4 @@
+import { bytesToBase64 } from "../../../shared/bytes.js";
 import { STEP_REALTIME_MODEL } from "../../../shared/voice.js";
 
 const DICTATION_URL = `wss://api.stepfun.com/v1/realtime?model=${STEP_REALTIME_MODEL}`;
@@ -31,15 +32,6 @@ type ClientEvent =
 
 interface ServerEvent { type?: string; transcript?: string; error?: { message?: string } }
 
-const base64 = (buffer: ArrayBuffer): string => {
-  const bytes = new Uint8Array(buffer);
-  let text = "";
-
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-
-  return btoa(text);
-};
-
 const CONNECT_MS = 15_000;
 
 const IDLE_MS = 8_000;
@@ -48,8 +40,7 @@ const CAP_MS = 30_000;
 
 const KEEPALIVE_MS = 25_000;
 
-export function createDictation(deps: { open: (url: string) => DictationSocket; connectMs?: number; idleMs?: number; capMs?: number }): Dictation {
-  const { connectMs = CONNECT_MS, idleMs = IDLE_MS, capMs = CAP_MS } = deps;
+export function createDictation(deps: { open: (url: string) => DictationSocket }): Dictation {
   let socket: DictationSocket | null = null;
   let phase: "connecting" | "stop_on_connect" | "listening" | "committed" | "finished" = "connecting";
   let settle!: (result: DictationResult) => void;
@@ -75,7 +66,7 @@ export function createDictation(deps: { open: (url: string) => DictationSocket; 
 
   const waitIdle = () => {
     clearTimeout(timer);
-    timer = setTimeout(timeout, idleMs);
+    timer = setTimeout(timeout, IDLE_MS);
   };
 
   const commit = () => {
@@ -83,7 +74,7 @@ export function createDictation(deps: { open: (url: string) => DictationSocket; 
     phase = "committed";
     send({ type: "input_audio_buffer.commit" });
     waitIdle();
-    cap = setTimeout(timeout, capMs);
+    cap = setTimeout(timeout, CAP_MS);
   };
 
   const onEvent = (event: ServerEvent) => {
@@ -98,7 +89,7 @@ export function createDictation(deps: { open: (url: string) => DictationSocket; 
 
       if (!pending.length && !stopping) keepalive = setInterval(() => send({ type: "input_audio_buffer.clear" }), KEEPALIVE_MS);
 
-      for (const frame of pending.splice(0)) send({ type: "input_audio_buffer.append", audio: base64(frame) });
+      for (const frame of pending.splice(0)) send({ type: "input_audio_buffer.append", audio: bytesToBase64(new Uint8Array(frame)) });
 
       if (stopping) commit();
     } else if (event.type === "conversation.item.input_audio_transcription.completed") {
@@ -129,7 +120,7 @@ export function createDictation(deps: { open: (url: string) => DictationSocket; 
       if (phase !== "connecting" && phase !== "listening") return;
       clearInterval(keepalive);
 
-      if (phase === "listening") send({ type: "input_audio_buffer.append", audio: base64(frame) });
+      if (phase === "listening") send({ type: "input_audio_buffer.append", audio: bytesToBase64(new Uint8Array(frame)) });
       else pending.push(frame);
     },
     stop() {
@@ -137,7 +128,7 @@ export function createDictation(deps: { open: (url: string) => DictationSocket; 
       if (phase === "listening") commit();
       else if (phase === "connecting") {
         phase = "stop_on_connect";
-        timer = setTimeout(() => finish({ ok: false, reason: "failed", message: "连不上听写服务（网络慢或代理）" }), connectMs);
+        timer = setTimeout(() => finish({ ok: false, reason: "failed", message: "连不上听写服务（网络慢或代理）" }), CONNECT_MS);
       }
       return outcome;
     },

@@ -2,7 +2,7 @@ import { isPanelUrl } from './target-window.js';
 import { NUDGE_EXCERPT_LIMIT, NUDGE_RECENT_LIMIT, NUDGE_SELECTION_LIMIT, NUDGE_TEXT_LIMIT, type Nudge, type NudgeContext, type NudgeRecentPage, type NudgeResult } from '../../../shared/nudge.js';
 import type { ClientMessage, PageContext } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
-import { NUDGE_ACT, NUDGE_UNDO, NUDGE_COOLDOWN_MS, NUDGE_DISMISS, NUDGE_DRAFT_KEY, NUDGE_KEY, NUDGE_PAGE, NUDGE_PANEL_KEY, NUDGE_PANEL_TTL_MS, NUDGE_SHOW, isNudgeOn, nudgeableUrl, type NudgeCard, type StoredNudgeOffer, type NudgePanelReply } from '../shared/nudge.js';
+import { NUDGE_ACT, NUDGE_UNDO, NUDGE_COOLDOWN_MS, NUDGE_DISMISS, NUDGE_DRAFT_KEY, NUDGE_KEY, NUDGE_PAGE, NUDGE_PANEL_KEY, NUDGE_PANEL_TTL_MS, NUDGE_SHOW, isNudgeOn, isHttpUrl, type NudgeCard, type StoredNudgeOffer, type NudgePanelReply } from '../shared/nudge.js';
 import { readNudgeLinks } from './nudge-links.js';
 import { installNudgePreparation, storedNudgeOffer } from './nudge-preparation.js';
 
@@ -185,7 +185,7 @@ export function installNudge(deps: Deps) {
       void onPanel(type, message?.id).then(respond, () => respond({ ok: false, reason: 'offline' }));
       return true;
     }
-    if (sender.id !== chrome.runtime.id || !sender.tab?.id || sender.frameId !== 0 || !nudgeableUrl(sender.url) || type === NUDGE_UNDO) return;
+    if (sender.id !== chrome.runtime.id || !sender.tab?.id || sender.frameId !== 0 || !isHttpUrl(sender.url) || type === NUDGE_UNDO) return;
     const tabId = sender.tab.id;
     if (type === NUDGE_PAGE) {
       void onPage(message, tabId, sender.url!).then(respond, () => respond({ again: false }));

@@ -1,6 +1,6 @@
+import { bytesToBase64 } from "../../../shared/bytes.js";
+import { isObjectValue } from "../../../shared/record.js";
 import { STEP_REALTIME_MODEL as MODEL } from "../../../shared/voice.js";
-
-const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 export interface RealtimeDictation {
   push: (pcm: ArrayBuffer) => void;
@@ -24,7 +24,6 @@ export async function openRealtimeDictation(key: string, signal: AbortSignal, on
   try { socket = new WebSocket(`wss://api.stepfun.com/v1/realtime?model=${MODEL}&dictation=${nonce}`); }
   catch { await removeRule(); throw new Error("无法创建听写连接，请重试。"); }
   let phase: "connecting" | "listening" | "committed" | "ended" = "connecting";
-  let text = "";
   let timer: ReturnType<typeof setTimeout>;
   let readyResolve: (value: RealtimeDictation) => void;
   let readyReject: (error: Error) => void;
@@ -55,10 +54,7 @@ export async function openRealtimeDictation(key: string, signal: AbortSignal, on
   const api: RealtimeDictation = {
     push(pcm) {
       if (phase !== "listening") return;
-      const bytes = new Uint8Array(pcm);
-      let binary = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      send({ type: "input_audio_buffer.append", audio: btoa(binary) });
+      send({ type: "input_audio_buffer.append", audio: bytesToBase64(new Uint8Array(pcm)) });
     },
     finish() {
       if (phase === "listening") {
@@ -80,23 +76,23 @@ export async function openRealtimeDictation(key: string, signal: AbortSignal, on
     if (phase === "ended") return;
     try {
       const event: unknown = typeof data === "string" ? JSON.parse(data) : null;
-      if (!record(event) || typeof event.type !== "string") throw new Error("invalid event");
+      if (!isObjectValue(event) || typeof event.type !== "string") throw new Error("invalid event");
       if (event.type.startsWith("response.")) { fail("服务返回了非听写内容，已中止本次连接。"); return; }
       if (event.type === "error") { fail("Realtime 3 识别失败，请检查密钥、余额和语音权限。"); return; }
       if (event.type === "session.created") {
-        if (!record(event.session) || event.session.model !== MODEL) { fail("听写服务返回了不同模型，已中止连接。"); return; }
+        if (!isObjectValue(event.session) || event.session.model !== MODEL) { fail("听写服务返回了不同模型，已中止连接。"); return; }
         send({ type: "session.update", session: { modalities: ["text", "audio"], input_audio_format: "pcm16", output_audio_format: "pcm16", turn_detection: null, tools: [] } });
       } else if (event.type === "session.updated" && phase === "connecting") {
-        const session = record(event.session) ? event.session : null;
+        const session = isObjectValue(event.session) ? event.session : null;
         const vad = session?.turn_detection;
-        if (!session || session.model !== MODEL || session.input_audio_format !== "pcm16" || !Array.isArray(session.modalities) || !session.modalities.includes("text") || !(vad === null || record(vad) && vad.type === "")) { fail("听写服务没有关闭自动回复，已中止连接。"); return; }
+        if (!session || session.model !== MODEL || session.input_audio_format !== "pcm16" || !Array.isArray(session.modalities) || !session.modalities.includes("text") || !(vad === null || isObjectValue(vad) && vad.type === "")) { fail("听写服务没有关闭自动回复，已中止连接。"); return; }
         phase = "listening"; clearTimeout(timer); readyResolve(api);
       } else if (event.type === "conversation.item.input_audio_transcription.delta") {
         if (typeof event.delta !== "string") throw new Error("invalid transcript delta");
-        text = event.delta; onText(text);
+        onText(event.delta);
       } else if (event.type === "conversation.item.input_audio_transcription.completed") {
         if (phase !== "committed" || typeof event.transcript !== "string") throw new Error("unexpected transcript");
-        text = event.transcript.trim(); phase = "ended"; cleanup(); resultResolve(text);
+        phase = "ended"; cleanup(); resultResolve(event.transcript.trim());
       }
     } catch { fail("听写服务返回格式不正确，请重试。"); }
   };

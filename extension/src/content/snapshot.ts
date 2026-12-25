@@ -48,12 +48,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
     "treeitem",
   ]);
 
-  const prevRefs: WeakMap<Element, number> =
-    (ns as unknown as { __prevRefs?: WeakMap<Element, number> }).__prevRefs ?? new WeakMap();
-
-  (ns as unknown as { __prevRefs: WeakMap<Element, number> }).__prevRefs = prevRefs;
-
-  ns.refs ??= new Map<number, Element>();
+  const prevRefs = new WeakMap<Element, number>();
 
   function pad(depth: number): string {
     return "  ".repeat(depth);
@@ -368,13 +363,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
         }
 
         pushLine(`${pad(depth)}[iframe src=${src}]`);
-        let doc: Document | null = null;
-
-        try {
-          doc = (el as HTMLIFrameElement).contentDocument;
-        } catch {
-          doc = null;
-        }
+        const doc = (el as HTMLIFrameElement).contentDocument;
 
         if (doc?.documentElement) walkChildren(doc, depth + 1);
 

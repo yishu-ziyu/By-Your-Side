@@ -31,7 +31,6 @@ export function conversationOutcome(
   }
   if (task?.outcome === "complete") return { kind: "done", icon: "✓", line: task.done || "做完了" };
   if (extra?.completed) return { kind: "done", icon: "✓", line: "做完了" };
-  if (c.title) return { kind: "new", icon: "", line: "" };
 
   return { kind: "new", icon: "", line: "" };
 }
@@ -58,19 +57,15 @@ export function conversationRelativeTime(at: number, now: number): string {
   return conversationDayGroup(at, now);
 }
 
-export function otherTaskCopy(count: number, title: string): { line: string; action: string } {
+export function otherTaskCopy(count: number, title: string): string {
   const name = title.trim() || "未命名任务";
-  return {
-    line: count > 1 ? `另有 ${count} 个任务还没做完，最近一件：「${name}」` : `另有 1 个任务还没做完：「${name}」`,
-    action: "继续",
-  };
+  return count > 1 ? `另有 ${count} 个任务还没做完，最近一件：「${name}」` : `另有 1 个任务还没做完：「${name}」`;
 }
 
 export function resultCardCopy(opts: {
   summary: string | null;
   remaining?: string[];
   unknown?: boolean;
-  speechFailed?: boolean;
 }): {
   visible: boolean;
   primary: string;
@@ -79,7 +74,7 @@ export function resultCardCopy(opts: {
   const summary = (opts.summary ?? "").trim();
   const remaining = (opts.remaining ?? []).map((item) => item.trim()).filter(Boolean);
 
-  if (!summary && !remaining.length && !opts.unknown && !opts.speechFailed) {
+  if (!summary && !remaining.length && !opts.unknown) {
     return { visible: false, primary: "", secondary: "" };
   }
 
@@ -99,10 +94,6 @@ export function resultCardCopy(opts: {
 
   if (summary && remaining.length) {
     extra.push(`还剩${remaining.join("、")}`);
-  }
-
-  if (opts.speechFailed) {
-    extra.push("声音未完成，文字仍可查看");
   }
 
   return { visible: primary.length > 0 || extra.length > 0, primary, secondary: extra.join(" · ") };

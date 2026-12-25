@@ -13,18 +13,9 @@ const ICONS = new Map(Object.entries({
 // WHY: 自定义地址和聚合型服务商（如 OpenDesign）的模型名里就能看出是哪家的模型：
 // 先按 "/" 前的前缀、再按名字里的品牌关键字认出图标，认不出才退回服务商图标或字母徽标。
 const MODEL_BRAND_PREFIX = new Map(Object.entries({
-  kimi: "kimi", moonshot: "moonshot", moonshotai: "moonshot",
-  minimax: "minimax", minimaxcode: "minimax", minmax: "minimax",
-  deepseek: "deepseek", qwen: "qwen", dashscope: "qwen",
-  zhipu: "zhipu", glm: "zhipu", zai: "zai",
-  openai: "openai", gpt: "openai", anthropic: "anthropic", claude: "anthropic",
-  google: "gemini", gemini: "gemini", xai: "xai", grok: "xai",
-  mistral: "mistral", meta: "meta", llama: "meta",
-  stepfun: "stepfun", step: "stepfun", nvidia: "nvidia",
-  openrouter: "openrouter", together: "together", fireworks: "fireworks", cerebras: "cerebras",
-  baseten: "baseten", huggingface: "huggingface", hf: "huggingface",
-  github: "githubcopilot", copilot: "githubcopilot", azure: "azure", vercel: "vercel", xiaomi: "xiaomi",
-  opencode: "opencode", antgroup: "antgroup", ling: "antgroup",
+  minimaxcode: "minimax", minmax: "minimax", qwen: "qwen", dashscope: "qwen", zhipu: "zhipu", glm: "zhipu",
+  gpt: "openai", claude: "anthropic", grok: "xai", llama: "meta", step: "stepfun", hf: "huggingface",
+  github: "githubcopilot", copilot: "githubcopilot", vercel: "vercel", antgroup: "antgroup", ling: "antgroup",
 }));
 
 const MODEL_BRAND_KEYWORDS: ReadonlyArray<readonly [string, string]> = [
@@ -68,6 +59,5 @@ export function providerModelIcon(id: string, modelId: string, name: string): HT
   const brand = modelId ? modelBrand(modelId) : "";
   if (brand) return maskedIcon(brand);
   if (id === CUSTOM_PROVIDER_ID) return maskedIcon("custom");
-  const file = ICONS.get(id);
-  return file ? maskedIcon(file) : letterIcon(name);
+  return providerIcon(id, name);
 }

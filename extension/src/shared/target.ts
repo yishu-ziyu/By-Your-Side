@@ -356,7 +356,6 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
 
       try {
         const evaluated = doc.evaluate(selector, doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-        list = [];
 
         for (let i = 0; i < evaluated.snapshotLength; i++) {
           const node = evaluated.snapshotItem(i);
@@ -375,8 +374,6 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
 
   if (kind === "text") {
     const wanted = lower(selector);
-
-    if (!wanted) throw new Error("text= 定位不能为空。操作未执行。");
 
     return resolveAcrossDocuments((doc) => {
       const all = queryAllOpenShadow(doc, "*");
@@ -398,8 +395,6 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
 
   if (kind === "href") {
     const wanted = selector;
-
-    if (!wanted) throw new Error("loc=href: 不能为空。操作未执行。");
 
     return resolveAcrossDocuments(
       (doc) =>
@@ -468,13 +463,7 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
   if (kind === "demonstration") return resolveDemonstration();
 
   if (kind === "role") {
-    let spec: { role: string; name: string; nameMatch: "exact" | "substring" };
-
-    try {
-      spec = JSON.parse(selector) as { role: string; name: string; nameMatch: "exact" | "substring" };
-    } catch {
-      throw new Error("无效的 role 定位。操作未执行。期望 loc=role:<role>[name=\"…\"] 或 name*=\"…\"。");
-    }
+    const spec = JSON.parse(selector) as { role: string; name: string; nameMatch: "exact" | "substring" };
 
     const role = String(spec.role || "").toLowerCase();
     const nameWanted = normalize(String(spec.name || ""));

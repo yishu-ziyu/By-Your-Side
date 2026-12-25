@@ -308,13 +308,11 @@ import { overlayHostSelector } from "../shared/overlay.js";
     };
   }
 
-  function resolve(input: { point?: [number, number]; selector?: string }): Element | null {
+  function resolve(input: { point?: [number, number] }): Element | null {
     try {
       if (Array.isArray(input.point) && Number.isFinite(input.point[0]) && Number.isFinite(input.point[1])) {
         return document.elementFromPoint(input.point[0], input.point[1]);
       }
-
-      if (input.selector) return document.querySelector(input.selector);
     } catch {
     }
 
@@ -336,7 +334,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
   }
 
   ns.effect = {
-    async begin(input: { token: string; point?: [number, number]; selector?: string }): Promise<{ ok: true }> {
+    async begin(input: { token: string; point?: [number, number] }): Promise<{ ok: true }> {
       const el = resolve(input), now = Date.now();
       const still = !changes.some(t => t > now - STILL_MS && t < now - HOVER_MS);
       const first = cheap(), framesBefore = frameWords();
@@ -370,21 +368,10 @@ import { overlayHostSelector } from "../shared/overlay.js";
       return diffEffect(session.base, stats(session.el, cheap(), session.still && textChanged(session.watch) || session.frames !== undefined && session.frames !== frameWords()));
     },
 
-    roots(token: string): Array<{ sel: string; field?: true }> | "many" | null {
-      const session = sessions.get(token);
-
-      return session ? changedRoots(session.watch) : null;
-    },
-
     finish(token: string): { roots: Array<{ sel: string; field?: true }> | "many" } | null {
-      const session = sessions.get(token);
+      const roots = sessions.get(token)?.base ? ns.effect!.finishWatch(token) : null;
 
-      if (!session?.base) return null;
-      const roots = changedRoots(session.watch);
-      session.watch.observer.disconnect();
-      sessions.delete(token);
-
-      return { roots };
+      return roots && { roots };
     },
 
     finishWatch(token: string): Array<{ sel: string; field?: true }> | "many" | null {

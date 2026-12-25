@@ -18,8 +18,7 @@ import { NO_MODEL_TEXT, isProviderBusyError } from "../../../shared/user-facing.
 import { hasQwenChatTemplate, isCustomQwenThinkingModel, measuredModelIds, providerConcurrency, QWEN_CHAT_TEMPLATE_LEVELS, thinkingProfile, unlistedModel, withChatTemplateFallback, withMeasuredCapability } from "../../../shared/model-capabilities.js";
 import { servedModelId } from "../../../shared/retired-models.js";
 import { gatedCall, gatedStream, ProviderGate, type QueuePurpose } from "./provider-gate.js";
-import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, fetchCustomCatalog, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
-export { fetchCustomCatalog };
+import { ANTIGRAVITY_ID, COMMANDCODE_PROVIDER_ID, CUSTOM_PROVIDER_ID, CUSTOM_ENDPOINT_ENV, OPENDESIGN_BASE_URL, OPENDESIGN_EFFORT, OPENDESIGN_PROVIDER_ID, readCustomCatalog, resolveOpenDesignListings, STEPFUN_PROVIDER_ID, type CustomCatalog, type CustomCatalogModel, type InprocModelConfig, type StoredCredentials } from "./shared.js";
 import { codexIdentity, readCodexCatalog } from "./codex-catalog.js";
 import { compactModelImages } from "./model-image-payload.js";
 import { listEndpoint, LISTED_THINKING_LEVELS, listedThinkingMap, readLiveModels, requestLiveModels, withLiveModels, type LiveModel } from "./live-models.js";
@@ -127,7 +126,7 @@ export interface ModelRuntime {
   models: MutableModels;
   resolveModel(config: InprocModelConfig | null): Model<Api>;
   headersFor(model: Model<Api>): Record<string, string> | undefined;
-  createCoreModels(selectedConfig: () => InprocModelConfig | null, fastConfig?: () => InprocModelConfig | null, backupConfig?: () => InprocModelConfig | null): ModelPort;
+  createCoreModels(selectedConfig: () => InprocModelConfig | null, fastConfig: () => InprocModelConfig | null, backupConfig: () => InprocModelConfig | null): ModelPort;
   providerChoices(): ProviderChoice[];
   loadProviderModels(signal?: AbortSignal): Promise<void>;
   applyCodexCatalog(value: unknown): Promise<void>;
@@ -163,9 +162,7 @@ function resolvedCompatMaxTokens(providerId: string, contextWindow: number, cata
 
 function openAICompatible(id: string, name: string, baseUrl: string, listings: readonly (string | CustomCatalogModel)[]): CompatibleProvider {
   const models = listings.map((listing): Model<"openai-completions"> => {
-    const { id: modelId, name: catalogName, contextWindow, maxTokens: catalogMaxTokens, images, reasoning: catalogReasoning, thinking } = typeof listing === "string"
-      ? { id: listing, name: undefined, contextWindow: undefined, maxTokens: undefined, images: false, reasoning: undefined, thinking: undefined }
-      : listing;
+    const { id: modelId, name: catalogName, contextWindow, maxTokens: catalogMaxTokens, images, reasoning: catalogReasoning, thinking } = (typeof listing === "string" ? { id: listing } : listing) as CustomCatalogModel;
     const qwenTemplate = id === CUSTOM_PROVIDER_ID && !thinking?.length && isCustomQwenThinkingModel(modelId);
     const reasoning = qwenTemplate || catalogReasoning === true || !!thinking?.some((level) => LISTED_THINKING_LEVELS.includes(level));
     const thinkingLevelMap = thinking?.length ? listedThinkingMap(thinking) : qwenTemplate ? QWEN_CHAT_TEMPLATE_LEVELS : undefined;
@@ -528,8 +525,8 @@ const pause = (ms: number, signal: AbortSignal | undefined) => new Promise<void>
 function createCoreModelPort(
   runtime: ModelRuntime,
   selectedConfig: () => InprocModelConfig | null,
-  fastConfig: () => InprocModelConfig | null = () => null,
-  backupConfig: () => InprocModelConfig | null = () => null,
+  fastConfig: () => InprocModelConfig | null,
+  backupConfig: () => InprocModelConfig | null,
 ): ModelPort {
   const selectedModel = (provider: string, id: string): Model<Api> | undefined => {
     const config = selectedConfig();

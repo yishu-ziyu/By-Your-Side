@@ -3,12 +3,7 @@ import { readLabeledValues } from "./labeled-value.js";
 import { PageSkimLayer } from "./page-skim.js";
 import { PageTransformLedger } from "./page-transform.js";
 
-let installed = false;
-
 export function installPageAssist(): void {
-  if (installed) return;
-  installed = true;
-
   const skim = new PageSkimLayer();
   const transform = new PageTransformLedger();
 

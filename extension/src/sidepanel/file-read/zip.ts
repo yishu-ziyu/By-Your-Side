@@ -1,7 +1,6 @@
 export class ZipError extends Error {}
 
 interface ZipEntry {
-  name: string;
   method: number;
   compressedSize: number;
   size: number;
@@ -23,14 +22,6 @@ export class ZipReader {
     return zip;
   }
 
-  names(): string[] {
-    return [...this.entries.keys()];
-  }
-
-  has(name: string): boolean {
-    return this.entries.has(name);
-  }
-
   async bytesOf(name: string): Promise<Uint8Array | null> {
     const entry = this.entries.get(name);
 
@@ -50,7 +41,7 @@ export class ZipReader {
 
     if (entry.method !== 8) throw new ZipError("文件用了不支持的压缩方式");
 
-    return inflateRaw(raw, entry.size);
+    return inflateRaw(raw);
   }
 
   async textOf(name: string): Promise<string | null> {
@@ -86,7 +77,6 @@ export class ZipReader {
     }
 
     const utf8 = new TextDecoder("utf-8");
-    const legacy = new TextDecoder("utf-8", { fatal: false });
 
     for (let i = 0; i < count; i++) {
       if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) throw new ZipError("文件已损坏");
@@ -117,15 +107,20 @@ export class ZipReader {
         p += 4 + length;
       }
 
-      const name = (flags & 0x800 ? utf8 : legacy).decode(nameBytes);
-      this.entries.set(name, { name, method: view.getUint16(offset + 10, true), compressedSize, size, localOffset, encrypted: (flags & 1) === 1 });
+      const name = utf8.decode(nameBytes);
+      this.entries.set(name, { method: view.getUint16(offset + 10, true), compressedSize, size, localOffset, encrypted: (flags & 1) === 1 });
       offset = extra + extraLength + commentLength;
     }
   }
 }
 
-async function inflateRaw(raw: Uint8Array, expected: number): Promise<Uint8Array> {
+async function inflateRaw(raw: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+
+  return readCapped(stream, ENTRY_MAX_BYTES, () => new ZipError("文件里有一部分大得不正常"));
+}
+
+export async function readCapped(stream: ReadableStream<Uint8Array>, max: number, tooBig: () => Error): Promise<Uint8Array> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -136,11 +131,11 @@ async function inflateRaw(raw: Uint8Array, expected: number): Promise<Uint8Array
     if (done) break;
     total += value.length;
 
-    if (total > ENTRY_MAX_BYTES) { await reader.cancel(); throw new ZipError("文件里有一部分大得不正常"); }
+    if (total > max) { await reader.cancel(); throw tooBig(); }
     chunks.push(value);
   }
 
-  const out = new Uint8Array(expected > 0 && expected === total ? expected : total);
+  const out = new Uint8Array(total);
   let at = 0;
 
   for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }

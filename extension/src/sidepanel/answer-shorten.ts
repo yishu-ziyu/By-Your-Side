@@ -1,3 +1,4 @@
+import { reducedMotion } from "./branch-graph.js";
 import { D_LAYOUT } from "../shared/motion-tokens.js";
 import { uiEvent } from "./ui-trace.js";
 
@@ -96,10 +97,7 @@ function commit(answer: HTMLElement, next: Level): void {
 }
 
 export function visibleBody(answer: HTMLElement, chrome: string): HTMLElement {
-  return bodyAt(answer, chrome, level.get(answer) ?? 3);
-}
-
-function bodyAt(answer: HTMLElement, chrome: string, lv: Level): HTMLElement {
+  const lv = level.get(answer) ?? 3;
   const body = answer.cloneNode(true) as HTMLElement;
   body.querySelectorAll(chrome).forEach((node) => node.remove());
   body.querySelectorAll<HTMLElement>("[data-shorten]").forEach((node) => { if (Number(node.dataset.shorten) > lv) node.remove(); });
@@ -427,8 +425,4 @@ function bindGesture(answer: HTMLElement, grip: HTMLElement): void {
     begin();
     springTo(running ? x0 : toX(p), v0, clamp(from + (e.key === "ArrowUp" ? -1 : 1), 1, 3) as Level);
   });
-}
-
-function reducedMotion(): boolean {
-  return matchMedia("(prefers-reduced-motion: reduce)").matches;
 }

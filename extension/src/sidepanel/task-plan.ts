@@ -1,4 +1,3 @@
-import { hostOf } from "./tab-mentions.js";
 
 interface PlanReceiptView {
   filled: number | null;
@@ -11,17 +10,6 @@ interface PlanReceiptView {
   untracked: string[];
   unavailable: string[];
   onUndo: () => void;
-}
-
-function clip(text: string, max: number): string {
-  const t = text.replace(/\s+/g, " ").trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-}
-
-export function siteName(url: string, title?: string): string {
-  const host = hostOf(url);
-  if (!host || /^(localhost|127\.|0\.0\.0\.0)/.test(host)) return clip((title ?? "").replace(/\s+/g, " "), 12) || host || "当前页";
-  return host;
 }
 
 export function paintPlanReceipt(root: HTMLDetailsElement, view: PlanReceiptView): void {

@@ -3,6 +3,7 @@ import type { PendingAsk } from "../shared/ask-selection.js";
 import type { AttachmentSnapshot } from "./attachments.js";
 import type { TaskActionRequest, TaskReceipt } from "../../../shared/task-actions.js";
 import { siteGlyph } from "./answer-actions.js";
+import { clip } from "./open-threads.js";
 import { hostOf, type MentionedTab } from "./tab-mentions.js";
 
 export interface TrayPage {
@@ -45,7 +46,6 @@ interface MaterialsTrayOptions {
   selection(): PendingAsk | null;
   mentions(): MentionedTab[];
   attachments(): AttachmentSnapshot[];
-  onAdd(): void;
   onMention(): void;
   onAddFiles(files: File[]): void;
   onRemove(items: TrayRemoval[]): (() => void) | void;
@@ -53,12 +53,6 @@ interface MaterialsTrayOptions {
 
 const CLIP_LABEL = 34;
 const PREVIEW_TEXT_MAX = 2000;
-
-function clip(text: string, max = CLIP_LABEL): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
 
 function pageHost(page: TrayPage): string {
   return hostOf(page.url) || page.title || "网页";
@@ -210,7 +204,7 @@ export class MaterialsTray {
       out.push({
         key: `selection:${selection.tabId}`,
         kind: "selection",
-        label: `「${clip(selection.text)}」`,
+        label: `「${clip(selection.text, CLIP_LABEL)}」`,
         detail: "选中文字 · 原文随任务送出",
         state: "context",
         status: "原文",
