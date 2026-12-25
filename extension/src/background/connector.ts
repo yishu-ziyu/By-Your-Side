@@ -111,7 +111,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     try {
       const stored = (await chrome.storage.session.get(CONNECTOR_TASKS_KEY))[CONNECTOR_TASKS_KEY];
       for (const item of (stored ?? []) as TaskRecord[]) {
-        if (item.state.ended) continue;
+        if (!item?.state?.status || item.state.ended) continue;
         tasks.set(item.taskId, item);
         byConversation.set(item.conversationId, item.taskId);
       }
