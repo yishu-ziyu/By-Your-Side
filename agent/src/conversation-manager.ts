@@ -1743,8 +1743,7 @@ return receipt;
       const progress = this.progress.get(request.conversationId)!;
       const rollback = progress.recordRequirement(amendment, undefined, request.attachments);
       try {
-        await entry.runtime.session.persistRecoveryAttachments?.(snapshot.runId ?? null, request.attachments);
-        await entry.runtime.session.persistTaskResults?.(progress.snapshot());
+        await entry.runtime.session.persistAcceptedTask(progress.snapshot(), request.attachments);
       } catch (error) { rollback(); throw error; }
       progress.recordUserTurn(originalRequest.text ?? '', request.requestId);
       snapshot = progress.snapshot();
@@ -1757,8 +1756,7 @@ return receipt;
       const progress = this.progress.get(request.conversationId)!;
       const rollback = progress.recordRequirement(request.text ?? '', request.context, request.attachments);
       try {
-        await entry.runtime.session.persistRecoveryAttachments?.(snapshot.runId, request.attachments);
-        await entry.runtime.session.persistTaskResults?.(progress.snapshot());
+        await entry.runtime.session.persistAcceptedTask(progress.snapshot(), request.attachments);
       } catch (error) { rollback(); throw error; }
       progress.recordUserTurn(request.text ?? '', request.requestId);
       progress.interrupt('manual_continuation');
@@ -1965,15 +1963,15 @@ return receipt;
       const progress = this.progress.get(request.conversationId)!;
       const revoke = progress.recordRequirement(request.text ?? '', undefined, request.attachments);
       try {
-        await entry.runtime.session.persistRecoveryAttachments?.(snapshot.runId ?? null, request.attachments);
-        await entry.runtime.session.persistTaskResults?.(progress.snapshot());
+        // WHY: one record for the request and its files, so a refused change leaves neither behind.
+        await entry.runtime.session.persistAcceptedTask(progress.snapshot(), request.attachments);
       } catch (error) {
         revoke();
         throw error instanceof TaskActionRejected ? error : new TaskActionRejected('这条修改没能存下来，原任务没变。请再发一次。');
       }
       progress.reviseResults();
       progress.recordUserTurn(request.text ?? '', request.requestId);
-      await entry.runtime.session.persistTaskResults?.(progress.snapshot());
+      try { await entry.runtime.session.persistTaskResults?.(progress.snapshot()); } catch {}
       return { status: 'accepted' as const, runId: snapshot.runId ?? null, message: '修改已保存到原任务；明确说“继续原任务”后再执行。' };
     }
 
@@ -2331,7 +2329,7 @@ return receipt;
     }
 
     if (message.type === 'reading_import') {
-      await this.get(normalizeConversationId(message.conversationId))?.runtime.session.importReading(message.transcript);
+      await (await this.entryOrDefault(message.conversationId))?.runtime.session.importReading(message.transcript);
 
       return true;
     }

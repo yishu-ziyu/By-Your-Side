@@ -79,7 +79,7 @@ def pct(xs, q):
 def result_files():
     for jf in sorted(glob.glob(f'{RUN}/*/BYS-*.json')):
         slug = os.path.basename(os.path.dirname(jf))
-        if slug == 'judge' or slug.startswith('_') or not re.search(r'/BYS-\d+\.json$', jf): continue
+        if slug == 'judge' or slug.startswith('_') or not re.search(r'/BYS-D?\d+\.json$', jf) or os.path.basename(jf)[:-5] not in TASKS: continue
         yield jf, slug
 
 META = json.load(open(f'{RUN}/run.json')) if os.path.exists(f'{RUN}/run.json') else {}

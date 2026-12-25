@@ -419,7 +419,7 @@ const transport = new Uplink({
 
    if (msg.type === "conversation_updated" || msg.type === "conversation_created") { conversationSummaries = [...conversationSummaries.filter(c => c.id !== msg.conversation.id), msg.conversation]; void setConversationTitle(msg.conversation.id, msg.conversation.title); }
 
-   if (msg.type === "conversation_list") for (const c of msg.conversations) controller(c.id);
+   if (msg.type === "conversation_list") for (const c of msg.conversations) controller(c.id).tellRestored();
 
    if (msg.type.startsWith("conversation_")) broadcastConversations();
 
@@ -478,7 +478,7 @@ const pagePoint = installPagePoint({
   send: message => transport.sendClientMessage(message),
   conversationForWindow,
   act: (id, text, context, attachments) => controller(id).spoken(text, context, undefined, true, attachments),
-  note: async (id, text, answer, attachments) => { const c = controller(id); await c.ready; await c.noteExchange(text, answer, attachments); },
+  note: async (id, exchange) => { const c = controller(id); await c.ready; await c.noteExchange(exchange); },
   stopTask: id => controller(id).stop(),
 });
 
@@ -1486,12 +1486,14 @@ async function getWorkingTabMap() {
 const panelHistory = new PanelHistory();
 const goneRetries = new Map<string, number>();
 const waitingExchanges: WaitingExchange[] = [];
+let restoredExchanges: WaitingExchange[] = [];
 const historyKey = `${HISTORY_PREFIX}${conversationId}`;
 
 const historyReady = historyAreaCleaned.then(() => chrome.storage.local.get(historyKey)).then(async got => {
  const saved: unknown = got[historyKey] ?? (await chrome.storage.session.get(historyKey))[historyKey];
  panelHistory.restore(saved);
- for (const item of storedExchanges(saved)) for (const row of exchangeRows(item, conversationId)) panelHistory.record(row);
+ restoredExchanges = storedExchanges(saved);
+ for (const item of restoredExchanges) for (const row of exchangeRows(item, conversationId)) panelHistory.record(row);
 }).catch(() => {});
 
 let historyFlushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1566,6 +1568,7 @@ function clearHistory(): void {
  leaveAuthorizedUserPhaseEverywhere(`takeover:${conversationId}`);
  panelHistory.clear();
  waitingExchanges.length = 0;
+ restoredExchanges.length = 0;
  goneRetries.clear();
  lastTaskViews.delete(conversationId);
  lastStatus = "idle";
@@ -3467,8 +3470,11 @@ const isControllerWorkingOnTab = async (tabId: number): Promise<boolean> => {
   return active && (await memberTabIds()).includes(tabId);
 };
 
-async function noteExchange(text: string, answer: string, attachments: import("../../../shared/protocol.js").Attachment[]): Promise<void> {
-  const item: WaitingExchange = { text, answer, attachments };
+function tellAssistant({ transcript }: WaitingExchange): void {
+  if (transcript) uplink.sendClientMessage({ type: "reading_import", requestId: crypto.randomUUID(), transcript });
+}
+
+async function noteExchange(item: WaitingExchange): Promise<void> {
   waitingExchanges.push(item);
   if (lastStatus !== "idle") flushHistory();
   // WHY: these rows open and close a run in the panel, so writing them during a real run would end that run on screen.
@@ -3477,10 +3483,11 @@ async function noteExchange(text: string, answer: string, attachments: import(".
   if (at < 0) return;
   waitingExchanges.splice(at, 1);
   for (const row of exchangeRows(item, conversationId)) recordAndBroadcastHistory(row);
+  tellAssistant(item);
   flushHistory();
 }
 
-return { importReading, noteExchange, clearHistory, dispose, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
+return { importReading, tellRestored: () => { void historyReady.then(() => restoredExchanges.splice(0).forEach(tellAssistant)); }, noteExchange, clearHistory, dispose, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
 spoken: async (text: string, context?: PageContext, card?: NudgeCard, typed = false, attachments?: import("../../../shared/protocol.js").Attachment[]) => {
   const sent = uplink.sendClientMessage(await attachPageContext({ type: lastStatus === "idle" ? "user_message" : "steer", text, context, ...(attachments?.length ? { attachments } : {}), ...(card || typed ? {} : { spoken: true as const }) }));
 

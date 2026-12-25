@@ -218,8 +218,10 @@ export class DurableAgentLoop implements AgentLoop {
   clearQueue() {
     const cleared = { steering: this.queued.filter(item => item.kind === "steer").map(item => item.text), followUp: this.queued.filter(item => item.kind === "followUp").map(item => item.text) };
     const ids = this.queued.splice(0).map(item => item.id);
-    for (const id of ids) void this.harness?.abortSubmission(id, ctx).catch(() => this.options.onQueueStuck?.());
-    return cleared;
+    if (!ids.length || !this.harness) return cleared;
+    const withdrawn = Promise.all(ids.map(id => this.harness!.abortSubmission(id, ctx))).then(results => results.every(result => result === "aborted" || result === "not_found"), () => false);
+
+    return { ...cleared, withdrawn };
   }
 
   async abort(): Promise<void> {

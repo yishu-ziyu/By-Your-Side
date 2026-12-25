@@ -1148,7 +1148,6 @@ if(required.includes(key))candidates.set(key,attachment);
         appendPrompt, cwd: options.loop.cwd,
         extensionFactories,
         openStorage: options.loop.openStorage,
-        onQueueStuck: () => callbacks.emit({ kind: "notice", message: "更正：有一条补充没能撤掉，它可能还会被执行，先别重新发送。看到它在做、又不想要，就点停止。" }),
         onHookError: (event, message) => console.error(`[sideagent] 钩子 ${event} 出错：${message}`),
         onModelRequest: request => {
           resultHost?.modelRequestTrace.observe({ ...request, effort: resultHost.session?.model ? resultHost.mainEffort.level(resultHost.session.model) : undefined, origin: resultHost.modelOrigin() });
@@ -2725,15 +2724,9 @@ return;}
 
     if(index>=0)this.pendingCorrections.splice(index,1);
   }
-  private clearPiSteeringQueue():boolean{
-    if(!this.session)return true;
-
-    try{this.session.clearQueue();
-
-return true;}
-    catch(error){this.runTrace.record("steer_queue_clear_failed",{error});
-
-return false;}
+  private clearPiSteeringQueue(): { cleared: boolean; withdrawn?: Promise<boolean> } {
+    try { return { cleared: true, withdrawn: this.session?.clearQueue().withdrawn }; }
+    catch (error) { this.runTrace.record("steer_queue_clear_failed", { error }); return { cleared: false }; }
   }
   private consumeCorrection(text:string,deliveryId?:string):void{
     const batch=this.handbackDelivery;
@@ -2772,7 +2765,9 @@ return;}
 
     if(this.pendingCorrections.length===0)return true;
 
-    if(!this.clearPiSteeringQueue()){
+    const { cleared, withdrawn } = this.clearPiSteeringQueue();
+
+    if(!cleared){
       this.runTrace.record("steer_unconsumed",{reason,count:this.pendingCorrections.length,texts:this.pendingCorrections.map(record=>record.input),uncleared:true});
 
       if (reason !== 'ended') this.callbacks.emit({kind:'error',message:'未读补充尚未清理，已阻止继续执行。请重试或重新连接。'});
@@ -2786,12 +2781,18 @@ return;}
     this.runTrace.record("steer_unconsumed",{reason,count:dropped.length,texts:dropped.map(record=>record.input)});
 
     const notExecuted=dropped.map(record=>record.text.replace(/\s+/g,' ').trim().slice(0,40)).join('；');
-    this.callbacks.emit({
+    // WHY: taking a message back from the queue can fail or come too late; telling the user to resend before that is known gets it done twice.
+    const tell = (withdrawn: boolean) => this.callbacks.emit({
       kind:"notice",
       message:reason==="ended"
-        ? `这一轮结束前没读到你的补充：${notExecuted}。它们没有被执行；需要的话请重新发送。`
-        : `${prefix}尚未被模型读到的补充没有执行：${notExecuted}。需要的话请重新发送。`,
+        ? `这一轮结束前没读到你的补充：${notExecuted}。${withdrawn ? '它们没有被执行；需要的话请重新发送。' : '它们已经记在对话里，不用重发；要现在做，说一声“继续”。'}`
+        : withdrawn
+          ? `${prefix}尚未被模型读到的补充没有执行：${notExecuted}。需要的话请重新发送。`
+          : `${prefix}有补充没能撤掉：${notExecuted}。它可能还会被执行，先别重新发送；看到它在做、又不想要，就点停止。`,
     });
+
+    if (withdrawn) void withdrawn.then(tell);
+    else tell(true);
 
     return true;
   }
@@ -2929,7 +2930,7 @@ return;}
       return Promise.resolve(false);
     }
 
-    if (this.pendingCorrections.length && !this.clearPiSteeringQueue()) {
+    if (this.pendingCorrections.length && !this.clearPiSteeringQueue().cleared) {
       this.handbackFailureReason = '未读补充尚未清理，任务仍暂停。请重试或重新连接。';
       this.callbacks.emit({ kind: 'error', message: this.handbackFailureReason });
 
