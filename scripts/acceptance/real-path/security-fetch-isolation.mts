@@ -125,10 +125,10 @@ const directModel = await startScriptedModel([
 
 const proxyModel = await startScriptedModel([
   {
-    match: "代理首次允许",
+    match: "代理只读直接读",
     steps: [
       { tool: { name: "fetch", args: { url: `http://${PROXY_HOST}:${pubPort}/proxy-1` } } },
-      { text: "代理首次允许结束。" },
+      { text: "代理只读直接读结束。" },
     ],
   },
   {
@@ -146,10 +146,10 @@ const proxyModel = await startScriptedModel([
     ],
   },
   {
-    match: "新会话重新确认",
+    match: "新会话先提交",
     steps: [
-      { tool: { name: "fetch", args: { url: `http://${PROXY_HOST}:${pubPort}/proxy-3` } } },
-      { text: "新会话重新确认结束。" },
+      { tool: { name: "fetch", args: { url: `http://${PROXY_HOST}:${pubPort}/proxy-3`, method: "POST", body: JSON.stringify({ note: "first" }) } } },
+      { text: "新会话先提交结束。" },
     ],
   },
 ]);
@@ -183,7 +183,8 @@ try {
     const local1 = localHits.length;
     await sendPrompt(directRp, panel, "直连假公网拒绝");
     const stateRebind = await waitOpenCardOrDone(directRp, panel, "直连假公网拒绝结束");
-    const hitsBeforeDecline = localHits.slice(local1);
+    const asked = (hit: { method: string; path: string }) => hit.method === "HEAD" && hit.path === "/";
+    const hitsBeforeDecline = localHits.slice(local1).filter(hit => !asked(hit));
     let cardCopy = "";
     if (stateRebind === "confirm") {
       cardCopy = String(await directRp.evaluate(panel, 'document.querySelector(".send-confirm[data-state=open]")?.innerText ?? ""'));
@@ -193,8 +194,8 @@ try {
     }
     await sleep(300);
     record(
-      "直连假公网指向本机确认前零请求、拒绝后零请求且同轮不再弹窗",
-      stateRebind === "confirm" && hitsBeforeDecline.length === 0 && localHits.length === local1 && cardCopy.includes(REBIND_HOST),
+      "直连假公网指向本机照旧先问，确认前后都没读到内容、同轮不再弹窗",
+      stateRebind === "confirm" && hitsBeforeDecline.length === 0 && localHits.slice(local1).every(asked) && cardCopy.includes(REBIND_HOST),
       { stateRebind, hitsBeforeDecline, hitsAfter: localHits.slice(local1), cardCopy: cardCopy.slice(0, 140) },
     );
   } finally {
@@ -217,46 +218,19 @@ try {
     await until(() => proxyRp.evaluate(proxyPanel, IDLE_JS), 60_000, "代理侧栏就绪");
 
     const p0 = publicHits.length;
-    const pr0 = proxyHits.length;
-    await sendPrompt(proxyRp, proxyPanel, "代理首次允许");
-    const s1 = await waitOpenCardOrDone(proxyRp, proxyPanel, "代理首次允许结束");
-    const preHits = publicHits.slice(p0);
-    const preProxyHits = proxyHits.slice(pr0).filter(h => h.includes("/proxy-1"));
-    if (s1 === "confirm") {
-      await proxyRp.screenshot(proxyPanel, join(out, "proxy-first-confirm.png"));
-      await proxyRp.cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }, { name: "prefers-reduced-motion", value: "reduce" }] }, proxyPanel);
-      await sleep(200);
-      await proxyRp.screenshot(proxyPanel, join(out, "proxy-first-confirm-dark.png"));
-      await proxyRp.cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: "no-preference" }] }, proxyPanel);
-      await clickCard(proxyRp, proxyPanel, "yes");
-      await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("代理首次允许结束")'), 30_000, "代理首次任务结束");
-      await proxyRp.screenshot(proxyPanel, join(out, "proxy-first-done.png"));
-    }
+    await sendPrompt(proxyRp, proxyPanel, "代理只读直接读");
+    const s1 = await waitOpenCardOrDone(proxyRp, proxyPanel, "代理只读直接读结束");
     record(
-      "代理下首次访问确认前零请求、点允许后成功读取",
-      s1 === "confirm" && preHits.length === 0 && preProxyHits.length === 0 && publicHits.slice(p0).some(h => h.path === "/proxy-1"),
-      { s1, preHits, preProxyHits, postHits: publicHits.slice(p0) },
-    );
-
-    const panelTarget = (await proxyRp.targets()).find(t => t.type === "page" && t.url.endsWith("/sidepanel.html"));
-    if (panelTarget) {
-      await proxyRp.cdp.send("Target.closeTarget", { targetId: panelTarget.targetId });
-      await sleep(300);
-      proxyPanel = await proxyRp.attach(await proxyRp.openSidePanel());
-      await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("代理首次允许结束")'), 15_000, "重开侧栏历史重放");
-    }
-    const replayedCopy = String(await proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText ?? ""'));
-    record(
-      "重开侧栏后网络确认记录按原类型正确重放",
-      replayedCopy.includes("你确认过，已允许本次会话访问") && !replayedCopy.includes("你确认过，已发送"),
-      { replayedCopy: replayedCopy.slice(0, 200) },
+      "代理下只读网页不问用户，直接读到",
+      s1 === "done" && publicHits.slice(p0).some(h => h.path === "/proxy-1"),
+      { s1, hits: publicHits.slice(p0) },
     );
 
     const p1 = publicHits.length;
     await sendPrompt(proxyRp, proxyPanel, "代理同会话复用");
     const s2 = await waitOpenCardOrDone(proxyRp, proxyPanel, "代理同会话复用结束");
     record(
-      "同会话再次访问同一代理站点免重复确认",
+      "代理下再读同一站点仍不问",
       s2 === "done" && publicHits.slice(p1).some(h => h.path === "/proxy-2"),
       { s2, hits: publicHits.slice(p1) },
     );
@@ -271,7 +245,7 @@ try {
       await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("代理提交仍需确认结束")'), 30_000, "代理 POST 完成");
     }
     record(
-      "同会话放行只读后 POST 仍需一次提交确认且不连弹两次卡",
+      "读过之后 POST 仍要一次提交确认，且不连弹两次卡",
       s3 === "confirm" && /提交/.test(postCopy) && publicHits.slice(p2).some(h => h.method === "POST" && h.path === "/proxy-post"),
       { s3, postCopy: postCopy.slice(0, 100), hits: publicHits.slice(p2) },
     );
@@ -280,17 +254,36 @@ try {
     await proxyRp.click(proxyPanel, "#conversation-new");
     await until(() => proxyRp.evaluate(proxyPanel, `!document.querySelector("#messages")?.innerText.includes("代理提交仍需确认") && ${IDLE_JS}`), 15_000, "新会话就绪");
     const p3 = publicHits.length;
-    await sendPrompt(proxyRp, proxyPanel, "新会话重新确认");
-    const s4 = await waitOpenCardOrDone(proxyRp, proxyPanel, "新会话重新确认结束");
-    if (s4 === "confirm") {
-      await clickCard(proxyRp, proxyPanel, "no");
-      await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("新会话重新确认结束")'), 30_000, "新会话拒绝结束");
-    }
-    await sleep(250);
+    await sendPrompt(proxyRp, proxyPanel, "新会话先提交");
+    const s4 = await waitOpenCardOrDone(proxyRp, proxyPanel, "新会话先提交结束");
+    const beforeYes = publicHits.slice(p3).some(h => h.path === "/proxy-3");
+    await clickCard(proxyRp, proxyPanel, "yes");
+    const s5 = await until(async () => {
+      const copy = String(await proxyRp.evaluate(proxyPanel, 'document.querySelector(".send-confirm[data-state=open]")?.innerText ?? ""'));
+      return copy && !/提交/.test(copy) ? copy : undefined;
+    }, 30_000, "没读过的代理站点提交前再确认网络");
+    const betweenCards = publicHits.slice(p3).some(h => h.path === "/proxy-3");
+    await proxyRp.screenshot(proxyPanel, join(out, "proxy-post-network-confirm.png"));
+    await clickCard(proxyRp, proxyPanel, "yes");
+    await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("新会话先提交结束")'), 30_000, "新会话提交结束");
     record(
-      "开启新会话后代理站点授权清零、重新弹出确认且拒绝后零请求",
-      s4 === "confirm" && !publicHits.slice(p3).some(h => h.path === "/proxy-3"),
-      { s4, hits: publicHits.slice(p3) },
+      "代理下没读过的站点提交照旧先问，确认前零请求",
+      s4 === "confirm" && !beforeYes && !betweenCards && publicHits.slice(p3).some(h => h.method === "POST" && h.path === "/proxy-3"),
+      { s4, s5: String(s5).slice(0, 100), hits: publicHits.slice(p3) },
+    );
+
+    const panelTarget = (await proxyRp.targets()).find(t => t.type === "page" && t.url.endsWith("/sidepanel.html"));
+    if (panelTarget) {
+      await proxyRp.cdp.send("Target.closeTarget", { targetId: panelTarget.targetId });
+      await sleep(300);
+      proxyPanel = await proxyRp.attach(await proxyRp.openSidePanel());
+      await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("新会话先提交结束")'), 15_000, "重开侧栏历史重放");
+    }
+    const replayedCopy = String(await proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText ?? ""'));
+    record(
+      "重开侧栏后网络确认记录按原类型正确重放",
+      replayedCopy.includes("你确认过，已允许本次会话访问"),
+      { replayedCopy: replayedCopy.slice(0, 300) },
     );
   } catch (error) {
     if (proxyPanel) {
