@@ -12,7 +12,7 @@ import { sendCommand } from "../debugger.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import { resolveReadableTab } from "../state.js";
 import { oneLine } from "../util.js";
-import { axTreeToText, enclosingItem, itemTextOf, RANGE_INPUT_ROLES, repeatedItems, repeatedItemsAndTexts, type AxNodeLite, type RepeatedItems } from "../axtree.js";
+import { axTreeToText, withEditors, enclosingItem, itemTextOf, RANGE_INPUT_ROLES, repeatedItems, repeatedItemsAndTexts, type AxNodeLite, type RepeatedItems } from "../axtree.js";
 import type { InputRangeReadout } from "../../../../shared/page-readout.js";
 import { readInputRange } from "../../shared/range-input.js";
 import { addAxRefs, clearAxSnapshot, recordAxSnapshot } from "../axstate.js";
@@ -335,7 +335,7 @@ async function readAxPage(tabId: number, decision = false, budget?: number) {
   );
 
   if ((result.nodes ?? []).length === 0) throw new Error("Accessibility.getFullAXTree 返回空树");
-  const nodes = withoutSubtrees(result.nodes!, await overlayRead);
+  const nodes = withEditors(withoutSubtrees(result.nodes!, await overlayRead));
   let contextIdPromise: Promise<number> | undefined;
   const getContextId = () => (contextIdPromise ??= isolatedReadContext(tabId));
   const [secret, ranges, zeroSize] = await Promise.all([
@@ -360,7 +360,7 @@ async function readFrames(tabId: number, nodes: readonly AxNodeLite[]): Promise<
     const frameId = open ? (await sendCommand<{ node: { frameId?: string } }>(tabId, "DOM.describeNode", { backendNodeId: id })).node.frameId : undefined;
 
     if (!frameId) return "";
-    const inside = (await sendCommand<{ nodes?: AxNodeLite[] }>(tabId, "Accessibility.getFullAXTree", { frameId })).nodes ?? [];
+    const inside = withEditors((await sendCommand<{ nodes?: AxNodeLite[] }>(tabId, "Accessibility.getFullAXTree", { frameId })).nodes ?? []);
     const context = () => isolatedReadContext(tabId, frameId);
     const [secret, ranges] = await Promise.all([readSecretFields(tabId, inside, context), readInputRanges(tabId, inside, context)]);
     const lines = axTreeToText(inside, FRAME_TEXT_MAX, ranges, secret).shown.map(line => "  ".repeat(line.depth) + line.body);
@@ -402,7 +402,7 @@ export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel:
     void sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
   }
 
-  const list = withoutSubtrees([...nodes.values()], await ownOverlayHosts(tabId));
+  const list = withEditors(withoutSubtrees([...nodes.values()], await ownOverlayHosts(tabId)));
   const getContextId = () => Promise.resolve(contextId);
   const [secret, ranges] = await Promise.all([
     readSecretFields(tabId, list, getContextId),

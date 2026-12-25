@@ -37,7 +37,7 @@ import { waitForQuietDom } from "./page-readiness.js";
 import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "../../shared/commit-label.js";
 import { commitContextInPage, enterCommitButtonInPage } from "./commit-context.js";
 import { enterSendButtonInPage, enterSendRectInPage, enterWouldSendInPage, keyPayCandidatesInPage } from "./enter-send-in-page.js";
-import { regrade, submitProbeInPage, typeIntoField, typingWritten, TypingInterrupted, type PageRun } from "./fill-typing.js";
+import { regrade, replaceInField, submitProbeInPage, typeIntoField, typingWritten, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
 import { beforeWrite, UserChangedFieldError } from "../fill-undo.js";
@@ -2135,9 +2135,17 @@ async function writeField<T extends { range?: InputRangeReadout | null; select?:
   value: string,
   guard?: DispatchGuard | GuardPair,
   focusRect?: DomRect,
+  part?: string,
 ): Promise<T & { typing?: "keyboard" | "fallback" | "failed" }> {
   const writeGuard = writeGuardOf(guard) ?? readGuardOf(guard);
   const execute = async (): Promise<T & { typing?: "keyboard" | "fallback" | "failed" }> => {
+    if (part !== undefined) {
+      const refused = await replaceInField(tabId, run, part, value, writeGuard);
+
+      if (refused) throw new FillRefused(refused);
+
+      return { typing: "keyboard" } as T & { typing: "keyboard" };
+    }
     const started = Date.now();
     const typed = await typeIntoField(tabId, run, value, writeGuard).catch(error => {
       if (error instanceof TypingInterrupted) throw error;
@@ -2160,8 +2168,41 @@ async function writeField<T extends { range?: InputRangeReadout | null; select?:
     : execute()));
 }
 
+async function readCopy({ from, copyRange, tabId }: { from?: FillSource; copyRange?: CopyTextRange; tabId?: number }, sessionId: string): Promise<{ text: string; ranges: { range?: CopyTextRange; requestedRange?: CopyTextRange } } | undefined> {
+  if (from !== undefined && (typeof from !== "object" || from === null || typeof from.target !== "string" || !from.target.trim() || (from.tabId !== undefined && !Number.isSafeInteger(from.tabId)))) {
+    throw new Error("fill 的 from 要写成 {target, tabId?}：target 是文字所在元素的 @ref 或 CSS；填写未执行。");
+  }
+
+  const range = from?.range === undefined ? undefined : parseCopyTextRange(from.range);
+  const requestedRange = copyRange === undefined ? undefined : parseCopyTextRange(copyRange);
+
+  if (range === null || requestedRange === null) {
+    throw new Error("复制范围无效：range 要写成 {unit: 'sentence' | 'paragraph', first, count}；first 是非零安全整数且绝对值不超过 10000，count 是 1–1000 的安全整数；填写未执行。");
+  }
+
+  if (!from) {
+    if (requestedRange) throw new Error("本次需要按指定句或段原样复制，请用 from 指定页面文字来源和正确的 range；填写未执行。");
+
+    return undefined;
+  }
+
+  const source = await readFillSource({ tabId: from.tabId ?? tabId, target: from.target }, sessionId);
+  const text = range ? selectCopyText(source, range) : source;
+
+  if (requestedRange) {
+    const { unit, first, count } = requestedRange, unitName = unit === "sentence" ? "句" : "段", selected = copyUnitCount(text, unit);
+
+    if (selected !== count) throw new Error(`用户要求复制 ${count} ${unitName}，当前来源选区有 ${selected} ${unitName}。请指定正确的 from.range；填写未执行。`);
+    const total = copyUnitCount(source, unit), start = first > 0 ? first - 1 : total + first;
+
+    if (start >= 0 && start + count <= total && text !== selectCopyText(source, requestedRange)) throw new Error("当前来源选区与用户指定的句或段不一致，请指定正确的 from.range；填写未执行。");
+  }
+
+  return { text, ranges: { ...(range ? { range } : {}), ...(requestedRange ? { requestedRange } : {}) } };
+}
+
 export async function fill(
-  params: { target: string; value?: string; from?: FillSource; copyRange?: CopyTextRange; tabId?: number; expectedDocumentId?:string; expectedBackendNodeId?:number; memory?: ToolContract["fill"]["params"]["memory"]; submit?: boolean; blur?: boolean },
+  params: { target: string; value?: string; replace?: string; from?: FillSource; copyRange?: CopyTextRange; tabId?: number; expectedDocumentId?:string; expectedBackendNodeId?:number; memory?: ToolContract["fill"]["params"]["memory"]; submit?: boolean; blur?: boolean },
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard | GuardPair,
   showCursor = !beforeDispatch,
@@ -2173,55 +2214,19 @@ export async function fill(
     throw notExecuted(new Error(hasValue ? "fill 的 value 和 from 只能给一个：要写自己的文字给 value，要原样搬页面上已有的文字给 from；填写未执行。" : "fill 需要 value（要写的文字）或 from（文字所在的元素）其中一个；填写未执行。"));
   }
 
-  if (params.from !== undefined && (typeof params.from !== "object" || params.from === null || typeof params.from.target !== "string" || !params.from.target.trim()
-    || (params.from.tabId !== undefined && !Number.isSafeInteger(params.from.tabId)))) {
-    throw notExecuted(new Error("fill 的 from 要写成 {target, tabId?}：target 是文字所在元素的 @ref 或 CSS；填写未执行。"));
-  }
+  if (params.replace !== undefined && (!params.replace || !hasValue)) throw notExecuted(new Error("fill 的 replace 是框里现有的一段原文，要和 value（换成的新字）一起给；填写未执行。"));
 
-  const range = params.from?.range === undefined ? undefined : parseCopyTextRange(params.from.range);
-  const requestedRange = params.copyRange === undefined ? undefined : parseCopyTextRange(params.copyRange);
+  const copy = await readCopy(params, sessionId).catch((error: unknown) => { throw notExecuted(error); });
+  const value = copy?.text ?? params.value!;
+  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copy ? { readbackMax: value.length + 1 } : {}) }, sessionId, beforeDispatch, showCursor, toolCallId));
+  const copyProof = copy && copiedTarget ? { ...copiedTarget, sha256: await textSha256(value), chars: [...value].length, ...copy.ranges } : undefined;
+  const data = copy ? { ...written, source: sourceSummary(value), ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) } : written;
 
-  if (range === null || requestedRange === null) {
-    throw notExecuted(new Error("复制范围无效：range 要写成 {unit: 'sentence' | 'paragraph', first, count}；first 是非零安全整数且绝对值不超过 10000，count 是 1–1000 的安全整数；填写未执行。"));
-  }
+  if (params.replace === undefined) rememberFilled(data.readback, sessionId, value);
+  else if (data.readback) data.readback = data.readback.match === "same" ? withoutText(data.readback) : { ...data.readback, observed: data.readback.observed?.slice(0, FIELD_READBACK_MAX) };
+  const failed = data.typing === "failed" || data.readback?.match === "not_held" || data.readback?.match === "different";
 
-  if (requestedRange && !params.from) {
-    throw notExecuted(new Error("本次需要按指定句或段原样复制，请用 from 指定页面文字来源和正确的 range；填写未执行。"));
-  }
-
-  const source = params.from ? await readFillSource({ tabId: params.from.tabId ?? params.tabId, target: params.from.target }, sessionId).catch((error: unknown) => { throw notExecuted(error); }) : undefined;
-  let copied = source;
-
-  try {
-    if (source !== undefined && range) copied = selectCopyText(source, range);
-
-    if (source !== undefined && copied !== undefined && requestedRange) {
-      const unitName = requestedRange.unit === "sentence" ? "句" : "段";
-      const selectedCount = copyUnitCount(copied, requestedRange.unit);
-
-      if (selectedCount !== requestedRange.count) {
-        throw new Error(`用户要求复制 ${requestedRange.count} ${unitName}，当前来源选区有 ${selectedCount} ${unitName}。请指定正确的 from.range；填写未执行。`);
-      }
-
-      const sourceCount = copyUnitCount(source, requestedRange.unit);
-      const start = requestedRange.first > 0 ? requestedRange.first - 1 : sourceCount + requestedRange.first;
-
-      if (start >= 0 && start + requestedRange.count <= sourceCount && copied !== selectCopyText(source, requestedRange)) {
-        throw new Error("当前来源选区与用户指定的句或段不一致，请指定正确的 from.range；填写未执行。");
-      }
-    }
-  } catch (error) {
-    throw notExecuted(error);
-  }
-
-  const value = copied ?? params.value!;
-  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copied !== undefined ? { readbackMax: copied.length + 1 } : {}) }, sessionId, beforeDispatch, showCursor, toolCallId));
-  const copyProof = copied !== undefined && copiedTarget ? { ...copiedTarget, sha256: await textSha256(copied), chars: [...copied].length, ...(range ? { range } : {}), ...(requestedRange ? { requestedRange } : {}) } : undefined;
-  const data = copied === undefined ? written : { ...written, source: sourceSummary(copied), ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) };
-
-  rememberFilled(data.readback, sessionId, value);
-
-  if (params.blur && data.typing !== "failed" && data.readback?.match !== "not_held" && data.readback?.match !== "different") {
+  if (params.blur && !failed) {
     const blurTabId = params.tabId ?? (await resolveWorkingTab(undefined, sessionId)).id;
     if (blurTabId != null) {
       await sendCommand(blurTabId, "Runtime.evaluate", {
@@ -2232,11 +2237,7 @@ export async function fill(
 
   if (!params.submit) return data;
 
-  if (data.typing === "failed" || data.readback?.match === "not_held" || data.readback?.match === "different") {
-    return { ...data, submit: { refused: "这一栏没写进去，没有回车。" } };
-  }
-
-  return { ...data, submit: await submitAfterFill(params, sessionId, beforeDispatch) };
+  return { ...data, submit: failed ? { refused: "这一栏没写进去，没有回车。" } : await submitAfterFill(params, sessionId, beforeDispatch) };
 }
 
 const filledFields = new Map<string, { name: string; value: string }[]>();
@@ -2262,6 +2263,7 @@ async function noteFieldsNotSaved(tabId: number, sessionId: string, effect: Effe
 }
 
 const SOURCE_EDGE_CHARS = 20;
+const WHOLE_FIELD_MAX = 200_000;
 
 function sourceSummary(text: string): NonNullable<ToolContract["fill"]["data"]["source"]> {
   const chars = [...text];
@@ -2327,8 +2329,15 @@ async function withAppeared<T extends object>(tabIdParam: number | undefined, se
   return appeared ? { ...data, appeared } : data;
 }
 
+async function wholeAfter(tabId: number, where: { backendNodeId: number } | { target: string }, { value, replace }: { value: string; replace?: string }): Promise<string> {
+  if (replace === undefined) return value;
+  const now = (await readPageField(tabId, where, WHOLE_FIELD_MAX))?.value ?? "", plain = (text: string) => text.replace(/\xa0/g, " "), at = plain(now).indexOf(plain(replace));
+
+  return at < 0 ? now : now.slice(0, at) + value + now.slice(at + replace.length);
+}
+
 async function fillField(
-  params: { target: string; value: string; tabId?: number; expectedDocumentId?:string; expectedBackendNodeId?:number; memory?: ToolContract["fill"]["params"]["memory"];  readbackMax?: number },
+  params: { target: string; value: string; replace?: string; tabId?: number; expectedDocumentId?:string; expectedBackendNodeId?:number; memory?: ToolContract["fill"]["params"]["memory"];  readbackMax?: number },
   sessionId: string,
   beforeDispatch?: DispatchGuard | GuardPair,
   showCursor = !beforeDispatch,
@@ -2416,9 +2425,10 @@ async function fillField(
       try {
         await readGuard?.();
         await assertFieldCasAllowed(sessionId, tabId, tab.url, { backendNodeId }, readGuard);
-        const undo = await trackWrite(sessionId, tabId, { backendNodeId }, true, { value: params.value });
+        const whole = await wholeAfter(tabId, { backendNodeId }, params);
+        const undo = await trackWrite(sessionId, tabId, { backendNodeId }, true, { value: whole });
         const run: PageRun = (fn, args) => readOnBackendNode(tabId, backendNodeId, `function(...a) { return (${fn.toString()}).call(this, null, ...a); }`, args, undefined, params.expectedDocumentId, readGuard);
-        const { range, select, typing } = await writeField(tabId, run, () => fillBackendNode(tabId, backendNodeId, params.value, params.expectedDocumentId, beforeDispatch), params.value, beforeDispatch, targetRect);
+        const { range, select, typing } = await writeField(tabId, run, () => fillBackendNode(tabId, backendNodeId, params.value, params.expectedDocumentId, beforeDispatch), params.value, beforeDispatch, targetRect, params.replace);
         await undo.done();
 
         if (targetRect) {
@@ -2435,7 +2445,7 @@ async function fillField(
 
         if (params.memory) await markMemoryField(tabId, params.memory, backendNodeId, params.target);
 
-        const filled = { ...filledResult(range, await finalizeFieldWrite(sessionId, tabId, tab.url, { backendNodeId }, params.value, "replace", params.readbackMax), select), ...(typing === "failed" ? { typing } : {}) };
+        const filled = { ...filledResult(range, await finalizeFieldWrite(sessionId, tabId, tab.url, { backendNodeId }, whole, "replace", params.replace === undefined ? params.readbackMax : whole.length + 1), select), ...(typing === "failed" ? { typing } : {}) };
         await rememberActionTarget(tabId, params.target, params.target, toolCallId);
 
         return { ...filled, ...(refound ? { refound } : {}), copiedTarget: await copiedTarget() };
@@ -2451,7 +2461,8 @@ async function fillField(
 
     await ensureDomOps(tabId, readGuard);
     await assertFieldCasAllowed(sessionId, tabId, tab.url, { target: params.target }, readGuard);
-    const undo = await trackWrite(sessionId, tabId, { target: params.target }, true, { value: params.value });
+    const whole = await wholeAfter(tabId, { target: params.target }, params);
+    const undo = await trackWrite(sessionId, tabId, { target: params.target }, true, { value: whole });
 
     await readGuard?.();
     const run: PageRun = (fn, args) => readDom(tabId, fn as (...a: unknown[]) => unknown, [params.target, ...args], params.expectedDocumentId, readGuard) as never;
@@ -2460,7 +2471,7 @@ async function fillField(
       if ("refused" in out) throw new FillRefused(out.refused);
 
       return out;
-    }), params.value, beforeDispatch, targetRect).then(out => { typing = out.typing; return out; });
+    }), params.value, beforeDispatch, targetRect, params.replace).then(out => { typing = out.typing; return out; });
     await undo.done();
 
     if (targetRect) {
@@ -2479,7 +2490,7 @@ async function fillField(
 
     await rememberActionTarget(tabId, params.target, params.target, toolCallId);
 
-    return { ...filledResult(filled.range, await finalizeFieldWrite(sessionId, tabId, tab.url, { target: params.target }, params.value, "replace", params.readbackMax), "select" in filled && filled.select === true), ...(typing === "failed" ? { typing } : {}), copiedTarget: await copiedTarget() };
+    return { ...filledResult(filled.range, await finalizeFieldWrite(sessionId, tabId, tab.url, { target: params.target }, whole, "replace", params.replace === undefined ? params.readbackMax : whole.length + 1), "select" in filled && filled.select === true), ...(typing === "failed" ? { typing } : {}), copiedTarget: await copiedTarget() };
   } catch (error) {
     await endCursorAction(tabId, cid, actionId, error instanceof FillRefused || (error as { executionFact?: string })?.executionFact === "not_executed" ? "failed" : "unknown");
     throw error;

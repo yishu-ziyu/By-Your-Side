@@ -84,6 +84,11 @@ export function withoutIconGlyphs(text: string): string {
   return cleaned.trim() || cleaned === text ? cleaned : "[图标]";
 }
 
+// WHY: an editor without a role of its own is reported as a plain group, so nothing said it could be written in.
+export function withEditors(nodes: readonly AxNodeLite[]): AxNodeLite[] {
+  return nodes.map(node => node.role?.value === "generic" && propValue(node, "editable") === "richtext" && propValue(node, "focusable") === true ? { ...node, role: { value: "textbox" } } : node);
+}
+
 function staticTextOf(node: AxNodeLite): string | null {
   return (node.role?.value ?? "") === "StaticText" ? withoutIconGlyphs(String(node.name?.value ?? "")) : null;
 }

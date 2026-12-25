@@ -737,6 +737,10 @@
        "type": "string",
        "description": "Value to set. Give exactly one of value and from."
       },
+      "replace": {
+       "type": "string",
+       "description": "To change part of what a field or editor already holds: the exact existing words, found once in it. Only they become value; the rest, with its formatting, links and pictures, stays. Prefer this over rewriting the whole text."
+      },
       "from": {
        "type": "object",
        "required": [

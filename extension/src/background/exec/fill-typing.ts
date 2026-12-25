@@ -217,6 +217,78 @@ export async function typeIntoField(tabId: number, run: PageRun, value: string, 
   return { grade: first.grade, fallback: { beforeLen: first.beforeLen, beforeHash: first.beforeHash } };
 }
 
+function selectPartInPage(this: unknown, target: string | null, part: string): { refused: string } | { editor: boolean } | null {
+  const el = this instanceof Element ? this : target ? window.__sideagent?.dom?.resolve(target) : null;
+
+  if (!el) return null;
+  const plain = (text: string) => text.replace(/\xa0/g, " "), wanted = plain(part);
+  const find = (text: string): number | { refused: string } => {
+    const at = plain(text).indexOf(wanted);
+
+    return at < 0 ? { refused: "框里没有这段字，没有改动。先读一下现在的内容，照原文给。" }
+      : plain(text).indexOf(wanted, at + 1) >= 0 ? { refused: "这段字在框里不止一处，没有改动。连着前后文多给几个字，说清是哪一处。" } : at;
+  };
+
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    el.focus();
+
+    if (el.readOnly || el.matches(":disabled")) return { refused: "这个框现在不能改，没有改动。" };
+    const at = find(el.value);
+
+    if (typeof at !== "number") return at;
+
+    try { el.setSelectionRange(at, at + part.length); } catch { return { refused: "这种框不能只改一部分，请给出完整内容重填。没有改动。" }; }
+
+    return { editor: false };
+  }
+
+  if (!(el as HTMLElement).isContentEditable) return { refused: "这里不是能编辑的地方，没有改动。" };
+  let host = el as HTMLElement;
+
+  while (host.parentElement?.isContentEditable) host = host.parentElement;
+  host.focus();
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT), texts: Text[] = [];
+
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  const at = find(texts.map(node => node.data).join(""));
+
+  if (typeof at !== "number") return at;
+  const range = el.ownerDocument.createRange(), selection = el.ownerDocument.getSelection();
+  let start = 0;
+
+  for (const node of texts) {
+    const end = start + node.length;
+
+    if (at >= start && at < end) range.setStart(node, at - start);
+
+    if (at + part.length > start && at + part.length <= end) range.setEnd(node, at + part.length - start);
+    start = end;
+  }
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+
+  return { editor: true };
+}
+
+// WHY: filling a whole editor again to change a few words drops its links, pictures and formatting, so only the words themselves are selected and typed over; there is no fallback that writes the whole field.
+export async function replaceInField(tabId: number, run: PageRun, part: string, value: string, guard?: Guard): Promise<string | null> {
+  const selected = await run(selectPartInPage, [part]);
+
+  if (!selected) return "找不到这个框，没有改动。";
+
+  if ("refused" in selected) return selected.refused;
+
+  if (selected.editor && value.includes("\n")) return "在编辑器里只改一部分时，新内容不能换行。没有改动。";
+  await guard?.();
+
+  if (value) await sendCommand(tabId, "Input.insertText", { text: value }, guard);
+  else for (const type of ["rawKeyDown", "keyUp"]) await sendCommand(tabId, "Input.dispatchKeyEvent", { type, key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 }, guard);
+  guard?.noteEffect?.();
+  await new Promise(resolve => setTimeout(resolve, 2 * READ_GAP_MS));
+
+  return null;
+}
+
 export async function regrade(run: PageRun, value: string, before: { beforeLen: number; beforeHash: number }): Promise<TypingGrade | null> {
   return await grade(run, value, before.beforeLen, before.beforeHash);
 }
