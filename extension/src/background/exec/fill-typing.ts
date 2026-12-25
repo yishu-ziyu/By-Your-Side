@@ -1,3 +1,5 @@
+import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
+import { readFieldInPage } from "./field-read-in-page.js";
 import { sendCommand } from "../debugger.js";
 
 export class TypingInterrupted extends Error {}
@@ -270,6 +272,8 @@ function selectPartInPage(this: unknown, target: string | null, part: string): {
 
 // WHY: filling a whole editor again to change a few words drops its links, pictures and formatting, so only the words themselves are selected and typed over; there is no fallback that writes the whole field.
 export async function replaceInField(tabId: number, run: PageRun, part: string, value: string, guard?: Guard): Promise<string | null> {
+  // WHY: what a password or code field holds is never shown; saying whether some words are in it would let them be guessed piece by piece.
+  if ((await run(readFieldInPage, [0, SENSITIVE_FIELD_NAME.source]))?.sensitive) return "这是密码或验证码一类的框，不能只改其中几个字；要改就给出完整内容重填。没有改动。";
   const selected = await run(selectPartInPage, [part]);
 
   if (!selected) return "找不到这个框，没有改动。";

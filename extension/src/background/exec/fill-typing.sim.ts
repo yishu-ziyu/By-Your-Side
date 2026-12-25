@@ -55,11 +55,16 @@ class Field {
   range = { from: "", to: "" };
   readOnly = false;
   parentElement = null;
+  tagName = "INPUT";
+  label = "";
   activeElement: unknown = this;
   between = "";
   constructor(readonly value: string, readonly isContentEditable = false, private readonly pieces: string[] = [], readonly type = "") {}
   focus() {}
   matches() { return false; }
+  getAttribute(name: string) { return name === "aria-label" ? this.label : null; }
+  hasAttribute() { return false; }
+  setAttribute() {}
   getRootNode() { return this; }
   setSelectionRange(from: number, to: number) { if (this.type === "email") throw new Error("InvalidStateError"); this.chosen = this.value.slice(from, to); }
   get ownerDocument() {
@@ -80,7 +85,7 @@ async function change(field: Field, part: string, value: string) {
   if (field.isContentEditable) Object.assign(globalThis, { HTMLInputElement: class {}, HTMLTextAreaElement: class {} });
   typed.length = 0;
   // WHY: built from source text, the way it reaches the page, so a use of anything outside the function throws here.
-  const inPage = ((fn: unknown, args: unknown[]) => Promise.resolve(new Function("__name", `return (${fn})`)((f: unknown) => f).call(field, null, ...args))) as Parameters<typeof replaceInField>[1];
+  const inPage = ((fn: unknown, args: unknown[]) => Promise.resolve(new Function("__name", `return (${fn})`)((f: unknown) => f).call(field, null, ...JSON.parse(JSON.stringify(args)) as unknown[]))) as Parameters<typeof replaceInField>[1];
 
   return { refused: await replaceInField(1, inPage, part, value), chosen: field.chosen, typed: [...typed] };
 }
@@ -100,5 +105,13 @@ test("words that are missing, repeated or cannot be selected change nothing, and
     const { refused, typed: keys } = await change(field, part, value);
     assert.match(refused ?? "", why);
     assert.deepEqual(keys, []);
+  }
+});
+
+test("a password or code field never tells whether some words are in it", async () => {
+  for (const field of [new Field("482913", false, [], "password"), Object.assign(new Field("482913"), { label: "短信验证码" })]) {
+    const right = await change(field, "48", "48");
+    assert.match(right.refused ?? "", /密码或验证码/);
+    assert.deepEqual(right, await change(field, "77", "77"));
   }
 });
