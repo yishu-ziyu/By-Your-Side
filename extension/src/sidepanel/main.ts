@@ -1319,7 +1319,7 @@ const memoryInline = mountMemoryInline({
   drawer: () => memoryDrawerCtrl,
 });
 
-const experienceAsk = mountExperienceAsk({ append: card => { appendToMessages(card); scrollToEnd(); }, send: msg => send(msg), replaying: isReplayingHistory });
+const experienceAsk = mountExperienceAsk({ place: (card, answerId) => { const answer = answerId && deliveredBubbles.get(answerId); if (answer) answer.after(card); else appendToMessages(card); scrollToEnd(); }, send: msg => send(msg), replaying: isReplayingHistory });
 
 const memorySearch = document.getElementById("memory-search") as HTMLInputElement;
 

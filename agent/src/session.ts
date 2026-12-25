@@ -92,7 +92,7 @@ import type { TaskHistoryStore } from "./task-history.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
-import { digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
+import { copiedValues, digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
@@ -627,18 +627,21 @@ export class BrowserAgentSession {
   bindConversationContext(snapshot:()=>TaskProgressSnapshot|null):void { this.conversationSnapshot = snapshot; this.productContext?.bind(snapshot); }
   observeBrowserCall(name: string, params: Record<string, unknown>, result: unknown): void {
     this.goalLedger.observeCall(name, params, result);
+    this.noteTyped(copiedValues(name, result));
     this.runTabs.noteCall(this.deliveryRunId(), name, params, result, this.rpc?.getPageTarget?.() ?? null);
+  }
+
+  private noteTyped(values: readonly string[]): void {
+    const runId = this.deliveryRunId();
+    if (this.unlistedTyped.runId !== runId) this.unlistedTyped = { runId, values: [] };
+    this.unlistedTyped.values.push(...values);
   }
 
   observeProgramStep(step: ProgramStep): void {
     this.noProgressPolicy?.noteProgramStep(step);
     this.goalLedger.observeProgramStep(step);
 
-    if (step.phase === "start") {
-      const runId = this.deliveryRunId();
-      if (this.programTyped.runId !== runId) this.programTyped = { runId, values: [] };
-      this.programTyped.values.push(...enteredValues(step.name, step.params));
-    }
+    if (step.phase === "start") this.noteTyped(enteredValues(step.name, step.params));
 
     if (step.phase === 'start') this.callbacks.emit({kind:'tool_start',toolCallId:step.id,name:step.name,params:step.params});
     else {
@@ -2174,7 +2177,8 @@ return;}
   private learnedOperations: LearnedOperationStore | null = null;
   private experiences: SiteExperienceStore | null = null;
   private experiencesShown: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
-  private programTyped: { runId: string | null; values: string[] } = { runId: null, values: [] };
+  // WHY: what went into fields without standing in the model's own call: typed by a program, or copied from the page by the browser.
+  private unlistedTyped: { runId: string | null; values: string[] } = { runId: null, values: [] };
   private learnedOperationsShown: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
   private lastVerifiedOperationSource: VerifiedRun | null = null;
   private learnedOperationsFailed: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
@@ -2237,7 +2241,7 @@ return;}
 
     // WHY: the steps of a run the user took over are partly the user's own.
     if (!store || store.paused() || !session || !side || !model || !startedAt || this.handbackRunId === run.runId) return;
-    const digest = digestRun(session.agent.state.messages.filter(message => "timestamp" in message && message.timestamp >= startedAt), this.programTyped.runId === run.runId ? this.programTyped.values : []);
+    const digest = digestRun(session.agent.state.messages.filter(message => "timestamp" in message && message.timestamp >= startedAt), this.unlistedTyped.runId === run.runId ? this.unlistedTyped.values : []);
 
     if (!tookDetour(digest)) return;
     const known = await store.forSite(run.endedOn);
@@ -2247,7 +2251,7 @@ return;}
     const asked = "lesson" in found ? await store.ask(run.endedOn, found.lesson, run.runId) : null;
     this.runTrace.record("site_experience", { phase: asked ? "asked" : "skipped", host: site, rounds: digest.rounds, errors: digest.errors, ...("refused" in found ? { why: found.refused } : {}) });
 
-    if (asked) this.callbacks.emit({ kind: "experience_ask", id: asked.id, site, problem: asked.problem, fix: asked.fix });
+    if (asked) this.callbacks.emit({ kind: "experience_ask", id: asked.id, site, problem: asked.problem, fix: asked.fix, ...(run.answerId ? { answerId: run.answerId } : {}) });
   }
 
   async answerExperience(id: string, keep: boolean): Promise<void> {

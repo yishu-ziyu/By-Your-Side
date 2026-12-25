@@ -1,4 +1,4 @@
-import type { AnswerCheckHost } from "./answer-check-host.js";
+import { answerIdOf, type AnswerCheckHost } from "./answer-check-host.js";
 import { appendCorrections, canFactCheckModel, checkFacts, seenThisRun, worthChecking, type FactCheckInput } from "./fact-check.js";
 import { lastAssistantError, type AgentEndEvent } from "./run-messages.js";
 
@@ -19,10 +19,9 @@ export class FactReview {
     const { run, output } = host;
     const epoch = run.epoch(), runId = run.id();
     const current = () => epoch === run.epoch() && runId === run.id();
-    const answerId = this.answerIdOf(runId);
     const written = this.replyText(event.messages).trim();
     const answer = this.revised.get(event) ?? written;
-    const withId = answerId ? { answerId } : {};
+    const withId = answerIdOf(host, runId), { answerId } = withId;
 
     if (answer !== written) {
       output.emit({ kind: "fact_check", status: "done", answer: written, problems: [], replacement: answer, ...withId });
@@ -78,12 +77,6 @@ export class FactReview {
 
   private latestDelivery() {
     return this.host.gate.heldDelivery() ?? this.host.run.snapshot()?.conversationContext?.latestDelivery;
-  }
-
-  private answerIdOf(runId: string | null): string | undefined {
-    const delivery = this.latestDelivery();
-
-    return delivery?.runId === runId && (delivery.kind === "reply" || delivery.kind === "finding") ? delivery.id : undefined;
   }
 
   private async readPage(): Promise<string> {

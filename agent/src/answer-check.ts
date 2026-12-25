@@ -5,7 +5,7 @@ import { harnessFlag } from "../../shared/harness-flags.js";
 import type { AgentUiEvent } from "../../shared/protocol.js";
 import { programIssue } from "../../shared/ui-program.js";
 import { deliveryTextWithNote, type TaskProgressSnapshot, type UserDelivery } from "../../shared/voice.js";
-import type { AnswerCheckHost } from "./answer-check-host.js";
+import { answerIdOf, type AnswerCheckHost } from "./answer-check-host.js";
 import type { CheckingAnswer } from "./answer-gate.js";
 import { citationEvidence } from "./answer-sources.js";
 import { patchCitations } from "./citation-patch.js";
@@ -389,7 +389,7 @@ export class AnswerCheck {
     const { snapshot, log, check } = pass;
 
     if (verdict.status === "done" && snapshot?.runId && snapshot.goal && pass.endedOn) {
-      this.host.verified({ runId: snapshot.runId, goal: snapshot.recoveryInput?.requirements ?? [snapshot.goal], goalPage: snapshot.goalPage ?? null, endedOn: pass.endedOn, at: Date.now() });
+      this.host.verified({ runId: snapshot.runId, goal: snapshot.recoveryInput?.requirements ?? [snapshot.goal], goalPage: snapshot.goalPage ?? null, endedOn: pass.endedOn, at: Date.now(), ...answerIdOf(this.host, snapshot.runId) });
     }
 
     const needsWrite = "needsWrite" in next && !!next.needsWrite;
