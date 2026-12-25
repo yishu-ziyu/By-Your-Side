@@ -2172,11 +2172,13 @@ return;}
   private plugins: () => unknown = () => undefined;
 
   private siteMethodsShown: { runId: string | null; hosts: Set<string> } = { runId: null, hosts: new Set() };
+  operationOn(id: string): boolean { return isPluginOn(this.plugins(), `operation:${id}`); }
+
   async siteNotesFor(url: string | null, timeoutMs?: number): Promise<string | null> {
     if (!url) return null;
     const methodHint = siteMethodHint(url);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const operationsRead = this.learnedOperations?.operationsFor(url, operation => isPluginOn(this.plugins(), `operation:${operation.id}`)).catch(() => [] as LearnedOperation[]) ?? Promise.resolve([] as LearnedOperation[]);
+    const operationsRead = this.learnedOperations?.operationsFor(url, operation => this.operationOn(operation.id)).catch(() => [] as LearnedOperation[]) ?? Promise.resolve([] as LearnedOperation[]);
     const operations = timeoutMs === undefined ? await operationsRead : await Promise.race([operationsRead, new Promise<LearnedOperation[]>(resolve => { timer = setTimeout(() => resolve([]), timeoutMs); })]).finally(() => clearTimeout(timer));
     let host = "";
 
@@ -2289,7 +2291,7 @@ return;}
     if (!store) return { status: "invalid_input", operationId: id, reason: "保存的网站做法当前不可用。", steps: 0 };
     const operation = await store.get(id);
     if (!operation || operation.effect !== "read") return { status: "invalid_input", operationId: id, reason: "没有找到这个已保存做法；只能使用当前站点给出的编号。", steps: 0 };
-    if (!isPluginOn(this.plugins(), `operation:${id}`)) return { status: "unavailable", operationId: id, reason: "用户在「设置 → 插件」里关掉了这个做法；请改用普通浏览器步骤。", steps: 0 };
+    if (!this.operationOn(id)) return { status: "unavailable", operationId: id, reason: "用户在「设置 → 插件」里关掉了这个做法；请改用普通浏览器步骤。", steps: 0 };
     if (this.learnedOperationsFailed.runId === this.deliveryRunId() && this.learnedOperationsFailed.ids.has(id)) return { status: "unavailable", operationId: id, reason: "这个做法这一轮已经失败过，不再重试；请改用普通浏览器步骤。", steps: 0 };
     this.runTrace.record("learned_operations", { phase: "used", operationId: id, version: operation.format });
     const result = await runLearnedOperation(operation, input, runtime);
