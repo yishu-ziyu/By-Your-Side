@@ -25,15 +25,12 @@ export function pageRect(el: Element): AimedRect {
 }
 
 export function bringIntoView(el: Element): void {
-  const chrome = el as Element & { scrollIntoViewIfNeeded?: (options?: Record<string, unknown>) => void };
-
-  // WHY: 页面可把默认滚动变成动画。屏外按钮要在读取坐标前到位，否则复核时它可能还在几千像素外。
+  // WHY: 视口内的按钮也可能被内层滚动框裁掉。让浏览器即时滚动各层，已在视口内时只移动必要的距离。
   const view = el.ownerDocument.defaultView;
   const { x, y, width, height } = el.getBoundingClientRect();
   const outside = view && (x < 0 || y < 0 || x + width > view.innerWidth || y + height > view.innerHeight);
-
-  if (!outside && chrome.scrollIntoViewIfNeeded) chrome.scrollIntoViewIfNeeded({ block: "center", inline: "center" });
-  else el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  const align = outside ? "center" : "nearest";
+  el.scrollIntoView({ block: align, inline: align, behavior: "instant" });
 }
 
 export function ownsPoint(el: Element, x: number, y: number): boolean | null {

@@ -9,6 +9,7 @@ function button({ disabled, ariaDisabled, hidden, coveredBy }: Shape): Element {
     nodeType: 1, isConnected: true, parentNode: null, localName: "button",
     getRootNode: () => ({}),
     getBoundingClientRect: () => ({ x: 10, y: 10, width: 20, height: 10 }),
+    scrollIntoView: () => {},
     scrollIntoViewIfNeeded: () => {},
     checkVisibility: () => !hidden,
     closest: (selector: string) => selector.startsWith("button") ? { matches: () => !!disabled } : ariaDisabled ? {} : null,
@@ -47,5 +48,24 @@ for (const way of ["选择器，瞄准时", "编号，瞄准时"]) {
       scrollIntoView: ({ behavior }: ScrollIntoViewOptions) => { if (behavior === "instant") y = 341; },
     });
     assert.deepEqual(ways[way]!(el), { x: 10, y: 341, width: 20, height: 10 });
+  });
+
+  test(`按钮在视口内却被平滑滚动框裁掉，取坐标时已在框内且外页不居中（${way}）`, () => {
+    const el = button({});
+    const frameBottom = 200;
+    let y = 350;
+    Object.assign(el.ownerDocument, {
+      defaultView: { innerWidth: 894, innerHeight: 692 },
+      elementFromPoint: (_x: number, py: number) => py < frameBottom ? el : { parentNode: null },
+    });
+    Object.assign(el, {
+      getBoundingClientRect: () => ({ x: 10, y, width: 20, height: 10 }),
+      scrollIntoView: ({ behavior, block, inline }: ScrollIntoViewOptions) => {
+        assert.equal(block, "nearest");
+        assert.equal(inline, "nearest");
+        if (behavior === "instant") y = frameBottom - 10;
+      },
+    });
+    assert.deepEqual(ways[way]!(el), { x: 10, y: 190, width: 20, height: 10 });
   });
 }
