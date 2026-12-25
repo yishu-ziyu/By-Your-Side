@@ -39,7 +39,7 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(PROMPTS)) db.createObjectStore(PROMPTS, { keyPath: "hash" });
     };
 
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => { request.result.onclose = () => { opening = null; }; resolve(request.result); };
     request.onerror = () => reject(request.error ?? new Error("诊断记录没能打开"));
   });
   opening.catch(() => { opening = null; });

@@ -1,43 +1,23 @@
 import { InProcessLock, type DocumentPersistence } from "@sideagent/agent/browser-core";
-import { MEMORY_DB_NAME, MEMORY_BACKUP_DIRTY, MEMORY_CHANGED, MEMORY_RESTORE_JOURNAL, isBackupDocumentKey, openMemoryDb } from "../shared/memory-backup.js";
-
-const STORE = "kv";
-
-function isStoredText(value: unknown): value is string {
-  return typeof value === "string";
-}
-
-function done(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error("记忆没能保存"));
-    tx.onabort = () => reject(tx.error ?? new Error("记忆没能保存"));
-  });
-}
+import { readRequest } from "../shared/durable-store.js";
+import { MEMORY_DB_NAME, MEMORY_BACKUP_DIRTY, MEMORY_CHANGED, MEMORY_RESTORE_JOURNAL, isBackupDocumentKey, memoryDb } from "../shared/memory-backup.js";
 
 export class IdbDocument implements DocumentPersistence {
-  private static db: Promise<IDBDatabase> | null = null;
   private readonly lock = new InProcessLock();
+  private readonly backedUp: boolean;
 
-  constructor(private readonly key: string) {}
+  constructor(private readonly key: string) { this.backedUp = isBackupDocumentKey(key); }
 
-  private database(): Promise<IDBDatabase> {
-    IdbDocument.db ??= openMemoryDb().catch(error => { IdbDocument.db = null; throw error; });
-
-    return IdbDocument.db;
+  private async assertNotRestoring(store: IDBObjectStore): Promise<void> {
+    if (this.backedUp && await readRequest<unknown>(store.get(MEMORY_RESTORE_JOURNAL)) !== undefined) throw new Error("记忆恢复尚未完成，请稍后重试。");
   }
 
-  async read(): Promise<string | null> {
-    const db = await this.database();
-    const tx = db.transaction(STORE);
-    const store = tx.objectStore(STORE);
-    const req = store.get(this.key);
-    const journal = store.get(MEMORY_RESTORE_JOURNAL);
+  read(): Promise<string | null> {
+    return memoryDb(false, async store => {
+      await this.assertNotRestoring(store);
+      const text = await readRequest<unknown>(store.get(this.key));
 
-    return new Promise((resolve, reject) => {
-      tx.oncomplete = () => isBackupDocumentKey(this.key) && journal.result !== undefined ? reject(new Error("记忆恢复尚未完成，请稍后重试。")) : resolve(isStoredText(req.result) ? req.result : null);
-      tx.onerror = () => reject(tx.error ?? new Error("记忆没能读出"));
-      tx.onabort = () => reject(tx.error ?? new Error("记忆没能读出"));
+      return typeof text === "string" ? text : null;
     });
   }
 
@@ -48,17 +28,15 @@ export class IdbDocument implements DocumentPersistence {
   }
 
   async write(text: string, commitGuard?: () => boolean): Promise<void> {
-    const db = await this.database();
+    await memoryDb(true, async store => {
+      await this.assertNotRestoring(store);
 
-    if (commitGuard && !commitGuard()) throw new Error("Memory save is no longer authorized");
-    const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
-    const store = tx.objectStore(STORE);
-    const journal = store.get(MEMORY_RESTORE_JOURNAL);
-    journal.onsuccess = () => {
-      if (isBackupDocumentKey(this.key) && journal.result !== undefined || commitGuard && !commitGuard()) tx.abort();
-      else { store.put(text, this.key); if (isBackupDocumentKey(this.key)) store.put(crypto.randomUUID(), MEMORY_BACKUP_DIRTY); }
-    };
-    await done(tx);
-    if (isBackupDocumentKey(this.key)) void globalThis.chrome?.runtime?.sendMessage?.({ type: MEMORY_CHANGED })?.catch(() => {});
+      if (commitGuard && !commitGuard()) throw new Error("Memory save is no longer authorized");
+      await readRequest(store.put(text, this.key));
+
+      if (this.backedUp) await readRequest(store.put(crypto.randomUUID(), MEMORY_BACKUP_DIRTY));
+    });
+
+    if (this.backedUp) void globalThis.chrome?.runtime?.sendMessage?.({ type: MEMORY_CHANGED })?.catch(() => {});
   }
 }

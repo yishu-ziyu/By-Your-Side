@@ -1,4 +1,5 @@
 import { BROWSE_ON_KEY } from "./browse-habits.js";
+import { localStore, readRequest } from "./durable-store.js";
 
 export const MEMORY_CHANGED = "memory_backup_changed";
 export const MEMORY_RESTORED = "memory_backup_restored";
@@ -22,7 +23,7 @@ const FORMAT = "by-your-side-memory-backup";
 const VERSION = 1;
 
 export const MEMORY_DB_NAME = "sideagent-memory";
-const STORE = "kv";
+export const memoryDb = localStore(MEMORY_DB_NAME, "kv", "strict");
 export const MEMORY_RESTORE_JOURNAL = "memory-restore-journal-v1";
 export const MEMORY_BACKUP_DIRTY = "memory-backup-dirty-v1";
 
@@ -71,38 +72,14 @@ export function backupFileName(installAt: number): string {
   return `${BACKUP_FOLDER}/记忆备份-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
 }
 
-export function openMemoryDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(MEMORY_DB_NAME, 1);
-
-    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE); };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("记忆没能打开"));
-  });
-}
-
-function settle<T>(req: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("记忆没能读出"));
-  });
-}
-
-export async function readMemoryDocuments(): Promise<Record<string, string>> {
-  const db = await openMemoryDb();
-
-  try {
-    const store = db.transaction(STORE).objectStore(STORE);
-    const [keys, values] = await Promise.all([settle(store.getAllKeys()), settle(store.getAll())]);
-    const out: Record<string, string> = {};
+export function readMemoryDocuments(): Promise<Record<string, string>> {
+  return memoryDb(false, async store => {
+    const [keys, values] = await Promise.all([readRequest(store.getAllKeys()), readRequest<unknown[]>(store.getAll())]);
 
     if (keys.includes(MEMORY_RESTORE_JOURNAL)) throw new Error("记忆恢复尚未完成，暂不能读取或备份。");
-    keys.forEach((key, i) => { if (isBackupDocument(key) && typeof values[i] === "string") out[key] = values[i]; });
 
-    return out;
-  } finally {
-    db.close();
-  }
+    return Object.fromEntries(keys.flatMap((key, i) => { const value = values[i]; return isBackupDocument(key) && typeof value === "string" ? [[key, value]] : []; }));
+  });
 }
 
 function withDocumentLocks<T>(fn: () => Promise<T>, index = 0): Promise<T> {
@@ -121,41 +98,34 @@ export function writeBrowseSetting(value: boolean): Promise<void> {
 
 type RestoreJournal = { documents: Record<string, string>; browsePresent: boolean; browseValue?: boolean };
 
-async function replaceMemoryDocuments(documents: Record<string, string>, journal: RestoreJournal | null, markDirty = false): Promise<void> {
-  const db = await openMemoryDb();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error("记忆没能保存"));
-      tx.onabort = () => reject(tx.error ?? new Error("记忆没能保存"));
-      const store = tx.objectStore(STORE);
-      try {
-        for (const document of BACKUP_DOCUMENTS) {
-          if (Object.hasOwn(documents, document)) store.put(documents[document], document);
-          else store.delete(document);
-        }
-        if (journal) store.put(journal, MEMORY_RESTORE_JOURNAL);
-        else store.delete(MEMORY_RESTORE_JOURNAL);
-        if (markDirty) store.put(crypto.randomUUID(), MEMORY_BACKUP_DIRTY);
-      } catch (error) { tx.abort(); reject(error); }
-    });
-  } finally { db.close(); }
+function replaceMemoryDocuments(documents: Record<string, string>, journal: RestoreJournal | null, markDirty = false): Promise<void> {
+  return memoryDb(true, async store => {
+    for (const document of BACKUP_DOCUMENTS) {
+      if (Object.hasOwn(documents, document)) store.put(documents[document], document);
+      else store.delete(document);
+    }
+
+    if (journal) store.put(journal, MEMORY_RESTORE_JOURNAL);
+    else store.delete(MEMORY_RESTORE_JOURNAL);
+
+    if (markDirty) store.put(crypto.randomUUID(), MEMORY_BACKUP_DIRTY);
+  });
 }
 
 async function readRestoreJournal(): Promise<RestoreJournal | null> {
-  const db = await openMemoryDb();
-  try {
-    const value: unknown = await settle(db.transaction(STORE).objectStore(STORE).get(MEMORY_RESTORE_JOURNAL));
-    if (value === undefined) return null;
-    if (!isRecord(value) || !isRecord(value.documents) || typeof value.browsePresent !== "boolean" || value.browsePresent && typeof value.browseValue !== "boolean") throw new Error("恢复记录损坏，不能覆盖已有记忆。");
-    const documents: Record<string, string> = {};
-    for (const [key, text] of Object.entries(value.documents)) {
-      if (!isBackupDocument(key) || typeof text !== "string") throw new Error("恢复记录损坏，不能覆盖已有记忆。");
-      documents[key] = text;
-    }
-    return { documents, browsePresent: value.browsePresent, ...(value.browsePresent && typeof value.browseValue === "boolean" ? { browseValue: value.browseValue } : {}) };
-  } finally { db.close(); }
+  const value = await memoryDb(false, store => readRequest<unknown>(store.get(MEMORY_RESTORE_JOURNAL)));
+
+  if (value === undefined) return null;
+
+  if (!isRecord(value) || !isRecord(value.documents) || typeof value.browsePresent !== "boolean" || value.browsePresent && typeof value.browseValue !== "boolean") throw new Error("恢复记录损坏，不能覆盖已有记忆。");
+  const documents: Record<string, string> = {};
+
+  for (const [key, text] of Object.entries(value.documents)) {
+    if (!isBackupDocument(key) || typeof text !== "string") throw new Error("恢复记录损坏，不能覆盖已有记忆。");
+    documents[key] = text;
+  }
+
+  return { documents, browsePresent: value.browsePresent, ...(value.browsePresent && typeof value.browseValue === "boolean" ? { browseValue: value.browseValue } : {}) };
 }
 
 async function rollbackRestore(journal: RestoreJournal): Promise<void> {
@@ -169,38 +139,23 @@ export async function recoverPendingMemoryRestore(): Promise<void> {
 }
 
 export async function markMemoryBackupDirty(): Promise<void> {
-  const db = await openMemoryDb();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
-      tx.objectStore(STORE).put(crypto.randomUUID(), MEMORY_BACKUP_DIRTY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error("待备份状态未保存"));
-      tx.onabort = () => reject(tx.error ?? new Error("待备份状态未保存"));
-    });
-  } finally { db.close(); }
+  await memoryDb(true, store => readRequest(store.put(crypto.randomUUID(), MEMORY_BACKUP_DIRTY)));
 }
 
 export async function memoryBackupDirty(): Promise<string | null> {
-  const db = await openMemoryDb();
-  try { const value: unknown = await settle(db.transaction(STORE).objectStore(STORE).get(MEMORY_BACKUP_DIRTY)); return typeof value === "string" ? value : null; }
-  finally { db.close(); }
+  const value = await memoryDb(false, store => readRequest<unknown>(store.get(MEMORY_BACKUP_DIRTY)));
+
+  return typeof value === "string" ? value : null;
 }
 
-export async function clearMemoryBackupDirty(expected: string): Promise<boolean> {
-  const db = await openMemoryDb();
-  try {
-    return await new Promise<boolean>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
-      const store = tx.objectStore(STORE);
-      const read = store.get(MEMORY_BACKUP_DIRTY);
-      let cleared = false;
-      read.onsuccess = () => { if (read.result === expected) { store.delete(MEMORY_BACKUP_DIRTY); cleared = true; } };
-      tx.oncomplete = () => resolve(cleared);
-      tx.onerror = () => reject(tx.error ?? new Error("待备份状态未更新"));
-      tx.onabort = () => reject(tx.error ?? new Error("待备份状态未更新"));
-    });
-  } finally { db.close(); }
+export function clearMemoryBackupDirty(expected: string): Promise<boolean> {
+  return memoryDb(true, async store => {
+    const same = await readRequest<unknown>(store.get(MEMORY_BACKUP_DIRTY)) === expected;
+
+    if (same) await readRequest(store.delete(MEMORY_BACKUP_DIRTY));
+
+    return same;
+  });
 }
 
 export function collectBackup(): Promise<MemoryBackup> {
