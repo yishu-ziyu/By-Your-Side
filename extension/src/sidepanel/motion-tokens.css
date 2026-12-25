@@ -36,6 +36,5 @@
   --e-swift: var(--e-move);
   --e-out: var(--e-enter);
   --e-glide: var(--e-enter);
-  --spring-bounce: var(--e-spring);
   --spring-fluid: var(--e-move);
 }

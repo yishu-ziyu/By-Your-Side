@@ -59,8 +59,6 @@
 .gc-stat.gc-warn .n { color: var(--warn); }
 .gc-audit { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-1) 14px var(--s-2); font-size: var(--fs-micro); color: var(--text-tertiary); }
 .gc-audit.warn { color: var(--warn); }
-.gc-audit-btn { margin-left: auto; padding: 0 var(--s-2); height: 22px; border: 0; border-radius: var(--r-tail); background: var(--well); color: var(--accent); font: inherit; cursor: pointer; }
-.gc-audit-btn:hover { background: var(--content-subtle); }
 .gen-card[data-face="evidence"] > .gc-audit { display: none; }
 .gc-app-off { margin: 0; padding: 10px 14px 14px; color: var(--text-secondary); font-size: var(--fs-meta); }
 .gc-app-bar { display: flex; align-items: center; gap: var(--s-2); padding: 8px 14px 10px; border-top: 1px solid var(--content-border); font-size: var(--fs-meta); color: var(--text-secondary); }
@@ -241,7 +239,7 @@
 .gc-diagram.gc-ph { display: flex; flex-direction: column; justify-content: center; gap: var(--s-3); min-height: 180px; padding: var(--s-3); border-radius: var(--radius-inner); background: var(--well); }
 .gc-diagram.gc-ph .gc-bar { justify-content: center; }
 
-.gc-ph { animation: gcPlaceholderIn var(--d-state) var(--e-enter) var(--d-micro) both; }
+.gc-ph { animation: gcContentIn var(--d-state) var(--e-enter) var(--d-micro) both; }
 .gc-stat.gc-ph { background: transparent; }
 .gc-option.gc-ph { background: transparent; }
 .gc-bar { display: flex; align-items: center; width: 100%; height: 1lh; }
@@ -249,7 +247,6 @@
 .gc-stat.gc-ph .k .gc-bar::before { width: 45%; }
 .gc-callout.gc-ph .gc-bar::before { width: 80%; background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .gc-in { animation: gcContentIn var(--d-layout) var(--e-enter) both; }
-@keyframes gcPlaceholderIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes gcContentIn { from { opacity: 0; } to { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
@@ -267,35 +264,25 @@
 .gc-diagram-code > summary { cursor: pointer; }
 
 .msg.assistant .fact-check { margin: var(--s-3) 0 0; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--content-subtle); }
-.msg.assistant .fact-check-title { font-size: var(--fs-meta); line-height: var(--lh-ui); font-weight: 600; color: var(--warn); }
 .msg.assistant .fact-check ul { margin: var(--s-1) 0 0; padding-left: var(--s-3); }
 .msg.assistant .fact-check li { font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--text-secondary); }
 
 .answer-source-glyph[data-file-kind] > svg { display: block; width: 12px; height: 12px; }
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="pdf"],
 .msg.assistant .answer-source-glyph[data-file-kind="pdf"],
 .answer-source-glyph[data-file-kind="pdf"] { color: var(--apple-red); background: var(--apple-red-soft); }
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="sheet"],
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="audio"],
 .msg.assistant .answer-source-glyph[data-file-kind="sheet"],
 .msg.assistant .answer-source-glyph[data-file-kind="audio"],
 .answer-source-glyph[data-file-kind="sheet"],
 .answer-source-glyph[data-file-kind="audio"] { color: var(--apple-green); background: var(--apple-green-soft); }
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="slide"],
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="video"],
 .msg.assistant .answer-source-glyph[data-file-kind="slide"],
 .msg.assistant .answer-source-glyph[data-file-kind="video"],
 .answer-source-glyph[data-file-kind="slide"],
 .answer-source-glyph[data-file-kind="video"] { color: var(--apple-orange); background: color-mix(in srgb, var(--apple-orange) 12%, transparent); }
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="doc"],
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="code"],
 .msg.assistant .answer-source-glyph[data-file-kind="doc"],
 .msg.assistant .answer-source-glyph[data-file-kind="code"],
 .answer-source-glyph[data-file-kind="doc"],
 .answer-source-glyph[data-file-kind="code"] { color: var(--apple-blue); background: var(--apple-blue-soft); }
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="image"],
 .msg.assistant .answer-source-glyph[data-file-kind="image"],
 .answer-source-glyph[data-file-kind="image"] { color: var(--accent); background: var(--accent-soft); }
-.msg.assistant .answer-actions .answer-source-glyph[data-file-kind="archive"],
 .msg.assistant .answer-source-glyph[data-file-kind="archive"],
 .answer-source-glyph[data-file-kind="archive"] { color: var(--text-secondary); background: var(--content-subtle); }
