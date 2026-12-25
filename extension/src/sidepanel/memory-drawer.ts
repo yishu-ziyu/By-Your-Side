@@ -1,7 +1,8 @@
 import type { AgentUiEvent, ClientMessage, ServerMessage } from "../../../shared/protocol.js";
 import { MEMORY_KIND_LABEL, MEMORY_TEXT_MAX, normalizeMemoryHostname, type MemoryEntry, type MemoryScope } from "../../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
-import { BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, isBrowseOn, readBrowseEvents, readBrowseFound, readDismissed, type BrowseEvent } from "../shared/browse-habits.js";
+import { BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, isBrowseOn, readBrowseFound, readDismissed, type BrowseEvent } from "../shared/browse-habits.js";
+import { browseLogStore } from "../shared/browse-log-store.js";
 import { MEMORY_RESTORED, writeBrowseSetting } from "../shared/memory-backup.js";
 import type { BrowseHabit } from "../../../shared/browse-habits.js";
 import { MemoryManagementState, memoryKindLabel, memoryScopeLabel, memoryUseLabel, sameMemorySnapshot, type MemoryApplyResult } from "./memory.js";
@@ -589,14 +590,14 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
   }
 
   async function loadBrowseSeen(): Promise<void> {
-    const stored = await chrome.storage.local.get([BROWSE_ON_KEY, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_DISMISSED_KEY]);
+    const [stored, recent] = await Promise.all([chrome.storage.local.get([BROWSE_ON_KEY, BROWSE_FOUND_KEY, BROWSE_DISMISSED_KEY]), browseLogStore.all()]);
     const dismissed = readDismissed(stored[BROWSE_DISMISSED_KEY]);
-    browseSeen = { on: isBrowseOn(stored[BROWSE_ON_KEY]), found: readBrowseFound(stored[BROWSE_FOUND_KEY]).filter(h => !dismissed.includes(h.key)), recent: readBrowseEvents(stored[BROWSE_LOG_KEY]) };
+    browseSeen = { on: isBrowseOn(stored[BROWSE_ON_KEY]), found: readBrowseFound(stored[BROWSE_FOUND_KEY]).filter(h => !dismissed.includes(h.key)), recent };
     memoryBody.querySelector('[data-memory-group="seen"]')?.replaceWith(renderSeenGroup());
   }
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && [BROWSE_ON_KEY, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_DISMISSED_KEY].some(key => key in changes)) void loadBrowseSeen().catch(() => {});
+    if (area === "local" && !memoryDrawer.hidden && [BROWSE_ON_KEY, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_DISMISSED_KEY].some(key => key in changes)) void loadBrowseSeen().catch(() => {});
   });
   void loadBrowseSeen().catch(() => {});
 
@@ -692,7 +693,8 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
       clear.disabled = true;
       clear.textContent = "全部删除";
       const result: unknown = await browseControl({ action: "clear" });
-      if (!succeeded(result)) { feedback.textContent = "没有清除记录，请重试。"; clear.disabled = false; }
+      if (succeeded(result)) await loadBrowseSeen();
+      else { feedback.textContent = "没有清除记录，请重试。"; clear.disabled = false; }
     };
     actions.append(pause, clear);
     group.append(actions, feedback);
@@ -869,6 +871,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     memoryShade.hidden = false;
     memoryOpen.setAttribute("aria-expanded", "true");
     renderMemoryDrawer();
+    void loadBrowseSeen().catch(() => {});
     requestMemoryList();
     memoryClose.focus();
   }
