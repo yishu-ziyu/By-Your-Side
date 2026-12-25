@@ -19,7 +19,7 @@ export async function navigate(
 ): Promise<{ url: string; title: string; note?: string; retry?: string; workingTabId?: number } & PageReadiness> {
   const url = typeof params.url === "string" ? params.url.trim() : "";
 
-  if (!url) throw new Error("navigate 需要 url。在 browser_run 里 browser.js 返回 {value}：网址在 .value 里，先取出来再传给 navigate。");
+  if (!url) throw new Error("navigate 需要 url。");
 
   if (!URL.canParse(url)) throw new Error(`navigate 的 url 不是完整网址：${url.slice(0, 200)}。要写成 https://… 这样的完整地址。`);
   const tab = await resolveWorkingTab(params.tabId, sessionId);
