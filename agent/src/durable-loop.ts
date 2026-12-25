@@ -8,7 +8,7 @@ import { isTransientModelError } from "../../shared/provider-busy.js";
 import { isModelTimeoutError } from "../../shared/user-facing.js";
 import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, GenerationTask, type Conversation, type ConversationView, type EntryRecord, type LiveState, type Observation, type Storage, type SubmissionId, type ToolExecutionResult, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { AgentSessionEvent, AgentSessionEventListener, PromptOptions, SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { USER_WAIT_ABORTED_RESULT_TEXT, isAbortableUserWaitTool } from "../../shared/effect-policy.js";
+import { USER_WAIT_ABORTED_RESULT_TEXT, classifyToolEffect, isAbortableUserWaitTool } from "../../shared/effect-policy.js";
 import { guideResultForModel } from "./rpc.js";
 import { forJob } from "./model-job.js";
 import { RunNotStarted, type AgentLoop, type HistoryMessage } from "./agent-loop.js";
@@ -344,6 +344,8 @@ export class DurableAgentLoop implements AgentLoop {
       // WHY: the harness default keeps 50 KB of whole lines, so a one-line JSON read over that reaches the model empty; ContextFit decides what the model sees and the transcript keeps the rest for read_attachment.
       outputLimits: TOOL_OUTPUT_STORED,
       ...(REPLAY_SAFE.has(tool.name) ? { replay: "safe" as const } : {}),
+      // WHY: calls made in one reply are meant in that order. Side by side, 提交 was asked about and pressed while the field before it was still being typed. One call marked so puts its whole round in order; rounds that only look things up still run together.
+      ...(tool.name === "fetch" || classifyToolEffect(tool.name).class === "read" ? {} : { executionMode: "sequential" as const }),
       execute: async (args, api, context) => {
         await this.flushPersistence();
         const blocked = this.hooks.has("tool_call") ? await this.hooks.toolCall(tool.name, api.callId, args as HookArgs) : undefined;
