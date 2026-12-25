@@ -67,8 +67,9 @@ export function sortKey(cell: HTMLTableCellElement | undefined, sizes: boolean):
   const text = cell?.innerText.trim() ?? "";
   const [, digits, unit = ""] = /^([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)([千万亿]+|[KMGTkmgt]i?[Bb]\b|km\b|[kKMB]\b)?/.exec(text.replace(/[,，¥$€£\s]/g, "")) ?? []; // WHY: hardcode-ok 数字单位换算，不是用户原句
   const marks = sizes && unit === "B" ? "" : /^[a-z]/i.test(unit) ? unit[0]!.toUpperCase() : unit;
+  const scale = unit[1] === "i" ? 1024 ** ("KMGT".indexOf(marks) + 1) : [...marks].reduce((value, mark) => value * SCALE[mark]!, 1);
 
-  return { text, value: digits === undefined ? NaN : [...marks].reduce((value, mark) => value * SCALE[mark]!, Number(digits)) };
+  return { text, value: digits === undefined ? NaN : Number(digits) * scale };
 }
 
 export class PageTransformLedger {

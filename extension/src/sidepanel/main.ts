@@ -5784,6 +5784,8 @@ function forgetSendAfterRead(conversation: string): void {
   sendAfterRead.delete(conversation);
 }
 
+const draftItems = (): string => `${attachments.contentKey()}|${tabMentions.pages().map(page => page.tabId).join()}`;
+
 function sendWhenRead(conversation: string): void {
   const waiting = sendAfterRead.get(conversation);
   if (!waiting || selectedConversationId !== conversation || creation.phase !== "idle") return;
@@ -5791,7 +5793,7 @@ function sendWhenRead(conversation: string): void {
 
   if (!reading) {
     forgetSendAfterRead(conversation);
-    if (inputEl.value === waiting.text && attachments.contentKey() === waiting.items && targetedTask === waiting.target) sendInput();
+    if (inputEl.value === waiting.text && draftItems() === waiting.items && targetedTask === waiting.target) sendInput();
     else addMsg("msg notice", "等文件读完的时候内容有变化，所以没有自动发送。内容都还在，确认后再发一次。");
 
     return;
@@ -5823,7 +5825,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     const conversation = selectedConversationId;
 
     const waiting = sendAfterRead.get(conversation);
-    sendAfterRead.set(conversation, { notice: waiting?.notice ?? null, text: inputEl.value, items: attachments.contentKey(), target: targetedTask });
+    sendAfterRead.set(conversation, { notice: waiting?.notice ?? null, text: inputEl.value, items: draftItems(), target: targetedTask });
     if (!waiting) sendWhenRead(conversation);
 
     return false;

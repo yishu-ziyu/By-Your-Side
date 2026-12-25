@@ -23,7 +23,7 @@ const REQUIRED_SANDBOX_CSP = [
 
 const blank = (text) => text.replace(/[^\n]/g, " ");
 // WHY: a slash starts a regular expression only where a value may start; after a name, a number or a closing bracket it divides.
-const REGEX_MAY_START = /(?:^|\b(?:if|while|for)\s*\([^()]*\)|[(,=:[!&|?{};+\-*%~^<>]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|await|yield))(?<!\+\+|--)\s*$/;
+const REGEX_MAY_START = /(?:^|\b(?:if|while|for)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|[(,=:[!&|?{};+\-*%~^<>]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|await|yield))(?<!\+\+|--)\s*$/;
 const REGEX_LITERAL = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/y;
 
 function stripLiteralsAndBlockComments(source) {

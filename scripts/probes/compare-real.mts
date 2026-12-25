@@ -261,7 +261,7 @@ async function runExt(task: Task, id: string, dir: string, truth: Record<string,
     if (!(await chip()).includes(think)) throw new Error(`没选上${think}：${await chip()}`);
     }
     await showUserTab(rp, user, sw); await sleep(600);
-    const startTabs = await rp.evaluate(sw, "chrome.tabs.query({}).then(ts => ts.map(t => t.id))") as number[];
+    const startTabs = await rp.evaluate(sw, "chrome.tabs.query({}).then(ts => ts.map(t => ({ id: t.id, url: t.url || t.pendingUrl || '' })))") as Array<{ id: number; url: string }>;
 
     const traceLines = () => readTrace(rp, panel);
     let seenLines = 0;
@@ -307,7 +307,9 @@ async function runExt(task: Task, id: string, dir: string, truth: Record<string,
     let again: Record<string, string> = {};
     if (!task.second) {
       // WHY: 同一句话做第二遍时，第一遍留下的网页和改动会让没做的事也算做对。
-      await rp.evaluate(sw, `chrome.tabs.query({}).then(ts => chrome.tabs.remove(ts.filter(t => /^https?:/.test(t.url || t.pendingUrl || '') && !${JSON.stringify(startTabs)}.includes(t.id)).map(t => t.id)))`);
+      await rp.evaluate(sw, `chrome.tabs.query({}).then(ts => chrome.tabs.remove(ts.filter(t => /^https?:/.test(t.url || t.pendingUrl || '') && !${JSON.stringify(startTabs.map(t => t.id))}.includes(t.id)).map(t => t.id)))`);
+      await rp.evaluate(sw, `Promise.all(${JSON.stringify(startTabs.filter(t => /^https?:/.test(t.url)))}.map(({ id, url }) => chrome.tabs.get(id).then(t => t.url === url ? t : chrome.tabs.update(id, { url })))).then(() => true)`);
+      await sleep(1500);
       again = task.truth ? { before: await truthOf(task) } : task.setup ? await task.setup() : {};
     }
     const sib = task.second ?? { prompt: task.prompt, probe: task.probe, check: task.check };
