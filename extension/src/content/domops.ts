@@ -1,4 +1,4 @@
-import { linkOwnsPoint, wrappedLinkPoint } from "../shared/wrapped-link.js";
+import { aim, assertAim, bringIntoView, pageRect } from "../shared/aim.js";
 import { chooseOptions, type OptionSpec } from "../shared/choose-options.js";
 import { WRITE_PARTS, writeValue, type Written } from "../shared/write-value.js";
 import { DEMONSTRATION_GUARDS } from "../../../shared/demonstrated-skill.js";
@@ -104,142 +104,11 @@ import { tell } from "./alive.js";
   }
 
 
-  function topViewportRect(el: Element): { x: number; y: number; width: number; height: number } {
-    const r = el.getBoundingClientRect();
-    let x = r.x;
-    let y = r.y;
-    let win: Window | null = el.ownerDocument.defaultView;
-
-    while (win && win !== win.top) {
-      const frame = win.frameElement as Element | null;
-
-      if (!frame) break;
-      const fr = frame.getBoundingClientRect();
-      x += fr.x;
-      y += fr.y;
-      win = win.parent;
-    }
-
-    return { x, y, width: r.width, height: r.height };
-  }
-
-  function scrollIntoView(el: Element): void {
-    const anyEl = el as unknown as { scrollIntoViewIfNeeded?: (o?: Record<string, unknown>) => void };
-
-    if (typeof anyEl.scrollIntoViewIfNeeded === "function") {
-      anyEl.scrollIntoViewIfNeeded({ block: "center", inline: "center" });
-    } else {
-      el.scrollIntoView({ block: "center", inline: "center" });
-    }
-  }
-
   function atBottom(): boolean {
     const doc = document.documentElement;
     const total = Math.max(doc.scrollHeight, document.body?.scrollHeight ?? 0);
 
     return window.innerHeight + window.scrollY >= total - 2;
-  }
-
-  function ownsUpward(el: Element, hit: Element | null): boolean {
-    if (!el || !hit) return false;
-
-    if (el === hit) return true;
-
-    if (typeof el.contains === "function" && el.contains(hit)) return true;
-    let node: Node | null = hit;
-    const seen = new Set<Node>();
-
-    while (node) {
-      if (node === el) return true;
-
-      if (seen.has(node)) break;
-      seen.add(node);
-
-      const root: Node | null =
-        typeof (node as Element).getRootNode === "function" ? (node as Element).getRootNode() : null;
-
-      const host: Element | null = root !== null && "host" in root ? ((root as ShadowRoot).host ?? null) : null;
-
-      if (host && host !== node) {
-        node = host;
-        continue;
-      }
-
-      node = (node as Element).parentElement;
-    }
-
-    return false;
-  }
-
-  function targetOwnsHit(el: Element, top: Element, x: number, y: number): boolean {
-    if (ownsUpward(el, top)) return true;
-    let node: Node | null = el;
-    const seen = new Set<Node>();
-
-    while (node) {
-      if (seen.has(node)) break;
-      seen.add(node);
-
-      const root: Node | null =
-        typeof (node as Element).getRootNode === "function" ? (node as Element).getRootNode() : null;
-
-      const host: Element | null = root !== null && "host" in root ? ((root as ShadowRoot).host ?? null) : null;
-
-      if (host && root && typeof (root as ShadowRoot).elementFromPoint === "function") {
-        if (top === host) {
-          const inner = (root as ShadowRoot).elementFromPoint(x, y);
-
-          if (!inner || inner === top) return false;
-
-          if (ownsUpward(el, inner)) return true;
-
-          return targetOwnsHit(el, inner, x, y);
-        }
-
-        node = host;
-        continue;
-      }
-
-      node = (node as Element).parentElement;
-    }
-
-    return false;
-  }
-
-  function assertHits(el: Element, x: number, y: number): void {
-    if (el.ownerDocument !== document) {
-      let localX = x;
-      let localY = y;
-      let win: Window | null = el.ownerDocument.defaultView;
-
-      while (win && win !== win.top) {
-        const frame = win.frameElement as Element | null;
-
-        if (!frame) break;
-        const fr = frame.getBoundingClientRect();
-        localX -= fr.x;
-        localY -= fr.y;
-        win = win.parent;
-      }
-
-      const inner = el.ownerDocument.elementFromPoint(localX, localY);
-
-      if (!inner || !ownsUpward(el, inner)) {
-        throw new Error("目标被其他元素覆盖，操作未执行。请重新 snapshot 确认当前可点击目标，不要点击原坐标处的其他对象。");
-      }
-
-      return;
-    }
-
-    const top = document.elementFromPoint(x, y);
-
-    if (!top) {
-      throw new Error("目标处没有可命中的元素，操作未执行。请重新 snapshot 确认当前目标。");
-    }
-
-    if (!targetOwnsHit(el, top, x, y)) {
-      throw new Error("目标被其他元素覆盖，操作未执行。请重新 snapshot 确认当前可点击目标，不要点击原坐标处的其他对象。");
-    }
   }
 
   function assertViewportPoint(x: number, y: number): void {
@@ -338,8 +207,8 @@ import { tell } from "./alive.js";
       const el = mustResolve(target);
       if (namedTargetLabel(target) === null) nameLocks.delete(target);
       else nameLocks.set(target, el);
-      scrollIntoView(el);
-      const r = topViewportRect(el);
+      bringIntoView(el);
+      const r = pageRect(el);
 
       if (r.width === 0 && r.height === 0) throw new Error("元素不可见（零尺寸）");
 
@@ -353,17 +222,9 @@ import { tell } from "./alive.js";
 
     confirmForClick(target: string, fragmentKey?: string | null) {
       const el = mustResolveNamed(target, "点击");
-      scrollIntoView(el);
-      const r = topViewportRect(el);
-
-      if (r.width === 0 && r.height === 0) throw new Error("元素不可见（零尺寸）");
       checkFragmentKey(el, fragmentKey);
-      const point = fragmentKey ? wrappedLinkPoint(el) : undefined;
-      const href = el instanceof HTMLAnchorElement ? el.href : "";
-      if (point && !linkOwnsPoint(el, point[0], point[1], href)) throw new Error("链接片段被遮挡，操作未执行。");
-      assertHits(el, point?.[0] ?? r.x + r.width / 2, point?.[1] ?? r.y + r.height / 2);
 
-      return point ? { ...r, hitPoint: point, fragmentHref: href } : r;
+      return aim(el, !!fragmentKey);
     },
 
     hitTestAt(target: string, x: number, y: number, fragmentKey?: string | null, href?: string | null): { hit: true } {
@@ -374,8 +235,7 @@ import { tell } from "./alive.js";
       }
 
       checkFragmentKey(el, fragmentKey);
-      if (href && !linkOwnsPoint(el, x, y, href)) throw new Error("链接命中目标已变化，操作未执行。");
-      assertHits(el, x, y);
+      assertAim(el, x, y, href);
       nameLocks.delete(target);
 
       return { hit: true };
@@ -413,7 +273,7 @@ import { tell } from "./alive.js";
 
     click(target: string): { clicked: true } {
       const el = mustResolve(target);
-      scrollIntoView(el);
+      bringIntoView(el);
       const r = el.getBoundingClientRect();
 
       const common = {

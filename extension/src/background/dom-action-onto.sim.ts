@@ -46,6 +46,10 @@ class StubElement {
 
   scrollIntoView(): void {}
 
+  closest(): null { return null; }
+
+  checkVisibility(): boolean { return true; }
+
   contains(other: unknown): boolean {
     return other === this;
   }
