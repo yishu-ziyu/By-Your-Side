@@ -25,6 +25,18 @@ async function sha256(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+const OLE_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const LOCKED_STREAM = [..."EncryptedPackage"].map(ch => `${ch}\0`).join("");
+
+// WHY: Office keeps a password-protected file, like the old formats, in an OLE container; read as text it is thousands of garbage characters.
+function oleReason(bytes: Uint8Array): string | null {
+  if (!OLE_SIGNATURE.every((byte, i) => bytes[i] === byte)) return null;
+
+  return new TextDecoder("latin1").decode(bytes).includes(LOCKED_STREAM)
+    ? "加了打开密码，读不了。请先在 Office 或 WPS 里去掉密码再附上"
+    : "其实是旧版 Office 格式，读不了。请在 Office 或 WPS 里另存为新格式（.docx、.xlsx、.pptx）再附上";
+}
+
 function sniff(bytes: Uint8Array, format: FileFormat): FileFormat {
   const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
   const pdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
@@ -45,6 +57,8 @@ export async function readAttachmentFile(file: File, id: string, onProgress: (fr
 
   if (file.size === 0) throw new FileReadError(`${file.name} 是空文件。`);
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const ole = oleReason(bytes);
+  if (ole) throw new FileReadError(`${file.name} ${ole}。`);
   const originalSha256 = await sha256(bytes);
   const originalBase64 = file.size <= FILE_BYTES_KEEP_MAX ? base64(bytes) : undefined;
   const format = sniff(bytes, declared);

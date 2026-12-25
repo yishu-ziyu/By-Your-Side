@@ -45,7 +45,7 @@ const READ_FLOMO = String.raw`(() => {
   const bar = document.querySelector('#fl_editor .pin-right');
   const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const index = bar ? [...bar.children].findIndex(el => el.localName === 'svg' && el.classList.contains('saveBtn') && visible(el)) : -1;
-  return { editor: !!editor, refused: /^(?:403|401|429)\b|forbidden|denied/i.test(document.title), signedOut: /login|signin/i.test(location.pathname) || !!document.querySelector('a[href*="login"], form [type="password"]'), memos, save: index >= 0 ? '#fl_editor .pin-right > :nth-child(' + (index + 1) + ')' : null };
+  return { editor: !!editor, draft: editor ? editor.innerText.trim() : '', refused: /^(?:403|401|429)\b|forbidden|denied/i.test(document.title), signedOut: /login|signin/i.test(location.pathname) || !!document.querySelector('a[href*="login"], form [type="password"]'), memos, save: index >= 0 ? '#fl_editor .pin-right > :nth-child(' + (index + 1) + ')' : null };
 })()`;
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -70,6 +70,7 @@ async function addFlomoMemo(params: Fields, method: (typeof SITE_METHODS)[number
   let page = await read();
   for (let i = 0; i < 16 && !page?.editor; i++) { await pause(500); page = await read(); }
   if (!page?.editor) return { ...base, status: page?.signedOut ? "login_required" : "unavailable", reason: page?.signedOut ? "flomo is not signed in in this browser; nothing was saved." : page?.refused ? "flomo refused this browser (the page is an access error); nothing was saved." : "flomo's editor did not appear; nothing was saved." };
+  if (page.draft && squash(String(page.draft)) !== squash(text)) return { ...base, status: "draft_present", reason: "flomo's editor holds text the user has not sent. It was left untouched and nothing was saved. Tell the user, and ask them to send or clear that draft first; do not clear or send it yourself." };
   const before = new Set((Array.isArray(page.memos) ? page.memos : []).map(memo => fields(memo)?.id));
   await call("fill", { tabId, target: "loc=css:#fl_editor .tiptap", value: text });
   page = await read();

@@ -22,9 +22,12 @@ class FakeSocket {
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(readonly url: string) { FakeSocket.opened.push(this); }
-  addEventListener(): void {}
+  private readonly listeners: Array<[string, (event: object) => void]> = [];
+  addEventListener(type: string, listener: (event: object) => void): void { this.listeners.push([type, listener]); }
+  fire(type: string, event: object): void { for (const [name, listener] of this.listeners) if (name === type) listener(event); }
   send(data: string): void { this.sent.push(JSON.parse(data) as Record<string, unknown>); }
-  close(): void {}
+  closed = false;
+  close(): void { this.closed = true; }
 }
 
 async function offline<T>(run: (rules: chrome.declarativeNetRequest.Rule[]) => Promise<T> | T): Promise<T> {
@@ -78,7 +81,7 @@ test("a voice call with a saved preview choice asks for the released model and a
   const provider: Array<Record<string, unknown>> = [];
   let receive: (data: string) => void = () => {};
   const socket = {
-    readyState: 1, close() {}, removeAllListeners() {},
+    readyState: 1, close() {},
     on(event: string, listener: (data: string) => void) { if (event === "message") receive = listener; },
     send(data: string) { provider.push(JSON.parse(data) as Record<string, unknown>); },
   };
@@ -92,6 +95,31 @@ test("a voice call with a saved preview choice asks for the released model and a
     receive(JSON.stringify({ type: "session.created", session: { model: RELEASED } }));
     receive(JSON.stringify({ type: "session.updated", session: provider.find((event) => event.type === "session.update")?.session }));
     assert.deepEqual(events.filter((event) => event.type === "ready" || event.type === "error"), [{ type: "ready", model: RELEASED }]);
+  } finally { connection.handle({ type: "stop" }); }
+}));
+
+test("the voice service is busy while connecting: the retry survives the first connection closing", () => offline(() => {
+  const events: Array<Record<string, unknown>> = [];
+  const connection = new RealtimeVoiceConnection({
+    key: "sim", model: RELEASED, connect: () => new BrowserSocket() as never, send: (event) => { events.push(event); },
+    tools: { browser_request: async () => ({ ok: true }), read_page: async () => ({ ok: true }), task_status: async () => ({ ok: true }) },
+  });
+
+  try {
+    connection.start();
+    const say = (socket: FakeSocket | undefined, event: object) => socket?.fire("message", { data: JSON.stringify(event) });
+    const [first] = FakeSocket.opened;
+    say(first, { type: "error", error: { message: "server overloaded" } });
+    const second = FakeSocket.opened[1];
+    assert.ok(first?.closed && second, "旧连接要关掉，新连接要开");
+    first.fire("error", {});
+    first.fire("close", { code: 1011, reason: "overloaded" });
+    say(first, { type: "error", error: { message: "late" } });
+    assert.ok(!second.closed && FakeSocket.opened.length === 2);
+
+    say(second, { type: "session.created", session: { model: RELEASED } });
+    say(second, { type: "session.updated", session: second.sent.find((event) => event.type === "session.update")?.session });
+    assert.deepEqual(events.filter((event) => ["ready", "error", "closed"].includes(String(event.type))), [{ type: "ready", model: RELEASED }]);
   } finally { connection.handle({ type: "stop" }); }
 }));
 

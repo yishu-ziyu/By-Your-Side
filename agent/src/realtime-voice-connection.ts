@@ -291,13 +291,15 @@ export class RealtimeVoiceConnection {
     this.log({type: 'connecting'});
     const socket = this.options.connect?.(this.options.key) ?? new WebSocket(this.planMode ? `wss://api.stepfun.com/step_plan/v1/realtime?model=${this.model}` : ENDPOINT, {headers: {Authorization: `Bearer ${this.options.key}`}});
     this.ws = socket;
-    socket.on('message', (data: RawData) => this.onProviderMessage(data));
+    // WHY: after a handshake retry the first connection still reports its own end; that must not touch the new one.
+    socket.on('message', (data: RawData) => { if (this.ws === socket) this.onProviderMessage(data); });
     socket.on('error', (error: Error) => {
+      if (this.ws !== socket) return;
       this.log({type: 'socket_error', message: error.message});
 
       if (!this.closed) this.fatal('连不上语音服务：检查网络，或在「更多 → 模型与语音」里核对语音 key，再试一次。');
     });
-    socket.on('close', (code: number, reason: Buffer) => this.onSocketClose(code, reason.toString()));
+    socket.on('close', (code: number, reason: Buffer) => { if (this.ws === socket) this.onSocketClose(code, reason.toString()); });
     this.armTimer('connect', CONNECT_TIMEOUT_MS, () => this.fatal('连接语音服务超时，请重试'));
   }
 
@@ -1278,13 +1280,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     const old = this.ws;
     this.ws = null;
 
-    if (old) {
-      try {
-        old.removeAllListeners();
-        old.on('error', () => {  });
-        old.close();
-      } catch {  }
-    }
+    try { old?.close(); } catch {  }
 
     this.clearTimer('connect');
     this.phase = 'idle';
