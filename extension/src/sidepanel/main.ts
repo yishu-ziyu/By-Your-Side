@@ -99,6 +99,7 @@ import { acceptTeamStatus, emptyTeamRun, isRunId, observeRunStarted, type TeamRu
 import { setUiRunSource, uiEvent } from "./ui-trace.js";
 import { watchSelfUse } from "../shared/self-use.js";
 import { mountMemoryDrawer } from "./memory-drawer.js";
+import { mountExperienceAsk } from "./experience-ask.js";
 import { mountMemoryInline } from "./memory-inline.js";
 import { createGhostBar } from "./ghost-bar.js";
 import { installChromeQuiet } from "./chrome-quiet.js";
@@ -1318,6 +1319,8 @@ const memoryInline = mountMemoryInline({
   drawer: () => memoryDrawerCtrl,
 });
 
+const experienceAsk = mountExperienceAsk({ append: card => { appendToMessages(card); scrollToEnd(); }, send: msg => send(msg), replaying: isReplayingHistory });
+
 const memorySearch = document.getElementById("memory-search") as HTMLInputElement;
 
 const memoryDrawerCtrl = mountMemoryDrawer({
@@ -2528,7 +2531,7 @@ function renderSiteNoteList(msg: Extract<ServerMessage, { type: "site_note_list_
   siteNoteBody.replaceChildren();
   if (!msg.ok || !msg.notes) { siteNoteBody.textContent = `无法读取：${plainError(msg.error, "请再试一次")}`; return; }
   const paused = document.createElement("p");
-  paused.textContent = "自动学习和使用已暂停。已有站点用法仍可查看或删除。";
+  paused.textContent = "这些是旧版自动记下的，助手已经不再用，可以删除。你留下的经验在「设置 → 插件」里。";
   siteNoteBody.append(paused);
   if (!msg.notes.length) { const empty = document.createElement("p"); empty.textContent = "暂无站点用法"; siteNoteBody.append(empty); }
   for (const note of msg.notes) {
@@ -2560,6 +2563,24 @@ function renderSiteNoteList(msg: Extract<ServerMessage, { type: "site_note_list_
     row.append(label, button, status);
     siteNoteBody.append(row);
   }
+}
+
+function receiveSiteMessage(msg: ServerMessage): boolean {
+  switch (msg.type) {
+    case "site_note_delete_result":
+      pendingSiteNoteDeletes.get(msg.requestId)?.(msg.ok, msg.error);
+      pendingSiteNoteDeletes.delete(msg.requestId);
+      return true;
+    case "site_note_list_result": renderSiteNoteList(msg); return true;
+    case "experience_answer_result": experienceAsk.receive(msg); return true;
+    default: return false;
+  }
+}
+
+function renderMemoryEvent(ev: Extract<AgentUiEvent, { kind: "memory" }>): void {
+  if (ev.action === "used") memoryInline.noteUsed(ev);
+  else if (!(ev.action === "saved" && ev.entries.some(entry => memoryInline.isLearnedRule(entry.id)))) memoryInline.renderReceipt(ev);
+  refreshMemoryIfStale(ev.rev);
 }
 
 function renderSiteNotesReceipt(_event: Extract<AgentUiEvent, { kind: "site_notes" }>): void {
@@ -4088,15 +4109,16 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       if (!isReplayingHistory()) modelMenu.thinking(ev);
       break;
     case "memory":
-      if (ev.action === "used") memoryInline.noteUsed(ev);
-      else if (!(ev.action === "saved" && ev.entries.some(entry => memoryInline.isLearnedRule(entry.id)))) memoryInline.renderReceipt(ev);
-      refreshMemoryIfStale(ev.rev);
+      renderMemoryEvent(ev);
       break;
     case "memory_ask":
       memoryInline.renderAsk(ev);
       break;
     case "site_notes":
       renderSiteNotesReceipt(ev);
+      break;
+    case "experience_ask":
+      experienceAsk.render(ev);
       break;
     case "answer_sources":
       receiveSourceExcerpts(ev.sources);
@@ -4827,12 +4849,7 @@ function handleServerMessage(raw: string): void {
 
  return; }
 
-  if (msg.type === "site_note_delete_result") {
-    pendingSiteNoteDeletes.get(msg.requestId)?.(msg.ok, msg.error);
-    pendingSiteNoteDeletes.delete(msg.requestId);
-    return;
-  }
-  if (msg.type === "site_note_list_result") { renderSiteNoteList(msg); return; }
+  if (receiveSiteMessage(msg)) return;
 
   if (msg.type === "memory_result") {
     handleMemoryResult(msg);

@@ -1,5 +1,5 @@
 import { loadFileRead } from "../shared/file-read.js";
-import { createConversationRuntime, GptLiveSession, LearnedOperationStore, MemoryStore, RealtimeVoiceSession, SiteNotesStore, TaskHistoryStore, startHostCore, useMemoryHabits, usePausedMemory, usePendingMemoryJudgments, useSemanticMemory, useStyleSignals, type ArtifactPersistence, type ClientConn, type DocumentPersistence, type HostCore } from "@sideagent/agent/browser-core";
+import { createConversationRuntime, GptLiveSession, LearnedOperationStore, MemoryStore, RealtimeVoiceSession, SiteExperienceStore, SiteNotesStore, TaskHistoryStore, startHostCore, useMemoryHabits, usePausedMemory, usePendingMemoryJudgments, useSemanticMemory, useStyleSignals, type ArtifactPersistence, type ClientConn, type DocumentPersistence, type HostCore } from "@sideagent/agent/browser-core";
 import type { SessionLogPort } from "@sideagent/agent/browser-core";
 import { BrowserSemanticMemory } from "./semantic-memory.js";
 import { HOST_VERSION, PROTOCOL_VERSION, STORAGE_SCHEMA_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
@@ -112,7 +112,9 @@ export function startInprocHost(deps: InprocHostDeps): void {
     const personal = (name: Parameters<typeof document>[0]) => readOnlyWhileSelfUse(document(name));
     const memoryStore = useSemanticMemory(usePausedMemory(useStyleSignals(useMemoryHabits(usePendingMemoryJudgments(new MemoryStore(personal("memories")), personal("pending-memory")), personal("habits")), personal("style-signals")), pushedSelfUse), new BrowserSemanticMemory(pushedSelfUse));
     const taskHistory = new TaskHistoryStore(personal("tasks"));
-    const siteNotes = new SiteNotesStore(document("site-notes"));
+    const siteDocument = document("site-notes");
+    const siteNotes = new SiteNotesStore(siteDocument);
+    const experiences = new SiteExperienceStore(siteDocument, pushedSelfUse);
     const learnedOperations = new LearnedOperationStore(document("learned-operations"));
     const pending = openConversationStore(log).then(store => startHostCore({
       taskRecords,
@@ -134,6 +136,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
         memoryStore,
         taskHistory,
         learnedOperations,
+        experiences,
         miniApps: async () => pushedMiniApps(),
         continuationEnabled: pushedContinuation,
         translationStyle: () => pushedTranslationStyle(),

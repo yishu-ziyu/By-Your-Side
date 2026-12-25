@@ -26,6 +26,7 @@ export { TaskHistoryStore } from "./task-history.js";
 export { TaskRecordStore } from './task-record-store.js';
 
 export { SiteNotesStore } from "./site-notes.js";
+export { SiteExperienceStore } from "./site-experience.js";
 
 export { LearnedOperationStore } from "./learned-operations.js";
 

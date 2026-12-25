@@ -23,7 +23,7 @@ export const OFFICIAL_PLUGINS = [
 ] as const satisfies readonly OfficialPlugin[];
 
 export type PluginId = typeof OFFICIAL_PLUGINS[number]["id"];
-export type OwnPluginId = `${"skill" | "operation" | "tool" | "fast"}:${string}`;
+export type OwnPluginId = `${"experience" | "skill" | "operation" | "tool" | "fast"}:${string}`;
 
 export function isPluginOn(stored: unknown, id: PluginId | OwnPluginId): boolean {
   return !isRecord(stored) || stored[id] !== false;

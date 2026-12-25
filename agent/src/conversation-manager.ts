@@ -2937,6 +2937,16 @@ return true;}
       return true;
     }
 
+    if (message.type === "experience_answer") {
+      try {
+        await entry.runtime.session.answerExperience(message.id, message.keep);
+        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: true });
+      } catch (error) {
+        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+      return true;
+    }
+
     if (message.type === "site_note_delete" || message.type === "site_note_list") {
       try {
         if (!this.siteNotes) throw new Error("站点笔记不可用");
