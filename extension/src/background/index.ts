@@ -110,8 +110,7 @@ void Promise.resolve().then(() => chrome.storage.local.remove(["sideagent_observ
 
 type Handler = (params: any, sessionId: string) => Promise<unknown>;
 
-const handlers: Record<ToolName, Handler> = {
-  fetch: (p) => fetchUrl(p),
+const unguardedHandlers = {
   network: (p, sid) => network(p, sid),
   video_captions: (p, sid) => videoCaptions(p, sid),
   tab_ownership: (p, sid) => tabOwnership.manage(p, sid, async keys => {
@@ -122,43 +121,17 @@ const handlers: Record<ToolName, Handler> = {
 
  if (owner.isUserHeld(who.sessionId)) throw new Error("页面现在归你，操作未执行"); }
   }),
-  page_translation: (p, sid) => runPageTranslationTool(p as Parameters<typeof pageTranslation>[0], sid),
   read_element: (p, sid) => readElement(p, sid),
   read_elements: (p, sid) => readElements(p, sid),
   list_tabs: (_p, sid) => listTabs(sid),
   get_active_tab: (_p, sid) => getActiveTab(sid),
-  open_tab: (p, sid) => openTab(p, sid),
-  switch_tab: (p, sid) => switchTab(p, sid),
-  close_tab: (p, sid) => closeTab(p, sid),
-  navigate: (p, sid) => navigate(p, sid),
   snapshot: (p, sid) => snapshot(p, sid),
   page_text: (p, sid) => pageText(p, sid),
-  click: (p, sid) => click(p, sid),
-  double_click: (p, sid) => doubleClick(p, sid),
-  arm_event: (p, sid) => armEvent(p, sid),
   wait_event: (p, sid) => waitEvent(p, sid),
   disarm_event: (p, sid) => disarmEvent(p, sid),
   consume_events: (p, sid) => consumeEvents(p, sid),
-  accept_dialog: (p, sid) => acceptDialog(p, sid),
-  dismiss_dialog: (p, sid) => dismissDialog(p, sid),
   dialog_info: (p, sid) => dialogInfo(p, sid),
-  download_url: (p, sid) => downloadUrl(p, sid),
-  hover: (p, sid) => hover(p, sid),
-  fill: (p, sid) => fill(p, sid),
-  select_option: (p, sid) => selectOption(p, sid),
-  upload_file: (p, sid) => uploadFile(p, sid),
-  type_text: (p, sid) => typeText(p, sid),
-  press_key: (p, sid) => pressKey(p, sid),
-  scroll: (p, sid) => scroll(p, sid),
-  js: (p, sid) => evaluateJs(p, sid),
-  observe_page: async()=>{throw new Error('观察只允许通过语音授权。');},
-  screenshot: (p, sid) => screenshot(p, sid),
-  mark: (p, sid) => mark(p, sid),
-  clear_marks: (p, sid) => clearMarks(sid, p.tabId),
-  page_skim: (p, sid) => pageSkimTool(p, sid),
-  page_transform: (p, sid) => pageTransformTool(p, sid),
-  guide_step: async () => { throw notExecuted(new Error("guide_step 只能在任务里调用")); },
-};
+} satisfies Partial<Record<ToolName, Handler>>;
 
 let selectedConversationId = "default";
 
@@ -1983,21 +1956,25 @@ function clearPendingControl(requestId: string): PendingControl | null {
   return pending;
 }
 
-function failPendingControl(requestId: string, reason: string): void {
-  const pending = clearPendingControl(requestId);
-
-  if (!pending) return;
-
+function undoPendingControl(pending: PendingControl, status: AgentRunState): void {
   if (pending.action === "takeover") {
     cancelTakeover(pending);
     clearTeam();
-    emitLocalStatus(pending.fallbackStatus);
+    emitLocalStatus(status);
     void hideControlBannersForOwner(conversationId, pending.pageTabId != null ? [pending.pageTabId] : []);
   } else {
     emitLocalStatus("user");
     emitHandoffPhase("user");
     void showUserControlGuarded(pending.tabId);
   }
+}
+
+function failPendingControl(requestId: string, reason: string): void {
+  const pending = clearPendingControl(requestId);
+
+  if (!pending) return;
+
+  undoPendingControl(pending, pending.action === "takeover" ? pending.fallbackStatus : "user");
 
   emitNotice(reason, "error");
 }
@@ -2009,16 +1986,7 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
   if (!pending) return;
 
   if (!msg.ok) {
-    if (pending.action === "takeover") {
-      cancelTakeover(pending);
-      clearTeam();
-      emitLocalStatus(msg.state === "running" ? "running" : "idle");
-      void hideControlBannersForOwner(conversationId, pending.pageTabId != null ? [pending.pageTabId] : []);
-    } else {
-      emitLocalStatus("user");
-      emitHandoffPhase("user");
-      void showUserControlGuarded(pending.tabId);
-    }
+    undoPendingControl(pending, msg.state === "running" ? "running" : "idle");
 
     emitNotice(msg.reason ?? `${msg.action === "takeover" ? "接管" : "交还"}没有被助手接受。`, "error");
 
@@ -2458,7 +2426,8 @@ async function executeToolCall(
   try {
     checkIdentity();
 
-    const guardedHandlers: Record<string,Handler> = {
+    const handlers: Record<Exclude<ToolName, "observe_page">, Handler> = {
+      ...unguardedHandlers,
       arm_event:(p,s)=>armEvent(p,s,beforeDispatch),
       screenshot:(p,s)=>screenshot(p,s,beforeDispatch),
       hover:(p,s)=>hover(p,s,guardPair,actionCallId),
@@ -2498,7 +2467,7 @@ async function executeToolCall(
 
     const handler = name === "observe_page"
       ? (p: Record<string,unknown>) => voiceRelay.observe(conversationId,p.token,p.mode)
-      : guardedHandlers[name] ?? handlers[name];
+      : (handlers as Partial<Record<string, Handler>>)[name];
 
     if (!handler) throw new Error(`未知工具: ${String(name)}`);
 

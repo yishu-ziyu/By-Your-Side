@@ -170,10 +170,9 @@ async function contentBox(tabId: number): Promise<{ width: number; height: numbe
   try {
     const metrics = await sendCommand<{
       cssContentSize?: { width?: number; height?: number };
-      contentSize?: { width?: number; height?: number };
     }>(tabId, "Page.getLayoutMetrics", {}, undefined, 5000);
 
-    const box = metrics.cssContentSize ?? metrics.contentSize;
+    const box = metrics.cssContentSize;
 
     if (!box || typeof box.width !== "number" || typeof box.height !== "number") return null;
 

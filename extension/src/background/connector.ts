@@ -23,32 +23,6 @@ function signature(state: ConnectorRunState): string {
   return `${state.status}\u0000${state.answer}\u0000${state.waiting ?? ""}\u0000${state.ended}`;
 }
 
-function isRunState(value: unknown): value is ConnectorRunState {
-  if (!value || typeof value !== "object") return false;
-  const s = value as Record<string, unknown>;
-  const validStatus = s.status === "running" || s.status === "needs_user" || s.status === "done" || s.status === "failed" || s.status === "cancelled";
-  return typeof s.started === "boolean"
-    && validStatus
-    && typeof s.answer === "string"
-    && typeof s.streamed === "string"
-    && (s.waiting === undefined || typeof s.waiting === "string")
-    && (s.error === undefined || typeof s.error === "string")
-    && typeof s.stopped === "boolean"
-    && typeof s.heldForPay === "boolean"
-    && typeof s.ended === "boolean";
-}
-
-function isTaskRecord(value: unknown): value is TaskRecord {
-  if (!value || typeof value !== "object") return false;
-  const r = value as Record<string, unknown>;
-  return typeof r.taskId === "string"
-    && r.taskId.length > 0
-    && typeof r.conversationId === "string"
-    && r.conversationId.length > 0
-    && typeof r.signature === "string"
-    && isRunState(r.state);
-}
-
 export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void } {
   let port: chrome.runtime.Port | null = null;
   let isHydrated = false;
@@ -136,12 +110,10 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
   const hydrated = (async () => {
     try {
       const stored = (await chrome.storage.session.get(CONNECTOR_TASKS_KEY))[CONNECTOR_TASKS_KEY];
-      if (Array.isArray(stored)) {
-        for (const item of stored) {
-          if (!isTaskRecord(item) || item.state.ended) continue;
-          tasks.set(item.taskId, item);
-          byConversation.set(item.conversationId, item.taskId);
-        }
+      for (const item of (stored ?? []) as TaskRecord[]) {
+        if (item.state.ended) continue;
+        tasks.set(item.taskId, item);
+        byConversation.set(item.conversationId, item.taskId);
       }
     } catch {
     } finally {

@@ -47,11 +47,6 @@ function listenNetworkEvents(): void {
     if (source.tabId == null || !method.startsWith("Network.")) return;
     record(source.tabId, method, (params ?? {}) as Record<string, unknown>);
   });
-  chrome.debugger.onDetach.addListener((source) => {
-    if (source.tabId == null) return;
-    enabled.delete(source.tabId);
-    setLife(source.tabId, markCaptureDetached(lifeFor(source.tabId)));
-  });
 }
 
 function record(tabId: number, method: string, params: Record<string, unknown>): void {
