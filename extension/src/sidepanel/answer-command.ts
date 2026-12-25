@@ -2,6 +2,7 @@ import { el } from "../shared/display.js";
 import { answerPlainText, listResultActions, runPrimaryAction, showCopied, showFailed, type ResultAction } from "./answer-actions.js";
 import { uiEvent } from "./ui-trace.js";
 import { reducedMotion } from "./branch-graph.js";
+import { suggestList } from "./suggest-list.js";
 
 interface AnswerCommand {
   handleKeydown: (event: KeyboardEvent) => boolean;
@@ -20,9 +21,7 @@ export function mountAnswerCommand(opts: {
 }): AnswerCommand {
   const menu = el("div", "answer-command-menu");
   menu.id = "answer-command-menu";
-  menu.setAttribute("role", "listbox");
   menu.setAttribute("aria-label", "对这条结果做什么");
-  menu.hidden = true;
   const search = el("input", "answer-command-search");
   search.type = "search";
   search.placeholder = "筛选动作…";
@@ -33,47 +32,31 @@ export function mountAnswerCommand(opts: {
 
   let items: ResultAction[] = [];
   let shown: ResultAction[] = [];
-  let active = 0;
   let target: HTMLElement | null = null;
-
-  const isOpen = (): boolean => !menu.hidden;
+  const choices = suggestList({ menu, list, field: search, id: "answer-command-opt", pick: index => { if (shown[index]) void run(shown[index]); }, leave: () => close() });
+  const isOpen = choices.isOpen;
 
   const close = (): void => {
-    if (menu.hidden) return;
-    if (!reducedMotion()) {
+    if (!isOpen()) return;
+    if (reducedMotion()) choices.hide();
+    else {
       menu.classList.add("answer-command-out");
-      window.setTimeout(() => { menu.classList.remove("answer-command-out"); menu.hidden = true; }, 90);
-    } else menu.hidden = true;
+      window.setTimeout(() => { menu.classList.remove("answer-command-out"); choices.hide(); }, 90);
+    }
     search.value = "";
     target = null;
     opts.inputEl.focus({ preventScroll: true });
   };
 
-  const highlight = (): void => {
-    list.querySelectorAll<HTMLElement>(".answer-command-item").forEach((row, i) => {
-      row.setAttribute("aria-selected", String(i === active));
-      if (i === active) row.scrollIntoView({ block: "nearest" });
-    });
-  };
-
   const paint = (): void => {
     const q = search.value.trim().toLowerCase();
     shown = items.filter((a) => !q || a.label.toLowerCase().includes(q) || a.id.includes(q));
-    active = Math.min(active, Math.max(0, shown.length - 1));
-    list.replaceChildren();
-    if (!shown.length) list.append(el("div", "answer-command-empty", "没有匹配的动作"));
-    shown.forEach((action, i) => {
+    choices.show(shown.map((action) => {
       const row = el("div", "answer-command-item");
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", String(i === active));
       row.append(el("span", "answer-command-name", action.label));
       if (action.shortcut) row.append(el("kbd", "answer-command-key", action.shortcut));
-      row.addEventListener("mousedown", (e) => e.preventDefault());
-      row.addEventListener("click", () => { void run(action); });
-      row.addEventListener("mousemove", () => { if (active !== i) { active = i; highlight(); } });
-      list.append(row);
-    });
-    highlight();
+      return row;
+    }), shown.length ? undefined : el("div", "answer-command-empty", "没有匹配的动作"));
   };
 
   async function run(action: ResultAction): Promise<void> {
@@ -130,44 +113,18 @@ export function mountAnswerCommand(opts: {
     if (!latest) return;
     target = latest;
     items = [...listResultActions(latest), ...extras(latest)];
-    menu.hidden = false;
     paint();
     search.focus({ preventScroll: true });
   };
 
-  search.addEventListener("input", () => { active = 0; paint(); });
+  search.addEventListener("input", () => { choices.first(); paint(); });
   search.addEventListener("keydown", (e) => {
-    if (handleListKey(e)) e.stopPropagation();
+    if (choices.handleKeydown(e)) e.stopPropagation();
   });
 
   document.addEventListener("mousedown", (e) => {
-    if (!isOpen()) return;
-    if (menu.contains(e.target as Node)) return;
-    close();
+    if (!menu.contains(e.target as Node)) close();
   });
-
-  function handleListKey(e: KeyboardEvent): boolean {
-    if (!isOpen() || e.isComposing) return false;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      if (!shown.length) return true;
-      active = (active + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % shown.length;
-      highlight();
-      return true;
-    }
-    if (e.key === "Enter") {
-      e.preventDefault();
-      const action = shown[active];
-      if (action) void run(action);
-      return true;
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-      return true;
-    }
-    return false;
-  }
 
   const isCommandChord = (e: KeyboardEvent): boolean =>
     (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "k";
@@ -181,7 +138,7 @@ export function mountAnswerCommand(opts: {
       else open();
       return true;
     }
-    if (isOpen() && document.activeElement === search) return handleListKey(e);
+    if (isOpen() && document.activeElement === search) return choices.handleKeydown(e);
     if (e.key === "Enter" && !e.shiftKey && opts.enterActsOnAnswer() && !opts.inputEl.value.trim() && document.activeElement === opts.inputEl) {
       const latest = opts.latestAnswer();
       if (latest && !isOpen()) {

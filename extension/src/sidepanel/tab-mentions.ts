@@ -3,6 +3,7 @@ import { plainError } from "../../../shared/user-facing.js";
 import { targetWindowId } from "./target-window.js";
 import { siteGlyph } from "./answer-actions.js";
 import { reducedMotion } from "./branch-graph.js";
+import { suggestList } from "./suggest-list.js";
 
 export type MentionStatus = "pending" | "read" | "unread";
 
@@ -56,15 +57,13 @@ export function mountTabMentions(opts: {
   const host = composerEl.parentElement ?? composerEl;
   const menu = el("div", "tab-mention-menu");
   menu.id = "tab-mention-menu";
-  menu.setAttribute("role", "listbox");
   menu.setAttribute("aria-label", "打开的标签页");
-  menu.hidden = true;
   host.insertBefore(menu, composerEl);
 
   const picked: MentionedTab[] = [];
   let rows: chrome.tabs.Tab[] = [];
-  let active = 0;
   let dismissedFor: string | null = null;
+  const choices = suggestList({ menu, field: inputEl, id: "tab-mention-opt", pick: index => { void pick(index); }, leave });
 
   const syncStrip = (): void => {
     stripEl.hidden = picked.length === 0;
@@ -91,22 +90,25 @@ export function mountTabMentions(opts: {
     const remove = el("button", "tab-mention-remove", "×");
     remove.type = "button";
     remove.setAttribute("aria-label", `去掉 ${item.title || "这一页"}`);
-    remove.addEventListener("click", () => {
-      const i = picked.findIndex((p) => p.tabId === item.tabId);
-      if (i >= 0) picked.splice(i, 1);
-      syncStrip();
-      opts.onChange?.();
-    });
+    remove.addEventListener("click", () => drop(item.tabId));
     chip.append(remove);
     return chip;
   }
 
-  function close(): void {
-    menu.hidden = true;
-    inputEl.removeAttribute("aria-activedescendant");
+  function drop(tabId: number): void {
+    const index = picked.findIndex((item) => item.tabId === tabId);
+    if (index < 0) return;
+    picked.splice(index, 1);
+    syncStrip();
+    opts.onChange?.();
   }
 
-  function isOpen(): boolean { return !menu.hidden; }
+  function leave(): void {
+    dismissedFor = inputEl.value;
+    if (reducedMotion()) return choices.hide();
+    menu.classList.add("tab-mention-out");
+    window.setTimeout(() => { menu.classList.remove("tab-mention-out"); choices.hide(); }, EXIT_MS);
+  }
 
   async function listTabs(): Promise<chrome.tabs.Tab[]> {
     const targetWindow = await targetWindowId();
@@ -131,52 +133,29 @@ export function mountTabMentions(opts: {
       const hay = `${t.title ?? ""} ${hostOf(t.url ?? "")} ${t.url ?? ""}`.toLowerCase();
       return hay.includes(q);
     }).slice(0, 12);
-    active = Math.min(active, Math.max(0, rows.length - 1));
-    menu.replaceChildren();
-    if (!rows.length) {
-      menu.append(el("div", "tab-mention-empty", tabs.length ? "没有匹配的标签页" : "没有可拉进来的标签页"));
-    }
-    rows.forEach((tab, i) => {
+    choices.show(rows.map((tab) => {
       const item = el("div", "tab-mention-item");
-      item.id = `tab-mention-opt-${i}`;
-      item.setAttribute("role", "option");
-      item.setAttribute("aria-selected", String(i === active));
       const hostName = hostOf(tab.url ?? "");
       item.append(siteGlyph(tab.url ?? "", hostName || "·"), el("span", "tab-mention-name", tab.title || hostName || "标签页"), el("span", "tab-mention-host", hostName));
       if (tab.active) item.append(el("span", "tab-mention-now", "当前页"));
-      item.addEventListener("mousedown", (e) => e.preventDefault());
-      item.addEventListener("click", () => { active = i; void pick(); });
-      item.addEventListener("mousemove", () => { if (active !== i) { active = i; highlight(); } });
-      menu.append(item);
-    });
-    menu.hidden = false;
-    inputEl.setAttribute("aria-expanded", "true");
-    highlight();
-  }
-
-  function highlight(): void {
-    menu.querySelectorAll<HTMLElement>(".tab-mention-item").forEach((item, i) => {
-      item.setAttribute("aria-selected", String(i === active));
-      if (i === active) item.scrollIntoView({ block: "nearest" });
-    });
-    if (rows.length) inputEl.setAttribute("aria-activedescendant", `tab-mention-opt-${active}`);
+      return item;
+    }), rows.length ? undefined : el("div", "tab-mention-empty", tabs.length ? "没有匹配的标签页" : "没有可拉进来的标签页"));
   }
 
   async function refresh(): Promise<void> {
     const found = mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
-    if (!found || picked.length >= MAX || dismissedFor === inputEl.value) { close(); return; }
+    if (!found || picked.length >= MAX || dismissedFor === inputEl.value) { choices.hide(); return; }
     if (dismissedFor !== null) dismissedFor = null;
     const tabs = await listTabs();
     if (mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length)?.start !== found.start) return;
     paint(tabs, found.query);
   }
 
-  async function pick(): Promise<void> {
-    const tab = rows[active];
+  async function pick(index: number): Promise<void> {
+    const tab = rows[index];
     const found = mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
-    const row = menu.querySelector<HTMLElement>(`#tab-mention-opt-${active}`);
-    const from = row?.getBoundingClientRect();
-    close();
+    const from = menu.querySelector<HTMLElement>(`#tab-mention-opt-${index}`)?.getBoundingClientRect();
+    choices.hide();
     if (!tab?.id || !found) return;
     if (picked.some((p) => p.tabId === tab.id)) return;
     const next: MentionedTab = {
@@ -220,58 +199,23 @@ export function mountTabMentions(opts: {
   inputEl.addEventListener("click", () => { void refresh(); });
   inputEl.addEventListener("keyup", () => { void refresh(); });
   document.addEventListener("mousedown", (e) => {
-    if (!isOpen()) return;
-    if (menu.contains(e.target as Node) || inputEl.contains(e.target as Node)) return;
-    close();
+    if (!menu.contains(e.target as Node) && !inputEl.contains(e.target as Node)) choices.hide();
   });
 
-  function handleKeydown(e: KeyboardEvent): boolean {
-    if (!isOpen() || e.isComposing) return false;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      if (!rows.length) return true;
-      active = (active + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
-      highlight();
-      return true;
-    }
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void pick();
-      return true;
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      dismissedFor = inputEl.value;
-      if (!reducedMotion()) {
-        menu.classList.add("tab-mention-out");
-        window.setTimeout(() => { menu.classList.remove("tab-mention-out"); close(); }, EXIT_MS);
-      } else close();
-      return true;
-    }
-    return false;
-  }
-
   return {
-    handleKeydown,
+    handleKeydown: choices.handleKeydown,
     pages: () => picked.filter((p) => p.status !== "unread").map(({ tabId, title, url }) => ({ tabId, title, url })),
     items: () => picked.map((p) => ({ ...p })),
-    clear: () => { picked.length = 0; syncStrip(); close(); },
-    remove: (tabId) => {
-      const index = picked.findIndex((item) => item.tabId === tabId);
-      if (index < 0) return;
-      picked.splice(index, 1);
-      syncStrip();
-      opts.onChange?.();
-    },
+    clear: () => { picked.length = 0; syncStrip(); choices.hide(); },
+    remove: drop,
     restore: (items, options) => {
       picked.length = 0;
       for (const item of items.slice(0, MAX)) {
         if (typeof item?.tabId === "number") picked.push({ ...item, status: options?.keepStatus ? item.status : "pending", reason: options?.keepStatus ? item.reason : undefined });
       }
       syncStrip();
-      close();
+      choices.hide();
     },
-    isOpen,
+    isOpen: choices.isOpen,
   };
 }

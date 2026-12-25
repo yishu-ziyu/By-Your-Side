@@ -9,6 +9,7 @@ import { schemaMatches, type JsonObject, type JsonSchema } from "../../../shared
 import { describeSavedToolCapabilities, type SavedTool } from "../../../shared/saved-tools.js";
 import { allSavedTools, onSavedToolsChange, removeTool, savedToolsFor } from "./saved-tools.js";
 import { plainError } from "../../../shared/user-facing.js";
+import { suggestList } from "./suggest-list.js";
 
 interface PromptSkill {
   id: string;
@@ -42,14 +43,42 @@ const DEFAULT_GLYPHS: Record<string, { icon: typeof Zap; emoji: string }> = {
   "default-plain": { icon: MessageCircle, emoji: "💬" },
 };
 
-function skillGlyph(skill: PromptSkill): HTMLElement {
+function glyph(shape: typeof Zap = Zap): HTMLElement {
   const box = el("span", "pskill-emoji");
-  const own = DEFAULT_GLYPHS[skill.id];
-
-  if (skill.emoji && skill.emoji !== own?.emoji) box.textContent = skill.emoji;
-  else box.append(icon(own?.icon ?? Zap));
+  box.append(icon(shape));
 
   return box;
+}
+
+function skillGlyph(skill: PromptSkill): HTMLElement {
+  const own = DEFAULT_GLYPHS[skill.id];
+
+  return skill.emoji && skill.emoji !== own?.emoji ? el("span", "pskill-emoji", skill.emoji) : glyph(own?.icon);
+}
+
+function button(text: string, kind = "", onClick?: () => void): HTMLButtonElement {
+  const node = el("button", `pskill-btn${kind && ` ${kind}`}`, text);
+  node.type = "button";
+  if (onClick) node.addEventListener("click", onClick);
+
+  return node;
+}
+
+function deleteButton(remove: (button: HTMLButtonElement) => void): HTMLButtonElement {
+  const node = button("删除", "danger", () => {
+    if (node.dataset.armed === "1") return remove(node);
+    node.dataset.armed = "1";
+    node.textContent = "确认删除";
+  });
+
+  return node;
+}
+
+function errorLine(): { line: HTMLElement; show: (text: string) => void } {
+  const line = el("p", "pskill-error");
+  line.hidden = true;
+
+  return { line, show: text => { line.textContent = text; line.hidden = false; } };
 }
 
 function fillSkillBody(skill: PromptSkill, answers: string[]): string {
@@ -158,7 +187,6 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   let skills: PromptSkill[] = [];
   let pageUrl: string | null = null;
   let loaded = false;
-  let active = 0;
   let dismissedFor: string | null = null;
   let clarify: HTMLElement | null = null;
 
@@ -166,11 +194,10 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
 
   const menu = el("div", "pskill-menu");
   menu.id = "pskill-menu";
-  menu.setAttribute("role", "listbox");
   menu.setAttribute("aria-label", "我的技能");
-  menu.hidden = true;
   host.insertBefore(menu, composerEl);
   inputEl.setAttribute("aria-controls", menu.id);
+  const choices = suggestList({ menu, field: inputEl, id: "pskill-opt", pick, leave: () => { dismissedFor = inputEl.value; choices.hide(); }, tabPicks: true });
 
   const save = (next: PromptSkill[]): void => {
     skills = next;
@@ -208,8 +235,8 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     if (next !== pageUrl) { pageUrl = next; refresh(); }
   }
 
-  chrome.tabs?.onActivated?.addListener(() => { if (isOpen()) void syncPage(); });
-  chrome.tabs?.onUpdated?.addListener((_id, change) => { if (change.url && isOpen()) void syncPage(); });
+  chrome.tabs?.onActivated?.addListener(() => { if (choices.isOpen()) void syncPage(); });
+  chrome.tabs?.onUpdated?.addListener((_id, change) => { if (change.url && choices.isOpen()) void syncPage(); });
 
   onSkillOperationsChange(() => {
     refresh();
@@ -232,100 +259,43 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     return value.slice(1).trim().toLowerCase();
   }
 
-  function isOpen(): boolean { return !menu.hidden; }
-
-  function close(): void {
-    menu.hidden = true;
-    inputEl.removeAttribute("aria-activedescendant");
-    inputEl.setAttribute("aria-expanded", "false");
-  }
-
   function refresh(): void {
     const q = query();
 
-    if (q == null || !loaded || clarify || dismissedFor === inputEl.value) { close();
-
- return; }
+    if (q == null || !loaded || clarify || dismissedFor === inputEl.value) { choices.hide(); return; }
 
     if (dismissedFor !== null) dismissedFor = null;
     const matched = skills.filter((s) => !q || s.name.toLowerCase().includes(q) || s.body.toLowerCase().includes(q));
     const operations = skillOperationsFor(pageUrl).filter((o) => !q || o.name.toLowerCase().includes(q) || o.purpose.toLowerCase().includes(q));
     const savedTools = savedToolsFor(pageUrl).filter((tool) => !q || tool.name.toLowerCase().includes(q));
     rows = [...savedTools.map((tool): Row => ({ kind: "tool", tool })), ...operations.map((operation): Row => ({ kind: "operation", operation })), ...matched.map((skill): Row => ({ kind: "skill", skill })), { kind: "manage" }];
-    active = Math.min(active, rows.length - 1);
+    // WHY: when typing narrows the list, the highlight must not come to rest on the last row, which only opens the manager.
+    if (rows.length > 1 && choices.active() >= rows.length - 1) choices.first();
 
-    if (rows.length > 1 && active === rows.length - 1) active = 0;
-    menu.replaceChildren();
-
-    if (rows.length === 1) menu.append(el("div", "pskill-empty", skills.length ? "没有匹配的技能" : "还没有技能"));
-
-    rows.forEach((row, i) => {
+    choices.show(rows.map((row) => {
       const item = el("div", row.kind === "manage" ? "pskill-item pskill-manage-entry" : row.kind === "operation" ? "pskill-item pskill-op" : "pskill-item");
-      item.id = `pskill-opt-${i}`;
-      item.setAttribute("role", "option");
-      item.setAttribute("aria-selected", String(i === active));
 
       if (row.kind === "tool") {
-        const glyph = el("span", "pskill-emoji");
-        glyph.append(icon(Zap));
         item.dataset.savedTool = "";
-        item.append(glyph, el("span", "pskill-name", row.tool.name), el("span", "pskill-hint", describeSavedToolCapabilities(row.tool, "menu")));
-      } else if (row.kind === "operation") {
-        const glyph = el("span", "pskill-emoji");
-        glyph.append(icon(Zap));
-        item.append(glyph, el("span", "pskill-name", row.operation.name), el("span", "pskill-badge", "直接运行"), el("span", "pskill-hint", row.operation.purpose));
-      } else if (row.kind === "skill") {
-        item.append(skillGlyph(row.skill), el("span", "pskill-name", row.skill.name));
-        const hint = row.skill.body.replace(/\{\d\}/g, "…").replace(/\s+/g, " ");
-        item.append(el("span", "pskill-hint", hint));
-      } else {
-        const glyph = el("span", "pskill-emoji");
-        glyph.append(icon(Settings2));
-        item.append(glyph, el("span", "pskill-name", "管理技能"));
-      }
+        item.append(glyph(), el("span", "pskill-name", row.tool.name), el("span", "pskill-hint", describeSavedToolCapabilities(row.tool, "menu")));
+      } else if (row.kind === "operation") item.append(glyph(), el("span", "pskill-name", row.operation.name), el("span", "pskill-badge", "直接运行"), el("span", "pskill-hint", row.operation.purpose));
+      else if (row.kind === "skill") item.append(skillGlyph(row.skill), el("span", "pskill-name", row.skill.name), el("span", "pskill-hint", row.skill.body.replace(/\{\d\}/g, "…").replace(/\s+/g, " ")));
+      else item.append(glyph(Settings2), el("span", "pskill-name", "管理技能"));
 
-      item.addEventListener("mousedown", (e) => e.preventDefault());
-      item.addEventListener("click", () => { active = i; pick(); });
-      item.addEventListener("mousemove", () => { if (active !== i) { active = i; highlight(); } });
-      menu.append(item);
-    });
-
-    menu.hidden = false;
-    inputEl.setAttribute("aria-expanded", "true");
-    highlight();
+      return item;
+    }), rows.length > 1 ? undefined : el("div", "pskill-empty", skills.length ? "没有匹配的技能" : "还没有技能"));
   }
 
-  function highlight(): void {
-    menu.querySelectorAll<HTMLElement>(".pskill-item").forEach((item, i) => {
-      item.setAttribute("aria-selected", String(i === active));
-
-      if (i === active) item.scrollIntoView({ block: "nearest" });
-    });
-    inputEl.setAttribute("aria-activedescendant", `pskill-opt-${active}`);
-  }
-
-  function pick(): void {
-    const row = rows[active];
-    close();
+  function pick(index: number): void {
+    const row = rows[index];
+    choices.hide();
 
     if (!row) return;
 
-    if (row.kind === "manage") { openManage();
-
- return; }
-
-    if (row.kind === "operation") {
-      startOperation(row.operation);
-      return;
-    }
-
-    if (row.kind === "tool") {
-      setInput("");
-      openTool(row.tool);
-      return;
-    }
-
-    start(row.skill);
+    if (row.kind === "manage") openManage();
+    else if (row.kind === "operation") startOperation(row.operation);
+    else if (row.kind === "tool") { setInput(""); openTool(row.tool); }
+    else start(row.skill);
   }
 
   function setInput(value: string): void {
@@ -342,43 +312,48 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
       return;
     }
 
-    setInput("");
-    const card = el("form", "pskill-clarify");
-    card.dataset.operationForm = "";
-    card.setAttribute("aria-label", `运行「${operation.name}」`);
     const title = el("div", "pskill-clarify-title");
     title.append(icon(Zap), document.createTextNode(` ${operation.name}`));
+    let fields: OperationField[] = [];
+    const card = askFirst(`运行「${operation.name}」`, title, "运行", (form) => { fields = appendOperationFields(form, operation.inputSchema, configured, operation.inputs); }, () => {
+      const input = Object.fromEntries(fields.map(field => [field.name, field.read()]));
+      return () => runOperation(operation, input);
+    });
+    card.dataset.operationForm = "";
+  }
+
+  // WHY: submit reads the fields first and only then returns what to run, so a field that cannot be read keeps the card open with the reason.
+  function askFirst(label: string, title: HTMLElement, go: string, build: (form: HTMLElement) => void, submit: () => () => void): HTMLElement {
+    setInput("");
+    clarify?.remove();
+    const card = el("form", "pskill-clarify");
+    card.setAttribute("aria-label", label);
     card.append(title);
-    const fields = appendOperationFields(card, operation.inputSchema, configured, operation.inputs);
-    const error = el("p", "pskill-error");
-    error.hidden = true;
-    card.append(error);
+    build(card);
+    const error = errorLine();
     const actions = el("div", "pskill-actions");
-    const cancel = el("button", "pskill-btn", "取消");
-    cancel.type = "button";
-    const go = el("button", "pskill-btn primary", "运行");
-    go.type = "submit";
-    actions.append(cancel, go);
-    card.append(actions);
-    const finish = (send: boolean): void => {
-      if (!send) { card.remove(); clarify = null; inputEl.focus({ preventScroll: true }); return; }
-      try {
-        const input = Object.fromEntries(fields.map(field => [field.name, field.read()]));
-        card.remove();
-        clarify = null;
-        runOperation(operation, input);
-        inputEl.focus({ preventScroll: true });
-      } catch {
-        error.textContent = "参数里的 JSON 格式不正确。";
-        error.hidden = false;
-      }
+    const confirm = el("button", "pskill-btn primary", go);
+    confirm.type = "submit";
+    const finish = (run?: () => void): void => {
+      card.remove();
+      clarify = null;
+      run?.();
+      inputEl.focus({ preventScroll: true });
     };
-    card.addEventListener("submit", event => { event.preventDefault(); finish(true); });
-    cancel.addEventListener("click", () => finish(false));
-    card.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); } });
+    actions.append(button("取消", "", () => finish()), confirm);
+    card.append(error.line, actions);
+    card.addEventListener("submit", (event) => {
+      event.preventDefault();
+      let start: () => void;
+      try { start = submit(); } catch { return error.show("参数里的 JSON 格式不正确。"); }
+      finish(start);
+    });
+    card.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(); } });
     clarify = card;
     host.insertBefore(card, composerEl);
     card.querySelector<HTMLElement>("input, textarea")?.focus({ preventScroll: true });
+
+    return card;
   }
 
   function start(skill: PromptSkill): void {
@@ -391,48 +366,14 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
       return;
     }
 
-    setInput("");
-    const card = el("form", "pskill-clarify");
-    card.setAttribute("aria-label", `运行「${skill.name}」前先确认`);
-    card.append(el("div", "pskill-clarify-title", skill.name));
-
-    const fields = questions.map((question, i) => {
-      const label = el("label", "pskill-field");
-      label.append(el("span", undefined, question));
-      const field = el("input");
-      field.type = "text";
-      field.name = `q${i + 1}`;
-      label.append(field);
-      card.append(label);
-
-      return field;
-    });
-
-    const actions = el("div", "pskill-actions");
-    const cancel = el("button", "pskill-btn", "取消");
-    cancel.type = "button";
-    const go = el("button", "pskill-btn primary", "开始");
-    go.type = "submit";
-    actions.append(cancel, go);
-    card.append(actions);
-
-    const finish = (send: boolean): void => {
-      card.remove();
-      clarify = null;
-
-      if (send) run(fillSkillBody(skill, fields.map((f) => f.value)));
-      inputEl.focus({ preventScroll: true });
-    };
-
-    card.addEventListener("submit", (e) => { e.preventDefault(); finish(true); });
-    cancel.addEventListener("click", () => finish(false));
-    card.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
-    });
-
-    clarify = card;
-    host.insertBefore(card, composerEl);
-    fields[0]?.focus({ preventScroll: true });
+    const fields = questions.map((_, i) => Object.assign(el("input"), { type: "text", name: `q${i + 1}` }));
+    askFirst(`运行「${skill.name}」前先确认`, el("div", "pskill-clarify-title", skill.name), "开始", (form) => {
+      fields.forEach((field, i) => {
+        const label = el("label", "pskill-field");
+        label.append(el("span", undefined, questions[i]), field);
+        form.append(label);
+      });
+    }, () => () => run(fillSkillBody(skill, fields.map(field => field.value))));
   }
 
   const shade = el("button", "pskill-shade");
@@ -465,10 +406,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   function sheetHead(title: string): HTMLElement {
     const head = el("div", "pskill-sheet-head");
     head.append(el("h2", undefined, title));
-    const x = el("button", "pskill-btn", "关闭");
-    x.type = "button";
-    x.addEventListener("click", closeManage);
-    head.append(x);
+    head.append(button("关闭", "", closeManage));
 
     return head;
   }
@@ -487,86 +425,35 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     manage.append(el("p", "pskill-note", "在输入框开头输入 /，就能用这些技能。技能只存在这个浏览器里。"));
     const list = el("div", "pskill-list");
 
-    for (const skill of skills) {
-      const row = el("div", "pskill-row");
-      row.append(skillGlyph(skill), el("span", "pskill-name", skill.name));
-      const edit = el("button", "pskill-btn", "编辑");
-      edit.type = "button";
-      edit.addEventListener("click", () => renderEditor(skill));
-      const del = el("button", "pskill-btn danger", "删除");
-      del.type = "button";
-      del.addEventListener("click", () => {
-        if (del.dataset.armed !== "1") { del.dataset.armed = "1"; del.textContent = "确认删除";
+    const row = (cls: string, ...parts: HTMLElement[]) => { const node = el("div", cls); node.append(...parts); list.append(node); };
 
- return; }
-
-        save(skills.filter((s) => s.id !== skill.id));
-        renderManageList();
-      });
-      row.append(edit, del);
-      list.append(row);
-    }
+    for (const skill of skills) row("pskill-row", skillGlyph(skill), el("span", "pskill-name", skill.name), button("编辑", "", () => renderEditor(skill)), deleteButton(() => {
+      save(skills.filter((s) => s.id !== skill.id));
+      renderManageList();
+    }));
 
     for (const operation of knownSkillOperations()) {
-      const row = el("div", "pskill-row pskill-op-row");
-      const glyph = el("span", "pskill-emoji");
-      glyph.append(icon(Zap));
-      row.append(glyph, el("span", "pskill-name", operation.name), el("span", "pskill-badge", siteLabel(operation.site)));
-      const config = el("button", "pskill-btn", "配置");
-      config.type = "button";
+      const config = button("配置", "", () => renderOperationConfig(operation));
       config.dataset.packageConfig = "";
-      config.addEventListener("click", () => renderOperationConfig(operation));
-      const del = el("button", "pskill-btn danger", "删除");
-      del.type = "button";
-      del.addEventListener("click", () => {
-        if (del.dataset.armed !== "1") { del.dataset.armed = "1"; del.textContent = "确认删除";
-
- return; }
-
+      row("pskill-row pskill-op-row", glyph(), el("span", "pskill-name", operation.name), el("span", "pskill-badge", siteLabel(operation.site)), config, deleteButton((del) => {
+        const failed = (text: string) => { del.disabled = false; del.textContent = text; };
         del.disabled = true;
 
-        if (!deleteSkillOperation(operation.id, ok => {
-          if (ok) { void removeSkillPackageConfig(operation.id); return; }
-          del.disabled = false;
-          del.textContent = "没删成，再试";
-        })) {
-          del.disabled = false;
-          del.textContent = "没连上，再试";
-        }
-      });
-      row.append(config, del);
-      list.append(row);
+        if (!deleteSkillOperation(operation.id, ok => { if (ok) void removeSkillPackageConfig(operation.id); else failed("没删成，再试"); })) failed("没连上，再试");
+      }));
     }
 
     for (const tool of allSavedTools()) {
-      const row = el("div", "pskill-row pskill-op-row");
-      const glyph = el("span", "pskill-emoji");
-      glyph.append(icon(Zap));
-      row.append(glyph, el("span", "pskill-name", tool.name), el("span", "pskill-badge", siteLabel(tool.site)));
-      const del = el("button", "pskill-btn danger", "删除");
-      del.type = "button";
+      const del = deleteButton(() => { void removeTool(tool.html).then(renderManageList); });
       del.dataset.toolDelete = "";
-      del.addEventListener("click", () => {
-        if (del.dataset.armed !== "1") { del.dataset.armed = "1"; del.textContent = "确认删除";
-
- return; }
-
-        void removeTool(tool.html).then(renderManageList);
-      });
-      row.append(del);
-      list.append(row);
+      row("pskill-row pskill-op-row", glyph(), el("span", "pskill-name", tool.name), el("span", "pskill-badge", siteLabel(tool.site)), del);
     }
 
-    if (!skills.length && !knownSkillOperations().length && !allSavedTools().length) list.append(el("div", "pskill-empty", "还没有技能。也可以在发过的消息上点「存成技能」。"));
+    if (!list.children.length) list.append(el("div", "pskill-empty", "还没有技能。也可以在发过的消息上点「存成技能」。"));
     manage.append(list);
-    const add = el("button", "pskill-btn", "新建技能");
-    add.type = "button";
-    add.addEventListener("click", () => renderEditor(null));
-    const demonstrate = el("button", "pskill-btn primary", "示范操作");
-    demonstrate.type = "button";
-    demonstrate.addEventListener("click", () => showDemonstration());
+    const add = button("新建技能", "", () => renderEditor(null));
     const actions = el("div", "pskill-actions");
-    actions.append(demonstrate, add);
+    actions.append(button("示范操作", "primary", () => showDemonstration()), add);
     manage.append(actions);
     (manage.querySelector<HTMLButtonElement>(".pskill-row .pskill-btn") ?? add).focus({ preventScroll: true });
   }
@@ -612,16 +499,12 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     const page = toggle("在网页上显示按钮", current?.pageButton ?? false, "packagePage");
     form.append(el("p", "pskill-note", "默认参数"));
     const fields = appendOperationFields(form, operation.inputSchema, current?.input ?? {}, operation.inputs);
-    const error = el("p", "pskill-error");
-    error.hidden = true;
-    form.append(error);
+    const error = errorLine();
+    form.append(error.line);
     const actions = el("div", "pskill-actions");
-    const back = el("button", "pskill-btn", "返回");
-    back.type = "button";
-    back.addEventListener("click", renderManageList);
     const saveButton = el("button", "pskill-btn primary", "保存配置");
     saveButton.type = "submit";
-    actions.append(back, saveButton);
+    actions.append(button("返回", "", renderManageList), saveButton);
     form.append(actions);
     form.addEventListener("submit", event => {
       event.preventDefault();
@@ -630,8 +513,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
         const input = Object.fromEntries(fields.map(field => [field.name, field.read()]));
         const nameError = (cause: unknown) => {
           saveButton.disabled = false;
-          error.textContent = plainError(cause, "没能保存技能，重试一次。");
-          error.hidden = false;
+          error.show(plainError(cause, "没能保存技能，重试一次。"));
         };
         const next = name.value.trim();
         const saveConfig = (renameError?: string): void => {
@@ -643,8 +525,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
         else saveConfig();
       } catch {
         saveButton.disabled = false;
-        error.textContent = "参数里的 JSON 格式不正确。";
-        error.hidden = false;
+        error.show("参数里的 JSON 格式不正确。");
       }
     });
     manage.append(form);
@@ -695,28 +576,19 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
       wrap.append(direct, el("span", undefined, "在这个网站上直接运行：助手先验证一次，以后换个词直接重新读页面"));
       form.append(wrap);
     }
-    const error = el("p", "pskill-error");
-    error.hidden = true;
-    form.append(error);
+    const error = errorLine();
+    form.append(error.line);
 
     const actions = el("div", "pskill-actions");
-    const back = el("button", "pskill-btn", "返回");
-    back.type = "button";
-    back.addEventListener("click", renderManageList);
     const ok = el("button", "pskill-btn primary", "保存");
     ok.type = "submit";
-    actions.append(back, ok);
+    actions.append(button("返回", "", renderManageList), ok);
     form.append(actions);
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
 
-      if (!name.value.trim() || !body.value.trim()) {
-        error.textContent = "名字和提示词都要填。";
-        error.hidden = false;
-
-        return;
-      }
+      if (!name.value.trim() || !body.value.trim()) return error.show("名字和提示词都要填。");
 
       if (runnable && direct.checked) {
         closeManage();
@@ -750,7 +622,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   }
 
   inputEl.addEventListener("input", () => {
-    if (!inputEl.value.startsWith("/")) { dismissedFor = null; active = 0; }
+    if (!inputEl.value.startsWith("/")) { dismissedFor = null; choices.first(); }
     else {
       void syncPage();
 
@@ -759,41 +631,11 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
 
     refresh();
   });
-  inputEl.addEventListener("blur", () => close());
+  inputEl.addEventListener("blur", choices.hide);
   inputEl.addEventListener("focus", () => {
     if (inputEl.value.startsWith("/")) { void syncPage(); refreshSkillOperations(); }
     refresh();
   });
-
-  function handleKeydown(e: KeyboardEvent): boolean {
-    if (!isOpen() || e.isComposing) return false;
-
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      active = (active + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
-      highlight();
-
-      return true;
-    }
-
-    if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
-      e.preventDefault();
-      pick();
-
-      return true;
-    }
-
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      dismissedFor = inputEl.value;
-      close();
-
-      return true;
-    }
-
-    return false;
-  }
 
   function decorateUserMessage(bubble: HTMLElement, text: string): void {
     if (!text.trim() || bubble.querySelector(".pskill-save")) return;
@@ -811,5 +653,5 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     ];
   }
 
-  return { repairOperation: (id, index) => showDemonstration({ id, index }), pageActions, handleKeydown, decorateUserMessage, saveFromText: saveFromMessage };
+  return { repairOperation: (id, index) => showDemonstration({ id, index }), pageActions, handleKeydown: choices.handleKeydown, decorateUserMessage, saveFromText: saveFromMessage };
 }
