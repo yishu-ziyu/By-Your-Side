@@ -608,11 +608,12 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     let polls = 0;
     const sub = nextSubId(stepId);
 
+    // WHY: waiting asks whether something has appeared, not which one to act on, so any of several matches may answer.
     const probeVisible = async (): Promise<"yes" | "no" | "missing" | "pending"> => {
       try {
         const data = (await options.call(
           "read_element",
-          { target, properties: ["visible"] },
+          { target, any: true, properties: ["visible"] },
           sub(),
           "readonly-poll",
         )) as { check?: { matched?: boolean }; properties?: { visible?: boolean } };
@@ -636,7 +637,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       try {
         const data = (await options.call(
           "read_element",
-          { target, properties: ["enabled"] },
+          { target, any: true, properties: ["enabled"] },
           sub(),
           "readonly-poll",
         )) as { check?: { matched?: boolean }; properties?: { enabled?: boolean } };
@@ -652,7 +653,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     const probeAttached = async (): Promise<boolean | null> => {
       try {
-        await options.call("read_element", { target, properties: ["visible"] }, sub(), "readonly-poll");
+        await options.call("read_element", { target, any: true, properties: ["visible"] }, sub(), "readonly-poll");
 
         return true;
       } catch (error) {

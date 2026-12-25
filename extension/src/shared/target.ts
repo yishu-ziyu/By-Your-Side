@@ -98,7 +98,7 @@ export function resolveArgs(parsed: Exclude<ParsedTarget, { kind: "ref" }>): { k
   return { kind: parsed.kind, selector: parsed.sel };
 }
 
-export function resolveTargetSelector(kind: string, selector: string, guards?: DemonstrationGuards): Element {
+export function resolveTargetSelector(kind: string, selector: string, guards?: DemonstrationGuards, any = false): Element {
   const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
   const lower = (value: string) => normalize(value).toLowerCase();
 
@@ -215,6 +215,14 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
 
   function resolveAcrossDocuments(findIn: (doc: Document) => Element[], label: string): Element {
     const docs = sameOriginDocuments();
+
+    if (any) {
+      const hits = docs.flatMap(findIn), shown = hits.filter(el => el.getClientRects().length > 0 && !/hidden|collapse/.test(getComputedStyle(el).visibility));
+      const answer = shown.find(el => !el.matches(":disabled") && el.getAttribute("aria-disabled") !== "true") ?? shown[0] ?? hits[0];
+
+      if (answer) return answer;
+    }
+
     const top = findIn(docs[0]!);
 
     if (top.length === 1) return top[0]!;
@@ -484,7 +492,7 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
       const visible = named.filter(isVisible);
       const pool = visible.length ? visible : named;
 
-      if (pool.length > 1) {
+      if (pool.length > 1 && !any) {
         throw new Error(
           "选择器匹配 " +
             pool.length +

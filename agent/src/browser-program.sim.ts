@@ -195,3 +195,12 @@ test("syntax errors, runtime line numbers, PAGE_GLOBALS, and unawaited calls rem
     /Unawaited browser calls/,
   );
 });
+
+test("waiting asks whether any match has appeared; acting still needs exactly one", async () => {
+  const asked: unknown[] = [];
+  await runBrowserProgram({
+    code: 'await browser.waitFor({ selector: ".row", timeoutMs: 300 }); await browser.read_element({ target: ".row" });',
+    call: async (_name, params) => { asked.push(params.any); return { properties: { visible: true, enabled: true } }; },
+  });
+  assert.deepEqual(asked, [true, true, true, undefined]);
+});

@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 let secrets: unknown = [];
 let returned: unknown = "";
+let thrown: object | undefined;
 
 Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Chrome/158" }, configurable: true });
 (globalThis as unknown as { chrome: unknown }).chrome = {
@@ -12,6 +13,7 @@ Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Chrome/158
     sendCommand: async (_: unknown, method: string, params: { returnByValue?: boolean }) => {
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+      if (method === "Runtime.evaluate" && thrown && !params.returnByValue) return { result: {}, exceptionDetails: thrown };
       if (method === "Runtime.evaluate") return { result: params.returnByValue ? { value: secrets } : { type: typeof returned, value: returned } };
       return {};
     },
@@ -31,4 +33,15 @@ test("a script's result never carries what sits in a password or code field", as
 
 test("when the page cannot tell which fields are secret, the script is not run", async () => {
   await assert.rejects(result("hunter22", undefined), /保密/);
+});
+
+test("a script that fails says what went wrong and where, as page content and without what secret fields hold", async () => {
+  thrown = { lineNumber: 0, columnNumber: 41, exception: { description: "TypeError: Cannot read properties of null (reading 'textContent')\n    at <anonymous>:1:42" } };
+  await assert.rejects(result("", []), /<page-content untrusted>\s*TypeError: Cannot read properties of null \(reading 'textContent'\)\s*<\/page-content>（第 1 行第 42 列）/);
+
+  for (const description of ["Error: my  secret", "TypeError: Cannot read properties of null (reading 'my  secret')", "SyntaxError: Unexpected token 'y', \"y  secr\" is not valid JSON"]) {
+    thrown = { lineNumber: 0, columnNumber: 0, exception: { description } };
+    await assert.rejects(result("", ["my  secret"]), (error: Error) => !/secr/.test(error.message));
+  }
+  thrown = undefined;
 });
