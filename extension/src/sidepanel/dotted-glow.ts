@@ -21,6 +21,7 @@ export function mountDottedGlow(canvas: HTMLCanvasElement, anchor: () => HTMLEle
   let color = "";
   let raf = 0;
   let placed = "";
+  let drawn = 0;
 
   const layout = () => {
     const box = canvas.getBoundingClientRect();
@@ -67,11 +68,15 @@ export function mountDottedGlow(canvas: HTMLCanvasElement, anchor: () => HTMLEle
   };
 
   const loop = (now: number) => {
+    raf = requestAnimationFrame(loop);
+
+    // WHY: the dots take seconds to fade, so every other screen refresh looks the same and costs half.
+    if (now - drawn < 30) return;
+    drawn = now;
     const box = canvas.getBoundingClientRect(), orb = anchor().getBoundingClientRect();
 
     if (`${orb.left - box.left},${orb.top - box.top}` !== placed) layout();
     draw(now);
-    raf = requestAnimationFrame(loop);
   };
   const ro = new ResizeObserver(() => { layout(); if (reducedMotion()) draw(0); });
   ro.observe(canvas);
