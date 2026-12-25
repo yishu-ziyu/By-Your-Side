@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
-import type { Step } from "./scripted-model.mts";
+import { startScriptedModel, type Step } from "./scripted-model.mts";
 
 requireHeadless();
 
@@ -28,21 +28,17 @@ const answer = { text: ANSWER, delayMs: 30_000 };
 let sawToolResult = false;
 let continuationCarriesClick: boolean | null = null;
 const submitRule = { match: "提交按钮", steps: [{ tool: { name: "click", args: { target: "#submit", label: "记一次" } } }, answer] as Step[] };
-const model = await startModel();
-
-function startModel() {
-  return import("./scripted-model.mts").then(({ startScriptedModel }) => startScriptedModel([
-    { match: '"goalPage"', steps: [{ text: JSON.stringify({ status: "done", remaining: "", correction: "" }) }] },
-    submitRule,
-  ], undefined, payload => {
-    const messages = payload.messages ?? [];
-    if (messages.some(message => message.role === "tool")) sawToolResult = true;
-    if (continuationCarriesClick === null && JSON.stringify(messages).includes("[RESTART CONTINUATION]")) {
-      continuationCarriesClick = messages.some(message => message.role === "tool");
-      submitRule.steps = [answer];
-    }
-  }));
-}
+const model = await startScriptedModel([
+  { match: '"goalPage"', steps: [{ text: JSON.stringify({ status: "done", remaining: "", correction: "" }) }] },
+  submitRule,
+], undefined, payload => {
+  const messages = payload.messages ?? [];
+  if (messages.some(message => message.role === "tool")) sawToolResult = true;
+  if (continuationCarriesClick === null && JSON.stringify(messages).includes("[RESTART CONTINUATION]")) {
+    continuationCarriesClick = messages.some(message => message.role === "tool");
+    submitRule.steps = [answer];
+  }
+});
 
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-restart-resume${wipe ? "-wipe" : ""}${fromOtherPage ? '-' + fromOtherPage : ''}`);
 await mkdir(out, { recursive: true });

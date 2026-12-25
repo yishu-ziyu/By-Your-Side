@@ -4,13 +4,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import type { Api, Credential, InMemoryCredentialStore as CredentialStore, Model } from "@earendil-works/pi-ai";
-import type { builtinModels as BuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { GoalCheckInput } from "../../agent/src/goal-check.ts";
-import { REPO } from "../acceptance/real-path/harness.mts";
 import { MAIN } from "./goal-check-labels.mts";
-import { DEFAULT_TEST_MODEL, loadModelPlan } from "../acceptance/real-path/inproc-config.mts";
-import { unlistedModel } from "../../shared/model-capabilities.js";
+import { DEFAULT_TEST_MODEL } from "../acceptance/real-path/inproc-config.mts";
+import { loadTestModel } from "./test-model.mts";
 
 type Status = "done" | "continue" | "needs_user" | "open" | "blocked";
 type Label = { id: string; source: string; tags?: string[]; input: GoalCheckInput; recorded: string | null; expected: Status | null; reason: string };
@@ -34,16 +32,7 @@ function labelsOf(value: unknown): Label[] {
 }
 
 const labels = labelsOf(JSON.parse(readFileSync(labelsFile, "utf8"))).filter(item => !only || only.includes(item.id));
-const PI = join(REPO, "node_modules/@earendil-works/pi-ai/dist");
-const { InMemoryCredentialStore } = await import(pathToFileURL(join(PI, "index.js")).href) as { InMemoryCredentialStore: typeof CredentialStore };
-const { builtinModels } = await import(pathToFileURL(join(PI, "providers/all.js")).href) as { builtinModels: typeof BuiltinModels };
-const plan = await loadModelPlan(DEFAULT_TEST_MODEL);
-if (plan.credential.type === "oauth") plan.credential.refresh = "";
-const credentials = new InMemoryCredentialStore();
-await credentials.modify(plan.providerId, async () => plan.credential as unknown as Credential);
-const models = builtinModels({ credentials });
-const model: Model<Api> | undefined = models.getModel(plan.providerId, plan.modelId) ?? unlistedModel(plan.providerId, plan.modelId, models.getModels(plan.providerId));
-if (!model) throw new Error(`pi-ai 目录里没有 ${DEFAULT_TEST_MODEL}`);
+const { models, model } = await loadTestModel();
 let lastDetail = "";
 const host = {
   models: { completeSimple: (m: Model<Api>, context: Parameters<typeof models.completeSimple>[1], options?: Parameters<typeof models.completeSimple>[2]) => models.completeSimple(m, context, { ...options, transport: "sse" }) },

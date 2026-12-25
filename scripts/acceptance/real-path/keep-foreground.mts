@@ -1,7 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, walk, type DomNode, type Json } from "./harness.mts";
+import { useScriptedModel } from "./inproc-config.mts";
 import { startScriptedModel, type Step } from "./scripted-model.mts";
 
 requireHeadless();
@@ -100,9 +101,7 @@ try {
   sw = await rp.attach((await until(() => rp.serviceWorker(), 15_000, "service worker")).targetId);
   await until(async () => await rp.evaluate(sw, "typeof chrome === 'object' && !!chrome.tabs").catch(() => false), 15_000, "扩展后台就绪");
   const panel = await rp.attach(await rp.openSidePanel());
-  const items = { inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } };
-  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false'), 60_000, "侧栏就绪");
+  await useScriptedModel(rp, panel, model.baseUrl);
   await rp.cdp.send("Page.bringToFront", {}, work);
   const tabs = (await rp.evaluate(sw, "chrome.tabs.query({}).then(ts => ts.map(t => ({ id: t.id, url: t.url, active: t.active })))")) as Array<{ id: number; url: string; active: boolean }>;
   const formId = tabs.find(t => t.url === `${origin}/`)!.id, userId = tabs.find(t => t.url === `${origin}/mine`)!.id;
@@ -134,8 +133,6 @@ try {
   check("a 助手开的新页存在，且不是活动页", opened.length === 1 && opened[0]!.active === false, opened);
 
   part = "b";
-  type DomNode = { nodeName: string; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[]; nodeValue?: string; backendNodeId: number };
-  const walk = (n: DomNode, hit: (n: DomNode) => boolean): DomNode | undefined => hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(c => walk(c, hit)).find(Boolean);
   const confirmReady = async () => {
     const root = (await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work)).root as DomNode;
     const host = walk(root, n => n.nodeName === "DIV" && (n.attributes ?? []).join("\u0000").includes("data-sideagent-overlay\u0000send-confirm"));

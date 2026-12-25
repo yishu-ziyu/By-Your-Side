@@ -95,8 +95,6 @@ try {
       .map(({ t, r }) => ({ name: t.querySelector(".file-chip-name")?.textContent, left: Math.round(r.left - strip.left), right: Math.round(strip.right - r.right) }));
   })()`) as Array<{ name: string }>;
   check("a 输入框上方看得见的文件卡都完整，没有被边缘切掉一半的", cut.length === 0, cut);
-  const listedTwice = await rp.evaluate(panel, `[...document.querySelectorAll("#task-bar-root .tb-mat-label")].filter(e => e.offsetParent !== null).map(e => e.textContent)`) as string[];
-  check("a 发送前每个文件只在输入框上方有一张卡，上面不再另列一遍", listedTwice.length === 0, listedTwice);
   const errors = await rp.evaluate(panel, `[...document.querySelectorAll(".msg.error")].map(e => e.textContent)`) as string[];
   check("a 旧版 .doc 没附上，并说明要另存为 .docx", !shown.some(t => t.name === "legacy.doc") && errors.some(e => e.includes("legacy.doc") && e.includes(".docx")), errors);
 

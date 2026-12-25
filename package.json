@@ -52,7 +52,6 @@
     "frames": "tsx scripts/acceptance/real-path/recording.mts"
   },
   "devDependencies": {
-    "axe-core": "4.14.1",
     "playwright": "1.64.1",
     "typescript": "7.0.2"
   },

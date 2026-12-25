@@ -104,14 +104,7 @@ function makeNopTrace(task, variant) {
   const initialLatin = initialCjk ? 50 : 600;
   return {
     id: task.id,
-    model: `nop/${variant}`,
-    category: task.category,
-    site_url: task.site_url,
-    prompt: task.prompt,
     status: "completed",
-    seconds_total: 1.0,
-    seconds_to_first_output: 1.0,
-    seconds_to_first_answer_text: answer ? 1.0 : null,
     n_tool_calls: 0,
     n_steps: 0,
     page_changed: false,

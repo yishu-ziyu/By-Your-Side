@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { useScriptedModel } from "./inproc-config.mts";
 import { recheckProbe, reverifyContinue, startScriptedModel, type Rule } from "./scripted-model.mts";
 
 requireHeadless();
@@ -162,13 +163,7 @@ try {
   const panel = await rp.attach(await rp.openSidePanel());
   panelForDump = panel;
 
-  const items = {
-    inproc_model_config: { provider: "custom", modelId: "demo-model", baseUrl: `http://127.0.0.1:${siteAddress(proxy).port}/v1` },
-    "inproc_cred:custom": { type: "api_key", key: "local-demo-no-secret" },
-  };
-
-  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false') || undefined, 60_000, "sidebar ready");
+  await useScriptedModel(rp, panel, `http://127.0.0.1:${siteAddress(proxy).port}/v1`);
 
   const settled = () => until(async () => await rp.evaluate(panel, 'document.querySelector("#send-btn")?.disabled===false && !document.querySelector("#status-pill")?.classList.contains("running")') || undefined, 60_000, "previous turn settled", 100);
 

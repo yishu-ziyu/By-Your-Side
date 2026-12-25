@@ -66,10 +66,6 @@ const panelState = (session: string) => rp.evaluate(session, `({
     hasDelete: !!el.querySelector('.msg-delete-btn'),
     deleteOpacity: el.querySelector('.msg-delete-btn') ? Number(getComputedStyle(el.querySelector('.msg-delete-btn')).opacity) : null,
   })),
-  conversations: [...document.querySelectorAll('#conversation-menu [data-conversation-id]')].map(el => ({
-    id: el.dataset.conversationId,
-    checked: el.getAttribute('aria-checked'),
-  })),
 })`);
 
 async function openMainPanel(): Promise<string> {
@@ -124,7 +120,7 @@ try {
     rp,
     panel,
     { providerId: "custom", modelId: "demo-model", credential: { type: "api_key", key: "test-key" } },
-    { asCustom: true, baseUrl: model.baseUrl },
+    { baseUrl: model.baseUrl },
   );
 
   await sendTurn(panel, "第一条测试消息", "第一条回复内容");
@@ -211,7 +207,6 @@ try {
   assert.ok(afterAssistantDelete.assistants[0].text.includes("第二条回复内容"), "只删掉第一条助手回复");
 
   await rp.cdp.send("Target.closeTarget", { targetId: secondPanelTargetId }).catch(() => {});
-  secondPanelTargetId = "";
   const reopen = await rp.cdp.send("Target.createTarget", { url: `chrome-extension://${rp.extensionId}/sidepanel.html` });
   const reopenedPanel = await rp.attach(reopen.targetId);
   await until(async () => {
@@ -345,16 +340,13 @@ try {
   await rp.focusForTyping(panel, "#input");
   await rp.typeText(panel, "尚未发送的草稿");
   await rp.evaluate(panel, `(() => {
-    const NativeImage = window.Image;
-    window.Image = class extends NativeImage {
-      set src(url) {
-        if (!url.startsWith('data:image/')) { super.src = url; return; }
-        window.finishDecoding = () => new Promise(resolve => {
-          window.Image = NativeImage;
-          this.onload();
-          requestAnimationFrame(() => resolve(true));
-        });
-      }
+    const read = FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL = function(file) {
+      FileReader.prototype.readAsDataURL = read;
+      window.finishReading = () => new Promise(resolve => {
+        this.addEventListener("loadend", () => requestAnimationFrame(() => resolve(true)));
+        read.call(this, file);
+      });
     };
     const transfer = new DataTransfer();
     transfer.items.add(new File([new Uint8Array([1, 2, 3])], "old.png", {type:"image/png"}));
@@ -363,7 +355,7 @@ try {
     input.dispatchEvent(new Event("change", {bubbles:true}));
     return true;
   })()`);
-  await until(async () => await rp.evaluate(panel, "!!window.finishDecoding") || undefined, 5000, "挂起旧草稿的图片解码");
+  await until(async () => await rp.evaluate(panel, "!!window.finishReading") || undefined, 5000, "挂起旧草稿的图片读取");
   const other = await rp.cdp.send("Target.createTarget", { url: "about:blank", background: true });
   const pendingPanel = await rp.attach(other.targetId);
   await rp.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `{
@@ -395,7 +387,7 @@ try {
   }, 15000, "侧栏立即清空");
   await rp.screenshot(panel, join(out, "05-after-clear.png"));
 
-  await rp.evaluate(panel, "window.finishDecoding()");
+  await rp.evaluate(panel, "window.finishReading()");
   const imageReturned = await rp.evaluate(panel, `(async () => {
     await navigator.locks.request("sideagent_draft_generation", () => true);
     const drafts = await chrome.storage.local.get(null);
@@ -428,7 +420,6 @@ try {
   nextContext = "";
   await sendTurn(panel, "核对剩余消息（清空后）", "上下文检查完成");
   assert.ok(nextContext && !/第一条测试消息|第二条测试消息|第一条回复内容|第二条回复内容|第二会话消息|等待任务结束/.test(nextContext), "清空后首条请求不能带旧会话");
-  evidence.contextChecked = true;
   await sendTurn(panel, "第二条测试消息", "第二条回复内容");
   const cropped = await rp.evaluate(panel, `(async () => {
     const all = await chrome.storage.local.get(null);

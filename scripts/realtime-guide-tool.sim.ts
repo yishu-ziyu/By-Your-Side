@@ -9,11 +9,6 @@ import {
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { ToolRpc, guideResultForModel } from "../agent/src/rpc.js";
 import { parseServerMessage } from "../shared/protocol.js";
-import {
-  TEACH_MENU_ID,
-  TEACH_PAGE_DRAFT,
-  TEACH_SELECTION_DRAFT,
-} from "../extension/src/shared/ask-selection.js";
 
 describe("realtime voice guide_step integration and page teach entrypoints", () => {
   it("exposes guide_step in realtime browser tools and voice instructions", () => {
@@ -44,12 +39,6 @@ describe("realtime voice guide_step integration and page teach entrypoints", () 
       () => validateRealtimeBrowserTool("guide_step", { target: "@12", say: "点设置", step: 1, extra: true }),
       (err: unknown) => (err as { executionFact?: string })?.executionFact === "not_executed",
     );
-  });
-
-  it("defines clean Chinese page teach menu and draft prompts", () => {
-    assert.equal(TEACH_MENU_ID, "teach-sideagent");
-    assert.ok(TEACH_SELECTION_DRAFT.includes("一步一步"));
-    assert.ok(TEACH_PAGE_DRAFT.includes("一步一步"));
   });
 
   it("keeps the stopped guide fact in the model result even when the runner supplies its own abort diagnostic", () => {

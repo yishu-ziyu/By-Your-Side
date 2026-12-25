@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, launchRealPath, requireHeadless, REPO, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { configureViaSettings, DEFAULT_TEST_MODEL, loadModelPlan, modelStorageItems } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
@@ -10,10 +10,8 @@ requireHeadless();
 const livePlan = process.argv.includes("--live") ? await loadModelPlan(DEFAULT_TEST_MODEL) : null;
 
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-reading-card-gloss`);
-const shots = join(out, "screenshots");
 
 await mkdir(out, { recursive: true });
-await mkdir(shots, { recursive: true });
 
 const MARKER = "The lighthouse keeper logged every storm in violet ink so that later sailors could trust the record.";
 const FOLLOW_UP = "紫色墨水能保存多久";
@@ -93,14 +91,7 @@ const model = await startScriptedModel([
 
 const rp = await launchRealPath();
 
-type Check = { name: string; pass: boolean; detail: Json };
-
-const checks: Check[] = [];
-
-const check = (name: string, pass: boolean, detail: Json) => {
-  checks.push({ name, pass, detail });
-  console.log(`${pass ? "PASS" : "FAIL"} ${name}`);
-};
+const { checks, check } = createChecks<Json>();
 
 type Box = { left: number; right: number; top: number; bottom: number; width: number; height: number };
 
@@ -140,34 +131,22 @@ try {
   await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, work);
   await rp.cdp.send("Browser.grantPermissions", { origin: `http://127.0.0.1:${port}`, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
 
-  const findShadow = (node: DomNode): DomNode | null => {
-    if ((node.attributes ?? []).includes("data-sideagent-ask") && node.shadowRoots?.length) return node.shadowRoots[0]!;
-
-    for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
-      const hit = findShadow(child);
-
-      if (hit) return hit;
-    }
-
-    return null;
-  };
-
   const shadowId = async () => {
     const { root } = await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work) as { root: DomNode };
-    const shadow = findShadow(root);
+    const shadow = shadowOf(root, "data-sideagent-ask");
 
     if (!shadow) throw new Error("找不到阅读卡");
 
     return String((await rp.cdp.send("DOM.resolveNode", { backendNodeId: shadow.backendNodeId }, work)).object.objectId);
   };
 
-  const noteShadow = (node: DomNode, kind: string): DomNode | null => {
-    const at = (node.attributes ?? []).indexOf("data-sideagent-note");
+  const shadowOf = (node: DomNode, attribute: string, value?: string): DomNode | null => {
+    const at = (node.attributes ?? []).indexOf(attribute);
 
-    if (at >= 0 && node.attributes![at + 1] === kind && node.shadowRoots?.length) return node.shadowRoots[0]!;
+    if (at >= 0 && (value === undefined || node.attributes![at + 1] === value) && node.shadowRoots?.length) return node.shadowRoots[0]!;
 
     for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
-      const hit = noteShadow(child, kind);
+      const hit = shadowOf(child, attribute, value);
 
       if (hit) return hit;
     }
@@ -179,7 +158,7 @@ try {
 
   const noteOf = async (kind: string): Promise<NoteState | null> => {
     const { root } = await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work) as { root: DomNode };
-    const shadow = noteShadow(root, kind);
+    const shadow = shadowOf(root, "data-sideagent-note", kind);
 
     if (!shadow) return null;
     const objectId = String((await rp.cdp.send("DOM.resolveNode", { backendNodeId: shadow.backendNodeId }, work)).object.objectId);
@@ -240,10 +219,7 @@ try {
     return { ...page, ...card };
   };
 
-  const shot = async (name: string) => {
-    await rp.screenshot(work, join(out, `${name}.png`));
-    await copyFile(join(out, `${name}.png`), join(shots, `${name}.png`));
-  };
+  const shot = (name: string) => rp.screenshot(work, join(out, `${name}.png`));
 
   const selectMarker = async (path: string, width: number) => {
     await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false }, work);
@@ -251,10 +227,7 @@ try {
     await until(async () => (await rp.evaluate(work, `location.pathname === ${JSON.stringify(path)} && document.readyState === "complete" && !!document.querySelector("[data-sideagent-ask]")`)) || undefined, 15_000, path);
     await sleep(300);
     const span = await rp.evaluate(work, `(() => { const node = document.querySelector("#para-text"); node.scrollIntoView({block:"center"}); const r = node.getClientRects(); const a = r[0], b = r[r.length - 1]; return { x1: a.left + 2, y1: a.top + a.height / 2, x2: Math.max(a.left + 24, b.right - 2), y2: b.top + b.height / 2 }; })()`) as { x1: number; y1: number; x2: number; y2: number };
-    await rp.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: span.x1, y: span.y1, button: "left", clickCount: 1 }, work);
-
-    for (let i = 1; i <= 8; i++) await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: span.x1 + ((span.x2 - span.x1) * i) / 8, y: span.y1 + ((span.y2 - span.y1) * i) / 8, button: "left", buttons: 1 }, work);
-    await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: span.x2, y: span.y2, button: "left", clickCount: 1 }, work);
+    await drag({ x: span.x1, y: span.y1 }, { x: span.x2, y: span.y2 });
     const selected = String(await rp.evaluate(work, "getSelection().toString()"));
 
     if (!selected.includes("violet ink")) throw new Error(`划选没有覆盖标记句：${selected.slice(0, 80)}`);
@@ -468,9 +441,7 @@ try {
   await selectMarker("/table", 1280);
   const ordinary = await inCard<boolean>(`function(){return this.querySelector('.bar .ctx').hidden}`);
   const cells = await rp.evaluate(work, `(() => { const a = document.querySelector("#stats th").getBoundingClientRect(), b = document.querySelector("#stats tr:last-child td:last-child").getBoundingClientRect(); return { x1: a.left + 2, y1: a.top + a.height / 2, x2: b.left + 12, y2: b.top + b.height / 2 }; })()`) as { x1: number; y1: number; x2: number; y2: number };
-  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: cells.x1, y: cells.y1, button: "left", clickCount: 1 }, work);
-  for (let i = 1; i <= 8; i++) await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cells.x1 + ((cells.x2 - cells.x1) * i) / 8, y: cells.y1 + ((cells.y2 - cells.y1) * i) / 8, button: "left", buttons: 1 }, work);
-  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: cells.x2, y: cells.y2, button: "left", clickCount: 1 }, work);
+  await drag({ x: cells.x1, y: cells.y1 }, { x: cells.x2, y: cells.y2 });
   const chartButton = await until(() => pointOf('.bar .ctx'), 5_000, "生成图表");
   const tableBar = await inCard<{ first: string; askPrimary: boolean }>(`function(){const bs=[...this.querySelectorAll('.bar button')].filter(b=>!b.closest('[hidden]'));return {first:bs[0].textContent.trim(),askPrimary:getComputedStyle(this.querySelector('.bar .ask')).backgroundColor!=='rgba(0, 0, 0, 0)'}}`);
   await shot("4b-table-bar");
@@ -494,9 +465,7 @@ try {
   mkdirSync(downloads, { recursive: true });
   await rp.cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   const openDay = await rp.evaluate(work, `(() => { const r = document.querySelector("#open-day").getBoundingClientRect(); return { x1: r.left + 1, y1: r.top + r.height / 2, x2: r.right - 1, y2: r.top + r.height / 2 }; })()`) as { x1: number; y1: number; x2: number; y2: number };
-  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: openDay.x1, y: openDay.y1, button: "left", clickCount: 1 }, work);
-  for (let i = 1; i <= 8; i++) await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: openDay.x1 + ((openDay.x2 - openDay.x1) * i) / 8, y: openDay.y1, button: "left", buttons: 1 }, work);
-  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: openDay.x2, y: openDay.y2, button: "left", clickCount: 1 }, work);
+  await drag({ x: openDay.x1, y: openDay.y1 }, { x: openDay.x2, y: openDay.y2 });
   const eventButton = await until(() => pointOf('.bar .ctx'), 5_000, "加日程");
   const eventLabel = await inCard<string>(`function(){return this.querySelector('.bar .ctx').textContent.trim()}`);
   await shot("4d-date-bar");
@@ -515,9 +484,7 @@ try {
   await sleep(300);
   const dragOver = async (selector: string) => {
     const r = await rp.evaluate(work, `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x1: r.left + 1, x2: r.right - 1, y: r.top + r.height / 2 }; })()`) as { x1: number; x2: number; y: number };
-    await rp.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: r.x1, y: r.y, button: "left", clickCount: 1 }, work);
-    for (let i = 1; i <= 8; i++) await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: r.x1 + ((r.x2 - r.x1) * i) / 8, y: r.y, button: "left", buttons: 1 }, work);
-    await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: r.x2, y: r.y, button: "left", clickCount: 1 }, work);
+    await drag({ x: r.x1, y: r.y }, { x: r.x2, y: r.y });
   };
   const firstButton = () => inCard<string>(`function(){const b=[...this.querySelectorAll('.bar button')].find(b=>!b.closest('[hidden]'));return b?.textContent.trim()||b?.getAttribute('aria-label')||''}`);
   await dragOver("#claim");

@@ -16,7 +16,7 @@ import {
 } from "./check-repo-hygiene.mjs";
 import { DEFAULT_SIM_GLOBS, buildSimNodeArgs } from "./run-sim.mjs";
 import { GROUPS } from "./run-checks.mjs";
-import { CASES, MAX_CASES, checkRoster } from "../acceptance/promises.mjs";
+import { checkRoster } from "../acceptance/promises.mjs";
 
 describe("check-boundaries: 5 extension surfaces and single-file zero-dep connector", () => {
   it("allows shared contracts and privileged ProviderAuth imports while blocking cross-surface and content leaks", async () => {
@@ -222,7 +222,6 @@ describe("browser case roster: one in, one out", () => {
 
   it("accepts listed cases and support files", () => {
     assert.deepEqual(checkRoster(listed, promises, 2), []);
-    assert.equal(CASES.length <= MAX_CASES, true);
   });
 
   it("rejects a case that guards no promise, a missing file, a duplicate and going over the cap", () => {

@@ -86,7 +86,7 @@ try {
   await rp.cdp.send("Page.bringToFront", {}, work);
   const panel = await rp.attach(await rp.openSidePanel());
   await until(async () => await rp.evaluate(panel, `document.querySelector("#conversation-new")?.disabled === false && document.querySelector("#send-btn")?.disabled === false`) || undefined, 30_000, "侧栏可发送");
-  await configureViaSettings(rp, panel, { providerId: "custom", modelId: "demo-model", credential: { type: "api_key", key: "test-key" } }, { asCustom: true, baseUrl: model.baseUrl });
+  await configureViaSettings(rp, panel, { providerId: "custom", modelId: "demo-model", credential: { type: "api_key", key: "test-key" } }, { baseUrl: model.baseUrl });
   await rp.cdp.send("Page.bringToFront", {}, work);
   await rp.click(panel, "#input"); await rp.typeText(panel, GOAL); await rp.pressEnter(panel);
   await until(async () => await rp.evaluate(work, `document.querySelector("#f2").value === "值2"`) || undefined, 30_000, "前两项已填");

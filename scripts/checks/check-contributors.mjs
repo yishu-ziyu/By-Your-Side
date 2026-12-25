@@ -1,9 +1,5 @@
 import { execFileSync } from "node:child_process";
 
-const ALLOWED_AUTOMATED_EMAILS = new Set([
-  "noreply@anthropic.com",
-]);
-
 const BLOCKED_AUTOMATED_EMAIL = /\[bot\]@|@capy\.ai$|@devin\.ai$|cursoragent@|noreply@openai\.com$/i;
 
 function extractEmail(raw) {
@@ -13,7 +9,6 @@ function extractEmail(raw) {
 
 function isDisallowed(email) {
   if (!email) return true;
-  if (ALLOWED_AUTOMATED_EMAILS.has(email)) return false;
   return BLOCKED_AUTOMATED_EMAIL.test(email);
 }
 

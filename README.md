@@ -306,7 +306,7 @@ npm run reload:ext
 
 Based on ongoing work in the codebase and issue tracker (with no fixed release dates):
 - **Proxy-compatible network address-space isolation**: Preserving public-network-only constraints for background fetches when local proxies cause Chrome to label destinations as `unknown`.
-- **Side Panel accessibility**: Turning the new `axe-core` accessibility report suite into enforced UI regression checks.
+- **Side Panel accessibility**: Adding enforced accessibility regression checks for the side panel.
 - **Replay-driven UX & reliability climbing**: Using real-path trace review (`self-use:review`) and paired evaluation (`npm run climb`) to tighten recovery when dynamic pages redraw mid-action.
 
 ---

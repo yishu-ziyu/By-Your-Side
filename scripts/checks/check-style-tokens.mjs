@@ -1,6 +1,7 @@
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { filesUnder } from "./files-under.mjs";
 
 const defaultRepo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -13,20 +14,6 @@ const EMOJI = /\p{Extended_Pictographic}/u;
 const EMOJI_ALL = /\p{Extended_Pictographic}/gu;
 
 export const LABEL = { fontSize: "写死的字号", radius: "写死的圆角", color: "写死的颜色", emoji: "界面里的 emoji" };
-
-async function filesUnder(repo, dir, match) {
-  const out = [];
-
-  for (const entry of await readdir(path.join(repo, dir), { withFileTypes: true })) {
-    const rel = path.posix.join(dir, entry.name);
-
-    if (entry.isDirectory()) {
-      if (entry.name !== "vendor") out.push(...await filesUnder(repo, rel, match));
-    } else if (match.test(entry.name) && !entry.name.endsWith(".sim.ts")) out.push(rel);
-  }
-
-  return out;
-}
 
 function declarations(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "").split(/[;{}]/).map(part => part.trim()).filter(part => /^[a-z-]+\s*:/i.test(part) && !part.startsWith("--"));

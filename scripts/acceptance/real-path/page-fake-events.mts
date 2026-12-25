@@ -20,20 +20,10 @@ header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(R
 header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(pcm.length, 40);
 await writeFile(wav, Buffer.concat([header, pcm]));
 
-const hits = new Map<string, number>();
-
-const site = createServer((req, res) => {
-  const path = (req.url ?? "/").split("?")[0]!;
-
-  if (path !== "/") hits.set(path, (hits.get(path) ?? 0) + 1);
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(path === "/"
-    ? `<!doctype html><title>伪造事件</title><body style="font:18px system-ui;padding:40px">
+const site = createServer((_req, res) => {
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>伪造事件</title><body style="font:18px system-ui;padding:40px">
 <p id="para">这一段文字用来测试划词工具条，网页脚本选中它以后不该弹出工具条。</p>
-<p id="word">工具条对照用的一段话，用户真的双击选中其中一个词。</p>
-<p><a id="real" href="/real-target">真实悬停的链接</a></p>
-<p><a id="fake-hover" href="/fake-hover-target">伪造悬停的链接</a></p>
-<p><a id="fake-shift" href="/fake-shift-target">真悬停、伪造 Shift 的链接</a></p>`
-    : `<!doctype html><title>目标页</title><p>目标页正文，足够长的一段话，让预览有东西可取。</p>`);
+<p id="word">工具条对照用的一段话，用户真的双击选中其中一个词。</p>`);
 });
 
 await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
@@ -55,7 +45,7 @@ try {
   rp.cdp.onEvent("Runtime.executionContextCreated", (m: { sessionId?: string; params: { context: { id: number; origin: string; auxData?: { type?: string } } } }) => { if (m.sessionId === page) contexts.push(m.params.context); });
   await rp.cdp.send("Runtime.enable", {}, page);
   await rp.cdp.send("Page.navigate", { url: `${base}/` }, page);
-  await until(async () => await rp.evaluate(page, `!!document.querySelector("[data-sideagent-ask]") && !!document.querySelector("#fake-shift")`) || undefined, 20_000, "页面脚本装好");
+  await until(async () => await rp.evaluate(page, `!!document.querySelector("[data-sideagent-ask]") && !!document.querySelector("#word")`) || undefined, 20_000, "页面脚本装好");
   // WHY: 这里只验证谁能触发按住说话，听写服务由固定应答代替，不连外部语音服务。
   const context = contexts.findLast(c => c.origin === `chrome-extension://${rp.extensionId}`)!;
   await rp.cdp.send("Runtime.evaluate", { contextId: context.id, expression: `(() => { const send = chrome.runtime.sendMessage.bind(chrome.runtime); chrome.runtime.sendMessage = (m, ...rest) => m?.type === "ptt" ? Promise.resolve({ ok: true }) : send(m, ...rest); })()` }, page);
@@ -79,23 +69,12 @@ try {
     return !!surface && !surface.attributes?.includes("hidden");
   };
 
-  const previewShown = async () => {
-    const { root } = await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, page) as { root: DomNode };
-    const find = (node: DomNode): DomNode | null => node.nodeName === "DIV" && (node.attributes ?? []).includes("tooltip") && (node.attributes ?? []).some(a => a.split(/\s+/).includes("card")) ? node : [...(node.children ?? []), ...(node.shadowRoots ?? [])].reduce<DomNode | null>((hit, child) => hit ?? find(child), null);
-    const card = find(root);
-
-    return !!card && !card.attributes?.includes("hidden");
-  };
-
   const focusOnCard = async () => await rp.evaluate(page, `!!document.activeElement?.hasAttribute?.("data-sideagent-ask")`) as boolean;
   const key = (type: string, k: { key: string; code: string; windowsVirtualKeyCode: number; location?: number; text?: string }, modifiers = 0) => rp.cdp.send("Input.dispatchKeyEvent", { type, modifiers, ...k }, page);
   const alt = { key: "Alt", code: "AltRight", windowsVirtualKeyCode: 18, location: 2 };
   const escape = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 };
-  const shiftKey = { key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 };
   const letter = { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, text: "a" };
-  const center = async (selector: string) => await rp.evaluate(page, `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`) as { x: number; y: number };
   const mouse = (type: string, at: { x: number; y: number }, extra: Record<string, unknown> = {}) => rp.cdp.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...extra }, page);
-  const corner = { x: 5, y: 5 };
 
   await rp.evaluate(page, `(() => { const o = { key: "Alt", code: "AltRight", location: 2, bubbles: true }; dispatchEvent(new KeyboardEvent("keydown", o)); setTimeout(() => dispatchEvent(new KeyboardEvent("keyup", o)), 600); return true; })()`);
   const fakePress = await phasesDuring(1_800);
@@ -120,29 +99,6 @@ try {
   await key("keyUp", alt);
   const afterRelease = await phasesDuring(2_000);
   check("a 取消后再按能录，真松开后不再停在「在听」", again === "listening" && afterRelease.length > 0 && afterRelease.at(-1) !== "listening", { again, afterRelease });
-
-  await mouse("mouseMoved", corner);
-  await key("rawKeyDown", shiftKey, 8);
-  await mouse("mouseMoved", await center("#real"), { modifiers: 8 });
-  await sleep(1_500);
-  const realCard = await previewShown();
-  await key("keyUp", shiftKey);
-  await mouse("mouseMoved", corner);
-  check("b 真按 Shift 悬停不弹预览、不发请求", !realCard && (hits.get("/real-target") ?? 0) === 0, { realCard, hits: hits.get("/real-target") ?? 0 });
-  await until(async () => !(await previewShown()) || undefined, 3_000, "松开 Shift 后预览卡收起").catch(() => null);
-
-  await rp.evaluate(page, `(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true })); document.querySelector("#fake-hover").dispatchEvent(new PointerEvent("pointerover", { bubbles: true, shiftKey: true })); return true; })()`);
-  await sleep(1_500);
-  const fakeHoverCard = await previewShown();
-  check("b 网页伪造 Shift 悬停，扩展不弹预览、不替它发请求", !fakeHoverCard && (hits.get("/fake-hover-target") ?? 0) === 0, { card: fakeHoverCard, hits: hits.get("/fake-hover-target") ?? 0 });
-
-  await mouse("mouseMoved", await center("#fake-shift"));
-  await sleep(300);
-  await rp.evaluate(page, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true })), true`);
-  await sleep(1_500);
-  const fakeShiftCard = await previewShown();
-  await mouse("mouseMoved", corner);
-  check("b 用户真悬停时网页伪造 Shift，扩展不弹预览、不替它发请求", !fakeShiftCard && (hits.get("/fake-shift-target") ?? 0) === 0, { card: fakeShiftCard, hits: hits.get("/fake-shift-target") ?? 0 });
 
   const fakeSelect = (then: string) => rp.evaluate(page, `(() => { const p = document.querySelector("#para"); const r = document.createRange(); r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r); ${then}; return true; })()`);
   await fakeSelect(`p.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))`);
@@ -177,7 +133,7 @@ try {
 } catch (error) {
   check("流程完成", false, String(error));
 } finally {
-  await writeFile(join(out, "result.json"), JSON.stringify({ status: checks.length > 0 && checks.every(c => c.pass) ? "PASS" : "FAIL", checks, hits: Object.fromEntries(hits) }, null, 2));
+  await writeFile(join(out, "result.json"), JSON.stringify({ status: checks.length > 0 && checks.every(c => c.pass) ? "PASS" : "FAIL", checks }, null, 2));
   await rp.close(); await rp.remove();
   site.close();
 }

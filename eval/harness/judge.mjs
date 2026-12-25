@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { environmentFailure } from "./environment.mjs";
 import { TASKS_FILE } from "./paths.mjs";
-import { resolveArtifactPath, runDeterministicChecks, userDownloads } from "./verifiers.mjs";
+import { countCsvDataRows, resolveArtifactPath, runDeterministicChecks, userDownloads } from "./verifiers.mjs";
 
 export const JUDGE_VERSION = "v4-det2";
 
@@ -56,21 +56,6 @@ function pageEvidence(tr, tracePath, maxChars = 12000) {
   return { reads: out || "(none)", calls: calls.slice(-40).join("\n").slice(0, 6000) || "(none)", excerpts: ex.join("\n").slice(0, 8000) || "(no numbers from the answer found in page reads)" };
 }
 
-function csvRows(text) {
-  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim());
-
-  return lines;
-}
-
-const DETERMINISTIC = {
-  "BYS-040": (tr) => {
-    const u = tr.final_page?.url ?? "", ti = tr.final_page?.title ?? "";
-    const ok = /books\.toscrape\.com\/catalogue\/category\/books\/travel_2\//.test(u) && /Travel/i.test(ti);
-
-    return { pass: ok, reason: ok ? `URL ${u}, title "${ti}"` : `final URL ${u} / title "${ti}" is not the Travel category page`, method: "deterministic" };
-  },
-};
-
 const JUDGE_MODEL = process.env.BYS_JUDGE_MODEL || "gpt-6-sol";
 
 function codexJudge(prompt, images = []) {
@@ -100,9 +85,6 @@ function codexJudge(prompt, images = []) {
 }
 
 async function gradeOne(task, tr, tracePath, detCheck = null) {
-  const det = DETERMINISTIC[task.id]?.(tr);
-
-  if (det) return { verdict: det.pass ? "pass" : "fail", ...det };
   const TEXT = /\.(csv|tsv|txt|md|json|html?|xml|svg|js|css)$/i;
   const visibleDownloads = [...userDownloads(tr, tracePath), ...(tr.downloads ?? []).filter((d) => d.name === "memory.json" || String(d.kind ?? "").startsWith("memory store"))];
 
@@ -111,7 +93,7 @@ async function gradeOne(task, tr, tracePath, detCheck = null) {
     if (!resolved || !existsSync(resolved)) return `--- file ${d.kind}/${d.name} (${d.bytes} bytes; missing on disk) ---`;
     if (!TEXT.test(d.name) || d.bytes > 200000) return `--- file ${d.kind}/${d.name} (${d.bytes} bytes; binary or large, content not shown; the file exists on disk) ---`;
     const body = readFileSync(resolved, "utf8");
-    const extra = /\.csv$/i.test(d.name) ? `\n(mechanical count: ${Math.max(0, csvRows(body).length - 1)} data rows excluding header)` : "";
+    const extra = /\.csv$/i.test(d.name) ? `\n(mechanical count: ${countCsvDataRows(body)} data rows excluding header)` : "";
 
     return `--- file ${d.kind}/${d.name} (${d.bytes} bytes)${extra} ---\n${body.slice(0, 20000)}`;
   }).join("\n");

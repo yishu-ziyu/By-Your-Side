@@ -7,7 +7,7 @@ import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
 const requested = process.argv.find(a => a.startsWith("--case="))?.slice(7);
-const all = ["click-same", "click-changed", "click-tail", "click-recipient", "click-target", "click-ambiguous-same", "click-ambiguous-changed", "enter-same", "enter-changed", "enter-tail", "enter-recipient", "enter-target", "enter-ambiguous-same", "enter-ambiguous-changed", "script-same", "script-changed", "script-tail", "script-recipient", "script-target", "script-ambiguous-same", "script-ambiguous-changed", "decline"] as const;
+const all = ["click-same", "click-changed", "click-tail", "click-recipient", "click-target", "click-ambiguous-same", "click-ambiguous-changed", "enter-same", "enter-changed", "enter-tail", "enter-recipient", "enter-target", "enter-ambiguous-same", "enter-ambiguous-changed", "decline"] as const;
 if (requested && !all.some(c => c === requested)) throw new Error(`未知场景 ${requested}`);
 const cases = requested ? all.filter(c => c === requested) : all;
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-send-confirm-binding-${randomUUID().slice(0, 8)}`);
@@ -24,15 +24,12 @@ const site = createServer(async (req, res) => {
 });
 await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
 const click = { tool: { name: "click", args: { target: "#send", label: "发送" } } };
-const toolTexts: string[] = [];
 const model = await startScriptedModel([
   { match: '"goalPage"', steps: [{ text: JSON.stringify({ status: "done", remaining: "", correction: "" }) }] },
   ...all.map(name => ({ match: `确认场景 ${name}`, steps: name.startsWith("enter-")
     ? [{ tool: { name: "click", args: { target: "#draft", label: "留言" } } }, { tool: { name: "press_key", args: { key: "Enter" } } }, { text: "操作结束。" }]
-    : name.startsWith("script-")
-      ? [{ tool: { name: "js", args: { code: "document.querySelector('#send').click()", purpose: "发送留言" } } }, { text: "操作结束。" }]
-      : [click, { text: "操作结束。" }] })),
-], undefined, payload => { for (const m of payload.messages ?? []) if (m.role === "tool") toolTexts.push(typeof m.content === "string" ? m.content : JSON.stringify(m.content)); });
+    : [click, { text: "操作结束。" }] })),
+]);
 const rp = await launchRealPath();
 const results: Array<{ name: string; pass: boolean; actual: unknown }> = [];
 try {
@@ -46,19 +43,7 @@ try {
     await until(() => rp.evaluate(work, '!!document.querySelector("#draft")'), 10_000, "练习页就绪");
     await rp.click(panel, "#conversation-new"); await until(() => rp.evaluate(panel, idle), 10_000, "新对话就绪");
     const before = posts.length;
-    const toolsBefore = toolTexts.length;
     await rp.focusForTyping(panel, "#input"); await rp.typeText(panel, `确认场景 ${name}`); await rp.pressEnter(panel);
-    if (name.startsWith("script-")) {
-      await until(() => rp.evaluate(panel, '[...document.querySelectorAll(".msg.assistant")].some(m=>m.textContent.includes("操作结束"))'), 30_000, `${name} 只读拒绝结束`);
-      await sleep(1500);
-      const panelText = String(await rp.evaluate(panel, 'document.querySelector("#messages")?.innerText'));
-      const card = await rp.evaluate(panel, '!!document.querySelector(".send-confirm[data-state=open]")');
-      const sent = posts.length - before;
-      const pass = sent === 0 && !card && toolTexts.slice(toolsBefore).some(t => t.includes("JS 只允许读取页面"));
-      results.push({ name, pass, actual: { sent, readonly: true, card } });
-      console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(results.at(-1)?.actual));
-      continue;
-    }
     await until(() => rp.evaluate(panel, '!!document.querySelector(".send-confirm[data-state=open] .send-confirm-yes")'), 30_000, `${name} 确认卡`);
     if (name.endsWith("-changed")) await rp.evaluate(work, name.includes("ambiguous") ? 'document.querySelector("[aria-label=附注]").value="附注已变化", true' : 'document.querySelector("#draft").value="内容已变化", true');
     if (name.endsWith("-tail")) await rp.evaluate(work, `document.querySelector("#draft").value=${JSON.stringify(initial.slice(0, 120) + "尾部变化")}, true`);

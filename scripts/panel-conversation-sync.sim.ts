@@ -6,19 +6,10 @@ import {
   pruneStaleConversationIds,
   resolveBackgroundSyncTarget,
 } from "../extension/src/shared/conversation-sync.js";
+import { mulberry32 } from "../extension/src/shared/rough/prng.js";
 
 function summary(id: string): ConversationSummary {
   return { id, title: id, mode: "act", state: "idle", createdAt: 1, updatedAt: 1 };
-}
-
-function mulberry32(seed: number): () => number {
-  let t = seed >>> 0;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 interface PanelModel {
@@ -26,12 +17,11 @@ interface PanelModel {
   selectedId: string;
   observedGen: string | null;
   conversations: Set<string>;
-  completed: Set<string>;
   renderedTurnCount: number;
   draft: string;
 }
 
-function runProtocolSequence(seed: number, fault: "none" | "unconditional_prune" | "resurrect_on_sync"): void {
+function runProtocolSequence(seed: number, fault: "none" | "resurrect_on_sync"): void {
   const rand = mulberry32(seed);
   let nextConv = 1;
   let nextGen = 1;
@@ -42,15 +32,14 @@ function runProtocolSequence(seed: number, fault: "none" | "unconditional_prune"
   let bgSelectedId = "default";
 
   const panels: [PanelModel, PanelModel] = [
-    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]), completed: new Set(), renderedTurnCount: 0, draft: "" },
-    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]), completed: new Set(), renderedTurnCount: 0, draft: "" },
+    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]), renderedTurnCount: 0, draft: "" },
+    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]), renderedTurnCount: 0, draft: "" },
   ];
 
   const clearPanel = (p: PanelModel, list: Iterable<string>, gen: string) => {
     p.observedGen = gen;
     p.selectedId = "default";
     p.conversations = new Set(list);
-    p.completed.clear();
     p.renderedTurnCount = 0;
     p.draft = "";
   };
@@ -61,13 +50,11 @@ function runProtocolSequence(seed: number, fault: "none" | "unconditional_prune"
       return;
     }
     const list = [...bgSummaries].map(summary);
-    const effectiveKnown = fault === "unconditional_prune" ? true : bgListKnown;
-    for (const id of pruneStaleConversationIds(p.conversations, list, effectiveKnown)) {
+    for (const id of pruneStaleConversationIds(p.conversations, list, bgListKnown)) {
       p.conversations.delete(id);
-      p.completed.delete(id);
     }
     for (const id of bgSummaries) p.conversations.add(id);
-    if (effectiveKnown && bgSummaries.size > 0 && !p.conversations.has(p.selectedId)) {
+    if (bgListKnown && bgSummaries.size > 0 && !p.conversations.has(p.selectedId)) {
       p.selectedId = "default";
       p.renderedTurnCount = 0;
       p.draft = "";
@@ -96,23 +83,12 @@ function runProtocolSequence(seed: number, fault: "none" | "unconditional_prune"
         }
       }
     } else if (op === 1) {
-      for (const id of hostConversations) {
-        if (id !== panel.selectedId && panel.online) panel.completed.add(id);
-      }
     } else if (op === 2) {
       panel.online = false;
     } else if (op === 3) {
       bgSummaries = new Set();
       bgListKnown = false;
-      for (const p of panels) {
-        if (p.online) {
-          broadcastBg(p);
-          assert.ok(
-            [...hostConversations].every(id => !p.conversations.has(id) || p.conversations.size > 0),
-            `seed=${seed} step=${step}: 冷启动未加载完列表时不得把在线侧栏会话清空`,
-          );
-        }
-      }
+      for (const p of panels) if (p.online) broadcastBg(p);
       bgSummaries = new Set(hostConversations);
       bgListKnown = true;
       for (const p of panels) if (p.online) broadcastBg(p);

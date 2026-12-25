@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { launchRealPath, requireHeadless, REPO, siteAddress, until, sleep, type Json } from './harness.mts';
+import { createChecks, launchRealPath, requireHeadless, REPO, siteAddress, until, sleep, walk, type DomNode, type Json } from './harness.mts';
+import { useScriptedModel } from './inproc-config.mts';
 import { startScriptedModel } from './scripted-model.mts';
 
 requireHeadless();
@@ -74,9 +75,7 @@ const model = await startScriptedModel([
 
 const rp = await launchRealPath();
 
-const checks: Array<{ name: string; pass: boolean; actual: Json }> = [];
-
-const check = (name: string, pass: boolean, actual: Json) => { checks.push({ name, pass, actual }); console.log(`${pass ? 'PASS' : 'FAIL'} ${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<Json>();
 
 try {
   const work = await rp.attach((await rp.targets()).find(t => t.url === 'about:blank')!.targetId);
@@ -120,17 +119,11 @@ try {
   const siteUrl = `http://127.0.0.1:${siteAddress(site).port}`;
   await rp.cdp.send('Page.navigate', { url: siteUrl }, work);
   const panel = await rp.attach(await rp.openSidePanel());
-  const items = { inproc_model_config: { provider: 'custom', modelId: 'fixture', baseUrl: model.baseUrl }, 'inproc_cred:custom': { type: 'api_key', key: 'local-fixture' } };
-  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false'), 60000, 'panel ready');
+  await useScriptedModel(rp, panel, model.baseUrl);
   await rp.cdp.send('Page.bringToFront', {}, work);
 
   const card = () => rp.evaluate(panel, '(()=>{const c=document.querySelector(".handoff-card");return c?{text:c.innerText.replace(/\\s+/g," "),button:c.querySelector("button")?.textContent??null}:null})()');
   const done = () => rp.evaluate(panel, 'document.querySelector(".handoff-done")?.textContent??null');
-
-  type DomNode = { nodeName: string; nodeValue?: string; backendNodeId: number; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
-
-  const walk = (n: DomNode, hit: (n: DomNode) => boolean): DomNode | undefined => hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(c => walk(c, hit)).find(Boolean);
 
   const leaving = (n: DomNode) => !!n.attributes?.includes('data-leaving');
 
@@ -208,7 +201,6 @@ try {
   check('交还后发给模型的内容里没有用户填的卡号', !payloads.some(p => p.includes('4242424242424242')), { leaked: payloads.filter(p => p.includes('4242424242424242')).length });
   check('网站收到一次领取', claims === 1, { claims, posts: posts.map(p => p.path) });
   await until(async () => String(await rp.evaluate(panel, '[...document.querySelectorAll(".msg.assistant")].map(m=>m.textContent).join("|")')).includes('已领取 $30。'), 30000, '最终回答');
-  check('最终回答出现', true, String(await rp.evaluate(panel, '[...document.querySelectorAll(".msg.assistant")].map(m=>m.textContent).join("|")')));
   await rp.screenshot(panel, join(out, 'resumed-panel.png'));
 
   const memories = async () => await rp.evaluate(panel, `new Promise((resolve) => {

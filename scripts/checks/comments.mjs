@@ -63,8 +63,6 @@ export function commentPolicyError(text, context = {}) {
   return null;
 }
 
-export const kept = (text, context) => commentPolicyError(text, context) === null;
-
 const regexAfterWord = /(?:^|[^\w$.])(?:return|typeof|instanceof|case|in|of|delete|void|throw|new|else|do|yield|await)$/;
 
 function regexEnd(source, start) {

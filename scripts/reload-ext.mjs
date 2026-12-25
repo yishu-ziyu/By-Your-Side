@@ -1,21 +1,9 @@
 #!/usr/bin/env node
-import { extensionIdFromKey } from "./acceptance/constants.mjs";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+import { sideagentExtensionId } from "./acceptance/constants.mjs";
 
 const CDP = `http://127.0.0.1:${process.env.CDP_PORT ?? 9222}`;
 
-const manifest = JSON.parse(readFileSync(join(repoRoot, "extension/manifest.json"), "utf8"));
-
-if (!manifest.key) {
-  console.error("extension/manifest.json 缺少 key 字段，无法确定扩展 ID");
-  process.exit(1);
-}
-
-const EXT_ID = extensionIdFromKey(manifest.key);
+const EXT_ID = sideagentExtensionId();
 
 const ver = await (await fetch(`${CDP}/json/version`)).json().catch(() => null);
 

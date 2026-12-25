@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
+import { useScriptedModel } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -147,9 +148,7 @@ try {
   await rp.cdp.send("Runtime.enable", {}, sw);
   front = (await rp.cdp.send("Target.createTarget", { url: "about:blank", background: true }) as { targetId: string }).targetId;
   const panel = await rp.attach(await rp.openSidePanel());
-  const items = { inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } };
-  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false'), 60_000, "侧栏就绪");
+  await useScriptedModel(rp, panel, model.baseUrl);
   await rp.cdp.send("Page.bringToFront", {}, work);
 
   await rp.click(panel, "#input"); await rp.typeText(panel, ASK); await rp.pressEnter(panel);

@@ -71,7 +71,7 @@ export function parseFormFields(tr) {
   }).filter(Boolean);
 }
 
-function countCsvDataRows(text) {
+export function countCsvDataRows(text) {
   const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim());
   return Math.max(0, lines.length - 1);
 }

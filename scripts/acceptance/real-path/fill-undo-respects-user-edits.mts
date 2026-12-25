@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, until } from "./harness.mts";
+import { REPO, finishCase, launchRealPath, requireHeadless, siteAddress, until } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -96,15 +96,6 @@ try {
   assert.match(afterUndo.chat, /你后来改过|被改过|写入未生效|没做成/, `侧栏应标出这次填写没做成 ${JSON.stringify(afterUndo.chat.slice(-400))}`);
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);
-} finally {
-  await writeFile(join(artifacts, "result.json"), JSON.stringify({ status: error ? "FAIL" : "PASS", evidence, error }, null, 2));
-  await rp.close();
-  await rp.remove();
-  await model.close();
-  site.closeAllConnections();
-  site.close();
 }
 
-console.log(JSON.stringify({ status: error ? "FAIL" : "PASS", artifacts, error: error?.split("\n")[0] ?? null }));
-
-if (error) process.exitCode = 1;
+await finishCase({ artifacts, error, rp, model, site, result: { evidence } });

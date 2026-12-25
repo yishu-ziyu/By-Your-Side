@@ -1,7 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, nodeText, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, walk, type DomNode, type Json } from "./harness.mts";
+import { useScriptedModel } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -98,16 +99,8 @@ try {
   const work = await rp.attach((await rp.targets()).find(t => t.url === "about:blank")!.targetId);
   await rp.cdp.send("Page.navigate", { url: `http://127.0.0.1:${siteAddress(site).port}/` }, work);
   const panel = await rp.attach(await rp.openSidePanel());
-  const items = { inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } };
-  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false'), 60_000, "侧栏就绪");
+  await useScriptedModel(rp, panel, model.baseUrl);
   await rp.cdp.send("Page.bringToFront", {}, work);
-
-  type DomNode = { nodeName: string; nodeValue?: string; backendNodeId: number; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
-
-  const walk = (n: DomNode, hit: (n: DomNode) => boolean): DomNode | undefined => hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(c => walk(c, hit)).find(Boolean);
-
-  const textOf = (n: DomNode): string => n.nodeName === "STYLE" ? "" : (n.nodeValue ?? "") + [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(textOf).join("");
 
   const center = async (n: DomNode) => {
     const q = (await rp.cdp.send("DOM.getBoxModel", { backendNodeId: n.backendNodeId }, work)).model.border as number[];
@@ -120,11 +113,11 @@ try {
     const host = walk(root, n => n.nodeName === "DIV" && (n.attributes ?? []).join("\u0000").includes("data-sideagent-overlay\u0000pay-stop"));
 
     if (!host) return null;
-    const ok = walk(host, n => n.nodeName === "BUTTON" && textOf(n).trim() === "知道了");
+    const ok = walk(host, n => n.nodeName === "BUTTON" && nodeText(n).trim() === "知道了");
     const ring = !!walk(host, n => n.nodeName === "DIV" && (n.attributes ?? []).join("\u0000").includes("class\u0000ring"));
 
     try {
-      return { text: textOf(host).replace(/\s+/g, " ").trim(), ring, ok: ok ? await center(ok) : null };
+      return { text: nodeText(host).replace(/\s+/g, " ").trim(), ring, ok: ok ? await center(ok) : null };
     } catch { return null; }
   };
 

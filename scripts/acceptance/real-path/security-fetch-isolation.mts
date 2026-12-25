@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -64,11 +64,7 @@ const PUB_HOST = "public-ok.test";
 const REBIND_HOST = "rebind-local.test";
 const PROXY_HOST = "proxy-site.test";
 
-const checks: Array<{ name: string; pass: boolean; detail: unknown }> = [];
-const record = (name: string, pass: boolean, detail: unknown) => {
-  checks.push({ name, pass, detail });
-  console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(detail));
-};
+const { checks, check: record } = createChecks<unknown>();
 
 const IDLE_JS = 'document.querySelector("#send-btn")?.disabled === false && document.querySelector("#conversation-new")?.disabled === false && !document.querySelector("#send-btn")?.classList.contains("stopping") && !document.querySelector(".msg.assistant.streaming")';
 

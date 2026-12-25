@@ -3,11 +3,9 @@ import { siteAddress, type JsonRecord } from "./harness.mts";
 
 type ToolCall = { name: string; args: JsonRecord };
 
-export type TextStep = { text: string; delayMs?: number; chunkDelayMs?: number; thenTool?: ToolCall; reasoning?: string; pieces?: Array<{ text: string; delayMs?: number }>; usage?: StepUsage };
+export type TextStep = { text: string; delayMs?: number; chunkDelayMs?: number; thenTool?: ToolCall };
 
-export type StepUsage = { prompt: number; cached?: number };
-
-export type Step = TextStep | { tool: ToolCall; delayMs?: number; usage?: StepUsage } | { tools: ToolCall[]; delayMs?: number; usage?: StepUsage } | { status: number; body: string };
+export type Step = TextStep | { tool: ToolCall; delayMs?: number } | { tools: ToolCall[]; delayMs?: number } | { status: number; body: string };
 
 export type Rule = { match: string; steps: Step[] };
 
@@ -17,7 +15,7 @@ type ChatMessage = { role: string; content?: string | ContentPart[] | null };
 
 export type ModelRequest = { atMs: number; rule: string | null; step: number; status: number; firstTextAt?: number; lastTextAt?: number; tools?: boolean; closedAt?: number; finished?: boolean };
 
-const textOf = (content: ChatMessage["content"]): string => Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : content ?? "";
+export const textOf = (content: ChatMessage["content"]): string => Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : content ?? "";
 
 export const PRODUCT_DATA = ["本次运行的上下文，不是用户消息", "应用状态快照，不是新用户消息"];
 
@@ -52,15 +50,13 @@ const chunk = (delta: JsonRecord, finish: string | null = null) => `data: ${JSON
 const toolCalls = (step: { tool: ToolCall } | { tools: ToolCall[] }, callId: string) => ("tools" in step ? step.tools : [step.tool])
   .map((tool, index) => ({ index, id: index ? `${callId}_${index}` : callId, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } }));
 
-async function stream(res: ServerResponse, step: (TextStep | { tool: ToolCall } | { tools: ToolCall[] }) & { usage?: StepUsage }, callId: string, record?: ModelRequest): Promise<void> {
+async function stream(res: ServerResponse, step: TextStep | { tool: ToolCall } | { tools: ToolCall[] }, callId: string, record?: ModelRequest): Promise<void> {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   res.write(chunk({ role: "assistant", content: "" }));
 
   if ("text" in step) {
-    for (const piece of step.reasoning?.match(/[\s\S]{1,12}/g) ?? []) res.write(chunk({ reasoning_content: piece }));
-
-    for (const [i, piece] of (step.pieces?.map((p) => p.text) ?? step.text.match(/[\s\S]{1,12}/g) ?? []).entries()) {
-      const pause = step.pieces ? step.pieces[i]!.delayMs : record?.firstTextAt !== undefined ? step.chunkDelayMs : undefined;
+    for (const piece of step.text.match(/[\s\S]{1,12}/g) ?? []) {
+      const pause = record?.firstTextAt !== undefined ? step.chunkDelayMs : undefined;
 
       if (pause) await new Promise((done) => setTimeout(done, pause));
       res.write(chunk({ content: piece }));
@@ -77,8 +73,7 @@ async function stream(res: ServerResponse, step: (TextStep | { tool: ToolCall } 
     res.write(chunk({}, "tool_calls"));
   }
 
-  const prompt = step.usage?.prompt ?? 10;
-  const usage = { prompt_tokens: prompt, completion_tokens: 10, total_tokens: prompt + 10, ...(step.usage?.cached ? { prompt_tokens_details: { cached_tokens: step.usage.cached } } : {}) };
+  const usage = { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 };
   res.write(`data: ${JSON.stringify({ id: "chatcmpl-scripted", object: "chat.completion.chunk", created: 0, model: "demo-model", choices: [], usage })}\n\n`);
   res.end("data: [DONE]\n\n");
 }
@@ -105,17 +100,12 @@ async function body(req: IncomingMessage): Promise<string> {
   return text;
 }
 
-export type TranslateOptions = { maxConcurrent?: number; delayMs?: number;  textFor?: (source: string) => string; failNext?: number };
+export type TranslateOptions = { delayMs?: number; textFor?: (source: string) => string };
 
-const THROTTLE_BODY = JSON.stringify({ error: { type: "permission_error", message: "You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again." }, type: "error" });
-
-const OVERFLOW_BODY = JSON.stringify({ error: { message: "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.", type: "invalid_request_error", code: "context_length_exceeded" } });
-
-export async function startScriptedModel(rules: Rule[], translate?: TranslateOptions, inspect?: (payload: { messages?: ChatMessage[]; stream?: boolean; tools?: unknown[] }) => void | Promise<void>, overflow?: (raw: string) => boolean) {
+export async function startScriptedModel(rules: Rule[], translate?: TranslateOptions, inspect?: (payload: { messages?: ChatMessage[]; stream?: boolean; tools?: unknown[] }) => void | Promise<void>) {
   const origin = Date.now();
   const requests: ModelRequest[] = [];
   let calls = 0;
-  let translating = 0;
   const unmatched: string[] = [];
 
   const server = createServer(async (req, res) => {
@@ -138,45 +128,15 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
     const messages = payload.messages ?? [];
     await inspect?.(payload);
 
-    if (overflow && payload.tools?.length && overflow(raw)) {
-      requests.push({ atMs: Date.now() - origin, rule: "overflow", step: 0, status: 400, tools: true });
-      res.writeHead(400, { "content-type": "application/json" }).end(OVERFLOW_BODY);
-
-      return;
-    }
-
     if (translate && messages.some((m) => m.role === "system" && textOf(m.content).startsWith("Translate the supplied webpage text"))) {
-      const atMs = Date.now() - origin;
+      requests.push({ atMs: Date.now() - origin, rule: "translate", step: 0, status: 200 });
+      await new Promise((done) => setTimeout(done, translate.delayMs ?? 800));
+      const input = JSON.parse(textOf(messages.find((m) => m.role === "user")?.content)) as { blocks: Array<{ segments: Array<{ id: string; text: string }> }> };
+      const out = input.blocks.flatMap((b) => b.segments.map((seg) => ({ id: seg.id, text: translate.textFor?.(seg.text) ?? `中文译文：${seg.text}` })));
+      const step = { text: JSON.stringify(out) };
 
-      if (translating >= (translate.maxConcurrent ?? Infinity)) {
-        requests.push({ atMs, rule: "translate", step: 0, status: 403 });
-        res.writeHead(403, { "content-type": "application/json" }).end(THROTTLE_BODY);
-
-        return;
-      }
-
-      if (translate.failNext) {
-        translate.failNext -= 1;
-        requests.push({ atMs, rule: "translate", step: 0, status: 500 });
-        res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "scripted upstream failure" } }));
-
-        return;
-      }
-
-      translating += 1;
-      requests.push({ atMs, rule: "translate", step: 0, status: 200 });
-
-      try {
-        await new Promise((done) => setTimeout(done, translate.delayMs ?? 800));
-        const input = JSON.parse(textOf(messages.find((m) => m.role === "user")?.content)) as { blocks: Array<{ segments: Array<{ id: string; text: string }> }> };
-        const out = input.blocks.flatMap((b) => b.segments.map((seg) => ({ id: seg.id, text: translate.textFor?.(seg.text) ?? `中文译文：${seg.text}` })));
-        const step = { text: JSON.stringify(out) };
-
-        if (payload.stream === false) json(res, step, `call_${++calls}`);
-        else await stream(res, step, `call_${++calls}`);
-      } finally {
-        translating -= 1;
-      }
+      if (payload.stream === false) json(res, step, `call_${++calls}`);
+      else await stream(res, step, `call_${++calls}`);
 
       return;
     }
@@ -221,7 +181,6 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
   return {
     baseUrl: `http://127.0.0.1:${siteAddress(server).port}/v1`,
     requests,
-    translate,
     close: () => new Promise<void>((done) => {
       if (unmatched.length) {
         console.error(`脚本模型有 ${unmatched.length} 次主模型请求没匹配到规则，只回了“好的。”，这次不能算通过：\n${unmatched.join("\n")}`);

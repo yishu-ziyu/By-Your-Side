@@ -2,11 +2,10 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { createChecks, nodeText, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, walk, type DomNode, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
-const syncOnly = process.argv.includes("--case=sync");
 
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-panel-send-confirm`);
 
@@ -96,17 +95,11 @@ try {
   await rp.cdp.send("Page.bringToFront", {}, work);
   await rp.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, panel);
 
-  type DomNode = { nodeName: string; nodeValue?: string; backendNodeId: number; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
-
-  const walk = (n: DomNode, hit: (n: DomNode) => boolean): DomNode | undefined => hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(c => walk(c, hit)).find(Boolean);
-
-  const textOf = (n: DomNode): string => n.nodeName === "STYLE" ? "" : (n.nodeValue ?? "") + [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(textOf).join("");
-
   const pageBox = async () => {
     const root = (await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work)).root as DomNode;
-    const host = walk(root, n => n.nodeName === "DIV" && (n.attributes ?? []).join("\u0000").includes("data-sideagent-overlay\u0000send-confirm") && textOf(n).trim().length > 0);
+    const host = walk(root, n => n.nodeName === "DIV" && (n.attributes ?? []).join("\u0000").includes("data-sideagent-overlay\u0000send-confirm") && nodeText(n).trim().length > 0);
     if (!host) return null;
-    return { text: textOf(host).replace(/\s+/g, " ").trim() };
+    return { text: nodeText(host).replace(/\s+/g, " ").trim() };
   };
 
   const card = async (session: string) => (await rp.evaluate(session, `(() => { const c = [...document.querySelectorAll(".send-confirm")].at(-1); return c ? { id: c.dataset.sendConfirm, text: c.innerText.replace(/\\s+/g, " ").trim(), state: c.dataset.state, buttons: [...c.querySelectorAll("button")].map(b => b.textContent) } : null; })()`)) as { id: string; text: string; state: string; buttons: string[] } | null;
@@ -163,7 +156,6 @@ try {
   await idle();
   await rp.screenshot(panel, join(out, "p1-panel-done.png"));
 
-  if (!syncOnly) {
   await ask(ASK.p2);
   const c2 = await liveCard(panel);
   await rp.screenshot(panel, join(out, "p2-panel-card.png"));
@@ -244,7 +236,6 @@ try {
   const lines5 = (await rp.evaluate(panel, `window.__lines[${JSON.stringify(c5.id)}] ?? []`)) as string[];
   check("p5 键盘确认：恰好 1 条；执行以前卡上写「你确认了发送」，执行以后才写「已发送」", sent() - before5 === 1 && !("timedOut" in done5) && lines5[0] === "你确认了发送" && lines5.at(-1) === SENT_LINE, { sentDelta: sent() - before5, lines5, done5 } as Json);
 
-  }
   const before6 = sent();
   await ask(ASK.p6);
   const c6 = await liveCard(panel);

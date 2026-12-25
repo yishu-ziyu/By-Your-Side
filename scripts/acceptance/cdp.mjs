@@ -1,7 +1,7 @@
 export function createCdp(webSocketDebuggerUrl) {
   const ws = new WebSocket(webSocketDebuggerUrl);
   let seq = 0, closedError, closing;
-  const pending = new Map(), sessions = new Map(), eventHandlers = new Map();
+  const pending = new Map(), eventHandlers = new Map();
   const operations = new Set();
 
   function operation(label, timeoutMs, subscribe) {
@@ -37,7 +37,7 @@ export function createCdp(webSocketDebuggerUrl) {
     closedError = error;
 
     for (const entry of operations) entry.finish(error);
-    pending.clear(); sessions.clear(); eventHandlers.clear();
+    pending.clear(); eventHandlers.clear();
   }
 
   function detachSocketListeners() {
@@ -96,18 +96,6 @@ export function createCdp(webSocketDebuggerUrl) {
     });
   }
 
-  async function attachSession(targetId) {
-    if (sessions.has(targetId)) return sessions.get(targetId);
-    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-
-    if (!sessionId) throw new Error('Target.attachToTarget 未返回 sessionId');
-
-    if (closedError) throw closedError;
-    sessions.set(targetId, sessionId);
-
-    return sessionId;
-  }
-
   function close() {
     if (closing) return closing;
     end(new Error('CDP closed by client'));
@@ -145,29 +133,7 @@ export function createCdp(webSocketDebuggerUrl) {
     };
   }
 
-  function waitForEvent(method, timeoutMs = 10_000, { sessionId, predicate = () => true, signal } = {}) {
-    return operation(`CDP event ${method}`, timeoutMs, finish => {
-      const off = onEvent(method, message => {
-        if (sessionId && message.sessionId !== sessionId) return;
-
-        try { if (predicate(message)) finish(null, message); }
-        catch (error) { finish(error); }
-      });
-
-      const abort = () => finish(signal.reason ?? new Error('CDP wait aborted'));
-      signal?.addEventListener('abort', abort, { once: true });
-
-      if (signal?.aborted) abort();
-
-      return () => { off(); signal?.removeEventListener('abort', abort); };
-    });
-  }
-
-  function diagnostics() {
-    return { closed: !!closedError, requests: pending.size, operations: [...operations].map(op => op.label), listeners: [...eventHandlers].map(([method, handlers]) => ({ method, count: handlers.size })) };
-  }
-
-  return { ready, send, attachSession, close, ws, onEvent, waitForEvent, diagnostics };
+  return { ready, send, close, ws, onEvent };
 }
 
 export async function fetchJson(url, timeoutMs = 5000) {
@@ -185,25 +151,6 @@ export async function fetchJson(url, timeoutMs = 5000) {
   }
 }
 
-export async function connectBrowser(port) {
-  const version = await fetchJson(`http://127.0.0.1:${port}/json/version`);
-
-  if (!version?.webSocketDebuggerUrl) {
-    throw new Error(`http://127.0.0.1:${port}/json/version 没有 webSocketDebuggerUrl`);
-  }
-
-  const cdp = createCdp(version.webSocketDebuggerUrl);
-
-  try {
-    await cdp.ready();
-
-    return { cdp, version };
-  } catch (error) {
-    await cdp.close();
-    throw error;
-  }
-}
-
 export function findServiceWorker(targets, extensionId) {
   const needle = `chrome-extension://${extensionId}/`;
   const list = Array.isArray(targets) ? targets : [];
@@ -214,30 +161,4 @@ export function findServiceWorker(targets, extensionId) {
 
     return type === "service_worker" && url.startsWith(needle) && url.includes("background.js");
   });
-}
-
-export async function evaluateInWorker(cdp, sessionId, expression, timeoutMs = 30_000) {
-  await cdp.send("Runtime.enable", {}, sessionId, timeoutMs);
-
-  const r = await cdp.send(
-    "Runtime.evaluate",
-    {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    },
-    sessionId,
-    timeoutMs,
-  );
-
-  if (r.exceptionDetails) {
-    const desc =
-      r.exceptionDetails.exception?.description ??
-      r.exceptionDetails.text ??
-      JSON.stringify(r.exceptionDetails);
-
-    throw new Error(`service worker evaluate: ${desc}`);
-  }
-
-  return r.result?.value;
 }

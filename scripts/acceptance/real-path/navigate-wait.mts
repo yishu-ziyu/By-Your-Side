@@ -1,7 +1,7 @@
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { REPO, finishCase, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel, type Step } from "./scripted-model.mts";
 
@@ -146,15 +146,6 @@ try {
   if (checks.some(item => !item.pass)) throw new Error(`failed: ${checks.filter(item => !item.pass).map(item => item.name).join(" | ")}`);
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);
-} finally {
-  await writeFile(join(artifacts, "result.json"), JSON.stringify({ status: error ? "FAIL" : "PASS", dependency: "isolated real extension/offscreen Agent/sidebar; scripted local model; local practice site", checks, durationsMs: durations, receipts: receipts.map(r => r.slice(0, 600)), downloaded, requests, screenshot, error }, null, 2));
-  await rp.close();
-  await rp.remove();
-  await model.close();
-  site.closeAllConnections();
-  site.close();
 }
 
-console.log(JSON.stringify({ status: error ? "FAIL" : "PASS", artifacts, checks, durationsMs: durations, receipts: receipts.map(r => r.slice(0, 220)), downloaded, error: error?.split("\n")[0] ?? null }, null, 2));
-
-if (error) process.exitCode = 1;
+await finishCase({ artifacts, error, rp, model, site, result: { dependency: "isolated real extension/offscreen Agent/sidebar; scripted local model; local practice site", checks, durationsMs: durations, receipts: receipts.map(r => r.slice(0, 600)), downloaded, requests, screenshot }, printed: { checks, durationsMs: durations, receipts: receipts.map(r => r.slice(0, 220)), downloaded } });

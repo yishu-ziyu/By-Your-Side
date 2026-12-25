@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { REPO, finishCase, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel, type Rule } from "./scripted-model.mts";
 
@@ -158,7 +158,6 @@ const site = createServer(async (req, res) => {
 await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${siteAddress(site).port}`;
 const chatUrl = `${origin}/i/chat/nalin`;
-const homeUrl = `${origin}/home`;
 
 const TURN1_ASK = "回复一下说我会尝试英文";
 const TURN1_DONE = "看到你已经亲手把消息发出去了，我就不重复填写或覆盖页面了。";
@@ -398,18 +397,8 @@ try {
     composerAfterTurn2,
     turn2EvidenceLines,
   };
-  evidence.homeUrl = homeUrl;
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);
-} finally {
-  await writeFile(join(artifacts, "result.json"), JSON.stringify({ status: error ? "FAIL" : "PASS", evidence, turn1ToolTexts, turn2ToolTexts, error }, null, 2));
-  await rp.close();
-  await rp.remove();
-  await model.close();
-  site.closeAllConnections();
-  site.close();
 }
 
-console.log(JSON.stringify({ status: error ? "FAIL" : "PASS", artifacts, evidence, error: error?.split("\n")[0] ?? null }, null, 2));
-
-if (error) process.exitCode = 1;
+await finishCase({ artifacts, error, rp, model, site, result: { evidence, turn1ToolTexts, turn2ToolTexts }, printed: { evidence } });

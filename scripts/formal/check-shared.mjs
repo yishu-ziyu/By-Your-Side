@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { graphs as recorded } from "./record-esbuild.mjs";
 import { tmpdir } from "node:os";
@@ -7,9 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const extension = path.join(root, "extension");
-const args = process.argv.slice(2);
-const supplied = args.find(arg => arg.startsWith("--graphs="))?.slice(9);
-const negative = args.includes("--negative");
+const negative = process.argv.includes("--negative");
 
 async function buildGraphs() {
   const entry = new URL("../../extension/build.mjs", import.meta.url).href;
@@ -32,12 +30,7 @@ async function buildGraphs() {
   return recorded;
 }
 
-async function loadGraphs(dir) {
-  const files = (await readdir(dir)).filter(name => /^bundle-graph-\d+\.json$/.test(name)).sort();
-  return Promise.all(files.map(async name => JSON.parse(await readFile(path.join(dir, name), "utf8"))));
-}
-
-const graphs = supplied ? await loadGraphs(path.resolve(supplied)) : await buildGraphs();
+const graphs = await buildGraphs();
 const rows = [];
 let injected = false;
 const emptyModule = "extension/src/vendor/openui/engine/absent.mjs";
