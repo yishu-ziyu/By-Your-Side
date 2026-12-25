@@ -38,26 +38,12 @@ type AddressSpace = "public" | "local" | "loopback";
 
 const inSpace = (url: string, targetAddressSpace: AddressSpace, init: RequestInit) => fetch(url, { ...init, targetAddressSpace } as RequestInit);
 
-const HOME_ANSWERS_MS = 3_000;
-
-// WHY: Chrome connects only when the claimed place is the real one, so a public name that leads to this computer or the home network gives itself away here; anything that near answers at once. Behind a proxy neither claim connects: nothing can tell, and a page is then read without asking (the owner's decision, in DECISIONS.md). The question itself carries no cookies and no path.
+// WHY: Chrome connects only when the claimed place is the real one, so a public name that leads to this computer or the home network gives itself away here. Behind a proxy neither claim connects: nothing can tell, and a page is then read without asking (the owner's decision, in DECISIONS.md). The question carries no cookies and no path, and is a plain GET because some home devices drop anything else.
 async function leadsHome(url: string, signal: AbortSignal): Promise<boolean> {
-  const soon = AbortSignal.any([signal, AbortSignal.timeout(HOME_ANSWERS_MS)]);
   const answers = await Promise.all((["local", "loopback"] as const).map(space =>
-    inSpace(new URL("/", url).href, space, { method: "HEAD", credentials: "omit", redirect: "manual", signal: soon }).then(() => true, () => false)));
+    inSpace(new URL("/", url).href, space, { credentials: "omit", redirect: "manual", signal }).then(answer => { void answer.body?.cancel(); return true; }, () => false)));
 
   return answers.includes(true);
-}
-
-const LOOK_AGAIN_MS = 10 * 60_000;
-let seesAddresses = false;
-let lookedAt = 0;
-
-// WHY: where Chrome can see addresses, claiming "public" on the request itself is the stricter check and costs nothing; behind a proxy it takes seconds to fail, so it is tried out here, on a site just read, while nobody waits. Only "can see" is ever remembered: if that is out of date the request fails and is checked again, while a remembered "cannot see" would leave the door open once the proxy is turned off.
-async function lookForAddresses(url: string): Promise<void> {
-  if (Date.now() - lookedAt < LOOK_AGAIN_MS) return;
-  lookedAt = Date.now();
-  seesAddresses = await inSpace(new URL("/", url).href, "public", { method: "HEAD", credentials: "omit", redirect: "manual", signal: AbortSignal.timeout(FETCH_READ_DEADLINE_MS) }).then(() => true, () => false);
 }
 
 function dispatchRawFetch(
@@ -116,8 +102,7 @@ export async function fetchUrl(
 
     for (;;) {
       let response: Response;
-      const reads = request.method === "GET", claims = !reads || seesAddresses;
-      const home = !claims && await leadsHome(request.url, controller.signal);
+      const reads = request.method === "GET";
 
       const dispatchStart = performance.now();
       await opts?.beforeDispatch?.();
@@ -125,26 +110,15 @@ export async function fetchUrl(
       dispatch += performance.now() - dispatchStart;
       if (controller.signal.aborted) throw Object.assign(new Error("fetch 已取消，操作未执行。"), { executionFact: "not_executed" });
       try {
-        if (home) throw new Error("指向本机或内网");
         const responseStart = performance.now();
-        response = await dispatchRawFetch(request, controller.signal, claims);
+        response = await dispatchRawFetch(request, controller.signal, true);
         dispatched = true;
         responseTime += performance.now() - responseStart;
-
-        if (claims) opts?.onDirectPublicSuccess?.(new URL(request.url).hostname);
-        else {
-          opts?.onUnverifiedRead?.(new URL(request.url).origin);
-          void lookForAddresses(request.url);
-        }
+        opts?.onDirectPublicSuccess?.(new URL(request.url).hostname);
       } catch (error) {
         if (controller.signal.aborted) {
           dispatched = true;
           throw new Error(opts?.signal?.aborted ? "fetch 已取消，请求结果未知。" : `fetch 超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应），请求结果未知。`);
-        }
-
-        if (reads && claims) {
-          seesAddresses = false;
-          lookedAt = 0;
         }
 
         const parsed = new URL(request.url);
@@ -152,11 +126,11 @@ export async function fetchUrl(
         let asked = false;
 
         if (!approvedAlready) {
-          if (!claims && !home || isReservedInvalidHost(parsed.hostname) || opts?.isDirectPublicHost?.(parsed.hostname) === true) {
+          if (isReservedInvalidHost(parsed.hostname) || !reads && opts?.isDirectPublicHost?.(parsed.hostname) === true) {
             throw new Error(`fetch 请求失败（送达情况未知或网络错误）：${oneLine(error)}。不是页面结果，不要据此判断接口不存在。`);
           }
 
-          if (!reads || home || await leadsHome(request.url, controller.signal)) {
+          if (!reads || await leadsHome(request.url, controller.signal)) {
             if (!opts?.confirmUnverifiedNetwork) {
               throw new FetchRefused(`fetch 未能确认 ${parsed.host} 属于公网地址（可能指向本机或内网，或当前网络经由代理无法核验），请求未发出。`);
             }
@@ -177,7 +151,7 @@ export async function fetchUrl(
           await opts?.beforeDispatch?.();
           opts?.beforeDispatch?.checkNow?.();
           dispatch += performance.now() - retryDispatchStart;
-          if (controller.signal.aborted) throw Object.assign(new Error("fetch 已取消，操作未执行。"), { executionFact: "not_executed" });
+          if (controller.signal.aborted) throw Object.assign(new Error(`fetch ${opts?.signal?.aborted ? "已取消" : `超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应）`}，操作未执行。`), { executionFact: "not_executed" });
           resetDeadline();
         }
 
