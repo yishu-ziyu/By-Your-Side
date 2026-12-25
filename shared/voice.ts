@@ -17,6 +17,12 @@ export type UserDeliveryStatus = (typeof USER_DELIVERY_STATUSES)[number];
 
 export const USER_DELIVERY_TEXT_MAX = 12000;
 
+export const FINAL_ANSWER_TEXT_MAX = 60_000;
+
+export function clipFinalAnswer(text: string): string {
+  return text.length <= FINAL_ANSWER_TEXT_MAX ? text : `${text.slice(0, FINAL_ANSWER_TEXT_MAX - 12)}…（后文已截断）`;
+}
+
 export const USER_DELIVERY_FACT_ITEM_MAX = 12;
 
 export const USER_DELIVERY_SOURCE_MAX = 12;
@@ -71,9 +77,8 @@ export const USER_DELIVERY_HOST_NOTE_MAX = 200;
 
 export function deliveryTextWithNote(delivery: Pick<UserDelivery, "text" | "hostNote">): string {
   if (!delivery.hostNote) return delivery.text;
-  const text = `${delivery.text}\n\n${delivery.hostNote}`;
 
-  return text.length <= USER_DELIVERY_TEXT_MAX ? text : `${text.slice(0, USER_DELIVERY_TEXT_MAX - 12)}…（后文已截断）`;
+  return clipFinalAnswer(`${delivery.text}\n\n${delivery.hostNote}`);
 }
 
 export interface UserDeliveryStream {
@@ -416,7 +421,7 @@ export function isUserDelivery(v: unknown): v is UserDelivery {
 
   return id(d.conversationId) && id(d.id) && (d.runId === null || id(d.runId))
     && USER_DELIVERY_KINDS.includes(d.kind)
-    && typeof d.text === "string" && d.text.trim().length >= 1 && d.text.length <= USER_DELIVERY_TEXT_MAX
+    && typeof d.text === "string" && d.text.trim().length >= 1 && d.text.length <= FINAL_ANSWER_TEXT_MAX
     && Number.isFinite(d.composedAt)
     && USER_DELIVERY_STATUSES.includes(d.status)
     && (d.replyTo === undefined || typeof d.replyTo === "string" && d.replyTo.length >= 1 && d.replyTo.length <= USER_DELIVERY_TEXT_MAX)

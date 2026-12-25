@@ -6,9 +6,11 @@ import { defineTool } from "./define-tool.js";
 import { Type } from "typebox";
 import type { AgentUiEvent } from "../../shared/protocol.js";
 import {
+  FINAL_ANSWER_TEXT_MAX,
   USER_DELIVERY_TEXT_MAX,
   USER_DELIVERY_FACT_ITEM_MAX,
   USER_DELIVERY_FACT_DESCRIPTION_MAX,
+  clipFinalAnswer,
   deliveryTextWithNote,
   fitDeliverySources,
   isUserDelivery,
@@ -97,7 +99,7 @@ export function createUserDelivery(input: {
 
   if (input.runId !== null && !isUserDelivery(delivery)) throw new Error("正式回答格式无效，请改写成不超过12000字的完整句子，不要截断末尾。");
 
-  if (!delivery.text || delivery.text.length > USER_DELIVERY_TEXT_MAX) {
+  if (!delivery.text || delivery.text.length > FINAL_ANSWER_TEXT_MAX) {
     throw new Error("正式回答格式无效，请改写成不超过12000字的完整句子，不要截断末尾。");
   }
 
@@ -137,12 +139,13 @@ function cleanUnfinished(raw: string[] | undefined): string[] {
   return [...new Set(items)].slice(0, USER_DELIVERY_FACT_ITEM_MAX);
 }
 
-export function deliverUserMessage(opts: SendUserMessageOptions, input: { id: string; kind: string; content: string; outcome?: string; replyTo?: string; unfinished?: string[] }): DeliveredMessage {
+export function deliverUserMessage(opts: SendUserMessageOptions, input: { id: string; kind: string; content: string; finalAnswer?: boolean; outcome?: string; replyTo?: string; unfinished?: string[] }): DeliveredMessage {
   if (!HOST_TOOL_KINDS.includes(input.kind as (typeof HOST_TOOL_KINDS)[number])) {
     throw new Error("kind 必须是 ack 或 finding。任务最终结果用 finding，不要发 reply。");
   }
 
-  const text = assertDeliveryText(input.content);
+  // WHY: the final answer was already shown while it was written; refusing it for its length took it away from the user.
+  const text = input.finalAnswer ? clipFinalAnswer(input.content.trim()) : assertDeliveryText(input.content);
   const requested = input.outcome ?? "complete";
 
   if (!["complete", "partial"].includes(requested)) throw new Error("outcome 必须是 complete 或 partial。");

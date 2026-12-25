@@ -3506,7 +3506,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     if (!this.sendOptions) return;
 
     try {
-      deliverUserMessage(this.sendOptions, { id: toolDeliveryId(`final-${randomUUID()}`), kind: "finding", content: text });
+      deliverUserMessage(this.sendOptions, { id: toolDeliveryId(`final-${randomUUID()}`), kind: "finding", content: text, finalAnswer: true });
       this.deliveredResultThisRun = true;
     } catch (error) {
       console.error(`[sideagent] 最终正文交付失败：${error instanceof Error ? error.message : String(error)}`);
