@@ -1,11 +1,11 @@
-import { BROWSE_EVENT, type BrowseStep } from '../shared/browse-habits.js';
+import { SENSITIVE_FIELD_NAME } from '../../../shared/trace-sanitize.js';
+import { BROWSE_EVENT, keptOutOfLog, type BrowseStep } from '../shared/browse-habits.js';
+import { looksLikeCard, readFieldInPage } from '../shared/field-read-in-page.js';
 import { nudgeableUrl } from '../shared/nudge.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
 import { extensionAlive, tell } from './alive.js';
 
 const CLICKABLE = 'a,button,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[role=radio],input[type=submit],input[type=button],input[type=checkbox],input[type=radio]';
-
-const SECRET_FIELD = /pass|pwd|card|cc-|cvc|cvv|csc|one-time|otp|验证码|密码|卡号/i;
 
 const squash = (s: string | null | undefined, max: number) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -20,27 +20,8 @@ function fieldLabel(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
   return squash(el.getAttribute('aria-label') || byIds || byFor || el.closest('label')?.textContent || ('placeholder' in el ? el.placeholder : '') || el.name || el.type, 60);
 }
 
-function looksLikeCard(value: string): boolean {
-  const digits = value.replace(/[\s-]/g, '');
-
-  if (!/^\d{13,19}$/.test(digits)) return false;
-  let sum = 0;
-
-  for (let i = 0; i < digits.length; i++) {
-    let d = Number(digits[digits.length - 1 - i]);
-
-    if (i % 2 === 1) d = d * 2 > 9 ? d * 2 - 9 : d * 2;
-    sum += d;
-  }
-
-  return sum % 10 === 0;
-}
-
-function secretField(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
-  if (el instanceof HTMLInputElement && el.type === 'password') return true;
-
-  return looksLikeCard(el.value) || SECRET_FIELD.test(`${el.getAttribute('autocomplete') ?? ''} ${el.name} ${el.id} ${fieldLabel(el)}`);
-}
+const secretField = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean =>
+  looksLikeCard(el.value) || !!readFieldInPage.call(el, null, 0, SENSITIVE_FIELD_NAME.source)?.sensitive || keptOutOfLog(`${el.getAttribute('autocomplete') ?? ''} ${el.name} ${el.id} ${fieldLabel(el)}`);
 
 const typedField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
   (t instanceof HTMLInputElement && !['checkbox', 'radio', 'submit', 'button', 'hidden', 'file', 'range', 'color'].includes(t.type)) || t instanceof HTMLTextAreaElement;

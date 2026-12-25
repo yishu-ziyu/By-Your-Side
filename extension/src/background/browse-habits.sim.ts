@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BROWSE_ASK_EVERY_MS, BROWSE_EVENT, BROWSE_INDUCE_EVERY_MS } from "../shared/browse-habits.js";
+import { BROWSE_ASK_EVERY_MS, BROWSE_EVENT, BROWSE_INDUCE_EVERY_MS, BROWSE_LOG_KEY, readBrowseEvents } from "../shared/browse-habits.js";
 
 type Handler = (message: unknown, sender: unknown, respond: () => void) => void;
 
@@ -72,4 +72,15 @@ test("浏览习惯：归纳途中换了对话就在新对话里问；侧栏关�
   await opened();
   assert.equal(asks().length, 2, "再打开时补问");
   assert.equal(requests().length, 2, "不为补问重新归纳");
+});
+
+test("浏览习惯：以前记下的证件号、口令，下一次写入时一并清掉，别的留着", async () => {
+  const { store, browse } = await setup();
+  const old = (line: string) => ({ at: Date.now(), day: "2026-12-25", host: "a.example", line });
+  const keep = ["11:23 在 a.example 的「收货地址」填「人民路 8 号」", "11:23 在 a.example 点「忘记密码」 → a.example/reset"];
+  store[BROWSE_LOG_KEY] = { events: ["身份证号", "动态口令", "Security code", "Social security number", "护照号码"].map(label => old(`11:23 在 a.example 的「${label}」填「884213」`)).concat(keep.map(old)), since: 0, lastAt: 0, askedAt: 0 };
+  await browse(1);
+  const lines = readBrowseEvents(store[BROWSE_LOG_KEY]).map(event => event.line);
+  assert.doesNotMatch(JSON.stringify(store[BROWSE_LOG_KEY]), /884213/);
+  assert.deepEqual(lines.slice(0, 2), keep);
 });
