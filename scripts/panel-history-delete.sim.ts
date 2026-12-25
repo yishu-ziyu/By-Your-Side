@@ -63,7 +63,10 @@ test("a finished answer is stored as one entry, and a panel that already showed 
   const restored = new PanelHistory();
   restored.restore({ updatedAt: 1, entries: history.persistWindow(64 * 1024), seqFloor: history.seqFloor() });
   assert.deepEqual([restored.since().length, textOf(restored)], [4, "春眠不觉晓成员的话"]);
-  assert.equal(textOf(restored, pieces.at(-1)), "成员的话");
+  assert.deepEqual(pieces.map(seq => textOf(restored, seq)), ["不觉晓成员的话", "晓成员的话", "成员的话"]);
+  const again = new PanelHistory();
+  again.restore({ updatedAt: 1, entries: restored.persistWindow(64 * 1024), seqFloor: restored.seqFloor() });
+  assert.equal(textOf(again, pieces[0]), "不觉晓成员的话");
   assert.deepEqual(restored.deleteEntries(pieces), [pieces.at(-1)]);
 });
 
@@ -74,4 +77,15 @@ test("an answer still arriving keeps its pieces, so a panel that comes back gets
   const restored = new PanelHistory();
   restored.restore({ updatedAt: 1, entries: history.persistWindow(64 * 1024), seqFloor: history.seqFloor() });
   assert.equal(textOf(restored, second), "晓");
+});
+
+test("an answer larger than the whole budget still leaves its latest part", () => {
+  const history = new PanelHistory();
+  history.record({ kind: "user", text: "问" });
+  for (let i = 0; i < 300; i++) history.record(piece(String(i % 10).repeat(1_000)));
+  history.record(ended);
+  const kept = new PanelHistory();
+  kept.restore({ updatedAt: 1, entries: history.persistWindow(256 * 1024), seqFloor: history.seqFloor() });
+  assert.ok(textOf(kept).length > 200_000);
+  assert.ok(textOf(kept).endsWith("9".repeat(1_000)));
 });
