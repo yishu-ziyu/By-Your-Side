@@ -31,7 +31,10 @@ export class SiteExperienceStore {
       const text = await this.doc.read();
 
       if (experiencesIn(text)?.some(other => other.runId === runId)) return null;
-      await this.doc.write(withExperiences(text, current => [...current, item]));
+      const next = withExperiences(text, current => [...current, item]);
+
+      if (!experiencesIn(next)?.some(other => other.id === item.id)) return null;
+      await this.doc.write(next);
 
       return item;
     });
@@ -72,9 +75,13 @@ Reply with ONLY JSON: {"lesson":{"problem":"...","fix":"..."}} or {"lesson":null
 type RunMessage = { role: string; content?: unknown; toolName?: string; isError?: boolean };
 
 const BROWSER_TOOLS = new Set(["page_translation", "read_element", "read_elements", "browser_run", "tabs", "navigate", "snapshot", "hover", "click", "double_click", "select_option", "upload_file", "arm_event", "wait_event", "accept_dialog", "dismiss_dialog", "download_url", "fill", "type_text", "press_key", "scroll", "fetch", "network", "video_captions", "js", "page_transform", "guide_step", "screenshot"]);
-const TYPED_KEYS = new Set(["value", "values", "text", "promptText"]);
+const TYPED_KEYS = new Set(["value", "values", "text", "promptText", "replace"]);
 const TYPING_TOOLS = new Set(["fill", "type_text", "select_option", "accept_dialog"]);
 const VALUE = "«value»";
+
+export function enteredValues(name: string, params: Record<string, unknown>): string[] {
+  return [...typedValuesOf(name, params), ...(name === "fill" && typeof params.replace === "string" ? [params.replace.trim()] : [])];
+}
 
 const shapeOf = (value: string) => value.trim().split(/\s+/).map(word => {
   const mark = /^[#@>*+/-]{1,2}(?=[\p{L}\p{N}])/u.exec(word)?.[0] ?? "";
@@ -118,7 +125,7 @@ function safeArgs(name: string, args: Record<string, unknown>, typed: readonly s
 export interface RunDigest { steps: Array<Record<string, unknown>>; rounds: number; errors: number; typed: string[] }
 
 export function digestRun(messages: readonly RunMessage[], programTyped: readonly string[] = []): RunDigest {
-  const typed = meaningful([...programTyped, ...messages.filter(m => m.role === "assistant").flatMap(m => toolCalls(m).flatMap(call => typedValuesOf(call.name, call.args)))]);
+  const typed = meaningful([...programTyped, ...messages.filter(m => m.role === "assistant").flatMap(m => toolCalls(m).flatMap(call => enteredValues(call.name, call.args)))]);
   const steps: Array<Record<string, unknown>> = [];
   let rounds = 0;
   let errors = 0;

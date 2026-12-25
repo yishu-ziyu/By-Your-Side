@@ -37,6 +37,13 @@ test("换一个子域名、端口或协议就是另一个网站，不会串过�
   }
 });
 
+test("一个网站留满以后不再问，已留下的一条不丢", async () => {
+  const store = new SiteExperienceStore(memoryDocument());
+  for (let i = 0; i < 30; i++) await store.answer((await store.ask("https://a.example.com/", lesson, `run-${i}`))!.id, true);
+  assert.equal(await store.ask("https://a.example.com/", lesson, "run-31"), null);
+  assert.equal((await store.forSite("https://a.example.com/")).filter(item => item.state === "kept").length, 30);
+});
+
 test("旧版笔记和新经验放在一起，互相都不丢；读不懂时不覆盖", async () => {
   const old = { "example.com": [{ text: "old tip", runId: "r0", at: 1 }] };
   const doc = memoryDocument(JSON.stringify({ format: 1, sites: old }));
@@ -57,14 +64,15 @@ test("交给模型的步骤里没有用户填的值和网址参数，只留开�
   const digest = digestRun([
     call("fill", { target: "e3", value: "#工作 张三" }),
     { role: "toolResult", toolName: "fill", isError: true, content: [{ type: "text", text: "Could not type #工作 张三 here" }] },
+    call("fill", { target: "e4", replace: "项目猎鹰", value: "项目青鸟" }),
     call("navigate", { url: "https://a.example.com/find?q=secret-name#top" }),
     call("user_memory", { text: "我的电话" }),
   ], ["程序里填的值"]);
   const text = JSON.stringify(digest.steps);
-  assert.ok(!/张三|secret-name|我的电话/.test(text), text);
+  assert.ok(!/张三|secret-name|我的电话|项目猎鹰|项目青鸟/.test(text), text);
   assert.ok(text.includes("#«value» «value»"));
   assert.equal(digest.errors, 1);
-  assert.ok(digest.typed.includes("程序里填的值"));
+  for (const value of ["程序里填的值", "项目猎鹰", "项目青鸟"]) assert.ok(digest.typed.includes(value), value);
 });
 
 test("没走弯路就不去提炼", () => {

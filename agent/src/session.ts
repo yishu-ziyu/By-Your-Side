@@ -91,8 +91,8 @@ import { allowsGoalRepairTool } from "./continue-policy.js";
 import type { TaskHistoryStore } from "./task-history.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import type { MemoryValidity } from "../../shared/memory.js";
-import { siteKey, typedValuesOf } from "./site-notes.js";
-import { digestRun, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
+import { siteKey } from "./site-notes.js";
+import { digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
@@ -637,7 +637,7 @@ export class BrowserAgentSession {
     if (step.phase === "start") {
       const runId = this.deliveryRunId();
       if (this.programTyped.runId !== runId) this.programTyped = { runId, values: [] };
-      this.programTyped.values.push(...typedValuesOf(step.name, step.params));
+      this.programTyped.values.push(...enteredValues(step.name, step.params));
     }
 
     if (step.phase === 'start') this.callbacks.emit({kind:'tool_start',toolCallId:step.id,name:step.name,params:step.params});
