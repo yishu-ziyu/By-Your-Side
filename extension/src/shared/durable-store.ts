@@ -1,38 +1,36 @@
-const DURABLE_DB = 'sideagent-session-data';
-
-const STORE = 'items';
-
-let database: Promise<IDBDatabase> | undefined;
-
-function open(): Promise<IDBDatabase> {
-  database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DURABLE_DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  }).catch(error => { database = undefined; throw error; });
-
-  return database;
-}
-
 export function readRequest<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
 }
 
-export async function durableTransaction<T>(write: boolean, fn: (store: IDBObjectStore) => Promise<T>): Promise<T> {
-  const db = await open();
-  const tx = db.transaction(STORE, write ? 'readwrite' : 'readonly', { durability: 'strict' });
+type Transaction = <T>(write: boolean, fn: (store: IDBObjectStore) => Promise<T>) => Promise<T>;
 
-  const committed = new Promise<void>((resolve, reject) => {
+export function localStore(name: string, table: string, durability: IDBTransactionDurability): Transaction {
+  let database: Promise<IDBDatabase> | undefined;
+
+  const open = () => database ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open(name, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(table);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }).catch(error => { database = undefined; throw error; });
+
+  return async (write, fn) => committed((await open()).transaction(table, write ? 'readwrite' : 'readonly', { durability }), table, fn);
+}
+
+export const durableTransaction = localStore('sideagent-session-data', 'items', 'strict');
+
+async function committed<T>(tx: IDBTransaction, table: string, fn: (store: IDBObjectStore) => Promise<T>): Promise<T> {
+
+  const done = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('会话保存失败'));
+    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('保存失败'));
   });
 
-  void committed.catch(() => {});
+  void done.catch(() => {});
 
   try {
-    const value = await fn(tx.objectStore(STORE));
-    await committed;
+    const value = await fn(tx.objectStore(table));
+    await done;
 
     return value;
   } catch (error) {

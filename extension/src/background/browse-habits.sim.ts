@@ -9,8 +9,7 @@ let installed = () => {};
 async function setup() {
   let kept: BrowseEvent[] = [];
   const steps = {
-    add: async (events: readonly BrowseEvent[]) => { kept.push(...events); }, all: async () => [...kept], clear: async () => { kept = []; },
-    trim: async (oldest: number, max: number) => { kept = kept.filter(event => event.at > oldest).slice(-max); },
+    add: async (events: readonly BrowseEvent[], oldest: number, max: number) => { kept = [...kept, ...events].filter(event => event.at > oldest).slice(-max); }, all: async () => [...kept], clear: async () => { kept = []; },
   };
   const store: Record<string, unknown> = {};
   const handlers: Handler[] = [];
@@ -81,14 +80,14 @@ test("浏览习惯：归纳途中换了对话就在新对话里问；侧栏关�
   assert.equal(requests().length, 2, "不为补问重新归纳");
 });
 
-test("浏览习惯：旧记录一装上新版就搬走，证件号、口令不搬；每一步只写一小条，过期的当天清掉", async () => {
+test("浏览习惯：旧记录一装上新版就搬走，证件号、口令和过期的不搬；每一步只写一小条", async () => {
   const { store, steps, browse } = await setup();
   const old = (line: string, at = Date.now()) => ({ at, day: "2026-12-25", host: "a.example", line });
   const keep = ["11:23 在 a.example 的「收货地址」填「人民路 8 号」", "11:23 在 a.example 点「忘记密码」 → a.example/reset"];
   store[BROWSE_LOG_KEY] = { events: ["身份证号", "动态口令", "Security code", "Social security number", "护照号码"].map(label => old(`11:23 在 a.example 的「${label}」填「884213」`)).concat(keep.map(line => old(line)), old("很久以前", Date.now() - 15 * 24 * 60 * 60_000)), since: 3, lastAt: 0, askedAt: 7 };
   installed();
   await browse(0);
-  assert.deepEqual((await steps.all()).map(event => event.line), [...keep, "很久以前"]);
+  assert.deepEqual((await steps.all()).map(event => event.line), keep);
   assert.equal(JSON.stringify(store[BROWSE_LOG_KEY]), JSON.stringify({ since: 3, lastAt: 0, askedAt: 7 }));
 
   await browse(2);

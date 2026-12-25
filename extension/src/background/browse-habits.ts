@@ -17,7 +17,7 @@ const PANEL_SETTLE_MS = 2_000;
 
 const KEEP_MS = BROWSE_DAY_LIMIT * 24 * 60 * 60_000;
 
-type Pace = { since: number; lastAt: number; askedAt: number; trimmed?: string };
+type Pace = { since: number; lastAt: number; askedAt: number };
 
 function line(step: BrowseStep, url: URL, at: number): string {
   const d = new Date(at);
@@ -44,8 +44,8 @@ export function installBrowseHabits(deps: Deps, steps: typeof browseLogStore = b
       const stored: unknown = (await chrome.storage.local.get(BROWSE_LOG_KEY))[BROWSE_LOG_KEY];
       const meta = stored && typeof stored === 'object' ? stored as Partial<Pace> : {};
       const earlier = readBrowseEvents(stored);
-      if (earlier.length) await steps.add(earlier);
-      const log: Pace = { since: typeof meta.since === 'number' ? meta.since : 0, lastAt: typeof meta.lastAt === 'number' ? meta.lastAt : 0, askedAt: typeof meta.askedAt === 'number' ? meta.askedAt : 0, trimmed: meta.trimmed };
+      if (earlier.length) await steps.add(earlier, Date.now() - KEEP_MS, MAX_EVENTS);
+      const log: Pace = { since: typeof meta.since === 'number' ? meta.since : 0, lastAt: typeof meta.lastAt === 'number' ? meta.lastAt : 0, askedAt: typeof meta.askedAt === 'number' ? meta.askedAt : 0 };
       const out = await fn(log);
       await chrome.storage.local.set({ [BROWSE_LOG_KEY]: log });
 
@@ -111,10 +111,7 @@ export function installBrowseHabits(deps: Deps, steps: typeof browseLogStore = b
     const at = Date.now();
 
     await withLog(async log => {
-      const day = localDay(at);
-      await steps.add([{ at, day, host: url.hostname, line: line(step, url, at) }]);
-
-      if (log.trimmed !== day) { await steps.trim(at - KEEP_MS, MAX_EVENTS); log.trimmed = day; }
+      await steps.add([{ at, day: localDay(at), host: url.hostname, line: line(step, url, at) }], at - KEEP_MS, MAX_EVENTS);
       log.since += 1;
       await induce(log);
     });
