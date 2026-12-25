@@ -3,7 +3,6 @@ import {
   isFormat2MemoryEntry,
   isMemoryEntry,
   isMemoryScope,
-  isMemoryValidity,
   MEMORY_FORMAT_VERSION,
   MEMORY_QUOTE_MAX,
   memoryHostOfUrl,
@@ -11,15 +10,12 @@ import {
   normalizeMemoryHostname,
   upgradeMemoryEntry,
   usableOnHost,
-  validLocalDate,
   validMemoryId,
   validMemoryText,
   validMemoryVersion,
   withNotOnHost,
   type MemoryEntry,
-  type MemoryKind,
   type MemoryScope,
-  type MemoryValidity,
 } from "../../shared/memory.js";
 import { isRelevantExperience, isRelevantMemory } from "./memory-relevance.js";
 import { extractInterestTopic, normalizeTriggerKey, reconcileSavedOpenQuote } from "./saved-opens.js";
@@ -132,48 +128,6 @@ export class MemoryStore {
 
       return cloneEntries([next]);
     }, guard);
-  }
-
-  async create(input: { text: string; scope: MemoryScope; sourceConversationId: string; guard?: () => boolean; kind?: MemoryKind; validity?: MemoryValidity; date?: string; sourceQuote?: string }): Promise<MemoryEntry> {
-    assertCreateInput(input);
-
-    if (input.validity !== undefined && !isMemoryValidity(input.validity)) throw new Error("Memory validity is invalid");
-
-    if (input.date !== undefined && !validLocalDate(input.date)) throw new Error("Memory date is invalid");
-
-    if (input.sourceQuote !== undefined && (typeof input.sourceQuote !== "string" || !input.sourceQuote || input.sourceQuote.length > MEMORY_QUOTE_MAX)) throw new Error("Memory quote is invalid");
-
-    return this.withWriteLock(async (entries) => {
-      if (input.guard && !input.guard()) throw new Error("Memory save is no longer authorized");
-      const now = Date.now();
-      const id = randomUUID();
-
-      const entry: MemoryEntry = {
-        id,
-        factId: id,
-        version: 1,
-        text: input.text.trim(),
-        scope: cloneScope(input.scope),
-        sourceConversationId: input.sourceConversationId,
-        createdAt: now,
-        updatedAt: now,
-        kind: input.kind ?? "profile",
-        useCount: 0,
-        status: "active",
-        formatVersion: MEMORY_FORMAT_VERSION,
-      };
-
-      if (input.validity) entry.validity = { ...input.validity };
-
-      if (input.date) entry.date = input.date;
-
-      if (input.sourceQuote) entry.sourceQuote = input.sourceQuote;
-      entries.push(entry);
-
-      if (input.guard && !input.guard()) throw new Error("Memory save is no longer authorized");
-
-      return entry;
-    }, input.guard);
   }
 
   async saveInterest(input: { topic: string; sourceQuote: string; sourceConversationId: string; guard: () => boolean }): Promise<{ status: "saved" | "already" | "forgotten"; entry: MemoryEntry | null }> {

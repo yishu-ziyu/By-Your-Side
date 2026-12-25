@@ -104,8 +104,9 @@ test('回答还在生成时停声：它发起的工具回来后不续答', async
 test('已请求回答、还没开始时停声：迟到的那次被取消且不出声，之后的任务通知照常念', async t => {
   const sim = setup(t);
 
-  sim.connection.handle({ type: 'text', text: '讲个笑话' });
-  assert.deepEqual(sim.sentSince(0).slice(-2), ['item:message', 'response.create']);
+  askAndReply(sim, true);
+  await sim.finishRead({ ok: true, title: '订单', text: '已付款' });
+  assert.deepEqual(sim.sentSince(0).slice(-2), ['item:function_call_output', 'response.create']);
   sim.connection.handle({ type: 'stop_speech' });
   const stopped = sim.providerCount();
 

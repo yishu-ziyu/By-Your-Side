@@ -39,7 +39,7 @@ function createManagerHarness(initial: ConversationSummary[] = []) {
         ...idleSession,
         abort: () => { streaming.set(id, false); held.set(id, false); },
         settleAnswerGate: () => {},
-        classifyVoiceInput: async (text: string) => ({ steps: [{ action: "start", target: null, text }] }),
+        prepareVoiceTurn: async ({ text }: { text: string }) => ({ replyText: null, protocol: "plan", plan: { steps: [{ action: "start", target: null, text }] } }),
         startTask: () => {
           streaming.set(id, true);
           emit({ type: "status", state: "running" });
@@ -154,7 +154,7 @@ test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，�
   thirdBoot.dispose();
 });
 
-test("Track B-1c: conversation_create 显式命名「新会话」与 renameConversation 均置 isUntitled:false", async () => {
+test("Track B-1c: conversation_create 显式命名「新会话」置 isUntitled:false", async () => {
   const harness = createManagerHarness();
   const manager = harness.makeManager();
   await manager.ensureDefault();
@@ -167,10 +167,6 @@ test("Track B-1c: conversation_create 显式命名「新会话」与 renameConve
   await manager.handleMessage({ type: "user_message", conversationId: explicit.id, text: "不应覆盖显式标题" });
   assert.equal(manager.list().find((item) => item.id === explicit.id)?.title, "新会话");
 
-  manager.renameConversation("default", "新会话");
-  assert.equal(manager.list().find((item) => item.id === "default")?.isUntitled, false);
-  await manager.handleMessage({ type: "user_message", conversationId: "default", text: "不应覆盖手动重命名" });
-  assert.equal(manager.list().find((item) => item.id === "default")?.title, "新会话");
   manager.dispose();
 });
 
@@ -294,7 +290,7 @@ test("Track B-3b: TaskQueue.restore 优先按 receipt.separatePhase 恢复，不
 
 test("Track B-4: MemoryRuntime.selectContext 无并发写入时只读一次 store.list()，有 forget 并发写入时拦截幽灵", async () => {
   const store = new MemoryStore(memoryDocument());
-  const entry = await store.create({ text: "用户的默认城市是上海", scope: { kind: "all" }, sourceConversationId: "prev" });
+  const entry = (await store.applyDecision({ action: "save", text: "用户的默认城市是上海", evidence: "用户的默认城市是上海", scope: { kind: "all" }, targets: [], taskRequested: false, about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false } }, "用户的默认城市是上海", "prev", () => true))[0]!;
   let listCalls = 0;
   const origList = store.list.bind(store);
   store.list = async () => { listCalls += 1; return origList(); };
