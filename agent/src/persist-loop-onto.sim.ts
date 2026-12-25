@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model, type Models } from "@earendil-works/pi-ai";
@@ -18,41 +15,7 @@ import { SessionLog } from "./session-log.js";
 import { siteHintFor } from "./site-hints.js";
 import { typedValuesOf } from "./site-notes.js";
 import { createBrowserTools } from "./tools.js";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const { build } = createRequire(path.join(root, "extension/package.json"))("esbuild") as {
-  build: (options: Record<string, unknown>) => Promise<{ outputFiles: Array<{ text: string }> }>;
-};
-
-async function loadBundledModule<T>(entryRel: string): Promise<T> {
-  const pi = path.join(root, "node_modules/@earendil-works");
-  const shims = path.join(root, "extension/src/inproc/shims");
-  const out = await build({
-    absWorkingDir: path.join(root, "extension"),
-    entryPoints: [path.join(root, entryRel)],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "browser",
-    target: "chrome120",
-    define: { "process.env": "{}" },
-    alias: {
-      "@earendil-works/pi-ai": path.join(pi, "pi-ai/dist"),
-      "@earendil-works/pi-agent-core": path.join(pi, "pi-agent-core/dist"),
-      ws: path.join(shims, "ws.ts"),
-      "node:crypto": path.join(shims, "node-crypto.ts"),
-      "node:fs": path.join(shims, "node-fs.ts"),
-      "node:fs/promises": path.join(shims, "node-fs.ts"),
-      fs: path.join(shims, "node-fs.ts"),
-      "fs/promises": path.join(shims, "node-fs.ts"),
-      "node:path": path.join(shims, "node-path.ts"),
-      "node:os": path.join(shims, "node-os.ts"),
-      "node:http": path.join(shims, "node-http.ts"),
-    },
-  });
-  const encoded = Buffer.from(out.outputFiles[0]!.text, "utf8").toString("base64");
-  return import(`data:text/javascript;base64,${encoded}`) as Promise<T>;
-}
+import { loadBundled } from "../../scripts/checks/bundled.js";
 
 const model: Model<Api> = {
   id: "fixture-model",
@@ -93,7 +56,7 @@ const openLog = () => {
 };
 
 test("B1: replaceHistory 同步裁剪 SessionLog 消息分支且保留 custom 账本", async () => {
-  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const store = openLog();
   const opened = await PiSessionPersistence.open(store.open());
   await opened.persistence.appendCustomEntry("sideagent-task-results-v1", { marker: "keep-me" });
@@ -131,7 +94,7 @@ test("B1: replaceHistory 同步裁剪 SessionLog 消息分支且保留 custom �
 });
 
 test("B1: replaceHistory 优先按消息 timestamp 锚点定位，不误用 fromEnd 截错重复文本", async () => {
-  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const storage = new MemoryStorage();
   const loop = await DurableAgentLoop.open({
     models: makeModels(),
@@ -213,7 +176,7 @@ test("B1: pi-session-idb 停止写入假 POSIX 目录记录，且仍能读取已
       },
     },
   });
-  const { openPiSession } = await loadBundledModule<{ openPiSession: (id: string) => Promise<SessionLog> }>(
+  const { openPiSession } = await loadBundled<{ openPiSession: (id: string) => Promise<SessionLog> }>(
     "extension/src/inproc/pi-session-idb.ts",
   );
   await openPiSession("new-conv-no-dirs");
@@ -236,7 +199,7 @@ test("B1: pi-session-idb 停止写入假 POSIX 目录记录，且仍能读取已
 });
 
 test("B1: PanelHistory.historyBoundary 携带首条保留轮次的 timestamp 锚点", async () => {
-  const { PanelHistory } = await loadBundledModule<{
+  const { PanelHistory } = await loadBundled<{
     PanelHistory: new () => {
       record: (item: unknown) => { seq: number; occurredAt: number };
       deleteEntries: (seqs: number[]) => number[];
@@ -255,7 +218,7 @@ test("B1: PanelHistory.historyBoundary 携带首条保留轮次的 timestamp 锚
 });
 
 test("B2: sendCustomMessage 经 DurableAgentLoop 落盘重启后保留 role=custom 与 customType 且不重复", async () => {
-  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const backing = new MemoryStorage();
   const storage = new Proxy(backing, {
     get(target, prop, receiver) {
@@ -306,7 +269,7 @@ type SessionCtor = new (
 };
 
 test("B2: importReading 对旧版落盘为 role=user 的阅读记录也能双重去重", async () => {
-  const { BrowserAgentSession } = await loadBundledModule<{ BrowserAgentSession: SessionCtor }>("agent/src/session.ts");
+  const { BrowserAgentSession } = await loadBundled<{ BrowserAgentSession: SessionCtor }>("agent/src/session.ts");
   const transcript = {
     threadId: "t1",
     source: {
@@ -354,7 +317,7 @@ test("B2: importReading 对旧版落盘为 role=user 的阅读记录也能双重
 });
 
 test("B2: promptHandbackAfterStop 追加 @ 标签页文本后仍按锚点核销 pendingCorrections", async () => {
-  const { BrowserAgentSession } = await loadBundledModule<{ BrowserAgentSession: SessionCtor }>("agent/src/session.ts");
+  const { BrowserAgentSession } = await loadBundled<{ BrowserAgentSession: SessionCtor }>("agent/src/session.ts");
   let listener: ((event: unknown) => void) | null = null;
   let prompted = "";
   const fakeLoop = {
@@ -552,7 +515,7 @@ test("III-4: read_attachment 分片偏移索引在 offset=0 命中首片且解�
 });
 
 test("pi-durable 1.10: observeConversation 完整发出流式增量、工具参数与进度、多轮切换和中止标记", async () => {
-  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const { Type } = await import("typebox");
   let callIndex = 0;
   const seenContexts: unknown[] = [];
@@ -690,7 +653,7 @@ test("pi-durable 1.10: observeConversation 完整发出流式增量、工具参�
 });
 
 test("一次回复里的几个动作：有改动网页的就按先后做，只是查看的一起做；中途停下，后面的不再做", async () => {
-  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const { Type } = await import("typebox");
   const log: string[] = [];
   let round: string[] = [], onStart = (_name: string): void => {};

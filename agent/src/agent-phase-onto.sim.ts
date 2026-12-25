@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,41 +14,9 @@ import { GUIDE_STOPPED_TEXT, ToolRpc, guideResultForModel } from "./rpc.js";
 import { unsavedFieldsSeenInMessages } from "./run-messages.js";
 import { RepeatedToolFailurePolicy } from "./tool-failure-policy.js";
 import { createBrowserTools } from "./tools.js";
+import { loadBundled } from "../../scripts/checks/bundled.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const { build } = createRequire(path.join(root, "extension/package.json"))("esbuild") as {
-  build: (options: Record<string, unknown>) => Promise<{ outputFiles: Array<{ text: string }> }>;
-};
-
-async function loadBundledModule<T>(entryRel: string): Promise<T> {
-  const pi = path.join(root, "node_modules/@earendil-works");
-  const shims = path.join(root, "extension/src/inproc/shims");
-  const out = await build({
-    absWorkingDir: path.join(root, "extension"),
-    entryPoints: [path.join(root, entryRel)],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "browser",
-    target: "chrome120",
-    define: { "process.env": "{}" },
-    alias: {
-      "@earendil-works/pi-ai": path.join(pi, "pi-ai/dist"),
-      "@earendil-works/pi-agent-core": path.join(pi, "pi-agent-core/dist"),
-      ws: path.join(shims, "ws.ts"),
-      "node:crypto": path.join(shims, "node-crypto.ts"),
-      "node:fs": path.join(shims, "node-fs.ts"),
-      "node:fs/promises": path.join(shims, "node-fs.ts"),
-      fs: path.join(shims, "node-fs.ts"),
-      "fs/promises": path.join(shims, "node-fs.ts"),
-      "node:path": path.join(shims, "node-path.ts"),
-      "node:os": path.join(shims, "node-os.ts"),
-      "node:http": path.join(shims, "node-http.ts"),
-    },
-  });
-  const encoded = Buffer.from(out.outputFiles[0]!.text, "utf8").toString("base64");
-  return import(`data:text/javascript;base64,${encoded}`) as Promise<T>;
-}
 
 const model: Model<Api> = {
   id: "fixture-model",
@@ -148,7 +115,7 @@ function captureExtension(factory: ReturnType<ExploreLadderPolicy["extension"]> 
 }
 
 test("IV-3a: BrowserAgentSession uses explicit RunPhase union without mutating wire tools", async () => {
-  const mod = await loadBundledModule<SessionModule>("agent/src/session.ts");
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
   const tools = [{ name: "click" }, { name: "snapshot" }];
   const session = new mod.BrowserAgentSession(makeFakeLoop([], tools), null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
 
@@ -178,7 +145,7 @@ test("IV-3a: BrowserAgentSession uses explicit RunPhase union without mutating w
 });
 
 test("IV-3b: HostDirectCall registry rejects spoofed display- prefixes and allows registered calls", async () => {
-  const mod = await loadBundledModule<SessionModule>("agent/src/session.ts");
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
   assert.equal(typeof mod.createHostDirectCall, "function");
   assert.equal(typeof mod.isHostDirectCallId, "function");
 
@@ -274,7 +241,7 @@ test("V-3: declarative abortable user-wait tool capability replaces hardcoded gu
 });
 
 test("III-3: structured unsavedFieldsAlerted avoids JSON.stringify and ignores assistant/user echoes", async () => {
-  const mod = await loadBundledModule<SessionModule>("agent/src/session.ts");
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
   assert.equal(unsavedFieldsSeenInMessages([
     { role: "user", content: "save it" },
     { role: "assistant", content: [{ type: "text", text: `Note: ${UNSAVED_FIELDS_ALERT}` }] },
@@ -312,7 +279,7 @@ test("III-3: structured unsavedFieldsAlerted avoids JSON.stringify and ignores a
 });
 
 test("III-4: observation SHA-256 digest tracking hydrates once on cold restore and resets on replaceHistory", async () => {
-  const mod = await loadBundledModule<SessionModule>("agent/src/session.ts");
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
   const context = { tabId: 7, url: "https://example.com/a", title: "Alpha" };
   const messages: Array<{ role: string; content: string }> = [];
   const fakeLoop = makeFakeLoop(messages);
@@ -482,7 +449,7 @@ test("IV-4b: policies prefer structured event.details and tools emit structured 
 });
 
 test("II-6: resolveVoicePlanTargets routes identically titled conversations by explicit targetConversationId", async () => {
-  const mod = await loadBundledModule<ConversationManagerModule>("agent/src/conversation-manager.ts");
+  const mod = await loadBundled<ConversationManagerModule>("agent/src/conversation-manager.ts");
   const resolve = mod.ConversationManager.prototype.resolveVoicePlanTargets.bind(Object.create(mod.ConversationManager.prototype));
   const catalog = [
     { id: "conv-1", title: "调研", state: "running", goal: "A", runId: "r1" },
