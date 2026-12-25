@@ -1,3 +1,4 @@
+import { FRAME_CLICK_REFUSED } from "../../../../shared/control.js";
 import { AIM_JS, STILL_AIMED_JS, type AimedRect } from "../../shared/aim.js";
 import { recordCircled } from "../located-names.js";
 import { activeTargetTabs } from "../target-window.js";
@@ -1031,7 +1032,7 @@ async function pageNamesOfClickTarget(
     if (point) atPoint = await sendNamesAt(tabId, point[0], point[1]);
   } catch {  }
 
-  if (atPoint.unverified) throw notExecuted(new Error("无法核对内嵌页面中的操作目标，未点击；请由用户自己操作。"));
+  if (atPoint.unverified) throw notExecuted(new Error(FRAME_CLICK_REFUSED));
   return { plate: target ? fromTarget.plate : atPoint.plate, buttons: [...(fromTarget.buttons ?? []), ...(atPoint.buttons ?? [])], frame: atPoint.frame };
 }
 
@@ -1783,7 +1784,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
 
     try {
       const finalNames = x !== point[0] || y !== point[1] ? await sendNamesAt(tabId, x, y).catch(() => ({ buttons: [] as string[] })) : { buttons: [] as string[] };
-      if ("unverified" in finalNames && finalNames.unverified) throw notExecuted(new Error("无法核对内嵌页面中的操作目标，未点击；请由用户自己操作。"));
+      if ("unverified" in finalNames && finalNames.unverified) throw notExecuted(new Error(FRAME_CLICK_REFUSED));
       const finalButtons = finalNames.buttons;
       const finalPay = finalButtons.find(isPayLabel);
 

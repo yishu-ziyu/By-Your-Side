@@ -17,6 +17,9 @@ type ControlOwner = "agent" | "user";
 
 export const USER_BLOCKED_ERROR = "页面现在归你，操作未执行";
 
+export const UNVERIFIED_FRAME_TARGET = "无法核对内嵌页面中的操作目标";
+export const FRAME_CLICK_REFUSED = `${UNVERIFIED_FRAME_TARGET}，未点击；请由用户自己操作。`;
+
 export const FOREIGN_TAB_ERROR = "该页正在由其他会话使用";
 export const HELD_BY_OTHER_TASK_ERROR = "这一页已交给用户，另一个任务正暂停等用户交还，操作未执行";
 
