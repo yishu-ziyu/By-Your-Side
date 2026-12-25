@@ -6,7 +6,6 @@ import { providerModelIcon } from "../shared/provider-icon.js";
 const LEVEL: Record<string, string> = { off: "关", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "更高", max: "最高" };
 
 const KEY = "sideagent.thinkingLevels";
-const LEGACY_KEY = "sideagent.thinkingDeep";
 
 export function readEffortChoices(raw: string | null): Record<string, ThinkingLevel> {
   try {
@@ -176,11 +175,8 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
 
   let chosen: Record<string, ThinkingLevel> = {};
   let actual: ThinkingInfo | null = null;
-  let legacy: boolean | undefined;
   try {
     chosen = readEffortChoices(localStorage.getItem(KEY));
-    const previous = localStorage.getItem(LEGACY_KEY);
-    if (previous !== null) legacy = previous === '1';
   } catch {  }
   const saveChoices = () => { try { localStorage.setItem(KEY,JSON.stringify(chosen)); } catch {  } };
 
@@ -662,16 +658,6 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
         }
         return option;
       });
-      if (legacy !== undefined && models.length) {
-        for (const option of models) if (option.thinking && !chosen[option.id]) {
-          const levels = option.thinking.levels;
-          const ceiling = legacy ? 'high' : 'low';
-          const order = Object.keys(LEVEL);
-          chosen[option.id] = levels.filter(level => order.indexOf(level) <= order.indexOf(ceiling)).at(-1) ?? levels[0]!;
-        }
-        legacy = undefined; saveChoices();
-        try { localStorage.removeItem(LEGACY_KEY); } catch {  }
-      }
       repaint();
 
       if (renamed) paintChip("name");

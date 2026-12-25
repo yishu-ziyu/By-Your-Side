@@ -34,7 +34,7 @@ import { pluginOn, watchPlugins } from "./plugins.js";
 import { installReading } from "./reading.js";
 import { installPagePoint } from "./page-point.js";
 import type { ReadingRecord } from "../shared/reading-state.js";
-import type { AgentRunState, ClientMessage, HostFeatures, ModelOption, PageContext, ServerMessage, TeamFrozenMember, TeamMemberPhase, TeamMemberView, ToolName } from "../../../shared/protocol.js";
+import type { AgentRunState, ClientMessage, ModelOption, PageContext, ServerMessage, TeamFrozenMember, TeamMemberPhase, TeamMemberView, ToolName } from "../../../shared/protocol.js";
 import { isPttPageMessage, PTT_LEVEL, PTT_TARGET, PTT_WARM, READING_VOICE, type ReadingVoiceMessage, type PttCapsuleAction, type PttCommand, type PttLevelMessage, type PttPageMessage, type PttReply } from "../shared/ptt.js";
 import { installPttCapsule } from "./ptt-capsule.js";
 import { readVoiceDictationKey } from "../shared/dictation-config.js";
@@ -1584,7 +1584,7 @@ function dispose(): void {
 }
 
 let lastConn: { state: ConnState; detail?: string } = { state: "connecting" };
-let lastHelloOk: { version: number; model?: string; models?: ModelOption[]; features?: HostFeatures } | null = null;
+let lastHelloOk: { version: number; model?: string; models?: ModelOption[] } | null = null;
 let lastStatus: AgentRunState = "idle";
 const statusBySession = new Map<string, AgentRunState>();
 const executionEpochs=new Map<string,number>();
@@ -2170,7 +2170,7 @@ return;}
 return;}
 
     if (msg.type === "hello_ok") {
-      lastHelloOk = { version: msg.version, model: conversationId === "default" ? msg.model : lastModelInfo?.model, models: msg.models, features: msg.features };
+      lastHelloOk = { version: msg.version, model: conversationId === "default" ? msg.model : lastModelInfo?.model, models: msg.models };
 
       if (msg.models && conversationId === "default" && !lastModelInfo) lastModelInfo = { type: "model_info", model: msg.model, models: msg.models };
     } else if (msg.type === "model_info") {
@@ -3424,7 +3424,6 @@ function syncPanel(rawPort: chrome.runtime.Port, afterSeq?: number) {
 
           if (lastHelloOk.models) helloReplay.models = lastHelloOk.models;
 
-          if (lastHelloOk.features) helloReplay.features = lastHelloOk.features;
           port.postMessage({ kind: "server", msg: helloReplay } satisfies BgToPanel);
 
           if (lastModelInfo) {

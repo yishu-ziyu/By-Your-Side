@@ -30,11 +30,10 @@ import { handoffChoices } from "../../../shared/handoff-choice.js";
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortcutLabel, shouldSendOnKeydown, type SendShortcut } from "../../../shared/send-shortcut.js";
 import { TASK_TEXT_MAX, type TaskReceipt, type TaskActionRequest } from "../../../shared/task-actions.js";
 import DOMPurify from "dompurify";
-import { createElement as icon, ArrowUp, Square, Hand, Check, CircleAlert, Ellipsis, SquarePen, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
+import { createElement as icon, ArrowUp, Square, Ellipsis, SquarePen, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
 import { Camera, MousePointer2, Paperclip, Plus } from "lucide";
 import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search, Trash2 } from "lucide";
 import {
-  StepChain,
   clip as clipTitle,
   describeTool,
   actionCardLabel,
@@ -81,7 +80,7 @@ import { isWriteTool } from "../../../shared/effect-policy.js";
 import { resultCardCopy } from "./selectors.js";
 import { mountConversationMenu } from "./conversation-menu.js";
 import { liveStatus, runMetaLine, STEER_OTHER_WAY } from "../../../shared/run-status.js";
-import { TaskBar, hostOf, stateHeadline } from "./task-bar.js";
+import { TaskBar, hostOf } from "./task-bar.js";
 import { mountComposerGlide } from "./composer-glide.js";
 import type { TaskView } from "../../../shared/task-view.js";
 import { plainStep } from "../../../shared/user-facing.js";
@@ -367,11 +366,6 @@ app.innerHTML = `
   </div>
   <div id="open-threads-slot"></div>
 `;
-
-function applyHostFeatures(features: { memory: boolean } | undefined): void {
-  const memory = features?.memory ?? true;
-  document.getElementById("memory-open")!.hidden = !memory;
-}
 
 const headerMore = document.getElementById("header-more") as HTMLButtonElement;
 
@@ -1687,13 +1681,10 @@ let runStartAt = 0;
 interface RunHost {
   sendDeclined?: boolean;
   doneMarkShown?: boolean;
-  orbMark: HTMLSpanElement;
   orbActivity: RunOrbActivity;
   root: HTMLDetailsElement;
   body: HTMLElement;
-  chainEl: HTMLElement;
   timeEl: HTMLElement;
-  chain: StepChain;
   start: number;
   titleEl: HTMLElement;
   orb: OrbHandle;
@@ -1703,7 +1694,6 @@ interface RunHost {
   changedPage: boolean;
   titleAt: number;
   titleTimer: number;
-  actIcon: HTMLElement;
   trail: HTMLElement;
   metaEl: HTMLElement;
   checkNote: string | null;
@@ -1755,14 +1745,12 @@ function paintAction(el: HTMLElement, text: string): void {
   el.replaceChildren(v, " ", o);
 }
 
-function setRunTitle(run: RunHost, text: string, now = false, kind?: IconKind): void {
+function setRunTitle(run: RunHost, text: string, now = false): void {
   clearTimeout(run.titleTimer);
   const wait = now || isApplyingHistory() ? 0 : run.titleAt + RUN_TITLE_HOLD_MS - Date.now();
 
   const paint = () => {
     paintAction(run.titleEl, text);
-
-    if (kind) setActionIcon(run.actIcon, kind);
     run.titleAt = Date.now();
     run.titleTimer = 0;
   };
@@ -2421,12 +2409,6 @@ function renderSeparateAsk(receipt: TaskReceipt): void {
   if (previous) previous.replaceWith(root);
   else messagesEl.append(root);
   receiptMessages.set(key, root);
-  let note = lastUserBubbleFor(receipt.text, receipt.requestId)?.nextElementSibling;
-  if (note?.matches(".ctx-chips")) note = note.nextElementSibling;
-  if (note instanceof HTMLElement && note.matches(".steer-received")) {
-    const label = note.querySelector(".steer-received-label");
-    if (label) label.textContent = receipt.action !== 'start' ? '已按对应任务处理' : receipt.status === "applied" ? "已收到 · 并回上一件处理" : "另开一件 · 不打断当前任务";
-  }
 }
 
 function ctxChip(glyph: HTMLElement, label: string, title: string): HTMLElement {
@@ -2556,11 +2538,6 @@ function renderMemoryEvent(ev: Extract<AgentUiEvent, { kind: "memory" }>): void 
   refreshMemoryIfStale(ev.rev);
 }
 
-function renderSiteNotesReceipt(_event: Extract<AgentUiEvent, { kind: "site_notes" }>): void {
-  if (!isReplayingHistory()) markMemoryUpdates(true);
-  if (!memoryDrawer.hidden && siteNoteManagement.open) requestSiteNotes();
-}
-
 function awaitingFirstStep(): boolean {
   const last = [...messagesEl.children].reverse().find((e) => e.matches(".msg.user, .msg.assistant, details.run-steps"));
 
@@ -2573,19 +2550,9 @@ function ensureRun(): NonNullable<typeof currentRun> {
   root.className = "run-steps";
   root.dataset.phase = "thinking";
   const summary = document.createElement("summary");
-  const iconBox = document.createElement("span");
-  iconBox.className = "run-icon";
   const orb = createOrb("thinking", ORB_BOX_STATUS, true);
 
   if (!isApplyingHistory()) orb.setRunning(true);
-  const orbMark = document.createElement("span");
-  orbMark.className = "run-orb-mark";
-  orbMark.hidden = true;
-  orbMark.setAttribute("role", "img");
-  iconBox.append(orbMark);
-  const actIcon = document.createElement("span");
-  actIcon.className = "run-act-icon";
-  setActionIcon(actIcon, "think");
   const beat = document.createElement("span");
   beat.className = "run-beat";
   beat.setAttribute("aria-hidden", "true");
@@ -2593,8 +2560,6 @@ function ensureRun(): NonNullable<typeof currentRun> {
   const title = document.createElement("span");
   title.className = "run-title";
   paintAction(title, "正在：思考");
-  const chainEl = document.createElement("span");
-  chainEl.className = "run-chain";
   const timeEl = document.createElement("span");
   timeEl.className = "run-time";
   const chevron = document.createElement("span");
@@ -2603,7 +2568,7 @@ function ensureRun(): NonNullable<typeof currentRun> {
   const meta = document.createElement("span");
   meta.className = "run-meta";
   meta.hidden = true;
-  summary.append(iconBox, actIcon, beat, title, chainEl, timeEl, chevron, meta);
+  summary.append(beat, title, timeEl, chevron, meta);
   const body = document.createElement("div");
   body.className = "run-body";
   runBodyPinned = true;
@@ -2629,9 +2594,7 @@ function ensureRun(): NonNullable<typeof currentRun> {
   currentRun = {
     root,
     body,
-    chainEl,
     timeEl,
-    chain: new StepChain(),
     start,
     titleEl: title,
     orb,
@@ -2639,11 +2602,9 @@ function ensureRun(): NonNullable<typeof currentRun> {
     lastToolShort: null,
     chipGroup: null,
     orbActivity: new RunOrbActivity(),
-    orbMark,
     changedPage: false,
     titleAt: 0,
     titleTimer: 0,
-    actIcon,
     trail,
     metaEl: meta,
     checkNote: null,
@@ -2732,7 +2693,7 @@ function refreshLiveStatus(run: RunHost): string {
   const status = liveStatus({ step: plainStep(step), from, now: Date.now() });
   if (!status) return "";
   const shown = run.titleEl.textContent ?? "";
-  if (shown !== status.title && (shown === "" || shown.startsWith("正在：") || shown === "仍在处理")) setRunTitle(run, status.title, true, Number.isFinite(run.thinkFrom) ? "think" : undefined);
+  if (shown !== status.title && (shown === "" || shown.startsWith("正在：") || shown === "仍在处理")) setRunTitle(run, status.title, true); // WHY: hardcode-ok 比的是侧栏自己写的标题，不是用户原句
   return status.time;
 }
 
@@ -2938,35 +2899,14 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
     }
 }
 
-function addChainStep(label: string): void {
-  const run = ensureRun();
-  run.chain.push(label);
-  run.chainEl.textContent = run.chain.render();
-}
-
-const RUN_ORB_MARKS = {
-  user: { icon: Hand, label: "已暂停" },
-  completed: { icon: Check, label: "本轮结束" },
-  failed: { icon: CircleAlert, label: "出错" },
-  stopped: { icon: Square, label: "已中止" },
-} as const;
+const RUN_ENDINGS = { user: "已暂停", completed: "本轮结束", failed: "出错", stopped: "已中止" } as const;
 
 function syncRunOrb(run: RunHost): void {
   const state = run.orbActivity.state(panelActivity.userHasPage);
   run.root.dataset.phase = state;
-  const mark = state in RUN_ORB_MARKS ? RUN_ORB_MARKS[state as keyof typeof RUN_ORB_MARKS] : null;
-  run.orbMark.hidden = !mark;
+  const ending = state in RUN_ENDINGS ? RUN_ENDINGS[state as keyof typeof RUN_ENDINGS] : null;
 
-  if (mark && run.orbMark.dataset.state !== state) {
-    run.orbMark.dataset.state = state;
-    run.orbMark.setAttribute("aria-label", mark.label);
-    run.orbMark.title = mark.label;
-    const graphic = icon(mark.icon);
-    graphic.setAttribute("aria-hidden", "true");
-    run.orbMark.replaceChildren(graphic);
-  }
-
-  if (mark && state !== "completed" && !run.root.classList.contains("done") && run.titleEl.textContent !== mark.label) setRunTitle(run, mark.label, true);
+  if (ending && state !== "completed" && !run.root.classList.contains("done") && run.titleEl.textContent !== ending) setRunTitle(run, ending, true);
   const reading = run.readingTools.size > 0 && [...run.readingTools.values()].every(Boolean);
   run.orb.setState(state === "executing" && reading ? "reading" : state);
   run.orb.setRunning(!isApplyingHistory() && orbStateRuns(state));
@@ -3015,7 +2955,6 @@ function finishRun(): void {
   const done = Array.from(run.body.querySelectorAll<HTMLElement>(".chip:not(.prep):not(.note)"));
   const ended = outcome === "failed" || outcome === "stopped" ? outcome : "completed";
   const only = done.length === 1 && ended === "completed" ? done[0] : null;
-  setActionIcon(run.actIcon, only ? (only.dataset.kind as IconKind) : "many");
   clearTimeout(run.titleTimer);
 
   const failed = done.filter(chip => chip.classList.contains("error")).length;
@@ -3263,7 +3202,7 @@ function restoreSupersededAnswer(beforeNode: HTMLElement | null = null): void {
 
   if (currentRun?.checkNote) {
     currentRun.checkNote = null;
-    setRunTitle(currentRun, THINKING_TITLE, false, "think");
+    setRunTitle(currentRun, THINKING_TITLE);
     renderRunMeta(currentRun);
   }
 }
@@ -3771,7 +3710,7 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
   run.root.classList.remove("run-quieting");
   run.root.hidden = false;
   startLiveSeconds(run);
-  addChainStep(action.short);
+  ensureRun();
   run.lastToolShort = action.short;
 
   if (!run.chipGroup) run.chipGroup = buildChipGroup(run.body);
@@ -3787,7 +3726,7 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
   const kind: IconKind = prep ? "read" : actionKind(ev.name, ev.params);
 
   if (orbStateRuns(run.orbActivity.state(panelActivity.userHasPage))) {
-    setRunTitle(run, `正在：${actionCardLabel(ev.name, ev.params)}`, false, kind);
+    setRunTitle(run, `正在：${actionCardLabel(ev.name, ev.params)}`);
   }
 
   const expandable = ev.detail ?? null;
@@ -3866,7 +3805,7 @@ function onToolEnd(ev: { toolCallId: string; isError: boolean; pageTitle?: strin
   toolChips.delete(ev.toolCallId);
 
   if (run && run === currentRun && !toolChips.size && orbStateRuns(run.orbActivity.state(panelActivity.userHasPage))) {
-    setRunTitle(run, THINKING_TITLE, false, "think");
+    setRunTitle(run, THINKING_TITLE);
     openThink(run, eventTime());
   }
 
@@ -4055,9 +3994,6 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
     case "memory_ask":
       memoryInline.renderAsk(ev);
       break;
-    case "site_notes":
-      renderSiteNotesReceipt(ev);
-      break;
     case "experience_ask":
       experienceAsk.render(ev);
       break;
@@ -4127,7 +4063,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
           closeThink(run, eventTime());
           setRunTitle(run, "等你确认", true);
         } else {
-          setRunTitle(run, "正在：思考", true, "think");
+          setRunTitle(run, "正在：思考", true);
           openThink(run, eventTime());
         }
       }
@@ -4145,7 +4081,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
 
       if (!run) break;
       const waiting = ev.waiting && ev.guide;
-      setRunTitle(run, waiting ? `第 ${waiting.step} 步 · 等你操作` : THINKING_TITLE, true, waiting ? undefined : "think");
+      setRunTitle(run, waiting ? `第 ${waiting.step} 步 · 等你操作` : THINKING_TITLE, true);
       run.root.toggleAttribute("data-wait-user", !!waiting);
 
       if (waiting) closeThink(run, eventTime());
@@ -4184,7 +4120,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
 
       if (goalNote !== null) {
         const run = ensureRun();
-        setRunTitle(run, goalStep ? `还在做第 ${goalStep.at} 件（共 ${goalStep.of} 件）` : "还没做完，接着做", true, "think");
+        setRunTitle(run, goalStep ? `还在做第 ${goalStep.at} 件（共 ${goalStep.of} 件）` : "还没做完，接着做", true);
         run.checkNote = goalNote;
         renderRunMeta(run);
         goalNote = null;
@@ -4197,7 +4133,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       goalStep = ev.status === "continue" ? ev.step ?? null : null;
 
       resumeEntry.holdForCheck(ev.status === "checking");
-      if (ev.status === "checking" && currentRun) setRunTitle(currentRun, "正在对一遍还有没有没做的", true, "think");
+      if (ev.status === "checking" && currentRun) setRunTitle(currentRun, "正在对一遍还有没有没做的", true);
       const checked = currentRun ?? lastRun;
 
       if (checked) {
@@ -4529,79 +4465,13 @@ function renderStreamTaskCard(view: TaskView): void {
 
   if (!card) {
     card = document.createElement("section");
-    card.className = "ai-task-card expanded";
+    card.className = "ai-task-card";
     card.dataset.runId = view.runId;
-    card.innerHTML = `<button type="button" class="ai-task-trigger" aria-expanded="true">
-      <span class="trigger-top-row"><span class="target-scope"><span class="dot"></span><span class="task-site"></span></span>
-      <span class="trigger-right"><span class="task-status-badge"></span><span class="task-chevron" aria-hidden="true">⌄</span></span></span>
-      <span class="task-goal-line"></span></button>
-      <div class="ai-task-reveal"><div class="ai-task-content"><div class="task-items"></div><div class="sources-row"></div></div></div>
-      <div class="ai-task-footer"></div>`;
-    const trigger = card.querySelector<HTMLButtonElement>(".ai-task-trigger")!;
-    const reveal = card.querySelector<HTMLElement>(".ai-task-reveal")!;
-    const content = card.querySelector<HTMLElement>(".ai-task-content")!;
-    content.id = `task-content-${crypto.randomUUID()}`;
-    trigger.setAttribute("aria-controls", content.id);
-    trigger.onclick = () => {
-      const expanded = card!.classList.toggle("expanded");
-      trigger.setAttribute("aria-expanded", String(expanded));
-      reveal.inert = !expanded;
-    };
-
+    card.innerHTML = `<div class="ai-task-footer"></div>`;
     appendToMessages(card);
   }
 
   card.dataset.observedAt = String(view.observedAt);
-  card.querySelector(".task-goal-line")!.textContent = view.goal;
-  const items = new Map([...view.results, ...view.outstanding].map(item => [item.id, item]));
-  const done = [...items.values()].filter(item => item.status === "satisfied").length;
-  card.querySelector(".task-status-badge")!.textContent = `${stateHeadline(view.state, view.resumable)}${items.size ? ` (${done}/${items.size})` : ""}`;
-  const list = card.querySelector(".task-items")!;
-  list.replaceChildren();
-  const labels = { satisfied: "做完了", pending: "还没做", blocked: "没做成", unknown: "结果未知" };
-
-  for (const item of items.values()) {
-    const row = document.createElement("div");
-    row.className = `task-item ${item.status === "satisfied" ? "done" : "pending"}`;
-    const mark = document.createElement("span");
-    mark.className = "task-item-icon";
-    mark.textContent = item.status === "satisfied" ? "✓" : item.status === "pending" ? "○" : "!";
-    mark.setAttribute("aria-hidden", "true");
-    const title = document.createElement("span");
-    title.textContent = `${labels[item.status]} · ${plainStep(item.description)}`;
-    row.append(mark, title);
-    list.append(row);
-  }
-
-  for (const active of view.active) {
-    const row = document.createElement("div");
-    row.className = "task-item pending";
-    row.textContent = `正在执行 · ${plainStep(active.action)}`;
-    list.append(row);
-  }
-
-  if (!list.childElementCount) list.textContent = view.state === "running" ? "正在准备任务…" : "没有已记录的步骤。";
-  const sources = card.querySelector(".sources-row")!;
-  sources.replaceChildren();
-
-  for (const material of view.materials ?? []) {
-    const chip = document.createElement("span");
-    chip.className = "source-chip";
-    chip.textContent = material.label;
-    chip.title = "这些材料已发给助手。助手没有核对材料内容。";
-    sources.append(chip);
-  }
-
-  const site = card.querySelector(".task-site")!;
-  site.textContent = view.materials?.find(item => item.kind === "page")?.label ?? "当前任务";
-
-  if (view.page) {
-    const observedAt = view.observedAt;
-    void resolveTabPage(view.page.tabId).then(page => {
-      if (page?.url && card!.isConnected && Number(card!.dataset.observedAt) === observedAt) site.textContent = hostOf(page.url);
-    });
-  }
-
   (planResumeHost(view.runId) ?? card.querySelector(".ai-task-footer")!).append(resumeRoot);
 }
 
@@ -4801,7 +4671,6 @@ function handleServerMessage(raw: string): void {
   switch (msg.type) {
     case "hello_ok":
       setStatus("on", "已连接");
-      applyHostFeatures(msg.features);
       modelMenu.update(msg.model, msg.models ?? []);
       noteModelInfo(msg.model, msg.models);
       noteModelPresence(msg.model, msg.models);

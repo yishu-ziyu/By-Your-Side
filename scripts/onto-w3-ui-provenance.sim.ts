@@ -289,7 +289,6 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
   assert.ok(source.includes("resolveUserEntryRequestId(entry.item, entry.item.text, restoring)"));
   assert.ok(source.includes("if (entryRequestId) bubble.dataset.requestId = entryRequestId;"));
   assert.ok(source.includes("bindUserBubbleRequestId(ev.receipt.text, ev.receipt.requestId)"));
-  assert.ok(source.includes("lastUserBubbleFor(receipt.text, receipt.requestId)"));
   assert.ok(source.includes("queued.msg.request.requestId === unconfirmedSend.requestId"));
 });
 

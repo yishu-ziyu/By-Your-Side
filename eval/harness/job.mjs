@@ -28,7 +28,7 @@ const PANEL_PROBE = `(() => {
   const runs = [...document.querySelectorAll("details.run-steps")].map((d) => ({
     runId: d.dataset.runId ?? null,
     checking: d.querySelector(".run-check")?.textContent.includes("核对中") ?? false,
-    title: txt(d.querySelector(".run-title")), chain: txt(d.querySelector(".run-chain")), time: txt(d.querySelector(".run-time")),
+    title: txt(d.querySelector(".run-title")), time: txt(d.querySelector(".run-time")),
     chips: [...d.querySelectorAll(".chip")].map((c) => ({ label: txt(c.querySelector(".chip-label")) || txt(c), detail: txt(c.querySelector(".chip-detail")), cls: c.className })),
     thinking: [...d.querySelectorAll(".thinking")].map(txt).join("\\n").slice(0, 2000),
   }));
