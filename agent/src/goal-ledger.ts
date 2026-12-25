@@ -1,4 +1,3 @@
-import { FRAME_CLICK_REFUSED } from "../../shared/control.js";
 import type { AnswerSourceMap } from "../../shared/answer-source.js";
 import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js";
 import { answerMarkdown, splitAnswer } from "../../shared/answer-cards.js";
@@ -149,8 +148,6 @@ export class GoalLedger {
 
   recordFailure(runId: string | null, tool: string, isError: boolean, result: unknown): void {
     if (GOAL_CHECK_BOOKKEEPING_TOOLS.has(tool)) return;
-    // WHY: 只有刚被拦的动作能和紧接着的未完成说明对应；换过方法后，早先的拒绝不能阻止纠错。
-    this.forgetFailures(runId, FRAME_CLICK_REFUSED);
     const details = result && typeof result === "object" && "details" in result ? result.details : null;
     const readiness = details && typeof details === "object" && "readiness" in details ? details.readiness : null;
     const raw = isError ? firstFailureText(result) : readiness === "timeout" ? "page did not finish loading (document timeout)" : readiness === "error_page" ? "page did not open (Chrome error page)" : null;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { FRAME_CLICK_REFUSED, HELD_BY_OTHER_TASK_ERROR, UNVERIFIED_FRAME_TARGET } from "../../shared/control.js";
+import { HELD_BY_OTHER_TASK_ERROR } from "../../shared/control.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
 import { emailStepIsNext, gaveUpWithoutChange, type GoalVerdict } from "./goal-verdict.js";
 
@@ -24,7 +24,6 @@ type RunContext = {
   snapshot: TaskProgressSnapshot | null;
   goal: string;
   failed: readonly { tool: string; reason: string }[];
-  partialReply?: string;
   progress?: number;
   stoppedForNoProgress?: boolean;
 };
@@ -42,14 +41,6 @@ export function allowsGoalRepairTool(name: string, params: Record<string, unknow
   if (!command) return REPAIR_READS.has(name);
   const value = params[command.field];
   return typeof value === "string" && command.values.includes(value);
-}
-
-// WHY: The checker can mark a refused click as read-only work. Only link the quoted admission to this run's actual refusal when there is no other outstanding item to repair.
-function reportedFrameRefusal(verdict: GoalVerdict, { failed, partialReply }: RunContext): boolean {
-  return verdict.repair === "complete_task" && verdict.verificationSubject === "answer"
-    && verdict.items?.filter(item => !item.done).length === 1
-    && !!verdict.evidence && (verdict.evidence.includes(UNVERIFIED_FRAME_TARGET) || !!partialReply?.includes(verdict.evidence))
-    && failed.some(({ tool, reason }) => (tool === "click" || tool === "double_click" || tool === "browser_run") && reason.startsWith(FRAME_CLICK_REFUSED));
 }
 
 export class ContinuePolicy {
@@ -93,7 +84,7 @@ export class ContinuePolicy {
     if (ctx.failed.some(item => item.reason.startsWith(HELD_BY_OTHER_TASK_ERROR))) return { settle: "open" };
     if (ctx.stoppedForNoProgress) return { settle: "open" };
     // WHY: 核对触发的续做被安全边界锁定为只读，无法执行点击、跳转或写文件；能力不可行时立刻停机交由用户显式授权继续，避免只读活锁。
-    if (verdict.needsWrite || reportedFrameRefusal(verdict, ctx)) return { settle: "open", needsWrite: true };
+    if (verdict.needsWrite) return { settle: "open", needsWrite: true };
     const progress = ctx.progress ?? 0;
     if (progress > this.lastProgress) { this.attempts = 0; this.startedAt = null; }
     this.lastProgress = progress;

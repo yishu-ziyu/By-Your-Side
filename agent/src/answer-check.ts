@@ -185,12 +185,7 @@ export class AnswerCheck {
 
     if (!current()) return this.abandon(pass, verdict);
     const progress = this.host.run.progress();
-    const delivery = this.host.gate.heldDelivery() ?? pass.snapshot?.conversationContext?.latestDelivery;
-    const partialReply = delivery?.runId === pass.runId && delivery.unfinished?.length === 1 ? delivery.text : undefined;
-    const next = this.policy.next(verdict, {
-      runId: pass.runId, snapshot: pass.snapshot, goal: this.host.run.goal(), partialReply,
-      failed: this.host.evidence.ledger.failuresFor(pass.runId), progress: progress?.progressVersion, stoppedForNoProgress: progress?.hasStopped,
-    });
+    const next = this.policy.next(verdict, { runId: pass.runId, snapshot: pass.snapshot, goal: this.host.run.goal(), failed: this.host.evidence.ledger.failuresFor(pass.runId), progress: progress?.progressVersion, stoppedForNoProgress: progress?.hasStopped });
 
     if ("prompt" in next && !movedTo) return this.askAgain(pass, verdict, next.prompt, judged.retryFingerprint);
     this.settle(pass, verdict, next, movedTo);
