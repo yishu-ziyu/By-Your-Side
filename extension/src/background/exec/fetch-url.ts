@@ -34,24 +34,33 @@ export interface FetchUnverifiedNetworkRequest {
   path: string;
 }
 
-type PublicFetchInit = RequestInit & { targetAddressSpace?: "public" };
+type AddressSpace = "public" | "local" | "loopback";
+
+const inSpace = (url: string, targetAddressSpace: AddressSpace, init: RequestInit) => fetch(url, { ...init, targetAddressSpace } as RequestInit);
+
+// WHY: Chrome connects only when the claimed place is the real one, so a public name that leads to this computer or the home network gives itself away here. Behind a proxy neither claim connects: nothing can tell, and a page is then read without asking (the owner's decision, in DECISIONS.md). The question carries no cookies and no path, and is a plain GET because some home devices drop anything else.
+async function leadsHome(url: string, signal: AbortSignal): Promise<boolean> {
+  const answers = await Promise.all((["local", "loopback"] as const).map(space =>
+    inSpace(new URL("/", url).href, space, { credentials: "omit", redirect: "manual", signal }).then(answer => { void answer.body?.cancel(); return true; }, () => false)));
+
+  return answers.includes(true);
+}
 
 function dispatchRawFetch(
   request: { url: string; method: string; headers: Record<string, string>; body?: string },
   signal: AbortSignal,
   requirePublic: boolean,
 ): Promise<Response> {
-  const init: PublicFetchInit = {
+  const init: RequestInit = {
     method: request.method,
     headers: request.headers,
     body: request.body,
     credentials: "include",
     redirect: request.method === "GET" ? "manual" : "error",
     signal,
-    ...(requirePublic ? { targetAddressSpace: "public" } : {}),
   };
   // WHY: Chrome 会在克隆 Request 时丢失 targetAddressSpace，必须直接传给最终 fetch。
-  return fetch(request.url, init);
+  return requirePublic ? inSpace(request.url, "public", init) : fetch(request.url, init);
 }
 
 export async function fetchUrl(
@@ -60,7 +69,8 @@ export async function fetchUrl(
     signal?: AbortSignal;
     beforeDispatch?: (() => Promise<void>) & { checkNow?: () => void };
     confirmPost?: (request: Readonly<{ url: string; method: string; headers: Readonly<Record<string, string>>; body?: string }>) => Promise<void>;
-    isUnverifiedNetworkApproved?: (origin: string) => boolean;
+    isUnverifiedNetworkApproved?: (origin: string, reads: boolean) => boolean;
+    onUnverifiedRead?: (origin: string) => void;
     onUnverifiedNetworkApproved?: (origin: string) => void;
     onDirectPublicSuccess?: (hostname: string) => void;
     isDirectPublicHost?: (hostname: string) => boolean;
@@ -92,6 +102,7 @@ export async function fetchUrl(
 
     for (;;) {
       let response: Response;
+      const reads = request.method === "GET";
 
       const dispatchStart = performance.now();
       await opts?.beforeDispatch?.();
@@ -111,32 +122,36 @@ export async function fetchUrl(
         }
 
         const parsed = new URL(request.url);
-        const approvedAlready = opts?.isUnverifiedNetworkApproved?.(parsed.origin) === true;
+        const approvedAlready = opts?.isUnverifiedNetworkApproved?.(parsed.origin, reads) === true;
+        let asked = false;
 
         if (!approvedAlready) {
-          if (isReservedInvalidHost(parsed.hostname) || opts?.isDirectPublicHost?.(parsed.hostname) === true) {
+          if (isReservedInvalidHost(parsed.hostname) || !reads && opts?.isDirectPublicHost?.(parsed.hostname) === true) {
             throw new Error(`fetch 请求失败（送达情况未知或网络错误）：${oneLine(error)}。不是页面结果，不要据此判断接口不存在。`);
           }
 
-          if (!opts?.confirmUnverifiedNetwork) {
-            throw new FetchRefused(`fetch 未能确认 ${parsed.host} 属于公网地址（可能指向本机或内网，或当前网络经由代理无法核验），请求未发出。`);
+          if (!reads || await leadsHome(request.url, controller.signal)) {
+            if (!opts?.confirmUnverifiedNetwork) {
+              throw new FetchRefused(`fetch 未能确认 ${parsed.host} 属于公网地址（可能指向本机或内网，或当前网络经由代理无法核验），请求未发出。`);
+            }
+            clearDeadline();
+            const confirmStart = performance.now();
+            await opts.confirmUnverifiedNetwork(Object.freeze({
+              url: request.url,
+              origin: parsed.origin,
+              host: parsed.host,
+              method: request.method,
+              path: parsed.pathname || "/",
+            }));
+            confirmation += Math.round(performance.now() - confirmStart);
+            asked = networkConfirmed = true;
           }
-          clearDeadline();
-          const confirmStart = performance.now();
-          await opts.confirmUnverifiedNetwork(Object.freeze({
-            url: request.url,
-            origin: parsed.origin,
-            host: parsed.host,
-            method: request.method,
-            path: parsed.pathname || "/",
-          }));
-          confirmation += Math.round(performance.now() - confirmStart);
-          networkConfirmed = true;
+
           const retryDispatchStart = performance.now();
           await opts?.beforeDispatch?.();
           opts?.beforeDispatch?.checkNow?.();
           dispatch += performance.now() - retryDispatchStart;
-          if (controller.signal.aborted) throw Object.assign(new Error("fetch 已取消，操作未执行。"), { executionFact: "not_executed" });
+          if (controller.signal.aborted) throw Object.assign(new Error(`fetch ${opts?.signal?.aborted ? "已取消" : `超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应）`}，操作未执行。`), { executionFact: "not_executed" });
           resetDeadline();
         }
 
@@ -145,7 +160,9 @@ export async function fetchUrl(
           const retryStart = performance.now();
           response = await dispatchRawFetch(request, controller.signal, false);
           responseTime += performance.now() - retryStart;
-          if (!approvedAlready) opts?.onUnverifiedNetworkApproved?.(parsed.origin);
+
+          if (asked) opts?.onUnverifiedNetworkApproved?.(parsed.origin);
+          else if (reads && !approvedAlready) opts?.onUnverifiedRead?.(parsed.origin);
         } catch (retryError) {
           if (controller.signal.aborted) throw new Error(opts?.signal?.aborted ? "fetch 已取消，请求结果未知。" : `fetch 超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应），请求结果未知。`);
           throw new Error(`fetch 请求失败（送达情况未知或网络错误）：${oneLine(retryError)}。不是页面结果，不要据此判断接口不存在。`);

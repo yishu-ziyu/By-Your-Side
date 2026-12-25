@@ -84,7 +84,7 @@ import { bringForwardForUser } from "./foreground.js";
 import { circledNames, locatedRef } from "./located-names.js";
 import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, assertTargetTabOpen, resolveReadableTab } from "./state.js";
 import { isRestrictedPage, RestrictedPageError } from '../../../shared/restricted-page.js';
-import { approveNetworkOrigin, confirmRequest, confirmUnverifiedNetwork, isDirectPublicHost, isNetworkOriginApproved, markDirectPublicHost, reportSendClick, type SendGuard } from "./send-confirm.js";
+import { approveNetworkOrigin, confirmRequest, confirmUnverifiedNetwork, isDirectPublicHost, isNetworkOriginApproved, isNetworkOriginRead, markDirectPublicHost, markNetworkOriginRead, reportSendClick, type SendGuard } from "./send-confirm.js";
 import { readElement } from "./exec/read-element.js";
 import { readElements } from "./exec/read-elements.js";
 import { PendingControlTimeout } from "./control-pending.js";
@@ -2514,7 +2514,8 @@ async function executeToolCall(
       fetch:(p,s)=>reportSendClick(sendGuard, fetchUrl(p,{
         beforeDispatch,
         confirmPost: async request => confirmRequest(await requestConfirmTab(s), request, sendGuard),
-        isUnverifiedNetworkApproved: origin => isNetworkOriginApproved(conversationId, origin),
+        isUnverifiedNetworkApproved: (origin, reads) => isNetworkOriginApproved(conversationId, origin) || !reads && isNetworkOriginRead(conversationId, origin),
+        onUnverifiedRead: origin => markNetworkOriginRead(conversationId, origin),
         onUnverifiedNetworkApproved: origin => approveNetworkOrigin(conversationId, origin),
         onDirectPublicSuccess: host => markDirectPublicHost(conversationId, host),
         isDirectPublicHost: host => isDirectPublicHost(conversationId, host),

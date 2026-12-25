@@ -16,4 +16,5 @@ Tag security findings with one `Component` (specific `ProviderAuth` / `LocalData
 ## Assets, Attacker Scope & Severity Policy
 - Equal protection across all assets: provider API keys/OAuth tokens, signed-in site authority & private page data, consequential user actions (messages/submissions/payments), conversations, memory, backups, audio, and diagnostic exports.
 - Zero attacker exclusions and zero accepted-risk waivers (local OS/profile actors and hostile extensions retain their precondition assessments). In-answer mini-tools read only the current page until an explicit user click.
+- Owner-provided fact (2026-12-25): when the network runs through a proxy and Chrome cannot tell where a public name leads, background GET reads go ahead without asking. Literal local/private addresses stay blocked, names seen to lead to this computer or the home network still ask, and every POST still asks.
 - Retain scanner severities unless an explicit owner-provided fact justifies adjustment; never downgrade based on inferred deployment or defense-in-depth prompt rules.
