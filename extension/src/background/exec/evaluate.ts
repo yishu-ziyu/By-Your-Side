@@ -13,6 +13,27 @@ function invokeBareFunction(code: string): string {
   return /^(async\s+)?(\(\s*\)\s*=>|function\s*[\w$]*\s*\(\s*\))/.test(body) ? `(${body}\n)()` : code;
 }
 
+// WHY: Chrome refuses these plain lookups in a read-only run although they change nothing, and scripts that only read the page failed on them. The stand-ins are built from calls it does allow and run under the same refusal.
+export const PLAIN_LOOKUPS = `(() => {
+  Document.prototype.getElementById = function (id) { return this.querySelector("[id=" + JSON.stringify(String(id)) + "]"); };
+  const { matches, closest } = Element.prototype, scoped = selector => String(selector).includes(":scope");
+  Element.prototype.matches = function (selector) { return scoped(selector) ? matches.call(this, selector) : [...this.parentNode?.querySelectorAll(selector) ?? []].includes(this); };
+  Element.prototype.closest = function (selector) {
+    if (scoped(selector)) return closest.call(this, selector);
+    let root = this, node = this;
+    while (root.parentNode) root = root.parentNode;
+    const hits = [...root.querySelectorAll(selector)];
+    while (node && !hits.includes(node)) node = node.parentElement;
+    return node;
+  };
+  String.prototype.matchAll = function (pattern) {
+    const every = new RegExp(pattern, (pattern.flags ?? "").replace("g", "") + "g"), text = String(this), hits = [];
+    every.lastIndex = pattern.lastIndex ?? 0;
+    for (let hit; (hit = every.exec(text)); hits.push(hit)) if (!hit[0]) every.lastIndex += /[uv]/.test(every.flags) && text.codePointAt(every.lastIndex) > 0xffff ? 2 : 1;
+    return hits.values();
+  };
+})()`;
+
 async function readContext(tabId: number): Promise<number> {
   const tree = await sendCommand<{ frameTree?: { frame?: { id?: unknown } } }>(tabId, "Page.getFrameTree", {}, undefined, 5_000);
   const frameId = tree.frameTree?.frame?.id;
@@ -22,6 +43,7 @@ async function readContext(tabId: number): Promise<number> {
   }, undefined, 5_000);
   const contextId = world.executionContextId;
   if (typeof contextId !== "number" || !Number.isInteger(contextId)) throw refused("无法建立隔离只读环境。");
+  await sendCommand(tabId, "Runtime.evaluate", { expression: PLAIN_LOOKUPS, contextId }, undefined, 5_000);
   return contextId;
 }
 

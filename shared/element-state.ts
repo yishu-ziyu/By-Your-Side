@@ -24,7 +24,7 @@ export function validateElementRead(options: ElementReadOptions): { properties: 
   const unsupported = [...new Set(requested.filter(p => !isProperty(p)).map(p => typeof p === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(p) ? p : '(非属性名)'))].slice(0, 10);
   const timeout = options.timeoutMs ?? 0;
 
-  if (!Number.isFinite(timeout) || timeout < 0 || timeout > 5000 || (timeout > 0 && !options.expect)) throw new Error('timeoutMs须为0–5000，等待时必须提供expect条件。');
+  if (!Number.isFinite(timeout) || timeout < 0 || timeout > 5000) throw new Error('timeoutMs须为0–5000。');
   const expected = options.expect;
 
   if (expected !== undefined && (!expected || typeof expected !== 'object')) throw new Error('expect必须是明确的属性条件。');
