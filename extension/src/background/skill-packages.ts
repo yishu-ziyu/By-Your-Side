@@ -1,4 +1,5 @@
 import type { ClientMessage, ServerMessage } from "../../../shared/protocol.js";
+import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { isSkillPackageRunMessage, SKILL_PACKAGES_KEY, sanitizeSkillPackageConfigs } from "../../../shared/skill-packages.js";
 
 interface Options {
@@ -31,9 +32,9 @@ export function installSkillPackages({ conversationForWindow, send }: Options): 
     const requestId = crypto.randomUUID();
     const conversationId = conversationForWindow(sender.tab.windowId);
     void (async () => {
-      const [stored, tab] = await Promise.all([chrome.storage.local.get(SKILL_PACKAGES_KEY), chrome.tabs.get(tabId)]);
+      const [stored, tab] = await Promise.all([chrome.storage.local.get([SKILL_PACKAGES_KEY, PLUGINS_KEY]), chrome.tabs.get(tabId)]);
       const config = sanitizeSkillPackageConfigs(stored[SKILL_PACKAGES_KEY])[raw.id];
-      if (!config?.pageButton || !tab.url || new URL(tab.url).origin !== config.site || new URL(tab.url).origin !== new URL(sender.url ?? tab.url).origin) {
+      if (!config?.pageButton || !isPluginOn(stored[PLUGINS_KEY], `operation:${raw.id}`) || !tab.url || new URL(tab.url).origin !== config.site || new URL(tab.url).origin !== new URL(sender.url ?? tab.url).origin) {
         respond({ type: "skill_operation_run_result", requestId, ok: false, error: "这个网页入口已停用，请刷新页面。" } satisfies RunResult);
         return;
       }

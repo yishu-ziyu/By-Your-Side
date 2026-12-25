@@ -25,7 +25,9 @@ import { plainError } from "../../../shared/user-facing.js";
 import { CONTINUATION_KEY } from '../../../shared/task-continuation.js';
 import { EDGE_ENTRY_KEY, isEdgeEntryOff } from "../shared/edge-entry.js";
 import { IDLE_CURSOR_KEY, isIdleCursorOff } from "../shared/idle-cursor.js";
-import { isPluginOn, OFFICIAL_PLUGINS, PLUGINS_KEY, withPlugin, type PluginId } from "../../../shared/plugins.js";
+import { isPluginOn, OFFICIAL_PLUGINS, PLUGINS_KEY, type PluginId } from "../../../shared/plugins.js";
+import { setPlugin } from "../shared/own-plugins.js";
+import { mountOwnPlugins } from "./own-plugins.js";
 import { CUSTOM_TRANSLATION_STYLE_MAX_CHARS, parseTranslationStyle, TRANSLATION_STYLE_KEY, TRANSLATION_STYLES, type TranslationStyle } from "../../../shared/translation-style.js";
 import { isSubscriptionKey, PTT_SPEAK_RESULT, PTT_SPEECH_KEY } from "../shared/ptt.js";
 import { OPEN_THREADS_KEY } from "../shared/core-settings.js";
@@ -1999,10 +2001,8 @@ bindToggle(readingAloud, READING_ALOUD_KEY);
 bindToggle(nudgeToggle, NUDGE_KEY);
 bindToggle($<HTMLInputElement>("browse-habits"), BROWSE_ON_KEY, renderBrowseState);
 bindToggle($<HTMLInputElement>("edge-entry"), EDGE_ENTRY_KEY);
-for (const { id } of OFFICIAL_PLUGINS) bindToggle($<HTMLInputElement>(`plugin-${id}`), async on => {
-  const stored = await chrome.storage.local.get(PLUGINS_KEY);
-  await chrome.storage.local.set({ [PLUGINS_KEY]: withPlugin(stored[PLUGINS_KEY], id, on) });
-}, on => showPlugin(id, on));
+for (const { id } of OFFICIAL_PLUGINS) bindToggle($<HTMLInputElement>(`plugin-${id}`), on => setPlugin(id, on), on => showPlugin(id, on));
+mountOwnPlugins($("own-plugins"), bindToggle);
 bindToggle($<HTMLInputElement>("idle-cursor"), IDLE_CURSOR_KEY);
 
 $<HTMLInputElement>("connector").addEventListener("change", event => {

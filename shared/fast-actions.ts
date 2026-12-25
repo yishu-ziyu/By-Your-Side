@@ -4,6 +4,8 @@ export type FastActionPayload =
   | { kind: "page_transform"; actions: PageTransformAction[] }
   | { kind: "selector_extract"; fields: SelectorFieldSpec[] };
 
+export const LOCAL_FAST_ACTIONS_KEY = "bys_local_fast_actions";
+
 export interface LocalFastAction {
   id: string;
   site: string;

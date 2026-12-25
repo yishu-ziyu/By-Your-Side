@@ -1,5 +1,7 @@
 import type { ClientMessage, ServerMessage, SkillOperationSummary } from "../../../shared/protocol.js";
 import { skillPackageConfig } from "./skill-packages.js";
+import { pluginOn } from "./plugin-switch.js";
+import { MEMORY_CHANGED } from "../shared/memory-backup.js";
 
 type Settle = (operations: SkillOperationSummary[] | null, error?: string) => void;
 type RunSettle = (msg: Extract<ServerMessage, { type: "skill_operation_run_result" }>) => void;
@@ -47,6 +49,10 @@ function request(msg: ClientMessage & { requestId: string }, settle: Settle): bo
 export function refreshSkillOperations(): void {
   request({ type: "skill_operations_list", requestId: crypto.randomUUID() }, () => {});
 }
+
+chrome.runtime.onMessage.addListener((message: unknown) => {
+  if (loaded && (message as { type?: unknown } | undefined)?.type === MEMORY_CHANGED) refreshSkillOperations();
+});
 
 export function deleteSkillOperation(id: string, done: (ok: boolean) => void): boolean {
   return request({ type: "skill_operation_delete", requestId: crypto.randomUUID(), id }, operations => done(!!operations && !operations.some(item => item.id === id)));
@@ -115,7 +121,7 @@ export function skillOperationsFor(url: string | null): SkillOperationSummary[] 
   try {
     const origin = new URL(url).origin;
 
-    return known.filter(item => item.site === origin && skillPackageConfig(item.id)?.slash !== false);
+    return known.filter(item => item.site === origin && pluginOn(`operation:${item.id}`) && skillPackageConfig(item.id)?.slash !== false);
   } catch {
     return [];
   }

@@ -2,6 +2,7 @@ import { plainError } from "../../../shared/user-facing.js";
 import { createElement as icon, Zap, X } from "lucide";
 import { isLearnedOperationResult, type LearnedOperationResult } from "../../../shared/learned-operations.js";
 import { SKILL_PACKAGES_KEY, SKILL_PACKAGE_RUN, sanitizeSkillPackageConfigs, type SkillPackageConfig } from "../../../shared/skill-packages.js";
+import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { PAPER_TOKENS } from "./ask-styles.js";
 import { syncColorTone } from "../shared/color-tone.js";
 import { skillResultText } from "../shared/skill-result.js";
@@ -116,15 +117,21 @@ function install(): () => void {
     dock.append(entries);
   }
 
-  function refresh(raw: unknown): void {
+  let packages: unknown;
+  let plugins: unknown;
+
+  function refresh(): void {
     const origin = location.origin;
-    current = Object.entries(sanitizeSkillPackageConfigs(raw)).filter(([, config]) => config.pageButton && config.site === origin);
+    current = Object.entries(sanitizeSkillPackageConfigs(packages)).filter(([id, config]) => config.pageButton && config.site === origin && isPluginOn(plugins, `operation:${id}`));
     render();
   }
 
-  void chrome.storage.local.get(SKILL_PACKAGES_KEY).then(stored => refresh(stored[SKILL_PACKAGES_KEY])).catch(() => host.remove());
+  void chrome.storage.local.get([SKILL_PACKAGES_KEY, PLUGINS_KEY]).then(stored => { packages = stored[SKILL_PACKAGES_KEY]; plugins = stored[PLUGINS_KEY]; refresh(); }).catch(() => host.remove());
   const onChanged = (changes: Record<string, { newValue?: unknown }>, area: string): void => {
-    if (area === "local" && SKILL_PACKAGES_KEY in changes) refresh(changes[SKILL_PACKAGES_KEY].newValue);
+    if (area !== "local" || !(SKILL_PACKAGES_KEY in changes || PLUGINS_KEY in changes)) return;
+    if (SKILL_PACKAGES_KEY in changes) packages = changes[SKILL_PACKAGES_KEY].newValue;
+    if (PLUGINS_KEY in changes) plugins = changes[PLUGINS_KEY].newValue;
+    refresh();
   };
   chrome.storage.onChanged.addListener(onChanged);
   return () => { chrome.storage.onChanged.removeListener(onChanged); host.remove(); };
