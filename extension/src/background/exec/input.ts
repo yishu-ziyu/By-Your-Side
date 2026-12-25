@@ -460,6 +460,7 @@ async function cursorMove(tabId: number, x: number, y: number, id: string): Prom
       window.__sideagent?.cursor?.for(cid)?.arrive?.(x, y);
     }, [x, y, id]);
   } catch {
+    // WHY: 光标只展示位置，实际点击前还要重新确认目标。
   }
 }
 
@@ -490,6 +491,7 @@ async function beginCursorAction(
       }, [cid, actionId, kind, target ?? null, label ?? ""]);
     }
   } catch {
+    // WHY: 标记画不出来时仍需返回动作编号，让收尾与本次动作对应。
   }
 
   return actionId;
@@ -555,6 +557,7 @@ export async function cursorGaze(tabId: number, cid: string, read: GazeRead): Pr
       window.__sideagent?.cursor?.for(c)?.gaze?.({ mode: "at", rects });
     }, [cid, read.selector]);
   } catch {
+    // WHY: 阅读高亮失败不改变已读到的内容。
   }
 }
 
@@ -565,7 +568,9 @@ async function endCursorAction(
     await callDom(tabId, (cid: string, id: string, outcome: "done" | "failed" | "unknown", point: [number, number] | null) => {
       window.__sideagent?.cursor?.for(cid)?.endAction(id, outcome, point ?? undefined);
     }, [cid, actionId, outcome, point ?? null]);
-  } catch {  }
+  } catch {
+    // WHY: 光标的收尾动画不影响动作本身的结果。
+  }
 }
 
 async function recordCursorTrail(
@@ -633,6 +638,7 @@ export async function stopTrailReplay(sessionId?: string): Promise<void> {
       [cursorId(trail.sessionId)],
     );
   } catch {
+    // WHY: 回放所在的文档可能已关闭，此时没有画面需要停止。
   }
 }
 
@@ -651,6 +657,7 @@ async function releaseHold(sessionId: string): Promise<void> {
       [cursorId(sessionId)],
     );
   } catch {
+    // WHY: 页面已换走时不能让旧页面的光标阻止释放。
   }
 }
 
@@ -701,6 +708,7 @@ async function resolveOverlayTabId(sessionId: string): Promise<number | null> {
 
     if (claimed != null) return claimed;
   } catch {
+    // WHY: 工作页可能已关闭，继续查找可用的浮层宿主。
   }
 
   try {
@@ -749,7 +757,9 @@ export function takeActionTarget(callId?: string): PageTarget | null {
 async function rememberActionTarget(tabId: number, target: string | undefined, label: string, callId?: string): Promise<PageTarget> {
   let url = "";
 
-  try { url = (await chrome.tabs.get(tabId)).url ?? ""; } catch {  }
+  try { url = (await chrome.tabs.get(tabId)).url ?? ""; } catch {
+    // WHY: 动作后标签页可能已关闭，此时只保留目标，不猜网址。
+  }
   const entry = { target: target ?? "", label, tabId, url };
   recordActionTarget(callId, entry);
 
@@ -765,6 +775,7 @@ async function onCursor(sessionId: string, act: (id: string) => unknown): Promis
     await ensureCursor(tabId);
     await callDom(tabId, act, [cursorId(sessionId)]);
   } catch {
+    // WHY: 页面跳转会销毁光标，不能因此把已完成的步骤报成失败。
   }
 }
 
@@ -840,7 +851,9 @@ export async function inspectStepTarget(tabId: number, target: string, caption: 
 export async function clearStepInspect(tabId: number): Promise<void> {
   try {
     await callDom(tabId, () => window.__sideagent?.cursor?.clearInspect?.() ?? Promise.resolve(), []);
-  } catch {  }
+  } catch {
+    // WHY: 已离开的文档不再需要清除查看标记。
+  }
 }
 
 function stripHash(url: string): string {
@@ -905,7 +918,9 @@ function renderControlBanner(tabId: number): Promise<void> {
 
       if (visible) paintedControlBannerOwner.set(tabId, visible[0]);
       else paintedControlBannerOwner.delete(tabId);
-    } catch {  }
+    } catch {
+      // WHY: 绘制失败时保留原有归属记录，避免误记成已经画好。
+    }
   });
 
   controlBannerPaints.set(tabId, next);
@@ -938,7 +953,9 @@ export async function showTeamControlBanners(tabIds: Iterable<number>, view?: Co
     const [active] = await activeTargetTabs();
 
     if (active?.id != null) ids.add(active.id);
-  } catch {  }
+  } catch {
+    // WHY: 找不到活动页时仍需更新已知标签页上的提示。
+  }
 
   await showControlBanners(ids, view, key, revision);
 }
@@ -980,6 +997,7 @@ export async function cancelMarkHold(sessionId: string = LEAD_SESSION_ID): Promi
   try {
     await clearMarks(sessionId);
   } catch {
+    // WHY: 即使标记无法清除也必须释放光标。
   }
 
   await releaseHold(sessionId);
@@ -1024,13 +1042,17 @@ async function pageNamesOfClickTarget(
         fromTarget = await callDom(tabId, readNamesInPage, [target, 0, 0]);
       }
     }
-  } catch {  }
+  } catch {
+    // WHY: 文字目标可能已变化，仍需单独核对落点处的按钮。
+  }
 
   let atPoint: { plate: string; buttons: string[]; frame?: boolean; unverified?: boolean } = none;
 
   try {
     if (point) atPoint = await sendNamesAt(tabId, point[0], point[1]);
-  } catch {  }
+  } catch {
+    // WHY: 坐标读取失败时保留已从目标取得的按钮名称。
+  }
 
   if (atPoint.unverified) throw notExecuted(new Error(FRAME_CLICK_REFUSED));
   return { plate: target ? fromTarget.plate : atPoint.plate, buttons: [...(fromTarget.buttons ?? []), ...(atPoint.buttons ?? [])], frame: atPoint.frame };
@@ -1479,7 +1501,9 @@ type OpenWatch = { workingTabId: number; windowId: number; activeBefore?: number
 async function watchOpenedTabs(tab: chrome.tabs.Tab & { id: number }): Promise<OpenWatch> {
   const watch: OpenWatch = { workingTabId: tab.id, windowId: tab.windowId, windowOpens: 0, stop: () => {} };
 
-  try { watch.activeBefore = (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]?.id; } catch {  }
+  try { watch.activeBefore = (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]?.id; } catch {
+    // WHY: 取不到原活动页时仍要跟踪新页，但没有可恢复的标签。
+  }
   const onEvent = (source: chrome.debugger.Debuggee, method: string) => { if (source.tabId === tab.id && method === "Page.windowOpen") watch.windowOpens += 1; };
   const onCreated = (created: chrome.tabs.Tab) => { if (created.id !== undefined && openedByAssistant(created, watch, false)) void restoreForeground(created.id, watch); };
 
@@ -1487,7 +1511,9 @@ async function watchOpenedTabs(tab: chrome.tabs.Tab & { id: number }): Promise<O
     chrome.debugger.onEvent.addListener(onEvent);
     chrome.tabs.onCreated.addListener(onCreated);
     watch.stop = () => { chrome.debugger.onEvent.removeListener(onEvent); chrome.tabs.onCreated.removeListener(onCreated); };
-  } catch {  }
+  } catch {
+    // WHY: 监听不可用时保留已有的标签页快照供后续比对。
+  }
 
   return watch;
 }
@@ -1508,7 +1534,9 @@ async function restoreForeground(openedId: number, watch: OpenWatch): Promise<vo
 
     if (active?.id !== openedId) return;
     await putBackUserTab(watch.activeBefore);
-  } catch {  }
+  } catch {
+    // WHY: 恢复前原标签页可能已关闭，不能重做触发开页的动作。
+  }
 }
 
 async function followOpenedTab(before: ReadonlySet<number>, watch: OpenWatch, sessionId: string): Promise<{ tabId: number; url?: string } | undefined> {
@@ -1526,6 +1554,7 @@ async function followOpenedTab(before: ReadonlySet<number>, watch: OpenWatch, se
     try {
       await switchTab({ tabId: opened.id }, sessionId);
     } catch {
+      // WHY: 即使切换工作页失败，仍要报告已经打开的标签。
     }
 
     const openedTab: OpenedTab = { tabId: opened.id };
@@ -1570,7 +1599,9 @@ async function withUncoveredTarget<T>(params: ClickParams, sessionId: string, be
         return el ? window.__sideagent?.uncoverPageTarget?.(el, px, py, id) ?? false : false;
       }, [params.target, x, y, token]);
     }
-  } catch {  }
+  } catch {
+    // WHY: 浮层移开失败后仍要让正式点击的命中检查判定遮挡。
+  }
   try {
     return await action();
   } finally {
@@ -2007,7 +2038,9 @@ async function markMemoryField(tabId: number, memory: NonNullable<ToolContract["
     else await callDom(tabId, (t: string, k: string) => { window.__sideagent?.dom?.resolve(t)?.setAttribute("data-sideagent-memory-field", k); }, [target, token]);
     const message: PageInteractionMessage = { type: "MEMORY_FIELD_MARK", token, memory };
     await chrome.tabs.sendMessage(tabId, message);
-  } catch {  }
+  } catch {
+    // WHY: 记忆来源标记失败不能触发第二次填写。
+  }
 }
 
 async function writeField<T extends { range?: InputRangeReadout | null; select?: true }>(
@@ -2960,7 +2993,9 @@ export async function showHandoffMarks(tabId: number, targets: string[], session
     try {
       const located = await locateTarget(tabId, target);
       await callCursorAt(tabId, located, cid, "handoffMark", [target, { style: "sketch", motion }], null);
-    } catch {  }
+    } catch {
+      // WHY: 一个目标已经消失时仍要给其余目标画出接管标记。
+    }
   }
 
   await callDom(tabId, () => window.__sideagent?.cursor?.handoffLabels?.(), []).catch(() => {});
