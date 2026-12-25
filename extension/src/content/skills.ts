@@ -46,8 +46,6 @@ function install(): () => void {
   (document.body ?? document.documentElement).append(host);
   let current: Array<[string, SkillPackageConfig]> = [];
 
-  const dataText = skillResultText;
-
   function resultCard(config: SkillPackageConfig) {
     const card = document.createElement("section");
     card.className = "result";
@@ -75,7 +73,7 @@ function install(): () => void {
   function paintResult(view: ReturnType<typeof resultCard>, ok: boolean, result: LearnedOperationResult | undefined, error: string | undefined): void {
     view.card.dataset.state = ok && (result?.status === "observed" || result?.status === "empty") ? result.status : "error";
     if (!ok) view.body.textContent = `没有运行成功：${plainError(error, "连接中断，请再试一次。")}`;
-    else if (result?.status === "observed" || result?.status === "empty") view.body.textContent = dataText(result.data);
+    else if (result?.status === "observed" || result?.status === "empty") view.body.textContent = skillResultText(result.data);
     else view.body.textContent = `没有运行成功：${plainError(result && "reason" in result ? result.reason : "", "没有取得结果")}`;
     if (result?.status === "empty") view.meta.textContent += " · 没有读到内容";
   }

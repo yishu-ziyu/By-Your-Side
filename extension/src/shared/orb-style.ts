@@ -16,7 +16,7 @@ function videoOrbLook(state: OrbState, level: number, t: number): VideoOrbLook {
 
   if (state === 'connecting') return { rate: 1, brightness: 0.95, scale: 1 };
 
-  if (state === 'error' || state === 'disabled') return { rate: 1, brightness: 0.8, scale: 1 };
+  if (state === 'error') return { rate: 1, brightness: 0.8, scale: 1 };
 
   return { rate: 1, brightness: 1, scale: 1 };
 }

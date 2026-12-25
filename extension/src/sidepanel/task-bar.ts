@@ -22,10 +22,6 @@ export function hostOf(url: string): string {
   }
 }
 
-function pageHostOf(info: { url?: string }): string | null {
-  return info.url ? hostOf(info.url) || null : null;
-}
-
 function pageLabelOf(info: { title?: string; url?: string }): string {
   const host = info.url ? hostOf(info.url) : "";
   const title = clip(info.title ?? "", 24);
@@ -46,8 +42,8 @@ function activityText(view: TaskView): string | null {
 const CONTROL_PENDING_TIMEOUT_MS = 10_000;
 
 interface ControlState {
-  takeover: { pending: boolean; since: number | null; failReason: string | null };
-  stop: { pending: boolean; since: number | null; accepted: boolean; failReason: string | null };
+  takeover: { pending: boolean; since: number | null };
+  stop: { pending: boolean; since: number | null; failReason: string | null };
 }
 
 interface ControlNote {
@@ -58,10 +54,6 @@ interface ControlNote {
 }
 
 function controlCopy(control: ControlState, state: TaskView["state"] | null, now: number): ControlNote | null {
-  if (control.takeover.failReason) {
-    return { phase: "unconfirmed", tone: "fail", retry: "takeover", text: `接管未生效：${clip(control.takeover.failReason, 40)}` };
-  }
-
   if (control.takeover.pending && state !== "paused" && state !== "idle" && state !== "cancelled") {
     const waited = control.takeover.since != null ? now - control.takeover.since : 0;
 
@@ -102,7 +94,7 @@ interface TaskBarModel {
   activity: string | null;
   idleAge: string | null;
   waiting: { text: string; detail: string | null } | null;
-  page: { label: string; host: string | null } | null;
+  page: { label: string } | null;
   control: ControlNote | null;
 }
 
@@ -110,21 +102,13 @@ interface TaskBarInputs {
   view: TaskView | null;
   control: ControlState;
   pageLabel: string | null;
-  pageHost?: string | null;
   pageTabId: number | null;
   now: number;
 }
 
 function buildTaskBarModel(input: TaskBarInputs): TaskBarModel {
   const { view, control, now } = input;
-  const pageTabId = input.pageTabId ?? view?.page?.tabId ?? null;
-
-  const page = pageTabId != null
-    ? {
-        label: input.pageLabel ?? `标签页 ${pageTabId}`,
-        host: input.pageHost ?? null,
-      }
-    : null;
+  const page = input.pageTabId != null ? { label: input.pageLabel ?? `标签页 ${input.pageTabId}` } : null;
 
   const controlNote = controlCopy(control, view?.state ?? null, now);
   const isOngoing = !!view && (view.state === "running" || view.state === "paused" || view.state === "interrupted" || !!view.continuation && view.continuation.state !== 'COMPLETED');
@@ -192,15 +176,13 @@ interface TaskBarOptions {
   onRetryControl?(action: "takeover" | "stop"): void;
   onContinuationControl?(action: 'pause' | 'resume' | 'abort', view: TaskView): void;
   currentConversationId?(): string;
-  now?(): number;
-  doc?: Document;
 }
 
 export class TaskBar {
   private view: TaskView | null = null;
   private handoffShown = false;
-  private control: ControlState = { takeover: { pending: false, since: null, failReason: null }, stop: { pending: false, since: null, accepted: false, failReason: null } };
-  private readonly pageCache = new Map<number, { label: string | null; host: string | null; at: number }>();
+  private control: ControlState = { takeover: { pending: false, since: null }, stop: { pending: false, since: null, failReason: null } };
+  private readonly pageCache = new Map<number, { label: string | null; at: number }>();
   private model: TaskBarModel | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private readonly el: HTMLElement;
@@ -213,46 +195,39 @@ export class TaskBar {
   private readonly revisionsEl: HTMLElement;
   private readonly expandEl: HTMLButtonElement;
   private expanded = false;
-  private readonly now: () => number;
-  private readonly doc: Document;
   private disposed = false;
 
   constructor(private readonly opts: TaskBarOptions) {
-    this.now = opts.now ?? Date.now;
-    const doc = opts.doc ?? (typeof document !== "undefined" ? document : undefined as unknown as Document);
-
-    if (!doc) throw new Error("TaskBar 需要 document（或注入 doc）");
-    this.doc = doc;
-    this.el = doc.createElement("section");
+    this.el = document.createElement("section");
     this.el.className = "task-bar";
     this.el.setAttribute("aria-label", "当前任务");
-    const summary = doc.createElement("div");
+    const summary = document.createElement("div");
     summary.className = "tb-summary";
-    const dot = doc.createElement("span");
+    const dot = document.createElement("span");
     dot.className = "tb-dot";
-    this.statusEl = doc.createElement("p");
+    this.statusEl = document.createElement("p");
     this.statusEl.className = "tb-status";
     this.statusEl.setAttribute("role", "status");
     this.statusEl.setAttribute("aria-live", "polite");
-    this.expandEl = doc.createElement("button");
+    this.expandEl = document.createElement("button");
     this.expandEl.type = "button";
     this.expandEl.className = "tb-expand";
     this.expandEl.setAttribute("aria-expanded", "false");
     this.expandEl.setAttribute("aria-label", "展开任务详情");
     this.expandEl.title = "展开任务详情";
     summary.append(dot, this.statusEl, this.expandEl);
-    this.headEl = doc.createElement("div");
+    this.headEl = document.createElement("div");
     this.headEl.className = "tb-head";
-    this.goalEl = doc.createElement("span");
+    this.goalEl = document.createElement("span");
     this.goalEl.className = "tb-goal";
-    this.revisionsEl = doc.createElement("span");
+    this.revisionsEl = document.createElement("span");
     this.revisionsEl.className = "tb-revisions";
     this.headEl.append(this.goalEl, this.revisionsEl);
-    this.waitingEl = doc.createElement("p");
+    this.waitingEl = document.createElement("p");
     this.waitingEl.className = "tb-waiting";
-    this.pageEl = doc.createElement("p");
+    this.pageEl = document.createElement("p");
     this.pageEl.className = "tb-page";
-    this.controlEl = doc.createElement("p");
+    this.controlEl = document.createElement("p");
     this.controlEl.className = "tb-control";
     this.el.append(summary, this.headEl, this.waitingEl, this.pageEl, this.controlEl);
     this.el.addEventListener("click", (event) => this.onClick(event));
@@ -262,9 +237,7 @@ export class TaskBar {
 
   dispose(): void {
     this.disposed = true;
-
-    if (this.tickTimer !== null) clearInterval(this.tickTimer);
-    this.tickTimer = null;
+    this.stopTick();
   }
 
   setHandoffShown(shown: boolean): void {
@@ -285,7 +258,6 @@ export class TaskBar {
     if (view.state !== "running") this.control.stop.pending = false;
 
     if (view.state === "paused" || view.state === "running") {
-      this.control.takeover.failReason = null;
       this.control.stop.failReason = null;
     }
 
@@ -295,36 +267,22 @@ export class TaskBar {
   reset(): void {
     this.view = null;
     this.pageCache.clear();
-    this.control = { takeover: { pending: false, since: null, failReason: null }, stop: { pending: false, since: null, accepted: false, failReason: null } };
+    this.control = { takeover: { pending: false, since: null }, stop: { pending: false, since: null, failReason: null } };
     this.render();
   }
 
   noteControlRequested(action: "takeover" | "stop"): void {
     if (this.disposed) return;
-    const at = this.now();
+    const at = Date.now();
 
-    if (action === "takeover") this.control.takeover = { pending: true, since: at, failReason: null };
-    else this.control.stop = { pending: true, since: at, accepted: false, failReason: null };
+    if (action === "takeover") this.control.takeover = { pending: true, since: at };
+    else this.control.stop = { pending: true, since: at, failReason: null };
     this.render();
   }
 
-  noteControlResult(action: "takeover" | "stop", ok: boolean, reason?: string): void {
+  noteStopFailed(reason?: string): void {
     if (this.disposed) return;
-
-    if (action === "takeover") {
-      this.control.takeover = { pending: false, since: null, failReason: ok ? null : reason ?? null };
-    } else {
-      this.control.stop = { pending: false, since: null, accepted: ok, failReason: ok ? null : reason ?? null };
-    }
-
-    this.render();
-  }
-
-  noteStopAccepted(): void {
-    if (this.disposed) return;
-
-    if (!this.control.stop.pending) return;
-    this.control.stop = { ...this.control.stop, accepted: true, failReason: null };
+    this.control.stop = { pending: false, since: null, failReason: reason ?? null };
     this.render();
   }
 
@@ -334,10 +292,6 @@ export class TaskBar {
 
     if (tabId != null) this.pageCache.delete(tabId);
     this.render();
-  }
-
-  getModel(): TaskBarModel | null {
-    return this.model;
   }
 
   private onClick(event: Event): void {
@@ -373,19 +327,19 @@ export class TaskBar {
 
     if (tabId != null) {
       const cached = this.pageCache.get(tabId);
-      const fresh = cached && this.now() - cached.at < 30_000;
+      const fresh = cached && Date.now() - cached.at < 30_000;
 
       if (cached && fresh && cached.label != null) return;
       void this.opts.resolvePage(tabId).then((info) => {
         if (this.disposed) return;
         const label = info ? pageLabelOf(info) : null;
         const before = this.pageCache.get(tabId)?.label ?? undefined;
-        this.pageCache.set(tabId, { label, host: info ? pageHostOf(info) : null, at: this.now() });
+        this.pageCache.set(tabId, { label, at: Date.now() });
 
         if (before !== label) this.render();
       }).catch(() => {
         if (this.disposed) return;
-        this.pageCache.set(tabId, { label: null, host: null, at: this.now() });
+        this.pageCache.set(tabId, { label: null, at: Date.now() });
       });
     }
   }
@@ -398,12 +352,11 @@ export class TaskBar {
       view: this.view,
       control: this.control,
       pageLabel: tabId != null ? this.pageCache.get(tabId)?.label ?? null : null,
-      pageHost: tabId != null ? this.pageCache.get(tabId)?.host ?? null : null,
       pageTabId: tabId,
-      now: this.now(),
+      now: Date.now(),
     });
 
-    const changed = !this.model || !shallowEqualModel(this.model, model);
+    const changed = JSON.stringify(this.model) !== JSON.stringify(model);
     this.model = model;
 
     const own = model.state === "paused" && !this.handoffShown || !!model.control || !!this.view?.continuation && this.view.continuation.state !== 'COMPLETED';
@@ -447,14 +400,14 @@ export class TaskBar {
     this.pageEl.textContent = model.page ? `页面：${model.page.label}` : "";
     const hasDetail = !this.headEl.hidden || !!model.page;
     this.expandEl.hidden = !hasDetail;
-    flag(this.el, "data-expanded", this.expanded && hasDetail);
+    this.el.toggleAttribute("data-expanded", this.expanded && hasDetail);
     this.expandEl.setAttribute("aria-expanded", String(this.expanded && hasDetail));
     this.renderControl(model.control);
     const continuation = this.view?.continuation;
     if (continuation && !['COMPLETED','STOPPED','FAILED','VERIFYING'].includes(continuation.state) && !model.control) {
       this.controlEl.hidden = false;
       for (const action of [continuation.state === 'WAITING_USER' || continuation.state === 'SUSPENDED' ? 'resume' : 'pause', 'abort'] as const) {
-        const button = this.doc.createElement('button');
+        const button = document.createElement('button');
         button.type = 'button'; button.className = 'tb-control-retry'; button.dataset.continuationControl = action;
         button.textContent = action === 'resume' ? '继续关注' : action === 'pause' ? '暂停关注' : '停止关注';
         this.controlEl.append(button);
@@ -473,14 +426,13 @@ export class TaskBar {
       return;
     }
 
-    const doc = this.doc;
-    const label = doc.createElement("span");
+    const label = document.createElement("span");
     label.className = "tb-control-text";
     label.textContent = control.text;
     this.controlEl.replaceChildren(label);
 
     if (control.phase === "unconfirmed") {
-      const retry = doc.createElement("button");
+      const retry = document.createElement("button");
       retry.type = "button";
       retry.className = "tb-control-retry";
       retry.textContent = "再试";
@@ -490,7 +442,6 @@ export class TaskBar {
     }
 
     this.controlEl.hidden = false;
-    this.controlEl.setAttribute("data-phase", control.phase);
     this.controlEl.setAttribute("data-tone", control.tone);
   }
 
@@ -509,13 +460,4 @@ export class TaskBar {
     if (this.tickTimer !== null) clearInterval(this.tickTimer);
     this.tickTimer = null;
   }
-}
-
-function flag(el: Element, name: string, on: boolean): void {
-  if (on) el.setAttribute(name, "");
-  else el.removeAttribute(name);
-}
-
-function shallowEqualModel(a: TaskBarModel, b: TaskBarModel): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
 }

@@ -13,7 +13,6 @@ function hostOfUrl(rawUrl: string | null): string | null {
 }
 
 export async function loadLocalFastActions(): Promise<LocalFastAction[]> {
-  if (typeof chrome === "undefined" || !chrome.storage?.local) return [];
   const stored = await chrome.storage.local.get(LOCAL_FAST_ACTIONS_KEY);
   const list = stored[LOCAL_FAST_ACTIONS_KEY];
   return Array.isArray(list) ? (list as LocalFastAction[]) : [];
@@ -49,7 +48,6 @@ export async function fastActionsForUrl(url: string | null, limit = 2): Promise<
 }
 
 async function resolveTargetHttpTabId(preferredUrl?: string | null): Promise<number | null> {
-  if (typeof chrome === "undefined" || !chrome.tabs?.query) return null;
   const tabs = await chrome.tabs.query({ currentWindow: true });
   if (preferredUrl) {
     const exact = tabs.find((tab) => typeof tab.id === "number" && tab.url === preferredUrl);
@@ -65,7 +63,7 @@ export async function runFastActionNow(action: LocalFastAction, preferredUrl?: s
   const started = performance.now();
   const tabId = await resolveTargetHttpTabId(preferredUrl);
   if (tabId == null) {
-    return { ok: false, elapsedMs: 0, summary: "没有找到可执行的网页标签页" };
+    return { ok: false, summary: "没有找到可执行的网页标签页" };
   }
 
   if (action.payload.kind === "page_transform") {
@@ -77,7 +75,6 @@ export async function runFastActionNow(action: LocalFastAction, preferredUrl?: s
     const affected = res?.affected ?? 0;
     return {
       ok: affected > 0,
-      elapsedMs: Math.round(performance.now() - started),
       summary: affected > 0 ? `已秒跑「${action.name}」（${Math.round(performance.now() - started)}ms）` : "当前页面未匹配到目标区域",
     };
   }
@@ -87,13 +84,10 @@ export async function runFastActionNow(action: LocalFastAction, preferredUrl?: s
     fields: action.payload.fields,
   })) as { ok?: boolean; data?: Record<string, string> } | undefined;
   await recordLocalFastActionRun(action.id);
-  const data = res?.data ?? {};
-  const filled = Object.values(data).filter(Boolean).length;
+  const filled = Object.values(res?.data ?? {}).filter(Boolean).length;
   return {
     ok: filled > 0,
-    elapsedMs: Math.round(performance.now() - started),
     summary: `已抓取 ${filled}/${action.payload.fields.length} 项（${Math.round(performance.now() - started)}ms）`,
-    data,
   };
 }
 
@@ -179,17 +173,15 @@ export function mountFastActionBanner(opts: {
     bar.hidden = false;
   };
 
-  if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local" || !("bys_last_page_transform" in changes)) return;
-      const val = changes.bys_last_page_transform?.newValue as { url?: string; name?: string; payload?: FastActionPayload } | undefined;
-      const draft = val?.url && val.name && val.payload ? { url: val.url, name: val.name, payload: val.payload } : null;
-      if (!draft) { clear(); return; }
-      void chrome.tabs.query({ currentWindow: true }).then((tabs) => {
-        if (tabs.some((tab) => tab.url === draft.url)) offerSave(draft);
-      }).catch(() => {});
-    });
-  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !("bys_last_page_transform" in changes)) return;
+    const val = changes.bys_last_page_transform?.newValue as { url?: string; name?: string; payload?: FastActionPayload } | undefined;
+    const draft = val?.url && val.name && val.payload ? { url: val.url, name: val.name, payload: val.payload } : null;
+    if (!draft) { clear(); return; }
+    void chrome.tabs.query({ currentWindow: true }).then((tabs) => {
+      if (tabs.some((tab) => tab.url === draft.url)) offerSave(draft);
+    }).catch(() => {});
+  });
 
   return { offerSave, showRunResult, clear };
 }

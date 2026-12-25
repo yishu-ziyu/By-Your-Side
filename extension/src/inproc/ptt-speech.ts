@@ -132,7 +132,7 @@ export function installPttSpeech(): void {
 
       if (context.currentTime < nextAt - 0.2) throw new Error(`浏览器没让声音放出来（${context.state}）`);
       done({ ok: true, playedMs: Math.round((nextAt - startedAt) * 1000), startedAt: playing.startedWall });
-    })().catch(error => done(abort.signal.aborted ? (playing.startedWall ? { ok: false, reason: "hushed", startedAt: playing.startedWall } : { ok: false, reason: "hushed" }) : { ok: false, reason: "failed", message: error instanceof Error ? error.message : String(error) }));
+    })().catch(error => done({ ok: false, reason: "failed", message: error instanceof Error ? error.message : String(error) }));
   });
 
   chrome.runtime.onMessage.addListener((command: Partial<PttSpeechCommand> | undefined, sender, sendResponse) => {
@@ -143,7 +143,6 @@ export function installPttSpeech(): void {
 
     if (command.action !== "speak" || !command.text || !command.key || !isSubscriptionKey(command.key)) return;
     void speak(command.text, command.key).then(reply => {
-      document.documentElement.dataset.pttSpeech = JSON.stringify(reply);
       sendResponse(reply);
     });
 

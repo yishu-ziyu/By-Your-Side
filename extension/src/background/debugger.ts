@@ -21,8 +21,6 @@ type ChildFrameSession = {
   parentTabId: number;
   sessionId: string;
   targetId: string;
-  frameId?: string;
-  url?: string;
 };
 
 const childSessionsByTab = new Map<number, Map<string, ChildFrameSession>>();
@@ -33,11 +31,11 @@ const autoAttachReady = new Set<number>();
 
 const autoAttachPending = new Map<number, Promise<void>>();
 
-function scheduleIdleDetach(): void {
+function scheduleIdleDetach(delay = IDLE_MS): void {
   if (idleTimer !== null) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
     void detachIdle();
-  }, IDLE_MS);
+  }, delay);
 }
 
 async function detachIdle(): Promise<void> {
@@ -48,12 +46,7 @@ async function detachIdle(): Promise<void> {
 }
 
 export function detachSoon(): void {
-  if (attached.size === 0) return;
-
-  if (idleTimer !== null) clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => {
-    void detachIdle();
-  }, SETTLED_IDLE_MS);
+  if (attached.size > 0) scheduleIdleDetach(SETTLED_IDLE_MS);
 }
 
 export function holdAttach(tabId: number): void {
@@ -129,7 +122,6 @@ function noteAttachedToTarget(parentTabId: number, params: {
     parentTabId,
     sessionId,
     targetId,
-    url: params.targetInfo?.url,
   };
 
   let map = childSessionsByTab.get(parentTabId);
@@ -195,8 +187,8 @@ export async function ensureAttached(tabId: number): Promise<void> {
     await withTimeout(chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }), 1500, "focus emulation").catch(() => undefined);
     attached.add(tabId);
     scheduleIdleDetach();
-    void enableNetworkCapture(tabId, { mode: "late" });
-    void enablePageEventCapture(tabId, { mode: "late" });
+    void enableNetworkCapture(tabId);
+    void enablePageEventCapture(tabId);
   })();
 
   inFlight.set(tabId, promise);

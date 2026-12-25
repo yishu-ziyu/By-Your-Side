@@ -1,4 +1,5 @@
 import { isDarkScheme, onColorSchemeChange } from "../shared/color-tone.js";
+import { reducedMotion } from "./branch-graph.js";
 import type { RunOrbState } from "./run-orb.js";
 import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 
@@ -44,14 +45,6 @@ let cachedInk: Rgb | null = null;
 let inkResolved = false;
 
 let themeBound = false;
-
-function prefersReduce(): boolean {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-}
-
-function prefersDark(): boolean {
-  return isDarkScheme();
-}
 
 function readInk(token = "--orb-ink"): Rgb | null {
   const style = getComputedStyle(document.body);
@@ -111,7 +104,7 @@ const STRONG = { fade: 0.45, alpha: 1.3, line: 1.2, dot: 1.15 };
 function paint(o: OrbInstance, engineT: number): void {
   const color = o.strong ? strongInk() : ink();
   const weight = o.strong ? STRONG : { fade: 1, alpha: 1, line: 1, dot: 1 };
-  const dark = prefersDark();
+  const dark = isDarkScheme();
   const frameOf = MODE_FRAMES[o.preset.mode];
 
   if (!frameOf) return;
@@ -214,8 +207,6 @@ export function createOrb(state: OrbState, box = 20, strong = false): OrbHandle 
     strong,
   };
 
-  canvas.dataset.orbState = state;
-  canvas.dataset.orbMode = instance.preset.mode;
   instances.add(instance);
   paintStill(instance);
 
@@ -224,17 +215,15 @@ export function createOrb(state: OrbState, box = 20, strong = false): OrbHandle 
     setState(nextState: OrbState): void {
       if (instance.state === nextState) return;
       instance.state = nextState;
-      canvas.dataset.orbState = nextState;
 
       if (!TERMINAL_STATES.has(nextState)) {
         instance.preset = presetFor(nextState);
-        canvas.dataset.orbMode = instance.preset.mode;
-        paint(instance, prefersReduce() ? STILL_T : performance.now() / 1000 * instance.preset.speed);
+        paint(instance, reducedMotion() ? STILL_T : performance.now() / 1000 * instance.preset.speed);
       }
     },
     setRunning(running: boolean): void {
       instance.requestedRunning = running;
-      const next = running && !prefersReduce();
+      const next = running && !reducedMotion();
 
       if (next === instance.running) return;
 
@@ -249,11 +238,10 @@ export function createOrb(state: OrbState, box = 20, strong = false): OrbHandle 
 
       instance.running = false;
 
-      if (prefersReduce() || !TERMINAL_STATES.has(instance.state)) paintStill(instance);
+      if (reducedMotion() || !TERMINAL_STATES.has(instance.state)) paintStill(instance);
       canvas.classList.remove("orb-live");
 
-      if (!prefersReduce() && !["stopped", "user", "failed"].includes(instance.state)) {
-        canvas.classList.remove("orb-settle");
+      if (!reducedMotion() && !["stopped", "user", "failed"].includes(instance.state)) {
         canvas.classList.add("orb-settle");
         window.setTimeout(() => canvas.classList.remove("orb-settle"), 400);
       }

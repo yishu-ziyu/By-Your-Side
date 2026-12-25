@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildForeignObjectSvg,
-  bytesToBase64,
   isSafeAssetUrl,
   isSafeXmlAttrName,
   isStandaloneSvg,
@@ -10,6 +9,7 @@ import {
   resolveRenderSize,
   sanitizeCssText,
 } from "./render-image-core.js";
+import { bytesToBase64 } from "../../../shared/bytes.js";
 
 test("isSafeAssetUrl permits only internal fragments and base64 raster data images", () => {
   assert.equal(isSafeAssetUrl("#grad-1"), true);

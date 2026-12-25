@@ -24,7 +24,6 @@ interface ArxivHtmlData {
   abstractText?: string;
   bodyText: string;
   pdfHref?: string;
-  htmlHref?: string;
   partial?: boolean;
 }
 
@@ -49,7 +48,6 @@ function escapeForHtmlText(text: string): string {
 }
 
 export function cleanArxivMathHtml(html: string): string {
-  if (!html) return "";
   let out = html.replace(/<math\b([^>]*)>([\s\S]*?)<\/math>/gi, (_full, attrs: string, inner: string) => {
     const altMatch = /\balttext=(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
     const altText = cleanSingleLine(decodeHtmlEntities(altMatch?.[1] ?? altMatch?.[2] ?? ""));
@@ -59,10 +57,7 @@ export function cleanArxivMathHtml(html: string): string {
     const texText = cleanSingleLine(decodeHtmlEntities(texMatch?.[1] ?? ""));
     if (texText) return ` ${escapeForHtmlText(texText)} `;
 
-    const stripped = inner
-      .replace(/<annotation(?:-xml)?\b[^>]*>[\s\S]*?<\/annotation(?:-xml)?>/gi, "")
-      .replace(/<\/?semantics\b[^>]*>/gi, "");
-    return ` ${stripped} `;
+    return ` ${inner} `;
   });
   out = out.replace(/<annotation(?:-xml)?\b[^>]*>[\s\S]*?<\/annotation(?:-xml)?>/gi, "");
   return out;
@@ -109,7 +104,6 @@ function parseHtmlFromProbe(probed: Record<string, unknown>): ArxivHtmlData | nu
     abstractText,
     bodyText: cleanedDoc,
     pdfHref: cleanSingleLine(probed.pdfHref) || undefined,
-    htmlHref: cleanSingleLine(probed.htmlHref) || undefined,
     partial: probed.truncated === true,
   };
 }
@@ -173,7 +167,6 @@ function parseHtmlFromFullHtml(html: string, origin: string, paperId: string, tr
     abstractText,
     bodyText,
     pdfHref: `${origin}/pdf/${paperId}`,
-    htmlHref: `${origin}/html/${paperId}`,
     partial: truncated,
   };
 }

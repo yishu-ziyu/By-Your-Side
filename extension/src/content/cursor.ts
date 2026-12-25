@@ -1,6 +1,5 @@
 import { D_LAYOUT, D_MICRO, D_STATE, E_EXIT, E_MOVE, MOTION_CSS_VARS } from "../shared/motion-tokens.js";
-import { isMarkActionId, resolveImplicitMarkActions } from "../shared/mark-actions.js";
-import { markLabelPlacement } from "../shared/mark-label.js";
+import { resolveImplicitMarkActions } from "../shared/mark-actions.js";
 import type { MarkAction } from "../../../shared/protocol.js";
 import { cursorColor, LEAD_CURSOR_ID } from "../shared/palette.js";
 import { displayNameFor } from "../../../shared/cast.js";
@@ -33,7 +32,7 @@ import {
   viewportRectToDocumentBox,
 } from "../shared/overlay.js";
 import { GUIDE_ROUGHNESS, classifyViewportVisibility, placeGuideBubble, sketchFrame, sketchLabelPosition } from "../shared/rough/index.js";
-import { countMarkedLayerChildren, createGuideCanvas, GUIDE_CANVAS_STYLES, MARK_LAYER_ATTR, type GuideCanvas } from "./guide-canvas.js";
+import { createGuideCanvas, GUIDE_CANVAS_STYLES, MARK_LAYER_ATTR, type GuideCanvas } from "./guide-canvas.js";
 import { createTutorGuide } from "./tutor-guide.js";
 import { installUserActivity } from "./user-activity.js";
 import { feedbackLifetimeMs, type FeedbackPillView } from "../shared/feedback-pill.js";
@@ -46,6 +45,8 @@ import { createEdgeTab, type EdgeTab, type EdgeTabOther, type EdgeTabView } from
 import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 import { tell } from "./alive.js";
 
+const MARK_LABEL_SPACE_NEEDED_PX = 34;
+
 (function () {
   const ns = (window.__sideagent ??= {});
 
@@ -57,12 +58,12 @@ import { tell } from "./alive.js";
   const DEFAULT_ID = LEAD_CURSOR_ID;
   const DEFAULT_LABEL = "By Your Side";
 
-  const STATUS_COPY: Record<CursorStatusState, { text: string; sub?: string; color: string; autoHideMs?: number }> = {
+  const STATUS_COPY: Record<CursorStatusState, { text: string; color: string; autoHideMs?: number }> = {
     waiting: { text: "正在思考", color: "#f59e0b" },
     reading: { text: "正在读这个页面", color: "#2d4a86" },
     translating: { text: "正在翻译这一页", color: "#2d4a86" },
     done: { text: "本轮已结束", color: "#16a34a", autoHideMs: 1500 },
-    failed: { text: "这一步没做成", sub: "可以让我重试", color: "#e2554f" },
+    failed: { text: "这一步没做成", color: "#e2554f" },
   };
 
   interface Instance {
@@ -85,12 +86,12 @@ import { tell } from "./alive.js";
     labelSize?: { width: number; height: number };
     name: string;
     status?: CursorStatus;
-    hold?: { point: { x: number; y: number }; target?: string; anchor: Element | null; name: string; mark?: HTMLDivElement;  corner?: boolean };
+    hold?: { point: { x: number; y: number }; target?: string; anchor: Element | null; mark?: HTMLDivElement;  corner?: boolean };
     gazeEl?: HTMLDivElement;
     gazeTimers?: ReturnType<typeof setTimeout>[];
     gazeConvergeUntil?: number;
     flyDelay?: ReturnType<typeof setTimeout>;
-    companion?: { point: { x: number; y: number } | null; voice: CompanionVoice | null; level: number; avoid?: SideAgentRect };
+    companion?: { point: { x: number; y: number } | null; voice: CompanionVoice | null; avoid?: SideAgentRect };
   }
 
   type CompanionVoice = "listening" | "transcribing" | "thinking" | "speaking";
@@ -103,18 +104,11 @@ import { tell } from "./alive.js";
 
   interface CursorStatus {
     state: CursorStatusState;
-    text: string;
-    detail: string;
-    sub: string;
-    autoHideMs?: number;
     clearTimer?: ReturnType<typeof setTimeout>;
   }
 
   interface CursorStatusView {
     state: CursorStatusState;
-    text?: string;
-    detail?: string;
-    autoHideMs?: number;
   }
 
   interface CompanionView {
@@ -140,13 +134,10 @@ import { tell } from "./alive.js";
     target?: string;
     pad: number;
     label?: string;
-    options?: MarkOptions;
     seed?: number;
     drawn?: { w: number; h: number };
     frame?: { x: number; y: number; w: number; h: number };
   }
-
-  let defaultMarkOptions: MarkOptions = { style: "rect", motion: "grow" };
 
   let host: HTMLDivElement | null = null;
   let marksHost: HTMLDivElement | null = null;
@@ -241,12 +232,9 @@ import { tell } from "./alive.js";
       }
       .action-text { display: block; }
       .think-orb { width: 16px; height: 16px; flex: none; margin-right: 6px; }
-      .agent-name { display: none; }
-      .cursor.rest.stating .label { opacity: 1; }
       /* 拿住：名牌保持成员色，内嵌确认红 / 取消灰双键（C 案） */
       .cursor.holding .label {
-        display: inline-flex; align-items: center; gap: 6px;
-        padding: 3px 4px; pointer-events: auto;
+        align-items: center; pointer-events: auto;
         text-shadow: none;
       }
       .hold-action {
@@ -255,8 +243,6 @@ import { tell } from "./alive.js";
         font: 600 11px/1.7 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
         letter-spacing: .02em; white-space: nowrap;
       }
-      .hold-action.confirm { background: #c43c32; color: #fff; }
-      .hold-action.cancel { background: #eceef1; color: #1c1f24; }
       .hold-action:disabled { opacity: .5; cursor: default; }
       .ripple {
         position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px;
@@ -307,16 +293,7 @@ import { tell } from "./alive.js";
         pointer-events: none;
         border-radius: 6px;
         border: 2px solid var(--c);
-        background: color-mix(in srgb, var(--c) 14%, transparent);
-        mix-blend-mode: multiply;
-        box-shadow: 0 0 0 1px rgba(255,255,255,0.4), 0 0 14px color-mix(in srgb, var(--c) 35%, transparent);
-        /* 三段：出现 ~125ms → 保持 → 消退 ~250ms。500ms 内连消失一起播完的话，看不清标了哪。 */
-        animation: highlightTrace 1800ms cubic-bezier(.16,1,.3,1) forwards;
         will-change: opacity, transform;
-      }
-      .highlight.action-target {
-        animation: none; background: transparent; mix-blend-mode: normal;
-        border-width: 2px; box-shadow: none;
       }
       /* 操作完成：先留一小会儿让人看清点了哪，再消退 */
       .highlight.action-target.fading {
@@ -326,15 +303,7 @@ import { tell } from "./alive.js";
         .cursor, .label, .svg-wrap { transition: none; }
         .cursor.pressing .svg-wrap { transform: none; }
         .ripple, .ripple.r2 { animation: rip-reduced 200ms ease-out forwards; }
-        .highlight { animation: highlight-reduced 1600ms linear forwards; }
         @keyframes rip-reduced { from { opacity: .95; } to { opacity: 0; } }
-        @keyframes highlight-reduced { 0% { opacity: 0; } 8% { opacity: 1; } 84% { opacity: 1; } 100% { opacity: 0; } }
-      }
-      @keyframes highlightTrace {
-        0%   { opacity: 0; transform: scale(0.985); }
-        7%   { opacity: 1; transform: scale(1); }
-        86%  { opacity: 1; transform: scale(1); }
-        100% { opacity: 0; transform: scale(1.012); }
       }
       @keyframes targetFade {
         from { opacity: 1; }
@@ -424,7 +393,6 @@ import { tell } from "./alive.js";
         letter-spacing: .02em; white-space: nowrap;
       }
       .mark-label.below { top: calc(100% + 6px); }
-      .mark-label.small { padding: 0 5px; font-size: 10.5px; line-height: 1.5; }
       .mark.sketch {
         border: 0;
         border-radius: 0;
@@ -434,9 +402,6 @@ import { tell } from "./alive.js";
       .sketch-svg {
         position: absolute; left: 0; top: 0; width: 100%; height: 100%;
         overflow: visible; pointer-events: none;
-      }
-      .sketch-svg {
-        filter: none;
       }
       .sketch-svg path {
         fill: none;
@@ -501,8 +466,8 @@ import { tell } from "./alive.js";
     viewportHooked = true;
     window.addEventListener("resize", onViewportResize);
     window.visualViewport?.addEventListener("resize", onViewportResize);
-    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    window.visualViewport?.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scroll", scheduleViewportRelayout, { capture: true, passive: true });
+    window.visualViewport?.addEventListener("scroll", scheduleViewportRelayout, { passive: true });
   }
 
   function homeFor(index: number, primary: boolean): { x: number; y: number } {
@@ -530,11 +495,6 @@ import { tell } from "./alive.js";
         continue;
       }
 
-      if (inst.highlightEl) {
-        inst.highlightEl.remove();
-        inst.highlightEl = undefined;
-      }
-
       if (!inst.visible || inst.hold) continue;
 
       if (inst.resting) {
@@ -545,10 +505,6 @@ import { tell } from "./alive.js";
       }
     }
 
-    scheduleViewportRelayout();
-  }
-
-  function onScroll(): void {
     scheduleViewportRelayout();
   }
 
@@ -644,7 +600,7 @@ import { tell } from "./alive.js";
   }
 
   function placeMark(mark: LiveMark, rect: SideAgentRect): void {
-    applyMarkBox(mark.el, rect, mark.pad, mark.label);
+    applyMarkBox(mark.el, rect, mark.pad);
     if (mark.textRange) { drawTextMark(mark.el, mark.textRange); return; }
 
     if (!mark.drawn || !rect.width || !rect.height) return;
@@ -793,17 +749,14 @@ import { tell } from "./alive.js";
     renderAmbient();
   }
 
-  function paintLabel(inst: Instance, main: string, sub: string): void {
+  function paintLabel(inst: Instance, main: string): void {
     const label = inst.el.querySelector<HTMLDivElement>(".label")!;
     const line = document.createElement("span");
     line.className = "action-text";
     line.textContent = main;
-    const name = document.createElement("span");
-    name.className = "agent-name";
-    name.textContent = sub;
     inst.labelAnimation?.cancel();
     inst.labelAnimation = undefined;
-    label.replaceChildren(line, name);
+    label.replaceChildren(line);
     inst.labelSize = undefined;
     inst.labelPlacement = undefined;
     positionActionLabel(inst);
@@ -857,7 +810,7 @@ import { tell } from "./alive.js";
       : action.phase === "unknown" ? "结果未知"
       : `${verb}好了`;
 
-    paintLabel(inst, text, "");
+    paintLabel(inst, text);
   }
 
   function relayoutActions(): void {
@@ -931,12 +884,6 @@ import { tell } from "./alive.js";
     return { x: Math.min(Math.max(p.x, 8), Math.max(8, window.innerWidth - 8)), y: Math.min(Math.max(p.y, 8), Math.max(8, window.innerHeight - 8)) };
   }
 
-  function statusSub(inst: Instance): string {
-    const status = inst.status!;
-
-    return status.detail || status.sub || inst.name;
-  }
-
   function renderStatusLabel(inst: Instance): void {
     const status = inst.status!;
     const label = inst.el.querySelector<HTMLDivElement>(".label")!;
@@ -946,7 +893,7 @@ import { tell } from "./alive.js";
     inst.el.style.setProperty("--s", STATUS_COPY[status.state].color);
     const thinking = status.state === "waiting";
     inst.el.classList.toggle("flip", !thinking && inst.pos.x > window.innerWidth * 0.6);
-    paintLabel(inst, status.text, statusSub(inst));
+    paintLabel(inst, STATUS_COPY[status.state].text);
     inst.el.classList.toggle("thinking", thinking);
 
     if (!thinking) return;
@@ -1054,8 +1001,6 @@ import { tell } from "./alive.js";
   }
 
   function drawCompanionLevel(inst: Instance, level: number): void {
-    inst.companion!.level = level;
-
     if (inst.companion!.voice !== "listening") return;
     const bars = inst.el.querySelectorAll<HTMLElement>(".voice-bars i");
     bars.forEach((bar, i) => { bar.style.height = `${(3 + 9 * Math.min(1, level * 1.6) * COMPANION_BARS[i]!).toFixed(1)}px`; });
@@ -1116,7 +1061,7 @@ import { tell } from "./alive.js";
 
     if (inst.hold || inst.action?.phase === "active") return;
     const was = inst.companion;
-    inst.companion = { point: view.point, voice: view.voice, level: was?.level ?? 0, avoid: view.avoid };
+    inst.companion = { point: view.point, voice: view.voice, avoid: view.avoid };
     clearTimeout(inst.parkTimer);
 
     if (!inst.visible) showAtRest(inst);
@@ -1143,8 +1088,7 @@ import { tell } from "./alive.js";
 
   function startStatusTimers(inst: Instance): void {
     const status = inst.status!;
-    const copy = STATUS_COPY[status.state];
-    const hideAfter = status.autoHideMs ?? copy.autoHideMs;
+    const hideAfter = STATUS_COPY[status.state].autoHideMs;
 
     if (hideAfter !== undefined) {
       status.clearTimer = setTimeout(() => {
@@ -1155,17 +1099,9 @@ import { tell } from "./alive.js";
   }
 
   function setStatusInst(inst: Instance, view: CursorStatusView): void {
-    const copy = STATUS_COPY[view.state];
-
-    if (!copy) return;
+    if (!STATUS_COPY[view.state]) return;
     clearStatusTimers(inst);
-    inst.status = {
-      state: view.state,
-      text: view.text || copy.text,
-      detail: view.detail || "",
-      sub: copy.sub || "",
-      autoHideMs: view.autoHideMs,
-    };
+    inst.status = { state: view.state };
 
     if (!inst.visible) showAtRest(inst);
 
@@ -1308,39 +1244,6 @@ import { tell } from "./alive.js";
     rippleLayer!.appendChild(ripple);
   }
 
-  function spawnHighlight(inst: Instance, rect: SideAgentRect): void {
-    const bounds = highlightBounds(rect, HIGHLIGHT_PAD);
-
-    if (!bounds) return;
-    ensureDom();
-
-    if (inst.highlightEl) {
-      inst.highlightEl.remove();
-      inst.highlightEl = undefined;
-    }
-
-    const el = document.createElement("div");
-    el.className = "highlight";
-    el.style.setProperty("--c", inst.color);
-    el.style.left = `${bounds.left}px`;
-    el.style.top = `${bounds.top}px`;
-    el.style.width = `${bounds.width}px`;
-    el.style.height = `${bounds.height}px`;
-
-    const remove = () => {
-      el.remove();
-
-      if (inst.highlightEl === el) {
-        inst.highlightEl = undefined;
-      }
-    };
-
-    el.addEventListener("animationend", remove, { once: true });
-    setTimeout(remove, 1900);
-    inst.highlightEl = el;
-    highlightLayer!.appendChild(el);
-  }
-
   function resolveAnchor(rect: SideAgentRect, target?: string): Element | null {
     if (target) {
       const el = window.__sideagent?.dom?.resolve?.(target);
@@ -1354,12 +1257,7 @@ import { tell } from "./alive.js";
     return document.elementFromPoint(cx, cy);
   }
 
-  function applyMarkBox(
-    el: HTMLDivElement,
-    rect: SideAgentRect,
-    pad: number,
-    label?: string,
-  ): void {
+  function applyMarkBox(el: HTMLDivElement, rect: SideAgentRect, pad: number): void {
     const box = viewportRectToDocumentBox(rect, window.scrollX, window.scrollY, pad);
 
     if (!box) return;
@@ -1367,11 +1265,7 @@ import { tell } from "./alive.js";
     el.style.top = `${box.y}px`;
     el.style.width = `${box.width}px`;
     el.style.height = `${box.height}px`;
-    const labelEl = el.querySelector(".mark-label");
-
-    if (labelEl && label) {
-      labelEl.classList.toggle("below", markLabelPlacement(rect.y) === "below");
-    }
+    el.querySelector(".mark-label")?.classList.toggle("below", rect.y < MARK_LABEL_SPACE_NEEDED_PX);
   }
 
   function armHoldLabel(inst: Instance, actions: MarkAction[]): void {
@@ -1444,12 +1338,10 @@ import { tell } from "./alive.js";
     setResting(inst, false);
     inst.el.classList.remove("hidden");
     inst.visible = true;
-    const name = inst.el.querySelector(".label")?.textContent ?? "";
     inst.hold = {
       point: { x, y },
       target,
       anchor: guideAnchor ?? resolveAnchor({ x: x - 1, y: y - 1, width: 2, height: 2 }, target),
-      name,
       mark: anchorMark ?? undefined,
       corner: guideAnchor ? true : undefined,
     };
@@ -1491,7 +1383,7 @@ import { tell } from "./alive.js";
     observedNode?: Node | Range,
     explainText = false,
   ): HTMLDivElement | null {
-    const opts = { ...defaultMarkOptions, ...options };
+    const opts: MarkOptions = { style: "rect", motion: "grow", ...options };
     const anchor = observedNode ?? resolveAnchor(rect, target);
     const textRange = explainText ? textMarkRange(anchor) : null;
     const isSketch = !textRange && opts.style === "sketch";
@@ -1530,24 +1422,17 @@ import { tell } from "./alive.js";
       frame = drawSketchPaths(el, targetBox, seed);
 
       if (motion === "grow") guideCanvas?.syncStrokeDraw(svg, true);
-
-      if (label) {
-        const markLabel = document.createElement("div");
-        markLabel.className = "mark-label sketch-label";
-        el.appendChild(markLabel);
-      }
-    } else {
-      if (label) {
-        const markLabel = document.createElement("div");
-        markLabel.className = "mark-label";
-        el.appendChild(markLabel);
-      }
     }
 
-    const labelEl = label ? el.querySelector<HTMLElement>(".mark-label") : null;
+    const labelEl = label ? document.createElement("div") : null;
 
-    if (labelEl && label) labelEl.textContent = label;
-    applyMarkBox(el, rect, pad, label);
+    if (labelEl && label) {
+      labelEl.className = isSketch ? "mark-label sketch-label" : "mark-label";
+      labelEl.textContent = label;
+      el.appendChild(labelEl);
+    }
+
+    applyMarkBox(el, rect, pad);
     el.setAttribute(MARK_LAYER_ATTR, "1");
     marksLayer!.appendChild(el);
 
@@ -1561,7 +1446,6 @@ import { tell } from "./alive.js";
       target,
       pad,
       label,
-      options: opts,
       seed,
       drawn: isSketch ? { w: rect.width, h: rect.height } : undefined,
       frame: isSketch ? frame : undefined,
@@ -1927,11 +1811,6 @@ import { tell } from "./alive.js";
     inst.el.classList.remove("pressing", "rest", "flip");
     inst.visible = false;
     inst.resting = true;
-
-    if (inst.highlightEl) {
-      inst.highlightEl.remove();
-      inst.highlightEl = undefined;
-    }
   }
 
   function playMotion(el: Element, keyframes: Keyframe[], duration: number, easing: string): Promise<void> {
@@ -2308,7 +2187,7 @@ import { tell } from "./alive.js";
   }
 
   function statusView(status: CursorStatus): EdgeTabView {
-    if (status.state === "failed") return { tone: "err", a: "这一步", b: "没做成", hint: status.detail || undefined };
+    if (status.state === "failed") return { tone: "err", a: "这一步", b: "没做成" };
 
     if (status.state === "reading") return { tone: "work", a: "在读", b: "这个页面", end: "stop" };
 
@@ -2351,7 +2230,7 @@ import { tell } from "./alive.js";
     else if (finished && (!feedback || finished[1].action!.at >= feedback.at)) [owner, view] = [finished[0], actionView(finished[1].action!)];
     else if (feedback) [owner, view] = [DEFAULT_ID, feedbackView(feedback)];
     else if (status) [owner, view] = [status[0], statusView(status[1].status!)];
-    else if (activeMembers.size) [owner, view] = [DEFAULT_ID, statusView({ state: "waiting", text: "", detail: "", sub: "" })];
+    else if (activeMembers.size) [owner, view] = [DEFAULT_ID, statusView({ state: "waiting" })];
     else if (remote.length) {
       mainRemote = remote.shift()!;
       view = { tone: "away", a: "在", b: mainRemote.title, end: "arrow", hint: "切换到那一页" };
@@ -2368,7 +2247,7 @@ import { tell } from "./alive.js";
       if (id === owner || id === DEFAULT_ID || remoteMembers.some(m => m.sessionId === id)) continue;
       const v = inst.action ? actionView(inst.action) : inst.status && inst.status.state !== "done" ? statusView(inst.status) : null;
 
-      if (v) others.push({ id, name: inst.name, title: `${v.a}${v.tight ? "" : " "}${v.b}`.trim(), local: true, detail: inst.status?.detail || undefined });
+      if (v) others.push({ id, name: inst.name, title: `${v.a}${v.tight ? "" : " "}${v.b}`.trim(), local: true });
     }
 
     tab().rest(!voiceHere && !pageControl && !entryOff);
@@ -2493,25 +2372,12 @@ import { tell } from "./alive.js";
     marksLayer = null;
     if (!event.persisted) {
       ns.cursor = undefined;
-      ns.cursorHidden = undefined;
-      ns.cursorBodies = undefined;
       ns.cursorState = undefined;
-      ns.markLayout = undefined;
-      ns.markLayerCount = undefined;
       ns.marksState = undefined;
       ns.handoffState = undefined;
-      ns.inspectState = undefined;
-      ns.holdState = undefined;
-      ns.holdActionLabels = undefined;
-      ns.clickHoldAction = undefined;
-      ns.cursorStatus = undefined;
       ns.edgeTab = undefined;
-      ns.clickEdgeTab = undefined;
       ns.uncoverPageTarget = undefined;
       ns.restorePageTarget = undefined;
-      ns.setMarkConfig = undefined;
-      ns.getMarkConfig = undefined;
-      ns.markDetails = undefined;
     }
   }
 
@@ -2828,11 +2694,6 @@ import { tell } from "./alive.js";
         hideUserControl();
       },
 
-      highlight(rect: SideAgentRect): void {
-        const inst = getInstance(id);
-        spawnHighlight(inst, rect);
-      },
-
       mark(
         rect: SideAgentRect,
         label?: string,
@@ -2891,102 +2752,10 @@ import { tell } from "./alive.js";
       targetRect: inst.action?.rect ?? null, hidden: !inst.visible || isHiddenAtRest(inst), resting: inst.resting, x: inst.pos.x, y: inst.pos.y, size: CURSOR_SVG_SIZE };
   };
 
-  ns.cursorBodies = () => [...instances.values()].filter(inst => inst.visible && !inst.el.classList.contains("hidden") && !inst.el.classList.contains("away") && getComputedStyle(inst.el).visibility !== "hidden").length;
-
-  ns.cursorHidden = () => {
-    const inst = instances.get(DEFAULT_ID);
-
-    return !inst || !inst.visible || isHiddenAtRest(inst);
-  };
-
-  ns.cursorStatus = (id = DEFAULT_ID) => {
-    const inst = instances.get(id);
-
-    if (!inst) return null;
-    const label = inst.el.querySelector<HTMLDivElement>(".label");
-    const rect = label?.getBoundingClientRect();
-    const computed = label ? getComputedStyle(label) : null;
-    const nameEl = inst.el.querySelector<HTMLDivElement>(".agent-name");
-
-    return {
-      state: inst.status?.state ?? null,
-      text: inst.el.querySelector<HTMLDivElement>(".action-text")?.textContent ?? "",
-      detail: nameEl?.textContent ?? "",
-      fontSize: computed?.fontSize ?? "",
-      nameFontSize: nameEl ? getComputedStyle(nameEl).fontSize : "",
-      borderColor: computed?.borderLeftColor ?? "",
-      opacity: computed ? Number(computed.opacity) : 0,
-      labelRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
-      x: inst.pos.x,
-      y: inst.pos.y,
-      hidden: !inst.visible || isHiddenAtRest(inst),
-      resting: inst.resting,
-    };
-  };
-
   ns.edgeTab = () => edgeTab?.state() ?? null;
-  ns.clickEdgeTab = (part) => edgeTab?.click(part) ?? false;
   ns.uncoverPageTarget = (target, x, y, token) => (edgeTab?.uncoverTarget(target, x, y, token) ?? false) || (ns.floatCard?.uncover(target, x, y, token) ?? false);
   ns.restorePageTarget = (token) => { edgeTab?.restoreTarget(token); ns.floatCard?.restore(token); };
 
-  ns.holdActionLabels = () =>
-    [...instances.values()]
-      .filter((inst) => inst.hold)
-      .flatMap((inst) =>
-        [...inst.el.querySelectorAll<HTMLButtonElement>(".hold-action")].map((b) => ({
-          id: b.dataset.action ?? "",
-          label: b.textContent ?? "",
-        })),
-      );
-  ns.clickHoldAction = (actionId: string) => {
-    if (!isMarkActionId(actionId)) return false;
-
-    const btn = [...instances.values()]
-      .filter((inst) => inst.hold)
-      .flatMap((inst) => [...inst.el.querySelectorAll<HTMLButtonElement>(".hold-action")])
-      .find((b) => b.dataset.action === actionId);
-
-    if (!btn) return false;
-    btn.click();
-
-    return true;
-  };
-
-  ns.holdState = (instanceId?: string) => {
-    const inst = instances.get(instanceId ?? DEFAULT_ID);
-
-    if (!inst) return null;
-
-    const activeGuide = tutorGuide.active();
-
-    return {
-      holding: Boolean(inst.hold),
-      pressing: inst.el.classList.contains("pressing"),
-      hidden: inst.el.classList.contains("hidden") || !inst.visible,
-      x: inst.pos.x,
-      y: inst.pos.y,
-      guide: activeGuide?.inst === inst ? { label: activeGuide.mark?.querySelector(".mark-label")?.textContent ?? "", misses: activeGuide.misses, parkedAtTarget: Boolean(inst.hold?.corner), checking: activeGuide.checking } : null,
-    };
-  };
-
-  ns.markLayout = () =>
-    liveMarks.map((m) => {
-      const viewRect = (e: Element | null) => {
-        const r = e?.getBoundingClientRect();
-
-        return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
-      };
-
-      return {
-        x: parseFloat(m.el.style.left) || 0,
-        y: parseFloat(m.el.style.top) || 0,
-        width: parseFloat(m.el.style.width) || 0,
-        height: parseFloat(m.el.style.height) || 0,
-        stroke: viewRect(m.el.querySelector(".sketch-frame-path")),
-        label: viewRect(m.el.querySelector(".mark-label")),
-      };
-    });
-  ns.markLayerCount = () => countMarkedLayerChildren(marksLayer);
   ns.marksState = () =>
     liveMarks.map((m) => {
       const node = m.observedNode instanceof Range ? m.observedNode.commonAncestorContainer : m.observedNode;
@@ -2998,19 +2767,6 @@ import { tell } from "./alive.js";
         shown: m.el.isConnected && m.el.style.visibility !== "hidden",
       };
     });
-  ns.inspectState = () => {
-    if (!inspectEl?.isConnected || inspectEl.classList.contains("out")) return null;
-    const r = inspectEl.getBoundingClientRect();
-
-    return {
-      shown: inspectEl.classList.contains("on"),
-      caption: inspectEl.querySelector(".cap")?.textContent ?? "",
-      x: r.x,
-      y: r.y,
-      width: r.width,
-      height: r.height,
-    };
-  };
   ns.handoffState = () =>
     handoffMarks.map((m) => {
       const r = m.el.querySelector(".mark-label")?.getBoundingClientRect();
@@ -3024,30 +2780,6 @@ import { tell } from "./alive.js";
         shown: m.el.isConnected,
       };
     });
-  ns.setMarkConfig = (opts: MarkOptions) => {
-    defaultMarkOptions = { ...defaultMarkOptions, ...opts };
-  };
-
-  ns.getMarkConfig = () => ({ ...defaultMarkOptions });
-  ns.markDetails = () =>
-    liveMarks.map((m) => {
-      const svg = m.el.querySelector("svg.sketch-svg");
-      const boilPaths = svg ? [...svg.querySelectorAll(".boil-path")] : [];
-      const framePath = svg?.querySelector(".sketch-frame-path");
-      const labelEl = m.el.querySelector(".sketch-label") ?? m.el.querySelector(".mark-label");
-
-      return {
-        className: m.el.className,
-        hasSvg: Boolean(svg),
-        isGrow: m.el.classList.contains("grow"),
-        isBoil: m.el.classList.contains("boil"),
-        isSketch: m.el.classList.contains("sketch"),
-        hasFrame: Boolean(framePath),
-        boilFrameCount: boilPaths.length,
-        labelText: labelEl?.textContent ?? "",
-      };
-    });
-
   let edgeEntryStored: unknown;
   let pluginsStored: unknown;
   const applyEntrySetting = () => { entryOff = isEdgeEntryOff(edgeEntryStored) || !isPluginOn(pluginsStored, "translation"); if (entryOff) entryPeek = false; renderAmbient(); };

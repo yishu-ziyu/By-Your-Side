@@ -17,9 +17,7 @@ export interface LocalFastAction {
 
 export interface FastActionRunResult {
   ok: boolean;
-  elapsedMs: number;
   summary: string;
-  data?: Record<string, string>;
 }
 
 export function rankFastActionsForSite(actions: readonly LocalFastAction[], site: string, limit = 4): LocalFastAction[] {

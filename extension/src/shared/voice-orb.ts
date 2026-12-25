@@ -7,8 +7,7 @@ export type OrbState =
   | 'listening'
   | 'thinking'
   | 'speaking'
-  | 'error'
-  | 'disabled';
+  | 'error';
 
 const ORB_STATES = [
   'idle',
@@ -25,15 +24,7 @@ const ERROR_COLOR_TO = '#f43f5e';
 const hexToRgb = (hex: string): [number, number, number] => {
   const clean = hex.replace('#', '');
 
-  const full =
-    clean.length === 3
-      ? clean
-          .split('')
-          .map((c) => c + c)
-          .join('')
-      : clean;
-
-  const n = Number.parseInt(full, 16);
+  const n = Number.parseInt(clean, 16);
 
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 };
@@ -75,12 +66,7 @@ const approach = (current: number, target: number, rate: number, dt: number): nu
 
 type StateWeights = Record<OrbState, number>;
 
-interface StateMix {
-  weights: StateWeights;
-  update: (state: OrbState, dt: number, rate?: number) => StateWeights;
-}
-
-const createStateMix = (initial: OrbState = 'idle'): StateMix => {
+const createStateMix = (initial: OrbState) => {
   const weights: StateWeights = {
     idle: 0,
     connecting: 0,
@@ -88,18 +74,17 @@ const createStateMix = (initial: OrbState = 'idle'): StateMix => {
     thinking: 0,
     speaking: 0,
     error: 0,
-    disabled: 0,
   };
 
   weights[initial] = 1;
   const keys = Object.keys(weights) as OrbState[];
 
-  const update = (state: OrbState, dt: number, rate = 6): StateWeights => {
+  const update = (state: OrbState, dt: number): StateWeights => {
     let total = 0;
 
     for (const key of keys) {
       const target = key === state ? 1 : 0;
-      const next = approach(weights[key], target, rate, dt);
+      const next = approach(weights[key], target, 6, dt);
       weights[key] = target === 0 && next < 0.001 ? 0 : next;
       total += weights[key];
     }
@@ -111,7 +96,7 @@ const createStateMix = (initial: OrbState = 'idle'): StateMix => {
     return weights;
   };
 
-  return { weights, update };
+  return { update };
 };
 
 const PARTICLE_COUNT = 720;
@@ -199,8 +184,6 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
       const wIdle = w.idle;
       const wConn = w.connecting;
       const wError = w.error;
-      const wDisabled = w.disabled;
-      const motionScale = 1 - wDisabled * 0.96;
 
       const rawLevel = isStatic
         ? stateEnergy(st, t)
@@ -209,11 +192,11 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
       levelS = approach(levelS, rawLevel, 9, easeDt);
       const level = levelS;
 
-      const spin = (0.14 + ripple * (0.9 + level * 1.6) + flow * 0.4 + wConn * 0.3) * motionScale;
+      const spin = (0.14 + ripple * (0.9 + level * 1.6) + flow * 0.4 + wConn * 0.3);
       angleY += dt * spd * spin;
       connectingPhase = (connectingPhase + dt * spd * 1.1) % TWO_PI;
 
-      const breathe = 0.05 * (0.25 + wIdle * 0.75) * Math.sin(t * 1.1 * spd) * motionScale;
+      const breathe = 0.05 * (0.25 + wIdle * 0.75) * Math.sin(t * 1.1 * spd);
       const conv = pulse * (0.22 + 0.12 * Math.sin(t * 2.6 * spd + 1));
       const expand = flow * (0.08 + level * 0.32);
       const radius = baseRadius * (1 + breathe + level * 0.16 + expand - conv);
@@ -221,15 +204,14 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
       const from = mixRgb(hexToRgb(colorRef.current.from), ERROR_FROM_RGB, wError);
       const to = mixRgb(hexToRgb(colorRef.current.to), ERROR_TO_RGB, wError);
 
-      const shakeAmp = wError * radius * 0.05 * motionScale;
+      const shakeAmp = wError * radius * 0.05;
       const shakeX = shakeAmp * (Math.sin(t * 26 * spd) + 0.5 * Math.sin(t * 15.7 * spd));
       const shakeY = shakeAmp * (Math.cos(t * 22.5 * spd) + 0.5 * Math.sin(t * 13.1 * spd));
 
-      const idleAmp = wIdle * radius * 0.055 * motionScale;
-      const jitterAmp = (flow + wError * 0.7) * radius * (0.015 + level * 0.085) * motionScale;
+      const idleAmp = wIdle * radius * 0.055;
+      const jitterAmp = (flow + wError * 0.7) * radius * (0.015 + level * 0.085);
       const rippleAmp = ripple * (0.045 + level * 0.24);
       const pulseAmp = pulse * 0.16;
-      const alphaScale = 1 - wDisabled * 0.35;
 
       const cosY = Math.cos(angleY);
       const sinY = Math.sin(angleY);
@@ -281,7 +263,7 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
 
         const sphereX = center + x1 * pointRadius * perspective + ox;
         const sphereY = center + y1 * pointRadius * perspective + oy;
-        const sphereAlpha = (0.12 + depth * depth * 0.78) * alphaScale;
+        const sphereAlpha = (0.12 + depth * depth * 0.78);
         const sphereDot = 0.6 + depth * 1.5;
 
         let screenX = sphereX;

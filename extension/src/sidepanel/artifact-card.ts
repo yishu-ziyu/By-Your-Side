@@ -1,5 +1,7 @@
 import { readArtifact } from "../shared/durable-store.js";
 import type { AgentUiEvent } from "../../../shared/protocol.js";
+import { downloadBlob } from "../shared/display.js";
+import { fillInput } from "./fill-input.js";
 import { bindMotionIcon } from "./motion-icon.js";
 
 type ArtifactEvent = Extract<AgentUiEvent, { kind: "artifact" }>;
@@ -43,12 +45,7 @@ export function download(filename: string, content: string, encoding?: "base64")
   const body = encoding === "base64" ? new Blob([bytesOf(content)], { type: mimeOf(filename) })
     : new Blob([ext === "csv" ? `\uFEFF${content}` : content], { type: `${mimeOf(filename)};charset=utf-8` });
 
-  const url = URL.createObjectURL(body);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  downloadBlob(body, filename);
 }
 
 type Card = {
@@ -81,14 +78,6 @@ export class ArtifactCards {
   constructor(
     private readonly append: (el: HTMLElement) => void,
     private readonly conversation: () => string = () => "default",
-    private readonly onChoice: (text: string) => void = (text) => {
-      const input = document.querySelector<HTMLTextAreaElement>("#input");
-
-      if (!input) return;
-      input.value = [input.value.trim(), `我选择：${text}`].filter(Boolean).join("\n");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.focus();
-    },
   ) {}
 
   apply(event: ArtifactEvent): void {
@@ -167,13 +156,11 @@ export class ArtifactCards {
     open.type = "button";
     open.className = "artifact-open";
     open.textContent = "打开";
-    open.title = "打开";
     open.title = `在新标签页打开 ${filename}`;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "artifact-download";
     button.textContent = "下载";
-    button.title = "下载";
     button.title = `下载 ${filename}`;
     bindMotionIcon(button, "download");
     const previewToggle = document.createElement("button");
@@ -271,7 +258,7 @@ export class ArtifactCards {
     let selected = "";
     apply.addEventListener("click", () => {
       if (!selected) return;
-      this.onChoice(selected);
+      fillInput(`我选择：${selected}`);
       apply.textContent = "已填入";
       apply.disabled = true;
     });

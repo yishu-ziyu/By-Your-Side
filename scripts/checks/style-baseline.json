@@ -29,12 +29,6 @@
     "color": 0,
     "emoji": 3
   },
-  "extension/src/sidepanel/main.ts": {
-    "fontSize": 0,
-    "radius": 0,
-    "color": 0,
-    "emoji": 1
-  },
   "extension/src/sidepanel/slash-skills.ts": {
     "fontSize": 0,
     "radius": 0,

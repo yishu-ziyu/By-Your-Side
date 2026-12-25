@@ -8,8 +8,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const SHOW_MS = 1800;
 
-const DRAW_MS = GUIDE_DRAW_MS;
-
 const PEEK_FADE_MS = 160;
 
 const SETTLE_MS = 1500;
@@ -131,7 +129,7 @@ export function installSonarPinpoint(): void {
       path.style.strokeDasharray = `${len}`;
       path.style.strokeDashoffset = `${len}`;
       path.getBoundingClientRect();
-      path.style.transition = `stroke-dashoffset ${DRAW_MS}ms ease-in-out`;
+      path.style.transition = `stroke-dashoffset ${GUIDE_DRAW_MS}ms ease-in-out`;
       path.style.strokeDashoffset = '0';
     }
 
@@ -152,7 +150,6 @@ export function installSonarPinpoint(): void {
 
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (!isPageInteractionMessage(message)) return;
-
 
     if (message?.type !== 'PINPOINT_DOM_TARGET') return;
 

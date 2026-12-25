@@ -1,12 +1,11 @@
 import {
   PROTOCOL_VERSION,
-  STORAGE_SCHEMA_VERSION,
   parseServerMessage,
   parseClientMessage,
   type ClientMessage,
   type ServerMessage,
 } from "../../../shared/protocol.js";
-import type { ConnState, TransportKind } from "../relay.js";
+import type { ConnState } from "../relay.js";
 import {
   ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, LIVE_MODELS_KEY, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, type StoredCredential,
 } from "../inproc/shared.js";
@@ -20,13 +19,13 @@ const LIVE_LIST_ANSWER_MS = 25_000;
 
 export interface UplinkHandlers {
   onServerMessage(msg: ServerMessage): void;
-  onConnState(state: ConnState, transport: TransportKind | undefined, detail?: string): void;
+  onConnState(state: ConnState, detail?: string): void;
 }
 
 export class Uplink {
   private readonly handlers: UplinkHandlers;
-  private link: { phase: "idle" | "opening" | "blocked" } | {
-    phase: "handshaking" | "connected" | "rejected"; port: chrome.runtime.Port;
+  private link: { phase: "idle" | "opening" } | {
+    phase: "handshaking" | "connected"; port: chrome.runtime.Port;
   } = { phase: "idle" };
   private get inprocPort(): chrome.runtime.Port | null { return "port" in this.link ? this.link.port : null; }
   private retryAttempt = 0;
@@ -65,7 +64,7 @@ export class Uplink {
     this.wake();
     const deadline = Date.now() + timeoutMs;
 
-    while (!this.inprocPort && this.link.phase !== "blocked" && Date.now() < deadline) {
+    while (!this.inprocPort && Date.now() < deadline) {
       if (this.link.phase === "idle") this.wake();
       await new Promise((done) => setTimeout(done, 50));
     }
@@ -120,9 +119,7 @@ export class Uplink {
       performance.measure("sideagent.startup.ready", { start: this.connectStarted });
       this.retryAttempt = 0;
       this.link = { phase: "connected", port };
-      this.handlers.onConnState("connected", "inproc", msg.model);
-    } else if (msg.type === "hello_error") {
-      this.link = { phase: "rejected", port };
+      this.handlers.onConnState("connected", msg.model);
     }
 
     this.handlers.onServerMessage(msg);
@@ -135,19 +132,8 @@ export class Uplink {
   }
 
   private handleDisconnect(detail: string | undefined): void {
-    const wasTransport = this.inprocPort ? "inproc" : undefined;
-    const rejected = this.link.phase === "rejected";
     this.teardown();
-
-    if (rejected) {
-      this.link = { phase: "blocked" };
-      this.clearReconnectTimer();
-      this.handlers.onConnState("disconnected", wasTransport ?? undefined, detail ?? "助手没有接受连接");
-
-      return;
-    }
-
-    this.handlers.onConnState("connecting", undefined, detail);
+    this.handlers.onConnState("connecting", detail);
     const delay = Math.min(15_000, 1000 * 2 ** this.retryAttempt);
     this.retryAttempt += 1;
     this.clearReconnectTimer();
@@ -162,7 +148,7 @@ export class Uplink {
     if (this.link.phase !== "idle") return;
     const opening = { phase: "opening" } as const;
     this.link = opening;
-    this.handlers.onConnState("connecting", undefined);
+    this.handlers.onConnState("connecting");
     this.connectStarted = performance.now();
 
     try {
@@ -232,7 +218,7 @@ export class Uplink {
     await this.pushVoiceKey();
     performance.measure("sideagent.startup.settings", { start: settingsStarted });
     if (this.inprocPort !== port) return;
-    port.postMessage({ type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION, extensionVersion: "0.2.0", storageSchema: STORAGE_SCHEMA_VERSION });
+    port.postMessage({ type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION });
     void this.refreshCatalogs();
   }
 

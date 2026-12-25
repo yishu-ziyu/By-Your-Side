@@ -156,27 +156,27 @@ test("customCatalogListing and readCustomCatalog parse and preserve provider max
     max_completion_tokens: 131_072,
     supports_reasoning: true,
   });
-  assert.equal((fromCompletion as { maxTokens?: number } | undefined)?.maxTokens, 131_072);
+  assert.equal(fromCompletion?.maxTokens, 131_072);
 
   const fromTopProvider = customCatalogListing({
     id: "deepseek-v4.1-flash",
     context_length: 1_048_000,
     top_provider: { max_completion_tokens: 65_536 },
   });
-  assert.equal((fromTopProvider as { maxTokens?: number } | undefined)?.maxTokens, 65_536);
+  assert.equal(fromTopProvider?.maxTokens, 65_536);
 
   const fromLimit = customCatalogListing({
     id: "custom-limit",
     limit: { context: 200_000, output: 48_000 },
   });
   assert.equal(fromLimit?.contextWindow, 200_000);
-  assert.equal((fromLimit as { maxTokens?: number } | undefined)?.maxTokens, 48_000);
+  assert.equal(fromLimit?.maxTokens, 48_000);
 
   const roundTrip = readCustomCatalog({
     baseUrl: OPENDESIGN_BASE_URL,
     models: [{ id: "kimi-k3.2-flash", contextWindow: 1_048_000, maxTokens: 131_072, reasoning: true }],
   });
-  assert.equal((roundTrip?.models[0] as { maxTokens?: number } | undefined)?.maxTokens, 131_072);
+  assert.equal(roundTrip?.models[0]?.maxTokens, 131_072);
 });
 
 test("createModelRuntime lifts hardcoded 16K cap for OpenDesign, reasoning custom/stepfun, and catalog maxTokens", async () => {

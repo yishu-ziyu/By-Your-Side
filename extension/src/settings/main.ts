@@ -3,11 +3,11 @@ import { mountDictationSettings } from "./dictation.js";
 import { createDraftRevisionGuard } from "./draft-revision.js";
 import type { AuthEvent, AuthInteraction, AuthPrompt, Credential } from "@earendil-works/pi-ai";
 import { Check, ChevronDown, ChevronRight, CircleCheck, createElement as icon, KeyRound, Link, Play, Search, X } from "lucide";
-import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, fetchCustomCatalog, PROBE_TIMEOUT_MS, probeModel, type ProviderChoice } from "../inproc/model-runtime.js";
+import { createModelRuntime, DEFAULT_MODELS, FEATURED_PROVIDERS, PROBE_TIMEOUT_MS, probeModel, type ProviderChoice } from "../inproc/model-runtime.js";
 import { CODEX_CATALOG_TTL_MS, codexIdentity, fetchCodexCatalog, readCodexCatalog } from "../inproc/codex-catalog.js";
 import { ANTIGRAVITY_CONNECTOR_COMMAND, ANTIGRAVITY_CONNECTOR_URL, ANTIGRAVITY_MISSING_HOST, ANTIGRAVITY_SETUP_URL, connectAntigravity, readAntigravityCatalog } from "../inproc/antigravity.js";
 import {
-  ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, LIVE_MODELS_KEY, pickCredentials, REFRESH_LIVE_MODELS, modelCredential, resolveVoiceKey, resolveVoiceModel,
+  ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, fetchCustomCatalog, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, LIVE_MODELS_KEY, pickCredentials, REFRESH_LIVE_MODELS, modelCredential, resolveVoiceKey, resolveVoiceModel,
   STEPFUN_PROVIDER_ID,
   type InprocModelConfig, type StoredCredential, type StoredCredentials,
 } from "../inproc/shared.js";
@@ -15,7 +15,7 @@ import { clearDiagnostics, exportDiagnostics } from "../shared/trace-store.js";
 import { CLEAR_CHAT_HISTORY } from "../relay.js";
 import { BACKUP_ERROR_KEY, BACKUP_FOLDER, BACKUP_LAST_KEY, BACKUP_STORAGE_KEYS, MAX_BACKUP_BYTES, MEMORY_CHANGED, MEMORY_RESTORED, countBackup, parseBackup, readMemoryDocuments, restoreBackup, writeBrowseSetting, type MemoryBackup } from "../shared/memory-backup.js";
 import { SELECTION_BAR_KEY, READING_ALOUD_KEY, isSelectionBarOff, isReadingAloudOn } from "../shared/ask-selection.js";
-import { NUDGE_KEY, isNudgeOn } from "../shared/nudge.js";
+import { NUDGE_KEY, isNudgeOn, isHttpUrl } from "../shared/nudge.js";
 import { BROWSE_ON_KEY, isBrowseOn } from "../shared/browse-habits.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 import { CONNECTOR_ENABLE_MESSAGE, CONNECTOR_ENABLED_KEY, type ConnectorEnableReply } from "../../../shared/connector.js";
@@ -155,14 +155,11 @@ const more = $<HTMLDetailsElement>("provider-more");
 
 const mainSelect = $<HTMLSelectElement>("main-model");
 
-
 const voiceInput = $<HTMLInputElement>("voice-key");
 
 const voiceClear = $<HTMLButtonElement>("voice-clear");
 
 const speechStatus = $("speech-status");
-
-
 
 const speechInput = $<HTMLInputElement>("speech-key");
 
@@ -176,13 +173,11 @@ let fastConfig: InprocModelConfig | null = null;
 
 const fastSelect = $<HTMLSelectElement>("fast-model");
 
-
 let backupConfig: InprocModelConfig | null = null;
 
 const backupSelect = $<HTMLSelectElement>("backup-model");
 
 const backupStatus = $("backup-status");
-
 
 let credentials: StoredCredentials = {};
 
@@ -349,7 +344,6 @@ function providerRow(entry: Entry, hits: string[]): HTMLElement {
   item.className = `pitem${isOpen ? " is-open" : ""}${entryStatus(entry).kind === "use" ? " is-use" : ""}`;
   item.append(button);
 
-
   return item;
 }
 
@@ -386,7 +380,6 @@ function renderProviders(): void {
   empty.hidden = (adding ? offered : mine).length > 0;
   empty.textContent = `没有找到「${query}」。OpenAI 兼容的服务可以用下面的「自定义地址」接入。`;
   $("provider-custom").replaceChildren(...customHit && (adding || connected(custom)) ? [providerRow(custom, [])] : []);
-
 
 }
 
@@ -519,15 +512,6 @@ function select(choice: ProviderChoice): void {
   renderProviders();
 }
 
-function validHttpUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 function activeCustomBaseUrl(): string {
   return (selected?.id === CUSTOM_PROVIDER_ID ? baseUrlInput.value.trim() : "")
     || savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl
@@ -552,7 +536,7 @@ const modelCount = (choice: ProviderChoice) => {
 
 function refreshButtonVisible(choice: ProviderChoice): boolean {
   if (choice.id === "openai-codex") return credentials[choice.id]?.type === "oauth";
-  if (choice.id === CUSTOM_PROVIDER_ID) return validHttpUrl(activeCustomBaseUrl());
+  if (choice.id === CUSTOM_PROVIDER_ID) return isHttpUrl(activeCustomBaseUrl());
   if (choice.id === OPENDESIGN_PROVIDER_ID) return Boolean(keyInput.value.trim() || credentialNote(OPENDESIGN_PROVIDER_ID));
   return readsLiveList(choice.id);
 }
@@ -663,7 +647,7 @@ codexRefreshButton.addEventListener("click", () => {
   if (selected.id === "openai-codex") { void refreshCodexCatalog(true); return; }
   if (selected.id === CUSTOM_PROVIDER_ID) {
     const url = activeCustomBaseUrl();
-    if (validHttpUrl(url)) void refreshCustomCatalog(url, true, keyInput.value.trim() || undefined);
+    if (isHttpUrl(url)) void refreshCustomCatalog(url, true, keyInput.value.trim() || undefined);
     return;
   }
   if (selected.id === OPENDESIGN_PROVIDER_ID) {
@@ -791,7 +775,7 @@ function renderModelList(): void {
   });
 
   const note = Object.assign(document.createElement("div"), { className: "combo-note" });
-  note.textContent = !models.length ? "这个服务商没有模型列表。直接填模型名。" : !shown.length ? `列表里没有「${modelFilter}」。保存时用你填的模型名。` : `${shown.length} 个模型`;
+  note.textContent = `${shown.length} 个模型`;
   modelOptions.replaceChildren(note, ...rows);
 }
 
@@ -1156,10 +1140,6 @@ async function disconnectProvider(): Promise<boolean> {
   return true;
 }
 
-async function deleteKey(): Promise<void> {
-  await disconnectProvider();
-}
-
 function flowLine(text: string, className = "oauth-line"): HTMLElement {
   const p = document.createElement("p");
   p.className = className;
@@ -1171,6 +1151,16 @@ function flowLine(text: string, className = "oauth-line"): HTMLElement {
 
 function openPage(url: string): void {
   void chrome.tabs.create({ url, active: true });
+}
+
+function copyButton(label: string, text: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn";
+  button.textContent = label;
+  button.addEventListener("click", () => { void navigator.clipboard.writeText(text).then(() => { button.textContent = "已复制"; }); });
+
+  return button;
 }
 
 function linkButton(label: string, url: string): HTMLButtonElement {
@@ -1193,12 +1183,7 @@ function onAuthEvent(event: AuthEvent): void {
     code.id = "oauth-user-code";
     const actions = document.createElement("div");
     actions.className = "d-actions";
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.className = "btn";
-    copy.textContent = "复制代码";
-    copy.addEventListener("click", () => { void navigator.clipboard.writeText(event.userCode).then(() => { copy.textContent = "已复制"; }); });
-    actions.append(copy, linkButton("重新打开登录网页", event.verificationUri));
+    actions.append(copyButton("复制代码", event.userCode), linkButton("重新打开登录网页", event.verificationUri));
     oauthFlow.append(actions);
     oauthState.textContent = "等待你在网页上确认…";
     openPage(event.verificationUri);
@@ -1327,12 +1312,7 @@ async function startLogin(hasNativePermission = false): Promise<void> {
       actions.className = "d-actions";
       if (reason === ANTIGRAVITY_MISSING_HOST) {
         flowLine("请在终端进入 By Your Side 项目根目录（含 connector 文件夹），运行安装命令后重试。");
-        const copy = document.createElement("button");
-        copy.type = "button";
-        copy.className = "btn";
-        copy.textContent = "复制安装命令";
-        copy.addEventListener("click", () => { void navigator.clipboard.writeText(ANTIGRAVITY_CONNECTOR_COMMAND).then(() => { copy.textContent = "已复制"; }); });
-        actions.append(copy, linkButton("查看安装说明", ANTIGRAVITY_CONNECTOR_URL));
+        actions.append(copyButton("复制安装命令", ANTIGRAVITY_CONNECTOR_COMMAND), linkButton("查看安装说明", ANTIGRAVITY_CONNECTOR_URL));
       } else {
         actions.append(linkButton("安装 Antigravity CLI", ANTIGRAVITY_SETUP_URL), linkButton("查看连接说明", ANTIGRAVITY_CONNECTOR_URL));
       }
@@ -1430,7 +1410,6 @@ function renderMainModel(): void {
   $("main-pick").hidden = !none;
   mainSelect.replaceChildren(...config ? [] : [new Option("还没有选择", "")], ...groups);
   mainSelect.value = config ? JSON.stringify(config) : "";
-  $("main-icon").replaceChildren(...config ? [providerModelIcon(config.provider, config.modelId, labelOf(config.provider))] : []);
   $("main-desc").textContent = config ? "对话与网页操作"
     : none ? "还没有连接服务商。在服务商列表里选一家，登录或填好密钥后保存。" : "连接已添加，在这里选择主模型。";
 }
@@ -1563,13 +1542,11 @@ async function reloadSettings(): Promise<void> {
   $("voice-key-note").textContent = voiceKeySource === "model" ? "正在用阶跃星辰模型的密钥，下面的密钥可以不填。"
     : voiceKeySource === "own" ? "" : "下面的密钥只给语音用。主模型的密钥在服务商列表里填。";
   $("voice-state").textContent = ownVoiceKey ? `已保存 · 末四位 ${ownVoiceKey.slice(-4)} · 尚未验证` : voiceKey ? "使用阶跃星辰模型的密钥，语音连接尚未验证。" : "还没有密钥。";
-  $("voice-state").dataset.tone = "";
   voiceInput.placeholder = ownVoiceKey ? "粘贴新密钥" : "粘贴密钥";
   voiceClear.hidden = !ownVoiceKey;
   const speechKey = stored[PTT_SPEECH_KEY];
   const ownSpeechKey = isText(speechKey) && isSubscriptionKey(speechKey) ? speechKey : "";
   $("speech-state").textContent = ownSpeechKey ? `已保存 · 末四位 ${ownSpeechKey.slice(-4)} · 尚未验证` : "还没有密钥，做完不念。";
-  $("speech-state").dataset.tone = "";
   speechInput.placeholder = ownSpeechKey ? "粘贴新密钥" : "粘贴 sk-cp- 开头的密钥";
   speechClear.hidden = !ownSpeechKey;
   speakToggle.checked = stored[PTT_SPEAK_RESULT] !== false;
@@ -2061,10 +2038,10 @@ $("key-change").addEventListener("click", () => {
 });
 
 $("key-delete").addEventListener("click", () => void (async () => {
-  if (await confirmDisconnect("删除密钥")) await deleteKey();
+  if (await confirmDisconnect("删除密钥")) await disconnectProvider();
 })());
 $("connection-remove").addEventListener("click", () => void (async () => {
-  if (await confirmDisconnect("移除连接")) await deleteKey();
+  if (await confirmDisconnect("移除连接")) await disconnectProvider();
 })());
 
 baseUrlInput.addEventListener("input", () => { markConnectionDraft(); if (selected) syncRefreshControl(selected); });
@@ -2091,8 +2068,7 @@ speechClear.addEventListener("click", () => void clearSpeechKey());
 bindToggle(speakToggle, PTT_SPEAK_RESULT, renderSpeechState);
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && ANTIGRAVITY_CATALOG_KEY in changes) { void reload(); return; }
-  if (area === "local" && Object.keys(changes).some((k) => k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === OPENDESIGN_CATALOG_KEY || k === LIVE_MODELS_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === PLUGINS_KEY || k === IDLE_CURSOR_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
+  if (area === "local" && Object.keys(changes).some((k) => k === ANTIGRAVITY_CATALOG_KEY || k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === OPENDESIGN_CATALOG_KEY || k === LIVE_MODELS_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === PLUGINS_KEY || k === IDLE_CURSOR_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
 });
 
 const autoConnect = new URLSearchParams(location.search).get("connect");
@@ -2206,9 +2182,7 @@ const backupConfirm = $<HTMLButtonElement>("memory-backup-confirm");
 let backupPending: MemoryBackup | null = null;
 
 const setMemoryBackupStatus = (text: string, tone?: "ok" | "err") => {
-  memoryBackupStatus.textContent = text;
-
-  if (tone) memoryBackupStatus.dataset.tone = tone; else delete memoryBackupStatus.dataset.tone;
+  setStatus(memoryBackupStatus, text, tone);
 };
 
 async function showBackupState(): Promise<void> {

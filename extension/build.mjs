@@ -189,8 +189,6 @@ await cp(path.join(root, "../node_modules/pdfjs-dist/cmaps"), path.join(dist, "p
 await copyFile(path.join(root, "../node_modules/pdfjs-dist/build/pdf.worker.min.mjs"), path.join(dist, "pdf.worker.mjs"));
 await cp(path.join(root, "../node_modules/pdfjs-dist/standard_fonts"), path.join(dist, "pdfjs/standard_fonts"), { recursive: true });
 
-await cp(path.join(root, "assets/cast"), path.join(dist, "cast"), { recursive: true });
-
 await cp(path.join(root, "assets/voices"), path.join(dist, "voices"), { recursive: true });
 
 await cp(path.join(root, "assets/orbs"), path.join(dist, "orbs"), { recursive: true });

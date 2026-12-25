@@ -1,4 +1,4 @@
-import { clipText as clipLabel } from "./display.js";
+import { clipText as clipLabel, escapeHtml } from "./display.js";
 export type ChartViewMode = "bar" | "hbar" | "line";
 
 export type ChartSortMode = "source" | "desc";
@@ -130,6 +130,14 @@ export function linePoints(
   return out;
 }
 
+export function extremesText(data: readonly ChartDatum[], summary: SeriesSummary | null): string {
+  if (!summary || summary.count < 3) return "";
+  const hi = data[summary.maxIndex]!;
+  const lo = data[summary.minIndex]!;
+
+  return `最高 ${hi.label}（${hi.cell}） · 最低 ${lo.label}（${lo.cell}）`;
+}
+
 function csvEscape(cell: string): string {
   return /[",\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
 }
@@ -141,10 +149,6 @@ export function tableToCsv(table: SelectionTable): string {
   );
 
   return [header, ...rows].join("\n");
-}
-
-function xmlEscape(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] ?? ch));
 }
 
 export function renderChartExportSvg(
@@ -179,10 +183,10 @@ export function renderChartExportSvg(
       const fillW = ratio > 0 ? Math.max(4, Math.round(ratio * trackW)) : 0;
       const color = d.value !== null && d.value < 0 ? "#b74536" : "#2d4a86";
       const opacity = summary && i === summary.maxIndex ? "1" : "0.78";
-      body += `<text x="${padX}" y="${y + 13}" fill="#484640" font-size="12" font-family='${font}'>${xmlEscape(clipLabel(d.label, 12))}</text>`;
+      body += `<text x="${padX}" y="${y + 13}" fill="#484640" font-size="12" font-family='${font}'>${escapeHtml(clipLabel(d.label, 12))}</text>`;
       body += `<rect x="${trackX}" y="${y + 3}" width="${trackW}" height="12" rx="6" fill="#ece8de"/>`;
       body += `<rect x="${trackX}" y="${y + 3}" width="${fillW}" height="12" rx="6" fill="${color}" fill-opacity="${opacity}"/>`;
-      body += `<text x="${width - padX}" y="${y + 13}" text-anchor="end" fill="#141413" font-size="12" font-weight="600" font-family='${font}'>${xmlEscape(d.cell)}</text>`;
+      body += `<text x="${width - padX}" y="${y + 13}" text-anchor="end" fill="#141413" font-size="12" font-weight="600" font-family='${font}'>${escapeHtml(d.cell)}</text>`;
     }
   } else if (viewMode === "line" && summary) {
     width = Math.max(520, data.length * 76 + padX * 2);
@@ -198,8 +202,8 @@ export function renderChartExportSvg(
     for (const p of pts) {
       const peak = p.index === summary.maxIndex;
       body += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${peak ? 4.5 : 3.5}" fill="${peak ? "#2d4a86" : "#fbfaf7"}" stroke="#2d4a86" stroke-width="2"/>`;
-      body += `<text x="${p.x.toFixed(1)}" y="${(p.y - 10).toFixed(1)}" text-anchor="middle" fill="#141413" font-size="11.5" font-weight="600" font-family='${font}'>${xmlEscape(p.datum.cell)}</text>`;
-      body += `<text x="${p.x.toFixed(1)}" y="204" text-anchor="middle" fill="#6d695f" font-size="11" font-family='${font}'>${xmlEscape(clipLabel(p.datum.label, 9))}</text>`;
+      body += `<text x="${p.x.toFixed(1)}" y="${(p.y - 10).toFixed(1)}" text-anchor="middle" fill="#141413" font-size="11.5" font-weight="600" font-family='${font}'>${escapeHtml(p.datum.cell)}</text>`;
+      body += `<text x="${p.x.toFixed(1)}" y="204" text-anchor="middle" fill="#6d695f" font-size="11" font-family='${font}'>${escapeHtml(clipLabel(p.datum.label, 9))}</text>`;
     }
   } else {
     width = Math.max(520, data.length * 72 + padX * 2);
@@ -218,22 +222,20 @@ export function renderChartExportSvg(
       const color = d.value !== null && d.value < 0 ? "#b74536" : "#2d4a86";
       const opacity = summary && i === summary.maxIndex ? "1" : "0.78";
       body += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${baseY - barH}" width="${barW.toFixed(1)}" height="${barH}" rx="5" fill="${color}" fill-opacity="${opacity}"/>`;
-      body += `<text x="${cx.toFixed(1)}" y="${baseY - barH - 7}" text-anchor="middle" fill="#141413" font-size="11.5" font-weight="600" font-family='${font}'>${xmlEscape(d.cell)}</text>`;
-      body += `<text x="${cx.toFixed(1)}" y="${baseY + 18}" text-anchor="middle" fill="#6d695f" font-size="11" font-family='${font}'>${xmlEscape(clipLabel(d.label, 9))}</text>`;
+      body += `<text x="${cx.toFixed(1)}" y="${baseY - barH - 7}" text-anchor="middle" fill="#141413" font-size="11.5" font-weight="600" font-family='${font}'>${escapeHtml(d.cell)}</text>`;
+      body += `<text x="${cx.toFixed(1)}" y="${baseY + 18}" text-anchor="middle" fill="#6d695f" font-size="11" font-family='${font}'>${escapeHtml(clipLabel(d.label, 9))}</text>`;
     }
   }
 
-  const footText = summary && summary.count >= 3 && summary.maxIndex >= 0 && summary.minIndex >= 0
-    ? `最高 ${data[summary.maxIndex]!.label}（${data[summary.maxIndex]!.cell}） · 最低 ${data[summary.minIndex]!.label}（${data[summary.minIndex]!.cell}）`
-    : "";
+  const footText = extremesText(data, summary);
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<rect width="${width}" height="${height}" rx="12" fill="#fbfaf7"/>`,
     `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="12" fill="none" stroke="rgba(20,20,19,0.1)"/>`,
-    `<text x="${padX}" y="${titleY}" fill="#141413" font-size="14" font-weight="700" font-family='${font}'>${xmlEscape(series.name)}</text>`,
+    `<text x="${padX}" y="${titleY}" fill="#141413" font-size="14" font-weight="700" font-family='${font}'>${escapeHtml(series.name)}</text>`,
     body,
-    footText ? `<text x="${padX}" y="${height - 16}" fill="#6d695f" font-size="11" font-family='${font}'>${xmlEscape(footText)}</text>` : "",
+    footText ? `<text x="${padX}" y="${height - 16}" fill="#6d695f" font-size="11" font-family='${font}'>${escapeHtml(footText)}</text>` : "",
     `</svg>`,
   ].join("");
 }

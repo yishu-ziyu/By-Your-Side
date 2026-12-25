@@ -47,17 +47,13 @@ export function answerPlainText(body: HTMLElement): string {
   }
 }
 
-async function writeClipboard(text: string): Promise<void> {
-  await navigator.clipboard.writeText(text);
-}
-
 async function copyAnswerText(answer: HTMLElement): Promise<void> {
-  await writeClipboard(answerPlainText(answerBody(answer)));
+  await navigator.clipboard.writeText(answerPlainText(answerBody(answer)));
 }
 
 async function copyAnswerMarkdown(answer: HTMLElement): Promise<void> {
-  if (isShortened(answer) || answer.querySelector(".gc-num")) return writeClipboard(visibleMarkdown(answerBody(answer)));
-  await writeClipboard(answer.dataset.markdown ? answerMarkdown(answer.dataset.markdown, sourceExcerpts).trim() : answerPlainText(answerBody(answer)));
+  if (isShortened(answer) || answer.querySelector(".gc-num")) return navigator.clipboard.writeText(visibleMarkdown(answerBody(answer)));
+  await navigator.clipboard.writeText(answer.dataset.markdown ? answerMarkdown(answer.dataset.markdown, sourceExcerpts).trim() : answerPlainText(answerBody(answer)));
 }
 
 function removeShowTab(button: Element): void {
@@ -77,7 +73,7 @@ function tableTsv(answer: HTMLElement): string | null {
 async function copyAnswerTable(answer: HTMLElement): Promise<void> {
   const tsv = tableTsv(answerBody(answer));
   if (!tsv) throw new Error("没有表格");
-  await writeClipboard(tsv);
+  await navigator.clipboard.writeText(tsv);
 }
 
 export function listResultActions(answer: HTMLElement): ResultAction[] {

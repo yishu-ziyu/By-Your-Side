@@ -239,17 +239,11 @@ interface EdgeTabState {
   b: string;
   end: string | null;
   endEnabled: boolean;
-  width: number;
   offset: number | null;
   task: boolean;
   card: { rect: { x: number; y: number; width: number; height: number }; input: { x: number; y: number; width: number; height: number }; goal: string; steps: number; placeholder: string } | null;
   rect: { x: number; y: number; width: number; height: number } | null;
-  panel: string;
-  bubble: { count: number; letter: string; rect: { x: number; y: number; width: number; height: number }; panel: { x: number; y: number; width: number; height: number } } | null;
-  list: { open: boolean; rows: Array<{ name: string; title: string; local: boolean; rect: { x: number; y: number; width: number; height: number } }> };
   button: { x: number; y: number; width: number; height: number } | null;
-  icon: boolean;
-  shimmer: boolean;
 }
 
 export function createEdgeTab(handlers: EdgeTabHandlers) {
@@ -944,7 +938,6 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       stopTone();
       host.remove();
     },
-    attach,
     state(): EdgeTabState {
       const end = view?.end;
       const shownRect = isOpen() && !root.hidden ? rectOf(clip) : null;
@@ -956,38 +949,12 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
         b: isOpen() ? view?.b ?? "" : "",
         end: !isOpen() || !end ? null : typeof end === "string" ? end : end.label,
         endEnabled: Boolean(isOpen() && end && (typeof end === "string" || end.enabled)),
-        width: W.to,
         offset: userDy,
         task: Boolean(task),
         card: hasDetails() ? { rect: rectOf(more), input: rectOf(input), goal: task?.goal ?? "", steps: task?.steps.length ?? 0, placeholder: input.placeholder } : null,
         rect: shownRect,
-        panel: getComputedStyle(root).getPropertyValue("--panel").trim(),
-        bubble: isOpen() && others.length ? { count: others.length, letter: bhead.querySelector(".av")?.textContent ?? "", rect: rectOf(bhead), panel: rectOf(bub) } : null,
-        list: { open: listOpen, rows: listOpen ? Array.from(list.querySelectorAll<HTMLElement>("button.row"), (row, i) => ({ name: others[i]?.name ?? "", title: others[i]?.title ?? "", local: Boolean(others[i]?.local), rect: rectOf(row) })) : [] },
         button: isOpen() ? (b => b ? rectOf(b) : null)(clip.querySelector(":scope > .el:not([data-leaving]) button")) : null,
-        icon: isOpen() && items.some(i => i.slot === "icon" && !i.leaving),
-        shimmer: isOpen() && (t => Boolean(t) && getComputedStyle(t!).animationName === "shim" && t!.getAnimations().some(a => a.playState === "running"))(clip.querySelector<HTMLElement>(".el:not([data-leaving]) .shim")),
       };
-    },
-    click(part: "capsule" | "stop" | "action" | "bubble" | number): boolean {
-      if (!isOpen()) return false;
-
-      if (part === "capsule") { clip.click(); return true; }
-
-      if (part === "bubble") { if (!others.length) return false; bhead.click(); return true; }
-
-      if (typeof part === "number") {
-        const row = list.querySelectorAll<HTMLButtonElement>("button.row")[part];
-        row?.click();
-
-        return Boolean(row);
-      }
-      const btn = clip.querySelector<HTMLButtonElement>(part === "stop" ? "button.stop" : "button.act");
-
-      if (!btn || btn.disabled) return false;
-      btn.click();
-
-      return true;
     },
   };
 }

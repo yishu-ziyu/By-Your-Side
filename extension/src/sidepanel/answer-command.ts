@@ -7,8 +7,6 @@ import { suggestList } from "./suggest-list.js";
 interface AnswerCommand {
   handleKeydown: (event: KeyboardEvent) => boolean;
   open: (answer?: HTMLElement | null) => void;
-  close: () => void;
-  isOpen: () => boolean;
   syncHint: () => void;
 }
 
@@ -167,6 +165,5 @@ export function mountAnswerCommand(opts: {
   opts.inputEl.addEventListener("input", syncHint);
   document.addEventListener("focusin", syncHint);
 
-  return { handleKeydown, open, close, isOpen, syncHint };
+  return { handleKeydown, open, syncHint };
 }
-

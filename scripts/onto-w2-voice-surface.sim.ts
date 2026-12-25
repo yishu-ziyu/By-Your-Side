@@ -16,13 +16,10 @@ import {
   type DraftEditorState,
 } from "../extension/src/settings/draft-revision.js";
 import {
-  countMarkedLayerChildren,
-  MARK_LAYER_ATTR,
   setPageNotesYielding,
   YIELD_ATTR,
-  YIELD_EVENT,
 } from "../extension/src/content/guide-canvas.js";
-import { credentialContents } from "../extension/src/settings/connections.js";
+import { credentialContents } from "../extension/src/shared/connections.js";
 
 const onUpdatedListeners: Array<(tabId: number, info: { status?: string }) => void> = [];
 const onRemovedListeners: Array<(tabId: number) => void> = [];
@@ -208,44 +205,14 @@ test("draft-revision 在 200 组随机并发序列下满足 SettingsDraft.tla �
   assert.equal(tracker.isVerified(), true);
 });
 
-test("markLayerCount 只统计直属 data-bys-mark 节点且 guide yield 不篡改内联 opacity", () => {
-  const makeNode = (markValue?: string, nestedMark = false) => ({
-    getAttribute: (name: string) => (name === MARK_LAYER_ATTR ? markValue ?? null : null),
-    nestedMark,
-  });
-  const direct = [
-    makeNode("1"),
-    makeNode(undefined),
-    makeNode("1"),
-    makeNode(undefined, true),
-    makeNode("0"),
-  ];
-  let capturedSelector = "";
-  const mockLayer = {
-    querySelectorAll: (selector: string) => {
-      capturedSelector = selector;
-
-      return direct.filter(node => node.getAttribute(MARK_LAYER_ATTR) === "1");
-    },
-  } as unknown as Element;
-
-  assert.equal(countMarkedLayerChildren(mockLayer), 2);
-  assert.equal(capturedSelector, `:scope > [${MARK_LAYER_ATTR}="1"]`);
-  assert.equal(countMarkedLayerChildren(null), 0);
-
+test("guide yield 只切换属性，不篡改内联 opacity", () => {
   const attrs = new Map<string, string>();
-  const events: Array<{ type: string; yielding: boolean }> = [];
   const fakeHost = {
     style: { opacity: "0.72", transition: "transform 100ms ease" },
     hasAttribute: (k: string) => attrs.has(k),
     getAttribute: (k: string) => attrs.get(k) ?? null,
     setAttribute: (k: string, v: string) => { attrs.set(k, v); },
     removeAttribute: (k: string) => { attrs.delete(k); },
-    dispatchEvent: (ev: Event) => {
-      events.push({ type: ev.type, yielding: Boolean((ev as CustomEvent<{ yielding: boolean }>).detail?.yielding) });
-
-      return true;
-    },
   };
   const previousDoc = (globalThis as { document?: unknown }).document;
   (globalThis as { document?: unknown }).document = {
@@ -258,17 +225,12 @@ test("markLayerCount 只统计直属 data-bys-mark 节点且 guide yield 不篡�
     assert.equal(attrs.get(YIELD_ATTR), "1");
     assert.equal(fakeHost.style.opacity, "0.72");
     assert.equal(fakeHost.style.transition, "transform 100ms ease");
-    assert.deepEqual(events, [{ type: YIELD_EVENT, yielding: true }]);
 
     setPageNotesYielding(false);
     setPageNotesYielding(false);
     assert.equal(attrs.has(YIELD_ATTR), false);
     assert.equal(fakeHost.style.opacity, "0.72");
     assert.equal(fakeHost.style.transition, "transform 100ms ease");
-    assert.deepEqual(events, [
-      { type: YIELD_EVENT, yielding: true },
-      { type: YIELD_EVENT, yielding: false },
-    ]);
   } finally {
     (globalThis as { document?: unknown }).document = previousDoc;
   }

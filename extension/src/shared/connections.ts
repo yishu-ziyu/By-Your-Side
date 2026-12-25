@@ -1,4 +1,5 @@
 import { ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CUSTOM_ENDPOINT_ENV, CUSTOM_PROVIDER_ID, INPROC_CONFIG_KEY, INPROC_FAST_CONFIG_KEY, INPROC_BACKUP_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, modelCredential, type InprocModelConfig } from '../inproc/shared.js';
+import { textSha256 } from '../../../shared/copied-field.js';
 import { servedConfig } from '../../../shared/retired-models.js';
 
 export function sameCustomOrigin(a?: string, b?: string): boolean {
@@ -100,9 +101,7 @@ export function credentialContents(value: unknown, sameAccount = false): string 
 }
 
 export async function credentialFingerprint(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(credentialContents(value));
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return textSha256(credentialContents(value));
 }
 
 export function withModelSettings<T>(write: () => Promise<T>): Promise<T> {

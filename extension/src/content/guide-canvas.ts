@@ -2,9 +2,7 @@ import { svgNode as makeSvg } from "../shared/display.js";
 import { cleanGuideTargetName } from "../shared/guide-intent.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
 import {
-  GUIDE_ARROW_CURVE_PX,
   GUIDE_DRAW_MS,
-  GUIDE_ROUGHNESS,
   GUIDE_SPOTLIGHT_ALPHA,
   placeGuideBubble,
   sketchArrow,
@@ -18,12 +16,6 @@ const NOTE_SELECTOR = "[data-sideagent-note], [data-sideagent-ask]";
 export const MARK_LAYER_ATTR = "data-bys-mark";
 
 export const YIELD_ATTR = "data-bys-guide-yield";
-
-export const YIELD_EVENT = "bys:guide-yield";
-
-export function countMarkedLayerChildren(layer: Element | null): number {
-  return layer?.querySelectorAll(`:scope > [${MARK_LAYER_ATTR}="1"]`).length ?? 0;
-}
 
 const OBSTACLE_SELECTOR =
   "button,a,input,textarea,select,[role=button],[role=tab],[role=switch],[role=link],h1,h2,h3,[data-sideagent-note]";
@@ -177,7 +169,6 @@ export interface GuideCanvas {
   showSpotlight(rect: { x: number; y: number; width: number; height: number } | null): void;
   clearSpotlight(): void;
   showOffscreenBeacon(direction: GuideOffscreenDirection, step: number | undefined, targetName: string, onLocate: () => void): void;
-  clearOffscreenBeacon(): void;
   syncStrokeDraw(svg: SVGElement, animate: boolean): void;
   renderGuideOverlay(input: GuideRenderInput): void;
   destroy(): void;
@@ -211,10 +202,8 @@ export function setPageNotesYielding(yielding: boolean): void {
 
     if (yielding && !currentlyYielding) {
       host.setAttribute(YIELD_ATTR, "1");
-      host.dispatchEvent(new CustomEvent(YIELD_EVENT, { detail: { yielding: true } }));
     } else if (!yielding && host.hasAttribute(YIELD_ATTR)) {
       host.removeAttribute(YIELD_ATTR);
-      host.dispatchEvent(new CustomEvent(YIELD_EVENT, { detail: { yielding: false } }));
     }
   }
 }
@@ -326,10 +315,6 @@ export function createGuideCanvas(shadow: ShadowRoot, reducedMotion: MediaQueryL
       btn.hidden = false;
     },
 
-    clearOffscreenBeacon(): void {
-      clearBeacon();
-    },
-
     syncStrokeDraw(svg, animate): void {
       const frames = svg.querySelectorAll<SVGPathElement>(".sketch-frame-path");
 
@@ -360,7 +345,7 @@ export function createGuideCanvas(shadow: ShadowRoot, reducedMotion: MediaQueryL
 
       if (!svg) return;
       svg.querySelectorAll(".sketch-arrow-path").forEach((node) => node.remove());
-      const arrow = sketchArrow(placed.box, targetFrame, { seed, roughness: GUIDE_ROUGHNESS, curvePx: GUIDE_ARROW_CURVE_PX });
+      const arrow = sketchArrow(placed.box, targetFrame, { seed });
 
       if (!arrow) return;
       const shaft = makeSvg("path", { class: "sketch-arrow-path shaft", d: arrow.shaft });

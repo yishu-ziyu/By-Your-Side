@@ -1,6 +1,5 @@
 export const FORK_MS = 450;
 export const FORK_STAGGER_MS = 70;
-export const MERGE_MS = 450;
 export const FOLD_HOLD_MS = 700;
 export const FOLD_MS = 550;
 export const MAX_LANES = 5;
@@ -22,24 +21,6 @@ export type GraphTool = {
   result?: string;
   user?: boolean;
 };
-
-function isLocalHost(host: string): boolean {
-  const name = host.replace(/:\d+$/, "").toLowerCase();
-
-  return name === "localhost" || name === "0.0.0.0" || name === "::1" || name.startsWith("127.") || /^(\d{1,3}\.){3}\d{1,3}$/.test(name);
-}
-
-export function hostOfUrl(url: unknown): string | null {
-  if (typeof url !== "string" || !url) return null;
-
-  try {
-    const host = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`).host.replace(/^www\./, "");
-
-    return isLocalHost(host) ? null : host;
-  } catch {
-    return null;
-  }
-}
 
 function isTabFanTool(name: string, params: Record<string, unknown>): boolean {
   if (name === "open_tab") return true;

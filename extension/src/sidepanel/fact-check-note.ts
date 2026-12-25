@@ -27,7 +27,6 @@ export function factCheckAnswerId(answer: HTMLElement | null, event: { answerId?
 export function renderFactCheck(event: { answer: string; problems: string[]; replacement?: string; answerId?: string }, messages: HTMLElement, replaceAnswer?: (answer: HTMLElement, text: string) => void): HTMLElement | null {
   const answer = resolveAnswerBubble(event, messages);
   if (!answer) return null;
-  answer.querySelector(":scope > .fact-check")?.remove();
   if (event.replacement !== undefined) {
     if (answer.dataset.markdown?.trim() !== event.answer) return null;
     replaceAnswer?.(answer, event.replacement);

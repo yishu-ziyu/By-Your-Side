@@ -156,34 +156,11 @@ function fontInstalled(doc: Document, family: string): boolean {
 interface ReadingSettingsPort {
   load(): Promise<unknown>;
   save(prefs: ReadingPrefs): Promise<void>;
-  subscribe?(listener: (raw: unknown) => void): () => void;
-}
-
-function createMemoryPort(): ReadingSettingsPort {
-  let stored: unknown;
-  const listeners = new Set<(raw: unknown) => void>();
-
-  return {
-    async load() {
-      return stored;
-    },
-    async save(prefs) {
-      stored = { ...prefs };
-
-      for (const listener of listeners) listener({ ...prefs });
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-
-      return () => listeners.delete(listener);
-    },
-  };
+  subscribe(listener: (raw: unknown) => void): void;
 }
 
 function createChromeReadingPort(): ReadingSettingsPort {
-  const local = typeof chrome === "undefined" ? undefined : chrome.storage?.local;
-
-  if (!local) return createMemoryPort();
+  const local = chrome.storage.local;
 
   return {
     async load() {
@@ -195,20 +172,12 @@ function createChromeReadingPort(): ReadingSettingsPort {
       await local.set({ [READING_STORAGE_KEY]: prefs });
     },
     subscribe(listener) {
-      const onChanged = typeof chrome === "undefined" ? undefined : chrome.storage?.onChanged;
-
-      if (!onChanged) return () => {};
-
-      const handler = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      chrome.storage.onChanged.addListener((changes: Record<string, chrome.storage.StorageChange>, area: string) => {
         if (area !== "local") return;
         const change = changes[READING_STORAGE_KEY];
 
         if (change) listener(change.newValue);
-      };
-
-      onChanged.addListener(handler);
-
-      return () => onChanged.removeListener(handler);
+      });
     },
   };
 }
@@ -233,7 +202,6 @@ class ReadingSettingsStore {
   private get writing(): boolean { return this.syncPhase === "writing" || this.syncPhase === "writing_then_reload"; }
   private get needsReload(): boolean { return this.syncPhase === "writing_then_reload" || this.syncPhase === "retry_then_reload"; }
   private revision = 0;
-  private unsubscribe: (() => void) | null = null;
   private status: ReadingStatus = { state: "idle", message: "" };
 
   constructor(private readonly deps: ReadingSettingsDeps) {}
@@ -242,12 +210,8 @@ class ReadingSettingsStore {
     return { ...this.current };
   }
 
-  get saveState(): ReadingSaveState {
-    return this.status.state;
-  }
-
   async start(): Promise<void> {
-    this.unsubscribe = this.deps.port.subscribe?.((raw) => this.receiveFromStorage(raw)) ?? null;
+    this.deps.port.subscribe((raw) => this.receiveFromStorage(raw));
     let stored: unknown;
 
     try {
@@ -277,11 +241,6 @@ class ReadingSettingsStore {
   retry(): void {
     if (!this.pending) return;
     void this.drain();
-  }
-
-  stop(): void {
-    this.unsubscribe?.();
-    this.unsubscribe = null;
   }
 
   private enqueue(target: ReadingPrefs): void {
@@ -368,22 +327,10 @@ interface ReadingSettingsHost {
   trigger?: HTMLButtonElement;
   returnFocus?: HTMLElement;
   app: HTMLElement;
-  styleRoot?: HTMLElement | null;
-  port?: ReadingSettingsPort;
-  doc?: Document;
   inline?: boolean;
 }
 
-interface ReadingSettingsHandle {
-  store: ReadingSettingsStore;
-  open(): void;
-  close(): void;
-  destroy(): void;
-}
-
-export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettingsHandle {
-  const doc = host.doc ?? document;
-  const styleRoot = host.styleRoot ?? doc.documentElement;
+export function mountReadingSettings(host: ReadingSettingsHost): void {
   const button = host.trigger;
   const syncs: Array<(prefs: ReadingPrefs) => void> = [];
 
@@ -396,7 +343,7 @@ export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettings
   }
 
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] => {
-    const el = doc.createElement(tag);
+    const el = document.createElement(tag);
 
     if (className) el.className = className;
     if (text) el.textContent = text;
@@ -470,7 +417,7 @@ export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettings
     const box = make("div", "appearance-fonts");
     box.setAttribute("role", "radiogroup");
     box.setAttribute("aria-label", "字体");
-    const available = READING_FONTS.filter((font) => !("needs" in font) || font.needs.some((family) => fontInstalled(doc, family)));
+    const available = READING_FONTS.filter((font) => !("needs" in font) || font.needs.some((family) => fontInstalled(document, family)));
     const group = radios("reading-font", available.map((font) => ({
       value: font.value as ReadingFont,
       label: font.label,
@@ -574,7 +521,7 @@ export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettings
       label.append(make("b", "", "永 Ag"));
     },
   })), (tone) => {
-    doc.documentElement.dataset.tone = tone;
+    document.documentElement.dataset.tone = tone;
     writeCachedTone(tone);
     writeTheme({ [COLOR_TONE_KEY]: tone });
   });
@@ -662,9 +609,9 @@ export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettings
   }
 
   const store = new ReadingSettingsStore({
-    port: host.port ?? createChromeReadingPort(),
+    port: createChromeReadingPort(),
     apply: (prefs) => {
-      applyReadingPrefs(prefs, styleRoot);
+      applyReadingPrefs(prefs, document.documentElement);
       syncControls(prefs);
     },
     onStatus: (next) => {
@@ -695,7 +642,7 @@ export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettings
 
   resetBtn.addEventListener("click", () => {
     store.reset();
-    doc.documentElement.dataset.tone = DEFAULT_COLOR_TONE;
+    document.documentElement.dataset.tone = DEFAULT_COLOR_TONE;
     writeCachedTone(DEFAULT_COLOR_TONE);
     writeCachedScheme(DEFAULT_COLOR_SCHEME);
     writeTheme({ [COLOR_TONE_KEY]: DEFAULT_COLOR_TONE, [COLOR_SCHEME_KEY]: DEFAULT_COLOR_SCHEME });
@@ -712,16 +659,4 @@ export function mountReadingSettings(host: ReadingSettingsHost): ReadingSettings
   syncControls(store.prefs);
   if (host.inline) void syncTheme();
   void store.start();
-
-  return {
-    store,
-    open: openPanel,
-    close: closePanel,
-    destroy: () => {
-      button?.removeEventListener("click", onTrigger);
-      chrome.storage.onChanged.removeListener(onThemeChanged);
-      store.stop();
-      panel.remove();
-    },
-  };
 }

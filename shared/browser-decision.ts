@@ -78,7 +78,4 @@ export interface BrowserActionGuard {
   sourceTabId?: number;
 }
 
-const controlRoles = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'generic']);
-
-export const clickableRoles = new Set([...controlRoles, 'combobox']);
-
+export const clickableRoles = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'generic', 'combobox']);

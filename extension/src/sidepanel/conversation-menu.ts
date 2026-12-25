@@ -1,4 +1,4 @@
-import { createElement as icon, Check, ChevronDown, Search, X as XIcon } from "lucide";
+import { createElement as icon, ChevronDown, Search, X as XIcon } from "lucide";
 import type { ConversationSummary } from "../../../shared/protocol.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
 import { conversationDayGroup, conversationDaysAgo, conversationOutcome, conversationRelativeTime, otherTaskCopy, type ConversationOutcome } from "./selectors.js";
@@ -43,14 +43,12 @@ export interface ConversationMenuRenderInput {
   completedIds: ReadonlySet<string>;
   latestTaskFor: (id: string) => TaskHistoryEntry | undefined;
   isElsewhere: (c: ConversationSummary) => boolean;
-  now?: number;
 }
 
 export interface ConversationMenuController {
   render: (input: ConversationMenuRenderInput) => void;
   close: (restoreFocus?: boolean) => void;
   reset: () => void;
-  isOpen: () => boolean;
 }
 
 interface ConversationMenuMountOptions {
@@ -196,6 +194,13 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     if (lastInput) render(lastInput);
   };
 
+  const clearFilter = () => {
+    filterText = "";
+    activeIndex = -1;
+    rerender();
+    filterEl.focus();
+  };
+
   const updateSwitcher = (input: ConversationMenuRenderInput, sorted: ConversationSummary[]) => {
     const current = input.conversations.find((c) => c.id === input.selectedId);
     const waiting = sorted.filter((c) => input.isElsewhere(c) && (c.state === "running" || c.state === "user" || c.checkpoint === "interrupted"));
@@ -215,7 +220,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       badge.textContent = String(waiting.length);
       parts.push(badge);
       switcher.dataset.other = String(waiting.length);
-      switcher.title = otherTaskCopy(waiting.length, waiting[0]!.title).line;
+      switcher.title = otherTaskCopy(waiting.length, waiting[0]!.title);
     } else {
       switcher.removeAttribute("data-other");
       switcher.title = current?.title || "切换会话";
@@ -226,7 +231,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
 
   const render = (input: ConversationMenuRenderInput) => {
     lastInput = input;
-    const now = input.now ?? Date.now();
+    const now = Date.now();
     const entries = input.conversations.map((summary) => {
       const outcome = conversationOutcome(summary, {
         completed: input.completedIds.has(summary.id),
@@ -306,12 +311,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
         resetBtn.type = "button";
         resetBtn.className = "conversation-menu-empty-reset";
         resetBtn.textContent = "清空筛选";
-        resetBtn.onclick = () => {
-          filterText = "";
-          activeIndex = -1;
-          rerender();
-          filterEl.focus();
-        };
+        resetBtn.onclick = clearFilter;
         empty.append(resetBtn);
       }
       nodes.push(empty);
@@ -329,17 +329,10 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
 
   filterEl.addEventListener("input", () => {
     filterText = filterEl.value;
-    syncClearButton();
     rerender();
   });
 
-  clearBtn.addEventListener("click", () => {
-    filterText = "";
-    activeIndex = -1;
-    syncClearButton();
-    rerender();
-    filterEl.focus();
-  });
+  clearBtn.addEventListener("click", clearFilter);
 
   const handleMenuKeydown = (e: KeyboardEvent) => {
     if (menu.hidden) return;
@@ -363,11 +356,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       e.preventDefault();
       e.stopPropagation();
       if (filterText.length > 0) {
-        filterText = "";
-        activeIndex = -1;
-        syncClearButton();
-        rerender();
-        filterEl.focus();
+        clearFilter();
       } else {
         close(true);
       }
@@ -419,6 +408,5 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       rowsSig = "";
       activeIndex = -1;
     },
-    isOpen: () => !menu.hidden,
   };
 }

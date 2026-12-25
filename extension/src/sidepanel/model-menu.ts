@@ -362,7 +362,7 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
   };
 
   const paintAll = () => {
-    const hits = filterModels(models, search.value, false);
+    const hits = filterModels(models, search.value);
     rail.replaceChildren();
     jumped = undefined;
     search.removeAttribute("aria-activedescendant");
@@ -551,8 +551,6 @@ export function mountModelMenu(options: { composer: HTMLElement; after: HTMLElem
     const hit = target.closest<HTMLButtonElement>(".mm-row");
 
     if (!hit) return;
-
-    if (hit.classList.contains("mm-more")) return show("all");
 
     if (hit.dataset.model && models.length) pick(hit.dataset.model);
   });

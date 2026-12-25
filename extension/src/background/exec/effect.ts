@@ -21,7 +21,6 @@ const TRANSIT_TEXT_MAX = 200;
 interface EffectInput {
   token: string;
   point?: [number, number];
-  selector?: string;
 }
 
 async function callPageFrame<Args extends unknown[], Result>(
@@ -47,7 +46,7 @@ async function callPage<Args extends unknown[], Result>(
 
 export async function beginEffect(
   tabId: number,
-  input: { point?: [number, number]; selector?: string } = {},
+  input: { point?: [number, number] } = {},
 ): Promise<string | null> {
   const token = crypto.randomUUID();
   const startedAt = Date.now();
@@ -177,7 +176,7 @@ export async function pageChangesAfter(tabId: number, sessionKey: string, report
   const changed = changedRoots.get(report);
 
   try {
-    return await finishAppeared(tabId, sessionKey, changed?.roots ?? null, changed?.since ?? Date.now(), 0, "effect");
+    return await finishAppeared(tabId, sessionKey, changed?.roots ?? null, changed?.since ?? Date.now(), 0);
   } finally {
     flushDeferredPageChanges(tabId);
   }
@@ -232,15 +231,12 @@ export async function watchChangesAfter(tabId: number, sessionKey: string, token
     if (!cleaned) endWatch(tabId, token);
   }
 
-  return await finishAppeared(tabId, sessionKey, changed, started, extraMs, "watch");
+  return await finishAppeared(tabId, sessionKey, changed, started, extraMs);
 }
 
-async function finishAppeared(tabId: number, sessionKey: string, roots: Roots | null, started: number, extraMs: number, kind: "effect" | "watch"): Promise<PageAppeared> {
+async function finishAppeared(tabId: number, sessionKey: string, roots: Roots | null, started: number, extraMs: number): Promise<PageAppeared> {
   const appeared = await readAppeared(tabId, sessionKey, roots);
-  const ms = Date.now() - started + extraMs;
-  console.info("[page-changes]", JSON.stringify({ ms, chars: "text" in appeared ? appeared.text.length : -1, kind }));
-
-  return { ...appeared, ms };
+  return { ...appeared, ms: Date.now() - started + extraMs };
 }
 
 async function readAppeared(tabId: number, sessionKey: string, roots: Roots | null): Promise<{ text: string } | { redrawn: true }> {

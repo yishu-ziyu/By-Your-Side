@@ -6,17 +6,16 @@ import {
   FORK_STAGGER_MS,
   MAX_LANES,
   MAX_TABS,
-  MERGE_MS,
   PROCESS_MAX_PX,
   ROW_PX,
   classifyKind,
   clipReason,
   groupSummary,
-  hostOfUrl,
   reducedMotion,
   type GraphKind,
   type GraphTool,
 } from "./branch-graph.js";
+import { hostOf } from "./steps.js";
 
 export type LiveGraph = {
   el: HTMLElement;
@@ -41,7 +40,6 @@ type Group = {
   mergeEl: HTMLElement;
   rail: SVGSVGElement;
   timer: number;
-  drawn: Set<string>;
 };
 
 export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
@@ -82,12 +80,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
     root.className = "run-graph-group";
     root.dataset.kind = kind;
     root.dataset.state = "live";
-    root.dataset.forkMs = String(FORK_MS);
-    root.dataset.mergeMs = String(MERGE_MS);
-    root.dataset.foldHoldMs = String(FOLD_HOLD_MS);
-    root.dataset.foldMs = String(FOLD_MS);
     root.style.setProperty("--fork-ms", `${FORK_MS}ms`);
-    root.style.setProperty("--merge-ms", `${MERGE_MS}ms`);
     const rail = document.createElementNS(NS, "svg");
     rail.classList.add("run-graph-svg");
     rail.setAttribute("aria-hidden", "true");
@@ -111,7 +104,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
       queuePaint(group);
     });
     root.append(rail, body, mergeEl, fold);
-    const group: Group = { root, kind, tools, rows: new Map(), fold, body, mergeEl, rail, timer: 0, drawn: new Set() };
+    const group: Group = { root, kind, tools, rows: new Map(), fold, body, mergeEl, rail, timer: 0 };
     for (const tool of tools) addLane(group, tool, group.tools.indexOf(tool));
     for (const other of groups) {
       if (other.root.dataset.state === "live" || other.root.dataset.state === "merging") {
@@ -192,7 +185,6 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
 
     group.body.append(row);
     group.rows.set(tool.id, row);
-    group.root.dataset.lanes = String(group.tools.length);
     for (const other of group.rows.values()) other.style.setProperty("--lanes", String(Math.min(group.tools.length, cap)));
     queuePaint(group);
   };
@@ -214,17 +206,20 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
   const closeIfIdle = (group: Group): void => {
     if (group.tools.some((tool) => tool.result === undefined && !tool.failed)) return;
     if (group.timer) return;
-    group.root.dataset.mergedAt = String(Date.now());
     group.fold.textContent = `${groupSummary(group.kind, group.tools)} ›`;
-    const skip = reducedMotion() || opts.history();
-    if (skip) {
+    const finish = () => {
       group.root.dataset.state = "folded";
       group.fold.hidden = false;
       group.body.hidden = true;
       group.mergeEl.hidden = true;
+      group.timer = 0;
       if (current === group) current = null;
       if (you === group) you = null;
       pack();
+    };
+
+    if (reducedMotion() || opts.history()) {
+      finish();
 
       return;
     }
@@ -234,16 +229,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
     queuePaint(group);
     group.timer = window.setTimeout(() => {
       group.root.dataset.state = "folding";
-      group.timer = window.setTimeout(() => {
-        group.root.dataset.state = "folded";
-        group.fold.hidden = false;
-        group.body.hidden = true;
-        group.mergeEl.hidden = true;
-        group.timer = 0;
-        if (current === group) current = null;
-        if (you === group) you = null;
-        pack();
-      }, FOLD_MS);
+      group.timer = window.setTimeout(finish, FOLD_MS);
     }, FOLD_HOLD_MS);
   };
 
@@ -264,7 +250,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
     start(tool) {
       const next = {
         ...tool,
-        host: tool.host ?? hostOfUrl(tool.url ?? tool.params.url) ?? undefined,
+        host: tool.host ?? hostOf(tool.url ?? tool.params.url) ?? undefined,
         url: tool.url ?? (typeof tool.params.url === "string" ? tool.params.url : undefined),
       };
       open.push(next);
@@ -281,9 +267,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
       window.clearTimeout(burstTimer);
       if (burst.length >= 2) {
         const kind = classifyKind(burst) ?? "b1";
-        const group = startGroup(kind, [...burst]);
-        group.root.dataset.lanes = String(group.tools.length);
-        current = group;
+        startGroup(kind, [...burst]);
         lastDead = null;
         burst = [];
 
@@ -292,9 +276,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
 
       burstTimer = window.setTimeout(() => {
         if (burst.length === 1 && lastDead) {
-          const group = startGroup("b1", [lastDead, burst[0]!]);
-          group.root.dataset.lanes = String(group.tools.length);
-          current = group;
+          startGroup("b1", [lastDead, burst[0]!]);
           lastDead = null;
         }
 
@@ -397,14 +379,13 @@ function svgEl(name: string, attrs: Record<string, string>): SVGElement {
 }
 
 function paintRails(group: Group): void {
-  const { root, rail, kind, tools, rows, mergeEl, drawn } = group;
+  const { root, rail, kind, tools, rows, mergeEl } = group;
   const cap = kind === "b3" ? MAX_TABS : MAX_LANES;
   const lanes = tools.slice(0, cap).filter((tool) => rows.has(tool.id) && !rows.get(tool.id)!.classList.contains("run-graph-more"));
   const height = Math.max(root.offsetHeight, ROW_PX);
   const width = Math.max(root.clientWidth, 1);
   rail.setAttribute("width", String(width));
   rail.setAttribute("height", String(height));
-  rail.removeAttribute("viewBox");
   if (!lanes.length) {
     rail.replaceChildren();
 
@@ -417,14 +398,11 @@ function paintRails(group: Group): void {
     node.setAttribute("data-k", key);
     if (grow) node.setAttribute("pathLength", "1");
     const prev = rail.querySelector(`[data-k="${CSS.escape(key)}"]`);
-    if (prev) {
-      prev.replaceWith(node);
-      if (!grow || drawn.has(key) || reducedMotion()) node.classList.remove("run-graph-grow");
-    } else {
+    if (prev) prev.replaceWith(node);
+    else {
       rail.append(node);
       if (grow && !reducedMotion()) node.classList.add("run-graph-grow");
     }
-    drawn.add(key);
   };
 
   const cyOf = (tool: GraphTool): number | null => {

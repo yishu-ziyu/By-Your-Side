@@ -17,15 +17,11 @@ import { answerPanelSection, refreshAnswerPanel, siteGlyph } from "./answer-acti
 import { createElement as icon, ExternalLink } from "lucide";
 import { bindMotionIcon } from "./motion-icon.js";
 
-function pageKey(url: string): string | null {
-  return canonicalPageKey(url);
-}
-
 async function bringSourceTab(url: string): Promise<{ tab: chrome.tabs.Tab; reused: boolean } | null> {
-  const key = pageKey(url);
+  const key = canonicalPageKey(url);
   const targetWindow = await targetWindowId();
   const tabs = await chrome.tabs.query({});
-  const open = tabs.filter(tab => tab.id && tab.url && pageKey(tab.url) === key);
+  const open = tabs.filter(tab => tab.id && tab.url && canonicalPageKey(tab.url) === key);
   const reuse = open.find(tab => tab.active && tab.windowId === targetWindow) ?? open.find(tab => tab.windowId === targetWindow) ?? open[0];
 
   if (reuse?.id) {
@@ -63,10 +59,10 @@ async function waitForLoad(tabId: number, timeoutMs = 10_000): Promise<chrome.ta
 }
 
 function quoteLocatorsFor(url: string, claim: string): Array<{ query: string; before: string; near: string }> {
-  const targetKey = pageKey(url);
+  const targetKey = canonicalPageKey(url);
   const quotes = extractClaimQuotes(claim);
   if (!quotes.length) return [];
-  const matchingSources = [...sourceExcerpts.values()].filter(source => pageKey(source.from) === targetKey);
+  const matchingSources = [...sourceExcerpts.values()].filter(source => canonicalPageKey(source.from) === targetKey);
   const out: Array<{ query: string; before: string; near: string }> = [];
 
   for (const quote of quotes) {
@@ -183,7 +179,7 @@ export function peekCitedSource(cite: { url: string; anchor: string; before: str
     void (async () => {
       const targetWindow = await targetWindowId();
       const [active] = await chrome.tabs.query({ active: true, windowId: targetWindow ?? chrome.windows.WINDOW_ID_CURRENT });
-      if (gen !== citePeekGen || !active?.id || !active.url || pageKey(active.url) !== pageKey(cite.url)) return;
+      if (gen !== citePeekGen || !active?.id || !active.url || canonicalPageKey(active.url) !== canonicalPageKey(cite.url)) return;
       const context = await captureCitationContext({ tabId: active.id, url: active.url });
       if (gen !== citePeekGen || !context) return;
       const found = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: cite.anchor, before: cite.before, near: cite.near, ...context }).catch(() => null);
@@ -213,7 +209,7 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
   const keyed = new Map<string, { source: UserDeliverySourceRef; label: string; host: string; index: number }>();
 
   for (const source of sources) {
-    const key = pageKey(source.url);
+    const key = canonicalPageKey(source.url);
 
     if (key && !keyed.has(key)) keyed.set(key, { source, label: source.title?.trim() || sourceLabel(source.url), host: hostOf(source.url), index: keyed.size + 1 });
   }
@@ -271,7 +267,7 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
   if (untitled.length && chrome.tabs?.query) {
     void chrome.tabs.query({}).then((tabs) => {
       for (const row of untitled) {
-        const title = tabs.find((tab) => tab.url && tab.title?.trim() && pageKey(tab.url) === row.key)?.title?.trim();
+        const title = tabs.find((tab) => tab.url && tab.title?.trim() && canonicalPageKey(tab.url) === row.key)?.title?.trim();
 
         if (!title) continue;
         row.text.textContent = title;
@@ -281,7 +277,7 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
   }
 
   for (const link of answer.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-    const entry = keyed.get(pageKey(link.href) ?? "");
+    const entry = keyed.get(canonicalPageKey(link.href) ?? "");
 
     if (!entry) continue;
     link.onclick = (ev) => { ev.preventDefault(); void openAnswerSource(link, entry.source, claimOf(link)); };

@@ -4,13 +4,11 @@ import { cleanArxivMathHtml } from "./arxiv.js";
 import {
   DEFAULT_SITE_FETCH_TIMEOUT_MS,
   arxivFetcher,
-  csvToMarkdownTable,
   defaultSiteFetchers,
   devErrorsFetcher,
   feishuFetcher,
   githubFetcher,
   googleDocsFetcher,
-  htmlToCleanText,
   isAllowedSiteFetchTarget,
   notionFetcher,
   runSiteFetchers,
@@ -23,7 +21,7 @@ import {
   type SiteFetcher,
   type SitePageProbe,
 } from "./index.js";
-import { formatMarkdownTable, removeElements } from "./text-utils.js";
+import { csvToMarkdownTableWithMeta, formatMarkdownTable, htmlToCleanText, removeElements } from "./text-utils.js";
 import { extractElementInnerHtmlById, stripWeChatFooters } from "./wechat.js";
 
 function okResponse(url: string, text: string, contentType = "text/plain; charset=utf-8"): SiteFetchResponse {
@@ -134,7 +132,7 @@ test("positive and negative URL matching across all 5 site fetcher groups", () =
   assert.equal(arxivFetcher.match(new URL("https://notarxiv.org/abs/2401.12345")), false);
 });
 
-test("htmlToCleanText and csvToMarkdownTable handle noisy HTML, entities, and RFC 4180 CSV", () => {
+test("htmlToCleanText and csvToMarkdownTableWithMeta handle noisy HTML, entities, and RFC 4180 CSV", () => {
   const html = [
     "<!doctype html><html><head><title>Doc Title</title><style>.x{color:red}</style></head><body>",
     "<nav>Nav Link</nav><header>Top Banner</header><script>alert(1)</script><svg><text>SVG</text></svg>",
@@ -161,7 +159,7 @@ test("htmlToCleanText and csvToMarkdownTable handle noisy HTML, entities, and RF
   assert.equal(cleaned.includes("Doc Title"), false);
 
   const csv = '\uFEFFName,Description,Amount\r\n"Acme, Inc.","Line 1\n""Quoted"" Line 2",100\r\n   ,  ,  \r\nBeta,Simple,200\r\n';
-  const mdTable = csvToMarkdownTable(csv);
+  const mdTable = csvToMarkdownTableWithMeta(csv).text;
   assert.equal(
     mdTable,
     [
@@ -171,7 +169,7 @@ test("htmlToCleanText and csvToMarkdownTable handle noisy HTML, entities, and RF
       "| Beta | Simple | 200 |",
     ].join("\n"),
   );
-  assert.equal(csvToMarkdownTable(csv, 2).split("\n").length, 3);
+  assert.equal(csvToMarkdownTableWithMeta(csv, 2).text.split("\n").length, 3);
 });
 
 test("Google Docs mobilebasic, txt fallback, login rejection, Sheets CSV with gid, and Slides htmlpresent", async () => {
@@ -482,10 +480,8 @@ test("Yuque appData Lake HTML probe and /api/docs/ Markdown fallback", async () 
     readPageProbe: async <T,>(probe: SitePageProbe): Promise<T | null> => {
       assert.equal(probe.kind, "yuque-state");
       return {
-        doc: {
-          title: "Getting Started",
-          content: "<h2>Install</h2><p>Run <code>npm install</code> &amp; build.</p>",
-        },
+        title: "Getting Started",
+        content: "<h2>Install</h2><p>Run <code>npm install</code> &amp; build.</p>",
       } as T;
     },
   });
@@ -525,7 +521,7 @@ test("GitHub Blob rawLines and /raw/ fallback, Issue + comments, and PR .diff", 
     fetchSameSession: async () => null,
     readPageProbe: async <T,>(probe: SitePageProbe): Promise<T | null> => {
       assert.equal(probe.kind, "github-embedded");
-      return { payload: { blob: { rawLines: ["export const version = 1;", "export function run() { return version; }"] } } } as T;
+      return { blobRawLines: ["export const version = 1;", "export function run() { return version; }"] } as T;
     },
   });
   assert.ok(blobFromProbe);
@@ -553,7 +549,7 @@ test("GitHub Blob rawLines and /raw/ fallback, Issue + comments, and PR .diff", 
     max: 10_000,
     fetchSameSession: async () => null,
     readPageProbe: async <T,>(): Promise<T | null> => ({
-      payload: {
+      embeddedPayloads: [{ payload: {
         issue: {
           title: "Add site fetchers layer",
           state: "OPEN",
@@ -563,7 +559,7 @@ test("GitHub Blob rawLines and /raw/ fallback, Issue + comments, and PR .diff", 
             { author: { login: "bob" }, createdAt: "2026-12-10", body: "Make sure localhost falls back when no overlay exists." },
           ],
         },
-      },
+      } }],
     } as T),
   });
   assert.ok(issueResult);
@@ -603,7 +599,6 @@ test("Dev Errors formats Next.js and Vite overlays and returns null on normal lo
         overlays: [
           {
             framework: "Next.js",
-            hostTag: "nextjs-portal",
             title: "Unhandled Runtime Error",
             message: "TypeError: Cannot read properties of undefined (reading 'items')",
             file: "app/dashboard/page.tsx (42:17)",
@@ -632,7 +627,6 @@ test("Dev Errors formats Next.js and Vite overlays and returns null on normal lo
       overlays: [
         {
           framework: "Vite",
-          hostTag: "vite-error-overlay",
           title: "[plugin:vite:esbuild]",
           message: "Unexpected token near line 18",
           file: "/src/main.tsx:18:5",
@@ -668,7 +662,6 @@ test("Registry enforces max truncation, totalChars, fake-clock timeout abort, an
   assert.ok(truncated);
   assert.equal(truncated.text.length, 80);
   assert.equal(truncated.totalChars, 250);
-  assert.ok(truncated.totalChars >= truncated.text.length);
 
   const clock = createFakeClock();
   let seenSignal: AbortSignal | null = null;
@@ -1094,17 +1087,14 @@ test("WeChat Official Account probe, visibility:hidden GET fallback, footer stri
 });
 
 test("Zhihu question/answers (uncollapsed, featured order, 20-answer cap), Zhuanlan article, and silent fallback", async () => {
-  const manyAnswers: Record<string, unknown> = {};
-  for (let i = 1; i <= 23; i++) {
-    manyAnswers[String(i)] = {
-      id: i,
-      question: { id: 1001 },
-      author: { name: `User${i}` },
-      voteupCount: i * 10,
-      updatedTime: 1733000000,
-      content: `<p>Full uncollapsed answer body #${i} beyond fold.</p>`,
-    };
-  }
+  const manyAnswers = Array.from({ length: 20 }, (_, index) => index + 4).map(i => ({
+    id: String(i),
+    questionId: "1001",
+    authorName: `User${i}`,
+    voteupCount: i * 10,
+    updatedTime: 1733000000,
+    contentHtml: `<p>Full uncollapsed answer body #${i} beyond fold.</p>`,
+  }));
   const questionRes = await runSiteFetchers(defaultSiteFetchers, {
     url: "https://www.zhihu.com/question/1001/answer/5",
     title: "Zhihu Q",
@@ -1113,19 +1103,14 @@ test("Zhihu question/answers (uncollapsed, featured order, 20-answer cap), Zhuan
     readPageProbe: async <T,>(probe: SitePageProbe): Promise<T | null> => {
       assert.equal(probe.kind, "zhihu-initial-data");
       return {
-        initialState: {
-          entities: {
-            questions: {
-              "1001": {
-                id: 1001,
-                title: "如何评价确定性站点抓取？",
-                detail: "<p>希望能绕过登录弹窗和展开全文。</p>",
-                answerCount: 23,
-              },
-            },
-            answers: manyAnswers,
-          },
+        question: {
+          id: "1001",
+          title: "如何评价确定性站点抓取？",
+          detailHtml: "<p>希望能绕过登录弹窗和展开全文。</p>",
+          answerCount: 23,
         },
+        answers: manyAnswers,
+        answersTruncated: true,
       } as T;
     },
   });
@@ -1144,19 +1129,13 @@ test("Zhihu question/answers (uncollapsed, featured order, 20-answer cap), Zhuan
     max: 10_000,
     fetchSameSession: async () => null,
     readPageProbe: async <T,>(): Promise<T | null> => ({
-      initialState: {
-        entities: {
-          articles: {
-            "889900": {
-              id: 889900,
-              title: "专栏技术深度复盘",
-              author: { name: "专栏作者" },
-              voteupCount: 321,
-              updated: 1733500000,
-              content: "<h2>背景</h2><p>这是完整的专栏正文。</p>",
-            },
-          },
-        },
+      article: {
+        id: "889900",
+        title: "专栏技术深度复盘",
+        authorName: "专栏作者",
+        voteupCount: 321,
+        updated: 1733500000,
+        contentHtml: "<h2>背景</h2><p>这是完整的专栏正文。</p>",
       },
     } as T),
   });

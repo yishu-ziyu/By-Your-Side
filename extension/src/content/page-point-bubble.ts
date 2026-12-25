@@ -353,10 +353,9 @@ export class PointBubble {
     return el;
   }
 
-  output(...nodes: Node[]): HTMLElement {
+  output(): HTMLElement {
     const el = document.createElement("div");
     el.className = "out";
-    el.append(...nodes);
 
     return el;
   }

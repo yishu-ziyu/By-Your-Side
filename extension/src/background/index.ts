@@ -49,7 +49,7 @@ import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.j
 import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, shouldRestoreUserControlBanner, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
-import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg, type TransportKind } from "../relay.js";
+import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
 import { resolveBackgroundSyncTarget, ensureClearedConversations } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, historyKeysToDrop, historyUpdatedAt, type StoredPanelHistory } from "./panel-history.js";
@@ -78,7 +78,6 @@ import { videoCaptions } from "./exec/video-captions.js";
 import { screenshot } from "./exec/screenshot.js";
 import { oneLine } from "./util.js";
 import { detachSoon, sendCommand } from "./debugger.js";
-import { describeTarget } from "./route-target.js";
 import { isMarkActionId, markActionUserText } from "../shared/mark-actions.js";
 import { bringForwardForUser } from "./foreground.js";
 import { circledNames, locatedRef } from "./located-names.js";
@@ -143,7 +142,6 @@ const handlers: Record<ToolName, Handler> = {
   accept_dialog: (p, sid) => acceptDialog(p, sid),
   dismiss_dialog: (p, sid) => dismissDialog(p, sid),
   dialog_info: (p, sid) => dialogInfo(p, sid),
-  describe_target: (p, sid) => describeTarget(p, sid),
   download_url: (p, sid) => downloadUrl(p, sid),
   hover: (p, sid) => hover(p, sid),
   fill: (p, sid) => fill(p, sid),
@@ -251,7 +249,6 @@ async function selectForTab(id: string, tabId: number): Promise<void> {
 
 installPageInteractions();
 
-
 installReinject();
 
 // WHY: earlier versions downloaded a 118 MB language model in the background and kept an index of the memories beside it. Nothing reads either any more; the memories themselves live elsewhere.
@@ -309,7 +306,7 @@ installDemonstrations(async tabId => {
   return active.includes(true);
 });
 
-let connectionSnapshot: [ConnState, TransportKind | undefined, string?] = ["connecting", undefined];
+let connectionSnapshot: [ConnState, string?] = ["connecting"];
 
 let helloSnapshot: Extract<ServerMessage, {type:"hello_ok"}> | null = null;
 
@@ -423,7 +420,6 @@ const transport = new Uplink({
 
    if (msg.type === "conversation_updated" || msg.type === "conversation_created") { conversationSummaries = [...conversationSummaries.filter(c => c.id !== msg.conversation.id), msg.conversation]; void setConversationTitle(msg.conversation.id, msg.conversation.title); }
 
-
    if (msg.type === "conversation_list") for (const c of msg.conversations) controller(c.id);
 
    if (msg.type.startsWith("conversation_")) broadcastConversations();
@@ -511,11 +507,7 @@ const voiceRelay = new VoiceRelay(msg => {
   if (msg.type === "voice" && msg.command.kind === "commit") advanceConversationTurn(msg.conversationId ?? "default");
 
   return transport.sendClientMessage(msg);
-}, panelConversation,async(id,input)=>{
-  const enriched=await controller(id).voiceInput(input);
-
-return enriched;
-});
+}, panelConversation, (id, input) => controller(id).voiceInput(input));
 
 installLiveTabActivity((cid, activity) => {
   void transport.sendClientMessage({ type: "tab_activity", conversationId: cid, tabId: activity.tabId, activity });
@@ -678,8 +670,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
  void (async () => {
   let target: ReturnType<typeof controller> | null = null;
   for (const c of controllers.values()) if (tabId != null && await c.worksOn(tabId)) { target = c; break; }
-  target ??= selectedConversationId ? controller(selectedConversationId) : null;
-  if (!target) { sendResponse({ ok: false }); return; }
+  target ??= controller(selectedConversationId);
   if (msg.type === EDGE_TASK_ABORT) { target.stop(); sendResponse({ ok: true }); return; }
   const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 2000) : "";
   sendResponse({ ok: Boolean(text) && await target.spoken(text, undefined, undefined, true) });
@@ -705,11 +696,8 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
  const tab = sender.tab;
  const tabId = tab.id!;
  void (async () => {
-  console.debug("[ptt] background_received", raw.phase, tabId);
   if (raw.phase === "start" && !(await readVoiceDictationKey()).key) {
-   console.debug("[ptt] setup_required", tabId);
    await chrome.tabs.create({ url: chrome.runtime.getURL(`settings.html?readingTab=${tabId}#voice`) });
-   console.debug("[ptt] setup_opened", tabId);
    sendResponse({ ok: false, reason: "failed", message: "请先配置网页语音。" });
    return;
   }
@@ -1028,8 +1016,6 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   return true;
  }
 
- if (msg.type === "handback_click") return;
-
  if (msg.type !== "mark_action" || !isMarkActionId(msg.action)) return;
  const action = msg.action;
  const target = controller(conversationForWindow(sender.tab?.windowId, true));
@@ -1065,13 +1051,12 @@ async function routeSpoken(tab: chrome.tabs.Tab, conversationId: string, text: s
  const source = probe && typeof probe === "object" && "source" in probe ? probe.source : undefined;
 
  if (!selection) return handOffSpoken(tab, conversationId, text, pttId, undefined, turn);
- const startedAt = Date.now();
  const prefetched = reading.prefetch(tab.id!, text, source);
  const routed = reading.route(text, selection, asked);
  const early = await Promise.race([prefetched, routed]);
  const route = early ?? await routed;
 
- if (turn !== pttTurn) { reading.cancelPrefetch('stale'); return; }
+ if (turn !== pttTurn) { reading.cancelPrefetch(); return; }
  pttTiming(pttId, conversationId, `routed_${route}`);
  let card = false;
 
@@ -1082,10 +1067,8 @@ async function routeSpoken(tab: chrome.tabs.Tab, conversationId: string, text: s
   card = !!answer && typeof answer === "object" && "ok" in answer && answer.ok === true;
  }
 
- console.info("[reading] voice_route", JSON.stringify({ pttId, route, card, ms: Date.now() - startedAt }));
-
  if (card) return pttCapsule.dismiss(tab.id!);
- reading.cancelPrefetch(route === "task" ? "task" : "card_failed");
+ reading.cancelPrefetch();
 
  return handOffSpoken(tab, conversationId, text, pttId, selection, turn);
 }
@@ -1267,10 +1250,7 @@ async function clearAllChatHistory(): Promise<void> {
 
   if (windowId !== undefined) setWindowVisibleConversation(windowId, "default");
  }
- const now = Date.now();
- conversationSummaries = reply?.conversations?.length
-  ? reply.conversations
-  : [{ id: "default", title: "新会话", mode: "act", state: "idle", createdAt: now, updatedAt: now }];
+ conversationSummaries = ensureClearedConversations(reply?.conversations ?? []);
  conversationSummariesLoaded = true;
  const nextGeneration = crypto.randomUUID();
  clearGeneration = nextGeneration;
@@ -1596,7 +1576,7 @@ function dispose(): void {
  clearHistory();
 }
 
-let lastConn: { state: ConnState; transport?: TransportKind; detail?: string } = { state: "connecting" };
+let lastConn: { state: ConnState; detail?: string } = { state: "connecting" };
 let lastHelloOk: { version: number; model?: string; models?: ModelOption[]; features?: HostFeatures } | null = null;
 let lastStatus: AgentRunState = "idle";
 const statusBySession = new Map<string, AgentRunState>();
@@ -1619,7 +1599,6 @@ type PendingControl =
       action: "takeover";
       requestId: string;
       generation: number;
-      groupId?: string;
       pageTabId?: number;
       fallbackStatus: AgentRunState;
       timeout: PendingControlTimeout;
@@ -1709,8 +1688,6 @@ function teamBannerView() {
   };
 }
 
-const isWorkingTabId = (tabId: number | undefined): tabId is number => typeof tabId === "number";
-
 function clearTeam(): void {
   team.clear();
   persistControl();
@@ -1766,7 +1743,7 @@ async function localActiveMembers() {
   const tabIds = [...activeIds].flatMap((sessionId) => {
     const tabId = workingTabs[sessionId];
 
-    return isWorkingTabId(tabId) ? [tabId] : [];
+    return typeof tabId === "number" ? [tabId] : [];
   });
 
   const tabs = (
@@ -1835,14 +1812,14 @@ async function hydrateControl(): Promise<void> {
 
 const controlReady = hydrateControl();
 
-function handleConnState(state: ConnState, transport: TransportKind | undefined, detail?: string): void {
-  lastConn = { state, transport, detail };
+function handleConnState(state: ConnState, detail?: string): void {
+  lastConn = { state, detail };
 
   if(state!=='connected'&&remoteControl)finishRemoteControl(false,'连接中断，页面控制结果尚无法确认。',true);
 
   if (state !== "connected" && teamHeld() && !gate.isUser() && !exchange.pending) {
     persistControl();
-    broadcast({kind:"conn",state,transport,detail});
+    broadcast({kind:"conn",state,detail});
 
     return;
   }
@@ -1857,24 +1834,8 @@ function handleConnState(state: ConnState, transport: TransportKind | undefined,
       pendingAction,
     });
 
-    if (exchange.pending?.action === "takeover" && !lostPending.cancelTakeover) {
+    if (exchange.pending?.action === "takeover") {
       exchange.pending.timeout.pause();
-    }
-
-    if (exchange.pending && lostPending.cancelTakeover) {
-      const pending = clearPendingControl(exchange.pending.requestId);
-
-      if (pending?.action === "takeover") {
-        cancelTakeover(pending);
-        clearTeam();
-      }
-
-      emitNotice(
-        pending?.action === "handback"
-          ? "连接中断，交还没有完成，页面仍归你。"
-          : "连接中断，接管没有完成。",
-        "error",
-      );
     } else if (exchange.pending?.action === "handback") {
       emitNotice("连接中断，交还没有完成，页面仍归你。", "error");
     }
@@ -1917,7 +1878,7 @@ function handleConnState(state: ConnState, transport: TransportKind | undefined,
     void showUserControlGuarded();
   }
 
-  broadcast({ kind: "conn", state, transport, detail });
+  broadcast({ kind: "conn", state, detail });
 }
 
 let lastModelInfo: Extract<ServerMessage, { type: "model_info" }> | null = null;
@@ -1998,7 +1959,7 @@ function clearPendingControl(requestId: string): PendingControl | null {
   const pending = exchange.pending;
   exchange.wait?.finish();
   exchange.state = { phase: "idle" };
-  pending.timeout.clear();
+  pending.timeout.pause();
 
   return pending;
 }
@@ -2110,15 +2071,6 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
   const view = team.view();
   const anyRestored = view?.members.some((m) => m.phase === "restored") ?? msg.state === "running";
   const allRestored = view?.phase === "restored";
-
-  if (!msg.ok && !anyRestored) {
-    emitLocalStatus("user");
-    void showUserControlGuarded(pending.tabId);
-    emitNotice(msg.reason ?? "交还没有被助手接受。", "error");
-    emitTeam();
-
-    return;
-  }
 
   if (anyRestored && view) {
     const applied = applyMemberGates(gate, view);
@@ -2268,11 +2220,7 @@ return;}
       }
 
       if (gate.isSessionBlocked(msg.sessionId ?? LEAD_SESSION_ID) && msg.state !== "user") {
-        const member = team.member(msg.sessionId ?? LEAD_SESSION_ID);
-
-        if (member && member.phase !== "restored") return;
-
-        if (!member) return;
+        if (team.member(msg.sessionId ?? LEAD_SESSION_ID)?.phase !== "restored") return;
       }
 
       const sid = msg.sessionId ?? LEAD_SESSION_ID;
@@ -2333,14 +2281,12 @@ return;}
       broadcast({ kind: "server", msg });
     }
   },
-  onConnState(state, transport, detail) {
-    void controlReady.then(() => handleConnState(state, transport, detail));
+  onConnState(state, detail) {
+    void controlReady.then(() => handleConnState(state, detail));
   },
 };
 
 let userTurn = 0;
-
-let toolsInFlight = 0;
 
 const inFlightToolIds = new Set<string>();
 
@@ -2362,11 +2308,9 @@ function handleToolServerMessage(msg: ServerMessage): boolean {
   if (msg.type !== "tool_call") return false;
   noteFillUndoRun(conversationId, msg.runId);
   inFlightToolIds.add(msg.id);
-  toolsInFlight += 1;
   void executeToolCall(msg.id, msg.name, msg.params, msg.sessionId, msg.programId, msg.runId, msg.epochs?.[normalizeSessionId(msg.sessionId)], msg.programDeadline, msg.sdkId).finally(() => {
     inFlightToolIds.delete(msg.id);
     cancelledToolCalls.delete(msg.id);
-    toolsInFlight -= 1;
   });
 
   return true;
@@ -2509,11 +2453,11 @@ async function executeToolCall(
       open_tab:(p,s)=>openTab(p,s,beforeDispatch,sendGuard.cancelled),
       close_tab:(p,s)=>closeTab(p,s,beforeDispatch),
       download_url:(p,s)=>downloadUrl(p,s,beforeDispatch),
-      fill:(p,s)=>fill(p,s,guardPair,true,actionCallId),
+      fill:(p,s)=>fill(p,s,guardPair,actionCallId),
       select_option:(p,s)=>selectOption(p,s,guardPair),
       upload_file:(p,s)=>uploadFile(p,s,guardPair),
       type_text:(p,s)=>typeText(p,s,guardPair,actionCallId),
-      double_click:(p,s)=>doubleClick(p,s,pointerGuard,true),
+      double_click:(p,s)=>doubleClick(p,s,pointerGuard),
       accept_dialog:(p,s)=>acceptDialog(p,s,beforeDispatch),
       dismiss_dialog:(p,s)=>dismissDialog(p,s,beforeDispatch),
       page_translation:(p,s)=>runPageTranslationTool(p as Parameters<typeof pageTranslation>[0],s,beforeDispatch),
@@ -2527,7 +2471,7 @@ async function executeToolCall(
         isDirectPublicHost: host => isDirectPublicHost(conversationId, host),
         confirmUnverifiedNetwork: async request => confirmUnverifiedNetwork(await requestConfirmTab(s), request, sendGuard, conversationId),
       })),
-      click:(p,s)=>reportSendClick(sendGuard, click(p,s,pointerGuard,sendGuard,true,actionCallId)),
+      click:(p,s)=>reportSendClick(sendGuard, click(p,s,pointerGuard,sendGuard,actionCallId)),
       guide_step:(p,s)=>guideStep(p,s,sendGuard),
       press_key:(p,s)=>reportSendClick(sendGuard, pressKeyGuarded(p,s,sendGuard,guardPair)),
       js:(p,s)=>evaluateJs(p,s),
@@ -2780,7 +2724,6 @@ async function stopThenRequestTakeover(wait: TakeoverWait, members: ActiveMember
     requestId,
     generation: result.generation,
     pageTabId: targetTabId,
-    groupId: frozen?.groupId,
     fallbackStatus,
     timeout: new PendingControlTimeout(CONTROL_TIMEOUT_MS, () =>
       failPendingControl(requestId, "助手没有确认接管。页面还在助手手里。"),
@@ -2834,7 +2777,7 @@ async function handleHandback(remoteRequestId?:string): Promise<void> {
     return;
   }
 
-  if (!teamHeld() && !gate.isUser()) {
+  if (!teamHeld()) {
     emitNotice("现在不是你在操作页面，不用交还。");
 
     return;
@@ -2857,9 +2800,7 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
   try {
     const { tab } = await getActiveTab();
     activeId = tab?.id;
-  } catch {
-    activeId = undefined;
-  }
+  } catch {}
 
   emitHandoffPhase("rereading");
   const pages = [];
@@ -2869,24 +2810,15 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
   for (const member of frozen) {
     if (exchange.captureToken !== token) { settleCancelled(); return; }
     const boundId = await getWorkingTabId(member.sessionId);
+    const readId = boundId ?? (isLeadSession(member.sessionId) && frozen.length === 1 ? activeId : undefined);
     let bound: { id: number; title: string; url: string } | null = null;
 
-    if (boundId != null) {
+    if (readId != null) {
       try {
-        const tab = await chrome.tabs.get(boundId);
+        const tab = await chrome.tabs.get(readId);
 
         if (tab.id != null) bound = { id: tab.id, title: tab.title ?? "", url: tab.url ?? "" };
-      } catch {
-        bound = null;
-      }
-    } else if (isLeadSession(member.sessionId) && frozen.length === 1 && activeId != null) {
-      try {
-        const tab = await chrome.tabs.get(activeId);
-
-        if (tab.id != null) bound = { id: tab.id, title: tab.title ?? "", url: tab.url ?? "" };
-      } catch {
-        bound = null;
-      }
+      } catch {}
     }
 
     let snapshot: string | undefined;
@@ -2913,7 +2845,6 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
         snapshot,
         snapshotError,
         capturedAt: Date.now(),
-        activeTabId: activeId,
       }),
     );
   }
@@ -3127,9 +3058,8 @@ return;
 }
 
 async function readMentionedPages(entry: PanelHistoryEntry, pages: PageContext[], currentTabId?: number): Promise<void> {
-  const owner = conversationId;
   const settle = (tabId: number, status: "read" | "unread", reason?: string): void => {
-    if (conversationId !== owner || entry.item.kind !== "user") return;
+    if (entry.item.kind !== "user") return;
     const page = entry.item.context?.pages?.find((p) => p.tabId === tabId);
     if (page) {
       page.status = status;
@@ -3171,9 +3101,7 @@ async function attachPageContext<T extends Extract<ClientMessage, { type: "user_
 
     const page = tab && typeof tab.id === "number"
       ? { tabId: tab.id, title: tab.title ?? "", url: tab.url ?? "" }
-      : msg.context
-        ? { tabId: msg.context.tabId, title: msg.context.title, url: msg.context.url }
-        : null;
+      : null;
 
     if (!page) return msg;
 
@@ -3390,7 +3318,7 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
         uplink.retry();
         break;
       case "fill_undo":
-        if (lastStatus !== "idle" || toolsInFlight > 0) broadcast({ kind: "fill_undo", undo: fillUndoView(conversationId), refused: "busy" });
+        if (lastStatus !== "idle" || inFlightToolIds.size > 0) broadcast({ kind: "fill_undo", undo: fillUndoView(conversationId), refused: "busy" });
         else void restoreFills(conversationId);
         break;
       case "page_refs_check": {
@@ -3548,6 +3476,5 @@ pauseFromPage: (tabId: number) => { void handleTakeover(tabId); if (!exchange.wa
 voiceInput:async(input:import('../../../shared/voice.js').VoiceInputContext)=>{const enriched=await attachPageContext({type:'user_message',text:'',context:input.context,attachments:input.attachments});
 
 return {context:enriched.context,attachments:enriched.attachments};}, ready: Promise.all([controlReady, historyReady]) };
-
 
 }

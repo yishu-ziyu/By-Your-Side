@@ -11,25 +11,23 @@ type UsedItem = ({ kind: "entry"; entry: MemoryEntry; removed?: MemoryEntry[] } 
   & { state: "used" | "forgotten" | "not-here"; pending: boolean; error: string };
 
 type MemoryUsedLine = {
-  cite: HTMLButtonElement; el: HTMLElement; items: Map<string, UsedItem>; hostname: string | null;
-  open: boolean; showAll: boolean; answer: HTMLElement | null;
+  el: HTMLElement; items: Map<string, UsedItem>; hostname: string | null;
+  showAll: boolean; answer: HTMLElement | null;
 };
 
 type UsedLineResult = { ok: boolean; entry?: MemoryEntry; entries?: MemoryEntry[]; error?: string };
 
 interface MemoryInlineDeps {
   messagesEl: HTMLElement;
-  asksHost?: HTMLElement | null;
+  asksHost: HTMLElement;
   onInspectorUpdate?: () => void;
-  appendToMessages: (node: HTMLElement) => void;
-  scrollToEnd: () => void;
   send: (message: ClientMessage) => boolean;
   conversationId: () => string;
   replaying: () => boolean;
   drawer: () => ReturnType<typeof mountMemoryDrawer>;
 }
 
-export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, appendToMessages, scrollToEnd, send, conversationId, replaying, drawer }: MemoryInlineDeps) {
+export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, send, conversationId, replaying, drawer }: MemoryInlineDeps) {
   let pendingUsedLine: MemoryUsedLine | null = null;
 
   const usedLineByAnswer = new WeakMap<HTMLElement, MemoryUsedLine>();
@@ -48,8 +46,8 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
 
   function noteMemoryUsed(event: Extract<AgentUiEvent, { kind: "memory" }>): void {
     const line = pendingUsedLine ?? {
-      cite: document.createElement("button"), el: document.createElement("div"), items: new Map<string, UsedItem>(),
-      hostname: null, open: false, showAll: false, answer: null,
+      el: document.createElement("div"), items: new Map<string, UsedItem>(),
+      hostname: null, showAll: false, answer: null,
     };
 
     pendingUsedLine = line;
@@ -87,7 +85,6 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
       return;
     }
 
-    if (repeatsEarlierUsedLine(line, null)) return;
     floatingUsedLine = line;
   }
 
@@ -100,14 +97,6 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
   function placeUsedLine(line: MemoryUsedLine, answer: HTMLElement): void {
     if (floatingUsedLine === line) floatingUsedLine = null;
 
-    if (repeatsEarlierUsedLine(line, answer)) {
-      line.el.remove();
-      line.cite.remove();
-      usedLineByAnswer.delete(answer);
-      refreshAnswerPanel(answer);
-
-      return;
-    }
     line.answer = answer;
     usedLineByAnswer.set(answer, line);
     const body = answerPanelSection(answer, "memory");
@@ -117,46 +106,17 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
     refreshAnswerPanel(answer);
   }
 
-  const usedLineKey = (line: MemoryUsedLine): string => `${line.hostname ?? ""}\n${[...line.items.keys()].sort().join("\n")}`;
-
-  function repeatsEarlierUsedLine(line: MemoryUsedLine, anchor: Node | null): boolean {
-    const earlier = Array.from(messagesEl.querySelectorAll<HTMLElement>(".memory-used-toggle")).filter(cite =>
-      cite !== line.cite && (!anchor || !!(cite.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING)));
-
-    return earlier.at(-1)?.dataset.usedKey === usedLineKey(line);
-  }
-
   const USED_GLYPHS: Record<"past" | "profile" | "method", string> = {
     past: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="5" cy="5" r="4"/><path d="M5 2.8V5l1.5 1"/></svg>',
     profile: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="5" cy="3.3" r="1.8"/><path d="M1.6 9c.4-1.9 1.8-2.9 3.4-2.9S8 7.1 8.4 9"/></svg>',
     method: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 2.5h6M2 5h4M2 7.5h5"/></svg>',
   };
 
-  function usedLineLabel(line: MemoryUsedLine): string {
-    const first = line.items.values().next().value!;
-    const text = first.kind === "entry" ? first.entry.text : first.task.done || first.task.goal;
-    const short = text.length > 16 ? `${text.slice(0, 15)}…` : text;
-
-    return `${first.kind === "entry" ? "参考了你记住的" : "本轮提供的过往任务"}「${short}」${line.items.size > 1 ? `等 ${line.items.size} 条` : ""}`;
-  }
-
   function renderUsedLine(line: MemoryUsedLine): void {
     line.el.className = "memory-used-line";
     line.el.dataset.memoryUsedLine = String(line.items.size);
-    const cite = line.cite;
-    cite.type = "button";
-    cite.className = "memory-used-toggle";
-    cite.dataset.usedKey = usedLineKey(line);
-    cite.setAttribute("aria-expanded", String(line.open));
-    const chevron = document.createElement("span");
-    chevron.className = "memory-used-chevron";
-    chevron.textContent = "›";
-    cite.replaceChildren(`${usedLineLabel(line)} `, chevron);
-    cite.onclick = () => { line.open = !line.open; renderUsedLine(line); };
-
     const list = document.createElement("ul");
     list.className = "memory-used-list";
-    list.hidden = false;
     line.el.dataset.open = "true";
     const items = Array.from(line.items.values());
     const shown = line.showAll ? items : items.slice(0, USED_VISIBLE);
@@ -250,7 +210,6 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
     if (!found) return;
 
     const { line, item } = found;
-    line.open = true;
     if (line.answer) openAnswerPanelSection(line.answer, "memory");
     runUsedAction(item, "forget", () => {
       if (line.el.isConnected || line === pendingUsedLine) renderUsedLine(line);
@@ -314,14 +273,9 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
     }
   }
 
-  function renderMemoryReceipt(_event: Extract<AgentUiEvent, { kind: "memory" }>): HTMLElement | null {
+  function renderMemoryReceipt(): void {
     if (!replaying()) onInspectorUpdate?.();
     if (!drawer().isListPending()) drawer().requestMemoryList();
-    return null;
-  }
-
-  function askContainer(): HTMLElement {
-    return asksHost ?? messagesEl;
   }
 
   function renderMemoryAsk(event: MemoryAskEvent): void {
@@ -340,11 +294,8 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
 
     if (event.outcome) stepMemoryAsk(event.askId, { kind: "outcome", outcome: event.outcome });
 
-    const container = askContainer();
-    if (container.querySelector(`[data-memory-ask="${CSS.escape(event.askId)}"]`)) return;
-    const built = buildMemoryAsk(event.askId);
-    if (asksHost) asksHost.prepend(built);
-    else { appendToMessages(built); scrollToEnd(); }
+    if (asksHost.querySelector(`[data-memory-ask="${CSS.escape(event.askId)}"]`)) return;
+    asksHost.prepend(buildMemoryAsk(event.askId));
     if (event.learned && !drawer().isListPending()) drawer().requestMemoryList();
   }
 
@@ -380,7 +331,7 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
       if (request && (input.kind === "remember" || input.kind === "once")) openMemoryAsks.delete(askId);
     }
     memoryAskCards.set(askId, card);
-    askContainer().querySelector(`[data-memory-ask="${CSS.escape(askId)}"]`)?.replaceWith(buildMemoryAsk(askId));
+    asksHost.querySelector(`[data-memory-ask="${CSS.escape(askId)}"]`)?.replaceWith(buildMemoryAsk(askId));
 
     if (!request) return;
 
@@ -422,25 +373,18 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, app
       const rule = card.ask.rule.trim().replace(/[。.!！?？，,；;]+$/u, "");
       line.textContent = card.ask.habit ? `你好像每次都这样做：${rule}。要我记住吗？` : `${rule}，要我记住吗？`;
 
-      if (card.ask.evidence?.length) {
+      const addBasis = (title: string, items: string[]) => {
         const why = document.createElement("details");
         why.className = "memory-ask-replaces";
         why.dataset.memoryAskEvidence = "";
         const summary = document.createElement("summary");
-        summary.textContent = `依据：${card.ask.evidence.length} 天里做过，来自你自己的浏览`;
-        why.append(summary, ...card.ask.evidence.map(text => Object.assign(document.createElement("div"), { textContent: text })));
+        summary.textContent = title;
+        why.append(summary, ...items.map(text => Object.assign(document.createElement("div"), { textContent: text })));
         root.appendChild(why);
-      }
+      };
 
-      if (card.ask.quotes?.length) {
-        const why = document.createElement("details");
-        why.className = "memory-ask-replaces";
-        why.dataset.memoryAskEvidence = "";
-        const summary = document.createElement("summary");
-        summary.textContent = "依据：你对回答方式说过的话";
-        why.append(summary, ...card.ask.quotes.map(text => Object.assign(document.createElement("div"), { textContent: text })));
-        root.appendChild(why);
-      }
+      if (card.ask.evidence?.length) addBasis(`依据：${card.ask.evidence.length} 天里做过，来自你自己的浏览`, card.ask.evidence);
+      if (card.ask.quotes?.length) addBasis("依据：你对回答方式说过的话", card.ask.quotes);
 
       if (card.ask.replaces) {
         const replaces = document.createElement("p");

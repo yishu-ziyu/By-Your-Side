@@ -1,7 +1,7 @@
 import { SENSITIVE_FIELD_NAME } from '../../../shared/trace-sanitize.js';
 import { BROWSE_EVENT, keptOutOfLog, type BrowseStep } from '../shared/browse-habits.js';
 import { looksLikeCard, readFieldInPage } from '../shared/field-read-in-page.js';
-import { nudgeableUrl } from '../shared/nudge.js';
+import { isHttpUrl } from '../shared/nudge.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
 import { extensionAlive, tell } from './alive.js';
 
@@ -27,7 +27,7 @@ const typedField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextArea
   (t instanceof HTMLInputElement && !['checkbox', 'radio', 'submit', 'button', 'hidden', 'file', 'range', 'color'].includes(t.type)) || t instanceof HTMLTextAreaElement;
 
 export function installBrowseLog(paused: () => boolean = () => false): void {
-  if (!nudgeableUrl(location.href) || window.top !== window) return;
+  if (!isHttpUrl(location.href) || window.top !== window) return;
 
   let href = '';
   const visit = () => {

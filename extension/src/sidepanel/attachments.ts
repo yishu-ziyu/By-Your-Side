@@ -1,3 +1,4 @@
+import { el, svgNode } from "../shared/display.js";
 import { loadFileRead } from "../shared/file-read.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type ImageAttachment } from "../../../shared/protocol.js";
@@ -75,8 +76,6 @@ interface AttachmentItem {
   circle?: number;
   note?: string;
   pick?: PagePick;
-  width?: number;
-  height?: number;
   dom: {
     tile: HTMLElement;
     path: SVGPathElement | SVGRectElement;
@@ -108,15 +107,6 @@ function readFileAsDataUrl(file: File): Promise<string> {
     reader.onload = () => resolve(reader.result as string);
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
-  });
-}
-
-async function getImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => resolve({ width: 0, height: 0 });
-    img.src = dataUrl;
   });
 }
 
@@ -313,10 +303,8 @@ export class AttachmentsManager {
     });
   }
 
-  public toggleMenu(open?: boolean): void {
-    const willOpen = open !== undefined ? open : Boolean(this.menuEl.hidden);
-
-    if (!willOpen) {
+  public toggleMenu(): void {
+    if (!this.menuEl.hidden) {
       this.closeMenu();
 
       return;
@@ -359,10 +347,6 @@ export class AttachmentsManager {
     const scope = this.scopeId;
 
     try {
-      if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-        throw new Error("Chrome 运行环境不可用");
-      }
-
       const res = await new Promise<{ ok: boolean; dataUrl?: string; title?: string; error?: string }>((resolve) => {
         chrome.runtime.sendMessage({ type: "sidepanel_capture_tab" }, (response) => {
           if (chrome.runtime.lastError) {
@@ -486,15 +470,12 @@ export class AttachmentsManager {
     return Promise.all(this.scopeItems(scope).flatMap(item => (item.kind === "file" ? [item.ready] : []))).then(() => {});
   }
 
-  public async addFromDataUrl(dataUrl: string, name?: string, scope = this.scopeId, circle?: number, pick?: PagePick): Promise<AttachmentItem | undefined> {
-    const generation = this.generation;
+  public async addFromDataUrl(dataUrl: string, name?: string, scope = this.scopeId, pick?: PagePick): Promise<AttachmentItem | undefined> {
     const { mimeType, dataBase64 } = parseDataUrl(dataUrl);
-    const { width, height } = await getImageDimensions(dataUrl);
-    if (generation !== this.generation) return;
     const id = "att_" + Math.random().toString(36).slice(2, 9);
     const safeName = name || `image_${Date.now()}.png`;
 
-    const dom = this.createTileDom(id, safeName, dataUrl, scope, circle);
+    const dom = this.createTileDom(id, safeName, dataUrl, scope);
 
     const item: AttachmentItem = {
       kind: "image",
@@ -503,13 +484,9 @@ export class AttachmentsManager {
       mimeType,
       dataBase64,
       dataUrl,
-      width,
-      height,
       dom,
     };
 
-
-    if (circle) item.circle = circle;
     if (pick) item.pick = pick;
     this.scopeItems(scope).push(item);
 
@@ -526,7 +503,7 @@ export class AttachmentsManager {
     return item;
   }
 
-  private createTileDom(id: string, name: string, dataUrl: string, scope = this.scopeId, circle?: number): AttachmentItem["dom"] {
+  private createTileDom(id: string, name: string, dataUrl: string, scope = this.scopeId): AttachmentItem["dom"] {
     const tile = document.createElement("div");
     tile.className = "tile-56 tile-landing";
     tile.dataset.id = id;
@@ -537,44 +514,24 @@ export class AttachmentsManager {
     img.alt = name;
     tile.appendChild(img);
 
-    if (circle) {
-      const num = document.createElement("span");
-      num.className = "tile-circle-num";
-      num.textContent = String(circle);
-      tile.dataset.circle = String(circle);
-      tile.appendChild(num);
-    }
+    return this.addTileControls(tile, id, scope, 56, "移除该附件");
+  }
 
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("class", "tile-ring-svg");
-    svg.setAttribute("viewBox", "0 0 56 56");
-    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    rect.setAttribute("class", "tile-ring-path");
-    rect.setAttribute("x", "1.5");
-    rect.setAttribute("y", "1.5");
-    rect.setAttribute("width", "53");
-    rect.setAttribute("height", "53");
-    rect.setAttribute("rx", "11");
-    svg.appendChild(rect);
-    tile.appendChild(svg);
-
-    const pText = document.createElement("span");
-    pText.className = "tile-progress-text";
-    pText.textContent = "0%";
-    tile.appendChild(pText);
-
-    const dismissBtn = document.createElement("button");
+  private addTileControls(tile: HTMLElement, id: string, scope: string, width: number, title: string): AttachmentItem["dom"] {
+    const svg = svgNode("svg", { class: "tile-ring-svg", viewBox: `0 0 ${width} 56` });
+    const path = svgNode("rect", { class: "tile-ring-path", x: 1.5, y: 1.5, width: width - 3, height: 53, rx: 11 });
+    svg.appendChild(path);
+    const pText = el("span", "tile-progress-text", "0%");
+    const dismissBtn = el("button", "tile-dismiss-btn", "✕");
     dismissBtn.type = "button";
-    dismissBtn.className = "tile-dismiss-btn";
-    dismissBtn.innerHTML = "✕";
-    dismissBtn.title = circle ? "去掉这一圈" : "移除该附件";
+    dismissBtn.title = title;
     dismissBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.removeItem(id, scope);
     });
-    tile.appendChild(dismissBtn);
+    tile.append(svg, pText, dismissBtn);
 
-    return { tile, path: rect, pText, dismissBtn };
+    return { tile, path, pText, dismissBtn };
   }
 
   private createFileTileDom(id: string, file: Pick<FileAttachment, "name" | "format" | "size"> & Partial<FileAttachment>, scope = this.scopeId, pending?: string): AttachmentItem["dom"] {
@@ -585,39 +542,12 @@ export class AttachmentsManager {
     const chip = fileChip(file.name, file.format, pending ?? fileMeta({ format: file.format, parts: file.parts, size: file.size }));
     tile.appendChild(chip.el);
 
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("class", "tile-ring-svg");
-    svg.setAttribute("viewBox", `0 0 ${FILE_TILE_WIDTH} 56`);
-    svg.setAttribute("preserveAspectRatio", "none");
-    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    rect.setAttribute("class", "tile-ring-path");
-    rect.setAttribute("x", "1.5");
-    rect.setAttribute("y", "1.5");
-    rect.setAttribute("width", String(FILE_TILE_WIDTH - 3));
-    rect.setAttribute("height", "53");
-    rect.setAttribute("rx", "11");
-    rect.style.strokeDasharray = String(FILE_TILE_PERIMETER);
-    rect.style.strokeDashoffset = String(FILE_TILE_PERIMETER);
-    svg.appendChild(rect);
-    tile.appendChild(svg);
+    const dom = this.addTileControls(tile, id, scope, FILE_TILE_WIDTH, "移除这个文件");
+    dom.path.ownerSVGElement!.setAttribute("preserveAspectRatio", "none");
+    dom.path.style.strokeDasharray = String(FILE_TILE_PERIMETER);
+    dom.path.style.strokeDashoffset = String(FILE_TILE_PERIMETER);
 
-    const pText = document.createElement("span");
-    pText.className = "tile-progress-text";
-    pText.textContent = "0%";
-    tile.appendChild(pText);
-
-    const dismissBtn = document.createElement("button");
-    dismissBtn.type = "button";
-    dismissBtn.className = "tile-dismiss-btn";
-    dismissBtn.innerHTML = "✕";
-    dismissBtn.title = "移除这个文件";
-    dismissBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.removeItem(id, scope);
-    });
-    tile.appendChild(dismissBtn);
-
-    return { tile, path: rect, pText, dismissBtn };
+    return dom;
   }
 
   private animateTileProgress(item: AttachmentItem, durationMs = 380): void {
@@ -730,10 +660,6 @@ export class AttachmentsManager {
     return item;
   }
 
-  public hasPending(): boolean {
-    return this.items.length > 0;
-  }
-
   public picks(scope = this.scopeId): PagePick[] {
     return this.scopeItems(scope).flatMap(item => item.kind === "image" && item.pick ? [item.pick] : []);
   }
@@ -743,7 +669,7 @@ export class AttachmentsManager {
     let name = pick.title;
     for (let n = 2; taken.has(name); n++) name = `${pick.title} (${n})`;
 
-    return this.addFromDataUrl(dataUrl, name, scope, undefined, pick);
+    return this.addFromDataUrl(dataUrl, name, scope, pick);
   }
 
   public removePick(pickId: string, scope = this.scopeId): void {

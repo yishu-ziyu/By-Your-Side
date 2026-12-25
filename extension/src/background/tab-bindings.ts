@@ -58,9 +58,3 @@ export function mayAccessResource(resource: TabResource | undefined, key: string
 
   return resource.conversationId === conversationId && resource.collaborators.includes(key);
 }
-
-export function mayClaimReplacementTab(opts: { blocked: boolean; boundMissing: boolean }): boolean {
-  if (opts.blocked) return false;
-
-  return opts.boundMissing;
-}

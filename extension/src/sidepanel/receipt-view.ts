@@ -60,7 +60,6 @@ const reduceMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: red
 function needsModelCard(resends: boolean): HTMLElement {
   const card = document.createElement("section");
   card.className = "msg receipt-decision needs-model-card";
-  card.dataset.f01 = "card";
   const old = document.createElement("div");
   old.className = "needs-model-old";
   const title = document.createElement("strong");
@@ -95,7 +94,6 @@ export function noteNeedsModelManual(card: HTMLElement): void {
 export function dropPendingMessage(card: HTMLElement, bubble: HTMLElement | null): void {
   if (bubble?.classList.contains("held-pending")) releaseHeld(bubble, card);
   card.classList.remove("needs-model-connected");
-  card.dataset.f01 = "card";
   card.querySelector(".needs-model-new")?.setAttribute("aria-hidden", "true");
   card.classList.add("needs-model-dropped");
   const title = card.querySelector(".needs-model-old strong");
@@ -111,7 +109,6 @@ export function holdPendingMessage(card: HTMLElement, bubble: HTMLElement | null
 
   if (!slot) return;
   bubble.classList.add("held-pending");
-  bubble.dataset.f01 = "held";
   slot.append(bubble);
 }
 
@@ -139,31 +136,16 @@ async function playTransform(el: HTMLElement, from: string, ms: number): Promise
   el.style.transform = "";
 }
 
-function markSpan(name: string, startMark: string, run: () => Promise<void>): Promise<void> {
-  performance.clearMarks(startMark);
-  performance.clearMeasures(name);
-  performance.mark(startMark);
-
-  return run().finally(() => {
-    try {
-      performance.mark(`${name}-end`);
-      performance.measure(name, startMark, `${name}-end`);
-    } catch {  }
-  });
-}
-
 function paintConnected(card: HTMLElement, model: string | null): void {
   const label = card.querySelector(".needs-model-label");
 
   if (label) label.textContent = model ? `已连上 ${model}` : "已连上";
   card.classList.add("needs-model-connected");
-  card.dataset.f01 = "pill";
   card.querySelector(".needs-model-new")?.removeAttribute("aria-hidden");
 }
 
 function releaseHeld(bubble: HTMLElement, card: HTMLElement): void {
   bubble.classList.remove("held-pending");
-  delete bubble.dataset.f01;
   bubble.style.transform = "";
   card.after(bubble);
 }
@@ -200,7 +182,7 @@ export async function playConnectArrival(card: HTMLElement, model: string | null
   paintConnected(card, model);
   const cardLast = card.getBoundingClientRect();
   card.style.transformOrigin = "0 0";
-  await markSpan("f01-morph", "f01-morph-start", () => playTransform(card, invert(cardFirst, cardLast), CONNECT_MORPH_MS));
+  await playTransform(card, invert(cardFirst, cardLast), CONNECT_MORPH_MS);
 
   if (!held?.isConnected) return;
   const first = held.getBoundingClientRect();
@@ -208,5 +190,5 @@ export async function playConnectArrival(card: HTMLElement, model: string | null
   const last = held.getBoundingClientRect();
   held.style.transformOrigin = "0 0";
   held.style.transform = invert(first, last);
-  await markSpan("f01-flip", "f01-flip-start", () => playTransform(held, invert(first, last), CONNECT_FLIP_MS));
+  await playTransform(held, invert(first, last), CONNECT_FLIP_MS);
 }

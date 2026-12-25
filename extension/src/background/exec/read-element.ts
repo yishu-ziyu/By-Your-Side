@@ -388,13 +388,9 @@ function dataOf(reply: ReadReply | undefined): ElementData {
   if (!reply.ok) throw new Error(reply.error);
   const { data } = reply;
 
-  if (!data || typeof data.tagName !== "string" || typeof data.textContent !== "string") throw new Error("页面未返回完整元素数据");
-
   if (data.textContent.length > MAX_ELEMENT_CHARS) throw new Error(`元素文本超过安全上限 ${MAX_ELEMENT_CHARS} 字符，未返回部分内容`);
 
   if (data.layoutText !== undefined && (typeof data.layoutText !== 'string' || data.layoutText.length > MAX_ELEMENT_CHARS)) throw new Error('元素未返回完整且有界的布局文字');
-
-  if (data.value !== undefined && typeof data.value !== "string") throw new Error("页面字段没有返回完整字符串 value");
 
   if (data.value !== undefined && data.value.length > MAX_ELEMENT_CHARS) throw new Error(`字段值超过安全上限 ${MAX_ELEMENT_CHARS} 字符，未返回部分内容`);
 
@@ -442,7 +438,6 @@ async function readDom(tabId: number, target: ReturnType<typeof parseTarget>, me
 
   if (!first) throw new Error("页面读取没有返回结果");
 
-  if (first.error) throw new Error(`页面读取失败: ${String(first.error)}`);
   const data = dataOf(first.result);
 
   if(readback&&first.documentId!==readback.documentId)throw new Error('READBACK_DOCUMENT_CHANGED');
@@ -558,20 +553,10 @@ async function readElementInner(
   const read = async (): Promise<{data:ElementData;documentId?:string}> => {
     check();
 
-    if (target.kind === 'xpath' || target.kind === 'text' || target.kind === 'role' || target.kind === 'href' || target.kind === 'demonstration') {
+    if (target.kind !== 'ref') {
       const kind = target.kind;
       const selector = target.selector ?? "";
       const observed = await withObservedDocumentIdentity(tabId, executionKey, () => readResolvedNode(tabId, { kind, selector }, properties, check, fillSource, captureIdentity, params.any), check);
-
-      const read: ElementRead = {data:observed.value};
-
-      if(observed.documentId)read.documentId=observed.documentId;
-
-      return read;
-    }
-
-    if (target.kind === 'css') {
-      const observed = await withObservedDocumentIdentity(tabId, executionKey, () => readResolvedNode(tabId, { kind: "css", selector: target.selector ?? "" }, properties, check, fillSource, captureIdentity, params.any), check);
 
       const read: ElementRead = {data:observed.value};
 
@@ -593,8 +578,6 @@ async function readElementInner(
 
         return read;
       }
-
-      if(readback)throw new Error('READBACK_NODE_IDENTITY_UNVERIFIABLE');
 
       if (snapshotRefKind(tabId) !== 'dom') throw new Error(`ref @${ref} 已过期或不属于当前 snapshot；请重新 snapshot 或使用唯一 CSS`);
     }

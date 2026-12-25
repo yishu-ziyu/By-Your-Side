@@ -15,13 +15,11 @@ const PORT_PREFIX = "send-confirm:";
 const SHOW_MS = 5_000;
 
 const POLL_MS = 150;
-const CANCEL_FALLBACK_POLL_MS = 1_000;
 
 export interface SendGuard {
   inProgram: boolean;
   task: string | undefined;
   cancelled(): boolean;
-  onCancel?(listener: () => void): () => void;
   programExpired?(): boolean;
   waiting(on: boolean, guide?: GuideWait, send?: SendConfirmView): void;
 }
@@ -78,7 +76,6 @@ export interface SendDetails {
   route?: SendConfirmView["route"];
   host?: string;
   kind?: SendConfirmView["kind"];
-  query?: string;
   path?: string;
   method?: string;
   body?: string;
@@ -111,7 +108,6 @@ const deleteAgreed = new Map<number, { task: string; page: string | undefined; u
 const REPEAT_TEXT = `用户这一轮已经拒绝发送（选了「先不发」）：这一轮所有发送都已拦下，不会再问，这次也没有发出去。不要再试任何办法发送（点按钮、回车、提交表单、requestSubmit、脚本都一样会被拦）。现在就收尾：告诉用户没有发送，或者问用户要不要发。`;
 
 const BUSY_TEXT = `这个网页上已经有一个「发送」在等用户确认：这次没有点，也没有再出确认框。等那个确认有了结果再说。${NO_OTHER_WAY}`;
-
 
 function notSent(message: string, heldReason?: HeldReason): Error {
   return Object.assign(new Error(message), { executionFact: "not_executed" as const }, heldReason ? { heldReason } : {});
@@ -483,8 +479,7 @@ export async function confirmUnverifiedNetwork(
 export async function confirmRequest(tabId: number, request: Readonly<{ url: string; method: string; headers: Readonly<Record<string, string>>; body?: string }>, guard: SendGuard, lockScope?: string): Promise<void> {
   const classified = classifyRequest(request);
   if (!classified.confirm) return;
-  let host = classified.host, path = classified.path || request.url;
-  try { const url = new URL(request.url); host = url.host; path = url.pathname; } catch {  }
+  const { host } = classified, path = classified.path || request.url;
   const content = requestSummary(request.body);
   await confirmSend(tabId, `${classified.method} ${path}`.slice(0, 60), guard, async () => ({
     binding: JSON.stringify([request.method, request.url, Object.entries(request.headers).sort(([a], [b]) => a.localeCompare(b)), request.body ?? null]),
@@ -537,7 +532,6 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
     ...(recipient ? { recipient } : {}),
     ...(route ? { route } : {}),
     ...(details.kind ? { kind: details.kind } : {}),
-    ...(details.query ? { query: details.query } : {}),
     ...(details.path ? { path: details.path } : {}),
     ...(details.method ? { method: details.method } : {}),
     ...(details.body ? { body: details.body } : {}),
@@ -546,18 +540,11 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
   };
   const cleanups: Array<() => void> = [];
 
-  const outcome = await new Promise<Outcome>(done => {
-    let settled = false;
-    const finish = (choice: Outcome) => {
-      if (settled) return;
-      settled = true;
-      done(choice);
-    };
+  const outcome = await new Promise<Outcome>(finish => {
     confirmations.set(lockKey, { phase: "waiting", id: view.id, answer: finish });
     publishPending();
     guard.waiting(true, undefined, view);
     if (guard.cancelled()) { finish("stopped"); return; }
-    if (guard.onCancel) cleanups.push(guard.onCancel(() => finish("stopped")));
     if (shown) {
       const pagePort = shown;
       pagePort.onMessage.addListener((message: { choice?: unknown }) => {
@@ -573,7 +560,7 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
       chrome.tabs.onUpdated.addListener(updated);
       cleanups.push(() => { chrome.tabs.onRemoved.removeListener(removed); chrome.tabs.onUpdated.removeListener(updated); });
     }
-    const poll = setInterval(() => { if (guard.cancelled()) finish("stopped"); }, guard.onCancel ? CANCEL_FALLBACK_POLL_MS : POLL_MS);
+    const poll = setInterval(() => { if (guard.cancelled()) finish("stopped"); }, POLL_MS);
     const timer = setTimeout(() => finish("timeout"), SEND_CONFIRM_MS);
     cleanups.push(() => { clearInterval(poll); clearTimeout(timer); });
   });

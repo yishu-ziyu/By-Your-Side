@@ -1,28 +1,7 @@
 import type { CursorFormField } from "../../../shared/cursor-ask.js";
-import type { AimCandidate, PointRect } from "../../../shared/point-mode.js";
+import type { PointRect } from "../../../shared/point-mode.js";
 
-export interface DomAimEntry {
-  candidate: AimCandidate;
-  element: HTMLElement;
-}
-
-const GRAPHIC_SELECTOR = "canvas,svg,img,video";
 const SEMANTIC_SELECTOR = "td,th,tr,table,li,ul,ol,p,blockquote,pre,h1,h2,h3,h4,button,a[href],input,textarea,select,form,fieldset,figure,canvas,svg,img,article,section,[role=row],[role=table],[role=grid],[role=listitem],[role=region]";
-
-let candidateSeq = 0;
-const elementIds = new WeakMap<HTMLElement, string>();
-
-function idForElement(el: HTMLElement): string {
-  let id = elementIds.get(el);
-
-  if (!id) {
-    candidateSeq += 1;
-    id = `pt_${candidateSeq}`;
-    elementIds.set(el, id);
-  }
-
-  return id;
-}
 
 function cleanText(raw: string | null | undefined, limit = 160): string {
   return (raw ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
@@ -90,44 +69,10 @@ function countEditableInputs(root: HTMLElement): number {
   }).length;
 }
 
-export function describeBlock(el: HTMLElement): AimCandidate {
+function isTableBlock(el: HTMLElement): boolean {
   const tag = el.tagName.toLowerCase();
-  const rect = rectOfElement(el);
-  const inputCount = countEditableInputs(el);
-  const isGraphic = el.matches(GRAPHIC_SELECTOR) || (Boolean(el.querySelector("canvas,svg")) && cleanText(el.innerText, 40).length < 16);
-  const isTable = tag === "table" || (tag !== "tr" && tag !== "td" && tag !== "th" && el.querySelectorAll("tr").length >= 2);
-  const text = serializeElementText(el);
-  const snippet = cleanText(el.getAttribute("aria-label") || el.querySelector("caption,h1,h2,h3,h4,strong")?.textContent || text, 16);
 
-  let label = snippet || "当前区块";
-
-  if (tag === "table") {
-    const rowCount = [...el.querySelectorAll("tr")].filter((r) => r.closest("table") === el).length;
-    label = `整张表格（${rowCount} 行）`;
-  } else if (tag === "tr") {
-    const first = cleanText(el.querySelector("th,td")?.textContent || text, 12);
-    label = first ? `单行 · ${first}` : "表格单行";
-  } else if (tag === "td" || tag === "th") {
-    label = snippet ? `单元格 · ${snippet}` : "单元格";
-  } else if (inputCount >= 2 || tag === "form") {
-    label = snippet && snippet.length <= 12 ? `表单 · ${snippet}` : `表单区（${Math.max(1, inputCount)} 项）`;
-  } else if (tag === "input" || tag === "textarea" || tag === "select") {
-    label = snippet ? `输入框 · ${snippet}` : "输入框";
-  } else if (isGraphic) {
-    label = tag === "img" ? "图片区域" : "图表画面";
-  } else if (tag === "li" || el.getAttribute("role") === "listitem") {
-    label = snippet ? `条目 · ${snippet}` : "列表条目";
-  }
-
-  return {
-    id: idForElement(el),
-    label,
-    text,
-    rect,
-    ...(isTable ? { isTable: true } : {}),
-    ...(isGraphic ? { isGraphic: true } : {}),
-    ...(inputCount > 0 ? { hasInputs: true } : {}),
-  };
+  return tag === "table" || (tag !== "tr" && tag !== "td" && tag !== "th" && el.querySelectorAll("tr").length >= 2);
 }
 
 function isMeaningfulContainer(el: HTMLElement): boolean {
@@ -153,24 +98,19 @@ function isMeaningfulContainer(el: HTMLElement): boolean {
   return false;
 }
 
-export function buildAimStack(hit: Element | null, overlayAttr: string, hostAttr: string): DomAimEntry[] {
+export function buildAimStack(hit: Element | null, overlayAttr: string, hostAttr: string): Array<{ element: HTMLElement; rect: PointRect }> {
   if (!hit || hit.closest(`[${overlayAttr}]`) || hit.closest(`[${hostAttr}]`)) return [];
-  const entries: DomAimEntry[] = [];
+  const entries: Array<{ element: HTMLElement; rect: PointRect }> = [];
   const graphicRoot = hit.closest<HTMLElement>("svg,canvas");
   let cur: HTMLElement | null = graphicRoot ?? (hit instanceof HTMLElement ? hit : hit.parentElement);
 
   while (cur && cur !== document.body && cur !== document.documentElement) {
     if (isMeaningfulContainer(cur)) {
-      const candidate = describeBlock(cur);
+      const entry = { element: cur, rect: rectOfElement(cur) };
       const prev = entries.at(-1);
 
-      if (!prev || !sameBox(prev.candidate.rect, candidate.rect) || candidate.isTable) {
-        if (prev && sameBox(prev.candidate.rect, candidate.rect) && candidate.isTable) {
-          entries[entries.length - 1] = { candidate, element: cur };
-        } else {
-          entries.push({ candidate, element: cur });
-        }
-      }
+      if (!prev || !sameBox(prev.rect, entry.rect)) entries.push(entry);
+      else if (isTableBlock(cur)) entries[entries.length - 1] = entry;
     }
 
     cur = cur.parentElement;
@@ -219,10 +159,9 @@ function findFieldLabel(el: HTMLElement): string {
 export function extractEditableFields(
   root: HTMLElement,
   prefix: string,
-): { fields: CursorFormField[]; elements: Map<string, HTMLElement>; hasPassword: boolean } {
+): { fields: CursorFormField[]; elements: Map<string, HTMLElement> } {
   const fields: CursorFormField[] = [];
   const elements = new Map<string, HTMLElement>();
-  let hasPassword = false;
   const candidates = root.matches("input,textarea,select")
     ? [root]
     : [...root.querySelectorAll<HTMLElement>("input,textarea,select")];
@@ -235,7 +174,6 @@ export function extractEditableFields(
 
     if (el instanceof HTMLInputElement) {
       if (el.type === "password") {
-        hasPassword = true;
         continue;
       }
 
@@ -280,5 +218,5 @@ export function extractEditableFields(
     if (fields.length >= 20) break;
   }
 
-  return { fields, elements, hasPassword };
+  return { fields, elements };
 }

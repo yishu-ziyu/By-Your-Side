@@ -23,20 +23,18 @@ export interface TabExtractResult {
 export interface TabSkeletonCacheOptions {
   ttlMs?: number;
   maxPrewarmTabs?: number;
-  maxExcerptChars?: number;
   now?: () => number;
 }
 
 const DEFAULT_TTL_MS = 60_000;
 const DEFAULT_MAX_PREWARM_TABS = 6;
-const DEFAULT_MAX_EXCERPT_CHARS = 4_000;
+const MAX_EXCERPT_CHARS = 4_000;
 
 export class TabSkeletonCache {
   private readonly items = new Map<number, TabSkeleton>();
   private readonly inflight = new Map<number, Promise<TabSkeleton | null>>();
   private readonly ttlMs: number;
   private readonly maxPrewarmTabs: number;
-  private readonly maxExcerptChars: number;
   private readonly now: () => number;
 
   constructor(
@@ -45,7 +43,6 @@ export class TabSkeletonCache {
   ) {
     this.ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
     this.maxPrewarmTabs = options.maxPrewarmTabs ?? DEFAULT_MAX_PREWARM_TABS;
-    this.maxExcerptChars = options.maxExcerptChars ?? DEFAULT_MAX_EXCERPT_CHARS;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -85,14 +82,14 @@ export class TabSkeletonCache {
     const pending = this.inflight.get(tabId);
     if (pending) return pending;
 
-    const job = this.extract(tabId, this.maxExcerptChars)
+    const job = this.extract(tabId, MAX_EXCERPT_CHARS)
       .then((res) => {
         if (!res || !res.text.trim()) return null;
         const entry: TabSkeleton = {
           tabId,
           url: res.url ?? expectedUrl ?? "",
           title: res.title ?? "",
-          text: res.text.slice(0, this.maxExcerptChars),
+          text: res.text.slice(0, MAX_EXCERPT_CHARS),
           totalChars: res.totalChars,
           capturedAt: this.now(),
         };

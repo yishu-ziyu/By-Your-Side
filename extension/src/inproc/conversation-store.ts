@@ -1,8 +1,7 @@
 import type { ConversationPersistence, QueuedTask } from "@sideagent/agent/browser-core";
 import { isConversationSummary, validConversationId, type ConversationSummary } from "../../../shared/protocol.js";
 import { isReadingTranscript, type ReadingTranscript } from "../../../shared/reading.js";
-import { clearAllSessionData, clearConversationsDb, conversationsDb, readRequest } from "../shared/durable-store.js";
-import { clearDurableStorage } from "./durable-storage.js";
+import { clearAllSessionData, clearConversationsDb, clearDurableStorage, conversationsDb, readRequest } from "../shared/durable-store.js";
 
 const INDEX_KEY = "index";
 

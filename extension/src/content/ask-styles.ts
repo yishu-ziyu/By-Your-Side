@@ -17,7 +17,6 @@ export const PAPER_TOKENS = `
   --pen: #2d4a86;
   --pen-soft: rgba(45, 74, 134, .28);
   --on-pen: #fff;
-  --spine: #2d4a86;
   --bar-rest: color-mix(in srgb, var(--ink-mute) 30%, var(--ink-raised));
   --warn: #b74536;
   --crease-bg: #f5f7fb;
@@ -53,7 +52,6 @@ export const PAPER_TOKENS = `
   --specular: inset 0 1px 0 rgba(255, 255, 255, .86);
   --pen: #6e4b2c;
   --pen-soft: rgba(110, 75, 44, .26);
-  --spine: #6e4b2c;
   --crease-bg: #f4f0e8;
   --mark: rgba(110, 75, 44, .42);
   --shadow: 0 0 0 1px var(--ring), 0 22px 48px -12px rgba(20, 20, 19, .16), 0 6px 16px -4px rgba(20, 20, 19, .07);
@@ -76,7 +74,6 @@ export const PAPER_TOKENS = `
     --pen: #82aaff;
     --pen-soft: rgba(130, 170, 255, .32);
     --on-pen: #0f1622;
-    --spine: #82aaff;
     --bar-rest: color-mix(in srgb, var(--ink-mute) 28%, var(--ink-raised));
     --warn: #eb9284;
     --crease-bg: #131313;
@@ -103,7 +100,6 @@ export const PAPER_TOKENS = `
     --pen: #d6aa83;
     --pen-soft: rgba(214, 170, 131, .35);
     --on-pen: #1d1b18;
-    --spine: #d6aa83;
     --crease-bg: #1e1c17;
     --mark: rgba(214, 170, 131, .46);
   }
@@ -182,8 +178,6 @@ button.icon.small svg { width: 14px; height: 14px; stroke-width: 1.85; }
 .bar-tip[data-side="top"]:after { bottom: -3px; }
 .bar-tip[data-side="bottom"]:after { top: -3px; }
 @keyframes tip-in { from { opacity: 0; } }
-
-.tail { display: none; }
 
 .deck-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; padding-top: var(--deck-pad, 0px); }
 .deck-back { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; }
@@ -266,7 +260,6 @@ button.icon.small svg { width: 14px; height: 14px; stroke-width: 1.85; }
 .meta:empty { display: none; }
 .meta .status:not(.err) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .meta button { height: 22px; padding: 0 7px; border-radius: var(--r-small); font-size: var(--t-meta); color: var(--pen); }
-.meta button svg { width: 12px; height: 12px; color: var(--pen); }
 .status.err { color: var(--warn); }
 .tag { color: var(--ink-fg-2); }
 
@@ -307,8 +300,6 @@ button.send svg { color: var(--ink); width: 12.5px; height: 12.5px; stroke-width
 .menu button { justify-content: flex-start; width: 100%; height: 30px; padding: 0 8px; border-radius: var(--r-small); font-size: 12.5px; }
 .menu button:active:not(:disabled) { transform: scale(.98); }
 .menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; color: var(--pen); }
-.menu button.dim { color: var(--ink-mute); }
-.menu button.dim:hover { color: var(--ink-fg); }
 .menu-label { padding: 5px 8px 3px; font-size: var(--t-tiny); color: var(--ink-mute); }
 .menu .menu-action { gap: 8px; }
 .menu-action-icon { display: grid; place-items: center; width: 16px; height: 16px; color: var(--ink-mute); flex: none; }

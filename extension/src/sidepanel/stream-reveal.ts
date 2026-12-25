@@ -1,5 +1,6 @@
 import { cardSpans } from "../../../shared/answer-cards.js";
 import { IncrementalBlockFreezer, type StreamBlock, type StreamBlockKind } from "../../../shared/block-freezer.js";
+import { escHtml } from "../../../shared/code-highlight.js";
 import { repairStreamingTail } from "../../../shared/streaming-tail.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { D_STREAM_FADE } from "../shared/motion-tokens.js";
@@ -31,19 +32,14 @@ interface MountedSlot {
   raw: string;
   repaired: string;
   frozen: boolean;
-  hasRef: boolean;
   nodes: ChildNode[];
   visibleLen: number;
   fades: Fade[];
   lastCodeText?: string;
-  lastHighlightHtml?: string;
   lastHighlightAt?: number;
   lastStructuralAt?: number;
   lastCardCloseTags?: number;
 }
-
-const escHtml = (s: string) =>
-  s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
 
 function isSelectionTouching(node: Node): boolean {
   const sel = globalThis.getSelection?.();
@@ -557,7 +553,6 @@ class Reveal {
     slot.raw = block.raw;
     slot.kind = block.kind;
     slot.frozen = block.frozen;
-    slot.hasRef = block.hasRef;
     if (block.frozen) markFrozenNodes(slot.nodes);
   }
 
@@ -568,7 +563,6 @@ class Reveal {
       raw: "",
       repaired: "",
       frozen: false,
-      hasRef: block.hasRef,
       nodes: [],
       visibleLen: 0,
       fades: [],
@@ -769,16 +763,13 @@ class Reveal {
       const latest = slot.lastCodeText ?? "";
 
       if (latest === res.code) {
-        slot.lastHighlightHtml = res.html;
         codeEl.innerHTML = res.html;
       } else if (latest.startsWith(res.code)) {
-        slot.lastHighlightHtml = res.html;
         codeEl.innerHTML = `${res.html}<span>${escHtml(latest.slice(res.code.length))}</span>`;
       }
     });
 
     if (immediate !== null && !isSelectionTouching(codeEl)) {
-      slot.lastHighlightHtml = immediate;
       codeEl.innerHTML = immediate;
     }
   }

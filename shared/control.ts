@@ -217,10 +217,6 @@ export function uplinkLostWhileHeld(owner: ControlOwner): {
   return { abortGate: true, hideBanner: true, lastStatus: "idle" };
 }
 
-export function shouldFinishRunOnDisconnect(userHasPage: boolean): boolean {
-  return !userHasPage;
-}
-
 export function handbackContinueText(context: PageContext, snapshot: string,originalGoal?:string): string {
   const title = (context.title || "(untitled)").replace(/\s+/g, " ");
 
@@ -458,19 +454,6 @@ export class ControlGate {
     return true;
   }
 
-  async takeover(): Promise<{ generation: number; superseded: boolean }> {
-    if (this.phase === "user") {
-      return { generation: this.generation, superseded: false };
-    }
-
-    const pending = await this.beginTakeover();
-
-    if (pending.superseded) return pending;
-    const committed = this.commitTakeover(pending.generation);
-
-    return { generation: this.generation, superseded: !committed };
-  }
-
   handback(): { generation: number } {
     this.generation += 1;
     this.phase = "agent";
@@ -682,7 +665,6 @@ export function prepareMemberHandback(opts: {
   snapshot?: string;
   snapshotError?: string;
   capturedAt?: number;
-  activeTabId?: number;
 }): MemberHandbackPage {
   const capturedAt = opts.capturedAt ?? Date.now();
 
@@ -885,21 +867,20 @@ export function onUplinkLostDuringControl(opts: {
   owner: ControlOwner;
   draining: boolean;
   pendingAction: "takeover" | "handback" | null;
-}): { abortGate: boolean; cancelTakeover: boolean; hideBanner: boolean; lastStatus: AgentRunState } {
+}): { abortGate: boolean; hideBanner: boolean; lastStatus: AgentRunState } {
   if (opts.owner === "user" || opts.draining || opts.pendingAction === "takeover") {
     return {
       abortGate: false,
-      cancelTakeover: false,
       hideBanner: false,
       lastStatus: opts.owner === "user" ? "user" : "running",
     };
   }
 
   if (opts.pendingAction === "handback") {
-    return { abortGate: false, cancelTakeover: false, hideBanner: false, lastStatus: "user" };
+    return { abortGate: false, hideBanner: false, lastStatus: "user" };
   }
 
-  return { abortGate: true, cancelTakeover: false, hideBanner: true, lastStatus: "idle" };
+  return { abortGate: true, hideBanner: true, lastStatus: "idle" };
 }
 
 export function acceptIncomingTeam(opts: {
@@ -931,7 +912,6 @@ export function acceptIncomingTeam(opts: {
 export function holdFrozenGroup(opts: {
   team: TeamControl;
   frozen: ActiveMemberInput[];
-  live?: ActiveMemberInput[];
   group?: { groupId?: string; generation?: number };
   holdMember: (sessionId: string, abortStream: boolean) => void;
 }): TeamView {
@@ -1142,10 +1122,6 @@ export class TeamControl {
     this.drained.clear();
 
     return this.view()!;
-  }
-
-  canHandback(): boolean {
-    return this.frozen?.phase === "user";
   }
 
   clear(): void {

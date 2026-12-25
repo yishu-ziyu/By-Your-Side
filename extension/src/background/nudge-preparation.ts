@@ -1,4 +1,4 @@
-import { NUDGE_PANEL_KEY, NUDGE_RESULTS_KEY, nudgeReceipts, isStoredNudgeOffer, nudgeableUrl, type NudgePreparationResult, type StoredNudgeOffer } from '../shared/nudge.js';
+import { NUDGE_PANEL_KEY, NUDGE_RESULTS_KEY, nudgeReceipts, isStoredNudgeOffer, isHttpUrl, type NudgePreparationResult, type StoredNudgeOffer } from '../shared/nudge.js';
 import { getTabResource } from './state.js';
 import { readNudgeLinks } from './nudge-links.js';
 
@@ -64,7 +64,7 @@ export function installNudgePreparation() {
       if (!item) return;
       if (tab.active || tab.pinned || (item.loaded && (change.url !== undefined || change.status === 'loading'))) item.canUndo = false;
       if (!item.loaded && change.url) {
-        if (nudgeableUrl(change.url)) item.actualUrl = change.url;
+        if (isHttpUrl(change.url)) item.actualUrl = change.url;
         else item.canUndo = false;
       }
       if (change.status === 'complete') item.loaded = true;

@@ -1,3 +1,4 @@
+import { bytesToBase64, sha256Hex } from "../../../../shared/bytes.js";
 import { plainError } from "../../../../shared/user-facing.js";
 import { FILE_BYTES_KEEP_MAX, FILE_READ_MAX_BYTES, FILE_TEXT_MAX, type FileAttachment, type FileFormat } from "../../../../shared/protocol.js";
 import { OfficeError, readDocx, readPptx, readXlsx } from "./ooxml.js";
@@ -9,20 +10,6 @@ import { readableFormat, unsupportedReason } from "./formats.js";
 
 export class FileReadError extends Error {
   override readonly name = "FileReadError";
-}
-
-function base64(bytes: Uint8Array): string {
-  let binary = "";
-
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-
-  return btoa(binary);
-}
-
-async function sha256(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
-
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
 const OLE_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -59,8 +46,8 @@ export async function readAttachmentFile(file: File, id: string, onProgress: (fr
   const bytes = new Uint8Array(await file.arrayBuffer());
   const ole = oleReason(bytes);
   if (ole) throw new FileReadError(`${file.name} ${ole}。`);
-  const originalSha256 = await sha256(bytes);
-  const originalBase64 = file.size <= FILE_BYTES_KEEP_MAX ? base64(bytes) : undefined;
+  const originalSha256 = await sha256Hex(bytes);
+  const originalBase64 = file.size <= FILE_BYTES_KEEP_MAX ? bytesToBase64(bytes) : undefined;
   const format = sniff(bytes, declared);
   let text: string;
   let parts: FileAttachment["parts"];

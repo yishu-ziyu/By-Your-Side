@@ -107,9 +107,6 @@ export function isJsonSchema(value: unknown, input = false): value is JsonSchema
   if (!input) return true;
 
   if (value.type !== "object" || value.additionalProperties !== false) return false;
-  if (value.properties !== undefined && !isJsonObject(value.properties)) return false;
-  if (isJsonObject(value.properties) && Object.keys(value.properties).some(key => !INPUT_NAME.test(key))) return false;
-  if (value.required !== undefined && (!Array.isArray(value.required) || value.required.some(key => typeof key !== "string" || !INPUT_NAME.test(key)))) return false;
 
   return true;
 }

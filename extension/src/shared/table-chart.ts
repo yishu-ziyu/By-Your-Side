@@ -1,6 +1,7 @@
-import { svgNode } from "./display.js";
+import { downloadBlob, svgNode } from "./display.js";
 import {
   barMagnitudeRatio,
+  extremesText,
   linePoints,
   orderedSeriesData,
   recommendChartMode,
@@ -239,15 +240,6 @@ function renderLineChart(plot: HTMLElement, table: SelectionTable, seriesIndex: 
   plot.append(svg);
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function svgToPngBlob(svgMarkup: string): Promise<Blob | null> {
   return new Promise((resolve) => {
     const svgBlob = new Blob([svgMarkup], { type: "image/svg+xml;charset=utf-8" });
@@ -427,12 +419,8 @@ export function renderSelectionChartWidget(
     const data = orderedSeriesData(table.labels, series, activeSort);
     const summary = summarizeSeries(data);
 
-    if (summary && summary.count >= 3 && summary.maxIndex >= 0 && summary.minIndex >= 0) {
-      const hi = data[summary.maxIndex]!;
-      const lo = data[summary.minIndex]!;
-      foot.hidden = false;
-      foot.textContent = `最高 ${hi.label}（${hi.cell}） · 最低 ${lo.label}（${lo.cell}）`;
-    } else foot.hidden = true;
+    foot.textContent = extremesText(data, summary);
+    foot.hidden = !foot.textContent;
 
     syncFoot();
     plot.setAttribute("aria-label", `${series.name}：${data.map((d) => `${d.label} ${d.cell}`).join("，")}`);
@@ -502,8 +490,4 @@ export function renderSelectionChartWidget(
   requestAnimationFrame(draw);
 
   return { element: figure, menu };
-}
-
-export function renderSelectionChart(table: SelectionTable): HTMLElement {
-  return renderSelectionChartWidget(table).element;
 }

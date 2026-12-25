@@ -37,7 +37,7 @@ import { waitForQuietDom } from "./page-readiness.js";
 import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "../../shared/commit-label.js";
 import { commitContextInPage, enterCommitButtonInPage } from "./commit-context.js";
 import { enterSendButtonInPage, enterSendRectInPage, enterWouldSendInPage, keyPayCandidatesInPage } from "./enter-send-in-page.js";
-import { regrade, replaceInField, submitProbeInPage, typeIntoField, typingWritten, TypingInterrupted, type PageRun } from "./fill-typing.js";
+import { grade, replaceInField, submitProbeInPage, typeIntoField, written, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
 import { beforeWrite, UserChangedFieldError } from "../fill-undo.js";
@@ -47,7 +47,6 @@ import {
   CdpObjectArg,
   callDom,
   callDomOp,
-  callOnBackendNode,
   ensureCursor,
   ensureDomOps,
   mutateOnBackendNode,
@@ -72,10 +71,6 @@ import {
   type ElementPosition,
   type MouseButton,
 } from "../../../../shared/pointer-input.js";
-
-
-
-
 
 type HeldInputState = {
   tabId?: number;
@@ -140,10 +135,6 @@ interface DomRect {
   y: number;
   width: number;
   height: number;
-}
-
-function isDomRect(value: DomRect | undefined | null): value is DomRect {
-  return !!value && typeof value.x === "number";
 }
 
 function isTabId(value: unknown): value is number {
@@ -244,7 +235,7 @@ async function readSendDetails(tabId: number, x: number, y: number): Promise<Sen
     const expression = `(() => { const el = document.elementFromPoint(${x}, ${y}); const b = el?.closest("button,[role=button],input,a") ?? el; let r = b?.getBoundingClientRect(); if (b && r && (r.bottom < 0 || r.top > innerHeight)) { b.scrollIntoView({ block: "center" }); r = b.getBoundingClientRect(); } return { recipient: (${readRecipientInPage.toString()})(${x}, ${y}, 65536), rect: r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null }; })()`;
     const v = (await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: { recipient: string | null; rect: SendDetails["rect"] | null } } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true }))).result?.value;
     if (!v || target === null || (v.recipient?.length ?? 0) > 65536) return { ...draft, binding: "unavailable", route: "click" };
-    const binding = draft.binding === "unavailable" ? "unavailable" : await sendFingerprint(`${target}\0${draft.binding}\0${v.recipient ?? ""}`);
+    const binding = draft.binding === "unavailable" ? "unavailable" : await textSha256(`${target}\0${draft.binding}\0${v.recipient ?? ""}`);
     return { ...draft, binding, ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect ? { rect: v.rect } : {}), route: "click" };
   } catch { return { ...draft, binding: "unavailable", route: "click" }; }
 }
@@ -271,7 +262,7 @@ async function readCommitDetails(tabId: number, x: number, y: number, kind: Comm
     const found = read.result?.value;
     if (!found || target === null) return { binding: "unavailable", route: "click", kind };
 
-    return { binding: await sendFingerprint(`${target}\0${found.values}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}) };
+    return { binding: await textSha256(`${target}\0${found.values}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}) };
   } catch { return { binding: "unavailable", route: "click", kind }; }
 }
 
@@ -293,11 +284,6 @@ async function sendTargetIdentity(tabId: number, x: number, y: number): Promise<
   } catch { return null; }
 }
 
-async function sendFingerprint(value: string): Promise<string> {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
 async function readSendContent(tabId: number, x: number, y: number): Promise<Pick<SendDetails, "content" | "binding">> {
   try {
     const expression = `(() => {
@@ -311,7 +297,7 @@ async function readSendContent(tabId: number, x: number, y: number): Promise<Pic
     if (!result.result || !("value" in result.result)) return { binding: "unavailable" };
     const snapshot = result.result.value;
     if (!snapshot || typeof snapshot.scope !== "string") return { binding: "unavailable" };
-    const binding = await sendFingerprint(snapshot.scope);
+    const binding = await textSha256(snapshot.scope);
     const field = snapshot.primary;
     if (!field) return { binding };
     if (field.sensitive || field.value === undefined || field.truncated) return { binding: "unavailable" };
@@ -474,7 +460,7 @@ async function beginCursorAction(
 
     if (backendNodeId !== undefined) {
       const contextId = await cursorContext(tabId);
-      await callOnBackendNode(tabId, backendNodeId, `function(cid, id, kind, label) {
+      await mutateOnBackendNode(tabId, backendNodeId, `function(cid, id, kind, label) {
         const r = this.getBoundingClientRect();
         window.__sideagent?.cursor?.for(cid)?.beginAction(id, kind,
           { x:r.x, y:r.y, width:r.width, height:r.height }, this, label);
@@ -517,7 +503,7 @@ export async function cursorGaze(tabId: number, cid: string, read: GazeRead): Pr
 
       if (backendNodeId !== undefined) {
         const contextId = await cursorContext(tabId);
-        await callOnBackendNode(tabId, backendNodeId, `function(cid) {
+        await mutateOnBackendNode(tabId, backendNodeId, `function(cid) {
           const cursor = window.__sideagent?.cursor?.for(cid);
           if (this === document.body || this === document.documentElement) return;
           const r = this.getBoundingClientRect();
@@ -695,12 +681,9 @@ function phaseClock() {
 }
 
 async function resolveOverlayTabId(sessionId: string): Promise<number | null> {
-  try {
-    const claimed = await getWorkingTabId(sessionId);
+  const claimed = await getWorkingTabId(sessionId);
 
-    if (claimed != null) return claimed;
-  } catch {
-  }
+  if (claimed != null) return claimed;
 
   try {
     const [active] = await activeTargetTabs();
@@ -715,13 +698,9 @@ type PageTarget = { target: string; label: string; tabId: number; url: string };
 
 const MAX_ACTION_TARGETS = 64;
 const actionTargets = new Map<string, PageTarget>();
-let legacyActionTarget: PageTarget | null = null;
 
 export function recordActionTarget(callId: string | undefined, target: PageTarget): void {
-  if (!callId) {
-    legacyActionTarget = target;
-    return;
-  }
+  if (!callId) return;
 
   actionTargets.delete(callId);
   actionTargets.set(callId, target);
@@ -734,11 +713,7 @@ export function recordActionTarget(callId: string | undefined, target: PageTarge
 }
 
 export function takeActionTarget(callId?: string): PageTarget | null {
-  if (!callId) {
-    const next = legacyActionTarget;
-    legacyActionTarget = null;
-    return next;
-  }
+  if (!callId) return null;
 
   const next = actionTargets.get(callId) ?? null;
   if (next) actionTargets.delete(callId);
@@ -876,8 +851,6 @@ export function getControlBannerOwner(tabId: number): string | undefined {
   return owner && controlBannerOwners.get(tabId)?.has(owner) ? owner : undefined;
 }
 
-const bannerOwnerKey = (owner?: string) => owner || "default";
-
 function beginBannerShow(owner: string): number {
   const revision = (controlBannerRevision.get(owner) ?? 0) + 1;
   controlBannerRevision.set(owner, revision);
@@ -928,9 +901,8 @@ async function showControlBanners(ids: Set<number>, view: ControlBannerView | nu
   await Promise.all([...ids].map(renderControlBanner));
 }
 
-export async function showTeamControlBanners(tabIds: Iterable<number>, view?: ControlBannerView | null, owner?: string): Promise<void> {
-  const key = bannerOwnerKey(owner);
-  const revision = beginBannerShow(key);
+export async function showTeamControlBanners(tabIds: Iterable<number>, view: ControlBannerView | null | undefined, owner: string): Promise<void> {
+  const revision = beginBannerShow(owner);
   const ids = new Set([...tabIds].filter(isTabId));
 
   try {
@@ -939,7 +911,7 @@ export async function showTeamControlBanners(tabIds: Iterable<number>, view?: Co
     if (active?.id != null) ids.add(active.id);
   } catch {  }
 
-  await showControlBanners(ids, view, key, revision);
+  await showControlBanners(ids, view, owner, revision);
 }
 
 export async function hideCursorsForSessions(sessionIds: Iterable<string>): Promise<void> {
@@ -955,12 +927,11 @@ export async function returnCursorsForSessions(sessionIds: Iterable<string>): Pr
 }
 
 export async function hideControlBannersForOwner(owner: string, alsoHide: Iterable<number> = []): Promise<void> {
-  const key = bannerOwnerKey(owner);
-  beginBannerShow(key);
+  beginBannerShow(owner);
   const ids = new Set<number>(alsoHide);
 
   for (const [id, owners] of controlBannerOwners) {
-    if (!owners.delete(key)) continue;
+    if (!owners.delete(owner)) continue;
     ids.add(id);
 
     if (!owners.size) controlBannerOwners.delete(id);
@@ -969,8 +940,8 @@ export async function hideControlBannersForOwner(owner: string, alsoHide: Iterab
   await Promise.all([...ids].map(renderControlBanner));
 }
 
-export async function hideUserControlBanners(tabId?: number, owner?: string): Promise<void> {
-  if (tabId == null) return hideControlBannersForOwner(bannerOwnerKey(owner));
+export async function hideUserControlBanners(tabId?: number): Promise<void> {
+  if (tabId == null) return hideControlBannersForOwner("default");
   controlBannerOwners.delete(tabId);
   await renderControlBanner(tabId);
 }
@@ -1017,7 +988,7 @@ async function pageNamesOfClickTarget(
     if (target) {
       const backendNodeId = axBackendNodeFor(tabId, parseRef(target));
 
-      if (backendNodeId !== undefined) fromTarget = (await callOnBackendNode<{ plate: string; buttons: string[] }>(tabId, backendNodeId, read)) ?? none;
+      if (backendNodeId !== undefined) fromTarget = (await mutateOnBackendNode<{ plate: string; buttons: string[] }>(tabId, backendNodeId, read)) ?? none;
       else {
         await ensureDomOps(tabId);
         fromTarget = await callDom(tabId, readNamesInPage, [target, 0, 0]);
@@ -1217,10 +1188,6 @@ async function locatePointerTarget(
 
   if (!point && !target) throw new Error("需要 target 或 point 参数");
 
-  if (params.position && !target && !point) {
-    throw new Error("position 需要配合 target（相对元素左上角 CSS 像素）");
-  }
-
   let targetRect: DomRect | undefined;
 
   if (target) {
@@ -1231,8 +1198,6 @@ async function locatePointerTarget(
     if (backendNodeId !== undefined) {
       try {
         targetRect = await rectOfBackendNode(tabId, backendNodeId, false, readGuard);
-
-        if (!isDomRect(targetRect)) throw Object.assign(notExecuted(new Error("无法获取元素位置")), { staleNode: true as const });
 
         if (!point) {
           point = pointInElementRect(targetRect, params.position);
@@ -1262,8 +1227,6 @@ async function locatePointerTarget(
       if (!res || !res.ok) {
         throw new Error(res?.ok === false ? res.error + await hiddenFieldHint(tabId, { target }, "click") : `未找到目标元素：${target}`);
       }
-
-      if (!isDomRect(res.rect)) throw new Error(`未找到目标元素：${target}`);
 
       targetRect = res.rect;
       if (!point) point = pointInElementRect(targetRect, params.position);
@@ -1561,7 +1524,7 @@ async function withUncoveredTarget<T>(params: ClickParams, sessionId: string, be
     const backendNodeId = axBackendNodeFor(tabId, parseRef(params.target));
     if (backendNodeId !== undefined) {
       const contextId = await cursorContext(tabId);
-      await callOnBackendNode(tabId, backendNodeId, `function(x, y, token) { return window.__sideagent?.uncoverPageTarget?.(this, x, y, token) ?? false; }`, [x, y, token], contextId);
+      await mutateOnBackendNode(tabId, backendNodeId, `function(x, y, token) { return window.__sideagent?.uncoverPageTarget?.(this, x, y, token) ?? false; }`, [x, y, token], contextId);
     } else {
       await ensureDomOps(tabId);
       await callDom(tabId, (target: string, px: number, py: number, id: string) => {
@@ -1660,7 +1623,6 @@ export async function click(
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: PointerDispatchGuard,
   sendGuard?: SendGuard,
-  showCursor = !beforeDispatch,
   toolCallId?: string,
 ): Promise<ClickResult> {
   const clock = phaseClock();
@@ -1668,11 +1630,11 @@ export async function click(
   return withUncoveredTarget(params, sessionId, beforeDispatch, () => {
     clock.mark("uncover");
 
-    return clickTarget(params, sessionId, clock, beforeDispatch, sendGuard, showCursor, toolCallId);
+    return clickTarget(params, sessionId, clock, beforeDispatch, sendGuard, toolCallId);
   });
 }
 
-async function clickTarget(params: ClickParams, sessionId: string, clock: ReturnType<typeof phaseClock>, beforeDispatch?: PointerDispatchGuard, sendGuard?: SendGuard, showCursor = !beforeDispatch, toolCallId?: string): Promise<ClickResult> {
+async function clickTarget(params: ClickParams, sessionId: string, clock: ReturnType<typeof phaseClock>, beforeDispatch?: PointerDispatchGuard, sendGuard?: SendGuard, toolCallId?: string): Promise<ClickResult> {
   const tab = await resolveWorkingTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
@@ -1750,12 +1712,12 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   const modifiers = modifierMaskFor(sessionId, tab.id);
 
   const defaultLinkPoint = !params.point && !params.position && button === "left" && clickCount === 1 ? { key: targetRect?.fragmentKey } : undefined;
-  const actionId = showCursor ? await beginCursorAction(tabId, cid, "click", target, name) : "";
+  const actionId = await beginCursorAction(tabId, cid, "click", target, name);
   const opens = await watchOpenedTabs({ ...tab, id: tabId });
   clock.mark("prepare");
 
   try {
-    if (showCursor) await cursorMove(tabId, x, y, cid);
+    await cursorMove(tabId, x, y, cid);
     clock.mark("cursor");
 
     let fragment: FragmentProof | undefined;
@@ -1772,7 +1734,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       clock.mark("confirm");
 
       if (x !== point[0] || y !== point[1]) {
-        if (showCursor) await cursorMove(tabId, x, y, cid);
+        await cursorMove(tabId, x, y, cid);
         clock.mark("cursor");
       }
     }
@@ -1892,8 +1854,6 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         );
       }
 
-      if (e instanceof FillRefused || (e as { executionFact?: string })?.executionFact === "not_executed") throw e;
-
       if (pointer.phase !== "untouched") {
         if (isPrePressTargetError(e)) throw notExecuted(e);
         throw new Error(
@@ -1992,8 +1952,8 @@ type DoubleClickResult =
   | { doubleClicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: OpenedDialog }
   | { doubleClicked: false; dialog: OpenedDialog };
 
-export async function doubleClick(params: ClickParams, sessionId: string = LEAD_SESSION_ID, beforeDispatch?: PointerDispatchGuard, showCursor = !beforeDispatch): Promise<DoubleClickResult> {
-  const { clicked: _clicked, presses, ...result } = await click({ ...params, clickCount: 2 }, sessionId, beforeDispatch, undefined, showCursor);
+export async function doubleClick(params: ClickParams, sessionId: string = LEAD_SESSION_ID, beforeDispatch?: PointerDispatchGuard): Promise<DoubleClickResult> {
+  const { clicked: _clicked, presses, ...result } = await click({ ...params, clickCount: 2 }, sessionId, beforeDispatch);
 
   return result.dialog && presses !== undefined ? { doubleClicked: false, dialog: result.dialog } : { doubleClicked: true, ...result };
 }
@@ -2002,7 +1962,7 @@ async function markMemoryField(tabId: number, memory: NonNullable<ToolContract["
   const token = crypto.randomUUID();
 
   try {
-    if (backendNodeId !== undefined) await callOnBackendNode(tabId, backendNodeId, "function(t){ this.setAttribute('data-sideagent-memory-field', t); }", [token]);
+    if (backendNodeId !== undefined) await mutateOnBackendNode(tabId, backendNodeId, "function(t){ this.setAttribute('data-sideagent-memory-field', t); }", [token]);
     else await callDom(tabId, (t: string, k: string) => { window.__sideagent?.dom?.resolve(t)?.setAttribute("data-sideagent-memory-field", k); }, [target, token]);
     const message: PageInteractionMessage = { type: "MEMORY_FIELD_MARK", token, memory };
     await chrome.tabs.sendMessage(tabId, message);
@@ -2038,7 +1998,7 @@ async function writeField<T extends { range?: InputRangeReadout | null; select?:
 
     if (!typed.fallback) { log("keyboard"); return { typing: "keyboard" } as T & { typing: "keyboard" }; }
     const out = await legacy();
-    const typing = typingWritten(await regrade(run, value, typed.fallback)) ? "fallback" as const : "failed" as const;
+    const typing = written(await grade(run, value, typed.fallback.beforeLen, typed.fallback.beforeHash)) ? "fallback" as const : "failed" as const;
     log(typing);
 
     return { ...out, typing };
@@ -2086,7 +2046,6 @@ export async function fill(
   params: { target: string; value?: string; replace?: string; from?: FillSource; copyRange?: CopyTextRange; tabId?: number; expectedDocumentId?:string; expectedBackendNodeId?:number; memory?: ToolContract["fill"]["params"]["memory"]; submit?: boolean; blur?: boolean },
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard | GuardPair,
-  showCursor = !beforeDispatch,
   toolCallId?: string,
 ): Promise<ToolContract["fill"]["data"]> {
   const hasValue = typeof params.value === "string";
@@ -2099,7 +2058,7 @@ export async function fill(
 
   const copy = await readCopy(params, sessionId).catch((error: unknown) => { throw notExecuted(error); });
   const value = copy?.text ?? params.value!;
-  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copy ? { readbackMax: value.length + 1 } : {}) }, sessionId, beforeDispatch, showCursor, toolCallId));
+  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copy ? { readbackMax: value.length + 1 } : {}) }, sessionId, beforeDispatch, toolCallId));
   const copyProof = copy && copiedTarget ? { ...copiedTarget, sha256: await textSha256(value), chars: [...value].length, ...copy.ranges } : undefined;
   const data = copy ? { ...written, source: sourceSummary(value), ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) } : written;
 
@@ -2221,7 +2180,6 @@ async function fillField(
   params: { target: string; value: string; replace?: string; tabId?: number; expectedDocumentId?:string; expectedBackendNodeId?:number; memory?: ToolContract["fill"]["params"]["memory"];  readbackMax?: number },
   sessionId: string,
   beforeDispatch?: DispatchGuard | GuardPair,
-  showCursor = !beforeDispatch,
   toolCallId?: string,
 ): Promise<ToolContract["fill"]["data"] & { copiedTarget?: Awaited<ReturnType<typeof copyTargetIdentity>> }> {
   const readGuard = readGuardOf(beforeDispatch);
@@ -2290,11 +2248,14 @@ async function fillField(
     }
   }
 
-  const actionId = showCursor ? await beginCursorAction(tabId, cid, "fill", params.target) : "";
+  const recordFieldTrail = async () => {
+    if (targetRect) await recordCursorTrail(tabId, sessionId, Math.round(targetRect.x + targetRect.width / 2), Math.round(targetRect.y + targetRect.height / 2), false);
+  };
+  const actionId = await beginCursorAction(tabId, cid, "fill", params.target);
 
   try {
     if (targetRect) {
-      if (showCursor) await cursorMove(tabId, Math.round(targetRect.x + targetRect.width / 2), Math.round(targetRect.y + targetRect.height / 2), cid);
+      await cursorMove(tabId, Math.round(targetRect.x + targetRect.width / 2), Math.round(targetRect.y + targetRect.height / 2), cid);
     }
 
     if(params.expectedDocumentId) {
@@ -2312,15 +2273,7 @@ async function fillField(
         const { range, select, typing } = await writeField(tabId, run, () => fillBackendNode(tabId, backendNodeId, params.value, params.expectedDocumentId, beforeDispatch), params.value, beforeDispatch, targetRect, params.replace);
         await undo.done();
 
-        if (targetRect) {
-          await recordCursorTrail(
-            tabId,
-            sessionId,
-            Math.round(targetRect.x + targetRect.width / 2),
-            Math.round(targetRect.y + targetRect.height / 2),
-            false,
-          );
-        }
+        await recordFieldTrail();
 
         await endCursorAction(tabId, cid, actionId, "done");
 
@@ -2347,23 +2300,14 @@ async function fillField(
 
     await readGuard?.();
     const run: PageRun = (fn, args) => readDom(tabId, fn as (...a: unknown[]) => unknown, [params.target, ...args], params.expectedDocumentId, readGuard) as never;
-    let typing: Awaited<ReturnType<typeof writeField>>["typing"];
     const filled = await writeField(tabId, run, () => callDomOp<Written>(tabId, "fill", [params.target, params.value], params.expectedDocumentId, writeGuard ?? readGuard).then(out => {
       if ("refused" in out) throw new FillRefused(out.refused);
 
       return out;
-    }), params.value, beforeDispatch, targetRect, params.replace).then(out => { typing = out.typing; return out; });
+    }), params.value, beforeDispatch, targetRect, params.replace);
     await undo.done();
 
-    if (targetRect) {
-      await recordCursorTrail(
-        tabId,
-        sessionId,
-        Math.round(targetRect.x + targetRect.width / 2),
-        Math.round(targetRect.y + targetRect.height / 2),
-        false,
-      );
-    }
+    await recordFieldTrail();
 
     await endCursorAction(tabId, cid, actionId, "done");
 
@@ -2371,7 +2315,7 @@ async function fillField(
 
     await rememberActionTarget(tabId, params.target, params.target, toolCallId);
 
-    return { ...filledResult(filled.range, await finalizeFieldWrite(sessionId, tabId, tab.url, { target: params.target }, whole, "replace", params.replace === undefined ? params.readbackMax : whole.length + 1), "select" in filled && filled.select === true), ...(typing === "failed" ? { typing } : {}), copiedTarget: await copiedTarget() };
+    return { ...filledResult(filled.range, await finalizeFieldWrite(sessionId, tabId, tab.url, { target: params.target }, whole, "replace", params.replace === undefined ? params.readbackMax : whole.length + 1), "select" in filled && filled.select === true), ...(filled.typing === "failed" ? { typing: filled.typing } : {}), copiedTarget: await copiedTarget() };
   } catch (error) {
     await endCursorAction(tabId, cid, actionId, error instanceof FillRefused || (error as { executionFact?: string })?.executionFact === "not_executed" ? "failed" : "unknown");
     throw error;
@@ -2605,7 +2549,7 @@ async function readEnterSendDetails(tabId: number, contextId: number): Promise<S
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
     const text = raw.replace(/\s+/g, " ").trim();
-    const binding = await sendFingerprint(`${v.field ? "field" : "none"}\0${raw}\0${v.scope}\0${v.recipient ?? ""}`);
+    const binding = await textSha256(`${v.field ? "field" : "none"}\0${raw}\0${v.scope}\0${v.recipient ?? ""}`);
     return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect ? { rect: v.rect } : {}), route: "enter" };
   } catch { return { binding: "unavailable", route: "enter" }; }
 }
@@ -2692,7 +2636,6 @@ export async function pressKey(
 
   const heldMods = modifierMaskFor(sessionId, tab.id);
 
-
   const base = {
     key: info.key,
     code: info.code,
@@ -2773,7 +2716,6 @@ export async function pressKey(
     dialogWatch.stop();
   }
 }
-
 
 export async function scroll(
   params: { dy?: number; toBottom?: boolean; tabId?: number },
@@ -3074,7 +3016,7 @@ const VISIBLE_RECT_OF_LOCATED = `function() {
 
 async function visibleRectOfLocated(tabId: number, backendNodeId: number): Promise<DomRect | null> {
   try {
-    return await callOnBackendNode<DomRect | null>(tabId, backendNodeId, VISIBLE_RECT_OF_LOCATED) ?? null;
+    return await mutateOnBackendNode<DomRect | null>(tabId, backendNodeId, VISIBLE_RECT_OF_LOCATED) ?? null;
   } catch {
     return null;
   }

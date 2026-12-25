@@ -12,10 +12,8 @@ export function installPushToTalkKeys(companion?: PttCompanion): void {
   let started: Promise<boolean> = Promise.resolve(false);
   const report = (phase: PttPageMessage["phase"], turn = interaction): Promise<boolean> => {
     const message: PttPageMessage = { type: "ptt", phase };
-    console.debug('[ptt] page_send', phase);
     return chrome.runtime.sendMessage(message).then(reply => {
       if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') throw new Error('后台没有返回语音状态');
-      console.debug('[ptt] page_reply', phase, reply.ok, reply.reason);
       if (phase === 'start' && !reply.ok && turn === interaction) {
         companion?.cancel();
         capsule.show({ phase: 'failed', reason: plainError(reply.message, '语音没有接上，请重新按住说话。') });

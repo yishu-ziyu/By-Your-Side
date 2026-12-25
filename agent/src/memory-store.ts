@@ -1,5 +1,5 @@
 import {
-  hasMemoryDisplayFields,
+  hasStatusFields,
   isFormat2MemoryEntry,
   isMemoryEntry,
   isMemoryScope,
@@ -466,7 +466,7 @@ export class MemoryStore {
     if (!isRev(rev) || (file.methodRev !== undefined && !isRev(file.methodRev))) throw new Error("Memory store is corrupt");
 
     if (format > MEMORY_FORMAT_VERSION) {
-      const shown = file.entries.filter(hasMemoryDisplayFields).map((e): MemoryEntry => ({ ...e, factId: "factId" in e && validMemoryId(e.factId) ? e.factId : e.id, formatVersion: MEMORY_FORMAT_VERSION }));
+      const shown = file.entries.filter(hasStatusFields).map((e): MemoryEntry => ({ ...e, factId: "factId" in e && validMemoryId(e.factId) ? e.factId : e.id, formatVersion: MEMORY_FORMAT_VERSION }));
 
       return { format: MEMORY_FORMAT_VERSION, rev, entries: cloneEntries(shown), forgottenExperiences: [], newerFormat: format };
     }

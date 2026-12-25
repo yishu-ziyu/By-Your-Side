@@ -1,5 +1,6 @@
 import { getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from "pdfjs-dist";
 import { pdfAssets, pdfProblem } from "./pdf.js";
+import { readCapped } from "./zip.js";
 
 const PDF_TEXT_BUDGET = 14_000;
 const OUTLINE_MAX = 40;
@@ -31,28 +32,8 @@ async function downloadCapped(url: string): Promise<Uint8Array> {
   const response = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(60_000) });
 
   if (!response.ok || !response.body) throw new Error(`下载 PDF 失败（${response.status}）`);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
 
-  for (;;) {
-    const { done, value } = await reader.read();
-
-    if (done) break;
-    total += value.byteLength;
-
-    if (total > PDF_MAX_BYTES) {
-      await reader.cancel();
-      throw new Error(`这份 PDF 超过 ${PDF_MAX_BYTES / 1024 / 1024} MB，没有解析`);
-    }
-    chunks.push(value);
-  }
-  const data = new Uint8Array(total);
-  let at = 0;
-
-  for (const chunk of chunks) { data.set(chunk, at); at += chunk.byteLength; }
-
-  return data;
+  return readCapped(response.body, PDF_MAX_BYTES, () => new Error(`这份 PDF 超过 ${PDF_MAX_BYTES / 1024 / 1024} MB，没有解析`));
 }
 
 async function outlineLines(doc: PDFDocumentProxy): Promise<string[]> {

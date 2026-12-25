@@ -38,7 +38,6 @@ export interface TutorGuideHost<Inst> {
 export interface ActiveGuideView<Inst> {
   inst: Inst;
   mark: HTMLDivElement | null;
-  label: string;
   name: string;
   misses: number;
   checking: boolean;
@@ -594,7 +593,6 @@ export function createTutorGuide<Inst>(host: TutorGuideHost<Inst>): TutorGuideCo
       return {
         inst: g.inst,
         mark: g.mark,
-        label: g.label,
         name: g.name,
         misses: g.misses,
         checking: Boolean(g.watch && !g.watch.settled),

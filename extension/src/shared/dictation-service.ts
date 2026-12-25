@@ -1,3 +1,5 @@
+import { bytesToBase64 } from "../../../shared/bytes.js";
+import { isObjectValue } from "../../../shared/record.js";
 import type { CloudDictationProvider } from "./dictation-config.js";
 
 const ENDPOINTS: Record<CloudDictationProvider, string> = {
@@ -18,17 +20,12 @@ export function dictationWav(frames: ArrayBuffer[]): Blob {
   return new Blob([header, ...frames], { type: "audio/wav" });
 }
 
-const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
-
 export async function transcribeDictation(provider: CloudDictationProvider, key: string, wav: Blob, signal: AbortSignal): Promise<string> {
   if (!key.trim()) throw new Error("还没填写识别服务的密钥，配置后再试。");
   const headers: Record<string, string> = { Authorization: `Bearer ${key.trim()}` };
   let body: FormData | string;
   if (provider === "stepfun") {
-    const bytes = new Uint8Array(await wav.arrayBuffer());
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    body = JSON.stringify({ audio: { data: btoa(binary), input: { transcription: { model: "stepaudio-2.5-asr", language: "zh", enable_itn: true }, format: { type: "wav" } } } });
+    body = JSON.stringify({ audio: { data: bytesToBase64(new Uint8Array(await wav.arrayBuffer())), input: { transcription: { model: "stepaudio-2.5-asr", language: "zh", enable_itn: true }, format: { type: "wav" } } } });
     headers["Content-Type"] = "application/json";
     headers.Accept = "text/event-stream";
   } else {
@@ -47,7 +44,7 @@ export async function transcribeDictation(provider: CloudDictationProvider, key:
     }
     if (provider !== "stepfun") {
       const result: unknown = await response.json();
-      if (!object(result) || typeof result.text !== "string") throw new Error("识别服务返回的文字格式不正确。");
+      if (!isObjectValue(result) || typeof result.text !== "string") throw new Error("识别服务返回的文字格式不正确。");
       return result.text.trim();
     }
     if (!response.body) throw new Error("识别服务没有返回结果。");
@@ -59,7 +56,7 @@ export async function transcribeDictation(provider: CloudDictationProvider, key:
       const data = event.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
       if (!data || data === "[DONE]") return;
       const value: unknown = JSON.parse(data);
-      if (!object(value)) throw new Error("识别服务返回的文字格式不正确。");
+      if (!isObjectValue(value)) throw new Error("识别服务返回的文字格式不正确。");
       if (value.type === "error") throw new Error("识别服务处理失败，请检查套餐或稍后再试。");
       if (value.type === "transcript.text.done" && typeof value.text === "string") final = value.text.trim();
     };
@@ -109,7 +106,7 @@ export async function recordDictation(signal: AbortSignal, onLevel: (level: numb
     signal.throwIfAborted();
     node = new AudioWorkletNode(context, "voice-capture");
     node.port.onmessage = ({ data }: MessageEvent<unknown>) => {
-      if (released || !object(data) || !(data.pcm instanceof ArrayBuffer) || typeof data.rms !== "number") return;
+      if (released || !isObjectValue(data) || !(data.pcm instanceof ArrayBuffer) || typeof data.rms !== "number") return;
       if (onFrame) onFrame(data.pcm);
       else frames.push(data.pcm);
       onLevel(Math.min(1, data.rms * 5));

@@ -192,7 +192,7 @@ const DATE_FORMAT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 30, 36,
 function isDateFormat(code: string): boolean {
   const bare = code.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "").replace(/\\./g, "");
 
-  return /[ymdhs]/i.test(bare) && !/^[#0.,%\s]*$/.test(bare);
+  return /[ymdhs]/i.test(bare);
 }
 
 const EXCEL_DATE_MAX = 2_958_465;

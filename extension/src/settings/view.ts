@@ -13,7 +13,6 @@ const toggleRow = (id: string, title: string, desc: string) => `
     <input id="${id}" type="checkbox" class="sw" role="switch" />
   </label>`;
 
-
 export function renderSettings(): void {
   document.getElementById("settings")!.innerHTML = `
   <aside class="settings-sidebar">
@@ -27,12 +26,11 @@ export function renderSettings(): void {
   <section class="sx model-section" aria-labelledby="model-title">
     <div class="sx-head">
       <h2 id="model-title">模型</h2>
-      <p class="sx-sub"></p>
     </div>
     <div class="surface rows">
       <div class="row">
         <span class="row-main"><span class="row-title">主模型</span><span id="main-desc" class="row-desc"></span></span>
-        <span class="row-ctl pick"><span id="main-icon"></span><select id="main-model" class="sel" aria-label="主模型"></select><button id="main-pick" type="button" class="btn" hidden>去选服务商</button></span>
+        <span class="row-ctl pick"><select id="main-model" class="sel" aria-label="主模型"></select><button id="main-pick" type="button" class="btn" hidden>去选服务商</button></span>
       </div>
       <div class="row fast-model-row">
         <span class="row-main"><span class="row-title">快速模型</span><span id="fast-desc" class="row-desc">解释与翻译</span></span>

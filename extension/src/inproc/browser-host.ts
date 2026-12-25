@@ -1,7 +1,7 @@
 import { loadFileRead } from "../shared/file-read.js";
 import { createConversationRuntime, GptLiveSession, LearnedOperationStore, MemoryStore, RealtimeVoiceSession, SiteExperienceStore, SiteNotesStore, TaskHistoryStore, startHostCore, useMemoryHabits, usePausedMemory, usePendingMemoryJudgments, useStyleSignals, type ArtifactPersistence, type ClientConn, type DocumentPersistence, type HostCore } from "@sideagent/agent/browser-core";
 import type { SessionLogPort } from "@sideagent/agent/browser-core";
-import { HOST_VERSION, PROTOCOL_VERSION, STORAGE_SCHEMA_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
+import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from "../../../shared/protocol.js";
 import { NO_MODEL_TEXT, describeModelError } from "../../../shared/user-facing.js";
 import type { TaskActionRequest, TaskReceipt } from "../../../shared/task-actions.js";
 import { PROBE_TIMEOUT_MS, probeModel, type createModelRuntime, type ModelRuntime } from "./model-runtime.js";
@@ -12,9 +12,10 @@ import { BrowserSocket } from "./voice/browser-socket.js";
 import { VoiceCaptureRecorder } from "../../../shared/voice-capture-core.js";
 import { createVoiceCaptureSink } from "../shared/trace-store.js";
 import { openConversationStore } from "./conversation-store.js";
-import { listArtifacts, writeArtifact, deleteArtifact, clearAllSessionData, clearConversationsDb } from "../shared/durable-store.js";
+import { base64Bytes } from "../../../shared/bytes.js";
+import { listArtifacts, writeArtifact, deleteArtifact, clearAllSessionData, clearConversationsDb, clearDurableStorage } from "../shared/durable-store.js";
 import { openPiSession } from "./pi-session-idb.js";
-import { clearDurableStorage, openDurableStorage } from "./durable-storage.js";
+import { openDurableStorage } from "./durable-storage.js";
 import { IdbDocument } from "./document-idb.js";
 import { TaskRecordStore } from '@sideagent/agent/browser-core';
 import { pushedMiniApps, pushedSelfUse, pushedTranslationStyle, pushedPlugins, pushedContinuation, receiveCoreSettings } from "../shared/core-settings.js";
@@ -23,15 +24,6 @@ import { servedConfig } from "../../../shared/retired-models.js";
 import { renderMarkupToPng } from "./render-image.js";
 
 const LIVE_MODELS_TIMEOUT_MS = 15_000;
-
-function originalBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(dataBase64);
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-
-  return bytes;
-}
 
 type Inbound = ClientMessage
   | { type: "inproc_config"; config: InprocModelConfig | null; fast?: InprocModelConfig | null; backup?: InprocModelConfig | null; connections?: unknown; credentials: StoredCredentials; codexCatalog?: unknown; customCatalog?: unknown; opendesignCatalog?: unknown; antigravityCatalog?: unknown; liveModels?: unknown }
@@ -43,8 +35,6 @@ type Inbound = ClientMessage
 
 interface InprocHostDeps {
   createRuntime: typeof createModelRuntime;
-  sessionData?: (id: string) => Promise<{ session: SessionLogPort; files?: ArtifactPersistence }>;
-  document?: (name: "memories" | "pending-memory" | "tasks" | "habits" | "site-notes" | "style-signals" | "learned-operations" | "task-records") => DocumentPersistence;
   onConnect: (listener: (port: chrome.runtime.Port) => void) => void;
 }
 
@@ -85,7 +75,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
   });
   void models.loadProviderModels().catch((error: unknown) => log(`provider model list unavailable: ${String(error)}`));
 
-  const taskRecords = new TaskRecordStore(deps.document?.("task-records") ?? new IdbDocument("task-records"));
+  const taskRecords = new TaskRecordStore(new IdbDocument("task-records"));
 
   async function ensureCore(): Promise<HostCore> {
     if (runtime.phase === "ready") return runtime.core;
@@ -107,8 +97,8 @@ export function startInprocHost(deps: InprocHostDeps): void {
     };
 
     currentPattern();
-    const document = deps.document ?? ((name: string) => new IdbDocument(name));
-    const personal = (name: Parameters<typeof document>[0]) => readOnlyWhileSelfUse(document(name));
+    const document = (name: string) => new IdbDocument(name);
+    const personal = (name: string) => readOnlyWhileSelfUse(document(name));
     const memoryStore = usePausedMemory(useStyleSignals(useMemoryHabits(usePendingMemoryJudgments(new MemoryStore(personal("memories")), personal("pending-memory")), personal("habits")), personal("style-signals")), pushedSelfUse);
     const taskHistory = new TaskHistoryStore(personal("tasks"));
     const siteDocument = document("site-notes");
@@ -124,14 +114,12 @@ export function startInprocHost(deps: InprocHostDeps): void {
       taskHistory,
       learnedOperations,
       createRuntime: async (id, emit, summary) => {
-        const data = deps.sessionData ? await deps.sessionData(id) : {
-          session: await openPiSession(id),
-          files: {load:()=>listArtifacts(id),save:(item: Parameters<ArtifactPersistence["save"]>[0])=>writeArtifact(id,item),delete:(filename:string)=>deleteArtifact(id,filename)},
-        };
+        const session = await openPiSession(id);
+        const files: ArtifactPersistence = {load:()=>listArtifacts(id),save:item=>writeArtifact(id,item),delete:filename=>deleteArtifact(id,filename)};
 
         return createConversationRuntime(id, emit, summary?.model ?? currentPattern(), {
-        loop: { models: modelPort, cwd: "/", session: data.session, openStorage: openDurableStorage },
-        artifactPersistence: data.files,
+        loop: { models: modelPort, cwd: "/", session, openStorage: openDurableStorage },
+        artifactPersistence: files,
         memoryStore,
         taskHistory,
         learnedOperations,
@@ -143,7 +131,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
         renderImage: renderMarkupToPng,
         readDownloadedFile: async input => {
           const read = await loadFileRead();
-          const file = new File([originalBytes(input.dataBase64)], input.name, { type: input.mimeType });
+          const file = new File([new Uint8Array(base64Bytes(input.dataBase64))], input.name, { type: input.mimeType });
 
           return read.readAttachmentFile(file, input.id);
         },
@@ -181,7 +169,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
           return true;
         }
 
-        if (msg.command.kind === "start") voiceCapture.begin(msg.voiceId, conversationId, { persistAudio: false });
+        if (msg.command.kind === "start") voiceCapture.begin(msg.voiceId);
 
         return false;
       },
@@ -210,7 +198,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
   function sendUnavailable(message: ClientMessage): void {
     if (message.type === "hello") {
-      client?.connection.send({ type: "hello_ok", version: PROTOCOL_VERSION, models: [], hostVersion: HOST_VERSION, extensionVersion: "0.2.0", storageSchema: STORAGE_SCHEMA_VERSION });
+      client?.connection.send({ type: "hello_ok", version: PROTOCOL_VERSION, models: [] });
       client?.connection.send({ type: "conversation_list", conversations: [] });
 
       return;

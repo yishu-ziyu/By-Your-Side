@@ -3,7 +3,6 @@ import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js"
 
 export interface ShadowErrorEntry {
   framework: string;
-  hostTag: string;
   title?: string;
   message?: string;
   file?: string;
@@ -29,7 +28,6 @@ function isLocalDevHost(url: URL): boolean {
 function parseEntry(raw: unknown): ShadowErrorEntry | null {
   if (!isRecord(raw)) return null;
   const framework = cleanField(raw.framework) || "Dev Overlay";
-  const hostTag = cleanField(raw.hostTag) || "shadow-root";
   const title = cleanField(raw.title) || undefined;
   const message = cleanField(raw.message) || undefined;
   const file = cleanField(raw.file) || undefined;
@@ -37,7 +35,7 @@ function parseEntry(raw: unknown): ShadowErrorEntry | null {
   const stack = cleanField(raw.stack) || undefined;
   const rawText = cleanField(raw.rawText) || undefined;
   if (!title && !message && !file && !codeFrame && !stack && !rawText) return null;
-  return { framework, hostTag, title, message, file, codeFrame, stack, rawText };
+  return { framework, title, message, file, codeFrame, stack, rawText };
 }
 
 function formatOverlay(entry: ShadowErrorEntry, index: number, total: number): string {

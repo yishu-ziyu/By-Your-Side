@@ -1,7 +1,6 @@
 import type { RenderImageRequest, RenderImageResult } from "@sideagent/agent/browser-core";
 import {
   buildForeignObjectSvg,
-  bytesToBase64,
   FORBIDDEN_ATTRS,
   FORBIDDEN_ELEMENTS,
   isSafeAssetUrl,
@@ -14,6 +13,7 @@ import {
   URL_ATTRS,
   type ResolvedRenderSize,
 } from "./render-image-core.js";
+import { bytesToBase64 } from "../../../shared/bytes.js";
 
 const RENDER_TIMEOUT_MS = 10_000;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -95,9 +95,6 @@ function prepareSvgDocument(request: RenderImageRequest): { svg: string; size: R
     }
     const svgEl = doc.documentElement;
 
-    if (!svgEl || svgEl.localName.toLowerCase() !== "svg") {
-      throw new Error("SVG 缺少根节点 <svg>。");
-    }
     sanitizeNodeTree(svgEl, false);
     const intrinsic = parseSvgIntrinsicSize({
       width: svgEl.getAttribute("width"),
@@ -128,8 +125,7 @@ function prepareSvgDocument(request: RenderImageRequest): { svg: string; size: R
   // WHY: :where() 权重为 0，既消掉默认 8px 边距、锁定画布尺寸，又不覆盖作者在 HTML 里写的 html/body 样式。
   const reset = doc.createElementNS(XHTML_NS, "style");
   reset.textContent = `:where(html,body){margin:0;padding:0;width:${size.width}px;height:${size.height}px;box-sizing:border-box;overflow:hidden;}`;
-  const head = doc.head ?? htmlEl.insertBefore(doc.createElementNS(XHTML_NS, "head"), htmlEl.firstChild);
-  head.prepend(reset);
+  doc.head.prepend(reset);
   htmlEl.setAttribute("xmlns", XHTML_NS);
 
   return { svg: buildForeignObjectSvg(serializer.serializeToString(htmlEl), size.width, size.height), size };
@@ -157,26 +153,12 @@ async function loadSvgImage(svg: string): Promise<HTMLImageElement> {
 }
 
 async function rasterizeToPng(img: HTMLImageElement, outputWidth: number, outputHeight: number): Promise<Uint8Array> {
-  if (typeof OffscreenCanvas !== "undefined") {
-    const canvas = new OffscreenCanvas(outputWidth, outputHeight);
-    const ctx = canvas.getContext("2d");
-
-    if (!ctx) throw new Error("离屏画布上下文不可用。");
-    ctx.drawImage(img, 0, 0, outputWidth, outputHeight);
-    const blob = await canvas.convertToBlob({ type: "image/png" });
-
-    return new Uint8Array(await blob.arrayBuffer());
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = outputWidth;
-  canvas.height = outputHeight;
+  const canvas = new OffscreenCanvas(outputWidth, outputHeight);
   const ctx = canvas.getContext("2d");
 
-  if (!ctx) throw new Error("画布上下文不可用。");
+  if (!ctx) throw new Error("离屏画布上下文不可用。");
   ctx.drawImage(img, 0, 0, outputWidth, outputHeight);
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(value => (value ? resolve(value) : reject(new Error("PNG 编码失败。"))), "image/png");
-  });
+  const blob = await canvas.convertToBlob({ type: "image/png" });
 
   return new Uint8Array(await blob.arrayBuffer());
 }

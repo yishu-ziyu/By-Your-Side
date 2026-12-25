@@ -1,8 +1,7 @@
 import { createGooFilter } from '../shared/goo-filter.js';
 import { createElement as icon, MessageCircle, Minus, X } from 'lucide';
 import { isReadingTranslation } from '../../../shared/reading.js';
-import { sanitizeAnswerHtml } from '../shared/answer-html.js';
-import { renderMarkdownHtml } from '../shared/markdown.js';
+import { answerNode } from './page-pick.js';
 import {
   PAGE_NOTES_STORAGE_KEY,
   normalizePageNoteUrl,
@@ -216,8 +215,6 @@ async function mutateNotesStore(update: (store: PageNotesStore) => PageNotesStor
 
 export function installPageNotes(options: Options) {
   const notes = new Map<string, Note>();
-  const highlights = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-  const HighlightClass = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
   const listening = new AbortController();
   let frame = 0;
 
@@ -244,11 +241,10 @@ export function installPageNotes(options: Options) {
   }
 
   function mark(): void {
-    if (!highlights || !HighlightClass) return;
     const ranges = [...notes.values()].filter(note => note.marked && note.host.isConnected && !note.range.collapsed).map(note => note.range);
 
-    if (ranges.length) highlights.set(NOTE_HIGHLIGHT, new HighlightClass(...ranges));
-    else highlights.delete(NOTE_HIGHLIGHT);
+    if (ranges.length) CSS.highlights.set(NOTE_HIGHLIGHT, new Highlight(...ranges));
+    else CSS.highlights.delete(NOTE_HIGHLIGHT);
   }
 
   function layout(): void {
@@ -316,12 +312,7 @@ export function installPageNotes(options: Options) {
       note.text = '';
     }
     else if (note.text !== turn.answer) {
-      note.body.innerHTML = sanitizeAnswerHtml(renderMarkdownHtml(turn.answer), { images: false });
-
-      for (const anchor of note.body.querySelectorAll('a')) {
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-      }
+      note.body.replaceChildren(...answerNode(turn.answer).childNodes);
 
       note.text = turn.answer;
       note.words = busy ? options.fade(note.body, note.words) : 0;

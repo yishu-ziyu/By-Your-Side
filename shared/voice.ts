@@ -246,7 +246,7 @@ export type VoiceCommand =
   | { kind: "interrupt"; turn: number; played?: { itemId: string; ms: number } }
   | { kind: "playback_done"; responseId: string }
   | { kind: "barge_in"; turn: number }
-  | { kind: "capture"; turn: number; data?: string; sampleRate?: number; serverText?: string; displayText?: string; mark?: true; note?: string }
+  | { kind: "capture"; turn: number; displayText?: string; mark?: true; note?: string }
   | { kind: "gpt_live_connected" }
   | { kind: "gpt_live_user_start"; turnId: string }
   | { kind: "gpt_live_transcript"; turnId: string; role: 'user' | 'assistant'; text: string }
@@ -265,13 +265,9 @@ export const VOICE_DIAG_MAX_SECONDS = 60;
 
 export const VOICE_DIAG_TEXT_MAX = 12000;
 
-export const VOICE_CAPTURE_MAX_BASE64 = 8_000_000;
-
 export const VOICE_CAPTURE_NOTE_MAX = 200;
 
 export type VoiceDiagAsrOutcome = 'current' | 'filtered' | 'empty' | 'unknown';
-
-export type VoiceDiagGapCode = 'reconnect' | 'send_failed' | 'truncated' | 'closed';
 
 export type VoiceDiagRecord =
   | { type: 'ready'; sampleRate: number; maxSeconds: number }
@@ -279,8 +275,7 @@ export type VoiceDiagRecord =
   | { type: 'commit'; seq: number; eventId: string; turn: number }
   | { type: 'item'; turn: number; itemId: string }
   | { type: 'asr'; turn: number | null; itemId: string; outcome: VoiceDiagAsrOutcome; text: string }
-  | { type: 'forward'; turn: number; itemId: string; text: string }
-  | { type: 'gap'; code: VoiceDiagGapCode; turn: number | null; detail?: string };
+  | { type: 'forward'; turn: number; itemId: string; text: string };
 
 export type VoiceEvent =
   | {kind:'reset_output';turn:number}
@@ -321,17 +316,12 @@ export function isVoiceDiagRecord(v: unknown): v is VoiceDiagRecord {
     case "item": return turn(r.turn) && diagItemId(r.itemId);
     case "asr": return diagTurn(r.turn) && diagItemId(r.itemId) && ["current", "filtered", "empty", "unknown"].includes(r.outcome as string) && diagTextField(r.text);
     case "forward": return turn(r.turn) && diagItemId(r.itemId) && diagTextField(r.text);
-    case "gap": return ["reconnect", "send_failed", "truncated", "closed"].includes(r.code as string) && diagTurn(r.turn) && (r.detail === undefined || typeof r.detail === "string" && r.detail.length <= 200);
     default: return false;
   }
 }
 
 export function validPCM(v: unknown): v is string {
   return typeof v === "string" && v.length > 0 && v.length <= 65536 && v.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v);
-}
-
-export function validCapturePCM(v: unknown): v is string {
-  return typeof v === "string" && v.length > 0 && v.length <= VOICE_CAPTURE_MAX_BASE64 && v.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v);
 }
 
 function isVoiceStart(c: Record<string, unknown>): boolean {
@@ -363,10 +353,7 @@ export function isVoiceClientMessage(v: unknown): v is VoiceClientMessage {
     case "gpt_live_transcript": return validTranscript(c);
     case "delegation": return id(c.delegationId) && c.delegationId.length <= 48 && shortText(c.text, 2000) && (c.userTurnId === undefined || id(c.userTurnId));
     case "capture": return turn(c.turn)
-      && (c.data !== undefined || c.mark === true || c.serverText !== undefined || c.displayText !== undefined)
-      && (c.data === undefined || validCapturePCM(c.data))
-      && (c.sampleRate === undefined || typeof c.sampleRate === "number" && Number.isFinite(c.sampleRate) && Number(c.sampleRate) > 0 && Number(c.sampleRate) <= 192000)
-      && (c.serverText === undefined || diagTextField(c.serverText))
+      && (c.mark === true || c.displayText !== undefined)
       && (c.displayText === undefined || diagTextField(c.displayText))
       && (c.mark === undefined || c.mark === true)
       && (c.note === undefined || typeof c.note === "string" && c.note.length <= VOICE_CAPTURE_NOTE_MAX);
@@ -485,13 +472,12 @@ export function isVoiceServerMessage(v: unknown): v is VoiceServerMessage {
   if (m.type !== "voice" || !id(m.voiceId) || !m.event || typeof m.event !== "object") return false;
   const e = m.event;
 
-  if(e.kind==='reset_output')return Number.isSafeInteger(e.turn)&&e.turn>=0;
-
   switch (e.kind) {
     case "state": return ["connecting", "ready", "answering", "closed", "error"].includes(e.state) && (e.detail === undefined || typeof e.detail === "string" && e.detail.length <= 500) && (e.recoverable === undefined || typeof e.recoverable === "boolean");
     case "audio": return serverTurn(e.turn) && validPCM(e.data) && id(e.itemId) && id(e.responseId);
     case "text": return serverTurn(e.turn) && ["user", "assistant"].includes(e.role) && typeof e.text === "string" && e.text.length <= 12000;
     case "facts": return serverTurn(e.turn) && isTaskProgressSnapshot(e.snapshot);
+    case "reset_output": return serverTurn(e.turn);
     case "response_end": return serverTurn(e.turn) && id(e.responseId);
     case "input_turn": return turn(e.turn);
     case "diag": return isVoiceDiagRecord(e.record);

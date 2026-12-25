@@ -1,27 +1,15 @@
+import { svgNode } from './display.js';
+
 export function createGooFilter(id: string, softness: number): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('width', '0');
-  svg.setAttribute('height', '0');
+  const svg = svgNode('svg', { width: 0, height: 0, 'aria-hidden': 'true' });
   svg.style.position = 'absolute';
-  svg.setAttribute('aria-hidden', 'true');
-  const defs = document.createElementNS(ns, 'defs');
-  const filter = document.createElementNS(ns, 'filter');
-  filter.setAttribute('id', id);
-  const blur = document.createElementNS(ns, 'feGaussianBlur');
-  blur.setAttribute('in', 'SourceGraphic');
-  blur.setAttribute('stdDeviation', String(softness));
-  blur.setAttribute('result', 'b');
-  const matrix = document.createElementNS(ns, 'feColorMatrix');
-  matrix.setAttribute('in', 'b');
-  matrix.setAttribute('mode', 'matrix');
-  matrix.setAttribute('values', '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9');
-  matrix.setAttribute('result', 'g');
-  const comp = document.createElementNS(ns, 'feComposite');
-  comp.setAttribute('in', 'SourceGraphic');
-  comp.setAttribute('in2', 'g');
-  comp.setAttribute('operator', 'atop');
-  filter.append(blur, matrix, comp);
+  const defs = svgNode('defs', {});
+  const filter = svgNode('filter', { id });
+  filter.append(
+    svgNode('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: softness, result: 'b' }),
+    svgNode('feColorMatrix', { in: 'b', mode: 'matrix', values: '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9', result: 'g' }),
+    svgNode('feComposite', { in: 'SourceGraphic', in2: 'g', operator: 'atop' }),
+  );
   defs.append(filter);
   svg.append(defs);
   return svg;

@@ -18,10 +18,6 @@ interface ReadAloud { start(text: string, range: Range | null): Promise<void>; s
 
 interface Chunk { start: number; end: number }
 
-const registry = CSS.highlights;
-
-const HighlightClass = typeof Highlight === 'undefined' ? undefined : Highlight;
-
 function collect(range: Range | null, fallback: string): Collected {
   if (!range?.startContainer.isConnected) {
     return { text: fallback, segments: [] };
@@ -180,15 +176,15 @@ export function createReadAloud(root: ShadowRoot): ReadAloud {
   }
 
   function mark(name: string, range: Range | null, priority = 0): void {
-    if (!range || !HighlightClass) {
-      registry?.delete(name);
+    if (!range) {
+      CSS.highlights.delete(name);
 
       return;
     }
 
-    const highlight = new HighlightClass(range);
+    const highlight = new Highlight(range);
     highlight.priority = priority;
-    registry?.set(name, highlight);
+    CSS.highlights.set(name, highlight);
   }
 
   function render(): void {
@@ -289,12 +285,6 @@ export function createReadAloud(root: ShadowRoot): ReadAloud {
     phase = 'loading';
     bar.hidden = false;
     render();
-
-    if (!('speechSynthesis' in window)) {
-      fail('这个浏览器不支持朗读。');
-
-      return;
-    }
 
     ({ text, segments } = collect(range, fallback));
     chunks = split(text);

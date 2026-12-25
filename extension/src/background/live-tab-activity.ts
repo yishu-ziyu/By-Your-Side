@@ -18,18 +18,6 @@ type HighPrioritySink = (conversationId: string, payload: LiveTabActivityPayload
 
 const engine = new TabActivityEngine();
 
-const highPrioritySinks = new Set<HighPrioritySink>();
-
-let installed = false;
-
-function notifyHighPriority(items: ReadonlyArray<{ conversationId: string; payload: LiveTabActivityPayload }>): void {
-  for (const item of items) {
-    for (const sink of highPrioritySinks) {
-      try { sink(item.conversationId, item.payload); } catch {  }
-    }
-  }
-}
-
 function invalidateTabCaches(tabId: number, clearPageChangesNow: boolean): void {
   invalidateAxOnRouteChange(tabId);
   clearLocatedNames(tabId);
@@ -38,38 +26,33 @@ function invalidateTabCaches(tabId: number, clearPageChangesNow: boolean): void 
   else forgetPageLater(tabId);
 }
 
-export function installLiveTabActivity(onHighPriority?: HighPrioritySink): () => void {
-  if (onHighPriority) highPrioritySinks.add(onHighPriority);
-
-  if (!installed && typeof chrome !== "undefined") {
-    installed = true;
-    chrome.runtime?.onMessage?.addListener((message: unknown, sender) => {
-      if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.tab?.id == null) return;
-
-      if (!isTabUserActivityMessage(message)) return;
-      const result = engine.ingestPageEvent(sender.tab.id, message.event);
-
-      if (result.promotedDiversion) invalidateTabCaches(sender.tab.id, true);
-      notifyHighPriority(result.highPriority);
-    });
-
-    chrome.tabs?.onUpdated?.addListener((tabId, info) => {
-      if (typeof info.url === "string" && info.url) {
-        const observed = engine.observeTabUrl(tabId, info.url, { via: info.status === "loading" ? "load" : "spa_push", loading: info.status === "loading" });
-
-        if (observed.routeChanged) invalidateTabCaches(tabId, observed.clearPageChangesNow);
-        notifyHighPriority(observed.highPriority);
-      }
-    });
-
-    chrome.tabs?.onRemoved?.addListener((tabId) => {
-      engine.clearTab(tabId);
-    });
-  }
-
-  return () => {
-    if (onHighPriority) highPrioritySinks.delete(onHighPriority);
+export function installLiveTabActivity(onHighPriority: HighPrioritySink): void {
+  const notifyHighPriority = (items: ReadonlyArray<{ conversationId: string; payload: LiveTabActivityPayload }>) => {
+    for (const item of items) try { onHighPriority(item.conversationId, item.payload); } catch {  }
   };
+
+  chrome.runtime.onMessage.addListener((message: unknown, sender) => {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.tab?.id == null) return;
+
+    if (!isTabUserActivityMessage(message)) return;
+    const result = engine.ingestPageEvent(sender.tab.id, message.event);
+
+    if (result.promotedDiversion) invalidateTabCaches(sender.tab.id, true);
+    notifyHighPriority(result.highPriority);
+  });
+
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (typeof info.url === "string" && info.url) {
+      const observed = engine.observeTabUrl(tabId, info.url, { via: info.status === "loading" ? "load" : "spa_push" });
+
+      if (observed.routeChanged) invalidateTabCaches(tabId, observed.clearPageChangesNow);
+      notifyHighPriority(observed.highPriority);
+    }
+  });
+
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    engine.clearTab(tabId);
+  });
 }
 
 export function conversationIdOfSession(sessionKey: string): string {

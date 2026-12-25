@@ -1,4 +1,4 @@
-import { itemNote, renderLines, type AxLine, type RepeatedItems } from "./axtree.js";
+import { itemNote, renderBudgeted, type AxLine, type RepeatedItems } from "./axtree.js";
 
 const PAGE_CHANGES_MAX_CHARS = 2000;
 
@@ -82,7 +82,7 @@ export function pageChangesSince(tabId: number, lines: readonly AxLine[], scrub:
   };
   const top = Math.min(...fresh.map(line => line.depth));
   const shifted = fresh.map(line => ({ ...line, text: line.text.slice(top * 2, line.text.length - line.body.length) + scrub(line.body) + noteOf(line) }));
-  const { text, truncated, keptRefs } = renderLines(shifted, PAGE_CHANGES_MAX_CHARS);
+  const { text, truncated, keptRefs } = renderBudgeted(shifted, PAGE_CHANGES_MAX_CHARS);
 
   return { text: truncated ? `${text}\n… [more new lines not shown; snapshot to read them]` : text, refs: keptRefs };
 }

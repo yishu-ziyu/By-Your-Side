@@ -1,17 +1,10 @@
 import type { PageAssistMessage } from "../../../shared/page-assist.js";
-import { InteractiveGuideSession } from "./interactive-guide.js";
 import { readLabeledValues } from "./labeled-value.js";
 import { PageSkimLayer } from "./page-skim.js";
 import { PageTransformLedger } from "./page-transform.js";
 
-let installed = false;
-
 export function installPageAssist(): void {
-  if (installed) return;
-  installed = true;
-
   const skim = new PageSkimLayer();
-  const guide = new InteractiveGuideSession();
   const transform = new PageTransformLedger();
 
   chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
@@ -33,15 +26,6 @@ export function installPageAssist(): void {
     }
     if (msg.type === "bys_page_skim_clear") {
       skim.clear();
-      sendResponse({ ok: true });
-      return true;
-    }
-    if (msg.type === "bys_interactive_guide_start") {
-      sendResponse({ ok: guide.start(msg.steps) });
-      return true;
-    }
-    if (msg.type === "bys_interactive_guide_stop") {
-      guide.stop();
       sendResponse({ ok: true });
       return true;
     }

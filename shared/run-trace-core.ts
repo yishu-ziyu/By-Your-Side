@@ -62,43 +62,8 @@ export class TraceRecorder {
     this.record("run_start", { text, context, model });
   }
 
-  correlate(correlation: { runId?: string | null; goalRevision?: string | null }): void {
-    if (correlation.runId) this.runId = correlation.runId;
-
-    if (correlation.goalRevision) this.goalRevision = correlation.goalRevision;
-  }
-
   setRun(runId: string | null): void {
     this.runId = runId;
-  }
-
-  stage(name: string, data: Record<string, unknown> = {}): { end: (outcome: string, details?: Record<string, unknown>) => void } {
-    const stageId = crypto.randomUUID();
-    const startedAt = performance.now();
-
-    const correlation = {
-      runId: this.runId,
-      goalRevision: this.goalRevision,
-      turn: this.turn,
-    };
-
-    let ended = false;
-    this.write("stage_start", { stageId, name, ...data }, correlation);
-
-    return {
-      end: (outcome, details = {}) => {
-        if (ended) return;
-        ended = true;
-        this.write("stage_end", {
-          stageId,
-          name,
-          outcome,
-          durationMs: Math.max(0, performance.now() - startedAt),
-          ...data,
-          ...details,
-        }, correlation);
-      },
-    };
   }
 
   event(event: { type: string; [key: string]: unknown }): void {

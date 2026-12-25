@@ -32,9 +32,3 @@ export function waitingCopy(reason: WaitingReason, detail: string | null): { rea
 
   return { reason, text: WAITING_TEXT[reason], detail: shown };
 }
-
-const RESULT_TEXT: Record<string, string> = { pending: "还没做", blocked: "没做成", unknown: "结果未知", satisfied: "做完了" };
-
-export function resultStatusText(status: string): string {
-  return RESULT_TEXT[status] ?? "结果未知";
-}

@@ -1,3 +1,4 @@
+import { el } from "../shared/display.js";
 import { NUDGE_ACT, NUDGE_UNDO, NUDGE_DISMISS, NUDGE_PANEL_KEY, NUDGE_RESULTS_KEY, NUDGE_PANEL_TTL_MS, nudgeReceipts, isNudgePanelOffer, type NudgeCard, type NudgePanelOffer, type NudgePanelReply } from "../shared/nudge.js";
 
 type Deps = {
@@ -23,16 +24,6 @@ function ago(seenAt: number | undefined, now: number): string {
 }
 
 const clip = (text: string, max: number) => ([...text].length > max ? `${[...text].slice(0, max).join("")}…` : text);
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-
-  node.className = className;
-
-  if (text !== undefined) node.textContent = text;
-
-  return node;
-}
 
 function favicon(url: string): HTMLImageElement {
   const img = el("img", "pc-icon");
@@ -148,7 +139,7 @@ export function installProactiveCard(deps: Deps) {
     close.addEventListener("click", () => {
       void chrome.runtime.sendMessage({ type: NUDGE_DISMISS, id: offer.card.id }).catch(() => {});
       handled.add(offer.card.id);
-      if (shown?.node === root) remove(true); else root.remove();
+      root.remove();
       resultNodes.delete(offer.card.id);
     });
     root.append(face, close);
@@ -283,13 +274,13 @@ export function installProactiveCard(deps: Deps) {
     const fresh = isNudgePanelOffer(offer) && offer.conversationId === deps.selected()
       && Date.now() - offer.at < NUDGE_PANEL_TTL_MS && !handled.has(offer.card.id) && !records.some(record => record.card.id === offer.card.id);
     const current = fresh ? offer : null;
-    const signature = current ? current.card.id + JSON.stringify(current.result ?? null) : "";
+    const signature = current ? current.card.id : "";
     if (shown?.busy && shown.node.isConnected) return;
     if (shown && shown.signature === signature && shown.node.isConnected) return;
     const expanded = shown?.id === current?.card.id && shown?.node.querySelector<HTMLDetailsElement>(".pc-memory")?.open;
     remove(false);
     if (!current || !deps.ready()) return;
-    const node = current.result ? renderResult(current) : render(current.card);
+    const node = render(current.card);
     if (expanded) { const details = node.querySelector<HTMLDetailsElement>(".pc-memory"); if (details) details.open = true; }
     shown = { id: current.card.id, node, busy: false, signature };
     deps.mount(node);

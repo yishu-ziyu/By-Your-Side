@@ -113,9 +113,7 @@ export class PageSkimLayer {
     if (matched.length === 0) return { matched: 0, missed };
 
     this.ensureHighlightStyle();
-    if ("highlights" in CSS) {
-      CSS.highlights.set(SKIM_HIGHLIGHT, new Highlight(...matched.map((item) => item.range)));
-    }
+    CSS.highlights.set(SKIM_HIGHLIGHT, new Highlight(...matched.map((item) => item.range)));
 
     this.revealFirst(matched);
     const inMargin = this.marginIsFree(matched);
@@ -162,9 +160,7 @@ export class PageSkimLayer {
     window.removeEventListener("scroll", this.reposition, { capture: true });
     window.removeEventListener("resize", this.reposition);
     this.mounted = [];
-    if ("highlights" in CSS) {
-      CSS.highlights.delete(SKIM_HIGHLIGHT);
-    }
+    CSS.highlights.delete(SKIM_HIGHLIGHT);
     for (const note of this.notes) note.remove();
     this.notes = [];
     this.host?.remove();

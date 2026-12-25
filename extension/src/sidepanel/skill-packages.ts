@@ -23,9 +23,8 @@ export function skillPackageConfig(id: string): SkillPackageConfig | undefined {
   return configs[id];
 }
 
-export function onSkillPackagesChange(listener: () => void): () => void {
+export function onSkillPackagesChange(listener: () => void): void {
   listeners.add(listener);
-  return () => listeners.delete(listener);
 }
 
 export async function saveSkillPackageConfig(operation: SkillOperationSummary, config: Omit<SkillPackageConfig, "name" | "site">): Promise<void> {

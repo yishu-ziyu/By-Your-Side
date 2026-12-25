@@ -2,7 +2,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
 import { FILL_UNDO_SUBMIT, type FillUndoNote, type FillUndoView } from "../relay.js";
 import { sendCommand } from "./debugger.js";
 import { withIsolatedReadContext } from "./isolated-read-context.js";
-import { callDom, callOnBackendNode, ensureDomOps } from "./exec/page-call.js";
+import { callDom, mutateOnBackendNode, ensureDomOps } from "./exec/page-call.js";
 import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { readCurrentDocument } from "./exec/page-readiness.js";
 import { parseExecutionKey } from "./tab-bindings.js";
@@ -221,7 +221,7 @@ async function probeInPage(tabId: number, where: UndoWhere): Promise<UndoProbe |
   const arg = { tokens: [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()], sensitiveName: SENSITIVE_FIELD_NAME.source };
 
   try {
-    if ("backendNodeId" in where) return await callOnBackendNode<UndoProbe | null>(tabId, where.backendNodeId, `function(op, arg) { return (${undoInPage.toString()}).call(this, op, arg, ${readFieldInPage.toString()}); }`, ["probe", arg]);
+    if ("backendNodeId" in where) return await mutateOnBackendNode<UndoProbe | null>(tabId, where.backendNodeId, `function(op, arg) { return (${undoInPage.toString()}).call(this, op, arg, ${readFieldInPage.toString()}); }`, ["probe", arg]);
 
     return await callDom(tabId, undoInPage, ["probe", { ...arg, where }]) as UndoProbe | null;
   } catch (error) {
@@ -375,13 +375,10 @@ function forgetEntries(ledger: Ledger, tabId: number, tokens: readonly string[],
 const NOOP = { done: async () => {} };
 
 export class UserChangedFieldError extends Error {
-  readonly field: string;
-
   constructor(field: string) {
     const name = field || "未命名的栏";
     super(`「${name}」在助手上次填写后被改过，本次写入未生效。撤回不得覆盖用户后来的修改，请说明冲突。`);
     this.name = "UserChangedFieldError";
-    this.field = name;
   }
 }
 

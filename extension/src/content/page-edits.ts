@@ -13,7 +13,14 @@ const STYLE_ATTR = "data-bys-edit-styles";
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 
-const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function appendFading(target: HTMLElement, text: string): void {
+  const piece = document.createElement("span");
+  piece.textContent = text;
+  target.append(piece);
+  if (!calm()) piece.animate([{ opacity: 0, filter: "blur(3px)" }, { opacity: 1, filter: "blur(0)" }], { duration: 260, easing: "cubic-bezier(.22,1,.36,1)" });
+}
 
 function ensureEditStyles(): void {
   if (document.querySelector(`style[${STYLE_ATTR}="1"]`)) return;
@@ -84,11 +91,8 @@ class TextEditOverlay {
     }
 
     if (!next.startsWith(this.liveText) || next === this.liveText) return;
-    const piece = document.createElement("span");
-    piece.textContent = next.slice(this.liveText.length);
-    this.host.append(piece);
+    appendFading(this.host, next.slice(this.liveText.length));
     this.liveText = next;
-    if (!calm()) piece.animate([{ opacity: 0, filter: "blur(3px)" }, { opacity: 1, filter: "blur(0)" }], { duration: 260, easing: "cubic-bezier(.22,1,.36,1)" });
   }
 
   revertTurn(turnId: string): void {
@@ -181,7 +185,7 @@ function textBlocks(root: HTMLElement): HTMLElement[] {
   return out;
 }
 
-interface Writing { op: "edit" | "insert"; slot: PointSlot; target: HTMLElement; overlay?: TextEditOverlay; undo(): void; text: string; settled: boolean }
+interface Writing { op: "edit" | "insert"; slot: PointSlot; target: HTMLElement; overlay?: TextEditOverlay; text: string; settled: boolean }
 
 export interface EditOutcome { count: number; page: boolean; missed: number }
 
@@ -275,25 +279,22 @@ export class PageEdits {
       for (const attr of [...added.attributes]) if (attr.name.startsWith("data-")) added.removeAttribute(attr.name);
       const anchor = earlier?.target ?? overlaysByOriginal.get(element)?.host ?? element;
       anchor.after(added);
-      const undo = () => added.remove();
-      this.undos.push(undo);
+      this.undos.push(() => added.remove());
 
-      return { op, slot, target: added, undo, text: "", settled: false };
+      return { op, slot, target: added, text: "", settled: false };
     }
 
     if (slot.kind === "text") {
       const overlay = ensureOverlay(element);
       overlay.beginTurn(this.turnId);
-      const undo = () => overlay.revertTurn(this.turnId);
-      this.undos.push(undo);
+      this.undos.push(() => overlay.revertTurn(this.turnId));
 
-      return { op, slot, target: overlay.host, overlay, undo, text: "", settled: false };
+      return { op, slot, target: overlay.host, overlay, text: "", settled: false };
     }
 
-    const undo = this.keepField(element);
-    this.undos.push(undo);
+    this.undos.push(this.keepField(element));
 
-    return { op, slot, target: element, undo, text: "", settled: false };
+    return { op, slot, target: element, text: "", settled: false };
   }
 
   private keepField(element: HTMLElement): () => void {
@@ -355,11 +356,7 @@ export class PageEdits {
     if (done) { target.textContent = text; return; }
 
     if (!text.startsWith(before) || text === before) return;
-    const piece = document.createElement("span");
-    piece.textContent = text.slice(before.length);
-    target.append(piece);
-
-    if (!calm()) piece.animate([{ opacity: 0, filter: "blur(3px)" }, { opacity: 1, filter: "blur(0)" }], { duration: 260, easing: "cubic-bezier(.22,1,.36,1)" });
+    appendFading(target, text.slice(before.length));
   }
 }
 

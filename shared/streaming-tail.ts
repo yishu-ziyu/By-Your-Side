@@ -2,8 +2,6 @@ export interface StreamingTailRepair {
   keptLength: number;
   suffix: string;
   text: string;
-  insideFence: boolean;
-  insideMath: boolean;
 }
 
 interface LineSpan {
@@ -497,16 +495,16 @@ function scanDocumentStructure(source: string, lines: LineSpan[]): {
 
 function repairOpenFence(source: string, lastLine: LineSpan, openFence: OpenFence, endsWithNewline: boolean): StreamingTailRepair {
   if (!endsWithNewline && lastLine.start === openFence.openLineStart) {
-    return { keptLength: openFence.openLineStart, suffix: "", text: source.slice(0, openFence.openLineStart), insideFence: true, insideMath: false };
+    return { keptLength: openFence.openLineStart, suffix: "", text: source.slice(0, openFence.openLineStart) };
   }
   if (!endsWithNewline && lastLine.start > openFence.openLineStart && isPartialFenceClose(source, lastLine.start, lastLine.end, openFence)) {
     const suffix = openFence.char.repeat(openFence.length);
 
-    return { keptLength: lastLine.start, suffix, text: source.slice(0, lastLine.start) + suffix, insideFence: true, insideMath: false };
+    return { keptLength: lastLine.start, suffix, text: source.slice(0, lastLine.start) + suffix };
   }
   const suffix = (endsWithNewline ? "" : "\n") + openFence.char.repeat(openFence.length);
 
-  return { keptLength: source.length, suffix, text: source + suffix, insideFence: true, insideMath: false };
+  return { keptLength: source.length, suffix, text: source + suffix };
 }
 
 function repairTableTail(source: string, lines: LineSpan[], blockStart: number, endsWithNewline: boolean): StreamingTailRepair | null {
@@ -514,20 +512,20 @@ function repairTableTail(source: string, lines: LineSpan[], blockStart: number, 
 
   if (!source.slice(first.start, first.end).trimStart().startsWith("|")) return null;
   if (lines.length === blockStart + 1 && !endsWithNewline) {
-    return { keptLength: first.start, suffix: "", text: source.slice(0, first.start), insideFence: false, insideMath: false };
+    return { keptLength: first.start, suffix: "", text: source.slice(0, first.start) };
   }
   if (!isPipeRow(source, first.start, first.end)) return null;
   const cols = tableColumnCount(source, first.start, first.end);
   const synth = `| ${Array.from({ length: cols }, () => "---").join(" | ")} |`;
 
   if (lines.length === blockStart + 1 && endsWithNewline) {
-    return { keptLength: source.length, suffix: synth, text: source + synth, insideFence: false, insideMath: false };
+    return { keptLength: source.length, suffix: synth, text: source + synth };
   }
   if (lines.length === blockStart + 2 && !endsWithNewline) {
     const second = lines[blockStart + 1]!;
 
     if (isDelimiterRow(source, second.start, second.end) && !isCompleteDelimiterRow(source, second.start, second.end, cols)) {
-      return { keptLength: second.start, suffix: synth, text: source.slice(0, second.start) + synth, insideFence: false, insideMath: false };
+      return { keptLength: second.start, suffix: synth, text: source.slice(0, second.start) + synth };
     }
   }
 
@@ -535,21 +533,20 @@ function repairTableTail(source: string, lines: LineSpan[], blockStart: number, 
 }
 
 export function repairStreamingTail(source: string): StreamingTailRepair {
-  if (!source) return { keptLength: 0, suffix: "", text: "", insideFence: false, insideMath: false };
+  if (!source) return { keptLength: 0, suffix: "", text: "" };
   const lines = splitLines(source);
 
-  if (!lines.length) return { keptLength: source.length, suffix: "", text: source, insideFence: false, insideMath: false };
   const { block, lastBlockStartLine } = scanDocumentStructure(source, lines);
   const lastLine = lines[lines.length - 1]!;
   const endsWithNewline = source.endsWith("\n");
 
-  if (block === "math") return { keptLength: source.length, suffix: "", text: source, insideFence: false, insideMath: true };
+  if (block === "math") return { keptLength: source.length, suffix: "", text: source };
   if (typeof block !== "string") return repairOpenFence(source, lastLine, block, endsWithNewline);
 
   const tagOrRef = TRAILING_TAG_OR_REF.exec(source);
 
   if (tagOrRef && tagOrRef[0].length > 0) {
-    return { keptLength: tagOrRef.index, suffix: "", text: source.slice(0, tagOrRef.index), insideFence: false, insideMath: false };
+    return { keptLength: tagOrRef.index, suffix: "", text: source.slice(0, tagOrRef.index) };
   }
 
   const blockStart = Math.min(lastBlockStartLine, lines.length - 1);
@@ -557,15 +554,15 @@ export function repairStreamingTail(source: string): StreamingTailRepair {
 
   if (tableFix) return tableFix;
   if (!endsWithNewline && isMarkerOnly(source, lastLine.start, lastLine.end)) {
-    return { keptLength: lastLine.start, suffix: "", text: source.slice(0, lastLine.start), insideFence: false, insideMath: false };
+    return { keptLength: lastLine.start, suffix: "", text: source.slice(0, lastLine.start) };
   }
   if (!endsWithNewline) {
     const inline = repairInlines(source, lines[blockStart]!.start, source.length, lastLine.start, isPipeRow(source, lastLine.start, lastLine.end));
 
     if (inline) {
-      return { keptLength: inline.keptLength, suffix: inline.suffix, text: source.slice(0, inline.keptLength) + inline.suffix, insideFence: false, insideMath: false };
+      return { keptLength: inline.keptLength, suffix: inline.suffix, text: source.slice(0, inline.keptLength) + inline.suffix };
     }
   }
 
-  return { keptLength: source.length, suffix: "", text: source, insideFence: false, insideMath: false };
+  return { keptLength: source.length, suffix: "", text: source };
 }

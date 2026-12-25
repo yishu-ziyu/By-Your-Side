@@ -167,13 +167,3 @@ export interface PointRect {
   width: number;
   height: number;
 }
-
-export interface AimCandidate {
-  id: string;
-  label: string;
-  text: string;
-  rect: PointRect;
-  isTable?: boolean;
-  isGraphic?: boolean;
-  hasInputs?: boolean;
-}

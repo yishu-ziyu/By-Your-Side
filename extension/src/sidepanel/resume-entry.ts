@@ -4,7 +4,6 @@ import type { TaskView } from "../../../shared/task-view.js";
 import type { TaskActionRequest } from "../../../shared/task-actions.js";
 import type { PageContext } from "../../../shared/protocol.js";
 import { plainStep } from "../../../shared/user-facing.js";
-import { resultStatusText } from "../../../shared/task-status-copy.js";
 
 const RESUME_PENDING_TIMEOUT_MS = 15_000;
 
@@ -19,12 +18,6 @@ function resumeAvailability(view: TaskView | null, checkpointUnavailable: boolea
   if (!view) return { available: false, reason: "还没有当前任务的状态" };
 
   if (checkpointUnavailable) return { available: false, reason: "原任务无法接着做。新任务要另开一个会话。" };
-
-  if (view.state === "running") return { available: false, reason: "任务正在做" };
-
-  if (view.state === "paused") return { available: false, reason: "页面现在归你。点「交还」后，我会继续原任务。" };
-
-  if (view.state === "cancelled") return { available: false, reason: "任务已中止。这里不能重新开始它。" };
 
   if (declaredUnfinished(view).length) return { available: false, reason: "回答里已说明没做完的部分，直接回复就行" };
 
@@ -41,14 +34,7 @@ function resumeAvailability(view: TaskView | null, checkpointUnavailable: boolea
 
 interface ResumeSummary {
   visible: boolean;
-  tone: "running" | "waiting" | "unknown" | "blocked" | "stopped";
-  headline: string;
-  goal: string | null;
-  revisions: string[];
-  done: { id: string; description: string }[];
-  remaining: { id: string; description: string; status: string; statusLabel: string }[];
-  blocking: string | null;
-  interruptionDetail: string | null;
+  failed: boolean;
   nextStep: string;
   resume: ResumeAvailability;
   gaps: string[];
@@ -74,10 +60,9 @@ function unverifiedGoal(view: TaskView, item: { status: string }): boolean {
   return view.goalsListed === true && item.status === "pending";
 }
 
-function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: ResumeSummary["remaining"], blocking: string | null): string {
+function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: { description: string; status: string }[], blocking: string | null): string {
   if (checkpointUnavailable) return "原任务无法接着做，不会自己重做";
 
-  if (view.state === "paused") return "页面现在归你，点「交还」后接着做";
   const declared = declaredUnfinished(view);
 
   const verb = view.state === "interrupted" || view.state === "cancelled" ? "还没做" : view.goalStatus?.status === "waiting" ? "等你决定" : "没做成";
@@ -107,34 +92,16 @@ function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: 
   return blocking ?? "这一轮还需要你看一下";
 }
 
-function headlineFor(view: TaskView, checkpointUnavailable: boolean, remainingCount: number): { tone: ResumeSummary["tone"]; headline: string } {
-  if (checkpointUnavailable) return { tone: "stopped", headline: "原任务无法接着做" };
-
-  switch (view.state) {
-    case "running": return { tone: "running", headline: "正在做" };
-    case "paused": return { tone: "waiting", headline: "已暂停 · 页面归你" };
-    case "interrupted": return { tone: "waiting", headline: "已中断 · 可继续" };
-    case "cancelled": return { tone: "stopped", headline: "已中止" };
-    case "failed": return { tone: "blocked", headline: "任务出错 · 可重试" };
-    case "idle": return remainingCount || view.waiting || view.resumable
-      ? { tone: "waiting", headline: "任务已结束 · 仍需处理" }
-      : { tone: "running", headline: "任务已结束" };
-    default: return { tone: "running", headline: "当前会话" };
-  }
-}
-
 function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false, resumeNote: string | null = null): ResumeSummary {
   if (!view) {
-    return { visible: false, tone: "running", headline: "", goal: null, revisions: [], done: [], remaining: [], blocking: null, interruptionDetail: null, nextStep: "", resume: { available: false, reason: null }, gaps: [], line: "", note: null };
+    return { visible: false, failed: false, nextStep: "", resume: { available: false, reason: null }, gaps: [], line: "", note: null };
   }
 
-  const done = view.results.filter((r) => r.status === "satisfied").map((r) => ({ id: r.id, description: plainStep(r.description) }));
   const checkedDone = checkedRemaining(view)?.length === 0;
 
   const remaining = view.outstanding.filter((r) => !(checkedDone && unverifiedGoal(view, r)))
-    .map((r) => ({ id: r.id, description: plainStep(r.description), status: r.status, statusLabel: unverifiedGoal(view, r) ? "还没核验" : resultStatusText(r.status) }));
+    .map((r) => ({ description: plainStep(r.description), status: r.status }));
 
-  const tone = headlineFor(view, checkpointUnavailable, remaining.length);
   const unknown = remaining.filter((r) => r.status === "unknown").length;
   const blocked = remaining.filter((r) => r.status === "blocked").length;
   const interruptionDetail = view.waiting?.reason === "restart_checkpoint" ? view.waiting.detail : null;
@@ -149,10 +116,6 @@ function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false
         ? "点「继续原任务」，助手先重读当前页面，再核验。结果未知的步骤，要等你决定。助手不会重复提交。"
         : "点「继续原任务」，助手先重读当前页面，再做剩下的步骤。做完的步骤不会重做。";
     }
-
-    if (view.state === "running") return remaining.length ? `正在做剩下的 ${remaining.length} 步。` : "正在做。做完后，你会看到能核对的结果。";
-
-    if (view.state === "paused") return "点「交还」后，我会先重读页面，再做原任务剩下的部分。";
 
     if (view.state === "cancelled") return "你中止了任务。会话记录还在。要做新任务，就重新说一遍。";
 
@@ -186,14 +149,7 @@ function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false
 
   return {
     visible,
-    tone: tone.tone,
-    headline: tone.headline,
-    goal: view.goal,
-    revisions: view.revisions,
-    done,
-    remaining,
-    blocking,
-    interruptionDetail,
+    failed: view.state === "failed" && !checkpointUnavailable,
     nextStep,
     resume,
     gaps: [...new Set([...gaps, ...(resumeNote ? [resumeNote] : [])].filter(Boolean))],
@@ -206,8 +162,6 @@ interface ResumeEntryOptions {
   root: HTMLElement;
   sendResume: (request: TaskActionRequest) => boolean;
   getContext: () => Promise<PageContext | null>;
-  newRequestId?: () => string;
-  pendingTimeoutMs?: number;
 }
 
 const ELEMENT_TAG = "resume-entry";
@@ -217,7 +171,7 @@ const CHECK_HOLD_MS = 25_000;
 export class ResumeEntry {
   private view: TaskView | null = null;
   private checkpointUnavailable = false;
-  private request: { phase: "idle" | "disposed" } | { phase: "preparing" | "waiting"; id: string } | { phase: "failed"; runId: string | null; note: string } = { phase: "idle" };
+  private request: { phase: "idle" } | { phase: "preparing" | "waiting"; id: string } | { phase: "failed"; runId: string | null; note: string } = { phase: "idle" };
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
   private get pendingRequestId(): string | null { return "id" in this.request ? this.request.id : null; }
   private get note(): string | null { return this.request.phase === "failed" ? this.request.note : null; }
@@ -226,7 +180,6 @@ export class ResumeEntry {
   constructor(private readonly opts: ResumeEntryOptions) {}
 
   apply(view: TaskView | null, options: { checkpointUnavailable?: boolean } = {}): void {
-    if (this.request.phase === "disposed") return;
     this.view = view;
     this.checkpointUnavailable = options.checkpointUnavailable === true;
 
@@ -243,7 +196,6 @@ export class ResumeEntry {
   }
 
   private rerender(): void {
-    if (this.request.phase === "disposed") return;
     const summary = buildResumeSummary(this.view, this.checkpointUnavailable, this.note);
     this.render(this.checkHold && this.view?.state === "idle" ? { ...summary, visible: false } : summary);
   }
@@ -268,11 +220,6 @@ export class ResumeEntry {
     this.failRequest(receipt.message?.trim() || (receipt.status === "rejected" ? "这次继续没有执行。" : "这次继续没有得到确认。"));
   }
 
-  dispose(): void {
-    this.clearPending();
-    this.request = { phase: "disposed" };
-  }
-
   private failRequest(note: string): void {
     this.clearPending();
     this.request = { phase: "failed", note, runId: this.view?.runId ?? null };
@@ -280,7 +227,7 @@ export class ResumeEntry {
   }
 
   private clearPending(): void {
-    if (this.request.phase !== "disposed") this.request = { phase: "idle" };
+    this.request = { phase: "idle" };
 
     if (this.pendingTimer !== null) {
       clearTimeout(this.pendingTimer);
@@ -289,11 +236,11 @@ export class ResumeEntry {
   }
 
   private async requestResume(): Promise<void> {
-    if (this.request.phase === "disposed" || this.pendingRequestId || !this.view) return;
+    if (this.pendingRequestId || !this.view) return;
     const check = resumeAvailability(this.view, this.checkpointUnavailable);
 
     if (!check.available) return;
-    const requestId = this.opts.newRequestId?.() ?? globalThis.crypto.randomUUID();
+    const requestId = globalThis.crypto.randomUUID();
     this.request = { phase: "preparing", id: requestId };
     this.render(buildResumeSummary(this.view, this.checkpointUnavailable, "正在继续原任务…"));
     let context: PageContext | null;
@@ -335,7 +282,7 @@ export class ResumeEntry {
       if (this.pendingRequestId !== requestId) return;
       this.pendingTimer = null;
       this.failRequest("继续请求还没有得到确认，可以再试一次；不会重复执行已确认的步骤。");
-    }, this.opts.pendingTimeoutMs ?? RESUME_PENDING_TIMEOUT_MS);
+    }, RESUME_PENDING_TIMEOUT_MS);
   }
 
   private render(summary: ResumeSummary): void {
@@ -351,7 +298,7 @@ export class ResumeEntry {
     root.hidden = false;
     ensureStyles();
     const section = document.createElement(ELEMENT_TAG);
-    section.dataset.tone = summary.tone;
+    if (summary.failed) section.dataset.tone = "blocked";
     const line = document.createElement("p");
     line.className = "resume-line";
     line.textContent = summary.line;
@@ -380,13 +327,8 @@ export class ResumeEntry {
   }
 }
 
-let stylesInjected = false;
-
 function ensureStyles(): void {
-  if (stylesInjected || typeof document === "undefined") return;
-
   if (document.getElementById("resume-entry-styles")) return;
-  stylesInjected = true;
   const style = document.createElement("style");
   style.id = "resume-entry-styles";
   style.textContent = [

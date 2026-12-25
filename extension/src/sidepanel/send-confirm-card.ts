@@ -277,7 +277,6 @@ function button(choice: "send" | "decline", text: string, card: Card): HTMLButto
   b.disabled = card.answering;
 
   if (choice === "send") {
-    b.tabIndex = 0;
     const wait = (card.armedAt ?? 0) - performance.now();
 
     if (wait > 0) {

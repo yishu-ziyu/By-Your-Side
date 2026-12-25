@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { installPttCapsule } from "../extension/src/background/ptt-capsule.js";
 import { VoiceRelay } from "../extension/src/background/voice-relay.js";
 import { createOpfsFileSystem } from "../extension/src/inproc/opfs-fs.js";
-import { saveConnection } from "../extension/src/settings/connections.js";
+import { saveConnection } from "../extension/src/shared/connections.js";
 
 test("S3-4: OPFS worker 超时终止卡死 worker 并清理计时器", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

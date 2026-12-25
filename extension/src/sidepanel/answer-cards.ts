@@ -3,9 +3,11 @@ import { extractContextTokens, isStrongNumber } from "../../../shared/citation-m
 import DOMPurify from "dompurify";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
-import { parseTableRows, renderSelectionChart, type SelectionTable } from "../shared/table-chart.js";
+import { parseTableRows, renderSelectionChartWidget, type SelectionTable } from "../shared/table-chart.js";
+import { fillInput } from "./fill-input.js";
 import { splitCardActions } from "./turn-display.js";
 import { type Block, type Card, type CardField, type CardInput, type Cell, type RowSource, type PendingComponent, appStreamProgress, digest, cardEvidence, cardFormulaAudit, cardSpans, evaluate, fillRefs, resolveProse, showFormula, showValue, splitAnswer } from "../../../shared/answer-cards.js";
+import { escapeHtml as esc } from "../shared/display.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citations.js";
 import { openCitedSource, peekCitedSource } from "./answer-sources.js";
@@ -15,8 +17,6 @@ import { describeSavedToolCapabilities, inferSavedToolCapabilities, TOOL_PAGE_ME
 import { removeTool, saveTool, savedToolWith } from "./saved-tools.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
 import { plainError } from "../../../shared/user-facing.js";
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 const keyed = (key: string, html: string) => html.replace(/^<(\w+)/, `<$1 data-gc-key="${key}" data-gc-sig="${digest(html)}"`);
 
@@ -121,15 +121,10 @@ function unfinishedAppHtml(tag: "ui" | "app"): string {
   return `<div class="gen-card gen-app-card"><div class="gc-app"><div class="gc-app-wait"><span>${label}</span></div></div></div>`;
 }
 
-function formulaAuditHtml(card: Card, _hasEvidence: boolean): string {
-  if (!card.closed) return "";
-  const audit = cardFormulaAudit(card);
+function formulaAuditHtml(card: Card): string {
+  const broken = card.closed ? cardFormulaAudit(card).brokenLabels : [];
 
-  if (audit.brokenLabels.length) {
-    return `<div class="gc-audit warn"><span>公式未能本地复算：${esc(audit.brokenLabels.join("、"))}，请核对原页</span></div>`;
-  }
-
-  return "";
+  return broken.length ? `<div class="gc-audit warn"><span>公式未能本地复算：${esc(broken.join("、"))}，请核对原页</span></div>` : "";
 }
 
 function appCardHtml(card: Card, app: Extract<Block, { kind: "app" }>): string {
@@ -189,7 +184,7 @@ function cardHtml(card: Card, sources?: AnswerSourceMap): string {
   const faces = shown.length > 1 ? keyed("faces", `<div class="gc-faces" role="group" aria-label="${shown.map((f) => f.label).join(" / ")}">${shown.map((f) => `<button type="button" class="gc-face" data-face="${f.face}" aria-pressed="${f.face === "answer"}" title="${f.label}" aria-label="${f.label}">${svg(f.glyph)}</button>`).join("")}</div>`) : "";
   const head = card.title ? `<div class="gc-head${faces ? " has-faces" : ""}"><div class="gc-title">${textHtml(card.title, card.values)}</div>${card.sub ? `<div class="gc-sub">${textHtml(card.sub, card.values)}</div>` : ""}</div>` : faces ? '<div class="gc-head has-faces" data-gc-key="head"></div>' : "";
 
-  const audit = formulaAuditHtml(card, rows.length > 0);
+  const audit = formulaAuditHtml(card);
 
   return `<div class="gen-card"${card.closed ? ` data-gc-card="${card.key}"` : ""}>${head}${body ? `<div class="gc-body" data-gc-key="body">${body}</div>` : ""}${chart}${evidence}${audit}${buttons ? `<div class="gc-actions">${buttons}</div>` : ""}${card.source && card.closed ? `<div class="gc-foot">${esc(card.source)}</div>` : ""}${faces}</div>`;
 }
@@ -499,7 +494,7 @@ function showFace(card: HTMLElement, face: string): void {
     const table = face === "chart" ? chartTable(card) : null;
 
     chart.hidden = !table;
-    chart.replaceChildren(...(table ? [renderSelectionChart(table)] : []));
+    chart.replaceChildren(...(table ? [renderSelectionChartWidget(table).element] : []));
   }
 
   for (const b of buttons) b.setAttribute("aria-pressed", String(b.dataset.face === face));
@@ -613,8 +608,6 @@ export function patchAnswer(root: HTMLElement, html: string): void {
   const shown = root.childNodes.length > 0;
   const kept = [...root.children].filter((el) => el.classList.contains("gen-card") && !el.classList.contains("send-declined-card"));
   const trailing = [...root.children].filter((el): el is HTMLElement => el instanceof HTMLElement && el.matches(".answer-actions, .answer-panel, .send-declined-card"));
-  const memoryCite = root.querySelector<HTMLElement>(":scope > .memory-used-cite-row > .memory-used-toggle, :scope > * > .memory-used-toggle");
-  const memoryLine = root.querySelector<HTMLElement>(":scope > .memory-used-line");
   for (const el of root.querySelectorAll<HTMLElement>("[data-tail]")) delete el.dataset.tail;
 
   const want = mergeCards(kept, next.content, shown);
@@ -629,20 +622,6 @@ export function patchAnswer(root: HTMLElement, html: string): void {
     if (at && at instanceof HTMLElement && trailing.includes(at)) at = tailAnchor;
     if (node === at) { at = at.nextSibling; continue; }
     root.insertBefore(node, at ?? tailAnchor);
-  }
-
-  if (memoryCite && memoryLine) {
-    const first = [...root.children].find(el => !trailing.includes(el as HTMLElement));
-    let head: HTMLElement;
-    if (first instanceof HTMLElement && /^(P|H[1-6])$/.test(first.tagName)) {
-      head = first;
-    } else {
-      head = document.createElement("p");
-      head.className = "memory-used-cite-row";
-      root.insertBefore(head, first ?? tailAnchor);
-    }
-    head.append(memoryCite);
-    head.after(memoryLine);
   }
 }
 
@@ -721,8 +700,6 @@ export async function readCardState(card: HTMLElement, conversationId = conversa
 
   return undefined;
 }
-
-const readState = (card: HTMLElement): Promise<CardState | undefined> => readCardState(card);
 
 async function trimStates(): Promise<void> {
   const keys = (await chrome.storage.local.getKeys().catch(() => [])).filter((k) => k.startsWith(STATE_PREFIX));
@@ -944,7 +921,7 @@ function restore(card: HTMLElement): void {
   if (touched.has(card)) { save(card);
 
  return; }
-  void readState(card).then((saved) => {
+  void readCardState(card).then((saved) => {
     if (saved && card.isConnected && !touched.has(card)) apply(card, saved);
   });
 }
@@ -1184,7 +1161,7 @@ export async function mountApp(box: HTMLElement, say: (text: string) => boolean 
   if (!card || !holder) return;
 
   const on = await readMiniAppsOn();
-  const saved = await readState(card);
+  const saved = await readCardState(card);
 
   if (!current()) return;
 
@@ -1373,15 +1350,6 @@ export async function mountApp(box: HTMLElement, say: (text: string) => boolean 
   });
   frame.src = chrome.runtime.getURL(box.dataset.appSurface === "ui" ? "answer-ui.html" : "mini-app.html");
   holder.replaceChildren(frame);
-}
-
-function fillInput(text: string): void {
-  const input = document.querySelector<HTMLTextAreaElement>("#input");
-
-  if (!input) return;
-  input.value = [input.value.trim(), text].filter(Boolean).join("\n");
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.focus();
 }
 
 export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolean | void, conversation: () => string = () => "default"): void {

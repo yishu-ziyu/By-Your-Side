@@ -25,7 +25,6 @@ interface SideAgentEffect {
   begin(input: { token: string; point?: [number, number]; selector?: string }): Promise<{ ok: true }>;
   watch(token: string): { ok: true };
   diff(token: string): import("../../shared/effect.js").EffectReport | null;
-  roots(token: string): Array<{ sel: string; field?: true }> | "many" | null;
   finish(token: string): { roots: Array<{ sel: string; field?: true }> | "many" } | null;
   finishWatch(token: string): Array<{ sel: string; field?: true }> | "many" | null;
   quietMs(token: string): number | null;
@@ -81,7 +80,6 @@ interface SideAgentCursor {
     members?: Array<{ id: string; initial: string; color: string }>;
   }): void;
   hideUserControl?(): void;
-  highlight(rect: SideAgentRect): void;
   mark?(
     rect: SideAgentRect,
     label?: string,
@@ -102,66 +100,18 @@ interface SideAgentNamespace {
   refs?: Map<number, Element>;
   snapshot?: (scope?: string) => string;
   dom?: SideAgentDomOps;
-  lastDomError?: string;
   effect?: SideAgentEffect;
   cursor?: SideAgentCursor;
-  cursorBodies?: () => number;
-  companionState?: () => {
-    phase: "listening" | "transcribing" | "thinking" | "answering" | "speaking" | "idle" | null;
-    pointer: { x: number; y: number; shown: boolean } | null;
-    target: { text: string; rect: SideAgentRect; inView: boolean } | null;
-  };
-  cursorHidden?: () => boolean;
   cursorState?: (id?: string) => {
     action: string | null; phase: string | null; label: string; labelRect: SideAgentRect | null;
     targetRect: SideAgentRect | null; hidden: boolean; resting: boolean; x: number; y: number; size: number;
   } | null;
-  markLayout?: () => Array<{ x: number; y: number; width: number; height: number; stroke: SideAgentRect | null; label: SideAgentRect | null }>;
-  markLayerCount?: () => number;
   marksState?: () => import("../../shared/host-marks.js").HostDrawnMark[];
   handoffState?: () => Array<{ kind: "field" | "button"; name: string; label: string; labelRect: SideAgentRect | null; faded: boolean; shown: boolean }>;
-  inspectState?: () => { shown: boolean; caption: string; x: number; y: number; width: number; height: number } | null;
-  holdState?: (instanceId?: string) => {
-    holding: boolean;
-    pressing: boolean;
-    hidden: boolean;
-    x: number;
-    y: number;
-    guide: { label: string; misses: number; parkedAtTarget: boolean; checking: boolean } | null;
-  } | null;
-  holdActionLabels?: () => Array<{ id: string; label: string }>;
-  clickHoldAction?: (id: string) => boolean;
-  cursorStatus?: (id?: string) => {
-    state: string | null;
-    text: string;
-    detail: string;
-    fontSize: string;
-    nameFontSize: string;
-    borderColor: string;
-    opacity: number;
-    labelRect: SideAgentRect | null;
-    x: number;
-    y: number;
-    hidden: boolean;
-    resting: boolean;
-  } | null;
   edgeTab?: () => import("./content/edge-tab.js").EdgeTabState | null;
-  clickEdgeTab?: (part: "capsule" | "stop" | "action" | "bubble" | number) => boolean;
   uncoverPageTarget?: (target: Element, x: number, y: number, token: string) => boolean;
   restorePageTarget?: (token: string) => void;
   floatCard?: { uncover(target: Element, x: number, y: number, token: string): boolean; restore(token: string): void };
-  setMarkConfig?: (opts: MarkOptions) => void;
-  getMarkConfig?: () => MarkOptions;
-  markDetails?: () => Array<{
-    className: string;
-    hasSvg: boolean;
-    isGrow: boolean;
-    isBoil: boolean;
-    isSketch: boolean;
-    hasFrame: boolean;
-    boilFrameCount: number;
-    labelText: string;
-  }>;
 }
 
 interface Window {

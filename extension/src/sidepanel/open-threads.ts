@@ -2,6 +2,7 @@ import type { ClientMessage, ConversationSummary, ServerMessage } from "../../..
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
 import type { ReadingTurn } from "../../../shared/reading.js";
 import { plainStep } from "../../../shared/user-facing.js";
+import { hostOf } from "./tab-mentions.js";
 import { OPEN_THREADS_KEY } from "../shared/core-settings.js";
 
 export { OPEN_THREADS_KEY };
@@ -47,10 +48,6 @@ interface OpenThreadInputs {
   now: number;
 }
 
-function hostOf(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; }
-}
-
 function relativeDay(at: number, now: number): string {
   const day = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0);
 
@@ -63,7 +60,7 @@ function relativeDay(at: number, now: number): string {
   return days <= 0 ? "今天" : days === 1 ? "昨天" : `${days} 天前`;
 }
 
-function clip(text: string, max: number): string {
+export function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
 
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;

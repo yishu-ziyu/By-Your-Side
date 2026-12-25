@@ -42,13 +42,7 @@ const DESTRUCTIVE_EN = /^(delete|remove|pay|send|archive)(\s|$)/i;
 function isDestructiveLabel(text: string): boolean {
   const t = text.trim().replace(/\s+/g, " ");
 
-  if (!t) return false;
-
-  if (DESTRUCTIVE_ZH.test(t)) return true;
-
-  if (DESTRUCTIVE_EN.test(t)) return true;
-
-  return false;
+  return DESTRUCTIVE_ZH.test(t) || DESTRUCTIVE_EN.test(t);
 }
 
 export function sendLabelKind(text: string): "send" | "reply" | null {

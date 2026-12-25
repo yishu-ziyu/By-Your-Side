@@ -377,7 +377,6 @@ async function handleChartMenuAction(
 function morphShellFrom(shell: HTMLElement, fromRect: DOMRect | null, fromRadius = '20px'): void {
   if (!fromRect || fromRect.width < 12 || fromRect.height < 12) return;
   if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  if (typeof shell.animate !== 'function') return;
   const toRect = shell.getBoundingClientRect();
   if (toRect.width < 12 || toRect.height < 12) return;
   const dx = fromRect.left - toRect.left;
@@ -414,10 +413,6 @@ function morphGhost(root: ShadowRoot, fromRect: DOMRect, toRect: DOMRect, toRadi
   ghost.style.height = `${fromRect.height}px`;
   ghost.style.borderRadius = '16px';
   root.append(ghost);
-  if (typeof ghost.animate !== 'function') {
-    ghost.remove();
-    return;
-  }
   const dx = toRect.left - fromRect.left;
   const dy = toRect.top - fromRect.top;
   const sx = Math.max(0.08, Math.min(1.2, toRect.width / fromRect.width));
@@ -535,7 +530,6 @@ installPageAssist();
           <div class="resize" title="拖动调整大小，双击恢复" aria-hidden="true"></div>
         </div>
       </div>
-      <span class="tail" aria-hidden="true"></span>
     </section>
     <div class="menu" role="menu" aria-label="更多问法" hidden>${MENU_PROMPTS.map(prompt => `<button class="menu-action" role="menuitem" data-prompt="${prompt.id}"><span class="menu-action-icon" data-glyph="${prompt.id}" aria-hidden="true"></span><span>${prompt.label}</span></button>`).join('')}<div class="rule" role="separator"></div><button class="menu-action" role="menuitem" data-act="teach"><span class="menu-action-icon menu-teach-icon" aria-hidden="true"></span><span>教我一步步操作</span></button><button class="menu-action" role="menuitem" data-act="transfer"><span class="menu-action-icon menu-transfer-icon" aria-hidden="true"></span><span>在侧栏打开</span></button><button class="menu-action" role="menuitem" data-act="copy-selection"><span class="menu-action-icon menu-copy-icon" aria-hidden="true"></span><span>复制原文</span><span class="menu-kbd" aria-hidden="true">${COPY_SHORTCUT}</span></button><button class="menu-action" role="menuitem" data-act="read-selection" hidden><span class="menu-action-icon menu-read-icon" aria-hidden="true"></span><span>朗读这段</span></button><div class="rule" role="separator"></div><div class="menu-mute-row" role="group" aria-label="不再自动显示"><span class="menu-mute-label">不再弹出</span><span class="menu-mute-actions"><button role="menuitem" data-act="mute-page" title="此页不再自动显示" aria-label="此页不再自动显示">此页</button><button role="menuitem" data-act="mute-all" title="所有网页不再自动显示" aria-label="所有网页不再自动显示">全部</button></span></div></div>
     <div class="menu answer-menu" role="menu" aria-label="更多回答操作" hidden><div class="answer-menu-chart" hidden><div class="menu-label">图型</div><button role="menuitemradio" data-act="chart-mode" data-mode="bar">柱状图</button><button role="menuitemradio" data-act="chart-mode" data-mode="hbar">横向条形图</button><button role="menuitemradio" data-act="chart-mode" data-mode="line">折线图</button><button role="menuitemcheckbox" data-act="chart-sort">按值降序</button><div class="rule" role="separator"></div><button role="menuitem" data-act="chart-copy">复制图片</button><button role="menuitem" data-act="chart-csv">导出 CSV</button><div class="rule answer-menu-chart-rule" role="separator"></div></div><button role="menuitem" data-act="deep">用深度回答重答</button><button role="menuitem" data-act="details">收起回答</button></div>
@@ -641,7 +635,6 @@ installPageAssist();
   const drafts = new Map<string, string>();
   let typedDepth: 'fast' | 'deep' = 'fast';
   let aloudEnabled = false;
-  let pinned = false;
 
   function hideBarTip(): void {
     clearTimeout(barTipTimer);
@@ -806,7 +799,6 @@ installPageAssist();
     link.hidden = true;
 
     if (manualPos) {
-      delete surface.dataset.tail;
       surface.dataset.place = 'manual';
       if (!manualSize) surface.style.maxHeight = `${innerHeight - margin * 2}px`;
       const box = surface.getBoundingClientRect();
@@ -848,18 +840,13 @@ installPageAssist();
         surface.style.left = `${x}px`;
         surface.style.top = `${y}px`;
         surface.dataset.place = 'lens';
-        surface.dataset.tail = above ? 'down' : 'up';
-        surface.style.setProperty('--tail-x', `${clamp(center - x, 18, box.width - 18)}px`);
         surface.style.setProperty('--origin', `${clamp(center - x, 18, box.width - 18)}px ${above ? 'bottom' : 'top'}`);
         flushPendingMorph();
       });
       return;
     }
 
-    delete surface.dataset.tail;
-    pinned = r.bottom < 0 || r.top > innerHeight;
-
-    if (pinned) {
+    if (r.bottom < 0 || r.top > innerHeight) {
       if (!manualSize) surface.style.maxHeight = `${Math.min(innerHeight - margin * 2, 540)}px`;
       const box = surface.getBoundingClientRect();
       surface.dataset.place = 'dock';
@@ -1073,7 +1060,6 @@ installPageAssist();
 
     const box = surface.getBoundingClientRect();
     gesture = { kind: "resize", pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, left: box.left, top: box.top, width: box.width, height: box.height, moved: false };
-    surface.classList.add('resizing');
     surface.classList.remove('glide', 'receding');
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -1106,7 +1092,6 @@ installPageAssist();
 
     const moved = gesture.moved;
     gesture = null;
-    surface.classList.remove('resizing');
 
     if (moved && manualSize) {
       pendingCardSize = null;
@@ -1255,9 +1240,7 @@ installPageAssist();
       }
 
       const item = answers[index]!;
-      item.turn.dataset.inactive = index === activeTurnIndex || waiting ? '0' : '1';
-      if (waiting) item.turn.dataset.inactive = '1';
-      setSourceQuote(item.turn, '', index);
+      item.turn.dataset.inactive = index === activeTurnIndex && !waiting ? '0' : '1';
       const fixed = corrected.includes(index);
       item.question.replaceChildren(...turn.spoken ? [icon(Mic, { 'aria-label': '说的' })] : [], questionLabel(turn.question));
       item.question.hidden = index === 0 && preset(turn.question) && !corrected.includes(index);
@@ -1325,7 +1308,6 @@ installPageAssist();
         else if (turn.state === 'stopped') say('已中止，内容已保留');
 
         if (index === lastIndex && (turn.state === 'error' || turn.state === 'stopped')) parts.push(metaButton('重试', 'retry', index));
-
 
         item.meta.replaceChildren(...parts);
       }
@@ -1418,7 +1400,7 @@ installPageAssist();
     return record?.source.text ?? '';
   }
 
-  function setSourceQuote(turn: HTMLElement, text: string, index?: number): void {
+  function setSourceQuote(turn: HTMLElement, text: string): void {
     let quote = turn.querySelector<HTMLElement>(':scope > .source');
 
     if (!text) {
@@ -1431,7 +1413,6 @@ installPageAssist();
       quote = document.createElement('button');
       quote.setAttribute('type', 'button');
       quote.className = 'source';
-      if (index !== undefined) { quote.dataset.act = 'source-turn'; quote.dataset.turn = String(index); }
       turn.prepend(quote);
     }
 
@@ -1475,7 +1456,6 @@ installPageAssist();
     surfaceMode = "card";
     expectingTurn = immediate;
     pendingMorph = fromRect ? { rect: fromRect, radius: '999px' } : null;
-    pinned = false;
     side = null;
     manualPos = null;
     gesture = null;
@@ -1559,7 +1539,6 @@ installPageAssist();
     report();
     record = undefined;
     surfaceMode = "card";
-    pinned = false;
     side = null;
     manualPos = null;
     gesture = null;
@@ -1715,8 +1694,6 @@ installPageAssist();
 
     if (!(isVisible() && isCard() && record?.turns.length)) {
       hide();
-      highlights?.delete(highlightName);
-      endCompanion();
 
       return;
     }
@@ -1827,7 +1804,6 @@ installPageAssist();
     snapshot = { source: latest ? { ...record!.source, ...latest } : record!.source, range, rect: range.getBoundingClientRect() };
     surfaceMode = "card";
     pendingMorph = originRect ? { rect: originRect, radius: '12px' } : null;
-    pinned = false;
     side = null;
     manualPos = null;
     notes.sleep(threadId);
@@ -1890,7 +1866,7 @@ installPageAssist();
 
     hideBarTip();
     const action = target.dataset.act;
-    const quick = target.dataset.ask ?? PROMPTS.find(prompt => prompt.id === target.dataset.prompt)?.question;
+    const quick = action === 'explain' ? EXPLAIN_PROMPT : target.dataset.ask ?? PROMPTS.find(prompt => prompt.id === target.dataset.prompt)?.question;
     void (async () => {
       report();
 
@@ -1904,11 +1880,6 @@ installPageAssist();
       }
       else if (action === 'ask') {
         await openReading();
-      }
-      else if (action === 'explain') {
-        const opened = openReading(false, true);
-        await opened;
-        await typed(EXPLAIN_PROMPT, 'fast');
       }
       else if (action === 'more') {
         if (menu.hidden) openMenu(more, menu, event);
@@ -2106,8 +2077,6 @@ installPageAssist();
 
   const applyAloudSetting = (on: boolean) => {
     aloudEnabled = on;
-    el('[data-act="read-selection"]').hidden = !on;
-    if (!on) el('[data-act="speak"]').hidden = true;
     if (isVisible()) render();
   };
 
@@ -2156,9 +2125,9 @@ installPageAssist();
 
     if (text.length > READING_KIND_SELECTION_LIMIT || judged.has(text) || CONTEXT_ACTIONS.some(action => action.fits(text, 'none'))) return;
     const fast = judgeReadingKindFast(text);
-    if (fast.decided) {
+    if (fast) {
       if (judged.size >= JUDGED_LIMIT) judged.delete(judged.keys().next().value!);
-      judged.set(text, fast.kind);
+      judged.set(text, fast);
       if (snapshot === target && isVisible() && !isCard()) render();
       return;
     }
@@ -2204,7 +2173,6 @@ installPageAssist();
     selectionVersion++;
     snapshot = next;
     surfaceMode = "toolbar";
-    pinned = false;
     side = null;
     manualPos = null;
     closeMenu();
@@ -2454,25 +2422,6 @@ installPageAssist();
   });
 
   installPushToTalkKeys({ start: companionStart, stop: companionStop, cancel: companionCancel });
-
-  const ns = (window.__sideagent ??= {});
-  ns.companionState = () => {
-    const target = voice?.target ?? snapshot;
-    const range = target?.range?.startContainer.isConnected ? target.range : null;
-    const last = range ? [...range.getClientRects()].filter(line => line.width > 0 && line.height > 0).at(-1) : undefined;
-    const tip = ns.cursorState?.();
-    const point = companion ? pointerPoint() : null;
-
-    return {
-      phase: companionPhase(),
-      pointer: companion && tip ? { x: tip.x, y: tip.y, shown: !tip.hidden && !!point && !quiet } : null,
-      target: companion && target ? {
-        text: target.source.text,
-        rect: last ? { x: last.x, y: last.y, width: last.width, height: last.height } : { x: 0, y: 0, width: 0, height: 0 },
-        inView: !!last && last.bottom > 0 && last.top < innerHeight,
-      } : null,
-    };
-  };
 
   void rpc('reading_get').then(result => {
     if (result.record && !record) {

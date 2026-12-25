@@ -1,13 +1,14 @@
+import { localDateOf } from '../../../shared/memory.js';
 import { BROWSE_DAY_LIMIT, BROWSE_LINE_LIMIT, type BrowseDay, type BrowseHabitResult } from '../../../shared/browse-habits.js';
 import type { ClientMessage } from '../../../shared/protocol.js';
 import type { TaskView } from '../../../shared/task-view.js';
-import { BROWSE_ASK_EVERY_MS, BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_EVENT, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, induceDue, isBrowseOn, isBrowseStep, localDay, readBrowseEvents, readBrowseFound, readDismissed, type BrowseStep } from '../shared/browse-habits.js';
+import { BROWSE_ASK_EVERY_MS, BROWSE_CONTROL, BROWSE_DISMISSED_KEY, BROWSE_EVENT, BROWSE_FOUND_KEY, BROWSE_LOG_KEY, BROWSE_ON_KEY, induceDue, isBrowseOn, isBrowseStep, readBrowseEvents, readBrowseFound, readDismissed, type BrowseStep } from '../shared/browse-habits.js';
 import { browseLogStore } from '../shared/browse-log-store.js';
 import { watchSelfUse } from '../shared/self-use.js';
 import { debuggerAttached } from './debugger.js';
 import { takeFirstView } from './quiet-tabs.js';
 import { isPanelUrl } from './target-window.js';
-import { nudgeableUrl } from '../shared/nudge.js';
+import { isHttpUrl } from '../shared/nudge.js';
 
 type Deps = { send: (message: ClientMessage) => boolean; shown: () => string | null };
 
@@ -111,7 +112,7 @@ export function installBrowseHabits(deps: Deps, steps: typeof browseLogStore = b
     const at = Date.now();
 
     await withLog(async log => {
-      await steps.add([{ at, day: localDay(at), host: url.hostname, line: line(step, url, at) }], at - KEEP_MS, MAX_EVENTS);
+      await steps.add([{ at, day: localDateOf(at), host: url.hostname, line: line(step, url, at) }], at - KEEP_MS, MAX_EVENTS);
       log.since += 1;
       await induce(log);
     });
@@ -148,7 +149,7 @@ export function installBrowseHabits(deps: Deps, steps: typeof browseLogStore = b
       return true;
     }
 
-    if (message?.type !== BROWSE_EVENT || sender.id !== chrome.runtime.id || !sender.tab?.id || sender.tab.incognito || sender.frameId !== 0 || !nudgeableUrl(sender.url) || !isBrowseStep(message.step)) return;
+    if (message?.type !== BROWSE_EVENT || sender.id !== chrome.runtime.id || !sender.tab?.id || sender.tab.incognito || sender.frameId !== 0 || !isHttpUrl(sender.url) || !isBrowseStep(message.step)) return;
     if (selfUse()) return;
     void record(message.step, sender.tab.id, sender.url!).catch(() => {});
   });

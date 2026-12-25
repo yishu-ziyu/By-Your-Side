@@ -1,7 +1,6 @@
 import { confirmAction } from "../shared/confirm-action.js";
 import { sourceExcerpts, receiveSourceExcerpts } from "./answer-sources.js";
 import { createMarginalia } from "./marginalia.js";
-import { installDropzone } from "./dropzone.js";
 import { attachSourceCitations, captureCitationContext, type CitationContext } from "./sonar-citations.js";
 import { attachAnswerSources } from "./answer-sources.js";
 import { factCheckAnswerId, renderFactCheck } from "./fact-check-note.js";
@@ -37,14 +36,12 @@ import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain
 import {
   StepChain,
   clip as clipTitle,
-  chipState,
   describeTool,
   actionCardLabel,
   historyEventTime,
   finishedRunTitle,
   skillStepText,
   spokenDuration,
-  loaderSubtitle,
   shortAction,
   splitAction,
   isPrepTool,
@@ -79,7 +76,7 @@ import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMess
 import { DEFAULT_STEP_VOICE, isStepVoice, parseVoicePersona, STEP_VOICE_STORAGE_KEY, VOICE_PERSONA_STORAGE_KEY, type UserDelivery, type VoiceInputContext } from "../../../shared/voice.js";
 import { normalizeMemoryHostname,} from "../../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
-import { panelLive, shouldFinishRunOnDisconnect } from "../../../shared/control.js";
+import { panelLive } from "../../../shared/control.js";
 import { isWriteTool } from "../../../shared/effect-policy.js";
 import { resultCardCopy } from "./selectors.js";
 import { mountConversationMenu } from "./conversation-menu.js";
@@ -109,7 +106,7 @@ import { mountPageOffers } from "./page-offers.js";
 import { mountCollectorCard } from "./collector-card.js";
 import { mountFastActionBanner } from "./fast-actions-ui.js";
 import { mountTabMentions, type MentionedTab } from "./tab-mentions.js";
-import { paintPlanReceipt, siteName } from "./task-plan.js";
+import { paintPlanReceipt } from "./task-plan.js";
 import { mountAnswerCommand } from "./answer-command.js";
 import { connectSkillOperations, deleteSkillOperation, knownSkillOperations, onSkillOperationsChange, receiveSkillMessage, refreshSkillOperations, runSkillOperation, skillOperationsLoaded } from "./skill-operations.js";
 import { mountChapters } from "./chapters.js";
@@ -273,7 +270,6 @@ app.innerHTML = `
     </div>
   </header>
   <div id="ghost-bar" aria-label="直接操作当前页" hidden></div>
-  <button id="conversation-background" type="button" hidden></button>
   <div id="task-strip" aria-label="当前会话与结果">
     <div id="task-result-card" hidden>
       <div id="task-result-primary"></div>
@@ -406,7 +402,7 @@ const statusText = document.getElementById("status-text")!;
 
 const messagesEl = document.getElementById("messages")!;
 
-const chapters = mountChapters(messagesEl, document.getElementById("messages-frame")!, () => { pinned = false; }, isReplayingHistory);
+const chapters = mountChapters(messagesEl, document.getElementById("messages-frame")!, () => { pinned = false; });
 
 const composerEl = document.getElementById("composer") as HTMLElement;
 
@@ -517,7 +513,6 @@ const tabMentions = mountTabMentions({
 
 let pendingContinueDraft: string | null = null;
 
-
 const answerCommand = mountAnswerCommand({
   inputEl,
   enterActsOnAnswer: () => sendShortcut === "enter" && !attachments.quotes().length,
@@ -554,13 +549,13 @@ const fileInput = document.getElementById("file-input") as HTMLInputElement;
 let attachments!: AttachmentsManager;
 let materialsTray: MaterialsTray | null = null;
 
-const askCiteEl = document.getElementById("ask-cite") as HTMLElement | null;
+const askCiteEl = document.getElementById("ask-cite") as HTMLElement;
 
-const askCiteHost = document.getElementById("ask-cite-host") as HTMLElement | null;
+const askCiteHost = document.getElementById("ask-cite-host") as HTMLElement;
 
-const askCiteText = document.getElementById("ask-cite-text") as HTMLElement | null;
+const askCiteText = document.getElementById("ask-cite-text") as HTMLElement;
 
-const askCiteClose = document.getElementById("ask-cite-close") as HTMLButtonElement | null;
+const askCiteClose = document.getElementById("ask-cite-close") as HTMLButtonElement;
 
 let pendingAsk: PendingAsk | null = null;
 
@@ -652,8 +647,6 @@ const conversationNew = document.getElementById("conversation-new") as HTMLButto
 const conversationMenu = document.getElementById("conversation-menu")!;
 
 const conversationShade = document.getElementById("conversation-shade") as HTMLButtonElement;
-
-const conversationBackground = document.getElementById("conversation-background") as HTMLButtonElement;
 
 const memoryOpen = document.getElementById("memory-open") as HTMLButtonElement;
 
@@ -752,7 +745,7 @@ async function restoreDraft(id: string): Promise<void> {
     pendingAsk = draft?.ask ?? null;
 
     if (pendingAsk) applyPendingAsk(pendingAsk);
-    else if (askCiteEl) askCiteEl.hidden = true;
+    else askCiteEl.hidden = true;
     autoResize();
     draftFingerprints.set(id, draftFingerprint({ text: inputEl.value, attachments: attachments.getAttachments(), ask: pendingAsk, pages: tabMentions.items() }));
     currentDraftReady = true;
@@ -778,6 +771,10 @@ async function takeNudgeDraft(): Promise<void> {
   } finally { takingNudgeDraft = false; }
 
   if (!text || generation !== draftGeneration) return;
+  appendToDraft(text);
+}
+
+function appendToDraft(text: string): void {
   inputEl.value = inputEl.value.trim() ? `${inputEl.value.trimEnd()}\n${text}` : text;
   inputEl.dispatchEvent(new Event("input"));
   inputEl.focus();
@@ -797,12 +794,7 @@ const proactiveCard = installProactiveCard({
     memoryDrawerCtrl.setSearchQuery(text);
     openMemoryDrawer();
   },
-  ask: text => {
-    inputEl.value = inputEl.value.trim() ? `${inputEl.value.trimEnd()}\n${text}` : text;
-    inputEl.dispatchEvent(new Event("input"));
-    inputEl.focus();
-    inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
-  },
+  ask: appendToDraft,
 });
 
 function updateStarterVisibility(): void {
@@ -846,18 +838,17 @@ let modelSaved: boolean | null = null;
 
 let hostReportedModel: boolean | null = null;
 
-void chrome.storage.local.get(INPROC_CONFIG_KEY).then((stored) => {
-  modelSaved = !!stored[INPROC_CONFIG_KEY];
+function watchLocal(key: string, apply: (value: unknown) => void): void {
+  void chrome.storage.local.get(key).then((stored) => apply(stored[key]), () => undefined);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && key in changes) apply(changes[key]!.newValue);
+  });
+}
+
+watchLocal(INPROC_CONFIG_KEY, (value) => {
+  modelSaved = !!value;
 
   if (modelSaved && modelConnected === false) { modelConnected = true; paintStarterModelState(); }
-});
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && INPROC_CONFIG_KEY in changes) {
-    modelSaved = !!changes[INPROC_CONFIG_KEY]!.newValue;
-
-    if (modelSaved && modelConnected === false) { modelConnected = true; paintStarterModelState(); }
-  }
 });
 
 function noteModelPresence(model: string | undefined, models: ModelOption[] | undefined): void {
@@ -1084,8 +1075,6 @@ function renderConversations(): void {
   conversationNew.setAttribute("aria-label", creation.phase !== "idle" ? "正在新建会话" : "新会话");
   conversationNew.setAttribute("aria-busy", String(creation.phase !== "idle"));
   conversationNew.title = creation.phase !== "idle" ? "正在新建会话" : "新会话";
-  conversationBackground.hidden = true;
-  conversationBackground.replaceChildren();
   conversationMenuCtrl.render({
     conversations: [...conversations.values()],
     selectedId: selectedConversationId,
@@ -1192,7 +1181,7 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
     autoResize();
     pendingAsk = null;
 
-    if (askCiteEl) askCiteEl.hidden = true;
+    askCiteEl.hidden = true;
     attachments.restore([], id);
     tabMentions.clear();
     restoringDraft = false;
@@ -1309,10 +1298,8 @@ function markMemoryUpdates(has: boolean): void {
 
 const memoryInline = mountMemoryInline({
   messagesEl,
-  asksHost: document.getElementById("memory-asks-host"),
+  asksHost: document.getElementById("memory-asks-host")!,
   onInspectorUpdate: () => markMemoryUpdates(true),
-  appendToMessages: (node) => appendToMessages(node),
-  scrollToEnd: () => scrollToEnd(),
   send: (msg) => send(msg),
   conversationId: () => selectedConversationId,
   replaying: isReplayingHistory,
@@ -1404,18 +1391,11 @@ if (memorySearchField && memorySearchIcon) {
 }
 
 function syncSteerSend(): void {
-  const steer = document.getElementById("steer-send-btn");
-  const send = document.getElementById("send-btn");
-  const input = document.getElementById("input") as HTMLTextAreaElement | null;
+  steerSendBtn.hidden = !panelActivity.abortVisible || !inputEl.value.trim() && !attachments?.quotes().length;
+  const idle = !panelActivity.abortVisible && !inputEl.value.trim() && !attachments?.getAttachments().length;
 
-  if (steer && send && input) steer.hidden = !panelActivity.abortVisible || !input.value.trim() && !attachments?.quotes().length;
-
-  if (send && input) {
-    const idle = !panelActivity.abortVisible && !input.value.trim() && !attachments?.getAttachments().length;
-
-    if (idle) send.setAttribute("aria-disabled", "true");
-    else send.removeAttribute("aria-disabled");
-  }
+  if (idle) sendBtn.setAttribute("aria-disabled", "true");
+  else sendBtn.removeAttribute("aria-disabled");
 }
 
 const readingSettingsButton = document.getElementById("reading-settings-btn")!;
@@ -1492,10 +1472,6 @@ if (isPopout) {
 let activeTabInfo: { id: number; title: string; url: string } | null = null;
 
 async function refreshActiveTab(): Promise<void> {
-  if (typeof chrome === "undefined" || !chrome.tabs?.query) {
-    return;
-  }
-
   try {
     const tab = await activeTargetTab();
 
@@ -1507,7 +1483,6 @@ async function refreshActiveTab(): Promise<void> {
       marginalia.setPage(activeTabInfo);
       pageOffers.setPage(activeTabInfo.url);
     }
-
 
     try {
       if (tab.url) {
@@ -1627,7 +1602,7 @@ const errorCards = mountErrorCards({
     pendingModelSwitch = { id, done: resolve, timer: setTimeout(() => { pendingModelSwitch = null; reject(new Error("切换超时")); }, 10_000) };
     send({ type: "set_model", model: id });
   }),
-  retry: (_key, auto, target) => { send({ type: "retry_after_error", ...(target ? { target: target.config, expectedRunId: target.runId, keySaveRequestId: target.saveRequestId, conversationId: target.conversationId ?? undefined } : {}), ...(auto ? { auto: true as const } : {}) }); },
+  retry: (auto, target) => { send({ type: "retry_after_error", ...(target ? { target: target.config, expectedRunId: target.runId, keySaveRequestId: target.saveRequestId, conversationId: target.conversationId ?? undefined } : {}), ...(auto ? { auto: true as const } : {}) }); },
   ownsAutoRetry,
   resolveKeyTarget,
   testKey: (key, target) => new Promise((resolve) => {
@@ -1690,17 +1665,11 @@ let lastDisconnectDetail = "";
 
 let historyPrimed = false;
 
-
 let currentAssistant: HTMLElement | null = null;
 
 let currentAssistantText = "";
 
-
-
-
 const ORB_BOX_THINKING = 18;
-
-const ORB_BOX_CHIP = 16;
 
 const ORB_BOX_STATUS = 16;
 
@@ -1715,7 +1684,6 @@ interface RunHost {
   orbActivity: RunOrbActivity;
   root: HTMLDetailsElement;
   body: HTMLElement;
-  iconBox: HTMLElement;
   chainEl: HTMLElement;
   timeEl: HTMLElement;
   chain: StepChain;
@@ -1742,8 +1710,6 @@ interface RunHost {
   check: "checking" | "done" | "not_done" | "needs_user" | "continued" | "unavailable" | null;
   receipt: { head: string; total: string | null; steps: number; failed: number; ended: "completed" | "failed" | "stopped" } | null;
   graph: LiveGraph;
-  beatEl: HTMLElement;
-  lastToolName: string | null;
   readingTools: Map<string, boolean>;
   openingLines: HTMLElement[];
 }
@@ -1809,7 +1775,7 @@ const sendChangedRuns = new Set<string>();
 
 const deliveredBubbles = new Map<string, HTMLElement>();
 
-const resultByConversation = new Map<string, { summary: string | null; remaining: string[]; unknown: boolean; speechFailed: boolean }>();
+const resultByConversation = new Map<string, { summary: string | null; remaining: string[]; unknown: boolean }>();
 
 let leadDeliveryMode: "explicit" | null = null;
 
@@ -1835,7 +1801,6 @@ interface ChipGroup {
 interface ToolChipEntry {
   chip: HTMLElement;
   dot: HTMLElement;
-  orb: OrbHandle;
   dur: HTMLElement;
   start: number;
   name: string;
@@ -1968,7 +1933,6 @@ app.appendChild(toBottomBtn);
 let pinned = true;
 
 let runBodyPinned = true;
-
 
 let followingLive = false;
 
@@ -2276,8 +2240,6 @@ function addUserMsg(text: string, all?: Attachment[], requestId?: string): HTMLE
     textEl.textContent = said;
     div.appendChild(textEl);
     slashSkills.decorateUserMessage(div, said);
-  } else if (!all || all.length === 0) {
-    div.textContent = "";
   }
 
   appendToMessages(div);
@@ -2488,10 +2450,6 @@ const artifactCards = new ArtifactCards((el) => {
 }, () => selectedConversationId);
 
 function addMsg(cls: string, text: string): HTMLElement {
-  if (cls.split(/\s+/).includes("user")) {
-    return addUserMsg(text);
-  }
-
   const div = document.createElement("div");
   div.className = cls;
 
@@ -2579,7 +2537,7 @@ function receiveSiteMessage(msg: ServerMessage): boolean {
 
 function renderMemoryEvent(ev: Extract<AgentUiEvent, { kind: "memory" }>): void {
   if (ev.action === "used") memoryInline.noteUsed(ev);
-  else if (!(ev.action === "saved" && ev.entries.some(entry => memoryInline.isLearnedRule(entry.id)))) memoryInline.renderReceipt(ev);
+  else if (!(ev.action === "saved" && ev.entries.some(entry => memoryInline.isLearnedRule(entry.id)))) memoryInline.renderReceipt();
   refreshMemoryIfStale(ev.rev);
 }
 
@@ -2599,7 +2557,6 @@ function ensureRun(): NonNullable<typeof currentRun> {
   const root = document.createElement("details");
   root.className = "run-steps";
   root.dataset.phase = "thinking";
-  root.open = false;
   const summary = document.createElement("summary");
   const iconBox = document.createElement("span");
   iconBox.className = "run-icon";
@@ -2620,7 +2577,7 @@ function ensureRun(): NonNullable<typeof currentRun> {
   beat.append(orb.el);
   const title = document.createElement("span");
   title.className = "run-title";
-  paintAction(title, `正在：${loaderSubtitle(null)}`);
+  paintAction(title, "正在：思考");
   const chainEl = document.createElement("span");
   chainEl.className = "run-chain";
   const timeEl = document.createElement("span");
@@ -2657,7 +2614,6 @@ function ensureRun(): NonNullable<typeof currentRun> {
   currentRun = {
     root,
     body,
-    iconBox,
     chainEl,
     timeEl,
     chain: new StepChain(),
@@ -2686,8 +2642,6 @@ function ensureRun(): NonNullable<typeof currentRun> {
     check: null,
     receipt: null,
     graph,
-    beatEl: beat,
-    lastToolName: null,
     readingTools: new Map(),
     openingLines: pendingOpeningLines.splice(0),
   };
@@ -2740,8 +2694,7 @@ function startLiveSeconds(run: RunHost, from = Date.now()): void {
   if (run.timer) return;
   const tick = () => {
     if (currentRun !== run) return;
-    run.timeEl.textContent = liveSeconds(run);
-    maybeStaleWait(run);
+    run.timeEl.textContent = refreshLiveStatus(run);
   };
   const delay = 1000 - (((Date.now() - from) % 1000) + 1000) % 1000 + 30;
   const align = window.setTimeout(() => {
@@ -2750,10 +2703,6 @@ function startLiveSeconds(run: RunHost, from = Date.now()): void {
     tick();
   }, delay);
   run.timer = align;
-}
-
-function liveSeconds(run: RunHost): string {
-  return refreshLiveStatus(run);
 }
 
 function runningTool(run: RunHost) {
@@ -2770,10 +2719,6 @@ function refreshLiveStatus(run: RunHost): string {
   const shown = run.titleEl.textContent ?? "";
   if (shown !== status.title && (shown === "" || shown.startsWith("正在：") || shown === "仍在处理")) setRunTitle(run, status.title, true, Number.isFinite(run.thinkFrom) ? "think" : undefined);
   return status.time;
-}
-
-function maybeStaleWait(run: RunHost): void {
-  refreshLiveStatus(run);
 }
 
 function closeThink(run: RunHost, at: number): void {
@@ -2797,7 +2742,7 @@ function openThink(run: RunHost, at: number): void {
   if (run.timer) {
     stopLiveSeconds(run);
     startLiveSeconds(run, at);
-    run.timeEl.textContent = liveSeconds(run);
+    run.timeEl.textContent = refreshLiveStatus(run);
   }
 }
 
@@ -2857,10 +2802,6 @@ let teamView: TeamView | null = null;
 
 let teamRunId: string | null = null;
 
-function setTeamView(next: TeamView | null): void {
-  applyTeamRun(next === null ? emptyTeamRun() : { team: next, runId: teamRunId });
-}
-
 function applyTeamRun(next: TeamRunState): void {
   if (next.team === teamView && next.runId === teamRunId) return;
   teamView = next.team;
@@ -2889,7 +2830,7 @@ function renderTaskStrip(): void {
 
   if (cardEl && primaryEl && secondaryEl) {
     const result = resultByConversation.get(selectedConversationId);
-    const plainReply = !!result?.summary && !result.unknown && !result.remaining?.length && !result.speechFailed;
+    const plainReply = !!result?.summary && !result.unknown && !result.remaining?.length;
     cardEl.hidden = !card.visible || plainReply || hasResume;
     primaryEl.textContent = card.primary;
     secondaryEl.textContent = card.secondary;
@@ -3055,34 +2996,27 @@ function finishRun(): void {
   }
 
   run.root.classList.add("done");
-  run.orbActivity.finish();
   syncRunOrb(run);
-  const title = run.titleEl;
+  const done = Array.from(run.body.querySelectorAll<HTMLElement>(".chip:not(.prep):not(.note)"));
+  const ended = outcome === "failed" || outcome === "stopped" ? outcome : "completed";
+  const only = done.length === 1 && ended === "completed" ? done[0] : null;
+  setActionIcon(run.actIcon, only ? (only.dataset.kind as IconKind) : "many");
+  clearTimeout(run.titleTimer);
 
-  if (title) {
-    const outcome = run.orbActivity.state();
-    const done = Array.from(run.body.querySelectorAll<HTMLElement>(".chip:not(.prep):not(.note)"));
-    const ended = outcome === "failed" || outcome === "stopped" ? outcome : "completed";
-    const only = done.length === 1 && ended === "completed" ? done[0] : null;
-    setActionIcon(run.actIcon, only ? (only.dataset.kind as IconKind) : "many");
-    clearTimeout(run.titleTimer);
+  const failed = done.filter(chip => chip.classList.contains("error")).length;
+  const skillChip = ended === "completed" ? done.find(chip => chip.dataset.skill === "saved" || chip.dataset.skill === "used") ?? done.find(chip => chip.dataset.skill === "unused") : undefined;
+  const head = hasResumeReceipt && done.length === 0 && ended === "completed" ? "恢复记录"
+    : skillChip?.dataset.past ? skillChip.dataset.past
+    : only?.dataset.past ? only.dataset.past
+    : finishedRunTitle(ended === "completed" ? done.length - failed : done.length, ended, failed);
+  run.receipt = { head, total: spokenDuration(run.start, endedAt), steps: done.length, failed, ended };
 
-    const failed = done.filter(chip => chip.classList.contains("error")).length;
-    const skillChip = ended === "completed" ? done.find(chip => chip.dataset.skill === "saved" || chip.dataset.skill === "used") ?? done.find(chip => chip.dataset.skill === "unused") : undefined;
-    const head = hasResumeReceipt && done.length === 0 && ended === "completed" ? "恢复记录"
-      : skillChip?.dataset.past ? skillChip.dataset.past
-      : only?.dataset.past ? only.dataset.past
-      : finishedRunTitle(ended === "completed" ? done.length - failed : done.length, ended, failed);
-    run.receipt = { head, total: spokenDuration(run.start, endedAt), steps: done.length, failed, ended };
+  if (Number.isFinite(endedAt)) run.root.dataset.endedAt = String(endedAt);
 
-    if (Number.isFinite(endedAt)) run.root.dataset.endedAt = String(endedAt);
-
-    if (hasResumeReceipt && done.length === 0 && ended === "completed") setRunTitle(run, head, true);
-    else if (skillChip || only?.dataset.past) setRunTitle(run, head, true);
-    else {
-      const names = ended === "failed" ? [] : done.filter(chip => !chip.classList.contains("error")).map(chip => chip.dataset.short ?? "").filter(Boolean);
-      paintReceipt(title, head, names, ended === "completed" && failed ? ` · ${failed} 次没做成` : "");
-    }
+  if (hasResumeReceipt && done.length === 0 && ended === "completed" || skillChip || only?.dataset.past) setRunTitle(run, head, true);
+  else {
+    const names = ended === "failed" ? [] : done.filter(chip => !chip.classList.contains("error")).map(chip => chip.dataset.short ?? "").filter(Boolean);
+    paintReceipt(run.titleEl, head, names, ended === "completed" && failed ? ` · ${failed} 次没做成` : "");
   }
 
   run.timeEl.textContent = "";
@@ -3837,8 +3771,6 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
 
   const kind: IconKind = prep ? "read" : actionKind(ev.name, ev.params);
 
-  run.lastToolName = ev.name;
-
   if (orbStateRuns(run.orbActivity.state(panelActivity.userHasPage))) {
     setRunTitle(run, `正在：${actionCardLabel(ev.name, ev.params)}`, false, kind);
   }
@@ -3856,13 +3788,10 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
 
   if (!isApplyingHistory()) chip.classList.add("running");
   const dot = document.createElement("span");
-  dot.className = `chip-dot ${chipState(false, false)}`;
+  dot.className = "chip-dot running";
   const iconBox = document.createElement("span");
   iconBox.className = "chip-icon";
   setActionIcon(iconBox, kind);
-  const chipOrb = createOrb("solving", ORB_BOX_CHIP);
-
-  if (!isApplyingHistory()) chipOrb.setRunning(true);
   const label = document.createElement("span");
   label.className = "chip-label";
   paintAction(label, actionCardLabel(ev.name, ev.params));
@@ -3885,7 +3814,6 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
   const entry: ToolChipEntry = {
     chip,
     dot,
-    orb: chipOrb,
     dur,
     start: eventTime(),
     name: ev.name,
@@ -3923,16 +3851,14 @@ function onToolEnd(ev: { toolCallId: string; isError: boolean; pageTitle?: strin
   toolChips.delete(ev.toolCallId);
 
   if (run && run === currentRun && !toolChips.size && orbStateRuns(run.orbActivity.state(panelActivity.userHasPage))) {
-    run.lastToolName = null;
     setRunTitle(run, THINKING_TITLE, false, "think");
     openThink(run, eventTime());
   }
 
   if (!entry) return;
   const failed = ev.isError && !ev.repeatRefused && !ev.heldReason;
-  entry.dot.className = `chip-dot ${chipState(true, failed)}`;
+  entry.dot.className = `chip-dot ${failed ? "error" : "done"}`;
   entry.chip.classList.remove("running");
-  entry.orb.setRunning(false);
 
   if (!isApplyingHistory()) {
     entry.dot.classList.add("settling");
@@ -4149,8 +4075,6 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       }
 
       break;
-    case "thinking_delta":
-      break;
     case "tool_start":
       if (leadDeliveryMode === "explicit") {
         if (!leadToolUsed && leadAnswer?.text.trim()) keepOpeningLine(leadAnswer.el, leadAnswer.text);
@@ -4295,9 +4219,6 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
     case 'user_delivery_stream':
       handleUserDeliveryStream(ev.stream);
       break;
-
-    case "turn_start":
-      break;
     case "notice":
       if (ev.aside) {
         if (currentRun) {
@@ -4354,7 +4275,7 @@ function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeli
 
   if (s.phase === "streaming") adoptLeadAnswer(s.id, s.kind, s.runId);
   const bubble = deliveredBubbles.get(s.id);
-  const state = bubble ? { official: bubble.dataset.streaming === undefined, streaming: bubble.dataset.streaming === 'true', cancelled: bubble.dataset.streaming === 'cancelled' } : undefined;
+  const state = bubble ? { streaming: bubble.dataset.streaming === 'true', cancelled: bubble.dataset.streaming === 'cancelled' } : undefined;
   const plan = deliveryPresentation({ kind: 'stream', phase: s.phase }, state);
 
   if (plan === 'ignore' || plan === 'status') return;
@@ -4367,7 +4288,6 @@ function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeli
 
   target.dataset.streaming = 'true';
   revealText(target, s.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
-  placeStartAcknowledgement(target, s.kind);
   scrollToEnd();
 }
 
@@ -4376,10 +4296,9 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
 
   if (ev.receipt.conversationId === selectedConversationId && ev.receipt.action === "abort") {
     if (ev.receipt.status === "accepted" || ev.receipt.status === "applied") {
-      taskBar.noteStopAccepted();
       materialsTray?.clearPending(selectedConversationId);
     }
-    else if (ev.receipt.status === "rejected" || ev.receipt.status === "failed") taskBar.noteControlResult("stop", false, ev.receipt.message);
+    else if (ev.receipt.status === "rejected" || ev.receipt.status === "failed") taskBar.noteStopFailed(ev.receipt.message);
   }
 
   resumeEntry.noteReceipt(ev.receipt);
@@ -4389,13 +4308,7 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
   const previous = receiptMessages.get(key);
   const copy = receiptCopy(ev.receipt, selectedConversationId);
 
-  if (isForkDecisionSuppressed(ev.receipt)) {
-    previous?.remove();
-    receiptMessages.delete(key);
-    return;
-  }
-
-  if (copy.collapsed) {
+  if (isForkDecisionSuppressed(ev.receipt) || copy.collapsed) {
     previous?.remove();
     receiptMessages.delete(key);
     return;
@@ -4417,16 +4330,6 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
 
   if (restoreFocus) receipt.querySelector<HTMLElement>('summary,button')?.focus({ preventScroll: true });
   scrollToEnd();
-}
-
-const DELIVERY_STATUS_RANK: Record<string, number> = {
-  composed: 0,
-  speaking: 1,
-  played: 2,
-};
-
-function placeStartAcknowledgement(bubble: HTMLElement, kind: string): void {
-  if (kind === "ack" && currentRun) messagesEl.insertBefore(bubble, currentRun.root);
 }
 
 function handleUserDelivery(delivery: UserDelivery): void {
@@ -4465,7 +4368,6 @@ function handleUserDelivery(delivery: UserDelivery): void {
       summary: answerSpeech(delivery.text).trim().slice(0, 160),
       remaining: facts ? facts.remaining.map((item) => item.description) : previous?.remaining ?? [],
       unknown: facts ? facts.remaining.some((item) => item.status === "unknown") : previous?.unknown ?? false,
-      speechFailed: previous?.speechFailed ?? false,
     });
     renderTaskStrip();
   }
@@ -4474,19 +4376,13 @@ function handleUserDelivery(delivery: UserDelivery): void {
   const existing = deliveredBubbles.get(delivery.id);
 
   const existingState = existing
-    ? { official: existing.dataset.streaming === undefined, streaming: existing.dataset.streaming === 'true', cancelled: existing.dataset.streaming === 'cancelled' }
+    ? { streaming: existing.dataset.streaming === 'true', cancelled: existing.dataset.streaming === 'cancelled' }
     : undefined;
 
   const plan = deliveryPresentation({ kind: 'delivery' }, existingState);
 
   if (plan === 'status') {
     bindHistorySeq(existing!);
-    const oldStatus = existing!.dataset.deliveryStatus ?? "";
-    const oldRank = DELIVERY_STATUS_RANK[oldStatus] ?? -1;
-    const newRank = DELIVERY_STATUS_RANK[delivery.status] ?? -1;
-
-    if (newRank > oldRank) existing!.dataset.deliveryStatus = delivery.status;
-
     return;
   }
 
@@ -4497,8 +4393,6 @@ function handleUserDelivery(delivery: UserDelivery): void {
     revealText(answer, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
       after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(answer, delivery); attachDeliverySources(answer, delivery); } } });
     existing!.dataset.deliveryKind = delivery.kind;
-    placeStartAcknowledgement(existing!, delivery.kind);
-    existing!.dataset.deliveryStatus = delivery.status;
     voiceUI.deliver?.(delivery);
 
     noteRunAnswer(delivery, answer);
@@ -4515,9 +4409,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
     after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(bubble, delivery); attachDeliverySources(bubble, delivery); } } });
   bubble.dataset.deliveryId = delivery.id;
   bubble.dataset.deliveryKind = delivery.kind;
-  bubble.dataset.deliveryStatus = delivery.status;
   deliveredBubbles.set(delivery.id, bubble);
-  placeStartAcknowledgement(bubble, delivery.kind);
 
   noteRunAnswer(delivery, bubble);
   scrollToEnd();
@@ -4766,32 +4658,11 @@ dictationUI = mountDictation({
   scrollToEnd: () => scrollToEnd(true),
 });
 
-void chrome.storage.local.get(STEP_VOICE_STORAGE_KEY).then((stored) => {
-  const voice = stored[STEP_VOICE_STORAGE_KEY];
-  voiceUI.setVoice(isStepVoice(voice) ? voice : DEFAULT_STEP_VOICE);
-});
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local" || !(STEP_VOICE_STORAGE_KEY in changes)) return;
-  const voice = changes[STEP_VOICE_STORAGE_KEY].newValue;
-  voiceUI.setVoice(isStepVoice(voice) ? voice : DEFAULT_STEP_VOICE);
-});
-
-void chrome.storage.local.get(VOICE_PERSONA_STORAGE_KEY).then((stored) => voiceUI.setPersona(parseVoicePersona(stored[VOICE_PERSONA_STORAGE_KEY])));
-
-void chrome.storage.local.get(INPROC_VOICE_MODEL_KEY).then((stored) => voiceUI.setVoiceModel(stored[INPROC_VOICE_MODEL_KEY]));
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && INPROC_VOICE_MODEL_KEY in changes) voiceUI.setVoiceModel(changes[INPROC_VOICE_MODEL_KEY].newValue);
-});
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && VOICE_PERSONA_STORAGE_KEY in changes) voiceUI.setPersona(parseVoicePersona(changes[VOICE_PERSONA_STORAGE_KEY].newValue));
-});
+watchLocal(STEP_VOICE_STORAGE_KEY, (voice) => voiceUI.setVoice(isStepVoice(voice) ? voice : DEFAULT_STEP_VOICE));
+watchLocal(VOICE_PERSONA_STORAGE_KEY, (persona) => voiceUI.setPersona(parseVoicePersona(persona)));
+watchLocal(INPROC_VOICE_MODEL_KEY, (model) => voiceUI.setVoiceModel(model));
 
 const diagnosticRecord = composerEl.querySelector<HTMLElement>('.voice-record');
-
-if (diagnosticRecord) diagnosticRecord.hidden = true;
 
 const voiceDiagnosticsEntry = document.querySelector<HTMLElement>('#voice-diagnostics-open');
 
@@ -4804,15 +4675,8 @@ function showVoiceDiagnosticsEntry(on: boolean): void {
 
 showVoiceDiagnosticsEntry(false);
 const showVoiceChat = (on: boolean) => app.classList.toggle('voice-chat-on', on);
-void chrome.storage.local.get([VOICE_DIAGNOSTICS_KEY, VOICE_CHAT_LAB_KEY]).then(stored => {
-  showVoiceDiagnosticsEntry(isVoiceDiagnosticsOn(stored[VOICE_DIAGNOSTICS_KEY]));
-  showVoiceChat(isLabOn(stored[VOICE_CHAT_LAB_KEY]));
-});
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local') return;
-  if (VOICE_DIAGNOSTICS_KEY in changes) showVoiceDiagnosticsEntry(isVoiceDiagnosticsOn(changes[VOICE_DIAGNOSTICS_KEY]!.newValue));
-  if (VOICE_CHAT_LAB_KEY in changes) showVoiceChat(isLabOn(changes[VOICE_CHAT_LAB_KEY]!.newValue));
-});
+watchLocal(VOICE_DIAGNOSTICS_KEY, value => showVoiceDiagnosticsEntry(isVoiceDiagnosticsOn(value)));
+watchLocal(VOICE_CHAT_LAB_KEY, value => showVoiceChat(isLabOn(value)));
 
 attachBtn.addEventListener('click', () => {
   const mode = document.querySelector<HTMLSelectElement>('#marginalia-mode')!.value;
@@ -4942,10 +4806,6 @@ function handleServerMessage(raw: string): void {
       keyTests.get(msg.requestId)?.(msg);
       keyTests.delete(msg.requestId);
       break;
-    case "hello_error":
-      addMsg("msg error", msg.error);
-      setStatus("off", "未连接");
-      break;
     case "status":
       setSessionState(msg.sessionId ?? LEAD_SESSION_ID, msg.state);
 
@@ -4967,7 +4827,7 @@ function handleServerMessage(raw: string): void {
       if (msg.view.conversationId === selectedConversationId) taskBar.updateView(msg.view);
       break;
     case "team_status":
-      if (msg.team === null) { setTeamView(null); break; }
+      if (msg.team === null) { applyTeamRun(emptyTeamRun()); break; }
       noteRunStarted(conversations.get(selectedConversationId)?.runId);
       applyTeamStatus(msg.team, msg.runId);
       break;
@@ -5164,11 +5024,11 @@ function handleBgMessage(envelope: BgToPanel): void {
   } else if (envelope.state === "connecting") {
     setStatus("retry", "连接中…");
   } else {
-    if (shouldFinishRunOnDisconnect(panelLive(sessionRun.values(), teamView).userHasPage)) {
+    if (!panelLive(sessionRun.values(), teamView).userHasPage) {
       closeBlocks();
       finishRun();
       sessionRun.clear();
-      setTeamView(null);
+      applyTeamRun(emptyTeamRun());
     }
 
     creation = { phase: "idle" };
@@ -5285,23 +5145,10 @@ function removeRenderedMessage(el: HTMLElement): void {
   const wasLatest = el.classList.contains("answer-latest");
 
   if (el.matches(".msg.user")) {
-    const prev = el.previousElementSibling;
     const seq = Number(el.dataset.seq);
-
-    if (Number.isSafeInteger(seq) && seq > 0) {
-      clearTimeout(pendingRedelivers.get(seq)?.timer);
-      pendingRedelivers.delete(seq);
-      removeUserBubble(seq, el);
-    } else {
-      const chips = el.nextElementSibling;
-      if (chips instanceof HTMLElement && chips.matches(".ctx-chips")) chips.remove();
-      el.remove();
-    }
-
-    if (prev instanceof HTMLElement && prev.matches(".chapter-divider")) {
-      const next = prev.nextElementSibling;
-      if (!next || next.matches(".chapter-divider") || next.id === "resume-entry-root") prev.remove();
-    }
+    clearTimeout(pendingRedelivers.get(seq)?.timer);
+    pendingRedelivers.delete(seq);
+    removeUserBubble(seq, el);
   } else {
     if (el.dataset.deliveryId) deliveredBubbles.delete(el.dataset.deliveryId);
     if (el === currentAssistant) {
@@ -5371,7 +5218,7 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   inputEl.value = "";
   autoResize();
   pendingAsk = null;
-  if (askCiteEl) askCiteEl.hidden = true;
+  askCiteEl.hidden = true;
   attachments.resetAll(selectedConversationId);
   tabMentions.clear();
   restoringDraft = false;
@@ -5767,7 +5614,6 @@ materialsTray = new MaterialsTray({
   selection: () => pendingAsk,
   mentions: () => tabMentions.items(),
   attachments: () => attachments.snapshot(selectedConversationId),
-  onAdd: () => attachBtn.click(),
   onMention: () => {
     const start = inputEl.selectionStart ?? inputEl.value.length;
     const end = inputEl.selectionEnd ?? start;
@@ -5781,27 +5627,15 @@ materialsTray = new MaterialsTray({
 });
 materialsTray.sync();
 
-function resolveTabPage(tabId: number): Promise<{ title?: string; url?: string } | null> {
-  if (typeof chrome === "undefined" || !chrome.tabs?.get) return Promise.resolve(null);
+async function resolveTabPage(tabId: number): Promise<{ title?: string; url?: string } | null> {
+  try {
+    const { title, url } = await chrome.tabs.get(tabId);
 
-  return new Promise((resolve) => {
-    try {
-      chrome.tabs.get(tabId, (tab) => {
-        if (chrome.runtime.lastError || !tab) { resolve(null);
-
- return; }
-
-        resolve({ title: tab.title, url: tab.url });
-      });
-    } catch {
-      resolve(null);
-    }
-  });
+    return { title, url };
+  } catch { return null; }
 }
 
 function activeTabId(): Promise<number | null> {
-  if (typeof chrome === "undefined" || !chrome.tabs?.query) return Promise.resolve(null);
-
   return activeTargetTab({ lastFocused: true })
     .then((tab) => tab ?? chrome.tabs.query({ active: true }).then(([fallback]) => fallback).catch(() => undefined))
     .then((tab) => tab?.id ?? null)
@@ -5856,10 +5690,8 @@ function removeDraftMaterials(items: TrayRemoval[]): () => void {
 function applyPendingAsk(ask: PendingAsk): void {
   pendingAsk = ask;
 
-  if (!askCiteEl || !askCiteHost || !askCiteText) return;
   askCiteHost.textContent = hostOf(ask.url);
-  askCiteEl.classList.toggle("feed-token", !!ask.element);
-  askCiteText.textContent = ask.element && ask.element.kind !== "selection" ? `${ask.element.kind === "table" ? "📊" : ask.element.kind === "code" ? "⌘" : "▣"} ${ask.element.title}` : ask.text || ask.title;
+  askCiteText.textContent = ask.text || ask.title;
   askCiteText.title = ask.text;
   askCiteEl.hidden = false;
 
@@ -5875,17 +5707,15 @@ function applyPendingAsk(ask: PendingAsk): void {
 
 function clearPendingAsk(): void {
   pendingAsk = null;
-  askCiteEl?.classList.remove("feed-token");
+  askCiteEl.hidden = true;
 
-  if (askCiteEl) askCiteEl.hidden = true;
-
-  if (askCiteText) askCiteText.textContent = "";
+  askCiteText.textContent = "";
   void chrome.storage?.session?.remove(ASK_STORE);
   saveDraft();
   materialsTray?.sync();
 }
 
-askCiteClose?.addEventListener("click", () => clearPendingAsk());
+askCiteClose.addEventListener("click", () => clearPendingAsk());
 
 let sendFailNotifiedFor: string | null = null;
 
@@ -6109,15 +5939,7 @@ function applySendShortcut(next: SendShortcut): void {
   }
 }
 
-void chrome.storage.local.get(SEND_SHORTCUT_KEY).then((stored) => {
-  applySendShortcut(parseSendShortcut(stored[SEND_SHORTCUT_KEY]));
-}, () => undefined);
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && SEND_SHORTCUT_KEY in changes) {
-    applySendShortcut(parseSendShortcut(changes[SEND_SHORTCUT_KEY]?.newValue));
-  }
-});
+watchLocal(SEND_SHORTCUT_KEY, (value) => applySendShortcut(parseSendShortcut(value)));
 
 inputEl.addEventListener("keydown", (e) => {
   if (tabMentions.handleKeydown(e)) return;
@@ -6145,14 +5967,6 @@ takeoverBtn.onclick = () => {
 };
 
 const marginalia = createMarginalia(document.querySelector<HTMLSelectElement>("#marginalia-mode")!, document.getElementById("marginalia-rail")!);
-
-installDropzone(document.getElementById("composer")!, (source, tabId) => {
-  applyPendingAsk({ text: source.text, tabId, title: source.title, url: source.url, element: source });
-  const template = source.kind === "table" ? "请分析此表格，说明关键指标及其依据。" : source.kind === "code" ? "请解释这段代码，并指出值得注意的问题。" : source.kind === "selection" ? "请解释这段内容，并说明依据。" : "请总结这张卡片，并说明重要信息的依据。";
-  inputEl.value = inputEl.value.trim() ? `${inputEl.value}\n${template}` : template;
-  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-  inputEl.focus({ preventScroll: true });
-}, () => ({ ready: currentDraftReady && hasConversation(), scope: selectedConversationId, revision: draftRevision }));
 
 armBootDecisionTimeout();
 

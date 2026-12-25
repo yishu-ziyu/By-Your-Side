@@ -94,7 +94,7 @@ function clickPointInPage(this: unknown, target: string | null): [number, number
   return hit && (hit === el || el.contains(hit)) ? [Math.round(x), Math.round(y)] : null;
 }
 
-async function grade(run: PageRun, value: string, beforeLen: number, beforeHash: number, sameRequest?: boolean): Promise<TypingGrade | null> {
+export async function grade(run: PageRun, value: string, beforeLen: number, beforeHash: number, sameRequest?: boolean): Promise<TypingGrade | null> {
   let last: TypingGrade | null | undefined;
 
   for (let i = 0; i < READS; i++) {
@@ -108,7 +108,7 @@ async function grade(run: PageRun, value: string, beforeLen: number, beforeHash:
   return last ?? null;
 }
 
-const written = (g: TypingGrade | null) => g === "exact" || g === "equivalent" || g === "transformed";
+export const written = (g: TypingGrade | null) => g === "exact" || g === "equivalent" || g === "transformed";
 
 function editorStillSelected(this: unknown, target: string | null): boolean {
   let el = this instanceof Element ? this : target ? window.__sideagent?.dom?.resolve(target) : null;
@@ -165,17 +165,17 @@ function repairParagraphsInPage(this: unknown, target: string | null, value: str
   return 'unsupported';
 }
 
+async function insertValue(tabId: number, value: string, guard?: Guard): Promise<void> {
+  if (value) await sendCommand(tabId, "Input.insertText", { text: value }, guard);
+  else for (const type of ["rawKeyDown", "keyUp"]) await sendCommand(tabId, "Input.dispatchKeyEvent", { type, key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 }, guard);
+}
+
 async function typeOnce(tabId: number, run: PageRun, value: string, guard?: Guard): Promise<{ grade: TypingGrade | null; beforeLen: number; beforeHash: number; editor?: true } | "skip"> {
   const prepared = await run(prepareInPage, [value]);
 
   if (!prepared) return "skip";
   await guard?.();
-
-  if (value) await sendCommand(tabId, "Input.insertText", { text: value }, guard);
-  else {
-    await sendCommand(tabId, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 }, guard);
-    await sendCommand(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 }, guard);
-  }
+  await insertValue(tabId, value, guard);
   guard?.noteEffect?.();
 
   return { grade: await grade(run, value, prepared.beforeLen, prepared.beforeHash, prepared.sameRequest), beforeLen: prepared.beforeLen, beforeHash: prepared.beforeHash, editor: prepared.editor };
@@ -283,20 +283,12 @@ export async function replaceInField(tabId: number, run: PageRun, part: string, 
 
   if (selected.editor && value.includes("\n")) return "在编辑器里只改一部分时，新内容不能换行。没有改动。";
   await guard?.();
-
-  if (value) await sendCommand(tabId, "Input.insertText", { text: value }, guard);
-  else for (const type of ["rawKeyDown", "keyUp"]) await sendCommand(tabId, "Input.dispatchKeyEvent", { type, key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 }, guard);
+  await insertValue(tabId, value, guard);
   guard?.noteEffect?.();
   await new Promise(resolve => setTimeout(resolve, 2 * READ_GAP_MS));
 
   return null;
 }
-
-export async function regrade(run: PageRun, value: string, before: { beforeLen: number; beforeHash: number }): Promise<TypingGrade | null> {
-  return await grade(run, value, before.beforeLen, before.beforeHash);
-}
-
-export { written as typingWritten };
 
 export function submitProbeInPage(this: unknown, target: string | null): { refused: string } | { labels: string[] } {
   const el = this instanceof Element ? this : target ? window.__sideagent?.dom?.resolve(target) : null;

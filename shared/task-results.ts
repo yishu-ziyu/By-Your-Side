@@ -47,7 +47,6 @@ const NO_REPEAT_HARM_WRITES: ReadonlySet<string> = new Set([
   'tab_ownership', 'worker_tabs', 'navigate', 'open_tab', 'switch_tab', 'close_tab',
   'scroll', 'hover', 'mark', 'clear_marks', 'page_skim', 'page_transform', 'ask_user_to_point',
   'arm_event', 'wait_event', 'disarm_event', 'accept_dialog', 'dismiss_dialog',
-  'release_held_inputs',
 ]);
 
 function commitsHarm(name:string, params?:Parameters<typeof classifyToolEffect>[1]):boolean {
@@ -210,9 +209,8 @@ export function selectResultBinding(items: readonly TaskResultItem[], tool: stri
 }
 
 const RESULT_ACTION_LABELS: Record<string, string> = {
-  click: "点击", double_click: "双击", drag: "拖动", upload_file: "上传文件", cdp: "CDP 调用", hover: "悬停", fill: "填写", page_operation: "修改字段", page_translation: "翻译网页", type_text: "输入文字",
-  press_key: "按键", wheel: "滚轮", mouse_down: "按下鼠标", mouse_up: "松开鼠标", key_down: "按下键", key_up: "松开键",
-  release_held_inputs: "松开按住输入", paste: "粘贴", html5_drag: "HTML5 拖放", select_option: "选择选项",
+  click: "点击", double_click: "双击", upload_file: "上传文件", cdp: "CDP 调用", hover: "悬停", fill: "填写", page_operation: "修改字段", page_translation: "翻译网页", type_text: "输入文字",
+  press_key: "按键", select_option: "选择选项",
   navigate: "打开页面", open_tab: "打开标签页", switch_tab: "切换标签页",
   close_tab: "关闭标签页", scroll: "滚动页面", mark: "标注页面", clear_marks: "清除标注", page_skim: "原页标重点", page_transform: "整理页面",
   js: "执行页面脚本", tab_ownership: "调整页面归属", worker_tabs: "调整页面归属", share_tab: "设置协作页面",
@@ -242,7 +240,6 @@ export function deriveResultDescription(name: string, params: Record<string, unk
       break;
     case "click":
     case "double_click":
-    case "drag":
     case "hover":
     case "mark":
       if (name === "mark" && Array.isArray(p.text) && p.text.length) { text = `${action}「${shortText(p.text.join("、"), 40)}」`; break; }

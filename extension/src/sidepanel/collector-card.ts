@@ -3,10 +3,6 @@ import { TabCollectorController, type CollectedRow, type CollectorSession } from
 
 export interface CollectorCardHandle {
   open: () => void;
-  close: () => void;
-  isOpen: () => boolean;
-  startCollecting: (fields?: string[]) => void;
-  captureTab: (tabId: number, url: string) => Promise<boolean>;
 }
 
 interface CollectorCardOptions {
@@ -181,11 +177,9 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
       return;
     }
     controller.start(defaultFields(fieldsInput.value));
-    if (typeof chrome !== "undefined" && chrome.tabs?.query) {
-      void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-        if (tab?.id && tab.url) void controller.onTabVisited(tab.id, tab.url);
-      }).catch(() => {});
-    }
+    void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+      if (tab?.id && tab.url) void controller.onTabVisited(tab.id, tab.url);
+    }).catch(() => {});
   });
 
   sendBtn.addEventListener("click", () => {
@@ -201,26 +195,16 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
     root.hidden = true;
   });
 
-  if (typeof chrome !== "undefined" && chrome.tabs) {
-    chrome.tabs.onActivated?.addListener((info) => {
-      void captureActive(info.tabId);
-    });
-    chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
-      if (changeInfo.status === "complete") void captureActive(tabId);
-    });
-  }
+  chrome.tabs.onActivated?.addListener((info) => {
+    void captureActive(info.tabId);
+  });
+  chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+    if (changeInfo.status === "complete") void captureActive(tabId);
+  });
 
   render(controller.snapshot);
 
   return {
     open: () => { root.hidden = false; },
-    close: () => { controller.stop(); root.hidden = true; },
-    isOpen: () => !root.hidden,
-    startCollecting: (fields) => {
-      root.hidden = false;
-      if (fields?.length) fieldsInput.value = fields.join(", ");
-      controller.start(defaultFields(fieldsInput.value));
-    },
-    captureTab: (tabId, url) => controller.onTabVisited(tabId, url),
   };
 }

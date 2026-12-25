@@ -8,14 +8,6 @@ const FITTS_MAX_MS = 480;
 
 export const PARK_AFTER_MS = 1200;
 
-function fittsMs(dist: number, width = 44): number {
-  const d = Math.max(0, dist);
-  const w = Math.max(1, width);
-  const id = Math.log2(d / w + 1);
-
-  return Math.max(FITTS_MIN_MS, Math.min(FITTS_MAX_MS, 90 + 160 * id));
-}
-
 export function restOnRight(index: number): boolean {
   return (index < 0 ? 0 : index) % 2 === 1;
 }
@@ -58,7 +50,9 @@ export function pointOnArc(from: CursorPt, to: CursorPt, t: number): CursorPt {
 }
 
 export function flightMs(from: CursorPt, to: CursorPt): number {
-  return fittsMs(Math.hypot(to.x - from.x, to.y - from.y));
+  const id = Math.log2(Math.hypot(to.x - from.x, to.y - from.y) / 44 + 1);
+
+  return Math.max(FITTS_MIN_MS, Math.min(FITTS_MAX_MS, 90 + 160 * id));
 }
 
 interface Spring {

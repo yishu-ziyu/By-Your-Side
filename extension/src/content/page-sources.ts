@@ -40,17 +40,14 @@ function sourceText(element: HTMLElement): string {
   return normalizeSourceText(pieces.join(' '));
 }
 
-function elementText(element: HTMLElement, kind: PageElementSource['kind']): string {
-  if (!sourceText(element)) return '';
-
-  const text = kind === 'table' ? Array.from(element.querySelectorAll('tr')).filter(row => row.closest('table') === element)
-    .map(row => Array.from(row.querySelectorAll<HTMLElement>('th,td')).filter(cell => cell.closest('tr') === row).map(cell => sourceText(cell)).join(' | ')).join('\n') : sourceText(element);
+function elementText(element: HTMLElement): string {
+  const text = sourceText(element);
 
   return text.length <= 8000 ? text : '';
 }
 
-export function registerSource(element: HTMLElement, kind: PageElementSource['kind'] = 'section'): PageElementSource | null {
-  const text = elementText(element, kind);
+export function registerSource(element: HTMLElement): PageElementSource | null {
+  const text = elementText(element);
 
   if (!text) return null;
   let id = ids.get(element);
@@ -65,7 +62,7 @@ export function registerSource(element: HTMLElement, kind: PageElementSource['ki
     if (targets.size > 1000) targets.delete(targets.keys().next().value!);
   }
 
-  return { document: documentToken, id, url: location.href, title: (element.getAttribute('aria-label') ?? element.querySelector('caption,h1,h2,h3')?.textContent ?? document.title).trim().slice(0, 160), text, kind };
+  return { document: documentToken, id, url: location.href, title: (element.getAttribute('aria-label') ?? element.querySelector('caption,h1,h2,h3')?.textContent ?? document.title).trim().slice(0, 160), text, kind: 'section' };
 }
 
 export function resolveSource(source: PageElementSource): HTMLElement | null {
@@ -81,7 +78,7 @@ export function resolveSource(source: PageElementSource): HTMLElement | null {
 
   const element = targets.get(source.id);
 
-  return element?.isConnected && elementText(element, source.kind) === source.text ? element : null;
+  return element?.isConnected && elementText(element) === source.text ? element : null;
 }
 
 export const sourceBox = (source: PageElementSource, element: HTMLElement): Range | HTMLElement => (source.kind === 'selection' ? selections.get(source.id) : undefined) ?? element;
@@ -161,20 +158,6 @@ const foldPhrase = (text: string) => text.normalize('NFKC').toLowerCase().replac
 const MAX_PHRASE_PAGE_CHARS = 1_000_000;
 
 type FoldedSpan = { node: Text; start: number; end: number };
-
-function spanAt(spans: FoldedSpan[], target: number): FoldedSpan {
-  let lo = 0;
-  let hi = spans.length - 1;
-
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-
-    if (spans[mid]!.end <= target) lo = mid + 1;
-    else hi = mid;
-  }
-
-  return spans[lo]!;
-}
 
 function codePointBoundaries(data: string): number[] {
   const out = [0];
@@ -302,8 +285,8 @@ export function findPhraseSource(query: string, before: string, near: string): P
   const best = selectDisambiguatedPhrase(candidates, needle.length, hasProvidedContext);
 
   if (best === null) return null;
-  const from = spanAt(spans, best);
-  const to = spanAt(spans, best + needle.length - 1);
+  const from = spans[spanIndexAt(spans, best)]!;
+  const to = spans[spanIndexAt(spans, best + needle.length - 1)]!;
   const range = document.createRange();
   range.setStart(from.node, rawStartForFolded(from.node.data, best - from.start));
   range.setEnd(to.node, rawEndForFolded(to.node.data, best + needle.length - to.start));

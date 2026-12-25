@@ -5,7 +5,6 @@ import {
   applyTabBinding,
   bindExclusiveResource,
   mayAccessResource,
-  mayClaimReplacementTab,
   parseExecutionKey,
   resourceForTab,
   sessionsForTab,
@@ -43,7 +42,6 @@ let visibleConversationId = DEFAULT_CONVERSATION_ID;
 const visibleConversationByWindow = new Map<number, string>();
 
 export class TabAccessDeniedError extends Error {
-  readonly code = "TAB_ACCESS_DENIED" as const;
   readonly executionFact = "not_executed" as const;
 
   constructor(message: string) {
@@ -52,10 +50,7 @@ export class TabAccessDeniedError extends Error {
   }
 }
 
-export function isTabAccessDeniedError(error: unknown): error is TabAccessDeniedError {
-  return error instanceof TabAccessDeniedError
-    || (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "TAB_ACCESS_DENIED");
-}
+export const isTabAccessDeniedError = (error: unknown): error is TabAccessDeniedError => error instanceof TabAccessDeniedError;
 
 function mutateState<T>(fn: () => Promise<T>): Promise<T> {
   const result = mutationTail.then(fn, fn);
@@ -192,7 +187,7 @@ function inferredResource(map: TabBindingMap, tabId: number): TabResource | unde
   return { tabId, conversationId, mode: keys.length > 1 ? "shared" : "exclusive", collaborators: keys };
 }
 
-async function effectiveResource(tabId: number): Promise<TabResource | undefined> {
+export async function getTabResource(tabId: number): Promise<TabResource | undefined> {
   return resourceForTab(await loadResources(), tabId) ?? inferredResource(await loadMap(), tabId);
 }
 
@@ -232,8 +227,6 @@ export async function claimGlobalTab(tabId: number, key: string, expectedConvers
 }
 
 export async function getWorkingTabMap(): Promise<TabBindingMap> { return { ...(await loadMap()) }; }
-
-export async function getTabResource(tabId: number): Promise<TabResource | undefined> { return effectiveResource(tabId); }
 
 export async function findSessionsForTab(tabId: number): Promise<string[]> { return sessionsForTab(await loadMap(), tabId); }
 
@@ -304,9 +297,7 @@ async function applyConversationGroup(tabId: number, conversationId: string): Pr
   if (typeof tabsApi.group !== "function" || !chrome.tabGroups?.update) return;
 
   try {
-    let groupId = groupByConversation.get(conversationId);
-
-    if (groupId == null) groupId = await findConversationGroupId(conversationId, tabId);
+    let groupId = await findConversationGroupId(conversationId, tabId);
 
     try {
       if (groupId != null) {
@@ -329,7 +320,7 @@ export async function resolveTabForRead(tabId: number | undefined, key: string):
   if (isLeadSession(parseExecutionKey(key).sessionId) || tabId == null) return resolveReadableTab(tabId, key);
   const normalized = keyOf(key);
   assertTabNotTransferring(tabId, normalized);
-  assertResourceAccess(await effectiveResource(tabId), normalized);
+  assertResourceAccess(await getTabResource(tabId), normalized);
 
   return chrome.tabs.get(tabId);
 }
@@ -376,7 +367,7 @@ export async function guardToolAccess(name: string, key: string, explicitTabId?:
 
   if (tabId == null) return;
   assertTabNotTransferring(tabId, normalized);
-  const resource = await effectiveResource(tabId);
+  const resource = await getTabResource(tabId);
   assertResourceAccess(resource, normalized);
 }
 
@@ -386,7 +377,7 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
 
   if (preferredTabId != null) {
     assertTabNotTransferring(preferredTabId, normalized);
-    const resource = await effectiveResource(preferredTabId);
+    const resource = await getTabResource(preferredTabId);
     assertResourceAccess(resource, normalized);
 
     if (blocked && await getWorkingTabId(normalized) !== preferredTabId) throw new Error(CLAIM_BLOCKED_ERROR);
@@ -401,7 +392,7 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
 
   if (claimed != null) {
     try {
-      const resource = await effectiveResource(claimed);
+      const resource = await getTabResource(claimed);
       assertResourceAccess(resource, normalized);
 
       return await chrome.tabs.get(claimed);
@@ -411,12 +402,12 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
     }
   }
 
-  if (!mayClaimReplacementTab({ blocked, boundMissing: true })) throw new Error(CLAIM_BLOCKED_ERROR);
+  if (blocked) throw new Error(CLAIM_BLOCKED_ERROR);
 
   const [active] = await activeTargetTabs();
 
   if (active?.id == null) throw new Error("没有可用的活动标签页，请使用 open_tab 新建页面");
-  const activeResource = await effectiveResource(active.id);
+  const activeResource = await getTabResource(active.id);
 
   if (activeResource && !mayAccessResource(activeResource, normalized)) {
     try { assertResourceAccess(activeResource, normalized); }
