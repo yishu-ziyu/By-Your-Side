@@ -163,8 +163,8 @@ export async function evaluateJs(
   const { contextId, secrets } = await readContext(tabId);
   const objectGroup = `sideagent-read-${crypto.randomUUID()}`;
   try {
-    const result = await sendCommand<CdpEvalResult>(tabId, "Runtime.evaluate", {
-      expression: code,
+    const run = (expression: string) => sendCommand<CdpEvalResult>(tabId, "Runtime.evaluate", {
+      expression,
       contextId,
       throwOnSideEffect: true,
       returnByValue: false,
@@ -174,6 +174,9 @@ export async function evaluateJs(
       timeout: 3_000,
       objectGroup,
     }, beforeExecute, 8_000);
+    const first = await run(code);
+    // WHY: a function body is what programs often send; nothing in it has run when it is refused for its return.
+    const result = first.exceptionDetails?.exception?.description?.startsWith("SyntaxError: Illegal return") ? await run(`(() => {${code}\n})()`) : first;
     if (result.exceptionDetails) throw Object.assign(new Error(readFailure(result.exceptionDetails, secrets)), { executionFact: "not_executed" as const });
     return { value: await readData(tabId, result.result, secrets) };
   } finally {

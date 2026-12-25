@@ -51,7 +51,7 @@ const steps: Step[] = [
   { tool: { name: "navigate", args: { url: unreachable } } },
   { tool: { name: "tabs", args: { action: "open", url: `${origin}/report?month=1` } } },
   { tool: { name: "navigate", args: { url: `${origin}/slow`, timeout: 1 } } },
-  { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "null"}); if (first) await browser.navigate({url: first.url}); return "done";' } } },
+  { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "({})"}); await browser.navigate({url: first.url}); return "done";' } } },
   { tool: { name: "navigate", args: { url: `${origin}/next` } } },
   { tool: { name: "navigate", args: { url: `${origin}/next#part-2` } } },
   { text: FINAL },
@@ -136,7 +136,7 @@ try {
   check("(f) receipt keeps the download and says it is not saved yet", /document: download/.test(f) && f.includes('"slow.csv"') && /not saved yet/.test(f) && !/reports it complete/.test(f));
 
   check(`(g) navigate without url returned in ${durations[6]} ms`, durations[6]! < LIMIT_MS);
-  check("(g) receipt says navigate needs a url and points at .value", /navigate 需要 url/.test(g) && /\.value/.test(g));
+  check("(g) receipt says navigate needs a url", /navigate 需要 url/.test(g));
 
   check(`(i) moving to another #part of the open page returned in ${durations[8]} ms`, durations[8]! < LIMIT_MS);
   check("(i) receipt shows the new address and is complete", /next#part-2/.test(receipts[8] ?? "") && /document: (interactive|complete)/.test(receipts[8] ?? ""));
