@@ -22,7 +22,7 @@ import { resolveKey, type KeyInfo } from "../../shared/keymap.js";
 import { addAxRefs, axBackendNodeFor, isAxNode } from "../axstate.js";
 import type { AxNodeLite } from "../axtree.js";
 import { wrapPageContent } from "../../../../shared/untrusted.js";
-import { observedNodeRange, observedNodeRect } from "../observed-node-rect.js";
+import { observedNodeRange, OBSERVED_NODE_RECT_JS } from "../observed-node-rect.js";
 import { refindDetachedRef } from "../ref-refind.js";
 import { cursorContext } from "../cursor-context.js";
 import { withIsolatedReadContext } from "../isolated-read-context.js";
@@ -176,8 +176,8 @@ async function rectOfBackendNode(tabId: number, backendNodeId: number, contentOn
     nativeTimeHost ? `function(contentOnly) {
       const host = this.getRootNode?.()?.host;
       const target = host?.tagName === "INPUT" && host.type === "time" ? host : this;
-      return (${observedNodeRect.toString()}).call(target, contentOnly);
-    }` : observedNodeRect.toString(),
+      return (${OBSERVED_NODE_RECT_JS}).call(target, contentOnly);
+    }` : OBSERVED_NODE_RECT_JS,
     [contentOnly], undefined, undefined, beforeDispatch,
   );
 
@@ -2850,7 +2850,7 @@ export async function mark(
     await assertSameDocument(tabId, observedDocument);
 
     await mutateOnBackendNode(tabId, backendNodeId, `function(end,label,target,id,actions,options) {
-      const {range, rect} = (${observedNodeRange.toString()}).call(this,end,(${observedNodeRect.toString()}));
+      const {range, rect} = (${observedNodeRange.toString()}).call(this,end,(${OBSERVED_NODE_RECT_JS}));
       window.__sideagent.cursor.for(id).mark(rect,label ?? undefined,target,actions ?? undefined,options,range);
     }`, [new CdpObjectArg(end.object.objectId), params.label ?? null, params.target, cid, actions, { style, motion }], contextId, undefined, writeGuard ?? readGuard);
 
@@ -2914,7 +2914,7 @@ async function callCursorAt<T>(tabId: number, located: { backendNodeId?: number;
     await assertSameDocument(tabId, observedDocument);
 
     return mutateOnBackendNode<T>(tabId, located.backendNodeId, `function(id,method,args) {
-      const rect = (${observedNodeRect.toString()}).call(this,true);
+      const rect = (${OBSERVED_NODE_RECT_JS}).call(this,true);
       return window.__sideagent.cursor.for(id)[method](rect,...args.map(a => a ?? undefined),this);
     }`, [cid, method, args], contextId, undefined, beforeDispatch);
   }
