@@ -31,11 +31,7 @@ export class TextFollowUpQueue {
     }
     if (ids.has(item.request.requestId)) return false;
     ids.add(item.request.requestId);
-    while (ids.size > SEEN_CAP) {
-      const oldest = ids.values().next().value;
-      if (oldest === undefined) break;
-      ids.delete(oldest);
-    }
+    while (ids.size > SEEN_CAP) ids.delete(ids.values().next().value!);
     let list = this.queues.get(conversationId);
     if (!list) {
       list = [];

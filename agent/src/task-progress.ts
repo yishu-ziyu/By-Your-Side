@@ -20,7 +20,7 @@ import type { DeliveryFactInput } from './user-delivery.js';
 
 const OPAQUE_EFFECT_TOOLS: ReadonlySet<string> = new Set(["js", "cdp"]);
 
-const labels: Record<string, string> = { record_task_results: "整理剩余步骤", snapshot: "读取页面", screenshot: "查看页面截图", read_element: "读取页面内容", browser_run: "执行网页步骤", click: "点击页面", fill: "填写表单", type_text: "输入文字", navigate: "打开页面", open_tab: "打开标签页", list_tabs: "查看标签页", get_active_tab: "确认当前页面", scroll: "滚动页面", mark: "标注页面", js: "检查页面" };
+const labels: Record<string, string> = { browser_run: "执行网页步骤", click: "点击页面", fill: "填写表单" };
 
 const label = (name: string) => labels[name] ?? toolAction(name);
 
@@ -208,14 +208,6 @@ export class TaskProgress {
       this.goals.restore(priorGoals, false);
       this.notifyUpdate();
     };
-  }
-  invalidatePage(tabId?:number,url?:string):void {
-    this.goals.invalidatePage(tabId ?? null);
-    this.readback.restore(this.snapshot());this.completedReads.clear();this.lastReadAt=null;
-    const page=tabId!==undefined&&url?pageRecoveryKey(tabId,url):undefined;
-
-    if(page&&this.recoveryInput)this.recoveryInput.page=page;
-    this.notifyUpdate();
   }
   restoreResults(snapshot: TaskProgressSnapshot): void {
     if (snapshot.conversationId !== this.conversationId) return;
@@ -578,11 +570,6 @@ if(page)this.recoveryInput.page=page;
       if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact });
     }
     this.notifyUpdate();
-  }
-  handleLateResult(toolCallId: string, ok: boolean, data?: unknown): boolean {
-    if (this.cancelled || this.lifecycleFrozen) return false;
-
-    return this.results.resolveLateResult({ toolCallId, runId: this.runId ?? "", ok, data });
   }
   snapshot(): TaskProgressSnapshot {
     const phases = [...this.members.values()];

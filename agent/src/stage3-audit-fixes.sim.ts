@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
+import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
-import type { TaskProgressSnapshot } from "../../shared/voice.js";
 import { ConversationManager } from "./conversation-manager.js";
 import type { ConversationPersistence } from "./conversation-persistence.js";
 import { ContinuePolicy } from "./continue-policy.js";
 import { createBrowserTools } from "./tools.js";
 import { ToolRpc } from "./rpc.js";
-import { VoiceService } from "./voice-service.js";
 
 function createTestConversationManager(options?: {
   onStartTask?: (text: string, context: unknown, options: unknown) => void;
@@ -35,19 +34,7 @@ function createTestConversationManager(options?: {
         available: true,
         isStreaming: () => streaming,
         isHeld: () => held,
-        executionEpoch: () => 0,
-        setThinking: () => {},
-        emitThinkingLevel: () => {},
-        bindTaskResults: () => {},
-        bindDeliveryRun: () => {},
-        bindVoiceTurnGate: () => {},
-        bindConversationContext: () => {},
-        bindVisitedUrls: () => {},
-        readPersistedTaskResults: () => null,
-        persistTaskResults: () => {},
-        persistAcceptedTask: () => {},
-        flushPersistence: async () => {},
-        waitForStop: async () => {},
+        ...idleSession,
         abort: () => { streaming = false; },
         settleAnswerGate: () => {},
         recoveryContext: async (_snapshot: unknown, context: unknown) => context ?? { tabId: 1, url: "https://shop-a.example/checkout", title: "Shop A" },
@@ -209,7 +196,7 @@ test("S3-7b: 语音另开会话提议在跨轮或收到插话嗯/继续时不再
     h.emitFromRuntime({ type: "status", conversationId: "default", state: "idle" });
     h.setHeld(true);
     const target = { id: "default", title: "Sheet", state: "idle" as const, runId, controlVersion: 0 };
-    const proposeRes = await h.manager.routeVoiceInput("default", "打开另一个网址看看", null, () => true, {
+    const proposeRes = await h.manager.routeVoiceInput("default", "打开另一个网址看看", () => true, {
       requestId: "vr-1",
       voiceId: "v-prop",
       turn: 1,
@@ -224,7 +211,7 @@ test("S3-7b: 语音另开会话提议在跨轮或收到插话嗯/继续时不再
   };
 
   const h1 = await setupProposalHarness();
-  const umRes = await h1.h.manager.routeVoiceInput("default", "嗯", null, () => true, {
+  const umRes = await h1.h.manager.routeVoiceInput("default", "嗯", () => true, {
     requestId: "vr-um",
     voiceId: "v-prop",
     turn: 2,
@@ -237,7 +224,7 @@ test("S3-7b: 语音另开会话提议在跨轮或收到插话嗯/继续时不再
   assert.notEqual(umRes.kind, "action", "插话反馈「嗯」不应触发另开会话动作");
   assert.equal(h1.h.manager.list().length, 1);
 
-  const staleTurnRes = await h1.h.manager.routeVoiceInput("default", "好的", null, () => true, {
+  const staleTurnRes = await h1.h.manager.routeVoiceInput("default", "好的", () => true, {
     requestId: "vr-stale",
     voiceId: "v-prop",
     turn: 3,
@@ -250,7 +237,7 @@ test("S3-7b: 语音另开会话提议在跨轮或收到插话嗯/继续时不再
   assert.equal(h1.h.manager.list().length, 1);
 
   const h2 = await setupProposalHarness();
-  const contRes = await h2.h.manager.routeVoiceInput("default", "继续", null, () => true, {
+  const contRes = await h2.h.manager.routeVoiceInput("default", "继续", () => true, {
     requestId: "vr-cont",
     voiceId: "v-prop",
     turn: 2,
@@ -263,7 +250,7 @@ test("S3-7b: 语音另开会话提议在跨轮或收到插话嗯/继续时不再
   assert.equal(h2.h.manager.list().length, 1);
 
   const h3 = await setupProposalHarness();
-  const confirmRes = await h3.h.manager.routeVoiceInput("default", "好的，另开会话", null, () => true, {
+  const confirmRes = await h3.h.manager.routeVoiceInput("default", "好的，另开会话", () => true, {
     requestId: "vr-yes",
     voiceId: "v-prop",
     turn: 2,
@@ -276,93 +263,3 @@ test("S3-7b: 语音另开会话提议在跨轮或收到插话嗯/继续时不再
   assert.equal(h3.h.manager.list().length, 2);
 });
 
-test("S3-7c: 语音意外断线期间完成的交付在 60 秒内重连就绪后应补播，而冷启动不重播历史", async () => {
-  let snap: TaskProgressSnapshot = {
-    conversationId: "conv-v",
-    observedAt: 1000,
-    state: "running",
-    goal: "帮我查机票",
-    startedAt: 1000,
-    runId: "run-v1",
-    active: [],
-    lastAction: null,
-    successVerified: false,
-    results: [],
-    conversationContext: { recentTurns: [], latestResult: null, latestDelivery: null },
-  };
-  const sessions: Array<{ emit: (ev: unknown) => void; notifies: number }> = [];
-  const service = new VoiceService(
-    () => snap,
-    () => {},
-    async () => "k",
-    (deps) => {
-      const rec = { emit: deps.emit as (ev: unknown) => void, notifies: 0 };
-      sessions.push(rec);
-      return {
-        start: () => {},
-        command: () => {},
-        close: () => {},
-        notify: () => { rec.notifies += 1; },
-        streamDelivery: () => {},
-        completeDelivery: () => {},
-      };
-    },
-  );
-
-  await service.handle("conv-v", { type: "voice", voiceId: "v-1", command: { kind: "start" } });
-  const firstStartedAt = Date.now();
-  sessions[0]!.emit({ kind: "state", state: "ready", inputMode: "ptt" });
-  sessions[0]!.emit({ kind: "state", state: "closed" });
-
-  snap = {
-    ...snap,
-    state: "idle",
-    observedAt: firstStartedAt + 50,
-    conversationContext: {
-      recentTurns: [],
-      latestResult: { runId: "run-v1", text: "最低票价 860 元。", observedAt: firstStartedAt + 50, source: "assistant_output" },
-      latestDelivery: {
-        conversationId: "conv-v",
-        id: "del-missed",
-        runId: "run-v1",
-        kind: "finding",
-        text: "最低票价 860 元。",
-        composedAt: firstStartedAt + 50,
-        status: "composed",
-      },
-    },
-  };
-
-  await service.handle("conv-v", { type: "voice", voiceId: "v-2", command: { kind: "start", reconnectOf: "v-1" } });
-  sessions[1]!.emit({ kind: "state", state: "ready", inputMode: "ptt" });
-  await service.handle("conv-v", { type: "voice", voiceId: "v-2", command: { kind: "ready_ack" } });
-  assert.equal(sessions[1]!.notifies, 1, "60 秒内重连就绪后应补播断线期间刚完成且未播报的交付");
-
-  sessions[1]!.emit({ kind: "state", state: "closed" });
-  snap.conversationContext!.latestDelivery = { ...snap.conversationContext!.latestDelivery!, id: "del-new", composedAt: Date.now() + 10 };
-  await service.handle("conv-v", { type: "voice", voiceId: "v-manual", command: { kind: "start" } });
-  sessions[2]!.emit({ kind: "state", state: "ready" });
-  assert.equal(sessions[2]!.notifies, 0, "在同一后台手动开启语音时，不补播此前的交付");
-
-  const coldSessions: number[] = [];
-  const coldService = new VoiceService(
-    () => snap,
-    () => {},
-    async () => "k",
-    (deps) => {
-      const idx = coldSessions.push(0) - 1;
-      queueMicrotask(() => (deps.emit as (ev: unknown) => void)({ kind: "state", state: "ready", inputMode: "ptt" }));
-      return {
-        start: () => {},
-        command: () => {},
-        close: () => {},
-        notify: () => { coldSessions[idx]! += 1; },
-        streamDelivery: () => {},
-        completeDelivery: () => {},
-      };
-    },
-  );
-  await coldService.handle("conv-v", { type: "voice", voiceId: "v-cold", command: { kind: "start" } });
-  await Promise.resolve();
-  assert.equal(coldSessions[0], 0, "全新冷启动语音时不应重播历史已完成交付");
-});

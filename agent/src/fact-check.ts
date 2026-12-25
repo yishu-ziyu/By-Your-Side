@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { isRecord } from "../../shared/record.js";
 import type { Api, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { redactCredentialText } from "../../shared/untrusted.js";
-import { isJsonObject, parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
+import { parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
 import { fetchShown } from "./context-fit.js";
 import { isHostControlMessageText } from "./continue-policy.js";
 
@@ -48,7 +49,7 @@ function prompt(input: FactCheckInput): string {
 }
 
 function isFlag(value: unknown): value is FactCheckFlag {
-  if (!isJsonObject(value)) return false;
+  if (!isRecord(value)) return false;
   const fields = value as Record<string, unknown>;
 
   return fields.kind === "contradiction"
@@ -58,7 +59,7 @@ function isFlag(value: unknown): value is FactCheckFlag {
     && (fields.quote === null || typeof fields.quote === "string");
 }
 function isReply(value: unknown): value is { problems: FactCheckFlag[] } {
-  if (!isJsonObject(value) || !("problems" in value)) return false;
+  if (!isRecord(value) || !("problems" in value)) return false;
 
   return Array.isArray(value.problems) && value.problems.every(isFlag);
 }
@@ -71,7 +72,7 @@ export function worthChecking(input: Pick<FactCheckInput, "answer" | "seen" | "i
   return input.answer.trim().length >= 8 && (input.seen.trim().length > 0 || !!input.images?.length);
 }
 
-export async function checkFacts(host: SideCallHost, model: Model<Api>, input: FactCheckInput, signal: AbortSignal, headers?: Record<string, string>): Promise<FactCheckFlag[]> {
+export async function checkFacts(host: SideCallHost, model: Model<Api>, input: FactCheckInput, signal: AbortSignal): Promise<FactCheckFlag[]> {
   const images = input.images ?? [];
   if (!canFactCheckModel(model, images)) throw new Error("事实核对模型无法读取本轮图片，未改写回答。");
   if (images.length > 24 || images.reduce((bytes, item) => bytes + item.image.data.length, 0) > 32 * 1024 * 1024) throw new Error("本轮图片超出单次事实核对容量，未截断图片或改写回答。");
@@ -87,7 +88,6 @@ export async function checkFacts(host: SideCallHost, model: Model<Api>, input: F
     effort: "low",
     timeoutMs: 90_000,
     signal,
-    headers,
     retry: "format",
     parse: (text) => parseJsonReply(text, isReply),
   });

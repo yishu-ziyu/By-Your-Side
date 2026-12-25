@@ -1,47 +1,9 @@
 import assert from "node:assert/strict";
+import { kimiModel, makeLoop, makeModels, type SessionModule } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
-import type { Api, Model, Models } from "@earendil-works/pi-ai";
-import type { AgentLoop, ModelPort } from "./agent-loop.js";
 import { loadBundled } from "../../scripts/checks/bundled.js";
 
-const loadBundledSession = () => loadBundled<{
-  BrowserAgentSession: new (
-    session: AgentLoop | null,
-    initError: string | null,
-    callbacks: { emit: (event: unknown) => void; setStatus: (state: string) => void },
-    models: ModelPort | null,
-    handbackRestoreTimeoutMs?: number,
-  ) => Record<string, unknown>;
-}>("agent/src/session.ts");
-
-const model: Model<Api> = {
-  id: "kimi-k3.2-flash",
-  name: "Kimi K3.2 Flash",
-  api: "openai-completions",
-  provider: "opendesign",
-  baseUrl: "https://example.invalid",
-  reasoning: true,
-  input: ["text", "image"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 1_048_000,
-  maxTokens: 65_536,
-};
-
-const makeModels = (): ModelPort => {
-  const pi = {
-    getModel: () => model,
-    streamSimple: () => { throw new Error("unused"); },
-    completeSimple: async () => { throw new Error("unused"); },
-    getAvailable: () => [model],
-  } as unknown as Models;
-  return {
-    pi,
-    getModel: pi.getModel,
-    getAvailable: async () => [model],
-    streamSimple: pi.streamSimple,
-    completeSimple: pi.completeSimple,
-  };
-};
+const loadBundledSession = () => loadBundled<SessionModule>("agent/src/session.ts");
 
 function makeHarness() {
   const listeners: Array<(event: Record<string, unknown>) => void> = [];
@@ -49,28 +11,14 @@ function makeHarness() {
   const events: Array<Record<string, unknown>> = [];
   const statuses: string[] = [];
 
-  const loop = {
-    model,
-    isStreaming: false,
-    sessionId: "s-length",
-    systemPrompt: "",
-    agent: { state: { messages: [], tools: [] }, continue: async () => {}, waitForIdle: async () => {} },
-    sessionManager: { appendCustomEntry: () => "id", getBranch: () => [] },
+  const loop = makeLoop({
+    model: kimiModel,
     subscribe: (fn: (event: Record<string, unknown>) => void) => {
       listeners.push(fn);
       return () => {};
     },
-    sendCustomMessage: async () => {},
-    clearQueue: () => ({ steering: [], followUp: [] }),
-    abort: async () => {},
-    dispose: () => {},
     prompt: async (text: string) => { prompts.push(text); },
-    steer: async () => "queued",
-    setModel: async () => {},
-    getActiveToolNames: () => [],
-    getToolDefinition: () => undefined,
-    setActiveToolsByName: () => {},
-  } as unknown as AgentLoop;
+  });
 
   return {
     loop,
@@ -90,7 +38,7 @@ test("stopReason=length with truncated tool call triggers one bounded in-run con
     h.loop,
     null,
     { emit: event => h.events.push(event as Record<string, unknown>), setStatus: state => h.statuses.push(state) },
-    makeModels(),
+    makeModels(kimiModel),
     100,
   );
   session.activeGoal = "把刚学的文章做成白板笔记卡片";
@@ -143,7 +91,7 @@ test("second consecutive stopReason=length stops cleanly and surfaces explicit t
     h.loop,
     null,
     { emit: event => h.events.push(event as Record<string, unknown>), setStatus: state => h.statuses.push(state) },
-    makeModels(),
+    makeModels(kimiModel),
     100,
   );
   session.activeGoal = "总结整篇长论文";

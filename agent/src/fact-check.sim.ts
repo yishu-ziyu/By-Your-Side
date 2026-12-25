@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { assistantReply } from "../../scripts/acceptance/fixtures/agent-session.js";
 import test from "node:test";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { canFactCheckModel, checkFacts } from "./fact-check.js";
 import type { SideCallHost } from "./side-judgment.js";
 
@@ -17,19 +18,6 @@ const MODEL = {
   maxTokens: 4096,
 } as unknown as Model<Api>;
 
-function reply(text: string): AssistantMessage {
-  return {
-    role: "assistant",
-    content: [{ type: "text", text }],
-    api: "anthropic-messages",
-    provider: "minimax-cn",
-    model: "MiniMax-M3",
-    usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    stopReason: "stop",
-    timestamp: Date.now(),
-  };
-}
-
 test("checkFacts uses low reasoning effort and preserves grounded contradiction filtering", async () => {
   let seenReasoning: unknown = null;
   let seenSystem = "";
@@ -38,7 +26,7 @@ test("checkFacts uses low reasoning effort and preserves grounded contradiction 
       completeSimple: async (_model, context, options) => {
         seenReasoning = options?.reasoning;
         seenSystem = context.systemPrompt ?? "";
-        return reply(JSON.stringify({
+        return assistantReply(JSON.stringify({
           problems: [
             { kind: "contradiction", claim: "限时价 ¥999。", source: "商品页", quote: "限时价 ¥899", text: "价格不对" },
             { kind: "contradiction", claim: "有货。", source: "商品页", quote: "不存在的原文", text: "编造引文" },

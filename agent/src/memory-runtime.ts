@@ -1,4 +1,4 @@
-import { parseTurnReview, TURN_REVIEW_PROMPT, turnReviewInput } from "./memory-review.js";
+import { parseTurnReview, TURN_REVIEW_PROMPT, type TurnReviewInput } from "./memory-review.js";
 import { observeStyle, parseStyleState } from "./memory-signals.js";
 import { matchSavedOpenEntry, normalizeInterestTopic, type SavedOpen } from "./saved-opens.js";
 import type { ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -21,7 +21,6 @@ import { dismiss as dismissHabit, emptyHabitState, observe as observeHabit, type
 import { CORRECTION_ASK_PROMPT, CorrectionParseError, isUserCorrection, correctionAskInput, correctionMessageKey, correctionRuleKey, decideCorrectionAsk, parseCorrectionVerdict, type CorrectionVerdict } from "./memory-correction.js";
 
 interface ActiveUserTurn {
-  epoch: number;
   text: string;
   savedOpen?: boolean;
   savedAsSkill?: boolean;
@@ -59,8 +58,6 @@ interface OpenAsk {
   event: MemoryAskEvent;
   habitKey?: string;
 }
-
-type StyleRecord = "turn_review";
 
 type MemoryAskEvent = Extract<AgentUiEvent, { kind: "memory_ask" }>;
 
@@ -177,8 +174,6 @@ const pendingDocs = new WeakMap<MemoryStore, DocumentPersistence>();
 
 const pendingQueues = new WeakMap<DocumentPersistence, PendingJudgments>();
 
-const defaultPendingDocs = new WeakMap<MemoryStore, DocumentPersistence>();
-
 export function usePendingMemoryJudgments(store: MemoryStore, doc: DocumentPersistence): MemoryStore {
   pendingDocs.set(store, doc);
 
@@ -213,18 +208,10 @@ export function useStyleSignals(store: MemoryStore, doc: DocumentPersistence): M
   return store;
 }
 
-function styleDocFor(store: MemoryStore): DocumentPersistence {
-  let doc = styleDocs.get(store);
+function docFor(docs: WeakMap<MemoryStore, DocumentPersistence>, store: MemoryStore): DocumentPersistence {
+  let doc = docs.get(store);
 
-  if (!doc) styleDocs.set(store, doc = new InMemoryDocument());
-
-  return doc;
-}
-
-function habitDocFor(store: MemoryStore): DocumentPersistence {
-  let doc = habitDocs.get(store);
-
-  if (!doc) habitDocs.set(store, doc = new InMemoryDocument());
+  if (!doc) docs.set(store, doc = new InMemoryDocument());
 
   return doc;
 }
@@ -239,10 +226,8 @@ async function loadHabits(doc: DocumentPersistence): Promise<HabitDocument> {
   }
 }
 
-function pendingQueueFor(store: MemoryStore, doc?: DocumentPersistence): PendingJudgments {
-  let target = doc ?? pendingDocs.get(store) ?? defaultPendingDocs.get(store);
-
-  if (!target) defaultPendingDocs.set(store, target = new InMemoryDocument());
+function pendingQueueFor(store: MemoryStore): PendingJudgments {
+  const target = docFor(pendingDocs, store);
   let queue = pendingQueues.get(target);
 
   if (!queue) pendingQueues.set(target, queue = new PendingJudgments(target));
@@ -323,8 +308,7 @@ interface MemoryToolResult {
 const browsedByStore = new WeakMap<MemoryStore, Map<string, BrowseHabit>>();
 
 export class MemoryRuntime {
-  onRecord?: (type: "memory_decision" | "memory_context" | "memory_ask_decision" | StyleRecord, data: MemoryRecord) => void;
-  private epoch = 0;
+  onRecord?: (type: "memory_decision" | "memory_context" | "memory_ask_decision" | "turn_review", data: MemoryRecord) => void;
   private correctionBatch: CorrectionBatch | null = null;
   private continuingCorrections = false;
   private correctionWork: Promise<void> = Promise.resolve();
@@ -351,9 +335,9 @@ export class MemoryRuntime {
     private readonly conversationId: string,
     private readonly emit: (event: AgentUiEvent) => void,
     private readonly complete?: MemoryComplete,
-    private readonly options: { history?: TaskHistoryStore;  pending?: DocumentPersistence } = {},
+    private readonly options: { history?: TaskHistoryStore } = {},
   ) {
-    this.pending = pendingQueueFor(store, options.pending);
+    this.pending = pendingQueueFor(store);
     // WHY: a habit found while one conversation was open may be asked in the next one the panel shows.
     this.browsed = browsedByStore.get(store) ?? new Map();
     browsedByStore.set(store, this.browsed);
@@ -421,7 +405,7 @@ export class MemoryRuntime {
     this.usedThisTurn = [];
     const key = `${this.conversationId}:${globalThis.crypto.randomUUID()}`;
     const turns = recentTurns.filter(t => t.role !== "user" || !looksSecret(t.text)).slice(-12).map(t => ({ role: t.role, text: t.text.slice(0, 2000) }));
-    const turn: ActiveUserTurn = { epoch: this.epoch, text, key, query: { text, url: memoryTaskUrl(text, context?.url) }, abort: new AbortController(), recentTurns: turns };
+    const turn: ActiveUserTurn = { text, key, query: { text, url: memoryTaskUrl(text, context?.url) }, abort: new AbortController(), recentTurns: turns };
 
     if (context?.url) turn.pageUrl = context.url;
     turn.duringRun = this.running;
@@ -619,7 +603,7 @@ export class MemoryRuntime {
       for (const key of ask.keys) this.dismissed.add(key);
 
       if (ask.habitKey) {
-        const doc = habitDocFor(this.store);
+        const doc = docFor(habitDocs, this.store);
         const habitKey = ask.habitKey;
         await doc.exclusive(async () => { const habits = await loadHabits(doc); await doc.write(JSON.stringify({ ...habits, state: dismissHabit(habits.state, habitKey) })); }).catch(() => undefined);
       }
@@ -912,12 +896,11 @@ export class MemoryRuntime {
 
   private endTurn(): void {
     this.active?.abort.abort();
-    this.epoch += 1;
     this.active = null;
   }
 
   private current(turn: ActiveUserTurn): boolean {
-    return this.active === turn && turn.epoch === this.epoch && !turn.abort.signal.aborted;
+    return this.active === turn && !turn.abort.signal.aborted;
   }
 
   extension(): ExtensionFactory {
@@ -1056,7 +1039,7 @@ export class MemoryRuntime {
     try {
       const input = JSON.stringify({ today: localDateOf(Date.now()), goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), result: task.summary.slice(0, 600) });
       const raw = await this.complete(TASK_DATE_PROMPT, input, AbortSignal.timeout(TASK_DATE_TIMEOUT_MS), "task_date");
-      const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { date?: unknown } | null;
+      const parsed = JSON.parse(raw) as { date?: unknown } | null;
       const answer = parsed?.date;
       date = validLocalDate(answer) ? answer : null;
     } catch {  }
@@ -1074,7 +1057,7 @@ export class MemoryRuntime {
     try {
       const input = JSON.stringify({ goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), unfinished: task.unfinished.slice(0, 8), result: task.summary.slice(0, 400) });
       const raw = await this.complete(TASK_LABEL_PROMPT, input, AbortSignal.timeout(TASK_LABEL_TIMEOUT_MS), "task_label");
-      const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { title?: unknown; next?: unknown } | null;
+      const parsed = JSON.parse(raw) as { title?: unknown; next?: unknown } | null;
       const title = parsed?.title;
       const next = parsed?.next;
 
@@ -1090,7 +1073,7 @@ export class MemoryRuntime {
     try {
       const input = JSON.stringify({ goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), result: task.summary.slice(0, 600), unfinished: task.unfinished.slice(0, 8) });
       const raw = await this.complete(TASK_DONE_PROMPT, input, AbortSignal.timeout(TASK_DONE_TIMEOUT_MS), "task_done");
-      const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { done?: unknown } | null;
+      const parsed = JSON.parse(raw) as { done?: unknown } | null;
       const done = typeof parsed?.done === "string" ? parsed.done.replace(/\s+/gu, " ").trim() : "";
 
       return done && done.length <= 200 && !looksSecret(done) ? done : null;
@@ -1107,7 +1090,7 @@ export class MemoryRuntime {
     try {
       const input = JSON.stringify({ goal: task.goal.slice(0, 600), revisions: task.revisions.slice(-8), hosts: task.hosts.slice(0, 8), result: task.summary.slice(0, 400) });
       const raw = await this.complete(TASK_HABIT_PROMPT, input, AbortSignal.timeout(TASK_HABIT_TIMEOUT_MS), "task_habit");
-      const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")) as { key?: unknown; habit?: unknown } | null;
+      const parsed = JSON.parse(raw) as { key?: unknown; habit?: unknown } | null;
 
       if (!validMemoryText(parsed?.key) || !validMemoryText(parsed.habit)) return;
       key = parsed.key.trim();
@@ -1118,7 +1101,7 @@ export class MemoryRuntime {
 
     if (!HABIT_KEY.test(key) || !habit || habit.length > 60 || looksSecret(habit)) return;
 
-    const doc = habitDocFor(this.store);
+    const doc = docFor(habitDocs, this.store);
     const hosts = task.hosts.slice(0, 16);
 
     const step = await doc.exclusive(async () => {
@@ -1145,13 +1128,13 @@ export class MemoryRuntime {
 
   async noticeBrowsing(days: BrowseDay[], dismissed: string[]): Promise<BrowseHabit[]> {
     if (!this.complete || !days.length || this.paused()) return [];
-    const doc = habitDocFor(this.store);
+    const doc = docFor(habitDocs, this.store);
     const known = Object.entries((await loadHabits(doc)).state.habits).slice(-50).map(([key, habit]) => ({ key, habit: habit.text }));
     let reply: unknown;
 
     try {
       const raw = await this.complete(BROWSE_HABIT_PROMPT, JSON.stringify({ days, known }), AbortSignal.timeout(BROWSE_HABIT_TIMEOUT_MS), "browse_habits");
-      reply = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, ""));
+      reply = JSON.parse(raw);
     } catch {
       return [];
     }
@@ -1195,17 +1178,17 @@ export class MemoryRuntime {
 
     try {
       if (await this.turnSavedMemory(turn)) return;
-      const input = turnReviewInput({
+      const input = JSON.stringify({
         userMessage: turn.text,
         previousReply: reply ? { excerpt: reply.text.slice(0, 900), usedCard: reply.text.includes("<card"), chars: reply.text.length } : null,
         signals: { duringRun: turn.duringRun ?? false, secondsAfterReply: null, previousStopped: false },
-      });
+      } satisfies TurnReviewInput);
       const review = parseTurnReview(await this.reviewCall(input, signal), turn.text);
       this.onRecord?.("turn_review", { key: turn.key, feedback: review.feedback, aspect: review.aspect, lasting: review.lasting });
 
       if (review.feedback === "none" || !review.aspect) return;
       const aspect = review.aspect;
-      const doc = styleDocFor(this.store);
+      const doc = docFor(styleDocs, this.store);
       const ask = await doc.exclusive(async () => {
         const step = observeStyle(parseStyleState(await doc.read()), { aspect, feedback: review.feedback, conversationId: this.conversationId, turnKey: turn.key, at: Date.now(), rule: review.rule, evidence: review.evidence }, review.lasting);
         await doc.write(JSON.stringify(step.state));
@@ -1247,7 +1230,7 @@ export class MemoryRuntime {
     const item = this.browsed.get(key);
 
     if (!item?.ready || this.paused()) return;
-    const doc = habitDocFor(this.store);
+    const doc = docFor(habitDocs, this.store);
     const fresh = await doc.exclusive(async () => {
       const saved = await loadHabits(doc);
 

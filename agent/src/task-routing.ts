@@ -1,8 +1,7 @@
 import type { TaskRecord } from '../../shared/task-record.js';
+import { isRecord } from '../../shared/record.js';
 import { TASK_ACTIONS, type TaskAction } from '../../shared/task-actions.js';
 import { parseJsonReply } from './side-judgment.js';
-
-const isObject = (value: unknown): value is Record<string,unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export interface TaskRoutingStep { action: TaskAction | 'chat' | 'clarify'; taskId: string | null; text: string }
 
@@ -28,10 +27,10 @@ export function firstRouting(fast: Promise<TaskRoutingStep[]>, main: Promise<Tas
 }
 
 export function parseTaskRouting(raw: string, catalog: readonly TaskRecord[], original: string, whole = false): TaskRoutingStep[] {
-  const value = parseJsonReply(raw,isObject);
+  const value = parseJsonReply(raw,isRecord);
   if (!Array.isArray(value.steps) || !value.steps.length || value.steps.length > 3) throw new Error('任务归属判断无效');
   const clauses = taskInputClauses(original, whole), steps: TaskRoutingStep[] = [], several = value.steps.length > 1;
-  const owned = value.steps.map(item=>new Set<unknown>(several && isObject(item) && Array.isArray(item.clauses) && item.clauses.length ? item.clauses : clauses.keys()));
+  const owned = value.steps.map(item=>new Set<unknown>(several && isRecord(item) && Array.isArray(item.clauses) && item.clauses.length ? item.clauses : clauses.keys()));
   if (owned.some(own=>[...own].some(index=>typeof index !== 'number' || !(index in clauses)))) throw new Error('任务分段不完整');
   // WHY: a clause no step listed goes along with the one before it, so nothing the user said can be dropped.
   for (const index of clauses.keys()) if (!owned.some(own=>own.has(index))) {
@@ -39,7 +38,7 @@ export function parseTaskRouting(raw: string, catalog: readonly TaskRecord[], or
     for (const own of before.length ? before : owned.slice(0,1)) own.add(index);
   }
   for (const [index,item] of value.steps.entries()) {
-    if (!isObject(item) || ![...TASK_ACTIONS,'chat','clarify'].some(action=>action===item.action)
+    if (!isRecord(item) || ![...TASK_ACTIONS,'chat','clarify'].some(action=>action===item.action)
       || !(item.taskId === null || typeof item.taskId === 'string')) throw new Error('任务动作格式无效');
     const action = item.action as TaskRoutingStep['action'];
     const target = catalog.find(task=>task.id===item.taskId);

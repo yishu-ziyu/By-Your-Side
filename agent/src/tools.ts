@@ -15,7 +15,8 @@ import { isAbortableUserWaitTool, requiresControlGate } from "../../shared/effec
 import { plainDownloadError } from "../../shared/user-facing.js";
 import { isTargetNotFoundMessage } from "./explore-ladder.js";
 import { comparableError } from "./tool-failure-policy.js";
-import { USER_CONFIRM_TIMEOUT_MS, type ToolRpc } from "./rpc.js";
+import type { ToolRpc } from "./rpc.js";
+import { TOOL_USER_CONFIRM_MS } from "../../shared/timeouts.js";
 import { runBrowserProgram, availableProgramHelpers, ProgramAssertError, ProgramWaitInterrupted, type ProgramStep } from "./browser-program.js";
 import type { LearnedOperationRuntime } from "./learned-operations.js";
 import { assertArtifactFilename, renderImageFromProgram, saveFileFromProgram, type ArtifactStore, type ImageRenderer } from "./artifacts-tool.js";
@@ -137,6 +138,25 @@ function downloadReceipt(download: Omit<NonNullable<ToolContract["wait_event"]["
 
   return `Download of "${name}" started but Chrome has not reported it finished yet (downloadId ${download.downloadId}). It is not saved yet.`;
 }
+
+const CLICK_POSITION = Type.Optional(
+  Type.Object(
+    { x: Type.Number({ description: "CSS px from target top-left" }), y: Type.Number() },
+    { description: "Offset inside target; ignored when point is set" },
+  ),
+);
+
+const CLICK_BUTTON = Type.Optional(
+  Type.Union([Type.Literal("left"), Type.Literal("middle"), Type.Literal("right")], {
+    description: 'Mouse button (default "left")',
+  }),
+);
+
+const SELECT_OPTION = Type.Object({
+  value: Type.Optional(Type.String()),
+  label: Type.Optional(Type.String()),
+  index: Type.Optional(Type.Integer({ minimum: 0 })),
+});
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}… [truncated]` : text;
@@ -337,7 +357,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
   };
 
   const makeCall = (scope: ExecutionScope | undefined) => {
-  const call = async (name: ToolName, params: Record<string, unknown>, programId?: string, stepId?: string, origin?: "readonly-poll", rpcTimeoutMs?: number, programDeadline?: number): Promise<unknown> => {
+  const call = async (name: ToolName, params: Record<string, unknown>, programId?: string, stepId?: string, rpcTimeoutMs?: number, programDeadline?: number): Promise<unknown> => {
     const memory = name === "fill" && typeof params.value === "string" ? execution?.memoryForValue?.(params.value) : undefined;
 
     if (memory) params = { ...params, memory };
@@ -411,12 +431,6 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
       // WHY: Abortable user-wait tools never click for the user and wait up to 2 minutes, so voice interrupt/hangup must abort them and trigger host tool_cancel cleanup.
       const callSignal = isAbortableUserWaitTool(name) ? signal : undefined;
-
-      if (sdkId === undefined) {
-        if (executionEpoch !== undefined) return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, undefined, callSignal, programDeadline);
-
-        return programId ? rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, undefined, undefined, callSignal, programDeadline) : rpc.call(name, callParams, rpcTimeoutMs, undefined, undefined, undefined, undefined, callSignal);
-      }
 
       return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, sdkId, callSignal, programDeadline, scope?.beforeDispatch);
     };
@@ -575,7 +589,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     defineTool({
       name: "browser_run",
       label: "Browser program",
-      description: 'Run an async JavaScript program that drives the browser tools through the browser object; it has no page globals (no window, document, fetch, Blob, setTimeout, Node or require), so read-only page expressions go inside browser.js({code:"..."}); all changes and requests use their dedicated browser tools. Its methods use the SAME object parameters and return raw data from the regular tools: snapshot()->{text}, navigate({url})->{url, title, readiness, text} (text is a fresh snapshot of the new page unless readiness is timeout, download or error_page); when click, pressKey, selectOption or fill with submit loads a new page, its result has effect.arrived {url, title, readiness, text} with the same fresh snapshot, so do not sleep or snapshot after it, js({code})->{value}, hover/click({target or point}), fill({target,value} or {target,from}), and the other browser tools; browser.doubleClick({target|point}) is also available. Composed helpers: ' + programHelpers.map(h => h.name).join(", ") + ' (host-implemented, no new RPC).' + (files ? ' browser.saveFile({filename, content, deliver}) saves text the program already holds as a file in this conversation (same file list as the artifacts tool; same filename rule, 256000-character limit; saving the same name overwrites it) and returns only {filename, chars, lines, overwritten, shown}. Set deliver: true only when the user asked for this file (an export, download or table to keep): only then it shows as a side-panel card; without it the file is a working file the user does not see (e.g. one you will upload). For large data you obtained with tools (page or API extraction longer than a few thousand characters), build the CSV/JSON/text inside the program and save it with browser.saveFile instead of returning it and retyping it through artifacts; return just the receipt and a short summary such as the row count.' : '') + (files && renderImage ? ' browser.renderImage({filename, content, width?, height?, scale?, deliver?}) renders offline HTML+CSS or SVG straight to a .png image in this conversation (same file list as artifacts; set deliver: true to show each image card with preview and download) and returns only {filename, width, height, bytes, overwritten, shown}. Use it with ONE shared HTML/SVG template function + compact JSON array to batch-render a multi-card visual series in one call without repeating layout CSS.' : '') + ' Every snake_case method also answers to its camelCase name (pressKey = press_key, readElement = read_element). browser.waitFor({selector,timeoutMs:5000}) waits for one visible enabled target (@ref / CSS / xpath= / text=); browser.sleep({ms}) waits up to 10000ms. browser.check({text, selector?, state:"appears"|"disappears", timeoutMs:3000}) polls for a text or target without a model round trip and returns {ok, waitedMs, polls} (ok:false on timeout, never an error) — use it right after an action to confirm the outcome instead of a new snapshot. browser.assert({ok, name, reason}) stops the whole program when ok is false: no later action runs, and the result says which step stopped and why. Use await for every operation and return JSON-serializable evidence. For one known action on a page you have not read yet, fold the observation into this same program (snapshot → pick the target → click → read back) instead of spending a separate round on snapshot. Prefer this for a known sequence with conditions/waits; observe first when targets are unknown. For custom page logic, prefer browser.js({code: () => { return document.title; }}): the host serializes the function, so nested quotes and newlines need no extra escaping. The function runs in the page and cannot capture program variables; string code is also accepted. It returns what the function returns, ready to use. For ordinary page text use browser.readElement({target}) instead. A takeover or cancellation stops the entire program even if caught. Do not bypass user control with page JS.',
+      description: 'Run an async JavaScript program that drives the browser tools through the browser object; it has no page globals (no window, document, fetch, Blob, setTimeout, Node or require), so read-only page expressions go inside browser.js({code:"..."}); all changes and requests use their dedicated browser tools. Its methods use the SAME object parameters and return raw data from the regular tools: snapshot()->{text}, navigate({url})->{url, title, readiness, text} (text is a fresh snapshot of the new page unless readiness is timeout, download or error_page); when click, pressKey, selectOption or fill with submit loads a new page, its result has effect.arrived {url, title, readiness, text} with the same fresh snapshot, so do not sleep or snapshot after it, js({code})->{value}, hover/click({target or point}), fill({target,value} or {target,from}), and the other browser tools; browser.doubleClick({target|point}) is also available. Composed helpers: ' + programHelpers.join(", ") + ' (host-implemented, no new RPC).' + (files ? ' browser.saveFile({filename, content, deliver}) saves text the program already holds as a file in this conversation (same file list as the artifacts tool; same filename rule, 256000-character limit; saving the same name overwrites it) and returns only {filename, chars, lines, overwritten, shown}. Set deliver: true only when the user asked for this file (an export, download or table to keep): only then it shows as a side-panel card; without it the file is a working file the user does not see (e.g. one you will upload). For large data you obtained with tools (page or API extraction longer than a few thousand characters), build the CSV/JSON/text inside the program and save it with browser.saveFile instead of returning it and retyping it through artifacts; return just the receipt and a short summary such as the row count.' : '') + (files && renderImage ? ' browser.renderImage({filename, content, width?, height?, scale?, deliver?}) renders offline HTML+CSS or SVG straight to a .png image in this conversation (same file list as artifacts; set deliver: true to show each image card with preview and download) and returns only {filename, width, height, bytes, overwritten, shown}. Use it with ONE shared HTML/SVG template function + compact JSON array to batch-render a multi-card visual series in one call without repeating layout CSS.' : '') + ' Every snake_case method also answers to its camelCase name (pressKey = press_key, readElement = read_element). browser.waitFor({selector,timeoutMs:5000}) waits for one visible enabled target (@ref / CSS / xpath= / text=); browser.sleep({ms}) waits up to 10000ms. browser.check({text, selector?, state:"appears"|"disappears", timeoutMs:3000}) polls for a text or target without a model round trip and returns {ok, waitedMs, polls} (ok:false on timeout, never an error) — use it right after an action to confirm the outcome instead of a new snapshot. browser.assert({ok, name, reason}) stops the whole program when ok is false: no later action runs, and the result says which step stopped and why. Use await for every operation and return JSON-serializable evidence. For one known action on a page you have not read yet, fold the observation into this same program (snapshot → pick the target → click → read back) instead of spending a separate round on snapshot. Prefer this for a known sequence with conditions/waits; observe first when targets are unknown. For custom page logic, prefer browser.js({code: () => { return document.title; }}): the host serializes the function, so nested quotes and newlines need no extra escaping. The function runs in the page and cannot capture program variables; string code is also accepted. It returns what the function returns, ready to use. For ordinary page text use browser.readElement({target}) instead. A takeover or cancellation stops the entire program even if caught. Do not bypass user control with page JS.',
       parameters: Type.Object({
         code: Type.String({ description: 'Async function body; await browser methods and return concise evidence. Example: await browser.hover({target:"#card"}); await browser.waitFor({selector:"#edit"}); await browser.click({target:"#edit"}); return (await browser.snapshot()).text;' }),
         label: Type.Optional(Type.String({ description: "Short user-facing goal for this sequence" })),
@@ -642,14 +656,13 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
           if (!done.length) return "";
           const json = JSON.stringify(done.slice(-3).map(step => ({ call: step.name, result: step.name === "js" ? (step.result as { value?: unknown }).value : step.result })));
-          const shown = json.length > MAX_JS_RESULT_CHARS ? `${json.slice(0, MAX_JS_RESULT_CHARS)}… [truncated]` : json;
 
-          return `\n[Before this error the program had already finished: ${done.map(step => step.name).join(", ")}. Results of the last ${Math.min(done.length, 3)} follow; fix the program's own code rather than repeating them or switching approach.]\n${wrapPageContent(redactCredentialText(shown))}`;
+          return `\n[Before this error the program had already finished: ${done.map(step => step.name).join(", ")}. Results of the last ${Math.min(done.length, 3)} follow; fix the program's own code rather than repeating them or switching approach.]\n${wrapPageContent(redactCredentialText(truncate(json, MAX_JS_RESULT_CHARS)))}`;
         };
 
         try {
           result = await runBrowserProgram({ code: params.code,
-          call: (name, args, stepId, origin, deadline) => call(name, args, id, stepId, origin, undefined, deadline), signal, id,
+          call: (name, args, stepId, deadline) => call(name, args, id, stepId, undefined, deadline), signal, id,
           userMessageWaiting: () => rpc.userMessageWaiting?.() ?? false,
           saveFile: files ? async (args) => {
             const store = files();
@@ -738,7 +751,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const runtime: LearnedOperationRuntime = {
           id,
           signal,
-          call: (name, args, stepId, origin) => call(name, args, id, stepId, origin),
+          call: (name, args, stepId) => call(name, args, id, stepId),
           onStep: programStep => execution?.onStep ? execution.onStep(programStep) : onUpdate?.({ content: [], details: { programStep } }),
         };
         if (params.action === "delete") {
@@ -765,9 +778,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
         const result = await host.run(String(params.id ?? ""), params.input, runtime);
         if (result && typeof result === "object" && "status" in result && (result.status === "observed" || result.status === "empty")) rpc.noteToolFact?.(id, "executed");
-        const json = JSON.stringify(result);
-        const shown = json.length > MAX_JS_RESULT_CHARS ? `${json.slice(0, MAX_JS_RESULT_CHARS)}… [truncated]` : json;
-        return textResult(wrapPageContent(redactCredentialText(shown)), result);
+        return textResult(wrapPageContent(redactCredentialText(truncate(JSON.stringify(result), MAX_JS_RESULT_CHARS))), result);
       },
     }),
 
@@ -966,17 +977,8 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         point: Type.Optional(
           viewportPoint({ description: "Viewport [x, y] coordinates" }),
         ),
-        position: Type.Optional(
-          Type.Object(
-            { x: Type.Number({ description: "CSS px from target top-left" }), y: Type.Number() },
-            { description: "Offset inside target; ignored when point is set" },
-          ),
-        ),
-        button: Type.Optional(
-          Type.Union([Type.Literal("left"), Type.Literal("middle"), Type.Literal("right")], {
-            description: 'Mouse button (default "left")',
-          }),
-        ),
+        position: CLICK_POSITION,
+        button: CLICK_BUTTON,
         clickCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: "CDP clickCount (default 1)" })),
         force: Type.Optional(Type.Boolean({ description: "Skip hit-target confirmation and still dispatch" })),
         label: Type.Optional(Type.String({ description: "Short human-readable description of what you click" })),
@@ -1020,17 +1022,8 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       parameters: Type.Object({
         target: Type.Optional(Type.String({ description: '"@N" ref, "loc=css:...", raw CSS, xpath=..., or text=...' })),
         point: Type.Optional(viewportPoint({ description: "Viewport [x, y] coordinates" })),
-        position: Type.Optional(
-          Type.Object(
-            { x: Type.Number({ description: "CSS px from target top-left" }), y: Type.Number() },
-            { description: "Offset inside target; ignored when point is set" },
-          ),
-        ),
-        button: Type.Optional(
-          Type.Union([Type.Literal("left"), Type.Literal("middle"), Type.Literal("right")], {
-            description: 'Mouse button (default "left")',
-          }),
-        ),
+        position: CLICK_POSITION,
+        button: CLICK_BUTTON,
         force: Type.Optional(Type.Boolean({ description: "Skip hit-target confirmation and still dispatch" })),
         label: Type.Optional(Type.String({ description: "Short human-readable description of what you double-click" })),
       }),
@@ -1079,19 +1072,11 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         values: Type.Union([
           Type.Null(),
           Type.String(),
-          Type.Object({
-            value: Type.Optional(Type.String()),
-            label: Type.Optional(Type.String()),
-            index: Type.Optional(Type.Integer({ minimum: 0 })),
-          }),
+          SELECT_OPTION,
           Type.Array(
             Type.Union([
               Type.String(),
-              Type.Object({
-                value: Type.Optional(Type.String()),
-                label: Type.Optional(Type.String()),
-                index: Type.Optional(Type.Integer({ minimum: 0 })),
-              }),
+              SELECT_OPTION,
             ]),
             { maxItems: 64 },
           ),
@@ -1191,7 +1176,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       description: "Download an HTTP(S) file link, including PNG/JPEG images and PDFs, into Chrome's download folder. On safe completion, supported responses up to 50 MB also return attachment.name: use upload_file with that filename to upload these exact original bytes in the same task, without asking the user to attach them. attachmentError means the file was saved but no usable original was captured. Only completed=true confirms it was saved; if incomplete, report that state without repeating the download. Chrome decides safety; do not bypass danger holds.",
       parameters: Type.Object({ url: Type.String({ minLength: 1 }), filename: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), timeoutMs: Type.Optional(Type.Integer({ minimum: 1000, maximum: 20000 })), tabId: Type.Optional(Type.Integer()) }),
       execute: async (_id, params) => {
-        const data = await call("download_url", params, undefined, undefined, undefined, (params.timeoutMs ?? 20_000) + 10_000) as ToolContract["download_url"]["data"];
+        const data = await call("download_url", params, undefined, undefined, (params.timeoutMs ?? 20_000) + 10_000) as ToolContract["download_url"]["data"];
 
         return textResult(downloadReceipt(data), data);
       },
@@ -1481,7 +1466,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         step: Type.Integer({ minimum: 1, description: "1-based step number in this lesson" }),
       }),
       execute: async (_id, params) => {
-        const data = (await call("guide_step", { tabId: params.tabId, target: params.target, say: params.say, step: params.step }, undefined, undefined, undefined, USER_CONFIRM_TIMEOUT_MS)) as ToolContract["guide_step"]["data"];
+        const data = (await call("guide_step", { tabId: params.tabId, target: params.target, say: params.say, step: params.step }, undefined, undefined, TOOL_USER_CONFIRM_MS)) as ToolContract["guide_step"]["data"];
         const now = data.after ? ` The target now reads: ${wrapPageContent(data.after)}` : "";
         const verb = data.changed === "input" ? "entered text" : data.changed === "select" ? "selected an option" : data.changed === "new_tab" ? "opened a new tab" : "clicked and the page changed";
 

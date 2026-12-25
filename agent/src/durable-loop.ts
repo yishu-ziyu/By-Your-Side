@@ -7,6 +7,7 @@ import { getCurrentSystemPrompt, getCurrentTools, toToolDeclaration } from "@ear
 import { isTransientModelError } from "../../shared/provider-busy.js";
 import { isModelTimeoutError } from "../../shared/user-facing.js";
 import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, GenerationTask, type Conversation, type ConversationView, type EntryRecord, type LiveState, type Observation, type Storage, type SubmissionId, type ToolExecutionResult, type ToolRegistration } from "@earendil-works/pi-durable";
+import { canonicalValue } from "./canonical-value.js";
 import type { AgentSessionEvent, AgentSessionEventListener, PromptOptions, SessionEntry, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { USER_WAIT_ABORTED_RESULT_TEXT, classifyToolEffect, isAbortableUserWaitTool } from "../../shared/effect-policy.js";
 import { guideResultForModel } from "./rpc.js";
@@ -80,7 +81,6 @@ export class DurableAgentLoop implements AgentLoop {
   private conversation: Conversation | undefined;
   private busy = false;
   private prompts = 0;
-  private partial: AssistantMessage | undefined;
   private lastAssistant: AssistantMessage | undefined;
   private retryLimit = MAX_RETRIES;
   private retryAttempt: number | undefined;
@@ -648,13 +648,11 @@ export class DurableAgentLoop implements AgentLoop {
     const partialBefore = was.generation?.message as AssistantMessage | undefined;
     const partial = now.generation?.message as AssistantMessage | undefined;
     if (partial !== undefined && partialBefore === undefined) {
-      this.partial = partial;
       this.streamedText = "";
       this.streamedThinking = "";
       this.emit({ type: "message_start", message: partial as AgentMessage });
       this.emitUnsent(partial);
     } else if (partial !== undefined && partial !== partialBefore) {
-      this.partial = partial;
       this.emitUnsent(partial);
       this.emitToolCallDeltas(partialBefore, partial);
     }
@@ -695,14 +693,12 @@ export class DurableAgentLoop implements AgentLoop {
         const streamed = partialBefore !== undefined && !assistantAppended;
         assistantAppended = true;
         if (!streamed) {
-          this.partial = message;
           this.streamedText = "";
           this.streamedThinking = "";
           this.emit({ type: "message_start", message: message as AgentMessage });
           this.emitUnsent(message);
         }
         await this.onMessageEnd(entry);
-        this.partial = undefined;
       } else {
         this.emit({ type: "message_start", message: message as AgentMessage });
         await this.onMessageEnd(entry);
@@ -812,7 +808,7 @@ export class DurableAgentLoop implements AgentLoop {
   }
 
   private noteRepeat(name: string, args: unknown, content: readonly (TextContent | ImageContent)[]): string | null {
-    const call = `${name} ${stableJson(args)}`;
+    const call = `${name} ${canonicalValue(args)}`;
     const result = content.map(part => (part.type === "text" ? part.text : "")).join("\n").replace(/\s+/g, " ").trim();
     if (!REPEAT_TRACKED_TOOLS.has(name) || !result) { this.repeat = { call: "", result: "", count: 0 }; return null; }
     const same = call === this.repeat.call && result === this.repeat.result;
@@ -840,7 +836,7 @@ export class DurableAgentLoop implements AgentLoop {
   }
 }
 
-function customText(content: CustomAppMessage["content"]): string {
+export function customText(content: CustomAppMessage["content"]): string {
   return typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text : "").join("");
 }
 
@@ -891,12 +887,6 @@ function retryable(stream: AssistantMessageEventStream, onError?: (message: Assi
 
 function withoutRetryMark<T extends Message>(message: T): T {
   return message.role === "assistant" && message.errorMessage?.endsWith(RETRY_MARK) ? { ...message, errorMessage: message.errorMessage.slice(0, -RETRY_MARK.length) } : message;
-}
-
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(",")}}`;
-  return JSON.stringify(value) ?? "null";
 }
 
 function systemFirst(messages: Message[]): Message[] {

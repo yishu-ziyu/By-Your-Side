@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
+import { fixtureModel as model, makeLoop, makeModels } from "../../scripts/acceptance/fixtures/agent-session.js";
+import { installFakeIndexedDb } from "../../scripts/acceptance/fixtures/fake-indexed-db.js";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model, type Models } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { readingHandoffContext } from "../../shared/reading.js";
 import type { AgentLoop, ModelPort } from "./agent-loop.js";
 import { createReadAttachmentTool, indexDocumentParts, partAtOffset } from "./attached-files.js";
 import { PageTrail } from "./goal-facts.js";
-import { NoProgressPolicy } from "./no-progress-policy.js";
 import { PiSessionPersistence } from "./pi-session-persistence.js";
 import { ToolRpc } from "./rpc.js";
 import { SessionLog } from "./session-log.js";
@@ -16,35 +16,6 @@ import { siteHintFor } from "./site-hints.js";
 import { typedValuesOf } from "./site-notes.js";
 import { createBrowserTools } from "./tools.js";
 import { loadBundled } from "../../scripts/checks/bundled.js";
-
-const model: Model<Api> = {
-  id: "fixture-model",
-  name: "Fixture",
-  api: "openai-completions",
-  provider: "openai-codex",
-  baseUrl: "https://example.invalid",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 128_000,
-  maxTokens: 4_096,
-};
-
-const makeModels = (): ModelPort => {
-  const pi = {
-    getModel: (provider: string, id: string) => (provider === model.provider && id === model.id ? model : undefined),
-    streamSimple: () => { throw new Error("unused"); },
-    completeSimple: async () => { throw new Error("unused"); },
-    getAvailable: () => [model],
-  } as unknown as Models;
-  return {
-    pi,
-    getModel: pi.getModel,
-    getAvailable: async () => [model],
-    streamSimple: pi.streamSimple,
-    completeSimple: pi.completeSimple,
-  };
-};
 
 const openLog = () => {
   let stored = SessionLog.header("conv-b1", 1000);
@@ -121,61 +92,7 @@ test("B1: replaceHistory 优先按消息 timestamp 锚点定位，不误用 from
 });
 
 test("B1: pi-session-idb 停止写入假 POSIX 目录记录，且仍能读取已有存档", async () => {
-  const dbs = new Map<string, Map<string, Map<string, unknown>>>();
-  const makeReq = <T>(compute: () => T) => {
-    const req: { result?: T; error?: Error; onsuccess?: () => void; onerror?: () => void } = {};
-    queueMicrotask(() => {
-      try { req.result = compute(); req.onsuccess?.(); }
-      catch (err) { req.error = err instanceof Error ? err : new Error(String(err)); req.onerror?.(); }
-    });
-    return req;
-  };
-  const bound = (lower: string, upper: string) => ({ lower: String(lower), upper: String(upper) });
-  Object.assign(globalThis, {
-    IDBKeyRange: { bound },
-    indexedDB: {
-      open(name: string) {
-        let stores = dbs.get(name);
-        const isNew = !stores;
-        if (!stores) { stores = new Map(); dbs.set(name, stores); }
-        const db = {
-          objectStoreNames: { contains: (s: string) => stores!.has(s) },
-          createObjectStore: (s: string) => { if (!stores!.has(s)) stores!.set(s, new Map()); return {}; },
-          close() {},
-          transaction(storeName: string) {
-            const data = stores!.get(storeName)!;
-            const tx: { oncomplete?: () => void; onabort?: () => void; onerror?: () => void; abort: () => void; objectStore: () => unknown } = {
-              abort() { queueMicrotask(() => tx.onabort?.()); },
-              objectStore() {
-                return {
-                  get: (key: string) => makeReq(() => structuredClone(data.get(String(key)))),
-                  getAllKeys: (range?: { lower: string; upper: string }) => makeReq(() => {
-                    const keys = [...data.keys()].sort();
-                    return range ? keys.filter(k => k >= range.lower && k <= range.upper) : keys;
-                  }),
-                  getAll: (range?: { lower: string; upper: string }) => makeReq(() => {
-                    const keys = [...data.keys()].sort();
-                    return (range ? keys.filter(k => k >= range.lower && k <= range.upper) : keys).map(k => structuredClone(data.get(k)));
-                  }),
-                  put: (value: unknown, key: string) => makeReq(() => { data.set(String(key), structuredClone(value)); return String(key); }),
-                  delete: (keyOrRange: string | { lower: string; upper: string }) => makeReq(() => {
-                    if (typeof keyOrRange === "string") data.delete(keyOrRange);
-                    else for (const k of [...data.keys()]) if (k >= keyOrRange.lower && k <= keyOrRange.upper) data.delete(k);
-                    return undefined;
-                  }),
-                };
-              },
-            };
-            setTimeout(() => tx.oncomplete?.(), 0);
-            return tx;
-          },
-        };
-        const req: { result: typeof db; onupgradeneeded?: () => void; onsuccess?: () => void } = { result: db };
-        queueMicrotask(() => { if (isNew) req.onupgradeneeded?.(); req.onsuccess?.(); });
-        return req;
-      },
-    },
-  });
+  const { dbs } = installFakeIndexedDb();
   const { openPiSession } = await loadBundled<{ openPiSession: (id: string) => Promise<SessionLog> }>(
     "extension/src/inproc/pi-session-idb.ts",
   );
@@ -284,32 +201,10 @@ test("B2: importReading 对旧版落盘为 role=user 的阅读记录也能双重
   };
   const handoff = readingHandoffContext(transcript);
   let sent = 0;
-  const fakeLoop = {
-    model,
-    isStreaming: false,
-    sessionId: "s1",
-    systemPrompt: "",
-    agent: {
-      state: {
-        messages: [{ role: "user", content: handoff, timestamp: 1 } as AgentMessage],
-        tools: [],
-      },
-      continue: async () => {},
-      waitForIdle: async () => {},
-    },
-    sessionManager: { appendCustomEntry: () => "id", getBranch: () => [] },
-    subscribe: () => () => {},
+  const fakeLoop = makeLoop({
+    agent: { state: { messages: [{ role: "user", content: handoff, timestamp: 1 }], tools: [] }, continue: async () => {}, waitForIdle: async () => {} },
     sendCustomMessage: async () => { sent += 1; },
-    clearQueue: () => ({ steering: [], followUp: [] }),
-    abort: async () => {},
-    dispose: () => {},
-    prompt: async () => {},
-    steer: async () => "queued",
-    setModel: async () => {},
-    getActiveToolNames: () => [],
-    getToolDefinition: () => undefined,
-    setActiveToolsByName: () => {},
-  } as unknown as AgentLoop;
+  });
 
   const session = new BrowserAgentSession(fakeLoop, null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
   await session.importReading(transcript);
@@ -320,28 +215,13 @@ test("B2: promptHandbackAfterStop 追加 @ 标签页文本后仍按锚点核销 
   const { BrowserAgentSession } = await loadBundled<{ BrowserAgentSession: SessionCtor }>("agent/src/session.ts");
   let listener: ((event: unknown) => void) | null = null;
   let prompted = "";
-  const fakeLoop = {
-    model,
-    isStreaming: false,
-    sessionId: "s1",
-    systemPrompt: "",
-    agent: { state: { messages: [], tools: [] }, continue: async () => {}, waitForIdle: async () => {} },
-    sessionManager: { appendCustomEntry: () => "id", getBranch: () => [] },
+  const fakeLoop = makeLoop({
     subscribe: (fn: (event: unknown) => void) => { listener = fn; return () => { listener = null; }; },
-    sendCustomMessage: async () => {},
-    clearQueue: () => ({ steering: [], followUp: [] }),
-    abort: async () => {},
-    dispose: () => {},
     prompt: async (text: string) => {
       prompted = text;
       listener?.({ type: "message_start", message: { role: "user", content: `${text}\n[额外尾部注记]`, timestamp: Date.now() } });
     },
-    steer: async () => "queued",
-    setModel: async () => {},
-    getActiveToolNames: () => [],
-    getToolDefinition: () => undefined,
-    setActiveToolsByName: () => {},
-  } as unknown as AgentLoop;
+  });
 
   const session = new BrowserAgentSession(fakeLoop, null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
   const internal = session as unknown as {
@@ -384,10 +264,6 @@ test("B3: js 只读本体统一（Excalidraw 提示词禁止 js 副作用写操�
   trail.observe("js", { tabId: 1, code: 'btn.click(); el.value = "abc";' }, {});
   assert.equal(trail.writeActionCount(), 0);
   assert.deepEqual(typedValuesOf("js", { code: 'el.value = "secret"; const x = { value: "pw" };' }), []);
-
-  const policy = new NoProgressPolicy(() => {});
-  policy.noteProgramStep({ parentId: "p1", name: "js", phase: "end" });
-  assert.ok(policy);
 });
 
 test("IV-4c: ToolRpc 穿插只读调用后 fill 仍命中 readTarget，并在出口一次性剥离 copyProof", async () => {
@@ -427,8 +303,7 @@ test("IV-4c: ToolRpc 穿插只读调用后 fill 仍命中 readTarget，并在出
   assert.equal(fillFrame?.params?.expectedDocumentId, "doc-1");
   assert.equal(fillFrame?.params?.expectedBackendNodeId, 5);
   assert.equal(fillOut && typeof fillOut === "object" && "copyProof" in fillOut, false, "RPC 出口必须剥离 copyProof");
-  const withProof = rpc as unknown as { getCopyProof: (id: string) => unknown };
-  assert.deepEqual(withProof.getCopyProof("fill-1"), proof, "DispatchedCall 应保留 copyProof 供内部读取");
+  assert.deepEqual(rpc.getCopyProof("fill-1"), proof, "DispatchedCall 应保留 copyProof 供内部读取");
 
   await rpc.call("click", { tabId: 1, target: "@3" });
   rpc.prepareFillReadback("fill-2");
@@ -565,22 +440,8 @@ test("pi-durable 1.10: observeConversation 完整发出流式增量、工具参�
     return stream;
   };
 
-  const pi = {
-    getModel: (provider: string, id: string) => (provider === model.provider && id === model.id ? model : undefined),
-    streamSimple,
-    completeSimple: async () => { throw new Error("unused"); },
-    getAvailable: () => [model],
-  } as unknown as Models;
-  const models: ModelPort = {
-    pi,
-    getModel: pi.getModel,
-    getAvailable: async () => [model],
-    streamSimple: streamSimple as never,
-    completeSimple: pi.completeSimple,
-  };
-
   const loop = await DurableAgentLoop.open({
-    models,
+    models: makeModels(model, streamSimple),
     model,
     tools: [
       {
@@ -668,9 +529,8 @@ test("一次回复里的几个动作：有改动网页的就按先后做，只�
     queueMicrotask(() => { stream.push({ type: "start", partial: message }); stream.push({ type: "done", reason: names.length ? "toolUse" : "stop", message }); stream.end(); });
     return stream;
   };
-  const models = makeModels();
   const loop = await DurableAgentLoop.open({
-    models: { ...models, pi: { ...models.pi, streamSimple } as unknown as Models, streamSimple: streamSimple as never },
+    models: makeModels(model, streamSimple),
     model,
     tools: ["fill", "click", "read_element", "fetch"].map(name => ({
       name, label: name, description: name, parameters: Type.Object({}),

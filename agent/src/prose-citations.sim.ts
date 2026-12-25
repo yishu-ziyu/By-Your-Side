@@ -1,34 +1,17 @@
 import assert from "node:assert/strict";
+import { scriptedHost } from "../../scripts/acceptance/fixtures/agent-session.js";
 import test from "node:test";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { answerMarkdown, answerSpeech } from "../../shared/answer-cards.js";
 import { capturedCite } from "../../shared/answer-source.js";
 import { repairStreamingTail } from "../../shared/streaming-tail.js";
 import { AnswerSources, citationEvidence } from "./answer-sources.js";
 import { patchCitations } from "./citation-patch.js";
-import type { SideCallHost } from "./side-judgment.js";
 
 const model = { provider: "openai-codex", id: "gpt-6-luna", api: "openai-responses", reasoning: true, contextWindow: 200_000, maxTokens: 32_000 } as unknown as Model<Api>;
 
 const POST_URL = "https://x.com/lilydev/status/1900000000000000001";
 const POST_TEXT = "Dec 18 update: spending the winter break on lily. Still a work in progress, hoping some designers jump in. Subscribe for merch drops.";
-
-function host(replies: unknown[]): SideCallHost {
-  return {
-    models: {
-      completeSimple: async () => ({
-        role: "assistant",
-        api: "openai-responses",
-        provider: "openai-codex",
-        model: "gpt-6-luna",
-        timestamp: Date.now(),
-        stopReason: "stop",
-        content: [{ type: "text", text: JSON.stringify(replies.shift()) }],
-        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      } as unknown as AssistantMessage),
-    },
-  };
-}
 
 test("inline prose <cite> is captured by AnswerSources, checked by citationEvidence, and stripped cleanly in copy/speech", () => {
   const store = new AnswerSources();
@@ -63,7 +46,7 @@ test("patchCitations repairs a mispointed inline prose <cite> without altering s
   const good = `他确认：<cite source="${id}" anchor="spending the winter break on lily">12 月 18 日</cite>发长文说明进度。`;
 
   const patched = await patchCitations(
-    host([{ citations: [{ index: 0, anchor: "spending the winter break on lily" }] }]),
+    scriptedHost([{ citations: [{ index: 0, anchor: "spending the winter break on lily" }] }]),
     model,
     bad,
     store.records,

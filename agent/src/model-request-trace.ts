@@ -4,13 +4,9 @@ import type { TraceRecorder } from "../../shared/run-trace-core.js";
 import { RequestShapeMeter } from "./request-shape.js";
 import { warmUpSummary } from "./warm-connection.js";
 
-export interface ModelRequestTool extends Tool {
-  promptGuidelines?: readonly string[];
-}
-
 export interface ModelRequestObservation {
   systemPrompt: string;
-  tools: readonly ModelRequestTool[];
+  tools: readonly Tool[];
   messages: readonly Message[];
   effort?: string;
   promptWarm?: { sinceMs: number; ms: number | null; outcome: string };
@@ -32,14 +28,6 @@ function base64Bytes(data: string): Uint8Array {
   return bytes;
 }
 
-function manifestEntry(tool: ModelRequestTool): ModelRequestTool {
-  const entry: ModelRequestTool = { name: tool.name, description: tool.description, parameters: tool.parameters };
-
-  if (tool.promptGuidelines?.length) entry.promptGuidelines = tool.promptGuidelines;
-
-  return entry;
-}
-
 type ImageRef = { sha256: string; mimeType: string; bytes: number };
 
 export class ModelRequestTrace {
@@ -54,7 +42,7 @@ export class ModelRequestTrace {
     try {
       this.requestAt = Date.now();
       const systemPromptSha256 = sha256Text(request.systemPrompt);
-      const manifest = JSON.stringify(request.tools.map(manifestEntry));
+      const manifest = JSON.stringify(request.tools);
       const toolsSha256 = sha256Text(manifest);
 
       this.writeOnce("system_prompt", systemPromptSha256, request.systemPrompt);

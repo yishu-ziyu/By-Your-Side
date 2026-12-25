@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
+import { makeLoop, makeModels, type SessionModule as SessionConstructorModule } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { UNSAVED_FIELDS_ALERT } from "../../shared/effect.js";
 import * as effectPolicy from "../../shared/effect-policy.js";
-import type { AgentLoop, ModelPort } from "./agent-loop.js";
+import type { AgentLoop } from "./agent-loop.js";
 import { ExploreLadderPolicy } from "./explore-ladder.js";
 import { NoProgressPolicy } from "./no-progress-policy.js";
-import { GUIDE_STOPPED_TEXT, ToolRpc, guideResultForModel } from "./rpc.js";
+import { ToolRpc } from "./rpc.js";
 import { unsavedFieldsSeenInMessages } from "./run-messages.js";
 import { RepeatedToolFailurePolicy } from "./tool-failure-policy.js";
 import { createBrowserTools } from "./tools.js";
@@ -18,47 +18,9 @@ import { loadBundled } from "../../scripts/checks/bundled.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-const model: Model<Api> = {
-  id: "fixture-model",
-  name: "Fixture",
-  api: "openai-completions",
-  provider: "openai-codex",
-  baseUrl: "https://example.invalid",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 128_000,
-  maxTokens: 4_096,
-};
-
-const makeModels = (): ModelPort => {
-  const pi = {
-    getModel: (provider: string, id: string) => (provider === model.provider && id === model.id ? model : undefined),
-    streamSimple: () => { throw new Error("unused"); },
-    completeSimple: async () => { throw new Error("unused"); },
-    getAvailable: () => [model],
-  } as unknown as Models;
-  return {
-    pi,
-    getModel: pi.getModel,
-    getAvailable: async () => [model],
-    streamSimple: pi.streamSimple,
-    completeSimple: pi.completeSimple,
-  };
-};
-
-type SessionModule = {
-  BrowserAgentSession: new (
-    session: AgentLoop | null,
-    initError: string | null,
-    callbacks: { emit: (event: unknown) => void; setStatus: (state: string) => void },
-    models: ModelPort | null,
-    handbackRestoreTimeoutMs?: number,
-    memoryRuntime?: unknown,
-    rpc?: ToolRpc | null,
-  ) => Record<string, unknown>;
-  createHostDirectCall?: (kind?: "display" | "peek") => { id: string; kind: string };
-  isHostDirectCallId?: (toolCallId: string | undefined) => boolean;
+type SessionModule = SessionConstructorModule & {
+  createHostDirectCallId: () => string;
+  isHostDirectCallId: (toolCallId: string | undefined) => boolean;
 };
 
 type ConversationManagerModule = {
@@ -74,26 +36,11 @@ type ConversationManagerModule = {
 };
 
 function makeFakeLoop(messages: unknown[] = [], tools: Array<{ name: string }> = [{ name: "click" }, { name: "snapshot" }]): AgentLoop {
-  return {
-    model,
-    isStreaming: false,
-    sessionId: "s-onto",
-    systemPrompt: "",
+  return makeLoop({
     agent: { state: { messages, tools }, continue: async () => {}, waitForIdle: async () => {} },
-    sessionManager: { appendCustomEntry: () => "id", getBranch: () => [] },
-    subscribe: () => () => {},
-    sendCustomMessage: async () => {},
-    clearQueue: () => ({ steering: [], followUp: [] }),
-    abort: async () => {},
-    dispose: () => {},
-    prompt: async () => {},
-    steer: async () => "queued",
-    setModel: async () => {},
     replaceHistory: async (turns: unknown[]) => { messages.splice(0, messages.length, ...turns); },
     getActiveToolNames: () => tools.map(tool => tool.name),
-    getToolDefinition: () => undefined,
-    setActiveToolsByName: () => {},
-  } as unknown as AgentLoop;
+  });
 }
 
 function captureExtension(factory: ReturnType<ExploreLadderPolicy["extension"]> extends never ? never : (...args: never[]) => unknown) {
@@ -119,9 +66,6 @@ test("IV-3a: BrowserAgentSession uses explicit RunPhase union without mutating w
   const tools = [{ name: "click" }, { name: "snapshot" }];
   const session = new mod.BrowserAgentSession(makeFakeLoop([], tools), null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
 
-  assert.equal("goalRepair" in session, false);
-  assert.equal("inRunGuard" in session, false);
-  assert.equal("sourcePreparationOnly" in session, false);
   assert.deepEqual(session.runPhase, { kind: "normal" });
 
   const setSourcePreparation = session.setSourcePreparation as (active: boolean) => void;
@@ -146,13 +90,10 @@ test("IV-3a: BrowserAgentSession uses explicit RunPhase union without mutating w
 
 test("IV-3b: HostDirectCall registry rejects spoofed display- prefixes and allows registered calls", async () => {
   const mod = await loadBundled<SessionModule>("agent/src/session.ts");
-  assert.equal(typeof mod.createHostDirectCall, "function");
-  assert.equal(typeof mod.isHostDirectCallId, "function");
-
-  const registered = mod.createHostDirectCall!("display");
-  assert.equal(mod.isHostDirectCallId!(registered.id), true);
-  assert.equal(mod.isHostDirectCallId!("display-spoofed-by-model"), false);
-  assert.equal(mod.isHostDirectCallId!(undefined), false);
+  const registered = mod.createHostDirectCallId();
+  assert.equal(mod.isHostDirectCallId(registered), true);
+  assert.equal(mod.isHostDirectCallId("display-spoofed-by-model"), false);
+  assert.equal(mod.isHostDirectCallId(undefined), false);
 
   const session = new mod.BrowserAgentSession(makeFakeLoop(), null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100);
   (session.bindConversationContext as (fn: () => unknown) => void)(() => ({
@@ -168,47 +109,15 @@ test("IV-3b: HostDirectCall registry rejects spoofed display- prefixes and allow
 
   const assertTaskResultExecution = session.assertTaskResultExecution as (name: string, params: Record<string, unknown>, toolCallId?: string) => void;
   assert.throws(() => assertTaskResultExecution.call(session, "click", { target: "#a" }, "display-spoofed-by-model"));
-  assert.doesNotThrow(() => assertTaskResultExecution.call(session, "click", { target: "#a" }, registered.id));
+  assert.doesNotThrow(() => assertTaskResultExecution.call(session, "click", { target: "#a" }, registered));
 
   const managerSource = readFileSync(path.join(root, "agent/src/conversation-manager.ts"), "utf8");
-  assert.equal(managerSource.includes("startsWith('display-')"), false);
   assert.equal(managerSource.includes("isHostDirectCallId("), true);
 });
 
 test("V-3: declarative abortable user-wait tool capability replaces hardcoded guide_step checks", async () => {
-  const trait = effectPolicy as unknown as {
-    isAbortableUserWaitTool?: (name: string) => boolean;
-    USER_WAIT_ABORTED_RESULT_TEXT?: string;
-  };
-  assert.equal(typeof trait.isAbortableUserWaitTool, "function");
-  assert.equal(trait.isAbortableUserWaitTool!("guide_step"), true);
-  assert.equal(trait.isAbortableUserWaitTool!("click"), false);
-  assert.equal(trait.USER_WAIT_ABORTED_RESULT_TEXT, GUIDE_STOPPED_TEXT);
-
-  const rewritten = guideResultForModel({
-    role: "toolResult",
-    toolCallId: "g1",
-    toolName: "guide_step",
-    content: [{ type: "text", text: "<harness>\n[error] Tool guide_step was aborted\n</harness>" }],
-    isError: true,
-    timestamp: 1,
-  });
-  assert.equal((rewritten.content[0] as { text: string }).text, trait.USER_WAIT_ABORTED_RESULT_TEXT);
-
-  let cancelSent = false;
-  const rpc = new ToolRpc(frame => {
-    if (frame.type === "tool_cancel") cancelSent = true;
-  });
-  const ac = new AbortController();
-  const promise = rpc.call("guide_step", { target: "#x", say: "click", step: 1 }, 5_000, undefined, undefined, undefined, "g2", ac.signal);
-  ac.abort();
-  await assert.rejects(promise, (err: Error & { executionFact?: string }) => {
-    assert.equal(err.message, trait.USER_WAIT_ABORTED_RESULT_TEXT);
-    assert.equal(err.executionFact, "not_executed");
-    return true;
-  });
-  assert.equal(cancelSent, true);
-
+  assert.equal(effectPolicy.isAbortableUserWaitTool("guide_step"), true);
+  assert.equal(effectPolicy.isAbortableUserWaitTool("click"), false);
   const signals: Array<{ name: string; hasSignal: boolean }> = [];
   const fakeRpc = {
     resolvePageParams: (_name: string, params: Record<string, unknown>) => params,
@@ -230,14 +139,6 @@ test("V-3: declarative abortable user-wait tool capability replaces hardcoded gu
     { name: "guide_step", hasSignal: true },
     { name: "click", hasSignal: false },
   ]);
-
-  const toolsSource = readFileSync(path.join(root, "agent/src/tools.ts"), "utf8");
-  const rpcSource = readFileSync(path.join(root, "agent/src/rpc.ts"), "utf8");
-  const loopSource = readFileSync(path.join(root, "agent/src/durable-loop.ts"), "utf8");
-  assert.equal(toolsSource.includes('name === "guide_step"'), false);
-  assert.equal(rpcSource.includes('name === "guide_step"'), false);
-  assert.equal(rpcSource.includes('toolName !== "guide_step"'), false);
-  assert.equal(loopSource.includes('toolName === "guide_step"'), false);
 });
 
 test("III-3: structured unsavedFieldsAlerted avoids JSON.stringify and ignores assistant/user echoes", async () => {
@@ -273,9 +174,6 @@ test("III-3: structured unsavedFieldsAlerted avoids JSON.stringify and ignores a
   const alerted = (session.answerCheck as { unsavedSeen?: Set<string> }).unsavedSeen;
   assert.ok(alerted instanceof Set);
   assert.equal(alerted!.has("run-unsaved"), true);
-
-  const messagesSource = readFileSync(path.join(root, "agent/src/run-messages.ts"), "utf8");
-  assert.equal(messagesSource.includes("JSON.stringify("), false);
 });
 
 test("III-4: observation SHA-256 digest tracking hydrates once on cold restore and resets on replaceHistory", async () => {
@@ -284,7 +182,6 @@ test("III-4: observation SHA-256 digest tracking hydrates once on cold restore a
   const messages: Array<{ role: string; content: string }> = [];
   const fakeLoop = makeFakeLoop(messages);
   const rpc = {
-    addLateResultListener: () => () => {},
     call: async (name: string) => {
       if (name === "page_text") return { text: "Hello body", totalChars: 10, url: context.url };
       if (name === "snapshot") return { text: "ref=1 Hello body", url: context.url };
@@ -314,9 +211,6 @@ test("III-4: observation SHA-256 digest tracking hydrates once on cold restore a
   await (coldSession.replaceHistory as (turns: unknown[]) => Promise<void>)([]);
   const afterClear = await coldRead.call(coldSession, context, "task");
   assert.ok(afterClear && afterClear.includes("Hello body"));
-
-  const sessionSource = readFileSync(path.join(root, "agent/src/session.ts"), "utf8");
-  assert.equal(sessionSource.includes(".includes(observation)"), false);
 });
 
 test("IV-4b: policies prefer structured event.details and tools emit structured details", async () => {

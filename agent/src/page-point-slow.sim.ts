@@ -1,34 +1,13 @@
 import assert from "node:assert/strict";
+import { kimiModel, makeLoop, makeModels, type SessionModule } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
-import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { PointAsk } from "../../shared/page-point.js";
-import type { AgentLoop, ModelPort } from "./agent-loop.js";
 import { loadBundled } from "../../scripts/checks/bundled.js";
 
-const loadBundledSession = () => loadBundled<{
-  BrowserAgentSession: new (
-    session: AgentLoop | null,
-    initError: string | null,
-    callbacks: { emit: (event: unknown) => void; setStatus: (state: string) => void },
-    models: ModelPort | null,
-    handbackRestoreTimeoutMs?: number,
-  ) => {
-    answerPagePoint(ask: PointAsk, signal: AbortSignal, onText: (text: string) => void, onRestart: () => void, onJoin?: () => void): Promise<string>;
-  };
-}>("agent/src/session.ts");
-
-const mainModel: Model<Api> = {
-  id: "kimi-k3.2-flash",
-  name: "Kimi K3.2 Flash",
-  api: "openai-completions",
-  provider: "opendesign",
-  baseUrl: "https://example.invalid",
-  reasoning: true,
-  input: ["text", "image"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 1_048_000,
-  maxTokens: 65_536,
-};
+const loadBundledSession = () => loadBundled<SessionModule<{
+  answerPagePoint(ask: PointAsk, signal: AbortSignal, onText: (text: string) => void, onRestart: () => void, onJoin?: () => void): Promise<string>;
+}>>("agent/src/session.ts");
 
 const ask: PointAsk = {
   question: "翻译为中文",
@@ -118,42 +97,7 @@ test("model that starts answering at 11s succeeds instead of timing out at 10s",
     return delayedStream(schedule, options?.signal, record);
   };
 
-  const pi = {
-    getModel: () => mainModel,
-    streamSimple,
-    completeSimple: async () => { throw new Error("unused"); },
-    getAvailable: () => [mainModel],
-  } as unknown as Models;
-
-  const models: ModelPort = {
-    pi,
-    getModel: pi.getModel,
-    getAvailable: async () => [mainModel],
-    streamSimple: streamSimple as never,
-    completeSimple: pi.completeSimple,
-  };
-
-  const loop = {
-    model: mainModel,
-    isStreaming: false,
-    sessionId: "s-point-slow",
-    systemPrompt: "",
-    agent: { state: { messages: [], tools: [] }, continue: async () => {}, waitForIdle: async () => {} },
-    sessionManager: { appendCustomEntry: () => "id", getBranch: () => [] },
-    subscribe: () => () => {},
-    sendCustomMessage: async () => {},
-    clearQueue: () => ({ steering: [], followUp: [] }),
-    abort: async () => {},
-    dispose: () => {},
-    prompt: async () => {},
-    steer: async () => "queued",
-    setModel: async () => {},
-    getActiveToolNames: () => [],
-    getToolDefinition: () => undefined,
-    setActiveToolsByName: () => {},
-  } as unknown as AgentLoop;
-
-  const session = new BrowserAgentSession(loop, null, { emit: () => {}, setStatus: () => {} }, models, 100);
+  const session = new BrowserAgentSession(makeLoop({ model: kimiModel }), null, { emit: () => {}, setStatus: () => {} }, makeModels(kimiModel, streamSimple), 100);
   const startedAt = Date.now();
   const state: { settled?: { ok: true; value: string } | { ok: false; error: unknown } } = {};
   const run = session.answerPagePoint(ask, new AbortController().signal, () => {}, () => {})

@@ -34,6 +34,10 @@ const NONE_DECISION: MemoryDecision = {
   about: { longTerm: false, date: null, onlyThisTask: false, explicitRequest: false, dateIsTheTask: false },
 };
 
+const ASKED_TO_KEEP = { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false };
+
+const CORRECTION = { correction: true, reusable: true, about: "assistant", replaces: null, personalEvidence: "" };
+
 test("显式格式偏好（句首「以后」+ 记住）：直接落盘，不重复弹确认卡", async () => {
   const store = new MemoryStore(memoryDocument());
   const events: AgentUiEvent[] = [];
@@ -46,25 +50,19 @@ test("显式格式偏好（句首「以后」+ 记住）：直接落盘，不重
       decisionCalls += 1;
 
       return JSON.stringify({
+        ...NONE_DECISION,
         action: "save",
         text: "总结文章用「一句话结论 + 三个要点」格式",
         evidence: "以后帮我总结文章都用「一句话结论 + 三个要点」的格式，记住",
-        scope: { kind: "all" },
-        targets: [],
-        taskRequested: false,
-        about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+        about: ASKED_TO_KEEP,
       });
     }
 
     if (isCorrectionPrompt(system)) {
       return JSON.stringify({
-        correction: true,
-        reusable: true,
-        about: "assistant",
+        ...CORRECTION,
         rule: "以后总结文章我都用一句话结论加三个要点",
         evidence: "以后帮我总结文章都用「一句话结论 + 三个要点」的格式，记住",
-        replaces: null,
-        personalEvidence: "",
       });
     }
 
@@ -110,13 +108,12 @@ test("任务中顺带记住长期偏好：直接落盘、不拦截网页工具�
   const complete: MemoryComplete = async (system) => {
     if (isDecisionPrompt(system)) {
       return JSON.stringify({
+        ...NONE_DECISION,
         action: "save",
         text: "翻译网页时使用宋体",
         evidence: "顺便记住：以后翻译网页我都要宋体",
-        scope: { kind: "all" },
-        targets: [],
         taskRequested: true,
-        about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+        about: ASKED_TO_KEEP,
       });
     }
 
@@ -165,13 +162,11 @@ test("跨会话无「记住」反转已有偏好：直接 update 替换旧条目
     if (isDecisionPrompt(system)) {
       if (parsed.userMessage?.includes("简短")) {
         return JSON.stringify({
+          ...NONE_DECISION,
           action: "save",
           text: "喜欢简短的回答",
           evidence: "记住：我喜欢简短的回答",
-          scope: { kind: "all" },
-          targets: [],
-          taskRequested: false,
-          about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+          about: ASKED_TO_KEEP,
         });
       }
 
@@ -179,25 +174,20 @@ test("跨会话无「记住」反转已有偏好：直接 update 替换旧条目
       assert.ok(prior, "第二轮应看到已存的简短偏好条目");
 
       return JSON.stringify({
+        ...NONE_DECISION,
         action: "update",
         text: "喜欢详细的回答",
         evidence: "以后回答我详细一点",
-        scope: { kind: "all" },
         targets: [{ id: prior.id, version: prior.version }],
-        taskRequested: false,
         about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: false, dateIsTheTask: false },
       });
     }
 
     if (isCorrectionPrompt(system)) {
       return JSON.stringify({
-        correction: true,
-        reusable: true,
-        about: "assistant",
+        ...CORRECTION,
         rule: "以后我都会回答得更详细",
         evidence: "以后回答我详细一点",
-        replaces: null,
-        personalEvidence: "",
       });
     }
 
@@ -285,23 +275,19 @@ test("负向边界：网站操作纠正与隐式助手纠正不误存为全局�
     if (isDecisionPrompt(system)) {
       if (parsed.userMessage?.includes("这个网站")) {
         return JSON.stringify({
+          ...NONE_DECISION,
           action: "save",
           text: "导出选全部页",
           evidence: "这个网站以后导出都要选全部页，记住",
-          scope: { kind: "all" },
-          targets: [],
-          taskRequested: false,
-          about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+          about: ASKED_TO_KEEP,
         });
       }
 
       return JSON.stringify({
+        ...NONE_DECISION,
         action: "save",
         text: "回复用中文",
         evidence: "不对，应该用中文回复我",
-        scope: { kind: "all" },
-        targets: [],
-        taskRequested: false,
         about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: false, dateIsTheTask: false },
       });
     }
@@ -309,24 +295,17 @@ test("负向边界：网站操作纠正与隐式助手纠正不误存为全局�
     if (isCorrectionPrompt(system)) {
       if (parsed.userMessage?.includes("这个网站")) {
         return JSON.stringify({
-          correction: true,
-          reusable: true,
+          ...CORRECTION,
           about: "site",
           rule: "以后在这个网站导出，我都先选全部页",
           evidence: "这个网站以后导出都要选全部页，记住",
-          replaces: null,
-          personalEvidence: "",
         });
       }
 
       return JSON.stringify({
-        correction: true,
-        reusable: true,
-        about: "assistant",
+        ...CORRECTION,
         rule: "以后我都用中文回复你",
         evidence: "不对，应该用中文回复我",
-        replaces: null,
-        personalEvidence: "",
       });
     }
 
@@ -360,24 +339,20 @@ test("混合纠正（独立个人资料 + 网站操作步骤）：两条分别�
   const complete: MemoryComplete = async (system) => {
     if (isDecisionPrompt(system)) {
       return JSON.stringify({
+        ...NONE_DECISION,
         action: "save",
         text: "邮箱：dev@example.com",
         evidence: "我邮箱是 dev@example.com",
-        scope: { kind: "all" },
-        targets: [],
-        taskRequested: false,
         about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: false, dateIsTheTask: false },
       });
     }
 
     if (isCorrectionPrompt(system)) {
       return JSON.stringify({
-        correction: true,
-        reusable: true,
+        ...CORRECTION,
         about: "site",
         rule: "以后在这个网站导出，我都先选全部页",
         evidence: "这个网站以后导出都要选全部页",
-        replaces: null,
         personalEvidence: "我邮箱是 dev@example.com",
       });
     }
@@ -407,13 +382,12 @@ test("瞬时失败不污染同轮缓存：user_memory(change) 首次报错后同
       if (attempts <= 2) throw new Error("provider 403 concurrent limit");
 
       return JSON.stringify({
+        ...NONE_DECISION,
         action: "save",
         text: "翻译网页时使用宋体",
         evidence: "顺便记住：以后翻译网页我都要宋体",
-        scope: { kind: "all" },
-        targets: [],
         taskRequested: true,
-        about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+        about: ASKED_TO_KEEP,
       });
     }
 
@@ -437,35 +411,30 @@ test("瞬时失败不污染同轮缓存：user_memory(change) 首次报错后同
 
 test("负向硬门：一次性临时要求、敏感凭据、无原话依据、更新扩范围均严格拒存", async () => {
   const temporaryDecision: MemoryDecision = {
+    ...NONE_DECISION,
     action: "temporary",
     text: "",
     evidence: "这次帮我简短总结",
-    scope: { kind: "all" },
-    targets: [],
     taskRequested: true,
     about: { longTerm: false, date: null, onlyThisTask: true, explicitRequest: false, dateIsTheTask: false },
   };
   assert.equal(placeMemory(temporaryDecision).store, false);
 
   const onlyOnceSave: MemoryDecision = {
+    ...NONE_DECISION,
     action: "save",
     text: "这次用宋体",
     evidence: "这次用宋体",
-    scope: { kind: "all" },
-    targets: [],
     taskRequested: true,
     about: { longTerm: false, date: null, onlyThisTask: true, explicitRequest: false, dateIsTheTask: false },
   };
   assert.equal(placeMemory(onlyOnceSave).store, false);
 
   const nonDurableSave: MemoryDecision = {
+    ...NONE_DECISION,
     action: "save",
     text: "随便聊聊",
     evidence: "随便聊聊",
-    scope: { kind: "all" },
-    targets: [],
-    taskRequested: false,
-    about: { longTerm: false, date: null, onlyThisTask: false, explicitRequest: false, dateIsTheTask: false },
   };
   assert.equal(placeMemory(nonDurableSave).store, false);
 
@@ -477,26 +446,22 @@ test("负向硬门：一次性临时要求、敏感凭据、无原话依据、�
     "验证码 482910",
   ]) {
     const placement = placeMemory({
+      ...NONE_DECISION,
       action: "save",
       text: secret,
       evidence: secret,
-      scope: { kind: "all" },
-      targets: [],
-      taskRequested: false,
-      about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+      about: ASKED_TO_KEEP,
     });
     assert.equal(placement.store, false, `敏感内容不应落盘：${secret}`);
     assert.equal(placement.kind, "secret");
   }
 
   assert.throws(() => validateMemoryDecision({
+    ...NONE_DECISION,
     action: "save",
     text: "喜欢宋体",
     evidence: "原话里没有这句",
-    scope: { kind: "all" },
-    targets: [],
-    taskRequested: false,
-    about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+    about: ASKED_TO_KEEP,
   }, "请帮我翻译这一段", []), /原话依据/);
 
   const siteEntry: MemoryEntry = {
@@ -514,35 +479,30 @@ test("负向硬门：一次性临时要求、敏感凭据、无原话依据、�
     formatVersion: 3,
   };
   assert.throws(() => validateMemoryDecision({
+    ...NONE_DECISION,
     action: "update",
     text: "邮箱：new@example.com",
     evidence: "改成 new@example.com",
-    scope: { kind: "all" },
     targets: [{ id: "m1", version: 1 }],
-    taskRequested: false,
-    about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+    about: ASKED_TO_KEEP,
   }, "改成 new@example.com", [siteEntry]), /隐式扩大记忆范围/);
 
   const quotedUser = "你记住：我只关心“工具”和‘文章’两栏。";
   const grounded = validateMemoryDecision({
+    ...NONE_DECISION,
     action: "save",
     text: "只关注工具和文章两栏",
     evidence: "我只关心\"工具\"和'文章'两栏",
-    scope: { kind: "all" },
-    targets: [],
-    taskRequested: false,
-    about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+    about: ASKED_TO_KEEP,
   }, quotedUser, []);
   assert.equal(grounded.evidence, "我只关心“工具”和‘文章’两栏");
 
   assert.throws(() => validateMemoryDecision({
+    ...NONE_DECISION,
     action: "save",
     text: "只关注工具和文章两栏",
     evidence: "我只关心\"工具栏\"和'文章'两栏",
-    scope: { kind: "all" },
-    targets: [],
-    taskRequested: false,
-    about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false },
+    about: ASKED_TO_KEEP,
   }, quotedUser, []), /原话依据/);
 
   let capturedSystem = "";

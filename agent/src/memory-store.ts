@@ -11,7 +11,6 @@ import {
   normalizeMemoryHostname,
   upgradeMemoryEntry,
   usableOnHost,
-  withinValidity,
   validLocalDate,
   validMemoryId,
   validMemoryText,
@@ -26,7 +25,6 @@ import { isRelevantExperience, isRelevantMemory } from "./memory-relevance.js";
 import { extractInterestTopic, normalizeTriggerKey, reconcileSavedOpenQuote } from "./saved-opens.js";
 import { placeMemory, sameMemoryScope, validateMemoryDecision, type MemoryDecision } from "./memory-decision.js";
 import type { DocumentPersistence } from "./document-persistence.js";
-import type { TaskHistoryEntry } from "../../shared/task-history.js";
 
 interface StoreFile {
   format: typeof MEMORY_FORMAT_VERSION;
@@ -258,30 +256,6 @@ export class MemoryStore {
     return { entries, alreadySaved, methodRev };
   }
 
-  async createExperience(input: { runId: string; text: string; scope: MemoryScope; sourceConversationId: string; evidence: string[]; topic?: string }): Promise<MemoryEntry | null> {
-    assertCreateInput(input);
-
-    if (input.topic !== undefined && (typeof input.topic !== "string" || !input.topic.trim() || input.topic.length > 200)) throw new Error("Invalid experience topic");
-
-    if (!validMemoryId(input.runId) || !input.evidence.length || input.evidence.length > 8 || input.evidence.some(e => typeof e !== "string" || !e || e.length > 600)) throw new Error("Invalid experience evidence");
-
-    return this.withWriteLock((entries, forgotten) => {
-      if (forgotten.includes(input.runId)) return null;
-      const existing = entries.find(e => e.experience?.runId === input.runId);
-
-      if (existing) return existing;
-      const now = Date.now();
-      const experience: NonNullable<MemoryEntry["experience"]> = { runId: input.runId, evidence: [...input.evidence] };
-
-      if (input.topic) experience.topic = input.topic;
-      const id = randomUUID();
-      const entry: MemoryEntry = { id, factId: id, version: 1, text: input.text.trim(), scope: cloneScope(input.scope), sourceConversationId: input.sourceConversationId, createdAt: now, updatedAt: now, experience, kind: "method", useCount: 0, status: "active", formatVersion: MEMORY_FORMAT_VERSION };
-      entries.push(entry);
-
-      return entry;
-    });
-  }
-
   async update(input: { id: string; expectedVersion: number; text: string; scope: MemoryScope }): Promise<MemoryEntry> {
     assertMutationIdentity(input.id, input.expectedVersion);
 
@@ -444,7 +418,7 @@ export class MemoryStore {
 
   async select(query: MemoryQuery): Promise<MemoryEntry[]> {
     assertQuery(query);
-    const hostname = hostnameFromUrl(query.url);
+    const hostname = memoryHostOfUrl(query.url);
     const entries = await this.read();
     const applicable = entries.filter(entry => entry.status === "active" && scopeAllows(entry.scope, hostname) && usableOnHost(entry, hostname));
     const literal = applicable.filter(entry => isEntryRelevant(entry, query.text));
@@ -461,7 +435,7 @@ export class MemoryStore {
     }
 
     const wanted = new Map(selected.map(({ id, version }) => [id, version]));
-    const hostname = hostnameFromUrl(query.url);
+    const hostname = memoryHostOfUrl(query.url);
 
     return cloneEntries((await this.read()).filter((entry) =>
       wanted.get(entry.id) === entry.version && entry.status === "active" && scopeAllows(entry.scope, hostname) && usableOnHost(entry, hostname),
@@ -710,10 +684,6 @@ function assertQuery(query: MemoryQuery): void {
   if (!query || typeof query.text !== "string" || query.text.trim().length === 0) throw new Error("Memory query text is invalid");
 
   if (query.url !== undefined && typeof query.url !== "string") throw new Error("Memory query URL is invalid");
-}
-
-function hostnameFromUrl(url?: string): string | null {
-  return memoryHostOfUrl(url);
 }
 
 function scopeAllows(scope: MemoryScope, hostname: string | null): boolean {

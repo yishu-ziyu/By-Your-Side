@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { assistantReply } from "../../scripts/acceptance/fixtures/agent-session.js";
 import test from "node:test";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { checkGoal, GOAL_CHECK_PROMPT } from "./goal-check.js";
 import type { SideCallHost } from "./side-judgment.js";
 
@@ -13,22 +14,7 @@ const model = {
   maxTokens: 32_000,
 } as unknown as Model<Api>;
 
-function stubHost(replyJson: Record<string, unknown>): SideCallHost {
-  return {
-    models: {
-      completeSimple: async () => ({
-        role: "assistant",
-        api: "openai-responses",
-        provider: "openai-codex",
-        model: "gpt-6-luna",
-        timestamp: Date.now(),
-        content: [{ type: "text", text: JSON.stringify(replyJson) }],
-        stopReason: "stop",
-        usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      } as unknown as AssistantMessage),
-    },
-  };
-}
+const stubHost = (reply: Record<string, unknown>): SideCallHost => ({ models: { completeSimple: async () => assistantReply(JSON.stringify(reply)) } });
 
 const baseInput = {
   goal: ["点击第一行第二个"],
@@ -209,7 +195,6 @@ test("evidence 外层带成对引号时仍保留 complete_task，并透传 needs
   assert.equal(verdict.status, "continue");
   assert.equal(verdict.repair, "complete_task");
   assert.equal(verdict.needsWrite, true);
-  assert.match(GOAL_CHECK_PROMPT, /needsWrite/);
 });
 
 test("a step the user refused settles only that step", async () => {

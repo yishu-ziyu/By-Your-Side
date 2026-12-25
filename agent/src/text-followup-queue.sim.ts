@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
 import test from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
 import type { ConversationPersistence } from "./conversation-persistence.js";
@@ -93,19 +94,7 @@ function createConcurrentTextHarness() {
         available: true,
         isStreaming: () => streaming.get(id) ?? false,
         isHeld: () => false,
-        executionEpoch: () => 0,
-        setThinking: () => {},
-        emitThinkingLevel: () => {},
-        bindTaskResults: () => {},
-        bindDeliveryRun: () => {},
-        bindVoiceTurnGate: () => {},
-        bindConversationContext: () => {},
-        bindVisitedUrls: () => {},
-        readPersistedTaskResults: () => null,
-        persistTaskResults: () => {},
-        persistAcceptedTask: () => {},
-        flushPersistence: async () => {},
-        waitForStop: async () => {},
+        ...idleSession,
         abort: () => { streaming.set(id, false); },
         settleAnswerGate: () => {},
         routeTaskInput: async (text: string) => [{ action: "chat" as const, taskId: null, text }],

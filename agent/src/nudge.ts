@@ -1,7 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { isRecord } from "../../shared/record.js";
 import { acceptNudgeReply, type Nudge, type NudgeContext, type NudgeMemory } from "../../shared/nudge.js";
 import { redactCredentialText } from "../../shared/untrusted.js";
-import { isJsonObject, parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
+import { parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
 
 const NUDGE_TIMEOUT_MS = 20_000;
 
@@ -50,7 +51,7 @@ export function judgeNudge(host: SideCallHost, model: Model<Api>, context: Nudge
     retry: "none",
     ...call,
     parse: text => {
-      const reply = parseJsonReply(text, isJsonObject);
+      const reply = parseJsonReply(text, isRecord);
       const nudge = acceptNudgeReply(reply, context, memories);
 
       onVerdict?.(nudge ? { verdict: "offer", actionLabel: nudge.actionLabel, sentence: nudge.sentence, ...(nudge.party ? { party: nudge.party } : {}), evidence: nudge.evidence[0]!.text, ...(nudge.preparation ? { memoryId: nudge.preparation.memory.id } : {}) }

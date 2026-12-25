@@ -102,11 +102,8 @@ export class TabControl {
     return this.team.abort();
   }
 
-  async stopMembersForForeignTakeover(members: readonly string[]): Promise<string[]> {
-    if (!members.includes(LEAD_SESSION_ID) || !this.lead) return [];
-    await this.lead.yieldTab();
-
-    return [LEAD_SESSION_ID];
+  async stopMembersForForeignTakeover(members: readonly string[]): Promise<void> {
+    if (members.includes(LEAD_SESSION_ID)) await this.lead?.yieldTab();
   }
 
   async takeTab(tabId?: number, userNamedThisPage = false): Promise<{ tabId: number; pausedTask?: string }> {

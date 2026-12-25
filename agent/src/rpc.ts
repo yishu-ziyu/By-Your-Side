@@ -2,12 +2,10 @@ import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { USER_WAIT_ABORTED_RESULT_TEXT, isAbortableUserWaitTool, isWriteTool } from "../../shared/effect-policy.js";
 import { normalizeResultTarget } from '../../shared/task-results.js';
-import { LEAD_SESSION_ID, isHeldReason, isLeadSession, type HeldReason, type ToolExecutionFact, type ToolName, type ToolContract } from "../../shared/protocol.js";
+import { LEAD_SESSION_ID, isHeldReason, isLeadSession, normalizeSessionId, type HeldReason, type ToolExecutionFact, type ToolName, type ToolContract } from "../../shared/protocol.js";
 import { mergeLiveTabActivityPayloads, type LiveTabActivityPayload } from "../../shared/tab-activity.js";
 
 import { TOOL_DEFAULT_MS, TOOL_SLOW_MS, TOOL_USER_CONFIRM_MS } from "../../shared/timeouts.js";
-
-export const GUIDE_STOPPED_TEXT = USER_WAIT_ABORTED_RESULT_TEXT;
 
 export function guideResultForModel(message: ToolResultMessage): ToolResultMessage {
   if (!isAbortableUserWaitTool(message.toolName) || !message.isError) return message;
@@ -16,12 +14,6 @@ export function guideResultForModel(message: ToolResultMessage): ToolResultMessa
   if (diagnostic?.type !== "text" || diagnostic.text !== `<harness>\n[error] Tool ${message.toolName} was aborted\n</harness>`) return message;
   return { ...message, content: [...message.content.slice(0, -1), { type: "text", text: USER_WAIT_ABORTED_RESULT_TEXT }] };
 }
-
-const DEFAULT_TOOL_TIMEOUT_MS = TOOL_DEFAULT_MS;
-
-const SLOW_TOOL_TIMEOUT_MS = TOOL_SLOW_MS;
-
-export const USER_CONFIRM_TIMEOUT_MS = TOOL_USER_CONFIRM_MS;
 
 const SLOW_TOOLS: ReadonlySet<string> = new Set(["navigate", "screenshot"]);
 
@@ -76,13 +68,11 @@ interface DispatchedCall {
   programId?: string;
   name: ToolName;
   sessionId?: string;
-  startedAt: number;
   state: "preparing" | "sent" | "timed_out" | "disconnected" | "resolved" | "rejected";
   fact?: ToolExecutionFact;
   targetSeq?: number;
   targetParams?: Record<string, unknown>;
   prepareFillReadback?: boolean;
-  readTarget?: FillReadbackTarget;
   fillTarget?: FillReadbackTarget;
   copyProof?: unknown;
   heldReason?: HeldReason;
@@ -134,7 +124,6 @@ export class ToolRpc {
   private pending = new Map<string, Pending>();
   private dispatched = new Map<string, DispatchedCall>();
   private restrictedCalls = new Map<string, { tabId: number | null; url: string }>();
-  private lateListeners = new Set<LateResultHandler>();
   private waitListeners = new Map<string, (waiting: boolean) => void>();
   private sendFn: RpcSend | null;
   public onLateResult?: LateResultHandler;
@@ -151,16 +140,6 @@ export class ToolRpc {
     this.sendFn = send ?? null;
   }
 
-  setSend(send: RpcSend | null): void {
-    this.sendFn = send;
-
-    if (send === null) {
-      const err: ToolExecutionError = new Error("Extension disconnected");
-      err.executionFact = "unknown";
-      this.rejectAll(err);
-    }
-  }
-
   getExecutionFact(id: string): ToolExecutionFact | undefined {
     return this.dispatched.get(id)?.fact;
   }
@@ -172,7 +151,7 @@ export class ToolRpc {
   }
 
   drainTabActivity(sessionId?: string): LiveTabActivityPayload | null {
-    const key = this.targetKey(sessionId);
+    const key = normalizeSessionId(sessionId);
     const pending = this.pendingTabActivity.get(key) ?? null;
 
     if (pending) this.pendingTabActivity.delete(key);
@@ -198,11 +177,11 @@ export class ToolRpc {
   getCopyProof(id: string): unknown { return this.dispatched.get(id)?.copyProof; }
 
   private readTargetKey(sessionId: string | undefined, tabId: number, target: string): string {
-    return JSON.stringify([this.targetKey(sessionId), tabId, normalizeResultTarget(target)]);
+    return JSON.stringify([normalizeSessionId(sessionId), tabId, normalizeResultTarget(target)]);
   }
 
   private invalidateReadTargets(sessionId: string | undefined, tabId?: number): void {
-    const sessionKey = this.targetKey(sessionId);
+    const sessionKey = normalizeSessionId(sessionId);
     for (const [key, entry] of this.readTargets) {
       if (entry.sessionKey !== sessionKey) continue;
       if (tabId === undefined || entry.tabId === tabId) this.readTargets.delete(key);
@@ -223,10 +202,9 @@ export class ToolRpc {
 
     if (field.nodeIdentity?.kind==='ax' && Number.isSafeInteger(field.nodeIdentity.backendNodeId) && field.nodeIdentity.backendNodeId>0
       && field.target===`@${field.nodeIdentity.backendNodeId}`) readTarget.nodeIdentity = {...field.nodeIdentity};
-    call.readTarget = readTarget;
     const key = this.readTargetKey(call.sessionId, readTarget.tabId, readTarget.target);
     this.readTargets.delete(key);
-    this.readTargets.set(key, { sessionKey: this.targetKey(call.sessionId), tabId: readTarget.tabId, target: readTarget });
+    this.readTargets.set(key, { sessionKey: normalizeSessionId(call.sessionId), tabId: readTarget.tabId, target: readTarget });
     while (this.readTargets.size > DISPATCHED_MAX) {
       const oldest = this.readTargets.keys().next().value;
       if (oldest === undefined) break;
@@ -234,16 +212,12 @@ export class ToolRpc {
     }
   }
 
-  private targetKey(sessionId?: string): string {
-    return sessionId && !isLeadSession(sessionId) ? sessionId : LEAD_SESSION_ID;
-  }
-
   setPageTarget(sessionId: string | undefined, tabId: number | null): void {
-    this.pageTargets.set(this.targetKey(sessionId), { tabId, seq: ++this.pageTargetSeq });
+    this.pageTargets.set(normalizeSessionId(sessionId), { tabId, seq: ++this.pageTargetSeq });
   }
 
   getPageTarget(sessionId?: string): number | null {
-    return this.pageTargets.get(this.targetKey(sessionId))?.tabId ?? null;
+    return this.pageTargets.get(normalizeSessionId(sessionId))?.tabId ?? null;
   }
 
   resolvePageParams(name: ToolName, params: Record<string, unknown>, sessionId?: string): Record<string, unknown> {
@@ -261,7 +235,7 @@ export class ToolRpc {
     targetSeq: number | undefined,
   ): void {
     if (targetSeq === undefined || !TARGET_CHANGING_TOOLS.has(name)) return;
-    const key = this.targetKey(sessionId);
+    const key = normalizeSessionId(sessionId);
 
     if ((this.pageTargets.get(key)?.seq ?? 0) > targetSeq) return;
     let tabId: number | null;
@@ -279,7 +253,7 @@ export class ToolRpc {
 
   ensureToolCall(sdkId: string, name: ToolName, sessionId?: string): void {
     if (!sdkId || this.dispatched.has(sdkId)) return;
-    const entry: DispatchedCall = { id: "", sdkId, name, sessionId, startedAt: Date.now(), state: "preparing", fact: "not_executed" };
+    const entry: DispatchedCall = { id: "", sdkId, name, sessionId, state: "preparing", fact: "not_executed" };
     this.dispatched.set(sdkId, entry);
     this.pruneDispatched();
   }
@@ -311,7 +285,7 @@ export class ToolRpc {
 
     if (!entry) return;
     clearTimeout(entry.timer);
-    entry.timer = setTimeout(entry.onTimeout, waiting ? USER_CONFIRM_TIMEOUT_MS : DEFAULT_TOOL_TIMEOUT_MS);
+    entry.timer = setTimeout(entry.onTimeout, waiting ? TOOL_USER_CONFIRM_MS : TOOL_DEFAULT_MS);
     this.notifyWait(entry, waiting);
   }
 
@@ -319,12 +293,6 @@ export class ToolRpc {
     const entry = this.dispatched.get(id);
 
     if (entry) entry.fact = fact;
-  }
-
-  addLateResultListener(handler: LateResultHandler): () => void {
-    this.lateListeners.add(handler);
-
-    return () => { this.lateListeners.delete(handler); };
   }
 
   async call(name: ToolName, params: Record<string, unknown>, timeoutMs?: number, sessionId?: string, programId?: string, executionEpoch?: number, sdkId?: string, signal?: AbortSignal, programDeadline?: number, beforeDispatch?: () => void): Promise<unknown> {
@@ -347,7 +315,7 @@ export class ToolRpc {
       return Promise.reject(err);
     }
 
-    const timeout = timeoutMs ?? (SLOW_TOOLS.has(name) ? SLOW_TOOL_TIMEOUT_MS : DEFAULT_TOOL_TIMEOUT_MS);
+    const timeout = timeoutMs ?? (SLOW_TOOLS.has(name) ? TOOL_SLOW_MS : TOOL_DEFAULT_MS);
     const id = randomUUID();
     let outParams = this.resolvePageParams(name, params, sessionId);
     const continuationPage = this.continuationPage?.();
@@ -422,10 +390,6 @@ export class ToolRpc {
       this.pending.set(id, pendingEntry);
       signal?.addEventListener('abort',abort,{once:true});
 
-      if (signal?.aborted) { abort();
-
- return; }
-
       try {
         const frame: ToolCallFrame = { type: "tool_call", id, name, params: outParams };
 
@@ -470,12 +434,11 @@ export class ToolRpc {
     programId?: string,
   ): void {
     const existing = sdkId ? this.dispatched.get(sdkId) : undefined;
-    const entry: DispatchedCall = existing ?? { id: transportId, sdkId, name, sessionId, startedAt: Date.now(), state: "sent" };
+    const entry: DispatchedCall = existing ?? { id: transportId, sdkId, name, sessionId, state: "sent" };
     entry.id = transportId;
     entry.name = name;
     entry.sessionId = sessionId;
     entry.programId = programId;
-    entry.startedAt = Date.now();
     entry.state = "sent";
     entry.targetParams = targetSeq !== undefined ? targetParams : targetParams ? {tabId:targetParams.tabId,target:targetParams.target} : undefined;
 
@@ -526,7 +489,7 @@ export class ToolRpc {
     const cleanData = extracted.data;
 
     if (tabActivity && tabActivity.events.length > 0) {
-      const activityKey = this.targetKey(disp?.sessionId ?? entry?.sessionId);
+      const activityKey = normalizeSessionId(disp?.sessionId ?? entry?.sessionId);
       const merged = mergeLiveTabActivityPayloads(this.pendingTabActivity.get(activityKey) ?? null, tabActivity);
 
       if (merged) this.pendingTabActivity.set(activityKey, merged);
@@ -585,10 +548,6 @@ export class ToolRpc {
       if (ok && fact === 'executed') this.recordReadTarget(disp, cleanData);
     }
 
-    const ms = Date.now() - entry.startedAt;
-    const who = entry.sessionId ?? "main";
-    console[ok ? "info" : "warn"](`[sideagent] tool ${entry.name} session=${who} ${ok ? "ok" : "err"} ${ms}ms${error ? ` ${error}` : ""}`);
-
     if (ok) {
       entry.resolve(cleanData);
     } else {
@@ -602,10 +561,6 @@ export class ToolRpc {
 
   private fireLateResult(info: Parameters<LateResultHandler>[0]): void {
     try { this.onLateResult?.(info); } catch {  }
-
-    for (const listener of [...this.lateListeners]) {
-      try { listener(info); } catch {  }
-    }
   }
 
   rejectAll(err: ToolExecutionError): void {
@@ -626,15 +581,11 @@ export class ToolRpc {
     this.pending.clear();
   }
 
-  get pendingCount(): number {
-    return this.pending.size;
-  }
-
   pendingSessionIds(): string[] {
     const ids = new Set<string>();
 
     for (const entry of this.pending.values()) {
-      ids.add(entry.sessionId && !isLeadSession(entry.sessionId) ? entry.sessionId : LEAD_SESSION_ID);
+      ids.add(normalizeSessionId(entry.sessionId));
     }
 
     return [...ids];

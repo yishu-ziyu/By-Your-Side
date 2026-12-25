@@ -18,10 +18,6 @@ function withPersona(persona: string | undefined, instructions: string): string 
 
 type ProviderEvent = Parameters<RealtimeVoiceConnection["handle"]>[0];
 
-const ENDPOINT = `wss://api.stepfun.com/v1/realtime?model=${MODEL}`;
-
-const STEP_VOICE = DEFAULT_STEP_VOICE;
-
 const SAMPLE_RATE = 24_000;
 
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -92,28 +88,15 @@ interface RealtimeVoiceConnectionOptions {
   model?: RealtimeVoiceModel;
   routeTranscript?: (text: string, current: () => boolean) => Promise<{ native: boolean; spokenText?: string }>;
   diagnostic?: boolean;
-  connect?: (key: string) => WebSocket;
+  connect: (key: string) => WebSocket;
   send: (event: Record<string, unknown>) => void;
   tools: RealtimeVoiceTools;
   log?: (event: Record<string, unknown>) => void;
-  voiceId?: string;
   voice?: string;
   persona?: string;
   holdForTranscript?: () => boolean;
   claimTranscript?: (text: string) => boolean;
   runClaimed?: (text: string) => Promise<string | null>;
-}
-
-interface VoiceRequestInput {
-  voiceId: string;
-  turn: number;
-  itemId: string;
-  inputId: string;
-  text: string;
-}
-
-interface RequestState {
-  input: VoiceRequestInput;
 }
 
 type Phase = 'idle' | 'connecting' | 'configuring' | 'ready' | 'closed';
@@ -133,8 +116,6 @@ type NoticeState =
   | { phase: 'generating'; responseId: string };
 
 interface PendingToolCall {
-  inputId?: string;
-  executionFact?: string;
   speechSeq: number;
   callId: string;
   name: string;
@@ -143,7 +124,6 @@ interface PendingToolCall {
   deferReply?: boolean;
   arguments?:Record<string,unknown>;
   feedback?: ExecutionFeedback;
-  failed?: boolean;
   muted?: boolean;
 }
 
@@ -194,7 +174,7 @@ function serializeToolOutput(value: unknown, preserveExecution = false): string 
   return text.length > MAX_TOOL_OUTPUT_CHARS ? `${text.slice(0, MAX_TOOL_OUTPUT_CHARS)}…[输出过长已截断]` : text;
 }
 
-function configurationIssues(createdModel: string | null, session: Record<string, unknown>, serverVad = true, voice: string = STEP_VOICE, model: RealtimeVoiceModel = MODEL): string[] {
+function configurationIssues(createdModel: string | null, session: Record<string, unknown>, serverVad = true, voice: string = DEFAULT_STEP_VOICE, model: RealtimeVoiceModel = MODEL): string[] {
   const issues: string[] = [];
 
   if (createdModel !== model) issues.push(`session.created 返回的模型是 ${createdModel ?? '缺失'}`);
@@ -257,7 +237,7 @@ export class RealtimeVoiceConnection {
   private inputWaiters: Array<(input: UserInput | null) => void> = [];
   private readonly pendingToolCalls = new Map<string, PendingToolCall>();
   private wantResponse = false;
-  private readonly requests = new Map<string, RequestState>();
+  private readonly requests = new Map<string, number>();
   private queuedNotify: TaskNotice[] = [];
   private notification: NoticeState = { phase: 'idle' };
   private noticeSeq = 0;
@@ -287,9 +267,8 @@ export class RealtimeVoiceConnection {
   start(): void {
     if (this.phase !== 'idle') return this.log({type: 'start_ignored', phase: this.phase});
     this.phase = 'connecting';
-    this.sendToClient({type: 'status', text: '正在连接语音服务…'});
     this.log({type: 'connecting'});
-    const socket = this.options.connect?.(this.options.key) ?? new WebSocket(this.planMode ? `wss://api.stepfun.com/step_plan/v1/realtime?model=${this.model}` : ENDPOINT, {headers: {Authorization: `Bearer ${this.options.key}`}});
+    const socket = this.options.connect(this.options.key);
     this.ws = socket;
     // WHY: after a handshake retry the first connection still reports its own end; that must not touch the new one.
     socket.on('message', (data: RawData) => { if (this.ws === socket) this.onProviderMessage(data); });
@@ -305,8 +284,6 @@ export class RealtimeVoiceConnection {
 
   handle(message: Record<string, unknown>): void {
     const type = asString(message.type);
-
-    if (type === 'stop') return this.close();
 
     if (type === 'stop_speech') return this.stopSpeech();
 
@@ -622,7 +599,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
       session: {
         modalities: ['text', 'audio'],
         instructions: this.planMode && !this.options.diagnostic ? withPersona(this.options.persona, '你是 By Your Side 的语音搭子。只做自然闲聊，不自行操作或读取网页。不要说已经做完、正在去做或承诺执行网页任务；网页工作由宿主助手办理。系统通知只根据给出的真实结果说一句话，不把接收请求说成完成。') : this.options.diagnostic ? '只转写用户音频，不执行任务。' : withPersona(this.options.persona, (this.options.tools.browserTool ? INSTRUCTIONS.split('\n').filter(line => !line.startsWith('- 用户要求操作浏览器')).join('\n') : INSTRUCTIONS)+(this.options.tools.task_action&&!this.options.tools.browserTool?'\n- 明确的开始/修改/暂停/继续任务，优先用 task_action 交给同一任务执行器，不再用 browser_request 重复分类。targetId 只能来自 task_status 返回的任务 ID；未指明时作用当前任务，指代不清先查询或澄清。参数不写用户原话，宿主使用真实转写。取消任务仍用 browser_request。':'')+(this.options.tools.browserTool?REALTIME_BROWSER_INSTRUCTIONS:'')),
-        voice: this.options.voice ?? STEP_VOICE,
+        voice: this.options.voice ?? DEFAULT_STEP_VOICE,
         input_audio_format: 'pcm16',
         output_audio_format: 'pcm16',
         turn_detection: this.options.diagnostic ? null : {type: 'server_vad', prefix_padding_ms: 500, silence_duration_ms: 300, energy_awakeness_threshold: 2500},
@@ -636,7 +613,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
   private onSessionUpdated(event: Record<string, unknown>): void {
     if (this.phase === 'ready') return;
     const session = asRecord(event.session) ?? {};
-    const issues = configurationIssues(this.createdModel, session, !this.options.diagnostic, this.options.voice ?? STEP_VOICE, this.model);
+    const issues = configurationIssues(this.createdModel, session, !this.options.diagnostic, this.options.voice ?? DEFAULT_STEP_VOICE, this.model);
 
     if (issues.length > 0) return this.fatal(`语音配置未生效：${issues.join('；')}`);
     this.phase = 'ready';
@@ -706,8 +683,8 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
 
     if (!text) return;
     const itemId = asString(event.item_id) ?? `speech-${this.speechSeq}-${++this.asrSeq}`;
-    const knownRequest = this.requests.get(itemId)?.input;
-    const origin=this.speechItems.get(itemId) ?? (knownRequest ? {seq:knownRequest.turn-1,at:0} : undefined);
+    const knownTurn = this.requests.get(itemId);
+    const origin=this.speechItems.get(itemId) ?? (knownTurn ? {seq:knownTurn-1,at:0} : undefined);
 
     if (this.planMode && !this.options.diagnostic && (!asString(event.item_id) || !origin)) {
       this.failPlanRouting('无法确认这句话属于当前语音，未执行，请重说。'); return;
@@ -840,7 +817,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     this.finalizeResponseText(id, asString(response?.transcript) ?? asString(response?.text));
     if (asRecord(response?.usage)) this.log({type: 'response_usage', responseId: id, usage: asRecord(response?.usage)});
     this.markGenerationDone(id);
-    this.finishResponseDone(id, status, null);
+    this.finishResponseDone(id, status);
   }
 
   private finalizeResponseText(id: string, doneText: string | null): void {
@@ -867,7 +844,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     this.finishNotice(id);
   }
 
-  private finishResponseDone(id: string, status: string, doneText: string | null): void {
+  private finishResponseDone(id: string, status: string): void {
     if (this.finishedResponses.has(id)) return;
     this.finishedResponses.add(id);
 
@@ -878,13 +855,10 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
       return;
     }
 
-    if (this.activeResponseId === id) this.activeResponseId = null;
-    this.finalizeResponseText(id, doneText);
     this.sendToClient({type: 'response_done', responseId: id, status});
     this.log({type: 'response_done', responseId: id, status});
 
     if (this.localCancelResponseId === id) this.localCancelResponseId = null;
-    this.finishNotice(id);
     const bytes = this.audioBytes.get(id) ?? 0;
 
     if (status === 'cancelled') {
@@ -1027,8 +1001,6 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     const receipt = asRecord(result);
     call.deferReply = call.name === 'task_action' && receipt?.ok === true && ['accepted','queued'].includes(String(receipt.status));
     const failed=asRecord(result)?.ok===false;
-    call.failed=failed;
-    call.executionFact = asString(receipt?.executionFact) ?? undefined;
     const errorPiece = failed ? { error: asRecord(result)?.error } : {};
     const logEntry = {type: 'tool_output', callId: call.callId, name: call.name, ms: Date.now() - started, ok:!failed, ...errorPiece};
     this.log(logEntry);
@@ -1050,7 +1022,6 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     if (!current() || !input) throw realtimeBrowserError(superseded() ? SUPERSEDED_BY_SPEECH : '尚无本轮真实用户要求，未执行浏览器操作。', 'not_executed');
 
     if (this.consumedInputIds.has(input.id)) throw realtimeBrowserError('本轮已交给后台任务，不能同时直接操作。', 'not_executed');
-    call.inputId = input.id;
     this.log({type:'browser_tool_dispatch',name:call.name,callId:call.callId,inputId:input.id});
 
     return this.options.tools.browserTool!({name:call.name,args:call.arguments,callId:call.callId,inputId:input.id,text:input.text}, signal);
@@ -1123,12 +1094,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
   private recordUserInput(input: UserInput): void {
     if (this.consumedInputIds.has(input.id)) return;
 
-    if (!this.requests.has(input.id)) {
-      const identity: VoiceRequestInput = {voiceId: this.options.voiceId ?? '', turn: this.speechSeq + 1,
-        itemId: input.id, inputId: input.id, text: input.text};
-
-      this.requests.set(input.id, {input: identity});
-    }
+    if (!this.requests.has(input.id)) this.requests.set(input.id, this.speechSeq + 1);
 
     this.latestInput = input;
     this.log({type: 'user_input', inputId: input.id, chars: input.text.length});

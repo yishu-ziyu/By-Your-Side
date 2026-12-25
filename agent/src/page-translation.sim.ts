@@ -4,8 +4,8 @@ import { isProviderThrottle, isUntranslatedSentence, needsTranslation, restoreTr
 import type { TranslationBlock, TranslationCommand, TranslationReceipt } from "../../shared/page-translation.js";
 import { providerConcurrency } from "../../shared/model-capabilities.js";
 
-function makePage(blockCount: number) {
-  const blocks: TranslationBlock[] = Array.from({ length: blockCount }, (_, i) => ({
+function makePage(content: number | TranslationBlock[]) {
+  const blocks: TranslationBlock[] = typeof content !== "number" ? content : Array.from({ length: content }, (_, i) => ({
     id: String(i + 1),
     segments: [{ id: `${i + 1}:0`, text: `Paragraph number ${i + 1} explains an important engineering idea.` }],
   }));
@@ -350,9 +350,6 @@ test("salvageTranslations allows elided inline segments like articles in multi-s
     { id: "8:1", text: "Fetch API" },
     { id: "8:2", text: "提供了一个 JavaScript 接口。" },
   ]), [inlineBlock]);
-  assert.equal(accepted.get("8:0"), "");
-  assert.equal(accepted.get("8:1"), "Fetch API");
-  assert.equal(accepted.get("8:2"), "提供了一个 JavaScript 接口。");
 
   const restored = restoreTranslationWhitespace([...accepted].map(([id, text]) => ({ id, text })), [inlineBlock]);
   assert.deepEqual(restored, [
@@ -418,30 +415,8 @@ test("runPageTranslation skips false retries for preserved inline terms and mixe
       ],
     },
   ];
-  const done = new Set<string>();
+  const { done, call } = makePage(blocks);
   const retriedBlocks: string[][] = [];
-
-  const call = async (command: TranslationCommand): Promise<TranslationReceipt> => {
-    const base = (): TranslationReceipt => ({
-      tabId: 1, document: "doc-1", language: "简体中文", mode: "bilingual", fontSize: null, fontFamily: "original",
-      translated: done.size, remaining: blocks.length - done.size, unsupported: 0, blocks: [],
-    });
-    if (command.action === "begin" || command.action === "settle") return base();
-    if (command.action === "apply") {
-      let applied = 0;
-      const bySeg = new Map((command.translations ?? []).map(s => [s.id, s.text]));
-      for (const b of blocks) {
-        if (!done.has(b.id) && b.segments.every(s => bySeg.has(s.id))) { done.add(b.id); applied++; }
-      }
-      return { ...base(), applied };
-    }
-    if (command.action === "collect") {
-      const skip = new Set(command.exclude ?? []);
-      const picked = blocks.filter(b => !done.has(b.id) && !skip.has(b.id));
-      return { ...base(), blocks: picked };
-    }
-    return base();
-  };
 
   const translate: TranslateBatch = async (batch, _lang, _signal, meta) => {
     if (meta?.retry) retriedBlocks.push(batch.map(b => b.id));

@@ -160,7 +160,6 @@ export class AnswerCheck {
 
     if (!judged) {
       log.flush();
-      this.letGo(pass.check);
 
       return;
     }

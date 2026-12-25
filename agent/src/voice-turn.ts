@@ -54,9 +54,7 @@ export function receiveVoiceContext(turn: VoiceTurnInput, input: VoiceInputConte
   notifyVoiceContext(turn);
 }
 
-const VOICE_TURN_PHASES = ['PREPARING', 'COMMITTED', 'COMPLETED', 'DISCARDED', 'INTERRUPTED'] as const;
-
-type VoiceTurnPhase = (typeof VOICE_TURN_PHASES)[number];
+type VoiceTurnPhase = 'PREPARING' | 'COMMITTED' | 'COMPLETED' | 'DISCARDED';
 
 export type DeliveryStreamDecision = 'pass' | 'held' | 'dropped';
 
@@ -88,8 +86,6 @@ export class VoiceTurnGate {
       if (oldest !== turnId) this.turns.delete(oldest);
     }
   }
-  phase(turnId: string): VoiceTurnPhase | null { return this.turns.get(turnId)?.phase ?? null; }
-  conversationOf(turnId: string): string | null { return this.turns.get(turnId)?.conversationId ?? null; }
   preparing(conversationId?: string): string[] {
     return this.order.filter(id => this.turns.get(id)?.phase === 'PREPARING'
       && (conversationId === undefined || this.turns.get(id)!.conversationId === conversationId));
@@ -131,8 +127,19 @@ export class VoiceTurnGate {
     return this.take(turn);
   }
 
-  discard(turnId: string): ReleasedVoiceOutput { return this.abandon(turnId, 'DISCARDED'); }
-  interrupt(turnId: string): ReleasedVoiceOutput { return this.abandon(turnId, 'INTERRUPTED'); }
+  discard(turnId: string): ReleasedVoiceOutput {
+    const turn = this.turns.get(turnId);
+
+    if (!turn) return EMPTY_OUTPUT();
+    turn.phase = 'DISCARDED';
+
+    for (const id of turn.held.keys()) turn.dropped.add(id);
+    turn.held.clear();
+    const deliveries = [...turn.heldDeliveries.values()];
+    turn.heldDeliveries.clear();
+
+    return {streams: [], deliveries};
+  }
   complete(turnId: string): void {
     const turn = this.turns.get(turnId);
 
@@ -146,19 +153,6 @@ export class VoiceTurnGate {
     this.order.length = 0;
   }
 
-  private abandon(turnId: string, phase: VoiceTurnPhase): ReleasedVoiceOutput {
-    const turn = this.turns.get(turnId);
-
-    if (!turn) return EMPTY_OUTPUT();
-    turn.phase = phase;
-
-    for (const id of turn.held.keys()) turn.dropped.add(id);
-    turn.held.clear();
-    const deliveries = [...turn.heldDeliveries.values()];
-    turn.heldDeliveries.clear();
-
-    return {streams: [], deliveries};
-  }
   private take(turn: Turn): ReleasedVoiceOutput {
     const streams = [...turn.held.values()];
     const deliveries = [...turn.heldDeliveries.values()];

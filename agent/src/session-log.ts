@@ -8,7 +8,7 @@ export interface SessionLogPort {
   getEntry(id: string): Promise<SessionLogEntry | undefined>;
   appendMessage(message: AgentMessage): Promise<string>;
   appendCustomEntry(customType: string, data?: JsonValue): Promise<string>;
-  replaceMessages?(messages: readonly AgentMessage[]): Promise<void>;
+  replaceMessages(messages: readonly AgentMessage[]): Promise<void>;
 }
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };

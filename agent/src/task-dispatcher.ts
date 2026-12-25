@@ -18,10 +18,6 @@ export class TaskActionRejected extends Error {
 
 export class TaskActionFailed extends Error {}
 
-export class TaskReceiptError extends Error {
-  constructor(readonly receipt:TaskReceipt) { super(receipt.message); }
-}
-
 class TaskReceiptStore {
   private readonly records = new Map<string, RecordEntry>();
   private readonly keysByConversation = new Map<string, Set<string>>();
