@@ -1,6 +1,5 @@
-import { rankFastActionsForSite, recordFastActionUse, type FastActionPayload, type FastActionRunResult, type LocalFastAction } from "../../../shared/fast-actions.js";
-
-export const LOCAL_FAST_ACTIONS_KEY = "bys_local_fast_actions";
+import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
+import { LOCAL_FAST_ACTIONS_KEY, rankFastActionsForSite, recordFastActionUse, type FastActionPayload, type FastActionRunResult, type LocalFastAction } from "../../../shared/fast-actions.js";
 
 function hostOfUrl(rawUrl: string | null): string | null {
   if (!rawUrl) return null;
@@ -45,8 +44,8 @@ export async function recordLocalFastActionRun(actionId: string): Promise<void> 
 export async function fastActionsForUrl(url: string | null, limit = 2): Promise<LocalFastAction[]> {
   const site = hostOfUrl(url);
   if (!site) return [];
-  const all = await loadLocalFastActions();
-  return rankFastActionsForSite(all, site, limit);
+  const [all, stored] = await Promise.all([loadLocalFastActions(), chrome.storage.local.get(PLUGINS_KEY)]);
+  return rankFastActionsForSite(all.filter(action => isPluginOn(stored[PLUGINS_KEY], `fast:${action.id}`)), site, limit);
 }
 
 async function resolveTargetHttpTabId(preferredUrl?: string | null): Promise<number | null> {

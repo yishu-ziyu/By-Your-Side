@@ -44,12 +44,12 @@ export class LearnedOperationStore {
     return (await this.list()).find(operation => operation.id === id) ?? null;
   }
 
-  async operationsFor(url: string): Promise<LearnedOperation[]> {
+  async operationsFor(url: string, allowed: (operation: LearnedOperation) => boolean = () => true): Promise<LearnedOperation[]> {
     const site = operationOrigin(url);
     if (!site) return [];
 
     return (await this.list())
-      .filter(operation => operation.effect === "read" && operation.site === site)
+      .filter(operation => operation.effect === "read" && operation.site === site && allowed(operation))
       .sort((a, b) => b.lastVerifiedAt - a.lastVerifiedAt)
       .slice(0, MAX_OFFERED_PER_SITE);
   }

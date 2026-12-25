@@ -23,13 +23,18 @@ export const OFFICIAL_PLUGINS = [
 ] as const satisfies readonly OfficialPlugin[];
 
 export type PluginId = typeof OFFICIAL_PLUGINS[number]["id"];
+export type OwnPluginId = `${"skill" | "operation" | "tool" | "fast"}:${string}`;
 
-export function isPluginOn(stored: unknown, id: PluginId): boolean {
+export function isPluginOn(stored: unknown, id: PluginId | OwnPluginId): boolean {
   return !isRecord(stored) || stored[id] !== false;
 }
 
-export function withPlugin(stored: unknown, id: PluginId, on: boolean): Record<string, unknown> {
+export function withPlugin(stored: unknown, id: PluginId | OwnPluginId, on: boolean): Record<string, unknown> {
   return { ...(isRecord(stored) ? stored : {}), [id]: on };
+}
+
+export function withoutPlugin(stored: unknown, id: OwnPluginId): Record<string, unknown> {
+  return isRecord(stored) ? Object.fromEntries(Object.entries(stored).filter(([key]) => key !== id)) : {};
 }
 
 const pluginsOff = (stored: unknown) => OFFICIAL_PLUGINS.filter(plugin => !isPluginOn(stored, plugin.id));

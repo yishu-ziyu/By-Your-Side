@@ -5,37 +5,14 @@ import type { SkillOperationSummary } from "../../../shared/protocol.js";
 import { deleteSkillOperation, knownSkillOperations, onSkillOperationsChange, refreshSkillOperations, renameSkillOperation, skillOperationsFor } from "./skill-operations.js";
 import { targetWindowId } from "./target-window.js";
 import { onSkillPackagesChange, removeSkillPackageConfig, saveSkillPackageConfig, skillPackageConfig } from "./skill-packages.js";
+import type { OwnPluginId } from "../../../shared/plugins.js";
 import { schemaMatches, type JsonObject, type JsonSchema } from "../../../shared/learned-operations.js";
 import { describeSavedToolCapabilities, type SavedTool } from "../../../shared/saved-tools.js";
 import { allSavedTools, onSavedToolsChange, removeTool, savedToolsFor } from "./saved-tools.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { suggestList } from "./suggest-list.js";
-
-interface PromptSkill {
-  id: string;
-  name: string;
-  emoji?: string;
-  body: string;
-  questions?: string[];
-}
-
-const PROMPT_SKILLS_KEY = "sideagent_prompt_skills";
-
-const MAX_QUESTIONS = 2;
-
-const DEFAULT_PROMPT_SKILLS: PromptSkill[] = [
-  { id: "default-summary", name: "概括这页", body: "请概括当前页面的要点：先用一句话说结论，再列 3–5 条关键信息。" },
-  {
-    id: "default-key-data", name: "找出关键数据",
-    body: "找出当前页面里的关键数据（数字、日期、价格、指标），整理成表格并说明每条在页面上的出处。重点关注：{1}",
-    questions: ["你最关心哪类数据？（可留空）"],
-  },
-  {
-    id: "default-plain", name: "用大白话解释",
-    body: "用大白话解释当前页面在讲什么，就当我是{1}。少用术语，必要时打个比方。",
-    questions: ["解释给谁听？（例如：完全外行、中学生）"],
-  },
-];
+import { DEFAULT_PROMPT_SKILLS, PROMPT_SKILLS_KEY, storedPromptSkills, type PromptSkill } from "../shared/prompt-skills.js";
+import { onPluginsChange, pluginOn } from "./plugin-switch.js";
 
 const DEFAULT_GLYPHS: Record<string, { icon: typeof Zap; emoji: string }> = {
   "default-summary": { icon: FileText, emoji: "📝" },
@@ -94,28 +71,6 @@ function fillSkillBody(skill: PromptSkill, answers: string[]): string {
   });
 
   return extra.length ? `${body.trim()}\n${extra.join("\n")}` : body.trim();
-}
-
-interface StoredSkill { id?: unknown; name?: unknown; emoji?: unknown; body?: unknown; questions?: unknown }
-
-type StoredItem = StoredSkill | string | number | boolean | null | undefined;
-
-const isString = (v: unknown): v is string => typeof v === "string";
-
-const isStoredList = (v: unknown): v is StoredItem[] => Array.isArray(v);
-
-const isStoredSkill = (item: StoredItem): item is StoredSkill => !!item && typeof item === "object";
-
-function sanitize(raw: StoredItem[]): PromptSkill[] {
-  return raw.flatMap((item): PromptSkill[] => {
-    if (!isStoredSkill(item)) return [];
-    const { id, name, body, emoji } = item;
-
-    if (!isString(id) || !isString(name) || !isString(body)) return [];
-    const questions = Array.isArray(item.questions) ? item.questions.filter((q): q is string => isString(q) && q.trim() !== "").slice(0, MAX_QUESTIONS) : [];
-
-    return [{ id, name, body, emoji: isString(emoji) && emoji ? emoji : undefined, questions: questions.length ? questions : undefined }];
-  });
 }
 
 function siteLabel(site: string): string {
@@ -205,8 +160,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   };
 
   void chrome.storage?.local?.get(PROMPT_SKILLS_KEY).then((stored) => {
-    const raw = stored[PROMPT_SKILLS_KEY];
-    const parsed = isStoredList(raw) ? sanitize(raw) : null;
+    const parsed = storedPromptSkills(stored[PROMPT_SKILLS_KEY]);
     loaded = true;
 
     if (parsed) skills = parsed;
@@ -216,14 +170,17 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
 
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== "local" || !(PROMPT_SKILLS_KEY in changes)) return;
-    const next = changes[PROMPT_SKILLS_KEY].newValue;
-    skills = isStoredList(next) ? sanitize(next) : [];
+    skills = storedPromptSkills(changes[PROMPT_SKILLS_KEY].newValue) ?? [];
     refresh();
 
     if (!manage.hidden && !editing) renderManageList();
   });
 
   onSavedToolsChange(() => { refresh(); });
+  onPluginsChange(() => {
+    refresh();
+    if (!manage.hidden && !editing) renderManageList();
+  });
 
   type Row = { kind: "skill"; skill: PromptSkill } | { kind: "operation"; operation: SkillOperationSummary } | { kind: "tool"; tool: SavedTool } | { kind: "manage" };
 
@@ -265,7 +222,8 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     if (q == null || !loaded || clarify || dismissedFor === inputEl.value) { choices.hide(); return; }
 
     if (dismissedFor !== null) dismissedFor = null;
-    const matched = skills.filter((s) => !q || s.name.toLowerCase().includes(q) || s.body.toLowerCase().includes(q));
+    const usable = skills.filter((s) => pluginOn(`skill:${s.id}`));
+    const matched = usable.filter((s) => !q || s.name.toLowerCase().includes(q) || s.body.toLowerCase().includes(q));
     const operations = skillOperationsFor(pageUrl).filter((o) => !q || o.name.toLowerCase().includes(q) || o.purpose.toLowerCase().includes(q));
     const savedTools = savedToolsFor(pageUrl).filter((tool) => !q || tool.name.toLowerCase().includes(q));
     rows = [...savedTools.map((tool): Row => ({ kind: "tool", tool })), ...operations.map((operation): Row => ({ kind: "operation", operation })), ...matched.map((skill): Row => ({ kind: "skill", skill })), { kind: "manage" }];
@@ -283,7 +241,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
       else item.append(glyph(Settings2), el("span", "pskill-name", "管理技能"));
 
       return item;
-    }), rows.length > 1 ? undefined : el("div", "pskill-empty", skills.length ? "没有匹配的技能" : "还没有技能"));
+    }), rows.length > 1 ? undefined : el("div", "pskill-empty", usable.length ? "没有匹配的技能" : "还没有技能"));
   }
 
   function pick(index: number): void {
@@ -422,12 +380,21 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   function renderManageList(): void {
     editing = false;
     manage.replaceChildren(sheetHead("我的技能"));
-    manage.append(el("p", "pskill-note", "在输入框开头输入 /，就能用这些技能。技能只存在这个浏览器里。"));
+    const note = el("p", "pskill-note", "在输入框开头输入 /，就能用这些技能。技能只存在这个浏览器里。暂时不用的，");
+    note.append(button("去设置里关掉", "link", () => { void chrome.tabs.create({ url: chrome.runtime.getURL("settings.html#plugins") }); }));
+    manage.append(note);
     const list = el("div", "pskill-list");
 
     const row = (cls: string, ...parts: HTMLElement[]) => { const node = el("div", cls); node.append(...parts); list.append(node); };
 
-    for (const skill of skills) row("pskill-row", skillGlyph(skill), el("span", "pskill-name", skill.name), button("编辑", "", () => renderEditor(skill)), deleteButton(() => {
+    const name = (id: OwnPluginId, text: string): HTMLElement => {
+      const node = el("span", "pskill-name", text);
+      if (!pluginOn(id)) node.append(el("span", "pskill-badge", " 已关闭"));
+
+      return node;
+    };
+
+    for (const skill of skills) row("pskill-row", skillGlyph(skill), name(`skill:${skill.id}`, skill.name), button("编辑", "", () => renderEditor(skill)), deleteButton(() => {
       save(skills.filter((s) => s.id !== skill.id));
       renderManageList();
     }));
@@ -435,7 +402,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     for (const operation of knownSkillOperations()) {
       const config = button("配置", "", () => renderOperationConfig(operation));
       config.dataset.packageConfig = "";
-      row("pskill-row pskill-op-row", glyph(), el("span", "pskill-name", operation.name), el("span", "pskill-badge", siteLabel(operation.site)), config, deleteButton((del) => {
+      row("pskill-row pskill-op-row", glyph(), name(`operation:${operation.id}`, operation.name), el("span", "pskill-badge", siteLabel(operation.site)), config, deleteButton((del) => {
         const failed = (text: string) => { del.disabled = false; del.textContent = text; };
         del.disabled = true;
 
@@ -446,7 +413,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     for (const tool of allSavedTools()) {
       const del = deleteButton(() => { void removeTool(tool.html).then(renderManageList); });
       del.dataset.toolDelete = "";
-      row("pskill-row pskill-op-row", glyph(), el("span", "pskill-name", tool.name), el("span", "pskill-badge", siteLabel(tool.site)), del);
+      row("pskill-row pskill-op-row", glyph(), name(`tool:${tool.id}`, tool.name), el("span", "pskill-badge", siteLabel(tool.site)), del);
     }
 
     if (!list.children.length) list.append(el("div", "pskill-empty", "还没有技能。也可以在发过的消息上点「存成技能」。"));

@@ -2982,6 +2982,10 @@ return true;}
           this.emit({ type: "skill_operation_run_result", conversationId: id, requestId: message.requestId, ok: true, result: { status: "invalid_input", operationId: message.id, reason: "这个技能已经删除。请在技能管理里移除它的入口。", steps: 0 } });
           return true;
         }
+        if (!entry.runtime.session.operationOn(operation.id)) {
+          this.emit({ type: "skill_operation_run_result", conversationId: id, requestId: message.requestId, ok: true, result: { status: "unavailable", operationId: operation.id, reason: "这个做法已关掉，没有运行。可以在「设置 → 插件」里打开。", steps: 0 } });
+          return true;
+        }
         if (operation.effect === "read" && message.tabId !== undefined) await entry.runtime.rpc.call("dialog_info", { tabId: message.tabId });
         const result = operation.effect === "demonstrated"
           ? await this.withSkillTab(entry, message.tabId, runtime => runLearnedOperation(operation, message.input, runtime))

@@ -285,6 +285,10 @@ button + .nav-heading { margin-top: var(--s-5); }
 .settings-panel:is([data-settings-panel="voice"], [data-settings-panel="plugins"]) { gap: var(--s-4); }
 [data-settings-panel="voice"] > .sx + .sx, .lab-detail + .sx { border-top: 1px solid var(--hair); }
 [data-plugin-detail] { gap: var(--s-1); }
+.own-plugin-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.btn.own-plugin-delete { border-color: transparent; color: var(--text-tertiary); }
+.btn.own-plugin-delete:hover { color: var(--err); }
+[data-plugin-detail] + .sx { padding-top: var(--s-5); }
 .lab-detail { margin-bottom: var(--s-3); padding: var(--s-4) var(--s-5); background: var(--hover); border-radius: var(--r); }
 #voice-title { position: absolute; clip-path: inset(50%); }
 .style-choice summary { justify-content: space-between; cursor: pointer; list-style: none; }
