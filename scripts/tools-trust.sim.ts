@@ -95,6 +95,15 @@ test("新旧两版对比的评测：复核页和统计里两边各算各的", (t
   assert.deepEqual(report.per_task.map((row) => [row.model, row.pass_]).sort(), [["base--r1--m/x", false], ["cand--r1--m/x", true]]);
 });
 
+test("插话题也进评测报告", (t) => {
+  const run = abRun(t, true), tasks = join(run, "tasks.jsonl");
+  for (const slug of ["base--r1--m_x", "cand--r1--m_x"]) for (const dir of [slug, `judge/${slug}`]) writeFileSync(join(run, dir, "BYS-D01.json"), readFileSync(join(run, dir, `${TASK}.json`), "utf8").replaceAll(TASK, "BYS-D01"));
+  writeFileSync(tasks, [TASK, "BYS-D01"].map((id) => JSON.stringify({ id, category: id === TASK ? "other" : "duplex", prompt: "问", success_rule: "答对", site_url: "https://x.example/" })).join("\n"));
+  execFileSync("python3", [join(REPO, "eval/harness/analyze.py"), run], { stdio: "ignore", env: { ...process.env, BYS_TASKS: tasks } });
+  const report = JSON.parse(readFileSync(join(run, "report.json"), "utf8")) as { per_task: Array<{ task: string }> };
+  assert.equal(report.per_task.filter((row) => row.task === "BYS-D01").length, 2);
+});
+
 test("没有可判的结果时，原来的成绩表不动", (t) => {
   const run = scratch(t);
   writeFileSync(join(run, "run.json"), JSON.stringify({ models: ["m/x"], tasks: [TASK] }));
@@ -120,9 +129,11 @@ test("重新打分：旧成绩少了一条或打分程序坏了，成绩表和�
   const good = readFileSync(table, "utf8");
   assert.match(good, /base--r1--m\/x[\s\S]*cand--r1--m\/x/);
   renameSync(join(run, slugs[1]!), join(run, "_moved"));
-  const refused = judge("--skip-judged");
+  const kept = readFileSync(verdict(slugs[0]!), "utf8");
+  const refused = judge();
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /cand--r1--m\/x/);
+  assert.equal(readFileSync(verdict(slugs[0]!), "utf8"), kept);
   assert.equal(readFileSync(table, "utf8"), good);
   renameSync(join(run, "_moved"), join(run, slugs[1]!));
   assert.equal(judge().status, 1);

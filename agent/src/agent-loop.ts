@@ -12,9 +12,10 @@ export interface HistoryMessage {
 
 export interface AgentLoop extends Pick<
   AgentSession,
-  | "abort" | "clearQueue" | "dispose" | "getActiveToolNames" | "getToolDefinition" | "isStreaming"
+  | "abort" | "dispose" | "getActiveToolNames" | "getToolDefinition" | "isStreaming"
   | "model" | "prompt" | "sendCustomMessage" | "sessionId" | "setActiveToolsByName" | "setModel" | "steer" | "subscribe"
 > {
+  clearQueue(): ReturnType<AgentSession["clearQueue"]> & { withdrawn?: Promise<boolean> };
   readonly agent: {
     readonly state: Pick<AgentSession["agent"]["state"], "tools" | "messages">;
     continue(): Promise<void>;

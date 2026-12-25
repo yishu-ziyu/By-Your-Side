@@ -24,6 +24,7 @@ function harness(overrides: Record<string, unknown>, restored: TaskProgressSnaps
       settleAnswerGate: () => {},
       readPersistedTaskResults: () => structuredClone(restored),
       persistRecoveryAttachments: (_run: string | null, sent?: Array<{ id: string }>) => { stored.push(...(sent ?? []).map(item => item.id)); },
+      persistAcceptedTask: (_snapshot: unknown, sent?: Array<{ id: string }>) => { stored.push(...(sent ?? []).map(item => item.id)); },
       startTask: () => {
         streaming = true;
         emit({ type: "status", state: "running" });
@@ -97,14 +98,24 @@ test("补充已经送到、只是没存上：说收到了但没存下，不报�
 
 test("中断的任务存不下新要求：如实说没存下，原任务不变", async () => {
   let full = false;
-  const h = harness({ persistTaskResults: () => { if (full) throw new Error("磁盘满了"); } }, interruptedTask());
+  const h = harness({ persistAcceptedTask: () => { if (full) throw new Error("磁盘满了"); } }, interruptedTask());
   await h.manager.ensureDefault();
   const before = h.manager.getTaskProgress("default");
   assert.equal(before?.state, "interrupted");
   full = true;
   await h.act("b", "steer", "再加一列", true);
   assert.equal(h.receipts.at(-1)?.status, "rejected");
+  assert.deepEqual(h.stored, [], "没收下的附件也不留");
   assert.match(h.receipts.at(-1)!.message, /没能存下来/);
   assert.deepEqual(h.manager.getTaskProgress("default")?.recoveryInput, before?.recoveryInput);
+  h.manager.dispose();
+});
+
+test("中断的任务已经存下新要求、只是后面的记录没存上：报收到，不让人再发一遍", async () => {
+  const h = harness({ persistTaskResults: () => { throw new Error("磁盘满了"); } }, interruptedTask());
+  await h.manager.ensureDefault();
+  await h.act("b", "steer", "再加一列", true);
+  assert.equal(h.receipts.at(-1)?.status, "accepted");
+  assert.deepEqual(h.stored, ["p1"]);
   h.manager.dispose();
 });

@@ -17,7 +17,7 @@ interface Dependencies {
   act(conversationId: string, text: string, context: PageContext, attachments: ImageAttachment[]): Promise<boolean>;
   heldByUser(conversationId: string): Promise<boolean>;
   openConversation(windowId: number): Promise<string | null>;
-  note(conversationId: string, text: string, answer: string, attachments: ImageAttachment[]): Promise<void>;
+  note(conversationId: string, exchange: { text: string; answer: string; attachments: ImageAttachment[]; transcript?: ReadingTranscript }): Promise<void>;
   stopTask(conversationId: string): void;
 }
 
@@ -132,9 +132,8 @@ export function installPagePoint(deps: Dependencies) {
       const conversationId = deps.conversationForWindow(windowId);
 
       if (message.type === "exchange") {
-        await deps.note(conversationId, message.shown, message.answer, attachmentsOf(message.picks, message.images, tabId));
         const transcript: ReadingTranscript = { threadId: crypto.randomUUID(), source: { text: message.picks.map((pick, i) => `[${i + 1}] ${pick.title}\n${pick.text}`).join("\n\n").slice(0, 6000) || "网页选取", surrounding: "", truncated: false, ...context() }, turns: [{ question: message.shown.slice(0, 2000), answer: message.answer.slice(0, ANSWER_MAX), state: "done" }] };
-        deps.send({ type: "reading_import", requestId: crypto.randomUUID(), conversationId, transcript });
+        await deps.note(conversationId, { text: message.shown, answer: message.answer, attachments: attachmentsOf(message.picks, message.images, tabId), transcript });
 
         return;
       }
@@ -173,7 +172,7 @@ export function installPagePoint(deps: Dependencies) {
         }
 
         post(port, { type: "result", requestId: message.requestId, text: `已打开 ${url}` });
-        void deps.note(conversationId, message.shown, `已打开 ${url}`, attachmentsOf(ask.picks, ask.images, tabId)).catch(error => console.warn("[page-point]", error));
+        void deps.note(conversationId, { text: message.shown, answer: `已打开 ${url}`, attachments: attachmentsOf(ask.picks, ask.images, tabId) }).catch(error => console.warn("[page-point]", error));
 
         return;
       }

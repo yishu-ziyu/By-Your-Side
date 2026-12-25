@@ -116,6 +116,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const activeSites = new Set();
   const log = (s) => console.log(`[${new Date().toLocaleTimeString("en-GB")}] ${s}`);
   log(`run ${runId}: ${jobs.length} jobs, concurrency ${concurrency}`);
+  const unwritten = [];
   await Promise.all(Array.from({ length: concurrency }, () => (async () => {
     while (pending.length && !stopped) {
       const available = pending.findIndex(j => !activeSites.has(hostOf(j.task)));
@@ -145,6 +146,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       }
 
       activeSites.delete(site);
+      if (!existsSync(join(outDir, `${task.id}.json`))) unwritten.push(`${spec} ${task.id}`);
 
       if (isQuota(rec)) {
         const qdir = join(runDir, "_quota_errors", slugOf(spec)); mkdirSync(qdir, { recursive: true });
@@ -162,6 +164,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 
     if (!updated) process.exitCode = 1;
   }
+
+  if (unwritten.length) { process.exitCode = 1; console.error(`有 ${unwritten.length} 题没有写出结果，这次不能算跑完：${unwritten.slice(0, 5).join("、")}`); }
 
   log(`done: ${runDir}`);
   process.stdout.write("", () => process.exit());

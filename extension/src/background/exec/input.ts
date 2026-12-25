@@ -1983,7 +1983,7 @@ export async function fill(
 
   if (!params.submit) return data;
 
-  return { ...data, submit: failed ? { refused: "这一栏没写进去，没有回车。" } : await submitAfterFill(params, sessionId, beforeDispatch) };
+  return { ...data, submit: failed ? { refused: "这一栏没写进去，没有回车。" } : copy?.early ? { refused: "来源网页还没加载完，复制到的可能是临时文字，所以没有回车。重新读一遍来源，确认内容对了再提交。" } : await submitAfterFill(params, sessionId, beforeDispatch) };
 }
 
 const filledFields = new Map<string, { tabId: number; name: string; value: string }[]>();

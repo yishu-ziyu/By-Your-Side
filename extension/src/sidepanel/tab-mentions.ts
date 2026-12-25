@@ -178,13 +178,17 @@ export function mountTabMentions(opts: {
   // WHY: Enter pressed right after a letter comes before the list for that letter; it would pick from the old list, or send the message without the page.
   function handleKeydown(event: KeyboardEvent): boolean {
     const found = mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing || !found || found.query === shownQuery || picked.length >= MAX || dismissedFor === inputEl.value) return choices.handleKeydown(event);
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || !found || (choices.isOpen() && found.query === shownQuery) || resending || picked.length >= MAX || dismissedFor === inputEl.value) return choices.handleKeydown(event);
     event.preventDefault();
     const { metaKey, ctrlKey, altKey } = event;
     void refresh().then(() => {
       if (shownQuery !== found.query) return;
       if (choices.isOpen() && rows.length) void pick(0);
-      else inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey, ctrlKey, altKey, bubbles: true, cancelable: true }));
+      else {
+        resending = true;
+        inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey, ctrlKey, altKey, bubbles: true, cancelable: true }));
+        resending = false;
+      }
     });
     return true;
   }
@@ -207,6 +211,7 @@ export function mountTabMentions(opts: {
   }
 
   let shownQuery = "";
+  let resending = false;
   let timer = 0;
   inputEl.addEventListener("input", () => {
     window.clearTimeout(timer);

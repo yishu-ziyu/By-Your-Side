@@ -128,7 +128,7 @@ function start() {
 
   const startedAt = Date.now();
   process.on("exit", (code) => {
-    const exit = code ?? process.exitCode ?? 0;
+    const exit = process.exitCode ?? code ?? 0;
     const ok = exit === 0 ? true : exit === 2 ? null : false;
     appendFileSync(LEDGER, `${JSON.stringify({ case: name, args, code: state, ...tag, at: new Date(startedAt).toISOString(), ok, seconds: Math.round((Date.now() - startedAt) / 1000) })}\n`);
   });
