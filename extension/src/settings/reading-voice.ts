@@ -68,7 +68,7 @@ export async function mountReadingVoice(): Promise<void> {
     finally { action.disabled = false; }
   });
   addEventListener('pagehide', cancel);
-  document.getElementById('settings-nav')?.addEventListener('click', () => { cancel(); action.disabled = false; action.textContent = '试说一句'; state.textContent = '试说已中止。'; });
+  document.getElementById('settings-nav')?.addEventListener('click', () => { if (!connection && !action.disabled) return; cancel(); action.disabled = false; action.textContent = '试说一句'; state.textContent = '试说已中止。'; });
 }
 
 function mountPttKey(): void {

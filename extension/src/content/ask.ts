@@ -1410,8 +1410,7 @@ installPageAssist();
     }
 
     if (!quote) {
-      quote = document.createElement('button');
-      quote.setAttribute('type', 'button');
+      quote = document.createElement('div');
       quote.className = 'source';
       turn.prepend(quote);
     }

@@ -175,7 +175,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     textarea.maxLength = MEMORY_TEXT_MAX;
     textarea.value = edit.text;
     textarea.disabled = edit.pendingRequestId !== null;
-    textarea.oninput = () => { edit.text = textarea.value; edit.error = ""; };
+    textarea.oninput = () => { edit.text = textarea.value; edit.error = ""; showLength(); };
     textLabel.appendChild(textarea);
 
     const scopeLabel = document.createElement("label");
@@ -216,7 +216,8 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
 
     const hint = document.createElement("p");
     hint.className = "memory-quiet";
-    hint.textContent = `跨会话保留，只在相关任务中使用。${edit.text.length}/${MEMORY_TEXT_MAX}`;
+    const showLength = () => { hint.textContent = `跨会话保留，只在相关任务中使用。${edit.text.length}/${MEMORY_TEXT_MAX}`; };
+    showLength();
     const error = document.createElement("p");
     error.className = "memory-error";
     error.hidden = !edit.error;
@@ -316,8 +317,9 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     }
 
     const actions = document.createElement("div");
+    const showSource = memoryButton("查看原话", "source", entry.id);
     actions.append(
-      memoryButton(card.classList.contains("show-source") ? "收起原话" : "查看原话", "source", entry.id),
+      showSource,
       memoryButton("修改", "edit", entry.id),
       memoryButton("忘记", "forget", entry.id),
     );
@@ -345,6 +347,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     const source = document.createElement("details");
     source.className = "memory-source";
     source.dataset.memorySource = entry.id;
+    source.ontoggle = () => { showSource.textContent = source.open ? "收起原话" : "查看原话"; };
     const summary = document.createElement("summary");
     summary.textContent = "来源";
     const detail = document.createElement("p");

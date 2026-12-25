@@ -31,8 +31,16 @@ async function openMicrophone(onFrame: (frame: ArrayBuffer) => void, onLevel: (l
     throw error;
   }
 
-  await context.audioWorklet.addModule(chrome.runtime.getURL("voice-worklet.js"));
-  const worklet = new AudioWorkletNode(context, "voice-capture");
+  let worklet: AudioWorkletNode;
+
+  try {
+    await context.audioWorklet.addModule(chrome.runtime.getURL("voice-worklet.js"));
+    worklet = new AudioWorkletNode(context, "voice-capture");
+  } catch (error) {
+    stream.getTracks().forEach(track => track.stop());
+    await context.close();
+    throw error;
+  }
   let peak = 0;
   let reportedAt = 0;
   worklet.port.onmessage = ({ data }) => {

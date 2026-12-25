@@ -433,7 +433,7 @@ const transport = new Uplink({
  },
  onConnState(...args) { connectionSnapshot = args;
 
- if (args[0] !== "connected") { voiceRelay.disconnected(); reading.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
+ if (args[0] !== "connected") { voiceRelay.disconnected(); reading.disconnected(); pagePoint.disconnected(); pttCapsule.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
 
  if (args[0] === "connected") { transport.sendClientMessage({type:"conversation_list"}); if (connectedPanels.size) browseHabits.panelOpened(); }
 

@@ -15,6 +15,8 @@ const OPEN_THREADS_MAX = 3;
 
 const OPEN_THREADS_HIDE_MS = 7 * 24 * 60 * 60 * 1000;
 
+const REPLY_LOST_MS = 10_000;
+
 const PAST_TASKS_FRESH_MS = 20_000;
 
 type OpenThreadAction =
@@ -170,10 +172,9 @@ export function receiveOpenThreadsTasks(msg: Extract<ServerMessage, { type: "tas
   if (!requestId || msg.requestId !== requestId) return false;
   requestId = null;
 
-  if (msg.ok) {
-    pastTasks = msg.tasks ?? [];
-    pastTasksAt = Date.now();
-  }
+  pastTasksAt = Date.now();
+
+  if (msg.ok) pastTasks = msg.tasks ?? [];
 
   refreshOpenThreads();
 
@@ -220,7 +221,8 @@ export function refreshOpenThreads(): void {
  return; }
 
     if (!requestId && Date.now() - pastTasksAt > PAST_TASKS_FRESH_MS) {
-      requestId = crypto.randomUUID();
+      const sent = requestId = crypto.randomUUID();
+      setTimeout(() => { if (requestId === sent) { requestId = null; refreshOpenThreads(); } }, REPLY_LOST_MS);
 
       if (!deps!.send({ type: "task_history_list", requestId })) requestId = null;
     }

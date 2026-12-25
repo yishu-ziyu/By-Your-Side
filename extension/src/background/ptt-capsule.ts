@@ -138,7 +138,6 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
     if (view.state === 'cancelled') return show(t.tabId, { phase: 'stopped', heard: t.heard });
 
     if (view.state === 'failed') return show(t.tabId, { phase: 'failed', reason: '出错了，回侧栏看看。' });
-
     const goal = view.goalStatus;
 
     if (goal?.status === 'waiting') return showAndSay(t, { phase: 'waiting', heard: t.heard, reason: goal.remaining ?? '需要你回一句' });
@@ -178,6 +177,18 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
   };
 
   return {
+    // WHY: after a reconnect only the end state comes back, without the answer, and it may belong to a later task; so the capsule stops here and points to the side panel.
+    disconnected() {
+      const t = trackedTask();
+
+      if (!t) return;
+      const last = t.last;
+      clearTimeout(t.settle);
+      silence(t);
+      capture = { phase: "idle" };
+      if (last) show(t.tabId, last.phase === 'doing' ? { phase: 'waiting', heard: t.heard, reason: '助手断线了。在侧栏看做到哪了，没做完就点「继续原任务」。' } : last);
+      onChange();
+    },
     tabId: () => capture.phase === "recording" ? capture.tabId : trackedTask()?.tabId ?? null,
     recording(tabId: number) {
       voice.hush();

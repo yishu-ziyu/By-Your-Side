@@ -54,8 +54,9 @@ export async function fastActionsForUrl(url: string | null, limit = 2): Promise<
 
 async function resolveTargetHttpTabId(preferredUrl?: string | null): Promise<number | null> {
   const tabs = await chrome.tabs.query({ currentWindow: true });
-  if (preferredUrl) {
-    const exact = tabs.find((tab) => typeof tab.id === "number" && tab.url === preferredUrl);
+  if (hostOfUrl(preferredUrl ?? null)) {
+    const same = tabs.filter((tab) => typeof tab.id === "number" && tab.url === preferredUrl);
+    const exact = same.find((tab) => tab.active) ?? same[0];
     if (exact?.id !== undefined) return exact.id;
   }
   const activeHttp = tabs.find((tab) => tab.active && typeof tab.id === "number" && typeof tab.url === "string" && /^https?:\/\//i.test(tab.url));
@@ -71,33 +72,36 @@ export async function runFastActionNow(action: LocalFastAction, preferredUrl?: s
     return { ok: false, summary: "没有找到可执行的网页标签页" };
   }
 
-  if (action.payload.kind === "page_transform") {
-    const res = (await chrome.tabs.sendMessage(tabId, {
-      type: "bys_page_transform_apply",
-      actions: action.payload.actions,
-    })) as { ok?: boolean; affected?: number } | undefined;
-    await recordLocalFastActionRun(action.id);
-    const affected = res?.affected ?? 0;
+  const { payload } = action;
+  // WHY: a page still loading, or opened before the extension was updated, has no script of ours to answer.
+  const reply: unknown = await chrome.tabs.sendMessage(tabId, payload.kind === "page_transform"
+    ? { type: "bys_page_transform_apply", actions: payload.actions }
+    : { type: "bys_selector_extract", fields: payload.fields }).catch(() => undefined);
+  if (!reply) return { ok: false, summary: "没连上这个网页，这次没有执行。刷新网页后再点一次。" };
+  await recordLocalFastActionRun(action.id).catch(() => {});
+
+  if (payload.kind === "page_transform") {
+    const res = reply as { affected?: number };
+    const affected = res.affected ?? 0;
     return {
+      tabId,
       ok: affected > 0,
       summary: affected > 0 ? `已秒跑「${action.name}」（${Math.round(performance.now() - started)}ms）` : "当前页面未匹配到目标区域",
     };
   }
 
-  const res = (await chrome.tabs.sendMessage(tabId, {
-    type: "bys_selector_extract",
-    fields: action.payload.fields,
-  })) as { ok?: boolean; data?: Record<string, string> } | undefined;
-  await recordLocalFastActionRun(action.id);
-  const filled = Object.values(res?.data ?? {}).filter(Boolean).length;
+  const filled = Object.values((reply as { data?: Record<string, string> }).data ?? {}).filter(Boolean).length;
   return {
+    tabId,
     ok: filled > 0,
-    summary: `已抓取 ${filled}/${action.payload.fields.length} 项（${Math.round(performance.now() - started)}ms）`,
+    summary: `已抓取 ${filled}/${payload.fields.length} 项（${Math.round(performance.now() - started)}ms）`,
   };
 }
 
+interface PageDraft { tabId?: number; url: string; name: string; payload: FastActionPayload }
+
 export interface FastActionBannerHandle {
-  offerSave: (draft: { url: string; name: string; payload: FastActionPayload }) => void;
+  offerSave: (draft: PageDraft) => void;
   showRunResult: (result: FastActionRunResult, preferredUrl?: string | null) => void;
   clear: () => void;
 }
@@ -117,24 +121,22 @@ export function mountFastActionBanner(opts: {
     bar.replaceChildren();
   };
 
-  const restoreButton = (text: HTMLElement, preferredUrl: string | null | undefined, forget: boolean): HTMLButtonElement => {
+  const restoreButton = (text: HTMLElement, page: string | number | null | undefined, forget: boolean): HTMLButtonElement => {
     const restoreBtn = document.createElement("button");
     restoreBtn.type = "button";
     restoreBtn.className = "bys-tray-btn";
     restoreBtn.textContent = "恢复原页";
     restoreBtn.addEventListener("click", async () => {
-      const tabId = await resolveTargetHttpTabId(preferredUrl);
-      if (tabId != null) {
-        await chrome.tabs.sendMessage(tabId, { type: "bys_page_transform_restore" }).catch(() => {});
-      }
-      text.textContent = "已恢复原页";
+      const tabId = typeof page === "number" ? page : await resolveTargetHttpTabId(page);
+      const reply: unknown = tabId == null ? undefined : await chrome.tabs.sendMessage(tabId, { type: "bys_page_transform_restore" }).catch(() => undefined);
+      text.textContent = (reply as { restored?: number } | undefined)?.restored ? "已恢复原页" : "没有恢复成。刷新改过的那个网页，就会回到原样。";
       restoreBtn.remove();
       if (forget) void chrome.storage.local.remove("bys_last_page_transform").catch(() => {});
     });
     return restoreBtn;
   };
 
-  const offerSave = (draft: { url: string; name: string; payload: FastActionPayload }): void => {
+  const offerSave = (draft: PageDraft): void => {
     const site = hostOfUrl(draft.url);
     if (!site) return;
 
@@ -159,7 +161,7 @@ export function mountFastActionBanner(opts: {
     dismissBtn.textContent = "忽略";
     dismissBtn.addEventListener("click", clear);
 
-    bar.replaceChildren(text, saveBtn, restoreButton(text, draft.url, true), dismissBtn);
+    bar.replaceChildren(text, saveBtn, restoreButton(text, draft.tabId ?? draft.url, true), dismissBtn);
     bar.hidden = false;
   };
 
@@ -174,14 +176,14 @@ export function mountFastActionBanner(opts: {
     dismissBtn.textContent = "关闭";
     dismissBtn.addEventListener("click", clear);
 
-    bar.replaceChildren(text, ...(result.ok ? [restoreButton(text, preferredUrl, false)] : []), dismissBtn);
+    bar.replaceChildren(text, ...(result.ok ? [restoreButton(text, result.tabId ?? preferredUrl, false)] : []), dismissBtn);
     bar.hidden = false;
   };
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !("bys_last_page_transform" in changes)) return;
-    const val = changes.bys_last_page_transform?.newValue as { url?: string; name?: string; payload?: FastActionPayload } | undefined;
-    const draft = val?.url && val.name && val.payload ? { url: val.url, name: val.name, payload: val.payload } : null;
+    const val = changes.bys_last_page_transform?.newValue as Partial<PageDraft> | undefined;
+    const draft = val?.url && val.name && val.payload ? { tabId: val.tabId, url: val.url, name: val.name, payload: val.payload } : null;
     if (!draft) { clear(); return; }
     void chrome.tabs.query({ currentWindow: true }).then((tabs) => {
       if (tabs.some((tab) => tab.url === draft.url)) offerSave(draft);

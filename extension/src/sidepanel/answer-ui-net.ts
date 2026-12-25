@@ -73,6 +73,7 @@ function photos(query: unknown): Promise<string[]> {
   if (!request) {
     request = findPhotos(key);
     photoCache.set(key, request);
+    void request.then((found) => { if (!found.length) photoCache.delete(key); });
   }
 
   return request;

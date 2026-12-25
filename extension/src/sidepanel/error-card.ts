@@ -108,7 +108,7 @@ export function mountErrorCards(host: ErrorCardHost) {
     let left = LATER_SECONDS;
 
     const tick = () => {
-      if (!b.isConnected) return;
+      if (!b.isConnected || !presentation?.el.contains(b)) { b.textContent = "稍后重试"; return; }
 
       if (left === 0) return recover("已重试");
       b.textContent = `${left} 秒后自动重试…`;
@@ -354,6 +354,7 @@ export function mountErrorCards(host: ErrorCardHost) {
       if (presentation?.phase !== "recovering") return false;
       const { el: card, copy } = presentation;
       presentation = { phase: "shown", el: card, copy };
+      auto = false;
       card.classList.remove("is-recovering");
       card.replaceChildren(...render(copy).childNodes);
       const note = document.createElement("p");

@@ -51,9 +51,9 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
     label: action.name,
     note: "本地秒开",
     run: () => {
-      void runFastActionNow(action, pageUrl).then((result) => {
-        onFastActionRun?.(result, pageUrl);
-      });
+      void runFastActionNow(action, pageUrl)
+        .catch((): FastActionRunResult => ({ ok: false, summary: `「${action.name}」没有执行，请再点一次。` }))
+        .then((result) => onFastActionRun?.(result, pageUrl));
     },
   }));
 

@@ -7,7 +7,7 @@ let button = "";
 
 (globalThis as unknown as { chrome: unknown }).chrome = {
   runtime: { id: "ext-test-id", getURL: (path: string) => path, onConnect: quiet, onMessage: quiet },
-  tabs: { get: async () => ({ id: 1, url: "https://form.example/", windowId: 1 }), query: async () => [], onRemoved: quiet, onUpdated: quiet, onActivated: quiet },
+  tabs: { get: async (id: number) => ({ id, url: "https://form.example/", windowId: 1 }), query: async () => [], onRemoved: quiet, onUpdated: quiet, onActivated: quiet },
   windows: { get: async () => ({ id: 1, focused: true }), onFocusChanged: quiet },
   storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: quiet },
   scripting: { executeScript: async ({ func }: { func?: { name: string } }) => [{ documentId: "d", result: func?.name === "readNamesInPage" ? { plate: "", buttons: button ? [button] : [] } : null }] },
@@ -26,7 +26,7 @@ let button = "";
   },
 };
 
-const { pressKeyGuarded } = await import("./input.js");
+const { pressKey, pressKeyGuarded } = await import("./input.js");
 const asked: boolean[] = [];
 const guard = { inProgram: false, task: "t", cancelled: () => false, waiting: (on: boolean) => { asked.push(on); } };
 const press = (key: string, name: string) => { button = name; keys.length = asked.length = 0; return pressKeyGuarded({ key, tabId: 1 }, "lead", guard); };
@@ -41,4 +41,16 @@ test("a key that would submit, book or delete is not pressed, and nobody is aske
 test("Enter still goes through where it only logs in or searches", async () => {
   await press("Enter", "登录").catch(() => {});
   assert.ok(keys.includes("Enter"));
+});
+
+test("组合键按到一半被停下，之后在别的标签页照常能按键", async () => {
+  button = "";
+  let sent = 0;
+  const stop = () => { if (sent) throw new Error("已停止"); };
+  const guardOnce = Object.assign(async () => stop(), { kind: "write" as const, checkNow: stop, noteEffect: () => { sent += 1; } });
+  await assert.rejects(pressKey({ key: "Shift+Tab", tabId: 1 }, "lead", guardOnce as never));
+  assert.equal(sent, 1);
+  keys.length = 0;
+  await pressKey({ key: "Tab", tabId: 2 }, "lead").catch((error: Error) => assert.doesNotMatch(error.message, /先释放/));
+  assert.ok(keys.includes("Tab"));
 });

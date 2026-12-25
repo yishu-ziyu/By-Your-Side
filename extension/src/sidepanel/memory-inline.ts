@@ -440,7 +440,7 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, sen
 
         edit.onclick = () => {
           stepMemoryAsk(card.ask.askId, { kind: "edit" });
-          messagesEl.querySelector<HTMLTextAreaElement>(`[data-memory-ask="${CSS.escape(card.ask.askId)}"] [data-memory-ask-edit]`)?.focus();
+          asksHost.querySelector<HTMLTextAreaElement>(`[data-memory-ask="${CSS.escape(card.ask.askId)}"] [data-memory-ask-edit]`)?.focus();
         };
 
         pills.appendChild(edit);
