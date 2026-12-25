@@ -1436,7 +1436,7 @@ return;}
     return runDirect(action,{
       current,signal,inputId:route.requestId,text,tabId:route.input?.observation?.tabId,
       active:async()=>(await read('get_active_tab',{})).tab,
-      observe:async(tabId,voiceGrid)=>(await read('snapshot',{tabId,decision:true,fresh:true,voiceGrid})).observation,
+      observe:async(tabId,voiceGrid)=>(await read('snapshot',{tabId,voiceGrid})).observation,
       run:call=>this.executeRealtimeBrowserTool(id,call,route.input??{},signal),
     });
   }

@@ -450,27 +450,6 @@
       "url": {
        "type": "string",
        "description": "URL to open for \"open\"; omit for a blank tab. For \"list\", filter tabs by website host."
-      },
-      "decisionGuard": {
-       "type": "object",
-       "required": [
-        "observationId",
-        "operation",
-        "sourceTabId"
-       ],
-       "properties": {
-        "observationId": {
-         "type": "string"
-        },
-        "operation": {
-         "type": "string",
-         "const": "switch_tab"
-        },
-        "sourceTabId": {
-         "type": "number"
-        }
-       },
-       "description": "Host-issued guard for a switch selected from a current browser observation."
       }
      }
     }
@@ -559,45 +538,6 @@
       },
       "tabId": {
        "type": "number"
-      },
-      "decisionGuard": {
-       "type": "object",
-       "required": [
-        "observationId",
-        "operation"
-       ],
-       "properties": {
-        "observationId": {
-         "type": "string"
-        },
-        "operation": {
-         "anyOf": [
-          {
-           "type": "string",
-           "const": "click"
-          },
-          {
-           "type": "string",
-           "const": "fill"
-          },
-          {
-           "type": "string",
-           "const": "press_key"
-          },
-          {
-           "type": "string",
-           "const": "scroll"
-          },
-          {
-           "type": "string",
-           "const": "hover"
-          }
-         ]
-        },
-        "target": {
-         "type": "string"
-        }
-       }
       }
      }
     }
@@ -679,35 +619,16 @@
        "type": "object",
        "required": [
         "observationId",
-        "operation"
+        "operation",
+        "target"
        ],
        "properties": {
         "observationId": {
          "type": "string"
         },
         "operation": {
-         "anyOf": [
-          {
-           "type": "string",
-           "const": "click"
-          },
-          {
-           "type": "string",
-           "const": "fill"
-          },
-          {
-           "type": "string",
-           "const": "press_key"
-          },
-          {
-           "type": "string",
-           "const": "scroll"
-          },
-          {
-           "type": "string",
-           "const": "hover"
-          }
-         ]
+         "type": "string",
+         "const": "click"
         },
         "target": {
          "type": "string"
@@ -795,45 +716,6 @@
       },
       "tabId": {
        "type": "number"
-      },
-      "decisionGuard": {
-       "type": "object",
-       "required": [
-        "observationId",
-        "operation"
-       ],
-       "properties": {
-        "observationId": {
-         "type": "string"
-        },
-        "operation": {
-         "anyOf": [
-          {
-           "type": "string",
-           "const": "click"
-          },
-          {
-           "type": "string",
-           "const": "fill"
-          },
-          {
-           "type": "string",
-           "const": "press_key"
-          },
-          {
-           "type": "string",
-           "const": "scroll"
-          },
-          {
-           "type": "string",
-           "const": "hover"
-          }
-         ]
-        },
-        "target": {
-         "type": "string"
-        }
-       }
       }
      }
     }
@@ -876,45 +758,6 @@
       "tabId": {
        "type": "number"
       },
-      "decisionGuard": {
-       "type": "object",
-       "required": [
-        "observationId",
-        "operation"
-       ],
-       "properties": {
-        "observationId": {
-         "type": "string"
-        },
-        "operation": {
-         "anyOf": [
-          {
-           "type": "string",
-           "const": "click"
-          },
-          {
-           "type": "string",
-           "const": "fill"
-          },
-          {
-           "type": "string",
-           "const": "press_key"
-          },
-          {
-           "type": "string",
-           "const": "scroll"
-          },
-          {
-           "type": "string",
-           "const": "hover"
-          }
-         ]
-        },
-        "target": {
-         "type": "string"
-        }
-       }
-      },
       "target": {
        "type": "string"
       }
@@ -940,45 +783,6 @@
       },
       "tabId": {
        "type": "number"
-      },
-      "decisionGuard": {
-       "type": "object",
-       "required": [
-        "observationId",
-        "operation"
-       ],
-       "properties": {
-        "observationId": {
-         "type": "string"
-        },
-        "operation": {
-         "anyOf": [
-          {
-           "type": "string",
-           "const": "click"
-          },
-          {
-           "type": "string",
-           "const": "fill"
-          },
-          {
-           "type": "string",
-           "const": "press_key"
-          },
-          {
-           "type": "string",
-           "const": "scroll"
-          },
-          {
-           "type": "string",
-           "const": "hover"
-          }
-         ]
-        },
-        "target": {
-         "type": "string"
-        }
-       }
       }
      }
     }

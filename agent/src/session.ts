@@ -3685,7 +3685,7 @@ function readObservationOf(tool: string, result: unknown): { text: string; tabId
 
   return {
     text,
-    truncated: data.truncated===true || (data.observation as {textTruncated?:boolean}|undefined)?.textTruncated===true,
+    truncated: data.truncated===true,
     tabId: typeof data.tabId === "number" ? data.tabId : null,
     target: typeof data.target === "string" && data.target.trim() ? data.target : null,
     ...(typeof data.url==='string'?{url:data.url}:{}),

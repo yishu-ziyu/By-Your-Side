@@ -83,7 +83,7 @@ async function observe() {
   documentId = 'doc-1'; url = URL_NOW; activeTab = 1;
   found = { target: 125, url: 'https://list.example/115', layout: 'A' };
 
-  return (await snapshot({ tabId: 1, decision: true, fresh: true, voiceGrid: { row: 2, column: 3 } }, 'lead')).observation!;
+  return (await snapshot({ tabId: 1, voiceGrid: { row: 2, column: 3 } }, 'lead')).observation!;
 }
 
 const click = (observationId: string, target: string, extra = {}) =>
@@ -121,13 +121,12 @@ test('点击前位置、链接、页面、前台任一变化都拒绝', async ()
 });
 
 test('不在前台或链接与控件对不上时，不返回行列目标', async () => {
-  const look = async () => (await snapshot({ tabId: 1, decision: true, fresh: true, voiceGrid: { row: 1, column: 1 } }, 'lead')).observation!.voiceGrid;
+  const look = async () => (await snapshot({ tabId: 1, voiceGrid: { row: 1, column: 1 } }, 'lead')).observation;
   await observe();
   activeTab = 2;
   assert.equal(await look(), undefined);
   activeTab = 1;
   found = { target: 125, url: 'https://list.example/other', layout: 'A' };
   assert.equal(await look(), undefined);
-  await assert.rejects(snapshot({ tabId: 1, decision: true, voiceGrid: { row: 1, column: 1 } }, 'lead'), /DECISION_INVALID/);
-  await assert.rejects(snapshot({ tabId: 1, decision: true, fresh: true, voiceGrid: { row: 0, column: 1 } }, 'lead'), /DECISION_INVALID/);
+  await assert.rejects(snapshot({ tabId: 1, voiceGrid: { row: 0, column: 1 } }, 'lead'), /DECISION_INVALID/);
 });
