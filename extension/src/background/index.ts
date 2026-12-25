@@ -52,7 +52,7 @@ import { dimPage, glowPage } from "./page-glow.js";
 import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg, type TransportKind } from "../relay.js";
 import { resolveBackgroundSyncTarget, ensureClearedConversations } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
-import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, cleanStoredHistory, historyKeysToDrop, historyUpdatedAt, type StoredPanelHistory } from "./panel-history.js";
+import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, historyKeysToDrop, historyUpdatedAt, type StoredPanelHistory } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
 import { rememberTaskTab, taskPageContext } from "./task-pages.js";
 import { VoiceRelay } from "./voice-relay.js";
@@ -312,6 +312,8 @@ const HISTORY_PREFIX = "history:";
 const GONE_RETRY_WINDOW_MS = 10_000;
 
 const NOTE_WAIT_MS = 120_000;
+// WHY: the whole window is written each time, so saving every few characters turned one long answer into tens of megabytes. Only text still arriving waits this long; anything else would be missing if the browser were closed right after an answer.
+const ANSWER_FLUSH_MS = 1_000;
 
 const MAX_STORED_HISTORY_KEYS = 8;
 
@@ -1505,6 +1507,7 @@ const historyReady = historyAreaCleaned.then(() => chrome.storage.local.get(hist
 }).catch(() => {});
 
 let historyFlushTimer: ReturnType<typeof setTimeout> | undefined;
+let historyFlushDue = 0;
 let disposed = false;
 
 function hasPersistableHistory(): boolean {
@@ -1932,7 +1935,15 @@ function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0]):
   if (disposed) return entry;
 
   if (item.kind === "user" || (item.kind === "server" && item.msg.type === "status" && item.msg.state === "idle")) flushHistory();
-  else if (!historyFlushTimer) historyFlushTimer = setTimeout(flushHistory, 100);
+  else {
+    const wait = answerPiece(item) ? ANSWER_FLUSH_MS : 100, due = Date.now() + wait;
+
+    if (!historyFlushTimer || due < historyFlushDue) {
+      clearTimeout(historyFlushTimer);
+      historyFlushTimer = setTimeout(flushHistory, wait);
+      historyFlushDue = due;
+    }
+  }
   broadcast({ kind: "history", entries: [entry] });
 
   return entry;

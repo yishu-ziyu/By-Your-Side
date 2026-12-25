@@ -1,5 +1,5 @@
 import { isLeadSession, type HistoryBoundary } from "../../../shared/protocol.js";
-import type { PanelHistoryEntry, PanelHistoryItem } from "../relay.js";
+import type { PanelHistoryEntry, PanelHistoryItem, PanelHistoryServerMessage } from "../relay.js";
 import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../../shared/user-facing.js";
 
@@ -10,6 +10,8 @@ export const HISTORY_PERSIST_BUDGET_BYTES = 256 * 1024;
 export type StoredPanelHistory = { updatedAt: number; entries: PanelHistoryEntry[]; seqFloor?: number; deletedDeliveryIds?: string[] };
 
 const SEQ_RESERVE = 1_000;
+
+const JOINED_ANSWER_MAX = 16_000;
 
 const MAX_DELETED_DELIVERY_IDS = 500;
 
@@ -53,6 +55,16 @@ export function historyKeysToDrop(records: Array<{ key: string; updatedAt: numbe
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(keep)
     .map((record) => record.key);
+}
+
+type AgentEventMessage = Extract<PanelHistoryServerMessage, { type: "agent_event" }>;
+
+type AnswerPiece = AgentEventMessage & { event: Extract<AgentEventMessage["event"], { kind: "text_delta" }> };
+
+export function answerPiece(item: PanelHistoryItem): AnswerPiece | null {
+  if (item.kind !== "server" || item.msg.type !== "agent_event" || item.msg.event.kind !== "text_delta") return null;
+
+  return { ...item.msg, event: item.msg.event };
 }
 
 export class PanelHistory {
@@ -190,16 +202,50 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
   }
 
   since(afterSeq = 0): PanelHistoryEntry[] {
-    return this.entries.filter((entry) => entry.seq > afterSeq);
+    return this.entries.flatMap((entry) => {
+      if (entry.seq <= afterSeq) return [];
+      const shown = entry.pieces?.filter(([seq]) => seq <= afterSeq).at(-1)?.[1] ?? 0, text = answerPiece(entry.item);
+
+      return shown && text ? [{ ...entry, item: { kind: "server" as const, msg: { ...text, event: { ...text.event, delta: text.event.delta.slice(shown) } } } }] : [entry];
+    });
+  }
+
+  // WHY: an answer arrives a few characters at a time, and stored that way the pieces take most of the space and push older messages out. Where each piece ended is kept, since a panel that reconnects asks for what came after the last one it showed; the length is bounded so that one huge answer still leaves its latest part within the budget.
+  private joinedAnswers(): PanelHistoryEntry[] {
+    const out: PanelHistoryEntry[] = [];
+    let finished = this.entries.length - 1;
+    while (finished >= 0 && answerPiece(this.entries[finished]!.item)) finished -= 1;
+    let open: { entry: PanelHistoryEntry & Required<Pick<PanelHistoryEntry, "pieces">>; text: AnswerPiece } | null = null;
+
+    this.entries.forEach((entry, index) => {
+      const piece = index < finished ? answerPiece(entry.item) : null;
+
+      if (!piece) { open = null; out.push(entry); return; }
+      const cuts = entry.pieces ?? [[entry.seq, piece.event.delta.length]];
+
+      if (open && open.text.sessionId === piece.sessionId && open.text.runId === piece.runId && open.text.event.delta.length + piece.event.delta.length <= JOINED_ANSWER_MAX) {
+        const shift = open.text.event.delta.length;
+        open.entry.pieces.push(...cuts.map(([seq, end]): [number, number] => [seq, end + shift]));
+        open.entry.seq = entry.seq;
+        open.text.event.delta += piece.event.delta;
+      } else {
+        const text = { ...piece, event: { ...piece.event } };
+        open = { text, entry: { seq: entry.seq, occurredAt: entry.occurredAt, item: { kind: "server", msg: text }, pieces: [...cuts] } };
+        out.push(open.entry);
+      }
+    });
+
+    return out;
   }
 
   persistWindow(budgetBytes: number): PanelHistoryEntry[] {
     const encoder = new TextEncoder();
     const out: PanelHistoryEntry[] = [];
+    const entries = this.joinedAnswers();
     let bytes = 0;
 
-    for (let index = this.entries.length - 1; index >= 0; index -= 1) {
-      const entry = this.entries[index]!;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index]!;
       const size = encoder.encode(JSON.stringify(entry)).length + 1;
 
       if (out.length > 0 && bytes + size > budgetBytes) break;

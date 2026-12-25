@@ -70,6 +70,7 @@ export interface UserTurnContext {
 }
 
 export interface PanelHistoryEntry {
+  pieces?: Array<[seq: number, end: number]>;
   seq: number;
   occurredAt?: number;
   item: PanelHistoryItem;
