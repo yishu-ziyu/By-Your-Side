@@ -169,10 +169,11 @@ export async function judgeOne(task, tr, tracePath) {
   return verdict;
 }
 
+const slugOf = (m) => m.replace(/[^a-z0-9.-]+/gi, "_");
+
 export async function judgeRun(runDir, tasks, models, { concurrency = 4, onlyExisting = false, skipJudged = false } = {}) {
   const jobs = [];
   const results = [];
-  const slugOf = (m) => m.replace(/[^a-z0-9.-]+/gi, "_");
 
   for (const model of models) for (const task of tasks) {
     if (onlyExisting && !existsSync(join(runDir, slugOf(model), `${task.id}.json`))) continue;
@@ -189,7 +190,7 @@ export async function judgeRun(runDir, tasks, models, { concurrency = 4, onlyExi
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
     while (i < jobs.length) {
       const { model, task } = jobs[i++];
-      const slug = model.replace(/[^a-z0-9.-]+/gi, "_");
+      const slug = slugOf(model);
       const p = join(runDir, slug, `${task.id}.json`);
       const tr = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null;
       const v = await judgeOne(task, tr, p.replace(/\.json$/, ".trace.jsonl"));
@@ -212,11 +213,14 @@ export async function updateSummary(runDir, { concurrency, skipJudged = false } 
   const meta = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
   const all = readFileSync(TASKS_FILE, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const tasks = meta.tasks.map((id) => all.find((t) => t.id === id));
-  const res = await judgeRun(runDir, tasks, specsOf(meta), { onlyExisting: true, skipJudged, concurrency });
-  const found = new Set(res.map((r) => `${r.task}|${r.model}`));
+  const found = new Set(specsOf(meta).flatMap((model) => tasks.filter((task) => existsSync(join(runDir, slugOf(model), `${task.id}.json`))).map((task) => `${task.id}|${model}`)));
   const lost = summaryKeys(runDir).filter((key) => !found.has(key));
+
+  // WHY: judging writes each verdict as it goes, so a table that must not change has to be refused before judging, not after.
+  if (lost.length) { console.error(`${runDir}：原来成绩里的 ${lost.length} 条这次没找到（${lost.slice(0, 3).join("、")}），成绩都没有动。`); return false; }
+  const res = await judgeRun(runDir, tasks, specsOf(meta), { onlyExisting: true, skipJudged, concurrency });
   const broken = res.filter((r) => r.verdict === "judge_error" || r.kept).length;
-  const why = !res.length ? "没有找到可以判分的结果" : lost.length ? `原来成绩里的 ${lost.length} 条这次没找到（${lost.slice(0, 3).join("、")}）` : res.every((r) => r.verdict === "judge_error") ? "判分程序全部出错" : "";
+  const why = !res.length ? "没有找到可以判分的结果" : res.every((r) => r.verdict === "judge_error") ? "判分程序全部出错" : "";
 
   if (why) { console.error(`${runDir}：${why}，成绩表没有动。`); return false; }
   writeSummary(runDir, res);
