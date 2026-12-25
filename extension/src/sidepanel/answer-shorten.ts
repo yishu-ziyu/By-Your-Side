@@ -158,10 +158,8 @@ export function attachShorten(answer: HTMLElement): void {
   const actions = answer.querySelector<HTMLElement>(":scope > .answer-actions");
 
   if (!actions || actions.querySelector(".shorten-grip")) return;
-  const lineHeight = parseFloat(getComputedStyle(answer).lineHeight) || 24;
-
   const height = answer.getBoundingClientRect().height - actions.getBoundingClientRect().height;
-  const short = height > 0 ? height < lineHeight * 3 : (answer.textContent ?? "").replace(/\s/g, "").length < SHORT_CHARS;
+  const short = height > 0 ? height < (parseFloat(getComputedStyle(answer).lineHeight) || 24) * 3 : (answer.textContent ?? "").replace(/\s/g, "").length < SHORT_CHARS;
 
   if (short) return;
   if (!markLevels(answer)) return;

@@ -981,13 +981,14 @@ const pageOffers = mountPageOffers({
 });
 
 let wasEmpty = conversationEmpty();
-new MutationObserver(() => {
+function syncEmpty(): void {
   const empty = conversationEmpty();
   app.classList.toggle("conversation-empty", empty);
   if (empty && !wasEmpty) fastActionBanner.clear();
   wasEmpty = empty;
   pageOffers.sync();
-}).observe(messagesEl, { childList: true, subtree: true });
+}
+new MutationObserver(syncEmpty).observe(messagesEl, { childList: true, subtree: true });
 
 app.classList.toggle("conversation-empty", conversationEmpty());
 
@@ -2139,7 +2140,11 @@ new MutationObserver(() => {
   });
 }).observe(messagesEl, { childList: true, subtree: true, characterData: true });
 
+// WHY: while a whole conversation is being restored the list is not laid out; measuring it row by row made a long one take seconds.
+const listHidden = (): boolean => messagesEl.style.display === "none";
+
 function scrollToEnd(force = false): void {
+  if (listHidden()) return;
   followLive(currentRun?.body ?? null, force || runBodyPinned);
 
   if (force || (pinned && !userScrolling())) followToEnd(force);
@@ -2775,6 +2780,28 @@ function renderRunMeta(run: RunHost): void {
   run.metaEl.hidden = !text;
 }
 
+interface ReceiptRow { current(): boolean; write(step: number): void; fits(step: number): boolean }
+
+const receiptRows = new Map<Element, ReceiptRow>();
+const receiptWidths = new ResizeObserver((changes) => fitReceipts(changes.map((change) => change.target)));
+
+// WHY: all rows change their words first and are measured together; one at a time, each measure laid out the whole conversation again.
+function fitReceipts(rows: Element[]): void {
+  let waiting = rows.flatMap((row) => {
+    const receipt = receiptRows.get(row);
+    if (receipt?.current()) return [receipt];
+    receiptWidths.unobserve(row);
+    receiptRows.delete(row);
+
+    return [];
+  });
+
+  for (let step = 0; waiting.length; step++) {
+    for (const receipt of waiting) receipt.write(step);
+    waiting = waiting.filter((receipt) => !receipt.fits(step));
+  }
+}
+
 function paintReceipt(title: HTMLElement, head: string, names: string[], tail: string): void {
   const verb = document.createElement("span");
   verb.className = "act-verb";
@@ -2786,29 +2813,22 @@ function paintReceipt(title: HTMLElement, head: string, names: string[], tail: s
   title.classList.add("run-receipt");
   title.replaceChildren(verb, chain, warn);
 
-  const fit = () => {
-    const fits = () => chain.scrollWidth <= chain.clientWidth + 1 && title.scrollWidth <= title.clientWidth + 1;
-    verb.textContent = names.length > 1 ? `${head}：` : head;
-
-    if (names.length < 2) { chain.textContent = ""; return; }
-
-    for (let k = names.length; k >= 2; k--) {
-      const front = Math.ceil(k / 2), back = k - front;
-      chain.textContent = k === names.length ? names.join(" → ") : [...names.slice(0, front), "…", ...names.slice(names.length - back)].join(" → ");
-
-      if (fits()) return;
-    }
-
-    chain.textContent = `… → ${names[names.length - 1]}`;
-
-    if (fits()) return;
-    chain.textContent = "";
-    verb.textContent = head;
-  };
-
-  fit();
-  const observer = new ResizeObserver(() => { if (title.isConnected && verb.parentElement === title) fit(); else observer.disconnect(); });
-  observer.observe(title.closest("details.run-steps") ?? title);
+  // WHY: the wordings get shorter and shorter, until one fits the row.
+  const wordings: Array<() => void> = names.length < 2 ? [] : Array.from({ length: names.length - 1 }, (_, i) => () => {
+    const k = names.length - i, front = Math.ceil(k / 2);
+    chain.textContent = i === 0 ? names.join(" → ") : [...names.slice(0, front), "…", ...names.slice(names.length - (k - front))].join(" → ");
+  });
+  if (names.length > 1) wordings.push(() => { chain.textContent = `… → ${names[names.length - 1]}`; });
+  wordings.push(() => { chain.textContent = ""; verb.textContent = head; });
+  verb.textContent = head;
+  const row = title.closest<HTMLElement>("details.run-steps") ?? title;
+  receiptRows.set(row, {
+    current: () => title.isConnected && verb.parentElement === title,
+    write: (step) => { if (step === 0) verb.textContent = names.length > 1 ? `${head}：` : head; wordings[Math.min(step, wordings.length - 1)]!(); },
+    fits: (step) => step >= wordings.length - 1 || chain.scrollWidth <= chain.clientWidth + 1 && title.scrollWidth <= title.clientWidth + 1,
+  });
+  if (!listHidden()) fitReceipts([row]);
+  receiptWidths.observe(row);
 }
 
 const sessionRun = new Map<string, AgentRunState>();
@@ -5353,6 +5373,10 @@ function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryRece
 function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   historyMode = restoring ? "replaying" : "applying_updates";
   const fresh: PanelHistoryEntry[] = [];
+  // WHY: only for a full restore, since hiding the list loses the scroll position.
+  const wholeConversation = restoring && lastHistorySeq === 0;
+
+  if (wholeConversation) messagesEl.style.display = "none";
 
   try {
     for (const entry of entries) {
@@ -5402,6 +5426,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
     historyMode = "live";
     currentHistorySeq = null;
     historyOccurredAt = undefined;
+    if (wholeConversation) { syncEmpty(); messagesEl.style.display = ""; }
   }
 
   if (currentRun && !restoring) syncRunOrb(currentRun);

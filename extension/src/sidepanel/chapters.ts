@@ -84,7 +84,10 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
     }
   };
 
+  let syncQueued = false;
+
   const sync = () => {
+    syncQueued = false;
     pruneDisconnected();
     const key = entries.map((d, idx) => `${idx + 1}\u0000${d.name}`).join("\u0001");
 
@@ -115,7 +118,9 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
     if (entries.some((entry) => entry.bubble === bubble)) return;
     const name = chapterName(text);
     entries.push({ bubble, name });
-    sync();
+    if (syncQueued) return;
+    syncQueued = true;
+    queueMicrotask(sync);
   };
 
   return {
