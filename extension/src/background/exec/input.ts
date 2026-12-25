@@ -2264,7 +2264,6 @@ async function noteFieldsNotSaved(tabId: number, sessionId: string, effect: Effe
 }
 
 const SOURCE_EDGE_CHARS = 20;
-const WHOLE_FIELD_MAX = 200_000;
 
 function sourceSummary(text: string): NonNullable<ToolContract["fill"]["data"]["source"]> {
   const chars = [...text];
@@ -2332,7 +2331,7 @@ async function withAppeared<T extends object>(tabIdParam: number | undefined, se
 
 async function wholeAfter(tabId: number, where: { backendNodeId: number } | { target: string }, { value, replace }: { value: string; replace?: string }): Promise<string> {
   if (replace === undefined) return value;
-  const now = (await readPageField(tabId, where, WHOLE_FIELD_MAX))?.value ?? "", plain = (text: string) => text.replace(/\xa0/g, " "), at = plain(now).indexOf(plain(replace));
+  const now = (await readPageField(tabId, where, Number.MAX_SAFE_INTEGER))?.value ?? "", plain = (text: string) => text.replace(/\xa0/g, " "), at = plain(now).indexOf(plain(replace));
 
   return at < 0 ? now : now.slice(0, at) + value + now.slice(at + replace.length);
 }
