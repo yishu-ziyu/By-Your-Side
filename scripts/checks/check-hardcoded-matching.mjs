@@ -37,14 +37,22 @@ const problems = [];
 let added = 0;
 let removed = 0;
 let file = null;
+let before = null;
+let inHeader = false;
 let lineNumber = 0;
 
-for (const line of git("diff", "--unified=0", "--no-color", range).split("\n")) {
-  if (line.startsWith("+++ ")) {
-    file = line.slice(6);
+for (const line of git("-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", range).split("\n")) {
+  if (line.startsWith("diff --git ")) {
+    inHeader = true;
+    file = null;
+  } else if (inHeader && line.startsWith("--- ")) {
+    before = line.slice(6).trimEnd();
+  } else if (inHeader && line.startsWith("+++ ")) {
+    file = line === "+++ /dev/null" ? before : line.slice(6).trimEnd();
   } else if (line.startsWith("@@")) {
+    inHeader = false;
     lineNumber = Number(line.match(/\+(\d+)/)[1]);
-  } else if (file && RUNTIME.test(file) && !NOT_RUNTIME.test(file)) {
+  } else if (!inHeader && file && RUNTIME.test(file) && !NOT_RUNTIME.test(file)) {
     if (line.startsWith("+")) {
       added += 1;
       const why = reason(line.slice(1));

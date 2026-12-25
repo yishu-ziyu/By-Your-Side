@@ -239,7 +239,13 @@ async function showUserTab(rp: any, user: string, sw: string) {
   await rp.evaluate(sw, `chrome.tabs.query({}).then(ts => { const t = ts.filter(t => (t.url || t.pendingUrl) === ${JSON.stringify(url)}).at(-1); return t ? chrome.tabs.update(t.id, { active: true }).then(() => true) : false; })`);
 }
 
-async function runExt(task: Task, id: string, dir: string) {
+async function truthOf(task: Task) {
+  for (let i = 0; i < 3; i++) { try { return (await task.truth!()).before; } catch { await new Promise((r) => setTimeout(r, 2000)); } }
+
+  return "";
+}
+
+async function runExt(task: Task, id: string, dir: string, truth: Record<string, string>) {
   const cookies = task.login === "memos" ? [{ ...(await memosSignIn()).cookie, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" }] : [];
   const { rp, user, sw, panel, harness: { until, sleep, recordScreen } } = await startExt(root, { model: MODEL, tabs: task.tabs?.() ?? [START], cookies });
   try {
@@ -255,6 +261,7 @@ async function runExt(task: Task, id: string, dir: string) {
     if (!(await chip()).includes(think)) throw new Error(`没选上${think}：${await chip()}`);
     }
     await showUserTab(rp, user, sw); await sleep(600);
+    const startTabs = await rp.evaluate(sw, "chrome.tabs.query({}).then(ts => ts.map(t => t.id))") as number[];
 
     const traceLines = () => readTrace(rp, panel);
     let seenLines = 0;
@@ -289,6 +296,7 @@ async function runExt(task: Task, id: string, dir: string) {
       first = { ...more, ms: first.ms + more.ms, rounds: first.rounds + more.rounds, browserCalls: first.browserCalls + more.browserCalls, tools: [...first.tools, ...more.tools], replied: true };
     }
     if (!learn) return first;
+    if (task.truth) truth.after = await truthOf(task);
     const learnBy = Date.now() + 45_000;
     while (Date.now() < learnBy && !/"phase":"(learned|skipped)"/.test(await traceLines())) await sleep(1000);
     await rp.screenshot(panel, join(dir, "panel-learned.png")).catch(() => {});
@@ -296,9 +304,15 @@ async function runExt(task: Task, id: string, dir: string) {
     await rp.click(panel, "#conversation-new"); await sleep(800);
     await until(async () => await rp.evaluate(panel, 'document.querySelector("#send-btn")?.disabled===false && !document.querySelector("#messages .msg.assistant")'), 30_000, "new conversation");
     await showUserTab(rp, user, sw); await sleep(600);
+    let again: Record<string, string> = {};
+    if (!task.second) {
+      // WHY: 同一句话做第二遍时，第一遍留下的网页和改动会让没做的事也算做对。
+      await rp.evaluate(sw, `chrome.tabs.query({}).then(ts => chrome.tabs.remove(ts.filter(t => /^https?:/.test(t.url || t.pendingUrl || '') && !${JSON.stringify(startTabs)}.includes(t.id)).map(t => t.id)))`);
+      again = task.truth ? { before: await truthOf(task) } : task.setup ? await task.setup() : {};
+    }
     const sib = task.second ?? { prompt: task.prompt, probe: task.probe, check: task.check };
     const second = await ask(sib.prompt, sib.probe ?? task.probe, "-2");
-    return { ...first, second: { ...second, reason: sib.check({ answer: second.answer, tabs: second.tabs, probe: second.probe, truth: {} }) } };
+    return { ...first, second: { ...second, reason: sib.check({ answer: second.answer, tabs: second.tabs, probe: second.probe, truth: task.truth && !task.second ? { ...again, after: await truthOf(task) } : again }) } };
   } finally { await rp.close(); await rp.remove(); }
 }
 
@@ -379,10 +393,9 @@ for (const task of TASKS) for (let rep = 1; rep <= repeat; rep++) {
   await writeStatus(id, "run");
   console.log(`▶ ${arm} ${id} ${task.name}`);
   try {
-    const truthOf = async () => { for (let i = 0; i < 3; i++) { try { return (await task.truth!()).before; } catch { await new Promise((r) => setTimeout(r, 2000)); } } return ""; };
-    const truth: Record<string, string> = task.truth ? { before: await truthOf() } : task.setup ? await task.setup() : {};
-    const r = arm === "ext" ? await runExt(task, id, dir) : await runEgo(task, id, dir);
-    if (task.truth) truth.after = await truthOf();
+    const truth: Record<string, string> = task.truth ? { before: await truthOf(task) } : task.setup ? await task.setup() : {};
+    const r = arm === "ext" ? await runExt(task, id, dir, truth) : await runEgo(task, id, dir);
+    if (task.truth && truth.after === undefined) truth.after = await truthOf(task);
     if (task.after && r.probe == null) r.probe = await task.after();
     const reason = task.check({ answer: r.answer, tabs: r.tabs, probe: r.probe, truth });
     const row = { id, arm, split: task.split, task: task.name, outcome: reason ? "fail" : "pass", reason, seconds: +(r.ms / 1000).toFixed(1), ...r, truth };

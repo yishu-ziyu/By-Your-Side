@@ -102,13 +102,26 @@ async function body(req: IncomingMessage): Promise<string> {
 
 export type TranslateOptions = { delayMs?: number; textFor?: (source: string) => string };
 
+// WHY: 有的用例收尾后自己 process.exit(0)，会盖掉先设好的退出码，所以在真正退出时再改。
+const failRun = () => { process.once("exit", () => { process.exitCode = 1; }); };
+
 export async function startScriptedModel(rules: Rule[], translate?: TranslateOptions, inspect?: (payload: { messages?: ChatMessage[]; stream?: boolean; tools?: unknown[] }) => void | Promise<void>) {
   const origin = Date.now();
   const requests: ModelRequest[] = [];
   let calls = 0;
   const unmatched: string[] = [];
+  const failures: string[] = [];
 
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void answer(req, res).catch((error: unknown) => {
+      if (!req.complete) return;
+      failures.push(error instanceof Error ? error.stack ?? error.message : String(error));
+      if (!res.headersSent) res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "scripted model failed" } }));
+    });
+  });
+
+  async function answer(req: IncomingMessage, res: ServerResponse) {
     const path = (req.url ?? "/").split("?")[0] ?? "/";
 
     if (req.method === "GET" && path.endsWith("/models")) {
@@ -174,7 +187,7 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
 
     if (payload.stream === false) json(res, step, callId);
     else await stream(res, step, callId, record);
-  });
+  }
 
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 
@@ -184,7 +197,12 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
     close: () => new Promise<void>((done) => {
       if (unmatched.length) {
         console.error(`脚本模型有 ${unmatched.length} 次主模型请求没匹配到规则，只回了“好的。”，这次不能算通过：\n${unmatched.join("\n")}`);
-        process.exitCode = 1;
+        failRun();
+      }
+
+      if (failures.length) {
+        console.error(`脚本模型处理请求时出错 ${failures.length} 次，这次不能算通过：\n${failures.join("\n")}`);
+        failRun();
       }
 
       server.closeAllConnections(); server.close(() => done());

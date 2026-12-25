@@ -7,7 +7,7 @@ const [command = "status", hoursArg] = process.argv.slice(2);
 
 const id = sideagentExtensionId();
 
-const version = await (await fetch(`${CDP}/json/version`)).json().catch(() => null);
+const version = await fetch(`${CDP}/json/version`).then((res) => res.json()).catch(() => null);
 
 if (!version) { console.error(`连不上 ${CDP}：日常 Chrome 要带 --remote-debugging-port 启动`); process.exit(1); }
 const ws = new WebSocket(version.webSocketDebuggerUrl);

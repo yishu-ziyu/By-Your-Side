@@ -98,10 +98,13 @@ function pct(rate) {
 }
 
 function shortModel(spec) {
-  return spec
+  const [, arm, round, plain = spec] = /^(.+?)--r(\d+)--(.+)$/.exec(spec) ?? [];
+  const names = plain
     .split("+")
     .map((part) => part.split("/").pop())
     .join(" + 快速 ");
+
+  return arm ? `${arm} 第 ${round} 轮 · ${names}` : names;
 }
 
 function repoHref(rel) {
@@ -110,44 +113,6 @@ function repoHref(rel) {
 
 function notice(text) {
   return `<p class="notice">${esc(text)}</p>`;
-}
-
-function parseCsv(text) {
-  const rows = [];
-  let row = [];
-  let field = "";
-  let quoted = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else if (ch === '"') quoted = false;
-      else field += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === ",") {
-      row.push(field);
-      field = "";
-    } else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-    } else field += ch;
-  }
-
-  if (field || row.length) {
-    row.push(field);
-    rows.push(row);
-  }
-
-  const [header, ...body] = rows.filter((r) => r.some((cell) => cell !== ""));
-
-  return body.map((r) => Object.fromEntries(header.map((h, i) => [h, r[i] ?? ""])));
 }
 
 function topLine() {
@@ -169,16 +134,6 @@ function topLine() {
 
     parts.push(`<span>${esc(sync)}<small class="muted">（按本机上次同步的远端记录）</small></span>`);
   } else parts.push(`<span class="muted">读不到远端 main</span>`);
-
-  const status = readText("docs/STATUS.md");
-  const match = status?.match(/日常 Chrome 已于\s*(\S+?)\s*重载到 main\s*`([0-9a-f]+)`/);
-
-  if (match) {
-    const behindDaily = tryRun("git", ["rev-list", "--count", `${match[2]}..main`]);
-    const lag = behindDaily.ok && Number(behindDaily.out.trim()) > 0 ? `，之后 main 又有 ${behindDaily.out.trim()} 个提交` : "";
-
-    parts.push(`<span>日常扩展装的是 <b class="mono">${esc(match[2])}</b>（${esc(match[1])} 重载${esc(lag)}）</span>`);
-  } else parts.push(`<span class="muted">进度页里没找到日常扩展的版本记录</span>`);
 
   return `<div class="topline">${parts.join("")}</div>`;
 }
@@ -203,22 +158,6 @@ function tierRate(rows, categories) {
 
 function loadSeries() {
   const series = [];
-  const baselineCsv = readText("eval/results/full-1/report_per_task.csv");
-
-  if (baselineCsv) {
-    const rows = parseCsv(baselineCsv).filter((r) => !r.model.includes("nothink") && (r.pass === "True" || r.pass === "False"));
-    const models = [...new Set(rows.map((r) => r.model))].sort();
-
-    for (const model of models) {
-      series.push({
-        group: "9 月底基线（旧模型、修复前）",
-        label: shortModel(model),
-        baseline: true,
-        rows: rows.filter((r) => r.model === model).map((r) => ({ task: r.task, category: r.category, pass: r.pass === "True" })),
-      });
-    }
-  }
-
   const setupNotApplied = new Set();
   const runsDir = join(ROOT, "eval", "runs");
   const runIds = existsSync(runsDir) ? readdirSync(runsDir).sort() : [];
@@ -243,14 +182,13 @@ function loadSeries() {
       series.push({
         group: `新评测：${runId}`,
         label: shortModel(model),
-        baseline: false,
         environmentRows: report.per_task.filter(r => r.model === model && r.verdict === "environment"),
         rows: judged.filter((r) => r.model === model).map((r) => ({ task: r.task, category: r.category, pass: r.pass_ === true })),
       });
     }
   }
 
-  return { series, setupNotApplied, hasBaseline: Boolean(baselineCsv) };
+  return { series, setupNotApplied };
 }
 
 function tierChart(series, tier) {
@@ -298,7 +236,7 @@ function tierChart(series, tier) {
       `<text x="0" y="${y + 19}" class="l">${esc(main)}</text>` +
         (fast ? `<text x="0" y="${y + 37}" class="s">快速模型 ${esc(fast)}</text>` : "") +
         `<rect x="${LABEL_W}" y="${y + 6}" width="${BAR_W}" height="16" rx="3" class="track"/>` +
-        `<rect x="${LABEL_W}" y="${y + 6}" width="${Math.max(rate * BAR_W, 2).toFixed(1)}" height="16" rx="3" class="${s.baseline ? "bar old" : "bar"}"/>` +
+        `<rect x="${LABEL_W}" y="${y + 6}" width="${Math.max(rate * BAR_W, 2).toFixed(1)}" height="16" rx="3" class="bar"/>` +
         `<text x="${valueX}" y="${y + 19}" class="v"><tspan class="vb">${pct(rate)}</tspan>  ${esc(note)}</text>` +
         (small ? `<text x="${valueX}" y="${y + 37}" class="s">${esc(small)}</text>` : ""),
     );
@@ -324,16 +262,14 @@ function tiersSection() {
 
   if (!tiersDoc?.tiers) return notice("没找到能力分档表，这一块暂时空着。");
 
-  const { series, setupNotApplied, hasBaseline } = loadSeries();
+  const { series, setupNotApplied } = loadSeries();
   const tasks = loadTasks();
 
-  for (const t of tasks) if (t.setup) setupNotApplied.add(t.id);
+  for (const t of tasks) if (t.setup && !t.setup_steps?.length && !t.before_turns?.length) setupNotApplied.add(t.id);
 
   const head = [];
 
-  if (!hasBaseline) head.push(notice("没找到 9 月底基线结果。"));
-
-  if (!series.some((s) => !s.baseline)) head.push(notice("还没有新的评测运行出过判分结果。"));
+  if (!series.length) head.push(notice("还没有新的评测运行出过判分结果。"));
 
   const cards = Object.entries(tiersDoc.tiers).map(([key, tier]) => {
     const cats = tier.categories.map((c) => CATEGORY_LABELS[c] ?? c).join("、");
@@ -355,7 +291,7 @@ function tiersSection() {
 </div>`;
   });
 
-  return head.join("") + cards.join("\n") + `<p class="evidence">来源：eval/tasks/tiers.json · eval/results/full-1/report_per_task.csv（不含关闭思考的对照组）· eval/runs/*/report.json；浅色条为旧基线。</p>`;
+  return head.join("") + cards.join("\n") + `<p class="evidence">来源：eval/tasks/tiers.json · eval/runs/*/report.json。</p>`;
 }
 
 function evalOutcome(rel) {
@@ -493,69 +429,6 @@ function issuesSection() {
   return `${html}<h3 class="sub">最近 ${RECENT_DAYS} 天解决了 ${recent.length} 个</h3><ul class="closed">${items}</ul>`;
 }
 
-function stripMd(text) {
-  return text
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/\*\*([^*]*)\*\*/g, "$1")
-    .trim();
-}
-
-function evidenceLinks(cell) {
-  const links = [...cell.matchAll(/\[([^\]]*)\]\(([^)]*)\)/g)];
-
-  if (!links.length) return "";
-
-  return links
-    .map(([, label, href]) => {
-      const target = /^[a-z]+:/i.test(href) ? href : repoHref(`docs/${href}`);
-
-      return `<a href="${esc(target)}">${esc(label)}</a>`;
-    })
-    .join(" · ");
-}
-
-function capabilitiesSection() {
-  const status = readText("docs/STATUS.md");
-
-  if (!status) return notice("没找到项目进度页，这一块暂时空着。");
-
-  const start = status.indexOf("## 现在能用什么、还差什么");
-
-  if (start < 0) return notice("进度页里没找到「现在能用什么、还差什么」这张表。");
-
-  const after = status.slice(start).split("\n").slice(1);
-  const end = after.findIndex((line) => line.startsWith("## "));
-  const tableLines = (end < 0 ? after : after.slice(0, end)).filter((line) => line.trim().startsWith("|"));
-
-  const rows = tableLines
-    .slice(2)
-    .map((line) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((cell) => cell.trim()));
-
-  if (!rows.length) return notice("「现在能用什么、还差什么」表是空的。");
-
-  const cards = rows.map(([name = "", now = "", missing = "", evidence = ""]) => {
-    const nowText = stripMd(now);
-    const shortNow = nowText.length > 80 ? `${nowText.slice(0, 78)}…` : nowText;
-
-    const nowHtml =
-      nowText.length > 80
-        ? `<details><summary>${esc(shortNow)}<span class="more">展开</span></summary><p>${esc(nowText)}</p></details>`
-        : `<p>${esc(nowText)}</p>`;
-
-    const links = evidenceLinks(evidence);
-
-    return `<div class="card cap">
-  <h3>${esc(stripMd(name))}</h3>
-  <div class="label">现在</div>${nowHtml}
-  <div class="missing"><div class="label">还差</div><p>${esc(stripMd(missing)) || "—"}</p></div>
-  ${links ? `<p class="evidence">依据：${links}</p>` : ""}
-</div>`;
-  });
-
-  return `<div class="cap-grid">${cards.join("\n")}</div>`;
-}
-
 function workSection() {
   const blocks = [];
   const refs = tryRun("git", ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%1f%(committerdate:iso-strict)%1f%(subject)", "refs/heads", "refs/remotes"]);
@@ -650,7 +523,7 @@ svg text{font-family:inherit;font-size:13px;fill:var(--ink)}
 svg text.g{font-size:12px;fill:var(--muted)} svg text.s{font-size:11.5px;fill:var(--muted)}
 svg text.v{fill:var(--muted);font-size:12.5px} svg tspan.vb{fill:var(--ink);font-weight:600;font-size:13.5px}
 svg text.t{fill:var(--ink);font-size:12px}
-svg .track{fill:#f0efea} svg .bar{fill:var(--accent)} svg .bar.old{fill:var(--accent);opacity:.38}
+svg .track{fill:#f0efea} svg .bar{fill:var(--accent)}
 svg .target{stroke:var(--ink);stroke-width:1.2;stroke-dasharray:4 3}
 .caveat{font-size:13px;color:var(--muted);border-left:3px solid var(--line);padding-left:10px;margin:10px 0 0}
 .summary{margin:0 0 14px;color:var(--muted)}
@@ -672,18 +545,6 @@ ul.issues li,ul.plain li{padding:7px 0;border-top:1px solid var(--line);font-siz
 h3.sub{margin:22px 0 4px;font-size:14px;color:var(--muted);font-weight:600}
 ul.closed li{color:var(--muted);font-size:14px;padding:3px 0}
 .check{color:var(--accent);margin-right:8px}
-.cap-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
-.cap h3{margin-bottom:8px}
-.cap .label{font-size:12px;color:var(--muted);letter-spacing:.05em}
-.cap p{margin:2px 0 10px;font-size:14px}
-.cap details summary{cursor:pointer;list-style:none;font-size:14px;margin:2px 0 10px}
-.cap details summary::-webkit-details-marker{display:none}
-.cap details[open] summary{display:none}
-.more{color:var(--accent);font-size:12.5px;margin-left:6px}
-.missing{background:var(--accent-soft);border-radius:8px;padding:8px 12px;margin-top:4px}
-.missing .label{color:var(--accent);font-weight:600}
-.missing p{margin:2px 0 0}
-.cap .evidence{margin:10px 0 0}
 `;
 
 function safeTopLine() {
@@ -699,7 +560,6 @@ function page() {
     safeSection("三档能力", "按任务难度分三档，看每个模型在每档的评测通过率离目标还差多少。", tiersSection),
     safeSection("最近改了什么", `最近 ${RECENT_DAYS} 天的提交，新的在上；有验收记录的，附上用户能看到的结果。`, commitsSection),
     safeSection("还开着的问题", "按紧急程度分组。", issuesSection),
-    safeSection("各项能力现在怎样", "摘自项目进度页。", capabilitiesSection),
     safeSection("工作线", "正在并行推进的分支、工作目录和待合并的改动。", workSection),
   ];
 

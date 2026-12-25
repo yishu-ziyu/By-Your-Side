@@ -121,6 +121,7 @@ export async function createAcceptanceReport({ repo, summary: summaryPath, outpu
   for (const row of selected) {
     const caseIssues = [];
     const files = new Map();
+    let wantsVideo = data.recorded !== false;
     if (row.status === "not-run") caseIssues.push("该用例未运行");
     else if (logDir) {
       const log = await safePath(repo, root, join(logDir, `${row.name}.log`));
@@ -130,6 +131,7 @@ export async function createAcceptanceReport({ repo, summary: summaryPath, outpu
         const match = /^\s*(?:证据|录屏)：\s*(.+?)\s*$/.exec(line.replace(/\u001b\[[0-9;]*m/g, ""));
         if (!match) continue;
         const path = match[1];
+        if (path === "不录") wantsVideo = false;
         if (isAbsolute(path) || /^out[\\/]/.test(path) || /^(?:\.\.?[\\/])/.test(path)) await collectMedia(repo, root, path, files);
       }
     }
@@ -137,7 +139,7 @@ export async function createAcceptanceReport({ repo, summary: summaryPath, outpu
     const missingImage = !media.some((file) => file.kind === "image");
     const missingVideo = !media.some((file) => file.kind === "video");
     if (missingImage) caseIssues.push("缺少截图");
-    if (missingVideo) caseIssues.push("缺少录屏");
+    if (missingVideo && wantsVideo) caseIssues.push("缺少录屏");
     cases.push({ name: row.name, status: row.status, exitCode: row.exitCode, seconds: row.seconds, missingImage, missingVideo, issues: caseIssues, media });
   }
   const status = cases.some((row) => row.status === "fail") ? "fail" : issues.length || cases.some((row) => row.issues.length) ? "incomplete" : "pass";

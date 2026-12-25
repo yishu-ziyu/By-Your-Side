@@ -29,7 +29,7 @@ const costOnly = args.includes("--cost");
 const matchText = option("--match");
 let since = null;
 if (sinceArg === "today") { since = new Date(); since.setHours(0, 0, 0, 0); }
-else if (sinceArg) { since = new Date(sinceArg); if (Number.isNaN(since.getTime())) fail(`--since 看不懂：${sinceArg}`); }
+else if (sinceArg) { since = new Date(/^\d{4}-\d{2}-\d{2}$/.test(sinceArg) ? `${sinceArg}T00:00:00` : sinceArg); if (Number.isNaN(since.getTime())) fail(`--since 看不懂：${sinceArg}`); }
 
 function fail(message) { console.error(message); process.exit(1); }
 
