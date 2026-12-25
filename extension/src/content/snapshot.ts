@@ -68,6 +68,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
     let refCursor = 0;
     const lines: string[] = [];
     let collectedChars = 0;
+    let stoppedEarly = false;
     let visitedElements = 0;
     let hitWalkLimit = false;
     const pushLine = (line: string): void => {
@@ -335,7 +336,8 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 
     function walkChildren(root: Document | Element | ShadowRoot, depth: number): void {
       for (const child of Array.from(root.childNodes)) {
-        if (collectedChars > MAX_OUTPUT || hitWalkLimit) return;
+        if (collectedChars > MAX_OUTPUT) stoppedEarly = true;
+        if (stoppedEarly || hitWalkLimit) return;
         if (child.nodeType === 1) walkElement(child as Element, depth);
         else if (child.nodeType === 3) processText(child as Text, depth);
       }
@@ -382,6 +384,7 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 
     if (document.documentElement) walkElement(document.documentElement, 0);
 
+    const REST_MISSING = "\n... [truncated: the rest of the page is not listed here]";
     let out = "";
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -389,15 +392,14 @@ import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
       const addition = (out ? "\n" : "") + line;
 
       if (out.length + addition.length > MAX_OUTPUT) {
-        out += `\n... [truncated, ${lines.length - i} more elements]`;
-
-        return out;
+        return out + REST_MISSING;
       }
 
       out += addition;
     }
 
-    if (hitWalkLimit) out += `${out ? "\n" : ""}... [truncated after ${MAX_WALK_ELEMENTS} elements]`;
+    if (stoppedEarly) out += REST_MISSING;
+    else if (hitWalkLimit) out += `${out ? "\n" : ""}... [truncated after ${MAX_WALK_ELEMENTS} elements]`;
 
     return out;
   };

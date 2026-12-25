@@ -191,6 +191,8 @@ export async function fetchUrl(
         }
       }
 
+      // WHY: Chrome hides where a background read is redirected to; returned as it is, that looks like a page that opened and was empty.
+      if (response.type === "opaqueredirect") throw Object.assign(new Error("fetch 没有读到内容：这个网址会跳转到别处，后台读取看不到跳转目标。改用 navigate 打开它，再读页面；如果只是 http 开头，可以换成 https 再试。"), { executionFact: "executed" as const });
       const next = redirectUrl(response, request.url);
 
       if (next) {
@@ -228,7 +230,7 @@ export async function fetchUrl(
   } catch (error) {
     if (!dispatched && error && typeof error === "object" && !("executionFact" in error)) throw Object.assign(error, { executionFact: "not_executed" as const });
 
-    if (dispatched) {
+    if (dispatched && !(error instanceof Error && "executionFact" in error && error.executionFact === "executed")) {
       const detail = oneLine(error).replace(/操作未执行/g, "后续请求未执行");
       throw Object.assign(new Error(`fetch 请求已发出，结果未知：${detail}`), { executionFact: "unknown" });
     }

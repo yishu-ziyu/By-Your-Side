@@ -638,7 +638,7 @@ export interface ToolContract {
       label?: string;
       awaitPage?: boolean;
     };
-    data: { clicked: true; effect?: import('./effect.js').EffectReport;  appeared?: import('./effect.js').PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string };  sendConfirmed?: true; timing?: Record<string, number>; page?: ToolContract["snapshot"]["data"] };
+    data: { clicked: true; effect?: import('./effect.js').EffectReport;  appeared?: import('./effect.js').PageAppeared; newTab?: { tabId: number; url?: string }; untakenTab?: { tabId: number; url?: string }; dialog?: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string };  sendConfirmed?: true; timing?: Record<string, number>; page?: ToolContract["snapshot"]["data"] };
   };
   double_click: {
     params: {
@@ -651,7 +651,7 @@ export interface ToolContract {
       label?: string;
       awaitPage?: boolean;
     };
-    data: { doubleClicked: true; effect?: import('./effect.js').EffectReport; appeared?: import('./effect.js').PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } } | { doubleClicked: false; dialog: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } };
+    data: { doubleClicked: true; effect?: import('./effect.js').EffectReport; appeared?: import('./effect.js').PageAppeared; newTab?: { tabId: number; url?: string }; untakenTab?: { tabId: number; url?: string }; dialog?: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } } | { doubleClicked: false; dialog: { type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; defaultPrompt?: string } };
   };
   arm_event: {
     params: {

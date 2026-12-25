@@ -663,7 +663,7 @@ type KeyEventParams = {
   text?: string;
 };
 
-type ClickResult = { clicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: OpenedDialog; presses?: number; sendConfirmed?: true; timing?: Record<string, number> };
+type ClickResult = { clicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: OpenedTab; untakenTab?: OpenedTab; dialog?: OpenedDialog; presses?: number; sendConfirmed?: true; timing?: Record<string, number> };
 
 function phaseClock() {
   const phases: Record<string, number> = {};
@@ -1443,7 +1443,7 @@ async function watchOpenedTabs(tab: chrome.tabs.Tab & { id: number }): Promise<O
 
   try { watch.activeBefore = (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]?.id; } catch {  }
   const onEvent = (source: chrome.debugger.Debuggee, method: string) => { if (source.tabId === tab.id && method === "Page.windowOpen") watch.windowOpens += 1; };
-  const onCreated = (created: chrome.tabs.Tab) => { if (created.id !== undefined && openedByAssistant(created, watch, false)) void restoreForeground(created.id, watch); };
+  const onCreated = (created: chrome.tabs.Tab) => { if (created.id !== undefined && openedByAssistant(created, watch)) void restoreForeground(created.id, watch); };
 
   try {
     chrome.debugger.onEvent.addListener(onEvent);
@@ -1454,12 +1454,8 @@ async function watchOpenedTabs(tab: chrome.tabs.Tab & { id: number }): Promise<O
   return watch;
 }
 
-function openedByAssistant(tab: chrome.tabs.Tab, watch: OpenWatch, allowUnknownOpener: boolean): boolean {
-  if (tab.openerTabId === watch.workingTabId) return true;
-
-  if (tab.openerTabId === undefined) return allowUnknownOpener;
-
-  return watch.windowOpens > 0 && tab.openerTabId === watch.activeBefore && tab.windowId === watch.windowId;
+function openedByAssistant(tab: chrome.tabs.Tab, watch: OpenWatch): boolean {
+  return tab.openerTabId === watch.workingTabId || watch.windowOpens > 0 && tab.openerTabId !== undefined && tab.openerTabId === watch.activeBefore && tab.windowId === watch.windowId;
 }
 
 async function restoreForeground(openedId: number, watch: OpenWatch): Promise<void> {
@@ -1473,30 +1469,33 @@ async function restoreForeground(openedId: number, watch: OpenWatch): Promise<vo
   } catch {  }
 }
 
-async function followOpenedTab(before: ReadonlySet<number>, watch: OpenWatch, sessionId: string): Promise<{ tabId: number; url?: string } | undefined> {
+export async function followOpenedTab(before: ReadonlySet<number>, watch: OpenWatch, sessionId: string): Promise<{ newTab?: OpenedTab; untakenTab?: OpenedTab }> {
   try {
     const tabs = await chrome.tabs.query({});
 
-    const opened = tabs.find((tab) => tab.id !== undefined && tab.id !== watch.workingTabId && !before.has(tab.id)
-      && openedByAssistant(tab, watch, true)
-      && tab.id > (before.size ? Math.max(...before) : 0));
+    const fresh = tabs.filter((tab) => tab.id !== undefined && tab.id !== watch.workingTabId && !before.has(tab.id) && tab.id > (before.size ? Math.max(...before) : 0));
+    const ours = fresh.find((tab) => openedByAssistant(tab, watch));
+    const unclaimed = fresh.filter((tab) => tab.openerTabId === undefined && tab.windowId === watch.windowId);
+    // WHY: a tab without an opener may be one the user just opened, so it counts only when the page itself opened a window and nothing else fits.
+    const opened = ours ?? (watch.windowOpens > 0 && unclaimed.length === 1 ? unclaimed[0] : undefined);
 
-    if (opened?.id === undefined) return undefined;
+    if (opened?.id === undefined) return {};
+    const openedId = opened.id;
 
-    if (openedByAssistant(opened, watch, false)) await restoreForeground(opened.id, watch);
+    if (ours) await restoreForeground(openedId, watch);
 
-    try {
-      await switchTab({ tabId: opened.id }, sessionId);
-    } catch {
-    }
+    const taken = await switchTab({ tabId: openedId }, sessionId).then(() => chrome.tabs.get(openedId)).then(() => true, () => false);
 
-    const openedTab: OpenedTab = { tabId: opened.id };
+    const openedTab: OpenedTab = { tabId: openedId };
 
     if (opened.url) openedTab.url = opened.url;
 
-    return openedTab;
+    if (taken) return { newTab: openedTab };
+    await switchTab({ tabId: watch.workingTabId }, sessionId).catch(() => {});
+
+    return { untakenTab: openedTab };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -1918,22 +1917,22 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     await undo?.done();
     await endCursorAction(tabId, cid, actionId, "done", [x, y]);
     await recordCursorTrail(tabId, sessionId, x, y, true);
-    const newTab = tabsBefore.size ? await followOpenedTab(tabsBefore, opens, sessionId) : undefined;
+    const opened = tabsBefore.size ? await followOpenedTab(tabsBefore, opens, sessionId) : {};
     clock.mark("finish");
 
     const clicked: Extract<ClickResult, { clicked: true }> = { clicked: true };
 
     if (effect) clicked.effect = effect;
-    const appeared = newTab ? undefined : await pageChangesAfter(tabId, sessionId, effect);
+    const appeared = opened.newTab ? undefined : await pageChangesAfter(tabId, sessionId, effect);
     clock.mark("appeared");
 
     if (appeared) clicked.appeared = appeared;
 
-    if (newTab) clicked.newTab = newTab;
+    Object.assign(clicked, opened);
 
     if (sendConfirmed) clicked.sendConfirmed = true;
     // WHY: 脚本里的连续点击不读新页面，不多等；单独的点击工具马上要读新页面，页面画完才读得到内容。
-    if (effect?.documentChanged && !newTab) await noteFieldsNotSaved(tabId, sessionId, effect, !!params.awaitPage);
+    if (effect?.documentChanged && !opened.newTab) await noteFieldsNotSaved(tabId, sessionId, effect, !!params.awaitPage);
     clock.mark("pageQuiet");
     await rememberActionTarget(tabId, target, name, toolCallId);
     clicked.timing = clock.phases;
@@ -1949,7 +1948,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
 }
 
 type DoubleClickResult =
-  | { doubleClicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: { tabId: number; url?: string }; dialog?: OpenedDialog }
+  | { doubleClicked: true; effect?: EffectReport; appeared?: PageAppeared; newTab?: OpenedTab; untakenTab?: OpenedTab; dialog?: OpenedDialog }
   | { doubleClicked: false; dialog: OpenedDialog };
 
 export async function doubleClick(params: ClickParams, sessionId: string = LEAD_SESSION_ID, beforeDispatch?: PointerDispatchGuard): Promise<DoubleClickResult> {

@@ -102,7 +102,7 @@ export class PageTrail {
     }
     if (name === "open_tab" && typeof data.tabId === "number" && !data.tabClosed) this.createdTabs.add(data.tabId);
     if (name === "navigate" && tab >= 0 && typeof data.workingTabId === "number" && data.workingTabId !== tab) this.createdTabs.add(data.workingTabId);
-    if (name === "navigate") landed(typeof data.workingTabId === "number" ? data.workingTabId : tab, data.url, true, data.readiness);
+    if (name === "navigate" && !data.tabClosed) landed(typeof data.workingTabId === "number" ? data.workingTabId : tab, data.url, true, data.readiness);
     else if (name === "open_tab" && typeof data.tabId === "number") landed(data.tabId, data.url, true, data.readiness);
     else if (name === "snapshot") landed(typeof data.tabId === "number" ? data.tabId : tab, data.url, (this.urls.get(typeof data.tabId === "number" ? data.tabId : tab) ?? before).byAssistant);
     else if (name === "click" || name === "double_click" || name === "press_key") {

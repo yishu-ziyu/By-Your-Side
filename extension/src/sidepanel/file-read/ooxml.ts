@@ -270,16 +270,25 @@ export async function readXlsx(zip: ZipReader): Promise<{ text: string; sheets: 
     const hidden = attr(sheet, "state") && attr(sheet, "state") !== "visible";
     const rows: string[] = [];
     let width = 0;
+    let fullWidth = 0;
     let rowCount = 0;
 
     for (const row of descendants(doc, "row")) {
       const cells: string[] = [];
+      let next = 0;
+      let beyond = false;
 
       for (const c of children(row, "c")) {
         const ref = attr(c, "r");
-        const col = ref ? columnIndex(ref) : cells.length;
+        const col = ref ? columnIndex(ref) : next;
+        next = col + 1;
 
-        if (col >= SHEET_COLS_MAX) continue;
+        if (col >= SHEET_COLS_MAX) {
+          if (!c.textContent) continue;
+          beyond = true;
+          fullWidth = Math.max(fullWidth, next);
+          continue;
+        }
         const type = attr(c, "t");
         const v = child(c, "v")?.textContent ?? "";
         let value: string;
@@ -299,16 +308,17 @@ export async function readXlsx(zip: ZipReader): Promise<{ text: string; sheets: 
 
       while (cells.length && !cells.at(-1)) cells.pop();
 
-      if (!cells.length) continue;
+      if (!cells.length && !beyond) continue;
       rowCount++;
 
       if (rows.length >= SHEET_ROWS_MAX) continue;
       width = Math.max(width, cells.length);
-      rows.push(`${attr(row, "r") ?? rowCount} | ${cells.join(" | ")}`);
+      rows.push(`${attr(row, "r") ?? rowCount} | ${cells.join(" | ")}${beyond ? " | …" : ""}`);
     }
 
     if (rowCount > rows.length) clipped.push(`「${name}」只读了前 ${rows.length} 行（共 ${rowCount} 行）`);
-    const header = `[Sheet: ${name}]${hidden ? " (hidden)" : ""} ${rowCount} rows × ${width} columns. Each line is: row number | ${Array.from({ length: Math.min(width, 26) }, (_, i) => columnName(i)).join(" | ")}${width > 26 ? " | …" : ""}`;
+    if (fullWidth) clipped.push(`「${name}」只读了前 ${SHEET_COLS_MAX} 列（共 ${fullWidth} 列）`);
+    const header = `[Sheet: ${name}]${hidden ? " (hidden)" : ""} ${rowCount} rows × ${fullWidth || width} columns${fullWidth ? ` (only the first ${SHEET_COLS_MAX} are listed)` : ""}. Each line is: row number | ${Array.from({ length: Math.min(width, 26) }, (_, i) => columnName(i)).join(" | ")}${width > 26 ? " | …" : ""}`;
 
     sections.push(rows.length ? `${header}\n${rows.join("\n")}` : `${header}\n(empty)`);
   }

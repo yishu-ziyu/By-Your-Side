@@ -17,7 +17,12 @@ const LOCAL = /(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*(?:日|号)/;
 
 const NUMERIC = /(?<![\w.])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/;
 
-const NAMED = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/i;
+const MONTH = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+
+const NAMED = new RegExp(`\\b(?<month>${MONTH})\\.?\\s+(?<day>\\d{1,2})(?!\\d)(?:st|nd|rd|th)?(?:,?\\s*(?<year>\\d{4}))?`, 'i');
+
+// WHY: 日在前时月份要大写，否则「5 may be late」里的 may 会被当成五月；前面紧挨冒号的是分钟，不是日。
+const DAY_FIRST = new RegExp(`(?<![\\w.]|[:：]\\s*)(?<day>\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(?<month>${MONTH.replace(/\b[a-z]/g, letter => letter.toUpperCase()).replace(/\?:[A-Z]/g, part => part.toLowerCase())}|${MONTH.toUpperCase()})\\b\\.?(?:,?\\s*(?<year>\\d{4}))?`);
 
 const CLOCK = /(\d{1,2})\s*(?::|：|点|时)\s*(\d{1,2}|半)?/;
 
@@ -40,13 +45,13 @@ export function parseSelectionEvent(text: string, now = new Date()): SelectionEv
   if (text.length > MAX_CHARS) return null;
   const local = LOCAL.exec(text);
   const numeric = local ? null : NUMERIC.exec(text);
-  const named = local || numeric ? null : NAMED.exec(text);
+  const named = local || numeric ? null : DAY_FIRST.exec(text) ?? NAMED.exec(text);
   const found = local ?? numeric ?? named;
 
   if (!found) return null;
-  const month = local ? Number(local[2]) : numeric ? Number(numeric[2]) : MONTHS.indexOf(named![1]!.slice(0, 3).toLowerCase()) + 1;
-  const day = Number(local ? local[3] : numeric ? numeric[3] : named![2]);
-  const stated = local ? local[1] : numeric ? numeric[1] : named![3];
+  const month = local ? Number(local[2]) : numeric ? Number(numeric[2]) : MONTHS.indexOf(named!.groups!.month!.slice(0, 3).toLowerCase()) + 1;
+  const day = Number(local ? local[3] : numeric ? numeric[3] : named!.groups!.day);
+  const stated = local ? local[1] : numeric ? numeric[1] : named!.groups!.year;
   const rest = text.slice(found.index + found[0].length);
   const clock = CLOCK.exec(rest) ?? /(\d{1,2})\s*(am|pm)/i.exec(rest);
   const half = HALF_DAY.exec(rest)?.[0].toLowerCase();

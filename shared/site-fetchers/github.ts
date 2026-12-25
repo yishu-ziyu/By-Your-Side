@@ -112,19 +112,26 @@ function extractConversationFromPayload(payload: Record<string, unknown>): GitHu
   return { title, state, author, body, comments };
 }
 
+const lettersOf = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, "");
+
+function mergeComments(embedded: GitHubComment[], shown: GitHubComment[]): GitHubComment[] {
+  const known = (comment: GitHubComment) => embedded.some(other => lettersOf(other.body) === lettersOf(comment.body) || !!other.createdAt && other.createdAt === comment.createdAt && other.author === comment.author);
+  const merged = [...embedded, ...shown.filter(comment => !known(comment))];
+
+  return merged.every(comment => comment.createdAt) ? merged.sort((a, b) => a.createdAt! < b.createdAt! ? -1 : a.createdAt! > b.createdAt! ? 1 : 0) : merged;
+}
+
 function extractConversationFromProbe(probed: unknown): GitHubConversation | null {
   if (!isRecord(probed)) return null;
-  for (const payload of collectEmbeddedPayloads(probed)) {
-    const conv = extractConversationFromPayload(payload);
-    if (conv) return conv;
-  }
+  const embedded = collectEmbeddedPayloads(probed).map(extractConversationFromPayload).find(conv => conv !== null);
   const title = asString(probed.title).trim() || undefined;
   const state = asString(probed.state).trim() || undefined;
   const author = asString(probed.author).trim() || undefined;
   const body = asString(probed.body).trim() || undefined;
-  const comments = parseCommentList(probed.comments);
-  if (!title && !body && !comments.length) return null;
-  return { title, state, author, body, comments };
+  const shown = parseCommentList(probed.comments);
+  const comments = mergeComments(embedded?.comments ?? [], shown);
+  if (!embedded && !title && !body && !comments.length) return null;
+  return { title: embedded?.title ?? title, state: embedded?.state ?? state, author: embedded?.author ?? author, body: embedded?.body ?? body, comments };
 }
 
 function formatConversation(conv: GitHubConversation, route: Extract<ParsedGitHubRoute, { kind: "conversation" }>): string {
@@ -172,13 +179,10 @@ function extractEmbeddedDiff(probed: unknown): string | null {
 
 async function fetchBlob(ctx: SiteFetchContext, route: Extract<ParsedGitHubRoute, { kind: "blob" }>): Promise<SiteFetchResult | null> {
   const probed = await ctx.readPageProbe<unknown>({ kind: "github-embedded" });
-  const rawLines = extractRawLines(probed);
-  if (rawLines && rawLines.length > 0) {
-    const text = rawLines.join("\n");
-    if (text.trim()) {
-      return { text, title: ctx.title || `${route.filePath} · ${route.owner}/${route.repo}`, fetcherId: "github" };
-    }
-  }
+  const text = extractRawLines(probed)?.join("\n") ?? "";
+  const cut = isRecord(probed) && probed.blobTruncated === true;
+  const onPage: SiteFetchResult | null = text.trim() ? { text, title: ctx.title || `${route.filePath} · ${route.owner}/${route.repo}`, fetcherId: "github", ...(cut ? { partial: true } : {}) } : null;
+  if (onPage && !cut) return onPage;
 
   const rawUrl = `${ctx.url.origin}/${route.owner}/${route.repo}/raw/${route.ref}/${route.filePath}`;
   const res = await ctx.fetchSameSession({
@@ -186,8 +190,7 @@ async function fetchBlob(ctx: SiteFetchContext, route: Extract<ParsedGitHubRoute
     method: "GET",
     allowHosts: ["raw.githubusercontent.com"],
   });
-  if (!res?.ok || isGitHubAuthHtml(res)) return null;
-  if (!res.text.trim()) return null;
+  if (!res?.ok || isGitHubAuthHtml(res) || !res.text.trim()) return onPage;
   return { text: res.text, title: ctx.title || `${route.filePath} · ${route.owner}/${route.repo}`, fetcherId: "github", ...(res.truncated ? { partial: true } : {}) };
 }
 
@@ -217,7 +220,7 @@ async function fetchConversation(
   if (!conv) return null;
   const text = formatConversation(conv, route);
   if (!text.trim()) return null;
-  return { text, title: conv.title ?? ctx.title, fetcherId: "github" };
+  return { text, title: conv.title ?? ctx.title, fetcherId: "github", ...(isRecord(probed) && probed.conversationTruncated === true ? { partial: true } : {}) };
 }
 
 export const githubFetcher: SiteFetcher = {

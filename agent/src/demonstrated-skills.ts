@@ -152,7 +152,7 @@ export async function runDemonstration(id: string, plan: WebDemonstration, input
         : await runtime.call("select_option", { ...params, values: { label: value } });
       const rejectedFill = step.action === "fill" && isJsonObject(result) && isJsonObject(result.readback)
         && (result.readback.match === "not_held" || result.readback.match === "different");
-      if (rejectedFill || (isJsonObject(result) && (result.newTab || result.dialog || result.typing === "failed"))) throw new Error("页面需要你接手，请查看当前步骤。");
+      if (rejectedFill || (isJsonObject(result) && (result.newTab || result.untakenTab || result.dialog || result.typing === "failed"))) throw new Error("页面需要你接手，请查看当前步骤。");
       completed++;
     }
 

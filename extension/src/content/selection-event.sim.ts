@@ -35,3 +35,13 @@ test("只有真正的月份名才算日期", () => {
 
   for (const text of ["Market 5", "Mary 12 people", "Decent 5 stars", "Marvel 3", "Junior 4", "v2024.12.5", "2月30日", "12月30日 25点"]) assert.equal(parseSelectionEvent(text, NOW), null, text);
 });
+
+test("日在前的英文日期照样认对；只有月份和年份不算日期", () => {
+  assert.equal(at("30 December 2026"), time(12, 30));
+  assert.equal(at("25 Dec 2026, 9pm"), time(12, 25, 21));
+  assert.equal(at("12th of January 2027"), time(1, 12, 0, 0, 2027));
+  assert.equal(at("5 May 2027"), time(5, 5, 0, 0, 2027));
+  assert.equal(at("25 DEC 2026"), time(12, 25));
+  for (const text of ["09:15 December 30, 2026", "09: 15 December 30, 2026", "Room B2 December 30, 2026"]) assert.equal(at(text), time(12, 30), text);
+  for (const text of ["December 2026", "5 may be late"]) assert.equal(parseSelectionEvent(text, NOW), null, text);
+});

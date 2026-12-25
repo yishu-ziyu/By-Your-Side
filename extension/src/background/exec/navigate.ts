@@ -77,9 +77,16 @@ async function keepUserPage(
   if (!/^(https?|file):/.test(url)) return null;
   const dispatch = async () => { await beforeDispatch?.(); beforeDispatch?.checkNow?.(); };
 
-  const open = (await chrome.tabs.query({ windowId: tab.windowId })).find(other => other.id != null && other.id !== tab.id && isWebPage(other.url) && sameDocument(other.url, url));
+  const part = new URL(url).hash;
+  // WHY: mail and other apps keep each view behind the #part, so a tab showing another part is not the address asked for.
+  const matches = (other: chrome.tabs.Tab, exact: boolean) => isWebPage(other.url) && sameDocument(other.url, url) && (new URL(other.url).hash === part || !part && !exact) && other.status !== "loading" && (!other.pendingUrl || other.pendingUrl === other.url);
+  const others = matches(tab, true) ? [] : (await chrome.tabs.query({ windowId: tab.windowId })).filter(other => other.id != null && other.id !== tab.id);
+  const same = others.find(other => matches(other, true));
+  const found = same ?? others.find(other => matches(other, false));
+  const broken = found?.id != null && await showsErrorPage(found.id);
+  const open = found?.id != null && !broken ? await chrome.tabs.get(found.id).catch(() => null) : null;
 
-  if (open?.id != null) {
+  if (open?.id != null && matches(open, !!same)) {
     await dispatch();
 
     try {
@@ -103,14 +110,16 @@ async function keepUserPage(
 
   if (new URL(tab.url).origin === new URL(url).origin) return null;
 
-  const opened = await openTab({ url }, sessionId, beforeDispatch, cancelled, tab);
-  const { tabId, tabClosed: _closed, ...rest } = opened;
+  return besideUserPage(await openTab({ url }, sessionId, beforeDispatch, cancelled, tab), tab.id!);
+}
+
+export function besideUserPage({ tabId, tabClosed, ...rest }: Awaited<ReturnType<typeof openTab>>, userTabId: number): { url: string; title: string; note?: string; retry?: string; workingTabId?: number; tabClosed?: true } & PageReadiness {
+  const page = { ...rest, readiness: rest.readiness ?? "timeout" as const, waitMs: rest.waitMs ?? 0 };
+  if (tabClosed) return { ...page, tabClosed };
 
   return {
-    ...rest,
-    readiness: rest.readiness ?? "timeout",
-    waitMs: rest.waitMs ?? 0,
+    ...page,
     workingTabId: tabId,
-    note: [rest.note, `Opened in new background tab ${tabId} beside the user's page (tab ${tab.id}), which stays as it is with its reading position and marks; tab ${tabId} is now the working tab. To act on the user's page again use tabs switch ${tab.id}. Load an address in the user's page itself only when they asked for that page to go there: navigate with inPlace:true.`].filter(Boolean).join("\n"),
+    note: [rest.note, `Opened in new background tab ${tabId} beside the user's page (tab ${userTabId}), which stays as it is with its reading position and marks; tab ${tabId} is now the working tab. To act on the user's page again use tabs switch ${userTabId}. Load an address in the user's page itself only when they asked for that page to go there: navigate with inPlace:true.`].filter(Boolean).join("\n"),
   };
 }

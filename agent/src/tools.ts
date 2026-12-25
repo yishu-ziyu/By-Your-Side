@@ -497,6 +497,10 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     return ` A new tab opened (tab ${opened.tabId}${opened.url ? `, ${opened.url}` : ""}) and it is now your working tab; observe it before continuing.${view}`;
   };
 
+  const untakenTabNote = (tab: { tabId: number; url?: string } | undefined): string => tab
+    ? ` A new tab opened (tab ${tab.tabId}${tab.url ? `, ${tab.url}` : ""}) but it could not be taken over: it has already closed or another task is using it. Your working tab has not changed.`
+    : "";
+
   const withArrivedPage = async <T extends object>(head: string, data: T, effect: EffectReport) => {
     if (effect.arrived && effect.arrived.readiness !== "interactive" && effect.arrived.readiness !== "complete") return textResult(head, data);
 
@@ -997,7 +1001,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const effectText = formatEffectReport(effect);
         const appeared = appearedNote("appeared" in data ? data.appeared : undefined, !!effect && !effect.changed);
         const opened = "newTab" in data ? data.newTab : undefined;
-        const newTabText = await describeOpenedTab(call, opened);
+        const newTabText = await describeOpenedTab(call, opened) + untakenTabNote("untakenTab" in data ? data.untakenTab : undefined);
         const clicked = data.sendConfirmed ? `The user confirmed sending, then the extension clicked ${what}.` : `Clicked ${what}.`;
 
 
@@ -1037,7 +1041,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const effectText = formatEffectReport(effect);
         const appeared = appearedNote("appeared" in data ? data.appeared : undefined, !!effect && !effect.changed);
         const opened = "newTab" in data ? data.newTab : undefined;
-        const newTabText = await describeOpenedTab(call, opened);
+        const newTabText = await describeOpenedTab(call, opened) + untakenTabNote("untakenTab" in data ? data.untakenTab : undefined);
 
         const doubleClickDetails = { ...data, ...probeMenuDetails(effect) };
 

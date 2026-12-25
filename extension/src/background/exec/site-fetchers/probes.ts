@@ -148,6 +148,8 @@ export function probeShadowErrors(): ShadowErrorsProbe | null {
 
 export function probeGitHubEmbedded(): {
   blobRawLines?: string[];
+  blobTruncated?: true;
+  conversationTruncated?: true;
   embeddedPayloads?: unknown[];
   title?: string;
   state?: string;
@@ -159,6 +161,7 @@ export function probeGitHubEmbedded(): {
     const MAX_SCRIPT_CHARS = 400_000;
     const embeddedPayloads: unknown[] = [];
     let blobRawLines: string[] | undefined;
+    let blobTruncated = false;
 
     const scripts = document.querySelectorAll<HTMLScriptElement>(
       'script[data-target="react-app.embeddedData"],script[type="application/json"][data-target="react-partial.embeddedData"]',
@@ -173,6 +176,7 @@ export function probeGitHubEmbedded(): {
         : null;
       if (blob && Array.isArray(blob.rawLines) && blob.rawLines.every((line): line is string => typeof line === "string")) {
         blobRawLines = blob.rawLines.slice(0, 10_000);
+        blobTruncated = blob.rawLines.length > 10_000;
         return null;
       }
       if (payload.issue || payload.pullRequest || payload.pull_request || payload.preloadedQueries || payload.diffSummaries) {
@@ -204,17 +208,19 @@ export function probeGitHubEmbedded(): {
     const state = textOf(document.querySelector('[data-testid="header-state"],.gh-header-meta .State,.State')) || undefined;
     const author = textOf(document.querySelector('[data-testid="issue-body-header-author"],.gh-header-meta .author')) || undefined;
     const mainBodyEl = document.querySelector('[data-testid="issue-body-viewer"] .markdown-body,[data-testid="issue-body"] .markdown-body,.js-command-palette-issue-body .comment-body,.comment-body.markdown-body');
-    const body = blockTextOf(mainBodyEl).slice(0, 40_000) || undefined;
+    let conversationTruncated = false;
+    const clip = (text: string, max: number): string => { if (text.length > max) conversationTruncated = true; return text.slice(0, max); };
+    const body = clip(blockTextOf(mainBodyEl), 40_000) || undefined;
 
     const comments: Array<{ author?: string; createdAt?: string; body: string }> = [];
     const seenBodies = new Set<Element>(mainBodyEl ? [mainBodyEl] : []);
     const containers = document.querySelectorAll('.js-comment-container,[data-testid="issue-comment"],.timeline-comment');
     for (const container of containers) {
-      if (comments.length >= 100) break;
+      if (comments.length >= 100) { conversationTruncated = true; break; }
       const bodyEl = container.querySelector('.markdown-body,.comment-body');
       if (!bodyEl || seenBodies.has(bodyEl)) continue;
       seenBodies.add(bodyEl);
-      const commentBody = blockTextOf(bodyEl).slice(0, 12_000);
+      const commentBody = clip(blockTextOf(bodyEl), 12_000);
       if (!commentBody || (body && commentBody === body && comments.length === 0)) continue;
       const commentAuthor = textOf(container.querySelector('.author,[data-testid="avatar-link"]')) || undefined;
       const timeEl = container.querySelector("relative-time,time");
@@ -229,6 +235,8 @@ export function probeGitHubEmbedded(): {
     if (!blobRawLines && !embeddedPayloads.length && !title && !body && !comments.length) return null;
     return {
       ...(blobRawLines ? { blobRawLines } : {}),
+      ...(blobTruncated ? { blobTruncated: true as const } : {}),
+      ...(conversationTruncated ? { conversationTruncated: true as const } : {}),
       ...(embeddedPayloads.length ? { embeddedPayloads } : {}),
       ...(title ? { title } : {}),
       ...(state ? { state } : {}),

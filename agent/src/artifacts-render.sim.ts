@@ -112,3 +112,12 @@ test("browser_run supports browser.renderImage in a template loop without return
   ]);
   assert.equal(JSON.stringify(res.value).includes(SAMPLE_PNG_BASE64), false);
 });
+
+test("改文件时，新内容里的美元符号原样存下", async () => {
+  const store = createArtifactStore(() => {});
+  const run = (args: Record<string, unknown>) => createArtifactsTool({ store }).execute("c", args as never, undefined, undefined, undefined as never);
+  await run({ command: "create", filename: "a.sh", content: "PRICE\nrest" });
+  await run({ command: "update", filename: "a.sh", old_str: "PRICE", new_str: "echo $$ and $& and $'" });
+  const saved = await run({ command: "get", filename: "a.sh" });
+  assert.deepEqual(saved.content, [{ type: "text", text: "echo $$ and $& and $'\nrest" }]);
+});
