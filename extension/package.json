@@ -17,7 +17,6 @@
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
     "@floating-ui/dom": "1.8.0",
-    "@huggingface/transformers": "4.3.2",
     "@sideagent/agent": "file:../agent",
     "dompurify": "3.5.1",
     "katex": "0.19.1",
@@ -29,7 +28,6 @@
     "pele": "1.6.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "rememori": "0.7.0",
     "zod": "4.6.6"
   }
 }

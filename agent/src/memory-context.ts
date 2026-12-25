@@ -2,7 +2,6 @@ import { usableOnHost, withinValidity, type MemoryEntry } from "../../shared/mem
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import { hostMemoryBlock } from "./memory-injection.js";
 import { formatTaskHistory } from "./task-history.js";
-import { taskFingerprint, type SemanticTaskHit } from "./semantic-index.js";
 import { isRelevantExperience, isRelevantMemory, isRelevantPastTask, isRelatedPastTask } from "./memory-relevance.js";
 
 export type MemoryContextRule = "always" | "site" | "in-validity" | "asked" | "related";
@@ -22,8 +21,6 @@ interface MemoryContextInput {
   tasks: TaskHistoryEntry[];
   hostname: string | null;
   text: string;
-  semanticIds?: readonly string[];
-  semanticTasks?: readonly SemanticTaskHit[];
   now: number;
 }
 
@@ -40,6 +37,8 @@ export function taskContextChars(task: TaskHistoryEntry, withReply = false): num
   if (withReply) return hostMemoryBlock({ kind: "task", id: task.id, fingerprint: "0".repeat(64) }, formatTaskHistory([task], true)).length + 1;
   return [task.page ?? "", task.goal, ...task.revisions, ...task.hosts, task.done ?? "", ...task.unfinished].join(" ").length + 40;
 }
+
+export const isCorrectionNamed = (entry: MemoryEntry, text: string): boolean => isRelevantExperience(entry.experience?.topic ?? entry.text, text);
 
 export function selectMemoryContext(input: MemoryContextInput): MemoryContextSelection {
   const skipped = { replacedOrInvalid: 0, expired: 0, otherSite: 0, notHere: 0, overCap: 0, notRelevant: 0 };
@@ -62,7 +61,6 @@ export function selectMemoryContext(input: MemoryContextInput): MemoryContextSel
   };
 
   const newestFirst = [...input.entries].sort((a, b) => b.updatedAt - a.updatedAt);
-  const semanticIds = new Set(input.semanticIds ?? []);
   const facts = { used: 0, chars: 0 };
   const dated = { used: 0, chars: 0 };
 
@@ -84,13 +82,8 @@ export function selectMemoryContext(input: MemoryContextInput): MemoryContextSel
 
     if (!withinValidity(entry.validity, input.now)) { skipped.expired++; continue; }
 
-    if (entry.scope.kind === "site" && entry.experience) {
-      const relevant = entry.version === 1
-        ? semanticIds.has(entry.id) || isRelevantExperience(entry.experience.topic ?? entry.text, input.text)
-        : isRelevantMemory(entry.text, input.text);
-
-      if (!relevant) continue;
-    } else if (entry.experience && entry.version === 1 && !semanticIds.has(entry.id) && !isRelevantExperience(entry.experience.topic ?? entry.text, input.text)) continue;
+    // WHY: what the user corrected on this very site goes to the model as it is; it can tell from the text whether it applies. Elsewhere it needs a word in common, or every correction would travel along everywhere.
+    if (entry.experience && (entry.version === 1 ? entry.scope.kind === "all" && !isCorrectionNamed(entry, input.text) : entry.scope.kind === "site" && !isRelevantMemory(entry.text, input.text))) continue;
 
     if (take(entry.text.length, facts, MEMORY_CONTEXT_CAPS.facts)) pickedEntries.push({ entry, rule });
   }
@@ -134,19 +127,11 @@ export function selectMemoryContext(input: MemoryContextInput): MemoryContextSel
     }
   }
 
-  const semanticTasks = new Map((input.semanticTasks ?? []).map(hit => [hit.id, hit]));
   const related = { used: 0, chars: 0 };
-  const candidates = tasks.filter(task => !chosen.has(task.id) && !expiredIds.has(task.id) && (!input.hostname || !task.hosts.includes(input.hostname)))
-    .flatMap(task => {
-      const semantic = semanticTasks.get(task.id);
-      const score = semantic?.fingerprint === taskFingerprint(task) ? semantic.score ?? 1 : 0;
-      const literal = isRelatedPastTask([task.goal, ...task.revisions, task.summary, task.done ?? ""].join("\n"), input.text);
-      if (!score && !literal) return [];
-      const ageDays = Math.max(0, input.now - task.endedAt) / 86400000;
-      return [{ task, score: (score + (literal ? 1 : 0)) * Math.pow(0.5, ageDays / 90) }];
-    }).sort((a, b) => b.score - a.score || b.task.endedAt - a.task.endedAt);
+  const candidates = tasks.filter(task => !chosen.has(task.id) && !expiredIds.has(task.id) && (!input.hostname || !task.hosts.includes(input.hostname))
+    && isRelatedPastTask([task.goal, ...task.revisions, task.summary, task.done ?? ""].join("\n"), input.text));
 
-  for (const { task } of candidates) {
+  for (const task of candidates) {
     if (take(taskContextChars(task, true), related, MEMORY_CONTEXT_CAPS.relatedTasks)) pickedTasks.push({ task, rule: "related" });
   }
 

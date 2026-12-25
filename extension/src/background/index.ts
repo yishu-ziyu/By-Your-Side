@@ -254,6 +254,12 @@ installPageInteractions();
 
 installReinject();
 
+// WHY: earlier versions downloaded a 118 MB language model in the background and kept an index of the memories beside it. Nothing reads either any more; the memories themselves live elsewhere.
+chrome.runtime.onInstalled.addListener(() => {
+  for (const name of ["transformers-cache", "experimental_transformers-hash-cache"]) void caches.delete(name);
+  for (const name of ["sideagent-semantic-v1", "sideagent-semantic-v2"]) indexedDB.deleteDatabase(name);
+});
+
 installCursorSpots();
 
 const pttTimingSink = createVoiceCaptureSink(message => console.debug("[sideagent]", message));

@@ -85,7 +85,7 @@ npm install
 npm run build
 ```
 
-构建脚本会将 Service Worker、侧栏界面、Offscreen Agent 运行时、内容脚本、PDF/ONNX/QuickJS WebAssembly 资源及 `manifest.json` 完整打包输出到 **`extension/dist/`** 目录。
+构建脚本会将 Service Worker、侧栏界面、Offscreen Agent 运行时、内容脚本、PDF/QuickJS WebAssembly 资源及 `manifest.json` 完整打包输出到 **`extension/dist/`** 目录。
 
 #### 3. 在 Chrome 中加载扩展
 

@@ -2,12 +2,19 @@ import { isObjectValue as record } from "../../shared/record.js";
 import type { MemoryEntry } from "../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import { RUN_CONTEXT_HEADER } from "./context-fit.js";
-import { memoryFingerprint, taskFingerprint } from "./semantic-index.js";
 
 const ITEM_START = "[HOST MEMORY ITEM v1]";
 const ITEM_END = "[/HOST MEMORY ITEM]";
 const TASK_SECTIONS = new Set(["# Tasks you did for this user before", "# Plans and recent events still in effect"]);
 const MEMORY_LINE = /^- \[memory ([^\s;\]]+) v\d+[;\]]/;
+
+export function taskFingerprint(task: TaskHistoryEntry): string {
+  return JSON.stringify([task.id, task.conversationId, task.goal, task.page, task.revisions, task.hosts, task.outcome, task.summary, task.done, task.unfinished, task.startedAt, task.endedAt, task.date, task.validity, task.notOnHosts, task.title, task.next]);
+}
+
+export function memoryFingerprint(entry: MemoryEntry): string {
+  return JSON.stringify([entry.id, entry.version, entry.text, entry.scope, entry.kind, entry.status, entry.validity, entry.notOnHosts, entry.experience, entry.createdAt, entry.updatedAt]);
+}
 
 export interface HostMemorySource { kind: "memory" | "task"; id: string; fingerprint: string }
 type ContextMessage = { role: string; customType?: string; content?: unknown };

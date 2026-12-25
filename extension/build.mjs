@@ -130,7 +130,7 @@ const browserSwaps = {
 await esbuild.build({
   ...common,
   format: "esm",
-  // WHY: provider SDKs and the local memory model are only imported when first used; without splitting they were all glued into every start.
+  // WHY: provider SDKs are only imported when first used; without splitting they were all glued into every start.
   // Chunks sit beside inproc.js because the program sandbox looks for its .wasm next to the file that loads it.
   splitting: true,
   chunkNames: "chunk-[name]-[hash]",
@@ -196,12 +196,5 @@ await cp(path.join(root, "assets/voices"), path.join(dist, "voices"), { recursiv
 await cp(path.join(root, "assets/orbs"), path.join(dist, "orbs"), { recursive: true });
 
 await cp(path.join(root, "assets/fonts"), path.join(dist, "fonts"), { recursive: true });
-
-await mkdir(path.join(dist, "ort"), { recursive: true });
-for (const file of [
-  "ort-wasm-simd-threaded.asyncify.mjs", "ort-wasm-simd-threaded.asyncify.wasm",
-]) {
-  await copyFile(path.join(root, "../node_modules/onnxruntime-web/dist", file), path.join(dist, "ort", file));
-}
 
 console.log("dist/ 构建完成");
