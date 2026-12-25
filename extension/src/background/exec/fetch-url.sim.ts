@@ -4,15 +4,11 @@ import { FetchRefused } from "../../../../shared/fetch.js";
 import { fetchUrl } from "./fetch-url.js";
 
 const originalFetch = globalThis.fetch;
-const session = new Map<string, unknown>();
-
-Object.assign(globalThis, { chrome: { storage: { session: {
-  get: async (key: string) => ({ [key]: session.get(key) }), set: async (values: object) => { for (const [key, value] of Object.entries(values)) session.set(key, value); }, remove: async (key: string) => { session.delete(key); },
-} } } });
+const realNow = Date.now;
+let later = 0;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  session.clear();
 });
 
 type Call = { url: string; method?: string; credentials?: string; space?: string };
@@ -31,11 +27,19 @@ function network(place: "public" | "local" | "loopback" | "proxy"): Call[] {
 }
 
 const settled = () => new Promise(resolve => setTimeout(resolve, 5));
-const seesAddresses = () => session.set("network_address_view", { sees: "addresses", at: Date.now() });
+
+// WHY: what one read shows about the network is remembered by the module, so each case first puts it in a known state.
+async function known(place: "addresses" | "nothing"): Promise<void> {
+  later += 11 * 60_000;
+  Date.now = () => realNow() + later;
+  network(place === "addresses" ? "public" : "proxy");
+  await fetchUrl({ url: "https://before.example/" });
+  await settled();
+}
 
 describe("fetchUrl background address-space and confirmation invariants", () => {
   it("passes targetAddressSpace: 'public' directly in fetch init without Request wrapper", async () => {
-    seesAddresses();
+    await known("addresses");
     const calls: Array<{ input: unknown; init: Record<string, unknown> | undefined }> = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       calls.push({ input, init: init as Record<string, unknown> | undefined });
@@ -57,8 +61,8 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
   });
 
   it("refuses a public name that leads home when nobody can be asked; only a bare question went out", async () => {
-    for (const place of ["local", "loopback"] as const) for (const known of [false, true]) {
-      if (known) seesAddresses(); else session.clear();
+    for (const place of ["local", "loopback"] as const) for (const state of ["nothing", "addresses"] as const) {
+      await known(state);
       const calls = network(place);
       await assert.rejects(
         () => fetchUrl({ url: "https://docs.example.org/report?id=1" }),
@@ -94,27 +98,39 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
     assert.equal(prompted, 0);
   });
 
-  it("behind a proxy a page is read without asking, and the next site is read straight away", async () => {
-    const calls = network("proxy");
-    const never = async () => { throw new Error("不该问用户"); };
-    assert.equal((await fetchUrl({ url: "https://portal.example.net/items" }, { confirmUnverifiedNetwork: never })).text, "内容");
-    await settled();
-    calls.length = 0;
-    const second = await fetchUrl({ url: "https://other.example.net/page" });
-    assert.equal(second.sendConfirmed, undefined);
-    assert.deepEqual(calls, [{ url: "https://other.example.net/page", method: "GET", credentials: "include" }]);
+  it("behind a proxy a page is read without asking, but each time only after checking that it does not lead home", async () => {
+    await known("addresses");
+    for (const url of ["https://portal.example.net/items", "https://other.example.net/page"]) {
+      const calls = network("proxy");
+      const res = await fetchUrl({ url }, { confirmUnverifiedNetwork: async () => assert.fail("不该问用户") });
+      assert.deepEqual([res.text, res.sendConfirmed], ["内容", undefined]);
+      assert.deepEqual(calls.filter(call => call.method === "GET" && !call.space), [{ url, method: "GET", credentials: "include" }]);
+      assert.ok(["local", "loopback"].every(space => calls.some(call => call.space === space)));
+    }
   });
 
-  it("once a site has been verified, every later one is checked again", async () => {
-    network("public");
-    await fetchUrl({ url: "https://first.example/" });
-    await settled();
+  it("once the proxy is off, a name that leads home is asked about right away", async () => {
+    await known("nothing");
+    network("local");
+    await assert.rejects(() => fetchUrl({ url: "https://nas.example.net/" }), FetchRefused);
+  });
+
+  it("where addresses can be seen, the page request itself must reach a public one", async () => {
+    await known("addresses");
     const calls = network("public");
     await fetchUrl({ url: "https://second.example/page" });
     assert.deepEqual(calls.map(call => call.space), ["public"]);
   });
 
+  it("a task stopped during the check sends nothing", async () => {
+    await known("nothing");
+    const calls = network("proxy");
+    await assert.rejects(() => fetchUrl({ url: "https://slow.example/page" }, { beforeDispatch: async () => { throw new Error("已停止"); } }), /已停止/);
+    assert.ok(calls.every(call => call.method === "HEAD"));
+  });
+
   it("asks before reading a public name that leads home, then reads it and records the answer", async () => {
+    await known("nothing");
     const calls = network("local"), approved: string[] = [], asked: string[] = [];
     const res = await fetchUrl({ url: "https://nas.example.net/items" }, {
       confirmUnverifiedNetwork: async (req) => { asked.push(req.origin); assert.ok(calls.every(call => call.method === "HEAD")); },
@@ -126,13 +142,13 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
   it("having read a site is not the user's permission: once it leads home it is asked about, and only a POST to it is spared the second card", async () => {
     const read = new Set<string>();
     const opts = { onUnverifiedRead: (origin: string) => { read.add(origin); }, onUnverifiedNetworkApproved: () => assert.fail("用户没有允许过"), isUnverifiedNetworkApproved: (origin: string, reads: boolean) => !reads && read.has(origin) };
+    await known("nothing");
     network("public");
     await fetchUrl({ url: "https://turns.example/" }, opts);
     await settled();
     network("local");
     await assert.rejects(() => fetchUrl({ url: "https://turns.example/secret" }, opts), FetchRefused);
 
-    session.clear();
     network("proxy");
     await fetchUrl({ url: "https://portal.example.net/" }, opts);
     await fetchUrl({ url: "https://portal.example.net/save", method: "POST", body: "{}" }, { ...opts, confirmPost: async () => {}, confirmUnverifiedNetwork: async () => assert.fail("不该再问第二次") });
