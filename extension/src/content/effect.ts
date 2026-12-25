@@ -15,9 +15,9 @@ import { overlayHostSelector } from "../shared/overlay.js";
 
   if (ns.effect) return;
 
-  const sessions = new Map<string, { base: EffectBaseline | null; el: Element | null; at: number; watch: Watch; still?: boolean }>();
+  const sessions = new Map<string, { base: EffectBaseline | null; el: Element | null; at: number; watch: Watch; still?: boolean; frames?: string }>();
 
-  interface Watch { observer: MutationObserver; words: Map<Element, { gone: string; came: string }>; added: Set<Element>; structural: Set<Element>; text: Set<Element>; take: (records: MutationRecord[]) => void; at: number; last: number }
+  interface Watch { observer: MutationObserver; words: Map<Element, { gone: string; came: string; from: Node[] }>; added: Set<Element>; structural: Set<Element>; text: Set<Element>; take: (records: MutationRecord[]) => void; at: number; last: number }
 
   const MAX_ROOTS = 12;
   const BIG_ROOT = 1500;
@@ -58,9 +58,9 @@ import { overlayHostSelector } from "../shared/overlay.js";
     const el = record.type === "childList" ? record.target as Element : record.type === "characterData" ? record.target.parentElement : null;
 
     if (!el) return;
-    const words = watch.words.get(el) ?? { gone: "", came: "" }, read = (nodes: NodeList) => [...nodes].map(node => node.textContent ?? "").join("");
+    const words = watch.words.get(el) ?? { gone: "", came: "", from: [] }, read = (nodes: NodeList) => [...nodes].map(node => node.textContent ?? "").join("");
 
-    if (record.type === "childList") { words.gone += read(record.removedNodes); words.came += read(record.addedNodes); }
+    if (record.type === "childList") { words.gone += read(record.removedNodes); words.came += read(record.addedNodes); words.from.push(...record.addedNodes); }
     else { words.gone += record.oldValue ?? ""; words.came += record.target.textContent ?? ""; }
     watch.words.set(el, words);
   }
@@ -281,8 +281,17 @@ import { overlayHostSelector } from "../shared/overlay.js";
   // WHY: a cart count going from 3 to 4 changes no length, so on a page that was standing still any new text counts as the effect of the action; on one that moves by itself it proves nothing.
   function textChanged(watch: Watch): boolean {
     watch.take(watch.observer.takeRecords());
+    const shows = (node: Node) => !!(node.nodeType === 1 ? node as Element : node.parentElement)?.checkVisibility({ checkVisibilityCSS: true });
 
-    return [...watch.words].some(([el, { gone, came }]) => gone.trim() !== came.trim() && el.isConnected && !ours(el) && !ticking(el, watch.at) && el.checkVisibility?.({ checkVisibilityCSS: true }));
+    return [...watch.words].some(([el, { gone, came, from }]) => {
+      const said = from.filter(node => node.textContent?.trim());
+
+      return gone.trim() !== came.trim() && el.isConnected && !ours(el) && !ticking(el, watch.at) && shows(el) && (!said.length || said.some(shows));
+    });
+  }
+
+  function frameWords(): string {
+    return [...document.querySelectorAll("iframe")].map(frame => { try { return frame.contentDocument?.body?.innerText ?? ""; } catch { return ""; } }).join("\n");
   }
 
   function stats(el: Element | null, c: ReturnType<typeof cheap>, elsewhere = false): EffectStats {
@@ -335,7 +344,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
     async begin(input: { token: string; point?: [number, number]; selector?: string }): Promise<{ ok: true }> {
       const el = resolve(input), now = Date.now();
       const still = !changes.some(t => t > now - STILL_MS && t < now - HOVER_MS);
-      const first = cheap();
+      const first = cheap(), framesBefore = frameWords();
       await new Promise((resolve) => setTimeout(resolve, EFFECT_VOLATILE_WINDOW_MS));
       const second = cheap();
 
@@ -345,7 +354,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       };
 
       prune();
-      sessions.set(input.token, { base, el, at: Date.now(), watch: watchChanges(), still });
+      sessions.set(input.token, { base, el, at: Date.now(), watch: watchChanges(), still, ...(framesBefore === frameWords() ? { frames: framesBefore } : {}) });
 
       return { ok: true };
     },
@@ -363,7 +372,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
       if (!session?.base) return null;
       session.at = Date.now();
 
-      return diffEffect(session.base, stats(session.el, cheap(), session.still && textChanged(session.watch)));
+      return diffEffect(session.base, stats(session.el, cheap(), session.still && textChanged(session.watch) || session.frames !== undefined && session.frames !== frameWords()));
     },
 
     roots(token: string): Array<{ sel: string; field?: true }> | "many" | null {
