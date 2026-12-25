@@ -217,11 +217,54 @@ function distOption() {
   return value ? resolve(value) : null;
 }
 
-function cases() {
+const MAX_JOBS = 4;
+
+function runOne({ name, file }, extra, dist, live) {
+  return new Promise(done => {
+    if (live) console.log(`\n▶ ${name}`);
+    const started = Date.now();
+    const child = spawn("npx", ["tsx", file, "--headless", ...extra], { cwd: repo, stdio: live ? "inherit" : ["ignore", "pipe", "pipe"], env: { ...process.env, SIDEAGENT_ACCEPTANCE_DIST: dist } });
+    let output = "";
+
+    child.stdout?.on("data", chunk => { output += chunk; });
+    child.stderr?.on("data", chunk => { output += chunk; });
+    child.on("close", status => {
+      if (!live) console.log(`\n▶ ${name}\n${output.trimEnd()}`);
+      done({ name, ok: status === 0, seconds: Math.round((Date.now() - started) / 1000) });
+    });
+  });
+}
+
+async function runCases(items, jobs, extra, dist) {
+  // WHY: the test model's account answers one request at a time, so cases that ask a real model wait for each other.
+  const real = items.filter(item => readFileSync(item.file, "utf8").includes("loadModelPlan("));
+  const scripted = items.filter(item => !real.includes(item));
+  const live = jobs === 1 || items.length === 1;
+  const outcomes = new Map();
+  let realBusy = false;
+  const next = () => {
+    if (real.length && !realBusy) { realBusy = true; return { item: real.shift(), isReal: true }; }
+
+    return scripted.length ? { item: scripted.shift(), isReal: false } : null;
+  };
+  const lane = async () => {
+    for (let job = next(); job; job = next()) {
+      outcomes.set(job.item, await runOne(job.item, extra, dist, live));
+      if (job.isReal) realBusy = false;
+    }
+  };
+
+  if (!live) console.log(`${items.length} 个用例，同时最多跑 ${Math.min(jobs, items.length)} 个；每个跑完再打印它的输出`);
+  await Promise.all(Array.from({ length: Math.min(jobs, items.length) }, lane));
+
+  return items.map(item => outcomes.get(item));
+}
+
+async function cases() {
   const names = rest.filter(arg => !arg.startsWith("--"));
 
   if (!names.length) {
-    console.error("用法：npm run lab -- case <用例…>，用例名是 scripts/acceptance/real-path/ 下的文件名（可不带 .mts）。");
+    console.error("用法：npm run lab -- case <用例…>，用例名是 scripts/acceptance/real-path/ 下的文件名（可不带 .mts）。几个一起给会同时跑，--jobs=1 改成逐个跑。");
     process.exit(1);
   }
 
@@ -235,15 +278,9 @@ function cases() {
 
   noteLoad();
   const dist = frozenDist();
-  const extra = passThrough(rest.filter(arg => arg.startsWith("--")));
-  const outcomes = [];
-
-  for (const [i, file] of scripts.entries()) {
-    console.log(`\n▶ ${names[i]}`);
-    const started = Date.now();
-    const result = spawnSync("npx", ["tsx", file, "--headless", ...extra], { cwd: repo, stdio: "inherit", env: { ...process.env, SIDEAGENT_ACCEPTANCE_DIST: dist } });
-    outcomes.push({ name: names[i], ok: result.status === 0, seconds: Math.round((Date.now() - started) / 1000) });
-  }
+  const extra = passThrough(rest.filter(arg => arg.startsWith("--") && !arg.startsWith("--jobs=")));
+  const jobs = Math.min(MAX_JOBS, Math.max(1, Math.trunc(Number(option("jobs"))) || MAX_JOBS));
+  const outcomes = await runCases(scripts.map((file, i) => ({ name: names[i], file })), jobs, extra, dist);
 
   console.log("\n结果：");
 
