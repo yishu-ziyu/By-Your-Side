@@ -63,5 +63,6 @@ test("换个说法查过往任务：给出其余任务的目录让模型自己�
 
   const read = await history({ ids: ["kyoto"] });
   assert.ok(read.includes("Hikari 503") && !read.includes("蛋糕"));
+  for (const params of [{ ids: ["hidden"] }, { query: "体检报告" }]) assert.ok(!(await history(params)).includes("体检报告"), "按编号、按原词也读不到");
   runtime.invalidateUserTurn();
 });

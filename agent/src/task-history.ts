@@ -123,17 +123,6 @@ export class TaskHistoryStore {
     return this.mutate(tasks => (id === null ? [] : tasks.filter(task => task.id !== id)), id === null);
   }
 
-  async search(query: { text?: string; hostname?: string | null; limit?: number }): Promise<TaskHistoryEntry[]> {
-    const text = query.text?.trim() ?? "";
-    const tasks = await this.list();
-
-    const matched = tasks.filter(task =>
-      (query.hostname && task.hosts.includes(query.hostname))
-      || (text && isRelevantMemory([task.page ?? "", task.goal, ...task.revisions, task.summary, ...task.hosts].join(" "), text)));
-
-    return matched.slice(0, query.limit ?? 8);
-  }
-
   private async read(): Promise<TaskHistoryEntry[]> {
     return (await this.load()).tasks;
   }
@@ -167,6 +156,10 @@ export class TaskHistoryStore {
       return next.map(withoutRoute);
     });
   }
+}
+
+export function isNamedTask(task: TaskHistoryEntry, text: string): boolean {
+  return isRelevantMemory([task.page ?? "", task.goal, ...task.revisions, task.summary, ...task.hosts].join(" "), text);
 }
 
 export function listedTask(task: TaskHistoryEntry): string {
