@@ -11,8 +11,6 @@ import { citationEvidence } from './answer-sources.js';
 import { isHostControlMessageText } from './continue-policy.js';
 import { fetchShown } from './context-fit.js';
 
-const replyAsShown = (text: string, sources?: AnswerSourceMap): string => answerMarkdown(text, sources);
-
 function replyCards(text: string): NonNullable<GoalCheckInput["replyCards"]> {
   return splitAnswer(text).flatMap(part => ("card" in part && part.card ? [part.card] : []))
     .map(card => ({ title: card.title, inputs: card.blocks.flatMap(block => (block.kind === "inputs" ? block.items.map(item => item.label) : [])) }))
@@ -193,7 +191,7 @@ export class GoalLedger {
       files: run.files,
       observations: this.observations.filter(item => item.tool.startsWith("page_") || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
       readWords: this.words,
-      lastReply: replyAsShown(run.lastReply, this.sources),
+      lastReply: answerMarkdown(run.lastReply, this.sources),
       replyCards: replyCards(run.lastReply),
       sourceCitations: citationEvidence(run.lastReply, this.sources),
       wholeSource: this.wholeSource ?? undefined,

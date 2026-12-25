@@ -31,7 +31,6 @@ export type ImageRenderer = (request: RenderImageRequest) => Promise<RenderImage
 export interface SaveImageOptions {
   filename?: string;
   deliver?: boolean;
-  at?: Date;
 }
 
 export interface ArtifactStore {
@@ -39,7 +38,7 @@ export interface ArtifactStore {
   isImage(filename: string): boolean;
   names(): string[];
   save(filename: string, content: string, deliver?: boolean): { overwritten: boolean; shown: boolean };
-  saveImage(base64: string, options?: Date | SaveImageOptions): { filename: string; overwritten: boolean; shown: boolean };
+  saveImage(base64: string, options?: SaveImageOptions): { filename: string; overwritten: boolean; shown: boolean };
   delete(filename: string): boolean;
   flush?(): Promise<void>;
 }
@@ -120,11 +119,10 @@ export function createArtifactStore(emit: (event: AgentUiEvent) => void, persist
 
       return { overwritten, shown: shown.has(filename) };
     },
-    saveImage(base64, options) {
+    saveImage(base64, opts = { deliver: true }) {
       if (!base64) throw new Error("图片内容是空的，未保存。");
 
       if (base64.length > IMAGE_ARTIFACT_MAX_CHARS) throw new Error(`图片过大（${base64.length} 字符，上限 ${IMAGE_ARTIFACT_MAX_CHARS}），未保存。请缩小画布尺寸或拆分内容。`);
-      const opts = options instanceof Date || options === undefined ? { at: options ?? new Date(), deliver: true } : options;
       let filename: string;
 
       if (opts.filename !== undefined) {
@@ -132,7 +130,7 @@ export function createArtifactStore(emit: (event: AgentUiEvent) => void, persist
         assertArtifactFilename(filename);
         if (!/\.png$/i.test(filename)) throw new Error(`图片文件名必须以 .png 结尾：${JSON.stringify(filename)}。`);
       } else {
-        const at = opts.at ?? new Date();
+        const at = new Date();
         const stem = `截图-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
         filename = `${stem}.png`;
 
@@ -218,8 +216,7 @@ export async function renderImageFromProgram(store: ArtifactStore, render: Image
 }
 
 type ArtifactsToolOptions = {
-  emit: (event: AgentUiEvent) => void;
-  store?: ArtifactStore;
+  store: ArtifactStore;
   renderImage?: ImageRenderer;
   modelSeesImages?: () => boolean;
 };
@@ -237,7 +234,7 @@ export function createAnswerUiGuideTool(miniApps: () => Promise<boolean> = async
 }
 
 export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition {
-  const store = opts.store ?? createArtifactStore(opts.emit);
+  const { store } = opts;
   const names = store.names;
 
   const listed = () => (names().length ? `现有文件：${names().join("、")}` : "本会话还没有文件。");
@@ -269,25 +266,19 @@ export function createArtifactsTool(opts: ArtifactsToolOptions): ToolDefinition 
       markup = saved;
     }
     if (!markup) throw new Error("render 需要 content（HTML 或 SVG 代码）或 source（已保存的 .html/.svg 文件名）。");
-    const rendered = await opts.renderImage({
-      content: markup,
-      ...(params.width !== undefined ? { width: params.width } : {}),
-      ...(params.height !== undefined ? { height: params.height } : {}),
-      ...(params.scale !== undefined ? { scale: params.scale } : {}),
-    });
-    const { overwritten, shown } = store.saveImage(rendered.base64, { filename, deliver: params.deliver === true });
+    const rendered = await renderImageFromProgram(store, opts.renderImage, { ...params, filename, content: markup });
     await store.flush?.();
     const kb = Math.max(1, Math.round(rendered.bytes / 1024));
-    const note = shown
+    const note = rendered.shown
       ? "侧栏已显示图片卡片，用户可查看大图和下载。"
       : "当前为工作图片（用户看不到）；确认效果后带 deliver: true 再渲染即可交付。";
-    const summary = `${overwritten ? "已重新渲染" : "已渲染"} ${filename}（${rendered.width}×${rendered.height}，${kb} KB）。${note}`;
+    const summary = `${rendered.overwritten ? "已重新渲染" : "已渲染"} ${filename}（${rendered.width}×${rendered.height}，${kb} KB）。${note}`;
 
     return {
       content: opts.modelSeesImages?.()
-        ? [{ type: "text" as const, text: summary }, { type: "image" as const, data: rendered.base64, mimeType: "image/png" }]
+        ? [{ type: "text" as const, text: summary }, { type: "image" as const, data: store.get(rendered.filename)!, mimeType: "image/png" }]
         : [{ type: "text" as const, text: summary }],
-      details: { filename, width: rendered.width, height: rendered.height, bytes: rendered.bytes, overwritten, shown },
+      details: rendered,
     };
   };
 

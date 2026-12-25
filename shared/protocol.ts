@@ -319,7 +319,6 @@ export type ClientMessage = ConversationEnvelope & (
   | { type: "hello"; token: string; client: "sidepanel"; protocol?: number; extensionVersion?: string; storageSchema?: number }
   | { type: "user_message"; text: string; context?: PageContext; attachments?: Attachment[]; spoken?: true }
   | { type: "task_action"; request: TaskActionRequest }
-  | { type: "task_receipt_query"; requestId: string }
   | { type: "task_view_query"; requestId: string }
   | { type: "steer"; text: string; context?: PageContext; attachments?: Attachment[]; spoken?: true }
   | { type: "abort"; taskRequestId?:string }
@@ -889,7 +888,6 @@ const CLIENT_CHECKS: { [T in Exclude<ClientMessage["type"], MemoryClientType | k
       && (r.pages === undefined || (Array.isArray(r.pages) && r.pages.length <= 8 && r.pages.every(isPageContext)))
       && (r.attachments === undefined || (Array.isArray(r.attachments) && r.attachments.every(isAttachment)));
   },
-  task_receipt_query: (msg) => validRequestId(msg.requestId),
   task_view_query: (msg) => validRequestId(msg.requestId),
   task_control_result: (msg) => validRequestId(msg.requestId) && taskId(msg.runId) && ["pause", "resume", "abort"].includes(msg.action) && typeof msg.ok === "boolean"
     && (msg.reason === undefined || (typeof msg.reason === "string" && msg.reason.length <= 1000)) && (msg.uncertain === undefined || typeof msg.uncertain === "boolean") && (msg.partial === undefined || typeof msg.partial === "boolean"),

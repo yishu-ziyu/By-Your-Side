@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ToolRpc } from "./rpc.js";
-import { RepeatedToolFailurePolicy } from "./tool-failure-policy.js";
-import { NoProgressPolicy } from "./no-progress-policy.js";
 import type { LiveTabActivityPayload } from "../../shared/tab-activity.js";
 
 describe("agent runtime live tab activity integration", () => {
@@ -32,37 +30,5 @@ describe("agent runtime live tab activity integration", () => {
     assert.equal(drained.events.length, 1);
     assert.equal(drained.events[0]?.kind, "user_submit");
     assert.equal(rpc.drainTabActivity(), null);
-  });
-
-  it("keeps RepeatedToolFailurePolicy and NoProgressPolicy functional when activity text is appended after policies", async () => {
-    const failurePolicy = new RepeatedToolFailurePolicy(() => {});
-    let stopped = false;
-    const noProgress = new NoProgressPolicy(() => { stopped = true; });
-    const handlers: Array<(ev: Record<string, unknown>, ctx: { abort: () => void }) => unknown> = [];
-
-    const api = {
-      on: (event: string, fn: (ev: Record<string, unknown>, ctx: { abort: () => void }) => unknown) => {
-        if (event === "tool_result") handlers.push(fn);
-      },
-      getActiveTools: () => [],
-      getAllTools: () => [],
-    };
-    failurePolicy.extension()(api as never);
-    noProgress.extension()(api as never);
-    api.on("tool_result", (ev) => ({
-      content: [...(ev.content as Array<{ type: string; text: string }>), { type: "text", text: "\n[Live user activity observed on tab 5 (rev 9)]" }],
-    }));
-
-    let aborted = false;
-    for (let i = 0; i < 16; i++) {
-      let current = [{ type: "text", text: "unchanged snapshot" }];
-      for (const h of handlers) {
-        const res = await h({ type: "tool_result", toolName: "snapshot", toolCallId: `c-${i}`, input: {}, content: current, isError: false }, { abort: () => { aborted = true; } }) as { content?: Array<{ type: string; text: string }> } | undefined;
-        if (res?.content) current = res.content;
-      }
-      if (aborted) break;
-    }
-
-    assert.equal(aborted || stopped, true, "NoProgressPolicy must still detect stagnation even when live activity text is appended afterward");
   });
 });

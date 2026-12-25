@@ -12,34 +12,24 @@ export interface CitationEvidence {
 export function citationEvidence(text: string, sources?: ReadonlyMap<string, AnswerSource>): CitationEvidence {
   const documents = new Map<string,AnswerSource>();
   const parts = splitAnswer(text);
-  const diagramItems = parts.flatMap(part => 'card' in part && part.card ? part.card.blocks : [])
-    .flatMap(block => block.kind === 'diagram' ? Object.entries(block.cites).flatMap(([node, cite]) => {
-      if ('text' in cite) return [];
-      const match = capturedCite(cite,sources);
-      if (match) documents.set(match.source.id,match.source);
-      const claim = diagramLabel(block.source, node);
-      const preview = match && claim !== node ? capturedExcerpt(match) : undefined;
-      return [{ node, claim, ref: cite.source, anchor: cite.anchor,
-        text: match ? match.source.text.slice(Math.max(0,match.start-400),match.start+1200) : null,
-        from: match?.source.from ?? null,
-        ...(preview ? { onRenderedNodeClick: { excerpt: preview.text, ...(preview.url ? { openOriginal: preview.url } : {}) } } : {}),
-      }];
-    }) : []);
-  let proseIdx = 0;
-  const proseItems = parts.flatMap(part => 'prose' in part ? extractProseCites(part.prose) : []).map(cite => {
-    const match = capturedCite({ source: cite.source, anchor: cite.anchor }, sources);
+  const cited = (node: string, claim: string, cite: { source: string; anchor: string }, previewed: boolean) => {
+    const match = capturedCite(cite, sources);
     if (match) documents.set(match.source.id, match.source);
-    const preview = match ? capturedExcerpt(match) : undefined;
-    return {
-      node: `prose:${proseIdx++}`,
-      claim: cite.claim || cite.label,
-      ref: cite.source,
-      anchor: cite.anchor,
+    const preview = match && previewed ? capturedExcerpt(match) : undefined;
+    return { node, claim, ref: cite.source, anchor: cite.anchor,
       text: match ? match.source.text.slice(Math.max(0, match.start - 400), match.start + 1200) : null,
       from: match?.source.from ?? null,
       ...(preview ? { onRenderedNodeClick: { excerpt: preview.text, ...(preview.url ? { openOriginal: preview.url } : {}) } } : {}),
     };
-  });
+  };
+  const diagramItems = parts.flatMap(part => 'card' in part && part.card ? part.card.blocks : [])
+    .flatMap(block => block.kind === 'diagram' ? Object.entries(block.cites).flatMap(([node, cite]) => {
+      if ('text' in cite) return [];
+      const claim = diagramLabel(block.source, node);
+      return [cited(node, claim, cite, claim !== node)];
+    }) : []);
+  const proseItems = parts.flatMap(part => 'prose' in part ? extractProseCites(part.prose) : [])
+    .map((cite, index) => cited(`prose:${index}`, cite.claim || cite.label, cite, true));
   const items = [...diagramItems, ...proseItems];
   let remaining = ANSWER_SOURCE_MAX_CHARS;
   const selected = [...documents.values()].filter(source => {

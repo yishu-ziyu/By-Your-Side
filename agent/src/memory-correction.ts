@@ -55,7 +55,7 @@ function isRawVerdict(value: unknown): value is RawVerdict {
 export function parseCorrectionVerdict(raw: string): CorrectionVerdict {
   let value: unknown;
 
-  try { value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")); } catch { throw new CorrectionParseError("纠正判断格式无效"); }
+  try { value = JSON.parse(raw); } catch { throw new CorrectionParseError("纠正判断格式无效"); }
 
   if (!isRawVerdict(value)) throw new CorrectionParseError("纠正判断格式无效");
 

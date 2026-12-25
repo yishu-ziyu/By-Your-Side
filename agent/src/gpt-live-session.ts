@@ -78,7 +78,6 @@ const HOST_GATE_MS = 500;
 
 type DelegationGroup = {
   key: string;
-  userTurnId?: string;
   texts: string[];
   usedText: string;
   phase: 'new' | 'routing' | 'routed';
@@ -263,7 +262,7 @@ export class GptLiveSession {
       requestText = userWords ?? delegated;
       group.usedText = requestText;
       const snapshot = origin.snapshot;
-      result = await this.deps.route(requestText, snapshot?.startedAt ?? null, () => !this.closed && !signal?.aborted, {
+      result = await this.deps.route(requestText, () => !this.closed && !signal?.aborted, {
         directSignal: viaSession ? undefined : signal,
         navigationProposal: group.texts.length === 1 ? text : undefined,
         nativeChat: true, requestId, runId: snapshot?.runId ?? null, controlVersion: snapshot?.controlVersion,
@@ -328,8 +327,7 @@ export class GptLiveSession {
       return;
     }
 
-    if (result.kind === 'action' || result.kind === 'steer') this.answer(record, 'speakable', result.message);
-    else if (result.kind === 'clarify') this.answer(record, 'speakable', result.message);
+    if (result.kind === 'action' || result.kind === 'steer' || result.kind === 'clarify') this.answer(record, 'speakable', result.message);
     else if (result.kind === 'none' && result.spokenText) this.answer(record, 'speakable', result.spokenText);
     else if (result.kind === 'none' && result.nativeChat) this.answer(record, 'commentary', '这句是闲聊，客户端没有要做的事。请你直接简短回答用户。');
     else if (result.kind === 'listening') this.answer(record, 'commentary', '用户的话还没说完，等他说完再回答。');
@@ -356,7 +354,7 @@ export class GptLiveSession {
     let group = this.groups.get(key);
 
     if (!group) {
-      group = { key, userTurnId, texts: [], usedText: '', phase: 'new', repaired: false, late: [] };
+      group = { key, texts: [], usedText: '', phase: 'new', repaired: false, late: [] };
       this.groups.set(key, group);
     }
 

@@ -17,7 +17,7 @@ import { PagePointRequests } from "./page-point.js";
 import { isHostDirectCallId } from "./host-direct-call.js";
 import type { UserInputOptions } from "./session.js";
 import {VoicePlanStore,type VoicePlanStep,type VoiceProposal} from "./voice-plan-store.js";
-import {isControlConfirm,isControlReject,isProposalConfirm,type ControlConfirmSnapshot} from "./voice-confirm.js";
+import {isControlConfirm,isControlReject,isProposalConfirm} from "./voice-confirm.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_CONVERSATION_ID, isLeadSession, normalizeConversationId,
@@ -38,7 +38,7 @@ import type { TaskContinuation } from '../../shared/task-continuation.js';
 import type { TaskProgressSnapshot, UserDeliveryFacts, VoiceRouteContext, VoiceRouteResult, VoiceTarget } from "../../shared/voice.js";
 import { projectTaskView } from "../../shared/task-view.js";
 import { isTaskActionRequest, type TaskActionRequest, type TaskReceipt } from "../../shared/task-actions.js";
-import { TaskDispatcher, TaskActionRejected, TaskActionFailed, TaskReceiptError } from "./task-dispatcher.js";
+import { TaskDispatcher, TaskActionRejected, TaskActionFailed } from "./task-dispatcher.js";
 import {normalizeSpeech,progressSpeech} from './voice-receipt.js';
 import {TaskControlBroker} from './task-control.js';
 import {VoiceTurnGate} from './voice-turn.js';
@@ -214,7 +214,6 @@ export class ConversationManager {
       const job = this.taskQueue.get(id);
       const prior = await this.taskRecords.findExecution(id,snapshot?.runId ?? null);
       if (!prior) return;
-      if (snapshot?.runId && prior.runId && snapshot.runId !== prior.runId) return prior;
       if (prior.state === 'cancelled' && snapshot?.state !== 'cancelled') return prior;
       const state = recordStateOf({ live: snapshot?.state, queued: job?.state, checkedDone: snapshot?.goalCheck?.status === 'done', resumable: () => !!snapshot && projectTaskView(snapshot).resumable });
       const delivery = snapshot?.conversationContext?.latestDelivery;
@@ -353,7 +352,6 @@ export class ConversationManager {
   private readonly requests = new Map<string, Promise<ConversationEntry>>();
   private readonly progress = new Map<string, TaskProgress>();
   private readonly voiceConfirmations=new Map<string,VoiceProposal>();
-  private readonly controlConfirmations=new Map<string,ControlConfirmSnapshot>();
   private readonly controlVersions=new Map<string,number>();
   private readonly pendingHandoffs = new Map<string, { runId: string; version: number }>();
   private readonly makeupRuns=new Set<string>();
@@ -518,20 +516,20 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     if (!updated) return;
     this.emit({ type: "agent_event", conversationId, event: { kind: "user_delivery", delivery: updated } });
   }
-  async routeVoiceInput(id: string, text: string, startedAt: number | null, stillCurrent: () => boolean, route?: VoiceRouteContext):Promise<VoiceRouteResult> {
+  async routeVoiceInput(id: string, text: string, stillCurrent: () => boolean, route?: VoiceRouteContext):Promise<VoiceRouteResult> {
     if (this.entries.get(id)?.summary.checkpoint === 'unavailable') throw new TaskActionRejected(TASK_CHECKPOINT_UNAVAILABLE);
 
     if(route&&!route.resumeReadOnly){
-      const result=await this.voicePlans.run(id,route.requestId,{text,voiceId:route.voiceId,turn:route.turn,runId:route.runId,input:route.input,targets:route.targets,controlVersion:route.controlVersion},()=>this.executeVoiceInput(id,text,startedAt,stillCurrent,route));
+      const result=await this.voicePlans.run(id,route.requestId,{text,voiceId:route.voiceId,turn:route.turn,runId:route.runId,input:route.input,targets:route.targets,controlVersion:route.controlVersion},()=>this.executeVoiceInput(id,text,stillCurrent,route));
 
       if(result.plan&&result.plan.steps.length>1)this.emit({type:'agent_event',conversationId:id,event:{kind:'notice',message:'语音计划',plan:result.plan}});
 
       return result;
     }
 
-    return this.executeVoiceInput(id,text,startedAt,stillCurrent,route);
+    return this.executeVoiceInput(id,text,stillCurrent,route);
   }
-  private async executeVoiceInput(id:string,text:string,_startedAt:number|null,stillCurrent:()=>boolean,route?:VoiceRouteContext):Promise<VoiceRouteResult>{
+  private async executeVoiceInput(id:string,text:string,stillCurrent:()=>boolean,route?:VoiceRouteContext):Promise<VoiceRouteResult>{
     const session = this.entries.get(id)?.runtime.session;
 
     if (!session || !text.trim() || text.length > 2000) throw new Error("这句话没有听清或过长，请重新说。");
@@ -543,16 +541,15 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     const catalog=route?.targets??this.voiceTargets();
     const pending=route?.resumeReadOnly?undefined:this.voiceConfirmations.get(id)??(route?this.voicePlans.proposal(id,route.voiceId,route.turn-1):undefined);
     const short=normalizeSpeech(text);
-    const control=route?.resumeReadOnly?undefined:this.controlConfirmations.get(id);
 
-    const preplanReply = await this.resolveVoicePreplanReply(id, text, short, stillCurrent, route, control, pending);
+    const preplanReply = await this.resolveVoicePreplanReply(id, text, short, stillCurrent, route, pending);
     if (preplanReply) return preplanReply;
 
     route?.reportStage?.('classifying');
 
-    const coordinatedReply = await this.tryCoordinateVoiceInput(id, text, before, session, stillCurrent, route, control, pending);
+    const coordinatedReply = await this.tryCoordinateVoiceInput(id, text, before, session, stillCurrent, route, pending);
     if (coordinatedReply) return coordinatedReply;
-    const navigation = immediateNavigation(route,text,before.state,Boolean(pending || control));
+    const navigation = immediateNavigation(route,text,before.state,Boolean(pending));
     if (navigation && route?.directSignal) return this.quickVoiceAction(id,text,navigation,route,route.directSignal,stillCurrent);
 
     const prepared=route?.resumeReadOnly
@@ -575,10 +572,10 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     if (!stillCurrent()) return this.resolveInterruptedVoicePlan(id, plan, catalog);
 
     if(willStart||plan.steps.some(step=>!['status','observe','silence','clarify','listen'].includes(step.action))){
-      this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
+      this.consumeVoiceConfirmation(id, stillCurrent, route, pending);
     }
 
-    if (route?.directSignal && plan.direct && !pending && !control && !route.input?.attachments?.length && !route.input?.context?.selection && ['none','idle'].includes(before.state)) {
+    if (route?.directSignal && plan.direct && !pending && !route.input?.attachments?.length && !route.input?.context?.selection && ['none','idle'].includes(before.state)) {
       return this.quickVoiceAction(id,text,plan.direct,route,route.directSignal,stillCurrent);
     }
     if(!route?.resumeReadOnly)this.progress.get(id)?.recordUserTurn(text,route?.requestId);
@@ -600,49 +597,12 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     id: string,
     stillCurrent: () => boolean,
     route: VoiceRouteContext | undefined,
-    control: ControlConfirmSnapshot | undefined,
     pending: VoiceProposal | undefined,
   ): void {
     if (route?.resumeReadOnly) return;
     if (!stillCurrent()) throw new TaskActionRejected('语音已结束或你正在说新指令，本句未发送。');
-    if (this.controlConfirmations.get(id) === control) this.controlConfirmations.delete(id);
     if (this.voiceConfirmations.get(id) === pending) this.voiceConfirmations.delete(id);
     if (pending) this.voicePlans.update(id, pending.id, { proposal: { ...pending, expiresAt: 0 } });
-  }
-
-  private async resolveVoiceControlConfirmation(
-    id: string,
-    text: string,
-    stillCurrent: () => boolean,
-    route: VoiceRouteContext | undefined,
-    control: ControlConfirmSnapshot | undefined,
-    pending: VoiceProposal | undefined,
-  ): Promise<VoiceRouteResult | null> {
-    if (!control || !route || control.voiceId !== route.voiceId || route.turn <= control.turn || Date.now() >= control.expiresAt) return null;
-    if (isControlReject(text)) {
-      this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
-      route.onInputDecision?.(false);
-      return { kind: 'clarify', message: '好，那我不动它。' };
-    }
-    if (!isControlConfirm(text)) return null;
-    route.onInputDecision?.(false);
-    if (!stillCurrent()) throw new TaskActionRejected('语音已结束或你正在说新指令，本句未发送。');
-    this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
-    const receipt = await this.dispatchTaskAction({
-      requestId: route.requestId,
-      conversationId: id,
-      source: 'voice',
-      action: control.action,
-      expectedRunId: control.expectedRunId,
-      expectedControlVersion: control.expectedControlVersion,
-      text: control.text,
-      ...(control.action === 'steer' ? {
-        ...(control.context ? { context: control.context } : {}),
-        ...(control.attachments ? { attachments: control.attachments } : {}),
-      } : {}),
-    }, stillCurrent);
-    const ok = receipt.status === 'accepted' || receipt.status === 'applied';
-    return { kind: receipt.action === 'steer' ? 'steer' : 'action', ok, status: receipt.status, message: receipt.message, receipts: [receipt] };
   }
 
   private async resolveVoicePendingProposal(
@@ -651,7 +611,6 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     short: string,
     stillCurrent: () => boolean,
     route: VoiceRouteContext | undefined,
-    control: ControlConfirmSnapshot | undefined,
     pending: VoiceProposal | undefined,
   ): Promise<VoiceRouteResult | null> {
     if (!pending || !route || pending.voiceId !== route.voiceId || route.turn !== pending.turn + 1 || Date.now() >= pending.expiresAt) return null;
@@ -660,7 +619,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     if (isProposalConfirm(text, route.interruptedSpeech) || short === '同意' || matchedOpen) { // WHY: hardcode-ok 保持重构前原有的语音另开会话确认词判断
       route.onInputDecision?.(false);
       if (!stillCurrent()) throw new TaskActionRejected('语音已结束或你正在说新指令，本句未发送。');
-      this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
+      this.consumeVoiceConfirmation(id, stillCurrent, route, pending);
       const entry = await this.create(pending.conversationId, pending.text.slice(0, 36), undefined, false);
       this.emit({ type: 'conversation_updated', conversationId: entry.summary.id, conversation: { ...entry.summary } });
       const receipt = await this.dispatchTaskAction({
@@ -676,7 +635,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
       return { kind: 'action', ok: receipt.status === 'accepted', status: receipt.status, message: receipt.message, receipts: [receipt] };
     }
     if (isControlReject(text) || /^(不另开|不要另开会话)$/.test(short)) { // WHY: hardcode-ok 保持重构前原有的语音拒绝另开会话短语判断
-      this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
+      this.consumeVoiceConfirmation(id, stillCurrent, route, pending);
       route.onInputDecision?.(false);
       return { kind: 'clarify', message: '没有另开会话，原任务保持原状。' };
     }
@@ -689,33 +648,27 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     short: string,
     stillCurrent: () => boolean,
     route: VoiceRouteContext | undefined,
-    control: ControlConfirmSnapshot | undefined,
     pending: VoiceProposal | undefined,
   ): Promise<VoiceRouteResult | null> {
-    if (route && ((control?.voiceId === route.voiceId && route.turn <= control.turn) || (pending?.voiceId === route.voiceId && route.turn <= pending.turn))) {
+    if (route && pending?.voiceId === route.voiceId && route.turn <= pending.turn) {
       route.onInputDecision?.(false);
       return { kind: 'clarify', message: '这句回应已过期，当前待确认要求保持不变。' };
     }
-    const controlReply = await this.resolveVoiceControlConfirmation(id, text, stillCurrent, route, control, pending);
-    if (controlReply) return controlReply;
-    const pendingReply = await this.resolveVoicePendingProposal(id, text, short, stillCurrent, route, control, pending);
+    const pendingReply = await this.resolveVoicePendingProposal(id, text, short, stillCurrent, route, pending);
     if (pendingReply) return pendingReply;
-    if (route && !route.resumeReadOnly && (
-      (control && (control.voiceId !== route.voiceId || Date.now() >= control.expiresAt)) ||
-      (pending && (pending.voiceId !== route.voiceId || route.turn > pending.turn + 1 || Date.now() >= pending.expiresAt))
-    )) {
-      this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
+    if (route && !route.resumeReadOnly && pending && (pending.voiceId !== route.voiceId || route.turn > pending.turn + 1 || Date.now() >= pending.expiresAt)) {
+      this.consumeVoiceConfirmation(id, stillCurrent, route, pending);
     }
     if (!route?.resumeReadOnly && isVoiceBackchannel(text) && route?.interruptedSpeech) {
       route.onInputDecision?.(true);
       return { kind: 'silent' };
     }
-    if (route && !route.resumeReadOnly && isControlConfirm(text) && (control || pending || short.includes('确认'))) { // WHY: hardcode-ok 保持重构前原有的过期确认兜底判断
-      this.consumeVoiceConfirmation(id, stillCurrent, route, control, pending);
+    if (route && !route.resumeReadOnly && isControlConfirm(text) && (pending || short.includes('确认'))) { // WHY: hardcode-ok 保持重构前原有的过期确认兜底判断
+      this.consumeVoiceConfirmation(id, stillCurrent, route, pending);
       route.onInputDecision?.(false);
       return {
         kind: 'clarify',
-        message: control || pending
+        message: pending
           ? '刚才那项操作已失效，我没有执行。请重新说明要做什么。'
           : '目前没有等待确认的操作，我没有执行新动作。',
       };
@@ -738,10 +691,9 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     session: Runtime['session'],
     stillCurrent: () => boolean,
     route: VoiceRouteContext | undefined,
-    control: ControlConfirmSnapshot | undefined,
     pending: VoiceProposal | undefined,
   ): Promise<VoiceRouteResult | null> {
-    if (!route || route.resumeReadOnly || pending || control || (await this.taskRecords.list(id)).length <= 1) return null;
+    if (!route || route.resumeReadOnly || pending || (await this.taskRecords.list(id)).length <= 1) return null;
     const coordinated = await this.coordinateInput({ requestId: route.requestId, conversationId: id, source: 'voice', action: 'steer', expectedRunId: route.runId, text, ...route.input }, stillCurrent);
     if (coordinated === null) return null;
     if (coordinated.question) return { kind: 'clarify', message: coordinated.question };
@@ -763,7 +715,6 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
       if (matches.length !== 1) return { kind: 'clarify', message: '指定会话不明确，请重新说出完整名称。' };
       return { kind: 'none', resumeReadOnly: 'status', resumeTargetId: matches[0]!.id };
     }
-    if (action === 'listen') return { kind: 'listening' };
     if (action === 'chat' || action === 'observe') return { kind: 'none', resumeReadOnly: action };
     throw new TaskActionRejected('语音已结束或你正在说新指令，本句未发送。');
   }
@@ -839,7 +790,6 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     }
     if (only?.action === 'observe') return this.executeVoiceObservation(id, text, only.target, before, session, stillCurrent, route);
     if (only?.action === 'chat') return this.answerSourcedChat(id, text, before, stillCurrent, session, route?.turn);
-    if (only?.action === 'listen') return { kind: 'listening' };
     if (only?.action === 'silence') return { kind: 'silent', quiet: true };
     return null;
   }
@@ -1039,22 +989,6 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     return null;
   }
 
-  async steerFromVoice(id: string, text: string, expectedStartedAt: number | null, route?: VoiceRouteContext, stillCurrent = () => true): Promise<TaskReceipt> {
-    const entry = this.entries.get(id);
-    const snapshot = this.getTaskProgress(id);
-
-    if (!entry || !snapshot || snapshot.state !== "running" || expectedStartedAt === null || snapshot.startedAt !== expectedStartedAt) {
-      throw new Error("原任务已中止或变了，修改没有发送。");
-    }
-
-    if (!text.trim() || text.length > 2000) throw new Error("这段修改没有听清或过长，请简短重说。");
-    this.progress.get(id)?.recordUserTurn(text,route?.requestId);
-    const receipt = await this.dispatchTaskAction({requestId:route?.requestId ?? randomUUID(),conversationId:id,source:'voice',action:'steer',expectedRunId:route ? route.runId : snapshot.runId ?? null,text},stillCurrent);
-
-    if (receipt.status !== 'accepted' && receipt.status !== 'applied') throw new TaskReceiptError(receipt);
-
-    return receipt;
-  }
   private publishDelivery(conversationId: string, kind: UserDeliveryKind, text: string, replyTo?: string, expected?: { runId: string | null; controlVersion?: number; states?: TaskProgressSnapshot["state"][] }, deliveryId?: string): UserDelivery | null {
     const snap = this.getTaskProgress(conversationId);
 
@@ -1107,7 +1041,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
 
     for(const previous of this.voiceTurns.preparing(id)){
       if(previous===turnId)continue;
-      this.releaseVoiceOutput(id,this.voiceTurns.interrupt(previous));
+      this.releaseVoiceOutput(id,this.voiceTurns.discard(previous));
     }
 
     for(const previous of this.voiceTurns.committed?.(id)??[])this.voiceTurns.complete(previous);
@@ -1560,11 +1494,7 @@ return;}
     const acceptedRunId = targetProgress.snapshot().runId ?? null;
 
     try {
-      if (entry.runtime.session.persistAcceptedTask) await entry.runtime.session.persistAcceptedTask(targetProgress.snapshot(), request.attachments);
-      else {
-        await entry.runtime.session.persistRecoveryAttachments?.(acceptedRunId, request.attachments);
-        await entry.runtime.session.persistTaskResults?.(targetProgress.snapshot());
-      }
+      await entry.runtime.session.persistAcceptedTask(targetProgress.snapshot(), request.attachments);
     } catch (error) {
       targetProgress.restoreResults(beforeAccept);
       throw new TaskActionRejected(`任务未能保存到本地，尚未接收、没有启动：${error instanceof Error ? error.message : String(error)}`);
@@ -1947,11 +1877,7 @@ return receipt;
     const acceptedRunId = targetProgress.snapshot().runId ?? null;
 
     try {
-      if (entry.runtime.session.persistAcceptedTask) await entry.runtime.session.persistAcceptedTask(targetProgress.snapshot(), request.attachments);
-      else {
-        await entry.runtime.session.persistRecoveryAttachments?.(acceptedRunId, request.attachments);
-        await entry.runtime.session.persistTaskResults?.(targetProgress.snapshot());
-      }
+      await entry.runtime.session.persistAcceptedTask(targetProgress.snapshot(), request.attachments);
       await this.rememberTask(request, targetProgress.snapshot());
     } catch (error) {
       targetProgress.restoreResults(beforeAccept);
@@ -2059,7 +1985,6 @@ return receipt;
     if (!request.expectedRunId || snapshot.runId !== request.expectedRunId || !['running', 'idle'].includes(snapshot.state) || !entry.runtime.session.isStreaming()) {
       throw new TaskActionRejected('原任务已中止或变了，修改没有发送。');
     }
-    if (entry.runtime.session.isHeld()) throw new TaskActionRejected('页面现在归你，请先交还。');
     const originRun = snapshot.runId;
     const revokeRequirement = this.progress.get(request.conversationId)!.recordRequirement(request.text ?? '', request.context, request.attachments);
     await entry.runtime.session.persistRecoveryAttachments?.(originRun ?? null, request.attachments);
@@ -2374,7 +2299,7 @@ return receipt;
     const entry = this.entries.get(id) ?? await this.openEntry(id);
     if (!entry) throw new Error(`CONVERSATION_NOT_FOUND: ${id}`);
 
-    if (entry.summary.checkpoint === 'unavailable' && message.type !== 'task_action' && message.type !== 'task_receipt_query' && message.type !== 'task_view_query') {
+    if (entry.summary.checkpoint === 'unavailable' && message.type !== 'task_action' && message.type !== 'task_view_query') {
       this.emit({ type: 'agent_event', conversationId: id, event: { kind: 'error', message: TASK_CHECKPOINT_UNAVAILABLE } });
       return;
     }
@@ -2681,7 +2606,7 @@ return true;}
   }
 
   private async drainPendingTextFollowUp(id: string): Promise<void> {
-    if (!this.connected || this.lifecycle === 'disposed' || this.drainingFollowUps.has(id)) return;
+    if (!this.connected || this.drainingFollowUps.has(id)) return;
     const entry = this.entries.get(id);
     const snap = this.getTaskProgress(id);
     if (!entry || !snap) {
@@ -2695,7 +2620,6 @@ return true;}
     const controlVersion = this.controlVersions.get(id) ?? 0;
     const stillCurrent = () =>
       this.connected &&
-      this.lifecycle !== 'disposed' &&
       this.entries.has(id) &&
       this.pendingTextFollowUps.generation(id) === queueGen &&
       (this.controlVersions.get(id) ?? 0) === controlVersion;
@@ -2759,13 +2683,11 @@ return true;}
             originRequestId: request.requestId,
             originText: request.text ?? '',
           });
-          if (!this.isConversationActivelyRunning(request.conversationId)) void this.drainPendingTextFollowUp(request.conversationId);
           return { action: 'start' as const, status: 'queued' as const, runId: snap?.runId ?? null, requestId: request.requestId, text: request.text ?? '', message: '上一件完成后接着回答。' };
         }
         const reply = await this.dispatchTaskAction(routed?.chat ? {...normalized, action:'start'} : normalized, () => true,
           inputOptions, true);
         return {...reply, requestId:request.requestId, text:request.text??'',
-          ...(reply.busyConflict ? {busyConflict:reply.busyConflict} : {}),
           ...(reply.newConversationRequest ? {newConversationRequest:{...reply.newConversationRequest,requestId:request.requestId}} : {})};
       }
       if (routed.question) {
@@ -2796,15 +2718,6 @@ return true;}
     if (message.type === 'task_view_query') {
       this.setSelectedConversation(id);
       this.emitTaskView(id, true);
-
-      return true;
-    }
-
-    if (message.type === 'task_receipt_query') {
-      const receipt = this.taskQueue.list(id).find(j=>j.request.requestId===message.requestId)?.receipt??this.dispatcher.get(id,message.requestId)??this.dispatcher.store.list(id).find(r=>r.requestId===message.requestId);
-
-      if (receipt) this.emitReceipt(receipt);
-      else {const result=this.voicePlans.get(id,message.requestId);this.emit({type:'agent_event',conversationId:id,event:{kind:'notice',message:result?'这份语音计划的结果见逐步记录；不会自动重做。':'未找到这条请求的结果，请不要自动重发。',...(result?.plan?.steps.length?{plan:result.plan}:{})}});}
 
       return true;
     }
@@ -3338,7 +3251,6 @@ return;
     this.taskPages.clear();
     this.taskNames.clear();
     this.voiceConfirmations.clear();
-    this.controlConfirmations.clear();
     this.controlVersions.clear();
     this.pendingHandoffs.clear();
     this.makeupRuns.clear();

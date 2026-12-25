@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { DemonstratedStep, WebDemonstration } from "../../shared/demonstrated-skill.js";
@@ -95,19 +96,8 @@ function createSkillTrialHarness() {
         available: true,
         isStreaming: () => false,
         isHeld: () => false,
+        ...idleSession,
         executionEpoch: () => 1,
-        setThinking: () => {},
-        emitThinkingLevel: () => {},
-        bindTaskResults: () => {},
-        bindDeliveryRun: () => {},
-        bindVoiceTurnGate: () => {},
-        bindConversationContext: () => {},
-        bindVisitedUrls: () => {},
-        readPersistedTaskResults: () => null,
-        persistTaskResults: () => {},
-        persistAcceptedTask: () => {},
-        flushPersistence: async () => {},
-        waitForStop: async () => {},
         abort: () => {},
         settleAnswerGate: () => {},
         learnWebDemonstration: (demo: WebDemonstration, options?: { preserveSteps: true }) => learnDemonstration(approvingHost, FAKE_MODEL, demo, options),

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
 import type { TaskRecord } from "../../shared/task-record.js";
@@ -36,14 +37,7 @@ function createHarnessStorage() {
           available: true,
           isStreaming: () => false,
           isHeld: () => held,
-          executionEpoch: () => 0,
-          setThinking: () => {},
-          emitThinkingLevel: () => {},
-          bindTaskResults: () => {},
-          bindDeliveryRun: () => {},
-          bindVoiceTurnGate: () => {},
-          bindConversationContext: () => {},
-          bindVisitedUrls: () => {},
+          ...idleSession,
           readPersistedTaskResults: () => structuredClone(persistedSnapshot),
           persistTaskResults: (s: TaskProgressSnapshot) => { persistedSnapshot = structuredClone(s); },
           persistAcceptedTask: (s: TaskProgressSnapshot) => { persistedSnapshot = structuredClone(s); },
@@ -282,7 +276,7 @@ test("TaskProgress.abort 后拒绝迟到结果改写任务项状态", () => {
   assert.equal(progress.snapshot().results?.[0]?.status, "unknown");
 
   progress.abort();
-  assert.equal(progress.handleLateResult("tc-1", true), false);
+  progress.observe({ type: "agent_event", event: { kind: "tool_late_result", toolCallId: "tc-1", name: "click", ok: true, executionFact: "executed" } });
   assert.equal(progress.snapshot().results?.[0]?.status, "unknown");
 });
 

@@ -61,8 +61,6 @@ function idleSpeech(snapshot: TaskProgressSnapshot, view: ReturnType<typeof proj
 
   if (remaining.length) {
     const names = remaining.slice(0, 3).map(item => item.description.slice(0, 120)).join('、');
-    const unknown=remaining.filter(item=>item.status==='unknown');
-
     if (unknown.length) {
       const actions=unknown.slice(0,3).map(item=>item.description.slice(0,120)).join('、');
       const pending=remaining.filter(item=>item.status!=='unknown').slice(0,3).map(item=>item.description.slice(0,120)).join('、');

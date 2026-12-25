@@ -1,17 +1,4 @@
-import type {Attachment, PageContext} from '../../shared/protocol.js';
 import {normalizeSpeech} from './voice-receipt.js';
-
-export interface ControlConfirmSnapshot {
-  voiceId: string;
-  turn: number;
-  expiresAt: number;
-  action: 'steer' | 'abort';
-  text: string;
-  expectedRunId: string | null;
-  expectedControlVersion: number;
-  context?: PageContext;
-  attachments?: Attachment[];
-}
 
 const AFFIRMATIVE = /^(?:(?:对的|是的|好的|可以|没错|就这个|就这样|确认|继续|照做|没问题|对|是|嗯|好|行)[吧啊呀啦嘛哦呗嘞]?)+$/;
 

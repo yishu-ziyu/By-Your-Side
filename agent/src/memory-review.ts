@@ -1,3 +1,5 @@
+import { isRecord } from "../../shared/record.js";
+
 export const REVIEW_ASPECTS = ["visual", "shorter", "longer", "simpler", "guided", "examples", "tone", "language", "proactive", "other"] as const;
 
 export type ReviewAspect = (typeof REVIEW_ASPECTS)[number];
@@ -34,9 +36,7 @@ Reply with ONE JSON object only:
 - rule: when feedback is not none, ONE short sentence in the user's language (Chinese if the user writes Chinese), spoken by the assistant in the first person as a promise for next time, about the general way of communicating, e.g. "以后回答对比类问题时，我先给结论再列依据", "以后我少用术语，用日常的话讲", "以后遇到要填的信息，我先从页面里找，找不到再问你". Never include this conversation's topic, names, numbers or page content. At most 80 characters. "" when none.
 - evidence: an exact contiguous substring copied from userMessage; "" when none.`;
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isAspect = (value: unknown): value is ReviewAspect => (REVIEW_ASPECTS as readonly unknown[]).includes(value);
+export const isAspect = (value: unknown): value is ReviewAspect => (REVIEW_ASPECTS as readonly unknown[]).includes(value);
 
 const NONE: TurnReview = { feedback: "none", aspect: null, lasting: false, rule: "", evidence: "" };
 
@@ -60,8 +60,4 @@ export function parseTurnReview(raw: string, userMessage: string): TurnReview {
   if (!evidence || !userMessage.includes(evidence) || !rule) return NONE;
 
   return { feedback, aspect, lasting: value.lasting === true, rule, evidence };
-}
-
-export function turnReviewInput(input: TurnReviewInput): string {
-  return JSON.stringify(input);
 }

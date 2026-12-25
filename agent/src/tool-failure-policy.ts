@@ -1,15 +1,10 @@
 import type {ExtensionFactory, ToolResultEvent} from '@earendil-works/pi-coding-agent';
+import { canonicalValue } from './canonical-value.js';
 
 interface RepeatedToolFailure {toolName:string;error:string;attempts:number}
 
 function operationKey(event:Pick<ToolResultEvent,'toolName'|'input'>):string {
-  return `${event.toolName}\u0000${stableJson(event.input)}`;
-}
-
-function stableJson(value:unknown):string {
-  if(Array.isArray(value))return `[${value.map(stableJson).join(',')}]`;
-  if(value&&typeof value==='object')return `{${Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([key,item])=>`${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`;
-  return JSON.stringify(value)??'null';
+  return `${event.toolName}\u0000${canonicalValue(event.input)}`;
 }
 
 function requiresChangedInput(details:unknown):boolean {

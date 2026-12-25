@@ -20,8 +20,6 @@ import {
   type VoiceConversationContext,
 } from "../../shared/voice.js";
 
-export const deliveryMetrics = { composeCalls: 0, composeMs: [] as number[], toolCalls: 0, toolRejected: 0 };
-
 export const toolDeliveryId = (id: string) => `delivery-${createHash('sha256').update(id).digest('hex').slice(0,32)}`;
 
 const RECORD_KINDS = ["ack", "finding", "reply"] as const;
@@ -54,10 +52,6 @@ export function projectDeliveryFacts(host: DeliveryFactInput, next: TaskNextStep
   const {pendingAnswers:_,...facts}=host;
 
   return { ...facts, outcome };
-}
-
-export function isLeadDeliveryHost(conversationId?: string): boolean {
-  return typeof conversationId === "string" && conversationId.length > 0;
 }
 
 export function createUserDelivery(input: {
@@ -131,8 +125,6 @@ export type SendUserMessageOptions = {
   getSources?: () => readonly UserDeliverySourceRef[] | null;
   getTabId?: () => number | undefined;
 };
-
-export type PageChangeTally = { attempts: number; changes: number };
 
 type DeliveredMessage = { delivery: UserDelivery; outcome: "complete" | "partial" };
 
@@ -215,23 +207,16 @@ export function createSendUserMessageTool(opts: SendUserMessageOptions): ToolDef
       reply_to: Type.Optional(Type.String({ description: "Optional user utterance or previous delivery id this answers" })),
     }),
     execute: async (_id, params) => {
-      deliveryMetrics.toolCalls += 1;
+      const { delivery, outcome } = deliverUserMessage(opts, { id: toolDeliveryId(_id), kind: params.kind, content: String(params.content ?? ""), outcome: params.outcome,
+        replyTo: params.reply_to == null ? undefined : String(params.reply_to), unfinished: params.unfinished });
 
-      try {
-        const { delivery, outcome } = deliverUserMessage(opts, { id: toolDeliveryId(_id), kind: params.kind, content: String(params.content ?? ""), outcome: params.outcome,
-          replyTo: params.reply_to == null ? undefined : String(params.reply_to), unfinished: params.unfinished });
+      const next = params.kind === "finding" ? opts.getNextStep?.() : undefined;
 
-        const next = params.kind === "finding" ? opts.getNextStep?.() : undefined;
-
-        return {
-          content: [{ type: "text" as const, text: `delivered:${delivery.id}` }],
-          details: next ? { id: delivery.id, outcome: delivery.facts?.outcome ?? outcome, nextAction: next.action, resultIds: next.resultIds } : { id: delivery.id },
-          terminate: params.kind === "finding" && (next ? next.delivery !== "none" : !opts.hasUnfinishedWork?.()),
-        };
-      } catch (error) {
-        deliveryMetrics.toolRejected += 1;
-        throw error;
-      }
+      return {
+        content: [{ type: "text" as const, text: `delivered:${delivery.id}` }],
+        details: next ? { id: delivery.id, outcome: delivery.facts?.outcome ?? outcome, nextAction: next.action, resultIds: next.resultIds } : { id: delivery.id },
+        terminate: params.kind === "finding" && (next ? next.delivery !== "none" : !opts.hasUnfinishedWork?.()),
+      };
     },
   });
 }

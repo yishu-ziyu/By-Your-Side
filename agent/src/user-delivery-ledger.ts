@@ -3,7 +3,6 @@ import { isUserDelivery, type UserDelivery } from "../../shared/voice.js";
 export class UserDeliveryLedger {
   private runId: string | null = null;
   private readonly deliveries = new Map<string, UserDelivery>();
-  private readonly order: string[] = [];
   private sawFinding = false;
 
   constructor(private readonly conversationId: string) {}
@@ -11,7 +10,6 @@ export class UserDeliveryLedger {
   beginRun(runId: string | null): void {
     this.runId = runId;
     this.deliveries.clear();
-    this.order.length = 0;
     this.sawFinding = false;
   }
 
@@ -24,7 +22,6 @@ export class UserDeliveryLedger {
 
     if (this.deliveries.has(delivery.id)) return false;
     this.deliveries.set(delivery.id, { ...delivery });
-    this.order.push(delivery.id);
 
     if (delivery.kind === "finding") this.sawFinding = true;
 
@@ -32,15 +29,10 @@ export class UserDeliveryLedger {
   }
 
   latest(): UserDelivery | null {
-    for (let i = this.order.length - 1; i >= 0; i--) {
-      const d = this.deliveries.get(this.order[i]!)!;
+    const newest = [...this.deliveries.values()].reverse();
+    const latest = newest.find(delivery => delivery.kind !== "ack") ?? newest[0];
 
-      if (d.kind !== "ack") return { ...d };
-    }
-
-    const last = this.order.at(-1);
-
-    return last ? { ...this.deliveries.get(last)! } : null;
+    return latest ? { ...latest } : null;
   }
 
   hasFinding(): boolean {

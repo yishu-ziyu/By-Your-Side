@@ -95,7 +95,7 @@ test("a voice call with a saved preview choice asks for the released model and a
     receive(JSON.stringify({ type: "session.created", session: { model: RELEASED } }));
     receive(JSON.stringify({ type: "session.updated", session: provider.find((event) => event.type === "session.update")?.session }));
     assert.deepEqual(events.filter((event) => event.type === "ready" || event.type === "error"), [{ type: "ready", model: RELEASED }]);
-  } finally { connection.handle({ type: "stop" }); }
+  } finally { connection.close(); }
 }));
 
 test("the voice service is busy while connecting: the retry survives the first connection closing", () => offline(() => {
@@ -120,7 +120,7 @@ test("the voice service is busy while connecting: the retry survives the first c
     say(second, { type: "session.created", session: { model: RELEASED } });
     say(second, { type: "session.updated", session: second.sent.find((event) => event.type === "session.update")?.session });
     assert.deepEqual(events.filter((event) => ["ready", "error", "closed"].includes(String(event.type))), [{ type: "ready", model: RELEASED }]);
-  } finally { connection.handle({ type: "stop" }); }
+  } finally { connection.close(); }
 }));
 
 test("holding the key to talk asks for the released model on the same channel", () => {

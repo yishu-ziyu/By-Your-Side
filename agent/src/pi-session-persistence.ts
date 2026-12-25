@@ -2,6 +2,10 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { SessionLogEntry, SessionLogPort } from './session-log.js';
 import type { SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent';
 
+function customEntries(branch: readonly SessionLogEntry[]): SessionEntry[] {
+  return branch.flatMap(entry => entry.type === 'custom' ? [{ type:'custom' as const, id:entry.id, parentId:entry.parentId, timestamp:new Date(entry.timestamp).toISOString(), customType:entry.customType ?? '', data:entry.data }] : []);
+}
+
 export class PiSessionPersistence {
   private entries: SessionEntry[] = [];
   private tail: Promise<void> = Promise.resolve();
@@ -10,7 +14,7 @@ export class PiSessionPersistence {
   static async open(native: SessionLogPort): Promise<{ persistence: PiSessionPersistence; messages: AgentMessage[] }> {
     const persistence = new PiSessionPersistence(native);
     const branch = await native.findEntriesOnBranch({order:'oldestFirst'});
-    persistence.entries = branch.flatMap(entry => entry.type === 'custom' ? [{ type:'custom' as const, id:entry.id, parentId:entry.parentId, timestamp:new Date(entry.timestamp).toISOString(), customType:entry.customType ?? '', data:entry.data }] : []);
+    persistence.entries = customEntries(branch);
 
     return {persistence, messages:branchMessages(branch)};
   }
@@ -37,12 +41,9 @@ export class PiSessionPersistence {
     const durable: AgentMessage[] = JSON.parse(JSON.stringify(messages));
 
     return this.enqueue(async () => {
-      if (!this.native.replaceMessages) throw new Error('会话记录不支持替换消息');
       await this.native.replaceMessages(durable);
       const branch = await this.native.findEntriesOnBranch({ order: 'oldestFirst' });
-      this.entries = branch.flatMap(entry => entry.type === 'custom'
-        ? [{ type: 'custom' as const, id: entry.id, parentId: entry.parentId, timestamp: new Date(entry.timestamp).toISOString(), customType: entry.customType ?? '', data: entry.data }]
-        : []);
+      this.entries = customEntries(branch);
     });
   }
   async flush(): Promise<void> {

@@ -30,8 +30,6 @@ export interface AgentLoopOptions {
   effort?: (model: Model<Api>) => ModelThinkingLevel;
 }
 
-const MODEL_FIRST_EVENT_TIMEOUT_MS = MODEL_FIRST_EVENT_MS;
-
 const RUNAWAY_TOOL_ARGS_BLANKS = 512;
 
 export function streamThrough(models: ModelPort, observe: (context: Parameters<StreamFn>[1]) => void, observeResponse: ((status: number) => void) | undefined, effort: ((model: Model<Api>) => ModelThinkingLevel) | undefined, firstEventTimeoutMs: number | undefined, onCut: (cut: () => boolean, live: boolean) => void, onHedge: ((record: ModelHedgeRecord) => void) | undefined): StreamFn {
@@ -50,7 +48,7 @@ export function streamThrough(models: ModelPort, observe: (context: Parameters<S
       await options?.onResponse?.(response, responseModel);
     };
 
-    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_TIMEOUT_MS, hedgeDelay(model), (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge);
+    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, hedgeDelay(model), (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge);
   }) as StreamFn;
 }
 
@@ -120,14 +118,16 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     }
   };
 
+  const emptyMessage = (): AssistantMessage => ({
+    role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "stop", timestamp: Date.now(),
+  });
+
   const fail = (errorMessage: string) => {
     if (phase !== "open") return;
     phase = "closing";
-    out.push({ type: "error", reason: "error", error: {
-      role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      stopReason: "error", errorMessage, timestamp: Date.now(),
-    } });
+    out.push({ type: "error", reason: "error", error: { ...emptyMessage(), stopReason: "error", errorMessage } });
     cancel();
     finish();
   };
@@ -205,11 +205,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     if (phase !== "open" || partial?.content.some(part => part.type === "toolCall")) return false;
     const written = !!partial?.content.some(part => part.type === "text" && part.text.trim());
     phase = "closing";
-    const message: AssistantMessage = written ? { ...structuredClone(partial!), stopReason: "stop" } : {
-      role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
-      usage: partial ? structuredClone(partial.usage) : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      stopReason: "stop", timestamp: Date.now(),
-    };
+    const message: AssistantMessage = written ? { ...structuredClone(partial!), stopReason: "stop" } : { ...emptyMessage(), ...(partial ? { usage: structuredClone(partial.usage) } : {}) };
     out.push({ type: "done", reason: "stop", message });
     cancel();
     finish();

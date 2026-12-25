@@ -24,7 +24,7 @@ export type RealtimeVoiceDependencies = {
   getDeliverySnapshot?: (stream: UserDeliveryStream) => TaskProgressSnapshot | null;
   getTargets?: () => VoiceTarget[];
   emit: (event: VoiceEvent) => void;
-  route?: (text: string, startedAt: number | null, stillCurrent: () => boolean, context: VoiceRouteContext) => Promise<VoiceRouteResult>;
+  route?: (text: string, stillCurrent: () => boolean, context: VoiceRouteContext) => Promise<VoiceRouteResult>;
   connect?: (key: string) => WebSocket;
   onPlayback?: (deliveryId: string, status: "speaking" | "played") => void;
   browserTool?: ExecuteRealtimeBrowserTool;
@@ -52,7 +52,6 @@ export class RealtimeVoiceSession {
   private turn = 1;
   private input: Input = { turn: 1, snapshot: null, context: { phase: 'pending' } };
   private readonly inputHistory = new Map<number, Input>();
-  private mutedEmit = false;
   private seq = 0;
   private readonly responses = new Map<string, string>();
   private readonly spoken = new Set<string>();
@@ -69,10 +68,9 @@ export class RealtimeVoiceSession {
     this.emit({ kind: 'state', state: 'connecting', detail: '正在连接语音服务' });
     const create = this.deps.createConnection ?? (o => new RealtimeVoiceConnection(o));
     this.connection = create({
-      key, model: this.deps.model, connect: this.deps.connect, diagnostic: this.deps.diagnosticMode,
+      key, model: this.deps.model, connect: this.deps.connect!, diagnostic: this.deps.diagnosticMode,
       send: e => this.receive(e),
       log: e => this.deps.diagnostic?.(String(e.type), { detail: JSON.stringify(e) }),
-      voiceId: this.deps.voiceId,
       voice: this.deps.voice,
       persona: this.deps.persona,
       holdForTranscript: () => !!this.deps.dispatchTask && this.controllable(),
@@ -104,7 +102,7 @@ export class RealtimeVoiceSession {
 
           const snapshot = origin.snapshot;
           const routeStart = Date.now();
-          const result = await this.deps.route(text, snapshot?.startedAt ?? null, () => !this.closed, {
+          const result = await this.deps.route(text, () => !this.closed, {
             requestId: randomUUID(), runId: snapshot?.runId ?? null, controlVersion: snapshot?.controlVersion,
             voiceId: this.deps.voiceId ?? 'realtime3', turn: origin.turn, input: origin.input, targets: this.deps.getTargets?.(),
           });
@@ -179,7 +177,7 @@ export class RealtimeVoiceSession {
     if (!current() || !this.deps.route) throw new Error('语音任务分流不可用，未执行。');
     const snapshot = origin.snapshot;
     const routeStart = Date.now();
-    const result = await this.deps.route(text, snapshot?.startedAt ?? null, current, {
+    const result = await this.deps.route(text, current, {
       nativeChat: true, requestId: randomUUID(), runId: snapshot?.runId ?? null,
       controlVersion: snapshot?.controlVersion, voiceId: this.deps.voiceId ?? 'realtime-plan',
       turn: origin.turn, input: origin.input, targets: origin.targets,
@@ -233,9 +231,7 @@ export class RealtimeVoiceSession {
       });
 
       try {
-        if (origin.context.phase === 'pending' && !this.closed && this.input === origin) {
-          await Promise.race([settled, timedOut]);
-        }
+        await Promise.race([settled, timedOut]);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
         cancelWait?.();
@@ -446,9 +442,7 @@ export class RealtimeVoiceSession {
     }
   }
   private emit(event: VoiceEvent): void {
-    if (!this.mutedEmit) {
-      this.deps.emit(event);
-    }
+    this.deps.emit(event);
   }
   notify(snapshot: TaskProgressSnapshot): boolean {
     const delivery = snapshot.conversationContext?.latestDelivery;
@@ -487,7 +481,6 @@ export class RealtimeVoiceSession {
 
     this.phase = 'closed';
     notifyVoiceContext(this.input);
-    this.mutedEmit = !emit;
     this.connection?.close();
 
     if (emit) {

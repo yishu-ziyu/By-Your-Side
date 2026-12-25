@@ -258,7 +258,7 @@ export interface LearnedOperationRuntime {
   tabId?: number;
   signal?: AbortSignal;
   onStep?(step: ProgramStep): void;
-  call(name: ToolName, params: JsonObject, stepId?: string, origin?: "readonly-poll"): Promise<unknown>;
+  call(name: ToolName, params: JsonObject, stepId?: string): Promise<unknown>;
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -296,13 +296,13 @@ export async function runLearnedOperation(
     let contentReads = 0;
 
     const pinnedTab = async (): Promise<{ id: number; url: string }> => {
-      const tab = boundTab(await runtime.call("list_tabs", {}, undefined, "readonly-poll"), tabId);
+      const tab = boundTab(await runtime.call("list_tabs", {}), tabId);
       if (!tab) throw new LearnedOperationError("unavailable", "原来的工作标签页已经关闭或换了，做法已停止。");
       assertSite(tab.url, operation.site);
 
       return tab;
     };
-    const guardedCall = async (name: ToolName, params: JsonObject, stepId?: string, origin?: "readonly-poll"): Promise<unknown> => {
+    const guardedCall = async (name: ToolName, params: JsonObject, stepId?: string): Promise<unknown> => {
       for (const key of ["target", "selector"]) {
         const value = params[key];
         if (typeof value === "string" && /^@\d+$/.test(value)) throw new LearnedOperationError("unavailable", "做法包含已经失效的快照编号；请改用持久定位。");
@@ -323,7 +323,7 @@ export async function runLearnedOperation(
         if (name === "navigate") assertSite(params.url, operation.site);
         sent = { ...clean, tabId, ...(name === "navigate" ? { inPlace: true } : {}) };
       }
-      const result = await runtime.call(name, sent, stepId, origin);
+      const result = await runtime.call(name, sent, stepId);
       if (isJsonObject(result)) {
         if (typeof result.workingTabId === "number" && result.workingTabId !== tabId) throw new LearnedOperationError("site_mismatch", "做法离开了原来的标签页，已停止。");
         if (typeof result.url === "string" && /^https?:/.test(result.url)) assertSite(result.url, operation.site);
@@ -333,7 +333,7 @@ export async function runLearnedOperation(
 
       return result;
     };
-    const call = (name: ToolName, params: JsonObject, stepId?: string, origin?: "readonly-poll"): Promise<unknown> => guardedCall(name, params, stepId, origin).catch((error: unknown) => {
+    const call = (name: ToolName, params: JsonObject, stepId?: string): Promise<unknown> => guardedCall(name, params, stepId).catch((error: unknown) => {
       if (error instanceof LearnedOperationError) refusal.first ??= error;
       throw error;
     });

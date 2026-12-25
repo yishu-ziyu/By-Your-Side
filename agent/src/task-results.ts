@@ -158,9 +158,7 @@ export class TaskResultBook {
     const binding = selectResultBinding(this.items, input.name, input.target, input.description);
 
     if (binding.kind === "exact" || binding.kind === "rebind") {
-      const item = this.items.find(candidate => candidate.id === binding.itemId);
-
-      if (!item) return null;
+      const item = this.items.find(candidate => candidate.id === binding.itemId)!;
 
       if (binding.kind === "rebind") item.target = input.target;
 
@@ -191,16 +189,11 @@ export class TaskResultBook {
     let item = this.items.find(candidate => (candidate.status === "pending" || candidate.status === "unknown") && candidate.evidence?.toolCallId === input.toolCallId && candidate.evidence.member === input.member && candidate.evidence.tool === input.name && candidate.evidence.runId === input.runId && candidate.evidence.target === input.target);
 
     if(!item&&write&&(input.failed||input.executionFact==='unknown')&&input.executionFact!=='not_executed'&&this.items.length<MAX_TASK_RESULTS){
-      const evidence: TaskResultEvidence = { toolCallId: input.toolCallId, tool: input.name, target: input.target, member: input.member, runId: input.runId };
-
-      if (input.effectful && !isWriteTool(input.name)) evidence.effectful = true;
-      item={id:this.nextAutoId(),description:deriveResultDescription(input.name,undefined,input.target),tool:input.name,target:input.target,status:'unknown',evidence};
+      item={id:this.nextAutoId(),description:deriveResultDescription(input.name,undefined,input.target),tool:input.name,target:input.target,status:'pending',evidence:null};
       this.items.push(item);
     }
 
     if (!item || !resultCanUseExecution(item.status === "unknown" ? {...item,status:"pending"} : item, input.name, input.target)) return;
-
-    if (item.evidence && (item.evidence.member !== input.member || item.evidence.runId !== input.runId || item.evidence.tool !== input.name)) return;
 
     if (!input.failed) {
       delete item.reason;
@@ -271,8 +264,6 @@ export function createTaskResultsTool(opts: {
         const intent = normalizeTaskResultRegistration(raw);
 
         if (!intent) throw new Error("结果登记无效：需要稳定编号、说明、现有执行工具和可选目标，不能把完成状态写进来。");
-
-        if (isResultMetaTool(intent.tool) || intent.tool === "record_task_results") throw new Error(`不能把 ${intent.tool} 登记为结果证据。`);
 
         if (opts.isToolActive && !opts.isToolActive(intent.tool)) throw new Error(`工具 ${intent.tool} 当前未启用，结果未登记。`);
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai';
-import { ContextFit, PAGE_OBSERVATION_MARK, RUN_CONTEXT_HEADER, earlierResultText, earlierResultContent } from './context-fit.js';
+import { ContextFit, PAGE_OBSERVATION_MARK, RUN_CONTEXT_HEADER, earlierResultContent } from './context-fit.js';
 import { receiveHarnessFlags } from '../../shared/harness-flags.js';
 import { createReadAttachmentTool } from './attached-files.js';
 
@@ -34,7 +34,7 @@ test('已结束运行收拢较早的页面数据和图片，保留最近两轮�
   assert.ok(JSON.stringify(view[0]).includes('原始目标1'));
   assert.ok(JSON.stringify(view[3]).includes('完成动作1'));
   assert.deepEqual(view.slice(5), messages.slice(5), '最近两轮及当前运行保持完整');
-  assert.equal(earlierResultText(messages, 'earlier:read-1'), `精确原文1${'页面内容'.repeat(1000)}`);
+  assert.deepEqual(earlierResultContent(messages, 'earlier:read-1'), [{ type: 'text', text: `精确原文1${'页面内容'.repeat(1000)}` }, image]);
   assert.equal(JSON.stringify(messages), before, '原始记录不得改变');
 });
 
@@ -168,7 +168,7 @@ test('抓取结果超过显示上限时，后面的内容能按名字取回', ()
   assert.ok(shown.length < 17_000);
   assert.match(shown, /earlier:f1/);
   assert.ok(!shown.includes('Z9'));
-  assert.ok(earlierResultText(messages, 'earlier:f1')?.includes('Z9'));
+  assert.ok(JSON.stringify(earlierResultContent(messages, 'earlier:f1')).includes('Z9'));
 });
 
 test('每个任务都抓了很长的网页时，按实际发出的长度决定归档，归档后的说明不自相矛盾', () => {

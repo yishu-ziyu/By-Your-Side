@@ -45,7 +45,7 @@ import type {VoiceEvent} from '../../shared/voice.js';
 test('改口中止旧规划不播服务故障，第二句仍正常回复',async t=>{
   const events:VoiceEvent[]=[];
   const session=new GptLiveSession({getSnapshot:()=>null,emit:e=>events.push(e),
-    route:async(text,_,current,ctx)=>{
+    route:async(text,current,ctx)=>{
       if(text==='改点第三个')return {kind:'action',ok:true,message:'已打开第三个'};
       assert.equal(text,'点第二个');
       assert.equal(current(),true);

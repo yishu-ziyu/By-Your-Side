@@ -38,7 +38,7 @@ interface ProgramOptions {
   code: string;
   input?: unknown;
   allowedMethods?: readonly string[];
-  call(name: ToolName, params: Record<string, unknown>, stepId?: string, origin?: "readonly-poll", deadline?: number): Promise<unknown>;
+  call(name: ToolName, params: Record<string, unknown>, stepId?: string, deadline?: number): Promise<unknown>;
   signal?: AbortSignal;
   id?: string;
   timeoutMs?: number;
@@ -54,42 +54,22 @@ const RPC_ALIASES: Record<string, string> = Object.fromEntries(TOOL_NAMES
   .filter(name => name.includes("_") && !NOT_IN_PROGRAMS.has(name))
   .map(name => [name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()), name]));
 
-const BROWSER_PROGRAM_HELPERS = [
-  { name: "siteMethod", summary: "siteMethod({id,query?,tabId?,language?,text?,source?}) 执行当前网站已收录的方法，返回来源和 observed/partial/unavailable/no_captions；只使用当前网站提供的方法编号", composed: "内置方法组合现有 RPC；每步保留权限、取消与目标核对" },
-  { name: "waitFor", summary: "等待唯一目标：state=visible|visible+enabled|attached|detached|hidden（统一 target：@ref / CSS / loc=role / loc=href / xpath= / text=）", composed: "read_element expect 轮询（只读）" },
-  { name: "waitForElement", summary: "waitFor 的语义别名", composed: "waitFor" },
-  { name: "check", summary: "check({text|selector,state=appears|disappears,timeoutMs=3000}) 等文字或目标出现/消失，不叫模型；返回 {ok,waitedMs,polls}，超时返回 ok:false 不抛错", composed: "read_element expect 轮询（只读）" },
-  { name: "assert", summary: "assert({ok,name,reason}) 条件不成立就停下整个程序，后面的动作一个都不执行；结果带停在第几步、名字、原因、已完成几步", composed: "宿主停止路径" },
-  { name: "sleep", summary: "有界等待毫秒，单次最多 10 秒（纯宿主，不伪造浏览器动作）。等页面长时间生成时循环 sleep 加读取：等待不占程序的 60 秒，累计可等 10 分钟；用户发来新消息时等待立刻结束", composed: "host timer" },
-  { name: "pageInfo", summary: "url/title/readyState/视口/滚动/工作页/未处理 JS dialog（身份一致才返回）", composed: "list_tabs + js + dialog_info" },
-  { name: "waitForLoad", summary: "等当前文档就绪：默认 domcontentloaded（内容可读可点）；要等图片等全部资源再传 state:'load'", composed: "js(document.readyState+timeOrigin)" },
-  { name: "waitForNetworkIdle", summary: "纳入范围的在途请求为 0 且持续静默；捕获不完整不冒充空闲（≠业务完成）", composed: "network 在途集合轮询" },
-  { name: "scrollToBottomUntil", summary: "滚动直到条件成立或到底", composed: "scroll + read_element / js 条件" },
-  { name: "armEvent", summary: "armEvent({type,timeoutMs?}) 触发前订阅 popup/download/filechooser；返回对象 {token,type,tabId,timeoutMs}，不是 token 字符串（串行队列不阻塞）", composed: "arm_event" },
-  { name: "waitEvent", summary: "waitEvent({token:arm.token,timeoutMs?}) 消费宿主事件；token 也可传 armEvent 返回的整个对象，仍由宿主核验。先 arm，再动作，再 wait。download.attachment.name 可交给 upload_file 上传原件", composed: "wait_event" },
-  { name: "disarmEvent", summary: "取消尚未消费的 arm", composed: "disarm_event" },
-  { name: "consumeEvents", summary: "读清本页缓冲事件", composed: "consume_events" },
-  { name: "saveFile", summary: "saveFile({filename,content,deliver?}) 把程序手上的文本存成本会话文件（与 artifacts 同一文件区；deliver 为真才有侧栏卡片），返回 {filename,chars,lines,overwritten,shown}，内容不回到上下文", composed: "宿主会话文件区" },
-  { name: "renderImage", summary: "renderImage({filename,content,width?,height?,scale?,deliver?}) 把离线 HTML+CSS 或 SVG 直接渲染成 .png 图片并存进本会话文件区（deliver 为真才有侧栏图片卡片），返回 {filename,width,height,bytes,overwritten,shown}，适合用模板函数加数据数组批量出图", composed: "宿主离屏图片渲染" },
-] as const;
+const BROWSER_PROGRAM_HELPERS = ["siteMethod", "waitFor", "waitForElement", "check", "assert", "sleep", "pageInfo", "waitForLoad", "waitForNetworkIdle",
+  "scrollToBottomUntil", "armEvent", "waitEvent", "disarmEvent", "consumeEvents", "saveFile", "renderImage"] as const;
 
 export function availableProgramHelpers(offer: { saveFile: boolean; renderImage?: boolean }) {
-  return BROWSER_PROGRAM_HELPERS.filter(h => (h.name !== "saveFile" || offer.saveFile) && (h.name !== "renderImage" || !!offer.renderImage));
+  return BROWSER_PROGRAM_HELPERS.filter(name => (name !== "saveFile" || offer.saveFile) && (name !== "renderImage" || !!offer.renderImage));
 }
 
 const HELPER_SNAKE_ALIASES: Record<string, string> = Object.fromEntries(BROWSER_PROGRAM_HELPERS
-  .map(h => [h.name.replace(/[A-Z]/g, c => `_${c.toLowerCase()}`), h.name] as const)
+  .map(name => [name.replace(/[A-Z]/g, c => `_${c.toLowerCase()}`), name] as const)
   .filter(([snake, name]) => snake !== name && !(TOOL_NAMES as readonly string[]).includes(snake)));
-
-function availableRpcAliases(): string[] {
-  return Object.keys(RPC_ALIASES);
-}
 
 function programMethods(offer: { saveFile: boolean; renderImage?: boolean }): string[] {
   return [
     ...TOOL_NAMES.filter(name => !NOT_IN_PROGRAMS.has(name)),
-    ...availableRpcAliases(),
-    ...availableProgramHelpers(offer).map(h => h.name),
+    ...Object.keys(RPC_ALIASES),
+    ...availableProgramHelpers(offer),
   ];
 }
 
@@ -509,7 +489,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   vm.runtime.setMaxStackSize(256 * 1024);
   const budget = new ProgramBudget(Date.now, Math.min(Math.max(options.timeoutMs ?? 60_000, 1), 120_000));
   const call = options.call;
-  options = { ...options, call: (name, params, stepId, origin) => call(name, params, stepId, origin, budget.deadline) };
+  options = { ...options, call: (name, params, stepId) => call(name, params, stepId, budget.deadline) };
   // WHY: finding a word with its surroundings in a 100 KB page takes the engine half a second; an endless loop must still not hold the agent for long.
   const CPU_MS = 1_000;
   let cpuDeadline = Date.now() + CPU_MS;
@@ -576,17 +556,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     return () => `${parentStepId}/n${++n}`;
   };
 
-  const errorCode = (text: string) => {
-    const match = /^(NOT_FOUND|NOT_READY|AMBIGUOUS|PERMISSION_DENIED|IDENTITY_CHANGED|INVALID_ARGUMENT|TRANSPORT_ERROR|CANCELLED|CAPTURE_INCOMPLETE|UNSUPPORTED_WAIT_STATE):/.exec(text);
-
-    return match?.[1] ?? null;
-  };
-
-  const isRetryableWait = (text: string) => {
-    const code = errorCode(text);
-
-    return code === "NOT_FOUND" || code === "NOT_READY";
-  };
+  const isRetryableWait = (text: string) => /^(?:NOT_FOUND|NOT_READY):/.test(text);
 
   async function waitFor(params: Record<string, unknown>, stepId: string) {
     const target = params.selector;
@@ -617,7 +587,6 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
           "read_element",
           { target, any: true, properties: ["visible"] },
           sub(),
-          "readonly-poll",
         )) as { check?: { matched?: boolean }; properties?: { visible?: boolean } };
 
         if (data.properties?.visible === true || data.check?.matched === true) return "yes";
@@ -628,9 +597,9 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         guard();
         const text = message(error);
 
-        if (errorCode(text) === "NOT_FOUND") return "missing";
+        if (text.startsWith("NOT_FOUND:")) return "missing";
 
-        if (errorCode(text) === "NOT_READY") return "pending";
+        if (text.startsWith("NOT_READY:")) return "pending";
         throw error;
       }
     };
@@ -641,7 +610,6 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
           "read_element",
           { target, any: true, properties: ["enabled"] },
           sub(),
-          "readonly-poll",
         )) as { check?: { matched?: boolean }; properties?: { enabled?: boolean } };
 
         return data.properties?.enabled === true || data.check?.matched === true;
@@ -655,16 +623,16 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     const probeAttached = async (): Promise<boolean | null> => {
       try {
-        await options.call("read_element", { target, any: true, properties: ["visible"] }, sub(), "readonly-poll");
+        await options.call("read_element", { target, any: true, properties: ["visible"] }, sub());
 
         return true;
       } catch (error) {
         guard();
         const text = message(error);
 
-        if (errorCode(text) === "NOT_FOUND") return false;
+        if (text.startsWith("NOT_FOUND:")) return false;
 
-        if (errorCode(text) === "NOT_READY") return null;
+        if (text.startsWith("NOT_READY:")) return null;
         throw error;
       }
     };
@@ -724,7 +692,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     const holds = async (): Promise<boolean> => {
       try {
-        const data = await options.call("read_element", readParams, sub(), "readonly-poll") as { check?: { matched?: boolean } };
+        const data = await options.call("read_element", readParams, sub()) as { check?: { matched?: boolean } };
 
         return data.check?.matched === true;
       } catch (error) {
@@ -762,9 +730,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   }
 
   async function pageInfo(_params: Record<string, unknown>, stepId: string): Promise<unknown> {
-    guard();
     const sub = nextSubId(stepId);
-    const tabs = await options.call("list_tabs", {}, sub(), "readonly-poll") as { tabs?: Array<{ id: number; title?: string; url?: string; working?: boolean }> };
+    const tabs = await options.call("list_tabs", {}, sub()) as { tabs?: Array<{ id: number; title?: string; url?: string; working?: boolean }> };
     const working = tabs.tabs?.find(t => t.working === true) ?? null;
 
     if (working?.id == null) throw new Error("IDENTITY_CHANGED: pageInfo 没有工作标签页");
@@ -772,10 +739,10 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     const info = await options.call("js", {
       tabId: working.id,
       code: HOST_PAGE_PROBES.pageInfo,
-    }, sub(), "readonly-poll") as { value?: unknown };
+    }, sub()) as { value?: unknown };
 
-    const dialogData = await options.call("dialog_info", { tabId: working.id }, sub(), "readonly-poll") as { dialog?: unknown };
-    const tabsAfter = await options.call("list_tabs", {}, sub(), "readonly-poll") as { tabs?: Array<{ id: number; title?: string; url?: string; working?: boolean }> };
+    const dialogData = await options.call("dialog_info", { tabId: working.id }, sub()) as { dialog?: unknown };
+    const tabsAfter = await options.call("list_tabs", {}, sub()) as { tabs?: Array<{ id: number; title?: string; url?: string; working?: boolean }> };
     const after = tabsAfter.tabs?.find(t => t.working === true) ?? null;
 
     if (after?.id !== working.id) throw new Error("IDENTITY_CHANGED: working tab changed during pageInfo");
@@ -822,11 +789,9 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     const readDoc = async () => {
       const jsParams = typeof params.tabId === "number" ? { code: HOST_PAGE_PROBES.documentState, tabId: params.tabId } : { code: HOST_PAGE_PROBES.documentState };
-      const data = await options.call("js", jsParams, sub(), "readonly-poll") as { value?: { readyState?: string; href?: string; timeOrigin?: number } | string };
+      const data = await options.call("js", jsParams, sub()) as { value?: { readyState?: string; href?: string; timeOrigin?: number } };
 
       const value = data.value;
-
-      if (typeof value === "string") return { readyState: value, href: "", timeOrigin: 0 };
 
       return {
         readyState: String(value?.readyState ?? ""),
@@ -847,11 +812,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
       if (committedOrigin === null) committedOrigin = last.timeOrigin;
 
-      if (last.readyState === "loading") {
-        sawLoading = true;
-        committedOrigin = last.timeOrigin;
-        stableReady = 0;
-      } else if (last.timeOrigin !== committedOrigin) {
+      if (last.readyState === "loading" || last.timeOrigin !== committedOrigin) {
         sawLoading = true;
         committedOrigin = last.timeOrigin;
         stableReady = 0;
@@ -861,7 +822,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         ? last.readyState === "complete"
         : last.readyState === "interactive" || last.readyState === "complete";
 
-      if (reached && last.timeOrigin === committedOrigin) {
+      if (reached) {
         stableReady += 1;
         const needStable = sawLoading ? 1 : 2;
 
@@ -895,7 +856,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     do {
       guard();
 
-      const data = await options.call("network", { types: "all", limit: 1 }, sub(), "readonly-poll") as {
+      const data = await options.call("network", { types: "all", limit: 1 }, sub()) as {
         total?: number;
         dropped?: number;
         inFlight?: number;
@@ -960,7 +921,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     const check = async (): Promise<boolean> => {
       if (selector) {
         try {
-          const data = await options.call("read_element", { target: selector, properties: ["visible"], expect: { property: "visible", equals: true } }, sub(), "readonly-poll") as { check?: { matched?: boolean } };
+          const data = await options.call("read_element", { target: selector, properties: ["visible"], expect: { property: "visible", equals: true } }, sub()) as { check?: { matched?: boolean } };
 
           return data.check?.matched === true;
         } catch (error) {
@@ -971,7 +932,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         }
       }
 
-      const data = await options.call("js", { code: `(() => { try { return !!(${condition}) } catch (e) { return false } })()` }, sub(), "readonly-poll") as { value?: unknown };
+      const data = await options.call("js", { code: `(() => { try { return !!(${condition}) } catch (e) { return false } })()` }, sub()) as { value?: unknown };
 
       return data.value === true;
     };
@@ -1102,7 +1063,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
         if (landed && (landed.readiness === "interactive" || landed.readiness === "complete")) {
           try {
-            const page = await options.call("snapshot", {}, nextSubId(id)(), "readonly-poll") as { text?: unknown };
+            const page = await options.call("snapshot", {}, nextSubId(id)()) as { text?: unknown };
 
             if (typeof page?.text === "string") value = withArrivalText(canonical, value, page.text);
           } catch {  }

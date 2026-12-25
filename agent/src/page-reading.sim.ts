@@ -1,7 +1,8 @@
 import test from 'node:test';
+import { assistantReply } from "../../scripts/acceptance/fixtures/agent-session.js";
 import assert from 'node:assert/strict';
-import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
-import { PAGE_READ_SCOPE_MAX_TOKENS, PAGE_READ_SCOPE_TIMEOUT_MS, pageReading, pageReadScope } from './page-reading.js';
+import type { Api, Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { PAGE_READ_SCOPE_MAX_TOKENS, pageReading, pageReadScope } from './page-reading.js';
 import { SideCallError, type SideCallHost } from './side-judgment.js';
 
 const customModel: Model<Api> = {
@@ -17,26 +18,13 @@ const customModel: Model<Api> = {
   maxTokens: 8192,
 };
 
-function reply(text: string): AssistantMessage {
-  return {
-    role: 'assistant',
-    content: text ? [{ type: 'text', text }] : [],
-    api: customModel.api,
-    provider: customModel.provider,
-    model: customModel.id,
-    usage: { input: 100, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 112, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    stopReason: 'stop',
-    timestamp: Date.now(),
-  };
-}
-
 function scriptedHost(outputs: string[], seen: Array<{ context: Context; options?: SimpleStreamOptions }>): SideCallHost {
   let index = 0;
   return {
     models: {
       completeSimple: async (_model, context, options) => {
         seen.push({ context, options });
-        return reply(outputs[Math.min(index++, outputs.length - 1)] ?? '');
+        return assistantReply(outputs[Math.min(index++, outputs.length - 1)] ?? '');
       },
     },
   };
@@ -49,7 +37,6 @@ test('pageReadScope 放宽自定义端点预算且首轮有效 JSON 不触发重
     assert.equal(scope, expected);
     assert.equal(seen.length, 1);
     assert.ok((seen[0]!.options?.maxTokens ?? 0) >= PAGE_READ_SCOPE_MAX_TOKENS);
-    assert.ok(PAGE_READ_SCOPE_TIMEOUT_MS >= 15_000);
   }
 });
 

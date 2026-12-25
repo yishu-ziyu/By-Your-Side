@@ -1,9 +1,10 @@
 import { operationOrigin } from "../../shared/learned-operations.js";
+import { isRecord } from "../../shared/record.js";
 import { experiencesIn, FIX_MAX, isExperienceText, PROBLEM_MAX, withExperiences, type SiteExperience } from "../../shared/site-experience.js";
 import { redactCredentialText } from "../../shared/untrusted.js";
 import type { DocumentPersistence } from "./document-persistence.js";
 import { looksSecret } from "./memory-decision.js";
-import { parseJsonReply, isJsonObject, sideJudgment, type SideCallHost } from "./side-judgment.js";
+import { parseJsonReply, sideJudgment, type SideCallHost } from "./side-judgment.js";
 import { typedValuesOf } from "./site-notes.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
@@ -84,7 +85,7 @@ export function enteredValues(name: string, params: Record<string, unknown>): st
 }
 
 export function copiedValues(name: string, result: unknown): string[] {
-  const source = name === "fill" && isJsonObject(result) && "source" in result && isJsonObject(result.source) ? result.source as { head?: unknown; tail?: unknown } : {};
+  const source = name === "fill" && isRecord(result) && "source" in result && isRecord(result.source) ? result.source as { head?: unknown; tail?: unknown } : {};
   const ends = [source.head, source.tail].filter(part => typeof part === "string");
 
   return [ends.join(""), ...ends].map(part => part.trim()).filter(Boolean);
@@ -104,17 +105,17 @@ const withoutQuery = (text: string) => text.replace(/((?:https?:\/\/|\/)[^\s"'?#
 
 function toolCalls(message: RunMessage): Array<{ name: string; args: Record<string, unknown> }> {
   return (Array.isArray(message.content) ? message.content : []).flatMap((part: unknown) => {
-    if (!isJsonObject(part)) return [];
+    if (!isRecord(part)) return [];
     const { type, name, arguments: args } = part as { type?: unknown; name?: unknown; arguments?: unknown };
 
-    return type === "toolCall" && typeof name === "string" && BROWSER_TOOLS.has(name) ? [{ name, args: isJsonObject(args) ? args as Record<string, unknown> : {} }] : [];
+    return type === "toolCall" && typeof name === "string" && BROWSER_TOOLS.has(name) ? [{ name, args: isRecord(args) ? args as Record<string, unknown> : {} }] : [];
   });
 }
 
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
 
-  return Array.isArray(content) ? content.map((part: unknown) => isJsonObject(part) && "text" in part && typeof part.text === "string" ? part.text : "").join("") : "";
+  return Array.isArray(content) ? content.map((part: unknown) => isRecord(part) && "text" in part && typeof part.text === "string" ? part.text : "").join("") : "";
 }
 
 function safeArgs(name: string, args: Record<string, unknown>, typed: readonly string[]): string {
@@ -123,7 +124,7 @@ function safeArgs(name: string, args: Record<string, unknown>, typed: readonly s
     if (typeof value === "string") return withoutQuery(mask(value, typed)).slice(0, key === "code" ? 800 : 300);
     if (Array.isArray(value)) return value.map(item => walk(item, key));
 
-    return isJsonObject(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)])) : value;
+    return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)])) : value;
   };
 
   return redactCredentialText(JSON.stringify(walk(Object.fromEntries(Object.entries(args).filter(([key]) => !(name === "fetch" && (key === "headers" || key === "body")))), "")));
@@ -168,7 +169,7 @@ export function acceptLesson(reply: object, typed: readonly string[], request: r
   const raw = "lesson" in reply ? reply.lesson : undefined;
 
   if (raw === null || raw === undefined) return { refused: "none" };
-  if (!isJsonObject(raw)) return { refused: "shape" };
+  if (!isRecord(raw)) return { refused: "shape" };
   const line = (value: unknown) => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   const { problem: rawProblem, fix: rawFix } = raw as { problem?: unknown; fix?: unknown };
   const problem = line(rawProblem), fix = line(rawFix);
@@ -194,6 +195,6 @@ export function findLesson(host: SideCallHost, model: Model<Api>, input: { site:
       known: input.known.map(({ problem, fix }) => ({ problem, fix })),
       rounds: digest.rounds, steps: digest.steps,
     }),
-    parse: text => acceptLesson(parseJsonReply(text, isJsonObject), digest.typed, input.request),
+    parse: text => acceptLesson(parseJsonReply(text, isRecord), digest.typed, input.request),
   });
 }

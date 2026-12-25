@@ -85,7 +85,7 @@ export async function decideMemory(complete: MemoryComplete, userMessage: string
   const raw = await complete(system, JSON.stringify({ userMessage, today, currentHostname, entries, recentTurns }), signal, "remember");
   let decision: unknown;
 
-  try { decision = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, "")); }
+  try { decision = JSON.parse(raw); }
   catch { throw new Error("记忆判断格式无效，尚未修改记忆"); }
 
   return validateMemoryDecision(decision, userMessage, entries);

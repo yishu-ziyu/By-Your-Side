@@ -6,7 +6,6 @@ import type { TaskHistoryStore } from "./task-history.js";
 import type { LearnedOperationStore } from "./learned-operations.js";
 import type { SiteNotesStore } from "./site-notes.js";
 import type { BrowserAgentSession } from "./session.js";
-import { TaskDispatcher } from "./task-dispatcher.js";
 import { VoiceService } from "./voice-service.js";
 import { readVoicePage } from "./voice-page-reader.js";
 import type { TaskRecordStore } from './task-record-store.js';
@@ -25,7 +24,6 @@ export interface HostCoreOptions {
   taskHistory?: TaskHistoryStore;
   learnedOperations?: LearnedOperationStore;
   siteNotes?: SiteNotesStore;
-  dispatcher?: TaskDispatcher;
   voiceKey: ConstructorParameters<typeof VoiceService>[2];
   voiceSession?: ConstructorParameters<typeof VoiceService>[3];
   observe?: (msg: ServerMessage) => void;
@@ -62,7 +60,6 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
     (msg) => { voice?.observe(msg); toClient(msg); },
     options.store,
     options.memoryStore,
-    options.dispatcher ?? new TaskDispatcher(),
   );
 
   conversations.taskHistory = options.taskHistory;
@@ -79,7 +76,7 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
     toClient,
     options.voiceKey,
     options.voiceSession,
-    (id, text, startedAt, stillCurrent, context) => conversations.routeVoiceInput(id, text, startedAt, stillCurrent, context),
+    (id, text, stillCurrent, context) => conversations.routeVoiceInput(id, text, stillCurrent, context),
     (event, fields) => { options.log(`[voice] ${event} ${JSON.stringify(fields)}`); options.voiceDiagnostic?.(event, fields); },
     () => conversations.voiceTargets(),
     (id, deliveryId, status) => conversations.markDeliveryPlayback(id, deliveryId, status),

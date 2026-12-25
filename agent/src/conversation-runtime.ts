@@ -1,7 +1,7 @@
 import type { SiteExperienceStore } from "./site-experience.js";
 import { toolStartForUi } from "../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../shared/user-facing.js";
-import { LEAD_SESSION_ID, isLeadSession, type ClientMessage, type FileAttachment, type ServerMessage, type TeamView, type TeamMemberHandback } from "../../shared/protocol.js";
+import { LEAD_SESSION_ID, isLeadSession, type AgentRunState, type ClientMessage, type FileAttachment, type ServerMessage, type TeamView, type TeamMemberHandback } from "../../shared/protocol.js";
 import { fromTeamMemberHandback, type ActiveMemberInput } from "../../shared/control.js";
 import { createTakeTabTool, TabControl } from "./tab-control.js";
 import { ToolRpc } from "./rpc.js";
@@ -29,7 +29,7 @@ export async function createConversationRuntime(
 
   const control = new TabControl(rpc);
   let toolSession: BrowserAgentSession | undefined;
-  let handToUser: ((ask: string, targets?: string[], choices?: string[]) => Promise<void>) | undefined;
+  let handToUser: ((ask: string, targets?: string[]) => Promise<void>) | undefined;
   let waitForCondition: ((input: ConditionRegistration) => Promise<unknown>) | undefined;
   const conditionTool = defineTool({
     name: 'wait_for_condition', label: '等待页面条件',
@@ -69,8 +69,7 @@ export async function createConversationRuntime(
       if (!ask) throw new Error("ask 不能为空：写清用户要在页面上做什么。");
 
       if (!handToUser) throw new Error("现在不能把页面交给用户。");
-      const choices = handoffChoices(ask, params.kind, params.options) ?? undefined;
-      await handToUser(ask, choices ? undefined : targets, choices);
+      await handToUser(ask, handoffChoices(ask, params.kind, params.options) ? undefined : targets);
 
       return { content: [{ type: "text" as const, text: "The page is now the user's. Stop here; you will get the page back after the user hands it back." }], details: { ask }, terminate: true };
     },
@@ -105,11 +104,19 @@ export async function createConversationRuntime(
     log("还没有可用的模型，这个会话暂时不能执行任务");
   }
 
+  const sendMemberStates = (team: TeamView, stateOf: (member: TeamView["members"][number]) => AgentRunState): void => {
+    for (const member of team.members) {
+      const message: Extract<ServerMessage, { type: "status" }> = { type: "status", state: stateOf(member) };
+
+      if (!isLeadSession(member.sessionId)) message.sessionId = member.sessionId;
+      sendCurrent(message);
+    }
+  };
+
   const handleSetModel = async (model: string): Promise<void> => {
     try {
       await session.setModel(model);
       const models = await session.availableModels();
-      log(`模型已切换：${session.modelName() ?? model}`);
       sendCurrent({ type: "model_info", model: session.modelName() ?? model, models });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -186,12 +193,7 @@ export async function createConversationRuntime(
         });
         sendCurrent({ type: "team_status", team });
 
-        for (const member of team.members) {
-          const message: Extract<ServerMessage, { type: "status" }> = { type: "status", state: "user" };
-
-          if (!isLeadSession(member.sessionId)) message.sessionId = member.sessionId;
-          sendCurrent(message);
-        }
+        sendMemberStates(team, () => "user");
 
         break;
       }
@@ -243,12 +245,7 @@ export async function createConversationRuntime(
 
           sendCurrent({ type: "team_status", team });
 
-          for (const member of team.members) {
-            const message: Extract<ServerMessage, { type: "status" }> = { type: "status", state: member.phase === "restored" ? "running" : member.phase === "aborted" ? "idle" : "user" };
-
-            if (!isLeadSession(member.sessionId)) message.sessionId = member.sessionId;
-            sendCurrent(message);
-          }
+          sendMemberStates(team, member => member.phase === "restored" ? "running" : member.phase === "aborted" ? "idle" : "user");
         };
 
         void control
@@ -264,10 +261,7 @@ export async function createConversationRuntime(
                 reason: "原会话当前不可用，控制权仍归你。",
                 team: result.team,
               });
-
-              return;
             }
-
           });
         break;
       }
@@ -297,7 +291,7 @@ export async function createConversationRuntime(
     }
   };
 
-  return { session, control, rpc, handleMessage, onWaitForCondition(fn: (input: ConditionRegistration) => Promise<unknown>) { waitForCondition = fn; }, onHandToUser(fn: (ask: string, targets?: string[], choices?: string[]) => Promise<void>) { handToUser = fn; }, dispose() { session.dispose(); } };
+  return { session, control, rpc, handleMessage, onWaitForCondition(fn: (input: ConditionRegistration) => Promise<unknown>) { waitForCondition = fn; }, onHandToUser(fn: (ask: string, targets?: string[]) => Promise<void>) { handToUser = fn; }, dispose() { session.dispose(); } };
 }
 
 function frozenMembersFromTakeover(msg: Extract<ClientMessage, { type: "takeover" }>): ActiveMemberInput[] {

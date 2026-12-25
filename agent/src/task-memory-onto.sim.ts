@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
@@ -35,19 +36,7 @@ function createManagerHarness(initial: ConversationSummary[] = []) {
         available: true,
         isStreaming: () => streaming.get(id) ?? false,
         isHeld: () => held.get(id) ?? false,
-        executionEpoch: () => 0,
-        setThinking: () => {},
-        emitThinkingLevel: () => {},
-        bindTaskResults: () => {},
-        bindDeliveryRun: () => {},
-        bindVoiceTurnGate: () => {},
-        bindConversationContext: () => {},
-        bindVisitedUrls: () => {},
-        readPersistedTaskResults: () => null,
-        persistTaskResults: () => {},
-        persistAcceptedTask: () => {},
-        flushPersistence: async () => {},
-        waitForStop: async () => {},
+        ...idleSession,
         abort: () => { streaming.set(id, false); held.set(id, false); },
         settleAnswerGate: () => {},
         classifyVoiceInput: async (text: string) => ({ steps: [{ action: "start", target: null, text }] }),
@@ -239,7 +228,7 @@ test("Track B-3a: TaskDispatcher 忙冲突写出 busyConflict:true，且语音�
     "新会话",
     async () => ({ status: "rejected", runId: null, busyConflict: true, message: "当前占着，稍后再试" }),
   );
-  const routeResult = await manager.routeVoiceInput("default", "打开第二个网站", null, () => true, {
+  const routeResult = await manager.routeVoiceInput("default", "打开第二个网站", () => true, {
     requestId: "vr-busy",
     voiceId: "v-1",
     turn: 1,

@@ -23,14 +23,6 @@ const tools = createBrowserTools(new ToolRpc()).filter(tool => names.has(tool.na
   return tool.name === 'press_key' ? {...base,parameters:{...base.parameters,properties:{...base.parameters.properties,target:Type.Optional(Type.String())}}} : base;
 });
 
-function providerParameters(value: unknown): Record<string, unknown> {
-  try {
-    return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
-  } catch {
-    return value as Record<string, unknown>;
-  }
-}
-
 function voiceDescription(tool: { name: string; description: string }): string {
   if (tool.name === 'tabs') return tool.description.replace(TABS_LIST_AT_START, '').replace(TABS_RESULT_IN_BACKGROUND, '');
 
@@ -43,6 +35,6 @@ export const REALTIME_BROWSER_TOOLS = tools.map(tool => ({
   function: {
     name: tool.name,
     description: [voiceDescription(tool), ...(tool.promptGuidelines ?? [])].join('\n'),
-    parameters: providerParameters(tool.parameters),
+    parameters: JSON.parse(JSON.stringify(tool.parameters)) as Record<string, unknown>,
   },
 }));

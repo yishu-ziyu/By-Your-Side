@@ -87,7 +87,6 @@ export async function translateWithMemory(
     isUsable: (block: TranslationBlock, texts: string[]) => boolean;
     translate: (blocks: TranslationBlock[]) => Promise<TranslationSegment[]>;
     onRemembered?: (blocks: number, waitedMs: number) => void;
-    now?: () => number;
   },
 ): Promise<TranslationSegment[]> {
   const unknownNow: TranslationBlock[] = [];
@@ -101,8 +100,7 @@ export async function translateWithMemory(
 
   if (!pendingKnown.length) return deps.translate(blocks);
 
-  const now = deps.now ?? Date.now;
-  const startedAt = now();
+  const startedAt = Date.now();
   const uncached = unknownNow.length ? deps.translate(unknownNow) : Promise.resolve<TranslationSegment[]>([]);
   let uncachedFailed = false;
   let uncachedError: unknown;
@@ -132,7 +130,7 @@ export async function translateWithMemory(
     }
   });
 
-  if (rememberedCount) deps.onRemembered?.(rememberedCount, now() - startedAt);
+  if (rememberedCount) deps.onRemembered?.(rememberedCount, Date.now() - startedAt);
   if (uncachedFailed) throw uncachedError;
 
   const fallback = fallbackMissing.length ? deps.translate(fallbackMissing) : Promise.resolve<TranslationSegment[]>([]);
@@ -203,7 +201,7 @@ const RESUME_GRACE_MS = 15_000;
 const MAX_SPLIT_DEPTH = 2;
 
 interface PageTranslationOptions {
-  concurrency?: number; idleMs?: number; maxMs?: number;
+  concurrency?: number;
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   settle?: (command: TranslationCommand) => Promise<void>;
@@ -312,10 +310,10 @@ export async function runPageTranslation(
 
   const arm = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => watchdog.abort(new Error('idle')), options.idleMs ?? PAGE_TRANSLATION_IDLE_MS);
+    idleTimer = setTimeout(() => watchdog.abort(new Error('idle')), PAGE_TRANSLATION_IDLE_MS);
   };
 
-  const hardTimer = setTimeout(() => watchdog.abort(new Error('limit')), options.maxMs ?? PAGE_TRANSLATION_MAX_MS);
+  const hardTimer = setTimeout(() => watchdog.abort(new Error('limit')), PAGE_TRANSLATION_MAX_MS);
   let settle: TranslationCommand | undefined;
   let resumable = false;
 
@@ -507,8 +505,6 @@ export async function runPageTranslation(
       resumable = true;
       throw reported(`翻译生成失败，${progress}。可继续翻译。${failure.error instanceof Error ? failure.error.message : ''}`, failure.error);
     }
-
-    if (stalledBatches >= 3) return {...latest, blocks: [], incompleteReason: 'page-changing'};
 
     return {...latest, blocks: [], incompleteReason: 'page-changing'};
   } finally {

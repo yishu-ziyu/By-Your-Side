@@ -6,27 +6,21 @@ import { runBrowserProgram } from "./browser-program.js";
 
 const SAMPLE_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-test("ArtifactStore.saveImage supports named .png with deliver control and keeps screenshot Date compatibility", () => {
+test("ArtifactStore.saveImage supports named .png with deliver control and names screenshots by time", () => {
   const events: AgentUiEvent[] = [];
   const store = createArtifactStore(event => events.push(event));
 
-  const shot = store.saveImage(SAMPLE_PNG_BASE64, new Date(2026, 11, 23, 21, 30, 0));
-  assert.equal(shot.filename, "截图-20261223-213000.png");
+  const shot = store.saveImage(SAMPLE_PNG_BASE64);
+  assert.match(shot.filename, /^截图-\d{8}-\d{6}\.png$/);
   assert.equal(store.isImage(shot.filename), true);
   assert.equal(events.length, 1);
 
-  const hidden = (store.saveImage as unknown as (b: string, o: { filename: string; deliver?: boolean }) => { filename: string; overwritten: boolean; shown: boolean })(
-    SAMPLE_PNG_BASE64,
-    { filename: "card-01.png", deliver: false },
-  );
+  const hidden = store.saveImage(SAMPLE_PNG_BASE64, { filename: "card-01.png", deliver: false });
   assert.deepEqual(hidden, { filename: "card-01.png", overwritten: false, shown: false });
   assert.equal(store.isImage("card-01.png"), true);
   assert.equal(events.length, 1);
 
-  const delivered = (store.saveImage as unknown as (b: string, o: { filename: string; deliver?: boolean }) => { filename: string; overwritten: boolean; shown: boolean })(
-    SAMPLE_PNG_BASE64,
-    { filename: "card-01.png", deliver: true },
-  );
+  const delivered = store.saveImage(SAMPLE_PNG_BASE64, { filename: "card-01.png", deliver: true });
   assert.deepEqual(delivered, { filename: "card-01.png", overwritten: true, shown: true });
   assert.equal(events.length, 2);
   assert.equal(events[1]?.kind, "artifact");
@@ -47,7 +41,6 @@ test("artifacts command=render rasterizes HTML/SVG or existing source file and g
   const seenRequests: Array<{ content: string; width?: number; height?: number; scale?: number }> = [];
 
   const tool = createArtifactsTool({
-    emit: event => events.push(event),
     store,
     renderImage: async (req: { content: string; width?: number; height?: number; scale?: number }) => {
       seenRequests.push(req);

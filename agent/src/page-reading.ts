@@ -1,7 +1,6 @@
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { redactCredentialText } from '../../shared/untrusted.js';
 import { parseJsonReply, sideJudgment, type SideCallHost } from './side-judgment.js';
-export { ANSWER_SOURCE_MAX_CHARS as WHOLE_SOURCE_MAX_CHARS } from '../../shared/answer-source.js';
 
 export type PageReadScope = 'whole' | 'local' | 'none';
 export interface PageReading { text: string; totalChars: number; url: string }

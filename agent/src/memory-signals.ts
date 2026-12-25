@@ -1,4 +1,5 @@
-import { REVIEW_ASPECTS, type ReviewAspect, type TurnReview } from "./memory-review.js";
+import { isRecord } from "../../shared/record.js";
+import { isAspect, type ReviewAspect, type TurnReview } from "./memory-review.js";
 
 interface StyleSignal {
   aspect: ReviewAspect;
@@ -29,10 +30,6 @@ const MAX_SIGNALS = 200;
 function emptyStyleState(): StyleState {
   return { signals: [], asked: {} };
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isAspect = (value: unknown): value is ReviewAspect => (REVIEW_ASPECTS as readonly unknown[]).includes(value);
 
 function isSignal(value: unknown): value is StyleSignal {
   return isRecord(value) && isAspect(value.aspect) && typeof value.feedback === "string" && typeof value.conversationId === "string"
