@@ -47,11 +47,11 @@ Connect straight from the extension's offscreen runtime to your own accounts and
 
 A typical task: asking the assistant to fill out a store reservation form while holding short of submission.
 
-![By Your Side filling three reservation fields in three seconds, offering a one-click field undo link, and stopping before form submission](./extension/assets/demo/fill-a-form.jpg)
+![By Your Side with three reservation fields filled in on the page, a one-click undo link in the side panel, and the form left unsubmitted](./extension/assets/demo/fill-a-form.jpg)
 
-What happens in this turn ([video clip](./extension/assets/demo/fill-a-form.webm)):
+What happens in this turn:
 1. **Task bound to page context**: You ask *"Fill out the reservation for 4 people, Wang Xiaoming, 13800000000, hold off on submitting"* while viewing the reservation page.
-2. **Verified execution receipt**: The agent fills all three inputs, reads back their values, and collapses the work into a single receipt (`3 fields filled · 3s`) with an expandable step trace.
+2. **Verified execution receipt**: The agent fills all three inputs, reads back their values, and collapses the work into a single receipt (`3 fields filled · 12s`) with an expandable step trace.
 3. **One-click undo before submit**: Because the form has not been sent to the server, the receipt exposes a live undo action to restore the three inputs to their prior values.
 4. **Clean handoff**: The agent stops before the submit button so you can inspect the page and submit yourself.
 

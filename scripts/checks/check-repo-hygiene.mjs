@@ -21,41 +21,41 @@ const REQUIRED_SANDBOX_CSP = [
   "base-uri 'none'",
 ];
 
+const blank = (text) => text.replace(/[^\n]/g, " ");
+// WHY: a slash starts a regular expression only where a value may start; after a name, a number or a closing bracket it divides.
+const REGEX_MAY_START = /(?:^|\b(?:if|while|for)\s*\([^()]*\)|[(,=:[!&|?{};+\-*%~^<>]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|await|yield))(?<!\+\+|--)\s*$/;
+const REGEX_LITERAL = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/y;
+
 function stripLiteralsAndBlockComments(source) {
   let out = "";
   let i = 0;
+  const templates = [];
+  const copyUntil = (end, blanked) => { out += blanked ? blank(source.slice(i, end)) : source.slice(i, end); i = end; };
+  const endOfText = (quote) => {
+    let at = i;
+    while (at < source.length && source[at] !== quote && !(quote === "`" && source.startsWith("${", at)) && (quote === "`" || source[at] !== "\n")) at += source[at] === "\\" ? 2 : 1;
+    return Math.min(at, source.length);
+  };
+  const text = (quote) => {
+    copyUntil(endOfText(quote), true);
+    if (source.startsWith("${", i) && quote === "`") { copyUntil(i + 2); templates.push(0); }
+    else if (source[i] === quote) copyUntil(i + 1);
+  };
   while (i < source.length) {
     const ch = source[i];
-    if (ch === "/" && source[i + 1] === "/") {
-      const nl = source.indexOf("\n", i);
-      const end = nl < 0 ? source.length : nl;
-      out += source.slice(i, end);
-      i = end;
-    } else if (ch === "/" && source[i + 1] === "*") {
-      const close = source.indexOf("*/", i + 2);
-      const end = close < 0 ? source.length : close + 2;
-      out += source.slice(i, end).replace(/[^\n]/g, " ");
-      i = end;
-    } else if (ch === '"' || ch === "'" || ch === "`") {
-      const q = ch;
-      out += q;
-      i++;
-      while (i < source.length && source[i] !== q) {
-        if (source[i] === "\\") {
-          out += "  ";
-          i += 2;
-        } else {
-          out += source[i] === "\n" ? "\n" : " ";
-          i++;
-        }
-      }
-      if (i < source.length) {
-        out += q;
-        i++;
-      }
-    } else {
-      out += ch;
-      i++;
+    const until = (mark, size) => { const at = source.indexOf(mark, i); return at < 0 ? source.length : at + size; };
+    if (source.startsWith("//", i)) copyUntil(until("\n", 0));
+    else if (source.startsWith("/*", i)) copyUntil(until("*/", 2), true);
+    else if (ch === '"' || ch === "'" || ch === "`") { copyUntil(i + 1); text(ch); }
+    else if (ch === "/" && REGEX_MAY_START.test(out.slice(-200))) {
+      REGEX_LITERAL.lastIndex = i;
+      const found = REGEX_LITERAL.exec(source);
+      copyUntil(i + (found?.[0].length ?? 1), !!found);
+    } else if (ch === "}" && templates.at(-1) === 0) { templates.pop(); copyUntil(i + 1); text("`"); }
+    else {
+      if (templates.length && ch === "{") templates[templates.length - 1] += 1;
+      if (templates.length && ch === "}") templates[templates.length - 1] -= 1;
+      copyUntil(i + 1);
     }
   }
   return out;

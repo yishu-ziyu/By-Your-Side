@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -12,11 +12,13 @@ const MAIN_OUT = join(MAIN, "out/acceptance/real-path");
 const LEDGER = join(MAIN_OUT, "runs.jsonl");
 const KEEP_DAYS = 7;
 const MAX_SAME_FAILURES = 2;
+const HASHED = ["scripts", "agent", "shared", "extension", "eval/harness", "package.json", "package-lock.json"];
+const NOT_CODE = new Set(["node_modules", "dist", "out"]);
 
 const script = process.argv[1] ? resolve(process.argv[1]) : "";
 const name = basename(script).replace(/\.mts$/, "");
 
-if (dirname(script) === CASES && !["harness", "run-all"].includes(name)) start();
+if (dirname(script) === CASES && !["harness", "run-all", "shard-run"].includes(name)) start();
 
 function mainCheckout() {
   try {
@@ -30,12 +32,24 @@ function git(args) {
   return execFileSync("git", args, { cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 }
 
+function contentsOf(paths) {
+  const hash = createHash("sha256");
+  const add = (path) => {
+    const info = statSync(path, { throwIfNoEntry: false });
+    if (info?.isDirectory()) for (const entry of readdirSync(path).sort()) { if (!NOT_CODE.has(entry)) add(join(path, entry)); }
+    else if (info?.isFile()) hash.update(relative(REPO, path)).update(readFileSync(path));
+  };
+  for (const path of paths) add(resolve(REPO, path));
+  return hash.digest("hex").slice(0, 8);
+}
+
 function codeState() {
   try {
-    const dirty = git(["diff", "HEAD"]) + git(["status", "--porcelain"]);
+    const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
+    const dirty = git(["diff", "HEAD"]) + git(["status", "--porcelain"]) + (untracked.length ? contentsOf(untracked) : "");
     return `${git(["rev-parse", "--short", "HEAD"]).trim()}${dirty ? `+${createHash("sha256").update(dirty).digest("hex").slice(0, 8)}` : ""}`;
   } catch {
-    return "unknown";
+    return `files-${contentsOf([...HASHED, ...(process.env.SIDEAGENT_ACCEPTANCE_DIST ? [process.env.SIDEAGENT_ACCEPTANCE_DIST] : [])])}`;
   }
 }
 

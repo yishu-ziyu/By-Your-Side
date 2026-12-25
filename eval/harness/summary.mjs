@@ -1,5 +1,12 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+export function summaryKeys(runDir) {
+  const file = join(runDir, "summary.csv");
+  if (!existsSync(file)) return [];
+
+  return [...readFileSync(file, "utf8").matchAll(/^(BYS-D?\d+),("(?:[^"]|"")*"|[^,\n]*),/gm)].map(([, task, model]) => `${task}|${model.replace(/^"|"$/g, "").replaceAll('""', '"')}`);
+}
 
 export function writeSummary(runDir, results) {
   const esc = (v) => {

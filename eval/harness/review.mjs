@@ -2,6 +2,7 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, extname, join, resolve, sep } from "node:path";
+import { specsOf } from "./judge.mjs";
 import { EVAL_DIR, TASKS_FILE } from "./paths.mjs";
 
 const args = process.argv.slice(2);
@@ -100,7 +101,7 @@ const relUrl = (...parts) => parts.map(encodeURIComponent).join("/");
 
 const localTime = (d) => new Date(d).toLocaleString("zh-CN", { hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 
-const configs = (meta.models ?? []).length ? meta.models.slice() : [];
+const configs = (meta.models ?? []).length ? specsOf(meta).slice() : [];
 
 const slugDirs = readdirSync(RUN, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "judge" && !d.name.startsWith("_")).map((d) => d.name);
 
@@ -111,7 +112,8 @@ for (const slug of slugDirs) {
     const tr = readJson(join(RUN, slug, f));
 
     if (!tr?.id) continue;
-    const model = tr.model ?? slug;
+    const side = meta.arms && /^.+?--r\d+(?=--)/.exec(slug)?.[0];
+    const model = side && tr.model ? `${side}--${tr.model}` : tr.model ?? slug;
 
     if (!configs.includes(model)) configs.push(model);
     const judge = readJson(join(RUN, "judge", slug, f));
@@ -122,6 +124,9 @@ for (const slug of slugDirs) {
 }
 
 const configLabel = (spec) => {
+  const side = meta.arms && /^(.+?)--r(\d+)--(.+)$/.exec(spec);
+
+  if (side) return `${side[1]} 第 ${side[2]} 轮 · ${configLabel(side[3])}`;
   const [main, fast] = spec.split("+");
   const name = (s) => s.slice(s.indexOf("/") + 1);
 
@@ -232,7 +237,7 @@ function summaryHtml() {
   }).join("");
 
   const n = results.length, notPass = results.filter((r) => r.verdict !== "pass").length;
-  const planned = (meta.tasks?.length ?? 0) * (meta.models?.length ?? 0);
+  const planned = (meta.tasks?.length ?? 0) * (meta.models?.length ? specsOf(meta).length : 0);
 
   return `<div class="topline"><span>本次评测 <b class="mono">${esc(RUN_ID)}</b></span><span>已跑完 ${n}${planned ? ` / 计划 ${planned}` : ""} 条</span><span>其中没判为做对的 ${notPass} 条</span>${meta.started_at ? `<span class="muted">开始于 ${esc(localTime(meta.started_at))}</span>` : ""}</div>
 <table class="rates">${head}${rows}</table>

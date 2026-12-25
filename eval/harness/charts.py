@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Charts for a run report: chartA.png (pass rate / median s / cost or tokens per pass), chartB.png (pass rate by category).
 usage: charts.py <runDir> [highlight model spec]   (default highlight: best pass rate). Font: BYS_CJK_FONT or the first CJK font found."""
-import json, os, sys
+import json, os, re, sys
 import matplotlib
 matplotlib.use('Agg')
 matplotlib.rcParams['text.parse_math'] = False
@@ -26,12 +26,17 @@ HL = sys.argv[2] if len(sys.argv) > 2 else order[0]
 n_common = len(R['head_to_head_task_ids'])
 priced = all(H[m]['cost_per_pass_usd'] is not None for m in order)
 
+def side(m):
+    s = re.match(r'(.+?)--r(\d+)--(.+)$', m) if m.count('--r') else None
+    return (f'{s[1]} 第 {s[2]} 轮 · ', s[3]) if s else ('', m)
 def nm(m):
+    head, m = side(m)
     main, _, fast = m.partition('+')
-    return main.split('/')[-1] + (f' + 快速 {fast.split("/")[-1]}' if fast and fast != main else '')
+    return head + main.split('/')[-1] + (f' + 快速 {fast.split("/")[-1]}' if fast and fast != main else '')
 def label(m):
-    main, _, fast = m.partition('+')
-    return main.split('/')[-1] + (f'\n快速 {fast.split("/")[-1]}' if fast and fast != main else '') + f'\n(n={H[m]["n"]})'
+    head, spec = side(m)
+    main, _, fast = spec.partition('+')
+    return head + main.split('/')[-1] + (f'\n快速 {fast.split("/")[-1]}' if fast and fast != main else '') + f'\n(n={H[m]["n"]})'
 col = lambda m: ACC if m == HL else GRAY
 
 def clean(ax):

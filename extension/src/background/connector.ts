@@ -164,7 +164,11 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
 
     const cancel = () => {
       const record = tasks.get(message.taskId);
-      if (record) deps.stop(record.conversationId);
+      if (record) { deps.stop(record.conversationId); return; }
+      const waiting = [...pending].find(([, request]) => request.taskId === message.taskId);
+      if (!waiting) return;
+      pending.delete(waiting[0]);
+      post({ type: "update", taskId: message.taskId, status: "cancelled", answer: "", ended: true });
     };
     if (isHydrated) cancel();
     else void hydrated.then(cancel);
