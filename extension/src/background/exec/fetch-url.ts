@@ -49,25 +49,15 @@ async function leadsHome(url: string, signal: AbortSignal): Promise<boolean> {
   return answers.includes(true);
 }
 
-// WHY: behind a real proxy a claim takes seconds to fail, and it would for every new site. Whether this network lets Chrome see addresses is kept until the browser closes and found out in the background; no read waits for it.
-const VIEW_KEY = "network_address_view";
-const RECHECK_MS = 10 * 60_000;
+const LOOK_AGAIN_MS = 10 * 60_000;
+let seesAddresses = false;
+let lookedAt = 0;
 
-type AddressView = { sees: "addresses" | "proxy"; at: number };
-
-const session = () => globalThis.chrome?.storage?.session;
-const readView = async () => (await session()?.get(VIEW_KEY).catch(() => undefined))?.[VIEW_KEY] as AddressView | undefined;
-const noteView = async (sees: AddressView["sees"]) => { await session()?.set({ [VIEW_KEY]: { sees, at: Date.now() } satisfies AddressView }).catch(() => {}); };
-
-let finding = false;
-
-// WHY: asked only about a site that has just been read, so a claim that is refused means the address is hidden, not that the site is down.
-async function findView(url: string, known?: AddressView): Promise<void> {
-  if (finding || known && Date.now() - known.at <= RECHECK_MS) return;
-  finding = true;
-  await inSpace(new URL("/", url).href, "public", { method: "HEAD", credentials: "omit", redirect: "manual", signal: AbortSignal.timeout(FETCH_READ_DEADLINE_MS) })
-    .then(() => noteView("addresses"), (error: unknown) => (error as Error)?.name === "TimeoutError" ? undefined : noteView("proxy"));
-  finding = false;
+// WHY: where Chrome can see addresses, claiming "public" on the request itself is the stricter check and costs nothing; behind a proxy it takes seconds to fail, so it is tried out here, on a site just read, while nobody waits. Only "can see" is ever remembered: if that is out of date the request fails and is checked again, while a remembered "cannot see" would leave the door open once the proxy is turned off.
+async function lookForAddresses(url: string): Promise<void> {
+  if (Date.now() - lookedAt < LOOK_AGAIN_MS) return;
+  lookedAt = Date.now();
+  seesAddresses = await inSpace(new URL("/", url).href, "public", { method: "HEAD", credentials: "omit", redirect: "manual", signal: AbortSignal.timeout(FETCH_READ_DEADLINE_MS) }).then(() => true, () => false);
 }
 
 function dispatchRawFetch(
@@ -126,15 +116,14 @@ export async function fetchUrl(
 
     for (;;) {
       let response: Response;
-      const reads = request.method === "GET", view = reads ? await readView() : undefined;
-      const claims = !reads || view?.sees === "addresses";
+      const reads = request.method === "GET", claims = !reads || seesAddresses;
+      const home = !claims && await leadsHome(request.url, controller.signal);
 
       const dispatchStart = performance.now();
       await opts?.beforeDispatch?.();
       opts?.beforeDispatch?.checkNow?.();
       dispatch += performance.now() - dispatchStart;
       if (controller.signal.aborted) throw Object.assign(new Error("fetch 已取消，操作未执行。"), { executionFact: "not_executed" });
-      const home = reads && !view && await leadsHome(request.url, controller.signal);
       try {
         if (home) throw new Error("指向本机或内网");
         const responseStart = performance.now();
@@ -145,7 +134,7 @@ export async function fetchUrl(
         if (claims) opts?.onDirectPublicSuccess?.(new URL(request.url).hostname);
         else {
           opts?.onUnverifiedRead?.(new URL(request.url).origin);
-          void findView(request.url, view);
+          void lookForAddresses(request.url);
         }
       } catch (error) {
         if (controller.signal.aborted) {
@@ -153,7 +142,11 @@ export async function fetchUrl(
           throw new Error(opts?.signal?.aborted ? "fetch 已取消，请求结果未知。" : `fetch 超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应），请求结果未知。`);
         }
 
-        if (view && !claims) { await session()?.remove(VIEW_KEY); continue; }
+        if (reads && claims) {
+          seesAddresses = false;
+          lookedAt = 0;
+        }
+
         const parsed = new URL(request.url);
         const approvedAlready = opts?.isUnverifiedNetworkApproved?.(parsed.origin, reads) === true;
         let asked = false;
@@ -195,10 +188,7 @@ export async function fetchUrl(
           responseTime += performance.now() - retryStart;
 
           if (asked) opts?.onUnverifiedNetworkApproved?.(parsed.origin);
-          else if (reads && !approvedAlready) {
-            opts?.onUnverifiedRead?.(parsed.origin);
-            await noteView("proxy");
-          }
+          else if (reads && !approvedAlready) opts?.onUnverifiedRead?.(parsed.origin);
         } catch (retryError) {
           if (controller.signal.aborted) throw new Error(opts?.signal?.aborted ? "fetch 已取消，请求结果未知。" : `fetch 超时（${FETCH_READ_DEADLINE_MS / 1000} 秒没有回应），请求结果未知。`);
           throw new Error(`fetch 请求失败（送达情况未知或网络错误）：${oneLine(retryError)}。不是页面结果，不要据此判断接口不存在。`);
