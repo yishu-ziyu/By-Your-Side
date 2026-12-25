@@ -60,10 +60,15 @@ function usableTables(nodes: HTMLElement[]): HTMLTableElement[] {
   return [...new Set(nodes.map((el) => el.closest("table")))].filter((el): el is HTMLTableElement => !!el?.tBodies[0] && shown(el));
 }
 
-function sortKey(cell: HTMLTableCellElement | undefined): { text: string; value: number } {
-  const text = cell?.innerText.trim() ?? "";
+const SCALE: Record<string, number> = { 千: 1e3, 万: 1e4, 亿: 1e8, K: 1e3, M: 1e6, G: 1e9, T: 1e12, B: 1e9 };
+const FILE_SIZE = /\d\s*[KMGT]i?B\b/i;
 
-  return { text, value: text ? parseFloat(text.replace(/[,，¥$€£\s]/g, "")) : NaN };
+export function sortKey(cell: HTMLTableCellElement | undefined, sizes: boolean): { text: string; value: number } {
+  const text = cell?.innerText.trim() ?? "";
+  const [, digits, unit = ""] = /^([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)([千万亿]+|[KMGTkmgt]i?[Bb]\b|km\b|[kKMB]\b)?/.exec(text.replace(/[,，¥$€£\s]/g, "")) ?? []; // WHY: hardcode-ok 数字单位换算，不是用户原句
+  const marks = sizes && unit === "B" ? "" : /^[a-z]/i.test(unit) ? unit[0]!.toUpperCase() : unit;
+
+  return { text, value: digits === undefined ? NaN : [...marks].reduce((value, mark) => value * SCALE[mark]!, Number(digits)) };
 }
 
 export class PageTransformLedger {
@@ -115,19 +120,19 @@ export class PageTransformLedger {
   private collapseElements(nodes: HTMLElement[], label = "展开已折叠内容"): number {
     for (const el of nodes) {
       const restoreStyle = keepAttribute(el, "style");
-      const prevDisplay = el.style.display;
+      const { display: prevDisplay } = el.style, prevPriority = el.style.getPropertyPriority("display");
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.setAttribute(TRANSFORM_UI_ATTR, "collapse");
       toggle.textContent = label;
       toggle.style.cssText = "display:inline-block;margin:4px 0;padding:4px 10px;border:1px solid rgba(15,23,42,.18);border-radius:6px;background:#fbf8f1;color:#1f2328;font:12px/1.4 sans-serif;cursor:pointer;";
       let collapsed = true;
-      el.style.display = "none";
+      el.style.setProperty("display", "none", "important");
       el.parentElement?.insertBefore(toggle, el);
 
       toggle.addEventListener("click", () => {
         collapsed = !collapsed;
-        el.style.display = collapsed ? "none" : prevDisplay;
+        el.style.setProperty("display", collapsed ? "none" : prevDisplay, collapsed ? "important" : prevPriority);
         toggle.textContent = collapsed ? label : "收起内容";
       });
 
@@ -208,9 +213,10 @@ export class PageTransformLedger {
         const restoreSort = keepAttribute(th, "aria-sort");
         th.style.cursor = "pointer";
         const onClick = () => {
+          const sizes = dataRows().some((row) => FILE_SIZE.test(row.cells[colIdx]?.innerText ?? ""));
           const sorted = dataRows().sort((a, b) => {
-            const ak = sortKey(a.cells[colIdx]);
-            const bk = sortKey(b.cells[colIdx]);
+            const ak = sortKey(a.cells[colIdx], sizes);
+            const bk = sortKey(b.cells[colIdx], sizes);
             const cmp = Number.isFinite(ak.value) && Number.isFinite(bk.value) && ak.value !== bk.value
               ? ak.value - bk.value
               : ak.text.localeCompare(bk.text, "zh", { numeric: true });
@@ -239,8 +245,9 @@ export class PageTransformLedger {
       this.enhanced.delete(table);
     };
 
-    restoreBtn.addEventListener("click", restoreThis);
-    this.records.push({ restore: restoreThis });
+    const record: UndoRecord = { restore: restoreThis };
+    restoreBtn.addEventListener("click", () => { restoreThis(); this.records.splice(this.records.indexOf(record), 1); });
+    this.records.push(record);
     return 1;
   }
 }

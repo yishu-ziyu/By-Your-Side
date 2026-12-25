@@ -37,7 +37,7 @@ export function describeTimeout(raw: string): TimeoutCopy | null {
   const text = raw.trim();
   if (!text) return null;
 
-  const waited = Number((/(?<!\d)(\d+(?:\.\d+)?)\s*(?:s|秒| ms|ms)\b/i.exec(text) ?? [])[1]);
+  const waited = Number((/(?<!\d)(\d+(?:\.\d+)?)\s*(?:(?:s|ms)\b|秒)/i.exec(text) ?? [])[1]);
   const ms = /ms\b/i.test(text) && Number.isFinite(waited) ? waited : Number.NaN;
   const sec = Number.isFinite(ms) ? SEC(ms) : Number.isFinite(waited) ? Math.max(1, Math.round(waited)) : 0;
 

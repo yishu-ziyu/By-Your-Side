@@ -5,7 +5,6 @@ import {
   parsePageNotesStore,
   pickBestQuoteMatch,
   removePersistedNote,
-  setPersistedNoteFolded,
   upsertPersistedNote,
   type PageNotesStore,
   type PersistedPageNote,
@@ -18,7 +17,6 @@ const sampleNote = (overrides: Partial<PersistedPageNote> = {}): PersistedPageNo
   suffix: "非常重要",
   question: "解释这段话",
   answer: "意思是把重点先说清楚。",
-  folded: true,
   updatedAt: 1000,
   ...overrides,
 });
@@ -33,16 +31,13 @@ describe("page notes persistence store and quote anchor matching", () => {
     assert.equal(normalizePageNoteUrl("not-a-url"), null);
   });
 
-  it("upserts, updates fold state, deletes, and prunes pages by LRU", () => {
+  it("upserts, updates, deletes, and prunes pages by LRU", () => {
     const key = normalizePageNoteUrl("https://example.com/doc")!;
     let store: PageNotesStore = {};
     store = upsertPersistedNote(store, key, sampleNote({ threadId: "t-1", updatedAt: 100 }));
     store = upsertPersistedNote(store, key, sampleNote({ threadId: "t-1", answer: "更新后的批注", updatedAt: 200 }));
     assert.equal(store[key]?.length, 1);
     assert.equal(store[key]?.[0]?.answer, "更新后的批注");
-
-    store = setPersistedNoteFolded(store, key, "t-1", false);
-    assert.equal(store[key]?.[0]?.folded, false);
 
     store = removePersistedNote(store, key, "t-1");
     assert.equal(store[key], undefined);
@@ -65,7 +60,6 @@ describe("page notes persistence store and quote anchor matching", () => {
     });
     assert.deepEqual(Object.keys(parsed), ["https://example.com/a"]);
     assert.equal(parsed["https://example.com/a"]?.length, 1);
-    assert.equal(parsed["https://example.com/a"]?.[0]?.folded, true);
   });
 
   it("disambiguates repeated quotes using surrounding prefix and suffix", () => {

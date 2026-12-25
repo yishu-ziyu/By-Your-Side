@@ -123,8 +123,8 @@ function stripIgnoredBlocks(html: string): string {
 
 function cleanInlineHtml(fragment: string): string {
   return fragment
-    .replace(/<br\b[^>]*\/?>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<\/?(?:br|p|div|ul|ol|li|dl|dt|dd|table|tr|td|th|blockquote|section|figure|figcaption|hr|del|ins|s|strike|sup)\b[^>]*>/gi, " ")
+    .replace(/<[^>]+>/g, "")
     .replace(/[ \t\r\n\u00A0]+/g, " ")
     .trim();
 }

@@ -48,7 +48,7 @@ iframe { flex: 1; width: 100%; border: 0; display: block; background: var(--fc-b
 
 export function installFloatCard(): void {
   let state: FloatCardState | null = null;
-  type Mounted = { phase: "mounted"; host: HTMLElement; card: HTMLElement; bubble: HTMLButtonElement };
+  type Mounted = { phase: "mounted"; host: HTMLElement; card: HTMLElement; bubble: HTMLButtonElement; untone: () => void };
   type Mount = { phase: "absent" } | { phase: "mounting" } | Mounted;
   let surface: Mount = { phase: "absent" };
   const yielding = new Set<string>();
@@ -79,7 +79,7 @@ export function installFloatCard(): void {
   };
 
   const teardown = () => {
-    if (surface.phase === "mounted") surface.host.remove();
+    if (surface.phase === "mounted") { surface.untone(); surface.host.remove(); }
     surface = { phase: "absent" };
   };
 
@@ -126,7 +126,7 @@ export function installFloatCard(): void {
 
     const host = document.createElement("div");
     host.setAttribute(OVERLAY_ATTR, OVERLAY_KIND_FLOAT_CARD);
-    syncColorTone(host);
+    const untone = syncColorTone(host);
     const root = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
     style.textContent = STYLES;
@@ -175,7 +175,7 @@ export function installFloatCard(): void {
     bubble.addEventListener("click", () => save({ collapsed: false }));
 
     root.append(style, card, bubble);
-    surface = { phase: "mounted", host, card, bubble };
+    surface = { phase: "mounted", host, card, bubble, untone };
     document.documentElement.append(host);
     frame.src = chrome.runtime.getURL(`sidepanel.html?float=1&conversation=${encodeURIComponent(state.conversation)}&window=${where.windowId}`);
   };

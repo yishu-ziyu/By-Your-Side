@@ -774,7 +774,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     if (only?.action === 'chat' && route?.pendingDelegation) return { kind: 'none', resumeReadOnly: 'chat' };
     if (prepared.replyText && only?.action === 'chat' && isFactFreeClosedUtterance(text)) {
       if (!stillCurrent()) return { kind: 'none', resumeReadOnly: 'chat' };
-      return this.deliverVoiceReply(id, prepared.replyText, before, stillCurrent, route?.turn);
+      return this.deliverVoiceReply(id, text, prepared.replyText, before, stillCurrent, route?.turn);
     }
     if (route?.resumeReadOnly === 'status') {
       const targetId = route.resumeTargetId ?? id, target = this.getTaskProgress(targetId);
@@ -1079,7 +1079,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
       this.emit(message);
     }
   }
-  private deliverVoiceReply(id:string,text:string,before:TaskProgressSnapshot,stillCurrent:()=>boolean,voiceTurn?:number):VoiceRouteResult{
+  private deliverVoiceReply(id:string,asked:string,text:string,before:TaskProgressSnapshot,stillCurrent:()=>boolean,voiceTurn?:number):VoiceRouteResult{
     const originRun=before.runId??null,originControl=this.controlVersions.get(id)??0;
     const streaming=this.beginDeliveryStream(id,'reply',before,stillCurrent,voiceTurn);
 
@@ -1087,7 +1087,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
 
 return {kind:'none',resumeReadOnly:'chat'};}
 
-    const delivery=this.publishDelivery(id,'reply',text,text,{runId:originRun,controlVersion:originControl},streaming.id);
+    const delivery=this.publishDelivery(id,'reply',text,asked,{runId:originRun,controlVersion:originControl},streaming.id);
 
     if(!delivery){streaming.cancel();
 

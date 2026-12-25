@@ -151,14 +151,14 @@ export function plainToolError(errorText: string): string {
   const text = errorText.trim();
 
   if (!text) return "没做成";
+  const download = /^Download failed[^:]*:\s*([^.。\n]{1,20})/.exec(text)?.[1]?.trim();
+  if (download && /[一-鿿]/.test(download)) return download;
+
   const timeout = describeTimeout(text);
   if (timeout) return timeout.copy;
 
   const blockedBy = /元素名字：<page-content[^>]*>\s*([^<]{1,40}?)\s*<\//.exec(text)?.[1]?.trim();
   if (blockedBy) return `被「${blockedBy.slice(0, 11)}」挡住`;
-
-  const download = /^Download failed[^:]*:\s*([^.。\n]{1,20})/.exec(text)?.[1]?.trim();
-  if (download && /[一-鿿]/.test(download)) return download;
 
   for (const [pattern, reason] of TOOL_ERROR_REASONS) if (pattern.test(text)) return reason;
 

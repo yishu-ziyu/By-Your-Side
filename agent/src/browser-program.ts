@@ -497,6 +497,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   let lifecycle: Lifecycle = { phase: "running" };
   const isClosed = () => lifecycle.phase === "closed";
   const failure = () => lifecycle.phase === "running" ? undefined : lifecycle.error;
+  const thrown = (error: Parameters<typeof explainProgramError>[0] | null | undefined) => failure()
+    ?? new Error(error == null ? "The program stopped itself without giving a reason: it threw or rejected with no error value." : error.message ? explainProgramError(error, options.code, FACADE) : String(error));
   let steps = 0;
   let chain = Promise.resolve();
   let program: QuickJSHandle | undefined;
@@ -1156,7 +1158,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     if (evaluated.error) {
       const error = vm.dump(evaluated.error);
       evaluated.error.dispose();
-      throw failure() ?? new Error(error.message ? explainProgramError(error, options.code, FACADE) : String(error));
+      throw thrown(error);
     }
 
     program = evaluated.value;
@@ -1169,7 +1171,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       if (jobs.error) {
         const error = vm.dump(jobs.error);
         jobs.error.dispose();
-        throw failure() ?? new Error(error.message ? explainProgramError(error, options.code, FACADE) : String(error));
+        throw thrown(error);
       }
 
       const state = vm.getPromiseState(program);
@@ -1188,7 +1190,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       if (state.type === "rejected") {
         const error = vm.dump(state.error);
         state.error.dispose();
-        throw failure() ?? new Error(error.message ? explainProgramError(error, options.code, FACADE) : String(error));
+        throw thrown(error);
       }
 
       await pause(10);

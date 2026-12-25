@@ -258,9 +258,9 @@ export function formatDuration(ms: number): string {
     return `${Math.round(s)}s`;
   }
 
-  const m = Math.floor(s / 60);
+  const whole = Math.round(s);
 
-  return `${m}m ${Math.round(s % 60)}s`;
+  return `${Math.floor(whole / 60)}m ${whole % 60}s`;
 }
 
 export function historyEventTime(applyingHistory: boolean, occurredAt?: number): number {

@@ -52,7 +52,7 @@ import { dimPage, glowPage } from "./page-glow.js";
 import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
 import { resolveBackgroundSyncTarget, ensureClearedConversations } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
-import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, historyKeysToDrop, historyUpdatedAt, type StoredPanelHistory } from "./panel-history.js";
+import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
 import { rememberTaskTab, taskPageContext } from "./task-pages.js";
 import { VoiceRelay } from "./voice-relay.js";
@@ -314,7 +314,6 @@ const HISTORY_PREFIX = "history:";
 
 const GONE_RETRY_WINDOW_MS = 10_000;
 
-const NOTE_WAIT_MS = 120_000;
 // WHY: the whole window is written each time, so saving every few characters turned one long answer into tens of megabytes. Only text still arriving waits this long; anything else would be missing if the browser were closed right after an answer.
 const ANSWER_FLUSH_MS = 1_000;
 
@@ -1486,10 +1485,13 @@ async function getWorkingTabMap() {
 
 const panelHistory = new PanelHistory();
 const goneRetries = new Map<string, number>();
+const waitingExchanges: WaitingExchange[] = [];
 const historyKey = `${HISTORY_PREFIX}${conversationId}`;
 
 const historyReady = historyAreaCleaned.then(() => chrome.storage.local.get(historyKey)).then(async got => {
- panelHistory.restore(got[historyKey] ?? (await chrome.storage.session.get(historyKey))[historyKey]);
+ const saved: unknown = got[historyKey] ?? (await chrome.storage.session.get(historyKey))[historyKey];
+ panelHistory.restore(saved);
+ for (const item of storedExchanges(saved)) for (const row of exchangeRows(item, conversationId)) panelHistory.record(row);
 }).catch(() => {});
 
 let historyFlushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1515,7 +1517,7 @@ async function saveHistory() {
 
  const deletedDeliveryIds = panelHistory.deletedDeliveries();
 
- if (!hasPersistableHistory() && !deletedDeliveryIds.length) {
+ if (!hasPersistableHistory() && !deletedDeliveryIds.length && !waitingExchanges.length) {
   await Promise.all([chrome.storage.local.remove(historyKey), chrome.storage.session.remove(historyKey)]);
 
   return;
@@ -1525,6 +1527,7 @@ async function saveHistory() {
   entries: panelHistory.persistWindow(HISTORY_PERSIST_BUDGET_BYTES),
   seqFloor: panelHistory.seqFloor(),
   ...(deletedDeliveryIds.length ? { deletedDeliveryIds } : {}),
+  ...(waitingExchanges.length ? { waiting: waitingExchanges.map(item => ({ ...item, attachments: item.attachments.filter(file => file.type !== "image") })) } : {}),
  };
  await chrome.storage.local.set({[historyKey]:stored});
  scheduleHistoryPrune();
@@ -1562,6 +1565,7 @@ function clearHistory(): void {
  clearConversationTabActivity(conversationId);
  leaveAuthorizedUserPhaseEverywhere(`takeover:${conversationId}`);
  panelHistory.clear();
+ waitingExchanges.length = 0;
  goneRetries.clear();
  lastTaskViews.delete(conversationId);
  lastStatus = "idle";
@@ -3464,13 +3468,15 @@ const isControllerWorkingOnTab = async (tabId: number): Promise<boolean> => {
 };
 
 async function noteExchange(text: string, answer: string, attachments: import("../../../shared/protocol.js").Attachment[]): Promise<void> {
+  const item: WaitingExchange = { text, answer, attachments };
+  waitingExchanges.push(item);
+  if (lastStatus !== "idle") flushHistory();
   // WHY: these rows open and close a run in the panel, so writing them during a real run would end that run on screen.
-  for (let waited = 0; lastStatus !== "idle" && waited < NOTE_WAIT_MS; waited += 1000) await new Promise(done => setTimeout(done, 1000));
-  recordAndBroadcastHistory({ kind: "user", text, ...(attachments.length ? { attachments } : {}) });
-  recordAndBroadcastHistory({ kind: "server", msg: { type: "agent_event", event: { kind: "agent_start" }, conversationId } });
-  recordAndBroadcastHistory({ kind: "server", msg: { type: "agent_event", event: { kind: "text_delta", delta: answer }, conversationId } });
-  recordAndBroadcastHistory({ kind: "server", msg: { type: "agent_event", event: { kind: "agent_end" }, conversationId } });
-  recordAndBroadcastHistory({ kind: "server", msg: { type: "status", state: "idle", conversationId } });
+  while (lastStatus !== "idle") await new Promise(done => setTimeout(done, 1000));
+  const at = waitingExchanges.indexOf(item);
+  if (at < 0) return;
+  waitingExchanges.splice(at, 1);
+  for (const row of exchangeRows(item, conversationId)) recordAndBroadcastHistory(row);
   flushHistory();
 }
 

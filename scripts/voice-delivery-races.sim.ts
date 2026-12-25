@@ -144,3 +144,26 @@ test("侧栏超时后旧连接才就绪：旧连接无确认，补播留给下�
   await h.acceptReady("current");
   assert.deepEqual(h.connections[2]!.queued, [answer]);
 });
+
+test("断线后只补播刚才那一通里 60 秒内的结果：太久了、认错了通话、结果更早的都不念", async (t) => {
+  const replayed = async (change: { waitMs?: number; reconnectOf?: string; early?: boolean }) => {
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+    const h = harness();
+    if (change.early) { h.complete(); t.mock.timers.tick(5_000); }
+    await h.start("original");
+    h.connections[0]!.send(ready);
+    h.connections[0]!.send({ type: "closed" });
+    if (!change.early) h.complete();
+    t.mock.timers.tick(change.waitMs ?? 1_000);
+    await h.start("next", change.reconnectOf ?? "original");
+    h.connections[1]!.send(ready);
+    await h.acceptReady("next");
+    h.observeIdle();
+    return h.connections[1]!.queued.length;
+  };
+  assert.equal(await replayed({}), 1);
+  assert.equal(await replayed({ waitMs: 61_000 }), 0);
+  assert.equal(await replayed({ reconnectOf: "another" }), 0);
+  assert.equal(await replayed({ early: true }), 0);
+});

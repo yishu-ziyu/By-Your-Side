@@ -43,7 +43,10 @@ export function mountSettingsNavigation(beforeLeave: () => void): (page: Setting
     const active = nav.querySelector<HTMLElement>('.active');
     if (active && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2;
     document.getElementById('settings-page-title')!.textContent = pages.find(p => p.id === id)!.label;
-    history.replaceState(null, '', `#${id}`);
+    const search = new URLSearchParams(location.search);
+
+    if (id !== 'voice') search.delete('readingTab');
+    history.replaceState(null, '', `${location.pathname}${search.size ? `?${search}` : ''}#${id}`);
   };
   const fromHash = () => {
     const hash = location.hash.slice(1);

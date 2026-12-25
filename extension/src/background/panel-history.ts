@@ -1,4 +1,4 @@
-import { isLeadSession, type HistoryBoundary } from "../../../shared/protocol.js";
+import { isLeadSession, type Attachment, type HistoryBoundary } from "../../../shared/protocol.js";
 import type { PanelHistoryEntry, PanelHistoryItem, PanelHistoryServerMessage } from "../relay.js";
 import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../../shared/user-facing.js";
@@ -7,7 +7,27 @@ const DEFAULT_PANEL_HISTORY_LIMIT = 5_000;
 
 export const HISTORY_PERSIST_BUDGET_BYTES = 256 * 1024;
 
-export type StoredPanelHistory = { updatedAt: number; entries: PanelHistoryEntry[]; seqFloor?: number; deletedDeliveryIds?: string[] };
+export type StoredPanelHistory = { updatedAt: number; entries: PanelHistoryEntry[]; seqFloor?: number; deletedDeliveryIds?: string[]; waiting?: WaitingExchange[] };
+
+export type WaitingExchange = { text: string; answer: string; attachments: Attachment[] };
+
+export function exchangeRows({ text, answer, attachments }: WaitingExchange, conversationId: string): PanelHistoryItem[] {
+  const server = (msg: PanelHistoryServerMessage): PanelHistoryItem => ({ kind: "server", msg: { ...msg, conversationId } });
+
+  return [
+    { kind: "user", text, ...(attachments.length ? { attachments } : {}) },
+    server({ type: "agent_event", event: { kind: "agent_start" } }),
+    server({ type: "agent_event", event: { kind: "text_delta", delta: answer } }),
+    server({ type: "agent_event", event: { kind: "agent_end" } }),
+    server({ type: "status", state: "idle" }),
+  ];
+}
+
+export function storedExchanges(value: unknown): WaitingExchange[] {
+  const list = (value as StoredPanelHistory | null | undefined)?.waiting;
+
+  return Array.isArray(list) ? list.filter((item) => typeof item?.text === "string" && typeof item.answer === "string" && Array.isArray(item.attachments)) : [];
+}
 
 const SEQ_RESERVE = 1_000;
 

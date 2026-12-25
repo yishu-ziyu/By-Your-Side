@@ -1161,6 +1161,7 @@ if(required.includes(key))candidates.set(key,attachment);
         appendPrompt, cwd: options.loop.cwd,
         extensionFactories,
         openStorage: options.loop.openStorage,
+        onQueueStuck: () => callbacks.emit({ kind: "notice", message: "更正：有一条补充没能撤掉，它可能还会被执行，先别重新发送。看到它在做、又不想要，就点停止。" }),
         onHookError: (event, message) => console.error(`[sideagent] 钩子 ${event} 出错：${message}`),
         onModelRequest: request => {
           resultHost?.modelRequestTrace.observe({ ...request, effort: resultHost.session?.model ? resultHost.mainEffort.level(resultHost.session.model) : undefined, origin: resultHost.modelOrigin() });
@@ -2039,7 +2040,6 @@ return;}
     if (session.isStreaming) {
       this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
       this.memoryRuntime?.invalidateUserTurn("steer");
-      this.noteSteer(text, context, attachments);
       void this.steerCurrentTask(text, context, attachments).catch((err: unknown) => this.emitError(err));
     } else {
       this.sendUserMessage(text, context, attachments, spoken ? { spoken: true } : undefined);
