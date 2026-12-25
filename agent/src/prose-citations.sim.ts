@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { answerMarkdown, answerSpeech } from "../../shared/answer-cards.js";
+import { capturedCite } from "../../shared/answer-source.js";
 import { repairStreamingTail } from "../../shared/streaming-tail.js";
 import { AnswerSources, citationEvidence } from "./answer-sources.js";
 import { patchCitations } from "./citation-patch.js";
@@ -80,4 +81,12 @@ test("repairStreamingTail hides partial inline <cite> tags during streaming", ()
   const closing = '他确认：<cite source="s1234abcd" anchor="spending the winter break">12 月 18 日</ci';
   const repairedClose = repairStreamingTail(closing);
   assert.equal(repairedClose.text.includes("</ci"), false);
+});
+
+test("逐字的原文不因为长就不认；短的要独一无二，有三个汉字或四位数字", () => {
+  const text = "第 23 条 试用期为 14 天，到期自动按每月 39 元续费。\n全球支持率 93.43%，桌面 95.10%，手机 95.10%。\nThe itertools batched function was added to the standard library in version three point twelve of Python";
+  const source = { id: "s1234abcd", text, from: "https://a.example/" };
+  const found = (anchor: string) => capturedCite({ source: source.id, anchor }, new Map([[source.id, source]])) !== undefined;
+  for (const anchor of ["试用期为 14 天，到期自动按每月 39 元续费", "93.43%", "全球支持率", "batched function was added to the standard library in version three point twelve"]) assert.ok(found(anchor), anchor);
+  for (const anchor of ["试用期为 15 天，到期自动按每月 39 元续费", "95.10%", "39 元", "14 天", "x".repeat(81)]) assert.ok(!found(anchor), anchor);
 });
