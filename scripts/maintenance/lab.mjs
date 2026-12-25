@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, loadavg, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,17 @@ const repo = resolve(here, "../..");
 const [action, ...rest] = process.argv.slice(2);
 const flag = name => rest.includes(`--${name}`);
 const option = name => rest.find(arg => arg.startsWith(`--${name}=`))?.split("=").slice(1).join("=");
+
+const USAGE = `开发统一入口：查环境、跑用例、跑评测、读使用记录、管本机测试网站、清理残留。
+
+  npm run lab -- env
+  npm run lab -- case <用例…> [--jobs=1]
+  npm run lab -- eval guardrail|duplex [--dist 路径] [--force] [--load-limit=20] [其余参数原样转给评测]
+  npm run lab -- logs [参数原样转给 logs.mjs]
+  npm run lab -- methods [--since 日期] [--traces 文件]   （网站方法待修、笔记升级候选的周报）
+  npm run lab -- sites start|stop|status
+  npm run lab -- clean          （Ego 只关名字以 bys 开头的任务空间）
+  npm run lab -- gallery [用例…] [--compare=上次总览目录] [--dist=扩展]   （界面总览；也可 npm run gallery）`;
 
 const LOAD_LIMIT = Number(option("load-limit") ?? 20);
 
@@ -117,7 +128,9 @@ async function sites(sub) {
 
       if (!existsSync(bin)) { console.log(`✗ ${site.name} 没装（找不到 ${bin}）`); continue; }
       const log = join(site.dir, `${site.name}.log`);
-      const child = spawn(bin, args, { cwd: site.dir, detached: true, stdio: ["ignore", "ignore", "ignore"] });
+      const output = openSync(log, "a");
+      const child = spawn(bin, args, { cwd: site.dir, detached: true, stdio: ["ignore", output, output] });
+      closeSync(output);
       child.unref();
       writeFileSync(join(site.dir, `${site.name}.pid`), String(child.pid));
       let up = false;
@@ -324,7 +337,7 @@ function pngsUnder(dir, since) {
 }
 
 async function gallery() {
-  const picked = rest.filter(arg => !arg.startsWith("--"));
+  const picked = rest.filter((arg, i) => !arg.startsWith("--") && rest[i - 1] !== "--dist");
   const groups = picked.length ? [["选中的用例", picked]] : GALLERY;
   const compare = option("compare") && resolve(option("compare"));
   noteLoad();
@@ -375,6 +388,7 @@ async function gallery() {
       if (values.length) shot.changed = Math.max(...values);
     }
   }
+  mkdirSync(out, { recursive: true });
   const manifest = { stamp, head: execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(), dist, compare: compare ?? null, shots, cases: [...results.values()] };
   writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
   writeFileSync(join(out, "index.html"), galleryPage(manifest, before ? { dir: compare, keys: new Set(before.shots.map(shot => shot.key)) } : null));
@@ -603,7 +617,7 @@ async function main() {
       process.exit(result.status ?? 1);
     }
     default:
-      console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("*/")[0].split("\n").filter(line => line.startsWith(" *")).map(line => line.slice(3)).join("\n"));
+      console.log(action ? `没有「${action}」这个命令。\n\n${USAGE}` : USAGE);
       process.exit(action ? 1 : 0);
   }
 }

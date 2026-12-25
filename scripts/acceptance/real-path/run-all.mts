@@ -59,7 +59,7 @@ async function runCase(name: string): Promise<Row> {
   const exitCode = await new Promise<number | null>((done) => {
     const child = spawn("npx", ["--no-install", "tsx", join(HERE, `${name}.mts`), "--headless"], {
       cwd: REPO,
-      env: { SIDEAGENT_RECORD: "0", ...process.env, SIDEAGENT_ACCEPTANCE_DIST: dist },
+      env: { ...process.env, SIDEAGENT_RECORD: recorded ? "1" : "0", SIDEAGENT_ACCEPTANCE_DIST: dist },
       stdio: ["ignore", log.fd, log.fd],
     });
     child.on("close", (code) => done(code));
@@ -80,6 +80,7 @@ async function runCase(name: string): Promise<Row> {
   return { name, status, exitCode, seconds };
 }
 
+const recorded = process.env.SIDEAGENT_RECORD !== "0" && (process.env.SIDEAGENT_RECORD === "1" || !!process.env.SIDEAGENT_RECORD_DIR);
 const queue = [...cases];
 const results: Row[] = [];
 const suiteStarted = Date.now();
@@ -99,6 +100,7 @@ const summary = {
   buildSha256: createHash("sha256").update(await readFile(join(dist, "background.js"))).digest("hex"),
   runKind: pr ? "pr" : only ? "filtered" : "full",
   jobs,
+  recorded,
   wallSeconds: Math.round((Date.now() - suiteStarted) / 1000),
   ok: (pr || !only) && results.every((row) => row.status !== "fail") && results.some((row) => row.status === "pass"),
   results,

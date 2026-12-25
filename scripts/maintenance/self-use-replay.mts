@@ -13,7 +13,8 @@ const outDir = join(REPO, "out/self-use");
 const poolFile = process.argv.find(a => a.startsWith("--pool="))?.slice(7) ?? join(outDir, "pool.json");
 
 if (!existsSync(poolFile)) {
-  console.error(`没有任务池：${poolFile}。格式见本文件开头。`);
+  console.error(`没有任务池：${poolFile}。格式：[{ "n": 1, "url": "https://…", "say": ["第一句", "接着说的第二句"], "onPage": [2], "expect": { "1": { "answer": ["57\\\\.1%"] }, "2": { "page": ["…"] } } }]
+onPage 是哪几句（从 1 数）指当时页面上的东西；expect 每句必填，可用 answer、answerNot、page、tab、replyHas、pageSelectorCounts。`);
   process.exit(1);
 }
 

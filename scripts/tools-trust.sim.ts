@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
+import { createAcceptanceReport } from "./maintenance/acceptance-report.mjs";
 import { validatePlan } from "./maintenance/dev-pipeline-state.mjs";
 
 const REPO = resolve(import.meta.dirname, "..");
@@ -150,4 +151,74 @@ test("自动开发的执行任务不能改检查规则", () => {
   const snapshot = { sources: [{ id: "i1", trusted: true }], cases: [] };
   for (const file of ["scripts/checks/run-checks.mjs", "scripts/checks/comments.mjs", "scripts/checks/complexity-baseline.json", "scripts/maintenance/dev-atlas.mjs"]) assert.throws(() => validatePlan(plan(file), snapshot), /不能修改/);
   assert.doesNotThrow(() => validatePlan(plan("scripts/maintenance/logs.mjs"), snapshot));
+});
+
+test("派任务的软件关掉后，连接程序跟着退出，不一直留在后台", async (t) => {
+  const home = scratch(t), sockets: Socket[] = [];
+  const bridge = createServer((socket) => { sockets.push(socket); socket.on("error", () => {}); });
+  await new Promise<void>((done) => bridge.listen(join(home, "connector.sock"), done));
+  const mcp = spawn(process.execPath, [join(REPO, "connector/bys-connector.mjs"), "mcp"], { env: { ...process.env, BYS_CONNECTOR_HOME: home } });
+  t.after(() => { mcp.kill("SIGKILL"); sockets.forEach((socket) => socket.destroy()); bridge.close(); });
+  const answered = new Promise((done) => mcp.stdout.once("data", done));
+  for (const id of [1, 2]) mcp.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "by_your_side_cancel_task", arguments: {} } })}\n`);
+  await answered;
+  assert.equal(sockets.length, 1);
+  const closed = new Promise((done) => mcp.once("close", done));
+  mcp.stdin.end();
+  assert.equal(await Promise.race([closed, new Promise((done) => setTimeout(done, 5_000, "还在跑").unref())]), 0);
+});
+
+test("统计运行代码行数：文件头不算删除，整份删掉的文件算进去", (t) => {
+  const repo = scratch(t);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
+  mkdirSync(join(repo, "shared"));
+  writeFileSync(join(repo, "shared/a.ts"), "1\n2\n");
+  writeFileSync(join(repo, "shared/b.ts"), "1\n2\n3\n");
+  writeFileSync(join(repo, "shared/c.ts"), "1\n");
+  git("init", "-q"); git("add", "."); git("commit", "-qm", "a");
+  writeFileSync(join(repo, "shared/a.ts"), "1\n2\n3\n");
+  rmSync(join(repo, "shared/b.ts"));
+  writeFileSync(join(repo, "shared/c.ts"), "-- x\n");
+  const check = () => spawnSync(process.execPath, [join(REPO, "scripts/checks/check-hardcoded-matching.mjs"), "HEAD"], { cwd: repo, encoding: "utf8" });
+  assert.match(check().stdout, /净增 -2 行（新增 2，删除 4）/);
+  git("config", "diff.noprefix", "true");
+  writeFileSync(join(repo, "shared/中文 名.ts"), 'if (host === "google.com") go();\n');
+  git("add", ".");
+  assert.match(check().stderr, /中文 名\.ts:1 网站名/);
+});
+
+test("开发入口不带命令或打错命令，都列出能用的命令", () => {
+  const lab = (...args: string[]) => spawnSync(process.execPath, [join(REPO, "scripts/maintenance/lab.mjs"), ...args], { encoding: "utf8" });
+  assert.match(lab().stdout, /npm run lab -- case/);
+  const wrong = lab("nope");
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stdout, /没有「nope」[\s\S]*npm run lab -- case/);
+});
+
+for (const recorded of [false, true]) test(`验收报告：${recorded ? "要录屏却没有录屏，标出来" : "本来就没要录屏，不标缺少"}`, async (t) => {
+  const repo = scratch(t), logDir = join(repo, "out/logs"), summary = join(repo, "out/summary.json");
+  mkdirSync(join(repo, "out/shots"), { recursive: true });
+  mkdirSync(logDir);
+  writeFileSync(join(repo, "out/shots/a.png"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  writeFileSync(join(logDir, "one.log"), `证据：${join(repo, "out/shots")}\n`);
+  writeFileSync(summary, JSON.stringify({ commit: "a".repeat(40), dirty: false, startedAt: "2026-12-25T00:00:00Z", logDir, selectedCases: ["one"], buildSha256: "b".repeat(64), recorded, results: [{ name: "one", status: "pass", exitCode: 0, seconds: 1 }] }));
+  await createAcceptanceReport({ repo, summary, output: join(repo, "out/report") });
+  assert.deepEqual(JSON.parse(readFileSync(join(repo, "out/report/manifest.json"), "utf8")).cases[0].issues, recorded ? ["缺少录屏"] : []);
+  writeFileSync(join(logDir, "one.log"), `录屏：不录\n证据：${join(repo, "out/shots")}\n`);
+  await createAcceptanceReport({ repo, summary, output: join(repo, "out/report2") });
+  assert.deepEqual(JSON.parse(readFileSync(join(repo, "out/report2/manifest.json"), "utf8")).cases[0].issues, []);
+});
+
+test("假模型里的检查没过：用例判失败，但能照常收尾", (t) => {
+  const script = join(scratch(t), "case.mts");
+  writeFileSync(script, `const { startScriptedModel } = await import(${JSON.stringify(join(REPO, "scripts/acceptance/real-path/scripted-model.mts"))});
+const model = await startScriptedModel([], undefined, () => { throw new Error("检查没过"); });
+const reply = await fetch(model.baseUrl + "/chat/completions", { method: "POST", body: "{}" });
+await model.close();
+console.log("收尾完成", reply.status);
+process.exit(0);\n`);
+  const done = spawnSync(process.execPath, ["--import", TSX, script], { encoding: "utf8" });
+  assert.equal(done.status, 1);
+  assert.match(done.stdout, /收尾完成 400/);
+  assert.match(done.stderr, /检查没过/);
 });

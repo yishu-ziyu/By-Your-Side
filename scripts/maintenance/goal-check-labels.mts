@@ -181,6 +181,11 @@ if (!entries) {
   await save(entries);
   console.log(`并回 ${changed} 条改动`);
 } else {
-  console.error("用法见文件开头：collect | show | set | page | merge");
+  console.error(`用法：npx tsx scripts/maintenance/goal-check-labels.mts <命令>
+  collect [--from=目录或.jsonl,…]   从诊断记录收集核对输入；默认取最新一份 npm run logs 导出，加 out/self-use 下各次回放
+  show [编号…]                      看几条的摘要
+  set <编号> <${STATUSES.join("|")}> <理由> [标签,…]
+  page                              生成 labels.html，本机打开，改完点「导出」
+  merge <导出的.json>               把页面里改过的标注并回来`);
   process.exit(1);
 }

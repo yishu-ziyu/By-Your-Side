@@ -5,7 +5,7 @@ const CDP = `http://127.0.0.1:${process.env.CDP_PORT ?? 9222}`;
 
 const EXT_ID = sideagentExtensionId();
 
-const ver = await (await fetch(`${CDP}/json/version`)).json().catch(() => null);
+const ver = await fetch(`${CDP}/json/version`).then((res) => res.json()).catch(() => null);
 
 if (!ver) {
   console.error(`连不上 ${CDP}——Chrome 需要带 --remote-debugging-port 启动`);

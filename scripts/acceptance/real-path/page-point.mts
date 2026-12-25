@@ -100,10 +100,12 @@ try {
   assert.ok(edges!.right <= edges!.view, "输入框没有超出网页右边");
   await rp.screenshot(work, join(out, "1-sentence.png"));
 
+  // WHY: 在网页里记，不从外面隔一会儿看一眼：机器忙时会漏看中间几步。
+  await rp.evaluate(work, "window.__steps=new Set();window.__watch=setInterval(()=>window.__steps.add(['f1','f2','f3'].map(id=>document.getElementById(id).value).join('|')),5);true");
   await key("Enter", "Enter", 13);
-  const seen = new Set<string>();
-  await until(async () => { seen.add(JSON.stringify(await fields())); return inside<boolean>("return !!this.querySelector('.acts')"); }, 20_000, "填完", 20);
-  assert.ok(seen.size >= 4, "三格是陆续写出来的，不是一次跳变：" + seen.size);
+  await until(() => inside<boolean>("return !!this.querySelector('.acts')"), 20_000, "填完");
+  const steps = await rp.evaluate(work, "clearInterval(window.__watch);window.__steps.size") as number;
+  assert.ok(steps >= 4, "三格是陆续写出来的，不是一次跳变：" + steps);
   assert.deepEqual(await fields(), { time: "周六 19:00", people: "6", taste: "不要放辣" });
   const done = await page();
   assert.ok(!/大发|不该出现|越界/.test(done.all! + await text()), "结束记号之后的内容不进网页也不进输入框");

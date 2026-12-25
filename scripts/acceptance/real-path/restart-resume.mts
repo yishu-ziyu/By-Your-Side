@@ -119,8 +119,8 @@ try {
     await sleep(500);
     evidence.hits = hits;
     evidence.after = (await text()).slice(0, 500);
-    await writeFile(join(out, "evidence.json"), JSON.stringify(evidence, null, 2));
     evidence.continuationCarriesClick = continuationCarriesClick;
+    await writeFile(join(out, "evidence.json"), JSON.stringify(evidence, null, 2));
     assert.equal(continuationCarriesClick, true, "继续时发给模型的对话里要有强杀前那次点击的结果");
     assert.equal(hits, 1, "重开后不能再点一次提交");
     assert.ok((await text()).includes(ANSWER), "侧栏应当显示做完的回答");
@@ -129,6 +129,7 @@ try {
   console.log(`restart-resume ${wipe ? "wipe " : ""}ok via ${evidence.restartKind}, hits=${hits}`);
 } catch (error) {
   evidence.hits = hits;
+  evidence.continuationCarriesClick = continuationCarriesClick;
   const live = again || panel;
   if (live) evidence.panel = await rp.evaluate(live, "document.body.innerText.slice(0, 1500)").catch(reason => String(reason));
   if (live) await rp.screenshot(live, join(out, 'panel.png')).catch(() => {});

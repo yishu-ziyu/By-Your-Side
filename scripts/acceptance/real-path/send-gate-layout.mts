@@ -71,6 +71,7 @@ const model = await startScriptedModel([
 
 // WHY: 录屏会让后台标签页一直算可见，测不到“从后台切到前台”。
 process.env.SIDEAGENT_RECORD = "0";
+console.log("录屏：不录");
 const rp = await launchRealPath();
 const { checks, check } = createChecks<Json>();
 

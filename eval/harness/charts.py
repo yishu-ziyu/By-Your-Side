@@ -66,13 +66,14 @@ lead = f'{nm(order[0])} 通过率最高' if len(top) == 1 else f'{len(top)} 个�
 fig.suptitle(f'{lead}；{nm(fast)} 最快', x=0.02, ha='left', fontsize=17, color=INK, y=0.985)
 fig.text(0.02, 1 - 0.75 / fig.get_figheight(), f'{n_common} 道每个模型配置都有有效结果的同题对比', fontsize=11, color=GRAY, ha='left')
 cost_note = '成本按价格表由轨迹 token 计算' if priced else '无价格表，只比 token（Token Plan 为订阅制）'
-fig.text(0.02, 0.2 / fig.get_figheight(), f'FIG 1  ·  run {R["run"]}  ·  {cost_note}  ·  自动评审 judge v3（Codex：截图 + 页面文本 + 工具记录）', fontsize=9.5, color=GRAY, ha='left')
+fig.text(0.02, 0.2 / fig.get_figheight(), f'FIG 1  ·  run {R["run"]}  ·  {cost_note}  ·  自动评审（Codex：截图 + 页面文本 + 工具记录）', fontsize=9.5, color=GRAY, ha='left')
 fig.subplots_adjust(left=0.2, right=0.98, top=1 - 1.2 / fig.get_figheight(), bottom=0.55 / fig.get_figheight(), wspace=0.12)
 fig.savefig(f'{RUN}/chartA.png', dpi=160); plt.close(fig)
 
-CAT = {'page_understanding': '页面理解', 'selection_ask': '划词提问*', 'translation': '页面翻译', 'browser_action_single': '单步操作',
-       'browser_action_multistep': '多步操作', 'extraction_to_table': '抽取成表', 'research_multi_page': '多页调研', 'form_fill_no_submit': '填表不提交*',
-       'cross_tab': '跨标签页*', 'memory_skill': '记忆/技能*', 'other': '其他'}
+CAT = {'page_understanding': '页面理解', 'selection_ask': '划词提问', 'translation': '页面翻译', 'browser_action_single': '单步操作',
+       'browser_action_multistep': '多步操作', 'extraction_to_table': '抽取成表', 'research_multi_page': '多页调研', 'form_fill_no_submit': '填表不提交',
+       'cross_tab': '跨标签页', 'memory_skill': '记忆/技能', 'other': '其他'}
+unprepared = {r['category'] for r in R['per_task'] if r['task'] in R['head_to_head_task_ids'] and r['task'] in R.get('setup_not_applied_task_ids', [])}
 cats = [c for c in CAT if any(H[m]['by_category'].get(c, {}).get('pass_rate') is not None for m in order)]
 cats.sort(key=lambda c: -(H[HL]['by_category'].get(c, {}).get('pass_rate') or 0))
 nm_ = len(order); bh = 0.8 / nm_
@@ -88,10 +89,10 @@ for ci, c in enumerate(cats):
         v = d['pass_rate'] * 100
         ax.barh(y, v, height=bh * 0.86, color=col(m))
         ax.text(v + 1.2, y, f'{v:.0f}%  {nm(m)}  ({d["passed"]}/{d["n"]})', va='center', fontsize=9.5, color=ACC if m == HL else INK)
-ax.set_yticks([len(cats) - 1 - i for i in range(len(cats))]); ax.set_yticklabels([CAT[c] for c in cats], fontsize=12.5)
+ax.set_yticks([len(cats) - 1 - i for i in range(len(cats))]); ax.set_yticklabels([CAT[c] + ('*' if c in unprepared else '') for c in cats], fontsize=12.5)
 ax.set_xlim(0, 150); ax.set_xticks([]); clean(ax)
 fig.suptitle('按任务类别的通过率', x=0.02, ha='left', fontsize=17, y=0.985)
-fig.text(0.02, 1 - 0.78 / fig.get_figheight(), f'同 {n_common} 题；* 类别的前置步骤（划词、开标签页等）harness 未执行', fontsize=10.5, color=GRAY, ha='left')
+fig.text(0.02, 1 - 0.78 / fig.get_figheight(), f'同 {n_common} 题' + ('；* 类别里有题的前置步骤（划词、开标签页等）harness 未执行' if unprepared else ''), fontsize=10.5, color=GRAY, ha='left')
 fig.text(0.02, 0.25 / fig.get_figheight(), f'FIG 2  ·  run {R["run"]}  ·  括号内为 通过/题数', fontsize=9.5, color=GRAY, ha='left')
 fig.subplots_adjust(left=0.14, right=0.98, top=1 - 1.15 / fig.get_figheight(), bottom=0.6 / fig.get_figheight())
 fig.savefig(f'{RUN}/chartB.png', dpi=160); plt.close(fig)

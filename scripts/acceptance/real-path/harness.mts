@@ -568,10 +568,13 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
       await unlink(join(dirs.profile, "DevToolsActivePort")).catch(() => {});
       chrome = spawnChrome();
       tempDir.setChild(chrome);
+      chromeSpawnError = undefined;
+      chrome.on("error", error => { chromeSpawnError = error; });
       chrome.stderr.on("data", chunk => { chromeStderr = (chromeStderr + chunk).slice(-200_000); });
 
       const nextPort = await until(async () => {
-        if (chrome.exitCode !== null) throw new Error(`Chrome重启退出: ${chrome.exitCode}`);
+        if (chromeSpawnError) throw chromeSpawnError;
+        if (chrome.exitCode !== null || chrome.signalCode !== null) throw new Error(`Chrome重启退出: ${chrome.exitCode ?? chrome.signalCode}`);
 
         return (await readFile(join(dirs.profile, "DevToolsActivePort"), "utf8").catch(() => "")).split("\n")[0] || undefined;
       }, 60_000, "同配置Chrome重启");

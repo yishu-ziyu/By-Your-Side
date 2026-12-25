@@ -409,8 +409,16 @@ function runMcp() {
     notify();
   };
 
+  let connecting = null;
+
   const bridge = async () => {
     if (socket && !socket.destroyed) return socket;
+    connecting ??= openBridge().finally(() => { connecting = null; });
+
+    return connecting;
+  };
+
+  const openBridge = async () => {
     socket = await connectBridge(onBridge);
     socket?.on("close", () => {
       socket = null;
@@ -511,7 +519,13 @@ function runMcp() {
     return text(`Unknown tool: ${name}`, true);
   };
 
-  lineReader(process.stdin, async (message) => {
+  const running = new Set();
+  // WHY: the client is gone once stdin ends; an open bridge socket would keep this process alive for as long as Chrome runs.
+  process.stdin.on("end", async () => { await Promise.all(running); socket?.destroy(); });
+
+  lineReader(process.stdin, (message) => { const handling = handle(message).finally(() => running.delete(handling)); running.add(handling); });
+
+  async function handle(message) {
     const { id, method, params } = message ?? {};
 
     if (method === "initialize") {
@@ -533,7 +547,7 @@ function runMcp() {
       return;
     }
     reply({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
-  });
+  }
 }
 
 function hostManifestDirs() {
