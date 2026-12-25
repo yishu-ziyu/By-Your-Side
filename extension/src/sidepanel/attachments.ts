@@ -73,6 +73,7 @@ interface AttachmentItem {
   mimeType: SupportedImageMime;
   dataBase64: string;
   dataUrl: string;
+  circle?: number;
   note?: string;
   pick?: PagePick;
   dom: {
@@ -625,6 +626,8 @@ export class AttachmentsManager {
 
       if (item.note) attachment.note = item.note;
 
+      if (item.circle) attachment.circle = item.circle;
+
       if (item.pick) attachment.pick = item.pick;
 
       return [attachment];
@@ -705,7 +708,7 @@ export class AttachmentsManager {
         return {
           id: item.id,
           name: item.name,
-          detail: "图片 · 已读",
+          detail: item.circle ? `圈选图片 · 圈 ${item.circle}` : "图片 · 已读",
           state: "ready",
           imageUrl: item.dataUrl,
         };
