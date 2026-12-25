@@ -20,10 +20,12 @@ export function positionPath(el: Element): string {
   const parts: string[] = [];
 
   for (let cur: Element | null = el; cur; cur = cur.parentElement) {
-    if ((cur as HTMLElement).id) { parts.unshift(`#${CSS.escape((cur as HTMLElement).id)}`); break; }
     const tag = cur.tagName.toLowerCase();
+    const root = tag === "html" || tag === "body";
 
-    if (tag === "html" || tag === "body" || !cur.parentElement) { parts.unshift(tag); break; }
+    if (cur.id && (cur === el || !root)) { parts.unshift(`#${CSS.escape(cur.id)}`); break; }
+
+    if (root || !cur.parentElement) { parts.unshift(tag); break; }
     let idx = 1;
 
     for (const sib of Array.from(cur.parentElement.children)) {
