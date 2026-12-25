@@ -38,6 +38,14 @@ export function siteAddress(server: { address(): AddressInfo | string | null }):
 
 export const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
+// WHY: a race against a plain sleep leaves that timer running, and the finished test then sat idle until it fired.
+export function closedWithin(child: { once(event: "close", done: () => void): unknown }, ms: number): Promise<void> {
+  return new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    child.once("close", () => { clearTimeout(timer); done(); });
+  });
+}
+
 export const PANEL_READY_EXPRESSION = 'document.readyState === "complete" && !!globalThis.chrome?.storage?.local && document.querySelector("#conversation-new")?.disabled === false && document.querySelector("#send-btn")?.disabled === false';
 
 export function waitForPanelReady(
@@ -573,7 +581,7 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
 
     if (chrome.exitCode === null && chrome.signalCode === null) {
       chrome.kill("SIGTERM");
-      await Promise.race([new Promise((done) => chrome.once("close", done)), sleep(5000)]);
+      await closedWithin(chrome, 5000);
 
       if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill("SIGKILL");
     }
@@ -616,7 +624,7 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
       if(abrupt) {
         await cdp.close().catch(() => {});
         chrome.kill("SIGKILL");
-        await Promise.race([new Promise(done => chrome.once("close",done)),sleep(5000)]);
+        await closedWithin(chrome, 5000);
       } else await shutdown();
       await unlink(join(dirs.profile, "DevToolsActivePort")).catch(() => {});
       chrome = spawnChrome();
