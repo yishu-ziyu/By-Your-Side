@@ -78,6 +78,8 @@ export function readFieldInPage(this: unknown, target: string | null, max: numbe
   }
 
   if (sensitive) return { name, sensitive: true, ...(slot ? { slot } : {}) };
+
+  if (max === 0) return { name, ...(slot ? { slot } : {}) };
   let value: string;
   let optionValue: string | undefined;
 
