@@ -1,4 +1,5 @@
-import { decodeHtmlEntities, htmlToCleanText } from "./text-utils.js";
+import { isRecord } from "../record.js";
+import { cleanSingleLine, decodeHtmlEntities, extractBalancedElement, htmlToCleanText, removeElements } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 type ParsedArxivRoute =
@@ -32,14 +33,6 @@ const ARXIV_ID_PATTERN = String.raw`(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z-]+)?\/\d{
 const ABS_PATH_RE = new RegExp(`^\\/abs\\/(${ARXIV_ID_PATTERN})\\/?$`, "i");
 const HTML_PATH_RE = new RegExp(`^\\/html\\/(${ARXIV_ID_PATTERN})(?:\\/(?:index\\.html)?)?$`, "i");
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function cleanSingleLine(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-}
-
 function parseArxivRoute(url: URL): ParsedArxivRoute | null {
   if (!ARXIV_HOSTS.has(url.hostname.toLowerCase())) return null;
   const absMatch = ABS_PATH_RE.exec(url.pathname);
@@ -49,69 +42,7 @@ function parseArxivRoute(url: URL): ParsedArxivRoute | null {
   return null;
 }
 
-function findTagClose(html: string, start: number): number {
-  let quote = "";
-  for (let i = start; i < html.length; i++) {
-    const ch = html[i]!;
-    if (quote) {
-      if (ch === quote) quote = "";
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === ">") {
-      return i;
-    }
-  }
-  return -1;
-}
-
-function extractBalancedElement(html: string, openPattern: RegExp): string | null {
-  const match = openPattern.exec(html);
-  if (!match || match.index === undefined) return null;
-  const tagName = match[1]!.toLowerCase();
-  const contentStart = match.index + match[0].length;
-  if (match[0].endsWith("/>")) return "";
-
-  const tagRe = new RegExp(`<!--|[<]\\/?${tagName}\\b`, "gi");
-  tagRe.lastIndex = contentStart;
-  let depth = 1;
-  let token = tagRe.exec(html);
-
-  while (token) {
-    if (token[0] === "<!--") {
-      const commentEnd = html.indexOf("-->", token.index + 4);
-      if (commentEnd === -1) break;
-      tagRe.lastIndex = commentEnd + 3;
-    } else if (token[0].startsWith("</")) {
-      depth -= 1;
-      if (depth === 0) return html.slice(contentStart, token.index);
-      const closePos = findTagClose(html, token.index + token[0].length);
-      if (closePos === -1) break;
-      tagRe.lastIndex = closePos + 1;
-    } else {
-      const closePos = findTagClose(html, token.index + token[0].length);
-      if (closePos === -1) break;
-      if (html[closePos - 1] !== "/") depth += 1;
-      tagRe.lastIndex = closePos + 1;
-    }
-    token = tagRe.exec(html);
-  }
-  return null;
-}
-
-function removeBalancedClassBlocks(html: string, classPattern: string): string {
-  let out = html;
-  const openRe = new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*\\bclass=["'][^"']*\\b(?:${classPattern})\\b[^"']*["'][^>]*>`, "i");
-  for (let pass = 0; pass < 20; pass++) {
-    const match = openRe.exec(out);
-    if (!match || match.index === undefined) break;
-    const inner = extractBalancedElement(out.slice(match.index), openRe);
-    if (inner === null) break;
-    const tagName = match[1]!;
-    const endIdx = match.index + match[0].length + inner.length + `</${tagName}>`.length;
-    out = `${out.slice(0, match.index)} ${out.slice(endIdx)}`;
-  }
-  return out;
-}
+const blocksOfClass = (classPattern: string) => new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*\\bclass=["'][^"']*\\b(?:${classPattern})\\b[^"']*["'][^>]*>`, "i");
 
 function escapeForHtmlText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -170,7 +101,7 @@ function parseHtmlFromProbe(probed: Record<string, unknown>): ArxivHtmlData | nu
     ? htmlToCleanText(cleanArxivMathHtml(rawAbstract)).replace(/^Abstract\b[:.\s]*/i, "").trim() || undefined
     : undefined;
   const rawDoc = typeof probed.documentHtml === "string" ? probed.documentHtml : "";
-  const cleanedDoc = rawDoc ? htmlToCleanText(cleanArxivMathHtml(removeBalancedClassBlocks(rawDoc, "ltx_TOC|ltx_page_navbar|ltx_page_header|ltx_page_footer"))) : "";
+  const cleanedDoc = rawDoc ? htmlToCleanText(cleanArxivMathHtml(removeElements(rawDoc, blocksOfClass("ltx_TOC|ltx_page_navbar|ltx_page_header|ltx_page_footer")))) : "";
   if (!title && !abstractText && !cleanedDoc) return null;
   return {
     title,
@@ -232,10 +163,7 @@ function parseHtmlFromFullHtml(html: string, origin: string, paperId: string, tr
     ? htmlToCleanText(cleanArxivMathHtml(abstractInner)).replace(/^Abstract\b[:.\s]*/i, "").trim() || undefined
     : undefined;
 
-  const strippedDoc = removeBalancedClassBlocks(
-    docInner,
-    "ltx_TOC|ltx_page_navbar|ltx_page_header|ltx_page_footer|package-alerts|ar5iv-footer|ltx_title_document|ltx_authors|ltx_abstract",
-  );
+  const strippedDoc = removeElements(docInner, blocksOfClass("ltx_TOC|ltx_page_navbar|ltx_page_header|ltx_page_footer|package-alerts|ar5iv-footer|ltx_title_document|ltx_authors|ltx_abstract"));
   const bodyText = htmlToCleanText(cleanArxivMathHtml(strippedDoc));
   if (!title && !abstractText && !bodyText) return null;
 

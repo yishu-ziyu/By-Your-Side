@@ -1,3 +1,5 @@
+import { isRecord } from "../record.js";
+import { asString, formatMarkdownTable } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 type FeishuKind = "docx" | "docs" | "wiki" | "sheets";
@@ -16,14 +18,6 @@ interface FeishuBlockNode {
 
 const FEISHU_PATH = /^\/(docx|docs|wiki|sheets)\/([A-Za-z0-9_-]+)(?:\/|$)/;
 const MAX_FEISHU_DEPTH = 32;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
 
 function parseFeishuUrl(url: URL): ParsedFeishuUrl | null {
   const host = url.hostname.toLowerCase();
@@ -136,7 +130,7 @@ function collectCellText(
     const childText = collectCellText(childId, blockMap, visited, depth + 1);
     if (childText) parts.push(childText);
   }
-  return parts.join(" ").replace(/\s+/g, " ").trim().replace(/\|/g, "\\|");
+  return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
 function renderFeishuTable(
@@ -171,12 +165,7 @@ function renderFeishuTable(
     }
   }
 
-  const nonEmpty = rows.filter(r => r.some(c => c.length > 0));
-  if (!nonEmpty.length) return "";
-  const colCount = Math.max(...nonEmpty.map(r => r.length));
-  const formatRow = (row: string[]) => `| ${Array.from({ length: colCount }, (_, i) => row[i] ?? "").join(" | ")} |`;
-  const sep = `| ${Array.from({ length: colCount }, () => "---").join(" | ")} |`;
-  return [formatRow(nonEmpty[0]!), sep, ...nonEmpty.slice(1).map(formatRow)].join("\n");
+  return formatMarkdownTable(rows);
 }
 
 function renderFeishuChildren(

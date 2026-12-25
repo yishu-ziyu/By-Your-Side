@@ -1,4 +1,5 @@
-import { htmlToCleanText } from "./text-utils.js";
+import { isRecord } from "../record.js";
+import { cleanSingleLine, htmlToCleanText } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 type ParsedXRoute =
@@ -31,18 +32,10 @@ interface XArticleItem {
 
 const X_HOSTS = new Set(["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.x.com"]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function cleanStr(value: unknown): string {
   return typeof value === "string"
     ? value.replace(/\r\n?/g, "\n").replace(/[ \t\u00A0]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim()
     : "";
-}
-
-function cleanSingleLine(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 }
 
 function parseXRoute(url: URL): ParsedXRoute | null {

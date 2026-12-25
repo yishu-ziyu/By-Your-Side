@@ -1,3 +1,4 @@
+import { isRecord } from "../record.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 export interface ShadowErrorEntry {
@@ -14,10 +15,6 @@ export interface ShadowErrorEntry {
 export interface ShadowErrorsProbe {
   overlays: ShadowErrorEntry[];
   pageExcerpt?: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function cleanField(value: unknown): string {

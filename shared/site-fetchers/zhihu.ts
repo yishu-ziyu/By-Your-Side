@@ -1,4 +1,5 @@
-import { htmlToCleanText } from "./text-utils.js";
+import { isRecord } from "../record.js";
+import { cleanSingleLine, htmlToCleanText } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 type ParsedZhihuRoute =
@@ -39,10 +40,6 @@ interface NormalizedZhihuPayload {
 
 const MAX_ANSWERS = 20;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function asStr(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -55,10 +52,6 @@ function asId(value: unknown): string | undefined {
   if (typeof value === "string" && value.trim()) return value.trim();
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return undefined;
-}
-
-function cleanSingleLine(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
 }
 
 function formatUnixDate(seconds: number | undefined): string | undefined {

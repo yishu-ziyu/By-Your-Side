@@ -23,6 +23,7 @@ import {
   type SiteFetcher,
   type SitePageProbe,
 } from "./index.js";
+import { formatMarkdownTable, removeElements } from "./text-utils.js";
 import { extractElementInnerHtmlById, stripWeChatFooters } from "./wechat.js";
 
 function okResponse(url: string, text: string, contentType = "text/plain; charset=utf-8"): SiteFetchResponse {
@@ -1252,4 +1253,10 @@ test("arXiv /abs and /html extraction, LaTeX math noise cleaning, GET fallback, 
     readPageProbe: async () => null,
   });
   assert.equal(emptyArxiv, null);
+});
+
+test("a removed block takes its own closing tag with it and nothing after, and a cell's | is escaped once", () => {
+  assert.equal(removeElements('<p>前</p><div class="ad"><div>内</div >广告</div\n><p>后</p>', /<(div) class="ad">/i), "<p>前</p> <p>后</p>");
+  assert.equal(removeElements('<p>前</p><div class="ad">没有结尾', /<(div) class="ad">/i), '<p>前</p><div class="ad">没有结尾');
+  assert.equal(formatMarkdownTable([["a|b"], ["c"]]), "| a\\|b |\n| --- |\n| c |");
 });
