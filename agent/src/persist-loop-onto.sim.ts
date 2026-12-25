@@ -688,3 +688,38 @@ test("pi-durable 1.10: observeConversation 完整发出流式增量、工具参�
   assert.equal(settledAborted?.aborted, true, "中止任务后 agent_settled.aborted 应为 true");
   loop.dispose();
 });
+
+test("一次回复里的几个动作：有改动网页的就按先后做，只是查看的一起做；中途停下，后面的不再做", async () => {
+  const { DurableAgentLoop } = await loadBundledModule<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const { Type } = await import("typebox");
+  const log: string[] = [];
+  let round: string[] = [], onStart = (_name: string): void => {};
+  const streamSimple = () => {
+    const stream = createAssistantMessageEventStream(), names = round;
+    round = [];
+    const message: AssistantMessage = {
+      role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), stopReason: names.length ? "toolUse" : "stop",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: names.length ? names.map((name, i) => ({ type: "toolCall" as const, id: `${name}-${i}-${log.length}`, name, arguments: {} })) : [{ type: "text", text: "完成" }],
+    };
+    queueMicrotask(() => { stream.push({ type: "start", partial: message }); stream.push({ type: "done", reason: names.length ? "toolUse" : "stop", message }); stream.end(); });
+    return stream;
+  };
+  const models = makeModels();
+  const loop = await DurableAgentLoop.open({
+    models: { ...models, pi: { ...models.pi, streamSimple } as unknown as Models, streamSimple: streamSimple as never },
+    model,
+    tools: ["fill", "click", "read_element", "fetch"].map(name => ({
+      name, label: name, description: name, parameters: Type.Object({}),
+      execute: async () => { log.push(`+${name}`); onStart(name); await new Promise(done => setTimeout(done, name === "fill" || name === "fetch" ? 40 : 5)); log.push(`-${name}`); return { content: [{ type: "text" as const, text: "ok" }], details: {} }; },
+    })),
+    systemPrompt: "sys", appendPrompt: () => [], cwd: "/", extensionFactories: [], openStorage: async () => new MemoryStorage(),
+  });
+  const run = async (names: string[]): Promise<string> => { log.length = 0; round = names; await loop.prompt("做").catch(() => {}); return log.join(" "); };
+
+  assert.equal(await run(["fill", "click", "read_element"]), "+fill -fill +click -click +read_element -read_element");
+  assert.equal(await run(["fetch", "read_element"]), "+fetch +read_element -read_element -fetch");
+  onStart = name => { if (name === "fill") void loop.abort(); };
+  assert.ok(!(await run(["fill", "click"])).includes("click"), "停下以后没有再点");
+  loop.dispose();
+});
