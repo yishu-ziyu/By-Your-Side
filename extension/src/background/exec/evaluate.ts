@@ -4,10 +4,11 @@ import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { resolveWorkingTab } from "../state.js";
 import { oneLine } from "../util.js";
+import { redactCredentialText, wrapPageContent } from "../../../../shared/untrusted.js";
 
 interface CdpEvalResult {
   result?: { type?: string; value?: unknown; objectId?: string; subtype?: string; className?: string; description?: string };
-  exceptionDetails?: { text?: string; exception?: { description?: string; className?: string } };
+  exceptionDetails?: { lineNumber: number; columnNumber: number; exception?: { description?: string } };
 }
 
 function invokeBareFunction(code: string): string {
@@ -76,9 +77,11 @@ function refused(detail: string): Error {
   return Object.assign(new Error(`${detail} ${READ_ONLY_MESSAGE}`), { executionFact: "not_executed" as const });
 }
 
-function readFailure(details: NonNullable<CdpEvalResult["exceptionDetails"]>): string {
+function readFailure(details: NonNullable<CdpEvalResult["exceptionDetails"]>, secrets: readonly string[]): string {
   if (details.exception?.description?.startsWith("EvalError: Possible side-effect")) return "脚本无法作为只读表达式执行：浏览器判定这个调用可能改动页面（例如 localStorage.getItem、localStorage.key、canvas 的 getImageData），换写法也会被拒绝。不要再试这个调用，改用 snapshot、read_element 或 screenshot 获取信息。";
-  return `脚本读取时抛出 ${details.exception?.className?.slice(0, 40) ?? "异常"}，没有拿到结果。`;
+  const what = withoutSecrets(oneLine(details.exception?.description?.split(/\n\s+at /)[0] ?? ""), secrets).slice(0, 200);
+
+  return `脚本读取时出错，没有拿到结果：${what ? wrapPageContent(redactCredentialText(what)) : "没有说明原因"}（第 ${details.lineNumber + 1} 行第 ${details.columnNumber + 1} 列）。`;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -169,7 +172,7 @@ export async function evaluateJs(
       timeout: 3_000,
       objectGroup,
     }, beforeExecute, 8_000);
-    if (result.exceptionDetails) throw refused(readFailure(result.exceptionDetails));
+    if (result.exceptionDetails) throw Object.assign(new Error(readFailure(result.exceptionDetails, secrets)), { executionFact: "not_executed" as const });
     return { value: await readData(tabId, result.result, secrets) };
   } finally {
     await sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }, undefined, 1_000).catch(error => { console.warn("[readonly-js] releaseObjectGroup failed:", oneLine(error)); });

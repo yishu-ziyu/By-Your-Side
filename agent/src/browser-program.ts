@@ -1,5 +1,5 @@
 import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSHandle } from "quickjs-emscripten";
-import { TOOL_NAMES, type ToolName } from "../../shared/protocol.js";
+import { TOOL_NAMES, type ToolName, type ToolContract } from "../../shared/protocol.js";
 import { FETCH_MAX_BYTES } from "../../shared/fetch.js";
 import { redactUrlCredentials } from "../../shared/network.js";
 import { HOST_PAGE_PROBES } from "../../shared/effect-policy.js";
@@ -608,6 +608,18 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     let polls = 0;
     const sub = nextSubId(stepId);
 
+    // WHY: waiting asks whether something has appeared, not which one to act on, so a list with several rows is an answer and not an ambiguity.
+    const anyVisible = async (error: unknown): Promise<"yes" | "no"> => {
+      const css = target.replace(/^loc=css:/, "");
+
+      if (/^(?:@|loc=|text=|xpath=|\/\/)/.test(css)) throw error;
+      const { total, elements } = await options.call("read_elements", { selector: css }, sub(), "readonly-poll") as ToolContract["read_elements"]["data"];
+
+      if (!total) throw error;
+
+      return elements.some(element => element.visible) ? "yes" : "no";
+    };
+
     const probeVisible = async (): Promise<"yes" | "no" | "missing" | "pending"> => {
       try {
         const data = (await options.call(
@@ -628,6 +640,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         if (errorCode(text) === "NOT_FOUND") return "missing";
 
         if (errorCode(text) === "NOT_READY") return "pending";
+
+        if (errorCode(text) === "AMBIGUOUS") return anyVisible(error);
         throw error;
       }
     };
@@ -646,6 +660,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         const text = message(error);
 
         if (isRetryableWait(text)) return false;
+
+        if (errorCode(text) === "AMBIGUOUS") return true;
         throw error;
       }
     };
@@ -662,6 +678,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         if (errorCode(text) === "NOT_FOUND") return false;
 
         if (errorCode(text) === "NOT_READY") return null;
+
+        if (errorCode(text) === "AMBIGUOUS") return true;
         throw error;
       }
     };

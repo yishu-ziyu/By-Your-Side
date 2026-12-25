@@ -195,3 +195,24 @@ test("syntax errors, runtime line numbers, PAGE_GLOBALS, and unawaited calls rem
     /Unawaited browser calls/,
   );
 });
+
+test("waiting for a list: several rows count as appeared, whether or not they can be told apart", async () => {
+  let looks = 0;
+  const wait = (state: string, visible: boolean[], selector = ".row") => runBrowserProgram({
+    code: `return await browser.waitFor({ selector: ${JSON.stringify(selector)}, state: "${state}", timeoutMs: 300 });`,
+    call: async name => {
+      if (name === "read_elements") return { total: visible.length, elements: visible.map(shown => ({ visible: shown })) };
+      if (name !== "read_element") return {};
+      looks += 1;
+      throw new Error(looks === 1 ? "NOT_FOUND: 未找到元素" : "AMBIGUOUS: 选择器匹配 2 个元素");
+    },
+  });
+  for (const [state, visible] of [["visible+enabled", [false, true]], ["visible", [true, true]], ["attached", [false, false]], ["hidden", [false, false]]] as const) {
+    looks = 0;
+    assert.equal(((await wait(state, [...visible])).value as { ready: boolean }).ready, true, state);
+  }
+  looks = 1;
+  await assert.rejects(wait("visible", [false, false]), /timed out/);
+  await assert.rejects(wait("detached", [true, true]), /timed out/);
+  await assert.rejects(wait("visible", [true, true], "text=提交"), /AMBIGUOUS/);
+});
