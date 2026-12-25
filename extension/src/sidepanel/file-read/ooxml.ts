@@ -115,6 +115,8 @@ function runText(node: Element): string {
       case "tab": out += "\t"; break;
       case "br": case "cr": out += "\n"; break;
       case "noBreakHyphen": out += "-"; break;
+      // WHY: Word stores a text box twice, the second time for older programs.
+      case "AlternateContent": out += children(el).map(runText).find(Boolean) ?? ""; break;
       case "del": case "instrText": case "delText": case "pPr": case "rPr": break;
       default: out += runText(el);
     }

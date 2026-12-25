@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isWriteTool } from "../../shared/effect-policy.js";
 import type { CopyCheck } from "./copied-fields.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { lowestEffort, parseJsonReply, SideCallError, sideJudgment, type SideCallHost, type SideCallRecord } from "./side-judgment.js";
@@ -242,6 +243,9 @@ export function defersWork(reply: string): boolean {
 }
 
 
+// WHY: page_translation and the like change the page and return a receipt; counted as readings, they push the real one out.
+export const isPageReading = (tool: string): boolean => tool.startsWith("page_") && !isWriteTool(tool);
+
 const PAGE_ACTIONS: ReadonlySet<string> = new Set(["click", "double_click", "fill", "type_text", "press_key", "select_option", "upload_file", "navigate", "browser_run", "js", "page_translation", "accept_dialog", "dismiss_dialog", "guide_step", "hand_to_user"]);
 
 function wholePageRead(item: { tool: string; text: string }): boolean {
@@ -387,7 +391,7 @@ function goalCheckContent(input: GoalCheckInput): { content: string; notInReads:
     observations: (() => {
       const stale = input.page ? staleReads(input.observations ?? []) : new Set();
       const items = (input.observations ?? []).slice(-8).reverse();
-      const shares = new Map(items.filter(item => item.tool.startsWith("page_")).map(item => [item, Math.min(item.text.length, 4_000)]));
+      const shares = new Map(items.filter(item => isPageReading(item.tool)).map(item => [item, Math.min(item.text.length, 4_000)]));
       observationBudget -= [...shares.values()].reduce((sum, n) => sum + n, 0);
 
       const holds = backing(input.lastReply);

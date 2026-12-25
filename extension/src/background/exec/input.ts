@@ -1994,7 +1994,7 @@ async function writeField<T extends { range?: InputRangeReadout | null; select?:
     : execute()));
 }
 
-async function readCopy({ from, copyRange, tabId }: { from?: FillSource; copyRange?: CopyTextRange; tabId?: number }, sessionId: string): Promise<{ text: string; ranges: { range?: CopyTextRange; requestedRange?: CopyTextRange } } | undefined> {
+async function readCopy({ from, copyRange, tabId }: { from?: FillSource; copyRange?: CopyTextRange; tabId?: number }, sessionId: string): Promise<{ text: string; ranges: { range?: CopyTextRange; requestedRange?: CopyTextRange }; early?: true } | undefined> {
   if (from !== undefined && (typeof from !== "object" || from === null || typeof from.target !== "string" || !from.target.trim() || (from.tabId !== undefined && !Number.isSafeInteger(from.tabId)))) {
     throw new Error("fill 的 from 要写成 {target, tabId?}：target 是文字所在元素的 @ref 或 CSS；填写未执行。");
   }
@@ -2012,7 +2012,7 @@ async function readCopy({ from, copyRange, tabId }: { from?: FillSource; copyRan
     return undefined;
   }
 
-  const source = await readFillSource({ tabId: from.tabId ?? tabId, target: from.target }, sessionId);
+  const { text: source, early } = await readFillSource({ tabId: from.tabId ?? tabId, target: from.target }, sessionId);
   const text = range ? selectCopyText(source, range) : source;
 
   if (requestedRange) {
@@ -2024,7 +2024,7 @@ async function readCopy({ from, copyRange, tabId }: { from?: FillSource; copyRan
     if (start >= 0 && start + count <= total && text !== selectCopyText(source, requestedRange)) throw new Error("当前来源选区与用户指定的句或段不一致，请指定正确的 from.range；填写未执行。");
   }
 
-  return { text, ranges: { ...(range ? { range } : {}), ...(requestedRange ? { requestedRange } : {}) } };
+  return { text, ranges: { ...(range ? { range } : {}), ...(requestedRange ? { requestedRange } : {}) }, ...(early ? { early } : {}) };
 }
 
 export async function fill(
@@ -2045,9 +2045,10 @@ export async function fill(
   const value = copy?.text ?? params.value!;
   const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copy ? { readbackMax: value.length + 1 } : {}) }, sessionId, beforeDispatch, toolCallId));
   const copyProof = copy && copiedTarget ? { ...copiedTarget, sha256: await textSha256(value), chars: [...value].length, ...copy.ranges } : undefined;
-  const data = copy ? { ...written, source: sourceSummary(value), ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) } : written;
+  const data = copy ? { ...written, source: { ...sourceSummary(value), ...(copy.early ? { early: true as const } : {}) }, ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) } : written;
 
-  rememberFilled(data.readback, sessionId, params.replace === undefined ? value : data.readback?.observed ?? "");
+  const { id: filledTab } = await resolveWorkingTab(params.tabId, sessionId);
+  if (filledTab !== undefined) rememberFilled(data.readback, sessionId, filledTab, params.replace === undefined ? value : data.readback?.observed ?? "");
 
   if (params.replace !== undefined && data.readback) data.readback = data.readback.match === "same" ? withoutText(data.readback) : { ...data.readback, observed: data.readback.observed?.slice(0, FIELD_READBACK_MAX) };
   const failed = data.typing === "failed" || data.readback?.match === "not_held" || data.readback?.match === "different";
@@ -2066,19 +2067,20 @@ export async function fill(
   return { ...data, submit: failed ? { refused: "这一栏没写进去，没有回车。" } : await submitAfterFill(params, sessionId, beforeDispatch) };
 }
 
-const filledFields = new Map<string, { name: string; value: string }[]>();
+const filledFields = new Map<string, { tabId: number; name: string; value: string }[]>();
 
-function rememberFilled(readback: FieldReadback | undefined, sessionId: string, value: string): void {
+function rememberFilled(readback: FieldReadback | undefined, sessionId: string, tabId: number, value: string): void {
   if (!readback?.name) return;
-  const others = (filledFields.get(sessionId) ?? []).filter(field => field.name !== readback.name);
-  filledFields.set(sessionId, readback.sensitive || readback.match !== "same" || !value ? others : [...others, { name: readback.name, value }].slice(-20));
+  const filled = filledFields.get(sessionId) ?? [], here = filled.filter(field => field.tabId === tabId && field.name !== readback.name);
+  if (!readback.sensitive && readback.match === "same" && value) here.push({ tabId, name: readback.name, value });
+  filledFields.set(sessionId, [...filled.filter(field => field.tabId !== tabId), ...here.slice(-20)].slice(-200));
 }
 
 async function noteFieldsNotSaved(tabId: number, sessionId: string, effect: EffectReport, awaitPage: boolean): Promise<void> {
-  const fields = filledFields.get(sessionId);
-  if ((awaitPage || fields?.length) && effect.arrived?.readiness !== "timeout") await waitForQuietDom(tabId);
-  if (!fields?.length) return;
-  filledFields.delete(sessionId);
+  const filled = filledFields.get(sessionId) ?? [], fields = filled.filter(field => field.tabId === tabId);
+  if ((awaitPage || fields.length) && effect.arrived?.readiness !== "timeout") await waitForQuietDom(tabId);
+  if (!fields.length) return;
+  filledFields.set(sessionId, filled.filter(field => field.tabId !== tabId));
   const changed = await callDom(tabId, (wanted: { name: string; value: string }[]) => {
     const controls = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input:not([type=password]):not([type=hidden]), textarea")];
     const nameOf = (el: HTMLInputElement | HTMLTextAreaElement) => [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.placeholder].map(text => text?.trim()).filter(Boolean);

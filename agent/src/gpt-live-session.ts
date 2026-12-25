@@ -119,6 +119,7 @@ export class GptLiveSession {
   private readonly groups = new Map<string, DelegationGroup>();
   private fixSeq = 0;
   private readonly speech = new LiveSpeech();
+  private spokenOver: string | null = null;
   private readonly notices = new Set<string>();
   private readonly cancelled = new Set<string>();
   private readonly dialogue = new Map<string, { role: 'user' | 'assistant'; text: string }>();
@@ -153,6 +154,7 @@ export class GptLiveSession {
         return;
       case 'gpt_live_user_start':
         this.speech.begin(command.turnId);
+        this.spokenOver = command.overlap ? command.turnId : null;
         return;
       case 'gpt_live_connected':
         this.deps.emit({ kind: 'state', state: 'ready', detail: '已连接，可以说了', inputMode: 'server_vad' });
@@ -205,6 +207,9 @@ export class GptLiveSession {
 
       default: return;
     }
+  }
+  private talkedOver(userTurnId?: string): boolean {
+    return this.spokenOver !== null && (userTurnId === undefined || userTurnId === this.spokenOver);
   }
   private gate(turnId: string, text: string): void {
     const timer = setTimeout(() => {
@@ -268,6 +273,7 @@ export class GptLiveSession {
         navigationProposal: group.texts.length === 1 ? text : undefined,
         nativeChat: true, requestId, runId: snapshot?.runId ?? null, controlVersion: snapshot?.controlVersion,
         voiceId: this.deps.voiceId ?? 'gpt-live', turn: origin.turn, input: origin.input, targets: origin.targets, recentTurns,
+        interruptedSpeech: this.talkedOver(userTurnId),
       });
     } catch (error) {
       if (signal?.aborted || this.closed) {

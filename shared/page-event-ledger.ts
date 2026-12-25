@@ -165,6 +165,11 @@ export function armPageEvent(
     now?: number;
   },
 ): ArmedPageEvent {
+  // WHY: finished waits stay so a late question about one gets a clear answer; they go when their places are needed.
+  if (ledger.arms.size >= MAX_ARMS) {
+    for (const [token, arm] of ledger.arms) if (arm.status !== "armed" && arm.status !== "matched") ledger.arms.delete(token);
+  }
+
   if (ledger.arms.size >= MAX_ARMS) {
     throw new Error("INVALID_ARGUMENT: too many armed page events; wait or disarm first");
   }

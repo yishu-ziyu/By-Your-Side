@@ -392,9 +392,11 @@ function formatSingleEvent(event: LiveTabEvent): string {
 
 export function formatLiveTabActivityForModel(payload: LiveTabActivityPayload | null): string {
   if (!payload || payload.events.length === 0) return "";
-  const lines = payload.events.map(formatSingleEvent);
+  const tabs = [...new Set(payload.events.map((event) => event.tabId))];
+  const lines = payload.events.map((event) => tabs.length > 1 ? formatSingleEvent(event).replace("- ", `- [tab ${event.tabId}] `) : formatSingleEvent(event));
+  const where = tabs.length > 1 ? `tabs ${tabs.join(", ")}` : `tab ${tabs[0]} (rev ${payload.tabRevision})`;
 
-  return `\n[Live user activity observed on tab ${payload.tabId} (rev ${payload.tabRevision})]\n${lines.join("\n")}\nAccount for what the user already did before deciding the next step.`;
+  return `\n[Live user activity observed on ${where}]\n${lines.join("\n")}\nAccount for what the user already did before deciding the next step.`;
 }
 
 function trackedKey(conversationId: string, baseRouteKey: string, fieldSlot: string): string {

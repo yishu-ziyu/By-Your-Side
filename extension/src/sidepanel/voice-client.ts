@@ -65,6 +65,7 @@ type LiveCall = {
   assistantTurn: string | null;
   muted: { reason: 'stop' | 'barge'; turn: string | null; userDone: boolean; at: number; userHeard: boolean } | null;
   audibleAt: number;
+  murmurAt: number;
   bargeTimer: ReturnType<typeof setInterval> | null;
   pageContextKey: string | null;
   pageContextRevision: number;
@@ -83,6 +84,12 @@ type LiveCall = {
 const LIVE_AUDIBLE_RMS = 0.01;
 
 const LIVE_AUDIBLE_HOLD_MS = 500;
+
+const LIVE_OVERLAP_MS = 250;
+
+const LIVE_MURMUR_FRAMES = 3;
+
+const LIVE_MURMUR_MS = 1500;
 
 const LIVE_FALSE_BARGE_MS = 2500;
 
@@ -360,7 +367,7 @@ this.setPhase('listening');}},this.analyser);
     gain.connect(this.analyser); this.analyser.connect(context.destination);
     const sink = new Audio(); sink.muted = true;
     const remoteMeter = context.createAnalyser(); remoteMeter.fftSize = 256;
-    const live: LiveCall = { pc, dc, gain, mic, sink, remoteMeter, remoteTrack: null, sources: [micSource], turns: new Map(), speakables: new Map(), delegated: new Set(), assistantTurn: null, muted: null, audibleAt: 0, bargeTimer: null, pageContextKey: null, pageContextRevision: 0, unwatchPage: null, lastUserTurn: null, resultsAwaitingAudio: [], unvoiced: new Map(), unvoicedTimer: null, sessionSent: 0, sessionAcked: 0, assistantAt: 0, assistantDoneAt: 0, userAt: 0 };
+    const live: LiveCall = { pc, dc, gain, mic, sink, remoteMeter, remoteTrack: null, sources: [micSource], turns: new Map(), speakables: new Map(), delegated: new Set(), assistantTurn: null, muted: null, audibleAt: 0, murmurAt: 0, bargeTimer: null, pageContextKey: null, pageContextRevision: 0, unwatchPage: null, lastUserTurn: null, resultsAwaitingAudio: [], unvoiced: new Map(), unvoicedTimer: null, sessionSent: 0, sessionAcked: 0, assistantAt: 0, assistantDoneAt: 0, userAt: 0 };
     this.live = live;
     live.bargeTimer = setInterval(() => this.watchLiveBargeIn(live), 20);
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
@@ -478,7 +485,7 @@ this.setPhase('listening');}},this.analyser);
 
       if (role === 'user') live.userAt = Date.now(); else live.assistantAt = Date.now();
 
-      if (role === 'user') { this.turn++; this.clearUnstartedSpeech(live); this.command({kind:'gpt_live_user_start',turnId:turn.id}); }
+      if (role === 'user') { this.turn++; this.clearUnstartedSpeech(live); this.command({kind:'gpt_live_user_start',turnId:turn.id,...this.talkedOver(live)}); }
 
       if (role === 'user' && live.muted?.reason === 'barge') live.muted.userHeard = true;
       live.turns.set(turn.id, { role, turn: this.turn, text: turn.transcript ?? '' });
@@ -631,6 +638,14 @@ this.setPhase('listening');}},this.analyser);
 
     if (!live.muted && this.phase !== 'speaking') this.setPhase('speaking');
   }
+  // WHY: the service reports the user's turn late, so a short word over the assistant is recognised by the microphone having been loud while the assistant was audible.
+  private talkedOver(live: LiveCall): { overlap?: true } {
+    const barged = live.muted?.reason === 'barge' && !live.muted.userDone;
+    const murmured = Date.now() - live.murmurAt <= LIVE_MURMUR_MS;
+    live.murmurAt = 0;
+
+    return barged || murmured || Date.now() - live.audibleAt <= LIVE_OVERLAP_MS ? { overlap: true } : {};
+  }
   private watchLiveBargeIn(live: LiveCall): void {
     if (this.live !== live || !this.ready) return;
 
@@ -659,6 +674,8 @@ this.setPhase('listening');}},this.analyser);
     }
 
     this.loudFrames = level > BARGE_IN_RMS ? this.loudFrames + 1 : Math.max(0, this.loudFrames - 1);
+
+    if (this.loudFrames >= LIVE_MURMUR_FRAMES && Date.now() - live.audibleAt <= LIVE_OVERLAP_MS) live.murmurAt = Date.now();
 
     if (this.loudFrames < BARGE_IN_FRAMES) return;
     this.loudFrames = 0;
