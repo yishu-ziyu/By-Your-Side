@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { connectorFileViolations, dependencyViolations } from "./check-boundaries.mjs";
 import { commentPolicyError, commentViolations } from "./comments.mjs";
@@ -14,6 +15,7 @@ import {
   checkTrackedPaths,
 } from "./check-repo-hygiene.mjs";
 import { DEFAULT_SIM_GLOBS, buildSimNodeArgs } from "./run-sim.mjs";
+import { GROUPS } from "./run-checks.mjs";
 import { CASES, MAX_CASES, checkRoster } from "../acceptance/promises.mjs";
 
 describe("check-boundaries: 5 extension surfaces and single-file zero-dep connector", () => {
@@ -409,5 +411,14 @@ describe("run-sim: targeted file and flag forwarding", () => {
       buildSimNodeArgs(["--test-name-pattern=url", "--", "shared/trace-sanitize.sim.ts"]),
       ["--import", "tsx", "--test", "--test-force-exit", "--test-name-pattern=url", "shared/trace-sanitize.sim.ts"],
     );
+  });
+});
+
+describe("run-checks: checks run side by side", () => {
+  it("leaves out no check:* script that package.json defines", () => {
+    const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+    const single = Object.keys(scripts).filter((name) => name.startsWith("check:") && !["check:all", "check:code", "check:ui"].includes(name));
+    assert.deepEqual(single.filter((name) => !GROUPS.all.includes(name)), []);
+    assert.deepEqual(GROUPS.code.filter((name) => !GROUPS.all.includes(name)), []);
   });
 });
