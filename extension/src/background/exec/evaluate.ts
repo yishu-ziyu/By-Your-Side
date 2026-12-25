@@ -28,6 +28,7 @@ export const PLAIN_LOOKUPS = `(() => {
   };
   String.prototype.matchAll = function (pattern) {
     const every = new RegExp(pattern, (pattern.flags ?? "").replace("g", "") + "g"), text = String(this), hits = [];
+    every.lastIndex = pattern.lastIndex ?? 0;
     for (let hit; (hit = every.exec(text)); hits.push(hit)) if (!hit[0]) every.lastIndex += /[uv]/.test(every.flags) && text.codePointAt(every.lastIndex) > 0xffff ? 2 : 1;
     return hits.values();
   };
