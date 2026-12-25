@@ -30,3 +30,20 @@ test('a different run, missing proof, an answer correction or another unfinished
   assert.ok('prompt' in next('browser_run', refusal, { repair: undefined }));
   assert.ok('prompt' in next('click', refusal, { items: [{ text: '展开', done: false }, { text: '读出文字', done: false }] }));
 });
+
+test('a partial delivery may paraphrase the refusal only immediately after it, with the quoted evidence in that delivery', () => {
+  const ledger = new GoalLedger();
+  const policy = new ContinuePolicy();
+  const evidence = '跨域示例的点击被浏览器拒绝，仍保持折叠。';
+  const verdict = { ...admission, needsWrite: undefined, evidence };
+  const decide = (partialReply?: string) => policy.next(verdict, {
+    runId: 'current', goal: '展开示例并读出文字', snapshot: null, failed: ledger.failuresFor('current'), partialReply,
+  });
+  ledger.recordFailure('current', 'click', true, { content: [{ type: 'text', text: refusal }] });
+  ledger.recordFailure('current', 'send_user_message', false, {});
+  assert.ok('prompt' in decide());
+  assert.ok('prompt' in decide('另外一件事没有完成'));
+  assert.deepEqual(decide(evidence), { settle: 'open', needsWrite: true });
+  ledger.recordFailure('current', 'click', false, {});
+  assert.ok('prompt' in decide(evidence));
+});
