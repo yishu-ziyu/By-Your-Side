@@ -58,53 +58,16 @@ jobs:
               -H "Authorization: Bearer ${CAPY_API_KEY}" \
               -H "Content-Type: application/json" \
               -d "$PAYLOAD" || code=$?
-            show_body "$1"
+            show_body "Response"
             if [ "$code" -ne 0 ]; then
               warn "触发 Capy 审查失败（curl 退出码 $code），本次没有 Capy 审查。"
               return 1
             fi
           }
 
-          trigger_review "Initial response" || exit 0
-          ADOPTED=$(jq -r '.adopted // false' "$BODY" 2>/dev/null) || ADOPTED=""
+          trigger_review || exit 0
           REQ_ID=$(jq -r '.requestId // ""' "$BODY" 2>/dev/null) || REQ_ID=""
           if [ -z "$REQ_ID" ]; then
             warn "Capy 返回了无法识别的内容，不能确认审查是否已开始。"
             exit 0
           fi
-          [ "$ADOPTED" = "true" ] || exit 0
-
-          # 旧空间自动审查可能在 PR 刚推送后占住 pending 约 35s 再因余额不足失败；
-          # 通过 /reviews/pulls 查该 PR 轮次状态，一旦旧轮次失败立即用 AP's workspace 重发一次。
-          # 单次查询失败不中断，由下一次循环继续查。
-          for _ in 1 2 3 4 5 6 7 8 9; do
-            sleep 10
-            : > "$BODY"
-            if ! curl -sS --fail-with-body --connect-timeout 5 --max-time 8 -G \
-              -o "$BODY" \
-              "https://api.capy.ai/api/v1/reviews/pulls" \
-              --data-urlencode "repo=${REPO_NAME}" \
-              --data-urlencode "prNumber=${PR_NUMBER}" \
-              -H "Authorization: Bearer ${CAPY_API_KEY}"; then
-              show_body "Status query failed, will retry"
-              continue
-            fi
-            if ! ROUND=$(jq -c --arg id "$REQ_ID" 'first((.rounds // [])[] | select(.requestId == $id)) // {}' "$BODY" 2>/dev/null); then
-              show_body "Unreadable status response, will retry"
-              continue
-            fi
-            STATUS=$(echo "$ROUND" | jq -r '.status // ""')
-            REASON=$(echo "$ROUND" | jq -r '.failureReason // ""')
-            echo "Adopted round ${REQ_ID}: status=${STATUS} reason=${REASON}"
-            case "$STATUS" in
-              running|completed) exit 0 ;;
-              failed)
-                if [ "$REASON" = "insufficient_credits" ]; then
-                  trigger_review "Retry response (AP's workspace)" || true
-                else
-                  warn "Capy 审查失败（${REASON:-未说明原因}），本次没有 Capy 审查。"
-                fi
-                exit 0 ;;
-            esac
-          done
-          warn "等待后仍未确认 Capy 审查已开始。"

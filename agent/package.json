@@ -7,7 +7,7 @@
     "./browser-core": "./src/browser-core.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../out/typecheck/agent.json -p tsconfig.json"
   },
   "dependencies": {
     "@earendil-works/chord": "1.10.0",

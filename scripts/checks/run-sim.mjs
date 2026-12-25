@@ -44,6 +44,8 @@ export function buildSimNodeArgs(argv = []) {
     "--import",
     "tsx",
     "--test",
+    // WHY: product timers (the debugger lets go of a page after 15 idle seconds) would keep a finished file waiting and block a slot.
+    "--test-force-exit",
     ...flags,
     ...(targets.length > 0 ? targets : DEFAULT_SIM_GLOBS),
   ];

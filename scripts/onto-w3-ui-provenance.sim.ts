@@ -12,39 +12,10 @@ import {
   upsertPersistedNote,
   type PersistedPageNote,
 } from "../extension/src/shared/page-notes-store.js";
+import { loadBundled } from "./checks/bundled.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { build, transformSync } = createRequire(path.join(root, "extension/package.json"))("esbuild") as typeof import("esbuild");
-
-async function loadBundledModule<T>(entryRel: string): Promise<T> {
-  const pi = path.join(root, "node_modules/@earendil-works");
-  const shims = path.join(root, "extension/src/inproc/shims");
-  const out = await build({
-    absWorkingDir: path.join(root, "extension"),
-    entryPoints: [path.join(root, entryRel)],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "browser",
-    target: "chrome120",
-    define: { "process.env": "{}" },
-    alias: {
-      "@earendil-works/pi-ai": path.join(pi, "pi-ai/dist"),
-      "@earendil-works/pi-agent-core": path.join(pi, "pi-agent-core/dist"),
-      ws: path.join(shims, "ws.ts"),
-      "node:crypto": path.join(shims, "node-crypto.ts"),
-      "node:fs": path.join(shims, "node-fs.ts"),
-      "node:fs/promises": path.join(shims, "node-fs.ts"),
-      fs: path.join(shims, "node-fs.ts"),
-      "fs/promises": path.join(shims, "node-fs.ts"),
-      "node:path": path.join(shims, "node-path.ts"),
-      "node:os": path.join(shims, "node-os.ts"),
-      "node:http": path.join(shims, "node-http.ts"),
-    },
-  });
-  const encoded = Buffer.from(out.outputFiles[0]!.text, "utf8").toString("base64");
-  return import(`data:text/javascript;base64,${encoded}`) as Promise<T>;
-}
+const { transformSync } = createRequire(path.join(root, "extension/package.json"))("esbuild") as typeof import("esbuild");
 
 function installAnswerCardsShims(): () => void {
   const prevResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
@@ -120,7 +91,7 @@ function extractMainFunctions(source: string, names: readonly string[]): string 
 test("VII-3: withMermaidDiagrams slices without PUA placeholders and preserves literal PUA glyphs", async () => {
   const restore = installAnswerCardsShims();
   try {
-    const mod = await loadBundledModule<{
+    const mod = await loadBundled<{
       renderAnswerHtml: (text: string, renderProse: (md: string) => string) => string;
     }>("extension/src/sidepanel/answer-cards.ts");
 
@@ -175,7 +146,7 @@ test("VII-3: withMermaidDiagrams slices without PUA placeholders and preserves l
 test("VII-3: renderAnswerHtml binds underscore {=total_2026_net} with pure ASCII nonce capability tokens and strips raw data-gc-ref", async () => {
   const restore = installAnswerCardsShims();
   try {
-    const mod = await loadBundledModule<{
+    const mod = await loadBundled<{
       renderAnswerHtml: (text: string, renderProse: (md: string) => string) => string;
     }>("extension/src/sidepanel/answer-cards.ts");
 
@@ -377,7 +348,7 @@ test("VII-2: PageNotesStore persists modelConversationId safely and content/page
 });
 
 test("VII-5: openAICompatible resolves first-class credential.baseUrl with env and provider fallbacks", async () => {
-  const mod = await loadBundledModule<{
+  const mod = await loadBundled<{
     createModelRuntime: (persist: (providerId: string, credential: unknown) => void) => {
       applyCustomCatalog: (value: unknown) => void;
       models: {
