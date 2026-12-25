@@ -1,4 +1,5 @@
 import { SAVED_TOOLS_KEY, sanitizeSavedTools, siteOf, type SavedTool } from "../../../shared/saved-tools.js";
+import { pluginOn } from "./plugin-switch.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 
 let tools: SavedTool[] = [];
@@ -30,7 +31,7 @@ export const allSavedTools = (): SavedTool[] => enabled ? tools : [];
 export const savedToolsFor = (url: string | null): SavedTool[] => {
   const site = siteOf(url);
 
-  return site ? allSavedTools().filter(tool => tool.site === site) : [];
+  return site ? allSavedTools().filter(tool => tool.site === site && pluginOn(`tool:${tool.id}`)) : [];
 };
 
 export const savedToolWith = (html: string): SavedTool | undefined => tools.find(tool => tool.html === html);

@@ -1,5 +1,6 @@
 import type { ClientMessage, ServerMessage, SkillOperationSummary } from "../../../shared/protocol.js";
 import { skillPackageConfig } from "./skill-packages.js";
+import { pluginOn } from "./plugin-switch.js";
 
 type Settle = (operations: SkillOperationSummary[] | null, error?: string) => void;
 type RunSettle = (msg: Extract<ServerMessage, { type: "skill_operation_run_result" }>) => void;
@@ -115,7 +116,7 @@ export function skillOperationsFor(url: string | null): SkillOperationSummary[] 
   try {
     const origin = new URL(url).origin;
 
-    return known.filter(item => item.site === origin && skillPackageConfig(item.id)?.slash !== false);
+    return known.filter(item => item.site === origin && pluginOn(`operation:${item.id}`) && skillPackageConfig(item.id)?.slash !== false);
   } catch {
     return [];
   }

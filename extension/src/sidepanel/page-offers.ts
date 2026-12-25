@@ -1,6 +1,7 @@
-import type { FastActionRunResult, LocalFastAction } from "../../../shared/fast-actions.js";
+import { LOCAL_FAST_ACTIONS_KEY, type FastActionRunResult, type LocalFastAction } from "../../../shared/fast-actions.js";
 import { detectComparableCluster, type OpenTabSummary, type TabCluster } from "../../../shared/tab-cluster.js";
-import { fastActionsForUrl, LOCAL_FAST_ACTIONS_KEY, runFastActionNow } from "./fast-actions-ui.js";
+import { fastActionsForUrl, runFastActionNow } from "./fast-actions-ui.js";
+import { onPluginsChange } from "./plugin-switch.js";
 import { onSavedToolsChange } from "./saved-tools.js";
 import { onSkillOperationsChange } from "./skill-operations.js";
 import type { PageAction } from "./slash-skills.js";
@@ -114,6 +115,7 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
 
   onSavedToolsChange(sync);
   onSkillOperationsChange(sync);
+  onPluginsChange(sync);
   inputEl.addEventListener("input", render);
   if (typeof chrome !== "undefined") {
     chrome.tabs?.onCreated?.addListener(refreshAsync);
