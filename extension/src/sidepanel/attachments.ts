@@ -32,7 +32,7 @@ interface AttachmentsManagerOptions {
   fileInputEl: HTMLInputElement;
   onChanged?: (count: number, scope?: string) => void;
   onDisplayChanged?: (scope?: string) => void;
-  onError?: (errMessage: string) => void;
+  onError?: (errMessage: string, scope?: string) => void;
 }
 
 export interface AttachmentSnapshot {
@@ -136,7 +136,8 @@ export class AttachmentsManager {
     this.closeMenu();
     this.stripEl.replaceChildren();
     this.quoteStripEl.replaceChildren();
-    this.items = (Array.isArray(attachments) ? attachments : []).filter(isAttachment).map((att): Item => {
+    const stillReading = this.scopeItems(scope).filter((item) => item.kind === "file" && !item.attachment);
+    const restored = (Array.isArray(attachments) ? attachments : []).filter(isAttachment).map((att): Item => {
       if (att.type === "quote") return this.quoteItem(att, scope);
 
       if (att.type === "file") {
@@ -158,6 +159,8 @@ export class AttachmentsManager {
 
       return { ...att, kind: "image", dataUrl, dom };
     });
+    this.items = [...restored, ...stillReading];
+    for (const item of stillReading) this.stripEl.appendChild(item.dom.tile);
     this.updateVisibility();
     this.notifyDisplayChanged();
   }
@@ -172,7 +175,7 @@ export class AttachmentsManager {
   private readonly fileInputEl: HTMLInputElement;
   private readonly onChanged?: (count: number, scope?: string) => void;
   private readonly onDisplayChanged?: (scope?: string) => void;
-  private readonly onError?: (errMessage: string) => void;
+  private readonly onError?: (errMessage: string, scope?: string) => void;
 
   constructor(opts: AttachmentsManagerOptions) {
     this.composerEl = opts.composerEl;
@@ -267,22 +270,30 @@ export class AttachmentsManager {
         }
       }
 
-      if (files.length > 0) {
+      // WHY: spreadsheets and documents put their text and a picture of it on the clipboard together; a copied file puts its own name there.
+      const text = (e.clipboardData?.getData("text/plain") ?? "").trim();
+      const textWithPicture = !!text && files.every((file) => file.type.startsWith("image/")) && text !== files.map((file) => file.name).join("\n");
+
+      if (files.length > 0 && !textWithPicture) {
         e.preventDefault();
         void this.addFiles(files);
       }
     });
 
     let dragCounter = 0;
+    const carriesFiles = (e: DragEvent): boolean => !!e.dataTransfer?.types.includes("Files");
     this.composerEl.addEventListener("dragenter", (e) => {
+      if (!carriesFiles(e)) return;
       e.preventDefault();
       dragCounter++;
       this.composerEl.classList.add("drag-over");
     });
     this.composerEl.addEventListener("dragover", (e) => {
+      if (!carriesFiles(e)) return;
       e.preventDefault();
     });
     this.composerEl.addEventListener("dragleave", (e) => {
+      if (!carriesFiles(e)) return;
       e.preventDefault();
       dragCounter--;
 
@@ -292,6 +303,7 @@ export class AttachmentsManager {
       }
     });
     this.composerEl.addEventListener("drop", (e) => {
+      if (!carriesFiles(e)) return;
       e.preventDefault();
       dragCounter = 0;
       this.composerEl.classList.remove("drag-over");
@@ -365,7 +377,7 @@ export class AttachmentsManager {
       const name = `${(res.title || "页面截图").replace(/[/\\?%*:|"<>]/g, "_")}.png`;
       await this.addFromDataUrl(res.dataUrl, name, scope);
     } catch (err) {
-      if (this.onError) this.onError(`截图失败：${plainError(err, "请再试一次")}`);
+      if (this.onError) this.onError(`截图失败：${plainError(err, "请再试一次")}`, scope);
       else console.error("[sideagent-attachments] captureActiveTab failed:", err);
     }
   }
@@ -410,7 +422,7 @@ export class AttachmentsManager {
       this.addDocument(file, scope);
     }
 
-    if (rejected.length) this.onError?.(rejected.join("\n"));
+    if (rejected.length) this.onError?.(rejected.join("\n"), scope);
   }
 
   private addDocument(file: File, scope: string): void {
@@ -439,7 +451,7 @@ export class AttachmentsManager {
       } catch (error) {
         if (generation !== this.generation) return;
         this.removeItem(id, scope);
-        this.onError?.(error instanceof Error && error.name === "FileReadError" ? error.message : plainError(error, `${file.name} 没有加上，请再试一次。`));
+        this.onError?.(error instanceof Error && error.name === "FileReadError" ? error.message : plainError(error, `${file.name} 没有加上，请再试一次。`), scope);
       }
     })();
 
@@ -464,6 +476,10 @@ export class AttachmentsManager {
 
   public reading(scope = this.scopeId): number {
     return this.scopeItems(scope).filter(item => item.kind === "file" && !item.attachment).length;
+  }
+
+  public contentKey(): string {
+    return JSON.stringify(this.items.map(item => [item.id, item.kind === "quote" ? item.attachment.note : item.kind === "image" ? item.note : undefined]).sort());
   }
 
   public whenRead(scope = this.scopeId): Promise<void> {

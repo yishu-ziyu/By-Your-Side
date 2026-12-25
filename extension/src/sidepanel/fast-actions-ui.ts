@@ -1,4 +1,5 @@
 import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
+import { changeStored } from "../shared/own-plugins.js";
 import { LOCAL_FAST_ACTIONS_KEY, rankFastActionsForSite, recordFastActionUse, type FastActionPayload, type FastActionRunResult, type LocalFastAction } from "../../../shared/fast-actions.js";
 
 function hostOfUrl(rawUrl: string | null): string | null {
@@ -12,16 +13,15 @@ function hostOfUrl(rawUrl: string | null): string | null {
   }
 }
 
+const listed = (stored: unknown): LocalFastAction[] => Array.isArray(stored) ? (stored as LocalFastAction[]) : [];
+
 export async function loadLocalFastActions(): Promise<LocalFastAction[]> {
-  const stored = await chrome.storage.local.get(LOCAL_FAST_ACTIONS_KEY);
-  const list = stored[LOCAL_FAST_ACTIONS_KEY];
-  return Array.isArray(list) ? (list as LocalFastAction[]) : [];
+  return listed((await chrome.storage.local.get(LOCAL_FAST_ACTIONS_KEY))[LOCAL_FAST_ACTIONS_KEY]);
 }
 
 export async function saveLocalFastAction(draft: { site: string; name: string; payload: FastActionPayload }): Promise<LocalFastAction> {
-  const existing = await loadLocalFastActions();
   const now = Date.now();
-  const next: LocalFastAction = {
+  const saved: LocalFastAction = {
     id: `fa_${now}_${Math.random().toString(36).slice(2, 7)}`,
     site: draft.site,
     name: draft.name,
@@ -29,15 +29,20 @@ export async function saveLocalFastAction(draft: { site: string; name: string; p
     runCount: 1,
     lastUsedAt: now,
   };
-  const deduped = existing.filter((item) => !(item.site === draft.site && item.name === draft.name));
-  await chrome.storage.local.set({ [LOCAL_FAST_ACTIONS_KEY]: [next, ...deduped].slice(0, 60) });
-  return next;
+  await changeStored(LOCAL_FAST_ACTIONS_KEY, (stored) => {
+    const existing = listed(stored);
+    const others = existing.filter((item) => item.site === draft.site);
+    const same = others.find((item) => JSON.stringify(item.payload) === JSON.stringify(draft.payload));
+    if (same) saved.name = same.name;
+    for (let n = 2; !same && others.some((item) => item.name === saved.name); n++) saved.name = `${draft.name} ${n}`;
+
+    return [saved, ...existing.filter((item) => item !== same)].slice(0, 60);
+  });
+  return saved;
 }
 
 export async function recordLocalFastActionRun(actionId: string): Promise<void> {
-  const existing = await loadLocalFastActions();
-  const updated = recordFastActionUse(existing, actionId, Date.now());
-  await chrome.storage.local.set({ [LOCAL_FAST_ACTIONS_KEY]: updated });
+  await changeStored(LOCAL_FAST_ACTIONS_KEY, (stored) => recordFastActionUse(listed(stored), actionId, Date.now()));
 }
 
 export async function fastActionsForUrl(url: string | null, limit = 2): Promise<LocalFastAction[]> {
@@ -142,8 +147,8 @@ export function mountFastActionBanner(opts: {
     saveBtn.className = "bys-tray-btn primary";
     saveBtn.textContent = "存成这页快捷动作";
     saveBtn.addEventListener("click", async () => {
-      await saveLocalFastAction({ site, name: draft.name, payload: draft.payload });
-      text.textContent = `已保存「${draft.name}」，下次同站可直接秒开`;
+      const saved = await saveLocalFastAction({ site, name: draft.name, payload: draft.payload });
+      text.textContent = `已保存「${saved.name}」，下次同站可直接秒开`;
       saveBtn.remove();
       opts.onChanged();
     });

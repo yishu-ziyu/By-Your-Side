@@ -29,6 +29,10 @@ class TaskReceiptStore {
     if (record.receipt.originConversationId) this.index(record.receipt.originConversationId, key);
   }
   read(key: string): RecordEntry | undefined { return this.records.get(key); }
+  settle(receipt: TaskReceipt): void {
+    const record = this.records.get(keyOf(receipt));
+    if (record) this.records.set(keyOf(receipt), { ...record, receipt });
+  }
   private index(conversationId: string, key: string): void {
     const keys = this.keysByConversation.get(conversationId) ?? new Set<string>();
     keys.add(key);
@@ -68,7 +72,7 @@ export class TaskDispatcher {
 
 return value?this.store.receipt(value):undefined;
   }
-  dispatch(request:TaskActionRequest, targetTitle:string, execute:()=>Promise<Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'|'busyConflict'|'separatePhase'>>>, options?:{deferredResume?:boolean; internal?:boolean}):Promise<TaskReceipt> {
+  dispatch(request:TaskActionRequest, targetTitle:string, execute:()=>Promise<Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'|'busyConflict'|'separatePhase'|'taskState'>>>, options?:{deferredResume?:boolean; internal?:boolean}):Promise<TaskReceipt> {
     const key=keyOf(request), fingerprint=hash(canonicalValue(request));
     const base:TaskReceipt={requestId:request.requestId,conversationId:request.conversationId,source:request.source,action:request.action,runId:request.expectedRunId,text:request.text??'',targetTitle,status:'unknown',message:'执行结果尚无法确认。',updatedAt:Date.now()};
 

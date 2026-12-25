@@ -45,3 +45,12 @@ test('回答被压住期间在核对窗口重启，仍按任务中断保留恢�
   assert.equal(recovered.interruptionReason, 'host_restart');
   assert.equal(projectTaskView(recovered).waiting?.reason, 'restart_checkpoint');
 });
+
+test('从别的网页补充的要求没被接收：原任务记着的网页也退回去', () => {
+  const progress = new TaskProgress('c3');
+  progress.request('整理订单');
+  progress.recordRequirement('整理订单', { tabId: 1, title: '', url: 'https://a.example/' });
+  const before = progress.snapshot().recoveryInput;
+  progress.recordRequirement('再加一列', { tabId: 2, title: '', url: 'https://b.example/' })();
+  assert.deepEqual(progress.snapshot().recoveryInput, before);
+});

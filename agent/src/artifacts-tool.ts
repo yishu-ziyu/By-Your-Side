@@ -55,7 +55,7 @@ export interface ArtifactPersistence {
   delete(filename: string): Promise<void>;
 }
 
-export function createArtifactStore(emit: (event: AgentUiEvent) => void, persistence?: ArtifactPersistence, initial: ArtifactData[] = []): ArtifactStore {
+export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string | null) => void, persistence?: ArtifactPersistence, initial: ArtifactData[] = [], currentRun?: () => string | null): ArtifactStore {
   const files = new Map<string, string>();
   const images = new Set<string>();
   const shown = new Set<string>();
@@ -68,6 +68,8 @@ export function createArtifactStore(emit: (event: AgentUiEvent) => void, persist
   }
 
   let tail: Promise<void> = Promise.resolve();
+  // WHY: one failed write must not lose the file or hold back later saves and clicks: it is reported once and written again at the next chance.
+  const unsaved = new Map<string, () => Promise<void>>();
   let failure: unknown;
 
   const publish = (event: Extract<AgentUiEvent,{kind:"artifact"}>, visible = true) => {
@@ -77,9 +79,8 @@ export function createArtifactStore(emit: (event: AgentUiEvent) => void, persist
       return;
     }
 
-    tail = tail.then(async () => {
-      if(failure)throw failure;
-
+    const runId = currentRun?.();
+    const write = async (): Promise<void> => {
       if(event.action === "deleted") await persistence.delete(event.filename);
       else {
         const item: ArtifactData = {filename:event.filename,content:event.content!};
@@ -88,8 +89,17 @@ export function createArtifactStore(emit: (event: AgentUiEvent) => void, persist
         await persistence.save(item);
       }
 
-      if (visible) emit(event);
-    }).catch(error => { failure=error; });
+      if (visible) emit(event, runId);
+    };
+
+    unsaved.set(event.filename, write);
+    tail = tail.then(() => writeUnsaved(event.filename, write)).catch(error => { failure = error; });
+  };
+
+  const writeUnsaved = async (filename: string, write: () => Promise<void>): Promise<void> => {
+    if (unsaved.get(filename) !== write) return;
+    await write();
+    if (unsaved.get(filename) === write) unsaved.delete(filename);
   };
 
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -98,7 +108,15 @@ export function createArtifactStore(emit: (event: AgentUiEvent) => void, persist
     flush: async () => {
       await tail;
 
-      if (failure) throw failure;
+      if (failure !== undefined) {
+        const error = failure;
+        failure = undefined;
+        throw error;
+      }
+
+      if (!unsaved.size) return;
+      tail = tail.then(async () => { for (const [filename, write] of [...unsaved]) await writeUnsaved(filename, write).catch(() => {}); });
+      await tail;
     },
     get: filename => files.get(filename),
     isImage: filename => images.has(filename),

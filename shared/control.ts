@@ -107,13 +107,6 @@ export function panelLive(
   };
 }
 
-export function shouldRestoreUserControlBanner(opts: {
-  owner: ControlOwner;
-  changeInfo: { status?: string; url?: string };
-}): boolean {
-  return opts.owner === "user" && opts.changeInfo.status === "complete";
-}
-
 type ControlSnapshot = {
   owner: ControlOwner;
   generation: number;

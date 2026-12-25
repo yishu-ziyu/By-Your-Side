@@ -121,3 +121,39 @@ test("改文件时，新内容里的美元符号原样存下", async () => {
   const saved = await run({ command: "get", filename: "a.sh" });
   assert.deepEqual(saved.content, [{ type: "text", text: "echo $$ and $& and $'\nrest" }]);
 });
+
+test("有一次没存上：说出来一次，之后存储好了就补存，也不再拦着别的操作", async () => {
+  const saved: string[] = [], events: string[] = [];
+  let broken = true;
+  const store = createArtifactStore(event => { if (event.kind === "artifact") events.push(event.filename); }, {
+    save: async (item: { filename: string }) => { if (broken) throw new Error("空间不够"); saved.push(item.filename); },
+    delete: async () => {},
+  } as never);
+  store.save("a.txt", "甲", true);
+  await assert.rejects(store.flush!(), /空间不够/);
+  await store.flush!();
+  store.save("b.txt", "乙", true);
+  await assert.rejects(store.flush!(), /空间不够/);
+  broken = false;
+  await store.flush!();
+  assert.deepEqual(saved.sort(), ["a.txt", "b.txt"]);
+  assert.deepEqual(events.sort(), ["a.txt", "b.txt"]);
+  store.save("c.txt", "丙", true);
+  await store.flush!();
+  assert.ok(saved.includes("c.txt"));
+});
+
+test("上一轮没存上的文件，下一轮补存时仍记在上一轮名下", async () => {
+  const owners: unknown[] = [];
+  let broken = true, run = "run-1";
+  const store = createArtifactStore((_event, runId) => owners.push(runId), {
+    save: async () => { if (broken) throw new Error("空间不够"); },
+    delete: async () => {},
+  } as never, [], () => run);
+  store.save("a.txt", "甲", true);
+  await assert.rejects(store.flush!(), /空间不够/);
+  broken = false;
+  run = "run-2";
+  await store.flush!();
+  assert.deepEqual(owners, ["run-1"]);
+});

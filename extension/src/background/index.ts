@@ -46,7 +46,7 @@ import { createPttVoice } from "./ptt-voice.js";
 import { LEAD_SESSION_ID, isLeadSession, normalizeSessionId, validConversationId } from "../../../shared/protocol.js";
 import type { TaskActionRequest } from "../../../shared/task-actions.js";
 import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.js";
-import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, shouldRestoreUserControlBanner, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
+import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
 import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
@@ -65,7 +65,7 @@ import { pageSkimTool, pageTransformTool } from "./exec/page-assist-tools.js";
 import { TabSkeletonCache } from "../../../shared/tab-prewarm.js";
 import { isReplayRequest } from "../shared/cursor-trail.js";
 import { commitTrail } from "./exec/trail.js";
-import { click, cursorGaze, doubleClick, hover, clearMarks, cancelMarkHold, fill, selectOption, uploadFile, hideCursorsForSessions, leaveCursorsForSessions, returnCursorsForSessions, inspectStepTarget, clearStepInspect, locatedStillThere, pointAtLocated, takeActionTarget, getControlBannerOwner, hideControlBannersForOwner, hideUserControlBanners, mark, playLastTrail, pressKey, pressKeyGuarded, scroll, showHandoffMarks, showTeamControlBanners, stopTrailReplay, typeText } from "./exec/input.js";
+import { click, cursorGaze, doubleClick, hover, clearMarks, cancelMarkHold, fill, selectOption, uploadFile, hideCursorsForSessions, leaveCursorsForSessions, returnCursorsForSessions, inspectStepTarget, clearStepInspect, locatedStillThere, pointAtLocated, takeActionTarget, getControlBannerOwner, hideControlBannersForOwner, repaintTeamControlBanner, hideUserControlBanners, mark, playLastTrail, pressKey, pressKeyGuarded, scroll, showHandoffMarks, showTeamControlBanners, stopTrailReplay, typeText } from "./exec/input.js";
 import { notExecuted, type GuardPair, type ReadGuard, type WriteGuard } from "./exec/page-call.js";
 import { guideStep } from "./exec/guide.js";
 import { armEvent, waitEvent, disarmEvent, consumeEvents } from "./exec/page-events.js";
@@ -1941,6 +1941,13 @@ function teamHeld(): boolean {
   );
 }
 
+// WHY: stopping on the page takes over that page only, so the whole-conversation gate still says agent.
+function pageIsYours(): boolean {
+  const phase = team.view()?.phase;
+
+  return gate.isUser() || phase === "user" || phase === "partial";
+}
+
 async function showUserControlGuarded(tabId?: number): Promise<void> {
   if (!teamHeld()) return;
   const generation = gate.gen;
@@ -1952,6 +1959,14 @@ async function showUserControlGuarded(tabId?: number): Promise<void> {
   if (!teamHeld() || gate.gen !== generation) {
     await hideControlBannersForOwner(conversationId, tabId != null ? [tabId] : []);
   }
+}
+
+// WHY: a page reloading in the background must not claim the page the user is looking at, which may belong to another conversation.
+async function restoreControlBannerOn(tabId: number): Promise<void> {
+  if (!teamHeld()) return;
+  const generation = gate.gen;
+  await repaintTeamControlBanner(tabId, teamBannerView(), conversationId);
+  if (!teamHeld() || gate.gen !== generation) await hideControlBannersForOwner(conversationId, [tabId]);
 }
 
 function clearPendingControl(requestId: string): PendingControl | null {
@@ -3126,8 +3141,8 @@ function restoreControlBannerOnUpdate(tabId: number, changeInfo: chrome.tabs.OnU
 
     if (!(await memberTabIds()).includes(tabId)) return;
 
-    if (shouldRestoreUserControlBanner({ owner: gate.control, changeInfo })) {
-      await showUserControlGuarded(tabId);
+    if (changeInfo.status === "complete" && pageIsYours()) {
+      await restoreControlBannerOn(tabId);
     }
   })();
 }
@@ -3136,8 +3151,7 @@ function restoreControlBannerOnActivate(tabId: number): void {
   void controlReady.then(async () => {
     if (!(await memberTabIds()).includes(tabId)) return;
 
-    if (!gate.isUser()) return;
-    void showUserControlGuarded(tabId);
+    if (pageIsYours()) void restoreControlBannerOn(tabId);
   });
 }
 

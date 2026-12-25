@@ -70,7 +70,7 @@ export async function loadOwnPlugins(): Promise<{ items: OwnPlugin[]; unreadable
   return listOwnPlugins(stored, operations, experiences);
 }
 
-function changeStored(key: string, change: (value: unknown) => unknown): Promise<void> {
+export function changeStored(key: string, change: (value: unknown) => unknown): Promise<void> {
   return navigator.locks.request(`sideagent-plugins:${key}`, async () => {
     const stored = await chrome.storage.local.get(key);
     await chrome.storage.local.set({ [key]: change(stored[key]) });

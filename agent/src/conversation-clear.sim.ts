@@ -234,3 +234,19 @@ test("clearAll aborts active reading requests so cleared threads stop streaming"
   assert.equal(leaked, false, "clearAll 后旧阅读流不能再向外推送内容");
   manager.dispose();
 });
+
+test("清空时有一段对话没写完：照样清空，之后的对话正常", async () => {
+  const emitted: ServerMessage[] = [], pumps: Array<(message: ServerMessage) => void> = [];
+  const manager = new ConversationManager(async (id, emit) => {
+    pumps.push(emit);
+    const runtime = fakeRuntime(id, [], []);
+    return { ...runtime, session: { ...runtime.session, flushPersistence: async () => { throw new Error("磁盘满了"); } } } as never;
+  }, message => emitted.push(message));
+  await manager.ensureDefault();
+  await manager.handleMessage({ type: "conversations_clear", requestId: "clear" });
+  assert.ok(emitted.some(message => message.type === "conversations_cleared" && message.ok));
+  emitted.length = 0;
+  pumps.at(-1)!({ type: "status", state: "running" });
+  assert.ok(emitted.some(message => message.type === "status"));
+  manager.dispose();
+});

@@ -95,6 +95,8 @@ function createConcurrentTextHarness() {
         isStreaming: () => streaming.get(id) ?? false,
         isHeld: () => false,
         ...idleSession,
+        availableModels: async () => [],
+        thinkingInfo: () => null,
         abort: () => { streaming.set(id, false); },
         settleAnswerGate: () => {},
         routeTaskInput: async (text: string) => [{ action: "chat" as const, taskId: null, text }],
@@ -109,7 +111,7 @@ function createConcurrentTextHarness() {
       return {
         session,
         rpc: { rejectAll: () => {} },
-        control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false, abortTeam: () => {} },
+        control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false, abortTeam: () => {}, teamView: () => null },
         onHandToUser: () => {},
         onWaitForCondition: () => {},
         handleMessage: () => {},
@@ -241,4 +243,54 @@ test("TextFollowUpQueue: clear 递增 generation 且 prepend 保持队首顺序"
   q.clear("c1");
   assert.ok(q.generation("c1") > g0);
   assert.equal(q.size("c1"), 0);
+});
+
+test("排着的追问：刚连上又闪断一下也会接着答；断开期间答完的，重连后不再显示排队", async () => {
+  const { manager, started, finishRun } = createConcurrentTextHarness();
+  await manager.ensureDefault();
+  const wait = () => new Promise(resolve => setTimeout(resolve, 10));
+  const ask = (requestId: string, action: "start" | "steer", text: string) => manager.handleMessage({ type: "task_action", request: { requestId, conversationId: "default", source: "text", action, expectedRunId: action === "steer" ? manager.getTaskProgress("default")?.runId ?? null : null, text } });
+  await ask("a", "start", "先查甲");
+  await wait();
+  await ask("b", "steer", "再说说乙");
+  await wait();
+  manager.disconnect();
+  finishRun();
+  await wait();
+  manager.reconnect();
+  manager.disconnect();
+  manager.reconnect();
+  await wait();
+  assert.deepEqual(started.map(item => item.text), ["先查甲", "再说说乙"]);
+  manager.disconnect();
+  finishRun();
+  manager.reconnect();
+  const replayed: ServerMessage[] = [];
+  manager.replayState(message => replayed.push(message));
+  const statuses = replayed.flatMap(message => message.type === "agent_event" && message.event.kind === "notice" && message.event.receipt?.requestId === "b" ? [message.event.receipt.status] : []);
+  assert.deepEqual(statuses, ["accepted"]);
+  manager.dispose();
+});
+
+test("排着的追问：任务在侧栏断开时做完，重新连上后自动接着答", async () => {
+  const { manager, started, finishRun } = createConcurrentTextHarness();
+  await manager.ensureDefault();
+  const ask = (requestId: string, action: "start" | "steer", text: string) => manager.handleMessage({ type: "task_action", request: { requestId, conversationId: "default", source: "text", action, expectedRunId: action === "steer" ? manager.getTaskProgress("default")?.runId ?? null : null, text } });
+  await ask("a", "start", "先查甲");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await ask("b", "steer", "再说说乙");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(started.length, 1);
+  manager.disconnect();
+  finishRun();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(started.length, 1);
+  manager.reconnect();
+  manager.disconnect();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(started.length, 1);
+  manager.reconnect();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(started.map(item => item.text), ["先查甲", "再说说乙"]);
+  manager.dispose();
 });

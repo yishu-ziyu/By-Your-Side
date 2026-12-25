@@ -914,6 +914,13 @@ export async function showTeamControlBanners(tabIds: Iterable<number>, view: Con
   await showControlBanners(ids, view, owner, revision);
 }
 
+export async function repaintTeamControlBanner(tabId: number, view: ControlBannerView | null | undefined, owner: string): Promise<void> {
+  const owners = controlBannerOwners.get(tabId) ?? new Map<string, ControlBannerView | null>();
+  owners.set(owner, view ?? null);
+  controlBannerOwners.set(tabId, owners);
+  await renderControlBanner(tabId);
+}
+
 export async function hideCursorsForSessions(sessionIds: Iterable<string>): Promise<void> {
   await Promise.all([...sessionIds].map(id => hideCursors(id)));
 }
