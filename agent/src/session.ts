@@ -91,7 +91,8 @@ import { allowsGoalRepairTool } from "./continue-policy.js";
 import type { TaskHistoryStore } from "./task-history.js";
 import type { TaskHistoryEntry } from "../../shared/task-history.js";
 import type { MemoryValidity } from "../../shared/memory.js";
-import { siteKey } from "./site-notes.js";
+import { siteKey, typedValuesOf } from "./site-notes.js";
+import { digestRun, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
@@ -159,6 +160,7 @@ export interface SessionCreateOptions {
   memoryStore?: MemoryStore;
   taskHistory?: TaskHistoryStore;
   learnedOperations?: LearnedOperationStore;
+  experiences?: SiteExperienceStore;
   miniApps?: () => Promise<boolean>;
   translationStyle?: () => string;
   plugins?: () => unknown;
@@ -631,6 +633,12 @@ export class BrowserAgentSession {
   observeProgramStep(step: ProgramStep): void {
     this.noProgressPolicy?.noteProgramStep(step);
     this.goalLedger.observeProgramStep(step);
+
+    if (step.phase === "start") {
+      const runId = this.deliveryRunId();
+      if (this.programTyped.runId !== runId) this.programTyped = { runId, values: [] };
+      this.programTyped.values.push(...typedValuesOf(step.name, step.params));
+    }
 
     if (step.phase === 'start') this.callbacks.emit({kind:'tool_start',toolCallId:step.id,name:step.name,params:step.params});
     else {
@@ -1282,11 +1290,12 @@ if(required.includes(key))candidates.set(key,attachment);
 
       if(productContext)productContext.onProjection=data=>wrapper.runTrace.record("harness_context",data);
       wrapper.learnedOperations = options?.learnedOperations ?? null;
+      wrapper.experiences = options?.experiences ?? null;
       wrapper.translationStyle = options?.translationStyle ?? null;
       wrapper.plugins = options?.plugins ?? (() => undefined);
       if (productContext) productContext.plugins = wrapper.plugins;
 
-      if (productContext && wrapper.learnedOperations) productContext.siteNotes = url => wrapper.siteNotesFor(url, 1_000);
+      if (productContext && (wrapper.learnedOperations || wrapper.experiences)) productContext.siteNotes = url => wrapper.siteNotesFor(url, 1_000);
 
       if (productContext && options?.miniApps) productContext.miniApps = options.miniApps;
       wrapper.bindDeliveryRun = (getRunId) => { runIdSlot.current = getRunId; wrapper.deliveryRunId = getRunId; };
@@ -2163,6 +2172,9 @@ return;}
   }
 
   private learnedOperations: LearnedOperationStore | null = null;
+  private experiences: SiteExperienceStore | null = null;
+  private experiencesShown: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
+  private programTyped: { runId: string | null; values: string[] } = { runId: null, values: [] };
   private learnedOperationsShown: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
   private lastVerifiedOperationSource: VerifiedRun | null = null;
   private learnedOperationsFailed: { runId: string | null; ids: Set<string> } = { runId: null, ids: new Set() };
@@ -2178,11 +2190,16 @@ return;}
     if (!url) return null;
     const methodHint = siteMethodHint(url);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const operationsRead = this.learnedOperations?.operationsFor(url, operation => this.operationOn(operation.id)).catch(() => [] as LearnedOperation[]) ?? Promise.resolve([] as LearnedOperation[]);
-    const operations = timeoutMs === undefined ? await operationsRead : await Promise.race([operationsRead, new Promise<LearnedOperation[]>(resolve => { timer = setTimeout(() => resolve([]), timeoutMs); })]).finally(() => clearTimeout(timer));
+    const stored = Promise.all([
+      this.learnedOperations?.operationsFor(url, operation => this.operationOn(operation.id)).catch(() => []) ?? [],
+      this.experiences?.forSite(url).catch(() => []) ?? [],
+    ]);
+    const none: Awaited<typeof stored> = [[], []];
+    const [operations, known] = timeoutMs === undefined ? await stored : await Promise.race([stored, new Promise<typeof none>(resolve => { timer = setTimeout(() => resolve(none), timeoutMs); })]).finally(() => clearTimeout(timer));
+    const lessons = keptLessons(known.filter(item => isPluginOn(this.plugins(), `experience:${item.id}`)));
     let host = "";
 
-    if (methodHint || operations.length) {
+    if (methodHint || operations.length || lessons.length) {
       try { host = new URL(url).hostname; } catch { host = ""; }
     }
 
@@ -2204,7 +2221,40 @@ return;}
       this.runTrace.record("learned_operations", { phase: "offered", host, operations: freshOperations.map(operation => ({ id: operation.id, version: operation.format })) });
       parts.push(learnedOperationHint(freshOperations));
     }
+    if (this.experiencesShown.runId !== runId) this.experiencesShown = { runId, ids: new Set() };
+    const freshLessons = lessons.filter(item => !this.experiencesShown.ids.has(item.id));
+    if (freshLessons.length) {
+      for (const item of freshLessons) this.experiencesShown.ids.add(item.id);
+      this.runTrace.record("site_experience", { phase: "offered", host, ids: freshLessons.map(item => item.id) });
+      parts.push(experienceHint(freshLessons));
+    }
     return parts.length ? parts.join("\n\n") : null;
+  }
+
+  private async offerExperience(run: VerifiedRun): Promise<void> {
+    const store = this.experiences, session = this.session, side = this.sideHost(), startedAt = this.conversationSnapshot()?.startedAt;
+    const model = this.modelRuntime?.fastModel?.() ?? session?.model;
+
+    // WHY: the steps of a run the user took over are partly the user's own.
+    if (!store || store.paused() || !session || !side || !model || !startedAt || this.handbackRunId === run.runId) return;
+    const digest = digestRun(session.agent.state.messages.filter(message => "timestamp" in message && message.timestamp >= startedAt), this.programTyped.runId === run.runId ? this.programTyped.values : []);
+
+    if (!tookDetour(digest)) return;
+    const known = await store.forSite(run.endedOn);
+    const site = new URL(run.endedOn).host;
+    const sessionId = `${session.sessionId}-site-experience`;
+    const found = await findLesson(side, model, { site, request: run.goal, known, digest }, { sessionId, headers: opencodeSessionHeaders(model, sessionId) });
+    const asked = "lesson" in found ? await store.ask(run.endedOn, found.lesson, run.runId) : null;
+    this.runTrace.record("site_experience", { phase: asked ? "asked" : "skipped", host: site, rounds: digest.rounds, errors: digest.errors, ...("refused" in found ? { why: found.refused } : {}) });
+
+    if (asked) this.callbacks.emit({ kind: "experience_ask", id: asked.id, site, problem: asked.problem, fix: asked.fix });
+  }
+
+  async answerExperience(id: string, keep: boolean): Promise<void> {
+    if (!this.experiences) throw new Error("经验现在存不了，请再试一次。");
+    const { origin, problem, fix } = await this.experiences.answer(id, keep);
+    this.runTrace.record("site_experience", { phase: keep ? "kept" : "declined", ids: [id] });
+    this.callbacks.emit({ kind: "experience_ask", id, site: new URL(origin).host, problem, fix, outcome: keep ? "kept" : "declined" });
   }
 
   private learnedOperationWriteGuard(intent: RegExp, signal: AbortSignal | undefined): () => boolean {
@@ -3424,7 +3474,10 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       this.deliveredResultThisRun = false;
       this.promptAgain("goal_repair", prompt, failed);
     },
-    verified: run => { if (run.runId !== this.learnedOperationWriteRun) this.lastVerifiedOperationSource = run; },
+    verified: run => {
+      if (run.runId !== this.learnedOperationWriteRun) this.lastVerifiedOperationSource = run;
+      void this.offerExperience(run).catch(() => {});
+    },
   });
 
   private async checkCopies(current: () => boolean): Promise<{ checks: CopyCheck[]; unavailable: boolean } | null> {

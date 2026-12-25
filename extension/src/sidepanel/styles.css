@@ -2479,6 +2479,11 @@ details.run-steps.done .chip.error { background: transparent; }
 .memory-ask-undo:hover:not(:disabled) { color:var(--text-secondary); }
 .memory-ask-undo:disabled { opacity:.55; cursor:default; }
 .memory-ask button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.experience-ask { margin-top: 0; padding: var(--s-3); border-radius: var(--r); background: var(--content-subtle); }
+.experience-ask-problem, .experience-ask-fix { margin: 4px 0 0; overflow-wrap: anywhere; }
+.experience-ask-problem { color: var(--text-tertiary); font-size: var(--fs-meta); line-height: 1.6; }
+.experience-ask-problem::before { content: "走不通："; }
+.experience-ask-fix::before { content: "走得通："; color: var(--text-tertiary); }
 .memory-ask-error { margin:6px 0 0; color:var(--err); font-size:var(--fs-meta); line-height:1.6; }
 .memory-group { margin-top:16px; }
 .memory-group > h3 { margin:0; color:var(--text-primary); font-size:var(--fs-code); font-weight:600; }

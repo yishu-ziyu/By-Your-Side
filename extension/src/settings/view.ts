@@ -121,8 +121,8 @@ export function renderSettings(): void {
     <p id="translation-status" class="settings-status" role="status" aria-live="polite"></p>
   </section>
   <section class="sx" aria-labelledby="own-plugins-title">
-    <div class="sx-head"><h2 id="own-plugins-title">你的</h2><p class="sx-sub">你存下的技能、网站操作和小工具。新建和编辑在侧栏：输入 /，选「管理技能」。</p></div>
-    <div id="own-plugins" class="surface rows"></div>
+    <div class="sx-head"><h2 id="own-plugins-title">你的</h2></div>
+    <div id="own-plugins"></div>
   </section>
     </div>
     <div class="settings-panel" data-settings-panel="tasks" hidden>

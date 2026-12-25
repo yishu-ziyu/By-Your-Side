@@ -285,6 +285,8 @@ button + .nav-heading { margin-top: var(--s-5); }
 .settings-panel:is([data-settings-panel="voice"], [data-settings-panel="plugins"]) { gap: var(--s-4); }
 [data-settings-panel="voice"] > .sx + .sx, .lab-detail + .sx { border-top: 1px solid var(--hair); }
 [data-plugin-detail] { gap: var(--s-1); }
+.own-plugin-group { margin: var(--s-2) 0 0; font-size: var(--fs-ui); font-weight: 600; color: var(--text-secondary); }
+.rows + .own-plugin-group { margin-top: var(--s-5); }
 .own-plugin-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .btn.own-plugin-delete { border-color: transparent; color: var(--text-tertiary); }
 .btn.own-plugin-delete:hover { color: var(--err); }

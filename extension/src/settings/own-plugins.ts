@@ -56,7 +56,14 @@ export function mountOwnPlugins(list: HTMLElement, bindToggle: BindToggle): void
     if (signature !== shown) {
       shown = signature;
       const problem = loaded === null || loaded.unreadable ? [el("p", "empty", "有些网站做法暂时读不出来，内容没有改动。请稍后重开设置。")] : [];
-      list.replaceChildren(...problem, ...items.map(row));
+      const isExperience = (item: OwnPlugin) => item.id.startsWith("experience:");
+      const rows = (members: OwnPlugin[]) => { const box = el("div", "surface rows"); box.append(...members.map(row)); return box; };
+      const group = (title: string, note: string, members: OwnPlugin[]) => members.length ? [el("h3", "own-plugin-group", title), el("p", "sx-sub", note), rows(members)] : [];
+      list.replaceChildren(
+        ...problem,
+        ...group("经验", "助手绕过弯、你留下的提醒。到了同一个网站会先看一眼。", items.filter(isExperience)),
+        ...group("技能", "能直接用的做法。新建和编辑在侧栏：输入 /，选「管理技能」。", items.filter(item => !isExperience(item))),
+      );
       if (!list.children.length) list.append(el("p", "empty", "还没有。让助手做成一件事后，可以把它存下来。"));
     }
 

@@ -1,3 +1,4 @@
+import type { SiteExperienceStore } from "./site-experience.js";
 import { toolStartForUi } from "../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../shared/user-facing.js";
 import { LEAD_SESSION_ID, isLeadSession, type ClientMessage, type FileAttachment, type ServerMessage, type TeamView, type TeamMemberHandback } from "../../shared/protocol.js";
@@ -21,7 +22,7 @@ export async function createConversationRuntime(
   conversationId: string,
   emit: (msg: ServerMessage) => void,
   modelPattern?: string,
-  options?: Pick<SessionCreateOptions, "customTools" | "loop" | "fallbackModelPattern" | "onModelFailover" | "artifactPersistence" | "continuationEnabled" | "renderImage"> & { memoryStore?: MemoryStore; taskHistory?: TaskHistoryStore; learnedOperations?: LearnedOperationStore; miniApps?: () => Promise<boolean>; translationStyle?: () => string; plugins?: () => unknown; readDownloadedFile?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment> },
+  options?: Pick<SessionCreateOptions, "customTools" | "loop" | "fallbackModelPattern" | "onModelFailover" | "artifactPersistence" | "continuationEnabled" | "renderImage"> & { memoryStore?: MemoryStore; taskHistory?: TaskHistoryStore; learnedOperations?: LearnedOperationStore; experiences?: SiteExperienceStore; miniApps?: () => Promise<boolean>; translationStyle?: () => string; plugins?: () => unknown; readDownloadedFile?: (input: { id: string; name: string; mimeType: string; dataBase64: string }) => Promise<FileAttachment> },
 ) {
   const sendCurrent = (msg: ServerMessage) => emit({ ...msg, conversationId });
   const rpc = new ToolRpc((frame) => sendCurrent(frame));

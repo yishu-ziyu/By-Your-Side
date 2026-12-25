@@ -1,3 +1,4 @@
+import { FIX_MAX, isExperienceId, isExperienceText, PROBLEM_MAX } from "./site-experience.js";
 import { isDemonstrationLabel, isDemonstrationPlan, isDemonstratedStep, isWebDemonstration, type DemonstrationInput, type DemonstrationPlan, type DemonstratedStep, type WebDemonstration } from "./demonstrated-skill.js";
 import { isReadingClientMessage, isReadingEvent, isReadingKindResult, isReadingRouteResult, isReadingTranscript, type ReadingClientMessage, type ReadingEvent, type ReadingKindResult, type ReadingRouteResult, type ReadingTranscript } from "./reading.js";
 import { isNudgeClientMessage, isNudgeResult, type NudgeClientMessage, type NudgeResult } from "./nudge.js";
@@ -310,6 +311,7 @@ export type ClientMessage = ConversationEnvelope & (
   | { type: "skill_operation_run"; requestId: string; id: string; input: JsonObject; tabId?: number }
   | { type: "site_note_delete"; requestId: string; host: string; text: string; runId: string }
   | { type: "site_note_list"; requestId: string }
+  | { type: "experience_answer"; requestId: string; id: string; keep: boolean }
   | { type: "conversation_create"; requestId: string; title?: string; reading?: ReadingTranscript }
   | { type: "conversation_list"; requestId?: string }
   | { type: "conversations_clear"; requestId: string }
@@ -408,6 +410,7 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
   | { type: "skill_demonstration_result"; requestId: string; draftId?: string; plan?: DemonstrationPlan; result?: LearnedOperationResult; saved?: true; error?: string }
   | { type: "skill_operation_run_result"; requestId: string; ok: boolean; result?: LearnedOperationResult; error?: string }
   | { type: "site_note_delete_result"; requestId: string; ok: boolean; error?: string }
+  | { type: "experience_answer_result"; requestId: string; ok: boolean; error?: string }
   | { type: "site_note_list_result"; requestId: string; ok: boolean; notes?: Array<{ host: string; text: string; runId: string }>; error?: string }
   | { type: "model_key_test_result"; requestId: string; ok: boolean; ms?: number; reason?: string; detail?: string }
   | { type: "model_key_save_result"; requestId: string; ok: boolean }
@@ -442,6 +445,7 @@ export type AgentUiEvent =
       replaced?: MemoryEntry[] }
   | { kind: "memory_ask"; askId: string; rule: string; scope: MemoryScope; replaces?: { id: string; text: string }; hostname?: string; outcome?: "remembered" | "already" | "once" | "closed"; learned?: MemoryEntry;  habit?: true;  evidence?: string[];  quotes?: string[] }
   | { kind: "site_notes"; host: string; title?: string; notes: string[] }
+  | { kind: "experience_ask"; id: string; site: string; problem: string; fix: string; outcome?: "kept" | "declined" }
   | { kind: "answer_sources"; sources: import("./answer-source.js").AnswerSource[] }
   | { kind: "fact_check"; status: "done"; answer: string; problems: string[]; replacement?: string; answerId?: string }
   | { kind: "text_delta"; delta: string }
@@ -913,6 +917,7 @@ const CLIENT_CHECKS: { [T in Exclude<ClientMessage["type"], MemoryClientType | k
   skill_operations_list: (msg) => validRequestId(msg.requestId),
   site_note_delete: (msg) => validRequestId(msg.requestId) && typeof msg.host === "string" && normalizeMemoryHostname(msg.host) === msg.host && typeof msg.text === "string" && msg.text.length > 0 && msg.text.length <= 200 && typeof msg.runId === "string" && msg.runId.length > 0 && msg.runId.length <= 200,
   site_note_list: (msg) => validRequestId(msg.requestId),
+  experience_answer: (msg) => validRequestId(msg.requestId) && isExperienceId(msg.id) && typeof msg.keep === "boolean",
   skill_operation_rename: msg => validRequestId(msg.requestId) && validMemoryId(msg.id) && isDemonstrationLabel(msg.name, 80),
   skill_demonstration: msg => {
     if (!validRequestId(msg.requestId)) return false;
@@ -1187,6 +1192,7 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: Age
 
     return true;
   },
+  experience_ask: ({ event }) => isExperienceId(event.id) && isShortText(event.site) && isExperienceText(event.problem, PROBLEM_MAX) && isExperienceText(event.fix, FIX_MAX) && (event.outcome === undefined || event.outcome === "kept" || event.outcome === "declined"),
   site_notes: (msg) => {
       const event = msg.event;
 
@@ -1238,6 +1244,7 @@ const SERVER_CHECKS: { [T in Exclude<ServerMessage["type"], keyof typeof SELF_CH
   agent_event: (msg) => checkFor(AGENT_EVENT_CHECKS, msg.event?.kind)?.(msg as never) ?? false,
   model_key_save_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean",
   model_key_test_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && (msg.ms === undefined || Number.isFinite(msg.ms)) && (msg.reason === undefined || isShortText(msg.reason)) && (msg.detail === undefined || isShortText(msg.detail)),
+  experience_answer_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && (msg.error === undefined || isShortText(msg.error)),
   site_note_delete_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && (msg.error === undefined || isShortText(msg.error)),
   site_note_list_result: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && (msg.error === undefined || isShortText(msg.error)) && (msg.notes === undefined || Array.isArray(msg.notes) && msg.notes.length <= 1000 && msg.notes.every((n: unknown) => { const v = n as { host?: unknown; text?: unknown; runId?: unknown } | null; return !!v && typeof v.host === "string" && normalizeMemoryHostname(v.host) === v.host && typeof v.text === "string" && v.text.length > 0 && v.text.length <= 200 && typeof v.runId === "string" && v.runId.length > 0 && v.runId.length <= 200; })),
   skill_demonstration_result: msg => validRequestId(msg.requestId)

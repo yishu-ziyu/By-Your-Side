@@ -42,6 +42,14 @@ test("网站做法读不懂时照样列出其余的，并说明有内容没读�
   assert.equal(items.length, 3);
 });
 
+test("只列出点了留下的经验；问过没留的不列", () => {
+  const at = (id: string, state: string) => ({ id, origin: "https://a.example.com", problem: "点导出没反应", fix: "先选日期", runId: "r", at: 1, state });
+  const text = JSON.stringify({ format: 1, sites: {}, experiences: [at(ID, "kept"), at("22222222-2222-4222-8222-222222222222", "declined"), at("33333333-3333-4333-8333-333333333333", "asked")] });
+  const [first, second] = listOwnPlugins({}, undefined, text).items;
+  assert.deepEqual([first!.id, first!.name, first!.detail], [`experience:${ID}`, "先选日期", "a.example.com · 走不通的：点导出没反应"]);
+  assert.ok(second!.id.startsWith("skill:"));
+});
+
 test("还没存过技能时列出自带的几条；小工具功能关着时标明用不了", () => {
   assert.deepEqual(listOwnPlugins({}, undefined).items.map(item => item.name), DEFAULT_PROMPT_SKILLS.map(skill => skill.name));
   assert.equal(listOwnPlugins({ ...stored, [MINI_APPS_KEY]: false }, undefined).items[0]!.blocked, true);

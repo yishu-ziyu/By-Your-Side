@@ -11,7 +11,7 @@ export function siteKey(host: string): string {
 }
 
 type SiteNote = { text: string; runId: string; at: number };
-type SiteNotesFile = { format: 1; sites: Record<string, SiteNote[]> };
+type SiteNotesFile = Record<string, unknown> & { format: 1; sites: Record<string, SiteNote[]> };
 
 function isSiteNote(value: unknown): value is SiteNote {
   return !!value && typeof value === "object" && "text" in value && typeof value.text === "string" && value.text.length > 0 && value.text.length <= 200
@@ -32,7 +32,7 @@ export class SiteNotesStore {
       if (!Array.isArray(notes) || !notes.every(isSiteNote)) throw new Error("站点笔记格式无法读取，原数据已保留。");
       sites[host] = notes;
     }
-    return { format: 1, sites };
+    return { ...value, format: 1, sites };
   }
 
   async list(): Promise<{ notes: Array<{ host: string; text: string; runId: string }> }> {
