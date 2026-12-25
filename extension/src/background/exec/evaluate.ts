@@ -1,5 +1,7 @@
 import { sendCommand } from "../debugger.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
+import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
+import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { resolveWorkingTab } from "../state.js";
 import { oneLine } from "../util.js";
 
@@ -34,7 +36,27 @@ export const PLAIN_LOOKUPS = `(() => {
   };
 })()`;
 
-async function readContext(tabId: number): Promise<number> {
+const SHORT_SECRET = 4;
+
+// WHY: a script may return anything a page holds, while snapshots and element reads hide what sits in password and code fields. Here the fields themselves read back masked, and longer contents are also taken out of the result, since they can come by other ways such as the page source.
+const HIDE_SECRETS = `(() => {
+  const read = ${readFieldInPage.toString()}, roots = [document], hidden = new Set(), secrets = [];
+  for (const root of roots) for (const el of root.querySelectorAll("*")) {
+    let inner = el.shadowRoot;
+    try { inner ??= el.contentDocument; } catch {}
+    if (inner) roots.push(inner);
+    if (!el.matches("input,textarea,[contenteditable]") || !read.call(el, null, 0, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)})?.sensitive) continue;
+    hidden.add(el);
+    secrets.push(el.value ?? el.innerText, el.defaultValue);
+  }
+  for (const { defaultView } of roots) for (const kind of defaultView ? [defaultView.HTMLInputElement, defaultView.HTMLTextAreaElement] : []) {
+    const { get } = Object.getOwnPropertyDescriptor(kind.prototype, "value");
+    Object.defineProperty(kind.prototype, "value", { get() { const value = get.call(this); return value && hidden.has(this) ? "<" + value.length + " chars>" : value; } });
+  }
+  return secrets.filter(secret => secret?.length >= ${SHORT_SECRET});
+})()`;
+
+async function readContext(tabId: number): Promise<{ contextId: number; secrets: string[] }> {
   const tree = await sendCommand<{ frameTree?: { frame?: { id?: unknown } } }>(tabId, "Page.getFrameTree", {}, undefined, 5_000);
   const frameId = tree.frameTree?.frame?.id;
   if (typeof frameId !== "string" || !frameId) throw refused("无法确认读取文档。");
@@ -43,8 +65,9 @@ async function readContext(tabId: number): Promise<number> {
   }, undefined, 5_000);
   const contextId = world.executionContextId;
   if (typeof contextId !== "number" || !Number.isInteger(contextId)) throw refused("无法建立隔离只读环境。");
-  await sendCommand(tabId, "Runtime.evaluate", { expression: PLAIN_LOOKUPS, contextId }, undefined, 5_000);
-  return contextId;
+  const found = await sendCommand<{ result?: { value?: unknown } }>(tabId, "Runtime.evaluate", { expression: `(() => { const secrets = ${HIDE_SECRETS}; ${PLAIN_LOOKUPS}; return secrets; })()`, contextId, returnByValue: true }, undefined, 5_000);
+  if (!Array.isArray(found.result?.value)) throw refused("没能确认页面上哪些内容要保密。");
+  return { contextId, secrets: found.result.value as string[] };
 }
 
 const READ_ONLY_MESSAGE = "JS 只允许读取页面和计算数据；点击、填写、导航和请求请使用对应的专用工具。";
@@ -63,7 +86,11 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-async function readData(tabId: number, remote: unknown): Promise<unknown> {
+function withoutSecrets(text: string, secrets: readonly string[]): string {
+  return secrets.reduce((out, secret) => out.replaceAll(secret, `<${secret.length} chars>`), text);
+}
+
+async function readData(tabId: number, remote: unknown, secrets: readonly string[]): Promise<unknown> {
   const ancestors = new Set<string>();
   let count = 0;
   let chars = 0;
@@ -74,11 +101,11 @@ async function readData(tabId: number, remote: unknown): Promise<unknown> {
     if (value.type === "string" && typeof value.value === "string") {
       chars += value.value.length;
       if (chars > 1_000_000) throw refused("脚本返回文本过大，请分段读取。");
-      return value.value;
+      return withoutSecrets(value.value, secrets);
     }
     if (value.type === "boolean" && typeof value.value === "boolean") return value.value;
     if (value.type === "number") {
-      if (typeof value.value === "number") return value.value;
+      if (typeof value.value === "number") return secrets.includes(String(value.value)) ? `<${String(value.value).length} chars>` : value.value;
       if (value.unserializableValue === "NaN") return NaN;
       if (value.unserializableValue === "Infinity") return Infinity;
       if (value.unserializableValue === "-Infinity") return -Infinity;
@@ -128,7 +155,7 @@ export async function evaluateJs(
   const major = Number(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1]);
   if (!Number.isInteger(major) || major < 155) throw refused("当前浏览器无法安全执行只读 JS，请升级 Chrome 155 或更新版本；现在可使用 snapshot 和 read_element 读取页面。");
   const code = invokeBareFunction(params.code);
-  const contextId = await readContext(tabId);
+  const { contextId, secrets } = await readContext(tabId);
   const objectGroup = `sideagent-read-${crypto.randomUUID()}`;
   try {
     const result = await sendCommand<CdpEvalResult>(tabId, "Runtime.evaluate", {
@@ -143,7 +170,7 @@ export async function evaluateJs(
       objectGroup,
     }, beforeExecute, 8_000);
     if (result.exceptionDetails) throw refused(readFailure(result.exceptionDetails));
-    return { value: await readData(tabId, result.result) };
+    return { value: await readData(tabId, result.result, secrets) };
   } finally {
     await sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }, undefined, 1_000).catch(error => { console.warn("[readonly-js] releaseObjectGroup failed:", oneLine(error)); });
   }

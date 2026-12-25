@@ -10,6 +10,8 @@ import { getWorkingTabId, resolveReadableTab, resolveTabForRead } from "../state
 import type { CopiedFieldProof } from '../../../../shared/copied-field.js';
 import { DEMONSTRATION_GUARDS } from "../../../../shared/demonstrated-skill.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
+import { readFieldInPage } from "../../shared/field-read-in-page.js";
+import { ensureDomOps } from "./page-call.js";
 
 const MAX_ELEMENT_CHARS = 1_000_000;
 
@@ -47,7 +49,7 @@ function typedReadElementError(error: unknown): Error {
   return error instanceof Error ? error : new Error(text);
 }
 
-function readInPage(kind: "ref" | "css", ref: number | null, selector: string | null, properties: ElementProperty[], supplied: Element | null, readback: {deadline:number;originalNode?:boolean} | null, sensitiveName: string, layout = false): ReadReply {
+function readInPage(kind: "ref" | "css", ref: number | null, selector: string | null, properties: ElementProperty[], supplied: Element | null, readback: {deadline:number;originalNode?:boolean} | null, sensitiveName: string, layout = false, readField?: typeof readFieldInPage): ReadReply {
   try {
     if(readback&&Date.now()>=readback.deadline)throw new Error('READBACK_TIMEOUT');
 
@@ -75,18 +77,12 @@ function readInPage(kind: "ref" | "css", ref: number | null, selector: string | 
     const tagName = element.nodeType === 3 ? '#text' : String(element.tagName || '').toLowerCase();
     const hasValue = ['input', 'textarea', 'select', 'option'].includes(tagName);
 
-    const labelledBy = el.getAttribute?.('aria-labelledby');
-    const label = el.getAttribute?.('aria-label')
-      || (labelledBy ? labelledBy.split(/\s+/).map((id) => el.ownerDocument.getElementById(id)?.textContent ?? '').join(' ') : '')
-      || ('labels' in el && el.labels?.[0]?.textContent) || '';
-    const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_\-.]+/g, ' ').toLowerCase();
-    const secretField = (tagName === 'input' || tagName === 'textarea') && ((tagName === 'input' && (el.type === 'password' || el.hasAttribute('data-bys-was-password')))
-      || /one-time-code|cc-(number|csc|exp)/i.test(String(el.getAttribute?.('autocomplete') ?? ''))
-      || new RegExp(sensitiveName, 'i').test([el.getAttribute('name'), el.id, label, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title')].map((part) => normalize(String(part ?? ''))).join(' ')));
+    const secretField = element.nodeType === 1 && !!(readField ?? window.__sideagent!.dom!.readField).call(element, null, 0, sensitiveName)?.sensitive;
 
     if (readback && secretField) throw new Error('READBACK_PROTECTED');
 
-    const textContent = String(element.textContent ?? '');
+    const maskValue = (raw: string): string => (secretField ? (raw ? `<${raw.length} chars>` : '') : raw);
+    const textContent = maskValue(String(element.textContent ?? ''));
 
     if (readback) {
       if (!hasValue && (!readback.originalNode || !el.isContentEditable)) throw new Error('READBACK_UNSUPPORTED_FIELD');
@@ -94,7 +90,6 @@ function readInPage(kind: "ref" | "css", ref: number | null, selector: string | 
       return { ok: true, data: { tagName, textContent: '', value, properties: { value } } };
     }
 
-    const maskValue = (raw: string): string => (secretField ? (raw ? `<${raw.length} chars>` : '') : raw);
     const values: Partial<Record<ElementProperty, ElementValue | null>> = {};
     const unavailable: ElementProperty[] = [];
     const renderedText = (): string => {
@@ -292,7 +287,7 @@ function readInPage(kind: "ref" | "css", ref: number | null, selector: string | 
         }
       }
 
-      if(rendered)data.layoutText=element.nodeType===3?textContent:String(el.innerText??textContent);
+      if(rendered)data.layoutText=element.nodeType===3?textContent:maskValue(String(el.innerText??textContent));
       else data.unrendered=true;
     }
 
@@ -366,7 +361,7 @@ async function readResolvedNode(
       exceptionDetails?: { exception?: { description?: string }; text?: string };
     }>(tabId, "Runtime.callFunctionOn", {
       objectId,
-      functionDeclaration: `function() { return (${readInPage.toString()})("css", null, null, ${JSON.stringify(properties)}, this, null, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${layout}); }`,
+      functionDeclaration: `function() { return (${readInPage.toString()})("css", null, null, ${JSON.stringify(properties)}, this, null, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${layout}, ${readFieldInPage.toString()}); }`,
       returnByValue: true,
     });
 
@@ -424,7 +419,7 @@ async function readAxRef(tabId: number, ref: number, properties: ElementProperty
       exceptionDetails?: { exception?: { description?: string }; text?: string };
     }>(tabId, "Runtime.callFunctionOn", {
       objectId,
-      functionDeclaration: `function() { return (${readInPage.toString()})("ref", ${ref}, null, ${JSON.stringify(properties)}, this, ${JSON.stringify(readback??null)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${layout}); }`,
+      functionDeclaration: `function() { return (${readInPage.toString()})("ref", ${ref}, null, ${JSON.stringify(properties)}, this, ${JSON.stringify(readback??null)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${layout}, ${readFieldInPage.toString()}); }`,
       returnByValue: true,
     });
 
@@ -454,6 +449,7 @@ async function readDom(tabId: number, target: ReturnType<typeof parseTarget>, me
   };
 
   if (readback) injection.injectImmediately = true;
+  await ensureDomOps(tabId);
 
   const results = await chrome.scripting.executeScript(injection);
 

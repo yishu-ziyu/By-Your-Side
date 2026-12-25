@@ -7,6 +7,7 @@ interface SideAgentRect {
 }
 
 interface SideAgentDomOps {
+  readField: typeof import("./shared/field-read-in-page.js").readFieldInPage;
   resolve(target: string): Element | null;
   rectOf(target: string): SideAgentRect;
   confirmForClick(target: string, fragmentKey?: string | null): SideAgentRect & { hitPoint?: [number, number]; fragmentHref?: string };

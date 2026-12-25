@@ -1,4 +1,4 @@
-import type { readFieldInPage } from "./field-read-in-page.js";
+import type { readFieldInPage } from "../../shared/field-read-in-page.js";
 
 export function snapshotSendScopeInPage(target: Element | null, read: typeof readFieldInPage, sensitiveName: string): string | null {
   if (!target?.isConnected) return null;

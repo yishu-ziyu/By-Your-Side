@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
+import { readFieldInPage } from "./field-read-in-page.js";
+
+class Field {
+  tagName: string;
+  isContentEditable: boolean;
+  innerText: string;
+  placeholder = "";
+  ownerDocument = { getElementById: () => null };
+  selectedOptions = [{ text: "4829", value: "4829" }];
+  labels: { textContent: string }[];
+  constructor(tag: string, readonly type: string, private readonly attrs: Record<string, string> = {}, label = "", readonly value = "482913") {
+    this.isContentEditable = tag === "div";
+    this.tagName = tag.toUpperCase();
+    this.innerText = value;
+    this.labels = label ? [{ textContent: label }] : [];
+  }
+  get id() { return this.attrs.id ?? ""; }
+  getAttribute(name: string) { return this.attrs[name] ?? null; }
+  hasAttribute(name: string) { return name in this.attrs; }
+  setAttribute(name: string, value: string) { this.attrs[name] = value; }
+  getRootNode() { return {}; }
+}
+
+Object.assign(globalThis, { Element: Field });
+// WHY: built from source text, the way it reaches the page, so a use of anything outside the function throws here.
+const inPage = new Function("__name", `return (${readFieldInPage})`)((fn: unknown) => fn) as (this: Field, target: null, max: number, sensitiveName: string) => { sensitive?: true; value?: string } | null;
+const read = (field: Field) => inPage.call(field, null, 500, SENSITIVE_FIELD_NAME.source);
+
+test("what sits in a password or code field never comes back, however the field says what it is", () => {
+  for (const field of [
+    new Field("input", "password"), new Field("input", "text", { "data-bys-was-password": "" }), new Field("input", "text", { autocomplete: "one-time-code" }), new Field("input", "text", { name: "otpCode" }),
+    new Field("input", "text", {}, "短信验证码"), new Field("input", "text", {}, "To keep your account safe please type in the security code"), new Field("textarea", "", { id: "card-number" }), new Field("div", "", { "aria-label": "银行卡号" }),
+  ]) {
+    const got = read(field);
+    assert.equal(got?.sensitive, true, field.tagName + JSON.stringify(field.labels));
+    assert.doesNotMatch(JSON.stringify(got), /4829/);
+  }
+});
+
+test("an ordinary field reads back as it is", () => {
+  for (const field of [new Field("input", "text", {}, "姓名"), new Field("input", "text", { name: "shippingAddress" }), new Field("textarea", "", { placeholder: "说说感受" })]) assert.equal(read(field)?.value, "482913");
+});

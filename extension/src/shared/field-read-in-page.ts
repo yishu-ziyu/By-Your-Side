@@ -1,5 +1,6 @@
 export type PageField = { name: string; value?: string; sensitive?: true; truncated?: true; select?: true; optionValue?: string; slot?: string };
 
+// WHY: the only place that decides whether a field holds a secret; every other reader asks it, since copies of the rule had drifted apart and let some passwords and codes through.
 export function readFieldInPage(this: unknown, target: string | null, max: number, sensitiveName: string, withSlot = false, writeId?: string): PageField | null {
   let el: Element | null | undefined = this instanceof Element ? this : null;
 
@@ -17,21 +18,21 @@ export function readFieldInPage(this: unknown, target: string | null, max: numbe
   if (host?.tagName === "INPUT" && (host as HTMLInputElement).type === "time") el = host;
   const field = el as HTMLElement & HTMLInputElement & { selectedOptions: HTMLCollectionOf<HTMLOptionElement> };
   const tag = field.tagName.toLowerCase();
-  const labelOf = (node: HTMLElement): string => {
+  const labelOf = (node: HTMLElement, max = 40): string => {
     const byAttr = node.getAttribute("aria-labelledby");
     const byText = byAttr ? byAttr.split(/\s+/).map((id) => node.ownerDocument.getElementById(id)?.textContent ?? "").join(" ") : "";
     const labels = "labels" in node ? (node as HTMLInputElement).labels : null;
     const placeholder = "placeholder" in node ? (node as HTMLInputElement).placeholder : "";
 
     return (node.getAttribute("aria-label") || byText || labels?.[0]?.textContent || placeholder || node.getAttribute("title") || "")
-      .replace(/\s+/g, " ").trim().slice(0, 40);
+      .replace(/\s+/g, " ").trim().slice(0, max);
   };
   const name = labelOf(field);
   const editable = tag === "input" || tag === "textarea" || field.isContentEditable;
   const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
   const sensitive = editable && ((tag === "input" && (field.type === "password" || field.hasAttribute("data-bys-was-password")))
     || /one-time-code|cc-(number|csc|exp)/i.test(String(field.getAttribute("autocomplete") ?? ""))
-    || new RegExp(sensitiveName, "i").test([field.getAttribute("name"), field.id, name, field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => normalize(String(part ?? ""))).join(" ")));
+    || new RegExp(sensitiveName, "i").test([field.getAttribute("name"), field.id, labelOf(field, 1000), field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => normalize(String(part ?? ""))).join(" ")));
 
   if (tag === "input" && field.type === "password") field.setAttribute("data-bys-was-password", "");
 
