@@ -46,7 +46,6 @@ function claimsOf(reply: string): string[] {
   return [...new Set([...(text.match(/\d[\d.]{2,}/g) ?? []).map(figure => figure.replace(/\.$/, "")), ...[...text.matchAll(/[《「“"]([^《》「」“”"\n]{3,60})[》」”"]/g)].map(match => match[1]!.trim().toLowerCase())])];
 }
 
-/** How many of the answer's figures and quoted names each text holds. */
 export function backing(reply: string): (text: string) => string[] {
   const claims = claimsOf(reply);
 

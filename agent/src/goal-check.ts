@@ -395,11 +395,14 @@ function goalCheckContent(input: GoalCheckInput): { content: string; notInReads:
 
       const reads = items.filter(item => !shares.has(item)), behind = reads.filter(item => holds(item.text).length);
 
-      // WHY: shared out shortest first, each getting an even part of what is left, so one long page cannot leave the read that proves the answer with nothing.
-      for (const group of [behind, reads.filter(item => !behind.includes(item))]) {
-        for (const [i, item] of group.sort((a, b) => a.text.length - b.text.length).entries()) {
-          const share = Math.max(0, Math.min(item.text.length, Math.floor(observationBudget / (group.length - i))));
+      // WHY: shared out shortest first, each getting an even part of what is left, so one long page cannot leave the read that proves the answer with nothing. A quarter stays for the rest: an answer also states things without figures.
+      for (const [group, part] of [[behind, 0.75], [reads.filter(item => !behind.includes(item)), 1]] as const) {
+        let room = Math.floor(observationBudget * part);
+
+        for (const [i, item] of [...group].sort((a, b) => a.text.length - b.text.length).entries()) {
+          const share = Math.max(0, Math.min(item.text.length, Math.floor(room / (group.length - i))));
           shares.set(item, share);
+          room -= share;
           observationBudget -= share;
         }
       }

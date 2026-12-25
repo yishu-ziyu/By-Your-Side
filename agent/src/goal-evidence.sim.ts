@@ -31,10 +31,11 @@ test("one long page does not leave the read that proves the answer with nothing"
   const input = { copies: [], goal: ["浏览量最高的是哪本"], lastReply: "《Shanghai Handbook》，4,700 次", page: null, observations: [
     { tool: "fetch", text: `{"title":"Shanghai Handbook","downloads":4700,"rest":"${"y".repeat(3_000)}"}` },
     { tool: "snapshot", text: `Shanghai Handbook ${"z".repeat(40_000)}` },
-    { tool: "fetch", text: "x".repeat(30_000) },
+    { tool: "fetch", text: `Beta Phone is waterproof ${"x".repeat(30_000)}` },
   ] } as unknown as GoalCheckInput;
   recordHostGoalCheck({ provider: "p", id: "m", reasoning: false } as never, input, "sim", { status: "done", remaining: null }, { checkId: "c", record: (event: { input?: unknown }) => { sent = event.input as string; } } as never);
   const seen = (JSON.parse(sent) as { observations: Array<{ text: string }> }).observations.map(item => item.text);
   assert.ok(seen.some(text => text.includes("4700") && text.length > 3_000), "含证据的那份完整");
+  assert.ok(seen.some(text => text.includes("waterproof") && text.length > 2_000), "没有数字的那份也留一部分");
   assert.ok(seen.reduce((sum, text) => sum + text.length, 0) <= 16_500);
 });
