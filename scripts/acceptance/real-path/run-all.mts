@@ -16,7 +16,7 @@ const onlyArg = process.argv.find((arg) => arg.startsWith("--only="));
 
 const only = pr ? new Set(PR_CASES) : onlyArg ? new Set(onlyArg.slice("--only=".length).split(",")) : null;
 
-const cases = [...new Set([...CASES, ...(only ?? [])])].sort();
+const cases = [...new Set(only ?? CASES)].sort();
 
 const missing = cases.filter((name) => !existsSync(join(HERE, `${name}.mts`)));
 
@@ -50,11 +50,9 @@ if (!dist) {
   execFileSync(process.execPath, [join(REPO, "extension/build.mjs")], { env: { ...process.env, SIDEAGENT_BUILD_DIST: dist }, stdio: ["ignore", "ignore", "inherit"] });
 }
 
-type Row = { name: string; status: "pass" | "fail" | "not-run"; exitCode: number | null; seconds: number };
+type Row = { name: string; status: "pass" | "fail"; exitCode: number | null; seconds: number };
 
 async function runCase(name: string): Promise<Row> {
-  if (only && !only.has(name)) return { name, status: "not-run", exitCode: null, seconds: 0 };
-
   const started = Date.now();
   const logFile = join(logDir, `${name}.log`);
   const log = await open(logFile, "w");
@@ -97,7 +95,7 @@ const summary = {
   dirty: dirty || git(["status", "--porcelain"]) !== "" || git(["rev-parse", "HEAD"]) !== commit,
   startedAt,
   logDir,
-  selectedCases: only ? [...only].sort() : cases,
+  selectedCases: cases,
   buildSha256: createHash("sha256").update(await readFile(join(dist, "background.js"))).digest("hex"),
   runKind: pr ? "pr" : only ? "filtered" : "full",
   jobs,
@@ -105,8 +103,6 @@ const summary = {
   ok: (pr || !only) && results.every((row) => row.status !== "fail") && results.some((row) => row.status === "pass"),
   results,
 };
-
-await mkdir(outDir, { recursive: true });
 
 await writeFile(join(outDir, `summary-${stamp}.json`), JSON.stringify(summary, null, 2));
 

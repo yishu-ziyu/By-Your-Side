@@ -1,7 +1,8 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { filesUnder } from './files-under.mjs';
 
 const { build } = createRequire(new URL('../../extension/package.json', import.meta.url))('esbuild');
 
@@ -14,15 +15,9 @@ const surfaces = ['sidepanel', 'background', 'content', 'settings', 'inproc'];
 // WHY: ProviderAuth modules in inproc are shared with privileged extension pages (settings, sidepanel, background), never with content scripts.
 const providerAuthInproc = new Set([
   'extension/src/inproc/shared.js',
-  'extension/src/inproc/shared.ts',
   'extension/src/inproc/model-runtime.js',
-  'extension/src/inproc/model-runtime.ts',
   'extension/src/inproc/codex-catalog.js',
-  'extension/src/inproc/codex-catalog.ts',
   'extension/src/inproc/antigravity.js',
-  'extension/src/inproc/antigravity.ts',
-  'extension/src/inproc/ptt-dictation.js',
-  'extension/src/inproc/ptt-dictation.ts',
 ]);
 
 const extensionSurface = file => [...surfaces, 'shared'].find(area => inside(file, `extension/src/${area}`));
@@ -85,19 +80,7 @@ export async function dependencyViolations(rawFile, source) {
   return violations;
 }
 
-async function filesUnder(directory) {
-  const files = [];
-
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const name = path.join(directory, entry.name);
-
-    if (entry.isDirectory()) {
-      if (entry.name !== 'vendor') files.push(...await filesUnder(name));
-    } else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name) && !entry.name.endsWith('.sim.ts')) files.push(name);
-  }
-
-  return files;
-}
+const SOURCE = /^(?!.*\.d\.[cm]?ts$).*\.[cm]?[jt]sx?$/;
 
 export async function checkBoundaries(root) {
   const failures = [];
@@ -105,11 +88,10 @@ export async function checkBoundaries(root) {
   let files = 0;
 
   for (const dir of sourceRoots) {
-    for (const filename of await filesUnder(path.join(root, dir))) {
+    for (const rel of await filesUnder(root, dir, SOURCE)) {
       files++;
-      const rel = path.relative(root, filename).split(path.sep).join('/');
       if (inside(rel, 'connector')) connectorFiles.push(rel);
-      failures.push(...await dependencyViolations(rel, await readFile(filename, 'utf8')));
+      failures.push(...await dependencyViolations(rel, await readFile(path.join(root, rel), 'utf8')));
     }
   }
 

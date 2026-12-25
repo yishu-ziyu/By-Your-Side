@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { filesUnder } from "./files-under.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const baselinePath = path.join(root, "scripts/checks/complexity-baseline.json");
@@ -9,19 +10,6 @@ const { transformSync } = createRequire(new URL("../../extension/package.json", 
 
 const MAX_SELF_CC = 50;
 const SOURCE_ROOTS = ["shared", "agent/src", "extension/src"];
-
-function walkFiles(dir, out = []) {
-  for (const ent of readdirSync(path.join(root, dir), { withFileTypes: true })) {
-    const rel = `${dir}/${ent.name}`;
-    if (ent.isDirectory()) {
-      if (ent.name === "node_modules" || ent.name === "dist" || ent.name === "vendor") continue;
-      walkFiles(rel, out);
-    } else if (/\.(?:ts|tsx)$/.test(ent.name) && !ent.name.endsWith(".d.ts") && !ent.name.endsWith(".sim.ts")) {
-      out.push(rel);
-    }
-  }
-  return out;
-}
 
 function tokenize(code) {
   const tokens = [];
@@ -113,8 +101,8 @@ function arrowName(toks, arrowIdx) {
 }
 
 // WHY: 只计每个函数自身的分支数，不连坐嵌套子函数，避免把前端模块闭包容器误判为高复杂度，同时阻止任何单个函数体继续膨胀。
-export function scanSelfComplexity() {
-  const files = SOURCE_ROOTS.flatMap(dir => walkFiles(dir)).sort();
+async function scanSelfComplexity() {
+  const files = (await Promise.all(SOURCE_ROOTS.map(dir => filesUnder(root, dir, /^(?!.*\.d\.ts$).*\.tsx?$/)))).flat().sort();
   const measured = new Map();
   const record = (key, self) => {
     const prev = measured.get(key) ?? 0;
@@ -204,8 +192,8 @@ export function scanSelfComplexity() {
   return measured;
 }
 
-function main() {
-  const measured = scanSelfComplexity();
+async function main() {
+  const measured = await scanSelfComplexity();
   if (process.argv.includes("--write-baseline")) {
     const entries = [...measured.entries()]
       .filter(([, cc]) => cc > MAX_SELF_CC)
@@ -241,4 +229,4 @@ function main() {
   console.log(`complexity: ok (${measured.size} functions, legacy=${Object.keys(legacy).length}, max=${maxCc})`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

@@ -13,7 +13,6 @@ export function siteBlock(page) {
     && text.length < 3000
     && /403\b|forbidden|access denied|request (?:was )?blocked|permission to access|访问.*拒绝|拒绝访问/i.test(combined);
   const isServerError = status >= 500 && status < 600
-    && !readableResponse
     && text.length < 3000;
   let kind = null;
 

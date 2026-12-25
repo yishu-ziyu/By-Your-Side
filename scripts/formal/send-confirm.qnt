@@ -1,7 +1,6 @@
 module send_confirm {
   var phase: str
   var isFrame: bool
-  var coordMoved: bool
   var btnKind: str
   var hasContent: bool
   var bindingEpoch: int
@@ -21,7 +20,6 @@ module send_confirm {
   action init = all {
     phase' = "idle",
     isFrame' = false,
-    coordMoved' = false,
     btnKind' = "reply",
     hasContent' = false,
     bindingEpoch' = 1,
@@ -45,7 +43,6 @@ module send_confirm {
     initKind != "pay",
     phase' = "located",
     isFrame' = frameFlag,
-    coordMoved' = false,
     btnKind' = initKind,
     hasContent' = initContent,
     bindingEpoch' = bindingEpoch,
@@ -68,7 +65,7 @@ module send_confirm {
     (btnKind == "normal") or (btnKind == "reply" and not(hasContent)),
     phase' = "moving",
     sendConfirmed' = false,
-    isFrame' = isFrame, coordMoved' = coordMoved, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     pendingLock' = pendingLock, confirmedBinding' = confirmedBinding, userApproved' = userApproved,
     dispatchedOnKind' = dispatchedOnKind, dispatchedWithContent' = dispatchedWithContent,
@@ -84,7 +81,7 @@ module send_confirm {
     phase' = "waiting_user",
     pendingLock' = true,
     confirmedBinding' = bindingEpoch,
-    isFrame' = isFrame, coordMoved' = coordMoved, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     sendConfirmed' = sendConfirmed, userApproved' = userApproved,
     dispatchedOnKind' = dispatchedOnKind, dispatchedWithContent' = dispatchedWithContent,
@@ -100,7 +97,7 @@ module send_confirm {
     pendingLock' = false,
     sendConfirmed' = true,
     userApproved' = true,
-    isFrame' = isFrame, coordMoved' = coordMoved, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     confirmedBinding' = confirmedBinding,
     dispatchedOnKind' = dispatchedOnKind, dispatchedWithContent' = dispatchedWithContent,
@@ -113,7 +110,7 @@ module send_confirm {
     phase' = "aborted",
     pendingLock' = false,
     declined' = true,
-    isFrame' = isFrame, coordMoved' = coordMoved, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled,
     sendConfirmed' = sendConfirmed, confirmedBinding' = confirmedBinding, userApproved' = userApproved,
     dispatchedOnKind' = dispatchedOnKind, dispatchedWithContent' = dispatchedWithContent,
@@ -125,7 +122,7 @@ module send_confirm {
     phase == "waiting_user",
     phase' = "aborted",
     pendingLock' = false,
-    isFrame' = isFrame, coordMoved' = coordMoved, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     sendConfirmed' = sendConfirmed, confirmedBinding' = confirmedBinding, userApproved' = userApproved,
     dispatchedOnKind' = dispatchedOnKind, dispatchedWithContent' = dispatchedWithContent,
@@ -142,7 +139,6 @@ module send_confirm {
     not(isFrame and btnKind == "pay"),
     not(isFrame and not(sendConfirmed) and (btnKind == "send" or btnKind == "reply")),
     phase' = "preflight",
-    coordMoved' = moved,
     isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     pendingLock' = pendingLock, sendConfirmed' = sendConfirmed,
@@ -152,16 +148,13 @@ module send_confirm {
     dispatchedCancelled' = dispatchedCancelled, dispatchedCount' = dispatchedCount,
   }
 
-  action finishMovingGuarded(moved: bool): bool = all {
+  action finishMovingGuarded = all {
     phase == "moving",
     not(cancelled),
-    not(moved and btnKind == "pay"),
-    not(moved and not(sendConfirmed) and ((btnKind == "send") or (btnKind == "reply" and hasContent))),
     not(sendConfirmed and confirmedBinding != bindingEpoch),
     btnKind != "pay",
     not(not(sendConfirmed) and (btnKind == "send" or (btnKind == "reply" and hasContent))),
     phase' = "preflight",
-    coordMoved' = moved,
     isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     pendingLock' = pendingLock, sendConfirmed' = sendConfirmed,
@@ -181,7 +174,7 @@ module send_confirm {
     dispatchedBindingMismatch' = (sendConfirmed and confirmedBinding != bindingEpoch),
     dispatchedCancelled' = cancelled,
     dispatchedCount' = dispatchedCount + 1,
-    isFrame' = isFrame, coordMoved' = coordMoved, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     pendingLock' = pendingLock, sendConfirmed' = sendConfirmed,
     confirmedBinding' = confirmedBinding, userApproved' = userApproved,
@@ -200,7 +193,7 @@ module send_confirm {
     dispatchedBindingMismatch' = false,
     dispatchedCancelled' = cancelled,
     dispatchedCount' = dispatchedCount + 1,
-    isFrame' = isFrame, coordMoved' = coordMoved, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     pendingLock' = pendingLock, sendConfirmed' = sendConfirmed,
     confirmedBinding' = confirmedBinding, userApproved' = userApproved,
@@ -211,7 +204,7 @@ module send_confirm {
     btnKind' = newKind,
     hasContent' = newContent,
     bindingEpoch' = bindingEpoch + 1,
-    phase' = phase, isFrame' = isFrame, coordMoved' = coordMoved,
+    phase' = phase, isFrame' = isFrame,
     cancelled' = cancelled, declined' = declined, pendingLock' = pendingLock,
     sendConfirmed' = sendConfirmed, confirmedBinding' = confirmedBinding, userApproved' = userApproved,
     dispatchedOnKind' = dispatchedOnKind, dispatchedWithContent' = dispatchedWithContent,
@@ -222,7 +215,7 @@ module send_confirm {
   action userCancel = all {
     not(cancelled),
     cancelled' = true,
-    phase' = phase, isFrame' = isFrame, coordMoved' = coordMoved,
+    phase' = phase, isFrame' = isFrame,
     btnKind' = btnKind, hasContent' = hasContent, bindingEpoch' = bindingEpoch,
     declined' = declined, pendingLock' = pendingLock, sendConfirmed' = sendConfirmed,
     confirmedBinding' = confirmedBinding, userApproved' = userApproved,
@@ -234,7 +227,7 @@ module send_confirm {
   action resetForNextClick = all {
     phase == "aborted" or phase == "dispatched",
     phase' = "idle",
-    isFrame' = isFrame, coordMoved' = false, btnKind' = btnKind, hasContent' = hasContent,
+    isFrame' = isFrame, btnKind' = btnKind, hasContent' = hasContent,
     bindingEpoch' = bindingEpoch, cancelled' = cancelled, declined' = declined,
     pendingLock' = pendingLock, sendConfirmed' = false, confirmedBinding' = 0, userApproved' = false,
     dispatchedOnKind' = dispatchedOnKind, dispatchedWithContent' = dispatchedWithContent,
@@ -276,8 +269,7 @@ module send_confirm {
     userApprove,
     userDecline,
     abortWaiting,
-    finishMovingGuarded(false),
-    finishMovingGuarded(true),
+    finishMovingGuarded,
     dispatchPressGuarded,
     pageMutateButton("send", true),
     pageMutateButton("reply", true),

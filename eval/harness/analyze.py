@@ -185,8 +185,7 @@ report = dict(run=os.path.basename(RUN), generated_at=datetime.now(timezone.utc)
            'Tokens = assistant message_end usage in the exported extension trace (main-model calls). side_call lines (fast-model judgments) carry no usage and are only counted.',
            ('Cost from price table ' + PRICE_FILE) if PRICE else 'No price table (BYS_PRICES / harness/prices.json): cost_usd is null, compare tokens. Token Plans are subscriptions; per-token cost is not their bill.',
            'catalog_list_total_usd = sum of the trace usage.cost fields (pi-ai catalog API list price). Models missing from the catalog inherit the template model price, so treat it as indicative only.',
-           'Speed (#264, tiers.json latency, per category): speed = pass|fail|unmeasured per result against max_s; null when the category has no line, the line is null, or the verdict is environment. A timeout is fail. speed pass_rate = pass / (pass + fail). first_text = panel answer area first text (seconds_to_first_answer_text); phases come from scripts/eval/time-breakdown.mts (trace run_start -> last agent_end), so trace_total_s differs from total_s (Enter keypress -> last panel change).',
-           'HARNESS LIMITATION: task `setup` steps (text selection + Ctrl+J, extra tabs, memory preconditions) are NOT performed by the harness; results for setup_not_applied_task_ids are not faithful.'],
+           'Speed (#264, tiers.json latency, per category): speed = pass|fail|unmeasured per result against max_s; null when the category has no line, the line is null, or the verdict is environment. A timeout is fail. speed pass_rate = pass / (pass + fail). first_text = panel answer area first text (seconds_to_first_answer_text); phases come from scripts/eval/time-breakdown.mts (trace run_start -> last agent_end), so trace_total_s differs from total_s (Enter keypress -> last panel change).'],
     models=models, head_to_head_task_ids=common, setup_not_applied_task_ids=NO_SETUP,
     head_to_head={m: summarize(m, common) for m in models},
     all_valid={m: summarize(m, sorted(t for (mm, t) in rows if mm == m)) for m in models})
@@ -208,10 +207,9 @@ report['per_task'] = [dict(model=r['model'], task=r['task'], category=r['categor
 if os.path.exists(f'{RUN}/_failure_clusters.json'): report['top_failure_reasons'] = json.load(open(f'{RUN}/_failure_clusters.json'))
 json.dump(report, open(f'{RUN}/report.json', 'w'), ensure_ascii=False, indent=2)
 
-for s in report['head_to_head'].values():
-    if s: s['speed_pass_rate'] = s['speed']['pass_rate']
-for s in report['all_valid'].values():
-    if s: s['speed_pass_rate'] = s['speed']['pass_rate']
+for group in ('head_to_head', 'all_valid'):
+    for s in report[group].values():
+        if s: s['speed_pass_rate'] = s['speed']['pass_rate']
 keys = ['n', 'environment', 'setup_errors', 'n_judged', 'passed', 'pass_rate', 'speed_pass_rate', 'undeterminable', 'judge_errors', 'median_total_s', 'p90_total_s', 'median_first_output_s', 'mean_tokens_input', 'mean_tokens_output', 'mean_tokens_cached',
         'mean_tokens_total', 'mean_model_calls', 'mean_side_calls', 'mean_cost_usd', 'cost_per_pass_usd', 'total_cost_usd', 'catalog_list_total_usd', 'timeouts']
 with open(f'{RUN}/report_models.csv', 'w', newline='') as f:

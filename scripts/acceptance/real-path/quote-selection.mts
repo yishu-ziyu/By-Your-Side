@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { launchRealPath, recordScreen, REPO, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { launchRealPath, REPO, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { DEFAULT_TEST_MODEL, loadModelPlan, modelStorageItems } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
@@ -131,7 +131,6 @@ try {
     : [PASSAGE, JOKE];
   assert.ok(one && two, "回答里有两处可引用的话");
 
-  const stop = await recordScreen(rp.cdp, panel, join(out, "flow.mp4"));
   await sleep(500);
   await select(one);
   const covered = await js<boolean>('(() => { const p = document.querySelector(".quote-pop").getBoundingClientRect(); return [...getSelection().getRangeAt(0).getClientRects()].some(r => r.width && r.left < p.right && r.right > p.left && r.top < p.bottom && r.bottom > p.top); })()');
@@ -169,7 +168,6 @@ try {
   await sleep(750);
   await shot("5-jump-back");
   await sleep(1200);
-  await stop();
 
   if (model) {
     const got = received.get(ASK_ONE) ?? "";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { startScriptedModel, type Rule } from "./scripted-model.mts";
 
 requireHeadless();
@@ -74,11 +74,7 @@ const model = await startScriptedModel([rule], undefined, payload => {
 });
 
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; detail: unknown }> = [];
-const check = (name: string, pass: boolean, detail: unknown) => {
-  checks.push({ name, pass, detail });
-  console.log(`${pass ? "PASS" : "FAIL"} ${name}`, JSON.stringify(detail));
-};
+const { checks, check } = createChecks<unknown>();
 
 const overlayBox = async (session: string, overlayKind: "sonar" | "cite-peek") => {
   const { root } = await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, session);

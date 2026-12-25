@@ -1,11 +1,13 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, stat, writeFile, unlink } from "node:fs/promises";
+import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createCdp, fetchJson, findServiceWorker } from "../cdp.mjs";
+import { extensionIdFromKey } from "../constants.mjs";
 import { trackTempDir } from "../temp-profile.mjs";
 import { resolveChrome, withoutDownloads } from "../chrome-for-testing.mts";
 import { recordingDir, render, startRecording } from "./recording.mts";
@@ -38,6 +40,12 @@ export function siteAddress(server: { address(): AddressInfo | string | null }):
 
 export const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
+export type DomNode = { nodeName: string; nodeValue?: string; backendNodeId: number; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
+
+export const walk = (n: DomNode, hit: (n: DomNode) => boolean): DomNode | undefined => hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(c => walk(c, hit)).find(Boolean);
+
+export const nodeText = (n: DomNode): string => n.nodeName === "STYLE" ? "" : (n.nodeValue ?? "") + [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(nodeText).join("");
+
 // WHY: a race against a plain sleep leaves that timer running, and the finished test then sat idle until it fired.
 export function closedWithin(child: { once(event: "close", done: () => void): unknown }, ms: number): Promise<void> {
   return new Promise((done) => {
@@ -69,6 +77,27 @@ export async function until<T>(read: () => Promise<T | null | undefined | false>
   throw new Error(`等待超时（${Math.round(ms / 1000)} 秒）：${label}`);
 }
 
+export async function finishCase({ artifacts, error, rp, model, site, result, printed = {} }: {
+  artifacts: string;
+  error: string | null;
+  rp: { close(): Promise<unknown>; remove(): Promise<unknown> };
+  model: { close(): Promise<void> };
+  site: Server;
+  result: Record<string, unknown>;
+  printed?: Record<string, unknown>;
+}): Promise<void> {
+  const status = error ? "FAIL" : "PASS";
+  await writeFile(join(artifacts, "result.json"), JSON.stringify({ status, ...result, error }, null, 2));
+  await rp.close();
+  await rp.remove();
+  await model.close();
+  site.closeAllConnections();
+  site.close();
+  console.log(JSON.stringify({ status, artifacts, ...printed, error: error?.split("\n")[0] ?? null }, null, 2));
+
+  if (error) process.exitCode = 1;
+}
+
 export function requireHeadless(): void {
   if (process.argv.includes("--headless")) return;
   console.error("真实路径验收只在无窗口模式下运行，请加 --headless。");
@@ -82,11 +111,9 @@ function newExtensionKey() {
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
   });
 
-  const id = [...createHash("sha256").update(publicKey).digest().subarray(0, 16)]
-    .map((byte) => String.fromCharCode(97 + (byte >> 4)) + String.fromCharCode(97 + (byte & 15)))
-    .join("");
+  const key = publicKey.toString("base64");
 
-  return { key: publicKey.toString("base64"), id };
+  return { key, id: extensionIdFromKey(key) };
 }
 
 async function dailyDistStamp(): Promise<string> {
@@ -226,76 +253,7 @@ function browserControls(cdp: ReturnType<typeof createCdp>, id: string) {
   };
 }
 
-export async function attachDailyChrome({ port = Number(process.env.CDP_PORT ?? 9222) } = {}) {
-  const manifest = JSON.parse(await readFile(join(REPO, "extension/manifest.json"), "utf8"));
-  const der = Buffer.from(String(manifest.key), "base64");
-
-  const id = [...createHash("sha256").update(der).digest().subarray(0, 16)]
-    .map((byte) => String.fromCharCode(97 + (byte >> 4)) + String.fromCharCode(97 + (byte & 15)))
-    .join("");
-
-  const version = await fetchJson(`http://127.0.0.1:${port}/json/version`);
-  const cdp = createCdp(version.webSocketDebuggerUrl);
-  await cdp.ready();
-  const rp = browserControls(cdp, id);
-  const dirs = { data: await mkdtemp(join(tmpdir(), "sideagent-daily-")) };
-  const tempDir = trackTempDir(dirs.data);
-  const before = new Set((await rp.targets()).map((t) => t.targetId));
-
-  const helper = (await cdp.send("Target.createTarget", { url: `chrome-extension://${id}/voice-permission.html`, background: true })).targetId;
-  let windowId: number;
-  try {
-    const session = await rp.attach(helper);
-    await until(async () => (await rp.evaluate(session, `document.readyState === "complete" && !!globalThis.chrome?.windows`)) || undefined, 10_000, "辅助页加载");
-    windowId = Number(await rp.evaluate(session, `chrome.windows.create({ url: "about:blank", focused: false }).then((w) => w.id)`));
-  } finally {
-    await cdp.send("Target.closeTarget", { targetId: helper }).catch(() => {});
-  }
-  const { targetId: workTargetId } = await until(async () => (await rp.targets()).find((t) => t.type === "page" && t.url === "about:blank" && !before.has(t.targetId)), 10_000, "后台工作窗口");
-
-  const close = async () => {
-    for (const t of await rp.targets()) {
-      if (t.type === "page" && !before.has(t.targetId) && !t.url.startsWith(`chrome-extension://${id}/sidepanel.html`)) await cdp.send("Target.closeTarget", { targetId: t.targetId }).catch(() => {});
-    }
-
-    await cdp.close().catch(() => {});
-
-    const none: number[] = [];
-
-    return { hostPids: none, exitedWithChrome: true, killed: none };
-  };
-
-  return {
-    ...rp,
-    extensionId: id,
-    browser: String(version.Browser),
-    cdp,
-    dirs,
-    workTargetId: String(workTargetId),
-    assertTasksStayInWorkWindow: async () => {
-      const panel = (await rp.targets()).find((t) => t.type === "page" && t.url.startsWith(`chrome-extension://${id}/sidepanel.html`));
-      const focused = panel ? await rp.evaluate(await rp.attach(panel.targetId), "chrome.windows.getLastFocused({ windowTypes: ['normal'] }).then((w) => w.id)").catch(() => null) : null;
-
-      if (focused !== windowId) throw new Error("日常 Chrome 的测试窗口不是最近获得焦点的窗口，任务会作用到用户正在看的页面：不发送。要发任务的测试请用隔离浏览器。");
-    },
-    openSidePanel: async () => {
-      await rp.openSidePanel(windowId);
-      return until(async () => {
-        for (const t of await rp.targets()) {
-          if (t.type !== "page" || !t.url.startsWith(`chrome-extension://${id}/sidepanel.html`)) continue;
-          const own = await rp.evaluate(await rp.attach(t.targetId), "chrome.windows.getCurrent().then((w) => w.id)").catch(() => null);
-          if (own === windowId) return t.targetId;
-        }
-        return undefined;
-      }, 15_000, "后台窗口里的侧栏");
-    },
-    hostLog: async () => "",
-    close,
-    remove: async () => tempDir.release(),
-  };
-}
-
-export type InprocRequest = { url: string; method: string; startMs: number; firstByteMs: number | null; endMs: number | null; status: number | null; failed: string | null };
+export type InprocRequest = { url: string; method: string; startMs: number; endMs: number | null; status: number | null; failed: string | null };
 
 export async function watchInproc(rp: { cdp: ReturnType<typeof createCdp>; targets: () => Promise<TargetInfo[]>; attach: (targetId: string) => Promise<string> }, extensionId: string) {
   const target = await until(async () => (await rp.targets()).find((t) => t.url === `chrome-extension://${extensionId}/inproc.html`), 30_000, "扩展内 agent 的 offscreen 文档");
@@ -314,14 +272,13 @@ export async function watchInproc(rp: { cdp: ReturnType<typeof createCdp>; targe
   });
 
   on<{ requestId: string; request: { url: string; method: string } }>("Network.requestWillBeSent", (p) => {
-    requests.set(p.requestId, { url: p.request.url, method: p.request.method, startMs: now(), firstByteMs: null, endMs: null, status: null, failed: null });
+    requests.set(p.requestId, { url: p.request.url, method: p.request.method, startMs: now(), endMs: null, status: null, failed: null });
   });
 
   on<{ requestId: string; response: { status: number } }>("Network.responseReceived", (p) => {
     const entry = requests.get(p.requestId);
 
     if (!entry) return;
-    entry.firstByteMs = now();
     entry.status = p.response.status;
   });
 
@@ -356,7 +313,6 @@ export async function watchInproc(rp: { cdp: ReturnType<typeof createCdp>; targe
   await rp.cdp.send("Network.enable", {}, session);
 
   return {
-    now,
     logs: () => logs.join("\n"),
     requestsBetween: (fromMs: number, toMs = Number.POSITIVE_INFINITY) => [...requests.values()].filter((r) => r.startMs >= fromMs && r.startMs <= toMs).sort((a, b) => a.startMs - b.startMs),
   };
@@ -366,7 +322,6 @@ export async function exportDiagnosticsViaSettings(
   rp: { cdp: ReturnType<typeof createCdp>; attach: (targetId: string) => Promise<string>; evaluate: (sessionId: string, expression: string) => Promise<Json>; click: (sessionId: string, selector: string) => Promise<void> },
   extensionId: string,
   downloads: string,
-  { clearAfter = false } = {},
 ) {
   await mkdir(downloads, { recursive: true });
   await rp.cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
@@ -422,16 +377,8 @@ export async function exportDiagnosticsViaSettings(
     };
 
     const traces = await read("by-your-side-traces-");
-    const voice = await read("by-your-side-voice-");
-    let clearedStatus: string | null = null;
 
-    if (clearAfter) {
-      await rp.click(settings, "#trace-clear");
-      await until(async () => (await status()) === "已清空。" || undefined, 10_000, "清空");
-      clearedStatus = await exportOnce();
-    }
-
-    return { exportStatus, traces, voice, clearedStatus };
+    return { exportStatus, traces };
   } finally {
     for (const off of offEvents) off();
     await rp.cdp.send("Target.closeTarget", { targetId }).catch(() => {});
@@ -441,7 +388,7 @@ export async function exportDiagnosticsViaSettings(
 export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = false, dist, recordFps, unpackedViaCdp = false }: { microphoneWav?: string; chromeArgs?: string[]; headed?: boolean; dist?: string; recordFps?: number; unpackedViaCdp?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), "sideagent-real-path-"));
   const tempDir = trackTempDir(root);
-  const dirs = { profile: join(root, "profile"), extension: join(root, "extension"), data: join(root, "data"), downloads: join(root, "downloads") };
+  const dirs = { profile: join(root, "profile"), extension: join(root, "extension"), downloads: join(root, "downloads") };
 
   for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true });
 
@@ -574,8 +521,6 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
 
   if (recording) console.log(`录屏：${relative(process.cwd(), recording.dir)}`);
 
-  const hostLog = () => readFile(join(dirs.data, "agent.log"), "utf8").catch(() => "");
-
   const shutdown = async () => {
     await cdp.close().catch(() => {});
 
@@ -585,10 +530,6 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
 
       if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill("SIGKILL");
     }
-
-    const none: number[] = [];
-
-    return { hostPids: none, exitedWithChrome: true, killed: none };
   };
 
   let rendered: Promise<void> | null = null;
@@ -616,8 +557,6 @@ export async function launchRealPath({ microphoneWav, chromeArgs = [], headed = 
     browser: String(version.Browser),
     cdp,
     ...controls,
-    hostLog,
-    chromeStderr: () => chromeStderr,
     close,
     remove: async () => tempDir.release(),
     async restart({ abrupt = false } = {}) {

@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
-const broken = process.argv.includes("--expect-broken") || process.argv.includes("--break-motion");
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-continuous-motion`);
 await mkdir(out, { recursive: true });
 console.log(out);
@@ -22,8 +21,7 @@ const model = await startScriptedModel([
   ], delayMs: 1500 }, { text: "逐项读取完成。", delayMs: 25_000 }] },
 ]);
 const rp = await launchRealPath();
-const checks: Array<{ name: string; pass: boolean; actual: unknown }> = [];
-const check = (name: string, pass: boolean, actual: unknown) => { checks.push({ name, pass, actual }); console.log(`${pass ? "通过" : "失败"}：${name}`, JSON.stringify(actual)); };
+const { checks, check } = createChecks<unknown>();
 let panel = "";
 try {
   const work = await rp.attach((await rp.targets()).find(t => t.url === "about:blank")!.targetId);
@@ -33,10 +31,6 @@ try {
   await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 800, deviceScaleFactor: 2, mobile: false }, panel);
   await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify({ inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } })}).then(() => true)`);
   await until(async () => await rp.evaluate(panel, '!!document.querySelector("#input") && !!document.querySelector("#send-btn") && !document.querySelector("#send-btn").disabled') || undefined, 30_000, "侧栏就绪");
-  const breakMotion = async () => {
-    if (process.argv.includes("--break-motion")) await rp.evaluate(panel, `(()=>{const s=document.createElement("style");s.textContent='.gc-faces::before{transform:none!important}details.run-steps:not(.done)[open] .run-body.overflowing{mask-image:linear-gradient(to bottom,transparent 0,#000 28px)!important}';document.head.append(s);return true})()`);
-  };
-  await breakMotion();
   const ask = async (text: string) => { await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
   const tap = async (selector: string) => { await rp.evaluate(panel, `document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:"center"});true`); await sleep(60); await rp.click(panel, selector); };
   await ask("展示订阅卡片");
@@ -68,7 +62,6 @@ try {
   await rp.cdp.send("Target.closeTarget", { targetId: id });
   panel = await rp.attach(await rp.openSidePanel());
   await until(async () => await rp.evaluate(panel, '!!document.querySelector(".gc-num")') || undefined, 20_000, "记录重放");
-  await breakMotion();
   const restored = await rp.evaluate(panel, '({number:document.querySelector(".gc-num").value,checked:document.querySelector(".gc-check input").checked})');
   check("重开后输入与勾选保留", JSON.stringify(saved) === JSON.stringify(restored), { saved, restored });
   await rp.cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }, { name: "prefers-color-scheme", value: "dark" }] }, panel);
@@ -113,12 +106,12 @@ try {
   const finalMask = await rp.evaluate(panel, 'getComputedStyle([...document.querySelectorAll(".run-body")].at(-1)).maskImage');
   check("任务结束后的记录不渐隐", finalMask === "none", finalMask);
   const failures = checks.filter(c => !c.pass);
-  assert.equal(broken ? failures.some(c => c.name === "依据面有共享选中背景") && failures.some(c => c.name === "顶部第一条不被渐隐，底部提示还有记录") : failures.length === 0, true, `检查不符合预期：${JSON.stringify(failures)}`);
+  assert.equal(failures.length, 0, `检查不符合预期：${JSON.stringify(failures)}`);
 } catch (e) {
   if (panel) await rp.screenshot(panel, join(out, "failure.png")).catch(() => {});
   throw e;
 } finally {
-  await writeFile(join(out, "result.json"), JSON.stringify({ brokenBaseline: broken, checks }, null, 2));
+  await writeFile(join(out, "result.json"), JSON.stringify({ checks }, null, 2));
   await rp.close(); await rp.remove();
   await model.close(); await new Promise<void>(done => site.close(() => done()));
 }

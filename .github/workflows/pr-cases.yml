@@ -2,9 +2,6 @@ name: PR cases
 # 一轮约 8 分半且不挡合并，所以只手动启动，不随每个 PR 自动跑。
 on:
   workflow_dispatch:
-concurrency:
-  group: ${{ github.workflow }}-${{ github.run_id }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -43,10 +40,6 @@ jobs:
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=60 update
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y ffmpeg
-          command -v ffmpeg
-          command -v ffprobe
-          ffmpeg -version
-          ffprobe -version
       - name: Record test source
         run: |
           git rev-parse HEAD > "$RUNNER_TEMP/pr-cases-commit"

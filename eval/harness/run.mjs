@@ -10,8 +10,6 @@ import { judgeRun } from "./judge.mjs";
 import { startLadderSites } from "./ladder-sites.mjs";
 import { EVAL_DIR, REPO, RUNS_DIR, TASKS_FILE } from "./paths.mjs";
 
-export { writeSummary } from "./summary.mjs";
-
 import { writeSummary } from "./summary.mjs";
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

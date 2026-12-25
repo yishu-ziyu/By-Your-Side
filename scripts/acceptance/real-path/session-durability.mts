@@ -78,7 +78,7 @@ async function send(text:string,marker:string){await rp.focusForTyping(panel,'#i
 return !s.busy&&s.text?.includes(marker)?s:undefined;},60000,marker);await sleep(500);}
 
 try{
- await recoveryStage('initial-panel-ready', open);await configureViaSettings(rp,panel,{providerId:'custom',modelId:'demo-model',credential:{type:'api_key',key:'test-key'}},{asCustom:true,baseUrl:model.baseUrl});
+ await recoveryStage('initial-panel-ready', open);await configureViaSettings(rp,panel,{providerId:'custom',modelId:'demo-model',credential:{type:'api_key',key:'test-key'}},{baseUrl:model.baseUrl});
  logs=await watchInproc(rp,rp.extensionId);
  const work=await rp.cdp.send('Target.createTarget',{url:`http://127.0.0.1:${siteAddress(site).port}`});await rp.cdp.send('Target.activateTarget',{targetId:work.targetId});await sleep(500);
  await send(`保存恢复材料。当前任务代号是${code}。CSV内容必须原样保存。`,'材料已保存');

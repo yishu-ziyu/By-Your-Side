@@ -1,6 +1,7 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { filesUnder } from "./files-under.mjs";
 
 const defaultRepo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const tokenCss = "extension/src/sidepanel/motion-tokens.css";
@@ -23,20 +24,6 @@ const EASING = {
   move: "cubic-bezier(0.16, 1, 0.3, 1)",
   spring: "cubic-bezier(0.34, 1.4, 0.64, 1)",
 };
-
-async function filesUnder(dir, match) {
-  const out = [];
-
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-
-    if (entry.isDirectory()) {
-      if (entry.name !== "vendor") out.push(...await filesUnder(full, match));
-    } else if (match.test(entry.name) && !entry.name.endsWith(".sim.ts")) out.push(full);
-  }
-
-  return out;
-}
 
 function stripComments(src, css) {
   return css
@@ -80,9 +67,7 @@ export async function runMotionCheck(repo = defaultRepo) {
   const hits = [];
 
   for (const uiDir of UI_DIRS) {
-    const cssFiles = (await filesUnder(path.join(repo, uiDir), /\.css$/)).map((full) => path.relative(repo, full).split(path.sep).join("/"));
-    const tsFiles = (await filesUnder(path.join(repo, uiDir), /\.ts$/)).map((full) => path.relative(repo, full).split(path.sep).join("/"));
-    for (const file of [...cssFiles, ...tsFiles]) {
+    for (const file of [...await filesUnder(repo, uiDir, /\.css$/), ...await filesUnder(repo, uiDir, /\.ts$/)]) {
       if (ALLOW.has(file)) continue;
       hits.push(...scanMotionSource(file, await readFile(path.join(repo, file), "utf8"), file.endsWith(".css")));
     }

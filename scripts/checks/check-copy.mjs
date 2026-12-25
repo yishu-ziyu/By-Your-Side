@@ -1,16 +1,15 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { filesUnder } from './files-under.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const argv = new Set(process.argv.slice(2));
 const showAll = argv.has('--all');
-const strict = argv.has('--strict');
-const asJson = argv.has('--json');
 
 const BANNED = [
   [/Agent/, '助手'], [/问 ?AI|要 ?AI|AI ?助手/, '助手'], [/成员/, '助手 / 页面'],
-  [/停下|收手|停手|停住|终止/, '中止 / 暂停'], [/已停止(?!回答)/, '已中止'], [/停下/, '中止'], [/结果待确认/, '结果未知'],
+  [/停下|收手|停手|停住|终止/, '中止 / 暂停'], [/已停止(?!回答)/, '已中止'], [/结果待确认/, '结果未知'],
   [/检查点|伴随进程|基线|复活|控制权|移交|名册|请了人|工件|本地池/, '白话'],
   [/令牌|凭据/, '密钥 / 登录'], [/诊断日志/, '诊断记录'], [/忘掉/, '忘记'], [/截屏/, '截图'], [/删掉/, '删除'],
   [/(?<![A-Za-z_.])(API )?[Kk]ey(?![A-Za-z_])/, '密钥'],
@@ -33,20 +32,8 @@ const RAW_ERROR_SINK = [
 const BUTTON_ASSIGN = /\b([A-Za-z_$][\w$]*)\.(?:textContent|innerText)\s*=\s*(["'`])([^"'`\n]+)\2/;
 const BUTTON_IDENT = /(?:btn|button|ok|confirm|cancel|submit|del|delete|save|close|retry|copy|link|action|tab|cta)$/i;
 const BUTTON_TAG = /<button\b[^>]*>([^<]+)<\/button>/gi;
+const SOURCE = /\.(ts|tsx|mts)$/;
 const ERROR_LINE = /\b(?:error|err|fail|notice|setStatus|errorCards|showError)\b/i;
-
-async function files(dir) {
-  const out = [];
-
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-
-    if (entry.isDirectory()) { if (entry.name !== 'vendor') out.push(...await files(full)); }
-    else if (/\.(ts|tsx|mts)$/.test(entry.name) && !/\.(test|spec|sim)\./.test(entry.name)) out.push(full);
-  }
-
-  return out;
-}
 
 function literals(src) {
   const out = [];
@@ -197,11 +184,9 @@ function checkUiLines(file, lines) {
   });
 }
 
-for (const full of [...await files(path.join(repo, 'extension/src')), ...await files(path.join(repo, 'shared'))]) {
-  const file = path.relative(repo, full);
-
+for (const file of [...await filesUnder(repo, 'extension/src', SOURCE), ...await filesUnder(repo, 'shared', SOURCE)]) {
   if (MODEL_FACING.test(file)) continue;
-  const src = await readFile(full, 'utf8');
+  const src = await readFile(path.join(repo, file), 'utf8');
   const lines = src.split('\n');
 
   checkUiLines(file, lines);
@@ -217,9 +202,8 @@ for (const full of [...await files(path.join(repo, 'extension/src')), ...await f
 
 const AGENT_UI_LINE = /TaskActionRejected\(|kind: ?["'](?:notice|error)["']/;
 
-for (const full of await files(path.join(repo, 'agent/src'))) {
-  const file = path.relative(repo, full);
-  const src = await readFile(full, 'utf8');
+for (const file of await filesUnder(repo, 'agent/src', SOURCE)) {
+  const src = await readFile(path.join(repo, file), 'utf8');
   const lines = src.split('\n');
 
   for (const [startLine, raw] of literals(src)) {
@@ -236,12 +220,6 @@ for (const name of await readdir(path.join(repo, 'extension'))) {
 
   checkUiLines(file, lines);
   lines.forEach((line, i) => check(file, i + 1, line.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]*>/g, ' '), line));
-}
-
-if (asJson) {
-  console.log(JSON.stringify({ errors: hits, review: reviews }, null, 2));
-  if (hits.length || (strict && reviews.length)) process.exit(1);
-  process.exit(0);
 }
 
 const KIND_LABELS = [
@@ -275,7 +253,6 @@ if (hits.length) {
 
 if (reviews.length) {
   console.log(`界面用词：术语通过，另有 ${reviews.length} 处待复核（确认无误可在同行写 // WHY: copy-ok 原因）\n${formatReviews()}`);
-  if (strict) process.exit(1);
   process.exit(0);
 }
 

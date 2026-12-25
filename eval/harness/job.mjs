@@ -9,8 +9,6 @@ import { storageItemsFor } from "./credentials.mjs";
 
 const MODEL_EMPTY = /模型返回了空响应/;
 
-export { REPO };
-
 const driver = () => import(pathToFileURL(join(REPO, "scripts/acceptance/real-path/harness.mts")).href);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -140,18 +138,6 @@ const selectText = (needle) => `(() => {
     }
     from = i + 1;
   }
-})()`;
-
-const INITIAL_PAGE_STATE_PROBE = `(() => {
-  const bodyText = document.body?.innerText ?? '';
-  const codeText = [...document.querySelectorAll('pre, code')].slice(0, 60).map((e) => e.innerText ?? '').join('\\n');
-  return {
-    url: location.href,
-    bodyTextLen: bodyText.length,
-    cjkCount: (bodyText.match(/[\\u4e00-\\u9fff]/g) ?? []).length,
-    latinCount: (bodyText.match(/[A-Za-z]/g) ?? []).length,
-    codeCjkCount: (codeText.match(/[\\u4e00-\\u9fff]/g) ?? []).length,
-  };
 })()`;
 
 const PAGE_STATE_PROBE = `(() => {
@@ -291,7 +277,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
     const initialSite = await observeSite(navigation.errorText ?? "");
     const initialBlock = siteBlock(initialSite);
     rec.initial_page_state = await Promise.race([
-      evalIn(pageSid, INITIAL_PAGE_STATE_PROBE),
+      evalIn(pageSid, PAGE_STATE_PROBE).then(({ url, cjkCount, latinCount, codeCjkCount, bodyTextLen }) => ({ url, cjkCount, latinCount, codeCjkCount, bodyTextLen })),
       sleep(5000).then(() => null),
     ]).catch(() => null) ?? {
       url: initialSite.url,

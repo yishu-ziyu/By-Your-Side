@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { REPO, finishCase, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel, type Step } from "./scripted-model.mts";
 
@@ -32,16 +32,15 @@ const site = createServer((req, res) => {
 await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${siteAddress(site).port}/`;
 
-const firstClick = { tool: { name: "click", args: { target: "@0" } } };
-const retryClick = { tool: { name: "click", args: { target: "@0" } } };
+const saveClick = { tool: { name: "click", args: { target: "@0" } } };
 
 const steps: Step[] = [
   { tool: { name: "tabs", args: { action: "active" } } },
   { tool: { name: "snapshot", args: {} } },
   { tool: { name: "js", args: { code: "document.querySelector('#save') ? 'rerendering' : 'gone'" } }, delayMs: 500 },
-  firstClick,
+  saveClick,
   { tool: { name: "snapshot", args: {} }, delayMs: 3500 },
-  retryClick,
+  saveClick,
   { text: FINAL },
 ];
 
@@ -67,7 +66,7 @@ const model = await startScriptedModel([{ match: MARK, steps }], undefined, payl
     const line = textOf(tools[1]!.content).split(/\\n|\n/).find(l => l.includes('button "保存"'));
     const found = line?.match(/\[ref=(\d+)\]/)?.[1];
 
-    if (found) { ref = `@${found}`; firstClick.tool.args.target = ref; retryClick.tool.args.target = ref; }
+    if (found) { ref = `@${found}`; saveClick.tool.args.target = ref; }
   }
 });
 
@@ -112,15 +111,6 @@ try {
   }
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);
-} finally {
-  await writeFile(join(artifacts, "result.json"), JSON.stringify({ status: error ? "FAIL" : "PASS", dependency: "isolated real extension/offscreen Agent/sidebar; scripted local model; local practice page", ref, saves, savesAtReceipt, receipts, panelText, screenshot, error }, null, 2));
-  await rp.close();
-  await rp.remove();
-  await model.close();
-  site.closeAllConnections();
-  site.close();
 }
 
-console.log(JSON.stringify({ status: error ? "FAIL" : "PASS", artifacts, ref, saves, savesAtReceipt, receipts: receipts.map(r => r.slice(0, 160)), error: error?.split("\n")[0] ?? null }, null, 2));
-
-if (error) process.exitCode = 1;
+await finishCase({ artifacts, error, rp, model, site, result: { dependency: "isolated real extension/offscreen Agent/sidebar; scripted local model; local practice page", ref, saves, savesAtReceipt, receipts, panelText, screenshot }, printed: { ref, saves, savesAtReceipt, receipts: receipts.map(r => r.slice(0, 160)) } });

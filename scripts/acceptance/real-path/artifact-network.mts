@@ -2,7 +2,7 @@ import { createSocket } from "node:dgram";
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type JsonRecord } from "./harness.mts";
+import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel, type Rule } from "./scripted-model.mts";
 
@@ -83,8 +83,6 @@ const model = await startScriptedModel(RULES);
 
 const rp = await launchRealPath();
 
-const evidence: JsonRecord = {};
-
 let fatal: string | null = null;
 
 let panel = "";
@@ -146,8 +144,6 @@ try {
   receiver.close();
   stun.close();
 }
-
-evidence.hits = hits;
 
 const pass = !fatal && hits.length === 0;
 

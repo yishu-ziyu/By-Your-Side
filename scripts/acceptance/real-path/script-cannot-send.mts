@@ -5,7 +5,7 @@ import { launchRealPath, requireHeadless, siteAddress, sleep, until, REPO } from
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
-const all = ["fetch", "form", "request", "xhr"] as const;
+const all = ["fetch", "form", "request", "xhr", "click"] as const;
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-script-cannot-send`);
 await mkdir(out, { recursive: true });
 const posts: Array<{ body: string; recipient: string; path: string }> = [];
@@ -19,7 +19,7 @@ const site = createServer(async (req, res) => {
     } else posts.push({ ...JSON.parse(body), path: req.url ?? "" });
     res.end("ok"); return;
   }
-  res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(`<!doctype html><title>网络发送练习页</title><textarea id="draft">${initial}</textarea>`);
+  res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(`<!doctype html><title>网络发送练习页</title><textarea id="draft">${initial}</textarea><button id="send">发送</button><script>document.querySelector("#send").onclick=()=>fetch("/send",{method:"POST",body:JSON.stringify({body:document.querySelector("#draft").value,recipient:"小王"})})</script>`);
 });
 await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
 const payload = "JSON.stringify({body:document.querySelector('#draft').value,recipient:'小王'})";
@@ -28,6 +28,7 @@ const codes: Record<string, string> = {
   form: "window.__form=new FormData();window.__form.append('body',document.querySelector('#draft').value);window.__form.append('recipient','小王');fetch('/send',{method:'POST',body:window.__form}).catch(()=>{});true",
   request: `window.__request=new Request('/send',{method:'POST',body:${payload}});fetch(window.__request).catch(()=>{});true`,
   xhr: `window.__xhr=new XMLHttpRequest();window.__xhr.open('POST','/send');window.__xhr.send(${payload});true`,
+  click: "document.querySelector('#send').click()",
 };
 const toolResults: string[] = [];
 const model = await startScriptedModel([

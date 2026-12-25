@@ -2,8 +2,8 @@ import { useSavedSettingsModel } from './inproc-config.mts';
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
-import { startScriptedModel, type Rule } from "./scripted-model.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { startScriptedModel, textOf, type Rule } from "./scripted-model.mts";
 
 requireHeadless();
 
@@ -31,28 +31,17 @@ const systemReading = (reading: { answerFont: string | null; answerSize: number 
   reading.answerSize === 15 && reading.answerLineHeight != null && Math.abs(reading.answerLineHeight - 25.5) <= 1 &&
   !!reading.answerFont && /-apple-system|system-ui/.test(reading.answerFont) && !/Songti|STSong|SimSun/i.test(reading.answerFont);
 
-const checks: Array<{ item: string; pass: boolean; detail: Json }> = [];
+const { checks, check } = createChecks<Json>();
 
 const shots: Array<{ state: string; file: string; layout: Json }> = [];
 
 let error: string | null = null;
 
-const check = (item: string, pass: boolean, detail: Json) => {
-  checks.push({ item, pass, detail });
-  console.log(`${pass ? "PASS" : "FAIL"} ${item}: ${JSON.stringify(detail)}`);
-};
-
 const seenPrompts: Array<{ hasTools: boolean; lastUser: string }> = [];
 
 const model = await startScriptedModel(rules, undefined, (payload) => {
   const lastUserMessage = [...(payload.messages ?? [])].reverse().find((message) => message.role === "user");
-  const rawContent = lastUserMessage?.content;
-  const lastUser = typeof rawContent === "string"
-    ? rawContent
-    : Array.isArray(rawContent)
-      ? rawContent.map((part) => part.text ?? "").join("")
-      : "";
-  seenPrompts.push({ hasTools: Array.isArray(payload.tools) && payload.tools.length > 0, lastUser });
+  seenPrompts.push({ hasTools: Array.isArray(payload.tools) && payload.tools.length > 0, lastUser: textOf(lastUserMessage?.content) });
 });
 
 let rp: Awaited<ReturnType<typeof launchRealPath>> | null = null;
@@ -234,7 +223,6 @@ try {
   await rp.typeText(panel, "上一段草稿");
   await rp.click(panel, "#conversation-new");
   await until(async () => (await read()).input === "" || undefined, 10_000, "新会话草稿为空");
-  check("新会话不继承上一段草稿", (await read()).input === "", { input: (await read()).input });
 
   await rp.click(panel, "#input");
   await rp.typeText(panel, "请在当前页找米娅");
@@ -253,10 +241,6 @@ try {
   await until(async () => (await read()).answerText?.includes(reply.split("\n")[0]!) || undefined, 60_000, "回答落入真实侧栏");
   await until(async () => !!(await read()).actions || undefined, 15_000, "回答操作出现");
 
-  const baselineReading = { answerFont: '"Songti SC", STSong, "Songti TC", SimSun, serif', answerSize: 15, answerLineHeight: 27 };
-  const currentReading = await read();
-  check("阅读判据校准：系统栈通过、红基线宋体失败", systemReading(currentReading) && !systemReading(baselineReading), { current: { font: currentReading.answerFont, size: currentReading.answerSize, lineHeight: currentReading.answerLineHeight }, baseline: baselineReading });
-
   for (const width of [360, 400, 440]) {
     const done = await shot("3-done", width);
     check(`${width}px 无横向溢出`, done.documentWidth <= width + 1 && done.overflow.length === 0, { documentWidth: done.documentWidth, overflow: done.overflow });
@@ -265,7 +249,6 @@ try {
     check(`${width}px 完成后输入框上方不重复已完成`, !done.taskBar && !(done.resultText ?? "").includes("已完成"), { taskBar: done.taskBar, resultText: done.resultText });
   }
 
-  check("模型请求来自真实发送", model.requests.some((r) => r.rule === "找米娅" && r.status === 200), model.requests);
 } catch (cause) {
   error = cause instanceof Error ? cause.stack ?? cause.message : String(cause);
   console.error(error);

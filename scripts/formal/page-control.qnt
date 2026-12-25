@@ -38,7 +38,6 @@ module page_control {
   action cancel = all { not(s.cancelled), s' = s.with("cancelled", true).with("stoppedAt", s.dispatched).with("epoch", s.epoch + 1) }
   action take = all { s.owner == 1, s' = s.with("owner", 2).with("blocked", true) }
   action returnPage = all { s.owner == 2, s' = s.with("owner", 1).with("blocked", false).with("diverted", false).with("epoch", s.epoch + 1) }
-  action remotePauseEcho = all { s.ready, s.owner == 2, s.blocked, s' = s }
   action userDivert = all { s.ready, s.owner == 1, not(s.diverted), s' = s.with("diverted", true).with("epoch", s.epoch + 1) }
   action newTurn = all { s.ready, s.diverted, s' = s.with("diverted", false).with("epoch", s.epoch + 1) }
   action preflightFail = all { s.pending, s.ready, s' = s.with("pending", false) }
@@ -54,7 +53,7 @@ module page_control {
   action unsafeRestore = all { not(s.ready), s' = s.with("ready", true).with("blocked", false) }
   action unsafeDivertedOverwrite = all { s.ready, s.diverted, s' = s.with("divertedOverwriteViolation", true) }
   action unsafePreflightEffect = all { s.pending, s.ready, s' = s.with("pending", false).with("preflightEffectViolation", true) }
-  action step = any { queue, cancel, take, returnPage, remotePauseEcho, userDivert, newTurn, preflightFail, divertedNavBlocked, dispatch, successorDispatch, lateResult, crash, reconcile }
+  action step = any { queue, cancel, take, returnPage, userDivert, newTurn, preflightFail, divertedNavBlocked, dispatch, successorDispatch, lateResult, crash, reconcile }
   action unsafeStep = any { step, unsafeRestore, unsafeDivertedOverwrite, unsafePreflightEffect }
   val authorizedDispatch = not(s.violation)
   val cancelledCannotDispatch = s.cancelled implies s.dispatched == s.stoppedAt

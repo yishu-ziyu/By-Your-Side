@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, exportDiagnosticsViaSettings, launchRealPath, requireHeadless, siteAddress, until } from "./harness.mts";
+import { REPO, finishCase, exportDiagnosticsViaSettings, launchRealPath, requireHeadless, siteAddress, until } from "./harness.mts";
+import { useScriptedModel } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -70,13 +71,7 @@ try {
   await rp.cdp.send("Page.enable", {}, work);
   const panel = await rp.attach(await rp.openSidePanel());
 
-  const items = {
-    inproc_model_config: { provider: "custom", modelId: "demo-model", baseUrl: `${model.baseUrl}` },
-    "inproc_cred:custom": { type: "api_key", key: "local-demo-no-secret" },
-  };
-
-  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#send-btn")?.disabled===false') || undefined, 60_000, "sidebar ready");
+  await useScriptedModel(rp, panel, model.baseUrl);
 
   const messages = async () => String(await rp.evaluate(panel, 'document.querySelector("#messages")?.textContent ?? ""'));
 
@@ -123,15 +118,6 @@ try {
   assert.ok(toolTexts.filter(t => t.includes("value was not read back")).length >= sensitiveKeys.length, `sensitive receipts say the value was not read back: ${JSON.stringify(toolTexts)}`);
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);
-} finally {
-  await writeFile(join(artifacts, "result.json"), JSON.stringify({ status: error ? "FAIL" : "PASS", dependency: "isolated real extension/offscreen Agent/sidebar; scripted local model; local practice page", evidence, error }, null, 2));
-  await rp.close();
-  await rp.remove();
-  await model.close();
-  site.closeAllConnections();
-  site.close();
 }
 
-console.log(JSON.stringify({ status: error ? "FAIL" : "PASS", artifacts, error: error?.split("\n")[0] ?? null }, null, 2));
-
-if (error) process.exitCode = 1;
+await finishCase({ artifacts, error, rp, model, site, result: { dependency: "isolated real extension/offscreen Agent/sidebar; scripted local model; local practice page", evidence } });

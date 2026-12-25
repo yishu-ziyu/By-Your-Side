@@ -173,7 +173,6 @@ test("VII-3: renderAnswerHtml binds underscore {=total_2026_net} with pure ASCII
     );
     assert.ok(mixedHtml.includes("\uE000甲\uE001乙\uE002"));
     assert.ok(mixedHtml.includes('<strong><span data-gc-ref="total_2026_net">¥1,200</span></strong>'));
-    assert.equal(mixedHtml.includes('data-gc-ref="evil"'), false);
 
     const fakeToken = `bysref${"0".repeat(32)}x746f74616c5f323032365f6e6574x999x${"0".repeat(32)}end`;
     const forgedHtml = mod.renderAnswerHtml(

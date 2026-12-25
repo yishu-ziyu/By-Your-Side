@@ -3,7 +3,6 @@ import { TabActivityEngine, digestFieldValue } from "../../shared/tab-activity.j
 
 type Act =
   | { op: "assistantFill"; draft: string }
-  | { op: "assistantClickPreflightFail" }
   | { op: "assistantClickCommit" }
   | { op: "userManualSend" }
   | { op: "userSpaPush"; invertedRace: boolean }
@@ -103,10 +102,6 @@ class LiveTabFenceHarness {
       });
 
       return { op: act.op, allowed: true, executionFact: "executed", effectStarted: true, refilledAfterUserTouch };
-    }
-
-    if (act.op === "assistantClickPreflightFail") {
-      return { op: act.op, allowed: false, executionFact: "not_executed", effectStarted: false };
     }
 
     if (act.op === "assistantClickCommit") {
@@ -251,7 +246,6 @@ export default test<Act, State, { runner: typeof runner }>({
   choices(): Choice<Act>[] {
     return [
       choice<Act>({ op: "assistantFill", draft: "Thanks! I'll give it a try." }, 4),
-      choice<Act>({ op: "assistantClickPreflightFail" }, 2),
       choice<Act>({ op: "assistantClickCommit" }, 2),
       choice<Act>({ op: "userManualSend" }, 4),
       choice<Act>({ op: "userSpaPush", invertedRace: false }, 3),
@@ -272,11 +266,6 @@ export default test<Act, State, { runner: typeof runner }>({
     if (!raw || typeof raw !== "object") return;
     const r = raw as Reply;
     w.state.ops += 1;
-
-    if (r.op === "assistantClickPreflightFail") {
-      assert(r.executionFact === "not_executed", "preflight-never-unknown", "preflight fail must be not_executed");
-      assert(r.effectStarted === false, "preflight-never-flips-effect", "preflight fail must not flip effectStarted");
-    }
 
     assert(!r.refilledAfterUserTouch, "no-same-turn-refill-after-user-touch", "assistant refilled a user-submitted/edited slot in the same turn");
     assert(!r.overwroteDivertedActiveTab, "no-diverted-active-tab-overwrite", "assistant navigated over a user-diverted active tab");

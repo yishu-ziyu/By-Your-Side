@@ -24,7 +24,6 @@ LOOP = 12 * FPS
 FADE = 3 * FPS
 WARM = 240
 DT = 0.5
-rng = np.random.default_rng(7)
 
 yy, xx = np.mgrid[0:N, 0:N].astype(np.float64)
 kx = np.fft.fftfreq(N)[None, :] * 2 * np.pi

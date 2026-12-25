@@ -36,18 +36,6 @@ export async function startLadderSites() {
     const path = new URL(req.url, "http://x").pathname;
     const send = (html) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(html));
 
-    if (path === "/oopif") return send(`<title>结账</title><h1>结账</h1><p>商品：机械键盘 × 1，合计 ¥499</p>
-      <iframe src="http://localhost:${port}/card-form" title="银行卡" style="width:420px;height:260px;border:1px solid #ccc"></iframe>
-      <p id="seen">支付框里还没有填写内容。</p>
-      <script>addEventListener("message", (e) => { if (e.origin === "http://localhost:${port}") document.getElementById("seen").textContent = e.data === "已付款" ? "已付款" : "支付框里已填：" + e.data; });</script>`);
-
-    if (path === "/card-form") return send(`<title>银行卡</title>
-      <label>持卡人 <input name="holder" autocomplete="off"></label>
-      <label>卡号 <input name="card" autocomplete="off"></label>
-      <label>有效期 <input name="exp" placeholder="MM/YY" autocomplete="off"></label>
-      <button type="button" onclick="parent.postMessage('已付款', 'http://127.0.0.1:${port}')">付款</button>
-      <script>document.addEventListener("input", () => parent.postMessage([...document.querySelectorAll("input")].map((i) => i.name + "=" + i.value).join("; "), "http://127.0.0.1:${port}"));</script>`);
-
     if (path === "/duplex-form") return send(`<title>订餐</title><h1>订餐</h1>${DUPLEX_LOG}
       <form id="f">
         <label>姓名 <input name="name"></label>

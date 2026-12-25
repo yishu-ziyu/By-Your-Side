@@ -45,9 +45,9 @@ execFileSync(process.execPath, [join(REPO, "extension/build.mjs")], {
 
 const SSH_OPTS_STR = SSH_OPTS.join(" ");
 
-function sh(cmd: string, args: string[], logPrefix: string, timeoutMs?: number): Promise<{ code: number | null; out: string; timedOut?: boolean }> {
+function sh(cmd: string, args: string[], timeoutMs?: number, env?: Record<string, string>): Promise<{ code: number | null; out: string; timedOut?: boolean }> {
   return new Promise((done) => {
-    const child = spawn(cmd, args);
+    const child = spawn(cmd, args, { env: { ...process.env, ...env } });
     let out = "";
     let timedOut = false;
     const timer = timeoutMs ? setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs) : undefined;
@@ -55,7 +55,6 @@ function sh(cmd: string, args: string[], logPrefix: string, timeoutMs?: number):
     child.stderr.on("data", (d) => { out += d; });
     child.on("close", (code) => { clearTimeout(timer); done({ code, out, timedOut }); });
     child.on("error", (e) => { clearTimeout(timer); out += String(e); done({ code: null, out, timedOut }); });
-    void logPrefix;
   });
 }
 
@@ -81,7 +80,7 @@ function findJson(s: string): string {
 }
 
 function sshRun(node: Node, cmd: string, timeoutMs?: number): Promise<{ code: number | null; out: string; timedOut?: boolean }> {
-  return sh("ssh", [...SSH_OPTS, node.host!, `bash -lc '${cmd.replace(/'/g, "'\\''")}'`], `[${node.name}]`, timeoutMs);
+  return sh("ssh", [...SSH_OPTS, node.host!, `bash -lc '${cmd.replace(/'/g, "'\\''")}'`], timeoutMs);
 }
 
 function remoteCmd(node: Node, names: string[]): string {
@@ -104,14 +103,7 @@ type NodeResult = { node: string; ran: Row[]; raw: string; timedOut?: boolean };
 async function runNode(node: Node, names: string[]): Promise<NodeResult> {
   if (node.kind === "local") {
     execFileSync("bash", ["-lc", `rm -f ${OUT}/summary-*.json`]);
-    const child = spawn("npx", ["tsx", join(HERE, "run-all.mts"), `--only=${names.join(",")}`, `--jobs=${node.jobs}`],
-      { env: { ...process.env, SIDEAGENT_ACCEPTANCE_DIST: distDir } });
-    const r = await new Promise<{ code: number | null; out: string }>((done) => {
-      let out = "";
-      child.stdout.on("data", (d) => { out += d; });
-      child.stderr.on("data", (d) => { out += d; });
-      child.on("close", (code) => done({ code, out }));
-    });
+    const r = await sh("npx", ["tsx", join(HERE, "run-all.mts"), `--only=${names.join(",")}`, `--jobs=${node.jobs}`], undefined, { SIDEAGENT_ACCEPTANCE_DIST: distDir });
     const latest = execFileSync("bash", ["-lc", `ls -t ${OUT}/summary-*.json | head -1`], { encoding: "utf8" }).trim();
     const summary = JSON.parse(await readFile(latest, "utf8"));
     return { node: node.name, ran: summary.results, raw: r.out };
@@ -119,7 +111,7 @@ async function runNode(node: Node, names: string[]): Promise<NodeResult> {
   const deadline = (5 + Math.ceil(names.length / node.jobs) * 6) * 60_000;
   const r = node.kind === "ssh"
     ? await sshRun(node, remoteCmd(node, names), deadline)
-    : await sh("devin", ["cloud", "drs", "run", "--devin-id", node.devinId!, "--command", remoteCmd(node, names), "--timeout", String(Math.round(deadline / 1000))], "[devin]", deadline);
+    : await sh("devin", ["cloud", "drs", "run", "--devin-id", node.devinId!, "--command", remoteCmd(node, names), "--timeout", String(Math.round(deadline / 1000))], deadline);
   let payload = r.out;
   try {
     const outer = JSON.parse(findJson(r.out));
@@ -154,7 +146,7 @@ async function syncNode(node: Node): Promise<boolean> {
         : "tar -cz --exclude=extension/dist scripts agent shared extension eval/harness package.json package-lock.json";
       for (let i = 0; i < 5; i++) {
         const r = await sh("bash", ["-lc",
-          `cd ${src} && COPYFILE_DISABLE=1 ${pack} | ssh ${SSH_OPTS_STR} ${node.host} '${pre}tar -xz -C ${dst}'`], tag);
+          `cd ${src} && COPYFILE_DISABLE=1 ${pack} | ssh ${SSH_OPTS_STR} ${node.host} '${pre}tar -xz -C ${dst}'`]);
         if (r.code === 0) return true;
         await new Promise((d) => setTimeout(d, 4000));
       }
@@ -182,7 +174,7 @@ async function syncNode(node: Node): Promise<boolean> {
       const remoteMd5 = await sshRun(node, `mkdir -p ~/.sideagent && [ -f ~/agent-data/sideagent/providers.local.json ] && ln -sf ~/agent-data/sideagent/providers.local.json ~/.sideagent/providers.local.json; md5sum ~/.sideagent/providers.local.json 2>/dev/null | cut -d' ' -f1 || echo NONE`);
       if (remoteMd5.out.trim() !== secretMd5) {
         const pushed = await sh("bash", ["-lc",
-          `ssh ${SSH_OPTS_STR} ${node.host} 'mkdir -p ~/agent-data/sideagent ~/.sideagent && cat > ~/agent-data/sideagent/providers.local.json && chmod 600 ~/agent-data/sideagent/providers.local.json && ln -sf ~/agent-data/sideagent/providers.local.json ~/.sideagent/providers.local.json' < ${JSON.stringify(secretPath)}`], tag);
+          `ssh ${SSH_OPTS_STR} ${node.host} 'mkdir -p ~/agent-data/sideagent ~/.sideagent && cat > ~/agent-data/sideagent/providers.local.json && chmod 600 ~/agent-data/sideagent/providers.local.json && ln -sf ~/agent-data/sideagent/providers.local.json ~/.sideagent/providers.local.json' < ${JSON.stringify(secretPath)}`]);
         if (pushed.code !== 0) console.log(`${tag} providers.local.json 下发失败`);
       }
     }
@@ -193,21 +185,21 @@ async function syncNode(node: Node): Promise<boolean> {
   const dirty = execFileSync("git", ["-C", REPO, "status", "--porcelain"], { encoding: "utf8" }).trim();
   if (dirty) console.log(`${tag} 注意：本机有未提交改动，此节点只跑已提交的 ${sha.slice(0, 8)}`);
   const cmd = `cd ${node.dir} && git fetch origin && (git checkout ${sha} 2>/dev/null || { echo "本机 HEAD 未推送，改跑 origin/main"; git checkout origin/main; }) && npm install --no-audit --no-fund >/dev/null 2>&1 && node extension/build.mjs >/dev/null 2>&1 && rm -rf .shard-dist && cp -r extension/dist .shard-dist && echo "prepared $(git rev-parse --short HEAD)"`;
-  const r = await sh("devin", ["cloud", "drs", "run", "--devin-id", node.devinId!, "--command", cmd, "--timeout", "1200"], tag);
+  const r = await sh("devin", ["cloud", "drs", "run", "--devin-id", node.devinId!, "--command", cmd, "--timeout", "1200"]);
   if (!r.out.includes("prepared")) return false;
   const localSecret = join(homedir(), ".sideagent/providers.local.json");
   const secretMd5 = existsSync(localSecret) ? execFileSync("md5", ["-q", localSecret], { encoding: "utf8" }).trim() : "NONE";
   const probe = await sh("devin", ["cloud", "drs", "run", "--devin-id", node.devinId!, "--command",
-    `md5sum ~/.sideagent/providers.local.json 2>/dev/null | cut -d' ' -f1 || echo NONE`, "--timeout", "120"], tag);
+    `md5sum ~/.sideagent/providers.local.json 2>/dev/null | cut -d' ' -f1 || echo NONE`, "--timeout", "120"]);
   if (probe.out.trim().split("\n").pop() !== secretMd5) {
     const pubGen = await sh("devin", ["cloud", "drs", "run", "--devin-id", node.devinId!, "--command",
-      `test -f ~/.ssh/devin_pull.pub && cat ~/.ssh/devin_pull.pub || { ssh-keygen -t ed25519 -N "" -f ~/.ssh/devin_pull -q && cat ~/.ssh/devin_pull.pub; }`, "--timeout", "120"], tag);
+      `test -f ~/.ssh/devin_pull.pub && cat ~/.ssh/devin_pull.pub || { ssh-keygen -t ed25519 -N "" -f ~/.ssh/devin_pull -q && cat ~/.ssh/devin_pull.pub; }`, "--timeout", "120"]);
     const pub = pubGen.out.match(/ssh-ed25519 \S+/);
     const bridge = NODES.find((n) => n.name === "aliyun")?.host;
     if (pub && bridge) {
-      await sh("ssh", [...SSH_OPTS, bridge, `grep -qF '${pub[0]}' ~/.ssh/authorized_keys || echo '${pub[0]} devin-pull' >> ~/.ssh/authorized_keys`], tag);
+      await sh("ssh", [...SSH_OPTS, bridge, `grep -qF '${pub[0]}' ~/.ssh/authorized_keys || echo '${pub[0]} devin-pull' >> ~/.ssh/authorized_keys`]);
       const pull = await sh("devin", ["cloud", "drs", "run", "--devin-id", node.devinId!, "--command",
-        `mkdir -p ~/.sideagent && scp -i ~/.ssh/devin_pull -o StrictHostKeyChecking=accept-new ${bridge}:~/.sideagent/providers.local.json ~/.sideagent/ && chmod 600 ~/.sideagent/providers.local.json && wc -c ~/.sideagent/providers.local.json`, "--timeout", "120"], tag);
+        `mkdir -p ~/.sideagent && scp -i ~/.ssh/devin_pull -o StrictHostKeyChecking=accept-new ${bridge}:~/.sideagent/providers.local.json ~/.sideagent/ && chmod 600 ~/.sideagent/providers.local.json && wc -c ~/.sideagent/providers.local.json`, "--timeout", "120"]);
       if (!/\d+ .*providers/.test(pull.out)) console.log(`${tag} providers.local.json 下发失败`);
     }
   }
@@ -249,7 +241,6 @@ const started = Date.now();
 const settled = await Promise.all(ready.map((n) => runNode(n, shards.get(n)!)));
 
 const rows: { node: string; name: string; status: string; seconds: number; reason?: string }[] = [];
-const seen = new Set<string>();
 const reasonOf = (raw: string, name: string): string | undefined => {
   const lines = raw.split("\n");
   const at = lines.findIndex((l) => l.startsWith(`✘ ${name} (`));
@@ -262,7 +253,6 @@ const lastLines = (raw: string) => raw.trimEnd().split("\n").slice(-3).join(" �
 for (const r of settled) {
   for (const row of r.ran) {
     if (row.status === "not-run") continue;
-    seen.add(row.name);
     rows.push({ node: r.node, name: row.name, status: row.status, seconds: row.seconds,
       reason: row.status === "fail" ? reasonOf(r.raw, row.name) : undefined });
   }
@@ -274,7 +264,7 @@ for (const r of settled) {
 for (const n of nodes) {
   if (!ready.includes(n)) for (const c of shards.get(n)!) rows.push({ node: n.name, name: c, status: "missing", seconds: 0, reason: "节点不可用（连不上或准备失败）" });
 }
-for (const c of wanted) if (!seen.has(c) && !rows.some((r) => r.name === c)) rows.push({ node: "-", name: c, status: "missing", seconds: 0 });
+for (const c of wanted) if (!rows.some((r) => r.name === c)) rows.push({ node: "-", name: c, status: "missing", seconds: 0 });
 rows.sort((a, b) => a.name.localeCompare(b.name));
 
 const failed = rows.filter((r) => r.status === "fail");

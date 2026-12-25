@@ -229,7 +229,6 @@ async function run(runId) {
     const claimed = await claims(runId, prs);
     if (planned.tasks.some(task => task.sourceIds.some(id => claimed.has(id) || prs.some(pr => pr.body.includes(snapshot.sources.find(source => source.id === id).url))))) throw new Error("来源已有执行任务或未合并 PR，先复核现有工作");
     const active = new Map();
-    state.phase = "running";
     for (;;) {
       for (const task of planned.tasks) {
         const row = state.tasks[task.id];

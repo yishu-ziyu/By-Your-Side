@@ -1,16 +1,11 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { sideagentExtensionId } from "../acceptance/constants.mjs";
 
-const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const CDP = `http://127.0.0.1:${process.env.CDP_PORT ?? 9222}`;
 const KEY = "sideagent_self_use";
 const [command = "status", hoursArg] = process.argv.slice(2);
 
-const der = Buffer.from(JSON.parse(readFileSync(join(repo, "extension/manifest.json"), "utf8")).key, "base64");
-const id = [...createHash("sha256").update(der).digest().subarray(0, 16)].map(b => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 15))).join("");
+const id = sideagentExtensionId();
 
 const version = await (await fetch(`${CDP}/json/version`)).json().catch(() => null);
 

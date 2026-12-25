@@ -87,12 +87,6 @@ export function installFakeIndexedDb() {
                     return undefined;
                   });
                 },
-                clear() {
-                  return makeReq(() => {
-                    data.clear();
-                    return undefined;
-                  });
-                },
               };
             },
           };

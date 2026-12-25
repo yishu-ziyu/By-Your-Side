@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until } from "./harness.mts";
 
 requireHeadless();
 
@@ -14,11 +14,7 @@ const site = createServer((_req, res) => {
 await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
 
 const rp = await launchRealPath();
-const results: Array<[string, boolean, unknown?]> = [];
-const check = (name: string, pass: boolean, detail?: unknown) => {
-  results.push([name, pass, detail]);
-  console.log(`${pass ? "PASS" : "FAIL"} ${name}${detail !== undefined ? ` ${JSON.stringify(detail)}` : ""}`);
-};
+const { checks, check } = createChecks<unknown>();
 
 const blurComposer = (panel: string) => rp.evaluate(panel, `(() => {
   document.querySelector("#attach-btn")?.blur();
@@ -221,5 +217,4 @@ try {
   site.close();
 }
 
-for (const [name, pass] of results) if (!pass) console.log(`FAIL ${name}`);
-if (!results.length || results.some(([, pass]) => !pass)) process.exitCode = 1;
+if (!checks.length || checks.some((item) => !item.pass)) process.exitCode = 1;

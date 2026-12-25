@@ -286,19 +286,9 @@ export function runRepoHygiene(repo = defaultRepo) {
   const violations = [...checkTrackedPaths(tracked), ...checkRoster(tracked)];
 
   for (const file of tracked) {
-    if (file.endsWith(".sim.ts")) {
-      violations.push(...checkSimDeterminism(file, readFileSync(path.join(repo, file), "utf8")));
-    }
-    if (file.startsWith("extension/src/background/") && /\.(?:ts|tsx|mts|js|mjs)$/.test(file) && !file.endsWith(".sim.ts")) {
-      violations.push(...checkBackgroundFetchCloning(file, readFileSync(path.join(repo, file), "utf8")));
-    }
-    if (PAGE_CODE_RE.test(file)) violations.push(...checkInsecurePageApis(file, readFileSync(path.join(repo, file), "utf8")));
-    if (file.startsWith("scripts/acceptance/real-path/") && file.endsWith(".mts")) {
-      violations.push(...checkAcceptanceReadiness(file, readFileSync(path.join(repo, file), "utf8")));
-    }
-    if (ARIA_UI_FILE_RE.test(file) && !file.endsWith(".sim.ts")) {
-      violations.push(...checkAriaHiddenFocus(file, readFileSync(path.join(repo, file), "utf8")));
-    }
+    if (!/\.(?:html|[cm]?[jt]sx?)$/.test(file)) continue;
+    const source = readFileSync(path.join(repo, file), "utf8");
+    for (const check of [checkSimDeterminism, checkBackgroundFetchCloning, checkInsecurePageApis, checkAcceptanceReadiness, checkAriaHiddenFocus]) violations.push(...check(file, source));
   }
 
   const manifest = JSON.parse(readFileSync(path.join(repo, "extension/manifest.json"), "utf8"));

@@ -218,20 +218,25 @@ function distOption() {
 
 const MAX_JOBS = 4;
 
-function runOne({ name, file }, extra, dist, live) {
+function spawnCase(file, extra, env, live = false) {
   return new Promise(done => {
-    if (live) console.log(`\n▶ ${name}`);
     const started = Date.now();
-    const child = spawn("npx", ["tsx", file, "--headless", ...extra], { cwd: repo, stdio: live ? "inherit" : ["ignore", "pipe", "pipe"], env: { ...process.env, SIDEAGENT_ACCEPTANCE_DIST: dist } });
+    const child = spawn("npx", ["tsx", file, "--headless", ...extra], { cwd: repo, stdio: live ? "inherit" : ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
     let output = "";
 
     child.stdout?.on("data", chunk => { output += chunk; });
     child.stderr?.on("data", chunk => { output += chunk; });
-    child.on("close", status => {
-      if (!live) console.log(`\n▶ ${name}\n${output.trimEnd()}`);
-      done({ name, ok: status === 0, seconds: Math.round((Date.now() - started) / 1000) });
-    });
+    child.on("close", status => done({ ok: status === 0, seconds: Math.round((Date.now() - started) / 1000), output, started }));
   });
+}
+
+async function runOne({ name, file }, extra, dist, live) {
+  if (live) console.log(`\n▶ ${name}`);
+  const { ok, seconds, output } = await spawnCase(file, extra, { SIDEAGENT_ACCEPTANCE_DIST: dist }, live);
+
+  if (!live) console.log(`\n▶ ${name}\n${output.trimEnd()}`);
+
+  return { name, ok, seconds };
 }
 
 async function runCases(items, jobs, extra, dist) {
@@ -297,24 +302,15 @@ const GALLERY = [
   ["设置页", ["first-run-settings", "settings-panel"]],
 ];
 
-function runCase(name, dist) {
-  return new Promise(done => {
-    const started = Date.now();
-    const child = spawn("npx", ["tsx", join(repo, "scripts/acceptance/real-path", `${name}.mts`), "--headless"], { cwd: repo, env: { ...process.env, SIDEAGENT_ACCEPTANCE_DIST: dist, SIDEAGENT_GALLERY: "1" } });
-    let output = "";
+async function runCase(name, dist) {
+  const { ok, seconds, output, started } = await spawnCase(join(repo, "scripts/acceptance/real-path", `${name}.mts`), [], { SIDEAGENT_ACCEPTANCE_DIST: dist, SIDEAGENT_GALLERY: "1" });
+  const printed = [...output.matchAll(/(\/[^\s"']*\/out\/[^\s"']+)/g)].map(m => m[1].replace(/[),.;]+$/, "")).at(-1);
+  const runs = join(repo, "out/acceptance/real-path");
+  const fresh = existsSync(runs) ? readdirSync(runs).filter(entry => entry.endsWith(`-${name}`) && statSync(join(runs, entry)).mtimeMs >= started).sort().at(-1) : undefined;
+  const found = printed ?? (fresh && join(runs, fresh));
+  const dir = found && /\.\w+$/.test(found) ? dirname(found) : found;
 
-    child.stdout.on("data", chunk => { output += chunk; });
-    child.stderr.on("data", chunk => { output += chunk; });
-    child.on("close", status => {
-      const printed = [...output.matchAll(/(\/[^\s"']*\/out\/[^\s"']+)/g)].map(m => m[1].replace(/[),.;]+$/, "")).at(-1);
-      const runs = join(repo, "out/acceptance/real-path");
-      const fresh = existsSync(runs) ? readdirSync(runs).filter(entry => entry.endsWith(`-${name}`) && statSync(join(runs, entry)).mtimeMs >= started).sort().at(-1) : undefined;
-      const found = printed ?? (fresh && join(runs, fresh));
-      const dir = found && /\.\w+$/.test(found) ? dirname(found) : found;
-
-      done({ name, ok: status === 0, seconds: Math.round((Date.now() - started) / 1000), dir: dir && existsSync(dir) ? dir : null, started });
-    });
-  });
+  return { name, ok, seconds, dir: dir && existsSync(dir) ? dir : null, started };
 }
 
 function pngsUnder(dir, since) {

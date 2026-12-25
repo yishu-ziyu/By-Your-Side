@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { REPO, until, type JsonRecord, type launchRealPath } from "./harness.mts";
+import { until, waitForPanelReady, type JsonRecord, type launchRealPath } from "./harness.mts";
 
 type RealPath = Awaited<ReturnType<typeof launchRealPath>>;
 
@@ -63,35 +63,26 @@ export function modelStorageItems(plan: ModelPlan): JsonRecord {
   return { inproc_model_config: config, [`inproc_cred:${plan.providerId}`]: plan.credential };
 }
 
-async function catalogBaseUrl(plan: ModelPlan): Promise<string> {
-  const pi = join(REPO, "node_modules/@earendil-works/pi-ai/dist/providers/all.js");
-  const { builtinModels } = await import(pi) as { builtinModels: () => { getModels(provider: string): Array<{ baseUrl: string; api: string }> } };
-  const model = builtinModels().getModels(plan.providerId).find((m) => m.api === "openai-completions");
-
-  if (!model) throw new Error(`${plan.providerId} 没有 OpenAI 兼容地址，不能当自定义服务配置`);
-
-  return model.baseUrl;
+export async function useScriptedModel(rp: RealPath, panel: string, baseUrl: string): Promise<void> {
+  const items = modelStorageItems({ providerId: "custom", modelId: "fixture", credential: { type: "api_key", key: "local-fixture" }, baseUrl });
+  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
+  await waitForPanelReady(rp.evaluate, panel);
 }
 
 export interface SettingsRun {
   testStatus: string;
   saveStatus: string;
-  stored: JsonRecord;
   settingsTargetId: string;
-  menuClicks: number;
-  menuToggles: unknown;
 }
 
-export async function configureViaSettings(rp: RealPath, panel: string, plan: ModelPlan, { asCustom = false, asFast = false, baseUrl: customUrl }: { asCustom?: boolean; asFast?: boolean; baseUrl?: string } = {}): Promise<SettingsRun> {
-  if (customUrl) asCustom = true;
+export async function configureViaSettings(rp: RealPath, panel: string, plan: ModelPlan, { asFast = false, baseUrl }: { asFast?: boolean; baseUrl?: string } = {}): Promise<SettingsRun> {
+  const asCustom = !!baseUrl;
 
   if (plan.credential.type !== "api_key") throw new Error("设置页路径只支持填 key 的套餐；订阅登录要真人在服务商网页上确认");
   const key = String(plan.credential.key);
-  const baseUrl = customUrl ?? (asCustom ? await catalogBaseUrl(plan) : null);
 
   await until(async () => (await rp.evaluate(panel, `!!document.querySelector("#header-more")`)) || undefined, 15_000, "侧栏渲染");
   let menuClicks = 0;
-  await rp.evaluate(panel, `window.__menuToggles = []; document.querySelector("#header-menu").addEventListener("toggle", (e) => __menuToggles.push([Math.round(performance.now()), e.newState])); true`);
 
   while (!(await rp.evaluate(panel, `document.querySelector("#header-menu")?.matches(":popover-open")`))) {
     if (++menuClicks > 3) throw new Error("点了 3 次「更多」，菜单都没有打开");
@@ -100,7 +91,6 @@ export async function configureViaSettings(rp: RealPath, panel: string, plan: Mo
   }
 
   await rp.click(panel, "#model-settings-open");
-  const menuToggles = await rp.evaluate(panel, "window.__menuToggles");
   const target = await until(async () => (await rp.targets()).find((t) => t.type === "page" && t.url.split("#")[0]!.endsWith("/settings.html")), 10_000, "设置页打开");
   const page = await rp.attach(target.targetId);
   await until(async () => (await rp.evaluate(page, `document.querySelectorAll(".provider-option").length`)) > 3 || undefined, 15_000, "设置页渲染服务商");
@@ -159,11 +149,8 @@ export async function configureViaSettings(rp: RealPath, panel: string, plan: Mo
   }, 10_000, "保存完成", 200);
 
   await useSavedSettingsModel(rp, page, asCustom ? 'custom' : plan.providerId, plan.modelId, asFast);
-  const storageKey = asFast ? "inproc_fast_model_config" : "inproc_model_config";
-  await until(async () => await rp.evaluate(page, `chrome.storage.local.get("${storageKey}").then(s => s["${storageKey}"]?.modelId === ${JSON.stringify(plan.modelId)})`) || undefined, 5000, '用途选择已保存');
-  const stored = await rp.evaluate(page, `chrome.storage.local.get("${storageKey}").then((s) => s["${storageKey}"])`) as JsonRecord;
 
-  return { testStatus, saveStatus, stored, settingsTargetId: target.targetId, menuClicks, menuToggles };
+  return { testStatus, saveStatus, settingsTargetId: target.targetId };
 }
 
 export async function useSavedSettingsModel(rp: RealPath, page: string, provider: string, modelId: string, asFast = false): Promise<void> {

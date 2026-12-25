@@ -6,7 +6,7 @@ vars == <<editor, revision, pending, commits, stored>>
 
 \* From the repository root, run java -jar /path/to/tla2tools.jar scripts/formal/SettingsDraft.tla
 \* Add -config scripts/formal/SettingsDraft-negative.cfg before the module to exercise a late reply.
-\* styleDraft in extension/src/settings/main.ts. The lock orders successful
+\* styleDraft in extension/src/settings/draft-revision.ts. The lock orders successful
 \* and failed writes. Text contents, DOM focus and storage reads are abstracted.
 HasDraft(e) == e \in {"editingCustomDraft", "savedSelectionWithDraft"}
 Kinds == {"custom", "preset"}

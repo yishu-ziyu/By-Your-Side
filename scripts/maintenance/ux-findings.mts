@@ -2,14 +2,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import type { Api, Context, Credential, InMemoryCredentialStore as CredentialStore, Model } from "@earendil-works/pi-ai";
-import type { builtinModels as BuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import { REPO } from "../acceptance/real-path/harness.mts";
-import { DEFAULT_TEST_MODEL, loadModelPlan } from "../acceptance/real-path/inproc-config.mts";
-import { unlistedModel } from "../../shared/model-capabilities.js";
+import type { Context } from "@earendil-works/pi-ai";
+import { DEFAULT_TEST_MODEL } from "../acceptance/real-path/inproc-config.mts";
 import { MAIN } from "./goal-check-labels.mts";
 import { poolOf, type Row } from "./replay-row.mts";
+import { loadTestModel } from "./test-model.mts";
 import { sortFindings, type Box, type Finding, type ScreenLine, type Seen, type Severity } from "./ux-evidence.mts";
 
 const day = process.argv[2];
@@ -35,16 +32,7 @@ for (const line of (pngs.length ? execFileSync("swift", [join(import.meta.dirnam
   if (text && box.length === 4 && box.every(Number.isFinite)) screens.get(current)?.push({ box: box as Box, text });
 }
 
-const PI = join(REPO, "node_modules/@earendil-works/pi-ai/dist");
-const { InMemoryCredentialStore } = await import(pathToFileURL(join(PI, "index.js")).href) as { InMemoryCredentialStore: typeof CredentialStore };
-const { builtinModels } = await import(pathToFileURL(join(PI, "providers/all.js")).href) as { builtinModels: typeof BuiltinModels };
-const plan = await loadModelPlan(DEFAULT_TEST_MODEL);
-if (plan.credential.type === "oauth") plan.credential.refresh = "";
-const credentials = new InMemoryCredentialStore();
-await credentials.modify(plan.providerId, async () => plan.credential as unknown as Credential);
-const models = builtinModels({ credentials });
-const model: Model<Api> | undefined = models.getModel(plan.providerId, plan.modelId) ?? unlistedModel(plan.providerId, plan.modelId, models.getModels(plan.providerId));
-if (!model) throw new Error(`pi-ai 目录里没有 ${DEFAULT_TEST_MODEL}`);
+const { models, model } = await loadTestModel();
 
 const SYSTEM = [
   "你是可用性测试员，复审一位真实用户在浏览器侧栏助手里说的一句话和随后发生的一切。",
@@ -89,7 +77,7 @@ async function review(row: Row): Promise<Review> {
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const reply = await models.completeSimple(model!, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, { transport: "sse", signal: AbortSignal.timeout(120_000) });
+      const reply = await models.completeSimple(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, { transport: "sse", signal: AbortSignal.timeout(120_000) });
       const out = reply.content.flatMap(c => (c.type === "text" ? [c.text] : [])).join("");
       const json = out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1);
       const findings = (JSON.parse(json) as { findings?: unknown }).findings;

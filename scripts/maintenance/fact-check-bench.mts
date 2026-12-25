@@ -1,12 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import type { Api, AssistantMessage, Credential, InMemoryCredentialStore as CredentialStore, Model } from "@earendil-works/pi-ai";
-import type { builtinModels as BuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { checkFacts } from "../../agent/src/fact-check.ts";
 import { REPO } from "../acceptance/real-path/harness.mts";
-import { DEFAULT_TEST_MODEL, loadModelPlan } from "../acceptance/real-path/inproc-config.mts";
-import { unlistedModel } from "../../shared/model-capabilities.js";
+import { DEFAULT_TEST_MODEL } from "../acceptance/real-path/inproc-config.mts";
+import { loadTestModel } from "./test-model.mts";
 
 type Kind = "数字" | "日期" | "名字" | "状态" | "操作";
 type Scene = { id: string; request: string; page: string; now?: string; right: string; wrong: Array<{ kind: Kind; from: string; to: string }> };
@@ -43,16 +41,7 @@ const FILLER = Array.from({ length: 90 }, (_, i) => `【https://notes.example/${
 const arg = (name: string) => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const modelName = arg("model") ?? DEFAULT_TEST_MODEL;
 const runs = Math.max(1, Number(arg("runs") ?? 2));
-const PI = join(REPO, "node_modules/@earendil-works/pi-ai/dist");
-const { InMemoryCredentialStore } = await import(pathToFileURL(join(PI, "index.js")).href) as { InMemoryCredentialStore: typeof CredentialStore };
-const { builtinModels } = await import(pathToFileURL(join(PI, "providers/all.js")).href) as { builtinModels: typeof BuiltinModels };
-const plan = await loadModelPlan(modelName);
-if (plan.credential.type === "oauth") plan.credential.refresh = "";
-const credentials = new InMemoryCredentialStore();
-await credentials.modify(plan.providerId, async () => plan.credential as unknown as Credential);
-const models = builtinModels({ credentials });
-const model: Model<Api> | undefined = models.getModel(plan.providerId, plan.modelId) ?? unlistedModel(plan.providerId, plan.modelId, models.getModels(plan.providerId));
-if (!model) throw new Error(`模型目录里没有 ${modelName}`);
+const { models, model } = await loadTestModel(modelName);
 
 type Row = { scene: string; kind: Kind | "正确"; claim: string; shown: number; raw: number; hit: boolean; tokens: number; error?: string };
 const rows: Row[] = [];
@@ -69,7 +58,7 @@ async function check(scene: Scene, answer: string, kind: Row["kind"], claim: str
   const seen = `${FILLER.slice(0, 9000)}\n\n----\n\n${scene.page}\n\n----\n\n${FILLER.slice(9000)}`;
 
   try {
-    const flags = await checkFacts(host, model!, { request: scene.request, answer, seen, pageNow: scene.now ?? scene.page }, AbortSignal.timeout(90_000));
+    const flags = await checkFacts(host, model, { request: scene.request, answer, seen, pageNow: scene.now ?? scene.page }, AbortSignal.timeout(90_000));
     rows.push({ scene: scene.id, kind, claim, shown: flags.length, raw, tokens, hit: kind !== "正确" && flags.length > 0 });
   } catch (error) {
     rows.push({ scene: scene.id, kind, claim, shown: 0, raw, tokens, hit: false, error: error instanceof Error ? error.message : String(error) });

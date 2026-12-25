@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { useScriptedModel } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -84,9 +85,7 @@ try {
   const front = (await rp.cdp.send("Target.createTarget", { url: "about:blank" }) as { targetId: string }).targetId;
   await rp.cdp.send("Target.activateTarget", { targetId: front });
   const panel = await rp.attach(await rp.openSidePanel());
-  const items = { inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } };
-  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(items)}).then(() => true)`);
-  await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false'), 60_000, "侧栏就绪");
+  await useScriptedModel(rp, panel, model.baseUrl);
   const pageTab = (await rp.evaluate(panel, 'chrome.tabs.query({ url: "http://127.0.0.1/*" }).then(([tab]) => ({ id: tab.id, windowId: tab.windowId, active: tab.active }))')) as { id: number; windowId: number; active: boolean };
   goWork.tabId = pageTab.id;
   const isFront = async () => await rp.evaluate(panel, `chrome.tabs.get(${pageTab.id}).then(tab => tab.active)`) === true;
