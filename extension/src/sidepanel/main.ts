@@ -172,7 +172,8 @@ function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): voi
   syncAnswerTime(answer);
   if (!isReplayingHistory() && answer === fillUndoAnswer()) adoptFillUndo(answer);
   if (!isReplayingHistory() && planCardRun) paintPlanCard();
-  attachShorten(answer);
+  if (listHidden()) shortenLater.push(answer);
+  else attachShorten([answer]);
   scrollToEnd();
 
   if (delivered && !isReplayingHistory()) void markPageRefs(answer);
@@ -2142,6 +2143,7 @@ new MutationObserver(() => {
 
 // WHY: while a whole conversation is being restored the list is not laid out; measuring it row by row made a long one take seconds.
 const listHidden = (): boolean => messagesEl.style.display === "none";
+const shortenLater: HTMLElement[] = [];
 
 function scrollToEnd(force = false): void {
   if (listHidden()) return;
@@ -5379,54 +5381,62 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   if (wholeConversation) messagesEl.style.display = "none";
 
   try {
-    for (const entry of entries) {
-      if (entry.seq <= lastHistorySeq) continue;
-      fresh.push(entry);
-      currentHistorySeq = entry.seq;
-      historyOccurredAt = entry.occurredAt;
+    try {
+      for (const entry of entries) {
+        if (entry.seq <= lastHistorySeq) continue;
+        fresh.push(entry);
+        currentHistorySeq = entry.seq;
+        historyOccurredAt = entry.occurredAt;
 
-      if (entry.item.kind === "user") {
-        const steering = panelActivity.running && !entry.item.undelivered;
+        if (entry.item.kind === "user") {
+          const steering = panelActivity.running && !entry.item.undelivered;
 
-        restoreSupersededAnswer();
+          restoreSupersededAnswer();
 
-        if (!panelActivity.running) {
-          runStartAt = eventTime();
+          if (!panelActivity.running) {
+            runStartAt = eventTime();
+          }
+          const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
+          confirmSentText(entry.item.text, entryRequestId);
+          const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
+          resending = null;
+          resendAfterConnect.delete(selectedConversationId);
+          const held = messagesEl.querySelector<HTMLElement>(".msg.user.held-pending");
+          const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.dataset.sentText ?? held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
+          const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
+
+          if (entryRequestId) bubble.dataset.requestId = entryRequestId;
+          bubble.dataset.seq = String(entry.seq);
+          userBubbles.set(entry.seq, bubble);
+          bindHistorySeq(bubble, entry.seq);
+          chapters.noteUserTurn(bubble, entry.item, !panelActivity.running && !panelActivity.userHasPage);
+
+          if (entry.item.card) proactiveCard.turn(entry.item.card, bubble, entry.occurredAt);
+          else if (entry.item.context) renderTurnContext(bubble, entry.item.context);
+
+          if (steering) placeRunAfterSteer(bubble);
+
+          if (entry.item.undelivered) handleDeliveryReceipt({ seq: entry.seq, ok: false, text: entry.item.text, original: entry.item.undelivered.original });
         }
-        const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
-        confirmSentText(entry.item.text, entryRequestId);
-        const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
-        resending = null;
-        resendAfterConnect.delete(selectedConversationId);
-        const held = messagesEl.querySelector<HTMLElement>(".msg.user.held-pending");
-        const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.dataset.sentText ?? held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
-        const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
+        else {
+          chapters.noteServer(entry.item.msg);
+          handleServerMessage(JSON.stringify(entry.item.msg));
+        }
 
-        if (entryRequestId) bubble.dataset.requestId = entryRequestId;
-        bubble.dataset.seq = String(entry.seq);
-        userBubbles.set(entry.seq, bubble);
-        bindHistorySeq(bubble, entry.seq);
-        chapters.noteUserTurn(bubble, entry.item, !panelActivity.running && !panelActivity.userHasPage);
-
-        if (entry.item.card) proactiveCard.turn(entry.item.card, bubble, entry.occurredAt);
-        else if (entry.item.context) renderTurnContext(bubble, entry.item.context);
-
-        if (steering) placeRunAfterSteer(bubble);
-
-        if (entry.item.undelivered) handleDeliveryReceipt({ seq: entry.seq, ok: false, text: entry.item.text, original: entry.item.undelivered.original });
+        lastHistorySeq = entry.seq;
       }
-      else {
-        chapters.noteServer(entry.item.msg);
-        handleServerMessage(JSON.stringify(entry.item.msg));
-      }
-
-      lastHistorySeq = entry.seq;
+    } finally {
+      if (wholeConversation) messagesEl.style.display = "";
+    }
+    if (wholeConversation) {
+      syncEmpty();
+      attachShorten(shortenLater.splice(0));
+      scrollToEnd();
     }
   } finally {
     historyMode = "live";
     currentHistorySeq = null;
     historyOccurredAt = undefined;
-    if (wholeConversation) { syncEmpty(); messagesEl.style.display = ""; }
   }
 
   if (currentRun && !restoring) syncRunOrb(currentRun);

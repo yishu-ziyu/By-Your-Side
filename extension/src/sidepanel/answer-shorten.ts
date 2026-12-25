@@ -154,14 +154,24 @@ export function visibleMarkdown(body: HTMLElement): string {
   }).filter(Boolean).join("\n\n");
 }
 
-export function attachShorten(answer: HTMLElement): void {
-  const actions = answer.querySelector<HTMLElement>(":scope > .answer-actions");
+// WHY: every answer is measured before any is changed; in a long conversation, measuring after each change laid the whole list out again.
+export function attachShorten(answers: HTMLElement[]): void {
+  const long = answers.flatMap((answer) => {
+    const actions = answer.querySelector<HTMLElement>(":scope > .answer-actions");
 
-  if (!actions || actions.querySelector(".shorten-grip")) return;
+    return !actions || actions.querySelector(".shorten-grip") || isShort(answer, actions) ? [] : [{ answer, actions }];
+  });
+
+  for (const { answer, actions } of long) attachGrip(answer, actions);
+}
+
+function isShort(answer: HTMLElement, actions: HTMLElement): boolean {
   const height = answer.getBoundingClientRect().height - actions.getBoundingClientRect().height;
-  const short = height > 0 ? height < (parseFloat(getComputedStyle(answer).lineHeight) || 24) * 3 : (answer.textContent ?? "").replace(/\s/g, "").length < SHORT_CHARS;
 
-  if (short) return;
+  return height > 0 ? height < (parseFloat(getComputedStyle(answer).lineHeight) || 24) * 3 : (answer.textContent ?? "").replace(/\s/g, "").length < SHORT_CHARS;
+}
+
+function attachGrip(answer: HTMLElement, actions: HTMLElement): void {
   if (!markLevels(answer)) return;
 
   if (!answer.querySelector('[data-shorten="3"]')) {
