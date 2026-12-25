@@ -30,7 +30,6 @@ export interface PersistedPageNote {
   suffix: string;
   question: string;
   answer: string;
-  folded: boolean;
   updatedAt: number;
 }
 
@@ -78,7 +77,6 @@ function parseNote(raw: unknown): PersistedPageNote | null {
     suffix: typeof obj.suffix === "string" ? obj.suffix.slice(0, MAX_CONTEXT_CHARS) : "",
     question: typeof obj.question === "string" ? obj.question.slice(0, MAX_QUESTION_CHARS) : "",
     answer: obj.answer.slice(0, MAX_ANSWER_CHARS),
-    folded: obj.folded !== false,
     updatedAt: typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
   };
 }
@@ -136,21 +134,6 @@ export function removePersistedNote(store: PageNotesStore, pageKey: string, thre
   else delete copy[pageKey];
 
   return copy;
-}
-
-export function setPersistedNoteFolded(store: PageNotesStore, pageKey: string, threadId: string, folded: boolean): PageNotesStore {
-  const list = store[pageKey];
-
-  if (!list) return store;
-  let changed = false;
-  const next = list.map((item) => {
-    if (item.threadId !== threadId || item.folded === folded) return item;
-    changed = true;
-
-    return { ...item, folded };
-  });
-
-  return changed ? { ...store, [pageKey]: next } : store;
 }
 
 function commonSuffixLen(a: string, b: string): number {

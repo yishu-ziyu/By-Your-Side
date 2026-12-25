@@ -876,10 +876,12 @@ function draft(): { ok: true; config: InprocModelConfig; key: string } | { ok: f
   return { ok: true, config: next, key };
 }
 
+const KEY_REJECTED = /\b(401|403)\b|unauthori[sz]ed|invalid.*(api.?key|token)|api.?key.*(not valid|invalid)|API_KEY_INVALID|forbidden/i;
+
 function explainFailure(raw: string): string {
   if (/concurrent request limit|too many concurrent/i.test(raw)) return "同时发的请求太多，服务商拒绝了这一个。等前面的请求做完再试。";
 
-  return /\b(401|403)\b|unauthori[sz]ed|invalid.*(api.?key|token)|forbidden/i.test(raw) ? "服务商不接受这个密钥。如果密钥没错，就检查它能不能用这个模型。"
+  return KEY_REJECTED.test(raw) ? "服务商不接受这个密钥。如果密钥没错，就检查它能不能用这个模型。"
     : /\b429\b|rate.?limit|quota|insufficient|余额|额度/i.test(raw) ? "服务商拒绝了请求：额度用完或请求太频繁。稍后再试，或换一个模型。"
       : /\b404\b|model.*(not.*found|does not exist)|不存在/i.test(raw) ? "找不到这个模型，检查模型名称"
         : /connection error|failed to fetch|fetch failed|network|ECONN|ENOTFOUND/i.test(raw) ? "连不上服务商。检查网络后再试一次。"
@@ -925,7 +927,7 @@ function hideKeyReason(): void {
 }
 
 function showKeyReason(reason: string, raw?: string, retry?: () => Promise<void>): void {
-  if (!keyInput.offsetParent) return setStatus(modelStatus, `没有保存：${reason}`, "err", raw);
+  if (!keyInput.offsetParent) return setStatus(modelStatus, reason, "err", raw);
   keyReason.hidden = false;
   retryAction = retry;
   keyRetry.hidden = !retry;
@@ -941,7 +943,7 @@ type ProbeFail = { ok: false; cancelled?: boolean; local?: string; reason?: stri
 function rejectsConfig(raw: string): boolean {
   if (/concurrent request limit|too many concurrent/i.test(raw)) return false;
 
-  return /\b(401|403)\b|unauthori[sz]ed|invalid.*(api.?key|token)|api.?key.*(not valid|invalid)|API_KEY_INVALID|forbidden/i.test(raw) || /\b404\b|model.*(not.*found|does not exist)|不存在/i.test(raw);
+  return KEY_REJECTED.test(raw) || /\b404\b|model.*(not.*found|does not exist)|不存在/i.test(raw); // WHY: hardcode-ok 服务商的报错原文，不是用户原句
 }
 
 async function runProbe(): Promise<ProbeOk | ProbeFail> {
@@ -1022,7 +1024,7 @@ async function testConnection(): Promise<void> {
 
     if (!result.ok) {
       if (result.local) return setStatus(modelStatus, result.local, "err");
-      if (result.definite) return showKeyReason(result.reason ?? "服务商返回了错误", result.raw);
+      if (result.definite) return showKeyReason(`连接失败：${result.reason ?? "服务商返回了错误"}`, result.raw);
       return setStatus(modelStatus, `连接失败：${result.reason ?? "服务商返回了错误"}`, "err", result.raw);
     }
 
@@ -1931,12 +1933,15 @@ bindToggle(readingAloud, READING_ALOUD_KEY);
       return;
     }
 
-    current = recorded.shortcut;
-    void chrome.storage.local.set({ [POINT_SHORTCUT_KEY]: current }).then(
-      () => stop(`已改成 ${formatPointShortcut(current, navigator.platform)}，打开着的网页马上生效。`),
-      () => stop("快捷键没有存上，请再试一次。"),
-    );
+    keep(recorded.shortcut, "已改成");
   };
+
+  function keep(next: PointShortcut, done: string): void {
+    void chrome.storage.local.set({ [POINT_SHORTCUT_KEY]: next }).then(
+      () => { current = next; stop(`${done} ${formatPointShortcut(next, navigator.platform)}，打开着的网页马上生效。`); },
+      () => stop("快捷键没有存上，还是原来的。请再试一次。"),
+    );
+  }
 
   function stop(note?: string): void {
     listening = false;
@@ -1956,12 +1961,12 @@ bindToggle(readingAloud, READING_ALOUD_KEY);
     show("请按下新的组合键（例如 ⌥/ 或 ⌥空格），按 Esc 取消。");
   });
 
-  resetBtn.addEventListener("click", () => {
-    current = { ...DEFAULT_POINT_SHORTCUT };
-    void chrome.storage.local.set({ [POINT_SHORTCUT_KEY]: current }).then(
-      () => stop(`已恢复默认 ${formatPointShortcut(current, navigator.platform)}，打开着的网页马上生效。`),
-      () => stop("没有存上，请再试一次。"),
-    );
+  resetBtn.addEventListener("click", () => keep({ ...DEFAULT_POINT_SHORTCUT }, "已恢复默认"));
+  chrome.storage.onChanged.addListener((changes, area) => {
+    const change = area === "local" ? changes[POINT_SHORTCUT_KEY] : undefined;
+    if (!change || listening) return;
+    current = parsePointShortcut(change.newValue);
+    show();
   });
 
   addEventListener("blur", () => {
@@ -2068,7 +2073,7 @@ speechClear.addEventListener("click", () => void clearSpeechKey());
 bindToggle(speakToggle, PTT_SPEAK_RESULT, renderSpeechState);
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && Object.keys(changes).some((k) => k === ANTIGRAVITY_CATALOG_KEY || k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === OPENDESIGN_CATALOG_KEY || k === LIVE_MODELS_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === PLUGINS_KEY || k === IDLE_CURSOR_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
+  if (area === "local" && Object.keys(changes).some((k) => k === ANTIGRAVITY_CATALOG_KEY || k === CODEX_CATALOG_KEY || k === CUSTOM_CATALOG_KEY || k === OPENDESIGN_CATALOG_KEY || k === LIVE_MODELS_KEY || k === INPROC_CONFIG_KEY || k === INPROC_FAST_CONFIG_KEY || k === INPROC_BACKUP_CONFIG_KEY || k === INPROC_VOICE_KEY || k === INPROC_VOICE_MODEL_KEY || k === PTT_SPEECH_KEY || k === PTT_SPEAK_RESULT || k === STEP_VOICE_STORAGE_KEY || k === VOICE_PERSONA_STORAGE_KEY || k === VOICE_CHAT_LAB_KEY || k === PTT_LAB_KEY || k === SELECTION_BAR_KEY || k === READING_ALOUD_KEY || k === NUDGE_KEY || k === OPEN_THREADS_KEY || k === ATTENTION_CUES_KEY || k === SEND_SHORTCUT_KEY || k === ORB_STYLE_STORAGE_KEY || k === BROWSE_ON_KEY || k === MINI_APPS_KEY || k === TRANSLATION_STYLE_KEY || k === EDGE_ENTRY_KEY || k === PLUGINS_KEY || k === IDLE_CURSOR_KEY || k === CONTINUATION_KEY || k === VOICE_DIAGNOSTICS_KEY || k === CONNECTOR_ENABLED_KEY || k.startsWith(CONNECTION_PREFIX) || k.startsWith(INPROC_CREDENTIAL_PREFIX))) void reload();
 });
 
 const autoConnect = new URLSearchParams(location.search).get("connect");

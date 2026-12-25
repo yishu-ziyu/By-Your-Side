@@ -39,7 +39,7 @@ export async function pageText(params: { tabId?: number; max?: number }, session
 }
 
 function readMainText(max: number): { text: string; totalChars: number; url: string; title: string; links?: Array<{ text: string; href: string }> } {
-  const SKIP = new Set(["NAV", "HEADER", "FOOTER", "ASIDE", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "CANVAS", "IFRAME", "BUTTON", "SELECT", "FORM"]);
+  const SKIP = new Set(["NAV", "HEADER", "FOOTER", "ASIDE", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "svg", "CANVAS", "IFRAME", "BUTTON", "SELECT", "FORM"]);
   // WHY: CSS display:contents elements generate no layout box so checkVisibility() returns false even when their descendants are visible (e.g. Substack article wrappers).
   const isDisplayContents = (el: Element, cs: CSSStyleDeclaration = getComputedStyle(el)): boolean => {
     if (cs.display !== "contents" || cs.visibility === "hidden" || cs.visibility === "collapse") return false;

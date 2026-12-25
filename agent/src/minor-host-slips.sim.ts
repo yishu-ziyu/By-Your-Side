@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { judgeNudge } from "./nudge.js";
+import { runBrowserProgram } from "./browser-program.js";
+import { ToolRpc } from "./rpc.js";
+import { fixtureModel, scriptedHost } from "../../scripts/acceptance/fixtures/agent-session.js";
+
+test("小程序不带原因地停下：说清是程序自己停的，不报成网页或工具出错", async () => {
+  for (const code of ["throw null", "return Promise.reject()"]) await assert.rejects(runBrowserProgram({ code, call: async () => null } as never), /without giving a reason/);
+  await assert.rejects(runBrowserProgram({ code: 'throw new Error("没找到按钮")', call: async () => null } as never), /没找到按钮/);
+});
+
+test("关掉翻译后：不再教模型提议翻译，提了也不显示", async () => {
+  const page = { title: "A long article", url: "https://a.example/", text: "word ".repeat(300) };
+  const offer = { offer: true, kind: "task", actionLabel: "翻译", sentence: "「这篇英文长文」", evidence: [{ text: "A long article", url: page.url }], prompt: "把《A long article》翻译成中文 https://a.example/" };
+  const seen: string[] = [];
+  const context = { page, recent: [] } as never;
+  assert.equal(await judgeNudge(scriptedHost([offer], seen), fixtureModel, context, { canTranslate: false }), null);
+  assert.doesNotMatch(seen[0]!, /\[翻译\]/);
+  assert.ok(await judgeNudge(scriptedHost([offer]), fixtureModel, context, { canTranslate: true }));
+  assert.equal(await judgeNudge(scriptedHost([{ ...offer, actionLabel: "转成" }]), fixtureModel, context, { canTranslate: false }), null);
+  assert.ok(await judgeNudge(scriptedHost([{ ...offer, actionLabel: "编译", prompt: "编译《A long article》里的示例 https://a.example/" }]), fixtureModel, context, { canTranslate: false }));
+});
+
+test("等用户确认之后仍没结果：报的是真正等了多久；用户答完，原来允许更久的步骤不被缩短", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const run = (waits: boolean[]) => {
+    const ids: string[] = [];
+    const rpc = new ToolRpc((frame) => { if (frame.type === "tool_call") ids.push(frame.id); });
+    let failed = "";
+    void rpc.call("click", { target: "#a", tabId: 1 }, 90_000).catch((error: Error) => { failed = error.message; });
+    return async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      for (const waiting of waits) rpc.waitingForUser(ids[0]!, waiting);
+      return async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await Promise.resolve(); return failed; };
+    };
+  };
+  const waiting = await run([true])();
+  assert.equal(await waiting(129_000), "");
+  assert.match(await waiting(2_000), /after 130000ms/);
+  const answered = await run([true, false])();
+  assert.equal(await answered(60_000), "");
+  assert.match(await answered(31_000), /after 90000ms/);
+});

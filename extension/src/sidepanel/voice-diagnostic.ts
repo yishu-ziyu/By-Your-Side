@@ -276,7 +276,7 @@ export class VoiceDiagnosticLog {
     if (capture.capped) reasons.push('已达时长上限，音频被截断');
     else if (capture.endReason === 'limit') reasons.push('已达时长上限而结束');
 
-    for (const note of capture.notes) if (note.code !== 'closed' && note.code !== 'audio_released') reasons.push('出现过异常');
+    if (capture.notes.some(note => note.code !== 'closed' && note.code !== 'audio_released')) reasons.push('出现过异常');
 
     return { complete: reasons.length === 0, reasons };
   }

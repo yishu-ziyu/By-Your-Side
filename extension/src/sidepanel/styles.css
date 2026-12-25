@@ -2449,6 +2449,7 @@ button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disable
 @media (prefers-reduced-motion: reduce) {
   .ai-task-card, #ask-cite { animation-name: fadeOnlyIn; }
   button:not(:disabled), .pressable, .source-chip, .tab-chip, .ai-task-footer .resume-action { transition: none; }
+  button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disabled="true"]), .source-chip:active, .tab-chip:active { transform: none !important; }
 }
 
 .citation-btn { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border:1px solid var(--content-border); border-radius:var(--r-tail); background:var(--content-subtle); color:var(--accent); font:inherit; font-size:var(--fs-micro); cursor:pointer; }

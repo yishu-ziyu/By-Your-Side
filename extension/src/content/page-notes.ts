@@ -8,7 +8,6 @@ import {
   parsePageNotesStore,
   pickBestQuoteMatch,
   removePersistedNote,
-  setPersistedNoteFolded,
   upsertPersistedNote,
   type PageNotesStore,
   type PersistedPageNote,
@@ -96,6 +95,7 @@ interface Note {
   range: Range;
   block: Element;
   host: HTMLElement;
+  untone: () => void;
   box: HTMLElement;
   body: HTMLElement;
   margin: boolean;
@@ -280,13 +280,13 @@ export function installPageNotes(options: Options) {
       suffix: ctx.suffix,
       question: turn.question,
       answer: turn.answer,
-      folded: note.box.classList.contains('folded'),
       updatedAt: Date.now(),
     };
     void mutateNotesStore((store) => upsertPersistedNote(store, pageKey, saved));
   }
 
   function drop(note: Note, forget = false): void {
+    note.untone();
     note.host.remove();
     notes.delete(note.threadId);
     mark();
@@ -332,7 +332,7 @@ export function installPageNotes(options: Options) {
     const margin = !translation && right <= innerWidth && options.gutterBlank(anchor.block, { left: blockRect.right + 1, right, top: line.top, bottom: line.top + 120 });
     const host = document.createElement('div');
     host.setAttribute(NOTE_ATTR, margin ? 'margin' : 'below');
-    syncColorTone(host);
+    const untone = syncColorTone(host);
     const gap = parseFloat(getComputedStyle(anchor.block).marginBottom) || 0;
     // WHY: Establishing a block formatting context via flow-root prevents inline below-notes from bleeding behind floated sidebars or infoboxes.
     host.style.cssText = `all:initial;display:${margin ? 'block' : 'flow-root'};position:relative;font:inherit;color:inherit;text-align:start;${margin ? 'height:0;' : `margin:${anchor.inside ? '6px 0 0' : `${-gap / 2}px 0 ${gap}px`};`}`;
@@ -393,7 +393,7 @@ export function installPageNotes(options: Options) {
 
     box.append(body, acts);
     shadow.append(style, gooSvg, box);
-    const note: Note = { threadId: record.threadId, record, range, block: anchor.block, host, box, body, margin, marked: !translation, text: '', words: 0, asleep: false };
+    const note: Note = { threadId: record.threadId, record, range, block: anchor.block, host, untone, box, body, margin, marked: !translation, text: '', words: 0, asleep: false };
     shadow.addEventListener('pointerdown', event => { if ((event.target as Element).closest('button')) event.preventDefault(); });
     shadow.addEventListener('click', event => {
       const button = (event.target as Element).closest<HTMLElement>('button');
@@ -401,12 +401,8 @@ export function installPageNotes(options: Options) {
       if (!button) return;
 
       if (button === dot || button.dataset.act === 'fold') {
-        const folded = box.classList.toggle('folded');
-        relayout();
-        const pageKey = normalizePageNoteUrl(location.href);
-
-        if (pageKey) void mutateNotesStore((store) => setPersistedNoteFolded(store, pageKey, note.threadId, folded));
-      }
+        box.classList.toggle('folded');
+        relayout();      }
       else if (button.dataset.act === 'remove') drop(note, true);
       else if (button.dataset.act === 'ask') options.wake(note.record, note.range, box.getBoundingClientRect());
     });
@@ -418,7 +414,7 @@ export function installPageNotes(options: Options) {
   }
 
   const refresh = () => {
-    for (const note of notes.values()) if (!note.host.isConnected) notes.delete(note.threadId);
+    for (const note of notes.values()) if (!note.host.isConnected) { note.untone(); notes.delete(note.threadId); }
     mark();
     relayout();
   };
@@ -486,6 +482,7 @@ export function installPageNotes(options: Options) {
       let note = notes.get(record.threadId);
 
       if (note && !note.host.isConnected) {
+        note.untone();
         notes.delete(record.threadId);
         note = undefined;
       }

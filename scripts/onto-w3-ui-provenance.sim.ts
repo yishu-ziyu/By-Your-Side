@@ -306,7 +306,6 @@ test("VII-2: PageNotesStore persists modelConversationId safely and content/page
     suffix: "后文",
     question: "解释",
     answer: "说明",
-    folded: false,
     updatedAt: 1000,
   };
 
@@ -327,7 +326,6 @@ test("VII-2: PageNotesStore persists modelConversationId safely and content/page
         suffix: "",
         question: "",
         answer: "旧答案",
-        folded: true,
         updatedAt: 500,
       },
     ],

@@ -14,7 +14,7 @@ export interface CursorPrivacyDecision {
 
 const DOC_ALLOW_HOSTS = /^(?:docs\.|developer\.|learn\.|api-docs\.|man7\.org|mdn\.|nextjs\.org|react\.dev|typescriptlang\.org|github\.com\/[^/]+\/[^/]+\/(?:blob|tree|pull|issues|wiki))/i;
 
-const HARD_SENSITIVE_HOSTS = /(?:bank|icbc|cmbchina|chase|paypal|alipay|stripe\.com\/dashboard|dashboard\.stripe\.com|console\.aws|console\.cloud\.google|portal\.azure|console\.aliyun|vault\.|1password|bitwarden)/i;
+const HARD_SENSITIVE_HOSTS = /(?:bank|icbc|cmbchina|(?<!pur)chase|paypal|alipay|dashboard\.stripe\.com|console\.aws|console\.cloud\.google|portal\.azure|console\.aliyun|vault\.|1password|bitwarden)/i; // WHY: hardcode-ok 网银和密钥站点名单，是隐私边界
 
 const OFFICE_SENSITIVE_HOSTS = /(?:mail\.google|outlook\.live|mail\.qq|feishu\.cn|larksuite\.com|slack\.com|dingtalk\.com|notion\.so|docs\.google\.com)/i;
 
@@ -40,16 +40,18 @@ export function evaluateCursorPrivacy(input: {
     return { blocked: true, code: "secret_text", reason: "所选内容含密钥或卡号，默认不外发文字和截图。" };
   }
 
+  const stripped = input.url.replace(/^https?:\/\//i, "");
+  const host = stripped.split(/[/?#]/)[0]!;
+
   // WHY: 必须先于公开文档域名白名单检查高敏与办公主机，避免 docs.google.com 被 ^docs\. 误放行。
-  if (HARD_SENSITIVE_HOSTS.test(input.url)) {
+  if (HARD_SENSITIVE_HOSTS.test(host) || /^(?:[\w-]+\.)?stripe\.com\/dashboard/i.test(stripped)) {
     return { blocked: true, code: "sensitive_host", reason: "网银、支付或密钥站点默认不外发页面文字和截图。" };
   }
 
-  if (!input.scopedByUser && OFFICE_SENSITIVE_HOSTS.test(input.url)) {
+  if (!input.scopedByUser && OFFICE_SENSITIVE_HOSTS.test(host)) {
     return { blocked: true, code: "sensitive_host", reason: "敏感站点默认不外发页面文字和截图。" };
   }
 
-  const stripped = input.url.replace(/^https?:\/\//i, "");
   const isDocHost = DOC_ALLOW_HOSTS.test(stripped);
 
   if (!isDocHost) {

@@ -8,7 +8,7 @@ export function probeShadowErrors(): ShadowErrorsProbe | null {
       "webpack-dev-server-client-overlay": "Webpack",
       "nuxt-error-overlay": "Nuxt",
     };
-    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEMPLATE"]);
+    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "svg", "TEMPLATE"]);
     const BLOCK_TAGS = new Set(["DIV", "P", "H1", "H2", "H3", "H4", "H5", "H6", "PRE", "LI", "TR", "SECTION", "ARTICLE", "HEADER", "FOOTER"]);
     const ERROR_SIGNAL = /(?:error|exception|failed|uncaught|unhandled|syntaxerror|typeerror|referenceerror|at\s+\S+\s*\()/i;
 
@@ -444,7 +444,7 @@ interface XThreadProbe {
 
 export function probeXThread(): XThreadProbe | null {
   try {
-    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "TEMPLATE"]);
+    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "svg", "TEMPLATE"]);
     const MAX_TWEETS = 40;
     const MAX_TWEET_CHARS = 20_000;
     const MAX_ARTICLE_CHARS = 250_000;
@@ -786,9 +786,7 @@ export function probeZhihuInitialData(): ZhihuProbe | null {
     const parseEntities = (entities: Record<string, unknown>): void => {
       const questionsMap = asRec(entities.questions);
       if (questionsMap) {
-        const picked = (routeQuestionId ? asRec(questionsMap[routeQuestionId]) : null)
-          ?? Object.values(questionsMap).map(asRec).find((q): q is Record<string, unknown> => q !== null)
-          ?? null;
+        const picked = routeQuestionId ? asRec(questionsMap[routeQuestionId]) : Object.values(questionsMap).map(asRec).find((q): q is Record<string, unknown> => q !== null) ?? null;
         if (picked) {
           const title = asStr(picked.title).trim();
           const detailHtml = asStr(picked.detail).slice(0, 40_000);
@@ -808,9 +806,7 @@ export function probeZhihuInitialData(): ZhihuProbe | null {
 
       const articlesMap = asRec(entities.articles);
       if (articlesMap) {
-        const picked = (routeArticleId ? asRec(articlesMap[routeArticleId]) : null)
-          ?? Object.values(articlesMap).map(asRec).find((a): a is Record<string, unknown> => a !== null)
-          ?? null;
+        const picked = routeArticleId ? asRec(articlesMap[routeArticleId]) : Object.values(articlesMap).map(asRec).find((a): a is Record<string, unknown> => a !== null) ?? null;
         if (picked) {
           const title = asStr(picked.title).trim();
           const authorRec = asRec(picked.author);
@@ -843,7 +839,7 @@ export function probeZhihuInitialData(): ZhihuProbe | null {
           .filter(a => {
             if (!routeQuestionId) return true;
             const qRec = asRec(a.question);
-            const qid = idStr(qRec?.id) ?? idStr(a.questionId);
+            const qid = idStr(qRec?.id) ?? idStr(a.question) ?? idStr(a.questionId);
             return !qid || qid === routeQuestionId;
           });
 
@@ -875,7 +871,7 @@ export function probeZhihuInitialData(): ZhihuProbe | null {
           const voteupCount = asNum(a.voteupCount);
           const createdTime = asNum(a.createdTime);
           const updatedTime = asNum(a.updatedTime);
-          const qid = idStr(qRec?.id) ?? idStr(a.questionId);
+          const qid = idStr(qRec?.id) ?? idStr(a.question) ?? idStr(a.questionId);
           answers.push({
             ...(idStr(a.id) ? { id: idStr(a.id) } : {}),
             ...(qid ? { questionId: qid } : {}),

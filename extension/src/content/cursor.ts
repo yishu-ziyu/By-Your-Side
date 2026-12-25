@@ -942,6 +942,8 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     const tick = (now: number) => {
       if (!canvas.isConnected) return;
 
+      if (!canvas.checkVisibility()) { setTimeout(() => requestAnimationFrame(tick), 500); return; }
+
       if (reducedMotion.matches) {
         draw(0.6);
         reducedMotion.addEventListener("change", () => requestAnimationFrame(tick), { once: true });

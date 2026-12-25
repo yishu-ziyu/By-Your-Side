@@ -418,6 +418,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     if (ev.button !== 0 || ev.composedPath().includes(more)) return;
     pointer = { phase: "pressed", id: ev.pointerId, y: ev.clientY, from: shownDy };
   });
+  const listening = new AbortController(), { signal } = listening;
   addEventListener("pointermove", ev => {
     if (!("id" in pointer) || ev.pointerId !== pointer.id) return;
     const d = ev.clientY - pointer.y;
@@ -433,7 +434,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     ev.preventDefault();
     userDy = clampDy(pointer.from + d);
     avoidTargets();
-  }, true);
+  }, { capture: true, signal });
   for (const end of ["pointerup", "pointercancel"] as const) addEventListener(end, ev => {
     if (!("id" in pointer) || ev.pointerId !== pointer.id) return;
     const dragged = pointer.phase === "dragging";
@@ -444,8 +445,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     clip.blur();
     const r = clip.getBoundingClientRect();
     if (view?.tone === "idle" && (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom)) handlers.peek?.(false);
-  }, true);
-  addEventListener("resize", () => { if (userDy !== null) { userDy = clampDy(userDy); avoidTargets(); } });
+  }, { capture: true, signal });
+  addEventListener("resize", () => { if (userDy !== null) { userDy = clampDy(userDy); avoidTargets(); } }, { signal });
 
   clip.addEventListener("pointerenter", () => { clearTimeout(cardTimer); if (!hasDetails() && canCard()) cardTimer = setTimeout(() => { if (pointer.phase !== "dragging") setCard(true); }, CARD_IN_MS); });
   clip.addEventListener("pointerleave", () => { clearTimeout(cardTimer); if (hasDetails() && !busy()) cardTimer = setTimeout(() => setCard(false), CARD_OUT_MS); });
@@ -882,7 +883,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     avoidTargets();
   }
 
-  dark.addEventListener("change", () => { if (isOpen()) paint(); });
+  dark.addEventListener("change", () => { if (isOpen()) paint(); }, { signal });
 
   function rectOf(el: Element): { x: number; y: number; width: number; height: number } {
     const r = el.getBoundingClientRect();
@@ -935,6 +936,9 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     destroy(): void {
       if (raf !== undefined) cancelAnimationFrame(raf);
       raf = undefined;
+      listening.abort();
+      clearInterval(tick);
+      clearTimeout(cardTimer);
       stopTone();
       host.remove();
     },

@@ -199,7 +199,7 @@ function gutterOccupied(host: HTMLElement, block: Element, x: number, y: number)
     if (el.contains(block)) continue;
     const tag = el.tagName;
 
-    if (tag === 'IMG' || tag === 'PICTURE' || tag === 'VIDEO' || tag === 'CANVAS' || tag === 'IFRAME' || tag === 'SVG' || tag === 'OBJECT') return true;
+    if (tag === 'IMG' || tag === 'PICTURE' || tag === 'VIDEO' || tag === 'CANVAS' || tag === 'IFRAME' || tag === 'OBJECT' || el instanceof SVGElement) return true;
 
     if (paints(style) || (el.textContent ?? '').trim()) return true;
   }

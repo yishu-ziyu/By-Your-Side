@@ -16,6 +16,10 @@ const EXT_KIND: Readonly<Record<string, TabFileKind>> = {
 const FILE_EXT_RE = /\.([a-z0-9]{1,8})$/i;
 const PDF_SEGMENT_RE = /(?:^|\/)pdf\/[^/]+$/i;
 
+// WHY: on these sites the last part of the address is a project's name, such as next.js, unless the address points into its files.
+const PROJECT_HOSTS = /(?:^|\.)(?:github\.com|gitlab\.com|gitee\.com|bitbucket\.org|npmjs\.com)$/i; // WHY: hardcode-ok 代码托管站的地址结构，不猜用户意图
+const IN_FILES = /\/(?:blob|raw|src|file)\//;
+
 function extensionKind(name: string): TabFileKind | null {
   const clean = name.trim();
   const match = FILE_EXT_RE.exec(clean);
@@ -27,7 +31,8 @@ export function tabFileKind(url: string, title?: string): TabFileKind | null {
   try {
     const parsed = new URL(url);
     const segment = decodeURIComponent(parsed.pathname.split("/").pop() ?? "");
-    const fromPath = extensionKind(segment);
+    const named = extensionKind(segment);
+    const fromPath = named === "code" && PROJECT_HOSTS.test(parsed.hostname) && !IN_FILES.test(parsed.pathname) ? null : named;
 
     if (fromPath) return fromPath;
     if (PDF_SEGMENT_RE.test(parsed.pathname)) return "pdf";
@@ -37,5 +42,7 @@ export function tabFileKind(url: string, title?: string): TabFileKind | null {
     if (fromRaw) return fromRaw;
   }
 
-  return title ? extensionKind(title) : null;
+  const fromTitle = title ? extensionKind(title) : null;
+
+  return fromTitle === "code" ? null : fromTitle;
 }

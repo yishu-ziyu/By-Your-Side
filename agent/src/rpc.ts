@@ -44,6 +44,8 @@ interface Pending {
   resolve: (data: unknown) => void;
   reject: (err: ToolExecutionError) => void;
   timer: ReturnType<typeof setTimeout>;
+  limitMs: number;
+  waitMs: number;
   name: string;
   startedAt: number;
   sessionId?: string;
@@ -285,7 +287,8 @@ export class ToolRpc {
 
     if (!entry) return;
     clearTimeout(entry.timer);
-    entry.timer = setTimeout(entry.onTimeout, waiting ? TOOL_USER_CONFIRM_MS : TOOL_DEFAULT_MS);
+    entry.waitMs = waiting ? TOOL_USER_CONFIRM_MS : Math.max(entry.limitMs, TOOL_DEFAULT_MS);
+    entry.timer = setTimeout(entry.onTimeout, entry.waitMs);
     this.notifyWait(entry, waiting);
   }
 
@@ -377,14 +380,14 @@ export class ToolRpc {
           disp.fact = "unknown";
         }
 
-        const err: ToolExecutionError = new Error(`Tool call "${name}" timed out after ${timeout}ms`);
+        const err: ToolExecutionError = new Error(`Tool call "${name}" timed out after ${timedOut?.waitMs ?? timeout}ms`);
         err.executionFact = "unknown";
         reject(err);
       };
 
       const timer = setTimeout(onTimeout, timeout);
 
-      const pendingEntry: Pending = { resolve, reject, timer, name, startedAt: Date.now(), sessionId, programId, onTimeout };
+      const pendingEntry: Pending = { resolve, reject, timer, limitMs: timeout, waitMs: timeout, name, startedAt: Date.now(), sessionId, programId, onTimeout };
 
       if (signal) pendingEntry.cleanup = () => signal.removeEventListener('abort', abort);
       this.pending.set(id, pendingEntry);

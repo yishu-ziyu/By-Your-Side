@@ -24,6 +24,9 @@ An ordinary assistant task (memoryId and links must be omitted; use the actual t
 {"offer":true,"kind":"task","actionLabel":"<bare Chinese verb, 1 to 4 characters, no 去/帮你/可以>","sentence":"<Chinese object after the verb, with a concrete name, amount or date from context>","party":"<optional site or project name copied from context>","evidence":[{"text":"<exact quote from page or recent>","url":"<URL of the quoted page>"}],"prompt":"<complete Chinese instruction for the side-panel assistant, naming the pages by title and URL>"}
 sentence is at most 20 Chinese characters (Latin letters, digits and spaces count as half); no verb at the start, no question, no 要不要/可以. party is at most 16 characters and omitted if unclear. evidence has 1 to 3 items; the first is shown. Quote a title or short phrase verbatim, at most 60 characters, never paraphrase, translate or invent. For kind="prepare", copy 1 to 3 distinct URLs exactly from page.links in the confirmed method's order and copy memoryId from that method. Missing memoryId or links makes a preparation invalid; never replace it with a task that tells the assistant to prepare.`;
 
+const NO_TRANSLATION_PROMPT = `${NUDGE_PROMPT.replace(" translate,", "").replace("; a long page in a foreign language -> [翻译] 「这篇英文长文」", "")}
+The user has turned translation off: never offer to translate.`;
+
 function payload(context: NudgeContext, memories: readonly NudgeMemory[]): string {
   const page = { ...context.page, text: redactCredentialText(context.page.text) };
 
@@ -44,7 +47,7 @@ export function judgeNudge(host: SideCallHost, model: Model<Api>, context: Nudge
 
   return sideJudgment(host, model, {
     purpose: "nudge",
-    systemPrompt: canTranslate ? NUDGE_PROMPT : NUDGE_PROMPT.replace(" translate,", ""),
+    systemPrompt: canTranslate ? NUDGE_PROMPT : NO_TRANSLATION_PROMPT,
     content: payload(context, memories),
     maxTokens: 800,
     timeoutMs: NUDGE_TIMEOUT_MS,
@@ -52,7 +55,8 @@ export function judgeNudge(host: SideCallHost, model: Model<Api>, context: Nudge
     ...call,
     parse: text => {
       const reply = parseJsonReply(text, isRecord);
-      const nudge = acceptNudgeReply(reply, context, memories);
+      const accepted = acceptNudgeReply(reply, context, memories);
+      const nudge = accepted && !canTranslate && /(?<!编)译|翻成|中文版/.test(`${accepted.actionLabel} ${accepted.prompt}`) ? null : accepted; // WHY: hardcode-ok the offered task's own words decide whether it is the switched-off feature.
 
       onVerdict?.(nudge ? { verdict: "offer", actionLabel: nudge.actionLabel, sentence: nudge.sentence, ...(nudge.party ? { party: nudge.party } : {}), evidence: nudge.evidence[0]!.text, ...(nudge.preparation ? { memoryId: nudge.preparation.memory.id } : {}) }
         : "offer" in reply && reply.offer === true ? { verdict: "rejected", reply: text.slice(0, 400) } : { verdict: "no_offer" });

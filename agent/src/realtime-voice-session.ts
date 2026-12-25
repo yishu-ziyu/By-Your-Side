@@ -374,6 +374,8 @@ export class RealtimeVoiceSession {
 
         if (role === 'user') {
           const itemId = typeof event.itemId === 'string' ? event.itemId : `asr-${this.turn}`;
+
+          if (itemId === event.itemId) this.emit({ kind: 'diag', record: { type: 'item', turn: eventTurn, itemId } });
           this.emit({ kind: 'diag', record: { type: 'asr', turn: eventTurn, itemId, outcome: event.current === false ? 'filtered' : 'current', text } });
           this.emit({ kind: 'diag', record: { type: 'forward', turn: eventTurn, itemId, text } });
         }

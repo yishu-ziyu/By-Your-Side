@@ -389,7 +389,10 @@ function stepDollar(src: string, i: number, end: number): InlineStep {
   if (i + 1 < end && !isWhitespace(src[i + 1]) && src[i + 1] !== "$") {
     const closeAt = findInlineDollarClose(src, i + 1, end);
 
-    return closeAt < 0 ? { next: end, stop: true } : { next: closeAt + 1, stop: false };
+    if (closeAt >= 0) return { next: closeAt + 1, stop: false };
+
+    // WHY: an open formula hides what follows until it closes, but a price such as $5 never closes.
+    if (!/\d/.test(src[i + 1]!)) return { next: end, stop: true };
   }
 
   return { next: i + 1, stop: false };
