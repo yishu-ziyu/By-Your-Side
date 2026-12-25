@@ -517,7 +517,9 @@ test("一次回复里的几个动作：有改动网页的就按先后做，只�
   const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const { Type } = await import("typebox");
   const log: string[] = [];
-  let round: string[] = [], onStart = (_name: string): void => {};
+  let round: string[] = [], onStart = (_name: string): void => {}, readStarted = (): void => {};
+  // WHY: 不靠“谁先睡醒”判断是不是同时做；机器忙时先后会颠倒。
+  const besideRead = () => Promise.race([new Promise<void>(done => { readStarted = done; }), new Promise(done => setTimeout(done, 2_000))]);
   const streamSimple = () => {
     const stream = createAssistantMessageEventStream(), names = round;
     round = [];
@@ -534,14 +536,14 @@ test("一次回复里的几个动作：有改动网页的就按先后做，只�
     model,
     tools: ["fill", "click", "read_element", "fetch"].map(name => ({
       name, label: name, description: name, parameters: Type.Object({}),
-      execute: async () => { log.push(`+${name}`); onStart(name); await new Promise(done => setTimeout(done, name === "fill" || name === "fetch" ? 40 : 5)); log.push(`-${name}`); return { content: [{ type: "text" as const, text: "ok" }], details: {} }; },
+      execute: async () => { log.push(`+${name}`); onStart(name); if (name === "read_element") readStarted(); await (name === "fetch" ? besideRead() : new Promise(done => setTimeout(done, 5))); log.push(`-${name}`); return { content: [{ type: "text" as const, text: "ok" }], details: {} }; },
     })),
     systemPrompt: "sys", appendPrompt: () => [], cwd: "/", extensionFactories: [], openStorage: async () => new MemoryStorage(),
   });
   const run = async (names: string[]): Promise<string> => { log.length = 0; round = names; await loop.prompt("做").catch(() => {}); return log.join(" "); };
 
   assert.equal(await run(["fill", "click", "read_element"]), "+fill -fill +click -click +read_element -read_element");
-  assert.equal(await run(["fetch", "read_element"]), "+fetch +read_element -read_element -fetch");
+  assert.match(await run(["fetch", "read_element"]), /^\+fetch \+read_element -/);
   onStart = name => { if (name === "fill") void loop.abort(); };
   assert.ok(!(await run(["fill", "click"])).includes("click"), "停下以后没有再点");
   loop.dispose();
