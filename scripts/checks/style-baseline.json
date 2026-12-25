@@ -14,7 +14,7 @@
   "extension/src/sidepanel/styles.css": {
     "fontSize": 0,
     "radius": 10,
-    "color": 46,
+    "color": 33,
     "emoji": 0
   },
   "extension/src/settings/settings.css": {
