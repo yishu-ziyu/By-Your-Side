@@ -28,7 +28,6 @@ function mountVideoOrb(canvas: HTMLCanvasElement, size: number, style: Exclude<O
   const video = Object.assign(document.createElement('video'), { src: chrome.runtime.getURL(`orbs/${style}.mp4`), muted: true, loop: true, playsInline: true, preload: 'auto' });
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const started = performance.now();
-  let frame = 0;
 
   const draw = () => {
     const look = reduce ? videoOrbLook('idle', 0, 0) : videoOrbLook(getState(), getLevel(), (performance.now() - started) / 1000);
@@ -46,10 +45,12 @@ function mountVideoOrb(canvas: HTMLCanvasElement, size: number, style: Exclude<O
     ctx.restore();
   };
 
-  const loop = () => {
-    draw();
-    frame = requestAnimationFrame(loop);
-  };
+  // WHY: a canvas that is mounted but hidden must cost nothing; pausing the video also ends the drawing, which only follows new video frames.
+  const loop = () => { draw(); video.requestVideoFrameCallback(loop); };
+  const seen = new IntersectionObserver((entries) => {
+    if (entries.at(-1)!.isIntersecting) void video.play().catch(() => { canvas.dataset.orbPlaying = 'false'; });
+    else video.pause();
+  });
 
   canvas.dataset.orbStyle = style;
 
@@ -58,12 +59,12 @@ function mountVideoOrb(canvas: HTMLCanvasElement, size: number, style: Exclude<O
     video.addEventListener('loadeddata', draw, { once: true });
   } else {
     video.addEventListener('playing', () => { canvas.dataset.orbPlaying = 'true'; });
-    void video.play().catch(() => { canvas.dataset.orbPlaying = 'false'; });
-    loop();
+    video.requestVideoFrameCallback(loop);
+    seen.observe(canvas);
   }
 
   return () => {
-    cancelAnimationFrame(frame);
+    seen.disconnect();
     video.pause();
     video.removeAttribute('src');
     video.load();
