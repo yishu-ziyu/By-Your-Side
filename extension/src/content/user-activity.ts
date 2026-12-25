@@ -1,6 +1,6 @@
 import { digestFieldValue, type PageActivityInput } from "../../../shared/tab-activity.js";
 import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
-import { readFieldInPage } from "../shared/field-read-in-page.js";
+import { looksLikeCard, readFieldInPage } from "../shared/field-read-in-page.js";
 import { isSendLabel } from "../shared/mark-actions.js";
 import { OVERLAY_ATTR } from "../shared/overlay.js";
 import { TAB_USER_ACTIVITY, WRITE_SLOT_ATTR, WRITE_TRACK_ATTR } from "../shared/user-activity.js";
@@ -62,22 +62,6 @@ function fieldLabelOf(el: HTMLElement): string {
   const placeholder = "placeholder" in el ? (el as HTMLInputElement).placeholder : "";
 
   return squash(el.getAttribute("aria-label") || labelledBy || labels?.[0]?.textContent || placeholder || el.getAttribute("title") || el.getAttribute("name"), 40);
-}
-
-function looksLikeCard(value: string): boolean {
-  const digits = value.replace(/[\s-]/g, "");
-
-  if (!/^\d{13,19}$/.test(digits)) return false;
-  let sum = 0;
-
-  for (let i = 0; i < digits.length; i++) {
-    let digit = Number(digits[digits.length - 1 - i]);
-
-    if (i % 2 === 1) digit = digit * 2 > 9 ? digit * 2 - 9 : digit * 2;
-    sum += digit;
-  }
-
-  return sum % 10 === 0;
 }
 
 function readEditableRawValue(el: HTMLElement): string {

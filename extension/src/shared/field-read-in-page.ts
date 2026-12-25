@@ -98,3 +98,19 @@ export function readFieldInPage(this: unknown, target: string | null, max: numbe
     ...(slot ? { slot } : {}),
   };
 }
+
+export function looksLikeCard(value: string): boolean {
+  const digits = value.replace(/[\s-]/g, "");
+
+  if (!/^\d{13,19}$/.test(digits)) return false;
+  let sum = 0;
+
+  for (let i = 0; i < digits.length; i++) {
+    let digit = Number(digits[digits.length - 1 - i]);
+
+    if (i % 2 === 1) digit = digit * 2 > 9 ? digit * 2 - 9 : digit * 2;
+    sum += digit;
+  }
+
+  return sum % 10 === 0;
+}
