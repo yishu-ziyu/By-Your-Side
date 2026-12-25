@@ -1,6 +1,6 @@
-type ScrollAlignOptions = { block?: string; inline?: string };
+import { bringIntoView } from "../shared/aim.js";
 
-export function observedNodeRect(this: Node, contentOnly = false) {
+function observedNodeRect(this: Node, contentOnly: boolean, reveal: typeof bringIntoView) {
   if (!this.isConnected) throw new Error('节点已离开文档，请重新 snapshot');
   const el = this.nodeType === 3 ? this.parentElement : this as Element;
 
@@ -10,10 +10,7 @@ export function observedNodeRect(this: Node, contentOnly = false) {
     throw new Error('请定位具体内容元素，不能用整页作为标注目标');
   }
 
-  const scrollable = el as Element & {scrollIntoViewIfNeeded?: (options: ScrollAlignOptions) => void};
-
-  if (typeof scrollable.scrollIntoViewIfNeeded === 'function') scrollable.scrollIntoViewIfNeeded({block:'center',inline:'center'});
-  else el.scrollIntoView({block:'center',inline:'center'});
+  reveal(el);
   let r: DOMRect;
 
   if (this.nodeType === 3) {
@@ -39,6 +36,9 @@ export function observedNodeRect(this: Node, contentOnly = false) {
 
   return {x,y,width:r.width,height:r.height};
 }
+
+// WHY: 注入的函数没有模块作用域，初次定位和按下前复核需要用同一种滚动方式。
+export const OBSERVED_NODE_RECT_JS = `function(contentOnly) { return (${observedNodeRect}).call(this, contentOnly, ${bringIntoView}); }`;
 
 export function observedNodeRange(
   this: Node,

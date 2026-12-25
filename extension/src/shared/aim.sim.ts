@@ -14,6 +14,7 @@ function button({ disabled, ariaDisabled, hidden, coveredBy }: Shape): Element {
     closest: (selector: string) => selector.startsWith("button") ? { matches: () => !!disabled } : ariaDisabled ? {} : null,
   };
 
+  // SAFETY: The stub supplies only the element and document methods used by the aim checks below.
   return Object.assign(el, { ownerDocument: { defaultView: null, elementFromPoint: () => coveredBy ?? el } }) as unknown as Element;
 }
 
@@ -32,3 +33,19 @@ for (const [way, check] of Object.entries(ways)) test(`点之前的核对（${wa
   assert.throws(() => check(button({ hidden: true })), /不可见/);
   assert.throws(() => check(button({ coveredBy: { parentNode: null } })), /覆盖/);
 });
+
+for (const way of ["选择器，瞄准时", "编号，瞄准时"]) {
+  test(`平滑滚动的长页在瞄准时已能命中远处的按钮（${way}）`, () => {
+    const el = button({});
+    let y = 13_390;
+    Object.assign(el.ownerDocument, {
+      defaultView: { innerWidth: 894, innerHeight: 692 },
+      elementFromPoint: (_x: number, py: number) => py >= 0 && py < 692 ? el : null,
+    });
+    Object.assign(el, {
+      getBoundingClientRect: () => ({ x: 10, y, width: 20, height: 10 }),
+      scrollIntoView: ({ behavior }: ScrollIntoViewOptions) => { if (behavior === "instant") y = 341; },
+    });
+    assert.deepEqual(ways[way]!(el), { x: 10, y: 341, width: 20, height: 10 });
+  });
+}

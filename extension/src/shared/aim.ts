@@ -27,8 +27,13 @@ export function pageRect(el: Element): AimedRect {
 export function bringIntoView(el: Element): void {
   const chrome = el as Element & { scrollIntoViewIfNeeded?: (options?: Record<string, unknown>) => void };
 
-  if (chrome.scrollIntoViewIfNeeded) chrome.scrollIntoViewIfNeeded({ block: "center", inline: "center" });
-  else el.scrollIntoView({ block: "center", inline: "center" });
+  // WHY: 页面可把默认滚动变成动画。屏外按钮要在读取坐标前到位，否则复核时它可能还在几千像素外。
+  const view = el.ownerDocument.defaultView;
+  const { x, y, width, height } = el.getBoundingClientRect();
+  const outside = view && (x < 0 || y < 0 || x + width > view.innerWidth || y + height > view.innerHeight);
+
+  if (!outside && chrome.scrollIntoViewIfNeeded) chrome.scrollIntoViewIfNeeded({ block: "center", inline: "center" });
+  else el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
 }
 
 export function ownsPoint(el: Element, x: number, y: number): boolean | null {
