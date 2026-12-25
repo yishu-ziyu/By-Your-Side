@@ -285,6 +285,9 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
     const title = el.getAttribute("title");
 
     if (title && normalize(title)) return normalize(title);
+    const placeholder = el.getAttribute("placeholder");
+
+    if (placeholder && normalize(placeholder)) return normalize(placeholder);
 
     if (excludeControl && el instanceof HTMLSelectElement) return "";
 
@@ -475,15 +478,8 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
     return resolveAcrossDocuments((doc) => {
       const candidates = queryAllOpenShadow(doc, "*").filter((el) => implicitRole(el) === role);
 
-      const named = candidates.filter((el) => {
-        const an = accessibleName(el);
-
-        if (!an) return false;
-
-        if (substring) return lower(an).indexOf(lower(nameWanted)) >= 0;
-
-        return an === nameWanted;
-      });
+      // WHY: a label wrapped around its control reads "尺码 S M L" as plain text but "尺码" in the page snapshot, and saved steps may hold either.
+      const named = candidates.filter((el) => [accessibleName(el, true), accessibleName(el)].some((an) => !!an && (substring ? lower(an).indexOf(lower(nameWanted)) >= 0 : an === nameWanted)));
 
       const visible = named.filter(isVisible);
       const pool = visible.length ? visible : named;

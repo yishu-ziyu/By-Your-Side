@@ -23,7 +23,7 @@ import { assertNoPendingDialog } from "../page-events.js";
 import { readCurrentDocument, waitForInteractive } from "./page-readiness.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { overlayHostSelector } from "../../shared/overlay.js";
-import { ensureEffectScript } from "./page-call.js";
+import { ensureEffectScript, readOnBackendNode } from "./page-call.js";
 import { readPdfTab } from "./pdf-text.js";
 
 const URL_MOVED_DURING_READ = '读取期间页面地址已变化，请重新读取当前页面。';
@@ -348,6 +348,29 @@ async function readAxPage(tabId: number, decision = false, budget?: number) {
   return { nodes, secret, zeroSize, found, ...axTreeToText(nodes, budget, ranges, secret, zeroSize, items) };
 }
 
+const MAX_FRAMES = 3;
+const FRAME_TEXT_MAX = 6_000;
+const FRAMES_TIMEOUT_MS = 2_000;
+
+// WHY: what sits in an embedded frame of the same site showed as one empty line, so it had to be dug out with scripts. Lines there carry no @N, since a click by @N measures from the frame's own corner; the locators below already reach into such frames.
+async function readFrames(tabId: number, nodes: readonly AxNodeLite[]): Promise<string> {
+  const owners = nodes.flatMap(n => !n.ignored && n.role?.value === "Iframe" && n.backendDOMNodeId !== undefined ? [{ id: n.backendDOMNodeId, name: String(n.name?.value ?? "").slice(0, 60) }] : []).slice(0, MAX_FRAMES);
+  const parts = await Promise.all(owners.map(async ({ id, name }) => {
+    const open = await readOnBackendNode<boolean>(tabId, id, "function() { const box = this.getBoundingClientRect(); return !!this.contentDocument && box.width >= 40 && box.height >= 20; }");
+    const frameId = open ? (await sendCommand<{ node: { frameId?: string } }>(tabId, "DOM.describeNode", { backendNodeId: id })).node.frameId : undefined;
+
+    if (!frameId) return "";
+    const inside = (await sendCommand<{ nodes?: AxNodeLite[] }>(tabId, "Accessibility.getFullAXTree", { frameId })).nodes ?? [];
+    const context = () => isolatedReadContext(tabId, frameId);
+    const [secret, ranges] = await Promise.all([readSecretFields(tabId, inside, context), readInputRanges(tabId, inside, context)]);
+    const lines = axTreeToText(inside, FRAME_TEXT_MAX, ranges, secret).shown.map(line => "  ".repeat(line.depth) + line.body);
+
+    return lines.length > 1 ? `\n[Inside iframe${name ? ` ${JSON.stringify(name)}` : ""}, part of this page. No @N here: act on these by name, e.g. loc=role:button[name="…"], text=…, or loc=css:…]\n${lines.join("\n")}` : "";
+  }).map(part => part.catch(() => "")));
+
+  return parts.join("");
+}
+
 const MAX_CHANGED_ROOTS = 12;
 
 export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel: string; field?: true }>, opts: { scrub: (body: string) => string; current: () => boolean }): Promise<{ text: string; refs: number[] } | null> {
@@ -451,8 +474,9 @@ async function axSnapshot(tabId: number,decision=false): Promise<{ text: string;
   if(!decision){
     recordAxSnapshot(tabId, backendIds);
     indexLocated(backendIds);
+    const frames = await withTimeout(readFrames(tabId, nodes), FRAMES_TIMEOUT_MS, "读内嵌框超时").catch(() => "");
 
-    return {text,textEvidence,controls:[],truncated,controlsTruncated:false,dialogs:[],collectionComplete:true,collectionLimitReached:false};
+    return {text: text + frames,textEvidence,controls:[],truncated,controlsTruncated:false,dialogs:[],collectionComplete:true,collectionLimitReached:false};
   }
 
   const collected = collectDecisionControls(nodes);
