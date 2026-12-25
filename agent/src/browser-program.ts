@@ -1127,6 +1127,9 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
           value = { ...meta, image: "attached to program result", imageIndex: images.length };
         }
 
+        // WHY: a read hands back what the expression returned. Programs used it as such, and with a wrapper around it they clicked on "[object Object]".
+        if (canonical === "js") value = (value as { value?: unknown } | null)?.value;
+
         const json = JSON.stringify(value ?? null);
 
         if (json.length > MAX_STEP_RESULT_CHARS) throw new Error("Browser result too large; extract a smaller result");
@@ -1169,11 +1172,14 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     const bootstrap = vm.evalCode(`{
       const call=globalThis.__browserCall; delete globalThis.__browserCall;
       const consoleUsed=globalThis.__consoleUsed; delete globalThis.__consoleUsed;
+      const itself={get(){return this.valueOf();}}, unwrapped=read=>read&&typeof read==='object'&&!('value' in read)?Object.defineProperty(read,'value',itself):read;
+      for(const {prototype} of [String,Number,Boolean])Object.defineProperty(prototype,'value',itself);
       globalThis.console=Object.freeze(Object.fromEntries(["log","info","warn","error","debug"].map(name=>[name,()=>{consoleUsed();}])));
       globalThis.browser=Object.freeze(Object.fromEntries(${JSON.stringify(FACADE)}.map(name=>[name, async (params)=>{
         // 页面函数在这里序列化，避免模型把脚本嵌套成字符串时再次转义。
         if(name==='js' && params && typeof params.code==='function')params={...params,code:'('+params.code.toString()+')()'};
-        return JSON.parse(await call(name,JSON.stringify(params??{})));
+        const result=JSON.parse(await call(name,JSON.stringify(params??{})));
+        return name==='js'?unwrapped(result):result;
       }])));
     }`);
 

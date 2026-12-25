@@ -4,16 +4,18 @@ import { test } from "node:test";
 let secrets: unknown = [];
 let returned: unknown = "";
 let thrown: object | undefined;
+let ran: string[] = [];
 
 Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Chrome/158" }, configurable: true });
 (globalThis as unknown as { chrome: unknown }).chrome = {
   runtime: { id: "ext-test-id", getURL: (path: string) => path, onConnect: { addListener() {} }, onMessage: { addListener() {} } },
   debugger: {
     attach: async () => {}, detach: async () => {}, getTargets: async () => [], onEvent: { addListener() {} }, onDetach: { addListener() {} },
-    sendCommand: async (_: unknown, method: string, params: { returnByValue?: boolean }) => {
+    sendCommand: async (_: unknown, method: string, params: { returnByValue?: boolean; expression?: string }) => {
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
-      if (method === "Runtime.evaluate" && thrown && !params.returnByValue) return { result: {}, exceptionDetails: thrown };
+      if (method === "Runtime.evaluate" && !params.returnByValue) ran.push(params.expression!);
+      if (method === "Runtime.evaluate" && thrown && !params.returnByValue && ran.length < 2) return { result: {}, exceptionDetails: thrown };
       if (method === "Runtime.evaluate") return { result: params.returnByValue ? { value: secrets } : { type: typeof returned, value: returned } };
       return {};
     },
@@ -23,7 +25,7 @@ Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Chrome/158
 };
 
 const { evaluateJs } = await import("./evaluate.js");
-const result = async (value: unknown, hidden: unknown) => { returned = value; secrets = hidden; return (await evaluateJs({ code: "1", tabId: 1 })).value; };
+const result = async (value: unknown, hidden: unknown) => { returned = value; secrets = hidden; ran = []; return (await evaluateJs({ code: "1", tabId: 1 })).value; };
 
 test("a script's result never carries what sits in a password or code field", async () => {
   assert.equal(await result("<input value=\"hunter22\"> 李雷", ["hunter22"]), "<input value=\"<8 chars>\"> 李雷");
@@ -43,5 +45,12 @@ test("a script that fails says what went wrong and where, as page content and wi
     thrown = { lineNumber: 0, columnNumber: 0, exception: { description } };
     await assert.rejects(result("", ["my  secret"]), (error: Error) => !/secr/.test(error.message));
   }
+  thrown = undefined;
+});
+
+test("a script sent as a function body, with its own return, is run as one", async () => {
+  thrown = { lineNumber: 0, columnNumber: 0, exception: { description: "SyntaxError: Illegal return statement" } };
+  assert.equal(await result("内容", []), "内容");
+  assert.deepEqual(ran, ["1", "(() => {1\n})()"]);
   thrown = undefined;
 });

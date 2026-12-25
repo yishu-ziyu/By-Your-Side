@@ -204,3 +204,14 @@ test("waiting asks whether any match has appeared; acting still needs exactly on
   });
   assert.deepEqual(asked, [true, true, true, undefined]);
 });
+
+test("a page read hands the program the value itself; the older .value still reaches it", async () => {
+  const read = async (value: unknown, code: string) => (await runBrowserProgram({ code: `const r = await browser.js({ code: "x" }); ${code}`, call: async () => ({ value }) })).value;
+  assert.equal(await read("Choose Tuesday", 'return `[aria-label="${r}"]`;'), '[aria-label="Choose Tuesday"]');
+  assert.deepEqual(await read({ found: true }, "return [r.found, r.value.found, r];"), [true, true, { found: true }]);
+  assert.deepEqual(await read(["a", "b"], "return [r.map(x => x + 1), r.value.length];"), [["a1", "b1"], 2]);
+  assert.deepEqual(await read(3, "return [r + 1, r.value + 1];"), [4, 4]);
+  assert.deepEqual(await read("text", "return [r, r.value, r.value.length];"), ["text", "text", 4]);
+  assert.deepEqual(await read({ value: "page" }, "return r.value;"), "page");
+  assert.deepEqual([await read(undefined, "return r;"), await read(null, "return r;"), await read(false, "return r ? 1 : 2;")], [null, null, 2]);
+});
