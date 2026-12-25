@@ -37,6 +37,7 @@ export async function openConversationStore(log: (message: string) => void): Pro
   // WHY: after a failed read nothing is written, or an empty list would replace the conversations still stored.
   let usable = false;
   let summaries: ConversationSummary[] = [];
+  let busy = new Set<string>();
   let queue: readonly unknown[] = [];
   const readings = new Map<string, ReadingTranscript>();
   let queueWrite: Promise<void> = Promise.resolve();
@@ -45,6 +46,7 @@ export async function openConversationStore(log: (message: string) => void): Pro
     const [index, stored, queued] = await conversationsDb(false, store => Promise.all([readRequest<ConversationSummary[] | undefined>(store.get(INDEX_KEY)), readRequest<Record<string, ReadingTranscript> | undefined>(store.get(READINGS_KEY)), readRequest<unknown>(store.get(QUEUE_KEY))]));
     usable = true;
     summaries = validSummaries(index);
+    if (Array.isArray(index)) busy = new Set(index.filter(isConversationSummary).filter(item => item.state !== "idle").map(item => item.id));
     if (Array.isArray(queued)) queue = queued;
 
     for (const [id, transcript] of Object.entries(stored ?? {})) {
@@ -66,6 +68,7 @@ export async function openConversationStore(log: (message: string) => void): Pro
 
   return {
     load: () => summaries,
+    wasBusy: id => busy.has(id),
     save(next) {
       summaries = next;
       write(INDEX_KEY, next);

@@ -356,8 +356,9 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
       const core = activeCore();
       if (core) {
-        if (mainChanged) for (const conversation of core.conversations.list()) {
-          await core.conversations.handleMessage({ type: "set_model", conversationId: conversation.id, model: `${model.provider}/${model.id}` });
+        if (mainChanged) for (const conversation of core.conversations.catalog()) {
+          await core.conversations.handleMessage({ type: "set_model", conversationId: conversation.id, model: `${model.provider}/${model.id}` })
+            .catch((error: unknown) => log(`model not switched for a conversation: ${String(error)}`));
         }
       } else {
         const coreStarted = performance.now();

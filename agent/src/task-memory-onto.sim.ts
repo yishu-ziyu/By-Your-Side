@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
+import { idleSession, openAll } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
@@ -50,7 +50,7 @@ function createManagerHarness(initial: ConversationSummary[] = []) {
       return {
         session,
         rpc: { rejectAll: () => {} },
-        control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false, abortTeam: () => {} },
+        control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false, teamView: () => null, abortTeam: () => {} },
         onHandToUser: () => {},
         onWaitForCondition: () => {},
         handleMessage: () => {},
@@ -84,7 +84,7 @@ test("Track B-1a: 手动命名为「新会话」且 isUntitled:false 后首条�
     },
   ]);
   const manager = harness.makeManager();
-  await manager.ensureDefault();
+  await openAll(manager);
 
   await manager.handleMessage({
     type: "user_message",
@@ -109,7 +109,7 @@ test("Track B-1a: 手动命名为「新会话」且 isUntitled:false 后首条�
 test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，重启恢复仍保留", async () => {
   const harness = createManagerHarness();
   const manager = harness.makeManager();
-  await manager.ensureDefault();
+  await openAll(manager);
   await manager.handleMessage({ type: "conversation_create", requestId: "req-bg", title: "后台调研" });
   const bg = manager.list().find((item) => item.id !== "default");
   assert.ok(bg);
@@ -121,7 +121,7 @@ test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，�
   assert.equal(saved?.unread, true);
 
   const restarted = harness.makeManager();
-  await restarted.ensureDefault();
+  await openAll(restarted);
   const restoredBg = restarted.list().find((item) => item.id === bg.id);
   assert.equal(restoredBg?.unread, true);
 
@@ -134,7 +134,7 @@ test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，�
   assert.notEqual(harness.getSummaries().find((item) => item.id === bg.id)?.unread, true, "当前正在打开的会话完成任务不应误写 unread:true");
 
   const thirdBoot = harness.makeManager();
-  await thirdBoot.ensureDefault();
+  await openAll(thirdBoot);
   assert.equal(thirdBoot.list().find((item) => item.id === bg.id)?.unread, false);
 
   harness.emitFrom("default", { type: "status", state: "running" });
@@ -157,7 +157,7 @@ test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，�
 test("Track B-1c: conversation_create 显式命名「新会话」与 renameConversation 均置 isUntitled:false", async () => {
   const harness = createManagerHarness();
   const manager = harness.makeManager();
-  await manager.ensureDefault();
+  await openAll(manager);
   assert.equal(manager.list().find((item) => item.id === "default")?.isUntitled, true);
 
   await manager.handleMessage({ type: "conversation_create", requestId: "req-explicit", title: "新会话" });
@@ -184,7 +184,7 @@ test("Track B-2: user_message 立即登记 TaskRecord，TaskProgress 通过原�
 
   const harness = createManagerHarness();
   const manager = harness.makeManager();
-  await manager.ensureDefault();
+  await openAll(manager);
   await manager.handleMessage({ type: "user_message", conversationId: "default", text: "检查账单明细" });
   const runId = manager.getTaskProgress("default")?.runId ?? null;
   assert.ok(runId);
@@ -214,7 +214,7 @@ test("Track B-3a: TaskDispatcher 忙冲突写出 busyConflict:true，且语音�
 
   const harness = createManagerHarness();
   const manager = harness.makeManager();
-  await manager.ensureDefault();
+  await openAll(manager);
   await manager.dispatcher.dispatch(
     {
       expectedControlVersion: 0,

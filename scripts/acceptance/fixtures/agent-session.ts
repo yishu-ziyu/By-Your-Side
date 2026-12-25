@@ -1,5 +1,6 @@
 import type { Api, AssistantMessage, Model, Models } from "@earendil-works/pi-ai";
 import type { AgentLoop, ModelPort } from "../../../agent/src/agent-loop.js";
+import type { ConversationManager } from "../../../agent/src/conversation-manager.js";
 import type { ToolRpc } from "../../../agent/src/rpc.js";
 import type { SideCallHost } from "../../../agent/src/side-judgment.js";
 
@@ -74,7 +75,14 @@ export const idleSession = {
   persistAcceptedTask: () => {},
   flushPersistence: async () => {},
   waitForStop: async () => {},
+  availableModels: async () => [],
+  thinkingInfo: () => null,
 };
+
+export async function openAll(manager: ConversationManager): Promise<void> {
+  await manager.ensureDefault();
+  while (manager.catalog().length > manager.list().length) await new Promise(done => setTimeout(done, 1));
+}
 
 export function assistantReply(text: string): AssistantMessage {
   return {

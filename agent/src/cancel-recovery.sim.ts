@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
+import { idleSession, openAll } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { test } from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
 import type { TaskRecord } from "../../shared/task-record.js";
@@ -54,7 +54,7 @@ function createHarnessStorage() {
         const runtime = {
           session,
           rpc: {},
-          control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false },
+          control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => false, teamView: () => null },
           onHandToUser: () => {},
           onWaitForCondition: () => {},
           handleMessage: (msg: { type: string }) => {
@@ -122,7 +122,7 @@ test("非流式 interrupted 任务收到无 taskRequestId 的 abort 后重启不
 
   const firstEmitted: ServerMessage[] = [];
   const first = storage.makeManager(firstEmitted);
-  await first.manager.ensureDefault();
+  await openAll(first.manager);
   assert.equal(first.manager.getTaskProgress(id)?.state, "interrupted");
 
   await first.manager.handleMessage({ type: "abort", conversationId: id });
@@ -130,7 +130,7 @@ test("非流式 interrupted 任务收到无 taskRequestId 的 abort 后重启不
 
   const secondEmitted: ServerMessage[] = [];
   const second = storage.makeManager(secondEmitted);
-  await second.manager.ensureDefault();
+  await openAll(second.manager);
   const summary = second.manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);
   assert.equal(second.manager.getTaskProgress(id)?.state, "cancelled");
@@ -171,7 +171,7 @@ test("非流式 paused 任务收到带 taskRequestId 的 abort 后重启保持�
 
   const firstEmitted: ServerMessage[] = [];
   const first = storage.makeManager(firstEmitted, { paused: true });
-  await first.manager.ensureDefault();
+  await openAll(first.manager);
 
   const controlPromise = first.manager.controls.request(id, "req-abort-paused", "abort", "run-p1");
   await Promise.resolve();
@@ -186,7 +186,7 @@ test("非流式 paused 任务收到带 taskRequestId 的 abort 后重启保持�
 
   const secondEmitted: ServerMessage[] = [];
   const second = storage.makeManager(secondEmitted);
-  await second.manager.ensureDefault();
+  await openAll(second.manager);
   const summary = second.manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);
   assert.equal(second.manager.getTaskProgress(id)?.state, "cancelled");
@@ -210,13 +210,13 @@ test("后台还在等待停稳时，取消记录已可用于重启恢复", async
   const waitEntered = new Promise<void>(resolve => { entered = resolve; });
   const waitReleased = new Promise<void>(resolve => { release = resolve; });
   const { manager } = storage.makeManager([], { waitForStop: () => { entered(); return waitReleased; } });
-  await manager.ensureDefault();
+  await openAll(manager);
   const stopping = manager.handleMessage({ type: "abort", conversationId: id });
   try {
     await waitEntered;
     assert.equal((await storage.taskRecords.get("task-stop"))?.state, "cancelled", "等待旧运行停稳前先保存取消");
     const restarted = storage.makeManager([]).manager;
-    await restarted.ensureDefault();
+    await openAll(restarted);
     assert.equal(restarted.getTaskProgress(id)?.state, "cancelled");
   } finally {
     release();
@@ -254,7 +254,7 @@ test("崩溃窗口恢复：taskRecords 已记 cancelled 但会话快照停留在
 
   const emitted: ServerMessage[] = [];
   const { manager } = storage.makeManager(emitted);
-  await manager.ensureDefault();
+  await openAll(manager);
 
   const summary = manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);

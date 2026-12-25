@@ -362,7 +362,7 @@ export class ConversationManager {
   private readonly drainingFollowUps=new Set<string>();
   private readonly messagePumps=new Map<string,(message:ServerMessage)=>void>();
   private clearGeneration = 0;
-  voiceTargets(){return [...this.list().map(c=>({id:c.id,title:c.title,runId:this.getTaskProgress(c.id)?.runId??null,controlVersion:this.controlVersions.get(c.id)??0})),...this.taskQueue.list().filter(j=>['queued','suspended'].includes(j.state)&&!this.entries.has(j.request.conversationId)).map(j=>({id:j.request.conversationId,title:j.title,runId:null,controlVersion:0}))];}
+  voiceTargets(){return [...this.catalog().map(c=>({id:c.id,title:c.title,runId:this.getTaskProgress(c.id)?.runId??null,controlVersion:this.controlVersions.get(c.id)??0})),...this.taskQueue.list().filter(j=>['queued','suspended'].includes(j.state)&&!this.entries.has(j.request.conversationId)).map(j=>({id:j.request.conversationId,title:j.title,runId:null,controlVersion:0}))];}
   isVoiceTask(origin:string,target:string){const job=this.taskQueue.get(target);
 
 return !!job&&job.request.originConversationId===origin&&job.receipt.runId===this.getTaskProgress(target)?.runId;}
@@ -421,16 +421,43 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
     const summaries = this.store?.load() ?? [];
     for (const summary of summaries) if (!this.entries.has(summary.id)) this.unopened.set(summary.id, summary);
 
-    for (let at = 0; at < summaries.length; at += 4) {
-      await Promise.all(summaries.slice(at, at + 4).map(summary => this.reopen(summary).catch((error: unknown) => {
-        console.error("[conversation] could not open a saved conversation", error);
-      })));
-      if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
-    }
-
+    const unfinished = summaries.filter(summary => summary.id !== DEFAULT_CONVERSATION_ID && (summary.checkpoint || this.store?.wasBusy?.(summary.id)));
+    await Promise.all(unfinished.map(summary => this.reopenQuietly(summary)));
+    if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
     const own = this.unopened.get(DEFAULT_CONVERSATION_ID);
+    const entry = await (own ? this.reopen(own) : this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true));
+    void this.openRest(generation);
 
-    return own ? this.reopen(own) : this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
+    return entry;
+  }
+
+  private async reopenQuietly(summary: ConversationSummary): Promise<void> {
+    await this.reopen(summary).catch((error: unknown) => console.error("[conversation] could not open a saved conversation", error));
+  }
+
+  private openingRest = false;
+
+  // WHY: opening every saved conversation before saying ready made start-up grow with the number of conversations; the rest open one by one afterwards, and at once when a message is for them.
+  private async openRest(generation: number): Promise<void> {
+    if (this.openingRest) return;
+    this.openingRest = true;
+    try {
+      for (const summary of [...this.unopened.values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
+        await new Promise(done => setTimeout(done, 0));
+        if (this.isInvalidCreation(generation)) return;
+        await this.openSaved(summary.id);
+      }
+    } finally { this.openingRest = false; }
+  }
+
+  private async openSaved(id: string | undefined): Promise<void> {
+    const summary = id === undefined ? undefined : this.unopened.get(id);
+    if (!summary) return;
+    await this.reopenQuietly(summary);
+    const entry = this.entries.get(summary.id);
+    if (!entry || !this.connected) return;
+    if (entry.summary.checkpoint === "unavailable") this.emitTaskView(entry.summary.id, true);
+    else this.replayEntry(entry, this.emit);
   }
 
   private async reopen(summary: ConversationSummary): Promise<ConversationEntry> {
@@ -2041,7 +2068,7 @@ return receipt;
     return generation !== this.clearGeneration || this.lifecycle === "disposed";
   }
 
-  private create(id: string, title: string, restored?: ConversationSummary, initialUntitled?: boolean): Promise<ConversationEntry> {
+  private create(id: string, title: string, restored = this.unopened.get(id), initialUntitled?: boolean): Promise<ConversationEntry> {
     const existing = this.entries.get(id);
 
     if (existing) return Promise.resolve(existing);
@@ -2300,6 +2327,7 @@ return receipt;
     }
 
     if (this.editingHistory && message.type !== "conversation_list") throw new Error("正在更新聊天记录，请稍后重试。");
+    if (this.unopened.size && message.type !== "conversation_list") await this.openSaved(message.type === "task_action" ? message.request.conversationId : (message as { conversationId?: string }).conversationId);
     if (await this.handleReadingOrNudgeMessage(message)) return;
     if (await this.handleConversationLifecycleMessage(message)) return;
 
@@ -3184,28 +3212,30 @@ return;
   replayState(emit: (message: ServerMessage) => void): void {
     for(const job of this.taskQueue.list())if(job.request.originConversationId)emit({type:'agent_event',conversationId:job.request.originConversationId,event:{kind:'notice',message:job.receipt.message,receipt:job.receipt}});
 
-    for (const { summary, runtime } of this.entries.values()) {
-      if (summary.checkpoint === 'unavailable') {
-        emit({type:'agent_event',conversationId:summary.id,event:{kind:'error',message:TASK_CHECKPOINT_UNAVAILABLE}});
-        this.emitTaskView(summary.id, true);
-        continue;
-      }
+    for (const entry of this.entries.values()) this.replayEntry(entry, emit);
+  }
 
-      for(const result of this.voicePlans.list(summary.id))if(result.plan)emit({type:'agent_event',conversationId:summary.id,event:{kind:'notice',message:'语音计划',plan:result.plan}});
-
-      for (const receipt of this.dispatcher.store.list(summary.id)) emit({type:'agent_event',conversationId:summary.id,event:{kind:'notice',message:receipt.message,receipt}});
-      emit({ type: "status", conversationId: summary.id, epochs:this.epochs(runtime),state: runtime.session.isHeld() ? "user" : runtime.session.isStreaming() ? "running" : "idle" });
+  private replayEntry({ summary, runtime }: ConversationEntry, emit: (message: ServerMessage) => void): void {
+    if (summary.checkpoint === 'unavailable') {
+      emit({type:'agent_event',conversationId:summary.id,event:{kind:'error',message:TASK_CHECKPOINT_UNAVAILABLE}});
       this.emitTaskView(summary.id, true);
-      void runtime.session.availableModels().then((models) => {
-        emit({ type: "model_info", conversationId: summary.id, model: runtime.session.modelName(), models });
-        const thinking = runtime.session.thinkingInfo();
-        if (thinking) emit({type:'agent_event',conversationId:summary.id,event:{kind:'thinking_level',...thinking}});
-      });
-
-      const team = runtime.control.teamView();
-
-      if (team) emit({ type: "team_status", conversationId: summary.id, team });
+      return;
     }
+
+    for(const result of this.voicePlans.list(summary.id))if(result.plan)emit({type:'agent_event',conversationId:summary.id,event:{kind:'notice',message:'语音计划',plan:result.plan}});
+
+    for (const receipt of this.dispatcher.store.list(summary.id)) emit({type:'agent_event',conversationId:summary.id,event:{kind:'notice',message:receipt.message,receipt}});
+    emit({ type: "status", conversationId: summary.id, epochs:this.epochs(runtime),state: runtime.session.isHeld() ? "user" : runtime.session.isStreaming() ? "running" : "idle" });
+    this.emitTaskView(summary.id, true);
+    void runtime.session.availableModels().then((models) => {
+      emit({ type: "model_info", conversationId: summary.id, model: runtime.session.modelName(), models });
+      const thinking = runtime.session.thinkingInfo();
+      if (thinking) emit({type:'agent_event',conversationId:summary.id,event:{kind:'thinking_level',...thinking}});
+    });
+
+    const team = runtime.control.teamView();
+
+    if (team) emit({ type: "team_status", conversationId: summary.id, team });
   }
 
   disconnect(): void {

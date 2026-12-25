@@ -18,14 +18,14 @@ function runtime() {
   };
 }
 
-function start(ids: string[], opens: (id: string) => boolean) {
+function start(ids: string[], opens: (id: string) => boolean | Promise<boolean>, busy: string[] = []) {
   const emitted: ServerMessage[] = [];
   let index = ids.map(saved);
   const lengths: number[] = [];
   const manager = new ConversationManager(
-    async id => { if (!opens(id)) throw new Error("读不出来"); return runtime() as never; },
+    async id => { if (!await opens(id)) throw new Error("读不出来"); return runtime() as never; },
     message => emitted.push(message),
-    { load: () => index, save(next) { index = next; lengths.push(next.length); }, saveReading() {} },
+    { load: () => index, wasBusy: id => busy.includes(id), save(next) { index = next; lengths.push(next.length); }, saveReading() {} },
   );
 
   return { manager, emitted, lengths, ids: () => index.map(item => item.id).sort() };
@@ -66,9 +66,27 @@ test("清空全部会话时，打不开的那个也一起清掉", async () => {
 test("读任务记录失败一次后，再试能打开", async () => {
   const app = start(["default"], () => true);
   const real = app.manager.taskRecords.findExecution.bind(app.manager.taskRecords);
-  let failures = 2;
+  let failures = 1;
   app.manager.taskRecords.findExecution = async (...args) => { if (failures-- > 0) throw new Error("读取失败"); return real(...args); };
   await assert.rejects(app.manager.ensureDefault(), /读取失败/);
   assert.equal((await app.manager.ensureDefault()).summary.id, "default");
+  app.manager.dispose();
+});
+
+test("启动只等上次没做完的会话；其余的随后打开，点到哪个就先开哪个", async () => {
+  const opened: string[] = [];
+  let release = () => {};
+  const slow = new Promise<void>(done => { release = done; });
+  const app = start(all, async id => { opened.push(id); if (id === "c1" || id === "c2") await slow; return true; }, ["c7"]);
+  await app.manager.ensureDefault();
+  assert.deepEqual(app.manager.list().map(item => item.id).sort(), ["c7", "default"]);
+  assert.equal(app.manager.catalog().length, all.length);
+  await app.manager.handleMessage({ type: "set_model", conversationId: "c5", model: "demo/model" });
+  assert.ok(app.manager.get("c5"));
+  assert.ok(app.emitted.some(message => message.type === "status" && message.conversationId === "c5"), "晚打开的会话也要把自己的状态告诉侧栏");
+  release();
+  while (app.manager.list().length < all.length) await new Promise(done => setTimeout(done, 1));
+  assert.deepEqual([...opened].sort(), [...all].sort(), "每个会话只打开一次");
+  assert.deepEqual(app.ids(), [...all].sort());
   app.manager.dispose();
 });
