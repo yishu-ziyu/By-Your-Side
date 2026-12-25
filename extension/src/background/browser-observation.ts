@@ -3,6 +3,7 @@ import { addAxRefs } from './axstate.js';
 import { propValue, withEditors, type AxNodeLite } from './axtree.js';
 import { sendCommand } from './debugger.js';
 import { readCurrentDocument } from './exec/page-readiness.js';
+import { recordLocatedNodes } from './located-names.js';
 import { withObservedDocumentIdentity } from './observation-document.js';
 import { locateVoiceGridLink, voiceGridControl, type VoiceGridCell, type VoiceGridLink } from './voice-grid.js';
 
@@ -229,12 +230,15 @@ const comparedKeys = ['ref', 'role', 'name', 'value', 'disabled', 'checked', 'se
 interface Seen { observation: BrowserObservation; documentId: string; observedAt: number; controls: BrowserControl[]; dialogs: string[]; link: VoiceGridLink }
 
 const seenByTab = new Map<string, Seen>();
+const latestLook = new Map<string, object>();
 const MAX_SEEN = 256;
 const SEEN_MAX_AGE_MS = 15_000;
 
 export async function observeVoiceGrid(tabId: number, member: string, cell: VoiceGridCell): Promise<BrowserObservation | undefined> {
   const key = `${member}:${tabId}`;
-  // WHY: looking again replaces the earlier look even when nothing is found, so a late click cannot use the old one.
+  // WHY: looking again replaces the earlier look even when nothing is found or the two overlap, so a late click cannot use the old one.
+  const look = {};
+  latestLook.set(key, look);
   seenByTab.delete(key);
   const { value: nodes, documentId } = await withObservedDocumentIdentity(tabId, member, () => readDecisionTree(tabId));
   const { url } = await chrome.tabs.get(tabId);
@@ -242,8 +246,13 @@ export async function observeVoiceGrid(tabId: number, member: string, cell: Voic
   const controls = decisionControls(nodes);
   const control = link && voiceGridControl(controls, link);
 
+  if (latestLook.get(key) !== look) return undefined;
+  latestLook.delete(key);
+  const refs = new Set(controls.map(c => Number(c.ref.slice(1))));
+  addAxRefs(tabId, [...refs]);
+  recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && refs.has(n.backendDOMNodeId)));
+
   if (!documentId || !url || !control) return undefined;
-  addAxRefs(tabId, [Number(control.ref.slice(1))]);
   const observation: BrowserObservation = { id: crypto.randomUUID(), tabId, url, controls: [control], voiceGrid: { row: cell.row, column: cell.column, target: control.ref } };
   if (seenByTab.size >= MAX_SEEN && !seenByTab.has(key)) seenByTab.delete(seenByTab.keys().next().value!);
   seenByTab.set(key, { observation, documentId, observedAt: Date.now(), controls, dialogs: decisionDialogs(nodes), link });

@@ -131,6 +131,11 @@ test('又看了一次却没找到：前一次的凭证作废；旁边没发出�
   found = place;
   await assert.rejects(click(seen.id, '@125'), /DECISION_STALE/);
 
+  const early = snapshot({ tabId: 1, voiceGrid: { row: 2, column: 3 } }, 'lead');
+  const late = await observe();
+  assert.equal((await early).observation, undefined, '两次重叠时只认后一次');
+  await click(late.id, '@125');
+
   draft = '写到一半';
   await click((await observe()).id, '@125');
   const again = await observe();
