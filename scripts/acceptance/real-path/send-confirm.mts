@@ -221,7 +221,7 @@ try {
   await clickNo(boxE.id);
   await answered("E 完成。");
   const toolE = toolsSince(from);
-  check("e 并行程序在等待确认期间去点「发送」：被拒绝，服务器 0 条", stillE && sentDuringE === 0 && sent() === sentBeforeE && toolE.some(t => t.includes("已经有一个「发送」在等用户确认")) && toolE.some(t => t.includes("用户拒绝发送")), { stillE, sentDuringE, tool: toolE });
+  check("e 同一次回复里还有一个去点「发送」的程序：用户拒绝后它也被拦，服务器 0 条", stillE && sentDuringE === 0 && sent() === sentBeforeE && toolE.length === 2 && toolE.every(t => /拒绝发送/.test(t)), { stillE, sentDuringE, tool: toolE });
 
   const savedBefore = saved();
   const requestsBefore = model.requests.length;
@@ -322,15 +322,19 @@ try {
   const boxN = await confirmShown();
   await sleep(2000);
   const stillN = await confirmBox();
-  if (stillN) { await clickYes(stillN.id); await until(async () => sent() > sentBeforeN, 10_000, "并行点击后确认，服务器收到发送"); }
+  if (stillN) { await clickYes(stillN.id); await until(async () => sent() > sentBeforeN, 10_000, "第一次确认后，服务器收到发送"); }
+  const againN = await until(async () => { const box = await confirmBox(); return box && box.id !== boxN.id ? box : undefined; }, 15_000, "第二次发送重新问用户");
+  await sleep(1500);
+  const sentBeforeSecond = sent() - sentBeforeN;
+  await clickNo(againN.id);
   await answered("N 完成。").catch(() => {});
   await sleep(1000);
   const toolN = toolsSince(from);
-  const busyN = toolN.filter(t => t.includes("已经有一个「发送」在等用户确认")).length;
+  const declinedN = toolN.filter(t => t.includes("用户拒绝发送")).length;
   const sentN = toolN.filter(t => t.includes("The user confirmed sending")).length;
-  check("n 并行点两次「发送」：一个确认卡，第二次马上被拒，确认后恰好 1 条，第一次回已发送", stillN?.id === boxN.id && busyN === 1 && sentN === 1 && toolN.length === 2 && sent() - sentBeforeN === 1, { sameBox: stillN?.id === boxN.id, busyN, sentN, sentDelta: sent() - sentBeforeN, tool: toolN });
+  check("n 一次回复里点两次「发送」：每次都要单独同意，只同意第一次就恰好 1 条", stillN?.id === boxN.id && sentBeforeSecond === 1 && declinedN === 1 && sentN === 1 && toolN.length === 2 && sent() - sentBeforeN === 1, { sameBox: stillN?.id === boxN.id, sentBeforeSecond, declinedN, sentN, sentDelta: sent() - sentBeforeN, tool: toolN });
   const runN = await lastRun();
-  check("n 侧栏：第二次写「没发：前一个确认还在等你」，不标失败", runN?.steps.filter(step => step.text.includes("没发：前一个确认还在等你")).length === 1 && runN.steps.every(step => !step.error), { run: runN });
+  check("n 侧栏：第二次写「你选择不发送」，不标失败", runN?.steps.filter(step => step.text.includes("你选择不发送")).length === 1 && runN.steps.every(step => !step.error), { run: runN });
 
   const o = await confirmThenDecline("o", "O 完成。");
   check("o 按钮没有对应的输入栏：确认卡有网站和按钮名，没有内容行", !!o.pageText?.includes("等你在侧栏确认") && !!o.box?.includes(`127.0.0.1:${siteAddress(site).port}`) && !!o.box?.includes("发送") && !o.box.includes("「周五") && !o.box.includes("备忘"), o);
