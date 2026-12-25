@@ -27,6 +27,64 @@ const NAMED_ENTITIES: Record<string, string> = {
 
 const IGNORED_TAGS = ["script", "style", "noscript", "svg", "template", "nav", "header", "footer", "title"] as const;
 
+export function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+export function cleanSingleLine(value: unknown): string {
+  return asString(value).replace(/\s+/g, " ").trim();
+}
+
+function findTagClose(html: string, start: number): number {
+  let quote = "";
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findElement(html: string, openPattern: RegExp): { start: number; contentStart: number; contentEnd: number; end: number } | null {
+  const match = openPattern.exec(html);
+  if (!match) return null;
+  const start = match.index, contentStart = start + match[0].length;
+  if (match[0].endsWith("/>")) return { start, contentStart, contentEnd: contentStart, end: contentStart };
+
+  const tagRe = new RegExp(`<!--|</?${match[1]}\\b`, "gi");
+  tagRe.lastIndex = contentStart;
+  let depth = 1;
+
+  for (let token = tagRe.exec(html); token; token = tagRe.exec(html)) {
+    const comment = token[0] === "<!--", closing = token[0].startsWith("</");
+    const close = comment ? html.indexOf("-->", token.index + 4) + 2 : findTagClose(html, token.index + token[0].length);
+    if (closing && --depth === 0) return { start, contentStart, contentEnd: token.index, end: close === -1 ? html.length : close + 1 };
+    if (close === (comment ? 1 : -1)) return null;
+    if (!comment && !closing && html[close - 1] !== "/") depth += 1;
+    tagRe.lastIndex = close + 1;
+  }
+  return null;
+}
+
+export function extractBalancedElement(html: string, openPattern: RegExp): string | null {
+  const found = findElement(html, openPattern);
+  return found && html.slice(found.contentStart, found.contentEnd);
+}
+
+export function removeElements(html: string, openPattern: RegExp): string {
+  for (let pass = 0; pass < 20; pass++) {
+    const found = findElement(html, openPattern);
+    if (!found) break;
+    html = `${html.slice(0, found.start)} ${html.slice(found.end)}`;
+  }
+  return html;
+}
+
 export function decodeHtmlEntities(input: string): string {
   return input.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (full, hex?: string, dec?: string, name?: string) => {
     if (hex) {
@@ -71,7 +129,7 @@ function cleanInlineHtml(fragment: string): string {
     .trim();
 }
 
-function formatMarkdownTable(rows: string[][]): string {
+export function formatMarkdownTable(rows: string[][]): string {
   const nonEmpty = rows.filter(row => row.some(cell => cell.trim().length > 0));
   if (!nonEmpty.length) return "";
   const colCount = Math.max(...nonEmpty.map(r => r.length));

@@ -1,4 +1,5 @@
-import { htmlToCleanText } from "./text-utils.js";
+import { isRecord } from "../record.js";
+import { asString, formatMarkdownTable, htmlToCleanText } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 const MAX_NOTION_CHUNKS = 5;
@@ -24,14 +25,6 @@ interface NotionBlock {
   properties?: Record<string, unknown>;
   format?: Record<string, unknown>;
   content?: string[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 function formatUuid(hex32: string): string {
@@ -127,13 +120,10 @@ function renderNotionTable(block: NotionBlock, blockMap: Map<string, NotionBlock
     const props = rowBlock.properties ?? {};
     if (!cols.length) cols = Object.keys(props);
     if (!cols.length) continue;
-    rows.push(cols.map(col => renderNotionRichText(props[col]).replace(/\r\n?|\n/g, " ").replace(/\|/g, "\\|").trim()));
+    rows.push(cols.map(col => renderNotionRichText(props[col])));
   }
 
-  if (!rows.length || !cols.length) return "";
-  const formatRow = (cells: string[]) => `| ${cells.join(" | ")} |`;
-  const sep = `| ${cols.map(() => "---").join(" | ")} |`;
-  return [formatRow(rows[0]!), sep, ...rows.slice(1).map(formatRow)].join("\n");
+  return formatMarkdownTable(rows);
 }
 
 function renderNotionChildren(

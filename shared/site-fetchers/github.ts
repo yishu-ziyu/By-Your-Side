@@ -1,3 +1,5 @@
+import { isRecord } from "../record.js";
+import { asString } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResponse, SiteFetchResult, SiteFetcher } from "./types.js";
 
 type ParsedGitHubRoute =
@@ -18,14 +20,6 @@ interface GitHubConversation {
   author?: string;
   body?: string;
   comments: GitHubComment[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
 function parseGitHubRoute(url: URL): ParsedGitHubRoute | null {

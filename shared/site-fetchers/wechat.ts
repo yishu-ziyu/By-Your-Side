@@ -1,4 +1,5 @@
-import { decodeHtmlEntities, htmlToCleanText } from "./text-utils.js";
+import { isRecord } from "../record.js";
+import { cleanSingleLine, decodeHtmlEntities, extractBalancedElement, htmlToCleanText, removeElements } from "./text-utils.js";
 import type { SiteFetchContext, SiteFetchResult, SiteFetcher } from "./types.js";
 
 interface WeChatArticleData {
@@ -13,13 +14,7 @@ const TRAILING_CUT_LINE = /^(?:喜欢此内容的人还喜欢|微信扫一扫|�
 
 const STANDALONE_CHROME_LINE = /^(?:预览时标签不可点|关注该公众号|使用小程序|使用完整服务|已无更多赞赏|赞赏|阅读原文|写留言|收录于合集.*|上一篇[：:\s].*|下一篇[：:\s].*|分享|收藏|在看|点赞|喜欢作者)$/;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function cleanSingleLine(raw: unknown): string {
-  return typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
-}
+const NOISE_BLOCK = /<([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*(?:\bclass=["'][^"']*\b(?:qr_code_pc|reward_area|reward_qrcode_area|rich_media_tool|js_related_articles|related_article|wx_follow_context)\b[^"']*["']|\bid=["'](?:js_pc_qr_code|js_reward_area|js_toobar3|js_tags)["'])[^>]*>/i;
 
 function isWeChatArticleUrl(url: URL): boolean {
   if (url.hostname.toLowerCase() !== "mp.weixin.qq.com") return false;
@@ -27,56 +22,11 @@ function isWeChatArticleUrl(url: URL): boolean {
   return url.pathname === "/s" && url.search.length > 1;
 }
 
-function findTagClose(html: string, start: number): number {
-  let quote = "";
-  for (let i = start; i < html.length; i++) {
-    const ch = html[i]!;
-    if (quote) {
-      if (ch === quote) quote = "";
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === ">") {
-      return i;
-    }
-  }
-  return -1;
-}
-
 export function extractElementInnerHtmlById(html: string, id: string): string | null {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const openRe = new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*\\bid=(?:"${escaped}"|'${escaped}')[^>]*>`, "i");
-  const match = openRe.exec(html);
-  if (!match || match.index === undefined) return null;
 
-  const tagName = match[1]!.toLowerCase();
-  const contentStart = match.index + match[0].length;
-  if (match[0].endsWith("/>")) return "";
-
-  const tagRe = new RegExp(`<!--|[<]\\/?${tagName}\\b`, "gi");
-  tagRe.lastIndex = contentStart;
-  let depth = 1;
-  let token = tagRe.exec(html);
-
-  while (token) {
-    if (token[0] === "<!--") {
-      const commentEnd = html.indexOf("-->", token.index + 4);
-      if (commentEnd === -1) break;
-      tagRe.lastIndex = commentEnd + 3;
-    } else if (token[0].startsWith("</")) {
-      depth -= 1;
-      if (depth === 0) return html.slice(contentStart, token.index);
-      const closePos = findTagClose(html, token.index + token[0].length);
-      if (closePos === -1) break;
-      tagRe.lastIndex = closePos + 1;
-    } else {
-      const closePos = findTagClose(html, token.index + token[0].length);
-      if (closePos === -1) break;
-      if (html[closePos - 1] !== "/") depth += 1;
-      tagRe.lastIndex = closePos + 1;
-    }
-    token = tagRe.exec(html);
-  }
-  return null;
+  return extractBalancedElement(html, openRe);
 }
 
 export function stripWeChatFooters(text: string): string {
@@ -137,53 +87,11 @@ function parseFromProbe(probed: unknown): WeChatArticleData | null {
   };
 }
 
-function stripNoiseHtmlBlocks(html: string): string {
-  let out = html;
-  const openRe = /<([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*(?:\bclass=["'][^"']*\b(?:qr_code_pc|reward_area|reward_qrcode_area|rich_media_tool|js_related_articles|related_article|wx_follow_context)\b[^"']*["']|\bid=["'](?:js_pc_qr_code|js_reward_area|js_toobar3|js_tags)["'])[^>]*>/i;
-  for (let pass = 0; pass < 16; pass++) {
-    const match = openRe.exec(out);
-    if (!match || match.index === undefined) break;
-    const tagName = match[1]!.toLowerCase();
-    const contentStart = match.index + match[0].length;
-    if (match[0].endsWith("/>")) {
-      out = `${out.slice(0, match.index)} ${out.slice(contentStart)}`;
-      continue;
-    }
-    const tagRe = new RegExp(`<!--|[<]\\/?${tagName}\\b`, "gi");
-    tagRe.lastIndex = contentStart;
-    let depth = 1;
-    let endIdx = -1;
-    let token = tagRe.exec(out);
-    while (token) {
-      if (token[0] === "<!--") {
-        const commentEnd = out.indexOf("-->", token.index + 4);
-        if (commentEnd === -1) break;
-        tagRe.lastIndex = commentEnd + 3;
-      } else if (token[0].startsWith("</")) {
-        const closePos = findTagClose(out, token.index + token[0].length);
-        if (closePos === -1) break;
-        depth -= 1;
-        if (depth === 0) { endIdx = closePos + 1; break; }
-        tagRe.lastIndex = closePos + 1;
-      } else {
-        const closePos = findTagClose(out, token.index + token[0].length);
-        if (closePos === -1) break;
-        if (out[closePos - 1] !== "/") depth += 1;
-        tagRe.lastIndex = closePos + 1;
-      }
-      token = tagRe.exec(out);
-    }
-    if (endIdx === -1) break;
-    out = `${out.slice(0, match.index)} ${out.slice(endIdx)}`;
-  }
-  return out;
-}
-
 function parseFromHtml(html: string, truncated: boolean): WeChatArticleData | null {
   const contentHtml = extractElementInnerHtmlById(html, "js_content");
   if (!contentHtml) return null;
 
-  const body = stripWeChatFooters(htmlToCleanText(stripNoiseHtmlBlocks(contentHtml)));
+  const body = stripWeChatFooters(htmlToCleanText(removeElements(contentHtml, NOISE_BLOCK)));
   if (!body) return null;
 
   const titleInner = extractElementInnerHtmlById(html, "activity-name");

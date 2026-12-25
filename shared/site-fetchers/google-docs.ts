@@ -61,80 +61,23 @@ function extractDocTitle(html: string): string | undefined {
 
 const GOOGLE_EXPORT_HOSTS = [".googleusercontent.com"] as const;
 
-async function fetchDocument(ctx: SiteFetchContext, base: string): Promise<SiteFetchResult | null> {
-  const mobile = await ctx.fetchSameSession({ url: `${base}/mobilebasic`, method: "GET" });
-  if (mobile?.ok && !isGoogleAuthResponse(mobile)) {
-    const text = htmlToCleanText(mobile.text);
-    if (text) {
-      return {
-        text,
-        title: extractDocTitle(mobile.text) ?? ctx.title,
-        fetcherId: "google-docs",
-        ...(mobile.truncated ? { partial: true } : {}),
-      };
-    }
-  }
+async function fromHtml(ctx: SiteFetchContext, url: string): Promise<SiteFetchResult | null> {
+  const page = await ctx.fetchSameSession({ url, method: "GET" });
+  const text = page?.ok && !isGoogleAuthResponse(page) ? htmlToCleanText(page.text) : "";
 
-  const plain = await ctx.fetchSameSession({ url: `${base}/export?format=txt`, method: "GET", allowHosts: GOOGLE_EXPORT_HOSTS });
-  if (plain?.ok && !isGoogleAuthResponse(plain) && !looksLikeHtml(plain)) {
-    const text = plain.text.replace(/^\uFEFF/, "").trim();
-    if (text) return { text, title: ctx.title, fetcherId: "google-docs", ...(plain.truncated ? { partial: true } : {}) };
-  }
-  return null;
+  return page && text ? { text, title: extractDocTitle(page.text) ?? ctx.title, fetcherId: "google-docs", ...(page.truncated ? { partial: true } : {}) } : null;
 }
 
-async function fetchSpreadsheet(ctx: SiteFetchContext, base: string): Promise<SiteFetchResult | null> {
-  const gid = extractSheetGid(ctx.url);
-  const csvUrl = `${base}/export?format=csv${gid ? `&gid=${encodeURIComponent(gid)}` : ""}`;
-  const csv = await ctx.fetchSameSession({ url: csvUrl, method: "GET", allowHosts: GOOGLE_EXPORT_HOSTS });
-  if (csv?.ok && !isGoogleAuthResponse(csv) && !looksLikeHtml(csv)) {
-    const table = csvToMarkdownTableWithMeta(csv.text);
-    if (table.text) {
-      return {
-        text: table.text,
-        title: ctx.title,
-        fetcherId: "google-docs",
-        ...(csv.truncated || table.truncated ? { partial: true } : {}),
-      };
-    }
-  }
+async function fromExport(ctx: SiteFetchContext, url: string, read: (raw: string) => { text: string; truncated?: boolean }): Promise<SiteFetchResult | null> {
+  const file = await ctx.fetchSameSession({ url, method: "GET", allowHosts: GOOGLE_EXPORT_HOSTS });
 
-  const htmlView = await ctx.fetchSameSession({ url: `${base}/htmlview`, method: "GET" });
-  if (htmlView?.ok && !isGoogleAuthResponse(htmlView)) {
-    const text = htmlToCleanText(htmlView.text);
-    if (text) {
-      return {
-        text,
-        title: extractDocTitle(htmlView.text) ?? ctx.title,
-        fetcherId: "google-docs",
-        ...(htmlView.truncated ? { partial: true } : {}),
-      };
-    }
-  }
-  return null;
+  if (!file?.ok || isGoogleAuthResponse(file) || looksLikeHtml(file)) return null;
+  const { text, truncated } = read(file.text);
+
+  return text ? { text, title: ctx.title, fetcherId: "google-docs", ...(file.truncated || truncated ? { partial: true } : {}) } : null;
 }
 
-async function fetchPresentation(ctx: SiteFetchContext, base: string): Promise<SiteFetchResult | null> {
-  const htmlPresent = await ctx.fetchSameSession({ url: `${base}/htmlpresent`, method: "GET" });
-  if (htmlPresent?.ok && !isGoogleAuthResponse(htmlPresent)) {
-    const text = htmlToCleanText(htmlPresent.text);
-    if (text) {
-      return {
-        text,
-        title: extractDocTitle(htmlPresent.text) ?? ctx.title,
-        fetcherId: "google-docs",
-        ...(htmlPresent.truncated ? { partial: true } : {}),
-      };
-    }
-  }
-
-  const plain = await ctx.fetchSameSession({ url: `${base}/export/txt`, method: "GET", allowHosts: GOOGLE_EXPORT_HOSTS });
-  if (plain?.ok && !isGoogleAuthResponse(plain) && !looksLikeHtml(plain)) {
-    const text = plain.text.replace(/^\uFEFF/, "").trim();
-    if (text) return { text, title: ctx.title, fetcherId: "google-docs", ...(plain.truncated ? { partial: true } : {}) };
-  }
-  return null;
-}
+const plainText = (raw: string) => ({ text: raw.trim() });
 
 export const googleDocsFetcher: SiteFetcher = {
   id: "google-docs",
@@ -145,8 +88,11 @@ export const googleDocsFetcher: SiteFetcher = {
     const parsed = parseGoogleDocUrl(ctx.url);
     if (!parsed) return null;
     const base = `${ctx.url.origin}${parsed.userPrefix}/${parsed.kind}/d/${parsed.id}`;
-    if (parsed.kind === "document") return fetchDocument(ctx, base);
-    if (parsed.kind === "spreadsheets") return fetchSpreadsheet(ctx, base);
-    return fetchPresentation(ctx, base);
+    if (parsed.kind === "document") return await fromHtml(ctx, `${base}/mobilebasic`) ?? await fromExport(ctx, `${base}/export?format=txt`, plainText);
+
+    if (parsed.kind === "presentation") return await fromHtml(ctx, `${base}/htmlpresent`) ?? await fromExport(ctx, `${base}/export/txt`, plainText);
+    const gid = extractSheetGid(ctx.url);
+
+    return await fromExport(ctx, `${base}/export?format=csv${gid ? `&gid=${encodeURIComponent(gid)}` : ""}`, csvToMarkdownTableWithMeta) ?? await fromHtml(ctx, `${base}/htmlview`);
   },
 };
