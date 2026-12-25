@@ -18,6 +18,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont; color: string;
     next: number; blocks: Map<HTMLElement, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
     restore: () => void; markTimer?: ReturnType<typeof setTimeout>;
+    pageChanged: () => void; dirty: boolean; scannedAt: number; scanCost: number; skipped: number;
   };
 
   const looks = (owner?: {mode?: TranslationMode; fontSize?: number | null; fontFamily?: TranslationFont; color?: string}) => ({mode: owner?.mode ?? 'bilingual' as const, fontSize: owner?.fontSize ?? null, fontFamily: owner?.fontFamily ?? 'original' as const, color: owner?.color ?? 'original'});
@@ -191,6 +192,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
       ...looks(command), next: 0,
       blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
+      pageChanged: () => {}, dirty: true, scannedAt: 0, scanCost: 0, skipped: 0,
     };
     const owned = state;
     state.restore = () => { clearTimeout(owned.markTimer); owned.observer.disconnect();
@@ -198,7 +200,9 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
  for (const b of owned.blocks.values()) undo(b); owned.blocks.clear(); owned.reverted.clear(); delete document.documentElement.dataset.bysTranslated; };
 
     world.__bysTranslation = state;
-    state.observer = new MutationObserver(() => {
+    state.pageChanged = () => {
+      owned.dirty = true;
+
       if (owned.url !== documentUrl()) { owned.restore();
 
  if (world.__bysTranslation === owned) delete world.__bysTranslation;
@@ -210,11 +214,15 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
           dropBlock(owned, element, block);
         }
       }
-    });
+    };
+    state.observer = new MutationObserver(state.pageChanged);
     state.observer.observe(document.body, {subtree: true, childList: true, characterData: true});
   }
 
   const current = state;
+
+  const noteChanges = () => { if (current.observer.takeRecords().length) current.pageChanged(); };
+  noteChanges();
 
   if (command.action === 'begin') current.reverted.clear();
   const bindScope = () => {
@@ -347,12 +355,32 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
 
     return skipped;
   };
-  const unsupported = syncBlocks();
+  const scanPage = () => {
+    const startedAt = performance.now();
+    current.skipped = syncBlocks();
+    current.dirty = false;
+    current.scannedAt = performance.now();
+    current.scanCost = current.scannedAt - startedAt;
+  };
 
-  const eligible = [...current.blocks.values()].filter(b => inScope(b.element));
-  const pending = eligible.filter(b => !b.segments.every(s => s.translation !== undefined));
+  const eligibleBlocks = () => [...current.blocks.values()].filter(b => inScope(b.element));
+  const untranslated = (blocks: Block[]) => blocks.filter(b => !b.segments.every(s => s.translation !== undefined));
+
+  // WHY: reading the whole page for every few paragraphs made a long page take minutes; text the page adds or changes is read at once, text only revealed by styles within twenty times what a reading costs, and always before saying that nothing is left.
+  const refreshPage = () => {
+    if (scopedGroups || command.action === 'begin' || current.dirty || performance.now() - current.scannedAt > current.scanCost * 20 || !untranslated(eligibleBlocks()).length) scanPage();
+  };
+  refreshPage();
+
+  const eligible = eligibleBlocks();
+  const pending = untranslated(eligible);
   const priority = (b: Block) => { const d = fromViewport(b.element); return d < innerHeight * 2 ? d : b.segments.length > 12 || b.segments.reduce((n, s) => n + s.original.length, 0) > 1000 ? innerHeight * 2 : innerHeight * 2 + d; };
-  pending.sort((a, b) => priority(a) - priority(b));
+  const nearestFirst = () => {
+    if (command.action === 'apply') return;
+    const rank = new Map(pending.map(b => [b, priority(b)]));
+    pending.sort((a, b) => rank.get(a)! - rank.get(b)!);
+  };
+  nearestFirst();
 
   if (command.action === 'begin' || command.action === 'collect' || command.action === 'apply') {
     if (command.action !== 'apply') for (const block of pending) {
@@ -392,9 +420,10 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   }
 
   const receipt: Omit<TranslationReceipt, 'tabId'> = {document: current.token, language: current.language, ...looks(current),
-    translated: eligible.length - pending.length, remaining: pending.length, unsupported, blocks};
+    translated: eligible.length - pending.length, remaining: pending.length, unsupported: current.skipped, blocks};
 
   if (command.action === 'apply') receipt.applied = applied;
+  current.observer.takeRecords();
 
   return receipt;
   } catch (error) {
