@@ -1,41 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const { build } = createRequire(path.join(root, "extension/package.json"))("esbuild") as typeof import("esbuild");
-
-async function loadBundledModule<T>(entryRel: string): Promise<T> {
-  const pi = path.join(root, "node_modules/@earendil-works");
-  const shims = path.join(root, "extension/src/inproc/shims");
-  const out = await build({
-    absWorkingDir: path.join(root, "extension"),
-    entryPoints: [path.join(root, entryRel)],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "browser",
-    target: "chrome120",
-    define: { "process.env": "{}" },
-    alias: {
-      "@earendil-works/pi-ai": path.join(pi, "pi-ai/dist"),
-      "@earendil-works/pi-agent-core": path.join(pi, "pi-agent-core/dist"),
-      ws: path.join(shims, "ws.ts"),
-      "node:crypto": path.join(shims, "node-crypto.ts"),
-      "node:fs": path.join(shims, "node-fs.ts"),
-      "node:fs/promises": path.join(shims, "node-fs.ts"),
-      fs: path.join(shims, "node-fs.ts"),
-      "fs/promises": path.join(shims, "node-fs.ts"),
-      "node:path": path.join(shims, "node-path.ts"),
-      "node:os": path.join(shims, "node-os.ts"),
-      "node:http": path.join(shims, "node-http.ts"),
-    },
-  });
-  const encoded = Buffer.from(out.outputFiles[0]!.text, "utf8").toString("base64");
-  return import(`data:text/javascript;base64,${encoded}`) as Promise<T>;
-}
+import { loadBundled } from "./checks/bundled.js";
 
 type FakeRange = { lower: string; upper: string };
 
@@ -154,7 +119,7 @@ function installFakeIndexedDb() {
 
 test("openPiSession appends lines incrementally without rewriting full session history on each turn", async () => {
   const { stats, dbs } = installFakeIndexedDb();
-  const { openPiSession } = await loadBundledModule<typeof import("../extension/src/inproc/pi-session-idb.js")>(
+  const { openPiSession } = await loadBundled<typeof import("../extension/src/inproc/pi-session-idb.js")>(
     "extension/src/inproc/pi-session-idb.ts",
   );
 
@@ -258,8 +223,8 @@ async function openSession(Session: typeof import("../agent/src/session.js").Bro
 }
 
 test("BrowserAgentSession.persistTaskResults deduplicates identical in-flight checkpoint writes", async () => {
-  const { BrowserAgentSession } = await loadBundledModule<typeof import("../agent/src/session.js")>("agent/src/session.ts");
-  const { SessionLog } = await loadBundledModule<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
+  const { BrowserAgentSession } = await loadBundled<typeof import("../agent/src/session.js")>("agent/src/session.ts");
+  const { SessionLog } = await loadBundled<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
 
   let releaseWrite!: () => void;
   const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
@@ -303,7 +268,7 @@ test("BrowserAgentSession.persistTaskResults deduplicates identical in-flight ch
 });
 
 test("没有可用模型时，提示用户去设置里连接，不叫人运行命令或重启已经不存在的进程", async () => {
-  const { BrowserAgentSession } = await loadBundledModule<typeof import("../agent/src/session.js")>("agent/src/session.ts");
+  const { BrowserAgentSession } = await loadBundled<typeof import("../agent/src/session.js")>("agent/src/session.ts");
   const shown: string[] = [];
   const session = await BrowserAgentSession.create({} as never, {
     emit: (event) => { if (event.kind === "error") shown.push(event.message); },
@@ -318,8 +283,8 @@ test("没有可用模型时，提示用户去设置里连接，不叫人运行�
 });
 
 test("已停止和出错的任务：旧存档能打开，新存档仍写旧词，退回旧版也能打开", async () => {
-  const { BrowserAgentSession } = await loadBundledModule<typeof import("../agent/src/session.js")>("agent/src/session.ts");
-  const { SessionLog } = await loadBundledModule<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
+  const { BrowserAgentSession } = await loadBundled<typeof import("../agent/src/session.js")>("agent/src/session.ts");
+  const { SessionLog } = await loadBundled<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
   const task = {
     conversationId: "default", observedAt: 0, goal: "比价", startedAt: 1, runId: "run-1", active: [], lastAction: null,
     successVerified: false as const, results: [],

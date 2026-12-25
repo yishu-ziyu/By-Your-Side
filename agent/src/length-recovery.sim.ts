@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import type { AgentLoop, ModelPort } from "./agent-loop.js";
+import { loadBundled } from "../../scripts/checks/bundled.js";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const { build } = createRequire(path.join(root, "extension/package.json"))("esbuild") as {
-  build: (options: Record<string, unknown>) => Promise<{ outputFiles: Array<{ text: string }> }>;
-};
-
-async function loadBundledSession(): Promise<{
+const loadBundledSession = () => loadBundled<{
   BrowserAgentSession: new (
     session: AgentLoop | null,
     initError: string | null,
@@ -19,35 +12,7 @@ async function loadBundledSession(): Promise<{
     models: ModelPort | null,
     handbackRestoreTimeoutMs?: number,
   ) => Record<string, unknown>;
-}> {
-  const pi = path.join(root, "node_modules/@earendil-works");
-  const shims = path.join(root, "extension/src/inproc/shims");
-  const out = await build({
-    absWorkingDir: path.join(root, "extension"),
-    entryPoints: [path.join(root, "agent/src/session.ts")],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "browser",
-    target: "chrome120",
-    define: { "process.env": "{}" },
-    alias: {
-      "@earendil-works/pi-ai": path.join(pi, "pi-ai/dist"),
-      "@earendil-works/pi-agent-core": path.join(pi, "pi-agent-core/dist"),
-      ws: path.join(shims, "ws.ts"),
-      "node:crypto": path.join(shims, "node-crypto.ts"),
-      "node:fs": path.join(shims, "node-fs.ts"),
-      "node:fs/promises": path.join(shims, "node-fs.ts"),
-      fs: path.join(shims, "node-fs.ts"),
-      "fs/promises": path.join(shims, "node-fs.ts"),
-      "node:path": path.join(shims, "node-path.ts"),
-      "node:os": path.join(shims, "node-os.ts"),
-      "node:http": path.join(shims, "node-http.ts"),
-    },
-  });
-  const encoded = Buffer.from(out.outputFiles[0]!.text, "utf8").toString("base64");
-  return import(`data:text/javascript;base64,${encoded}`);
-}
+}>("agent/src/session.ts");
 
 const model: Model<Api> = {
   id: "kimi-k3.2-flash",
