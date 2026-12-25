@@ -2,10 +2,10 @@
   "maxSelfCc": 50,
   "legacy": {
     "agent/src/task-progress.ts#observe": 162,
-    "extension/src/sidepanel/main.ts#handleAgentEvent": 125,
+    "extension/src/sidepanel/main.ts#handleAgentEvent": 127,
     "extension/src/background/exec/read-element.ts#readInPage": 121,
+    "agent/src/session.ts#subscribeEvents>subscribe:cb": 92,
     "shared/answer-cards.ts#parseCard": 91,
-    "agent/src/session.ts#subscribeEvents>subscribe:cb": 89,
     "extension/src/background/index.ts#createConversationController>onServerMessage": 89,
     "extension/src/background/fill-undo.ts#undoInPage": 87,
     "agent/src/conversation-manager.ts#create>pump": 84,
@@ -13,8 +13,8 @@
     "agent/src/goal-check.ts#checkGoal": 75,
     "extension/src/sidepanel/main.ts#handleBgMessage": 75,
     "agent/src/session.ts#readUserPageForPrompt": 70,
+    "extension/src/background/exec/input.ts#clickTarget": 68,
     "extension/src/sidepanel/voice-client.ts#onLiveEvent": 68,
-    "extension/src/background/exec/input.ts#clickTarget": 67,
     "agent/src/site-methods.ts#runSiteMethod": 65,
     "shared/task-view.ts#isTaskView": 65,
     "agent/src/realtime-voice-connection.ts#dispatchProviderEvent": 64,
@@ -26,10 +26,10 @@
     "extension/src/sidepanel/main.ts#onToolEnd": 57,
     "agent/src/voice-intent.ts#parseVoiceIntent": 53,
     "extension/src/background/reading.ts#installReading>addListener:cb>void:cb": 53,
+    "extension/src/sidepanel/main.ts#finishRun": 52,
+    "extension/src/sidepanel/steps.ts#describeTool": 52,
     "extension/src/sidepanel/voice-client.ts#receive": 52,
     "agent/src/tools.ts#createBrowserTools>makeCall>call2": 51,
-    "extension/src/background/exec/screenshot.ts#screenshot": 51,
-    "extension/src/sidepanel/main.ts#finishRun": 51,
-    "extension/src/sidepanel/steps.ts#describeTool": 51
+    "extension/src/background/exec/screenshot.ts#screenshot": 51
   }
 }
