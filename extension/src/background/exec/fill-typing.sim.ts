@@ -55,9 +55,12 @@ class Field {
   range = { from: "", to: "" };
   readOnly = false;
   parentElement = null;
+  activeElement: unknown = this;
+  between = "";
   constructor(readonly value: string, readonly isContentEditable = false, private readonly pieces: string[] = [], readonly type = "") {}
   focus() {}
   matches() { return false; }
+  getRootNode() { return this; }
   setSelectionRange(from: number, to: number) { if (this.type === "email") throw new Error("InvalidStateError"); this.chosen = this.value.slice(from, to); }
   get ownerDocument() {
     const nodes = this.pieces.map(data => ({ data, length: data.length })), at = this.range;
@@ -65,8 +68,8 @@ class Field {
 
     return {
       createTreeWalker: () => ({ nextNode: () => ++next < nodes.length, get currentNode() { return nodes[next]; } }),
-      createRange: () => ({ setStart: (node: { data: string }, offset: number) => { at.from = node.data.slice(offset); }, setEnd: (node: { data: string }, offset: number) => { at.to = node.data.slice(0, offset); } }),
-      getSelection: () => ({ removeAllRanges() {}, addRange: () => { this.chosen = `${at.from}…${at.to}`; } }),
+      createRange: () => ({ setStart: (node: { data: string }, offset: number) => { at.from = node.data.slice(offset); }, setEnd: (node: { data: string }, offset: number) => { at.to = node.data.slice(0, offset); }, cloneContents: () => ({ querySelector: () => this.between === "picture" ? {} : null }) }),
+      getSelection: () => ({ removeAllRanges() {}, addRange: () => { this.chosen = `${at.from}…${at.to}`; }, toString: () => this.between === "line" ? "一\n楼" : "一楼" }),
     };
   }
 }
@@ -91,6 +94,8 @@ test("only the named words are selected and typed over, also across formatting",
 test("words that are missing, repeated or cannot be selected change nothing, and it says why", async () => {
   for (const [field, part, value, why] of [
     [new Field("一楼"), "二楼", "三楼", /没有这段字/], [new Field("一楼和一楼"), "一楼", "三楼", /不止一处/], [new Field("a@b.com", false, [], "email"), "b.com", "c.com", /完整内容重填/], [new Field("", true, ["一楼"]), "一楼", "三楼\n四楼", /不能换行/],
+    [Object.assign(new Field("", true, ["一", "楼"]), { between: "picture" }), "一楼", "三楼", /隔着图片/], [Object.assign(new Field("", true, ["一", "楼"]), { between: "line" }), "一楼", "三楼", /隔着图片、换行/],
+    [Object.assign(new Field("一楼"), { activeElement: null }), "一楼", "三楼", /光标没能停/], [Object.assign(new Field("", true, ["一楼"]), { activeElement: null }), "一楼", "三楼", /光标没能停/],
   ] as const) {
     const { refused, typed: keys } = await change(field, part, value);
     assert.match(refused ?? "", why);

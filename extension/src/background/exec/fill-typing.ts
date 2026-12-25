@@ -21,13 +21,7 @@ function prepareInPage(this: unknown, target: string | null, requested?: string)
   const prevReq = el.getAttribute("data-bys-last-requested");
   if (typeof requested === "string") el.setAttribute("data-bys-last-requested", requested);
   const sameRequest = typeof requested === "string" && prevReq === requested;
-  const holdsFocus = (node: Element) => {
-    let active = node.ownerDocument.activeElement;
-
-    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-
-    return active === node || (node.getRootNode() as Document | ShadowRoot).activeElement === node;
-  };
+  const holdsFocus = (node: Element) => (node.getRootNode() as Document | ShadowRoot).activeElement === node;
 
   if (tag === "input" || tag === "textarea") {
     const field = el as HTMLInputElement;
@@ -228,6 +222,7 @@ function selectPartInPage(this: unknown, target: string | null, part: string): {
     return at < 0 ? { refused: "框里没有这段字，没有改动。先读一下现在的内容，照原文给。" }
       : plain(text).indexOf(wanted, at + 1) >= 0 ? { refused: "这段字在框里不止一处，没有改动。连着前后文多给几个字，说清是哪一处。" } : at;
   };
+  const lost = (node: Element) => (node.getRootNode() as Document | ShadowRoot).activeElement === node ? null : { refused: "光标没能停在这个框里，没有改动。" };
 
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     el.focus();
@@ -239,7 +234,7 @@ function selectPartInPage(this: unknown, target: string | null, part: string): {
 
     try { el.setSelectionRange(at, at + part.length); } catch { return { refused: "这种框不能只改一部分，请给出完整内容重填。没有改动。" }; }
 
-    return { editor: false };
+    return lost(el) ?? { editor: false };
   }
 
   if (!(el as HTMLElement).isContentEditable) return { refused: "这里不是能编辑的地方，没有改动。" };
@@ -267,7 +262,10 @@ function selectPartInPage(this: unknown, target: string | null, part: string): {
   selection?.removeAllRanges();
   selection?.addRange(range);
 
-  return { editor: true };
+  // WHY: the words are matched on bare text, where a picture or a line break between two of them does not show, yet typing over the selection would remove it.
+  if (range.cloneContents().querySelector("img,picture,video,audio,canvas,svg,iframe,input,button,[contenteditable=false]") || String(selection).split("\n").length > wanted.split("\n").length) return { refused: "这段字中间隔着图片、换行或别的东西，没有改动。请分开改两边的字。" };
+
+  return lost(host) ?? { editor: true };
 }
 
 // WHY: filling a whole editor again to change a few words drops its links, pictures and formatting, so only the words themselves are selected and typed over; there is no fallback that writes the whole field.
