@@ -7,7 +7,7 @@ interface SuggestList {
   handleKeydown: (event: KeyboardEvent) => boolean;
 }
 
-// The list of choices that opens for a text box: arrow keys, the mouse and the screen reader all follow one highlighted row.
+// WHY: every list that opens for a text box goes through here; as three copies they had drifted, one swallowing Enter and one wiping another's screen-reader state.
 export function suggestList({ menu, list = menu, field, id, pick, leave, tabPicks = false }: {
   menu: HTMLElement; list?: HTMLElement; field: HTMLElement; id: string; pick: (index: number) => void; leave: () => void; tabPicks?: boolean;
 }): SuggestList {
