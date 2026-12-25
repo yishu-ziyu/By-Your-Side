@@ -215,3 +215,15 @@ test("a page read hands the program the value itself; the older .value still rea
   assert.deepEqual(await read({ value: "page" }, "return r.value;"), "page");
   assert.deepEqual([await read(undefined, "return r;"), await read(null, "return r;"), await read(false, "return r ? 1 : 2;")], [null, null, 2]);
 });
+
+test("searching a long page for a word with its surroundings finishes; an endless loop is still stopped, with a way out", async (t) => {
+  let now = 0;
+  t.mock.method(Date, "now", () => ++now);
+  const text = "The council recorded new permits and warned that delays would hurt smaller families first. ".repeat(100) + "See the LICENSE file.";
+  const found = await runBrowserProgram({
+    code: "const r = await browser.fetch({ url: 'https://example.test/' }); return r.text.match(/.{0,100}(?:defaultBranch|LICENSE|README).{0,180}/gi).length;",
+    call: async () => ({ status: 200, text }),
+  });
+  assert.equal(found.value, 1);
+  await assert.rejects(runBrowserProgram({ code: "while (true) {}", call: async () => ({}) }), /indexOf and slice/);
+});
