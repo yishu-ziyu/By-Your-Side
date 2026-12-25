@@ -16,8 +16,10 @@ function invokeBareFunction(code: string): string {
 // WHY: Chrome refuses these plain lookups in a read-only run although they change nothing, and scripts that only read the page failed on them. The stand-ins are built from calls it does allow and run under the same refusal.
 export const PLAIN_LOOKUPS = `(() => {
   Document.prototype.getElementById = function (id) { return this.querySelector("[id=" + JSON.stringify(String(id)) + "]"); };
-  Element.prototype.matches = function (selector) { return [...this.parentNode?.querySelectorAll(selector) ?? []].includes(this); };
+  const { matches, closest } = Element.prototype, scoped = selector => String(selector).includes(":scope");
+  Element.prototype.matches = function (selector) { return scoped(selector) ? matches.call(this, selector) : [...this.parentNode?.querySelectorAll(selector) ?? []].includes(this); };
   Element.prototype.closest = function (selector) {
+    if (scoped(selector)) return closest.call(this, selector);
     let root = this, node = this;
     while (root.parentNode) root = root.parentNode;
     const hits = [...root.querySelectorAll(selector)];
@@ -26,7 +28,7 @@ export const PLAIN_LOOKUPS = `(() => {
   };
   String.prototype.matchAll = function (pattern) {
     const every = new RegExp(pattern, (pattern.flags ?? "").replace("g", "") + "g"), text = String(this), hits = [];
-    for (let hit; (hit = every.exec(text)); hits.push(hit)) if (!hit[0]) every.lastIndex++;
+    for (let hit; (hit = every.exec(text)); hits.push(hit)) if (!hit[0]) every.lastIndex += /[uv]/.test(every.flags) && text.codePointAt(every.lastIndex) > 0xffff ? 2 : 1;
     return hits.values();
   };
 })()`;
