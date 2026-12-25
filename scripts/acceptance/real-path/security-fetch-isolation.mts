@@ -183,7 +183,7 @@ try {
     const local1 = localHits.length;
     await sendPrompt(directRp, panel, "直连假公网拒绝");
     const stateRebind = await waitOpenCardOrDone(directRp, panel, "直连假公网拒绝结束");
-    const asked = (hit: { method: string; path: string }) => hit.method === "HEAD" && hit.path === "/";
+    const asked = (hit: { method: string; path: string }) => hit.method === "GET" && hit.path === "/";
     const hitsBeforeDecline = localHits.slice(local1).filter(hit => !asked(hit));
     let cardCopy = "";
     if (stateRebind === "confirm") {
