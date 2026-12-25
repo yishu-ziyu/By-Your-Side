@@ -362,3 +362,52 @@ test("II-6: resolveVoicePlanTargets routes identically titled conversations by e
   const byTargetId = resolve("conv-1", [{ action: "pause", text: "暂停", target: "conv-2" }], catalog);
   assert.deepEqual(byTargetId, ["conv-2"]);
 });
+
+test("交还页面没恢复成功：待核实的步骤还在；接管时补发的文件交还后读得到", async () => {
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
+  const { TaskResultBook } = await import("./task-results.js");
+  const make = (prompt: () => Promise<void>) => {
+    const session = new mod.BrowserAgentSession({ ...makeFakeLoop(), prompt } as never, null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100) as unknown as import("./session.js").BrowserAgentSession;
+    const book = new TaskResultBook();
+    (book as unknown as { items: unknown[] }).items = [{ id: "s1", description: "点提交", status: "unknown", tool: "click", evidence: null }];
+    session.bindTaskResults({ getSnapshot: () => ({ results: book.list() }), register: () => {}, releasableAfterHandback: () => book.releasableAfterHandback(), releaseAfterHandback: (ids: string[]) => book.releaseAfterHandback(ids) } as never);
+    session.holdForUser();
+    return { session, book };
+  };
+  const { session, book } = make(async () => { throw new Error("模型没有回应"); });
+  (session as unknown as { userAttachments(): unknown[] }).userAttachments();
+  session.queueSteerForResume("再看看这份", undefined, [{ type: "file", id: "f1", name: "later.txt", mimeType: "text/plain", size: 3, sha256: "a".repeat(64), format: "text", text: "全文" }] as never);
+  assert.equal(book.list().length, 1);
+  assert.equal(await session.continueAfterHandback({ tabId: 1, title: "", url: "https://a.example/" }, "快照"), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(book.list().map(item => [item.id, item.status]), [["s1", "unknown"]]);
+  assert.deepEqual((session as unknown as { userAttachments(): Array<{ name: string }> }).userAttachments().map(file => file.name), ["later.txt"]);
+});
+
+test("补充没送到：那份文件读不到；之前已经收下的同一份还在", async () => {
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
+  const file = (id: string) => ({ type: "file", id, name: `${id}.txt`, mimeType: "text/plain", size: 3, sha256: "a".repeat(64), format: "text", text: "全文" });
+  let broken = false;
+  const session = new mod.BrowserAgentSession({ ...makeFakeLoop(), isStreaming: true, steer: async () => { if (broken) throw new Error("队列坏了"); return "queued"; } } as never, null, { emit: () => {}, setStatus: () => {} }, makeModels(), 100) as unknown as import("./session.js").BrowserAgentSession;
+  await session.steerCurrentTask("增加一列", undefined, [file("a")] as never);
+  broken = true;
+  await assert.rejects(session.steerCurrentTask("换成英文", undefined, [file("a"), file("b")] as never), /没有送到/);
+  assert.deepEqual(session.userAttachments().map(item => item.id), ["a"]);
+  broken = false;
+  const many = Array.from({ length: 15 }, (_, i) => file(`m${i}`));
+  await session.steerCurrentTask("都看看", undefined, many as never);
+  broken = true;
+  await assert.rejects(session.steerCurrentTask("还有一份", undefined, [file("z")] as never), /没有送到/);
+  assert.deepEqual(session.userAttachments().map(item => item.id), ["a", ...many.map(item => item.id)]);
+});
+
+test("交还期间才核实到的步骤，交还成功后不会被一起放掉", async () => {
+  const { TaskResultBook } = await import("./task-results.js");
+  const book = new TaskResultBook();
+  const step = (id: string) => ({ id, description: id, status: "unknown", tool: "click", evidence: { toolCallId: id, tool: "click", target: null, member: "default", runId: "r1", observedAt: 1 } });
+  (book as unknown as { items: unknown[] }).items = [step("s1"), step("s2")];
+  const ids = book.releasableAfterHandback().map(item => item.id);
+  book.resolveLateResult({ toolCallId: "s2", runId: "r1", ok: true });
+  book.releaseAfterHandback(ids);
+  assert.deepEqual(book.list().map(item => [item.id, item.status]), [["s2", "satisfied"]]);
+});

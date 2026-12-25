@@ -609,7 +609,8 @@ export class BrowserAgentSession {
     stopForRestrictedPage?: () => void;
     deliveryFacts?: () => DeliveryFactInput;
     answerSources?: () => UserDeliverySourceRef[];
-    releaseAfterHandback?: () => Array<{ id: string; description: string }>;
+    releasableAfterHandback?: () => Array<{ id: string; description: string }>;
+    releaseAfterHandback?: (ids: readonly string[]) => void;
   } | null = null;
   private persistedResults = "";
   private queuedResults: { fingerprint: string; pending: Promise<void> } | null = null;
@@ -1126,7 +1127,7 @@ if(required.includes(key))candidates.set(key,attachment);
       } : null;
 
       const initialFiles = options?.artifactPersistence ? await options.artifactPersistence.load() : [];
-      const artifactStore = sendOptions ? createArtifactStore(event => { resultHost?.noteSavedFile(event); callbacks.emit(event); }, options?.artifactPersistence, initialFiles) : null;
+      const artifactStore = sendOptions ? createArtifactStore((event, runId) => { resultHost?.noteSavedFile(event, runId); callbacks.emit(event); }, options?.artifactPersistence, initialFiles, () => runIdSlot.current()) : null;
 
       const customTools: ToolDefinition[] = [
           ...(options?.customTools ?? []),
@@ -2730,6 +2731,7 @@ return;}
     if(!this.hold.isHeld())throw new TaskActionRejected('任务没有暂停，补充要求未保存。');
     this.memoryRuntime?.invalidateUserTurn("steer");
     this.memoryRuntime?.beginUserTurn(text,context,this.conversationSnapshot()?.conversationContext?.recentTurns);
+    this.rememberAttachments(attachments);
     this.deferredSteers.push({text,context,attachments,...(pages?.length?{pages}:{})});this.runTrace.record('steer_queued',{text,context,attachments});
   }
 
@@ -2821,13 +2823,13 @@ return;}
     const session = this.session;
 
     if (options?.spoken) this.spokenAsk = true;
-    this.rememberAttachments(attachments);
 
     if(this.displayWork&&!session?.isStreaming){
       const runId=this.deliveryRunId();this.controlEpoch++;this.displayAbort?.abort();
       await this.displayWork.catch(()=>{});
 
       if(!session||this.hold.isHeld()||runId!==this.deliveryRunId())throw new TaskActionRejected('原任务已变化，修改未执行。');
+      this.rememberAttachments(attachments);
       this.memoryRuntime?.invalidateUserTurn("steer");
       this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
       const updated=`原任务：${this.activeGoal}\n用户最新修改：${text}`;
@@ -2856,6 +2858,7 @@ return;}
       && this.deliveryRunId()===runId;
 
     const current = () => this.pendingCorrections.includes(record) && taskCurrent();
+    const before = this.attachedFiles;
 
     try{
       const [observation, mentioned] = await Promise.all([
@@ -2872,13 +2875,15 @@ return;}
       const base = observation ? `${asked}\n\n${observation}` : asked;
       const input = `${base}\n${STEER_CONTRACT_NOTE}`;
       record.input = input;
+      this.rememberAttachments(attachments);
 
       if (images.length) await session.steer(input, images); else await session.steer(input);
 
       if (options?.rewrite && session.interruptText?.()) this.runTrace.record("steer_reshape", { text });
     }catch(error){
       this.unreserveCorrection(record);
-      throw error;
+      this.attachedFiles = [...before, ...this.attachedFiles.filter(a => ![...before, ...(attachments ?? [])].some(b => b.id === a.id))].slice(-16);
+      throw error instanceof TaskActionRejected ? error : new TaskActionRejected('这条修改没有送到，原任务没变。请再发一次。');
     }
   }
 
@@ -2931,14 +2936,8 @@ return;}
 
     const queued=this.deferredSteers.slice();
     this.memoryRuntime?.invalidateUserTurn("steer");
-    const released = this.taskResultsHost?.releaseAfterHandback?.() ?? [];
-
-    this.handbackRunId = this.deliveryRunId();
-
-    if (released.length) this.runTrace.record("handback_released_unknown", { items: released });
     const unconsumedRecords = this.pendingCorrections.filter(record=>record.input!==null);
     const unconsumed = unconsumedRecords.map(record=>record.input as string);
-    const text = handbackContinueText(context, snapshot,this.activeGoal??undefined)+(released.length?`\n[Steps interrupted by the takeover are no longer tracked; the current page shows their result. Do not re-check them: ${released.map(item=>item.description).join("; ")}]`:'')+(unconsumed.length?`\n用户已经接受但尚未消费的补充：\n${unconsumed.join('\n')}`:'')+(queued.length?`\n用户暂停时补充了以下要求：\n${queued.map(q=>withPageContext(q.text,q.context)+quotesOf(q.attachments)).join('\n')}\n用户现在已明确要求继续，先前等待继续的条件已经满足。按以上最新要求继续原任务。`:'');
     const session = this.session;
 
     if (!session || !session.model) {
@@ -2960,6 +2959,12 @@ return;}
       return Promise.resolve(false);
     }
 
+    const released = this.taskResultsHost?.releasableAfterHandback?.() ?? [];
+
+    this.handbackRunId = this.deliveryRunId();
+
+    if (released.length) this.runTrace.record("handback_released_unknown", { items: released });
+    const text = handbackContinueText(context, snapshot,this.activeGoal??undefined)+(released.length?`\n[Steps interrupted by the takeover are no longer tracked; the current page shows their result. Do not re-check them: ${released.map(item=>item.description).join("; ")}]`:'')+(unconsumed.length?`\n用户已经接受但尚未消费的补充：\n${unconsumed.join('\n')}`:'')+(queued.length?`\n用户暂停时补充了以下要求：\n${queued.map(q=>withPageContext(q.text,q.context)+quotesOf(q.attachments)).join('\n')}\n用户现在已明确要求继续，先前等待继续的条件已经满足。按以上最新要求继续原任务。`:'');
     const observationId = `handback-${randomUUID()}`;
     this.callbacks.emit({ kind: "tool_start", toolCallId: observationId, name: "snapshot", params: { tabId: context.tabId } });
     this.callbacks.emit({ kind: "tool_end", toolCallId: observationId, name: "snapshot", isError: false, resultText: snapshot.slice(0, RESULT_TEXT_MAX) });
@@ -2976,7 +2981,7 @@ return;}
     const finalText = withAttachedFiles(withPageContext(text, context), handbackAttachments, this.modelSeesImages()) + pickedParts(handbackAttachments, this.modelSeesImages());
     this.handbackDelivery = unconsumedRecords.length > 0 ? { id: randomUUID(), epoch, anchor: finalText, ids: unconsumedRecords.map(record=>record.id) } : null;
     void this.promptHandbackAfterStop(epoch, finalText,extractImages(handbackAttachments),context,queued.flatMap(q=>q.pages??[]));
-    void started.then(ok=>{if(ok)this.deferredSteers.splice(0,queued.length);});
+    void started.then(ok=>{if(ok){this.deferredSteers.splice(0,queued.length);this.taskResultsHost?.releaseAfterHandback?.(released.map(item=>item.id));}});
 
     return started;
   }
@@ -3443,7 +3448,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     return this.answerCheck.needed(snapshot.runId, messages, this.toolUseRun === snapshot.runId);
   }
 
-  noteSavedFile(event: AgentUiEvent): void {
+  noteSavedFile(event: AgentUiEvent, runId = this.deliveryRunId()): void {
     if (event.kind !== "artifact") return;
 
     if (event.action === "deleted" || event.content === undefined) {
@@ -3453,7 +3458,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     }
 
     const content = event.content;
-    this.savedFiles.set(event.filename, { runId: this.deliveryRunId(), chars: content.length, lines: content.split("\n").length - (content.endsWith("\n") ? 1 : 0), savedAt: Date.now() });
+    this.savedFiles.set(event.filename, { runId, chars: content.length, lines: content.split("\n").length - (content.endsWith("\n") ? 1 : 0), savedAt: Date.now() });
   }
 
   private runFiles(): GoalCheckFile[] {

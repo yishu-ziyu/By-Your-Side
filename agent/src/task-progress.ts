@@ -92,9 +92,8 @@ export class TaskProgress {
   reviseResults(): void { this.results.revise();this.failureLimit=false;this.restrictedPage=false;this.notifyUpdate(); }
   stopAfterFailures():void { this.failureLimit=true;this.notifyUpdate(); }
   stopForRestrictedPage():void { this.restrictedPage=true;this.notifyUpdate(); }
-  releaseAfterHandback(): Array<{ id: string; description: string }> { this.failureLimit=false;
-
-    return this.results.releaseAfterHandback(); }
+  releasableAfterHandback(): Array<{ id: string; description: string }> { return this.results.releasableAfterHandback(); }
+  releaseAfterHandback(ids: readonly string[]): void { this.failureLimit=false; this.results.releaseAfterHandback(ids); }
   deliveryFacts(): DeliveryFactInput {
     const shorten = (description: string): string => description.length > USER_DELIVERY_FACT_DESCRIPTION_MAX
       ? `${description.slice(0, USER_DELIVERY_FACT_DESCRIPTION_MAX - 1)}…`
@@ -204,7 +203,7 @@ export class TaskProgress {
       if(this.runId!==runId||this.recoveryInput!==recorded)return;
 
       if(interjected)this.interjections-=1;
-      this.recoveryInput={...recorded,requirements:prior.requirements,attachmentKeys:prior.attachmentKeys,materials:prior.materials};
+      this.recoveryInput=prior;
       this.goals.restore(priorGoals, false);
       this.notifyUpdate();
     };

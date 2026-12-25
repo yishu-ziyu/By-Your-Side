@@ -128,8 +128,12 @@ try {
   const hand = await tab();
   check("「现在归你」带可点的「继续」", hand?.a === "现在归你" && hand.end === "继续" && hand.endEnabled && !!hand.button, asJson(hand));
 
-  if (hand?.button) {
-    await mouseClick(hand.button);
+  await rp.cdp.send("Page.reload", {}, work);
+  const back = await until(async () => { const t = await tab(); return t?.shown && t.a === "现在归你" && t.end === "继续" && t.button ? t : null; }, 10000, "刷新后的交还入口").catch(() => null);
+  check("刷新这一页后，「现在归你」和「继续」还在", !!back, asJson(back));
+
+  if (back?.button) {
+    await mouseClick(back.button);
     const done = await until(async () => (await rp.evaluate(panel, '!!document.querySelector("#messages")?.innerText.includes("备注写好并保存了")')) || null, 30000, "交还后接着做完").catch(() => null);
     check("点「继续」交还后，助手接着做完", !!done, asJson({ done: !!done }));
   }

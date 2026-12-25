@@ -26,6 +26,7 @@ export function receiptCopy(receipt: TaskReceipt, selectedConversationId: string
 
   if (local && receipt.action === "steer" && (receipt.status === "accepted" || receipt.status === "queued")) {
     if (receipt.message.startsWith(RESUME_UNCONFIRMED)) return { summary: receipt.message, detail, collapsed: false };
+    if (receipt.taskState === "interrupted") return { summary: "修改已保存，点「继续原任务」后生效", detail, collapsed: false };
     const queued = receipt.status === "queued"
       || receipt.taskState === "queued"
       || receipt.taskState === "paused"

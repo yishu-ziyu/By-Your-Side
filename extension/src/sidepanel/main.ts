@@ -751,6 +751,11 @@ async function restoreDraft(id: string): Promise<void> {
     currentDraftReady = true;
     updateStarterVisibility();
   } finally { restoringDraft = false; }
+  for (const message of fileErrorsElsewhere.get(id) ?? []) addMsg("msg error", message);
+  fileErrorsElsewhere.delete(id);
+  const target = sendAfterRead.get(id)?.target;
+  if (target) reviseTask(target);
+  sendWhenRead(id);
 }
 
 function starterReady(): boolean {
@@ -1149,6 +1154,8 @@ function focusInputIfUnblocked(): void {
 }
 
 function selectConversation(id: string, notify = true, previousDraft: string | null = creation.phase === "idle" ? null : creation.previousDraft): void {
+  const waiting = sendAfterRead.get(selectedConversationId);
+  if (waiting && waiting.target !== targetedTask) { waiting.target = targetedTask; waiting.text = null; }
   targetedTask = null;
   const preserveInitialDraft = !hasConversation() && (inputEl.value.length > 0 || attachments.getAttachments().length > 0 || pendingAsk !== null);
 
@@ -2321,6 +2328,11 @@ function activeTabContext(): PageContext | undefined {
 const separateAskOrigins = new Map<string, string>();
 let targetedTask: TaskReceipt | null = null;
 
+function reviseTask(receipt: TaskReceipt): void {
+  targetedTask = receipt;
+  inputEl.placeholder = `补充「${receipt.targetTitle}」`;
+}
+
 function resumeSeparateAsk(receipt: TaskReceipt): boolean {
   const context = activeTabContext();
 
@@ -2385,7 +2397,7 @@ function renderSeparateAsk(receipt: TaskReceipt): void {
   if (!cancelled && !receipt.result && (receipt.status === "queued" || receipt.status === "accepted")) {
     const revise = document.createElement('button');
     revise.type = 'button'; revise.textContent = '修改要求';
-    revise.onclick = () => { targetedTask = receipt; inputEl.placeholder = `补充「${receipt.targetTitle}」`; inputEl.focus(); };
+    revise.onclick = () => { reviseTask(receipt); inputEl.focus(); };
     const stop = document.createElement('button');
     stop.type = 'button'; stop.textContent = '取消';
     stop.onclick = () => { stop.disabled = true; if (!send({type:'task_action',request:{requestId:crypto.randomUUID(),taskId:receipt.taskId,conversationId:receipt.conversationId,originConversationId:selectedConversationId,source:'text',action:'abort',expectedRunId:receipt.runId}})) stop.disabled = false; };
@@ -5032,6 +5044,7 @@ function handleBgMessage(envelope: BgToPanel): void {
     }
 
     creation = { phase: "idle" };
+    sendWhenRead(selectedConversationId);
     renderConversations();
     modelMenu.reset();
     setStatus("off", "未连接");
@@ -5204,6 +5217,8 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   draftRevision++;
   conversationDrafts.clear();
   draftFingerprints.clear();
+  sendAfterRead.clear();
+  fileErrorsElsewhere.clear();
   completedConversations.clear();
   resultByConversation.clear();
   separateAskOrigins.clear();
@@ -5571,8 +5586,9 @@ attachments = new AttachmentsManager({
     quoteSelection.mark(attachments?.quotes() ?? []);
     setPlaceholder();
   },
-  onError: (errMsg) => {
-    addMsg("msg error", errMsg);
+  onError: (errMsg, scope) => {
+    if (!scope || scope === selectedConversationId) addMsg("msg error", errMsg);
+    else fileErrorsElsewhere.set(scope, [...(fileErrorsElsewhere.get(scope) ?? []), errMsg]);
   },
 });
 
@@ -5756,7 +5772,32 @@ function restoreLostSend(): void {
   noticeSendFailed();
 }
 
-let sendAfterRead: HTMLElement | null = null;
+type SendAfterRead = { notice: HTMLElement | null; text: string | null; items: string; target: TaskReceipt | null };
+const sendAfterRead = new Map<string, SendAfterRead>();
+const fileErrorsElsewhere = new Map<string, string[]>();
+
+function forgetSendAfterRead(conversation: string): void {
+  sendAfterRead.get(conversation)?.notice?.remove();
+  sendAfterRead.delete(conversation);
+}
+
+function sendWhenRead(conversation: string): void {
+  const waiting = sendAfterRead.get(conversation);
+  if (!waiting || selectedConversationId !== conversation || creation.phase !== "idle") return;
+  const reading = attachments.reading();
+
+  if (!reading) {
+    forgetSendAfterRead(conversation);
+    if (inputEl.value === waiting.text && attachments.contentKey() === waiting.items && targetedTask === waiting.target) sendInput();
+    else addMsg("msg notice", "等文件读完的时候内容有变化，所以没有自动发送。内容都还在，确认后再发一次。");
+
+    return;
+  }
+
+  waiting.notice?.remove();
+  waiting.notice = addMsg("msg notice", `文件还在读（${reading} 个），读完就发送。`);
+  void attachments.whenRead(conversation).then(() => sendWhenRead(conversation));
+}
 
 function sendInput(quick?: string, quickPage?: PageContext): boolean {
   if (!hasConversation()) return false;
@@ -5778,18 +5819,14 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   if (!quick && attachments.reading()) {
     const conversation = selectedConversationId;
 
-    if (!sendAfterRead) {
-      sendAfterRead = addMsg("msg notice", `文件还在读（${attachments.reading()} 个），读完就发送。`);
-      void attachments.whenRead(conversation).then(() => {
-        sendAfterRead?.remove();
-        sendAfterRead = null;
-
-        if (selectedConversationId === conversation) sendInput();
-      });
-    }
+    const waiting = sendAfterRead.get(conversation);
+    sendAfterRead.set(conversation, { notice: waiting?.notice ?? null, text: inputEl.value, items: attachments.contentKey(), target: targetedTask });
+    if (!waiting) sendWhenRead(conversation);
 
     return false;
   }
+
+  if (!quick) forgetSendAfterRead(selectedConversationId);
 
   const pendingAtts = quick ? [] : attachments.getAttachments();
 

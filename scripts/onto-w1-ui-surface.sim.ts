@@ -93,6 +93,8 @@ test("receiptCopy prefers structured queued status and taskState over legacy Chi
     receiptCopy(makeReceipt({ status: "accepted", message: "修改已保存，继续后生效：改一下条件" }), "c1").summary,
     "修改已保存，点「交还」后生效",
   );
+  const interrupted = receiptCopy(makeReceipt({ status: "accepted", taskState: "interrupted", message: "修改已保存到原任务" }), "c1");
+  assert.deepEqual([interrupted.summary, interrupted.collapsed], ["修改已保存，点「继续原任务」后生效", false]);
   const unconfirmed = receiptCopy(makeReceipt({ status: "accepted", taskState: "paused", message: `${RESUME_UNCONFIRMED}：超时` }), "c1");
   assert.equal(unconfirmed.collapsed, false);
   assert.equal(unconfirmed.summary, `${RESUME_UNCONFIRMED}：超时`);

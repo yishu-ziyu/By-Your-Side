@@ -50,12 +50,15 @@ export class TaskResultBook {
     return settled.filter(item => item.status === "satisfied").map(item => item.description);
   }
 
-  releaseAfterHandback(): Array<{ id: string; description: string }> {
-    const released = this.items.filter(item => item.status === "unknown" && !isSupersededUnknown(item, this.items) || item.status === "pending" && item.evidence !== null && item.tool !== undefined);
+  releasableAfterHandback(): Array<{ id: string; description: string }> {
+    return this.items
+      .filter(item => item.status === "unknown" && !isSupersededUnknown(item, this.items) || item.status === "pending" && item.evidence !== null && item.tool !== undefined)
+      .map(item => ({ id: item.id, description: item.description }));
+  }
 
-    this.items = this.items.filter(item => !released.includes(item));
-
-    return released.map(item => ({ id: item.id, description: item.description }));
+  releaseAfterHandback(ids: readonly string[]): void {
+    const open = this.releasableAfterHandback().filter(item => ids.includes(item.id)).map(item => item.id);
+    this.items = this.items.filter(item => !open.includes(item.id));
   }
 
   list(): TaskResultItem[] {

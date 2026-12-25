@@ -80,7 +80,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
   let browseSeen: { on: boolean; found: BrowseHabit[]; recent: BrowseEvent[] } = { on: true, found: [], recent: [] };
   let browseClearArmed = false;
 
-  const memoryEditorBusy = (): boolean => !!(memoryEdit || memoryForget || memoryRestore);
+  const memoryEditorBusy = (): boolean => !!(memoryEdit || memoryForget || memoryRestore?.pendingRequestId);
   const memoryMatches = (...texts: Array<string | undefined>) => !memoryQuery || texts.some(text => text?.toLowerCase().includes(memoryQuery));
   const browseControl = (message: { action: "dismiss"; key: string } | { action: "clear" }) => {
     uiEvent(message.action === "clear" ? "ui_browse_clear" : "ui_browse_habit_dismiss");
@@ -673,12 +673,17 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     };
     const clear = document.createElement("button");
     clear.type = "button";
-    clear.textContent = "全部删除";
+    clear.dataset.browseClear = "";
+    clear.textContent = browseClearArmed ? "再点一次，全部删除" : "全部删除";
     clear.onclick = async () => {
       if (!browseClearArmed) {
         browseClearArmed = true;
         clear.textContent = "再点一次，全部删除";
-        setTimeout(() => { browseClearArmed = false; clear.textContent = "全部删除"; }, 4000);
+        setTimeout(() => {
+          browseClearArmed = false;
+          const shown = memoryBody.querySelector<HTMLButtonElement>("[data-browse-clear]");
+          if (shown) shown.textContent = "全部删除";
+        }, 4000);
         return;
       }
       browseClearArmed = false;

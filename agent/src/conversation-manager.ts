@@ -368,8 +368,13 @@ export class ConversationManager {
 return !!job&&job.request.originConversationId===origin&&job.receipt.runId===this.getTaskProgress(target)?.runId;}
   private lifecycle: "connected" | "disconnected" | "disposed" = "connected";
   private get connected(): boolean { return this.lifecycle === "connected"; }
+  private connections = 0;
   reconnect(): void {
-    if (this.lifecycle !== "disposed") this.lifecycle = "connected";
+    if (this.lifecycle === "disposed") return;
+    this.lifecycle = "connected";
+    this.connections += 1;
+    for (const id of this.entries.keys()) void this.drainPendingTextFollowUp(id);
+    this.pumpTasks();
   }
   private pumpTasks(){if(this.connected)void this.taskQueue.pump().catch(()=>this.emit({type:'agent_event',conversationId:DEFAULT_CONVERSATION_ID,event:{kind:'error',message:'待办调度未能保存状态，请核对任务记录；不会自动重做。'}}));}
   private runningTasks(){return new Set([...this.pendingStarts,...[...this.entries.values()].flatMap(e => e.runtime.session.isStreaming()||this.getTaskProgress(e.summary.id)?.state==='running' ? [e.summary.id] : [])]).size;}
@@ -1940,6 +1945,32 @@ return receipt;
     return { status: 'applied' as const, runId: request.expectedRunId, message };
   }
 
+  private async deliverRequirement(request: TaskActionRequest, entry: ConversationEntry, runId: string | null, deliver: () => void | Promise<void>): Promise<void> {
+    const progress = this.progress.get(request.conversationId)!;
+    const revoke = progress.recordRequirement(request.text ?? '', request.context, request.attachments);
+
+    try { await deliver(); }
+    catch (error) {
+      if (error instanceof TaskActionRejected) {
+        revoke();
+        await entry.runtime.session.persistTaskResults?.(progress.snapshot());
+      }
+      throw error;
+    }
+
+    const current = this.progress.get(request.conversationId);
+    const sameRun = !!current && (current.snapshot().runId ?? null) === runId;
+    if (sameRun) {
+      current.reviseResults();
+      current.recordUserTurn(request.text ?? '', request.requestId);
+    }
+    // WHY: the change is already with the task, so a failed save is a warning; reporting it as undelivered would invite sending it twice.
+    try {
+      await entry.runtime.session.persistRecoveryAttachments?.(runId, request.attachments);
+      if (sameRun) await entry.runtime.session.persistTaskResults?.(current.snapshot());
+    } catch { this.emit({ type: 'agent_event', conversationId: request.conversationId, event: { kind: 'error', message: '修改已经收到，但没能存下来。要是任务中途断了，继续前需要重说一次。' } }); }
+  }
+
   private async steerDispatchedTask(
     request: TaskActionRequest,
     entry: ConversationEntry,
@@ -1949,8 +1980,14 @@ return receipt;
     if (snapshot.state === 'interrupted') {
       if (this.checkpointResumes.has(request.conversationId)) throw new TaskActionRejected('正在恢复原任务，这条修改还没发送。');
       const progress = this.progress.get(request.conversationId)!;
-      progress.recordRequirement(request.text ?? '', undefined, request.attachments);
-      await entry.runtime.session.persistRecoveryAttachments?.(snapshot.runId ?? null, request.attachments);
+      const revoke = progress.recordRequirement(request.text ?? '', undefined, request.attachments);
+      try {
+        await entry.runtime.session.persistRecoveryAttachments?.(snapshot.runId ?? null, request.attachments);
+        await entry.runtime.session.persistTaskResults?.(progress.snapshot());
+      } catch (error) {
+        revoke();
+        throw error instanceof TaskActionRejected ? error : new TaskActionRejected('这条修改没能存下来，原任务没变。请再发一次。');
+      }
       progress.reviseResults();
       progress.recordUserTurn(request.text ?? '', request.requestId);
       await entry.runtime.session.persistTaskResults?.(progress.snapshot());
@@ -1959,14 +1996,8 @@ return receipt;
 
     if (entry.runtime.session.isHeld()) {
       const originRun = snapshot.runId;
-      this.progress.get(request.conversationId)!.recordRequirement(request.text ?? '', request.context, request.attachments);
-      await entry.runtime.session.persistRecoveryAttachments?.(originRun ?? null, request.attachments);
-      entry.runtime.session.queueSteerForResume(request.text ?? '', request.context, request.attachments, request.pages);
-      if (this.progress.get(request.conversationId)?.snapshot().runId === originRun) {
-        this.progress.get(request.conversationId)?.reviseResults();
-        this.progress.get(request.conversationId)?.recordUserTurn(request.text ?? '', request.requestId);
-        await entry.runtime.session.persistTaskResults?.(this.progress.get(request.conversationId)!.snapshot());
-      }
+      await this.deliverRequirement(request, entry, originRun ?? null, () =>
+        entry.runtime.session.queueSteerForResume(request.text ?? '', request.context, request.attachments, request.pages));
       const handoff = this.pendingHandoffs.get(request.conversationId);
       if (handoff && originRun === handoff.runId && handoff.version === (this.controlVersions.get(request.conversationId) ?? 0)) {
         this.pendingHandoffs.delete(request.conversationId);
@@ -1986,26 +2017,12 @@ return receipt;
       throw new TaskActionRejected('原任务已中止或变了，修改没有发送。');
     }
     const originRun = snapshot.runId;
-    const revokeRequirement = this.progress.get(request.conversationId)!.recordRequirement(request.text ?? '', request.context, request.attachments);
-    await entry.runtime.session.persistRecoveryAttachments?.(originRun ?? null, request.attachments);
-    try {
-      await entry.runtime.session.steerCurrentTask(request.text!, request.context, request.attachments, {
+    await this.deliverRequirement(request, entry, originRun ?? null, () =>
+      entry.runtime.session.steerCurrentTask(request.text!, request.context, request.attachments, {
         rewrite: request.source === 'text',
         pages: request.pages,
         spoken: request.source === 'voice' || inputOptions?.spoken,
-      });
-    } catch (error) {
-      if (error instanceof TaskActionRejected) {
-        revokeRequirement();
-        await entry.runtime.session.persistTaskResults?.(this.progress.get(request.conversationId)!.snapshot());
-      }
-      throw error;
-    }
-    if (this.progress.get(request.conversationId)?.snapshot().runId === originRun) {
-      this.progress.get(request.conversationId)?.reviseResults();
-      this.progress.get(request.conversationId)?.recordUserTurn(request.text ?? '', request.requestId);
-      await entry.runtime.session.persistTaskResults?.(this.progress.get(request.conversationId)!.snapshot());
-    }
+      }));
     return { status: 'accepted' as const, runId: originRun, message: `${request.source === 'voice' ? '语音修改' : '修改'}已送达当前任务：${request.text}` };
   }
   list(): ConversationSummary[] { return [...this.entries.values()].map(({ summary }) => ({ ...summary })); }
@@ -2206,13 +2223,8 @@ return receipt;
         },
         deliveryFacts: () => progress.deliveryFacts(),
         answerSources: () => progress.answerSources(),
-        releaseAfterHandback: () => {
-          const released = progress.releaseAfterHandback();
-
-          if (released.length) runtime.session.persistTaskResults?.(progress.snapshot());
-
-          return released;
-        },
+        releasableAfterHandback: () => progress.releasableAfterHandback(),
+        releaseAfterHandback: ids => { progress.releaseAfterHandback(ids); if (ids.length) runtime.session.persistTaskResults?.(progress.snapshot()); },
       });
       runtime.session.bindDeliveryRun?.(() => this.progress.get(id)?.snapshot().runId ?? null);
 
@@ -2617,6 +2629,7 @@ return true;}
     const next = this.pendingTextFollowUps.peek(id);
     if (!next) return;
     const queueGen = this.pendingTextFollowUps.generation(id);
+    const connection = this.connections;
     const controlVersion = this.controlVersions.get(id) ?? 0;
     const stillCurrent = () =>
       this.connected &&
@@ -2625,6 +2638,9 @@ return true;}
       (this.controlVersions.get(id) ?? 0) === controlVersion;
     this.drainingFollowUps.add(id);
     let shouldContinue = false;
+    let cutOff = false;
+    // WHY: a request number is answered once; putting the question back under the same one would replay the refusal instead of asking.
+    const putBack = () => this.pendingTextFollowUps.prepend(id, { ...next, request: { ...next.request, requestId: `input-${randomUUID()}` } });
     try {
       this.pendingTextFollowUps.shift(id);
       const reply = await this.dispatchTaskAction(
@@ -2634,12 +2650,14 @@ return true;}
         true,
       );
       if (reply.busyConflict && stillCurrent()) {
-        this.pendingTextFollowUps.prepend(id, next);
+        putBack();
         return;
       }
-      if (!stillCurrent()) return;
-      if (next.originRequestId) {
-        this.emitReceipt({
+      cutOff = reply.status === 'rejected' && (!this.connected || this.connections !== connection)
+        && this.entries.has(id) && this.pendingTextFollowUps.generation(id) === queueGen;
+      if (cutOff) putBack();
+      if (next.originRequestId && !cutOff) {
+        const receipt: TaskReceipt = {
           ...reply,
           requestId: next.originRequestId,
           conversationId: id,
@@ -2649,8 +2667,11 @@ return true;}
           text: next.originText ?? next.request.text ?? '',
           targetTitle: reply.targetTitle || entry.summary.title || '任务安排',
           updatedAt: Date.now(),
-        });
+        };
+        this.dispatcher.store.settle(receipt);
+        if (stillCurrent() || this.connected && this.connections !== connection) this.emitReceipt(receipt);
       }
+      if (!stillCurrent()) return;
       shouldContinue = reply.status !== 'accepted' && reply.status !== 'applied';
     } catch (error) {
       if (stillCurrent()) {
@@ -2659,6 +2680,7 @@ return true;}
       }
     } finally {
       this.drainingFollowUps.delete(id);
+      if (cutOff) void this.drainPendingTextFollowUp(id);
     }
     if (shouldContinue && stillCurrent() && this.pendingTextFollowUps.size(id) > 0 && !this.isConversationActivelyRunning(id)) {
       void this.drainPendingTextFollowUp(id);
@@ -2695,6 +2717,8 @@ return true;}
         return {status:'accepted' as const, runId:this.getTaskProgress(request.conversationId)?.runId??null, message:routed.question};
       }
       const accepted = routed.receipts?.every(receipt => ['accepted','applied','queued'].includes(receipt.status));
+      const waiting = routed.receipts?.find(receipt => receipt.taskState === 'interrupted' && receipt.conversationId === request.conversationId);
+      if (accepted && waiting) return { action: waiting.action, status: waiting.status, runId: waiting.runId, message: waiting.message, taskState: waiting.taskState };
       return {status:accepted?'accepted' as const:'rejected' as const, runId:this.getTaskProgress(request.conversationId)?.runId??null,
         message:accepted?'已分派到对应任务。':routed.receipts?.map(receipt=>receipt.message).join('；')??'任务没有分派。'};
     });
@@ -3232,7 +3256,8 @@ return;
     this.pagePoint.clear();
     for (const observer of this.observers.values()) observer.dispose();
     for (const abort of this.voiceTurnAborts.values()) abort.abort();
-    await Promise.all([...this.entries.values()].map(entry => entry.runtime.session.flushPersistence?.()));
+    // WHY: this only waits for writes still under way; one that failed must not keep the user from deleting everything.
+    await Promise.allSettled([...this.entries.values()].map(entry => entry.runtime.session.flushPersistence?.()));
     for (const { runtime } of this.entries.values()) this.disposeStaleRuntime(runtime);
 
     await Promise.allSettled(inFlight);
