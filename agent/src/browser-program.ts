@@ -609,15 +609,17 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     const sub = nextSubId(stepId);
 
     // WHY: waiting asks whether something has appeared, not which one to act on, so a list with several rows is an answer and not an ambiguity.
-    const anyVisible = async (error: unknown): Promise<"yes" | "no"> => {
+    const anyShown = async (error: unknown, usable = false): Promise<boolean> => {
       const css = target.replace(/^loc=css:/, "");
 
       if (/^(?:@|loc=|text=|xpath=|\/\/)/.test(css)) throw error;
-      const { total, elements } = await options.call("read_elements", { selector: css }, sub(), "readonly-poll") as ToolContract["read_elements"]["data"];
+      const selector = usable ? `:is(${css}):not(${[":disabled", '[aria-disabled="true"]', "[inert]"].flatMap(off => [off, `${off} *`]).join()})` : css;
+      const { elements, truncated } = await options.call("read_elements", { selector, limit: 200 }, sub(), "readonly-poll") as ToolContract["read_elements"]["data"];
+      const shown = elements.some(element => element.visible);
 
-      if (!total) throw error;
+      if (!shown && truncated) throw error;
 
-      return elements.some(element => element.visible) ? "yes" : "no";
+      return shown;
     };
 
     const probeVisible = async (): Promise<"yes" | "no" | "missing" | "pending"> => {
@@ -641,7 +643,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
         if (errorCode(text) === "NOT_READY") return "pending";
 
-        if (errorCode(text) === "AMBIGUOUS") return anyVisible(error);
+        if (errorCode(text) === "AMBIGUOUS") return await anyShown(error) ? "yes" : "no";
         throw error;
       }
     };
@@ -661,7 +663,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
         if (isRetryableWait(text)) return false;
 
-        if (errorCode(text) === "AMBIGUOUS") return true;
+        if (errorCode(text) === "AMBIGUOUS") return anyShown(error, true);
         throw error;
       }
     };
