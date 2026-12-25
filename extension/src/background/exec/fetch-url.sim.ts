@@ -50,7 +50,7 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
     for (const place of ["local", "loopback"] as const) {
       const calls = network(place);
       await assert.rejects(
-        () => fetchUrl({ url: "https://docs.example.org/report?id=1" }),
+        () => fetchUrl({ url: "https://docs.example.org/report?id=1" }, { isDirectPublicHost: () => true }),
         (err: unknown) => err instanceof FetchRefused && (err as { executionFact?: string }).executionFact === "not_executed",
       );
       assert.ok(calls.filter(call => call.space === place).every(call => call.credentials === "omit" && call.url === "https://docs.example.org/"));
