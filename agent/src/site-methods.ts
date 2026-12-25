@@ -10,7 +10,7 @@ interface MethodRuntime {
   check(): void;
 }
 
-// WHY: 站点方法通过只读 js（Runtime.evaluate throwOnSideEffect）读取页面，Chrome 158 会拒绝 new URL、Element.matches、Element.closest 与 performance.getEntriesByType。
+// WHY: 站点方法通过只读 js（Runtime.evaluate throwOnSideEffect）读取页面，Chrome 158 会拒绝 new URL 与 performance.getEntriesByType。
 const READ_X_POST = String.raw`(() => {
   const id = location.pathname.match(/^\/[^/]+\/status\/(\d+)(?:\/|$)/)?.[1];
   if (!id) return { status: 'unavailable', reason: 'Open a specific post first.', url: location.href };
