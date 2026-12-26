@@ -1,6 +1,17 @@
 export type CollectionRead = "index" | "read" | "discussion";
 
+export interface ReadOptions {
+  section?: "text" | "bold" | "tags" | "links";
+  query?: string;
+  position?: number;
+  offset?: number;
+  tag?: string;
+  from?: string;
+  until?: string;
+}
+
 export type CollectionKind =
+  | "memos" | "zhSearch" | "zhQuestion" | "zhAnswer" | "zhArticle"
   | "biliVideo" | "biliList" | "biliSpace" | "biliFavorites"
   | "repository" | "releases" | "issue" | "code" | "repoSearch"
   | "note" | "notes" | "notebook";
@@ -13,6 +24,7 @@ export interface SiteItem {
   duration?: string;
   date?: string;
   metric?: string;
+  nextOffset?: number;
   active?: boolean;
   label?: string;
 }
@@ -33,6 +45,13 @@ export interface SiteCollection {
 export function collectionPage(url: URL): CollectionKind | null {
   const host = url.hostname;
   const path = url.pathname;
+  if (host === "v.flomoapp.com" && /^\/mine(?:\/|$)/.test(path)) return "memos"; // WHY: hardcode-ok Only Flomo's own notes app has the saved-memo list.
+  if (host === "www.zhihu.com" || host === "zhihu.com") { // WHY: hardcode-ok Bind question and answer selectors to their actual site.
+    if (/^\/question\/\d+\/answer\/\d+\/?$/.test(path)) return "zhAnswer";
+    if (/^\/question\/\d+\/?$/.test(path)) return "zhQuestion";
+    if (path === "/search") return "zhSearch";
+  }
+  if (host === "zhuanlan.zhihu.com" && /^\/p\/\d+\/?$/.test(path)) return "zhArticle"; // WHY: hardcode-ok Column articles have a separate origin and DOM.
   const bili = path.replace(/^\/(?:zh-(?:Hans|Hant)|en)(?=\/)/i, "");
   if (host === "www.bilibili.com" || host === "m.bilibili.com") { // WHY: hardcode-ok These video routes belong to the Bilibili desktop and mobile web players.
     if (/^\/video\/(?:BV[\w]+|av\d+)(?:\/|$)/i.test(bili)) return "biliVideo";
@@ -71,9 +90,12 @@ export function canIndex(value: string): boolean {
 export function collectionPreview(view: SiteCollection): string {
   const facts = Object.entries(view.facts).filter(([key]) => key !== "noteId").map(([k,v]) => k + ": " + v);
   const heading = [view.heading, ...facts].join("\n");
+  if ((view.page === "zhAnswer" || view.page === "zhArticle") && view.excerpt && heading.length + view.excerpt.length <= 4900) {
+    return heading + "\nCurrent item: rendered text only. Counts belong to this item, not the question.\n" + view.excerpt;
+  }
   if (view.page === "note") return heading + "\nOnly distinct carousel slides, excluding duplicates and comment photos. No comments or image contents read.";
   // WHY: A bounded episode/release directory is cheaper than another model turn. Open feeds have no natural end.
-  const directory = view.page === "biliVideo" || view.page === "releases" || view.page === "repository";
+  const directory = view.page === "zhAnswer" || view.page === "zhArticle" || view.page === "biliVideo" || view.page === "releases" || view.page === "repository";
   const limit = directory ? 24 : 5;
   const chosen = view.items.slice(0, limit);
   const active = view.items.find(item => item.active);

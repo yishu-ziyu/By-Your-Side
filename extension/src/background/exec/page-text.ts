@@ -1,4 +1,6 @@
-import { collectionPage, type CollectionKind, type CollectionRead, type SiteCollection } from "../../../../shared/site-collections.js";
+import { probeMemos } from "./site-fetchers/flomo-view.js";
+import { probeZhihu } from "./site-fetchers/zhihu-view.js";
+import { collectionPage, type CollectionKind, type CollectionRead, type ReadOptions, type SiteCollection } from "../../../../shared/site-collections.js";
 import { probeBili } from "./site-fetchers/bilibili.js";
 import { probeNotes } from "./site-fetchers/rednote.js";
 import { probeRepository } from "./site-fetchers/github-view.js";
@@ -12,15 +14,16 @@ import { resolveReadableTab } from "../state.js";
 import { readPdfTab } from "./pdf-text.js";
 import { trySiteFetchers } from "./site-fetchers/host.js";
 
-async function readView(tabId: number, url: string, mode: CollectionRead = "read"): Promise<SiteView | null> {
+async function readView(tabId: number, url: string, mode: CollectionRead = "read", pick: ReadOptions = {}): Promise<SiteView | null> {
   const kind = sitePage(url);
   if (!kind) return null;
   const target = { tabId };
   const page = collectionPage(new URL(url));
   if (page) {
-    const func: (p: CollectionKind, mode: CollectionRead) => SiteCollection | null = page.startsWith("bili") ? probeBili
+    const func: (p: CollectionKind, mode: CollectionRead, pick: ReadOptions) => SiteCollection | null =
+      page === "memos" ? probeMemos : page.startsWith("zh") ? probeZhihu : page.startsWith("bili") ? probeBili
       : page.startsWith("note") ? probeNotes : probeRepository;
-    const [response] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func, args: [page, mode] });
+    const [response] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func, args: [page, mode, pick] });
     return response?.result?.url === url && response.result.page === page ? response.result : null;
   }
   if (kind === "video" || kind === "videos") {
@@ -43,7 +46,7 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
   if (params.siteView && params.siteView !== "preview") {
     const empty = { text: "", totalChars: 0, tabId: tab.id, url: tab.url };
     if (!tab.url || (params.siteView === "index" && !canUsePageIndex(tab.url))) return empty;
-    const view = await readView(tab.id, tab.url, params.siteView).catch(() => null);
+    const view = await readView(tab.id, tab.url, params.siteView, params.pick).catch(() => null);
     if (!view || (await chrome.tabs.get(tab.id)).url !== tab.url) return empty;
     if (params.siteView === "index") return { ...empty, sitePreview: sitePreview(view) };
     return { ...empty, siteView: view };

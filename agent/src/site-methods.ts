@@ -1,5 +1,6 @@
+import type { ReadOptions } from "../../shared/site-collections.js";
 import { parseTimedCaptions } from "../../shared/timed-captions.js";
-import { canUsePageIndex, type SiteView } from "../../shared/site-views.js";
+import { canUsePageIndex, sitePage, type SiteView } from "../../shared/site-views.js";
 import { SITE_METHODS, siteMethodsFor, siteOfUrl } from "../../shared/site-methods.js";
 import type { ToolName } from "../../shared/protocol.js";
 
@@ -120,7 +121,7 @@ async function addFlomoMemo(params: Fields, method: (typeof SITE_METHODS)[number
 export async function runSiteMethod(params: Fields, runtime: MethodRuntime): Promise<Fields> {
   const method = SITE_METHODS.find(item => item.id === params.id);
   if (!method) throw new Error("INVALID_ARGUMENT: unknown built-in website method; use an id offered for the current site");
-  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source", "seenIds", "section", "offset"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text, source, seenIds, section and offset");
+  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source", "seenIds", "section", "offset", "position", "tag", "from", "until"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text, source, seenIds, section, offset, position, tag, from and until");
   if (params.tabId !== undefined && (!Number.isSafeInteger(params.tabId) || Number(params.tabId) <= 0)) throw new Error("INVALID_ARGUMENT: tabId must be a positive integer");
   const call = async (name: ToolName, args: Fields) => { runtime.check(); const value = await runtime.call(name, args); runtime.check(); return fields(value); };
   const tabs = await call("list_tabs", {});
@@ -211,6 +212,17 @@ async function readViewMethod(
   call: (name: ToolName, args: Fields) => Promise<Fields | null>, unchanged: () => Promise<void>,
 ): Promise<Fields> {
   if (!siteMethodsFor(sourceUrl).some(m => m.id === id)) throw new Error("INVALID_ARGUMENT: this method needs a different page on the site");
+  if (id.startsWith("zhihu.") || id.startsWith("flomo.")) { // WHY: hardcode-ok These two sites filter selected results in the isolated document, before returning text.
+    const pick = readOptions(id,params);
+    const data = await call("page_text", {tabId:base.tabId, siteView:id.endsWith(".comments") ? "discussion" : "read", pick});
+    await unchanged();
+    const view = data?.siteView as SiteView | undefined;
+    const cleanBase = {...base, sourceUrl:sourceUrl.split(/[?#]/)[0]};
+    if (!view || view.kind !== "collection" || view.url !== sourceUrl || view.page !== sitePage(sourceUrl) || data?.tabId !== base.tabId)
+      return {...cleanBase,status:"unavailable",reason:"The selected site item could not be verified."};
+    if (id === "flomo.read") return selectedMemo(view.items, pick, cleanBase);
+    return {...cleanBase,...projectView(id,view,[])};
+  }
   if (params.section === "text" && canUsePageIndex(sourceUrl)) {
     const offset = params.offset ?? 0;
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 240_000) throw new Error("INVALID_ARGUMENT: invalid page text offset");
@@ -241,4 +253,50 @@ async function readViewMethod(
     result.sourceUrl = url.origin + url.pathname;
   }
   return result;
+}
+
+function readOptions(id:string,params:Fields): ReadOptions {
+  const opts:ReadOptions={};
+  if (id === "flomo.read") {
+    const n=params.position;
+    if (typeof n!=="number" || !Number.isSafeInteger(n) || n<1 || n>10_000) throw new Error("INVALID_ARGUMENT: position must be a positive integer");
+    opts.position=n;
+  }
+  if (params.section!==undefined) {
+    const allowed=id==="flomo.read" ? ["text","bold","tags","links"] : ["text","links"];
+    if (typeof params.section!=="string" || !allowed.includes(params.section)) throw new Error("INVALID_ARGUMENT: unsupported section");
+    opts.section=params.section as ReadOptions["section"];
+  }
+  for(const key of ["query","tag","from","until"] as const){
+    const value=params[key];
+    if(value===undefined)continue;
+    if (typeof value!=="string" || !value.trim() || value.length>160) throw new Error("INVALID_ARGUMENT: empty or overlong filter");
+    if(key!=="query" && id!=="flomo.find") throw new Error("INVALID_ARGUMENT: filters require flomo.find");
+    if (key==="tag" && !value.trim().replace(/^#/,"").trim()) throw new Error("INVALID_ARGUMENT: tag cannot be empty");
+    if (key==="from"||key==="until") {
+      const parsed = new Date(value);
+      if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10)!==value) throw new Error("INVALID_ARGUMENT: use YYYY-MM-DD");
+    }
+    opts[key]=value.trim();
+  }
+  if(id==="flomo.find"&&!opts.query&&!opts.tag&&!opts.from&&!opts.until)throw new Error("INVALID_ARGUMENT: supply a filter to search loaded memos");
+  if (opts.from && opts.until && opts.from>opts.until) throw new Error("INVALID_ARGUMENT: reversed date interval");
+  if (params.offset!==undefined) {
+    if(typeof params.offset!=="number"||!Number.isSafeInteger(params.offset)||params.offset<0||params.offset>240_000) throw new Error("INVALID_ARGUMENT: invalid offset");
+    opts.offset=params.offset;
+  }
+  return opts;
+}
+
+function selectedMemo(items: import("../../shared/site-collections.js").SiteItem[], pick: ReadOptions, base: Fields): Fields {
+  const item=items[0];
+  if (!item || items.length!==1 || item.id!==String(pick.position)) {
+    return {...base,status:"unavailable",reason:"The requested saved memo could not be verified in this list."};
+  }
+  const section=pick.section ?? "text";
+  const offset=pick.offset ?? 0;
+  return {...base,position:pick.position,date:item.date,section,text:item.title,offset,
+    status:item.nextOffset!==undefined || offset ? "partial":"observed",
+    ...(item.nextOffset!==undefined ? {nextOffset:item.nextOffset}:{}),
+    scope:"Only the selected field of one rendered saved memo. A missing attachment or link is not an empty note."};
 }
