@@ -20,6 +20,16 @@ flowchart TD
 
 第 3 到 5 步运行在扩展的隐藏页面里（`extension/src/inproc/`），没有服务器，也没有要另外启动的本机程序。网页里的划词、光标和浮层在 `extension/src/content/`。几边共用的消息格式在 `shared/protocol.ts`。
 
+## 站点按需读取
+
+[七站读取指南](./SITE_READING.md)按页面列出首读内容、补读方式和实测取舍。排查一次读取时，沿下面三步看。
+
+1. **这次有没有用站点索引？** [会话入口](./agent/src/session.ts) 的 `readInitialPage` 检查提问方式、标签页和网址。条件不符或索引不可用时沿用通用读页流程。
+2. **模型第一轮看到了什么？** [站点视图](./shared/site-views.ts) 和[列表与详情视图](./shared/site-collections.ts) 识别页面、裁剪预览。[后台读页](./extension/src/background/exec/page-text.ts) 调用[各站提取器](./extension/src/background/exec/site-fetchers/)核对当前对象。网页上可见的内容可能超出首读范围。
+3. **还缺什么证据？** [站点方法清单](./shared/site-methods.ts) 按页面提供可用方法、参数和验证条件。模型经 [`browser.siteMethod`](./agent/src/browser-program.ts) 调用[对应方法](./agent/src/site-methods.ts)。检查返回的来源和覆盖范围，分清只读、搜索跳转和写入。
+
+扩展到新站点时，先用常见问题找出能直接回答的最小信息，再用靠后的目录项、长正文和未加载的评论检查是否会漏读或误判。比较时保留通用读页作为对照，同时看回答正确性、首读字符、后续调用次数和整题用量。
+
 ## 答后核对
 
 助手答完，先核对有没有做完、说得对不对，再决定收尾还是让它补一次。从 `agent/src/answer-check.ts` 读起。
