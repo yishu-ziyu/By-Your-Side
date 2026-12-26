@@ -88,9 +88,15 @@ try{
 
  await recoveryStage('browser-restart', () => rp.restart());
  await recoveryStage('restored-panel-ready', open);
- await recoveryStage('history-restored', () => until(async()=>((await state()).text?.includes(code))||undefined,30000,"原会话历史恢复"));const after=await state();evidence.after=after;await rp.screenshot(panel,join(out,'after.png'));
- assert.ok(after.text.includes(code),'大图不挤掉旧文字');assert.ok(after.cards.some(c=>c.name==='resume.csv'&&c.deleted!=='true'),'文件卡片恢复');
- await recoveryStage('image-restored', () => until(async()=>((await state()).cards.some(c=>c.image?.length>256*1024))||undefined,30000,"原图片恢复"));
+ await recoveryStage('history-restored', () => until(async()=>((await state()).text?.includes(code))||undefined,30000,"原会话历史恢复"));
+ // WHY: 文字回放后还要异步读取附件。等两张卡在同一次读取里都恢复，再核对并下载。
+ const after=await recoveryStage('image-restored', () => until(async()=>{
+  const snapshot=await state();
+  const file=snapshot.cards.some(c=>c.name==='resume.csv' && c.deleted!=='true');
+  return file && snapshot.cards.some(c=>c.image?.length>256*1024) ? snapshot : undefined;
+ },30000,"原 CSV 文件卡片与大图恢复"));
+ evidence.after=after;await rp.screenshot(panel,join(out,'after.png'));
+ assert.ok(after.text.includes(code),'大图不挤掉旧文字');
  const compact=await rp.evaluate(panel,`(()=>{const card=document.querySelector('.artifact-card[data-kind="image"]'),img=card.querySelector('img'),input=document.querySelector('#input');return {imageHeight:img.getBoundingClientRect().height,cardHeight:card.getBoundingClientRect().height,bottom:card.getBoundingClientRect().bottom,inputTop:input.getBoundingClientRect().top};})()`);
  assert.ok(compact.imageHeight<=48,'默认缩略图不占满消息区');assert.ok(compact.bottom<compact.inputTop,'图片名称和操作在输入框上方');evidence.compactCard=compact;
  const noModelBefore=requests.length;await rp.click(panel,'.artifact-card[data-kind="image"] .artifact-preview-toggle');
