@@ -89,3 +89,37 @@ test("short answer excerpt fits. Large text and memo body are not appended to an
   assert.doesNotMatch(big,/full text/);
   assert.doesNotMatch(sitePreview({...sample,url:flomo,page:"memos"}),/selected passage/);
 });
+
+test("Zhihu long reads expose the offset needed to fetch the rest of the same selection", async () => {
+  const article = "https://zhuanlan.zhihu.com/p/326";
+  const pieces = ["a".repeat(7000), "the last paragraph"];
+  const runtime = {
+    check() {},
+    async call(name: string, args: Record<string,unknown>) {
+      if (name === "list_tabs") return {tabs:[{id:4,working:true,url:article}]};
+      const pick = args.pick as {offset?:number;query?:string};
+      assert.equal(pick.query, "Chapter 2");
+      const view = {kind:"collection",page:"zhArticle",url:article,heading:"Example",facts:{},items:[],scope:"Selection"};
+      if (!pick.offset) return {tabId:4,siteView:{...view,excerpt:pieces[0],nextOffset:7000}};
+      assert.equal(pick.offset, 7000);
+      return {tabId:4,siteView:{...view,excerpt:pieces[1]}};
+    },
+  };
+  const request = {id:"zhihu.read",query:"Chapter 2"};
+  const first = await runSiteMethod(request, runtime);
+  assert.equal(first.nextOffset, 7000);
+  const last = await runSiteMethod({...request,offset:first.nextOffset},runtime);
+  assert.equal(last.nextOffset, undefined);
+  assert.equal(String(first.excerpt)+last.excerpt, pieces.join(""));
+});
+
+test("an invalid memo request cannot broaden a field read to a list of excerpts", async () => {
+  for (const params of [
+    {id:"flomo.find",position:2,tag:"work"}, {id:"flomo.find",section:"links",query:"topic"},
+    {id:"flomo.read",position:1,query:"topic"},
+  ]) {
+    const h = host(flomo);
+    await assert.rejects(runSiteMethod(params,h), /INVALID_ARGUMENT/);
+    assert.ok(!h.calls.some(c=>c.name==="page_text"));
+  }
+});
