@@ -1,5 +1,6 @@
 import { parseTimedCaptions } from "../../shared/timed-captions.js";
-import { SITE_METHODS, siteOfUrl } from "../../shared/site-methods.js";
+import type { SiteView } from "../../shared/site-views.js";
+import { SITE_METHODS, siteMethodsFor, siteOfUrl } from "../../shared/site-methods.js";
 import type { ToolName } from "../../shared/protocol.js";
 
 type Fields = Record<string, unknown>;
@@ -10,25 +11,44 @@ interface MethodRuntime {
   check(): void;
 }
 
-// WHY: 站点方法通过只读 js（Runtime.evaluate throwOnSideEffect）读取页面，Chrome 158 会拒绝 new URL 与 performance.getEntriesByType。
-const READ_X_POST = String.raw`(() => {
-  const id = location.pathname.match(/^\/[^/]+\/status\/(\d+)(?:\/|$)/)?.[1];
-  if (!id) return { status: 'unavailable', reason: 'Open a specific post first.', url: location.href };
-  const articles = [...document.querySelectorAll('article[data-testid="tweet"]')];
-  const article = articles.find(article => {
-    let link = article.querySelector('time');
-    while (link && !(link.tagName === 'A' && link.hasAttribute('href'))) link = link.parentElement;
-    return link && String(link.pathname || '').match(/\/status\/(\d+)(?:\/|$)/)?.[1] === id;
+function projectView(method: string, view: SiteView, seenIds: string[]): Fields {
+  const missing = { status: "unavailable", reason: "No matching items on this page yet. Check the page before drawing a conclusion." };
+  if (view.kind === "video") {
+    const { comments, ...video } = view;
+    if (method === "youtube.comments") return comments.length ? { status: "partial", videoId: video.videoId, comments, scope: "Loaded comments only, up to 15, excerpted." } : missing; // WHY: hardcode-ok Keep comment text out of the metadata-only command.
+    return { ...video, status: video.author && video.duration ? "observed" : "partial", scope: "Loaded metadata and description excerpt, up to 100 chapters and 25 external links. Not a transcript." };
+  }
+  if (view.kind === "videos") {
+    const videos = view.videos.filter(v => !seenIds.includes(v.id));
+    return { status: "partial", videos, channel: view.channel, scope: "Loaded ordinary videos in DOM order, at most 30 before deduplication. Not a full playlist." };
+  }
+  const known = new Set(seenIds);
+  const posts = view.posts.filter(p => {
+    if (!p.statusId || known.has(p.statusId)) return false;
+    known.add(p.statusId);
+    return true;
   });
-  if (!article) return { status: 'unavailable', reason: 'The requested post is not rendered. It may require sign-in or may be unavailable.', url: location.href, postId: id };
-  const text = article.querySelector('[data-testid="tweetText"]')?.innerText ?? '';
-  const more = article.querySelector('[data-testid="tweet-text-show-more-link"]');
-  return { status: text && !more ? 'observed' : 'partial', url: location.href, postId: id, text, needsExpansion: !!more, scope: 'requested post only; not a complete reply thread', author: article.querySelector('[data-testid="User-Name"]')?.innerText ?? '', publishedAt: article.querySelector('time')?.dateTime ?? null };
-})()`;
+  if (method === "x.read-post" || method === "x.thread") {
+    const id = new URL(view.url).pathname.match(/^\/\w+\/status\/(\d+)/)?.[1];
+    const post = posts.find(p => p.statusId === id && p.permalink);
+    if (!post || !id) return missing;
+    if (method === "x.thread") return { status: "partial", post, nearby: posts.filter(p => p !== post), scope: "Loaded conversation in display order. Nearby posts may include recommendations; do not assume a reply relationship." };
+    return { ...post, postId: id, url: view.url, author: post.authorHandle || post.authorName, publishedAt: post.timestamp,
+      status: post.needsExpansion || !post.text ? "partial" : "observed", scope: "Only this rendered post. Media links do not establish media content." };
+  }
+  return { status: "partial", profile: view.profile, posts, scope: "Loaded slice only, at most 40 before deduplication. Scroll to load more. An empty slice is not proof of the end." };
+}
 
-function transcript(text: string): { text: string; format: string } | null {
+function transcript(text: string, phrase?: string): { text: string; format: string } | null {
   const parsed = parseTimedCaptions(text);
 
+  if (phrase && parsed) {
+    const q = phrase.toLowerCase();
+    const matches = parsed.cues.filter(cue => cue.text.toLowerCase().includes(q));
+    return { format: parsed.format, text: matches.length
+      ? matches.slice(0, 30).map(c => "[" + c.start + "s] " + c.text).join("\n") + (matches.length > 30 ? "\n[first 30 matches]" : "")
+      : "No single cue matched. The phrase may span multiple cues." };
+  }
   return parsed && { text: parsed.cues.map(cue => cue.text).join("\n"), format: parsed.format };
 }
 
@@ -92,7 +112,7 @@ async function addFlomoMemo(params: Fields, method: (typeof SITE_METHODS)[number
 export async function runSiteMethod(params: Fields, runtime: MethodRuntime): Promise<Fields> {
   const method = SITE_METHODS.find(item => item.id === params.id);
   if (!method) throw new Error("INVALID_ARGUMENT: unknown built-in website method; use an id offered for the current site");
-  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text and source");
+  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source", "seenIds"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text, source and seenIds");
   if (params.tabId !== undefined && (!Number.isSafeInteger(params.tabId) || Number(params.tabId) <= 0)) throw new Error("INVALID_ARGUMENT: tabId must be a positive integer");
   const call = async (name: ToolName, args: Fields) => { runtime.check(); const value = await runtime.call(name, args); runtime.check(); return fields(value); };
   const tabs = await call("list_tabs", {});
@@ -126,16 +146,11 @@ export async function runSiteMethod(params: Fields, runtime: MethodRuntime): Pro
     return { ...base, status: matches ? "observed" : "unavailable", query, url: page?.url, text: page?.text ?? "", instruction: "Inspect the actual results and access barriers. Navigation is not proof that the requested content was found." };
   }
 
-  if (method.operation === "post") {
-    if (!/^\/[^/]+\/status\/\d+(?:\/|$)/.test(new URL(sourceUrl).pathname)) throw new Error("INVALID_ARGUMENT: x.read-post requires a specific post URL");
-    const response = await call("js", { tabId, code: READ_X_POST });
-    await unchanged();
-    const post = fields(response?.value);
-    const wanted = new URL(sourceUrl).pathname.match(/\/status\/(\d+)/)?.[1];
-    if (!post || post.postId !== wanted || typeof post.text !== "string") return { ...base, status: "unavailable", reason: "The requested post could not be read from the current page." };
-    return { ...base, ...post, method: method.id, version: method.version };
+  if (method.operation === "post" || method.operation === "view") {
+    return readViewMethod(method.id, params, sourceUrl, base, call, unchanged);
   }
 
+  const phrase = captionPhrase(params.query);
   const result = await call("video_captions", { tabId });
   await unchanged();
   if (result?.identityVerified !== true) return { ...base, status: "unavailable", reason: "The current video's identity could not be verified.", evidence: result?.text ?? "" };
@@ -166,7 +181,7 @@ export async function runSiteMethod(params: Fields, runtime: MethodRuntime): Pro
     await unchanged();
     if (body?.ok !== true || typeof body.text !== "string") return { ...base, status: "unavailable", reason: "The player's caption URL could not be read.", httpStatus: body?.status, evidence: result.text };
   }
-  const parsed = transcript(body.text);
+  const parsed = transcript(body.text, phrase);
   return { ...base, status: body.truncated === true || !parsed ? "partial" : "observed", language: track.lang, automatic: track.auto === true, videoId: result.videoId, ...(result.title ? { title: result.title } : {}), ...(result.part ? { part: result.part } : {}), trackSource: track.source, available, format: parsed?.format ?? "unparsed", text: parsed?.text ?? body.text, truncated: body.truncated === true, scope: "Caption text has already been fetched from this video's selected player track. For another language, call this method again with language from available. This is one source, not independent corroboration. Do not fetch the same track again. Automatic captions may contain transcription errors." };
 }
 
@@ -175,4 +190,24 @@ function noCaptionOutcome(tracksCount: number, lists: unknown): { status: "parti
   if (lists) return { status: "no_captions", reason: "Already checked the player via video_captions: this video's caption list is empty (no subtitles available). Report this directly without calling video_captions or probing subtitle APIs again." };
 
   return { status: "unavailable", reason: "No verified readable caption track was found." };
+}
+
+function captionPhrase(query: unknown): string | undefined {
+  if (query === undefined) return undefined;
+  if (typeof query !== "string" || !query.trim() || query.length > 200) throw new Error("INVALID_ARGUMENT: query must be a phrase of 1–200 characters");
+  return query.trim();
+}
+
+async function readViewMethod(
+  id: string, params: Fields, sourceUrl: string, base: Fields,
+  call: (name: ToolName, args: Fields) => Promise<Fields | null>, unchanged: () => Promise<void>,
+): Promise<Fields> {
+  if (!siteMethodsFor(sourceUrl).some(m => m.id === id)) throw new Error("INVALID_ARGUMENT: this method needs a different page on the site");
+  const seen = params.seenIds ?? [];
+  if (!Array.isArray(seen) || seen.length > 500 || seen.some(v => typeof v !== "string" || !/^[\w-]{1,32}$/.test(v))) throw new Error("INVALID_ARGUMENT: expected up to 500 prior IDs");
+  const data = await call("page_text", { tabId: base.tabId, siteView: "read" });
+  await unchanged();
+  const view = data?.siteView as SiteView | undefined;
+  if (!view || view.url !== sourceUrl) return { ...base, status: "unavailable", reason: "The requested page is not rendered or its identity could not be verified." };
+  return { ...base, ...projectView(id, view, seen) };
 }

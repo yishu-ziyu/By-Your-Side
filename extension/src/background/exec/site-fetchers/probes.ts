@@ -1,3 +1,4 @@
+import type { Post, PostContent } from "../../../../../shared/site-views.js";
 import type { ShadowErrorEntry, ShadowErrorsProbe } from "../../../../../shared/site-fetchers/dev-errors.js";
 
 export function probeShadowErrors(): ShadowErrorsProbe | null {
@@ -418,7 +419,9 @@ export function probeNotionState(): {
   }
 }
 
-interface XThreadProbe {
+export interface XThreadProbe {
+  url: string;
+  profile?: { name: string; bio: string };
   article?: {
     title?: string;
     authorName?: string;
@@ -427,19 +430,7 @@ interface XThreadProbe {
     html?: string;
     text?: string;
   };
-  tweets: Array<{
-    statusId?: string;
-    authorName?: string;
-    authorHandle?: string;
-    timestamp?: string;
-    text: string;
-    quoted?: {
-      authorName?: string;
-      authorHandle?: string;
-      timestamp?: string;
-      text: string;
-    };
-  }>;
+  tweets: Post[];
 }
 
 export function probeXThread(): XThreadProbe | null {
@@ -541,7 +532,7 @@ export function probeXThread(): XThreadProbe | null {
           timestamp = timeEl.getAttribute("datetime") ?? ((timeEl.textContent ?? "").trim() || undefined);
           break;
         }
-        if (!statusId) statusId = m[1]!;
+        if (!statusId && /^\/\w+\/status\/\d+\/(photo|video)\/\d+/.test(href)) statusId = m[1]!;
       }
       if (!timestamp) {
         for (const timeEl of container.querySelectorAll("time")) {
@@ -550,12 +541,34 @@ export function probeXThread(): XThreadProbe | null {
           if (timestamp) break;
         }
       }
+      // WHY: Format only verified DOM times for reading. The ISO join between the date and hour resembles a secret in page text.
+      if (timestamp && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(timestamp)) {
+        timestamp = timestamp.slice(0, 10) + " " + timestamp.slice(11, 19) + " UTC";
+      }
       return { ...(statusId ? { statusId } : {}), ...(timestamp ? { timestamp } : {}) };
     };
+
+    const media = (container: Element, excluded: Element | null, statusId?: string) => {
+      const photos = new Set<string>(), links = new Set<string>();
+      const outside = (n: Element) => !excluded?.contains(n);
+      for (const a of container.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+        if (!outside(a)) continue;
+        const path = a.getAttribute("href") || "";
+        const photo = path.match(/^\/(\w+)\/status\/(\d+)\/photo\/(\d+)/);
+        if (photo && photo[2] === statusId && photos.size < 4) photos.add("https://x.com" + photo[0]);
+        if (a.closest('[data-testid=tweetText]') && /^https:\/\//.test(path) && path.length <= 400 && links.size < 10) links.add(path);
+      }
+      const videos = [...container.querySelectorAll('[data-testid=videoPlayer],video:not([data-testid=videoPlayer] video)')].filter(outside).length;
+      return { photos: [...photos], videos, links: [...links], needsExpansion: !!firstOutside(container, '[data-testid=tweet-text-show-more-link]', excluded) };
+    };
+
+    const permalink = (handle?: string, id?: string) => handle && id && /^@\w+$/.test(handle) ? "https://x.com/" + handle.slice(1) + "/status/" + id : undefined;
 
     const findQuoteContainer = (articleEl: Element): Element | null => {
       const explicit = articleEl.querySelector('[data-testid="quoteTweet"], article[data-testid="tweet"]');
       if (explicit && explicit !== articleEl) return explicit;
+      const block = articleEl.querySelector('div[role="link"]:has([data-testid="User-Name"])');
+      if (block && !block.contains(articleEl.querySelector('[data-testid="User-Name"]'))) return block;
       const textNodes = Array.from(articleEl.querySelectorAll('[data-testid="tweetText"]'));
       if (textNodes.length >= 2) {
         const second = textNodes[1]!;
@@ -616,7 +629,7 @@ export function probeXThread(): XThreadProbe | null {
 
     for (const articleEl of scope.querySelectorAll('article[data-testid="tweet"]')) {
       if (tweets.length >= MAX_TWEETS) break;
-      if (isNoise(articleEl)) continue;
+      if (isNoise(articleEl) || articleEl.closest('[data-testid="placementTracking"]') || articleEl.querySelector('[data-testid="promotedIndicator"]')) continue;
       if (articleEl.parentElement?.closest('article[data-testid="tweet"]')) continue;
 
       const quoteEl = findQuoteContainer(articleEl);
@@ -624,35 +637,46 @@ export function probeXThread(): XThreadProbe | null {
       const { statusId, timestamp } = extractTimeAndStatus(articleEl, quoteEl);
       const mainText = readRichText(firstOutside(articleEl, '[data-testid="tweetText"]', quoteEl), MAX_TWEET_CHARS);
 
-      let quoted: { authorName?: string; authorHandle?: string; timestamp?: string; text: string } | undefined;
+      let quoted: PostContent | undefined;
       if (quoteEl) {
         const quoteTextEl = quoteEl.matches('[data-testid="tweetText"]')
           ? quoteEl
           : quoteEl.querySelector('[data-testid="tweetText"]');
         const quoteText = readRichText(quoteTextEl, MAX_TWEET_CHARS);
-        if (quoteText) {
+        if (quoteText || quoteEl.querySelector("time, [data-testid=tweetPhoto], video")) {
           const quoteAuthor = parseAuthor(quoteEl.querySelector('[data-testid="User-Name"]'));
-          const quoteTime = extractTimeAndStatus(quoteEl, null).timestamp;
+          const { timestamp: quoteTime, statusId: quoteId } = extractTimeAndStatus(quoteEl, null);
           quoted = {
             ...quoteAuthor,
+            statusId: quoteId, permalink: permalink(quoteAuthor.authorHandle, quoteId),
+            ...media(quoteEl, null, quoteId),
             ...(quoteTime ? { timestamp: quoteTime } : {}),
             text: quoteText,
           };
         }
       }
 
-      if (!mainText && !quoted) continue;
+      const assets = media(articleEl, quoteEl, statusId);
+      if (!mainText && !quoted && !assets.photos.length && !assets.videos) continue;
+      const engagement = firstOutside(articleEl, '[role=group][aria-label]', quoteEl)?.getAttribute("aria-label")?.slice(0, 230);
+      const context = firstOutside(articleEl, '[data-testid=socialContext]', quoteEl)?.textContent || "";
       tweets.push({
         ...(statusId ? { statusId } : {}),
         ...author,
         ...(timestamp ? { timestamp } : {}),
         text: mainText,
+        ...assets, permalink: permalink(author.authorHandle, statusId),
+        ...(engagement ? { engagement } : {}),
+        ...(/^(?:Pinned|置顶|已置頂)/i.test(context.trim()) ? { pinned: true } : {}), // WHY: hardcode-ok X renders pinned status as a localized label, not a data field.
         ...(quoted ? { quoted } : {}),
       });
     }
 
-    if (!article && tweets.length === 0) return null;
+    const name = readRichText(scope.querySelector('[data-testid=UserName]'), 160);
+    if (!article && tweets.length === 0 && !name) return null;
     return {
+      url: location.href,
+      ...(name ? { profile: { name, bio: readRichText(scope.querySelector('[data-testid=UserDescription]'), 500) } } : {}),
       ...(article ? { article } : {}),
       tweets,
     };
