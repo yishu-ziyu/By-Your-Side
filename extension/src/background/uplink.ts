@@ -7,7 +7,7 @@ import {
 } from "../../../shared/protocol.js";
 import type { ConnState } from "../relay.js";
 import {
-  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, LIVE_MODELS_KEY, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, type StoredCredential,
+  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, LIVE_MODELS_KEY, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, STEPFUN_PROVIDER_ID, type StoredCredential,
 } from "../inproc/shared.js";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
 import { CORE_SETTING_KEYS } from "../shared/core-settings.js";
@@ -16,6 +16,130 @@ import { CONNECTION_PREFIX, credentialContents, credentialFingerprint, modelConf
 const LIVE_LIST_FRESH_MS = 10 * 60_000;
 
 const LIVE_LIST_ANSWER_MS = 25_000;
+
+const CATALOG_KEYS = [
+  CODEX_CATALOG_KEY,
+  CUSTOM_CATALOG_KEY,
+  OPENDESIGN_CATALOG_KEY,
+  ANTIGRAVITY_CATALOG_KEY,
+  LIVE_MODELS_KEY,
+] as const;
+
+const MODEL_FIXED_KEYS = [
+  INPROC_CONFIG_KEY,
+  INPROC_FAST_CONFIG_KEY,
+  INPROC_BACKUP_CONFIG_KEY,
+  ...CATALOG_KEYS,
+] as const;
+
+const CATALOG_REFRESH_FIXED_KEYS = [
+  INPROC_CONFIG_KEY,
+  CUSTOM_CATALOG_KEY,
+  OPENDESIGN_CATALOG_KEY,
+] as const;
+
+const STEPFUN_CREDENTIAL_KEY = `${INPROC_CREDENTIAL_PREFIX}${STEPFUN_PROVIDER_ID}`;
+
+const VOICE_FIXED_KEYS = [
+  INPROC_VOICE_KEY,
+  INPROC_VOICE_MODEL_KEY,
+  STEPFUN_CREDENTIAL_KEY,
+] as const;
+
+const STARTUP_FIXED_KEYS = [
+  ...CORE_SETTING_KEYS,
+  ...MODEL_FIXED_KEYS,
+  INPROC_VOICE_KEY,
+  INPROC_VOICE_MODEL_KEY,
+] as const;
+
+interface CoalescedRunner {
+  readonly pending: boolean;
+  run(): Promise<void>;
+}
+
+interface StartupSnapshot {
+  stored: Record<string, unknown>;
+  version: number;
+  port: chrome.runtime.Port;
+}
+
+function createCoalescedRunner(fn: () => Promise<void>): CoalescedRunner {
+  let queued: Promise<void> | null = null;
+  let running: Promise<void> | null = null;
+  return {
+    get pending() { return queued !== null || running !== null; },
+    run(): Promise<void> {
+      if (queued) return queued;
+      const prev = running;
+      // WHY: defer one microtask so bursts in the same turn collapse into a single read while changes during an in-flight read trigger one follow-up pass.
+      const task: Promise<void> = Promise.resolve().then(async () => {
+        if (prev) await prev;
+        if (queued === task) queued = null;
+        await fn();
+      });
+      queued = task;
+      const tracked = task.catch(() => {}).finally(() => {
+        if (running === tracked) running = null;
+      });
+      running = tracked;
+      return task;
+    },
+  };
+}
+
+function isDynamicUplinkKey(key: string): boolean {
+  return key.startsWith(INPROC_CREDENTIAL_PREFIX) || key.startsWith(CONNECTION_PREFIX);
+}
+
+function isModelConfigKey(key: string): boolean {
+  return key === INPROC_CONFIG_KEY || key === INPROC_FAST_CONFIG_KEY || key === INPROC_BACKUP_CONFIG_KEY || isDynamicUplinkKey(key);
+}
+
+function isCatalogKey(key: string): boolean {
+  return (CATALOG_KEYS as readonly string[]).includes(key);
+}
+
+function isVoiceKey(key: string): boolean {
+  return key === INPROC_VOICE_KEY || key === INPROC_VOICE_MODEL_KEY || key === STEPFUN_CREDENTIAL_KEY;
+}
+
+function pickSelectedStorage(all: Record<string, unknown>, fixedKeys: readonly string[]): Record<string, unknown> {
+  const fixed = new Set(fixedKeys);
+  const selected: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(all)) {
+    if (fixed.has(key) || isDynamicUplinkKey(key)) selected[key] = value;
+  }
+  return selected;
+}
+
+function pickFixedStorage(stored: Record<string, unknown>, fixedKeys: readonly string[]): Record<string, unknown> {
+  const selected: Record<string, unknown> = {};
+  for (const key of fixedKeys) {
+    if (Object.hasOwn(stored, key) && stored[key] !== undefined) selected[key] = stored[key];
+  }
+  return selected;
+}
+
+function buildModelConfigMessage(stored: Record<string, unknown>): Record<string, unknown> {
+  return {
+    type: "inproc_config",
+    config: stored[INPROC_CONFIG_KEY] ?? null,
+    fast: stored[INPROC_FAST_CONFIG_KEY] ?? null,
+    backup: stored[INPROC_BACKUP_CONFIG_KEY] ?? null,
+    connections: Object.fromEntries(readConnections(stored)),
+    credentials: pickCredentials(Object.entries(stored)),
+    codexCatalog: stored[CODEX_CATALOG_KEY],
+    customCatalog: stored[CUSTOM_CATALOG_KEY],
+    opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY],
+    antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY],
+    liveModels: stored[LIVE_MODELS_KEY],
+  };
+}
+
+async function readVoiceStorage(): Promise<Record<string, unknown>> {
+  return await chrome.storage.local.get([...VOICE_FIXED_KEYS]);
+}
 
 export interface UplinkHandlers {
   onServerMessage(msg: ServerMessage): void;
@@ -37,24 +161,56 @@ export class Uplink {
   private readonly liveListWaiting = new Map<string, (results: unknown) => void>();
   private readonly credentialEpoch = new Map<string, number>();
   private liveListSaved = Promise.resolve();
+  private watchingStorage = false;
+  private dynamicKeysSeeded = false;
+  private dynamicKeysSeed: Promise<Record<string, unknown>> | null = null;
+  private removedDuringSeed: Set<string> | null = null;
+  private readonly knownDynamicKeys = new Set<string>();
+  private modelStorageVersion = 0;
+  private lastPushedConfigPort: chrome.runtime.Port | null = null;
+  private lastPushedConfigVersion = -1;
+  private readonly modelConfigPush: CoalescedRunner;
+  private readonly modelCatalogPush: CoalescedRunner;
+  private readonly coreSettingsPush: CoalescedRunner;
+  private readonly voiceKeyPush: CoalescedRunner;
 
   constructor(handlers: UplinkHandlers) {
     this.handlers = handlers;
+    this.modelConfigPush = createCoalescedRunner(() => this.flushModelConfig());
+    this.modelCatalogPush = createCoalescedRunner(() => this.flushModelCatalog());
+    this.coreSettingsPush = createCoalescedRunner(() => this.flushCoreSettings());
+    this.voiceKeyPush = createCoalescedRunner(() => this.flushVoiceKey());
   }
 
   start(): void {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local") return;
-      const keys = Object.keys(changes);
-      for (const key of keys) if (key.startsWith(INPROC_CREDENTIAL_PREFIX)) this.credentialChanged(key.slice(INPROC_CREDENTIAL_PREFIX.length), changes[key]!);
+    if (!this.watchingStorage) {
+      this.watchingStorage = true;
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "local") return;
+        const keys = Object.keys(changes);
+        for (const key of keys) {
+          if (isDynamicUplinkKey(key)) {
+            if (changes[key]?.newValue === undefined) {
+              this.knownDynamicKeys.delete(key);
+              this.removedDuringSeed?.add(key);
+            } else {
+              this.knownDynamicKeys.add(key);
+              this.removedDuringSeed?.delete(key);
+            }
+          }
+          if (key.startsWith(INPROC_CREDENTIAL_PREFIX)) this.credentialChanged(key.slice(INPROC_CREDENTIAL_PREFIX.length), changes[key]!);
+        }
 
-      if (keys.some((key) => key === INPROC_CONFIG_KEY || key === INPROC_FAST_CONFIG_KEY || key === INPROC_BACKUP_CONFIG_KEY || key.startsWith(INPROC_CREDENTIAL_PREFIX) || key.startsWith(CONNECTION_PREFIX))) void this.pushModelConfig();
-      if (keys.includes(CODEX_CATALOG_KEY) || keys.includes(CUSTOM_CATALOG_KEY) || keys.includes(OPENDESIGN_CATALOG_KEY) || keys.includes(ANTIGRAVITY_CATALOG_KEY) || keys.includes(LIVE_MODELS_KEY)) void this.pushModelCatalog();
+        const modelChanged = keys.some(isModelConfigKey);
+        const catalogChanged = keys.some(isCatalogKey);
+        if (modelChanged || catalogChanged) this.modelStorageVersion += 1;
 
-      if (keys.some((key) => CORE_SETTING_KEYS.includes(key))) void this.pushCoreSettings();
-
-      if (keys.some((key) => key === INPROC_VOICE_KEY || key === INPROC_VOICE_MODEL_KEY || key.startsWith(INPROC_CREDENTIAL_PREFIX))) void this.pushVoiceKey();
-    });
+        if (modelChanged) void this.pushModelConfig().catch(() => {});
+        if (catalogChanged) void this.pushModelCatalog().catch(() => {});
+        if (keys.some((key) => CORE_SETTING_KEYS.includes(key))) void this.pushCoreSettings().catch(() => {});
+        if (keys.some(isVoiceKey)) void this.pushVoiceKey().catch(() => {});
+      });
+    }
     void this.connectInproc();
   }
   wake(): void { if (this.link.phase === "idle") void this.connectInproc(); }
@@ -97,6 +253,7 @@ export class Uplink {
   private teardown(): void {
     const port = this.inprocPort;
     this.link = { phase: "idle" };
+    if (this.lastPushedConfigPort === port) this.lastPushedConfigPort = null;
     try {
       port?.disconnect();
     } catch {
@@ -106,6 +263,69 @@ export class Uplink {
     for (const settle of this.liveListWaiting.values()) settle(null);
     this.liveListWaiting.clear();
     this.lastCatalogRefreshAt = 0;
+  }
+
+  private postToPort(port: chrome.runtime.Port, msg: unknown): boolean {
+    if (this.inprocPort !== port) return false;
+    try {
+      port.postMessage(msg);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private postModelConfig(port: chrome.runtime.Port, stored: Record<string, unknown>, readVersion: number): boolean {
+    if (this.inprocPort !== port) return false;
+    if (this.lastPushedConfigPort === port && readVersion < this.lastPushedConfigVersion) return true;
+    if (!this.postToPort(port, buildModelConfigMessage(stored))) return false;
+    this.lastPushedConfigPort = port;
+    this.lastPushedConfigVersion = readVersion;
+    return true;
+  }
+
+  private async readUplinkStorage(fixedKeys: readonly string[]): Promise<Record<string, unknown>> {
+    const storage = chrome.storage.local;
+    if (typeof storage.getKeys === "function") {
+      let allKeys: string[] | null = null;
+      try {
+        allKeys = await storage.getKeys();
+      } catch {
+        allKeys = null;
+      }
+      if (Array.isArray(allKeys)) {
+        const fixed = new Set(fixedKeys);
+        const matched = allKeys.filter((key) => fixed.has(key) || isDynamicUplinkKey(key));
+        if (!matched.length) return {};
+        return await storage.get(matched);
+      }
+    }
+    if (!this.dynamicKeysSeeded) {
+      const all = await this.seedDynamicKeys();
+      return pickSelectedStorage(all, fixedKeys);
+    }
+    const keys = [...new Set([...fixedKeys, ...this.knownDynamicKeys])];
+    if (!keys.length) return {};
+    return await storage.get(keys);
+  }
+
+  private seedDynamicKeys(): Promise<Record<string, unknown>> {
+    if (this.dynamicKeysSeed) return this.dynamicKeysSeed;
+    const removedDuringSeed = new Set<string>();
+    this.removedDuringSeed = removedDuringSeed;
+    // WHY: environments without storage.local.getKeys perform one full read to discover existing dynamic keys, then track updates via storage.onChanged.
+    const seed = chrome.storage.local.get(null).then((all) => {
+      for (const key of Object.keys(all)) {
+        if (isDynamicUplinkKey(key) && !removedDuringSeed.has(key)) this.knownDynamicKeys.add(key);
+      }
+      if (this.watchingStorage) this.dynamicKeysSeeded = true;
+      return all;
+    }).finally(() => {
+      if (this.dynamicKeysSeed === seed) this.dynamicKeysSeed = null;
+      if (this.removedDuringSeed === removedDuringSeed) this.removedDuringSeed = null;
+    });
+    this.dynamicKeysSeed = seed;
+    return seed;
   }
 
   private handleRaw(raw: unknown): void {
@@ -193,6 +413,8 @@ export class Uplink {
           if (pending.cancelled || this.inprocPort !== port || JSON.stringify(configs) !== message.roles || JSON.stringify(connection) !== message.connection || !allowed || await credentialFingerprint(stored[credentialKey]) !== message.credentialHash) return false;
           if (pending.cancelled || this.inprocPort !== port) return false;
           await chrome.storage.local.set({ [credentialKey]: modelCredential(message.target, message.key) });
+          this.knownDynamicKeys.add(credentialKey);
+          this.modelStorageVersion += 1;
           return true;
         }).then(async ok => {
           try { if (ok) await this.pushModelConfig(); port.postMessage({ type: "inproc_key_save_result", requestId: message.requestId, ok }); }
@@ -203,7 +425,7 @@ export class Uplink {
       if (isKeepalive(raw)) return;
       if (isModelList(raw)) { this.liveListWaiting.get(raw.requestId)?.(raw.results); return; }
 
-      if (isCredentialWrite(raw)) void persistCredential(raw.providerId, raw.credential);
+      if (isCredentialWrite(raw)) void this.persistCredential(raw.providerId, raw.credential);
       else this.handleRaw(raw);
     });
     port.onDisconnect.addListener(() => {
@@ -213,25 +435,35 @@ export class Uplink {
     });
     performance.measure("sideagent.startup.offscreen", { start: this.connectStarted });
     const settingsStarted = performance.now();
-    await this.pushCoreSettings();
-    await this.pushModelConfig();
-    await this.pushVoiceKey();
+    const snapshotVersion = this.modelStorageVersion;
+    const stored = await this.readUplinkStorage(STARTUP_FIXED_KEYS);
+    if (this.inprocPort !== port) return;
+    if (!this.postToPort(port, { type: "inproc_settings", values: pickFixedStorage(stored, CORE_SETTING_KEYS) })) return;
+    if (!this.postModelConfig(port, stored, snapshotVersion)) return;
+    const configured = await installVoiceHeaderRule(resolveVoiceKey(Object.entries(stored))).catch(() => false);
+    if (this.inprocPort !== port) return;
+    if (!this.postToPort(port, { type: "inproc_voice", configured, model: stored[INPROC_VOICE_MODEL_KEY] })) return;
     performance.measure("sideagent.startup.settings", { start: settingsStarted });
     if (this.inprocPort !== port) return;
-    port.postMessage({ type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION });
-    void this.refreshCatalogs();
+    if (!this.postToPort(port, { type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION })) return;
+    void this.startCatalogRefresh(false, { stored, version: snapshotVersion, port });
   }
 
   refreshCatalogs(force = false): Promise<void> {
+    return this.startCatalogRefresh(force);
+  }
+
+  private startCatalogRefresh(force: boolean, snapshot?: StartupSnapshot): Promise<void> {
     if (this.catalogRefreshPending) return this.catalogRefreshPending;
     if (!force && Date.now() - this.lastCatalogRefreshAt < 30_000) return Promise.resolve();
     this.lastCatalogRefreshAt = Date.now();
-    this.catalogRefreshPending = this.runCatalogRefresh().finally(() => { this.catalogRefreshPending = null; });
+    this.catalogRefreshPending = this.runCatalogRefresh(snapshot).finally(() => { this.catalogRefreshPending = null; });
     return this.catalogRefreshPending;
   }
 
-  private async runCatalogRefresh(): Promise<void> {
-    const stored = await chrome.storage.local.get(null);
+  private async runCatalogRefresh(snapshot?: StartupSnapshot): Promise<void> {
+    const reused = Boolean(snapshot && snapshot.version === this.modelStorageVersion);
+    const stored = reused ? snapshot!.stored : await this.readUplinkStorage(CATALOG_REFRESH_FIXED_KEYS);
     const connections = readConnections(stored);
     const credentials = pickCredentials(Object.entries(stored));
     const customBaseUrl = connections.get(CUSTOM_PROVIDER_ID)?.baseUrl
@@ -255,7 +487,11 @@ export class Uplink {
         return current?.type === "api_key" && Boolean(current.key);
       }));
     }
-    tasks.push(this.refreshLiveModels(Object.keys(credentials)).then(() => {}));
+    tasks.push(this.runRefreshLiveModels(
+      Object.keys(credentials),
+      false,
+      reused ? { port: snapshot!.port, version: snapshot!.version } : undefined,
+    ).then(() => {}));
     await Promise.all(tasks);
   }
 
@@ -269,13 +505,29 @@ export class Uplink {
   }
 
   async refreshLiveModels(providers: readonly string[], force = false): Promise<Record<string, boolean>> {
+    return this.runRefreshLiveModels(providers, force);
+  }
+
+  private async runRefreshLiveModels(
+    providers: readonly string[],
+    force: boolean,
+    synced?: { port: chrome.runtime.Port; version: number },
+  ): Promise<Record<string, boolean>> {
     const now = Date.now();
     const due = providers.filter((id) => force || now - (this.liveListAsked.get(id) ?? 0) >= LIVE_LIST_FRESH_MS);
     const fresh = Object.fromEntries(providers.filter((id) => !due.includes(id)).map((id) => [id, true]));
 
     if (!due.length) return fresh;
     if (!await this.ensureInprocPort(10_000)) return { ...fresh, ...Object.fromEntries(due.map((id) => [id, false])) };
-    await this.pushModelConfig();
+    const configFresh = Boolean(
+      synced
+      && this.inprocPort === synced.port
+      && this.lastPushedConfigPort === synced.port
+      && this.lastPushedConfigVersion === synced.version
+      && this.modelStorageVersion === synced.version
+      && !this.modelConfigPush.pending,
+    );
+    if (!configFresh) await this.pushModelConfig();
     const requestId = crypto.randomUUID();
     const epochs = new Map(due.map((id) => [id, this.credentialEpoch.get(id)]));
     const answer = await new Promise<unknown>((resolve) => {
@@ -310,27 +562,72 @@ export class Uplink {
     return this.liveListSaved;
   }
 
-  private async pushModelConfig(): Promise<void> {
-    if (!this.inprocPort) return;
-    const stored = await chrome.storage.local.get(null);
-    this.inprocPort?.postMessage({ type: "inproc_config", config: stored[INPROC_CONFIG_KEY] ?? null, fast: stored[INPROC_FAST_CONFIG_KEY] ?? null, backup: stored[INPROC_BACKUP_CONFIG_KEY] ?? null, connections: Object.fromEntries(readConnections(stored)), credentials: pickCredentials(Object.entries(stored)), codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY], liveModels: stored[LIVE_MODELS_KEY] });
+  private pushModelConfig(): Promise<void> {
+    if (!this.inprocPort) return Promise.resolve();
+    return this.modelConfigPush.run();
   }
 
-  private async pushModelCatalog(): Promise<void> {
-    const stored = await chrome.storage.local.get([CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, OPENDESIGN_CATALOG_KEY, ANTIGRAVITY_CATALOG_KEY, LIVE_MODELS_KEY]);
-    this.inprocPort?.postMessage({ type: "inproc_catalog", codexCatalog: stored[CODEX_CATALOG_KEY], customCatalog: stored[CUSTOM_CATALOG_KEY], opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY], antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY], liveModels: stored[LIVE_MODELS_KEY] });
+  private async flushModelConfig(): Promise<void> {
+    const port = this.inprocPort;
+    if (!port) return;
+    const readVersion = this.modelStorageVersion;
+    const stored = await this.readUplinkStorage(MODEL_FIXED_KEYS);
+    this.postModelConfig(port, stored, readVersion);
   }
 
-  private async pushCoreSettings(): Promise<void> {
-    if (!this.inprocPort) return;
+  private pushModelCatalog(): Promise<void> {
+    if (!this.inprocPort) return Promise.resolve();
+    return this.modelCatalogPush.run();
+  }
+
+  private async flushModelCatalog(): Promise<void> {
+    const port = this.inprocPort;
+    if (!port) return;
+    const stored = await chrome.storage.local.get([...CATALOG_KEYS]);
+    this.postToPort(port, {
+      type: "inproc_catalog",
+      codexCatalog: stored[CODEX_CATALOG_KEY],
+      customCatalog: stored[CUSTOM_CATALOG_KEY],
+      opendesignCatalog: stored[OPENDESIGN_CATALOG_KEY],
+      antigravityCatalog: stored[ANTIGRAVITY_CATALOG_KEY],
+      liveModels: stored[LIVE_MODELS_KEY],
+    });
+  }
+
+  private pushCoreSettings(): Promise<void> {
+    if (!this.inprocPort) return Promise.resolve();
+    return this.coreSettingsPush.run();
+  }
+
+  private async flushCoreSettings(): Promise<void> {
+    const port = this.inprocPort;
+    if (!port) return;
     const values = await chrome.storage.local.get(CORE_SETTING_KEYS);
-    this.inprocPort?.postMessage({ type: "inproc_settings", values });
+    this.postToPort(port, { type: "inproc_settings", values });
   }
 
-  private async pushVoiceKey(): Promise<void> {
-    const stored = await chrome.storage.local.get(null);
+  private pushVoiceKey(): Promise<void> {
+    return this.voiceKeyPush.run();
+  }
+
+  private async flushVoiceKey(): Promise<void> {
+    const stored = await readVoiceStorage();
     const configured = await installVoiceHeaderRule(resolveVoiceKey(Object.entries(stored))).catch(() => false);
-    this.inprocPort?.postMessage({ type: "inproc_voice", configured, model: stored[INPROC_VOICE_MODEL_KEY] });
+    const port = this.inprocPort;
+    if (port) this.postToPort(port, { type: "inproc_voice", configured, model: stored[INPROC_VOICE_MODEL_KEY] });
+  }
+
+  private async persistCredential(providerId: string, credential: StoredCredential | null): Promise<void> {
+    const key = `${INPROC_CREDENTIAL_PREFIX}${providerId}`;
+
+    if (credential) {
+      await chrome.storage.local.set({ [key]: credential });
+      this.knownDynamicKeys.add(key);
+    } else {
+      await chrome.storage.local.remove(key);
+      this.knownDynamicKeys.delete(key);
+    }
+    this.modelStorageVersion += 1;
   }
 
 }
@@ -361,11 +658,4 @@ async function refreshStoredCatalog(
     await chrome.storage.local.set({ [storageKey]: catalog });
   } catch {
   }
-}
-
-async function persistCredential(providerId: string, credential: StoredCredential | null): Promise<void> {
-  const key = `${INPROC_CREDENTIAL_PREFIX}${providerId}`;
-
-  if (credential) await chrome.storage.local.set({ [key]: credential });
-  else await chrome.storage.local.remove(key);
 }
