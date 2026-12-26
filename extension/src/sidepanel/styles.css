@@ -1720,6 +1720,13 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   font-size: var(--fs-ui);
 }
 #topbar .conversation-rename-input { flex: 1; }
+.conversation-rename-notice {
+  flex: none;
+  padding: var(--s-2) var(--s-3);
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
+  background: var(--glass-surface-elevated);
+}
 #conversation-switcher .conversation-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-weight: 500; }
 #conversation-switcher .conversation-badge {
   display: inline-grid;

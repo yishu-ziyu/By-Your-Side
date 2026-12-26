@@ -1059,7 +1059,7 @@ const conversationMenuCtrl = mountConversationMenu({
     if (!memoryDrawerCtrl.isPastTasksPending()) requestPastTasks();
   },
   onSelect: (id) => selectConversation(id),
-  onRename: (id, title) => { send({ type: "conversation_rename", conversationId: id, title }); },
+  onRename: (id, title) => send({ type: "conversation_rename", conversationId: id, title }),
 });
 
 conversationRename.append(icon(Pencil));
@@ -1082,7 +1082,7 @@ function renderConversations(): void {
   conversationNew.setAttribute("aria-label", creation.phase !== "idle" ? "正在新建会话" : "新会话");
   conversationNew.setAttribute("aria-busy", String(creation.phase !== "idle"));
   conversationNew.title = creation.phase !== "idle" ? "正在新建会话" : "新会话";
-  conversationRename.disabled = availability !== "ready";
+  conversationRename.disabled = availability !== "ready" || !conversations.has(selectedConversationId);
   conversationMenuCtrl.render({
     conversations: [...conversations.values()],
     selectedId: selectedConversationId,

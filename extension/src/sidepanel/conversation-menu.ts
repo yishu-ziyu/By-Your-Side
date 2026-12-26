@@ -58,7 +58,7 @@ interface ConversationMenuMountOptions {
   shade: HTMLButtonElement;
   onBeforeOpen: () => void;
   onSelect: (id: string) => void;
-  onRename: (id: string, title: string) => void;
+  onRename: (id: string, title: string) => boolean;
 }
 
 function buildRow(params: {
@@ -182,6 +182,22 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
 
   menu.replaceChildren(searchBar, listEl);
 
+  // WHY: 切换会话或离线失焦后还能取回原输入。只在当前侧栏保留，不在重连时自动覆盖另一窗口的新名称。
+  const unsaved = new Map<string, string>();
+  const notice = document.createElement("div");
+  notice.className = "conversation-rename-notice";
+  notice.setAttribute("role", "status");
+  const updateNotice = () => {
+    notice.hidden = unsaved.size === 0;
+    if (notice.hidden) return;
+    const anchor = menu.hidden ? switcher.closest("header") ?? switcher : searchBar;
+    if (anchor.nextElementSibling !== notice) anchor.after(notice);
+    const text = editing && unsaved.has(editing.id)
+      ? "名称未保存。连接恢复后按回车重试，或按 Esc 取消。"
+      : "有会话名称未保存。再次点该会话的铅笔，按回车重试。";
+    if (notice.textContent !== text) notice.textContent = text;
+  };
+
   const getRows = () => Array.from(listEl.querySelectorAll<HTMLButtonElement>("button.conversation-menu-row"));
   // WHY: 按住另一行时先失焦会触发重绘，松开鼠标后 click 就找不到原来的行了。让选中或改名动作自己收尾。
   listEl.addEventListener("mousedown", (event) => {
@@ -219,7 +235,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     if (editing) finishRename(true, false);
     const original = lastInput?.conversations.find(c => c.id === id)?.title ?? "";
     const input = inSwitcher ? titleInput : makeRenameInput();
-    input.value = original;
+    input.value = unsaved.get(id) ?? original;
     editing = { id, inSwitcher, original, input };
     invalidateList();
     rerender();
@@ -239,10 +255,21 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     const title = input.value.trim();
     const current = lastInput?.conversations.find((c) => c.id === id)?.title;
 
+    // WHY: 另一窗口可能已经改了名。没有编辑过的输入框失焦时不能写回旧标题。
+    const changed = current !== undefined && title && title !== original.trim() && title !== current;
+    if (!keep || !changed) {
+      unsaved.delete(id);
+    } else if (refocus || unsaved.get(id) !== title) {
+      if (onRename(id, title)) unsaved.delete(id);
+      else unsaved.set(id, title);
+    }
+    if (refocus && keep && unsaved.has(id)) {
+      updateNotice();
+      return;
+    }
     editing = null;
     invalidateList();
-    // WHY: 另一窗口可能已经改了名。没有编辑过的输入框失焦时不能写回旧标题。
-    if (keep && current !== undefined && title && title !== original.trim() && title !== current) onRename(id, title);
+    updateNotice();
     setTimeout(() => {
       if (editing) return;
       rerender();
@@ -292,6 +319,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     const wasOpen = !menu.hidden;
     if (editing) finishRename(true, false);
     menu.hidden = true;
+    updateNotice();
     menu.classList.remove("keyboard-open");
     shade.hidden = true;
     switcher.setAttribute("aria-expanded", "false");
@@ -355,6 +383,11 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       editing = null;
       invalidateList();
     }
+    for (const [id, title] of unsaved) {
+      const saved = input.conversations.find(c => c.id === id);
+      if (!saved || saved.title === title) unsaved.delete(id);
+    }
+    updateNotice();
     const now = Date.now();
     const entries = input.conversations.map((summary) => {
       const outcome = conversationOutcome(summary, {
@@ -550,6 +583,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     close,
     reset: () => {
       outcomeWas.clear();
+      unsaved.clear();
+      updateNotice();
       invalidateList();
       activeIndex = -1;
       editing = null;
