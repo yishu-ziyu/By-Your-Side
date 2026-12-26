@@ -393,7 +393,7 @@ html, body {
 .island-pulse-dot.on { background: var(--apple-green); }
 .island-pulse-dot.retry { background: var(--apple-orange); }
 
-#header-more, #conversation-new, #memory-open {
+#header-more, #conversation-new, #conversation-rename, #memory-open {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -407,7 +407,7 @@ html, body {
   cursor: pointer;
   transition: transform var(--m-quick) var(--e-swift), color var(--m-quick) var(--e-swift);
 }
-#header-more svg, #conversation-new svg, #memory-open svg { width: 15px; height: 15px; stroke-width: 1.8; }
+#header-more svg, #conversation-new svg, #conversation-rename svg, #memory-open svg { width: 15px; height: 15px; stroke-width: 1.8; }
 #memory-open { position: relative; width: auto; padding: 0 8px; font: 500 var(--fs-meta)/1 var(--font);  }
 #memory-open[data-has-updates="true"]::after {
   content: "";
@@ -473,7 +473,7 @@ html, body {
 
 @media (hover: hover) and (pointer: fine) {
   #header-more:hover, #memory-open:hover, #header-menu button:hover { background: var(--content-subtle-hover); }
-  #header-more:hover, #memory-open:hover, #conversation-new:hover:not(:disabled) { color: var(--text-primary); }
+  #header-more:hover, #memory-open:hover, #conversation-new:hover:not(:disabled), #conversation-rename:hover:not(:disabled) { color: var(--text-primary); }
 }
 @media (prefers-reduced-motion: reduce) {
   #header-menu { transform: none; transition-duration: var(--m-quick); }
@@ -1708,6 +1708,18 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   transition: background var(--m-quick) var(--e-swift), transform var(--m-quick) var(--e-swift);
 }
 #conversation-switcher[aria-expanded="true"] { background: var(--content-subtle); }
+:is(#topbar, #conversation-menu) .conversation-rename-input {
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--glass-surface-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-ui);
+}
+#topbar .conversation-rename-input { flex: 1; }
 #conversation-switcher .conversation-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-weight: 500; }
 #conversation-switcher .conversation-badge {
   display: inline-grid;
@@ -1733,7 +1745,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #conversation-switcher .conversation-chevron svg { width: 13px; height: 13px; stroke-width: 2; }
 #conversation-switcher[aria-expanded="true"] .conversation-chevron { transform: rotate(180deg); color: var(--text-primary); }
 
-#conversation-new:disabled { opacity: .45; cursor: default; }
+#conversation-new:disabled, #conversation-rename:disabled { opacity: .45; cursor: default; }
 
 #conversation-shade {
   position: absolute;
@@ -1835,16 +1847,22 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 }
 #conversation-menu .conversation-menu-group:first-child { padding-top: 4px; }
 
-#conversation-menu .conversation-menu-row {
+#conversation-menu .conversation-menu-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(4.5em, auto);
   align-items: center;
   column-gap: 12px;
-  width: 100%;
   min-height: 34px;
   padding: 6px 10px;
-  border: 0;
   border-radius: var(--r-sm);
+  cursor: pointer;
+}
+#conversation-menu .conversation-menu-item:has(.conversation-menu-row[aria-checked="true"]) { background: var(--content-subtle); }
+#conversation-menu .conversation-menu-item:has(.conversation-menu-row[data-active="true"]) { background: var(--content-subtle-hover); }
+#conversation-menu .conversation-menu-row {
+  min-width: 0;
+  padding: 0;
+  border: 0;
   background: transparent;
   color: var(--text-primary);
   font: inherit;
@@ -1853,12 +1871,11 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   text-align: left;
   cursor: pointer;
 }
-#conversation-menu .conversation-menu-row[aria-checked="true"] { background: var(--content-subtle); }
-#conversation-menu .conversation-menu-row[data-active="true"] { background: var(--content-subtle-hover); }
-#conversation-menu .conversation-menu-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#conversation-menu .conversation-menu-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #conversation-menu .conversation-menu-title.is-untitled { color: var(--text-secondary); }
 #conversation-menu .conversation-menu-row[aria-checked="true"] .conversation-menu-title { font-weight: 600; }
 #conversation-menu .conversation-menu-side {
+  text-align: right;
   color: var(--text-tertiary);
   font-size: var(--fs-micro);
   font-variant-numeric: tabular-nums;
@@ -1876,6 +1893,26 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   color: var(--text-secondary);
   font-size: var(--fs-micro);
 }
+
+#conversation-menu .conversation-menu-rename {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--m-quick) var(--e-swift);
+}
+#conversation-menu .conversation-menu-item:hover .conversation-menu-rename,
+#conversation-menu .conversation-menu-item:focus-within .conversation-menu-rename { opacity: 1; }
+#conversation-menu .conversation-menu-rename:hover { background: var(--content-subtle-hover); color: var(--text-primary); }
+#conversation-menu .conversation-menu-rename svg { width: 13px; height: 13px; }
+#conversation-menu .conversation-rename-input { grid-column: 1 / -1; width: 100%; }
 
 #conversation-menu .conversation-menu-empty {
   display: flex;
@@ -1902,23 +1939,24 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   cursor: pointer;
 }
 
-#conversation-menu button.conversation-row-flash { animation: convRowFlash var(--d-state) var(--e-enter); }
+#conversation-menu .conversation-row-flash { animation: convRowFlash var(--d-state) var(--e-enter); }
 @keyframes convMenuIn { from { opacity: 0; transform: translateY(-4px) scale(.97); } to { opacity: 1; transform: none; } }
 @keyframes convRowFlash { from { background: var(--accent-soft); } to { background: transparent; } }
 
 @media (hover: hover) and (pointer: fine) {
-  #conversation-switcher:hover, #conversation-new:hover:not(:disabled) { background: var(--content-subtle-hover); }
+  #conversation-switcher:hover, #conversation-new:hover:not(:disabled), #conversation-rename:hover:not(:disabled) { background: var(--content-subtle-hover); }
   #conversation-menu .conversation-menu-clear:hover { background: var(--content-subtle-hover); color: var(--text-primary); }
   #conversation-menu .conversation-menu-empty-reset:hover { background: var(--content-subtle-hover); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   #conversation-menu,
-  #conversation-menu button.conversation-row-flash { animation: none; }
+  #conversation-menu .conversation-row-flash { animation: none; }
   #conversation-switcher .conversation-chevron { transition: none; }
 }
 #topbar #conversation-switcher:focus-visible,
 #topbar #conversation-new:focus-visible,
+#topbar #conversation-rename:focus-visible,
 #conversation-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 #memory-shade { position:absolute; inset:0; z-index:34; border:0; padding:0; background:rgba(23,34,52,.18); cursor:default; }
