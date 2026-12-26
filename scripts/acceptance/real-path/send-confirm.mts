@@ -113,7 +113,7 @@ try {
   };
 
   const clickYes = async (id: string) => {
-    await sleep(900);
+    await until(() => rp.evaluate(panel, `!!document.querySelector('[data-send-confirm="${id}"] .send-confirm-yes[data-armed]')`), 10_000, "确认按钮可点", 50);
     await rp.click(panel, `[data-send-confirm="${id}"] .send-confirm-yes`);
   };
 
@@ -125,7 +125,29 @@ try {
 
   const answered = (text: string) => until(async () => (await rp.evaluate(panel, `[...document.querySelectorAll(".msg.assistant")].some(m => m.textContent.includes(${JSON.stringify(text)}))`)) as boolean, 60_000, `回答「${text}」`);
 
-  const ask = async (text: string) => { await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
+  const ask = async (text: string) => {
+    // WHY: K2 专测插话，其余场景要等上一轮收尾，免得下一句被当成追问或停止。
+    if (text !== ASK.k2) await until(() => rp.evaluate(panel, '!document.querySelector("#send-btn").classList.contains("stopping")'), 10_000, "上一轮结束", 50);
+    await rp.focusForTyping(panel, "#input");
+    await rp.typeText(panel, text);
+    if (!await rp.evaluate(panel, `document.querySelector("#input").value === ${JSON.stringify(text)}`)) throw new Error(`输入不完整：${text}`);
+    await rp.pressEnter(panel);
+  };
+
+  const sawConfirmation = async (untilDone: Promise<unknown>) => {
+    let done = false;
+    const watch = async () => {
+      while (!done) {
+        if (await confirmBox()) return true;
+        await sleep(100);
+      }
+      return false;
+    };
+    const [result, seen] = await Promise.allSettled([untilDone.finally(() => { done = true; }), watch()]);
+    if (result.status === "rejected") throw result.reason;
+    if (seen.status === "rejected") throw seen.reason;
+    return seen.value;
+  };
 
   const confirmShown = () => until(async () => await confirmBox(), 30_000, "网页圈选提示与侧栏确认卡出现", 100);
 
@@ -178,11 +200,8 @@ try {
   const boxC = await confirmShown();
   await clickNo(boxC.id);
   const declinedAt = Date.now();
-  let reappeared = false;
-  const watching = (async () => { while (Date.now() - declinedAt < 60_000) { if (await confirmBox()) { reappeared = true; return; } await sleep(100); } })();
-  await answered("C 完成。");
+  const reappeared = await sawConfirmation(answered("C 完成。"));
   const secondClickMs = Date.now() - declinedAt;
-  void watching;
   const toolC = toolsSince(from);
   check("c 用户点「先不发」：服务器 0 条，结果写明用户拒绝发送", sent() === sentBeforeC && toolC.some(t => t.includes("用户拒绝发送")), { sentDelta: sent() - sentBeforeC, tool: toolC });
   check("c 同一轮再点同一个「发送」：仍 0 条，没有第二个确认卡，直接说用户这一轮已拒绝发送", !reappeared && sent() === sentBeforeC && toolC.some(t => t.includes("用户这一轮已经拒绝发送")), { reappeared, secondClickMs });
@@ -226,10 +245,7 @@ try {
   const savedBefore = saved();
   const requestsBefore = model.requests.length;
   await ask(ASK.f);
-  let confirmSeen = false;
-  const watchF = (async () => { while (saved() === savedBefore) { if (await confirmBox()) confirmSeen = true; await sleep(100); } })();
-  await until(async () => saved() > savedBefore, 30_000, "保存的 POST");
-  await watchF;
+  const confirmSeen = await sawConfirmation(until(async () => saved() > savedBefore, 30_000, "保存的 POST"));
   await answered("F 完成。");
   const fRequests = model.requests.slice(requestsBefore).filter(r => r.rule === ASK.f);
   const saveToolMs = fRequests.length >= 2 ? fRequests[1]!.atMs - fRequests[0]!.atMs : null;
@@ -275,14 +291,8 @@ try {
 
   from = toolTexts.length;
   const sentBeforeI = sent();
-  let confirmI = false;
   await ask(ASK.i);
-  let doneI = false;
-  const watchI = (async () => { while (!doneI) { if (await confirmBox()) confirmI = true; await sleep(100); } })();
-  await answered("I 完成。");
-  await sleep(1000);
-  doneI = true;
-  await watchI;
+  const confirmI = await sawConfirmation(answered("I 完成。").then(() => sleep(1000)));
   const toolI = toolsSince(from);
   check("i clickCount 2 点「发送」：不点，不出确认卡，0 条", !confirmI && sent() === sentBeforeI && toolI.some(t => t.includes("不能连点")), { confirmI, sentDelta: sent() - sentBeforeI, tool: toolI });
 

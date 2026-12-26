@@ -39,7 +39,8 @@ const DECISION_MARKER = "You interpret the CURRENT direct user message";
 
 const NONE = { action: "none", text: "", evidence: "", scope: { kind: "all" }, targets: [], taskRequested: false, about: { longTerm: false, date: null, onlyThisTask: false, explicitRequest: false } };
 
-const upstream = await startScriptedModel([{ match: ASK, steps: [{ text: "好的，这页是一个普通商品页。" }] }, { match: "DECISION::none", steps: [{ text: JSON.stringify(NONE) }] }]);
+const REPLY = "好的，这页是一个普通商品页。";
+const upstream = await startScriptedModel([{ match: ASK, steps: [{ text: REPLY }] }, { match: "DECISION::none", steps: [{ text: JSON.stringify(NONE) }] }]);
 
 const mainRequests: string[] = [];
 
@@ -90,7 +91,7 @@ const PANEL = `(() => {
     ready: q("#send-btn")?.disabled === false,
     busy: !!(q("#status-pill")?.classList.contains("running") || q("#send-btn")?.classList.contains("stopping") || q(".msg.assistant.streaming, .msg.assistant[data-revealing]")),
     userMessages: document.querySelectorAll("#messages .msg.user").length,
-    replies: document.querySelectorAll("#messages .msg:not(.user)").length,
+    replies: [...document.querySelectorAll("#messages .msg.assistant")].filter(m => m.querySelector(".answer-actions") && m.textContent.includes(${JSON.stringify(REPLY)})).length,
   };
 })()`;
 
@@ -130,28 +131,23 @@ async function switchTo(id: string) {
   await rp.click(panel, "#conversation-switcher");
   await sleep(300);
   await rp.click(panel, `[data-conversation-id="${id}"]`);
-  await until(async () => (await rp.evaluate(panel, `document.querySelectorAll(".msg.user").length > 0`)) || undefined, 15_000, "切回旧会话");
-  await sleep(1500);
+  await until(async () => {
+    const s = await read();
+    return s.userMessages === 1 && s.replies === 1 && s.ready && !s.busy;
+  }, 15_000, "切回只有第一轮记录的旧会话");
 }
 
 async function turn(): Promise<string> {
   const mark = mainRequests.length;
   const before = await read();
-  await rp.click(panel, "#input");
+  await rp.focusForTyping(panel, "#input");
   await rp.typeText(panel, ASK);
   await rp.pressEnter(panel);
   await until(async () => (await read()).userMessages > before.userMessages || undefined, 10_000, "消息发出");
-  const started = Date.now();
-  let idle = 0;
-
-  while (Date.now() - started < 120_000 && idle < 12) {
-    const s = await read().catch(() => null);
-    idle = s && !s.busy && s.replies > before.replies && Date.now() - started > 2000 ? idle + 1 : 0;
-    await sleep(250);
-  }
-
-  if (idle < 12) throw new Error("120 秒内这一轮没有结束");
-  await sleep(1500);
+  await until(async () => {
+    const s = await read();
+    return mainRequests.length > mark && s.ready && !s.busy && s.replies > before.replies;
+  }, 120_000, "本轮主模型已收到请求，回答已完整显示");
 
   return mainRequests[mark] ?? "";
 }
@@ -167,7 +163,7 @@ async function clickLine(label: string) {
   if (!found) throw new Error(`找不到邮箱那条的「${label}」`);
   await rp.click(panel, "[data-acceptance-click]");
   await rp.evaluate(panel, `document.querySelector("[data-acceptance-click]")?.removeAttribute("data-acceptance-click"); true`);
-  await sleep(1500);
+  await until(async () => (await storedIds()).includes("seed-email") === (label === "撤销"), 10_000, `${label}后记忆已写入`);
 }
 
 const has = (sent: string) => ({ chars: sent.length, email: sent.split(ADDRESS).length - 1, lang: sent.includes(LANG) });

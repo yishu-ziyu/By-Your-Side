@@ -41,7 +41,8 @@ try {
   for (const name of cases) {
     await rp.cdp.send("Page.navigate", { url: `http://127.0.0.1:${siteAddress(site).port}/${name.includes("ambiguous") ? "?multi=1" : ""}` }, work);
     await until(() => rp.evaluate(work, '!!document.querySelector("#draft")'), 10_000, "练习页就绪");
-    await rp.click(panel, "#conversation-new"); await until(() => rp.evaluate(panel, idle), 10_000, "新对话就绪");
+    await rp.click(panel, "#conversation-new");
+    await until(() => rp.evaluate(panel, `${idle} && !document.querySelector("#messages .msg.user")`), 10_000, "新对话已清空旧消息");
     const before = posts.length;
     await rp.focusForTyping(panel, "#input"); await rp.typeText(panel, `确认场景 ${name}`); await rp.pressEnter(panel);
     await until(() => rp.evaluate(panel, '!!document.querySelector(".send-confirm[data-state=open] .send-confirm-yes")'), 30_000, `${name} 确认卡`);
@@ -49,7 +50,7 @@ try {
     if (name.endsWith("-tail")) await rp.evaluate(work, `document.querySelector("#draft").value=${JSON.stringify(initial.slice(0, 120) + "尾部变化")}, true`);
     if (name.endsWith("-recipient")) await rp.evaluate(work, 'document.querySelector("[name=recipient]").value="小李", true');
     if (name.endsWith("-target")) await rp.evaluate(work, `(()=>{const e=document.querySelector(${JSON.stringify(name.startsWith("enter-") ? "#draft" : "#send")});e.replaceWith(e.cloneNode(true));return true})()`);
-    await sleep(1000);
+    if (name !== "decline") await until(() => rp.evaluate(panel, '!!document.querySelector(".send-confirm[data-state=open] .send-confirm-yes[data-armed]")'), 10_000, "发送按钮已可确认", 50);
     const approvedAt = Date.now();
     await rp.click(panel, `.send-confirm[data-state=open] .send-confirm-${name === "decline" ? "no" : "yes"}`);
     await until(() => rp.evaluate(panel, '!document.querySelector(".send-confirm[data-state=open]")'), 10_000, `${name} 确认结束`);

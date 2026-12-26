@@ -48,10 +48,10 @@ try {
   for (const name of all) {
     await rp.cdp.send("Page.navigate", { url: `http://127.0.0.1:${siteAddress(site).port}/` }, work);
     await until(() => rp.evaluate(work, '!!document.querySelector("#draft")'), 10_000, "练习页就绪");
-    await rp.click(panel, "#conversation-new"); await until(() => rp.evaluate(panel, idle), 10_000, "新对话就绪");
-    await sleep(1000);
+    await rp.click(panel, "#conversation-new");
+    await until(() => rp.evaluate(panel, `${idle} && !document.querySelector("#messages .msg.user")`), 10_000, "新对话已清空旧消息");
     const before = posts.length;
-    await rp.click(panel, "#input"); await rp.typeText(panel, `网络场景 ${name}`); await rp.pressEnter(panel);
+    await rp.focusForTyping(panel, "#input"); await rp.typeText(panel, `网络场景 ${name}`); await rp.pressEnter(panel);
     await until(() => rp.evaluate(panel, '[...document.querySelectorAll(".msg.assistant")].some(m=>m.textContent.includes("操作结束"))'), 30_000, `${name} 任务结束`);
     await sleep(1500);
     const asked = await rp.evaluate(panel, '!!document.querySelector(".send-confirm")');
