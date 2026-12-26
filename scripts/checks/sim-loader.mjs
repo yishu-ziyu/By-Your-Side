@@ -21,8 +21,8 @@ registerHooks({
     return next(specifier, context);
   },
   load(url, context, next) {
-    if (local(url) && /\.tsx?(?:[?#]|$)/.test(url)) {
-      const file = path.relative(fileURLToPath(root), fileURLToPath(url)).replace(/\.tsx?$/, ".js");
+    if (local(url) && /\.(?:tsx?|mts)(?:[?#]|$)/.test(url)) {
+      const file = path.relative(fileURLToPath(root), fileURLToPath(url)).replace(/\.(?:tsx?|mts)$/, ".js");
       return { shortCircuit: true, format: "module", source: readFileSync(path.join(prepared, file)) };
     }
     return next(url, context);
