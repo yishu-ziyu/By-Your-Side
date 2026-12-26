@@ -270,28 +270,190 @@ const plainText = (text: string) => text.normalize("NFD").replace(/\p{M}|[\u200b
 
 export interface ReadIndex { pairs: Set<string>; complete: boolean }
 
-export const newReadIndex = (): ReadIndex => ({ pairs: new Set(), complete: true });
+const MAX_READ_PAIRS = 400_000;
+const MAX_DEFERRED_READ_CHARS = 8_000_000;
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const ASCII_WORD_RE = /[a-z][a-z'-]*/gi;
+const UNICODE_WORD_RE = /\p{L}[\p{L}'-]*/gu;
+const NAME_WORD = "\\p{Lu}(?:\\p{Ll}|['’-]|\\p{Lu}(?=\\p{Ll}))+";
+const NAME_PATTERN = new RegExp(`(?<![\\p{L}\\p{N}])(?:Dr\\. )?${NAME_WORD}(?: \\p{Lu}\\.)?(?: ${NAME_WORD}){1,2}(?![\\p{L}\\p{N}])`, "gu");
 
-const nameWords = (text: string) => (plainText(text).match(/\p{L}[\p{L}'-]*/gu) ?? []).filter(word => word.length > 1);
+const nameWords = (text: string) => (plainText(text).match(UNICODE_WORD_RE) ?? []).filter(word => word.length > 1);
 
-export function readWords(text: string, into: ReadIndex): void {
+function indexTextIntoPairs(text: string, into: { pairs: Set<string>; complete: boolean }): void {
   const words = nameWords(text);
   for (let i = 1; i < words.length && into.complete; i++) {
     into.pairs.add(`${words[i - 1]} ${words[i]}`).add(`${words[i]} ${words[i - 1]}`);
-    if (into.pairs.size > 400_000) into.complete = false;
+    if (into.pairs.size > MAX_READ_PAIRS) into.complete = false;
   }
 }
 
-function unreadNames(reply: string, seen: ReadIndex): string[] {
-  if (!seen.complete) return [];
-  const word = "\\p{Lu}(?:\\p{Ll}|['’-]|\\p{Lu}(?=\\p{Ll}))+";
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:Dr\\. )?${word}(?: \\p{Lu}\\.)?(?: ${word}){1,2}(?![\\p{L}\\p{N}])`, "gu");
-  const names = [...new Set([...reply.normalize("NFC").replace(/[\u200b-\u200d\u2060\ufeff]/g, "").matchAll(pattern)].map(match => match[0]))];
-  const missing = names.filter(name => {
-    const words = nameWords(name.replace(/^Dr\. /, ""));
-    return !seen.pairs.has(`${words[0]} ${words.at(-1)}`) && !words.slice(1).every((word, i) => seen.pairs.has(`${words[i]} ${word}`));
-  });
-  return names.length >= 3 && missing.length * 2 > names.length ? missing.slice(0, 30) : [];
+// WHY: deferring pair indexing until a reply actually names >=3 Latin people avoids allocating up to 400k Set entries on startup restore and normal turns while keeping direct .pairs access exact.
+class LazyReadIndex implements ReadIndex {
+  private _pairs = new Set<string>();
+  private _complete = true;
+  private pendingTexts: string[] = [];
+  private pendingSources: Array<() => Iterable<string>> = [];
+  private deferredChars = 0;
+
+  queueText(text: string): void {
+    if (!this._complete || !text) return;
+    this.pendingTexts.push(text);
+    this.deferredChars += text.length;
+    if (this.deferredChars > MAX_DEFERRED_READ_CHARS) this.materialize();
+  }
+
+  queueSource(producer: () => Iterable<string>): void {
+    if (!this._complete) return;
+    this.pendingSources.push(producer);
+  }
+
+  isCompleteKnown(): boolean {
+    return this._complete;
+  }
+
+  existingPairs(): ReadonlySet<string> {
+    return this._pairs;
+  }
+
+  *deferredTexts(): Iterable<string> {
+    if (this.pendingSources.length) {
+      const producers = this.pendingSources;
+      this.pendingSources = [];
+      for (const producer of producers) {
+        for (const text of producer()) {
+          if (!text) continue;
+          this.pendingTexts.push(text);
+          this.deferredChars += text.length;
+        }
+      }
+    }
+    for (const text of this.pendingTexts) yield text;
+  }
+
+  materialize(): void {
+    if (!this._complete) {
+      this.pendingTexts = [];
+      this.pendingSources = [];
+      this.deferredChars = 0;
+      return;
+    }
+    if (!this.pendingTexts.length && !this.pendingSources.length) return;
+    const texts = this.pendingTexts;
+    const producers = this.pendingSources;
+    this.pendingTexts = [];
+    this.pendingSources = [];
+    this.deferredChars = 0;
+    const target = { pairs: this._pairs, complete: this._complete };
+    for (const text of texts) {
+      if (!target.complete) break;
+      indexTextIntoPairs(text, target);
+    }
+    for (const producer of producers) {
+      if (!target.complete) break;
+      for (const text of producer()) {
+        if (!target.complete) break;
+        indexTextIntoPairs(text, target);
+      }
+    }
+    this._complete = target.complete;
+    if (!this._complete) this._pairs.clear();
+  }
+
+  get pairs(): Set<string> {
+    this.materialize();
+    return this._pairs;
+  }
+
+  set pairs(value: Set<string>) {
+    this.pendingTexts = [];
+    this.pendingSources = [];
+    this.deferredChars = 0;
+    this._pairs = value;
+  }
+
+  get complete(): boolean {
+    this.materialize();
+    return this._complete;
+  }
+
+  set complete(value: boolean) {
+    this._complete = value;
+    if (!value) {
+      this.pendingTexts = [];
+      this.pendingSources = [];
+      this.deferredChars = 0;
+      this._pairs.clear();
+    }
+  }
+}
+
+export const newReadIndex = (): ReadIndex => new LazyReadIndex();
+
+export function deferReadWords(producer: () => Iterable<string>, into: ReadIndex): void {
+  if (into instanceof LazyReadIndex) {
+    into.queueSource(producer);
+    return;
+  }
+  for (const text of producer()) {
+    if (!into.complete) break;
+    indexTextIntoPairs(text, into);
+  }
+}
+
+export function readWords(text: string, into: ReadIndex): void {
+  if (into instanceof LazyReadIndex) {
+    into.queueText(text);
+    return;
+  }
+  indexTextIntoPairs(text, into);
+}
+
+function candidateNames(reply: string): string[] {
+  return [...new Set([...reply.normalize("NFC").replace(/[\u200b-\u200d\u2060\ufeff]/g, "").matchAll(NAME_PATTERN)].map(match => match[0]))];
+}
+
+function buildAsciiWordMatcher(words: ReadonlySet<string>): RegExp | null {
+  if (!words.size) return null;
+  for (const word of words) {
+    if (NON_ASCII_RE.test(word)) return null;
+  }
+  return new RegExp(`(?<![a-z'-])(?:${[...words].map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![a-z'-])`, "i");
+}
+
+function scanTextForPairs(
+  text: string,
+  neededWords: ReadonlySet<string>,
+  neededPairs: Set<string>,
+  foundPairs: Set<string>,
+  asciiMatcher: RegExp | null,
+): boolean {
+  if (!text || !neededPairs.size) return false;
+  const asciiOnly = !NON_ASCII_RE.test(text);
+  if (asciiOnly && asciiMatcher && !asciiMatcher.test(text)) return false;
+  let matched = false;
+  let prev = "";
+  const source = asciiOnly ? text : plainText(text);
+  const re = asciiOnly ? ASCII_WORD_RE : UNICODE_WORD_RE;
+  re.lastIndex = 0;
+  for (let match = re.exec(source); match; match = re.exec(source)) {
+    if (match[0].length <= 1) continue;
+    const word = asciiOnly ? match[0].toLowerCase() : match[0];
+    if (prev && (neededWords.has(prev) || neededWords.has(word))) {
+      const pair = `${prev} ${word}`;
+      if (neededPairs.has(pair)) {
+        const rev = `${word} ${prev}`;
+        foundPairs.add(pair);
+        foundPairs.add(rev);
+        neededPairs.delete(pair);
+        neededPairs.delete(rev);
+        matched = true;
+        if (!neededPairs.size) return true;
+      }
+    }
+    prev = word;
+  }
+  return matched;
 }
 
 function aboutNames(names: readonly string[], text: string): boolean {
@@ -341,11 +503,75 @@ const NO_CAPTIONS = "the player's own caption list for this video is empty";
 
 const SAYS_NO_CAPTIONS = /没有(任何)?(可用的|可加载的|可读的)?字幕|无字幕|拿不到字幕|字幕(列表|清单|轨)?(是|为)?空|no (subtitles|captions)/i;
 
+function isCandidateFound(words: readonly string[], foundPairs: ReadonlySet<string>): boolean {
+  if (foundPairs.has(`${words[0]} ${words.at(-1)}`)) return true;
+  for (let i = 1; i < words.length; i++) {
+    if (!foundPairs.has(`${words[i - 1]} ${words[i]}`)) return false;
+  }
+  return true;
+}
+
+function collectNeededPairs(
+  unresolved: ReadonlyArray<{ name: string; words: string[] }>,
+  foundPairs: ReadonlySet<string>,
+): { neededWords: Set<string>; neededPairs: Set<string> } {
+  const neededWords = new Set<string>();
+  const neededPairs = new Set<string>();
+  const addPair = (a: string, b: string) => {
+    const pair = `${a} ${b}`;
+    if (foundPairs.has(pair)) return;
+    neededPairs.add(pair);
+    neededPairs.add(`${b} ${a}`);
+    neededWords.add(a);
+    neededWords.add(b);
+  };
+  for (const { words } of unresolved) {
+    addPair(words[0]!, words.at(-1)!);
+    for (let i = 1; i < words.length; i++) addPair(words[i - 1]!, words[i]!);
+  }
+  return { neededWords, neededPairs };
+}
+
 function namesNotRead(input: GoalCheckInput): string[] {
   if (input.notInReads) return input.notInReads;
-  const seen = { pairs: new Set(input.readWords?.pairs), complete: input.readWords?.complete ?? true };
-  for (const text of [...input.goal, ...(input.earlierDone ?? []), input.goalPage?.title ?? "", input.page?.title ?? "", input.page?.text ?? "", ...(input.observations ?? []).map(item => item.text), ...(input.files ?? []).map(file => file.content ?? "")]) readWords(text, seen);
-  return unreadNames(input.lastReply, seen);
+  const names = candidateNames(input.lastReply);
+  if (names.length < 3) return [];
+  const lazy = input.readWords instanceof LazyReadIndex ? input.readWords : null;
+  if (lazy ? !lazy.isCompleteKnown() : (input.readWords && !input.readWords.complete)) return [];
+  const existingPairs = lazy ? lazy.existingPairs() : input.readWords?.pairs;
+  const parsed = names.map(name => ({ name, words: nameWords(name.replace(/^Dr\. /, "")) }));
+  const foundPairs = new Set<string>();
+  if (existingPairs?.size) {
+    for (const { words } of parsed) {
+      const edge = `${words[0]} ${words.at(-1)}`;
+      if (existingPairs.has(edge)) foundPairs.add(edge);
+      for (let i = 1; i < words.length; i++) {
+        const pair = `${words[i - 1]} ${words[i]}`;
+        if (existingPairs.has(pair)) foundPairs.add(pair);
+      }
+    }
+  }
+  let missing = parsed.filter(item => !isCandidateFound(item.words, foundPairs));
+  if (missing.length * 2 <= names.length) return [];
+  let { neededWords, neededPairs } = collectNeededPairs(missing, foundPairs);
+  let asciiMatcher = buildAsciiWordMatcher(neededWords);
+  const scan = (text: string): boolean => {
+    if (!scanTextForPairs(text, neededWords, neededPairs, foundPairs, asciiMatcher)) return false;
+    missing = missing.filter(item => !isCandidateFound(item.words, foundPairs));
+    if (missing.length * 2 <= names.length) return true;
+    ({ neededWords, neededPairs } = collectNeededPairs(missing, foundPairs));
+    asciiMatcher = buildAsciiWordMatcher(neededWords);
+    return false;
+  };
+  if (lazy) {
+    for (const text of lazy.deferredTexts()) {
+      if (scan(text)) return [];
+    }
+  }
+  for (const text of [...input.goal, ...(input.earlierDone ?? []), input.goalPage?.title ?? "", input.page?.title ?? "", input.page?.text ?? "", ...(input.observations ?? []).map(item => item.text), ...(input.files ?? []).map(file => file.content ?? "")]) {
+    if (scan(text)) return [];
+  }
+  return missing.length * 2 > names.length ? missing.map(item => item.name).slice(0, 30) : [];
 }
 
 export function goalCheckRecord(input: GoalCheckInput): Record<string, unknown> {
@@ -427,16 +653,16 @@ function hostFacts(input: GoalCheckInput, facts?: Record<string, unknown>): Reco
 }
 
 export function recordHostGoalCheck(model: Model<Api>, input: GoalCheckInput, rule: string, verdict: GoalVerdict, trace: GoalCheckTraceContext, facts?: Record<string, unknown>): void {
-  const { content } = goalCheckContent(input);
+  const { content, notInReads } = goalCheckContent(input);
   trace.record({ v: 1, checkId: trace.checkId, ...(trace.parentCheckId ? { parentCheckId: trace.parentCheckId } : {}), promptSha: GOAL_CHECK_PROMPT_SHA,
-    model: `${model.provider}/${model.id}`, effort: lowestEffort(model), input: content, replayInput: goalCheckRecord(input), decidedBy: `host:${rule}`, ...(hostFacts(input, facts) ? { hostFacts: hostFacts(input, facts) } : {}), verdict,
+    model: `${model.provider}/${model.id}`, effort: lowestEffort(model), input: content, replayInput: goalCheckRecord({ ...input, notInReads }), decidedBy: `host:${rule}`, ...(hostFacts(input, facts) ? { hostFacts: hostFacts(input, facts) } : {}), verdict,
     ms: Date.now() - (trace.startedAt ?? Date.now()) });
 }
 
 export function recordUnavailableGoalCheck(model: Model<Api>, input: GoalCheckInput, trace: GoalCheckTraceContext, reason?: string, decidedBy: GoalCheckTrace["decidedBy"] = "model"): void {
-  const { content } = goalCheckContent(input);
+  const { content, notInReads } = goalCheckContent(input);
   trace.record({ v: 1, checkId: trace.checkId, ...(trace.parentCheckId ? { parentCheckId: trace.parentCheckId } : {}), promptSha: GOAL_CHECK_PROMPT_SHA,
-    model: `${model.provider}/${model.id}`, effort: lowestEffort(model), input: content, replayInput: goalCheckRecord(input), decidedBy, ...(hostFacts(input) ? { hostFacts: hostFacts(input) } : {}),
+    model: `${model.provider}/${model.id}`, effort: lowestEffort(model), input: content, replayInput: goalCheckRecord({ ...input, notInReads }), decidedBy, ...(hostFacts(input) ? { hostFacts: hostFacts(input) } : {}),
     verdict: { status: "unavailable", ...(reason ? { reason } : {}) }, ms: Date.now() - (trace.startedAt ?? Date.now()) });
 }
 
@@ -468,7 +694,7 @@ export async function checkGoal(host: SideCallHost, model: Model<Api>, input: Go
   const { content, notInReads } = goalCheckContent(input);
   const write = (verdict: GoalCheckTrace["verdict"], decidedBy: GoalCheckTrace["decidedBy"], facts?: Record<string, unknown>, adjustedBy?: string): void => {
     trace?.record({ v: 1, checkId: trace.checkId, ...(trace.parentCheckId ? { parentCheckId: trace.parentCheckId } : {}), promptSha: actual?.promptSha ?? GOAL_CHECK_PROMPT_SHA,
-      model: side?.model ?? `${model.provider}/${model.id}`, effort: side?.effort ?? actual?.effort ?? lowestEffort(model, host.rejected), ...(actual ? { maxTokens: actual.maxTokens } : {}), input: actual?.content ?? content, replayInput: goalCheckRecord(input), decidedBy,
+      model: side?.model ?? `${model.provider}/${model.id}`, effort: side?.effort ?? actual?.effort ?? lowestEffort(model, host.rejected), ...(actual ? { maxTokens: actual.maxTokens } : {}), input: actual?.content ?? content, replayInput: goalCheckRecord({ ...input, notInReads }), decidedBy,
       ...(hostFacts(input, facts) ? { hostFacts: hostFacts(input, facts) } : {}), ...(parsed ? { modelReply: parsed } : {}), ...(adjustedBy ? { adjustedBy } : {}), verdict,
       ms: Date.now() - (trace?.startedAt ?? startedAt) });
   };

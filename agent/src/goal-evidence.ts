@@ -1,17 +1,70 @@
 export const GOAL_PAGE_EVIDENCE_CHARS = 8_000;
 
+const QUERY_TERM_RE = /[a-z0-9_]{4,}|[\p{Script=Han}]{2,}/gu;
+const SOURCE_URL_RE = /^Source URL: /m;
+
 export function goalEvidence(text: string, budget: number, query: string): string {
   if (text.length <= budget) return text;
   if (budget < 256) return text.slice(0, Math.max(0, budget));
-  const terms = new Set((query.toLowerCase().match(/[a-z0-9_]{4,}|[\p{Script=Han}]{2,}/gu) ?? [])
-    .flatMap(term => /\p{Script=Han}/u.test(term) ? Array.from({ length: term.length - 1 }, (_, i) => term.slice(i, i + 2)) : [term]));
+  const hanKeys = new Set<number>();
+  const asciiTerms: Array<{ term: string; weight: number }> = [];
+  const seenAscii = new Set<string>();
+  let minHan = 0xffff;
+  for (const token of query.toLowerCase().match(QUERY_TERM_RE) ?? []) {
+    if (token.charCodeAt(0) > 0x7f) {
+      for (let i = 0; i < token.length - 1; i++) {
+        const c0 = token.charCodeAt(i);
+        const c1 = token.charCodeAt(i + 1);
+        if (c0 < minHan) minHan = c0;
+        if (c1 < minHan) minHan = c1;
+        hanKeys.add((c0 << 16) | c1);
+      }
+    } else if (!seenAscii.has(token)) {
+      seenAscii.add(token);
+      asciiTerms.push({ term: token, weight: Math.min(token.length, 16) });
+    }
+  }
+  const hasHan = hanKeys.size > 0;
+  const hasAscii = asciiTerms.length > 0;
+  // WHY: packing Han bigrams into int32 keys with a 512-byte bitset prefilter scores every chunk in a single linear pass instead of O(chunks * terms) substring scans.
+  const hanFilter = hasHan ? new Uint32Array(128) : null;
+  if (hanFilter) {
+    for (const key of hanKeys) {
+      const slot = (key ^ (key >>> 11)) & 4095;
+      const idx = slot >>> 5;
+      hanFilter[idx] = (hanFilter[idx] ?? 0) | (1 << (slot & 31));
+    }
+  }
   const chunks: Array<{ start: number; end: number; score: number }> = [];
+  const hitKeys = new Set<number>();
   let start = 0;
   while (start < text.length) {
     const boundary = text.indexOf('\n', start + 600);
     const end = boundary >= 0 && boundary < start + 1_000 ? boundary + 1 : Math.min(text.length, start + 800);
-    const value = text.slice(start, end).toLowerCase();
-    const score = [...terms].reduce((sum, term) => sum + (value.includes(term) ? Math.min(term.length, 16) : 0), 0);
+    let score = 0;
+    if (hasHan && end - start >= 2) {
+      hitKeys.clear();
+      let prev = text.charCodeAt(start);
+      for (let i = start + 1; i < end; i++) {
+        const cur = text.charCodeAt(i);
+        if (prev >= minHan && cur >= minHan) {
+          const key = (prev << 16) | cur;
+          const slot = (key ^ (key >>> 11)) & 4095;
+          if ((hanFilter![slot >>> 5]! & (1 << (slot & 31))) !== 0 && hanKeys.has(key) && !hitKeys.has(key)) {
+            hitKeys.add(key);
+            score += 2;
+          }
+        }
+        prev = cur;
+      }
+    }
+    if (hasAscii) {
+      const value = text.slice(start, end).toLowerCase();
+      for (let i = 0; i < asciiTerms.length; i++) {
+        const entry = asciiTerms[i]!;
+        if (value.includes(entry.term)) score += entry.weight;
+      }
+    }
     chunks.push({ start, end, score });
     start = end;
   }
@@ -25,7 +78,9 @@ export function goalEvidence(text: string, budget: number, query: string): strin
     selected.add(index); used += size;
   };
   take(0);
-  chunks.forEach((chunk, index) => { if (/^Source URL: /m.test(text.slice(chunk.start, chunk.end))) take(index); });
+  if (text.includes('Source URL: ')) {
+    chunks.forEach((chunk, index) => { if (SOURCE_URL_RE.test(text.slice(chunk.start, chunk.end))) take(index); });
+  }
   for (const { index } of chunks.map((chunk, index) => ({ index, score: chunk.score })).sort((a, b) => b.score - a.score || a.index - b.index)) take(index);
   if (!selected.size) return text.slice(0, budget);
   const ranges: Array<{ start: number; end: number }> = [];
@@ -48,22 +103,28 @@ function claimsOf(reply: string): string[] {
 
 export function backing(reply: string): (text: string) => string[] {
   const claims = claimsOf(reply);
+  if (!claims.length) return () => [];
 
   return text => { const held = digits(text).toLowerCase(); return claims.filter(claim => held.includes(claim)); };
 }
 
 // WHY: the read an answer rests on may be followed by several that led nowhere. Keeping only the latest told the checker the figure was made up, and a right answer was sent back three times.
 export function readsBehind<T extends { text: string }>(reads: readonly T[], reply: string, room: number): T[] {
-  const holds = backing(reply), kept = reads.slice(-room), found = new Set(kept.flatMap(read => holds(read.text)));
+  const holds = backing(reply), kept = reads.slice(-room);
+  const keptBacked = kept.map(read => holds(read.text));
+  const found = new Set(keptBacked.flat());
+  const hasBacking = keptBacked.map(claims => claims.length > 0);
 
   for (const read of reads.slice(0, -room).reverse()) {
     const adds = holds(read.text).filter(claim => !found.has(claim));
-    const spare = kept.findIndex(item => !holds(item.text).length);
+    const spare = hasBacking.findIndex(backed => !backed);
 
     if (!adds.length) continue;
     if (spare < 0) break;
     kept.splice(spare, 1);
+    hasBacking.splice(spare, 1);
     kept.push(read);
+    hasBacking.push(true);
     for (const claim of adds) found.add(claim);
   }
 

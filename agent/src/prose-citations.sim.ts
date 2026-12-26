@@ -73,3 +73,67 @@ test("逐字的原文不因为长就不认；短的要独一无二，有三个�
   for (const anchor of ["试用期为 14 天，到期自动按每月 39 元续费", "93.43%", "全球支持率", "batched function was added to the standard library in version three point twelve"]) assert.ok(found(anchor), anchor);
   for (const anchor of ["试用期为 15 天，到期自动按每月 39 元续费", "95.10%", "39 元", "14 天", "x".repeat(81)]) assert.ok(!found(anchor), anchor);
 });
+
+test("AnswerSources.mark handles escaped JSON, self-overlapping tagged text, ambiguity, and short restored sources identically", () => {
+  const store = new AnswerSources();
+  const multiLine = 'Line 1 "quoted"\nLine 2 detail';
+  store.add(multiLine, "https://a.example/1");
+  const jsonWrapped = JSON.stringify({ text: multiLine });
+  const markedJson = store.mark(jsonWrapped);
+  const id = /\[source:(s[0-9a-f]+)\]/.exec(markedJson)?.[1];
+  assert.ok(id, "escaped JSON source must be marked");
+  assert.equal(store.mark(markedJson), markedJson, "already-marked span must not double-mark");
+
+  const overlapStore = new AnswerSources();
+  const repeat = "abababababab";
+  overlapStore.add(repeat, "https://a.example/repeat");
+  const firstMarked = overlapStore.mark(repeat);
+  const repeatId = /\[source:(s[0-9a-f]+)\]/.exec(firstMarked)![1]!;
+  assert.equal(overlapStore.mark(`[source:${repeatId}] abababababababab`), `[source:${repeatId}] abababababababab`);
+
+  const ambig = new AnswerSources();
+  ambig.add("Identical shared paragraph text", "https://a.example/one");
+  ambig.add("Identical shared paragraph text", "https://b.example/two");
+  assert.equal(ambig.mark("Identical shared paragraph text"), "Identical shared paragraph text");
+
+  const shortStore = new AnswerSources();
+  shortStore.restore([{ id: "s11223344", text: "short", from: "https://a.example/short" }]);
+  assert.equal(shortStore.mark("value=short!"), "value=[source:s11223344] short!");
+});
+
+test("AnswerSources.cited incremental cache matches fresh parsing across streaming deltas, inline code masking, diagrams, and archive", () => {
+  const store = new AnswerSources();
+  const doc1 = "Distributed cluster latency dropped by 42 percent in Tokyo and Frankfurt.";
+  const doc2 = "Quarterly revenue grew steadily across enterprise customers in Q4.";
+  store.add(doc1, "https://a.example/1");
+  store.add(doc2, "https://a.example/2");
+  const id1 = /\[source:(s[0-9a-f]+)\]/.exec(store.mark(doc1))![1]!;
+  const id2 = /\[source:(s[0-9a-f]+)\]/.exec(store.mark(doc2))![1]!;
+
+  const full = [
+    `结论一：<cite source="${id1}" anchor="latency dropped by 42 percent">延迟下降</cite>。`,
+    `这里有一段行内代码 \`example <cite source="${id2}" anchor="revenue grew steadily">应被忽略</cite>\`。`,
+    `<card title="概览"><diagram>A["增长"] --> B["结论"]</diagram><cite node="A" source="${id2}" anchor="revenue grew steadily" /></card>`,
+  ].join("\n");
+
+  const fresh = new AnswerSources();
+  fresh.restore([...store.records.values()]);
+
+  let acc = "";
+  for (let i = 0; i < full.length; i += 3) {
+    acc += full.slice(i, i + 3);
+    assert.deepEqual(
+      store.cited(acc).map(source => source.id),
+      fresh.cited(acc).map(source => source.id),
+      `streaming mismatch at offset ${acc.length}`,
+    );
+  }
+
+  let archivedLoaded = false;
+  const archivedSource = { id: "s99887766", text: "Archived late record confirming full coverage.", from: "https://a.example/archive" };
+  store.archive = id => (archivedLoaded && id === archivedSource.id ? archivedSource : undefined);
+  const replyWithArchive = `补充：<cite source="${archivedSource.id}" anchor="confirming full coverage">归档</cite>`;
+  assert.deepEqual(store.cited(replyWithArchive), []);
+  archivedLoaded = true;
+  assert.deepEqual(store.cited(replyWithArchive).map(source => source.id), [archivedSource.id]);
+});

@@ -3,7 +3,7 @@ import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js
 import { answerMarkdown, splitAnswer } from "../../shared/answer-cards.js";
 import type { ProgramStep } from "./browser-program.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
-import { GOAL_CHECK_BOOKKEEPING_TOOLS, isPageReading, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
+import { deferReadWords, GOAL_CHECK_BOOKKEEPING_TOOLS, isPageReading, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
 import { localDateOf } from "../../shared/memory.js";
 import { PageTrail } from "./goal-facts.js";
 import { readsBehind } from "./goal-evidence.js";
@@ -32,6 +32,21 @@ type GoalRun = {
   page: { text?: unknown; url?: unknown; title?: unknown; translation?: unknown } | null;
   userTookOver: boolean;
 };
+
+const DIGIT_RE = /[0-9]/;
+
+function* extractRestoredTexts(messages: ReadonlyArray<{ role: string; toolName?: string; content?: unknown }>): Iterable<string> {
+  for (const message of messages) {
+    if (message.role !== "toolResult" && message.role !== "user") continue;
+    const content = message.content;
+    const text = typeof content === "string" ? content : Array.isArray(content)
+      ? content.map((part: unknown) => part && typeof part === "object" && "text" in part && typeof part.text === "string" ? part.text : "").join("\n") : "";
+    if (!text || (message.role === "user" && isHostControlMessageText(text))) continue;
+    const shown = message.toolName === "fetch" ? fetchShown(text) : text;
+    // WHY: redactCredentialText only masks alphanumeric tokens containing digits; skipping it on digit-free restored text avoids cloning strings while keeping word pairs identical.
+    yield DIGIT_RE.test(shown) ? redactCredentialText(shown) : shown;
+  }
+}
 
 function firstFailureText(result: unknown): string {
   if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) return "";
@@ -83,8 +98,9 @@ export class GoalLedger {
     const text = tool === "fetch" ? fetchShown(given) : given;
     if (isPageReading(tool) && text.includes("is unchanged since your earlier observation")) return;
     if (tool === "page_at_start") this.trail.noteStartPage(text);
-    const all = [...this.observations, { at: Date.now(), tool, text: redactCredentialText(text) }];
-    readWords(redactCredentialText(text), this.words);
+    const safe = redactCredentialText(text);
+    const all = [...this.observations, { at: Date.now(), tool, text: safe }];
+    readWords(safe, this.words);
     const pages = all.filter(item => isPageReading(item.tool)).slice(-2);
     const tools = all.filter(item => !isPageReading(item.tool)).slice(-READS_KEPT);
     this.observations = all.filter(item => pages.includes(item) || tools.includes(item));
@@ -131,17 +147,13 @@ export class GoalLedger {
     this.record('browser_run', sources.map(source => wrapPageContent(
       `Result key: ${JSON.stringify(source.key)}\nSource URL: ${JSON.stringify(source.url)}\n${source.text}`,
     )).join('\n\n'));
-    readWords(redactCredentialText(text), this.words);
+    deferReadWords(() => [redactCredentialText(text)], this.words);
   }
 
   restore(messages: ReadonlyArray<{ role: string; toolName?: string; content?: unknown }>): void {
-    for (const message of messages) {
-      if (message.role !== "toolResult" && message.role !== "user") continue;
-      const content = message.content;
-      const text = typeof content === "string" ? content : Array.isArray(content)
-        ? content.map((part: unknown) => part && typeof part === "object" && "text" in part && typeof part.text === "string" ? part.text : "").join("\n") : "";
-      if (text && !(message.role === "user" && isHostControlMessageText(text))) readWords(redactCredentialText(message.toolName === "fetch" ? fetchShown(text) : text), this.words);
-    }
+    if (!messages.length) return;
+    const snapshot = messages.slice();
+    deferReadWords(() => extractRestoredTexts(snapshot), this.words);
   }
 
   recordFailure(runId: string | null, tool: string, isError: boolean, result: unknown): void {
