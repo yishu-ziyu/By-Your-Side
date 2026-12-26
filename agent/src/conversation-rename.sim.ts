@@ -76,3 +76,28 @@ test("conversation_rename 改标题、记下 renamed，模型起名不再覆盖"
   assert.equal(emitted.length, 0, "名字没变就不广播");
   manager.dispose();
 });
+
+test("历史会话暂时打不开时也能改目录名，恢复后标题保留，排序和未读不变", async () => {
+  const old: ConversationSummary = { id:"saved-1", title:"旧标题", createdAt:1, updatedAt:23, state:"idle", mode:"act", unread:true };
+  let saved: ConversationSummary[] = [old];
+  const store: ConversationPersistence = { load:() => structuredClone(saved), save(rows){ saved=structuredClone(rows); }, saveReading() {} };
+  const first = new ConversationManager(async id => {
+    if (id === old.id) throw new Error("暂时打不开");
+    return fakeRuntime([]) as never;
+  }, () => {}, store);
+  await first.ensureDefault();
+  assert.ok(!first.get(old.id));
+  await first.handleMessage({type:"conversation_rename", conversationId:old.id, title:"读书会"});
+  const renamed = saved.find(s=>s.id===old.id);
+  assert.equal(renamed?.title, "读书会");
+  assert.equal(renamed?.updatedAt, 23);
+  assert.equal(renamed?.unread, true);
+  first.dispose();
+
+  const restored = new ConversationManager(async () => fakeRuntime([]) as never, () => {}, store);
+  await restored.ensureDefault();
+  const row = restored.list().find(s=>s.id===old.id);
+  assert.equal(row?.title, "读书会");
+  assert.equal(row?.renamed, true);
+  restored.dispose();
+});
