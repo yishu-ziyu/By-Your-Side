@@ -142,7 +142,7 @@ export function installPagePoint(deps: Dependencies) {
 
       if (disconnected || stopped.has(message.requestId)) return;
       if (!target) { post(port, { type: "result", requestId: message.requestId, text: "", error: "没能启动页面指路。在侧栏新建一个会话再试。" }); return; }
-      const instruction = `在当前网页一步一步指给我看（用 guide_step 圈出来，不要替我点）：${message.shown}`;
+      const instruction = `教我一步一步操作这一页，我自己来做、不要替我点：${message.shown}`;
 
       if (!await deps.act(target, instruction, context(), attachmentsOf(message.ask.picks, message.ask.images, tabId))) {
         post(port, { type: "result", requestId: message.requestId, text: "", error: "没能启动页面指路。请先连接模型。" });
