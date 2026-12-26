@@ -33,28 +33,133 @@ function kindOf(message: Message): string {
   return text.startsWith(STATE_NOTE_HEADER) ? "state_note" : "user";
 }
 
-const sentText = (message: Message): string => JSON.stringify(message, (key, value: unknown) => {
-  if (key === "details" || key === "timestamp" || key === "usage") return undefined;
+interface CachedMessageShape {
+  hash: number;
+  length: number;
+  kind: string;
+}
 
-  if (value && typeof value === "object" && "type" in value && value.type === "image" && "data" in value && typeof value.data === "string") return `image:${value.data.length}:${value.data.slice(-32)}`;
+const messageShapeCache = new WeakMap<Message, CachedMessageShape>();
 
-  return value;
-});
+function isShapeImage(value: unknown): value is { type: "image"; data: string } {
+  return !!value && typeof value === "object" && "type" in value && (value as { type: unknown }).type === "image" && "data" in value && typeof (value as { data: unknown }).data === "string";
+}
+
+function isOmittedShapeKey(key: string): boolean {
+  return key === "details" || key === "timestamp" || key === "usage";
+}
+
+function hasSpecialShapeNested(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (isShapeImage(value[i]) || hasSpecialShapeNested(value[i])) return true;
+    }
+    return false;
+  }
+  if (isShapeImage(value)) return true;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    if (isOmittedShapeKey(key) || hasSpecialShapeNested(record[key])) return true;
+  }
+  return false;
+}
+
+function stripValueForShape(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  if (isShapeImage(value)) return `image:${value.data.length}:${value.data.slice(-32)}`;
+  if (Array.isArray(value)) return value.map(stripValueForShape);
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key) || isOmittedShapeKey(key)) continue;
+    out[key] = stripValueForShape(record[key]);
+  }
+  return out;
+}
+
+function sentTextFast(message: Message): string {
+  const raw = message as unknown as Record<string, unknown>;
+  if (message.role === "user" && typeof message.content === "string") {
+    const copy: Record<string, unknown> = { ...raw };
+    delete copy.details;
+    delete copy.timestamp;
+    delete copy.usage;
+    return JSON.stringify(copy);
+  }
+  if ((message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)) {
+    let hasImage = false;
+    let needsFallback = false;
+    for (let i = 0; i < message.content.length; i += 1) {
+      const part = message.content[i];
+      if (isShapeImage(part)) hasImage = true;
+      else if (part && typeof part === "object" && ("details" in part || "timestamp" in part || "usage" in part)) { needsFallback = true; break; }
+    }
+    if (!needsFallback) {
+      const copy: Record<string, unknown> = { ...raw };
+      delete copy.details;
+      delete copy.timestamp;
+      delete copy.usage;
+      if (hasImage) {
+        copy.content = message.content.map(part => (isShapeImage(part) ? `image:${part.data.length}:${part.data.slice(-32)}` : part));
+      }
+      return JSON.stringify(copy);
+    }
+  }
+  if (message.role === "assistant" && !hasSpecialShapeNested(message.content)) {
+    const copy: Record<string, unknown> = { ...raw };
+    delete copy.details;
+    delete copy.timestamp;
+    delete copy.usage;
+    return JSON.stringify(copy);
+  }
+  return JSON.stringify(stripValueForShape(message));
+}
+
+function shapeOf(message: Message): CachedMessageShape {
+  const cached = messageShapeCache.get(message);
+  if (cached) return cached;
+  // WHY: avoid JSON.stringify replacer deopt and memoize per immutable Message so repeated request measurements stay O(1) on unchanged prefix.
+  const text = sentTextFast(message);
+  const entry: CachedMessageShape = { hash: hashText(text), length: text.length, kind: kindOf(message) };
+  messageShapeCache.set(message, entry);
+  return entry;
+}
 
 export class RequestShapeMeter {
   private last: number[] = [];
+  private lastPrefix: string | null = null;
+  private lastPrefixHash = 0;
 
   measure(prefix: string, messages: readonly Message[]): RequestShape {
-    const texts = [prefix, ...messages.map(sentText)];
-    const hashes = texts.map(hashText);
-    let shared = 0;
+    const prefixHash = prefix === this.lastPrefix ? this.lastPrefixHash : hashText(prefix);
+    this.lastPrefix = prefix;
+    this.lastPrefixHash = prefixHash;
 
-    while (shared < hashes.length && hashes[shared] === this.last[shared]) shared += 1;
-    this.last = hashes;
+    const hashes = new Array<number>(messages.length + 1);
+    const lengths = new Array<number>(messages.length + 1);
+    hashes[0] = prefixHash;
+    lengths[0] = prefix.length;
+
+    let chars = prefix.length;
     const byKind: Record<string, number> = {};
-    messages.forEach((message, index) => { const kind = kindOf(message); byKind[kind] = (byKind[kind] ?? 0) + texts[index + 1]!.length; });
-    const sum = (list: readonly string[]) => list.reduce((total, text) => total + text.length, 0);
+    for (let i = 0; i < messages.length; i += 1) {
+      const entry = shapeOf(messages[i]!);
+      hashes[i + 1] = entry.hash;
+      lengths[i + 1] = entry.length;
+      chars += entry.length;
+      byKind[entry.kind] = (byKind[entry.kind] ?? 0) + entry.length;
+    }
 
-    return { messages: messages.length, chars: sum(texts), sharedMessages: Math.max(0, shared - 1), sharedChars: sum(texts.slice(0, shared)), byKind };
+    let shared = 0;
+    let sharedChars = 0;
+    while (shared < hashes.length && hashes[shared] === this.last[shared]) {
+      sharedChars += lengths[shared]!;
+      shared += 1;
+    }
+    this.last = hashes;
+
+    return { messages: messages.length, chars, sharedMessages: Math.max(0, shared - 1), sharedChars, byKind };
   }
 }

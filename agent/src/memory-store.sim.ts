@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { InProcessLock, type DocumentPersistence } from "./document-persistence.js";
+import { ExtensionHost, type HookMessage } from "./extension-host.js";
+import { RUN_CONTEXT_HEADER } from "./context-fit.js";
+import { extractHostMemoryRefs, hostMemorySources } from "./memory-injection.js";
+import { MemoryRuntime } from "./memory-runtime.js";
+import { MemoryStore } from "./memory-store.js";
+import { TaskHistoryStore } from "./task-history.js";
+import { MEMORY_FORMAT_VERSION, type MemoryEntry } from "../../shared/memory.js";
+import type { TaskHistoryEntry } from "../../shared/task-history.js";
+
+function instrumentedDoc(initial: string | null = null) {
+  let text = initial;
+  const lock = new InProcessLock();
+  let reads = 0;
+  let writes = 0;
+  let failNextWrite = false;
+  const doc: DocumentPersistence = {
+    async read() { reads += 1; return text; },
+    exclusive: fn => lock.run(fn),
+    async write(next, commitGuard) {
+      if (commitGuard && !commitGuard()) throw new Error("Write unauthorized");
+      if (failNextWrite) { failNextWrite = false; throw new Error("Simulated write failure"); }
+      writes += 1;
+      text = next;
+    },
+  };
+  return {
+    doc,
+    get reads() { return reads; },
+    get writes() { return writes; },
+    get raw() { return text; },
+    setRaw(next: string | null) { text = next; },
+    failWriteOnce() { failNextWrite = true; },
+  };
+}
+
+function makeMemory(id: string, text: string): MemoryEntry {
+  const now = Date.now();
+  return {
+    id,
+    factId: id,
+    version: 1,
+    text,
+    scope: { kind: "all" },
+    sourceConversationId: "seed",
+    createdAt: now - 10_000,
+    updatedAt: now - 5_000,
+    kind: "profile",
+    useCount: 0,
+    status: "active",
+    formatVersion: MEMORY_FORMAT_VERSION,
+  };
+}
+
+function makeTask(id: string, goal: string): TaskHistoryEntry {
+  const now = Date.now();
+  return {
+    id,
+    conversationId: "seed",
+    goal,
+    revisions: [],
+    hosts: ["shop.example"],
+    outcome: "complete",
+    summary: `Summary for ${id}`,
+    done: `Done ${id}`,
+    unfinished: [],
+    startedAt: now - 5_000,
+    endedAt: now,
+    useCount: 0,
+  };
+}
+
+test("MemoryStore 与 TaskHistoryStore 读缓存命中且隔离调用方原地改写，invalidateCache 强制重读", async () => {
+  const memDoc = instrumentedDoc(JSON.stringify({
+    format: MEMORY_FORMAT_VERSION,
+    rev: 7,
+    methodRev: 2,
+    entries: [makeMemory("m1", "默认用简体中文"), makeMemory("m2", "表格列出对比指标")],
+    forgottenExperiences: [],
+  }) + "\n");
+  const taskDoc = instrumentedDoc(JSON.stringify({
+    format: 1,
+    tasks: [makeTask("t1", "对比咖啡机价格"), makeTask("t2", "整理行程单")],
+  }) + "\n");
+
+  const store = new MemoryStore(memDoc.doc);
+  const history = new TaskHistoryStore(taskDoc.doc);
+
+  const firstList = await store.list();
+  assert.equal(memDoc.reads, 1);
+  firstList[0]!.text = "被外部篡改";
+  assert.equal((await store.list())[0]!.text, "默认用简体中文", "list 返回副本，外部改动不得污染缓存");
+  assert.equal(await store.currentRev(), 7);
+  assert.equal(await store.methodRevision(), 2);
+  assert.equal((await store.peekByIds(["m2"])).length, 1);
+  assert.equal(memDoc.reads, 1, "缓存命中期间不得重复读底层文档");
+
+  const firstTasks = await history.list();
+  assert.equal(taskDoc.reads, 1);
+  firstTasks[0]!.hosts.push("mutated.example");
+  assert.deepEqual((await history.list())[0]!.hosts, ["shop.example"]);
+  assert.equal((await history.peekByIds(["t1"])).length, 1);
+  assert.equal(taskDoc.reads, 1);
+
+  memDoc.setRaw(JSON.stringify({
+    format: MEMORY_FORMAT_VERSION,
+    rev: 9,
+    methodRev: 2,
+    entries: [makeMemory("m3", "新导入的记忆")],
+    forgottenExperiences: [],
+  }) + "\n");
+  taskDoc.setRaw(JSON.stringify({ format: 1, tasks: [makeTask("t3", "新导入的任务")] }) + "\n");
+
+  store.invalidateCache();
+  history.invalidateCache();
+
+  assert.deepEqual((await store.list()).map(e => e.id), ["m3"]);
+  assert.equal(await store.currentRev(), 9);
+  assert.equal(memDoc.reads, 2);
+  assert.deepEqual((await history.list()).map(t => t.id), ["t3"]);
+  assert.equal(taskDoc.reads, 2);
+});
+
+test("markUsed 延迟合并写回且在 MEMORY_RESTORED 恢复前自动取消，防止旧计数覆盖新备份", async () => {
+  const listeners: Array<(msg: unknown) => void> = [];
+  const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+  Object.assign(globalThis, {
+    chrome: {
+      runtime: {
+        onMessage: { addListener: (fn: (msg: unknown) => void) => { listeners.push(fn); } },
+      },
+    },
+  });
+
+  try {
+    const memDoc = instrumentedDoc(JSON.stringify({
+      format: MEMORY_FORMAT_VERSION,
+      rev: 3,
+      methodRev: 0,
+      entries: [makeMemory("old-1", "旧记忆一")],
+      forgottenExperiences: [],
+    }) + "\n");
+    const taskDoc = instrumentedDoc(JSON.stringify({
+      format: 1,
+      tasks: [makeTask("old-task", "旧任务")],
+    }) + "\n");
+
+    const store = new MemoryStore(memDoc.doc);
+    const history = new TaskHistoryStore(taskDoc.doc);
+
+    const used = await store.markUsed([{ id: "old-1", version: 1 }]);
+    assert.equal(used.length, 1);
+    assert.equal(used[0]!.useCount, 1);
+    assert.equal(await store.currentRev(), 4);
+    assert.equal(memDoc.writes, 0, "markUsed 延迟写回，不立即阻塞落盘");
+
+    await history.markUsed(["old-task"], Date.now());
+    assert.equal((await history.list())[0]!.useCount, 1);
+    assert.equal(taskDoc.writes, 0);
+
+    memDoc.setRaw(JSON.stringify({
+      format: MEMORY_FORMAT_VERSION,
+      rev: 20,
+      methodRev: 1,
+      entries: [makeMemory("restored-1", "备份恢复后的记忆")],
+      forgottenExperiences: [],
+    }) + "\n");
+    taskDoc.setRaw(JSON.stringify({ format: 1, tasks: [makeTask("restored-task", "恢复后的任务")] }) + "\n");
+
+    const vMemBefore = store.contentVersion();
+    const vTaskBefore = history.contentVersion();
+    for (const listener of listeners) listener({ type: "memory_backup_restored" });
+
+    assert.notEqual(store.contentVersion(), vMemBefore);
+    assert.notEqual(history.contentVersion(), vTaskBefore);
+
+    await store.flushPendingUsage();
+    await history.flushPendingUsage();
+    assert.equal(memDoc.writes, 0, "备份恢复后不得将旧的延迟计数写回覆盖恢复结果");
+    assert.equal(taskDoc.writes, 0);
+
+    assert.deepEqual((await store.list()).map(e => e.id), ["restored-1"]);
+    assert.deepEqual((await history.list()).map(t => t.id), ["restored-task"]);
+
+    await store.markUsed([{ id: "restored-1", version: 1 }]);
+    await store.flushPendingUsage();
+    assert.equal(memDoc.writes, 1, "正常 flushPendingUsage 将合并计数落盘");
+    assert.ok(memDoc.raw!.includes('"useCount":1'));
+  } finally {
+    if (prevChrome === undefined) Reflect.deleteProperty(globalThis, "chrome");
+    else Object.assign(globalThis, { chrome: prevChrome });
+  }
+});
+
+test("写入失败时清空缓存，下一次读取从底层重新同步；MemoryRuntime 仅按引用 ID 计算指纹且命中缓存", async () => {
+  const entries = Array.from({ length: 120 }, (_, i) => makeMemory(`mem-${i}`, `偏好条目 ${i}`));
+  const memDoc = instrumentedDoc(JSON.stringify({
+    format: MEMORY_FORMAT_VERSION,
+    rev: 1,
+    methodRev: 0,
+    entries,
+    forgottenExperiences: [],
+  }) + "\n");
+
+  const store = new MemoryStore(memDoc.doc);
+  await store.list();
+  memDoc.failWriteOnce();
+  await assert.rejects(() => store.forget({ id: "mem-0", expectedVersion: 1 }), /Simulated write failure/);
+  assert.equal((await store.list()).length, 120);
+  assert.equal(memDoc.reads, 2, "写失败后必须失效缓存并重新读取底层");
+
+  const runtime = new MemoryRuntime(store, "c-hot", () => {});
+  const host = new ExtensionHost({ factories: [runtime.extension()], allTools: () => [], activeToolNames: () => [], abort: () => {} });
+  runtime.beginUserTurn("按我的偏好条目 0 整理一下", { tabId: 1, title: "T", url: "https://example.test/" });
+  const started = await host.beforeAgentStart("按我的偏好条目 0 整理一下", "base");
+  const msgs: HookMessage[] = [
+    { role: "user", customType: "run-context", content: `${RUN_CONTEXT_HEADER}\n\n${started.context.join("\n\n")}` },
+    { role: "user", content: "普通提问" },
+  ];
+
+  const refs = extractHostMemoryRefs(msgs);
+  assert.equal(refs.hasHostMemory, true);
+  assert.ok(refs.memoryIds.size > 0 && refs.memoryIds.size < 120);
+
+  let shaCalls = 0;
+  const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+  Object.defineProperty(globalThis.crypto.subtle, "digest", {
+    configurable: true,
+    value: (algo: AlgorithmIdentifier, data: BufferSource) => {
+      shaCalls += 1;
+      return origDigest(algo, data);
+    },
+  });
+  try {
+    const readsBefore = memDoc.reads;
+    for (let r = 0; r < 10; r += 1) {
+      const view = await host.context(msgs);
+      assert.equal(view[0], msgs[0], "未改动时应复用原消息引用");
+    }
+    assert.equal(memDoc.reads, readsBefore, "连续 10 轮模型调用不得再读底层存储");
+    assert.equal(shaCalls, 0, "已注入记忆在后续 10 轮模型调用中应 100% 命中指纹缓存");
+
+    const plainOnly: HookMessage[] = [{ role: "user", content: "无宿主记忆的普通消息" }];
+    await host.context(plainOnly);
+    assert.equal(shaCalls, 0);
+
+    const freshEntry = makeMemory("mem-fresh-check", "校验指纹缓存复用");
+    const firstSources = await hostMemorySources([freshEntry], []);
+    const callsAfterFirst = shaCalls;
+    const secondSources = await hostMemorySources([{ ...freshEntry }], []);
+    assert.deepEqual(secondSources, firstSources);
+    assert.equal(shaCalls, callsAfterFirst, "相同指纹的克隆对象也应命中 SHA-256 缓存");
+  } finally {
+    Object.defineProperty(globalThis.crypto.subtle, "digest", { configurable: true, value: origDigest });
+    runtime.invalidateUserTurn();
+  }
+});

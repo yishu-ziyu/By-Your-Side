@@ -9,7 +9,7 @@ import type { NudgeMemory } from "../../shared/nudge.js";
 import { BROWSE_HABIT_DAYS, BROWSE_HABIT_LIMIT, type BrowseDay, type BrowseHabit } from "../../shared/browse-habits.js";
 import type { AgentUiEvent, PageContext } from "../../shared/protocol.js";
 import { validTaskLabel, type TaskHistoryEntry } from "../../shared/task-history.js";
-import { hasHostMemory, hostMemoryBlock, hostMemorySources, memoryFingerprint, scrubHostMemory, taskFingerprint } from "./memory-injection.js";
+import { extractHostMemoryRefs, hostMemoryBlock, hostMemorySources, memoryFingerprint, scrubHostMemory, taskFingerprint } from "./memory-injection.js";
 import { interestText, ReplaceTargetChanged, type MemoryQuery, type MemoryStore, isEntryRelevant } from "./memory-store.js";
 import { recordIntent } from "../../shared/site-methods.js";
 import { InProcessLock, type DocumentPersistence } from "./document-persistence.js";
@@ -916,14 +916,19 @@ export class MemoryRuntime {
       pi.on("agent_start", () => { this.running = true; });
       pi.on("agent_settled", () => this.afterTurn());
       pi.on("context", async event => {
-        if (!hasHostMemory(event.messages)) return;
+        const refs = extractHostMemoryRefs(event.messages);
+        if (!refs.hasHostMemory) return;
         const hostname = memoryHostOfUrl(this.active?.query.url);
-        const [entries, tasks] = await Promise.all([this.store.list(), this.options.history?.list().catch(() => []) ?? []]);
+        const [entries, tasks] = await Promise.all([
+          refs.memoryIds.size ? this.store.peekByIds(refs.memoryIds) : Promise.resolve([]),
+          refs.taskIds.size && this.options.history ? this.options.history.peekByIds(refs.taskIds).catch(() => []) : Promise.resolve([]),
+        ]);
         const now = Date.now();
         const allowed = entries.filter(entry => entry.status === "active" && (entry.scope.kind === "all" || entry.scope.hostname === hostname) && usableOnHost(entry, hostname) && withinValidity(entry.validity, now));
         const history = tasks.filter(task => usableOnHost(task, hostname) && withinValidity(task.validity, now));
         const sources = await hostMemorySources(allowed, history);
-        return { messages: scrubHostMemory(event.messages, sources, new Set(allowed.map(entry => entry.id))) };
+        const scrubbed = scrubHostMemory(event.messages, sources, new Set(allowed.map(entry => entry.id)));
+        return scrubbed.some((message, index) => message !== event.messages[index]) ? { messages: scrubbed } : undefined;
       });
       pi.on("before_agent_start", async event => {
         const turn = this.active;
@@ -958,6 +963,7 @@ export class MemoryRuntime {
     const hostname = memoryHostOfUrl(turn.query.url);
 
     const initialVersion = this.store.contentVersion();
+    const initialTaskVersion = this.options.history?.contentVersion() ?? 0;
     const [entries, tasks] = await Promise.all([
       this.store.list(),
       this.options.history ? this.options.history.list().catch(() => []) : Promise.resolve([]),
@@ -972,21 +978,25 @@ export class MemoryRuntime {
 
     if (selection.tasks.length) await this.options.history?.markUsed(selection.tasks.map(({ task }) => task.id), Date.now()).catch(() => undefined);
     const reuseEntries = this.store.contentVersion() === initialVersion && usedEntries.length === pickedEntries.length;
+    const reuseTasks = !this.options.history || this.options.history.contentVersion() === initialTaskVersion;
     const usedById = reuseEntries ? new Map(usedEntries.map(entry => [entry.id, entry])) : null;
     const [finalEntries, finalTasks] = await Promise.all([
-      reuseEntries ? Promise.resolve(entries.map(entry => usedById!.get(entry.id) ?? entry)) : this.store.list(),
-      this.options.history ? this.options.history.list().catch(() => []) : Promise.resolve(tasks),
+      reuseEntries ? Promise.resolve(null) : this.store.list(),
+      reuseTasks
+        ? (selection.tasks.length && this.options.history ? this.options.history.getByIds(selection.tasks.map(({ task }) => task.id)).catch(() => tasks) : Promise.resolve(null))
+        : this.options.history!.list().catch(() => []),
     ]);
     if (!this.current(turn)) return null;
-    const current = new Map(finalEntries.map(entry => [entry.id, entry]));
-    const currentTasks = new Map(finalTasks.map(task => [task.id, task]));
+    const current = finalEntries ? new Map(finalEntries.map(entry => [entry.id, entry])) : usedById!;
+    const currentTasks = finalTasks ? new Map(finalTasks.map(task => [task.id, task])) : new Map<string, TaskHistoryEntry>();
+    const now = Date.now();
     selection.entries = selection.entries.flatMap(item => {
       const entry = current.get(item.entry.id);
-      return entry && entry.status === "active" && memoryFingerprint(entry) === memoryFingerprint(item.entry) && usableOnHost(entry, hostname) && withinValidity(entry.validity, Date.now()) && (entry.scope.kind === "all" || entry.scope.hostname === hostname) ? [{ ...item, entry }] : [];
+      return entry && entry.status === "active" && memoryFingerprint(entry) === memoryFingerprint(item.entry) && usableOnHost(entry, hostname) && withinValidity(entry.validity, now) && (entry.scope.kind === "all" || entry.scope.hostname === hostname) ? [{ ...item, entry }] : [];
     });
     selection.tasks = selection.tasks.flatMap(item => {
       const task = currentTasks.get(item.task.id);
-      return task && taskFingerprint(task) === taskFingerprint(item.task) && usableOnHost(task, hostname) && withinValidity(task.validity, Date.now()) ? [{ ...item, task }] : [];
+      return task && taskFingerprint(task) === taskFingerprint(item.task) && usableOnHost(task, hostname) && withinValidity(task.validity, now) ? [{ ...item, task }] : [];
     });
     this.usedThisTurn = selection.entries.map(item => item.entry);
     const refersBack = REFERS_TO_EARLIER_TASK.test(turn.text);

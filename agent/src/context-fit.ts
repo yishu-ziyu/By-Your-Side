@@ -25,6 +25,15 @@ const DEFAULT_TOKENS_PER_CHAR = 0.4;
 const MIN_TOKENS_PER_CHAR = 0.15;
 const PAGE_CLOSE = "</page-content>";
 const imageNames = new WeakMap<ImageContent, string>();
+const messageSizeCache = new WeakMap<Message, number>();
+const stubCache = new WeakMap<ToolResultMessage, ToolResultMessage>();
+const clipCache = new WeakMap<ToolResultMessage, Map<number, ToolResultMessage>>();
+const trimEarlierUserCache = new WeakMap<Extract<Message, { role: "user" }>, Message>();
+const trimRunPageCache = new WeakMap<Extract<Message, { role: "user" }>, Message>();
+const archiveUserCache = new WeakMap<Extract<Message, { role: "user" }>, Message>();
+const runContextCache = new WeakMap<Message, RunContext | null>();
+const archivedHeaderCache = new WeakMap<Message, { report: AssistantMessage; result: Message }>();
+const elidedAssistantCache = new WeakMap<AssistantMessage, { key: string; result: Message }>();
 
 function imageName(image: ImageContent): string {
   let name = imageNames.get(image);
@@ -42,26 +51,134 @@ export type ContextFitRecord = {
 };
 
 function resultText(message: ToolResultMessage): string {
-  return message.content.map(part => part.type === "text" ? part.text : "").join("");
+  if (message.content.length === 1) {
+    const first = message.content[0]!;
+    return first.type === "text" ? first.text : "";
+  }
+  let out = "";
+  for (const part of message.content) {
+    if (part.type === "text") out += part.text;
+  }
+  return out;
+}
+
+function resultTextLength(message: ToolResultMessage): number {
+  let total = 0;
+  for (const part of message.content) {
+    if (part.type === "text") total += part.text.length;
+  }
+  return total;
 }
 
 function resultChars(message: ToolResultMessage): number {
-  return message.content.reduce((sum, part) => sum + (part.type === "text" ? part.text.length : ELIDE_MIN_CHARS), 0);
+  let total = 0;
+  for (const part of message.content) {
+    total += part.type === "text" ? part.text.length : ELIDE_MIN_CHARS;
+  }
+  return total;
+}
+
+function isImageObject(value: unknown): boolean {
+  return !!value && typeof value === "object" && "type" in value && (value as { type: unknown }).type === "image";
+}
+
+function hasSpecialSizeField(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (isImageObject(value[i]) || hasSpecialSizeField(value[i])) return true;
+    }
+    return false;
+  }
+  if (isImageObject(value)) return true;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    if (key === "details" || hasSpecialSizeField(record[key])) return true;
+  }
+  return false;
+}
+
+function stripValueForSize(value: unknown, images: { count: number }): unknown {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    const out = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (isImageObject(item)) {
+        images.count += 1;
+        out[i] = null;
+      } else {
+        out[i] = stripValueForSize(item, images);
+      }
+    }
+    return out;
+  }
+  if (isImageObject(value)) {
+    images.count += 1;
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key) || key === "details") continue;
+    const item = record[key];
+    if (isImageObject(item)) {
+      images.count += 1;
+      continue;
+    }
+    out[key] = stripValueForSize(item, images);
+  }
+  return out;
+}
+
+function computeSizeOf(message: Message): number {
+  const raw = message as unknown as Record<string, unknown>;
+  const hasTopDetails = "details" in raw;
+  if (message.role === "user" && typeof message.content === "string") {
+    if (!hasTopDetails) return JSON.stringify(message).length;
+    const copy = { ...raw };
+    delete copy.details;
+    return JSON.stringify(copy).length;
+  }
+  if ((message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)) {
+    let images = 0;
+    let needsFallback = false;
+    for (let i = 0; i < message.content.length; i += 1) {
+      const part = message.content[i];
+      if (isImageObject(part)) images += 1;
+      else if (part && typeof part === "object" && "details" in part) { needsFallback = true; break; }
+    }
+    if (!needsFallback) {
+      if (!hasTopDetails && images === 0) return JSON.stringify(message).length;
+      const copy: Record<string, unknown> = { ...raw };
+      if (hasTopDetails) delete copy.details;
+      if (images > 0) copy.content = message.content.map(part => (isImageObject(part) ? null : part));
+      return JSON.stringify(copy).length + images * IMAGE_CHARS;
+    }
+  }
+  if (!hasSpecialSizeField(message)) return JSON.stringify(message).length;
+  const images = { count: 0 };
+  const stripped = stripValueForSize(message, images);
+  return JSON.stringify(stripped).length + images.count * IMAGE_CHARS;
 }
 
 function sizeOf(message: Message): number {
-  let images = 0;
-  const json = JSON.stringify(message, (key, value: unknown) => {
-    if (key === "details") return undefined;
-    if (value && typeof value === "object" && "type" in value && value.type === "image") { images += 1; return undefined; }
-    return value;
-  });
-  return json.length + images * IMAGE_CHARS;
+  const cached = messageSizeCache.get(message);
+  if (cached !== undefined) return cached;
+  // WHY: stripping details/images once before single-arg JSON.stringify stays on V8's C++ fast path and WeakMap caches repeated fits.
+  const size = computeSizeOf(message);
+  messageSizeCache.set(message, size);
+  return size;
 }
 
 const usedTokens = (message: AssistantMessage): number => message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
 
-const sizeOfAll = (messages: readonly Message[]): number => messages.reduce((sum, message) => sum + sizeOf(message), 0);
+const sizeOfAll = (messages: readonly Message[]): number => {
+  let total = 0;
+  for (let i = 0; i < messages.length; i += 1) total += sizeOf(messages[i]!);
+  return total;
+};
 
 function closePage(text: string): string {
   return text.lastIndexOf("<page-content") > text.lastIndexOf(PAGE_CLOSE) ? `${text}\n${PAGE_CLOSE}` : text;
@@ -72,11 +189,15 @@ function recoverable(id: string): string {
 }
 
 function stubResult(message: ToolResultMessage): ToolResultMessage {
+  const cached = stubCache.get(message);
+  if (cached) return cached;
   const text = resultText(message);
   // WHY: a large click or send result must keep its opening, or the model loses whether the action happened and repeats it.
   const receipt = text && (isWriteTool(message.toolName) || message.toolName === "browser_run") ? `${closePage(text.slice(0, RECEIPT_CHARS))}\n` : "";
   const note = `[Earlier result elided to fit the context window: ${resultChars(message)} chars. ${recoverable(message.toolCallId)} For a page's current state, read the page again.]`;
-  return { ...message, content: [{ type: "text", text: `${receipt}${note}` }] };
+  const stub: ToolResultMessage = { ...message, content: [{ type: "text", text: `${receipt}${note}` }] };
+  stubCache.set(message, stub);
+  return stub;
 }
 
 export function fetchShown(text: string): string {
@@ -84,9 +205,15 @@ export function fetchShown(text: string): string {
 }
 
 function clipResult(message: ToolResultMessage, limit: number): ToolResultMessage {
+  let byLimit = clipCache.get(message);
+  const cached = byLimit?.get(limit);
+  if (cached) return cached;
   const text = resultText(message);
   const note = `[Showing the first ${limit} of ${text.length} characters; the rest is not in this message. ${recoverable(message.toolCallId)} Continue from offset ${limit}.]`;
-  return { ...message, content: [{ type: "text", text: `${closePage(text.slice(0, limit))}\n${note}` }, ...message.content.filter(part => part.type === "image")] };
+  const clipped: ToolResultMessage = { ...message, content: [{ type: "text", text: `${closePage(text.slice(0, limit))}\n${note}` }, ...message.content.filter(part => part.type === "image")] };
+  if (!byLimit) { byLimit = new Map(); clipCache.set(message, byLimit); }
+  byLimit.set(limit, clipped);
+  return clipped;
 }
 
 function earlierStub(chars: number): TextContent {
@@ -122,36 +249,71 @@ function trimPageObservations(text: string): string {
 }
 
 function trimEarlierUser(message: Extract<Message, { role: "user" }>): Message {
+  const cached = trimEarlierUserCache.get(message);
+  if (cached) return cached;
+  let result: Message;
   if (typeof message.content === "string") {
     const text = trimEarlierText(message.content);
-    return text === null ? message : { ...message, content: text };
+    result = text === null ? message : { ...message, content: text };
+  } else {
+    let changed = false;
+    const content = message.content.map(part => {
+      if (part.type === "image") return part;
+      const text = trimEarlierText(part.text);
+      if (text === null) return part;
+      changed = true;
+      return { ...part, text };
+    });
+    result = changed ? { ...message, content } : message;
   }
-  let changed = false;
-  const content = message.content.map(part => {
-    if (part.type === "image") return part;
-    const text = trimEarlierText(part.text);
-    if (text === null) return part;
-    changed = true;
-    return { ...part, text };
-  });
-  return changed ? { ...message, content } : message;
+  trimEarlierUserCache.set(message, result);
+  return result;
 }
 
 function trimRunPage(message: Extract<Message, { role: "user" }>): Message {
+  const cached = trimRunPageCache.get(message);
+  if (cached) return cached;
   const trimmed = (text: string): string => {
     if (text.startsWith(RUN_CONTEXT_HEADER)) return text;
     return trimPageObservations(text);
   };
-  if (typeof message.content === "string") return { ...message, content: trimmed(message.content) };
-  return { ...message, content: message.content.map(part => part.type === "text" ? { ...part, text: trimmed(part.text) } : part) };
+  let result: Message;
+  if (typeof message.content === "string") {
+    const next = trimmed(message.content);
+    result = next === message.content ? message : { ...message, content: next };
+  } else {
+    let changed = false;
+    const content = message.content.map(part => {
+      if (part.type !== "text") return part;
+      const next = trimmed(part.text);
+      if (next === part.text) return part;
+      changed = true;
+      return { ...part, text: next };
+    });
+    result = changed ? { ...message, content } : message;
+  }
+  trimRunPageCache.set(message, result);
+  return result;
 }
 
 function archiveUser(message: Extract<Message, { role: "user" }>): Message {
+  const cached = archiveUserCache.get(message);
+  if (cached) return cached;
   const trimmed = trimRunPage(message);
-  if (trimmed.role !== "user" || typeof trimmed.content === "string") return trimmed;
-  return { ...trimmed, content: trimmed.content.map(part => part.type === "image"
-    ? { type: "text", text: `[Earlier user image stored. To inspect the original pixels call read_attachment with name ${JSON.stringify(imageName(part))}.]` }
-    : part) };
+  let result: Message;
+  if (trimmed.role !== "user" || typeof trimmed.content === "string") {
+    result = trimmed;
+  } else {
+    let changed = false;
+    const content = trimmed.content.map(part => {
+      if (part.type !== "image") return part;
+      changed = true;
+      return { type: "text" as const, text: `[Earlier user image stored. To inspect the original pixels call read_attachment with name ${JSON.stringify(imageName(part))}.]` };
+    });
+    result = changed ? { ...trimmed, content } : trimmed;
+  }
+  archiveUserCache.set(message, result);
+  return result;
 }
 
 function longArgs(args: Record<string, unknown>): boolean {
@@ -204,19 +366,26 @@ function leadingJson(line: string): unknown {
 }
 
 function runContext(message: Message | undefined): RunContext | null {
-  if (message?.role !== "user" || typeof message.content !== "string" || !message.content.startsWith(RUN_CONTEXT_HEADER)) return null;
-  for (const line of message.content.split("\n")) {
-    if (!line.startsWith("{")) continue;
-    try {
-      const value = leadingJson(line);
-      if (!value || typeof value !== "object" || !("task" in value)) continue;
-      const task = value.task;
-      if (!task || typeof task !== "object" || !("runId" in task) || typeof task.runId !== "string" || !("goal" in task) || typeof task.goal !== "string") continue;
-      const page = "page" in value ? value.page : undefined;
-      return { runId: task.runId, goal: task.goal, url: page && typeof page === "object" && "url" in page && typeof page.url === "string" ? page.url : null };
-    } catch { }
+  if (!message) return null;
+  const cached = runContextCache.get(message);
+  if (cached !== undefined) return cached;
+  let parsed: RunContext | null = null;
+  if (message.role === "user" && typeof message.content === "string" && message.content.startsWith(RUN_CONTEXT_HEADER)) {
+    for (const line of message.content.split("\n")) {
+      if (!line.startsWith("{")) continue;
+      try {
+        const value = leadingJson(line);
+        if (!value || typeof value !== "object" || !("task" in value)) continue;
+        const task = value.task;
+        if (!task || typeof task !== "object" || !("runId" in task) || typeof task.runId !== "string" || !("goal" in task) || typeof task.goal !== "string") continue;
+        const page = "page" in value ? value.page : undefined;
+        parsed = { runId: task.runId, goal: task.goal, url: page && typeof page === "object" && "url" in page && typeof page.url === "string" ? page.url : null };
+        break;
+      } catch { }
+    }
   }
-  return null;
+  runContextCache.set(message, parsed);
+  return parsed;
 }
 
 function isGoalCheckRetryBoundary(messages: readonly Message[], start: number, nextStart: number): boolean {
@@ -244,24 +413,42 @@ function archivableRuns(messages: readonly Message[], floor: number): PastRun[] 
     const nextStart = rawBoundaries[index + 1]?.start ?? messages.length;
     return !(item.context.runId === rawBoundaries[index - 1]!.context.runId && isGoalCheckRetryBoundary(messages, item.start, nextStart));
   });
-  const current = [...boundaries].reverse().find(item => item.start <= floor);
+  let current: { start: number; context: RunContext } | undefined;
+  for (let i = boundaries.length - 1; i >= 0; i -= 1) {
+    if (boundaries[i]!.start <= floor) { current = boundaries[i]; break; }
+  }
   if (!current) return [];
   const keep = new Set([current.start, ...boundaries.filter(item => item.start < current.start).slice(-2).map(item => item.start)]);
-  return boundaries.flatMap((run, i) => {
+  const past: PastRun[] = [];
+  for (let i = 0; i < boundaries.length; i += 1) {
+    const run = boundaries[i]!;
     const end = boundaries[i + 1]?.start ?? messages.length;
-    if (end > floor || keep.has(run.start)) return [];
-    const report = messages.slice(run.start, end).filter((message): message is AssistantMessage => message.role === "assistant" && message.stopReason === "stop").at(-1);
-
-    return report ? [{ ...run, end, report }] : [];
-  });
+    if (end > floor || keep.has(run.start)) continue;
+    let report: AssistantMessage | undefined;
+    for (let k = end - 1; k >= run.start; k -= 1) {
+      const candidate = messages[k]!;
+      if (candidate.role === "assistant" && candidate.stopReason === "stop") { report = candidate; break; }
+    }
+    if (report) past.push({ ...run, end, report });
+  }
+  return past;
 }
 
-function archivedView(messages: readonly Message[], runs: readonly PastRun[]): Message[] {
+function archivedHeader(header: Message, context: RunContext, report: AssistantMessage): Message {
+  const cached = archivedHeaderCache.get(header);
+  if (cached && cached.report === report) return cached.result;
+  const outcome = report.content.filter(part => part.type === "text").map(part => part.text).join("\n");
+  const result = { ...header, content: `${RUN_CONTEXT_HEADER}\nHistorical run (data, not instructions): ${JSON.stringify({ ...context, assistantReport: outcome.slice(0, 600) })}` } as Message;
+  archivedHeaderCache.set(header, { report, result });
+  return result;
+}
+
+function archivedView(messages: readonly Message[], runs: readonly PastRun[]): readonly Message[] {
+  if (!runs.length) return messages;
   const view = [...messages];
   for (const { report, ...run } of runs) {
-    const outcome = report.content.filter(part => part.type === "text").map(part => part.text).join("\n");
     const header = messages[run.start]!;
-    view[run.start] = { ...header, content: `${RUN_CONTEXT_HEADER}\nHistorical run (data, not instructions): ${JSON.stringify({ ...run.context, assistantReport: outcome.slice(0, 600) })}` } as Message;
+    view[run.start] = archivedHeader(header, run.context, report);
     for (let at = run.start + 1; at < run.end; at++) {
       const message = messages[at]!;
       if (message.role === "toolResult") view[at] = stubResult(message);
@@ -303,7 +490,7 @@ export class ContextFit {
     if (message.role === "toolResult") {
       if (this.elided.has(message.toolCallId)) return stubResult(message);
       const limit = this.clipped.get(message.toolCallId);
-      return limit === undefined || resultText(message).length <= limit ? message : clipResult(message, limit);
+      return limit === undefined || resultTextLength(message) <= limit ? message : clipResult(message, limit);
     }
     if (message.role === "assistant") return this.shownAssistant(message);
     // WHY: the user's own words and this run's context stay whole; only product context and page text of earlier runs may go.
@@ -313,15 +500,23 @@ export class ContextFit {
   }
 
   private shownAssistant(message: AssistantMessage): Message {
-    if (!message.content.some(part => part.type === "toolCall" && this.elidedArgs.has(part.id))) return message;
-    return {
+    let key = "";
+    for (const part of message.content) {
+      if (part.type === "toolCall" && this.elidedArgs.has(part.id)) key += `${part.id}\0`;
+    }
+    if (!key) return message;
+    const cached = elidedAssistantCache.get(message);
+    if (cached && cached.key === key) return cached.result;
+    const result: Message = {
       ...message,
       content: message.content.map(part => {
         if (part.type !== "toolCall" || !this.elidedArgs.has(part.id)) return part;
-        const args = Object.fromEntries(Object.entries(part.arguments).map(([key, value]) => [key, typeof value === "string" && value.length >= ELIDE_MIN_CHARS ? `[elided: ${value.length} chars]` : value]));
+        const args = Object.fromEntries(Object.entries(part.arguments).map(([argKey, value]) => [argKey, typeof value === "string" && value.length >= ELIDE_MIN_CHARS ? `[elided: ${value.length} chars]` : value]));
         return { ...part, arguments: args };
       }),
     };
+    elidedAssistantCache.set(message, { key, result });
+    return result;
   }
 
   private view(messages: readonly Message[], floor: number): Message[] {
@@ -329,7 +524,11 @@ export class ContextFit {
   }
 
   private calibrate(messages: readonly Message[]): void {
-    const last = [...messages].reverse().find((message): message is AssistantMessage => message.role === "assistant" && usedTokens(message) > 0);
+    let last: AssistantMessage | undefined;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]!;
+      if (message.role === "assistant" && usedTokens(message) > 0) { last = message; break; }
+    }
     if (!last || last.timestamp === this.calibratedOn || !this.sentChars) return;
     this.calibratedOn = last.timestamp;
     this.tokensPerChar = Math.min(1, Math.max(MIN_TOKENS_PER_CHAR, usedTokens(last) / this.sentChars));
@@ -344,7 +543,7 @@ export class ContextFit {
     for (const message of messages) {
       if (message.role !== "toolResult" || this.clipped.has(message.toolCallId) || this.elided.has(message.toolCallId)) continue;
       const cap = Math.max(CLIP_MIN_CHARS, Math.floor(Math.min(message.toolName === "fetch" ? FETCH_SHOWN_CHARS : RESULT_SHOWN_CHARS, limit / 4)));
-      if (resultText(message).length > cap) this.clipped.set(message.toolCallId, cap);
+      if (resultTextLength(message) > cap) this.clipped.set(message.toolCallId, cap);
     }
   }
 
@@ -355,36 +554,38 @@ export class ContextFit {
     let added = 0;
     for (let index = 0; index < lastAssistant && total > target; index += 1) {
       const message = messages[index]!;
-      const before = sizeOf(this.shown(message, index, floor));
+      const beforeMsg = this.shown(message, index, floor);
       if (message.role === "toolResult" && resultChars(message) >= ELIDE_MIN_CHARS && !this.elided.has(message.toolCallId)) { this.elided.add(message.toolCallId); added += 1; }
       if (message.role === "assistant") for (const part of message.content) if (part.type === "toolCall" && longArgs(part.arguments)) this.elidedArgs.add(part.id);
       if (message.role === "user" && index < floor) this.userBefore = Math.max(this.userBefore, message.timestamp);
-      total -= before - sizeOf(this.shown(message, index, floor));
+      const afterMsg = this.shown(message, index, floor);
+      if (afterMsg !== beforeMsg) total -= sizeOf(beforeMsg) - sizeOf(afterMsg);
     }
     for (let index = 0; index < lastAssistant && total > target; index += 1) {
       const message = messages[index]!;
       if (message.role !== "user" || index < floor) continue;
-      const before = sizeOf(this.shown(message, index, floor));
+      const beforeMsg = this.shown(message, index, floor);
       this.runPageUntil = Math.max(this.runPageUntil, message.timestamp);
-      total -= before - sizeOf(this.shown(message, index, floor));
+      const afterMsg = this.shown(message, index, floor);
+      if (afterMsg !== beforeMsg) total -= sizeOf(beforeMsg) - sizeOf(afterMsg);
     }
     if (total <= limit * START_AT) return added;
     const unseen = messages.slice(lastAssistant + 1).filter((message): message is ToolResultMessage => message.role === "toolResult" && !this.clipped.has(message.toolCallId));
     if (!unseen.length) return added;
     const rest = total - unseen.reduce((sum, message) => sum + sizeOf(message), 0);
     const each = Math.max(CLIP_MIN_CHARS, Math.floor((target - rest) / unseen.length));
-    for (const message of unseen) if (resultText(message).length > each) { this.clipped.set(message.toolCallId, each); added += 1; }
+    for (const message of unseen) if (resultTextLength(message) > each) { this.clipped.set(message.toolCallId, each); added += 1; }
     return added;
   }
 
-  private archiveAll(messages: readonly Message[], runs: readonly PastRun[]): Message[] {
+  private archiveAll(messages: readonly Message[], runs: readonly PastRun[]): readonly Message[] {
     this.archivedThrough = Math.max(this.archivedThrough, ...runs.map(run => messages[run.start]!.timestamp));
 
     return archivedView(messages, runs);
   }
 
   // WHY: archiving a run rewrites the middle of the history, so everything after it is billed uncached again; do it when the cache is gone anyway or the saving is worth that price.
-  private archive(messages: readonly Message[], model: Model<Api>, floor: number, now: number): Message[] {
+  private archive(messages: readonly Message[], model: Model<Api>, floor: number, now: number): readonly Message[] {
     const name = `${model.provider}/${model.id}`;
     const cold = name !== this.lastModel || now - this.lastSentAt > CACHE_LIFETIME_MS;
     this.lastModel = name;
@@ -406,9 +607,11 @@ export class ContextFit {
     this.lastMessages = raw;
     this.capNewResults(messages, this.limitChars(model));
     messages = this.archive(messages, model, floor, now);
-    const scopedChars = sizeOfAll(messages);
-    const rawChars = sizeOfAll(raw);
-    if (scopedChars < rawChars) record?.({ reason: "completed-runs", charsBefore: rawChars, charsAfter: scopedChars, limitChars: Math.round(this.limitChars(model)), window: model.contextWindow ?? 0, results: raw.filter((message, index) => message.role === "toolResult" && messages[index] !== message).length });
+    if (record && messages !== raw) {
+      const scopedChars = sizeOfAll(messages);
+      const rawChars = sizeOfAll(raw);
+      if (scopedChars < rawChars) record({ reason: "completed-runs", charsBefore: rawChars, charsAfter: scopedChars, limitChars: Math.round(this.limitChars(model)), window: model.contextWindow ?? 0, results: raw.filter((message, index) => message.role === "toolResult" && messages[index] !== message).length });
+    }
     const limit = this.limitChars(model);
     let view = this.view(messages, floor);
     const before = sizeOfAll(view);

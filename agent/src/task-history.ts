@@ -2,6 +2,7 @@ import { normalizeMemoryHostname, withNotOnHost } from "../../shared/memory.js";
 import { isTaskHistoryEntry, TASK_HISTORY_MAX, type TaskHistoryEntry } from "../../shared/task-history.js";
 import type { DocumentPersistence } from "./document-persistence.js";
 import { isRelevantMemory } from "./memory-relevance.js";
+import { ensureExternalRestoreListener, getExternalRestoreEpoch, onExternalMemoryRestore } from "./memory-store.js";
 
 const TASK_SECRET_PLACEHOLDER = "（已隐去）";
 
@@ -50,11 +51,96 @@ function withoutRoute(task: TaskHistoryEntry): TaskHistoryEntry {
 
 interface HistoryFile { format: 1; tasks: TaskHistoryEntry[] }
 
+const TASK_USAGE_FLUSH_DELAY_MS = 1_500;
+
+interface CachedTaskSlot {
+  epoch: number;
+  tasks: TaskHistoryEntry[];
+  sortedPublic: TaskHistoryEntry[];
+  byId: Map<string, TaskHistoryEntry>;
+  invalid: unknown[];
+  readOnly: boolean;
+  dirtyUsage: boolean;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  cancelRestoreHook: (() => void) | null;
+}
+
+const taskStateCache = new WeakMap<DocumentPersistence, CachedTaskSlot>();
+const taskInFlightRead = new WeakMap<DocumentPersistence, { epoch: number; promise: Promise<CachedTaskSlot> }>();
+const taskContentVersions = new WeakMap<DocumentPersistence, number>();
+const taskWriteTail = new WeakMap<DocumentPersistence, Promise<void>>();
+
+function bumpTaskContentVersion(doc: DocumentPersistence): void {
+  taskContentVersions.set(doc, (taskContentVersions.get(doc) ?? 0) + 1);
+}
+
+function clearTaskSlot(doc: DocumentPersistence): void {
+  taskInFlightRead.delete(doc);
+  const slot = taskStateCache.get(doc);
+  if (!slot) return;
+  if (slot.flushTimer !== null) {
+    clearTimeout(slot.flushTimer);
+    slot.flushTimer = null;
+  }
+  slot.cancelRestoreHook?.();
+  slot.cancelRestoreHook = null;
+  slot.dirtyUsage = false;
+  taskStateCache.delete(doc);
+}
+
+function cloneTaskEntry(task: TaskHistoryEntry): TaskHistoryEntry {
+  const cloned: TaskHistoryEntry = {
+    ...task,
+    revisions: [...task.revisions],
+    hosts: [...task.hosts],
+    unfinished: [...task.unfinished],
+  };
+  if (task.validity) cloned.validity = { ...task.validity };
+  if (task.notOnHosts) cloned.notOnHosts = [...task.notOnHosts];
+  return cloned;
+}
+
+function cloneTaskEntries(tasks: readonly TaskHistoryEntry[]): TaskHistoryEntry[] {
+  return tasks.map(cloneTaskEntry);
+}
+
+function buildTaskSlot(epoch: number, tasks: TaskHistoryEntry[], invalid: unknown[], readOnly: boolean): CachedTaskSlot {
+  const sortedPublic = tasks.map(withoutRoute).sort((a, b) => b.endedAt - a.endedAt);
+  const byId = new Map<string, TaskHistoryEntry>();
+  for (const task of sortedPublic) byId.set(task.id, task);
+  return { epoch, tasks, sortedPublic, byId, invalid, readOnly, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null };
+}
+
 export class TaskHistoryStore {
-  constructor(private readonly doc: DocumentPersistence) {}
+  constructor(private readonly doc: DocumentPersistence) {
+    ensureExternalRestoreListener();
+  }
+
+  contentVersion(): number {
+    return (taskContentVersions.get(this.doc) ?? 0) + getExternalRestoreEpoch();
+  }
+
+  invalidateCache(): void {
+    clearTaskSlot(this.doc);
+    bumpTaskContentVersion(this.doc);
+  }
 
   async list(): Promise<TaskHistoryEntry[]> {
-    return (await this.read()).map(withoutRoute).sort((a, b) => b.endedAt - a.endedAt);
+    return cloneTaskEntries((await this.loadSlot()).sortedPublic);
+  }
+
+  async peekByIds(ids: Iterable<string>): Promise<readonly TaskHistoryEntry[]> {
+    const { byId } = await this.loadSlot();
+    const found: TaskHistoryEntry[] = [];
+    for (const id of ids) {
+      const task = byId.get(id);
+      if (task) found.push(task);
+    }
+    return found;
+  }
+
+  async getByIds(ids: Iterable<string>): Promise<TaskHistoryEntry[]> {
+    return cloneTaskEntries(await this.peekByIds(ids));
   }
 
   async record(entry: TaskHistoryEntry): Promise<void> {
@@ -104,9 +190,73 @@ export class TaskHistoryStore {
 
   async markUsed(ids: readonly string[], now: number): Promise<void> {
     if (!ids.length) return;
-    const wanted = new Set(ids);
+    while (taskWriteTail.get(this.doc)) await taskWriteTail.get(this.doc);
+    const loaded = await this.loadSlot();
+    if (loaded.readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
+    const slot = taskStateCache.get(this.doc);
+    if (!slot || slot.epoch !== getExternalRestoreEpoch()) return;
 
-    await this.mutate(tasks => tasks.map(task => (wanted.has(task.id) ? { ...task, useCount: (task.useCount ?? 0) + 1, lastUsedAt: now } : task)));
+    const wanted = new Set(ids);
+    let changed = false;
+    const nextTasks = slot.tasks.map(task => {
+      if (!wanted.has(task.id)) return task;
+      changed = true;
+      return { ...task, useCount: (task.useCount ?? 0) + 1, lastUsedAt: now };
+    });
+    if (!changed) return;
+
+    const nextPublic = slot.sortedPublic.map(task => {
+      if (!wanted.has(task.id)) return task;
+      return { ...task, useCount: (task.useCount ?? 0) + 1, lastUsedAt: now };
+    });
+    const nextById = new Map(slot.byId);
+    for (const task of nextPublic) {
+      if (wanted.has(task.id)) nextById.set(task.id, task);
+    }
+
+    // WHY: coalescing usage writes avoids blocking turn start with a full-table strict IDB fsync.
+    slot.tasks = nextTasks;
+    slot.sortedPublic = nextPublic;
+    slot.byId = nextById;
+    slot.dirtyUsage = true;
+    this.scheduleUsageFlush(slot);
+  }
+
+  async flushPendingUsage(): Promise<void> {
+    const slot = taskStateCache.get(this.doc);
+    if (!slot || !slot.dirtyUsage) return;
+    if (slot.flushTimer !== null) {
+      clearTimeout(slot.flushTimer);
+      slot.flushTimer = null;
+    }
+    slot.cancelRestoreHook?.();
+    slot.cancelRestoreHook = null;
+    await this.doc.exclusive(async () => {
+      const current = taskStateCache.get(this.doc);
+      if (!current || current.epoch !== getExternalRestoreEpoch() || !current.dirtyUsage) return;
+      const epochBeforeWrite = current.epoch;
+      const payload = JSON.stringify({ format: 1, tasks: [...current.tasks, ...current.invalid] }) + "\n";
+      current.dirtyUsage = false;
+      try {
+        await this.doc.write(payload);
+        if (getExternalRestoreEpoch() !== epochBeforeWrite) clearTaskSlot(this.doc);
+      } catch {
+        clearTaskSlot(this.doc);
+      }
+    });
+  }
+
+  private scheduleUsageFlush(slot: CachedTaskSlot): void {
+    if (slot.flushTimer !== null) return;
+    slot.cancelRestoreHook = onExternalMemoryRestore(() => clearTaskSlot(this.doc));
+    const timer = setTimeout(() => {
+      slot.flushTimer = null;
+      slot.cancelRestoreHook?.();
+      slot.cancelRestoreHook = null;
+      void this.flushPendingUsage();
+    }, TASK_USAGE_FLUSH_DELAY_MS);
+    (timer as { unref?: () => void }).unref?.();
+    slot.flushTimer = timer;
   }
 
   async setNotHere(id: string, hostname: string, off: boolean): Promise<TaskHistoryEntry[]> {
@@ -123,38 +273,80 @@ export class TaskHistoryStore {
     return this.mutate(tasks => (id === null ? [] : tasks.filter(task => task.id !== id)), id === null);
   }
 
-  private async read(): Promise<TaskHistoryEntry[]> {
-    return (await this.load()).tasks;
-  }
+  private async loadSlot(): Promise<CachedTaskSlot> {
+    ensureExternalRestoreListener();
+    const epoch = getExternalRestoreEpoch();
+    const cached = taskStateCache.get(this.doc);
+    if (cached && cached.epoch === epoch) return cached;
+    if (cached) clearTaskSlot(this.doc);
 
-  private async load(): Promise<{ tasks: TaskHistoryEntry[]; invalid: unknown[]; readOnly: boolean }> {
-    const raw = await this.doc.read();
+    const existing = taskInFlightRead.get(this.doc);
+    if (existing && existing.epoch === epoch) return existing.promise;
 
-    if (raw === null) return { tasks: [], invalid: [], readOnly: false };
-
-    try {
-      const file = JSON.parse(raw) as Partial<HistoryFile> | null;
-
-      if (file?.format === 1 && Array.isArray(file.tasks)) {
-        const items: unknown[] = file.tasks;
-
-        return { tasks: items.filter(isTaskHistoryEntry), invalid: items.filter(item => !isTaskHistoryEntry(item)), readOnly: false };
+    let promise!: Promise<CachedTaskSlot>;
+    promise = (async (): Promise<CachedTaskSlot> => {
+      const raw = await this.doc.read();
+      if (getExternalRestoreEpoch() !== epoch) {
+        if (taskInFlightRead.get(this.doc)?.promise === promise) taskInFlightRead.delete(this.doc);
+        return this.loadSlot();
       }
-    } catch {  }
+      // WHY: an absent document stays uncached so external fixtures seeding an initially empty IDB are seen on the first turn.
+      if (raw === null) return buildTaskSlot(epoch, [], [], false);
 
-    return { tasks: [], invalid: [], readOnly: true };
+      let slot: CachedTaskSlot;
+      try {
+        const file = JSON.parse(raw) as Partial<HistoryFile> | null;
+        if (file?.format === 1 && Array.isArray(file.tasks)) {
+          const tasks: TaskHistoryEntry[] = [];
+          const invalid: unknown[] = [];
+          for (const item of file.tasks as unknown[]) {
+            if (isTaskHistoryEntry(item)) tasks.push(item);
+            else invalid.push(item);
+          }
+          slot = buildTaskSlot(epoch, tasks, invalid, false);
+        } else {
+          slot = buildTaskSlot(epoch, [], [], true);
+        }
+      } catch {
+        slot = buildTaskSlot(epoch, [], [], true);
+      }
+
+      if (getExternalRestoreEpoch() === epoch) taskStateCache.set(this.doc, slot);
+      return slot;
+    })();
+
+    taskInFlightRead.set(this.doc, { epoch, promise });
+    try { return await promise; }
+    finally { if (taskInFlightRead.get(this.doc)?.promise === promise) taskInFlightRead.delete(this.doc); }
   }
 
-  private mutate(change: (tasks: TaskHistoryEntry[]) => TaskHistoryEntry[], dropInvalid = false): Promise<TaskHistoryEntry[]> {
-    return this.doc.exclusive(async () => {
-      const { tasks, invalid, readOnly } = await this.load();
+  private async mutate(change: (tasks: TaskHistoryEntry[]) => TaskHistoryEntry[], dropInvalid = false): Promise<TaskHistoryEntry[]> {
+    const run = this.doc.exclusive(async () => {
+      const epochBeforeWrite = getExternalRestoreEpoch();
+      const loaded = await this.loadSlot();
 
-      if (readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
-      const next = change(tasks);
-      await this.doc.write(JSON.stringify({ format: 1, tasks: [...next, ...(dropInvalid ? [] : invalid)] }) + "\n");
+      if (loaded.readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
+      const working = cloneTaskEntries(loaded.tasks);
+      const invalid = dropInvalid ? [] : [...loaded.invalid];
+      const next = change(working);
+      try {
+        await this.doc.write(JSON.stringify({ format: 1, tasks: [...next, ...invalid] }) + "\n");
+      } catch (error) {
+        clearTaskSlot(this.doc);
+        throw error;
+      }
+      clearTaskSlot(this.doc);
+      if (getExternalRestoreEpoch() === epochBeforeWrite) {
+        taskStateCache.set(this.doc, buildTaskSlot(epochBeforeWrite, next, invalid, false));
+      }
+      bumpTaskContentVersion(this.doc);
 
-      return next.map(withoutRoute);
+      return cloneTaskEntries(next.map(withoutRoute));
     });
+    const settled = run.then(() => undefined, () => undefined);
+    taskWriteTail.set(this.doc, settled);
+    try { return await run; }
+    finally { if (taskWriteTail.get(this.doc) === settled) taskWriteTail.delete(this.doc); }
   }
 }
 
