@@ -39,6 +39,7 @@ export interface SiteCollection {
   comments?: SiteItem[];
   danmaku?: string[];
   excerpt?: string;
+  nextOffset?: number;
   scope: string;
 }
 

@@ -101,9 +101,13 @@ export function siteMethodHint(value: string): string | null {
       'For requested body fields only: return await browser.siteMethod({id:"flomo.read",position:1,section:"text"}) via browser_run. The requested field is in result.text (bold lines are newline-separated). Follow result.nextOffset if set. Never use a write method for retrieval. Empty or partial results do not establish the entire notebook.',
       ...methods.map(m => m.id + " (" + m.inputs.join(", ") + "): " + m.purpose),
     ].join("\n");
+    if (page === "zhQuestion" || page === "zhSearch") return [
+      "# Loaded question or search results",
+      'For more previews use return await browser.siteMethod({id:"zhihu.answers"}) via browser_run. Filter with query if requested. Read an individual answer or article at its own URL. A preview is not the full item.',
+    ].join("\n");
     if (page === "zhAnswer" || page === "zhArticle") return [
       "# Only the selected item: distinguish its author and counters from the question.",
-      'Use the supplied evidence if sufficient. For missing text use return await browser.siteMethod({id:"zhihu.read",query:"<heading>"}) via browser_run. Omit query for the whole loaded item. Follow nextOffset when present. Use zhihu.comments separately for displayed comments.',
+      'Use the supplied evidence if sufficient. For missing text use return await browser.siteMethod({id:"zhihu.read",query:"<heading>"}) via browser_run. The selection is in result.excerpt. Omit query for the whole loaded item. While result.nextOffset exists, pass it as offset with the same selection. Use section:"links" for links, or zhihu.comments for displayed comments.',
     ].join("\n");
     const guidance = page === "post" ? "Use x.thread only when the supplied posts do not cover the discussion you need. Use x.read-post for more of the post itself."
       : page === "video" ? "For speech use youtube.captions; titles and chapters are not the transcript. Comments require youtube.comments. If total duration is unknown after the host checked the player and metadata, report it as unavailable. Never substitute a remembered or estimated time."

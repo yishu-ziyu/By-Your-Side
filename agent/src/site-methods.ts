@@ -20,7 +20,8 @@ function projectView(method: string, view: SiteView, seenIds: string[]): Fields 
       return { status: "partial", comments: view.comments, danmaku: view.danmaku, scope: "Loaded excerpts only. No assumption of completeness." };
     }
     const items = view.items.filter(v => !seenIds.includes(v.id));
-    return { status: "partial", heading: view.heading, facts: view.facts, items, excerpt: view.excerpt, scope: view.scope };
+    return { status: "partial", heading: view.heading, facts: view.facts, items, excerpt: view.excerpt, scope: view.scope,
+      ...(view.nextOffset !== undefined ? {nextOffset:view.nextOffset} : {}) };
   }
   if (view.kind === "video") {
     const { comments, ...video } = view;
@@ -256,6 +257,17 @@ async function readViewMethod(
 }
 
 function readOptions(id:string,params:Fields): ReadOptions {
+  const filters: Record<string, readonly string[]> = {
+    "flomo.read": ["position", "section", "offset"],
+    "flomo.find": ["query", "tag", "from", "until"],
+    "zhihu.read": ["query", "section", "offset"],
+    "zhihu.answers": ["query"],
+    "zhihu.comments": [],
+  };
+  const allowed = filters[id] ?? [];
+  if (Object.keys(params).some(k => k !== "id" && k !== "tabId" && !allowed.includes(k))) {
+    throw new Error("INVALID_ARGUMENT: unsupported selection for " + id);
+  }
   const opts:ReadOptions={};
   if (id === "flomo.read") {
     const n=params.position;
@@ -271,7 +283,6 @@ function readOptions(id:string,params:Fields): ReadOptions {
     const value=params[key];
     if(value===undefined)continue;
     if (typeof value!=="string" || !value.trim() || value.length>160) throw new Error("INVALID_ARGUMENT: empty or overlong filter");
-    if(key!=="query" && id!=="flomo.find") throw new Error("INVALID_ARGUMENT: filters require flomo.find");
     if (key==="tag" && !value.trim().replace(/^#/,"").trim()) throw new Error("INVALID_ARGUMENT: tag cannot be empty");
     if (key==="from"||key==="until") {
       const parsed = new Date(value);
