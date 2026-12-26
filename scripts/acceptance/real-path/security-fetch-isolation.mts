@@ -269,12 +269,11 @@ try {
     );
 
     const panelTarget = (await proxyRp.targets()).find(t => t.type === "page" && t.url.endsWith("/sidepanel.html"));
-    if (panelTarget) {
-      await proxyRp.cdp.send("Target.closeTarget", { targetId: panelTarget.targetId });
-      await sleep(300);
-      proxyPanel = await proxyRp.attach(await proxyRp.openSidePanel());
-      await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("新会话先提交结束")'), 15_000, "重开侧栏历史重放");
-    }
+    if (!panelTarget) throw new Error("没有找到要关闭的原侧栏");
+    await proxyRp.cdp.send("Target.closeTarget", { targetId: panelTarget.targetId });
+    await until(async () => !(await proxyRp.targets()).some(t => t.targetId === panelTarget.targetId), 10_000, "原侧栏已经关闭");
+    proxyPanel = await proxyRp.attach(await proxyRp.openSidePanel());
+    await until(() => proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText.includes("新会话先提交结束")'), 15_000, "重开侧栏历史重放");
     const replayedCopy = String(await proxyRp.evaluate(proxyPanel, 'document.querySelector("#messages")?.innerText ?? ""'));
     record(
       "重开侧栏后网络确认记录按原类型正确重放",

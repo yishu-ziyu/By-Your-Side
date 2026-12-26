@@ -64,14 +64,17 @@ export function waitForPanelReady(
   return until(async () => (await evaluate(sessionId, PANEL_READY_EXPRESSION)) || undefined, timeoutMs, "侧栏加载并连接就绪");
 }
 
-export async function until<T>(read: () => Promise<T | null | undefined | false>, ms: number, label: string, intervalMs = 250): Promise<T> {
+// WHY: 多数界面状态在前几帧就绪。先在 30、100、250 毫秒时查看，长等待和显式采样间隔保持原样。
+const FIRST_POLLS = [30, 70, 150];
+export async function until<T>(read: () => Promise<T | null | undefined | false>, ms: number, label: string, intervalMs?: number): Promise<T> {
+  let attempt = 0;
   const deadline = Date.now() + ms;
 
   while (Date.now() < deadline) {
     const value = await read();
 
     if (value) return value;
-    await sleep(intervalMs);
+    await sleep(intervalMs ?? FIRST_POLLS[attempt++] ?? 250);
   }
 
   throw new Error(`等待超时（${Math.round(ms / 1000)} 秒）：${label}`);

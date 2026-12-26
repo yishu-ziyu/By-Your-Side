@@ -50,6 +50,16 @@ const chunk = (delta: JsonRecord, finish: string | null = null) => `data: ${JSON
 const toolCalls = (step: { tool: ToolCall } | { tools: ToolCall[] }, callId: string) => ("tools" in step ? step.tools : [step.tool])
   .map((tool, index) => ({ index, id: index ? `${callId}_${index}` : callId, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } }));
 
+// WHY: 关闭模型或浏览器后，未发送的模拟回答不能把已完成的用例再拖住几十秒。
+function waitForReply(res: ServerResponse, ms: number): Promise<boolean> {
+  if (res.destroyed) return Promise.resolve(false);
+  return new Promise(done => {
+    const cancelled = () => { clearTimeout(timer); done(false); };
+    const timer = setTimeout(() => { res.off("close", cancelled); done(true); }, ms).unref();
+    res.once("close", cancelled);
+  });
+}
+
 async function stream(res: ServerResponse, step: TextStep | { tool: ToolCall } | { tools: ToolCall[] }, callId: string, record?: ModelRequest): Promise<void> {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   res.write(chunk({ role: "assistant", content: "" }));
@@ -58,7 +68,7 @@ async function stream(res: ServerResponse, step: TextStep | { tool: ToolCall } |
     for (const piece of step.text.match(/[\s\S]{1,12}/g) ?? []) {
       const pause = record?.firstTextAt !== undefined ? step.chunkDelayMs : undefined;
 
-      if (pause) await new Promise((done) => setTimeout(done, pause));
+      if (pause && !await waitForReply(res, pause)) return;
       res.write(chunk({ content: piece }));
 
       if (record) { record.firstTextAt ??= Date.now(); record.lastTextAt = Date.now(); }
@@ -143,7 +153,7 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
 
     if (translate && messages.some((m) => m.role === "system" && textOf(m.content).startsWith("Translate the supplied webpage text"))) {
       requests.push({ atMs: Date.now() - origin, rule: "translate", step: 0, status: 200 });
-      await new Promise((done) => setTimeout(done, translate.delayMs ?? 800));
+      if (!await waitForReply(res, translate.delayMs ?? 800)) return;
       const input = JSON.parse(textOf(messages.find((m) => m.role === "user")?.content)) as { blocks: Array<{ segments: Array<{ id: string; text: string }> }> };
       const out = input.blocks.flatMap((b) => b.segments.map((seg) => ({ id: seg.id, text: translate.textFor?.(seg.text) ?? `中文译文：${seg.text}` })));
       const step = { text: JSON.stringify(out) };
@@ -182,7 +192,7 @@ export async function startScriptedModel(rules: Rule[], translate?: TranslateOpt
     requests.push(record);
     res.on("close", () => { record.closedAt = Date.now(); record.finished = res.writableFinished; });
 
-    if (step.delayMs) await new Promise((done) => setTimeout(done, step.delayMs));
+    if (step.delayMs && !await waitForReply(res, step.delayMs)) return;
     const callId = `call_${++calls}`;
 
     if (payload.stream === false) json(res, step, callId);

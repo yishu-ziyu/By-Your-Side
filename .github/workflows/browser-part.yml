@@ -1,0 +1,64 @@
+name: Browser part
+on:
+  workflow_call:
+    inputs:
+      part:
+        type: number
+        required: true
+    outputs:
+      failed:
+        description: Names of the cases that did not pass
+        value: ${{ jobs.cases.outputs.failed || (jobs.cases.result == 'failure' && format('第 {0} 组没有结果', inputs.part) || '') }}
+permissions:
+  contents: read
+jobs:
+  cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      failed: ${{ steps.summary.outputs.failed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - id: engine
+        run: node -p '"version=" + require("playwright/package.json").version' >> "$GITHUB_OUTPUT"
+      - id: browser
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.engine.outputs.version }}
+      - if: steps.browser.outputs.cache-hit != 'true'
+        run: npx playwright install --no-shell chromium
+        timeout-minutes: 4
+      - name: Install browser system libraries
+        run: |
+          for attempt in 1 2 3; do
+            while sudo fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
+              sleep 3
+            done
+            timeout 150 npx playwright install-deps chromium && exit 0
+            echo "第 $attempt 次安装没成功"
+            sleep 10
+          done
+          exit 1
+      - name: Locate Chrome for Testing
+        run: |
+          binary=$(node -p "require('playwright').chromium.executablePath()")
+          test -x "$binary"
+          echo "EGO_ACCEPTANCE_CHROME=$binary" >> "$GITHUB_ENV"
+      # The roster lives in scripts/acceptance/promises.mjs; every case installs only the extension and uses a scripted model.
+      - run: npm test -- --ci-part=${{ inputs.part }} --jobs=2
+      - id: summary
+        if: always()
+        run: node scripts/acceptance/ci-summary.mjs ${{ inputs.part }}
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: browser-evidence-${{ inputs.part }}-${{ github.run_attempt }}
+          path: out/acceptance/
+          if-no-files-found: ignore
+          retention-days: 7

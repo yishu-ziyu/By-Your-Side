@@ -22,6 +22,9 @@ type Payload = { tools?: unknown[]; messages?: Array<{ role: string; content?: s
 const textOf = (content: string | Array<{ text?: string }> | null | undefined) => Array.isArray(content) ? content.map(part => part.text ?? "").join("") : content ?? "";
 
 const requests: string[] = [];
+const slow = Buffer.from("name,count\n" + "sample,42\n".repeat(2048));
+const finishDownloads = new Set<() => void>();
+let pendingAtReceipt = false;
 
 const site = createServer((req, res) => {
   requests.push(req.url ?? "");
@@ -30,7 +33,15 @@ const site = createServer((req, res) => {
 
   if (req.url?.startsWith("/report")) { res.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="report.csv"', "content-length": REPORT.length }).end(REPORT); return; }
 
-  if (req.url === "/slow") { res.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="slow.csv"', "content-length": CSV.length }); res.write(CSV.subarray(0, 4)); setTimeout(() => res.end(CSV.subarray(4)), 4000); return; }
+  if (req.url === "/slow") {
+    // WHY: 先让 Chrome 拿到足够的数据识别下载，等工具报告状态后再发最后一字节，机器快慢不会改变“尚未下载完”的前提。
+    res.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="slow.csv"', "content-length": slow.length, "x-content-type-options": "nosniff" });
+    res.write(slow.subarray(0, -1));
+    const finish = () => { res.end(slow.subarray(-1)); };
+    finishDownloads.add(finish);
+    res.once("close", () => finishDownloads.delete(finish));
+    return;
+  }
 
   if (req.url === "/next") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>第二页</title><h1>第二页的标题</h1>`); return; }
 
@@ -50,9 +61,10 @@ const steps: Step[] = [
   { tool: { name: "navigate", args: { url: `${origin}/next` } } },
   { tool: { name: "navigate", args: { url: unreachable } } },
   { tool: { name: "tabs", args: { action: "open", url: `${origin}/report?month=1` } } },
+  // WHY: 打开下载不会离开前面的错误页。先恢复普通文档，再测未完成下载和缺少网址的导航。
+  { tool: { name: "navigate", args: { url: `${origin}/next` } } },
   { tool: { name: "navigate", args: { url: `${origin}/slow`, timeout: 1 } } },
   { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "({})"}); await browser.navigate({url: first.url}); return "done";' } } },
-  { tool: { name: "navigate", args: { url: `${origin}/next` } } },
   { tool: { name: "navigate", args: { url: `${origin}/next#part-2` } } },
   { text: FINAL },
 ];
@@ -72,6 +84,11 @@ const model = await startScriptedModel([
   payloads.push(p);
   const count = p.messages.filter(m => m.role === "tool").length;
   requestAt[count] ??= Date.now();
+  if (finishDownloads.size) {
+    pendingAtReceipt = true;
+    for (const finish of finishDownloads) finish();
+    finishDownloads.clear();
+  }
 });
 
 const rp = await launchRealPath();
@@ -96,7 +113,7 @@ try {
   await until(async () => await rp.evaluate(panel, 'document.querySelector("#send-btn")?.disabled===false') || undefined, 60_000, "sidebar ready");
   const worker = await rp.attach((await rp.serviceWorker())!.targetId);
   await rp.evaluate(worker, `(() => { globalThis.__detachAt = []; const detach = chrome.debugger.detach.bind(chrome.debugger); chrome.debugger.detach = (...args) => { globalThis.__detachAt.push(Date.now()); return detach(...args); }; return true; })()`);
-  await rp.click(panel, "#input");
+  await rp.focusForTyping(panel, "#input");
   await rp.typeText(panel, `${MARK}：打开导出地址、下载页和第二页。`);
   await rp.pressEnter(panel);
 
@@ -116,7 +133,7 @@ try {
 
   const file = await until(async () => (await readFile(join(rp.dirs.downloads, "list.csv")).catch(() => null)) ?? undefined, 5_000, "list.csv in downloads").catch(() => Buffer.alloc(0));
   const report = await until(async () => (await readFile(join(rp.dirs.downloads, "report.csv")).catch(() => null)) ?? undefined, 5_000, "report.csv in downloads").catch(() => Buffer.alloc(0));
-  const [a = "", b = "", c = "", d = "", e = "", f = "", g = ""] = receipts;
+  const [a = "", b = "", c = "", d = "", e = "", restored = "", f = "", g = ""] = receipts;
 
   check(`(a) attachment navigate returned in ${durations[0]} ms`, durations[0]! < LIMIT_MS);
   check("(a) receipt says a download started and names list.csv", /document: download/.test(a) && /started a download instead of opening a page/.test(a) && a.includes('"list.csv"'));
@@ -133,9 +150,10 @@ try {
   check("(e) receipt says a download started, names report.csv and says the tab was closed", /document: download/.test(e) && e.includes('"report.csv"') && /closed/.test(e) && !/^Error|错误|失败/.test(e));
   check("(e) downloaded file has the served bytes", report.equals(REPORT));
 
-  check("(f) receipt keeps the download and says it is not saved yet", /document: download/.test(f) && f.includes('"slow.csv"') && /not saved yet/.test(f) && !/reports it complete/.test(f));
+  check("(f) receipt keeps the download and says it is not saved yet", pendingAtReceipt && /document: download/.test(f) && f.includes('"slow.csv"') && /not saved yet/.test(f) && !/reports it complete/.test(f));
 
-  check(`(g) navigate without url returned in ${durations[6]} ms`, durations[6]! < LIMIT_MS);
+  check("(g) a real document has been restored before reading the empty object", restored.includes(`${origin}/next`) && /document: (interactive|complete)/.test(restored));
+  check(`(g) navigate without url returned in ${durations[7]} ms`, durations[7]! < LIMIT_MS);
   check("(g) receipt says navigate needs a url", /navigate 需要 url/.test(g));
 
   check(`(i) moving to another #part of the open page returned in ${durations[8]} ms`, durations[8]! < LIMIT_MS);

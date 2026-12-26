@@ -31,7 +31,7 @@ try {
   await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 800, deviceScaleFactor: 2, mobile: false }, panel);
   await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify({ inproc_model_config: { provider: "custom", modelId: "fixture", baseUrl: model.baseUrl }, "inproc_cred:custom": { type: "api_key", key: "local-fixture" } })}).then(() => true)`);
   await until(async () => await rp.evaluate(panel, '!!document.querySelector("#input") && !!document.querySelector("#send-btn") && !document.querySelector("#send-btn").disabled') || undefined, 30_000, "侧栏就绪");
-  const ask = async (text: string) => { await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
+  const ask = async (text: string) => { await rp.focusForTyping(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
   const tap = async (selector: string) => { await rp.evaluate(panel, `document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:"center"});true`); await sleep(60); await rp.click(panel, selector); };
   await ask("展示订阅卡片");
   await until(async () => await rp.evaluate(panel, '!!document.querySelector(".gc-faces") && !document.querySelector(".msg.assistant.streaming")') || undefined, 30_000, "卡片写完");
@@ -76,7 +76,14 @@ try {
   await sleep(450);
   const initial = await rp.evaluate(panel, '(()=>{const el=document.querySelector("details.run-steps:not(.done) .run-body");return {overflow:el.scrollHeight>el.clientHeight+1,mask:getComputedStyle(el).maskImage}})()') as { overflow: boolean; mask: string };
   check("记录不满一屏时不渐隐", !initial.overflow && initial.mask === "none", initial);
-  await until(async () => await rp.evaluate(panel, 'document.querySelectorAll("details.run-steps:not(.done) .chip").length >= 20') || undefined, 45_000, "只读步骤出现");
+  // WHY: 这里检查长列表的渐隐。慢机器逐项读到一半时仍在前进，卡在同一步才算失败。
+  let shown = 0;
+  while (shown < 20) {
+    shown = await until(async () => {
+      const count = Number(await rp.evaluate(panel, 'document.querySelectorAll("details.run-steps:not(.done) .chip").length'));
+      return count > shown ? count : undefined;
+    }, 10_000, `只读步骤继续增加（已有 ${shown}/20）`);
+  }
   await sleep(500);
   const body = 'document.querySelector("details.run-steps:not(.done) .run-body")';
   const readViewport = async () => await rp.evaluate(panel, `(()=>{const el=${body};return {top:el.dataset.fadeTop,bottom:el.dataset.fadeBottom,mask:getComputedStyle(el).maskImage,overflow:el.scrollHeight>el.clientHeight+1}})()`) as { top: string; bottom: string; mask: string; overflow: boolean };

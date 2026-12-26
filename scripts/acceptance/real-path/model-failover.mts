@@ -18,7 +18,7 @@ const BACKUP = { provider: "stepfun", modelId: "step-3.7-flash" };
 
 type Primary = "hang" | { status: number; body: string };
 
-type Case = { name: string; primary: Primary; backup: boolean; stopAfterMs?: number; slowSwitchMs?: number; switchBack?: boolean; side?: boolean };
+type Case = { name: string; primary: Primary; backup: boolean; stopDuringSwitch?: boolean; switchBack?: boolean; side?: boolean };
 
 const REMEMBER = "记住我住在北京";
 
@@ -35,12 +35,12 @@ const CASES: Case[] = [
   { name: "quota", primary: { status: 429, body: JSON.stringify({ error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", code: "insufficient_quota" } }) }, backup: true },
   { name: "return", primary: UNAVAILABLE, backup: true, switchBack: true },
   { name: "off", primary: { status: 503, body: JSON.stringify({ error: { message: "Service Unavailable", type: "server_error" } }) }, backup: false },
-  ...[0, 1, 2].map(i => ({ name: `stop-${i}`, primary: UNAVAILABLE, backup: true, stopAfterMs: 300, slowSwitchMs: 1_500 })),
+  { name: "stop", primary: UNAVAILABLE, backup: true, stopDuringSwitch: true },
   { name: "side503", primary: UNAVAILABLE, backup: true, side: true },
   { name: "side401", primary: { status: 401, body: JSON.stringify({ error: { message: "Incorrect API key provided", type: "invalid_request_error", code: "invalid_api_key" } }) }, backup: true, side: true },
 ];
 
-const only = process.argv.find(a => a.startsWith("--case="))?.slice("--case=".length);
+const only = process.argv.find(a => a.startsWith("--case="))?.slice("--case=".length).replace(/^stop-[012]$/, "stop");
 
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 
@@ -50,11 +50,7 @@ for (const c of CASES.filter(c => !only || c.name === only || c.name.startsWith(
 
 console.log(JSON.stringify(summary, null, 2));
 
-const stops = summary.filter(s => s.name.startsWith("stop-"));
-
-if (stops.length) console.log(`stop：${stops.length} 次里有 ${stops.filter(s => s.raceHit === true).length} 次「停」落在换模型途中`);
-
-if (summary.some(s => s.status !== "PASS") || (stops.length && !stops.some(s => s.raceHit === true))) process.exitCode = 1;
+if (!summary.length || summary.some(s => s.status !== "PASS")) process.exitCode = 1;
 
 async function runCase(c: Case) {
   const artifacts = join(REPO, "out/acceptance/real-path", `${stamp}-model-failover-${c.name}`);
@@ -66,7 +62,6 @@ async function runCase(c: Case) {
     fetch(`${to.baseUrl.replace(/\/$/, "")}${(url ?? "").replace(/^\/v1/, "")}`, { method, headers: { "content-type": "application/json" }, body: method === "POST" ? body : undefined });
   const sideFailed: number[] = [];
   const primaryAsked: number[] = [];
-  let pressStop: (() => void) | undefined;
 
   const main = createServer(async (req, res) => {
     let body = "";
@@ -101,8 +96,6 @@ async function runCase(c: Case) {
 
       res.writeHead(c.primary.status, { "content-type": "application/json" }).end(c.primary.body);
 
-      if (c.stopAfterMs !== undefined) setTimeout(() => pressStop?.(), c.stopAfterMs);
-
       return;
     }
 
@@ -133,7 +126,7 @@ async function runCase(c: Case) {
     });
     await rp.cdp.send("Fetch.enable", { patterns: [{ urlPattern: "https://api.stepfun.com/*", requestStage: "Request" }] }, offscreenSession);
 
-    if (c.stopAfterMs !== undefined) {
+    if (c.stopDuringSwitch) {
       const scripts: Array<{ scriptId: string; url: string }> = [];
       rp.cdp.onEvent("Debugger.scriptParsed", (message: { sessionId?: string; params: { scriptId: string; url: string } }) => {
         if (message.sessionId === offscreenSession) scripts.push(message.params);
@@ -150,9 +143,18 @@ async function runCase(c: Case) {
         return { scriptId: script.scriptId, lineNumber: before.length - 1, columnNumber: before.at(-1)!.length - 1 };
       };
 
-      if (c.slowSwitchMs) {
-        await rp.cdp.send("Debugger.setBreakpoint", { location: spot('this.inner.sessionManager.appendCustomEntry("sideagent-model-fallback-v1"'), condition: `(() => { const sm = this.inner.sessionManager; const write = sm.appendCustomEntry; sm.appendCustomEntry = (...a) => { sm.appendCustomEntry = write; return new Promise(r => setTimeout(r, ${c.slowSwitchMs})).then(() => write.apply(sm, a)); }; })(), false` }, offscreenSession);
-      }
+      // WHY: 等切换写入确实开始再点停止。只暂停这一次写入，不干预停止标志和切换结果。
+      await rp.cdp.send("Debugger.setBreakpoint", {
+        location: spot('this.inner.sessionManager.appendCustomEntry("sideagent-model-fallback-v1"'),
+        condition: `(() => {
+          const sm = this.inner.sessionManager, write = sm.appendCustomEntry;
+          sm.appendCustomEntry = (...args) => {
+            sm.appendCustomEntry = write;
+            return new Promise(resume => { globalThis.__switchGate = { resume, stopped: () => this.stopped }; })
+              .then(() => write.apply(sm, args));
+          };
+        })(), false`,
+      }, offscreenSession);
 
       await rp.cdp.send("Debugger.setBreakpoint", { location: spot('this.onSwitch(from,to,"fallback")'), condition: "(globalThis.__r2 = { at: Date.now(), stopped: this.stopped }), false" }, offscreenSession);
     }
@@ -194,10 +196,6 @@ async function runCase(c: Case) {
     await rp.pressEnter(panel);
 
     let stopAt: number | undefined;
-    pressStop = () => {
-      stopAt = Date.now();
-      void rp.evaluate(panel, `(() => { const b = document.querySelector("#send-btn"); const stopping = b.classList.contains("stopping"); if (stopping) b.click(); return stopping; })()`).then(clicked => { evidence.stopClicked = clicked; });
-    };
     const messages = () => rp.evaluate(panel, 'document.querySelector("#messages")?.textContent ?? ""').then(String);
     const remembered = () => rp.evaluate(panel, '[...document.querySelectorAll("#memory-drawer .memory-row:not(.past-task):not(.memory-history-row) .memory-row-text")].map(e => e.innerText)') as Promise<string[]>;
 
@@ -207,8 +205,16 @@ async function runCase(c: Case) {
       if (c.name !== "side503") await new Promise(resolve => setTimeout(resolve, 8_000));
       await openMemoryDrawer(rp, panel);
       if (c.name === "side503") await until(async () => (await remembered()).find(r => /北京/.test(r)), 30_000, "记忆里出现「住在北京」");
-    } else if (c.stopAfterMs !== undefined) {
-      await until(async () => stopAt !== undefined && await rp.evaluate(panel, '!document.querySelector("#send-btn").classList.contains("stopping")') || undefined, 30_000, "sidebar idle after stop");
+    } else if (c.stopDuringSwitch) {
+      await until(() => rp.evaluate(offscreenSession, "!!globalThis.__switchGate"), 15_000, "换模型已开始写入", 50);
+      try {
+        stopAt = Date.now();
+        await rp.click(panel, "#send-btn.stopping");
+        await until(() => rp.evaluate(offscreenSession, "globalThis.__switchGate.stopped()"), 5_000, "换模型途中已收到停止", 50);
+      } finally {
+        await rp.evaluate(offscreenSession, "globalThis.__switchGate.resume(); delete globalThis.__switchGate");
+      }
+      await until(() => rp.evaluate(panel, '!document.querySelector("#send-btn").classList.contains("stopping")'), 30_000, "sidebar idle after stop");
       await new Promise(resolve => setTimeout(resolve, 5_000));
     } else if (c.name === "hang" || c.name === "503" || c.switchBack) {
       await until(async () => (await messages()).includes(ANSWER) || undefined, 90_000, "answer visible");
@@ -274,7 +280,7 @@ async function runCase(c: Case) {
         assert.equal(backupAsked.length, 0, "401 不换：备用模型一个请求都没收到");
         assert.ok(!(evidence.remembered as string[]).some(r => /北京/.test(r)), "没有记住");
       }
-    } else if (c.stopAfterMs !== undefined) {
+    } else if (c.stopDuringSwitch) {
       evidence.stopAtMs = stopAt! - sentAt;
       evidence.idle = await rp.evaluate(panel, '!document.querySelector("#send-btn").classList.contains("stopping")');
       const witness = await rp.evaluate(offscreenSession, "globalThis.__r2 ?? null") as { at: number; stopped: boolean } | null;
@@ -283,7 +289,8 @@ async function runCase(c: Case) {
       assert.equal(evidence.idle, true, "侧栏停下了");
       assert.ok(!text.includes(ANSWER), "没有备用模型的回答");
 
-      if (evidence.raceHit) assert.equal(taskToBackup.length, 0, "换模型途中点了「停」，备用模型没有收到任务请求");
+      assert.equal(evidence.raceHit, true, "确认停止落在换模型途中");
+      assert.equal(taskToBackup.length, 0, "换模型途中点了「停」，备用模型没有收到任务请求");
     } else if (c.name === "hang" || c.name === "503") {
       if (c.name === "hang") {
         assert.ok(primaryAsked.length === 2 && primaryAsked[1]! - primaryAsked[0]! < 15_000, "主模型只有原请求和一份对冲，不在原模型上重试");
@@ -311,5 +318,5 @@ async function runCase(c: Case) {
     main.close();
   }
 
-  return { name: c.name, status: error ? "FAIL" : "PASS", artifacts, error: error?.split("\n")[0] ?? null, ...(c.stopAfterMs !== undefined ? { raceHit: evidence.raceHit ?? null, backupTaskRequests: evidence.backupTaskRequestsAtMs ?? null } : {}) };
+  return { name: c.name, status: error ? "FAIL" : "PASS", artifacts, error: error?.split("\n")[0] ?? null, ...(c.stopDuringSwitch ? { raceHit: evidence.raceHit ?? null, backupTaskRequests: evidence.backupTaskRequestsAtMs ?? null } : {}) };
 }

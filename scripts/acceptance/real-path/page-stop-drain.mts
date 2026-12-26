@@ -67,6 +67,14 @@ try {
 
   const tab = () => inExtension<Tab | null>("ns.edgeTab?.() ?? null");
 
+  // WHY: 刷新后按钮先有了坐标，但胶囊还没展开到能点。用容器实际范围判断，避免在裁剪区外点击。
+  const clickable = (t: Tab | null, end: string) => {
+    if (!t?.shown || t.end !== end || !t.endEnabled || !t.button || !t.rect) return null;
+    const r = t.rect, b = t.button;
+    const x = b.x + b.width / 2, y = b.y + b.height / 2;
+    return b.width > 0 && b.height > 0 && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height ? t : null;
+  };
+
   const mouseClick = async (r: Rect) => {
     const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: "none" }, work);
@@ -83,7 +91,7 @@ try {
   const panel = await rp.attach(await rp.openSidePanel());
   await useScriptedModel(rp, panel, model.baseUrl);
   await rp.cdp.send("Page.bringToFront", {}, work);
-  const ask = async (text: string) => { await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
+  const ask = async (text: string) => { await rp.focusForTyping(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
 
   const stopMidway = async (label: string, waitMs: number) => {
     const before = Number(await rp.evaluate(work, "window.writeLog.length"));
@@ -91,7 +99,7 @@ try {
     const states = new Set<string>();
     for (const end = Date.now() + 1500; Date.now() < end; await sleep(40)) { const t = await tab(); states.add(t?.shown && t.end === "stop" ? "有停止键" : `${t?.a ?? ""}：没有停止键`); }
     check(`${label}：一步接一步做的时候，停止键一直都在`, states.size === 1 && states.has("有停止键"), asJson([...states]));
-    const stopTab = await until(async () => { const t = await tab(); return t?.shown && t.end === "stop" && t.button ? t : null; }, 5000, "胶囊上有停止键").catch(() => null);
+    const stopTab = await until(async () => { return clickable(await tab(), "stop"); }, 5000, "胶囊上有停止键").catch(() => null);
     check(`${label}：脚本在写时胶囊上有停止键`, !!stopTab, asJson(stopTab));
 
     if (!stopTab) throw new Error("没有停止键可点");
@@ -129,7 +137,7 @@ try {
   check("「现在归你」带可点的「继续」", hand?.a === "现在归你" && hand.end === "继续" && hand.endEnabled && !!hand.button, asJson(hand));
 
   await rp.cdp.send("Page.reload", {}, work);
-  const back = await until(async () => { const t = await tab(); return t?.shown && t.a === "现在归你" && t.end === "继续" && t.button ? t : null; }, 10000, "刷新后的交还入口").catch(() => null);
+  const back = await until(async () => { const t = await tab(); return t?.a === "现在归你" ? clickable(t, "继续") : null; }, 10000, "刷新后的交还入口").catch(() => null);
   check("刷新这一页后，「现在归你」和「继续」还在", !!back, asJson(back));
 
   if (back?.button) {
