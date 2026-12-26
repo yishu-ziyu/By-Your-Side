@@ -1235,7 +1235,7 @@ function withArrivalText(canonical: string, value: unknown, text: string): unkno
 }
 
 function readOf(canonical: string, value: unknown): { url: string; text: string } | undefined {
-  const page = canonical === "navigate" || canonical === "open_tab" || canonical === "snapshot"
+  const page = canonical === "navigate" || canonical === "open_tab" || canonical === "snapshot" || (canonical === "siteMethod" && fieldsOf(value)?.offset === 0 && fieldsOf(value)?.status === "observed")
     ? fieldsOf(value)
     : fieldsOf(effectOf(canonical, value)?.arrived);
 

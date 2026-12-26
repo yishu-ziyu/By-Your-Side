@@ -623,7 +623,7 @@ export interface ToolContract {
   close_tab: { params: { tabId?: number }; data: { closed: true } };
   navigate: { params: { tabId?: number; url: string; timeout?: number; inPlace?: boolean }; data: { url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  workingTabId?: number } };
   snapshot: { params: { tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?:{row:number;column:number} }; data: { text: string; tabId: number; documentId?:string; textEvidence?:import("./page-text-evidence.js").PageTextEvidence; url?:string; translation?:import("./page-translation.js").TranslationDisplayState|null;marks?:import("./host-marks.js").HostDrawnMark[];observation?:import('./browser-decision.js').BrowserObservation } };
-  page_text: { params: { tabId?: number; max?: number; siteView?: "preview" | "read" }; data: { siteView?: import("./site-views.js").SiteView; sitePreview?: string; text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }>; source?: "dom" | "pdf" | "site-fetcher" } };
+  page_text: { params: { tabId?: number; max?: number; siteView?: "preview" | import("./site-collections.js").CollectionRead }; data: { siteView?: import("./site-views.js").SiteView; sitePreview?: string; text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }>; source?: "dom" | "pdf" | "site-fetcher" } };
   click: {
     params: {
       tabId?: number;

@@ -1,7 +1,8 @@
-import type { CollectionKind, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
+import type { CollectionKind, CollectionRead, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
 
 // WHY: All summaries come from links on this document. Never infer a release from tag ordering.
-export function probeRepository(page: CollectionKind): SiteCollection | null {
+export function probeRepository(page: CollectionKind, mode: CollectionRead): SiteCollection | null {
+  const index = mode === "index";
   const url = location.href;
   const site = location.origin;
   const repo = location.pathname.split("/").slice(1, 3).join("/");
@@ -20,6 +21,7 @@ export function probeRepository(page: CollectionKind): SiteCollection | null {
   const anchors = (el: Element, selector: string) => [...el.querySelectorAll<HTMLAnchorElement>(selector)];
   if (page === "repoSearch") {
     for (const result of main.querySelectorAll('[data-testid="results-list"] > div, .repo-list-item')) {
+      if (index && items.length >= 6) break;
       const a = result.querySelector<HTMLAnchorElement>("h3 a[href], a[data-testid=results-list-item-link]");
       if (!a || !/^\/[\w.-]+\/[\w.-]+$/.test(path(a))) continue;
       add({id:path(a).slice(1),title:clean(result,230),url:site+path(a)});
@@ -36,21 +38,23 @@ export function probeRepository(page: CollectionKind): SiteCollection | null {
     const latest = anchors(container, 'a[href$="/releases/latest"]').some(link => path(link) === prefix + "releases/latest" && !link.closest(".markdown-body"));
     add({ id: tag, title: clean(a), url: site + relative, date: date(container), label: latest ? "Latest" : /\bPre-release\b/.test(clean(container)) ? "Pre-release" : "" });
   };
-  if (page === "releases") {
+  function releases(main: Element) {
     for (const a of anchors(main,'a[href*="/releases/tag/"]')) {
+      if (index && items.length >= 25) break;
       const card = a.closest("section, .release-entry");
       if (!card || a.closest(".markdown-body, nav, aside")) continue;
       release(a,card);
     }
-    if (location.pathname.includes("/releases/tag/")) {
+    if (!index && location.pathname.includes("/releases/tag/")) {
       const tag = location.pathname.split("/releases/tag/")[1];
       if (tag && !items.length && main.querySelector("h1, h2")) add({id:tag,title:clean(main.querySelector("h1, h2")),date:date(main),url:location.origin+location.pathname});
       for (const a of anchors(main,'a[href*="/releases/download/"]')) {
         if (tag && path(a).startsWith(prefix+"releases/download/"+tag+"/")) add({id:path(a).split("/").pop()!,title:clean(a),url:site+path(a),label:"asset"});
       }
     }
-    return items.length ? view("Rendered GitHub releases. Dates come from the release heading. Only explicitly labelled releases are Latest.", clean(main.querySelector(".markdown-body"),1800)) : null;
+    return items.length ? view("Rendered GitHub releases. Dates come from the release heading. Only explicitly labelled releases are Latest.", index ? undefined : clean(main.querySelector(".markdown-body"),1800)) : null;
   }
+  if (page === "releases") return releases(main);
   if (page === "issue") {
     const title = clean(main.querySelector(".js-issue-title, [data-testid=issue-title], h1"));
     if (!title) return null;
@@ -71,12 +75,13 @@ export function probeRepository(page: CollectionKind): SiteCollection | null {
   if (license) facts.license = clean(license);
   const paths = anchors(main,'a[href*="/blob/"],a[href*="/tree/"]');
   for (const a of paths) {
+    if (index && items.length >= 24) break;
     if (!a.closest('tr, [role=row], .react-directory-filename-column, .js-navigation-item')) continue;
     const file = path(a);
     if (!file.startsWith(prefix+"blob/") && !file.startsWith(prefix+"tree/")) continue;
     const label = file.startsWith(prefix+"tree/") ? "directory" : "file";
     const title = clean(a);
-    if (title) add({id:file,title,url:site+file,label});
+    if (title && (!index || label === "file")) add({id:file,title,url:site+file,label});
   }
   const latest = anchors(main,'a[href*="/releases/tag/"]').find(a=>path(a).startsWith(prefix+"releases/tag/") && !a.closest("article,.markdown-body"));
   if (latest) {
@@ -84,12 +89,12 @@ export function probeRepository(page: CollectionKind): SiteCollection | null {
     facts.release = latest.innerText.trim().replace(/\s+/g," ").slice(0,160);
   }
   const readme = main.querySelector("article.markdown-body, #readme .markdown-body");
-  for (const a of readme ? anchors(readme,'a[href]') : []) {
+  for (const a of !index && readme ? anchors(readme,'a[href]') : []) {
     if (items.length>=48) break;
     if (!path(a).startsWith(prefix+"blob/") || !clean(a)) continue;
     add({id:path(a),title:clean(a),url:site+path(a),label:"README reference"});
   }
   if (page==="code") facts.path=location.pathname.slice(prefix.length,360);
   if (!items.length && !branch && !readme) return null;
-  return view("Current repository and rendered files. README links are references, not installation results.", clean(readme,2600));
+  return view("Current repository and rendered files. README links are references, not installation results.", index ? undefined : clean(readme,2600));
 }

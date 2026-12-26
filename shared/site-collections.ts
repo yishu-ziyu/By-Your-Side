@@ -1,3 +1,5 @@
+export type CollectionRead = "index" | "read" | "discussion";
+
 export type CollectionKind =
   | "biliVideo" | "biliList" | "biliSpace" | "biliFavorites"
   | "repository" | "releases" | "issue" | "code" | "repoSearch"
@@ -56,22 +58,41 @@ export function collectionPage(url: URL): CollectionKind | null {
   return null;
 }
 
+// WHY: File contents, discussions and individual release notes already have a purpose-built reader.
+export function canIndex(value: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  const page = collectionPage(url);
+  if (!page || page === "code" || page === "issue") return false;
+  return page !== "releases" || /\/releases\/?$/.test(url.pathname);
+}
+
 export function collectionPreview(view: SiteCollection): string {
-  const header = [view.heading, view.scope, ...Object.entries(view.facts).map(([k,v]) => k + ": " + v)];
-  const limit = view.page === "biliVideo" ? 48 : view.page === "repository" ? 35 : 12;
+  const facts = Object.entries(view.facts).filter(([key]) => key !== "noteId").map(([k,v]) => k + ": " + v);
+  const heading = [view.heading, ...facts].join("\n");
+  if (view.page === "note") return heading + "\nOnly distinct carousel slides, excluding duplicates and comment photos. No comments or image contents read.";
+  // WHY: A bounded episode/release directory is cheaper than another model turn. Open feeds have no natural end.
+  const directory = view.page === "biliVideo" || view.page === "releases" || view.page === "repository";
+  const limit = directory ? 24 : 5;
   const chosen = view.items.slice(0, limit);
   const active = view.items.find(item => item.active);
-  if (active && !chosen.includes(active)) chosen.push(active);
-  const lines = chosen.map(item => [
-    item.active ? "Current" : "", item.id.startsWith("/") && item.url ? "" : item.id,
-    item.title, item.author, item.date, item.duration, item.metric, item.label, item.url,
-  ].filter(Boolean).join(" | "));
-  let text = header.join("\n");
+  let text = heading + "\n" + view.scope;
   let shortened = view.items.length > chosen.length;
-  for (const line of lines) {
-    if (text.length + line.length > 5100) { shortened = true; break; }
-    text += "\n" + line;
+  const line = (item: SiteItem) => view.page === "repository" && item.url ? item.url : [
+      item.active ? "Current" : "", view.page === "notes" || view.page === "notebook" ? "" : item.id,
+      item.title, item.author, item.date, item.duration, item.metric, item.label, item.url,
+    ].filter(Boolean).join(" | ");
+  const activeLine = active ? line(active) : "";
+  let included = false;
+  for (const item of chosen) {
+    const label = line(item);
+    const reserve = !included && active !== item ? activeLine.length + 1 : 0;
+    if (text.length + label.length + reserve > 2200) { shortened = true; break; }
+    text += "\n" + label;
+    if (item === active) included = true;
   }
-  if (shortened) text += "\n[preview shortened]";
+  if (!included && activeLine) text += "\n" + activeLine;
+  if (shortened || view.page === "repository") text += "\n[preview shortened]";
   return text;
 }

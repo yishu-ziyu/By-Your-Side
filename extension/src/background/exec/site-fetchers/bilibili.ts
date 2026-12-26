@@ -1,7 +1,8 @@
-import type { CollectionKind, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
+import type { CollectionKind, CollectionRead, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
 
 // WHY: executeScript serializes this function into an isolated world with no module imports.
-export function probeBili(page: CollectionKind): SiteCollection | null {
+export function probeBili(page: CollectionKind, mode: CollectionRead): SiteCollection | null {
+  const index = mode === "index";
   const url = location.href;
   const value = (el?: Element | null, limit = 200) => (el?.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, limit);
   const text = (el: ParentNode, selector: string, limit?: number) => value(el.querySelector(selector), limit);
@@ -12,7 +13,7 @@ export function probeBili(page: CollectionKind): SiteCollection | null {
     const visited = new Set<string>();
     const cards = document.querySelectorAll(".bili-video-card, .small-item, .fav-video-list .video-item, .bili-card-video");
     for (const el of cards) {
-      if (items.length === 36) break;
+      if (items.length === (index ? 6 : 36)) break;
       if (!el.getClientRects().length || el.closest(".bili-video-card.is-ad, .ad-report, [data-ad-id]") || el.querySelector(".bili-video-card__info--ad,.bili-video-card__info--ad-text")) continue;
       const link = el.querySelector<HTMLAnchorElement>('a[href*="/video/"]');
       const id = link?.pathname.match(videoPath)?.[1];
@@ -28,7 +29,9 @@ export function probeBili(page: CollectionKind): SiteCollection | null {
     const author = text(document, ".nickname, .h-name, .space-name, .h-basic .username");
     if (author) facts.creator = author;
     if (!items.length && !author) return null;
-    return { kind: "collection", page, url, heading: document.title.slice(0, 160), facts, items, scope: "Rendered video cards in document order, up to 36. Not all results." };
+    return { kind: "collection", page, url, heading: document.title.slice(0, 160), facts, items, scope: index
+        ? "First video cards in page order, marked ads excluded. BV | title | uploader | date | duration | plays | watch URL. Only later rows are omitted."
+        : "Rendered video cards in document order, up to 36. Not all results." };
   }
   if (page !== "biliVideo") return list();
 
@@ -52,7 +55,8 @@ export function probeBili(page: CollectionKind): SiteCollection | null {
   if (multipart) { facts.currentPart = current; facts.totalParts = total; }
   else if (parts.length) facts.listStatus = "Unverified or incomplete playlist; don't infer part numbers or URLs.";
   for (const [i, el] of parts.entries()) {
-    if (items.length >= 100 && i !== selected) continue;
+    if (mode === "discussion") break;
+    if (i >= (index ? 25 : 100) && i !== selected) continue;
     const title = text(el, ".title-txt, .part, .title") || el.querySelector<HTMLElement>("[title]")?.title.slice(0, 200);
     if (!title) continue;
     const link = el.querySelector<HTMLAnchorElement>('a[href*="/video/"]');
@@ -64,6 +68,9 @@ export function probeBili(page: CollectionKind): SiteCollection | null {
       ...(part ? { url: "https://www.bilibili.com/video/" + id + "/?p=" + part } : linked && link ? {url:"https://www.bilibili.com" + link.pathname + suffix} : {}),
       active: verified && current === i + 1 });
   }
+  if (mode !== "discussion") return {kind:"collection",page,url,heading,facts,items,
+    ...(!index ? {excerpt:text(document,"#v_desc .desc-info-text, #v_desc .desc-info, .video-desc-container",1600)} : {}),
+    scope:"Rendered video and episode metadata only, not a transcript."};
   const comments: SiteItem[] = [];
   const roots: ParentNode[] = [document.querySelector("bili-comments")?.shadowRoot ?? document];
   for (const root of roots) {
@@ -79,6 +86,5 @@ export function probeBili(page: CollectionKind): SiteCollection | null {
     }
   }
   const danmaku = [...document.querySelectorAll(".bpx-player-row-dm-wrap .bpx-player-row-dm")].slice(0, 24).map(el=>value(el,130)).filter(Boolean);
-  return {kind:"collection",page,url,heading,facts,items,comments,danmaku,excerpt:text(document,"#v_desc .desc-info-text, #v_desc .desc-info, .video-desc-container",1600),
-    scope:"Visible video metadata and rendered list, up to 100 entries. Not a transcript."};
+  return {kind:"collection",page,url,heading,facts,items,comments,danmaku,scope:"Loaded discussion only."};
 }

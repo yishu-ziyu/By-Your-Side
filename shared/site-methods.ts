@@ -1,3 +1,4 @@
+import { canIndex } from "./site-collections.js";
 import { sitePage } from "./site-views.js";
 
 export type SiteName = "youtube" | "bilibili" | "x" | "flomo" | "github" | "xiaohongshu";
@@ -87,6 +88,14 @@ export function siteMethodHint(value: string): string | null {
   const methods = siteMethodsFor(value);
   if (!methods.length) return null;
   const input = methods[0]!.inputs[0]?.split(" ")[0];
+  if (canIndex(value)) {
+    const primary = methods[0]!.id;
+    return [
+      "# Page-specific reads via browser_run",
+      'Use supplied index fields directly. For more loaded entries call return await browser.siteMethod({id:"' + primary + '"}). For page prose use the same call with section:"text" and follow nextOffset if needed. For comments choose the discussion method. Read calls accept tabId. Check the source and limits.',
+      ...methods.map(m => m.id + " (" + m.inputs.join(", ") + "): " + m.purpose),
+    ].join("\n");
+  }
   if (sitePage(value)) {
     return "# Built-in website methods\nUse the page evidence already supplied when sufficient. For missing fields via browser_run: return await browser.siteMethod({id:" + JSON.stringify(methods[0]!.id) + (input && !methods[0]!.pages ? ', ' + input + ':"..."' : '') + "}). Read methods accept tabId. Check status, source and limits.\n" +
       methods.map(m => "- " + m.id + " (" + m.inputs.join(", ") + "): " + m.purpose + ". " + m.outcome).join("\n");

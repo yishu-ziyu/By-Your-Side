@@ -1,4 +1,4 @@
-import { collectionPage, type CollectionKind, type SiteCollection } from "../../../../shared/site-collections.js";
+import { canIndex, collectionPage, type CollectionKind, type CollectionRead, type SiteCollection } from "../../../../shared/site-collections.js";
 import { probeBili } from "./site-fetchers/bilibili.js";
 import { probeNotes } from "./site-fetchers/rednote.js";
 import { probeRepository } from "./site-fetchers/github-view.js";
@@ -12,15 +12,15 @@ import { resolveReadableTab } from "../state.js";
 import { readPdfTab } from "./pdf-text.js";
 import { trySiteFetchers } from "./site-fetchers/host.js";
 
-async function readView(tabId: number, url: string): Promise<SiteView | null> {
+async function readView(tabId: number, url: string, mode: CollectionRead = "read"): Promise<SiteView | null> {
   const kind = sitePage(url);
   if (!kind) return null;
   const target = { tabId };
   const page = collectionPage(new URL(url));
   if (page) {
-    const func: (p: CollectionKind) => SiteCollection | null = page.startsWith("bili") ? probeBili
+    const func: (p: CollectionKind, mode: CollectionRead) => SiteCollection | null = page.startsWith("bili") ? probeBili
       : page.startsWith("note") ? probeNotes : probeRepository;
-    const [response] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func, args: [page] });
+    const [response] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func, args: [page, mode] });
     return response?.result?.url === url && response.result.page === page ? response.result : null;
   }
   if (kind === "video" || kind === "videos") {
@@ -40,23 +40,24 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
   assertNoPendingDialog(tab.id);
   const max = params.max ?? 12_000;
 
-  if (params.siteView === "read") {
-    const siteView = tab.url && await readView(tab.id, tab.url).catch(() => null);
-    return { text: "", totalChars: 0, tabId: tab.id, url: tab.url, ...(siteView ? { siteView } : {}) };
+  if (params.siteView && params.siteView !== "preview") {
+    const empty = { text: "", totalChars: 0, tabId: tab.id, url: tab.url };
+    if (!tab.url || (params.siteView === "index" && !canIndex(tab.url))) return empty;
+    const view = await readView(tab.id, tab.url, params.siteView).catch(() => null);
+    if (!view || (await chrome.tabs.get(tab.id)).url !== tab.url) return empty;
+    if (params.siteView === "index") return { ...empty, sitePreview: sitePreview(view) };
+    return { ...empty, siteView: view };
   }
   const pdf = await readPdfTab(tab.id);
 
   if (pdf !== null) return { text: pdf.slice(0, max), totalChars: pdf.length, tabId: tab.id, url: tab.url, title: tab.title, source: "pdf" };
 
   const kind = tab.url && sitePage(tab.url);
-  const withPreview = params.siteView === "preview" && tab.url && (kind === "video" || kind === "videos" || collectionPage(new URL(tab.url)));
-  const pending = withPreview && tab.url ? readView(tab.id, tab.url).catch(() => null) : null;
+  const withPreview = params.siteView === "preview" && tab.url && (kind === "video" || kind === "videos");
   const fetched = await trySiteFetchers(tab, max);
 
   if (fetched) {
-    const details = await pending;
     return {
-      ...(details && details.url === fetched.url ? { sitePreview: sitePreview(details) } : {}),
       text: fetched.text,
       totalChars: fetched.totalChars,
       tabId: tab.id,
@@ -69,7 +70,7 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
 
   const [[result], view] = await Promise.all([
     chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, world: "ISOLATED", func: readMainText, args: [max] }),
-    pending,
+    withPreview && tab.url ? readView(tab.id, tab.url).catch(() => null) : null,
   ]);
   const value = result?.result;
 

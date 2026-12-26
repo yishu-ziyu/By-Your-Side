@@ -1,3 +1,4 @@
+import { canIndex } from "../../shared/site-collections.js";
 import { parseTimedCaptions } from "../../shared/timed-captions.js";
 import type { SiteView } from "../../shared/site-views.js";
 import { SITE_METHODS, siteMethodsFor, siteOfUrl } from "../../shared/site-methods.js";
@@ -120,7 +121,7 @@ async function addFlomoMemo(params: Fields, method: (typeof SITE_METHODS)[number
 export async function runSiteMethod(params: Fields, runtime: MethodRuntime): Promise<Fields> {
   const method = SITE_METHODS.find(item => item.id === params.id);
   if (!method) throw new Error("INVALID_ARGUMENT: unknown built-in website method; use an id offered for the current site");
-  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source", "seenIds"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text, source and seenIds");
+  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source", "seenIds", "section", "offset"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text, source, seenIds, section and offset");
   if (params.tabId !== undefined && (!Number.isSafeInteger(params.tabId) || Number(params.tabId) <= 0)) throw new Error("INVALID_ARGUMENT: tabId must be a positive integer");
   const call = async (name: ToolName, args: Fields) => { runtime.check(); const value = await runtime.call(name, args); runtime.check(); return fields(value); };
   const tabs = await call("list_tabs", {});
@@ -211,9 +212,27 @@ async function readViewMethod(
   call: (name: ToolName, args: Fields) => Promise<Fields | null>, unchanged: () => Promise<void>,
 ): Promise<Fields> {
   if (!siteMethodsFor(sourceUrl).some(m => m.id === id)) throw new Error("INVALID_ARGUMENT: this method needs a different page on the site");
+  if (params.section === "text" && canIndex(sourceUrl)) {
+    const offset = params.offset ?? 0;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 240_000) throw new Error("INVALID_ARGUMENT: invalid page text offset");
+    const page = await call("page_text", { tabId: base.tabId, max: offset + 9000 });
+    await unchanged();
+    if (!page || page.url !== sourceUrl || page.tabId !== base.tabId || typeof page.text !== "string" || page.text.length <= offset) {
+      return { ...base, status:"unavailable", reason:"No verified text at this offset. Inspect the page instead." };
+    }
+    const end = Math.min(page.text.length, offset + 9000);
+    const more = typeof page.totalChars !== "number" || page.totalChars > end;
+    const source = new URL(sourceUrl);
+    const url = siteOfUrl(sourceUrl) === "xiaohongshu" ? source.origin + source.pathname : sourceUrl; // WHY: hardcode-ok Never project signed note query parameters.
+    return { ...base, sourceUrl: url, url, text: page.text.slice(offset,end), offset, totalChars:page.totalChars,
+      status: more || offset ? "partial" : "observed", ...(more && end <= 240_000 ? {nextOffset:end} : {}),
+      scope:"Rendered main text. Read every requested segment before summarizing. A partial read is not the full page." };
+  }
+  if (params.section !== undefined || params.offset !== undefined) throw new Error("INVALID_ARGUMENT: section text and its offset are only available on indexed pages");
   const seen = params.seenIds ?? [];
   if (!Array.isArray(seen) || seen.length > 500 || seen.some(v => typeof v !== "string" || !/^[\w-]{1,32}$/.test(v))) throw new Error("INVALID_ARGUMENT: expected up to 500 prior IDs");
-  const data = await call("page_text", { tabId: base.tabId, siteView: "read" });
+  const discussion = canIndex(sourceUrl) && (id.endsWith(".comments") || id.endsWith(".discussion"));
+  const data = await call("page_text", { tabId: base.tabId, siteView: discussion ? "discussion" : "read" });
   await unchanged();
   const view = data?.siteView as SiteView | undefined;
   if (!view || view.url !== sourceUrl) return { ...base, status: "unavailable", reason: "The requested page is not rendered or its identity could not be verified." };
