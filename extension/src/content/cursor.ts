@@ -36,7 +36,7 @@ import { createGuideCanvas, GUIDE_CANVAS_STYLES, MARK_LAYER_ATTR, type GuideCanv
 import { createTutorGuide } from "./tutor-guide.js";
 import { installUserActivity } from "./user-activity.js";
 import { feedbackLifetimeMs, type FeedbackPillView } from "../shared/feedback-pill.js";
-import { EDGE_PILL_GET, EDGE_PILL_OPEN, EDGE_PILL_SHOW, EDGE_TASK_ABORT, EDGE_TASK_STEER, isEdgePill, isEdgeTask, type EdgePill } from "../shared/edge-pill.js";
+import { EDGE_PILL_GET, EDGE_PILL_OPEN, EDGE_PILL_SHOW, EDGE_TASK_ABORT, EDGE_TASK_STEER, SOFT_YIELD_RESUME, SOFT_YIELD_SHOW, isEdgePill, isEdgeTask, isSoftYieldView, type EdgePill, type SoftYieldView } from "../shared/edge-pill.js";
 import { CURSOR_SPOT_SAVE, CURSOR_SPOT_TAKE, isCursorSpots, type CursorSpot } from "../shared/cursor-spot.js";
 import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { EDGE_ENTRY_KEY, EDGE_Y_KEY, edgeY, isEdgeEntryOff } from "../shared/edge-entry.js";
@@ -1632,6 +1632,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   function hideUserControl(): void {
     clearHandoff();
     pageControl = null;
+    softYield = null;
     renderAmbient();
   }
 
@@ -2093,6 +2094,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   let remoteMembers: CrossPageMember[] = [];
   let edgeTab: EdgeTab | null = null;
   let pageControl: ControlView | null = null;
+  let softYield: SoftYieldView = null;
   let taskPill: EdgePill = null;
   let voiceHere = false;
   let feedback: (FeedbackPillView & { at: number }) | null = null;
@@ -2139,7 +2141,10 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
         openPanel();
       },
       stop: () => send({ type: "page_stop_click" }),
-      action: () => { void send({ type: "handback_click" }); },
+      action: () => {
+        if (softYield?.active && !pageControl) { void send({ type: SOFT_YIELD_RESUME }); return; }
+        void send({ type: "handback_click" });
+      },
       other: other => {
         const member = remoteMembers.find(m => m.sessionId === other.id);
 
@@ -2227,6 +2232,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     const remote = [...remoteMembers];
 
     if (pageControl) view = controlView(pageControl);
+    else if (softYield?.active) view = { tone: "hand", a: "你在操作", b: softYield.composing ? "输入完继续" : "稍后自动继续", lead: true, allowCard: true, end: { label: "继续", enabled: true } };
     else if (voiceHere) view = null;
     else if (active) [owner, view] = [active[0], actionView(active[1].action!)];
     else if (finished && (!feedback || finished[1].action!.at >= feedback.at)) [owner, view] = [finished[0], actionView(finished[1].action!)];
@@ -2312,12 +2318,24 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
   try {
     chrome.runtime.onMessage.addListener((message: unknown, sender) => {
-      if (sender.id !== chrome.runtime.id || (message as { type?: unknown } | null)?.type !== EDGE_PILL_SHOW) return;
-      const pill = (message as { pill?: unknown }).pill ?? null;
+      if (sender.id !== chrome.runtime.id) return;
+      const msg = message as { type?: unknown; pill?: unknown; task?: unknown; voice?: unknown; view?: unknown } | null;
+
+      if (msg?.type === SOFT_YIELD_SHOW) {
+        softYield = isSoftYieldView(msg.view) ? msg.view : null;
+        if (softYield?.active) {
+          for (const inst of instances.values()) if (!inst.hold) hide(inst);
+        }
+        renderAmbient();
+        return;
+      }
+
+      if (msg?.type !== EDGE_PILL_SHOW) return;
+      const pill = msg.pill ?? null;
       taskPill = isEdgePill(pill) ? pill : null;
-      const task = (message as { task?: unknown }).task ?? null;
+      const task = msg.task ?? null;
       tab().setTask(isEdgeTask(task) ? task : null);
-      voiceHere = (message as { voice?: unknown }).voice === true;
+      voiceHere = msg.voice === true;
       renderAmbient();
     });
     askTaskPill();
@@ -2354,6 +2372,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
     clearFeedback();
     pageControl = null;
+    softYield = null;
     taskPill = null;
     voiceHere = false;
     lastAction = null;

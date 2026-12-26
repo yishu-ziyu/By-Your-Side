@@ -17,7 +17,8 @@ import {
 import { activeTargetTabs, isPanelUrl, popoutSource } from "./target-window.js";
 import { REFRESH_LIVE_MODELS } from "../inproc/shared.js";
 import { installEdgePill } from "./edge-pill.js";
-import { EDGE_TASK_ABORT, EDGE_TASK_STEER } from "../shared/edge-pill.js";
+import { EDGE_TASK_ABORT, EDGE_TASK_STEER, SOFT_YIELD_RESUME } from "../shared/edge-pill.js";
+import { createBackgroundSoftYield } from "./soft-yield.js";
 import { installFloatCard } from "./float-card.js";
 import { installMarginalia } from "./marginalia.js";
 import { installNudge } from "./nudge.js";
@@ -352,6 +353,7 @@ const transport = new Uplink({
  return; }
 
    if (msg.type === "task_view") { edgePill.view(msg.view); nudge.view(msg.view); browseHabits.view(msg.view); }
+   if (msg.type === "agent_event" && msg.event.kind === "notice" && msg.event.receipt?.action === "steer" && msg.event.receipt.status === "accepted") softYield.resumeForSteer(msg.event.receipt.conversationId);
    if (msg.type === "memory_result" && msg.ok && msg.action !== "list") void nudge.memoryChanged().catch(() => {});
 
    pttCapsule.server(msg);
@@ -481,9 +483,27 @@ const voiceRelay = new VoiceRelay(msg => {
   return transport.sendClientMessage(msg);
 }, panelConversation, (id, input) => controller(id).voiceInput(input));
 
-installLiveTabActivity((cid, activity) => {
-  void transport.sendClientMessage({ type: "tab_activity", conversationId: cid, tabId: activity.tabId, activity });
+const softYield = createBackgroundSoftYield();
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  softYield.clearTab(tabId);
 });
+
+chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
+  const msg = raw as { type?: unknown } | null;
+  if (sender.id !== chrome.runtime.id || msg?.type !== SOFT_YIELD_RESUME || sender.tab?.id == null) return;
+  sendResponse({ ok: softYield.resumeTab(sender.tab.id) });
+  return true;
+});
+
+installLiveTabActivity(
+  (cid, activity) => {
+    void transport.sendClientMessage({ type: "tab_activity", conversationId: cid, tabId: activity.tabId, activity });
+  },
+  ({ tabId, event, activeConversations }) => {
+    softYield.onUserTouch(tabId, event, activeConversations, cid => controller(cid).isUserHeld(LEAD_SESSION_ID));
+  },
+);
 
 function controller(id: string) {
  let c = controllers.get(id);
@@ -645,6 +665,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   target ??= controller(selectedConversationId);
   if (msg.type === EDGE_TASK_ABORT) { target.stop(); sendResponse({ ok: true }); return; }
   const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 2000) : "";
+  if (text && tabId != null) softYield.resumeTabForSteer(tabId);
   sendResponse({ ok: Boolean(text) && await target.spoken(text, undefined, undefined, true) });
  })();
 
@@ -1434,12 +1455,14 @@ async function applyCursorStatusEvent(
 
       return;
     case "agent_end":
+      softYield.clearConversation(conversationId);
       settleGaze(sid, "off");
       void dimPage(key(sid));
       await setCursorStatus(sid, "done");
 
       return;
     case "error":
+      softYield.clearConversation(conversationId);
       settleGaze(sid, "off");
       void dimPage(key(sid));
       await setCursorStatus(sid, "failed");
@@ -2220,7 +2243,10 @@ return;}
 
       if (msg.state === "idle") {
         commitTrail(key(sid));
-        if (isLeadSession(sid)) setConversationRunActivity(conversationId, null);
+        if (isLeadSession(sid)) {
+          setConversationRunActivity(conversationId, null);
+          softYield.clearConversation(conversationId);
+        }
       }
 
       if (msg.state === "running") {
@@ -2304,6 +2330,14 @@ function handleToolServerMessage(msg: ServerMessage): boolean {
 
 const uplink = {
  sendClientMessage: (msg: ClientMessage) => {
+   if (msg.type === "steer" || (msg.type === "task_action" && msg.request.action === "steer")) {
+     softYield.resumeForSteer(conversationId);
+   }
+
+   if (msg.type === "abort" || (msg.type === "task_action" && (msg.request.action === "abort" || msg.request.action === "pause"))) {
+     softYield.clearConversation(conversationId);
+   }
+
    if (msg.type === "user_message" || msg.type === "steer" || (msg.type === "task_action" && (msg.request.action === "start" || msg.request.action === "steer"))) {
      userTurn += 1;
      advanceConversationTurn(conversationId);
@@ -2504,6 +2538,13 @@ async function executeToolCall(
       if (['snapshot', 'page_text', 'read_element', 'read_elements', 'screenshot', 'js'].includes(name)) {
         const target = await resolveReadableTab(typeof params.tabId === 'number' ? params.tabId : undefined, key(sid));
         if (isRestrictedPage(target.url)) throw new RestrictedPageError(target.id ?? null, target.url ?? '');
+      }
+
+      if (!TABLESS_TOOLS.has(name) && !(name === "page_translation" && params.action === "settle")) {
+        const yieldTabId = typeof params.tabId === "number" ? params.tabId : await workingTabForKey(key(sid)).catch(() => null);
+        await softYield.waitIfYielding(conversationId, yieldTabId, WRITE_TOOL_SET.has(name), sendGuard);
+        checkIdentity();
+        await checkContinuationPage();
       }
 
       if(gate.gen!==operationGeneration)throw new Error('操作所属控制轮次已失效，操作未执行。');
