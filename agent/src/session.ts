@@ -94,6 +94,7 @@ import { siteKey } from "./site-notes.js";
 import { copiedValues, digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
 import { sitePage } from "../../shared/site-views.js";
+import { canIndex } from "../../shared/site-collections.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
 import { LearnedOperationStore, embedsValue, learnedOperationHint, runLearnedOperation, validateLearnedCandidate, type LearnedOperationRuntime } from "./learned-operations.js";
@@ -1786,7 +1787,7 @@ return;}
     const [observation, openTabs, mentioned, savedOpen] = await Promise.all([
       skipObservation
         ? (this.runTrace.record("pre_observation", { phase: "task", tabId: context.tabId, ms: 0, chars: 0, mainText: 0, tree: 0, repeat: false, omitted: "whole_page_translation" }), Promise.resolve(null))
-        : this.readUserPageForPrompt(context, "task"),
+        : this.readInitialPage(context, !images.length && !pages?.length),
       this.readOpenTabsForPrompt(context),
       this.mentionedPagesText(pages, context),
       this.openSavedPages(context, preparationEpoch, () => preparationEpoch === this.controlEpoch && preparationRun === this.deliveryRunId() && !this.hold.isHeld()),
@@ -1908,6 +1909,31 @@ return;}
     throw new IncompletePageSource(at.exceedsLimit
       ? '这篇内容超过了单次完整读取的长度，暂时无法给出整篇分析。请指定要分析的章节。'
       : '没有读到同一页面的完整正文，整篇分析尚未开始。请等页面加载完成后重试。');
+  }
+
+  private async readInitialPage(context: PageContext | undefined, single: boolean): Promise<string | null> {
+    const fallback = () => this.readUserPageForPrompt(context, "task");
+    if (!this.rpc || !single || !context || context.selection?.text || this.isSourcePreparationOnly ||
+        isRestrictedPage(context.url) || !canIndex(context.url)) return fallback();
+
+    const { tabId, url } = context;
+    const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
+    const page = await this.rpc.call("page_text", {tabId, siteView:"index"}, PRE_OBSERVATION_TIMEOUT_MS)
+      .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
+    if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
+    const index = siteSupplement(page, url, undefined);
+    if (!index || page?.tabId !== tabId) return fallback();
+
+    // WHY: Do not reuse an index as a complete source or infer that the rest of a dynamic page is unchanged.
+    this.noProgressPolicy?.seedObserved(index);
+    this.emitReadObservation("index-" + randomUUID(), "page_text", { tabId }, { tabId, url, text:index }, false);
+    this.runTrace.record("pre_observation", { phase:"task", tabId, ms:Date.now()-start, chars:index.length,
+      siteChars:index.length, mainText:0, tree:0, repeat:false, mode:"index" });
+    return [
+      FRESH_OBSERVATION_HEADER,
+      `[Partial index of current tab ${tabId}. Use the fields already shown. For missing rows or comments call the offered site method. To read prose or summarize the page, request its text first. For controls use snapshot. Never assume this is all the content.]`,
+      wrapPageContent(redactCredentialText(index), { tabId, title:context.title, url }),
+    ].join("\n");
   }
 
   private async readUserPageForPrompt(context: PageContext | undefined, phase: "task" | "steer", role: PageRole = "current"): Promise<string | null> {

@@ -1,3 +1,5 @@
+import { collectionPage, collectionPreview, type SiteCollection } from "./site-collections.js";
+
 export interface PostContent {
   statusId?: string;
   authorName?: string;
@@ -27,6 +29,7 @@ export interface VideoItem {
 }
 
 export type SiteView =
+  | SiteCollection
   | { kind: "x"; url: string; posts: Post[]; profile?: { name: string; bio: string } }
   | { kind: "videos"; url: string; videos: VideoItem[]; channel?: string }
   | { kind: "video"; url: string; videoId: string; title: string; author: string; duration: string;
@@ -48,11 +51,12 @@ export function sitePage(value: string) {
     if (path === "/watch" && url.searchParams.has("v")) return "video";
     if (/^\/(?:results|playlist|feed\/[^/]+|@[^/]+(?:\/[^/]+)?|channel\/[^/]+(?:\/[^/]+)?)?\/?$/.test(path)) return "videos";
   }
-  return null;
+  return collectionPage(url);
 }
 
 // WHY: Extra evidence alongside the original page, never a replacement for the transcript or full source.
 export function sitePreview(view: SiteView): string {
+  if (view.kind === "collection") return collectionPreview(view);
   if (view.kind === "x") return "";
   if (view.kind === "videos") {
     return ["Loaded standard video cards, in page order (partial list, excludes shelves of Shorts/ads):",

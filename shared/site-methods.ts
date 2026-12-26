@@ -1,6 +1,7 @@
+import { canIndex } from "./site-collections.js";
 import { sitePage } from "./site-views.js";
 
-export type SiteName = "youtube" | "bilibili" | "x" | "flomo";
+export type SiteName = "youtube" | "bilibili" | "x" | "flomo" | "github" | "xiaohongshu";
 
 export interface SiteMethod {
   id: string;
@@ -14,6 +15,17 @@ export interface SiteMethod {
 }
 
 export const SITE_METHODS: readonly SiteMethod[] = [
+  { id: "bilibili.video", pages: ["biliVideo"], site: "bilibili", version: 1, purpose: "Current BV, author, part, time, ordered episode links and description", operation: "view", inputs: [], outcome: "Only verified multi-part lists have P numbers and links." },
+  { id: "bilibili.discussion", pages: ["biliVideo"], site: "bilibili", version: 1, purpose: "Loaded comments and visible timed danmaku", operation: "view", inputs: [], outcome: "Rendered entries only. They are not captions." },
+  { id: "bilibili.videos", pages: ["biliList", "biliSpace", "biliFavorites"], site: "bilibili", version: 1, purpose: "Read loaded videos, uploader, duration, date and URL in page order", operation: "view", inputs: ["seenIds (optional)"], outcome: "No assurance that all results or favorites are loaded." },
+  { id: "github.repository", pages: ["repository"], site: "github", version: 1, purpose: "Default branch, license, file links, release, README excerpt and docs links", operation: "view", inputs: [], outcome: "Root files and README references differ." },
+  { id: "github.releases", pages: ["releases"], site: "github", version: 1, purpose: "Tags, UTC release dates, release URLs, Latest and loaded assets", operation: "view", inputs: [], outcome: "Use only explicit Latest labels." },
+  { id: "github.discussion", pages: ["issue"], site: "github", version: 1, purpose: "Current issue or PR status, description and rendered comment links", operation: "view", inputs: [], outcome: "Closing an issue does not establish a release." },
+  { id: "github.files", pages: ["code"], site: "github", version: 1, purpose: "Selected file or directory and links to rendered files", operation: "view", inputs: [], outcome: "Read the page text for code." },
+  { id: "github.repositories", pages: ["repoSearch"], site: "github", version: 1, purpose: "Repository results and links", operation: "view", inputs: ["seenIds (optional)"], outcome: "Loaded results only." },
+  { id: "xiaohongshu.note", pages: ["note"], site: "xiaohongshu", version: 1, purpose: "Current note, author, tags, text, and distinct carousel positions", operation: "view", inputs: [], outcome: "Do not infer image content or count comment pictures." },
+  { id: "xiaohongshu.comments", pages: ["note"], site: "xiaohongshu", version: 1, purpose: "Loaded top-level comments and replies with author flags", operation: "view", inputs: [], outcome: "Excerpted comments only." },
+  { id: "xiaohongshu.notes", pages: ["notes", "notebook"], site: "xiaohongshu", version: 1, purpose: "Loaded note cards, author, date, likes and profile info", operation: "view", inputs: ["seenIds (optional)"], outcome: "Use the rendered cards to open notes. No hidden share parameters." },
   { id: "youtube.video", pages: ["video"], site: "youtube", version: 1, purpose: "Current video details, duration, description excerpt, external links and loaded chapters", operation: "view", inputs: [], outcome: "Use only the verified current duration. If missing report unknown; never infer it from chapters or related videos." },
   { id: "youtube.comments", pages: ["video"], site: "youtube", version: 1, purpose: "Loaded video comments and visible replies", operation: "view", inputs: [], outcome: "Only rendered comments; scroll to load more." },
   { id: "youtube.videos", pages: ["videos"], site: "youtube", version: 1, purpose: "Loaded video cards, in order, with duration, channel and watch URL", operation: "view", inputs: ["seenIds (optional list of IDs to skip)"], outcome: "Excludes Shorts, ads and grouped results; partial list." },
@@ -24,7 +36,7 @@ export const SITE_METHODS: readonly SiteMethod[] = [
   { id: "youtube.search", site: "youtube", version: 1, purpose: "Search YouTube videos", operation: "search", inputs: ["query"], outcome: "The results page contains the requested query; read actual results before choosing a video." },
   { id: "youtube.captions", pages: ["video", null], site: "youtube", version: 1, purpose: "Read the current YouTube video's caption tracks", operation: "captions", inputs: ["language (optional)", "query (optional phrase for timestamped matches)"], outcome: "Tracks belong to the current video; no captions and unavailable evidence are separate outcomes." },
   { id: "bilibili.search", site: "bilibili", version: 1, purpose: "Search Bilibili videos", operation: "search", inputs: ["query"], outcome: "The results page contains the requested query; read actual results before choosing a video." },
-  { id: "bilibili.captions", site: "bilibili", version: 1, purpose: "Read the current Bilibili video's caption tracks", operation: "captions", inputs: ["language (optional code such as en or zh-CN; pass the language the user asked for)"], outcome: "Only the current video's player data is used; do not guess unsigned player API addresses." },
+  { id: "bilibili.captions", pages: ["biliVideo", null], site: "bilibili", version: 1, purpose: "Read the current Bilibili video's caption tracks", operation: "captions", inputs: ["language (optional code such as en or zh-CN; pass the language the user asked for)"], outcome: "Only the current video's player data is used; do not guess unsigned player API addresses." },
   { id: "x.search", site: "x", version: 1, purpose: "Search public posts on X", operation: "search", inputs: ["query"], outcome: "Read results or report a login/access barrier; opening the search URL alone is not success." },
   { id: "x.read-post", pages: ["post"], site: "x", version: 2, purpose: "Read the current post with quoted post, photos, links and time", operation: "post", inputs: [], outcome: "The post permalink matches the page's status ID; recommendations and replies are not the requested post." },
   { id: "flomo.add-memo", site: "flomo", version: 1, purpose: "Save a new memo to the user's flomo (opens flomo in a new tab when needed)", operation: "write", inputs: ["text (the memo exactly as the user wants it saved)", "source (optional true: the method appends the title and link of the page the user is reading)"], outcome: "observed only when the new memo is read back from the user's memo list; unconfirmed means do not send again, tell the user to check flomo; draft_present means nothing was saved because the user has unsent text there." },
@@ -39,6 +51,8 @@ export function siteOfUrl(value: string): SiteName | null {
   if (domain("youtube.com") || host === "youtu.be") return "youtube";
   if (domain("bilibili.com")) return "bilibili";
   if (domain("x.com") || domain("twitter.com")) return "x";
+  if (host === "github.com") return "github"; // WHY: hardcode-ok Limit repository tools to GitHub itself.
+  if (host === "xiaohongshu.com" || host === "www.xiaohongshu.com") return "xiaohongshu"; // WHY: hardcode-ok Match the public Rednote web app only.
   if (domain("flomoapp.com")) return "flomo";
   return null;
 }
@@ -74,6 +88,14 @@ export function siteMethodHint(value: string): string | null {
   const methods = siteMethodsFor(value);
   if (!methods.length) return null;
   const input = methods[0]!.inputs[0]?.split(" ")[0];
+  if (canIndex(value)) {
+    const primary = methods[0]!.id;
+    return [
+      "# Page-specific reads via browser_run",
+      'Use supplied index fields directly. For more loaded entries call return await browser.siteMethod({id:"' + primary + '"}). For page prose use the same call with section:"text" and follow nextOffset if needed. For comments choose the discussion method. Read calls accept tabId. Check the source and limits.',
+      ...methods.map(m => m.id + " (" + m.inputs.join(", ") + "): " + m.purpose),
+    ].join("\n");
+  }
   if (sitePage(value)) {
     return "# Built-in website methods\nUse the page evidence already supplied when sufficient. For missing fields via browser_run: return await browser.siteMethod({id:" + JSON.stringify(methods[0]!.id) + (input && !methods[0]!.pages ? ', ' + input + ':"..."' : '') + "}). Read methods accept tabId. Check status, source and limits.\n" +
       methods.map(m => "- " + m.id + " (" + m.inputs.join(", ") + "): " + m.purpose + ". " + m.outcome).join("\n");
