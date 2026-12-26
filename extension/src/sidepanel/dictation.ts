@@ -1,3 +1,4 @@
+import { dictationVisual } from "./dictation-visual.js";
 import { openRealtimeDictation, type RealtimeDictation } from "../shared/dictation-realtime.js";
 import { DICTATION_PROVIDERS, readDictationSettings, type DictationProvider } from "../shared/dictation-config.js";
 import { recordDictation, transcribeDictation, type DictationRecording } from "../shared/dictation-service.js";
@@ -25,10 +26,6 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 const UNREACHABLE = new Set(["network", "service-not-allowed", "language-not-supported"]);
 
 const MAX_EMPTY_RESTARTS = 3;
-
-const STEP_MS = 60;
-const BAR = 3;
-const GAP = 2;
 
 const MIC_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>';
@@ -58,10 +55,12 @@ export function mountDictation(opts: {
 
   const live = document.createElement("div");
   live.id = "dictation-text";
-  live.hidden = true;
   live.setAttribute("role", "status");
   live.setAttribute("aria-live", "polite");
-  inputEl.after(live);
+  const header = document.createElement("div");
+  header.id = "dictation-header";
+  header.hidden = true;
+  inputEl.after(header);
 
   const row = document.createElement("div");
   row.id = "dictation-row";
@@ -85,7 +84,9 @@ export function mountDictation(opts: {
   okBtn.title = "说完了（回车）";
   okBtn.setAttribute("aria-label", "说完了，放进输入框");
   okBtn.innerHTML = CHECK_ICON;
-  row.append(canvas, hint, clock, cancelBtn, okBtn);
+  header.append(hint, live, clock);
+  row.append(canvas, cancelBtn, okBtn);
+  const visual = dictationVisual(live, canvas);
   composer.querySelector("#composer-bar")!.after(row);
 
   let phase: "idle" | "starting" | "recording" | "transcribing" = "idle";
@@ -98,10 +99,10 @@ export function mountDictation(opts: {
   let conversationAtStart = "";
   let startedAt = 0;
   let raf = 0;
-  let lastPush = 0;
+  let lastSecond = -1;
   let level = 0;
   let emptyRestarts = 0;
-  const bars: number[] = [];
+  const samples = new Float32Array(1024);
   let rec: SpeechRecognitionLike | null = null;
   let stream: MediaStream | null = null;
   let audio: AudioContext | null = null;
@@ -116,67 +117,25 @@ export function mountDictation(opts: {
   const spoken = (): string => carried + finalText + interim;
 
   const render = (): void => {
-    live.replaceChildren();
-    if (before) live.append(document.createTextNode(before));
-    const fin = document.createElement("span");
-    fin.className = "dictation-final";
-    fin.textContent = carried + finalText;
-    const mid = document.createElement("span");
-    mid.className = "dictation-interim";
-    mid.textContent = interim;
-    const caret = document.createElement("span");
-    caret.className = "dictation-caret";
-    live.append(fin, mid, caret);
-    if (!before && !spoken()) live.dataset.empty = "true";
-    else delete live.dataset.empty;
-    live.scrollTop = live.scrollHeight;
+    visual.update(spoken(), carried.length + finalText.length);
   };
 
   const readLevel = (): number => {
     if (!analyser) return level;
-    const buf = new Float32Array(analyser.fftSize);
-    analyser.getFloatTimeDomainData(buf);
+    analyser.getFloatTimeDomainData(samples);
     let sum = 0;
-    for (const v of buf) sum += v * v;
-
-    return Math.min(1, Math.sqrt(sum / buf.length) * 5);
+    for (const v of samples) sum += v * v;
+    return Math.min(1, Math.sqrt(sum / samples.length) * 5);
   };
 
   const draw = (now: number): void => {
     if (phase !== "recording") return;
-    if (now - lastPush >= STEP_MS) {
-      bars.push(readLevel());
-      lastPush = now;
-      if (bars.length > 240) bars.shift();
+    visual.draw(now, readLevel);
+    const s = Math.max(0, Math.floor((now - startedAt) / 1000));
+    if (s !== lastSecond) {
+      lastSecond = s;
+      clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
     }
-    const dpr = devicePixelRatio || 1;
-    const w = canvas.clientWidth;
-    const h = canvas.clientHeight;
-    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
-    const g = canvas.getContext("2d");
-    if (g) {
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.clearRect(0, 0, w, h);
-      const css = getComputedStyle(canvas);
-      g.fillStyle = css.getPropertyValue("--wave-base").trim() || "#e3e1da";
-      g.fillRect(0, h / 2 - 0.5, w, 1);
-      const frac = Math.min(1, (now - lastPush) / STEP_MS);
-      for (let k = 0; k < bars.length; k++) {
-        const x = w - (k + frac) * (BAR + GAP) - BAR;
-        if (x < 0) break;
-        const v = bars[bars.length - 1 - k]!;
-        if (v < 0.03) continue;
-        const bh = Math.max(2, v * (h - 4));
-        g.globalAlpha = Math.min(1, x / 40);
-        g.fillStyle = css.getPropertyValue(k < 6 && v > 0.1 ? "--wave-hot" : "--wave").trim() || "#b9b6ad";
-        g.beginPath();
-        g.roundRect(x, h / 2 - bh / 2, BAR, bh, 1.5);
-        g.fill();
-      }
-      g.globalAlpha = 1;
-    }
-    const s = Math.floor((now - startedAt) / 1000);
-    clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
     raf = requestAnimationFrame(draw);
   };
 
@@ -195,7 +154,7 @@ export function mountDictation(opts: {
       stream = media;
       audio = new AudioContext();
       analyser = audio.createAnalyser();
-      analyser.fftSize = 1024;
+      analyser.fftSize = samples.length;
       audio.createMediaStreamSource(media).connect(analyser);
     } catch {
       releaseMic();
@@ -306,6 +265,7 @@ export function mountDictation(opts: {
       carried = carried + had;
       finalText = "";
       interim = "";
+      render();
       try { r.start(); } catch { recognitionFailed(); }
     };
     rec = r;
@@ -341,13 +301,13 @@ export function mountDictation(opts: {
       conversationAtStart = opts.conversation();
       before = inputEl.value;
       carried = ""; finalText = ""; interim = ""; level = 0; emptyRestarts = 0;
-      bars.length = 0;
+      lastSecond = -1;
       hint.textContent = engine === "chrome" ? "" : "正在打开麦克风…";
-      startedAt = performance.now(); lastPush = startedAt;
+      startedAt = performance.now();
       composer.classList.add("dictating");
-      live.hidden = false; row.hidden = false;
+      header.hidden = false; row.hidden = false;
       button.setAttribute("aria-pressed", "true"); setMotionActive(button, true);
-      render(); raf = requestAnimationFrame(draw);
+      visual.reset(before); draw(startedAt);
       if (engine === "chrome") startChrome(session);
       else void startCloud(session);
     } catch { opts.notice("读取语音转文字设置失败，请重试。"); }
@@ -370,7 +330,7 @@ export function mountDictation(opts: {
     const capture = recording;
     recording = null;
     composer.classList.remove("dictating");
-    live.hidden = true; row.hidden = true;
+    header.hidden = true; row.hidden = true;
     button.removeAttribute("aria-pressed"); setMotionActive(button, false);
     const settle = (text: string): void => {
       inputEl.value = text;
