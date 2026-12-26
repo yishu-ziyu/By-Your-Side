@@ -1626,6 +1626,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
   function showUserControl(view?: ControlView): void {
     pageControl = view ?? {};
+    softYield = null;
     renderAmbient();
   }
 

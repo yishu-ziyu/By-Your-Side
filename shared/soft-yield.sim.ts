@@ -86,6 +86,7 @@ test("modifier keys, field_state, spa_nav, and formally user-held conversations 
   assert.equal(ctrl.onUserActivity(10, { kind: "keydown", key: "Shift", wallTime: 1000 }, ["c1"], () => false), false);
   assert.equal(ctrl.onUserActivity(10, { kind: "keydown", key: "Escape", wallTime: 1000 }, ["c1"], () => false), false);
   assert.equal(ctrl.onUserActivity(10, { kind: "field_state", wallTime: 1000 }, ["c1"], () => false), false);
+  assert.equal(ctrl.onUserActivity(10, { kind: "input", fromChange: true, wallTime: 1000 }, ["c1"], () => false), false);
   assert.equal(ctrl.onUserActivity(10, { kind: "spa_nav", navType: "push", url: "https://a.test/b", wallTime: 1000 }, ["c1"], () => false), false);
   assert.equal(ctrl.onUserActivity(10, { kind: "click", x: 10, y: 10, wallTime: 1000 }, ["c1"], () => true), false);
   assert.equal(ctrl.isYielding("c1", 10), false);

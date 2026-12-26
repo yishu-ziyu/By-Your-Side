@@ -40,7 +40,8 @@ export function installLiveTabActivity(onHighPriority: HighPrioritySink, onUserT
     const result = engine.ingestPageEvent(sender.tab.id, message.event);
 
     if (result.promotedDiversion) invalidateTabCaches(sender.tab.id, true);
-    if (result.attributed === "user" && onUserTouch) {
+    // WHY: background hidden tabs cannot receive physical user clicks or typing; only foreground active tabs should trigger soft-yield.
+    if (result.attributed === "user" && onUserTouch && sender.tab.active !== false) {
       const activeConversations = engine.getActiveConversationsForTab(sender.tab.id);
       if (activeConversations.length) try { onUserTouch({ tabId: sender.tab.id, event: message.event, activeConversations }); } catch {  }
     }
