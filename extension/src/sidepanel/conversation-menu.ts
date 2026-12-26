@@ -270,19 +270,20 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     editing = null;
     invalidateList();
     updateNotice();
-    setTimeout(() => {
-      if (editing) return;
-      rerender();
-      if (menu.hidden) {
-        if (refocus) switcher.focus();
-        return;
-      }
-      if (refocus) {
-        activeIndex = getRows().findIndex((row) => row.dataset.conversationId === id);
-        syncActiveRow(true);
-        filterEl.focus({ preventScroll: true });
-      }
-    }, 0);
+    if (!refocus) {
+      setTimeout(() => { if (!editing) rerender(); }, 0);
+      return;
+    }
+
+    // WHY: 回车后立刻还原焦点，紧接着按 Esc 应先清空搜索，不能直接关掉列表。
+    rerender();
+    if (menu.hidden) {
+      switcher.focus();
+    } else {
+      activeIndex = getRows().findIndex(row => row.dataset.conversationId === id);
+      syncActiveRow(true);
+      filterEl.focus({ preventScroll: true });
+    }
   };
 
   const renameRow = (input: HTMLInputElement) => {
