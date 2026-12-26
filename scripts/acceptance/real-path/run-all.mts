@@ -57,7 +57,7 @@ async function runCase(name: string): Promise<Row> {
   const logFile = join(logDir, `${name}.log`);
   const log = await open(logFile, "w");
   const exitCode = await new Promise<number | null>((done) => {
-    const child = spawn("npx", ["--no-install", "tsx", join(HERE, `${name}.mts`), "--headless"], {
+    const child = spawn(process.execPath, ["--import", "tsx", join(HERE, `${name}.mts`), "--headless"], {
       cwd: REPO,
       env: { ...process.env, SIDEAGENT_RECORD: recorded ? "1" : "0", SIDEAGENT_ACCEPTANCE_DIST: dist },
       stdio: ["ignore", log.fd, log.fd],
@@ -81,7 +81,9 @@ async function runCase(name: string): Promise<Row> {
 }
 
 const recorded = process.env.SIDEAGENT_RECORD !== "0" && (process.env.SIDEAGENT_RECORD === "1" || !!process.env.SIDEAGENT_RECORD_DIR);
-const queue = [...cases];
+// WHY: 确认超时、断流和换模型必须等真实计时器，先跑这些用例，避免最后只剩一个进程在等。
+const longCases = new Set(["model-failover", "send-confirm", "send-confirm-binding", "stream-stall-retry", "reading-card-gloss", "pay-stop"]);
+const queue = [...cases].sort((a, b) => Number(longCases.has(b)) - Number(longCases.has(a)));
 const results: Row[] = [];
 const suiteStarted = Date.now();
 

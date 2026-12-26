@@ -1,5 +1,5 @@
 name: Browser
-# 真浏览器测试，约二十分钟，不挡日常合并：由 Nightly 和 Release 调用，也可手动启动。
+# 真浏览器测试，不挡日常合并：由 Nightly 和 Release 调用，也可手动启动。
 on:
   workflow_call:
     outputs:
@@ -48,7 +48,7 @@ jobs:
       - name: Locate Chrome for Testing
         run: echo "EGO_ACCEPTANCE_CHROME=$(find ~/.cache/ms-playwright -type f -name chrome -path '*chrome-linux*' | head -1)" >> "$GITHUB_ENV"
       # The roster lives in scripts/acceptance/promises.mjs; every case installs only the extension and uses a scripted model.
-      - run: npm test
+      - run: npm test -- --jobs=4
       - id: summary
         if: always()
         run: node scripts/acceptance/ci-summary.mjs
