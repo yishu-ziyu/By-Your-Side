@@ -338,10 +338,6 @@ button + .nav-heading { margin-top: var(--s-5); }
 .settings-toast[data-tone="err"] { border-color: var(--err); }
 .settings-toast.is-leaving { opacity: 0; transform: translateY(var(--s-1)); pointer-events: none; }
 .settings-toast-text { min-width: 0; }
-.settings-toast-action, .settings-toast-dismiss { flex: none; border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--text-primary); padding: var(--s-1) var(--s-2); cursor: pointer; font-size: var(--fs-meta); line-height: var(--lh-meta); transition: background var(--m-quick) var(--e-glide); }
-.settings-toast-dismiss { border-color: transparent; color: var(--text-tertiary); }
-.settings-toast-action:hover, .settings-toast-dismiss:hover { background: var(--hover); color: var(--text-primary); }
-.settings-toast-action:focus-visible, .settings-toast-dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @starting-style { .settings-toast { opacity: 0; transform: translateY(var(--s-1)); } }
 
 .combo-btn[hidden] { display: none; }
