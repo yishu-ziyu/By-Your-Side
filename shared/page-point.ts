@@ -54,7 +54,9 @@ export type PointToBackground =
   | { type: "capture"; id: string; rect: { x: number; y: number; width: number; height: number }; viewport: { width: number; height: number } }
   | ({ type: "ask"; requestId: string; shown: string } & PointAsk)
   | { type: "open"; requestId: string; url: string; shown: string; ask: PointAsk }
+  | { type: "guide"; requestId: string; shown: string; ask: PointAsk }
   | { type: "agent"; requestId: string; shown: string; ask: PointAsk }
+  | { type: "dictate"; id: string; phase: "start" | "stop" | "cancel" }
   | { type: "exchange"; shown: string; answer: string; picks: PagePick[]; images: PointImage[] }
   | { type: "switch_tab"; tabId: number }
   | { type: "stop"; requestId: string };
@@ -64,15 +66,16 @@ export type PointFromBackground =
   | { type: "reply"; requestId: string; state: PagePointEvent["state"]; text: string; error?: string }
   | { type: "step"; requestId: string; text: string }
   | { type: "result"; requestId: string; text: string; error?: string; tab?: PointTab }
+  | { type: "dictated"; id: string; phase: "listening" | "level" | "transcribing" | "done" | "error"; text?: string; level?: number; error?: string }
   | { type: "tab_gone"; tabId: number; closed?: boolean };
 
-export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "agent" | "open" | "look";
+export type PointOp = "edit" | "insert" | "answer" | "chart" | "say" | "guide" | "agent" | "open" | "look";
 
 export interface PointBlock { op: PointOp; slot: string; text: string; open: boolean }
 
 const END = /^@{2,3}end[ \t]*$/;
 
-const DIRECTIVE = /^@{2,3}(edit|insert|answer|chart|say|agent|open|look)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
+const DIRECTIVE = /^@{2,3}(edit|insert|answer|chart|say|guide|agent|open|look)(?:[ \t]+([\w-]{1,40}))?[ \t]*$/;
 
 // WHY: the reply is applied to the page while it is still arriving, so a last line that may yet turn into a directive must wait instead of being typed into a field.
 const maybeDirective = (line: string) => line.startsWith("@@") || line === "@";
@@ -86,7 +89,7 @@ export const pointReplyEnded = (text: string): boolean => linesOf(text).some(lin
 export const pointReplyWhole = (text: string): boolean => {
   const blocks = parsePointReply(text, true);
 
-  return blocks.length > 0 && !pointReplyStrays(text) && blocks.every(block => block.op !== "edit" && block.op !== "insert" && (block.op === "agent" || block.op === "look" || block.op === "chart" || (!!block.text.trim() && !linesOf(block.text).some(maybeDirective))));
+  return blocks.length > 0 && !pointReplyStrays(text) && blocks.every(block => block.op !== "edit" && block.op !== "insert" && (block.op === "agent" || block.op === "guide" || block.op === "look" || block.op === "chart" || (!!block.text.trim() && !linesOf(block.text).some(maybeDirective))));
 };
 
 export const pointReplyStrays = (text: string): boolean => {
@@ -151,7 +154,7 @@ export function isPointAsk(v: unknown): v is PointAsk {
   const a = v as PointAsk;
 
   return !!a && typeof a === "object" && string(a.question, QUESTION_MAX) && !!a.question.trim() && string(a.title, 500) && string(a.url, 4096)
-    && Array.isArray(a.picks) && a.picks.length > 0 && a.picks.length <= PICK_MAX && a.picks.every(isPagePick)
+    && Array.isArray(a.picks) && a.picks.length <= PICK_MAX && a.picks.every(isPagePick)
     && Array.isArray(a.slots) && a.slots.length <= POINT_SLOTS_MAX && a.slots.every(isSlot)
     && Array.isArray(a.images) && a.images.length <= PICK_MAX && a.images.every(i => !!i && Number.isSafeInteger(i.number) && i.mimeType === "image/jpeg" && string(i.dataBase64, 3_500_000))
     && Array.isArray(a.history) && a.history.length <= HISTORY_MAX && a.history.every(t => !!t && string(t.question, QUESTION_MAX) && string(t.answer, ANSWER_MAX));

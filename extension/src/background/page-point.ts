@@ -5,6 +5,7 @@ import { tabFileKind } from "../../../shared/tab-icon.js";
 import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from "../../../shared/protocol.js";
 import type { ReadingTranscript } from "../../../shared/reading.js";
 import { resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
+import { POINT_DICTATION_LEVEL, POINT_DICTATION_TARGET, type PointDictationCommand, type PointDictationLevelMessage, type PointDictationReply } from "../shared/ptt.js";
 
 const IMAGE_SIDE_MAX = 1400;
 const CAPTURE_RETRY_MS = 600;
@@ -76,12 +77,19 @@ export function installPagePoint(deps: Dependencies) {
   const asks = new Map<string, chrome.runtime.Port>();
   const runs = new Map<string, AgentRun>();
   const offered = new Map<chrome.runtime.Port, Set<number>>();
+  const dictating = new Map<string, chrome.runtime.Port>();
   const post = (port: chrome.runtime.Port, message: PointFromBackground) => { try { port.postMessage(message); } catch { } };
   const notifyGone = (tabId: number, closed: boolean) => {
     for (const [port, ids] of offered) {
       if (ids.delete(tabId)) post(port, { type: "tab_gone", tabId, ...(closed ? { closed: true } : {}) });
     }
   };
+
+  chrome.runtime.onMessage.addListener((raw: Partial<PointDictationLevelMessage> | undefined, sender) => {
+    if (sender.id !== chrome.runtime.id || raw?.type !== POINT_DICTATION_LEVEL || typeof raw.id !== "string" || typeof raw.level !== "number") return;
+    const owner = dictating.get(raw.id);
+    if (owner) post(owner, { type: "dictated", id: raw.id, phase: "level", level: raw.level });
+  });
 
   chrome.tabs.onRemoved.addListener(tabId => notifyGone(tabId, true));
   chrome.tabs.onActivated.addListener(info => notifyGone(info.tabId, false));
@@ -95,6 +103,54 @@ export function installPagePoint(deps: Dependencies) {
     let disconnected = false;
     offered.set(port, new Set());
     const context = (): PageContext => ({ tabId, title: port.sender?.tab?.title ?? tab.title ?? "", url: port.sender?.url ?? tab.url ?? "" });
+
+    const handleDictate = async (message: Extract<PointToBackground, { type: "dictate" }>) => {
+      const command: PointDictationCommand = { target: POINT_DICTATION_TARGET, id: message.id, phase: message.phase };
+      if (message.phase === "start") dictating.set(message.id, port);
+      else if (message.phase === "cancel") dictating.delete(message.id);
+      else if (message.phase === "stop") post(port, { type: "dictated", id: message.id, phase: "transcribing" });
+
+      const reply = await (chrome.runtime.sendMessage(command) as Promise<PointDictationReply | undefined>).catch(() => undefined);
+
+      if (disconnected || message.phase === "cancel") { dictating.delete(message.id); return; }
+
+      if (!reply) {
+        dictating.delete(message.id);
+        post(port, { type: "dictated", id: message.id, phase: "error", error: "听写服务还没就绪，请稍后再试。" });
+        return;
+      }
+
+      if (!reply.ok) {
+        dictating.delete(message.id);
+        if (reply.reason === "permission") void chrome.tabs.create({ url: chrome.runtime.getURL("voice-permission.html") });
+        if (reply.reason !== "cancelled") post(port, { type: "dictated", id: message.id, phase: "error", error: reply.message });
+        return;
+      }
+
+      if (message.phase === "start") {
+        post(port, { type: "dictated", id: message.id, phase: "listening" });
+      } else if (message.phase === "stop") {
+        dictating.delete(message.id);
+        post(port, { type: "dictated", id: message.id, phase: "done", text: reply.text ?? "" });
+      }
+    };
+
+    const handleGuide = async (message: Extract<PointToBackground, { type: "guide" }>, conversationId: string) => {
+      asks.delete(message.requestId);
+      if (disconnected || stopped.has(message.requestId)) return;
+      const target = await deps.heldByUser(conversationId) ? await deps.openConversation(windowId) : conversationId;
+
+      if (disconnected || stopped.has(message.requestId)) return;
+      if (!target) { post(port, { type: "result", requestId: message.requestId, text: "", error: "没能启动页面指路。在侧栏新建一个会话再试。" }); return; }
+      const instruction = `在当前网页一步一步指给我看（用 guide_step 圈出来，不要替我点）：${message.shown}`;
+
+      if (!await deps.act(target, instruction, context(), attachmentsOf(message.ask.picks, message.ask.images, tabId))) {
+        post(port, { type: "result", requestId: message.requestId, text: "", error: "没能启动页面指路。请先连接模型。" });
+        return;
+      }
+
+      post(port, { type: "result", requestId: message.requestId, text: "" });
+    };
 
     const receive = async (message: PointToBackground) => {
       if (message.type === "capture") {
@@ -119,6 +175,8 @@ export function installPagePoint(deps: Dependencies) {
 
         return;
       }
+
+      if (message.type === "dictate") { await handleDictate(message); return; }
 
       if (message.type === "stop") {
         stopped.add(message.requestId);
@@ -177,6 +235,8 @@ export function installPagePoint(deps: Dependencies) {
         return;
       }
 
+      if (message.type === "guide") { await handleGuide(message, conversationId); return; }
+
       // WHY: a conversation that is waiting for the user only stores new requests, so work handed to it would never start.
       const target = await deps.heldByUser(conversationId) ? await deps.openConversation(windowId) : conversationId;
 
@@ -194,6 +254,7 @@ export function installPagePoint(deps: Dependencies) {
     port.onDisconnect.addListener(() => {
       disconnected = true;
       offered.delete(port);
+      for (const [id, owner] of dictating) if (owner === port) { dictating.delete(id); void chrome.runtime.sendMessage({ target: POINT_DICTATION_TARGET, id, phase: "cancel" } satisfies PointDictationCommand).catch(() => {}); }
       for (const [requestId, owner] of asks) if (owner === port) { asks.delete(requestId); deps.send({ type: "page_point_cancel", requestId }); }
       for (const [conversationId, run] of runs) if (run.port === port) { clearTimeout(run.settle); runs.delete(conversationId); }
     });

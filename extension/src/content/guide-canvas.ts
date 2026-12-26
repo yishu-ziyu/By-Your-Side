@@ -78,6 +78,7 @@ export const GUIDE_CANVAS_STYLES = `
   }
   .mark.guidance .mark-label {
     box-sizing: border-box;
+    pointer-events: auto;
     width: max-content;
     max-width: min(320px, calc(100vw - 24px));
     white-space: normal;
@@ -89,6 +90,28 @@ export const GUIDE_CANVAS_STYLES = `
     box-shadow: var(--guide-shadow);
     font: 500 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
     letter-spacing: 0;
+  }
+  .mark.guidance .guide-handoff {
+    all: unset;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    margin-left: 8px;
+    padding: 1px 8px;
+    border: 1px solid var(--guide-border);
+    border-radius: 999px;
+    background: var(--guide-step-bg);
+    color: var(--guide-pen);
+    font-weight: 600;
+    cursor: pointer;
+    vertical-align: 1px;
+  }
+  .mark.guidance .guide-handoff:hover {
+    border-color: var(--guide-pen);
+  }
+  .mark.guidance .guide-handoff:focus-visible {
+    outline: 2px solid var(--guide-pen);
+    outline-offset: 2px;
   }
   .mark.guidance .mark-label[data-step]::before {
     content: attr(data-step);

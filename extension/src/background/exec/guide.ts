@@ -44,7 +44,7 @@ chrome.runtime.onConnect.addListener(port => {
 
 type Params = ToolContract["guide_step"]["params"];
 
-type Ending = { outcome: "done"; changed?: GuideStepResult["changed"]; after?: string } | { outcome: "stopped" | "left" | "no_change" | "timeout" };
+type Ending = { outcome: "done"; changed?: GuideStepResult["changed"]; after?: string } | { outcome: "handoff" } | { outcome: "stopped" | "left" | "no_change" | "timeout" };
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
@@ -114,6 +114,8 @@ async function waitForUser(tabId: number, params: Params, sessionId: string, gua
         if (noChangeClicks >= NO_CHANGE_LIMIT) { finish({ outcome: "no_change" }); return; }
         wait = { ...wait, state: "no_change" };
         guard.waiting(true, wait);
+      } else if (message?.kind === "handoff") {
+        finish({ outcome: "handoff" });
       } else if (message?.kind === "done") {
         const url = typeof message.url === "string" ? ` · url ${clip(message.url, 200)}` : "";
         const changed: GuideStepResult["changed"] =
@@ -148,6 +150,10 @@ async function waitForUser(tabId: number, params: Params, sessionId: string, gua
   for (const cleanup of cleanups) cleanup();
   shown.disconnect();
   guard.waiting(false, wait);
+
+  if (ending.outcome === "handoff") {
+    return { outcome: "handoff", misses, noChangeClicks };
+  }
 
   if (ending.outcome !== "done") throw Object.assign(notExecuted(new Error(TEXT[ending.outcome])), { heldReason: `guide_${ending.outcome}` as const });
 

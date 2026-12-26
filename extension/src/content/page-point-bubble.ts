@@ -1,4 +1,4 @@
-import { createElement as icon, ArrowUp, ArrowUpRight, LocateFixed, MousePointer2, PanelRight, RotateCcw, Square, X } from "lucide";
+import { createElement as icon, ArrowUp, ArrowUpRight, LocateFixed, Mic, MousePointer2, PanelRight, RotateCcw, Square, X } from "lucide";
 import type { PickRect } from "../../../shared/page-pick.js";
 import type { PointTab } from "../../../shared/page-point.js";
 import { createTabFileIcon } from "../shared/tab-file-icon.js";
@@ -29,11 +29,11 @@ export const BUBBLE_STYLES = `
 .editor[data-hint]::after { content: attr(data-hint); color: var(--ink-mute); pointer-events: none; }
 .token { display: inline-flex; align-items: center; gap: 4px; max-width: 150px; height: 20px; margin: 0 1px; padding: 0 7px 0 3px; border-radius: 6px; background: color-mix(in srgb, var(--pen) 13%, transparent); color: var(--pen); font-size: var(--t-meta); font-weight: 600; line-height: 20px; vertical-align: top; user-select: none; -webkit-user-select: none; }
 .token i { flex: none; min-width: 14px; height: 14px; border-radius: 4px; background: var(--pen); color: var(--on-pen); font: 600 10px/14px -apple-system, sans-serif; text-align: center; } .token span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .token[data-secret] { color: var(--warn); }
-.bubble .send { flex: none; width: 26px; padding: 0; border-radius: 50%; background: var(--ink-fg); color: var(--ink); } .bubble .send:hover { background: var(--ink-fg); color: var(--ink); } .bubble .send:disabled { opacity: .3; cursor: default; } .bubble .close { width: 26px; padding: 0; }
+.bubble .send { flex: none; width: 26px; padding: 0; border-radius: 50%; background: var(--ink-fg); color: var(--ink); } .bubble .send:hover { background: var(--ink-fg); color: var(--ink); } .bubble .send:disabled { opacity: .3; cursor: default; } .bubble .mic { flex: none; width: 26px; padding: 0; border-radius: 50%; } .bubble .mic.listening { background: color-mix(in srgb, var(--pen) 16%, transparent); color: var(--pen); animation: bb-pulse 1.1s ease-in-out infinite; } .bubble .mic:disabled { opacity: .35; cursor: default; } .bubble .close { width: 26px; padding: 0; }
 .bubble:has(.out, .acts) { width: min(348px, calc(100vw - 20px)); }
 .out .chart { line-height: 1.45; } .out .plot { padding-bottom: 8px; height: 166px; }
 .elapsed { display: none; flex: none; color: var(--ink-mute); font-size: var(--t-tiny); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.busy .editor, .busy .close { display: none; }
+.busy .editor, .busy .close, .busy .mic { display: none; }
 .busy .row { align-items: center; justify-content: flex-end; gap: 6px; padding: 6px 6px 6px 8px; }
 .bubble.busy:not(:has(.out)) { display: flex; align-items: center; min-width: 0; }
 .bubble.busy:not(:has(.out)) .status { padding: 0 4px 0 14px; white-space: nowrap; }
@@ -77,6 +77,8 @@ export interface BubbleToken { id: string; number: number; title: string; secret
 interface BubbleHooks {
   submit(): void;
   stop(): void;
+  dictate(): void;
+  typed(): void;
   undo(): void;
   openTab(tabId: number): void;
   locate(): void;
@@ -91,6 +93,7 @@ export class PointBubble {
   private readonly el = document.createElement("div");
   private readonly editor = document.createElement("div");
   private readonly elapsed = document.createElement("span");
+  private readonly mic = document.createElement("button");
   private readonly send = document.createElement("button");
   private readonly closer = document.createElement("button");
   private readonly head = document.createElement("div");
@@ -102,12 +105,13 @@ export class PointBubble {
   private panelOpen = false;
   private caret: Range | null = null;
   private busy = false;
+  private dictatePhase: "idle" | "listening" | "transcribing" = "idle";
   private away = false;
   private spot = "";
   private trailing = false;
   private startedAt = 0;
   private clock: ReturnType<typeof setInterval> | undefined;
-  private hint = "点一下网页内容，说说怎么处理";
+  private hint = "点一下网页，或直接打字/说话";
 
   constructor(private readonly root: ShadowRoot, private readonly hooks: BubbleHooks) {
     this.el.className = "bubble";
@@ -118,7 +122,8 @@ export class PointBubble {
     this.editor.setAttribute("aria-label", "说说怎么处理选中的内容");
     this.elapsed.className = "elapsed";
     this.elapsed.setAttribute("aria-hidden", "true");
-    this.send.type = this.closer.type = "button";
+    this.mic.type = this.send.type = this.closer.type = "button";
+    this.mic.className = "mic";
     this.send.className = "send";
     this.closer.className = "close";
     this.closer.append(icon(X));
@@ -126,11 +131,12 @@ export class PointBubble {
     this.closer.setAttribute("aria-label", "关闭");
     const row = document.createElement("div");
     row.className = "row";
-    row.append(this.editor, this.elapsed, this.closer, this.send);
+    row.append(this.editor, this.elapsed, this.mic, this.closer, this.send);
     this.el.append(this.head, row);
     root.append(this.el);
-    this.editor.addEventListener("input", () => { this.keepCaret(); this.reconcile(); this.refresh(); });
+    this.editor.addEventListener("input", () => { this.keepCaret(); this.reconcile(); this.refresh(); this.hooks.typed(); });
     for (const type of ["keyup", "pointerup"]) this.editor.addEventListener(type, () => this.keepCaret());
+    this.mic.addEventListener("click", () => this.hooks.dictate());
     this.send.addEventListener("click", () => { if (this.busy) this.hooks.stop(); else this.hooks.submit(); });
     this.closer.addEventListener("click", () => this.hooks.close());
     new ResizeObserver(() => { if (this.visible) this.hooks.resized(); }).observe(this.el);
@@ -446,11 +452,36 @@ export class PointBubble {
     if (gone.length) this.hooks.dropped(gone);
   }
 
+  setDictating(phase: "idle" | "listening" | "transcribing"): void {
+    this.dictatePhase = phase;
+    this.refresh();
+  }
+
+  insertText(text: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    const range = this.caret && this.editor.contains(this.caret.startContainer) ? this.caret : this.endRange();
+    range.deleteContents();
+    const node = document.createTextNode(clean);
+    range.insertNode(node);
+    const after = document.createRange();
+    after.setStartAfter(node);
+    after.collapse(true);
+    this.caret = after;
+    this.refresh();
+    this.focus();
+  }
+
   private refresh(): void {
     const { written } = this.read();
     if (written) delete this.editor.dataset.hint;
     else this.editor.dataset.hint = this.hint;
-    this.send.disabled = !this.busy && !written;
+    this.mic.classList.toggle("listening", this.dictatePhase === "listening");
+    this.mic.disabled = this.busy || this.dictatePhase === "transcribing";
+    this.mic.replaceChildren(icon(this.dictatePhase === "listening" ? Square : Mic));
+    this.mic.title = this.dictatePhase === "listening" ? "说完再点一下" : this.dictatePhase === "transcribing" ? "正在转文字…" : "说话输入";
+    this.mic.setAttribute("aria-label", this.mic.title);
+    this.send.disabled = !this.busy && (!written || this.dictatePhase !== "idle");
     this.send.replaceChildren(icon(this.busy ? Square : ArrowUp));
     this.send.title = this.busy ? "停止" : "发送";
     this.send.setAttribute("aria-label", this.send.title);

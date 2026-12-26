@@ -225,6 +225,21 @@ export function createTutorGuide<Inst>(host: TutorGuideHost<Inst>): TutorGuideCo
     const meta = host.frameOfMark(g.mark);
     const labelEl = g.mark.querySelector<HTMLElement>(".mark-label");
 
+    if (labelEl) {
+      const handoffBtn = document.createElement("button");
+      handoffBtn.type = "button";
+      handoffBtn.className = "guide-handoff";
+      handoffBtn.textContent = "你帮我做";
+      handoffBtn.addEventListener("click", (ev) => {
+        if (!ev.isTrusted || guide !== g) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        postGuide(g, { kind: "handoff" });
+        endGuide(g, false);
+      });
+      labelEl.append(handoffBtn);
+    }
+
     if (meta && labelEl) {
       host.guideCanvas()?.renderGuideOverlay({
         markEl: g.mark,
