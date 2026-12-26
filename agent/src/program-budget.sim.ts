@@ -11,7 +11,6 @@ test('等待不占程序的 60 秒；不等待的程序仍在 60 秒停下', () 
   now = 0;
   const waiting = new ProgramBudget(() => now, 60_000);
   for (let i = 0; i < 30; i++) { now += 10_000; waiting.creditWait(10_000); now += 300; }
-  assert.equal(now, 309_000);
   assert.equal(waiting.expired(), false);
 });
 

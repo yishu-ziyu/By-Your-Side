@@ -169,15 +169,15 @@ test("draft-revision 在 200 组随机并发序列下满足 SettingsDraft.tla �
     assert.equal(result.ok, true, result.ok ? "" : `seed=${seed} violated ${result.invariant} at step ${result.step}: ${result.action}`);
   }
 
-  let negativeViolations = 0;
+  let violated = false;
 
   for (let seed = 1; seed <= 200; seed++) {
     const result = runDraftModel(seed, false);
 
-    if (!result.ok && result.invariant === "PreserveNewerEditor") negativeViolations++;
+    if (!result.ok && result.invariant === "PreserveNewerEditor") { violated = true; break; }
   }
 
-  assert.ok(negativeViolations > 0, "关闭版本守卫后 PreserveNewerEditor 必须出现反例");
+  assert.ok(violated, "关闭版本守卫后 PreserveNewerEditor 必须出现反例");
 
   const tracker = createRevisionTracker();
   const v0 = tracker.current();

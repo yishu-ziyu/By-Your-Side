@@ -79,9 +79,7 @@ test("首次完整回答取本句第一次不重试的 agent_end；没显示过�
 test("自查后重答的那一遍不等事实核对，只等最后一遍的", () => {
   const say = "历史上的今天";
   const line = (type: string, data: Record<string, unknown> = {}) => JSON.stringify({ type, runId: "r", data });
-  const random = seeded(20261222);
-  for (let trial = 0; trial < 200; trial++) {
-    const redos = Math.floor(random() * 4);
+  for (const redos of [0, 1, 2, 3]) {
     const lines = [line("run_start", { text: say }), line("agent_start")];
     for (let i = 0; i < redos; i++) {
       lines.push(line("agent_end", { willRetry: false }), line("goal_check_span", { phase: "start" }), line("goal_check", { status: "continue", attempt: i + 1 }), line("goal_check_span", { phase: "end" }), line("agent_start"));

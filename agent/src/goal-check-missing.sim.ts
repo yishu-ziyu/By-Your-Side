@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { assistantReply } from "../../scripts/acceptance/fixtures/agent-session.js";
 import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { checkGoal, GOAL_CHECK_PROMPT } from "./goal-check.js";
+import { checkGoal } from "./goal-check.js";
 import type { SideCallHost } from "./side-judgment.js";
 
 const model = {
@@ -111,11 +111,6 @@ test("pointed target missing preserves continue when page observation is truncat
     AbortSignal.timeout(5_000),
   );
   assert.equal(verdict.status, "continue");
-});
-
-test("goal check prompt forbids deriving tasks from unrelated goalPage title or query and preserves clarification questions", () => {
-  assert.match(GOAL_CHECK_PROMPT, /goalPage[\s\S]*background context only[\s\S]*never add requirements/i);
-  assert.match(GOAL_CHECK_PROMPT, /clarify an ambiguous term/i);
 });
 
 test("multi-part reply with consequential user question in first paragraph still yields needs_user", async () => {

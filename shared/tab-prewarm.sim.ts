@@ -50,7 +50,6 @@ describe("TabSkeletonCache", () => {
     let calls = 0;
     const cache = new TabSkeletonCache(async (tabId) => {
       calls += 1;
-      await new Promise((resolve) => setTimeout(resolve, 10));
       return { url: `https://example.com/${tabId}`, title: "T", text: "Content", totalChars: 7 };
     });
 

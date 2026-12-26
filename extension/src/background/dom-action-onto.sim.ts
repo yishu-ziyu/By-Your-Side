@@ -283,8 +283,8 @@ test("V-3: toolCallId-scoped action target attribution isolates concurrent calls
   }
 });
 
-test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefault and unprevented submit lock/navigate it", async () => {
-  const waitTick = () => new Promise((resolve) => globalThis.setTimeout(resolve, 15));
+test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefault and unprevented submit lock/navigate it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
 
   env.setDocId("doc-submit-1");
   env.setProbe({ token: "tok-prevented", name: "Title", kind: "text", sensitive: false, state: { value: "old" } });
@@ -309,7 +309,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
   }, false);
   env.doc.dispatch("submit", preventedEvent);
 
-  await waitTick();
+  t.mock.timers.tick(0);
   for (const msg of env.sentMessages) env.deliverRuntimeMessage(msg, 7);
   assert.equal(env.sentMessages.length, 0, "validation-rejected submit must not emit FILL_UNDO_SUBMIT");
   assert.equal(fillUndoMod.fillUndoView("conv-submit")?.state, "ready");
@@ -324,7 +324,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
     defaultPrevented: false,
   };
   env.doc.dispatch("submit", allowedPost);
-  await waitTick();
+  t.mock.timers.tick(0);
   assert.equal(env.sentMessages.length, 1);
   assert.equal(env.sentMessages[0]?.type, FILL_UNDO_SUBMIT);
   assert.equal(env.sentMessages[0]?.navigated, undefined);
@@ -340,7 +340,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
   };
   env.doc.dispatch("submit", unloadPost);
   env.fireWindowEvent("pagehide");
-  await waitTick();
+  t.mock.timers.tick(0);
   assert.equal(env.sentMessages.length, 1, "pagehide must flush submit once without double-sending on timer");
   assert.deepEqual(env.sentMessages[0], { type: FILL_UNDO_SUBMIT, tokens: ["tok-unload"] });
 
@@ -353,7 +353,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
   };
   env.doc.dispatch("submit", beforeUnloadPost);
   env.fireWindowEvent("beforeunload");
-  await waitTick();
+  t.mock.timers.tick(0);
   assert.equal(env.sentMessages.length, 1);
   assert.deepEqual(env.sentMessages[0], { type: FILL_UNDO_SUBMIT, tokens: ["tok-bu"] });
 
@@ -365,7 +365,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
     defaultPrevented: false,
   };
   env.doc.dispatch("submit", allowedGet);
-  await waitTick();
+  t.mock.timers.tick(0);
   assert.equal(env.sentMessages.length, 1);
   assert.deepEqual(env.sentMessages[0], { type: FILL_UNDO_SUBMIT, tokens: ["tok-get"], navigated: true });
 
@@ -380,7 +380,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
     if (ev === spaGet) (ev as { defaultPrevented: boolean }).defaultPrevented = true;
   }, false);
   env.doc.dispatch("submit", spaGet);
-  await waitTick();
+  t.mock.timers.tick(0);
   assert.equal(env.sentMessages.length, 1);
   assert.deepEqual(env.sentMessages[0], { type: FILL_UNDO_SUBMIT, tokens: ["tok-get-spa"] });
 
@@ -397,7 +397,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
     if (ev === invalidGet) (ev as { defaultPrevented: boolean }).defaultPrevented = true;
   }, false);
   env.doc.dispatch("submit", invalidGet);
-  await waitTick();
+  t.mock.timers.tick(0);
   assert.equal(env.sentMessages.length, 0);
 
   env.sentMessages.length = 0;
@@ -412,7 +412,7 @@ test("VI-3: validation-prevented submit keeps fill-undo alive; SPA preventDefaul
   }, false);
   env.doc.dispatch("submit", preventedPostNav);
   env.fireWindowEvent("pagehide");
-  await waitTick();
+  t.mock.timers.tick(0);
   assert.equal(env.sentMessages.length, 1);
   assert.deepEqual(env.sentMessages[0], { type: FILL_UNDO_SUBMIT, tokens: ["tok-prev-nav"] });
 });

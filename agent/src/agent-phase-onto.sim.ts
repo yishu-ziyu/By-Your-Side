@@ -165,8 +165,7 @@ test("III-3: structured unsavedFieldsAlerted avoids JSON.stringify and ignores a
     result: { content: [{ type: "text", text: "ok" }], details: { effect: { alerts: [`field ${UNSAVED_FIELDS_ALERT}`] } } },
   });
   const alerted = (session.answerCheck as { unsavedSeen?: Set<string> }).unsavedSeen;
-  assert.ok(alerted instanceof Set);
-  assert.equal(alerted!.has("run-unsaved"), true);
+  assert.equal(alerted?.has("run-unsaved"), true);
 });
 
 test("III-4: observation SHA-256 digest tracking hydrates once on cold restore and resets on replaceHistory", async () => {
@@ -189,8 +188,7 @@ test("III-4: observation SHA-256 digest tracking hydrates once on cold restore a
   assert.ok(first && first.includes("Hello body"));
 
   const digests = session.deliveredObservationDigests as Set<string> | undefined;
-  assert.ok(digests instanceof Set);
-  assert.equal(digests!.has(createHash("sha256").update(first!).digest("hex")), true);
+  assert.equal(digests?.has(createHash("sha256").update(first!).digest("hex")), true);
 
   const second = await readUserPageForPrompt.call(session, context, "task");
   assert.ok(second && second.includes("is unchanged since your earlier observation"));

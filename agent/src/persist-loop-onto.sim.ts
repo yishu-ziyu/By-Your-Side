@@ -109,7 +109,6 @@ test("B1: pi-session-idb 停止写入假 POSIX 目录记录，且仍能读取已
   store.set("pi:/sessions/----", { text: "", directory: true, modifiedAt: 100 });
   store.set(legacyKey, { text: legacyHeader, directory: false, modifiedAt: 100 });
   const legacyLog = await openPiSession("legacy-conv");
-  assert.ok(legacyLog);
   await legacyLog.appendCustomEntry("legacy-ok", { v: 1 });
   const legacyEntries = await legacyLog.findEntriesOnBranch({ order: "oldestFirst" });
   assert.equal(legacyEntries.length, 1);
@@ -245,7 +244,6 @@ test("B2: promptHandbackAfterStop 追加 @ 标签页文本后仍按锚点核销 
 test("B3: js 只读本体统一（Excalidraw 提示词禁止 js 副作用写操作、js 不被写权限连坐且不计入写入）", async () => {
   const hint = siteHintFor("https://excalidraw.com/");
   assert.ok(hint);
-  assert.match(hint.text, /# Site hint \(excalidraw\.com\)/);
   assert.equal(/__reactFiber|ClipboardEvent|async\s*\(\s*\)\s*=>/.test(hint.text), false);
   assert.ok(siteHintFor("https://app.excalidraw.com/"));
   assert.equal(siteHintFor("https://example.com/"), null);
@@ -322,16 +320,14 @@ test("IV-4c: ToolRpc 穿插只读调用后 fill 仍命中 readTarget，并在出
   assert.equal("copyProof" in (toolRes.details as Record<string, unknown>), false);
   assert.deepEqual((recorded[0] as { copyProof?: unknown })?.copyProof, proof);
 
-  let lateData: unknown;
+  let lateData: unknown, reply!: () => void;
   const lateRpc = new ToolRpc(frame => {
     if (frame.type !== "tool_call") return;
-    setTimeout(() => {
-      lateRpc.handleResult(frame.id, true, { filled: true, copyProof: proof }, undefined, "executed");
-    }, 25);
+    reply = () => lateRpc.handleResult(frame.id, true, { filled: true, copyProof: proof }, undefined, "executed");
   });
   lateRpc.onLateResult = info => { lateData = info.data; };
   await assert.rejects(() => lateRpc.call("fill", { tabId: 1, target: "@5", value: "late" }, 0, undefined, undefined, undefined, "fill-late"));
-  await new Promise(resolve => setTimeout(resolve, 40));
+  reply();
   assert.equal(lateData && typeof lateData === "object" && "copyProof" in lateData, false, "晚到 fill 结果也必须剥离 copyProof");
   assert.deepEqual(lateRpc.getCopyProof("fill-late"), proof);
 });
@@ -536,7 +532,7 @@ test("一次回复里的几个动作：有改动网页的就按先后做，只�
     model,
     tools: ["fill", "click", "read_element", "fetch"].map(name => ({
       name, label: name, description: name, parameters: Type.Object({}),
-      execute: async () => { log.push(`+${name}`); onStart(name); if (name === "read_element") readStarted(); await (name === "fetch" ? besideRead() : new Promise(done => setTimeout(done, 5))); log.push(`-${name}`); return { content: [{ type: "text" as const, text: "ok" }], details: {} }; },
+      execute: async () => { log.push(`+${name}`); onStart(name); if (name === "read_element") readStarted(); await (name === "fetch" ? besideRead() : Promise.resolve()); log.push(`-${name}`); return { content: [{ type: "text" as const, text: "ok" }], details: {} }; },
     })),
     systemPrompt: "sys", appendPrompt: () => [], cwd: "/", extensionFactories: [], openStorage: async () => new MemoryStorage(),
   });

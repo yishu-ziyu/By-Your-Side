@@ -33,10 +33,14 @@ test("flomo 里有没发出的草稿：不动它，也不发送，告诉用户",
   assert.equal(result.status, "draft_present");
 });
 
-test("flomo 编辑框是空的，或留着的正是这条：照常存", async () => {
+test("flomo 编辑框是空的，或留着的正是这条：照常存", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const left of ["\n", "今天的要点"]) {
     const site = flomo(left);
-    assert.equal((await site.add("今天的要点")).status, "observed");
+    const result = site.add("今天的要点");
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(500);
+    assert.equal((await result).status, "observed");
     assert.deepEqual(site.memos.map(memo => memo.text), ["今天的要点"]);
   }
 });

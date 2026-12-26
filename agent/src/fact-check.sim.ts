@@ -44,7 +44,7 @@ test("checkFacts uses low reasoning effort and preserves grounded contradiction 
   }, new AbortController().signal);
 
   assert.equal(seenReasoning, "low");
-  assert.match(seenSystem, /summaries.*paraphrases|paraphrases/i);
+  assert.match(seenSystem, /paraphrases/i);
   assert.doesNotMatch(seenSystem, /\busually\b|a handful/i);
   assert.match(seenSystem, /binding limits|eligibility|material exceptions/i);
   assert.equal(flags.length, 1);

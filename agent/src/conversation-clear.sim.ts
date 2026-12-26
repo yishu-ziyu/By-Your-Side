@@ -48,6 +48,8 @@ test("clearAll drains and invalidates in-flight conversation_create", async () =
   let savedSummaries: ConversationSummary[] = [];
   let cleared = 0;
 
+  let creating!: () => void;
+  const secondStarted = new Promise<void>(resolve => { creating = resolve; });
   let releaseSecond!: () => void;
   const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
   let createCalls = 0;
@@ -62,7 +64,7 @@ test("clearAll drains and invalidates in-flight conversation_create", async () =
   const manager = new ConversationManager(
     async (id) => {
       createCalls += 1;
-      if (id !== "default") await secondGate;
+      if (id !== "default") { creating(); await secondGate; }
       return fakeRuntime(id, disposed, importedReadings) as never;
     },
     (msg) => emitted.push(msg),
@@ -82,9 +84,8 @@ test("clearAll drains and invalidates in-flight conversation_create", async () =
     },
   });
 
-  await new Promise((done) => setTimeout(done, 10));
+  await secondStarted;
   const clearPromise = manager.handleMessage({ type: "conversations_clear", requestId: "req-clear" });
-  await new Promise((done) => setTimeout(done, 10));
   releaseSecond();
 
   await Promise.all([createPromise, clearPromise]);

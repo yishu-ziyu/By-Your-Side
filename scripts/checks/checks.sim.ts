@@ -403,7 +403,10 @@ describe("check-repo-hygiene: paths, sim seeds, background Request cloning, mani
 
 describe("run-sim: targeted file and flag forwarding", () => {
   it("uses default workspace globs when no file targets are given and isolates targeted files with flags", () => {
-    assert.deepEqual(buildSimNodeArgs([]), ["--import", "tsx", "--test", "--test-force-exit", ...DEFAULT_SIM_GLOBS]);
+    const full = buildSimNodeArgs([]);
+    assert.deepEqual(full.slice(-DEFAULT_SIM_GLOBS.length), DEFAULT_SIM_GLOBS);
+    assert.ok(full.includes("--test-force-exit"));
+    assert.ok(full.some(flag => flag.endsWith("/good-tests.mjs")));
     assert.deepEqual(
       buildSimNodeArgs(["extension/src/settings/feedback.sim.ts"]),
       ["--import", "tsx", "--test", "--test-force-exit", "extension/src/settings/feedback.sim.ts"],

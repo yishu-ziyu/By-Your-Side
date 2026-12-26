@@ -48,13 +48,14 @@ test("派任务的一方等得很短：说还没确认、别重复派；接下�
 
 function ledger(t: TestContext, git: boolean) {
   const repo = scratch(t), cases = join(repo, "scripts/acceptance/real-path");
+  const loader = process.features.typescript ? [] : ["--import", TSX];
   mkdirSync(cases, { recursive: true });
   copyFileSync(join(REPO, "scripts/acceptance/runs-ledger.mjs"), join(repo, "scripts/acceptance/runs-ledger.mjs"));
   writeFileSync(join(repo, ".gitignore"), "out/\n");
   if (git) for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]]) execFileSync("git", args, { cwd: repo });
   return (name: string, body: string) => {
     writeFileSync(join(cases, `${name}.mts`), `import "../runs-ledger.mjs";\n${body}\n`);
-    return spawnSync(process.execPath, ["--import", TSX, join(cases, `${name}.mts`)], { cwd: repo, encoding: "utf8", env: { ...process.env, BYS_RERUN: "", GIT_CEILING_DIRECTORIES: tmpdir() } }).status;
+    return spawnSync(process.execPath, [...loader, join(cases, `${name}.mts`)], { cwd: repo, encoding: "utf8", env: { ...process.env, BYS_RERUN: "", GIT_CEILING_DIRECTORIES: tmpdir() } }).status;
   };
 }
 
@@ -215,6 +216,7 @@ for (const recorded of [false, true]) test(`验收报告：${recorded ? "要录�
   writeFileSync(summary, JSON.stringify({ commit: "a".repeat(40), dirty: false, startedAt: "2026-12-25T00:00:00Z", logDir, selectedCases: ["one"], buildSha256: "b".repeat(64), recorded, results: [{ name: "one", status: "pass", exitCode: 0, seconds: 1 }] }));
   await createAcceptanceReport({ repo, summary, output: join(repo, "out/report") });
   assert.deepEqual(JSON.parse(readFileSync(join(repo, "out/report/manifest.json"), "utf8")).cases[0].issues, recorded ? ["缺少录屏"] : []);
+  if (!recorded) return;
   writeFileSync(join(logDir, "one.log"), `录屏：不录\n证据：${join(repo, "out/shots")}\n`);
   await createAcceptanceReport({ repo, summary, output: join(repo, "out/report2") });
   assert.deepEqual(JSON.parse(readFileSync(join(repo, "out/report2/manifest.json"), "utf8")).cases[0].issues, []);

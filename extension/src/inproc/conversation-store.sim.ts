@@ -40,7 +40,7 @@ test("一次没存上，不耽误后面的保存；读不出来时不拿空列�
     transaction() {
       if (broken) throw new Error("磁盘满了");
       const tx: { oncomplete?: () => void; abort(): void; objectStore(): unknown } = { abort() {}, objectStore: () => ({ get: (key: string) => later(data.get(key)), put: (value: unknown, key: string) => later(data.set(key, value)) }) };
-      setTimeout(() => tx.oncomplete?.(), 1);
+      setImmediate(() => tx.oncomplete?.());
 
       return tx;
     },
@@ -62,7 +62,7 @@ test("一次没存上，不耽误后面的保存；读不出来时不拿空列�
   const unread = await openConversationStore(message => logged.push(message));
   broken = false;
   unread.save([]);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(data.get("index"), "原来的列表");
   assert.match(logged.join(), /读取失败：磁盘满了/);
 });
