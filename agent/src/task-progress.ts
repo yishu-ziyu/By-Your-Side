@@ -9,7 +9,7 @@ import { TaskResultBook } from "./task-results.js";
 import { sanitizeTrace } from "../../shared/trace-sanitize.js";
 import { randomUUID } from "node:crypto";
 import { isWriteTool } from '../../shared/effect-policy.js';
-import {classifyToolEffect} from '../../shared/effect-policy.js';
+import {fetchWrites} from '../../shared/effect-policy.js';
 import {isResultMetaTool, MAX_TASK_RESULTS} from '../../shared/task-results.js';
 import {decideTaskNextStep} from '../../shared/task-next-step.js';
 import {toolAction} from '../../shared/user-facing.js';
@@ -484,8 +484,8 @@ return;}
       }
 
       const browserControl=e.name==='tabs'&&['open','switch','close'].includes(tabAction??'');
-      const write=isWriteTool(e.name)||(e.name==='fetch'&&classifyToolEffect(e.name,e.params).class==='write')||browserControl;
-      const durableEffect=resultToolHasWriteEffect(e.name)||(browserControl&&tabAction!=='switch')||(e.name==='fetch'&&classifyToolEffect(e.name,e.params).class==='write');
+      const write=isWriteTool(e.name)||(e.name==='fetch'&&fetchWrites(e.params))||browserControl;
+      const durableEffect=resultToolHasWriteEffect(e.name)||(browserControl&&tabAction!=='switch')||(e.name==='fetch'&&fetchWrites(e.params));
 
       if(!this.cancelled&&this.tools.size>=100&&(durableEffect||e.name==='fetch'))this.executionAuditComplete=false;
 

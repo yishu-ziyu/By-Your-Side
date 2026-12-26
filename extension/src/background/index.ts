@@ -46,7 +46,7 @@ import { createPttVoice } from "./ptt-voice.js";
 import { LEAD_SESSION_ID, isLeadSession, normalizeSessionId, validConversationId } from "../../../shared/protocol.js";
 import type { TaskActionRequest } from "../../../shared/task-actions.js";
 import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.js";
-import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback, uplinkLostWhileHeld } from "../../../shared/control.js";
+import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
 import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
@@ -1823,19 +1823,15 @@ function handleConnState(state: ConnState, detail?: string): void {
     lastHelloOk = null;
     lastModelInfo = null;
 
-    const lost = lostPending.abortGate
-      ? uplinkLostWhileHeld(gate.control)
-      : { abortGate: false, hideBanner: false, lastStatus: lostPending.lastStatus };
-
-    if (lost.abortGate) {
+    if (lostPending.abortGate) {
       statusBySession.clear();
       activityBySession.clear();
-      lastStatus = lost.lastStatus;
+      lastStatus = lostPending.lastStatus;
       gate.abort();
       persistControl();
       void memberTabIds().then(ids => hideControlBannersForOwner(conversationId, ids));
     } else {
-      lastStatus = lost.lastStatus;
+      lastStatus = lostPending.lastStatus;
 
       if (gate.isUser() || gate.isDraining) statusBySession.set(LEAD_SESSION_ID, lastStatus);
       persistControl();

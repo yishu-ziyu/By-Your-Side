@@ -1,6 +1,6 @@
 import { taskId } from "./task-actions.js";
 import { isWriteTool } from './effect-policy.js';
-import {classifyToolEffect} from './effect-policy.js';
+import {fetchWrites} from './effect-policy.js';
 
 export const TASK_RESULT_STATES = ["unregistered", "pending", "satisfied", "blocked", "unknown"] as const;
 
@@ -49,8 +49,8 @@ const NO_REPEAT_HARM_WRITES: ReadonlySet<string> = new Set([
   'arm_event', 'wait_event', 'disarm_event', 'accept_dialog', 'dismiss_dialog',
 ]);
 
-function commitsHarm(name:string, params?:Parameters<typeof classifyToolEffect>[1]):boolean {
-  if (name === 'fetch') return classifyToolEffect(name, params).class === 'write';
+function commitsHarm(name:string, params?:Record<string, unknown>):boolean {
+  if (name === 'fetch') return fetchWrites(params);
 
   return name === 'accept_dialog' || isWriteTool(name) && !NO_REPEAT_HARM_WRITES.has(name);
 }
