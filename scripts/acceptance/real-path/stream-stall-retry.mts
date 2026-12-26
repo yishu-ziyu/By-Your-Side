@@ -57,7 +57,7 @@ try {
   const waitedMs = Date.now() - sentAt;
   await until(async () => await rp.evaluate(panel, `[...document.querySelectorAll(".msg.assistant")].every(m => m.getAnimations({ subtree: true }).every(a => a.playState !== "running"))`) || undefined, 5_000, "回答淡入完成后留图");
   await rp.screenshot(panel, join(out, "answer.png"));
-  check("a 断流后 60 秒内出现完整回答", answered && waitedMs < 60_000, { answered, waitedMs, stalled });
+  check("a 断流后 60 秒内出现完整回答", stalled && answered && waitedMs < 60_000, { answered, waitedMs, stalled });
   const text = await rp.evaluate(panel, `[...document.querySelectorAll(".msg.assistant")].map(m => m.textContent).join("\\n")`) as string;
   check("b 回答只出现一遍，断流前的半句不留在回答里", text.split(ANSWER).length === 2 && !text.includes(HALF), { text: text.slice(0, 300) });
 } catch (error) { check("流程完成", false, String(error)); } finally {
