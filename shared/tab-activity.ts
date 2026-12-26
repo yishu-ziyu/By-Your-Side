@@ -86,6 +86,7 @@ export type PageActivityInput =
   | { kind: "input"; wallTime: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean }
   | { kind: "submit_intent"; via: "enter" | "click" | "form"; wallTime: number; x?: number; y?: number; buttonLabel?: string; writeId?: string; fieldSlot?: string; fieldLabel?: string; sensitive?: boolean; hadContent?: boolean }
   | { kind: "field_state"; wallTime: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean; detached?: boolean; afterSubmit?: boolean }
+  | { kind: "compose"; active: boolean; wallTime: number }
   | { kind: "spa_nav"; wallTime: number; navType: "push" | "replace" | "traverse" | "reload"; url: string };
 
 export interface UserDiversionState {
@@ -577,6 +578,10 @@ export class TabActivityEngine {
     return { documentId: tab.documentId, baseRouteKey: tab.baseRouteKey, fullRouteKey: tab.fullRouteKey, userRouteEpoch: tab.userRouteEpoch };
   }
 
+  getActiveConversationsForTab(tabId: number): string[] {
+    return this.activeConversationsForTab(tabId);
+  }
+
   getTabRevision(tabId: number): number {
     return this.tabs.get(tabId)?.tabRevision ?? 0;
   }
@@ -813,7 +818,7 @@ export class TabActivityEngine {
       return now - user > USER_GESTURE_CAUSAL_WINDOW_MS || [...tab.leases.values()].some(lease => (lease.kind === "keyboard" || lease.kind === "pointer") && lease.startedAt > user);
     }
 
-    return input.kind !== "field_state" && input.kind !== "spa_nav" && matchesKeyboardLease(tab.leases.values(), now);
+    return input.kind !== "field_state" && input.kind !== "spa_nav" && input.kind !== "compose" && matchesKeyboardLease(tab.leases.values(), now);
   }
 
   // WHY: sites empty or rebuild a field on their own after a submit or a reload; only a gesture on the page after the write shows that the user did it.
@@ -865,6 +870,12 @@ export class TabActivityEngine {
       }
 
       return { attributed: "authorized", promotedDiversion: false, highPriority: [] };
+    }
+
+    if (input.kind === "compose") {
+      tab.lastRealUserGestureAt = Math.max(tab.lastRealUserGestureAt, now, gestureTime);
+
+      return { attributed: "user", promotedDiversion: false, highPriority: [] };
     }
 
     if (input.kind === "pointerdown" || input.kind === "click" || input.kind === "keydown" || input.kind === "submit_intent") {

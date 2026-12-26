@@ -27,3 +27,16 @@ export function isEdgeTask(value: unknown): value is EdgeTask {
 export const EDGE_TASK_STEER = 'EDGE_TASK_STEER';
 
 export const EDGE_TASK_ABORT = 'EDGE_TASK_ABORT';
+
+export const SOFT_YIELD_SHOW = 'SOFT_YIELD_SHOW';
+
+export const SOFT_YIELD_RESUME = 'SOFT_YIELD_RESUME';
+
+export type SoftYieldView = { active: true; composing: boolean } | null;
+
+export function isSoftYieldView(value: unknown): value is SoftYieldView {
+  if (value === null) return true;
+  const v = value as { active?: unknown; composing?: unknown } | undefined;
+
+  return typeof v === 'object' && v.active === true && typeof v.composing === 'boolean';
+}

@@ -250,7 +250,10 @@ export function installUserActivity(): UserActivityHandle | null {
     if (!editable) return;
     const snap = fieldSnapshot(editable);
 
-    if (!snap.writeId && !snap.fieldSlot) return;
+    if (!snap.writeId && !snap.fieldSlot) {
+      emit({ kind: "input", wallTime: wallTimeOf(event) });
+      return;
+    }
     emit({
       kind: "input",
       wallTime: wallTimeOf(event),
@@ -273,6 +276,16 @@ export function installUserActivity(): UserActivityHandle | null {
     scheduleTrackedRecheck(tracked, true);
   };
 
+  const onCompositionStart = (event: CompositionEvent) => {
+    if (!event.isTrusted || inOwnOverlay(event)) return;
+    emit({ kind: "compose", active: true, wallTime: wallTimeOf(event) });
+  };
+
+  const onCompositionEnd = (event: CompositionEvent) => {
+    if (!event.isTrusted || inOwnOverlay(event)) return;
+    emit({ kind: "compose", active: false, wallTime: wallTimeOf(event) });
+  };
+
   const onPopState = () => {
     emit({ kind: "spa_nav", wallTime: Date.now(), navType: "traverse", url: location.href.slice(0, 2048) });
   };
@@ -284,6 +297,8 @@ export function installUserActivity(): UserActivityHandle | null {
   document.addEventListener("keydown", onKeyDown, opts);
   document.addEventListener("input", onInputOrChange, opts);
   document.addEventListener("change", onInputOrChange, opts);
+  document.addEventListener("compositionstart", onCompositionStart, opts);
+  document.addEventListener("compositionend", onCompositionEnd, opts);
   document.addEventListener("submit", onSubmit, opts);
   window.addEventListener("popstate", onPopState, { signal: controller.signal });
 

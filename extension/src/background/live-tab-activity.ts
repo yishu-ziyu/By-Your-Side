@@ -5,6 +5,7 @@ import {
   digestFieldValue,
   type DispatchLeaseKind,
   type LiveTabActivityPayload,
+  type PageActivityInput,
   type PageRouteIdentity,
   type UserDiversionState,
 } from "../../../shared/tab-activity.js";
@@ -15,6 +16,7 @@ import { forgetPage, forgetPageLater } from "./page-changes.js";
 import { parseExecutionKey } from "./tab-bindings.js";
 
 type HighPrioritySink = (conversationId: string, payload: LiveTabActivityPayload) => void;
+type UserTouchSink = (info: { tabId: number; event: PageActivityInput; activeConversations: string[] }) => void;
 
 const engine = new TabActivityEngine();
 
@@ -26,7 +28,7 @@ function invalidateTabCaches(tabId: number, clearPageChangesNow: boolean): void 
   else forgetPageLater(tabId);
 }
 
-export function installLiveTabActivity(onHighPriority: HighPrioritySink): void {
+export function installLiveTabActivity(onHighPriority: HighPrioritySink, onUserTouch?: UserTouchSink): void {
   const notifyHighPriority = (items: ReadonlyArray<{ conversationId: string; payload: LiveTabActivityPayload }>) => {
     for (const item of items) try { onHighPriority(item.conversationId, item.payload); } catch {  }
   };
@@ -38,6 +40,10 @@ export function installLiveTabActivity(onHighPriority: HighPrioritySink): void {
     const result = engine.ingestPageEvent(sender.tab.id, message.event);
 
     if (result.promotedDiversion) invalidateTabCaches(sender.tab.id, true);
+    if (result.attributed === "user" && onUserTouch) {
+      const activeConversations = engine.getActiveConversationsForTab(sender.tab.id);
+      if (activeConversations.length) try { onUserTouch({ tabId: sender.tab.id, event: message.event, activeConversations }); } catch {  }
+    }
     notifyHighPriority(result.highPriority);
   });
 

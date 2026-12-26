@@ -12,6 +12,7 @@ export interface EdgeTabView {
   b: string;
   lead?: boolean;
   tight?: boolean;
+  allowCard?: boolean;
   end?: EdgeTabEnd;
   hint?: string;
 }
@@ -310,7 +311,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   let tick: ReturnType<typeof setInterval> | undefined;
   let sending = false;
 
-  const canCard = () => isOpen() && Boolean(task) && view !== null && !["hand", "away", "idle"].includes(view.tone);
+  const canCard = () => isOpen() && Boolean(task) && view !== null && (Boolean(view.allowCard) || !["hand", "away", "idle"].includes(view.tone));
 
   function ago(ms: number): string {
     const s = Math.max(0, Math.round(ms / 1000));

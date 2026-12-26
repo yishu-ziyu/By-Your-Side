@@ -57,6 +57,8 @@ export function isPageActivityInput(value: unknown): value is PageActivityInput 
 
   if (e.kind === "field_state") return isFieldBase(e) && isOptStr(e.digest, 64) && isOptBool(e.isEmpty) && isOptBool(e.detached) && isOptBool(e.afterSubmit);
 
+  if (e.kind === "compose") return typeof e.active === "boolean";
+
   if (e.kind === "spa_nav") return typeof e.navType === "string" && VALID_NAV_TYPE.has(e.navType) && typeof e.url === "string" && e.url.length <= 2048;
 
   return false;

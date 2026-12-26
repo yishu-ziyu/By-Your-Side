@@ -1,0 +1,262 @@
+import type { PageActivityInput } from "./tab-activity.js";
+
+export const SOFT_YIELD_IDLE_MS = 2500;
+
+export type SoftYieldResumeReason = "auto_idle" | "manual_resume" | "steer" | "cancelled" | "tab_closed";
+
+export interface SoftYieldSnapshot {
+  tabId: number;
+  active: boolean;
+  composing: boolean;
+  resumeAt: number | null;
+}
+
+export interface SoftYieldWaitResult {
+  waited: boolean;
+  reason: SoftYieldResumeReason;
+  userTouched: boolean;
+}
+
+interface TimerHandle {
+  clear(): void;
+}
+
+interface SoftYieldDeps {
+  clock?: () => number;
+  idleMs?: number;
+  schedule?: (fn: () => void, ms: number) => TimerHandle;
+  onTabState?: (snapshot: SoftYieldSnapshot) => void;
+}
+
+interface Waiter {
+  resolve: (result: SoftYieldWaitResult) => void;
+  cleanup?: () => void;
+}
+
+interface YieldEntry {
+  conversationId: string;
+  tabId: number;
+  active: boolean;
+  composing: boolean;
+  touchedSeq: number;
+  resumeAt: number | null;
+  timer: TimerHandle | null;
+  waiters: Set<Waiter>;
+}
+
+const IGNORED_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Escape", "Dead", "Process"]);
+
+function defaultSchedule(fn: () => void, ms: number): TimerHandle {
+  const id = setTimeout(fn, ms);
+
+  return { clear: () => clearTimeout(id) };
+}
+
+function keyOf(conversationId: string, tabId: number): string {
+  return `${conversationId}\0${tabId}`;
+}
+
+export function isSoftYieldTriggerEvent(event: PageActivityInput): boolean {
+  if (event.kind === "pointerdown" || event.kind === "click" || event.kind === "input" || event.kind === "submit_intent" || event.kind === "compose") {
+    return true;
+  }
+
+  if (event.kind === "keydown") {
+    return !IGNORED_KEYS.has(event.key);
+  }
+
+  return false;
+}
+
+export class SoftYieldController {
+  private readonly clock: () => number;
+  private readonly idleMs: number;
+  private readonly schedule: (fn: () => void, ms: number) => TimerHandle;
+  private readonly onTabState?: (snapshot: SoftYieldSnapshot) => void;
+  private readonly entries = new Map<string, YieldEntry>();
+  private readonly tabSnapshots = new Map<number, { active: boolean; composing: boolean; resumeAt: number | null }>();
+
+  constructor(deps: SoftYieldDeps = {}) {
+    this.clock = deps.clock ?? (() => Date.now());
+    this.idleMs = Math.max(200, deps.idleMs ?? SOFT_YIELD_IDLE_MS);
+    this.schedule = deps.schedule ?? defaultSchedule;
+    this.onTabState = deps.onTabState;
+  }
+
+  private emitTab(tabId: number): void {
+    let active = false;
+    let composing = false;
+    let resumeAt: number | null = null;
+
+    for (const entry of this.entries.values()) {
+      if (entry.tabId !== tabId || !entry.active) continue;
+      active = true;
+      if (entry.composing) composing = true;
+      if (entry.resumeAt !== null) resumeAt = resumeAt === null ? entry.resumeAt : Math.max(resumeAt, entry.resumeAt);
+    }
+
+    if (composing) resumeAt = null;
+    const prev = this.tabSnapshots.get(tabId);
+    const same = prev ? prev.active === active && prev.composing === composing && prev.resumeAt === resumeAt : !active;
+
+    if (same) return;
+    if (active) this.tabSnapshots.set(tabId, { active, composing, resumeAt });
+    else this.tabSnapshots.delete(tabId);
+    this.onTabState?.({ tabId, active, composing, resumeAt });
+  }
+
+  private armTimer(entry: YieldEntry): void {
+    entry.timer?.clear();
+    entry.timer = null;
+
+    if (!entry.active || entry.composing) {
+      entry.resumeAt = null;
+
+      return;
+    }
+
+    entry.resumeAt = this.clock() + this.idleMs;
+    entry.timer = this.schedule(() => {
+      if (this.entries.get(keyOf(entry.conversationId, entry.tabId)) !== entry || !entry.active || entry.composing) return;
+      this.finishEntry(entry, "auto_idle");
+    }, this.idleMs);
+  }
+
+  private finishEntry(entry: YieldEntry, reason: SoftYieldResumeReason): void {
+    const k = keyOf(entry.conversationId, entry.tabId);
+    const wasActive = entry.active;
+    entry.active = false;
+    entry.composing = false;
+    entry.resumeAt = null;
+    entry.timer?.clear();
+    entry.timer = null;
+    this.entries.delete(k);
+
+    const waiters = [...entry.waiters];
+    entry.waiters.clear();
+
+    for (const waiter of waiters) {
+      waiter.cleanup?.();
+      waiter.resolve({ waited: true, reason, userTouched: entry.touchedSeq > 0 });
+    }
+
+    if (wasActive) this.emitTab(entry.tabId);
+  }
+
+  onUserActivity(
+    tabId: number,
+    event: PageActivityInput,
+    activeConversationIds: readonly string[],
+    isUserHeld: (conversationId: string) => boolean,
+  ): boolean {
+    if (!isSoftYieldTriggerEvent(event) || activeConversationIds.length === 0) return false;
+
+    let changed = false;
+
+    for (const conversationId of activeConversationIds) {
+      if (isUserHeld(conversationId)) continue;
+      const k = keyOf(conversationId, tabId);
+      let entry = this.entries.get(k);
+
+      if (event.kind === "compose") {
+        if (!entry) {
+          if (!event.active) continue;
+          entry = { conversationId, tabId, active: true, composing: true, touchedSeq: 1, resumeAt: null, timer: null, waiters: new Set() };
+          this.entries.set(k, entry);
+        } else {
+          entry.active = true;
+          entry.composing = event.active;
+          entry.touchedSeq += 1;
+        }
+        this.armTimer(entry);
+        changed = true;
+        continue;
+      }
+
+      if (!entry) {
+        entry = { conversationId, tabId, active: true, composing: false, touchedSeq: 1, resumeAt: null, timer: null, waiters: new Set() };
+        this.entries.set(k, entry);
+      } else {
+        entry.active = true;
+        entry.touchedSeq += 1;
+      }
+
+      this.armTimer(entry);
+      changed = true;
+    }
+
+    if (changed) this.emitTab(tabId);
+
+    return changed;
+  }
+
+  isYielding(conversationId: string, tabId: number): boolean {
+    return this.entries.get(keyOf(conversationId, tabId))?.active === true;
+  }
+
+  tabSnapshot(tabId: number): SoftYieldSnapshot {
+    const current = this.tabSnapshots.get(tabId);
+
+    return current ? { tabId, ...current } : { tabId, active: false, composing: false, resumeAt: null };
+  }
+
+  waitUntilResumed(conversationId: string, tabId: number, signal?: AbortSignal): Promise<SoftYieldWaitResult> {
+    const entry = this.entries.get(keyOf(conversationId, tabId));
+
+    if (!entry?.active) {
+      return Promise.resolve({ waited: false, reason: "auto_idle", userTouched: false });
+    }
+
+    if (signal?.aborted) {
+      return Promise.resolve({ waited: true, reason: "cancelled", userTouched: entry.touchedSeq > 0 });
+    }
+
+    return new Promise<SoftYieldWaitResult>((resolve) => {
+      const waiter: Waiter = { resolve };
+
+      if (signal) {
+        const onAbort = () => {
+          entry.waiters.delete(waiter);
+          resolve({ waited: true, reason: "cancelled", userTouched: entry.touchedSeq > 0 });
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+
+      entry.waiters.add(waiter);
+    });
+  }
+
+  resumeConversation(conversationId: string, reason: Exclude<SoftYieldResumeReason, "auto_idle" | "tab_closed">, tabId?: number): boolean {
+    let resumed = false;
+
+    for (const entry of [...this.entries.values()]) {
+      if (entry.conversationId !== conversationId) continue;
+      if (tabId !== undefined && entry.tabId !== tabId) continue;
+      this.finishEntry(entry, reason);
+      resumed = true;
+    }
+
+    return resumed;
+  }
+
+  resumeTab(tabId: number, reason: Exclude<SoftYieldResumeReason, "auto_idle">): boolean {
+    let resumed = false;
+
+    for (const entry of [...this.entries.values()]) {
+      if (entry.tabId !== tabId) continue;
+      this.finishEntry(entry, reason);
+      resumed = true;
+    }
+
+    return resumed;
+  }
+
+  clearTab(tabId: number): void {
+    this.resumeTab(tabId, "tab_closed");
+  }
+
+  clearConversation(conversationId: string): void {
+    this.resumeConversation(conversationId, "cancelled");
+  }
+}
