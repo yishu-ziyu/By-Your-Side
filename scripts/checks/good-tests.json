@@ -1,0 +1,217 @@
+{
+  "replayed": {
+    "agent/src/context-fit.sim.ts": {
+      "同轮内的 [GOAL CHECK] 续做片段不会把首轮观察和截图当作旧轮裁掉": "a8be8803"
+    },
+    "agent/src/continue-policy.sim.ts": {
+      "逐项读到的单个新值算新进展，反复读到同一个值才算原地打转": "38ad0ecf"
+    },
+    "agent/src/conversation-clear.sim.ts": {
+      "streaming text deltas do not trigger redundant task result persistence in ConversationManager pump": "b355ecaa",
+      "clearAll aborts active reading requests so cleared threads stop streaming": "b355ecaa"
+    },
+    "agent/src/demonstrated-skills.sim.ts": {
+      "SENSITIVE_FIELD_NAME 覆盖全部审计敏感字段且不误拦常见搜索项": "e4fa2395",
+      "learnDemonstration 与 retarget 在宿主侧拦截破坏性/付款按钮及敏感输入框，不依赖模型拒绝": "e4fa2395",
+      "withSkillTab 在等待用户确认期间暂停 45 秒超时，确认后顺利读出结果": "e4fa2395",
+      "ConversationManager retarget 拦截同路径破坏性按钮，不依赖模型返回 blocked": "e4fa2395",
+      "withSkillTab 按实际非等待时间累计 45 秒超时：暂停期间不计，恢复后超 45 秒仍中止": "e4fa2395"
+    },
+    "agent/src/goal-check-missing.sim.ts": {
+      "evidence 外层带成对引号时仍保留 complete_task，并透传 needsWrite": "a8be8803"
+    },
+    "agent/src/length-recovery.sim.ts": {
+      "stopReason=length with truncated tool call triggers one bounded in-run continuation instead of silent completion": "5b2d4fcd",
+      "second consecutive stopReason=length stops cleanly and surfaces explicit truncation notice instead of looping": "5b2d4fcd"
+    },
+    "agent/src/page-point-slow.sim.ts": {
+      "model that starts answering at 11s succeeds instead of timing out at 10s": "5cf5400d"
+    },
+    "agent/src/prose-citations.sim.ts": {
+      "inline prose <cite> is captured by AnswerSources, checked by citationEvidence, and stripped cleanly in copy/speech": "8639963d",
+      "patchCitations repairs a mispointed inline prose <cite> without altering surrounding prose": "8639963d"
+    },
+    "agent/src/text-followup-queue.sim.ts": {
+      "ConversationManager: 点停止后、助手还没真正停稳时发的下一句，停稳后照常回答": "a81e8c18"
+    },
+    "extension/src/background/connector.sim.ts": {
+      "connector 将活跃任务绑定持久化到 chrome.storage.session 并在重启后恢复关联": "99463eae"
+    },
+    "extension/src/background/exec/fill-typing.sim.ts": {
+      "段落修正后正文完整：正常返回，不误报中断": "00e2d675",
+      "段落修正后读不到输入框：拦下，并说是读不到，不说成正文丢了": "00e2d675"
+    },
+    "extension/src/background/exec/snapshot.sim.ts": {
+      "axSnapshot 仅将实际登记进 recordAxSnapshot 的 ref 写入定位名表": "35344a4c"
+    },
+    "extension/src/background/isolated-read-context.sim.ts": {
+      "isolatedReadContext 按 (tabId, frameId) 复用并响应各类失效事件": "99463eae",
+      "cursorContext 缓存已验证命中上下文且支持仅注入 domops 的 domContext": "99463eae",
+      "先 isolatedReadContext 启用 Runtime.enable 后再调 domContext 与 cursorContext 仍可命中": "35344a4c"
+    },
+    "extension/src/background/send-confirm-page.sim.ts": {
+      "收件人不取折叠侧栏里看不见的标题，回到网页标题": "00e2d675",
+      "网页标题不含对话对象时，仍取主内容区看得见的标题，并去掉只给读屏的字": "00e2d675",
+      "输入框自己就在侧栏里时，侧栏的标题就是对话对象": "00e2d675",
+      "先切前台、等版面变完，再量位置": "00e2d675",
+      "目标比滚动区和窗口大：橙框只框看得见的部分": "00e2d675",
+      "等确认时版面变了：橙框跟着走；目标没了就收起；结束后不留监听": "00e2d675"
+    },
+    "extension/src/background/send-confirm.sim.ts": {
+      "无标签页 confirmUnverifiedNetwork 走纯侧栏审批且可放行": "99463eae",
+      "受限页 executeScript 注入失败时降级为纯侧栏审批而不拒发": "99463eae",
+      "不同任务的无页确认互不阻塞，同一任务的无页确认互斥": "99463eae"
+    },
+    "extension/src/background/state-control-onto.sim.ts": {
+      "state.ts: atomic workingTabs+tabResources write, TabAccessDeniedError, and multi-window visibility": "ffb524bc",
+      "protocol.ts & relay.ts: structured objects without JSON roundtrip, prototype guards, and frozen memory upgrades": "ffb524bc"
+    },
+    "extension/src/content/selection-event.sim.ts": {
+      "选中的时段换算成正确的钟点": "c8b5a54a",
+      "晚上12点是当天结束，落在第二天零点": "c8b5a54a",
+      "只有真正的月份名才算日期": "c8b5a54a"
+    },
+    "extension/src/content/snapshot.sim.ts": {
+      "视口快照穿过 display:contents 外层，看得到正文、输入框和发送按钮": "00e2d675",
+      "外层很深时，定位路径不能吃光篇幅，排在最后的输入框仍看得到": "00e2d675",
+      "直接写在 display:contents 里的文字也看得到": "00e2d675",
+      "display:contents 自己没有版面：不发编号；隐藏的仍整棵剪掉": "00e2d675",
+      "display:contents 上写的 overflow 不生效，不能拿它的零尺寸去裁子元素": "00e2d675"
+    },
+    "extension/src/inproc/model-catalog.sim.ts": {
+      "customCatalogListing and readCustomCatalog parse and preserve provider maxTokens fields": "5b2d4fcd",
+      "createModelRuntime lifts hardcoded 16K cap for OpenDesign, reasoning custom/stepfun, and catalog maxTokens": "5b2d4fcd"
+    },
+    "extension/src/inproc/realtime-voice-model.sim.ts": {
+      "a saved preview choice, or none, means the released model; other choices stay as they were": "d90d1fcd",
+      "a voice call with a saved preview choice asks for the released model and accepts its session": "d90d1fcd",
+      "holding the key to talk asks for the released model on the same channel": "d90d1fcd",
+      "live dictation asks for the released model, signs that exact address and turns speech into text": "d90d1fcd"
+    },
+    "extension/src/shared/aim.sim.ts": {
+      "平滑滚动的长页在瞄准时已能命中远处的按钮（选择器，瞄准时）": "a3ff3b53",
+      "按钮在视口内却被平滑滚动框裁掉，取坐标时已在框内且外页不居中（选择器，瞄准时）": "a3ff3b53",
+      "平滑滚动的长页在瞄准时已能命中远处的按钮（编号，瞄准时）": "a3ff3b53",
+      "按钮在视口内却被平滑滚动框裁掉，取坐标时已在框内且外页不居中（编号，瞄准时）": "a3ff3b53"
+    },
+    "extension/src/shared/markdown.sim.ts": {
+      "模型卡壳重复输出引用或列表符号时，文字仍然显示出来": "c8b5a54a"
+    },
+    "extension/src/shared/table-chart.sim.ts": {
+      "图表按单位换算，不把毫秒、分钟、毫米当成百万": "c8b5a54a"
+    },
+    "extension/src/sidepanel/live-result-ownership.sim.ts": {
+      "已放弃的旧结果，不会因下一次无关回答而算作已播放": "9fd8f7b7",
+      "已放弃的旧结果，不会认领下一次无关回答的声音": "9fd8f7b7",
+      "已放弃的旧进度，不会认领下一次无关回答的声音": "9fd8f7b7",
+      "放弃旧结果之后送来的新结果，只确认新结果": "9fd8f7b7",
+      "用户先开口，未开始的旧播报不归到新一轮，即便两次事件在同一毫秒": "9fd8f7b7",
+      "插话后才送来的新结果仍可正常确认": "9fd8f7b7"
+    },
+    "scripts/antigravity.sim.ts": {
+      "streamThrough preserves progress past 15s without hedging and still fails on real stall": "055dffbc"
+    },
+    "scripts/onto-w1-ui-surface.sim.ts": {
+      "B5: hideTabIdText preserves bare business numbers colliding with openTabIds while stripping tab-context IDs": "e793b5ce",
+      "parseTableRows handles embedded newlines and tabs without splitting cells across rows or columns": "e793b5ce",
+      "receiptCopy prefers structured queued status and taskState over legacy Chinese wording": "e793b5ce",
+      "toolEndForUi prefers structured pageTitle over regex scraping resultText": "e793b5ce",
+      "answer-cards uses explicit fresh-mount tokens, stable slot keys, and structured submitted form state": "e793b5ce"
+    },
+    "scripts/onto-w3-ui-provenance.sim.ts": {
+      "VII-3: renderAnswerHtml binds underscore {=total_2026_net} with pure ASCII nonce capability tokens and strips raw data-gc-ref": "1a45547b",
+      "II-1: lastUserBubbleFor and confirmSentText bind by requestId before text fallback": "f453d541"
+    },
+    "scripts/pi-session-idb.sim.ts": {
+      "openPiSession appends lines incrementally without rewriting full session history on each turn": "b355ecaa",
+      "BrowserAgentSession.persistTaskResults deduplicates identical in-flight checkpoint writes": "b355ecaa"
+    },
+    "shared/answer-cards.sim.ts": {
+      "很小的结果不显示成 0，也不出现负零": "c8b5a54a",
+      "公式里只认自己提供的函数": "c8b5a54a"
+    },
+    "shared/fetch.sim.ts": {
+      "拒绝末尾带点、IPv6 映射、链路本地、共享内网与内网回指域名": "3b2f3f76"
+    },
+    "shared/saved-tools.sim.ts": {
+      "SavedTool distinguishes article page tools from video caption tools and preserves legacy records": "e793b5ce"
+    }
+  },
+  "documented": {
+    "agent/src/citation-patch.sim.ts": {
+      "只有个别出处不对时，标出要换的那几条": "2b8cc4cb",
+      "自查知道用户当地今天是哪天": "2b8cc4cb"
+    },
+    "extension/src/background/exec/page-call.sim.ts": {
+      "callDomOp 使用结构化信封在单次往返中返回正常值或抛出异常": "99463eae"
+    },
+    "extension/src/background/isolated-read-context.sim.ts": {
+      "withIsolatedReadContext 遇到 Cannot find context 时淘汰重建并重试一次": "99463eae"
+    },
+    "extension/src/background/located-names.sim.ts": {
+      "recordLocatedNodes 直接索引超过 40 字的结构化控件名而不截断": "99463eae"
+    },
+    "extension/src/background/state-control-onto.sim.ts": {
+      "control.ts: shouldAcknowledgePauseEcho converges remote pause echo safely": "ffb524bc"
+    },
+    "extension/src/background/voice-grid-resize.sim.ts": {
+      "视口空白缩小但网格没动时仍是原目标；裁掉目标则不选": "9fd8f7b7"
+    },
+    "extension/src/inproc/model-catalog.sim.ts": {
+      "customCatalogListing parses supports_reasoning, supported_parameters and architecture.input_modalities": "2cb993d2",
+      "resolveOpenDesignListings attaches verified effort levels and heals legacy stale cache": "2cb993d2",
+      "Step 5 keeps what the retired preview could do: images, the same three levels and the same starting level": "d90d1fcd",
+      "main, fast, backup, a saved conversation and the speed test never request the retired Step 5 id": "d90d1fcd",
+      "a refreshed list cannot bring the retired Step 5 id back, and still adds new models": "d90d1fcd",
+      "saved Step 5 preview choices read as step-5, show as unverified, and stay as stored": "d90d1fcd",
+      "the thinking level chosen for Step 5 preview carries over without replacing a newer choice": "d90d1fcd"
+    },
+    "extension/src/shared/dictation-minimax.sim.ts": {
+      "only the connection that was tested can be switched on": "d90d1fcd",
+      "a change of connection already under way is waited for before switching on": "d90d1fcd"
+    },
+    "extension/src/sidepanel/live-first-response.sim.ts": {
+      "GPT-Live 不把通道就绪当作已经收到麦克风声音": "9fd8f7b7",
+      "GPT-Live 收到无流标记的音轨时仍接入播放器": "9fd8f7b7"
+    },
+    "scripts/onto-w1-ui-surface.sim.ts": {
+      "mountApp blocks historical <app> auto-read after h:<seq> upgrades to d:<deliveryId>": "a7837471"
+    },
+    "shared/connector.sim.ts": {
+      "先回确认话再给结果：答案取结果，不取确认话": "48c7449d",
+      "停在付款前后回到空闲：仍是等用户，并且结束跟踪": "48c7449d"
+    }
+  },
+  "browser": {
+    "chat-history-delete": [
+      "1a19cca1"
+    ],
+    "edge-tab-card": [
+      "2753e504"
+    ],
+    "error-recovery": [
+      "8a10ef5d"
+    ],
+    "memory-cross-site": [
+      "3a409c46"
+    ],
+    "page-point": [
+      "6e6483d4"
+    ],
+    "page-stop-drain": [
+      "8041a1e8"
+    ],
+    "reading-card-gloss": [
+      "6b66cfd0"
+    ],
+    "send-gate-layout": [
+      "00e2d675"
+    ],
+    "translate-paragraphs": [
+      "a81e8c18",
+      "4f2f6965",
+      "6e6483d4",
+      "e6c0a486"
+    ]
+  }
+}

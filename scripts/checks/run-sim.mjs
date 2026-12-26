@@ -40,6 +40,10 @@ export function buildSimNodeArgs(argv = []) {
     }
     targets.push(arg);
   }
+  if (argv.length === 0) {
+    flags.push(`--test-reporter=${process.stdout.isTTY ? "spec" : "tap"}`, "--test-reporter-destination=stdout",
+      `--test-reporter=${new URL("./good-tests.mjs", import.meta.url).href}`, "--test-reporter-destination=stdout");
+  }
   return [
     "--import",
     "tsx",
