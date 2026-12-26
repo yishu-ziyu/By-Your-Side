@@ -74,6 +74,7 @@ function buildRow(params: {
   onHover: (index: number) => void;
   onStartRename: () => void;
   pencil: Node;
+  asMenu: boolean;
 }): HTMLElement {
   const { summary, status, selected, line, matchedLine, time, flash, index, onSelect, onHover, onStartRename, pencil } = params;
   const item = document.createElement("div");
@@ -85,8 +86,13 @@ function buildRow(params: {
   button.type = "button";
   button.id = `conv-opt-${index}`;
   button.className = "conversation-menu-row";
-  button.setAttribute("role", "menuitemradio");
-  button.setAttribute("aria-checked", String(selected));
+  if (params.asMenu) {
+    button.setAttribute("role", "menuitemradio");
+    button.setAttribute("aria-checked", String(selected));
+  } else if (selected) {
+    button.setAttribute("aria-current", "true");
+  }
+  button.setAttribute("aria-keyshortcuts", "F2");
   button.dataset.conversationId = summary.id;
 
   const title = document.createElement("span");
@@ -105,7 +111,8 @@ function buildRow(params: {
   // WHY: 铅笔不能塞进整行的按钮里，所以整行外套一层放它；键盘用户走 F2，这里不进 Tab 顺序
   rename.tabIndex = -1;
   rename.title = "重命名会话";
-  rename.setAttribute("aria-label", "重命名会话");
+  if (params.asMenu) rename.setAttribute("role", "menuitem");
+  rename.setAttribute("aria-label", "重命名会话 · " + (summary.title || "新会话"));
   rename.append(pencil.cloneNode(true));
   rename.addEventListener("click", (e) => { e.stopPropagation(); onStartRename(); });
 
@@ -114,7 +121,8 @@ function buildRow(params: {
   side.textContent = status?.label ?? time;
   if (status) side.dataset.status = status.kind;
 
-  item.append(button, rename, side);
+  button.append(side);
+  item.append(button, rename);
 
   if (matchedLine) {
     const found = document.createElement("span");
@@ -135,11 +143,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
   let rowsSig = "";
   let activeIndex = -1;
   let lastInput: ConversationMenuRenderInput | null = null;
-  let editing: { id: string; inSwitcher: boolean } | null = null;
-  let draft = "";
-  let listFrozen = false;
-  // WHY: rowsSig 和 listFrozen 任意一个留着，下次 render 都会跳过重建，所以要一起清
-  const invalidateList = () => { rowsSig = ""; listFrozen = false; };
+  let editing: { id: string; inSwitcher: boolean; original: string; input: HTMLInputElement } | null = null;
+  const invalidateList = () => { rowsSig = ""; };
   // WHY: 每行一个铅笔，图标只建一次，其余克隆，列表重绘时省掉重复建 SVG
   const pencilIcon = icon(Pencil);
   const outcomeWas = new Map<string, string>();
@@ -171,13 +176,20 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
 
   const listEl = document.createElement("div");
   listEl.className = "conversation-menu-list";
-  listEl.setAttribute("role", "menu");
+  listEl.id = "conversation-menu-list";
+  filterEl.setAttribute("aria-controls", listEl.id);
   listEl.setAttribute("aria-label", "会话列表");
 
   menu.replaceChildren(searchBar, listEl);
 
   const getRows = () => Array.from(listEl.querySelectorAll<HTMLButtonElement>("button.conversation-menu-row"));
-  const renameInput = () => listEl.querySelector<HTMLInputElement>(".conversation-rename-input");
+  // WHY: 按住另一行时先失焦会触发重绘，松开鼠标后 click 就找不到原来的行了。让选中或改名动作自己收尾。
+  listEl.addEventListener("mousedown", (event) => {
+    if (editing && event.button === 0 && event.target instanceof Element &&
+        event.target.closest(".conversation-menu-item")?.querySelector(".conversation-menu-row")) {
+      event.preventDefault();
+    }
+  });
 
   const makeRenameInput = () => {
     const input = document.createElement("input");
@@ -186,12 +198,15 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     input.maxLength = CONVERSATION_TITLE_MAX;
     input.spellcheck = false;
     input.setAttribute("aria-label", "会话名称");
-    input.addEventListener("input", () => { draft = input.value; });
-    input.addEventListener("blur", () => finishRename(true, false));
+    input.autocomplete = "off";
+    input.addEventListener("blur", () => {
+      if (editing?.input === input) finishRename(true, false);
+    });
     input.addEventListener("keydown", (e) => {
-      if (e.isComposing) return;
-      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); finishRename(true, true); }
-      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finishRename(false, true); }
+      e.stopPropagation();
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") { e.preventDefault(); finishRename(true, true); }
+      else if (e.key === "Escape") { e.preventDefault(); finishRename(false, true); }
     });
     return input;
   };
@@ -201,11 +216,14 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
   switcher.after(titleInput);
 
   const beginRename = (id: string, inSwitcher: boolean) => {
-    draft = lastInput?.conversations.find((c) => c.id === id)?.title ?? "";
-    editing = { id, inSwitcher };
+    if (editing) finishRename(true, false);
+    const original = lastInput?.conversations.find(c => c.id === id)?.title ?? "";
+    const input = inSwitcher ? titleInput : makeRenameInput();
+    input.value = original;
+    editing = { id, inSwitcher, original, input };
     invalidateList();
     rerender();
-    (inSwitcher ? titleInput : renameInput())?.select();
+    input.select();
   };
 
   const renameCurrent = () => {
@@ -215,17 +233,16 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     beginRename(current.id, true);
   };
 
-  // WHY: 失焦来自一次点击，马上重绘会把刚点到的那一行换掉，那次点击就没了，所以等点击走完再重绘
   const finishRename = (keep: boolean, refocus: boolean) => {
     if (!editing) return;
-    const id = editing.id;
-    const title = draft.trim();
+    const { id, original, input } = editing;
+    const title = input.value.trim();
     const current = lastInput?.conversations.find((c) => c.id === id)?.title;
 
     editing = null;
     invalidateList();
-    draft = "";
-    if (keep && title && title !== current) onRename(id, title);
+    // WHY: 另一窗口可能已经改了名。没有编辑过的输入框失焦时不能写回旧标题。
+    if (keep && current !== undefined && title && title !== original.trim() && title !== current) onRename(id, title);
     setTimeout(() => {
       if (editing) return;
       rerender();
@@ -233,15 +250,15 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
         if (refocus) switcher.focus();
         return;
       }
-      activeIndex = getRows().findIndex((row) => row.dataset.conversationId === id);
-      syncActiveRow(true);
-      filterEl.focus({ preventScroll: true });
+      if (refocus) {
+        activeIndex = getRows().findIndex((row) => row.dataset.conversationId === id);
+        syncActiveRow(true);
+        filterEl.focus({ preventScroll: true });
+      }
     }, 0);
   };
 
-  const renameRow = () => {
-    const input = makeRenameInput();
-    input.value = draft;
+  const renameRow = (input: HTMLInputElement) => {
     const item = document.createElement("div");
     item.className = "conversation-menu-item";
     item.append(input);
@@ -303,7 +320,6 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     if (editing?.inSwitcher) {
       switcher.hidden = true;
       titleInput.hidden = false;
-      if (titleInput.value !== draft) titleInput.value = draft;
       return;
     }
     switcher.hidden = false;
@@ -335,6 +351,10 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
 
   const render = (input: ConversationMenuRenderInput) => {
     lastInput = input;
+    if (editing && !input.conversations.some(c => c.id === editing?.id)) {
+      editing = null;
+      invalidateList();
+    }
     const now = Date.now();
     const entries = input.conversations.map((summary) => {
       const outcome = conversationOutcome(summary, {
@@ -348,6 +368,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     entries.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : b.summary.updatedAt - a.summary.updatedAt));
     updateSwitcher(input, entries.map((e) => e.summary));
 
+    // WHY: 输入法选词时复用原输入框，后台进度或另一窗口的更新不应打断输入。
+    if (editing && !editing.inSwitcher && listEl.contains(editing.input)) return;
     const query = filterText.trim().toLowerCase();
     const shown = entries.filter(({ summary, outcome }) => {
       if (!query) return true;
@@ -359,6 +381,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     if (filterEl.value !== filterText) filterEl.value = filterText;
     syncClearButton();
 
+    const asMenu = shown.length > 0 && (!editing || editing.inSwitcher);
+    listEl.setAttribute("role", asMenu ? "menu" : "group");
     const nodes: HTMLElement[] = [];
     const sig: string[] = [query];
     let lastGroup = "";
@@ -375,7 +399,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       }
 
       if (summary.id === editing?.id && !editing.inSwitcher) {
-        nodes.push(renameRow());
+        nodes.push(renameRow(editing.input));
+        sig.push("editing:" + summary.id);
         return;
       }
 
@@ -401,6 +426,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
         },
         onStartRename: () => beginRename(summary.id, false),
         pencil: pencilIcon,
+        asMenu,
         onHover: (hoveredIndex) => {
           if (activeIndex === hoveredIndex) return;
           activeIndex = hoveredIndex;
@@ -430,11 +456,9 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     }
 
     const signature = sig.join("\u0002");
-    // WHY: 列表里正在改名时重绘会重建输入框，中文输入法正在打的拼音会丢，所以等改完再重绘
-    if (signature !== rowsSig && !listFrozen) {
+    if (signature !== rowsSig) {
       rowsSig = signature;
       listEl.replaceChildren(...nodes);
-      listFrozen = editing !== null && !editing.inSwitcher;
       activeIndex = query && shown.length > 0 ? 0 : -1;
       syncActiveRow(false);
     }
@@ -448,7 +472,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
   clearBtn.addEventListener("click", clearFilter);
 
   const handleMenuKeydown = (e: KeyboardEvent) => {
-    if (menu.hidden) return;
+    if (menu.hidden || editing || e.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       const rows = getRows();
       if (!rows.length) return;
@@ -474,9 +498,9 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
         close(true);
       }
     }
-    if (e.key === "F2" && !editing) {
+    if (e.key === "F2") {
       const rows = getRows();
-      const target = activeIndex >= 0 && activeIndex < rows.length ? rows[activeIndex] : undefined;
+      const target = rows.find(row => row === document.activeElement) ?? rows[activeIndex];
       const id = target?.dataset.conversationId;
       if (!id) return;
       e.preventDefault();
@@ -515,7 +539,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !menu.hidden) {
+    if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && !menu.hidden) {
       e.preventDefault();
       close(true);
     }
@@ -529,7 +553,6 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       invalidateList();
       activeIndex = -1;
       editing = null;
-      draft = "";
     },
     renameCurrent,
   };

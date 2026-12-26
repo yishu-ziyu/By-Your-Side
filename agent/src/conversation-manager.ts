@@ -186,15 +186,15 @@ export class ConversationManager {
   }
 
   renameConversation(id: string, title: string): void {
-    const entry = this.entries.get(id);
+    const summary = this.entries.get(id)?.summary ?? this.unopened.get(id);
     const clean = title.trim().slice(0, CONVERSATION_TITLE_MAX);
 
-    if (!entry || !clean || clean === entry.summary.title) return;
-    entry.summary.title = clean;
-    entry.summary.isUntitled = false;
-    entry.summary.renamed = true; // WHY: nameTask 会用模型起的任务名改标题，靠这个标记跳过用户改过的
+    if (!summary || !clean || clean === summary.title) return;
+    summary.title = clean;
+    summary.isUntitled = false;
+    summary.renamed = true;
     this.saveCatalog();
-    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
+    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
   }
 
   private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
@@ -2231,6 +2231,9 @@ return receipt;
         this.disposeStaleRuntime(runtime);
         throw new Error("CONVERSATION_CLEARED");
       }
+      // WHY: 恢复历史消息时用户仍可在列表改名，不能让刚打开的旧副本覆盖新标题。
+      const latest = this.unopened.get(id);
+      if (latest?.renamed) Object.assign(summary, { title: latest.title, isUntitled: false, renamed: true });
       this.entries.set(id, entry);
       this.unopened.delete(id);
       if (savedTask) this.controlVersions.set(id,Math.max(this.controlVersions.get(id) ?? 0,savedTask.controlVersion));

@@ -1849,7 +1849,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 
 #conversation-menu .conversation-menu-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(4.5em, auto);
+  grid-template-columns: minmax(0, 1fr) 24px minmax(4.5em, auto);
   align-items: center;
   column-gap: 12px;
   min-height: 34px;
@@ -1857,9 +1857,15 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   border-radius: var(--r-sm);
   cursor: pointer;
 }
-#conversation-menu .conversation-menu-item:has(.conversation-menu-row[aria-checked="true"]) { background: var(--content-subtle); }
+#conversation-menu .conversation-menu-item:has(.conversation-menu-row:is([aria-checked="true"],[aria-current="true"])) { background: var(--content-subtle); }
 #conversation-menu .conversation-menu-item:has(.conversation-menu-row[data-active="true"]) { background: var(--content-subtle-hover); }
 #conversation-menu .conversation-menu-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: 24px;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -1873,8 +1879,9 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 }
 #conversation-menu .conversation-menu-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #conversation-menu .conversation-menu-title.is-untitled { color: var(--text-secondary); }
-#conversation-menu .conversation-menu-row[aria-checked="true"] .conversation-menu-title { font-weight: 600; }
+#conversation-menu .conversation-menu-row:is([aria-checked="true"],[aria-current="true"]) .conversation-menu-title { font-weight: 600; }
 #conversation-menu .conversation-menu-side {
+  grid-column: 3;
   text-align: right;
   color: var(--text-tertiary);
   font-size: var(--fs-micro);
@@ -1896,6 +1903,9 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 
 #conversation-menu .conversation-menu-rename {
   display: grid;
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 1;
   place-items: center;
   width: 24px;
   height: 24px;
@@ -1908,6 +1918,10 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   cursor: pointer;
   transition: opacity var(--m-quick) var(--e-swift);
 }
+@media (hover: none) {
+  #conversation-menu .conversation-menu-rename { opacity: 1; }
+}
+#conversation-menu .conversation-menu-item:has(.conversation-menu-row[data-active="true"]) .conversation-menu-rename,
 #conversation-menu .conversation-menu-item:hover .conversation-menu-rename,
 #conversation-menu .conversation-menu-item:focus-within .conversation-menu-rename { opacity: 1; }
 #conversation-menu .conversation-menu-rename:hover { background: var(--content-subtle-hover); color: var(--text-primary); }
@@ -1952,7 +1966,8 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 @media (prefers-reduced-motion: reduce) {
   #conversation-menu,
   #conversation-menu .conversation-row-flash { animation: none; }
-  #conversation-switcher .conversation-chevron { transition: none; }
+  #conversation-switcher .conversation-chevron,
+  #conversation-menu .conversation-menu-rename { transition: none; }
 }
 #topbar #conversation-switcher:focus-visible,
 #topbar #conversation-new:focus-visible,
