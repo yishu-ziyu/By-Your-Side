@@ -52,3 +52,37 @@ test("a page is settled when its content stops growing, whatever else keeps movi
   page(() => 60, false);
   assert.ok((await clocked(t, () => waitForQuietDom(1)))! >= 3_000, "a shell with hardly any text while the page still loads");
 });
+
+test("a matching download still in progress at the navigation deadline stays a download, even if the last lookup is slow", async t => {
+  const url = "https://a.example/report";
+  const item = { id: 7, url, state: "in_progress", filename: "/downloads/report.csv" };
+  let created: ((value: typeof item) => void) | undefined;
+  const downloads = {
+    onCreated: {
+      addListener(fn: typeof created) { created = fn; },
+      removeListener(fn: typeof created) { if (created === fn) created = undefined; },
+    },
+    async search({ id }: { id: number }) {
+      assert.equal(id, item.id);
+      await new Promise(resolve => setTimeout(resolve, 180));
+      return [item];
+    },
+  };
+  Object.assign(chrome, { downloads });
+  t.after(() => { Reflect.deleteProperty(chrome, "downloads"); });
+
+  const navigate = (address: string) => clocked(t, () => waitForInteractive(1, 1000, {
+    requestedUrl: address,
+    previousDocumentId: "new",
+    dispatch: async () => { created?.({ ...item, filename: "" }); },
+  }));
+  const pending = await navigate(url);
+  assert.equal(pending?.readiness, "download");
+  assert.equal(pending?.download?.filename, "report.csv");
+  assert.equal(pending?.download?.state, "in_progress");
+  assert.equal(pending?.waitMs, 1000);
+  assert.equal(created, undefined);
+  const unrelated = await navigate("https://a.example/different");
+  assert.equal(unrelated?.readiness, "timeout");
+  assert.equal(unrelated?.download, undefined);
+});
