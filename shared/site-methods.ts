@@ -1,5 +1,4 @@
-import { canIndex } from "./site-collections.js";
-import { sitePage } from "./site-views.js";
+import { canUsePageIndex, sitePage } from "./site-views.js";
 
 export type SiteName = "youtube" | "bilibili" | "x" | "flomo" | "github" | "xiaohongshu";
 
@@ -88,11 +87,15 @@ export function siteMethodHint(value: string): string | null {
   const methods = siteMethodsFor(value);
   if (!methods.length) return null;
   const input = methods[0]!.inputs[0]?.split(" ")[0];
-  if (canIndex(value)) {
+  if (canUsePageIndex(value)) {
     const primary = methods[0]!.id;
+    const page = sitePage(value);
+    const guidance = page === "post" ? "Use x.thread only when the supplied posts do not cover the discussion you need. Use x.read-post for more of the post itself."
+      : page === "video" ? "For speech use youtube.captions; titles and chapters are not the transcript. Comments require youtube.comments. If total duration is unknown after the host checked the player and metadata, report it as unavailable. Never substitute a remembered or estimated time."
+      : "For comments choose the discussion method.";
     return [
       "# Page-specific reads via browser_run",
-      'Use supplied index fields directly. For more loaded entries call return await browser.siteMethod({id:"' + primary + '"}). For page prose use the same call with section:"text" and follow nextOffset if needed. For comments choose the discussion method. Read calls accept tabId. Check the source and limits.',
+      'Use supplied index fields directly. For more loaded entries call return await browser.siteMethod({id:"' + primary + '"}). For page prose use the same call with section:"text" and follow nextOffset if needed. ' + guidance + " Read calls accept tabId. Check the source and limits.",
       ...methods.map(m => m.id + " (" + m.inputs.join(", ") + "): " + m.purpose),
     ].join("\n");
   }

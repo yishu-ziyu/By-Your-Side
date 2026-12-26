@@ -1,3 +1,4 @@
+import type { CollectionRead } from "../../../../../shared/site-collections.js";
 import type { Post, PostContent } from "../../../../../shared/site-views.js";
 import type { ShadowErrorEntry, ShadowErrorsProbe } from "../../../../../shared/site-fetchers/dev-errors.js";
 
@@ -431,12 +432,16 @@ export interface XThreadProbe {
     text?: string;
   };
   tweets: Post[];
+  nearby?: PostContent[];
 }
 
-export function probeXThread(): XThreadProbe | null {
+export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
   try {
     const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "svg", "TEMPLATE"]);
-    const MAX_TWEETS = 40;
+    const index = mode === "index";
+    const requested = location.pathname.match(/^\/\w+\/status\/(\d+)/)?.[1];
+    const focal = mode && mode !== "discussion" ? requested : undefined;
+    const MAX_TWEETS = index ? 5 : 40;
     const MAX_TWEET_CHARS = 20_000;
     const MAX_ARTICLE_CHARS = 250_000;
 
@@ -550,16 +555,22 @@ export function probeXThread(): XThreadProbe | null {
 
     const media = (container: Element, excluded: Element | null, statusId?: string) => {
       const photos = new Set<string>(), links = new Set<string>();
+      const images: string[] = [];
       const outside = (n: Element) => !excluded?.contains(n);
       for (const a of container.querySelectorAll<HTMLAnchorElement>('a[href]')) {
         if (!outside(a)) continue;
         const path = a.getAttribute("href") || "";
         const photo = path.match(/^\/(\w+)\/status\/(\d+)\/photo\/(\d+)/);
-        if (photo && photo[2] === statusId && photos.size < 4) photos.add("https://x.com" + photo[0]);
+        if (photo && photo[2] === statusId && photos.size < 4) {
+          photos.add("https://x.com" + photo[0]);
+          const src = a.querySelector<HTMLImageElement>("img")?.src;
+          // SAFETY: Only public media paths with known presentation parameters, never arbitrary signed image URLs.
+          if (src && /^https:\/\/pbs\.twimg\.com\/media\/[\w-]+(?:\.[a-z]+)?(?:\?format=[a-z]+&name=[\w-]+)?$/i.test(src) && src.length < 180 && !images.includes(src)) images.push(src);
+        }
         if (a.closest('[data-testid=tweetText]') && /^https:\/\//.test(path) && path.length <= 400 && links.size < 10) links.add(path);
       }
       const videos = [...container.querySelectorAll('[data-testid=videoPlayer],video:not([data-testid=videoPlayer] video)')].filter(outside).length;
-      return { photos: [...photos], videos, links: [...links], needsExpansion: !!firstOutside(container, '[data-testid=tweet-text-show-more-link]', excluded) };
+      return { photos: [...photos], images, videos, links: [...links], needsExpansion: !!firstOutside(container, '[data-testid=tweet-text-show-more-link]', excluded) };
     };
 
     const permalink = (handle?: string, id?: string) => handle && id && /^@\w+$/.test(handle) ? "https://x.com/" + handle.slice(1) + "/status/" + id : undefined;
@@ -603,7 +614,8 @@ export function probeXThread(): XThreadProbe | null {
     let article: XThreadProbe["article"];
 
     const articleView = scope.querySelector('[data-testid="twitterArticleRichTextView"]');
-    if (articleView && !isNoise(articleView)) {
+    if (index && articleView) return null;
+    if (!mode && articleView && !isNoise(articleView)) {
       const articleRoot = articleView.closest('[data-testid="twitterArticleReadView"]') ?? scope;
       const titleEl = articleRoot.querySelector('[data-testid="twitter-article-title"], h1');
       const titleText = titleEl && !isNoise(titleEl) ? collapseSpaces(titleEl.textContent ?? "").slice(0, 300) : "";
@@ -625,59 +637,92 @@ export function probeXThread(): XThreadProbe | null {
       }
     }
 
-    const tweets: XThreadProbe["tweets"] = [];
-
-    for (const articleEl of scope.querySelectorAll('article[data-testid="tweet"]')) {
-      if (tweets.length >= MAX_TWEETS) break;
-      if (isNoise(articleEl) || articleEl.closest('[data-testid="placementTracking"]') || articleEl.querySelector('[data-testid="promotedIndicator"]')) continue;
-      if (articleEl.parentElement?.closest('article[data-testid="tweet"]')) continue;
-
-      const quoteEl = findQuoteContainer(articleEl);
-      const author = parseAuthor(firstOutside(articleEl, '[data-testid="User-Name"]', quoteEl));
-      const { statusId, timestamp } = extractTimeAndStatus(articleEl, quoteEl);
-      const mainText = readRichText(firstOutside(articleEl, '[data-testid="tweetText"]', quoteEl), MAX_TWEET_CHARS);
-
-      let quoted: PostContent | undefined;
-      if (quoteEl) {
-        const quoteTextEl = quoteEl.matches('[data-testid="tweetText"]')
-          ? quoteEl
-          : quoteEl.querySelector('[data-testid="tweetText"]');
-        const quoteText = readRichText(quoteTextEl, MAX_TWEET_CHARS);
-        if (quoteText || quoteEl.querySelector("time, [data-testid=tweetPhoto], video")) {
-          const quoteAuthor = parseAuthor(quoteEl.querySelector('[data-testid="User-Name"]'));
-          const { timestamp: quoteTime, statusId: quoteId } = extractTimeAndStatus(quoteEl, null);
-          quoted = {
-            ...quoteAuthor,
-            statusId: quoteId, permalink: permalink(quoteAuthor.authorHandle, quoteId),
-            ...media(quoteEl, null, quoteId),
-            ...(quoteTime ? { timestamp: quoteTime } : {}),
-            text: quoteText,
-          };
-        }
+    // WHY: Only use a short group already rendered under a post. A sidebar, ad or quote must never become another reply.
+    function shortContext(root: Element, postId: string): PostContent[] {
+      const nodes = root.querySelectorAll('article[data-testid="tweet"]');
+      if (nodes.length > 7) return [];
+      const rows: PostContent[] = [];
+      let reached = false, chars = 0;
+      for (const node of nodes) {
+        if (isNoise(node) || !node.getClientRects().length || node.parentElement?.closest("article") ||
+            node.closest('[data-testid="placementTracking"]') || node.querySelector('[data-testid="promotedIndicator"]')) continue;
+        const quote = findQuoteContainer(node);
+        const { statusId } = extractTimeAndStatus(node,quote);
+        if (statusId === postId) { reached = true; continue; }
+        if (!reached || !statusId || rows.some(p => p.statusId === statusId)) continue;
+        const author = parseAuthor(firstOutside(node,'[data-testid="User-Name"]',quote));
+        const href = permalink(author.authorHandle,statusId);
+        const text = readRichText(firstOutside(node,'[data-testid="tweetText"]',quote),321);
+        if (!href || !text) continue;
+        chars += text.length + href.length + 48;
+        if (text.length > 320 || chars > 850 || node.querySelector('[data-testid=tweet-text-show-more-link]')) return [];
+        rows.push({...author,statusId,text,permalink:href});
       }
-
-      const assets = media(articleEl, quoteEl, statusId);
-      if (!mainText && !quoted && !assets.photos.length && !assets.videos) continue;
-      const engagement = firstOutside(articleEl, '[role=group][aria-label]', quoteEl)?.getAttribute("aria-label")?.slice(0, 230);
-      const context = firstOutside(articleEl, '[data-testid=socialContext]', quoteEl)?.textContent || "";
-      tweets.push({
-        ...(statusId ? { statusId } : {}),
-        ...author,
-        ...(timestamp ? { timestamp } : {}),
-        text: mainText,
-        ...assets, permalink: permalink(author.authorHandle, statusId),
-        ...(engagement ? { engagement } : {}),
-        ...(/^(?:Pinned|置顶|已置頂)/i.test(context.trim()) ? { pinned: true } : {}), // WHY: hardcode-ok X renders pinned status as a localized label, not a data field.
-        ...(quoted ? { quoted } : {}),
-      });
+      return rows;
     }
 
-    const name = readRichText(scope.querySelector('[data-testid=UserName]'), 160);
+    function readPosts(scope: Element) {
+      const tweets: XThreadProbe["tweets"] = [];
+
+      for (const articleEl of scope.querySelectorAll('article[data-testid="tweet"]')) {
+        if (tweets.length >= MAX_TWEETS) break;
+        if (isNoise(articleEl) || articleEl.closest('[data-testid="placementTracking"]') || articleEl.querySelector('[data-testid="promotedIndicator"]')) continue;
+        if (articleEl.parentElement?.closest('article[data-testid="tweet"]')) continue;
+
+        const quoteEl = findQuoteContainer(articleEl);
+        const { statusId, timestamp } = extractTimeAndStatus(articleEl, quoteEl);
+        if (focal && statusId !== focal) continue;
+        if (index && (!statusId || tweets.some(t => t.statusId === statusId))) continue;
+        const author = parseAuthor(firstOutside(articleEl, '[data-testid="User-Name"]', quoteEl));
+        const mainText = readRichText(firstOutside(articleEl, '[data-testid="tweetText"]', quoteEl), index ? (focal ? 2501 : 241) : MAX_TWEET_CHARS);
+
+        let quoted: PostContent | undefined;
+        if (quoteEl && (!index || focal)) {
+          const quoteTextEl = quoteEl.matches('[data-testid="tweetText"]')
+            ? quoteEl
+            : quoteEl.querySelector('[data-testid="tweetText"]');
+          const quoteText = readRichText(quoteTextEl, index ? 851 : MAX_TWEET_CHARS);
+          if (quoteText || quoteEl.querySelector("time, [data-testid=tweetPhoto], video")) {
+            const quoteAuthor = parseAuthor(quoteEl.querySelector('[data-testid="User-Name"]'));
+            const { timestamp: quoteTime, statusId: quoteId } = extractTimeAndStatus(quoteEl, null);
+            quoted = {
+              ...quoteAuthor,
+              statusId: quoteId, permalink: permalink(quoteAuthor.authorHandle, quoteId),
+              ...media(quoteEl, null, quoteId),
+              ...(quoteTime ? { timestamp: quoteTime } : {}),
+              text: quoteText,
+            };
+          }
+        }
+
+        const assets = media(articleEl, quoteEl, statusId);
+        if (!mainText && !quoted && !assets.photos.length && !assets.videos) continue;
+        const engagement = firstOutside(articleEl, '[role=group][aria-label]', quoteEl)?.getAttribute("aria-label")?.slice(0, 230);
+        const context = firstOutside(articleEl, '[data-testid=socialContext]', quoteEl)?.textContent || "";
+        tweets.push({
+          ...(statusId ? { statusId } : {}),
+          ...author,
+          ...(timestamp ? { timestamp } : {}),
+          text: mainText,
+          ...assets, permalink: permalink(author.authorHandle, statusId),
+          ...(engagement ? { engagement } : {}),
+          ...(/^(?:Pinned|置顶|已置頂)/i.test(context.trim()) ? { pinned: true } : {}), // WHY: hardcode-ok X renders pinned status as a localized label, not a data field.
+          ...(quoted ? { quoted } : {}),
+        });
+        if (focal) break;
+      }
+
+      return tweets;
+    }
+
+    const tweets = readPosts(scope);
+    const name = requested ? "" : readRichText(scope.querySelector('[data-testid=UserName]'), 160);
     if (!article && tweets.length === 0 && !name) return null;
     return {
       url: location.href,
       ...(name ? { profile: { name, bio: readRichText(scope.querySelector('[data-testid=UserDescription]'), 500) } } : {}),
       ...(article ? { article } : {}),
+      ...(index && focal && tweets.length ? {nearby:shortContext(scope, focal)} : {}),
       tweets,
     };
   } catch {

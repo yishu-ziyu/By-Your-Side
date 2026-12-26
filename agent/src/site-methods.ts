@@ -1,6 +1,5 @@
-import { canIndex } from "../../shared/site-collections.js";
 import { parseTimedCaptions } from "../../shared/timed-captions.js";
-import type { SiteView } from "../../shared/site-views.js";
+import { canUsePageIndex, type SiteView } from "../../shared/site-views.js";
 import { SITE_METHODS, siteMethodsFor, siteOfUrl } from "../../shared/site-methods.js";
 import type { ToolName } from "../../shared/protocol.js";
 
@@ -25,7 +24,7 @@ function projectView(method: string, view: SiteView, seenIds: string[]): Fields 
   if (view.kind === "video") {
     const { comments, ...video } = view;
     if (method === "youtube.comments") return comments.length ? { status: "partial", videoId: video.videoId, comments, scope: "Loaded comments only, up to 15, excerpted." } : missing; // WHY: hardcode-ok Keep comment text out of the metadata-only command.
-    return { ...video, status: video.author && video.duration ? "observed" : "partial", scope: "Loaded metadata and description excerpt, up to 100 chapters and 25 external links. Not a transcript." };
+    return { ...video, status: video.author && video.duration ? "observed" : "partial", scope: video.duration ? "Loaded metadata and description excerpt, up to 100 chapters and 25 external links. Not a transcript." : "No verified total duration from this player or its metadata. Report duration unavailable. Chapters and related videos do not establish it." };
   }
   if (view.kind === "videos") {
     const videos = view.videos.filter(v => !seenIds.includes(v.id));
@@ -212,7 +211,7 @@ async function readViewMethod(
   call: (name: ToolName, args: Fields) => Promise<Fields | null>, unchanged: () => Promise<void>,
 ): Promise<Fields> {
   if (!siteMethodsFor(sourceUrl).some(m => m.id === id)) throw new Error("INVALID_ARGUMENT: this method needs a different page on the site");
-  if (params.section === "text" && canIndex(sourceUrl)) {
+  if (params.section === "text" && canUsePageIndex(sourceUrl)) {
     const offset = params.offset ?? 0;
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 240_000) throw new Error("INVALID_ARGUMENT: invalid page text offset");
     const page = await call("page_text", { tabId: base.tabId, max: offset + 9000 });
@@ -231,7 +230,7 @@ async function readViewMethod(
   if (params.section !== undefined || params.offset !== undefined) throw new Error("INVALID_ARGUMENT: section text and its offset are only available on indexed pages");
   const seen = params.seenIds ?? [];
   if (!Array.isArray(seen) || seen.length > 500 || seen.some(v => typeof v !== "string" || !/^[\w-]{1,32}$/.test(v))) throw new Error("INVALID_ARGUMENT: expected up to 500 prior IDs");
-  const discussion = canIndex(sourceUrl) && (id.endsWith(".comments") || id.endsWith(".discussion"));
+  const discussion = canUsePageIndex(sourceUrl) && (id.endsWith(".comments") || id.endsWith(".discussion") || id === "x.thread");
   const data = await call("page_text", { tabId: base.tabId, siteView: discussion ? "discussion" : "read" });
   await unchanged();
   const view = data?.siteView as SiteView | undefined;

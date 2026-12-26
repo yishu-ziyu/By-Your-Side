@@ -1,7 +1,9 @@
+import type { CollectionRead } from "../../../../../shared/site-collections.js";
 import type { SiteView, VideoItem } from "../../../../../shared/site-views.js";
 
 // WHY: Executed in Chrome's isolated world. Keep all runtime helpers self-contained.
-export function probeYouTube(): SiteView | null {
+export function probeYouTube(mode: CollectionRead = "read"): SiteView | null {
+  const index = mode === "index";
   const url = location.href;
   const clean = (value: string | null | undefined, limit = 220) => (value || "").trim().replace(/\s+/g, " ").slice(0, limit);
   const text = (root: Element, selector: string, limit?: number) => clean(root.querySelector(selector)?.textContent, limit);
@@ -20,7 +22,7 @@ export function probeYouTube(): SiteView | null {
     const videos: VideoItem[] = [];
     const seen = new Set<string>();
     for (const el of document.querySelectorAll("ytd-video-renderer, ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer")) {
-      if (videos.length >= 30) break;
+      if (videos.length >= (index ? 13 : 30)) break;
       if (!el.getClientRects().length || el.closest("ytd-ad-slot-renderer, ytd-promoted-video-renderer, ytd-reel-shelf-renderer") || el.querySelector("ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer")) continue;
       const a = el.querySelector<HTMLAnchorElement>("a#video-title, a#video-title-link, a.yt-lockup-metadata-view-model__title");
       const id = a && watchId(a);
@@ -29,7 +31,7 @@ export function probeYouTube(): SiteView | null {
       const duration = [...el.querySelectorAll("#overlays badge-shape, ytd-thumbnail-overlay-time-status-renderer #text, .yt-badge-shape__text, #time-status #text")]
         .map(n => clean(n.textContent)).find(t => /^\d+(:\d{2}){1,2}$/.test(t)) ?? "";
       const channel = text(el, "ytd-channel-name a, ytd-channel-name #text, .yt-content-metadata-view-model__metadata-row a");
-      videos.push({ id, title, duration, channel, url: "https://www.youtube.com/watch?v=" + id, metadata: text(el, "#metadata-line, .yt-content-metadata-view-model__metadata-row:last-child", 120) });
+      videos.push({ id, title, duration, channel, url: "https://www.youtube.com/watch?v=" + id, metadata: index ? "" : text(el, "#metadata-line, .yt-content-metadata-view-model__metadata-row:last-child", 120) });
       seen.add(id);
     }
     if (!videos.length) return null;
@@ -58,7 +60,9 @@ export function probeYouTube(): SiteView | null {
     ? (displayed && /[1-9]/.test(displayed) ? displayed : Number.isFinite(length) && length > 0 ? clock(length) : "") : "";
   const matchingTime = () => {
     const videoMeta = document.querySelector<HTMLMetaElement>('meta[itemprop="videoId"]');
-    if (videoMeta?.content !== videoId) return "";
+    const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    const pageId = canonical && parse(canonical.href)?.searchParams.get("v");
+    if ((videoMeta?.content || pageId) !== videoId) return "";
     const iso = document.querySelector<HTMLMetaElement>('meta[itemprop="duration"]')?.content;
     const found = iso?.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
     if (!found) return "";
@@ -67,15 +71,38 @@ export function probeYouTube(): SiteView | null {
   };
   const desc = meta.querySelector("#description-inline-expander");
   const links: Array<{label: string; url: string}> = [];
-  const chapters: Array<{time: string; title: string}> = [];
-  if (desc) {
-    for (const card of desc.querySelectorAll("ytd-macro-markers-list-item-renderer")) {
+  function readChapters(root: Element | null) {
+    const chapters: Array<{ time: string; title: string }> = [];
+    if (!root || mode === "discussion") return { chapters, complete: false };
+    const cards = root.querySelectorAll("ytd-macro-markers-list-item-renderer");
+    let previous = -1;
+    for (const card of cards) {
       const a = card.querySelector<HTMLAnchorElement>("a#endpoint");
       const time = text(card, "#time");
       const name = text(card, "#details a#endpoint, #details h4, #details #title") || clean(card.querySelector("a#endpoint:not(:has(#time))")?.textContent);
-      if (a && watchId(a) === videoId && name && /^\d+(:\d\d){1,2}$/.test(time) && !chapters.some(c => c.time === time)) chapters.push({ time, title: name });
-      if (chapters.length >= 100) break;
+      if (!a || watchId(a) !== videoId || !name || !/^\d+(:\d\d){1,2}$/.test(time)) continue;
+      const seconds = time.split(":").reduce((n,part)=>n*60+Number(part),0);
+      if (seconds <= previous) continue;
+      previous = seconds;
+      chapters.push({time,title:name});
+      if (chapters.length >= (index ? 33 : 100)) break;
     }
+    return {chapters,complete: cards.length > 0 && cards.length === chapters.length};
+  }
+  function catalog() {
+    // WHY: The description carousel only renders a prefix on many videos. Validate the full panel against the player.
+    const panel = document.querySelector('ytd-engagement-panel-section-list-renderer[target-id*="chapters"] ytd-macro-markers-list-renderer');
+    const full = readChapters(panel);
+    const cards = full.complete ? null : readChapters(desc);
+    const usePanel = full.complete || full.chapters.length > (cards?.chapters.length ?? 0);
+    const rows = usePanel ? full : cards!;
+    const playerCount = player?.querySelectorAll(".ytp-chapter-hover-container").length ?? 0;
+    const verified = rows.complete && playerCount > 1 && playerCount === rows.chapters.length;
+    return { chapters: rows.chapters, chapterSource: usePanel ? "panel" as const : "cards" as const,
+      ...(verified ? {chapterCount:playerCount} : {}) };
+  }
+  const directory = mode === "discussion" ? {chapters:[]} : catalog();
+  if (desc && mode !== "discussion") {
     for (const a of desc.querySelectorAll<HTMLAnchorElement>("#snippet-text a[href], #attributed-description a[href], #description-text a[href]")) {
       if (a.closest("ytd-macro-markers-list-item-renderer, ytd-horizontal-card-list-renderer, ytd-video-description-infocards-section-renderer")) continue;
       let target = parse(a.href);
@@ -86,19 +113,25 @@ export function probeYouTube(): SiteView | null {
       }
       if (!target || target.href.length > 500 || links.some(l => l.url === target.href)) continue;
       links.push({ label: clean(a.textContent, 100), url: target.href });
-      if (links.length >= 25) break;
+      if (links.length >= (index ? 9 : 25)) break;
     }
   }
-  const comments: Extract<SiteView, {kind:"video"}>["comments"] = [];
-  for (const node of flex.querySelectorAll("ytd-comments ytd-comment-view-model")) {
-    if (comments.length >= 15) break;
-    const body = text(node, "#content-text", 700);
-    if (!body || !node.getClientRects().length) continue;
-    const link = node.querySelector<HTMLAnchorElement>("#published-time-text a");
-    const id = link && watchId(link) === videoId ? parse(link.href)?.searchParams.get("lc") : null;
-    comments.push({ author: text(node, "#author-text"), text: body,
-      ...(id && /^[\w.-]{1,120}$/.test(id) ? { url: "https://www.youtube.com/watch?v=" + videoId + "&lc=" + id } : {}),
-      pinned: !!node.querySelector("ytd-pinned-comment-badge-renderer"), creator: !!node.querySelector("#author-text.ytd-channel-name[is-owner], #author-text.yt-simple-endpoint.is-channel-owner") });
+  function discussion(flex: Element) {
+    const comments: Extract<SiteView, {kind:"video"}>["comments"] = [];
+    for (const node of mode === "discussion" ? flex.querySelectorAll("ytd-comments ytd-comment-view-model") : []) {
+      if (comments.length >= 15) break;
+      const body = text(node, "#content-text", 700);
+      if (!body || !node.getClientRects().length) continue;
+      const link = node.querySelector<HTMLAnchorElement>("#published-time-text a");
+      const id = link && watchId(link) === videoId ? parse(link.href)?.searchParams.get("lc") : null;
+      comments.push({ author: text(node, "#author-text"), text: body,
+        ...(id && /^[\w.-]{1,120}$/.test(id) ? { url: "https://www.youtube.com/watch?v=" + videoId + "&lc=" + id } : {}),
+        pinned: !!node.querySelector("ytd-pinned-comment-badge-renderer"), creator: !!node.querySelector("#author-text.ytd-channel-name[is-owner], #author-text.yt-simple-endpoint.is-channel-owner") });
+    }
+    return comments;
   }
-  return { kind:"video", url, videoId, title, author, duration: duration || matchingTime(), description: text(meta, "#description-inline-expander #attributed-description, #description-inline-expander #snippet-text", 2600), links, chapters, comments };
+  const verifiedDuration = duration || matchingTime();
+  const blocked = !!flex.querySelector("ytd-player-error-message-renderer, yt-playability-error-supported-renderers, .ytp-error-content-wrap")?.getClientRects().length;
+  return { kind:"video", url, videoId, title, author, duration: verifiedDuration,
+    durationStatus: verifiedDuration ? "verified" : blocked ? "player_error" : "not_exposed", description: mode === "discussion" ? "" : text(meta, "#description-inline-expander #attributed-description, #description-inline-expander #snippet-text", index ? 300 : 2600), links, ...directory, comments:discussion(flex) };
 }
