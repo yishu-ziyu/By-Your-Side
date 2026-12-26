@@ -20,28 +20,28 @@ Most browser work splits across two awkward tools. Standalone chat tabs cannot s
 
 ## Features
 
-### Grounded reading with verifiable figures
-Ask questions across active tabs, background tabs, PDFs, and video captions. First-turn page reads handle modern `display:contents` layouts, surface visible main-text links, and skip unrelated page bodies when a question does not depend on the current page. Numbers drawn from the current page are highlighted in the reply; hovering over a highlighted figure lights up the matching passage on the live webpage without scrolling your viewport away.
+### Grounded reading with verifiable citations
+Ask questions across active tabs, background tabs, PDFs, and video captions. First-turn page reads handle modern `display:contents` layouts, surface visible main-text links, and skip unrelated page bodies when a question does not depend on the current page. Citations, figures, and flowchart nodes link back to verified source passages on the live webpage without scrolling your viewport away, and selecting text in the Side Panel binds each quote into its own follow-up block.
 
 ### On-demand reading for seven sites
 Ask about the open page on X, YouTube, Bilibili, GitHub, Xiaohongshu, Zhihu, or flomo. For example, a chapter list can answer “What comes next?” while a question about a specific explanation may require captions. The [site reading guide (in Chinese)](./SITE_READING.md) covers what the assistant sees first, what it can look up, and the results of side panel tests before and after each change.
 
-### Margin annotations, selection bar, and bilingual translation
-Select text on any HTTP(S) page (or press `Cmd+J` / `Ctrl+J`) to open a lightweight text toolbar. Its first button adapts to what you selected: **Generate Chart** for tables, **Add Event** for dates, **Find Route** for addresses, and **Fact-Check** for claims. Replies sit in paper-toned margin cards linked to the source passage. Press `Alt+T` to toggle full-page inline translation, or ask the assistant in the Side Panel to place bilingual translations beside specific paragraphs; page writes are fail-closed unless your turn explicitly authorizes editing the page.
+### Point-and-ask, in-page guidance, margin notes, and translation plugin
+Press `Cmd+J` (`Ctrl+J` on Windows/Linux) on any HTTP(S) page to open a floating composer beside your cursor: type or dictate by voice while pointing at elements, fill or rewrite text in place with multi-step undo, or ask "how do I do this?" to get hand-drawn on-page step circles with a one-click **Do it for me (`你帮我做`)** handoff. Highlighting text opens an adaptive toolbar (**Generate Chart** for tables, **Add Event** for dates, **Find Route** for addresses, **Fact-Check** for claims) with paper-toned margin cards. Full-page inline translation (`Alt+T`) lives under **Plugins** with a full toggle, custom translation text color, and in-place restore.
 
-### Multi-step web actions with pre-submit undo
-Navigate tabs, click controls, fill forms, select dropdowns, upload or download files, and run multi-step browser programs (`browser_run`). Navigation actions return the arrived page automatically, and clicking or filling a collapsed input surfaces the visible trigger control instead of looping blindly. After writing to form inputs, the extension reads the DOM back to confirm the page kept the expected values, and gives you a one-click **Restore** link on the action receipt before the form is submitted.
+### Co-piloted multi-step web actions with pre-submit undo
+Navigate tabs, read and act inside same-site iframes, click controls, fill forms, make surgical edits in rich-text editors without losing formatting, select dropdowns, upload or download files, and run multi-step browser programs (`browser_run`). Whenever you touch or edit the active tab while the assistant is working, it immediately yields the cursor, lets you steer right from the edge capsule, and resumes automatically once you finish. After form fills, DOM readback verifies saved values and exposes a one-click **Restore** action before submission.
 
 ### Sandboxed charts, answer UIs, and reusable mini-tools
 Generate interactive charts, diagrams, and page-specific mini-tools directly inside an answer. Mini-tools run inside strict offline sandboxes: they read the current page first and trigger page actions only when you click inside the tool. Saved mini-tools and learned site workflows resurface as up to two starter buttons above the input box when you start a new chat on that site.
 
-### Unified voice for conversation and tasks
-Talk via push-to-talk dictation or realtime duplex voice without switching between a "chat mode" and a "task mode". Ask a quick question about what you are reading or assign a multi-tab task, listen to the spoken summary, and continue speaking naturally.
+### Unified voice and live dictation
+Choose between built-in Chrome dictation, StepFun, MiniMax China plan live Chinese preview & finalization, SiliconFlow, push-to-talk, and realtime duplex voice—all without switching between "chat mode" and "task mode". Open sites, steer, or cancel mid-utterance while listening to spoken updates.
 
 ### Direct multi-provider connections, no middleman server
-Connect straight from the extension's offscreen runtime to your own accounts and keys:
-- **Browser OAuth sign-in**: OpenAI Codex (ChatGPT account), GitHub Copilot, Kimi For Coding, and xAI.
-- **API keys**: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenDesign, StepFun, OpenRouter, Moonshot AI, MiniMax, Qwen, Zhipu GLM, Groq, Cerebras, Together, Fireworks, Mistral, Hugging Face, Command Code, OpenCode Go, Inception, or any **custom OpenAI-compatible endpoint**.
+Connect straight from the extension's offscreen runtime to your own accounts and keys, with live provider model-list refresh so newly released models appear without waiting for an extension update:
+- **Account sign-in (OAuth / local CLI)**: OpenAI Codex (ChatGPT account), Kimi For Coding, Google Antigravity, GitHub Copilot, and xAI.
+- **API keys**: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenDesign, StepFun, OpenRouter, Moonshot AI, MiniMax, Qwen, Xiaomi Token Plan, Zhipu GLM, Groq, Cerebras, Together, Fireworks, Mistral, Hugging Face, Command Code, OpenCode Go, Inception, or any **custom OpenAI-compatible endpoint**.
 - **Role routing**: Assign separate **Main**, **Fast**, and **Backup** models with per-provider concurrency gating.
 
 ---
@@ -99,7 +99,7 @@ This bundles the Service Worker, Side Panel, Offscreen Agent Runtime, Content Sc
 
 ### Connect a model provider (Required)
 
-> **Interface language note**: Built-in UI chrome in `v0.2.1` uses Simplified Chinese labels, while prompts, page reading, translations, and answers work in English, Chinese, and other languages supported by your model.
+> **Interface language note**: Built-in UI chrome in `v0.3.0` uses Simplified Chinese labels, while prompts, page reading, translations, and answers work in English, Chinese, and other languages supported by your model.
 
 1. In the Side Panel header, open the menu (`...`) and select **Models & Voice (`模型与语音`)** (or right-click the extension icon and open **Options**).
 2. Pick a provider and either sign in via OAuth (for example, OpenAI Codex / ChatGPT, GitHub Copilot, Kimi, or xAI) or paste an API key / custom OpenAI-compatible base URL.
