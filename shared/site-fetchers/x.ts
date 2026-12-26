@@ -7,6 +7,7 @@ type ParsedXRoute =
   | { kind: "article"; handle: string; articleId: string };
 
 interface QuotedTweet {
+  details?: string;
   authorName?: string;
   authorHandle?: string;
   timestamp?: string;
@@ -14,6 +15,7 @@ interface QuotedTweet {
 }
 
 interface TweetItem {
+  details?: string;
   statusId?: string;
   authorName?: string;
   authorHandle?: string;
@@ -50,14 +52,21 @@ function formatAuthorLabel(name?: string, handle?: string): string {
   return name || handle || "Unknown";
 }
 
+function postDetails(raw: Record<string, unknown>): string {
+  const perm = typeof raw.permalink === "string" && /^https:\/\/x\.com\/\w+\/status\/\d+$/.test(raw.permalink) ? raw.permalink : "";
+  const photos = Array.isArray(raw.photos) ? raw.photos.filter(v => typeof v === "string" && v.startsWith(perm + "/photo/")).slice(0, 4) : [];
+  return [perm, photos.length && perm ? "Photos: " + photos.join(" ") : "", raw.videos ? "Video present" : "",
+    raw.needsExpansion ? "Text truncated on page" : ""].filter(Boolean).join(" | ");
+}
+
 function parseQuoted(raw: unknown): QuotedTweet | undefined {
   if (!isRecord(raw)) return undefined;
   const text = asString(raw.text);
-  if (!text) return undefined;
+  if (!text && !postDetails(raw)) return undefined;
   const authorName = cleanSingleLine(raw.authorName) || undefined;
   const authorHandle = cleanSingleLine(raw.authorHandle) || undefined;
   const timestamp = cleanSingleLine(raw.timestamp) || undefined;
-  return { authorName, authorHandle, timestamp, text };
+  return { authorName, authorHandle, timestamp, text, details: postDetails(raw) };
 }
 
 function parseArticle(raw: unknown): XArticleItem | null {
@@ -90,17 +99,17 @@ function parseTweets(raw: unknown): TweetItem[] {
     if (!isRecord(item)) continue;
     const text = asString(item.text);
     const quoted = parseQuoted(item.quoted);
-    if (!text && !quoted) continue;
+    if (!text && !quoted && !postDetails(item)) continue;
 
     const statusId = cleanSingleLine(item.statusId) || undefined;
     const authorName = cleanSingleLine(item.authorName) || undefined;
     const authorHandle = cleanSingleLine(item.authorHandle) || undefined;
     const timestamp = cleanSingleLine(item.timestamp) || undefined;
-    const parsed: TweetItem = { statusId, authorName, authorHandle, timestamp, text, quoted };
+    const parsed: TweetItem = { statusId, authorName, authorHandle, timestamp, text, quoted, details: postDetails(item) };
 
     if (statusId && seenIds.has(statusId)) continue;
     const key = dedupeKey(parsed);
-    if (seenContent.has(key)) continue;
+    if (!statusId && seenContent.has(key)) continue;
 
     if (statusId) seenIds.add(statusId);
     seenContent.add(key);
@@ -116,12 +125,13 @@ function formatTweetBlock(tweet: TweetItem, isFocal: boolean): string {
   if (tweet.timestamp) metaParts.push(tweet.timestamp);
   const focalTag = isFocal ? " [Focal]" : "";
   lines.push(`## ${metaParts.join(" · ")}${focalTag}`);
+  if (tweet.details) lines.push(tweet.details);
   if (tweet.text) lines.push(tweet.text);
   if (tweet.quoted) {
     const quoteAuthor = formatAuthorLabel(tweet.quoted.authorName, tweet.quoted.authorHandle);
     const quoteHeader = tweet.quoted.timestamp ? `${quoteAuthor} · ${tweet.quoted.timestamp}` : quoteAuthor;
     const quotedLines = tweet.quoted.text.split("\n").map(line => `> ${line}`);
-    lines.push(`> Quoted ${quoteHeader}:\n${quotedLines.join("\n")}`);
+    lines.push(`> Quoted ${quoteHeader}:\n${tweet.quoted.details ? "> " + tweet.quoted.details + "\n" : ""}${quotedLines.join("\n")}`);
   }
   return lines.join("\n\n");
 }
@@ -143,7 +153,7 @@ export const xFetcher: SiteFetcher = {
     if (!route) return null;
 
     const probed = await ctx.readPageProbe<unknown>({ kind: "x-thread" });
-    if (!isRecord(probed)) return null;
+    if (!isRecord(probed) || (probed.url && probed.url !== ctx.url.href)) return null;
 
     const article = parseArticle(probed.article);
     const tweets = parseTweets(probed.tweets);
@@ -174,8 +184,9 @@ export const xFetcher: SiteFetcher = {
     }
 
     const focalId = route.kind === "status" ? route.statusId : undefined;
-    const focalTweet = (focalId ? tweets.find(t => t.statusId === focalId) : undefined) ?? tweets[0]!;
-    const markFocal = tweets.length > 1;
+    const focalTweet = focalId ? tweets.find(t => t.statusId === focalId) : tweets[0];
+    if (!focalTweet) return null;
+    const markFocal = Boolean(focalId);
     const rendered = tweets.map(t => formatTweetBlock(t, markFocal && t === focalTweet));
 
     return {

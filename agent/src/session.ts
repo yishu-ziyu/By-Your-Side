@@ -93,6 +93,7 @@ import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
 import { copiedValues, digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
+import { sitePage } from "../../shared/site-views.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
 import { LearnedOperationStore, embedsValue, learnedOperationHint, runLearnedOperation, validateLearnedCandidate, type LearnedOperationRuntime } from "./learned-operations.js";
@@ -1918,7 +1919,7 @@ return;}
     const epoch=this.controlEpoch,run=this.deliveryRunId();
 
     try {
-      const freshMain = () => (this.rpc!.call("page_text", { tabId, max: PRE_OBSERVATION_MAIN_TEXT_MAX }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<{ text?: unknown; totalChars?: unknown; url?: unknown }>).catch(() => null);
+      const freshMain = () => (this.rpc!.call("page_text", { tabId, max: PRE_OBSERVATION_MAIN_TEXT_MAX, siteView: "preview" }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<{ sitePreview?: string; text?: unknown; totalChars?: unknown; url?: unknown }>).catch(() => null);
       const [freshOrRetriedMain, tree] = await Promise.all([
         freshMain().then(res => res ?? freshMain()),
         (this.rpc.call("snapshot", { tabId }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<{ text?: unknown; url?: unknown; textEvidence?: { fragments?: Array<{ text?: unknown }> } }>).catch(() => null),
@@ -1930,6 +1931,7 @@ return;}
         : freshOrRetriedMain;
 
       if(epoch!==this.controlEpoch||run!==this.deliveryRunId()||this.hold.isHeld())return null;
+      const siteInfo = siteSupplement(main, context.url, treeUrl);
       let mainLinks = mainTextLinksBlock(main);
       const preview = pageReading(main);
       let wholeRead = false;
@@ -1978,6 +1980,7 @@ return;}
       if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
       const body = [
         this.isSourcePreparationOnly && '[SOURCE NOT READY] The full source is not available. The host permits only same-page reading and wait_for_condition. If the user requested waiting for future results, register an independently checkable condition and end this fragment. Do not analyze, mark or deliver a final answer until the source is ready. If waiting was not authorized, explain that the source is unavailable.',
+        siteInfo,
         text && (total > text.length ? `${citedText}\n[This is the first ${text.length} of ${total} characters of the page's main text. Read further with snapshot or read_element only if the question needs a later part. Source catalog: unavailable for this partial read; read_element on the complete intended source registers source IDs.]` : citedText),
         text && !this.isSourcePreparationOnly && mainLinks,
         ax && treeBesideText(ax, text, value => clip(value, "Accessibility tree")),
@@ -1989,7 +1992,7 @@ return;}
       const digest = observationDigest(observation);
       const repeat = this.alreadyShown(digest, observation);
       if (!repeat) this.deliveredObservationDigests.add(digest);
-      this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, chars: body.length, mainText: text.length, tree: ax.length, repeat });
+      this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, siteChars: siteInfo.length, chars: body.length, mainText: text.length, tree: ax.length, repeat });
 
       return repeat ? unchangedPageObservationText(context) : observation;
     } catch (error) {
@@ -2131,7 +2134,7 @@ return;}
 
     if (this.siteMethodsShown.runId !== runId) this.siteMethodsShown = { runId, hosts: new Set() };
     if (this.learnedOperationsShown.runId !== runId) this.learnedOperationsShown = { runId, ids: new Set() };
-    const key = siteKey(host);
+    const key = siteKey(host) + ":" + (sitePage(url) ?? "default");
     const parts: string[] = [];
     if (methodHint && !this.siteMethodsShown.hosts.has(key)) {
       this.siteMethodsShown.hosts.add(key);
@@ -3716,6 +3719,11 @@ function extractObservationBlocks(text: string): string[] {
     from = end;
   }
   return blocks;
+}
+
+function siteSupplement(page: { url?: unknown; sitePreview?: string } | null, url: string | undefined, treeUrl: string | undefined): string {
+  return page && url && page.url === url && (!treeUrl || treeUrl === url) && typeof page.sitePreview === "string"
+    ? page.sitePreview.slice(0, 5400) : "";
 }
 
 function freshPageObservationText(context: PageContext, snapshotText: string, kind: "both" | "text" | "tree" = "tree", role: PageRole = "current"): string {
