@@ -171,7 +171,8 @@ function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): voi
   syncAnswerTime(answer);
   if (!isReplayingHistory() && answer === fillUndoAnswer()) adoptFillUndo(answer);
   if (!isReplayingHistory() && planCardRun) paintPlanCard();
-  attachShorten(answer);
+  if (listHidden()) shortenLater.add(answer);
+  else attachShorten([answer]);
   scrollToEnd();
 
   if (delivered && !isReplayingHistory()) void markPageRefs(answer);
@@ -975,13 +976,14 @@ const pageOffers = mountPageOffers({
 });
 
 let wasEmpty = conversationEmpty();
-new MutationObserver(() => {
+function syncEmpty(): void {
   const empty = conversationEmpty();
   app.classList.toggle("conversation-empty", empty);
   if (empty && !wasEmpty) fastActionBanner.clear();
   wasEmpty = empty;
   pageOffers.sync();
-}).observe(messagesEl, { childList: true, subtree: true });
+}
+new MutationObserver(syncEmpty).observe(messagesEl, { childList: true, subtree: true });
 
 app.classList.toggle("conversation-empty", conversationEmpty());
 
@@ -2127,7 +2129,12 @@ new MutationObserver(() => {
   });
 }).observe(messagesEl, { childList: true, subtree: true, characterData: true });
 
+// WHY: while a whole conversation is being restored the list is not laid out; measuring it row by row made a long one take seconds.
+const listHidden = (): boolean => messagesEl.style.display === "none";
+const shortenLater = new Set<HTMLElement>();
+
 function scrollToEnd(force = false): void {
+  if (listHidden()) return;
   followLive(currentRun?.body ?? null, force || runBodyPinned);
 
   if (force || (pinned && !userScrolling())) followToEnd(force);
@@ -2736,6 +2743,28 @@ function renderRunMeta(run: RunHost): void {
   run.metaEl.hidden = !text;
 }
 
+interface ReceiptRow { current(): boolean; write(step: number): void; fits(step: number): boolean }
+
+const receiptRows = new Map<Element, ReceiptRow>();
+const receiptWidths = new ResizeObserver((changes) => fitReceipts(changes.map((change) => change.target)));
+
+// WHY: all rows change their words first and are measured together; one at a time, each measure laid out the whole conversation again.
+function fitReceipts(rows: Element[]): void {
+  let waiting = rows.flatMap((row) => {
+    const receipt = receiptRows.get(row);
+    if (receipt?.current()) return [receipt];
+    receiptWidths.unobserve(row);
+    receiptRows.delete(row);
+
+    return [];
+  });
+
+  for (let step = 0; waiting.length; step++) {
+    for (const receipt of waiting) receipt.write(step);
+    waiting = waiting.filter((receipt) => !receipt.fits(step));
+  }
+}
+
 function paintReceipt(title: HTMLElement, head: string, names: string[], tail: string): void {
   const verb = document.createElement("span");
   verb.className = "act-verb";
@@ -2747,29 +2776,22 @@ function paintReceipt(title: HTMLElement, head: string, names: string[], tail: s
   title.classList.add("run-receipt");
   title.replaceChildren(verb, chain, warn);
 
-  const fit = () => {
-    const fits = () => chain.scrollWidth <= chain.clientWidth + 1 && title.scrollWidth <= title.clientWidth + 1;
-    verb.textContent = names.length > 1 ? `${head}：` : head;
-
-    if (names.length < 2) { chain.textContent = ""; return; }
-
-    for (let k = names.length; k >= 2; k--) {
-      const front = Math.ceil(k / 2), back = k - front;
-      chain.textContent = k === names.length ? names.join(" → ") : [...names.slice(0, front), "…", ...names.slice(names.length - back)].join(" → ");
-
-      if (fits()) return;
-    }
-
-    chain.textContent = `… → ${names[names.length - 1]}`;
-
-    if (fits()) return;
-    chain.textContent = "";
-    verb.textContent = head;
-  };
-
-  fit();
-  const observer = new ResizeObserver(() => { if (title.isConnected && verb.parentElement === title) fit(); else observer.disconnect(); });
-  observer.observe(title.closest("details.run-steps") ?? title);
+  // WHY: the wordings get shorter and shorter, until one fits the row.
+  const wordings: Array<() => void> = names.length < 2 ? [] : Array.from({ length: names.length - 1 }, (_, i) => () => {
+    const k = names.length - i, front = Math.ceil(k / 2);
+    chain.textContent = i === 0 ? names.join(" → ") : [...names.slice(0, front), "…", ...names.slice(names.length - (k - front))].join(" → ");
+  });
+  if (names.length > 1) wordings.push(() => { chain.textContent = `… → ${names[names.length - 1]}`; });
+  wordings.push(() => { chain.textContent = ""; verb.textContent = head; });
+  verb.textContent = head;
+  const row = title.closest<HTMLElement>("details.run-steps") ?? title;
+  receiptRows.set(row, {
+    current: () => title.isConnected && verb.parentElement === title,
+    write: (step) => { if (step === 0) verb.textContent = names.length > 1 ? `${head}：` : head; wordings[Math.min(step, wordings.length - 1)]!(); },
+    fits: (step) => step >= wordings.length - 1 || chain.scrollWidth <= chain.clientWidth + 1 && title.scrollWidth <= title.clientWidth + 1,
+  });
+  if (!listHidden()) fitReceipts([row]);
+  receiptWidths.observe(row);
 }
 
 const sessionRun = new Map<string, AgentRunState>();
@@ -5222,50 +5244,68 @@ function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryRece
 function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   historyMode = restoring ? "replaying" : "applying_updates";
   const fresh: PanelHistoryEntry[] = [];
+  // WHY: only for a full restore, since hiding the list loses the scroll position.
+  const wholeConversation = restoring && lastHistorySeq === 0;
+
+  if (wholeConversation) messagesEl.style.display = "none";
 
   try {
-    for (const entry of entries) {
-      if (entry.seq <= lastHistorySeq) continue;
-      fresh.push(entry);
-      currentHistorySeq = entry.seq;
-      historyOccurredAt = entry.occurredAt;
+    try {
+      for (const entry of entries) {
+        if (entry.seq <= lastHistorySeq) continue;
+        fresh.push(entry);
+        currentHistorySeq = entry.seq;
+        historyOccurredAt = entry.occurredAt;
 
-      if (entry.item.kind === "user") {
-        const steering = panelActivity.running && !entry.item.undelivered;
+        if (entry.item.kind === "user") {
+          const steering = panelActivity.running && !entry.item.undelivered;
 
-        restoreSupersededAnswer();
+          restoreSupersededAnswer();
 
-        if (!panelActivity.running) {
-          runStartAt = eventTime();
+          if (!panelActivity.running) {
+            runStartAt = eventTime();
+          }
+          const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
+          confirmSentText(entry.item.text, entryRequestId);
+          const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
+          resending = null;
+          resendAfterConnect.delete(selectedConversationId);
+          const held = messagesEl.querySelector<HTMLElement>(".msg.user.held-pending");
+          const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.dataset.sentText ?? held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
+          const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
+
+          if (entryRequestId) bubble.dataset.requestId = entryRequestId;
+          bubble.dataset.seq = String(entry.seq);
+          userBubbles.set(entry.seq, bubble);
+          bindHistorySeq(bubble, entry.seq);
+          chapters.noteUserTurn(bubble, entry.item, !panelActivity.running && !panelActivity.userHasPage);
+
+          if (entry.item.card) proactiveCard.turn(entry.item.card, bubble, entry.occurredAt);
+          else if (entry.item.context) renderTurnContext(bubble, entry.item.context);
+
+          if (steering) placeRunAfterSteer(bubble);
+
+          if (entry.item.undelivered) handleDeliveryReceipt({ seq: entry.seq, ok: false, text: entry.item.text, original: entry.item.undelivered.original });
         }
-        const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
-        confirmSentText(entry.item.text, entryRequestId);
-        const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
-        resending = null;
-        resendAfterConnect.delete(selectedConversationId);
-        const held = messagesEl.querySelector<HTMLElement>(".msg.user.held-pending");
-        const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.dataset.sentText ?? held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
-        const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
+        else {
+          chapters.noteServer(entry.item.msg);
+          handleServerMessage(JSON.stringify(entry.item.msg));
+        }
 
-        if (entryRequestId) bubble.dataset.requestId = entryRequestId;
-        bubble.dataset.seq = String(entry.seq);
-        userBubbles.set(entry.seq, bubble);
-        bindHistorySeq(bubble, entry.seq);
-        chapters.noteUserTurn(bubble, entry.item, !panelActivity.running && !panelActivity.userHasPage);
-
-        if (entry.item.card) proactiveCard.turn(entry.item.card, bubble, entry.occurredAt);
-        else if (entry.item.context) renderTurnContext(bubble, entry.item.context);
-
-        if (steering) placeRunAfterSteer(bubble);
-
-        if (entry.item.undelivered) handleDeliveryReceipt({ seq: entry.seq, ok: false, text: entry.item.text, original: entry.item.undelivered.original });
+        lastHistorySeq = entry.seq;
       }
-      else {
-        chapters.noteServer(entry.item.msg);
-        handleServerMessage(JSON.stringify(entry.item.msg));
+    } finally {
+      if (wholeConversation) {
+        messagesEl.style.display = "";
+        const answers = [...shortenLater].filter((answer) => answer.isConnected);
+        shortenLater.clear();
+        attachShorten(answers);
       }
-
-      lastHistorySeq = entry.seq;
+    }
+    if (wholeConversation) {
+      syncEmpty();
+      chapters.flush();
+      scrollToEnd();
     }
   } finally {
     historyMode = "live";
