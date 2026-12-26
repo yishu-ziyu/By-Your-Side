@@ -141,18 +141,20 @@ async function runCase(c: Case) {
       await rp.cdp.send("Debugger.enable", {}, offscreenSession);
       const script = await until(async () => scripts.find(s => s.url.endsWith("/inproc.js")), 10_000, "inproc.js 已加载");
       const { scriptSource } = await rp.cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId }, offscreenSession) as { scriptSource: string };
-      const spot = (code: RegExp) => {
-        const before = scriptSource.slice(0, scriptSource.search(code) + 1).split("\n");
-        assert.ok(before.length > 1, `打包结果里找到 ${code}`);
+      // WHY: 打包工具会在行太长时折行，连字符串中间也折，所以每个字之间都允许有折行。
+      const spot = (code: string) => {
+        const at = scriptSource.search(new RegExp([...code].map(char => char.replace(/[^\w\s]/, "\\$&")).join("(?:\\\\?\\s)*")));
+        assert.ok(at >= 0, `打包结果里找到 ${code}`);
+        const before = scriptSource.slice(0, at + 1).split("\n");
 
         return { scriptId: script.scriptId, lineNumber: before.length - 1, columnNumber: before.at(-1)!.length - 1 };
       };
 
       if (c.slowSwitchMs) {
-        await rp.cdp.send("Debugger.setBreakpoint", { location: spot(/[\w.]*appendCustomEntry\(\s*"sideagent-model-fallback-v1"/), condition: `(() => { const sm = this.inner.sessionManager; const write = sm.appendCustomEntry; sm.appendCustomEntry = (...a) => { sm.appendCustomEntry = write; return new Promise(r => setTimeout(r, ${c.slowSwitchMs})).then(() => write.apply(sm, a)); }; })(), false` }, offscreenSession);
+        await rp.cdp.send("Debugger.setBreakpoint", { location: spot('this.inner.sessionManager.appendCustomEntry("sideagent-model-fallback-v1"'), condition: `(() => { const sm = this.inner.sessionManager; const write = sm.appendCustomEntry; sm.appendCustomEntry = (...a) => { sm.appendCustomEntry = write; return new Promise(r => setTimeout(r, ${c.slowSwitchMs})).then(() => write.apply(sm, a)); }; })(), false` }, offscreenSession);
       }
 
-      await rp.cdp.send("Debugger.setBreakpoint", { location: spot(/this\.onSwitch\(\s*from,\s*to,\s*"fallback"\s*\)/), condition: "(globalThis.__r2 = { at: Date.now(), stopped: this.stopped }), false" }, offscreenSession);
+      await rp.cdp.send("Debugger.setBreakpoint", { location: spot('this.onSwitch(from,to,"fallback")'), condition: "(globalThis.__r2 = { at: Date.now(), stopped: this.stopped }), false" }, offscreenSession);
     }
 
     const panel = await rp.attach(await rp.openSidePanel());

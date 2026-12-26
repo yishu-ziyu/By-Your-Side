@@ -185,18 +185,6 @@ export class ConversationManager {
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
   }
 
-  renameConversation(id: string, title: string): ConversationSummary | undefined {
-    const entry = this.entries.get(id);
-    const clean = title.trim().slice(0, 120);
-    if (!entry || !clean) return undefined;
-    entry.summary.title = clean;
-    entry.summary.isUntitled = false;
-    entry.summary.updatedAt = Date.now();
-    this.saveCatalog();
-    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
-    return { ...entry.summary };
-  }
-
   private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
     await this.taskRecordLock.run(async () => {
       const queued = this.taskQueue.get(request.conversationId);
@@ -970,8 +958,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     journal[index]!.receipt = receipt;
     save();
     if (receipt.status !== 'queued' && receipt.status !== 'accepted' && receipt.status !== 'applied') {
-      const isBusyConflict = receipt.busyConflict === true || (receipt.busyConflict === undefined && receipt.message.includes('另开会话')); // WHY: hardcode-ok 兼容旧版持久化回执缺失 busyConflict 字段时的回退识别
-      if (action === 'start' && isBusyConflict && route && stepCount === 1) {
+      if (action === 'start' && receipt.busyConflict && route && stepCount === 1) {
         const proposal: VoiceProposal = {
           id: route.requestId,
           conversationId: 'voice-' + createHash('sha256').update(id + ':' + route.requestId).digest('hex').slice(0, 32),
@@ -1034,10 +1021,6 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
   }
   private async proposeVoiceTurn(id:string,session:Runtime['session'],text:string,before:TaskProgressSnapshot,catalog:VoiceTarget[],route?:VoiceRouteContext):Promise<{plan:VoiceIntentPlan;replyText:string|null;protocol:'free_reply'|'plan'}>{
     const titles=catalog.flatMap(c=>text.includes(c.title) ? [c.title] : []);
-
-    if(typeof session.prepareVoiceTurn!=='function'||session.canPrepareVoiceTurn?.()===false){
-      return {plan:await session.classifyVoiceInput(text,before.state,titles,{goal:before.goal,requestId:route?.requestId},before.conversationContext),replyText:null,protocol:'plan' as const};
-    }
 
     const turnId=route?.requestId??`${route?.voiceId??id}-${route?.turn??randomUUID()}`;
     this.voiceTurnAborts.get(id)?.abort();
@@ -2358,67 +2341,46 @@ return receipt;
       return true;
     }
 
-    if (message.type === 'reading_kind') {
-      let kind: ReadingKind = 'none';
+    const ask = async <T>(run: (session: Runtime['session']) => Promise<T>, fallback: T): Promise<T> => {
       try {
         const entry = await this.entryOrDefault(message.conversationId);
-        kind = await entry?.runtime.session.judgeReadingKind(message.selection) ?? 'none';
-      } catch { kind = 'none'; }
-      this.emit({ type: 'reading_kind_result', requestId: message.requestId, kind });
+
+        return entry ? await run(entry.runtime.session) : fallback;
+      } catch { return fallback; }
+    };
+
+    if (message.type === 'reading_kind') {
+      this.emit({ type: 'reading_kind_result', requestId: message.requestId, kind: await ask<ReadingKind>(session => session.judgeReadingKind(message.selection), 'none') });
+
       return true;
     }
 
     if (message.type === 'reading_route') {
-      let route: 'reading' | 'task' = 'task';
-      try {
-        const entry = await this.entryOrDefault(message.conversationId);
-        route = await entry?.runtime.session.judgeReadingRoute(message) ?? 'task';
-      } catch { route = 'task'; }
-      this.emit({ type: 'reading_route_result', requestId: message.requestId, route });
+      this.emit({ type: 'reading_route_result', requestId: message.requestId, route: await ask<'reading' | 'task'>(session => session.judgeReadingRoute(message), 'task') });
+
       return true;
     }
 
     if (message.type === 'nudge_validate') {
-      let valid = false;
-      try {
-        const entry = await this.entryOrDefault(message.conversationId);
-        valid = await entry?.runtime.session.validateNudgeMemory(message.memory, message.url) ?? false;
-      } catch { valid = false; }
-      this.emit({ type: 'nudge_validation', requestId: message.requestId, valid });
+      this.emit({ type: 'nudge_validation', requestId: message.requestId, valid: await ask(session => session.validateNudgeMemory(message.memory, message.url), false) });
+
       return true;
     }
 
     if (message.type === 'browse_habit_ask') {
-      try {
-        const entry = await this.entryOrDefault(message.conversationId);
-        await entry?.runtime.session.askBrowsing(message.key);
-      } catch { return true; }
+      await ask<unknown>(session => session.askBrowsing(message.key), undefined);
 
       return true;
     }
 
     if (message.type === 'browse_habit_request') {
-      let habits: BrowseHabit[] = [];
-
-      try {
-        const entry = await this.entryOrDefault(message.conversationId);
-        habits = await entry?.runtime.session.noticeBrowsing(message.days, message.dismissed) ?? [];
-      } catch { habits = []; }
-
-      this.emit({ type: 'browse_habit_result', requestId: message.requestId, habits });
+      this.emit({ type: 'browse_habit_result', requestId: message.requestId, habits: await ask<BrowseHabit[]>(session => session.noticeBrowsing(message.days, message.dismissed), []) });
 
       return true;
     }
 
     if (message.type === 'nudge_request') {
-      let nudge = null;
-
-      try {
-        const entry = await this.entryOrDefault(message.conversationId);
-        nudge = entry ? await entry.runtime.session.judgeNudge(message.context) : null;
-      } catch { nudge = null; }
-
-      this.emit({ type: 'nudge_result', requestId: message.requestId, nudge });
+      this.emit({ type: 'nudge_result', requestId: message.requestId, nudge: await ask<Awaited<ReturnType<Runtime['session']['judgeNudge']>>>(session => session.judgeNudge(message.context), null) });
 
       return true;
     }

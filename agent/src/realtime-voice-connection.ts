@@ -202,7 +202,6 @@ export class RealtimeVoiceConnection {
   private createdModel: string | null = null;
   private readyAt = 0;
   private responseSeq = 0;
-  private textSeq = 0;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly seenEventIds = new Set<string>();
   private readonly seenCallIds = new Set<string>();
@@ -301,22 +300,6 @@ export class RealtimeVoiceConnection {
         this.socketSend({type: 'input_audio_buffer.append', audio: data});
         this.watchForStall(data);
       }
-
-      return;
-    }
-
-    if (type === 'text') {
-      if (this.phase !== 'ready') return this.log({type: 'text_before_ready_ignored'});
-      const text = (asString(message.text) ?? '').trim();
-
-      if (!text) return;
-      this.clearPendingStop();
-      this.browserAbort.abort(); this.browserAbort = new AbortController();
-      this.speechSeq++;this.speechItemId=null;
-      this.recordUserInput({id: `text-${++this.textSeq}`, text});
-      this.socketSend({type: 'conversation.item.create', item: {type: 'message', role: 'user', content: [{type: 'input_text', text}]}});
-      this.wantResponse = true;
-      this.maybeFlush();
 
       return;
     }

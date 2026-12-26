@@ -39,9 +39,7 @@ function createTestConversationManager(options?: {
         settleAnswerGate: () => {},
         recoveryContext: async (_snapshot: unknown, context: unknown) => context ?? { tabId: 1, url: "https://shop-a.example/checkout", title: "Shop A" },
         resumeInterruptedTask: async () => { streaming = true; },
-        classifyVoiceInput: async (text: string) => (
-          options?.proposeVoice?.(text) ?? { steps: [{ action: "listen", target: null, text: "" }] }
-        ),
+        prepareVoiceTurn: async ({ text }: { text: string }) => ({ replyText: null, protocol: "plan", plan: options?.proposeVoice?.(text) ?? { steps: [{ action: "listen", target: null, text: "" }] } }),
         startTask: (text: string, context: unknown, _attachments: unknown, opts: unknown) => {
           streaming = true;
           options?.onStartTask?.(text, context, opts);
