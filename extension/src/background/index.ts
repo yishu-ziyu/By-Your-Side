@@ -173,7 +173,7 @@ function selectInPanel(port: chrome.runtime.Port, id: string): void {
 
   if (windowId !== undefined) setWindowVisibleConversation(windowId, id);
 
-  if (controllers.has(id) || conversationSummaries.some(c => c.id === id)) controller(id);
+  if (controllers.has(id) || summaryById.has(id) || (!conversationSummariesLoaded && knownStoredHistoryIds.has(id))) controller(id);
 
   if (port === focusedPanel) followFocused(id);
 }
@@ -265,12 +265,84 @@ void migrateVoiceLabs().catch(() => {});
 const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), shown: () => { const port = focusedPanel ?? [...connectedPanels].at(-1); return port ? panelConversation(port) : null; } });
 
 let conversationSummaries: import("../../../shared/protocol.js").ConversationSummary[] = [];
+const summaryById = new Map<string, import("../../../shared/protocol.js").ConversationSummary>();
+const lastSentTitle = new Map<string, string>();
+const lastTaskViews = new Map<string, Extract<ServerMessage, { type: "task_view" }>["view"]>();
+const latestModelInfo = new Map<string, Extract<ServerMessage, { type: "model_info" }>>();
 let conversationSummariesLoaded = false;
 let clearGeneration = "";
 let startupDone = false;
 let startupReady: Promise<void> | null = null;
 
-function broadcastConversations() { for (const port of connectedPanels) { const selected = panelConversation(port); try { port.postMessage({kind:"conversations",conversations:conversationSummaries,selectedConversationId:selected,resumeReading:reading.resumeOnOpen(selected),listKnown:conversationSummariesLoaded,clearGeneration:clearGeneration||undefined}); } catch {  } } }
+function sendConversations(port: chrome.runtime.Port): void {
+  const selected = panelConversation(port);
+
+  try {
+    port.postMessage({
+      kind: "conversations",
+      conversations: conversationSummaries,
+      selectedConversationId: selected,
+      resumeReading: reading.resumeOnOpen(selected),
+      listKnown: conversationSummariesLoaded,
+      clearGeneration: clearGeneration || undefined,
+    } satisfies BgToPanel);
+  } catch { }
+}
+
+function broadcastConversations(): void {
+  for (const port of connectedPanels) sendConversations(port);
+}
+
+function broadcastToAllPanels(msg: BgToPanel): void {
+  for (const port of connectedPanels) {
+    try { port.postMessage(msg); } catch { }
+  }
+}
+
+function hasPanelSelecting(id: string): boolean {
+  for (const port of connectedPanels) {
+    if (panelConversation(port) === id) return true;
+  }
+
+  return false;
+}
+
+function syncConversationTitle(id: string, title: string): void {
+  if (lastSentTitle.get(id) === title) return;
+  lastSentTitle.set(id, title);
+  void setConversationTitle(id, title);
+}
+
+function upsertSummary(summary: import("../../../shared/protocol.js").ConversationSummary): void {
+  summaryById.set(summary.id, summary);
+  const index = conversationSummaries.findIndex((c) => c.id === summary.id);
+
+  if (index >= 0) conversationSummaries[index] = summary;
+  else conversationSummaries.push(summary);
+}
+
+function isGlobalServerMessage(msg: ServerMessage): boolean {
+  return msg.type.startsWith("conversation_")
+    || msg.type === "hello_ok"
+    || msg.type === "memory_result"
+    || msg.type === "task_history_result"
+    || msg.type === "skill_operations_result"
+    || msg.type === "site_note_delete_result"
+    || msg.type === "site_note_list_result"
+    || (msg.type === "model_info" && Array.isArray(msg.models) && msg.models.length > 0);
+}
+
+function shouldInstantiateController(msg: ServerMessage, cid: string): boolean {
+  if (controllers.has(cid) || hasPanelSelecting(cid)) return true;
+
+  if (msg.type === "task_view" || msg.type === "model_info") return false;
+
+  if (msg.type === "status" && msg.state === "idle") return false;
+
+  if (msg.type === "agent_event" && msg.event.kind === "thinking_level") return false;
+
+  return true;
+}
 
 const controllers = new Map<string, ReturnType<typeof createConversationController>>();
 
@@ -286,6 +358,22 @@ let helloSnapshot: Extract<ServerMessage, {type:"hello_ok"}> | null = null;
 
 const HISTORY_PREFIX = "history:";
 
+const HISTORY_CLEAN_SCHEMA_KEY = "sideagent_history_clean_v";
+
+const HISTORY_CLEAN_SCHEMA_VERSION = 1;
+
+const HISTORY_META_KEY = "sideagent_history_meta_v1";
+
+type HistoryMetaEntry = { updatedAt: number; hasWaiting?: true };
+
+let historyMeta: Record<string, HistoryMetaEntry> = {};
+let historyMetaLoaded = false;
+const knownStoredHistoryIds = new Set<string>();
+const waitingRestoreIds = new Set<string>();
+let historyCleanSettled = false;
+let sessionHistoryKeysKnown = false;
+const sessionHistoryKeys = new Set<string>();
+
 const GONE_RETRY_WINDOW_MS = 10_000;
 
 // WHY: the whole window is written each time, so saving every few characters turned one long answer into tens of megabytes. Only text still arriving waits this long; anything else would be missing if the browser were closed right after an answer.
@@ -297,23 +385,147 @@ const HISTORY_PRUNE_DELAY_MS = 5_000;
 
 const CLEAR_CHAT_TIMEOUT_MS = 6_000;
 
-async function cleanHistoryArea(area: chrome.storage.StorageArea): Promise<void> {
-  const stored = await area.get(null);
+async function storageKeys(area: chrome.storage.StorageArea): Promise<string[] | null> {
+  const withGetKeys = area as chrome.storage.StorageArea & { getKeys?: () => Promise<string[]> };
+
+  if (typeof withGetKeys.getKeys === "function") return withGetKeys.getKeys();
+
+  return null;
+}
+
+function parseHistoryMeta(raw: unknown): Record<string, HistoryMetaEntry> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, HistoryMetaEntry> = {};
+
+  for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key.startsWith(HISTORY_PREFIX) || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as { updatedAt?: unknown; hasWaiting?: unknown };
+    const updatedAt = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+    out[key] = rec.hasWaiting === true ? { updatedAt, hasWaiting: true } : { updatedAt };
+  }
+
+  return out;
+}
+
+function mergeHistoryMeta(loaded: Record<string, HistoryMetaEntry>): void {
+  const merged = { ...loaded, ...historyMeta };
+  historyMeta = merged;
+  historyMetaLoaded = true;
+
+  for (const [key, entry] of Object.entries(merged)) {
+    const id = key.slice(HISTORY_PREFIX.length);
+    knownStoredHistoryIds.add(id);
+
+    if (entry.hasWaiting) waitingRestoreIds.add(id);
+  }
+}
+
+function restorePendingWaiting(list: readonly import("../../../shared/protocol.js").ConversationSummary[]): void {
+  for (const c of list) {
+    if (controllers.has(c.id) || waitingRestoreIds.has(c.id) || c.state === "running" || c.state === "user" || hasPanelSelecting(c.id)) {
+      controller(c.id).tellRestored();
+    }
+  }
+}
+
+// WHY: MV3 service workers restart every ~30s; checking a schema version key skips full-store get(null) deserialization and repeated JSON.stringify scans after legacy histories are already migrated.
+async function cleanHistoryArea(area: chrome.storage.StorageArea, isLocal: boolean): Promise<void> {
+  const marker = await area.get(HISTORY_CLEAN_SCHEMA_KEY);
+
+  if (marker[HISTORY_CLEAN_SCHEMA_KEY] === HISTORY_CLEAN_SCHEMA_VERSION) return;
+
+  const keys = await storageKeys(area);
+  const historyKeys = keys ? keys.filter((key) => key.startsWith(HISTORY_PREFIX)) : null;
+  const stored = historyKeys
+    ? (historyKeys.length ? await area.get(historyKeys) : {})
+    : await area.get(null);
   const cleaned: Record<string, unknown> = {};
+  const discoveredMeta: Record<string, HistoryMetaEntry> = {};
 
   for (const [key, value] of Object.entries(stored)) {
     if (!key.startsWith(HISTORY_PREFIX)) continue;
     const next = cleanStoredHistory(value);
 
     if (JSON.stringify(next) !== JSON.stringify(value)) cleaned[key] = next;
+
+    if (isLocal) {
+      const hasWaiting = storedExchanges(next).length > 0;
+      discoveredMeta[key] = hasWaiting ? { updatedAt: historyUpdatedAt(next), hasWaiting: true } : { updatedAt: historyUpdatedAt(next) };
+    } else {
+      sessionHistoryKeys.add(key);
+      if (storedExchanges(next).length > 0) waitingRestoreIds.add(key.slice(HISTORY_PREFIX.length));
+    }
   }
 
-  if (Object.keys(cleaned).length) await area.set(cleaned);
+  if (isLocal) {
+    mergeHistoryMeta(discoveredMeta);
+    cleaned[HISTORY_META_KEY] = historyMeta;
+  } else {
+    sessionHistoryKeysKnown = true;
+  }
+
+  cleaned[HISTORY_CLEAN_SCHEMA_KEY] = HISTORY_CLEAN_SCHEMA_VERSION;
+  await area.set(cleaned);
 }
 
-const historyAreaCleaned = Promise.all([cleanHistoryArea(chrome.storage.local), cleanHistoryArea(chrome.storage.session)]).catch(error => {
+const historyAreaCleaned = Promise.all([
+  cleanHistoryArea(chrome.storage.local, true),
+  cleanHistoryArea(chrome.storage.session, false),
+]).catch(error => {
   console.error("[sideagent] 旧历史清理失败", error);
+}).finally(() => {
+  historyCleanSettled = true;
 });
+
+function handleConversationList(msg: Extract<ServerMessage, { type: "conversation_list" }>): void {
+  conversationSummaries = msg.conversations;
+  summaryById.clear();
+
+  for (const conversation of msg.conversations) {
+    summaryById.set(conversation.id, conversation);
+    if (controllers.has(conversation.id) || conversation.state !== "idle" || hasPanelSelecting(conversation.id)) {
+      syncConversationTitle(conversation.id, conversation.title);
+    }
+  }
+
+  if (msg.conversations.length > 0) conversationSummariesLoaded = true;
+
+  for (const c of controllers.values()) c.reconcileRun();
+
+  restorePendingWaiting(msg.conversations);
+
+  if (!historyCleanSettled) {
+    void historyAreaCleaned.then(() => {
+      if (waitingRestoreIds.size > 0) restorePendingWaiting(conversationSummaries);
+    });
+  }
+
+  // WHY: avoid firing M concurrent setConversationTitle() storage reads for idle history; only sync tab-group titles for conversations that actually hold tabs.
+  void allWorkingTabs().then((tabs) => {
+    const boundIds = new Set(Object.keys(tabs).map((k) => parseExecutionKey(k).conversationId));
+
+    for (const id of boundIds) {
+      const summary = summaryById.get(id);
+      if (summary) syncConversationTitle(id, summary.title);
+    }
+  }).catch(() => {});
+
+  broadcastConversations();
+}
+
+function handleConversationUpdated(msg: Extract<ServerMessage, { type: "conversation_updated" }>): void {
+  upsertSummary(msg.conversation);
+  syncConversationTitle(msg.conversation.id, msg.conversation.title);
+  controllers.get(msg.conversation.id)?.reconcileRun();
+  broadcastToAllPanels({ kind: "server", msg });
+}
+
+function handleHelloOk(msg: Extract<ServerMessage, { type: "hello_ok" }>): void {
+  helloSnapshot = msg;
+
+  for (const c of controllers.values()) c.noteHelloOk(msg);
+  broadcastToAllPanels({ kind: "server", msg });
+}
 
 const tabPrewarm = new TabSkeletonCache((tabId, max) => pageText({ tabId, max }).catch(() => null));
 
@@ -328,31 +540,25 @@ const transport = new Uplink({
 
    if (skillPackages.receive(msg)) return;
 
-   if (msg.type === "reading_kind_result") { reading.judged(msg);
+   if (msg.type === "reading_kind_result") { reading.judged(msg); return; }
 
- return; }
+   if (msg.type === "page_point_event") { pagePoint.receive(msg); return; }
 
-   if (msg.type === "page_point_event") { pagePoint.receive(msg);
+   if (msg.type === "reading_route_result") { reading.routed(msg); return; }
 
- return; }
+   if (msg.type === "reading_event") { reading.receive(msg); marginalia.receive(msg); return; }
 
-   if (msg.type === "reading_route_result") { reading.routed(msg);
+   if (msg.type === "browse_habit_result") { void browseHabits.receive(msg).catch(() => {}); return; }
 
- return; }
+   if (msg.type === "nudge_result" || msg.type === "nudge_validation") { nudge.receive(msg); return; }
 
-   if (msg.type === "reading_event") { reading.receive(msg); marginalia.receive(msg);
-
- return; }
-
-   if (msg.type === "browse_habit_result") { void browseHabits.receive(msg).catch(() => {});
-
- return; }
-
-   if (msg.type === "nudge_result" || msg.type === "nudge_validation") { nudge.receive(msg);
-
- return; }
-
-   if (msg.type === "task_view") { edgePill.view(msg.view); nudge.view(msg.view); browseHabits.view(msg.view); }
+   if (msg.type === "task_view") {
+     edgePill.view(msg.view);
+     nudge.view(msg.view);
+     browseHabits.view(msg.view);
+     lastTaskViews.set(msg.view.conversationId, msg.view);
+     rememberTaskTab(msg.view);
+   }
    if (msg.type === "agent_event" && msg.event.kind === "notice" && msg.event.receipt?.action === "steer" && msg.event.receipt.status === "accepted") softYield.resumeForSteer(msg.event.receipt.conversationId);
    if (msg.type === "memory_result" && msg.ok && msg.action !== "list") void nudge.memoryChanged().catch(() => {});
 
@@ -371,47 +577,61 @@ const transport = new Uplink({
      return;
    }
 
+   if (msg.type === "voice") { voiceRelay.server(msg); return; }
+
+   if (msg.type === "hello_ok") { handleHelloOk(msg); return; }
+
+   if (msg.type === "conversation_list") { handleConversationList(msg); return; }
+
+   if (msg.type === "conversation_updated") { handleConversationUpdated(msg); return; }
+
    if (msg.type === "conversation_created") {
      const requester = msg.requestId ? panelCreations.get(msg.requestId) : undefined;
 
      if (msg.requestId) panelCreations.delete(msg.requestId);
 
      if (requester && connectedPanels.has(requester)) selectInPanel(requester, msg.conversation.id);
+     upsertSummary(msg.conversation);
+     syncConversationTitle(msg.conversation.id, msg.conversation.title);
      controller(msg.conversation.id);
      reading.created(msg);
+     broadcastConversations();
+     broadcastToAllPanels({ kind: "server", msg });
+
+     return;
    }
 
-   if (msg.type === "voice") { voiceRelay.server(msg);
+   if (msg.type === "memory_result" || msg.type === "task_history_result" || msg.type === "skill_operations_result" || msg.type === "site_note_delete_result" || msg.type === "site_note_list_result") {
+     broadcastToAllPanels({ kind: "server", msg });
 
- return; }
-
-   if (msg.type === "hello_ok") helloSnapshot = msg;
-
-   if (msg.type === "conversation_list") { conversationSummaries = msg.conversations;
-   if (msg.conversations.length > 0) conversationSummariesLoaded = true;
-
- for (const conversation of msg.conversations) { void setConversationTitle(conversation.id, conversation.title); } }
-
-   if (msg.type === "conversation_updated" || msg.type === "conversation_created") { conversationSummaries = [...conversationSummaries.filter(c => c.id !== msg.conversation.id), msg.conversation]; void setConversationTitle(msg.conversation.id, msg.conversation.title); }
-
-   if (msg.type === "conversation_list") for (const c of msg.conversations) controller(c.id).tellRestored();
-
-   if (msg.type.startsWith("conversation_")) broadcastConversations();
-
-   if (msg.type === "hello_ok") {
-     for (const c of controllers.values()) void c.ready.then(() => c.callbacks.onServerMessage(msg));
-   } else {
-     const c = controller(msg.type.startsWith("conversation_") ? selectedConversationId : msg.conversationId ?? "default");
-     void c.ready.then(() => c.callbacks.onServerMessage(msg));
+     return;
    }
+
+   if (msg.type === "model_info" && !msg.conversationId) {
+     if (helloSnapshot && msg.models) helloSnapshot = { ...helloSnapshot, models: msg.models };
+     broadcastToAllPanels({ kind: "server", msg });
+
+     return;
+   }
+
+   const cid = msg.conversationId ?? "default";
+
+   if (msg.type === "model_info") latestModelInfo.set(cid, msg);
+
+   if (!shouldInstantiateController(msg, cid)) return;
+   const c = controller(cid);
+   void c.ready.then(() => c.callbacks.onServerMessage(msg));
  },
- onConnState(...args) { connectionSnapshot = args;
+ onConnState(...args) {
+   connectionSnapshot = args;
 
- if (args[0] !== "connected") { voiceRelay.disconnected(); reading.disconnected(); pagePoint.disconnected(); pttCapsule.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
+   if (args[0] !== "connected") { voiceRelay.disconnected(); reading.disconnected(); pagePoint.disconnected(); pttCapsule.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
 
- if (args[0] === "connected") { transport.sendClientMessage({type:"conversation_list"}); if (connectedPanels.size) browseHabits.panelOpened(); }
+   if (args[0] === "connected") { transport.sendClientMessage({ type: "conversation_list" }); if (connectedPanels.size) browseHabits.panelOpened(); }
 
- for (const c of controllers.values()) c.callbacks.onConnState(...args); },
+   for (const c of controllers.values()) c.callbacks.onConnState(...args);
+   broadcastToAllPanels({ kind: "conn", state: args[0], detail: args[1] });
+ },
 });
 
 const reading = installReading({
@@ -509,8 +729,10 @@ function controller(id: string) {
  let c = controllers.get(id);
 
  if (!c) { c = createConversationController(id); controllers.set(id,c); c.callbacks.onConnState(...connectionSnapshot);
+ const summary = summaryById.get(id);
+ if (summary) syncConversationTitle(id, summary.title);
 
- if (helloSnapshot) { const instance = c; void c.ready.then(() => instance.callbacks.onServerMessage(helloSnapshot!)); }
+ if (helloSnapshot) c.noteHelloOk(helloSnapshot);
 
  for (const port of connectedPanels) {
    if (panelConversation(port) === id) {
@@ -523,7 +745,9 @@ function controller(id: string) {
 }
 
 function handlePanelSync(port: chrome.runtime.Port, msg: Extract<PanelToBg, { kind: "sync" }>): { targetId: string; syncMsg: Extract<PanelToBg, { kind: "sync" }> } {
-  const knownIds = new Set<string>([...controllers.keys(), ...conversationSummaries.map(c => c.id)]);
+  const knownIds = conversationSummariesLoaded
+    ? new Set<string>([...controllers.keys(), ...summaryById.keys()])
+    : new Set<string>([...controllers.keys(), ...summaryById.keys(), ...knownStoredHistoryIds]);
   const resolution = resolveBackgroundSyncTarget({
     selectedConversationId: panelConversation(port),
     clearGeneration,
@@ -535,6 +759,11 @@ function handlePanelSync(port: chrome.runtime.Port, msg: Extract<PanelToBg, { ki
   });
 
   if (resolution.shouldSelectInPanel) selectInPanel(port, resolution.targetId);
+  else if (!panelSelection.has(port)) {
+    panelSelection.set(port, resolution.targetId);
+    const windowId = panelWindow.get(port);
+    if (windowId !== undefined) setWindowVisibleConversation(windowId, resolution.targetId);
+  }
 
   if (resolution.missedClear) {
     try {
@@ -580,6 +809,7 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   if (routed.kind === "panel_window" && Number.isInteger(routed.windowId)) {
     const prevWindowId = panelWindow.get(port);
     panelWindow.set(port, routed.windowId);
+    if (!panelSelection.has(port)) panelSelection.set(port, selectedAtReceipt);
     publishPanelState();
 
     if (prevWindowId !== undefined && prevWindowId !== routed.windowId) syncWindowVisibleConversation(prevWindowId);
@@ -591,16 +821,19 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
 
   if ((routed.kind !== "sync" && routed.kind !== "panel_window") || !focusedPanel) focusPanel(port);
 
-  if (routed.kind === "select_conversation") broadcastConversations();
+  if (routed.kind === "select_conversation") sendConversations(port);
 
-  if (routed.kind === "sync") { broadcastConversations(); transport.sendClientMessage({ type: "conversation_list" }); }
+  if (routed.kind === "sync") { sendConversations(port); transport.sendClientMessage({ type: "conversation_list" }); }
 
   if (routed.kind === "select_conversation" || routed.kind === "panel_window") return;
 
   if (routed.kind === "client" && routed.msg?.type === "voice") return;
   const requested = synced ? synced.targetId : routed.kind === "client" ? routed.msg?.conversationId : "conversationId" in routed ? routed.conversationId : undefined;
   const targetId = validConversationId(requested) ? requested : selectedAtReceipt;
-  const target = targetId === "default" ? controller("default") : controllers.get(targetId);
+  const target = targetId === "default"
+    || (routed.kind === "sync" && (!conversationSummariesLoaded || summaryById.has(targetId) || knownStoredHistoryIds.has(targetId)))
+    ? controller(targetId)
+    : controllers.get(targetId);
 
   if (!target) return;
   void target.ready.then(() => target.handlePanelMessage(port, routed));
@@ -867,6 +1100,8 @@ function postTabTranslationState(windowId: number | undefined, tabId: number, tr
 async function notifyTabTranslationState(tabId: number, known?: boolean): Promise<void> {
  const seq = (tabTranslationSeq.get(tabId) ?? 0) + 1;
  tabTranslationSeq.set(tabId, seq);
+
+ if (!connectedPanels.size) return;
  const tab = await chrome.tabs.get(tabId).catch(() => null);
 
  if (!tab?.active || tabTranslationSeq.get(tabId) !== seq) return;
@@ -934,17 +1169,19 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   tabPrewarm.invalidate(tabId);
   tabTranslationSeq.set(tabId, (tabTranslationSeq.get(tabId) ?? 0) + 1);
 
-  if (tab.active) postTabTranslationState(tab.windowId, tabId, false);
- } else if (changeInfo.status === "complete" && tab.active) {
+  if (tab.active && connectedPanels.size) postTabTranslationState(tab.windowId, tabId, false);
+ } else if (changeInfo.status === "complete" && tab.active && connectedPanels.size) {
   void notifyTabTranslationState(tabId);
  }
 
- for (const c of controllers.values()) c.restoreControlBannerOnUpdate(tabId, changeInfo);
+ if (changeInfo.status === "complete") {
+  for (const c of controllers.values()) if (c.needsControlBanner()) c.restoreControlBannerOnUpdate(tabId, changeInfo);
+ }
 });
 
 chrome.tabs.onActivated.addListener((info) => {
  void notifyTabTranslationState(info.tabId);
- for (const c of controllers.values()) c.restoreControlBannerOnActivate(info.tabId);
+ for (const c of controllers.values()) if (c.needsControlBanner()) c.restoreControlBannerOnActivate(info.tabId);
 });
 
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
@@ -1150,6 +1387,58 @@ function scheduleHistoryPrune(): void {
 }
 
 async function pruneStoredHistory(keep: number): Promise<void> {
+ const keys = await storageKeys(chrome.storage.local);
+ const historyKeys = keys ? keys.filter(key => key.startsWith(HISTORY_PREFIX)) : null;
+
+ if (historyKeys) {
+  let metaChanged = false;
+  const present = new Set(historyKeys);
+
+  for (const key of Object.keys(historyMeta)) {
+   if (!present.has(key)) {
+    delete historyMeta[key];
+    knownStoredHistoryIds.delete(key.slice(HISTORY_PREFIX.length));
+    metaChanged = true;
+   }
+  }
+
+  if (historyKeys.length <= keep) {
+   if (metaChanged && historyMetaLoaded) await chrome.storage.local.set({ [HISTORY_META_KEY]: historyMeta });
+
+   return;
+  }
+
+  const missing = historyKeys.filter(key => !Object.hasOwn(historyMeta, key));
+  const fetched = missing.length ? await chrome.storage.local.get(missing) : {};
+  const records = historyKeys.map(key => {
+   const updatedAt = Object.hasOwn(historyMeta, key) ? historyMeta[key]!.updatedAt : historyUpdatedAt(fetched[key]);
+
+   if (!Object.hasOwn(historyMeta, key)) {
+    const hasWaiting = storedExchanges(fetched[key]).length > 0;
+    historyMeta[key] = hasWaiting ? { updatedAt, hasWaiting: true } : { updatedAt };
+    metaChanged = true;
+   }
+
+   return { key, updatedAt };
+  });
+
+  const drop = historyKeysToDrop(records, keep);
+
+  for (const key of drop) {
+   delete historyMeta[key];
+   knownStoredHistoryIds.delete(key.slice(HISTORY_PREFIX.length));
+   waitingRestoreIds.delete(key.slice(HISTORY_PREFIX.length));
+   metaChanged = true;
+  }
+
+  if (drop.length) await chrome.storage.local.remove(drop);
+
+  if (metaChanged && historyMetaLoaded) await chrome.storage.local.set({ [HISTORY_META_KEY]: historyMeta });
+
+  return;
+ }
+
+ if (historyMetaLoaded && Object.keys(historyMeta).length <= keep) return;
  const all = await chrome.storage.local.get(null);
 
  const records = Object.keys(all)
@@ -1158,7 +1447,15 @@ async function pruneStoredHistory(keep: number): Promise<void> {
 
  const drop = historyKeysToDrop(records, keep);
 
+ for (const key of drop) {
+  delete historyMeta[key];
+  knownStoredHistoryIds.delete(key.slice(HISTORY_PREFIX.length));
+  waitingRestoreIds.delete(key.slice(HISTORY_PREFIX.length));
+ }
+
  if (drop.length) await chrome.storage.local.remove(drop);
+
+ if (historyMetaLoaded) await chrome.storage.local.set({ [HISTORY_META_KEY]: historyMeta });
 }
 
 let changingHistory = false;
@@ -1204,15 +1501,21 @@ async function updateHostHistory(replacement?: { conversationId: string; windowS
 }
 
 async function clearStoredChatKeys(): Promise<void> {
- const [local, session] = await Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(null)]);
- const localKeys = Object.keys(local).filter(key =>
+ const [localKeyList, sessionKeyList] = await Promise.all([
+  storageKeys(chrome.storage.local),
+  storageKeys(chrome.storage.session),
+ ]);
+ const allLocalKeys = localKeyList ?? Object.keys(await chrome.storage.local.get(null));
+ const allSessionKeys = sessionKeyList ?? Object.keys(await chrome.storage.session.get(null));
+ const localKeys = allLocalKeys.filter(key =>
   key.startsWith(HISTORY_PREFIX)
+  || key === HISTORY_META_KEY
   || key.startsWith("sideagent_conversation_draft:")
   || key.startsWith("sideagent_conversation_draft_attachments:")
   || key === "selectedConversationId"
   || key === "sideagent_open_threads_hidden",
  );
- const sessionKeys = Object.keys(session).filter(key =>
+ const sessionKeys = allSessionKeys.filter(key =>
   key.startsWith(HISTORY_PREFIX)
   || key.startsWith("controlGate:")
   || key === ASK_STORE || key === NUDGE_DRAFT_KEY
@@ -1231,8 +1534,17 @@ async function clearAllChatHistory(): Promise<void> {
   historyPruneTimer = undefined;
  }
 
+ // WHY: release cached OPFS SyncAccessHandles in the offscreen worker before clearDurableStorage() calls removeEntry('pi-durable', { recursive: true }).
+ await chrome.runtime.sendMessage({ target: "bys-opfs", op: "release_all" }).catch(() => undefined);
  const reply = await updateHostHistory();
  clearConversationTitles();
+ lastSentTitle.clear();
+ lastTaskViews.clear();
+ latestModelInfo.clear();
+ historyMeta = {};
+ knownStoredHistoryIds.clear();
+ waitingRestoreIds.clear();
+ sessionHistoryKeys.clear();
  selectedConversationId = "default";
  setVisibleConversationId("default");
  clearWindowVisibleConversation();
@@ -1244,6 +1556,8 @@ async function clearAllChatHistory(): Promise<void> {
   if (windowId !== undefined) setWindowVisibleConversation(windowId, "default");
  }
  conversationSummaries = ensureClearedConversations(reply?.conversations ?? []);
+ summaryById.clear();
+ for (const c of conversationSummaries) summaryById.set(c.id, c);
  conversationSummariesLoaded = true;
  const nextGeneration = crypto.randomUUID();
  clearGeneration = nextGeneration;
@@ -1295,17 +1609,68 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
  return true;
 });
 
+function isActiveControlSnapshot(raw: unknown): boolean {
+ if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+ const snap = raw as { owner?: unknown; lastStatus?: unknown; team?: { phase?: unknown } };
+
+ if (snap.owner === "user" || snap.lastStatus === "running" || snap.lastStatus === "user") return true;
+ const phase = snap.team?.phase;
+
+ return phase === "draining" || phase === "user" || phase === "restoring" || phase === "partial";
+}
+
 startupReady = (async () => {
  try {
-  const [stored, local] = await Promise.all([chrome.storage.session.get(null), chrome.storage.local.get(null)]);
+  const [sessionKeys, localKeys, local] = await Promise.all([
+   storageKeys(chrome.storage.session),
+   storageKeys(chrome.storage.local),
+   chrome.storage.local.get(["selectedConversationId", HISTORY_META_KEY]),
+  ]);
+  const controlKeys = sessionKeys ? sessionKeys.filter(key => key.startsWith("controlGate:")) : null;
+  const stored = controlKeys
+   ? await chrome.storage.session.get([DRAFT_GENERATION, "selectedConversationId", ...controlKeys])
+   : await chrome.storage.session.get(null);
+
   if (!clearGeneration && typeof stored[DRAFT_GENERATION] === "string") clearGeneration = stored[DRAFT_GENERATION];
   selectedConversationId = validConversationId(local.selectedConversationId) ? local.selectedConversationId : validConversationId(stored.selectedConversationId) ? stored.selectedConversationId : "default";
   setVisibleConversationId(selectedConversationId);
-  controller("default");
 
-  for (const key of Object.keys({...stored,...local})) if (key.startsWith(HISTORY_PREFIX)) controller(key.slice(HISTORY_PREFIX.length));
+  if (local[HISTORY_META_KEY] !== undefined) mergeHistoryMeta(parseHistoryMeta(local[HISTORY_META_KEY]));
+
+  if (localKeys) {
+   for (const key of localKeys) {
+    if (key.startsWith(HISTORY_PREFIX)) knownStoredHistoryIds.add(key.slice(HISTORY_PREFIX.length));
+   }
+  }
+
+  if (sessionKeys) {
+   for (const key of sessionKeys) {
+    if (key.startsWith(HISTORY_PREFIX)) {
+     sessionHistoryKeys.add(key);
+     knownStoredHistoryIds.add(key.slice(HISTORY_PREFIX.length));
+    }
+   }
+   sessionHistoryKeysKnown = true;
+  } else {
+   for (const key of Object.keys(stored)) {
+    if (key.startsWith(HISTORY_PREFIX)) {
+     sessionHistoryKeys.add(key);
+     knownStoredHistoryIds.add(key.slice(HISTORY_PREFIX.length));
+    }
+   }
+   sessionHistoryKeysKnown = true;
+  }
+
   controller(selectedConversationId);
-  await pruneStoredHistory(MAX_STORED_HISTORY_KEYS);
+
+  for (const [key, value] of Object.entries(stored)) {
+   if (key.startsWith("controlGate:") && isActiveControlSnapshot(value)) {
+    const id = key.slice("controlGate:".length);
+    if (validConversationId(id)) controller(id);
+   }
+  }
+
+  if (knownStoredHistoryIds.size > MAX_STORED_HISTORY_KEYS) scheduleHistoryPrune();
  } catch (error) {
   console.error("[sideagent] 启动恢复失败，仍继续连接", error);
  } finally {
@@ -1486,7 +1851,7 @@ let restoredExchanges: WaitingExchange[] = [];
 const historyKey = `${HISTORY_PREFIX}${conversationId}`;
 
 const historyReady = historyAreaCleaned.then(() => chrome.storage.local.get(historyKey)).then(async got => {
- const saved: unknown = got[historyKey] ?? (await chrome.storage.session.get(historyKey))[historyKey];
+ const saved: unknown = got[historyKey] ?? (!sessionHistoryKeysKnown || sessionHistoryKeys.has(historyKey) ? (await chrome.storage.session.get(historyKey))[historyKey] : undefined);
  panelHistory.restore(saved);
  restoredExchanges = storedExchanges(saved);
  for (const item of restoredExchanges) for (const row of exchangeRows(item, conversationId)) panelHistory.record(row);
@@ -1497,10 +1862,7 @@ let historyFlushDue = 0;
 let disposed = false;
 
 function hasPersistableHistory(): boolean {
- return panelHistory.since().some(({ item }) => !(
-  item.kind === "server"
-  && (item.msg.type === "status" || (item.msg.type === "agent_event" && item.msg.event.kind === "thinking_level"))
- ));
+ return panelHistory.hasPersistable();
 }
 
 function flushHistory() {
@@ -1516,18 +1878,30 @@ async function saveHistory() {
  const deletedDeliveryIds = panelHistory.deletedDeliveries();
 
  if (!hasPersistableHistory() && !deletedDeliveryIds.length && !waitingExchanges.length) {
-  await Promise.all([chrome.storage.local.remove(historyKey), chrome.storage.session.remove(historyKey)]);
+  delete historyMeta[historyKey];
+  knownStoredHistoryIds.delete(conversationId);
+  waitingRestoreIds.delete(conversationId);
+  await Promise.all([
+   chrome.storage.local.remove(historyKey),
+   chrome.storage.session.remove(historyKey),
+   historyMetaLoaded ? chrome.storage.local.set({ [HISTORY_META_KEY]: historyMeta }) : Promise.resolve(),
+  ]);
 
   return;
  }
+ const updatedAt = Date.now();
  const stored: StoredPanelHistory = {
-  updatedAt: Date.now(),
+  updatedAt,
   entries: panelHistory.persistWindow(HISTORY_PERSIST_BUDGET_BYTES),
   seqFloor: panelHistory.seqFloor(),
   ...(deletedDeliveryIds.length ? { deletedDeliveryIds } : {}),
   ...(waitingExchanges.length ? { waiting: waitingExchanges.map(item => ({ ...item, attachments: item.attachments.filter(file => file.type !== "image") })) } : {}),
  };
- await chrome.storage.local.set({[historyKey]:stored});
+ historyMeta[historyKey] = waitingExchanges.length ? { updatedAt, hasWaiting: true } : { updatedAt };
+ knownStoredHistoryIds.add(conversationId);
+ if (waitingExchanges.length) waitingRestoreIds.add(conversationId);
+ else waitingRestoreIds.delete(conversationId);
+ await chrome.storage.local.set(historyMetaLoaded ? { [historyKey]: stored, [HISTORY_META_KEY]: historyMeta } : { [historyKey]: stored });
  scheduleHistoryPrune();
 }
 
@@ -1571,6 +1945,7 @@ function clearHistory(): void {
  statusBySession.clear();
  activityBySession.clear();
  noteRunSettle(conversationId, { busy: false, checking: false });
+ controlPersisted = false;
  void chrome.storage.session.remove(CONTROL_STORE).catch(() => {});
 }
 
@@ -1665,8 +2040,12 @@ function cancelHandbackCapture(): void {
   if (exchange.state.phase === "reading_handback") exchange.state = { phase: "idle" };
 }
 
+let controlPersisted = false;
+let controlHydrated = false;
+
 function persistControl(): void {
   const snap = {...snapshotControl(gate, lastStatus, team.view()), runId: epochRunId ?? null};
+  controlPersisted = true;
   void chrome.storage.session.set({ [CONTROL_STORE]: snap }).catch(() => {
   });
 }
@@ -1790,6 +2169,7 @@ async function hydrateControl(): Promise<void> {
   try {
     const got = await chrome.storage.session.get(CONTROL_STORE);
     const saved = got[CONTROL_STORE] as {runId?: string | null} | undefined;
+    if (saved !== undefined) controlPersisted = true;
     epochRunId = saved?.runId ?? null;
     const applied = applyControlSnapshot(gate, got[CONTROL_STORE], team);
     lastStatus = applied.lastStatus;
@@ -1801,15 +2181,16 @@ async function hydrateControl(): Promise<void> {
       for (const m of team.view()?.members ?? []) statusBySession.set(m.sessionId, m.phase === "restored" ? "running" : "user");
 
       void showUserControlGuarded();
-    } else {
+    } else if (conversationId === "default") {
       try {
         const { tab } = await getActiveTab();
-
-        if (conversationId === "default") await hideUserControlBanners(tab?.id);
+        await hideUserControlBanners(tab?.id);
       } catch {
       }
     }
   } catch {
+  } finally {
+    controlHydrated = true;
   }
 }
 
@@ -1822,7 +2203,6 @@ function handleConnState(state: ConnState, detail?: string): void {
 
   if (state !== "connected" && teamHeld() && !gate.isUser() && !exchange.pending) {
     persistControl();
-    broadcast({kind:"conn",state,detail});
 
     return;
   }
@@ -1851,13 +2231,13 @@ function handleConnState(state: ConnState, detail?: string): void {
       activityBySession.clear();
       lastStatus = lostPending.lastStatus;
       gate.abort();
-      persistControl();
+      if (controlPersisted) persistControl();
       void memberTabIds().then(ids => hideControlBannersForOwner(conversationId, ids));
     } else {
       lastStatus = lostPending.lastStatus;
 
       if (gate.isUser() || gate.isDraining) statusBySession.set(LEAD_SESSION_ID, lastStatus);
-      persistControl();
+      if (controlPersisted || gate.isUser() || gate.isDraining || lastStatus !== "idle" || team.view() !== null) persistControl();
     }
   } else if (teamHeld() || gate.isUser() || gate.isDraining || exchange.pending?.action === "takeover") {
     const view = team.view();
@@ -1876,19 +2256,28 @@ function handleConnState(state: ConnState, detail?: string): void {
     emitLocalStatus(gate.isUser() ? "user" : lastStatus);
     void showUserControlGuarded();
   }
-
-  broadcast({ kind: "conn", state, detail });
 }
 
-let lastModelInfo: Extract<ServerMessage, { type: "model_info" }> | null = null;
+let lastModelInfo: Extract<ServerMessage, { type: "model_info" }> | null = latestModelInfo.get(conversationId) ?? null;
+
+function noteHelloOk(msg: Extract<ServerMessage, { type: "hello_ok" }>): void {
+  lastHelloOk = { version: msg.version, model: conversationId === "default" ? msg.model : lastModelInfo?.model, models: msg.models };
+
+  if (msg.models && conversationId === "default" && !lastModelInfo) {
+    lastModelInfo = { type: "model_info", model: msg.model, models: msg.models };
+  }
+}
 
 function broadcast(msg: BgToPanel): void {
   if (disposed) return;
   msg = { ...msg, conversationId } as BgToPanel;
 
   if (msg.kind === "server") msg = { ...msg, msg: { ...msg.msg, conversationId } };
+  const global = msg.kind === "server" && isGlobalServerMessage(msg.msg);
 
   for (const panel of connectedPanels) {
+    if (!global && panelConversation(panel) !== conversationId) continue;
+
     try {
       panel.postMessage(msg);
     } catch {
@@ -1925,8 +2314,6 @@ function broadcastVisibleServer(msg: PanelHistoryServerMessage): void {
 function emitNotice(message: string, kind: "notice" | "error" = "notice"): void {
   broadcastVisibleServer({ type: "agent_event", event: { kind, message } });
 }
-
-const lastTaskViews = new Map<string, Extract<ServerMessage, { type: "task_view" }>["view"]>();
 
 function teamHeld(): boolean {
   const phase = team.view()?.phase;
@@ -2109,7 +2496,7 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
 }
 
 function reconcileControlRun(): void {
-  const current = conversationSummaries.find(c => c.id === conversationId);
+  const current = summaryById.get(conversationId);
   const nextRun = current?.runId;
 
   if (!nextRun || nextRun === epochRunId) return;
@@ -2142,7 +2529,7 @@ const callbacks: UplinkHandlers = {
     reconcileControlRun();
 
     if (msg.type === "task_view") { lastTaskViews.set(msg.view.conversationId, msg.view); rememberTaskTab(msg.view); }
-    const knownRun=conversationSummaries.find(c=>c.id===conversationId)?.runId;
+    const knownRun = summaryById.get(conversationId)?.runId;
 
     if (knownRun && msg.runId && knownRun !== msg.runId && ["team_status","control_result","status","agent_event"].includes(msg.type)) return;
 
@@ -2410,7 +2797,7 @@ async function executeToolCall(
     if(name==='page_translation'&&params.action==='settle')return;
     if(cancelledToolCalls.has(id))throw new Error('操作已取消，操作未执行。');
     if(programExpired())throw new Error('网页程序已超时，操作未执行。');
-    const current=conversationSummaries.find(c=>c.id===conversationId)?.runId;
+    const current = summaryById.get(conversationId)?.runId;
 
     if(runId&&(abortedRuns.has(runId)||current!==runId))throw new Error('原任务已停止或发生变化，操作未执行。');
 
@@ -2933,7 +3320,7 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
 }
 
 async function handleAbort(taskRequestId?:string): Promise<void> {
-  const runId=conversationSummaries.find(c=>c.id===conversationId)?.runId;
+  const runId = summaryById.get(conversationId)?.runId;
 
   if(runId)abortedRuns.add(runId);
   cancelDrainingTakeover();
@@ -3016,7 +3403,7 @@ async function runRemoteControl(request:Extract<ServerMessage,{type:'task_contro
 
 return;}
 
-  if(conversationSummaries.find(c=>c.id===conversationId)?.runId!==request.runId){uplink.sendClientMessage({type:'task_control_result',requestId:request.requestId,action:request.action,runId:request.runId,ok:false,reason:'目标任务已变化，页面控制未执行。'});
+  if(summaryById.get(conversationId)?.runId!==request.runId){uplink.sendClientMessage({type:'task_control_result',requestId:request.requestId,action:request.action,runId:request.runId,ok:false,reason:'目标任务已变化，页面控制未执行。'});
 
 return;}
 
@@ -3072,7 +3459,7 @@ return;}
 }
 
 function requestPanelControl(action:'pause'|'resume'|'abort',tabId?:number):void{
-  const runId=conversationSummaries.find(c=>c.id===conversationId)?.runId??null;
+  const runId = summaryById.get(conversationId)?.runId ?? null;
 
   if(action==='abort'&&runId===null&&(gate.isUser()||teamHeld())){
     void handleAbort().then(()=>emitNotice('旧任务没有恢复，已清除本地控制状态。')).catch(error=>emitNotice(oneLine(error),'error'));
@@ -3151,22 +3538,23 @@ async function deliverAsk(ask: PendingAsk): Promise<void> {
 }
 
 function restoreControlBannerOnUpdate(tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo): void {
+  if (changeInfo.status !== "complete") return;
   void (async () => {
     await controlReady;
 
-    if (!(await memberTabIds()).includes(tabId)) return;
+    if (!pageIsYours()) return;
 
-    if (changeInfo.status === "complete" && pageIsYours()) {
-      await restoreControlBannerOn(tabId);
-    }
+    if (!(await memberTabIds()).includes(tabId)) return;
+    await restoreControlBannerOn(tabId);
   })();
 }
 
 function restoreControlBannerOnActivate(tabId: number): void {
   void controlReady.then(async () => {
-    if (!(await memberTabIds()).includes(tabId)) return;
+    if (!pageIsYours()) return;
 
-    if (pageIsYours()) void restoreControlBannerOn(tabId);
+    if (!(await memberTabIds()).includes(tabId)) return;
+    void restoreControlBannerOn(tabId);
   });
 }
 
@@ -3368,7 +3756,9 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
               if (!found.includes(name) && ref !== undefined && await locatedStillThere(tabId, ref)) found.push(name);
             }
           }
-          broadcast({ kind: "page_refs_found", id: msg.id, names: found } satisfies BgToPanel);
+          if (connectedPanels.has(port)) {
+            try { port.postMessage({ kind: "page_refs_found", id: msg.id, names: found, conversationId } satisfies BgToPanel); } catch { }
+          }
         })();
         break;
       }
@@ -3377,7 +3767,10 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
           const tabId = await pageRefTab();
           const ref = tabId == null ? undefined : locatedRef(tabId, msg.name);
           const ok = tabId != null && ref !== undefined && await pointAtLocated(tabId, ref, `「${msg.name.trim().slice(0, 20)}」在这里`);
-          broadcast({ kind: "page_ref_pointed", id: msg.id, ok } satisfies BgToPanel);
+
+          if (connectedPanels.has(port)) {
+            try { port.postMessage({ kind: "page_ref_pointed", id: msg.id, ok, conversationId } satisfies BgToPanel); } catch { }
+          }
         })();
         break;
       }
@@ -3494,7 +3887,7 @@ async function noteExchange(item: WaitingExchange): Promise<void> {
   flushHistory();
 }
 
-return { importReading, tellRestored: () => { void historyReady.then(() => restoredExchanges.splice(0).forEach(tellAssistant)); }, noteExchange, clearHistory, dispose, isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
+return { importReading, tellRestored: () => { void historyReady.then(() => restoredExchanges.splice(0).forEach(tellAssistant)); }, noteExchange, clearHistory, dispose, noteHelloOk, reconcileRun: reconcileControlRun, needsControlBanner: () => !controlHydrated || pageIsYours(), isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
 spoken: async (text: string, context?: PageContext, card?: NudgeCard, typed = false, attachments?: import("../../../shared/protocol.js").Attachment[]) => {
   const sent = uplink.sendClientMessage(await attachPageContext({ type: lastStatus === "idle" ? "user_message" : "steer", text, context, ...(attachments?.length ? { attachments } : {}), ...(card || typed ? {} : { spoken: true as const }) }));
 

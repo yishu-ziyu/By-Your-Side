@@ -36,6 +36,8 @@ const JOINED_ANSWER_MAX = 16_000;
 
 const MAX_DELETED_DELIVERY_IDS = 500;
 
+const textEncoder = new TextEncoder();
+
 function cleanEntry(entry: PanelHistoryEntry): PanelHistoryEntry | null {
   const item = entry?.item;
 
@@ -84,8 +86,87 @@ export function answerPiece(item: PanelHistoryItem): AnswerPiece | null {
   return { ...item.msg, event: item.msg.event };
 }
 
+interface HistoryNode {
+  entry: PanelHistoryEntry;
+  prev: HistoryNode | null;
+  next: HistoryNode | null;
+  streamKey?: string;
+  usageKey?: string;
+  planKey?: string;
+  receiptKey?: string;
+  deliveryKey?: string;
+}
+
+function addToIndex(map: Map<string, Set<HistoryNode>>, key: string, node: HistoryNode): void {
+  let set = map.get(key);
+
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(node);
+}
+
+function removeFromIndex(map: Map<string, Set<HistoryNode>>, key: string, node: HistoryNode): void {
+  const set = map.get(key);
+
+  if (!set) return;
+  set.delete(node);
+
+  if (set.size === 0) map.delete(key);
+}
+
+function firstInIndex(map: Map<string, Set<HistoryNode>>, key: string): HistoryNode | undefined {
+  return map.get(key)?.values().next().value;
+}
+
+function conversationKey(conversationId: string | undefined): string {
+  return conversationId ?? "";
+}
+
+function sliceEntryForSince(entry: PanelHistoryEntry, afterSeq: number): PanelHistoryEntry {
+  const shown = entry.pieces?.filter(([seq]) => seq <= afterSeq).at(-1)?.[1] ?? 0;
+  const text = shown ? answerPiece(entry.item) : null;
+
+  return shown && text
+    ? { ...entry, item: { kind: "server" as const, msg: { ...text, event: { ...text.event, delta: text.event.delta.slice(shown) } } } }
+    : entry;
+}
+
+// WHY: chunking one contiguous answer run forward keeps merged piece boundaries, seq, and occurredAt identical to full-array joining without scanning entries older than the persistence budget.
+function mergeAnswerRun(run: readonly PanelHistoryEntry[]): PanelHistoryEntry[] {
+  const out: PanelHistoryEntry[] = [];
+  let open: { entry: PanelHistoryEntry & Required<Pick<PanelHistoryEntry, "pieces">>; text: AnswerPiece } | null = null;
+
+  for (const entry of run) {
+    const piece = answerPiece(entry.item)!;
+    const cuts = entry.pieces ?? [[entry.seq, piece.event.delta.length]];
+
+    if (open && open.text.sessionId === piece.sessionId && open.text.runId === piece.runId && open.text.event.delta.length + piece.event.delta.length <= JOINED_ANSWER_MAX) {
+      const shift = open.text.event.delta.length;
+      open.entry.pieces.push(...cuts.map(([seq, end]): [number, number] => [seq, end + shift]));
+      open.entry.seq = entry.seq;
+      open.text.event.delta += piece.event.delta;
+    } else {
+      const text = { ...piece, event: { ...piece.event } };
+      open = { text, entry: { seq: entry.seq, occurredAt: entry.occurredAt, item: { kind: "server", msg: text }, pieces: [...cuts] } };
+      out.push(open.entry);
+    }
+  }
+
+  return out;
+}
+
 export class PanelHistory {
-  private readonly entries: PanelHistoryEntry[] = [];
+  private head: HistoryNode | null = null;
+  private tail: HistoryNode | null = null;
+  private count = 0;
+  private readonly bySeq = new Map<number, HistoryNode>();
+  private readonly streamNodes = new Map<string, Set<HistoryNode>>();
+  private readonly usageNodes = new Map<string, Set<HistoryNode>>();
+  private readonly planNodes = new Map<string, Set<HistoryNode>>();
+  private readonly receiptNodes = new Map<string, Set<HistoryNode>>();
+  private readonly deliveryNodes = new Map<string, Set<HistoryNode>>();
   private readonly deletedDeliveryIds = new Set<string>();
   private nextSeq = 1;
 
@@ -95,82 +176,152 @@ export class PanelHistory {
     }
   }
 
+  private indexNode(node: HistoryNode): void {
+    const item = node.entry.item;
+    this.bySeq.set(node.entry.seq, node);
+
+    if (item.kind !== "server" || item.msg.type !== "agent_event") return;
+    const conv = conversationKey(item.msg.conversationId);
+    const event = item.msg.event;
+
+    if (event.kind === "user_delivery_stream") {
+      const key = `${conv}\0${event.stream.id}`;
+      node.streamKey = key;
+      addToIndex(this.streamNodes, key, node);
+    } else if (event.kind === "context_usage") {
+      node.usageKey = conv;
+      addToIndex(this.usageNodes, conv, node);
+    } else if (event.kind === "user_delivery") {
+      const key = `${conv}\0${event.delivery.id}`;
+      node.deliveryKey = key;
+      addToIndex(this.deliveryNodes, key, node);
+    }
+
+    if (event.kind === "notice") {
+      if (event.plan) {
+        const key = `${conversationKey(event.plan.conversationId)}\0${event.plan.id}`;
+        node.planKey = key;
+        addToIndex(this.planNodes, key, node);
+      }
+
+      if (event.receipt) {
+        const key = `${conversationKey(event.receipt.conversationId)}\0${event.receipt.requestId}`;
+        node.receiptKey = key;
+        addToIndex(this.receiptNodes, key, node);
+      }
+    }
+  }
+
+  private appendNode(entry: PanelHistoryEntry): HistoryNode {
+    const node: HistoryNode = { entry, prev: this.tail, next: null };
+
+    if (this.tail) this.tail.next = node;
+    else this.head = node;
+    this.tail = node;
+    this.count += 1;
+    this.indexNode(node);
+
+    return node;
+  }
+
+  private unlinkNode(node: HistoryNode): void {
+    if (node.prev) node.prev.next = node.next;
+    else this.head = node.next;
+
+    if (node.next) node.next.prev = node.prev;
+    else this.tail = node.prev;
+
+    node.prev = null;
+    node.next = null;
+    this.count -= 1;
+    this.bySeq.delete(node.entry.seq);
+
+    if (node.streamKey !== undefined) removeFromIndex(this.streamNodes, node.streamKey, node);
+
+    if (node.usageKey !== undefined) removeFromIndex(this.usageNodes, node.usageKey, node);
+
+    if (node.planKey !== undefined) removeFromIndex(this.planNodes, node.planKey, node);
+
+    if (node.receiptKey !== undefined) removeFromIndex(this.receiptNodes, node.receiptKey, node);
+
+    if (node.deliveryKey !== undefined) removeFromIndex(this.deliveryNodes, node.deliveryKey, node);
+  }
+
+  private trimToLimit(): void {
+    while (this.count > this.limit && this.head) {
+      this.unlinkNode(this.head);
+    }
+  }
+
+  private removeIndexed(map: Map<string, Set<HistoryNode>>, key: string): void {
+    const existing = map.get(key);
+
+    if (!existing) return;
+
+    for (const node of [...existing]) this.unlinkNode(node);
+  }
+
   record(item: PanelHistoryItem): PanelHistoryEntry {
-    const last = this.entries.at(-1);
+    const last = this.tail?.entry;
 
     if (last && sameStatus(last.item, item)) return last;
 
-    if(item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "artifact" && item.msg.event.action === "saved") {
+    if (item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "artifact" && item.msg.event.action === "saved") {
       const { content: _content, ...event } = item.msg.event;
-      item = {...item,msg:{...item.msg,event}};
+      item = { ...item, msg: { ...item.msg, event } };
     }
 
-    const stream=item.kind==='server'&&item.msg.type==='agent_event'&&item.msg.event.kind==='user_delivery_stream'?item.msg.event.stream:null;
-    const completed=item.kind==='server'&&item.msg.type==='agent_event'&&item.msg.event.kind==='user_delivery'?item.msg.event.delivery:null;
+    const stream = item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery_stream" ? item.msg.event.stream : null;
+    const completed = item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery" ? item.msg.event.delivery : null;
 
-    if(stream||completed){
-      const id=stream?.id??completed!.id;
+    if ((stream || completed) && item.kind === "server") {
+      const key = `${conversationKey(item.msg.conversationId)}\0${stream?.id ?? completed!.id}`;
+      this.removeIndexed(this.streamNodes, key);
+    }
 
-      for(let i=this.entries.length-1;i>=0;i--){
-        const old=this.entries[i]!.item;
+    if (contextUsage(item) && item.kind === "server") {
+      this.removeIndexed(this.usageNodes, conversationKey(item.msg.conversationId));
+    }
 
-        if(old.kind==='server'&&old.msg.type==='agent_event'&&old.msg.event.kind==='user_delivery_stream'&&old.msg.event.stream.id===id&&item.kind==='server'&&old.msg.conversationId===item.msg.conversationId)this.entries.splice(i,1);
+    const plan = taskPlan(item);
+
+    if (plan) {
+      const key = `${conversationKey(plan.conversationId)}\0${plan.id}`;
+      const existingNode = firstInIndex(this.planNodes, key);
+
+      if (existingNode) {
+        if (taskPlan(existingNode.entry.item)!.updatedAt >= plan.updatedAt) return existingNode.entry;
+        this.unlinkNode(existingNode);
       }
-    }
-
-    if (contextUsage(item)) {
-      for (let i = this.entries.length - 1; i >= 0; i--) {
-        const old = this.entries[i]!.item;
-
-        if (contextUsage(old) && old.kind === "server" && item.kind === "server" && old.msg.conversationId === item.msg.conversationId) this.entries.splice(i, 1);
-      }
-    }
-
-    const plan=taskPlan(item);
-
-    if(plan){
-      const index=this.entries.findIndex(e=>{const old=taskPlan(e.item);
-
-return old?.id===plan.id&&old.conversationId===plan.conversationId;});
-
-      if(index>=0){const old=this.entries[index]!;
-
-if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(index,1);}
     }
 
     const receipt = taskReceipt(item);
 
     if (receipt) {
-      const index = this.entries.findIndex(e=>{
-        const old=taskReceipt(e.item);
+      const key = `${conversationKey(receipt.conversationId)}\0${receipt.requestId}`;
+      const existingNode = firstInIndex(this.receiptNodes, key);
 
-        return old?.requestId===receipt.requestId && old.conversationId===receipt.conversationId;
-      });
+      if (existingNode) {
+        const old = taskReceipt(existingNode.entry.item)!;
 
-      if (index>=0) {
-        const existing=this.entries[index]!, old=taskReceipt(existing.item)!;
-
-        if (old.updatedAt>=receipt.updatedAt) return existing;
-        this.entries.splice(index,1);
+        if (old.updatedAt >= receipt.updatedAt) return existingNode.entry;
+        this.unlinkNode(existingNode);
       }
     }
 
     const delivery = userDelivery(item);
 
     if (delivery) {
-      const index = this.entries.findIndex(e => {
-        const old = userDelivery(e.item);
+      const key = `${conversationKey(delivery.conversationId)}\0${delivery.id}`;
+      const existingNode = firstInIndex(this.deliveryNodes, key);
 
-        return old?.id === delivery.id && old.conversationId === delivery.conversationId;
-      });
-
-      if (index >= 0) {
-        const existing = this.entries[index]!;
+      if (existingNode) {
+        const existing = existingNode.entry;
         const old = userDelivery(existing.item)!;
         const oldRank = DELIVERY_STATUS_RANK[old.status] ?? -1;
         const newRank = DELIVERY_STATUS_RANK[delivery.status] ?? -1;
 
-        if (newRank > oldRank && existing.item.kind === 'server' && existing.item.msg.type === 'agent_event') {
+        if (newRank > oldRank && existing.item.kind === "server" && existing.item.msg.type === "agent_event") {
           const updated = { ...old, status: delivery.status };
           existing.item = {
             ...existing.item,
@@ -189,23 +340,20 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
     }
 
     const entry = { seq: this.nextSeq++, item, occurredAt: Date.now() };
-    this.entries.push(entry);
-
-    if (this.entries.length > this.limit) {
-      this.entries.splice(0, this.entries.length - this.limit);
-    }
+    this.appendNode(entry);
+    this.trimToLimit();
 
     return entry;
   }
 
   markUndelivered(seq: number, original: import("../../../shared/protocol.js").ClientMessage): void {
-    const entry = this.entries.find(item => item.seq === seq);
+    const entry = this.bySeq.get(seq)?.entry;
 
     if (entry?.item.kind === "user") entry.item.undelivered = { original };
   }
 
   retryTarget(seq: number, text: string): { original: import("../../../shared/protocol.js").ClientMessage } | "delivered" | "gone" {
-    const entry = this.entries.find(item => item.seq === seq);
+    const entry = this.bySeq.get(seq)?.entry;
 
     if (entry?.item.kind !== "user" || entry.item.text !== text) return "gone";
 
@@ -213,61 +361,101 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
   }
 
   markDelivered(seq: number): void {
-    const entry = this.entries.find(item => item.seq === seq);
+    const entry = this.bySeq.get(seq)?.entry;
 
     if (entry?.item.kind === "user") delete entry.item.undelivered;
   }
 
-  since(afterSeq = 0): PanelHistoryEntry[] {
-    return this.entries.flatMap((entry) => {
-      if (entry.seq <= afterSeq) return [];
-      const shown = entry.pieces?.filter(([seq]) => seq <= afterSeq).at(-1)?.[1] ?? 0, text = answerPiece(entry.item);
+  hasPersistable(): boolean {
+    for (let node = this.tail; node; node = node.prev) {
+      const item = node.entry.item;
 
-      return shown && text ? [{ ...entry, item: { kind: "server" as const, msg: { ...text, event: { ...text.event, delta: text.event.delta.slice(shown) } } } }] : [entry];
-    });
-  }
-
-  // WHY: an answer arrives a few characters at a time, and stored that way the pieces take most of the space and push older messages out. Where each piece ended is kept, since a panel that reconnects asks for what came after the last one it showed; the length is bounded so that one huge answer still leaves its latest part within the budget.
-  private joinedAnswers(): PanelHistoryEntry[] {
-    const out: PanelHistoryEntry[] = [];
-    let finished = this.entries.length - 1;
-    while (finished >= 0 && answerPiece(this.entries[finished]!.item)) finished -= 1;
-    let open: { entry: PanelHistoryEntry & Required<Pick<PanelHistoryEntry, "pieces">>; text: AnswerPiece } | null = null;
-
-    this.entries.forEach((entry, index) => {
-      const piece = index < finished ? answerPiece(entry.item) : null;
-
-      if (!piece) { open = null; out.push(entry); return; }
-      const cuts = entry.pieces ?? [[entry.seq, piece.event.delta.length]];
-
-      if (open && open.text.sessionId === piece.sessionId && open.text.runId === piece.runId && open.text.event.delta.length + piece.event.delta.length <= JOINED_ANSWER_MAX) {
-        const shift = open.text.event.delta.length;
-        open.entry.pieces.push(...cuts.map(([seq, end]): [number, number] => [seq, end + shift]));
-        open.entry.seq = entry.seq;
-        open.text.event.delta += piece.event.delta;
-      } else {
-        const text = { ...piece, event: { ...piece.event } };
-        open = { text, entry: { seq: entry.seq, occurredAt: entry.occurredAt, item: { kind: "server", msg: text }, pieces: [...cuts] } };
-        out.push(open.entry);
+      if (!(item.kind === "server" && (item.msg.type === "status" || (item.msg.type === "agent_event" && item.msg.event.kind === "thinking_level")))) {
+        return true;
       }
-    });
+    }
 
-    return out;
+    return false;
   }
 
-  persistWindow(budgetBytes: number): PanelHistoryEntry[] {
-    const encoder = new TextEncoder();
+  since(afterSeq = 0): PanelHistoryEntry[] {
+    if (afterSeq <= 0) {
+      const out: PanelHistoryEntry[] = [];
+
+      for (let node = this.head; node; node = node.next) {
+        out.push(sliceEntryForSince(node.entry, afterSeq));
+      }
+
+      return out;
+    }
+
     const out: PanelHistoryEntry[] = [];
-    const entries = this.joinedAnswers();
+
+    for (let node = this.tail; node && node.entry.seq > afterSeq; node = node.prev) {
+      out.push(sliceEntryForSince(node.entry, afterSeq));
+    }
+
+    return out.reverse();
+  }
+
+  // WHY: walking backwards from the tail stops as soon as the 256 KB persistence budget fills, avoiding O(N) re-joining and re-serialization of thousands of older entries on every save.
+  persistWindow(budgetBytes: number): PanelHistoryEntry[] {
+    const out: PanelHistoryEntry[] = [];
     let bytes = 0;
+    let node = this.tail;
 
-    for (let index = entries.length - 1; index >= 0; index -= 1) {
-      const entry = entries[index]!;
-      const size = encoder.encode(JSON.stringify(entry)).length + 1;
+    while (node && answerPiece(node.entry.item)) {
+      const entry = node.entry;
+      const size = textEncoder.encode(JSON.stringify(entry)).length + 1;
 
-      if (out.length > 0 && bytes + size > budgetBytes) break;
+      if (out.length > 0 && bytes + size > budgetBytes) return out.reverse();
       out.push(entry);
       bytes += size;
+      node = node.prev;
+    }
+
+    while (node) {
+      const piece = answerPiece(node.entry.item);
+
+      if (!piece) {
+        const entry = node.entry;
+        const size = textEncoder.encode(JSON.stringify(entry)).length + 1;
+
+        if (out.length > 0 && bytes + size > budgetBytes) break;
+        out.push(entry);
+        bytes += size;
+        node = node.prev;
+        continue;
+      }
+
+      const run: PanelHistoryEntry[] = [node.entry];
+      node = node.prev;
+
+      while (node) {
+        const prevPiece = answerPiece(node.entry.item);
+
+        if (!prevPiece || prevPiece.sessionId !== piece.sessionId || prevPiece.runId !== piece.runId) break;
+        run.push(node.entry);
+        node = node.prev;
+      }
+
+      run.reverse();
+      const merged = mergeAnswerRun(run);
+      let full = false;
+
+      for (let i = merged.length - 1; i >= 0; i -= 1) {
+        const entry = merged[i]!;
+        const size = textEncoder.encode(JSON.stringify(entry)).length + 1;
+
+        if (out.length > 0 && bytes + size > budgetBytes) {
+          full = true;
+          break;
+        }
+        out.push(entry);
+        bytes += size;
+      }
+
+      if (full) break;
     }
 
     return out.reverse();
@@ -280,11 +468,11 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
 
     for (const entry of list) {
       if (!entry || !Number.isInteger(entry.seq) || !entry.item || entry.seq < this.nextSeq) continue;
-      this.entries.push(entry);
+      this.appendNode(entry);
       this.nextSeq = entry.seq + 1;
     }
 
-    if (this.entries.length > this.limit) this.entries.splice(0, this.entries.length - this.limit);
+    this.trimToLimit();
     const floor = value && typeof value === "object" && "seqFloor" in value ? value.seqFloor : undefined;
 
     if (typeof floor === "number" && Number.isSafeInteger(floor) && floor > this.nextSeq) this.nextSeq = floor;
@@ -322,7 +510,7 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
   }
 
   historyBoundary(): (HistoryBoundary & { timestamp?: number }) | undefined {
-    if (!this.entries.length || this.entries[0]!.seq === 1) return;
+    if (!this.head || this.head.entry.seq === 1) return;
     const turns = this.retainedTurns(new Set());
     const first = turns[0];
     if (!first) return;
@@ -344,7 +532,8 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
       if (partial.trim()) turns.push({ role: "assistant", text: partial, timestamp: startedAt });
       partial = "";
     };
-    for (const { seq, item, occurredAt } of this.entries) {
+    for (let node = this.head; node; node = node.next) {
+      const { seq, item, occurredAt } = node.entry;
       if (item.kind === "user") {
         finish();
         if (drop.has(seq) || item.undelivered) continue;
@@ -375,30 +564,34 @@ if(taskPlan(old.item)!.updatedAt>=plan.updatedAt)return old;this.entries.splice(
   }
 
   deleteEntries(seqs: Iterable<number>): number[] {
-    const drop = new Set(seqs);
     const removed: number[] = [];
-    let write = 0;
 
-    for (let read = 0; read < this.entries.length; read += 1) {
-      const entry = this.entries[read]!;
+    for (const seq of new Set(seqs)) {
+      const node = this.bySeq.get(seq);
 
-      if (drop.has(entry.seq)) {
-        const deletedId = deliveryIdOf(entry.item);
-        if (deletedId) this.rememberDeletedDelivery(deletedId);
-        removed.push(entry.seq);
-      } else {
-        this.entries[write] = entry;
-        write += 1;
-      }
+      if (!node) continue;
+      const deletedId = deliveryIdOf(node.entry.item);
+
+      if (deletedId) this.rememberDeletedDelivery(deletedId);
+      this.unlinkNode(node);
+      removed.push(seq);
     }
 
-    this.entries.length = write;
+    removed.sort((a, b) => a - b);
 
     return removed;
   }
 
   clear(): void {
-    this.entries.length = 0;
+    this.head = null;
+    this.tail = null;
+    this.count = 0;
+    this.bySeq.clear();
+    this.streamNodes.clear();
+    this.usageNodes.clear();
+    this.planNodes.clear();
+    this.receiptNodes.clear();
+    this.deliveryNodes.clear();
     this.deletedDeliveryIds.clear();
   }
 }
@@ -412,14 +605,16 @@ function contextUsage(item: PanelHistoryItem): boolean {
   return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "context_usage";
 }
 
-function taskReceipt(item:PanelHistoryItem) {
-  return item.kind==='server' && item.msg.type==='agent_event' && item.msg.event.kind==='notice' ? item.msg.event.receipt : undefined;
+function taskReceipt(item: PanelHistoryItem) {
+  return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "notice" ? item.msg.event.receipt : undefined;
 }
 
-function taskPlan(item:PanelHistoryItem){return item.kind==='server'&&item.msg.type==='agent_event'&&item.msg.event.kind==='notice'?item.msg.event.plan:undefined;}
+function taskPlan(item: PanelHistoryItem) {
+  return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "notice" ? item.msg.event.plan : undefined;
+}
 
 function userDelivery(item: PanelHistoryItem) {
-  return item.kind === 'server' && item.msg.type === 'agent_event' && item.msg.event.kind === 'user_delivery' ? item.msg.event.delivery : undefined;
+  return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery" ? item.msg.event.delivery : undefined;
 }
 
 function deliveryIdOf(item: PanelHistoryItem): string | undefined {

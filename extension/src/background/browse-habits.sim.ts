@@ -95,3 +95,25 @@ test("浏览习惯：旧记录一装上新版就搬走，证件号、口令和�
   assert.equal((await steps.all()).length, 4);
   assert.ok(JSON.stringify(store[BROWSE_LOG_KEY]).length < 100);
 });
+
+test("浏览习惯：4,000 条单日与多日记录归纳线性分组、保留最新条目顺序与域名上限", async () => {
+  const { store, steps, sent, panel, browse } = await setup();
+  const baseAt = Date.now() - 2 * 24 * 60 * 60_000;
+  const bulk: BrowseEvent[] = Array.from({ length: 4_000 }, (_, i) => ({
+    at: baseAt + i * 1_000,
+    day: i < 2_500 ? "2026-12-24" : "2026-12-25",
+    host: `host-${i % 250}.example`,
+    line: `12:00 记录 #${i}`,
+  }));
+  await steps.add(bulk, 0, 4_000);
+  store[BROWSE_LOG_KEY] = { since: 100, lastAt: 0, askedAt: 0 };
+  panel.open = true;
+  await browse(1);
+  const req = sent.find((m) => m.type === "browse_habit_request") as { days?: Array<{ day: string; lines: string[]; hosts: string[] }> } | undefined;
+  assert.ok(req && Array.isArray(req.days));
+  assert.equal(req.days.length >= 2, true);
+  const day24 = req.days.find((d) => d.day === "2026-12-24");
+  assert.ok(day24);
+  assert.equal(day24.lines.at(-1), "12:00 记录 #2499");
+  assert.equal(day24.hosts.length, 200);
+});

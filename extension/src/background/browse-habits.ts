@@ -71,8 +71,21 @@ export function installBrowseHabits(deps: Deps, steps: typeof browseLogStore = b
     const hostsByDay = new Map<string, Set<string>>();
 
     for (const event of await steps.all()) {
-      byDay.set(event.day, [...byDay.get(event.day) ?? [], event.line]);
-      hostsByDay.set(event.day, (hostsByDay.get(event.day) ?? new Set()).add(event.host));
+      let lines = byDay.get(event.day);
+
+      if (!lines) {
+        lines = [];
+        byDay.set(event.day, lines);
+      }
+      lines.push(event.line);
+
+      let hosts = hostsByDay.get(event.day);
+
+      if (!hosts) {
+        hosts = new Set();
+        hostsByDay.set(event.day, hosts);
+      }
+      hosts.add(event.host);
     }
 
     const days: BrowseDay[] = [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).slice(-BROWSE_DAY_LIMIT)
