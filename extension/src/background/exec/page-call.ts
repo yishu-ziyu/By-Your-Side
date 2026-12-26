@@ -94,6 +94,8 @@ async function callOnObject<T>(tabId: number, objectId: string, functionDeclarat
   return { value: result?.value as T, ...(exceptionDetails ? { failed: exceptionDetails.exception?.description ?? exceptionDetails.text ?? "" } : {}) };
 }
 
+export const readOnly = Object.assign(async () => {}, { kind: "read" as const });
+
 export async function readOnBackendNode<T>(
   tabId: number,
   backendNodeId: number,
@@ -103,7 +105,7 @@ export async function readOnBackendNode<T>(
   expectedDocumentId?: string,
   guard?: DispatchGuard | GuardPair,
 ): Promise<T> {
-  const readGuard = readGuardOf(guard) ?? Object.assign(async () => {}, { kind: "read" as const });
+  const readGuard = readGuardOf(guard) ?? readOnly;
   const objectId = await resolveBackendObjectId(tabId, backendNodeId, executionContextId, expectedDocumentId, readGuard);
   const { value, failed } = await callOnObject<T>(tabId, objectId, functionDeclaration, args, readGuard);
 
