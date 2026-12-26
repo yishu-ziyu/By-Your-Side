@@ -326,7 +326,9 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     const affected = [...current.blocks.values()].filter(b => inScope(b.element) && b.segments.some(s => translations.has(s.id)));
 
     if (translations.size !== command.translations!.length) throw new Error('译文段落标识重复，未写入页面。');
-    const unchanged = affected.filter(b => b.element.isConnected && b.segments.every(s => translations.has(s.id) && s.node.isConnected && b.element.contains(s.node) && s.node.data === (current.mode === 'translated' ? s.translation ?? s.original : s.original)));
+    const unchanged = affected.filter(b => b.element.isConnected && b.segments.every(s => translations.has(s.id) && s.node.isConnected && b.element.contains(s.node) && s.node.data === (current.mode === 'translated' ? s.translation ?? s.original : s.original) && paragraphOf(s.node) === b.element));
+
+    if (unchanged.length < affected.length) current.dirty = true;
 
     for (const block of unchanged) {
       for (const s of block.segments) s.translation = translations.get(s.id)!;
@@ -410,7 +412,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   // WHY: the page may have hidden this text, or marked it not to be translated, since it was read; then it must not be sent to the model.
   const checkedBatch = () => {
     const picked = nextBatch();
-    if (picked.every(asRead)) return picked;
+    if (command.action !== 'collect' || picked.length && picked.every(asRead)) return picked;
     scanPage();
     eligible = eligibleBlocks();
     pending = untranslated(eligible);
