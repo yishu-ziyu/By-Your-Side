@@ -1,9 +1,11 @@
-import { clickableRoles, type BrowserObservation, type BrowserControl, type BrowserActionGuard } from '../../../shared/browser-decision.js';
-import { browserContextChange } from '../../../shared/browser-decision-context.js';
-import { propValue, type AxNodeLite } from './axtree.js';
+import type { BrowserActionGuard, BrowserControl, BrowserObservation } from '../../../shared/browser-decision.js';
+import { addAxRefs } from './axstate.js';
+import { propValue, withEditors, type AxNodeLite } from './axtree.js';
 import { sendCommand } from './debugger.js';
 import { readCurrentDocument } from './exec/page-readiness.js';
-import { locateVoiceGridLink, type VoiceGridLink } from './voice-grid.js';
+import { recordLocatedNodes } from './located-names.js';
+import { withObservedDocumentIdentity } from './observation-document.js';
+import { locateVoiceGridLink, voiceGridControl, type VoiceGridCell, type VoiceGridLink } from './voice-grid.js';
 
 const allowedRoles = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'textbox', 'searchbox', 'combobox', 'spinbutton']);
 
@@ -36,8 +38,7 @@ function applyControlProps(c: BrowserControl, n: AxNodeLite): void {
   if (n.value?.value !== undefined && !c.protected) c.value = String(n.value.value);
 }
 
-function decisionControls(nodes: readonly AxNodeLite[], refs?: readonly number[]): BrowserControl[] {
-  const keep = refs ? new Set(refs) : null;
+export function decisionControls(nodes: readonly AxNodeLite[]): BrowserControl[] {
   const result: BrowserControl[] = [];
   const seenIndex = new Map<number, number>();
   const byId = new Map<string, AxNodeLite>();
@@ -144,7 +145,7 @@ function decisionControls(nodes: readonly AxNodeLite[], refs?: readonly number[]
     const id = n.backendDOMNodeId;
     const role = n.role?.value ?? '';
 
-    if (n.ignored || !id || !decides(n) || (keep && !keep.has(id))) continue;
+    if (n.ignored || !id || !decides(n)) continue;
     const prevIdx = seenIndex.get(id);
     if (prevIdx !== undefined) {
       if (result[prevIdx]!.role !== 'generic' || role === 'generic') continue;
@@ -179,296 +180,16 @@ function decisionControls(nodes: readonly AxNodeLite[], refs?: readonly number[]
     }
   }
 
-  if (refs) {
-    const order = new Map(refs.map((id, index) => [`@${id}`, index]));
-    result.sort((a, b) => (order.get(a.ref) ?? 0) - (order.get(b.ref) ?? 0));
-  }
-
   return result;
 }
 
 const scopeIdentity = (n: AxNodeLite) => `${n.frameId ?? 'page'}:${n.backendDOMNodeId ?? `ax-${n.nodeId}`}`;
 
-export function decisionDialogs(nodes: readonly AxNodeLite[]): string[] {
+function decisionDialogs(nodes: readonly AxNodeLite[]): string[] {
   return nodes.flatMap(n => !n.ignored && ['dialog', 'alertdialog'].includes(n.role?.value ?? '') ? [`${scopeIdentity(n)}:${n.name?.value ?? ''}`] : []).sort();
 }
 
-function hasDuplicateObservedBackendId(nodes: readonly AxNodeLite[], controls: readonly BrowserControl[]): boolean {
-  const admittedIds = new Set<number>();
-
-  for (const control of controls) admittedIds.add(Number(control.ref.slice(1)));
-  const seenObserved = new Set<string>();
-
-  for (const n of nodes) {
-    const id = n.backendDOMNodeId;
-
-    if (n.ignored || !id || !admittedIds.has(id)) continue;
-    const role = n.role?.value ?? '';
-
-    if (!allowedRoles.has(role) && role !== 'generic') continue;
-    const key = `${n.frameId ?? 'page'}:${id}:${role}:${n.nodeId}`;
-
-    if (seenObserved.has(key)) return true;
-    seenObserved.add(key);
-  }
-
-  return false;
-}
-
-const VIEW_CONTROL_BUDGET = 100;
-
-const VIEW_TAB_BUDGET = 64;
-
-const MAX_COLLECTED_CONTROLS = 2500;
-
-const SCOPE_SUMMARY_BUDGET = 32;
-
-type ObservationViewInput = {
-  collected: BrowserControl[];
-  tabs?: import('../../../shared/protocol.js').TabInfo[];
-  collectionComplete: boolean;
-  collectionLimitReached?: boolean;
-  generation: string;
-  textTruncated: boolean;
-  cursor?: string;
-  viewScopeId?: string;
-};
-
-type ObservationView = {
-  controls: BrowserControl[];
-  tabs?: import('../../../shared/protocol.js').TabInfo[];
-  truncated: boolean;
-  textTruncated: boolean;
-  controlsTruncated: boolean;
-  collectedCount: number;
-  collectionComplete: boolean;
-  collectionLimitReached?: boolean;
-  generation: string;
-  viewScopeId?: string;
-  viewScopeLabel?: string;
-  viewComplete: boolean;
-  visibleCount: number;
-  hasMore: boolean;
-  nextCursor?: string;
-  scopes?: import('../../../shared/browser-decision.js').BrowserScopeSummary[];
-  scopesTruncated?: boolean;
-  scopesHasMore?: boolean;
-  scopesNextCursor?: string;
-  tabsHasMore?: boolean;
-  tabsNextCursor?: string;
-  tabsTruncated?: boolean;
-};
-
-type CursorKind = 'controls' | 'tabs' | 'scopes';
-
-function encodeCursor(generation: string, kind: CursorKind, offset: number, scopeId?: string): string {
-  return scopeId !== undefined
-    ? `${generation}:${kind}:${encodeURIComponent(scopeId)}:${offset}`
-    : `${generation}:${kind}:${offset}`;
-}
-
-function decodeCursor(cursor: string, generation: string): { kind: CursorKind; offset: number; scopeId?: string } {
-  const parts = cursor.split(':');
-
-  if (parts.length < 3 || parts[0] !== generation) {
-    throw new Error('DECISION_CURSOR: 游标与当前采集代次不匹配。');
-  }
-
-  const kind = parts[1] as CursorKind;
-
-  if (kind !== 'controls' && kind !== 'tabs' && kind !== 'scopes') {
-    throw new Error('DECISION_CURSOR: 游标类型无效。');
-  }
-
-  if (kind === 'controls' && parts.length === 4) {
-    const scopeId = decodeURIComponent(parts[2]!);
-    const offset = Number(parts[3]);
-
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('DECISION_CURSOR: 游标偏移无效。');
-
-    return { kind, offset, scopeId };
-  }
-
-  if (parts.length !== 3) throw new Error('DECISION_CURSOR: 游标格式无效。');
-  const offset = Number(parts[2]);
-
-  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('DECISION_CURSOR: 游标偏移无效。');
-
-  return { kind, offset };
-}
-
-function partitionByScope(controls: readonly BrowserControl[]): Array<{ id: string; label: string; controls: BrowserControl[] }> {
-  const order: string[] = [];
-  const map = new Map<string, { id: string; label: string; controls: BrowserControl[] }>();
-
-  for (const c of controls) {
-    const id = c.scopeId ?? 'page:unscoped';
-    const label = c.scopeLabel ?? (c.scopeId ? c.scopeId : 'Page list');
-    let bucket = map.get(id);
-
-    if (!bucket) {
-      bucket = { id, label, controls: [] };
-      map.set(id, bucket);
-      order.push(id);
-    }
-
-    bucket.controls.push(c);
-  }
-
-  return order.map(id => map.get(id)!);
-}
-
-export function selectObservationView(input: ObservationViewInput): ObservationView {
-  const { collected, tabs = [], collectionComplete, collectionLimitReached, generation, textTruncated } = input;
-
-  if (!generation || generation.length > 120) throw new Error('DECISION_CURSOR: 缺少宿主采集代次。');
-  const partitions = partitionByScope(collected);
-  const hasSemanticScopes = partitions.some(p => p.id !== 'page:unscoped');
-
-  let cursor = input.cursor ? decodeCursor(input.cursor, generation) : undefined;
-  let viewScopeId = input.viewScopeId;
-
-  if (cursor?.kind === 'controls' && cursor.scopeId) viewScopeId = cursor.scopeId;
-
-  if (cursor && cursor.kind === 'scopes') {
-    const start = cursor.offset;
-
-    if (start >= partitions.length) throw new Error('DECISION_CURSOR: 分区摘要游标已过期。');
-    const slice = partitions.slice(start, start + SCOPE_SUMMARY_BUDGET);
-    const scopesHasMore = start + SCOPE_SUMMARY_BUDGET < partitions.length;
-    const controlView = selectObservationView({ ...input, cursor: undefined, viewScopeId });
-
-    return {
-      ...controlView,
-      scopes: slice.map(p => ({ id: p.id, label: p.label, count: p.controls.length, complete: true })),
-      scopesTruncated: scopesHasMore || partitions.length > SCOPE_SUMMARY_BUDGET,
-      scopesHasMore,
-      scopesNextCursor: scopesHasMore ? encodeCursor(generation, 'scopes', start + SCOPE_SUMMARY_BUDGET) : undefined,
-    };
-  }
-
-  if (cursor && cursor.kind === 'tabs') {
-    if (cursor.offset >= tabs.length) throw new Error('DECISION_CURSOR: 标签页游标已过期。');
-    const tabSlice = tabs.slice(cursor.offset, cursor.offset + VIEW_TAB_BUDGET);
-    const tabsHasMore = cursor.offset + VIEW_TAB_BUDGET < tabs.length;
-    const controlView = selectObservationView({ ...input, cursor: undefined });
-
-    return {
-      ...controlView,
-      tabs: tabSlice,
-      tabsHasMore,
-      tabsTruncated: tabsHasMore,
-      tabsNextCursor: tabsHasMore ? encodeCursor(generation, 'tabs', cursor.offset + VIEW_TAB_BUDGET) : undefined,
-    };
-  }
-
-  let pool = collected;
-  let viewScopeLabel: string | undefined;
-
-  if (viewScopeId) {
-    const part = partitions.find(p => p.id === viewScopeId);
-
-    if (!part) throw new Error('DECISION_CURSOR: 分区不在当前采集中。');
-    pool = part.controls;
-    viewScopeLabel = part.label;
-  } else if (hasSemanticScopes && collected.length > VIEW_CONTROL_BUDGET) {
-    const first = partitions[0]!;
-
-    if (first.controls.length <= VIEW_CONTROL_BUDGET) {
-      pool = first.controls;
-      viewScopeId = first.id;
-      viewScopeLabel = first.label;
-    }
-  }
-
-  const offset = cursor?.kind === 'controls' ? cursor.offset : 0;
-
-  if (offset > pool.length) throw new Error('DECISION_CURSOR: 控件游标已过期。');
-
-  if (offset === pool.length && pool.length > 0) throw new Error('DECISION_CURSOR: 控件游标已过期。');
-  const controls = pool.slice(offset, offset + VIEW_CONTROL_BUDGET);
-  const hasMoreInPool = offset + controls.length < pool.length;
-  let hasMorePartitions = false;
-
-  if (viewScopeId && hasSemanticScopes) {
-    const idx = partitions.findIndex(p => p.id === viewScopeId);
-    hasMorePartitions = idx >= 0 && idx + 1 < partitions.length && !hasMoreInPool;
-  }
-
-  const hasMore = hasMoreInPool || hasMorePartitions;
-  let nextCursor: string | undefined;
-
-  if (hasMoreInPool) {
-    nextCursor = encodeCursor(generation, 'controls', offset + controls.length, viewScopeId);
-  } else if (hasMorePartitions && viewScopeId) {
-    const idx = partitions.findIndex(p => p.id === viewScopeId);
-    const next = partitions[idx + 1];
-
-    if (next) nextCursor = encodeCursor(generation, 'controls', 0, next.id);
-  }
-
-  const scopeSummaries = partitions.map(p => ({ id: p.id, label: p.label, count: p.controls.length, complete: true }));
-  const scopes = scopeSummaries.slice(0, SCOPE_SUMMARY_BUDGET);
-  const scopesHasMore = scopeSummaries.length > SCOPE_SUMMARY_BUDGET;
-  const tabSlice = tabs.slice(0, VIEW_TAB_BUDGET);
-  const tabsHasMore = tabs.length > VIEW_TAB_BUDGET;
-
-  const view: ObservationView = {
-    controls,
-    tabs: tabs.length ? tabSlice : undefined,
-    truncated: textTruncated || !collectionComplete,
-    textTruncated,
-    controlsTruncated: !collectionComplete,
-    collectedCount: collected.length,
-    collectionComplete,
-    generation,
-    viewComplete: !hasMoreInPool,
-    visibleCount: controls.length,
-    hasMore,
-  };
-
-  if (collectionLimitReached) view.collectionLimitReached = true;
-
-  if (viewScopeId) {
-    view.viewScopeId = viewScopeId;
-    view.viewScopeLabel = viewScopeLabel;
-  }
-
-  if (nextCursor) view.nextCursor = nextCursor;
-
-  if (hasSemanticScopes || partitions.length > 1) {
-    view.scopes = scopes;
-    view.scopesTruncated = scopesHasMore;
-    view.scopesHasMore = scopesHasMore;
-
-    if (scopesHasMore) view.scopesNextCursor = encodeCursor(generation, 'scopes', SCOPE_SUMMARY_BUDGET);
-  }
-
-  if (tabs.length) {
-    view.tabsHasMore = tabsHasMore;
-    view.tabsTruncated = tabsHasMore;
-
-    if (tabsHasMore) view.tabsNextCursor = encodeCursor(generation, 'tabs', VIEW_TAB_BUDGET);
-  }
-
-  return view;
-}
-
-export function collectDecisionControls(nodes: readonly AxNodeLite[], limit = MAX_COLLECTED_CONTROLS): {
-  controls: BrowserControl[];
-  collectionComplete: boolean;
-  collectionLimitReached: boolean;
-} {
-  const all = decisionControls(nodes);
-
-  if (all.length <= limit) {
-    return { controls: all, collectionComplete: !hasDuplicateObservedBackendId(nodes, all), collectionLimitReached: false };
-  }
-
-  return { controls: all.slice(0, limit), collectionComplete: false, collectionLimitReached: true };
-}
-
-export async function readDecisionTree(tabId: number): Promise<AxNodeLite[]> {
+async function readDecisionTree(tabId: number): Promise<AxNodeLite[]> {
   type Node = {
     backendNodeId?: number;
     children?: Node[];
@@ -499,199 +220,102 @@ export async function readDecisionTree(tabId: number): Promise<AxNodeLite[]> {
     sendCommand<{ nodes?: AxNodeLite[] }>(tabId, 'Accessibility.getFullAXTree'),
   ]);
 
-  return (tree.nodes ?? []).filter(n => !n.backendDOMNodeId || !excluded.has(n.backendDOMNodeId));
+  return withEditors((tree.nodes ?? []).filter(n => !n.backendDOMNodeId || !excluded.has(n.backendDOMNodeId)));
 }
 
-class BrowserObservationRegistry {
-  private pages = new Map<string, {
-    member: string;
-    page: BrowserObservation;
-    collected: BrowserControl[];
-    collectedTabs: import('../../../shared/protocol.js').TabInfo[];
-    generation: string;
-    voiceGridLink?: VoiceGridLink;
-  }>();
-  issue(
-    member: string,
-    page: Omit<BrowserObservation, 'id' | 'observedAt'>,
-    extras?: {
-      collectedControls?: BrowserControl[];
-      collectedTabs?: import('../../../shared/protocol.js').TabInfo[];
-      generation?: string;
-      voiceGridLink?: VoiceGridLink;
-    },
-  ): BrowserObservation {
-    const key = `${member}:${page.tabId}`;
-    const generation = extras?.generation ?? page.generation ?? crypto.randomUUID();
-    const collected = extras?.collectedControls ? structuredClone(extras.collectedControls) : structuredClone(page.controls);
-    const collectedTabs = extras?.collectedTabs ? structuredClone(extras.collectedTabs) : structuredClone(page.tabs ?? []);
+const editableRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio', 'switch']);
 
-    const value: BrowserObservation = {
-      ...page,
-      id: crypto.randomUUID(),
-      observedAt: Date.now(),
-      generation,
-      collectedCount: page.collectedCount ?? collected.length,
-    };
+const comparedKeys = ['ref', 'role', 'name', 'value', 'disabled', 'checked', 'selected', 'expanded', 'focused', 'url', 'readOnly', 'protected', 'invalid', 'scopeId', 'scopeLabel'] as const;
 
-    if (this.pages.size >= 256 && !this.pages.has(key)) {
-      this.pages.delete(this.pages.keys().next().value!);
-    }
+interface Seen { observation: BrowserObservation; documentId: string; observedAt: number; controls: BrowserControl[]; dialogs: string[]; link: VoiceGridLink }
 
-    this.pages.set(key, { member, page: structuredClone(value), collected, collectedTabs, generation, voiceGridLink: extras?.voiceGridLink });
+const seenByTab = new Map<string, Seen>();
+const latestLook = new Map<string, object>();
+const MAX_SEEN = 256;
+const SEEN_MAX_AGE_MS = 15_000;
 
-    return value;
-  }
-  readActive(member: string, tabId: number): {
-    page: BrowserObservation;
-    collected: BrowserControl[];
-    collectedTabs: import('../../../shared/protocol.js').TabInfo[];
-    generation: string;
-  } | undefined {
-    const entry = this.pages.get(`${member}:${tabId}`);
+export async function observeVoiceGrid(tabId: number, member: string, cell: VoiceGridCell): Promise<BrowserObservation | undefined> {
+  const key = `${member}:${tabId}`;
+  // WHY: looking again replaces the earlier look even when nothing is found or the two overlap, so a late click cannot use the old one.
+  const look = {};
+  latestLook.set(key, look);
+  seenByTab.delete(key);
+  const { value: nodes, documentId } = await withObservedDocumentIdentity(tabId, member, () => readDecisionTree(tabId));
+  const { url } = await chrome.tabs.get(tabId);
+  const link = await locateVoiceGridLink(tabId, cell);
+  const controls = decisionControls(nodes);
+  const control = link && voiceGridControl(controls, link);
 
-    if (!entry) return undefined;
+  if (latestLook.get(key) !== look) return undefined;
+  latestLook.delete(key);
+  const refs = new Set(controls.map(c => Number(c.ref.slice(1))));
+  addAxRefs(tabId, [...refs]);
+  recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && refs.has(n.backendDOMNodeId)));
 
-    return {
-      page: structuredClone(entry.page),
-      collected: entry.collected.map(c => ({ ...c })),
-      collectedTabs: entry.collectedTabs.map(t => ({ ...t })),
-      generation: entry.generation,
-    };
-  }
-  consume(member: string, tabId: number, operation: string, params: Record<string, unknown>): BrowserObservation & { voiceGridLink?: VoiceGridLink } {
-    const guard = params.decisionGuard as BrowserActionGuard | undefined;
-    const sourceTabId = operation === 'switch_tab' ? guard?.sourceTabId : tabId;
-    const entry = this.pages.get(`${member}:${sourceTabId}`);
+  if (!documentId || !url || !control) return undefined;
+  const observation: BrowserObservation = { id: crypto.randomUUID(), tabId, url, controls: [control], voiceGrid: { row: cell.row, column: cell.column, target: control.ref } };
+  if (seenByTab.size >= MAX_SEEN && !seenByTab.has(key)) seenByTab.delete(seenByTab.keys().next().value!);
+  seenByTab.set(key, { observation, documentId, observedAt: Date.now(), controls, dialogs: decisionDialogs(nodes), link });
 
-    if (!guard || !entry || guard.observationId !== entry.page.id || guard.operation !== operation) {
-      throw new Error('DECISION_STALE: 观察身份无效，未执行。');
-    }
-
-    this.pages.delete(`${member}:${sourceTabId}`);
-
-    if (Date.now() - entry.page.observedAt > 15000) {
-      throw new Error('DECISION_STALE: 观察已过期，未执行。');
-    }
-
-    if (operation === 'switch_tab') {
-      if (!entry.page.tabs?.some(t => t.id === tabId) || params.tabId !== tabId || guard.target !== undefined) {
-        throw new Error('DECISION_INVALID: 标签页不在当前观察中。');
-      }
-
-      return entry.page;
-    }
-
-    if (!['click', 'fill', 'press_key', 'scroll', 'hover'].includes(operation)) {
-      throw new Error('DECISION_INVALID: 不支持的候选动作。');
-    }
-
-    if (operation === 'scroll') {
-      if (guard.target !== undefined || params.toBottom !== undefined || typeof params.dy !== 'number' || ![600, -600].includes(params.dy)) {
-        throw new Error('DECISION_INVALID: 无效滚动参数。');
-      }
-    }
-    else {
-      const control = entry.page.controls.find(c => c.ref === guard.target);
-
-      if (!control || control.disabled || control.protected || params.target !== control.ref || params.point !== undefined) {
-        throw new Error('DECISION_INVALID: 目标不在当前候选中。');
-      }
-
-      if ((operation === 'click' || operation === 'hover') && !clickableRoles.has(control.role)) {
-        throw new Error(operation === 'hover' ? 'DECISION_INVALID: 该控件没有可选悬停动作。' : 'DECISION_INVALID: 该控件没有可选点击动作。');
-      }
-
-      if (operation === 'press_key' && (!control.focused || params.key !== 'Enter')) {
-        throw new Error('DECISION_INVALID: 按键目标不在焦点上。');
-      }
-
-      if (operation === 'fill' && (control.readOnly || !['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(control.role) || typeof params.value !== 'string' || params.submit !== undefined)) {
-        throw new Error('DECISION_INVALID: 填写目标或参数无效。');
-      }
-    }
-
-    const grid = entry.page.voiceGrid;
-
-    if (!grid || operation !== 'click' || guard.target !== grid.target) return { ...entry.page, controls: entry.collected };
-
-    if (!entry.voiceGridLink || params.force || params.position !== undefined || (params.button ?? 'left') !== 'left' || (params.clickCount ?? 1) !== 1) {
-      throw new Error('DECISION_INVALID: 按行列选中的链接只支持普通单击。');
-    }
-
-    return { ...entry.page, controls: entry.collected, voiceGridLink: entry.voiceGridLink };
-  }
+  return observation;
 }
 
-export const browserObservations = new BrowserObservationRegistry();
+function takeSeen(member: string, operation: string, params: Record<string, unknown>): Seen {
+  const guard = params.decisionGuard as BrowserActionGuard | null;
+  const key = `${member}:${params.tabId}`;
+  const seen = seenByTab.get(key);
+
+  if (!seen || !guard || guard.observationId !== seen.observation.id || operation !== 'click' || guard.operation !== operation) {
+    throw new Error('DECISION_STALE: 观察身份无效，未执行。');
+  }
+
+  seenByTab.delete(key);
+
+  if (Date.now() - seen.observedAt > SEEN_MAX_AGE_MS) throw new Error('DECISION_STALE: 观察已过期，未执行。');
+
+  if (guard.target !== seen.link.target || params.target !== seen.link.target || params.point !== undefined) {
+    throw new Error('DECISION_INVALID: 目标不在当前候选中。');
+  }
+
+  if (params.force || params.position !== undefined || (params.button ?? 'left') !== 'left' || (params.clickCount ?? 1) !== 1) {
+    throw new Error('DECISION_INVALID: 按行列选中的链接只支持普通单击。');
+  }
+
+  return seen;
+}
+
+function surroundingsChanged(before: Seen, nodes: readonly AxNodeLite[]): string | null {
+  const target = before.controls.find(c => c.ref === before.link.target);
+  const relevant = (c: BrowserControl) => c.ref === target?.ref || (!!target?.scopeId && c.scopeId === target.scopeId) || editableRoles.has(c.role);
+  const expected = before.controls.filter(relevant);
+  const actual = decisionControls(nodes).filter(relevant);
+
+  if (expected.length !== actual.length || expected.some(c => {
+    const a = actual.find(a => a.ref === c.ref);
+
+    return !a || comparedKeys.some(k => c[k] !== a[k]) || JSON.stringify(c.options) !== JSON.stringify(a.options);
+  })) return '目标或关联区域已变化';
+
+  return JSON.stringify(before.dialogs) === JSON.stringify(decisionDialogs(nodes)) ? null : '对话框已变化';
+}
 
 export async function assertBrowserDecision(member: string, operation: string, params: Record<string, unknown>): Promise<void> {
-  if (params.decisionGuard === undefined) {
-    return;
+  if (params.decisionGuard === undefined) return;
+  const seen = takeSeen(member, operation, params);
+  const { observation: { tabId, url, voiceGrid }, documentId, link } = seen;
+
+  const samePage = async () => (await readCurrentDocument(tabId))?.documentId === documentId && (await chrome.tabs.get(tabId)).url === url;
+
+  if (!await samePage()) throw new Error('DECISION_STALE: 页面文档或地址已变化，未执行。');
+  const changed = surroundingsChanged(seen, await readDecisionTree(tabId));
+
+  if (changed) throw new Error(`DECISION_STALE: ${changed}，请重新观察。`);
+  const now = await locateVoiceGridLink(tabId, voiceGrid);
+
+  if (now?.target !== link.target || now.url !== link.url || now.layout !== link.layout) {
+    const reason = !now ? '视口内找不到明确的网格' : now.target !== link.target ? '链接已替换' : now.url !== link.url ? '地址已改变' : '排列已变化';
+    throw new Error(`DECISION_STALE: ${reason}，未执行。`);
   }
 
-  if (!Number.isSafeInteger(params.tabId)) {
-    throw new Error('DECISION_INVALID: 缺少作用页面。');
-  }
-
-  const page = browserObservations.consume(member, Number(params.tabId), operation, params);
-  const current = await readCurrentDocument(page.tabId);
-
-  if (current?.documentId !== page.documentId) {
-    throw new Error('DECISION_STALE: 页面文档已变化，未执行。');
-  }
-
-  const tab = await chrome.tabs.get(page.tabId);
-
-  if (tab.url !== page.url) {
-    throw new Error('DECISION_STALE: 页面地址已变化，未执行。');
-  }
-
-  if (operation === 'switch_tab') {
-    const expected = page.tabs!.find(t => t.id === params.tabId)!;
-    const target = await chrome.tabs.get(expected.id);
-
-    if (target.url !== expected.url || target.title !== expected.title || target.pendingUrl && target.pendingUrl !== expected.url) {
-      throw new Error('DECISION_STALE: 目标标签页已变化，未执行。');
-    }
-
-    return;
-  }
-
-  const nodes = await readDecisionTree(page.tabId);
-  const fresh = decisionControls(nodes);
-  const guard = params.decisionGuard as BrowserActionGuard;
-  let viewport: BrowserObservation['viewport'];
-
-  if (operation === 'scroll' && page.viewport) {
-    const result = await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: page.tabId }, world: 'ISOLATED', func: () => ({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight }) });
-
-    if (result[0]?.documentId !== page.documentId) {
-      throw new Error('DECISION_STALE: 滚动观察所属页面已变化。');
-    }
-
-    viewport = result[0]?.result;
-  }
-
-  const changed = browserContextChange(page, { documentId: current!.documentId!, url: tab.url!, controls: fresh, dialogs: decisionDialogs(nodes), viewport }, guard.target);
-
-  if (changed) {
-    throw new Error(`DECISION_STALE: ${changed}，请重新观察。`);
-  }
-
-  if (page.voiceGridLink) {
-    const { target, url, layout } = page.voiceGridLink;
-    const now = await locateVoiceGridLink(page.tabId, page.voiceGrid!);
-
-    if (now?.target !== target || now.url !== url || now.layout !== layout) {
-      const reason = !now ? '视口内找不到明确的网格' : now.target !== target ? '链接已替换' : now.url !== url ? '地址已改变' : '排列已变化';
-      throw new Error(`DECISION_STALE: ${reason}，未执行。`);
-    }
-  }
-
-  const final = await readCurrentDocument(page.tabId);
-
-  if (final?.documentId !== page.documentId || (await chrome.tabs.get(page.tabId)).url !== page.url) {
-    throw new Error('DECISION_STALE: 读取期间换页，未执行。');
-  }
+  if (!await samePage()) throw new Error('DECISION_STALE: 读取期间换页，未执行。');
 }

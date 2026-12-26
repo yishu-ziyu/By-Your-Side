@@ -4,10 +4,9 @@ import type { PageTextEvidence } from '../../../../shared/page-text-evidence.js'
 import type {TranslationDisplayState} from '../../../../shared/page-translation.js';
 import type {HostDrawnMark} from '../../../../shared/host-marks.js';
 import {withObservedDocumentIdentity} from "../observation-document.js";
-import {browserObservations,collectDecisionControls,readDecisionTree,decisionDialogs,selectObservationView} from '../browser-observation.js';
-import type {BrowserObservation,BrowserControl} from '../../../../shared/browser-decision.js';
-import {assertVoiceGridParams,locateVoiceGridLink,placeVoiceGridLink,type VoiceGridCell} from '../voice-grid.js';
-import {listTabs} from './tabs.js';
+import { observeVoiceGrid } from '../browser-observation.js';
+import type { BrowserObservation } from '../../../../shared/browser-decision.js';
+import { assertVoiceGridCell, type VoiceGridCell } from '../voice-grid.js';
 import { sendCommand } from "../debugger.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import { resolveReadableTab } from "../state.js";
@@ -53,106 +52,33 @@ interface SnapshotBody {
   marks?: HostDrawnMark[];
 }
 
-interface SnapshotRead extends SnapshotBody {
-  controls?: BrowserControl[];
-  truncated?: boolean;
-  controlsTruncated?: boolean;
-  dialogs?: string[];
-  collectionComplete?: boolean;
-  collectionLimitReached?: boolean;
-}
-
 export async function snapshot(
-  params: { tabId?: number; scope?: "full_page" | "viewport"; decision?:boolean; cursor?: string; viewScopeId?: string; fresh?: boolean; voiceGrid?: VoiceGridCell },
+  params: { tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
   sessionId: string = LEAD_SESSION_ID,
-): Promise<{ text: string; tabId: number; documentId?:string; textEvidence?:PageTextEvidence; url?:string; title?:string; translation?:TranslationDisplayState|null; marks?:HostDrawnMark[]; observation?:BrowserObservation }> {
+): Promise<{ text: string; tabId: number; documentId?:string; textEvidence?:PageTextEvidence; url?:string; translation?:TranslationDisplayState|null; marks?:HostDrawnMark[]; observation?:BrowserObservation }> {
   let tab = await resolveReadableTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
   const tabId = tab.id;
   assertNoPendingDialog(tabId);
 
-  if(params.decision&&params.scope==='viewport')throw new Error('DECISION_UNSUPPORTED: 决策观察需要完整控件树，不能退回 viewport DOM 身份。');
+  if (params.voiceGrid) {
+    assertVoiceGridCell(params.voiceGrid);
+    const observation = await observeVoiceGrid(tabId, sessionId, params.voiceGrid);
 
-  assertVoiceGridParams(params);
-
-  if (params.decision && params.fresh && params.cursor) throw new Error('DECISION_CURSOR: 新采集不能带续读游标。');
-
-  if (params.decision && !params.fresh && (params.cursor || params.viewScopeId)) {
-    const active = browserObservations.readActive(sessionId, tabId);
-
-    if (!active) throw new Error('DECISION_CURSOR: 没有可续读的采集。');
-    const [currentDoc, currentTab, viewport] = await Promise.all([
-      readCurrentDocument(tabId),
-      chrome.tabs.get(tabId),
-      chrome.scripting.executeScript({ injectImmediately: true, target: { tabId }, world: 'ISOLATED', func: readDecisionViewport }),
-    ]);
-
-    if (!currentDoc?.documentId || active.page.documentId !== currentDoc.documentId || active.page.url !== currentTab.url || viewport[0]?.documentId !== currentDoc.documentId) {
-      throw new Error('DECISION_STALE: 续读时页面身份已变化，请重新观察。');
-    }
-
-    const view = selectObservationView({
-      collected: active.collected,
-      tabs: active.collectedTabs,
-      collectionComplete: active.page.collectionComplete ?? true,
-      collectionLimitReached: active.page.collectionLimitReached,
-      generation: active.generation,
-      textTruncated: !!(active.page.textTruncated ?? active.page.truncated),
-      cursor: params.cursor,
-      viewScopeId: params.viewScopeId,
-    });
-    addAxRefs(tabId, active.collected.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n)));
-    const page: Omit<BrowserObservation, "id" | "observedAt"> = {
-      tabId,
-      documentId: active.page.documentId,
-      url: active.page.url,
-      text: active.page.text,
-      controls: view.controls,
-      truncated: view.truncated,
-      textTruncated: view.textTruncated,
-      controlsTruncated: view.controlsTruncated,
-      collectedCount: view.collectedCount,
-      collectionComplete: view.collectionComplete,
-      generation: view.generation,
-      viewComplete: view.viewComplete,
-      visibleCount: view.visibleCount,
-      hasMore: view.hasMore,
-      dialogs: active.page.dialogs ?? [],
-      source: 'accessibility',
-      viewport: viewport[0]?.result,
-      visibleText: viewport[0]?.result?.text,
-      tabs: view.tabs,
-      tabsTruncated: view.tabsTruncated,
-      tabsHasMore: view.tabsHasMore,
-      ...(view.collectionLimitReached ? { collectionLimitReached: true } : {}),
-      ...(view.viewScopeId ? { viewScopeId: view.viewScopeId, viewScopeLabel: view.viewScopeLabel } : {}),
-      ...(view.nextCursor ? { nextCursor: view.nextCursor } : {}),
-      ...(view.scopes ? { scopes: view.scopes, scopesTruncated: view.scopesTruncated, scopesHasMore: view.scopesHasMore, ...(view.scopesNextCursor ? { scopesNextCursor: view.scopesNextCursor } : {}) } : {}),
-      ...(view.tabsNextCursor ? { tabsNextCursor: view.tabsNextCursor } : {}),
-    };
-    const observation = browserObservations.issue(sessionId, page, { collectedControls: active.collected, collectedTabs: active.collectedTabs, generation: view.generation });
-
-    return {
-      text: active.page.text,
-      tabId,
-      documentId: active.page.documentId,
-      url: active.page.url,
-      ...(currentTab.title ? { title: currentTab.title } : {}),
-      observation,
-    };
+    return { text: "", tabId, ...(observation ? { observation } : {}) };
   }
 
   const read = (seen: chrome.tabs.Tab) => withObservedDocumentIdentity(tabId, sessionId, async () => {
     const [result, display] = await Promise.all([
-      snapshotTab(tabId, params.scope, params.decision),
+      snapshotTab(tabId, params.scope),
       Promise.resolve().then(() => chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, world: 'ISOLATED', func: readPageDisplay })).then(r => r[0]?.result ?? null).catch(() => null),
     ]);
     const current=await chrome.tabs.get(tabId);
 
     if(current.id!==seen.id||current.url!==seen.url)throw new Error(URL_MOVED_DURING_READ);
 
-    const snapshotValue: SnapshotRead = {...result,tabId};
+    const snapshotValue: SnapshotBody = {...result,tabId};
 
     const iframeNotice = formatCrossOriginIframeNotice(display?.crossOriginIframes);
 
@@ -179,99 +105,13 @@ export async function snapshot(
     captured = await read(tab);
   }
 
-  const {controls,truncated,controlsTruncated,dialogs,collectionComplete,collectionLimitReached,...value}=captured.value;
-  const identified: SnapshotBody = {...value};
-
-  if(captured.documentId) identified.documentId=captured.documentId;
-
-  if(!params.decision)return identified;
-
-  if(!captured.documentId||!value.url||!controls)throw new Error('DECISION_UNSUPPORTED: 缺少文档身份或结构化控件。');
-  const gridLink=await locateVoiceGridLink(tabId,params.voiceGrid);
-  const viewport=await chrome.scripting.executeScript({injectImmediately:true,target:{tabId},world:'ISOLATED',func:readDecisionViewport});
-
-  if(viewport[0]?.documentId!==captured.documentId)throw new Error('DECISION_STALE: 页面在观察期间变化。');
-  const tabs=(await listTabs(sessionId)).tabs.filter(t=>!t.url.startsWith(chrome.runtime.getURL('')));
-  const generation = crypto.randomUUID();
-  const viewInput = {
-    collected: controls,
-    tabs,
-    collectionComplete: collectionComplete ?? !(controlsTruncated || false),
-    collectionLimitReached,
-    generation,
-    textTruncated: !!truncated,
-    cursor: params.cursor,
-    viewScopeId: params.viewScopeId,
-  };
-
-  let view: ReturnType<typeof selectObservationView>;
-
-  try {
-    view = selectObservationView(viewInput);
-  } catch (e) {
-    if (!params.fresh || !params.viewScopeId) throw e;
-    view = selectObservationView({ ...viewInput, viewScopeId: undefined });
-  }
-
-  addAxRefs(tabId, controls.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n)));
-
-  const page: Omit<BrowserObservation, "id" | "observedAt"> = {
-    tabId,
-    documentId:captured.documentId,
-    url:value.url,
-    text:value.text,
-    controls:view.controls,
-    truncated:view.truncated,
-    textTruncated:view.textTruncated,
-    controlsTruncated:view.controlsTruncated,
-    collectedCount:view.collectedCount,
-    collectionComplete:view.collectionComplete,
-    generation:view.generation,
-    viewComplete:view.viewComplete,
-    visibleCount:view.visibleCount,
-    hasMore:view.hasMore,
-    dialogs:dialogs??[],
-    source:'accessibility',
-    viewport:viewport[0]?.result,
-    visibleText:viewport[0]?.result?.text,
-    tabs:view.tabs,
-    tabsTruncated:view.tabsTruncated,
-    tabsHasMore:view.tabsHasMore,
-  };
-
-  if(view.collectionLimitReached) page.collectionLimitReached=true;
-
-  if(view.viewScopeId){
-    page.viewScopeId=view.viewScopeId;
-    page.viewScopeLabel=view.viewScopeLabel;
-  }
-
-  if(view.nextCursor) page.nextCursor=view.nextCursor;
-
-  if(view.scopes){
-    page.scopes=view.scopes;
-    page.scopesTruncated=view.scopesTruncated;
-    page.scopesHasMore=view.scopesHasMore;
-
-    if(view.scopesNextCursor) page.scopesNextCursor=view.scopesNextCursor;
-  }
-
-  if(view.tabsNextCursor) page.tabsNextCursor=view.tabsNextCursor;
-
-  const voiceGridLink=placeVoiceGridLink(page,params.voiceGrid,gridLink,controls);
-  const observation=browserObservations.issue(sessionId,page,{collectedControls:controls,collectedTabs:tabs,generation:view.generation,voiceGridLink});
-  const result: Awaited<ReturnType<typeof snapshot>> = {...identified,observation};
-
-  if(tab.title) result.title=tab.title;
-
-  return result;
+  return captured.documentId ? { ...captured.value, documentId: captured.documentId } : captured.value;
 }
 
 export async function snapshotTab(
   tabId: number,
   scope: "full_page" | "viewport" = "full_page",
-  decision=false,
-): Promise<{ text: string; tabId: number; textEvidence?:PageTextEvidence; controls?:BrowserControl[];truncated?:boolean;controlsTruncated?:boolean;dialogs?:string[];collectionComplete?:boolean;collectionLimitReached?:boolean }> {
+): Promise<{ text: string; tabId: number; textEvidence?:PageTextEvidence }> {
   if (scope === "viewport") {
     const dom = await domSnapshot(tabId, scope);
     clearAxSnapshot(tabId);
@@ -283,7 +123,7 @@ export async function snapshotTab(
     };
   }
 
-  const pdf = decision ? null : await readPdfTab(tabId);
+  const pdf = await readPdfTab(tabId);
 
   if (pdf !== null) {
     clearAxSnapshot(tabId);
@@ -292,29 +132,24 @@ export async function snapshotTab(
     return { text: pdf, tabId };
   }
 
-  if (!decision) {
-    const domCount = await readDomElementCount(tabId);
-    // WHY: Chrome does not cancel in-flight DOMSnapshot.captureSnapshot / Accessibility.getFullAXTree after JS timeout; on huge DOMs (>30k nodes) they block the renderer and extension IPC for tens of seconds.
-    if (domCount > LARGE_DOM_AX_LIMIT) {
-      const dom = await domSnapshot(tabId, "viewport");
-      clearAxSnapshot(tabId);
-      forgetPage(tabId);
+  const domCount = await readDomElementCount(tabId);
+  // WHY: Chrome does not cancel in-flight DOMSnapshot.captureSnapshot / Accessibility.getFullAXTree after JS timeout; on huge DOMs (>30k nodes) they block the renderer and extension IPC for tens of seconds.
+  if (domCount > LARGE_DOM_AX_LIMIT) {
+    const dom = await domSnapshot(tabId, "viewport");
+    clearAxSnapshot(tabId);
+    forgetPage(tabId);
 
-      return {
-        text: `[回退：页面节点过多（${domCount} 个元素），已跳过全页无障碍树以免阻塞浏览器，以下为当前视口简化 DOM 快照；旧 AX ref 已失效，请用本次 ref，长文档定向查找可用 js 或 read_element]\n${dom.text}`,
-        tabId,
-      };
-    }
+    return {
+      text: `[回退：页面节点过多（${domCount} 个元素），已跳过全页无障碍树以免阻塞浏览器，以下为当前视口简化 DOM 快照；旧 AX ref 已失效，请用本次 ref，长文档定向查找可用 js 或 read_element]\n${dom.text}`,
+      tabId,
+    };
   }
 
   try {
     // WHY: telling what an action changed needs to know whether the page was moving before it, so watching starts when the page is read, not at the first action.
-    if (!decision) void ensureEffectScript(tabId).catch(() => {});
-    const ax = await axSnapshot(tabId,decision);
-
-    return decision?{...ax,tabId}:{text:ax.text,textEvidence:ax.textEvidence,tabId};
+    void ensureEffectScript(tabId).catch(() => {});
+    return { ...await axSnapshot(tabId), tabId };
   } catch (e) {
-    if(decision)throw new Error(`DECISION_UNSUPPORTED: 无法取得可靠控件树：${oneLine(e)}`);
     const dom = await domSnapshot(tabId, scope);
     clearAxSnapshot(tabId);
     forgetPage(tabId);
@@ -326,10 +161,10 @@ export async function snapshotTab(
   }
 }
 
-async function readAxPage(tabId: number, decision = false, budget?: number) {
+async function readAxPage(tabId: number, budget?: number) {
   const zeroSizeRead = readZeroSizeNodes(tabId);
   const overlayRead = ownOverlayHosts(tabId);
-  const result = decision?{nodes:await readDecisionTree(tabId)}:await withTimeout(
+  const result = await withTimeout(
     sendCommand<{ nodes?: AxNodeLite[] }>(tabId, "Accessibility.getFullAXTree"),
     8_000,
     "Accessibility.getFullAXTree 8 秒内没有返回",
@@ -463,39 +298,16 @@ async function readItems(tabId: number, refs: readonly number[], nodes: readonly
   return out;
 }
 
-async function axSnapshot(tabId: number,decision=false): Promise<{ text: string;textEvidence:PageTextEvidence;controls:BrowserControl[];truncated:boolean;controlsTruncated:boolean;dialogs:string[];collectionComplete:boolean;collectionLimitReached:boolean }> {
-  const { nodes, secret, zeroSize, found, text, backendIds, truncated, shown } = await readAxPage(tabId, decision);
+async function axSnapshot(tabId: number): Promise<{ text: string; textEvidence: PageTextEvidence }> {
+  const { nodes, secret, zeroSize, found, text, backendIds, shown } = await readAxPage(tabId);
   const textEvidence=axTextEvidence(withoutSecretText(nodes, secret));
   rememberPage(tabId, shown, found);
-  const indexLocated = (registered: readonly number[]) => {
-    const registeredRefs = new Set(registered);
-    recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && registeredRefs.has(n.backendDOMNodeId) && zeroSize.get(n.backendDOMNodeId) !== false));
-  };
+  recordAxSnapshot(tabId, backendIds);
+  const registered = new Set(backendIds);
+  recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && registered.has(n.backendDOMNodeId) && zeroSize.get(n.backendDOMNodeId) !== false));
+  const frames = await withTimeout(readFrames(tabId, nodes), FRAMES_TIMEOUT_MS, "读内嵌框超时").catch(() => "");
 
-  if(!decision){
-    recordAxSnapshot(tabId, backendIds);
-    indexLocated(backendIds);
-    const frames = await withTimeout(readFrames(tabId, nodes), FRAMES_TIMEOUT_MS, "读内嵌框超时").catch(() => "");
-
-    return {text: text + frames,textEvidence,controls:[],truncated,controlsTruncated:false,dialogs:[],collectionComplete:true,collectionLimitReached:false};
-  }
-
-  const collected = collectDecisionControls(nodes);
-  collected.controls = collected.controls.filter(c => zeroSize.get(Number(c.ref.slice(1))) !== false);
-  const registered = [...backendIds, ...collected.controls.map(c => Number(c.ref.slice(1))).filter(n => Number.isSafeInteger(n))];
-  recordAxSnapshot(tabId, registered);
-  indexLocated(registered);
-
-  return {
-    text,
-    textEvidence,
-    controls: collected.controls,
-    truncated,
-    controlsTruncated: !collected.collectionComplete,
-    dialogs: decisionDialogs(nodes),
-    collectionComplete: collected.collectionComplete,
-    collectionLimitReached: collected.collectionLimitReached,
-  };
+  return { text: text + frames, textEvidence };
 }
 
 async function ownOverlayHosts(tabId: number): Promise<Set<number>> {
@@ -677,40 +489,6 @@ async function domSnapshot(tabId: number, scope: "full_page" | "viewport"): Prom
   if (typeof text !== "string") throw new Error("snapshot 未返回文本");
 
   return { text };
-}
-
-function readDecisionViewport():{x:number;y:number;width:number;height:number;text:string}{
- const pieces:string[]=[];let size=0,count=0;
- const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
- const range=document.createRange();
- const visibleParent=new Map<Element,boolean>();
- const isParentVisible=(parent:Element):boolean=>{
-  const cached=visibleParent.get(parent);
-  if(cached!==undefined)return cached;
-  let ok=true;
-  if(parent.closest('script,style,noscript,template,[aria-hidden="true"],[inert],[data-sideagent-overlay],[data-sideagent-ask]'))ok=false;
-  else if(parent.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true})===false)ok=false;
-  visibleParent.set(parent,ok);
-  return ok;
- };
-
- while(walker.nextNode()&&count++<3000&&size<6000){
-  const node=walker.currentNode,parent=node.parentElement,text=node.textContent?.trim();
-
-  if(!parent||!text||!isParentVisible(parent))continue;
-  range.selectNodeContents(node);
-
-  let inView=false;
-  const rects=range.getClientRects();
-  for(let i=0;i<rects.length;i++){
-   const r=rects[i]!;
-   if(r.width>0&&r.height>0&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth){inView=true;break;}
-  }
-  if(!inView)continue;
-  pieces.push(text);size+=text.length;
- }
-
- return {x:scrollX,y:scrollY,width:innerWidth,height:innerHeight,text:pieces.join('\n').slice(0,6000)};
 }
 
 interface CrossOriginIframeItem {

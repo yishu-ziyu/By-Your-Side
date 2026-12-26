@@ -10,15 +10,14 @@ export const REALTIME_BROWSER_TOOL_NAMES = [
 const names = new Set<string>(REALTIME_BROWSER_TOOL_NAMES);
 
 const guard = Type.Object({
-  observationId:Type.String(), operation:Type.Union(['click','fill','press_key','scroll','hover'].map(op=>Type.Literal(op))),
-  target:Type.Optional(Type.String()),
+  observationId:Type.String(), operation:Type.Literal('click'), target:Type.String(),
 });
 
 const tools = createBrowserTools(new ToolRpc()).filter(tool => names.has(tool.name)).map(tool => {
   if (!['click','fill','press_key','scroll','hover'].includes(tool.name)) return tool;
 
   const base={...tool,parameters:{...tool.parameters,properties:{...(tool.parameters as {properties?: Record<string, unknown>}).properties,
-    tabId:Type.Optional(Type.Number()),decisionGuard:Type.Optional(guard)}}};
+    tabId:Type.Optional(Type.Number()),...(tool.name === 'click' ? {decisionGuard:Type.Optional(guard)} : {})}}};
 
   return tool.name === 'press_key' ? {...base,parameters:{...base.parameters,properties:{...base.parameters.properties,target:Type.Optional(Type.String())}}} : base;
 });
