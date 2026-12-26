@@ -85,7 +85,7 @@ export function installPagePoint(deps: Dependencies) {
     }
   };
 
-  chrome.runtime.onMessage.addListener((raw: Partial<PointDictationLevelMessage> | undefined, sender) => {
+  chrome.runtime.onMessage?.addListener((raw: Partial<PointDictationLevelMessage> | undefined, sender) => {
     if (sender.id !== chrome.runtime.id || raw?.type !== POINT_DICTATION_LEVEL || typeof raw.id !== "string" || typeof raw.level !== "number") return;
     const owner = dictating.get(raw.id);
     if (owner) post(owner, { type: "dictated", id: raw.id, phase: "level", level: raw.level });
