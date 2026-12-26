@@ -23,6 +23,9 @@ Most browser work splits across two awkward tools. Standalone chat tabs cannot s
 ### Grounded reading with verifiable figures
 Ask questions across active tabs, background tabs, PDFs, and video captions. First-turn page reads handle modern `display:contents` layouts, surface visible main-text links, and skip unrelated page bodies when a question does not depend on the current page. Numbers drawn from the current page are highlighted in the reply; hovering over a highlighted figure lights up the matching passage on the live webpage without scrolling your viewport away.
 
+### On-demand reading for seven sites
+Ask about the open page on X, YouTube, Bilibili, GitHub, Xiaohongshu, Zhihu, or flomo. For example, a chapter list can answer “What comes next?” while a question about a specific explanation may require captions. The [site reading guide (in Chinese)](./SITE_READING.md) covers what the assistant sees first, what it can look up, and the results of side panel tests before and after each change.
+
 ### Margin annotations, selection bar, and bilingual translation
 Select text on any HTTP(S) page (or press `Cmd+J` / `Ctrl+J`) to open a lightweight text toolbar. Its first button adapts to what you selected: **Generate Chart** for tables, **Add Event** for dates, **Find Route** for addresses, and **Fact-Check** for claims. Replies sit in paper-toned margin cards linked to the source passage. Press `Alt+T` to toggle full-page inline translation, or ask the assistant in the Side Panel to place bilingual translations beside specific paragraphs; page writes are fail-closed unless your turn explicitly authorizes editing the page.
 
