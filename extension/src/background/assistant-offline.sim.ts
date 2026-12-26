@@ -6,8 +6,6 @@ import { PTT_CAPSULE, type PttCapsule } from "../shared/ptt.js";
 import { installPagePoint } from "./page-point.js";
 import { installPttCapsule } from "./ptt-capsule.js";
 
-const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
-
 test("按住说话派出的任务断了：小胶囊不再一直写着正在做", async () => {
   const shown: PttCapsule[] = [];
   Object.assign(globalThis, { chrome: { tabs: { sendMessage: async (_tab: number, message: { type: string; capsule: PttCapsule }) => { if (message.type === PTT_CAPSULE) shown.push(message.capsule); } } } });
@@ -49,7 +47,7 @@ test("在网页上指着提问时助手断线：卡片马上说断线了，之�
   const ask = { question: "这是什么", title: "页", url: "https://a.example/", picks: [{ id: "p1", title: "标题", url: "https://a.example/", pageTitle: "页", tabId: 7, text: "正文" }], slots: [], images: [], history: [] };
   onMessage.fire({ type: "ask", requestId: "q1", shown: "这是什么", ...ask });
   onMessage.fire({ type: "act", requestId: "q2", shown: "去做", ask });
-  await tick(5);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(posted.length, 0, JSON.stringify(posted));
   point.disconnected();
   assert.deepEqual(posted.map(item => [item.type, item.state]), [["reply", "error"], ["result", undefined]]);

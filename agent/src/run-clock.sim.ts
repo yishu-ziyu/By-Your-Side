@@ -10,7 +10,8 @@ test('长任务按间隔提醒继续，不要求用户重新授权；恢复和�
   assert.equal(clock.reminder(), undefined);
   now += 179999; assert.equal(clock.reminder(), undefined);
   now++; assert.match(clock.reminder()!, /6 minutes/);
-  clock.reset(); assert.equal(clock.reminder(), undefined);
+  now += 180000; clock.reset();
+  assert.equal(clock.reminder(), undefined);
   clock.resumeActive(600000); assert.match(clock.reminder()!, /10 minutes/);
   assert.equal(clock.reminder(), undefined);
 });

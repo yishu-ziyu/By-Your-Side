@@ -7,7 +7,6 @@ type Listener = (...args: never[]) => void;
 const events: string[] = [];
 const connectListeners: Array<(port: unknown) => void> = [];
 let closePagePort: (() => void) | undefined;
-let page: ReturnType<typeof installFakePage> | undefined;
 let whenActivated: () => void = () => {};
 
 (globalThis as unknown as { chrome: unknown }).chrome = {
@@ -78,56 +77,69 @@ const ringBox = () => {
   const px = (name: string) => Number(new RegExp("(?:^|;)" + name + ":(-?[\\d.]+)px").exec(css)?.[1] ?? NaN);
   return /display:none/.test(css) || !css ? null : { left: px("left"), top: px("top"), right: px("left") + px("width"), bottom: px("top") + px("height") };
 };
-const waitFor = async (ready: () => boolean) => { for (let i = 0; i < 300 && !ready(); i++) await new Promise(done => setTimeout(done, 10)); assert.ok(ready(), "等待超时"); };
 
-async function open(t: TestContext, target: FakeElement) {
+async function duringConfirmation(t: TestContext, target: FakeElement, verify: () => void) {
+  // WHY: 排版、帧回调和稳定时间共用一个时钟，机器卡顿不会让第一帧误报已经稳定。
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  t.mock.method(performance, "now", () => Date.now());
+  t.mock.method(globalThis, "requestAnimationFrame", (run: FrameRequestCallback) => setTimeout(() => run(Date.now()), 16));
   const user = guard();
-  t.after(() => user.stop());
   const pending = confirmSend(7, "发送", user.guard, async () => {
     events.push("measure");
     const { left, top, width, height } = target.getBoundingClientRect();
     return { content: "你好", rect: { left, top, width, height } };
   });
   pending.catch(() => {});
-  await waitFor(() => user.views.length > 0);
-  return async () => { user.stop(); await assert.rejects(pending); closePagePort?.(); };
+  try {
+    for (let i = 0; i < 300 && !user.views.length; i++) {
+      await new Promise(done => setImmediate(done));
+      t.mock.timers.tick(10);
+    }
+    assert.ok(user.views.length, "等待确认卡超时");
+    verify();
+  } finally {
+    whenActivated = () => {};
+    user.stop();
+    t.mock.timers.tick(200);
+    await assert.rejects(pending);
+    closePagePort?.();
+  }
 }
 
 test("先切前台、等版面变完，再量位置", async t => {
   events.length = 0;
   const send = h("button", { "aria-label": "发送", rect: [1100, 640, 36, 36] });
-  page = installFakePage(h("body", { rect: [0, 0, 1530, 700] }, send), { width: 1530 });
-  whenActivated = () => { page!.resize(900, 700); send.rect = [700, 640, 36, 36]; };
-  const close = await open(t, send);
-  assert.deepEqual(events.slice(0, 3), ["activate", "reflow", "measure"]);
-  assert.ok(Math.abs(ringBox()!.left - 700) <= 9);
-  await close();
+  const page = installFakePage(h("body", { rect: [0, 0, 1530, 700] }, send), { width: 1530 });
+  whenActivated = () => { page.resize(900, 700); send.rect = [700, 640, 36, 36]; };
+  await duringConfirmation(t, send, () => {
+    assert.deepEqual(events.slice(0, 3), ["activate", "reflow", "measure"]);
+    assert.ok(Math.abs(ringBox()!.left - 700) <= 9);
+  });
 });
 
 test("目标比滚动区和窗口大：橙框只框看得见的部分", async t => {
-  whenActivated = () => {};
   const editor = h("div", { rect: [200, 300, 736, 600], contenteditable: "true" }, "长文");
-  page = installFakePage(h("body", { rect: [0, 0, 900, 700] }, h("div", { rect: [200, 420, 736, 200], style: { overflowX: "auto", overflowY: "auto" } }, contents(editor))));
-  const close = await open(t, editor);
-  const ring = ringBox()!;
-  assert.ok(ring.left >= 191 && ring.top >= 411 && ring.right <= 900 && ring.bottom <= 629, JSON.stringify(ring));
-  await close();
+  installFakePage(h("body", { rect: [0, 0, 900, 700] }, h("div", { rect: [200, 420, 736, 200], style: { overflowX: "auto", overflowY: "auto" } }, contents(editor))));
+  await duringConfirmation(t, editor, () => {
+    const ring = ringBox()!;
+    assert.ok(ring.left >= 191 && ring.top >= 411 && ring.right <= 900 && ring.bottom <= 629, JSON.stringify(ring));
+  });
 });
 
 test("等确认时版面变了：橙框跟着走；目标没了就收起；结束后不留监听", async t => {
   const send = h("button", { "aria-label": "发送", rect: [700, 640, 36, 36] });
-  page = installFakePage(h("body", { rect: [0, 0, 900, 700] }, send));
-  const close = await open(t, send);
-  send.rect = [400, 500, 36, 36];
-  page.fire("resize");
-  await waitFor(() => Math.abs((ringBox()?.left ?? 0) - 400) <= 9);
-  send.rect = [400, 300, 36, 36];
-  page.fire("scroll");
-  await waitFor(() => Math.abs((ringBox()?.top ?? 0) - 300) <= 9);
-  send.remove();
-  page.fire("scroll");
-  await waitFor(() => ringBox() === null);
-  await close();
+  const page = installFakePage(h("body", { rect: [0, 0, 900, 700] }, send));
+  await duringConfirmation(t, send, () => {
+    send.rect = [400, 500, 36, 36];
+    page.fire("resize");
+    assert.ok(Math.abs((ringBox()?.left ?? 0) - 400) <= 9);
+    send.rect = [400, 300, 36, 36];
+    page.fire("scroll");
+    assert.ok(Math.abs((ringBox()?.top ?? 0) - 300) <= 9);
+    send.remove();
+    page.fire("scroll");
+    assert.equal(ringBox(), null);
+  });
   assert.equal(overlay().length, 0);
   assert.equal(page.listening(), 0);
 });

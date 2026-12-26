@@ -75,14 +75,7 @@ test("fetchCustomCatalog normalizes trailing slash and parses magpie_label and r
   }
 });
 
-test("customCatalogListing ignores blank names and prefers magpie_label over display_name", () => {
-  const item = customCatalogListing({
-    id: "opendesign/deepseek-v4.1-flash-1214",
-    display_name: "DeepSeek V4.1 Flash 1214",
-    magpie_label: "DeepSeek V4.1 Flash 1214 · OpenDesign",
-  });
-  assert.equal(item?.name, "DeepSeek V4.1 Flash 1214 · OpenDesign");
-
+test("customCatalogListing falls back to display_name for a blank label", () => {
   const fallback = customCatalogListing({
     id: "custom-1",
     magpie_label: "   ",

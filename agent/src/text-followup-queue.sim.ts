@@ -248,7 +248,7 @@ test("TextFollowUpQueue: clear 递增 generation 且 prepend 保持队首顺序"
 test("排着的追问：刚连上又闪断一下也会接着答；断开期间答完的，重连后不再显示排队", async () => {
   const { manager, started, finishRun } = createConcurrentTextHarness();
   await manager.ensureDefault();
-  const wait = () => new Promise(resolve => setTimeout(resolve, 10));
+  const wait = () => new Promise(resolve => setImmediate(resolve));
   const ask = (requestId: string, action: "start" | "steer", text: string) => manager.handleMessage({ type: "task_action", request: { requestId, conversationId: "default", source: "text", action, expectedRunId: action === "steer" ? manager.getTaskProgress("default")?.runId ?? null : null, text } });
   await ask("a", "start", "先查甲");
   await wait();
@@ -277,20 +277,20 @@ test("排着的追问：任务在侧栏断开时做完，重新连上后自动�
   await manager.ensureDefault();
   const ask = (requestId: string, action: "start" | "steer", text: string) => manager.handleMessage({ type: "task_action", request: { requestId, conversationId: "default", source: "text", action, expectedRunId: action === "steer" ? manager.getTaskProgress("default")?.runId ?? null : null, text } });
   await ask("a", "start", "先查甲");
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setImmediate(resolve));
   await ask("b", "steer", "再说说乙");
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(started.length, 1);
   manager.disconnect();
   finishRun();
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(started.length, 1);
   manager.reconnect();
   manager.disconnect();
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(started.length, 1);
   manager.reconnect();
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(started.map(item => item.text), ["先查甲", "再说说乙"]);
   manager.dispose();
 });

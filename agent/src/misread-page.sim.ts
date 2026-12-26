@@ -45,6 +45,7 @@ test("用户在两个网页上各点一下：分别写明是哪一页", () => {
 });
 
 test("助手还在说话时用户嗯了一声：做决定的一端知道这是插话；等它说完再嗯就不算", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const heard: Array<[string, unknown]> = [];
   const events: Array<{ kind: string; turn?: number }> = [];
   const session = new GptLiveSession({ getSnapshot: () => null, emit: (event: never) => events.push(event), route: async (text: string, _current: unknown, ctx: { interruptedSpeech?: boolean }) => { heard.push([text, ctx.interruptedSpeech]); return { kind: "silent" }; } } as never);
@@ -54,7 +55,8 @@ test("助手还在说话时用户嗯了一声：做决定的一端知道这是�
     session.command({ kind: "gpt_live_transcript", turnId: id, role: "user", text: "嗯" });
     session.command({ kind: "delegation", delegationId: `d-${id}`, userTurnId: id, text: "嗯" });
     session.command({ kind: "commit", turn: events.at(-1)!.turn!, input: {} });
-    await new Promise(resolve => setTimeout(resolve, 30));
+    t.mock.timers.tick(20);
+    await new Promise(resolve => setImmediate(resolve));
   };
   await talk("one", true);
   await talk("two", false);

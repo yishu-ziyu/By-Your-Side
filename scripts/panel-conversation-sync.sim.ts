@@ -17,8 +17,6 @@ interface PanelModel {
   selectedId: string;
   observedGen: string | null;
   conversations: Set<string>;
-  renderedTurnCount: number;
-  draft: string;
 }
 
 function runProtocolSequence(seed: number, fault: "none" | "resurrect_on_sync"): void {
@@ -32,16 +30,14 @@ function runProtocolSequence(seed: number, fault: "none" | "resurrect_on_sync"):
   let bgSelectedId = "default";
 
   const panels: [PanelModel, PanelModel] = [
-    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]), renderedTurnCount: 0, draft: "" },
-    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]), renderedTurnCount: 0, draft: "" },
+    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]) },
+    { online: true, selectedId: "default", observedGen: "", conversations: new Set(["default"]) },
   ];
 
   const clearPanel = (p: PanelModel, list: Iterable<string>, gen: string) => {
     p.observedGen = gen;
     p.selectedId = "default";
     p.conversations = new Set(list);
-    p.renderedTurnCount = 0;
-    p.draft = "";
   };
 
   const broadcastBg = (p: PanelModel) => {
@@ -56,8 +52,6 @@ function runProtocolSequence(seed: number, fault: "none" | "resurrect_on_sync"):
     for (const id of bgSummaries) p.conversations.add(id);
     if (bgListKnown && bgSummaries.size > 0 && !p.conversations.has(p.selectedId)) {
       p.selectedId = "default";
-      p.renderedTurnCount = 0;
-      p.draft = "";
     }
   };
 
@@ -75,11 +69,7 @@ function runProtocolSequence(seed: number, fault: "none" | "resurrect_on_sync"):
       for (const p of panels) {
         if (p.online) {
           p.conversations.add(id);
-          if (p === panel) {
-            p.selectedId = id;
-            p.renderedTurnCount = 1;
-            p.draft = `draft-${id}`;
-          }
+          if (p === panel) p.selectedId = id;
         }
       }
     } else if (op === 1) {
@@ -144,9 +134,7 @@ function runProtocolSequence(seed: number, fault: "none" | "resurrect_on_sync"):
           hostConversations.has(p.selectedId),
           `seed=${seed} step=${step} panel=${pIdx}: 在线侧栏不得停留在已删除会话 ${p.selectedId}`,
         );
-        if (bgClearGen && hostConversations.size === 1 && p.renderedTurnCount > 0 && p.observedGen !== bgClearGen) {
-          assert.fail(`seed=${seed} step=${step} panel=${pIdx}: 清空后重连侧栏残留旧消息`);
-        }
+        assert.equal(p.observedGen, bgClearGen, `seed=${seed} step=${step} panel=${pIdx}: 重连侧栏漏掉了清空事件`);
       }
     }
   }
