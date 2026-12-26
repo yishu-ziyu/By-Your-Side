@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import {siteMethodsFor, siteMethodHint} from "../../shared/site-methods.js";
 import {canUsePageIndex, sitePage, sitePreview} from "../../shared/site-views.js";
 import type {SiteCollection} from "../../shared/site-collections.js";
+import {redactCredentialText} from "../../shared/untrusted.js";
 import {runSiteMethod} from "./site-methods.js";
 
 const flomo="https://v.flomoapp.com/mine";
+const ref = "memo-95e4abcd274c4a7e";
 const zhihu="https://www.zhihu.com/question/454/answer/987";
 function host(source:string, next = source, page = sitePage(source), current=source) {
   const calls:Array<{name:string,args:Record<string,unknown>}>=[];
@@ -16,7 +18,7 @@ function host(source:string, next = source, page = sitePage(source), current=sou
     if(name==="list_tabs")return {tabs:[{id:4,working:true,url:calls.length===1?source:next}]};
     assert.equal(name,"page_text");
     const selection=args.pick as {position?:number}|undefined;
-    return {tabId:4,siteView: selection?.position ? {...view,items:[{id:String(selection.position),title:"Selected body"}]} : view};
+    return {tabId:4,siteView: selection?.position ? {...view,items:[{id:ref,position:selection.position,title:"Selected body"}]} : view};
   }};
 }
 
@@ -120,6 +122,43 @@ test("an invalid memo request cannot broaden a field read to a list of excerpts"
   ]) {
     const h = host(flomo);
     await assert.rejects(runSiteMethod(params,h), /INVALID_ARGUMENT/);
+    assert.ok(!h.calls.some(c=>c.name==="page_text"));
+  }
+});
+
+test("flomo follows a matching memo after a reorder and refuses a different memo on continuation", async () => {
+  const calls: unknown[] = [];
+  let moved = false;
+  const runtime = {
+    check() {},
+    async call(name: string, args:Record<string,unknown>) {
+      if(name==="list_tabs")return {tabs:[{id:4,url:flomo,working:true}]};
+      const pick=args.pick as {memoId?:string;offset?:number;query?:string};
+      calls.push(pick);
+      const pos = moved ? 3 : 2;
+      const item = {id:ref,position:pos,title:"Original",nextOffset:6500};
+      const row = pick.offset ? {...item,id:"memo-1b4afae1e6bf4f03",title:"Other memo"} : item;
+      return {tabId:4,siteView:{kind:"collection",page:"memos",url:flomo,items:[row],heading:"flomo",facts:{},scope:"Loaded"}};
+    },
+  };
+  const list=await runSiteMethod({id:"flomo.find",query:"Original"},runtime);
+  const [hit]=JSON.parse(redactCredentialText(JSON.stringify(list))).items as [{id:string}];
+  assert.equal(hit.id,ref);
+  moved = true;
+  const first=await runSiteMethod({id:"flomo.read",memoId:hit.id},runtime);
+  assert.equal(first.text,"Original");
+  assert.equal(first.position,3);
+  assert.equal(first.memoId,ref);
+  const next=await runSiteMethod({id:"flomo.read",memoId:first.memoId,offset:first.nextOffset},runtime);
+  assert.equal(next.status,"unavailable");
+  assert.equal(next.text,undefined);
+  assert.deepEqual(calls,[{query:"Original"},{memoId:ref},{memoId:ref,offset:6500}]);
+});
+
+test("flomo needs one selector and never continues an earlier memo by rank alone", async () => {
+  for(const args of [{position:1,offset:6500},{position:1,memoId:ref},{memoId:"2"},{memoId:""}]) {
+    const h=host(flomo);
+    await assert.rejects(runSiteMethod({id:"flomo.read",...args},h),/INVALID_ARGUMENT/);
     assert.ok(!h.calls.some(c=>c.name==="page_text"));
   }
 });

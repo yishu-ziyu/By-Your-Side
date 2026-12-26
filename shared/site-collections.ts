@@ -4,6 +4,7 @@ export interface ReadOptions {
   section?: "text" | "bold" | "tags" | "links";
   query?: string;
   position?: number;
+  memoId?: string;
   offset?: number;
   tag?: string;
   from?: string;
@@ -18,6 +19,7 @@ export type CollectionKind =
 
 export interface SiteItem {
   id: string;
+  position?: number;
   title: string;
   url?: string;
   author?: string;
@@ -103,7 +105,9 @@ export function collectionPreview(view: SiteCollection): string {
   let text = heading + "\n" + view.scope;
   let shortened = view.items.length > chosen.length;
   const line = (item: SiteItem) => view.page === "repository" && item.url ? item.url : [
-      item.active ? "Current" : "", view.page === "notes" || view.page === "notebook" ? "" : item.id,
+      item.active ? "Current" : "",
+      view.page === "memos" ? [item.position, "memoId=" + item.id].join(" | ")
+        : view.page === "notes" || view.page === "notebook" ? "" : item.id,
       item.title, item.author, item.date, item.duration, item.metric, item.label, item.url,
     ].filter(Boolean).join(" | ");
   const activeLine = active ? line(active) : "";
