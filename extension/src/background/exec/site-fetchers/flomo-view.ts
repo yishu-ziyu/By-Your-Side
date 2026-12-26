@@ -20,27 +20,40 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     const key = n.dataset.slug || linked;
     if (!key || key.startsWith("local_") || (linked && linked !== key) || seen.has(key)) return [];
     seen.add(key);
-    return [{n,content,date}];
+    return [{n,content,date,key}];
   }).sort((a,b)=>b.date.localeCompare(a.date));
+  // WHY: 同一地址同步后，排序可能变化。只在当前隔离文档保留编号映射，不向模型暴露真实标识或缓存笔记内容。
+  const doc = document as Document & { __bysMemoRefs?: Map<string,string> };
+  const refs = doc.__bysMemoRefs ??= new Map<string,string>();
+  for (const key of refs.keys()) if (!seen.has(key)) refs.delete(key);
+  const reference = (key: string) => {
+    const existing = refs.get(key);
+    if (existing) return existing;
+    const id = "memo-" + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16).padStart(8, "0")).join("");
+    refs.set(key, id);
+    return id;
+  };
   if(!memos.length)return noMatches();
   const items: SiteItem[]=[];
   const facts: SiteCollection["facts"]={loaded:memos.length};
   const index=mode==="index";
   const tag=pick.tag?.replace(/^#/,"").toLowerCase();
   const query=pick.query?.toLowerCase();
-  const limit=index?6:pick.position?1:12;
+  const single = pick.memoId !== undefined || pick.position !== undefined;
+  const limit=index?6:single?1:12;
   for (const [order,entry] of memos.entries()){
     if (items.length>=limit)break;
     if (pick.position && order+1!==pick.position)continue;
-    const {content,n,date}=entry;
+    const {content,n,date,key}=entry;
+    if (pick.memoId !== undefined && refs.get(key) !== pick.memoId) continue;
     const day=date.slice(0,10);
     if (pick.from && day<pick.from || pick.until && day>pick.until)continue;
-    const id=String(order+1);
+    const position = order + 1;
     const links=[...content.querySelectorAll<HTMLAnchorElement>('a[href^="http"]')].filter(a=>visible(a)&&!a.username&&!a.password);
     const bold=[...content.querySelectorAll<HTMLElement>("strong,b")].filter(visible);
     const photos=n.querySelectorAll(".files .memo-image-thumb-wrap").length;
     const label="links="+links.length+" bold="+bold.length+" pictures="+photos;
-    if(index){items.push({id,date,title:"",label});continue}
+    if(index){items.push({id:reference(key),position,date,title:"",label});continue}
     const text=content.innerText.trim();
     const tags=[...new Set([...(text.match(/(?:^|\s)#[^\s#]+/g)||[]).map(t=>t.trim()),...[...content.querySelectorAll('[data-tag],.tag')].filter(visible).map(t=>"#"+(t.textContent||"").trim().replace(/^#/,""))])];
     if(tag&&!tags.some(t=>t.slice(1).toLowerCase()===tag))continue;
@@ -48,11 +61,11 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     const slice=pick.section==="bold" ? bold.map(el=>el.innerText.trim()).filter(Boolean).join("\n")
       :pick.section==="links" ? links.map(a=>a.href).join("\n")
       :pick.section==="tags"?tags.join(" "):text;
-    const start=pick.offset ?? (query && !pick.position && !pick.section ? Math.max(0, text.toLowerCase().indexOf(query)-80) : 0);
-    const end=start+(pick.position?6500:240);
+    const start=pick.offset ?? (query && !single && !pick.section ? Math.max(0, text.toLowerCase().indexOf(query)-80) : 0);
+    const end=start+(single?6500:240);
     if (start && start>=slice.length) continue;
-    items.push({id,date,title:slice.slice(start,end),label,...(slice.length>end?{nextOffset:end}:{})});
+    items.push({id:reference(key),position,date,title:slice.slice(start,end),label,...(single && slice.length>end && end<=240_000?{nextOffset:end}:{})});
   }
   return {kind:"collection",page,url:location.href,heading:"flomo",facts,items,
-    scope:"Loaded saved memos only, newest first by displayed date (ignore pinned order). Numbers are 1-based in this view. No drafts. Never infer a whole account count."};
+    scope:"Loaded saved memos only, newest first by displayed date (ignore pinned order). Use memoId from the index or id from a match to keep reading the same item if the order changes. No drafts. Never infer a whole account count."};
 }

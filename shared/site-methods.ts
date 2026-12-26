@@ -14,8 +14,8 @@ export interface SiteMethod {
 }
 
 export const SITE_METHODS: readonly SiteMethod[] = [
-  { id:"flomo.read", pages:["memos"], site:"flomo", version:1, operation:"view", purpose:"Read a saved memo by 1-based position (newest first), optionally just bold phrases, links or tags", inputs:["position","section: text|bold|links|tags","offset"], outcome:"Never includes a draft." },
-  { id:"flomo.find", pages:["memos"], site:"flomo", version:1, operation:"view", purpose:"Filter loaded saved memos locally by keyword, tag or date; return matching excerpts", inputs:["query","tag","from, until (YYYY-MM-DD)"], outcome:"Empty result only applies to this list." },
+  { id:"flomo.read", pages:["memos"], site:"flomo", version:1, operation:"view", purpose:"Read the indicated memo or select by 1-based position (newest first) for a fresh read", inputs:["memoId or position","section: text|bold|links|tags","offset with memoId"], outcome:"Never includes a draft." },
+  { id:"flomo.find", pages:["memos"], site:"flomo", version:1, operation:"view", purpose:"Filter loaded saved memos locally by keyword, tag or date. For each matching excerpt use its id as memoId", inputs:["query","tag","from, until (YYYY-MM-DD)"], outcome:"Empty result only applies to this list." },
   { id:"zhihu.read", pages:["zhAnswer","zhArticle"], site:"zhihu", version:1, operation:"view", purpose:"Read the specified answer or column article; query chooses a heading or matching paragraphs", inputs:["query (optional)","section: text|links","offset"], outcome:"Check item identity and truncation." },
   { id:"zhihu.answers", pages:["zhQuestion","zhSearch"], site:"zhihu", version:1, operation:"view", purpose:"List loaded answer or search previews with their author and own URL", inputs:["query (optional)"], outcome:"Loaded results only." },
   { id:"zhihu.comments", pages:["zhAnswer","zhArticle"], site:"zhihu", version:1, operation:"view", purpose:"Loaded comments under this item only; question comments are separate", inputs:[], outcome:"An unloaded thread is not an empty thread." },
@@ -98,7 +98,7 @@ export function siteMethodHint(value: string): string | null {
     const page = sitePage(value);
     if (page === "memos") return [
       "# Loaded saved memos, most recent first. Do not count pin order or read the draft.",
-      'For requested body fields only: return await browser.siteMethod({id:"flomo.read",position:1,section:"text"}) via browser_run. The requested field is in result.text (bold lines are newline-separated). Follow result.nextOffset if set. Never use a write method for retrieval. Empty or partial results do not establish the entire notebook.',
+      'For requested body fields only: return await browser.siteMethod({id:"flomo.read",position:1,section:"text"}) via browser_run. Use position only to pick by current rank. For an indexed memo use its memoId. For a find result pass memoId:item.id instead of position. The requested field is in result.text. To continue, keep the same section and pass memoId:result.memoId and offset:result.nextOffset. If the item disappeared, report it or search again. Never use a write method for retrieval. Empty or partial results do not establish the entire notebook.',
       ...methods.map(m => m.id + " (" + m.inputs.join(", ") + "): " + m.purpose),
     ].join("\n");
     if (page === "zhQuestion" || page === "zhSearch") return [

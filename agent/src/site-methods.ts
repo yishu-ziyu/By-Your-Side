@@ -122,7 +122,7 @@ async function addFlomoMemo(params: Fields, method: (typeof SITE_METHODS)[number
 export async function runSiteMethod(params: Fields, runtime: MethodRuntime): Promise<Fields> {
   const method = SITE_METHODS.find(item => item.id === params.id);
   if (!method) throw new Error("INVALID_ARGUMENT: unknown built-in website method; use an id offered for the current site");
-  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source", "seenIds", "section", "offset", "position", "tag", "from", "until"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text, source, seenIds, section, offset, position, tag, from and until");
+  if (Object.keys(params).some(key => !["id", "query", "tabId", "language", "text", "source", "seenIds", "section", "offset", "position", "memoId", "tag", "from", "until"].includes(key))) throw new Error("INVALID_ARGUMENT: siteMethod accepts only id, query, tabId, language, text, source, seenIds, section, offset, position, memoId, tag, from and until");
   if (params.tabId !== undefined && (!Number.isSafeInteger(params.tabId) || Number(params.tabId) <= 0)) throw new Error("INVALID_ARGUMENT: tabId must be a positive integer");
   const call = async (name: ToolName, args: Fields) => { runtime.check(); const value = await runtime.call(name, args); runtime.check(); return fields(value); };
   const tabs = await call("list_tabs", {});
@@ -258,7 +258,7 @@ async function readViewMethod(
 
 function readOptions(id:string,params:Fields): ReadOptions {
   const filters: Record<string, readonly string[]> = {
-    "flomo.read": ["position", "section", "offset"],
+    "flomo.read": ["position", "memoId", "section", "offset"],
     "flomo.find": ["query", "tag", "from", "until"],
     "zhihu.read": ["query", "section", "offset"],
     "zhihu.answers": ["query"],
@@ -270,9 +270,15 @@ function readOptions(id:string,params:Fields): ReadOptions {
   }
   const opts:ReadOptions={};
   if (id === "flomo.read") {
-    const n=params.position;
-    if (typeof n!=="number" || !Number.isSafeInteger(n) || n<1 || n>10_000) throw new Error("INVALID_ARGUMENT: position must be a positive integer");
-    opts.position=n;
+    if (params.memoId !== undefined) {
+      if (params.position !== undefined || !isMemoRef(params.memoId)) throw new Error("INVALID_ARGUMENT: use a single memoId from this view");
+      opts.memoId = params.memoId;
+    } else {
+      const n = params.position;
+      if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > 10_000) throw new Error("INVALID_ARGUMENT: select by memoId or a positive position");
+      if (params.offset !== undefined && params.offset !== 0) throw new Error("INVALID_ARGUMENT: continuing a memo requires its memoId and original section");
+      opts.position = n;
+    }
   }
   if (params.section!==undefined) {
     const allowed=id==="flomo.read" ? ["text","bold","tags","links"] : ["text","links"];
@@ -299,14 +305,19 @@ function readOptions(id:string,params:Fields): ReadOptions {
   return opts;
 }
 
+function isMemoRef(value: unknown): value is string {
+  return typeof value === "string" && /^memo-[a-f0-9]{16}$/.test(value);
+}
+
 function selectedMemo(items: import("../../shared/site-collections.js").SiteItem[], pick: ReadOptions, base: Fields): Fields {
   const item=items[0];
-  if (!item || items.length!==1 || item.id!==String(pick.position)) {
+  if (!item || items.length !== 1 || !isMemoRef(item.id) ||
+      (pick.memoId ? item.id !== pick.memoId : item.position !== pick.position)) {
     return {...base,status:"unavailable",reason:"The requested saved memo could not be verified in this list."};
   }
   const section=pick.section ?? "text";
   const offset=pick.offset ?? 0;
-  return {...base,position:pick.position,date:item.date,section,text:item.title,offset,
+  return {...base,memoId:item.id,position:item.position,date:item.date,section,text:item.title,offset,
     status:item.nextOffset!==undefined || offset ? "partial":"observed",
     ...(item.nextOffset!==undefined ? {nextOffset:item.nextOffset}:{}),
     scope:"Only the selected field of one rendered saved memo. A missing attachment or link is not an empty note."};

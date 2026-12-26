@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import {siteMethodsFor, siteMethodHint} from "../../shared/site-methods.js";
 import {canUsePageIndex, sitePage, sitePreview} from "../../shared/site-views.js";
 import type {SiteCollection} from "../../shared/site-collections.js";
+import {redactCredentialText} from "../../shared/untrusted.js";
 import {runSiteMethod} from "./site-methods.js";
 
 const flomo="https://v.flomoapp.com/mine";
-const ref = "memo-95e4abcd-274c-4a7e-a381-8b0867c831c4";
+const ref = "memo-95e4abcd274c4a7e";
 const zhihu="https://www.zhihu.com/question/454/answer/987";
 function host(source:string, next = source, page = sitePage(source), current=source) {
   const calls:Array<{name:string,args:Record<string,unknown>}>=[];
@@ -136,12 +137,13 @@ test("flomo follows a matching memo after a reorder and refuses a different memo
       calls.push(pick);
       const pos = moved ? 3 : 2;
       const item = {id:ref,position:pos,title:"Original",nextOffset:6500};
-      const row = pick.offset ? {...item,id:"memo-1b4afae1-e6bf-4f03-afdb-ba8f11cfe239",title:"Other memo"} : item;
+      const row = pick.offset ? {...item,id:"memo-1b4afae1e6bf4f03",title:"Other memo"} : item;
       return {tabId:4,siteView:{kind:"collection",page:"memos",url:flomo,items:[row],heading:"flomo",facts:{},scope:"Loaded"}};
     },
   };
   const list=await runSiteMethod({id:"flomo.find",query:"Original"},runtime);
-  const [hit]=list.items as [{id:string}];
+  const [hit]=JSON.parse(redactCredentialText(JSON.stringify(list))).items as [{id:string}];
+  assert.equal(hit.id,ref);
   moved = true;
   const first=await runSiteMethod({id:"flomo.read",memoId:hit.id},runtime);
   assert.equal(first.text,"Original");
