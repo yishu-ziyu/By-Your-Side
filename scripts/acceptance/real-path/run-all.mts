@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { REPO } from "./harness.mts";
 import { PR_CASES } from "../nodes.mts";
 import { CASES } from "../promises.mjs";
+import { ciCases, longestFirst } from "../ci-cases.mjs";
 
 const HERE = join(REPO, "scripts/acceptance/real-path");
 
@@ -16,7 +17,9 @@ const onlyArg = process.argv.find((arg) => arg.startsWith("--only="));
 
 const only = pr ? new Set(PR_CASES) : onlyArg ? new Set(onlyArg.slice("--only=".length).split(",")) : null;
 
-const cases = [...new Set(only ?? CASES)].sort();
+const part = process.argv.find(arg => arg.startsWith("--ci-part="))?.slice("--ci-part=".length);
+if (part !== undefined && only) throw new Error("CI 分组不能同时筛选用例");
+const cases = [...new Set(only ?? (part !== undefined ? ciCases(part) : CASES))].sort();
 
 const missing = cases.filter((name) => !existsSync(join(HERE, `${name}.mts`)));
 
@@ -81,9 +84,7 @@ async function runCase(name: string): Promise<Row> {
 }
 
 const recorded = process.env.SIDEAGENT_RECORD !== "0" && (process.env.SIDEAGENT_RECORD === "1" || !!process.env.SIDEAGENT_RECORD_DIR);
-// WHY: 确认超时、断流和换模型必须等真实计时器，先跑这些用例，避免最后只剩一个进程在等。
-const longCases = new Set(["model-failover", "send-confirm", "send-confirm-binding", "stream-stall-retry", "reading-card-gloss", "pay-stop"]);
-const queue = [...cases].sort((a, b) => Number(longCases.has(b)) - Number(longCases.has(a)));
+const queue = longestFirst(cases);
 const results: Row[] = [];
 const suiteStarted = Date.now();
 
@@ -100,7 +101,8 @@ const summary = {
   logDir,
   selectedCases: cases,
   buildSha256: createHash("sha256").update(await readFile(join(dist, "background.js"))).digest("hex"),
-  runKind: pr ? "pr" : only ? "filtered" : "full",
+  runKind: part ? "ci-part" : pr ? "pr" : only ? "filtered" : "full",
+  part,
   jobs,
   recorded,
   wallSeconds: Math.round((Date.now() - suiteStarted) / 1000),
