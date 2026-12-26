@@ -1,10 +1,10 @@
-import { canIndex, collectionPage, type CollectionKind, type CollectionRead, type SiteCollection } from "../../../../shared/site-collections.js";
+import { collectionPage, type CollectionKind, type CollectionRead, type SiteCollection } from "../../../../shared/site-collections.js";
 import { probeBili } from "./site-fetchers/bilibili.js";
 import { probeNotes } from "./site-fetchers/rednote.js";
 import { probeRepository } from "./site-fetchers/github-view.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import type { ToolContract } from "../../../../shared/protocol.js";
-import { sitePage, sitePreview, type SiteView } from "../../../../shared/site-views.js";
+import { canUsePageIndex, sitePage, sitePreview, type SiteView } from "../../../../shared/site-views.js";
 import { probeXThread } from "./site-fetchers/probes.js";
 import { probeYouTube } from "./site-fetchers/youtube.js";
 import { assertNoPendingDialog } from "../page-events.js";
@@ -24,13 +24,13 @@ async function readView(tabId: number, url: string, mode: CollectionRead = "read
     return response?.result?.url === url && response.result.page === page ? response.result : null;
   }
   if (kind === "video" || kind === "videos") {
-    const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeYouTube });
+    const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeYouTube, args: [mode] });
     return result?.result?.url === url && result.result.kind === kind ? result.result : null;
   }
-  const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeXThread });
+  const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeXThread, args: [mode] });
   const x = result?.result;
   if (!x || x.url !== url) return null;
-  return { kind: "x", url, posts: x.tweets, ...(kind === "profile" && x.profile ? { profile: x.profile } : {}) };
+  return { kind: "x", url, posts: x.tweets, nearby: x.nearby, ...(kind === "profile" && x.profile ? { profile: x.profile } : {}) };
 }
 
 export async function pageText(params: ToolContract["page_text"]["params"], sessionId: string = LEAD_SESSION_ID): Promise<ToolContract["page_text"]["data"]> {
@@ -42,7 +42,7 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
 
   if (params.siteView && params.siteView !== "preview") {
     const empty = { text: "", totalChars: 0, tabId: tab.id, url: tab.url };
-    if (!tab.url || (params.siteView === "index" && !canIndex(tab.url))) return empty;
+    if (!tab.url || (params.siteView === "index" && !canUsePageIndex(tab.url))) return empty;
     const view = await readView(tab.id, tab.url, params.siteView).catch(() => null);
     if (!view || (await chrome.tabs.get(tab.id)).url !== tab.url) return empty;
     if (params.siteView === "index") return { ...empty, sitePreview: sitePreview(view) };

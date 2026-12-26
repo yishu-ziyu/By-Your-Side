@@ -93,8 +93,7 @@ import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
 import { copiedValues, digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
-import { sitePage } from "../../shared/site-views.js";
-import { canIndex } from "../../shared/site-collections.js";
+import { canUsePageIndex, sitePage } from "../../shared/site-views.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
 import { LearnedOperationStore, embedsValue, learnedOperationHint, runLearnedOperation, validateLearnedCandidate, type LearnedOperationRuntime } from "./learned-operations.js";
@@ -1914,7 +1913,7 @@ return;}
   private async readInitialPage(context: PageContext | undefined, single: boolean): Promise<string | null> {
     const fallback = () => this.readUserPageForPrompt(context, "task");
     if (!this.rpc || !single || !context || context.selection?.text || this.isSourcePreparationOnly ||
-        isRestrictedPage(context.url) || !canIndex(context.url)) return fallback();
+        isRestrictedPage(context.url) || !canUsePageIndex(context.url)) return fallback();
 
     const { tabId, url } = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
