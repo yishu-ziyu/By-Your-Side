@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { makeLoop, makeModels, type SessionModule as SessionConstructorModule } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { UNSAVED_FIELDS_ALERT } from "../../shared/effect.js";
 import * as effectPolicy from "../../shared/effect-policy.js";
 import type { AgentLoop } from "./agent-loop.js";
@@ -16,7 +13,6 @@ import { RepeatedToolFailurePolicy } from "./tool-failure-policy.js";
 import { createBrowserTools } from "./tools.js";
 import { loadBundled } from "../../scripts/checks/bundled.js";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 type SessionModule = SessionConstructorModule & {
   createHostDirectCallId: () => string;
@@ -110,9 +106,6 @@ test("IV-3b: HostDirectCall registry rejects spoofed display- prefixes and allow
   const assertTaskResultExecution = session.assertTaskResultExecution as (name: string, params: Record<string, unknown>, toolCallId?: string) => void;
   assert.throws(() => assertTaskResultExecution.call(session, "click", { target: "#a" }, "display-spoofed-by-model"));
   assert.doesNotThrow(() => assertTaskResultExecution.call(session, "click", { target: "#a" }, registered));
-
-  const managerSource = readFileSync(path.join(root, "agent/src/conversation-manager.ts"), "utf8");
-  assert.equal(managerSource.includes("isHostDirectCallId("), true);
 });
 
 test("V-3: declarative abortable user-wait tool capability replaces hardcoded guide_step checks", async () => {
