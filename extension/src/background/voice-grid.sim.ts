@@ -34,9 +34,12 @@ let found: { target: number; url: string; layout: string } | null = null;
 };
 
 const COUNT = 130;
+let draft: string | null = null;
 
 function tree() {
-  return [{ nodeId: 'root', role: { value: 'RootWebArea' } }, ...Array.from({ length: COUNT }, (_, i) => ({
+  const editor = draft === null ? [] : [{ nodeId: 'editor', parentId: 'root', backendDOMNodeId: 5, role: { value: 'generic' }, value: { value: draft }, properties: [{ name: 'editable', value: { value: 'richtext' } }, { name: 'focusable', value: { value: true } }] }];
+
+  return [{ nodeId: 'root', role: { value: 'RootWebArea' } }, ...editor, ...Array.from({ length: COUNT }, (_, i) => ({
     nodeId: `n${i}`, parentId: 'root', backendDOMNodeId: 10 + i, role: { value: 'link' }, name: { value: `第${i}项` },
     properties: [{ name: 'url', value: { value: `https://list.example/${i}` } }],
   }))];
@@ -83,7 +86,7 @@ async function observe() {
   documentId = 'doc-1'; url = URL_NOW; activeTab = 1;
   found = { target: 125, url: 'https://list.example/115', layout: 'A' };
 
-  return (await snapshot({ tabId: 1, decision: true, fresh: true, voiceGrid: { row: 2, column: 3 } }, 'lead')).observation!;
+  return (await snapshot({ tabId: 1, voiceGrid: { row: 2, column: 3 } }, 'lead')).observation!;
 }
 
 const click = (observationId: string, target: string, extra = {}) =>
@@ -120,14 +123,34 @@ test('点击前位置、链接、页面、前台任一变化都拒绝', async ()
   }
 });
 
+test('又看了一次却没找到：前一次的凭证作废；旁边没发出的草稿变了也不点', async () => {
+  const seen = await observe();
+  const place = found;
+  found = null;
+  assert.equal((await snapshot({ tabId: 1, voiceGrid: { row: 2, column: 3 } }, 'lead')).observation, undefined);
+  found = place;
+  await assert.rejects(click(seen.id, '@125'), /DECISION_STALE/);
+
+  const early = snapshot({ tabId: 1, voiceGrid: { row: 2, column: 3 } }, 'lead');
+  const late = await observe();
+  assert.equal((await early).observation, undefined, '两次重叠时只认后一次');
+  await click(late.id, '@125');
+
+  draft = '写到一半';
+  await click((await observe()).id, '@125');
+  const again = await observe();
+  draft = '又写了几个字';
+  await assert.rejects(click(again.id, '@125'), /DECISION_STALE/);
+  draft = null;
+});
+
 test('不在前台或链接与控件对不上时，不返回行列目标', async () => {
-  const look = async () => (await snapshot({ tabId: 1, decision: true, fresh: true, voiceGrid: { row: 1, column: 1 } }, 'lead')).observation!.voiceGrid;
+  const look = async () => (await snapshot({ tabId: 1, voiceGrid: { row: 1, column: 1 } }, 'lead')).observation;
   await observe();
   activeTab = 2;
   assert.equal(await look(), undefined);
   activeTab = 1;
   found = { target: 125, url: 'https://list.example/other', layout: 'A' };
   assert.equal(await look(), undefined);
-  await assert.rejects(snapshot({ tabId: 1, decision: true, voiceGrid: { row: 1, column: 1 } }, 'lead'), /DECISION_INVALID/);
-  await assert.rejects(snapshot({ tabId: 1, decision: true, fresh: true, voiceGrid: { row: 0, column: 1 } }, 'lead'), /DECISION_INVALID/);
+  await assert.rejects(snapshot({ tabId: 1, voiceGrid: { row: 0, column: 1 } }, 'lead'), /DECISION_INVALID/);
 });

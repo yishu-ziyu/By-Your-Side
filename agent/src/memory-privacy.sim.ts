@@ -41,7 +41,7 @@ for (const mutation of ["forget", "notOnHosts", "expired", "otherHost"] as const
 
 test("真实 MemoryRuntime：当前站禁用的长期记忆从旧宿主注入清除", async () => {
   const store = new MemoryStore(memoryDocument());
-  const entry = await store.create({ text: "PRIVATE_PROFILE_92cf", scope: { kind: "all" }, sourceConversationId: "prior" });
+  const entry = (await store.applyDecision({ action: "save", text: "PRIVATE_PROFILE_92cf", evidence: "PRIVATE_PROFILE_92cf", scope: { kind: "all" }, targets: [], taskRequested: false, about: { longTerm: true, date: null, onlyThisTask: false, explicitRequest: true, dateIsTheTask: false } }, "PRIVATE_PROFILE_92cf", "prior", () => true))[0]!;
   const runtime = new MemoryRuntime(store, "current", () => {});
   const host = new ExtensionHost({ factories: [runtime.extension()], allTools: () => [], activeToolNames: () => [], abort: () => {} });
   runtime.beginUserTurn("看一下铁路路线", page);

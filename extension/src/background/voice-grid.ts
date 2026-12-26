@@ -1,4 +1,4 @@
-import type { BrowserControl, BrowserObservation } from '../../../shared/browser-decision.js';
+import type { BrowserControl } from '../../../shared/browser-decision.js';
 import { sendCommand } from './debugger.js';
 import { withIsolatedReadContext } from './isolated-read-context.js';
 import { activeTargetTabs } from './target-window.js';
@@ -109,14 +109,12 @@ async function isForeground(tabId: number): Promise<boolean> {
   return (await activeTargetTabs())[0]?.id === tabId;
 }
 
-export function assertVoiceGridParams({ voiceGrid, decision, fresh }: { voiceGrid?: VoiceGridCell; decision?: boolean; fresh?: boolean }): void {
-  if (voiceGrid === undefined) return;
-  if (!decision || !fresh) throw new Error('DECISION_INVALID: 按行列找链接需要全新的决策观察。');
-  if (![voiceGrid?.row, voiceGrid?.column].every(n => Number.isSafeInteger(n) && n >= 1 && n <= 50)) throw new Error('DECISION_INVALID: 行列必须是从 1 开始的整数。');
+export function assertVoiceGridCell({ row, column }: VoiceGridCell): void {
+  if (![row, column].every(n => Number.isSafeInteger(n) && n >= 1 && n <= 50)) throw new Error('DECISION_INVALID: 行列必须是从 1 开始的整数。');
 }
 
-export async function locateVoiceGridLink(tabId: number, cell: VoiceGridCell | undefined): Promise<VoiceGridLink | null> {
-  if (!cell || !await isForeground(tabId)) return null;
+export async function locateVoiceGridLink(tabId: number, cell: VoiceGridCell): Promise<VoiceGridLink | null> {
+  if (!await isForeground(tabId)) return null;
   const objectGroup = `bys-voice-grid-${crypto.randomUUID()}`;
 
   try {
@@ -146,20 +144,7 @@ export async function locateVoiceGridLink(tabId: number, cell: VoiceGridCell | u
   }
 }
 
-export function placeVoiceGridLink(
-  page: Pick<BrowserObservation, 'controls' | 'visibleCount' | 'voiceGrid'>, cell: VoiceGridCell | undefined, link: VoiceGridLink | null, collected: readonly BrowserControl[],
-): VoiceGridLink | undefined {
-  if (!cell || !link) return undefined;
-  const control = collected.find(c => c.ref === link.target && c.role === 'link' && !c.disabled && !c.protected
+export function voiceGridControl(controls: readonly BrowserControl[], link: VoiceGridLink): BrowserControl | undefined {
+  return controls.find(c => c.ref === link.target && c.role === 'link' && !c.disabled && !c.protected
     && !!c.url && URL.canParse(c.url) && new URL(c.url).href === link.url);
-
-  if (!control) return undefined;
-  page.voiceGrid = { row: cell.row, column: cell.column, target: control.ref };
-
-  if (!page.controls.some(c => c.ref === control.ref)) {
-    page.controls = [...page.controls, control];
-    page.visibleCount = page.controls.length;
-  }
-
-  return link;
 }

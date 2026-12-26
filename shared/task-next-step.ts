@@ -173,7 +173,7 @@ export function assertTaskStepExecution(snapshot: TaskProgressSnapshot | null, n
     return;
   }
 
-  const write = isWriteTool(name) || requiresControlGate(name, params);
+  const write = isWriteTool(name) || requiresControlGate(name);
 
   if (!write) {
     return;

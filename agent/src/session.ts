@@ -50,8 +50,7 @@ import {earlierQuoteNotes,quoteNotes} from '../../shared/quote.js';
 import {pageRecoveryKey,attachmentRecoveryKey,recoveryPage} from './task-recovery.js';
 import {assertTaskStepExecution, nextStepIgnoringPlaceholder} from '../../shared/task-next-step.js';
 import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
-import {type VoiceIntentPlan} from './voice-intent.js';
-import {answerVoiceObservation, classifyVoiceInput, prepareVoiceTurn, type VoiceModelCall, type VoiceTurnPrepareInput, type VoiceTurnPrepareOptions, type VoiceTurnPreparation} from "./voice-model.js";
+import {answerVoiceObservation, prepareVoiceTurn, type VoiceModelCall, type VoiceTurnPrepareInput, type VoiceTurnPrepareOptions, type VoiceTurnPreparation} from "./voice-model.js";
 import type {DeliveryStreamDecision} from './voice-turn.js';
 import type { AgentToolResult, ExtensionFactory, PromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isParamRejection, lowestEffort, parseJsonReply, SideCallError, sideJudgment, type RejectedEfforts, type SideCallHost } from "./side-judgment.js";
@@ -667,23 +666,7 @@ export class BrowserAgentSession {
     const fingerprint=JSON.stringify(durable);
     const saved = this.session.sessionManager.appendCustomEntry('sideagent-task-acceptance-v1',{snapshot:durable,attachments:structuredClone(attachments??[])});
 
-    if (saved instanceof Promise) {
-      const pending = saved.then(
-        () => {
-          this.persistedResults=fingerprint;
-          if (this.queuedResults?.pending === pending) this.queuedResults = null;
-        },
-        error => {
-          if (this.queuedResults?.pending === pending) this.queuedResults = null;
-          throw error;
-        },
-      );
-      this.queuedResults = { fingerprint, pending };
-
-      return pending;
-    }
-    this.persistedResults=fingerprint;
-    this.queuedResults=null;
+    return this.noteResultsSaved(saved, fingerprint);
   }
   persistRecoveryAttachments(runId:string|null,attachments?:Attachment[]):void | Promise<void> {
     if(!runId||!attachments?.length)return;
@@ -795,6 +778,10 @@ if(required.includes(key))candidates.set(key,attachment);
 
     const saved = this.session.sessionManager.appendCustomEntry("sideagent-task-results-v1", data);
 
+    return this.noteResultsSaved(saved, fingerprint);
+  }
+
+  private noteResultsSaved(saved: unknown, fingerprint: string): void | Promise<void> {
     if (saved instanceof Promise) {
       const pending = saved.then(
         () => {
@@ -2086,14 +2073,6 @@ return;}
     return { models: this.modelRuntime, rejected: this.sideRejected, record: (type, data) => this.runTrace?.record(type, data) };
   }
 
-  async classifyVoiceInput(text:string,state:string,conversationTitles?:string[],task?:{goal:string|null;requestId?:string},conversation?:VoiceConversationContext):Promise<VoiceIntentPlan> {
-    const call = this.voiceModelCall();
-
-    if (!call) throw new VoiceIntentError('model_unavailable');
-
-    return classifyVoiceInput(call, text, state, conversationTitles, task, conversation);
-  }
-
   async prepareVoiceTurn(input: VoiceTurnPrepareInput, options?: VoiceTurnPrepareOptions): Promise<VoiceTurnPreparation> {
     const call = this.voiceModelCall();
 
@@ -2101,8 +2080,6 @@ return;}
 
     return prepareVoiceTurn(call, input, options);
   }
-
-  canPrepareVoiceTurn(): boolean { return this.voiceModelCall() !== null; }
 
   async answerVoiceObservation(question:string,page:{title:string;url:string;text:string;imageBase64:string},stillCurrent:()=>boolean):Promise<string>{
     const call = this.voiceModelCall();
@@ -3506,7 +3483,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     if (!this.sendOptions) return;
 
     try {
-      deliverUserMessage(this.sendOptions, { id: toolDeliveryId(`final-${randomUUID()}`), kind: "finding", content: text });
+      deliverUserMessage(this.sendOptions, { id: toolDeliveryId(`final-${randomUUID()}`), kind: "finding", content: text, finalAnswer: true });
       this.deliveredResultThisRun = true;
     } catch (error) {
       console.error(`[sideagent] 最终正文交付失败：${error instanceof Error ? error.message : String(error)}`);
@@ -3686,7 +3663,7 @@ function readObservationOf(tool: string, result: unknown): { text: string; tabId
 
   return {
     text,
-    truncated: data.truncated===true || (data.observation as {textTruncated?:boolean}|undefined)?.textTruncated===true,
+    truncated: data.truncated===true,
     tabId: typeof data.tabId === "number" ? data.tabId : null,
     target: typeof data.target === "string" && data.target.trim() ? data.target : null,
     ...(typeof data.url==='string'?{url:data.url}:{}),

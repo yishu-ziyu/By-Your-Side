@@ -34,13 +34,6 @@ export function isWriteTool(name: string): name is ToolName {
   return WRITE_TOOL_SET.has(name as ToolName);
 }
 
-type EffectClass = "read" | "write" | "unknown";
-
-interface EffectDecision {
-  class: EffectClass;
-  requiresControlGate: boolean;
-}
-
 const READ_TOOLS = new Set([
   "js",
   "snapshot",
@@ -59,74 +52,12 @@ const READ_TOOLS = new Set([
   "answer_ui_guide",
 ]);
 
-function methodOf(params?: Record<string, unknown>): string {
-  return String(params?.method ?? "GET").toUpperCase();
-}
+export const readsOnly = (name: string): boolean => READ_TOOLS.has(name);
 
-function hasBody(params?: Record<string, unknown>): boolean {
-  return typeof params?.body === "string" && params.body.length > 0;
-}
+export const requiresControlGate = (name: string): boolean => !READ_TOOLS.has(name);
 
-export function classifyToolEffect(name: string, params?: Record<string, unknown>): EffectDecision {
-  if (name === "fetch") {
-    const method = methodOf(params);
-
-    if (method === "POST" || hasBody(params)) {
-      return {
-        class: "write",
-        requiresControlGate: true,
-      };
-    }
-
-    return {
-      class: "unknown",
-      requiresControlGate: true,
-    };
-  }
-
-  if (name === "cdp") {
-    return {
-      class: "write",
-      requiresControlGate: true,
-    };
-  }
-
-  if (name === "upload_file") {
-    return {
-      class: "write",
-      requiresControlGate: true,
-    };
-  }
-
-  if (name === "accept_dialog" || name === "dismiss_dialog") {
-    return {
-      class: "write",
-      requiresControlGate: true,
-    };
-  }
-
-  if (name === "press_key") {
-    return {
-      class: "write",
-      requiresControlGate: true,
-    };
-  }
-
-  if (READ_TOOLS.has(name)) {
-    return {
-      class: "read",
-      requiresControlGate: false,
-    };
-  }
-
-  return {
-    class: "unknown",
-    requiresControlGate: true,
-  };
-}
-
-export function requiresControlGate(name: string, params?: Record<string, unknown>): boolean {
-  return classifyToolEffect(name, params).requiresControlGate;
+export function fetchWrites(params?: Record<string, unknown>): boolean {
+  return String(params?.method ?? "GET").toUpperCase() === "POST" || typeof params?.body === "string" && params.body.length > 0;
 }
 
 export const HOST_PAGE_PROBES = {

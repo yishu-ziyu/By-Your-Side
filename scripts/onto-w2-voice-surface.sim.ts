@@ -224,71 +224,28 @@ test("guide yield 只切换属性，不篡改内联 opacity", () => {
   }
 });
 
-test("axstate 单调快照代数在 AX 与 DOM 切换及导航后保持确定性", async () => {
-  const {
-    addAxRefs,
-    axBackendNodeFor,
-    axRefState,
-    clearAxSnapshot,
-    moveAxRef,
-    recordAxSnapshot,
-    snapshotGeneration,
-    snapshotRefKind,
-  } = await import("../extension/src/background/axstate.js");
+test("网页元素编号：重新定位后跟到新元素，别的标签页的编号拒绝并说明，切换读法或换页后全部作废", async () => {
+  const { addAxRefs, axBackendNodeFor, clearAxSnapshot, moveAxRef, recordAxSnapshot, snapshotRefKind } = await import("../extension/src/background/axstate.js");
   const tabA = 701;
   const tabB = 702;
 
-  assert.equal(snapshotGeneration(tabA), 0);
   recordAxSnapshot(tabA, [11, 22]);
-  const gen1 = snapshotGeneration(tabA);
-
-  assert.equal(gen1, 1);
-  assert.equal(snapshotRefKind(tabA), "ax");
   moveAxRef(tabA, 11, 111);
-  assert.deepEqual(axRefState(tabA, 11, gen1), { status: "valid", backendNodeId: 111, generation: gen1 });
-  assert.equal(axBackendNodeFor(tabA, 11, gen1), 111);
-
   addAxRefs(tabA, [33]);
-  assert.equal(snapshotGeneration(tabA), gen1);
   recordAxSnapshot(tabB, [99]);
-  assert.deepEqual(axRefState(tabA, 99), { status: "other_tab", ownerTabId: tabB });
+  assert.deepEqual([11, 22, 33, 999].map((ref) => axBackendNodeFor(tabA, ref)), [111, 22, 33, undefined]);
+  assert.throws(() => axBackendNodeFor(tabA, 99), (err: unknown) => (err as Error).message.includes(`tabId=${tabB}`) && (err as { executionFact?: string }).executionFact === "not_executed");
 
   clearAxSnapshot(tabA);
-  const gen2 = snapshotGeneration(tabA);
-
-  assert.ok(gen2 > gen1);
   assert.equal(snapshotRefKind(tabA), "dom");
-  assert.deepEqual(axRefState(tabA, 11), { status: "switched_to_dom", generation: gen2, previousAxGeneration: gen1 });
-  assert.deepEqual(axRefState(tabA, 999), { status: "missing", generation: gen2, kind: "dom" });
-  assert.equal(axBackendNodeFor(tabA, 11), undefined);
-  assert.throws(
-    () => axBackendNodeFor(tabA, 11, gen1),
-    (err: unknown) => (err as { code?: string; executionFact?: string }).code === "STALE_SNAPSHOT_GENERATION"
-      && (err as { executionFact?: string }).executionFact === "not_executed",
-  );
+  assert.deepEqual([11, 99].map((ref) => axBackendNodeFor(tabA, ref)), [undefined, undefined]);
 
   addAxRefs(tabA, [44]);
-  const gen3 = snapshotGeneration(tabA);
-
-  assert.ok(gen3 > gen2);
-  assert.equal(snapshotRefKind(tabA), "ax");
-
+  assert.equal(axBackendNodeFor(tabA, 44), 44);
   for (const listener of onUpdatedListeners) listener(tabA, { status: "loading" });
-  const gen4 = snapshotGeneration(tabA);
-
-  assert.ok(gen4 > gen3);
   assert.equal(snapshotRefKind(tabA), undefined);
-  assert.deepEqual(axRefState(tabA, 44, gen3), {
-    status: "stale_generation",
-    expectedGeneration: gen3,
-    currentGeneration: gen4,
-    kind: undefined,
-  });
-
-  for (const listener of onRemovedListeners) {
-    listener(tabA);
-    listener(tabB);
-  }
+  assert.equal(axBackendNodeFor(tabA, 44), undefined);
+  for (const listener of onRemovedListeners) { listener(tabA); listener(tabB); }
 });
 
 test("tool-page 单一标题定位逻辑在插入新节后准确校验指纹并拒绝歧义错位", async () => {

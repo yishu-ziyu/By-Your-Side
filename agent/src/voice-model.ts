@@ -70,17 +70,6 @@ async function runVoicePlan(
   }
 }
 
-export async function classifyVoiceInput(
-  call: VoiceModelCall,
-  text: string,
-  state: string,
-  conversationTitles?: string[],
-  task?: VoiceIntentTask,
-  conversation?: VoiceConversationContext,
-): Promise<VoiceIntentPlan> {
-  return runVoicePlan(call, {text, state, conversationTitles, task, conversation});
-}
-
 export interface VoiceTurnPrepareInput {
   allowDirect?: boolean;
   text: string;

@@ -54,6 +54,7 @@ import {
   readDom,
   readGuardOf,
   readOnBackendNode,
+  readOnly,
   writeGuardOf,
   type DispatchGuard,
   type GuardPair,
@@ -987,9 +988,7 @@ async function pageNamesOfClickTarget(
 
   let atPoint: { plate: string; buttons: string[]; frame?: boolean; unverified?: boolean } = none;
 
-  try {
-    if (point) atPoint = await sendNamesAt(tabId, point[0], point[1]);
-  } catch {  }
+  if (point) atPoint = await sendNamesAt(tabId, point[0], point[1]);
 
   if (atPoint.unverified) throw notExecuted(new Error("无法核对内嵌页面中的操作目标，未点击；请由用户自己操作。"));
   return { plate: target ? fromTarget.plate : atPoint.plate, buttons: [...(fromTarget.buttons ?? []), ...(atPoint.buttons ?? [])], frame: atPoint.frame };
@@ -1340,36 +1339,16 @@ async function checkPointerTarget(
 
   await ensureDomOps(tabId, readGuard);
 
-  const res = await readDom(
-    tabId,
-    (t: string, key: string | null): { ok: true; rect: AimedRect } | { ok: false; error: string } => {
-      const dom = window.__sideagent?.dom;
+  const rect = await callDomOp<AimedRect>(tabId, "confirmForClick", [target, fragment?.key ?? null], undefined, readGuard ?? readOnly);
 
-      if (!dom) return { ok: false, error: "domops 未注入" };
-
-      try {
-        return { ok: true, rect: dom.confirmForClick(t, key) };
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-
-        return { ok: false, error: message };
-      }
-    },
-    [target, fragment?.key ?? null], undefined, readGuard,
-  );
-
-  if (!res || !res.ok) {
-    throw new Error(res?.ok === false ? res.error : `未找到目标元素：${target}`);
-  }
-
-  if (!res.rect || typeof res.rect.x !== "number") {
+  if (!rect || typeof rect.x !== "number") {
     throw new Error(`未找到目标元素：${target}`);
   }
 
   return {
-    targetRect: res.rect,
-    point: res.rect.hitPoint ?? pointInElementRect(res.rect),
-    ...(fragment?.key && res.rect.fragmentHref && {fragment: {href: res.rect.fragmentHref, key: fragment.key}}),
+    targetRect: rect,
+    point: rect.hitPoint ?? pointInElementRect(rect),
+    ...(fragment?.key && rect.fragmentHref && {fragment: {href: rect.fragmentHref, key: fragment.key}}),
   };
 }
 
@@ -1400,29 +1379,7 @@ async function hitTestPointerTarget(tabId: number, target: string, x: number, y:
 
   await ensureDomOps(tabId);
 
-  const res = await readDom(
-    tabId,
-    (t: string, px: number, py: number, key: string | null, href: string | null): { ok: true } | { ok: false; error: string } => {
-      const dom = window.__sideagent?.dom;
-
-      if (!dom) return { ok: false, error: "domops 未注入" };
-
-      try {
-        dom.hitTestAt(t, px, py, key, href);
-
-        return { ok: true };
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-
-        return { ok: false, error: message };
-      }
-    },
-    [target, x, y, fragment && "key" in fragment ? fragment.key : null, fragment?.href ?? null],
-  );
-
-  if (!res || !res.ok) {
-    throw new Error(res?.ok === false ? res.error : `未找到目标元素：${target}`);
-  }
+  await callDomOp(tabId, "hitTestAt", [target, x, y, fragment && "key" in fragment ? fragment.key : null, fragment?.href ?? null], undefined, readOnly);
 }
 
 type OpenWatch = { workingTabId: number; windowId: number; activeBefore?: number; windowOpens: number; stop: () => void };
@@ -1537,66 +1494,28 @@ async function callPointGuard(
 ): Promise<void> {
   await ensureDomOps(tabId);
 
-  const res = await callDom(
-    tabId,
-    (px: number, py: number, mode: "remember" | "confirm"): { ok: true } | { ok: false; error: string } => {
-      const dom = window.__sideagent?.dom;
-
-      if (!dom) return { ok: false, error: "domops 未注入" };
-
-      try {
-        if (mode === "remember") dom.rememberPoint(px, py);
-        else dom.confirmPoint(px, py);
-
-        return { ok: true };
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-
-        return { ok: false, error: message };
-      }
-    },
-    [x, y, kind],
-  );
-
-  if (!res || !res.ok) {
-    throw new Error(res?.ok === false ? res.error : "无法确认该坐标操作");
-  }
+  await callDomOp(tabId, kind === "remember" ? "rememberPoint" : "confirmPoint", [x, y]);
 }
 
 export async function hover(
   params: ClickParams,
-  sessionId: string = LEAD_SESSION_ID,
-  beforeDispatch?: DispatchGuard | GuardPair,
-  toolCallId?: string,
+  sessionId: string,
+  { read, write }: GuardPair,
+  toolCallId: string,
 ): Promise<{ hovered: true }> {
-  const readGuard = readGuardOf(beforeDispatch);
-  const writeGuard = writeGuardOf(beforeDispatch);
-  await readGuard?.();
+  await read();
   const tab = await resolveWorkingTab(params.tabId, sessionId);
 
   if (tab.id == null) throw notExecuted(new Error("工作标签页无效"));
-  await assertObservedDocument(tab.id, sessionId, [params.target]);
-  await assertWriteAllowedByActivity(sessionId, tab.id, tab.url);
-  const { point: [x, y] } = await resolvePointerTarget(tab.id, params, readGuard);
-  const cid = cursorId(sessionId);
-  const actionId = beforeDispatch ? "" : await beginCursorAction(tab.id, cid, "hover", params.target, params.label);
   const tabId = tab.id;
+  await assertObservedDocument(tabId, sessionId, [params.target]);
+  await assertWriteAllowedByActivity(sessionId, tabId, tab.url);
+  const { point: [x, y] } = await resolvePointerTarget(tabId, params, read);
 
-  try {
-    if (!beforeDispatch) await cursorMove(tabId, x, y, cid);
-    await withPointerLease(tabId, x, y, async () => {
-      if (beforeDispatch) {
-        await readDom(tabId, (px: number, py: number, id: string) => { window.__sideagent?.cursor?.for(id)?.expect?.(px, py); }, [x, y, cid], undefined, readGuard).catch(() => {});
-        await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, writeGuard ?? readGuard);
-      } else await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    });
-    await endCursorAction(tabId, cid, actionId, "done");
-  } catch (error) {
-    await endCursorAction(tabId, cid, actionId, "failed");
-    throw error;
-  }
-
-  if (!beforeDispatch) await recordCursorTrail(tabId, sessionId, x, y, false);
+  await withPointerLease(tabId, x, y, async () => {
+    await readDom(tabId, (px: number, py: number, id: string) => { window.__sideagent?.cursor?.for(id)?.expect?.(px, py); }, [x, y, cursorId(sessionId)], undefined, read).catch(() => {});
+    await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, write);
+  });
   await rememberActionTarget(tabId, params.target, params.label?.trim() ?? "", toolCallId);
 
   return { hovered: true };

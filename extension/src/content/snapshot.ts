@@ -1,5 +1,6 @@
 import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
+import { positionPath } from "../shared/css-path.js";
 
 (function () {
   const ns = (window.__sideagent ??= {});
@@ -104,21 +105,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
     }
 
     function isVisible(el: Element): boolean {
-      const anyEl = el as unknown as { checkVisibility?: (o?: CheckVisibilityOptions) => boolean };
-
-      if (typeof anyEl.checkVisibility === "function") {
-        try {
-          if (!anyEl.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
-        } catch {
-        }
-      } else {
-        const st = getComputedStyle(el);
-
-        if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false;
-
-        if (st.opacity === "0") return false;
-      }
-
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
       const r = el.getBoundingClientRect();
 
       return r.width > 0 && r.height > 0;
@@ -163,50 +150,6 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
       return true;
     }
 
-    function cssLoc(el: Element): string {
-      const elId = (el as HTMLElement).id;
-
-      if (elId) return `#${CSS.escape(elId)}`;
-      const parts: string[] = [];
-      let cur: Element | null = el;
-
-      while (cur) {
-        const tag = cur.tagName.toLowerCase();
-
-        if (tag === "body" || tag === "html") {
-          parts.unshift(tag);
-          break;
-        }
-
-        const id = (cur as HTMLElement).id;
-
-        if (id) {
-          parts.unshift(`#${CSS.escape(id)}`);
-          break;
-        }
-
-        const parent: Element | null = cur.parentElement;
-
-        if (!parent) {
-          parts.unshift(tag);
-          break;
-        }
-
-        let idx = 1;
-
-        for (const sib of Array.from(parent.children)) {
-          if (sib === cur) break;
-
-          if (sib.tagName === cur.tagName) idx += 1;
-        }
-
-        parts.unshift(`${tag}:nth-of-type(${idx})`);
-        cur = parent;
-      }
-
-      return parts.join(" > ");
-    }
-
     function fullPart(el: Element, shown: string): string {
       const full = fullerText(shown, [el.getAttribute("title"), el.getAttribute("aria-label"), el.getAttribute("aria-description")]);
 
@@ -221,7 +164,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
       const n = assignRef(el);
       described.add(el);
 
-      const loc = cssLoc(el);
+      const loc = positionPath(el);
 
       // WHY: 外层很深的网页一条路径就近千字，会吃光整份快照的篇幅，把后面的输入框和按钮截掉；用编号就能操作，过长的路径不写。
       return loc.length > MAX_LOC ? `[ref=${n}] ${text}` : `[ref=${n}] ${text} loc=css:${loc}`;

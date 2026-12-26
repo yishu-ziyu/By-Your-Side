@@ -387,7 +387,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
     if (sdkId) rpc.ensureToolCall?.(sdkId, name);
     const recoveryRead = name === 'read_element' ? (params as {readback?:{documentId:string;deadline:number}}).readback : undefined;
-    const gated = !!(execution && (requiresControlGate(name, params) || recoveryRead));
+    const gated = !!(execution && (requiresControlGate(name) || recoveryRead));
     const rejectCall = () => { if (sdkId) rpc.markCallRejected?.(sdkId); };
 
     const assertNotAborted = () => {
@@ -638,7 +638,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
             if (!step.error && step.read?.url === finalUrl) return true;
 
-            if (!PROGRAM_QUIET_STEPS.has(step.name) && requiresControlGate(step.name, step.params)) return false;
+            if (!PROGRAM_QUIET_STEPS.has(step.name) && requiresControlGate(step.name)) return false;
           }
 
           return false;
@@ -805,11 +805,6 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         }),
         tabId: Type.Optional(Type.Number({ description: 'Tab id (required for "switch", and for "show" unless url is given; optional for "close", which defaults to the working tab)' })),
         url: Type.Optional(Type.String({ description: 'URL to open for "open"; omit for a blank tab. For "list", filter tabs by website host.' })),
-        decisionGuard: Type.Optional(Type.Object({
-          observationId: Type.String(),
-          operation: Type.Literal('switch_tab'),
-          sourceTabId: Type.Number(),
-        }, { description: 'Host-issued guard for a switch selected from a current browser observation.' })),
       }),
       execute: async (_id, params) => {
         const misuse = tabsMisuse(params);
@@ -892,8 +887,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           if (typeof params.tabId !== "number") throw new Error(`tabs action:"${params.action}" 需要 tabId；要打开新网页给用户看，用 show 带 url。`);
 
           const show = params.action === "show" ? { show: true } : {};
-          const switchParams = params.decisionGuard ? { tabId: params.tabId, decisionGuard: params.decisionGuard, ...show } : { tabId: params.tabId, ...show };
-          const data = (await call("switch_tab", switchParams)) as ToolContract["switch_tab"]["data"];
+          const data = (await call("switch_tab", { tabId: params.tabId, ...show })) as ToolContract["switch_tab"]["data"];
 
           return textResult(switchResultText(data), data);
         }
