@@ -6,7 +6,7 @@
 
 `Chrome 扩展 (Manifest V3)` · `本地运行时` · `人机协同控制`
 
-[Chrome 应用商店](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng) · [快速开始](#快速开始) · [核心能力](#核心能力) · [实际演示](#实际演示) · [技术架构](#技术架构) · [安全与控制](#安全与控制) · [开发指南](#开发指南) · [English](./README.md)
+[Chrome 应用商店](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng) · [GitHub Releases](https://github.com/yishu-ziyu/By-Your-Side/releases/latest) · [快速开始](#快速开始) · [核心能力](#核心能力) · [实际演示](#实际演示) · [技术架构](#技术架构) · [安全与控制](#安全与控制) · [开发指南](#开发指南) · [English](./README.md)
 
 ---
 
@@ -42,7 +42,7 @@
 模型请求由扩展 Offscreen 运行时直接发往你配置的服务商，并自动在线拉取各服务商最新上架的模型列表：
 - **账号直接登录（OAuth / 本机 CLI）**：OpenAI Codex（ChatGPT 账号）、Kimi For Coding、Google Antigravity、GitHub Copilot、xAI。
 - **API Key 接入**：OpenDesign、阶跃星辰（Step Plan）、智谱 GLM、DeepSeek、Kimi / Moonshot、MiniMax、通义千问 Qwen、小米 Token Plan、Anthropic、OpenAI、Google Gemini、OpenRouter、Groq、Cerebras、Together、Fireworks、Mistral、Hugging Face、Command Code、OpenCode Go、Inception，以及任意**自定义 OpenAI 兼容接口**。
-- **分角色路由**：支持分别指定主模型、快速模型与备用模型，并按服务商自动控制并发队列。
+- **分角色路由与把关**：支持分别指定**主模型**（日常对话与网页操作）、**快速模型**（划词、翻译、`⌘J` 改写、答后核对与记记忆，下拉菜单按真实速度优先排序并提醒单并发或强制思考模型）与**备用模型**（跨服务商出错兜底），并按服务商自动控制并发队列。
 
 ---
 
@@ -66,7 +66,11 @@
 
 前往 **[Chrome 网上应用店安装 By Your Side](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng)**（需桌面版 Chrome `120+`），固定到工具栏或按 `Cmd+Shift+Y`（Windows/Linux 为 `Ctrl+Shift+Y`）打开侧栏，随后跳至[连接模型服务商](#连接模型服务商必选)。商店版会在每次审核通过后由 Chrome 自动更新。
 
-### 方式二：从源码构建安装（开发版）
+### 方式二：从 GitHub Releases 下载安装包（免构建）
+
+前往 **[GitHub Releases](https://github.com/yishu-ziyu/By-Your-Side/releases/latest)** 下载最新的 `by-your-side-*-unpacked.zip` 并解压，打开 `chrome://extensions` 开启**开发者模式**，点击**加载已解压的扩展程序**选择解压目录即可使用。
+
+### 方式三：从源码构建安装（开发版）
 
 #### 环境要求
 
@@ -99,23 +103,27 @@ npm run build
 
 ### 连接模型服务商（必选）
 
-1. 点击侧栏右上角菜单（`...`），进入**模型与语音**（或右键扩展图标打开**选项**）。
-2. 选择一个服务商，完成浏览器账号登录（如 ChatGPT / OpenAI Codex、GitHub Copilot、Kimi、xAI）或填入 API Key / 自定义兼容地址。
-3. 等待连接连通性自检通过。可选：在同一页面配置**快速模型**、**备用模型**及语音朗读/听写凭据。
+1. 点击侧栏右上角菜单（`...`），进入**设置 → 模型与连接**（或右键扩展图标打开**选项**）。
+2. 选择一个服务商，完成账号登录（如 ChatGPT / OpenAI Codex、Kimi For Coding、Google Antigravity、GitHub Copilot、xAI）或填入 API Key / 自定义兼容地址。
+3. 等待连接自检通过并设为**主模型**（只配主模型即可用全部功能）。可选：
+   - **快速模型**：用于划词解释、整页翻译、`⌘J` 改写、答后核对与记记忆；建议选首字快、无需每次长思考的模型，主模型限单并发时换一家别家的快模型还能避免排队。
+   - **备用模型**：主模型限流或报错时自动接手；建议选和主模型不同的服务商。
+   - **听写与实时语音**：前往左侧**语音**页配置（支持 Chrome 自带、阶跃星辰、MiniMax 国内套餐实时中文浮现定稿、硅基流动，以及实验性的实时语音对话）。
 
-### 使用 Google Antigravity 账号
+### 使用本机连接程序（Google Antigravity / Claude Code & Codex 派任务 / macOS 实时听写）
 
-1. 安装支持 ACP 的 [Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)，并确保 `agy` 在系统 `PATH` 中可用。
-2. 在 macOS 或 Linux 下，于仓库根目录运行 `node connector/bys-connector.mjs install`。如果此前安装过本机连接程序，重新执行一次即可注册 Antigravity 通道。
-3. 打开**模型与语音 → Antigravity**，点击**用 Google 账号登录**，允许本机通信权限并按提示完成登录（也会复用终端里已登录的 `agy` 会话）。
-4. 从账号可用模型中选择并验证连接，设为默认模型即可使用；后续可随时点击**刷新模型**或**断开连接**。
+本机连接程序（[`connector/bys-connector.mjs`](./connector/bys-connector.mjs)）打通三项可选本机能力：
 
-本机连接程序通过 Google 官方 [ACP 接口](https://antigravity.google/docs/cli/acp) 与 `agy` 通信，Google 登录凭据由 CLI 管理，扩展仅保存模型目录并继续负责所有网页操作与确认流程。
+1. **安装连接程序（macOS / Linux）**：在仓库根目录运行 `node connector/bys-connector.mjs install`，会自动为 Chrome、Edge、Brave、Ego Lite 等浏览器注册本机通信通道。
+2. **使用 Google Antigravity 账号**：先安装支持 ACP 的 [Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) 并确保 `agy` 在 `PATH` 中；在**设置 → 模型与连接 → Antigravity**点击**用 Google 账号登录**并允许本机通信，即可从账号模型目录中选择并验证连接（凭据由 CLI 管理，网页操作与确认仍由扩展负责）。
+3. **让 Claude Code / Codex 派任务**：按安装命令输出的 MCP 注册指令添加 `by-your-side`，并在**设置 → 实验功能**开启「让 Claude Code、Codex 派任务」，外部代理即可把需要你登录态或人工确认的浏览器任务交到侧栏里执行。
+4. **macOS 中文实时听写预览（可选）**：运行 `node connector/bys-connector.mjs install-dictation "<浏览器 NativeMessagingHosts 目录>"` 编译安装本机听写组件后，在**设置 → 语音**选择「MiniMax · 国内套餐」，说话时即可实时粒子浮现中文并由 MiniMax 定稿。
 
 ### 首次体验与验证
 
-- 打开任意文章网页，在侧栏提问：「总结这一页的核心观点和关键数字」，把鼠标移到回答中的浅底数字上核对原页高亮。
-- 在网页中选中一段话或一张表格，按 `Cmd+J`（`Ctrl+J`）体验页边批注与生成图表，或按 `Alt+T` 测试整页双语对照翻译与还原。
+- **伴读与出处核对**：打开任意文章或七大直读站点（X、YouTube、B 站、GitHub、小红书、知乎、flomo），在侧栏提问：「总结这一页的核心观点和关键数字」，把鼠标移到回答中的出处和浅底数字上核对原页高亮。
+- **页内直说与指路转交**：在网页中按 `Cmd+J`（`Ctrl+J`）直接打字或按麦点问；问「怎么操作这一页」体验页内画圈分步指路与一键「你帮我做」转交，或按 `Alt+T` 测试整页双语对照翻译与还原。
+- **同页共驾与软让权**：让助手填写表单期间轻碰或修改输入框，体验它立刻收起光标软让权、操作完自动继续，以及悬停页边胶囊补充改口。
 
 ---
 
@@ -206,7 +214,7 @@ sequenceDiagram
 - **读写分级与控制闸门（`shared/effect-policy.ts`、`shared/control.ts`）**：只读观测工具与改变页面状态的工具严格分离；所有写工具、`cdp` 调用、文件上传及带登录态的 `fetch` 均须通过 `ControlGate` 轮次校验与 `TabOwnership` 标签页所有权检查。
 - **外发与写请求确认（`extension/src/background/send-confirm.ts`、`shared/request-confirm.ts`）**：点击发送、发布、提交、删除按钮或发起非搜索类 `POST` 请求时，扩展会框选网页目标并在侧栏弹出确认卡；一旦你选择「先不发」或按 `Escape`，当前轮次后续所有变相重试（按回车、换按钮、跑脚本提交）都会被直接拦截。
 - **付款前强制停手（`extension/src/background/pay-stop.ts`）**：扩展拒绝代点付款、购买和结账按钮，遇到时会将目标标签页切到前台、高亮该按钮并交给你本人完成点击。
-- **即时停止与页面接管**：点击停止或直接动手接管另一个暂停任务占用的页面时，旧轮次的派发令牌立即作废，防止迟到的模型回调继续操作页面。取消与接管的不变量通过 Quint 形式化模型（`scripts/formal/`）做 10 步有界穷举与 10,000 条随机轨迹模拟检查。
+- **即时停止、页面接管与同页软让权**：点击停止或正式接管页面时，旧轮次的派发令牌立即作废，防止迟到的模型回调继续操作页面；取消与接管的不变量通过 Quint 形式化模型（`scripts/formal/`）做 10 步有界穷举与 10,000 条随机轨迹模拟检查。独立于 `ControlGate` 的同页软让权（`shared/soft-yield.ts`）会在你轻碰正在操作的标签页时立即暂停下一次写动作并收起虚拟光标，等你操作完再按最新页面状态继续。
 - **无网络 CSP 沙箱（`extension/manifest.json`、`sandbox-offline.ts`）**：回答内生成的图表、卡片与小工具运行在 `connect-src 'none'`、`frame-src 'none'`、`worker-src 'none'`、`form-action 'none'` 且移除 WebRTC 的 MV3 沙箱页中，无法调用扩展特权接口或自行联网；现场小工具只有你点击后才触发页面操作。
 - **受限页面隔离（`shared/restricted-page.ts`）**：禁止读取或注入 `chrome://`、`chrome-extension://`、`devtools://`、`view-source:`、`about:`（`about:blank` 除外）以及 Chrome 应用商店页面。
 
@@ -238,8 +246,9 @@ sequenceDiagram
 | [`extension/src/inproc/`](./extension/src/inproc) | Offscreen Document 宿主，连接 `agent/` 与本地存储（IndexedDB/OPFS）、模型服务商及按键录音 |
 | [`extension/src/sidepanel/`](./extension/src/sidepanel) | 侧栏界面、流式回答卡、可核对数字高亮、填写还原控件与沙箱容器 |
 | [`extension/src/content/`](./extension/src/content) | 页内划词工具条、页边批注卡、双语段落翻译、光标高亮与语音快捷键 |
-| [`extension/src/settings/`](./extension/src/settings) | 服务商连接、主/快/备模型选择、听写与朗读音色设置 |
-| [`shared/`](./shared) | 宿主无关通信协议、`ControlGate`、工具副作用分级、请求确认分类与日志脱敏 |
+| [`extension/src/settings/`](./extension/src/settings) | 服务商连接、主/快/备模型角色把关、插件、听写与语音设置 |
+| [`connector/`](./connector) | 本机 Native Messaging 连接程序（Claude Code/Codex MCP 派任务、Antigravity ACP、macOS 中文实时听写） |
+| [`shared/`](./shared) | 宿主无关通信协议、`ControlGate`、`SoftYieldController`、工具副作用分级、请求确认分类与日志脱敏 |
 | [`scripts/checks/`](./scripts/checks) | 架构边界、复杂度、无注释规范、样式/动效 Token、界面用词与贡献者白名单检查 |
 | [`scripts/formal/`](./scripts/formal) | 取消、接管与发送确认的 Quint 形式化状态模型（`page-control.qnt`、`send-confirm.qnt`） |
 | [`scripts/acceptance/`](./scripts/acceptance) | 隔离 Chrome 实例下的真实扩展端到端验收用例，清单与上限见 [`promises.mjs`](./scripts/acceptance/promises.mjs) |
@@ -297,7 +306,7 @@ npm run reload:ext
 
 ### 当前限制
 
-- **仅支持桌面版 Chrome**：依赖 Chrome Manifest V3 的 `sidePanel`、`offscreen` 与 `debugger` 接口（需 `Chrome 120+`），不支持移动端浏览器或非 Chromium 内核浏览器。
+- **仅支持桌面版 Chromium 浏览器**：依赖 Chrome Manifest V3 的 `sidePanel`、`offscreen` 与 `debugger` 接口（需桌面版 Chrome `120+` 或兼容的 Chromium 浏览器），不支持移动端或非 Chromium 内核浏览器。
 - **浏览器受限页面不可读**：受 Chrome 安全策略限制，无法读取或操作 `chrome://`、其他扩展页、DevTools 及 Chrome 应用商店页面；涉及此类页面时需手动截图或粘贴文字。
 - **纯画布与富文本编辑器限制**：纯 Canvas 应用（如在线电子表格、白板）缺乏 DOM 语义，需退回截图与坐标交互；富文本编辑器内写入的内容暂不支持一键还原。
 - **自带模型凭据**：项目不包含托管免费额度，需使用你自己的模型账号登录或 API Key。
