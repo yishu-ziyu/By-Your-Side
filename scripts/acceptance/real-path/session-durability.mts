@@ -105,9 +105,36 @@ try{
  const offset=requests.length;await send('恢复核对：读取resume.csv，并按原任务代号核对。','恢复核对完毕');
  const main=requests.slice(offset).filter(r=>r.tools?.length);assert.ok(main.some(r=>JSON.stringify(r.messages).includes(code)),'重启后模型收到原随机代号');assert.ok(main.some(r=>JSON.stringify(r.messages).includes(csv.replace(/\n/g,'\\n'))),'模型get收到原CSV');
  await rp.click(panel,'.artifact-card[data-filename="resume.csv"] .artifact-open');const viewer=await until(async()=>(await rp.targets()).find(t=>t.url.includes('/artifact-viewer.html')),10000,'旧文件打开');const vs=await rp.attach(viewer.targetId);await until(async()=>(await rp.evaluate(vs,'document.body?.innerText ?? ""')).includes(code),10000,'查看页原文');
- await rp.cdp.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:rp.dirs.downloads});await rp.click(panel,'.artifact-card[data-filename="resume.csv"] .artifact-download');const bytes=await until(()=>readFile(join(rp.dirs.downloads,'resume.csv')).catch(()=>undefined),10000,'旧CSV下载');assert.equal(bytes.toString('utf8'),'\uFEFF'+csv);const image=(await state()).cards.find(c=>c.image);assert.ok(image?.name&&image.image);
- await rp.click(panel,`.artifact-card[data-filename="${image.name}"] .artifact-download`);
- const png=await until(()=>readFile(join(rp.dirs.downloads,image.name)).catch(()=>undefined),10000,'旧图片下载');assert.deepEqual(png,Buffer.from(image.image.split(',')[1],'base64'));evidence.imageSha256=createHash('sha256').update(png).digest('hex');
+ await rp.cdp.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:rp.dirs.downloads,eventsEnabled:true});
+ // WHY: Chrome 可能先创建空占位文件。按本次下载的编号等完成事件，再独立核对文件内容。
+ const download = async (name: string) => {
+  let id: string | undefined;
+  let status = 'waiting';
+  const offStart = rp.cdp.onEvent('Browser.downloadWillBegin', ({params}: {params: {guid: string; suggestedFilename: string}}) => {
+   if (params.suggestedFilename === name) id = params.guid;
+  });
+  const offProgress = rp.cdp.onEvent('Browser.downloadProgress', ({params}: {params: {guid: string; state: string}}) => {
+   if (id && params.guid === id) status = params.state;
+  });
+  try {
+   await rp.click(panel,`.artifact-card[data-filename="${name}"] .artifact-download`);
+   await until(async () => {
+    if (status === 'canceled') throw new Error(`下载取消：${name}`);
+    return status === 'completed';
+   }, 10000, `下载完成：${name}`);
+   return await readFile(join(rp.dirs.downloads,name));
+  } finally {
+   offStart();
+   offProgress();
+  }
+ };
+ const bytes = await download('resume.csv');
+ assert.equal(bytes.toString('utf8'),'\uFEFF'+csv);
+ const image=after.cards.find(c=>c.image);
+ assert.ok(image?.name&&image.image);
+ const png=await download(image.name);
+ assert.deepEqual(png,Buffer.from(image.image.split(',')[1],'base64'));
+ evidence.imageSha256=createHash('sha256').update(png).digest('hex');
  evidence.csvSha256=createHash('sha256').update(bytes).digest('hex');
  const originalId=String(await rp.evaluate(panel,'chrome.storage.local.get("selectedConversationId").then(v=>v.selectedConversationId ?? "default")'));
  const crossOffset=requests.length;
