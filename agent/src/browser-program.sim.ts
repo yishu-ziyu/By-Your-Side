@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { runBrowserProgram } from "./browser-program.js";
 import type { ToolName } from "../../shared/protocol.js";
@@ -226,4 +227,108 @@ test("searching a long page for a word with its surroundings finishes; an endles
   });
   assert.equal(found.value, 1);
   await assert.rejects(runBrowserProgram({ code: "while (true) {}", call: async () => ({}) }), /indexOf and slice/);
+});
+
+test("event-driven wakeup drains multi-step calls, Promise.all, dense microtasks, and preserves browser facade", async () => {
+  const ac = new AbortController();
+  let n = 0;
+  const res = await runBrowserProgram({
+    code: `
+      const keys = Object.keys(browser);
+      const frozen = Object.isFrozen(browser);
+      let seq = 0;
+      for (let i = 0; i < 20; i++) {
+        const r = await browser.js({ code: "i" });
+        seq += r.v;
+      }
+      const [a, b] = await Promise.all([browser.js({ code: "a" }), browser.js({ code: "b" })]);
+      let micro = 0;
+      for (let i = 0; i < 2500; i++) micro += await Promise.resolve(1);
+      return { hasJs: keys.includes("js"), hasSnapshot: keys.includes("snapshot"), frozen, seq, pair: [a.v, b.v], micro };
+    `,
+    signal: ac.signal,
+    call: async () => ({ value: { v: ++n } }),
+  });
+  assert.deepEqual(res.value, { hasJs: true, hasSnapshot: true, frozen: true, seq: 210, pair: [21, 22], micro: 2500 });
+  assert.equal(res.steps, 22);
+  assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+
+  await assert.rejects(
+    runBrowserProgram({ code: "await browser.noSuchMethod({});", call: async () => ({}) }),
+    /browser\.noSuchMethod is not a browser method/,
+  );
+});
+
+test("AbortSignal cancels pending host calls, unresolving promises, sleep, and dense microtask loops without leaking listeners", async () => {
+  const acHost = new AbortController();
+  let calls = 0;
+  setTimeout(() => acHost.abort(), 20);
+  await assert.rejects(
+    runBrowserProgram({
+      code: 'await browser.js({ code: "1" }); await browser.js({ code: "2" }); return 1;',
+      signal: acHost.signal,
+      call: async () => {
+        calls++;
+        return new Promise((_, reject) => {
+          const onAbort = () => reject(new Error("host cancelled"));
+          if (acHost.signal.aborted) return onAbort();
+          acHost.signal.addEventListener("abort", onAbort, { once: true });
+        });
+      },
+    }),
+    /aborted|host cancelled/,
+  );
+  assert.equal(calls, 1);
+  assert.equal(getEventListeners(acHost.signal, "abort").length, 0);
+
+  const acPending = new AbortController();
+  setTimeout(() => acPending.abort(), 20);
+  await assert.rejects(
+    runBrowserProgram({ code: "await new Promise(() => {});", signal: acPending.signal, call: async () => ({}) }),
+    /aborted/,
+  );
+  assert.equal(getEventListeners(acPending.signal, "abort").length, 0);
+
+  const acSleep = new AbortController();
+  setTimeout(() => acSleep.abort(), 20);
+  await assert.rejects(
+    runBrowserProgram({ code: "await browser.sleep({ ms: 5000 }); return 1;", signal: acSleep.signal, call: async () => ({}) }),
+    /aborted/,
+  );
+  assert.equal(getEventListeners(acSleep.signal, "abort").length, 0);
+
+  const acMicro = new AbortController();
+  setTimeout(() => acMicro.abort(), 30);
+  await assert.rejects(
+    runBrowserProgram({ code: "while (true) { await Promise.resolve(); }", signal: acMicro.signal, call: async () => ({}) }),
+    /aborted/,
+  );
+  assert.equal(getEventListeners(acMicro.signal, "abort").length, 0);
+});
+
+test("timeoutMs expires pending promises, respects sleep wait credit, and stops infinite microtask loops at 1s CPU budget", async (t) => {
+  const ac = new AbortController();
+  await assert.rejects(
+    runBrowserProgram({ code: "await new Promise(() => {});", timeoutMs: 60, signal: ac.signal, call: async () => ({}) }),
+    /timed out/,
+  );
+  assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+
+  const slept = await runBrowserProgram({
+    code: "return await browser.sleep({ ms: 120 });",
+    timeoutMs: 80,
+    call: async () => ({}),
+  });
+  assert.deepEqual(slept.value, { waitedMs: 120 });
+
+  let now = 0;
+  t.mock.method(Date, "now", () => ++now);
+  await assert.rejects(
+    runBrowserProgram({
+      code: "while (true) { await Promise.resolve(); }",
+      timeoutMs: 60_000,
+      call: async () => ({}),
+    }),
+    /computed for over 1 second/,
+  );
 });
