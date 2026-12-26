@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationMenuTier, conversationMenuTime, conversationStatus, moveConversationIndex } from "./conversation-menu.js";
+import { conversationMenuTier, conversationMenuTime, conversationStatus, moveConversationIndex, switcherWaitingTier } from "./conversation-menu.js";
 import { conversationOutcome } from "./selectors.js";
 
 const now = new Date(2026, 11, 24, 20, 20).getTime();
@@ -30,4 +30,21 @@ test("the time never repeats its group heading", () => {
 
 test("arrow keys wrap around", () => {
   assert.deepEqual([[-1, 1, 4], [-1, -1, 4], [3, 1, 4], [0, -1, 4], [0, 1, 0]].map(([at, by, total]) => moveConversationIndex(at!, by!, total!)), [0, 3, 0, 3, -1]);
+});
+
+test("switcherWaitingTier matches full conversationOutcome + conversationStatus + conversationMenuTier across every waiting/running state", () => {
+  const states = ["idle", "running", "user"] as const;
+  const checkpoints = [undefined, "interrupted", "unavailable"] as const;
+  const waitings = [undefined, false, true] as const;
+
+  for (const state of states) {
+    for (const checkpoint of checkpoints) {
+      for (const waiting of waitings) {
+        const summary = { state, title: "任务", ...(checkpoint ? { checkpoint } : {}), ...(waiting !== undefined ? { waiting } : {}) };
+        if (!(state === "running" || state === "user" || checkpoint === "interrupted")) continue;
+        const expected = conversationMenuTier(statusOf(summary));
+        assert.equal(switcherWaitingTier(summary), expected, JSON.stringify(summary));
+      }
+    }
+  }
 });

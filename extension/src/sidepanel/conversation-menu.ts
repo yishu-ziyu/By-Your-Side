@@ -22,6 +22,15 @@ export function conversationMenuTier(status: ConversationStatus | null): 0 | 1 |
   return 2;
 }
 
+// WHY: 菜单关闭时顶栏只需找出优先级最高的待处理/进行中他处会话，不依赖 pastTasks 与完整排序即可保持与展开态一致的排序优先级。
+export function switcherWaitingTier(c: Pick<ConversationSummary, "state" | "checkpoint" | "waiting">): 0 | 1 | 2 {
+  if (c.checkpoint === "unavailable") return c.state === "running" ? 1 : 2;
+  if (c.checkpoint === "interrupted") return c.state === "running" ? 1 : 0;
+  if (c.state === "running") return c.waiting ? 0 : 1;
+  if (c.state === "user") return 0;
+  return 2;
+}
+
 // WHY: the group heading already says 昨天 or 更早, so the row adds the part it does not say.
 export function conversationMenuTime(at: number, now: number): string {
   const days = conversationDaysAgo(at, now);
@@ -141,6 +150,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
 
   let filterText = "";
   let rowsSig = "";
+  let switcherSig = "";
+  let suppressNextFlash = false;
   let activeIndex = -1;
   let lastInput: ConversationMenuRenderInput | null = null;
   let editing: { id: string; inSwitcher: boolean; original: string; input: HTMLInputElement } | null = null;
@@ -343,36 +354,59 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     filterEl.focus();
   };
 
-  const updateSwitcher = (input: ConversationMenuRenderInput, sorted: ConversationSummary[]) => {
-    const current = input.conversations.find((c) => c.id === input.selectedId);
-    const waiting = sorted.filter((c) => input.isElsewhere(c) && (c.state === "running" || c.state === "user" || c.checkpoint === "interrupted"));
+  const updateSwitcher = (input: ConversationMenuRenderInput) => {
     if (editing?.inSwitcher) {
+      switcherSig = "";
       switcher.hidden = true;
       titleInput.hidden = false;
       return;
     }
+
+    let current: ConversationSummary | undefined;
+    let waitingCount = 0;
+    let waitingFirst: ConversationSummary | undefined;
+    let waitingFirstTier: 0 | 1 | 2 = 2;
+
+    for (const c of input.conversations) {
+      if (c.id === input.selectedId) current = c;
+      if (input.isElsewhere(c) && (c.state === "running" || c.state === "user" || c.checkpoint === "interrupted")) {
+        waitingCount += 1;
+        const tier = switcherWaitingTier(c);
+        if (!waitingFirst || tier < waitingFirstTier || (tier === waitingFirstTier && c.updatedAt > waitingFirst.updatedAt)) {
+          waitingFirst = c;
+          waitingFirstTier = tier;
+        }
+      }
+    }
+
+    const rawTitle = current?.title ?? "";
+    const waitingTitle = waitingFirst?.title ?? "";
+    const nextSig = `${rawTitle}\u0001${waitingCount}\u0001${waitingTitle}`;
     switcher.hidden = false;
     titleInput.hidden = true;
+    if (nextSig === switcherSig) return;
+    switcherSig = nextSig;
+
     const titleEl = document.createElement("span");
     titleEl.className = "conversation-title";
-    titleEl.textContent = current?.title || "新会话";
+    titleEl.textContent = rawTitle || "新会话";
     const chevron = document.createElement("span");
     chevron.className = "conversation-chevron";
     chevron.setAttribute("aria-hidden", "true");
     chevron.append(icon(ChevronDown));
 
     const parts: HTMLElement[] = [titleEl];
-    if (waiting.length > 0) {
+    if (waitingCount > 0) {
       const badge = document.createElement("span");
       badge.className = "conversation-badge";
       badge.setAttribute("aria-hidden", "true");
-      badge.textContent = String(waiting.length);
+      badge.textContent = String(waitingCount);
       parts.push(badge);
-      switcher.dataset.other = String(waiting.length);
-      switcher.title = otherTaskCopy(waiting.length, waiting[0]!.title);
+      switcher.dataset.other = String(waitingCount);
+      switcher.title = otherTaskCopy(waitingCount, waitingTitle);
     } else {
       switcher.removeAttribute("data-other");
-      switcher.title = current?.title || "切换会话";
+      switcher.title = rawTitle || "切换会话";
     }
     parts.push(chevron);
     switcher.replaceChildren(...parts);
@@ -384,11 +418,24 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       editing = null;
       invalidateList();
     }
-    for (const [id, title] of unsaved) {
-      const saved = input.conversations.find(c => c.id === id);
-      if (!saved || saved.title === title) unsaved.delete(id);
+    if (unsaved.size > 0) {
+      for (const [id, title] of unsaved) {
+        const saved = input.conversations.find(c => c.id === id);
+        if (!saved || saved.title === title) unsaved.delete(id);
+      }
     }
     updateNotice();
+    updateSwitcher(input);
+
+    // WHY: 菜单收起时列表不可见，只更新顶栏按钮并把列表重建推迟到展开时执行，避免后台 conversation_updated 反复全量排序与构建数百行 DOM。
+    if (menu.hidden) {
+      invalidateList();
+      return;
+    }
+
+    // WHY: 输入法选词时复用原输入框，后台进度或另一窗口的更新不应打断输入。
+    if (editing && !editing.inSwitcher && listEl.contains(editing.input)) return;
+
     const now = Date.now();
     const entries = input.conversations.map((summary) => {
       const outcome = conversationOutcome(summary, {
@@ -400,10 +447,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     });
 
     entries.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : b.summary.updatedAt - a.summary.updatedAt));
-    updateSwitcher(input, entries.map((e) => e.summary));
 
-    // WHY: 输入法选词时复用原输入框，后台进度或另一窗口的更新不应打断输入。
-    if (editing && !editing.inSwitcher && listEl.contains(editing.input)) return;
     const query = filterText.trim().toLowerCase();
     const shown = entries.filter(({ summary, outcome }) => {
       if (!query) return true;
@@ -417,23 +461,27 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
 
     const asMenu = shown.length > 0 && (!editing || editing.inSwitcher);
     listEl.setAttribute("role", asMenu ? "menu" : "group");
-    const nodes: HTMLElement[] = [];
+
+    const allowFlash = !suppressNextFlash;
+    suppressNextFlash = false;
     const sig: string[] = [query];
+    const planned: Array<
+      | { kind: "group"; group: string }
+      | { kind: "editing"; input: HTMLInputElement }
+      | { kind: "row"; summary: ConversationSummary; status: ConversationStatus | null; selected: boolean; line: string; matchedLine: boolean; time: string; flash: boolean; index: number }
+    > = [];
     let lastGroup = "";
 
     shown.forEach(({ summary, outcome, status, tier }, index) => {
       const group = tier < 2 ? "" : conversationDayGroup(summary.updatedAt, now);
       if (group !== lastGroup) {
         lastGroup = group;
-        const head = document.createElement("div");
-        head.className = "conversation-menu-group";
-        head.textContent = group;
-        nodes.push(head);
+        planned.push({ kind: "group", group });
         sig.push(group);
       }
 
       if (summary.id === editing?.id && !editing.inSwitcher) {
-        nodes.push(renameRow(editing.input));
+        planned.push({ kind: "editing", input: editing.input });
         sig.push("editing:" + summary.id);
         return;
       }
@@ -442,34 +490,53 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       const matchedLine = !!query && !(summary.title || "新会话").toLowerCase().includes(query) && outcome.line.toLowerCase().includes(query);
       const time = conversationMenuTime(summary.updatedAt, now);
       const prev = outcomeWas.get(summary.id);
-      const flash = !!prev && prev !== outcome.kind && !menu.hidden;
+      const flash = allowFlash && !!prev && prev !== outcome.kind;
       outcomeWas.set(summary.id, outcome.kind);
 
-      const row = buildRow({
-        summary,
-        status,
-        selected,
-        line: outcome.line,
-        matchedLine,
-        time,
-        flash,
-        index,
-        onSelect: (id) => {
-          close(false);
-          onSelect(id);
-        },
-        onStartRename: () => beginRename(summary.id, false),
-        pencil: pencilIcon,
-        asMenu,
-        onHover: (hoveredIndex) => {
-          if (activeIndex === hoveredIndex) return;
-          activeIndex = hoveredIndex;
-          syncActiveRow(false);
-        },
-      });
-      nodes.push(row);
+      planned.push({ kind: "row", summary, status, selected, line: outcome.line, matchedLine, time, flash, index });
       sig.push([summary.id, summary.title, summary.site ?? "", outcome.kind, outcome.line, status?.label ?? "", matchedLine, time, selected, flash].join("\u0001"));
     });
+
+    if (shown.length === 0) sig.push(`empty:${query ? 1 : 0}`);
+
+    const signature = sig.join("\u0002");
+    if (signature === rowsSig) return;
+    rowsSig = signature;
+
+    const nodes: HTMLElement[] = [];
+    for (const item of planned) {
+      if (item.kind === "group") {
+        const head = document.createElement("div");
+        head.className = "conversation-menu-group";
+        head.textContent = item.group;
+        nodes.push(head);
+      } else if (item.kind === "editing") {
+        nodes.push(renameRow(item.input));
+      } else {
+        nodes.push(buildRow({
+          summary: item.summary,
+          status: item.status,
+          selected: item.selected,
+          line: item.line,
+          matchedLine: item.matchedLine,
+          time: item.time,
+          flash: item.flash,
+          index: item.index,
+          onSelect: (id) => {
+            close(false);
+            onSelect(id);
+          },
+          onStartRename: () => beginRename(item.summary.id, false),
+          pencil: pencilIcon,
+          asMenu,
+          onHover: (hoveredIndex) => {
+            if (activeIndex === hoveredIndex) return;
+            activeIndex = hoveredIndex;
+            syncActiveRow(false);
+          },
+        }));
+      }
+    }
 
     if (shown.length === 0) {
       const empty = document.createElement("div");
@@ -486,16 +553,11 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
         empty.append(resetBtn);
       }
       nodes.push(empty);
-      sig.push(`empty:${query ? 1 : 0}`);
     }
 
-    const signature = sig.join("\u0002");
-    if (signature !== rowsSig) {
-      rowsSig = signature;
-      listEl.replaceChildren(...nodes);
-      activeIndex = query && shown.length > 0 ? 0 : -1;
-      syncActiveRow(false);
-    }
+    listEl.replaceChildren(...nodes);
+    activeIndex = query && shown.length > 0 ? 0 : -1;
+    syncActiveRow(false);
   };
 
   filterEl.addEventListener("input", () => {
@@ -557,6 +619,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     switcher.setAttribute("aria-expanded", "true");
     filterText = "";
     activeIndex = -1;
+    suppressNextFlash = true;
     invalidateList();
     onBeforeOpen();
     rerender();
@@ -586,6 +649,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       outcomeWas.clear();
       unsaved.clear();
       updateNotice();
+      switcherSig = "";
+      suppressNextFlash = false;
       invalidateList();
       activeIndex = -1;
       editing = null;

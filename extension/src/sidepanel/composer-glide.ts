@@ -11,6 +11,12 @@ export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, starter:
   let lastBottom = dock.getBoundingClientRect().bottom;
   let lastStarter: DOMRect | null = null;
   let motion: { phase: "initial" | "arming" | "ready" } | { phase: "moving"; animation: Animation } = { phase: "initial" };
+  let settleRaf = 0;
+  const cancelSettle = () => {
+    if (!settleRaf) return;
+    cancelAnimationFrame(settleRaf);
+    settleRaf = 0;
+  };
   const stopMotion = () => {
     if (motion.phase === "moving") { motion.animation.cancel(); motion = { phase: "ready" }; }
   };
@@ -29,6 +35,12 @@ export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, starter:
     if (motion.phase === "moving") return;
     lastBottom = dock.getBoundingClientRect().bottom;
     if (!app.classList.contains("starter-leaving")) lastStarter = starterShown() ? starter.getBoundingClientRect() : null;
+  };
+
+  const onResize = () => {
+    // WHY: 布局变更已排队待下一帧测量滑移动画，期间 ResizeObserver 不得抢先覆写旧底边坐标，否则会吞掉 FLIP 位移。
+    if (settleRaf) return;
+    remember();
   };
 
   const settle = () => {
@@ -77,11 +89,28 @@ export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, starter:
     current.finished.then(() => { if (motion.phase === "moving" && motion.animation === current) { motion = { phase: "ready" }; remember(); } }, () => {});
   };
 
-  const observer = new MutationObserver(settle);
-  for (const el of watch) observer.observe(el, { attributes: true, attributeFilter: ["class", "hidden"], childList: true, subtree: el.id === "messages" });
+  const scheduleSettle = () => {
+    // WHY: 确认栏显现时立刻停掉位移动画，避免在等待下一帧期间按钮偏移吞掉用户的确认或取消点击。
+    if (dock.querySelector("#confirm-dock:not([hidden])")) {
+      cancelSettle();
+      stopMotion();
+      remember();
+      return;
+    }
+    if (motion.phase === "initial") { arm(); return; }
+    if (motion.phase === "arming" || settleRaf) return;
+    settleRaf = requestAnimationFrame(() => {
+      settleRaf = 0;
+      settle();
+    });
+  };
+
+  const observer = new MutationObserver(scheduleSettle);
+  // WHY: 只观察直接子列表与状态类名，严禁对 #messages 启用 subtree: true，避免流式正文微任务里反复触发同步强制回流。
+  for (const el of watch) observer.observe(el, { attributes: true, attributeFilter: ["class", "hidden"], childList: true });
   const confirmation = dock.querySelector("#confirm-dock");
   if (confirmation) observer.observe(confirmation, { attributes: true, attributeFilter: ["hidden"], childList: true });
-  new ResizeObserver(remember).observe(dock);
-  new ResizeObserver(remember).observe(app);
+  new ResizeObserver(onResize).observe(dock);
+  new ResizeObserver(onResize).observe(app);
   arm();
 }

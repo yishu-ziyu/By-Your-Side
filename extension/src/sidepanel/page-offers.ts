@@ -93,6 +93,8 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
   };
 
   const refreshAsync = (): void => {
+    // WHY: 非空会话不显示页内推荐，短路跳过避免每次标签变化或同步都发 tabs.query 与 storage.local.get。
+    if (!ready()) return;
     if (typeof chrome !== "undefined" && chrome.tabs?.query) {
       void chrome.tabs.query({ currentWindow: true }).then((tabs) => {
         const summaries: OpenTabSummary[] = tabs
@@ -110,6 +112,7 @@ export function mountPageOffers({ composerEl, inputEl, actions, ready, onFastAct
 
   const sync = (): void => {
     render();
+    if (!ready()) return;
     refreshAsync();
   };
 

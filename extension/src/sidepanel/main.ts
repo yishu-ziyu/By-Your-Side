@@ -79,6 +79,7 @@ import { panelLive } from "../../../shared/control.js";
 import { isWriteTool } from "../../../shared/effect-policy.js";
 import { resultCardCopy } from "./selectors.js";
 import { mountConversationMenu } from "./conversation-menu.js";
+import { canAppendTraceFast, coalesceHistoryEntries, indexLatestTasks } from "./history-coalesce.js";
 import { liveStatus, runMetaLine, STEER_OTHER_WAY } from "../../../shared/run-status.js";
 import { TaskBar, hostOf } from "./task-bar.js";
 import { mountComposerGlide } from "./composer-glide.js";
@@ -978,16 +979,31 @@ const pageOffers = mountPageOffers({
 });
 
 let wasEmpty = conversationEmpty();
+app.classList.toggle("conversation-empty", wasEmpty);
 function syncEmpty(): void {
   const empty = conversationEmpty();
+  if (empty === wasEmpty) return;
   app.classList.toggle("conversation-empty", empty);
-  if (empty && !wasEmpty) fastActionBanner.clear();
+  if (empty) fastActionBanner.clear();
   wasEmpty = empty;
   pageOffers.sync();
+  updateStarterVisibility();
 }
-new MutationObserver(syncEmpty).observe(messagesEl, { childList: true, subtree: true });
-
-app.classList.toggle("conversation-empty", conversationEmpty());
+// WHY: 只需观察 #messages 直接子节点、resume 容器和直接挂载的 .memory-ask 状态属性，避免流式正文微变动反复触发空态检查与 Chrome IPC。
+const emptyObserver = new MutationObserver((records) => {
+  for (const rec of records) {
+    if (rec.target !== messagesEl) continue;
+    for (const node of rec.addedNodes) {
+      if (node instanceof HTMLElement && node.classList.contains("memory-ask")) {
+        emptyObserver.observe(node, { attributes: true, attributeFilter: ["data-state"] });
+      }
+    }
+  }
+  syncEmpty();
+});
+emptyObserver.observe(messagesEl, { childList: true });
+const initialResumeRoot = document.getElementById("resume-entry-root");
+if (initialResumeRoot) emptyObserver.observe(initialResumeRoot, { childList: true });
 
 mountComposerGlide(app, document.querySelector<HTMLElement>(".composer-dock-wrap")!, document.getElementById("starter")!, [app, messagesEl, document.getElementById("status-pill")!, sendBtn]);
 
@@ -1065,23 +1081,30 @@ const conversationMenuCtrl = mountConversationMenu({
 conversationRename.append(icon(Pencil));
 conversationRename.addEventListener("click", () => conversationMenuCtrl.renameCurrent());
 
-function latestTaskFor(id: string): TaskHistoryEntry | undefined {
-  let latest: TaskHistoryEntry | undefined;
+let indexedPastTasks: readonly TaskHistoryEntry[] | null = null;
+let latestTaskByConversation = new Map<string, TaskHistoryEntry>();
 
-  for (const task of memoryDrawerCtrl.getPastTasks()) {
-    if (task.conversationId !== id) continue;
-    if (!latest || task.endedAt > latest.endedAt) latest = task;
+function latestTaskFor(id: string): TaskHistoryEntry | undefined {
+  const tasks = memoryDrawerCtrl.getPastTasks();
+  if (tasks !== indexedPastTasks) {
+    indexedPastTasks = tasks;
+    latestTaskByConversation = indexLatestTasks(tasks);
   }
 
-  return latest;
+  return latestTaskByConversation.get(id);
 }
 
+let lastNewBtnCreating: boolean | null = null;
 function renderConversations(): void {
-  conversationNew.disabled = availability !== "ready" || creation.phase !== "idle";
-  conversationNew.replaceChildren(icon(creation.phase !== "idle" ? LoaderCircle : Plus));
-  conversationNew.setAttribute("aria-label", creation.phase !== "idle" ? "正在新建会话" : "新会话");
-  conversationNew.setAttribute("aria-busy", String(creation.phase !== "idle"));
-  conversationNew.title = creation.phase !== "idle" ? "正在新建会话" : "新会话";
+  const creating = creation.phase !== "idle";
+  conversationNew.disabled = availability !== "ready" || creating;
+  if (lastNewBtnCreating !== creating) {
+    lastNewBtnCreating = creating;
+    conversationNew.replaceChildren(icon(creating ? LoaderCircle : Plus));
+    conversationNew.setAttribute("aria-label", creating ? "正在新建会话" : "新会话");
+    conversationNew.setAttribute("aria-busy", String(creating));
+    conversationNew.title = creating ? "正在新建会话" : "新会话";
+  }
   conversationRename.disabled = availability !== "ready" || !conversations.has(selectedConversationId);
   conversationMenuCtrl.render({
     conversations: [...conversations.values()],
@@ -1125,6 +1148,7 @@ function resetConversationRender(): void {
   currentLeadDraft = null;
   currentLeadDraftDetails = null;
   leadAnswer = null;
+  lastReplayStaticRender = null;
   leadToolUsed = false;
   goalNote = null;
   goalStep = null;
@@ -2140,13 +2164,33 @@ new MutationObserver(() => {
 const listHidden = (): boolean => messagesEl.style.display === "none";
 const shortenLater = new Set<HTMLElement>();
 
-function scrollToEnd(force = false): void {
+let scrollRaf = 0;
+
+function runScrollToEnd(force: boolean): void {
   if (listHidden()) return;
   followLive(currentRun?.body ?? null, force || runBodyPinned);
 
   if (force || (pinned && !userScrolling())) followToEnd(force);
   else if (pinned && !followRetry) followRetry = window.setTimeout(() => { followRetry = 0; scrollToEnd(); }, USER_SCROLL_QUIET_MS);
   toBottomBtn.hidden = pinned || nearBottom();
+}
+
+function scrollToEnd(force = false): void {
+  if (listHidden()) return;
+  if (force || isReplayingHistory()) {
+    if (scrollRaf) {
+      window.cancelAnimationFrame(scrollRaf);
+      scrollRaf = 0;
+    }
+    runScrollToEnd(force);
+    return;
+  }
+  if (scrollRaf) return;
+  // WHY: 流式高频 text_delta 期间把 scrollHeight/clientHeight 读取合并到下一帧，防止每字符触发同步强制回流。
+  scrollRaf = window.requestAnimationFrame(() => {
+    scrollRaf = 0;
+    runScrollToEnd(false);
+  });
 }
 
 toBottomBtn.onclick = () => {
@@ -3427,11 +3471,24 @@ function cardTurn(root: HTMLElement): boolean {
   return !!node?.classList.contains("card-turn");
 }
 
+let answerSourcesEpoch = 0;
+let lastReplayStaticRender: { el: HTMLElement; text: string; epoch: number } | null = null;
+
+function isSameReplayStaticRender(el: HTMLElement, text: string): boolean {
+  return isReplayingHistory()
+    && lastReplayStaticRender !== null
+    && lastReplayStaticRender.el === el
+    && lastReplayStaticRender.text === text
+    && lastReplayStaticRender.epoch === answerSourcesEpoch;
+}
+
 function closeBlocks(): void {
   if (currentAssistant) {
     const answer = currentAssistant;
-    revealText(answer, currentAssistantText, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd, after: () => attachAnswerActions(answer) });
+    if (isSameReplayStaticRender(answer, currentAssistantText)) attachAnswerActions(answer);
+    else revealText(answer, currentAssistantText, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd, after: () => attachAnswerActions(answer) });
   }
+  lastReplayStaticRender = null;
 
   document.querySelector(".msg.assistant.streaming")?.classList.remove("streaming");
 
@@ -3506,12 +3563,14 @@ function appendLeadAnswer(delta: string): void {
   bindHistorySeq(leadAnswer.el);
   leadAnswer.text += delta;
   revealText(leadAnswer.el, leadAnswer.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
+  if (isReplayingHistory()) lastReplayStaticRender = { el: leadAnswer.el, text: leadAnswer.text, epoch: answerSourcesEpoch };
 }
 
 function foldLeadAnswer(): void {
   if (!leadAnswer) return;
   const { el: answer, text, phase } = leadAnswer;
   leadAnswer = null;
+  lastReplayStaticRender = null;
   answer.remove();
 
   if (!currentRun || !text) return;
@@ -3522,7 +3581,10 @@ function foldLeadAnswer(): void {
 }
 
 function keepOpeningLine(line: HTMLElement, text: string): void {
-  revealText(line, text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
+  if (!isSameReplayStaticRender(line, text)) {
+    revealText(line, text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
+  }
+  lastReplayStaticRender = null;
   line.classList.remove("streaming");
   line.classList.add("opening-line");
 
@@ -3578,8 +3640,17 @@ function appendLeadDelta(delta: string): void {
 const traceText = new WeakMap<HTMLElement, string>();
 
 function appendTrace(pre: HTMLElement, delta: string): void {
+  if (!delta) return;
   const text = (traceText.get(pre) ?? "") + delta;
   traceText.set(pre, text);
+
+  if (canAppendTraceFast(delta)) {
+    const last = pre.lastChild;
+    if (last && last.nodeType === Node.TEXT_NODE) (last as Text).appendData(delta);
+    else pre.append(document.createTextNode(delta));
+
+    return;
+  }
 
   const parts = text.replace(/\n{2,}/g, "\n").split(/\*\*([^*\n]+)\*\*/g).map((part, i) => {
     if (i % 2 === 0) return part;
@@ -3600,6 +3671,7 @@ function appendDelta(delta: string): void {
   bindHistorySeq(currentAssistant);
   currentAssistantText += delta;
   revealText(currentAssistant, currentAssistantText, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
+  if (isReplayingHistory()) lastReplayStaticRender = { el: currentAssistant, text: currentAssistantText, epoch: answerSourcesEpoch };
 
   scrollToEnd();
 }
@@ -4027,9 +4099,11 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       experienceAsk.render(ev);
       break;
     case "answer_sources":
+      answerSourcesEpoch += 1;
       receiveSourceExcerpts(ev.sources);
       break;
     case "fact_check": {
+      lastReplayStaticRender = null;
       const answer = renderFactCheck(ev, messagesEl, (answer, text) => {
         answer.dataset.markdown = text;
         if (answer === currentAssistant) currentAssistantText = text;
@@ -4618,8 +4692,13 @@ document.querySelector('#voice-diagnostics-open')?.addEventListener('click', () 
   if (details) details.open = !diagnosticRecord.hidden;
 });
 
-function handleServerMessage(raw: string): void {
-  const msg = parseServerMessage(raw);
+function resolveServerMessage(raw: string | ServerMessage): ServerMessage | null {
+  if (typeof raw === "string") return parseServerMessage(raw);
+  return raw && typeof raw === "object" && typeof raw.type === "string" ? raw : null;
+}
+
+function handleServerMessage(raw: string | ServerMessage): void {
+  const msg = resolveServerMessage(raw);
 
   if (!msg) return;
 
@@ -4802,7 +4881,7 @@ function handleBgMessage(envelope: BgToPanel): void {
     if (envelope.conversationId && envelope.conversationId !== selectedConversationId
       && !envelope.msg.type.startsWith("conversation_") && envelope.msg.type !== "memory_result" && envelope.msg.type !== "task_history_result" && envelope.msg.type !== "skill_operations_result" && envelope.msg.type !== "site_note_delete_result" && envelope.msg.type !== "site_note_list_result"
       && envelope.msg.type !== "model_info") return;
-    handleServerMessage(JSON.stringify(envelope.msg));
+    handleServerMessage(envelope.msg);
 
     return;
   }
@@ -4961,6 +5040,7 @@ function handleBgMessage(envelope: BgToPanel): void {
 let lastHistorySeq = 0;
 
 let currentHistorySeq: number | null = null;
+let currentHistorySeqs: readonly number[] | null = null;
 
 let historyOccurredAt: number | undefined;
 
@@ -4968,8 +5048,37 @@ const messageSeqs = new WeakMap<HTMLElement, Set<number>>();
 
 const seqElements = new Map<number, Set<HTMLElement>>();
 
+function bindHistorySeqList(el: HTMLElement, seqList: readonly number[]): void {
+  let seqs = messageSeqs.get(el);
+  if (!seqs) {
+    seqs = new Set<number>();
+    messageSeqs.set(el, seqs);
+  }
+  let added = false;
+  for (const itemSeq of seqList) {
+    if (!Number.isSafeInteger(itemSeq) || itemSeq <= 0) continue;
+    if (!seqs.has(itemSeq)) {
+      seqs.add(itemSeq);
+      added = true;
+    }
+    let els = seqElements.get(itemSeq);
+    if (!els) {
+      els = new Set<HTMLElement>();
+      seqElements.set(itemSeq, els);
+    }
+    els.add(el);
+  }
+  if (added) el.dataset.historySeqs = [...seqs].join(",");
+  if (!el.matches(".msg.assistant")) ensureMessageDeleteButton(el);
+}
+
 function bindHistorySeq(el: HTMLElement | null | undefined, seq: number | null = currentHistorySeq): void {
-  if (!el || seq == null || !Number.isSafeInteger(seq) || seq <= 0) return;
+  if (!el) return;
+  if (seq === currentHistorySeq && currentHistorySeqs && currentHistorySeqs.length > 1) {
+    bindHistorySeqList(el, currentHistorySeqs);
+    return;
+  }
+  if (seq == null || !Number.isSafeInteger(seq) || seq <= 0) return;
   let seqs = messageSeqs.get(el);
 
   if (!seqs) {
@@ -5250,18 +5359,21 @@ function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryRece
 
 function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   historyMode = restoring ? "replaying" : "applying_updates";
-  const fresh: PanelHistoryEntry[] = [];
   // WHY: only for a full restore, since hiding the list loses the scroll position.
   const wholeConversation = restoring && lastHistorySeq === 0;
 
   if (wholeConversation) messagesEl.style.display = "none";
 
+  let appliedSteps = 0;
+
   try {
     try {
-      for (const entry of entries) {
-        if (entry.seq <= lastHistorySeq) continue;
-        fresh.push(entry);
+      const steps = coalesceHistoryEntries(entries, lastHistorySeq);
+      appliedSteps = steps.length;
+      for (const step of steps) {
+        const entry = step.entry;
         currentHistorySeq = entry.seq;
+        currentHistorySeqs = step.seqs;
         historyOccurredAt = entry.occurredAt;
 
         if (entry.item.kind === "user") {
@@ -5296,10 +5408,10 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         }
         else {
           chapters.noteServer(entry.item.msg);
-          handleServerMessage(JSON.stringify(entry.item.msg));
+          handleServerMessage(entry.item.msg);
         }
 
-        lastHistorySeq = entry.seq;
+        lastHistorySeq = step.lastSeq;
       }
     } finally {
       if (wholeConversation) {
@@ -5317,14 +5429,18 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   } finally {
     historyMode = "live";
     currentHistorySeq = null;
+    currentHistorySeqs = null;
     historyOccurredAt = undefined;
+    lastReplayStaticRender = null;
   }
 
   if (currentRun && !restoring) syncRunOrb(currentRun);
+  const wasPrimed = historyPrimed;
   historyPrimed = true;
-  quoteSelection.mark(attachments.quotes());
-  updateStarterVisibility();
-  scrollToEnd(false);
+  const quotes = attachments.quotes();
+  if (restoring || !wasPrimed || quotes.length > 0) quoteSelection.mark(quotes);
+  if (restoring || !wasPrimed) updateStarterVisibility();
+  if (!wholeConversation && (appliedSteps > 0 || restoring || !wasPrimed)) scrollToEnd(false);
 }
 
 function noteChannelMessage(): void {
