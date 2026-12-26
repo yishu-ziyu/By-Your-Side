@@ -81,7 +81,7 @@ export async function transcribeDictation(provider: CloudDictationProvider, key:
 }
 
 export interface DictationRecording { stop: () => Blob; cancel: () => void }
-export async function recordDictation(signal: AbortSignal, onLevel: (level: number) => void, onLimit: () => void, onFrame?: (pcm: ArrayBuffer) => void): Promise<DictationRecording> {
+export async function recordDictation(signal: AbortSignal, onLevel: (level: number) => void, onLimit: () => void, sink?: { push: (pcm: ArrayBuffer) => void; retain: boolean }): Promise<DictationRecording> {
   const frames: ArrayBuffer[] = [];
   const context = new AudioContext({ sampleRate: 24_000 });
   let stream: MediaStream | undefined;
@@ -107,8 +107,8 @@ export async function recordDictation(signal: AbortSignal, onLevel: (level: numb
     node = new AudioWorkletNode(context, "voice-capture");
     node.port.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (released || !isObjectValue(data) || !(data.pcm instanceof ArrayBuffer) || typeof data.rms !== "number") return;
-      if (onFrame) onFrame(data.pcm);
-      else frames.push(data.pcm);
+      if (!sink || sink.retain) frames.push(data.pcm);
+      sink?.push(data.pcm);
       onLevel(Math.min(1, data.rms * 5));
     };
     context.createMediaStreamSource(stream).connect(node);

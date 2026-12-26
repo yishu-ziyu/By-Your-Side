@@ -10,7 +10,7 @@ export const DICTATION_PROVIDERS: Record<DictationProvider, { name: string; desc
   chrome: { name: "Chrome 自带", description: "边说边出字，无需密钥。语音由 Chrome 的识别服务处理，需要网络。" },
   "stepfun-realtime": { name: "阶跃星辰 · Realtime 3", description: "边说边出字，只转写、不回答。语音发给阶跃星辰，使用按量实时语音额度，不走 Step Plan。" },
   stepfun: { name: "阶跃星辰 · Step Plan", description: "支持中文，说完出字。录音发给阶跃星辰，使用 Step Plan 套餐。" },
-  "minimax-cn": { name: "MiniMax · 国内套餐", description: "支持中文，说完出字。录音发给 MiniMax，计入套餐用量；额度用完后可能扣积分包。" },
+  "minimax-cn": { name: "MiniMax · 国内套餐", description: "装有 Mac 听写组件时可实时预览中文。确认后录音发给 MiniMax，计入套餐用量；额度用完后可能扣积分包。" },
   siliconflow: { name: "硅基流动 · SenseVoice", description: "支持普通话和粤语，说完出字。录音发给硅基流动，按服务商规则计费。" },
 };
 export const isDictationProvider = (value: unknown): value is DictationProvider => value === "chrome" || value === "stepfun-realtime" || value === "stepfun" || value === "minimax-cn" || value === "siliconflow";
