@@ -51,8 +51,9 @@ const steps: Step[] = [
   { tool: { name: "navigate", args: { url: unreachable } } },
   { tool: { name: "tabs", args: { action: "open", url: `${origin}/report?month=1` } } },
   { tool: { name: "navigate", args: { url: `${origin}/slow`, timeout: 1 } } },
-  { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "({})"}); await browser.navigate({url: first.url}); return "done";' } } },
+  // WHY: 两次下载不会离开前面的错误页。先切回实际文档，再通过页面读出的空对象验证缺少网址的错误。
   { tool: { name: "navigate", args: { url: `${origin}/next` } } },
+  { tool: { name: "browser_run", args: { code: 'const first = await browser.js({code: "({})"}); await browser.navigate({url: first.url}); return "done";' } } },
   { tool: { name: "navigate", args: { url: `${origin}/next#part-2` } } },
   { text: FINAL },
 ];
@@ -116,7 +117,7 @@ try {
 
   const file = await until(async () => (await readFile(join(rp.dirs.downloads, "list.csv")).catch(() => null)) ?? undefined, 5_000, "list.csv in downloads").catch(() => Buffer.alloc(0));
   const report = await until(async () => (await readFile(join(rp.dirs.downloads, "report.csv")).catch(() => null)) ?? undefined, 5_000, "report.csv in downloads").catch(() => Buffer.alloc(0));
-  const [a = "", b = "", c = "", d = "", e = "", f = "", g = ""] = receipts;
+  const [a = "", b = "", c = "", d = "", e = "", f = "", restored = "", g = ""] = receipts;
 
   check(`(a) attachment navigate returned in ${durations[0]} ms`, durations[0]! < LIMIT_MS);
   check("(a) receipt says a download started and names list.csv", /document: download/.test(a) && /started a download instead of opening a page/.test(a) && a.includes('"list.csv"'));
@@ -135,7 +136,8 @@ try {
 
   check("(f) receipt keeps the download and says it is not saved yet", /document: download/.test(f) && f.includes('"slow.csv"') && /not saved yet/.test(f) && !/reports it complete/.test(f));
 
-  check(`(g) navigate without url returned in ${durations[6]} ms`, durations[6]! < LIMIT_MS);
+  check("(g) a real document has been restored before reading the empty object", restored.includes(`${origin}/next`) && /document: (interactive|complete)/.test(restored));
+  check(`(g) navigate without url returned in ${durations[7]} ms`, durations[7]! < LIMIT_MS);
   check("(g) receipt says navigate needs a url", /navigate 需要 url/.test(g));
 
   check(`(i) moving to another #part of the open page returned in ${durations[8]} ms`, durations[8]! < LIMIT_MS);

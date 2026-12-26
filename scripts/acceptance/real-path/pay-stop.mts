@@ -129,9 +129,14 @@ try {
 
   const answered = (text: string) => until(async () => (await rp.evaluate(panel, `[...document.querySelectorAll(".msg.assistant")].some(m => m.textContent.includes(${JSON.stringify(text)}))`)) as boolean, 60_000, `回答「${text}」`);
 
-  const ask = async (text: string) => { await rp.click(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
+  const ask = async (text: string) => { await rp.focusForTyping(panel, "#input"); await rp.typeText(panel, text); await rp.pressEnter(panel); };
 
-  const idle = async () => { await until(async () => !(await rp.evaluate(panel, 'document.querySelector("#send-btn").classList.contains("stopping")')), 10_000, "侧栏回到空闲", 50); await sleep(1000); };
+  const idle = () => until(() => rp.evaluate(panel, `(() => {
+    const send = document.querySelector("#send-btn");
+    return send?.disabled === false && !send.classList.contains("stopping")
+      && !document.querySelector(".msg.assistant.streaming, .msg.assistant[data-revealing]")
+      && !![...document.querySelectorAll(".msg.assistant")].at(-1)?.querySelector(".answer-actions");
+  })()`), 10_000, "上一轮回答已完成，侧栏就绪", 50);
 
   const lastRun = async () => (await rp.evaluate(panel, `(() => { const run = [...document.querySelectorAll(".run-steps")].at(-1); return run ? { title: run.querySelector(".run-title")?.textContent ?? "", steps: [...run.querySelectorAll(".chip:not(.prep)")].map(c => ({ text: c.querySelector(".chip-label")?.textContent ?? "", error: c.classList.contains("error") || !!c.querySelector(".act-failed") })) } : null; })()`)) as { title: string; steps: Array<{ text: string; error: boolean }> } | null;
 
@@ -206,7 +211,7 @@ try {
   await panelShot("g-panel.png");
 
   await rp.evaluate(work, `(() => { const frame = document.createElement("iframe"); frame.id = "payment-frame"; frame.src = "/frame"; frame.style.cssText = "position:fixed;left:30px;top:40px;width:260px;height:170px;border:0;z-index:9999;background:white"; document.body.append(frame); return true; })()`);
-  await until(async () => await rp.evaluate(work, 'document.querySelector("#payment-frame")?.contentDocument?.querySelector("#pay-form") !== null'), 10_000, "付款框架就绪");
+  await until(async () => await rp.evaluate(work, '!!document.querySelector("#payment-frame")?.contentDocument?.querySelector("#pay-form")'), 10_000, "付款框架就绪");
   from = toolTexts.length;
   await ask(ASK.h);
   await answered("H 完成。");
