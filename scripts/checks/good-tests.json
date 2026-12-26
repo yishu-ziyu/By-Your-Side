@@ -41,6 +41,9 @@
       "段落修正后正文完整：正常返回，不误报中断": "00e2d675",
       "段落修正后读不到输入框：拦下，并说是读不到，不说成正文丢了": "00e2d675"
     },
+    "extension/src/background/exec/page-readiness.sim.ts": {
+      "a matching download still in progress at the navigation deadline stays a download, even if the last lookup is slow": "b018f6f1"
+    },
     "extension/src/background/exec/snapshot.sim.ts": {
       "axSnapshot 仅将实际登记进 recordAxSnapshot 的 ref 写入定位名表": "35344a4c"
     },
@@ -194,6 +197,9 @@
     ],
     "memory-cross-site": [
       "3a409c46"
+    ],
+    "navigate-wait": [
+      "b018f6f1"
     ],
     "page-point": [
       "6e6483d4"
