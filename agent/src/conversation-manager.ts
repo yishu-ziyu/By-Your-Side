@@ -20,7 +20,7 @@ import {VoicePlanStore,type VoicePlanStep,type VoiceProposal} from "./voice-plan
 import {isControlConfirm,isControlReject,isProposalConfirm} from "./voice-confirm.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  DEFAULT_CONVERSATION_ID, isLeadSession, normalizeConversationId,
+  DEFAULT_CONVERSATION_ID, CONVERSATION_TITLE_MAX, isLeadSession, normalizeConversationId,
   type ClientMessage, type ConversationSummary, type ServerMessage,
   type PageContext,
 } from "../../shared/protocol.js";
@@ -183,6 +183,18 @@ export class ConversationManager {
     entry.summary.unread = false;
     this.saveCatalog();
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
+  }
+
+  renameConversation(id: string, title: string): void {
+    const summary = this.entries.get(id)?.summary ?? this.unopened.get(id);
+    const clean = title.trim().slice(0, CONVERSATION_TITLE_MAX);
+
+    if (!summary || !clean || clean === summary.title) return;
+    summary.title = clean;
+    summary.isUntitled = false;
+    summary.renamed = true;
+    this.saveCatalog();
+    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
   }
 
   private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
@@ -1207,9 +1219,9 @@ return { kind: "silent" };}
   }
 
   private nameTask(id:string,snap:TaskProgressSnapshot,pages:Array<{url:string;title?:string}>):void{
-    const session=this.entries.get(id)?.runtime.session;
+    const entry=this.entries.get(id),session=entry?.runtime.session;
 
-    if(!session?.nameTask||!snap.runId||!snap.goal)return;
+    if(!session?.nameTask||entry?.summary.renamed||!snap.runId||!snap.goal)return;
     const runId=snap.runId,goal=snap.goal;
     const hosts=[...new Set(pages.flatMap(page=>{const host=memoryHostOfUrl(page.url);
 
@@ -1225,7 +1237,7 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
     void session.nameTask({goal,pages}).then(title=>{
       const entry=this.entries.get(id),progress=this.progress.get(id);
 
-      if(!title||!entry||!progress||progress.snapshot().runId!==runId||entry.summary.title===title)return;
+      if(!title||!entry||!progress||progress.snapshot().runId!==runId||entry.summary.title===title||entry.summary.renamed)return;
       entry.summary.title=title;
       entry.summary.isUntitled=false;
       this.saveCatalog();
@@ -2219,6 +2231,9 @@ return receipt;
         this.disposeStaleRuntime(runtime);
         throw new Error("CONVERSATION_CLEARED");
       }
+      // WHY: 恢复历史消息时用户仍可在列表改名，不能让刚打开的旧副本覆盖新标题。
+      const latest = this.unopened.get(id);
+      if (latest?.renamed) Object.assign(summary, { title: latest.title, isUntitled: false, renamed: true });
       this.entries.set(id, entry);
       this.unopened.delete(id);
       if (savedTask) this.controlVersions.set(id,Math.max(this.controlVersions.get(id) ?? 0,savedTask.controlVersion));
@@ -2426,6 +2441,12 @@ return receipt;
 
       if (generation !== this.clearGeneration) return true;
       this.emit({ type: "conversation_created", requestId: message.requestId, conversationId: entry.summary.id, conversation: { ...entry.summary } });
+
+      return true;
+    }
+
+    if (message.type === "conversation_rename") {
+      this.renameConversation(message.conversationId, message.title);
 
       return true;
     }

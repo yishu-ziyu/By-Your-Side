@@ -45,6 +45,8 @@ export const FIELD_READBACK_MAX = 1000;
 
 export interface FillSource { tabId?: number; target: string; range?: CopyTextRange }
 
+export const CONVERSATION_TITLE_MAX = 120;
+
 export interface ConversationSummary {
   id: string; title: string; createdAt: number; updatedAt: number;
   state: AgentRunState; model?: string; mode: AgentMode; runId?: string | null;
@@ -52,6 +54,7 @@ export interface ConversationSummary {
   ending?: string;
   site?: string;
   isUntitled?: boolean;
+  renamed?: boolean;
   unread?: boolean;
   waiting?: boolean;
 }
@@ -301,6 +304,7 @@ export type ClientMessage = ConversationEnvelope & (
   | { type: "site_note_list"; requestId: string }
   | { type: "experience_answer"; requestId: string; id: string; keep: boolean }
   | { type: "conversation_create"; requestId: string; title?: string; reading?: ReadingTranscript }
+  | { type: "conversation_rename"; conversationId: string; title: string }
   | { type: "conversation_list"; requestId?: string }
   | { type: "conversations_clear"; requestId: string }
   | { type: "conversation_replace_history"; requestId: string; conversationId: string; turns: ChatTurn[]; windowStart?: HistoryBoundary }
@@ -849,7 +853,8 @@ const CLIENT_CHECKS: { [T in Exclude<ClientMessage["type"], MemoryClientType | k
   tool_result: (msg) => typeof msg.id === "string" && typeof msg.ok === "boolean" && (msg.tabActivity === undefined || isLiveTabActivityPayload(msg.tabActivity)),
   tab_activity: (msg) => typeof msg.tabId === "number" && Number.isSafeInteger(msg.tabId) && msg.tabId >= 0 && isLiveTabActivityPayload(msg.activity) && msg.activity.tabId === msg.tabId,
   tool_waiting_user: (msg) => typeof msg.id === "string" && typeof msg.waiting === "boolean",
-  conversation_create: (msg) => (msg.reading === undefined || isReadingTranscript(msg.reading)) && validRequestId(msg.requestId) && (msg.title === undefined || (typeof msg.title === "string" && msg.title.length <= 120)),
+  conversation_create: (msg) => (msg.reading === undefined || isReadingTranscript(msg.reading)) && validRequestId(msg.requestId) && (msg.title === undefined || (typeof msg.title === "string" && msg.title.length <= CONVERSATION_TITLE_MAX)),
+  conversation_rename: (msg) => validConversationId(msg.conversationId) && typeof msg.title === "string" && msg.title.length <= CONVERSATION_TITLE_MAX,
   voice: (msg) => {
     if (!isVoiceClientMessage(msg)) return false;
     if ((msg.command.kind === "commit" || msg.command.kind === "input_context") && msg.command.input !== undefined) {
@@ -1418,12 +1423,13 @@ export function isConversationSummary(value: unknown): value is ConversationSumm
   if (!value || typeof value !== "object") return false;
   const item = value as ConversationSummary;
 
-  return validConversationId(item.id) && typeof item.title === "string" && item.title.length <= 120 &&
+  return validConversationId(item.id) && typeof item.title === "string" && item.title.length <= CONVERSATION_TITLE_MAX &&
     Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt) && isAgentRunState(item.state) &&
     (item.mode === "act" || (item.mode as string) === "teach") && (item.model === undefined || typeof item.model === "string")
     && (item.runId === undefined || item.runId === null || taskId(item.runId))
     && (item.checkpoint === undefined || item.checkpoint === "interrupted" || item.checkpoint === "unavailable")
     && (item.isUntitled === undefined || typeof item.isUntitled === "boolean")
+    && (item.renamed === undefined || typeof item.renamed === "boolean")
     && (item.unread === undefined || typeof item.unread === "boolean")
     && (item.waiting === undefined || typeof item.waiting === "boolean");
 }

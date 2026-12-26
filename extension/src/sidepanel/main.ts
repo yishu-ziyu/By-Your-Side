@@ -30,8 +30,8 @@ import { handoffChoices } from "../../../shared/handoff-choice.js";
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortcutLabel, shouldSendOnKeydown, type SendShortcut } from "../../../shared/send-shortcut.js";
 import { TASK_TEXT_MAX, type TaskReceipt, type TaskActionRequest } from "../../../shared/task-actions.js";
 import DOMPurify from "dompurify";
-import { createElement as icon, ArrowUp, Square, Ellipsis, SquarePen, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
-import { Camera, MousePointer2, Paperclip, Plus } from "lucide";
+import { createElement as icon, ArrowUp, Square, Ellipsis, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
+import { Camera, MousePointer2, Paperclip, Pencil, Plus } from "lucide";
 import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search, Trash2 } from "lucide";
 import {
   clip as clipTitle,
@@ -255,11 +255,12 @@ const app = document.getElementById("app")!;
 
 app.innerHTML = `
   <header id="topbar">
-    <button id="conversation-switcher" type="button" aria-haspopup="menu" aria-expanded="false" title="切换会话">新会话</button>
+    <button id="conversation-switcher" type="button" aria-haspopup="dialog" aria-controls="conversation-menu" aria-expanded="false" title="切换会话">新会话</button>
     <div id="status-pill" class="activity-island" title="当前连接与执行状态">
       <span id="status-dot" class="dot island-pulse-dot"></span>
       <span id="status-text">未连接</span>
     </div>
+    <button id="conversation-rename" type="button" aria-label="重命名会话" title="重命名会话"></button>
     <button id="conversation-new" type="button" aria-label="新会话" title="新会话">＋</button>
     <button id="memory-open" type="button" title="看、改、删助手记住的事" aria-haspopup="dialog" aria-expanded="false">记忆</button>
     <button id="header-more" type="button" popovertarget="header-menu" aria-label="更多选项" title="更多选项"></button>
@@ -412,7 +413,7 @@ const ghostBar = createGhostBar(document.getElementById("ghost-bar")!);
 installChromeQuiet({
   input: inputEl,
   messages: messagesEl,
-  faded: () => ["#conversation-switcher", "#conversation-new", "#memory-open", "#header-more", "#attach-btn"].flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))),
+  faded: () => ["#conversation-switcher", "#conversation-rename", "#conversation-new", "#memory-open", "#header-more", "#attach-btn"].flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))),
   hoverZone: "#topbar:hover, #composer-bar:hover",
   menuOpen: () => !!document.querySelector("#header-menu:popover-open") || ["conversation-menu", "attach-menu", "memory-drawer"].some(id => document.getElementById(id)?.hidden === false),
 });
@@ -638,6 +639,7 @@ function forkReceipt(receipt: TaskReceipt): Promise<void> {
 const conversationSwitcher = document.getElementById("conversation-switcher") as HTMLButtonElement;
 
 const conversationNew = document.getElementById("conversation-new") as HTMLButtonElement;
+const conversationRename = document.getElementById("conversation-rename") as HTMLButtonElement;
 
 const conversationMenu = document.getElementById("conversation-menu")!;
 
@@ -1057,7 +1059,11 @@ const conversationMenuCtrl = mountConversationMenu({
     if (!memoryDrawerCtrl.isPastTasksPending()) requestPastTasks();
   },
   onSelect: (id) => selectConversation(id),
+  onRename: (id, title) => send({ type: "conversation_rename", conversationId: id, title }),
 });
+
+conversationRename.append(icon(Pencil));
+conversationRename.addEventListener("click", () => conversationMenuCtrl.renameCurrent());
 
 function latestTaskFor(id: string): TaskHistoryEntry | undefined {
   let latest: TaskHistoryEntry | undefined;
@@ -1072,10 +1078,11 @@ function latestTaskFor(id: string): TaskHistoryEntry | undefined {
 
 function renderConversations(): void {
   conversationNew.disabled = availability !== "ready" || creation.phase !== "idle";
-  conversationNew.replaceChildren(icon(creation.phase !== "idle" ? LoaderCircle : SquarePen));
+  conversationNew.replaceChildren(icon(creation.phase !== "idle" ? LoaderCircle : Plus));
   conversationNew.setAttribute("aria-label", creation.phase !== "idle" ? "正在新建会话" : "新会话");
   conversationNew.setAttribute("aria-busy", String(creation.phase !== "idle"));
   conversationNew.title = creation.phase !== "idle" ? "正在新建会话" : "新会话";
+  conversationRename.disabled = availability !== "ready" || !conversations.has(selectedConversationId);
   conversationMenuCtrl.render({
     conversations: [...conversations.values()],
     selectedId: selectedConversationId,
