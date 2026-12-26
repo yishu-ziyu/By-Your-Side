@@ -96,6 +96,10 @@ test("历史会话暂时打不开时也能改目录名，恢复后标题保留�
 
   const restored = new ConversationManager(async () => fakeRuntime([]) as never, () => {}, store);
   await restored.ensureDefault();
+  const catalogRow = restored.catalog().find(s=>s.id===old.id);
+  assert.equal(catalogRow?.title, "读书会");
+  assert.equal(catalogRow?.renamed, true);
+  await restored.ensureOpen(old.id);
   const row = restored.list().find(s=>s.id===old.id);
   assert.equal(row?.title, "读书会");
   assert.equal(row?.renamed, true);

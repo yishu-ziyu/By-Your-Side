@@ -6,8 +6,15 @@ type Transaction = <T>(write: boolean, fn: (store: IDBObjectStore) => Promise<T>
 
 export function localStore(name: string, table: string, durability: IDBTransactionDurability): Transaction {
   let database: Promise<IDBDatabase> | undefined;
+  let owner: IDBFactory | undefined;
 
-  const open = () => database ??= new Promise<IDBDatabase>((resolve, reject) => {
+  const open = () => {
+    if (owner !== globalThis.indexedDB) {
+      database = undefined;
+      owner = globalThis.indexedDB;
+    }
+
+    return database ??= new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(name, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(table);
     req.onsuccess = () => {
@@ -17,6 +24,7 @@ export function localStore(name: string, table: string, durability: IDBTransacti
     };
     req.onerror = () => reject(req.error);
   }).catch(error => { database = undefined; throw error; });
+  };
 
   return async (write, fn) => committed((await open()).transaction(table, write ? 'readwrite' : 'readonly', { durability }), table, fn);
 }
@@ -67,8 +75,15 @@ export async function listArtifacts(conversationId: string): Promise<StoredArtif
   return durableTransaction(false, store => readRequest<StoredArtifact[]>(store.getAll(IDBKeyRange.bound(prefix, prefix+'\uffff'))));
 }
 
-export function clearAllSessionData(): Promise<void> {
-  return durableTransaction(true, store => readRequest(store.clear()));
+let sessionDataEpoch = 0;
+
+export function sessionDataCacheEpoch(): number {
+  return sessionDataEpoch;
+}
+
+export async function clearAllSessionData(): Promise<void> {
+  sessionDataEpoch += 1;
+  await durableTransaction(true, store => readRequest(store.clear()));
 }
 
 export function clearConversationsDb(): Promise<void> {

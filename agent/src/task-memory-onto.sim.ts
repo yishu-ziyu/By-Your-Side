@@ -122,7 +122,7 @@ test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，�
 
   const restarted = harness.makeManager();
   await restarted.ensureDefault();
-  const restoredBg = restarted.list().find((item) => item.id === bg.id);
+  const restoredBg = restarted.catalog().find((item) => item.id === bg.id);
   assert.equal(restoredBg?.unread, true);
 
   await restarted.handleMessage({ type: "task_view_query", conversationId: bg.id, requestId: "rv-open-bg" });
@@ -135,7 +135,7 @@ test("Track B-1b: 后台非活动会话完成任务后持久化 unread:true，�
 
   const thirdBoot = harness.makeManager();
   await thirdBoot.ensureDefault();
-  assert.equal(thirdBoot.list().find((item) => item.id === bg.id)?.unread, false);
+  assert.equal(thirdBoot.catalog().find((item) => item.id === bg.id)?.unread, false);
 
   harness.emitFrom("default", { type: "status", state: "running" });
   harness.emitFrom("default", { type: "status", state: "idle" });

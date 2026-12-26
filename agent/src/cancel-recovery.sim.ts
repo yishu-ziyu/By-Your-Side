@@ -131,6 +131,8 @@ test("非流式 interrupted 任务收到无 taskRequestId 的 abort 后重启不
   const secondEmitted: ServerMessage[] = [];
   const second = storage.makeManager(secondEmitted);
   await second.manager.ensureDefault();
+  assert.equal(second.manager.catalog().find((item) => item.id === id)?.checkpoint, undefined);
+  await second.manager.handleMessage({ type: "task_view_query", conversationId: id, requestId: "rv-reopen-interrupted" });
   const summary = second.manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);
   assert.equal(second.manager.getTaskProgress(id)?.state, "cancelled");
@@ -187,6 +189,8 @@ test("非流式 paused 任务收到带 taskRequestId 的 abort 后重启保持�
   const secondEmitted: ServerMessage[] = [];
   const second = storage.makeManager(secondEmitted);
   await second.manager.ensureDefault();
+  assert.equal(second.manager.catalog().find((item) => item.id === id)?.checkpoint, undefined);
+  await second.manager.handleMessage({ type: "task_view_query", conversationId: id, requestId: "rv-reopen-paused" });
   const summary = second.manager.list().find((item) => item.id === id);
   assert.equal(summary?.checkpoint, undefined);
   assert.equal(second.manager.getTaskProgress(id)?.state, "cancelled");
@@ -217,6 +221,7 @@ test("后台还在等待停稳时，取消记录已可用于重启恢复", async
     assert.equal((await storage.taskRecords.get("task-stop"))?.state, "cancelled", "等待旧运行停稳前先保存取消");
     const restarted = storage.makeManager([]).manager;
     await restarted.ensureDefault();
+    await restarted.ensureOpen(id);
     assert.equal(restarted.getTaskProgress(id)?.state, "cancelled");
   } finally {
     release();

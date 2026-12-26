@@ -356,8 +356,12 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
       const core = activeCore();
       if (core) {
-        if (mainChanged) for (const conversation of core.conversations.list()) {
-          await core.conversations.handleMessage({ type: "set_model", conversationId: conversation.id, model: `${model.provider}/${model.id}` });
+        if (mainChanged) {
+          const nextModel = `${model.provider}/${model.id}`;
+          for (const conversation of core.conversations.list()) {
+            await core.conversations.handleMessage({ type: "set_model", conversationId: conversation.id, model: nextModel });
+          }
+          core.conversations.setUnopenedModel(nextModel);
         }
       } else {
         const coreStarted = performance.now();

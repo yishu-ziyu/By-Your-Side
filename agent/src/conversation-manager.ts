@@ -143,6 +143,48 @@ const TRANSIENT_STREAM_EVENTS: ReadonlySet<string> = new Set([
   "context_usage",
 ]);
 
+const INTERRUPTED_DROPPED_EVENTS: ReadonlySet<string> = new Set([
+  "agent_start",
+  "agent_end",
+  "turn_start",
+  "turn_end",
+  "text_delta",
+  "thinking_delta",
+  "user_delivery",
+  "user_delivery_stream",
+  "tool_start",
+  "tool_end",
+]);
+
+function isActiveContinuation(c: Readonly<TaskContinuation> | undefined): boolean {
+  return !!c && !["COMPLETED", "STOPPED", "FAILED"].includes(c.state);
+}
+
+function syncSummaryContinuation(summary: ConversationSummary, c: Readonly<TaskContinuation> | undefined): boolean {
+  const active = isActiveContinuation(c);
+  if (active === Boolean(summary.continuing)) return false;
+  if (active) summary.continuing = true;
+  else delete summary.continuing;
+  return true;
+}
+
+function summaryChanged(before: ConversationSummary | undefined, after: ConversationSummary): boolean {
+  if (!before) return true;
+  return before.title !== after.title
+    || before.state !== after.state
+    || before.model !== after.model
+    || (before.runId ?? null) !== (after.runId ?? null)
+    || before.checkpoint !== after.checkpoint
+    || before.ending !== after.ending
+    || before.site !== after.site
+    || before.isUntitled !== after.isUntitled
+    || before.renamed !== after.renamed
+    || before.unread !== after.unread
+    || before.waiting !== after.waiting
+    || before.continuing !== after.continuing
+    || before.updatedAt !== after.updatedAt;
+}
+
 function isUntitledConversation(summary: Pick<ConversationSummary, "title" | "isUntitled">): boolean {
   return summary.isUntitled ?? summary.title === "新会话"; // WHY: hardcode-ok 兼容旧存档缺失 isUntitled 字段时的未命名会话回退判断
 }
@@ -178,11 +220,11 @@ export class ConversationManager {
   }
 
   markConversationRead(id: string): void {
-    const entry = this.entries.get(id);
-    if (!entry || !entry.summary.unread) return;
-    entry.summary.unread = false;
+    const summary = this.entries.get(id)?.summary ?? this.unopened.get(id);
+    if (!summary || !summary.unread) return;
+    summary.unread = false;
     this.saveCatalog();
-    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
+    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
   }
 
   renameConversation(id: string, title: string): void {
@@ -215,7 +257,8 @@ export class ConversationManager {
       const prior = await this.taskRecords.findExecution(id,snapshot?.runId ?? null);
       if (!prior) return;
       if (prior.state === 'cancelled' && snapshot?.state !== 'cancelled') return prior;
-      const state = recordStateOf({ live: snapshot?.state, queued: job?.state, checkedDone: snapshot?.goalCheck?.status === 'done', resumable: () => !!snapshot && projectTaskView(snapshot).resumable });
+      const hasActiveContinuation = isActiveContinuation(snapshot?.continuation);
+      const state = recordStateOf({ live: snapshot?.state, queued: job?.state, checkedDone: !hasActiveContinuation && snapshot?.goalCheck?.status === 'done', resumable: () => hasActiveContinuation || (!!snapshot && projectTaskView(snapshot).resumable) });
       const delivery = snapshot?.conversationContext?.latestDelivery;
       const revision = prior.revision + (revised ? 1 : 0);
       const next: TaskRecord = { ...prior, runId: snapshot?.runId ?? prior.runId, state,
@@ -316,7 +359,9 @@ export class ConversationManager {
   private async saveContinuation(id: string): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) throw new Error('委托会话不可用。');
-    await entry.runtime.session.persistTaskResults(this.progress.get(id)!.snapshot());
+    const progress = this.progress.get(id)!;
+    if (syncSummaryContinuation(entry.summary, progress.currentContinuation())) this.saveCatalog();
+    await entry.runtime.session.persistTaskResults(progress.snapshot());
     await entry.runtime.session.flushPersistence();
   }
   private async wakeContinuation(id: string, pending: TaskContinuation): Promise<boolean> {
@@ -362,10 +407,10 @@ export class ConversationManager {
   private readonly drainingFollowUps=new Set<string>();
   private readonly messagePumps=new Map<string,(message:ServerMessage)=>void>();
   private clearGeneration = 0;
-  voiceTargets(){return [...this.list().map(c=>({id:c.id,title:c.title,runId:this.getTaskProgress(c.id)?.runId??null,controlVersion:this.controlVersions.get(c.id)??0})),...this.taskQueue.list().filter(j=>['queued','suspended'].includes(j.state)&&!this.entries.has(j.request.conversationId)).map(j=>({id:j.request.conversationId,title:j.title,runId:null,controlVersion:0}))];}
+  voiceTargets(){return [...this.catalog().map(c=>({id:c.id,title:c.title,runId:this.progress.get(c.id)?.currentRunId()??c.runId??null,controlVersion:this.controlVersions.get(c.id)??0})),...this.taskQueue.list().filter(j=>['queued','suspended'].includes(j.state)&&!this.entries.has(j.request.conversationId)&&!this.unopened.has(j.request.conversationId)).map(j=>({id:j.request.conversationId,title:j.title,runId:null,controlVersion:0}))];}
   isVoiceTask(origin:string,target:string){const job=this.taskQueue.get(target);
 
-return !!job&&job.request.originConversationId===origin&&job.receipt.runId===this.getTaskProgress(target)?.runId;}
+return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(this.progress.get(target)?.currentRunId()??null);}
   private lifecycle: "connected" | "disconnected" | "disposed" = "connected";
   private get connected(): boolean { return this.lifecycle === "connected"; }
   private connections = 0;
@@ -377,7 +422,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
     this.pumpTasks();
   }
   private pumpTasks(){if(this.connected)void this.taskQueue.pump().catch(()=>this.emit({type:'agent_event',conversationId:DEFAULT_CONVERSATION_ID,event:{kind:'error',message:'待办调度未能保存状态，请核对任务记录；不会自动重做。'}}));}
-  private runningTasks(){return new Set([...this.pendingStarts,...[...this.entries.values()].flatMap(e => e.runtime.session.isStreaming()||this.getTaskProgress(e.summary.id)?.state==='running' ? [e.summary.id] : [])]).size;}
+  private runningTasks(){return new Set([...this.pendingStarts,...[...this.entries.values()].flatMap(e => e.runtime.session.isStreaming()||this.progress.get(e.summary.id)?.currentState()==='running' ? [e.summary.id] : [])]).size;}
   readonly controls:TaskControlBroker;
   constructor(
     private readonly factory: (id: string, emit: (message: ServerMessage) => void, summary?: ConversationSummary) => Promise<Runtime>,
@@ -389,7 +434,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
     this.taskQueue=new TaskQueue({persist:store?.taskQueue,maxRunning:2,maxWaiting:8,
       enabled:()=>this.connected,
       running:()=>this.runningTasks(),
-      blocked:request=>request.context?.tabId!==undefined&&[...this.taskPages].some(([id,tab])=>tab===request.context!.tabId&&(this.pendingStarts.has(id)||['running','paused'].includes(this.getTaskProgress(id)?.state??''))),
+      blocked:request=>request.context?.tabId!==undefined&&[...this.taskPages].some(([id,tab])=>tab===request.context!.tabId&&(this.pendingStarts.has(id)||['running','paused'].includes(this.progress.get(id)?.currentState()??''))),
       execute:async request=>{
         if(!this.connected)throw new TaskActionRejected('连接已关闭，任务未启动。');
         this.pendingStarts.add(request.conversationId);
@@ -415,22 +460,70 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
 
   // WHY: a saved conversation that would not open stays in the saved list, and is opened again when the user goes back to it.
   private readonly unopened = new Map<string, ConversationSummary>();
+  private bootedGeneration = -1;
+  private deferCatalogSave = 0;
+  private catalogSavePending = false;
+
+  private async eagerRestoreIds(summaries: readonly ConversationSummary[]): Promise<Set<string>> {
+    const ids = new Set<string>();
+    for (const summary of summaries) {
+      if (summary.id === DEFAULT_CONVERSATION_ID
+        || summary.state !== "idle"
+        || summary.checkpoint !== undefined
+        || summary.continuing === true) {
+        ids.add(summary.id);
+      }
+    }
+    for (const job of this.taskQueue.list()) {
+      if (!["completed", "cancelled", "failed"].includes(job.state)) {
+        ids.add(job.request.conversationId);
+        if (job.request.originConversationId) ids.add(job.request.originConversationId);
+      }
+    }
+    try {
+      for (const id of await this.taskRecords.activeExecutionConversationIds()) ids.add(id);
+    } catch (error: unknown) {
+      console.error("[conversation] could not scan task records for eager restore", error);
+    }
+    return ids;
+  }
 
   async ensureDefault(): Promise<ConversationEntry> {
     const generation = this.clearGeneration;
+    if (this.bootedGeneration === generation) {
+      const existing = this.entries.get(DEFAULT_CONVERSATION_ID);
+      if (existing) return existing;
+    }
     const summaries = this.store?.load() ?? [];
-    for (const summary of summaries) if (!this.entries.has(summary.id)) this.unopened.set(summary.id, summary);
-
-    for (let at = 0; at < summaries.length; at += 4) {
-      await Promise.all(summaries.slice(at, at + 4).map(summary => this.reopen(summary).catch((error: unknown) => {
-        console.error("[conversation] could not open a saved conversation", error);
-      })));
-      if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
+    for (const summary of summaries) {
+      if (!this.entries.has(summary.id) && !this.unopened.has(summary.id)) this.unopened.set(summary.id, summary);
     }
 
-    const own = this.unopened.get(DEFAULT_CONVERSATION_ID);
+    const eagerIds = await this.eagerRestoreIds(summaries);
+    if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
+    const eager = summaries.filter(summary => eagerIds.has(summary.id) && !this.entries.has(summary.id));
 
-    return own ? this.reopen(own) : this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
+    this.deferCatalogSave += 1;
+    try {
+      for (let at = 0; at < eager.length; at += 4) {
+        await Promise.all(eager.slice(at, at + 4).map(summary => this.reopen(summary).catch((error: unknown) => {
+          console.error("[conversation] could not open a saved conversation", error);
+        })));
+        if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
+      }
+
+      const own = this.unopened.get(DEFAULT_CONVERSATION_ID);
+      const entry = own ? await this.reopen(own) : await this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
+      if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
+      this.bootedGeneration = generation;
+      return entry;
+    } finally {
+      this.deferCatalogSave -= 1;
+      if (this.deferCatalogSave === 0 && this.catalogSavePending && !this.isInvalidCreation(generation)) {
+        this.catalogSavePending = false;
+        this.store?.save(this.catalog());
+      }
+    }
   }
 
   private async reopen(summary: ConversationSummary): Promise<ConversationEntry> {
@@ -450,8 +543,29 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===thi
     return summary && this.reopen(summary).catch(() => { throw new Error("这个会话暂时打不开，内容没有丢。请稍后再试，或点右上角「＋」先用新会话。"); });
   }
 
+  async ensureOpen(id: string): Promise<ConversationEntry | undefined> {
+    return this.entries.get(id) ?? this.openEntry(id);
+  }
+
+  setUnopenedModel(model: string): void {
+    let changed = false;
+    for (const summary of this.unopened.values()) {
+      if (summary.model !== model) {
+        summary.model = model;
+        changed = true;
+      }
+    }
+    if (changed) this.saveCatalog();
+  }
+
   catalog(): ConversationSummary[] { return [...this.list(), ...[...this.unopened.values()].map(summary => ({ ...summary }))]; }
-  private saveCatalog(): void { this.store?.save(this.catalog()); }
+  private saveCatalog(): void {
+    if (this.deferCatalogSave > 0) {
+      this.catalogSavePending = true;
+      return;
+    }
+    this.store?.save(this.catalog());
+  }
   get(id: string): ConversationEntry | undefined { return this.entries.get(id); }
 
   private warmedAt = new Map<string, number>();
@@ -522,6 +636,7 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     this.emit({ type: "agent_event", conversationId, event: { kind: "user_delivery", delivery: updated } });
   }
   async routeVoiceInput(id: string, text: string, stillCurrent: () => boolean, route?: VoiceRouteContext):Promise<VoiceRouteResult> {
+    if (!this.entries.has(id) && this.unopened.has(id)) await this.openEntry(id);
     if (this.entries.get(id)?.summary.checkpoint === 'unavailable') throw new TaskActionRejected(TASK_CHECKPOINT_UNAVAILABLE);
 
     if(route&&!route.resumeReadOnly){
@@ -1440,6 +1555,7 @@ return;}
 
   async executeRealtimeBrowserTool(id: string, call: RealtimeBrowserCall, input: VoiceInputContext, signal: AbortSignal): Promise<unknown> {
     validateRealtimeBrowserTool(call.name, call.args);
+    if (!this.entries.has(id) && this.unopened.has(id)) await this.openEntry(id);
     const entry = this.entries.get(id), progress = this.progress.get(id);
 
     if (!entry || !progress || !this.connected || signal.aborted) throw realtimeBrowserError('语音会话或浏览器连接已失效，未执行。', 'not_executed');
@@ -1530,6 +1646,7 @@ return;}
 
   async dispatchTaskAction(request: TaskActionRequest, stillCurrent = () => true, inputOptions?: UserInputOptions, internal = false): Promise<TaskReceipt> {
     if (!isTaskActionRequest(request)) throw new Error('无效的任务请求');
+    if (!this.entries.has(request.conversationId) && this.unopened.has(request.conversationId)) await this.openEntry(request.conversationId);
     const record = request.taskId ? await this.taskRecords.get(request.taskId) : undefined;
     if (record && record.executionConversationId === request.conversationId && request.expectedRunId === null && record.runId !== null && ['running','paused','waiting'].includes(record.state)) request = {...request,expectedRunId:record.runId};
     if (request.taskId && (!record || record.executionConversationId !== request.conversationId || record.runId !== request.expectedRunId)) throw new TaskActionRejected('任务身份已变化，操作未执行。');
@@ -2023,6 +2140,21 @@ return receipt;
     return {main:runtime.session.executionEpoch?.()??0};
   }
 
+  private shouldDropWhileInterrupted(id: string, message: ServerMessage, progress: TaskProgress): boolean {
+    if (progress.currentState() !== "interrupted" || this.checkpointResumes.has(id)) return false;
+    return message.type === "status" || (message.type === "agent_event" && INTERRUPTED_DROPPED_EVENTS.has(message.event.kind));
+  }
+
+  private emitTransientStream(id: string, message: ServerMessage, progress: TaskProgress, summary: ConversationSummary): boolean {
+    if (message.type !== "agent_event" || !TRANSIENT_STREAM_EVENTS.has(message.event.kind)) return false;
+    // WHY: transient streaming deltas do not change persisted task progress, checkpoint, or identity headers, so skipping snapshot() avoids per-token structuredClone storms.
+    if (progress.currentState() === "interrupted") summary.checkpoint = "interrupted";
+    else delete summary.checkpoint;
+    summary.runId = progress.currentRunId();
+    this.emit({ ...message, conversationId: id });
+    return true;
+  }
+
   private shouldSkipPump(generation: number, summary: ConversationSummary): boolean {
     return generation !== this.clearGeneration || summary.checkpoint === "unavailable";
   }
@@ -2044,6 +2176,7 @@ return receipt;
 
     if (pending) return pending;
     const generation = this.clearGeneration;
+    const restoredSnapshot = restored ? { ...restored } : undefined;
     const summary: ConversationSummary = {
       id,
       title,
@@ -2062,7 +2195,7 @@ return receipt;
 
     const pump = (message: ServerMessage) => {
       if (this.shouldSkipPump(generation, summary)) return;
-      const currentRun=progress.snapshot().runId;
+      const currentRun=progress.currentRunId();
       const stale=typeof message.runId==='string'&&currentRun!==null&&message.runId!==currentRun;
 
       if(stale){
@@ -2071,16 +2204,16 @@ return receipt;
         return;
       }
 
-      if(progress.snapshot().state==='interrupted'&&!this.checkpointResumes.has(id)
-        &&(message.type==='status'||message.type==='agent_event'&&['agent_start','agent_end','turn_start','turn_end','text_delta','thinking_delta','user_delivery','user_delivery_stream','tool_start','tool_end'].includes(message.event.kind)))return;
+      if (this.shouldDropWhileInterrupted(id, message, progress)) return;
 
       if(message.type==='agent_event'&&isLeadSession(message.sessionId)&&['agent_start','agent_end','error'].includes(message.event.kind)){this.pendingStarts.delete(id);this.checkpointResumes.delete(id);}
 
       if(message.type==='status'&&isLeadSession(message.sessionId)&&message.state==='running'){this.pendingStarts.delete(id);this.checkpointResumes.delete(id);}
 
       progress.observe(message);
+      if (this.emitTransientStream(id, message, progress, summary)) return;
       if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'goal_check') {
-        const c = progress.snapshot().continuation;
+        const c = progress.currentContinuation();
         if (c && message.event.status === 'checking' && c.state === 'RUNNING') progress.setContinuation({ ...c, state: 'VERIFYING' });
         if (c && message.event.status === 'continue' && c.state === 'VERIFYING') progress.setContinuation({ ...c, state: 'RUNNING' });
       }
@@ -2119,7 +2252,7 @@ return receipt;
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && isLeadSession(message.sessionId) && !progressSnapshot.continuation) {
         void this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); await this.drainPendingTextFollowUp(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
 
-        try{this.taskQueue.finish(id,queueEndOf(progress.snapshot().state));}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
+        try{this.taskQueue.finish(id,queueEndOf(progress.currentState()));}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
 
         this.pumpTasks();
       }
@@ -2130,7 +2263,7 @@ return receipt;
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && progressSnapshot.continuation) this.pumpTasks();
       if (message.type === 'agent_event' && message.event.kind === 'error' && progressSnapshot.continuation) void this.observers.get(id)?.settled('unavailable').catch(error => console.error('[continuation] failure checkpoint unavailable', error));
 
-      if (message.type === 'agent_event' && message.event.kind === 'goal_check' && message.event.status !== 'continue' && message.event.status !== 'checking' && isLeadSession(message.sessionId) && progress.snapshot().state === 'idle') {
+      if (message.type === 'agent_event' && message.event.kind === 'goal_check' && message.event.status !== 'continue' && message.event.status !== 'checking' && isLeadSession(message.sessionId) && progress.currentState() === 'idle') {
         this.recordTaskHistory(id);
         void this.drainPendingTextFollowUp(id);
       }
@@ -2211,7 +2344,7 @@ return receipt;
         stopAfterFailures: () => { progress.stopAfterFailures(); runtime.session.persistTaskResults?.(progress.snapshot()); },
         stopForRestrictedPage: () => { progress.stopForRestrictedPage(); runtime.session.persistTaskResults?.(progress.snapshot()); },
         register: items => {
-          if (!progress.snapshot().runId || progress.snapshot().state === "cancelled") throw new Error("当前没有可登记结果的任务");
+          if (!progress.currentRunId() || progress.currentState() === "cancelled") throw new Error("当前没有可登记结果的任务");
           progress.registerResults(items); runtime.session.persistTaskResults?.(progress.snapshot());
         },
         deliveryFacts: () => progress.deliveryFacts(),
@@ -2219,14 +2352,14 @@ return receipt;
         releasableAfterHandback: () => progress.releasableAfterHandback(),
         releaseAfterHandback: ids => { progress.releaseAfterHandback(ids); if (ids.length) runtime.session.persistTaskResults?.(progress.snapshot()); },
       });
-      runtime.session.bindDeliveryRun?.(() => this.progress.get(id)?.snapshot().runId ?? null);
+      runtime.session.bindDeliveryRun?.(() => this.progress.get(id)?.currentRunId() ?? null);
 
       for (const [model, level] of this.thinkingPreferences) runtime.session.setThinking(model, level, true);
       runtime.session.emitThinkingLevel();
       runtime.session.bindVoiceTurnGate?.(this.voiceTurns);
       runtime.session.bindConversationContext?.(() => this.getTaskProgress(id));
       runtime.session.bindVisitedUrls?.(() => this.progress.get(id)?.visitedUrls() ?? []);
-      const savedTask = await this.taskRecords.findExecution(id,progress.snapshot().runId ?? null).catch((error: unknown) => { runtime.dispose(); throw error; });
+      const savedTask = await this.taskRecords.findExecution(id,progress.currentRunId() ?? null).catch((error: unknown) => { runtime.dispose(); throw error; });
       if (this.isInvalidCreation(generation)) {
         this.disposeStaleRuntime(runtime);
         throw new Error("CONVERSATION_CLEARED");
@@ -2234,21 +2367,29 @@ return receipt;
       // WHY: 恢复历史消息时用户仍可在列表改名，不能让刚打开的旧副本覆盖新标题。
       const latest = this.unopened.get(id);
       if (latest?.renamed) Object.assign(summary, { title: latest.title, isUntitled: false, renamed: true });
+      if (latest && !latest.unread && summary.unread) summary.unread = false;
       this.entries.set(id, entry);
       this.unopened.delete(id);
       if (savedTask) this.controlVersions.set(id,Math.max(this.controlVersions.get(id) ?? 0,savedTask.controlVersion));
       restoredInterrupted = reconcileCancelledRestore(savedTask?.state, progress, summary, snapshot => runtime.session.persistTaskResults?.(snapshot), restoredInterrupted);
+      syncSummaryContinuation(summary, progress.currentContinuation());
       const observer = new TaskContinuationObserver({
         rpc: runtime.rpc, enabled: () => this.continuationEnabled() && this.connected,
         snapshot: () => progress.snapshot(), update: value => progress.setContinuation(value),
         save: () => this.saveContinuation(id), changed: () => {
           this.queueTaskView(id);
-          const c = progress.snapshot().continuation;
+          const c = progress.currentContinuation();
+          if (syncSummaryContinuation(summary, c)) this.saveCatalog();
           if (c?.state === 'COMPLETED') {
             this.taskQueue.finish(id, 'completed');
+            void this.syncTask(id).catch(() => {});
             void this.fulfillOwedDelivery(id).then(async () => { this.recordTaskHistory(id); await this.relaySeparateAnswer(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
           }
-          if (c?.state === 'STOPPED') this.taskQueue.finish(id, 'cancelled');
+          if (c?.state === 'STOPPED') {
+            this.taskQueue.finish(id, 'cancelled');
+            void this.syncTask(id).catch(() => {});
+          }
+          if (c?.state === 'FAILED') void this.syncTask(id).catch(() => {});
         },
         idle: () => !runtime.session.isStreaming() && !runtime.session.isHeld() && this.runningTasks() < 2,
         modelCalls: () => progress.modelCalls(),
@@ -2257,12 +2398,12 @@ return receipt;
       });
       this.observers.set(id, observer);
       runtime.rpc.continuationPage = () => {
-        const c = progress.snapshot().continuation;
+        const c = progress.currentContinuation();
         return c && !['COMPLETED','STOPPED','FAILED'].includes(c.state) ? { tabId: c.tabId, url: c.url, documentId: c.documentId } : undefined;
       };
       runtime.onWaitForCondition?.(input => observer.register(input));
       if (shouldRestoreContinuation(restoredResults, savedTask?.state)) void observer.restore().catch(error => console.error('[continuation] restore stopped', error));
-      this.saveCatalog();
+      if (summaryChanged(restoredSnapshot, summary)) this.saveCatalog();
       if (this.pending.get(id) === promise) this.pending.delete(id);
 
       if (summary.checkpoint === 'unavailable') {
@@ -2304,6 +2445,7 @@ return receipt;
     const id = normalizeConversationId((message as { conversationId?: string }).conversationId);
     if (await this.handlePreEntryMessage(id, message)) return;
 
+    const wasUnopened = !this.entries.has(id) && this.unopened.has(id);
     const entry = this.entries.get(id) ?? await this.openEntry(id);
     if (!entry) throw new Error(`CONVERSATION_NOT_FOUND: ${id}`);
 
@@ -2316,14 +2458,14 @@ return receipt;
       return;
     }
     if (await this.preprocessControlMessage(id, entry, message)) return;
-    if (await this.handleTaskServiceMessage(id, message)) return;
+    if (await this.handleTaskServiceMessage(id, message, wasUnopened)) return;
     if (await this.handleStoreClientMessage(id, entry, message)) return;
     await this.handleRuntimeTurnMessage(id, entry, message);
   }
 
   private async entryOrDefault(conversationId?: string): Promise<ConversationEntry | undefined> {
     const id = normalizeConversationId(conversationId);
-    return this.get(id) ?? (id === DEFAULT_CONVERSATION_ID ? await this.ensureDefault() : undefined);
+    return this.get(id) ?? await this.openEntry(id);
   }
 
   private async handleReadingOrNudgeMessage(message: ClientMessage): Promise<boolean> {
@@ -2467,7 +2609,7 @@ return receipt;
           throw new Error("有任务正在进行，请先停止任务再删除。");
         }
         if (message.type === "conversation_replace_history") {
-          const entry = this.entries.get(message.conversationId);
+          const entry = this.entries.get(message.conversationId) ?? await this.openEntry(message.conversationId);
           if (!entry) throw new Error("会话尚未加载，请重新打开后再试。");
           const imported = this.store?.readingFor?.(message.conversationId);
           await entry.runtime.session.replaceHistory(message.turns, imported ? undefined : message.windowStart);
@@ -2510,15 +2652,15 @@ return receipt;
       const cancelled = progress.snapshot();
       try {
         await this.syncTask(id, false, cancelled);
-        if (progress.snapshot().runId === cancelled.runId) {
+        if (progress.currentRunId() === cancelled.runId) {
           await entry.runtime.session.persistTaskResults?.(cancelled);
           await entry.runtime.session.flushPersistence?.();
         }
         await this.taskQueue.persisted();
       } finally {
-        if (progress.snapshot().runId === cancelled.runId) await entry.runtime.session.waitForStop?.();
+        if (progress.currentRunId() === cancelled.runId) await entry.runtime.session.waitForStop?.();
       }
-      if (progress.snapshot().runId !== cancelled.runId) return;
+      if (progress.currentRunId() !== cancelled.runId) return;
     }
     this.saveCatalog();
     this.emit({ type: 'conversation_updated', conversationId: id, conversation: { ...entry.summary } });
@@ -2594,8 +2736,7 @@ return true;}
   private isConversationActivelyRunning(id: string): boolean {
     const entry = this.entries.get(id);
     if (!entry) return false;
-    const snap = this.getTaskProgress(id);
-    return this.pendingStarts.has(id) || snap?.state === 'running' || entry.runtime.session.isStreaming();
+    return this.pendingStarts.has(id) || this.progress.get(id)?.currentState() === 'running' || entry.runtime.session.isStreaming();
   }
 
   private async drainPendingTextFollowUp(id: string): Promise<void> {
@@ -2706,7 +2847,7 @@ return true;}
     this.emitReceipt(receipt);
   }
 
-  private async handleTaskServiceMessage(id: string, message: ClientMessage): Promise<boolean> {
+  private async handleTaskServiceMessage(id: string, message: ClientMessage, freshlyOpened = false): Promise<boolean> {
     if (message.type === 'task_action') {
       const request=message.request;
 
@@ -2722,6 +2863,19 @@ return true;}
 
     if (message.type === 'task_view_query') {
       this.setSelectedConversation(id);
+      if (freshlyOpened) {
+        const entry = this.entries.get(id);
+        if (entry && entry.summary.checkpoint !== "unavailable") {
+          this.emit({ type: "status", conversationId: id, epochs: this.epochs(entry.runtime), state: entry.runtime.session.isHeld() ? "user" : entry.runtime.session.isStreaming() ? "running" : "idle" });
+          if (typeof entry.runtime.session.availableModels === "function") {
+            void entry.runtime.session.availableModels().then(models => {
+              this.emit({ type: "model_info", conversationId: id, model: entry.runtime.session.modelName(), models });
+              const thinking = entry.runtime.session.thinkingInfo?.();
+              if (thinking) this.emit({ type: "agent_event", conversationId: id, event: { kind: "thinking_level", ...thinking } });
+            });
+          }
+        }
+      }
       this.emitTaskView(id, true);
 
       return true;
@@ -3164,8 +3318,10 @@ return;
     }
   }
 
-  replayState(emit: (message: ServerMessage) => void): void {
+  replayState(emit: (message: ServerMessage) => void, preloadedModels?: Awaited<ReturnType<Runtime["session"]["availableModels"]>>): void {
     for(const job of this.taskQueue.list())if(job.request.originConversationId)emit({type:'agent_event',conversationId:job.request.originConversationId,event:{kind:'notice',message:job.receipt.message,receipt:job.receipt}});
+
+    let modelsPromise: Promise<Awaited<ReturnType<Runtime["session"]["availableModels"]>>> | null = preloadedModels ? Promise.resolve(preloadedModels) : null;
 
     for (const { summary, runtime } of this.entries.values()) {
       if (summary.checkpoint === 'unavailable') {
@@ -3179,7 +3335,8 @@ return;
       for (const receipt of this.dispatcher.store.list(summary.id)) emit({type:'agent_event',conversationId:summary.id,event:{kind:'notice',message:receipt.message,receipt}});
       emit({ type: "status", conversationId: summary.id, epochs:this.epochs(runtime),state: runtime.session.isHeld() ? "user" : runtime.session.isStreaming() ? "running" : "idle" });
       this.emitTaskView(summary.id, true);
-      void runtime.session.availableModels().then((models) => {
+      modelsPromise ??= runtime.session.availableModels();
+      void modelsPromise.then((models) => {
         emit({ type: "model_info", conversationId: summary.id, model: runtime.session.modelName(), models });
         const thinking = runtime.session.thinkingInfo();
         if (thinking) emit({type:'agent_event',conversationId:summary.id,event:{kind:'thinking_level',...thinking}});
@@ -3275,6 +3432,8 @@ return;
     this.inputDispatcher.clear();
     this.voicePlans.clear();
     this.selectedConversationId = null;
+    this.bootedGeneration = -1;
+    this.catalogSavePending = false;
     await this.taskRecords.clear();
     await this.store?.clear?.();
     await this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);

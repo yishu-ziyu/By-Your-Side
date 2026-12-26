@@ -82,7 +82,7 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
     (id, deliveryId, status) => conversations.markDeliveryPlayback(id, deliveryId, status),
     (origin, target) => conversations.isVoiceTask(origin, target),
     async (id, input) => {
-      const runtime = conversations.get(id)?.runtime;
+      const runtime = (await conversations.ensureOpen(id))?.runtime;
 
       if (!runtime) throw new Error("会话已关闭，未读取页面。");
 
@@ -133,7 +133,7 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
       void session.availableModels().then((models) => {
         conn.send({ type: "hello_ok", version: PROTOCOL_VERSION, model: session.modelName(), models });
         conn.send({ type: "conversation_list", conversations: conversations.catalog() });
-        conversations.replayState((msg) => conn.send(msg));
+        conversations.replayState((msg) => conn.send(msg), models);
       });
     },
     disposeAll() {
