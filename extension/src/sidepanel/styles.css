@@ -3629,18 +3629,19 @@ details.run-steps.run-quieting .run-time { animation: none; }
 
 #composer.dictating { box-shadow: 0 0 0 1px var(--text-primary); }
 #composer.dictating #input, #composer.dictating #composer-bar { display: none; }
-#dictation-text { min-height: 22px; max-height: 160px; overflow-y: auto; font-size: var(--fs-read); line-height: 22px; color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
+#dictation-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: 8px; }
+#dictation-text { grid-column: 1; min-width: 0; min-height: 22px; max-height: 160px; overflow-y: auto; font-size: var(--fs-read); line-height: 22px; color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
 #dictation-text[data-empty]::before { content: "正在听…"; color: var(--text-tertiary); }
-#dictation-text .dictation-final { color: var(--text-secondary); }
-#dictation-text .dictation-interim { color: var(--text-tertiary); }
-#dictation-text .dictation-caret { display: inline-block; width: 1.5px; height: 15px; margin-left: 1px; background: var(--text-primary); vertical-align: -2px; animation: dictationBlink 1s steps(1) infinite; }
-@keyframes dictationBlink { 50% { opacity: 0; } }
-#dictation-row { display: flex; align-items: center; gap: 6px; height: 32px; animation: dictationRowIn var(--d-state) var(--e-enter) both; }
+.dictation-interim { color: var(--text-secondary); }
+.dictation-interim > span { animation: dictationResolve var(--d-layout) var(--e-sweep) both; }
+@keyframes dictationResolve { from { opacity: 0.18; filter: blur(3px); } }
+#dictation-row { display: flex; position: relative; align-items: center; justify-content: flex-end; gap: 6px; height: 40px; animation: dictationRowIn var(--d-state) var(--e-enter) both; }
 @keyframes dictationRowIn { from { opacity: 0; transform: translateY(4px); } }
-#dictation-row .dictation-wave { flex: 1; min-width: 0; height: 28px; --wave-base: var(--content-border); --wave: var(--text-tertiary); --wave-hot: var(--text-secondary); }
-#dictation-row .dictation-hint { font-size: var(--fs-micro); color: var(--text-tertiary); white-space: nowrap; }
-#dictation-row .dictation-hint:empty { display: none; }
-#dictation-row .dictation-time { width: 30px; text-align: right; font: var(--fs-meta)/1 var(--mono); color: var(--text-tertiary); }
+#dictation-row .dictation-wave { position: absolute; pointer-events: none; bottom: -7px; left: -8px; width: calc(100% + 10px); height: 64px; color: var(--text-primary); }
+#dictation-header .dictation-hint { grid-column: 1; font-size: var(--fs-micro); line-height: 22px; color: var(--text-tertiary); }
+#dictation-header .dictation-hint:empty, .dictation-hint:not(:empty) + #dictation-text[data-empty] { display: none; }
+#dictation-header .dictation-time { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 5px; padding-right: 6px; font: var(--fs-meta)/22px var(--mono); color: var(--text-tertiary); }
+#dictation-header .dictation-time::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--text-secondary); }
 #dictation-row button { width: 30px; height: 30px; border: 0; border-radius: 999px; display: inline-grid; place-items: center; cursor: pointer; flex-shrink: 0; transition: transform var(--d-tap) var(--e-enter), background var(--d-micro) var(--e-enter); }
 #dictation-row button svg { width: 16px; height: 16px; }
 #dictation-row .dictation-cancel { background: transparent; color: var(--text-secondary); }
@@ -3651,7 +3652,7 @@ details.run-steps.run-quieting .run-time { animation: none; }
 #dictate-btn svg { width: 18px; height: 18px; stroke-width: 1.8; }
 @media (prefers-reduced-motion: reduce) {
   #dictation-row { animation-name: fadeOnlyIn; }
-  #dictation-text .dictation-caret { animation: none; }
+  .dictation-interim > span { animation: none; }
 }
 
 .chapter-row {
