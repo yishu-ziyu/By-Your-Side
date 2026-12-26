@@ -20,7 +20,7 @@ import {VoicePlanStore,type VoicePlanStep,type VoiceProposal} from "./voice-plan
 import {isControlConfirm,isControlReject,isProposalConfirm} from "./voice-confirm.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  DEFAULT_CONVERSATION_ID, isLeadSession, normalizeConversationId,
+  DEFAULT_CONVERSATION_ID, CONVERSATION_TITLE_MAX, isLeadSession, normalizeConversationId,
   type ClientMessage, type ConversationSummary, type ServerMessage,
   type PageContext,
 } from "../../shared/protocol.js";
@@ -181,6 +181,18 @@ export class ConversationManager {
     const entry = this.entries.get(id);
     if (!entry || !entry.summary.unread) return;
     entry.summary.unread = false;
+    this.saveCatalog();
+    this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
+  }
+
+  renameConversation(id: string, title: string): void {
+    const entry = this.entries.get(id);
+    const clean = title.trim().slice(0, CONVERSATION_TITLE_MAX);
+
+    if (!entry || !clean || clean === entry.summary.title) return;
+    entry.summary.title = clean;
+    entry.summary.isUntitled = false;
+    entry.summary.renamed = true; // WHY: nameTask 会用模型起的任务名改标题，靠这个标记跳过用户改过的
     this.saveCatalog();
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entry.summary } });
   }
@@ -1207,9 +1219,9 @@ return { kind: "silent" };}
   }
 
   private nameTask(id:string,snap:TaskProgressSnapshot,pages:Array<{url:string;title?:string}>):void{
-    const session=this.entries.get(id)?.runtime.session;
+    const entry=this.entries.get(id),session=entry?.runtime.session;
 
-    if(!session?.nameTask||!snap.runId||!snap.goal)return;
+    if(!session?.nameTask||entry?.summary.renamed||!snap.runId||!snap.goal)return;
     const runId=snap.runId,goal=snap.goal;
     const hosts=[...new Set(pages.flatMap(page=>{const host=memoryHostOfUrl(page.url);
 
@@ -1225,7 +1237,7 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
     void session.nameTask({goal,pages}).then(title=>{
       const entry=this.entries.get(id),progress=this.progress.get(id);
 
-      if(!title||!entry||!progress||progress.snapshot().runId!==runId||entry.summary.title===title)return;
+      if(!title||!entry||!progress||progress.snapshot().runId!==runId||entry.summary.title===title||entry.summary.renamed)return;
       entry.summary.title=title;
       entry.summary.isUntitled=false;
       this.saveCatalog();
@@ -2426,6 +2438,12 @@ return receipt;
 
       if (generation !== this.clearGeneration) return true;
       this.emit({ type: "conversation_created", requestId: message.requestId, conversationId: entry.summary.id, conversation: { ...entry.summary } });
+
+      return true;
+    }
+
+    if (message.type === "conversation_rename") {
+      this.renameConversation(message.conversationId, message.title);
 
       return true;
     }
