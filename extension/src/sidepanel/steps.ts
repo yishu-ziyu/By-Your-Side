@@ -228,25 +228,6 @@ export function actionCardLabel(name: string, params: Parameters<typeof describe
   return label ? `${words.verb}「${clip(label)}」` : words.unnamed;
 }
 
-export class StepChain {
-  private steps: string[] = [];
-  push(label: string): void {
-    if (this.steps[this.steps.length - 1] !== label) {
-      this.steps.push(label);
-    }
-  }
-  render(keep = 3): string {
-    if (this.steps.length === 0) {
-      return "";
-    }
-
-    const shown = this.steps.slice(-keep);
-    const prefix = this.steps.length > keep ? "… → " : "";
-
-    return prefix + shown.join(" → ");
-  }
-}
-
 export function formatDuration(ms: number): string {
   const s = Math.max(0, ms) / 1000;
 

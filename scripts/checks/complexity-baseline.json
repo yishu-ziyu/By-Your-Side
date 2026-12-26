@@ -27,7 +27,6 @@
     "extension/src/shared/page-translation.ts#translationInPage": 56,
     "agent/src/voice-intent.ts#parseVoiceIntent": 53,
     "extension/src/background/reading.ts#installReading>addListener:cb>void:cb": 53,
-    "extension/src/sidepanel/main.ts#finishRun": 52,
     "extension/src/sidepanel/steps.ts#describeTool": 52,
     "extension/src/sidepanel/voice-client.ts#receive": 52,
     "agent/src/tools.ts#createBrowserTools>makeCall>call2": 51,

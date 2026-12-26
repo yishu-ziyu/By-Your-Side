@@ -5,8 +5,6 @@ import { plainStep } from "../../../shared/user-facing.js";
 import { hostOf } from "./tab-mentions.js";
 import { OPEN_THREADS_KEY } from "../shared/core-settings.js";
 
-export { OPEN_THREADS_KEY };
-
 const HIDDEN_KEY = "sideagent_open_threads_hidden";
 
 const READING_STORE = "readingRecords";

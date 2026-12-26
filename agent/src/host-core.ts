@@ -131,7 +131,7 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
     sendHelloOk(conn) {
       const session = activeSession();
       void session.availableModels().then((models) => {
-        conn.send({ type: "hello_ok", version: PROTOCOL_VERSION, model: session.modelName(), models, features: { memory: !!options.memoryStore } });
+        conn.send({ type: "hello_ok", version: PROTOCOL_VERSION, model: session.modelName(), models });
         conn.send({ type: "conversation_list", conversations: conversations.catalog() });
         conversations.replayState((msg) => conn.send(msg));
       });

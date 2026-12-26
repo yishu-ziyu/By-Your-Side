@@ -943,10 +943,6 @@ details.run-steps summary::-webkit-details-marker {
   white-space: nowrap;
 }
 
-.run-chain {
-  display: none;
-}
-
 .run-time {
   margin-left: auto;
   color: var(--text-tertiary);
@@ -2435,10 +2431,10 @@ details.thinking pre::-webkit-scrollbar-thumb, .run-body::-webkit-scrollbar-thum
 .artifact-card[data-expanded="true"] .artifact-preview { grid-column: 1 / -1; grid-row: 3; width: 100%; height: auto; max-height: 320px; object-fit: contain; }
 .artifact-preview { display: block; grid-column: 1; grid-row: 1 / 3; width: 40px; height: 40px; max-width: 100%; object-fit: cover; object-position: left top; border: 1px solid var(--content-border); border-radius: var(--r-tail); background: var(--surface); cursor: zoom-in; }
 
-button:not(:disabled), .pressable:not(:disabled):not([aria-disabled="true"]), .source-chip, .tab-chip {
+button:not(:disabled), .pressable:not(:disabled):not([aria-disabled="true"]), .tab-chip {
   transition: transform var(--d-micro) var(--e-out), background-color var(--d-micro) var(--e-out), border-color var(--d-micro) var(--e-out);
 }
-button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disabled="true"]), .source-chip:active, .tab-chip:active {
+button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disabled="true"]), .tab-chip:active {
   transform: scale(0.96) !important;
 }
 @keyframes naturalEnter {
@@ -2448,8 +2444,8 @@ button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disable
 .ai-task-footer .resume-action { transition: transform var(--d-micro) var(--e-out), background-color var(--d-micro) var(--e-out); }
 @media (prefers-reduced-motion: reduce) {
   .ai-task-card, #ask-cite { animation-name: fadeOnlyIn; }
-  button:not(:disabled), .pressable, .source-chip, .tab-chip, .ai-task-footer .resume-action { transition: none; }
-  button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disabled="true"]), .source-chip:active, .tab-chip:active { transform: none !important; }
+  button:not(:disabled), .pressable, .tab-chip, .ai-task-footer .resume-action { transition: none; }
+  button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disabled="true"]), .tab-chip:active { transform: none !important; }
 }
 
 .citation-btn { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border:1px solid var(--content-border); border-radius:var(--r-tail); background:var(--content-subtle); color:var(--accent); font:inherit; font-size:var(--fs-micro); cursor:pointer; }
@@ -2652,7 +2648,6 @@ details.run-steps.done .run-body > details.thinking.narration { display: block; 
   .source-toast.is-leaving { transform: translateX(-50%); }
 }
 
-details.run-steps .run-icon { display: none; }
 details.run-steps summary { gap: 6px; font-size: var(--fs-ui); }
 .run-title { flex: 0 1 auto; font-size: var(--fs-read); line-height: 22px; font-weight: 400; }
 .run-title .act-verb { color: var(--text-primary); font-weight: 500; }
@@ -2799,7 +2794,6 @@ details.run-steps.done > summary > .run-meta { display: none; }
 .run-body .chip .dur:not([hidden]) { display: inline; margin-left: 6px; font-size: var(--fs-meta); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 
 .ai-task-card { margin: 4px 0 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; animation: none; }
-.ai-task-card .ai-task-trigger, .ai-task-card .ai-task-reveal { display: none; }
 .ai-task-card:not(:has(#resume-entry-root:not([hidden]) > *)) { display: none; }
 .ai-task-footer:has(#resume-entry-root:not([hidden])) { padding: 0; border-top: 0; }
 .ai-task-footer .resume-action:hover { background: var(--content-subtle); }
@@ -2911,7 +2905,6 @@ details.thinking pre strong { font-weight: 500; color: var(--text-secondary); }
 .action-menu-radio[aria-checked="true"]::after { content: "✓"; margin-left: auto; color: var(--text-secondary); }
 #voice-diagnostics-open { color: var(--text-secondary); }
 
-details.run-steps > summary > .run-icon, details.run-steps > summary > .run-act-icon { display: none; }
 
 .ctx-chips { display: flex; flex-wrap: wrap; align-self: flex-end; justify-content: flex-end; gap: 4px; max-width: 90%; min-width: 0; margin-top: calc(var(--gap-turn) * -1 + 6px); }
 .ctx-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 7px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--content-border); color: var(--text-tertiary); font-size: var(--fs-meta); line-height: 22px; white-space: nowrap; }
