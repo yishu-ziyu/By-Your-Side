@@ -6,6 +6,8 @@ export const USER_GESTURE_CAUSAL_WINDOW_MS = 2500;
 export const LOAD_WITHOUT_DISPATCH_MS = 1500;
 export const DEFAULT_POINTER_RADIUS_PX = 14;
 export const DEFAULT_LEASE_TAIL_MS = 120;
+export const LEASE_RETENTION_MS = 1500;
+const LEASE_WALLTIME_LEAD_MS = 50;
 export const MAX_LIVE_EVENTS = 8;
 export const MAX_EVENT_LABEL_CHARS = 40;
 export const MAX_EVENT_URL_CHARS = 500;
@@ -83,7 +85,7 @@ export type PageActivityInput =
   | { kind: "pointerdown"; x: number; y: number; wallTime: number }
   | { kind: "click"; x: number; y: number; wallTime: number; label?: string; role?: string; isSendLike?: boolean }
   | { kind: "keydown"; key: string; wallTime: number; isSubmitKey?: boolean; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; nonEmpty?: boolean }
-  | { kind: "input"; wallTime: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean }
+  | { kind: "input"; wallTime: number; fromChange?: true; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean }
   | { kind: "submit_intent"; via: "enter" | "click" | "form"; wallTime: number; x?: number; y?: number; buttonLabel?: string; writeId?: string; fieldSlot?: string; fieldLabel?: string; sensitive?: boolean; hadContent?: boolean }
   | { kind: "field_state"; wallTime: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean; detached?: boolean; afterSubmit?: boolean }
   | { kind: "compose"; active: boolean; wallTime: number }
@@ -323,11 +325,21 @@ function appendCoalescedEvent(list: LiveTabEvent[], event: LiveTabEvent): void {
   if (list.length > MAX_LIVE_EVENTS) list.splice(0, list.length - MAX_LIVE_EVENTS);
 }
 
-export function matchesPointerLease(leases: Iterable<DispatchLease>, x: number, y: number, now: number): boolean {
+function leaseCovers(lease: DispatchLease, now: number, wallTime?: number): boolean {
+  if (lease.active || lease.expiresAt >= now) return true;
+
+  if (wallTime !== undefined && Number.isFinite(wallTime) && wallTime >= now - LEASE_RETENTION_MS && wallTime <= now + LEASE_WALLTIME_LEAD_MS) {
+    return wallTime >= lease.startedAt - LEASE_WALLTIME_LEAD_MS && wallTime <= lease.expiresAt;
+  }
+
+  return false;
+}
+
+export function matchesPointerLease(leases: Iterable<DispatchLease>, x: number, y: number, now: number, wallTime?: number): boolean {
   for (const lease of leases) {
     if (lease.kind !== "pointer") continue;
 
-    if (!lease.active && lease.expiresAt < now) continue;
+    if (!leaseCovers(lease, now, wallTime)) continue;
 
     if (lease.x === undefined || lease.y === undefined) return true;
     const radius = lease.radius ?? DEFAULT_POINTER_RADIUS_PX;
@@ -338,11 +350,21 @@ export function matchesPointerLease(leases: Iterable<DispatchLease>, x: number, 
   return false;
 }
 
-export function matchesKeyboardLease(leases: Iterable<DispatchLease>, now: number): boolean {
+export function matchesKeyboardLease(leases: Iterable<DispatchLease>, now: number, wallTime?: number): boolean {
   for (const lease of leases) {
     if (lease.kind !== "keyboard") continue;
 
-    if (lease.active || lease.expiresAt >= now) return true;
+    if (leaseCovers(lease, now, wallTime)) return true;
+  }
+
+  return false;
+}
+
+function matchesInputSideEffectLease(leases: Iterable<DispatchLease>, now: number, wallTime?: number): boolean {
+  for (const lease of leases) {
+    if (lease.kind !== "pointer" && lease.kind !== "effect") continue;
+
+    if (leaseCovers(lease, now, wallTime)) return true;
   }
 
   return false;
@@ -463,7 +485,7 @@ export class TabActivityEngine {
 
   private pruneExpiredLeases(tab: TabState, now: number): void {
     for (const [id, lease] of tab.leases) {
-      if (!lease.active && lease.expiresAt < now) tab.leases.delete(id);
+      if (!lease.active && lease.expiresAt + LEASE_RETENTION_MS < now) tab.leases.delete(id);
     }
   }
 
@@ -808,17 +830,24 @@ export class TabActivityEngine {
   }
 
   private matchesAssistantLease(tab: TabState, input: PageActivityInput, now: number): boolean {
+    const wallTime = input.wallTime;
     // WHY: Enter in a form makes the browser click its submit button itself, at 0,0; that click belongs to the key press.
-    if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now);
+    if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now, wallTime);
 
     // WHY: a submit event does not say who caused it: it belongs to whoever pressed or clicked last, and to no user when none has touched the page lately.
     if (input.kind === "submit_intent" && input.via === "form") {
       const user = tab.lastRealUserGestureAt;
 
-      return now - user > USER_GESTURE_CAUSAL_WINDOW_MS || [...tab.leases.values()].some(lease => (lease.kind === "keyboard" || lease.kind === "pointer") && lease.startedAt > user);
+      return now - user > USER_GESTURE_CAUSAL_WINDOW_MS
+        || [...tab.leases.values()].some(lease => (lease.kind === "keyboard" || lease.kind === "pointer") && leaseCovers(lease, now, wallTime) && lease.startedAt > user);
     }
 
-    return input.kind !== "field_state" && input.kind !== "spa_nav" && input.kind !== "compose" && matchesKeyboardLease(tab.leases.values(), now);
+    // WHY: clicking a button blurs the previously filled input, firing a trusted change event (emitted as input) under the pointer/effect lease rather than a keyboard lease.
+    if (input.kind === "input") {
+      return matchesKeyboardLease(tab.leases.values(), now, wallTime) || matchesInputSideEffectLease(tab.leases.values(), now, wallTime);
+    }
+
+    return input.kind !== "field_state" && input.kind !== "spa_nav" && input.kind !== "compose" && matchesKeyboardLease(tab.leases.values(), now, wallTime);
   }
 
   // WHY: sites empty or rebuild a field on their own after a submit or a reload; only a gesture on the page after the write shows that the user did it.

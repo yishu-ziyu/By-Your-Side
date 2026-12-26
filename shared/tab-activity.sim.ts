@@ -113,6 +113,35 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
     assert.equal(engine.ingestPageEvent(7, { kind: "submit_intent", via: "form", hadContent: true, wallTime: now }).attributed, "assistant", "the assistant pressed a key after the user's last click");
   });
 
+  it("attributes blur-change input during an assistant click lease to assistant while keeping user keydown and off-target pointerdown as user", () => {
+    let now = 70_000;
+    const engine = new TabActivityEngine(() => now);
+    engine.setConversationRun("c1", "run-1", 7);
+    engine.observeTabUrl(7, "https://app.example/", { via: "load" });
+
+    engine.beginLease(7, { id: "eff", kind: "effect" });
+    engine.beginLease(7, { id: "ptr", kind: "pointer", x: 200, y: 120 });
+    assert.equal(engine.ingestPageEvent(7, { kind: "input", wallTime: now }).attributed, "assistant");
+    assert.equal(engine.ingestPageEvent(7, { kind: "keydown", key: "a", wallTime: now }).attributed, "user");
+    assert.equal(engine.ingestPageEvent(7, { kind: "pointerdown", x: 20, y: 20, wallTime: now }).attributed, "user");
+  });
+
+  it("attributes delayed IPC events whose wallTime fell inside a recently ended lease to assistant, not later user actions", () => {
+    let now = 80_000;
+    const engine = new TabActivityEngine(() => now);
+    engine.setConversationRun("c1", "run-1", 7);
+    engine.observeTabUrl(7, "https://app.example/", { via: "load" });
+
+    engine.beginLease(7, { id: "kb", kind: "keyboard" });
+    const eventTime = now + 20;
+    now += 60;
+    engine.endLease(7, "kb", 120);
+    now += 350;
+
+    assert.equal(engine.ingestPageEvent(7, { kind: "input", wallTime: eventTime }).attributed, "assistant");
+    assert.equal(engine.ingestPageEvent(7, { kind: "keydown", key: "x", wallTime: now }).attributed, "user");
+  });
+
   it("promotes pending route change when user gesture arrives within 150ms MV3 race window", () => {
     let now = 20_000;
     const engine = new TabActivityEngine(() => now);

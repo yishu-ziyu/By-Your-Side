@@ -248,15 +248,17 @@ export function installUserActivity(): UserActivityHandle | null {
     const editable = editableElementOf(event.target);
 
     if (!editable) return;
+    const fromChange = event.type === "change" ? true : undefined;
     const snap = fieldSnapshot(editable);
 
     if (!snap.writeId && !snap.fieldSlot) {
-      emit({ kind: "input", wallTime: wallTimeOf(event) });
+      emit({ kind: "input", wallTime: wallTimeOf(event), ...(fromChange ? { fromChange } : {}) });
       return;
     }
     emit({
       kind: "input",
       wallTime: wallTimeOf(event),
+      ...(fromChange ? { fromChange } : {}),
       writeId: snap.writeId,
       fieldSlot: snap.fieldSlot,
       label: snap.label,

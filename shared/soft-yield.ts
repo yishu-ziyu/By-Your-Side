@@ -57,7 +57,12 @@ function keyOf(conversationId: string, tabId: number): string {
 }
 
 export function isSoftYieldTriggerEvent(event: PageActivityInput): boolean {
-  if (event.kind === "pointerdown" || event.kind === "click" || event.kind === "input" || event.kind === "submit_intent" || event.kind === "compose") {
+  if (event.kind === "input") {
+    // WHY: blurring a previously filled input (e.g., when clicking our edge Stop button or the side panel) fires a bare trusted change event without any new user edit.
+    return event.fromChange !== true;
+  }
+
+  if (event.kind === "pointerdown" || event.kind === "click" || event.kind === "submit_intent" || event.kind === "compose") {
     return true;
   }
 

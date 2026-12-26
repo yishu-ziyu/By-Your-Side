@@ -2701,6 +2701,8 @@ async function handleTakeover(requestedTabId?: number,remoteRequestId?:string,wh
 }
 
 async function stopThenRequestTakeover(wait: TakeoverWait, members: ActiveMemberInput[], targetTabId: number | undefined, fallbackStatus: AgentRunState, remoteRequestId?: string, ask?: string, targets?: string[]): Promise<void> {
+  softYield.clearConversation(conversationId);
+  if (targetTabId != null) softYield.clearTab(targetTabId);
   void stopTrailReplay(key());
   team.snapshotAndFreeze(members);
   team.beginDrain();
@@ -3504,7 +3506,7 @@ stop: () => requestPanelControl("abort"),
 running: () => lastStatus !== "idle" || [...statusBySession.values()].some((state) => state !== "idle"),
 notice: emitNotice,
 worksOn: isControllerWorkingOnTab,
-pauseFromPage: (tabId: number) => { void handleTakeover(tabId); if (!exchange.wait) requestPanelControl("pause", tabId); },
+pauseFromPage: (tabId: number) => { softYield.clearTab(tabId); void handleTakeover(tabId); if (!exchange.wait) requestPanelControl("pause", tabId); },
 voiceInput:async(input:import('../../../shared/voice.js').VoiceInputContext)=>{const enriched=await attachPageContext({type:'user_message',text:'',context:input.context,attachments:input.attachments});
 
 return {context:enriched.context,attachments:enriched.attachments};}, ready: Promise.all([controlReady, historyReady]) };
