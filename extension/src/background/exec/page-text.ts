@@ -1,17 +1,38 @@
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
-import type { PageTextSource } from "../../../../shared/site-fetchers/index.js";
+import type { ToolContract } from "../../../../shared/protocol.js";
+import { sitePage, sitePreview, type SiteView } from "../../../../shared/site-views.js";
+import { probeXThread } from "./site-fetchers/probes.js";
+import { probeYouTube } from "./site-fetchers/youtube.js";
 import { assertNoPendingDialog } from "../page-events.js";
 import { resolveReadableTab } from "../state.js";
 import { readPdfTab } from "./pdf-text.js";
 import { trySiteFetchers } from "./site-fetchers/host.js";
 
-export async function pageText(params: { tabId?: number; max?: number }, sessionId: string = LEAD_SESSION_ID): Promise<{ text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }>; source?: PageTextSource }> {
+async function readView(tabId: number, url: string): Promise<SiteView | null> {
+  const kind = sitePage(url);
+  if (!kind) return null;
+  const target = { tabId };
+  if (kind === "video" || kind === "videos") {
+    const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeYouTube });
+    return result?.result?.url === url && result.result.kind === kind ? result.result : null;
+  }
+  const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeXThread });
+  const x = result?.result;
+  if (!x || x.url !== url) return null;
+  return { kind: "x", url, posts: x.tweets, ...(kind === "profile" && x.profile ? { profile: x.profile } : {}) };
+}
+
+export async function pageText(params: ToolContract["page_text"]["params"], sessionId: string = LEAD_SESSION_ID): Promise<ToolContract["page_text"]["data"]> {
   const tab = await resolveReadableTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
   assertNoPendingDialog(tab.id);
   const max = params.max ?? 12_000;
 
+  if (params.siteView === "read") {
+    const siteView = tab.url && await readView(tab.id, tab.url).catch(() => null);
+    return { text: "", totalChars: 0, tabId: tab.id, url: tab.url, ...(siteView ? { siteView } : {}) };
+  }
   const pdf = await readPdfTab(tab.id);
 
   if (pdf !== null) return { text: pdf.slice(0, max), totalChars: pdf.length, tabId: tab.id, url: tab.url, title: tab.title, source: "pdf" };
@@ -30,12 +51,18 @@ export async function pageText(params: { tabId?: number; max?: number }, session
     };
   }
 
-  const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, world: "ISOLATED", func: readMainText, args: [max] });
+  const kind = tab.url && sitePage(tab.url);
+  const withPreview = params.siteView === "preview" && tab.url && (kind === "video" || kind === "videos");
+  const [[result], view] = await Promise.all([
+    chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, world: "ISOLATED", func: readMainText, args: [max] }),
+    withPreview && tab.url ? readView(tab.id, tab.url).catch(() => null) : null,
+  ]);
   const value = result?.result;
 
   if (!value) throw new Error("读不到这个页面的正文");
 
-  return { ...value, tabId: tab.id, source: "dom" };
+  const supplemental = view && view.url === value.url ? sitePreview(view) : "";
+  return { ...value, tabId: tab.id, source: "dom", ...(supplemental ? { sitePreview: supplemental } : {}) };
 }
 
 function readMainText(max: number): { text: string; totalChars: number; url: string; title: string; links?: Array<{ text: string; href: string }> } {

@@ -246,6 +246,7 @@ function switchResultText(data: ToolContract["switch_tab"]["data"]): string {
 }
 
 const MODEL_TOOL_OF: Record<string, string> = {
+  page_text: "snapshot", // WHY: siteMethod reads the tab through the same read permission as a snapshot. Direct page_text stays internal.
   list_tabs: "tabs",
   get_active_tab: "tabs",
   open_tab: "tabs",
