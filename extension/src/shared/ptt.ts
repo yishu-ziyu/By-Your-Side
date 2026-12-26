@@ -25,6 +25,16 @@ export const PTT_WARM = "ptt_warm";
 
 export const PTT_TARGET = "inproc-ptt";
 
+export const POINT_DICTATION_TARGET = "inproc-point-dictation";
+
+export const POINT_DICTATION_LEVEL = "point_dictation_level";
+
+export interface PointDictationCommand { target: typeof POINT_DICTATION_TARGET; id: string; phase: "start" | "stop" | "cancel" }
+
+export interface PointDictationLevelMessage { type: typeof POINT_DICTATION_LEVEL; id: string; level: number }
+
+export type PointDictationReply = { ok: true; text?: string } | { ok: false; reason: "permission" | "unconfigured" | "empty" | "cancelled" | "failed"; message: string };
+
 export type PttReply = { ok: true; text?: string } | Extract<DictationResult, { ok: false }> | { ok: false; reason: "permission" | "device"; message?: string };
 
 export const isPttPageMessage = (raw: Partial<PttPageMessage> | null | undefined): raw is PttPageMessage =>

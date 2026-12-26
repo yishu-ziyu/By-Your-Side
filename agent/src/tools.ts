@@ -1474,6 +1474,9 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       }),
       execute: async (_id, params) => {
         const data = (await call("guide_step", { tabId: params.tabId, target: params.target, say: params.say, step: params.step }, undefined, undefined, TOOL_USER_CONFIRM_MS)) as ToolContract["guide_step"]["data"];
+        if (data.outcome === "handoff") {
+          return textResult(`Step ${params.step} handoff: the user clicked "你帮我做" and asked you to take over from this step instead of guiding. Stop calling guide_step, inspect the page if needed, and complete this step and the remaining steps directly (still respecting send, submit, delete, and payment confirmation rules).`, data);
+        }
         const now = data.after ? ` The target now reads: ${wrapPageContent(data.after)}` : "";
         const verb = data.changed === "input" ? "entered text" : data.changed === "select" ? "selected an option" : data.changed === "new_tab" ? "opened a new tab" : "clicked and the page changed";
 

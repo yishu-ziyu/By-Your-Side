@@ -1,6 +1,7 @@
 import { evaluateCursorPrivacy, hasSecretText } from "../../../shared/cursor-ask.js";
 import { PAGE_POINT_PORT, parsePointReply, pickedUrl, pointHistory, type PointAsk, type PointFromBackground, type PointTab, type PointToBackground, type PointTurn } from "../../../shared/page-point.js";
 import { DEFAULT_POINT_SHORTCUT, matchesPointShortcut, parsePointShortcut, POINT_SHORTCUT_KEY, type PointShortcut } from "../../../shared/point-mode.js";
+import { PTT_KEY, pttKeyOf } from "../shared/ptt.js";
 import { isEditableTarget } from "../shared/ask-selection.js";
 import { sanitizeAnswerHtml } from "../shared/answer-html.js";
 import { renderMarkdownHtml } from "../shared/markdown.js";
@@ -323,6 +324,11 @@ class PointSession {
   private busy = false;
   private stopped = false;
   private opening = false;
+  private guiding = false;
+  private dictateId = "";
+  private dictatePhase: "idle" | "listening" | "transcribing" = "idle";
+  private pttHeld = false;
+  private pttCode = pttKeyOf(undefined);
   private stage: Stage = "write";
   private warned = "";
   private requestId = "";
@@ -354,6 +360,8 @@ class PointSession {
     this.bubble = new PointBubble(this.root, {
       submit: () => this.submit(),
       stop: () => this.halt(),
+      dictate: () => this.toggleDictation(),
+      typed: () => this.place(),
       undo: () => this.undo(),
       openTab: tabId => this.post({ type: "switch_tab", tabId }),
       locate: () => this.locate(),
@@ -363,6 +371,7 @@ class PointSession {
       dropped: ids => this.setOrder(this.order.filter(id => !ids.includes(id))),
       resized: () => this.place(),
     });
+    void chrome.storage.local.get(PTT_KEY).then(got => { this.pttCode = pttKeyOf(got[PTT_KEY]); }, () => {});
     document.documentElement.append(this.host);
     this.back = chrome.runtime.connect({ name: PAGE_POINT_PORT });
     this.back.onMessage.addListener((message: PointFromBackground) => this.hear(message));
@@ -380,6 +389,7 @@ class PointSession {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.cancelDictation();
     this.halt();
     this.listening.abort();
     clearInterval(this.following);
@@ -507,7 +517,7 @@ class PointSession {
       return;
     }
 
-    if (!this.order.length && this.stage === "write") {
+    if (!this.order.length && this.stage === "write" && !this.bubble.read().written && this.dictatePhase === "idle") {
       this.bubble.setAway(false);
       this.bubble.trail(this.pointer ?? { x: innerWidth / 2 - 120, y: innerHeight / 3 });
 
@@ -647,26 +657,58 @@ class PointSession {
     return new PageEdits(this.order.map((id, index) => { const item = this.kept.get(id)!; return { number: index + 1, element: item.element, region: !!item.offset }; }));
   }
 
-  private submit(): void {
+  private toggleDictation(): void {
     if (this.stage === "work") return;
+    if (this.dictatePhase === "listening") {
+      this.dictatePhase = "transcribing";
+      this.bubble.setDictating("transcribing");
+      this.bubble.setHead(this.bubble.status("正在转文字…"));
+      this.place();
+      this.post({ type: "dictate", id: this.dictateId, phase: "stop" });
+      return;
+    }
+    if (this.dictatePhase === "transcribing") return;
+    if (this.stage === "done") this.restart();
+    this.dictateId = randomId();
+    this.dictatePhase = "listening";
+    this.bubble.setDictating("listening");
+    this.bubble.setHead(this.bubble.status("正在听…说完再点麦克风"));
+    this.bubble.show();
+    this.place();
+    this.post({ type: "dictate", id: this.dictateId, phase: "start" });
+  }
+
+  private cancelDictation(): void {
+    if (!this.dictateId) return;
+    const id = this.dictateId;
+    this.dictateId = "";
+    this.dictatePhase = "idle";
+    this.pttHeld = false;
+    this.bubble.setDictating("idle");
+    try { this.back.postMessage({ type: "dictate", id, phase: "cancel" } satisfies PointToBackground); } catch { }
+  }
+
+  private submit(): void {
+    if (this.stage === "work" || this.dictatePhase !== "idle") return;
     const { question, shown, written } = this.bubble.read();
 
     if (!written) return;
 
-    if (!this.order.length) { this.bubble.setHead(this.bubble.note("先点一下网页上的内容。", "", true)); this.place(); return; }
     const items = this.order.map(id => this.kept.get(id)!);
-    const verdict = evaluateCursorPrivacy({
-      url: location.href, scopedByUser: true,
-      hasPasswordInput: items.some(item => item.element.matches('input[type="password"]') || !!item.element.querySelector('input[type="password"]')),
-      visibleTextSample: items.map(item => item.pick.text).join("\n"),
-    });
+    if (items.length) {
+      const verdict = evaluateCursorPrivacy({
+        url: location.href, scopedByUser: true,
+        hasPasswordInput: items.some(item => item.element.matches('input[type="password"]') || !!item.element.querySelector('input[type="password"]')),
+        visibleTextSample: items.map(item => item.pick.text).join("\n"),
+      });
 
-    if (verdict.blocked && this.warned !== verdict.code) {
-      this.warned = verdict.code ?? "blocked";
-      this.bubble.setHead(this.bubble.note(`${verdict.reason}要发送，再按一次回车。`, "", true));
-      this.place();
+      if (verdict.blocked && this.warned !== verdict.code) {
+        this.warned = verdict.code ?? "blocked";
+        this.bubble.setHead(this.bubble.note(`${verdict.reason}要发送，再按一次回车。`, "", true));
+        this.place();
 
-      return;
+        return;
+      }
     }
 
     this.edits = this.freshEdits();
@@ -682,6 +724,7 @@ class PointSession {
     this.revealed = 0;
     this.requestId = randomId();
     this.opening = false;
+    this.guiding = false;
     this.stage = "work";
     this.tell({ type: "sent" });
     const panel = this.panel;
@@ -730,15 +773,47 @@ class PointSession {
 
     if (message.type === "tab_gone") { this.bubble.dropTab(message.tabId, message.closed === true); return; }
 
+    if (message.type === "dictated") {
+      if (message.id !== this.dictateId) return;
+      if (message.phase === "listening") {
+        this.bubble.setHead(this.bubble.status("正在听…说完再点麦克风或松开说话键"));
+        this.place();
+        return;
+      }
+      if (message.phase === "transcribing") {
+        this.dictatePhase = "transcribing";
+        this.bubble.setDictating("transcribing");
+        this.bubble.setHead(this.bubble.status("正在转文字…"));
+        this.place();
+        return;
+      }
+      if (message.phase === "level") return;
+      this.dictateId = "";
+      this.dictatePhase = "idle";
+      this.pttHeld = false;
+      this.bubble.setDictating("idle");
+      if (message.phase === "error") {
+        this.bubble.setHead(this.bubble.note(message.error ?? "听写失败，请重试。", "", true));
+        this.place();
+        return;
+      }
+      this.bubble.setHead();
+      if (message.text) this.bubble.insertText(message.text);
+      this.place();
+      return;
+    }
+
     if (message.requestId !== this.requestId || this.stage !== "work") return;
 
     if (message.type === "step") { this.bubble.setHead(this.bubble.status(message.text)); this.place(); return; }
 
     if (message.type === "result") {
       const wasOpening = this.opening;
+      const wasGuiding = this.guiding;
       this.opening = false;
+      this.guiding = false;
       if (message.error) this.fail(message.error);
-      else if (wasOpening) { this.stage = "done"; this.requestId = ""; this.stop(); }
+      else if (wasOpening || wasGuiding) { this.stage = "done"; this.requestId = ""; this.stop(); }
       else {
         this.remember(message.text);
         const out = this.syncOutput(null, "", message.text);
@@ -825,7 +900,8 @@ class PointSession {
     if (!edits || !ask) return;
     const blocks = parsePointReply(text, done);
     const opening = blocks[0]?.op === "open";
-    const only = blocks[0]?.op === "agent" || opening;
+    const guiding = blocks[0]?.op === "guide";
+    const only = blocks[0]?.op === "agent" || opening || guiding;
 
     if (!only) edits.apply(blocks);
     const parts: HTMLElement[] = [];
@@ -854,6 +930,17 @@ class PointSession {
       this.bubble.setHead(this.bubble.status("正在打开…"));
       this.paint();
       this.post({ type: "open", requestId: this.requestId, url, shown: this.shown, ask });
+
+      return;
+    }
+
+    if (guiding) {
+      this.guiding = true;
+      this.output = null;
+      this.edits = null;
+      this.bubble.setHead(this.bubble.status("正在页面上标出位置…"));
+      this.paint();
+      this.post({ type: "guide", requestId: this.requestId, shown: this.shown, ask });
 
       return;
     }
@@ -976,10 +1063,26 @@ class PointSession {
     for (const type of ["keydown", "keypress", "keyup"] as const) window.addEventListener(type, event => {
       const inside = event.composedPath().includes(this.host);
 
-      if (type === "keydown" && event.key === "Escape" && !event.isComposing && (inside || this.aiming || this.stage === "work")) {
+      if (event.isTrusted && event.code === this.pttCode && this.stage !== "work") {
+        if (type === "keydown" && !event.repeat && this.dictatePhase === "idle") {
+          swallow(event);
+          this.pttHeld = true;
+          this.toggleDictation();
+          return;
+        }
+        if (type === "keyup" && this.pttHeld) {
+          swallow(event);
+          this.pttHeld = false;
+          if (this.dictatePhase === "listening") this.toggleDictation();
+          return;
+        }
+      }
+
+      if (type === "keydown" && event.key === "Escape" && !event.isComposing && (inside || this.aiming || this.stage === "work" || this.dictatePhase !== "idle")) {
         swallow(event);
 
-        if (this.from) { this.from = null; this.paint(); }
+        if (this.dictatePhase !== "idle") { this.cancelDictation(); this.bubble.setHead(); this.place(); }
+        else if (this.from) { this.from = null; this.paint(); }
         else if (this.stage === "work") this.halt();
         else { this.tell({ type: "end" }); this.stop(); }
 

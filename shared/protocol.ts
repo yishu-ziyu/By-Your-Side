@@ -781,7 +781,7 @@ export interface ToolContract {
 export interface GuideWait { step: number; say: string; state: "waiting" | "no_change";  target?: string }
 
 export interface GuideStepResult {
-  outcome: "done";
+  outcome: "done" | "handoff";
   misses: number;
   noChangeClicks: number;
   changed?: "dom" | "url" | "document" | "input" | "select" | "new_tab";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePointReply, pickedUrl, pointReplyEnded, pointReplyStrays, pointReplyWhole, type PointBlock } from "./page-point.js";
+import { isPointAsk, parsePointReply, pickedUrl, pointReplyEnded, pointReplyStrays, pointReplyWhole, type PointBlock } from "./page-point.js";
 
 const random = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
 
@@ -44,6 +44,30 @@ test("open directive parses cleanly", () => {
   assert.deepEqual(plain(parsePointReply("@@open\nhttps://github.com/vitejs/vite\n@@end", true)), [
     { op: "open", slot: "", text: "https://github.com/vitejs/vite" },
   ]);
+});
+
+test("guide directive parses cleanly and empty picks are accepted for whole-page guidance", () => {
+  assert.deepEqual(plain(parsePointReply("@@guide\n@@end", true)), [{ op: "guide", slot: "", text: "" }]);
+  assert.equal(pointReplyWhole("@@guide"), true);
+  assert.equal(pointReplyWhole("@@guide\n@@end"), true);
+  assert.equal(isPointAsk({
+    question: "上个月的发票从哪导？",
+    title: "报销后台",
+    url: "https://portal.test/invoices",
+    picks: [],
+    slots: [],
+    images: [],
+    history: [],
+  }), true);
+  assert.equal(isPointAsk({
+    question: "   ",
+    title: "报销后台",
+    url: "https://portal.test/invoices",
+    picks: [],
+    slots: [],
+    images: [],
+    history: [],
+  }), false);
 });
 
 test("pickedUrl accepts exact picked links and text urls while rejecting fabricated, prefix-spoofed, or unsafe urls", () => {
