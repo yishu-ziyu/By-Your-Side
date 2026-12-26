@@ -6,7 +6,7 @@ Read pages, navigate websites, and carry out multi-step tasks from a side panel 
 
 `Chrome Extension (Manifest V3)` · `Local-First Runtime` · `Human-in-the-Loop`
 
-[Chrome Web Store](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng) · [Quick Start](#quick-start) · [Features](#features) · [See It in Action](#see-it-in-action) · [How It Works](#how-it-works) · [Safety & Control](#safety--control) · [Development](#development) · [简体中文](./README.zh-CN.md)
+[Chrome Web Store](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng) · [GitHub Releases](https://github.com/yishu-ziyu/By-Your-Side/releases/latest) · [Quick Start](#quick-start) · [Features](#features) · [See It in Action](#see-it-in-action) · [How It Works](#how-it-works) · [Safety & Control](#safety--control) · [Development](#development) · [简体中文](./README.zh-CN.md)
 
 ---
 
@@ -42,7 +42,7 @@ Choose between built-in Chrome dictation, StepFun, MiniMax China plan live Chine
 Connect straight from the extension's offscreen runtime to your own accounts and keys, with live provider model-list refresh so newly released models appear without waiting for an extension update:
 - **Account sign-in (OAuth / local CLI)**: OpenAI Codex (ChatGPT account), Kimi For Coding, Google Antigravity, GitHub Copilot, and xAI.
 - **API keys**: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenDesign, StepFun, OpenRouter, Moonshot AI, MiniMax, Qwen, Xiaomi Token Plan, Zhipu GLM, Groq, Cerebras, Together, Fireworks, Mistral, Hugging Face, Command Code, OpenCode Go, Inception, or any **custom OpenAI-compatible endpoint**.
-- **Role routing**: Assign separate **Main**, **Fast**, and **Backup** models with per-provider concurrency gating.
+- **Role routing with guardrails**: Assign separate **Main**, **Fast** (selection, translation, `Cmd+J` rewrites, verification, and memory—prioritizing genuinely fast models and warning on forced-thinking or single-concurrency clashes), and **Backup** (cross-provider failover) models with per-provider concurrency gating.
 
 ---
 
@@ -66,7 +66,11 @@ What happens in this turn:
 
 Install **[By Your Side on the Chrome Web Store](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng)** for desktop Chrome (`120+`), then pin the extension or press `Cmd+Shift+Y` (`Ctrl+Shift+Y` on Windows/Linux) and jump to [Connect a model provider](#connect-a-model-provider-required). Chrome updates the store release automatically after each store review.
 
-### Option B: Build and load from source (Development build)
+### Option B: Download a prebuilt release from GitHub (No build required)
+
+Download the latest `by-your-side-*-unpacked.zip` from **[GitHub Releases](https://github.com/yishu-ziyu/By-Your-Side/releases/latest)**, unzip it, open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.
+
+### Option C: Build and load from source (Development build)
 
 #### Prerequisites
 
@@ -101,23 +105,27 @@ This bundles the Service Worker, Side Panel, Offscreen Agent Runtime, Content Sc
 
 > **Interface language note**: Built-in UI chrome in `v0.3.0` uses Simplified Chinese labels, while prompts, page reading, translations, and answers work in English, Chinese, and other languages supported by your model.
 
-1. In the Side Panel header, open the menu (`...`) and select **Models & Voice (`模型与语音`)** (or right-click the extension icon and open **Options**).
-2. Pick a provider and either sign in via OAuth (for example, OpenAI Codex / ChatGPT, GitHub Copilot, Kimi, or xAI) or paste an API key / custom OpenAI-compatible base URL.
-3. Wait for the built-in connection probe (`OK` handshake) to pass. Optional: configure separate **Fast** and **Backup** models or voice credentials on the same page.
+1. In the Side Panel header, open the menu (`...`) and open **Settings → Models & Connections (`模型与连接`)** (or right-click the extension icon and open **Options**).
+2. Pick a provider and either sign in (OpenAI Codex / ChatGPT, Kimi For Coding, Google Antigravity, GitHub Copilot, or xAI) or paste an API key / custom OpenAI-compatible base URL.
+3. Wait for the connection check (`OK` handshake) to pass and set it as your **Main** model (Main alone unlocks every feature). Optional:
+   - **Fast model**: Handles selection glosses, translation, `Cmd+J` rewrites, answer verification, and memory—pick a genuinely low-latency model (and a separate provider if your main model is single-concurrency).
+   - **Backup model**: Takes over automatically on transient errors or rate limits—pick a different provider from Main.
+   - **Dictation & Voice**: Configure under **Voice (`语音`)** in the left settings sidebar.
 
-### Use a Google Antigravity account
+### Local connector (Google Antigravity / Claude Code & Codex delegation / macOS live dictation)
 
-1. Install the [Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) with ACP support and make `agy` available on your PATH.
-2. On macOS or Linux, run `node connector/bys-connector.mjs install` from this checkout. If you installed the connector before, run the command again to register the Antigravity host.
-3. In **Models & Voice → Antigravity**, click **用 Google 账号登录**, allow the connection to the local program, and complete Google sign-in if prompted. The CLI can reuse its existing Google sign-in. You can also sign in by running `agy` in a terminal first.
-4. Choose a model from your account, verify the connection, and select it as the main model. **刷新模型** reloads the list. **断开连接** removes it from the extension.
+[`connector/bys-connector.mjs`](./connector/bys-connector.mjs) enables three optional local integrations:
 
-The connector calls Google's [official ACP interface](https://antigravity.google/docs/cli/acp). The CLI manages Google credentials and may retain local session records. The extension stores the model catalog and sends the task context to the CLI. Browser actions continue through the extension's usual confirmation and execution flow.
+1. **Install the native host (macOS / Linux)**: Run `node connector/bys-connector.mjs install` from this checkout to register native messaging hosts for Chrome, Edge, Brave, and Ego Lite.
+2. **Use a Google Antigravity account**: Install the [Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) with ACP support (`agy` on `PATH`), then open **Settings → Models & Connections → Antigravity** and click **用 Google 账号登录**. Credentials stay in the CLI; browser execution and approval guards stay in the extension.
+3. **Delegate browser tasks from Claude Code or Codex**: Register the printed `by-your-side` MCP command and turn on **让 Claude Code、Codex 派任务** under **Settings → Labs (`实验功能`)**.
+4. **macOS live Chinese dictation preview (optional)**: Run `node connector/bys-connector.mjs install-dictation "<browser NativeMessagingHosts dir>"`, then select **MiniMax · 国内套餐** under **Settings → Voice (`语音`)**.
 
 ### Verify on a live page
 
-- Open any article or documentation tab, open the Side Panel, and ask *"Summarize the key claims and numbers on this page."*
-- Highlight a paragraph or table on the page and press `Cmd+J` (`Ctrl+J`) to test the margin annotation card, or press `Alt+T` to toggle inline page translation.
+- **Grounded reading & citations**: Open any article or one of the 7 on-demand sites (X, YouTube, Bilibili, GitHub, Xiaohongshu, Zhihu, flomo), ask *"Summarize the key claims and numbers on this page"*, and hover highlighted citations to verify them on the page.
+- **Point-and-ask & in-page guidance**: Press `Cmd+J` (`Ctrl+J`) on a page to type or dictate beside your cursor, ask *"How do I do this?"* for hand-drawn on-page circles with one-click handoff, or press `Alt+T` to toggle inline translation.
+- **Same-tab soft-yield**: Touch or edit a form field while the assistant is filling it to watch it yield the cursor immediately, let you steer from the edge capsule, and resume automatically once you finish.
 
 ---
 
@@ -208,7 +216,7 @@ Because By Your Side operates inside your signed-in browser, all visited web con
 - **Read vs. write gating (`shared/effect-policy.ts`, `shared/control.ts`)**: Declarative read tools (`snapshot`, `page_text`, `read_element`, `video_captions`, `screenshot`) are separated from write tools (`click`, `fill`, `navigate`, `upload_file`, `cdp`, and authenticated `fetch`). Every write operation checks turn identity and `TabOwnership` ownership before dispatch.
 - **Send and mutating-request confirmation (`extension/src/background/send-confirm.ts`, `shared/request-confirm.ts`)**: Clicking send, publish, submit, or delete buttons or issuing non-search `POST` requests pauses execution, highlights the target on the page, and waits for explicit approval in the Side Panel. Pressing `Escape` or declining blocks alternative retry paths (Enter key, script submission, other buttons) for the remainder of that turn.
 - **Hard stop before payment (`extension/src/background/pay-stop.ts`)**: The extension refuses to click payment or checkout buttons. It brings the tab forward, outlines the button on the page, and hands the final click to you.
-- **Immediate cancellation and tab takeover**: Pressing Stop or taking over a tab occupied by a paused task immediately invalidates the old turn's dispatch token so late model callbacks cannot fire stale browser actions. Cancellation and takeover invariants are checked with bounded verification and 10,000-trace simulation in Quint (`scripts/formal/`).
+- **Immediate cancellation, takeover, and same-tab soft-yield**: Pressing Stop or formally taking over a tab immediately invalidates the old turn's dispatch token so late model callbacks cannot fire stale browser actions; cancellation and takeover invariants are checked with bounded verification and 10,000-trace simulation in Quint (`scripts/formal/`). Separate from `ControlGate`, same-tab soft-yield (`shared/soft-yield.ts`) immediately yields the virtual cursor and pauses the next write action whenever you touch the active tab, resuming cleanly once you finish.
 - **Offline CSP sandboxes (`extension/manifest.json`, `sandbox-offline.ts`)**: Generated answer UIs, charts, and mini-apps run in MV3 sandbox pages with `connect-src 'none'`, `frame-src 'none'`, `worker-src 'none'`, `form-action 'none'`, and WebRTC disabled. Generated code cannot access Chrome extension APIs or make network calls; in-answer mini-tools only trigger page operations after a user click.
 - **Restricted browser surfaces (`shared/restricted-page.ts`)**: The agent cannot read or script `chrome://`, `chrome-extension://`, `devtools://`, `view-source:`, `about:` (other than `about:blank`), or Chrome Web Store pages.
 
@@ -240,8 +248,9 @@ See [`PRIVACY.md`](./PRIVACY.md) for the full user data and privacy policy (Chin
 | [`extension/src/inproc/`](./extension/src/inproc) | Offscreen Document host bridging `agent/` to browser storage (IndexedDB/OPFS), OAuth/API providers, and push-to-talk audio |
 | [`extension/src/sidepanel/`](./extension/src/sidepanel) | Side Panel UI, streaming answer cards, verifiable source highlights, fill-undo controls, and sandbox hosts |
 | [`extension/src/content/`](./extension/src/content) | In-page selection bar, margin annotation cards, inline translation, visual cursor/marks, and push-to-talk keys |
-| [`extension/src/settings/`](./extension/src/settings) | Provider connections, Main/Fast/Backup model picker, dictation, and reading-voice settings |
-| [`shared/`](./shared) | Host-agnostic protocol schemas, `ControlGate`, tool effect policy, request classification, and trace sanitization |
+| [`extension/src/settings/`](./extension/src/settings) | Provider connections, Main/Fast/Backup model role guardrails, plugins, dictation, and voice settings |
+| [`connector/`](./connector) | Native Messaging connector (Claude Code/Codex MCP delegation, Antigravity ACP host, macOS live Chinese dictation) |
+| [`shared/`](./shared) | Host-agnostic protocol schemas, `ControlGate`, `SoftYieldController`, tool effect policy, request classification, and trace sanitization |
 | [`scripts/checks/`](./scripts/checks) | Architecture boundary, complexity, zero-comment, UI style/motion token, copy, and contributor checks |
 | [`scripts/formal/`](./scripts/formal) | Quint formal state models (`page-control.qnt`, `send-confirm.qnt`) for cancellation, takeover, and confirmation invariants |
 | [`scripts/acceptance/`](./scripts/acceptance) | Real-extension end-to-end acceptance runner in isolated Chrome instances |
@@ -299,8 +308,8 @@ npm run reload:ext
 
 ### Current Limitations
 
-- **Desktop Chrome only**: Relies on Chrome Manifest V3 `sidePanel`, `offscreen`, and `debugger` APIs (`Chrome 120+`). Mobile browsers and non-Chromium browsers are not supported.
-- **Chinese-first UI labels in `v0.2.1`**: Built-in menus, confirmation prompts, and settings pages are currently written in Simplified Chinese, even though the agent can read and reply in English or other languages.
+- **Desktop Chromium browsers only**: Relies on Chrome Manifest V3 `sidePanel`, `offscreen`, and `debugger` APIs (desktop Chrome `120+` and compatible Chromium browsers). Mobile and non-Chromium browsers are not supported.
+- **Chinese-first UI labels in `v0.3.0`**: Built-in menus, confirmation prompts, and settings pages are currently written in Simplified Chinese, even though the agent can read and reply in English or other languages.
 - **Browser-protected pages**: Chrome blocks extensions from reading or acting on `chrome://` pages, other extensions, DevTools, and the Chrome Web Store; for those screens, you have to paste text or a screenshot manually.
 - **Complex canvas and custom editors**: Canvas-only apps (such as spreadsheets or WebGL boards) expose limited DOM semantics and rely on screenshot/coordinate fallbacks; rich-text editors do not support one-click form-fill undo.
 - **User-supplied model credentials**: No hosted free tier is bundled; you bring your own OAuth subscription or API key.
