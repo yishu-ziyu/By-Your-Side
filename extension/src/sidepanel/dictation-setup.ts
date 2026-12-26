@@ -22,7 +22,7 @@ const INFO: Record<SetupProvider, { desc: string; keyLabel: string; placeholder:
     testNote: "测试会发送一小段静音，不录制麦克风；可能消耗少量额度。",
   },
   "minimax-cn": {
-    desc: "支持中文，说完出字。录音发给 MiniMax。",
+    desc: "装有 Mac 听写组件时边说边出字，确认后由 MiniMax 转写。",
     keyLabel: "",
     placeholder: "",
     testNote: "测试只发一小段静音，不录音。测试和听写都计入套餐用量，额度用完后可能扣积分包。",

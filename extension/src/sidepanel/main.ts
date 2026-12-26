@@ -5715,7 +5715,7 @@ function sendWhenRead(conversation: string): void {
 
 function sendInput(quick?: string, quickPage?: PageContext): boolean {
   if (!hasConversation()) return false;
-  if (!quick && dictationUI?.busy()) {
+  if (!quick && dictationUI?.busy() && !dictationUI.acceptPreview()) {
     addMsg("msg notice", "请先结束说话输入，等文字出现后再发送。按 Esc 可以取消。");
     return false;
   }

@@ -3634,10 +3634,10 @@ details.run-steps.run-quieting .run-time { animation: none; }
 #dictation-text[data-empty]::before { content: "正在听…"; color: var(--text-tertiary); }
 .dictation-interim { color: var(--text-secondary); }
 .dictation-interim > span { animation: dictationResolve var(--d-layout) var(--e-sweep) both; }
-@keyframes dictationResolve { from { opacity: 0.18; filter: blur(3px); } }
+@keyframes dictationResolve { 0%, 24% { opacity: 0; filter: blur(3px); } 65% { opacity: 0.65; filter: blur(1px); } }
 #dictation-row { display: flex; position: relative; align-items: center; justify-content: flex-end; gap: 6px; height: 40px; animation: dictationRowIn var(--d-state) var(--e-enter) both; }
 @keyframes dictationRowIn { from { opacity: 0; transform: translateY(4px); } }
-#dictation-row .dictation-wave { position: absolute; pointer-events: none; bottom: -7px; left: -8px; width: calc(100% + 10px); height: 64px; color: var(--text-primary); }
+#dictation-row .dictation-wave { position: absolute; pointer-events: none; bottom: -7px; left: -8px; width: calc(100% + 10px); height: 76px; color: var(--text-primary); }
 #dictation-header .dictation-hint { grid-column: 1; font-size: var(--fs-micro); line-height: 22px; color: var(--text-tertiary); }
 #dictation-header .dictation-hint:empty, .dictation-hint:not(:empty) + #dictation-text[data-empty] { display: none; }
 #dictation-header .dictation-time { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 5px; padding-right: 6px; font: var(--fs-meta)/22px var(--mono); color: var(--text-tertiary); }
@@ -3648,6 +3648,9 @@ details.run-steps.run-quieting .run-time { animation: none; }
 #dictation-row .dictation-cancel:hover { background: var(--content-subtle); color: var(--text-primary); }
 #dictation-row .dictation-ok { background: var(--text-primary); color: var(--content-bg); }
 #dictate-btn { width: 32px; height: 32px; border-radius: 999px; flex-shrink: 0; display: inline-grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
+#dictate-btn.dictation-reviewing { position: relative; color: var(--text-secondary); }
+#dictate-btn.dictation-reviewing svg { visibility: hidden; }
+#dictate-btn.dictation-reviewing::after { content: "校对中"; position: absolute; font-size: var(--fs-micro); white-space: nowrap; }
 #dictate-btn:hover { background: var(--content-subtle); color: var(--text-primary); }
 #dictate-btn svg { width: 18px; height: 18px; stroke-width: 1.8; }
 @media (prefers-reduced-motion: reduce) {

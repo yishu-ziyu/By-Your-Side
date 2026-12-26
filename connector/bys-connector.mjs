@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createServer, createConnection } from "node:net";
 import { randomBytes } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const VERSION = "0.2.0";
 const HOST_NAME = "com.byyourside.connector";
+const DICTATION_HOST = "com.byyourside.dictation";
 const ANTIGRAVITY_HOST = "com.byyourside.antigravity";
 const EXTENSION_IDS = ["emmojfmjolcafmjicpdaeljfgmefacng", "fnbjglhppbkgmjeehablkfilmmefjolo"];
 const HOME_DIR = process.env.BYS_CONNECTOR_HOME || join(homedir(), ".by-your-side");
@@ -602,9 +603,29 @@ function install() {
   } }, null, 2));
 }
 
+function installDictation() {
+  if (platform() !== "darwin") throw new Error("本机听写预览需要 macOS 26 或更高版本。");
+  const source = join(dirname(SELF), "dictation.swift");
+  if (!existsSync(source)) throw new Error("请从项目的 connector 目录安装听写组件。");
+  const dir = hostManifestDirs().find(candidate => candidate === process.argv[3]);
+  if (!dir || !existsSync(dirname(dir))) throw new Error("请指定已安装浏览器的 NativeMessagingHosts 目录。");
+  mkdirSync(INSTALL_DIR, { recursive: true, mode: 0o700 });
+  const temp = mkdtempSync(join(INSTALL_DIR, "dictation-"));
+  const path = join(INSTALL_DIR, "dictation");
+  try {
+    const binary = join(temp, "dictation");
+    execFileSync("/usr/bin/xcrun", ["swiftc", "-O", source, "-o", binary], { stdio: "inherit" });
+    renameSync(binary, path);
+    mkdirSync(dir, { recursive: true });
+    const manifest = { name: DICTATION_HOST, description: "By Your Side 本机中文听写", path, type: "stdio", allowed_origins: EXTENSION_IDS.map(id => "chrome-extension://" + id + "/") };
+    writeFileSync(join(dir, DICTATION_HOST + ".json"), JSON.stringify(manifest, null, 2) + "\n");
+    console.log(JSON.stringify({ installed: true, path, browser: dir }));
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
 function uninstall() {
   for (const dir of hostManifestDirs()) {
-    for (const host of [HOST_NAME, ANTIGRAVITY_HOST]) rmSync(join(dir, host + ".json"), { force: true });
+    for (const host of [HOST_NAME, ANTIGRAVITY_HOST, DICTATION_HOST]) rmSync(join(dir, host + ".json"), { force: true });
   }
   rmSync(INSTALL_DIR, { recursive: true, force: true });
   console.log(JSON.stringify({ uninstalled: true }));
@@ -628,7 +649,8 @@ if (mode === "native-host" || mode.startsWith("chrome-extension://")) void runNa
 else if (mode === "antigravity-host") runAntigravityHost();
 else if (mode === "mcp") runMcp();
 else if (mode === "install") install();
+else if (mode === "install-dictation") installDictation();
 else if (mode === "uninstall") uninstall();
 else if (mode === "status") void status();
 else if (mode === "skill" || mode === "guide") console.log(GUIDE);
-else console.log(`by-your-side connector ${VERSION}\nUsage: bys-connector.mjs <install | uninstall | status | skill | mcp | native-host>`);
+else console.log(`by-your-side connector ${VERSION}\nUsage: bys-connector.mjs <install | install-dictation <NativeMessagingHosts directory> | uninstall | status | skill | mcp | native-host>`);

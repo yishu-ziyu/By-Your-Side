@@ -1,3 +1,4 @@
+import { localPreview, type LocalPreview } from "./dictation-local.js";
 import { dictationVisual } from "./dictation-visual.js";
 import { openRealtimeDictation, type RealtimeDictation } from "../shared/dictation-realtime.js";
 import { DICTATION_PROVIDERS, readDictationSettings, type DictationProvider } from "../shared/dictation-config.js";
@@ -41,7 +42,7 @@ export function mountDictation(opts: {
   app: HTMLElement;
   mountCard: (el: HTMLElement) => void;
   scrollToEnd: () => void;
-}): { busy: () => boolean; cancel: () => void } {
+}): { busy: () => boolean; acceptPreview: () => boolean; cancel: () => void } {
   const { composer, inputEl } = opts;
   const button = document.createElement("button");
   button.type = "button";
@@ -107,6 +108,9 @@ export function mountDictation(opts: {
   let stream: MediaStream | null = null;
   let audio: AudioContext | null = null;
   let analyser: AnalyserNode | null = null;
+  let local: LocalPreview | undefined;
+  let provisional: string | undefined;
+  let filling = false;
   let recording: DictationRecording | null = null;
   let realtime: RealtimeDictation | null = null;
   let releaseLock: (() => void) | null = null;
@@ -184,6 +188,48 @@ export function mountDictation(opts: {
     }).catch(reject);
   });
 
+  function showDraft(text: string, focus = true): void {
+    const atEnd = inputEl.selectionStart === inputEl.value.length;
+    const start = inputEl.selectionStart;
+    const end = inputEl.selectionEnd;
+    filling = true;
+    try {
+      inputEl.value = text;
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    } finally { filling = false; }
+    if (focus) inputEl.focus();
+    if (focus || atEnd) inputEl.setSelectionRange(text.length, text.length);
+    else inputEl.setSelectionRange(start, end);
+  }
+
+  function hasPreview(): boolean {
+    return phase === "transcribing" && provisional !== undefined && provisional !== before;
+  }
+
+  function acceptPreview(): boolean {
+    if (!hasPreview()) return false;
+    local?.close();
+    cloudRequest?.abort();
+    provisional = undefined;
+    return true;
+  }
+
+  const edited = () => { if (!filling) acceptPreview(); };
+  inputEl.addEventListener("input", edited);
+  inputEl.addEventListener("compositionstart", edited);
+
+  const previewText = (mine: number, text: string): void => {
+    if (mine !== session || opts.conversation() !== conversationAtStart) return;
+    if (phase === "recording") {
+      interim = text;
+      render();
+    } else if (phase === "transcribing" && provisional === inputEl.value && text.trim()) {
+      provisional = before + text.trim();
+      button.classList.add("dictation-reviewing");
+      showDraft(provisional, false);
+    }
+  };
+
   const startCloud = async (mine: number): Promise<void> => {
     const controller = new AbortController();
     cloudRequest = controller;
@@ -210,10 +256,20 @@ export function mountDictation(opts: {
         if (session !== mine || phase !== "recording") { connection.cancel(); return; }
         realtime = connection;
       }
-      const capture = await recordDictation(controller.signal, value => { if (session === mine) level = value; }, () => stop(true), engine === "stepfun-realtime" ? frame => realtime?.push(frame) : undefined);
+      const batchHint = `${DICTATION_PROVIDERS[engine].name} · 说完出字`;
+      let previewUnavailable = false;
+      if (engine === "minimax-cn") {
+        local = localPreview(text => previewText(mine, text), ready => {
+          if (mine !== session || phase !== "recording") return;
+          previewUnavailable = !ready;
+          if (recording) hint.textContent = ready ? "" : batchHint;
+        });
+      }
+      const sink = realtime ? { push: realtime.push, retain: false } : local ? { push: local.push, retain: true } : undefined;
+      const capture = await recordDictation(controller.signal, value => { if (session === mine) level = value; }, () => stop(true), sink);
       if (phase !== "recording" || session !== mine) { capture.cancel(); return; }
       recording = capture;
-      hint.textContent = engine === "stepfun-realtime" ? "实时转文字" : `${DICTATION_PROVIDERS[engine].name} · 说完出字`;
+      hint.textContent = engine === "stepfun-realtime" ? "实时转文字" : local && !previewUnavailable ? "" : batchHint;
     } catch (error) {
       if (controller.signal.aborted || session !== mine) return;
       stop(false);
@@ -301,6 +357,7 @@ export function mountDictation(opts: {
       conversationAtStart = opts.conversation();
       before = inputEl.value;
       carried = ""; finalText = ""; interim = ""; level = 0; emptyRestarts = 0;
+      provisional = undefined;
       lastSecond = -1;
       hint.textContent = engine === "chrome" ? "" : "正在打开麦克风…";
       startedAt = performance.now();
@@ -318,7 +375,11 @@ export function mountDictation(opts: {
 
   const stop = (keep: boolean): void => {
     if (phase === "idle") return;
-    if (!keep) { session += 1; cloudRequest?.abort(); realtime?.cancel(); }
+    if (!keep) {
+      session += 1; cloudRequest?.abort(); realtime?.cancel(); local?.close(); local = undefined;
+      if (phase === "transcribing" && provisional === inputEl.value && opts.conversation() === conversationAtStart) showDraft(before);
+      provisional = undefined;
+    }
     if (phase !== "recording") return;
     phase = "idle";
     const mine = session;
@@ -332,22 +393,18 @@ export function mountDictation(opts: {
     composer.classList.remove("dictating");
     header.hidden = true; row.hidden = true;
     button.removeAttribute("aria-pressed"); setMotionActive(button, false);
-    const settle = (text: string): void => {
-      inputEl.value = text;
-      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-      inputEl.focus(); inputEl.setSelectionRange(text.length, text.length);
-    };
     const sameConversation = opts.conversation() === conversation;
     if (engine === "chrome") {
       unlock();
-      if (sameConversation) settle(keep ? before + said : before);
+      if (sameConversation) showDraft(keep ? before + said : before);
       else if (keep && said) opts.notice(`换了会话，这次说的没放进输入框：「${said}」`);
       return;
     }
     if (!keep || !capture) {
       if (keep && !capture) opts.notice("麦克风还没准备好，这次没有录下声音，请重试。");
+      local?.close(); local = undefined;
       capture?.cancel(); cloudRequest?.abort(); realtime?.cancel(); realtime = null; unlock();
-      if (sameConversation) settle(before);
+      if (sameConversation) showDraft(before);
       return;
     }
     const wav = capture.stop();
@@ -355,8 +412,13 @@ export function mountDictation(opts: {
     realtime = null;
     const controller = cloudRequest!;
     const provider = engine;
-    if (sameConversation) settle(before);
     phase = "transcribing"; button.disabled = true;
+    if (local) {
+      local.finish();
+      if (sameConversation) provisional = before + said;
+    }
+    if (sameConversation) showDraft(provisional ?? before);
+    button.classList.toggle("dictation-reviewing", hasPreview());
     const placeholder = inputEl.placeholder;
     inputEl.placeholder = "正在转成文字…";
     const transcribed = provider === "stepfun-realtime" && streamSession
@@ -364,15 +426,22 @@ export function mountDictation(opts: {
       : provider !== "stepfun-realtime" ? transcribeDictation(provider, serviceKey, wav, controller.signal) : Promise.reject(new Error("听写连接没有准备好，请重试。"));
     void transcribed.then(text => {
       if (session !== mine || controller.signal.aborted) return;
-      if (!text) { opts.notice("没听清，再说一次。"); return; }
-      if (opts.conversation() === conversation) settle(inputEl.value + text);
+      if (!text) { opts.notice(hasPreview() ? "没能校对，已保留本机听写。" : "没听清，再说一次。"); return; }
+      if (hasPreview()) {
+        if (inputEl.value === provisional && opts.conversation() === conversation) showDraft(before + text, false);
+        return;
+      }
+      if (opts.conversation() === conversation) showDraft(inputEl.value + text);
       else opts.notice(`换会话前说的这句没放进输入框：「${text}」`);
     }).catch(error => {
       if (!controller.signal.aborted && session === mine) {
-        if (provider === "stepfun-realtime" && said && opts.conversation() === conversation) settle(inputEl.value + said);
-        opts.notice(plainError(error, "没能转成文字，检查网络后再试。"));
+        if (provider === "stepfun-realtime" && said && opts.conversation() === conversation) showDraft(inputEl.value + said);
+        opts.notice(hasPreview() ? "MiniMax 没能校对，已保留本机识别的文字。" : plainError(error, "没能转成文字，检查网络后再试。"));
       }
     }).finally(() => {
+      local?.close(); local = undefined;
+      provisional = undefined;
+      button.classList.remove("dictation-reviewing");
       phase = "idle"; button.disabled = false; unlock();
       if (inputEl.placeholder === "正在转成文字…") inputEl.placeholder = placeholder;
       if (cloudRequest === controller) cloudRequest = null;
@@ -407,5 +476,5 @@ export function mountDictation(opts: {
   }, true);
   addEventListener("pagehide", () => stop(false));
 
-  return { busy: () => phase !== "idle", cancel: () => stop(false) };
+  return { busy: () => phase !== "idle", acceptPreview, cancel: () => stop(false) };
 }
