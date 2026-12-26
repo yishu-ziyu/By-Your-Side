@@ -1,3 +1,7 @@
+import { collectionPage, type CollectionKind, type SiteCollection } from "../../../../shared/site-collections.js";
+import { probeBili } from "./site-fetchers/bilibili.js";
+import { probeNotes } from "./site-fetchers/rednote.js";
+import { probeRepository } from "./site-fetchers/github-view.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import type { ToolContract } from "../../../../shared/protocol.js";
 import { sitePage, sitePreview, type SiteView } from "../../../../shared/site-views.js";
@@ -12,6 +16,13 @@ async function readView(tabId: number, url: string): Promise<SiteView | null> {
   const kind = sitePage(url);
   if (!kind) return null;
   const target = { tabId };
+  const page = collectionPage(new URL(url));
+  if (page) {
+    const func: (p: CollectionKind) => SiteCollection | null = page.startsWith("bili") ? probeBili
+      : page.startsWith("note") ? probeNotes : probeRepository;
+    const [response] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func, args: [page] });
+    return response?.result?.url === url && response.result.page === page ? response.result : null;
+  }
   if (kind === "video" || kind === "videos") {
     const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeYouTube });
     return result?.result?.url === url && result.result.kind === kind ? result.result : null;
@@ -37,10 +48,15 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
 
   if (pdf !== null) return { text: pdf.slice(0, max), totalChars: pdf.length, tabId: tab.id, url: tab.url, title: tab.title, source: "pdf" };
 
+  const kind = tab.url && sitePage(tab.url);
+  const withPreview = params.siteView === "preview" && tab.url && (kind === "video" || kind === "videos" || collectionPage(new URL(tab.url)));
+  const pending = withPreview && tab.url ? readView(tab.id, tab.url).catch(() => null) : null;
   const fetched = await trySiteFetchers(tab, max);
 
   if (fetched) {
+    const details = await pending;
     return {
+      ...(details && details.url === fetched.url ? { sitePreview: sitePreview(details) } : {}),
       text: fetched.text,
       totalChars: fetched.totalChars,
       tabId: tab.id,
@@ -51,11 +67,9 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
     };
   }
 
-  const kind = tab.url && sitePage(tab.url);
-  const withPreview = params.siteView === "preview" && tab.url && (kind === "video" || kind === "videos");
   const [[result], view] = await Promise.all([
     chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, world: "ISOLATED", func: readMainText, args: [max] }),
-    withPreview && tab.url ? readView(tab.id, tab.url).catch(() => null) : null,
+    pending,
   ]);
   const value = result?.result;
 

@@ -13,6 +13,14 @@ interface MethodRuntime {
 
 function projectView(method: string, view: SiteView, seenIds: string[]): Fields {
   const missing = { status: "unavailable", reason: "No matching items on this page yet. Check the page before drawing a conclusion." };
+  if (view.kind === "collection") {
+    if (method.endsWith(".comments") || method === "bilibili.discussion") { // WHY: hardcode-ok Bilibili exposes a separate timed discussion panel.
+      if (!view.comments?.length && !view.danmaku?.length) return missing;
+      return { status: "partial", comments: view.comments, danmaku: view.danmaku, scope: "Loaded excerpts only. No assumption of completeness." };
+    }
+    const items = view.items.filter(v => !seenIds.includes(v.id));
+    return { status: "partial", heading: view.heading, facts: view.facts, items, excerpt: view.excerpt, scope: view.scope };
+  }
   if (view.kind === "video") {
     const { comments, ...video } = view;
     if (method === "youtube.comments") return comments.length ? { status: "partial", videoId: video.videoId, comments, scope: "Loaded comments only, up to 15, excerpted." } : missing; // WHY: hardcode-ok Keep comment text out of the metadata-only command.
@@ -209,5 +217,10 @@ async function readViewMethod(
   await unchanged();
   const view = data?.siteView as SiteView | undefined;
   if (!view || view.url !== sourceUrl) return { ...base, status: "unavailable", reason: "The requested page is not rendered or its identity could not be verified." };
-  return { ...base, ...projectView(id, view, seen) };
+  const result = { ...base, ...projectView(id, view, seen) };
+  if (view.kind === "collection" && view.page.startsWith("note")) {
+    const url = new URL(sourceUrl);
+    result.sourceUrl = url.origin + url.pathname;
+  }
+  return result;
 }
