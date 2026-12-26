@@ -1,6 +1,5 @@
 import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
-import { positionPath } from "../shared/css-path.js";
 
 (function () {
   const ns = (window.__sideagent ??= {});
@@ -50,6 +49,8 @@ import { positionPath } from "../shared/css-path.js";
     "treeitem",
   ]);
 
+  const CLIP_OVERFLOW = new Set(["auto", "scroll", "hidden", "clip"]);
+  const VISIBILITY_OPTS = { checkOpacity: true, checkVisibilityCSS: true } as const;
   const prevRefs = new WeakMap<Element, number>();
 
   function pad(depth: number): string {
@@ -64,6 +65,9 @@ import { positionPath } from "../shared/css-path.js";
 
   ns.snapshot = function snapshot(scope?: string): string {
     const viewportOnly = scope === "viewport";
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const fullViewport = { left: 0, top: 0, right: vw, bottom: vh };
     const refs = new Map<number, Element>();
     ns.refs = refs;
     const usedRefs = new Set<number>();
@@ -78,6 +82,22 @@ import { positionPath } from "../shared/css-path.js";
       collectedChars += line.length + 1;
     };
     const described = new Set<Element>();
+    const styleCache = new Map<Element, CSSStyleDeclaration>();
+    const clipCache = new Map<Element, { left: number; top: number; right: number; bottom: number }>();
+    const ancestorEls: Element[] = [];
+    const ancestorNth: number[] = [];
+    const ancestorPrefix: Array<string | undefined> = [];
+
+    function getStyle(el: Element): CSSStyleDeclaration {
+      let st = styleCache.get(el);
+
+      if (st === undefined) {
+        st = getComputedStyle(el);
+        styleCache.set(el, st);
+      }
+
+      return st;
+    }
 
     function assignRef(el: Element): number {
       let n = prevRefs.get(el);
@@ -99,16 +119,9 @@ import { positionPath } from "../shared/css-path.js";
 
     // WHY: display:contents 自己没有版面，checkVisibility() 恒为 false、尺寸恒为 0，但子元素照常显示；不能因此剪掉整棵子树。
     function hasNoOwnBox(el: Element): boolean {
-      const st = getComputedStyle(el);
+      const st = getStyle(el);
 
       return st.display === "contents" && st.visibility !== "hidden" && st.visibility !== "collapse";
-    }
-
-    function isVisible(el: Element): boolean {
-      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
-      const r = el.getBoundingClientRect();
-
-      return r.width > 0 && r.height > 0;
     }
 
     function parentAcrossShadow(el: Element): Element | null {
@@ -118,36 +131,78 @@ import { positionPath } from "../shared/css-path.js";
       return root instanceof ShadowRoot ? root.host : null;
     }
 
-    function inViewport(el: Element, r: DOMRect = el.getBoundingClientRect()): boolean {
-      let left = Math.max(r.left, 0);
-      let top = Math.max(r.top, 0);
-      let right = Math.min(r.right, window.innerWidth);
-      let bottom = Math.min(r.bottom, window.innerHeight);
+    function ancestorClip(cur: Element | null): { left: number; top: number; right: number; bottom: number } {
+      if (!cur || cur === document.body || cur === document.documentElement) return fullViewport;
+      const cached = clipCache.get(cur);
 
-      if (right <= left || bottom <= top) return false;
-      if (getComputedStyle(el).position === "fixed") return true;
-      let cur = parentAcrossShadow(el);
+      if (cached !== undefined) return cached;
+      const st = getStyle(cur);
 
-      while (cur && cur !== document.body && cur !== document.documentElement) {
-        const st = getComputedStyle(cur);
+      if (st.display === "contents") {
+        const res = ancestorClip(parentAcrossShadow(cur));
+        clipCache.set(cur, res);
 
-        if (st.display === "contents") { cur = parentAcrossShadow(cur); continue; }
-        const clipX = /^(auto|scroll|hidden|clip)$/.test(st.overflowX);
-        const clipY = /^(auto|scroll|hidden|clip)$/.test(st.overflowY);
-
-        if (clipX || clipY) {
-          const ar = cur.getBoundingClientRect();
-
-          if (clipX) { left = Math.max(left, ar.left); right = Math.min(right, ar.right); }
-          if (clipY) { top = Math.max(top, ar.top); bottom = Math.min(bottom, ar.bottom); }
-          if (right <= left || bottom <= top) return false;
-        }
-
-        if (st.position === "fixed") break;
-        cur = parentAcrossShadow(cur);
+        return res;
       }
 
-      return true;
+      const base = st.position === "fixed" ? fullViewport : ancestorClip(parentAcrossShadow(cur));
+      const clipX = CLIP_OVERFLOW.has(st.overflowX);
+      const clipY = CLIP_OVERFLOW.has(st.overflowY);
+      let res = base;
+
+      if (clipX || clipY) {
+        const ar = cur.getBoundingClientRect();
+        res = {
+          left: clipX ? Math.max(base.left, ar.left) : base.left,
+          top: clipY ? Math.max(base.top, ar.top) : base.top,
+          right: clipX ? Math.min(base.right, ar.right) : base.right,
+          bottom: clipY ? Math.min(base.bottom, ar.bottom) : base.bottom,
+        };
+      }
+
+      clipCache.set(cur, res);
+
+      return res;
+    }
+
+    function inViewportWithRect(el: Element, r: DOMRect): boolean {
+      if (r.right <= r.left || r.bottom <= r.top || r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) return false;
+      const clip = ancestorClip(parentAcrossShadow(el));
+
+      // WHY: checking the memoized ancestor clip first skips getComputedStyle(el) on visible leaf nodes, only querying position:fixed when an ancestor clips the rect out.
+      if (Math.min(r.right, clip.right) > Math.max(r.left, clip.left) && Math.min(r.bottom, clip.bottom) > Math.max(r.top, clip.top)) return true;
+
+      return getStyle(el).position === "fixed";
+    }
+
+    function prefixAt(idx: number): string {
+      const cached = ancestorPrefix[idx];
+
+      if (cached !== undefined) return cached;
+      const el = ancestorEls[idx]!;
+      const tag = el.tagName.toLowerCase();
+      let path: string;
+
+      if (tag === "html" || tag === "body") {
+        path = tag;
+      } else if (el.id) {
+        path = `#${CSS.escape(el.id)}`;
+      } else if (!el.parentElement || idx === 0) {
+        path = tag;
+      } else {
+        const parentPath = prefixAt(idx - 1);
+        path = parentPath.length > MAX_LOC ? parentPath : `${parentPath} > ${tag}:nth-of-type(${ancestorNth[idx]})`;
+      }
+
+      ancestorPrefix[idx] = path;
+
+      return path;
+    }
+
+    function ownPathAt(idx: number): string {
+      const el = ancestorEls[idx]!;
+
+      return el.id ? `#${CSS.escape(el.id)}` : prefixAt(idx);
     }
 
     function fullPart(el: Element, shown: string): string {
@@ -160,18 +215,17 @@ import { positionPath } from "../shared/css-path.js";
       return clean(el.textContent ?? "", MAX_LABEL) || clean(el.getAttribute("aria-label") ?? el.getAttribute("title") ?? "", MAX_LABEL);
     }
 
-    function emitLine(el: Element, text: string): string {
+    function emitLine(el: Element, text: string, stackIdx: number): string {
       const n = assignRef(el);
       described.add(el);
 
-      const loc = positionPath(el);
+      const loc = ownPathAt(stackIdx);
 
       // WHY: 外层很深的网页一条路径就近千字，会吃光整份快照的篇幅，把后面的输入框和按钮截掉；用编号就能操作，过长的路径不写。
       return loc.length > MAX_LOC ? `[ref=${n}] ${text}` : `[ref=${n}] ${text} loc=css:${loc}`;
     }
 
-    function describe(el: Element): string | null {
-      const tag = el.tagName.toLowerCase();
+    function describe(el: Element, tag: string, stackIdx: number): string | null {
       const he = el as HTMLElement;
       const explicitRole = el.getAttribute("role")?.toLowerCase() ?? null;
 
@@ -205,14 +259,14 @@ import { positionPath } from "../shared/css-path.js";
           if (problem) d += ` invalid=${problem}`;
         }
 
-        return emitLine(el, `${d}]`);
+        return emitLine(el, `${d}]`, stackIdx);
       }
 
       if (tag === "textarea") {
         const ph = clean(el.getAttribute("placeholder") ?? "", MAX_LABEL);
         const name = clean(el.getAttribute("aria-label") ?? (el as HTMLTextAreaElement).labels?.[0]?.textContent ?? el.getAttribute("name") ?? "", MAX_LABEL);
 
-        return emitLine(el, `textarea${name ? ` "${name}"` : ""}${ph ? ` placeholder="${ph}"` : ""}`);
+        return emitLine(el, `textarea${name ? ` "${name}"` : ""}${ph ? ` placeholder="${ph}"` : ""}`, stackIdx);
       }
 
       let kind: string | null = null;
@@ -250,7 +304,7 @@ import { positionPath } from "../shared/css-path.js";
         return null;
       }
 
-      return emitLine(el, label ? `${kind} "${label}"${draftIn(el, label)}${fullPart(el, el.textContent ?? "")}` : kind);
+      return emitLine(el, label ? `${kind} "${label}"${draftIn(el, label)}${fullPart(el, el.textContent ?? "")}` : kind, stackIdx);
     }
 
     function draftIn(el: Element, label: string): string {
@@ -260,15 +314,7 @@ import { positionPath } from "../shared/css-path.js";
       return written && written !== label ? ` value="${written}"` : "";
     }
 
-    function textInViewport(node: Text, parent: Element): boolean {
-      if (!hasNoOwnBox(parent)) return inViewport(parent);
-      const range = document.createRange();
-      range.selectNodeContents(node);
-
-      return inViewport(parent, range.getBoundingClientRect());
-    }
-
-    function processText(node: Text, depth: number): void {
+    function processText(node: Text, depth: number, parentBoxless: boolean, parentInVp: boolean): void {
       const parent = node.parentElement;
 
       if (!parent) return;
@@ -278,36 +324,68 @@ import { positionPath } from "../shared/css-path.js";
 
       if (!s) return;
 
-      if (viewportOnly && !textInViewport(node, parent)) return;
+      if (viewportOnly) {
+        if (!parentBoxless) {
+          if (!parentInVp) return;
+        } else {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          if (!inViewportWithRect(parent, range.getBoundingClientRect())) return;
+        }
+      }
+
       const line = s.length > MAX_TEXT_LINE ? `${s.slice(0, MAX_TEXT_LINE - 3)}...` : s;
       pushLine(`${pad(depth)}text: ${line}${fullPart(parent, s)}`);
     }
 
-    function walkChildren(root: Document | Element | ShadowRoot, depth: number): void {
-      for (const child of Array.from(root.childNodes)) {
+    function walkChildren(root: Document | Element | ShadowRoot, depth: number, parentBoxless: boolean, parentInVp: boolean): void {
+      const kids = root.childNodes;
+      let tagCounts: Record<string, number> | null = null;
+
+      for (let i = 0; i < kids.length; i += 1) {
         if (collectedChars > MAX_OUTPUT) stoppedEarly = true;
         if (stoppedEarly || hitWalkLimit) return;
-        if (child.nodeType === 1) walkElement(child as Element, depth);
-        else if (child.nodeType === 3) processText(child as Text, depth);
+        const child = kids[i]!;
+
+        if (child.nodeType === 1) {
+          const el = child as Element;
+          const t = el.tagName;
+          tagCounts ??= Object.create(null) as Record<string, number>;
+          const nth = (tagCounts[t] ?? 0) + 1;
+          tagCounts[t] = nth;
+          walkElement(el, depth, nth);
+        } else if (child.nodeType === 3) {
+          processText(child as Text, depth, parentBoxless, parentInVp);
+        }
       }
     }
 
-    function walkElement(el: Element, depth: number): void {
+    function walkElement(el: Element, depth: number, nth: number): void {
       if (collectedChars > MAX_OUTPUT) return;
       if (++visitedElements > MAX_WALK_ELEMENTS) { hitWalkLimit = true; return; }
       const tag = el.tagName.toLowerCase();
 
       if (SKIP_TAGS.has(tag)) return;
 
-      const boxless = hasNoOwnBox(el);
+      let boxless = false;
+      let rect: DOMRect | null = null;
 
-      if (!boxless && !isVisible(el)) return;
+      // WHY: checkVisibility() is always false for display:contents (no layout box), so checking it first avoids calling getComputedStyle on every visible element.
+      if (!el.checkVisibility(VISIBILITY_OPTS)) {
+        if (!hasNoOwnBox(el)) return;
+        boxless = true;
+      } else {
+        rect = el.getBoundingClientRect();
+        if (!(rect.width > 0 && rect.height > 0)) return;
+      }
+
+      const inVp = !viewportOnly ? true : (!boxless && rect !== null ? inViewportWithRect(el, rect) : false);
 
       if (tag === "iframe") {
         const src = clean(el.getAttribute("src") ?? "about:blank", 120);
 
         if (viewportOnly) {
-          if (!inViewport(el)) return;
+          if (!inVp) return;
           pushLine(`${pad(depth)}[iframe src=${src} not-expanded]`);
 
           return;
@@ -316,22 +394,31 @@ import { positionPath } from "../shared/css-path.js";
         pushLine(`${pad(depth)}[iframe src=${src}]`);
         const doc = (el as HTMLIFrameElement).contentDocument;
 
-        if (doc?.documentElement) walkChildren(doc, depth + 1);
+        if (doc?.documentElement) walkChildren(doc, depth + 1, false, true);
 
         return;
       }
 
-      if (!boxless && (!viewportOnly || inViewport(el))) {
-        const d = describe(el);
+      const stackIdx = ancestorEls.length;
+      ancestorEls.push(el);
+      ancestorNth.push(nth);
+      ancestorPrefix.push(undefined);
+
+      if (!boxless && inVp) {
+        const d = describe(el, tag, stackIdx);
 
         if (d) pushLine(pad(depth) + d);
       }
 
-      if (el.shadowRoot) walkChildren(el.shadowRoot, depth + 1);
-      walkChildren(el, depth);
+      if (el.shadowRoot) walkChildren(el.shadowRoot, depth + 1, boxless, inVp);
+      walkChildren(el, depth, boxless, inVp);
+
+      ancestorEls.pop();
+      ancestorNth.pop();
+      ancestorPrefix.pop();
     }
 
-    if (document.documentElement) walkElement(document.documentElement, 0);
+    if (document.documentElement) walkElement(document.documentElement, 0, 1);
 
     const REST_MISSING = "\n... [truncated: the rest of the page is not listed here]";
     let out = "";

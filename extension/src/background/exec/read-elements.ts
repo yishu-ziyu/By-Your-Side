@@ -32,6 +32,7 @@ function readElementsInPage(selector: string, limit: number, sensitiveName: stri
 
     const total = matches.length;
     const truncated = total > limit;
+    const count = Math.min(total, limit);
     const uniqueIds = new Map<string, boolean>();
     const isUniqueId = (id: string): boolean => {
       const cached = uniqueIds.get(id);
@@ -41,6 +42,85 @@ function readElementsInPage(selector: string, limit: number, sensitiveName: stri
       uniqueIds.set(id, ok);
 
       return ok;
+    };
+
+    const uniqueBody = document.body ? document.querySelectorAll("body").length === 1 : false;
+    const childIndexCache = new WeakMap<Element, number>();
+    const indexedParents = new WeakSet<Element>();
+    const ancestorPathCache = new WeakMap<Element, string>();
+    const scopeRoles = new Set(["form", "dialog", "region", "group", "row", "article", "section", "fieldset"]);
+    const scopeLabelCache = new WeakMap<Element, string | null>();
+
+    const nthIndex = (node: Element): number => {
+      const parent = node.parentElement;
+
+      if (!parent) return 1;
+      if (!indexedParents.has(parent)) {
+        indexedParents.add(parent);
+        const kids = parent.children;
+
+        for (let i = 0; i < kids.length; i += 1) childIndexCache.set(kids[i]!, i + 1);
+      }
+
+      return childIndexCache.get(node) ?? 1;
+    };
+
+    // WHY: an :nth-child chain anchored at a unique #id, unique body, or documentElement is unique by construction, avoiding O(limit * depth) document.querySelectorAll scans.
+    const uniquePathFor = (el: Element): string => {
+      const cached = ancestorPathCache.get(el);
+
+      if (cached !== undefined) return cached;
+      const id = el.getAttribute("id");
+
+      if (id && isUniqueId(id)) {
+        const path = `#${CSS.escape(id)}`;
+        ancestorPathCache.set(el, path);
+
+        return path;
+      }
+
+      if (el === document.body && uniqueBody) {
+        ancestorPathCache.set(el, "body");
+
+        return "body";
+      }
+
+      if (el === document.documentElement) {
+        const rootTag = CSS.escape(el.tagName.toLowerCase());
+        ancestorPathCache.set(el, rootTag);
+
+        return rootTag;
+      }
+
+      const parent = el.parentElement;
+      const tag = CSS.escape(el.tagName.toLowerCase());
+      const seg = parent ? `${tag}:nth-child(${nthIndex(el)})` : tag;
+      const path = parent ? `${uniquePathFor(parent)} > ${seg}` : seg;
+      ancestorPathCache.set(el, path);
+
+      return path;
+    };
+
+    const readScopeLabel = (scope: Element): string | null => {
+      const cached = scopeLabelCache.get(scope);
+
+      if (cached !== undefined) return cached;
+      const role = scope.getAttribute?.("role") || scope.tagName?.toLowerCase();
+
+      if (!scopeRoles.has(role)) {
+        scopeLabelCache.set(scope, null);
+
+        return null;
+      }
+
+      const labelledBy = scope.getAttribute?.("aria-labelledby");
+      const name = scope.getAttribute?.("aria-label")
+        || (labelledBy ? labelledBy.split(/\s+/).map(id => document.getElementById(id)?.textContent ?? "").join(" ") : "")
+        || scope.querySelector?.(":scope > legend, :scope > h1, :scope > h2, :scope > h3")?.textContent;
+      const label = name?.trim() ? `${role}: ${name.trim().slice(0, 180)}` : null;
+      scopeLabelCache.set(scope, label);
+
+      return label;
     };
 
     const readIframeSummary = (element: Element): { src?: string; frameTitle?: string; crossOrigin: boolean } => {
@@ -89,7 +169,7 @@ function readElementsInPage(selector: string, limit: number, sensitiveName: stri
       return out;
     };
 
-    const elements: ElementSummary[] = Array.from(matches).slice(0, limit).map((element, index) => {
+    const summarizeElement = (element: Element, index: number): ElementSummary => {
       const tagName = String(element.tagName || "").toLowerCase();
       const text = window.__sideagent!.dom!.readField.call(element, null, 0, sensitiveName)?.sensitive ? "" : String(element.textContent ?? "").trim().slice(0, 200);
       const style = getComputedStyle(element);
@@ -99,44 +179,20 @@ function readElementsInPage(selector: string, limit: number, sensitiveName: stri
       const scopeLabels: string[] = [];
       let scope = element.parentElement;
 
-      for (let depth = 0; scope && depth < 8 && scopeLabels.length < 4; depth++, scope = scope.parentElement) {
-        const role = scope.getAttribute?.("role") || scope.tagName?.toLowerCase();
+      for (let depth = 0; scope && depth < 8 && scopeLabels.length < 4; depth += 1, scope = scope.parentElement) {
+        const label = readScopeLabel(scope);
 
-        if (!["form", "dialog", "region", "group", "row", "article", "section", "fieldset"].includes(role)) continue;
-        const labelledBy = scope.getAttribute?.("aria-labelledby");
-
-        const name = scope.getAttribute?.("aria-label")
-          || (labelledBy ? labelledBy.split(/\s+/).map(id => document.getElementById(id)?.textContent ?? "").join(" ") : "")
-          || scope.querySelector?.(":scope > legend, :scope > h1, :scope > h2, :scope > h3")?.textContent;
-
-        if (name?.trim()) scopeLabels.push(`${role}: ${name.trim().slice(0, 180)}`);
+        if (label) scopeLabels.push(label);
       }
 
       let target: string | undefined;
 
-      try {
-        const parts: string[] = [];
-        const unique = (path: string) => {
-          const hit = document.querySelectorAll(path);
-
-          return hit.length === 1 && hit[0] === element;
-        };
-
-        for (let node: Element | null = element; node && node !== document.documentElement && !target; node = node.parentElement) {
-          const id = node.getAttribute("id");
-
-          if (id && isUniqueId(id)) parts.unshift(`#${CSS.escape(id)}`);
-          else {
-            const parent = node.parentElement;
-            parts.unshift(parent ? `${node.tagName.toLowerCase()}:nth-child(${Array.prototype.indexOf.call(parent.children, node) + 1})` : node.tagName.toLowerCase());
-          }
-
-          const path = parts.join(" > ");
-
-          if (unique(path)) target = `loc=css:${path}`;
+      if (element !== document.documentElement) {
+        try {
+          target = `loc=css:${uniquePathFor(element)}`;
+        } catch {
+          target = undefined;
         }
-      } catch {
-        target = undefined;
       }
 
       const summary: ElementSummary = {
@@ -156,7 +212,13 @@ function readElementsInPage(selector: string, limit: number, sensitiveName: stri
       }
 
       return summary;
-    });
+    };
+
+    const elements: ElementSummary[] = new Array<ElementSummary>(count);
+
+    for (let index = 0; index < count; index += 1) {
+      elements[index] = summarizeElement(matches[index]!, index);
+    }
 
     return { ok: true, data: { total, truncated, elements } };
   } catch (error) {

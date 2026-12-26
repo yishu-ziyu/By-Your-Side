@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SoftYieldController } from "../../../shared/soft-yield.js";
+import { TabActivityEngine, digestFieldValue, type PageActivityInput } from "../../../shared/tab-activity.js";
+import { TAB_USER_ACTIVITY, WRITE_SLOT_ATTR, WRITE_TRACK_ATTR } from "../shared/user-activity.js";
+import { installUserActivity } from "./user-activity.js";
+
+class MockElement {
+  readonly tagName: string;
+  readonly attributes = new Map<string, string>();
+  parentElement: MockElement | null = null;
+  value = "";
+  isConnected = true;
+  type = "text";
+  innerTextReads = 0;
+  private rawInnerText = "";
+  ownerDocument: unknown = null;
+
+  constructor(tag: string, attrs: Record<string, string> = {}) {
+    this.tagName = tag.toUpperCase();
+    for (const [k, v] of Object.entries(attrs)) this.attributes.set(k, v);
+  }
+
+  get id() { return this.attributes.get("id") ?? ""; }
+  get isContentEditable(): boolean { return this.attributes.get("contenteditable") === "true" || Boolean(this.parentElement?.isContentEditable); }
+  get innerText() { this.innerTextReads += 1; return this.rawInnerText; }
+  set innerText(v: string) { this.rawInnerText = v; }
+  get textContent() { return this.rawInnerText; }
+  set textContent(v: string) { this.rawInnerText = v; }
+
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  hasAttribute(name: string) { return this.attributes.has(name); }
+
+  matches(selector: string): boolean {
+    return selector.split(",").some((raw) => {
+      const part = raw.trim().toLowerCase();
+      if (part === this.tagName.toLowerCase()) return true;
+      const attrMatch = /^\[([\w-]+)\]$/.exec(part);
+      return attrMatch ? this.hasAttribute(attrMatch[1]!) : false;
+    });
+  }
+
+  closest(selector: string): MockElement | null {
+    for (let cur: MockElement | null = this; cur; cur = cur.parentElement) {
+      if (cur.matches(selector)) return cur;
+    }
+    return null;
+  }
+}
+
+function setupEnv(trackedNodes: MockElement[] = []) {
+  const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const emitted: PageActivityInput[] = [];
+  let runtimeId: string | undefined = "ext-sim-id";
+
+  const add = (map: Map<string, Set<(ev: unknown) => void>>) => (type: string, fn: (ev: unknown) => void, opts?: { signal?: AbortSignal }) => {
+    const set = map.get(type) ?? new Set();
+    set.add(fn);
+    map.set(type, set);
+    opts?.signal?.addEventListener("abort", () => set.delete(fn), { once: true });
+  };
+
+  const doc = {
+    addEventListener: add(docListeners),
+    querySelectorAll: (sel: string) => (sel.includes(WRITE_TRACK_ATTR) ? trackedNodes.filter(n => n.hasAttribute(WRITE_TRACK_ATTR)) : []),
+    getElementById: () => null,
+  };
+
+  for (const n of trackedNodes) n.ownerDocument = doc;
+
+  const win = {
+    location: { href: "https://app.example/editor" },
+    addEventListener: add(winListeners),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  };
+  Object.assign(win, { top: win });
+
+  Object.assign(globalThis, {
+    window: win,
+    location: win.location,
+    document: doc,
+    Element: MockElement,
+    HTMLElement: MockElement,
+    HTMLInputElement: class extends MockElement {},
+    HTMLButtonElement: class extends MockElement {},
+    HTMLFormElement: class extends MockElement {},
+    chrome: {
+      runtime: {
+        get id() { return runtimeId; },
+        sendMessage: async (msg: { type: string; event: PageActivityInput }) => {
+          if (msg.type === TAB_USER_ACTIVITY) emitted.push(msg.event);
+        },
+      },
+    },
+  });
+
+  const dispatchDoc = (type: string, event: Record<string, unknown>) => {
+    const full = { type, isTrusted: true, timeStamp: 100, composedPath: () => [event.target, doc], ...event };
+    for (const fn of [...(docListeners.get(type) ?? [])]) fn(full);
+  };
+
+  return {
+    doc,
+    emitted,
+    dispatchDoc,
+    listenerCount: () => [...docListeners.values(), ...winListeners.values()].reduce((n, s) => n + s.size, 0),
+    invalidateContext: () => { runtimeId = undefined; },
+  };
+}
+
+test("untracked rich editor keystrokes skip innerText reads while preserving soft-yield and blur semantics", () => {
+  const env = setupEnv();
+  const handle = installUserActivity();
+  assert.ok(handle);
+
+  const editor = new MockElement("div", { contenteditable: "true", "aria-label": "正文" });
+  editor.ownerDocument = env.doc;
+  editor.innerText = "很长的富文本内容".repeat(2000);
+
+  const sy = new SoftYieldController({ idleMs: 2500 });
+
+  env.dispatchDoc("keydown", { target: editor, key: "a", isComposing: false });
+  env.dispatchDoc("input", { target: editor });
+  assert.equal(editor.innerTextReads, 0, "untracked editor must never read innerText on keydown/input");
+  assert.equal(env.emitted.length, 2);
+  assert.equal(env.emitted[0]!.kind, "keydown");
+  assert.equal(env.emitted[1]!.kind, "input");
+  assert.equal("digest" in env.emitted[0]!, false);
+  assert.equal("digest" in env.emitted[1]!, false);
+
+  assert.equal(sy.onUserActivity(1, env.emitted[0]!, ["c1"], () => false), true);
+  assert.equal(sy.isYielding("c1", 1), true);
+  sy.resumeTab(1, "manual_resume");
+
+  env.emitted.length = 0;
+  env.dispatchDoc("change", { target: editor });
+  assert.equal(editor.innerTextReads, 0, "untracked blur change must also skip innerText");
+  assert.equal(env.emitted.length, 1);
+  const blurEv = env.emitted[0] as PageActivityInput;
+  assert.equal(blurEv.kind === "input" && blurEv.fromChange, true);
+  assert.equal(sy.onUserActivity(1, blurEv, ["c1"], () => false), false, "blur change must never trigger soft-yield");
+
+  handle.stop();
+});
+
+test("tracked assistant fields keep edit/submit CAS attribution while keydown avoids unused digest", () => {
+  const tracked = new MockElement("textarea", {
+    "aria-label": "回复",
+    [WRITE_TRACK_ATTR]: "w-42",
+    [WRITE_SLOT_ATTR]: "textarea:回复#0",
+  });
+  tracked.value = "assistant draft";
+
+  const env = setupEnv([tracked]);
+  const handle = installUserActivity();
+  assert.ok(handle);
+
+  const engine = new TabActivityEngine(() => 10_000);
+  engine.setConversationRun("c1", "run-1", 7);
+  engine.observeTabUrl(7, "https://app.example/editor", { via: "load" });
+  engine.recordAssistantFieldWrite({
+    conversationId: "c1", runId: "run-1", tabId: 7, url: "https://app.example/editor",
+    writeId: "w-42", fieldSlot: "textarea:回复#0", label: "回复",
+    sensitive: false, digest: digestFieldValue("assistant draft"), isEmpty: false,
+  });
+
+  tracked.value = "user edited draft";
+  env.dispatchDoc("keydown", { target: tracked, key: "x", isComposing: false });
+  env.dispatchDoc("input", { target: tracked });
+
+  assert.equal(env.emitted.length, 2);
+  const keyEv = env.emitted[0]!;
+  const inpEv = env.emitted[1]!;
+  assert.equal(keyEv.kind, "keydown");
+  assert.equal("digest" in keyEv, false, "keydown must not compute/attach digest");
+  if (keyEv.kind === "keydown") {
+    assert.equal(keyEv.writeId, "w-42");
+    assert.equal(keyEv.fieldSlot, "textarea:回复#0");
+  }
+  assert.equal(inpEv.kind, "input");
+  if (inpEv.kind === "input") {
+    assert.equal(inpEv.writeId, "w-42");
+    assert.equal(inpEv.digest, digestFieldValue("user edited draft"));
+  }
+
+  for (const ev of env.emitted) engine.ingestPageEvent(7, ev);
+  const cas = engine.checkFieldWriteCas("c1", 7, "https://app.example/editor", "textarea:回复#0");
+  assert.equal(cas.allowed, false);
+  if (!cas.allowed) assert.equal(cas.code, "USER_CHANGED_FIELD");
+
+  handle.stop();
+});
+
+test("extension context invalidation immediately detaches listeners without emitting or throwing", () => {
+  const env = setupEnv();
+  const handle = installUserActivity();
+  assert.ok(handle);
+  assert.ok(env.listenerCount() > 0);
+
+  const editor = new MockElement("textarea");
+  editor.ownerDocument = env.doc;
+  env.invalidateContext();
+
+  env.dispatchDoc("keydown", { target: editor, key: "a", isComposing: false });
+  env.dispatchDoc("input", { target: editor });
+
+  assert.equal(env.emitted.length, 0);
+  assert.equal(env.listenerCount(), 0);
+});

@@ -29,13 +29,20 @@ function wallTimeOf(event: Event): number {
 }
 
 function inOwnOverlay(event: Event): boolean {
-  const path = typeof event.composedPath === "function" ? event.composedPath() : [event.target];
+  if (typeof event.composedPath === "function") {
+    const path = event.composedPath();
+    let reachedDoc = false;
 
-  for (const node of path) {
-    if (node instanceof Element && (node.hasAttribute(OVERLAY_ATTR) || node.closest(`[${OVERLAY_ATTR}]`))) return true;
+    for (const node of path) {
+      if (node === document) reachedDoc = true;
+      if (node instanceof Element && node.hasAttribute(OVERLAY_ATTR)) return true;
+    }
+
+    // WHY: composedPath() already traverses all ancestors across shadow roots when connected to document; only fall back to closest() for synthetic events with truncated paths.
+    if (reachedDoc) return false;
   }
 
-  return false;
+  return event.target instanceof Element && Boolean(event.target.closest(`[${OVERLAY_ATTR}]`));
 }
 
 function editableElementOf(node: EventTarget | null): HTMLElement | null {
@@ -76,11 +83,15 @@ function readEditableRawValue(el: HTMLElement): string {
   return "";
 }
 
+function isTrackedField(el: HTMLElement): boolean {
+  return Boolean(el.getAttribute(WRITE_TRACK_ATTR) || el.getAttribute(WRITE_SLOT_ATTR));
+}
+
 function trackedElements(): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(`[${WRITE_TRACK_ATTR}]`)];
 }
 
-function fieldSnapshot(el: HTMLElement): { writeId?: string; fieldSlot?: string; label?: string; sensitive: boolean; digest: string; isEmpty: boolean } {
+function fieldMeta(el: HTMLElement): { writeId?: string; fieldSlot?: string; label?: string; sensitive: boolean; isEmpty: boolean; raw: string } {
   const raw = readEditableRawValue(el);
   const sensitive = looksLikeCard(raw) || !!readFieldInPage.call(el, null, 0, SENSITIVE_FIELD_NAME.source)?.sensitive;
   const writeId = el.getAttribute(WRITE_TRACK_ATTR) || undefined;
@@ -92,8 +103,21 @@ function fieldSnapshot(el: HTMLElement): { writeId?: string; fieldSlot?: string;
     fieldSlot,
     label,
     sensitive,
-    digest: digestFieldValue(raw),
     isEmpty: raw.trim().length === 0,
+    raw,
+  };
+}
+
+function fieldSnapshot(el: HTMLElement): { writeId?: string; fieldSlot?: string; label?: string; sensitive: boolean; digest: string; isEmpty: boolean } {
+  const meta = fieldMeta(el);
+
+  return {
+    writeId: meta.writeId,
+    fieldSlot: meta.fieldSlot,
+    label: meta.label,
+    sensitive: meta.sensitive,
+    digest: digestFieldValue(meta.raw),
+    isEmpty: meta.isEmpty,
   };
 }
 
@@ -175,13 +199,16 @@ export function installUserActivity(): UserActivityHandle | null {
     }
   };
 
-  const trackedDescriptors = (primary?: HTMLElement | null) => {
+  const trackedDescriptors = (
+    primary?: HTMLElement | null,
+    primaryMeta?: { writeId?: string; fieldSlot?: string; label?: string; sensitive: boolean; isEmpty: boolean } | null,
+  ) => {
     const elements = new Set<HTMLElement>(trackedElements());
 
-    if (primary && (primary.hasAttribute(WRITE_TRACK_ATTR) || primary.hasAttribute(WRITE_SLOT_ATTR))) elements.add(primary);
+    if (primary && isTrackedField(primary)) elements.add(primary);
 
     return [...elements].map(el => {
-      const snap = fieldSnapshot(el);
+      const snap = el === primary && primaryMeta ? primaryMeta : fieldMeta(el);
 
       return { el, writeId: snap.writeId, fieldSlot: snap.fieldSlot, label: snap.label, sensitive: snap.sensitive, isEmpty: snap.isEmpty };
     });
@@ -218,7 +245,8 @@ export function installUserActivity(): UserActivityHandle | null {
     const wall = wallTimeOf(event);
     const editable = editableElementOf(event.target);
     const isSubmitKey = event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey);
-    const snap = editable ? fieldSnapshot(editable) : null;
+    // WHY: untracked editors never have assistant write metadata, so avoid full-text innerText/card/digest work per keystroke while still emitting lightweight keydown activity for soft-yield and route attribution.
+    const snap = editable && isTrackedField(editable) ? fieldMeta(editable) : null;
 
     emit({
       kind: "keydown",
@@ -234,10 +262,11 @@ export function installUserActivity(): UserActivityHandle | null {
     });
 
     if (isSubmitKey && editable) {
-      const tracked = trackedDescriptors(editable);
+      const tracked = trackedDescriptors(editable, snap);
 
-      if (snap?.writeId || snap?.fieldSlot || tracked.length > 0) {
-        emit(submitIntent("enter", wall, snap));
+      if (snap || tracked.length > 0) {
+        const target = snap ?? tracked.find(item => !item.isEmpty) ?? tracked[0];
+        emit(submitIntent("enter", wall, target));
         scheduleTrackedRecheck(tracked, true);
       }
     }
@@ -249,12 +278,14 @@ export function installUserActivity(): UserActivityHandle | null {
 
     if (!editable) return;
     const fromChange = event.type === "change" ? true : undefined;
-    const snap = fieldSnapshot(editable);
 
-    if (!snap.writeId && !snap.fieldSlot) {
+    // WHY: untracked editors discard snapshot fields anyway; gating before fieldSnapshot eliminates innerText layout, card scanning, and hashing on every user keystroke.
+    if (!isTrackedField(editable)) {
       emit({ kind: "input", wallTime: wallTimeOf(event), ...(fromChange ? { fromChange } : {}) });
       return;
     }
+
+    const snap = fieldSnapshot(editable);
     emit({
       kind: "input",
       wallTime: wallTimeOf(event),
