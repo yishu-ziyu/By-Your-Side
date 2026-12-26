@@ -33,14 +33,20 @@ export function renderSettings(): void {
         <span class="row-ctl pick"><select id="main-model" class="sel" aria-label="主模型"></select><button id="main-pick" type="button" class="btn" hidden>去选服务商</button></span>
       </div>
       <div class="row fast-model-row">
-        <span class="row-main"><span class="row-title">快速模型</span><span id="fast-desc" class="row-desc">解释与翻译</span></span>
+        <span class="row-main"><span class="row-title">快速模型</span><span id="fast-desc" class="row-desc">负责划词、翻译、⌘J 改写、核对与记记忆。</span></span>
         <span class="row-ctl"><select id="fast-model" class="sel" aria-label="快速模型"></select></span>
       </div>
       <div class="row backup-model-row">
-        <span class="row-main"><span class="row-title">备用模型</span><span class="row-desc">主模型出错时，会话将发给备用服务商</span></span>
+        <span class="row-main"><span class="row-title">备用模型</span><span id="backup-desc" class="row-desc">主模型限流或报错时自动接手，会话会发给备用服务商。</span></span>
         <span class="row-ctl"><select id="backup-model" class="sel" aria-label="备用模型"></select></span>
       </div>
     </div>
+    <details id="model-roles-detail" class="settings-detail">
+      <summary>三个模型分别管什么？</summary>
+      <p><strong>主模型：</strong>负责复杂对话、看图读页和多步操作；只配这一项就能用全部功能。</p>
+      <p><strong>快速模型：</strong>负责划词解释、整页翻译、⌘J 即时改写、自动起标题、记记忆和答后核对。必须选首字快、不用每次先思考的模型才提速；主模型限单并发时，换别家的快模型还能避免排队。</p>
+      <p><strong>备用模型：</strong>平时不消耗额度，只在主模型限流或出错时自动接手。选和主模型不同的服务商，才能在一家故障时顶上。</p>
+    </details>
     <p id="backup-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
     <p id="connection-draft-note" class="settings-note" hidden>连接有未保存的修改。<button id="connection-draft-return" type="button" class="btn btn-quiet">返回继续填写</button></p>
   </section>

@@ -8,7 +8,6 @@ import { CODEX_CATALOG_TTL_MS, codexIdentity, fetchCodexCatalog, readCodexCatalo
 import { ANTIGRAVITY_CONNECTOR_COMMAND, ANTIGRAVITY_CONNECTOR_URL, ANTIGRAVITY_MISSING_HOST, ANTIGRAVITY_SETUP_URL, connectAntigravity, readAntigravityCatalog } from "../inproc/antigravity.js";
 import {
   ANTIGRAVITY_CATALOG_KEY, ANTIGRAVITY_ID, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, fetchCustomCatalog, readCustomCatalog, type CustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, LIVE_MODELS_KEY, pickCredentials, REFRESH_LIVE_MODELS, modelCredential, resolveVoiceKey, resolveVoiceModel,
-  STEPFUN_PROVIDER_ID,
   type InprocModelConfig, type StoredCredential, type StoredCredentials,
 } from "../inproc/shared.js";
 import { clearDiagnostics, exportDiagnostics } from "../shared/trace-store.js";
@@ -39,6 +38,7 @@ import { syncColorScheme, syncColorTone } from "../shared/color-tone.js";
 import { renderSettings } from "./view.js";
 import { mountSettingsNavigation } from "./navigation.js";
 import { mountModelPicker } from "./model-picker.js";
+import { backupOptionMeta, describeBackupRole, describeFastRole, describeMainRole, fastOptionMeta, type RoleHint } from "./model-roles.js";
 import { notifySettings } from "./feedback.js";
 import { confirmAction as confirmSettingsAction } from "../shared/confirm-action.js";
 import { mountReadingSettings } from "../shared/reading-settings.js";
@@ -1345,17 +1345,48 @@ async function clearVoiceKey(): Promise<void> {
   notifySettings("语音密钥已清除。");
 }
 
-function modelOptionGroups(current: InprocModelConfig | null): Array<HTMLOptGroupElement | HTMLOptionElement> {
+function safeResolveModel(target: InprocModelConfig | null) {
+  if (!target) return null;
+  try { return runtime.resolveModel(target); } catch { return null; }
+}
+
+function applyRoleHint(id: string, hint: RoleHint): void {
+  const el = $(id);
+  el.textContent = hint.text;
+  if (hint.tone) el.dataset.tone = hint.tone;
+  else delete el.dataset.tone;
+}
+
+function decorateRoleOption(option: HTMLOptionElement, item: InprocModelConfig, role: "main" | "fast" | "backup" | undefined): void {
+  if (role === "fast") {
+    const meta = fastOptionMeta(safeResolveModel(item), item, config);
+    option.dataset.priority = String(meta.priority);
+    if (meta.badge) {
+      option.dataset.hint = meta.badge.text;
+      option.dataset.hintTone = meta.badge.tone;
+    }
+  } else if (role === "backup") {
+    const meta = backupOptionMeta(item, safeResolveModel(item), config, safeResolveModel(config));
+    option.dataset.priority = String(meta.priority);
+    if (meta.badge) {
+      option.dataset.hint = meta.badge.text;
+      option.dataset.hintTone = meta.badge.tone;
+    }
+  }
+}
+
+function modelOptionGroups(current: InprocModelConfig | null, role?: "main" | "fast" | "backup"): Array<HTMLOptGroupElement | HTMLOptionElement> {
   const groups: Array<HTMLOptGroupElement | HTMLOptionElement> = [];
   const seen = new Set<string>();
   const roleValues = new Map<string, string>();
   if (config) roleValues.set(JSON.stringify(config), "主模型");
   if (fastConfig && !roleValues.has(JSON.stringify(fastConfig))) roleValues.set(JSON.stringify(fastConfig), "快速");
   if (backupConfig && !roleValues.has(JSON.stringify(backupConfig))) roleValues.set(JSON.stringify(backupConfig), "备用");
-  const tagged = (option: HTMLOptionElement, value: string, baseUrl: string | undefined, modelId: string): HTMLOptionElement => {
-    if (baseUrl) option.dataset.shortLabel = modelId;
-    const role = roleValues.get(value);
-    if (role) option.dataset.role = role;
+  const tagged = (option: HTMLOptionElement, value: string, item: InprocModelConfig, friendly: string): HTMLOptionElement => {
+    if (item.baseUrl) option.dataset.shortLabel = friendly;
+    const usedAs = roleValues.get(value);
+    if (usedAs) option.dataset.role = usedAs;
+    decorateRoleOption(option, item, role);
     return option;
   };
   for (const choice of choices) {
@@ -1368,19 +1399,22 @@ function modelOptionGroups(current: InprocModelConfig | null): Array<HTMLOptGrou
     const group = document.createElement('optgroup');
     group.label = labelOf(choice.id);
     group.dataset.modelProvider = choice.id;
-    for (const config of configs) {
-      const value = JSON.stringify(config);
+    const ordered = role === "fast"
+      ? [...configs].sort((a, b) => fastOptionMeta(safeResolveModel(a), a, config).priority - fastOptionMeta(safeResolveModel(b), b, config).priority)
+      : configs;
+    for (const item of ordered) {
+      const value = JSON.stringify(item);
       if (seen.has(value)) continue;
       seen.add(value);
-      const friendly = config.baseUrl ? customModelLabel(config.baseUrl, config.modelId) : config.modelId;
-      const label = config.baseUrl ? `${friendly} · ${new URL(config.baseUrl).host}` : config.modelId;
-      group.append(tagged(new Option(label, value), value, config.baseUrl, friendly));
+      const friendly = item.baseUrl ? customModelLabel(item.baseUrl, item.modelId) : item.modelId;
+      const label = item.baseUrl ? `${friendly} · ${new URL(item.baseUrl).host}` : item.modelId;
+      group.append(tagged(new Option(label, value), value, item, friendly));
     }
     if (group.children.length) groups.push(group);
   }
   if (current && !seen.has(JSON.stringify(current))) {
     const value = JSON.stringify(current);
-    groups.push(tagged(new Option(`${labelOf(current.provider)} · ${current.modelId}`, value), value, current.baseUrl, current.modelId));
+    groups.push(tagged(new Option(`${labelOf(current.provider)} · ${current.modelId}`, value), value, current, current.modelId));
   }
   return groups;
 }
@@ -1405,15 +1439,14 @@ async function clearSpeechKey(): Promise<void> {
 }
 
 function renderMainModel(): void {
-  const groups = modelOptionGroups(config);
+  const groups = modelOptionGroups(config, "main");
   const none = !config && !groups.length;
   document.getElementById("settings")!.classList.toggle("is-unconnected", none);
   mainSelect.hidden = none;
   $("main-pick").hidden = !none;
   mainSelect.replaceChildren(...config ? [] : [new Option("还没有选择", "")], ...groups);
   mainSelect.value = config ? JSON.stringify(config) : "";
-  $("main-desc").textContent = config ? "对话与网页操作"
-    : none ? "还没有连接服务商。在服务商列表里选一家，登录或填好密钥后保存。" : "连接已添加，在这里选择主模型。";
+  applyRoleHint("main-desc", describeMainRole(config, !none, safeResolveModel(config)));
 }
 
 async function saveSelection(save: () => Promise<void>): Promise<void> {
@@ -1430,6 +1463,10 @@ async function saveMainModel(): Promise<void> {
   if (!next) return;
 
   await saveModelRole(INPROC_CONFIG_KEY, next);
+  config = next;
+  renderMainModel();
+  renderFastModels();
+  renderBackupModels();
   notifySettings(`已保存。之后的任务用 ${labelOf(next.provider)} · ${next.modelId}。`);
 }
 
@@ -1444,16 +1481,10 @@ $("main-pick").addEventListener("click", () => {
   search.focus({ preventScroll: true });
 });
 
-const alwaysThinks = (c: InprocModelConfig | null) => c?.provider === STEPFUN_PROVIDER_ID;
-
-const THINKS_NOTE = "解释与翻译。沿用阶跃模型时，可能多等几秒。";
-
 function renderFastModels(): void {
-  fastSelect.replaceChildren(new Option("和主模型相同", ""), ...modelOptionGroups(fastConfig));
+  fastSelect.replaceChildren(new Option("和主模型相同", ""), ...modelOptionGroups(fastConfig, "fast"));
   fastSelect.value = fastConfig ? JSON.stringify(fastConfig) : "";
-  const slow = fastConfig ? alwaysThinks(fastConfig) : alwaysThinks(config);
-
-  $("fast-desc").textContent = slow ? THINKS_NOTE : "解释与翻译";
+  applyRoleHint("fast-desc", describeFastRole(config, fastConfig, safeResolveModel));
 }
 
 async function saveFastModel(): Promise<void> {
@@ -1464,14 +1495,16 @@ async function saveFastModel(): Promise<void> {
   fastConfig = next;
   renderFastModels();
 
-  if (!alwaysThinks(next ?? config)) notifySettings(next ? "已保存，下一次解释或翻译就用它。" : "已改回主模型。");
+  const hint = describeFastRole(config, fastConfig, safeResolveModel);
+  if (hint.tone !== "warn") notifySettings(next ? "已保存，下一次划词、翻译或核对就用它。" : "已改回跟随主模型。");
 }
 
 fastSelect.addEventListener("change", () => void saveSelection(saveFastModel));
 
 function renderBackupModels(): void {
-  backupSelect.replaceChildren(new Option("不用备用", ""), ...modelOptionGroups(backupConfig));
+  backupSelect.replaceChildren(new Option("不用备用", ""), ...modelOptionGroups(backupConfig, "backup"));
   backupSelect.value = backupConfig ? JSON.stringify(backupConfig) : "";
+  applyRoleHint("backup-desc", describeBackupRole(config, backupConfig, safeResolveModel));
 }
 
 async function saveBackupModel(): Promise<void> {

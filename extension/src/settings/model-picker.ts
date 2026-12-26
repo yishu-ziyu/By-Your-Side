@@ -60,6 +60,19 @@ export function mountModelPicker(
     [...group.children].filter((child): child is HTMLOptionElement => child instanceof HTMLOptionElement && !child.disabled);
   const roleWeight = (group: HTMLOptGroupElement) =>
     Math.min(9, ...groupOptions(group).map((option) => ROLE_ORDER[option.dataset.role ?? ''] ?? 9));
+  const priorityWeight = (group: HTMLOptGroupElement) => {
+    const values = groupOptions(group).map((option) => Number(option.dataset.priority)).filter((n) => Number.isFinite(n));
+    return values.length ? Math.min(...values) : 9;
+  };
+  const groupOrder = (a: HTMLOptGroupElement, b: HTMLOptGroupElement) => {
+    const aSelected = groupOptions(a).some((o) => o.value === select.value) ? 0 : 1;
+    const bSelected = groupOptions(b).some((o) => o.value === select.value) ? 0 : 1;
+    if (aSelected !== bSelected) return aSelected - bSelected;
+    const aPri = priorityWeight(a);
+    const bPri = priorityWeight(b);
+    if (aPri !== bPri) return aPri - bPri;
+    return roleWeight(a) - roleWeight(b);
+  };
   const focusMore = (groupLabel: string) => {
     const target = [...list.querySelectorAll<HTMLButtonElement>('.mp-more')].find((el) => el.dataset.group === groupLabel);
     if (!target) return;
@@ -91,6 +104,11 @@ export function mountModelPicker(
       textContent: option.dataset.shortLabel ?? option.text.split(' · ')[0],
     }));
     if (option.dataset.role) main.append(Object.assign(document.createElement('span'), { className: 'mp-tag', textContent: option.dataset.role }));
+    if (option.dataset.hint) {
+      const hint = Object.assign(document.createElement('span'), { className: 'mp-hint', textContent: option.dataset.hint });
+      if (option.dataset.hintTone) hint.dataset.tone = option.dataset.hintTone;
+      main.append(hint);
+    }
     choice.append(main);
     if (option.value === select.value) choice.append(createElement(Check, { width: 14, height: 14, 'aria-hidden': 'true' }));
     choice.title = option.text;
@@ -108,9 +126,18 @@ export function mountModelPicker(
     list.replaceChildren();
     options = [];
     const query = search.value.trim().toLowerCase();
+    const standalone = [...select.children].filter(
+      (child): child is HTMLOptionElement => child instanceof HTMLOptionElement && !child.disabled && !(child.value === '' && select.id === 'main-model'),
+    );
+    for (const option of standalone) {
+      if (query && !option.text.toLowerCase().includes(query)) continue;
+      const choice = optionButton(option, '');
+      list.append(choice);
+      options.push(choice);
+    }
     const groups = [...select.querySelectorAll('optgroup')];
-    // WHY: 在用模型（主模型 / 快速 / 备用）所在分组排前面，一眼看到当前在用的
-    const ordered = [...groups].sort((a, b) => roleWeight(a) - roleWeight(b));
+    // WHY: 当前已选与更契合该角色（如快模型、跨服务商备用）的分组排在前面，减少误选。
+    const ordered = [...groups].sort(groupOrder);
     for (const group of ordered) {
       const groupLabel = group.label;
       const all = groupOptions(group);
