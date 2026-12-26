@@ -124,6 +124,8 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
   };
 
   return {
+    flush: (): void => { if (syncQueued) sync(); },
+
     noteUserTurn(bubble: HTMLElement, item: Extract<PanelHistoryItem, { kind: "user" }>, idle: boolean): void {
       pruneDisconnected();
       if (!idle || item.undelivered || item.text.trim() === RESUME_TEXT) return;

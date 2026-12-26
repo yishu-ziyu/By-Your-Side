@@ -172,7 +172,7 @@ function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): voi
   syncAnswerTime(answer);
   if (!isReplayingHistory() && answer === fillUndoAnswer()) adoptFillUndo(answer);
   if (!isReplayingHistory() && planCardRun) paintPlanCard();
-  if (listHidden()) shortenLater.push(answer);
+  if (listHidden()) shortenLater.add(answer);
   else attachShorten([answer]);
   scrollToEnd();
 
@@ -2143,7 +2143,7 @@ new MutationObserver(() => {
 
 // WHY: while a whole conversation is being restored the list is not laid out; measuring it row by row made a long one take seconds.
 const listHidden = (): boolean => messagesEl.style.display === "none";
-const shortenLater: HTMLElement[] = [];
+const shortenLater = new Set<HTMLElement>();
 
 function scrollToEnd(force = false): void {
   if (listHidden()) return;
@@ -5426,11 +5426,16 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         lastHistorySeq = entry.seq;
       }
     } finally {
-      if (wholeConversation) messagesEl.style.display = "";
+      if (wholeConversation) {
+        messagesEl.style.display = "";
+        const answers = [...shortenLater].filter((answer) => answer.isConnected);
+        shortenLater.clear();
+        attachShorten(answers);
+      }
     }
     if (wholeConversation) {
       syncEmpty();
-      attachShorten(shortenLater.splice(0));
+      chapters.flush();
       scrollToEnd();
     }
   } finally {
