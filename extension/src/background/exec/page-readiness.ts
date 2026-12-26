@@ -115,18 +115,7 @@ const sameUrl=(a:string|undefined,b:string)=>{
   try{return new URL(a).href===b;}catch{return false;}
 };
 
-async function settleDownload(id:number,settleMs=DOWNLOAD_SETTLE_MS):Promise<NavigationDownload> {
-  const deadline=Date.now()+settleMs;
-  let item:chrome.downloads.DownloadItem|undefined;
-
-  for(;;){
-    item=(await Promise.resolve(chrome.downloads.search({id})).catch(()=>[]))[0]??item;
-
-    if(!item||item.state!=='in_progress'||Date.now()>=deadline)break;
-    await new Promise(resolve=>setTimeout(resolve,150));
-  }
-
-  if(!item)return {filename:'(no name yet)',path:'',state:'in_progress'};
+function describeDownload(item:chrome.downloads.DownloadItem):NavigationDownload {
   const base=item.filename.split(/[\\/]/).pop()||(()=>{try{return decodeURIComponent(new URL(item.finalUrl||item.url).pathname.split('/').pop()??'');}catch{return '';}})();
 
   return {
@@ -162,16 +151,31 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
 
   let onDownload:((item:chrome.downloads.DownloadItem)=>void)|undefined;
   let onTab:((id:number,info:chrome.tabs.OnUpdatedInfo,tab:chrome.tabs.Tab)=>void)|undefined;
-  let downloadId:number|undefined;
+  let matched:chrome.downloads.DownloadItem|undefined;
+  let downloadTimer:ReturnType<typeof setTimeout>|undefined;
+  const downloadResult=(item:chrome.downloads.DownloadItem):PageReadiness=>({
+    readiness:'download',download:describeDownload(item),waitMs:Date.now()-started,
+  });
+  // WHY: Chrome 已经报告下载开始。到期时再异步查询一次，会让页面轮询抢先返回“网页超时”。
+  const atDeadline=():PageReadiness=>matched?downloadResult(matched):{readiness:'timeout',waitMs:Date.now()-started};
 
   const download=new Promise<PageReadiness>(resolve=>{
     if(!requested||!chrome.downloads?.onCreated)return;
-    let found=false;
     const take=(item:chrome.downloads.DownloadItem)=>{
-      if(found||stopped||!(sameUrl(item.url,requested)||sameUrl(item.finalUrl,requested)))return;
-      found=true;
-      downloadId=item.id;
-      void settleDownload(item.id).then(d=>resolve({readiness:'download',download:d,waitMs:Date.now()-started}));
+      if(matched||stopped||!(sameUrl(item.url,requested)||sameUrl(item.finalUrl,requested)))return;
+      matched=item;
+      const deadline=Date.now()+DOWNLOAD_SETTLE_MS;
+      const check=async()=>{
+        const [current]=await Promise.resolve(chrome.downloads.search({id:item.id})).catch(()=>[]);
+
+        if(stopped)return;
+        if(current)matched=current;
+        const latest=matched??item;
+
+        if(latest.state!=='in_progress'||Date.now()>=deadline)resolve(downloadResult(latest));
+        else downloadTimer=setTimeout(check,150);
+      };
+      void check();
     };
     onDownload=take;
     chrome.downloads.onCreated.addListener(take);
@@ -205,8 +209,7 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
   const timeout=new Promise<PageReadiness>(resolve=>{timer=setTimeout(()=>{
     stopped=true;
 
-    if(downloadId===undefined){resolve({readiness:'timeout',waitMs:Date.now()-started});return;}
-    void settleDownload(downloadId,0).then(d=>resolve({readiness:'download',download:d,waitMs:Date.now()-started}));
+    resolve(atDeadline());
   },timeoutMs);});
 
   const poll=async():Promise<PageReadiness>=>{
@@ -248,7 +251,7 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
       await new Promise(resolve=>setTimeout(resolve,100));
     }
 
-    return {readiness:'timeout',waitMs:Date.now()-started};
+    return atDeadline();
   };
 
   try{
@@ -266,13 +269,13 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
 
     return await Promise.race([poll(),download,loaded,timeout,cancel]);
   }
-  finally{stopped=true;
-
-if(timer)clearTimeout(timer);
-
-if(onDownload)chrome.downloads.onCreated.removeListener(onDownload);
-
-if(onTab)chrome.tabs.onUpdated.removeListener(onTab);}
+  finally{
+    stopped=true;
+    if(timer)clearTimeout(timer);
+    if(downloadTimer)clearTimeout(downloadTimer);
+    if(onDownload)chrome.downloads.onCreated.removeListener(onDownload);
+    if(onTab)chrome.tabs.onUpdated.removeListener(onTab);
+  }
 }
 
 const DOM_QUIET_MS=400;
