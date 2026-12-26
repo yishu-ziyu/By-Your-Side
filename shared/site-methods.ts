@@ -1,6 +1,6 @@
 import { canUsePageIndex, sitePage } from "./site-views.js";
 
-export type SiteName = "youtube" | "bilibili" | "x" | "flomo" | "github" | "xiaohongshu";
+export type SiteName = "youtube" | "bilibili" | "x" | "flomo" | "github" | "xiaohongshu" | "zhihu";
 
 export interface SiteMethod {
   id: string;
@@ -14,6 +14,11 @@ export interface SiteMethod {
 }
 
 export const SITE_METHODS: readonly SiteMethod[] = [
+  { id:"flomo.read", pages:["memos"], site:"flomo", version:1, operation:"view", purpose:"Read a saved memo by 1-based position (newest first), optionally just bold phrases, links or tags", inputs:["position","section: text|bold|links|tags","offset"], outcome:"Never includes a draft." },
+  { id:"flomo.find", pages:["memos"], site:"flomo", version:1, operation:"view", purpose:"Filter loaded saved memos locally by keyword, tag or date; return matching excerpts", inputs:["query","tag","from, until (YYYY-MM-DD)"], outcome:"Empty result only applies to this list." },
+  { id:"zhihu.read", pages:["zhAnswer","zhArticle"], site:"zhihu", version:1, operation:"view", purpose:"Read the specified answer or column article; query chooses a heading or matching paragraphs", inputs:["query (optional)","section: text|links","offset"], outcome:"Check item identity and truncation." },
+  { id:"zhihu.answers", pages:["zhQuestion","zhSearch"], site:"zhihu", version:1, operation:"view", purpose:"List loaded answer or search previews with their author and own URL", inputs:["query (optional)"], outcome:"Loaded results only." },
+  { id:"zhihu.comments", pages:["zhAnswer","zhArticle"], site:"zhihu", version:1, operation:"view", purpose:"Loaded comments under this item only; question comments are separate", inputs:[], outcome:"An unloaded thread is not an empty thread." },
   { id: "bilibili.video", pages: ["biliVideo"], site: "bilibili", version: 1, purpose: "Current BV, author, part, time, ordered episode links and description", operation: "view", inputs: [], outcome: "Only verified multi-part lists have P numbers and links." },
   { id: "bilibili.discussion", pages: ["biliVideo"], site: "bilibili", version: 1, purpose: "Loaded comments and visible timed danmaku", operation: "view", inputs: [], outcome: "Rendered entries only. They are not captions." },
   { id: "bilibili.videos", pages: ["biliList", "biliSpace", "biliFavorites"], site: "bilibili", version: 1, purpose: "Read loaded videos, uploader, duration, date and URL in page order", operation: "view", inputs: ["seenIds (optional)"], outcome: "No assurance that all results or favorites are loaded." },
@@ -52,6 +57,7 @@ export function siteOfUrl(value: string): SiteName | null {
   if (domain("x.com") || domain("twitter.com")) return "x";
   if (host === "github.com") return "github"; // WHY: hardcode-ok Limit repository tools to GitHub itself.
   if (host === "xiaohongshu.com" || host === "www.xiaohongshu.com") return "xiaohongshu"; // WHY: hardcode-ok Match the public Rednote web app only.
+  if (["zhihu.com","www.zhihu.com","zhuanlan.zhihu.com"].includes(host)) return "zhihu"; // WHY: hardcode-ok Match only the question site and official column host.
   if (domain("flomoapp.com")) return "flomo";
   return null;
 }
@@ -90,6 +96,19 @@ export function siteMethodHint(value: string): string | null {
   if (canUsePageIndex(value)) {
     const primary = methods[0]!.id;
     const page = sitePage(value);
+    if (page === "memos") return [
+      "# Loaded saved memos, most recent first. Do not count pin order or read the draft.",
+      'For requested body fields only: return await browser.siteMethod({id:"flomo.read",position:1,section:"text"}) via browser_run. The requested field is in result.text (bold lines are newline-separated). Follow result.nextOffset if set. Never use a write method for retrieval. Empty or partial results do not establish the entire notebook.',
+      ...methods.map(m => m.id + " (" + m.inputs.join(", ") + "): " + m.purpose),
+    ].join("\n");
+    if (page === "zhQuestion" || page === "zhSearch") return [
+      "# Loaded question or search results",
+      'For more previews use return await browser.siteMethod({id:"zhihu.answers"}) via browser_run. Filter with query if requested. Read an individual answer or article at its own URL. A preview is not the full item.',
+    ].join("\n");
+    if (page === "zhAnswer" || page === "zhArticle") return [
+      "# Only the selected item: distinguish its author and counters from the question.",
+      'Use the supplied evidence if sufficient. For missing text use return await browser.siteMethod({id:"zhihu.read",query:"<heading>"}) via browser_run. The selection is in result.excerpt. Omit query for the whole loaded item. While result.nextOffset exists, pass it as offset with the same selection. Use section:"links" for links, or zhihu.comments for displayed comments.',
+    ].join("\n");
     const guidance = page === "post" ? "Use x.thread only when the supplied posts do not cover the discussion you need. Use x.read-post for more of the post itself."
       : page === "video" ? "For speech use youtube.captions; titles and chapters are not the transcript. Comments require youtube.comments. If total duration is unknown after the host checked the player and metadata, report it as unavailable. Never substitute a remembered or estimated time."
       : "For comments choose the discussion method.";
