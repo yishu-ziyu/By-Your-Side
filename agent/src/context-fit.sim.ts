@@ -183,6 +183,58 @@ test('每个任务都抓了很长的网页时，按实际发出的长度决定�
   assert.ok(!archived.includes('Showing the first'), '已归档的结果不再说“显示前 16000 字”');
 });
 
+test('连续调用 fit 复用归档与裁剪后的稳定消息引用，且包含嵌套 details 与 image 参数时尺寸与原逻辑一致', () => {
+  const fit = new ContextFit();
+  const extraImage = { type: 'image' as const, data: 'QUJDREVGRw==', mimeType: 'image/png' };
+  const nestedAssistant: AssistantMessage = {
+    role: 'assistant',
+    timestamp: 45,
+    api: 'openai-completions',
+    provider: 'fixture',
+    model: 'fixture',
+    stopReason: 'toolUse',
+    usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    content: [
+      { type: 'toolCall', id: 'tc-nested', name: 'custom_tool', arguments: { details: { huge: 'x'.repeat(2000) }, preview: extraImage, payload: 'p'.repeat(1500) } },
+    ],
+  };
+  const bigFetch: Message = {
+    role: 'toolResult',
+    isError: false,
+    toolName: 'fetch',
+    toolCallId: 'tc-nested',
+    timestamp: 46,
+    details: { raw: 'd'.repeat(5000) },
+    content: [{ type: 'text', text: '正文内容'.repeat(6000) }, extraImage],
+  };
+  const messages: Message[] = [...[1, 2, 3, 4].flatMap(run), nestedAssistant, bigFetch];
+  const floor = 20;
+
+  let firstCharsBefore = 0;
+  let firstCharsAfter = 0;
+  const view1 = fit.fit(messages, model, floor, rec => {
+    if (rec.reason === 'completed-runs') { firstCharsBefore = rec.charsBefore; firstCharsAfter = rec.charsAfter; }
+  }, 100_000);
+  const view2 = fit.fit(messages, model, floor, undefined, 105_000);
+
+  const refSize = (message: Message): number => {
+    let images = 0;
+    const json = JSON.stringify(message, (key, value: unknown) => {
+      if (key === 'details') return undefined;
+      if (value && typeof value === 'object' && 'type' in value && value.type === 'image') { images += 1; return undefined; }
+      return value;
+    });
+    return json.length + images * 4000;
+  };
+  assert.equal(firstCharsBefore, messages.reduce((sum, m) => sum + refSize(m), 0), '缓存计算出的原始总字符数必须与 replacer 参考值逐字节一致');
+  assert.ok(firstCharsAfter < firstCharsBefore);
+
+  assert.equal(view1.length, view2.length);
+  for (let i = 0; i < view1.length; i += 1) {
+    assert.equal(view1[i], view2[i], `第 ${i} 条已裁剪/归档消息在连续请求间应复用同一对象引用`);
+  }
+});
+
 test('模型拒绝已截断的本轮结果后仍能再次缩短，保留原文并在下限停下', () => {
   const fit = new ContextFit();
   const text = '详情'.repeat(45_000);

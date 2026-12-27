@@ -96,7 +96,8 @@ export class ExtensionHost {
   }
 
   async context(messages: readonly HookMessage[]): Promise<readonly HookMessage[]> {
-    let current: readonly HookMessage[] = structuredClone(messages);
+    // WHY: context hooks follow copy-on-write and never mutate message objects in place; shallow array copy preserves Message/ImageContent identity for downstream WeakMap caches.
+    let current: readonly HookMessage[] = [...messages];
     await this.each("context", () => ({ type: "context", messages: current }), result => {
       if (result.messages) current = result.messages;
     });
