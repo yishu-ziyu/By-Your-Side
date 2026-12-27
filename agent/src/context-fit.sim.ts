@@ -182,3 +182,20 @@ test('每个任务都抓了很长的网页时，按实际发出的长度决定�
   assert.match(archived, /earlier:read-1/);
   assert.ok(!archived.includes('Showing the first'), '已归档的结果不再说“显示前 16000 字”');
 });
+
+test('模型拒绝已截断的本轮结果后仍能再次缩短，保留原文并在下限停下', () => {
+  const fit = new ContextFit();
+  const text = '详情'.repeat(45_000);
+  const messages: Message[] = [answer('读取', 1), { role: 'toolResult', toolCallId: 'large', toolName: 'snapshot', timestamp: 2, isError: false, content: [{ type: 'text', text }] }];
+  let size = JSON.stringify(fit.fit(messages, model, 0)).length;
+  assert.ok(size < text.length);
+  let retries = 0;
+  for (let next = fit.afterOverflow(messages, model, 0); next; next = fit.afterOverflow(messages, model, 0)) {
+    const shorter = JSON.stringify(next).length;
+    assert.ok(shorter < size);
+    assert.ok(++retries < 20);
+    size = shorter;
+  }
+  assert.ok(retries > 0);
+  assert.deepEqual(earlierResultContent(messages, 'earlier:large'), [{ type: 'text', text }]);
+});

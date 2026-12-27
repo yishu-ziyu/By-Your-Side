@@ -351,7 +351,8 @@ export class ContextFit {
   private shrink(messages: readonly Message[], floor: number, limit: number): number {
     const target = limit * SHRINK_TO;
     const lastAssistant = messages.reduce((found, message, index) => message.role === "assistant" ? index : found, -1);
-    let total = sizeOfAll(this.view(messages, floor));
+    const visible = this.view(messages, floor);
+    let total = sizeOfAll(visible);
     let added = 0;
     for (let index = 0; index < lastAssistant && total > target; index += 1) {
       const message = messages[index]!;
@@ -369,11 +370,16 @@ export class ContextFit {
       total -= before - sizeOf(this.shown(message, index, floor));
     }
     if (total <= limit * START_AT) return added;
-    const unseen = messages.slice(lastAssistant + 1).filter((message): message is ToolResultMessage => message.role === "toolResult" && !this.clipped.has(message.toolCallId));
-    if (!unseen.length) return added;
-    const rest = total - unseen.reduce((sum, message) => sum + sizeOf(message), 0);
-    const each = Math.max(CLIP_MIN_CHARS, Math.floor((target - rest) / unseen.length));
-    for (const message of unseen) if (resultText(message).length > each) { this.clipped.set(message.toolCallId, each); added += 1; }
+    // WHY: an overflow can reject an already capped response. Budget against the visible size and never expand a previous cap.
+    const current = visible.slice(lastAssistant + 1).filter((message): message is ToolResultMessage => message.role === "toolResult" && !this.elided.has(message.toolCallId));
+    if (!current.length) return added;
+    const rest = total - sizeOfAll(current);
+    const each = Math.max(CLIP_MIN_CHARS, Math.floor((target - rest) / current.length));
+    for (const message of current) {
+      if (each >= (this.clipped.get(message.toolCallId) ?? Infinity) || resultText(message).length <= each) continue;
+      this.clipped.set(message.toolCallId, each);
+      added += 1;
+    }
     return added;
   }
 
