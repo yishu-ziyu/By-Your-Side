@@ -58,12 +58,12 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   const DEFAULT_ID = LEAD_CURSOR_ID;
   const DEFAULT_LABEL = "By Your Side";
 
-  const STATUS_COPY: Record<CursorStatusState, { text: string; color: string; autoHideMs?: number }> = {
-    waiting: { text: "正在思考", color: "#f59e0b" },
-    reading: { text: "正在读这个页面", color: "#2d4a86" },
-    translating: { text: "正在翻译这一页", color: "#2d4a86" },
-    done: { text: "本轮已结束", color: "#16a34a", autoHideMs: 1500 },
-    failed: { text: "这一步没做成", color: "#e2554f" },
+  const STATUS_COPY: Record<CursorStatusState, { text: string; autoHideMs?: number }> = {
+    waiting: { text: "正在思考" },
+    reading: { text: "正在读这个页面" },
+    translating: { text: "正在翻译这一页" },
+    done: { text: "本轮已结束", autoHideMs: 1500 },
+    failed: { text: "这一步没做成" },
   };
 
   interface Instance {
@@ -727,10 +727,13 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   }
 
   function positionActionLabel(inst: Instance): void {
-    if (!inst.action) return;
+    if (inst.action) positionLabel(inst, inst.action.rect);
+  }
+
+  function positionLabel(inst: Instance, avoid?: SideAgentRect): void {
     const label = inst.el.querySelector<HTMLDivElement>(".label")!;
     const size = inst.labelSize ??= { width: label.offsetWidth, height: label.offsetHeight };
-    const p = cursorLabelPosition(inst.pos, size, { width: window.innerWidth, height: window.innerHeight }, inst.action.rect, inst.labelPlacement);
+    const p = cursorLabelPosition(inst.pos, size, { width: window.innerWidth, height: window.innerHeight }, avoid, inst.labelPlacement);
     inst.labelPlacement = p.placement;
     label.style.left = `${p.x - inst.pos.x}px`;
     label.style.top = `${p.y - inst.pos.y}px`;
@@ -817,7 +820,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     for (const inst of instances.values()) {
       const action = inst.action;
 
-      if (!action) continue;
+      if (action?.phase !== "active") continue;
 
       if (action.anchor) {
         if (!action.anchor.isConnected) {
@@ -852,7 +855,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
       actionFrame = undefined;
       relayoutActions();
 
-      if ([...instances.values()].some(inst => inst.action)) actionFrame = requestAnimationFrame(tick);
+      if ([...instances.values()].some(inst => inst.action?.phase === "active")) actionFrame = requestAnimationFrame(tick);
     };
 
     actionFrame = requestAnimationFrame(tick);
@@ -890,13 +893,12 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     label.removeAttribute("style");
     inst.labelSize = undefined;
     inst.el.classList.add("stating");
-    inst.el.style.setProperty("--s", STATUS_COPY[status.state].color);
     const thinking = status.state === "waiting";
     inst.el.classList.toggle("flip", !thinking && inst.pos.x > window.innerWidth * 0.6);
     paintLabel(inst, STATUS_COPY[status.state].text);
     inst.el.classList.toggle("thinking", thinking);
 
-    if (!thinking) return;
+    if (!thinking || !label.getClientRects().length) return;
     label.prepend(thinkOrb());
     const p = cursorLabelPosition(inst.pos, { width: label.offsetWidth, height: label.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
     label.style.left = `${p.x - inst.pos.x}px`;
@@ -970,6 +972,8 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   }
 
   function renderCompanionLabel(inst: Instance): void {
+    inst.labelAnimation?.cancel();
+    inst.labelAnimation = undefined;
     const voice = inst.companion!.voice;
     const label = inst.el.querySelector<HTMLDivElement>(".label")!;
     inst.el.classList.remove("stating", "thinking");
@@ -993,13 +997,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   }
 
   function placeCompanionLabel(inst: Instance): void {
-    if (!inst.companion?.voice) return;
-    const label = inst.el.querySelector<HTMLDivElement>(".label")!;
-    const size = inst.labelSize ??= { width: label.offsetWidth, height: label.offsetHeight };
-    const p = cursorLabelPosition(inst.pos, size, { width: window.innerWidth, height: window.innerHeight }, inst.companion.avoid, inst.labelPlacement);
-    inst.labelPlacement = p.placement;
-    label.style.left = `${p.x - inst.pos.x}px`;
-    label.style.top = `${p.y - inst.pos.y}px`;
+    if (inst.companion?.voice) positionLabel(inst, inst.companion.avoid);
   }
 
   function drawCompanionLevel(inst: Instance, level: number): void {
@@ -1009,43 +1007,8 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   }
 
   function companionFly(inst: Instance): void {
-    cancelFly(inst);
     const from = inst.pos;
-    const target = () => inst.companion?.point ?? inst.aim ?? from;
-    const first = target();
-    inst.aim = first;
-
-    if (Math.hypot(first.x - from.x, first.y - from.y) < 2 || reducedMotion.matches) {
-      setPos(inst, first);
-
-      return;
-    }
-
-    const ms = Math.round(flightMs(from, first) * 1.5);
-    const spring = springFor(ms);
-    let s = 0;
-    let v = 0;
-    let last = performance.now();
-    let elapsed = 0;
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      elapsed += dt * 1000;
-      [s, v] = springStep(s, v, dt, spring);
-      const to = target();
-
-      if (!springSettled(s, v) && elapsed < ms * 2) {
-        setPos(inst, pointOnArc(from, to, s));
-        inst.raf = requestAnimationFrame(tick);
-      } else {
-        inst.raf = undefined;
-        setPos(inst, to);
-        placeCompanionLabel(inst);
-      }
-    };
-
-    inst.raf = requestAnimationFrame(tick);
+    flyTo(inst, inst.companion?.point ?? inst.aim ?? from, true);
   }
 
   function setCompanion(inst: Instance, view: CompanionView | null): void {
@@ -1144,21 +1107,25 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     inst.visible = true;
   }
 
-  function flyTo(inst: Instance, to: { x: number; y: number }): number {
+  function flyTo(inst: Instance, to: { x: number; y: number }, companion = false): number {
     cancelFly(inst);
     inst.aim = to;
     const from = inst.pos;
+    const arrive = (target: { x: number; y: number }) => {
+      inst.raf = undefined;
+      if (!companion && inst.action) inst.action.arrived = true;
+      setPos(inst, target);
+      if (companion) placeCompanionLabel(inst);
+    };
     const dist = Math.hypot(to.x - from.x, to.y - from.y);
 
     if (dist < 2 || reducedMotion.matches) {
-      setPos(inst, to);
-
-      if (inst.action) inst.action.arrived = true;
+      arrive(to);
 
       return 0;
     }
 
-    const ms = flightMs(from, to);
+    const ms = Math.round(flightMs(from, to) * (companion ? 1.5 : 1));
     const spring = springFor(ms);
     let s = 0;
     let v = 0;
@@ -1170,15 +1137,11 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
       last = now;
       elapsed += dt * 1000;
       [s, v] = springStep(s, v, dt, spring);
-      setPos(inst, pointOnArc(from, to, s));
-
-      if (!springSettled(s, v) && elapsed < ms * 2) inst.raf = requestAnimationFrame(tick);
-      else {
-        inst.raf = undefined;
-
-        if (inst.action) inst.action.arrived = true;
-        setPos(inst, to);
-      }
+      const target = companion ? inst.companion?.point ?? inst.aim ?? from : to;
+      if (!springSettled(s, v) && elapsed < ms * 2) {
+        setPos(inst, pointOnArc(from, target, s));
+        inst.raf = requestAnimationFrame(tick);
+      } else arrive(target);
     };
 
     inst.raf = requestAnimationFrame(tick);

@@ -360,6 +360,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     surface = next ? "details" : "summary";
 
     if (hasDetails()) {
+      fillCard();
       clip.classList.remove("up");
       clip.classList.toggle("up", TOP + shownDy + H + more.offsetHeight + EDGE_MARGIN > innerHeight);
     }
@@ -367,7 +368,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     more.classList.toggle("on", hasDetails());
     clearInterval(tick);
 
-    if (hasDetails()) { fillCard(); tick = setInterval(fillCard, 1000); }
+    if (hasDetails()) tick = setInterval(fillCard, 1000);
     else if (shadow.activeElement && more.contains(shadow.activeElement)) (shadow.activeElement as HTMLElement).blur();
     reshape(MORPH);
   }
