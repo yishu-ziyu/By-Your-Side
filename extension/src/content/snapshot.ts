@@ -1,9 +1,12 @@
+import { readingSurface } from "../shared/reading-scope.js";
+import { readMainText } from "./read-main-text.js";
 import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
 import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
 
 (function () {
   const ns = (window.__sideagent ??= {});
 
+  ns.readMainText = readMainText;
   if (typeof ns.snapshot === "function") return;
 
   const MAX_OUTPUT = 12_000;
@@ -64,6 +67,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
   }
 
   ns.snapshot = function snapshot(scope?: string): string {
+    const surface = readingSurface();
     const viewportOnly = scope === "viewport";
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -365,7 +369,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
       if (++visitedElements > MAX_WALK_ELEMENTS) { hitWalkLimit = true; return; }
       const tag = el.tagName.toLowerCase();
 
-      if (SKIP_TAGS.has(tag)) return;
+      if (SKIP_TAGS.has(tag) || el.matches(surface.inactive)) return;
 
       let boxless = false;
       let rect: DOMRect | null = null;
@@ -418,7 +422,8 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
       ancestorPrefix.pop();
     }
 
-    if (document.documentElement) walkElement(document.documentElement, 0, 1);
+    const root = surface.modal ?? document.documentElement;
+    if (root) walkElement(root, 0, 1);
 
     const REST_MISSING = "\n... [truncated: the rest of the page is not listed here]";
     let out = "";

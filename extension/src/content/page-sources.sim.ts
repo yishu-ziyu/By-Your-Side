@@ -155,3 +155,23 @@ test("纯 CSS 切换可见性后不引用隐藏段落，同时能找到新显示
   assert.equal(ps.findUniqueSource("12,345.6元", ["旧版数据"]), null);
   assert.ok(ps.findUniqueSource("23,456.7元", ["新版数据"]));
 });
+
+test("同一网址更换前台区域后，旧引用不可复用，短语和数字都只匹配当前原文", async () => {
+  const old = h("p", {}, "旧版报告 12,345.6元");
+  const front = h("p", {}, "新版报告 23,456.7元");
+  const modal = h("section", { role: "dialog", "aria-modal": "true" }, front);
+  modal.computed.display = "none";
+  installPageSourcesEnv(h("body", {}, old, modal));
+  const ps = await import("./page-sources.js");
+  const id = ps.documentIdentity();
+  const saved = ps.findPhraseSource("旧版报告", "", "旧版报告");
+  assert.ok(saved);
+  assert.ok(ps.findUniqueSource("12,345.6元", ["旧版报告"]));
+  modal.computed.display = "block";
+  assert.notEqual(ps.documentIdentity().document, id.document);
+  assert.equal(ps.resolveSource(saved), null);
+  assert.equal(ps.findPhraseSource("旧版报告", "", "旧版报告"), null);
+  assert.equal(ps.findUniqueSource("12,345.6元", ["旧版报告"]), null);
+  assert.ok(ps.findPhraseSource("新版报告", "", "新版报告"));
+  assert.ok(ps.findUniqueSource("23,456.7元", ["新版报告"]));
+});

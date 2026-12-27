@@ -97,6 +97,7 @@ interface SideAgentCursor {
 }
 
 interface SideAgentNamespace {
+  readMainText?: typeof import("./content/read-main-text.js").readMainText;
   refs?: Map<number, Element>;
   snapshot?: (scope?: string) => string;
   dom?: SideAgentDomOps;

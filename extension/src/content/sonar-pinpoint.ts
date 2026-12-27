@@ -1,4 +1,5 @@
-import { isPageInteractionMessage } from '../../../shared/protocol.js';
+import { scrollToSource, sourceInView } from "./source-scroll.js";
+import { isPageInteractionMessage, type PageElementSource } from '../../../shared/protocol.js';
 import { LEAD_COLOR } from '../../../shared/cast.js';
 import { findPhraseSource, findUniqueSource, resolveSource, sourceBox, documentIdentity } from './page-sources.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
@@ -20,7 +21,10 @@ export function installSonarPinpoint(): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
+  let cancelPending: (() => void) | undefined;
   const clear = () => {
+    cancelPending?.();
+    cancelPending = undefined;
     clearTimeout(timer);
 
     if (raf !== undefined) cancelAnimationFrame(raf);
@@ -72,21 +76,36 @@ export function installSonarPinpoint(): void {
     requestAnimationFrame(() => { hostEl.style.opacity = '1'; });
   }
 
-  function circleWhenSettled(element: Box): void {
+  function reveal(source: PageElementSource, element: HTMLElement, respond: (reply: { ok: boolean; error?: string }) => void): void {
     clear();
-    const deadline = performance.now() + SETTLE_MS;
-    let top = element.getBoundingClientRect().top;
+    const box = sourceBox(source, element);
+    scrollToSource(element, box, reduced.matches);
+    let previous = box.getBoundingClientRect();
     let still = 0;
 
+    const finish = () => {
+      cancelPending = undefined;
+      let verified = false;
+      try { verified = resolveSource(source) === element && sourceInView(element, box); } catch { verified = false; }
+      if (!verified) {
+        clear();
+        respond({ ok: false, error: '原文已变化或不可见，未能定位。' });
+        return;
+      }
+      showCircle(box);
+      respond({ ok: true });
+    };
     const wait = () => {
-      const now = element.getBoundingClientRect().top;
-      still = now === top ? still + 1 : 0;
-      top = now;
+      const now = box.getBoundingClientRect();
+      still = now.top === previous.top && now.left === previous.left ? still + 1 : 0;
+      previous = now;
 
-      if (still >= 4 || performance.now() > deadline) showCircle(element);
+      if (still >= 4) finish();
       else raf = requestAnimationFrame(wait);
     };
 
+    cancelPending = () => respond({ ok: false, error: '定位已取消。' });
+    timer = setTimeout(finish, SETTLE_MS);
     raf = requestAnimationFrame(wait);
   }
 
@@ -190,17 +209,8 @@ export function installSonarPinpoint(): void {
 
       return; }
 
-    const box = sourceBox(message.source, element);
-    const tall = box !== element && element.getBoundingClientRect().height > innerHeight / 2;
-    element.scrollIntoView({ behavior: reduced.matches || tall ? 'instant' : 'smooth', block: 'center' });
-
-    if (tall) {
-      const r = box.getBoundingClientRect();
-      window.scrollBy({ top: r.top + r.height / 2 - innerHeight / 2, behavior: 'instant' });
-    }
-
-    circleWhenSettled(box);
-    respond({ ok: true });
+    reveal(message.source, element, respond);
+    return true;
   });
   window.addEventListener('pagehide', () => { clear(); unpeek(); });
 }

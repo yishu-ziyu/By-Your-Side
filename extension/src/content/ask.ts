@@ -1,3 +1,4 @@
+import { readMainText } from "./read-main-text.js";
 import { createGooFilter } from '../shared/goo-filter.js';
 import { autoUpdate, computePosition, flip, inline, offset, shift, size } from "@floating-ui/dom";
 import { plainError } from "../../../shared/user-facing.js";
@@ -488,6 +489,7 @@ function boot(): void {
     return;
   }
 
+  (window.__sideagent ??= {}).readMainText = readMainText;
   installSonarPinpoint();
   installMemoryMark();
 installPageAssist();
