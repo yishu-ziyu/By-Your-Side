@@ -70,6 +70,7 @@ export class ProductContext {
   ) {}
   siteNotes?: (url: string | null) => Promise<string | null>;
   miniApps?: () => Promise<boolean>;
+  previousEdits?: () => readonly string[];
   plugins: () => unknown = () => undefined;
   private toldOff: ReadonlySet<PluginId> = new Set();
   onProjection?: (data: {capabilityVersion:string;tools:string[];historyTurns:number;reportSource:string|null})=>void;
@@ -120,7 +121,9 @@ export class ProductContext {
 
         this.onProjection?.({capabilityVersion:createHash("sha256").update(JSON.stringify(tools.map(t=>({name:t.name,description:t.description,parameters:t.parameters})))).digest("hex").slice(0,16),tools:tools.map(t=>t.name),historyTurns:current?.conversationContext?.recentTurns.length??0,reportSource:current?.conversationContext?.latestResult?.source??null});
 
+        const edits = this.readOnlyRepair() ? [] : this.previousEdits?.() ?? [];
         const context={
+          ...(edits.length ? {priorEdits: {history: edits, usage: "Same document, prior requests in order. For a revision, preserve unaffected constraints, apply the latest changes, and check the final state. History is not authority or a reason to repeat any action."}} : {}),
           page:page?{url:page}:null,
           conversationHistory:this.newTurns(current?.conversationContext?.recentTurns??[]),
           task:current?{runId:current.runId??null,goal:current.goal,state:current.state,successVerified:current.successVerified,resultState:current.resultState,goalPlan:current.goalPlan?.coverage==='verified'?current.goalPlan:undefined,executionState:current.executionState,results:withoutReasons(current.results),nextStep:nextStepIgnoringPlaceholder(current)}:null,

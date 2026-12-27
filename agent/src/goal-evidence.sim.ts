@@ -102,3 +102,32 @@ test("核对看到提问当时的上一页和此前讨论的页面，不能用�
   ledger.beginRequest(null);
   assert.equal(input().pageReferences, undefined);
 });
+
+test("改口后核对同一表单时带上前面的要求，但它们不构成再次执行的授权", () => {
+  const ledger = new GoalLedger();
+  const page = { tabId: 7, url: "https://example.org/order", documentId:"first", title:"预约" };
+  const input = () => ledger.input({snapshot:null,goal:"撤掉投影", requestStartedAt:0,copies:[],files:[],lastReply:"已改",tabId:7,page:null,userTookOver:false});
+  ledger.beginRequest(page);
+  ledger.observeCall("fill",{tabId:7,target:"name"},{});
+  ledger.confirmGoal(["预约六人，要投影，不提交"]);
+  ledger.beginRequest(page);
+  ledger.observeCall("fill",{tabId:7,target:"name"},{});
+  ledger.confirmGoal(["改八人，要白板"]);
+  ledger.beginRequest(page);
+  assert.deepEqual(input().priorEdits, ["预约六人，要投影，不提交","改八人，要白板"]);
+  assert.deepEqual(input().goal, ["撤掉投影"]);
+  ledger.beginRequest({...page,tabId:8});
+  assert.equal(input().priorEdits, undefined);
+  ledger.beginRequest({...page,url:"https://example.org/other"});
+  assert.equal(input().priorEdits, undefined);
+});
+
+test("同一网址重新加载成新文档时，上一份草稿不能污染新任务", () => {
+  const ledger = new GoalLedger();
+  const page = {tabId: 7, url:"https://example.org/order", documentId:"v1"};
+  ledger.beginRequest(page);
+  ledger.observeCall("fill",{tabId:7,target:"name"},{});
+  ledger.confirmGoal(["刚才那份文案"]);
+  ledger.beginRequest({...page,documentId:"v2"});
+  assert.deepEqual(ledger.previousEdits(), []);
+});

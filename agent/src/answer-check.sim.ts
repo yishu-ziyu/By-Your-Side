@@ -111,3 +111,15 @@ test("讨论已经完成，第三处引用在快照里找不到：修复定位�
   assert.ok(!events.some(e => e.kind === "fact_check" && e.replacement));
   assert.equal(state.finished, 1);
 });
+
+test("逐项核对保留结果，只认出现在当前页的证据，不能用回答代替网页", async () => {
+  const { results } = await runCheck({ checks:[{ status:"done", items:[
+    {text:"核对价格",done:true,pageQuote:"价格 12 元"},
+    {text:"确认余量",done:true,pageQuote:"还有十份"},
+  ] }]});
+  assert.deepEqual(results[0]?.items, [
+    {text:"核对价格",done:true,matchedPage:true},
+    {text:"确认余量",done:false},
+  ]);
+  assert.equal(results[0]?.status,"open");
+});

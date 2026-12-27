@@ -1200,6 +1200,7 @@ if(required.includes(key))candidates.set(key,attachment);
       wrapper.voiceConversationId = options?.conversationId ?? null;
       deliveryEmit.current = event => wrapper.emitValidatedDelivery(event);
       wrapper.productContext = productContext;
+      if (productContext) productContext.previousEdits = () => wrapper.goalLedger.previousEdits();
       wrapper.failurePolicy = failurePolicy;
 
       wrapper.noProgressPolicy = noProgressPolicy;
@@ -2684,6 +2685,7 @@ return;}
 
     const checkpoint = {
       goalPlan:current?.goalPlan,
+      previousReview: snapshot.goalCheck?.items?.map(item => ({ requirement: item.text, previouslyMet: item.done, pageQuoteMatched: !!item.matchedPage })),
       confirmed: [...(snapshot.foldedResults?.recent ?? []).slice(-4).map(text => text.slice(0, 160)), ...descriptions("satisfied", 8)].slice(0, 8),
       ...(snapshot.foldedResults?.count ? { confirmedEarlier: snapshot.foldedResults.count } : {}),
       unknown: results.filter(item => item.status === "unknown").slice(0, 8).map(item => ({
