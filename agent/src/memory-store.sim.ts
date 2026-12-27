@@ -208,8 +208,9 @@ test("写入失败时清空缓存，下一次读取从底层重新同步；Memor
   await store.list();
   memDoc.failWriteOnce();
   await assert.rejects(() => store.forget({ id: "mem-0", expectedVersion: 1 }), /Simulated write failure/);
+  const readsAfterFailure = memDoc.reads;
   assert.equal((await store.list()).length, 120);
-  assert.equal(memDoc.reads, 2, "写失败后必须失效缓存并重新读取底层");
+  assert.equal(memDoc.reads, readsAfterFailure + 1, "写失败后必须失效缓存并重新读取底层");
 
   const runtime = new MemoryRuntime(store, "c-hot", () => {});
   const host = new ExtensionHost({ factories: [runtime.extension()], allTools: () => [], activeToolNames: () => [], abort: () => {} });
@@ -256,4 +257,38 @@ test("写入失败时清空缓存，下一次读取从底层重新同步；Memor
     Object.defineProperty(globalThis.crypto.subtle, "digest", { configurable: true, value: origDigest });
     runtime.invalidateUserTurn();
   }
+});
+
+test("恢复已落盘但通知尚未到达，排队的使用计数不得覆盖新记忆或任务", async () => {
+  const memory = (id: string) => JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 4, methodRev: 0, entries: [makeMemory(id, id)], forgottenExperiences: [] });
+  const tasks = (id: string) => JSON.stringify({ format: 1, tasks: [makeTask(id, id)] });
+  const memDoc = instrumentedDoc(memory("old"));
+  const taskDoc = instrumentedDoc(tasks("old"));
+  const store = new MemoryStore(memDoc.doc);
+  const history = new TaskHistoryStore(taskDoc.doc);
+  await store.markUsed([{ id: "old", version: 1 }]);
+  await history.markUsed(["old"], Date.now());
+  const restored = [memory("restored"), tasks("restored")];
+  await Promise.all([
+    memDoc.doc.exclusive(async () => memDoc.setRaw(restored[0]!)),
+    taskDoc.doc.exclusive(async () => taskDoc.setRaw(restored[1]!)),
+    store.flushPendingUsage(), history.flushPendingUsage(),
+  ]);
+  assert.deepEqual([memDoc.raw, taskDoc.raw], restored);
+  assert.deepEqual((await store.list()).map(item => item.id), ["restored"]);
+  assert.deepEqual((await history.list()).map(item => item.id), ["restored"]);
+});
+
+test("评测模式跳过写入时任务不可见，恢复正常后不得混入个人历史", async () => {
+  const doc = instrumentedDoc(JSON.stringify({ format: 1, tasks: [makeTask("user", "个人任务")] }));
+  let paused = true;
+  const history = new TaskHistoryStore({
+    read: doc.doc.read, exclusive: doc.doc.exclusive,
+    write: async text => { if (!paused) await doc.doc.write(text); },
+  });
+  await history.record(makeTask("evaluation", "评测任务"));
+  assert.deepEqual((await history.list()).map(t => t.id), ["user"]);
+  paused = false;
+  await history.record(makeTask("next", "继续工作"));
+  assert.deepEqual((await new TaskHistoryStore(doc.doc).list()).map(t => t.id).sort(), ["next", "user"]);
 });
