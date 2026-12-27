@@ -490,6 +490,7 @@ export function mountVoiceUI(composer: HTMLElement, getConversation: () => strin
 
   return {
     stop: () => client.stop(),
+    retarget: (conversationId: string) => client.retarget(conversationId),
     setGuideStatus: (detail: string | null) => {
       guideDetail = detail?.trim() ?? '';
       syncStateDetail();
