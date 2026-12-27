@@ -311,6 +311,7 @@ test("mountApp blocks historical <app> auto-read after h:<seq> upgrades to d:<de
     location: { search: "", href: "chrome-extension://test/sidepanel.html" },
     document: { querySelectorAll: () => [], createElement: makeEl, createElementNS: () => ({}) },
     chrome: {
+      windows: { getCurrent: async () => ({ id: 1 }) },
       tabs: {
         onActivated: { addListener() {} },
         onUpdated: { addListener() {} },
