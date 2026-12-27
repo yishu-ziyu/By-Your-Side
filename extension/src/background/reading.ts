@@ -1,3 +1,5 @@
+import { savePageNote } from './page-notes.js';
+import { normalizePageNoteUrl } from '../shared/page-notes-store.js';
 import { stateIs } from '../../../shared/task-state.js';
 import { answerMarkdown } from '../../../shared/answer-cards.js';
 import type { PageContext } from '../../../shared/protocol.js';
@@ -78,7 +80,11 @@ export function installReading(deps: Dependencies) {
     diagnostic.terminal = key;
     diagnostic.trace.record('reading_result', { requestId: record.requestId, threadId: record.threadId, turn });
   };
-  let opening = false;
+  const opening = new Map<number, { requestId?: string }>();
+  const finishOpening = (record: ReadingRecord) => {
+    const tabId = record.source.tabId;
+    if (record.handoffRequestId && opening.get(tabId)?.requestId === record.handoffRequestId) opening.delete(tabId);
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const routes = new Map<string, (route: ReadingRoute) => void>();
   const kinds = new Map<string, (kind: ReadingKind) => void>();
@@ -98,6 +104,13 @@ export function installReading(deps: Dependencies) {
   let voiced: ReadingRecord | null = null;
   let prefetched: { threadId: string; requestId: string; key: string; latest?: ReadingEvent; timer: ReturnType<typeof setTimeout>; decide: (route: ReadingRoute | null) => void } | null = null;
   const runs = new Map<string, { threadId: string; sawRun: boolean; settle?: ReturnType<typeof setTimeout>; deliveries: string[]; text: string }>();
+
+  const removeRun = (id: string) => {
+    const run = runs.get(id);
+    if (!run) return false;
+    clearTimeout(run.settle);
+    return runs.delete(id);
+  };
 
   const cancelPrefetch = () => {
     if (!prefetched) return;
@@ -145,6 +158,7 @@ export function installReading(deps: Dependencies) {
     record.canAct = true;
     record.turns = composed.candidate.turns;
     record.transferredConversationId = undefined;
+    finishOpening(record);
     record.handoffRequestId = undefined;
   };
 
@@ -161,7 +175,7 @@ export function installReading(deps: Dependencies) {
     const turn = agentTurn(record);
 
     if (!turn) return;
-    if (record.agentConversationId) runs.delete(record.agentConversationId);
+    if (record.agentConversationId) removeRun(record.agentConversationId);
     Object.assign(turn, {state: 'error', error, step: undefined});
     publish(record);
   };
@@ -182,6 +196,8 @@ export function installReading(deps: Dependencies) {
 
     if (!turn) return;
     await syncAgent(record, conversationId);
+    if (agentTurn(record) !== turn) return;
+    removeRun(conversationId);
     const source = [...record.turns].reverse().find(t => t.source)?.source ?? record.source;
     runs.set(conversationId, {threadId: record.threadId, sawRun: false, deliveries: [], text: ''});
     const context: PageContext = {tabId: record.source.tabId, title: record.source.title, url: record.source.url, selection: {text: source.text.slice(0, 2000)}};
@@ -202,7 +218,7 @@ export function installReading(deps: Dependencies) {
 
   const finishAgent = (record: ReadingRecord, view: TaskView) => {
     const conversationId = record.agentConversationId!, run = runs.get(conversationId), turn = agentTurn(record);
-    runs.delete(conversationId);
+    removeRun(conversationId);
 
     if (!turn) return;
     turn.step = undefined;
@@ -309,7 +325,7 @@ export function installReading(deps: Dependencies) {
     const turn = record.turns.at(-1)!;
 
     if (!turn.agent) deps.send({type: 'reading_cancel', threadId: record.threadId, requestId: record.requestId});
-    else if (record.agentConversationId && runs.delete(record.agentConversationId)) deps.stopTask(record.agentConversationId);
+    else if (record.agentConversationId && removeRun(record.agentConversationId)) deps.stopTask(record.agentConversationId);
     turn.state = 'stopped';
     turn.step = undefined;
     finishDiagnostic(record);
@@ -318,12 +334,51 @@ export function installReading(deps: Dependencies) {
     if (announce) publish(record);
   };
 
+  const handoff = async (record: ReadingRecord, attempt: {requestId?: string}, finish: () => void) => {
+    if (opening.get(record.source.tabId) !== attempt) throw new Error('阅读页面已变化，请重新选择。');
+
+    if (readingBusy(record) && !agentTurn(record)) throw new Error('先停止回答，或等回答写完，再在侧栏继续。');
+
+    if (record.transferredConversationId) {
+      finish();
+      deps.select(record.transferredConversationId, record.source.tabId);
+      return {ok: true, record};
+    }
+
+    if (record.agentConversationId) {
+      await syncAgent(record, record.agentConversationId);
+      if (opening.get(record.source.tabId) !== attempt) throw new Error('阅读页面已变化，请重新选择。');
+      finish();
+      deps.select(record.agentConversationId, record.source.tabId);
+      record.transferredConversationId = record.agentConversationId;
+      publish(record);
+
+      return {ok: true, record};
+    }
+
+    record.handoffError = undefined;
+    record.handoffRequestId ??= crypto.randomUUID();
+    attempt.requestId = record.handoffRequestId;
+    persist();
+
+    if (!deps.send({type: 'conversation_create', requestId: record.handoffRequestId, title: `阅读 · ${record.source.text.slice(0, 28)}`, reading: record})) throw new Error('没有连接到助手，现在不能转到侧栏。');
+
+    return {ok: true, record};
+  };
+
   const documentKey = (sender: chrome.runtime.MessageSender) => sender.documentId ? `document:${sender.documentId}` : `url:${sender.url}`;
   chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     if (!raw || typeof raw.type !== 'string' || !raw.type.startsWith('reading_') || !sender.tab?.id || sender.frameId !== 0) return;
     const tab = sender.tab;
+    if (raw.type === 'reading_note') {
+      if (!sender.url || normalizePageNoteUrl(sender.url) !== raw.pageKey) return;
+      void savePageNote(sender.url, raw).then(() => respond({ok: true}), () => respond({ok: false}));
+      return true;
+    }
 
-    if (raw.type === 'reading_handoff') opening = true;
+    const attempt: { requestId?: string } = {};
+    if (raw.type === 'reading_handoff') opening.set(tab.id!, attempt);
+    const finish = () => { if (opening.get(tab.id!) === attempt) opening.delete(tab.id!); };
     const opened = raw.type === 'reading_handoff' ? chrome.sidePanel.open({tabId: tab.id!}) : Promise.resolve();
     void (async () => {
       await ready;
@@ -354,6 +409,7 @@ export function installReading(deps: Dependencies) {
             const oldest = [...records.values()].filter(r => !readingBusy(r)).sort((a,b) => a.updatedAt - b.updatedAt)[0];
 
             if (!oldest) throw new Error('打开的阅读卡太多了。先关掉一张。');
+            finishOpening(oldest);
             records.delete(oldest.threadId);
             diagnostics.delete(oldest.threadId);
           }
@@ -414,40 +470,18 @@ export function installReading(deps: Dependencies) {
 
       if (raw.type === 'reading_handoff') {
         await opened;
-
-        if (readingBusy(record) && !agentTurn(record)) throw new Error('先停止回答，或等回答写完，再在侧栏继续。');
-
-        if (record.transferredConversationId) { opening = false; deps.select(record.transferredConversationId, record.source.tabId);
-
- return {ok: true, record}; }
-
-        if (record.agentConversationId) {
-          await syncAgent(record, record.agentConversationId);
-          opening = false;
-          deps.select(record.agentConversationId, record.source.tabId);
-          record.transferredConversationId = record.agentConversationId;
-          publish(record);
-
-          return {ok: true, record};
-        }
-
-        record.handoffError = undefined;
-        record.handoffRequestId ??= crypto.randomUUID();
-        persist();
-
-        if (!deps.send({type: 'conversation_create', requestId: record.handoffRequestId, title: `阅读 · ${record.source.text.slice(0, 28)}`, reading: record})) throw new Error('没有连接到助手，现在不能转到侧栏。');
-
-        return {ok: true, record};
+        return handoff(record, attempt, finish);
       }
 
       throw new Error('未知阅读操作。');
-    })().then(respond, error => { if (raw.type === 'reading_handoff') opening = false; respond({ok: false, error: error instanceof Error ? error.message : '阅读操作失败。'}); });
+    })().then(respond, error => { finish(); respond({ok: false, error: error instanceof Error ? error.message : '阅读操作失败。'}); });
     void opened.catch(() => {});
 
     return true;
   });
 
   const dropTab = (tabId: number) => {
+    opening.delete(tabId);
     void ready.then(() => { for (const [key, r] of records) if (r.source.tabId === tabId) {if (!agentTurn(r)) stop(r); records.delete(key); diagnostics.delete(key);}
 
  persist(); });
@@ -504,7 +538,7 @@ export function installReading(deps: Dependencies) {
     },
     routed(result: ReadingRouteResult) { routes.get(result.requestId)?.(result.route); },
     judged(result: ReadingKindResult) { kinds.get(result.requestId)?.(result.kind); },
-    resumeOnOpen: (id: string) => opening || [...records.values()].some(r => r.transferredConversationId === id),
+    resumeOnOpen: (id: string) => opening.size > 0 || [...records.values()].some(r => r.transferredConversationId === id),
     receive(event: ReadingEvent) {
       void ready.then(() => {
         const record = records.get(event.threadId);
@@ -516,7 +550,7 @@ export function installReading(deps: Dependencies) {
         }
 
         if (record && record.handoffRequestId === event.requestId && event.state === 'error') {
-          opening = false; record.handoffError = event.error ?? '没能转到侧栏。再试一次。'; record.handoffRequestId = undefined; publish(record);
+          finishOpening(record); record.handoffError = event.error ?? '没能转到侧栏。再试一次。'; record.handoffRequestId = undefined; publish(record);
 
  return;
         }
@@ -540,7 +574,7 @@ export function installReading(deps: Dependencies) {
       if (!conversationId || !run) return;
       const record = records.get(run.threadId);
 
-      if (!record || record.agentConversationId !== conversationId || !agentTurn(record)) { runs.delete(conversationId);
+      if (!record || record.agentConversationId !== conversationId || !agentTurn(record)) { removeRun(conversationId);
 
  return; }
       const turn = agentTurn(record)!;
@@ -564,9 +598,11 @@ export function installReading(deps: Dependencies) {
 
       if (view.state === 'running') { run.sawRun = true; turn.step = stepOf(view); publish(record); }
       else if (view.state === 'paused') { turn.step = '页面现在归你，操作完在侧栏点「交还」'; publish(record); }
-      else if (run.sawRun && stateIs(view.state, 'idle', 'cancelled', 'failed', 'interrupted')) run.settle = setTimeout(() => finishAgent(record, view), SETTLE_MS);
+      else if (run.sawRun && stateIs(view.state, 'idle', 'cancelled', 'failed', 'interrupted')) run.settle = setTimeout(() => { if (runs.get(conversationId) === run) finishAgent(record, view); }, SETTLE_MS);
     },
     disconnected() {
+      opening.clear();
+      for (const id of runs.keys()) removeRun(id);
       void ready.then(() => { for (const r of records.values()) if (readingBusy(r)) { Object.assign(r.turns.at(-1)!, {state: 'error', error: '连接中断，已保留回答。恢复连接后可以重试。'}); publish(r); } });
     },
     created(message: Extract<ServerMessage, {type: 'conversation_created'}>) {
@@ -585,12 +621,23 @@ export function installReading(deps: Dependencies) {
         const record = [...records.values()].find(r => r.handoffRequestId === message.requestId);
 
         if (!record || record.transferredConversationId === message.conversation.id) return;
-        deps.select(message.conversation.id, record.source.tabId);
-        await deps.import(message.conversation.id, record);
-        record.transferredConversationId = message.conversation.id;
-        record.handoffError = undefined;
-        opening = false;
-        publish(record);
+        const attempt = opening.get(record.source.tabId);
+        if (!attempt || attempt.requestId !== message.requestId) return;
+        try {
+          await deps.import(message.conversation.id, record);
+          if (opening.get(record.source.tabId) !== attempt) return;
+          deps.select(message.conversation.id, record.source.tabId);
+          record.transferredConversationId = message.conversation.id;
+          record.handoffError = undefined;
+        } catch {
+          if (opening.get(record.source.tabId) !== attempt) return;
+          record.handoffError = '没能转到侧栏。再试一次。';
+        } finally {
+          if (opening.get(record.source.tabId) === attempt) {
+            finishOpening(record);
+            publish(record);
+          }
+        }
       });
     },
   };

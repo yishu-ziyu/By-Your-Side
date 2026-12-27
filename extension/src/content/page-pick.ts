@@ -593,17 +593,25 @@ class PointSession {
     const hide = document.createElement("style");
     hide.textContent = `${OVERLAYS} { visibility: hidden !important; }`;
     document.documentElement.append(hide);
-    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-    const shot = new Promise<string | null>(resolve => {
-      const timer = setTimeout(() => resolve(null), CAPTURE_WAIT_MS);
-      this.captured.set(id, dataUrl => { clearTimeout(timer); resolve(dataUrl); });
-    });
-    this.post({ type: "capture", id, rect, viewport: { width: innerWidth, height: innerHeight } });
-    const dataUrl = await shot;
-    this.captured.delete(id);
-    hide.remove();
-    this.busy = false;
-
+    const { signal } = this.listening;
+    const restore = () => hide.remove();
+    signal.addEventListener("abort", restore, { once: true });
+    let dataUrl: string | null;
+    try {
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      if (this.stopped) return;
+      const shot = new Promise<string | null>(resolve => {
+        const timer = setTimeout(() => resolve(null), CAPTURE_WAIT_MS);
+        this.captured.set(id, value => { clearTimeout(timer); resolve(value); });
+      });
+      this.post({ type: "capture", id, rect, viewport: { width: innerWidth, height: innerHeight } });
+      dataUrl = await shot;
+    } finally {
+      signal.removeEventListener("abort", restore);
+      this.captured.delete(id);
+      restore();
+      this.busy = false;
+    }
     if (this.stopped) return;
     const base = element.getBoundingClientRect();
     const origin = captureOrigin(element, region ?? rectOfElement(element));

@@ -264,9 +264,14 @@ export function installPagePoint(deps: Dependencies) {
 
       if (disconnected || stopped.has(message.requestId)) return;
       if (!target) { post(port, { type: "result", requestId: message.requestId, text: "", error: "没能交给助手。在侧栏新建一个会话再试。" }); return; }
-      runs.set(target, { port, requestId: message.requestId, sourceTabId: tabId, windowId, saw: false, deliveries: [], text: "" });
+      const previous = runs.get(target);
+      if (previous) clearTimeout(previous.settle);
+      const current: AgentRun = { port, requestId: message.requestId, sourceTabId: tabId, windowId, saw: false, deliveries: [], text: "" };
+      runs.set(target, current);
 
       if (!await deps.act(target, message.shown, context(), attachmentsOf(ask.picks, ask.images, tabId))) {
+        if (runs.get(target) !== current) return;
+        clearTimeout(current.settle);
         runs.delete(target);
         post(port, { type: "result", requestId: message.requestId, text: "", error: "没能交给助手。请先连接模型。" });
       }
@@ -327,6 +332,7 @@ export function installPagePoint(deps: Dependencies) {
         post(run.port, { type: "step", requestId: run.requestId, text: (view.active.at(-1)?.action ?? view.lastAction?.action ?? "正在处理").slice(0, 120) });
       } else if (view.state === "paused") post(run.port, { type: "step", requestId: run.requestId, text: "等你操作。做完在侧栏点「交还」" });
       else if (run.saw) run.settle = setTimeout(() => {
+        if (runs.get(conversationId) !== run) return;
         runs.delete(conversationId);
         const text = (run.deliveries.join("\n\n") || answerMarkdown(run.text)).slice(0, ANSWER_MAX);
         const failed = view.state === "failed" || !text.trim();

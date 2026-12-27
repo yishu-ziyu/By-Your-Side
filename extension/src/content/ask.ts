@@ -299,14 +299,6 @@ function installedAlready(): boolean {
   return alive;
 }
 
-function latestChartOf(answers: ReadonlyArray<{ extra?: ContextAttachment }>): SelectionChartMenu | undefined {
-  for (let i = answers.length - 1; i >= 0; i--) {
-    const chart = answers[i]!.extra?.chart;
-    if (chart) return chart;
-  }
-  return undefined;
-}
-
 function syncChartMenu(answerMenu: Element, chart: SelectionChartMenu | undefined, hasOther: boolean): void {
   const section = answerMenu.querySelector<HTMLElement>('.answer-menu-chart');
   if (!section) return;
@@ -350,13 +342,12 @@ async function handleChartMenuAction(
   action: string | undefined,
   target: HTMLElement,
   answerMenu: Element,
-  answers: ReadonlyArray<{ extra?: ContextAttachment }>,
+  chart: SelectionChartMenu | undefined,
   closeMenu: () => void,
   notify: (message: string) => void,
 ): Promise<void> {
   if (!action?.startsWith('chart-')) return;
   closeMenu();
-  const chart = latestChartOf(answers);
   if (!chart) return;
   if (action === 'chart-mode') {
     const mode = target.dataset.mode as ChartViewMode | undefined;
@@ -1312,7 +1303,7 @@ installPageAssist();
         item.meta.replaceChildren(...parts);
       }
       if (index === activeTurnIndex) {
-        syncAnswerMenu(answerMenu, answerMore, item.extra?.chart ?? latestChartOf(answers), { index, detailed: item.detailed, hasDetails, done, deep, sending });
+        syncAnswerMenu(answerMenu, answerMore, item.extra?.chart, { index, detailed: item.detailed, hasDetails, done, deep, sending });
         if (item.extra?.settle) answerMore.hidden = true;
       }
     }
@@ -1440,12 +1431,12 @@ installPageAssist();
     if (pendingTurn.parentElement !== messages || pendingTurn !== messages.lastElementChild) messages.append(pendingTurn);
   }
 
-  function openReading(keyboard = false, immediate = false): Promise<void> {
+  function openReading(keyboard = false, immediate = false, viaVoice = false): Promise<void> {
     if (!snapshot) {
       return Promise.resolve();
     }
 
-    const fromRect = isVisible() && !isCard() ? surface.getBoundingClientRect() : null;
+    const fromRect = !viaVoice && isVisible() && !isCard() ? surface.getBoundingClientRect() : null;
     const version = selectionVersion;
     const source = snapshot.source;
     rememberDraft();
@@ -1458,8 +1449,10 @@ installPageAssist();
     side = null;
     manualPos = null;
     gesture = null;
-    lastFocus = document.activeElement instanceof HTMLElement && !host.contains(document.activeElement) ? document.activeElement : lastFocus;
-    input.value = '';
+    if (!viaVoice) {
+      lastFocus = document.activeElement instanceof HTMLElement && !host.contains(document.activeElement) ? document.activeElement : lastFocus;
+      input.value = '';
+    }
     render();
 
     if (!fromRect) {
@@ -1470,8 +1463,9 @@ installPageAssist();
       restore.hidden = true;
       position();
     }
+    if (viaVoice) growFromCursor();
     highlight();
-    input.focus({ preventScroll: true });
+    if (!viaVoice) input.focus({ preventScroll: true });
 
     const pending = rpc('reading_open', { source }).then(result => {
       if (version !== selectionVersion) {
@@ -1479,7 +1473,7 @@ installPageAssist();
       }
 
       record = result.record;
-      const draft = drafts.get(record!.threadId);
+      const draft = viaVoice ? undefined : drafts.get(record!.threadId);
 
       if (draft && !input.value) input.value = draft;
       render();
@@ -1511,55 +1505,32 @@ installPageAssist();
 
     if (stale()) throw new Error('又按住说话了。');
 
-    if (opening) await opening.catch(() => {});
+    try {
+      if (opening) await opening.catch(() => {});
 
-    if (!(isVisible() && isCard() && record)) {
-      if (!target) throw new Error('没有选中的文字。');
-      snapshot = target;
-      selectionVersion++;
-      await voiceOpen();
+      if (!(isVisible() && isCard() && record)) {
+        if (!target) throw new Error('没有选中的文字。');
+        snapshot = target;
+        selectionVersion++;
+        await voiceOpen();
+      }
+
+      if (stale()) throw new Error('又按住说话了。');
+
+      let accepted = false;
+      await send(question, false, true, 'fast', true, target?.source, () => {
+        accepted = true;
+        if (voice === exchange) voice = null;
+      });
+
+      if (!accepted || record?.turns.at(-1)?.question !== question) throw new Error('没能交给阅读卡。');
+    } finally {
+      if (exchange && voice === exchange && exchange.phase !== 'listening') retract();
     }
-
-    if (stale()) throw new Error('又按住说话了。');
-
-    await send(question, false, true, 'fast', true, target?.source, () => {
-      if (voice === exchange) voice = null;
-    });
-
-    if (record?.turns.at(-1)?.question !== question) throw new Error('没能交给阅读卡。');
   }
 
   function voiceOpen(): Promise<void> {
-    if (!snapshot) return Promise.resolve();
-    const version = selectionVersion;
-    const source = snapshot.source;
-    rememberDraft();
-    closeMenu();
-    report();
-    record = undefined;
-    surfaceMode = "card";
-    side = null;
-    manualPos = null;
-    gesture = null;
-    render();
-
-    if (isVisible()) animate('morph');
-    else show();
-    growFromCursor();
-    highlight();
-
-    const pending = rpc('reading_open', { source }).then(result => {
-      if (version !== selectionVersion) return;
-      record = result.record;
-      render();
-    });
-
-    const tracked: Promise<void> = pending.finally(() => {
-      if (opening === tracked) opening = null;
-    });
-    opening = tracked;
-
-    return tracked;
+    return openReading(false, false, true);
   }
 
   function growFromCursor(): void {
@@ -2020,7 +1991,7 @@ installPageAssist();
         }
       }
       else {
-        await handleChartMenuAction(action, target, answerMenu, answers, closeMenu, (note) => {
+        await handleChartMenuAction(action, target, answerMenu, answers[activeTurnIndex]?.extra?.chart, closeMenu, (note) => {
           report(note, true);
           setTimeout(() => { if (error.textContent === note) report(); }, 1800);
         });
@@ -2196,6 +2167,7 @@ installPageAssist();
     notes.dispose();
     resizes.disconnect();
     clearInterval(navigationTimer);
+    clearInterval(followTimer);
 
     return true;
   }

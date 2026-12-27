@@ -85,7 +85,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       return {document: state.token, language: state.language, ...looks(state), translated: done, remaining: state.blocks.size - done, unsupported: 0, blocks: []};
     }
 
-    if (!state) {
+    if (!state || state.url !== documentUrl()) {
       const paragraphs = [...readParagraphs()].filter(([, nodes]) => !tooLarge(nodes)).sort(([a], [b]) => fromViewport(a) - fromViewport(b));
 
       for (const [, nodes] of paragraphs.slice(0, command.maxBlocks ?? 8)) {
