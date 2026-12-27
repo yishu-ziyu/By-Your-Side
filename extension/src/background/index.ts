@@ -159,11 +159,22 @@ const panelCreations = new Map<string, chrome.runtime.Port>();
 
 function panelConversation(port: chrome.runtime.Port): string { return panelSelection.get(port) ?? selectedConversationId; }
 
+// WHY: 侧栏停在"还没建的新会话"上时，那个编号在目录里不存在。给它建控制器没有意义，等真建了再说。
+function knownConversation(id: string): boolean { return conversationSummaries.some(c => c.id === id); }
+
 function followFocused(id: string): void {
   selectedConversationId = id;
+  // WHY: 还没建的空白只记在内存里。记进存储的话，下次打开会去继承一个不存在的会话。
+  if (knownConversation(id)) void chrome.storage.local.set({ selectedConversationId: id });
   setVisibleConversationId(id);
-  void chrome.storage.local.set({ selectedConversationId: id });
   controller(id);
+}
+
+// WHY: 网页里的请求（右键菜单、划词转侧栏、页内直说）要投进侧栏当前的会话。停在还没建的空白上时，先建一个再投。
+async function conversationForRequest(windowId: number | undefined): Promise<string> {
+  const current = conversationForWindow(windowId, true);
+  if (current && knownConversation(current)) return current;
+  return await openConversation(windowId) ?? current;
 }
 
 function selectInPanel(port: chrome.runtime.Port, id: string): void {
@@ -652,7 +663,7 @@ const reading = installReading({
 const CONVERSATION_OPEN_MS = 10_000;
 const openingConversations = new Map<string, (id: string | null) => void>();
 
-function openConversation(windowId: number): Promise<string | null> {
+function openConversation(windowId: number | undefined): Promise<string | null> {
   const requestId = `page-point-${crypto.randomUUID()}`;
 
   return new Promise<string | null>(resolve => {
@@ -674,7 +685,8 @@ function openConversation(windowId: number): Promise<string | null> {
 }
 
 const pagePoint = installPagePoint({
-  heldByUser: async id => { const c = controller(id); await c.ready; return c.isUserHeld(LEAD_SESSION_ID); },
+  // WHY: 侧栏停在还没建的空白上时，页内直说要先建会话。对 page-point 来说，这个会话等于"现在用不了"。
+  heldByUser: async id => { if (!knownConversation(id)) return true; const c = controller(id); await c.ready; return c.isUserHeld(LEAD_SESSION_ID); },
   openConversation,
   send: message => transport.sendClientMessage(message),
   conversationForWindow,
@@ -1026,10 +1038,10 @@ ensureAskMenu();
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 installQuietTabs();
 
-chrome.contextMenus?.onClicked.addListener((info, tab) => {
+chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
  if (!tab?.id) return;
  const tabId = tab.id;
- const target = controller(conversationForWindow(tab.windowId, true));
+ const target = controller(await conversationForRequest(tab.windowId));
 
  if (info.menuItemId === TEACH_MENU_ID) {
   const selected = clipSelection(String(info.selectionText ?? ""));
@@ -1204,10 +1216,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
    return;
   }
 
-  const target = controller(conversationForWindow(sender.tab.windowId, true));
   const draft = typeof msg.draft === "string" && msg.draft.trim() ? msg.draft.trim().slice(0, 200) : undefined;
   const opened = chrome.sidePanel.open({ tabId: sender.tab.id });
-  void opened.then(() => target.deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" }))
+  void conversationForRequest(sender.tab.windowId).then(id => controller(id)).then(target =>
+    opened.then(() => target.deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" })))
    .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "未能转入侧栏，请重试。" }));
 
   return true;
@@ -1254,8 +1266,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
 
  if (msg.type !== "mark_action" || !isMarkActionId(msg.action)) return;
  const action = msg.action;
- const target = controller(conversationForWindow(sender.tab?.windowId, true));
- void target.runMarkAction(action).then(() => sendResponse({ ok: true }));
+ void conversationForRequest(sender.tab?.windowId).then(id => controller(id).runMarkAction(action)).then(() => sendResponse({ ok: true }));
 
  return true;
 });

@@ -184,6 +184,12 @@ function summaryChanged(before: ConversationSummary | undefined, after: Conversa
     || before.updatedAt !== after.updatedAt;
 }
 
+// WHY: 这些请求是全局的，回答时只借会话编号带回去，不看会话本身
+function isEntryFreeMessage(message: ClientMessage): boolean {
+  return message.type.startsWith("memory_") || message.type.startsWith("task_history_")
+    || message.type === "task_view_query" || message.type === "set_thinking" || message.type === "set_model";
+}
+
 function isUntitledConversation(summary: Pick<ConversationSummary, "title" | "isUntitled">): boolean {
   return summary.isUntitled ?? summary.title === "新会话"; // WHY: hardcode-ok 兼容旧存档缺失 isUntitled 字段时的未命名会话回退判断
 }
@@ -2506,6 +2512,13 @@ return receipt;
 
     const id = normalizeConversationId((message as { conversationId?: string }).conversationId);
     if (await this.handlePreEntryMessage(id, message)) return;
+    if (!this.entries.has(id) && !this.unopened.has(id) && isEntryFreeMessage(message)) {
+      // WHY: 侧栏停在还没建的新会话上时，记忆、过往任务、模型设置这类不依赖会话的请求也会带着那个编号来，不能报"会话不存在"
+      // WHY: 换模型是全局的，借任意一个开着的会话的运行时去处理；一个都没开才新建 default
+      if (message.type === "set_model") (this.entries.values().next().value ?? await this.ensureDefault()).runtime.handleMessage(message);
+      else await this.handleTaskServiceMessage(id, message);
+      return;
+    }
 
     const wasUnopened = !this.entries.has(id) && this.unopened.has(id);
     const entry = this.entries.get(id) ?? await this.openEntry(id);
@@ -2953,10 +2966,33 @@ return true;}
 
     if (message.type === "set_thinking") {
       const current = this.entries.get(id)?.runtime.session;
-      if (!current) return true;
-      current.setThinking(message.model, message.level, message.restore);
       this.thinkingPreferences.set(message.model, message.level);
+      if (current) current.setThinking(message.model, message.level, message.restore);
       for (const entry of this.entries.values()) if (entry.runtime.session !== current) entry.runtime.session.setThinking(message.model,message.level,true);
+
+      return true;
+    }
+
+    if (message.type === "memory_list" || message.type === "memory_update" || message.type === "memory_forget" || message.type === "memory_restore" || message.type === "memory_ask_answer" || message.type === "memory_site" || message.type === "memory_unforget") {
+      await this.handleMemoryMessage(message, id);
+
+      return true;
+    }
+
+    if (message.type === "task_history_list" || message.type === "task_history_forget" || message.type === "task_history_site" || message.type === "task_history_restore") {
+      try {
+        if (!this.taskHistory) throw new Error("过往任务记录不可用");
+        const history = this.taskHistory;
+
+        const tasks = message.type === "task_history_list" ? await history.list()
+          : message.type === "task_history_site" ? await history.setNotHere(message.id, message.hostname, message.off)
+            : message.type === "task_history_restore" ? await history.record(message.task).then(() => history.list())
+              : await history.forget(message.id);
+
+        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: true, tasks });
+      } catch (error) {
+        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
 
       return true;
     }
@@ -3077,30 +3113,6 @@ return true;}
   private async handleStoreClientMessage(id: string, entry: ConversationEntry, message: ClientMessage): Promise<boolean> {
     if (message.type === "skill_demonstration") {
       await this.handleSkillDemonstration(id, entry, message);
-
-      return true;
-    }
-
-    if (message.type === "memory_list" || message.type === "memory_update" || message.type === "memory_forget" || message.type === "memory_restore" || message.type === "memory_ask_answer" || message.type === "memory_site" || message.type === "memory_unforget") {
-      await this.handleMemoryMessage(message, id);
-
-      return true;
-    }
-
-    if (message.type === "task_history_list" || message.type === "task_history_forget" || message.type === "task_history_site" || message.type === "task_history_restore") {
-      try {
-        if (!this.taskHistory) throw new Error("过往任务记录不可用");
-        const history = this.taskHistory;
-
-        const tasks = message.type === "task_history_list" ? await history.list()
-          : message.type === "task_history_site" ? await history.setNotHere(message.id, message.hostname, message.off)
-            : message.type === "task_history_restore" ? await history.record(message.task).then(() => history.list())
-              : await history.forget(message.id);
-
-        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: true, tasks });
-      } catch (error) {
-        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
-      }
 
       return true;
     }
