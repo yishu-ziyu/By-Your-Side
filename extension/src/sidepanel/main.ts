@@ -4684,7 +4684,7 @@ const INTRO_SEEN_KEY = "starter_intro_seen";
   const observer = new IntersectionObserver(([entry]) => {
     if (entry?.isIntersecting && !stop) {
       const stopOrb = mountVoiceOrb(canvas, 56, () => "idle");
-      const stopGlow = mountDottedGlow(glow, () => (brand.offsetParent ? brand : canvas));
+      const stopGlow = mountDottedGlow(glow, () => modelConnected === false || !brand.offsetParent ? canvas : brand);
       stop = () => { stopOrb(); stopGlow(); };
       const starter = document.getElementById("starter")!;
       if (introPending) { introPending = false; starter.classList.add("starter-intro"); void chrome.storage.local.set({ [INTRO_SEEN_KEY]: true }); }
