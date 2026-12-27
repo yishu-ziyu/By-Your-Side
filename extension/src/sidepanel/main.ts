@@ -83,6 +83,8 @@ import { canAppendTraceFast, coalesceHistoryEntries, indexLatestTasks } from "./
 import { liveStatus, runMetaLine, STEER_OTHER_WAY } from "../../../shared/run-status.js";
 import { TaskBar, hostOf } from "./task-bar.js";
 import { mountComposerGlide } from "./composer-glide.js";
+import { mountComposerCaret } from "./composer-caret.js";
+import { animateSentBubble } from "./sent-bubble.js";
 import type { TaskView } from "../../../shared/task-view.js";
 import { plainStep } from "../../../shared/user-facing.js";
 import { ResumeEntry } from "./resume-entry.js";
@@ -405,6 +407,7 @@ const chapters = mountChapters(messagesEl, document.getElementById("messages-fra
 const composerEl = document.getElementById("composer") as HTMLElement;
 
 const inputEl = document.getElementById("input") as HTMLTextAreaElement;
+const refreshCaret = mountComposerCaret(inputEl);
 
 const sendBtn = document.getElementById("send-btn") as HTMLButtonElement;
 
@@ -1059,7 +1062,7 @@ emptyObserver.observe(messagesEl, { childList: true });
 const initialResumeRoot = document.getElementById("resume-entry-root");
 if (initialResumeRoot) emptyObserver.observe(initialResumeRoot, { childList: true });
 
-mountComposerGlide(app, document.querySelector<HTMLElement>(".composer-dock-wrap")!, document.getElementById("starter")!, [app, messagesEl, document.getElementById("status-pill")!, sendBtn]);
+mountComposerGlide(app, document.querySelector<HTMLElement>(".composer-dock-wrap")!, [app, messagesEl, document.getElementById("status-pill")!, sendBtn]);
 
 function isUntitledConversation(summary: Pick<ConversationSummary, "title" | "isUntitled">): boolean {
   return summary.isUntitled ?? summary.title === "新会话"; // WHY: hardcode-ok 兼容旧存档缺失 isUntitled 字段时的未命名会话回退判断
@@ -5552,6 +5555,8 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
             runStartAt = eventTime();
           }
           const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
+          const sentHere = !!entryRequestId && entryRequestId === unconfirmedSend?.requestId
+            && unconfirmedSend.conversationId === selectedConversationId;
           confirmSentText(entry.item.text, entryRequestId);
           const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
           resending = null;
@@ -5559,6 +5564,9 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
           const held = messagesEl.querySelector<HTMLElement>(".msg.user.held-pending");
           const reuse = resent?.bubble?.isConnected ? resent.bubble : held && entry.item.text && (held.dataset.sentText ?? held.querySelector(".user-msg-text")?.textContent ?? held.textContent ?? "").trim() === entry.item.text.trim() ? held : null;
           const bubble = reuse ?? addUserMsg(entry.item.text, entry.item.attachments, entryRequestId);
+          if (sentHere && !restoring && !reuse && !entry.item.undelivered && !entry.item.card) {
+            animateSentBubble(bubble, wasEmpty ? messagesEl : undefined);
+          }
 
           if (entryRequestId) bubble.dataset.requestId = entryRequestId;
           bubble.dataset.seq = String(entry.seq);
@@ -5739,6 +5747,7 @@ function scheduleReconnect(): void {
 function autoResize(): void {
   inputEl.style.height = "auto";
   inputEl.style.height = `${Math.min(inputEl.scrollHeight, 140)}px`;
+  refreshCaret();
   syncSteerSend();
   composerEl.classList.toggle("has-text", Boolean(inputEl.value.trim()));
   materialsTray?.sync();

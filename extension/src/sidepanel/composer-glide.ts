@@ -7,9 +7,8 @@ function translateY(el: HTMLElement): number {
   return t && t !== "none" ? new DOMMatrixReadOnly(t).m42 : 0;
 }
 
-export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, starter: HTMLElement, watch: HTMLElement[]): void {
+export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, watch: HTMLElement[]): void {
   let lastBottom = dock.getBoundingClientRect().bottom;
-  let lastStarter: DOMRect | null = null;
   let motion: { phase: "initial" | "arming" | "ready" } | { phase: "moving"; animation: Animation } = { phase: "initial" };
   let settleRaf = 0;
   const cancelSettle = () => {
@@ -28,13 +27,10 @@ export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, starter:
     requestAnimationFrame(() => requestAnimationFrame(() => { motion = { phase: "ready" }; remember(); }));
   };
 
-  const starterShown = () => getComputedStyle(starter).display !== "none";
-
   const remember = () => {
     lastViewport = viewport();
     if (motion.phase === "moving") return;
     lastBottom = dock.getBoundingClientRect().bottom;
-    if (!app.classList.contains("starter-leaving")) lastStarter = starterShown() ? starter.getBoundingClientRect() : null;
   };
 
   const onResize = () => {
@@ -60,7 +56,6 @@ export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, starter:
     const shift = translateY(dock);
     const bottom = dock.getBoundingClientRect().bottom - shift;
     const from = lastBottom + shift - bottom;
-    const leaving = lastStarter && !starterShown() && !app.classList.contains("starter-leaving") ? lastStarter : null;
 
     if (motion.phase === "initial" || motion.phase === "arming") { arm(); remember(); return; }
 
@@ -76,15 +71,6 @@ export function mountComposerGlide(app: HTMLElement, dock: HTMLElement, starter:
     const easing = style.getPropertyValue("--e-sweep").trim() || "ease-in-out";
     const current = dock.animate([{ transform: `translateY(${from}px)` }, { transform: "translateY(0)" }], { duration, easing });
     motion = { phase: "moving", animation: current };
-
-    if (leaving) {
-      const appTop = app.getBoundingClientRect().top;
-      starter.style.setProperty("--starter-leaving-top", `${leaving.top - appTop}px`);
-      starter.style.setProperty("--starter-leaving-height", `${leaving.height}px`);
-      app.classList.add("starter-leaving");
-      const fade = starter.animate([{ opacity: 1, transform: "translateY(0)" }, { opacity: 0, transform: "translateY(-12px)" }], { duration: duration * 0.6, easing, fill: "forwards" });
-      void fade.finished.finally(() => { app.classList.remove("starter-leaving"); fade.cancel(); lastStarter = null; });
-    }
 
     current.finished.then(() => { if (motion.phase === "moving" && motion.animation === current) { motion = { phase: "ready" }; remember(); } }, () => {});
   };
