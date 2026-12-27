@@ -9,7 +9,7 @@ const CALL_OPENERS = ["[Called tool ", ...CALL_TAGS];
 const TRANSCRIPT = /^\[Called tool [\w.:-]+ with\s*\{/;
 const OMITTED = "[Previous assistant output contained a tool transcript in prose. That text executed nothing.]";
 
-function toolText(text: string, streaming = false): boolean {
+export function toolText(text: string, streaming = false): boolean {
   if (!text.includes("[") && !text.includes("<")) return false;
   if (!CALL_OPENERS.some(tag => text.includes(tag))) {
     if (!streaming) return false;

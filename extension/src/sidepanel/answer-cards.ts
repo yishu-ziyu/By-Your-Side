@@ -28,7 +28,7 @@ const formulaHtml = (formula: string, expr?: string) => (expr ? `<span data-gc-f
 
 const fromAttrs = (from?: RowSource) => (from ? ` data-gc-tab="${esc(from.tab)}" data-gc-find="${esc(from.find)}"` : "");
 
-const cellHtml = (c: Cell, tag: string, cls = "") => `<${tag}${cls}${live(c)}>${esc(c.value)}</${tag}>`;
+const cellHtml = (c: Cell, tag: string, cls = "", render: (value: string) => string = esc) => `<${tag}${cls}${live(c)}>${render(c.value)}</${tag}>`;
 
 const tidyNumber = (text: string) => text
   .replace(/([¥$€£]\s?)([1-9]\d{3,14})(?![\d,])/g, (_, sign: string, digits: string) => sign + Number(digits).toLocaleString("zh-CN"))
@@ -91,7 +91,10 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
     case "stats":
       return `<div class="gc-stats${wideStats(b.items.map((s) => tidyNumber(s.value))) ? " wide" : ""}" data-gc-key="b${i}">${b.items.map((s, j) => {
         const broken = Boolean(s.expr && s.computed === undefined);
-        const noteParts = [s.note && t(s.note), broken ? "公式未复算，请核对" : ""].filter(Boolean);
+        const note = s.noteValue
+          ? t(s.noteValue.prefix) + `<span${live(s.noteValue)}>${esc(s.noteValue.value)}</span>`
+          : s.note && t(s.note);
+        const noteParts = [note, broken ? "公式未复算，请核对" : ""].filter(Boolean);
 
         return keyed(key(j), `<div class="gc-stat${s.tag ? " best" : ""}${broken ? " gc-warn" : ""}"${fromAttrs(s.from)}><div class="k"><span>${t(s.label)}</span>${s.tag ? `<span class="tag">${esc(s.tag)}</span>` : ""}</div><div class="v"${live(s)}${s.id ? ` data-gc-id="${esc(s.id)}"${!s.expr && s.computed !== undefined ? ` data-gc-number="${s.computed}"` : ""}` : ""}>${esc(tidyNumber(s.value))}</div><div class="n">${noteParts.join(" · ")}</div></div>`);
       }).join("")}${extra}</div>`;
@@ -100,7 +103,7 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
     case "options":
       return `<div class="gc-options" data-gc-key="b${i}">${b.items.map((o, j) => keyed(key(j), `<div class="gc-option${o.pick ? " pick" : ""}"${fromAttrs(o.from)}><div class="gc-row"><span class="name">${t(o.name)}</span>${o.pick ? '<span class="badge">推荐</span>' : ""}${o.value ? cellHtml({ ...o.value, value: tidyNumber(o.value.value) }, "span", ' class="price"') : ""}${o.meta ? `<span class="meta">${t(o.meta)}</span>` : ""}</div><div class="gc-why">${t(o.why)}</div></div>`)).join("")}${extra}</div>`;
     case "table":
-      return `<table class="gc-table" data-gc-key="b${i}"><thead><tr>${b.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r, j) => keyed(key(j), `<tr${r.tag ? ' class="best"' : ""}${fromAttrs(r.from)}>${r.cells.map((c) => cellHtml(c, "td")).join("")}</tr>`)).join("")}${extra}</tbody></table>`;
+      return `<table class="gc-table" data-gc-key="b${i}"><thead><tr>${b.cols.map((c) => `<th>${t(c)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r, j) => keyed(key(j), `<tr${r.tag ? ' class="best"' : ""}${fromAttrs(r.from)}>${r.cells.map((c) => cellHtml(c, "td", "", t)).join("")}</tr>`)).join("")}${extra}</tbody></table>`;
     case "checks":
       return `<ul class="gc-checks" data-gc-key="b${i}">${b.items.map((c, j) => keyed(key(j), `<li class="gc-check"><label><input type="checkbox"><span><span class="t">${t(c.text)}</span>${c.note ? `<span class="d">${t(c.note)}</span>` : ""}</span></label></li>`)).join("")}${extra}</ul>`;
     case "callout":

@@ -36,3 +36,25 @@ test("无效按钮不占用后续合法按钮的主操作位置", () => {
   assert.ok(part && "card" in part && part.card);
   assert.deepEqual(part.card.buttons.map(b => [b.label, b.primary]), [["继续", true]]);
 });
+
+test("数字旁的比率沿用卡片计算器，保留正常注释，不求值未知标识符", () => {
+  function note(value: string) {
+    const parsed = splitAnswer(`<card title="本轮"><stat id="total_cases" label="总数" value="40"/><stat id="max_caught" label="可拦" value="32" note="${value}"/></card>`);
+    const card = parsed.flatMap(p=>"card" in p && p.card ? [p.card] : [])[0]!;
+    const group=card.blocks[0]!;
+    return group.kind==="stats" ? group.items[1]?.note : undefined;
+  }
+  assert.equal(note("对应拦截率 =max_caught/total_cases*100%"),"对应拦截率 80%");
+  assert.equal(note("说明 a=b"),"说明 a=b");
+  assert.equal(note("折算 =unrelated/unknown"),"折算 =unrelated/unknown");
+  assert.equal(note("取值 {=max_caught}"),"取值 {=max_caught}");
+});
+
+test("表格列名和正文中的数值引用按本卡展开，复制时不带变量名", async () => {
+  const {answerMarkdown}=await import("./answer-cards.js");
+  const text='<card title="目标"><input id="minNew" label="新增" value="6" min="1" max="18" unit="个"/><stat id="pass" label="需要拦下" value="=14+minNew" unit="个"/><table cols="新增 {=minNew}|完成线"><tr cells="至少 {=minNew} 个|拦下 {=pass} 个"/></table></card>';
+  const output=answerMarkdown(text);
+  assert.match(output,/新增 6 个/);
+  assert.match(output,/至少 6 个.*拦下 20 个/);
+  assert.doesNotMatch(output,/\{=/);
+});
