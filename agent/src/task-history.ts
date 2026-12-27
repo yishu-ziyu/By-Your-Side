@@ -1,6 +1,6 @@
 import { normalizeMemoryHostname, withNotOnHost } from "../../shared/memory.js";
 import { isTaskHistoryEntry, TASK_HISTORY_MAX, type TaskHistoryEntry } from "../../shared/task-history.js";
-import type { DocumentPersistence } from "./document-persistence.js";
+import { queueDocumentMutation, type DocumentPersistence } from "./document-persistence.js";
 import { isRelevantMemory } from "./memory-relevance.js";
 import { ensureExternalRestoreListener, getExternalRestoreEpoch, onExternalMemoryRestore } from "./memory-store.js";
 
@@ -69,7 +69,6 @@ interface CachedTaskSlot {
 const taskStateCache = new WeakMap<DocumentPersistence, CachedTaskSlot>();
 const taskInFlightRead = new WeakMap<DocumentPersistence, { epoch: number; promise: Promise<CachedTaskSlot> }>();
 const taskContentVersions = new WeakMap<DocumentPersistence, number>();
-const taskWriteTail = new WeakMap<DocumentPersistence, Promise<void>>();
 
 function bumpTaskContentVersion(doc: DocumentPersistence): void {
   taskContentVersions.set(doc, (taskContentVersions.get(doc) ?? 0) + 1);
@@ -191,36 +190,37 @@ export class TaskHistoryStore {
 
   async markUsed(ids: readonly string[], now: number): Promise<void> {
     if (!ids.length || this.paused()) return;
-    while (taskWriteTail.get(this.doc)) await taskWriteTail.get(this.doc);
-    const loaded = await this.loadSlot();
-    if (loaded.readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
-    const slot = taskStateCache.get(this.doc);
-    if (!slot || slot.epoch !== getExternalRestoreEpoch() || this.paused()) return;
+    return queueDocumentMutation(this.doc, async () => {
+      const loaded = await this.loadSlot();
+      if (loaded.readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
+      const slot = taskStateCache.get(this.doc);
+      if (!slot || slot.epoch !== getExternalRestoreEpoch() || this.paused()) return;
 
-    const wanted = new Set(ids);
-    let changed = false;
-    const nextTasks = slot.tasks.map(task => {
-      if (!wanted.has(task.id)) return task;
-      changed = true;
-      return { ...task, useCount: (task.useCount ?? 0) + 1, lastUsedAt: now };
+      const wanted = new Set(ids);
+      let changed = false;
+      const nextTasks = slot.tasks.map(task => {
+        if (!wanted.has(task.id)) return task;
+        changed = true;
+        return { ...task, useCount: (task.useCount ?? 0) + 1, lastUsedAt: now };
+      });
+      if (!changed) return;
+
+      const nextPublic = slot.sortedPublic.map(task => {
+        if (!wanted.has(task.id)) return task;
+        return { ...task, useCount: (task.useCount ?? 0) + 1, lastUsedAt: now };
+      });
+      const nextById = new Map(slot.byId);
+      for (const task of nextPublic) {
+        if (wanted.has(task.id)) nextById.set(task.id, task);
+      }
+
+      // WHY: coalescing usage writes avoids blocking turn start with a full-table strict IDB fsync.
+      slot.tasks = nextTasks;
+      slot.sortedPublic = nextPublic;
+      slot.byId = nextById;
+      slot.dirtyUsage = true;
+      this.scheduleUsageFlush(slot);
     });
-    if (!changed) return;
-
-    const nextPublic = slot.sortedPublic.map(task => {
-      if (!wanted.has(task.id)) return task;
-      return { ...task, useCount: (task.useCount ?? 0) + 1, lastUsedAt: now };
-    });
-    const nextById = new Map(slot.byId);
-    for (const task of nextPublic) {
-      if (wanted.has(task.id)) nextById.set(task.id, task);
-    }
-
-    // WHY: coalescing usage writes avoids blocking turn start with a full-table strict IDB fsync.
-    slot.tasks = nextTasks;
-    slot.sortedPublic = nextPublic;
-    slot.byId = nextById;
-    slot.dirtyUsage = true;
-    this.scheduleUsageFlush(slot);
   }
 
   async flushPendingUsage(): Promise<void> {
@@ -232,7 +232,7 @@ export class TaskHistoryStore {
     }
     slot.cancelRestoreHook?.();
     slot.cancelRestoreHook = null;
-    await this.doc.exclusive(async () => {
+    await queueDocumentMutation(this.doc, () => this.doc.exclusive(async () => {
       const current = taskStateCache.get(this.doc);
       if (!current || current.epoch !== getExternalRestoreEpoch() || !current.dirtyUsage) return;
       const epochBeforeWrite = current.epoch;
@@ -247,7 +247,7 @@ export class TaskHistoryStore {
       } catch {
         clearTaskSlot(this.doc);
       }
-    });
+    }));
   }
 
   private scheduleUsageFlush(slot: CachedTaskSlot): void {
@@ -326,7 +326,7 @@ export class TaskHistoryStore {
 
   private async mutate(change: (tasks: TaskHistoryEntry[]) => TaskHistoryEntry[], dropInvalid = false): Promise<TaskHistoryEntry[]> {
     if (this.paused()) return this.list();
-    const run = this.doc.exclusive(async () => {
+    return queueDocumentMutation(this.doc, () => this.doc.exclusive(async () => {
       const cached = taskStateCache.get(this.doc);
       if (cached && await this.doc.read() !== cached.persisted) this.invalidateCache();
       const loaded = await this.loadSlot();
@@ -346,11 +346,7 @@ export class TaskHistoryStore {
       bumpTaskContentVersion(this.doc);
 
       return cloneTaskEntries(next.map(withoutRoute));
-    });
-    const settled = run.then(() => undefined, () => undefined);
-    taskWriteTail.set(this.doc, settled);
-    try { return await run; }
-    finally { if (taskWriteTail.get(this.doc) === settled) taskWriteTail.delete(this.doc); }
+    }));
   }
 }
 

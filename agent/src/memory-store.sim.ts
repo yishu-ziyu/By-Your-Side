@@ -342,3 +342,29 @@ test("评测期间能读偏好，但恢复正常模式以后也不能补写该�
   await store.flushPendingUsage();
   assert.equal(doc.writes, 1);
 });
+
+test("冷启动并发使用和修改不同记忆，两笔更新都保留到落盘", async () => {
+  const doc = instrumentedDoc(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 1, entries: [makeMemory("a", "甲"), makeMemory("b", "乙")] }));
+  const store = new MemoryStore(doc.doc);
+  const [used] = await Promise.all([
+    store.markUsed([{ id: "a", version: 1 }]),
+    new MemoryStore(doc.doc).update({ id: "b", expectedVersion: 1, text: "已修改", scope: { kind: "all" } }),
+  ]);
+  assert.equal(used[0]?.useCount, 1);
+  await store.flushPendingUsage();
+  store.invalidateCache();
+  const entries = await store.list();
+  assert.equal(entries.find(e => e.id === "a")?.useCount, 1);
+  assert.equal(entries.find(e => e.id === "b")?.text, "已修改");
+});
+
+test("冷启动并发使用和新增任务时保留使用次数", async () => {
+  const doc = instrumentedDoc(JSON.stringify({ format: 1, tasks: [makeTask("old", "之前的任务")] }));
+  const history = new TaskHistoryStore(doc.doc);
+  await Promise.all([history.markUsed(["old"], Date.now()), new TaskHistoryStore(doc.doc).record(makeTask("new", "新任务"))]);
+  await history.flushPendingUsage();
+  history.invalidateCache();
+  const tasks = await history.list();
+  assert.equal(tasks.find(t => t.id === "old")?.useCount, 1);
+  assert.ok(tasks.some(t => t.id === "new"));
+});

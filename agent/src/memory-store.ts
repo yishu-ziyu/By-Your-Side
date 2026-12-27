@@ -20,7 +20,7 @@ import {
 import { isRelevantExperience, isRelevantMemory } from "./memory-relevance.js";
 import { extractInterestTopic, normalizeTriggerKey, reconcileSavedOpenQuote } from "./saved-opens.js";
 import { placeMemory, sameMemoryScope, validateMemoryDecision, type MemoryDecision } from "./memory-decision.js";
-import type { DocumentPersistence } from "./document-persistence.js";
+import { queueDocumentMutation, type DocumentPersistence } from "./document-persistence.js";
 
 interface StoreFile {
   format: typeof MEMORY_FORMAT_VERSION;
@@ -89,7 +89,6 @@ interface CachedMemorySlot {
 
 const docStateCache = new WeakMap<DocumentPersistence, CachedMemorySlot>();
 const docInFlightRead = new WeakMap<DocumentPersistence, { epoch: number; promise: Promise<{ state: StoreState; byId: Map<string, MemoryEntry> }> }>();
-const docWriteTail = new WeakMap<DocumentPersistence, Promise<void>>();
 
 function buildMemoryIndexes(entries: readonly MemoryEntry[]): { byId: Map<string, MemoryEntry>; indexById: Map<string, number> } {
   const byId = new Map<string, MemoryEntry>();
@@ -454,43 +453,44 @@ export class MemoryStore {
 
   async markUsed(picked: Array<{ id: string; version: number }>, paused?: () => boolean): Promise<MemoryEntry[]> {
     if (!picked.length || paused?.()) return [];
-    while (docWriteTail.get(this.doc)) await docWriteTail.get(this.doc);
-    await this.readSlot();
-    const slot = docStateCache.get(this.doc);
-    if (!slot || slot.epoch !== externalRestoreEpoch || paused?.()) return [];
-    const { state, byId } = slot;
-    if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
+    return queueDocumentMutation(this.doc, async () => {
+      await this.readSlot();
+      const slot = docStateCache.get(this.doc);
+      if (!slot || slot.epoch !== externalRestoreEpoch || paused?.()) return [];
+      const { state, byId } = slot;
+      if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
 
-    const now = Date.now();
-    const matched: Array<{ index: number; entry: MemoryEntry }> = [];
-    const seen = new Set<string>();
-    for (const { id, version } of picked) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const entry = byId.get(id);
-      const index = slot.indexById.get(id);
-      if (!entry || index === undefined || entry.version !== version || entry.status !== "active") continue;
-      matched.push({ index, entry: { ...entry, useCount: entry.useCount + 1, lastUsedAt: now } });
-    }
-    if (!matched.length) return [];
+      const now = Date.now();
+      const matched: Array<{ index: number; entry: MemoryEntry }> = [];
+      const seen = new Set<string>();
+      for (const { id, version } of picked) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const entry = byId.get(id);
+        const index = slot.indexById.get(id);
+        if (!entry || index === undefined || entry.version !== version || entry.status !== "active") continue;
+        matched.push({ index, entry: { ...entry, useCount: entry.useCount + 1, lastUsedAt: now } });
+      }
+      if (!matched.length) return [];
 
-    matched.sort((a, b) => a.index - b.index);
-    const nextEntries = state.entries.slice();
-    const nextById = new Map(byId);
-    const used: MemoryEntry[] = [];
-    for (const item of matched) {
-      nextEntries[item.index] = item.entry;
-      nextById.set(item.entry.id, item.entry);
-      used.push(item.entry);
-    }
+      matched.sort((a, b) => a.index - b.index);
+      const nextEntries = state.entries.slice();
+      const nextById = new Map(byId);
+      const used: MemoryEntry[] = [];
+      for (const item of matched) {
+        nextEntries[item.index] = item.entry;
+        nextById.set(item.entry.id, item.entry);
+        used.push(item.entry);
+      }
 
-    // WHY: usage counters are coalesced into a background write so turn start never blocks on full-table strict IDB fsync.
-    slot.state = { ...state, rev: state.rev + 1, entries: nextEntries };
-    slot.byId = nextById;
-    slot.dirtyUsage = true;
-    this.scheduleUsageFlush(slot);
+      // WHY: usage counters are coalesced into a background write so turn start never blocks on full-table strict IDB fsync.
+      slot.state = { ...state, rev: state.rev + 1, entries: nextEntries };
+      slot.byId = nextById;
+      slot.dirtyUsage = true;
+      this.scheduleUsageFlush(slot);
 
-    return cloneEntries(used);
+      return cloneEntries(used);
+    });
   }
 
   async flushPendingUsage(): Promise<void> {
@@ -502,7 +502,7 @@ export class MemoryStore {
     }
     slot.cancelRestoreHook?.();
     slot.cancelRestoreHook = null;
-    await this.doc.exclusive(async () => {
+    await queueDocumentMutation(this.doc, () => this.doc.exclusive(async () => {
       const current = docStateCache.get(this.doc);
       if (!current || current.epoch !== externalRestoreEpoch || !current.dirtyUsage) return;
       const epochBeforeWrite = current.epoch;
@@ -518,7 +518,7 @@ export class MemoryStore {
       } catch {
         clearMemorySlot(this.doc);
       }
-    });
+    }));
   }
 
   private scheduleUsageFlush(slot: CachedMemorySlot): void {
@@ -610,7 +610,7 @@ export class MemoryStore {
   }
 
   private async withWriteLock<T>(mutate: (entries: MemoryEntry[], forgotten: string[], methodRev: number) => Promise<T> | T, commitGuard?: () => boolean, unchanged?: () => boolean, kind: "content" | "usage" = "content"): Promise<T> {
-    const run = this.doc.exclusive(async () => {
+    return queueDocumentMutation(this.doc, () => this.doc.exclusive(async () => {
       const cached = docStateCache.get(this.doc);
       if (cached && await this.doc.read() !== cached.persisted) this.invalidateCache();
       const { state } = await this.readSlot();
@@ -642,11 +642,7 @@ export class MemoryStore {
       if (kind === "content") bumpContentVersion(this.doc);
 
       return cloneValue(result);
-    });
-    const settled = run.then(() => undefined, () => undefined);
-    docWriteTail.set(this.doc, settled);
-    try { return await run; }
-    finally { if (docWriteTail.get(this.doc) === settled) docWriteTail.delete(this.doc); }
+    }));
   }
 }
 
