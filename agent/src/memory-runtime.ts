@@ -38,7 +38,6 @@ interface ActiveUserTurn {
   correctionHostname?: string | null;
   learning?: CorrectionBatch;
   asking?: boolean;
-  pageUrl?: string;
   duringRun?: boolean;
 }
 
@@ -407,7 +406,6 @@ export class MemoryRuntime {
     const turns = recentTurns.filter(t => t.role !== "user" || !looksSecret(t.text)).slice(-12).map(t => ({ role: t.role, text: t.text.slice(0, 2000) }));
     const turn: ActiveUserTurn = { text, key, query: { text, url: memoryTaskUrl(text, context?.url) }, abort: new AbortController(), recentTurns: turns };
 
-    if (context?.url) turn.pageUrl = context.url;
     turn.duringRun = this.running;
     this.active = turn;
 

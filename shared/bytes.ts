@@ -2,7 +2,14 @@ const encoder = new TextEncoder();
 
 export const utf8ByteLength = (text: string): number => encoder.encode(text).length;
 
-export const base64Bytes = (base64: string): Uint8Array => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+export function base64Bytes(data: string): Uint8Array {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+
+  return bytes;
+}
 
 export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";

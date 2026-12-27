@@ -230,10 +230,6 @@ import { tell } from "./alive.js";
     hitTestAt(target: string, x: number, y: number, fragmentKey?: string | null, href?: string | null): { hit: true } {
       const el = mustResolveNamed(target, "点击");
 
-      if (!el.isConnected) {
-        throw new Error(`ref ${target} 已失效，操作未执行。请重新 snapshot，在当前页面确认目标并使用新的 ref；不要继续重试旧 ref。`);
-      }
-
       checkFragmentKey(el, fragmentKey);
       assertAim(el, x, y, href);
       nameLocks.delete(target);

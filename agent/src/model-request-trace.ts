@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ImageContent, Message, Tool } from "@earendil-works/pi-ai";
+import { base64Bytes } from "../../shared/bytes.js";
 import type { TraceRecorder } from "../../shared/run-trace-core.js";
 import { RequestShapeMeter } from "./request-shape.js";
 import { warmUpSummary } from "./warm-connection.js";
@@ -23,18 +24,13 @@ const sha256Text = (text: string): string => createHash("sha256").update(text).d
 
 type Uint8ArrayWithBase64 = Uint8ArrayConstructor & { fromBase64?: (data: string) => Uint8Array };
 
-function base64Bytes(data: string): Uint8Array {
+function traceImageBytes(data: string): Uint8Array {
   if (typeof Buffer === "function") return Buffer.from(data, "base64");
   const fromBase64 = (Uint8Array as Uint8ArrayWithBase64).fromBase64;
   if (typeof fromBase64 === "function") {
     try { return fromBase64(data); } catch {  }
   }
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-
-  return bytes;
+  return base64Bytes(data);
 }
 
 type ToolSnapshotItem = { name: string; description: string; parameters: unknown };
@@ -157,7 +153,7 @@ export class ModelRequestTrace {
           const key = String(part.data.length);
           print = this.imageFallbackCache.get(key)?.deref();
           if (print?.data !== part.data) {
-            const bytes = base64Bytes(part.data);
+            const bytes = traceImageBytes(part.data);
             print = { data: part.data, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
             if (part.data.length <= IMAGE_FALLBACK_MAX_CHARS) {
               if (this.imageFallbackCache.size >= IMAGE_CACHE_MAX) this.imageFallbackCache.delete(this.imageFallbackCache.keys().next().value!);
