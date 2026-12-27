@@ -5,6 +5,7 @@ import type { NudgeCard } from "./shared/nudge.js";
 export const PANEL_PORT_NAME = "sideagent-panel";
 
 export const CLEAR_CHAT_HISTORY = "clear_chat_history";
+export const BLANK_DRAFT_PREFIX = "sideagent_blank_draft:";
 export const DRAFT_GENERATION = "sideagent_draft_generation";
 
 export function parseDeleteMessage(msg: unknown): { seqs: number[] } | null {
@@ -116,6 +117,7 @@ type BgToPanelPayload =
   | { kind: "history"; entries: PanelHistoryEntry[]; replay?: boolean }
   | { kind: "message_deleted"; seqs: number[] }
   | { kind: "chat_history_cleared"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; clearGeneration?: string }
+  | { kind: "conversation_deleted"; conversationId: string; selectedConversationId: string }
   | { kind: "ask_selection"; ask: PendingAsk }
   | { kind: "delivery"; seq: number; ok: boolean; text?: string; original?: ClientMessage; reason?: DeliveryReason }
   | { kind: "turn_context"; seq: number; context: UserTurnContext }

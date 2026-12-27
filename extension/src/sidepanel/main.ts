@@ -71,7 +71,7 @@ import { hideTabIdsInHtml } from "./tab-id-text.js";
 import { fileChip, fileMeta } from "./file-chip.js";
 import { LEAD_SESSION_ID, isLeadSession, parseServerMessage } from "../../../shared/protocol.js";
 import { checkNoteForUser, evidenceLine, mergeEvidence, nextWorkingTab, readbackKey } from "./claim-hold.js";
-import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMessage, ConversationSummary, HeldReason, ModelConnectionIdentity, ModelOption, PageContext, ServerMessage, TeamView } from "../../../shared/protocol.js";
+import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMessage, ConversationSummary, SkillOperationSummary, HeldReason, ModelConnectionIdentity, ModelOption, PageContext, ServerMessage, TeamView } from "../../../shared/protocol.js";
 import { DEFAULT_STEP_VOICE, isStepVoice, parseVoicePersona, STEP_VOICE_STORAGE_KEY, VOICE_PERSONA_STORAGE_KEY, type UserDelivery, type VoiceInputContext } from "../../../shared/voice.js";
 import { normalizeMemoryHostname,} from "../../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
@@ -87,8 +87,8 @@ import type { TaskView } from "../../../shared/task-view.js";
 import { plainStep } from "../../../shared/user-facing.js";
 import { ResumeEntry } from "./resume-entry.js";
 import { deliveryPresentation } from "./delivery-presentation.js";
-import { DRAFT_GENERATION, PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
-import { didMissClearGeneration, ensureClearedConversations, pruneStaleConversationIds } from "../shared/conversation-sync.js";
+import { BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
+import { didMissClearGeneration, ensureClearedConversations, isBlankHome, pruneStaleConversationIds } from "../shared/conversation-sync.js";
 import { ASK_STORE, type PendingAsk } from "../shared/ask-selection.js";
 import { NUDGE_DRAFT_KEY } from "../shared/nudge.js";
 import { installProactiveCard } from "./proactive-card.js";
@@ -262,6 +262,7 @@ app.innerHTML = `
       <span id="status-text">未连接</span>
     </div>
     <button id="conversation-rename" type="button" aria-label="重命名会话" title="重命名会话"></button>
+    <button id="conversation-delete" type="button" aria-label="删除会话" title="删除会话"></button>
     <button id="conversation-new" type="button" aria-label="新会话" title="新会话">＋</button>
     <button id="memory-open" type="button" title="看、改、删助手记住的事" aria-haspopup="dialog" aria-expanded="false">记忆</button>
     <button id="header-more" type="button" popovertarget="header-menu" aria-label="更多选项" title="更多选项"></button>
@@ -414,7 +415,7 @@ const ghostBar = createGhostBar(document.getElementById("ghost-bar")!);
 installChromeQuiet({
   input: inputEl,
   messages: messagesEl,
-  faded: () => ["#conversation-switcher", "#conversation-rename", "#conversation-new", "#memory-open", "#header-more", "#attach-btn"].flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))),
+  faded: () => ["#conversation-switcher", "#conversation-rename", "#conversation-delete", "#conversation-new", "#memory-open", "#header-more", "#attach-btn"].flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))),
   hoverZone: "#topbar:hover, #composer-bar:hover",
   menuOpen: () => !!document.querySelector("#header-menu:popover-open") || ["conversation-menu", "attach-menu", "memory-drawer"].some(id => document.getElementById(id)?.hidden === false),
 });
@@ -423,45 +424,10 @@ const slashSkills = mountSlashSkills({
   composerEl, inputEl,
   run: (text) => { inputEl.value = text; inputEl.dispatchEvent(new Event("input")); sendInput(); },
   runOperation: (operation, input) => {
-    const card = addMsg("msg assistant skill-operation-result", "");
-    card.dataset.skillId = operation.id;
-    const paint = (msg?: Extract<ServerMessage, { type: "skill_operation_run_result" }>): void => {
-      card.replaceChildren();
-      const head = document.createElement("div");
-      head.className = "skill-operation-result-head";
-      const title = document.createElement("strong");
-      title.textContent = operation.name;
-      const meta = document.createElement("span");
-      meta.textContent = "直接运行 · 未调用模型";
-      head.append(title, meta);
-      const body = document.createElement("pre");
-      if (!msg) body.textContent = "正在读取当前页面…";
-      else if (!msg.ok) {
-        card.dataset.state = "error";
-        body.textContent = `没有运行成功：${plainError(msg.error, "连接中断，请再试一次。")}`;
-      } else if (!msg.result || msg.result.status !== "observed" && msg.result.status !== "empty") {
-        card.dataset.state = "error";
-        body.textContent = `没有运行成功：${plainError(msg.result && "reason" in msg.result ? msg.result.reason : "", "没有取得结果")}`;
-      } else {
-        const result = msg.result;
-        card.dataset.state = result.status;
-        body.textContent = skillResultText(result.data);
-        if (result.status === "empty") meta.textContent += " · 没有读到内容";
-      }
-      card.append(head, body);
-      const repair = msg?.result && "repairStep" in msg.result ? msg.result.repairStep : undefined;
-      if (repair !== undefined) {
-        const button = document.createElement("button");
-        button.className = "pskill-btn";
-        button.type = "button";
-        button.textContent = "指出正确位置";
-        button.onclick = () => slashSkills.repairOperation(operation.id, repair);
-        card.append(button);
-      }
-      scrollToEnd();
-    };
-    paint();
-    if (!runSkillOperation(operation.id, input, activeTabContext()?.tabId, paint)) paint({ type: "skill_operation_run_result", requestId: "", ok: false, error: "助手没连上，请再试一次。" });
+    const tabId = activeTabContext()?.tabId;
+    const run = () => showSkillResult(operation, input, tabId);
+    if (!onBlankPage()) run();
+    else if (!startOnBlank({ kind: "skill", run })) noticeSendFailed();
   },
   openTool: (tool) => {
     markFreshApp();
@@ -471,7 +437,53 @@ const slashSkills = mountSlashSkills({
   },
   verifiedRequest: isLatestVerifiedRequest,
 });
-connectSkillOperations(msg => send(msg));
+function showSkillResult(operation: SkillOperationSummary, input: Record<string, unknown>, tabId?: number): void {
+  const card = addMsg("msg assistant skill-operation-result", "");
+  card.dataset.skillId = operation.id;
+  const paint = (msg?: Extract<ServerMessage, { type: "skill_operation_run_result" }>): void => {
+    card.replaceChildren();
+    const head = document.createElement("div");
+    head.className = "skill-operation-result-head";
+    const title = document.createElement("strong");
+    title.textContent = operation.name;
+    const meta = document.createElement("span");
+    meta.textContent = "直接运行 · 未调用模型";
+    head.append(title, meta);
+    const body = document.createElement("pre");
+    if (!msg) body.textContent = "正在读取当前页面…";
+    else if (!msg.ok) {
+      card.dataset.state = "error";
+      body.textContent = `没有运行成功：${plainError(msg.error, "连接中断，请再试一次。")}`;
+    } else if (!msg.result || msg.result.status !== "observed" && msg.result.status !== "empty") {
+      card.dataset.state = "error";
+      body.textContent = `没有运行成功：${plainError(msg.result && "reason" in msg.result ? msg.result.reason : "", "没有取得结果")}`;
+    } else {
+      const result = msg.result;
+      card.dataset.state = result.status;
+      body.textContent = skillResultText(result.data);
+      if (result.status === "empty") meta.textContent += " · 没有读到内容";
+    }
+    card.append(head, body);
+    const repair = msg?.result && "repairStep" in msg.result ? msg.result.repairStep : undefined;
+    if (repair !== undefined) {
+      const button = document.createElement("button");
+      button.className = "pskill-btn";
+      button.type = "button";
+      button.textContent = "指出正确位置";
+      button.onclick = () => slashSkills.repairOperation(operation.id, repair);
+      card.append(button);
+    }
+    scrollToEnd();
+  };
+  paint();
+  if (!runSkillOperation(operation.id, input, tabId, paint)) paint({ type: "skill_operation_run_result", requestId: "", ok: false, error: "助手没连上，请再试一次。" });
+}
+
+connectSkillOperations(msg => {
+  if (!onBlankPage() || msg.type !== "skill_demonstration") return send(msg);
+  const fail = () => receiveSkillMessage({ type: "skill_demonstration_result", requestId: msg.requestId, error: "未能连接会话，请重试。" });
+  return startOnBlank({ kind: "skill", run: () => { if (!send(msg)) fail(); }, fail });
+});
 onSkillOperationsChange(() => {
   for (const button of messagesEl.querySelectorAll<HTMLButtonElement>(".skill-undo[data-skill-id]")) paintSkillUndo(button);
 });
@@ -576,20 +588,11 @@ function setTransportConnected(connected: boolean): void {
 const completedConversations = new Set<string>();
 
 type ConversationCreation = { phase: "idle" } | {
-  phase: "creating" | "send_when_created";
+  // WHY: pending 是“只摆了空白首页、还没真建”的状态。发出第一句话才建，没发就走不留空会话。
+  phase: "pending" | "send_when_created";
   id: string;
-  previousDraft: string | null;
-  continueDraft?: string;
 };
 let creation: ConversationCreation = { phase: "idle" };
-
-function applyContinuationDraft(text?: string): void {
-  if (!text || inputEl.value) return;
-  inputEl.value = text;
-  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-  autoResize();
-  saveDraft();
-}
 
 function takeConversationCreation(id: string) {
   if (creation.phase === "idle" || creation.id !== id) return null;
@@ -647,6 +650,7 @@ const conversationSwitcher = document.getElementById("conversation-switcher") as
 
 const conversationNew = document.getElementById("conversation-new") as HTMLButtonElement;
 const conversationRename = document.getElementById("conversation-rename") as HTMLButtonElement;
+const conversationDelete = document.getElementById("conversation-delete") as HTMLButtonElement;
 
 const conversationMenu = document.getElementById("conversation-menu")!;
 
@@ -702,13 +706,39 @@ const draftAttachmentKeys = (draft: ConversationDraft): string[] => draft.attach
 
 const draftFingerprint = (draft: ConversationDraft): string => JSON.stringify({ ...draft, attachments: draftAttachmentKeys(draft) });
 
-function writeDraft(id: string, draft: ConversationDraft, withAttachments: boolean): void {
-  const { attachments: atts, ...rest } = draft;
+// WHY: 同一窗口重开侧栏时保留未发内容。空白页没有会话编号，不能与另一个窗口共用草稿。
+const blankDraftKey = targetWindowId().then(id => id == null ? null : BLANK_DRAFT_PREFIX + id).catch(() => null);
+
+function enqueueDraftWrite(write: () => Promise<void>): void {
   const generation = draftGeneration;
   draftWrites = draftWrites.catch(() => {}).then(() => navigator.locks.request(DRAFT_GENERATION, { mode: "shared" }, async () => {
     if (generation !== draftGeneration || await generation !== await readDraftGeneration()) return;
-    await chrome.storage.local.set({ [DRAFT_KEY + id]: rest, ...(withAttachments ? { [DRAFT_ATTACHMENTS_KEY + id]: atts } : {}) });
-  }));
+    await write();
+  })).catch(() => { addMsg("msg error", "草稿未能保存，关闭侧栏前请先复制内容。"); });
+}
+
+function savedBlankDraft(value: unknown): { draft: Partial<ConversationDraft>; active: boolean } | null {
+  if (!value || typeof value !== "object" || !("draft" in value)) return null;
+  const draft = value.draft;
+  if (!draft || typeof draft !== "object" || !("text" in draft) || typeof draft.text !== "string") return null;
+  return { draft: draft as Partial<ConversationDraft>, active: "active" in value && value.active === true };
+}
+
+function writeBlankDraft(draft?: ConversationDraft, active = true): void {
+  enqueueDraftWrite(async () => {
+    const key = await blankDraftKey;
+    if (!key) return;
+    if (!draft || !(draft.text || draft.attachments.length || draft.ask || draft.pages?.length)) {
+      await chrome.storage.session.remove(key);
+      return;
+    }
+    await chrome.storage.session.set({ [key]: { draft, active } });
+  });
+}
+
+function writeDraft(id: string, draft: ConversationDraft, withAttachments: boolean): void {
+  const { attachments: atts, ...rest } = draft;
+  enqueueDraftWrite(() => chrome.storage.local.set({ [DRAFT_KEY + id]: rest, ...(withAttachments ? { [DRAFT_ATTACHMENTS_KEY + id]: atts } : {}) }));
 }
 
 function saveDraft(): void {
@@ -723,6 +753,7 @@ function saveDraft(): void {
   draftRevision += 1;
   draftFingerprints.set(id, fingerprint);
   conversationDrafts.set(id, draft);
+  if (creation.phase !== "idle" && creation.id === id) return writeBlankDraft(draft);
   writeDraft(id, draft, attachmentsChanged);
 }
 
@@ -732,16 +763,23 @@ async function restoreDraft(id: string): Promise<void> {
   let draft = conversationDrafts.get(id);
 
   if (!draft) {
-    const stored = await chrome.storage.local.get([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]);
+    const blankKey = creation.phase !== "idle" && creation.id === id ? await blankDraftKey : null;
+    const stored = blankKey ? await chrome.storage.session.get(blankKey)
+      : await chrome.storage.local.get([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]);
 
     if (generation !== draftRestoreGeneration || selectedConversationId !== id) return;
     if (revision !== draftRevision) {
       finishDraftRestore(id);
       return;
     }
-    const saved = stored[DRAFT_KEY + id] as Partial<ConversationDraft> | undefined;
+    const blank = blankKey ? savedBlankDraft(stored[blankKey]) : null;
+    const saved = blank?.draft ?? stored[DRAFT_KEY + id] as Partial<ConversationDraft> | undefined;
     const atts = stored[DRAFT_ATTACHMENTS_KEY + id] ?? saved?.attachments;
     draft = saved || atts ? { text: "", ask: null, ...saved, attachments: Array.isArray(atts) ? atts : [] } : undefined;
+    if (blankKey && draft) {
+      conversationDrafts.set(id, draft);
+      if (!blank?.active) writeBlankDraft(draft);
+    }
   }
 
   if (selectedConversationId !== id) return;
@@ -1070,7 +1108,9 @@ function applyConversationsEnvelope(envelope: Extract<BgToPanel, { kind: "conver
   const known = envelope.listKnown === true;
   setConversationList(envelope.conversations, known);
 
-  const nextSelectedId = known && envelope.conversations.length > 0 && !conversations.has(envelope.selectedConversationId)
+  // WHY: 空白首页的编号要么还没建、要么正在建，都不在列表里，不能当成"会话没了"被拉回 default
+  const pendingBlank = creation.phase !== "idle" && creation.id === envelope.selectedConversationId;
+  const nextSelectedId = !pendingBlank && known && envelope.conversations.length > 0 && !conversations.has(envelope.selectedConversationId)
     ? "default"
     : envelope.selectedConversationId;
 
@@ -1092,10 +1132,13 @@ const conversationMenuCtrl = mountConversationMenu({
   },
   onSelect: (id) => selectConversation(id),
   onRename: (id, title) => send({ type: "conversation_rename", conversationId: id, title }),
+  onDelete: (id) => send({ type: "conversation_delete", conversationId: id }),
 });
 
 conversationRename.append(icon(Pencil));
 conversationRename.addEventListener("click", () => conversationMenuCtrl.renameCurrent());
+conversationDelete.append(icon(Trash2));
+conversationDelete.addEventListener("click", () => conversationMenuCtrl.deleteCurrent());
 
 let indexedPastTasks: readonly TaskHistoryEntry[] | null = null;
 let latestTaskByConversation = new Map<string, TaskHistoryEntry>();
@@ -1112,7 +1155,7 @@ function latestTaskFor(id: string): TaskHistoryEntry | undefined {
 
 let lastNewBtnCreating: boolean | null = null;
 function renderConversations(): void {
-  const creating = creation.phase !== "idle";
+  const creating = creation.phase === "send_when_created";
   conversationNew.disabled = availability !== "ready" || creating;
   if (lastNewBtnCreating !== creating) {
     lastNewBtnCreating = creating;
@@ -1121,9 +1164,11 @@ function renderConversations(): void {
     conversationNew.setAttribute("aria-busy", String(creating));
     conversationNew.title = creating ? "正在新建会话" : "新会话";
   }
-  conversationRename.disabled = availability !== "ready" || !conversations.has(selectedConversationId);
+  const current = conversations.get(selectedConversationId);
+  conversationRename.disabled = availability !== "ready" || !current || isBlankHome(current);
+  conversationDelete.disabled = conversationRename.disabled;
   conversationMenuCtrl.render({
-    conversations: [...conversations.values()],
+    conversations: [...conversations.values()].filter(c => !isBlankHome(c)),
     selectedId: selectedConversationId,
     completedIds: completedConversations,
     latestTaskFor,
@@ -1197,25 +1242,25 @@ function focusInputIfUnblocked(): void {
   inputEl.focus({ preventScroll: true });
 }
 
-function selectConversation(id: string, notify = true, previousDraft: string | null = creation.phase === "idle" ? null : creation.previousDraft): void {
+function selectConversation(id: string, notify = true, replacedId?: string): void {
+  const replacing = replacedId === selectedConversationId;
   const waiting = sendAfterRead.get(selectedConversationId);
   if (waiting && waiting.target !== targetedTask) { waiting.target = targetedTask; waiting.text = null; }
   targetedTask = null;
   const preserveInitialDraft = !hasConversation() && (inputEl.value.length > 0 || attachments.getAttachments().length > 0 || pendingAsk !== null);
 
-  if (id !== selectedConversationId) { cancelPendingKeySaves(); voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
+  if (replacing || id !== selectedConversationId) { cancelPendingKeySaves(); if (firstAction?.kind !== "voice") voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
   completedConversations.delete(id);
   const currentSummary = conversations.get(id);
   if (currentSummary?.unread) conversations.set(id, { ...currentSummary, unread: false });
   conversationMenuCtrl.close(false);
 
-  if (id !== selectedConversationId || !hasConversation()) {
-    const typed = previousDraft !== null && inputEl.value !== previousDraft ? inputEl.value : null;
-
-    if (typed !== null && previousDraft !== null) inputEl.value = previousDraft;
-    if (creation.phase !== "idle") creation.previousDraft = null;
-
-    if (hasConversation()) saveDraft();
+  if (replacing || id !== selectedConversationId || !hasConversation()) {
+    const recycled = replacing && id === selectedConversationId;
+    if (!replacing && hasConversation()) saveDraft();
+    if (creation.phase === "pending" && creation.id === selectedConversationId && id !== creation.id) {
+      stashPendingDraft(creation.id);
+    }
     selectedConversationId = id;
     availability = hasTransport() ? "ready" : "selected_offline";
     takeAutoRetryLock(id);
@@ -1237,8 +1282,11 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
     tabMentions.clear();
     restoringDraft = false;
 
-    if (typed !== null) { inputEl.value = typed; syncSteerSend(); autoResize(); saveDraft(); currentDraftReady = true; updateStarterVisibility(); }
-    else void restoreDraft(id).catch(() => addMsg("msg error", "未能恢复这段会话的输入草稿。"));
+    if (recycled) {
+      draftRestoreGeneration += 1;
+      currentDraftReady = true;
+      updateStarterVisibility();
+    } else void restoreDraft(id).catch(() => addMsg("msg error", "未能恢复这段会话的输入草稿。"));
   }
 
   renderConversations();
@@ -1254,6 +1302,12 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
 function resolveBootSession(inheritedId: string, listKnown: boolean): void {
   if (bootDecision.phase === "decided") return;
   bootInheritedId = inheritedId;
+  if (resumeBlankAtBoot) {
+    resumeBlankAtBoot = false;
+    finishBootSession();
+    requestNewConversation();
+    return;
+  }
   const inherited = conversations.get(inheritedId);
   const noModel = modelConnected === false;
 
@@ -1307,33 +1361,115 @@ function requestNewConversation(continueDraft?: string): boolean {
 
   if (hasConversation()) saveDraft();
   const id = crypto.randomUUID();
-  creation = { phase: "creating", id, continueDraft, previousDraft: hasConversation() ? inputEl.value : null };
-  renderConversations();
-
-  if (!send({ type: "conversation_create", requestId: id })) {
-    creation = { phase: "idle" };
-    renderConversations();
-
-    return false;
+  creation = { phase: "pending", id };
+  if (continueDraft) {
+    conversationDrafts.set(id, { text: continueDraft, attachments: [], pages: [], ask: null });
+  } else if (pendingDraft) {
+    conversationDrafts.set(id, pendingDraft);
+    writeBlankDraft(pendingDraft);
+    pendingDraft = null;
   }
-
-  if (bootCreateTimer !== null) clearTimeout(bootCreateTimer);
-  bootCreateTimer = setTimeout(() => {
-    bootCreateTimer = null;
-
-    if (hasConversation() || creation.phase === "idle" || creation.id !== id) return;
-    creation = { phase: "idle" };
-    renderConversations();
-
-    if (bootInheritedId) selectConversation(bootInheritedId, false);
-  }, BOOT_CREATE_FALLBACK_MS);
-
+  renderConversations();
+  selectConversation(id, true);
   focusInputIfUnblocked();
   return true;
 }
 
+// WHY: 还没建的会话没有存草稿的地方。打的字离开时放这里，下次再出现空白首页时放回去；只在内存里，关掉侧栏就不要了。
+let pendingDraft: ConversationDraft | null = null;
+let resumeBlankAtBoot = false;
+
+function stashPendingDraft(id: string): void {
+  pendingDraft = conversationDrafts.get(id) ?? null;
+  writeBlankDraft(pendingDraft ?? undefined, false);
+  conversationDrafts.delete(id);
+  draftFingerprints.delete(id);
+  creation = { phase: "idle" };
+}
+
+// WHY: 要发的那句话还在空白首页的输入框里，跟着草稿一起挪到刚建的会话，切过去时才不会被清掉
+function moveDraft(from: string, to: string): void {
+  const drafted = conversationDrafts.get(from);
+  if (!drafted) return;
+  conversationDrafts.set(to, drafted);
+  writeDraft(to, drafted, true);
+  writeBlankDraft();
+  conversationDrafts.delete(from);
+  draftFingerprints.delete(from);
+}
+
+type SubmittedInput = {
+  text: string;
+  quick: boolean;
+  context?: PageContext;
+  mentioned: PageContext[];
+  pendingAtts: Attachment[];
+  ask: PendingAsk | null;
+};
+
+type FirstAction =
+  | { kind: "text"; input: SubmittedInput; fingerprint?: string }
+  | { kind: "voice" }
+  | { kind: "skill"; run: () => void; fail?: () => void };
+let firstAction: FirstAction | null = null;
+
+function onBlankPage(): boolean {
+  return creation.phase !== "idle" && creation.id === selectedConversationId;
+}
+
+function startOnBlank(action: FirstAction): boolean {
+  if (creation.phase !== "pending" || creation.id !== selectedConversationId) return false;
+  saveDraft();
+  if (action.kind === "text") action.fingerprint = draftFingerprints.get(creation.id);
+  firstAction = action;
+  creation.phase = "send_when_created";
+  createPendingConversation();
+  return true;
+}
+
+function sendAfterCreated(conversationId: string): void {
+  const action = firstAction;
+  firstAction = null;
+  if (action?.kind === "voice") voiceUI.retarget(conversationId);
+  else if (action?.kind === "skill") action.run();
+  else if (action) submitInput(action.input, action.fingerprint !== draftFingerprints.get(conversationId));
+}
+
+function resetCreationAfterFailure(): void {
+  if (creation.phase !== "send_when_created") return;
+  creation.phase = "pending";
+  if (creation.id !== selectedConversationId) stashPendingDraft(creation.id);
+  if (firstAction?.kind === "voice") voiceUI.stop();
+  if (firstAction?.kind === "skill") firstAction.fail?.();
+  firstAction = null;
+}
+
+// WHY: 第一句话发出去了才真建会话。建不出来就退回空白首页，字还在。
+function createPendingConversation(): void {
+  if (creation.phase !== "send_when_created") return;
+  const id = creation.id;
+
+  // WHY: 后台转发消息要经过某个会话的控制器。借 default 的传，不依赖空白首页的编号有没有控制器。
+  if (!send({ type: "conversation_create", requestId: id, conversationId: "default" })) {
+    resetCreationAfterFailure();
+    noticeSendFailed();
+  } else {
+    if (bootCreateTimer !== null) clearTimeout(bootCreateTimer);
+    bootCreateTimer = setTimeout(() => {
+      bootCreateTimer = null;
+
+      if (creation.phase !== "send_when_created" || creation.id !== id) return;
+      resetCreationAfterFailure();
+      noticeSendFailed();
+      renderConversations();
+    }, BOOT_CREATE_FALLBACK_MS);
+  }
+  renderConversations();
+}
+
 conversationNew.onclick = () => {
-  if (!hasConversation() || creation.phase !== "idle") return;
+  if (!hasConversation() || creation.phase !== "idle" && creation.phase !== "pending") return;
+  if (creation.phase === "pending") { focusInputIfUnblocked(); return; }
   requestNewConversation();
 };
 
@@ -4622,7 +4758,8 @@ function adoptPlanResume(): void {
 }
 
 function queryTaskView(): void {
-  if (availability !== "ready" || bootDecision.phase !== "decided") return;
+  // WHY: 还没建的空白没有任务可看，问了助手那边只会报"会话不存在"
+  if (availability !== "ready" || bootDecision.phase !== "decided" || creation.phase === "pending") return;
   send({ type: "task_view_query", requestId: crypto.randomUUID() });
 }
 
@@ -4649,7 +4786,13 @@ const inputContext = (): VoiceInputContext => {
   return context;
 };
 
-const voiceUI = mountVoiceUI(composerEl, () => selectedConversationId, send, inputContext);
+// WHY: 停在还没建的空白上就开口说话，先建会话，建好再由 retarget 把开头的指令投到新会话。先回 true，让语音端等着。
+function sendVoice(msg: ClientMessage): boolean {
+  if (onBlankPage() && msg.type === "voice" && msg.command.kind === "start") return startOnBlank({ kind: "voice" });
+  return send(msg);
+}
+
+const voiceUI = mountVoiceUI(composerEl, () => selectedConversationId, sendVoice, inputContext);
 dictationUI = mountDictation({
   composer: composerEl,
   inputEl,
@@ -4762,10 +4905,11 @@ function handleServerMessage(raw: string | ServerMessage): void {
 
     const completed = msg.type === "conversation_created" && takeConversationCreation(msg.requestId);
     if (completed) {
-      selectConversation(msg.conversation.id, true, completed.previousDraft);
+      // WHY: 刚按发送就切去旧会话时，创建结果仍属于原请求。只向它返回的编号移交草稿。
+      moveDraft(completed.id, msg.conversation.id);
+      selectConversation(msg.conversation.id, true, completed.id);
 
-      applyContinuationDraft(completed.continueDraft);
-      if (completed.phase === "send_when_created") sendInput();
+      if (completed.phase === "send_when_created") sendAfterCreated(msg.conversation.id);
     }
 
     renderConversations();
@@ -5032,7 +5176,7 @@ function handleBgMessage(envelope: BgToPanel): void {
       applyTeamRun(emptyTeamRun());
     }
 
-    creation = { phase: "idle" };
+    resetCreationAfterFailure();
     sendWhenRead(selectedConversationId);
     renderConversations();
     modelMenu.reset();
@@ -5225,6 +5369,17 @@ function handleMessagesDeleted(seqs: number[]): void {
   updateStarterVisibility();
 }
 
+// WHY: 会话删掉后，侧栏里它的草稿、结果卡、附件缓存要跟着清，不然重连后会在别的地方冒出来。
+function handleConversationDeleted(id: string, nextSelectedId: string): void {
+  conversations.delete(id);
+  for (const table of [completedConversations, resultByConversation, separateAskOrigins, resendAfterConnect, conversationDrafts, draftFingerprints, sendAfterRead]) table.delete(id);
+  attachments.forget(id);
+  fileErrorsElsewhere.delete(id);
+  if (selectedConversationId === id) selectConversation(nextSelectedId, true, id);
+  else renderConversations();
+  draftWrites = draftWrites.catch(() => {}).then(() => chrome.storage.local.remove([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]));
+}
+
 function handleChatHistoryCleared(nextConversations: ConversationSummary[], nextSelectedId: string): void {
   finishBootSession();
   if (bootCreateTimer !== null) clearTimeout(bootCreateTimer);
@@ -5243,6 +5398,9 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   separateAskOrigins.clear();
   conversationMenuCtrl.reset();
   resendAfterConnect.clear();
+  pendingDraft = null;
+  resumeBlankAtBoot = false;
+  firstAction = null;
   try { sessionStorage.removeItem(PANEL_CONVERSATION_KEY); } catch {  }
 
   selectedConversationId = nextSelectedId || "default";
@@ -5484,6 +5642,8 @@ function connect(): void {
         if (msg.clearGeneration) observedClearGeneration = msg.clearGeneration;
         handleChatHistoryCleared(msg.conversations, msg.selectedConversationId);
       }
+    } else if (msg.kind === "conversation_deleted") {
+      handleConversationDeleted(msg.conversationId, msg.selectedConversationId);
     } else {
       handleBgMessage(msg);
     }
@@ -5829,7 +5989,7 @@ const draftItems = (): string => `${attachments.contentKey()}|${tabMentions.page
 
 function sendWhenRead(conversation: string): void {
   const waiting = sendAfterRead.get(conversation);
-  if (!waiting || selectedConversationId !== conversation || creation.phase !== "idle") return;
+  if (!waiting || selectedConversationId !== conversation || creation.phase === "send_when_created") return;
   const reading = attachments.reading();
 
   if (!reading) {
@@ -5851,9 +6011,6 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     addMsg("msg notice", "请先结束说话输入，等文字出现后再发送。按 Esc 可以取消。");
     return false;
   }
-
-  if (creation.phase !== "idle" && !quick) { creation.phase = "send_when_created"; return false; }
-  const held=panelLive(sessionRun.values(), teamView).userHasPage;
 
   const typed = Array.from(quick ?? inputEl.value).filter((ch) => {
     const code = ch.charCodeAt(0);
@@ -5885,10 +6042,6 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     return false;
   }
 
-  for (const oldBtn of messagesEl.querySelectorAll(".notice-continue-btn")) oldBtn.remove();
-
-  if (!panelActivity.running&&!held) runStartAt = Date.now();
-
   const context: PageContext | undefined = quickPage ?? (pendingAsk && !quick
     ? {
         tabId: pendingAsk.tabId,
@@ -5899,6 +6052,21 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     : undefined);
 
   const mentioned = quick ? [] : tabMentions.pages();
+
+  // WHY: 创建会话的等待期间，用户可能继续改字。只发送按下发送时已确认的内容，后来输入的保留为草稿。
+  const input = { text, quick: !!quick, context, mentioned, pendingAtts, ask: quick ? null : pendingAsk };
+  if (onBlankPage()) {
+    startOnBlank({ kind: "text", input });
+    return false;
+  }
+  return submitInput(input);
+}
+
+function submitInput(input: SubmittedInput, keepDraft = false): boolean {
+  const { text, quick, context, mentioned, pendingAtts, ask } = input;
+  const held = panelLive(sessionRun.values(), teamView).userHasPage;
+  for (const oldBtn of messagesEl.querySelectorAll(".notice-continue-btn")) oldBtn.remove();
+  if (!panelActivity.running && !held) runStartAt = Date.now();
 
   const clientAttachments = pendingAtts.length > 0 ? pendingAtts : undefined;
   const conversation = selectedConversationId;
@@ -5932,7 +6100,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   if (!panelActivity.running && !held) { currentCitationSource = citationPage ? captureCitationContext(citationPage) : null; citationRequestPending = true; }
 
   const queued = queuedSends.some((e) => e.kind === "client" && e.msg.type === "task_action" && e.msg.request.requestId === request.requestId);
-  unconfirmedSend = { requestId: request.requestId, text, ask: quick ? null : pendingAsk, attachments: pendingAtts, conversationId: conversation, postedOn: queued ? "queued" : channel.port ?? "queued" };
+  unconfirmedSend = { requestId: request.requestId, text, ask, attachments: pendingAtts, conversationId: conversation, postedOn: queued ? "queued" : channel.port ?? "queued" };
 
   materialsTray?.noteRequestSent({ ...request, context: context ?? (activeTabInfo ? {
     tabId: activeTabInfo.id, title: activeTabInfo.title, url: activeTabInfo.url,
@@ -5958,7 +6126,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   resendAfterConnect.delete(conversation);
   if (!quick) userSentAt = performance.now();
 
-  if (quick) return true;
+  if (quick || keepDraft) return true;
   inputEl.value = "";
   tabMentions.clear();
   syncSteerSend();
@@ -6051,6 +6219,15 @@ takeoverBtn.onclick = () => {
 
 const marginalia = createMarginalia(document.querySelector<HTMLSelectElement>("#marginalia-mode")!, document.getElementById("marginalia-rail")!);
 
-armBootDecisionTimeout();
+async function bootPanel(): Promise<void> {
+  // WHY: 用户关掉侧栏时若正停在未发草稿上，重开要先恢复那个空白页。主动切去其他会话时不抢回焦点。
+  const key = isPopout ? null : await blankDraftKey;
+  if (key) {
+    const saved = await chrome.storage.session.get(key).catch(() => null);
+    resumeBlankAtBoot = savedBlankDraft(saved?.[key])?.active === true;
+  }
+  armBootDecisionTimeout();
+  connect();
+}
 
-connect();
+void bootPanel();

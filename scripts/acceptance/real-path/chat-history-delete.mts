@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, sleep, until, type JsonRecord } from "./harness.mts";
+import { REPO, openBlankConversation, launchRealPath, requireHeadless, sleep, until, type JsonRecord } from "./harness.mts";
 import { configureViaSettings } from "./inproc-config.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
@@ -246,9 +246,9 @@ try {
   const importedReturned = nextContext.includes("第一条测试消息") || nextContext.includes("第一条回复内容");
 
   const beforeNewId = String(await rp.evaluate(panel, 'chrome.storage.local.get("selectedConversationId").then(v => v.selectedConversationId ?? "default")'));
-  await rp.click(panel, "#conversation-new");
-  await until(async () => String(await rp.evaluate(panel, 'chrome.storage.local.get("selectedConversationId").then(v => v.selectedConversationId ?? "default")')) !== beforeNewId || undefined, 10000, "创建第二个会话");
+  await openBlankConversation(rp, panel);
   await sendTurn(panel, "第二会话消息", "第二会话回复内容");
+  await until(async () => String(await rp.evaluate(panel, 'chrome.storage.local.get("selectedConversationId").then(v => v.selectedConversationId ?? "default")')) !== beforeNewId || undefined, 10000, "创建第二个会话");
 
   await rp.focusForTyping(panel, "#input");
   await rp.typeText(panel, "等待任务结束");
@@ -358,13 +358,14 @@ try {
   await until(async () => await rp.evaluate(panel, "!!window.finishReading") || undefined, 5000, "挂起旧草稿的图片读取");
   const other = await rp.cdp.send("Target.createTarget", { url: "about:blank", background: true });
   const pendingPanel = await rp.attach(other.targetId);
+  await rp.cdp.send("Page.enable", {}, pendingPanel);
   await rp.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `{
     const connect = chrome.runtime.connect.bind(chrome.runtime);
     chrome.runtime.connect = (...args) => {
       const port = connect(...args);
       const send = port.postMessage.bind(port);
       port.postMessage = message => {
-        if (window.holdCreation && message.msg?.type === 'conversation_create') return;
+        if (window.holdCreation && message.msg?.type === 'conversation_create') { window.heldCreation = true; return; }
         send(message);
       };
       return port;
@@ -373,7 +374,11 @@ try {
   await rp.cdp.send("Page.navigate", { url: `chrome-extension://${rp.extensionId}/sidepanel.html` }, pendingPanel);
   await until(async () => (await panelState(pendingPanel)).ready || undefined, 15000, "另一侧栏已就绪");
   await rp.evaluate(pendingPanel, "window.holdCreation = true");
-  await rp.click(pendingPanel, "#conversation-new");
+  await openBlankConversation(rp, pendingPanel);
+  await rp.focusForTyping(pendingPanel, "#input");
+  await rp.typeText(pendingPanel, "等待创建中的草稿");
+  await rp.pressEnter(pendingPanel);
+  await until(() => rp.evaluate(pendingPanel, "window.heldCreation === true"), 3000, "已拦下创建请求");
   assert.equal(await rp.evaluate(pendingPanel, 'document.querySelector("#conversation-new").disabled'), true, "模拟新会话仍在创建");
 
   await rp.click(settings, "#chat-history-clear");

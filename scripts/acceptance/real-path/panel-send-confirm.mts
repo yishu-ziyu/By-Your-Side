@@ -264,14 +264,19 @@ try {
     original?.scrollIntoView({ block: "nearest" });
     return {
       found: !!original,
+      blankListed: rows.some(row => row.dataset.conversationId === ${JSON.stringify(other6)}),
       selected: rows.filter(row => row.getAttribute("aria-checked") === "true").map(row => row.dataset.conversationId),
     };
-  })()`) as { found: boolean; selected: string[] };
-  check("p6 展开菜单只选中新会话，原会话仍可切回", menu6.found && menu6.selected.length === 1 && menu6.selected[0] === other6, menu6);
+  })()`) as { found: boolean; blankListed: boolean; selected: string[] };
+  check("p6 未发送的空白页不列入菜单，不误选旧记录，原会话仍可切回", menu6.found && !menu6.blankListed && menu6.selected.length === 0, menu6);
   await rp.click(panel, `#conversation-menu [data-conversation-id="${original6}"]`);
   const selected6 = await until(async () => (await panelConversation()) === original6, 10_000, "切回原会话").then(() => true, () => false);
   check("p6 点菜单切回原会话", selected6, menu6);
   await ready(panel);
+  await rp.click(panel, "#conversation-switcher");
+  const checked = await rp.evaluate(panel, `[...document.querySelectorAll('#conversation-menu:not([hidden]) [aria-checked="true"]')].map(row => row.dataset.conversationId)`) as string[];
+  check("p6 切回后重新展开菜单，只有原会话被选中", checked.length === 1 && checked[0] === original6, checked);
+  await rp.click(panel, "#conversation-switcher");
   const back6 = await liveCard(panel);
   check("p6 切回原会话：恢复同一张待确认卡", back6.id === c6.id, { before: c6, after: back6 });
   await rp.evaluate(panel, `(() => { window.__confirmationEvents = []; for (const type of ['mousedown','mouseup','click']) document.addEventListener(type, event => { if (!window.__heldConfirmationButton) return; const target = event.target; window.__confirmationEvents.push({type,trusted:event.isTrusted,target:target.className,button:target.closest?.('.send-confirm-no')===window.__heldConfirmationButton}); }, true); return true; })()`);

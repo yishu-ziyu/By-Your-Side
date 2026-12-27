@@ -82,7 +82,7 @@ function continuationInput(text:string):{amendment?:string}|null {
 
 function isInterruptedResumeText(text:string):boolean { return continuationInput(text)!==null; }
 
-interface ConversationEntry { summary: ConversationSummary; runtime: Runtime }
+interface ConversationEntry { summary: ConversationSummary; runtime: Runtime; creationRequestId?: string }
 
 function tabOwnerIdle(input: { busy: boolean; snapshot: TaskProgressSnapshot | null }): boolean {
   if (input.busy) return false;
@@ -184,6 +184,12 @@ function summaryChanged(before: ConversationSummary | undefined, after: Conversa
     || before.updatedAt !== after.updatedAt;
 }
 
+// WHY: 这些请求是全局的，回答时只借会话编号带回去，不看会话本身
+function isEntryFreeMessage(message: ClientMessage): boolean {
+  return message.type.startsWith("memory_") || message.type.startsWith("task_history_")
+    || message.type === "task_view_query" || message.type === "set_thinking" || message.type === "set_model";
+}
+
 function isUntitledConversation(summary: Pick<ConversationSummary, "title" | "isUntitled">): boolean {
   return summary.isUntitled ?? summary.title === "新会话"; // WHY: hardcode-ok 兼容旧存档缺失 isUntitled 字段时的未命名会话回退判断
 }
@@ -236,6 +242,59 @@ export class ConversationManager {
     summary.renamed = true;
     this.saveCatalog();
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
+  }
+
+  private readonly deletions = new Map<string, Promise<ConversationSummary[]>>();
+
+  deleteConversation(id: string): Promise<ConversationSummary[]> {
+    const pending = this.deletions.get(id);
+    if (pending) return pending;
+    const deletion = this.forgetConversation(id).finally(() => { this.deletions.delete(id); });
+    this.deletions.set(id, deletion);
+    return deletion;
+  }
+
+  private async forgetConversation(id: string): Promise<ConversationSummary[]> {
+    await this.pending.get(id)?.catch(() => {});
+    if (!this.entries.has(id) && !this.unopened.has(id)) return this.catalog();
+    const entry = this.entries.get(id);
+
+    // WHY: 先让运行停下，再等已经排队的记录写完，避免删除后被迟到的写入恢复。
+    if (entry) {
+      if (entry.creationRequestId) this.requests.set(entry.creationRequestId, null);
+      this.disposeStaleRuntime(entry.runtime);
+      await entry.runtime.session.flushPersistence?.().catch(() => {});
+    }
+    this.progress.get(id)?.abort();
+    this.observers.get(id)?.dispose();
+    this.voiceTurnAborts.get(id)?.abort();
+    this.taskQueue.forget(id);
+    this.dispatcher.forget(id);
+    this.inputDispatcher.forget(id);
+    this.pendingTextFollowUps.forget(id);
+    this.voicePlans.forget(id);
+    this.voiceTurns.forget(id);
+
+    const keyed: ReadonlyArray<{ delete(key: string): boolean }> = [
+      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps,
+      this.pendingStarts, this.merging, this.checkpointResumes, this.taskPages, this.taskNames, this.voiceConfirmations,
+      this.controlVersions, this.pendingHandoffs, this.messagePumps, this.lastTaskViews, this.taskViewQueued,
+      this.taskMutations, this.skillDrafts, this.directVoiceInputs, this.goalContinuing,
+    ];
+    for (const table of keyed) table.delete(id);
+    if (this.selectedConversationId === id) this.selectedConversationId = null;
+
+    this.saveCatalog();
+    await this.taskRecordLock.run(() => this.taskRecords.deleteConversation(id));
+    await this.store?.forget?.(id);
+
+    if (this.catalog().length === 0) {
+      await this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
+      this.saveCatalog();
+    }
+
+    this.pumpTasks();
+    return this.catalog();
   }
 
   private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
@@ -393,7 +452,7 @@ export class ConversationManager {
   private readonly memoryForgetRequests = new Map<string, { id: string; version: number; result: Promise<MemoryEntry[]> }>();
   private readonly entries = new Map<string, ConversationEntry>();
   private readonly pending = new Map<string, Promise<ConversationEntry>>();
-  private readonly requests = new Map<string, Promise<ConversationEntry>>();
+  private readonly requests = new Map<string, Promise<ConversationEntry> | null>();
   private readonly progress = new Map<string, TaskProgress>();
   private readonly voiceConfirmations=new Map<string,VoiceProposal>();
   private readonly controlVersions=new Map<string,number>();
@@ -2213,7 +2272,7 @@ return receipt;
     progress.onUpdate = () => this.queueTaskView(id);
 
     const pump = (message: ServerMessage) => {
-      if (this.shouldSkipPump(generation, summary)) return;
+      if (this.progress.get(id) !== progress || this.deletions.has(id) || this.shouldSkipPump(generation, summary)) return;
       const currentRun=progress.currentRunId();
       const stale=typeof message.runId==='string'&&currentRun!==null&&message.runId!==currentRun;
 
@@ -2463,6 +2522,14 @@ return receipt;
 
     const id = normalizeConversationId((message as { conversationId?: string }).conversationId);
     if (await this.handlePreEntryMessage(id, message)) return;
+    if (await this.handleGlobalStoreMessage(id, message)) return;
+    if (!this.entries.has(id) && !this.unopened.has(id) && isEntryFreeMessage(message)) {
+      // WHY: 侧栏停在还没建的新会话上时，记忆、过往任务、模型设置这类不依赖会话的请求也会带着那个编号来，不能报"会话不存在"
+      // WHY: 换模型是全局的，借任意一个开着的会话的运行时去处理；一个都没开才新建 default
+      if (message.type === "set_model") (this.entries.values().next().value ?? await this.ensureDefault()).runtime.handleMessage(message);
+      else await this.handleTaskServiceMessage(id, message);
+      return;
+    }
 
     const wasUnopened = !this.entries.has(id) && this.unopened.has(id);
     const entry = this.entries.get(id) ?? await this.openEntry(id);
@@ -2567,12 +2634,15 @@ return receipt;
     if (message.type === "conversation_create") {
       const generation = this.clearGeneration;
       let request = this.requests.get(message.requestId);
+      // WHY: 删除时释放旧运行时，保留请求已处理的标记，重连重发不能再创建同一个会话。
+      if (request === null) return true;
 
       if (!request) {
         const explicitTitle = message.title?.trim();
         request = this.create(randomUUID(), explicitTitle || "新会话", undefined, !explicitTitle).then(async entry => {
           if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
 
+          entry.creationRequestId = message.requestId;
           if (message.reading) {
             await entry.runtime.session.importReading(message.reading);
             if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
@@ -2600,7 +2670,7 @@ return receipt;
         return true;
       }
 
-      if (generation !== this.clearGeneration) return true;
+      if (generation !== this.clearGeneration || this.entries.get(entry.summary.id) !== entry) return true;
       this.emit({ type: "conversation_created", requestId: message.requestId, conversationId: entry.summary.id, conversation: { ...entry.summary } });
 
       return true;
@@ -2608,6 +2678,12 @@ return receipt;
 
     if (message.type === "conversation_rename") {
       this.renameConversation(message.conversationId, message.title);
+
+      return true;
+    }
+
+    if (message.type === "conversation_delete") {
+      this.emit({ type: "conversation_deleted", conversationId: message.conversationId, conversations: await this.deleteConversation(message.conversationId) });
 
       return true;
     }
@@ -2904,10 +2980,33 @@ return true;}
 
     if (message.type === "set_thinking") {
       const current = this.entries.get(id)?.runtime.session;
-      if (!current) return true;
-      current.setThinking(message.model, message.level, message.restore);
       this.thinkingPreferences.set(message.model, message.level);
+      if (current) current.setThinking(message.model, message.level, message.restore);
       for (const entry of this.entries.values()) if (entry.runtime.session !== current) entry.runtime.session.setThinking(message.model,message.level,true);
+
+      return true;
+    }
+
+    if (message.type === "memory_list" || message.type === "memory_update" || message.type === "memory_forget" || message.type === "memory_restore" || message.type === "memory_ask_answer" || message.type === "memory_site" || message.type === "memory_unforget") {
+      await this.handleMemoryMessage(message, id);
+
+      return true;
+    }
+
+    if (message.type === "task_history_list" || message.type === "task_history_forget" || message.type === "task_history_site" || message.type === "task_history_restore") {
+      try {
+        if (!this.taskHistory) throw new Error("过往任务记录不可用");
+        const history = this.taskHistory;
+
+        const tasks = message.type === "task_history_list" ? await history.list()
+          : message.type === "task_history_site" ? await history.setNotHere(message.id, message.hostname, message.off)
+            : message.type === "task_history_restore" ? await history.record(message.task).then(() => history.list())
+              : await history.forget(message.id);
+
+        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: true, tasks });
+      } catch (error) {
+        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
 
       return true;
     }
@@ -3025,47 +3124,7 @@ return true;}
     }
   }
 
-  private async handleStoreClientMessage(id: string, entry: ConversationEntry, message: ClientMessage): Promise<boolean> {
-    if (message.type === "skill_demonstration") {
-      await this.handleSkillDemonstration(id, entry, message);
-
-      return true;
-    }
-
-    if (message.type === "memory_list" || message.type === "memory_update" || message.type === "memory_forget" || message.type === "memory_restore" || message.type === "memory_ask_answer" || message.type === "memory_site" || message.type === "memory_unforget") {
-      await this.handleMemoryMessage(message, id);
-
-      return true;
-    }
-
-    if (message.type === "task_history_list" || message.type === "task_history_forget" || message.type === "task_history_site" || message.type === "task_history_restore") {
-      try {
-        if (!this.taskHistory) throw new Error("过往任务记录不可用");
-        const history = this.taskHistory;
-
-        const tasks = message.type === "task_history_list" ? await history.list()
-          : message.type === "task_history_site" ? await history.setNotHere(message.id, message.hostname, message.off)
-            : message.type === "task_history_restore" ? await history.record(message.task).then(() => history.list())
-              : await history.forget(message.id);
-
-        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: true, tasks });
-      } catch (error) {
-        this.emit({ type: "task_history_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
-      }
-
-      return true;
-    }
-
-    if (message.type === "experience_answer") {
-      try {
-        await entry.runtime.session.answerExperience(message.id, message.keep);
-        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: true });
-      } catch (error) {
-        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
-      }
-      return true;
-    }
-
+  private async handleGlobalStoreMessage(id: string, message: ClientMessage): Promise<boolean> {
     if (message.type === "site_note_delete" || message.type === "site_note_list") {
       try {
         if (!this.siteNotes) throw new Error("站点笔记不可用");
@@ -3100,6 +3159,26 @@ return true;}
         this.emit({ type: "skill_operations_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
       }
 
+      return true;
+    }
+
+    return false;
+  }
+
+  private async handleStoreClientMessage(id: string, entry: ConversationEntry, message: ClientMessage): Promise<boolean> {
+    if (message.type === "skill_demonstration") {
+      await this.handleSkillDemonstration(id, entry, message);
+
+      return true;
+    }
+
+    if (message.type === "experience_answer") {
+      try {
+        await entry.runtime.session.answerExperience(message.id, message.keep);
+        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: true });
+      } catch (error) {
+        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
       return true;
     }
 

@@ -975,6 +975,13 @@ this.setPhase('listening');}},this.analyser);
     this.scheduleRecovery('语音连接已断开，正在恢复…');
   }
 
+  // WHY: 侧栏停在还没建的新会话上时开口说话，会话要先建出来，建好后再把开头的指令投到新会话
+  retarget(conversationId: string): void {
+    if (!this.id) return;
+    this.conversationId = conversationId;
+    this.command(this.startCommand());
+  }
+
   onTransportReady(): void {
     const hold = this.hold;
 

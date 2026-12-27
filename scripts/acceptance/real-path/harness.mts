@@ -66,6 +66,20 @@ export function waitForPanelReady(
 
 // WHY: 多数界面状态在前几帧就绪。先在 30、100、250 毫秒时查看，长等待和显式采样间隔保持原样。
 const FIRST_POLLS = [30, 70, 150];
+export async function openBlankConversation(rp: Awaited<ReturnType<typeof launchRealPath>>, panel: string): Promise<void> {
+  const selected = 'sessionStorage.getItem("sideagent-panel-conversation")';
+  const before = await rp.evaluate(panel, selected);
+  const saved = () => rp.evaluate(panel, 'chrome.storage.local.get("selectedConversationId").then(v => v.selectedConversationId ?? "default")');
+  const persisted = await saved();
+  await rp.click(panel, "#conversation-new");
+  await until(async () => {
+    const id = await rp.evaluate(panel, selected);
+    return !!id && id !== before && await rp.evaluate(panel,
+      '!document.querySelector("#messages .msg.user") && document.querySelector("#conversation-new")?.getAttribute("aria-busy") === "false"');
+  }, 10_000, "切到空白首页");
+  if (await saved() !== persisted) throw new Error("首次发送之前不应改变已保存的会话");
+}
+
 export async function until<T>(read: () => Promise<T | null | undefined | false>, ms: number, label: string, intervalMs?: number): Promise<T> {
   let attempt = 0;
   const deadline = Date.now() + ms;

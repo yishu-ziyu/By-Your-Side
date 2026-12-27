@@ -78,4 +78,9 @@ export class TextFollowUpQueue {
     this.queues.clear();
     this.seen.clear();
   }
+  forget(conversationId: string): void {
+    this.bumpGeneration(conversationId);
+    this.queues.delete(conversationId);
+    this.seen.delete(conversationId);
+  }
 }

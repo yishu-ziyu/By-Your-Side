@@ -1,5 +1,6 @@
-import { createElement as icon, ChevronDown, Pencil, Search, X as XIcon } from "lucide";
+import { createElement as icon, ChevronDown, Pencil, Search, Trash2, X as XIcon } from "lucide";
 import { CONVERSATION_TITLE_MAX, type ConversationSummary } from "../../../shared/protocol.js";
+import { confirmAction } from "../shared/confirm-action.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
 import { conversationDayGroup, conversationDaysAgo, conversationOutcome, conversationRelativeTime, otherTaskCopy, type ConversationOutcome } from "./selectors.js";
 
@@ -59,6 +60,7 @@ export interface ConversationMenuController {
   close: (restoreFocus?: boolean) => void;
   reset: () => void;
   renameCurrent: () => void;
+  deleteCurrent: () => void;
 }
 
 interface ConversationMenuMountOptions {
@@ -68,6 +70,7 @@ interface ConversationMenuMountOptions {
   onBeforeOpen: () => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => boolean;
+  onDelete: (id: string) => boolean;
 }
 
 function buildRow(params: {
@@ -82,10 +85,12 @@ function buildRow(params: {
   onSelect: (id: string) => void;
   onHover: (index: number) => void;
   onStartRename: () => void;
+  onStartDelete: () => void;
   pencil: Node;
+  trash: Node;
   asMenu: boolean;
 }): HTMLElement {
-  const { summary, status, selected, line, matchedLine, time, flash, index, onSelect, onHover, onStartRename, pencil } = params;
+  const { summary, status, selected, line, matchedLine, time, flash, index, onSelect, onHover, onStartRename, onStartDelete, pencil, trash } = params;
   const item = document.createElement("div");
   item.className = "conversation-menu-item";
   if (flash) item.classList.add("conversation-row-flash");
@@ -101,7 +106,7 @@ function buildRow(params: {
   } else if (selected) {
     button.setAttribute("aria-current", "true");
   }
-  button.setAttribute("aria-keyshortcuts", "F2");
+  button.setAttribute("aria-keyshortcuts", "F2 Delete");
   button.dataset.conversationId = summary.id;
 
   const title = document.createElement("span");
@@ -114,16 +119,21 @@ function buildRow(params: {
     if (summary.site) title.append(` · ${summary.site.replace(/^www\./, "")}`);
   }
 
-  const rename = document.createElement("button");
-  rename.type = "button";
-  rename.className = "conversation-menu-rename";
-  // WHY: 铅笔不能塞进整行的按钮里，所以整行外套一层放它；键盘用户走 F2，这里不进 Tab 顺序
-  rename.tabIndex = -1;
-  rename.title = "重命名会话";
-  if (params.asMenu) rename.setAttribute("role", "menuitem");
-  rename.setAttribute("aria-label", "重命名会话 · " + (summary.title || "新会话"));
-  rename.append(pencil.cloneNode(true));
-  rename.addEventListener("click", (e) => { e.stopPropagation(); onStartRename(); });
+  // WHY: 铅笔、垃圾桶不能塞进整行的按钮里，所以整行外套一层放它们；键盘用户走 F2 和 Delete，这里不进 Tab 顺序
+  const action = (name: string, kind: "rename" | "delete", svg: Node, onStart: () => void) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `conversation-menu-action conversation-menu-${kind}`;
+    button.tabIndex = -1;
+    button.title = name;
+    if (params.asMenu) button.setAttribute("role", "menuitem");
+    button.setAttribute("aria-label", `${name} · ${summary.title || "新会话"}`);
+    button.append(svg.cloneNode(true));
+    button.addEventListener("click", (e) => { e.stopPropagation(); onStart(); });
+    return button;
+  };
+  const rename = action("重命名会话", "rename", pencil, onStartRename);
+  const remove = action("删除会话", "delete", trash, onStartDelete);
 
   const side = document.createElement("span");
   side.className = "conversation-menu-side";
@@ -131,7 +141,7 @@ function buildRow(params: {
   if (status) side.dataset.status = status.kind;
 
   button.append(side);
-  item.append(button, rename);
+  item.append(button, rename, remove);
 
   if (matchedLine) {
     const found = document.createElement("span");
@@ -146,7 +156,7 @@ function buildRow(params: {
 }
 
 export function mountConversationMenu(opts: ConversationMenuMountOptions): ConversationMenuController {
-  const { switcher, menu, shade, onBeforeOpen, onSelect, onRename } = opts;
+  const { switcher, menu, shade, onBeforeOpen, onSelect, onRename, onDelete } = opts;
 
   let filterText = "";
   let rowsSig = "";
@@ -158,6 +168,8 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
   const invalidateList = () => { rowsSig = ""; };
   // WHY: 每行一个铅笔，图标只建一次，其余克隆，列表重绘时省掉重复建 SVG
   const pencilIcon = icon(Pencil);
+  const trashIcon = icon(Trash2);
+  let deleteFailed = false;
   const outcomeWas = new Map<string, string>();
 
   const searchBar = document.createElement("div");
@@ -199,11 +211,11 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
   notice.className = "conversation-rename-notice";
   notice.setAttribute("role", "status");
   const updateNotice = () => {
-    notice.hidden = unsaved.size === 0;
+    notice.hidden = !deleteFailed && unsaved.size === 0;
     if (notice.hidden) return;
     const anchor = menu.hidden ? switcher.closest("header") ?? switcher : searchBar;
     if (anchor.nextElementSibling !== notice) anchor.after(notice);
-    const text = editing && unsaved.has(editing.id)
+    const text = deleteFailed ? "没删成。连接恢复后再试一次。" : editing && unsaved.has(editing.id)
       ? "名称未保存。连接恢复后按回车重试，或按 Esc 取消。"
       : "有会话名称未保存。再次点该会话的铅笔，按回车重试。";
     if (notice.textContent !== text) notice.textContent = text;
@@ -258,6 +270,20 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     if (!current) return;
     if (!menu.hidden) close(false);
     beginRename(current.id, true);
+  };
+
+  // WHY: 删除找不回来，先问一句。对话框是模态的，列表开着也不挡。
+  const requestDelete = async (id: string) => {
+    if (document.querySelector(".confirm-dialog")) return;
+    const title = lastInput?.conversations.find(c => c.id === id)?.title || "新会话";
+    if (!await confirmAction({ title: `删除「${title}」？`, confirmLabel: "删除", initialFocus: "confirm" })) return;
+    deleteFailed = !onDelete(id);
+    updateNotice();
+  };
+
+  const deleteCurrent = () => {
+    const current = lastInput?.conversations.find(c => c.id === lastInput?.selectedId);
+    if (current) void requestDelete(current.id);
   };
 
   const finishRename = (keep: boolean, refocus: boolean) => {
@@ -527,7 +553,9 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
             onSelect(id);
           },
           onStartRename: () => beginRename(item.summary.id, false),
+          onStartDelete: () => void requestDelete(item.summary.id),
           pencil: pencilIcon,
+          trash: trashIcon,
           asMenu,
           onHover: (hoveredIndex) => {
             if (activeIndex === hoveredIndex) return;
@@ -602,6 +630,14 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       e.preventDefault();
       beginRename(id, false);
     }
+    // WHY: Delete 在搜索框里是删字符，只有焦点在某一整行上时才当成删会话
+    if (e.key === "Delete") {
+      const target = getRows().find(row => row === document.activeElement);
+      const id = target?.dataset.conversationId;
+      if (!id) return;
+      e.preventDefault();
+      void requestDelete(id);
+    }
   };
 
   menu.addEventListener("keydown", handleMenuKeydown);
@@ -618,6 +654,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
     shade.hidden = false;
     switcher.setAttribute("aria-expanded", "true");
     filterText = "";
+    deleteFailed = false;
     activeIndex = -1;
     suppressNextFlash = true;
     invalidateList();
@@ -632,10 +669,15 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
   document.addEventListener("click", (e) => {
     if (menu.hidden) return;
     const path = e.composedPath();
+    // WHY: 删除确认框挂在整个页面上，点它的按钮不能算“点到了列表外面”
+    const dialog = document.querySelector(".confirm-dialog");
+    if (dialog && path.includes(dialog)) return;
     if (!path.includes(menu) && !path.includes(switcher)) close(false);
   });
 
   document.addEventListener("keydown", (e) => {
+    // WHY: 确认框开着时 Esc 是关确认框。这里若先响应并阻止默认行为，确认框就关不掉了
+    if (document.querySelector("dialog.confirm-dialog")) return;
     if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && !menu.hidden) {
       e.preventDefault();
       close(true);
@@ -656,5 +698,6 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       editing = null;
     },
     renameCurrent,
+    deleteCurrent,
   };
 }

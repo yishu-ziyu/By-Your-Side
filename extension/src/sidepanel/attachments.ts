@@ -113,10 +113,21 @@ function readFileAsDataUrl(file: File): Promise<string> {
 export class AttachmentsManager {
   private readonly itemsByScope = new Map<string, Item[]>();
   private scopeId = "default";
-  private generation = 0;
+  private readonly reads = new Map<string, symbol>();
+
+  private readToken(scope: string): symbol {
+    const token = this.reads.get(scope) ?? Symbol();
+    this.reads.set(scope, token);
+    return token;
+  }
+
+  public forget(scope: string): void {
+    this.reads.delete(scope);
+    this.itemsByScope.delete(scope);
+  }
 
   public resetAll(scope: string): void {
-    this.generation++;
+    this.reads.clear();
     this.itemsByScope.clear();
     this.restore([], scope);
   }
@@ -355,8 +366,8 @@ export class AttachmentsManager {
   }
 
   public async captureActiveTab(): Promise<void> {
-    const generation = this.generation;
     const scope = this.scopeId;
+    const generation = this.readToken(scope);
 
     try {
       const res = await new Promise<{ ok: boolean; dataUrl?: string; title?: string; error?: string }>((resolve) => {
@@ -369,7 +380,7 @@ export class AttachmentsManager {
         });
       });
 
-      if (generation !== this.generation) return;
+      if (generation !== this.reads.get(scope)) return;
       if (!res.ok || !res.dataUrl) {
         throw new Error(res.error || "截取视口失败");
       }
@@ -383,8 +394,8 @@ export class AttachmentsManager {
   }
 
   public async addFiles(files: File[], staggerMs = 80): Promise<void> {
-    const generation = this.generation;
     const scope = this.scopeId;
+    const generation = this.readToken(scope);
     const rejected: string[] = [];
 
     for (let i = 0; i < files.length; i++) {
@@ -401,11 +412,11 @@ export class AttachmentsManager {
         await new Promise((r) => setTimeout(r, staggerMs));
       }
 
-      if (generation !== this.generation) return;
+      if (generation !== this.reads.get(scope)) return;
       if (IMAGE_TYPES.has(file.type)) {
         try {
           const dataUrl = await readFileAsDataUrl(file);
-          if (generation !== this.generation) return;
+          if (generation !== this.reads.get(scope)) return;
           await this.addFromDataUrl(dataUrl, file.name, scope);
         } catch (err) {
           rejected.push(`${file.name} 没读出来：${plainError(err, "文件内容读不了")}`);
@@ -426,7 +437,7 @@ export class AttachmentsManager {
   }
 
   private addDocument(file: File, scope: string): void {
-    const generation = this.generation;
+    const generation = this.readToken(scope);
     const id = "att_" + Math.random().toString(36).slice(2, 9);
     const format = readableFormat(file)!;
     const dom = this.createFileTileDom(id, { name: file.name, format, size: file.size }, scope, "正在读…");
@@ -439,7 +450,7 @@ export class AttachmentsManager {
         const read = await loadFileRead();
         const attachment = await read.readAttachmentFile(file, id, progress);
 
-        if (generation !== this.generation) return;
+        if (generation !== this.reads.get(scope)) return;
         item.attachment = attachment;
         dom.tile.querySelector(".file-chip-meta")!.textContent = fileMeta(attachment);
 
@@ -449,7 +460,7 @@ export class AttachmentsManager {
         this.updateVisibility(scope);
         this.notifyDisplayChanged(scope);
       } catch (error) {
-        if (generation !== this.generation) return;
+        if (generation !== this.reads.get(scope)) return;
         this.removeItem(id, scope);
         this.onError?.(error instanceof Error && error.name === "FileReadError" ? error.message : plainError(error, `${file.name} 没有加上，请再试一次。`), scope);
       }

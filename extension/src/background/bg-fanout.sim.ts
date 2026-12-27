@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PANEL_PORT_NAME, type BgToPanel } from "../relay.js";
+import { BLANK_DRAFT_PREFIX, PANEL_PORT_NAME, type BgToPanel } from "../relay.js";
 import { INPROC_PORT_NAME } from "../inproc/shared.js";
 import type { ConversationSummary, ServerMessage } from "../../../shared/protocol.js";
 
@@ -18,6 +18,7 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
   const onConnect = makeEvent<[unknown]>();
   const onMessage = makeEvent<[unknown, unknown, unknown]>();
   const tabsOnUpdated = makeEvent<[number, unknown, unknown]>();
+  const windowRemoved = makeEvent<[number]>();
   const tabsOnActivated = makeEvent<[{ tabId: number; windowId: number }]>();
   const storageOnChanged = makeEvent<[unknown, string]>();
 
@@ -144,7 +145,7 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
       onDetached: makeEvent(),
     },
     tabGroups: { async update() {} },
-    windows: { async get(id: number) { return { id, focused: true }; }, async update() {} },
+    windows: { onRemoved: windowRemoved, async get(id: number) { return { id, focused: true }; }, async update() {} },
     sidePanel: { async setPanelBehavior() {}, async open() {} },
     contextMenus: { removeAll(cb?: () => void) { cb?.(); }, create() {}, onClicked: makeEvent() },
     commands: { onCommand: makeEvent() },
@@ -162,6 +163,12 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     await import("./index.js");
     await settle();
 
+    sessionStore[BLANK_DRAFT_PREFIX + 1] = { text: "甲" };
+    sessionStore[BLANK_DRAFT_PREFIX + 2] = { text: "乙" };
+    windowRemoved.fire(1);
+    await settle();
+    assert.equal(sessionStore[BLANK_DRAFT_PREFIX + 1], undefined);
+    assert.deepEqual(sessionStore[BLANK_DRAFT_PREFIX + 2], { text: "乙" });
     assert.ok(inprocState.port, "inproc port should connect on boot");
     const inproc = inprocState.port;
     const cleanedWaiting = localStore["history:conv-waiting"] as { entries: Array<{ item: { kind: string; msg?: { event?: { kind?: string } } } }> };

@@ -50,8 +50,8 @@ import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.j
 import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
-import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
-import { resolveBackgroundSyncTarget, ensureClearedConversations } from "../shared/conversation-sync.js";
+import { CLEAR_CHAT_HISTORY, BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
+import { resolveBackgroundSyncTarget, ensureClearedConversations, isBlankHome } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
@@ -82,7 +82,7 @@ import { detachSoon, sendCommand } from "./debugger.js";
 import { isMarkActionId, markActionUserText } from "../shared/mark-actions.js";
 import { bringForwardForUser } from "./foreground.js";
 import { circledNames, locatedRef } from "./located-names.js";
-import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, assertTargetTabOpen, resolveReadableTab } from "./state.js";
+import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, clearConversationTitle, assertTargetTabOpen, resolveReadableTab } from "./state.js";
 import { isRestrictedPage, RestrictedPageError } from '../../../shared/restricted-page.js';
 import { approveNetworkOrigin, confirmRequest, confirmUnverifiedNetwork, isDirectPublicHost, isNetworkOriginApproved, isNetworkOriginRead, markDirectPublicHost, markNetworkOriginRead, reportSendClick, type SendGuard } from "./send-confirm.js";
 import { readElement } from "./exec/read-element.js";
@@ -157,13 +157,28 @@ function publishPanelState(): void {
 
 const panelCreations = new Map<string, chrome.runtime.Port>();
 
+chrome.windows.onRemoved.addListener(windowId => {
+  void chrome.storage.session.remove(BLANK_DRAFT_PREFIX + windowId).catch(() => {});
+});
+
 function panelConversation(port: chrome.runtime.Port): string { return panelSelection.get(port) ?? selectedConversationId; }
+
+// WHY: 侧栏停在"还没建的新会话"上时，那个编号在目录里不存在。给它建控制器没有意义，等真建了再说。
+function knownConversation(id: string): boolean { return summaryById.has(id); }
 
 function followFocused(id: string): void {
   selectedConversationId = id;
+  // WHY: 还没建的空白只记在内存里。记进存储的话，下次打开会去继承一个不存在的会话。
+  if (knownConversation(id)) void chrome.storage.local.set({ selectedConversationId: id });
   setVisibleConversationId(id);
-  void chrome.storage.local.set({ selectedConversationId: id });
   controller(id);
+}
+
+// WHY: 网页里的请求（右键菜单、划词转侧栏、页内直说）要投进侧栏当前的会话。停在还没建的空白上时，先建一个再投。
+async function conversationForRequest(windowId: number | undefined): Promise<string> {
+  const current = conversationForWindow(windowId, true);
+  if (current && knownConversation(current)) return current;
+  return await openConversation(windowId) ?? current;
 }
 
 function selectInPanel(port: chrome.runtime.Port, id: string): void {
@@ -531,7 +546,13 @@ const tabPrewarm = new TabSkeletonCache((tabId, max) => pageText({ tabId, max })
 
 const pendingClearChat = new Map<string, (msg: Extract<ServerMessage, { type: "conversations_cleared" }>) => void>();
 
-const skillPackages = installSkillPackages({ conversationForWindow, send: message => transport.sendClientMessage(message) });
+const skillPackages = installSkillPackages({
+  conversationForRequest: async windowId => {
+    const id = await conversationForRequest(windowId);
+    return knownConversation(id) ? id : null;
+  },
+  send: message => transport.sendClientMessage(message),
+});
 
 const transport = new Uplink({
  onServerMessage(msg) {
@@ -585,18 +606,25 @@ const transport = new Uplink({
 
    if (msg.type === "conversation_updated") { handleConversationUpdated(msg); return; }
 
+   if (msg.type === "conversation_deleted") {
+     void forgetConversation(msg);
+
+     return;
+   }
+
    if (msg.type === "conversation_created") {
      const requester = msg.requestId ? panelCreations.get(msg.requestId) : undefined;
 
      if (msg.requestId) panelCreations.delete(msg.requestId);
 
-     if (requester && connectedPanels.has(requester)) selectInPanel(requester, msg.conversation.id);
      upsertSummary(msg.conversation);
+     if (requester && connectedPanels.has(requester)) selectInPanel(requester, msg.conversation.id);
      syncConversationTitle(msg.conversation.id, msg.conversation.title);
      controller(msg.conversation.id);
      reading.created(msg);
-     broadcastConversations();
+     // WHY: the requester must receive the request-to-conversation mapping before the general selection update.
      broadcastToAllPanels({ kind: "server", msg });
+     broadcastConversations();
 
      return;
    }
@@ -646,7 +674,7 @@ const reading = installReading({
 const CONVERSATION_OPEN_MS = 10_000;
 const openingConversations = new Map<string, (id: string | null) => void>();
 
-function openConversation(windowId: number): Promise<string | null> {
+function openConversation(windowId: number | undefined): Promise<string | null> {
   const requestId = `page-point-${crypto.randomUUID()}`;
 
   return new Promise<string | null>(resolve => {
@@ -668,7 +696,8 @@ function openConversation(windowId: number): Promise<string | null> {
 }
 
 const pagePoint = installPagePoint({
-  heldByUser: async id => { const c = controller(id); await c.ready; return c.isUserHeld(LEAD_SESSION_ID); },
+  // WHY: 侧栏停在还没建的空白上时，页内直说要先建会话。对 page-point 来说，这个会话等于"现在用不了"。
+  heldByUser: async id => { if (!knownConversation(id)) return true; const c = controller(id); await c.ready; return c.isUserHeld(LEAD_SESSION_ID); },
   openConversation,
   send: message => transport.sendClientMessage(message),
   conversationForWindow,
@@ -828,6 +857,11 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   if (routed.kind === "select_conversation" || routed.kind === "panel_window") return;
 
   if (routed.kind === "client" && routed.msg?.type === "voice") return;
+  // WHY: an unopened conversation can appear in the menu without a live controller.
+  if (routed.kind === "client" && routed.msg?.type === "conversation_delete") {
+    transport.sendClientMessage(routed.msg);
+    return;
+  }
   const requested = synced ? synced.targetId : routed.kind === "client" ? routed.msg?.conversationId : "conversationId" in routed ? routed.conversationId : undefined;
   const targetId = validConversationId(requested) ? requested : selectedAtReceipt;
   const target = targetId === "default"
@@ -1020,10 +1054,10 @@ ensureAskMenu();
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 installQuietTabs();
 
-chrome.contextMenus?.onClicked.addListener((info, tab) => {
+chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
  if (!tab?.id) return;
  const tabId = tab.id;
- const target = controller(conversationForWindow(tab.windowId, true));
+ const target = controller(await conversationForRequest(tab.windowId));
 
  if (info.menuItemId === TEACH_MENU_ID) {
   const selected = clipSelection(String(info.selectionText ?? ""));
@@ -1198,10 +1232,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
    return;
   }
 
-  const target = controller(conversationForWindow(sender.tab.windowId, true));
   const draft = typeof msg.draft === "string" && msg.draft.trim() ? msg.draft.trim().slice(0, 200) : undefined;
   const opened = chrome.sidePanel.open({ tabId: sender.tab.id });
-  void opened.then(() => target.deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" }))
+  void conversationForRequest(sender.tab.windowId).then(id => controller(id)).then(target =>
+    opened.then(() => target.deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" })))
    .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "未能转入侧栏，请重试。" }));
 
   return true;
@@ -1248,8 +1282,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
 
  if (msg.type !== "mark_action" || !isMarkActionId(msg.action)) return;
  const action = msg.action;
- const target = controller(conversationForWindow(sender.tab?.windowId, true));
- void target.runMarkAction(action).then(() => sendResponse({ ok: true }));
+ void conversationForRequest(sender.tab?.windowId).then(id => controller(id).runMarkAction(action)).then(() => sendResponse({ ok: true }));
 
  return true;
 });
@@ -1500,32 +1533,65 @@ async function updateHostHistory(replacement?: { conversationId: string; windowS
  return reply;
 }
 
-async function clearStoredChatKeys(): Promise<void> {
+async function clearStoredChatKeys(conversationId?: string): Promise<void> {
  const [localKeyList, sessionKeyList] = await Promise.all([
   storageKeys(chrome.storage.local),
   storageKeys(chrome.storage.session),
  ]);
  const allLocalKeys = localKeyList ?? Object.keys(await chrome.storage.local.get(null));
  const allSessionKeys = sessionKeyList ?? Object.keys(await chrome.storage.session.get(null));
- const localKeys = allLocalKeys.filter(key =>
+ const mine = (key: string) => conversationId === undefined || key.endsWith(`:${conversationId}`);
+ const localKeys = allLocalKeys.filter(key => mine(key) && (
   key.startsWith(HISTORY_PREFIX)
   || key === HISTORY_META_KEY
   || key.startsWith("sideagent_conversation_draft:")
   || key.startsWith("sideagent_conversation_draft_attachments:")
-  || key === "selectedConversationId"
-  || key === "sideagent_open_threads_hidden",
- );
- const sessionKeys = allSessionKeys.filter(key =>
+  || (conversationId === undefined && (key === "selectedConversationId" || key === "sideagent_open_threads_hidden"))
+ ));
+ const sessionKeys = allSessionKeys.filter(key => mine(key) && (
   key.startsWith(HISTORY_PREFIX)
   || key.startsWith("controlGate:")
-  || key === ASK_STORE || key === NUDGE_DRAFT_KEY
-  || key === "selectedConversationId",
- );
+  || (conversationId === undefined && (key === ASK_STORE || key === NUDGE_DRAFT_KEY || key === "selectedConversationId" || key.startsWith(BLANK_DRAFT_PREFIX)))
+ ));
 
  await Promise.all([
   localKeys.length ? chrome.storage.local.remove(localKeys) : Promise.resolve(),
   sessionKeys.length ? chrome.storage.session.remove(sessionKeys) : Promise.resolve(),
  ]);
+}
+
+// WHY: 助手删掉会话后，后台还留着它的控制器、标题缓存、草稿和聊天记录键。不一起清，重连时它会复活。
+async function forgetConversation(deleted: Extract<ServerMessage, { type: "conversation_deleted" }>): Promise<void> {
+ const id = deleted.conversationId;
+
+ controllers.get(id)?.dispose();
+ controllers.delete(id);
+ unwatchFillUndo(id);
+ clearConversationTitle(id);
+ lastSentTitle.delete(id);
+ lastTaskViews.delete(id);
+ latestModelInfo.delete(id);
+ knownStoredHistoryIds.delete(id);
+ waitingRestoreIds.delete(id);
+ delete historyMeta[HISTORY_PREFIX + id];
+ summaryById.delete(id);
+ conversationSummaries = deleted.conversations;
+ for (const summary of deleted.conversations) summaryById.set(summary.id, summary);
+ await clearStoredChatKeys(id);
+
+ // WHY: 正在看它的侧栏切到最近用过的另一个会话；一个都不剩时助手已新建 default。
+ const next = conversationSummaries.filter(c => !isBlankHome(c)).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? "default";
+
+ if (selectedConversationId === id) {
+   selectedConversationId = next;
+   setVisibleConversationId(next);
+   await chrome.storage.local.set({ selectedConversationId: next });
+ }
+ for (const port of connectedPanels) {
+   if (panelConversation(port) === id) selectInPanel(port, next);
+   try { port.postMessage({ kind: "conversation_deleted", conversationId: id, selectedConversationId: panelConversation(port) } satisfies BgToPanel); } catch {  }
+ }
+ broadcastConversations();
 }
 
 async function clearAllChatHistory(): Promise<void> {
