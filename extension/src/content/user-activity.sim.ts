@@ -210,3 +210,36 @@ test("extension context invalidation immediately detaches listeners without emit
   assert.equal(env.emitted.length, 0);
   assert.equal(env.listenerCount(), 0);
 });
+
+test("另一输入框回车只反映当前内容，不能把助手草稿当成已提交", () => {
+  const draft = new MockElement("textarea", { [WRITE_TRACK_ATTR]: "w1", [WRITE_SLOT_ATTR]: "draft" });
+  draft.value = "待修改";
+  const env = setupEnv([draft]);
+  const editor = new MockElement("textarea");
+  editor.ownerDocument = env.doc;
+  const handle = installUserActivity();
+  assert.ok(handle);
+  const engine = new TabActivityEngine(() => 10_000);
+  engine.setConversationRun("c1", "run-1", 7);
+  const url = "https://app.example/editor";
+  engine.observeTabUrl(7, url, { via: "load" });
+  engine.recordAssistantFieldWrite({ conversationId: "c1", runId: "run-1", tabId: 7, url, writeId: "w1", fieldSlot: "draft", label: "草稿", sensitive: false, digest: digestFieldValue(draft.value), isEmpty: false });
+  try {
+    for (const value of ["", "别的内容"]) {
+      editor.value = value;
+      env.emitted.length = 0;
+      env.dispatchDoc("keydown", { target: editor, key: "Enter", isComposing: false });
+      const intent = env.emitted.find(e => e.kind === "submit_intent");
+      assert.ok(intent?.kind === "submit_intent");
+      assert.equal(intent.hadContent, !!value);
+      assert.equal(intent.writeId, undefined);
+      for (const ev of env.emitted) engine.ingestPageEvent(7, ev);
+      assert.equal(engine.checkFieldWriteCas("c1", 7, url, "draft").allowed, true);
+    }
+    env.dispatchDoc("keydown", { target: draft, key: "Enter", isComposing: false });
+    const submit = env.emitted.at(-1)!;
+    assert.ok(submit.kind === "submit_intent" && submit.writeId === "w1");
+    engine.ingestPageEvent(7, submit);
+    assert.equal(engine.checkFieldWriteCas("c1", 7, url, "draft").allowed, false);
+  } finally { handle.stop(); }
+});

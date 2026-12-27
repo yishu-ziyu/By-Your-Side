@@ -265,8 +265,7 @@ export function installUserActivity(): UserActivityHandle | null {
       const tracked = trackedDescriptors(editable, snap);
 
       if (snap || tracked.length > 0) {
-        const target = snap ?? tracked.find(item => !item.isEmpty) ?? tracked[0];
-        emit(submitIntent("enter", wall, target));
+        emit(submitIntent("enter", wall, snap ?? fieldMeta(editable)));
         scheduleTrackedRecheck(tracked, true);
       }
     }
