@@ -6,6 +6,7 @@ import type { ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding
 import type { ModelPort, ModelQueueOptions } from "./agent-loop.js";
 import type { ContextFitRecord } from "./context-fit.js";
 import type { ModelRequestObservation } from "./model-request-trace.js";
+import { observedHistory, type ToolMode, type TurnFault } from "./tool-turn.js";
 import type { PiSessionPersistence } from "./pi-session-persistence.js";
 import { MODEL_FIRST_EVENT_MS, MODEL_HEDGE_MS, MODEL_STALL_AFTER_START_MS, MODEL_STALL_MID_STREAM_MS, MODEL_STREAM_PROGRESS } from "../../shared/timeouts.js";
 
@@ -25,6 +26,7 @@ export interface AgentLoopOptions {
   onHookError?: (event: string, message: string) => void;
   onModelRequest?: (request: ModelRequestObservation) => void;
   onModelResponse?: (status: number) => void;
+  onToolTurnFault?: (fault: { reason: TurnFault; retry: boolean }) => void;
   onModelHedge?: (record: ModelHedgeRecord) => void;
   onContextFit?: (record: ContextFitRecord) => void;
   effort?: (model: Model<Api>) => ModelThinkingLevel;
@@ -32,8 +34,10 @@ export interface AgentLoopOptions {
 
 const RUNAWAY_TOOL_ARGS_BLANKS = 512;
 
-export function streamThrough(models: ModelPort, observe: (context: Parameters<StreamFn>[1]) => void, observeResponse: ((status: number) => void) | undefined, effort: ((model: Model<Api>) => ModelThinkingLevel) | undefined, firstEventTimeoutMs: number | undefined, onCut: (cut: () => boolean, live: boolean) => void, onHedge: ((record: ModelHedgeRecord) => void) | undefined): StreamFn {
-  return ((model, context, streamOptions) => {
+type MainStream = (model: Model<Api>, context: Parameters<StreamFn>[1], options?: Parameters<StreamFn>[2], mode?: ToolMode) => AssistantMessageEventStream;
+
+export function streamThrough(models: ModelPort, observe: (context: Parameters<StreamFn>[1]) => void, observeResponse: ((status: number) => void) | undefined, effort: ((model: Model<Api>) => ModelThinkingLevel) | undefined, firstEventTimeoutMs: number | undefined, onCut: (cut: () => boolean, live: boolean) => void, onHedge: ((record: ModelHedgeRecord) => void) | undefined): MainStream {
+  return (model, context, streamOptions, mode = "auto") => {
     observe(context);
     const level = effort?.(model);
     const options = level === undefined ? streamOptions : { ...streamOptions, reasoning: level === "off" ? undefined : level };
@@ -48,8 +52,13 @@ export function streamThrough(models: ModelPort, observe: (context: Parameters<S
       await options?.onResponse?.(response, responseModel);
     };
 
-    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, hedgeDelay(model), (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge);
-  }) as StreamFn;
+    // WHY: 格式错误只给原模型一次纠正机会。保留工具声明及其权限检查，不重放正文中的参数。
+    const choice = mode !== "auto" && model.api === "openai-completions" ? {
+      toolChoice: mode === "repair" ? "required" : "auto",
+      onPayload: async (payload: unknown, selected: Model<Api>) => observedHistory(await options?.onPayload?.(payload, selected) ?? payload),
+    } : {};
+    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, mode === "auto" ? hedgeDelay(model) : 0, (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, ...choice, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge);
+  };
 }
 
 const HEDGE_PATIENT_MS = 10_000;
