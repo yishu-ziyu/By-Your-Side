@@ -1354,9 +1354,27 @@ export async function mountApp(box: HTMLElement, say: (text: string) => boolean 
   holder.replaceChildren(frame);
 }
 
+const CARD_WATCH_SELECTOR = ".gen-card, .gc-diagram, .gc-app, [data-gc-ref], .answer-source, .msg.user, .delivery-tag";
+const CARD_INTERNAL_SELECTOR = ".gc-diagram-canvas, .gc-app-frame, .gc-app-bar, .gc-app-foot, .gc-evidence, .gc-chart";
+
+function isLeafChunkFade(node: Element): boolean {
+  return node.classList.contains("chunk-fade") && !node.firstElementChild;
+}
+
 export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolean | void, conversation: () => string = () => "default"): void {
   conversationOf = conversation;
-  const draw = () => {
+  const knownFormCards = new Set<HTMLElement>();
+  const dirtyDiagrams = new Set<HTMLElement>();
+  const dirtyCards = new Set<HTMLElement>();
+  const dirtyApps = new Set<HTMLElement>();
+  const dirtyRows = new Set<HTMLElement>();
+  const dirtyRecompute = new Set<HTMLElement>();
+  const dirtyForms = new Set<HTMLElement>();
+  let needRelease = false;
+  let needRefreshForms = false;
+  let flushQueued = false;
+
+  const drawAll = () => {
     releaseDiagrams();
 
     for (const el of root.querySelectorAll<HTMLElement>(".gc-diagram:not(.gc-ph):not([data-drawn])")) void drawDiagram(el);
@@ -1371,10 +1389,144 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
 
     for (const card of root.querySelectorAll<HTMLElement>(".gen-card:has(.gc-num)")) recompute(card);
 
-    for (const card of root.querySelectorAll<HTMLElement>(".gen-card:has(.gc-field)")) refreshForm(card);
+    for (const card of root.querySelectorAll<HTMLElement>(".gen-card:has(.gc-field)")) {
+      knownFormCards.add(card);
+      refreshForm(card);
+    }
   };
 
-  new MutationObserver(draw).observe(root, { childList: true, subtree: true });
+  const collectCard = (card: HTMLElement) => {
+    if (card.dataset.gcCard) {
+      dirtyCards.add(card);
+      for (const row of card.querySelectorAll<HTMLElement>("[data-gc-tab]")) if (!rowTried.has(row)) dirtyRows.add(row);
+    }
+    if (card.querySelector(".gc-num")) dirtyRecompute.add(card);
+    if (card.querySelector(".gc-field")) {
+      knownFormCards.add(card);
+      dirtyForms.add(card);
+    }
+  };
+
+  const collectMessageRefs = (el: Element) => {
+    const msg = el.closest(".msg");
+    if (!msg) return;
+    for (const card of msg.querySelectorAll<HTMLElement>(".gen-card:has(.gc-num)")) dirtyRecompute.add(card);
+  };
+
+  const collectMessageSources = (el: Element) => {
+    const msg = el.closest(".msg");
+    if (!msg) return;
+    for (const row of msg.querySelectorAll<HTMLElement>(".gen-card[data-gc-card] [data-gc-tab]")) if (!rowTried.has(row)) dirtyRows.add(row);
+  };
+
+  const collectSubtree = (el: HTMLElement) => {
+    if (el.classList.contains("gen-card")) collectCard(el);
+    if (el.classList.contains("gc-diagram") && !el.classList.contains("gc-ph") && !el.hasAttribute("data-drawn")) dirtyDiagrams.add(el);
+    if (el.classList.contains("gc-app") && el.hasAttribute("data-app") && !mountedApps.has(el)) dirtyApps.add(el);
+    if (el.hasAttribute("data-gc-tab") && !rowTried.has(el) && el.closest(".gen-card[data-gc-card]")) dirtyRows.add(el);
+    if (el.hasAttribute("data-gc-ref")) collectMessageRefs(el);
+    if (el.classList.contains("answer-source") || el.classList.contains("answer-sources")) collectMessageSources(el);
+    if ((el.classList.contains("user") && el.classList.contains("msg")) || el.classList.contains("delivery-tag")) needRefreshForms = true;
+
+    if (!el.firstElementChild || !el.querySelector(CARD_WATCH_SELECTOR)) return;
+
+    for (const diagram of el.querySelectorAll<HTMLElement>(".gc-diagram:not(.gc-ph):not([data-drawn])")) dirtyDiagrams.add(diagram);
+    for (const card of el.querySelectorAll<HTMLElement>(".gen-card")) collectCard(card);
+    for (const box of el.querySelectorAll<HTMLElement>(".gc-app[data-app]")) if (!mountedApps.has(box)) dirtyApps.add(box);
+    if (el.querySelector("[data-gc-ref]")) collectMessageRefs(el);
+    if (el.querySelector(".answer-source")) collectMessageSources(el);
+    if (el.querySelector(".msg.user, .delivery-tag")) needRefreshForms = true;
+  };
+
+  const hasDirtyWork = () =>
+    needRelease || needRefreshForms || dirtyDiagrams.size > 0 || dirtyCards.size > 0 || dirtyApps.size > 0 || dirtyRows.size > 0 || dirtyRecompute.size > 0 || dirtyForms.size > 0;
+
+  const flush = () => {
+    flushQueued = false;
+    if (needRelease) {
+      needRelease = false;
+      if (mounted.size > 0) releaseDiagrams();
+      if (mountedApps.size > 0) releaseApps();
+      for (const card of knownFormCards) if (!card.isConnected) knownFormCards.delete(card);
+    }
+    if (dirtyDiagrams.size > 0) {
+      for (const el of dirtyDiagrams) if (el.isConnected && !el.classList.contains("gc-ph") && !el.hasAttribute("data-drawn")) void drawDiagram(el);
+      dirtyDiagrams.clear();
+    }
+    if (dirtyCards.size > 0) {
+      for (const card of dirtyCards) if (card.isConnected && card.dataset.gcCard) restore(card);
+      dirtyCards.clear();
+    }
+    if (dirtyApps.size > 0) {
+      for (const box of dirtyApps) if (box.isConnected && box.hasAttribute("data-app") && !mountedApps.has(box)) void mountApp(box, say);
+      dirtyApps.clear();
+    }
+    if (dirtyRows.size > 0) {
+      for (const row of dirtyRows) if (row.isConnected && !rowTried.has(row)) void linkRow(row);
+      dirtyRows.clear();
+    }
+    if (dirtyRecompute.size > 0) {
+      for (const card of dirtyRecompute) if (card.isConnected) recompute(card);
+      dirtyRecompute.clear();
+    }
+    if (needRefreshForms) {
+      needRefreshForms = false;
+      for (const card of knownFormCards) {
+        if (!card.isConnected) { knownFormCards.delete(card); continue; }
+        dirtyForms.add(card);
+      }
+    }
+    if (dirtyForms.size > 0) {
+      for (const card of dirtyForms) if (card.isConnected) refreshForm(card);
+      dirtyForms.clear();
+    }
+  };
+
+  const inspectRecord = (rec: MutationRecord) => {
+    if (rec.type === "attributes") {
+      if (!(rec.target instanceof HTMLElement)) return;
+      if (rec.attributeName === "data-gc-card" && rec.target.classList.contains("gen-card")) collectCard(rec.target);
+      else if (rec.attributeName === "data-app" && rec.target.classList.contains("gc-app") && !mountedApps.has(rec.target)) dirtyApps.add(rec.target);
+      return;
+    }
+
+    let addedElem = false;
+    for (const node of rec.addedNodes) {
+      if (!(node instanceof HTMLElement) || isLeafChunkFade(node)) continue;
+      addedElem = true;
+      collectSubtree(node);
+    }
+
+    let removedElem = false;
+    if (rec.removedNodes.length > 0) {
+      const trackRelease = mounted.size > 0 || mountedApps.size > 0 || knownFormCards.size > 0;
+      for (const node of rec.removedNodes) {
+        if (!(node instanceof Element) || isLeafChunkFade(node)) continue;
+        removedElem = true;
+        if (trackRelease) needRelease = true;
+        if (knownFormCards.size > 0 && (node.classList.contains("delivery-tag") || (node.classList.contains("user") && node.classList.contains("msg")) || (node.firstElementChild !== null && node.querySelector(".msg.user") !== null))) {
+          needRefreshForms = true;
+        }
+      }
+    }
+
+    if ((addedElem || removedElem) && rec.target instanceof HTMLElement) {
+      if (knownFormCards.size > 0 && rec.target.classList.contains("user") && rec.target.classList.contains("msg")) needRefreshForms = true;
+      if (!rec.target.closest(CARD_INTERNAL_SELECTOR)) {
+        const enclosingCard = rec.target.closest<HTMLElement>(".gen-card");
+        if (enclosingCard) collectCard(enclosingCard);
+      }
+    }
+  };
+
+  // WHY: 流式正文会高频增删纯文本与 .chunk-fade 节点；只收集实际涉及卡片/图表/小程序/表单与来源的受影响节点并合并到微任务执行，避免每次全表重算全部历史卡片。
+  new MutationObserver((records) => {
+    for (const rec of records) inspectRecord(rec);
+    if (!flushQueued && hasDirtyWork()) {
+      flushQueued = true;
+      queueMicrotask(flush);
+    }
+  }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-gc-card", "data-app"] });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     for (const card of root.querySelectorAll<HTMLElement>(".gen-card[data-gc-card]:has(.gc-num)")) {
@@ -1392,9 +1544,9 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
       box.querySelector(":scope > .gc-app-frame")?.replaceChildren();
       box.querySelector<HTMLElement>(":scope > .gc-app-bar")?.setAttribute("hidden", "");
     }
-    draw();
+    drawAll();
   });
-  draw();
+  drawAll();
   root.addEventListener("keydown", (event) => {
     const node = (event.target as Element).closest<SVGElement>(".gc-diagram [data-cited]");
 
