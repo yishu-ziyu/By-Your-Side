@@ -239,9 +239,18 @@ try {
   const before6 = sent();
   await ask(ASK.p6);
   const c6 = await liveCard(panel);
-  const original6 = String(await rp.evaluate(panel, 'document.querySelector("#conversation-menu [aria-checked=true]")?.dataset.conversationId ?? ""'));
+  // WHY: 收起的菜单不会刷新选中行，多窗口也不能共用全局的最近会话。切换完成以当前侧栏保存的会话编号为准。
+  const panelConversation = async () => {
+    const id = await rp.evaluate(panel, 'sessionStorage.getItem("sideagent-panel-conversation")');
+    return typeof id === "string" && id ? id : undefined;
+  };
+  const original6 = await panelConversation();
+  if (!original6) throw new Error("等待发送确认时找不到当前侧栏的会话编号");
   await rp.click(panel, "#conversation-new");
-  await until(async () => await rp.evaluate(panel, `document.querySelector("#conversation-menu [aria-checked=true]")?.dataset.conversationId !== ${JSON.stringify(original6)}`), 10_000, "切到新会话");
+  const other6 = await until(async () => {
+    const id = await panelConversation();
+    return id !== original6 ? id : undefined;
+  }, 10_000, "切到新会话");
   const away6 = await rp.evaluate(panel, `(() => ({ visible: [...document.querySelectorAll(".send-confirm")].filter(c => c.getClientRects().length > 0).length, dockHidden: document.querySelector("#confirm-dock")?.hidden ?? true }))()`) as { visible: number; dockHidden: boolean };
   await rp.screenshot(panel, join(out, "p6-other-conversation.png"));
   check("p6 等待确认时切到新会话：旧卡消失，确认区收起", away6.visible === 0 && away6.dockHidden, away6);
@@ -249,9 +258,18 @@ try {
   const row6 = await until(async () => await rp.evaluate(panel, `(() => { const rows = [...document.querySelectorAll("#conversation-menu [data-conversation-id]")]; const row = rows.find(r => r.dataset.conversationId === ${JSON.stringify(original6)}); const side = row?.querySelector(".conversation-menu-side"); if (!side?.dataset.status) return undefined; return { first: rows[0] === row, label: side.textContent, count: document.querySelector("#conversation-switcher .conversation-badge")?.textContent ?? null, squeezed: rows.some(r => r.scrollHeight > r.clientHeight + 1) }; })()`), 5_000, "列表里标出另一个任务") as { first: boolean; label: string; count: string | null; squeezed: boolean };
   await rp.screenshot(panel, join(out, "p6-other-task-row.png"));
   check("p6 等确认的会话排在列表最上面，状态只写一处、不写「做完了」，每行文字都放得下", row6.first && (row6.label === "等你" || row6.label === "进行中") && row6.count === "1" && !row6.squeezed, row6);
-  const menu6 = await rp.evaluate(panel, `(() => { const b = document.querySelector('#conversation-menu [data-conversation-id="${original6}"]'); b?.scrollIntoView({ block: "nearest" }); return { found: !!b, ids: [...document.querySelectorAll("#conversation-menu [data-conversation-id]")].map(e => e.dataset.conversationId + ":" + e.getAttribute("aria-checked")) }; })()`) as Json;
+  const menu6 = await rp.evaluate(panel, `(() => {
+    const rows = [...document.querySelectorAll("#conversation-menu:not([hidden]) [data-conversation-id]")];
+    const original = rows.find(row => row.dataset.conversationId === ${JSON.stringify(original6)});
+    original?.scrollIntoView({ block: "nearest" });
+    return {
+      found: !!original,
+      selected: rows.filter(row => row.getAttribute("aria-checked") === "true").map(row => row.dataset.conversationId),
+    };
+  })()`) as { found: boolean; selected: string[] };
+  check("p6 展开菜单只选中新会话，原会话仍可切回", menu6.found && menu6.selected.length === 1 && menu6.selected[0] === other6, menu6);
   await rp.click(panel, `#conversation-menu [data-conversation-id="${original6}"]`);
-  const selected6 = await until(async () => await rp.evaluate(panel, `document.querySelector("#conversation-menu [aria-checked=true]")?.dataset.conversationId === ${JSON.stringify(original6)} || undefined`), 10_000, "切回原会话").then(() => true, () => false);
+  const selected6 = await until(async () => (await panelConversation()) === original6, 10_000, "切回原会话").then(() => true, () => false);
   check("p6 点菜单切回原会话", selected6, menu6);
   await ready(panel);
   const back6 = await liveCard(panel);
