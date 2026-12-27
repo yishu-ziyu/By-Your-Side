@@ -181,23 +181,23 @@ try {
   await rp.typeText(panel, "这页讲了什么？");
   await rp.click(panel, "#starter-connect");
   await until(async () => (await rp.targets()).some(t => t.url.endsWith("/settings.html")), 5000, "连接按钮打开设置");
-  await sleep(400);
-  const afterSend = await view(panel);
-  const sendFocus = await rp.evaluate(panel, `document.activeElement?.id ?? ""`);
-  await rp.screenshot(panel, join(out, "05-send.png"));
-  check("连接时问题已暂存，输入工具还在", rowShown(afterSend), { ...afterSend, sendFocus });
-  const erred = await until(async () => {
-    const now = await view(panel);
-    return now.errorCard ? now : undefined;
-  }, 30_000, "没连模型时的卡片");
-  await sleep(300);
+  const afterConnect = await view(panel);
+  const retained = await rp.evaluate(panel, `document.querySelector("#input").value`);
+  await rp.screenshot(panel, join(out, "05-connect.png"));
+  check("去连接模型时原问题留在输入框，入口仍然可用",
+    rowShown(afterConnect) && afterConnect.starter && afterConnect.sendClickable && retained === "这页讲了什么？",
+    { afterConnect, retained });
+
   await blurComposer(panel);
-  await sleep(350);
-  const errorBlur = await view(panel);
-  await rp.screenshot(panel, join(out, "06-error.png"));
-  check("出错后失焦：工具还在", erred.errorCard && rowShown(errorBlur), errorBlur);
-  const repeats = await rp.evaluate(panel, `({ cards: document.querySelectorAll(".needs-model-card").length, errors: document.querySelectorAll(".msg.error").length, banner: !!document.querySelector("#materials-tray-root .mt-delivery"), autoSend: (document.querySelector(".needs-model-card")?.textContent ?? "").split("自动发").length - 1 })`);
-  check("没连模型：同一件事只说一次", JSON.stringify(repeats) === JSON.stringify({ cards: 1, errors: 0, banner: false, autoSend: 1 }), repeats);
+  const revisited = await view(panel);
+  await rp.screenshot(panel, join(out, "06-return.png"));
+  const repeats = await rp.evaluate(panel, `({
+    cards: document.querySelectorAll(".needs-model-card, .receipt-decision, .msg.error").length,
+    delivered: document.querySelectorAll("#messages .msg.user,#materials-tray-root .mt-delivery").length,
+    actions: [...document.querySelectorAll("#composer-bar #starter-connect, #send-btn")].filter(e => e.checkVisibility()).length,
+  })`);
+  check("未连接时不假装已发，不重复展示报错和连接入口",
+    !revisited.errorCard && rowShown(revisited) && JSON.stringify(repeats) === JSON.stringify({ cards: 0, delivered: 0, actions: 1 }), repeats);
 
   await rp.cdp.send("Emulation.setDeviceMetricsOverride", {
     width: 320,
