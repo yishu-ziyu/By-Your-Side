@@ -889,7 +889,7 @@ function paintStarterModelState(): void {
 const starterConnect = document.getElementById("starter-connect")!;
 starterConnect.append(icon(ArrowUpRight));
 starterConnect.onclick = () => {
-  if (inputEl.value.trim()) sendInput();
+  sendInput();
   void chrome.runtime.openOptionsPage().catch(() => addMsg("msg notice", "设置暂时打不开，请在扩展菜单中打开「选项」。"));
 };
 
@@ -928,8 +928,10 @@ function noteModelPresence(model: string | undefined, models: ModelOption[] | un
   if (was !== false || !hostReportedModel) return;
   const draft = connectDraft;
   connectDraft = null;
-  if (draft && draft.id === selectedConversationId && draft.revision === draftRevision && onBlankPage()) {
-    startOnBlank({ kind: "text", input: draft.input });
+  if (draft && draft.id === selectedConversationId && draft.revision === draftRevision) {
+    if (onBlankPage()) startOnBlank({ kind: "text", input: draft.input });
+    else submitInput(draft.input);
+    return;
   }
   const pending = resendAfterConnect.get(selectedConversationId);
   resendAfterConnect.clear();
@@ -6081,13 +6083,13 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
 
   // WHY: 创建会话的等待期间，用户可能继续改字。只发送按下发送时已确认的内容，后来输入的保留为草稿。
   const input = { text, quick: !!quick, context, mentioned, pendingAtts, ask: quick ? null : pendingAsk };
+  if (!quick && modelConnected === false && (onBlankPage() || conversationEmpty())) {
+    // WHY: 首次连接前保留整个输入，包括只有附件的提问。配置期间改了草稿或切了会话就不自动发。
+    saveDraft();
+    connectDraft = { id: selectedConversationId, revision: draftRevision, input: { ...input, context: context ?? activeTabContext() } };
+    return false;
+  }
   if (onBlankPage()) {
-    if (modelConnected === false) {
-      // WHY: 没有主模型时会话服务还没启动。配置期间改动草稿或切换会话，就不能自动发出。
-      const active = activeTabInfo && { tabId: activeTabInfo.id, title: activeTabInfo.title, url: activeTabInfo.url };
-      connectDraft = { id: selectedConversationId, revision: draftRevision, input: { ...input, context: context ?? active ?? undefined } };
-      return false;
-    }
     startOnBlank({ kind: "text", input });
     return false;
   }
@@ -6231,7 +6233,8 @@ inputEl.addEventListener("keydown", (e) => {
 
   if (shouldSendOnKeydown(e, sendShortcut)) {
     e.preventDefault();
-    sendInput();
+    if (modelConnected === false && starterConnect.checkVisibility()) starterConnect.click();
+    else sendInput();
   }
 });
 
