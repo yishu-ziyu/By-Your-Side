@@ -19,7 +19,11 @@ export function loadTraceEvents(tracePath) {
     .split("\n")
     .filter((l) => l.trim())
     .flatMap((l) => {
-      try { return [JSON.parse(l)]; } catch { return []; }
+      try {
+        const event = JSON.parse(l);
+
+        return event && typeof event === "object" && !Array.isArray(event) ? [event] : [];
+      } catch { return []; }
     });
 }
 
@@ -451,7 +455,7 @@ export function runDeterministicChecks(task, tr, tracePath) {
     const tabsVerified = Boolean(checks.tabs && fails.every((f) => !f.startsWith("tab ") && !f.startsWith("required tab") && !f.startsWith("no final tab")));
     const changed = Boolean(
       tr?.page_changed
-      || userDownloads(tr).length > 0
+      || userDownloads(tr, tracePath).length > 0
       || (tr?.page_state?.translationCount ?? 0) > 0
       || tr?.page_state?.hasMarksOverlay
       || langShifted

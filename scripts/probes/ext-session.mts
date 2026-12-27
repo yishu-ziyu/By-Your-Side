@@ -21,7 +21,23 @@ export async function startExt(root: string, { model, tabs, cookies = [] }: { mo
   } catch (e) { await rp.close(); await rp.remove(); throw e; }
 }
 
-export const traceLines = async (rp: any, panel: string) => String(await rp.evaluate(panel, `new Promise((ok) => { const r = indexedDB.open("sideagent-diagnostics"); r.onsuccess = () => { const q = r.result.transaction("trace-lines").objectStore("trace-lines").getAll(); q.onsuccess = () => ok(q.result.map(x => x.line).join("")); }; r.onerror = () => ok(""); })`));
+export const traceLines = async (rp: any, panel: string) => String(await rp.evaluate(panel, `new Promise(ok => {
+  const request = indexedDB.open("sideagent-diagnostics");
+  request.onupgradeneeded = () => request.transaction?.abort();
+  request.onerror = request.onblocked = () => ok("");
+  request.onsuccess = () => {
+    const db = request.result;
+    try {
+      if (!db.objectStoreNames.contains("trace-lines")) return ok("");
+      const tx = db.transaction("trace-lines");
+      tx.onabort = () => ok("");
+      const rows = tx.objectStore("trace-lines").getAll();
+      rows.onsuccess = () => ok(rows.result.map(row => row?.line ?? "").join(""));
+      rows.onerror = () => ok("");
+    } catch { ok(""); }
+    finally { db.close(); }
+  };
+})`));
 
 export async function send(rp: any, panel: string, prompt: string) {
   await rp.click(panel, "#input"); await rp.typeText(panel, prompt); await rp.pressEnter(panel);

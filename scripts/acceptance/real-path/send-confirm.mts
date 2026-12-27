@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { walk, nodeText, type DomNode, createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -93,15 +93,9 @@ try {
   await until(async () => await rp.evaluate(panel, 'document.querySelector("#conversation-new")?.disabled===false && document.querySelector("#send-btn")?.disabled===false'), 60_000, "侧栏就绪");
   await rp.cdp.send("Page.bringToFront", {}, work);
 
-  type DomNode = { nodeName: string; nodeValue?: string; backendNodeId: number; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[] };
-
-  const walk = (n: DomNode, hit: (n: DomNode) => boolean): DomNode | undefined => hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(c => walk(c, hit)).find(Boolean);
-
-  const textOf = (n: DomNode): string => n.nodeName === "STYLE" ? "" : (n.nodeValue ?? "") + [...(n.children ?? []), ...(n.shadowRoots ?? [])].map(textOf).join("");
-
   const confirmBox = async () => {
     const root = (await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work)).root as DomNode;
-    const host = walk(root, n => n.nodeName === "DIV" && (n.attributes ?? []).join("\u0000").includes("data-sideagent-overlay\u0000send-confirm") && textOf(n).trim().length > 0);
+    const host = walk(root, n => n.nodeName === "DIV" && (n.attributes ?? []).join("\u0000").includes("data-sideagent-overlay\u0000send-confirm") && nodeText(n).trim().length > 0);
     const card = (await rp.evaluate(panel, `(() => {
       const c = [...document.querySelectorAll(".send-confirm")].at(-1);
       if (!c || c.dataset.state !== "open") return null;
@@ -109,7 +103,7 @@ try {
     })()`)) as { id: string; text: string; hasYes: boolean; hasNo: boolean } | null;
 
     if (!host || !card || !card.hasYes || !card.hasNo) return null;
-    return { id: card.id, pageText: textOf(host).replace(/\s+/g, " ").trim(), text: card.text };
+    return { id: card.id, pageText: nodeText(host).replace(/\s+/g, " ").trim(), text: card.text };
   };
 
   const clickYes = async (id: string) => {

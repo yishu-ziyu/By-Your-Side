@@ -34,7 +34,7 @@ if (missing.length) {
 
 const outDir = join(REPO, "out/acceptance/real-path");
 
-const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+const stamp = process.env.BYS_SHARD_STAMP?.match(/^[\da-fTZ-]+$/)?.[0] ?? new Date().toISOString().replace(/[:.]/g, "-");
 const startedAt = new Date().toISOString();
 const git = (args: string[]) => { try { return execFileSync("git", args, { cwd: REPO, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
 const commit = git(["rev-parse", "HEAD"]);

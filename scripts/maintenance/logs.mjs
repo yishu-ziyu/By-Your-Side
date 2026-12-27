@@ -38,7 +38,7 @@ if (voiceFile) {
   if (!args.includes("--voice") && !readingOnly && !goalsOnly && !sideOnly && !costOnly) fail("--file 要和 --voice、--reading、--goals、--side 或 --cost 一起用。");
   const lines = readFileSync(voiceFile, "utf8").split("\n").filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return goalsOnly ? [{ unparsed: true }] : []; } });
   if (goalsOnly) { printGoals(lines, since); process.exit(0); }
-  if (sideOnly) { printSideCalls(lines); process.exit(0); }
+  if (sideOnly) { printSideCalls(lines.filter(e => !since || new Date(e.time) >= since)); process.exit(0); }
   if (costOnly) { printCost(lines.filter((e) => !since || new Date(e.time) >= since)); process.exit(0); }
   if (readingOnly) { printReading(lines); process.exit(0); }
   voiceTimings(lines.filter((e) => !since || new Date(e.at) >= since));

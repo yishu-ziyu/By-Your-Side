@@ -57,6 +57,16 @@ const condense = (line: string, i: number, t0: number) => {
 
 type Review = { row: Row; kept: Finding[]; dropped: Array<{ finding: unknown; why: string }>; failed?: string };
 
+function traceStart(lines: string[]): number {
+  for (const line of lines) {
+    try {
+      const at = Date.parse(JSON.parse(line)?.time);
+      if (Number.isFinite(at)) return at;
+    } catch { continue; }
+  }
+  return 0;
+}
+
 async function review(row: Row): Promise<Review> {
   const id = `${row.n}-${row.k}`;
   const traceFile = join(shots, `${id}.trace.jsonl`);
@@ -64,7 +74,7 @@ async function review(row: Row): Promise<Review> {
   const traceLines = existsSync(traceFile) ? readFileSync(traceFile, "utf8").split("\n").filter(l => l.trim()) : [];
   const screen = screens.get(shotFile) ?? [];
   const seen: Seen = { traceLines, screen, timing: { secs: row.secs, checkSecs: row.checkSecs, totalSecs: row.totalSecs } };
-  const t0 = Date.parse((JSON.parse(traceLines[0] ?? "{}") as { time?: string }).time ?? "") || 0;
+  const t0 = traceStart(traceLines);
   const text = [
     `用户说：${row.say}`,
     `用时：secs=${row.secs}（到出回答） checkSecs=${row.checkSecs}（之后核对） totalSecs=${row.totalSecs}`,

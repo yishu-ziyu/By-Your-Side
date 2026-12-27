@@ -180,16 +180,23 @@ try {
         }, 300_000, "这一轮结束", 250);
         firstIdle = idle.elapsedMs;
         await validate(idle);
-        if (!idle.paused && !idle.error) {
+        if (idle.paused || idle.error) {
+          finished = false;
+          error = idle.error;
+        } else {
           const records: ReturnType<typeof recordsOf> = [];
           await until(async () => {
             const fresh = await newTraceLines(panel);
             lines.push(...fresh);
             records.push(...recordsOf(fresh));
             const seen = await readPanel();
-            if (seen.paused || seen.error) return true;
+            if (seen.paused || seen.error) {
+              finished = false;
+              error = seen.error;
+              return true;
+            }
             const runs = turnRuns(records, say);
-            if (!runs.size && seen.idle) { error = "缺少本轮运行标识，无法确认最终回答"; return true; }
+            if (!runs.size && seen.idle) { finished = false; error = "缺少本轮运行标识，无法确认最终回答"; return true; }
             const check = settlementOf(records, runs);
             facts = check.counts;
             if (check.state === "unknown" || check.state === "failed") { finished = false; error = check.reason ?? "本轮核对终态未知"; return true; }
@@ -207,7 +214,7 @@ try {
       const seen = await readPanel();
       await validate(seen);
       const verifiedMs = (await readPanel()).elapsedMs;
-      if (seen.paused) finished = false;
+      if (seen.paused || seen.error) finished = false;
       if (!firstIdle) firstIdle = seen.pauseMs ?? seen.elapsedMs;
       const secs = Math.round(firstIdle / 1000);
       const checkSecs = Math.max(0, Math.round((verifiedMs - firstIdle) / 1000));

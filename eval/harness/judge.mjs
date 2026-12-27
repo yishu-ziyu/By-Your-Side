@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
+import { slugOf } from "./job.mjs";
 import { environmentFailure } from "./environment.mjs";
 import { TASKS_FILE } from "./paths.mjs";
 import { countCsvDataRows, resolveArtifactPath, runDeterministicChecks, userDownloads } from "./verifiers.mjs";
@@ -164,12 +165,11 @@ export async function judgeOne(task, tr, tracePath) {
 
   const verdict = await gradeOne(task, tr, tracePath, detCheck);
 
-  if (environment && verdict.verdict === "fail" && (verdict.environment_cause || verdict.method === "deterministic")) return { ...verdict, verdict: "environment", pass: null, environment };
+  if (environment && verdict.verdict === "fail" && verdict.environment_cause) return { ...verdict, verdict: "environment", pass: null, environment };
 
   return verdict;
 }
 
-const slugOf = (m) => m.replace(/[^a-z0-9.-]+/gi, "_");
 
 export async function judgeRun(runDir, tasks, models, { concurrency = 4, onlyExisting = false, skipJudged = false } = {}) {
   const jobs = [];

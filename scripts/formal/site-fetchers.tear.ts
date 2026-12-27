@@ -58,8 +58,6 @@ interface Snap {
 
 interface State {
   reads: number;
-  fallbacks: number;
-  hits: number;
 }
 
 const ROUTES: Record<RouteKey, { url: string; title: string }> = {
@@ -371,7 +369,7 @@ export default test<Act, State, { runner: typeof runner }>({
   maxSteps: 18,
   concurrency: 2,
   hosts: { runner },
-  state: () => ({ reads: 0, fallbacks: 0, hits: 0 }),
+  state: () => ({ reads: 0 }),
   choices(): Choice<Act>[] {
     return [
       choice<Act>({ op: "navigate", route: "gdoc" }, 2),
@@ -421,15 +419,12 @@ export default test<Act, State, { runner: typeof runner }>({
     }
 
     if (r.result) {
-      w.state.hits += 1;
       assert(r.result.text.length <= r.max, "respects-max-limit", `${r.result.text.length} > ${r.max}`);
       assert(r.result.totalChars >= r.result.text.length, "total-ge-text", `${r.result.totalChars} < ${r.result.text.length}`);
       assert(r.result.url === r.urlAtStart, "url-matches-tab", `url mismatch ${r.result.url} vs ${r.urlAtStart}`);
       if (r.truncatedResponseSeen) {
         assert(r.result.totalChars > r.result.text.length, "truncated-never-claims-complete", `truncated response reported totalChars=${r.result.totalChars} == text.length`);
       }
-    } else {
-      w.state.fallbacks += 1;
     }
   },
   check(w) {
