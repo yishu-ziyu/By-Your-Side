@@ -47,6 +47,7 @@
     "self-use": "node scripts/maintenance/self-use.mjs",
     "self-use:review": "tsx scripts/maintenance/ux-findings.mts",
     "climb": "tsx scripts/maintenance/climb.mts",
+    "eval:dialogue": "tsx eval/harness/dialogue.mts",
     "lab": "node scripts/maintenance/lab.mjs",
     "gallery": "node scripts/maintenance/lab.mjs gallery",
     "frames": "tsx scripts/acceptance/real-path/recording.mts"
