@@ -4,12 +4,11 @@
 
 <h1 align="center">By Your Side</h1>
 
-<p align="center">An AI assistant in Chrome’s side panel that can read a page and act on it.</p>
+<p align="center">Read pages and fill out forms with AI in Chrome’s side panel.</p>
 
 <p align="center">
   <a href="https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng"><strong>Install for Chrome</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="#data-and-privacy">Privacy</a> ·
   <a href="./README.md">Chinese</a>
 </p>
 
