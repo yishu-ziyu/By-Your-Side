@@ -127,3 +127,12 @@ test('开局预读已录入后，只读重读同一页面快照不推进 progres
   }, { abort: () => {} });
   assert.equal(policy.progressVersion, before);
 });
+
+test('页面有验证邮件提示时，普通汇报继续核对，明确询问查收邮件才交给用户', () => {
+  const policy = new ContinuePolicy();
+  const check = (reply: string) => policy.beforeCheck({ runId: 'mail', partial: false, pageNow: null, pageText: '验证邮件已发送', goalPage: undefined, reply });
+  assert.equal(check('已读取页面内容。'), null);
+  assert.equal(check(''), null);
+  assert.equal(check('要打开邮箱吗？')?.status, 'needs_user');
+  assert.equal(check('要打开邮箱吗？还是继续填写？'), null);
+});

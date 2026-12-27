@@ -53,7 +53,7 @@ export const Plural = defineFunction({
   description: 'Count and word: @Plural(1, "guest") is "1 guest", 3 gives "3 guests"; plural defaults to word + "s"',
   params: z.object({ n: z.number(), word: z.string(), plural: z.string().optional() }),
   returns: z.string(),
-  fn: ({ n, word, plural }) => `${format(n, { maximumFractionDigits: 2 })} ${Math.abs(n) === 1 ? word : (plural ?? `${word}s`)}`,
+  fn: ({ n, word, plural }) => `${formatNumber(n, { maximumFractionDigits: 2 })} ${Math.abs(n) === 1 ? word : (plural ?? `${word}s`)}`,
 });
 
 export const Pad = defineFunction({
