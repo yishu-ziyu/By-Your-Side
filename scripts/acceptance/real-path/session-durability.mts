@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { REPO, launchRealPath, requireHeadless, until, sleep, siteAddress, watchInproc, type JsonRecord } from './harness.mts';
+import { REPO, openBlankConversation, launchRealPath, requireHeadless, until, sleep, siteAddress, watchInproc, type JsonRecord } from './harness.mts';
 import { configureViaSettings } from './inproc-config.mts';
 import { startScriptedModel } from './scripted-model.mts';
 
@@ -138,8 +138,9 @@ try{
  evidence.csvSha256=createHash('sha256').update(bytes).digest('hex');
  const originalId=String(await rp.evaluate(panel,'chrome.storage.local.get("selectedConversationId").then(v=>v.selectedConversationId ?? "default")'));
  const crossOffset=requests.length;
- await rp.click(panel,'#conversation-new');await until(async()=>String(await rp.evaluate(panel,'chrome.storage.local.get("selectedConversationId").then(v=>v.selectedConversationId)'))!==originalId,10000,'新会话就绪');
+ await openBlankConversation(rp,panel);
  await send('恢复核对：读取resume.csv。','恢复核对完毕');
+ await until(async()=>String(await rp.evaluate(panel,'chrome.storage.local.get("selectedConversationId").then(v=>v.selectedConversationId)'))!==originalId,10000,'新会话就绪');
  const cross=requests.slice(crossOffset).filter(r=>r.tools?.length);assert.ok(cross.some(r=>JSON.stringify(r.messages).includes('找不到 resume.csv')),'新会话不能读旧文件');assert.ok(cross.every(r=>!JSON.stringify(r.messages).includes(code)),'会话模型上下文不混用');evidence.crossConversation=true;
  await rp.click(panel,'#conversation-switcher');await rp.click(panel,`[data-conversation-id="${originalId}"]`);await until(async()=>(await state()).text?.includes(code),10000,'切回原会话');
  await send('删除恢复文件resume.csv。' ,'已删除恢复文件');await rp.restart();await open();assert.ok((await state()).cards.every(c=>c.name!=='resume.csv'||c.deleted==='true'),'删除不复活');

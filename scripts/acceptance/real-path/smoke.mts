@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, watchInproc, type JsonRecord } from "./harness.mts";
+import { REPO, openBlankConversation, launchRealPath, requireHeadless, siteAddress, sleep, until, watchInproc, type JsonRecord } from "./harness.mts";
 import { DEFAULT_TEST_MODEL, configureViaSettings, loadModelPlan, modelStorageItems } from "./inproc-config.mts";
 
 requireHeadless();
@@ -154,9 +154,9 @@ try {
   await rp.click(panel, "#memory-close");
   evidence.step4Memories = await storedMemories();
 
-  await rp.click(panel, "#conversation-new");
-  await until(async () => ((await selectedConversation()) !== firstConversation && (await rp.evaluate(panel, `document.querySelector("#conversation-new")?.getAttribute("aria-busy") === "false"`))) || undefined, 30_000, "新会话建好");
+  await openBlankConversation(rp, panel);
   const recalled = await ask("我的邮箱是什么？");
+  await until(async () => ((await selectedConversation()) !== firstConversation && (await rp.evaluate(panel, `document.querySelector("#conversation-new")?.getAttribute("aria-busy") === "false"`))) || undefined, 30_000, "新会话建好");
   evidence.step5Answer = recalled;
   assert.ok(recalled.includes(email), `step 5: 新会话的回答含 ${email}`);
 
