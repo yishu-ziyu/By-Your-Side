@@ -1163,7 +1163,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #starter-connect svg { width: 14px; height: 14px; }
 #starter-connect:hover { opacity: .86; }
 #starter-connect:focus-visible { outline: 2px solid var(--apple-blue); outline-offset: 2px; }
-#app.no-model #starter-brand,
+#app.no-model #starter.starter-intro #starter-brand { margin-block-start: calc(-1 * var(--s-5)); }
 #app.no-model.conversation-empty :is(#conversation-rename:disabled, #conversation-delete:disabled) { display: none; }
 #app.no-model #starter-orb { width: 80px; height: 80px; margin-bottom: var(--s-5); }
 #app.no-model #starter-title { font-size: calc(var(--fs-read) * 1.45); margin-bottom: var(--s-2); }
