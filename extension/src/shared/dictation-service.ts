@@ -118,3 +118,23 @@ export async function recordDictation(signal: AbortSignal, onLevel: (level: numb
     return { stop: () => { release(); const wav = dictationWav(frames); frames.length = 0; return wav; }, cancel };
   } catch (error) { cancel(); throw error; }
 }
+
+interface SpeechResultList { length: number; [index: number]: { isFinal: boolean; 0: { transcript: string } } }
+export interface SpeechRecognitionLike {
+  onstart: (() => void) | null;
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: { results: SpeechResultList }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+export function speechRecognitionConstructor(): SpeechRecognitionCtor | undefined {
+  const browser = window as unknown as { SpeechRecognition?: SpeechRecognitionCtor; webkitSpeechRecognition?: SpeechRecognitionCtor };
+  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+}

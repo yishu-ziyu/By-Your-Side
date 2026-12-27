@@ -11,20 +11,25 @@ for (const provider of ['stepfun', 'stepfun-realtime']) for (const phase of ['st
     class UnwantedDevice { constructor() { opens++; throw new Error('unexpected device'); } }
     let resolveSettings!: (settings: Record<string, unknown>) => void;
     const stored = new Promise<Record<string, unknown>>(resolve => { resolveSettings = resolve; });
-    const runtime = { id: 'own', onMessage: { addListener: (fn: typeof receive) => { receive = fn; } } };
-    const declarativeNetRequest = {
-      RuleActionType: {}, HeaderOperation: {}, ResourceType: {},
-      updateSessionRules: async () => { opens++; throw new Error('unexpected connection'); },
+    let requested = false;
+    const runtime = {
+      id: 'own',
+      onMessage: { addListener: (fn: typeof receive) => { receive = fn; } },
+      connect: () => ({
+        onMessage: { addListener: (fn: (result: unknown) => void) => { requested = true; void stored.then(fn); } },
+        onDisconnect: { addListener() {} }, disconnect() {},
+      }),
     };
-    for (const [key, value] of Object.entries({ chrome: { runtime, declarativeNetRequest, storage: { local: { get: () => stored } } }, AudioContext: UnwantedDevice, WebSocket: UnwantedDevice })) {
+    for (const [key, value] of Object.entries({ chrome: { runtime }, AudioContext: UnwantedDevice, WebSocket: UnwantedDevice })) {
       const old = Object.getOwnPropertyDescriptor(globalThis, key);
       Object.defineProperty(globalThis, key, { configurable: true, value });
       t.after(() => { if (old) Object.defineProperty(globalThis, key, old); else Reflect.deleteProperty(globalThis, key); });
     }
     installPushToTalk();
     const start = send('start');
+    assert.ok(requested, '录音页必须先向后台请求配置');
     await send(phase);
-    resolveSettings({ dictation_config: { provider }, ['dictation_key:' + provider]: 'fixture' });
+    resolveSettings({ provider, key: 'fixture', nonce: 'fixture' });
     const result = await start;
     assert.equal(opens, 0);
     assert.ok(!result.ok && result.reason === 'cancelled');

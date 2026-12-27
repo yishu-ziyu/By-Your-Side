@@ -1,4 +1,5 @@
 import {
+  POINT_DICTATION_END,
   POINT_DICTATION_LEVEL,
   POINT_DICTATION_TARGET,
   PTT_LEVEL,
@@ -10,9 +11,7 @@ import {
   type PttLevelMessage,
   type PttReply,
 } from "../shared/ptt.js";
-import { readDictationSettings, readVoiceDictationKey, type CloudDictationProvider } from "../shared/dictation-config.js";
-import { openRealtimeDictation, type RealtimeDictation } from "../shared/dictation-realtime.js";
-import { recordDictation, transcribeDictation, type DictationRecording } from "../shared/dictation-service.js";
+import { startPointRecording } from "./point-recording.js";
 import { createDictation, type Dictation, type DictationSocket } from "./ptt-dictation.js";
 
 function openSocket(url: string): DictationSocket {
@@ -152,92 +151,55 @@ export function installPushToTalk(): void {
     return result;
   };
 
-  type PointCapture = {
-    id: string;
-    cloud: { provider: CloudDictationProvider; key: string } | null;
-    abort: AbortController;
-    recording: DictationRecording | null;
-    realtime: RealtimeDictation | null;
-  };
+  type PointCapture = { id: string; abort: AbortController; finish?: () => Promise<string> };
   let pointCapture: PointCapture | null = null;
+  const cancelled = (): PointDictationReply => ({ ok: false, reason: "cancelled", message: "已取消" });
 
   const cancelPointCapture = (id?: string) => {
-    if (!pointCapture || (id && pointCapture.id !== id)) return;
+    if (!pointCapture || (id !== undefined && pointCapture.id !== id)) return;
     const active = pointCapture;
     pointCapture = null;
     active.abort.abort();
-    active.recording?.cancel();
-    active.realtime?.cancel();
   };
 
   const startPointDictation = async (id: string): Promise<PointDictationReply> => {
     cancelPointCapture();
-    const abort = new AbortController();
-    const capture: PointCapture = { id, abort, cloud: null, recording: null, realtime: null };
+    const capture: PointCapture = { id, abort: new AbortController() };
     pointCapture = capture;
-
+    const level = (value: number) => {
+      if (pointCapture !== capture) return;
+      void chrome.runtime.sendMessage({ type: POINT_DICTATION_LEVEL, id, level: value } satisfies PointDictationLevelMessage).catch(() => {});
+    };
+    const interrupted = (message: string) => {
+      if (pointCapture !== capture) return;
+      cancelPointCapture(id);
+      void chrome.runtime.sendMessage({ type: POINT_DICTATION_END, id, message }).catch(() => {});
+    };
     try {
-      const settings = await readDictationSettings();
-      abort.signal.throwIfAborted();
-      const provider = settings.provider === "chrome" ? "stepfun-realtime" : settings.provider;
-      const key = settings.provider === "chrome" ? (await readVoiceDictationKey()).key : settings.key;
-      abort.signal.throwIfAborted();
-      if (!key) {
-        pointCapture = null;
-        return { ok: false, reason: "unconfigured", message: settings.provider === "chrome"
-          ? "网页语音输入请先在设置中配置云端听写服务（MiniMax / 阶跃 / 硅基流动）。"
-          : "请先在设置中完成听写密钥配置。" };
-      }
-      const emitLevel = (level: number) => {
-        if (pointCapture === capture) {
-          void chrome.runtime.sendMessage({ type: POINT_DICTATION_LEVEL, id, level } satisfies PointDictationLevelMessage).catch(() => {});
-        }
-      };
-      const onLimit = () => { if (pointCapture === capture) cancelPointCapture(id); };
-      if (provider === "stepfun-realtime") {
-        const realtime = await openRealtimeDictation(key, abort.signal, () => {}, () => {});
-        if (pointCapture !== capture) { realtime.cancel(); return { ok: false, reason: "cancelled", message: "已取消" }; }
-        capture.realtime = realtime;
-        capture.recording = await recordDictation(abort.signal, emitLevel, onLimit, { push: pcm => realtime.push(pcm), retain: false });
-      } else {
-        capture.cloud = { provider, key };
-        capture.recording = await recordDictation(abort.signal, emitLevel, onLimit);
-      }
-      if (pointCapture !== capture) { capture.recording?.cancel(); capture.realtime?.cancel(); return { ok: false, reason: "cancelled", message: "已取消" }; }
-      return { ok: true };
+      capture.finish = await startPointRecording(id, capture.abort.signal, level, interrupted);
+      return pointCapture === capture ? { ok: true } : cancelled();
     } catch (error) {
-      if (pointCapture !== capture) return { ok: false, reason: "cancelled", message: "已取消" };
+      if (pointCapture !== capture) return cancelled();
       cancelPointCapture(id);
       if (error instanceof DOMException && error.name === "NotAllowedError") return { ok: false, reason: "permission", message: "麦克风还没授权，已打开授权页。" };
-      if (error instanceof DOMException && error.name === "AbortError") return { ok: false, reason: "cancelled", message: "已取消" };
       return { ok: false, reason: "failed", message: error instanceof Error ? error.message : "听写启动失败" };
     }
   };
 
   const stopPointDictation = async (id: string): Promise<PointDictationReply> => {
     const capture = pointCapture;
-    if (!capture || capture.id !== id) return { ok: false, reason: "cancelled", message: "已取消" };
-    if (!capture.recording) {
-      cancelPointCapture(id);
-      return { ok: false, reason: "cancelled", message: "已取消" };
-    }
-    pointCapture = null;
+    if (!capture || capture.id !== id) return cancelled();
+    if (!capture.finish) { cancelPointCapture(id); return cancelled(); }
     try {
-      let text = "";
-      if (!capture.cloud) {
-        capture.recording.stop();
-        text = capture.realtime ? await capture.realtime.finish() : "";
-      } else {
-        const wav = capture.recording.stop();
-        if (!wav) return { ok: false, reason: "empty", message: "没有听到声音，再试一次。" };
-        text = await transcribeDictation(capture.cloud.provider, capture.cloud.key, wav, capture.abort.signal);
-      }
-      const clean = text.trim();
-      if (!clean) return { ok: false, reason: "empty", message: "没有听到声音，再试一次。" };
-      return { ok: true, text: clean };
+      const text = (await capture.finish()).trim();
+      if (pointCapture !== capture) return cancelled();
+      if (!text) return { ok: false, reason: "empty", message: "没有听到声音，再试一次。" };
+      return { ok: true, text };
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return { ok: false, reason: "cancelled", message: "已取消" };
+      if (pointCapture !== capture) return cancelled();
       return { ok: false, reason: "failed", message: error instanceof Error ? error.message : "听写失败，请重试。" };
+    } finally {
+      if (pointCapture === capture) cancelPointCapture(id);
     }
   };
 
@@ -245,6 +207,7 @@ export function installPushToTalk(): void {
     if (sender.id !== chrome.runtime.id) return;
 
     if (command?.target === POINT_DICTATION_TARGET) {
+      if (sender.tab || !command.id) return;
       const cmd = command as PointDictationCommand;
       if (cmd.phase === "cancel") { cancelPointCapture(cmd.id); sendResponse({ ok: true } satisfies PointDictationReply); return; }
       void (cmd.phase === "start" ? startPointDictation(cmd.id) : stopPointDictation(cmd.id)).then(sendResponse);

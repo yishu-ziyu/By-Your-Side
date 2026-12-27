@@ -9,6 +9,11 @@ export interface RealtimeDictation {
 }
 
 export async function openRealtimeDictation(key: string, signal: AbortSignal, onText: (text: string) => void, onError: (message: string) => void): Promise<RealtimeDictation> {
+  const prepared = await prepareRealtimeDictation(key, signal);
+  return connectRealtimeDictation(prepared, signal, onText, onError);
+}
+
+export async function prepareRealtimeDictation(key: string, signal: AbortSignal) {
   if (!key.trim()) throw new Error("请先配置 Realtime 3 密钥，或选择沿用语音对话密钥。");
   signal.throwIfAborted();
   const nonce = crypto.randomUUID();
@@ -19,6 +24,14 @@ export async function openRealtimeDictation(key: string, signal: AbortSignal, on
     condition: { regexFilter: `^wss://api\\.stepfun\\.com/v1/realtime\\?model=${MODEL}&dictation=${nonce}$`, initiatorDomains: [chrome.runtime.id], resourceTypes: [chrome.declarativeNetRequest.ResourceType.WEBSOCKET] },
   }] }).catch(() => { throw new Error("无法准备听写鉴权，请重新打开页面后重试。"); });
   const removeRule = () => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
+  if (signal.aborted) { await removeRule(); signal.throwIfAborted(); }
+  return { nonce, removeRule };
+}
+
+export async function connectRealtimeDictation(
+  { nonce, removeRule }: { nonce: string; removeRule(): Promise<void> },
+  signal: AbortSignal, onText: (text: string) => void, onError: (message: string) => void,
+): Promise<RealtimeDictation> {
   if (signal.aborted) { await removeRule(); signal.throwIfAborted(); }
   let socket: WebSocket;
   try { socket = new WebSocket(`wss://api.stepfun.com/v1/realtime?model=${MODEL}&dictation=${nonce}`); }
