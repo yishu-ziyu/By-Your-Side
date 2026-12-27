@@ -35,9 +35,9 @@ export function isReplayRequest(text: string): boolean {
 
   if (!t || t.length > 60) return false;
 
-  if (t.includes("回放")) return true;
-
-  if (/再(看|演)一遍/.test(t) && /刚才|刚刚|上一次|上次/.test(t)) return true;
-
-  return /^(please\s+)?replay(\b.*)?$/i.test(t);
+  // WHY: hardcode-ok 只识别完整的本地轨迹快捷命令，含同名词的自然语言问题由会话处理。
+  const zh = t.replace(/\s+/g, "").replace(/^(?:请)?(?:(?:帮|给)我)?/, "").replace(/[吧。！？!?.]+$/, "");
+  if (/^回放(?:一下|一遍)?(?:(?:刚才|刚刚|上次|上一次|上一遍|上一步|上一个)?的?(?:操作|步骤|轨迹|鼠标轨迹|光标轨迹))?$/.test(zh)) return true; // WHY: hardcode-ok 保留点名轨迹或操作的回放命令。
+  if (/^(?:把)?(?:刚才|刚刚|上一次|上次)的?(?:操作|步骤|轨迹)?再(?:看|演|播放|回放)一遍$/.test(zh)) return true; // WHY: hardcode-ok 兼容旧的整句重演命令。
+  return /^(?:please\s+)?replay(?:\s+(?:the\s+)?(?:(?:last|previous)\s+)?(?:action|steps?|cursor trail|mouse trail))?[.!?]?$/i.test(t);
 }

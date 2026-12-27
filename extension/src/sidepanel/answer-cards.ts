@@ -91,7 +91,10 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
     case "stats":
       return `<div class="gc-stats${wideStats(b.items.map((s) => tidyNumber(s.value))) ? " wide" : ""}" data-gc-key="b${i}">${b.items.map((s, j) => {
         const broken = Boolean(s.expr && s.computed === undefined);
-        const noteParts = [s.note && t(s.note), broken ? "公式未复算，请核对" : ""].filter(Boolean);
+        const note = s.noteValue
+          ? t(s.noteValue.prefix) + `<span${live(s.noteValue)}>${esc(s.noteValue.value)}</span>`
+          : s.note && t(s.note);
+        const noteParts = [note, broken ? "公式未复算，请核对" : ""].filter(Boolean);
 
         return keyed(key(j), `<div class="gc-stat${s.tag ? " best" : ""}${broken ? " gc-warn" : ""}"${fromAttrs(s.from)}><div class="k"><span>${t(s.label)}</span>${s.tag ? `<span class="tag">${esc(s.tag)}</span>` : ""}</div><div class="v"${live(s)}${s.id ? ` data-gc-id="${esc(s.id)}"${!s.expr && s.computed !== undefined ? ` data-gc-number="${s.computed}"` : ""}` : ""}>${esc(tidyNumber(s.value))}</div><div class="n">${noteParts.join(" · ")}</div></div>`);
       }).join("")}${extra}</div>`;

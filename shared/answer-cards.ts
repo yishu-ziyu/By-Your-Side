@@ -2,7 +2,7 @@ import { resolveDiagramCite, stripProseCites, type AnswerSourceMap, type Diagram
 
 export type RowSource = { tab: string; find: string };
 
-export type Stat = { id?: string; label: string; value: string; formula?: string; note?: string; tag?: string; computed?: number; expr?: string; unit?: string; from?: RowSource };
+export type Stat = { noteValue?: {prefix: string; expr: string; value: string; unit?: string}; id?: string; label: string; value: string; formula?: string; note?: string; tag?: string; computed?: number; expr?: string; unit?: string; from?: RowSource };
 
 export type CardInput = { id: string; label: string; value: number; min: number; max: number; step: number; unit?: string };
 
@@ -268,6 +268,19 @@ function htmlCellText(source: string): string {
   }).replace(/\s+/g, " ").trim();
 }
 
+function resolveStatNote(stat: Stat, vars: ReadonlyMap<string, number>): void {
+  if (!stat.note || stat.note.length > 500) return;
+  const match = /^(.*?\s|)=\s*([a-zA-Z_][\w.\s+*/()-]*?)([%％]?)$/.exec(stat.note);
+  if (!match) return;
+  const expr = match[2]!.trim();
+  if (!/[+*/-]/.test(expr) || !usesVars(expr, vars)) return;
+  const result = evaluate(expr, vars);
+  if (result === undefined) return;
+  const prefix = match[1]!, unit = match[3] || undefined, value = showValue(result, unit);
+  stat.noteValue = { prefix, expr, value, unit };
+  stat.note = prefix + value;
+}
+
 function parseCard(source: string, closed: boolean): Card | undefined {
   const head = new RegExp(String.raw`^<card${ATTRS}\s*>`).exec(source);
 
@@ -383,6 +396,7 @@ function parseCard(source: string, closed: boolean): Card | undefined {
         card.values.set(stat.id, stat.value);
         if (v.computed !== undefined) vars.set(stat.id, v.computed);
       }
+      resolveStatNote(stat, vars);
       group("stats", () => ({ kind: "stats", items: [] })).items.push(stat);
     } else if (tag === "step") {
       const title = str(a.title);

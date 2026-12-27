@@ -3659,6 +3659,27 @@ async function runMarkAction(action: Parameters<typeof markActionUserText>[0]): 
   uplink.sendClientMessage(outgoing);
 }
 
+function handleReplayShortcut(wire: ClientMessage, text: string): boolean {
+  if (lastStatus !== "idle" || !isReplayRequest(text)) return false;
+  const request = wire.type === "task_action" ? wire.request : null;
+  if (request && (request.action !== "start" || request.taskId || request.pages?.length || request.attachments?.length || request.context?.selection)) return false;
+  if (!request && wire.type !== "user_message") return false;
+
+  void (async () => {
+    const result = await playLastTrail(key()).catch(() => ({ steps: 0, reason: "failed" }));
+    const message = result.steps > 0
+      ? "正在回放刚才的操作。这不会撤销已经发生的事。"
+      : result.reason === "tab-gone" ? "刚才操作过的标签页已经关掉了。"
+      : result.reason === "failed" ? "回放没有完成。" : "刚才没有可以回放的操作。";
+    const receipt = request ? {
+      requestId: request.requestId, conversationId, source: request.source, action: request.action,
+      runId: request.expectedRunId, text, targetTitle: "操作回放", status: "applied" as const, message, updatedAt: Date.now(),
+    } : undefined;
+    broadcast({ kind:"server", msg:{ type:"agent_event", conversationId, event:{kind:"notice", message, receipt} } });
+  })();
+  return true;
+}
+
 function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
     switch (msg.kind) {
       case "client": {
@@ -3690,25 +3711,7 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
             attachments: client.attachments,
           });
 
-          if (lastStatus === "idle" && isReplayRequest(client.text)) {
-            void (async () => {
-              const result = await playLastTrail(key());
-
-              const message =
-                result.steps > 0
-                  ? "正在回放刚才的操作。这不会撤销已经发生的事。"
-                  : result.reason === "tab-gone"
-                    ? "刚才操作过的标签页已经关掉了，没法回放。"
-                    : "刚才没有可以回放的操作。";
-
-              broadcast({
-                kind: "server",
-                msg: { type: "agent_event", event: { kind: "notice", message } },
-              });
-            })();
-
-            break;
-          }
+          if (handleReplayShortcut(wireClient, client.text)) break;
 
           void stopTrailReplay(key());
 
