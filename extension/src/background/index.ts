@@ -1,3 +1,4 @@
+import { TabFocus } from "./tab-focus.js";
 import { installQuietTabs } from "./quiet-tabs.js";
 import { installContinuationWakeup } from './continuation-wakeup.js';
 import { assertSameDocument, refreshObservedDocument } from './observation-document.js';
@@ -144,6 +145,7 @@ const panelSelection = new Map<chrome.runtime.Port, string>();
 
 let focusedPanel: chrome.runtime.Port | undefined;
 
+const tabFocus = new TabFocus();
 const panelWindow = new Map<chrome.runtime.Port, number>();
 
 // WHY: a panel that has not reported its window yet still counts, so a just-opened panel never shows a redundant 「侧栏」 button.
@@ -160,6 +162,7 @@ function publishPanelState(): void {
 const panelCreations = new Map<string, chrome.runtime.Port>();
 
 chrome.windows.onRemoved.addListener(windowId => {
+  tabFocus.close(windowId);
   void chrome.storage.session.remove(BLANK_DRAFT_PREFIX + windowId).catch(() => {});
 });
 
@@ -1205,13 +1208,16 @@ async function runPageTranslationTool(
  return receipt;
 }
 
+chrome.tabs.onDetached.addListener(tabId => tabFocus.remove(tabId));
 chrome.tabs.onRemoved.addListener((tabId) => {
+ tabFocus.remove(tabId);
  tabPrewarm.invalidate(tabId);
  tabTranslationSeq.delete(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
  if (changeInfo.url || changeInfo.status === "loading") {
+  tabFocus.navigate(tabId);
   tabPrewarm.invalidate(tabId);
   tabTranslationSeq.set(tabId, (tabTranslationSeq.get(tabId) ?? 0) + 1);
 
@@ -1226,6 +1232,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onActivated.addListener((info) => {
+ tabFocus.activate(info.windowId, info.tabId);
  void notifyTabTranslationState(info.tabId);
  for (const c of controllers.values()) if (c.needsControlBanner()) c.restoreControlBannerOnActivate(info.tabId);
 });
@@ -3601,10 +3608,11 @@ async function attachPageContext<T extends Extract<ClientMessage, { type: "user_
       : null;
 
     if (!page) return msg;
+    const previousTabId = tabFocus.previous(page.tabId);
 
     return {
       ...msg,
-      context: selection ? { ...page, selection } : page,
+      context: { ...page, ...(selection ? { selection } : {}), ...(previousTabId ? { previousTabId } : {}) },
     };
   } catch {
     return msg;

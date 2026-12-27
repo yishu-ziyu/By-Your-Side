@@ -1,3 +1,4 @@
+import { openTabsAtStart, referenceNote } from "./tab-context.js";
 import type { WebDemonstration } from "../../shared/demonstrated-skill.js";
 import { isRecord } from "../../shared/record.js";
 import { learnDemonstration } from "./demonstrated-skills.js";
@@ -1800,9 +1801,10 @@ return;}
     if (observation) this.goalLedger.record("page_at_start", observation);
 
     const withSaved = savedOpen ? `${finalText}\n\n${savedOpen}` : finalText;
-    const withTabs = openTabs ? `${withSaved}\n\n${openTabs}` : withSaved;
+    this.goalLedger.setPageReferences(openTabs?.references);
+    const withTabs = openTabs ? `${withSaved}\n\n${openTabs.text}` : withSaved;
     const withMentions = withTabs + mentioned;
-    const promptText = observation ? `${withMentions}\n\n${observation}` : withMentions;
+    const promptText = [withMentions, observation, referenceNote(openTabs?.references)].filter(Boolean).join("\n\n");
 
     try {
       await session.prompt(promptText, { ...(images.length > 0 ? { images } : {}), streamingBehavior: "steer" });
@@ -1861,7 +1863,7 @@ return;}
     }
   }
 
-  private async readOpenTabsForPrompt(context: PageContext | undefined): Promise<string | null> {
+  private async readOpenTabsForPrompt(context: PageContext | undefined) {
     if (!this.rpc) return null;
 
     try {
@@ -1871,7 +1873,7 @@ return;}
       if (warmTabs && this.warmedObservation) this.warmedObservation.tabs = undefined;
       const data = (warmTabs ? await warmTabs : null) ?? ((await this.rpc.call("list_tabs", {}, PRE_OBSERVATION_TIMEOUT_MS)) as { tabs?: TabInfo[] });
 
-      return Array.isArray(data?.tabs) ? openTabsAtStartText(data.tabs, context?.tabId) : null;
+      return Array.isArray(data?.tabs) ? openTabsAtStart(data.tabs, context?.tabId, context?.previousTabId, this.goalLedger.earlierPages()) : null;
     } catch {
       return null;
     }
@@ -3773,35 +3775,6 @@ function freshPageObservationText(context: PageContext, snapshotText: string, ki
       ? `[This is tab ${context.tabId} "${title}" — ${context.url}, ${which}. Use this observation; do not spend a round re-reading it.]`
       : `[This is tab ${context.tabId} "${title}" — ${context.url}, ${which}. Act on this observation in your first round: do not spend a round re-reading it. If your working tab is not tab ${context.tabId}, switch to it first (tabs action:"switch").]`,
     wrapPageContent(redactCredentialText(snapshotText), { tabId: context.tabId, title: context.title, url: context.url }),
-  ].join("\n");
-}
-
-const OPEN_TABS_AT_START_MAX = 20;
-const OPEN_TAB_TITLE_MAX = 80;
-
-function tabAddress(url: string): string {
-  if (!URL.canParse(url)) return url ? "(unreadable address)" : "(no address)";
-  const u = new URL(url);
-  const address = u.origin !== "null" ? `${u.origin}${u.pathname}` : `${u.protocol}${u.host ? `//${u.host}` : ""}${u.pathname}`;
-
-  return address.length > 200 ? `${address.slice(0, 200)}…` : address;
-}
-
-function openTabsAtStartText(tabs: readonly TabInfo[], currentTabId?: number): string {
-  const current = tabs.find(t => t.id === currentTabId);
-  const shown = tabs.slice(0, OPEN_TABS_AT_START_MAX);
-
-  if (current && !shown.includes(current)) shown[shown.length - 1] = current;
-  const lines = shown.map(t => {
-    const title = (t.title || "(untitled)").replace(/\s+/g, " ");
-    const marks = [t.id === currentTabId ? "user's current tab" : "", t.working ? "working" : ""].filter(Boolean).join(", ");
-
-    return `[${t.id}] ${title.length > OPEN_TAB_TITLE_MAX ? `${title.slice(0, OPEN_TAB_TITLE_MAX)}…` : title} — ${tabAddress(t.url)}${marks ? ` (${marks})` : ""}`;
-  });
-
-  return [
-    `[OPEN TABS — every open tab at task start, read by the runtime just now${tabs.length > shown.length ? ` (showing ${shown.length} of ${tabs.length})` : ""}. No need to call tabs action:"list" unless tabs may have changed since.]`,
-    lines.length > 0 ? wrapPageContent(redactCredentialText(lines.join("\n"))) : "No open tabs.",
   ].join("\n");
 }
 
