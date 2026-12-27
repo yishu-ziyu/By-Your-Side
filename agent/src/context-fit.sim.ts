@@ -234,3 +234,20 @@ test('连续调用 fit 复用归档与裁剪后的稳定消息引用，且包含
     assert.equal(view1[i], view2[i], `第 ${i} 条已裁剪/归档消息在连续请求间应复用同一对象引用`);
   }
 });
+
+test('模型拒绝已截断的本轮结果后仍能再次缩短，保留原文并在下限停下', () => {
+  const fit = new ContextFit();
+  const text = '详情'.repeat(45_000);
+  const messages: Message[] = [answer('读取', 1), { role: 'toolResult', toolCallId: 'large', toolName: 'snapshot', timestamp: 2, isError: false, content: [{ type: 'text', text }] }];
+  let size = JSON.stringify(fit.fit(messages, model, 0)).length;
+  assert.ok(size < text.length);
+  let retries = 0;
+  for (let next = fit.afterOverflow(messages, model, 0); next; next = fit.afterOverflow(messages, model, 0)) {
+    const shorter = JSON.stringify(next).length;
+    assert.ok(shorter < size);
+    assert.ok(++retries < 20);
+    size = shorter;
+  }
+  assert.ok(retries > 0);
+  assert.deepEqual(earlierResultContent(messages, 'earlier:large'), [{ type: 'text', text }]);
+});

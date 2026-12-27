@@ -99,7 +99,88 @@ async function maybeShowOpenedTab(
   await call("switch_tab", { tabId: opened.tabId, show: true }, stepId);
 }
 
-const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+
+  return new Promise<void>(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
+function yieldTick(): Promise<void> {
+  if (typeof setImmediate === "function") return new Promise<void>(resolve => setImmediate(resolve));
+  if (typeof MessageChannel === "function") {
+    return new Promise<void>(resolve => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        resolve();
+      };
+      channel.port2.postMessage(null);
+    });
+  }
+  return new Promise<void>(resolve => setTimeout(resolve, 0));
+}
+
+interface WakeSignal {
+  wake(): void;
+  reset(): void;
+  wait(deadlineMs: number): Promise<void>;
+}
+
+function createWakeSignal(signal: AbortSignal | undefined, shouldSkipWait: () => boolean): WakeSignal {
+  let pending = false;
+  let notify: (() => void) | null = null;
+
+  const wake = () => {
+    if (notify) {
+      const finish = notify;
+      notify = null;
+      pending = false;
+      finish();
+    } else {
+      pending = true;
+    }
+  };
+
+  const reset = () => {
+    pending = false;
+  };
+
+  const wait = (deadlineMs: number): Promise<void> => {
+    if (pending || signal?.aborted || shouldSkipWait()) {
+      pending = false;
+      return Promise.resolve();
+    }
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) return Promise.resolve();
+
+    return new Promise<void>(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (notify === finish) notify = null;
+        clearTimeout(timer);
+        resolve();
+      };
+      notify = finish;
+      const timer = setTimeout(finish, Math.min(remaining, 2_147_483_647));
+    });
+  };
+
+  return { wake, reset, wait };
+}
 
 const MAX_STEP_RESULT_CHARS = 2 * FETCH_MAX_BYTES + 16_384;
 
@@ -492,11 +573,16 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   options = { ...options, call: (name, params, stepId) => call(name, params, stepId, budget.deadline) };
   // WHY: finding a word with its surroundings in a 100 KB page takes the engine half a second; an endless loop must still not hold the agent for long.
   const CPU_MS = 1_000;
+  const CPU_BUDGET_ERROR = "Browser program computed for over 1 second without a pause and was stopped. In long text find words with indexOf and slice; a regex with .{0,N} around the word is slow";
+  const MICROTASK_BATCH = 1_000;
+  const MICROTASK_YIELD_MS = 25;
   let cpuDeadline = Date.now() + CPU_MS;
   type Lifecycle = { phase: "running" } | { phase: "stopped"; error: Error } | { phase: "closed"; error?: Error };
   let lifecycle: Lifecycle = { phase: "running" };
   const isClosed = () => lifecycle.phase === "closed";
   const failure = () => lifecycle.phase === "running" ? undefined : lifecycle.error;
+  const wakeSignal = createWakeSignal(options.signal, () => lifecycle.phase !== "running");
+  const onAbort = () => wakeSignal.wake();
   const thrown = (error: Parameters<typeof explainProgramError>[0] | null | undefined) => failure()
     ?? new Error(error == null ? "The program stopped itself without giving a reason: it threw or rejected with no error value." : error.message ? explainProgramError(error, options.code, FACADE) : String(error));
   let steps = 0;
@@ -509,6 +595,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   const stop = (reason: string | Error): Error => {
     const error = failure() ?? (reason instanceof Error ? reason : new Error(reason));
     lifecycle = { phase: lifecycle.phase === "closed" ? "closed" : "stopped", error };
+    wakeSignal.wake();
     return error;
   };
 
@@ -521,7 +608,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   };
 
   vm.runtime.setInterruptHandler(() => {
-    if (Date.now() >= cpuDeadline) stop("Browser program computed for over 1 second without a pause and was stopped. In long text find words with indexOf and slice; a regex with .{0,N} around the word is slow");
+    if (Date.now() >= cpuDeadline) stop(CPU_BUDGET_ERROR);
 
     if (options.signal?.aborted) stop("Browser program aborted");
 
@@ -543,7 +630,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       guard();
       if (options.userMessageWaiting?.()) throw stop(new ProgramWaitInterrupted());
       const started = Date.now();
-      await pause(Math.min(50, until - Date.now()));
+      await pause(Math.min(50, until - Date.now()), options.signal);
       budget.creditWait(Date.now() - started);
     }
 
@@ -1033,7 +1120,10 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     const deferred = vm.newPromise();
     pending.add(deferred);
     chain = chain.then(async () => {
-      if (lifecycle.phase !== "running" || options.signal?.aborted) return;
+      if (lifecycle.phase !== "running" || options.signal?.aborted) {
+        wakeSignal.wake();
+        return;
+      }
       const id = `${options.id ?? "program"}/${++steps}`;
       const stepName = RPC_ALIASES[name] ?? (name === "waitFor" || name === "waitForElement" ? "wait_for" : name);
       const stepParams = stepParamsFor(name, params);
@@ -1120,6 +1210,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         pending.delete(deferred);
 
         if (deferred.alive) deferred.dispose();
+        wakeSignal.wake();
       }
     });
 
@@ -1132,20 +1223,46 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   vm.setProp(vm.global, "__consoleUsed", consoleUsed);
   consoleUsed.dispose();
 
+  function drainJobSlice(): boolean {
+    const sliceStart = Date.now();
+
+    for (;;) {
+      guard();
+      const jobs = vm.runtime.executePendingJobs(MICROTASK_BATCH);
+
+      if (jobs.error) {
+        const error = vm.dump(jobs.error);
+        jobs.error.dispose();
+        throw thrown(error);
+      }
+
+      if (jobs.value === 0 || !vm.runtime.hasPendingJob()) return true;
+      const now = Date.now();
+
+      // WHY: keep one 1s CPU budget across microtask batches so infinite Promise loops cannot bypass it, while yielding between long slices so AbortSignal still interrupts promptly.
+      if (now >= cpuDeadline) throw stop(CPU_BUDGET_ERROR);
+      if (now - sliceStart >= MICROTASK_YIELD_MS) return false;
+    }
+  }
+
   try {
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     cpuDeadline = Date.now() + CPU_MS;
     const bootstrap = vm.evalCode(`{
       const call=globalThis.__browserCall; delete globalThis.__browserCall;
       const consoleUsed=globalThis.__consoleUsed; delete globalThis.__consoleUsed;
       const itself={get(){return this.valueOf();}}, unwrapped=read=>read&&typeof read==='object'&&!('value' in read)?Object.defineProperty(read,'value',itself):read;
       for(const {prototype} of [String,Number,Boolean])Object.defineProperty(prototype,'value',itself);
-      globalThis.console=Object.freeze(Object.fromEntries(["log","info","warn","error","debug"].map(name=>[name,()=>{consoleUsed();}])));
-      globalThis.browser=Object.freeze(Object.fromEntries(${JSON.stringify(FACADE)}.map(name=>[name, async (params)=>{
-        // 页面函数在这里序列化，避免模型把脚本嵌套成字符串时再次转义。
-        if(name==='js' && params && typeof params.code==='function')params={...params,code:'('+params.code.toString()+')()'};
-        const result=JSON.parse(await call(name,JSON.stringify(params??{})));
-        return name==='js'?unwrapped(result):result;
-      }])));
+      const log=()=>{consoleUsed();};
+      globalThis.console=Object.freeze({log,info:log,warn:log,error:log,debug:log});
+      const invoke=name=>async params=>JSON.parse(await call(name,JSON.stringify(params??{})));
+      const js=async params=>{
+        if(params && typeof params.code==='function')params={...params,code:'('+params.code.toString()+')()'};
+        return unwrapped(JSON.parse(await call('js',JSON.stringify(params??{}))));
+      };
+      const b={};
+      for(const name of ${JSON.stringify(FACADE)})b[name]=name==='js'?js:invoke(name);
+      globalThis.browser=Object.freeze(b);
     }`);
 
     vm.unwrapResult(bootstrap).dispose();
@@ -1164,15 +1281,10 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     program = evaluated.value;
 
     for (;;) {
-      guard();
+      wakeSignal.reset();
       cpuDeadline = Date.now() + CPU_MS;
-      const jobs = vm.runtime.executePendingJobs(100);
-
-      if (jobs.error) {
-        const error = vm.dump(jobs.error);
-        jobs.error.dispose();
-        throw thrown(error);
-      }
+      // WHY: even awaiting an already resolved promise dispatches queued host actions before the unawaited-call check.
+      while (!drainJobSlice()) await yieldTick();
 
       const state = vm.getPromiseState(program);
 
@@ -1193,9 +1305,10 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         throw thrown(error);
       }
 
-      await pause(10);
+      await wakeSignal.wait(budget.deadline);
     }
   } finally {
+    options.signal?.removeEventListener("abort", onAbort);
     lifecycle = { phase: "closed", error: failure() };
 
     try { await chain; }
