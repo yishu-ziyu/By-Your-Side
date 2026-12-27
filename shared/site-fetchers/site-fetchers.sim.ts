@@ -1271,3 +1271,22 @@ test("GitHub 页面上的评论比内置数据多时用页面的；没读完要�
   const cut = await read({ conversationTruncated: true });
   assert.ok(cut && cut.totalChars > cut.text.length);
 });
+
+test("htmlToCleanText handles unclosed/truncated blocks linearly and preserves Turkish U+0130 and nested heading semantics", () => {
+  const unicodeNested = "<html><body><p>İstanbul \u0130 ok</p><h2>outer <h1>inner</h1> tail</h2><script/><table><tr><td>A<td>B</td></tr></table></body></html>";
+  const cleaned = htmlToCleanText(unicodeNested);
+  assert.ok(cleaned.includes("İstanbul \u0130 ok"));
+  assert.ok(cleaned.includes("## outer inner tail"));
+  assert.ok(cleaned.includes("| A B |"));
+
+  const truncated = `<html><body>${"<script>".repeat(800)}${"<!-- c ".repeat(500)}${"<table>".repeat(400)}${"a".repeat(200_000)}</body></html>`;
+  const started = performance.now();
+  const out = htmlToCleanText(truncated);
+  assert.ok(performance.now() - started < 150, "unclosed HTML tags must not trigger quadratic backtracking");
+  assert.equal(out.length, 200_000);
+  const tailUnclosed = `<html><body><p>keep</p>${"<".repeat(500)}${"b".repeat(100_000)}`;
+  const t2 = performance.now();
+  const tailOut = htmlToCleanText(tailUnclosed);
+  assert.ok(performance.now() - t2 < 150, "unclosed < tail must not backtrack");
+  assert.ok(tailOut.startsWith("keep\n"));
+});

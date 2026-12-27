@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { allowsGoalRepairTool } from "./continue-policy.js";
-import { recordHostGoalCheck, type GoalCheckInput } from "./goal-check.js";
-import { readsBehind } from "./goal-evidence.js";
+import { goalCheckRecord, newReadIndex, readWords, recordHostGoalCheck, type GoalCheckInput } from "./goal-check.js";
+import { goalEvidence, readsBehind } from "./goal-evidence.js";
+import { GoalLedger } from "./goal-ledger.js";
 
 const reads = (...texts: string[]) => texts.map(text => ({ text }));
 
@@ -38,4 +39,48 @@ test("one long page does not leave the read that proves the answer with nothing"
   assert.ok(seen.some(text => text.includes("4700") && text.length > 3_000), "含证据的那份完整");
   assert.ok(seen.some(text => text.includes("waterproof") && text.length > 2_000), "没有数字的那份也留一部分");
   assert.ok(seen.reduce((sum, text) => sum + text.length, 0) <= 16_500);
+});
+
+test("goalEvidence scores Han bigrams including U+3007 and supplementary Han identically without double-counting repeats", () => {
+  const filler = "无关段落内容填充文本。".repeat(90) + "\n";
+  const repeatedChunk = "重复词组".repeat(160) + "\n";
+  const targetChunk = "二〇〇八年架构说明包含核心指标 latency_p99 以及生僻字𠀀𠀁。\n" + "补充文本。".repeat(120) + "\n";
+  const text = filler.repeat(4) + repeatedChunk + filler.repeat(4) + targetChunk + filler.repeat(4);
+  const out = goalEvidence(text, 2_200, "重复词组 二〇〇八年 latency_p99 𠀀𠀁");
+  assert.ok(out.includes("二〇〇八年架构说明"), "higher distinct-term chunk must beat repeated single bigram");
+  assert.ok(out.includes("latency_p99"));
+  assert.ok(out.includes("𠀀𠀁"));
+});
+
+test("lazy ReadIndex matches eager namesNotRead across middle initials, accents, cross-source 3-word names, and CJK adjacency", () => {
+  const ledger = new GoalLedger();
+  ledger.restore([
+    { role: "toolResult", toolName: "snapshot", content: "Authors: Alice B. Johnson, Élodie Dupont, Sean O’Connor, and Mary Jane." },
+    { role: "toolResult", toolName: "snapshot", content: "作者Missing Prefix 和 Jane Watson 参与审校。" },
+  ]);
+  const makeInput = (lastReply: string): GoalCheckInput => ledger.input({
+    snapshot: null,
+    goal: "列出作者",
+    requestStartedAt: 0,
+    copies: [],
+    files: [],
+    lastReply,
+    tabId: 1,
+    page: { title: "Paper", url: "https://example.com/paper", text: "summary" },
+    userTookOver: false,
+  });
+
+  const allRead = makeInput("Listed: Alice Johnson, Elodie Dupont, Sean O'Connor, Mary Jane Watson.");
+  assert.deepEqual(goalCheckRecord(allRead).notInReads, []);
+
+  const mostlyMissing = makeInput("Listed: Alice Johnson, Missing Prefix, Fake AuthorOne, Fake AuthorTwo.");
+  assert.deepEqual(goalCheckRecord(mostlyMissing).notInReads, ["Missing Prefix", "Fake AuthorOne", "Fake AuthorTwo"]);
+
+  const underThreshold = makeInput("Only two: Fake AuthorOne and Fake AuthorTwo.");
+  assert.deepEqual(goalCheckRecord(underThreshold).notInReads, []);
+
+  const incomplete = newReadIndex();
+  readWords("Alice Johnson", incomplete);
+  incomplete.complete = false;
+  assert.deepEqual(goalCheckRecord({ ...mostlyMissing, readWords: incomplete }).notInReads, []);
 });

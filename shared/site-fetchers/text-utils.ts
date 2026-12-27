@@ -26,6 +26,20 @@ const NAMED_ENTITIES: Record<string, string> = {
 };
 
 const IGNORED_TAGS = ["script", "style", "noscript", "svg", "template", "nav", "header", "footer", "title"] as const;
+const IGNORED_TAG_PATTERNS = IGNORED_TAGS.map(tag => ({
+  open: new RegExp(`<${tag}\\b`, "gi"),
+  close: new RegExp(`<\\/${tag}>`, "gi"),
+}));
+const PRE_OPEN_RE = /<pre\b/gi;
+const PRE_CLOSE_RE = /<\/pre>/gi;
+const TABLE_OPEN_RE = /<table\b/gi;
+const TABLE_CLOSE_RE = /<\/table>/gi;
+const TR_OPEN_RE = /<tr\b/gi;
+const TR_CLOSE_RE = /<\/tr>/gi;
+const CELL_OPEN_RE = /<(?:th|td)\b/gi;
+const CELL_CLOSE_RE = /<\/(?:th|td)>/gi;
+const HEADING_OPEN_RE = /<h([1-6])\b/gi;
+const HEADING_CLOSE_RES = [null, /<\/h1>/gi, /<\/h2>/gi, /<\/h3>/gi, /<\/h4>/gi, /<\/h5>/gi, /<\/h6>/gi] as const;
 
 export function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -107,24 +121,152 @@ function isValidCodePoint(cp: number): boolean {
   return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff);
 }
 
-function stripIgnoredBlocks(html: string): string {
-  let out = html.replace(/<!--[\s\S]*?-->/g, "");
-  for (const tag of IGNORED_TAGS) {
-    const pattern = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi");
-    for (let pass = 0; pass < 4; pass++) {
-      const next = out.replace(pattern, " ");
-      if (next === out) break;
-      out = next;
+// WHY: linear open/close scanning eliminates O(K*N) regex backtracking on truncated or unclosed HTML blocks without allocating lowercased copies that could shift indices on Unicode chars like U+0130.
+function stripCommentsLinear(html: string): string {
+  const first = html.indexOf("<!--");
+  if (first < 0) return html;
+  const parts: string[] = [];
+  let cursor = 0;
+  let open = first;
+  while (open >= 0) {
+    const close = html.indexOf("-->", open + 4);
+    if (close < 0) break;
+    if (open > cursor) parts.push(html.slice(cursor, open));
+    cursor = close + 3;
+    open = html.indexOf("<!--", cursor);
+  }
+  if (cursor === 0) return html;
+  if (cursor < html.length) parts.push(html.slice(cursor));
+  return parts.join("");
+}
+
+function stripPairedLinear(
+  html: string,
+  openStartRe: RegExp,
+  closeRe: RegExp,
+  replaceFn: (inner: string) => string,
+): { html: string; changed: boolean } {
+  closeRe.lastIndex = 0;
+  if (!closeRe.test(html)) return { html, changed: false };
+  openStartRe.lastIndex = 0;
+  const parts: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = openStartRe.exec(html)) !== null) {
+    const gt = html.indexOf(">", match.index + match[0].length);
+    if (gt < 0) break;
+    const contentStart = gt + 1;
+    closeRe.lastIndex = contentStart;
+    const closeMatch = closeRe.exec(html);
+    if (!closeMatch) break;
+    if (match.index > cursor) parts.push(html.slice(cursor, match.index));
+    const replacement = replaceFn(html.slice(contentStart, closeMatch.index));
+    if (replacement) parts.push(replacement);
+    cursor = closeMatch.index + closeMatch[0].length;
+    openStartRe.lastIndex = cursor;
+  }
+  if (cursor === 0) return { html, changed: false };
+  if (cursor < html.length) parts.push(html.slice(cursor));
+  return { html: parts.join(""), changed: true };
+}
+
+function matchPairedLinear(html: string, openStartRe: RegExp, closeRe: RegExp): string[] {
+  closeRe.lastIndex = 0;
+  if (!closeRe.test(html)) return [];
+  openStartRe.lastIndex = 0;
+  const matches: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = openStartRe.exec(html)) !== null) {
+    const gt = html.indexOf(">", match.index + match[0].length);
+    if (gt < 0) break;
+    const contentStart = gt + 1;
+    closeRe.lastIndex = contentStart;
+    const closeMatch = closeRe.exec(html);
+    if (!closeMatch) break;
+    matches.push(html.slice(contentStart, closeMatch.index));
+    openStartRe.lastIndex = closeMatch.index + closeMatch[0].length;
+  }
+  return matches;
+}
+
+function stripSelfClosingLinear(html: string, openStartRe: RegExp): string {
+  if (!html.includes("/>")) return html;
+  openStartRe.lastIndex = 0;
+  const parts: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = openStartRe.exec(html)) !== null) {
+    const gt = html.indexOf(">", match.index + match[0].length);
+    if (gt < 0) break;
+    if (html[gt - 1] === "/") {
+      if (match.index > cursor) parts.push(html.slice(cursor, match.index));
+      parts.push(" ");
+      cursor = gt + 1;
     }
-    out = out.replace(new RegExp(`<${tag}\\b[^>]*\\/>`, "gi"), " ");
+    openStartRe.lastIndex = gt + 1;
+  }
+  if (cursor === 0) return html;
+  if (cursor < html.length) parts.push(html.slice(cursor));
+  return parts.join("");
+}
+
+function replaceHeadingsLinear(html: string): string {
+  HEADING_OPEN_RE.lastIndex = 0;
+  const nextClose = [0, -2, -2, -2, -2, -2, -2];
+  const parts: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HEADING_OPEN_RE.exec(html)) !== null) {
+    const level = Number(match[1]);
+    if (nextClose[level] === -1) continue;
+    const gt = html.indexOf(">", match.index + match[0].length);
+    if (gt < 0) break;
+    const contentStart = gt + 1;
+    if (nextClose[level]! < contentStart) {
+      const closeRe = HEADING_CLOSE_RES[level]!;
+      closeRe.lastIndex = contentStart;
+      const closeMatch = closeRe.exec(html);
+      nextClose[level] = closeMatch ? closeMatch.index : -1;
+    }
+    const closeAt = nextClose[level]!;
+    if (closeAt < 0) continue;
+    if (match.index > cursor) parts.push(html.slice(cursor, match.index));
+    const text = cleanInlineHtml(html.slice(contentStart, closeAt));
+    parts.push(text ? `\n\n${"#".repeat(level)} ${text}\n\n` : "\n");
+    cursor = closeAt + 5;
+    HEADING_OPEN_RE.lastIndex = cursor;
+  }
+  if (cursor === 0) return html;
+  if (cursor < html.length) parts.push(html.slice(cursor));
+  return parts.join("");
+}
+
+function stripTagsLinear(html: string): string {
+  const lastGt = html.lastIndexOf(">");
+  if (lastGt < 0) return html;
+  if (lastGt === html.length - 1 || html.indexOf("<", lastGt + 1) < 0) {
+    return html.replace(/<[^>]+>/g, "");
+  }
+  return html.slice(0, lastGt + 1).replace(/<[^>]+>/g, "") + html.slice(lastGt + 1);
+}
+
+function stripIgnoredBlocks(html: string): string {
+  let out = stripCommentsLinear(html);
+  for (const { open, close } of IGNORED_TAG_PATTERNS) {
+    for (let pass = 0; pass < 4; pass++) {
+      const next = stripPairedLinear(out, open, close, () => " ");
+      if (!next.changed) break;
+      out = next.html;
+    }
+    out = stripSelfClosingLinear(out, open);
   }
   return out;
 }
 
 function cleanInlineHtml(fragment: string): string {
-  return fragment
-    .replace(/<\/?(?:br|p|div|ul|ol|li|dl|dt|dd|table|tr|td|th|blockquote|section|figure|figcaption|hr|del|ins|s|strike|sup)\b[^>]*>/gi, " ")
-    .replace(/<[^>]+>/g, "")
+  return stripTagsLinear(
+    fragment.replace(/<\/?(?:br|p|div|ul|ol|li|dl|dt|dd|table|tr|td|th|blockquote|section|figure|figcaption|hr|del|ins|s|strike|sup)\b[^>]*>/gi, " "),
+  )
     .replace(/[ \t\r\n\u00A0]+/g, " ")
     .trim();
 }
@@ -145,13 +287,12 @@ export function formatMarkdownTable(rows: string[][]): string {
 }
 
 function extractHtmlTables(html: string, stash: string[]): string {
-  return html.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_full, inner: string) => {
+  return stripPairedLinear(html, TABLE_OPEN_RE, TABLE_CLOSE_RE, (inner) => {
     const rows: string[][] = [];
-    for (const rowMatch of inner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
-      const rowInner = rowMatch[1] ?? "";
+    for (const rowInner of matchPairedLinear(inner, TR_OPEN_RE, TR_CLOSE_RE)) {
       const cells: string[] = [];
-      for (const cellMatch of rowInner.matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)) {
-        cells.push(decodeHtmlEntities(cleanInlineHtml(cellMatch[1] ?? "")));
+      for (const cellInner of matchPairedLinear(rowInner, CELL_OPEN_RE, CELL_CLOSE_RE)) {
+        cells.push(decodeHtmlEntities(cleanInlineHtml(cellInner)));
       }
       if (cells.length) rows.push(cells);
     }
@@ -160,13 +301,13 @@ function extractHtmlTables(html: string, stash: string[]): string {
     const token = `\uE000STASH${stash.length}\uE001`;
     stash.push(md);
     return `\n\n${token}\n\n`;
-  });
+  }).html;
 }
 
 function extractPreBlocks(html: string, stash: string[]): string {
-  return html.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_full, inner: string) => {
+  return stripPairedLinear(html, PRE_OPEN_RE, PRE_CLOSE_RE, (inner) => {
     const cleaned = decodeHtmlEntities(
-      inner.replace(/<br\b[^>]*\/?>/gi, "\n").replace(/<[^>]+>/g, ""),
+      stripTagsLinear(inner.replace(/<br\b[^>]*\/?>/gi, "\n")),
     )
       .replace(/\r\n?/g, "\n")
       .trimEnd()
@@ -175,7 +316,7 @@ function extractPreBlocks(html: string, stash: string[]): string {
     const token = `\uE000STASH${stash.length}\uE001`;
     stash.push(`\`\`\`\n${cleaned}\n\`\`\``);
     return `\n\n${token}\n\n`;
-  });
+  }).html;
 }
 
 export function htmlToCleanText(html: string): string {
@@ -184,16 +325,13 @@ export function htmlToCleanText(html: string): string {
   let out = stripIgnoredBlocks(html);
   out = extractPreBlocks(out, stash);
   out = extractHtmlTables(out, stash);
-  out = out.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_full, level: string, inner: string) => {
-    const text = cleanInlineHtml(inner);
-    return text ? `\n\n${"#".repeat(Number(level))} ${text}\n\n` : "\n";
-  });
+  out = replaceHeadingsLinear(out);
   out = out.replace(/<li\b[^>]*>/gi, "\n- ").replace(/<\/li>/gi, "\n");
   out = out.replace(/<hr\b[^>]*\/?>/gi, "\n\n---\n\n");
   out = out.replace(/<br\b[^>]*\/?>/gi, "\n");
   out = out.replace(/<\/?(?:p|div|section|article|main|aside|blockquote|ul|ol|dl|dt|dd|figure|figcaption|tr)\b[^>]*>/gi, "\n");
   out = out.replace(/<\/?(?:td|th)\b[^>]*>/gi, " | ");
-  out = out.replace(/<[^>]+>/g, "");
+  out = stripTagsLinear(out);
   out = decodeHtmlEntities(out)
     .replace(/\r\n?/g, "\n")
     .replace(/[ \t\u00A0]+/g, " ")
