@@ -58,3 +58,10 @@ describe("protocol messages without a check", () => {
     ]) assert.ok(parseServerMessage(message), JSON.stringify(message));
   });
 });
+
+it("会话消息在对象和序列化输入下执行相同的结构限制", () => {
+  const message = { type: "conversation_list", extra: { constructor: "unused" } };
+  assert.equal(parseClientMessage(message), null);
+  assert.equal(parseClientMessage(JSON.stringify(message)), null);
+  assert.deepEqual(parseClientMessage('{"type":"conversation_list"}'), { type: "conversation_list" });
+});

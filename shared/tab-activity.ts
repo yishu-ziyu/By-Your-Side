@@ -670,6 +670,8 @@ export class TabActivityEngine {
       writtenAt: this.clock(),
     };
 
+    const previous = tab.trackedWrites.get(key);
+    if (previous) tab.writeIdToKey.delete(previous.writeId);
     tab.trackedWrites.set(key, entry);
     tab.writeIdToKey.set(input.writeId, key);
 
@@ -691,7 +693,7 @@ export class TabActivityEngine {
       const key = tab.writeIdToKey.get(writeId);
       const found = key ? tab.trackedWrites.get(key) : undefined;
 
-      if (found) return [found];
+      return found?.writeId === writeId ? [found] : [];
     }
 
     const matched: TrackedFieldWrite[] = [];
@@ -936,7 +938,7 @@ export class TabActivityEngine {
       tab.lastSubmitButtonLabel = input.buttonLabel;
       const matched = this.findTrackedWrites(tab, input.writeId, input.fieldSlot);
       // WHY: Enter has an originating editor. A different draft on the same page is not evidence of submission.
-      const targets = matched.length || input.via === "enter" ? matched : this.activeNonEmptyTrackedWrites(tab);
+      const targets = matched.length || input.writeId || input.via === "enter" ? matched : this.activeNonEmptyTrackedWrites(tab);
 
       if (targets.length && input.hadContent !== false) {
         highPriority.push(...this.handleFieldTouch(tab, targets, "submitted", true, { via: input.via, buttonLabel: input.buttonLabel }));

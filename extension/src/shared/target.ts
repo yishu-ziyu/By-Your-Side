@@ -407,6 +407,10 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
     );
   }
 
+  function submitsForm(el: Element): boolean {
+    return (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && ["submit", "image"].includes(el.type);
+  }
+
   function resolveDemonstration(): Element {
     const { site, step } = JSON.parse(selector) as { site: string; step: DemonstratedStep };
     const { action, path, target } = step;
@@ -445,11 +449,11 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
     }
     const defaultWindow = (document.querySelector("base[target]")?.getAttribute("target") || "_self").trim().toLowerCase();
     if (el instanceof HTMLAnchorElement) {
-      const next = new URL(el.href);
+      if (!el.hasAttribute("href")) return el;
+      const next = new URL(el.href, document.baseURI);
       if (el.hasAttribute("download") || next.origin !== site || ((attr(el, "target") || defaultWindow).trim().toLowerCase()) !== "_self") throw new Error("这一步会离开示范网页或下载文件，请手动打开。");
     }
-    const submitter = (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.type === "submit";
-    if (submitter && form) {
+    if (form && submitsForm(el)) {
       const rawFormAction = attr(el, "formaction")?.trim();
       const effectiveMethod = (attr(el, "formmethod") || formMethod).trim().toLowerCase();
       const effectiveAction = rawFormAction || formAction;

@@ -359,3 +359,15 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
     }
   });
 });
+
+it("重写同一字段后，旧写入号的迟到事件不能改变新草稿", () => {
+  const engine = new TabActivityEngine(() => 2000);
+  const url = "https://app.example/";
+  engine.setConversationRun("c1", "r1", 7);
+  engine.observeTabUrl(7, url, { via: "load" });
+  for (const writeId of ["old", "new"]) engine.recordAssistantFieldWrite({ conversationId: "c1", runId: "r1", tabId: 7, url, writeId, fieldSlot: "editor", label: "内容", sensitive: false, digest: digestFieldValue(writeId), isEmpty: false });
+  engine.ingestPageEvent(7, { kind: "input", writeId: "old", fieldSlot: "editor", wallTime: 2000, isEmpty: true });
+  assert.equal(engine.checkFieldWriteCas("c1", 7, url, "editor").allowed, true);
+  engine.ingestPageEvent(7, { kind: "input", writeId: "new", fieldSlot: "editor", wallTime: 2001, isEmpty: true });
+  assert.equal(engine.checkFieldWriteCas("c1", 7, url, "editor").allowed, false);
+});

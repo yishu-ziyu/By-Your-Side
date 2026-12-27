@@ -986,9 +986,7 @@ function hasSafeObjectGraph(value: unknown, seen = new Set<object>(), budget = {
 
 function decodeMessageInput(raw: unknown): Record<string, unknown> | null {
   if (typeof raw === "string") {
-    const parsed: unknown = JSON.parse(raw);
-
-    return isPlainObject(parsed) ? parsed : null;
+    raw = JSON.parse(raw);
   }
 
   if (!isPlainObject(raw) || !hasSafeObjectGraph(raw)) return null;

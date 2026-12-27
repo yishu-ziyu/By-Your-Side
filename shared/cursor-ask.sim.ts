@@ -53,3 +53,5 @@ for (const url of publicDocs) {
   const verdict = evaluateCursorPrivacy({ url, hasPasswordInput: false, visibleTextSample: "公开技术文档内容" });
   assert.equal(verdict.blocked, false, `must not false-positive block doc site: ${url}`);
 }
+
+assert.equal(evaluateCursorPrivacy({ url: "https://docs.example:bad/guide", hasPasswordInput: false, visibleTextSample: "" }).blocked, true);

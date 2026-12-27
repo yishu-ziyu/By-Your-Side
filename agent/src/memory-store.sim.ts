@@ -4,7 +4,7 @@ import { InProcessLock, type DocumentPersistence } from "./document-persistence.
 import { ExtensionHost, type HookMessage } from "./extension-host.js";
 import { RUN_CONTEXT_HEADER } from "./context-fit.js";
 import { extractHostMemoryRefs, hostMemorySources } from "./memory-injection.js";
-import { MemoryRuntime, usePausedMemory } from "./memory-runtime.js";
+import { MemoryRuntime, usePendingMemoryJudgments, usePausedMemory } from "./memory-runtime.js";
 import { MemoryStore } from "./memory-store.js";
 import { TaskHistoryStore } from "./task-history.js";
 import { MEMORY_FORMAT_VERSION, type MemoryEntry } from "../../shared/memory.js";
@@ -367,4 +367,27 @@ test("冷启动并发使用和新增任务时保留使用次数", async () => {
   const tasks = await history.list();
   assert.equal(tasks.find(t => t.id === "old")?.useCount, 1);
   assert.ok(tasks.some(t => t.id === "new"));
+});
+
+test("历史查询也按当前站点过滤过去的记忆，但不隐藏允许查看的旧记录", async () => {
+  const past = (id: string) => ({ ...makeMemory(id, '记录-' + id), kind: 'past' });
+  const doc = instrumentedDoc(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 1, entries: [
+    past("global"), { ...past("other"), scope: { kind: "site", hostname: "else.example" } },
+    { ...past("hidden"), notOnHosts: ["site.example"] }, { ...past("here"), scope: { kind: "site", hostname: "site.example" } },
+  ] }));
+  const runtime = new MemoryRuntime(new MemoryStore(doc.doc), "cur", () => {}, undefined, { history: new TaskHistoryStore(instrumentedDoc().doc) });
+  runtime.beginUserTurn("之前做过什么", { tabId: 1, title: "", url: "https://site.example/page" });
+  const out = JSON.stringify((await runtime.tools()[0]!.execute("id", { action: "history" } as never, undefined, undefined, undefined as never)).content);
+  assert.match(out, /记录-global/);
+  assert.match(out, /记录-here/);
+  assert.doesNotMatch(out, /记录-other|记录-hidden/);
+});
+
+test("暂停个人记忆后，后台恢复不领取待判断任务、不调用模型", async () => {
+  const pending = instrumentedDoc(JSON.stringify({ items: [{ conversationId: "old", key: "pending", text: "我的偏好", attempts: 0, nextAt: 1, at: 1 }], done: [], userWriteAt: {} }));
+  const store = usePausedMemory(usePendingMemoryJudgments(new MemoryStore(instrumentedDoc().doc), pending.doc), () => true);
+  let calls = 0;
+  new MemoryRuntime(store, "old", () => {}, async () => { calls++; throw new Error("paused"); });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual([pending.writes, calls], [0, 0]);
 });

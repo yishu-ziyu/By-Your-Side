@@ -681,9 +681,10 @@ export class MemoryRuntime {
   }
 
   private async drainPending(): Promise<void> {
-    if (!this.complete) return;
+    if (!this.complete || this.paused()) return;
 
     while (this.pending.draining) await this.pending.draining;
+    if (this.paused()) return;
     const run = this.drainOnce().catch(() => undefined);
     this.pending.draining = run;
 
@@ -709,7 +710,7 @@ export class MemoryRuntime {
   private async drainOnce(): Promise<void> {
     const mine = (item: PendingJudgment) => item.conversationId === this.conversationId;
 
-    if (!(await this.pending.peek()).items.some(mine)) return;
+    if (!(await this.pending.peek()).items.some(mine) || this.paused()) return;
     const now = Date.now();
 
     const due = await this.pending.update(doc => {
@@ -725,7 +726,9 @@ export class MemoryRuntime {
     });
 
     for (const item of due) {
+      if (this.paused()) return;
       const decided = await this.judgePending(item);
+      if (this.paused()) return;
 
       await this.pending.update(doc => {
         if (!decided && item.attempts < PENDING_MAX_ATTEMPTS) return;
@@ -747,7 +750,9 @@ export class MemoryRuntime {
 
     try {
       const entries = (await this.store.list()).filter(entry => entry.status === "active");
+      if (this.paused()) return false;
       const interpreted = await decideMemory(this.providerTagged(), item.text, entries, item.hostname, signal, [], item.correction ? "auto-correction" : "auto");
+      if (this.paused()) return false;
       const turn = this.active?.key === item.key ? this.active : undefined;
       const decision = await this.separateCorrection(interpreted, item.text, signal, turn, item.hostname);
       const placement = placeMemory(decision, entries);
@@ -764,7 +769,7 @@ export class MemoryRuntime {
         return true;
       }
 
-      const changed = await this.store.applyDecision(decision, item.text, item.conversationId, () => !signal.aborted && !this.pending.cancelled.has(item.key));
+      const changed = await this.store.applyDecision(decision, item.text, item.conversationId, () => !this.paused() && !signal.aborted && !this.pending.cancelled.has(item.key));
       this.recordDecision("retry", item.key, decision, placement, changed);
       await this.emitWrite(decision, changed);
 
@@ -1337,7 +1342,11 @@ export class MemoryRuntime {
           const tasks = ids?.length ? all.filter(task => ids.includes(task.id)) : all.filter(task => !query || isNamedTask(task, query)).slice(0, 8);
           const others = ids?.length ? [] : all.filter(task => !tasks.some(shown => shown.id === task.id));
 
-          const past = ids?.length ? [] : (await this.store.list()).filter(entry => entry.kind === "past" && entry.status === "active" && (!query || isRelevantMemory(entry.text, query)))
+          const hostname = memoryHostOfUrl(turn.query.url);
+          const past = ids?.length ? [] : (await this.store.list()).filter(entry =>
+            entry.kind === "past" && entry.status === "active" && usableOnHost(entry, hostname)
+            && (entry.scope.kind === "all" || entry.scope.hostname === hostname)
+            && (!query || isRelevantMemory(entry.text, query)))
             .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8);
 
           const lines = [
