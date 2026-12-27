@@ -160,7 +160,11 @@ export async function ensureAttached(tabId: number): Promise<void> {
     return existing;
   }
 
-  const promise = (async () => {
+  let promise: Promise<void>;
+  const checkAttached = () => {
+    if (inFlight.get(tabId) !== promise) throw new Error("调试连接已断开，请重新读取页面。");
+  };
+  promise = (async () => {
     try {
       await chrome.debugger.attach({ tabId }, PROTOCOL_VERSION);
     } catch (e) {
@@ -183,8 +187,11 @@ export async function ensureAttached(tabId: number): Promise<void> {
     }
 
     // WHY: 窗口被别的窗口挡住时标签页仍算活动，但翻页后渲染暂停，点击会被静默丢掉；不能只给非活动标签唤醒。
+    checkAttached();
     await withTimeout(chrome.debugger.sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" }), 1500, "lifecycle").catch(() => undefined);
+    checkAttached();
     await withTimeout(chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }), 1500, "focus emulation").catch(() => undefined);
+    checkAttached();
     attached.add(tabId);
     scheduleIdleDetach();
     void enableNetworkCapture(tabId);
@@ -196,7 +203,7 @@ export async function ensureAttached(tabId: number): Promise<void> {
   try {
     await promise;
   } finally {
-    inFlight.delete(tabId);
+    if (inFlight.get(tabId) === promise) inFlight.delete(tabId);
   }
 }
 
@@ -275,6 +282,7 @@ if (typeof chrome !== "undefined" && chrome.debugger) {
   chrome.debugger.onDetach?.addListener((source) => {
     if (source.tabId == null) return;
     clearChildSessions(source.tabId);
+    inFlight.delete(source.tabId);
     attached.delete(source.tabId);
     noteNetworkCaptureDetached(source.tabId);
     notePageEventsDetached(source.tabId);

@@ -7,7 +7,7 @@ export function axTextEvidence(nodes: readonly AxNodeLite[]): PageTextEvidence {
   let size=0, truncated=false;
 
   const walk=(node:AxNodeLite) => {
-    if (seen.has(node.nodeId)) return;
+    if (truncated || seen.has(node.nodeId)) return;
     seen.add(node.nodeId);
     const role=node.role?.value;
 
@@ -25,12 +25,17 @@ export function axTextEvidence(nodes: readonly AxNodeLite[]): PageTextEvidence {
       return;
     }
 
-    for (const id of node.childIds??[]) { const child=byId.get(id);
-
- if(child)walk(child); }
+    for (const id of node.childIds ?? []) {
+      if (truncated) break;
+      const child = byId.get(id);
+      if (child) walk(child);
+    }
   };
 
-  for (const root of nodes.filter(node=>!node.parentId||!byId.has(node.parentId)))walk(root);
+  for (const node of nodes) {
+    if (truncated) break;
+    if (!node.parentId || !byId.has(node.parentId)) walk(node);
+  }
 
   return {fragments,truncated};
 }

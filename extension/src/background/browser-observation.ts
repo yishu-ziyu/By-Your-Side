@@ -239,25 +239,28 @@ export async function observeVoiceGrid(tabId: number, member: string, cell: Voic
   // WHY: looking again replaces the earlier look even when nothing is found or the two overlap, so a late click cannot use the old one.
   const look = {};
   latestLook.set(key, look);
-  seenByTab.delete(key);
-  const { value: nodes, documentId } = await withObservedDocumentIdentity(tabId, member, () => readDecisionTree(tabId));
-  const { url } = await chrome.tabs.get(tabId);
-  const link = await locateVoiceGridLink(tabId, cell);
-  const controls = decisionControls(nodes);
-  const control = link && voiceGridControl(controls, link);
+  try {
+    seenByTab.delete(key);
+    const { value: nodes, documentId } = await withObservedDocumentIdentity(tabId, member, () => readDecisionTree(tabId));
+    const { url } = await chrome.tabs.get(tabId);
+    const link = await locateVoiceGridLink(tabId, cell);
+    const controls = decisionControls(nodes);
+    const control = link && voiceGridControl(controls, link);
 
-  if (latestLook.get(key) !== look) return undefined;
-  latestLook.delete(key);
-  const refs = new Set(controls.map(c => Number(c.ref.slice(1))));
-  addAxRefs(tabId, [...refs]);
-  recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && refs.has(n.backendDOMNodeId)));
+    if (latestLook.get(key) !== look) return undefined;
+    const refs = new Set(controls.map(c => Number(c.ref.slice(1))));
+    addAxRefs(tabId, [...refs]);
+    recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && refs.has(n.backendDOMNodeId)));
 
-  if (!documentId || !url || !control) return undefined;
-  const observation: BrowserObservation = { id: crypto.randomUUID(), tabId, url, controls: [control], voiceGrid: { row: cell.row, column: cell.column, target: control.ref } };
-  if (seenByTab.size >= MAX_SEEN && !seenByTab.has(key)) seenByTab.delete(seenByTab.keys().next().value!);
-  seenByTab.set(key, { observation, documentId, observedAt: Date.now(), controls, dialogs: decisionDialogs(nodes), link });
+    if (!documentId || !url || !control) return undefined;
+    const observation: BrowserObservation = { id: crypto.randomUUID(), tabId, url, controls: [control], voiceGrid: { row: cell.row, column: cell.column, target: control.ref } };
+    if (seenByTab.size >= MAX_SEEN && !seenByTab.has(key)) seenByTab.delete(seenByTab.keys().next().value!);
+    seenByTab.set(key, { observation, documentId, observedAt: Date.now(), controls, dialogs: decisionDialogs(nodes), link });
 
-  return observation;
+    return observation;
+  } finally {
+    if (latestLook.get(key) === look) latestLook.delete(key);
+  }
 }
 
 function takeSeen(member: string, operation: string, params: Record<string, unknown>): Seen {

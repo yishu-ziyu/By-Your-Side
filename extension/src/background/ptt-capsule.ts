@@ -88,7 +88,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
     void speaking?.then(reply => {
       if (reply.ok || reply.reason === 'hushed') if (reply.startedAt) mark(t, ack ? 'ack_audio' : 'result_audio', reply.startedAt);
 
-      if (t.utterance !== id) return;
+      if (trackedTask() !== t || t.utterance !== id) return;
       t.speaking = false;
       const next = reply.ok ? t.queue.shift() : undefined;
 
@@ -169,6 +169,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
 
   const hideOtherTab = (nextTabId: number) => {
     const tracked = trackedTask();
+    if (tracked) silence(tracked);
     if (tracked && tracked.tabId !== nextTabId) {
       clearTimeout(tracked.settle);
       show(tracked.tabId, null);
@@ -216,7 +217,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
       onChange();
     },
     closed(tabId: number) {
-      if (capture.phase === "tracking" && capture.task.tabId === tabId) { clearTimeout(capture.task.settle); capture = { phase: "idle" }; voice.hush(); }
+      if (capture.phase === "tracking" && capture.task.tabId === tabId) { clearTimeout(capture.task.settle); silence(capture.task); capture = { phase: "idle" }; voice.hush(); }
 
       if (capture.phase === "recording" && capture.tabId === tabId) capture = { phase: "idle" };
       onChange();

@@ -439,6 +439,7 @@ export function cancelArm(ledger: PageEventLedger, token: unknown, reason = "can
   const arm = requireArm(ledger, token);
 
   if (arm.status === "consumed") return arm;
+  if (arm.downloadId) ledger.downloads.delete(arm.downloadId);
   arm.status = "cancelled";
   arm.disposedReason = reason;
 
@@ -456,6 +457,7 @@ export function disposeTabArms(
     if (arm.tabId !== tabId) continue;
 
     if (arm.status === "armed" || arm.status === "matched") {
+      if (arm.downloadId) ledger.downloads.delete(arm.downloadId);
       arm.status = "disposed";
       arm.disposedReason = reason;
       n += 1;

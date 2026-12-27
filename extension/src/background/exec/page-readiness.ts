@@ -83,7 +83,7 @@ export async function retryTransientErrorPage(tabId:number,url:string,ready:Page
   const budget=Math.max(RETRY_DELAY_MS,timeoutMs-ready.waitMs-RETRY_DELAY_MS);
 
   if(state==='reloading'){
-    const reloaded=await waitForInteractive(tabId,budget,{requestedUrl:url});
+    const reloaded=await waitForInteractive(tabId,budget,{cancelled,requestedUrl:url});
 
     reloaded.retryMs=reloaded.waitMs+RETRY_DELAY_MS;
     reloaded.waitMs+=ready.waitMs+RETRY_DELAY_MS;
@@ -94,7 +94,7 @@ export async function retryTransientErrorPage(tabId:number,url:string,ready:Page
   }
 
   if(cancelled?.())return userTookOver;
-  const again=await waitForInteractive(tabId,budget,{requestedUrl:url,dispatch:()=>chrome.tabs.update(tabId,{url})});
+  const again=await waitForInteractive(tabId,budget,{cancelled,requestedUrl:url,dispatch:()=>chrome.tabs.update(tabId,{url})});
 
   again.retryMs=again.waitMs+RETRY_DELAY_MS;
   again.waitMs+=ready.waitMs+RETRY_DELAY_MS;

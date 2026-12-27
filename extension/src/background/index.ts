@@ -1978,6 +1978,7 @@ type PendingControl =
       requestId: string;
       generation: number;
       pageTabId?: number;
+      undo?: () => void;
       fallbackStatus: AgentRunState;
       timeout: PendingControlTimeout;
     }
@@ -2024,7 +2025,7 @@ function beginTakeoverWait(): TakeoverWait {
 function cancelTakeover(pending: Extract<PendingControl, {action:"takeover"}>) {
  leaveAuthorizedUserPhaseEverywhere(`takeover:${conversationId}`);
  if (pending.pageTabId != null) {
-  for (const member of team.view()?.members ?? []) { gate.releaseSession(member.sessionId); setSessionClaimBlocked(member.sessionId, false); }
+  pending.undo?.();
  } else gate.cancelTakeover(pending.generation);
  emitHandoffPhase("agent");
 }
@@ -3141,6 +3142,7 @@ async function stopThenRequestTakeover(wait: TakeoverWait, members: ActiveMember
     requestId,
     generation: result.generation,
     pageTabId: targetTabId,
+    undo: wait.undo,
     fallbackStatus,
     timeout: new PendingControlTimeout(CONTROL_TIMEOUT_MS, () =>
       failPendingControl(requestId, "助手没有确认接管。页面还在助手手里。"),
