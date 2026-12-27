@@ -298,7 +298,7 @@ export class BrowserAgentSession {
     const needsEyes = ask.images.length > 0 && ask.picks.some((pick, index) => !!pick.media?.length || (!pick.text.trim() && !ask.slots.some(slot => slot.pick === index + 1 && slot.kind !== "text")));
     const first = fast && !(needsEyes && !sees(fast) && main && sees(main)) ? fast : main;
 
-    if (!first || !this.modelRuntime) throw new Error("请先连接模型后再试。");
+    if (!first || !this.modelRuntime) throw new Error("模型暂时还没就绪。");
     const order: PointModel[] = [first];
 
     if (main && !same(main, first)) order.push(main);

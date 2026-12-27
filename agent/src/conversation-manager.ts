@@ -2578,7 +2578,7 @@ return receipt;
     }
 
     if (message.type === 'page_point_request' || message.type === 'page_point_cancel') {
-      const entry = message.type === 'page_point_request' ? await this.entryOrDefault(message.conversationId) : undefined;
+      const entry = message.type === 'page_point_request' ? await this.entryOrDefault(message.conversationId).catch(() => undefined) : undefined;
       await this.pagePoint.handle(message, entry && ((ask, signal, onText, onRestart, onJoin) => entry.runtime.session.answerPagePoint(ask, signal, onText, onRestart, onJoin)));
 
       return true;

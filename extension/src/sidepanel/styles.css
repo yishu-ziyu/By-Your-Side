@@ -1122,14 +1122,13 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #starter-glow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #starter.starter-enter #starter-glow { animation: starterGlowIn var(--m-starter-glow) var(--e-enter) both; }
 #starter.starter-enter #starter-orb { animation: starterOrbIn var(--d-emph) var(--e-spring) both; }
-#starter.starter-enter > :is(#starter-title, #starter-sub, #starter-connect) { animation: starterRise var(--d-emph) var(--e-enter) both; }
+#starter.starter-enter > :is(#starter-title, #starter-sub) { animation: starterRise var(--d-emph) var(--e-enter) both; }
 #starter.starter-enter > #starter-title { animation-delay: var(--m-starter-step); }
 #starter.starter-enter > #starter-sub { animation-delay: calc(var(--m-starter-step) * 2); }
-#starter.starter-enter > #starter-connect { animation-delay: calc(var(--m-starter-step) * 3); }
 @keyframes starterGlowIn { from { opacity: 0; } }
 @keyframes starterOrbIn { from { opacity: 0; transform: scale(.95); } }
 @keyframes starterRise { from { opacity: 0; transform: translateY(6px); } }
-@media (prefers-reduced-motion: reduce) { #starter.starter-enter :is(#starter-glow, #starter-orb, #starter-title, #starter-sub, #starter-connect) { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #starter.starter-enter :is(#starter-glow, #starter-orb, #starter-title, #starter-sub) { animation: none; } }
 #starter-brand { display: none; margin: 0 0 var(--s-4); font-family: "Caveat", cursive; font-size: var(--fs-display); font-weight: 600; line-height: 1.2; color: var(--text-primary); white-space: pre; }
 #starter.starter-intro #starter-brand { display: block; }
 #starter.starter-intro #starter-brand { margin: 0 0 var(--s-5); }
@@ -1139,17 +1138,40 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #starter.starter-intro.starter-enter #starter-orb { animation-delay: var(--m-starter-orb-after-name); }
 #starter.starter-intro.starter-enter > #starter-title { animation-delay: var(--m-starter-text-after-name); }
 #starter.starter-intro.starter-enter > #starter-sub { animation-delay: calc(var(--m-starter-text-after-name) + var(--m-starter-step)); }
-#starter.starter-intro.starter-enter > #starter-connect { animation-delay: calc(var(--m-starter-text-after-name) + var(--m-starter-step) * 2); }
 @keyframes starterLetter { from { opacity: 0; transform: translateY(.45em); } }
 @media (prefers-reduced-motion: reduce) { #starter-brand span { animation: none !important; } }
 #app.starter-ready.conversation-empty:has(#status-pill.running, #send-btn.stopping) #starter { display: none; }
 #starter-title { margin: 0 0 3px; font-size: var(--fs-read); font-weight: 600; color: var(--text-primary); }
 #starter-sub { margin: 0 0 8px; max-width: 280px; font-size: var(--fs-meta); line-height: 1.45; text-wrap: balance; }
 #starter-title:empty, #starter-sub:empty { display: none; }
-#starter-connect { display: none; border: 0; border-radius: var(--r); background: var(--text-primary); color: var(--content-bg); font-size: var(--fs-meta); padding: 6px 12px; cursor: pointer; }
-#starter-connect:focus-visible { outline: 2px solid var(--apple-blue); outline-offset: 1px; }
-#app.no-model #starter-connect { display: inline-flex; }
-#app.no-model #composer :is(#pick-btn, #translate-btn, #dictate-btn, .voice-start) { display: none; }
+#starter-connect {
+  display: none;
+  border: 0;
+  border-radius: var(--r);
+  background: var(--text-primary);
+  color: var(--content-bg);
+  font-family: inherit;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  padding: 0 var(--s-3);
+  height: 32px;
+  align-items: center;
+  gap: var(--s-1);
+  cursor: pointer;
+  flex: none;
+}
+#starter-connect svg { width: 14px; height: 14px; }
+#starter-connect:hover { opacity: .86; }
+#starter-connect:focus-visible { outline: 2px solid var(--apple-blue); outline-offset: 2px; }
+#app.no-model #starter-brand,
+#app.no-model.conversation-empty :is(#conversation-rename:disabled, #conversation-delete:disabled) { display: none; }
+#app.no-model #starter-orb { width: 80px; height: 80px; margin-bottom: var(--s-5); }
+#app.no-model #starter-title { font-size: calc(var(--fs-read) * 1.45); margin-bottom: var(--s-2); }
+#app.no-model #starter-sub { font-size: var(--fs-read); margin-bottom: var(--s-5); }
+#app.no-model.starter-ready.conversation-empty #composer { background: var(--content-bg); }
+#app.no-model.starter-ready.conversation-empty:not(:has(#status-pill.running, #send-btn.stopping)) #starter-connect { display: inline-flex; }
+#app.no-model.starter-ready.conversation-empty:not(:has(#status-pill.running, #send-btn.stopping)) #send-btn { display: none; }
+#app.no-model #composer :is(#think-chip, #translate-btn, #dictate-btn, .voice-start) { display: none; }
 #app:not(.voice-chat-on) #composer .voice-start { display: none; }
 
 .composer-dock-wrap {
