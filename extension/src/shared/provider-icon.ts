@@ -54,7 +54,6 @@ export function providerIcon(id: string, name: string): HTMLElement {
   return file ? maskedIcon(file) : letterIcon(name);
 }
 
-// WHY: 模型名认得出品牌就用品牌图标；自定义地址认不出用通用链条图标；否则退回服务商图标 / 字母徽标。
 export function providerModelIcon(id: string, modelId: string, name: string): HTMLElement {
   const brand = modelId ? modelBrand(modelId) : "";
   if (brand) return maskedIcon(brand);

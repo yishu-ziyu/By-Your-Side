@@ -86,10 +86,9 @@ let opendesignCatalog: CustomCatalog | null = null;
 let antigravityCatalog: unknown;
 let customCatalogAsked = "";
 let opendesignCatalogAsked = false;
-let customRefreshMessage = "";
-let customRefreshPending: Promise<void> | undefined;
-let opendesignRefreshMessage = "";
-let opendesignRefreshPending: Promise<void> | undefined;
+type CatalogRefresh = { message: string; pending?: Promise<void> };
+const customRefresh: CatalogRefresh = { message: "" };
+const opendesignRefresh: CatalogRefresh = { message: "" };
 let connectionChecks = new Map<string, ConnectionCheck>();
 let liveModels: unknown;
 type LiveListState = { phase: "asking" | "read" | "failed"; at: number };
@@ -543,8 +542,8 @@ function refreshButtonVisible(choice: ProviderChoice): boolean {
 
 function refreshStatusMessage(choice: ProviderChoice): string {
   if (choice.id === "openai-codex") return codexRefreshMessage;
-  if (choice.id === CUSTOM_PROVIDER_ID) return customRefreshMessage;
-  if (choice.id === OPENDESIGN_PROVIDER_ID) return opendesignRefreshMessage;
+  if (choice.id === CUSTOM_PROVIDER_ID) return customRefresh.message;
+  if (choice.id === OPENDESIGN_PROVIDER_ID) return opendesignRefresh.message;
   const phase = liveLists.get(choice.id)?.phase;
   if (phase === "failed") return isRecord(liveModels) && Array.isArray(liveModels[choice.id]) && (liveModels[choice.id] as unknown[]).length ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
   return phase === "asking" ? "正在更新" : phase === "read" ? "已更新" : "";
@@ -552,8 +551,8 @@ function refreshStatusMessage(choice: ProviderChoice): string {
 
 function refreshButtonBusy(choice: ProviderChoice): boolean {
   if (choice.id === "openai-codex") return Boolean(codexRefreshPending);
-  if (choice.id === CUSTOM_PROVIDER_ID) return Boolean(customRefreshPending);
-  if (choice.id === OPENDESIGN_PROVIDER_ID) return Boolean(opendesignRefreshPending);
+  if (choice.id === CUSTOM_PROVIDER_ID) return Boolean(customRefresh.pending);
+  if (choice.id === OPENDESIGN_PROVIDER_ID) return Boolean(opendesignRefresh.pending);
   return liveLists.get(choice.id)?.phase === "asking";
 }
 
@@ -669,72 +668,53 @@ function customModelIds(baseUrl: string | undefined): string[] {
   return customCatalogModels(baseUrl).map((m) => m.id);
 }
 
-async function refreshCustomCatalog(baseUrl: string, force = false, overrideKey?: string): Promise<void> {
-  if (customRefreshPending) return force ? customRefreshPending.then(() => refreshCustomCatalog(baseUrl, true, overrideKey)) : customRefreshPending;
-  customCatalogAsked = baseUrl;
-  const credential = credentials[CUSTOM_PROVIDER_ID];
-  const savedKey = reusableCustomApiKey({ provider: CUSTOM_PROVIDER_ID, modelId: "_", baseUrl }, credential, savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl);
-  const apiKey = overrideKey ?? savedKey;
-  if (force) {
-    customRefreshMessage = "正在更新";
-    syncModelChoices();
-  }
-  customRefreshPending = (async () => {
-    try {
-      const catalog = await fetchCustomCatalog(baseUrl, apiKey, AbortSignal.timeout(PROBE_TIMEOUT_MS));
-      if (!catalog.models.length) {
-        if (force) customRefreshMessage = customCatalog?.models.length ? "更新失败，显示上次结果" : "未返回模型";
-        return;
-      }
-      customCatalog = catalog;
-      runtime.applyCustomCatalog(catalog);
-      if (savedConnections.get(CUSTOM_PROVIDER_ID)?.baseUrl === baseUrl) {
-        await chrome.storage.local.set({ [CUSTOM_CATALOG_KEY]: catalog });
-      }
-      if (force) customRefreshMessage = "已更新";
-    } catch (error) {
-      if (force) customRefreshMessage = customCatalog?.models.length ? "更新失败，显示上次结果" : "更新失败";
-      console.debug("[sideagent]", `custom model list failed: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      customRefreshPending = undefined;
-      syncModelChoices();
-    }
-  })();
-  return customRefreshPending;
+function refreshCustomCatalog(baseUrl: string, force = false, overrideKey?: string): Promise<void> {
+  return refreshCatalog("custom", baseUrl, force, overrideKey);
 }
 
-async function refreshOpenDesignCatalog(force = false, overrideKey?: string): Promise<void> {
-  if (opendesignRefreshPending) return force ? opendesignRefreshPending.then(() => refreshOpenDesignCatalog(true, overrideKey)) : opendesignRefreshPending;
-  const credential = credentials[OPENDESIGN_PROVIDER_ID];
-  const apiKey = overrideKey ?? (credential?.type === "api_key" ? credential.key ?? "" : "");
-  if (!apiKey) return;
-  opendesignCatalogAsked = true;
-  if (force) {
-    opendesignRefreshMessage = "正在更新";
-    syncModelChoices();
-  }
-  opendesignRefreshPending = (async () => {
-    try {
-      const catalog = await fetchCustomCatalog(OPENDESIGN_BASE_URL, apiKey, AbortSignal.timeout(PROBE_TIMEOUT_MS));
-      if (!catalog.models.length) {
-        if (force) opendesignRefreshMessage = opendesignCatalog?.models.length ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
-        return;
-      }
+function refreshOpenDesignCatalog(force = false, overrideKey?: string): Promise<void> {
+  return refreshCatalog("opendesign", OPENDESIGN_BASE_URL, force, overrideKey);
+}
+
+async function refreshCatalog(kind: "custom" | "opendesign", baseUrl: string, force: boolean, overrideKey?: string): Promise<void> {
+  const custom = kind === "custom";
+  const state = custom ? customRefresh : opendesignRefresh;
+  if (state.pending) return force ? state.pending.then(() => refreshCatalog(kind, baseUrl, true, overrideKey)) : state.pending;
+  const provider = custom ? CUSTOM_PROVIDER_ID : OPENDESIGN_PROVIDER_ID;
+  const credential = credentials[provider];
+  const apiKey = overrideKey ?? (custom
+    ? reusableCustomApiKey({ provider, modelId: "_", baseUrl }, credential, savedConnections.get(provider)?.baseUrl)
+    : credential?.type === "api_key" ? credential.key ?? "" : "");
+  if (custom) customCatalogAsked = baseUrl;
+  else if (!apiKey) return;
+  else opendesignCatalogAsked = true;
+  const failed = (empty: boolean) => {
+    if (!force) return;
+    if ((custom ? customCatalog : opendesignCatalog)?.models.length) state.message = "更新失败，显示上次结果";
+    else state.message = custom ? (empty ? "未返回模型" : "更新失败") : "更新失败，显示内置列表";
+  };
+  state.pending = Promise.resolve().then(async () => {
+    const catalog = await fetchCustomCatalog(baseUrl, apiKey, AbortSignal.timeout(PROBE_TIMEOUT_MS));
+    if (!catalog.models.length) return failed(true);
+    if (custom) {
+      customCatalog = catalog;
+      runtime.applyCustomCatalog(catalog);
+      if (savedConnections.get(provider)?.baseUrl === baseUrl) await chrome.storage.local.set({ [CUSTOM_CATALOG_KEY]: catalog });
+    } else {
       opendesignCatalog = catalog;
       runtime.applyOpenDesignCatalog(catalog);
-      if (credentials[OPENDESIGN_PROVIDER_ID]?.type === "api_key") {
-        await chrome.storage.local.set({ [OPENDESIGN_CATALOG_KEY]: catalog });
-      }
-      if (force) opendesignRefreshMessage = "已更新";
-    } catch (error) {
-      if (force) opendesignRefreshMessage = opendesignCatalog?.models.length ? "更新失败，显示上次结果" : "更新失败，显示内置列表";
-      console.debug("[sideagent]", `opendesign model list failed: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      opendesignRefreshPending = undefined;
-      syncModelChoices();
+      if (credentials[provider]?.type === "api_key") await chrome.storage.local.set({ [OPENDESIGN_CATALOG_KEY]: catalog });
     }
-  })();
-  return opendesignRefreshPending;
+    if (force) state.message = "已更新";
+  }).catch((error: unknown) => {
+    failed(false);
+    console.debug("[sideagent]", `${kind} model list failed: ${error instanceof Error ? error.message : String(error)}`);
+  }).finally(() => {
+    state.pending = undefined;
+    syncModelChoices();
+  });
+  if (force) { state.message = "正在更新"; syncModelChoices(); }
+  return state.pending;
 }
 
 function connectionModels(): string[] {
@@ -1137,6 +1117,16 @@ async function disconnectProvider(): Promise<boolean> {
     await runtime.credentials.delete(id);
     return notes.join("");
   });
+  connectionDrafts.delete(id);
+  if (selected?.id === id) {
+    connectionEdit = "clean";
+    changingKey = false;
+    openedConnection = null;
+    openedCredential = undefined;
+    openedBaseUrl = "";
+    keyInput.value = "";
+  }
+  renderConnectionDraftNotice();
   await reload();
   setStatus(modelStatus, `连接已移除。${result}`, "ok");
   return true;
@@ -1633,7 +1623,9 @@ search.addEventListener("keydown", (event) => {
 });
 
 addEventListener("keydown", (event) => {
-  if (event.key !== "/" || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+  if (event.key !== "/" || event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (!search.getClientRects().length || document.querySelector("dialog[open]")) return;
+  if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches("input,textarea,select"))) return;
   event.preventDefault();
   search.focus();
 });
