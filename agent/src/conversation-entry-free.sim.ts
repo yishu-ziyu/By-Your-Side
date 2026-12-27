@@ -15,6 +15,11 @@ test("停在还没建的空白上时，记忆、过往任务、模型设置的�
     dispose() {},
   }) as never, (msg) => emitted.push(msg), store);
   await manager.ensureDefault();
+  manager.learnedOperations = { list: async () => [] } as unknown as NonNullable<typeof manager.learnedOperations>;
+  await manager.handleMessage({ type: "skill_operations_list", requestId: "s", conversationId: "blank-1" });
+  assert.ok(emitted.some(m => m.type === "skill_operations_result" && m.conversationId === "blank-1"
+    && m.requestId === "s" && m.ok && m.operations?.length === 0), "空白页可查询保存的技能，列表仍归原窗口");
+  assert.equal(manager.list().length, 1, "查看技能不留空白会话");
 
   await manager.handleMessage({ type: "task_history_list", requestId: "h", conversationId: "blank-1" });
   await manager.handleMessage({ type: "memory_list", requestId: "m", conversationId: "blank-1" });
