@@ -417,11 +417,12 @@ function parseCard(source: string, closed: boolean): Card | undefined {
     } else if (tag === "button") {
       if (!text || card.buttons.length >= MAX_BUTTONS) continue;
       const isPrimary: boolean = a.primary !== undefined && !primary;
-      primary ||= isPrimary;
 
       if (a.action === "tab" && /^\d+$/.test(str(a.target) ?? "")) card.buttons.push({ label: text, tab: str(a.target), primary: isPrimary });
       else if (a.action === "say") card.buttons.push({ label: text, primary: isPrimary });
       else if (a.action === "submit" && !card.buttons.some((b) => b.submit)) card.buttons.push({ label: text, submit: true, primary: isPrimary });
+      else continue;
+      primary ||= isPrimary;
     } else if (tag === "source") {
       if (text) card.source = text;
     } else if (tag === "diagram-at" && diagram) {
@@ -512,8 +513,12 @@ function bareDiagram(text: string, start: number): Omit<CardSpan, "tag"> {
   const close = text.indexOf("</diagram>", start);
 
   if (close < 0) return { start, end: text.length, closed: false, bare: { bodyEnd: text.length } };
-  let end = close + "</diagram>".length;
+  const { end, writing } = diagramCitationEnd(text, close + "</diagram>".length);
+  return { start, end: writing ? text.length : end, closed: true, bare: { bodyEnd: end } };
+}
 
+export function diagramCitationEnd(text: string, start: number): { end: number; writing: boolean } {
+  let end = start;
   for (;;) {
     const cite = /^\s*<cite\b[^>]*?(?:\/>|>[\s\S]*?<\/cite>)/.exec(text.slice(end));
 
@@ -521,7 +526,7 @@ function bareDiagram(text: string, start: number): Omit<CardSpan, "tag"> {
     const rest = text.slice(end);
     const writing = /^\s*<(?:c(?:i(?:t(?:e)?)?)?)?$|^\s*<cite\b/.test(rest) && /\S/.test(rest);
 
-    return { start, end: writing ? text.length : end, closed: true, bare: { bodyEnd: end } };
+    return { end, writing };
   }
 }
 

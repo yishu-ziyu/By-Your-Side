@@ -1,3 +1,4 @@
+import { parsePresetText } from "./preset-text.js";
 import { isLiveTaskState, type LiveTaskState } from "./task-state.js";
 import { isTaskGoalPlan, type TaskGoalPlan } from './task-goals.js';
 import type {TaskReceipt} from './task-actions.js';
@@ -221,20 +222,8 @@ export const DEFAULT_VOICE_PERSONA: VoicePersona = { id: "default" };
 
 export const VOICE_PERSONA_STORAGE_KEY = "voice_persona";
 
-const isPersonaRecord = (value: unknown): value is { id?: unknown; text?: unknown } => !!value && typeof value === "object";
-
-const isCustomPersona = (value: { id?: unknown; text?: unknown }): value is { id: "custom"; text: string } => value.id === "custom" && typeof value.text === "string";
-
-export function parseVoicePersona(value: {} | null | undefined): VoicePersona {
-  if (!isPersonaRecord(value)) return DEFAULT_VOICE_PERSONA;
-  const preset = VOICE_PERSONAS.find(p => p.id === value.id);
-
-  if (preset) return { id: preset.id };
-
-  if (!isCustomPersona(value)) return DEFAULT_VOICE_PERSONA;
-  const text = value.text.trim();
-
-  return text && text.length <= CUSTOM_PERSONA_MAX_CHARS ? { id: "custom", text } : DEFAULT_VOICE_PERSONA;
+export function parseVoicePersona(value: unknown): VoicePersona {
+  return parsePresetText(value, VOICE_PERSONAS, CUSTOM_PERSONA_MAX_CHARS) ?? DEFAULT_VOICE_PERSONA;
 }
 
 export function voicePersonaText(persona: VoicePersona): string {

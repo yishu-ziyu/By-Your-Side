@@ -30,3 +30,9 @@ test("the shown working leaves out rounding, which is bookkeeping and not arithm
   assert.equal(showFormula("rate * 2", vars), "10 × 2");
   assert.equal(showFormula("a + 1", new Map([["a", 90 * 1.1]])), "99 + 1");
 });
+
+test("无效按钮不占用后续合法按钮的主操作位置", () => {
+  const part = splitAnswer('<card title="卡片"><button action="invalid" primary>忽略</button><button action="say" primary>继续</button></card>').find(p => "card" in p);
+  assert.ok(part && "card" in part && part.card);
+  assert.deepEqual(part.card.buttons.map(b => [b.label, b.primary]), [["继续", true]]);
+});

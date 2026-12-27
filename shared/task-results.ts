@@ -1,6 +1,5 @@
 import { taskId } from "./task-actions.js";
 import { isWriteTool } from './effect-policy.js';
-import {fetchWrites} from './effect-policy.js';
 
 export const TASK_RESULT_STATES = ["unregistered", "pending", "satisfied", "blocked", "unknown"] as const;
 
@@ -46,17 +45,12 @@ export function resultHasWriteEffect(item:Pick<TaskResultItem,'tool'|'evidence'>
 const NO_REPEAT_HARM_WRITES: ReadonlySet<string> = new Set([
   'tab_ownership', 'worker_tabs', 'navigate', 'open_tab', 'switch_tab', 'close_tab',
   'scroll', 'hover', 'mark', 'clear_marks', 'page_skim', 'page_transform', 'ask_user_to_point',
-  'arm_event', 'wait_event', 'disarm_event', 'accept_dialog', 'dismiss_dialog',
+  'arm_event', 'wait_event', 'disarm_event', 'dismiss_dialog',
 ]);
 
-function commitsHarm(name:string, params?:Record<string, unknown>):boolean {
-  if (name === 'fetch') return fetchWrites(params);
-
-  return name === 'accept_dialog' || isWriteTool(name) && !NO_REPEAT_HARM_WRITES.has(name);
-}
-
 export function resultLocksWhenUnknown(item:{tool:string;evidence?:{effectful?:boolean}|null}):boolean {
-  return commitsHarm(item.tool)||item.tool==='fetch'&&item.evidence?.effectful===true;
+  if (item.tool === 'fetch') return item.evidence?.effectful === true;
+  return isWriteTool(item.tool) && !NO_REPEAT_HARM_WRITES.has(item.tool);
 }
 
 const FILL_RESULT_TOOLS = new Set(["fill", "type_text", "page_operation", "select_option"]);

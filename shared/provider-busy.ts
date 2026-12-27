@@ -15,8 +15,13 @@ export async function retryWhenBusy<T extends Completion>(run: () => Promise<T>,
   for (const delayMs of [1_500, 3_000]) {
     if (result.stopReason !== "error" || !isProviderBusyError(result.errorMessage) || signal?.aborted) return result;
     await new Promise<void>((done) => {
-      const timer = setTimeout(done, delayMs);
-      signal?.addEventListener("abort", () => { clearTimeout(timer); done(); }, { once: true });
+      const finish = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        done();
+      };
+      const timer = setTimeout(finish, delayMs);
+      signal?.addEventListener("abort", finish, { once: true });
     });
 
     if (signal?.aborted) return result;

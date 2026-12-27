@@ -1,3 +1,5 @@
+import { diagramCitationEnd } from "./answer-cards.js";
+
 export type StreamBlockKind = "markdown" | "code" | "table" | "card";
 
 export interface StreamBlock {
@@ -50,21 +52,10 @@ function customBlockEnd(source: string, at: number, tag: string): number {
   const closeAt = source.indexOf(closeTag, at);
 
   if (closeAt < 0) return -1;
-  let end = closeAt + closeTag.length;
-
-  if (tag === "diagram") {
-    for (;;) {
-      const cite = /^\s*<cite\b[^>]*?(?:\/>|>[\s\S]*?<\/cite>)/.exec(source.slice(end));
-
-      if (cite) { end += cite[0].length; continue; }
-      const rest = source.slice(end);
-
-      if (/^\s*<(?:c(?:i(?:t(?:e)?)?)?)?$|^\s*<cite\b/.test(rest) && /\S/.test(rest)) return -1;
-      break;
-    }
-  }
-
-  return end;
+  const end = closeAt + closeTag.length;
+  if (tag !== "diagram") return end;
+  const span = diagramCitationEnd(source, end);
+  return span.writing ? -1 : span.end;
 }
 
 export class IncrementalBlockFreezer {

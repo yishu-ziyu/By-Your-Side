@@ -267,11 +267,11 @@ async function loadNotionChunks(ctx: SiteFetchContext, pageId: string): Promise<
         verticalColumns: false,
       }),
     });
-    if (!res?.ok) break;
+    if (!res?.ok) { partial = true; break; }
     if (res.truncated) partial = true;
     let parsed: unknown;
-    try { parsed = JSON.parse(res.text); } catch { break; }
-    if (!isRecord(parsed)) break;
+    try { parsed = JSON.parse(res.text); } catch { partial = true; break; }
+    if (!isRecord(parsed) || !isRecord(parsed.recordMap) || !isRecord(parsed.recordMap.block)) { partial = true; break; }
     totalEstimatedChars += mergeNotionRecordMap(parsed.recordMap, blockMap);
     const nextStack = isRecord(parsed.cursor) && Array.isArray(parsed.cursor.stack) ? parsed.cursor.stack : [];
     if (!nextStack.length) break;
