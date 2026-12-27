@@ -27,6 +27,14 @@ export const PTT_TARGET = "inproc-ptt";
 
 export const POINT_DICTATION_TARGET = "inproc-point-dictation";
 
+export const POINT_SETUP_PORT = "point-dictation-setup:";
+export const POINT_DICTATION_END = "point_dictation_end";
+export type PointSetup =
+  | { provider: "chrome" }
+  | { provider: "stepfun-realtime"; nonce: string }
+  | { provider: import("./dictation-config.js").CloudDictationProvider; key: string }
+  | { error: string };
+
 export const POINT_DICTATION_LEVEL = "point_dictation_level";
 
 export interface PointDictationCommand { target: typeof POINT_DICTATION_TARGET; id: string; phase: "start" | "stop" | "cancel" }

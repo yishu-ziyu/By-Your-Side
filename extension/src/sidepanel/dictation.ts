@@ -2,27 +2,13 @@ import { localPreview, type LocalPreview } from "./dictation-local.js";
 import { dictationVisual } from "./dictation-visual.js";
 import { openRealtimeDictation, type RealtimeDictation } from "../shared/dictation-realtime.js";
 import { DICTATION_PROVIDERS, readDictationSettings, type DictationProvider } from "../shared/dictation-config.js";
-import { recordDictation, transcribeDictation, type DictationRecording } from "../shared/dictation-service.js";
+import { speechRecognitionConstructor, type SpeechRecognitionLike, recordDictation, transcribeDictation, type DictationRecording } from "../shared/dictation-service.js";
 import { microphonePermissionState } from "./voice-permission.js";
 import { bindMotionIcon, setMotionActive } from "./motion-icon.js";
 import { plainError } from "../../../shared/user-facing.js";
 import { mountDictationSetup } from "./dictation-setup.js";
 
 type Engine = DictationProvider;
-
-interface SpeechResultList { length: number; [index: number]: { isFinal: boolean; 0: { transcript: string } } }
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: { results: SpeechResultList }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
 const UNREACHABLE = new Set(["network", "service-not-allowed", "language-not-supported"]);
 
@@ -281,8 +267,7 @@ export function mountDictation(opts: {
   };
 
   const startChrome = (mine: number): void => {
-    const ctor = ((window as unknown as { SpeechRecognition?: SpeechRecognitionCtor }).SpeechRecognition
-      ?? (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor }).webkitSpeechRecognition);
+    const ctor = speechRecognitionConstructor();
     if (!ctor) { recognitionFailed(); return; }
     void openWaveMic(mine);
     const r = new ctor();

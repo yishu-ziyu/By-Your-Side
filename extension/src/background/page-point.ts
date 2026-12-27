@@ -5,7 +5,9 @@ import { tabFileKind } from "../../../shared/tab-icon.js";
 import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from "../../../shared/protocol.js";
 import type { ReadingTranscript } from "../../../shared/reading.js";
 import { resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
-import { POINT_DICTATION_LEVEL, POINT_DICTATION_TARGET, type PointDictationCommand, type PointDictationLevelMessage, type PointDictationReply } from "../shared/ptt.js";
+import { INPROC_DOCUMENT } from "../inproc/shared.js";
+import { providePointSetup } from "./point-voice.js";
+import { POINT_DICTATION_END, POINT_SETUP_PORT, POINT_DICTATION_LEVEL, POINT_DICTATION_TARGET, type PointDictationCommand, type PointDictationLevelMessage, type PointDictationReply } from "../shared/ptt.js";
 
 const IMAGE_SIDE_MAX = 1400;
 const CAPTURE_RETRY_MS = 600;
@@ -91,10 +93,23 @@ export function installPagePoint(deps: Dependencies) {
     if (owner) post(owner, { type: "dictated", id: raw.id, phase: "level", level: raw.level });
   });
 
+  chrome.runtime.onMessage?.addListener((raw, sender) => {
+    if (raw?.type !== POINT_DICTATION_END || typeof raw.id !== "string" || typeof raw.message !== "string") return;
+    if (sender.id !== chrome.runtime.id || sender.tab || sender.url !== chrome.runtime.getURL(INPROC_DOCUMENT)) return;
+    const owner = dictating.get(raw.id);
+    if (!owner) return;
+    dictating.delete(raw.id);
+    post(owner, { type: "dictated", id: raw.id, phase: "error", error: raw.message });
+  });
+
   chrome.tabs.onRemoved.addListener(tabId => notifyGone(tabId, true));
   chrome.tabs.onActivated.addListener(info => notifyGone(info.tabId, false));
 
   chrome.runtime.onConnect.addListener(port => {
+    if (port.name.startsWith(POINT_SETUP_PORT)) {
+      providePointSetup(port, () => dictating.has(port.name.slice(POINT_SETUP_PORT.length)));
+      return;
+    }
     const tab = port.sender?.tab;
 
     if (port.name !== PAGE_POINT_PORT || port.sender?.id !== chrome.runtime.id || tab?.id === undefined || port.sender.frameId !== 0) return;
@@ -106,13 +121,19 @@ export function installPagePoint(deps: Dependencies) {
 
     const handleDictate = async (message: Extract<PointToBackground, { type: "dictate" }>) => {
       const command: PointDictationCommand = { target: POINT_DICTATION_TARGET, id: message.id, phase: message.phase };
-      if (message.phase === "start") dictating.set(message.id, port);
+      if (message.phase === "start") {
+        for (const [id, owner] of dictating) {
+          dictating.delete(id);
+          post(owner, { type: "dictated", id, phase: "error", error: "已在其他位置开始听写。" });
+        }
+        dictating.set(message.id, port);
+      } else if (dictating.get(message.id) !== port) return;
       else if (message.phase === "cancel") dictating.delete(message.id);
       else if (message.phase === "stop") post(port, { type: "dictated", id: message.id, phase: "transcribing" });
 
       const reply = await (chrome.runtime.sendMessage(command) as Promise<PointDictationReply | undefined>).catch(() => undefined);
 
-      if (disconnected || message.phase === "cancel") { dictating.delete(message.id); return; }
+      if (disconnected || message.phase === "cancel" || dictating.get(message.id) !== port) return;
 
       if (!reply) {
         dictating.delete(message.id);
@@ -123,7 +144,8 @@ export function installPagePoint(deps: Dependencies) {
       if (!reply.ok) {
         dictating.delete(message.id);
         if (reply.reason === "permission") void chrome.tabs.create({ url: chrome.runtime.getURL("voice-permission.html") });
-        if (reply.reason !== "cancelled") post(port, { type: "dictated", id: message.id, phase: "error", error: reply.message });
+        if (reply.reason === "cancelled") post(port, { type: "dictated", id: message.id, phase: "done", text: "" });
+        else post(port, { type: "dictated", id: message.id, phase: "error", error: reply.message });
         return;
       }
 
