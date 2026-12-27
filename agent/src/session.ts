@@ -2723,7 +2723,7 @@ return;}
     ].join("\n");
 
     const earlier = restoredAttachments.filter(a => a.type === "quote").filter(quote => !attachments?.some(sent => sent.id === quote.id));
-    const quoted = earlierQuoteNotes(earlier) + quotesOf(attachments);
+    const quoted = earlierQuoteNotes(earlier) + quotesOf(attachments) + pickedParts(restoredAttachments, this.modelSeesImages());
     const prompt = `${withPageContext(continuation, context)}${quoted}${mentioned}\n\n${freshPageObservationText(context, clipped)}`;
     this.requestStartedAt = Date.now();
     this.goalLedger.beginRequest(context);
@@ -3830,7 +3830,7 @@ function quotesOf(attachments: Attachment[] | undefined): string {
 }
 
 function pickedParts(attachments: Attachment[] | undefined, seesImages: boolean): string {
-  return pickNotes((attachments ?? []).flatMap(a => a.type === "image" && a.pick ? [{ pick: a.pick, image: a.name }] : []), seesImages);
+  return pickNotes((attachments ?? []).flatMap(a => "pick" in a && a.pick ? [{ pick: a.pick, image: a.type === "image" ? a.name : undefined }] : []), seesImages);
 }
 
 function withCircleNotes(text: string, attachments?: Attachment[]): string {

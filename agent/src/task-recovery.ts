@@ -61,6 +61,7 @@ export function pageRecoveryKey(tabId:number,url:string):NonNullable<TaskRecover
 }
 
 export function attachmentRecoveryKey(attachment:Attachment):string {
+  if (attachment.type === 'pick') return createHash('sha256').update('pick\0').update(JSON.stringify(attachment.pick)).digest('hex');
   if(attachment.type==='file')return createHash('sha256').update('file\0').update(attachment.sha256).digest('hex');
   if(attachment.type==='quote')return createHash('sha256').update('quote\0').update(attachment.before).update('\0').update(attachment.text).update('\0').update(attachment.note??'').digest('hex');
 

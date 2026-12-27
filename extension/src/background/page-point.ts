@@ -2,7 +2,7 @@ import { answerMarkdown } from "../../../shared/answer-cards.js";
 import type { PagePick, PickRect } from "../../../shared/page-pick.js";
 import { isPointAsk, PAGE_POINT_PORT, pickedUrl, type PagePointEvent, type PointFromBackground, type PointImage, type PointTab, type PointToBackground } from "../../../shared/page-point.js";
 import { tabFileKind } from "../../../shared/tab-icon.js";
-import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from "../../../shared/protocol.js";
+import type { Attachment, ClientMessage, PageContext, ServerMessage } from "../../../shared/protocol.js";
 import type { ReadingTranscript } from "../../../shared/reading.js";
 import { resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
 import { INPROC_DOCUMENT } from "../inproc/shared.js";
@@ -18,10 +18,10 @@ const ANSWER_MAX = 6000;
 interface Dependencies {
   send(message: ClientMessage): boolean;
   sessionForPoint(windowId: number, cancelled: () => boolean): Promise<PageSession>;
-  act(conversationId: string, text: string, context: PageContext, attachments: ImageAttachment[]): Promise<boolean>;
+  act(conversationId: string, text: string, context: PageContext, attachments: Attachment[]): Promise<boolean>;
   heldByUser(conversationId: string): Promise<boolean>;
   openConversation(windowId: number): Promise<string | null>;
-  note(conversationId: string, exchange: { text: string; answer: string; attachments: ImageAttachment[]; transcript?: ReadingTranscript }): Promise<void>;
+  note(conversationId: string, exchange: { text: string; answer: string; attachments: Attachment[]; transcript?: ReadingTranscript }): Promise<void>;
   stopTask(conversationId: string): void;
 }
 
@@ -70,10 +70,12 @@ async function capture(windowId: number, rect: PickRect, viewport: { width: numb
   } finally { bitmap.close(); }
 }
 
-const attachmentsOf = (picks: readonly PagePick[], images: readonly PointImage[], tabId: number): ImageAttachment[] => picks.flatMap((pick, index) => {
+const attachmentsOf = (picks: readonly PagePick[], images: readonly PointImage[], tabId: number): Attachment[] => picks.map((pick, index): Attachment => {
   const image = images.find(item => item.number === index + 1);
 
-  return image ? [{ id: `pick_${pick.id}`.slice(0, 120), type: "image" as const, name: `${index + 1}. ${pick.title}`, mimeType: image.mimeType, dataBase64: image.dataBase64, pick: { ...pick, tabId } }] : [];
+  const part = { id: `pick_${pick.id}`, name: `${index + 1}. ${pick.title}`, pick: { ...pick, tabId } };
+  return image?.dataBase64 ? { ...part, type: "image", mimeType: image.mimeType, dataBase64: image.dataBase64 }
+    : { ...part, type: "pick" };
 });
 
 export function installPagePoint(deps: Dependencies) {

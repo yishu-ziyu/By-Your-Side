@@ -159,3 +159,12 @@ test("纯正文后流式追加图表，跨块的卡片标签不能让节点引�
     assert.deepEqual(stream.cited(text).map(source => source.id).sort(), records.map(source => source.id));
   }
 });
+
+test("重复长原句不能默认定位第一段，补足上下文后只匹配第二段", () => {
+  const id = "s12345678";
+  const text = "甲段：相同结论需要独立复核。\n乙段：相同结论需要独立复核。";
+  const sources = new Map([[id, { id, from: POST_URL, text }]]);
+  assert.equal(capturedCite({source: id, anchor: "相同结论需要独立复核"}, sources), undefined);
+  assert.equal(capturedCite({source: id, anchor: "乙段：相同结论需要独立复核"}, sources)?.start, text.indexOf("乙段"));
+  assert.equal(capturedCite({source: id, anchor: "        "}, sources), undefined);
+});
