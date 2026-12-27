@@ -212,7 +212,102 @@ const siteUrl = (url) => url.replace("{ladder}", process.env.BYS_LADDER_BASE ?? 
 
 const centerOf = (selector) => `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`;
 
-const CONVERSATIONS = `[...document.querySelectorAll("#conversation-menu [data-conversation-id]")].map((b) => ({ id: b.dataset.conversationId, title: b.title, state: b.lastElementChild?.textContent ?? "" }))`;
+// WHY: 会话菜单收起时不构建行节点，探测前按需短暂展开并在同一同步帧内合上，避免遮挡消息区或打断输入焦点。
+const readConversationsExpr = (onlyIfOther = false) => `(() => {
+  const switcher = document.querySelector("#conversation-switcher");
+  const menu = document.querySelector("#conversation-menu");
+  if (!menu) return [];
+  if (${Boolean(onlyIfOther)} && menu.hidden && !switcher?.hasAttribute("data-other")) return [];
+  const wasHidden = menu.hidden;
+  const active = document.activeElement;
+  const currentId = sessionStorage.getItem("sideagent-panel-conversation");
+  if (wasHidden) switcher?.click();
+  try {
+    return [...document.querySelectorAll("#conversation-menu:not([hidden]) [data-conversation-id]")].map((b) => {
+      const side = b.querySelector(".conversation-menu-side") ?? b.lastElementChild;
+      const title = b.querySelector(".conversation-menu-title")?.textContent?.trim()
+        || b.title
+        || b.closest(".conversation-menu-item")?.title?.split("\\n")[0]
+        || "";
+      const id = b.dataset.conversationId ?? "";
+      const selected = b.getAttribute("aria-checked") === "true"
+        || b.getAttribute("aria-current") === "true"
+        || (Boolean(currentId) && id === currentId);
+      return {
+        id,
+        title,
+        state: side?.textContent?.trim() ?? "",
+        status: side?.dataset?.status ?? "",
+        selected,
+      };
+    }).filter((c) => c.id);
+  } finally {
+    if (wasHidden && !menu.hidden) {
+      switcher?.click();
+      if (active && active !== document.activeElement && typeof active.focus === "function" && active.isConnected !== false) {
+        active.focus({ preventScroll: true });
+      }
+    }
+  }
+})()`;
+
+const switchConversationExpr = (id) => `(() => {
+  const target = ${JSON.stringify(id)};
+  const menu = document.querySelector("#conversation-menu");
+  const switcher = document.querySelector("#conversation-switcher");
+  if (sessionStorage.getItem("sideagent-panel-conversation") === target) {
+    if (menu && !menu.hidden) switcher?.click();
+    return "already";
+  }
+  if (menu?.hidden) switcher?.click();
+  const row = [...document.querySelectorAll("#conversation-menu:not([hidden]) [data-conversation-id]")]
+    .find((b) => b.dataset.conversationId === target);
+  if (!row) {
+    if (menu && !menu.hidden) switcher?.click();
+    return "missing";
+  }
+  row.click();
+  if (menu && !menu.hidden) switcher?.click();
+  return "switched";
+})()`;
+
+const conversationAnswerExpr = (id) => `(() => {
+  if (sessionStorage.getItem("sideagent-panel-conversation") !== ${JSON.stringify(id)}) {
+    return { active: false, ready: false, streaming: false, text: "" };
+  }
+  const assistants = [...document.querySelectorAll("#messages .msg.assistant")];
+  const answer = assistants.filter((el) => el.dataset?.deliveryKind !== "ack" && !el.classList?.contains("opening-line")).at(-1) ?? assistants.at(-1);
+  const text = (answer?.innerText ?? answer?.textContent ?? "").trim();
+  const streaming = !!document.querySelector("#messages .msg.assistant.streaming, #messages .msg.assistant[data-revealing]");
+  return { active: true, ready: text.length > 0 && !streaming, streaming, text };
+})()`;
+
+export async function hasOtherRunningConversations(evalIn, ps) {
+  const list = await evalIn(ps, readConversationsExpr(true)).catch(() => []);
+  return list.some((c) => !c.selected && (c.status === "running" || c.state === "进行中" || c.state === "运行中"));
+}
+
+export async function collectParallelAnswers(evalIn, ps, { waitMs = 3000, pollMs = 100 } = {}) {
+  const answers = [];
+  const list = await evalIn(ps, readConversationsExpr(false)).catch(() => []);
+
+  for (const c of list) {
+    const mode = await evalIn(ps, switchConversationExpr(c.id)).catch(() => "missing");
+    if (mode === "missing") continue;
+
+    const deadline = Date.now() + waitMs;
+    let last = "";
+    while (true) {
+      const probe = await evalIn(ps, conversationAnswerExpr(c.id)).catch(() => ({ active: false, ready: false, streaming: false, text: "" }));
+      last = probe.text ?? "";
+      if (probe.ready || (mode === "already" && !probe.streaming) || Date.now() >= deadline) break;
+      await sleep(pollMs);
+    }
+    answers.push(`【${c.title}】（${c.state}）\n${last}`);
+  }
+
+  return answers;
+}
 
 export async function runJob({ task, model, outDir, capMs = 240000, log = () => {}, dryRun = false, dist }) {
   mkdirSync(outDir, { recursive: true });
@@ -624,8 +719,9 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
 
       if (sig !== lastSig) { lastSig = sig; lastChange = now; }
 
-      const othersRunning = task.parallel && (await evalIn(ps, CONVERSATIONS).catch(() => [])).some((c) => c.state === "运行中");
-      const idle = !snap.abortVisible && !snap.running && !snap.streaming && !progress.checking && !othersRunning;
+      const localIdle = !snap.abortVisible && !snap.running && !snap.streaming && !progress.checking;
+      const othersRunning = localIdle && Boolean(task.parallel) && await hasOtherRunningConversations(evalIn, ps);
+      const idle = localIdle && !othersRunning;
       rec.settle_probe = { at_s: t(now), ...progress, rawChecking: snap.checking, running: snap.running, streaming: snap.streaming, abortVisible: snap.abortVisible };
       const answered = afterUser.some((m) => /assistant/.test(m.cls) && m.text);
 
@@ -669,16 +765,8 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
     }
 
     if (task.parallel) {
-      const answers = [];
-
-      for (const c of await evalIn(ps, CONVERSATIONS).catch(() => [])) {
-        await evalIn(ps, `document.querySelector('#conversation-menu [data-conversation-id="${c.id}"]').click()`);
-        await sleep(1500);
-        const last = await evalIn(ps, "[...document.querySelectorAll('#messages .msg.assistant')].at(-1)?.innerText ?? ''");
-        answers.push(`【${c.title}】（${c.state}）\n${last}`);
-      }
-
-      rec.final_answer_verbatim = answers.join("\n\n");
+      const answers = await collectParallelAnswers(evalIn, ps);
+      if (answers.length) rec.final_answer_verbatim = answers.join("\n\n");
       rec.parallel.conversations = answers.length;
     }
 

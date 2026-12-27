@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gradedTurn } from "../eval/harness/job.mjs";
+import { collectParallelAnswers, gradedTurn, hasOtherRunningConversations } from "../eval/harness/job.mjs";
 import { loadTraceEvents, runDeterministicChecks } from "../eval/harness/verifiers.mjs";
 
 test("多轮评测不借用上一轮答案，空响应和收到提示分开记", () => {
@@ -40,4 +40,142 @@ test("记录里有空值、损坏行或非事件时，仍能统计前后的有�
   const path = join(dir, "turn.trace.jsonl");
   writeFileSync(path, ['{"type":"run_start"}', "null", "{", "[]", "false", "", '{"type":"turn_end"}'].join("\n"));
   assert.deepEqual(loadTraceEvents(path).map((row: { type: string }) => row.type), ["run_start", "turn_end"]);
+});
+
+test("并行任务评测在会话菜单默认收起且点选后自动关闭时，仍能判稳并收齐两段回答", async () => {
+  type SimConv = {
+    id: string;
+    title: string;
+    status: "" | "running" | "waiting" | "error";
+    stateLabel: string;
+    messages: Array<{ text: string; deliveryKind?: string; streaming?: boolean }>;
+  };
+  const convs: SimConv[] = [
+    { id: "conv-2", title: "比价页", status: "", stateLabel: "刚才", messages: [{ text: "收到", deliveryKind: "ack" }, { text: "比价结果：B 更便宜" }] },
+    { id: "conv-1", title: "订票页", status: "running", stateLabel: "进行中", messages: [{ text: "订票结果：直飞 09:30" }] },
+  ];
+
+  let selectedId = "conv-2";
+  let openCount = 0;
+  const storage = new Map<string, string>([["sideagent-panel-conversation", selectedId]]);
+  const sessionStorage = {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => { storage.set(k, v); },
+  };
+
+  const inputFocus = { isConnected: true, focusCalls: 0, focus() { this.focusCalls += 1; activeElement = inputFocus; } };
+  const filterFocus = { isConnected: true, focus() {} };
+  let activeElement: { isConnected: boolean; focus: (opts?: unknown) => void } = inputFocus;
+
+  type SimRow = {
+    dataset: { conversationId: string };
+    title: string;
+    lastElementChild: { textContent: string; dataset: { status?: string } };
+    getAttribute: (name: string) => string | null;
+    querySelector: (sel: string) => { textContent: string; dataset?: { status?: string } } | null;
+    closest: (sel: string) => { title: string } | null;
+    click: () => void;
+  };
+  let renderedRows: SimRow[] = [];
+  let renderedAssistants = [...convs[0]!.messages];
+
+  const menu = { hidden: true };
+  const syncSwitcherOther = () => convs.filter((c) => c.id !== selectedId && (c.status === "running" || c.status === "waiting")).length;
+  const buildRows = () => {
+    renderedRows = convs.map((c) => {
+      const side = { textContent: c.stateLabel, dataset: c.status ? { status: c.status } : {} };
+      const titleSpan = { textContent: c.title };
+      const item = { title: `${c.title}\n状态行` };
+      return {
+        dataset: { conversationId: c.id },
+        title: "",
+        lastElementChild: side,
+        getAttribute: (name: string) => (name === "aria-checked" ? String(c.id === selectedId) : null),
+        querySelector: (sel: string) => (sel === ".conversation-menu-side" ? side : sel === ".conversation-menu-title" ? titleSpan : null),
+        closest: (sel: string) => (sel === ".conversation-menu-item" ? item : null),
+        click: () => {
+          menu.hidden = true;
+          renderedRows = [];
+          if (c.id !== selectedId) {
+            selectedId = c.id;
+            sessionStorage.setItem("sideagent-panel-conversation", c.id);
+            renderedAssistants = [];
+            setTimeout(() => {
+              if (selectedId === c.id) renderedAssistants = [...c.messages];
+            }, 15);
+          }
+        },
+      };
+    });
+  };
+
+  const switcher = {
+    get dataset() {
+      const other = syncSwitcherOther();
+      return other > 0 ? { other: String(other) } : {};
+    },
+    hasAttribute: (name: string) => name === "data-other" && syncSwitcherOther() > 0,
+    click: () => {
+      if (menu.hidden) {
+        menu.hidden = false;
+        openCount += 1;
+        buildRows();
+        activeElement = filterFocus;
+      } else {
+        menu.hidden = true;
+        renderedRows = [];
+      }
+    },
+  };
+
+  const assistantNodes = () => renderedAssistants.map((m) => ({
+    innerText: m.text,
+    textContent: m.text,
+    dataset: { deliveryKind: m.deliveryKind ?? "" },
+    classList: { contains: (cls: string) => (cls === "streaming" ? Boolean(m.streaming) : false) },
+  }));
+
+  const queryAll = (sel: string): unknown[] => {
+    if (sel === "#conversation-switcher") return [switcher];
+    if (sel === "#conversation-menu") return [menu];
+    if (sel === "#conversation-menu [data-conversation-id]") return renderedRows;
+    if (sel === "#conversation-menu:not([hidden]) [data-conversation-id]") return menu.hidden ? [] : renderedRows;
+    const byId = /^#conversation-menu \[data-conversation-id="([^"]+)"\]$/.exec(sel);
+    if (byId) return renderedRows.filter((r) => r.dataset.conversationId === byId[1]);
+    if (sel === "#messages .msg.assistant") return assistantNodes();
+    if (sel === "#messages .msg.assistant.streaming, #messages .msg.assistant[data-revealing]") {
+      return assistantNodes().filter((n) => n.classList.contains("streaming"));
+    }
+    return [];
+  };
+
+  const doc = {
+    get activeElement() { return activeElement; },
+    querySelector: (sel: string) => queryAll(sel)[0] ?? null,
+    querySelectorAll: (sel: string) => queryAll(sel),
+  };
+
+  const evalIn = async (_sid: string, expr: string) => new Function("document", "sessionStorage", `return (${expr});`)(doc, sessionStorage);
+
+  assert.equal(await hasOtherRunningConversations(evalIn, "panel"), true);
+  assert.equal(menu.hidden, true);
+  assert.equal(activeElement, inputFocus);
+
+  convs[1]!.status = "waiting";
+  convs[1]!.stateLabel = "没做完";
+  assert.equal(await hasOtherRunningConversations(evalIn, "panel"), false);
+  assert.equal(menu.hidden, true);
+
+  convs[1]!.status = "";
+  convs[1]!.stateLabel = "刚才";
+  const opensBeforeIdleCheck = openCount;
+  assert.equal(await hasOtherRunningConversations(evalIn, "panel"), false);
+  assert.equal(openCount, opensBeforeIdleCheck);
+
+  const answers = await collectParallelAnswers(evalIn, "panel", { waitMs: 200, pollMs: 5 });
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(answers, [
+    "【比价页】（刚才）\n比价结果：B 更便宜",
+    "【订票页】（刚才）\n订票结果：直飞 09:30",
+  ]);
 });
