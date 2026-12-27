@@ -1,3 +1,4 @@
+import { discussionSource } from "./discussion-context.js";
 import { openTabsAtStart, referenceNote } from "./tab-context.js";
 import type { WebDemonstration } from "../../shared/demonstrated-skill.js";
 import { isRecord } from "../../shared/record.js";
@@ -1200,7 +1201,10 @@ if(required.includes(key))candidates.set(key,attachment);
       wrapper.voiceConversationId = options?.conversationId ?? null;
       deliveryEmit.current = event => wrapper.emitValidatedDelivery(event);
       wrapper.productContext = productContext;
-      if (productContext) productContext.previousEdits = () => wrapper.goalLedger.previousEdits();
+      if (productContext) {
+        productContext.previousEdits = () => wrapper.goalLedger.previousEdits();
+        productContext.sources = wrapper.quoteSources.records;
+      }
       wrapper.failurePolicy = failurePolicy;
 
       wrapper.noProgressPolicy = noProgressPolicy;
@@ -1939,6 +1943,15 @@ return;}
     ].join("\n");
   }
 
+  private repeatObservation(context: PageContext, role: PageRole, main: unknown): string {
+    const reference = role === "current" && !this.isSourcePreparationOnly
+      ? discussionSource(this.conversationSnapshot()?.conversationContext?.recentTurns, pageReading(main), context.url)
+      : undefined;
+    if (!reference) return unchangedPageObservationText(context);
+    this.goalLedger.recordWholeSource(context.url, reference);
+    return freshPageObservationText(context, this.quoteSources.mark(reference), "text", role);
+  }
+
   private async readUserPageForPrompt(context: PageContext | undefined, phase: "task" | "steer", role: PageRole = "current"): Promise<string | null> {
     const tabId = context?.tabId;
 
@@ -2023,7 +2036,7 @@ return;}
       if (!repeat) this.deliveredObservationDigests.add(digest);
       this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, siteChars: siteInfo.length, chars: body.length, mainText: text.length, tree: ax.length, repeat });
 
-      return repeat ? unchangedPageObservationText(context) : observation;
+      return repeat ? this.repeatObservation(context, role, main) : observation;
     } catch (error) {
       this.runTrace.record("pre_observation_failed", {
         phase,

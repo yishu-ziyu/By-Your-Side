@@ -1,3 +1,4 @@
+import { discussionFor } from "./discussion-context.js";
 import type { QuestionPage, PageReferences } from "./tab-context.js";
 import type { AnswerSourceMap } from "../../shared/answer-source.js";
 import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js";
@@ -232,6 +233,7 @@ export class GoalLedger {
     return {
       copies: run.copies,
       pageReferences: this.pageReferences,
+      discussion: discussionFor(snapshot?.conversationContext?.recentTurns, this.sources),
       ...(this.priorEdits.length ? { priorEdits: [...this.priorEdits] } : {}),
       goal,
       ...(earlier ? { earlierDone: asked.slice(0, earlier) } : {}),

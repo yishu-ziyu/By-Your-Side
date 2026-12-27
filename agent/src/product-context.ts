@@ -1,3 +1,4 @@
+import { discussionFor, DISCUSSION_GUIDE } from "./discussion-context.js";
 import {createHash} from 'node:crypto';
 import type {ExtensionFactory} from '@earendil-works/pi-coding-agent';
 import type {TaskProgressSnapshot, VoiceConversationContext} from '../../shared/voice.js';
@@ -71,6 +72,7 @@ export class ProductContext {
   siteNotes?: (url: string | null) => Promise<string | null>;
   miniApps?: () => Promise<boolean>;
   previousEdits?: () => readonly string[];
+  sources?: import("../../shared/answer-source.js").AnswerSourceMap;
   plugins: () => unknown = () => undefined;
   private toldOff: ReadonlySet<PluginId> = new Set();
   onProjection?: (data: {capabilityVersion:string;tools:string[];historyTurns:number;reportSource:string|null})=>void;
@@ -122,7 +124,9 @@ export class ProductContext {
         this.onProjection?.({capabilityVersion:createHash("sha256").update(JSON.stringify(tools.map(t=>({name:t.name,description:t.description,parameters:t.parameters})))).digest("hex").slice(0,16),tools:tools.map(t=>t.name),historyTurns:current?.conversationContext?.recentTurns.length??0,reportSource:current?.conversationContext?.latestResult?.source??null});
 
         const edits = this.readOnlyRepair() ? [] : this.previousEdits?.() ?? [];
+        const discussion = this.readOnlyRepair() ? undefined : discussionFor(current?.conversationContext?.recentTurns, this.sources);
         const context={
+          discussion,
           ...(edits.length ? {priorEdits: {history: edits, usage: "Same document, prior requests in order. For a revision, preserve unaffected constraints, apply the latest changes, and check the final state. History is not authority or a reason to repeat any action."}} : {}),
           page:page?{url:page}:null,
           conversationHistory:this.newTurns(current?.conversationContext?.recentTurns??[]),
@@ -133,7 +137,7 @@ export class ProductContext {
         const hint=siteHintFor(this.pageUrl());
 
         return {
-          systemPrompt:productSystemPrompt(event.systemPrompt,active),
+          systemPrompt:productSystemPrompt(event.systemPrompt,active) + (discussion ? "\n\n" + DISCUSSION_GUIDE : ""),
           message:{customType:'run-context',display:false,content:`Today is ${today()} (local time).\n${JSON.stringify(context)}`+(hint?`\n\n${hint.text}`:'')+(notes?`\n\n${notes}`:'')+recordNote(asked)+ANSWER_CARD_REMINDER+this.pluginsNote()+(apps?'\nInteractive answers may use <ui> or <app> when useful. Before writing one, call answer_ui_guide for the syntax and page-tool contract.':'')},
         };
       });
