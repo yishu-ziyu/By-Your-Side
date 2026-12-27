@@ -40,6 +40,7 @@ interface NumberIndex {
 }
 
 interface PhraseIndex {
+  visible: Map<Element, boolean>;
   page: string;
   spans: FoldedSpan[];
 }
@@ -88,7 +89,6 @@ function acquireLookupCache(): PageLookupCache {
 
   if (!domObserver) {
     domObserver = new MutationObserver(invalidateLookupCache);
-    // WHY: observing the root element with attributes, childList, and characterData ensures dynamic DOM insertions and visibility flips immediately invalidate cached lookup indices.
     domObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
   } else if (domObserver.takeRecords().length > 0) {
     // WHY: takeRecords drains same-tick synchronous DOM mutations that have not fired the async MutationObserver callback yet.
@@ -378,6 +378,9 @@ export function findUniqueSource(query: string, context: readonly string[] = [],
   if (key === null) return null;
   const cache = acquireLookupCache();
   cache.numbers ??= buildNumberIndex();
+  // WHY: only the structural number index survives between queries. CSS can change text visibility without a DOM mutation.
+  cache.sourceTexts = new WeakMap();
+  cache.tableHeaders = new WeakMap();
 
   if (cache.numbers.tooLarge) return null;
   const textNodes = cache.numbers.byIntKey.get(key);
@@ -518,10 +521,10 @@ function matchesExcludedPhraseEl(el: Element): boolean {
 function buildPhraseIndex(): PhraseIndex {
   const spans: FoldedSpan[] = [];
 
-  if (!document.body) return { page: '', spans };
+  const visible = new Map<Element, boolean>();
+  if (!document.body) return { page: '', spans, visible };
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const excluded = new Map<Element, boolean>();
-  const visible = new Map<Element, boolean>();
   const isExcluded = (el: Element | null): boolean => {
     if (!el) return false;
     const cached = excluded.get(el);
@@ -548,7 +551,8 @@ function buildPhraseIndex(): PhraseIndex {
     let shown = visible.get(parent);
 
     if (shown === undefined) {
-      shown = !isExcluded(parent) && parent.checkVisibility({ checkVisibilityCSS: true });
+      if (isExcluded(parent)) continue;
+      shown = parent.checkVisibility(VISIBILITY_OPTS);
       visible.set(parent, shown);
     }
 
@@ -560,7 +564,15 @@ function buildPhraseIndex(): PhraseIndex {
     if (total > MAX_PHRASE_PAGE_CHARS) break;
   }
 
-  return { page: chunks.join(''), spans };
+  return { page: chunks.join(''), spans, visible };
+}
+
+function visibilityChanged(index: PhraseIndex): boolean {
+  // WHY: :hover and media queries can reveal a second match, so recheck hidden parents too.
+  for (const [element, shown] of index.visible) {
+    if (element.checkVisibility(VISIBILITY_OPTS) !== shown) return true;
+  }
+  return false;
 }
 
 export function findPhraseSource(query: string, before: string, near: string): PageElementSource | null {
@@ -568,7 +580,7 @@ export function findPhraseSource(query: string, before: string, near: string): P
 
   if (!needle) return null;
   const cache = acquireLookupCache();
-  cache.phrase ??= buildPhraseIndex();
+  if (!cache.phrase || visibilityChanged(cache.phrase)) cache.phrase = buildPhraseIndex();
   const { page, spans } = cache.phrase;
 
   if (!spans.length) return null;

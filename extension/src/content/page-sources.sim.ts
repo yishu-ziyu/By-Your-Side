@@ -135,3 +135,23 @@ test("findUniqueSource and findPhraseSource match formatted numbers/phrases and 
   env.flushAsyncMutations();
   assert.equal(ps.findUniqueSource("98,765.4元", ["异步指标"]), null, "hidden element must not resolve after mutation invalidation");
 });
+
+test("纯 CSS 切换可见性后不引用隐藏段落，同时能找到新显示的文字和数字", async () => {
+  const old = h("p", {}, "旧版数据来源示例 12,345.6元");
+  const next = h("p", {}, "新版数据来源示例 23,456.7元");
+  next.computed.display = "none";
+  installPageSourcesEnv(h("body", {}, old, next));
+  Object.assign(globalThis, { location: { href: "https://report.example/visibility" } });
+  const ps = await import("./page-sources.js");
+  const phrase = (text: string) => ps.findPhraseSource(text, "", text);
+  assert.ok(phrase("旧版数据来源示例"));
+  assert.equal(phrase("新版数据来源示例"), null);
+  assert.ok(ps.findUniqueSource("12,345.6元", ["旧版数据"]));
+  assert.equal(ps.findUniqueSource("23,456.7元", ["新版数据"]), null);
+  old.computed.display = "none";
+  next.computed.display = "block";
+  assert.equal(phrase("旧版数据来源示例"), null);
+  assert.ok(phrase("新版数据来源示例"));
+  assert.equal(ps.findUniqueSource("12,345.6元", ["旧版数据"]), null);
+  assert.ok(ps.findUniqueSource("23,456.7元", ["新版数据"]));
+});
