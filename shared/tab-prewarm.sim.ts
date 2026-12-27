@@ -59,3 +59,20 @@ describe("TabSkeletonCache", () => {
     assert.equal(b?.text, "Content");
   });
 });
+
+it("换页使未完成的旧读取失效，旧请求结束不移除新请求", async () => {
+  const pending: Array<(value: { text: string; totalChars: number }) => void> = [];
+  const cache = new TabSkeletonCache(() => new Promise(done => pending.push(done)));
+  const old = cache.warmOne(4, "https://example.com/a");
+  cache.invalidate(4);
+  const next = cache.warmOne(4, "https://example.com/b");
+  assert.equal(pending.length, 2);
+  pending[0]!({ text: "a", totalChars: 1 });
+  assert.equal(await old, null);
+  assert.equal(cache.get(4), null);
+  const same = cache.warmOne(4, "https://example.com/b");
+  assert.equal(pending.length, 2);
+  pending[1]!({ text: "b", totalChars: 1 });
+  assert.equal((await next)?.text, "b");
+  assert.equal((await same)?.text, "b");
+});

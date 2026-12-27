@@ -1290,3 +1290,31 @@ test("htmlToCleanText handles unclosed/truncated blocks linearly and preserves T
   assert.ok(performance.now() - t2 < 150, "unclosed < tail must not backtrack");
   assert.ok(tailOut.startsWith("keep\n"));
 });
+
+test("GitHub 对不同纯表情和标点分别保留，对同一条重复评论去重", async () => {
+  const result = await runSiteFetchers(defaultSiteFetchers, {
+    url: "https://github.com/org/repo/issues/5", title: "T", max: 10_000, fetchSameSession: async () => null,
+    readPageProbe: async <T,>() => ({ embeddedPayloads: [{ payload: { issue: { title: "讨论", comments: [{ body: "🙂" }] } } }], comments: [{ body: "🙂" }, { body: "🙃" }, {body:"!!!"}] } as T),
+  });
+  assert.ok(result);
+  for (const text of ["🙂", "🙃", "!!!"]) assert.equal(result.text.split(text).length, 2);
+});
+
+test("Notion 后续分块失败时保留已读正文，明确只读到一部分", async () => {
+  const id = "01234567-89ab-cdef-0123-456789abcdef";
+  const chunk = {recordMap:{block:{
+    [id]: { value: {id, type:"page", properties:{title:[["试读"]]},content:["part"]} },
+    part: { value: {id:"part",type:"text",properties:{title:[["第一段正文"]]}} },
+  }},cursor:{stack:[{id}]}};
+  for (const second of [null,"{","[]","{}"]) {
+    let calls = 0;
+    const result = await runSiteFetchers(defaultSiteFetchers, {
+      url:"https://acme.notion.site/0123456789abcdef0123456789abcdef",title:"T",max:10000,
+      fetchSameSession: async req => ++calls === 1 ? okResponse(req.url, JSON.stringify(chunk)) : second == null ? null : okResponse(req.url,second),
+      readPageProbe: async () => null,
+    });
+    assert.equal(calls,2);
+    assert.ok(result && result.text.includes("第一段正文"));
+    assert.ok(result.totalChars > result.text.length);
+  }
+});

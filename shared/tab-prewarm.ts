@@ -32,7 +32,7 @@ const MAX_EXCERPT_CHARS = 4_000;
 
 export class TabSkeletonCache {
   private readonly items = new Map<number, TabSkeleton>();
-  private readonly inflight = new Map<number, Promise<TabSkeleton | null>>();
+  private readonly inflight = new Map<number, { url?: string; job: Promise<TabSkeleton | null> }>();
   private readonly ttlMs: number;
   private readonly maxPrewarmTabs: number;
   private readonly now: () => number;
@@ -61,6 +61,7 @@ export class TabSkeletonCache {
   }
 
   invalidate(tabId: number): void {
+    this.inflight.delete(tabId);
     this.items.delete(tabId);
   }
 
@@ -80,11 +81,12 @@ export class TabSkeletonCache {
     if (existing) return existing;
 
     const pending = this.inflight.get(tabId);
-    if (pending) return pending;
+    if (pending && (!expectedUrl || pending.url === expectedUrl)) return pending.job;
 
     const job = this.extract(tabId, MAX_EXCERPT_CHARS)
       .then((res) => {
-        if (!res || !res.text.trim()) return null;
+        if (this.inflight.get(tabId)?.job !== job || !res || !res.text.trim()) return null;
+        if (expectedUrl && res.url && res.url !== expectedUrl) return null;
         const entry: TabSkeleton = {
           tabId,
           url: res.url ?? expectedUrl ?? "",
@@ -98,10 +100,10 @@ export class TabSkeletonCache {
       })
       .catch(() => null)
       .finally(() => {
-        this.inflight.delete(tabId);
+        if (this.inflight.get(tabId)?.job === job) this.inflight.delete(tabId);
       });
 
-    this.inflight.set(tabId, job);
+    this.inflight.set(tabId, { url: expectedUrl, job });
     return job;
   }
 }

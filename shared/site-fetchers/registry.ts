@@ -111,14 +111,12 @@ export async function runSiteFetchers(
       if (controller.signal.aborted) return null;
       const attempt = Promise.resolve()
         .then(() => fetcher.fetch(ctx))
+        .then(result => controller.signal.aborted ? null : finalizeSiteFetch(result, parsedUrl.href, input.title, input.max))
         .catch(() => null);
       const outcome = await Promise.race([attempt, timeoutPromise]);
       if (outcome === TIMED_OUT || controller.signal.aborted) return null;
-      const finalized = finalizeSiteFetch(outcome, parsedUrl.href, input.title, input.max);
-      if (finalized) return finalized;
+      if (outcome) return outcome;
     }
-    return null;
-  } catch {
     return null;
   } finally {
     clearTimer(timerHandle);

@@ -291,11 +291,7 @@ export class ControlGate {
   }
 
   async run<T>(id: string, name: ToolName, fn: () => Promise<T>, sessionId?: string | null, params?: Record<string, unknown>): Promise<T> {
-    if (!WRITE_TOOL_SET.has(name) && !requiresControlGate(name)) {
-      if (!this.canLand(name, sessionId, params)) throw new Error(USER_BLOCKED_ERROR);
-
-      return fn();
-    }
+    if (!WRITE_TOOL_SET.has(name) && !requiresControlGate(name)) return fn();
 
     const key = `${sessionKey(sessionId)}::${id}`;
     const done = this.completed.get(key);
@@ -321,12 +317,6 @@ export class ControlGate {
     });
 
     this.inflight.set(key, { settled: sentinel, sessionId: sessionKey(sessionId), name });
-
-    if (!this.canLand(name, sessionId, params)) {
-      this.inflight.delete(key);
-      release();
-      throw new Error(USER_BLOCKED_ERROR);
-    }
 
     try {
       const value = await fn();

@@ -115,7 +115,15 @@ function extractConversationFromPayload(payload: Record<string, unknown>): GitHu
 const lettersOf = (text: string): string => text.replace(/[^\p{L}\p{N}]+/gu, "");
 
 function mergeComments(embedded: GitHubComment[], shown: GitHubComment[]): GitHubComment[] {
-  const known = (comment: GitHubComment) => embedded.some(other => lettersOf(other.body) === lettersOf(comment.body) || !!other.createdAt && other.createdAt === comment.createdAt && other.author === comment.author);
+  const known = (comment: GitHubComment) => {
+    const letters = lettersOf(comment.body);
+    return embedded.some(other => {
+      if (other.author && comment.author && other.author !== comment.author) return false;
+      if (other.createdAt && comment.createdAt && other.createdAt !== comment.createdAt) return false;
+      if (!letters) return other.body.trim() === comment.body.trim();
+      return lettersOf(other.body) === letters || !!other.createdAt && other.createdAt === comment.createdAt && other.author === comment.author;
+    });
+  };
   const merged = [...embedded, ...shown.filter(comment => !known(comment))];
 
   return merged.every(comment => comment.createdAt) ? merged.sort((a, b) => a.createdAt! < b.createdAt! ? -1 : a.createdAt! > b.createdAt! ? 1 : 0) : merged;

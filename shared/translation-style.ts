@@ -1,3 +1,4 @@
+import { parsePresetText } from "./preset-text.js";
 export const TRANSLATION_STYLES = [
   { id: "natural", label: "自然流畅", summary: "像母语读者写的，意思不变", text: "" },
   {
@@ -18,20 +19,8 @@ export const DEFAULT_TRANSLATION_STYLE: TranslationStyle = { id: "natural" };
 
 export const TRANSLATION_STYLE_KEY = "translation_style";
 
-const isStyleRecord = (value: unknown): value is { id?: unknown; text?: unknown } => !!value && typeof value === "object";
-
-const isCustomStyle = (value: { id?: unknown; text?: unknown }): value is { id: "custom"; text: string } => value.id === "custom" && typeof value.text === "string";
-
-export function parseTranslationStyle(value: {} | null | undefined): TranslationStyle {
-  if (!isStyleRecord(value)) return DEFAULT_TRANSLATION_STYLE;
-  const preset = TRANSLATION_STYLES.find(style => style.id === value.id);
-
-  if (preset) return { id: preset.id };
-
-  if (!isCustomStyle(value)) return DEFAULT_TRANSLATION_STYLE;
-  const text = value.text.trim();
-
-  return text && text.length <= CUSTOM_TRANSLATION_STYLE_MAX_CHARS ? { id: "custom", text } : DEFAULT_TRANSLATION_STYLE;
+export function parseTranslationStyle(value: unknown): TranslationStyle {
+  return parsePresetText(value, TRANSLATION_STYLES, CUSTOM_TRANSLATION_STYLE_MAX_CHARS) ?? DEFAULT_TRANSLATION_STYLE;
 }
 
 export function translationStyleText(style: TranslationStyle): string {
