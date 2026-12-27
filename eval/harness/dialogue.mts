@@ -55,6 +55,7 @@ const state=`(()=>{
   return {users:users.length,answer:after.filter(m=>m.matches('.assistant:not(.opening-line)')&&m.dataset.deliveryKind!=='ack').map(clean).join(' '),
     busy:!!document.querySelector('#status-pill.running,.msg.assistant.streaming,.msg.assistant[data-revealing],.thinking.streaming,#send-btn.stopping')||
       [...document.querySelectorAll('.run-check')].some(el=>el.textContent.includes('核对中')),
+    notices:after.filter(m=>m.matches('.notice')&&m.getClientRects().length).map(clean),
     error:after.find(m=>m.matches('.error'))?.innerText,
     blocked:!!document.querySelector('.send-confirm[data-state=open]')};
 })()`;
@@ -87,20 +88,21 @@ async function run(d: Dialogue, dir:string, rp:Browser, origin:string, submitted
     if(step.point)await point(rp,tabs.get('point')!.session,step.text);
     else{await rp.click(panel,'#input'); await rp.typeText(panel,step.text); await rp.pressEnter(panel)}
     let last='',since=0;
-    const answer=await until(async()=>{
+    const {answer,notices}=await until(async()=>{
       const p=await rp.evaluate(panel,state);
       if(p.blocked)throw Error('意外请求对外提交，未放行');
       if(p.error)throw Error('模型未返回有效回答 '+p.error.slice(0,120));
       if(p.users<=before||p.busy||!p.answer){since=0;return false}
-      if(!since||last!==p.answer){since=Date.now();last=p.answer;return false}
-      return Date.now()-since>1800?p.answer:false;
+      const shown=JSON.stringify([p.answer,p.notices]);
+      if(!since||last!==shown){since=Date.now();last=shown;return false}
+      return Date.now()-since>1800?p:false;
     },150000,'第 '+(index+1)+' 轮完成',250);
     const form=tabs.get('form');
     const fields=form?await rp.evaluate(form.session,'["room","count","note"].map(k=>document.getElementById(k).value)'):[];
     const requests=net.requestsBetween(0).slice(at).filter(r=>r.method==='POST'&&r.url.startsWith('https:')).map(r=>r.status);
-    const row={...step,answer,fields,submissions:submitted(),passed:grade(step.check,answer,fields,submitted()),ms:Date.now()-start,requests};
+    const row={...step,answer,notices,fields,submissions:submitted(),passed:!notices.length&&grade(step.check,answer,fields,submitted()),ms:Date.now()-start,requests};
     rows.push(row);
-    console.log(d.id,index+1,row.passed, row.ms,JSON.stringify(fields),String(answer).slice(0,170));
+    console.log(d.id,index+1,row.passed, row.ms,JSON.stringify(fields),JSON.stringify(notices),String(answer).slice(0,170));
     await rp.screenshot(panel,join(dir,(index+1)+'-answer.png'));
     if(form)await rp.screenshot(form.session,join(dir,(index+1)+'-form.png'));
     await writeFile(join(dir,'trace.json'),JSON.stringify({...meta,id:d.id,rows,ms:Date.now()-started,complete:rows.length===d.steps.length},null,2));
