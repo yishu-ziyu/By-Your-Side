@@ -20,7 +20,7 @@ import {
 import { isRelevantExperience, isRelevantMemory } from "./memory-relevance.js";
 import { extractInterestTopic, normalizeTriggerKey, reconcileSavedOpenQuote } from "./saved-opens.js";
 import { placeMemory, sameMemoryScope, validateMemoryDecision, type MemoryDecision } from "./memory-decision.js";
-import type { DocumentPersistence } from "./document-persistence.js";
+import { queueDocumentMutation, type DocumentPersistence } from "./document-persistence.js";
 
 interface StoreFile {
   format: typeof MEMORY_FORMAT_VERSION;
@@ -45,25 +45,126 @@ export class ReplaceTargetChanged extends Error {}
 
 const docContentVersions = new WeakMap<DocumentPersistence, number>();
 
+const MEMORY_RESTORED_MESSAGE = "memory_backup_restored";
+const USAGE_FLUSH_DELAY_MS = 1_500;
+
+let externalRestoreEpoch = 0;
+const registeredOnMessages = new WeakSet<object>();
+const restoreListeners = new Set<() => void>();
+
+export function getExternalRestoreEpoch(): number {
+  return externalRestoreEpoch;
+}
+
+export function onExternalMemoryRestore(listener: () => void): () => void {
+  restoreListeners.add(listener);
+
+  return () => { restoreListeners.delete(listener); };
+}
+
+function handleExternalRestoreMessage(message: unknown): void {
+  if (!message || typeof message !== "object" || !("type" in message) || message.type !== MEMORY_RESTORED_MESSAGE) return;
+  externalRestoreEpoch += 1;
+  for (const listener of [...restoreListeners]) listener();
+}
+
+export function ensureExternalRestoreListener(): void {
+  const runtime = (globalThis as { chrome?: { runtime?: { onMessage?: { addListener?: (fn: (msg: unknown) => void) => void } } } }).chrome?.runtime;
+  const onMessage = runtime?.onMessage;
+  if (!onMessage || typeof onMessage.addListener !== "function" || registeredOnMessages.has(onMessage)) return;
+  registeredOnMessages.add(onMessage);
+  onMessage.addListener(handleExternalRestoreMessage);
+}
+
+interface CachedMemorySlot {
+  persisted: string;
+  epoch: number;
+  state: StoreState;
+  byId: Map<string, MemoryEntry>;
+  indexById: Map<string, number>;
+  dirtyUsage: boolean;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  cancelRestoreHook: (() => void) | null;
+}
+
+const docStateCache = new WeakMap<DocumentPersistence, CachedMemorySlot>();
+const docInFlightRead = new WeakMap<DocumentPersistence, { epoch: number; promise: Promise<{ state: StoreState; byId: Map<string, MemoryEntry> }> }>();
+
+function buildMemoryIndexes(entries: readonly MemoryEntry[]): { byId: Map<string, MemoryEntry>; indexById: Map<string, number> } {
+  const byId = new Map<string, MemoryEntry>();
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    byId.set(entry.id, entry);
+    indexById.set(entry.id, i);
+  }
+  return { byId, indexById };
+}
+
+function clearMemorySlot(doc: DocumentPersistence): void {
+  docInFlightRead.delete(doc);
+  const slot = docStateCache.get(doc);
+  if (!slot) return;
+  if (slot.flushTimer !== null) {
+    clearTimeout(slot.flushTimer);
+    slot.flushTimer = null;
+  }
+  slot.cancelRestoreHook?.();
+  slot.cancelRestoreHook = null;
+  slot.dirtyUsage = false;
+  docStateCache.delete(doc);
+}
+
+function serializeStoreFile(state: StoreState): string {
+  return JSON.stringify({
+    format: MEMORY_FORMAT_VERSION,
+    rev: state.rev,
+    methodRev: state.methodRev ?? 0,
+    entries: state.entries,
+    forgottenExperiences: state.forgottenExperiences ?? [],
+  } satisfies StoreFile) + "\n";
+}
+
 function bumpContentVersion(doc: DocumentPersistence): void {
   docContentVersions.set(doc, (docContentVersions.get(doc) ?? 0) + 1);
 }
 
 export class MemoryStore {
-  constructor(private readonly doc: DocumentPersistence) {}
+  constructor(private readonly doc: DocumentPersistence) {
+    ensureExternalRestoreListener();
+  }
 
   contentVersion(): number {
-    return docContentVersions.get(this.doc) ?? 0;
+    return (docContentVersions.get(this.doc) ?? 0) + externalRestoreEpoch;
+  }
+
+  invalidateCache(): void {
+    clearMemorySlot(this.doc);
+    bumpContentVersion(this.doc);
   }
 
   async list(): Promise<MemoryEntry[]> {
-    return cloneEntries(await this.read());
+    return cloneEntries((await this.readSlot()).state.entries);
   }
 
-  async methodRevision(): Promise<number> { return (await this.readState()).methodRev ?? 0; }
+  async peekByIds(ids: Iterable<string>): Promise<readonly MemoryEntry[]> {
+    const { byId } = await this.readSlot();
+    const found: MemoryEntry[] = [];
+    for (const id of ids) {
+      const entry = byId.get(id);
+      if (entry) found.push(entry);
+    }
+    return found;
+  }
+
+  async getByIds(ids: Iterable<string>): Promise<MemoryEntry[]> {
+    return cloneEntries(await this.peekByIds(ids));
+  }
+
+  async methodRevision(): Promise<number> { return (await this.readSlot()).state.methodRev ?? 0; }
 
   async currentRev(): Promise<number> {
-    return (await this.readState()).rev;
+    return (await this.readSlot()).state.rev;
   }
 
   async applyDecision(decision: MemoryDecision, userMessage: string, sourceConversationId: string, guard: () => boolean): Promise<MemoryEntry[]> {
@@ -350,30 +451,93 @@ export class MemoryStore {
     });
   }
 
-  async markUsed(picked: Array<{ id: string; version: number }>): Promise<MemoryEntry[]> {
-    if (!picked.length) return [];
-    const wanted = new Map(picked.map(({ id, version }) => [id, version]));
-    const now = Date.now();
+  async markUsed(picked: Array<{ id: string; version: number }>, paused?: () => boolean): Promise<MemoryEntry[]> {
+    if (!picked.length || paused?.()) return [];
+    return queueDocumentMutation(this.doc, async () => {
+      await this.readSlot();
+      const slot = docStateCache.get(this.doc);
+      if (!slot || slot.epoch !== externalRestoreEpoch || paused?.()) return [];
+      const { state, byId } = slot;
+      if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
 
-    return this.withWriteLock(async (entries) => {
+      const now = Date.now();
+      const matched: Array<{ index: number; entry: MemoryEntry }> = [];
+      const seen = new Set<string>();
+      for (const { id, version } of picked) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const entry = byId.get(id);
+        const index = slot.indexById.get(id);
+        if (!entry || index === undefined || entry.version !== version || entry.status !== "active") continue;
+        matched.push({ index, entry: { ...entry, useCount: entry.useCount + 1, lastUsedAt: now } });
+      }
+      if (!matched.length) return [];
+
+      matched.sort((a, b) => a.index - b.index);
+      const nextEntries = state.entries.slice();
+      const nextById = new Map(byId);
       const used: MemoryEntry[] = [];
-
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i]!;
-
-        if (wanted.get(entry.id) !== entry.version || entry.status !== "active") continue;
-        entries[i] = { ...entry, useCount: entry.useCount + 1, lastUsedAt: now };
-        used.push(entries[i]!);
+      for (const item of matched) {
+        nextEntries[item.index] = item.entry;
+        nextById.set(item.entry.id, item.entry);
+        used.push(item.entry);
       }
 
-      return used;
-    }, undefined, undefined, "usage");
+      // WHY: usage counters are coalesced into a background write so turn start never blocks on full-table strict IDB fsync.
+      slot.state = { ...state, rev: state.rev + 1, entries: nextEntries };
+      slot.byId = nextById;
+      slot.dirtyUsage = true;
+      this.scheduleUsageFlush(slot);
+
+      return cloneEntries(used);
+    });
+  }
+
+  async flushPendingUsage(): Promise<void> {
+    const slot = docStateCache.get(this.doc);
+    if (!slot || !slot.dirtyUsage) return;
+    if (slot.flushTimer !== null) {
+      clearTimeout(slot.flushTimer);
+      slot.flushTimer = null;
+    }
+    slot.cancelRestoreHook?.();
+    slot.cancelRestoreHook = null;
+    await queueDocumentMutation(this.doc, () => this.doc.exclusive(async () => {
+      const current = docStateCache.get(this.doc);
+      if (!current || current.epoch !== externalRestoreEpoch || !current.dirtyUsage) return;
+      const epochBeforeWrite = current.epoch;
+      try {
+        // WHY: restore releases the document lock before its notification reaches this process.
+        if (await this.doc.read() !== current.persisted) return this.invalidateCache();
+        if (current !== docStateCache.get(this.doc) || epochBeforeWrite !== externalRestoreEpoch) return;
+        const payload = serializeStoreFile(current.state);
+        current.dirtyUsage = false;
+        await this.doc.write(payload);
+        current.persisted = payload;
+        if (externalRestoreEpoch !== epochBeforeWrite) clearMemorySlot(this.doc);
+      } catch {
+        clearMemorySlot(this.doc);
+      }
+    }));
+  }
+
+  private scheduleUsageFlush(slot: CachedMemorySlot): void {
+    if (slot.flushTimer !== null) return;
+    slot.cancelRestoreHook = onExternalMemoryRestore(() => clearMemorySlot(this.doc));
+    const timer = setTimeout(() => {
+      slot.flushTimer = null;
+      slot.cancelRestoreHook?.();
+      slot.cancelRestoreHook = null;
+      void this.flushPendingUsage();
+    }, USAGE_FLUSH_DELAY_MS);
+    (timer as { unref?: () => void }).unref?.();
+    slot.flushTimer = timer;
   }
 
   async select(query: MemoryQuery): Promise<MemoryEntry[]> {
     assertQuery(query);
     const hostname = memoryHostOfUrl(query.url);
-    const entries = await this.read();
+    const entries = (await this.readSlot()).state.entries;
     const applicable = entries.filter(entry => entry.status === "active" && scopeAllows(entry.scope, hostname) && usableOnHost(entry, hostname));
     const literal = applicable.filter(entry => isEntryRelevant(entry, query.text));
 
@@ -388,68 +552,72 @@ export class MemoryStore {
       throw new Error("Selected memory identity is invalid");
     }
 
+    const { state, byId } = await this.readSlot();
     const wanted = new Map(selected.map(({ id, version }) => [id, version]));
     const hostname = memoryHostOfUrl(query.url);
+    const matched: MemoryEntry[] = [];
+    for (const [id, version] of wanted) {
+      const entry = byId.get(id);
+      if (entry && entry.version === version && entry.status === "active" && scopeAllows(entry.scope, hostname) && usableOnHost(entry, hostname)) {
+        matched.push(entry);
+      }
+    }
+    if (matched.length <= 1) return cloneEntries(matched);
+    const order = docStateCache.get(this.doc)?.indexById;
+    if (order) matched.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    else {
+      const byOrder = new Map(state.entries.map((entry, idx) => [entry.id, idx]));
+      matched.sort((a, b) => (byOrder.get(a.id) ?? 0) - (byOrder.get(b.id) ?? 0));
+    }
 
-    return cloneEntries((await this.read()).filter((entry) =>
-      wanted.get(entry.id) === entry.version && entry.status === "active" && scopeAllows(entry.scope, hostname) && usableOnHost(entry, hostname),
-    ));
+    return cloneEntries(matched);
   }
 
-  private async read(): Promise<MemoryEntry[]> { return (await this.readState()).entries; }
+  private async readSlot(): Promise<{ state: StoreState; byId: Map<string, MemoryEntry> }> {
+    ensureExternalRestoreListener();
+    const cached = docStateCache.get(this.doc);
+    if (cached && cached.epoch === externalRestoreEpoch) return { state: cached.state, byId: cached.byId };
+    if (cached) clearMemorySlot(this.doc);
 
-  private async readState(): Promise<StoreState> {
-    const raw = await this.doc.read();
+    const existing = docInFlightRead.get(this.doc);
+    if (existing && existing.epoch === externalRestoreEpoch) return existing.promise;
 
-    if (raw === null) return { format: MEMORY_FORMAT_VERSION, rev: 0, entries: [] };
+    const epochBeforeRead = externalRestoreEpoch;
+    let promise!: Promise<{ state: StoreState; byId: Map<string, MemoryEntry> }>;
+    promise = (async (): Promise<{ state: StoreState; byId: Map<string, MemoryEntry> }> => {
+      const raw = await this.doc.read();
+      if (epochBeforeRead !== externalRestoreEpoch) {
+        if (docInFlightRead.get(this.doc)?.promise === promise) docInFlightRead.delete(this.doc);
+        return this.readSlot();
+      }
+      // WHY: an absent document stays uncached so external fixtures seeding an initially empty IDB are seen on the first turn.
+      if (raw === null) {
+        const empty: StoreState = { format: MEMORY_FORMAT_VERSION, rev: 0, entries: [] };
+        return { state: empty, byId: new Map<string, MemoryEntry>() };
+      }
 
-    let parsed: unknown;
+      const state = parseStoreRaw(raw);
+      const { byId, indexById } = buildMemoryIndexes(state.entries);
+      if (epochBeforeRead === externalRestoreEpoch) {
+        docStateCache.set(this.doc, { persisted: raw, epoch: epochBeforeRead, state, byId, indexById, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null });
+      }
+      return { state, byId };
+    })();
 
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new Error("Memory store is corrupt");
-    }
-
-    const file = parsed as { format?: unknown; rev?: unknown; entries?: unknown; forgottenExperiences?: unknown; methodRev?: unknown };
-
-    if (!file || !Number.isSafeInteger(file.format) || !Array.isArray(file.entries)) throw new Error("Memory store is corrupt");
-    const format = file.format as number;
-    const rev = file.rev ?? 0;
-
-    if (!isRev(rev) || (file.methodRev !== undefined && !isRev(file.methodRev))) throw new Error("Memory store is corrupt");
-
-    if (format > MEMORY_FORMAT_VERSION) {
-      const shown = file.entries.filter(hasStatusFields).map((e): MemoryEntry => ({ ...e, factId: "factId" in e && validMemoryId(e.factId) ? e.factId : e.id, formatVersion: MEMORY_FORMAT_VERSION }));
-
-      return { format: MEMORY_FORMAT_VERSION, rev, entries: cloneEntries(shown), forgottenExperiences: [], newerFormat: format };
-    }
-
-    const check = format === 1 ? isStoredMemoryEntry : format === 2 ? isFormat2MemoryEntry : format === MEMORY_FORMAT_VERSION ? isMemoryEntry : null;
-
-    if (!check || !file.entries.every(check)) throw new Error("Memory store is corrupt");
-    const upgraded = file.entries.filter(isStoredMemoryEntry).map(upgradeMemoryEntry);
-    const ids = new Set<string>();
-
-    for (const entry of upgraded) {
-      if (ids.has(entry.id)) throw new Error("Memory store contains duplicate IDs");
-      ids.add(entry.id);
-    }
-
-    if (file.forgottenExperiences !== undefined && (!Array.isArray(file.forgottenExperiences) || file.forgottenExperiences.some(id => !validMemoryId(id)))) throw new Error("Memory store is corrupt");
-
-    const entries = format < MEMORY_FORMAT_VERSION ? upgradeLegacyEntries(upgraded) : upgraded;
-
-    return { format: MEMORY_FORMAT_VERSION, rev, methodRev: typeof file.methodRev === "number" ? file.methodRev : 0, entries: cloneEntries(entries), forgottenExperiences: (file.forgottenExperiences as string[] | undefined) ?? [] };
+    docInFlightRead.set(this.doc, { epoch: epochBeforeRead, promise });
+    try { return await promise; }
+    finally { if (docInFlightRead.get(this.doc)?.promise === promise) docInFlightRead.delete(this.doc); }
   }
 
   private async withWriteLock<T>(mutate: (entries: MemoryEntry[], forgotten: string[], methodRev: number) => Promise<T> | T, commitGuard?: () => boolean, unchanged?: () => boolean, kind: "content" | "usage" = "content"): Promise<T> {
-    return this.doc.exclusive(async () => {
-      const state = await this.readState();
+    return queueDocumentMutation(this.doc, () => this.doc.exclusive(async () => {
+      const cached = docStateCache.get(this.doc);
+      if (cached && await this.doc.read() !== cached.persisted) this.invalidateCache();
+      const { state } = await this.readSlot();
 
       if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
-      const entries = state.entries;
-      const forgotten = state.forgottenExperiences ?? [];
+      const entries = cloneEntries(state.entries);
+      const forgotten = [...(state.forgottenExperiences ?? [])];
       const beforeMethods = methodIdentity(entries);
       const result = await mutate(entries, forgotten, state.methodRev ?? 0);
 
@@ -457,12 +625,66 @@ export class MemoryStore {
       checkInvariants(entries);
 
       if (commitGuard && !commitGuard()) throw new Error("Memory save is no longer authorized");
-      await this.doc.write(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: state.rev + 1, methodRev: (state.methodRev ?? 0) + Number(beforeMethods !== methodIdentity(entries)), entries, forgottenExperiences: forgotten } satisfies StoreFile) + "\n", commitGuard);
+      const nextState: StoreState = {
+        format: MEMORY_FORMAT_VERSION,
+        rev: state.rev + 1,
+        methodRev: (state.methodRev ?? 0) + Number(beforeMethods !== methodIdentity(entries)),
+        entries,
+        forgottenExperiences: forgotten,
+      };
+      try {
+        await this.doc.write(serializeStoreFile(nextState), commitGuard);
+      } catch (error) {
+        clearMemorySlot(this.doc);
+        throw error;
+      }
+      clearMemorySlot(this.doc);
       if (kind === "content") bumpContentVersion(this.doc);
 
       return cloneValue(result);
-    });
+    }));
   }
+}
+
+function parseStoreRaw(raw: string): StoreState {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Memory store is corrupt");
+  }
+
+  const file = parsed as { format?: unknown; rev?: unknown; entries?: unknown; forgottenExperiences?: unknown; methodRev?: unknown };
+
+  if (!file || !Number.isSafeInteger(file.format) || !Array.isArray(file.entries)) throw new Error("Memory store is corrupt");
+  const format = file.format as number;
+  const rev = file.rev ?? 0;
+
+  if (!isRev(rev) || (file.methodRev !== undefined && !isRev(file.methodRev))) throw new Error("Memory store is corrupt");
+
+  if (format > MEMORY_FORMAT_VERSION) {
+    const shown = file.entries.filter(hasStatusFields).map((e): MemoryEntry => ({ ...e, factId: "factId" in e && validMemoryId(e.factId) ? e.factId : e.id, formatVersion: MEMORY_FORMAT_VERSION }));
+
+    return { format: MEMORY_FORMAT_VERSION, rev, entries: shown, forgottenExperiences: [], newerFormat: format };
+  }
+
+  const check = format === 1 ? isStoredMemoryEntry : format === 2 ? isFormat2MemoryEntry : format === MEMORY_FORMAT_VERSION ? isMemoryEntry : null;
+
+  if (!check || !file.entries.every(check)) throw new Error("Memory store is corrupt");
+  const upgraded = file.entries.filter(isStoredMemoryEntry).map(upgradeMemoryEntry);
+  const ids = new Set<string>();
+
+  for (const entry of upgraded) {
+    if (ids.has(entry.id)) throw new Error("Memory store contains duplicate IDs");
+    ids.add(entry.id);
+  }
+
+  if (file.forgottenExperiences !== undefined && (!Array.isArray(file.forgottenExperiences) || file.forgottenExperiences.some(id => !validMemoryId(id)))) throw new Error("Memory store is corrupt");
+
+  const entries = format < MEMORY_FORMAT_VERSION ? upgradeLegacyEntries(upgraded) : upgraded;
+
+  return { format: MEMORY_FORMAT_VERSION, rev, methodRev: typeof file.methodRev === "number" ? file.methodRev : 0, entries, forgottenExperiences: (file.forgottenExperiences as string[] | undefined) ?? [] };
 }
 
 function isRev(value: unknown): value is number {
@@ -654,7 +876,7 @@ function cloneScope(scope: MemoryScope): MemoryScope {
   return scope.kind === "all" ? { kind: "all" } : { kind: "site", hostname: scope.hostname };
 }
 
-function cloneEntries(entries: MemoryEntry[]): MemoryEntry[] {
+function cloneEntries(entries: readonly MemoryEntry[]): MemoryEntry[] {
   return entries.map((entry) => {
     const cloned = { ...entry, scope: cloneScope(entry.scope) };
 
