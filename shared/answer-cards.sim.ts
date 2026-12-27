@@ -49,3 +49,12 @@ test("数字旁的比率沿用卡片计算器，保留正常注释，不求值�
   assert.equal(note("折算 =unrelated/unknown"),"折算 =unrelated/unknown");
   assert.equal(note("取值 {=max_caught}"),"取值 {=max_caught}");
 });
+
+test("表格列名和正文中的数值引用按本卡展开，复制时不带变量名", async () => {
+  const {answerMarkdown}=await import("./answer-cards.js");
+  const text='<card title="目标"><input id="minNew" label="新增" value="6" min="1" max="18" unit="个"/><stat id="pass" label="需要拦下" value="=14+minNew" unit="个"/><table cols="新增 {=minNew}|完成线"><tr cells="至少 {=minNew} 个|拦下 {=pass} 个"/></table></card>';
+  const output=answerMarkdown(text);
+  assert.match(output,/新增 6 个/);
+  assert.match(output,/至少 6 个.*拦下 20 个/);
+  assert.doesNotMatch(output,/\{=/);
+});

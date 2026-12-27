@@ -718,12 +718,12 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
   const cards = parts.flatMap((p) => ("card" in p && p.card ? [p.card] : []));
   const values = new Map(cards.flatMap((c) => [...c.values]).reverse());
   const t = (text: string) => fillRefs(text, values, (v) => v, "…");
-  const md = (c: Card) => [c.title ? `**${t(c.title)}**${c.sub ? `（${t(c.sub)}）` : ""}` : "", ...c.blocks.map((b) => {
+  const md = (c: Card, local = (text: string) => fillRefs(text, c.values, (v) => v, "…")) => [c.title ? `**${t(c.title)}**${c.sub ? `（${t(c.sub)}）` : ""}` : "", ...c.blocks.map((b) => {
     switch (b.kind) {
       case "stats": return b.items.map((s) => `- ${t(s.label)}：${s.value}${s.formula ? `（${s.formula}）` : ""}${s.note ? `，${t(s.note)}` : ""}${s.tag ? ` · ${s.tag}` : ""}`).join("\n");
       case "steps": return b.items.map((s, i) => `${i + 1}. ${t(s.title)}${s.detail ? `：${t(s.detail)}` : ""}`).join("\n");
       case "options": return b.items.map((o) => `- ${t(o.name)}${o.pick ? "（推荐）" : ""}${o.value ? ` ${o.value.value}` : ""}${o.meta ? `，${t(o.meta)}` : ""}：${t(o.why)}`).join("\n");
-      case "table": return [`| ${b.cols.join(" | ")} |`, `|${b.cols.map(() => " --- ").join("|")}|`, ...b.rows.map((r) => `| ${r.cells.map((c) => c.value).join(" | ")}${r.tag ? `（${r.tag}）` : ""} |`)].join("\n");
+      case "table": return [`| ${b.cols.map(local).join(" | ")} |`, `|${b.cols.map(() => " --- ").join("|")}|`, ...b.rows.map((r) => `| ${r.cells.map(cell => local(cell.value)).join(" | ")}${r.tag ? `（${r.tag}）` : ""} |`)].join("\n");
       case "checks": return b.items.map((c) => `- [ ] ${t(c.text)}${c.note ? `（${t(c.note)}）` : ""}`).join("\n");
       case "callout": return `> ${t(b.text)}`;
       case "inputs": return b.items.map((v) => `- ${v.label}：${showValue(v.value, v.unit)}`).join("\n");
