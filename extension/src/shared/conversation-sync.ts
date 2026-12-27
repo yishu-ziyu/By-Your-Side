@@ -1,5 +1,11 @@
 import type { ConversationSummary } from "../../../shared/protocol.js";
 
+// WHY: the agent keeps a default runtime for page and model commands even before the first actual conversation.
+export function isBlankHome(summary: ConversationSummary): boolean {
+  return summary.id === "default" && summary.isUntitled === true && summary.state === "idle"
+    && !summary.runId && !summary.renamed && !summary.site && !summary.checkpoint && !summary.ending && !summary.waiting && !summary.continuing;
+}
+
 export interface SyncResolutionInput {
   selectedConversationId: string;
   clearGeneration: string;

@@ -50,8 +50,8 @@ import { LEAD_COLOR, displayColor, displayNameFor } from "../../../shared/cast.j
 import { ControlGate, TeamControl, aggregateRunState, acceptIncomingTeam, applyControlSnapshot, applyMemberGates, mergeActiveMembersForTakeover, onUplinkLostDuringControl, prepareMemberHandback, reconcileTeamProgress, shouldAcknowledgePauseEcho, type ActiveMemberInput, snapshotControl, teamOwnerBanner, type TeamMemberActivity, toTeamMemberHandback } from "../../../shared/control.js";
 import { isWriteTool, WRITE_TOOL_SET } from "../../../shared/effect-policy.js";
 import { dimPage, glowPage } from "./page-glow.js";
-import { CLEAR_CHAT_HISTORY, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
-import { resolveBackgroundSyncTarget, ensureClearedConversations } from "../shared/conversation-sync.js";
+import { CLEAR_CHAT_HISTORY, BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeleteMessage, parseRedeliver, type BgToPanel, type ConnState, type PanelToBg } from "../relay.js";
+import { resolveBackgroundSyncTarget, ensureClearedConversations, isBlankHome } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
@@ -157,10 +157,14 @@ function publishPanelState(): void {
 
 const panelCreations = new Map<string, chrome.runtime.Port>();
 
+chrome.windows.onRemoved.addListener(windowId => {
+  void chrome.storage.session.remove(BLANK_DRAFT_PREFIX + windowId).catch(() => {});
+});
+
 function panelConversation(port: chrome.runtime.Port): string { return panelSelection.get(port) ?? selectedConversationId; }
 
 // WHY: 侧栏停在"还没建的新会话"上时，那个编号在目录里不存在。给它建控制器没有意义，等真建了再说。
-function knownConversation(id: string): boolean { return conversationSummaries.some(c => c.id === id); }
+function knownConversation(id: string): boolean { return summaryById.has(id); }
 
 function followFocused(id: string): void {
   selectedConversationId = id;
@@ -846,6 +850,11 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   if (routed.kind === "select_conversation" || routed.kind === "panel_window") return;
 
   if (routed.kind === "client" && routed.msg?.type === "voice") return;
+  // WHY: an unopened conversation can appear in the menu without a live controller.
+  if (routed.kind === "client" && routed.msg?.type === "conversation_delete") {
+    transport.sendClientMessage(routed.msg);
+    return;
+  }
   const requested = synced ? synced.targetId : routed.kind === "client" ? routed.msg?.conversationId : "conversationId" in routed ? routed.conversationId : undefined;
   const targetId = validConversationId(requested) ? requested : selectedAtReceipt;
   const target = targetId === "default"
@@ -1535,7 +1544,7 @@ async function clearStoredChatKeys(conversationId?: string): Promise<void> {
  const sessionKeys = allSessionKeys.filter(key => mine(key) && (
   key.startsWith(HISTORY_PREFIX)
   || key.startsWith("controlGate:")
-  || (conversationId === undefined && (key === ASK_STORE || key === NUDGE_DRAFT_KEY || key === "selectedConversationId"))
+  || (conversationId === undefined && (key === ASK_STORE || key === NUDGE_DRAFT_KEY || key === "selectedConversationId" || key.startsWith(BLANK_DRAFT_PREFIX)))
  ));
 
  await Promise.all([
@@ -1564,7 +1573,7 @@ async function forgetConversation(deleted: Extract<ServerMessage, { type: "conve
  await clearStoredChatKeys(id);
 
  // WHY: 正在看它的侧栏切到最近用过的另一个会话；一个都不剩时助手已新建 default。
- const next = [...conversationSummaries].sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? "default";
+ const next = conversationSummaries.filter(c => !isBlankHome(c)).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? "default";
 
  if (selectedConversationId === id) {
    selectedConversationId = next;

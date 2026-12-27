@@ -5,6 +5,7 @@ import type { NudgeCard } from "./shared/nudge.js";
 export const PANEL_PORT_NAME = "sideagent-panel";
 
 export const CLEAR_CHAT_HISTORY = "clear_chat_history";
+export const BLANK_DRAFT_PREFIX = "sideagent_blank_draft:";
 export const DRAFT_GENERATION = "sideagent_draft_generation";
 
 export function parseDeleteMessage(msg: unknown): { seqs: number[] } | null {

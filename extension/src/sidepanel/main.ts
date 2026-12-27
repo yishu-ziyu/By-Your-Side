@@ -87,8 +87,8 @@ import type { TaskView } from "../../../shared/task-view.js";
 import { plainStep } from "../../../shared/user-facing.js";
 import { ResumeEntry } from "./resume-entry.js";
 import { deliveryPresentation } from "./delivery-presentation.js";
-import { DRAFT_GENERATION, PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
-import { didMissClearGeneration, ensureClearedConversations, pruneStaleConversationIds } from "../shared/conversation-sync.js";
+import { BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
+import { didMissClearGeneration, ensureClearedConversations, isBlankHome, pruneStaleConversationIds } from "../shared/conversation-sync.js";
 import { ASK_STORE, type PendingAsk } from "../shared/ask-selection.js";
 import { NUDGE_DRAFT_KEY } from "../shared/nudge.js";
 import { installProactiveCard } from "./proactive-card.js";
@@ -696,13 +696,32 @@ const draftAttachmentKeys = (draft: ConversationDraft): string[] => draft.attach
 
 const draftFingerprint = (draft: ConversationDraft): string => JSON.stringify({ ...draft, attachments: draftAttachmentKeys(draft) });
 
-function writeDraft(id: string, draft: ConversationDraft, withAttachments: boolean): void {
-  const { attachments: atts, ...rest } = draft;
+// WHY: 同一窗口重开侧栏时保留未发内容。空白页没有会话编号，不能与另一个窗口共用草稿。
+const blankDraftKey = targetWindowId().then(id => id == null ? null : BLANK_DRAFT_PREFIX + id).catch(() => null);
+
+function enqueueDraftWrite(write: () => Promise<void>): void {
   const generation = draftGeneration;
   draftWrites = draftWrites.catch(() => {}).then(() => navigator.locks.request(DRAFT_GENERATION, { mode: "shared" }, async () => {
     if (generation !== draftGeneration || await generation !== await readDraftGeneration()) return;
-    await chrome.storage.local.set({ [DRAFT_KEY + id]: rest, ...(withAttachments ? { [DRAFT_ATTACHMENTS_KEY + id]: atts } : {}) });
-  }));
+    await write();
+  })).catch(() => { addMsg("msg error", "草稿未能保存，关闭侧栏前请先复制内容。"); });
+}
+
+function writeBlankDraft(draft?: ConversationDraft): void {
+  enqueueDraftWrite(async () => {
+    const key = await blankDraftKey;
+    if (!key) return;
+    if (!draft || !(draft.text || draft.attachments.length || draft.ask || draft.pages?.length)) {
+      await chrome.storage.session.remove(key);
+      return;
+    }
+    await chrome.storage.session.set({ [key]: draft });
+  });
+}
+
+function writeDraft(id: string, draft: ConversationDraft, withAttachments: boolean): void {
+  const { attachments: atts, ...rest } = draft;
+  enqueueDraftWrite(() => chrome.storage.local.set({ [DRAFT_KEY + id]: rest, ...(withAttachments ? { [DRAFT_ATTACHMENTS_KEY + id]: atts } : {}) }));
 }
 
 function saveDraft(): void {
@@ -717,8 +736,7 @@ function saveDraft(): void {
   draftRevision += 1;
   draftFingerprints.set(id, fingerprint);
   conversationDrafts.set(id, draft);
-  // WHY: 还没建的会话没有存草稿的地方，正在建的那个编号等建好也会换掉。只放内存，不然会在存储里留下没人用的键。
-  if (creation.phase !== "idle" && creation.id === id) return;
+  if (creation.phase !== "idle" && creation.id === id) return writeBlankDraft(draft);
   writeDraft(id, draft, attachmentsChanged);
 }
 
@@ -728,16 +746,19 @@ async function restoreDraft(id: string): Promise<void> {
   let draft = conversationDrafts.get(id);
 
   if (!draft) {
-    const stored = await chrome.storage.local.get([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]);
+    const blankKey = creation.phase !== "idle" && creation.id === id ? await blankDraftKey : null;
+    const stored = blankKey ? await chrome.storage.session.get(blankKey)
+      : await chrome.storage.local.get([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]);
 
     if (generation !== draftRestoreGeneration || selectedConversationId !== id) return;
     if (revision !== draftRevision) {
       finishDraftRestore(id);
       return;
     }
-    const saved = stored[DRAFT_KEY + id] as Partial<ConversationDraft> | undefined;
+    const saved = stored[blankKey ?? DRAFT_KEY + id] as Partial<ConversationDraft> | undefined;
     const atts = stored[DRAFT_ATTACHMENTS_KEY + id] ?? saved?.attachments;
     draft = saved || atts ? { text: "", ask: null, ...saved, attachments: Array.isArray(atts) ? atts : [] } : undefined;
+    if (blankKey && draft) conversationDrafts.set(id, draft);
   }
 
   if (selectedConversationId !== id) return;
@@ -1122,10 +1143,11 @@ function renderConversations(): void {
     conversationNew.setAttribute("aria-busy", String(creating));
     conversationNew.title = creating ? "正在新建会话" : "新会话";
   }
-  conversationRename.disabled = availability !== "ready" || !conversations.has(selectedConversationId);
+  const current = conversations.get(selectedConversationId);
+  conversationRename.disabled = availability !== "ready" || !current || isBlankHome(current);
   conversationDelete.disabled = conversationRename.disabled;
   conversationMenuCtrl.render({
-    conversations: [...conversations.values()],
+    conversations: [...conversations.values()].filter(c => !isBlankHome(c)),
     selectedId: selectedConversationId,
     completedIds: completedConversations,
     latestTaskFor,
@@ -1199,25 +1221,26 @@ function focusInputIfUnblocked(): void {
   inputEl.focus({ preventScroll: true });
 }
 
-function selectConversation(id: string, notify = true, previousDraft: string | null = creation.phase === "idle" || creation.phase === "pending" ? null : creation.previousDraft): void {
+function selectConversation(id: string, notify = true, previousDraft: string | null = creation.phase === "idle" || creation.phase === "pending" ? null : creation.previousDraft, deleted = false): void {
   const waiting = sendAfterRead.get(selectedConversationId);
   if (waiting && waiting.target !== targetedTask) { waiting.target = targetedTask; waiting.text = null; }
   targetedTask = null;
   const preserveInitialDraft = !hasConversation() && (inputEl.value.length > 0 || attachments.getAttachments().length > 0 || pendingAsk !== null);
 
-  if (id !== selectedConversationId) { cancelPendingKeySaves(); if (!voiceStartPending) voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
+  if (deleted || id !== selectedConversationId) { cancelPendingKeySaves(); if (!voiceStartPending) voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
   completedConversations.delete(id);
   const currentSummary = conversations.get(id);
   if (currentSummary?.unread) conversations.set(id, { ...currentSummary, unread: false });
   conversationMenuCtrl.close(false);
 
-  if (id !== selectedConversationId || !hasConversation()) {
+  if (deleted || id !== selectedConversationId || !hasConversation()) {
+    const recycled = deleted && id === selectedConversationId;
     const typed = previousDraft !== null && inputEl.value !== previousDraft ? inputEl.value : null;
 
     if (typed !== null && previousDraft !== null) inputEl.value = previousDraft;
     if (creation.phase !== "idle") creation.previousDraft = null;
 
-    if (hasConversation()) saveDraft();
+    if (!deleted && hasConversation()) saveDraft();
     // WHY: 离开的还是一个没建出来的空白时，里面的字不能丢：还没开始建就先存着，下次出现空白首页放回去；
     if (creation.phase !== "idle" && creation.id === selectedConversationId && id !== creation.id) {
       if (creation.phase === "pending") stashPendingDraft(creation.id);
@@ -1244,7 +1267,11 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
     tabMentions.clear();
     restoringDraft = false;
 
-    if (typed !== null) { inputEl.value = typed; syncSteerSend(); autoResize(); saveDraft(); currentDraftReady = true; updateStarterVisibility(); }
+    if (recycled) {
+      draftRestoreGeneration += 1;
+      currentDraftReady = true;
+      updateStarterVisibility();
+    } else if (typed !== null) { inputEl.value = typed; syncSteerSend(); autoResize(); saveDraft(); currentDraftReady = true; updateStarterVisibility(); }
     else void restoreDraft(id).catch(() => addMsg("msg error", "未能恢复这段会话的输入草稿。"));
   }
 
@@ -1342,6 +1369,8 @@ function moveDraft(from: string, to: string): void {
   const drafted = conversationDrafts.get(from);
   if (!drafted) return;
   conversationDrafts.set(to, drafted);
+  writeDraft(to, drafted, true);
+  writeBlankDraft();
   conversationDrafts.delete(from);
   draftFingerprints.delete(from);
 }
@@ -5301,11 +5330,10 @@ function handleMessagesDeleted(seqs: number[]): void {
 function handleConversationDeleted(id: string, nextSelectedId: string): void {
   conversations.delete(id);
   for (const table of [completedConversations, resultByConversation, separateAskOrigins, resendAfterConnect, conversationDrafts, draftFingerprints, sendAfterRead]) table.delete(id);
-  attachments.resetAll(id);
-  if (selectedConversationId === id) selectConversation(nextSelectedId);
+  attachments.forget(id);
+  fileErrorsElsewhere.delete(id);
+  if (selectedConversationId === id) selectConversation(nextSelectedId, true, null, true);
   else renderConversations();
-  // WHY: 切走时输入框会把刚删掉这个会话的草稿再存一次。草稿写入是排队的，清它得排在队尾，不然会被后到的写入盖回来
-  for (const table of [conversationDrafts, draftFingerprints]) table.delete(id);
   draftWrites = draftWrites.catch(() => {}).then(() => chrome.storage.local.remove([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]));
 }
 
@@ -5328,6 +5356,8 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   conversationMenuCtrl.reset();
   resendAfterConnect.clear();
   pendingDraft = null;
+  pendingSend = null;
+  voiceStartPending = false;
   try { sessionStorage.removeItem(PANEL_CONVERSATION_KEY); } catch {  }
 
   selectedConversationId = nextSelectedId || "default";

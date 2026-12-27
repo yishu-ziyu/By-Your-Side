@@ -2,6 +2,7 @@ import type { ConversationPersistence, QueuedTask } from "@sideagent/agent/brows
 import { isConversationSummary, validConversationId, type ConversationSummary } from "../../../shared/protocol.js";
 import { isReadingTranscript, type ReadingTranscript } from "../../../shared/reading.js";
 import { clearAllSessionData, clearConversationsDb, clearDurableStorage, conversationsDb, deleteArtifacts, readRequest } from "../shared/durable-store.js";
+import { isBlankHome } from "../shared/conversation-sync.js";
 import { deleteSessionLines } from "./pi-session-keys.js";
 
 const INDEX_KEY = "index";
@@ -68,8 +69,8 @@ export async function openConversationStore(log: (message: string) => void): Pro
   return {
     load: () => summaries,
     save(next) {
-      summaries = next;
-      write(INDEX_KEY, next);
+      summaries = next.filter(summary => !isBlankHome(summary));
+      write(INDEX_KEY, summaries);
     },
     saveReading(id, transcript) {
       if (!validConversationId(id) || !isReadingTranscript(transcript)) throw new Error("Invalid reading handoff");

@@ -82,7 +82,7 @@ function continuationInput(text:string):{amendment?:string}|null {
 
 function isInterruptedResumeText(text:string):boolean { return continuationInput(text)!==null; }
 
-interface ConversationEntry { summary: ConversationSummary; runtime: Runtime }
+interface ConversationEntry { summary: ConversationSummary; runtime: Runtime; creationRequestId?: string }
 
 function tabOwnerIdle(input: { busy: boolean; snapshot: TaskProgressSnapshot | null }): boolean {
   if (input.busy) return false;
@@ -244,15 +244,24 @@ export class ConversationManager {
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
   }
 
-  // WHY: 一个会话散在二十多张按编号存的表里，漏清一张就留孤儿，所以删会话只走这一个函数
-  async deleteConversation(id: string): Promise<ConversationSummary[]> {
+  private readonly deletions = new Map<string, Promise<ConversationSummary[]>>();
+
+  deleteConversation(id: string): Promise<ConversationSummary[]> {
+    const pending = this.deletions.get(id);
+    if (pending) return pending;
+    const deletion = this.forgetConversation(id).finally(() => { this.deletions.delete(id); });
+    this.deletions.set(id, deletion);
+    return deletion;
+  }
+
+  private async forgetConversation(id: string): Promise<ConversationSummary[]> {
     await this.pending.get(id)?.catch(() => {});
     if (!this.entries.has(id) && !this.unopened.has(id)) return this.catalog();
     const entry = this.entries.get(id);
 
-    // WHY: 先把没写完的记录落盘再停，停完再等一次。不然删除之后还会有迟到的写入，留下孤儿行。
+    // WHY: 先让运行停下，再等已经排队的记录写完，避免删除后被迟到的写入恢复。
     if (entry) {
-      await entry.runtime.session.flushPersistence?.().catch(() => {});
+      if (entry.creationRequestId) this.requests.set(entry.creationRequestId, null);
       this.disposeStaleRuntime(entry.runtime);
       await entry.runtime.session.flushPersistence?.().catch(() => {});
     }
@@ -442,7 +451,7 @@ export class ConversationManager {
   private readonly memoryForgetRequests = new Map<string, { id: string; version: number; result: Promise<MemoryEntry[]> }>();
   private readonly entries = new Map<string, ConversationEntry>();
   private readonly pending = new Map<string, Promise<ConversationEntry>>();
-  private readonly requests = new Map<string, Promise<ConversationEntry>>();
+  private readonly requests = new Map<string, Promise<ConversationEntry> | null>();
   private readonly progress = new Map<string, TaskProgress>();
   private readonly voiceConfirmations=new Map<string,VoiceProposal>();
   private readonly controlVersions=new Map<string,number>();
@@ -2262,7 +2271,7 @@ return receipt;
     progress.onUpdate = () => this.queueTaskView(id);
 
     const pump = (message: ServerMessage) => {
-      if (this.shouldSkipPump(generation, summary)) return;
+      if (this.progress.get(id) !== progress || this.deletions.has(id) || this.shouldSkipPump(generation, summary)) return;
       const currentRun=progress.currentRunId();
       const stale=typeof message.runId==='string'&&currentRun!==null&&message.runId!==currentRun;
 
@@ -2623,12 +2632,15 @@ return receipt;
     if (message.type === "conversation_create") {
       const generation = this.clearGeneration;
       let request = this.requests.get(message.requestId);
+      // WHY: 删除时释放旧运行时，保留请求已处理的标记，重连重发不能再创建同一个会话。
+      if (request === null) return true;
 
       if (!request) {
         const explicitTitle = message.title?.trim();
         request = this.create(randomUUID(), explicitTitle || "新会话", undefined, !explicitTitle).then(async entry => {
           if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
 
+          entry.creationRequestId = message.requestId;
           if (message.reading) {
             await entry.runtime.session.importReading(message.reading);
             if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
@@ -2656,7 +2668,7 @@ return receipt;
         return true;
       }
 
-      if (generation !== this.clearGeneration) return true;
+      if (generation !== this.clearGeneration || this.entries.get(entry.summary.id) !== entry) return true;
       this.emit({ type: "conversation_created", requestId: message.requestId, conversationId: entry.summary.id, conversation: { ...entry.summary } });
 
       return true;
