@@ -393,7 +393,7 @@ html, body {
 .island-pulse-dot.on { background: var(--apple-green); }
 .island-pulse-dot.retry { background: var(--apple-orange); }
 
-#header-more, #conversation-new, #conversation-rename, #memory-open {
+#header-more, #conversation-new, #conversation-rename, #conversation-delete, #memory-open {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -407,7 +407,7 @@ html, body {
   cursor: pointer;
   transition: transform var(--m-quick) var(--e-swift), color var(--m-quick) var(--e-swift);
 }
-#header-more svg, #conversation-new svg, #conversation-rename svg { width: 15px; height: 15px; stroke-width: 1.8; }
+#header-more svg, #conversation-new svg, #conversation-rename svg, #conversation-delete svg { width: 15px; height: 15px; stroke-width: 1.8; }
 #memory-open[data-has-updates="true"]::after {
   content: "";
   position: absolute;
@@ -472,7 +472,7 @@ html, body {
 
 @media (hover: hover) and (pointer: fine) {
   #header-more:hover, #memory-open:hover, #header-menu button:hover { background: var(--content-subtle-hover); }
-  #header-more:hover, #memory-open:hover, #conversation-new:hover:not(:disabled), #conversation-rename:hover:not(:disabled) { color: var(--text-primary); }
+  #header-more:hover, #memory-open:hover, #conversation-new:hover:not(:disabled), #conversation-rename:hover:not(:disabled), #conversation-delete:hover:not(:disabled) { color: var(--text-primary); }
 }
 @media (prefers-reduced-motion: reduce) {
   #header-menu { transform: none; transition-duration: var(--m-quick); }
@@ -1749,7 +1749,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #conversation-switcher .conversation-chevron svg { width: 13px; height: 13px; stroke-width: 2; }
 #conversation-switcher[aria-expanded="true"] .conversation-chevron { transform: rotate(180deg); color: var(--text-primary); }
 
-#conversation-new:disabled, #conversation-rename:disabled { opacity: .45; cursor: default; }
+#conversation-new:disabled, #conversation-rename:disabled, #conversation-delete:disabled { opacity: .45; cursor: default; }
 
 #conversation-shade {
   position: absolute;
@@ -1853,7 +1853,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 
 #conversation-menu .conversation-menu-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 24px minmax(4.5em, auto);
+  grid-template-columns: minmax(0, 1fr) 24px 24px minmax(4.5em, auto);
   align-items: center;
   column-gap: 12px;
   min-height: 34px;
@@ -1885,7 +1885,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #conversation-menu .conversation-menu-title.is-untitled { color: var(--text-secondary); }
 #conversation-menu .conversation-menu-row:is([aria-checked="true"],[aria-current="true"]) .conversation-menu-title { font-weight: 600; }
 #conversation-menu .conversation-menu-side {
-  grid-column: 3;
+  grid-column: 4;
   text-align: right;
   color: var(--text-tertiary);
   font-size: var(--fs-micro);
@@ -1905,7 +1905,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   font-size: var(--fs-micro);
 }
 
-#conversation-menu .conversation-menu-rename {
+#conversation-menu .conversation-menu-action {
   display: grid;
   grid-column: 2;
   grid-row: 1;
@@ -1923,13 +1923,14 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   transition: opacity var(--m-quick) var(--e-swift);
 }
 @media (hover: none) {
-  #conversation-menu .conversation-menu-rename { opacity: 1; }
+  #conversation-menu .conversation-menu-action { opacity: 1; }
 }
-#conversation-menu .conversation-menu-item:has(.conversation-menu-row[data-active="true"]) .conversation-menu-rename,
-#conversation-menu .conversation-menu-item:hover .conversation-menu-rename,
-#conversation-menu .conversation-menu-item:focus-within .conversation-menu-rename { opacity: 1; }
-#conversation-menu .conversation-menu-rename:hover { background: var(--content-subtle-hover); color: var(--text-primary); }
-#conversation-menu .conversation-menu-rename svg { width: 13px; height: 13px; }
+#conversation-menu .conversation-menu-delete { grid-column: 3; }
+#conversation-menu .conversation-menu-item:has(.conversation-menu-row[data-active="true"]) .conversation-menu-action,
+#conversation-menu .conversation-menu-item:hover .conversation-menu-action,
+#conversation-menu .conversation-menu-item:focus-within .conversation-menu-action { opacity: 1; }
+#conversation-menu .conversation-menu-action:hover { background: var(--content-subtle-hover); color: var(--text-primary); }
+#conversation-menu .conversation-menu-action svg { width: 13px; height: 13px; }
 #conversation-menu .conversation-rename-input { grid-column: 1 / -1; width: 100%; }
 
 #conversation-menu .conversation-menu-empty {
@@ -1962,7 +1963,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 @keyframes convRowFlash { from { background: var(--accent-soft); } to { background: transparent; } }
 
 @media (hover: hover) and (pointer: fine) {
-  #conversation-switcher:hover, #conversation-new:hover:not(:disabled), #conversation-rename:hover:not(:disabled) { background: var(--content-subtle-hover); }
+  #conversation-switcher:hover, #conversation-new:hover:not(:disabled), #conversation-rename:hover:not(:disabled), #conversation-delete:hover:not(:disabled) { background: var(--content-subtle-hover); }
   #conversation-menu .conversation-menu-clear:hover { background: var(--content-subtle-hover); color: var(--text-primary); }
   #conversation-menu .conversation-menu-empty-reset:hover { background: var(--content-subtle-hover); }
 }
@@ -1971,11 +1972,12 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   #conversation-menu,
   #conversation-menu .conversation-row-flash { animation: none; }
   #conversation-switcher .conversation-chevron,
-  #conversation-menu .conversation-menu-rename { transition: none; }
+  #conversation-menu .conversation-menu-action { transition: none; }
 }
 #topbar #conversation-switcher:focus-visible,
 #topbar #conversation-new:focus-visible,
 #topbar #conversation-rename:focus-visible,
+#topbar #conversation-delete:focus-visible,
 #conversation-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 #memory-shade { position:absolute; inset:0; z-index:34; border:0; padding:0; background:rgba(23,34,52,.18); cursor:default; }

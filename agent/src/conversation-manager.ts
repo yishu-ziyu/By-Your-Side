@@ -238,6 +238,49 @@ export class ConversationManager {
     this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...summary } });
   }
 
+  // WHY: 一个会话散在二十多张按编号存的表里，漏清一张就留孤儿，所以删会话只走这一个函数
+  async deleteConversation(id: string): Promise<ConversationSummary[]> {
+    await this.pending.get(id)?.catch(() => {});
+    if (!this.entries.has(id) && !this.unopened.has(id)) return this.catalog();
+    const entry = this.entries.get(id);
+
+    // WHY: 先把没写完的记录落盘再停，停完再等一次。不然删除之后还会有迟到的写入，留下孤儿行。
+    if (entry) {
+      await entry.runtime.session.flushPersistence?.().catch(() => {});
+      this.disposeStaleRuntime(entry.runtime);
+      await entry.runtime.session.flushPersistence?.().catch(() => {});
+    }
+    this.progress.get(id)?.abort();
+    this.observers.get(id)?.dispose();
+    this.voiceTurnAborts.get(id)?.abort();
+    this.taskQueue.forget(id);
+    this.dispatcher.forget(id);
+    this.inputDispatcher.forget(id);
+    this.pendingTextFollowUps.forget(id);
+    this.voicePlans.forget(id);
+    this.voiceTurns.forget(id);
+
+    const keyed: ReadonlyArray<{ delete(key: string): boolean }> = [
+      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps,
+      this.pendingStarts, this.merging, this.checkpointResumes, this.taskPages, this.taskNames, this.voiceConfirmations,
+      this.controlVersions, this.pendingHandoffs, this.messagePumps, this.lastTaskViews, this.taskViewQueued,
+      this.taskMutations, this.skillDrafts, this.directVoiceInputs, this.goalContinuing,
+    ];
+    for (const table of keyed) table.delete(id);
+    if (this.selectedConversationId === id) this.selectedConversationId = null;
+
+    this.saveCatalog();
+    await this.taskRecordLock.run(() => this.taskRecords.deleteConversation(id));
+    await this.store?.forget?.(id);
+
+    if (this.catalog().length === 0) {
+      await this.create(DEFAULT_CONVERSATION_ID, "新会话", undefined, true);
+      this.saveCatalog();
+    }
+
+    return this.catalog();
+  }
+
   private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
     await this.taskRecordLock.run(async () => {
       const queued = this.taskQueue.get(request.conversationId);
@@ -2608,6 +2651,12 @@ return receipt;
 
     if (message.type === "conversation_rename") {
       this.renameConversation(message.conversationId, message.title);
+
+      return true;
+    }
+
+    if (message.type === "conversation_delete") {
+      this.emit({ type: "conversation_deleted", conversationId: message.conversationId, conversations: await this.deleteConversation(message.conversationId) });
 
       return true;
     }

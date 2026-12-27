@@ -152,6 +152,10 @@ export class VoiceTurnGate {
     this.turns.clear();
     this.order.length = 0;
   }
+  forget(conversationId: string): void {
+    for (const [turnId, turn] of this.turns) if (turn.conversationId === conversationId) this.turns.delete(turnId);
+    for (let i = this.order.length - 1; i >= 0; i--) if (!this.turns.has(this.order[i]!)) this.order.splice(i, 1);
+  }
 
   private take(turn: Turn): ReleasedVoiceOutput {
     const streams = [...turn.held.values()];

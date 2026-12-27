@@ -42,6 +42,9 @@ return record?this.result(record):undefined;}
   this.memory.clear();
   this.active.clear();
  }
+ forget(source:string):void{
+  for(const [key,record] of this.memory)if(record.source===source){this.memory.delete(key);this.active.delete(key);}
+ }
  run(source:string,id:string,input:unknown,execute:()=>Promise<VoiceRouteResult>):Promise<VoiceRouteResult>{
   const key=this.key(source,id),fingerprint=hash(JSON.stringify(input));
   const conflict=():VoiceRouteResult=>({kind:'clarify',message:'同一语音计划编号的内容发生变化，本句未执行。'});

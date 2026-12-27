@@ -116,6 +116,7 @@ type BgToPanelPayload =
   | { kind: "history"; entries: PanelHistoryEntry[]; replay?: boolean }
   | { kind: "message_deleted"; seqs: number[] }
   | { kind: "chat_history_cleared"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; clearGeneration?: string }
+  | { kind: "conversation_deleted"; conversationId: string; selectedConversationId: string }
   | { kind: "ask_selection"; ask: PendingAsk }
   | { kind: "delivery"; seq: number; ok: boolean; text?: string; original?: ClientMessage; reason?: DeliveryReason }
   | { kind: "turn_context"; seq: number; context: UserTurnContext }

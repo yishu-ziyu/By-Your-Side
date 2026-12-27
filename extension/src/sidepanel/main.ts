@@ -262,6 +262,7 @@ app.innerHTML = `
       <span id="status-text">未连接</span>
     </div>
     <button id="conversation-rename" type="button" aria-label="重命名会话" title="重命名会话"></button>
+    <button id="conversation-delete" type="button" aria-label="删除会话" title="删除会话"></button>
     <button id="conversation-new" type="button" aria-label="新会话" title="新会话">＋</button>
     <button id="memory-open" type="button" title="看、改、删助手记住的事" aria-haspopup="dialog" aria-expanded="false">记忆</button>
     <button id="header-more" type="button" popovertarget="header-menu" aria-label="更多选项" title="更多选项"></button>
@@ -414,7 +415,7 @@ const ghostBar = createGhostBar(document.getElementById("ghost-bar")!);
 installChromeQuiet({
   input: inputEl,
   messages: messagesEl,
-  faded: () => ["#conversation-switcher", "#conversation-rename", "#conversation-new", "#memory-open", "#header-more", "#attach-btn"].flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))),
+  faded: () => ["#conversation-switcher", "#conversation-rename", "#conversation-delete", "#conversation-new", "#memory-open", "#header-more", "#attach-btn"].flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))),
   hoverZone: "#topbar:hover, #composer-bar:hover",
   menuOpen: () => !!document.querySelector("#header-menu:popover-open") || ["conversation-menu", "attach-menu", "memory-drawer"].some(id => document.getElementById(id)?.hidden === false),
 });
@@ -647,6 +648,7 @@ const conversationSwitcher = document.getElementById("conversation-switcher") as
 
 const conversationNew = document.getElementById("conversation-new") as HTMLButtonElement;
 const conversationRename = document.getElementById("conversation-rename") as HTMLButtonElement;
+const conversationDelete = document.getElementById("conversation-delete") as HTMLButtonElement;
 
 const conversationMenu = document.getElementById("conversation-menu")!;
 
@@ -1092,10 +1094,13 @@ const conversationMenuCtrl = mountConversationMenu({
   },
   onSelect: (id) => selectConversation(id),
   onRename: (id, title) => send({ type: "conversation_rename", conversationId: id, title }),
+  onDelete: (id) => send({ type: "conversation_delete", conversationId: id }),
 });
 
 conversationRename.append(icon(Pencil));
 conversationRename.addEventListener("click", () => conversationMenuCtrl.renameCurrent());
+conversationDelete.append(icon(Trash2));
+conversationDelete.addEventListener("click", () => conversationMenuCtrl.deleteCurrent());
 
 let indexedPastTasks: readonly TaskHistoryEntry[] | null = null;
 let latestTaskByConversation = new Map<string, TaskHistoryEntry>();
@@ -1122,6 +1127,7 @@ function renderConversations(): void {
     conversationNew.title = creating ? "正在新建会话" : "新会话";
   }
   conversationRename.disabled = availability !== "ready" || !conversations.has(selectedConversationId);
+  conversationDelete.disabled = conversationRename.disabled;
   conversationMenuCtrl.render({
     conversations: [...conversations.values()],
     selectedId: selectedConversationId,
@@ -5225,6 +5231,18 @@ function handleMessagesDeleted(seqs: number[]): void {
   updateStarterVisibility();
 }
 
+// WHY: 会话删掉后，侧栏里它的草稿、结果卡、附件缓存要跟着清，不然重连后会在别的地方冒出来。
+function handleConversationDeleted(id: string, nextSelectedId: string): void {
+  conversations.delete(id);
+  for (const table of [completedConversations, resultByConversation, separateAskOrigins, resendAfterConnect, conversationDrafts, draftFingerprints, sendAfterRead]) table.delete(id);
+  attachments.resetAll(id);
+  if (selectedConversationId === id) selectConversation(nextSelectedId);
+  else renderConversations();
+  // WHY: 切走时输入框会把刚删掉这个会话的草稿再存一次。草稿写入是排队的，清它得排在队尾，不然会被后到的写入盖回来
+  for (const table of [conversationDrafts, draftFingerprints]) table.delete(id);
+  draftWrites = draftWrites.catch(() => {}).then(() => chrome.storage.local.remove([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]));
+}
+
 function handleChatHistoryCleared(nextConversations: ConversationSummary[], nextSelectedId: string): void {
   finishBootSession();
   if (bootCreateTimer !== null) clearTimeout(bootCreateTimer);
@@ -5484,6 +5502,8 @@ function connect(): void {
         if (msg.clearGeneration) observedClearGeneration = msg.clearGeneration;
         handleChatHistoryCleared(msg.conversations, msg.selectedConversationId);
       }
+    } else if (msg.kind === "conversation_deleted") {
+      handleConversationDeleted(msg.conversationId, msg.selectedConversationId);
     } else {
       handleBgMessage(msg);
     }

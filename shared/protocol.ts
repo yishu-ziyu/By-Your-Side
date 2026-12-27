@@ -306,6 +306,7 @@ export type ClientMessage = ConversationEnvelope & (
   | { type: "experience_answer"; requestId: string; id: string; keep: boolean }
   | { type: "conversation_create"; requestId: string; title?: string; reading?: ReadingTranscript }
   | { type: "conversation_rename"; conversationId: string; title: string }
+  | { type: "conversation_delete"; conversationId: string }
   | { type: "conversation_list"; requestId?: string }
   | { type: "conversations_clear"; requestId: string }
   | { type: "conversation_replace_history"; requestId: string; conversationId: string; turns: ChatTurn[]; windowStart?: HistoryBoundary }
@@ -408,6 +409,7 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
   | { type: "conversation_created"; requestId: string; conversation: ConversationSummary }
   | { type: "conversation_list"; requestId?: string; conversations: ConversationSummary[] }
   | { type: "conversation_updated"; conversation: ConversationSummary }
+  | { type: "conversation_deleted"; conversationId: string; conversations: ConversationSummary[] }
   | { type: "conversations_cleared"; requestId: string; ok: boolean; conversations: ConversationSummary[]; error?: string }
   | { type: "hello_ok"; version: number; model?: string; models?: ModelOption[] }
   | { type: "model_info"; model?: string; models: ModelOption[] }
@@ -856,6 +858,7 @@ const CLIENT_CHECKS: { [T in Exclude<ClientMessage["type"], MemoryClientType | k
   tool_waiting_user: (msg) => typeof msg.id === "string" && typeof msg.waiting === "boolean",
   conversation_create: (msg) => (msg.reading === undefined || isReadingTranscript(msg.reading)) && validRequestId(msg.requestId) && (msg.title === undefined || (typeof msg.title === "string" && msg.title.length <= CONVERSATION_TITLE_MAX)),
   conversation_rename: (msg) => validConversationId(msg.conversationId) && typeof msg.title === "string" && msg.title.length <= CONVERSATION_TITLE_MAX,
+  conversation_delete: (msg) => validConversationId(msg.conversationId),
   voice: (msg) => {
     if (!isVoiceClientMessage(msg)) return false;
     if ((msg.command.kind === "commit" || msg.command.kind === "input_context") && msg.command.input !== undefined) {
@@ -1228,6 +1231,7 @@ const SERVER_CHECKS: { [T in Exclude<ServerMessage["type"], keyof typeof SELF_CH
   conversation_list: (msg) => Array.isArray(msg.conversations) && msg.conversations.every(isConversationSummary),
   tool_call: (msg) => (!(msg.programId !== undefined && !validRequestId(msg.programId))) && (!(msg.programDeadline !== undefined && (!Number.isSafeInteger(msg.programDeadline) || msg.programDeadline < 0 || !msg.programId))),
   conversation_updated: (msg) => isConversationSummary(msg.conversation),
+  conversation_deleted: (msg) => validConversationId(msg.conversationId) && Array.isArray(msg.conversations) && msg.conversations.every(isConversationSummary),
   conversation_created: (msg) => isConversationSummary(msg.conversation) && validRequestId(msg.requestId),
   conversations_cleared: (msg) => validRequestId(msg.requestId) && typeof msg.ok === "boolean" && Array.isArray(msg.conversations) && msg.conversations.every(isConversationSummary) && (msg.error === undefined || isShortText(msg.error)),
   skill_operations_result: (msg) => {

@@ -1,7 +1,8 @@
 import type { ConversationPersistence, QueuedTask } from "@sideagent/agent/browser-core";
 import { isConversationSummary, validConversationId, type ConversationSummary } from "../../../shared/protocol.js";
 import { isReadingTranscript, type ReadingTranscript } from "../../../shared/reading.js";
-import { clearAllSessionData, clearConversationsDb, clearDurableStorage, conversationsDb, readRequest } from "../shared/durable-store.js";
+import { clearAllSessionData, clearConversationsDb, clearDurableStorage, conversationsDb, deleteArtifacts, readRequest } from "../shared/durable-store.js";
+import { deleteSessionLines } from "./pi-session-keys.js";
 
 const INDEX_KEY = "index";
 
@@ -92,6 +93,21 @@ export async function openConversationStore(log: (message: string) => void): Pro
       usable = true;
       await clearAllSessionData();
       await clearDurableStorage();
+    },
+    // WHY: 一个会话在磁盘上有六份数据：目录条目、划词记录、排队任务、聊天记录、生成文件、持久化目录。都在这里删，别处不再碰。
+    async forget(id) {
+      summaries = summaries.filter(summary => summary.id !== id);
+      readings.delete(id);
+      await queueWrite.catch(() => {});
+      const kept = (queue as QueuedTask[]).filter(job => job.request?.conversationId !== id);
+      queue = kept;
+      await Promise.all([put(INDEX_KEY, summaries), put(READINGS_KEY, Object.fromEntries(readings)), put(QUEUE_KEY, kept)]);
+      await deleteSessionLines(id);
+      await deleteArtifacts(id);
+      if (typeof globalThis.navigator?.storage?.getDirectory === "function") {
+        const { deleteDurableStorage } = await import("./durable-storage.js");
+        await deleteDurableStorage(id);
+      }
     },
     taskQueue: {
       load: () => queue,

@@ -1,16 +1,10 @@
 import { SessionLog } from '@sideagent/agent/browser-core';
 import { durableTransaction, readRequest, sessionDataCacheEpoch } from '../shared/durable-store.js';
+import { DIRECTORY, LINE_PREFIX, indexKey, lineRange, parseSessionConversationId } from './pi-session-keys.js';
 
 type Item = { text: string; directory: boolean; modifiedAt: number };
 
-const DIRECTORY = 'pi:/sessions/----';
-const LINE_PREFIX = 'pi:line:';
-// WHY: pi: prefix preserves checkpoint fault injection and avoids colliding with pi:/sessions/----/ file listing expectations.
-const INDEX_PREFIX = 'pi:idx:';
-
 const put = (store: IDBObjectStore, key: string, item: Item) => readRequest(store.put(item, key));
-const lineRange = (key: string) => IDBKeyRange.bound(`${LINE_PREFIX}${key}:`, `${LINE_PREFIX}${key}:\uffff`);
-const indexKey = (conversationId: string) => `${INDEX_PREFIX}${conversationId}`;
 
 let cachedIndexedDb: unknown = null;
 let cachedEpoch = -1;
@@ -29,17 +23,6 @@ function recordDirectoryKey(conversationId: string, key: string): void {
   const existing = dirKeysByConv.get(conversationId);
   if (!existing) dirKeysByConv.set(conversationId, [key]);
   else if (!existing.includes(key)) existing.push(key);
-}
-
-function parseSessionConversationId(key: string): string | null {
-  const prefix = `${DIRECTORY}/`;
-  if (!key.startsWith(prefix) || !key.endsWith('.jsonl')) return null;
-  const filename = key.slice(prefix.length);
-  if (filename.includes('/')) return null;
-  const sep = filename.indexOf('_');
-  if (sep < 0) return null;
-  const id = filename.slice(sep + 1, -'.jsonl'.length);
-  return id || null;
 }
 
 const appendLine = (key: string) => {
@@ -84,7 +67,7 @@ async function resolveSessionKey(store: IDBObjectStore, conversationId: string):
   for (const key of keys) {
     const parsedId = parseSessionConversationId(key);
     if (parsedId) recordDirectoryKey(parsedId, key);
-    if (!key.slice(DIRECTORY.length + 1).includes('/') && key.endsWith(`_${conversationId}.jsonl`)) candidates.push(key);
+    if (parsedId === conversationId) candidates.push(key);
   }
   const latest = await findLatestMatch(store, candidates);
   return latest ? { ...latest, indexed: false } : undefined;

@@ -82,7 +82,7 @@ import { detachSoon, sendCommand } from "./debugger.js";
 import { isMarkActionId, markActionUserText } from "../shared/mark-actions.js";
 import { bringForwardForUser } from "./foreground.js";
 import { circledNames, locatedRef } from "./located-names.js";
-import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, assertTargetTabOpen, resolveReadableTab } from "./state.js";
+import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, clearConversationTitle, assertTargetTabOpen, resolveReadableTab } from "./state.js";
 import { isRestrictedPage, RestrictedPageError } from '../../../shared/restricted-page.js';
 import { approveNetworkOrigin, confirmRequest, confirmUnverifiedNetwork, isDirectPublicHost, isNetworkOriginApproved, isNetworkOriginRead, markDirectPublicHost, markNetworkOriginRead, reportSendClick, type SendGuard } from "./send-confirm.js";
 import { readElement } from "./exec/read-element.js";
@@ -585,13 +585,19 @@ const transport = new Uplink({
 
    if (msg.type === "conversation_updated") { handleConversationUpdated(msg); return; }
 
+   if (msg.type === "conversation_deleted") {
+     void forgetConversation(msg);
+
+     return;
+   }
+
    if (msg.type === "conversation_created") {
      const requester = msg.requestId ? panelCreations.get(msg.requestId) : undefined;
 
      if (msg.requestId) panelCreations.delete(msg.requestId);
 
-     if (requester && connectedPanels.has(requester)) selectInPanel(requester, msg.conversation.id);
      upsertSummary(msg.conversation);
+     if (requester && connectedPanels.has(requester)) selectInPanel(requester, msg.conversation.id);
      syncConversationTitle(msg.conversation.id, msg.conversation.title);
      controller(msg.conversation.id);
      reading.created(msg);
@@ -1500,32 +1506,65 @@ async function updateHostHistory(replacement?: { conversationId: string; windowS
  return reply;
 }
 
-async function clearStoredChatKeys(): Promise<void> {
+async function clearStoredChatKeys(conversationId?: string): Promise<void> {
  const [localKeyList, sessionKeyList] = await Promise.all([
   storageKeys(chrome.storage.local),
   storageKeys(chrome.storage.session),
  ]);
  const allLocalKeys = localKeyList ?? Object.keys(await chrome.storage.local.get(null));
  const allSessionKeys = sessionKeyList ?? Object.keys(await chrome.storage.session.get(null));
- const localKeys = allLocalKeys.filter(key =>
+ const mine = (key: string) => conversationId === undefined || key.endsWith(`:${conversationId}`);
+ const localKeys = allLocalKeys.filter(key => mine(key) && (
   key.startsWith(HISTORY_PREFIX)
   || key === HISTORY_META_KEY
   || key.startsWith("sideagent_conversation_draft:")
   || key.startsWith("sideagent_conversation_draft_attachments:")
-  || key === "selectedConversationId"
-  || key === "sideagent_open_threads_hidden",
- );
- const sessionKeys = allSessionKeys.filter(key =>
+  || (conversationId === undefined && (key === "selectedConversationId" || key === "sideagent_open_threads_hidden"))
+ ));
+ const sessionKeys = allSessionKeys.filter(key => mine(key) && (
   key.startsWith(HISTORY_PREFIX)
   || key.startsWith("controlGate:")
-  || key === ASK_STORE || key === NUDGE_DRAFT_KEY
-  || key === "selectedConversationId",
- );
+  || (conversationId === undefined && (key === ASK_STORE || key === NUDGE_DRAFT_KEY || key === "selectedConversationId"))
+ ));
 
  await Promise.all([
   localKeys.length ? chrome.storage.local.remove(localKeys) : Promise.resolve(),
   sessionKeys.length ? chrome.storage.session.remove(sessionKeys) : Promise.resolve(),
  ]);
+}
+
+// WHY: 助手删掉会话后，后台还留着它的控制器、标题缓存、草稿和聊天记录键。不一起清，重连时它会复活。
+async function forgetConversation(deleted: Extract<ServerMessage, { type: "conversation_deleted" }>): Promise<void> {
+ const id = deleted.conversationId;
+
+ controllers.get(id)?.dispose();
+ controllers.delete(id);
+ unwatchFillUndo(id);
+ clearConversationTitle(id);
+ lastSentTitle.delete(id);
+ lastTaskViews.delete(id);
+ latestModelInfo.delete(id);
+ knownStoredHistoryIds.delete(id);
+ waitingRestoreIds.delete(id);
+ delete historyMeta[HISTORY_PREFIX + id];
+ summaryById.delete(id);
+ conversationSummaries = deleted.conversations;
+ for (const summary of deleted.conversations) summaryById.set(summary.id, summary);
+ await clearStoredChatKeys(id);
+
+ // WHY: 正在看它的侧栏切到最近用过的另一个会话；一个都不剩时助手已新建 default。
+ const next = [...conversationSummaries].sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? "default";
+
+ if (selectedConversationId === id) {
+   selectedConversationId = next;
+   setVisibleConversationId(next);
+   await chrome.storage.local.set({ selectedConversationId: next });
+ }
+ for (const port of connectedPanels) {
+   if (panelConversation(port) === id) selectInPanel(port, next);
+   try { port.postMessage({ kind: "conversation_deleted", conversationId: id, selectedConversationId: panelConversation(port) } satisfies BgToPanel); } catch {  }
+ }
+ broadcastConversations();
 }
 
 async function clearAllChatHistory(): Promise<void> {
