@@ -271,39 +271,57 @@ const switchConversationExpr = (id) => `(() => {
   return "switched";
 })()`;
 
+const panelConversationExpr = `sessionStorage.getItem("sideagent-panel-conversation")`;
+
 const conversationAnswerExpr = (id) => `(() => {
-  if (sessionStorage.getItem("sideagent-panel-conversation") !== ${JSON.stringify(id)}) {
-    return { active: false, ready: false, streaming: false, text: "" };
-  }
-  const assistants = [...document.querySelectorAll("#messages .msg.assistant")];
-  const answer = assistants.filter((el) => el.dataset?.deliveryKind !== "ack" && !el.classList?.contains("opening-line")).at(-1) ?? assistants.at(-1);
-  const text = (answer?.innerText ?? answer?.textContent ?? "").trim();
-  const streaming = !!document.querySelector("#messages .msg.assistant.streaming, #messages .msg.assistant[data-revealing]");
-  return { active: true, ready: text.length > 0 && !streaming, streaming, text };
+  if (${panelConversationExpr} !== ${JSON.stringify(id)}) return null;
+  const messages = [...document.querySelectorAll("#messages .msg")];
+  const start = messages.findLastIndex(el => el.className.split(/\\s+/).includes("user"));
+  if (start < 0 || document.querySelector("#messages .msg.assistant.streaming, #messages .msg.assistant[data-revealing]")) return null;
+  return messages.slice(start).map(el => {
+    const body = el.querySelector?.(".user-msg-text") ?? el;
+    const controls = el.querySelector?.(".answer-actions")?.innerText?.trim();
+    const text = (body.innerText ?? body.textContent ?? "").trim();
+    return {
+      cls: el.className,
+      kind: el.dataset.deliveryKind,
+      text: controls && text.endsWith(controls) ? text.slice(0, -controls.length).trim() : text,
+    };
+  });
 })()`;
+
+export function panelActivitySignature(snap, othersRunning) {
+  return JSON.stringify([snap.msgs.map((m) => m.text.length), snap.runs.map((r) => [r.title, r.chips.length]), snap.abortVisible, snap.running, snap.streaming, othersRunning]);
+}
 
 export async function hasOtherRunningConversations(evalIn, ps) {
   const list = await evalIn(ps, readConversationsExpr(true)).catch(() => []);
   return list.some((c) => !c.selected && (c.status === "running" || c.state === "进行中" || c.state === "运行中"));
 }
 
-export async function collectParallelAnswers(evalIn, ps, { waitMs = 3000, pollMs = 100 } = {}) {
+export async function collectParallelAnswers(evalIn, ps, { turns, waitMs = 3000, pollMs = 100 } = {}) {
   const answers = [];
   const list = await evalIn(ps, readConversationsExpr(false)).catch(() => []);
 
   for (const c of list) {
+    if (turns && !turns.has(c.id)) continue;
     const mode = await evalIn(ps, switchConversationExpr(c.id)).catch(() => "missing");
     if (mode === "missing") continue;
 
+    // WHY: 选中会话后历史消息会分批回放。必须看到本轮提问及其正式回答，当前会话也不能提前结束。
     const deadline = Date.now() + waitMs;
-    let last = "";
     while (true) {
-      const probe = await evalIn(ps, conversationAnswerExpr(c.id)).catch(() => ({ active: false, ready: false, streaming: false, text: "" }));
-      last = probe.text ?? "";
-      if (probe.ready || (mode === "already" && !probe.streaming) || Date.now() >= deadline) break;
+      const msgs = await evalIn(ps, conversationAnswerExpr(c.id)).catch(() => null);
+      if (msgs?.length && (!turns || msgs[0].text === turns.get(c.id))) {
+        const answer = gradedTurn(msgs).answers.at(-1);
+        if (answer) {
+          answers.push(`【${c.title}】（${c.state}）\n${answer.text}`);
+          break;
+        }
+      }
+      if (Date.now() >= deadline) break;
       await sleep(pollMs);
     }
-    answers.push(`【${c.title}】（${c.state}）\n${last}`);
   }
 
   return answers;
@@ -582,8 +600,19 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
     }
 
     let pageB = null;
+    const parallelTurns = new Map();
 
     if (task.parallel) {
+      const rememberTurn = async (prompt, previousCount) => {
+        const id = await until(async () => {
+          const turn = await evalIn(ps, `({ id: ${panelConversationExpr}, count: document.querySelectorAll("#messages .msg.user").length })`);
+
+          return turn.count > previousCount && !parallelTurns.has(turn.id) && turn.id;
+        }, 15000, "parallel prompt sent");
+
+        parallelTurns.set(id, prompt.trim());
+      };
+      await rememberTurn(rec.typed_prompt ?? task.prompt, askedBefore);
       pageB = await rp.attach((await rp.cdp.send("Target.createTarget", { url: siteUrl(task.parallel.site_url) })).targetId);
       await until(async () => (await evalIn(pageB, "document.readyState").catch(() => "")) === "complete", 45000, "parallel tab load").catch((e) => rec.errors.push(`parallel: ${e.message}`));
       await rp.cdp.send("Page.bringToFront", {}, pageB);
@@ -593,6 +622,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
       await rp.typeText(ps, task.parallel.prompt);
       await rp.pressEnter(ps);
       rec.parallel = { site_url: task.parallel.site_url, prompt: task.parallel.prompt, sent_at: t(Date.now()) };
+      await rememberTurn(task.parallel.prompt, 0);
     }
 
     const takeover = async () => {
@@ -715,14 +745,13 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
 
       const progress = runProgress(trace, snap.runs.at(-1) ?? { checking: snap.checking });
       const settled = progress.settled;
-      const sig = JSON.stringify([snap.msgs.map((m) => m.text.length), snap.runs.map((r) => [r.title, r.chips.length]), snap.abortVisible, snap.running, snap.streaming]);
-
-      if (sig !== lastSig) { lastSig = sig; lastChange = now; }
-
       const localIdle = !snap.abortVisible && !snap.running && !snap.streaming && !progress.checking;
       const othersRunning = localIdle && Boolean(task.parallel) && await hasOtherRunningConversations(evalIn, ps);
+      const sig = panelActivitySignature(snap, othersRunning);
+      if (sig !== lastSig) { lastSig = sig; lastChange = now; }
+
       const idle = localIdle && !othersRunning;
-      rec.settle_probe = { at_s: t(now), ...progress, rawChecking: snap.checking, running: snap.running, streaming: snap.streaming, abortVisible: snap.abortVisible };
+      rec.settle_probe = { at_s: t(now), ...progress, othersRunning, rawChecking: snap.checking, running: snap.running, streaming: snap.streaming, abortVisible: snap.abortVisible };
       const answered = afterUser.some((m) => /assistant/.test(m.cls) && m.text);
 
       if (idle && visible && ((settled && answered && now - lastChange > 4000) || (answered && now - lastChange > 8000) || (settled && now - lastChange > 12000))) { ended = lastChange; break; }
@@ -765,9 +794,15 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
     }
 
     if (task.parallel) {
-      const answers = await collectParallelAnswers(evalIn, ps);
-      if (answers.length) rec.final_answer_verbatim = answers.join("\n\n");
+      const answers = await collectParallelAnswers(evalIn, ps, { turns: parallelTurns });
       rec.parallel.conversations = answers.length;
+      rec.final_answer_verbatim = answers.join("\n\n");
+      if (answers.length !== parallelTurns.size) {
+        rec.parallel.partial_answers = answers;
+        rec.final_answer_verbatim = "";
+        rec.errors.push(`harness: collected ${answers.length}/${parallelTurns.size} parallel answers`);
+        if (rec.status === "completed") rec.status = "error";
+      }
     }
 
     if (selected) {
