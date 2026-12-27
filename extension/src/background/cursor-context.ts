@@ -6,15 +6,11 @@ const verifiedDom = new Map<number, number>();
 
 let listening = false;
 
-function clearTab(tabId: number): void {
-  contexts.delete(tabId);
-  verifiedCursor.delete(tabId);
-  verifiedDom.delete(tabId);
-}
-
 export function invalidateExtensionContext(tabId: number, contextId?: number): void {
   if (contextId === undefined) {
-    clearTab(tabId);
+    contexts.delete(tabId);
+    verifiedCursor.delete(tabId);
+    verifiedDom.delete(tabId);
     return;
   }
   contexts.get(tabId)?.delete(contextId);
@@ -36,17 +32,17 @@ function listen(): void {
     } else if (method === "Runtime.executionContextDestroyed" && p.executionContextId !== undefined) {
       invalidateExtensionContext(source.tabId, p.executionContextId);
     } else if (method === "Runtime.executionContextsCleared") {
-      clearTab(source.tabId);
+      invalidateExtensionContext(source.tabId);
     }
   });
   chrome.debugger.onDetach?.addListener(source => {
-    if (source.tabId != null) clearTab(source.tabId);
+    if (source.tabId != null) invalidateExtensionContext(source.tabId);
   });
   chrome.tabs?.onUpdated?.addListener((tabId, info) => {
-    if (info.status === "loading") clearTab(tabId);
+    if (info.status === "loading") invalidateExtensionContext(tabId);
   });
   chrome.tabs?.onRemoved?.addListener(tabId => {
-    clearTab(tabId);
+    invalidateExtensionContext(tabId);
   });
 }
 

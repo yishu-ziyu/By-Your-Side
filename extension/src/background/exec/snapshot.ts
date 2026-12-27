@@ -19,7 +19,7 @@ import { recordLocatedNodes } from "../located-names.js";
 import { forgetPage, freshLines, hasPageBaseline, knownItems, pageChangesSince, rememberPage } from "../page-changes.js";
 import { withTimeout } from "../timeout.js";
 import { assertNoPendingDialog } from "../page-events.js";
-import { readCurrentDocument, waitForInteractive } from "./page-readiness.js";
+import { waitForInteractive } from "./page-readiness.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { overlayHostSelector } from "../../shared/overlay.js";

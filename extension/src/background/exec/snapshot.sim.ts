@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const cdpMethods: string[] = [];
 let sendCommandImpl: (method: string, params?: Record<string, unknown>) => unknown = method => {
   throw new Error(`没料到会调用 ${method}`);
 };
@@ -14,10 +13,7 @@ let sendCommandImpl: (method: string, params?: Record<string, unknown>) => unkno
   debugger: {
     attach: async () => {},
     detach: async () => {},
-    sendCommand: async (_target: unknown, method: string, params?: Record<string, unknown>) => {
-      cdpMethods.push(method);
-      return sendCommandImpl(method, params);
-    },
+    sendCommand: async (_target: unknown, method: string, params?: Record<string, unknown>) => sendCommandImpl(method, params),
     onEvent: { addListener: () => {} },
     onDetach: { addListener: () => {} },
   },
