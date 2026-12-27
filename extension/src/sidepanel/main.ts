@@ -2377,12 +2377,12 @@ toBottomBtn.onclick = () => {
 
 const USER_MSG_FILES_SHOWN = 4;
 
-function pickChip(pick: PagePick, src: string): HTMLElement {
+function pickChip(pick: PagePick, src?: string): HTMLElement {
   const chip = document.createElement("div");
   chip.className = "file-chip user-msg-file user-msg-pick";
   chip.title = pick.text.slice(0, 300) || pick.title;
   const thumb = document.createElement("img");
-  thumb.src = src;
+  if (src) thumb.src = src;
   thumb.alt = "";
   const text = document.createElement("span");
   text.className = "file-chip-text";
@@ -2393,7 +2393,8 @@ function pickChip(pick: PagePick, src: string): HTMLElement {
   meta.className = "file-chip-meta";
   meta.textContent = pickDetail(pick);
   text.append(name, meta);
-  chip.append(thumb, text);
+  if (src) chip.append(thumb);
+  chip.append(text);
 
   return chip;
 }
@@ -2429,7 +2430,7 @@ function addUserMsg(text: string, all?: Attachment[], requestId?: string): HTMLE
         if (att.note) chip.title = att.note;
         thumbs.appendChild(chip);
       } else if (att.pick) {
-        thumbs.appendChild(pickChip(att.pick, `data:${att.mimeType};base64,${att.dataBase64}`));
+        thumbs.appendChild(pickChip(att.pick, att.type === "image" ? `data:${att.mimeType};base64,${att.dataBase64}` : undefined));
       } else if (att.type === "image") {
         const img = document.createElement("img");
         img.className = "user-msg-img-thumb";

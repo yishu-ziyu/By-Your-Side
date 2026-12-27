@@ -7,7 +7,7 @@ export const pickDetail = (pick: PagePick): string => pick.secret ? `${hostOf(pi
 interface PagePickerOptions {
   button: HTMLButtonElement;
   picks(): PagePick[];
-  add(pick: PagePick, dataUrl: string): Promise<void>;
+  add(pick: PagePick, dataUrl: string | null): Promise<void>;
   remove(pickId: string): void;
   sent(): void;
   onActive(active: boolean): void;
@@ -90,7 +90,6 @@ export class PagePicker {
 
     if (message.type === "unpick") return this.opts.remove(message.id);
 
-    if (!message.image) { this.opts.onError("这一处没截到画面。再点一次。"); this.sync(); return; }
     await this.opts.add({ ...message.pick, tabId: session.tabId }, message.image);
   }
 }

@@ -29,8 +29,13 @@ export function capturedCite(cite: DiagramCite, sources?: AnswerSourceMap): { so
     if (start < 0 || source.text.indexOf(anchor, start + 1) >= 0) return undefined;
     return { source, start, end: start + anchor.length };
   }
-  const pattern = new RegExp(anchor.split(/\s+/).map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+'), 'iu');
+  const pattern = new RegExp(anchor.split(/\s+/).map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+'), 'giu');
   const match = pattern.exec(source.text);
+  if (match) {
+    // WHY: 重叠的两处也不能凭第一次命中决定引用落点。
+    pattern.lastIndex = match.index + [...match[0]][0]!.length;
+    if (pattern.test(source.text)) return undefined;
+  }
   return match ? {source,start:match.index,end:match.index+match[0].length} : undefined;
 }
 

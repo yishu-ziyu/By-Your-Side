@@ -118,7 +118,14 @@ export interface FileAttachment {
   note?: string;
 }
 
-export type Attachment = ImageAttachment | FileAttachment | QuoteAttachment;
+export interface PickAttachment {
+  type: "pick";
+  id: string;
+  name: string;
+  pick: PagePick;
+}
+
+export type Attachment = ImageAttachment | FileAttachment | QuoteAttachment | PickAttachment;
 
 function isFileAttachment(a: Record<string, unknown>): boolean {
   if (typeof a.name !== "string" || !a.name || a.name.length > 256) return false;
@@ -163,6 +170,8 @@ export function isAttachment(v: unknown): v is Attachment {
   if (a.type === "file") return isFileAttachment(a);
 
   if (a.type === "quote") return isQuoteAttachment(a);
+
+  if (a.type === "pick") return typeof a.name === "string" && !!a.name && a.name.length <= 256 && isPagePick(a.pick);
 
   if (a.type !== "image") return false;
 

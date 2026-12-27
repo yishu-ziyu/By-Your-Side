@@ -1,7 +1,7 @@
 import { el, svgNode } from "../shared/display.js";
 import { loadFileRead } from "../shared/file-read.js";
 import { plainError } from "../../../shared/user-facing.js";
-import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type ImageAttachment } from "../../../shared/protocol.js";
+import { isAttachment, type Attachment, type FileAttachment, type FileFormat, type PickAttachment, type ImageAttachment } from "../../../shared/protocol.js";
 import type { QuoteAttachment } from "../../../shared/quote.js";
 import { quoteTile, syncQuoteStrip } from "./quote-selection.js";
 import type { PagePick } from "../../../shared/page-pick.js";
@@ -64,7 +64,8 @@ interface QuoteItem {
   dom: { tile: HTMLElement };
 }
 
-type Item = AttachmentItem | FileItem | QuoteItem;
+type TextPick = { kind: "pick"; id: string; name: string; pick: PagePick; dom: AttachmentItem["dom"] };
+type Item = AttachmentItem | FileItem | QuoteItem | TextPick;
 
 interface AttachmentItem {
   kind: "image";
@@ -82,6 +83,10 @@ interface AttachmentItem {
     pText: HTMLElement;
     dismissBtn: HTMLElement;
   };
+}
+
+function hasPick(item: Item): item is TextPick | (AttachmentItem & { pick: PagePick }) {
+  return "pick" in item && !!item.pick;
 }
 
 function parseDataUrl(dataUrl: string): { mimeType: SupportedImageMime; dataBase64: string } {
@@ -150,6 +155,7 @@ export class AttachmentsManager {
     const stillReading = this.scopeItems(scope).filter((item) => item.kind === "file" && !item.attachment);
     const restored = (Array.isArray(attachments) ? attachments : []).filter(isAttachment).map((att): Item => {
       if (att.type === "quote") return this.quoteItem(att, scope);
+      if (att.type === "pick") return this.textPick(att, scope);
 
       if (att.type === "file") {
         const dom = this.createFileTileDom(att.id, att, scope);
@@ -633,6 +639,7 @@ export class AttachmentsManager {
       if (item.kind === "file") return item.attachment ? [item.attachment] : [];
 
       if (item.kind === "quote") return [item.attachment];
+      if (item.kind === "pick") return [{ type: "pick", id: item.id, name: item.name, pick: item.pick }];
       const attachment: ImageAttachment = { type: "image", id: item.id, name: item.name, mimeType: item.mimeType, dataBase64: item.dataBase64 };
 
       if (item.note) attachment.note = item.note;
@@ -688,19 +695,31 @@ export class AttachmentsManager {
   }
 
   public picks(scope = this.scopeId): PagePick[] {
-    return this.scopeItems(scope).flatMap(item => item.kind === "image" && item.pick ? [item.pick] : []);
+    return this.scopeItems(scope).flatMap(item => hasPick(item) ? [item.pick] : []);
   }
 
-  public addPick(pick: PagePick, dataUrl: string, scope = this.scopeId): Promise<unknown> {
+  private textPick({id, name, pick}: PickAttachment, scope: string): TextPick {
+    const dom = this.createFileTileDom(id, { name, format: "text", size: pick.text.length }, scope, pickDetail(pick));
+    dom.tile.classList.add("complete");
+    dom.path.style.strokeDashoffset = "0";
+    dom.pText.textContent = "100%";
+    if (scope === this.scopeId) this.stripEl.appendChild(dom.tile);
+    return { kind: "pick", id, name, pick, dom };
+  }
+
+  public async addPick(pick: PagePick, dataUrl: string | null, scope = this.scopeId): Promise<unknown> {
     const taken = new Set(this.scopeItems(scope).map(item => item.name));
     let name = pick.title;
     for (let n = 2; taken.has(name); n++) name = `${pick.title} (${n})`;
 
-    return this.addFromDataUrl(dataUrl, name, scope, pick);
+    if (dataUrl) return this.addFromDataUrl(dataUrl, name, scope, pick);
+    this.scopeItems(scope).push(this.textPick({ type: "pick", id: "pick_" + pick.id, name, pick }, scope));
+    this.updateVisibility(scope);
+    this.notifyDisplayChanged(scope);
   }
 
   public removePick(pickId: string, scope = this.scopeId): void {
-    const item = this.scopeItems(scope).find(entry => entry.kind === "image" && entry.pick?.id === pickId);
+    const item = this.scopeItems(scope).find(entry => hasPick(entry) && entry.pick.id === pickId);
 
     if (item) this.removeItem(item.id, scope);
   }
@@ -709,10 +728,10 @@ export class AttachmentsManager {
     const picks = this.picks(scope);
 
     return this.scopeItems(scope).filter(item => item.kind !== "quote").map((item): AttachmentSnapshot => {
-      if (item.kind === "image" && item.pick) {
+      if (hasPick(item)) {
         const number = picks.length > 1 ? `${picks.indexOf(item.pick) + 1}. ` : "";
 
-        return { id: item.id, name: `${number}${item.pick.title}`, detail: pickDetail(item.pick), state: "ready", imageUrl: item.dataUrl, text: item.pick.text, pick: item.pick };
+        return { id: item.id, name: `${number}${item.pick.title}`, detail: pickDetail(item.pick), state: "ready", imageUrl: item.kind === "image" ? item.dataUrl : undefined, text: item.pick.text, pick: item.pick };
       }
 
       if (item.kind === "image") {

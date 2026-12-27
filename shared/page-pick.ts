@@ -56,14 +56,15 @@ export function isPagePick(v: unknown): v is PagePick {
 
 const escaped = (text: string) => text.replace(/<(?=\/?picked\b)/gi, "‹");
 
-export function pickNotes(picks: ReadonlyArray<{ pick: PagePick; image: string }>, seesImages: boolean): string {
+export function pickNotes(picks: ReadonlyArray<{ pick: PagePick; image?: string }>, seesImages: boolean): string {
   if (!picks.length) return "";
   const parts = picks.map(({ pick, image }, index) => {
     const lines = [
       `<picked number="${index + 1}">`,
       `title: ${JSON.stringify(pick.title)}`,
       `page: ${JSON.stringify(pick.pageTitle)} ${pick.url} (tab ${pick.tabId})`,
-      ...(seesImages ? [`image: ${JSON.stringify(image)}`] : []),
+      ...(seesImages && image ? [`image: ${JSON.stringify(image)}`] : []),
+      ...(!image ? ["No screenshot for this part. Inspect the source tab if its appearance matters."] : []),
       ...(pick.locator ? [`locator: ${pick.locator}`] : []),
       `text:\n${pick.text || "(no text in this part)"}`,
       ...(pick.near ? [`text around it on the page:\n${pick.near}`] : []),
