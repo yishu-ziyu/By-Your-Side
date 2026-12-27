@@ -1,31 +1,27 @@
-# By Your Side
+# By Your Side 使用指南
 
-[English](./README.md) · [快速开始](#快速开始) · [安装 Chrome 扩展](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng) · [数据与隐私](#数据与隐私) · [开发指南](#开发指南)
-
-By Your Side 是 Chrome 侧栏里的 AI 助手。读报告时，点回答中带出处的数字就能回到原文。填表时，直接告诉它要填什么、在哪一步停下。
-
-> 帮我把预约填好：4 个人，王小明，13800000000，先别提交。
-
-![左边的预约表已填好人数、姓名和手机号，右边的侧栏显示「恢复这 3 处填写」，预约尚未提交。](./extension/assets/demo/fill-a-form.jpg)
-
-人数、姓名和手机号都填好了，预约还没提交。你可以逐项核对，也可以点「恢复这 3 处填写」一次撤回。
+[返回首页](./README.md) · [快捷键](#快捷键) · [操作确认](#哪些操作需要你确认) · [数据与隐私](#数据与隐私) · [开发指南](#开发指南)
 
 ## 快速开始
 
-需要桌面版 Chrome 和你自己的模型账号或 API 密钥。扩展不附带模型额度，费用由服务商决定。
+1. **打开侧栏。** [从应用商店安装](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng)后，在电脑上打开 Chrome 的扩展程序菜单，点 By Your Side。固定到工具栏后，下次可以直接点图标。
+2. **连接模型。** 第一次点「连接模型」，以后从侧栏右上角「… → 模型与语音」进入。在「模型与连接」里找到服务商，登录或填入密钥，再选「主模型」。
+3. **核对原文。** 打开一篇报道，问「文中最重要的三个数字是什么？请标出出处。」把鼠标移到带出处的数字上，看看它对应哪句话。
 
-1. **打开侧栏。** [安装扩展](https://chromewebstore.google.com/detail/by-your-side/emmojfmjolcafmjicpdaeljfgmefacng)后，在 Chrome 的扩展程序菜单或工具栏里点 By Your Side。
-2. **连接模型。** 首次使用点「连接模型」，以后可从「… → 模型与语音」进入。在「模型与连接」里找到服务商，登录或填入密钥，再选「主模型」。
-3. **问一个问题。** 打开一篇报道，问「文中最重要的三个数字是什么？请标出出处。」把鼠标移到带出处的数字上，核对原文。
+扩展不附带模型额度，费用由你选择的服务商决定。[查看支持的账号和语音服务](#模型语音与本机连接)
 
-下文以 `v0.3.0` 为例。商店更新可能较晚，如果找不到「插件」或无法点选页面提问，可查看 [GitHub 发布版](https://github.com/yishu-ziyu/By-Your-Side/releases/latest)。
+### 手动安装
+
+本指南以 `v0.3.0` 为例。如果商店版找不到「插件」或无法点选页面提问，可以先核对安装的版本。
+
+1. 在[版本发布页](https://github.com/yishu-ziyu/By-Your-Side/releases/latest)下载文件名以 `-unpacked.zip` 结尾的压缩包，解压到一个固定目录。
+2. 打开 `chrome://extensions`，开启「开发者模式」，点击「加载已解压的扩展程序」。
+3. 选择解压后包含 `manifest.json` 的目录。打开侧栏，按上面的步骤连接模型。
 
 <details>
-<summary>手动安装 ZIP，或从源码构建</summary>
+<summary>从源码构建</summary>
 
-从 [GitHub Releases](https://github.com/yishu-ziyu/By-Your-Side/releases/latest) 下载文件名以 `-unpacked.zip` 结尾的安装包并解压。
-
-如果想用主线最新代码，准备好 Node.js 22 或更高版本和 npm，运行以下命令。
+准备好 Node.js 22 或更高版本和 npm，在终端运行以下命令。
 
 ```bash
 git clone https://github.com/yishu-ziyu/By-Your-Side.git
@@ -34,7 +30,7 @@ npm install
 npm run build
 ```
 
-在 Chrome 地址栏打开 `chrome://extensions`，开启「开发者模式」，点「加载已解压的扩展程序」。用 ZIP 时选解压后含 `manifest.json` 的目录，用源码时选 `extension/dist/`。然后回到第 2 步连接模型。
+构建完成后，按[手动安装](#手动安装)的第 2、3 步加载 `extension/dist/` 目录。
 
 </details>
 
@@ -56,7 +52,7 @@ npm run build
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
 | 打开侧栏 | `⌘+Shift+Y` | `Ctrl+Shift+Y` |
-| 问选中的文字，未选中时点选页面 | `⌘+J` | `Ctrl+J` |
+| 选中文字后提问，或直接点选网页内容 | `⌘+J` | `Ctrl+J` |
 | 整页双语翻译，再按一次还原 | `Option+T` | `Alt+T` |
 
 快捷键没反应时，到 `chrome://extensions/shortcuts` 查看实际绑定。整页翻译还需要在设置的「插件」里开启。
@@ -65,11 +61,11 @@ npm run build
 
 助手用的是你当前登录的账号。确认前，请核对网站、收件人和将要发出的内容。
 
-- **修改或接管。** 你在页面上操作时，助手会暂停，等你操作完自动继续。想让它等你指示，点「接管」，处理完再点「交还」。要结束任务，点「中止」。
+- **暂停或接管。** 你在页面上操作时，助手会暂停，等你操作完自动继续。想让它等你指示，点「接管」，处理完再点「交还」。要结束任务，点「中止」。
 - **发送、提交和删除。** 识别到发送消息、发布、提交非搜索表单或删除时，助手会先在侧栏询问。发送时选「先不发」，助手就不能在这一轮再次发送。
 - **付款。** 识别到购买、结账或付款按钮时，助手会把页面带到前台，标出按钮，留给你亲自点击。
 
-**撤回有范围。** 提交前可以恢复普通表单的填写，密码框和富文本编辑器除外。已经发出的消息、提交的订单或网站保存的改动，需要到相应网站处理。
+**哪些内容能撤回？** 提交前，点侧栏里显示填写数量的恢复链接，可以还原普通表单字段。密码框和富文本编辑器不支持还原。已经发出的消息、提交的订单或网站保存的改动，需要到相应网站处理。
 
 Chrome 内部页面、扩展页面和应用商店限制扩展访问。遇到这些页面，可以粘贴相关文字或截图。画布和自定义编辑器也可能让助手看错位置。
 
@@ -78,7 +74,7 @@ Chrome 内部页面、扩展页面和应用商店限制扩展访问。遇到这�
 - **谁能看到内容？** 会话、设置和记忆保存在本机。扩展按需把对话、网页摘录、截图或音频发给你配置的模型或语音服务。网页也可能在你提交前就收到输入的内容。
 - **怎样停止记录？** 浏览习惯观察默认开启，可能记录网址、点击、搜索词和部分输入。侧栏打开时，记录可能交给模型归纳并消耗额度。到「记忆 → 看到的操作」点「暂停观察」。已有记录会保留，点「全部删除」可清除。
 - **还会自动读取页面吗？** 设置里「网页 → 主动建议」有独立开关。开启时，当前和近期页面的摘录也可能发给模型。
-- **备份存在哪？** 记忆更新后，扩展会把部分记忆和任务自动备份到下载目录的 `By-Your-Side` 文件夹。备份不含服务登录凭据，**文件未加密**，需要单独保管和删除。
+- **备份存在哪里？** 记忆更新后，扩展会把部分记忆和任务自动备份到下载目录的 `By-Your-Side` 文件夹。备份不含服务登录凭据，**文件未加密**，需要单独保管和删除。
 
 详见[隐私政策](./PRIVACY.md)和[安全模型](./SECURITY_MODEL.md)。网页里的恶意指令仍可能误导模型，重要操作请自己核对。
 
@@ -97,7 +93,7 @@ Chrome 内部页面、扩展页面和应用商店限制扩展访问。遇到这�
 
 ### 使用 Google Antigravity 账号
 
-在 macOS 或 Linux 上，安装支持 ACP 的 [Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)，确保终端能找到 `agy`。准备好 Node.js 22 或更高版本，在仓库根目录安装[本机连接程序](./connector/bys-connector.mjs)。
+在 macOS 或 Linux 上，安装支持 ACP 的 [Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)，确保终端能找到 `agy`。准备好 Node.js 22 或更高版本，按[手动安装](#手动安装)中的源码构建步骤下载仓库，在根目录安装[本机连接程序](./connector/bys-connector.mjs)。
 
 ```bash
 node connector/bys-connector.mjs install
@@ -122,7 +118,7 @@ node connector/bys-connector.mjs install-dictation "$HOME/Library/Application Su
 
 ## 开发指南
 
-先读[项目地图](./MAP.md)，再看[协作约定](./AGENTS.md)和[扩展开发说明](./extension/src/AGENTS.md)。从源码构建的步骤在[快速开始](#快速开始)。
+先读[项目地图](./MAP.md)，再看[协作约定](./AGENTS.md)和[扩展开发说明](./extension/src/AGENTS.md)。构建步骤见[手动安装](#手动安装)。
 
 | 目的 | 命令 |
 | --- | --- |
@@ -141,7 +137,7 @@ node connector/bys-connector.mjs install-dictation "$HOME/Library/Application Su
 
 [页面脚本](./extension/src/content)负责划词、翻译和指路。[设置](./extension/src/settings)管理服务连接和偏好。[共享代码](./shared)定义消息、操作权限与日志脱敏规则。回答里的交互图表和小工具在无网络的沙箱中运行，用户点击后小工具才能操作网页。
 
-更多入口见[本机连接](./connector)、[代码检查](./scripts/checks)、[形式化验证](./scripts/formal)、[浏览器验收](./scripts/acceptance)和[任务评测](./eval)。
+相关目录有[本机连接](./connector)、[代码检查](./scripts/checks)、[形式化验证](./scripts/formal)、[浏览器验收](./scripts/acceptance)和[任务评测](./eval)。
 
 </details>
 
@@ -160,5 +156,7 @@ node connector/bys-connector.mjs install-dictation "$HOME/Library/Application Su
 </details>
 
 [反馈问题](https://github.com/yishu-ziyu/By-Your-Side/issues)时请附上复现步骤、预期结果、实际表现和模型服务商。网址只贴公开页面，请隐去密钥和个人信息。
+
+## 许可说明
 
 仓库尚未发布开源许可证，保留所有权利。第三方组件的许可见[扩展许可声明](./extension/licenses/)和 [OpenUI 许可证](./extension/src/vendor/openui/LICENSE)。
