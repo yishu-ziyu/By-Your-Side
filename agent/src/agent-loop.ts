@@ -214,17 +214,15 @@ class FailoverLoop implements AgentLoop {
 
       if (index < 0) return;
 
+      if (!backup || !await this.inner.setModel(backup).then(() => true, () => false)) return;
       this.switchedThisRun = true;
+      const from = `${previous.provider}/${previous.id}`;
+      const to = `${backup.provider}/${backup.id}`;
+      this.fallback = { at: Date.now(), primary: previous };
+      await this.inner.sessionManager.appendCustomEntry("sideagent-model-fallback-v1", { from, to });
+      this.onSwitch(from, to, "fallback");
+      if (this.stopped) return;
       this.heldEnd = undefined;
-
-      if (backup && await this.inner.setModel(backup).then(() => true, () => false)) {
-        const from = `${previous.provider}/${previous.id}`;
-        const to = `${backup.provider}/${backup.id}`;
-        this.fallback = { at: Date.now(), primary: previous };
-        await this.inner.sessionManager.appendCustomEntry("sideagent-model-fallback-v1", { from, to });
-        this.onSwitch(from, to, "fallback");
-      }
-
       this.inner.agent.state.messages = [...messages.slice(0, index), ...messages.slice(index + 1)];
 
       if (this.stopped) return;

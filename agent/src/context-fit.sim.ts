@@ -251,3 +251,11 @@ test('模型拒绝已截断的本轮结果后仍能再次缩短，保留原文�
   assert.ok(retries > 0);
   assert.deepEqual(earlierResultContent(messages, 'earlier:large'), [{ type: 'text', text }]);
 });
+
+test("连续密集的附件搜索命中也受文本预算约束，并提供继续读取的位置", async () => {
+  const tool = createReadAttachmentTool(() => [], undefined, () => true, () => [{ type: "text", text: "abc ".repeat(14000) }]);
+  const result = await tool.execute("search", { name: "earlier:large", query: "abc" }, undefined, undefined, undefined as never);
+  const body = result.content[0]!;
+  assert.ok(body.type === "text" && body.text.length < 17000);
+  assert.match(body.text, /continue at offset 16000/);
+});

@@ -78,3 +78,19 @@ test('流式增量事件不触发 onUpdate 重投影，结束时仍保留完整�
   assert.equal(updates, 1);
   assert.equal(progress.snapshot().conversationContext?.latestResult?.text, Array.from({ length: 50 }, (_, i) => `字${i}`).join(''));
 });
+
+test("关闭工作页后按实际关闭的编号核对，旧记录也可用完整标签列表解除等待", async () => {
+  const { TaskReadback } = await import("./task-readback.js");
+  const read = new TaskReadback();
+  read.closedTab("main", null, 9);
+  read.observedTabs("main", [9], read.version());
+  assert.ok(read.needsReadback());
+  read.observedTabs("main", [10], read.version());
+  assert.ok(!read.needsReadback());
+  read.closedTab("main", null);
+  read.observedTabs("other", [], read.version());
+  read.observedTabs("main", [], read.version() - 1);
+  assert.ok(read.needsReadback());
+  read.observedTabs("main", [], read.version());
+  assert.ok(!read.needsReadback());
+});

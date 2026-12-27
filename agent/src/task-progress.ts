@@ -563,7 +563,7 @@ if(page)this.recoveryInput.page=page;
         if (started.durableEffect && fact !== 'not_executed') this.goals.invalidatePage(started.tabId);
 
         if(started.write&&fact!=='not_executed'){
-          if(started.tabAction==='close')this.readback.closedTab(member,started.tabId);
+          if(started.tabAction==='close')this.readback.closedTab(member,started.tabId,e.closedTabId);
           else {
             if(started.tabAction==='open')this.readback.forgetPage(member);
             this.readback.written(member,started.tabAction==='open'?null:started.tabId);

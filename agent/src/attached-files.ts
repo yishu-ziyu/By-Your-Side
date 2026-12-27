@@ -133,6 +133,8 @@ function search(file: IndexedDocument, query: string): string {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const lower = file.text.toLowerCase();
   const hits: Array<{ start: number; end: number }> = [];
+  let remaining = READ_MAX;
+  let clipped = false;
 
   for (let at = lower.indexOf(words[0]!); at >= 0 && hits.length < SEARCH_HITS_MAX; at = lower.indexOf(words[0]!, at + 1)) {
     const start = Math.max(0, at - SEARCH_CONTEXT);
@@ -141,8 +143,14 @@ function search(file: IndexedDocument, query: string): string {
 
     if (!words.every(word => window.includes(word))) continue;
 
-    if (hits.length && start <= hits.at(-1)!.end) { hits.at(-1)!.end = end; continue; }
-    hits.push({ start, end });
+    const last = hits.at(-1);
+    const overlap = last && start <= last.end;
+    const from = overlap ? last.end : start;
+    const stop = Math.min(end, from + remaining);
+    if (overlap) last.end = stop;
+    else hits.push({ start, end: stop });
+    remaining -= stop - from;
+    if (!remaining) { clipped = stop < file.text.length; break; }
   }
 
   if (!hits.length) return `No passage in ${file.name} contains ${JSON.stringify(query)}. Try other words, or read by offset.`;
@@ -151,7 +159,7 @@ function search(file: IndexedDocument, query: string): string {
     return `[offset ${hit.start}${part ? `, ${part}` : ""}]\n${file.text.slice(hit.start, hit.end)}`;
   }).join("\n…\n");
 
-  return `${hits.length} passage(s) in ${file.name} matching ${JSON.stringify(query)}${hits.length === SEARCH_HITS_MAX ? " (first 8 shown; narrow the query for more)" : ""}:\n${wrapPageContent(body, { title: file.name })}`;
+  return `${hits.length} passage(s) in ${file.name} matching ${JSON.stringify(query)}${clipped ? ` (limited; continue at offset ${hits.at(-1)!.end})` : hits.length === SEARCH_HITS_MAX ? " (first 8 shown; narrow the query for more)" : ""}:\n${wrapPageContent(body, { title: file.name })}`;
 }
 
 function readEarlierObservation(

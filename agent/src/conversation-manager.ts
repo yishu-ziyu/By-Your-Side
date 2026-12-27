@@ -2013,6 +2013,7 @@ return receipt;
       await this.syncTask(request.conversationId, false, targetProgress.snapshot());
       throw new TaskActionRejected('任务已取消或暂停，没有启动。');
     }
+    const priorTitle = { title: entry.summary.title, isUntitled: entry.summary.isUntitled };
     this.taskQueue.bindRun(request.conversationId, acceptedRunId);
     if (isUntitledConversation(entry.summary)) {
       entry.summary.title = title;
@@ -2029,6 +2030,17 @@ return receipt;
       else entry.runtime.session.startTask(request.text ?? '', request.context, request.attachments);
     } catch (error) {
       this.pendingStarts.delete(request.conversationId);
+      if (targetProgress.currentRunId() === acceptedRunId) {
+        targetProgress.abort();
+        const cancelled = targetProgress.snapshot();
+        targetProgress.restoreResults(beforeAccept);
+        if (entry.summary.title === title && !entry.summary.renamed) Object.assign(entry.summary, priorTitle);
+        this.publishRunIdentity(request.conversationId);
+        await Promise.all([
+          this.syncTask(request.conversationId, false, cancelled),
+          entry.runtime.session.persistTaskResults?.(beforeAccept),
+        ]);
+      }
       throw error;
     }
 
@@ -2648,6 +2660,8 @@ return receipt;
   }
 
   private async persistAbortedConversation(id: string, entry: ConversationEntry): Promise<void> {
+    this.pendingStarts.delete(id);
+    this.checkpointResumes.delete(id);
     this.pendingTextFollowUps.clear(id);
     const progress = this.progress.get(id);
     progress?.abort();
@@ -3127,6 +3141,10 @@ return true;}
 return;
     }
 
+    if (message.type === "user_message" && entry.runtime.session.isHeld()) {
+      entry.runtime.handleMessage(message);
+      return;
+    }
     if(message.type==='user_message'&&message.context?.tabId!==undefined)this.taskPages.set(id,message.context.tabId);
 
     if (message.type === "user_message") {

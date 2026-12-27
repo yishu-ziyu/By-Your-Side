@@ -159,8 +159,8 @@ export class AnswerCheck {
     const judged = await this.judge(pass);
 
     if (!judged) {
+      if (this.host.gate.isCurrent(pass.check)) return this.abandon(pass, null);
       log.flush();
-
       return;
     }
 

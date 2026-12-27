@@ -199,3 +199,11 @@ test("a step the user refused settles only that step", async () => {
   assert.equal(await judge([{ text: "提交预订", done: true }, { text: "看菜单", done: false }]), "open");
   assert.equal(await judge([{ text: "提交预订", done: true }], []), "open");
 });
+
+test("出处已截断且没有复制冲突时，直接说明未完成核对，不发起额外判断", async () => {
+  let calls = 0;
+  const verdict = await checkGoal({ models: { completeSimple: async () => { calls++; return assistantReply(JSON.stringify({ status: "done", items: [] })); } } },
+    model, { ...baseInput, lastReply: "已列出来源", sourceCitations: { items: [], documents: [], truncated: true } }, AbortSignal.timeout(5000));
+  assert.equal(calls, 0);
+  assert.equal(verdict.cause, "citations_truncated");
+});

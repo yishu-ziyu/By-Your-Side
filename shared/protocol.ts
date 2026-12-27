@@ -440,7 +440,7 @@ export type AgentUiEvent =
   | { kind: "text_delta"; delta: string }
   | { kind: "thinking_delta"; delta: string }
   | { kind: "tool_start"; toolCallId: string; name: string; params: Record<string, unknown>; detail?: { text: string; href?: string }; valueHash?: string }
-  | { kind: "tool_end"; toolCallId: string; name: string; isError: boolean; resultText?: string; pageTitle?: string; timeout?: { copy: string; retry: boolean }; executionFact?: ToolExecutionFact;  reason?: string;  repeatRefused?: true;  heldReason?: HeldReason;  sendConfirmed?: true;  readback?: FieldReadback;  pageTarget?: { target: string; label: string; tabId: number; url: string };  skill?: { id: string; name: string; outcome: "saved" | "used" | "unused" } }
+  | { kind: "tool_end"; closedTabId?: number; toolCallId: string; name: string; isError: boolean; resultText?: string; pageTitle?: string; timeout?: { copy: string; retry: boolean }; executionFact?: ToolExecutionFact;  reason?: string;  repeatRefused?: true;  heldReason?: HeldReason;  sendConfirmed?: true;  readback?: FieldReadback;  pageTarget?: { target: string; label: string; tabId: number; url: string };  skill?: { id: string; name: string; outcome: "saved" | "used" | "unused" } }
   | { kind: "tool_observation"; toolCallId: string; name: string; target: string | null; tabId: number | null; workingTab: boolean; text: string; truncated: boolean; tabIds?: number[]; url?:string; title?:string }
   | { kind: "send_confirm_wait"; waiting: boolean; confirm?: SendConfirmView }
   | { kind: "guide_wait"; waiting: boolean; guide?: GuideWait }
@@ -625,7 +625,7 @@ export interface ToolContract {
   get_active_tab: { params: Record<string, never>; data: { tab: TabInfo | null } };
   open_tab: { params: { url?: string }; data: { tabId: number; url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  tabClosed?: true } };
   switch_tab: { params: { tabId: number;  show?: boolean }; data: { tabId: number; verification?: SwitchTabVerification } };
-  close_tab: { params: { tabId?: number }; data: { closed: true } };
+  close_tab: { params: { tabId?: number }; data: { closed: true; tabId?: number } };
   navigate: { params: { tabId?: number; url: string; timeout?: number; inPlace?: boolean }; data: { url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  workingTabId?: number } };
   snapshot: { params: { tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?:{row:number;column:number} }; data: { text: string; tabId: number; documentId?:string; textEvidence?:import("./page-text-evidence.js").PageTextEvidence; url?:string; translation?:import("./page-translation.js").TranslationDisplayState|null;marks?:import("./host-marks.js").HostDrawnMark[];observation?:import('./browser-decision.js').BrowserObservation } };
   page_text: { params: { tabId?: number; max?: number; siteView?: "preview" | import("./site-collections.js").CollectionRead; pick?: import("./site-collections.js").ReadOptions }; data: { siteView?: import("./site-views.js").SiteView; sitePreview?: string; text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }>; source?: "dom" | "pdf" | "site-fetcher" } };

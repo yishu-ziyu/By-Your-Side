@@ -23,7 +23,8 @@ export class TaskReadback {
   }
   pageFor(member:string,tabId?:number):number|null { return tabId??this.pages.get(member)??null; }
   forgetPage(member:string):void { this.pages.delete(member); }
-  closedTab(member:string,tabId:number|null):void {
+  closedTab(member:string,requested:number|null, actual?: number):void {
+    const tabId = actual ?? requested;
     this.revision++;
 
     if(this.closed.size>=100){this.overflow=true;
@@ -35,8 +36,9 @@ return;}
     if(this.pages.get(member)===tabId)this.pages.delete(member);
   }
   observedTabs(member:string,tabIds:readonly number[],readVersion:number):void {
+    // WHY: legacy close results lack an ID. Only a new, complete tab list for the same member can retire that pending read.
     for(const [key,closed] of this.closed){
-      if(closed.member===member&&closed.tabId!==null&&closed.revision<=readVersion&&!tabIds.includes(closed.tabId))this.closed.delete(key);
+      if(closed.member===member&&closed.revision<=readVersion&&(closed.tabId===null||!tabIds.includes(closed.tabId)))this.closed.delete(key);
     }
   }
   written(member:string,tabId:number|null):void {

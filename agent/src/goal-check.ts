@@ -686,6 +686,18 @@ function citationFixOf(evidence: CitationEvidence, parsed: ReturnType<typeof par
   return parsed.needsWrite !== true && parsed.repair !== "complete_task" && bad.length * 2 < evidence.items.length ? bad.map(({ index, reason }) => ({ index, reason })) : undefined;
 }
 
+function csvIssues(files: GoalCheckInput["files"]): string[] {
+  return (files ?? []).flatMap(file => file.filename.toLowerCase().endsWith(".csv") && file.content !== undefined
+    ? csvTotalMismatches(file.content).map(mismatch => `${file.filename}：${mismatch.column}列的分项之和为${mismatch.calculated}，合计却写成${mismatch.reported}`) : []);
+}
+
+function unsupportedCitations(evidence: CitationEvidence, parsed: ReturnType<typeof parseGoalCheckReply>): string[] {
+  return (parsed.citationChecks ?? []).flatMap(item => {
+    const source = evidence.items[item.index]!;
+    return item.supported && source.text ? [] : [`${source.node}（${source.claim}，${source.ref}）：${item.reason.slice(0,160)}`];
+  });
+}
+
 export async function checkGoal(host: SideCallHost, model: Model<Api>, input: GoalCheckInput, signal: AbortSignal, headers?: Record<string, string>, trace?: GoalCheckTraceContext): Promise<GoalVerdict> {
   const startedAt = Date.now();
   let side: SideCallRecord | undefined;
@@ -711,13 +723,16 @@ export async function checkGoal(host: SideCallHost, model: Model<Api>, input: Go
 
     if (escapedCsv.length && !asksUser(input.lastReply)) return finish({ status: "continue", verifiedByHost: true, verificationSubject: 'file', remaining: "修正 CSV 的换行", correction: `${escapedCsv.slice(0, 4).map(file => file.filename).join("、")}把换行写成了字面转义，整个文件只有一行。用实际换行分隔 CSV 行，中文使用实际字符，修正文件后再交付。`.slice(0, 800) }, "host:csv_escaped_newlines", { files: escapedCsv.map(file => file.filename) });
     const deduplicated = input.goal.some(text => /去重|去除重复|distinct|unique|deduplic/i.test(text));
-    const totals = (deduplicated ? [] : input.files ?? []).flatMap(file => file.filename.toLowerCase().endsWith(".csv") && file.content !== undefined
-      ? csvTotalMismatches(file.content).map(mismatch => `${file.filename}：${mismatch.column}列的分项之和为${mismatch.calculated}，合计却写成${mismatch.reported}`) : []);
-
+    const totals = deduplicated ? [] : csvIssues(input.files);
     if (totals.length && !asksUser(input.lastReply)) return finish({ status: "continue", verifiedByHost: true, verificationSubject: 'file', remaining: "修正文件的合计", correction: `${totals.slice(0, 4).join("；")}。按原数据重新计算并修正文件，说明纠正。`.slice(0, 800) }, "host:csv_total_mismatch", { mismatches: totals });
     const captionsAbsent = (input.observations ?? []).some(item => !item.earlier && item.text.includes(NO_CAPTIONS));
 
     if (captionsAbsent && /字幕|captions?|subtitles?/i.test(input.goal.join(" ")) && SAYS_NO_CAPTIONS.test(input.lastReply) && !asksUser(input.lastReply)) return finish({ status: "blocked", remaining: plainBlockedReason("missing"), cause: "missing" }, "host:no_captions", { captionsAbsent });
+
+    const unresolved = (input.copies ?? []).filter(copy => copy.status !== 'same');
+    const citationLimit = () => finish({ status: "open", remaining: "还有出处未完成核对", cause: "citations_truncated" }, "host:citation_limit");
+    const truncated = input.sourceCitations?.truncated;
+    if (truncated && !unresolved.length) return citationLimit();
 
     parsed = settleRefused(input.refusedByUser, await sideJudgment(host, model, {
       purpose: "goal_check", systemPrompt: goalCheckPrompt(input.sourceCitations), content, signal, timeoutMs: GOAL_CHECK_TIMEOUT_MS, headers,
@@ -732,22 +747,18 @@ export async function checkGoal(host: SideCallHost, model: Model<Api>, input: Go
       },
       parse: text => parseGoalCheckReply(text, input.sourceCitations),
     }).catch(error => {
-      if ((input.copies ?? []).some(copy => copy.status !== 'same')) return null;
+      if (unresolved.length) return null;
       throw error;
     }));
 
-    const unresolved = (input.copies ?? []).filter(copy => copy.status !== 'same');
     if (unresolved.length && (!parsed || parsed.status === 'done')) {
       const changed = unresolved.some(copy => copy.status === 'different');
       return finish({ status: 'open', remaining: changed ? '复制后的内容已变化' : '复制结果尚未核对', cause: changed ? 'copy_changed' : 'copy_unverified' }, parsed ? "model" : "host:copies", { unresolved }, parsed ? "copies" : undefined);
     }
     if (!parsed) throw new Error('目标核对未返回结论');
-    if (input.sourceCitations?.truncated) return finish({ status:'open', remaining:'还有出处未完成核对', cause:'citations_truncated' }, 'host:citation_limit');
+    if (truncated) return citationLimit();
     if (input.sourceCitations?.items.length) {
-      const unsupported = (parsed.citationChecks ?? []).flatMap(item => {
-        const source = input.sourceCitations!.items[item.index]!;
-        return item.supported && source.text ? [] : [`${source.node}（${source.claim}，${source.ref}）：${item.reason.slice(0,160)}`];
-      });
+      const unsupported = unsupportedCitations(input.sourceCitations, parsed);
       if (unsupported.length) return finish({ status:'continue', verificationSubject:'answer', remaining:'修正不支持节点结论的出处', finding:'部分节点的出处没有支持对应结论', correction:unsupported.join('；').slice(0,800), citationFix:citationFixOf(input.sourceCitations, parsed) }, 'model', {unsupported}, 'citation_checks');
     }
     const navigationMismatch = unmetNavigation(input, parsed.navigationRequirement);

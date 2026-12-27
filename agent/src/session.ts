@@ -1713,6 +1713,10 @@ return;}
       return;
     }
 
+    if (!this.runningOrStarting(session) && !this.abandonUnconsumedCorrections("superseded")) {
+      throw new TaskActionRejected('未读补充尚未清理，本次任务未启动。请重试或重新连接。');
+    }
+
     attachments = [...this.takePendingDownloadAttachments(), ...(attachments ?? [])];
     const finalText = withAttachments(withPageContext(withVoiceHistory(text, inputOptions?.voiceHistory), context), attachments, this.modelSeesImages());
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
@@ -1740,10 +1744,6 @@ return;}
       void this.steerCurrentTask(text, context, attachments, { pages: inputOptions?.pages }).catch((err: unknown) => this.emitError(err));
 
       return;
-    }
-
-    if (!this.abandonUnconsumedCorrections("superseded")) {
-      throw new TaskActionRejected('未读补充尚未清理，本次任务未启动。请重试或重新连接。');
     }
 
     this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
@@ -2831,10 +2831,10 @@ return;}
     if (options?.spoken) this.spokenAsk = true;
 
     if(this.displayWork&&!session?.isStreaming){
-      const runId=this.deliveryRunId();this.controlEpoch++;this.displayAbort?.abort();
+      const runId=this.deliveryRunId(), epoch=++this.controlEpoch;this.displayAbort?.abort();
       await this.displayWork.catch(()=>{});
 
-      if(!session||this.hold.isHeld()||runId!==this.deliveryRunId())throw new TaskActionRejected('原任务已变化，修改未执行。');
+      if(!session||epoch!==this.controlEpoch||this.hold.isHeld()||runId!==this.deliveryRunId())throw new TaskActionRejected('原任务已变化，修改未执行。');
       this.rememberAttachments(attachments);
       this.memoryRuntime?.invalidateUserTurn("steer");
       this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
@@ -3221,8 +3221,10 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
           const failureReason = event.isError && !heldReason
             ? (typeof detailReason === "string" && detailReason ? detailReason : plainToolError(firstResultText(event.result)))
             : undefined;
+          const closed = event.result?.details as { closed?: unknown; tabId?: unknown } | undefined;
           emit({
             kind: "tool_end",
+            ...(!event.isError && closed?.closed === true && typeof closed.tabId === "number" ? { closedTabId: closed.tabId } : {}),
             toolCallId: event.toolCallId,
             name: event.toolName,
             isError: event.isError,
