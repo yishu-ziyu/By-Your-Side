@@ -1157,6 +1157,7 @@ if(required.includes(key))candidates.set(key,attachment);
         repairingGoal: () => !!resultHost?.isGoalRepair,
         inRunContinuation: () => !!resultHost?.isGoalRepair || !!resultHost?.isInRunGuard,
         onModelResponse: status => resultHost?.modelRequestTrace.response(status),
+        onToolTurnFault: fault => resultHost?.runTrace.record("tool_turn_rejected", fault),
         onModelHedge: ({ type, ...data }) => resultHost?.runTrace.record(type, data),
         onContextFit: data => resultHost?.runTrace.record("context_fit", data),
         effort: model => resultHost?.mainEffort.level(model) ?? "off",
@@ -3527,6 +3528,20 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     if (finalText) this.deliverFinalText(finalText);
   }
 
+  private emitModelFailure(event: AgentEndEvent, errText: string): void {
+    const { emit } = this.callbacks;
+    const failed = failedModel(event.messages);
+    const head = failed ? `模型请求最终失败（${failed}）：` : "模型请求最终失败：";
+    console.error(`[sideagent] ${head}${errText}`);
+    const model = this.session?.model;
+    const same = model && `${model.provider}/${model.id}` === failed;
+    const runId = this.conversationSnapshot()?.runId;
+    const modelConnection = same && runId && (model.provider !== "custom" || model.baseUrl)
+      ? { provider: model.provider, modelId: model.id, runId, ...(model.provider === "custom" ? { endpointHash: createHash("sha256").update(model.baseUrl).digest("hex") } : {}) }
+      : undefined;
+    emit({ kind: "error", message: `${head}${errText}`, ...(modelConnection ? { modelConnection } : {}) });
+  }
+
   private finishAgentEnd(event: AgentEndEvent): void {
     const { emit, setStatus } = this.callbacks;
     const correctionsCleared = this.hold.isHeld() || this.abandonUnconsumedCorrections("ended");
@@ -3536,7 +3551,10 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     this.pendingToolFailure = null;
     const next = this.hold.statusAfterAgentEnd(event.willRetry);
 
-    if (next) setStatus(next);
+    const canReport = !toolFailure && !stoppedByUser && !this.hold.isHeld() && this.conversationSnapshot()?.continuation?.state !== "WAITING_CONDITION";
+    const failure = canReport && correctionsCleared ? lastAssistantError(event.messages) : null;
+    // WHY: 连接程序在收到空闲时就结束跟踪。失败必须先送到，流式开场白才能被正确丢弃。
+    if (failure) this.emitModelFailure(event, failure);
 
     if (toolFailure && !this.hold.isHeld() && !stoppedByUser) {
       this.deliveredResultThisRun = true;
@@ -3545,6 +3563,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
     if (!toolFailure && !stoppedByUser && !this.hold.isHeld()) this.deliverUnsentFinalText(event);
 
+    if (next) setStatus(next);
     emit({ kind: "agent_end" });
 
     if (!correctionsCleared) {
@@ -3553,21 +3572,8 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       return;
     }
 
-    if (!toolFailure && this.conversationSnapshot()?.continuation?.state !== 'WAITING_CONDITION' && !this.hold.isHeld() && !stoppedByUser) {
-      const errText = lastAssistantError(event.messages);
-
-      if (errText) {
-        const failed = failedModel(event.messages);
-        const head = failed ? `模型请求最终失败（${failed}）：` : "模型请求最终失败：";
-        console.error(`[sideagent] ${head}${errText}`);
-        const model = this.session?.model;
-        const same = model && `${model.provider}/${model.id}` === failed;
-        const runId = this.conversationSnapshot()?.runId;
-        const modelConnection = same && runId && (model.provider !== "custom" || model.baseUrl)
-          ? { provider: model.provider, modelId: model.id, runId, ...(model.provider === "custom" ? { endpointHash: createHash("sha256").update(model.baseUrl).digest("hex") } : {}) }
-          : undefined;
-        emit({ kind: "error", message: `${head}${errText}`, ...(modelConnection ? { modelConnection } : {}) });
-      } else if (lastAssistantStopReason(event.messages) === "length") {
+    if (canReport && !failure) {
+      if (lastAssistantStopReason(event.messages) === "length") {
         emit({
           kind: "notice",
           message: "这次输出达到单次长度上限，内容可能不完整。你可以发「继续」，或让我拆成几步完成。",

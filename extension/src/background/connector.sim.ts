@@ -126,3 +126,22 @@ test("会话还没建好时取消派来的任务：真的取消，迟到的会�
   assert.deepEqual(ran, []);
   assert.ok(harness.getPort().sent.some((m) => (m as { status?: string; taskId?: string }).status === "cancelled" && (m as { taskId?: string }).taskId === "task_late0001"));
 });
+
+test("取消已开始的派发，空闲先于停止事件也不能拿开场白当答案", async () => {
+  const harness = createConnectorHarness();
+  const { installConnector } = await import("./connector.js");
+  const taskId = "task_cancel123";
+  const connector = installConnector({
+    send: () => true, show: () => {}, run: async () => true, busy: () => false,
+    stop: conversationId => connector.receive({ type: "status", conversationId, state: "idle" }),
+  });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  harness.getPort().emit({ type: "run", taskId, text: "查一下" });
+  connector.receive({ type: "conversation_created", requestId: "connector-" + taskId, conversation: { id: "turn", title: "查一下", createdAt: 1, updatedAt: 1, state: "idle", mode: "act" } });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  connector.receive({ type: "status", conversationId: "turn", state: "running" });
+  connector.receive({ type: "agent_event", conversationId: "turn", event: { kind: "text_delta", delta: "我来看看。" } });
+  harness.getPort().emit({ type: "cancel", taskId });
+  const updates = harness.getPort().sent.filter(m => (m as { ended?: boolean }).ended) as Array<{ status: string; answer: string }>;
+  assert.deepEqual(updates.map(u => [u.status,u.answer]), [["cancelled", ""]]);
+});

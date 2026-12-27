@@ -164,7 +164,13 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
 
     const cancel = () => {
       const record = tasks.get(message.taskId);
-      if (record) { deps.stop(record.conversationId); return; }
+      if (record) {
+        // WHY: 停止控制器可能同步发送空闲通知，先记住取消意图才能正确结束这次派发。
+        record.state = { ...record.state, stopped: true };
+        persist();
+        deps.stop(record.conversationId);
+        return;
+      }
       const waiting = [...pending].find(([, request]) => request.taskId === message.taskId);
       if (!waiting) return;
       pending.delete(waiting[0]);

@@ -2,6 +2,7 @@ import { describeTimeout } from "./timeouts.js";
 import type { ModelConnectionIdentity } from "./protocol.js";
 
 export const NO_MODEL_TEXT = "还没有连接模型。打开「更多 → 模型与语音」，选一个服务商。";
+export const TOOL_TURN_FAILURE = "模型没有发出有效的工具调用，这一步未执行。";
 
 const TOOL_ACTIONS = new Map<string, string>(Object.entries({
   tabs: "查看标签页", list_tabs: "查看标签页", get_active_tab: "确认当前页面", open_tab: "打开标签页", switch_tab: "切换标签页", close_tab: "关闭标签页",
@@ -70,6 +71,7 @@ export function describeModelError(raw: string): ModelErrorCopy | null {
 }
 
 function classifyModelError(text: string, model: string | undefined): Pick<ModelErrorCopy, "kind" | "title" | "copy" | "accountLogin"> {
+  if (text === TOOL_TURN_FAILURE) return { kind: "other", title: "这一步未执行", copy: "模型没能发出有效的操作指令。可以重试，或换个模型继续。" };
   const quota = { kind: "quota", title: "额度用完了", copy: "充值或等额度恢复后再试，或换个模型立刻继续。" } as const;
   const quotaWords = /quota|insufficient|余额|额度/i.test(text);
 

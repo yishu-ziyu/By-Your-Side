@@ -72,13 +72,14 @@ export function initialRunState(): ConnectorRunState {
 }
 
 function finish(state: ConnectorRunState): ConnectorRunState {
-  const answer = state.answer || state.streamed.trim();
+  // WHY: 流式开场白可能只表达了操作意图。收到错误后，只有正式交付的结果能作为答案。
+  const answer = state.answer || (state.error || state.stopped ? "" : state.streamed.trim());
 
   if (state.stopped) return { ...state, answer, ended: true, status: "cancelled", waiting: undefined };
 
   if (state.heldForPay) return { ...state, answer, ended: true, status: "needs_user" };
 
-  if (state.error && !answer) return { ...state, answer, ended: true, status: "failed", waiting: undefined };
+  if (!answer) return { ...state, answer, error: state.error || "任务已结束，没有收到最终回答。", ended: true, status: "failed", waiting: undefined };
 
   return { ...state, answer, ended: true, status: "done", waiting: undefined };
 }
@@ -110,6 +111,9 @@ export function advanceRun(state: ConnectorRunState, msg: ServerMessage): Connec
   switch (event.kind) {
     case "agent_start":
       return { ...state, started: true, status: "running" };
+    case "turn_start":
+    case "tool_start":
+      return state.streamed ? { ...state, streamed: "" } : state;
     case "text_delta":
       return { ...state, streamed: state.streamed + event.delta };
     case "user_delivery":

@@ -62,3 +62,16 @@ test("外部消息只收合法任务", () => {
   assert.equal(parseConnectorInbound({ type: "eval", taskId: "abcdef1234" }), null);
   assert.deepEqual(parseConnectorInbound({ type: "cancel", taskId: "abcdef1234" }), { type: "cancel", taskId: "abcdef1234" });
 });
+
+test("只有流式开场白随后出错，空闲时不能把开场白交成答案", () => {
+  const state = run([{ type: "status", state: "running" }, event({ kind: "text_delta", delta: "我去看看。" }), event({ kind: "error", message: "操作未执行" }), { type: "status", state: "idle" }]);
+  assert.equal(state.status, "failed");
+  assert.equal(state.answer, "");
+});
+
+test("工具执行前的播报不算最终结果，只有执行后的回答可以交付", () => {
+  const steps = [{ type: "status", state: "running" }, event({ kind: "text_delta", delta: "先看看。" }), event({ kind: "tool_start", name: "lookup" })];
+  const idle = { type: "status", state: "idle" };
+  assert.equal(run([...steps, idle]).status, "failed");
+  assert.equal(run([...steps, event({ kind: "text_delta", delta: "读到了结果。" }), idle]).answer, "读到了结果。");
+});

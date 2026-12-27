@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, isContextOverflow, type Api, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type ImageContent, type Message, type Model, type Models, type TextContent, type ToolResultMessage } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
-import { getCurrentSystemPrompt, getCurrentTools, toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
+import { getCurrentSystemPrompt, getCurrentTools, normalizeContext, toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import { isTransientModelError } from "../../shared/provider-busy.js";
 import { isModelTimeoutError } from "../../shared/user-facing.js";
 import { createRegistry, defineExtension, defineTool, Harness, hook, MemoryStorage, ProviderDoc, GenerationTask, type Conversation, type ConversationView, type EntryRecord, type LiveState, type Observation, type Storage, type SubmissionId, type ToolExecutionResult, type ToolRegistration } from "@earendil-works/pi-durable";
@@ -17,6 +17,7 @@ import { ExtensionHost, OBSERVED_EVENTS, type HookArgs, type HookMessage } from 
 import type { ModelRequestObservation } from "./model-request-trace.js";
 import { ContextFit, RUN_CONTEXT_HEADER } from "./context-fit.js";
 import { streamThrough, type AgentLoopOptions } from "./model-stream.js";
+import { acceptTurn, historyForModel, rejectedTurn, toolContext, type ToolMode } from "./tool-turn.js";
 import type { PiSessionPersistence } from "./pi-session-persistence.js";
 import { composeSystemPrompt } from "./system-prompt.js";
 
@@ -98,6 +99,7 @@ export class DurableAgentLoop implements AgentLoop {
   private markRunEnd: (() => void) | undefined;
   private runEnd: Promise<void> = Promise.resolve();
   private runInput: string | undefined;
+  private toolRepairUsed = false;
   private readonly contextFit = new ContextFit();
   private runStart = 0;
   private cutText: (() => boolean) | null = null;
@@ -284,7 +286,7 @@ export class DurableAgentLoop implements AgentLoop {
     await this.conversation?.waitForIdle(ctx);
   }
 
-  private request(send: (messages: Message[]) => AssistantMessageEventStream, model: Model<Api>, messages: Message[]): AssistantMessageEventStream {
+  private request(send: (messages: Message[], mode: ToolMode) => AssistantMessageEventStream, model: Model<Api>, messages: Message[], signal?: AbortSignal): AssistantMessageEventStream {
     const observed = (stream: AssistantMessageEventStream) => retryable(stream, message => {
       this.retryLimit = isModelTimeoutError(message.errorMessage ?? "") ? 1 : MAX_RETRIES;
     });
@@ -294,10 +296,26 @@ export class DurableAgentLoop implements AgentLoop {
     const out = createAssistantMessageEventStream();
     void (async () => {
       let view = first;
-      for (let overflows = 0; ; overflows += 1) {
+      // WHY: 只有纠正时要求正式调用。之后仍隔离历史脚本，但必须允许模型根据实际观察直接回答。
+      let mode: ToolMode = this.toolRepairUsed && model.api === "openai-completions" ? "evidence" : "auto";
+      attempts: for (let overflows = 0; ; overflows += 1) {
         let bufferedStarts: AssistantMessageEvent[] | null = [];
         let retry: Message[] | null = null;
-        for await (const event of send(view)) {
+        for await (const raw of send(toolContext(view, mode), mode)) {
+          const event = acceptTurn(raw, mode === "repair");
+          if (!event) continue;
+          if (typeof event === "string") {
+            const canRepair = !this.toolRepairUsed && !this.runAborted && !signal?.aborted && this.steerPhase === "idle"
+              && getCurrentTools(view).length > 0;
+            this.options.onToolTurnFault?.({ reason: event, retry: canRepair });
+            if (!canRepair) {
+              out.push(rejectedTurn(raw.type === "done" ? raw.message : this.blankAssistant()));
+              break;
+            }
+            this.toolRepairUsed = true;
+            mode = "repair";
+            continue attempts;
+          }
           if (bufferedStarts && event.type === "start") { bufferedStarts.push(event); continue; }
           if (bufferedStarts && event.type === "error" && overflows < MAX_OVERFLOW_RETRIES && isContextOverflow(event.error, model.contextWindow ?? 0)) {
             retry = this.contextFit.afterOverflow(messages, model, floor, record);
@@ -392,7 +410,10 @@ export class DurableAgentLoop implements AgentLoop {
     const pi = this.options.models.pi;
     if (!pi) throw new Error("模型目录没有接上，pi-durable 无法调用模型。");
     const stream = streamThrough(this.options.models, context => this.observe(context), this.options.onModelResponse, this.options.effort, this.options.firstEventTimeoutMs, (cut, live) => { if (live) this.cutText = cut; else if (this.cutText === cut) this.cutText = null; }, this.options.onModelHedge);
-    const models = withStream(pi, (model, context, streamOptions) => this.request(messages => stream(model, { ...context, messages } as never, streamOptions) as AssistantMessageEventStream, model, forModel(context.messages)), () => this.modelRef);
+    const models = withStream(pi, (model, context, streamOptions) => this.request(
+      (messages, mode) => stream(model, normalizeContext({ ...context, messages }), streamOptions, mode),
+      model, forModel(context.messages), streamOptions?.signal,
+    ), () => this.modelRef);
     const registry = createRegistry();
     registry.install(defineExtension({
       name: "sideagent",
@@ -567,7 +588,10 @@ export class DurableAgentLoop implements AgentLoop {
     }
     await this.configure();
     if (stopped()) throw new RunNotStarted();
-    if (text !== CONTINUE_TEXT) this.runInput = text;
+    if (text !== CONTINUE_TEXT) {
+      this.runInput = text;
+      if (!this.options.inRunContinuation?.()) this.toolRepairUsed = false;
+    }
     const content = images?.length ? [{ type: "text" as const, text }, ...images] : text;
     this.prompts += 1;
     this.busy = true;
@@ -916,7 +940,7 @@ function forModel(messages: readonly Message[]): Message[] {
       const text = typeof content === "string" ? content : (content ?? []).map(part => part.type === "text" ? part.text ?? "" : "").join("");
       return text ? [{ role: "user", content: text, timestamp: loose.timestamp }] : [];
     }
-    return message.role === "system" || message.role === "user" || message.role === "assistant" || message.role === "toolResult" ? [message] : [];
+    return message.role === "system" || message.role === "user" || message.role === "assistant" || message.role === "toolResult" ? [historyForModel(message)] : [];
   });
 }
 
