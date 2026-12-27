@@ -16,7 +16,7 @@ const page = (text: string, url = URL_A) => ({ text, url, title: "商品" });
 const missing = { status: "continue", remaining: "补上运费", finding: "没写运费", correction: "补上运费", verificationSubject: "answer", evidence: REPLY };
 const wrongPrice = { status: "continue", remaining: "价格不对", finding: "页面不是 12 元", correction: "改", verificationSubject: "page", evidence: "价格 13 元", verificationTargets: [{ target: "@1" }] };
 
-interface Options { reply?: string; hold?: boolean; checks: object[]; pages?: object[]; onModel?: (state: { epoch: number }) => void; repairFails?: boolean }
+interface Options { sources?: Map<string, { id: string; text: string; from: string }>; reply?: string; hold?: boolean; checks: object[]; pages?: object[]; onModel?: (state: { epoch: number }) => void; repairFails?: boolean }
 
 async function runCheck(options: Options) {
   const events: AgentUiEvent[] = [], prompts: string[] = [], checked: string[] = [];
@@ -40,7 +40,7 @@ async function runCheck(options: Options) {
     gate,
     run: { id: () => "run-1", epoch: () => state.epoch, goal: () => "查价格", requestStartedAt: () => 0, snapshot: () => snapshot, streaming: () => false, stoppedByUser: () => false, userHasPage: () => false, userTookOver: () => false, progress: () => null },
     output: { emit: event => { events.push(event); }, running: () => {}, emitHeld: event => { events.push(event); }, delivered: () => state.delivered, markDelivered: () => { state.delivered = true; }, deliverText: text => { events.push({ kind: "notice", message: text }); }, deliverUnsentText: () => {} },
-    evidence: { ledger: new GoalLedger(), sources: new Map(), files: () => [], copyScope: () => "s", copies: async () => ({ checks: [], unavailable: false }) },
+    evidence: { ledger: new GoalLedger(options.sources), sources: options.sources ?? new Map(), files: () => [], copyScope: () => "s", copies: async () => ({ checks: [], unavailable: false }) },
     page: () => ({ tab: () => 7, call: async name => { const view = pages.length > 1 && name === "snapshot" ? pages.shift()! : pages[0]!; return structuredClone(view); } }),
     trace: () => ({ record: () => {}, recordAt: (_at: unknown, type: string, data?: Record<string, unknown>) => { if (type === "goal_check_span" && data?.phase === "end") settled(); }, prompt: () => {}, traceCorrelation: () => ({ runId: "run-1", goalRevision: null, turn: 1 }) }),
     loop: () => loop, models: () => models, side: () => ({ models }), headers: () => undefined, verified: () => {},
@@ -95,4 +95,19 @@ test("要重读的网页已经跳走：不拿新网页当证据，如实说没�
   assert.equal(checked.length, 1);
   assert.deepEqual(results.map(item => item.status), ["open"]);
   assert.equal(prompts.length, 0);
+});
+
+test("讨论已经完成，第三处引用在快照里找不到：修复定位失败也不撤回正文、不再发起整篇重答", async () => {
+  const source = { id: "s0123abcd", text: "第一段陈述的是作者的主张。最后一段给出了评估标准。", from: URL_A };
+  const sources = new Map([[source.id, source]]);
+  const cite = (text: string) => `<cite source="${source.id}" anchor="${text}">${text}</cite>`;
+  const reply = `读完了。${cite("第一段陈述的是作者的主张")}。\n\n${cite("最后一段给出了评估标准")}。但是${cite("中间这句话出现在全文里，快照截断了")}。`;
+  const citationChecks = [0, 1, 2].map(index => ({ index, supported: true, reason: "核对全文后支持该段讨论" }));
+  const checks = [{ items: [{ text: "阅读和讨论", done: true }], status: "done", remaining: "", citationChecks }];
+  const { prompts, results, state, events } = await runCheck({ reply, sources, checks });
+  assert.deepEqual(prompts, [], "定位失败不能让模型把核对说明当新答案");
+  assert.deepEqual(results.map(e => e.status), ["open"]);
+  assert.match(results[0]!.finding ?? "", /引用/);
+  assert.ok(!events.some(e => e.kind === "fact_check" && e.replacement));
+  assert.equal(state.finished, 1);
 });

@@ -8,7 +8,7 @@ import { backing, digits, goalEvidence, GOAL_PAGE_EVIDENCE_CHARS as PAGE_CHARS }
 import { csvTotalMismatches } from "./csv-total.js";
 import type { GoalFacts } from "./goal-facts.js";
 import type { CitationEvidence } from './answer-sources.js';
-import { asksUser, emailStepIsNext, gaveUpWithoutChange, pageAwaitsEmailStep, stripOuterQuotes, type CitationFix, type GoalItem, type GoalVerificationTarget, type GoalVerdict } from "./goal-verdict.js";
+import { asksUser, emailStepIsNext, gaveUpWithoutChange, pageAwaitsEmailStep, stripOuterQuotes, type GoalItem, type GoalVerificationTarget, type GoalVerdict } from "./goal-verdict.js";
 
 export { asksUser, emailStepIsNext, gaveUpWithoutChange, pageAwaitsEmailStep, type GoalItem, type GoalVerificationTarget, type GoalVerdict };
 
@@ -681,21 +681,38 @@ function pointedTargetOutcome(input: GoalCheckInput, parsed: GoalReply): { verdi
   return { verdict: { status: "blocked", cause: "missing", remaining: plainBlockedReason("missing") }, adjustedBy: "pointed_missing" };
 }
 
-function citationFixOf(evidence: CitationEvidence, parsed: ReturnType<typeof parseGoalCheckReply>): CitationFix[] | undefined {
-  const bad = (parsed.citationChecks ?? []).filter(item => !item.supported || !evidence.items[item.index]!.text);
-  return parsed.needsWrite !== true && parsed.repair !== "complete_task" && bad.length * 2 < evidence.items.length ? bad.map(({ index, reason }) => ({ index, reason })) : undefined;
-}
-
 function csvIssues(files: GoalCheckInput["files"]): string[] {
   return (files ?? []).flatMap(file => file.filename.toLowerCase().endsWith(".csv") && file.content !== undefined
     ? csvTotalMismatches(file.content).map(mismatch => `${file.filename}：${mismatch.column}列的分项之和为${mismatch.calculated}，合计却写成${mismatch.reported}`) : []);
 }
 
-function unsupportedCitations(evidence: CitationEvidence, parsed: ReturnType<typeof parseGoalCheckReply>): string[] {
-  return (parsed.citationChecks ?? []).flatMap(item => {
-    const source = evidence.items[item.index]!;
-    return item.supported && source.text ? [] : [`${source.node}（${source.claim}，${source.ref}）：${item.reason.slice(0,160)}`];
+// WHY: 引用能否定位和任务是否完成是两个判断。出处问题只能触发局部校正，不能产生续做指令或覆盖已有的任务判断。
+function reviewCitations(task: GoalVerdict, evidence: CitationEvidence | undefined, parsed: ReturnType<typeof parseGoalCheckReply>) {
+  if (!evidence || !parsed.citationChecks?.length) return;
+  const issues = parsed.citationChecks.flatMap(({ index, supported, reason }) => {
+    const item = evidence.items[index]!;
+    if (supported && item.text) return [];
+    return [{ index, reason: item.text ? reason : "在这份原文中未能定位到引用的句子", missing: !item.text }];
   });
+  if (!issues.length) return;
+
+  const unsupported = issues.map(({ index, reason }) => {
+    const item = evidence.items[index]!;
+    return `${item.node}（${item.claim}，${item.ref}）：${reason.slice(0, 160)}`;
+  });
+  const citationFix = issues.length * 2 < evidence.items.length && parsed.needsWrite !== true && parsed.repair !== "complete_task"
+    ? issues.map(({ index, reason }) => ({ index, reason })) : undefined;
+
+  if (task.status === "done") {
+    const finding = issues.every(item => item.missing)
+      ? `有 ${issues.length} 处引用没能定位到原文`
+      : `有 ${issues.length} 处引用未能核实`;
+    return { verdict: { ...task, status: "open", cause: "citation_unverified", verificationSubject: "answer", finding, citationFix } satisfies GoalVerdict, unsupported };
+  }
+
+  if (task.status === "continue" && task.verificationSubject === "answer" && citationFix) {
+    return { verdict: { ...task, citationFix }, unsupported };
+  }
 }
 
 export async function checkGoal(host: SideCallHost, model: Model<Api>, input: GoalCheckInput, signal: AbortSignal, headers?: Record<string, string>, trace?: GoalCheckTraceContext): Promise<GoalVerdict> {
@@ -757,10 +774,6 @@ export async function checkGoal(host: SideCallHost, model: Model<Api>, input: Go
     }
     if (!parsed) throw new Error('目标核对未返回结论');
     if (truncated) return citationLimit();
-    if (input.sourceCitations?.items.length) {
-      const unsupported = unsupportedCitations(input.sourceCitations, parsed);
-      if (unsupported.length) return finish({ status:'continue', verificationSubject:'answer', remaining:'修正不支持节点结论的出处', finding:'部分节点的出处没有支持对应结论', correction:unsupported.join('；').slice(0,800), citationFix:citationFixOf(input.sourceCitations, parsed) }, 'model', {unsupported}, 'citation_checks');
-    }
     const navigationMismatch = unmetNavigation(input, parsed.navigationRequirement);
     if (navigationMismatch && !input.verification && (parsed.status === "done" || parsed.status === "continue") && !asksUser(input.lastReply) && !input.replyForm) return finish(navigationMismatch, "model", undefined, "navigation_constraint");
 
@@ -821,6 +834,8 @@ export async function checkGoal(host: SideCallHost, model: Model<Api>, input: Go
       }
     }
 
+    const citations = reviewCitations(verdict, input.sourceCitations, parsed);
+    if (citations) return finish(citations.verdict, "model", { unsupported: citations.unsupported }, [...adjustments, "citation_checks"].join("+"));
     return finish(verdict, "model", undefined, adjustments.join("+") || undefined);
   } catch (error) {
     write({ status: "unavailable", ...(error instanceof SideCallError ? { reason: error.reason } : {}) }, "model");

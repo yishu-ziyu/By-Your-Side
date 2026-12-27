@@ -60,3 +60,19 @@ test("自查知道用户当地今天是哪天", async () => {
   await checkGoal(scriptedHost([{ items: [{ text: "历史上的今天", done: true }], status: "done", remaining: "" }], seen), model, { goal: ["历史上的今天"], today: "2026-12-22", goalPage: null, page: null, lastReply: "12月22日：……" }, AbortSignal.timeout(5_000));
   assert.ok(seen[0]!.includes('\\"today\\":\\"2026-12-22\\"'));
 });
+
+test("核对任务通过时，只有引用可以修，不把正文交给整篇重写", async () => {
+  for (const bad of [[2], [0, 1, 2]]) {
+    const verdict = await verdictFor({ status: "done", remaining: "", citationChecks: checks(bad) });
+    assert.equal(verdict.status, "open");
+    assert.equal(verdict.cause, "citation_unverified");
+    assert.equal(verdict.correction, undefined);
+    assert.deepEqual(verdict.citationFix?.map(item => item.index), bad.length === 1 ? bad : undefined);
+  }
+});
+
+test("出处问题不能抢走用户仍需确认的事", async () => {
+  const verdict = await verdictFor({ status: "needs_user", remaining: "选择日期", citationChecks: checks([1]) });
+  assert.equal(verdict.status, "needs_user");
+  assert.equal(verdict.remaining, "选择日期");
+});
