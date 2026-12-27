@@ -7,8 +7,6 @@ import {
   normalizePageNoteUrl,
   parsePageNotesStore,
   pickBestQuoteMatch,
-  removePersistedNote,
-  upsertPersistedNote,
   type PageNotesStore,
   type PersistedPageNote,
 } from '../shared/page-notes-store.js';
@@ -203,14 +201,8 @@ async function readNotesStore(): Promise<PageNotesStore> {
   }
 }
 
-async function mutateNotesStore(update: (store: PageNotesStore) => PageNotesStore): Promise<void> {
-  try {
-    const current = await readNotesStore();
-    const next = update(current);
-
-    if (next === current) return;
-    await chrome.storage.local.set({ [PAGE_NOTES_STORAGE_KEY]: next });
-  } catch {  }
+function changeNote(pageKey: string, change: { note: PersistedPageNote } | { remove: string }): void {
+  void chrome.runtime.sendMessage({ type: 'reading_note', pageKey, ...change }).catch(() => {});
 }
 
 export function installPageNotes(options: Options) {
@@ -282,7 +274,7 @@ export function installPageNotes(options: Options) {
       answer: turn.answer,
       updatedAt: Date.now(),
     };
-    void mutateNotesStore((store) => upsertPersistedNote(store, pageKey, saved));
+    changeNote(pageKey, { note: saved });
   }
 
   function drop(note: Note, forget = false): void {
@@ -295,7 +287,7 @@ export function installPageNotes(options: Options) {
     if (forget) {
       const pageKey = normalizePageNoteUrl(location.href);
 
-      if (pageKey) void mutateNotesStore((store) => removePersistedNote(store, pageKey, note.threadId));
+      if (pageKey) changeNote(pageKey, { remove: note.threadId });
     }
   }
 
