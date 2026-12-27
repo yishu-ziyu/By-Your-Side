@@ -10,6 +10,8 @@ test("forget 把一个会话在磁盘上的六份数据全删掉，别的会话�
   const data = new Map<string, unknown>([
     ["pi:/sessions/----/2026-01-01_conv-a.jsonl", { text: "a", directory: false, modifiedAt: 1 }],
     ["pi:line:pi:/sessions/----/2026-01-01_conv-a.jsonl:000000000001", "{}"],
+    ["pi:idx:conv-a", "pi:/sessions/----/2026-01-01_conv-a.jsonl"],
+    ["pi:/sessions/----/2026-01-01_other_conv-a.jsonl", { text: "other", directory: false, modifiedAt: 2 }],
     ["pi:/sessions/----/2026-01-02_conv-b.jsonl", { text: "b", directory: false, modifiedAt: 2 }],
     ['artifact:["conv-a","x.png"]', { filename: "x.png", content: "" }],
     ['artifact:["conv-b","y.png"]', { filename: "y.png", content: "" }],
@@ -36,7 +38,8 @@ test("forget 把一个会话在磁盘上的六份数据全删掉，别的会话�
   const job = (id: string) => ({ id, state: "queued", request: { conversationId: id, requestId: `r-${id}` } }) as unknown as QueuedTask;
   const store = await openConversationStore(() => {});
 
-  store.save([summary("conv-a"), summary("conv-b")]);
+  store.save([{ ...summary("default"), isUntitled: true }, summary("conv-a"), summary("conv-b")]);
+  assert.deepEqual(store.load()?.map(s => s.id), ["conv-a", "conv-b"], "默认空首页不进目录");
   store.saveReading("conv-a", transcript);
   store.saveReading("conv-b", transcript);
   store.taskQueue!.save([job("conv-a"), job("conv-b")]);
@@ -49,6 +52,7 @@ test("forget 把一个会话在磁盘上的六份数据全删掉，别的会话�
   assert.deepEqual((data.get("index") as { id: string }[]).map(s => s.id), ["conv-b"], "目录里只剩 conv-b");
   assert.deepEqual(Object.keys(data.get("readings") as object), ["conv-b"], "划词记录只剩 conv-b 的");
   assert.deepEqual((data.get("queue") as { id: string }[]).map(j => j.id), ["conv-b"], "排队任务只剩 conv-b 的");
-  assert.ok(![...data.keys()].some(key => key.includes("conv-a")), "聊天记录和生成文件里不能再有 conv-a");
+  assert.ok(data.has("pi:/sessions/----/2026-01-01_other_conv-a.jsonl"), "编号后缀相同的其他会话必须保留");
+  assert.ok(![...data.keys()].some(key => key.includes("conv-a") && !key.includes("other_conv-a")), "聊天记录和生成文件里不能再有 conv-a");
   assert.ok(data.has('artifact:["conv-b","y.png"]'), "conv-b 的生成文件还在");
 });

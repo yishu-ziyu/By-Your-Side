@@ -93,3 +93,19 @@ test("删掉最后一个会话会新建一个空会话；删不存在的会话�
   assert.equal(idOf("新会话"), "default");
   manager.dispose();
 });
+
+test("两个窗口同时确认删除只停一次，同一个创建请求重放也不能再指向已删除会话", async () => {
+  const { manager, emitted, disposed, forgotten, idOf } = await setup();
+  const id = idOf("要删的");
+  try {
+    await Promise.all([manager.deleteConversation(id), manager.deleteConversation(id)]);
+    assert.deepEqual(disposed, [id]);
+    assert.deepEqual(forgotten, [id]);
+    emitted.length = 0;
+    await manager.handleMessage({ type: "conversation_create", requestId: "req-drop", title: "要删的" });
+    assert.ok(!emitted.some(event => event.type === "conversation_created" && event.conversation.id === id));
+    assert.equal(manager.list().length, 2);
+  } finally {
+    manager.dispose();
+  }
+});
