@@ -78,23 +78,8 @@ export function resultCardCopy(opts: {
     return { visible: false, primary: "", secondary: "" };
   }
 
-  let primary: string;
+  const remainingText = remaining.length ? `还剩${remaining.join("、")}` : "";
+  const primary = summary || (opts.unknown ? "这次结果未知" : remainingText);
 
-  if (summary) {
-    primary = summary;
-  } else if (opts.unknown) {
-    primary = "这次结果未知";
-  } else if (remaining.length) {
-    primary = `还剩${remaining.join("、")}`;
-  } else {
-    primary = "";
-  }
-
-  const extra: string[] = [];
-
-  if (summary && remaining.length) {
-    extra.push(`还剩${remaining.join("、")}`);
-  }
-
-  return { visible: primary.length > 0 || extra.length > 0, primary, secondary: extra.join(" · ") };
+  return { visible: true, primary, secondary: summary ? remainingText : "" };
 }

@@ -5,26 +5,11 @@ import { receiptCopy } from './receipt-copy.js';
 
 export function renderReceipt(receipt: TaskReceipt, conversationId: string, previous: HTMLElement | undefined, fork: (receipt: TaskReceipt) => Promise<void>): HTMLElement {
   if (previous?.classList.contains('receipt-decision') && receipt.newConversationRequest && receipt.status === 'rejected') return previous;
-  const copy = receiptCopy(receipt, conversationId);
-  const root = document.createElement('details');
-  root.className = `msg receipt${copy.inProcess ? ' receipt-history' : copy.collapsed ? '' : ' notice'}`;
-
-  if (copy.inProcess && receipt.runId) root.dataset.processRunId = receipt.runId;
-  root.open = previous instanceof HTMLDetailsElement && previous.open;
-  root.dataset.requestId = receipt.requestId;
-  root.dataset.runId = receipt.runId ?? '';
-  const summary = document.createElement('summary');
-  summary.textContent = copy.summary;
-  const detail = document.createElement('p');
-  detail.textContent = copy.detail;
-  root.append(summary, detail);
-
   if (previous?.classList.contains("needs-model-card") && receipt.needsModel) return previous;
   if (receipt.needsModel) return needsModelCard(receipt.text.trim() !== "");
 
-  if (!receipt.newConversationRequest || receipt.status !== 'rejected') return root;
-  summary.textContent = '查看原请求';
-  root.className = 'msg receipt';
+  if (!receipt.newConversationRequest || receipt.status !== 'rejected') return receiptDetails(receipt, conversationId, previous);
+
   const decision = document.createElement('section');
   decision.className = 'receipt-decision';
   decision.dataset.requestId = receipt.requestId;
@@ -50,6 +35,24 @@ export function renderReceipt(receipt: TaskReceipt, conversationId: string, prev
   actions.append(create,dismiss); decision.append(title,description,actions,status);
 
   return decision;
+}
+
+function receiptDetails(receipt: TaskReceipt, conversationId: string, previous: HTMLElement | undefined): HTMLDetailsElement {
+  const copy = receiptCopy(receipt, conversationId);
+  const root = document.createElement('details');
+  root.className = `msg receipt${copy.inProcess ? ' receipt-history' : copy.collapsed ? '' : ' notice'}`;
+
+  if (copy.inProcess && receipt.runId) root.dataset.processRunId = receipt.runId;
+  root.open = previous instanceof HTMLDetailsElement && previous.open;
+  root.dataset.requestId = receipt.requestId;
+  root.dataset.runId = receipt.runId ?? '';
+  const summary = document.createElement('summary');
+  summary.textContent = copy.summary;
+  const detail = document.createElement('p');
+  detail.textContent = copy.detail;
+  root.append(summary, detail);
+
+  return root;
 }
 
 const CONNECT_MORPH_MS = D_STATE;
