@@ -30,6 +30,7 @@ interface HarnessOptions {
   supportsGetKeys?: boolean;
   getKeysThrows?: boolean;
   beforeGet?: (keys: string[] | null) => Promise<void>;
+  afterGet?: () => Promise<void>;
   beforeDnr?: () => Promise<void>;
   autoAnswerModelList?: boolean;
   fetchImpl?: typeof fetch;
@@ -59,6 +60,7 @@ function createUplinkHarness(options: HarnessOptions = {}) {
       for (const k of normalized) {
         if (Object.hasOwn(store, k)) out[k] = structuredClone(store[k]);
       }
+      if (options.afterGet) await options.afterGet();
       return out;
     },
     async set(obj: Record<string, unknown>) {
@@ -651,3 +653,41 @@ test("inproc 端口断连重连风暴与握手中断连：零 get(null)、零未
   assert.ok(finalPort.sent.some((m) => m.type === "hello"), "最终端口必须完成 hello 握手");
   assert.ok(finalPort.sent.some((m) => m.type === "inproc_config"), "最终端口必须收到最新配置");
 });
+
+for (const pause of ["snapshot", "install"]) {
+  test("启动期间变更语音和通用设置，旧值不能覆盖新值 " + pause, async () => {
+    const gate = createGate();
+    let held = false;
+    const once = async () => {
+      if (held) return;
+      held = true;
+      await gate.wait();
+    };
+    const setting = CORE_SETTING_KEYS[0]!;
+    const harness = createUplinkHarness({
+      initialStore: { [INPROC_VOICE_KEY]: "old", [INPROC_VOICE_MODEL_KEY]: "old-model", [setting]: true },
+      afterGet: pause === "snapshot" ? once : undefined,
+      beforeDnr: pause === "install" ? once : undefined,
+    });
+    const { Uplink } = await import("./uplink.js");
+    new Uplink({ onServerMessage() {}, onConnState() {} }).start();
+    await flushAsync();
+    assert.ok(gate.waiting);
+    harness.emitChange({
+      [INPROC_VOICE_KEY]: { oldValue: "old", newValue: "new" },
+      [INPROC_VOICE_MODEL_KEY]: { oldValue: "old-model", newValue: "new-model" },
+      [setting]: { oldValue: true, newValue: false },
+    });
+    await flushAsync();
+    gate.release();
+    await flushAsync();
+    const sent = harness.ports[0]!.sent;
+    assert.equal(harness.stats.lastDnrAuth, "Bearer new");
+    assert.equal(sent.filter(m => m.type === "inproc_voice").at(-1)?.model, "new-model");
+    const values = sent.filter(m => m.type === "inproc_settings").at(-1)?.values as Record<string, unknown>;
+    assert.equal(values[setting], false);
+    assert.ok(sent.slice(0, sent.findIndex(m => m.type === "hello")).some(m => m.type === "inproc_voice" && m.model === "new-model"));
+    assert.ok(sent.some(m => m.type === "hello"));
+    assert.equal(harness.stats.getNullCalls, 0);
+  });
+}

@@ -167,6 +167,9 @@ export class Uplink {
   private removedDuringSeed: Set<string> | null = null;
   private readonly knownDynamicKeys = new Set<string>();
   private modelStorageVersion = 0;
+  private coreVersion = 0;
+  private voiceVersion = 0;
+  private voiceSnapshot?: Record<string, unknown>;
   private lastPushedConfigPort: chrome.runtime.Port | null = null;
   private lastPushedConfigVersion = -1;
   private readonly modelConfigPush: CoalescedRunner;
@@ -207,8 +210,15 @@ export class Uplink {
 
         if (modelChanged) void this.pushModelConfig().catch(() => {});
         if (catalogChanged) void this.pushModelCatalog().catch(() => {});
-        if (keys.some((key) => CORE_SETTING_KEYS.includes(key))) void this.pushCoreSettings().catch(() => {});
-        if (keys.some(isVoiceKey)) void this.pushVoiceKey().catch(() => {});
+        if (keys.some((key) => CORE_SETTING_KEYS.includes(key))) {
+          this.coreVersion++;
+          void this.pushCoreSettings().catch(() => {});
+        }
+        if (keys.some(isVoiceKey)) {
+          this.voiceVersion++;
+          this.voiceSnapshot = undefined;
+          void this.pushVoiceKey().catch(() => {});
+        }
       });
     }
     void this.connectInproc();
@@ -436,15 +446,22 @@ export class Uplink {
     performance.measure("sideagent.startup.offscreen", { start: this.connectStarted });
     const settingsStarted = performance.now();
     const snapshotVersion = this.modelStorageVersion;
+    const coreVersion = this.coreVersion;
+    const voiceVersion = this.voiceVersion;
     const stored = await this.readUplinkStorage(STARTUP_FIXED_KEYS);
     if (this.inprocPort !== port) return;
-    if (!this.postToPort(port, { type: "inproc_settings", values: pickFixedStorage(stored, CORE_SETTING_KEYS) })) return;
+    if (coreVersion !== this.coreVersion) await this.pushCoreSettings();
+    else if (!this.postToPort(port, { type: "inproc_settings", values: pickFixedStorage(stored, CORE_SETTING_KEYS) })) return;
     if (!this.postModelConfig(port, stored, snapshotVersion)) return;
-    const configured = await installVoiceHeaderRule(resolveVoiceKey(Object.entries(stored))).catch(() => false);
-    if (this.inprocPort !== port) return;
-    if (!this.postToPort(port, { type: "inproc_voice", configured, model: stored[INPROC_VOICE_MODEL_KEY] })) return;
+    // WHY: startup and changes must serialize rule installation as well as messages, even across reconnects.
+    if (voiceVersion === this.voiceVersion) this.voiceSnapshot = stored;
+    let installing: number;
+    do {
+      installing = this.voiceVersion;
+      await this.pushVoiceKey();
+      if (this.inprocPort !== port) return;
+    } while (installing !== this.voiceVersion);
     performance.measure("sideagent.startup.settings", { start: settingsStarted });
-    if (this.inprocPort !== port) return;
     if (!this.postToPort(port, { type: "hello", token: "", client: "sidepanel", protocol: PROTOCOL_VERSION })) return;
     void this.startCatalogRefresh(false, { stored, version: snapshotVersion, port });
   }
@@ -611,10 +628,14 @@ export class Uplink {
   }
 
   private async flushVoiceKey(): Promise<void> {
-    const stored = await readVoiceStorage();
+    const version = this.voiceVersion;
+    const snapshot = this.voiceSnapshot;
+    this.voiceSnapshot = undefined;
+    const stored = snapshot ?? await readVoiceStorage();
+    if (version !== this.voiceVersion) return;
     const configured = await installVoiceHeaderRule(resolveVoiceKey(Object.entries(stored))).catch(() => false);
     const port = this.inprocPort;
-    if (port) this.postToPort(port, { type: "inproc_voice", configured, model: stored[INPROC_VOICE_MODEL_KEY] });
+    if (port && version === this.voiceVersion) this.postToPort(port, { type: "inproc_voice", configured, model: stored[INPROC_VOICE_MODEL_KEY] });
   }
 
   private async persistCredential(providerId: string, credential: StoredCredential | null): Promise<void> {
