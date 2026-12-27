@@ -76,26 +76,32 @@ async function resolveFrameId(tabId: number, frameId?: string): Promise<string> 
 
 export async function isolatedReadContext(tabId: number, frameId?: string): Promise<number> {
   ensureListeners();
+  const epoch = tabEpoch.get(tabId) ?? 0;
+  const checkDocument = () => {
+    if ((tabEpoch.get(tabId) ?? 0) !== epoch) throw new Error("页面已切换，请重新读取。");
+  };
   const targetFrame = await resolveFrameId(tabId, frameId);
+  checkDocument();
   const existing = contextsByTab.get(tabId)?.get(targetFrame);
   if (existing !== undefined) return existing;
 
-  const flightKey = `${tabId}\0${targetFrame}`;
+  const flightKey = `${tabId}\0${epoch}\0${targetFrame}`;
   const pending = inFlight.get(flightKey);
   if (pending) return pending;
 
-  const epoch = tabEpoch.get(tabId) ?? 0;
   const task = (async () => {
     if (!runtimeEnabled.has(tabId)) {
       await sendCommand(tabId, "Runtime.enable").then(() => {
         if ((tabEpoch.get(tabId) ?? 0) === epoch) runtimeEnabled.add(tabId);
       }, () => {});
     }
+    checkDocument();
     const world = await sendCommand<{ executionContextId?: number }>(tabId, "Page.createIsolatedWorld", {
       frameId: targetFrame,
       worldName: "sideagent-trusted-read",
       grantUniveralAccess: false,
     });
+    checkDocument();
     if (!Number.isInteger(world.executionContextId)) throw new Error("隔离读取上下文不可用，操作未执行。");
     const contextId = world.executionContextId!;
     if ((tabEpoch.get(tabId) ?? 0) === epoch) {

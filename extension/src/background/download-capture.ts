@@ -135,29 +135,26 @@ export async function handleDownloadBodyCapture(
 ): Promise<void> {
   const requestId = typeof params.requestId === "string" ? params.requestId : "";
   if (!requestId) return;
-  const token = enabledTabs.has(tabId) ? armedToken() : undefined;
-  const direct = token ? directLinks.get(token) : undefined;
-  const requestUrl = (params.request as Record<string, unknown> | undefined)?.url;
-  const matchesDirect = direct && requestUrl === direct.url;
-  const status = Number(params.responseStatusCode);
-  if (matchesDirect && status >= 300 && status < 400) {
-    const location = header(params, "location");
-    if (location) direct.url = new URL(location, direct.url).href;
-  }
-  const responseHeaders = matchesDirect && status >= 200 && (status < 300 || status >= 400)
-    ? [...(Array.isArray(params.responseHeaders) ? params.responseHeaders : []).filter(item =>
-      String(item.name).toLowerCase() !== "content-disposition"),
-      { name: "Content-Disposition", value: direct.filename
-        ? `attachment; filename*=UTF-8''${encodeURIComponent(direct.filename)}` : header(params, "content-disposition").replace(/^inline/i, "attachment") || "attachment" }]
-    : undefined;
-  const resume = () => continueResponse(tabId, requestId, responseHeaders, status);
-  const mimeType = token && (!direct || matchesDirect) ? eligibleType(params, !!direct) : null;
-  if (!token || mimeType === null) {
-    await resume();
-    return;
-  }
-
+  let status: number | undefined;
+  let responseHeaders: unknown[] | undefined;
   try {
+    const token = enabledTabs.has(tabId) ? armedToken() : undefined;
+    const direct = token ? directLinks.get(token) : undefined;
+    const requestUrl = (params.request as Record<string, unknown> | undefined)?.url;
+    const matchesDirect = direct && requestUrl === direct.url;
+    status = Number(params.responseStatusCode);
+    if (matchesDirect && status >= 300 && status < 400) {
+      const location = header(params, "location");
+      if (location) direct.url = new URL(location, direct.url).href;
+    }
+    responseHeaders = matchesDirect && status >= 200 && (status < 300 || status >= 400)
+      ? [...(Array.isArray(params.responseHeaders) ? params.responseHeaders : []).filter(item =>
+        String(item.name).toLowerCase() !== "content-disposition"),
+        { name: "Content-Disposition", value: direct.filename
+          ? `attachment; filename*=UTF-8''${encodeURIComponent(direct.filename)}` : header(params, "content-disposition").replace(/^inline/i, "attachment") || "attachment" }]
+      : undefined;
+    const mimeType = token && (!direct || matchesDirect) ? eligibleType(params, !!direct) : null;
+    if (!token || mimeType === null) return;
     const command = chrome.debugger.sendCommand({ tabId }, "Fetch.getResponseBody", { requestId });
     const result = await withTimeout(command, BODY_READ_TIMEOUT_MS, "download body capture timed out") as { body?: unknown; base64Encoded?: unknown };
     if (typeof result.body !== "string") return;
@@ -173,6 +170,6 @@ export async function handleDownloadBodyCapture(
     capturedBytes += actualBytes;
   } catch {
   } finally {
-    await resume();
+    await continueResponse(tabId, requestId, responseHeaders, status);
   }
 }

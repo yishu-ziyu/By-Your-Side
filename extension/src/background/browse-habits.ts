@@ -101,11 +101,12 @@ export function installBrowseHabits(deps: Deps, steps: typeof browseLogStore = b
 
   const ask = (log: Pace, key: string): boolean => {
     const conversationId = deps.shown();
-    waiting = conversationId ? null : key;
-
-    if (!conversationId) return false;
+    if (!conversationId || !deps.send({ type: 'browse_habit_ask', requestId: crypto.randomUUID(), conversationId, key })) {
+      waiting = key;
+      return false;
+    }
+    waiting = null;
     log.askedAt = Date.now();
-    deps.send({ type: 'browse_habit_ask', requestId: crypto.randomUUID(), conversationId, key });
 
     return true;
   };

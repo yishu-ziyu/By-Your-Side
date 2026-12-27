@@ -123,11 +123,11 @@ async function attemptBackup(): Promise<void> {
 
 export function installMemoryBackup(): void {
   if (!chrome.downloads?.download) return;
-  void (async () => {
+  running = running.then(async () => {
     await restoreDownloadUi();
     await recoverPendingMemoryRestore();
     if (await memoryBackupDirty()) { const action = memoryBackupTiming(Date.now(), { kind: "changed" }); if (action.kind === "schedule") arm(action.at); }
-  })().catch(() => console.error("记忆恢复或备份状态未能检查，稍后重试。"));
+  }).catch(() => console.error("记忆恢复或备份状态未能检查，稍后重试。"));
   if (chrome.alarms) {
     void chrome.alarms.create(CHECK_ALARM, { periodInMinutes: 0.5 });
     chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === CHECK_ALARM) enqueue(); });

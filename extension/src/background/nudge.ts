@@ -116,7 +116,10 @@ export function installNudge(deps: Deps) {
         const { preparation: _privatePreparation, ...pageCard } = card;
         if (card.preparation) pageCard.sentence = '这个项目的阅读入口';
         const shown = await chrome.tabs.sendMessage(request.tabId, { type: NUDGE_SHOW, card: pageCard }, { frameId: 0 }).then(() => true, () => false);
-        if (!shown) return;
+        if (!shown) {
+          if (card.preparation && (await storedNudgeOffer())?.card.id === offer.card.id) await chrome.storage.session.remove(NUDGE_PANEL_KEY);
+          return;
+        }
         offers.set(request.tabId, offer);
       }
       state.lastShownAt = Date.now();

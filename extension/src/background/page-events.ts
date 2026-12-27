@@ -438,20 +438,24 @@ async function resetArmSideEffects(arm: ArmedPageEvent): Promise<void> {
 }
 
 async function consumedPayload(consumed: ArmedPageEvent, timeoutMs?: number): Promise<ReturnType<typeof armPayload>> {
-  await resetArmSideEffects(consumed);
-  release(consumed);
+  try {
+    await resetArmSideEffects(consumed);
+    release(consumed);
 
-  if (consumed.downloadId) await waitDownloadSettled(consumed.downloadId, downloadSettleMs(timeoutMs));
-  const payload = armPayload(consumed, ledger.downloads);
-  if (consumed.kind !== "download") return payload;
-  const capturedFile = takeDownloadBodyCapture(
-    consumed.token,
-    String(payload.url ?? ""),
-    payload.completed === true,
-    typeof payload.danger === "string" ? payload.danger : undefined,
-  );
+    if (consumed.downloadId) await waitDownloadSettled(consumed.downloadId, downloadSettleMs(timeoutMs));
+    const payload = armPayload(consumed, ledger.downloads);
+    if (consumed.kind !== "download") return payload;
+    const capturedFile = takeDownloadBodyCapture(
+      consumed.token,
+      String(payload.url ?? ""),
+      payload.completed === true,
+      typeof payload.danger === "string" ? payload.danger : undefined,
+    );
 
-  return capturedFile ? { ...payload, capturedFile } : payload;
+    return capturedFile ? { ...payload, capturedFile } : payload;
+  } finally {
+    if (consumed.downloadId) ledger.downloads.delete(consumed.downloadId);
+  }
 }
 
 export async function waitArmedEvent(token: string, timeoutMs?: number): Promise<ReturnType<typeof armPayload>> {

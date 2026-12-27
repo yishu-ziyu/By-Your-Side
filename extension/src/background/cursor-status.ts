@@ -258,10 +258,16 @@ const feedbackPaints = new Map<number, Promise<boolean>>();
 
 const feedbackTabs = new Set<number>();
 
-function paintFeedback(tabId: number, view: FeedbackPillView): Promise<boolean> {
+let feedbackGeneration = 0;
+
+function paintFeedback(tabId: number, view: FeedbackPillView | null): Promise<boolean> {
   const next = (feedbackPaints.get(tabId) ?? Promise.resolve(false)).then(async () => {
     try {
       await ensureCursor(tabId);
+      if (!view) {
+        await callDom(tabId, () => { (window.__sideagent?.cursor as {hideFeedback?: () => void} | undefined)?.hideFeedback?.(); }, []);
+        return true;
+      }
       await callDom(tabId, (pill: FeedbackPillView) => {
         (window.__sideagent?.cursor as {showFeedback?: (view: FeedbackPillView) => void} | undefined)?.showFeedback?.(pill);
       }, [view]);
@@ -279,6 +285,7 @@ function paintFeedback(tabId: number, view: FeedbackPillView): Promise<boolean> 
 }
 
 export async function showExecutionFeedback(feedback: ExecutionFeedback): Promise<boolean> {
+  const generation = feedbackGeneration;
   const view: FeedbackPillView = {
     id: feedback.id,
     text: feedback.text,
@@ -293,13 +300,14 @@ export async function showExecutionFeedback(feedback: ExecutionFeedback): Promis
   let shownAny = false;
 
   for (const tabId of targets) {
+    if (generation !== feedbackGeneration) break;
     const seen = feedbackSeen.get(tabId);
 
     if (seen && (seen.id === feedback.id || feedbackIsStale(seen.at, feedback.createdAt))) continue;
     feedbackSeen.set(tabId, { id: feedback.id, at: feedback.createdAt });
     const painted = await paintFeedback(tabId, view);
 
-    if (!painted) continue;
+    if (!painted || generation !== feedbackGeneration) continue;
     shownAny = true;
     feedbackTabs.add(tabId);
 
@@ -310,15 +318,16 @@ export async function showExecutionFeedback(feedback: ExecutionFeedback): Promis
 }
 
 export async function retireExecutionFeedback(explicitTabId?: number | null): Promise<void> {
-  const tabIds = [...new Set([await activeTabId(), explicitTabId ?? null, ...feedbackTabs].filter((id): id is number => typeof id === "number"))];
+  feedbackGeneration++;
+  const tabs = new Set([...feedbackTabs, ...feedbackPaints.keys()]);
+  if (explicitTabId != null) tabs.add(explicitTabId);
   feedbackTabs.clear();
-
-  for (const tabId of tabIds) {
+  const hide = (tabId: number) => {
     feedbackSeen.delete(tabId);
-
-    try {
-      await ensureCursor(tabId);
-      await callDom(tabId, () => { (window.__sideagent?.cursor as {hideFeedback?: () => void} | undefined)?.hideFeedback?.(); }, []);
-    } catch {  }
-  }
+    return paintFeedback(tabId, null);
+  };
+  const pending = [...tabs].map(hide);
+  const active = await activeTabId();
+  if (active != null && !tabs.has(active) && !feedbackSeen.has(active)) pending.push(hide(active));
+  await Promise.all(pending);
 }

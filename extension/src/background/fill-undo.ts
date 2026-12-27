@@ -223,6 +223,7 @@ async function probeInPage(tabId: number, where: UndoWhere): Promise<UndoProbe |
   try {
     if ("backendNodeId" in where) return await mutateOnBackendNode<UndoProbe | null>(tabId, where.backendNodeId, `function(op, arg) { return (${undoInPage.toString()}).call(this, op, arg, ${readFieldInPage.toString()}); }`, ["probe", arg]);
 
+    await ensureDomOps(tabId);
     return await callDom(tabId, undoInPage, ["probe", { ...arg, where }]) as UndoProbe | null;
   } catch (error) {
     console.warn("fill-undo", "probe", String(error));

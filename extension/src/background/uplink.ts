@@ -273,7 +273,6 @@ export class Uplink {
     } catch {
     }
 
-    if (!this.liveListWaiting.size) return;
     for (const settle of this.liveListWaiting.values()) settle(null);
     this.liveListWaiting.clear();
     this.lastCatalogRefreshAt = 0;

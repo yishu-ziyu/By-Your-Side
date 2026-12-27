@@ -449,6 +449,8 @@ export async function confirmUnverifiedNetwork(
   if (confirmations.has(lockKey)) throw notSent(BUSY_TEXT, "busy");
   confirmations.set(lockKey, { phase: "preparing" });
 
+  const phaseKey = `confirm:${lockKey}`;
+  if (isTabId(tabId)) enterAuthorizedUserPhase(tabId, phaseKey);
   try {
     if (isTabId(tabId)) await bringForwardForUser(tabId, "send_confirm");
     await askUser(tabId, guard, null, `${request.method} ${request.path}`.slice(0, 60), {
@@ -472,6 +474,7 @@ export async function confirmUnverifiedNetwork(
 
     throw error;
   } finally {
+    if (isTabId(tabId)) leaveAuthorizedUserPhase(tabId, phaseKey);
     confirmations.delete(lockKey);
   }
 }
