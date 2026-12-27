@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { PANEL_PORT_NAME, type BgToPanel } from "../relay.js";
+import { INPROC_PORT_NAME } from "../inproc/shared.js";
+import type { ConversationSummary, ServerMessage } from "../../../shared/protocol.js";
+
+type Listener<T extends unknown[] = unknown[]> = (...args: T) => unknown;
+function makeEvent<T extends unknown[] = unknown[]>() {
+  const list: Listener<T>[] = [];
+  return {
+    addListener(fn: Listener<T>) { list.push(fn); },
+    removeListener(fn: Listener<T>) { const i = list.indexOf(fn); if (i >= 0) list.splice(i, 1); },
+    fire(...args: T) { for (const fn of [...list]) fn(...args); },
+  };
+}
+
+test("background/index.ts: 懒实例化、双窗口精准路由、全局广播去扇出、waiting 恢复与热唤醒零 get(null)", async () => {
+  const onConnect = makeEvent<[unknown]>();
+  const onMessage = makeEvent<[unknown, unknown, unknown]>();
+  const tabsOnUpdated = makeEvent<[number, unknown, unknown]>();
+  const tabsOnActivated = makeEvent<[{ tabId: number; windowId: number }]>();
+  const storageOnChanged = makeEvent<[unknown, string]>();
+
+  const localStore: Record<string, unknown> = {
+    selectedConversationId: "default",
+    "history:conv-waiting": {
+      updatedAt: 1_000,
+      entries: [
+        { seq: 1, item: { kind: "user", text: "旧消息" } },
+        { seq: 2, item: { kind: "server", msg: { type: "agent_event", conversationId: "conv-waiting", event: { kind: "thinking_delta", delta: "drop-me" } } } },
+      ],
+      waiting: [{ text: "页面上问的", answer: "回答内容", attachments: [], transcript: { source: { text: "s", title: "t", url: "https://a.example", tabId: 101 }, turns: [] } }],
+    },
+    "sideagent_conversation_draft_attachments:huge": "X".repeat(50_000),
+  };
+  const sessionStore: Record<string, unknown> = {
+    selectedConversationId: "default",
+  };
+
+  let localGetNullCalls = 0;
+  let localGetCalls = 0;
+  let sessionGetCalls = 0;
+  let inprocSent: unknown[] = [];
+  const inprocState: { port: { onMessage: ReturnType<typeof makeEvent<[unknown]>>; onDisconnect: ReturnType<typeof makeEvent<[]>>; disconnect(): void } | null } = { port: null };
+
+  const mockTabs = [
+    { id: 101, windowId: 1, active: true, url: "https://a.example/", title: "A", groupId: -1 },
+    { id: 102, windowId: 2, active: true, url: "https://b.example/", title: "B", groupId: -1 },
+  ];
+
+  const makePanel = () => {
+    const onMsg = makeEvent<[unknown]>();
+    const onDisc = makeEvent<[]>();
+    const received: BgToPanel[] = [];
+    return {
+      name: PANEL_PORT_NAME,
+      sender: { id: "ext-sim", url: "chrome-extension://ext-sim/sidepanel.html" },
+      onMessage: onMsg,
+      onDisconnect: onDisc,
+      received,
+      postMessage(msg: BgToPanel) { received.push(structuredClone(msg)); },
+      disconnect() { onDisc.fire(); },
+    };
+  };
+
+  const prevChrome = (globalThis as Record<string, unknown>).chrome;
+  (globalThis as Record<string, unknown>).chrome = {
+    runtime: {
+      id: "ext-sim",
+      getURL: (p: string) => `chrome-extension://ext-sim/${p}`,
+      getManifest: () => ({ content_scripts: [] }),
+      ContextType: { OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT", SIDE_PANEL: "SIDE_PANEL" },
+      async getContexts() { return [{ contextType: "OFFSCREEN_DOCUMENT" }]; },
+      connect({ name }: { name: string }) {
+        if (name === INPROC_PORT_NAME) {
+          const onMsg = makeEvent<[unknown]>();
+          const onDisc = makeEvent<[]>();
+          inprocState.port = { onMessage: onMsg, onDisconnect: onDisc, disconnect: () => onDisc.fire() };
+          return {
+            name: INPROC_PORT_NAME,
+            onMessage: onMsg,
+            onDisconnect: onDisc,
+            postMessage(msg: unknown) { inprocSent.push(msg); },
+            disconnect() { onDisc.fire(); },
+          };
+        }
+        return makePanel();
+      },
+      async sendMessage() { return undefined; },
+      onConnect,
+      onMessage,
+      onInstalled: makeEvent(),
+      onStartup: makeEvent(),
+    },
+    offscreen: { Reason: { WORKERS: "WORKERS", USER_MEDIA: "USER_MEDIA" }, async createDocument() {} },
+    storage: {
+      local: {
+        async getKeys() { return Object.keys(localStore); },
+        async get(keys: string | string[] | null) {
+          localGetCalls += 1;
+          if (keys == null) { localGetNullCalls += 1; return structuredClone(localStore); }
+          if (typeof keys === "string") return { [keys]: structuredClone(localStore[keys]) };
+          return Object.fromEntries(keys.map((k) => [k, structuredClone(localStore[k])]));
+        },
+        async set(obj: Record<string, unknown>) {
+          for (const [k, v] of Object.entries(obj)) localStore[k] = structuredClone(v);
+        },
+        async remove(keys: string | string[]) {
+          for (const k of Array.isArray(keys) ? keys : [keys]) delete localStore[k];
+        },
+      },
+      session: {
+        async getKeys() { return Object.keys(sessionStore); },
+        async get(keys: string | string[] | null) {
+          sessionGetCalls += 1;
+          if (keys == null) return structuredClone(sessionStore);
+          if (typeof keys === "string") return { [keys]: structuredClone(sessionStore[keys]) };
+          return Object.fromEntries(keys.map((k) => [k, structuredClone(sessionStore[k])]));
+        },
+        async set(obj: Record<string, unknown>) {
+          for (const [k, v] of Object.entries(obj)) sessionStore[k] = structuredClone(v);
+        },
+        async remove(keys: string | string[]) {
+          for (const k of Array.isArray(keys) ? keys : [keys]) delete sessionStore[k];
+        },
+      },
+      onChanged: storageOnChanged,
+    },
+    tabs: {
+      async query(q: { active?: boolean; windowId?: number }) {
+        if (q?.active) return mockTabs.filter((t) => q.windowId == null || t.windowId === q.windowId);
+        return mockTabs;
+      },
+      async get(tabId: number) { return mockTabs.find((t) => t.id === tabId) ?? mockTabs[0]; },
+      async sendMessage() { return undefined; },
+      async update() { return mockTabs[0]; },
+      async create() { return mockTabs[0]; },
+      async remove() {},
+      onUpdated: tabsOnUpdated,
+      onActivated: tabsOnActivated,
+      onRemoved: makeEvent(),
+      onCreated: makeEvent(),
+      onMoved: makeEvent(),
+      onDetached: makeEvent(),
+    },
+    tabGroups: { async update() {} },
+    windows: { async get(id: number) { return { id, focused: true }; }, async update() {} },
+    sidePanel: { async setPanelBehavior() {}, async open() {} },
+    contextMenus: { removeAll(cb?: () => void) { cb?.(); }, create() {}, onClicked: makeEvent() },
+    commands: { onCommand: makeEvent() },
+    scripting: { async executeScript() { return [{ result: false }]; } },
+    debugger: { onEvent: makeEvent(), onDetach: makeEvent(), async sendCommand() { return {}; }, async attach() {}, async detach() {} },
+    downloads: { onCreated: makeEvent(), onChanged: makeEvent(), async search() { return []; } },
+    alarms: { async create() {}, async clear() {}, onAlarm: makeEvent() },
+    declarativeNetRequest: { async updateDynamicRules() {}, async getDynamicRules() { return []; } },
+    permissions: { onAdded: makeEvent(), onRemoved: makeEvent(), async contains() { return false; } },
+  };
+
+  const settle = () => new Promise((r) => setTimeout(r, 40));
+
+  try {
+    await import("./index.js");
+    await settle();
+
+    assert.ok(inprocState.port, "inproc port should connect on boot");
+    const inproc = inprocState.port;
+    const cleanedWaiting = localStore["history:conv-waiting"] as { entries: Array<{ item: { kind: string; msg?: { event?: { kind?: string } } } }> };
+    assert.equal(cleanedWaiting.entries.some((e) => e.item.msg?.event?.kind === "thinking_delta"), false, "legacy thinking_delta should be cleaned once");
+    assert.equal(localStore["sideagent_history_clean_v"], 1, "schema version marker must be written after cleanup");
+    assert.ok(localStore["sideagent_history_meta_v1"], "history metadata index must be populated");
+
+    const panelA = makePanel();
+    const panelB = makePanel();
+    onConnect.fire(panelA);
+    panelA.onMessage.fire({ kind: "panel_window", windowId: 1 });
+    onConnect.fire(panelB);
+    panelB.onMessage.fire({ kind: "panel_window", windowId: 2 });
+    await settle();
+
+    const conversations: ConversationSummary[] = Array.from({ length: 120 }, (_, i) => ({
+      id: i === 0 ? "default" : i === 1 ? "conv-waiting" : `conv-${i}`,
+      title: `会话 ${i}`,
+      state: "idle",
+      mode: "act",
+      createdAt: 1_000 + i,
+      updatedAt: 2_000 + i,
+      runId: null,
+    }));
+
+    const localGetsBeforeList = localGetCalls;
+    const sessionGetsBeforeList = sessionGetCalls;
+    panelA.received.length = 0;
+    panelB.received.length = 0;
+    inprocSent = [];
+
+    inproc.onMessage.fire({ type: "conversation_list", conversations } satisfies ServerMessage);
+    await settle();
+
+    assert.ok(localGetCalls - localGetsBeforeList <= 4, `conversation_list must not eagerly instantiate 120 controllers (localGets=${localGetCalls - localGetsBeforeList})`);
+    assert.ok(sessionGetCalls - sessionGetsBeforeList <= 4, `conversation_list must not hydrate 120 control gates (sessionGets=${sessionGetCalls - sessionGetsBeforeList})`);
+    assert.equal(panelA.received.filter((m) => m.kind === "conversations").length, 1);
+    assert.equal(panelA.received.filter((m) => m.kind === "server" && m.msg.type === "conversation_list").length, 0, "conversation_list must not double broadcast");
+    assert.equal(inprocSent.some((m) => (m as { type?: string }).type === "reading_import"), true, "waiting exchange on conv-waiting must still be restored and reported");
+
+    panelA.received.length = 0;
+    panelB.received.length = 0;
+    inproc.onMessage.fire({ type: "hello_ok", version: 1, model: "m1", models: [{ id: "m1", name: "M1", provider: "p1", modelId: "m1" }] } satisfies ServerMessage);
+    await settle();
+    assert.equal(panelA.received.filter((m) => m.kind === "server" && m.msg.type === "hello_ok").length, 1, "hello_ok must be sent once per panel");
+    assert.equal(panelB.received.filter((m) => m.kind === "server" && m.msg.type === "hello_ok").length, 1, "hello_ok must be sent once per panel");
+    assert.equal(panelA.received.filter((m) => m.kind === "conn").length, 1, "conn must be sent once per panel");
+
+    panelA.received.length = 0;
+    panelB.received.length = 0;
+    inproc.onMessage.fire({
+      type: "agent_event",
+      conversationId: "default",
+      event: { kind: "text_delta", delta: "同窗同步片段" },
+    } satisfies ServerMessage);
+    await settle();
+    assert.equal(panelA.received.filter((m) => m.kind === "history").length, 1, "window 1 viewing default gets delta");
+    assert.equal(panelB.received.filter((m) => m.kind === "history").length, 1, "window 2 ALSO viewing default gets delta");
+
+    panelB.onMessage.fire({ kind: "select_conversation", conversationId: "conv-5" });
+    panelB.onMessage.fire({ kind: "sync", conversationId: "conv-5", afterSeq: 0 });
+    await settle();
+
+    panelA.received.length = 0;
+    panelB.received.length = 0;
+    for (let k = 0; k < 20; k += 1) {
+      inproc.onMessage.fire({
+        type: "agent_event",
+        conversationId: "default",
+        event: { kind: "text_delta", delta: `片-${k}` },
+      } satisfies ServerMessage);
+    }
+    await settle();
+    assert.equal(panelA.received.filter((m) => m.kind === "history").length, 20, "window 1 viewing default receives all 20 deltas");
+    assert.equal(panelB.received.filter((m) => m.kind === "history").length, 0, "window 2 viewing conv-5 receives 0 wasted deltas from default");
+
+    panelA.received.length = 0;
+    panelB.received.length = 0;
+    inproc.onMessage.fire({
+      type: "conversation_updated",
+      conversation: { ...conversations[0]!, state: "running", unread: true, updatedAt: 9_999 },
+    } satisfies ServerMessage);
+    await settle();
+    assert.equal(panelA.received.filter((m) => m.kind === "server" && m.msg.type === "conversation_updated").length, 1);
+    assert.equal(panelB.received.filter((m) => m.kind === "server" && m.msg.type === "conversation_updated").length, 1, "conversation_updated must still reach all panels globally");
+    assert.equal(panelA.received.filter((m) => m.kind === "conversations").length, 0, "conversation_updated must not re-send full conversation array");
+
+    panelB.received.length = 0;
+    panelB.onMessage.fire({ kind: "select_conversation", conversationId: "default" });
+    panelB.onMessage.fire({ kind: "sync", conversationId: "default", afterSeq: 0 });
+    await settle();
+    const replayed = panelB.received.find((m) => m.kind === "history" && m.replay === true);
+    assert.ok(replayed && replayed.kind === "history" && replayed.entries.length >= 21, "switching window 2 back to default replays all missed streaming entries");
+
+    const sessionGetsBeforeTab = sessionGetCalls;
+    for (let k = 0; k < 50; k += 1) {
+      tabsOnUpdated.fire(101, { title: `T-${k}` }, mockTabs[0]);
+    }
+    await settle();
+    assert.equal(sessionGetCalls, sessionGetsBeforeTab, "non-complete tabs.onUpdated must not scan control gates or workingTabs");
+
+    assert.ok(localGetNullCalls <= 4, `startup/background index must not call local.get(null) (only uplink reads; got ${localGetNullCalls})`);
+  } finally {
+    if (prevChrome === undefined) delete (globalThis as Record<string, unknown>).chrome;
+    else (globalThis as Record<string, unknown>).chrome = prevChrome;
+  }
+});

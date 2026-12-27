@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, type StoredPanelHistory } from "./panel-history.js";
+import type { PanelHistoryEntry, PanelHistoryItem } from "../relay.js";
+
+test("PanelHistory: 满 5,000 条历史下的流式去重、淘汰、严格递增 seq 与 256KB 尾窗拼接", () => {
+  const history = new PanelHistory(5_000);
+  for (let i = 0; i < 4_800; i += 1) {
+    history.record({
+      kind: "server",
+      msg: {
+        type: "agent_event",
+        conversationId: "default",
+        sessionId: "main",
+        runId: `run-${Math.floor(i / 40)}`,
+        event: { kind: "text_delta", delta: `片段-${i}。` },
+      },
+    });
+  }
+
+  let lastStreamSeq = 0;
+  let lastUsageSeq = 0;
+  for (let k = 0; k < 400; k += 1) {
+    const s = history.record({
+      kind: "server",
+      msg: {
+        type: "agent_event",
+        conversationId: "default",
+        event: { kind: "user_delivery_stream", stream: { id: "del-1", text: `流式语音-${k}`, runId: "run-999" } } as never,
+      },
+    });
+    assert.ok(s.seq > lastStreamSeq);
+    lastStreamSeq = s.seq;
+
+    const u = history.record({
+      kind: "server",
+      msg: {
+        type: "agent_event",
+        conversationId: "default",
+        event: { kind: "context_usage", usedTokens: 1_000 + k, contextWindow: 128_000, percent: 1 } as never,
+      },
+    });
+    assert.ok(u.seq > lastUsageSeq);
+    lastUsageSeq = u.seq;
+  }
+
+  const all = history.since();
+  assert.ok(all.length <= 5_000);
+  for (let i = 1; i < all.length; i += 1) {
+    assert.ok(all[i]!.seq > all[i - 1]!.seq, "entries must remain strictly ordered by seq");
+  }
+
+  const streamRows = all.filter((e) => e.item.kind === "server" && e.item.msg.type === "agent_event" && e.item.msg.event.kind === "user_delivery_stream");
+  const usageRows = all.filter((e) => e.item.kind === "server" && e.item.msg.type === "agent_event" && e.item.msg.event.kind === "context_usage");
+  assert.equal(streamRows.length, 1);
+  assert.equal(usageRows.length, 1);
+  assert.equal(streamRows[0]!.seq, lastStreamSeq);
+  assert.equal(usageRows[0]!.seq, lastUsageSeq);
+
+  const completed = history.record({
+    kind: "server",
+    msg: {
+      type: "agent_event",
+      conversationId: "default",
+      event: { kind: "user_delivery", delivery: { id: "del-1", conversationId: "default", text: "最终播报", status: "composed" } } as never,
+    },
+  });
+  const upgraded = history.record({
+    kind: "server",
+    msg: {
+      type: "agent_event",
+      conversationId: "default",
+      event: { kind: "user_delivery", delivery: { id: "del-1", conversationId: "default", text: "最终播报", status: "played" } } as never,
+    },
+  });
+  assert.equal(upgraded.seq, completed.seq);
+  assert.equal(
+    history.since().filter((e) => e.item.kind === "server" && e.item.msg.type === "agent_event" && e.item.msg.event.kind === "user_delivery_stream").length,
+    0,
+  );
+  assert.equal(history.hasPersistable(), true);
+
+  const tailOnly = history.since(lastUsageSeq);
+  assert.equal(tailOnly.length, 1);
+  assert.equal(tailOnly[0]!.seq, completed.seq);
+});
+
+test("PanelHistory: taskPlan/taskReceipt 更新去重、超 16KB 回答分段拼接、hasPersistable 与删除屏蔽", () => {
+  const history = new PanelHistory(100);
+  history.record({ kind: "server", msg: { type: "status", conversationId: "c1", state: "idle" } });
+  history.record({ kind: "server", msg: { type: "agent_event", conversationId: "c1", event: { kind: "thinking_level", level: "medium" } } as never });
+  assert.equal(history.hasPersistable(), false);
+
+  const u = history.record({ kind: "user", text: "第一问" });
+  assert.equal(history.hasPersistable(), true);
+  history.markUndelivered(u.seq, { type: "user_message", text: "第一问" });
+  assert.deepEqual(history.retryTarget(u.seq, "第一问"), { original: { type: "user_message", text: "第一问" } });
+  history.markDelivered(u.seq);
+  assert.equal(history.retryTarget(u.seq, "第一问"), "delivered");
+
+  const p1 = history.record({
+    kind: "server",
+    msg: { type: "agent_event", conversationId: "c1", event: { kind: "notice", message: "计划", plan: { id: "p1", conversationId: "c1", updatedAt: 10, steps: [] } } as never },
+  });
+  const pStale = history.record({
+    kind: "server",
+    msg: { type: "agent_event", conversationId: "c1", event: { kind: "notice", message: "旧计划", plan: { id: "p1", conversationId: "c1", updatedAt: 5, steps: [] } } as never },
+  });
+  assert.equal(pStale.seq, p1.seq);
+  const pNew = history.record({
+    kind: "server",
+    msg: { type: "agent_event", conversationId: "c1", event: { kind: "notice", message: "新计划", plan: { id: "p1", conversationId: "c1", updatedAt: 20, steps: [] } } as never },
+  });
+  assert.ok(pNew.seq > p1.seq);
+
+  const chunk = "甲".repeat(6_000);
+  const d1 = history.record({ kind: "server", msg: { type: "agent_event", conversationId: "c1", sessionId: "main", runId: "r1", event: { kind: "text_delta", delta: chunk } } });
+  const d2 = history.record({ kind: "server", msg: { type: "agent_event", conversationId: "c1", sessionId: "main", runId: "r1", event: { kind: "text_delta", delta: chunk } } });
+  const d3 = history.record({ kind: "server", msg: { type: "agent_event", conversationId: "c1", sessionId: "main", runId: "r1", event: { kind: "text_delta", delta: chunk } } });
+  history.record({ kind: "server", msg: { type: "agent_event", conversationId: "c1", sessionId: "main", runId: "r1", event: { kind: "agent_end" } } });
+
+  const persisted = history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES);
+  const textEntries = persisted.filter((e) => e.item.kind === "server" && e.item.msg.type === "agent_event" && e.item.msg.event.kind === "text_delta");
+  assert.equal(textEntries.length, 2);
+  assert.equal(textEntries[0]!.seq, d2.seq);
+  assert.equal(textEntries[0]!.occurredAt, d1.occurredAt);
+  assert.equal(textEntries[1]!.seq, d3.seq);
+
+  const restored = new PanelHistory(100);
+  const saved: StoredPanelHistory = { updatedAt: Date.now(), entries: persisted, seqFloor: history.seqFloor() };
+  restored.restore(saved);
+  const sliced = restored.since(d1.seq);
+  const firstDelta = sliced.find((e) => e.item.kind === "server" && e.item.msg.type === "agent_event" && e.item.msg.event.kind === "text_delta");
+  assert.ok(firstDelta && firstDelta.item.kind === "server" && firstDelta.item.msg.type === "agent_event" && firstDelta.item.msg.event.kind === "text_delta");
+  assert.equal(firstDelta.item.msg.event.delta.length, 6_000);
+
+  const delItem: PanelHistoryItem = {
+    kind: "server",
+    msg: { type: "agent_event", conversationId: "c1", event: { kind: "user_delivery", delivery: { id: "del-x", conversationId: "c1", text: "hi", status: "played" } } as never },
+  };
+  const delEntry = restored.record(delItem);
+  assert.deepEqual(restored.deleteEntries([delEntry.seq]), [delEntry.seq]);
+  assert.equal(restored.isSuppressed(delItem), true);
+  assert.deepEqual(restored.deletedDeliveries(), ["del-x"]);
+});
+
+test("PanelHistory: restore 含重复旧 context_usage 时新记录会全部清理且不残留索引", () => {
+  const history = new PanelHistory(20);
+  const dup = (seq: number): PanelHistoryEntry => ({
+    seq,
+    item: { kind: "server", msg: { type: "agent_event", conversationId: "c1", event: { kind: "context_usage", usedTokens: seq, contextWindow: 1000, percent: 1 } } as never },
+  });
+  history.restore({ updatedAt: 1, entries: [dup(1), dup(2)] });
+  const latest = history.record(dup(3).item);
+  const kept = history.since();
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0]!.seq, latest.seq);
+});
