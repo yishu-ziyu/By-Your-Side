@@ -1,4 +1,4 @@
-export interface GoalItem { text: string; done: boolean }
+export type GoalItem = import("../../shared/task-goals.js").ReviewedGoal;
 
 export interface GoalVerificationTarget { target: string; tabId?: number }
 

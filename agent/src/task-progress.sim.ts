@@ -105,3 +105,30 @@ test('只发附件也有可保存的任务名称，不替用户编造文字要�
     assert.equal(snap.recoveryInput?.attachmentKeys.length, 1);
   }
 });
+
+test("每次补充保留独立要求，用于核对和撤回，不把未核实的内容标成已完成", () => {
+  const p = new TaskProgress("edits");
+  p.request("写好推荐，不发送");
+  p.recordRequirement("改成年付");
+  const undo = p.recordRequirement("去掉第一家");
+  const plan = p.snapshot().goalPlan!;
+  assert.deepEqual(plan.goals.map(g => g.description), ["写好推荐，不发送","改成年付","去掉第一家"]);
+  assert.ok(plan.goals.every(g => g.status === "pending"));
+  assert.deepEqual(plan.goals.flatMap(g => g.requirements), ["requirement-1","requirement-2","requirement-3"]);
+  undo();
+  assert.deepEqual(p.snapshot().goalPlan!.goals.map(g => g.description), ["写好推荐，不发送","改成年付"]);
+});
+
+test("核对明细跨恢复保留，后续修改使旧结论失效，撤销修改才恢复", () => {
+  const progress = new TaskProgress("revision");
+  progress.request("登记三人");
+  progress.observe({ type:"agent_event", event:{ kind:"goal_check", status:"open", items:[{text:"人数三人",done:false}] } });
+  const stored = progress.snapshot();
+  const restored = new TaskProgress("revision");
+  restored.restoreResults(stored);
+  assert.equal(restored.snapshot().goalCheck?.items?.[0]?.text, "人数三人");
+  const undo = restored.recordRequirement("改成两人");
+  assert.equal(restored.snapshot().goalCheck, undefined);
+  undo();
+  assert.deepEqual(restored.snapshot().goalCheck,stored.goalCheck);
+});

@@ -1,6 +1,6 @@
 import { parsePresetText } from "./preset-text.js";
 import { isLiveTaskState, type LiveTaskState } from "./task-state.js";
-import { isTaskGoalPlan, type TaskGoalPlan } from './task-goals.js';
+import { isGoalReview, isTaskGoalPlan, type TaskGoalPlan } from './task-goals.js';
 import type {TaskReceipt} from './task-actions.js';
 import {isTaskNextStep} from './task-next-step.js';
 import type {Attachment,PageContext} from './protocol.js';
@@ -124,7 +124,7 @@ export interface TaskProgressSnapshot {
   resultState?: TaskResultState;
   goalPlan?: TaskGoalPlan;
   nextStep?: import('./task-next-step.js').TaskNextStep;
-  goalCheck?: { status: "done" | "needs_user" | "continue" | "open" | "blocked"; remaining: string | null; at: number };
+  goalCheck?: { status: "done" | "needs_user" | "continue" | "open" | "blocked"; remaining: string | null; at: number; items?: import("./task-goals.js").ReviewedGoal[] };
   goalPage?: { title: string; url: string };
   interjections?: number;
   foldedResults?: { count: number; recent: string[] };
@@ -433,6 +433,11 @@ export function isVoiceConversationContext(v: unknown): v is VoiceConversationCo
     && (c.latestDelivery === undefined || c.latestDelivery === null || isUserDelivery(c.latestDelivery));
 }
 
+function validGoalState(s: TaskProgressSnapshot): boolean {
+  return (s.goalPlan === undefined || isTaskGoalPlan(s.goalPlan))
+    && (s.goalCheck?.items === undefined || isGoalReview(s.goalCheck.items));
+}
+
 export function isTaskProgressSnapshot(v: unknown): v is TaskProgressSnapshot {
   if (!v || typeof v !== "object") return false;
   const s = v as TaskProgressSnapshot;
@@ -450,7 +455,7 @@ export function isTaskProgressSnapshot(v: unknown): v is TaskProgressSnapshot {
     && (s.executionAuditComplete === undefined || typeof s.executionAuditComplete==='boolean')
     && (s.opaqueEffectRan === undefined || typeof s.opaqueEffectRan==='boolean')
     && (s.nextStep === undefined || isTaskNextStep(s.nextStep))
-    && (s.goalPlan === undefined || isTaskGoalPlan(s.goalPlan))
+    && validGoalState(s)
     && s.successVerified === false && Array.isArray(s.active) && s.active.length <= 12 && s.active.every(a => a && typeof a.member === "string" && typeof a.action === "string" && a.action.length <= 100 && Number.isFinite(a.since))
     && (s.lastAction === null || !!s.lastAction && typeof s.lastAction.action === "string" && typeof s.lastAction.failed === "boolean" && Number.isFinite(s.lastAction.at))
     && (s.conversationContext === undefined || isVoiceConversationContext(s.conversationContext)

@@ -1,3 +1,4 @@
+import { isGoalReview } from "./task-goals.js";
 import { FIX_MAX, isExperienceId, isExperienceText, PROBLEM_MAX } from "./site-experience.js";
 import { isDemonstrationLabel, isDemonstrationPlan, isDemonstratedStep, isWebDemonstration, type DemonstrationInput, type DemonstrationPlan, type DemonstratedStep, type WebDemonstration } from "./demonstrated-skill.js";
 import { isReadingClientMessage, isReadingEvent, isReadingKindResult, isReadingRouteResult, isReadingTranscript, type ReadingClientMessage, type ReadingEvent, type ReadingKindResult, type ReadingRouteResult, type ReadingTranscript } from "./reading.js";
@@ -73,6 +74,7 @@ export type AgentMode = "act";
 export interface PageContext {
   tabId: number;
   previousTabId?: number;
+  documentId?: string;
   title: string;
   url: string;
   selection?: { text: string };
@@ -464,7 +466,7 @@ export type AgentUiEvent =
   | { kind: "agent_start"; deliveryMode?: "explicit" }
   | { kind: "agent_end" }
   | { kind: "run_stopped" }
-  | { kind: "goal_check"; status: "done" | "needs_user" | "continue" | "open" | "blocked" | "checking" | "unavailable";  pageRead?: boolean; remaining?: string; correction?: string;  finding?: string;  held?: boolean;  step?: { at: number; of: number }; canContinue?: boolean; }
+  | { kind: "goal_check"; items?: import("./task-goals.js").ReviewedGoal[]; status: "done" | "needs_user" | "continue" | "open" | "blocked" | "checking" | "unavailable";  pageRead?: boolean; remaining?: string; correction?: string;  finding?: string;  held?: boolean;  step?: { at: number; of: number }; canContinue?: boolean; }
   | { kind: "user_delivery"; delivery: UserDelivery }
   | { kind: "artifact"; action: "saved" | "deleted"; filename: string; content?: string; encoding?: "base64" }
   | { kind: "user_delivery_stream"; stream: import('./voice.js').UserDeliveryStream }
@@ -1036,6 +1038,7 @@ function isPageContext(v: unknown): v is PageContext {
 
   if (typeof c.tabId !== "number" || typeof c.title !== "string" || typeof c.url !== "string") return false;
 
+  if (c.documentId !== undefined && (typeof c.documentId !== "string" || !c.documentId || c.documentId.length > 128)) return false;
   if (c.previousTabId !== undefined && (!Number.isSafeInteger(c.previousTabId) || c.previousTabId < 1 || c.previousTabId === c.tabId)) return false;
   if (c.selection === undefined) return true;
 
@@ -1211,7 +1214,7 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: Age
   tool_late_result: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.ok === "boolean",
   send_confirm_wait: (msg) => typeof msg.event.waiting === "boolean",
   guide_wait: (msg) => typeof msg.event.waiting === "boolean",
-  goal_check: (msg) => typeof msg.event.status === "string",
+  goal_check: (msg) => typeof msg.event.status === "string" && (msg.event.items === undefined || isGoalReview(msg.event.items)),
   artifact: (msg) => typeof msg.event.filename === "string" && ["saved", "deleted"].includes(msg.event.action),
   answer_sources: (msg) => Array.isArray(msg.event.sources),
   fact_check: (msg) => typeof msg.event.answer === "string" && Array.isArray(msg.event.problems),

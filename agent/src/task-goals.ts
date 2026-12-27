@@ -17,10 +17,18 @@ export class TaskGoalBook {
     const revision = goalRevision(requirements);
 
     if (this.plan?.revision === revision) return;
+    // WHY: 原始要求最多 64 条，兼容旧检查点的目标上限为 32。超出时只合并最早一组的索引，原文仍在 recoveryInput。
+    const offset = Math.max(0, requirements.length - 32);
+    const ids = requirements.map((_, index) => taskRequirementId(index));
     this.plan = {
       revision, coverage: 'unplanned',
-      goals: [{ id: 'user-request', description: (requirements.at(-1)!.length > 160 ? requirements.at(-1)!.slice(0,159)+'…' : requirements.at(-1)!) || '核对用户要求',
-        criterion: '尚未核对全部用户要求及完成条件', requirements: requirements.map((_, i) => taskRequirementId(i)), kind: 'condition', status: 'pending' }],
+      goals: requirements.slice(offset).map((text, index) => ({
+        id: ids[offset + index]!,
+        description: (text.length > 160 ? text.slice(0,159) + '…' : text) || '核对用户要求',
+        criterion: '按先后核对仍然有效的要求，后来的修改只替换发生冲突的部分',
+        requirements: index ? [ids[offset + index]!] : ids.slice(0, offset + 1),
+        kind: 'condition', status: 'pending',
+      })),
     };
   }
 

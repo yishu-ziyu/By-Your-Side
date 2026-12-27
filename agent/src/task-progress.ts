@@ -155,6 +155,20 @@ export class TaskProgress {
   private goalPage: { title: string; url: string } | null = null;
   private interjections = 0;
   private foldedResults: { count: number; recent: string[] } = { count: 0, recent: [] };
+  private updateGoalCheck(e: Extract<import("../../shared/protocol.js").AgentUiEvent, {kind:"goal_check"}>): void {
+    if (e.status === "checking") {
+      this.checking = e.held ? "held" : "answered";
+      if (!e.held && !this.latestResult && this.turnText.trim() && this.runId) {
+        this.latestResult = { runId: this.runId, text: this.turnText.trim().slice(0, 6000), observedAt: this.clock(), source: "assistant_output" };
+      }
+      return;
+    }
+    this.checking = false;
+    if (e.status === "unavailable") return;
+    this.goalCheck = { status:e.status, remaining:e.remaining ?? null, at:this.clock(), ...(e.items ? {items:structuredClone(e.items)} : {}) };
+    this.hostContinuation = e.status === "continue";
+  }
+
   private goalCheck: NonNullable<TaskProgressSnapshot["goalCheck"]> | null = null;
   private hostContinuation = false;
   private checking: false | "answered" | "held" = false;
@@ -207,6 +221,8 @@ export class TaskProgress {
     if(page)recorded.page=page;
     const runId=this.runId;
     const priorGoals = this.goals.snapshot();
+    const priorCheck = this.goalCheck;
+    if (requirements.length !== prior.requirements.length || attachmentKeys.length !== prior.attachmentKeys.length) this.goalCheck = null;
     this.recoveryInput=recorded;
     this.goals.require(requirements);
 
@@ -221,6 +237,7 @@ export class TaskProgress {
 
       if(interjected)this.interjections-=1;
       this.recoveryInput=prior;
+      this.goalCheck = priorCheck;
       this.goals.restore(priorGoals, false);
       this.notifyUpdate();
     };
@@ -232,7 +249,7 @@ export class TaskProgress {
     this.runId = snapshot.runId ?? null;
     this.continuation = snapshot.continuation ? structuredClone(snapshot.continuation) : undefined;
     this.modelCallsThisRun = snapshot.continuation?.modelCalls ?? 0;
-    this.goalCheck = snapshot.goalCheck ? { ...snapshot.goalCheck } : null;
+    this.goalCheck = snapshot.goalCheck ? structuredClone(snapshot.goalCheck) : null;
     this.goalPage = snapshot.goalPage ? { ...snapshot.goalPage } : null;
     this.interjections = snapshot.interjections ?? 0;
     const folded = snapshot.foldedResults;
@@ -435,17 +452,7 @@ return;}
         this.hostContinuation = false;
       }
     } else if (e.kind === "goal_check") {
-      if (lead) {
-        if (e.status === "checking") {
-          this.checking = e.held ? "held" : "answered";
-          if (!e.held && !this.latestResult && this.turnText.trim() && this.runId) {
-            this.latestResult = { runId: this.runId, text: this.turnText.trim().slice(0, 6000), observedAt: this.clock(), source: "assistant_output" };
-          }
-        } else {
-          this.checking = false;
-          if (e.status !== "unavailable") { this.goalCheck = { status: e.status, remaining: e.remaining ?? null, at: this.clock() }; this.hostContinuation = e.status === "continue"; }
-        }
-      }
+      if (lead) this.updateGoalCheck(e);
     } else if (e.kind === "artifact") {
       if (lead && e.action === "saved" && this.goalCheck && this.goalCheck.status !== "done") this.goalCheck = null;
     } else if (e.kind === "user_delivery") {
@@ -615,7 +622,7 @@ if(page)this.recoveryInput.page=page;
 
     if (this.recoveryInput) snapshot.recoveryInput = structuredClone(this.recoveryInput);
 
-    if (this.goalCheck) snapshot.goalCheck = { ...this.goalCheck };
+    if (this.goalCheck) snapshot.goalCheck = structuredClone(this.goalCheck);
 
     if (this.goalPage) snapshot.goalPage = { ...this.goalPage };
 

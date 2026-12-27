@@ -1,3 +1,4 @@
+import { withTimeout } from "./timeout.js";
 import { TabFocus } from "./tab-focus.js";
 import { installQuietTabs } from "./quiet-tabs.js";
 import { installContinuationWakeup } from './continuation-wakeup.js';
@@ -3609,10 +3610,14 @@ async function attachPageContext<T extends Extract<ClientMessage, { type: "user_
 
     if (!page) return msg;
     const previousTabId = tabFocus.previous(page.tabId);
+    const doc = msg.text || msg.attachments?.length
+      ? await withTimeout(readCurrentDocument(page.tabId), 500, "无法确认网页文档").catch(() => null)
+      : null;
+    const documentId = doc?.url === page.url ? doc.documentId : undefined;
 
     return {
       ...msg,
-      context: { ...page, ...(selection ? { selection } : {}), ...(previousTabId ? { previousTabId } : {}) },
+      context: { ...page, ...(selection ? { selection } : {}), ...(previousTabId ? { previousTabId } : {}), ...(documentId ? {documentId} : {}) },
     };
   } catch {
     return msg;

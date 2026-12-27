@@ -207,3 +207,15 @@ test("出处已截断且没有复制冲突时，直接说明未完成核对，�
   assert.equal(calls, 0);
   assert.equal(verdict.cause, "citations_truncated");
 });
+
+test("连续改口超过八次时，首轮限制和最后一条修正仍同时送到核对", async () => {
+  let sent = "";
+  const host = {models: { completeSimple: async (_model:unknown, context:{messages:unknown[]}) => {
+    sent = JSON.stringify(context.messages);
+    return assistantReply(JSON.stringify({status:"done"}));
+  }}} as unknown as SideCallHost;
+  const goal = ["只保留草稿，不得提交", ...Array.from({length:12}, (_,i) => "此次人数改为"+(i+1))];
+  await checkGoal(host, model, {...baseInput,goal,lastReply:"已修改草稿"}, AbortSignal.timeout(2000));
+  assert.match(sent,/只保留草稿，不得提交/);
+  assert.match(sent,/此次人数改为12/);
+});

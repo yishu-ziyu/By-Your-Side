@@ -69,6 +69,9 @@ export class GoalLedger {
   private confirmed: readonly string[] = [];
   private refused: string[] = [];
 
+  private priorEdits: string[] = [];
+  private editedHere = false;
+  private documentId?: string;
   private questions: QuestionPage[] = [];
   private askedOn?: QuestionPage;
   private pageReferences?: PageReferences;
@@ -76,7 +79,13 @@ export class GoalLedger {
   earlierPages(): readonly QuestionPage[] { return this.questions; }
   setPageReferences(references?: PageReferences): void { this.pageReferences = references; }
 
-  beginRequest(page: { tabId?: number; url?: string } | null): void {
+  beginRequest(page: { tabId?: number; url?: string; documentId?: string } | null): void {
+    if (!this.askedOn || page?.tabId !== this.askedOn.tabId || page.url !== this.askedOn.url || !page.documentId || page.documentId !== this.documentId) {
+      this.priorEdits = [];
+      this.confirmed = [];
+    }
+    this.documentId = page?.documentId;
+    this.editedHere = false;
     this.pageReferences = undefined;
     if (this.askedOn) this.questions = [...this.questions, this.askedOn].slice(-6);
     this.askedOn = page?.tabId && page.url ? { tabId: page.tabId, url: page.url } : undefined;
@@ -89,7 +98,15 @@ export class GoalLedger {
     this.refused = [...this.refused.filter(item => item !== button), ...(refused ? [button] : [])];
   }
 
+  previousEdits(): readonly string[] { return this.priorEdits; }
+
   confirmGoal(requirements: readonly string[]): void {
+    if (this.editedHere && this.askedOn && this.documentId) {
+      const prior = this.priorEdits;
+      const next = requirements.map(text => redactCredentialText(text).slice(0, 600));
+      this.priorEdits = [...prior, ...next].slice(-8);
+      this.editedHere = false;
+    }
     this.confirmed = [...requirements];
   }
 
@@ -99,6 +116,7 @@ export class GoalLedger {
 
   observeCall(name: string, params: Record<string, unknown>, result: unknown): void {
     this.trail.observe(name, params, result);
+    if (this.askedOn && params.tabId === this.askedOn.tabId && ["fill","type_text","select_option"].includes(name)) this.editedHere = true;
   }
 
   writeActionCount(): number {
@@ -162,6 +180,13 @@ export class GoalLedger {
   }
 
   restore(messages: ReadonlyArray<{ role: string; toolName?: string; content?: unknown }>): void {
+    this.priorEdits = [];
+    this.confirmed = [];
+    this.editedHere = false;
+    this.questions = [];
+    this.askedOn = undefined;
+    this.documentId = undefined;
+    this.pageReferences = undefined;
     if (!messages.length) return;
     const snapshot = messages.slice();
     deferReadWords(() => extractRestoredTexts(snapshot), this.words);
@@ -207,6 +232,7 @@ export class GoalLedger {
     return {
       copies: run.copies,
       pageReferences: this.pageReferences,
+      ...(this.priorEdits.length ? { priorEdits: [...this.priorEdits] } : {}),
       goal,
       ...(earlier ? { earlierDone: asked.slice(0, earlier) } : {}),
       today: localDateOf(Date.now()),

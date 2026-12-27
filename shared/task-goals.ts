@@ -1,3 +1,12 @@
+// WHY: 逐项核对的结果用于解释和恢复，不授予后续操作权限，也不能替代已验证的目标计划。
+export interface ReviewedGoal { text: string; done: boolean; matchedPage?: true }
+
+export function isGoalReview(value: unknown): value is ReviewedGoal[] {
+  return Array.isArray(value) && value.length <= 32 && value.every(item =>
+    item && typeof item.text === "string" && item.text.trim().length > 0 && item.text.length <= 80
+      && typeof item.done === "boolean" && (item.matchedPage === undefined || item.matchedPage === true));
+}
+
 export interface TaskGoal {
   id: string;
   description: string;

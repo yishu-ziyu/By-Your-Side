@@ -392,7 +392,7 @@ export class AnswerCheck {
     }
 
     const needsWrite = "needsWrite" in next && !!next.needsWrite;
-    const event: GoalCheckEvent = { kind: "goal_check", status: "settle" in next ? next.settle : "open", ...(needsWrite ? { canContinue: true } : {}), ...(verdict.remaining ? { remaining: verdict.remaining } : {}) };
+    const event: GoalCheckEvent = { kind: "goal_check", ...(verdict.items ? {items:verdict.items} : {}), status: "settle" in next ? next.settle : "open", ...(needsWrite ? { canContinue: true } : {}), ...(verdict.remaining ? { remaining: verdict.remaining } : {}) };
 
     if (event.status === "open" && (verdict.verificationSubject === "answer" || needsWrite) && verdict.finding) event.finding = verdict.finding;
 
