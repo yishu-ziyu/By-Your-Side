@@ -553,7 +553,7 @@ html, body {
   flex-shrink: 0;
 }
 
-.msg { animation: messageAppear var(--m-quick) var(--e-swift); }
+.msg:where(:not(.user)) { animation: messageAppear var(--m-quick) var(--e-swift); }
 @keyframes messageAppear { from { opacity: .4; } }
 
 .msg {
@@ -572,9 +572,39 @@ html, body {
   font-size: var(--fs-read);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  box-shadow:
+  --bubble-edge:
     inset 0 0 0 1px var(--well-outline),
     inset 0 1px 0 var(--well-highlight);
+  box-shadow: var(--bubble-edge);
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .msg.user.just-sent:not(.undelivered, .held-pending) {
+    animation: sentRise var(--m-sent-rise) var(--e-lift);
+  }
+  .msg.user.just-sent:not(.undelivered, .held-pending)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: linear-gradient(110deg, transparent 33%, color-mix(in srgb, white 35%, transparent) 48%, transparent 67%) no-repeat;
+    background-size: 200% 100%;
+    animation: sentSheen var(--m-sent-sheen) ease-out var(--m-sent-delay);
+  }
+}
+
+@keyframes sentRise {
+  from { opacity: 0; transform: translateY(18px) scale(.95); box-shadow: var(--bubble-edge), 0 24px 36px color-mix(in srgb, black 15%, transparent); }
+  70% { opacity: 1; transform: translateY(-4px) scale(1.02); box-shadow: var(--bubble-edge), 0 16px 24px color-mix(in srgb, black 10%, transparent); }
+  to { opacity: 1; transform: none; box-shadow: var(--bubble-edge); }
+}
+
+@keyframes sentSheen {
+  from { opacity: 0; background-position: 170% 50%; }
+  30% { opacity: .55; }
+  to { opacity: 0; background-position: -90% 50%; }
 }
 
 .msg.user.undelivered {
@@ -1113,8 +1143,6 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 @keyframes starterLetter { from { opacity: 0; transform: translateY(.45em); } }
 @media (prefers-reduced-motion: reduce) { #starter-brand span { animation: none !important; } }
 #app.starter-ready.conversation-empty:has(#status-pill.running, #send-btn.stopping) #starter { display: none; }
-#app.starter-leaving #starter { display: flex !important; position: absolute; inset-inline: 0; top: var(--starter-leaving-top); height: var(--starter-leaving-height); flex: none; margin: 0; pointer-events: none; z-index: 1; }
-#app.starter-leaving #starter-glow { inset: auto 0; top: calc(-1 * var(--starter-leaving-top)); height: 100vh; }
 #starter-title { margin: 0 0 3px; font-size: var(--fs-read); font-weight: 600; color: var(--text-primary); }
 #starter-sub { margin: 0 0 8px; max-width: 280px; font-size: var(--fs-meta); line-height: 1.45; text-wrap: balance; }
 #starter-title:empty, #starter-sub:empty { display: none; }
@@ -1187,6 +1215,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 
 #input {
   flex: none;
+  anchor-name: --composer-input;
   resize: none;
   border: none;
   outline: none;
@@ -1199,6 +1228,44 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 
 #input::placeholder {
   color: var(--text-tertiary);
+}
+
+.composer-caret-layer {
+  position: absolute;
+  position-anchor: --composer-input;
+  top: anchor(top);
+  left: anchor(left);
+  width: anchor-size(width);
+  height: anchor-size(height);
+  overflow: clip;
+  pointer-events: none;
+  color: var(--accent);
+  font-size: var(--fs-read);
+}
+#input:focus:has(~ .composer-caret-layer:not([hidden])) { caret-color: transparent; }
+#input:not(:focus) ~ .composer-caret-layer { display: none; }
+.composer-caret, .composer-caret-trail {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 1.2em;
+  transform: translateY(-50%);
+}
+.composer-caret {
+  width: 2.5px;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  box-shadow: 0 0 4px color-mix(in srgb, currentColor 40%, transparent);
+}
+.composer-caret.gliding { transition: translate var(--m-caret-glide) var(--e-caret); }
+.composer-caret-trail {
+  opacity: 0;
+  transform-origin: right;
+  background: linear-gradient(to right, transparent, currentColor);
+}
+.composer-caret-trail.leftward {
+  transform-origin: left;
+  background: linear-gradient(to left, transparent, currentColor);
 }
 
 #composer-bar {
@@ -1608,7 +1675,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   flex-shrink: 0;
   transition: border-radius var(--m-morph) var(--e-spring),
               background var(--m-move) var(--e-swift),
-              transform var(--d-micro) var(--e-enter);
+              transform var(--m-send-press) var(--e-send-press);
 }
 
 #send-btn.kinetic-morph-button:disabled {
@@ -1618,8 +1685,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 }
 
 #send-btn.kinetic-morph-button:active {
-  transform: scale(0.95);
-  transition: transform var(--m-quick) var(--e-swift);
+  transform: scale(0.9);
 }
 
 #send-btn.kinetic-morph-button :is(.morph-icon-send, .morph-icon-stop) {

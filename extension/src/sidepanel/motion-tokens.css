@@ -31,6 +31,14 @@
   --m-starter-text-after-name: 960ms;
 
   --m-quick: var(--d-micro);
+  --m-caret-glide: 120ms;
+  --e-lift: cubic-bezier(0.22, 1, 0.36, 1);
+  --e-caret: var(--e-lift);
+  --m-send-press: 160ms;
+  --e-send-press: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --m-sent-rise: 450ms;
+  --m-sent-sheen: 900ms;
+  --m-sent-delay: 100ms;
   --m-move: var(--d-layout);
   --m-morph: var(--d-emph);
   --e-swift: var(--e-move);
