@@ -15,7 +15,8 @@ export function replaceEditableText(element: HTMLElement, value: string): void {
   selection.addRange(range);
 
   if (value === '') {
-    if (document.execCommand('delete', false) || (element.innerText ?? '').replace(/\n$/, '') === '') return;
+    document.execCommand('delete', false);
+    if ((element.isConnected ? element.innerText : host.innerText).replace(/\n$/, '') === '') return;
   }
 
   const inserted = value !== '' && document.execCommand('insertText', false, value);
@@ -46,7 +47,5 @@ export function replaceEditableText(element: HTMLElement, value: string): void {
     if (afterBeforeInput !== before || beforeEvt.defaultPrevented) return;
   }
 
-  if (!inserted) {
-    throw new Error('富文本编辑器未确认完整文本插入；请先读回字段，不要自动重试');
-  }
+  throw new Error('富文本编辑器未确认完整文本插入；请先读回字段，不要自动重试');
 }

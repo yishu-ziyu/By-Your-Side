@@ -40,8 +40,11 @@ export function evaluateCursorPrivacy(input: {
     return { blocked: true, code: "secret_text", reason: "所选内容含密钥或卡号，默认不外发文字和截图。" };
   }
 
-  const stripped = input.url.replace(/^https?:\/\//i, "");
-  const host = stripped.split(/[/?#]/)[0]!;
+  let url: URL;
+  try { url = new URL(input.url); }
+  catch { return { blocked: true, code: "sensitive_path", reason: "页面地址无效，默认不外发页面文字和截图。" }; }
+  const host = url.hostname;
+  const stripped = host + url.pathname;
 
   // WHY: 必须先于公开文档域名白名单检查高敏与办公主机，避免 docs.google.com 被 ^docs\. 误放行。
   if (HARD_SENSITIVE_HOSTS.test(host) || /^(?:[\w-]+\.)?stripe\.com\/dashboard/i.test(stripped)) {
@@ -55,18 +58,14 @@ export function evaluateCursorPrivacy(input: {
   const isDocHost = DOC_ALLOW_HOSTS.test(stripped);
 
   if (!isDocHost) {
-    try {
-      const path = new URL(input.url).pathname;
+    const path = url.pathname;
 
-      if (HARD_SENSITIVE_PATHS.test(path)) {
-        return { blocked: true, code: "sensitive_path", reason: "当前登录或账单页默认不外发页面文字和截图。" };
-      }
+    if (HARD_SENSITIVE_PATHS.test(path)) {
+      return { blocked: true, code: "sensitive_path", reason: "当前登录或账单页默认不外发页面文字和截图。" };
+    }
 
-      if (!input.scopedByUser && OFFICE_SENSITIVE_PATHS.test(path)) {
-        return { blocked: true, code: "sensitive_path", reason: "当前私信或收件页默认不外发整页内容。" };
-      }
-    } catch {
-      return { blocked: true, code: "sensitive_path", reason: "页面地址无效，默认不外发页面文字和截图。" };
+    if (!input.scopedByUser && OFFICE_SENSITIVE_PATHS.test(path)) {
+      return { blocked: true, code: "sensitive_path", reason: "当前私信或收件页默认不外发整页内容。" };
     }
   }
 

@@ -2662,6 +2662,7 @@ export async function mark(
   const tab = await resolveWorkingTab(params.tabId, sessionId);
 
   if (tab.id == null) throw notExecuted(new Error("工作标签页无效"));
+  if (params.text?.some(word => !word.trim())) throw notExecuted(new Error("标记文本不能为空"));
   if (params.text?.length) return markText(tab.id, params.text, sessionId, beforeDispatch);
   if (!params.target) throw notExecuted(new Error("mark 需要 target 或 text"));
   const observedDocument = await assertObservedDocument(tab.id, sessionId, [params.target, params.through]);

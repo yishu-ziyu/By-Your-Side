@@ -1,7 +1,7 @@
 import { resolveDiagramCite, replaceProseCites, type AnswerSourceMap } from "../../../shared/answer-source.js";
 import { extractContextTokens, isStrongNumber } from "../../../shared/citation-match.js";
 import DOMPurify from "dompurify";
-import { isPopout, targetWindowId } from "./target-window.js";
+import { activeTargetTab, isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
 import { parseTableRows, renderSelectionChartWidget, type SelectionTable } from "../shared/table-chart.js";
 import { fillInput } from "./fill-input.js";
@@ -1030,7 +1030,7 @@ type PageSession = { tabId: number; url: string; documentId: string; box: HTMLEl
 
 const pageSessions = new Set<PageSession>();
 
-const activeTab = async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+const activeTab = activeTargetTab;
 
 async function appPage(): Promise<{ tabId: number; url: string; documentId: string } | null> {
   const tab = await activeTab();

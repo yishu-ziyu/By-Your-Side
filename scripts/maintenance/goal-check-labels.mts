@@ -100,7 +100,7 @@ const escape = (text: string) => text.replace(/[&<>"]/g, c => ({ "&": "&amp;", "
 function page(entries: Entry[]): string {
   const rows = entries.map(entry => {
     const input = entry.input as { goal?: string[]; lastReply?: string; goalPage?: { url?: string } | null; facts?: { actions?: Array<{ tools: string[]; onGoalPage: boolean; openedByAssistant: boolean; page: string | null }>; searchedNotFromUser?: string[] } };
-    const facts = (input.facts?.actions ?? []).map(a => `${a.tools.join("+")} @ ${a.onGoalPage ? "用户那页" : a.openedByAssistant ? "助手打开的页" : "点过去的页"}${a.page ? `（${a.page}）` : ""}`).concat((input.facts?.searchedNotFromUser ?? []).map(t => `搜了「${t}」`)).join("<br>") || "—";
+    const facts = (input.facts?.actions ?? []).map(a => `${a.tools.join("+")} @ ${a.onGoalPage ? "用户那页" : a.openedByAssistant ? "助手打开的页" : "点过去的页"}${a.page ? `（${a.page}）` : ""}`).concat((input.facts?.searchedNotFromUser ?? []).map(t => `搜了「${t}」`)).map(escape).join("<br>") || "—";
     const options = STATUSES.map(s => `<option${entry.expected === s ? " selected" : ""}>${s}</option>`).join("");
 
     return `<tr data-id="${entry.id}" data-recorded="${entry.recorded ?? ""}"><td class="id">${entry.id}<div class="src">${escape(entry.source)}</div></td><td>${escape((input.goal ?? []).join(" / "))}<div class="src">${escape(input.goalPage?.url ?? "")}</div></td><td class="reply">${escape((input.lastReply ?? "").slice(0, 600))}</td><td class="facts">${facts}</td><td class="rec">${entry.recorded ?? "?"}</td><td><select>${options}</select></td><td><textarea rows="3">${escape(entry.reason)}</textarea></td></tr>`;

@@ -1,3 +1,4 @@
+import { activeTargetTab } from "./target-window.js";
 import { createElement as icon, X } from "lucide";
 import { MISSING_CELL, TabCollectorController, type CollectedRow, type CollectorSession } from "../../../shared/tab-collector.js";
 
@@ -23,8 +24,8 @@ const COLUMN_ROLES = {
 
 async function readTabSnapshot(tabId: number, fields: string[]): Promise<CollectedRow | null> {
   try {
-    const tab = await chrome.tabs.get(tabId);
-    if (!tab.url || !/^https?:\/\//i.test(tab.url)) return null;
+    const tab = await activeTargetTab();
+    if (tab?.id !== tabId || !tab.url || !/^https?:\/\//i.test(tab.url)) return null;
 
     const extracted = await chrome.tabs.sendMessage(tabId, {
       type: "bys_selector_extract",
@@ -162,11 +163,12 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
     render,
   );
 
-  const captureActive = async (tabId: number): Promise<void> => {
+  const captureActive = async (tabId?: number): Promise<void> => {
     if (!controller.snapshot.active) return;
     try {
-      const tab = await chrome.tabs.get(tabId);
-      if (tab.url) await controller.onTabVisited(tabId, tab.url, tab.status === "loading");
+      const tab = await activeTargetTab();
+      if (tab?.id == null || (tabId != null && tab.id !== tabId)) return;
+      if (tab.url) await controller.onTabVisited(tab.id, tab.url, tab.status === "loading");
     } catch {
     }
   };
@@ -177,9 +179,7 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
       return;
     }
     controller.start(defaultFields(fieldsInput.value));
-    void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-      if (tab?.id && tab.url) void controller.onTabVisited(tab.id, tab.url, tab.status === "loading");
-    }).catch(() => {});
+    void captureActive();
   });
 
   sendBtn.addEventListener("click", () => {
