@@ -86,6 +86,7 @@ interface HarnessOptions {
   initialPanel?: StoredNudgeOffer;
   initialTabs?: MockTab[];
   readyGate?: Promise<void>;
+  writeGate?: Promise<void>;
   onCreateTab?: (created: MockTab, emit: HarnessEmit) => Promise<void> | void;
   onGetTab?: (tabId: number, tab: MockTab | undefined, emit: HarnessEmit) => Promise<void> | void;
 }
@@ -158,7 +159,10 @@ async function setup(options: HarnessOptions = {}) {
             return Object.fromEntries(keys.map(k => [k, session[k] === undefined ? undefined : structuredClone(session[k])]));
           },
           async set(values: Record<string, unknown>) {
-            if (Object.hasOwn(values, NUDGE_RESULTS_KEY)) resultsSets += 1;
+            if (Object.hasOwn(values, NUDGE_RESULTS_KEY)) {
+              resultsSets += 1;
+              if (options.writeGate) await options.writeGate;
+            }
             for (const [k, v] of Object.entries(values)) session[k] = structuredClone(v);
           },
           async remove(key: string) { delete session[key]; },
@@ -465,4 +469,20 @@ test("历史已完结 receipts 超过 30 条时按时间裁剪最旧项，绝不
   assert.equal(duringOpen.some(item => item.card.id === "keep-oldest-undoable"), true, "旧 canUndo 条目仍受保护");
   pauseGuard.resolve("测试收尾");
   await openingTask;
+});
+
+test("刷新撤销资格尚未写入时，撤销也不能关掉用户移动过的后台标签", async () => {
+  const gate = deferred();
+  const url = "https://docs.example/used";
+  const { prep, settle, emit, removedTabIds } = await setup({
+    initialReceipts: [makeReceipt("moving", [{ tabId: 711, url }])],
+    initialTabs: [{ id: 711, windowId: 1, index: 1, url, active: false, pinned: false, status: "complete" }],
+    writeGate: gate.promise,
+    onGetTab: () => gate.resolve(),
+  });
+  await settle();
+  emit.updated(711, { status: "loading" });
+  emit.moved(711);
+  assert.equal(await prep.undo("moving"), true);
+  assert.deepEqual(removedTabIds, []);
 });

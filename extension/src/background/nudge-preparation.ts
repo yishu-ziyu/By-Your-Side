@@ -123,7 +123,7 @@ export function installNudgePreparation() {
   const protect = (tabId: number) => {
     const tracked = !readySettled || undoableTabIds.has(tabId) || pendingTabIds.has(tabId);
     // WHY: Chrome can fire activation, move, or detach before chrome.tabs.create resolves; track touched while any open() is in flight and prune unrelated IDs after.
-    if (tracked || openingCount > 0) touched.add(tabId);
+    if (tracked || unclosedTabIds.has(tabId) || openingCount > 0) touched.add(tabId);
     if (!tracked) return;
     if (readySettled && !pendingTabIds.has(tabId)) {
       undoableTabIds.delete(tabId);
@@ -174,6 +174,8 @@ export function installNudgePreparation() {
         || (!loading && loadedUndoable && (change.url !== undefined || change.status === 'loading'))
         || (loading && !loadedUndoable && Boolean(change.url) && !isHttpUrl(change.url));
       if (clearsUndo) {
+        // WHY: undo reads receipts outside the write queue and can still see the old canUndo until storage settles.
+        touched.add(tabId);
         undoableTabIds.delete(tabId);
         loadedUndoableTabIds.delete(tabId);
         eagerLoadedTabIds.delete(tabId);
