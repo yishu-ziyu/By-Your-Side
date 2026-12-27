@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { gradedTurn } from "../eval/harness/job.mjs";
-import { runDeterministicChecks } from "../eval/harness/verifiers.mjs";
+import { loadTraceEvents, runDeterministicChecks } from "../eval/harness/verifiers.mjs";
 
 test("多轮评测不借用上一轮答案，空响应和收到提示分开记", () => {
   const history = [
@@ -32,4 +32,12 @@ test("评测记录搬家后，跟着记录移动的记忆备份仍不算用户�
   assert.match(check().join(" "), /no tool execution/);
   writeFileSync(join(dir, "download"), "报告");
   assert.deepEqual(check(), []);
+});
+
+test("记录里有空值、损坏行或非事件时，仍能统计前后的有效事件", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bys-trace-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "turn.trace.jsonl");
+  writeFileSync(path, ['{"type":"run_start"}', "null", "{", "[]", "false", "", '{"type":"turn_end"}'].join("\n"));
+  assert.deepEqual(loadTraceEvents(path).map((row: { type: string }) => row.type), ["run_start", "turn_end"]);
 });

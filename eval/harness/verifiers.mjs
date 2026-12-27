@@ -19,7 +19,11 @@ export function loadTraceEvents(tracePath) {
     .split("\n")
     .filter((l) => l.trim())
     .flatMap((l) => {
-      try { return [JSON.parse(l)]; } catch { return []; }
+      try {
+        const event = JSON.parse(l);
+
+        return event && typeof event === "object" && !Array.isArray(event) ? [event] : [];
+      } catch { return []; }
     });
 }
 
