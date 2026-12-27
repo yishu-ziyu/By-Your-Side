@@ -57,17 +57,20 @@ export class TaskRecordStore {
     });
   }
 
-  async activeExecutionConversationIds(): Promise<Set<string>> {
+  async restoreIndex(runs: ReadonlyMap<string, string | null>) {
     return this.readLocked(records => {
       const seen = new Set<string>();
       const active = new Set<string>();
+      const versions = new Map<string, number>();
       for (const record of records) {
+        const id = record.executionConversationId;
+        if (!versions.has(id) && runs.get(id) === record.runId) versions.set(id, record.controlVersion);
         // WHY: records are sorted newest-first, so only the latest record per execution conversation reflects its live checkpoint state.
         if (seen.has(record.executionConversationId)) continue;
         seen.add(record.executionConversationId);
         if (!TERMINAL_TASK_STATES.has(record.state)) active.add(record.executionConversationId);
       }
-      return active;
+      return { active, versions };
     });
   }
 

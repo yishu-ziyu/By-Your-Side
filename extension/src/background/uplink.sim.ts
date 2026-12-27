@@ -691,3 +691,27 @@ for (const pause of ["snapshot", "install"]) {
     assert.equal(harness.stats.getNullCalls, 0);
   });
 }
+
+test("启动快照读完前仅模型目录变更，握手也不能把旧目录发回去", async () => {
+  const gate = createGate();
+  let held = false;
+  const harness = createUplinkHarness({
+    initialStore: { [LIVE_MODELS_KEY]: { custom: ["older"] } },
+    afterGet: async () => { if (!held) { held = true; await gate.wait(); } },
+  });
+  const { Uplink } = await import("./uplink.js");
+  new Uplink({ onServerMessage() {}, onConnState() {} }).start();
+  await flushAsync();
+  assert.ok(gate.waiting);
+  const latest = { custom: ["newer"] };
+  harness.emitChange({ [LIVE_MODELS_KEY]: { oldValue: { custom: ["older"] }, newValue: latest } });
+  await flushAsync();
+  const port = harness.ports[0]!;
+  assert.deepEqual(port.sent.find(m => m.type === "inproc_catalog")?.liveModels, latest);
+  gate.release();
+  await flushAsync();
+  const configs = port.sent.filter(m => m.type === "inproc_config");
+  assert.ok(configs.length > 0);
+  for (const config of configs) assert.deepEqual(config.liveModels, latest);
+  assert.ok(port.sent.some(m => m.type === "hello"));
+});

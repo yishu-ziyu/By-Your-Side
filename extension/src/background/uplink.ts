@@ -167,6 +167,7 @@ export class Uplink {
   private removedDuringSeed: Set<string> | null = null;
   private readonly knownDynamicKeys = new Set<string>();
   private modelStorageVersion = 0;
+  private catalogVersion = 0;
   private coreVersion = 0;
   private voiceVersion = 0;
   private voiceSnapshot?: Record<string, unknown>;
@@ -209,7 +210,10 @@ export class Uplink {
         if (modelChanged || catalogChanged) this.modelStorageVersion += 1;
 
         if (modelChanged) void this.pushModelConfig().catch(() => {});
-        if (catalogChanged) void this.pushModelCatalog().catch(() => {});
+        if (catalogChanged) {
+          this.catalogVersion++;
+          void this.pushModelCatalog().catch(() => {});
+        }
         if (keys.some((key) => CORE_SETTING_KEYS.includes(key))) {
           this.coreVersion++;
           void this.pushCoreSettings().catch(() => {});
@@ -452,7 +456,9 @@ export class Uplink {
     if (this.inprocPort !== port) return;
     if (coreVersion !== this.coreVersion) await this.pushCoreSettings();
     else if (!this.postToPort(port, { type: "inproc_settings", values: pickFixedStorage(stored, CORE_SETTING_KEYS) })) return;
-    if (!this.postModelConfig(port, stored, snapshotVersion)) return;
+    if (snapshotVersion !== this.modelStorageVersion) {
+      if (!await this.sendCurrentModelConfig(port)) return;
+    } else if (!this.postModelConfig(port, stored, snapshotVersion)) return;
     // WHY: startup and changes must serialize rule installation as well as messages, even across reconnects.
     if (voiceVersion === this.voiceVersion) this.voiceSnapshot = stored;
     let installing: number;
@@ -587,9 +593,18 @@ export class Uplink {
   private async flushModelConfig(): Promise<void> {
     const port = this.inprocPort;
     if (!port) return;
-    const readVersion = this.modelStorageVersion;
-    const stored = await this.readUplinkStorage(MODEL_FIXED_KEYS);
-    this.postModelConfig(port, stored, readVersion);
+    await this.sendCurrentModelConfig(port);
+  }
+
+  private async sendCurrentModelConfig(port: chrome.runtime.Port): Promise<boolean> {
+    // WHY: a catalog-only message can supersede a full configuration read without pushing another full configuration.
+    while (port === this.inprocPort) {
+      const version = this.modelStorageVersion;
+      const catalogVersion = this.catalogVersion;
+      const stored = await this.readUplinkStorage(MODEL_FIXED_KEYS);
+      if (catalogVersion === this.catalogVersion) return this.postModelConfig(port, stored, version);
+    }
+    return false;
   }
 
   private pushModelCatalog(): Promise<void> {
@@ -600,7 +615,9 @@ export class Uplink {
   private async flushModelCatalog(): Promise<void> {
     const port = this.inprocPort;
     if (!port) return;
+    const version = this.catalogVersion;
     const stored = await chrome.storage.local.get([...CATALOG_KEYS]);
+    if (version !== this.catalogVersion) return;
     this.postToPort(port, {
       type: "inproc_catalog",
       codexCatalog: stored[CODEX_CATALOG_KEY],
