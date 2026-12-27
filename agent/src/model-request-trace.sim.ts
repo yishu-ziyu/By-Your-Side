@@ -112,3 +112,22 @@ test("ModelRequestTrace 精确计算图片摘要与字节数，绝不以完整 B
     assert.ok(key.length < 64, `兜底缓存键必须是短指纹而非完整 Base64 字符串，实际长度=${key.length}`);
   }
 });
+
+test("同长度图片内容变化后，追踪记录与实际图片一致", () => {
+  const events: unknown[] = [];
+  const trace = new ModelRequestTrace((type, data) => {
+    if (type === "model_request") events.push((data as { images: unknown }).images);
+  });
+  const bytes = Buffer.alloc(64_000);
+  const first: ImageContent = { type: "image", data: bytes.toString("base64"), mimeType: "image/png" };
+  const observe = (img: ImageContent) => {
+    trace.observe({ systemPrompt: "", tools: [], messages: [{ role: "user", timestamp: 1, content: [img] }] });
+    assert.deepEqual(events.at(-1), [{ sha256: createHash("sha256").update(bytes).digest("hex"), mimeType: img.mimeType, bytes: bytes.length }]);
+  };
+  observe(first);
+  bytes[192] = 1;
+  observe({ ...first, data: bytes.toString("base64") });
+  bytes[193] = 2;
+  first.data = bytes.toString("base64");
+  observe(first);
+});

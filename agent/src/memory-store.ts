@@ -455,10 +455,11 @@ export class MemoryStore {
   async markUsed(picked: Array<{ id: string; version: number }>): Promise<MemoryEntry[]> {
     if (!picked.length) return [];
     while (docWriteTail.get(this.doc)) await docWriteTail.get(this.doc);
-    const { state, byId } = await this.readSlot();
-    if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
+    await this.readSlot();
     const slot = docStateCache.get(this.doc);
     if (!slot || slot.epoch !== externalRestoreEpoch) return [];
+    const { state, byId } = slot;
+    if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
 
     const now = Date.now();
     const matched: Array<{ index: number; entry: MemoryEntry }> = [];

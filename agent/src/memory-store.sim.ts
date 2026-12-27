@@ -313,3 +313,14 @@ test("恢复通知到达前的普通修改基于恢复后的文档，评测期�
   await history.record(makeTask("next", "新任务"));
   assert.deepEqual((await history.list()).map(task => task.id).sort(), ["fresh", "next"]);
 });
+
+test("两个会话并发使用不同或相同记忆时，所有已确认计数都保留到落盘", async () => {
+  const doc = instrumentedDoc(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 1, entries: [makeMemory("a", "甲"), makeMemory("b", "乙")] }));
+  const store = new MemoryStore(doc.doc);
+  await store.list();
+  await Promise.all(["a", "b", "a"].map(id => store.markUsed([{ id, version: 1 }])));
+  assert.deepEqual((await store.list()).map(m => m.useCount), [2, 1]);
+  await store.flushPendingUsage();
+  store.invalidateCache();
+  assert.deepEqual((await store.list()).map(m => m.useCount), [2, 1]);
+});
