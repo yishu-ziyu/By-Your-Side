@@ -27,6 +27,7 @@ interface GhostBar { setTab(tab: { id: number; url: string } | null): void }
 export function createGhostBar(root: HTMLElement): GhostBar {
   let tabId: number | null = null;
   let generation = 0;
+  let url: string | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let timingTimer: ReturnType<typeof setTimeout> | undefined;
   const buttons = document.createElement('div');
@@ -100,6 +101,14 @@ export function createGhostBar(root: HTMLElement): GhostBar {
 
   return {
     setTab(tab) {
+      if (tabId !== tab?.id || url !== tab?.url) {
+        clearTimeout(timingTimer);
+        timing.hidden = true;
+        timing.textContent = '';
+        timing.classList.remove('failed');
+        render(null);
+      }
+      url = tab?.url;
       generation += 1;
       clearTimeout(retry);
       tabId = tab && /^https?:/.test(tab.url) ? tab.id : null;

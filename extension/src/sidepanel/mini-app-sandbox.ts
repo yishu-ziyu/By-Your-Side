@@ -79,4 +79,5 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
   document.close();
 });
 
-window.parent.postMessage({ miniApp: "ready" }, "*");
+// WHY: the parent treats later loads as navigation. Announce readiness only once the initial document has loaded.
+window.addEventListener("load", () => window.parent.postMessage({ miniApp: "ready" }, "*"), { once: true });

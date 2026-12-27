@@ -16,6 +16,7 @@ export interface LocalFastAction {
 }
 
 export interface FastActionRunResult {
+  restorable?: boolean;
   ok: boolean;
   summary: string;
   tabId?: number;

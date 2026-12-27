@@ -37,10 +37,7 @@ export function mountAnswerCommand(opts: {
   const close = (): void => {
     if (!isOpen()) return;
     if (reducedMotion()) choices.hide();
-    else {
-      menu.classList.add("answer-command-out");
-      window.setTimeout(() => { menu.classList.remove("answer-command-out"); choices.hide(); }, 90);
-    }
+    else choices.fadeOut("answer-command-out", 90);
     search.value = "";
     target = null;
     opts.inputEl.focus({ preventScroll: true });

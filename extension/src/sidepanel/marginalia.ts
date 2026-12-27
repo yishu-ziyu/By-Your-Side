@@ -29,7 +29,11 @@ export function createMarginalia(select: HTMLSelectElement, rail: HTMLElement) {
 
   const sync = async () => {
     const current = ++generation;
-    update = null; rail.hidden = mode() === 'off';
+    update = null;
+    delete card.dataset.source;
+    delete card.dataset.state;
+    text.removeAttribute('title');
+    rail.hidden = mode() === 'off';
 
     if (mode() !== 'off') { title.textContent = '正在找当前段落'; text.textContent = ''; }
 

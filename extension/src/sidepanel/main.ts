@@ -508,16 +508,13 @@ const tabMentions = mountTabMentions({
   },
 });
 
-let pendingContinueDraft: string | null = null;
-
 const answerCommand = mountAnswerCommand({
   inputEl,
   enterActsOnAnswer: () => sendShortcut === "enter" && !attachments.quotes().length,
   latestAnswer: () => document.querySelector<HTMLElement>(".msg.assistant.answer-latest"),
   saveSkill: (text) => slashSkills.saveFromText(text),
   continueInNew: (text) => {
-    pendingContinueDraft = `接着刚才：${text}`;
-    document.getElementById("conversation-new")?.click();
+    if (hasConversation() && creation.phase === "idle") requestNewConversation(`接着刚才：${text}`);
   },
 });
 
@@ -582,8 +579,17 @@ type ConversationCreation = { phase: "idle" } | {
   phase: "creating" | "send_when_created";
   id: string;
   previousDraft: string | null;
+  continueDraft?: string;
 };
 let creation: ConversationCreation = { phase: "idle" };
+
+function applyContinuationDraft(text?: string): void {
+  if (!text || inputEl.value) return;
+  inputEl.value = text;
+  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+  autoResize();
+  saveDraft();
+}
 
 function takeConversationCreation(id: string) {
   if (creation.phase === "idle" || creation.id !== id) return null;
@@ -669,6 +675,7 @@ let restoringDraft = false;
 let draftRevision = 0;
 
 let currentDraftReady = false;
+let draftRestoreGeneration = 0;
 
 let draftWrites = Promise.resolve();
 const readDraftGeneration = async (): Promise<string> => {
@@ -721,12 +728,17 @@ function saveDraft(): void {
 
 async function restoreDraft(id: string): Promise<void> {
   const revision = draftRevision;
+  const generation = ++draftRestoreGeneration;
   let draft = conversationDrafts.get(id);
 
   if (!draft) {
     const stored = await chrome.storage.local.get([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]);
 
-    if (revision !== draftRevision || selectedConversationId !== id) return;
+    if (generation !== draftRestoreGeneration || selectedConversationId !== id) return;
+    if (revision !== draftRevision) {
+      finishDraftRestore(id);
+      return;
+    }
     const saved = stored[DRAFT_KEY + id] as Partial<ConversationDraft> | undefined;
     const atts = stored[DRAFT_ATTACHMENTS_KEY + id] ?? saved?.attachments;
     draft = saved || atts ? { text: "", ask: null, ...saved, attachments: Array.isArray(atts) ? atts : [] } : undefined;
@@ -746,9 +758,13 @@ async function restoreDraft(id: string): Promise<void> {
     else askCiteEl.hidden = true;
     autoResize();
     draftFingerprints.set(id, draftFingerprint({ text: inputEl.value, attachments: attachments.getAttachments(), ask: pendingAsk, pages: tabMentions.items() }));
-    currentDraftReady = true;
-    updateStarterVisibility();
   } finally { restoringDraft = false; }
+  finishDraftRestore(id);
+}
+
+function finishDraftRestore(id: string): void {
+  currentDraftReady = true;
+  updateStarterVisibility();
   for (const message of fileErrorsElsewhere.get(id) ?? []) addMsg("msg error", message);
   fileErrorsElsewhere.delete(id);
   const target = sendAfterRead.get(id)?.target;
@@ -1121,7 +1137,7 @@ function resetConversationRender(): void {
   resetSendConfirmCards();
   planCardRun = null;
   planUndo = null;
-  if (currentRun) { clearInterval(currentRun.timer); currentRun.orb.dispose(); }
+  if (currentRun) { clearInterval(currentRun.timer); clearTimeout(currentRun.titleTimer); currentRun.orb.dispose(); }
 
   closeBlocks();
   currentRun = null;
@@ -1155,6 +1171,7 @@ function resetConversationRender(): void {
   pendingSuperseded = null;
   historyPrimed = false;
   currentDraftReady = false;
+  draftRestoreGeneration++;
   currentCitationSource = null;
   citationRequestPending = false;
   updateStarterVisibility();
@@ -1285,12 +1302,12 @@ function armBootDecisionTimeout(): void {
   bootDecision = { phase: "retry_scheduled", timer };
 }
 
-function requestNewConversation(): boolean {
+function requestNewConversation(continueDraft?: string): boolean {
   if (creation.phase !== "idle") return true;
 
   if (hasConversation()) saveDraft();
   const id = crypto.randomUUID();
-  creation = { phase: "creating", id, previousDraft: hasConversation() ? inputEl.value : null };
+  creation = { phase: "creating", id, continueDraft, previousDraft: hasConversation() ? inputEl.value : null };
   renderConversations();
 
   if (!send({ type: "conversation_create", requestId: id })) {
@@ -4612,7 +4629,7 @@ function queryTaskView(): void {
 
 function handleMemoryResult(msg: Extract<ServerMessage, { type: "memory_result" }>): void {
   const outcome = memoryState.receive(msg.conversationId, msg);
-  processMemoryOutcome(outcome);
+  processMemoryOutcome(outcome, msg.requestId);
 
   if (outcome.kind === "ignored") memoryInline.settleIgnored(msg.requestId);
 
@@ -4748,14 +4765,7 @@ function handleServerMessage(raw: string | ServerMessage): void {
     if (completed) {
       selectConversation(msg.conversation.id, true, completed.previousDraft);
 
-      if (pendingContinueDraft) {
-        inputEl.value = pendingContinueDraft;
-        pendingContinueDraft = null;
-        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-        autoResize();
-        saveDraft();
-      }
-
+      applyContinuationDraft(completed.continueDraft);
       if (completed.phase === "send_when_created") sendInput();
     }
 

@@ -105,8 +105,7 @@ export function mountTabMentions(opts: {
   function leave(): void {
     dismissedFor = inputEl.value;
     if (reducedMotion()) return choices.hide();
-    menu.classList.add("tab-mention-out");
-    window.setTimeout(() => { menu.classList.remove("tab-mention-out"); choices.hide(); }, EXIT_MS);
+    choices.fadeOut("tab-mention-out", EXIT_MS);
   }
 
   async function listTabs(): Promise<chrome.tabs.Tab[]> {
@@ -147,7 +146,7 @@ export function mountTabMentions(opts: {
     if (dismissedFor !== null) dismissedFor = null;
     const tabs = await listTabs();
     const now = mentionQuery(inputEl.value, inputEl.selectionStart ?? inputEl.value.length);
-    if (now?.start !== found.start || now.query !== found.query) return;
+    if (dismissedFor === inputEl.value || now?.start !== found.start || now.query !== found.query) return;
     if (!choices.isOpen() || shownQuery !== found.query) choices.first();
     shownQuery = found.query;
     paint(tabs, found.query);
