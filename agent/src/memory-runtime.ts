@@ -962,6 +962,7 @@ export class MemoryRuntime {
   private async selectContext(turn: ActiveUserTurn): Promise<MemoryContextSelection | null> {
     const hostname = memoryHostOfUrl(turn.query.url);
 
+    const trackUsage = !this.paused();
     const initialVersion = this.store.contentVersion();
     const initialTaskVersion = this.options.history?.contentVersion() ?? 0;
     const [entries, tasks] = await Promise.all([
@@ -972,11 +973,11 @@ export class MemoryRuntime {
     if (!this.current(turn)) return null;
     const selection = selectMemoryContext({ entries, tasks, hostname, text: turn.text, now: Date.now() });
     const pickedEntries = selection.entries.map(({ entry }) => entry);
-    const usedEntries = await this.store.markUsed(pickedEntries);
+    const usedEntries = trackUsage ? await this.store.markUsed(pickedEntries, () => this.paused()) : [];
 
     if (!this.current(turn)) return null;
 
-    if (selection.tasks.length) await this.options.history?.markUsed(selection.tasks.map(({ task }) => task.id), Date.now()).catch(() => undefined);
+    if (trackUsage && !this.paused() && selection.tasks.length) await this.options.history?.markUsed(selection.tasks.map(({ task }) => task.id), Date.now()).catch(() => undefined);
     const reuseEntries = this.store.contentVersion() === initialVersion && usedEntries.length === pickedEntries.length;
     const reuseTasks = !this.options.history || this.options.history.contentVersion() === initialTaskVersion;
     const usedById = reuseEntries ? new Map(usedEntries.map(entry => [entry.id, entry])) : null;

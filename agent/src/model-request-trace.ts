@@ -16,6 +16,8 @@ export interface ModelRequestObservation {
 const CHUNK_CHARS = 16_000;
 
 const IMAGE_CACHE_MAX = 64;
+// WHY: a WeakRef keeps its target alive through the current job. Large screenshots only use the object-keyed cache.
+const IMAGE_FALLBACK_MAX_CHARS = 128 * 1024;
 
 const sha256Text = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -157,8 +159,10 @@ export class ModelRequestTrace {
           if (print?.data !== part.data) {
             const bytes = base64Bytes(part.data);
             print = { data: part.data, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
-            if (this.imageFallbackCache.size >= IMAGE_CACHE_MAX) this.imageFallbackCache.delete(this.imageFallbackCache.keys().next().value!);
-            this.imageFallbackCache.set(key, new WeakRef(print));
+            if (part.data.length <= IMAGE_FALLBACK_MAX_CHARS) {
+              if (this.imageFallbackCache.size >= IMAGE_CACHE_MAX) this.imageFallbackCache.delete(this.imageFallbackCache.keys().next().value!);
+              this.imageFallbackCache.set(key, new WeakRef(print));
+            }
           }
           this.imageCache.set(part, print);
         }

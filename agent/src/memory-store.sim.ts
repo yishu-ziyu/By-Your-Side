@@ -4,7 +4,7 @@ import { InProcessLock, type DocumentPersistence } from "./document-persistence.
 import { ExtensionHost, type HookMessage } from "./extension-host.js";
 import { RUN_CONTEXT_HEADER } from "./context-fit.js";
 import { extractHostMemoryRefs, hostMemorySources } from "./memory-injection.js";
-import { MemoryRuntime } from "./memory-runtime.js";
+import { MemoryRuntime, usePausedMemory } from "./memory-runtime.js";
 import { MemoryStore } from "./memory-store.js";
 import { TaskHistoryStore } from "./task-history.js";
 import { MEMORY_FORMAT_VERSION, type MemoryEntry } from "../../shared/memory.js";
@@ -323,4 +323,22 @@ test("两个会话并发使用不同或相同记忆时，所有已确认计数�
   await store.flushPendingUsage();
   store.invalidateCache();
   assert.deepEqual((await store.list()).map(m => m.useCount), [2, 1]);
+});
+
+test("评测期间能读偏好，但恢复正常模式以后也不能补写该次使用计数", async () => {
+  const doc = instrumentedDoc(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 1, entries: [makeMemory("lang", "默认用简体中文")] }));
+  let paused = true;
+  const store = usePausedMemory(new MemoryStore(doc.doc), () => paused);
+  const runtime = new MemoryRuntime(store, "check", () => {});
+  const host = new ExtensionHost({ factories: [runtime.extension()], allTools: () => [], activeToolNames: () => [], abort: () => {} });
+  runtime.beginUserTurn("用简体中文整理一下", { tabId: 1, title: "T", url: "https://example.test/" });
+  const started = await host.beforeAgentStart("用简体中文整理一下", "base");
+  assert.match(started.context.join(" "), /默认用简体中文/);
+  assert.equal((await store.list())[0]!.useCount, 0);
+  paused = false;
+  await store.flushPendingUsage();
+  assert.equal(doc.writes, 0);
+  await store.markUsed([{ id: "lang", version: 1 }]);
+  await store.flushPendingUsage();
+  assert.equal(doc.writes, 1);
 });

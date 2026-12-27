@@ -452,12 +452,12 @@ export class MemoryStore {
     });
   }
 
-  async markUsed(picked: Array<{ id: string; version: number }>): Promise<MemoryEntry[]> {
-    if (!picked.length) return [];
+  async markUsed(picked: Array<{ id: string; version: number }>, paused?: () => boolean): Promise<MemoryEntry[]> {
+    if (!picked.length || paused?.()) return [];
     while (docWriteTail.get(this.doc)) await docWriteTail.get(this.doc);
     await this.readSlot();
     const slot = docStateCache.get(this.doc);
-    if (!slot || slot.epoch !== externalRestoreEpoch) return [];
+    if (!slot || slot.epoch !== externalRestoreEpoch || paused?.()) return [];
     const { state, byId } = slot;
     if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
 

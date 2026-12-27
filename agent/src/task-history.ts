@@ -195,7 +195,7 @@ export class TaskHistoryStore {
     const loaded = await this.loadSlot();
     if (loaded.readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
     const slot = taskStateCache.get(this.doc);
-    if (!slot || slot.epoch !== getExternalRestoreEpoch()) return;
+    if (!slot || slot.epoch !== getExternalRestoreEpoch() || this.paused()) return;
 
     const wanted = new Set(ids);
     let changed = false;

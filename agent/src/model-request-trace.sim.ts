@@ -131,3 +131,11 @@ test("同长度图片内容变化后，追踪记录与实际图片一致", () =>
   first.data = bytes.toString("base64");
   observe(first);
 });
+
+test("同一轮连续记录大截图时不通过 WeakRef 延长所有截图的存活期", () => {
+  const trace = new ModelRequestTrace(() => {});
+  const img: ImageContent = { type: "image", data: Buffer.alloc(1_500_000).toString("base64"), mimeType: "image/png" };
+  trace.observe({ systemPrompt: "", tools: [], messages: [{ role: "user", timestamp: 1, content: [img] }] });
+  const fallback = (trace as unknown as { imageFallbackCache: Map<string, unknown> }).imageFallbackCache;
+  assert.equal(fallback.size, 0);
+});
