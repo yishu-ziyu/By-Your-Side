@@ -358,13 +358,14 @@ try {
   await until(async () => await rp.evaluate(panel, "!!window.finishReading") || undefined, 5000, "挂起旧草稿的图片读取");
   const other = await rp.cdp.send("Target.createTarget", { url: "about:blank", background: true });
   const pendingPanel = await rp.attach(other.targetId);
+  await rp.cdp.send("Page.enable", {}, pendingPanel);
   await rp.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `{
     const connect = chrome.runtime.connect.bind(chrome.runtime);
     chrome.runtime.connect = (...args) => {
       const port = connect(...args);
       const send = port.postMessage.bind(port);
       port.postMessage = message => {
-        if (window.holdCreation && message.msg?.type === 'conversation_create') return;
+        if (window.holdCreation && message.msg?.type === 'conversation_create') { window.heldCreation = true; return; }
         send(message);
       };
       return port;
@@ -377,6 +378,7 @@ try {
   await rp.focusForTyping(pendingPanel, "#input");
   await rp.typeText(pendingPanel, "等待创建中的草稿");
   await rp.pressEnter(pendingPanel);
+  await until(() => rp.evaluate(pendingPanel, "window.heldCreation === true"), 3000, "已拦下创建请求");
   assert.equal(await rp.evaluate(pendingPanel, 'document.querySelector("#conversation-new").disabled'), true, "模拟新会话仍在创建");
 
   await rp.click(settings, "#chat-history-clear");
