@@ -16,31 +16,59 @@ function recordsFrom(raw: string): TaskRecord[] {
   return file.tasks;
 }
 
+function compareRecords(a: TaskRecord, b: TaskRecord): number {
+  return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+}
+
+const TERMINAL_TASK_STATES: ReadonlySet<TaskRecord['state']> = new Set(['completed', 'cancelled', 'failed']);
+
 export class TaskRecordStore {
   private readonly lock = new InProcessLock();
   private records: TaskRecord[] = [];
+  private loaded = false;
 
   constructor(private readonly doc?: DocumentPersistence) {}
 
   async list(origin?: string): Promise<TaskRecord[]> {
-    return this.exclusive(async () => structuredClone((await this.read())
-      .filter(record => origin === undefined || record.originConversationId === origin)
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))));
+    return this.readLocked(records => structuredClone(
+      origin === undefined ? [...records] : records.filter(record => record.originConversationId === origin),
+    ));
   }
 
   async clear(): Promise<void> {
     await this.exclusive(async () => {
       if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks: [] }));
       this.records = [];
+      this.loaded = true;
     });
   }
 
   async get(id: string): Promise<TaskRecord | undefined> {
-    return this.exclusive(async () => structuredClone((await this.read()).find(record => record.id === id)));
+    return this.readLocked(records => {
+      const found = records.find(record => record.id === id);
+      return found ? structuredClone(found) : undefined;
+    });
   }
 
   async findExecution(conversationId: string, runId?: string | null): Promise<TaskRecord | undefined> {
-    return (await this.list()).find(record => record.executionConversationId === conversationId && (runId === undefined || record.runId === runId));
+    return this.readLocked(records => {
+      const found = records.find(record => record.executionConversationId === conversationId && (runId === undefined || record.runId === runId));
+      return found ? structuredClone(found) : undefined;
+    });
+  }
+
+  async activeExecutionConversationIds(): Promise<Set<string>> {
+    return this.readLocked(records => {
+      const seen = new Set<string>();
+      const active = new Set<string>();
+      for (const record of records) {
+        // WHY: records are sorted newest-first, so only the latest record per execution conversation reflects its live checkpoint state.
+        if (seen.has(record.executionConversationId)) continue;
+        seen.add(record.executionConversationId);
+        if (!TERMINAL_TASK_STATES.has(record.state)) active.add(record.executionConversationId);
+      }
+      return active;
+    });
   }
 
   async put(record: TaskRecord): Promise<void> {
@@ -48,7 +76,7 @@ export class TaskRecordStore {
     const next = structuredClone(record);
 
     await this.exclusive(async () => {
-      const records = await this.read();
+      const records = await this.ensureLoaded();
       const prior = records.find(item => item.id === next.id);
 
       if (prior) {
@@ -70,8 +98,10 @@ export class TaskRecordStore {
 
       const updated = records.filter(item => item.id !== next.id);
       updated.push(next);
+      updated.sort(compareRecords);
       if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks: updated }));
       this.records = updated;
+      this.loaded = true;
     });
   }
 
@@ -79,15 +109,32 @@ export class TaskRecordStore {
     return this.lock.run(() => this.doc ? this.doc.exclusive(action) : action());
   }
 
-  private async read(): Promise<TaskRecord[]> {
-    if (!this.doc) return structuredClone(this.records);
-    const raw = await this.doc.read();
-    if (raw === null) return [];
+  private readLocked<T>(action: (records: readonly TaskRecord[]) => T): Promise<T> {
+    return this.lock.run(async () => {
+      if (this.loaded || !this.doc) return action(this.records);
+      return this.doc.exclusive(async () => action(await this.ensureLoaded()));
+    });
+  }
 
+  private async ensureLoaded(): Promise<TaskRecord[]> {
+    if (this.loaded || !this.doc) return this.records;
+    const raw = await this.doc.read();
+    if (raw === null) {
+      this.records = [];
+      this.loaded = true;
+      return this.records;
+    }
+
+    let parsed: TaskRecord[];
     try {
-      return recordsFrom(raw);
+      parsed = recordsFrom(raw);
     } catch {
       throw new Error('任务记录无法读取，原记录已保留；未接收新改动。');
     }
+
+    parsed.sort(compareRecords);
+    this.records = parsed;
+    this.loaded = true;
+    return this.records;
   }
 }

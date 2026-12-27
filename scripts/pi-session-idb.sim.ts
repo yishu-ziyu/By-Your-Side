@@ -42,6 +42,74 @@ test("openPiSession appends lines incrementally without rewriting full session h
   assert.ok(compacted.text.includes('"index":39'), "重开会话后应将增量行归并回主记录以便完整读取");
 });
 
+test("openPiSession uses pi:idx pointer and directory cache to avoid O(N^2) getAllKeys scans and invalidates on clear", async () => {
+  const { dbs } = installFakeIndexedDb();
+  let getAllKeysCalls = 0;
+  const origOpen = globalThis.indexedDB.open.bind(globalThis.indexedDB);
+  globalThis.indexedDB.open = ((name: string, version?: number) => {
+    const req = origOpen(name, version);
+    const db = req.result as unknown as {
+      transaction: (s: string, m?: IDBTransactionMode, o?: IDBTransactionOptions) => IDBTransaction;
+      __wrapped?: boolean;
+    };
+    if (db && !db.__wrapped) {
+      db.__wrapped = true;
+      const origTx = db.transaction.bind(db);
+      db.transaction = (storeName, mode, opts) => {
+        const tx = origTx(storeName, mode, opts);
+        const origObjStore = tx.objectStore.bind(tx);
+        tx.objectStore = (s: string) => {
+          const store = origObjStore(s);
+          const origGetAllKeys = store.getAllKeys.bind(store);
+          store.getAllKeys = ((range?: IDBKeyRange) => {
+            getAllKeysCalls += 1;
+            return origGetAllKeys(range);
+          }) as typeof store.getAllKeys;
+          return store;
+        };
+        return tx;
+      };
+    }
+    return req;
+  }) as typeof globalThis.indexedDB.open;
+
+  const { openPiSession } = await loadBundled<typeof import("../extension/src/inproc/pi-session-idb.js")>(
+    "extension/src/inproc/pi-session-idb.ts",
+  );
+  const { SessionLog } = await loadBundled<typeof import("../agent/src/session-log.js")>("agent/src/session-log.ts");
+
+  await openPiSession("seed-trigger");
+  const items = dbs.get("sideagent-session-data")!.get("items")!;
+  for (let i = 0; i < 30; i += 1) {
+    const cid = `legacy-${i}`;
+    const entryLine = `${JSON.stringify({ kind: "entry", lane: "main", type: "custom", customType: "marker", id: `m-${i}`, parentId: null, seq: 1, timestamp: 1_000 + i, data: { cid } })}\n`;
+    items.set(`pi:/sessions/----/2026-01-01T00-00-${String(i).padStart(2, "0")}_${cid}.jsonl`, {
+      text: SessionLog.header(cid, 1_000 + i) + entryLine,
+      directory: false,
+      modifiedAt: 1_000 + i,
+    });
+  }
+
+  getAllKeysCalls = 0;
+  for (let i = 0; i < 10; i += 1) {
+    const log = await openPiSession(`legacy-${i}`);
+    const entries = await log.findEntriesOnBranch({ order: "oldestFirst" });
+    assert.equal((entries[0]?.data as { cid?: string } | undefined)?.cid, `legacy-${i}`);
+  }
+  assert.equal(getAllKeysCalls, 1, "连续打开 10 个无索引旧档会话只应扫描目录 1 次");
+
+  const indexed = await openPiSession("fresh-indexed");
+  await indexed.appendCustomEntry("note", { ok: true });
+  getAllKeysCalls = 0;
+  const reopened = await openPiSession("fresh-indexed");
+  assert.equal(getAllKeysCalls, 0, "已有 pi:idx 指针时重开会话不应触发 getAllKeys");
+  assert.equal((await reopened.findEntriesOnBranch({ order: "oldestFirst" })).length, 1);
+
+  items.clear();
+  const afterClear = await openPiSession("fresh-indexed");
+  assert.equal((await afterClear.findEntriesOnBranch({ order: "oldestFirst" })).length, 0);
+});
+
 async function openSession(Session: typeof import("../agent/src/session.js").BrowserAgentSession, log: import("../agent/src/session-log.js").SessionLog) {
   const demoModel = {
     id: "model",

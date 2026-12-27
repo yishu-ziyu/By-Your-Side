@@ -54,3 +54,27 @@ test('从别的网页补充的要求没被接收：原任务记着的网页也�
   progress.recordRequirement('再加一列', { tabId: 2, title: '', url: 'https://b.example/' })();
   assert.deepEqual(progress.snapshot().recoveryInput, before);
 });
+
+test('流式增量事件不触发 onUpdate 重投影，结束时仍保留完整回答文本与轻量状态读取', () => {
+  const progress = new TaskProgress('c4', () => 3_000);
+  let updates = 0;
+  progress.onUpdate = () => { updates += 1; };
+  progress.request('总结正文');
+  progress.observe({ type: 'agent_event', event: { kind: 'agent_start' } });
+  const runId = progress.currentRunId();
+  assert.ok(runId);
+  assert.equal(progress.currentState(), 'running');
+
+  updates = 0;
+  for (let i = 0; i < 50; i += 1) {
+    progress.observe({ type: 'agent_event', event: { kind: 'thinking_delta', delta: `思${i}` } });
+    progress.observe({ type: 'agent_event', event: { kind: 'text_delta', delta: `字${i}` } });
+    progress.observe({ type: 'agent_event', event: { kind: 'context_usage', used: i, window: 128_000, model: 'demo/model' } });
+  }
+  assert.equal(updates, 0, '流式增量与上下文用量事件不应触发 onUpdate');
+
+  progress.observe({ type: 'agent_event', event: { kind: 'agent_end' } });
+  assert.equal(progress.currentState(), 'idle');
+  assert.equal(updates, 1);
+  assert.equal(progress.snapshot().conversationContext?.latestResult?.text, Array.from({ length: 50 }, (_, i) => `字${i}`).join(''));
+});

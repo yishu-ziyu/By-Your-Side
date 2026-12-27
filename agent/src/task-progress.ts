@@ -40,6 +40,23 @@ export class TaskProgress {
   private modelCallsThisRun = 0;
   modelCalls(): number { return this.continuation?.modelCalls ?? this.modelCallsThisRun; }
   setContinuation(value: import('../../shared/task-continuation.js').TaskContinuation): void { this.continuation = structuredClone(value); }
+  currentRunId(): string | null { return this.runId; }
+  currentState(): TaskProgressSnapshot["state"] { return this.computeState(); }
+  currentContinuation(): Readonly<import('../../shared/task-continuation.js').TaskContinuation> | undefined { return this.continuation; }
+  private computeState(): TaskProgressSnapshot["state"] {
+    if (this.cancelled) return "cancelled";
+    let hasPaused = false;
+    let hasFailed = false;
+    for (const phase of this.members.values()) {
+      if (phase === "running") return "running";
+      if (phase === "paused") hasPaused = true;
+      else if (phase === "failed") hasFailed = true;
+    }
+    if (hasPaused) return "paused";
+    if (hasFailed) return "failed";
+    if (this.interrupted) return "interrupted";
+    return this.startedAt !== null ? "idle" : "none";
+  }
   private goal: string | null = null;
   private startedAt: number | null = null;
   private runId: string | null = null;
@@ -178,7 +195,7 @@ export class TaskProgress {
     const prior=this.recoveryInput??{requirements:this.goal?[this.goal]:[],attachmentKeys:[]};
     const clean=String(sanitizeTrace(text)).trim();
     const requirements=clean&&prior.requirements.at(-1)!==clean?[...prior.requirements,clean]:[...prior.requirements];
-    const state=this.snapshot().state;
+    const state = this.currentState();
     const interjected=requirements.length>prior.requirements.length&&(state==='running'||state==='paused');
     const attachmentKeys=[...new Set([...prior.attachmentKeys,...(attachments??[]).map(attachmentRecoveryKey)])];
 
@@ -301,7 +318,7 @@ export class TaskProgress {
 
   request(text: string,context?:PageContext,attachments?:Attachment[]): void {
     this.pushTurn("user", text);
-    const state = this.snapshot().state;
+    const state = this.currentState();
 
     if (state === "running" || state === "paused") {this.recordRequirement(text,context,attachments);
 
@@ -383,9 +400,11 @@ return;}
       }
       else if (message.state === "user") end("paused");
       else if (this.members.get(member) !== "failed") end("idle");
+      this.notifyUpdate();
+      return;
     }
 
-    if (message.type !== "agent_event") { this.notifyUpdate(); return; }
+    if (message.type !== "agent_event") return;
     const e = message.event;
     if (lead && this.continuation?.state === 'RUNNING' && this.continuation.segmentStartedAt !== null && (e.kind === 'turn_start' || e.kind === 'tool_start')) {
       const now = this.clock();
@@ -467,6 +486,8 @@ return;}
       if (lead) this.turnText = "";
     } else if (e.kind === "text_delta") {
       if (lead && this.turnText.length < 20000) this.turnText += e.delta;
+      // WHY: turnText is not exposed in snapshot(); notifying on every token forces full snapshot cloning and TaskView JSON diffing with zero UI change.
+      return;
     } else if (e.kind === "tool_start") {
       const target = extractResultTarget(e.params, e.name);
 
@@ -567,28 +588,13 @@ if(page)this.recoveryInput.page=page;
       }
     } else if (e.kind === "tool_late_result") {
       if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact });
+    } else {
+      return;
     }
     this.notifyUpdate();
   }
   snapshot(): TaskProgressSnapshot {
-    const phases = [...this.members.values()];
-    let state: TaskProgressSnapshot['state'];
-
-    if (this.cancelled) {
-      state = "cancelled";
-    } else if (phases.includes("running")) {
-      state = "running";
-    } else if (phases.includes("paused")) {
-      state = "paused";
-    } else if (phases.includes("failed")) {
-      state = "failed";
-    } else if (this.interrupted) {
-      state = "interrupted";
-    } else if (this.startedAt !== null) {
-      state = "idle";
-    } else {
-      state = "none";
-    }
+    const state = this.computeState();
 
     const conversationContext: VoiceConversationContext = {
       recentTurns: this.turns.map(t => ({ ...t })),

@@ -1,17 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
+import type { TaskProgressSnapshot } from "../../shared/voice.js";
 import { ConversationManager } from "./conversation-manager.js";
+import { TaskRecordStore } from "./task-record-store.js";
 
 const saved = (id: string): ConversationSummary => ({ id, title: `标题 ${id}`, createdAt: 1, updatedAt: 1, state: "idle", mode: "act" });
 
-function runtime() {
+function savedWatch(now: number): TaskProgressSnapshot {
+  return {
+    conversationId: "c-continuation", observedAt: now, state: "idle", goal: "持续关注", startedAt: now - 5000,
+    runId: "run-cont", active: [], lastAction: null, successVerified: false, results: [],
+    continuation: {
+      schema: 1, id: "cont-1", goalVersion: 1, controlVersion: 0, state: "WAITING_CONDITION", mode: "watch",
+      tabId: 1, url: "https://example.com/", documentId: "doc-1",
+      condition: { target: "#s", property: "text", operator: "contains", expected: "ok", goalItem: "done", description: "等完成" },
+      createdAt: now - 5000, expiresAt: now + 60_000, observations: 0, maxObservations: 100, activeMs: 0, maxActiveMs: 60_000,
+      modelCalls: 0, maxModelCalls: 30, pollMs: 2000, baseline: "a".repeat(64), observedVersion: "a".repeat(64),
+      processingVersion: null, processedVersion: null, pendingVersion: null, requestId: null, segmentStartedAt: null,
+    },
+  };
+}
+
+function runtime(opts?: { persisted?: TaskProgressSnapshot | null; onAvailableModels?: () => void }) {
   return {
     rpc: { rejectAll() {}, notifyWait() {}, waitingForUser: () => false, continuationPage: undefined },
     control: { abortTeam() {}, teamView: () => null, isGroupHeld: () => false },
     session: {
-      modelName: () => "demo/model", availableModels: async () => [], thinkingInfo: () => null, setThinking() {}, emitThinkingLevel() {},
+      modelName: () => "demo/model", availableModels: async () => { opts?.onAvailableModels?.(); return []; }, thinkingInfo: () => null, setThinking() {}, emitThinkingLevel() {},
       isStreaming: () => false, isHeld: () => false, abort() {}, modelOrigin: () => null,
+      readPersistedTaskResults: () => opts?.persisted ?? null,
     },
     handleMessage() {},
     dispose() {},
@@ -71,4 +89,112 @@ test("读任务记录失败一次后，再试能打开", async () => {
   await assert.rejects(app.manager.ensureDefault(), /读取失败/);
   assert.equal((await app.manager.ensureDefault()).summary.id, "default");
   app.manager.dispose();
+});
+
+test("冷启动仅按需恢复活跃与未完结会话，其余静态历史留待点击时透明打开，replayState 共用单次模型清单查询", async () => {
+  const opened: string[] = [];
+  const emitted: ServerMessage[] = [];
+  let availableModelCalls = 0;
+  let taskDocReads = 0;
+  const now = Date.now();
+  const summaries: ConversationSummary[] = [
+    { ...saved("default"), model: "demo/model" },
+    { ...saved("c-interrupted"), model: "demo/model", runId: "run-int" },
+    { ...saved("c-continuation"), model: "demo/model", runId: "run-cont", continuing: true },
+    ...Array.from({ length: 17 }, (_, i) => ({ ...saved(`idle-${i}`), model: "demo/model" })),
+  ];
+  let savedCatalog = structuredClone(summaries);
+  let catalogSaves = 0;
+  let rawTasks = JSON.stringify({
+    format: 1,
+    tasks: [
+      { id: "t-int", originConversationId: "c-interrupted", executionConversationId: "c-interrupted", runId: "run-int", goal: "中断任务", revision: 0, controlVersion: 1, state: "running", updatedAt: now },
+      { id: "t-cont", originConversationId: "c-continuation", executionConversationId: "c-continuation", runId: "run-cont", goal: "持续关注", revision: 0, controlVersion: 0, state: "waiting", updatedAt: now - 10 },
+      { id: "t-old", originConversationId: "idle-0", executionConversationId: "idle-0", runId: "run-old", goal: "旧任务", revision: 1, controlVersion: 0, state: "completed", updatedAt: now - 100 },
+    ],
+  });
+
+  const taskRecords = new TaskRecordStore({
+    read: async () => { taskDocReads += 1; return rawTasks; },
+    write: async (text) => { rawTasks = text; },
+    exclusive: async (fn) => fn(),
+  });
+
+  const persistedById = new Map<string, TaskProgressSnapshot>([
+    ["c-interrupted", {
+      conversationId: "c-interrupted", observedAt: now, state: "running", goal: "中断任务", startedAt: now - 5000,
+      runId: "run-int", active: [], lastAction: null, successVerified: false, results: [],
+      recoveryInput: { requirements: ["中断任务"], attachmentKeys: [] },
+    }],
+    ["c-continuation", savedWatch(now)],
+  ]);
+
+  const manager = new ConversationManager(
+    async (id) => {
+      opened.push(id);
+      return runtime({ persisted: persistedById.get(id) ?? null, onAvailableModels: () => { availableModelCalls += 1; } }) as never;
+    },
+    (msg) => emitted.push(msg),
+    { load: () => structuredClone(savedCatalog), save(next) { catalogSaves += 1; savedCatalog = structuredClone(next); }, saveReading() {} },
+  );
+  manager.taskRecords = taskRecords;
+  manager.continuationEnabled = () => true;
+
+  await manager.ensureDefault();
+  assert.deepEqual(opened.sort(), ["c-continuation", "c-interrupted", "default"]);
+  assert.equal(manager.list().length, 3);
+  assert.equal(manager.catalog().length, 20);
+  assert.equal(manager.getTaskProgress("c-interrupted")?.state, "interrupted");
+  assert.equal(manager.list().find(c => c.id === "c-interrupted")?.checkpoint, "interrupted");
+  assert.equal(manager.getTaskProgress("c-continuation")?.continuation?.state, "WAITING_CONDITION");
+  assert.equal(taskDocReads, 1, "TaskRecordStore 冷启动及多次查找只应读取底层文档 1 次");
+  assert.ok(catalogSaves <= 1, `冷启动批量恢复应合并目录保存（实际 ${catalogSaves} 次）`);
+
+  await manager.handleMessage({ type: "task_view_query", conversationId: "idle-5", requestId: "open-lazy" });
+  assert.equal(manager.list().length, 4);
+  assert.ok(manager.get("idle-5"), "点击历史会话时应透明按需打开");
+
+  availableModelCalls = 0;
+  const replayed: ServerMessage[] = [];
+  await new Promise<void>((resolve) => {
+    let modelInfos = 0;
+    manager.replayState((msg) => {
+      replayed.push(msg);
+      if (msg.type === "model_info" && ++modelInfos >= 4) resolve();
+    });
+  });
+  assert.equal(availableModelCalls, 1, "replayState 对全部已打开会话应共用单次 availableModels()");
+  assert.equal(taskDocReads, 1, "后续按需打开历史会话也应命中 TaskRecordStore 内存缓存");
+  manager.dispose();
+});
+
+test("旧目录已完成任务仍可能在监听，升级时恢复一次并记下其余历史无需再开", async () => {
+  const now = Date.now();
+  let catalog: ConversationSummary[] = [saved("default"), { ...saved("c-continuation"), runId: "run-cont" }, { ...saved("finished"), runId: "run-old" }];
+  const watch = savedWatch(now);
+  const startLegacy = async () => {
+    const manager = new ConversationManager(
+      async id => runtime({ persisted: id === "c-continuation" ? watch : null }) as never,
+      () => {},
+      { load: () => structuredClone(catalog), save(next) { catalog = structuredClone(next); }, saveReading() {} },
+    );
+    manager.taskRecords = new TaskRecordStore({
+      read: async () => JSON.stringify({ format: 1, tasks: [
+        { id: "t-cont", originConversationId: "c-continuation", executionConversationId: "c-continuation", runId: "run-cont", goal: "持续关注", revision: 0, controlVersion: 0, state: "completed", updatedAt: now },
+      ] }),
+      write: async () => {}, exclusive: async fn => fn(),
+    });
+    manager.continuationEnabled = () => true;
+    await manager.ensureDefault();
+    return manager;
+  };
+  const first = await startLegacy();
+  assert.equal(first.getTaskProgress("c-continuation")?.continuation?.state, "WAITING_CONDITION");
+  assert.equal(catalog.find(c => c.id === "c-continuation")?.continuing, true);
+  assert.equal(catalog.find(c => c.id === "finished")?.continuing, false);
+  first.dispose();
+  const second = await startLegacy();
+  assert.equal(second.getTaskProgress("c-continuation")?.continuation?.state, "WAITING_CONDITION");
+  assert.ok(!second.get("finished"));
+  second.dispose();
 });
