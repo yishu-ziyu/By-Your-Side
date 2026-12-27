@@ -71,7 +71,7 @@ import { hideTabIdsInHtml } from "./tab-id-text.js";
 import { fileChip, fileMeta } from "./file-chip.js";
 import { LEAD_SESSION_ID, isLeadSession, parseServerMessage } from "../../../shared/protocol.js";
 import { checkNoteForUser, evidenceLine, mergeEvidence, nextWorkingTab, readbackKey } from "./claim-hold.js";
-import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMessage, ConversationSummary, HeldReason, ModelConnectionIdentity, ModelOption, PageContext, ServerMessage, TeamView } from "../../../shared/protocol.js";
+import type { AgentRunState, AgentUiEvent, Attachment, FieldReadback, ClientMessage, ConversationSummary, SkillOperationSummary, HeldReason, ModelConnectionIdentity, ModelOption, PageContext, ServerMessage, TeamView } from "../../../shared/protocol.js";
 import { DEFAULT_STEP_VOICE, isStepVoice, parseVoicePersona, STEP_VOICE_STORAGE_KEY, VOICE_PERSONA_STORAGE_KEY, type UserDelivery, type VoiceInputContext } from "../../../shared/voice.js";
 import { normalizeMemoryHostname,} from "../../../shared/memory.js";
 import type { TaskHistoryEntry } from "../../../shared/task-history.js";
@@ -424,45 +424,10 @@ const slashSkills = mountSlashSkills({
   composerEl, inputEl,
   run: (text) => { inputEl.value = text; inputEl.dispatchEvent(new Event("input")); sendInput(); },
   runOperation: (operation, input) => {
-    const card = addMsg("msg assistant skill-operation-result", "");
-    card.dataset.skillId = operation.id;
-    const paint = (msg?: Extract<ServerMessage, { type: "skill_operation_run_result" }>): void => {
-      card.replaceChildren();
-      const head = document.createElement("div");
-      head.className = "skill-operation-result-head";
-      const title = document.createElement("strong");
-      title.textContent = operation.name;
-      const meta = document.createElement("span");
-      meta.textContent = "直接运行 · 未调用模型";
-      head.append(title, meta);
-      const body = document.createElement("pre");
-      if (!msg) body.textContent = "正在读取当前页面…";
-      else if (!msg.ok) {
-        card.dataset.state = "error";
-        body.textContent = `没有运行成功：${plainError(msg.error, "连接中断，请再试一次。")}`;
-      } else if (!msg.result || msg.result.status !== "observed" && msg.result.status !== "empty") {
-        card.dataset.state = "error";
-        body.textContent = `没有运行成功：${plainError(msg.result && "reason" in msg.result ? msg.result.reason : "", "没有取得结果")}`;
-      } else {
-        const result = msg.result;
-        card.dataset.state = result.status;
-        body.textContent = skillResultText(result.data);
-        if (result.status === "empty") meta.textContent += " · 没有读到内容";
-      }
-      card.append(head, body);
-      const repair = msg?.result && "repairStep" in msg.result ? msg.result.repairStep : undefined;
-      if (repair !== undefined) {
-        const button = document.createElement("button");
-        button.className = "pskill-btn";
-        button.type = "button";
-        button.textContent = "指出正确位置";
-        button.onclick = () => slashSkills.repairOperation(operation.id, repair);
-        card.append(button);
-      }
-      scrollToEnd();
-    };
-    paint();
-    if (!runSkillOperation(operation.id, input, activeTabContext()?.tabId, paint)) paint({ type: "skill_operation_run_result", requestId: "", ok: false, error: "助手没连上，请再试一次。" });
+    const tabId = activeTabContext()?.tabId;
+    const run = () => showSkillResult(operation, input, tabId);
+    if (!onBlankPage()) run();
+    else if (!startOnBlank({ kind: "skill", run })) noticeSendFailed();
   },
   openTool: (tool) => {
     markFreshApp();
@@ -472,7 +437,53 @@ const slashSkills = mountSlashSkills({
   },
   verifiedRequest: isLatestVerifiedRequest,
 });
-connectSkillOperations(msg => send(msg));
+function showSkillResult(operation: SkillOperationSummary, input: Record<string, unknown>, tabId?: number): void {
+  const card = addMsg("msg assistant skill-operation-result", "");
+  card.dataset.skillId = operation.id;
+  const paint = (msg?: Extract<ServerMessage, { type: "skill_operation_run_result" }>): void => {
+    card.replaceChildren();
+    const head = document.createElement("div");
+    head.className = "skill-operation-result-head";
+    const title = document.createElement("strong");
+    title.textContent = operation.name;
+    const meta = document.createElement("span");
+    meta.textContent = "直接运行 · 未调用模型";
+    head.append(title, meta);
+    const body = document.createElement("pre");
+    if (!msg) body.textContent = "正在读取当前页面…";
+    else if (!msg.ok) {
+      card.dataset.state = "error";
+      body.textContent = `没有运行成功：${plainError(msg.error, "连接中断，请再试一次。")}`;
+    } else if (!msg.result || msg.result.status !== "observed" && msg.result.status !== "empty") {
+      card.dataset.state = "error";
+      body.textContent = `没有运行成功：${plainError(msg.result && "reason" in msg.result ? msg.result.reason : "", "没有取得结果")}`;
+    } else {
+      const result = msg.result;
+      card.dataset.state = result.status;
+      body.textContent = skillResultText(result.data);
+      if (result.status === "empty") meta.textContent += " · 没有读到内容";
+    }
+    card.append(head, body);
+    const repair = msg?.result && "repairStep" in msg.result ? msg.result.repairStep : undefined;
+    if (repair !== undefined) {
+      const button = document.createElement("button");
+      button.className = "pskill-btn";
+      button.type = "button";
+      button.textContent = "指出正确位置";
+      button.onclick = () => slashSkills.repairOperation(operation.id, repair);
+      card.append(button);
+    }
+    scrollToEnd();
+  };
+  paint();
+  if (!runSkillOperation(operation.id, input, tabId, paint)) paint({ type: "skill_operation_run_result", requestId: "", ok: false, error: "助手没连上，请再试一次。" });
+}
+
+connectSkillOperations(msg => {
+  if (!onBlankPage() || msg.type !== "skill_demonstration") return send(msg);
+  const fail = () => receiveSkillMessage({ type: "skill_demonstration_result", requestId: msg.requestId, error: "未能连接会话，请重试。" });
+  return startOnBlank({ kind: "skill", run: () => { if (!send(msg)) fail(); }, fail });
+});
 onSkillOperationsChange(() => {
   for (const button of messagesEl.querySelectorAll<HTMLButtonElement>(".skill-undo[data-skill-id]")) paintSkillUndo(button);
 });
@@ -1238,7 +1249,7 @@ function selectConversation(id: string, notify = true, replacedId?: string): voi
   targetedTask = null;
   const preserveInitialDraft = !hasConversation() && (inputEl.value.length > 0 || attachments.getAttachments().length > 0 || pendingAsk !== null);
 
-  if (replacing || id !== selectedConversationId) { cancelPendingKeySaves(); if (!voiceStartPending) voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
+  if (replacing || id !== selectedConversationId) { cancelPendingKeySaves(); if (firstAction?.kind !== "voice") voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
   completedConversations.delete(id);
   const currentSummary = conversations.get(id);
   if (currentSummary?.unread) conversations.set(id, { ...currentSummary, unread: false });
@@ -1396,31 +1407,41 @@ type SubmittedInput = {
   ask: PendingAsk | null;
 };
 
-let pendingSend: { input: SubmittedInput; fingerprint?: string } | null = null;
+type FirstAction =
+  | { kind: "text"; input: SubmittedInput; fingerprint?: string }
+  | { kind: "voice" }
+  | { kind: "skill"; run: () => void; fail?: () => void };
+let firstAction: FirstAction | null = null;
 
-function deferSend(input: SubmittedInput): false {
-  if (creation.phase !== "pending") return false;
+function onBlankPage(): boolean {
+  return creation.phase !== "idle" && creation.id === selectedConversationId;
+}
+
+function startOnBlank(action: FirstAction): boolean {
+  if (creation.phase !== "pending" || creation.id !== selectedConversationId) return false;
   saveDraft();
+  if (action.kind === "text") action.fingerprint = draftFingerprints.get(creation.id);
+  firstAction = action;
   creation.phase = "send_when_created";
-  pendingSend = { input, fingerprint: draftFingerprints.get(creation.id) };
   createPendingConversation();
-  return false;
+  return true;
 }
 
 function sendAfterCreated(conversationId: string): void {
-  if (voiceStartPending) { voiceStartPending = false; voiceUI.retarget(conversationId); return; }
-  const held = pendingSend;
-  pendingSend = null;
-  if (held) submitInput(held.input, held.fingerprint !== draftFingerprints.get(conversationId));
+  const action = firstAction;
+  firstAction = null;
+  if (action?.kind === "voice") voiceUI.retarget(conversationId);
+  else if (action?.kind === "skill") action.run();
+  else if (action) submitInput(action.input, action.fingerprint !== draftFingerprints.get(conversationId));
 }
 
 function resetCreationAfterFailure(): void {
   if (creation.phase !== "send_when_created") return;
   creation.phase = "pending";
   if (creation.id !== selectedConversationId) stashPendingDraft(creation.id);
-  pendingSend = null;
-  if (voiceStartPending) voiceUI.stop();
-  voiceStartPending = false;
+  if (firstAction?.kind === "voice") voiceUI.stop();
+  if (firstAction?.kind === "skill") firstAction.fail?.();
+  firstAction = null;
 }
 
 // WHY: 第一句话发出去了才真建会话。建不出来就退回空白首页，字还在。
@@ -4766,14 +4787,8 @@ const inputContext = (): VoiceInputContext => {
 };
 
 // WHY: 停在还没建的空白上就开口说话，先建会话，建好再由 retarget 把开头的指令投到新会话。先回 true，让语音端等着。
-let voiceStartPending = false;
 function sendVoice(msg: ClientMessage): boolean {
-  if (creation.phase !== "idle" && creation.id === selectedConversationId && msg.type === "voice" && msg.command.kind === "start") {
-    if (pendingSend) return false;
-    voiceStartPending = true;
-    if (creation.phase === "pending") { creation.phase = "send_when_created"; createPendingConversation(); }
-    return true;
-  }
+  if (onBlankPage() && msg.type === "voice" && msg.command.kind === "start") return startOnBlank({ kind: "voice" });
   return send(msg);
 }
 
@@ -5385,8 +5400,7 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   resendAfterConnect.clear();
   pendingDraft = null;
   resumeBlankAtBoot = false;
-  pendingSend = null;
-  voiceStartPending = false;
+  firstAction = null;
   try { sessionStorage.removeItem(PANEL_CONVERSATION_KEY); } catch {  }
 
   selectedConversationId = nextSelectedId || "default";
@@ -6041,7 +6055,10 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
 
   // WHY: 创建会话的等待期间，用户可能继续改字。只发送按下发送时已确认的内容，后来输入的保留为草稿。
   const input = { text, quick: !!quick, context, mentioned, pendingAtts, ask: quick ? null : pendingAsk };
-  if (creation.phase !== "idle" && creation.id === selectedConversationId) return deferSend(input);
+  if (onBlankPage()) {
+    startOnBlank({ kind: "text", input });
+    return false;
+  }
   return submitInput(input);
 }
 

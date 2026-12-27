@@ -3,7 +3,7 @@ import { isPluginOn, PLUGINS_KEY } from "../../../shared/plugins.js";
 import { isSkillPackageRunMessage, SKILL_PACKAGES_KEY, sanitizeSkillPackageConfigs } from "../../../shared/skill-packages.js";
 
 interface Options {
-  conversationForWindow: (windowId: number | undefined) => string;
+  conversationForRequest: (windowId: number | undefined) => Promise<string | null>;
   send: (message: ClientMessage) => boolean;
 }
 
@@ -13,7 +13,7 @@ interface PendingRun {
   timer: ReturnType<typeof setTimeout>;
 }
 
-export function installSkillPackages({ conversationForWindow, send }: Options): { receive: (message: ServerMessage) => boolean } {
+export function installSkillPackages({ conversationForRequest, send }: Options): { receive: (message: ServerMessage) => boolean } {
   const pending = new Map<string, PendingRun>();
 
   function receive(message: ServerMessage): boolean {
@@ -30,7 +30,7 @@ export function installSkillPackages({ conversationForWindow, send }: Options): 
     if (!isSkillPackageRunMessage(raw) || sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.tab?.id == null) return;
     const tabId = sender.tab.id;
     const requestId = crypto.randomUUID();
-    const conversationId = conversationForWindow(sender.tab.windowId);
+    const windowId = sender.tab.windowId;
     void (async () => {
       const [stored, tab] = await Promise.all([chrome.storage.local.get([SKILL_PACKAGES_KEY, PLUGINS_KEY]), chrome.tabs.get(tabId)]);
       const config = sanitizeSkillPackageConfigs(stored[SKILL_PACKAGES_KEY])[raw.id];
@@ -38,6 +38,8 @@ export function installSkillPackages({ conversationForWindow, send }: Options): 
         respond({ type: "skill_operation_run_result", requestId, ok: false, error: "这个网页入口已停用，请刷新页面。" } satisfies RunResult);
         return;
       }
+      const conversationId = await conversationForRequest(windowId);
+      if (!conversationId) throw new Error("未能建立会话，请重试。");
       const message: ClientMessage = { type: "skill_operation_run", requestId, id: raw.id, input: config.input, tabId, conversationId };
       const timer = setTimeout(() => {
         pending.delete(requestId);

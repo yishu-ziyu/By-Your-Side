@@ -2522,6 +2522,7 @@ return receipt;
 
     const id = normalizeConversationId((message as { conversationId?: string }).conversationId);
     if (await this.handlePreEntryMessage(id, message)) return;
+    if (await this.handleGlobalStoreMessage(id, message)) return;
     if (!this.entries.has(id) && !this.unopened.has(id) && isEntryFreeMessage(message)) {
       // WHY: 侧栏停在还没建的新会话上时，记忆、过往任务、模型设置这类不依赖会话的请求也会带着那个编号来，不能报"会话不存在"
       // WHY: 换模型是全局的，借任意一个开着的会话的运行时去处理；一个都没开才新建 default
@@ -3123,23 +3124,7 @@ return true;}
     }
   }
 
-  private async handleStoreClientMessage(id: string, entry: ConversationEntry, message: ClientMessage): Promise<boolean> {
-    if (message.type === "skill_demonstration") {
-      await this.handleSkillDemonstration(id, entry, message);
-
-      return true;
-    }
-
-    if (message.type === "experience_answer") {
-      try {
-        await entry.runtime.session.answerExperience(message.id, message.keep);
-        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: true });
-      } catch (error) {
-        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
-      }
-      return true;
-    }
-
+  private async handleGlobalStoreMessage(id: string, message: ClientMessage): Promise<boolean> {
     if (message.type === "site_note_delete" || message.type === "site_note_list") {
       try {
         if (!this.siteNotes) throw new Error("站点笔记不可用");
@@ -3174,6 +3159,26 @@ return true;}
         this.emit({ type: "skill_operations_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
       }
 
+      return true;
+    }
+
+    return false;
+  }
+
+  private async handleStoreClientMessage(id: string, entry: ConversationEntry, message: ClientMessage): Promise<boolean> {
+    if (message.type === "skill_demonstration") {
+      await this.handleSkillDemonstration(id, entry, message);
+
+      return true;
+    }
+
+    if (message.type === "experience_answer") {
+      try {
+        await entry.runtime.session.answerExperience(message.id, message.keep);
+        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: true });
+      } catch (error) {
+        this.emit({ type: "experience_answer_result", conversationId: id, requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
       return true;
     }
 

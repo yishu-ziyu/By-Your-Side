@@ -593,7 +593,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     else {
       void syncPage();
 
-      if (inputEl.value === "/") refreshSkillOperations();
+      if (inputEl.value === "/" || !choices.isOpen()) refreshSkillOperations();
     }
 
     refresh();

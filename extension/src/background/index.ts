@@ -546,7 +546,13 @@ const tabPrewarm = new TabSkeletonCache((tabId, max) => pageText({ tabId, max })
 
 const pendingClearChat = new Map<string, (msg: Extract<ServerMessage, { type: "conversations_cleared" }>) => void>();
 
-const skillPackages = installSkillPackages({ conversationForWindow, send: message => transport.sendClientMessage(message) });
+const skillPackages = installSkillPackages({
+  conversationForRequest: async windowId => {
+    const id = await conversationForRequest(windowId);
+    return knownConversation(id) ? id : null;
+  },
+  send: message => transport.sendClientMessage(message),
+});
 
 const transport = new Uplink({
  onServerMessage(msg) {
