@@ -69,3 +69,20 @@ test("axSnapshot 仅将实际登记进 recordAxSnapshot 的 ref 写入定位名�
   assert.equal(locatedRef(1, "密钥子按钮"), undefined, "未登记进 recordAxSnapshot 的受丢弃子树节点不应被索引");
   assert.equal(locatedRef(1, "提交"), 11, "受丢弃子树中的同名节点不应污染可见按钮定位名");
 });
+
+test("只向模型提供当前弹层里的文字和控件，排除背景与扩展浮层", async () => {
+  const { inReadingSurface } = await import("./snapshot.js");
+  const tree = [
+    { nodeId: "root", backendDOMNodeId: 1, childIds: ["background", "dialog"] },
+    { nodeId: "background", backendDOMNodeId: 2, childIds: ["long"] },
+    { nodeId: "long", backendDOMNodeId: 3 },
+    { nodeId: "dialog", backendDOMNodeId: 4, childIds: ["post", "overlay"] },
+    { nodeId: "post", backendDOMNodeId: 5, childIds: ["content"] },
+    { nodeId: "content", backendDOMNodeId: 6 },
+    { nodeId: "overlay", backendDOMNodeId: 7, childIds: ["other"] },
+    { nodeId: "other", backendDOMNodeId: 8 },
+  ];
+  const overlays = new Set([7]);
+  assert.deepEqual(inReadingSurface(tree, { modal: 4, overlays }).map(n => n.nodeId), ["dialog", "post", "content"]);
+  assert.throws(() => inReadingSurface(tree, { modal: 9, overlays }), /前台内容已变化/);
+});

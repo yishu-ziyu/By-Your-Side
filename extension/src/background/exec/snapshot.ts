@@ -1,3 +1,4 @@
+import { readingSurface } from "../../shared/reading-scope.js";
 import {isolatedReadContext} from '../isolated-read-context.js';
 import { axTextEvidence } from '../ax-text-evidence.js';
 import type { PageTextEvidence } from '../../../../shared/page-text-evidence.js';
@@ -163,15 +164,13 @@ export async function snapshotTab(
 
 async function readAxPage(tabId: number, budget?: number) {
   const zeroSizeRead = readZeroSizeNodes(tabId);
-  const overlayRead = ownOverlayHosts(tabId);
-  const result = await withTimeout(
-    sendCommand<{ nodes?: AxNodeLite[] }>(tabId, "Accessibility.getFullAXTree"),
-    8_000,
-    "Accessibility.getFullAXTree 8 秒内没有返回",
-  );
+  const [result, boundary] = await Promise.all([
+    withTimeout(sendCommand<{ nodes?: AxNodeLite[] }>(tabId, "Accessibility.getFullAXTree"), 8_000, "Accessibility.getFullAXTree 8 秒内没有返回"),
+    pageBoundary(tabId),
+  ]);
 
   if ((result.nodes ?? []).length === 0) throw new Error("Accessibility.getFullAXTree 返回空树");
-  const nodes = withEditors(withoutSubtrees(result.nodes!, await overlayRead));
+  const nodes = withEditors(inReadingSurface(result.nodes!, boundary));
   let contextIdPromise: Promise<number> | undefined;
   const getContextId = () => (contextIdPromise ??= isolatedReadContext(tabId));
   const [secret, ranges, zeroSize] = await Promise.all([
@@ -220,7 +219,7 @@ export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel:
 
   try {
     await Promise.all(roots.slice(0, MAX_CHANGED_ROOTS).map(async root => {
-      const found = await sendCommand<{ result?: { objectId?: string } }>(tabId, "Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(root.sel)})`, contextId, objectGroup }).catch(() => undefined);
+      const found = await sendCommand<{ result?: { objectId?: string } }>(tabId, "Runtime.evaluate", { expression: `(() => { const el = document.querySelector(${JSON.stringify(root.sel)}); return el && (${readingSurface.toString()})().contains(el) ? el : null; })()`, contextId, objectGroup }).catch(() => undefined);
 
       if (!found?.result?.objectId) return;
       const described = await sendCommand<{ node: { backendNodeId: number } }>(tabId, "DOM.describeNode", { objectId: found.result.objectId }).catch(() => undefined);
@@ -238,7 +237,7 @@ export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel:
     void sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
   }
 
-  const list = withEditors(withoutSubtrees([...nodes.values()], await ownOverlayHosts(tabId)));
+  const list = withEditors(withoutSubtrees([...nodes.values()], (await pageBoundary(tabId)).overlays));
   const getContextId = () => Promise.resolve(contextId);
   const [secret, ranges] = await Promise.all([
     readSecretFields(tabId, list, getContextId),
@@ -310,39 +309,59 @@ async function axSnapshot(tabId: number): Promise<{ text: string; textEvidence: 
   return { text: text + frames, textEvidence };
 }
 
-async function ownOverlayHosts(tabId: number): Promise<Set<number>> {
-  const objectGroup = `bys-own-overlay-${crypto.randomUUID()}`;
+interface PageBoundary {
+  modal?: number;
+  overlays: Set<number>;
+}
+
+async function pageBoundary(tabId: number): Promise<PageBoundary> {
+  const objectGroup = `bys-page-boundary-${crypto.randomUUID()}`;
 
   try {
-    const list = await sendCommand<{ result?: { objectId?: string } }>(tabId, "Runtime.evaluate", { expression: `[...document.querySelectorAll(${JSON.stringify(overlayHostSelector())})]`, objectGroup });
+    const expression = `[(${readingSurface.toString()})().modal, ...document.querySelectorAll(${JSON.stringify(overlayHostSelector())})]`;
+    const list = await sendCommand<{ result?: { objectId?: string }; exceptionDetails?: unknown }>(tabId, "Runtime.evaluate", { expression, objectGroup, contextId: await isolatedReadContext(tabId) });
+    if (list.exceptionDetails) throw new Error("无法确定页面的前台内容。");
 
-    if (!list.result?.objectId) return new Set();
+    if (!list.result?.objectId) return { overlays: new Set() };
     const { result } = await sendCommand<{ result: Array<{ name: string; value?: { objectId?: string } }> }>(tabId, "Runtime.getProperties", { objectId: list.result.objectId, ownProperties: true });
-    const hosts = result.flatMap(p => /^\d+$/.test(p.name) && p.value?.objectId ? [p.value.objectId] : []);
-
-    return new Set(await Promise.all(hosts.map(async objectId => (await sendCommand<{ node: { backendNodeId: number } }>(tabId, "DOM.describeNode", { objectId })).node.backendNodeId)));
-  } catch {
-    return new Set();
+    const boundary: PageBoundary = { overlays: new Set() };
+    await Promise.all(result.map(async ({ name, value }) => {
+      if (!/^\d+$/.test(name) || !value?.objectId) return;
+      const { node } = await sendCommand<{ node: { backendNodeId: number } }>(tabId, "DOM.describeNode", { objectId: value.objectId });
+      if (name === "0") boundary.modal = node.backendNodeId;
+      else boundary.overlays.add(node.backendNodeId);
+    }));
+    return boundary;
   } finally {
     void sendCommand(tabId, "Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
   }
 }
 
-function withoutSubtrees(nodes: AxNodeLite[], hosts: Set<number>): AxNodeLite[] {
-  if (hosts.size === 0) return nodes;
+function subtreeIds(nodes: AxNodeLite[], hosts: Set<number>): Set<string> {
   const byId = new Map(nodes.map(n => [n.nodeId, n]));
-  const drop = new Set<string>();
+  const ids = new Set<string>();
   const stack = nodes.filter(n => n.backendDOMNodeId !== undefined && hosts.has(n.backendDOMNodeId)).map(n => n.nodeId);
-
   while (stack.length) {
     const id = stack.pop()!;
-
-    if (drop.has(id)) continue;
-    drop.add(id);
+    if (ids.has(id)) continue;
+    ids.add(id);
     stack.push(...(byId.get(id)?.childIds ?? []));
   }
+  return ids;
+}
 
-  return nodes.filter(n => !drop.has(n.nodeId));
+function withoutSubtrees(nodes: AxNodeLite[], hosts: Set<number>): AxNodeLite[] {
+  if (!hosts.size) return nodes;
+  const drop = subtreeIds(nodes, hosts);
+  return nodes.filter(node => !drop.has(node.nodeId));
+}
+
+export function inReadingSurface(nodes: AxNodeLite[], boundary: PageBoundary): AxNodeLite[] {
+  const visible = withoutSubtrees(nodes, boundary.overlays);
+  if (boundary.modal === undefined) return visible;
+  const keep = subtreeIds(visible, new Set([boundary.modal]));
+  if (!keep.size) throw new Error("页面的前台内容已变化，请重新读取。");
+  return visible.filter(node => keep.has(node.nodeId));
 }
 
 async function readZeroSizeNodes(tabId: number): Promise<Map<number, boolean>> {

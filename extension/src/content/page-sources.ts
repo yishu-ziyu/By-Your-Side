@@ -1,3 +1,4 @@
+import { readingSurface } from "../shared/reading-scope.js";
 import type { PageElementSource } from '../../../shared/protocol.js';
 import {
   extractStrictNumberSpans,
@@ -11,9 +12,14 @@ import {
 } from '../../../shared/citation-match.js';
 import { randomId } from '../shared/random-id.js';
 
-const documentToken = randomId();
+const surfaceIds = new WeakMap<Element, string>();
 
-export const documentIdentity = () => ({ document: documentToken, url: location.href });
+export function documentIdentity({ root } = readingSurface()) {
+  const node = root ?? document.documentElement;
+  let token = surfaceIds.get(node);
+  if (!token) { token = randomId(); surfaceIds.set(node, token); }
+  return { document: token, url: location.href };
+}
 
 const targets = new Map<string, HTMLElement>();
 
@@ -25,7 +31,8 @@ const EXCLUDED_SOURCE = '[data-bys-translation],[data-bys-pending],script,style,
 const EXCLUDED_PHRASE = '[data-bys-translation],[data-bys-pending],script,style,noscript,input,textarea,[contenteditable]';
 const EXCLUDED_PHRASE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'INPUT', 'TEXTAREA']);
 const NUMBER_CANDIDATE_SELECTOR = 'td,th,tr,p,li,pre,blockquote,h1,h2,h3,dd,figcaption';
-const VISIBILITY_OPTS = { checkOpacity: true, checkVisibilityCSS: true } as const;
+type ReadingSurface = ReturnType<typeof readingSurface>;
+
 const HAS_DIGIT = /\d/;
 const NEEDS_FULL_FOLD = /[^\x00-\x7f\u4e00-\u9fff\u3001\u3002]/;
 const HAS_WHITESPACE = /\s/;
@@ -46,6 +53,7 @@ interface PhraseIndex {
 }
 
 interface PageLookupCache {
+  surface: ReadingSurface;
   url: string;
   sourceTexts: WeakMap<HTMLElement, string>;
   tableHeaders: WeakMap<Element, string>;
@@ -57,8 +65,9 @@ let lookupCache: PageLookupCache | null = null;
 let domObserver: MutationObserver | null = null;
 let cacheIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
-function createLookupCache(): PageLookupCache {
+function createLookupCache(surface: ReadingSurface): PageLookupCache {
   return {
+    surface,
     url: location.href,
     sourceTexts: new WeakMap(),
     tableHeaders: new WeakMap(),
@@ -83,8 +92,9 @@ function teardownLookupCache(): void {
 }
 
 function acquireLookupCache(): PageLookupCache {
+  const surface = readingSurface();
   if (typeof MutationObserver !== 'function' || !document.documentElement) {
-    return createLookupCache();
+    return createLookupCache(surface);
   }
 
   if (!domObserver) {
@@ -95,29 +105,26 @@ function acquireLookupCache(): PageLookupCache {
     invalidateLookupCache();
   }
 
-  if (lookupCache && lookupCache.url !== location.href) invalidateLookupCache();
+  if (lookupCache && (lookupCache.url !== location.href || lookupCache.surface.root !== surface.root)) invalidateLookupCache();
   if (cacheIdleTimer !== undefined) clearTimeout(cacheIdleTimer);
   cacheIdleTimer = setTimeout(teardownLookupCache, CACHE_IDLE_MS);
-  lookupCache ??= createLookupCache();
+  lookupCache ??= createLookupCache(surface);
 
   return lookupCache;
 }
 
-function isSourceNodeVisible(parent: Element): boolean {
-  return !parent.closest(EXCLUDED_SOURCE)
-    && parent.checkVisibility(VISIBILITY_OPTS)
-    && getComputedStyle(parent).visibility !== 'hidden';
-}
-
-function sourceText(element: HTMLElement, cache?: WeakMap<HTMLElement, string>): string {
+function sourceText(element: HTMLElement, lookup?: PageLookupCache): string {
+  const cache = lookup?.sourceTexts;
   const cached = cache?.get(element);
 
   if (cached !== undefined) return cached;
+  const surface = lookup?.surface ?? readingSurface();
+  const visible = (parent: Element) => !parent.closest(EXCLUDED_SOURCE) && surface.contains(parent);
 
   let result = '';
 
   if (element.childNodes.length === 1 && element.firstChild?.nodeType === 3) {
-    if (isSourceNodeVisible(element)) {
+    if (visible(element)) {
       const raw = element.firstChild.nodeValue ?? '';
       result = raw.length > 8000 ? '' : normalizeSourceText(raw);
     }
@@ -135,7 +142,7 @@ function sourceText(element: HTMLElement, cache?: WeakMap<HTMLElement, string>):
       let ok = parentVisible.get(parent);
 
       if (ok === undefined) {
-        ok = isSourceNodeVisible(parent);
+        ok = visible(parent);
         parentVisible.set(parent, ok);
       }
 
@@ -160,7 +167,7 @@ function sourceText(element: HTMLElement, cache?: WeakMap<HTMLElement, string>):
   return result;
 }
 
-function elementText(element: HTMLElement, cache?: WeakMap<HTMLElement, string>): string {
+function elementText(element: HTMLElement, cache?: PageLookupCache): string {
   const text = sourceText(element, cache);
 
   return text.length <= 8000 ? text : '';
@@ -180,7 +187,7 @@ function registerSourceWithText(element: HTMLElement, text: string): PageElement
     if (targets.size > 1000) targets.delete(targets.keys().next().value!);
   }
 
-  return { document: documentToken, id, url: location.href, title: (element.getAttribute('aria-label') ?? element.querySelector('caption,h1,h2,h3')?.textContent ?? document.title).trim().slice(0, 160), text, kind: 'section' };
+  return { ...documentIdentity(), id, title: (element.getAttribute('aria-label') ?? element.querySelector('caption,h1,h2,h3')?.textContent ?? document.title).trim().slice(0, 160), text, kind: 'section' };
 }
 
 export function registerSource(element: HTMLElement): PageElementSource | null {
@@ -188,19 +195,20 @@ export function registerSource(element: HTMLElement): PageElementSource | null {
 }
 
 export function resolveSource(source: PageElementSource): HTMLElement | null {
-  if (source.document !== documentToken || source.url !== location.href) return null;
+  const surface = readingSurface();
+  if (source.document !== documentIdentity(surface).document || source.url !== location.href) return null;
 
   if (source.kind === 'selection') {
     const range = selections.get(source.id);
     const start = range?.startContainer;
     const element = start instanceof HTMLElement ? start : start?.parentElement;
 
-    return range && element?.isConnected && normalizeSourceText(range.toString()) === source.text ? element : null;
+    return range && element?.isConnected && surface.contains(element) && normalizeSourceText(range.toString()) === source.text ? element : null;
   }
 
   const element = targets.get(source.id);
 
-  return element?.isConnected && elementText(element) === source.text ? element : null;
+  return element?.isConnected && surface.contains(element) && elementText(element) === source.text ? element : null;
 }
 
 export const sourceBox = (source: PageElementSource, element: HTMLElement): Range | HTMLElement => (source.kind === 'selection' ? selections.get(source.id) : undefined) ?? element;
@@ -218,7 +226,7 @@ export function registerSelection(range: Range): PageElementSource | null {
   if (selections.size > 32) selections.delete(selections.keys().next().value!);
   const heading = start.closest('section,article')?.querySelector('h1,h2,h3')?.textContent;
 
-  return { document: documentToken, id, url: location.href, title: (heading ?? document.title).trim().slice(0, 160), text, kind: 'selection' };
+  return { ...documentIdentity(), id, title: (heading ?? document.title).trim().slice(0, 160), text, kind: 'selection' };
 }
 
 const NOISE_CONTAINER = 'time,nav,aside,header,footer';
@@ -236,22 +244,22 @@ function contextTextOf(element: HTMLElement, cache: PageLookupCache): string {
       if (cached !== undefined) {
         headers = cached;
       } else {
-        headers = Array.from(table.querySelectorAll<HTMLElement>('caption,thead th')).map(h => sourceText(h, cache.sourceTexts)).join(' ');
+        headers = Array.from(table.querySelectorAll<HTMLElement>('caption,thead th')).map(h => sourceText(h, cache)).join(' ');
         cache.tableHeaders.set(table, headers);
       }
     }
 
-    return `${headers} ${sourceText(row, cache.sourceTexts)}`.trim();
+    return `${headers} ${sourceText(row, cache)}`.trim();
   }
 
   const block = element.closest<HTMLElement>('li,p,blockquote,dd,figcaption,article,section');
-  const text = block ? sourceText(block, cache.sourceTexts) : sourceText(element, cache.sourceTexts);
+  const text = block ? sourceText(block, cache) : sourceText(element, cache);
 
-  return text || sourceText(element, cache.sourceTexts);
+  return text || sourceText(element, cache);
 }
 
 function elementStrictNumbers(element: HTMLElement, cache: PageLookupCache): string[] {
-  return extractStrictNumberSpans(sourceText(element, cache.sourceTexts)).map(span => span.comparable);
+  return extractStrictNumberSpans(sourceText(element, cache)).map(span => span.comparable);
 }
 
 function matchesContextRequirement(element: HTMLElement, context: readonly string[], strictContext: boolean, cache: PageLookupCache): boolean {
@@ -341,8 +349,8 @@ function indexTextNodeIntKeys(node: Text, byIntKey: Map<number, Text[]>): void {
   }
 }
 
-function buildNumberIndex(): NumberIndex {
-  const elements = document.querySelectorAll<HTMLElement>(NUMBER_CANDIDATE_SELECTOR);
+function buildNumberIndex(root: HTMLElement): NumberIndex {
+  const elements = root?.querySelectorAll<HTMLElement>(NUMBER_CANDIDATE_SELECTOR) ?? [];
 
   if (elements.length > 5000) {
     return { tooLarge: true, candidateSet: new Set(), byIntKey: new Map(), fallbackOverflowed: false };
@@ -352,8 +360,8 @@ function buildNumberIndex(): NumberIndex {
   const byIntKey = new Map<number, Text[]>();
   let fallbackOverflowed = false;
 
-  if (document.body) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  if (root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let seen = 0;
 
     for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null, seen += 1) {
@@ -377,7 +385,7 @@ export function findUniqueSource(query: string, context: readonly string[] = [],
 
   if (key === null) return null;
   const cache = acquireLookupCache();
-  cache.numbers ??= buildNumberIndex();
+  cache.numbers ??= buildNumberIndex(cache.surface.root);
   // WHY: only the structural number index survives between queries. CSS can change text visibility without a DOM mutation.
   cache.sourceTexts = new WeakMap();
   cache.tableHeaders = new WeakMap();
@@ -399,7 +407,7 @@ export function findUniqueSource(query: string, context: readonly string[] = [],
       const matches: HTMLElement[] = [];
 
       for (const element of candidateElements) {
-        if (element.closest(NOISE_CONTAINER) || !element.checkVisibility()) continue;
+        if (element.closest(NOISE_CONTAINER) || !cache.surface.contains(element)) continue;
         const nums = elementStrictNumbers(element, cache);
         let count = 0;
 
@@ -421,7 +429,7 @@ export function findUniqueSource(query: string, context: readonly string[] = [],
         if (eligible.length !== 1) return null;
         const winner = eligible[0]!;
 
-        return registerSourceWithText(winner, elementText(winner, cache.sourceTexts));
+        return registerSourceWithText(winner, elementText(winner, cache));
       }
     }
   }
@@ -511,26 +519,28 @@ function spanIndexAt(spans: readonly FoldedSpan[], target: number): number {
   return lo;
 }
 
-function matchesExcludedPhraseEl(el: Element): boolean {
+function matchesExcludedPhraseEl(el: Element, surface: ReadingSurface): boolean {
   return EXCLUDED_PHRASE_TAGS.has(el.tagName.toUpperCase())
+    || el.matches(surface.inactive)
     || el.hasAttribute('data-bys-translation')
     || el.hasAttribute('data-bys-pending')
     || el.hasAttribute('contenteditable');
 }
 
-function buildPhraseIndex(): PhraseIndex {
+function buildPhraseIndex(surface: ReadingSurface): PhraseIndex {
+  const { root } = surface;
   const spans: FoldedSpan[] = [];
 
   const visible = new Map<Element, boolean>();
-  if (!document.body) return { page: '', spans, visible };
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  if (!root) return { page: '', spans, visible };
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const excluded = new Map<Element, boolean>();
   const isExcluded = (el: Element | null): boolean => {
     if (!el) return false;
     const cached = excluded.get(el);
 
     if (cached !== undefined) return cached;
-    const res = matchesExcludedPhraseEl(el) || isExcluded(el.parentElement);
+    const res = matchesExcludedPhraseEl(el, surface) || isExcluded(el.parentElement);
     excluded.set(el, res);
 
     return res;
@@ -552,7 +562,7 @@ function buildPhraseIndex(): PhraseIndex {
 
     if (shown === undefined) {
       if (isExcluded(parent)) continue;
-      shown = parent.checkVisibility(VISIBILITY_OPTS);
+      shown = surface.visible(parent);
       visible.set(parent, shown);
     }
 
@@ -567,10 +577,10 @@ function buildPhraseIndex(): PhraseIndex {
   return { page: chunks.join(''), spans, visible };
 }
 
-function visibilityChanged(index: PhraseIndex): boolean {
+function visibilityChanged(index: PhraseIndex, surface: ReadingSurface): boolean {
   // WHY: :hover and media queries can reveal a second match, so recheck hidden parents too.
   for (const [element, shown] of index.visible) {
-    if (element.checkVisibility(VISIBILITY_OPTS) !== shown) return true;
+    if (surface.visible(element) !== shown) return true;
   }
   return false;
 }
@@ -580,7 +590,7 @@ export function findPhraseSource(query: string, before: string, near: string): P
 
   if (!needle) return null;
   const cache = acquireLookupCache();
-  if (!cache.phrase || visibilityChanged(cache.phrase)) cache.phrase = buildPhraseIndex();
+  if (!cache.phrase || visibilityChanged(cache.phrase, cache.surface)) cache.phrase = buildPhraseIndex(cache.surface);
   const { page, spans } = cache.phrase;
 
   if (!spans.length) return null;
@@ -613,7 +623,7 @@ export function findPhraseSource(query: string, before: string, near: string): P
   range.setStart(from.node, rawStartForFolded(from.node.data, best - from.start));
   range.setEnd(to.node, rawEndForFolded(to.node.data, best + needle.length - to.start));
 
-  return registerSelection(range);
+  return foldPhrase(range.toString()) === needle ? registerSelection(range) : null;
 }
 
 const MAX_TEXT_NODES = 20_000;
@@ -633,9 +643,9 @@ function groundedFallbackNumber(needle: string, key: number, context: readonly s
     if (!parent || parent.closest(`${EXCLUDED_PHRASE},${NOISE_CONTAINER}`)) continue;
     const hits = extractStrictNumberSpans(node.data).filter(span => span.comparable === needle).length;
 
-    if (!hits || !parent.checkVisibility(VISIBILITY_OPTS)) continue;
+    if (!hits || !cache.surface.contains(parent)) continue;
     const scope = parent.closest<HTMLElement>('article,[role="article"],li,tr,p,section,div') ?? parent;
-    const scopeText = sourceText(scope, cache.sourceTexts);
+    const scopeText = sourceText(scope, cache);
 
     if (!scopeText || scopeText.length > 1200 || !hasContextOverlap(context, scopeText)) continue;
 
@@ -643,5 +653,5 @@ function groundedFallbackNumber(needle: string, key: number, context: readonly s
     found = parent;
   }
 
-  return found ? registerSourceWithText(found, elementText(found, cache.sourceTexts)) : null;
+  return found ? registerSourceWithText(found, elementText(found, cache)) : null;
 }

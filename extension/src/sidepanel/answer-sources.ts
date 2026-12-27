@@ -19,6 +19,7 @@ import { bindMotionIcon } from "./motion-icon.js";
 
 async function bringSourceTab(url: string): Promise<{ tab: chrome.tabs.Tab; reused: boolean } | null> {
   const key = canonicalPageKey(url);
+  if (!key) return null;
   const targetWindow = await targetWindowId();
   const tabs = await chrome.tabs.query({});
   const open = tabs.filter(tab => tab.id && tab.url && canonicalPageKey(tab.url) === key);
@@ -43,7 +44,9 @@ async function bringSourceTab(url: string): Promise<{ tab: chrome.tabs.Tab; reus
   return { tab, reused: false };
 }
 
-async function waitForLoad(tabId: number, timeoutMs = 10_000): Promise<chrome.tabs.Tab | null> {
+async function waitForLoad(tabId: number, expectedUrl: string, timeoutMs = 10_000): Promise<chrome.tabs.Tab | null> {
+  const expected = canonicalPageKey(expectedUrl);
+  const matches = (tab: chrome.tabs.Tab | null) => expected && tab?.url && canonicalPageKey(tab.url) === expected ? tab : null;
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
@@ -51,11 +54,11 @@ async function waitForLoad(tabId: number, timeoutMs = 10_000): Promise<chrome.ta
 
     if (!tab) return null;
 
-    if (tab.status === "complete" && tab.url) return tab;
+    if (tab.status === "complete" && tab.url) return matches(tab);
     await new Promise(resolve => setTimeout(resolve, 200));
   }
 
-  return chrome.tabs.get(tabId).catch(() => null);
+  return matches(await chrome.tabs.get(tabId).catch(() => null));
 }
 
 function quoteLocatorsFor(url: string, claim: string): Array<{ query: string; before: string; near: string }> {
@@ -116,7 +119,8 @@ async function openAnswerSource(from: Element, source: UserDeliverySourceRef, cl
  return; }
 
   const tabId = opened.tab.id;
-  const tab = await waitForLoad(tabId);
+  const tab = await waitForLoad(tabId, source.url);
+  if (!tab) { toast("来源页已变化，未定位原文"); return; }
   const passage = claim && tab?.url ? await pinpointClaim(tabId, tab.url, claim) : null;
 
   if (!passage) {
@@ -138,7 +142,9 @@ export async function openCitedSource(from: Element, cite: { url: string; anchor
  return; }
 
   const tabId = opened.tab.id;
-  const tab = await waitForLoad(tabId);
+  const tab = await waitForLoad(tabId, cite.url);
+  if (jump !== citeJump) return;
+  if (!tab) { toast("来源页已变化，未定位原文"); return; }
 
   for (let left = opened.reused ? 2 : 8; left > 0 && tab?.url; left -= 1) {
     const context = await captureCitationContext({ tabId, url: tab.url });
@@ -149,6 +155,7 @@ export async function openCitedSource(from: Element, cite: { url: string; anchor
     if (found?.ok && isPageElementSource(found.source)) {
       const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: found.source, tabId }).catch(() => null);
 
+      if (jump !== citeJump) return;
       if (shown?.ok) { clearFailure(from);
 
  return; }
