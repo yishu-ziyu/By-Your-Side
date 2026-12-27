@@ -67,6 +67,18 @@ export async function listArtifacts(conversationId: string): Promise<StoredArtif
   return durableTransaction(false, store => readRequest<StoredArtifact[]>(store.getAll(IDBKeyRange.bound(prefix, prefix+'\uffff'))));
 }
 
+export async function deleteArtifacts(conversationId: string): Promise<void> {
+  const prefix = `artifact:${JSON.stringify([conversationId]).slice(0,-1)},`;
+
+  await durableTransaction(true, async store => {
+    const keys = await readRequest(store.getAllKeys(IDBKeyRange.bound(prefix, prefix+'\uffff')));
+
+    for (const key of keys) await readRequest(store.delete(key));
+  });
+}
+
+export const durableDirName = (conversationId: string) => conversationId.replace(/[^a-zA-Z0-9_-]/g, "_") || "default";
+
 export function clearAllSessionData(): Promise<void> {
   return durableTransaction(true, store => readRequest(store.clear()));
 }
@@ -81,6 +93,17 @@ export async function clearDurableStorage(): Promise<void> {
   try {
     const root = await navigator.storage.getDirectory();
     await root.removeEntry('pi-durable', { recursive: true });
+  } catch (error) {
+    if ((error as { name?: string })?.name !== 'NotFoundError') throw error;
+  }
+}
+
+export async function deleteDurableStorage(conversationId: string): Promise<void> {
+  if (!navigator.storage?.getDirectory) return;
+
+  try {
+    const parent = await (await navigator.storage.getDirectory()).getDirectoryHandle('pi-durable');
+    await parent.removeEntry(durableDirName(conversationId), { recursive: true });
   } catch (error) {
     if ((error as { name?: string })?.name !== 'NotFoundError') throw error;
   }

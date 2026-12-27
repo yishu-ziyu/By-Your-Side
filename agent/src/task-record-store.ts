@@ -35,6 +35,14 @@ export class TaskRecordStore {
     });
   }
 
+  async deleteConversation(conversationId: string): Promise<void> {
+    await this.exclusive(async () => {
+      const records = (await this.read()).filter(record => record.originConversationId !== conversationId && record.executionConversationId !== conversationId);
+      if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks: records }));
+      this.records = records;
+    });
+  }
+
   async get(id: string): Promise<TaskRecord | undefined> {
     return this.exclusive(async () => structuredClone((await this.read()).find(record => record.id === id)));
   }

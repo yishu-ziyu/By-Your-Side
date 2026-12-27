@@ -96,6 +96,10 @@ export class TaskQueue {
     this.jobs.clear();
     this.options.persist?.save([]);
   }
+  forget(conversationId: string): void {
+    this.jobs.delete(conversationId);
+    this.options.persist?.save([...this.jobs.values()]);
+  }
   private save(job: QueuedTask) {
     this.options.persist?.save([...this.jobs.values()].map(j => j.request.conversationId === job.request.conversationId ? job : j));
   }

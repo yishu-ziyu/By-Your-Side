@@ -52,6 +52,10 @@ class TaskReceiptStore {
     this.records.clear();
     this.keysByConversation.clear();
   }
+  forget(conversationId: string): void {
+    for (const key of this.keysByConversation.get(conversationId) ?? []) this.records.delete(key);
+    this.keysByConversation.delete(conversationId);
+  }
 }
 
 const CONTROL_ACTIONS = new Set<TaskActionRequest['action']>(['pause','abort','resume']);
@@ -66,6 +70,12 @@ export class TaskDispatcher {
     this.tails.clear();
     this.controlTails.clear();
     this.store.clear();
+  }
+  forget(conversationId: string): void {
+    for (const key of this.active.keys()) if (key.startsWith(`${conversationId}:`)) this.active.delete(key);
+    this.tails.delete(conversationId);
+    this.controlTails.delete(conversationId);
+    this.store.forget(conversationId);
   }
   get(conversationId:string,requestId:string):TaskReceipt|undefined {
     const value=this.store.read(keyOf({conversationId,requestId}));

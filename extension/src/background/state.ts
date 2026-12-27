@@ -79,6 +79,10 @@ export function clearConversationTitles(): void {
   titleByConversation.clear();
 }
 
+export function clearConversationTitle(conversationId: string): void {
+  titleByConversation.delete(conversationId);
+}
+
 export function shouldActivateForKey(key: string, windowId?: number): boolean {
   const identity = parseExecutionKey(keyOf(key));
 

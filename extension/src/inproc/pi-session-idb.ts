@@ -1,13 +1,10 @@
 import { SessionLog } from '@sideagent/agent/browser-core';
 import { durableTransaction, readRequest } from '../shared/durable-store.js';
+import { DIRECTORY, LINE_PREFIX, lineRange } from './pi-session-keys.js';
 
 type Item = { text: string; directory: boolean; modifiedAt: number };
 
-const DIRECTORY = 'pi:/sessions/----';
-const LINE_PREFIX = 'pi:line:';
-
 const put = (store: IDBObjectStore, key: string, item: Item) => readRequest(store.put(item, key));
-const lineRange = (key: string) => IDBKeyRange.bound(`${LINE_PREFIX}${key}:`, `${LINE_PREFIX}${key}:\uffff`);
 
 const appendLine = (key: string) => {
   let seq = 0;
