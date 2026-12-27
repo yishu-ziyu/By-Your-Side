@@ -1675,7 +1675,7 @@ const errorCards = mountErrorCards({
           if (envelope?.kind === "client" && envelope.msg.type === "model_key_save" && envelope.msg.requestId === requestId) queuedSends.splice(i, 1);
         }
         const msg: ClientMessage = { type: "model_key_cancel", requestId, conversationId: target.conversationId ?? undefined };
-        try { if (channel.port) channel.port.postMessage({ kind: "client", msg }); else send(msg); } catch {  }
+        try { channel.port?.postMessage({ kind: "client", msg }); } catch {  }
       };
       keySaveCancels.set(requestId, cancel);
       const watch = setInterval(() => { if (selectedConversationId !== target.conversationId || !stillCurrent()) { cancel(); clearInterval(watch); } }, 100);
@@ -2844,7 +2844,6 @@ function paintReceipt(title: HTMLElement, head: string, names: string[], tail: s
   title.classList.add("run-receipt");
   title.replaceChildren(verb, chain, warn);
 
-  // WHY: the wordings get shorter and shorter, until one fits the row.
   const wordings: Array<() => void> = names.length < 2 ? [] : Array.from({ length: names.length - 1 }, (_, i) => () => {
     const k = names.length - i, front = Math.ceil(k / 2);
     chain.textContent = i === 0 ? names.join(" → ") : [...names.slice(0, front), "…", ...names.slice(names.length - (k - front))].join(" → ");

@@ -407,8 +407,7 @@ html, body {
   cursor: pointer;
   transition: transform var(--m-quick) var(--e-swift), color var(--m-quick) var(--e-swift);
 }
-#header-more svg, #conversation-new svg, #conversation-rename svg, #memory-open svg { width: 15px; height: 15px; stroke-width: 1.8; }
-#memory-open { position: relative; width: auto; padding: 0 8px; font: 500 var(--fs-meta)/1 var(--font);  }
+#header-more svg, #conversation-new svg, #conversation-rename svg { width: 15px; height: 15px; stroke-width: 1.8; }
 #memory-open[data-has-updates="true"]::after {
   content: "";
   position: absolute;
@@ -1008,8 +1007,6 @@ details.run-steps:not(.done)[open] .run-body.overflowing {
   cursor: pointer;
   transition: transform var(--m-quick) var(--e-swift);
 }
-
-.chip:active { transition: transform var(--m-quick) var(--e-swift); }
 
 .chip-dot { flex-shrink: 0; }
 
@@ -2014,7 +2011,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 .memory-row-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; }
 .memory-row-meta > div { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:1px; }
 .memory-row-meta button, .memory-actions button { padding:4px 6px; }
-.memory-scope, .memory-receipt-scope { border-radius: var(--r-tail); background:var(--content-subtle); color:var(--text-secondary); font-size:var(--fs-micro); line-height:1.4; padding:3px 6px; white-space:nowrap; }
+.memory-scope { border-radius: var(--r-tail); background:var(--content-subtle); color:var(--text-secondary); font-size:var(--fs-micro); line-height:1.4; padding:3px 6px; white-space:nowrap; }
 .memory-facts { display:flex; flex:1; flex-wrap:wrap; align-items:center; gap:4px 6px; min-width:0; }
 .memory-row-meta > .memory-facts + div { flex-wrap:nowrap; flex-shrink:0; }
 .memory-kind { color:var(--text-secondary); font-size:var(--fs-micro); line-height:1.4; white-space:nowrap; }
@@ -2051,7 +2048,6 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 .memory-empty strong { color:var(--text-secondary); font-size:var(--fs-ui); font-weight:500; }
 .memory-empty p { max-width:260px; margin:7px 0 0; line-height:1.7; }
 .memory-used-line { margin:0; font-family:var(--font); }
-#messages > .memory-used-line { margin:-8px 0 14px; }
 .msg.assistant.markdown .memory-used-list, .memory-used-line .memory-used-list { list-style:none; margin:2px 0 10px; padding:0; }
 .msg.assistant.markdown .memory-used-item, .memory-used-line .memory-used-item { display:flex; flex-wrap:wrap; align-items:center; column-gap:9px; min-height:26px; margin:0 -6px; padding:0 6px; border-radius: var(--r-sm); color:var(--text-secondary); font-size:var(--fs-code); line-height:1.4; transition:background var(--m-quick) var(--e-swift); animation:memoryUsedRise var(--m-move) var(--e-swift) both; }
 .memory-used-line .memory-used-item:nth-child(2) { animation-delay:calc(var(--d-tap) / 3); }
@@ -2135,7 +2131,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 .past-tasks { margin-top:22px; padding-top:14px; border-top:1px solid var(--content-border); }
 .past-tasks-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .past-tasks-head h3 { margin:0; color:var(--text-primary); font-size:var(--fs-code); font-weight:600; }
-.past-tasks-head button, .past-task button { border:0; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-micro); padding:4px 6px; cursor:pointer; }
+#memory-body :where(.past-tasks-head, .past-task) button { color:var(--text-secondary); padding:4px 6px; }
 .past-task .memory-row-text { font-size:var(--fs-meta); }
 .past-task .memory-row-meta > button { flex-shrink:0; white-space:nowrap; }
 .past-task > .memory-quiet { margin:6px 0 0; }
@@ -2491,11 +2487,11 @@ details.thinking pre::-webkit-scrollbar-thumb, .run-body::-webkit-scrollbar-thum
 .artifact-card[data-expanded="true"] .artifact-preview { grid-column: 1 / -1; grid-row: 3; width: 100%; height: auto; max-height: 320px; object-fit: contain; }
 .artifact-preview { display: block; grid-column: 1; grid-row: 1 / 3; width: 40px; height: 40px; max-width: 100%; object-fit: cover; object-position: left top; border: 1px solid var(--content-border); border-radius: var(--r-tail); background: var(--surface); cursor: zoom-in; }
 
-button:not(:disabled), .pressable:not(:disabled):not([aria-disabled="true"]), .tab-chip {
+:where(button, .pressable):where(:not(:disabled):not([aria-disabled="true"])) {
   transition: transform var(--d-micro) var(--e-out), background-color var(--d-micro) var(--e-out), border-color var(--d-micro) var(--e-out);
 }
-button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disabled="true"]), .tab-chip:active {
-  transform: scale(0.96) !important;
+:where(button, .pressable):where(:not(:disabled):not([aria-disabled="true"])):active {
+  transform: scale(0.96);
 }
 @keyframes naturalEnter {
   from { opacity: 0; transform: scale(0.95) translateY(4px); }
@@ -2504,8 +2500,8 @@ button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disable
 .ai-task-footer .resume-action { transition: transform var(--d-micro) var(--e-out), background-color var(--d-micro) var(--e-out); }
 @media (prefers-reduced-motion: reduce) {
   .ai-task-card, #ask-cite { animation-name: fadeOnlyIn; }
-  button:not(:disabled), .pressable, .tab-chip, .ai-task-footer .resume-action { transition: none; }
-  button:active:not(:disabled), .pressable:active:not(:disabled):not([aria-disabled="true"]), .tab-chip:active { transform: none !important; }
+  button:not(:disabled), .pressable, .ai-task-footer .resume-action { transition: none; }
+  :where(button, .pressable):active { transform: none !important; }
 }
 
 .citation-btn { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border:1px solid var(--content-border); border-radius:var(--r-tail); background:var(--content-subtle); color:var(--accent); font:inherit; font-size:var(--fs-micro); cursor:pointer; }
@@ -2941,7 +2937,7 @@ details.thinking pre strong { font-weight: 500; color: var(--text-secondary); }
 #composer .voice-start:hover, #composer .voice-start[aria-expanded="true"] { background: var(--content-subtle); color: var(--text-primary); }
 #composer .voice-start svg { width: 18px; height: 18px; stroke-width: 1.8; }
 #takeover-btn { flex: none; height: 32px; padding: 0 12px; background: transparent;  box-shadow: inset 0 0 0 1px var(--content-border); font-weight: 400; font-size: var(--fs-ui); }
-#takeover-btn:hover { opacity: 1; transform: none; background: var(--content-subtle); color: var(--text-primary); }
+#takeover-btn:hover { opacity: 1; background: var(--content-subtle); color: var(--text-primary); }
 #steer-send-btn { display: inline-grid; place-items: center; padding: 0; border: 0; background: var(--text-primary); color: var(--content-bg); cursor: pointer; }
 #steer-send-btn svg { width: 16px; height: 16px; stroke-width: 2.2; }
 #send-btn.kinetic-morph-button { width: 32px; height: 32px; }
@@ -3657,7 +3653,7 @@ details.run-steps.run-quieting .run-time { animation: none; }
 
 #takeover-btn { box-shadow: none; color: var(--text-secondary); padding: 0 10px; }
 
-#memory-open { width: 28px; padding: 0; font-size: 0; color: var(--text-secondary); }
+#memory-open { position: relative; padding: 0; font-size: 0; color: var(--text-secondary); }
 #memory-open::before { content: ""; width: 15px; height: 15px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.5.86l-5-2.86a1 1 0 0 0-1 0l-5 2.86A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.5.86l-5-2.86a1 1 0 0 0-1 0l-5 2.86A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z'/%3E%3C/svg%3E") center / contain no-repeat; }
 
 .msg.assistant .memory-used-line .memory-used-text { flex: 1 1 calc(100% - 24px); overflow: visible; white-space: normal; text-overflow: clip; }
