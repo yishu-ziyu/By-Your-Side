@@ -109,3 +109,31 @@ test("两个窗口同时确认删除只停一次，同一个创建请求重放�
     manager.dispose();
   }
 });
+
+test("删除占用执行名额的会话后，等候的任务立即获得名额", async () => {
+  const { manager, idOf } = await setup();
+  const drop = idOf("要删的");
+  const busy = idOf("留下的");
+  const { pendingStarts, taskQueue } = manager as unknown as {
+    pendingStarts: Set<string>;
+    taskQueue: import("./task-queue.js").TaskQueue;
+  };
+  const started: string[] = [];
+  manager.dispatchTaskAction = async request => {
+    started.push(request.conversationId);
+    return { ...taskQueue.get(request.conversationId)!.receipt, status: "accepted", runId: "run-next" };
+  };
+  try {
+    pendingStarts.add(drop);
+    pendingStarts.add(busy);
+    taskQueue.add({ requestId: "req-next", conversationId: "next", expectedRunId: null, action: "start", source: "text", text: "下一个任务" }, "下一个任务");
+    await taskQueue.pump();
+    assert.equal(taskQueue.get("next")?.state, "queued");
+    await manager.deleteConversation(drop);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, ["next"]);
+    assert.ok(pendingStarts.has(busy));
+  } finally {
+    manager.dispose();
+  }
+});
