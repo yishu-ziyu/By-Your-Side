@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { collectParallelAnswers, gradedTurn, hasOtherRunningConversations } from "../eval/harness/job.mjs";
+import { collectParallelAnswers, gradedTurn, hasOtherRunningConversations, panelActivitySignature } from "../eval/harness/job.mjs";
 import { loadTraceEvents, runDeterministicChecks } from "../eval/harness/verifiers.mjs";
 
 test("多轮评测不借用上一轮答案，空响应和收到提示分开记", () => {
@@ -48,7 +48,7 @@ test("并行任务评测在会话菜单默认收起且点选后自动关闭时�
     title: string;
     status: "" | "running" | "waiting" | "error";
     stateLabel: string;
-    messages: Array<{ text: string; deliveryKind?: string; streaming?: boolean }>;
+    messages: Array<{ text: string; deliveryKind?: string; streaming?: boolean; cls?: string }>;
   };
   const convs: SimConv[] = [
     { id: "conv-2", title: "比价页", status: "", stateLabel: "刚才", messages: [{ text: "收到", deliveryKind: "ack" }, { text: "比价结果：B 更便宜" }] },
@@ -128,7 +128,8 @@ test("并行任务评测在会话菜单默认收起且点选后自动关闭时�
     },
   };
 
-  const assistantNodes = () => renderedAssistants.map((m) => ({
+  const messageNodes = () => renderedAssistants.map((m) => ({
+    className: m.cls ?? "msg assistant",
     innerText: m.text,
     textContent: m.text,
     dataset: { deliveryKind: m.deliveryKind ?? "" },
@@ -142,9 +143,10 @@ test("并行任务评测在会话菜单默认收起且点选后自动关闭时�
     if (sel === "#conversation-menu:not([hidden]) [data-conversation-id]") return menu.hidden ? [] : renderedRows;
     const byId = /^#conversation-menu \[data-conversation-id="([^"]+)"\]$/.exec(sel);
     if (byId) return renderedRows.filter((r) => r.dataset.conversationId === byId[1]);
-    if (sel === "#messages .msg.assistant") return assistantNodes();
+    if (sel === "#messages .msg") return [{className: "msg user", textContent: "本轮提问", dataset: {}}, ...messageNodes()];
+    if (sel === "#messages .msg.assistant") return messageNodes().filter(n => n.className.includes("assistant"));
     if (sel === "#messages .msg.assistant.streaming, #messages .msg.assistant[data-revealing]") {
-      return assistantNodes().filter((n) => n.classList.contains("streaming"));
+      return messageNodes().filter((n) => n.classList.contains("streaming"));
     }
     return [];
   };
@@ -178,4 +180,38 @@ test("并行任务评测在会话菜单默认收起且点选后自动关闭时�
     "【比价页】（刚才）\n比价结果：B 更便宜",
     "【订票页】（刚才）\n订票结果：直飞 09:30",
   ]);
+
+  const onlyThis = new Map([["conv-1", "本轮提问"]]);
+  convs.splice(0, 1);
+  const previous = [{ text: "旧答案" }, { text: "本轮提问", cls: "msg user" }];
+  const noAnswer = [...previous, { text: "收到", deliveryKind: "ack" }, { text: "准备中", cls: "msg assistant opening-line" }];
+  renderedAssistants = noAnswer;
+  let polls = 0;
+  const delayed = async (sid: string, expr: string) => {
+    if (expr.includes("#messages") && ++polls === 3) renderedAssistants = [...noAnswer, { text: "本轮结果" }];
+    return evalIn(sid, expr);
+  };
+  const delayedAnswers = await collectParallelAnswers(delayed, "panel", { turns: onlyThis, waitMs: 200, pollMs: 1 });
+  assert.deepEqual(delayedAnswers, ["【订票页】（刚才）\n本轮结果"]);
+  assert.equal(polls, 3);
+
+  for (const incomplete of [
+    [], noAnswer, [{ text: "收到", deliveryKind: "ack" }],
+    [...previous, { text: "部分结果", streaming: true }],
+    [...previous, { text: "服务中断", cls: "msg assistant error" }],
+    [{ text: "旧提问", cls: "msg user" }, { text: "旧答案" }],
+  ]) {
+    renderedAssistants = incomplete;
+    assert.deepEqual(await collectParallelAnswers(evalIn, "panel", { turns: onlyThis, waitMs: 0 }), []);
+  }
+});
+
+test("并行评测把后台完成视为状态变化，不把判稳等待计入总耗时", () => {
+  const panel = { msgs: [{ text: "前台回答" }], runs: [], abortVisible: false, running: false, streaming: false };
+  let previous = "", finish = 0;
+  for (const [now, running] of [[5, true], [10, true], [20, false], [25, false]] as const) {
+    const signature = panelActivitySignature(panel, running);
+    if (signature !== previous) { previous = signature; finish = now; }
+  }
+  assert.equal(finish, 20);
 });
