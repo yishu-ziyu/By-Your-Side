@@ -267,8 +267,15 @@ export function createTutorGuide<Inst>(host: TutorGuideHost<Inst>): TutorGuideCo
   function followGuideNode(g: GuideSession<Inst>): void {
     const before = g.node;
 
-    if (before.isConnected || liveGuideNode(g) === before) return;
-    drawGuideMark(g, g.label, g.warn);
+    const current = liveGuideNode(g);
+    const r = nodeRect(current);
+    if (current === before && (!r || g.rect && r.x === g.rect.x && r.y === g.rect.y && r.width === g.rect.width && r.height === g.rect.height)) return;
+    if (current !== before && g.resizeObserver) {
+      g.resizeObserver.disconnect();
+      const el = guideElement(current);
+      if (el) g.resizeObserver.observe(el);
+    }
+    drawGuideMark(g, g.label, g.warn, false);
 
     if (host.isHoldingCorner(g.inst)) holdAtGuide(g);
   }
