@@ -16,6 +16,7 @@ const uncertain=():VoiceRouteResult=>({kind:'action',ok:false,status:'unknown',m
 
 export class VoicePlanStore {
  private memory=new Map<string,Record>();
+ private generation = 0;
  get busy(): boolean { return this.active.size > 0; }
  private active=new Map<string,{fingerprint:string;promise:Promise<VoiceRouteResult>}>();
  private key(source:string,id:string){return hash(`${source}:${id}`);}
@@ -37,6 +38,7 @@ return record?this.result(record):undefined;}
   return [...this.memory.values()].filter(r=>r.source===source&&r.steps.length>1).map(r=>this.result(r));
  }
  clear():void{
+  this.generation++;
   this.memory.clear();
   this.active.clear();
  }
@@ -47,7 +49,9 @@ return record?this.result(record):undefined;}
 
 if(active)return active.fingerprint===fingerprint?active.promise:Promise.resolve(conflict());
 
+  const generation = this.generation;
   const promise=Promise.resolve().then(async()=>{
+   if (generation !== this.generation) return uncertain();
    let record=this.read(key);
 
    if(record)return record.fingerprint===fingerprint?this.result(record):conflict();
@@ -55,12 +59,15 @@ if(active)return active.fingerprint===fingerprint?active.promise:Promise.resolve
    this.write(key,{id,source,fingerprint,steps:[]});
 
    try{
-    const result=await execute();record=this.read(key)!;
+    const result=await execute();
+    if (generation !== this.generation) return uncertain();
+    record=this.read(key)!;
     const plan={id,conversationId:source,updatedAt:Date.now(),steps:record.steps};const final={...result,plan};
     this.write(key,{...record,result:final});
 
 return final;
    }catch(error){
+    if (generation !== this.generation) return uncertain();
     try{record=this.read(key)!;this.write(key,{...record,result:uncertain()});}catch{}
 
     if(error instanceof VoiceIntentError||error instanceof TaskActionRejected)throw error;
@@ -69,7 +76,7 @@ return final;
    }
   });
 
-  this.active.set(key,{fingerprint,promise});void promise.finally(()=>this.active.delete(key)).catch(()=>{});
+  this.active.set(key,{fingerprint,promise});void promise.finally(()=>{ if (this.active.get(key)?.promise === promise) this.active.delete(key); }).catch(()=>{});
 
 return promise;
  }

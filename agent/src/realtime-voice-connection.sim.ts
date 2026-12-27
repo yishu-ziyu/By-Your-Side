@@ -121,3 +121,18 @@ test('已请求回答、还没开始时停声：迟到的那次被取消且不�
   notifyAndAccept(sim, '机票已经订好');
   assert.deepEqual(sim.sentSince(before), ['item:message', 'response.create']);
 });
+
+test("新一轮开口后，上一轮等转写的回答不能在超时后播出", t => {
+  const sim = setup(t);
+  const conn = sim.connection as unknown as { options: { holdForTranscript: () => boolean }; held: {id:string} | null };
+  conn.options.holdForTranscript = () => true;
+  sim.server({ type: 'input_audio_buffer.speech_started', item_id: 'u1' });
+  sim.server({ type: 'input_audio_buffer.speech_stopped', item_id: 'u1' });
+  sim.server({ type: 'response.created', response: { id: 'r1' } });
+  assert.equal(conn.held?.id, 'r1');
+  sim.server({ type: 'response.audio.delta', response_id: 'r1', delta: AUDIO });
+  sim.server({ type: 'input_audio_buffer.speech_started', item_id: 'u2' });
+  assert.equal(conn.held, null);
+  t.mock.timers.tick(5000);
+  assert.equal(sim.clientAudio('r1'), 0);
+});

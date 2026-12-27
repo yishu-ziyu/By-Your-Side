@@ -306,3 +306,48 @@ test("renderFactCheck 携带 answerId 时精准更新目标气泡而不误改同
   assert.equal(hit, oldBubble as unknown as HTMLElement);
   assert.equal(replacedId, "d-old");
 });
+
+test("同步启动失败时列表、当前运行和持久化快照都不能留下运行中的任务", async () => {
+  const storage = createHarnessStorage();
+  const { manager } = storage.makeManager([]);
+  const entry = await manager.ensureDefault();
+  const before = manager.getTaskProgress("default")!;
+  entry.runtime.session.startTask = () => { throw new Error("start refused"); };
+  const receipt = await manager.dispatchTaskAction({ conversationId: "default", action: "start", requestId: "refused", expectedRunId: null, source: "voice", text: "整理资料" });
+  assert.notEqual(receipt.status, "accepted");
+  assert.equal(manager.getTaskProgress("default")?.state, before.state);
+  assert.equal(storage.getSnapshot()?.runId ?? null, before.runId ?? null);
+  assert.ok((await storage.taskRecords.list()).every(t => t.state !== "running"));
+  manager.dispose();
+});
+
+test("用户接管中发来的原始消息不建立幽灵任务", async () => {
+  const storage = createHarnessStorage();
+  const { manager } = storage.makeManager([], { paused: true });
+  await manager.ensureDefault();
+  await manager.handleMessage({ type: "user_message", conversationId: "default", text: "接管中" });
+  assert.equal(manager.getTaskProgress("default")?.state, "none");
+  assert.equal(storage.getSnapshot(), null);
+  assert.equal((await storage.taskRecords.list()).length, 0);
+  manager.dispose();
+});
+
+test("按请求取消时清掉尚未启动和等待恢复的标记", async () => {
+  const storage = createHarnessStorage();
+  const { manager } = storage.makeManager([]);
+  await manager.ensureDefault();
+  await manager.dispatchTaskAction({ conversationId: "default", action: "start", requestId: "start-1", expectedRunId: null, source: "voice", text: "开始整理资料" });
+  const runId = manager.getTaskProgress("default")!.runId!;
+  assert.ok(runId);
+  const state = manager as unknown as { pendingStarts: Set<string>; checkpointResumes: Set<string> };
+  state.pendingStarts.add("default");
+  state.checkpointResumes.add("default");
+  const pending = manager.controls.request("default", "abort-1", "abort", runId);
+  await Promise.resolve();
+  await manager.handleMessage({ type: "abort", conversationId: "default", taskRequestId: "abort-1" });
+  assert.equal(state.pendingStarts.has("default"),false);
+  assert.equal(state.checkpointResumes.has("default"),false);
+  manager.controls.receive({ type: "task_control_result", conversationId: "default", requestId: "abort-1", action: "abort", runId, ok: true });
+  await pending;
+  manager.dispose();
+});

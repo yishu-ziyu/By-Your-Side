@@ -302,7 +302,7 @@ export class GptLiveSession {
     const receipt = result.kind === 'action' || result.kind === 'steer' ? result.receipts?.[0] : undefined;
 
     if ((result.kind === 'action' || result.kind === 'steer') && result.ok && result.status === 'accepted' && receipt?.runId) {
-      record.state = { phase: 'bound', runId: receipt.runId };
+      record.state = { phase: 'bound', owner: receipt.conversationId, runId: receipt.runId };
       this.delivery.handle({ type: 'bound', delegationId: id, runId: receipt.runId });
       this.watchProgress();
       group.runId = receipt.runId;
@@ -489,7 +489,7 @@ export class GptLiveSession {
 
     if (!waiting.length || this.closed) { if (this.progressTimer) clearInterval(this.progressTimer); this.progressTimer = null; return; }
     const tick = waiting.map(record => {
-      const snapshot = record.state.owner ? this.deps.snapshotOf?.(record.state.owner) : this.deps.getSnapshot();
+      const snapshot = record.state.owner && this.deps.snapshotOf ? this.deps.snapshotOf(record.state.owner) : this.deps.getSnapshot();
       const running = snapshot?.state === 'running' && record.state.runId === snapshot.runId;
 
       return { delegationId: record.id, runId: record.state.runId, running, step: running ? snapshot.active.at(-1)?.action ?? null : null };

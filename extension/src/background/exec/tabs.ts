@@ -127,7 +127,7 @@ export async function closeTab(
   params: { tabId?: number },
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: (() => Promise<void>) & {checkNow?: () => void},
-): Promise<{ closed: true }> {
+): Promise<{ closed: true; tabId: number }> {
   let id = params.tabId;
 
   if (id == null) {
@@ -143,5 +143,5 @@ export async function closeTab(
 
   if ((await getWorkingTabId(sessionId)) === id) await setWorkingTab(null, sessionId);
 
-  return { closed: true };
+  return { closed: true, tabId: id };
 }

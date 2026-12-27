@@ -449,12 +449,7 @@ export class RealtimeVoiceConnection {
       case 'conversation.item.created': return this.acceptNoticeItem(event);
 
       case 'input_audio_buffer.speech_started':
-        if (this.planMode) {
-          this.planRoutingAbort.abort(); this.planRoutingAbort = new AbortController();
-          this.clearTimer('plan-routing'); this.planDecision = null;
-          if (this.held) this.dropResponse(this.held.id);
-          else if (this.activeResponseId) this.dropResponse(this.activeResponseId);
-        }
+        this.interruptPreviousResponse();
         this.browserAbort.abort(); this.browserAbort = new AbortController();
         this.speech = { phase: 'speaking' };
         this.silenceOutput();
@@ -745,6 +740,15 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     this.held = {id, seq: this.speechSeq, events: []};
     this.log({type: 'transcript_gate_hold', responseId: id});
     this.armTimer('transcript-gate', TRANSCRIPT_GATE_MS, () => this.releaseHeld('timeout'));
+  }
+
+  private interruptPreviousResponse(): void {
+    if (this.planMode) {
+      this.planRoutingAbort.abort(); this.planRoutingAbort = new AbortController();
+      this.clearTimer('plan-routing'); this.planDecision = null;
+    }
+    if (this.held) this.dropResponse(this.held.id);
+    else if (this.planMode && this.activeResponseId) this.dropResponse(this.activeResponseId);
   }
 
   private releaseHeld(reason: string): void {

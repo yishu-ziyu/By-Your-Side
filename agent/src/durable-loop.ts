@@ -227,6 +227,7 @@ export class DurableAgentLoop implements AgentLoop {
   async abort(): Promise<void> {
     this.abortVersion += 1;
     this.runAborted = true;
+    this.clearQueue();
     this.warming?.abort();
     for (const running of this.runningTools) running.abort();
     const skipped = this.steerPhase === "end_deferred";
@@ -585,12 +586,23 @@ export class DurableAgentLoop implements AgentLoop {
   }
 
   private async queue(kind: "steer" | "followUp", text: string, images?: ImageContent[]): Promise<void> {
+    const version = this.abortVersion;
     await this.ready;
     const conversation = this.conversation;
-    if (!conversation) return;
+    if (!conversation || version !== this.abortVersion) return;
     const content = images?.length ? [{ type: "text" as const, text }, ...images] : text;
     const submission = await conversation.submit({ type: "input", content, requestId: crypto.randomUUID(), whenBusy: kind === "steer" ? "steer" : "followUp" }, ctx);
-    this.queued.push({ id: submission.id, kind, text });
+    if (version !== this.abortVersion) {
+      await this.harness?.abortSubmission(submission.id, ctx);
+      return;
+    }
+    const item = { id: submission.id, kind, text };
+    this.queued.push(item);
+    const remove = () => {
+      const index = this.queued.indexOf(item);
+      if (index !== -1) this.queued.splice(index, 1);
+    };
+    void submission.wait(ctx).then(remove, remove);
   }
 
   private async writeUser(text: string): Promise<void> {
