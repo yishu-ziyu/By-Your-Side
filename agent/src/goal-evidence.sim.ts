@@ -1,3 +1,4 @@
+import { openTabsAtStart } from "./tab-context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { allowsGoalRepairTool } from "./continue-policy.js";
@@ -83,4 +84,21 @@ test("lazy ReadIndex matches eager namesNotRead across middle initials, accents,
   readWords("Alice Johnson", incomplete);
   incomplete.complete = false;
   assert.deepEqual(goalCheckRecord({ ...mostlyMissing, readWords: incomplete }).notInReads, []);
+});
+
+test("核对看到提问当时的上一页和此前讨论的页面，不能用上次读过的正文猜上一页", () => {
+  const ledger = new GoalLedger();
+  ledger.beginRequest({tabId: 1, url: "https://example.com/first"});
+  ledger.beginRequest({tabId: 3, url: "https://example.com/current"});
+  const tabs = ["first", "just-viewed", "current"].map((name,i) => ({
+    id:i+1, title:name, url:"https://example.com/" + name, windowId:1, active:i===2, working:false,
+  }));
+  const { references } = openTabsAtStart(tabs,3,2,ledger.earlierPages());
+  ledger.setPageReferences(references);
+  const input = () => ledger.input({snapshot:null,goal:"比较上一页", requestStartedAt:0,copies:[],files:[],lastReply:"",tabId:3,page:null,userTookOver:false});
+  assert.deepEqual(input().pageReferences?.earlierQuestions, [1]);
+  assert.equal(input().pageReferences?.previous, 2);
+  assert.equal(input().pageReferences?.pages.find(p => p.id === 2)?.address, tabs[1]!.url);
+  ledger.beginRequest(null);
+  assert.equal(input().pageReferences, undefined);
 });

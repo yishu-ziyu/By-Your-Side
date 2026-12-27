@@ -1,3 +1,4 @@
+import type { QuestionPage, PageReferences } from "./tab-context.js";
 import type { AnswerSourceMap } from "../../shared/answer-source.js";
 import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js";
 import { answerMarkdown, splitAnswer } from "../../shared/answer-cards.js";
@@ -68,7 +69,17 @@ export class GoalLedger {
   private confirmed: readonly string[] = [];
   private refused: string[] = [];
 
+  private questions: QuestionPage[] = [];
+  private askedOn?: QuestionPage;
+  private pageReferences?: PageReferences;
+
+  earlierPages(): readonly QuestionPage[] { return this.questions; }
+  setPageReferences(references?: PageReferences): void { this.pageReferences = references; }
+
   beginRequest(page: { tabId?: number; url?: string } | null): void {
+    this.pageReferences = undefined;
+    if (this.askedOn) this.questions = [...this.questions, this.askedOn].slice(-6);
+    this.askedOn = page?.tabId && page.url ? { tabId: page.tabId, url: page.url } : undefined;
     this.trail.begin(page);
     this.wholeSource = null;
     this.refused = [];
@@ -195,6 +206,7 @@ export class GoalLedger {
     const reads = readsBehind(this.observations.filter(item => !isPageReading(item.tool)), run.lastReply, READS_CHECKED);
     return {
       copies: run.copies,
+      pageReferences: this.pageReferences,
       goal,
       ...(earlier ? { earlierDone: asked.slice(0, earlier) } : {}),
       today: localDateOf(Date.now()),

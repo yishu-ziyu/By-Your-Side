@@ -72,6 +72,7 @@ export type AgentMode = "act";
 
 export interface PageContext {
   tabId: number;
+  previousTabId?: number;
   title: string;
   url: string;
   selection?: { text: string };
@@ -1035,6 +1036,7 @@ function isPageContext(v: unknown): v is PageContext {
 
   if (typeof c.tabId !== "number" || typeof c.title !== "string" || typeof c.url !== "string") return false;
 
+  if (c.previousTabId !== undefined && (!Number.isSafeInteger(c.previousTabId) || c.previousTabId < 1 || c.previousTabId === c.tabId)) return false;
   if (c.selection === undefined) return true;
 
   if (typeof c.selection !== "object" || c.selection === null) return false;
