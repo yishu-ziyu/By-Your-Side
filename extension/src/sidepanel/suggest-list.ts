@@ -1,6 +1,7 @@
 interface SuggestList {
   show: (rows: HTMLElement[], empty?: HTMLElement) => void;
   hide: () => void;
+  fadeOut: (className: string, ms: number) => void;
   isOpen: () => boolean;
   active: () => number;
   first: () => void;
@@ -13,6 +14,13 @@ export function suggestList({ menu, list = menu, field, id, pick, leave, tabPick
 }): SuggestList {
   let rows: HTMLElement[] = [];
   let active = 0;
+  let exit: { timer: number; className: string } | null = null;
+  const cancelExit = () => {
+    if (!exit) return;
+    clearTimeout(exit.timer);
+    menu.classList.remove(exit.className);
+    exit = null;
+  };
   menu.setAttribute("role", "listbox");
   menu.hidden = true;
 
@@ -28,6 +36,7 @@ export function suggestList({ menu, list = menu, field, id, pick, leave, tabPick
 
   return {
     show(next, empty) {
+      cancelExit();
       rows = next;
       rows.forEach((row, i) => {
         row.id = `${id}-${i}`;
@@ -41,18 +50,24 @@ export function suggestList({ menu, list = menu, field, id, pick, leave, tabPick
       field.setAttribute("aria-expanded", "true");
       highlight(active);
     },
+    fadeOut(className, ms) {
+      if (exit || menu.hidden) return;
+      menu.classList.add(className);
+      exit = { className, timer: window.setTimeout(() => this.hide(), ms) };
+    },
     hide() {
+      cancelExit();
       // WHY: two of these lists share one text box; closing the one that is not open must not report the other as closed.
       if (menu.hidden) return;
       menu.hidden = true;
       field.removeAttribute("aria-activedescendant");
       field.setAttribute("aria-expanded", "false");
     },
-    isOpen: () => !menu.hidden,
+    isOpen: () => !menu.hidden && !exit,
     active: () => active,
     first: () => { active = 0; },
     handleKeydown(event) {
-      if (menu.hidden || event.isComposing) return false;
+      if (exit || menu.hidden || event.isComposing) return false;
       const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
 
       if (step) { if (rows.length) highlight((active + step + rows.length) % rows.length); }

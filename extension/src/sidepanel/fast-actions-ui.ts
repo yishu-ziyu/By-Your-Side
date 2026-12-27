@@ -86,6 +86,7 @@ export async function runFastActionNow(action: LocalFastAction, preferredUrl?: s
     return {
       tabId,
       ok: affected > 0,
+      restorable: affected > 0,
       summary: affected > 0 ? `已秒跑「${action.name}」（${Math.round(performance.now() - started)}ms）` : "当前页面未匹配到目标区域",
     };
   }
@@ -176,7 +177,7 @@ export function mountFastActionBanner(opts: {
     dismissBtn.textContent = "关闭";
     dismissBtn.addEventListener("click", clear);
 
-    bar.replaceChildren(text, ...(result.ok ? [restoreButton(text, result.tabId ?? preferredUrl, false)] : []), dismissBtn);
+    bar.replaceChildren(text, ...(result.ok && result.restorable ? [restoreButton(text, result.tabId ?? preferredUrl, false)] : []), dismissBtn);
     bar.hidden = false;
   };
 

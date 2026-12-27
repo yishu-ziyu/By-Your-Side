@@ -253,7 +253,7 @@ export class TaskBar {
     if (current !== undefined && view.conversationId !== current) return;
     this.view = view;
 
-    if (view.state === "paused") this.control.takeover.pending = false;
+    if (view.state !== "running") this.control.takeover = { pending: false, since: null };
 
     if (view.state !== "running") this.control.stop.pending = false;
 

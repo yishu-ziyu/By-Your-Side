@@ -800,8 +800,16 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     return matched;
   }
 
-  function processMemoryOutcome(outcome: MemoryApplyResult): void {
-    if (outcome.kind === "ignored") return;
+  function processMemoryOutcome(outcome: MemoryApplyResult, requestId?: string): void {
+    if (outcome.kind === "ignored") {
+      if (outcome.reason !== "superseded" || !requestId) return;
+      memoryUiRequests.delete(requestId);
+      if (memoryEdit?.pendingRequestId === requestId) memoryEdit.pendingRequestId = null;
+      if (memoryRestore?.pendingRequestId === requestId) memoryRestore = null;
+      if (memoryForget?.pendingRequestId === requestId) memoryForget.pendingRequestId = null;
+      if (!memoryDrawer.hidden) renderMemoryDrawer();
+      return;
+    }
 
     onOutcome(outcome);
 
@@ -870,6 +878,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     memoryInspection = inspection;
     memoryEdit = null;
     memoryForget = null;
+    memoryRestore = null;
     memoryHistoryOpen.reset();
     if (memoryDrawer.hidden) uiEvent("ui_memory_drawer_open", { fromInspection: inspection !== null });
     memoryDrawer.hidden = false;
@@ -890,6 +899,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     memoryOpen.setAttribute("aria-expanded", "false");
     memoryEdit = null;
     memoryForget = null;
+    memoryRestore = null;
     memoryInspection = null;
     memoryOpen.focus();
   }

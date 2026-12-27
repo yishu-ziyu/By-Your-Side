@@ -107,4 +107,5 @@ document.addEventListener("click", (event) => {
   post("open", { url: link.href });
 }, true);
 
-post("ready");
+// WHY: the parent treats later loads as navigation. Announce readiness only once the initial document has loaded.
+window.addEventListener("load", () => post("ready"), { once: true });

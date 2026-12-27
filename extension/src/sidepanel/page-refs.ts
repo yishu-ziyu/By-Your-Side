@@ -106,6 +106,8 @@ function linkFirstPlain(answer: HTMLElement, name: string, deps: PageRefDeps): v
   }
 }
 
+const pointing = new WeakMap<HTMLElement, object>();
+
 function refButton(answer: HTMLElement, name: string, deps: PageRefDeps): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
@@ -114,6 +116,8 @@ function refButton(answer: HTMLElement, name: string, deps: PageRefDeps): HTMLBu
   button.textContent = name;
   button.title = "在页面上圈出";
   button.onclick = async () => {
+    const attempt = {};
+    pointing.set(answer, attempt);
     if (button.classList.contains("pointed")) {
       clearPointed(answer);
       deps.say(`点「${name}」`);
@@ -123,7 +127,8 @@ function refButton(answer: HTMLElement, name: string, deps: PageRefDeps): HTMLBu
 
     clearPointed(answer);
     button.classList.add("pointing");
-    const ok = await deps.point(name);
+    const ok = await deps.point(name).catch(() => false);
+    if (pointing.get(answer) !== attempt) return;
     button.classList.remove("pointing");
 
     if (!ok) {
@@ -140,6 +145,7 @@ function refButton(answer: HTMLElement, name: string, deps: PageRefDeps): HTMLBu
 }
 
 function clearPointed(answer: HTMLElement): void {
+  for (const el of answer.querySelectorAll(".page-ref.pointing")) el.classList.remove("pointing");
   for (const el of answer.querySelectorAll(".page-ref.pointed")) el.classList.remove("pointed");
   answer.querySelector(".page-ref-hint")?.remove();
 }

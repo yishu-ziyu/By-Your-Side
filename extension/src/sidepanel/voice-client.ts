@@ -335,6 +335,9 @@ this.setPhase('listening');}},this.analyser);
         return;
       }
 
+      this.stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
+      this.stream = null;
+      if (this.context && this.context.state !== 'closed') void this.context.close().catch(() => {});
       const context = new AudioContext(); this.context = context;
       await context.resume();
 

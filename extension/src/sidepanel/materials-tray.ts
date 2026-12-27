@@ -83,7 +83,7 @@ export class MaterialsTray {
   private previewKey: string | null = null;
   private shownKeys: Set<string> | null = null;
   private readonly deliveries = new Map<string, { request: TaskActionRequest; receipt: TaskReceipt | null }>();
-  private undo: { label: string; restore: () => void; timer: ReturnType<typeof setTimeout> } | null = null;
+  private undo: { conversationId: string; label: string; restore: () => void; timer: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(private readonly opts: MaterialsTrayOptions) {
     this.root = opts.root;
@@ -126,7 +126,11 @@ export class MaterialsTray {
   sync(): void {
     this.materials = this.collect();
     const draft = this.opts.inputHasText() || this.materials.some((item) => item.removable);
-    const show = draft || !!this.delivery();
+    if (this.undo && this.undo.conversationId !== this.opts.conversationId()) {
+      clearTimeout(this.undo.timer);
+      this.undo = null;
+    }
+    const show = draft || !!this.delivery() || !!this.undo;
     this.app.classList.toggle("materials-tray-active", draft);
     this.root.hidden = !show;
 
@@ -347,6 +351,7 @@ export class MaterialsTray {
       pop.append(actions);
     }
 
+    let standaloneUndo: HTMLElement | undefined;
     if (this.undo) {
       const undo = document.createElement("div");
       undo.className = "mt-undo";
@@ -365,10 +370,11 @@ export class MaterialsTray {
         this.sync();
       });
       undo.append(text, button);
-      pop.append(undo);
+      if (draft) pop.append(undo);
+      else standaloneUndo = undo;
     }
 
-    this.root.replaceChildren(...(draft ? [shell] : []));
+    this.root.replaceChildren(...(draft ? [shell] : standaloneUndo ? [standaloneUndo] : []));
     this.shownKeys = new Set(this.materials.map((item) => item.key));
     if (draft) this.fitChips(head, chips, toggle, countNumber);
     const delivery = this.delivery();
@@ -642,7 +648,7 @@ export class MaterialsTray {
         this.undo = null;
         this.sync();
       }, 5_200);
-      this.undo = { label: `已移出 ${removals.length} 项`, restore, timer };
+      this.undo = { conversationId: this.opts.conversationId(), label: `已移出 ${removals.length} 项`, restore, timer };
     }
     this.sync();
   }

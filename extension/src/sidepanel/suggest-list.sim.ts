@@ -35,3 +35,23 @@ test("closing a list that is not open leaves the text box describing the one tha
   slash!.hide();
   assert.deepEqual([field.attrs.get("aria-expanded"), field.attrs.get("aria-activedescendant")], ["false", undefined]);
 });
+
+test("正在淡出的菜单重新打开，旧计时器不得把新菜单隐藏", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { value: globalThis, configurable: true });
+  t.after(() => { if (prior) Object.defineProperty(globalThis, "window", prior); else Reflect.deleteProperty(globalThis, "window"); });
+  const names = new Set<string>();
+  const menu = Object.assign(box(), { classList: { add: (name: string) => names.add(name), remove: (name: string) => names.delete(name) } });
+  const list = suggestList({ menu: node(menu), field: node(box()), id: "choice", pick() {}, leave() {} });
+  list.show([node(box())]);
+  list.fadeOut("exit", 90);
+  assert.equal(list.isOpen(), false);
+  list.show([node(box())]);
+  t.mock.timers.tick(100);
+  assert.equal(menu.hidden, false);
+  assert.equal(names.size, 0);
+  list.fadeOut("exit", 90);
+  t.mock.timers.tick(100);
+  assert.equal(menu.hidden, true);
+});
