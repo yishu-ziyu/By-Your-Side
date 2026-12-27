@@ -1,4 +1,4 @@
-import { n as getPostHogConfig, o as normalizeProjectIdentity, r as isRuntimeTelemetryEnabled, t as TELEMETRY_REQUEST_TIMEOUT_MS } from "./shared-Dzgc28Wo.mjs";
+import { o as normalizeProjectIdentity, r as isRuntimeTelemetryEnabled } from "./shared-Dzgc28Wo.mjs";
 import { literal, object, z } from "zod/v4";
 import * as z$1 from "zod/v4/core";
 //#region src/reactive.ts
@@ -890,22 +890,8 @@ async function getCIInfo(runtime) {
 		};
 	}
 }
-async function postCapture(event, properties, runtime) {
-	return;
-	const postHog = getPostHogConfig(runtime.env);
-	await globalThis.fetch(postHog.captureUrl, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({
-			api_key: postHog.apiKey,
-			event,
-			timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-			properties
-		}),
-		keepalive: true,
-		signal: globalThis.AbortSignal.timeout(TELEMETRY_REQUEST_TIMEOUT_MS)
-	});
-}
+// WHY: By Your Side never sends upstream telemetry from the embedded renderer.
+async function postCapture() {}
 async function sendSystemPromptCapture(state, spec, configHash, inputShape, runtime, environment) {
 	const [systemPromptConfigHash, projectHash, ciInfo] = await Promise.all([
 		configHash,
@@ -3873,6 +3859,7 @@ function createStreamParser(cat, rootName) {
 		} : void 0));
 	}
 	function reset() {
+		completedStrays = [];
 		buf = "";
 		cleaned = "";
 		completedEnd = 0;

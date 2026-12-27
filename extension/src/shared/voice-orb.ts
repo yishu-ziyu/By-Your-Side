@@ -9,14 +9,6 @@ export type OrbState =
   | 'speaking'
   | 'error';
 
-const ORB_STATES = [
-  'idle',
-  'connecting',
-  'listening',
-  'thinking',
-  'speaking',
-] as const satisfies readonly OrbState[];
-
 const ERROR_COLOR_FROM = '#fb7185';
 
 const ERROR_COLOR_TO = '#f43f5e';
@@ -27,21 +19,6 @@ const hexToRgb = (hex: string): [number, number, number] => {
   const n = Number.parseInt(clean, 16);
 
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-};
-
-type OrbMotion = 'ripple' | 'pulse' | 'flow' | 'none';
-
-const stateMotion = (state: OrbState): OrbMotion => {
-  switch (state) {
-    case 'listening':
-      return 'ripple';
-    case 'thinking':
-      return 'pulse';
-    case 'speaking':
-      return 'flow';
-    default:
-      return 'none';
-  }
 };
 
 const stateEnergy = (state: OrbState, t: number): number => {
@@ -150,13 +127,14 @@ const buildSphere = (count: number): SpherePoint[] => {
 
 export function mountOrb(canvas: HTMLCanvasElement,size: number,getState: () => OrbState, getLevel: () => number = () => 0){
 const ctx=canvas.getContext('2d')!; const dpr=Math.min(devicePixelRatio||1,2);canvas.width=size*dpr;canvas.height=size*dpr;ctx.scale(dpr,dpr);
-const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from:'#f0abfc',to:'#818cf8'}};
+    const startColor = hexToRgb('#f0abfc');
+    const endColor = hexToRgb('#818cf8');
     const points = buildSphere(PARTICLE_COUNT);
     const center = size / 2;
     const baseRadius = center * 0.62;
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const stateMix = createStateMix(stateRef.current);
+    const stateMix = createStateMix(getState());
     let t = reduce ? STATIC_TIME : 0;
     let angleY = 0;
     let connectingPhase = 0;
@@ -164,23 +142,11 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
     let levelS = 0;
 
     const render = (dt: number, isStatic = false) => {
-      const st = stateRef.current;
-      const spd = speedRef.current;
+      const st = getState();
       const easeDt = isStatic ? 60 : dt;
       const w = stateMix.update(st, easeDt);
 
-      let ripple = 0;
-      let pulse = 0;
-      let flow = 0;
-
-      for (const s of ORB_STATES) {
-        const kind = stateMotion(s);
-
-        if (kind === 'ripple') ripple += w[s];
-        else if (kind === 'pulse') pulse += w[s];
-        else if (kind === 'flow') flow += w[s];
-      }
-
+      const { listening: ripple, thinking: pulse, speaking: flow } = w;
       const wIdle = w.idle;
       const wConn = w.connecting;
       const wError = w.error;
@@ -193,20 +159,20 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
       const level = levelS;
 
       const spin = (0.14 + ripple * (0.9 + level * 1.6) + flow * 0.4 + wConn * 0.3);
-      angleY += dt * spd * spin;
-      connectingPhase = (connectingPhase + dt * spd * 1.1) % TWO_PI;
+      angleY += dt * spin;
+      connectingPhase = (connectingPhase + dt * 1.1) % TWO_PI;
 
-      const breathe = 0.05 * (0.25 + wIdle * 0.75) * Math.sin(t * 1.1 * spd);
-      const conv = pulse * (0.22 + 0.12 * Math.sin(t * 2.6 * spd + 1));
+      const breathe = 0.05 * (0.25 + wIdle * 0.75) * Math.sin(t * 1.1);
+      const conv = pulse * (0.22 + 0.12 * Math.sin(t * 2.6 + 1));
       const expand = flow * (0.08 + level * 0.32);
       const radius = baseRadius * (1 + breathe + level * 0.16 + expand - conv);
 
-      const from = mixRgb(hexToRgb(colorRef.current.from), ERROR_FROM_RGB, wError);
-      const to = mixRgb(hexToRgb(colorRef.current.to), ERROR_TO_RGB, wError);
+      const from = mixRgb(startColor, ERROR_FROM_RGB, wError);
+      const to = mixRgb(endColor, ERROR_TO_RGB, wError);
 
       const shakeAmp = wError * radius * 0.05;
-      const shakeX = shakeAmp * (Math.sin(t * 26 * spd) + 0.5 * Math.sin(t * 15.7 * spd));
-      const shakeY = shakeAmp * (Math.cos(t * 22.5 * spd) + 0.5 * Math.sin(t * 13.1 * spd));
+      const shakeX = shakeAmp * (Math.sin(t * 26) + 0.5 * Math.sin(t * 15.7));
+      const shakeY = shakeAmp * (Math.cos(t * 22.5) + 0.5 * Math.sin(t * 13.1));
 
       const idleAmp = wIdle * radius * 0.055;
       const jitterAmp = (flow + wError * 0.7) * radius * (0.015 + level * 0.085);
@@ -236,11 +202,11 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
         let pointRadius = radius;
 
         if (rippleAmp > 0.002) {
-          pointRadius *= 1 + rippleAmp * Math.sin(p.y * 4.5 - t * 6.5 * spd);
+          pointRadius *= 1 + rippleAmp * Math.sin(p.y * 4.5 - t * 6.5);
         }
 
         if (pulseAmp > 0.002) {
-          pointRadius *= 1 - pulseAmp * (0.5 + 0.5 * Math.sin(p.ringFrac * TWO_PI + t * 3.1 * spd));
+          pointRadius *= 1 - pulseAmp * (0.5 + 0.5 * Math.sin(p.ringFrac * TWO_PI + t * 3.1));
         }
 
         let ox = shakeX;
@@ -249,16 +215,16 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
         if (idleAmp > 0.01) {
           ox +=
             idleAmp *
-            (Math.sin(t * 0.55 * spd + p.seed * 3.7) + 0.5 * Math.sin(t * 1.3 * spd + p.seed * 1.3));
+            (Math.sin(t * 0.55 + p.seed * 3.7) + 0.5 * Math.sin(t * 1.3 + p.seed * 1.3));
           oy +=
             idleAmp *
-            (Math.cos(t * 0.62 * spd + p.seed * 2.9) +
-              0.5 * Math.sin(t * 1.05 * spd + p.seed * 5.1));
+            (Math.cos(t * 0.62 + p.seed * 2.9) +
+              0.5 * Math.sin(t * 1.05 + p.seed * 5.1));
         }
 
         if (jitterAmp > 0.01) {
-          ox += jitterAmp * Math.sin(t * 14 * spd + p.seed * 9.3);
-          oy += jitterAmp * Math.cos(t * 17 * spd + p.seed * 6.1);
+          ox += jitterAmp * Math.sin(t * 14 + p.seed * 9.3);
+          oy += jitterAmp * Math.cos(t * 17 + p.seed * 6.1);
         }
 
         const sphereX = center + x1 * pointRadius * perspective + ox;
@@ -305,7 +271,7 @@ const stateRef={current:getState()},speedRef={current:1},colorRef={current:{from
 
 let last=0;let raf:number;
 
-function frame(now:number){stateRef.current=getState();let dt=last?Math.min((now-last)/1000,.05):0;last=now;
+function frame(now:number){let dt=last?Math.min((now-last)/1000,.05):0;last=now;
 
 if(!document.hidden && canvas.getClientRects().length){t+=reduce?0:dt;render(reduce?0:dt,reduce)}
 

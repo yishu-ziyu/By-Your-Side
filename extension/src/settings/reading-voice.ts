@@ -76,20 +76,28 @@ function mountPttKey(): void {
   const change = document.querySelector<HTMLButtonElement>('#ptt-key-change')!;
   let current = pttKeyOf(undefined);
   let waiting = false;
+  let saving = false;
+  let changed = false;
   const show = (note?: string) => {
     change.textContent = waiting ? '按下新键…' : `${pttKeyLabel(current)}　改…`;
     desc.textContent = note ?? (waiting ? '按 Esc 放弃。' : '单独按住它说话，松开发出去。');
   };
   const stop = (note?: string) => { waiting = false; show(note); };
-  void chrome.storage.local.get(PTT_KEY).then(got => { current = pttKeyOf(got[PTT_KEY]); show(); });
-  change.addEventListener('click', () => { waiting = true; show(); });
+  void chrome.storage.local.get(PTT_KEY).then(got => { if (!changed) current = pttKeyOf(got[PTT_KEY]); show(); });
+  change.addEventListener('click', () => { if (saving) return; waiting = true; show(); });
   change.addEventListener('blur', () => { if (waiting) stop(); });
   change.addEventListener('keydown', event => {
     if (!waiting) return;
     event.preventDefault();
     if (event.code === 'Escape') { stop(); return; }
     if (!PTT_KEY_CHOICES.includes(event.code)) { show(`这个键打字时常用，换一个：${['AltRight', 'ControlRight', 'MetaRight'].map(pttKeyLabel).join('、')}，或 F1–F19。`); return; }
-    current = event.code;
-    void chrome.storage.local.set({ [PTT_KEY]: current }).then(() => stop(`已改成 ${pttKeyLabel(current)}，打开着的网页马上生效。`), () => stop('没存上，请再试一次。'));
+    const next = event.code;
+    waiting = false;
+    saving = true;
+    void chrome.storage.local.set({ [PTT_KEY]: next }).then(() => {
+      changed = true;
+      current = next;
+      stop(`已改成 ${pttKeyLabel(current)}，打开着的网页马上生效。`);
+    }, () => stop('没存上，请再试一次。')).finally(() => { saving = false; });
   });
 }

@@ -77,9 +77,16 @@ export const Popover = defineComponent({
     const panel = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
       if (!open || !button.current) return;
-      const r = button.current.getBoundingClientRect();
-      const up = r.bottom + 220 > window.innerHeight && r.top > 240;
-      setAt({ left: Math.min(Math.max(12, r.left), window.innerWidth - 292), top: up ? r.top - 8 : r.bottom + 8, up });
+      const place = () => {
+        if (!button.current) return;
+        const r = button.current.getBoundingClientRect();
+        const up = r.bottom + 220 > window.innerHeight && r.top > 240;
+        const left = Math.max(12, Math.min(r.left, window.innerWidth - 292));
+        setAt({ left, top: up ? r.top - 8 : r.bottom + 8, up });
+      };
+      place();
+      window.addEventListener("resize", place);
+      return () => window.removeEventListener("resize", place);
     }, [open]);
     useEffect(() => {
       if (!open) return;
@@ -127,24 +134,40 @@ export const Code = defineComponent({
   props: z.object({ code: z.string(), language: z.string().optional() }),
   description: "Code block with a copy button.",
   component: function CodeView({ props }) {
-    const [copied, setCopied] = useState(false);
+    const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
     const code = str(props.code);
-    const copy = () =>
-      void navigator.clipboard?.writeText(code).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      });
+    const codeEl = useRef<HTMLElement>(null);
+    useEffect(() => {
+      if (copyState === "idle") return;
+      const timer = setTimeout(() => setCopyState("idle"), 2500);
+      return () => clearTimeout(timer);
+    }, [copyState, code]);
+    const copy = () => {
+      const manual = () => {
+        setCopyState("manual");
+        if (!codeEl.current) return;
+        const range = document.createRange();
+        range.selectNodeContents(codeEl.current);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      };
+      try {
+        if (!navigator.clipboard?.writeText) return manual();
+        void navigator.clipboard.writeText(code).then(() => setCopyState("copied"), manual);
+      } catch { manual(); }
+    };
     return (
       <div className="iui-codeblock">
         <div className="iui-codeblock-head">
           <span>{str(props.language) || "code"}</span>
-          <button type="button" onClick={copy} aria-label="Copy code">
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            {copied ? "Copied" : "Copy"}
+          <button type="button" onClick={copy} aria-label={copyState === "manual" ? "已选中，请手动复制" : "复制代码"}>
+            {copyState === "copied" ? <Check size={14} /> : <Copy size={14} />}
+            {copyState === "copied" ? "已复制" : copyState === "manual" ? "已选中，请手动复制" : "复制"}
           </button>
         </div>
         <pre>
-          <code>{code}</code>
+          <code ref={codeEl}>{code}</code>
         </pre>
       </div>
     );
