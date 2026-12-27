@@ -42,11 +42,15 @@ test("在网页上指着提问时助手断线：卡片马上说断线了，之�
   const onConnect = listener<[unknown]>(), onMessage = listener<[unknown]>();
   Object.assign(globalThis, { chrome: { runtime: { id: "ext", onConnect }, tabs: { onRemoved: listener(), onActivated: listener() } } });
   const posted: Array<{ type: string; state?: string; error?: string }> = [];
-  const point = installPagePoint({ send: () => true, conversationForWindow: () => "c1", heldByUser: async () => false, act: async () => true } as never);
+  const point = installPagePoint({ send: () => true, sessionForPoint: async () => ({ kind: "ready", id: "c1" }), heldByUser: async () => false, act: async () => true } as never);
   onConnect.fire({ name: PAGE_POINT_PORT, sender: { id: "ext", frameId: 0, tab: { id: 7, windowId: 1, title: "页", url: "https://a.example/" } }, onMessage, onDisconnect: listener(), postMessage: (message: never) => posted.push(message) });
   const ask = { question: "这是什么", title: "页", url: "https://a.example/", picks: [{ id: "p1", title: "标题", url: "https://a.example/", pageTitle: "页", tabId: 7, text: "正文" }], slots: [], images: [], history: [] };
+  onMessage.fire({ type: "ask", requestId: "q2", shown: "去做", ...ask });
+  await new Promise(resolve => setImmediate(resolve));
+  point.receive({ type: "page_point_event", requestId: "q2", state: "done", text: "@@agent" });
+  assert.equal(posted.pop()?.state, "done");
+  onMessage.fire({ type: "agent", requestId: "q2", shown: "去做", ask });
   onMessage.fire({ type: "ask", requestId: "q1", shown: "这是什么", ...ask });
-  onMessage.fire({ type: "act", requestId: "q2", shown: "去做", ask });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(posted.length, 0, JSON.stringify(posted));
   point.disconnected();
