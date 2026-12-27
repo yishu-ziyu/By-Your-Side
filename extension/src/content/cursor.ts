@@ -33,6 +33,7 @@ import {
 } from "../shared/overlay.js";
 import { GUIDE_ROUGHNESS, classifyViewportVisibility, placeGuideBubble, sketchFrame, sketchLabelPosition } from "../shared/rough/index.js";
 import { createGuideCanvas, GUIDE_CANVAS_STYLES, MARK_LAYER_ATTR, type GuideCanvas } from "./guide-canvas.js";
+import { createPageMarks } from "./page-marks.js";
 import { createTutorGuide } from "./tutor-guide.js";
 import { installUserActivity } from "./user-activity.js";
 import { feedbackLifetimeMs, type FeedbackPillView } from "../shared/feedback-pill.js";
@@ -152,7 +153,17 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   let idleCursorKnown = false;
   let tornDown = false;
   const instances = new Map<string, Instance>();
-  const liveMarks: LiveMark[] = [];
+  let liveMarks: LiveMark[] = [];
+  const pageMarks = createPageMarks((stale) => {
+    for (const inst of instances.values()) {
+      if (inst.hold?.mark && stale.has(inst.hold.mark)) {
+        releaseHoldInst(inst);
+        finishPark(inst);
+      }
+    }
+    for (const el of stale) el.remove();
+    liveMarks = liveMarks.filter(mark => !stale.has(mark.el));
+  }, scheduleViewportRelayout);
   let actionFrame: number | undefined;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -537,11 +548,16 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     const base = node instanceof Range ? node.startContainer : node;
     const start = base instanceof Element ? base : base.parentElement;
 
-    if (start && getComputedStyle(start).position === "fixed") return rect;
+    if (start) {
+      const style = getComputedStyle(start);
+      if (style.visibility !== "visible" || style.opacity === "0") return null;
+      if (style.position === "fixed") return rect;
+    }
     let cur = start ? parentAcrossShadow(start) : null;
 
     while (cur && cur !== document.body && cur !== document.documentElement) {
       const st = getComputedStyle(cur);
+      if (st.opacity === "0") return null;
       const clipX = /^(auto|scroll|hidden|clip)$/.test(st.overflowX);
       const clipY = /^(auto|scroll|hidden|clip)$/.test(st.overflowY);
 
@@ -1346,10 +1362,11 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     target?: string,
     options?: MarkOptions,
     observedNode?: Node | Range,
-    explainText = false,
+    annotation?: "explain" | "confirm",
   ): HTMLDivElement | null {
     const opts: MarkOptions = { style: "rect", motion: "grow", ...options };
     const anchor = observedNode ?? resolveAnchor(rect, target);
+    const explainText = annotation === "explain";
     const textRange = explainText ? textMarkRange(anchor) : null;
     const isSketch = !textRange && opts.style === "sketch";
     const motion = opts.motion ?? "grow";
@@ -1403,9 +1420,10 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
     if (textRange) drawTextMark(el, textRange);
     if (labelEl && isSketch) placeSketchLabel(el, labelEl, frame);
+    if (annotation) pageMarks.add(el, textRange ?? anchor);
     liveMarks.push({
       el,
-      anchor: observedNode ? null : resolveAnchor(rect, target),
+      anchor: anchor instanceof Element ? anchor : null,
       observedNode,
       textRange: textRange ?? undefined,
       target,
@@ -1523,6 +1541,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   }
 
   function removeMark(el: HTMLDivElement): void {
+    pageMarks.remove(el);
     const at = liveMarks.findIndex((mark) => mark.el === el);
 
     if (at >= 0) liveMarks.splice(at, 1);
@@ -2332,6 +2351,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
     remoteMembers = [];
     instances.clear();
+    pageMarks.clear();
     liveMarks.length = 0;
 
     clearFeedback();
@@ -2689,7 +2709,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
       ): void {
         const inst = getInstance(id);
         const parsed = resolveImplicitMarkActions(label, actions);
-        const mark = spawnMark(inst, rect, label, target, options, observedNode, !parsed);
+        const mark = spawnMark(inst, rect, label, target, options, observedNode, parsed ? "confirm" : "explain");
 
         if (parsed) {
           holdInst(inst, Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2), parsed, target, mark);
@@ -2715,6 +2735,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
       clearMarks(): void {
         clearHandoff();
         guideCanvas?.clearSpotlight();
+        pageMarks.clear();
         liveMarks.length = 0;
         marksLayer?.replaceChildren();
       },
