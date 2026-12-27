@@ -198,3 +198,31 @@ test("旧目录已完成任务仍可能在监听，升级时恢复一次并记�
   assert.ok(!second.get("finished"));
   second.dispose();
 });
+
+test("未打开的历史任务向语音暴露已保存的控制版本，首次查状态不误判过期", async () => {
+  const now = Date.now();
+  const summary = { ...saved("past"), runId: "run-past", continuing: false };
+  const snapshot: TaskProgressSnapshot = {
+    conversationId: "past", observedAt: now, state: "idle", goal: "历史查询", startedAt: now - 5000,
+    runId: "run-past", active: [], lastAction: null, successVerified: false, results: [],
+  };
+  const manager = new ConversationManager(
+    async id => runtime({ persisted: id === "past" ? snapshot : null }) as never, () => {},
+    { load: () => [saved("default"), summary], save() {}, saveReading() {} },
+  );
+  manager.taskRecords = new TaskRecordStore();
+  for (const [runId, controlVersion] of [["run-past", 3], ["older", 6]] as const) {
+    await manager.taskRecords.put({ id: "t-" + runId, originConversationId: "past", executionConversationId: "past", runId, goal: "历史查询", revision: 0, controlVersion, state: "completed", updatedAt: now - controlVersion });
+  }
+  try {
+    await manager.ensureDefault();
+    assert.ok(!manager.get("past"));
+    const target = manager.voiceTargets().find(t => t.id === "past")!;
+    assert.equal(target.controlVersion, 3);
+    const receipt = await manager.dispatchTaskAction({
+      requestId: "check", conversationId: target.id, source: "voice", action: "status",
+      expectedRunId: target.runId, expectedControlVersion: target.controlVersion,
+    });
+    assert.equal(receipt.status, "applied");
+  } finally { manager.dispose(); }
+});

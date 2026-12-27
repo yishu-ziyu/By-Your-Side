@@ -463,7 +463,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
   private deferCatalogSave = 0;
   private catalogSavePending = false;
 
-  private async eagerRestoreIds(summaries: readonly ConversationSummary[]): Promise<Set<string>> {
+  private async eagerRestoreIds(summaries: readonly ConversationSummary[], generation: number): Promise<Set<string>> {
     const ids = new Set<string>();
     for (const summary of summaries) {
       if (summary.id === DEFAULT_CONVERSATION_ID
@@ -482,7 +482,13 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
       }
     }
     try {
-      for (const id of await this.taskRecords.activeExecutionConversationIds()) ids.add(id);
+      const runs = new Map(summaries.map(s => [s.id, s.runId ?? null]));
+      const { active, versions } = await this.taskRecords.restoreIndex(runs);
+      if (this.isInvalidCreation(generation)) return ids;
+      for (const id of active) ids.add(id);
+      for (const [id, version] of versions) {
+        if (this.unopened.has(id)) this.controlVersions.set(id, Math.max(this.controlVersions.get(id) ?? 0, version));
+      }
     } catch (error: unknown) {
       console.error("[conversation] could not scan task records for eager restore", error);
     }
@@ -500,7 +506,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
       if (!this.entries.has(summary.id) && !this.unopened.has(summary.id)) this.unopened.set(summary.id, summary);
     }
 
-    const eagerIds = await this.eagerRestoreIds(summaries);
+    const eagerIds = await this.eagerRestoreIds(summaries, generation);
     if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
     const eager = summaries.filter(summary => eagerIds.has(summary.id) && !this.entries.has(summary.id));
 
