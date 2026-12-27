@@ -54,6 +54,7 @@ interface HistoryFile { format: 1; tasks: TaskHistoryEntry[] }
 const TASK_USAGE_FLUSH_DELAY_MS = 1_500;
 
 interface CachedTaskSlot {
+  persisted: string | null;
   epoch: number;
   tasks: TaskHistoryEntry[];
   sortedPublic: TaskHistoryEntry[];
@@ -104,15 +105,15 @@ function cloneTaskEntries(tasks: readonly TaskHistoryEntry[]): TaskHistoryEntry[
   return tasks.map(cloneTaskEntry);
 }
 
-function buildTaskSlot(epoch: number, tasks: TaskHistoryEntry[], invalid: unknown[], readOnly: boolean): CachedTaskSlot {
+function buildTaskSlot(persisted: string | null, epoch: number, tasks: TaskHistoryEntry[], invalid: unknown[], readOnly: boolean): CachedTaskSlot {
   const sortedPublic = tasks.map(withoutRoute).sort((a, b) => b.endedAt - a.endedAt);
   const byId = new Map<string, TaskHistoryEntry>();
   for (const task of sortedPublic) byId.set(task.id, task);
-  return { epoch, tasks, sortedPublic, byId, invalid, readOnly, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null };
+  return { persisted, epoch, tasks, sortedPublic, byId, invalid, readOnly, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null };
 }
 
 export class TaskHistoryStore {
-  constructor(private readonly doc: DocumentPersistence) {
+  constructor(private readonly doc: DocumentPersistence, private readonly paused: () => boolean = () => false) {
     ensureExternalRestoreListener();
   }
 
@@ -189,7 +190,7 @@ export class TaskHistoryStore {
   }
 
   async markUsed(ids: readonly string[], now: number): Promise<void> {
-    if (!ids.length) return;
+    if (!ids.length || this.paused()) return;
     while (taskWriteTail.get(this.doc)) await taskWriteTail.get(this.doc);
     const loaded = await this.loadSlot();
     if (loaded.readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
@@ -235,10 +236,13 @@ export class TaskHistoryStore {
       const current = taskStateCache.get(this.doc);
       if (!current || current.epoch !== getExternalRestoreEpoch() || !current.dirtyUsage) return;
       const epochBeforeWrite = current.epoch;
-      const payload = JSON.stringify({ format: 1, tasks: [...current.tasks, ...current.invalid] }) + "\n";
-      current.dirtyUsage = false;
       try {
+        if (this.paused() || await this.doc.read() !== current.persisted) return this.invalidateCache();
+        if (current !== taskStateCache.get(this.doc) || epochBeforeWrite !== getExternalRestoreEpoch()) return;
+        const payload = JSON.stringify({ format: 1, tasks: [...current.tasks, ...current.invalid] }) + "\n";
+        current.dirtyUsage = false;
         await this.doc.write(payload);
+        current.persisted = payload;
         if (getExternalRestoreEpoch() !== epochBeforeWrite) clearTaskSlot(this.doc);
       } catch {
         clearTaskSlot(this.doc);
@@ -291,7 +295,7 @@ export class TaskHistoryStore {
         return this.loadSlot();
       }
       // WHY: an absent document stays uncached so external fixtures seeding an initially empty IDB are seen on the first turn.
-      if (raw === null) return buildTaskSlot(epoch, [], [], false);
+      if (raw === null) return buildTaskSlot(raw, epoch, [], [], false);
 
       let slot: CachedTaskSlot;
       try {
@@ -303,12 +307,12 @@ export class TaskHistoryStore {
             if (isTaskHistoryEntry(item)) tasks.push(item);
             else invalid.push(item);
           }
-          slot = buildTaskSlot(epoch, tasks, invalid, false);
+          slot = buildTaskSlot(raw, epoch, tasks, invalid, false);
         } else {
-          slot = buildTaskSlot(epoch, [], [], true);
+          slot = buildTaskSlot(raw, epoch, [], [], true);
         }
       } catch {
-        slot = buildTaskSlot(epoch, [], [], true);
+        slot = buildTaskSlot(raw, epoch, [], [], true);
       }
 
       if (getExternalRestoreEpoch() === epoch) taskStateCache.set(this.doc, slot);
@@ -321,8 +325,10 @@ export class TaskHistoryStore {
   }
 
   private async mutate(change: (tasks: TaskHistoryEntry[]) => TaskHistoryEntry[], dropInvalid = false): Promise<TaskHistoryEntry[]> {
+    if (this.paused()) return this.list();
     const run = this.doc.exclusive(async () => {
-      const epochBeforeWrite = getExternalRestoreEpoch();
+      const cached = taskStateCache.get(this.doc);
+      if (cached && await this.doc.read() !== cached.persisted) this.invalidateCache();
       const loaded = await this.loadSlot();
 
       if (loaded.readOnly) throw new Error("Task history was saved in an unknown or unreadable format; it is read-only to protect it");
@@ -336,9 +342,7 @@ export class TaskHistoryStore {
         throw error;
       }
       clearTaskSlot(this.doc);
-      if (getExternalRestoreEpoch() === epochBeforeWrite) {
-        taskStateCache.set(this.doc, buildTaskSlot(epochBeforeWrite, next, invalid, false));
-      }
+      // WHY: a read-only host can acknowledge a skipped write. Only a later read establishes committed history.
       bumpTaskContentVersion(this.doc);
 
       return cloneTaskEntries(next.map(withoutRoute));

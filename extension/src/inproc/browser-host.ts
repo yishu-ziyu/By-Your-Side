@@ -100,7 +100,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
     const document = (name: string) => new IdbDocument(name);
     const personal = (name: string) => readOnlyWhileSelfUse(document(name));
     const memoryStore = usePausedMemory(useStyleSignals(useMemoryHabits(usePendingMemoryJudgments(new MemoryStore(personal("memories")), personal("pending-memory")), personal("habits")), personal("style-signals")), pushedSelfUse);
-    const taskHistory = new TaskHistoryStore(personal("tasks"));
+    const taskHistory = new TaskHistoryStore(personal("tasks"), pushedSelfUse);
     const siteDocument = document("site-notes");
     const siteNotes = new SiteNotesStore(siteDocument);
     const experiences = new SiteExperienceStore(siteDocument, pushedSelfUse);

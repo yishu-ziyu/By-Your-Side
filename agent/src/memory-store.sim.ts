@@ -292,3 +292,24 @@ test("评测模式跳过写入时任务不可见，恢复正常后不得混入�
   await history.record(makeTask("next", "继续工作"));
   assert.deepEqual((await new TaskHistoryStore(doc.doc).list()).map(t => t.id).sort(), ["next", "user"]);
 });
+
+test("恢复通知到达前的普通修改基于恢复后的文档，评测期间不累积使用计数", async () => {
+  const memory = (id: string) => JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 1, entries: [makeMemory(id, id)], forgottenExperiences: [] });
+  const memDoc = instrumentedDoc(memory("old"));
+  const store = new MemoryStore(memDoc.doc);
+  await store.list();
+  memDoc.setRaw(memory("fresh"));
+  await assert.rejects(store.forget({ id: "old", expectedVersion: 1 }));
+  assert.deepEqual((await store.list()).map(entry => entry.id), ["fresh"]);
+  const tasks = (id: string) => JSON.stringify({ format: 1, tasks: [makeTask(id, id)] });
+  const taskDoc = instrumentedDoc(tasks("old"));
+  let paused = true;
+  const history = new TaskHistoryStore(taskDoc.doc, () => paused);
+  await history.list();
+  await history.markUsed(["old"], Date.now());
+  assert.equal((await history.list())[0]!.useCount, 0);
+  paused = false;
+  taskDoc.setRaw(tasks("fresh"));
+  await history.record(makeTask("next", "新任务"));
+  assert.deepEqual((await history.list()).map(task => task.id).sort(), ["fresh", "next"]);
+});

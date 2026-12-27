@@ -77,6 +77,7 @@ export function ensureExternalRestoreListener(): void {
 }
 
 interface CachedMemorySlot {
+  persisted: string;
   epoch: number;
   state: StoreState;
   byId: Map<string, MemoryEntry>;
@@ -504,10 +505,14 @@ export class MemoryStore {
       const current = docStateCache.get(this.doc);
       if (!current || current.epoch !== externalRestoreEpoch || !current.dirtyUsage) return;
       const epochBeforeWrite = current.epoch;
-      const snapshot = current.state;
-      current.dirtyUsage = false;
       try {
-        await this.doc.write(serializeStoreFile(snapshot));
+        // WHY: restore releases the document lock before its notification reaches this process.
+        if (await this.doc.read() !== current.persisted) return this.invalidateCache();
+        if (current !== docStateCache.get(this.doc) || epochBeforeWrite !== externalRestoreEpoch) return;
+        const payload = serializeStoreFile(current.state);
+        current.dirtyUsage = false;
+        await this.doc.write(payload);
+        current.persisted = payload;
         if (externalRestoreEpoch !== epochBeforeWrite) clearMemorySlot(this.doc);
       } catch {
         clearMemorySlot(this.doc);
@@ -593,7 +598,7 @@ export class MemoryStore {
       const state = parseStoreRaw(raw);
       const { byId, indexById } = buildMemoryIndexes(state.entries);
       if (epochBeforeRead === externalRestoreEpoch) {
-        docStateCache.set(this.doc, { epoch: epochBeforeRead, state, byId, indexById, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null });
+        docStateCache.set(this.doc, { persisted: raw, epoch: epochBeforeRead, state, byId, indexById, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null });
       }
       return { state, byId };
     })();
@@ -605,7 +610,8 @@ export class MemoryStore {
 
   private async withWriteLock<T>(mutate: (entries: MemoryEntry[], forgotten: string[], methodRev: number) => Promise<T> | T, commitGuard?: () => boolean, unchanged?: () => boolean, kind: "content" | "usage" = "content"): Promise<T> {
     const run = this.doc.exclusive(async () => {
-      const epochBeforeWrite = externalRestoreEpoch;
+      const cached = docStateCache.get(this.doc);
+      if (cached && await this.doc.read() !== cached.persisted) this.invalidateCache();
       const { state } = await this.readSlot();
 
       if (state.newerFormat !== undefined) throw new Error(`Memory store was written by a newer version (format ${state.newerFormat}); it is read-only here`);
@@ -632,10 +638,6 @@ export class MemoryStore {
         throw error;
       }
       clearMemorySlot(this.doc);
-      if (externalRestoreEpoch === epochBeforeWrite) {
-        const { byId, indexById } = buildMemoryIndexes(entries);
-        docStateCache.set(this.doc, { epoch: epochBeforeWrite, state: nextState, byId, indexById, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null });
-      }
       if (kind === "content") bumpContentVersion(this.doc);
 
       return cloneValue(result);
