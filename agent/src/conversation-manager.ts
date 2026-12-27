@@ -293,6 +293,7 @@ export class ConversationManager {
       this.saveCatalog();
     }
 
+    this.pumpTasks();
     return this.catalog();
   }
 

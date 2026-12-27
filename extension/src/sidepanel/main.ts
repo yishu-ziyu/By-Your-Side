@@ -706,7 +706,14 @@ function enqueueDraftWrite(write: () => Promise<void>): void {
   })).catch(() => { addMsg("msg error", "草稿未能保存，关闭侧栏前请先复制内容。"); });
 }
 
-function writeBlankDraft(draft?: ConversationDraft): void {
+function savedBlankDraft(value: unknown): { draft: Partial<ConversationDraft>; active: boolean } | null {
+  if (!value || typeof value !== "object" || !("draft" in value)) return null;
+  const draft = value.draft;
+  if (!draft || typeof draft !== "object" || !("text" in draft) || typeof draft.text !== "string") return null;
+  return { draft: draft as Partial<ConversationDraft>, active: "active" in value && value.active === true };
+}
+
+function writeBlankDraft(draft?: ConversationDraft, active = true): void {
   enqueueDraftWrite(async () => {
     const key = await blankDraftKey;
     if (!key) return;
@@ -714,7 +721,7 @@ function writeBlankDraft(draft?: ConversationDraft): void {
       await chrome.storage.session.remove(key);
       return;
     }
-    await chrome.storage.session.set({ [key]: draft });
+    await chrome.storage.session.set({ [key]: { draft, active } });
   });
 }
 
@@ -754,10 +761,14 @@ async function restoreDraft(id: string): Promise<void> {
       finishDraftRestore(id);
       return;
     }
-    const saved = stored[blankKey ?? DRAFT_KEY + id] as Partial<ConversationDraft> | undefined;
+    const blank = blankKey ? savedBlankDraft(stored[blankKey]) : null;
+    const saved = blank?.draft ?? stored[DRAFT_KEY + id] as Partial<ConversationDraft> | undefined;
     const atts = stored[DRAFT_ATTACHMENTS_KEY + id] ?? saved?.attachments;
     draft = saved || atts ? { text: "", ask: null, ...saved, attachments: Array.isArray(atts) ? atts : [] } : undefined;
-    if (blankKey && draft) conversationDrafts.set(id, draft);
+    if (blankKey && draft) {
+      conversationDrafts.set(id, draft);
+      if (!blank?.active) writeBlankDraft(draft);
+    }
   }
 
   if (selectedConversationId !== id) return;
@@ -1280,6 +1291,12 @@ function selectConversation(id: string, notify = true, replacedId?: string): voi
 function resolveBootSession(inheritedId: string, listKnown: boolean): void {
   if (bootDecision.phase === "decided") return;
   bootInheritedId = inheritedId;
+  if (resumeBlankAtBoot) {
+    resumeBlankAtBoot = false;
+    finishBootSession();
+    requestNewConversation();
+    return;
+  }
   const inherited = conversations.get(inheritedId);
   const noModel = modelConnected === false;
 
@@ -1338,6 +1355,7 @@ function requestNewConversation(continueDraft?: string): boolean {
     conversationDrafts.set(id, { text: continueDraft, attachments: [], pages: [], ask: null });
   } else if (pendingDraft) {
     conversationDrafts.set(id, pendingDraft);
+    writeBlankDraft(pendingDraft);
     pendingDraft = null;
   }
   renderConversations();
@@ -1348,9 +1366,11 @@ function requestNewConversation(continueDraft?: string): boolean {
 
 // WHY: 还没建的会话没有存草稿的地方。打的字离开时放这里，下次再出现空白首页时放回去；只在内存里，关掉侧栏就不要了。
 let pendingDraft: ConversationDraft | null = null;
+let resumeBlankAtBoot = false;
 
 function stashPendingDraft(id: string): void {
   pendingDraft = conversationDrafts.get(id) ?? null;
+  writeBlankDraft(pendingDraft ?? undefined, false);
   conversationDrafts.delete(id);
   draftFingerprints.delete(id);
   creation = { phase: "idle" };
@@ -5364,6 +5384,7 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   conversationMenuCtrl.reset();
   resendAfterConnect.clear();
   pendingDraft = null;
+  resumeBlankAtBoot = false;
   pendingSend = null;
   voiceStartPending = false;
   try { sessionStorage.removeItem(PANEL_CONVERSATION_KEY); } catch {  }
@@ -6181,6 +6202,15 @@ takeoverBtn.onclick = () => {
 
 const marginalia = createMarginalia(document.querySelector<HTMLSelectElement>("#marginalia-mode")!, document.getElementById("marginalia-rail")!);
 
-armBootDecisionTimeout();
+async function bootPanel(): Promise<void> {
+  // WHY: 用户关掉侧栏时若正停在未发草稿上，重开要先恢复那个空白页。主动切去其他会话时不抢回焦点。
+  const key = isPopout ? null : await blankDraftKey;
+  if (key) {
+    const saved = await chrome.storage.session.get(key).catch(() => null);
+    resumeBlankAtBoot = savedBlankDraft(saved?.[key])?.active === true;
+  }
+  armBootDecisionTimeout();
+  connect();
+}
 
-connect();
+void bootPanel();
