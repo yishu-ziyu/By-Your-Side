@@ -7,6 +7,21 @@ import { TaskRecordStore } from "./task-record-store.js";
 
 const saved = (id: string): ConversationSummary => ({ id, title: `标题 ${id}`, createdAt: 1, updatedAt: 1, state: "idle", mode: "act" });
 
+function savedWatch(now: number): TaskProgressSnapshot {
+  return {
+    conversationId: "c-continuation", observedAt: now, state: "idle", goal: "持续关注", startedAt: now - 5000,
+    runId: "run-cont", active: [], lastAction: null, successVerified: false, results: [],
+    continuation: {
+      schema: 1, id: "cont-1", goalVersion: 1, controlVersion: 0, state: "WAITING_CONDITION", mode: "watch",
+      tabId: 1, url: "https://example.com/", documentId: "doc-1",
+      condition: { target: "#s", property: "text", operator: "contains", expected: "ok", goalItem: "done", description: "等完成" },
+      createdAt: now - 5000, expiresAt: now + 60_000, observations: 0, maxObservations: 100, activeMs: 0, maxActiveMs: 60_000,
+      modelCalls: 0, maxModelCalls: 30, pollMs: 2000, baseline: "a".repeat(64), observedVersion: "a".repeat(64),
+      processingVersion: null, processedVersion: null, pendingVersion: null, requestId: null, segmentStartedAt: null,
+    },
+  };
+}
+
 function runtime(opts?: { persisted?: TaskProgressSnapshot | null; onAvailableModels?: () => void }) {
   return {
     rpc: { rejectAll() {}, notifyWait() {}, waitingForUser: () => false, continuationPage: undefined },
@@ -111,18 +126,7 @@ test("冷启动仅按需恢复活跃与未完结会话，其余静态历史留�
       runId: "run-int", active: [], lastAction: null, successVerified: false, results: [],
       recoveryInput: { requirements: ["中断任务"], attachmentKeys: [] },
     }],
-    ["c-continuation", {
-      conversationId: "c-continuation", observedAt: now, state: "idle", goal: "持续关注", startedAt: now - 5000,
-      runId: "run-cont", active: [], lastAction: null, successVerified: false, results: [],
-      continuation: {
-        schema: 1, id: "cont-1", goalVersion: 1, controlVersion: 0, state: "WAITING_CONDITION", mode: "watch",
-        tabId: 1, url: "https://example.com/", documentId: "doc-1",
-        condition: { target: "#s", property: "text", operator: "contains", expected: "ok", goalItem: "done", description: "等完成" },
-        createdAt: now - 5000, expiresAt: now + 60_000, observations: 0, maxObservations: 100, activeMs: 0, maxActiveMs: 60_000,
-        modelCalls: 0, maxModelCalls: 30, pollMs: 2000, baseline: "a".repeat(64), observedVersion: "a".repeat(64),
-        processingVersion: null, processedVersion: null, pendingVersion: null, requestId: null, segmentStartedAt: null,
-      },
-    }],
+    ["c-continuation", savedWatch(now)],
   ]);
 
   const manager = new ConversationManager(
@@ -162,4 +166,35 @@ test("冷启动仅按需恢复活跃与未完结会话，其余静态历史留�
   assert.equal(availableModelCalls, 1, "replayState 对全部已打开会话应共用单次 availableModels()");
   assert.equal(taskDocReads, 1, "后续按需打开历史会话也应命中 TaskRecordStore 内存缓存");
   manager.dispose();
+});
+
+test("旧目录已完成任务仍可能在监听，升级时恢复一次并记下其余历史无需再开", async () => {
+  const now = Date.now();
+  let catalog: ConversationSummary[] = [saved("default"), { ...saved("c-continuation"), runId: "run-cont" }, { ...saved("finished"), runId: "run-old" }];
+  const watch = savedWatch(now);
+  const startLegacy = async () => {
+    const manager = new ConversationManager(
+      async id => runtime({ persisted: id === "c-continuation" ? watch : null }) as never,
+      () => {},
+      { load: () => structuredClone(catalog), save(next) { catalog = structuredClone(next); }, saveReading() {} },
+    );
+    manager.taskRecords = new TaskRecordStore({
+      read: async () => JSON.stringify({ format: 1, tasks: [
+        { id: "t-cont", originConversationId: "c-continuation", executionConversationId: "c-continuation", runId: "run-cont", goal: "持续关注", revision: 0, controlVersion: 0, state: "completed", updatedAt: now },
+      ] }),
+      write: async () => {}, exclusive: async fn => fn(),
+    });
+    manager.continuationEnabled = () => true;
+    await manager.ensureDefault();
+    return manager;
+  };
+  const first = await startLegacy();
+  assert.equal(first.getTaskProgress("c-continuation")?.continuation?.state, "WAITING_CONDITION");
+  assert.equal(catalog.find(c => c.id === "c-continuation")?.continuing, true);
+  assert.equal(catalog.find(c => c.id === "finished")?.continuing, false);
+  first.dispose();
+  const second = await startLegacy();
+  assert.equal(second.getTaskProgress("c-continuation")?.continuation?.state, "WAITING_CONDITION");
+  assert.ok(!second.get("finished"));
+  second.dispose();
 });

@@ -162,9 +162,8 @@ function isActiveContinuation(c: Readonly<TaskContinuation> | undefined): boolea
 
 function syncSummaryContinuation(summary: ConversationSummary, c: Readonly<TaskContinuation> | undefined): boolean {
   const active = isActiveContinuation(c);
-  if (active === Boolean(summary.continuing)) return false;
-  if (active) summary.continuing = true;
-  else delete summary.continuing;
+  if (active === summary.continuing) return false;
+  summary.continuing = active;
   return true;
 }
 
@@ -470,7 +469,9 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
       if (summary.id === DEFAULT_CONVERSATION_ID
         || summary.state !== "idle"
         || summary.checkpoint !== undefined
-        || summary.continuing === true) {
+        || summary.continuing === true
+        // WHY: old versions could label a live watch completed. Inspect its saved run once, then persist an explicit true or false.
+        || (summary.continuing === undefined && summary.runId != null)) {
         ids.add(summary.id);
       }
     }
