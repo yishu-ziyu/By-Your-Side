@@ -30,7 +30,7 @@ import { handoffChoices } from "../../../shared/handoff-choice.js";
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortcutLabel, shouldSendOnKeydown, type SendShortcut } from "../../../shared/send-shortcut.js";
 import { TASK_TEXT_MAX, type TaskReceipt, type TaskActionRequest } from "../../../shared/task-actions.js";
 import DOMPurify from "dompurify";
-import { createElement as icon, ArrowUp, Square, Ellipsis, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
+import { createElement as icon, ArrowUp, ArrowUpRight, Square, Ellipsis, LoaderCircle, BookOpen, SlidersHorizontal, PictureInPicture2 } from "lucide";
 import { Camera, MousePointer2, Paperclip, Pencil, Plus } from "lucide";
 import { ChevronRight, ArrowDown, Globe, PenLine, MousePointerClick, List, Brain, FileText, TextQuote, Keyboard, SquareTerminal, Workflow, Eye, ListChecks, Highlighter, ArrowLeftRight, X as XIcon, Languages, Download, Users, Bookmark, Wrench, Search, Trash2 } from "lucide";
 import {
@@ -315,7 +315,6 @@ app.innerHTML = `
     <canvas id="starter-orb" aria-hidden="true"></canvas>
     <p id="starter-title"></p>
     <p id="starter-sub"></p>
-    <button type="button" id="starter-connect">连接模型</button>
   </section>
   <div class="composer-dock-wrap">
     <div id="attach-menu" class="action-menu-popover" role="menu" aria-label="添加与设置" hidden>
@@ -362,6 +361,7 @@ app.innerHTML = `
           <button id="takeover-btn" type="button" title="接管：助手暂停，由你操作页面。操作完，点「交还」。" hidden>接管</button>
           <span id="composer-spacer"></span>
         </div>
+        <button type="button" id="starter-connect">连接模型</button>
         <button id="steer-send-btn" type="button" title="发出插话（Enter）" aria-label="发出插话" hidden></button>
         <button id="send-btn" class="kinetic-morph-button" type="button" title="发送（Enter）">
           <span class="morph-icon-send"></span>
@@ -754,6 +754,7 @@ function saveDraft(): void {
   if (previous === fingerprint) return;
   const attachmentsChanged = !previous || JSON.parse(previous).attachments.join() !== draftAttachmentKeys(draft).join();
   draftRevision += 1;
+  connectDraft = null;
   draftFingerprints.set(id, fingerprint);
   conversationDrafts.set(id, draft);
   if (creation.phase !== "idle" && creation.id === id) return writeBlankDraft(draft);
@@ -880,17 +881,22 @@ const idlePlaceholder = () => modelConnected === false ? PLACEHOLDER_NO_MODEL : 
 function paintStarterModelState(): void {
   const none = modelConnected === false;
   app.classList.toggle("no-model", none);
-  document.getElementById("starter-title")!.textContent = none ? "先连接模型" : "";
-  document.getElementById("starter-sub")!.textContent = none ? "连接以后，助手就能读这个页面、整理信息、在页面上操作。" : "";
+  document.getElementById("starter-title")!.textContent = none ? "连接模型，继续提问" : "";
+  document.getElementById("starter-sub")!.textContent = none ? "选中的内容和问题会保留" : "";
   if (restingPlaceholder === PLACEHOLDER_IDLE || restingPlaceholder === PLACEHOLDER_NO_MODEL) setPlaceholder(idlePlaceholder());
 }
 
-document.getElementById("starter-connect")!.onclick = () => void chrome.runtime.openOptionsPage();
+const starterConnect = document.getElementById("starter-connect")!;
+starterConnect.append(icon(ArrowUpRight));
+starterConnect.onclick = () => {
+  sendInput();
+  void chrome.runtime.openOptionsPage().catch(() => addMsg("msg notice", "设置暂时打不开，请在扩展菜单中打开「选项」。"));
+};
 
 let userSentAt = 0;
-const resendAfterConnect = new Map<string, { text: string; page: Promise<PageContext | undefined>; card: HTMLElement; bubble: HTMLElement | null }>();
+const resendAfterConnect = new Map<string, { text: string; input?: SubmittedInput; page: Promise<PageContext | undefined>; card: HTMLElement; bubble: HTMLElement | null }>();
 
-let lastSentPage: { requestId: string; page: Promise<PageContext | undefined> } | null = null;
+let lastSentPage: { requestId: string; input?: SubmittedInput; page: Promise<PageContext | undefined> } | null = null;
 
 let resending: { conversationId: string; text: string; bubble: HTMLElement | null } | null = null;
 
@@ -906,7 +912,7 @@ function watchLocal(key: string, apply: (value: unknown) => void): void {
 }
 
 watchLocal(INPROC_CONFIG_KEY, (value) => {
-  modelSaved = !!value;
+  modelSaved = !!modelConfig(value);
 
   if (modelSaved && modelConnected === false) { modelConnected = true; paintStarterModelState(); }
 });
@@ -920,6 +926,13 @@ function noteModelPresence(model: string | undefined, models: ModelOption[] | un
   if (bootDecision.phase !== "decided" && !modelConnected && bootInheritedId !== null) resolveBootSession(bootInheritedId, conversations.size > 0);
 
   if (was !== false || !hostReportedModel) return;
+  const draft = connectDraft;
+  connectDraft = null;
+  if (draft && draft.id === selectedConversationId && draft.revision === draftRevision) {
+    if (onBlankPage()) startOnBlank({ kind: "text", input: draft.input });
+    else submitInput(draft.input);
+    return;
+  }
   const pending = resendAfterConnect.get(selectedConversationId);
   resendAfterConnect.clear();
 
@@ -938,7 +951,10 @@ function noteModelPresence(model: string | undefined, models: ModelOption[] | un
       return;
     }
 
-    if (userSentAt > startedAt || !sendInput(pending.text, page)) {
+    const resend = () => pending.input
+      ? submitInput({ ...pending.input, quick: true, context: page }, true)
+      : sendInput(pending.text, page);
+    if (userSentAt > startedAt || !resend()) {
       resending = null;
       dropPendingMessage(pending.card, pending.bubble);
     }
@@ -1259,6 +1275,7 @@ function selectConversation(id: string, notify = true, replacedId?: string): voi
   conversationMenuCtrl.close(false);
 
   if (replacing || id !== selectedConversationId || !hasConversation()) {
+    connectDraft = null;
     const recycled = replacing && id === selectedConversationId;
     if (!replacing && hasConversation()) saveDraft();
     if (creation.phase === "pending" && creation.id === selectedConversationId && id !== creation.id) {
@@ -1415,6 +1432,7 @@ type FirstAction =
   | { kind: "voice" }
   | { kind: "skill"; run: () => void; fail?: () => void };
 let firstAction: FirstAction | null = null;
+let connectDraft: { id: string; revision: number; input: SubmittedInput } | null = null;
 
 function onBlankPage(): boolean {
   return creation.phase !== "idle" && creation.id === selectedConversationId;
@@ -4533,7 +4551,8 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
     if (!isReplayingHistory() && lastSentPage?.requestId === ev.receipt.requestId) {
       const bubble = bindUserBubbleRequestId(ev.receipt.text, ev.receipt.requestId);
       holdPendingMessage(receipt, bubble);
-      resendAfterConnect.set(ev.receipt.conversationId, { text: ev.receipt.text, page: lastSentPage.page, card: receipt, bubble });
+      resendAfterConnect.set(ev.receipt.conversationId, { text: ev.receipt.text, input: lastSentPage.input, page: lastSentPage.page, card: receipt, bubble });
+      lastSentPage = null;
     } else noteNeedsModelManual(receipt);
   }
 
@@ -6064,6 +6083,12 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
 
   // WHY: 创建会话的等待期间，用户可能继续改字。只发送按下发送时已确认的内容，后来输入的保留为草稿。
   const input = { text, quick: !!quick, context, mentioned, pendingAtts, ask: quick ? null : pendingAsk };
+  if (!quick && modelConnected === false && (onBlankPage() || conversationEmpty())) {
+    // WHY: 首次连接前保留整个输入，包括只有附件的提问。配置期间改了草稿或切了会话就不自动发。
+    saveDraft();
+    connectDraft = { id: selectedConversationId, revision: draftRevision, input: { ...input, context: context ?? activeTabContext() } };
+    return false;
+  }
   if (onBlankPage()) {
     startOnBlank({ kind: "text", input });
     return false;
@@ -6126,7 +6151,7 @@ function submitInput(input: SubmittedInput, keepDraft = false): boolean {
     } catch { return undefined;  }
   })();
 
-  lastSentPage = { requestId: request.requestId, page };
+  lastSentPage = { requestId: request.requestId, page, input: modelConnected === false ? input : undefined };
 
   sendFailNotifiedFor = null;
   const superseded = resendAfterConnect.get(conversation);
@@ -6208,7 +6233,8 @@ inputEl.addEventListener("keydown", (e) => {
 
   if (shouldSendOnKeydown(e, sendShortcut)) {
     e.preventDefault();
-    sendInput();
+    if (modelConnected === false && starterConnect.checkVisibility()) starterConnect.click();
+    else sendInput();
   }
 });
 

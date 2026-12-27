@@ -94,3 +94,14 @@ test("关闭工作页后按实际关闭的编号核对，旧记录也可用完�
   read.observedTabs("main", [], read.version());
   assert.ok(!read.needsReadback());
 });
+
+test('只发附件也有可保存的任务名称，不替用户编造文字要求', () => {
+  for (const text of ['', '  ']) {
+    const progress = new TaskProgress('file-only');
+    progress.request(text, undefined, [{ id: 'a', type: 'image', name: '图.png', mimeType: 'image/png', dataBase64: 'YWJj' }]);
+    const snap = progress.snapshot();
+    assert.equal(snap.goal, '使用所选资料');
+    assert.deepEqual(snap.recoveryInput?.requirements, []);
+    assert.equal(snap.recoveryInput?.attachmentKeys.length, 1);
+  }
+});

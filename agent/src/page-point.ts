@@ -61,7 +61,7 @@ export class PagePointRequests {
 
     if (this.active.has(requestId)) return;
 
-    if (!answer) { this.emit({ type: "page_point_event", requestId, state: "error", text: "", error: "助手还没连上。请先连接模型。" }); return; }
+    if (!answer) { this.emit({ type: "page_point_event", requestId, state: "error", text: "", error: "这个会话已无法使用。请在侧栏切换会话。" }); return; }
     const abort = new AbortController();
     this.active.set(requestId, abort);
     const late = AbortSignal.timeout(REPLY_TIMEOUT_MS);

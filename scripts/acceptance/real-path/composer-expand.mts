@@ -28,7 +28,7 @@ const blurComposer = (panel: string) => rp.evaluate(panel, `(() => {
 const toolsInAx = async (panel: string) => {
   const { root } = await rp.cdp.send("DOM.getDocument", { depth: 0 }, panel);
   const shown: string[] = [];
-  for (const selector of ["#attach-btn", "#think-chip"]) {
+  for (const selector of ["#attach-btn", "#think-chip", "#starter-connect"]) {
     const { nodeId } = await rp.cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector }, panel);
     if (!nodeId) throw new Error(`工具行里找不到 ${selector}，无障碍检查不能当作通过`);
     const { nodes } = await rp.cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false }, panel);
@@ -47,7 +47,7 @@ const barSpot = (panel: string, selector: string, dx: string) => rp.evaluate(pan
 
 const view = async (panel: string) => ({ ...await rp.evaluate(panel, `(() => {
   const inner = document.querySelector("#composer-bar-inner");
-  const send = document.querySelector("#send-btn");
+  const send = document.querySelector("#starter-connect")?.checkVisibility() ? document.querySelector("#starter-connect") : document.querySelector("#send-btn");
   const ics = inner ? getComputedStyle(inner) : null;
   const scs = send ? getComputedStyle(send) : null;
   const innerBox = inner?.getBoundingClientRect();
@@ -64,7 +64,7 @@ const view = async (panel: string) => ({ ...await rp.evaluate(panel, `(() => {
     attachClickable: hit("#attach-btn"),
     thinkClickable: hit("#think-chip"),
     sendShown: !!(send && scs && scs.display !== "none" && scs.visibility !== "hidden" && (sendBox?.width ?? 0) > 8 && (sendBox?.right ?? Infinity) <= root.clientWidth),
-    sendClickable: hit("#send-btn"),
+    sendClickable: !!send && hit("#" + send.id),
     composerHeight: Math.round((document.querySelector("#composer")?.getBoundingClientRect().height ?? 0) * 10) / 10,
     starter: (() => {
       const el = document.querySelector("#starter-connect");
@@ -111,12 +111,10 @@ try {
   await until(async () => (await view(panel)).starter || undefined, 20_000, "空侧栏出现连模型");
   await sleep(400);
 
-  await rp.evaluate(panel, `document.querySelector("#think-chip").hidden = false; true`);
-  await sleep(100);
   const idle = await view(panel);
   await rp.screenshot(panel, join(out, "01-idle.png"));
-  check("空着没点：加号、模型开关、发送键都看得到、点得到，未连模型时隐藏翻译与语音图标", rowShown(idle) && idle.thinkClickable && idle.sendClickable && idle.inAx.includes("#think-chip") && idle.hiddenWhenNoModel && idle.placeholder.includes("连上模型后自动发"), idle);
-  check("空着：还看得到先连接模型", idle.starter && idle.starterTitle.includes("先连接"), idle.starterTitle);
+  check("未连接时可以添加内容和连接模型，未就绪的模型开关、翻译和语音收起", rowShown(idle) && !idle.thinkClickable && idle.sendClickable && idle.inAx.includes("#starter-connect") && !idle.inAx.includes("#think-chip") && idle.hiddenWhenNoModel && idle.placeholder.includes("连上模型后自动发"), idle);
+  check("空着时引导连接模型，入口紧贴问题", idle.starter && idle.starterTitle.includes("连接模型") && await rp.evaluate(panel, `!!document.querySelector("#composer-bar #starter-connect")`), idle.starterTitle);
 
   await rp.click(panel, "#input");
   await sleep(450);
@@ -181,24 +179,25 @@ try {
 
   await rp.click(panel, "#input");
   await rp.typeText(panel, "这页讲了什么？");
-  await rp.click(panel, "#send-btn");
-  await sleep(400);
-  const afterSend = await view(panel);
-  const sendFocus = await rp.evaluate(panel, `document.activeElement?.id ?? ""`);
-  await rp.screenshot(panel, join(out, "05-send.png"));
-  check("点发送后空框：工具还在", rowShown(afterSend), { ...afterSend, sendFocus });
-  const erred = await until(async () => {
-    const now = await view(panel);
-    return now.errorCard ? now : undefined;
-  }, 30_000, "没连模型时的卡片");
-  await sleep(300);
+  await rp.click(panel, "#starter-connect");
+  await until(async () => (await rp.targets()).some(t => t.url.endsWith("/settings.html")), 5000, "连接按钮打开设置");
+  const afterConnect = await view(panel);
+  const retained = await rp.evaluate(panel, `document.querySelector("#input").value`);
+  await rp.screenshot(panel, join(out, "05-connect.png"));
+  check("去连接模型时原问题留在输入框，入口仍然可用",
+    rowShown(afterConnect) && afterConnect.starter && afterConnect.sendClickable && retained === "这页讲了什么？",
+    { afterConnect, retained });
+
   await blurComposer(panel);
-  await sleep(350);
-  const errorBlur = await view(panel);
-  await rp.screenshot(panel, join(out, "06-error.png"));
-  check("出错后失焦：工具还在", erred.errorCard && rowShown(errorBlur), errorBlur);
-  const repeats = await rp.evaluate(panel, `({ cards: document.querySelectorAll(".needs-model-card").length, errors: document.querySelectorAll(".msg.error").length, banner: !!document.querySelector("#materials-tray-root .mt-delivery"), autoSend: (document.querySelector(".needs-model-card")?.textContent ?? "").split("自动发").length - 1 })`);
-  check("没连模型：同一件事只说一次", JSON.stringify(repeats) === JSON.stringify({ cards: 1, errors: 0, banner: false, autoSend: 1 }), repeats);
+  const revisited = await view(panel);
+  await rp.screenshot(panel, join(out, "06-return.png"));
+  const repeats = await rp.evaluate(panel, `({
+    cards: document.querySelectorAll(".needs-model-card, .receipt-decision, .msg.error").length,
+    delivered: document.querySelectorAll("#messages .msg.user,#materials-tray-root .mt-delivery").length,
+    actions: [...document.querySelectorAll("#composer-bar #starter-connect, #send-btn")].filter(e => e.checkVisibility()).length,
+  })`);
+  check("未连接时不假装已发，不重复展示报错和连接入口",
+    !revisited.errorCard && rowShown(revisited) && JSON.stringify(repeats) === JSON.stringify({ cards: 0, delivered: 0, actions: 1 }), repeats);
 
   await rp.cdp.send("Emulation.setDeviceMetricsOverride", {
     width: 320,

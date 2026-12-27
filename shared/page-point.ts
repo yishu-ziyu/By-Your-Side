@@ -45,7 +45,7 @@ export type PagePointClientMessage =
 export interface PagePointEvent {
   type: "page_point_event";
   requestId: string;
-  state: "writing" | "waiting" | "restart" | "done" | "error";
+  state: "writing" | "waiting" | "restart" | "done" | "error" | "needs_model";
   text: string;
   error?: string;
 }
@@ -57,11 +57,13 @@ export type PointToBackground =
   | { type: "guide"; requestId: string; shown: string; ask: PointAsk }
   | { type: "agent"; requestId: string; shown: string; ask: PointAsk }
   | { type: "dictate"; id: string; phase: "start" | "stop" | "cancel" }
-  | { type: "exchange"; shown: string; answer: string; picks: PagePick[]; images: PointImage[] }
+  | { type: "connect_model"; requestId: string }
+  | { type: "exchange"; requestId: string; shown: string; answer: string; picks: PagePick[]; images: PointImage[] }
   | { type: "switch_tab"; tabId: number }
   | { type: "stop"; requestId: string };
 
 export type PointFromBackground =
+  | { type: "model_ready"; requestId: string }
   | { type: "captured"; id: string; dataUrl: string | null }
   | { type: "reply"; requestId: string; state: PagePointEvent["state"]; text: string; error?: string }
   | { type: "step"; requestId: string; text: string }
@@ -169,7 +171,7 @@ export function isPagePointClientMessage(v: PagePointClientMessage): boolean {
 }
 
 export function isPagePointEvent(v: PagePointEvent): boolean {
-  return string(v.requestId, 120) && !!v.requestId && ["writing", "waiting", "restart", "done", "error"].includes(v.state) && string(v.text, 40_000) && (v.error === undefined || string(v.error, 500));
+  return string(v.requestId, 120) && !!v.requestId && ["writing", "waiting", "restart", "done", "error", "needs_model"].includes(v.state) && string(v.text, 40_000) && (v.error === undefined || string(v.error, 500));
 }
 
 const URL_IN_TEXT = /https?:\/\/[^\s<>"'`\u3000\u3002\uff0c\uff1b\uff1a\uff01\uff1f\u3001\u300d\u300f\u3011\uff09\u201d\u2019\u300b\u3009]+/gi;

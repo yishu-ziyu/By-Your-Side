@@ -324,7 +324,8 @@ export class TaskProgress {
 
 return;}
 
-    this.goal = String(sanitizeTrace(text.slice(0, 600)));
+    // WHY: 只发附件时用户没有写字，任务记录仍然需要非空名称。实际请求和恢复要求沿用原文。
+    this.goal = attachments?.length && !text.trim() ? "使用所选资料" : String(sanitizeTrace(text.slice(0, 600)));
     this.startedAt = null;
     this.runId = randomUUID();
     this.continuation = undefined;

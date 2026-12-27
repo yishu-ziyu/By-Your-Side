@@ -330,6 +330,7 @@ class PointSession {
   private pttHeld = false;
   private pttCode = pttKeyOf(undefined);
   private stage: Stage = "write";
+  private setup: { url: string; ready: boolean } | null = null;
   private warned = "";
   private requestId = "";
   private shown = "";
@@ -361,7 +362,8 @@ class PointSession {
       submit: () => this.submit(),
       stop: () => this.halt(),
       dictate: () => this.toggleDictation(),
-      typed: () => this.place(),
+      typed: () => { this.cancelSetup(); this.place(); },
+      connect: () => this.connectModel(),
       undo: () => this.undo(),
       openTab: tabId => this.post({ type: "switch_tab", tabId }),
       locate: () => this.locate(),
@@ -378,6 +380,7 @@ class PointSession {
     this.back.onDisconnect.addListener(() => { void chrome.runtime.lastError; this.stop(); });
     this.panel?.onMessage.addListener((message: PickToPage) => this.follow(message.ids));
     this.panel?.onDisconnect.addListener(() => { if (this.panel) this.stop(); });
+    document.addEventListener("visibilitychange", () => this.resumeSetup(), { signal: this.listening.signal });
     this.listen();
     this.watchPanel();
     this.setAiming(true);
@@ -629,6 +632,7 @@ class PointSession {
     const next = ids.slice(0, PICK_MAX);
 
     if (this.stage !== "write" || next.join() === this.order.join()) return;
+    this.cancelSetup();
     const gone = this.order.filter(id => !next.includes(id));
     this.order = next;
     this.warned = "";
@@ -666,6 +670,7 @@ class PointSession {
   }
 
   private toggleDictation(): void {
+    this.cancelSetup();
     if (this.stage === "work") return;
     if (this.dictatePhase === "listening") {
       this.dictatePhase = "transcribing";
@@ -696,7 +701,34 @@ class PointSession {
     try { this.back.postMessage({ type: "dictate", id, phase: "cancel" } satisfies PointToBackground); } catch { }
   }
 
+  private cancelSetup(): void {
+    if (!this.setup) return;
+    this.setup = null;
+    this.post({ type: "stop", requestId: this.requestId });
+    this.bubble.setHead();
+  }
+
+  private connectModel(): void {
+    if (this.setup) this.post({ type: "connect_model", requestId: this.requestId });
+  }
+
+  private resumeSetup(): void {
+    if (!this.setup?.ready || document.hidden || this.stopped) return;
+    const { url } = this.setup;
+    this.setup = null;
+    // WHY: 配置期间用户可能切换内容，不能把之前确认过的问题发给另一页或改动新的表单。
+    if (url !== location.href || this.order.some(id => !this.kept.get(id)?.element.isConnected)
+      || this.bubble.read().question.slice(0, 2000) !== this.ask?.question
+      || JSON.stringify(this.freshEdits().slots) !== JSON.stringify(this.ask.slots)) {
+      this.bubble.setHead(this.bubble.note("页面或问题有变化，请核对后再发送。"));
+      this.place();
+      return;
+    }
+    this.submit();
+  }
+
   private submit(): void {
+    if (this.setup) { this.connectModel(); return; }
     if (this.stage === "work" || this.dictatePhase !== "idle") return;
     const { question, shown, written } = this.bubble.read();
 
@@ -771,7 +803,7 @@ class PointSession {
     this.edits?.undo();
     this.edits = null;
     this.history.push({ question: "撤回刚才的改动", answer: "已撤回，网页恢复原样。" });
-    this.post({ type: "exchange", shown: "撤回刚才的改动", answer: "已撤回，网页恢复原样。", picks: [], images: [] });
+    this.post({ type: "exchange", requestId: this.requestId, shown: "撤回刚才的改动", answer: "已撤回，网页恢复原样。", picks: [], images: [] });
     this.bubble.setHead(this.bubble.note("已撤回。"), this.bubble.actions(false));
     this.paint();
   }
@@ -811,7 +843,27 @@ class PointSession {
       return;
     }
 
-    if (message.requestId !== this.requestId || this.stage !== "work") return;
+    if (message.requestId !== this.requestId) return;
+    if (message.type === "model_ready") {
+      if (this.setup) { this.setup.ready = true; this.resumeSetup(); }
+      return;
+    }
+    if (this.setup && message.type === "reply" && message.state === "error") {
+      this.cancelSetup();
+      this.fail(message.error ?? "请重新打开设置。");
+      return;
+    }
+    if (this.stage !== "work") return;
+    if (message.type === "reply" && message.state === "needs_model") {
+      this.stage = "write";
+      this.edits = null;
+      this.setup = { url: location.href, ready: false };
+      this.bubble.setBusy(false);
+      this.bubble.showSetup();
+      this.place();
+      this.bubble.focus();
+      return;
+    }
 
     if (message.type === "step") { this.bubble.setHead(this.bubble.status(message.text)); this.place(); return; }
 
@@ -970,7 +1022,7 @@ class PointSession {
     const changes = edits.changes();
     const told = [answer || say || (table ? "已画成图表。" : "改好了。"), ...(changes.length ? [changes.map(change => `- ${change}`).join("\n")] : [])].join("\n\n");
     this.remember(told);
-    this.post({ type: "exchange", shown: this.shown, answer: told, picks: ask.picks, images: ask.images });
+    this.post({ type: "exchange", requestId: this.requestId, shown: this.shown, answer: told, picks: ask.picks, images: ask.images });
     this.finish(parts);
   }
 

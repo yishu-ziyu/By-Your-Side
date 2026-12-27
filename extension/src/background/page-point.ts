@@ -6,6 +6,7 @@ import type { ClientMessage, ImageAttachment, PageContext, ServerMessage } from 
 import type { ReadingTranscript } from "../../../shared/reading.js";
 import { resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
 import { INPROC_DOCUMENT } from "../inproc/shared.js";
+import type { PageSession } from "./page-session.js";
 import { providePointSetup } from "./point-voice.js";
 import { POINT_DICTATION_END, POINT_SETUP_PORT, POINT_DICTATION_LEVEL, POINT_DICTATION_TARGET, type PointDictationCommand, type PointDictationLevelMessage, type PointDictationReply } from "../shared/ptt.js";
 
@@ -16,7 +17,7 @@ const ANSWER_MAX = 6000;
 
 interface Dependencies {
   send(message: ClientMessage): boolean;
-  conversationForWindow(windowId: number): string;
+  sessionForPoint(windowId: number, cancelled: () => boolean): Promise<PageSession>;
   act(conversationId: string, text: string, context: PageContext, attachments: ImageAttachment[]): Promise<boolean>;
   heldByUser(conversationId: string): Promise<boolean>;
   openConversation(windowId: number): Promise<string | null>;
@@ -78,6 +79,7 @@ const attachmentsOf = (picks: readonly PagePick[], images: readonly PointImage[]
 export function installPagePoint(deps: Dependencies) {
   const asks = new Map<string, chrome.runtime.Port>();
   const runs = new Map<string, AgentRun>();
+  const waitingForModel = new Map<chrome.runtime.Port, string>();
   const offered = new Map<chrome.runtime.Port, Set<number>>();
   const dictating = new Map<string, chrome.runtime.Port>();
   const post = (port: chrome.runtime.Port, message: PointFromBackground) => { try { port.postMessage(message); } catch { } };
@@ -116,6 +118,7 @@ export function installPagePoint(deps: Dependencies) {
     const tabId = tab.id, windowId = tab.windowId;
     const stopped = new Set<string>();
     let disconnected = false;
+    let binding: { requestId: string; id: string } | undefined;
     offered.set(port, new Set());
     const context = (): PageContext => ({ tabId, title: port.sender?.tab?.title ?? tab.title ?? "", url: port.sender?.url ?? tab.url ?? "" });
 
@@ -167,11 +170,33 @@ export function installPagePoint(deps: Dependencies) {
       const instruction = `教我一步一步操作这一页，我自己来做、不要替我点：${message.shown}`;
 
       if (!await deps.act(target, instruction, context(), attachmentsOf(message.ask.picks, message.ask.images, tabId))) {
-        post(port, { type: "result", requestId: message.requestId, text: "", error: "没能启动页面指路。请先连接模型。" });
+        post(port, { type: "result", requestId: message.requestId, text: "", error: "没能启动页面指路。" });
         return;
       }
 
       post(port, { type: "result", requestId: message.requestId, text: "" });
+    };
+
+    const begin = async (message: Extract<PointToBackground, { type: "ask" }>) => {
+      const { requestId, question, title, url, picks, slots, images, history } = message;
+      if (asks.has(requestId)) return;
+      waitingForModel.delete(port);
+      asks.set(requestId, port);
+      const cancelled = () => disconnected || stopped.has(requestId) || asks.get(requestId) !== port;
+      const session = await deps.sessionForPoint(windowId, cancelled).catch(() => ({ kind: "unavailable" as const }));
+      if (cancelled()) return;
+      if (session.kind === "needs_model") {
+        asks.delete(requestId);
+        waitingForModel.set(port, requestId);
+        post(port, { type: "reply", requestId, state: "needs_model", text: "" });
+        return;
+      }
+      if (session.kind === "ready") {
+        binding = { requestId, id: session.id };
+        if (deps.send({ type: "page_point_request", requestId, conversationId: session.id, question, title, url, picks, slots, images, history })) return;
+      }
+      asks.delete(requestId);
+      post(port, { type: "reply", requestId, state: "error", text: "", error: "暂时连不上会话，问题还在。" });
     };
 
     const receive = async (message: PointToBackground) => {
@@ -203,13 +228,28 @@ export function installPagePoint(deps: Dependencies) {
       if (message.type === "stop") {
         stopped.add(message.requestId);
         if (stopped.size > 64) stopped.delete(stopped.values().next().value!);
-        if (asks.delete(message.requestId)) deps.send({ type: "page_point_cancel", requestId: message.requestId });
+        if (waitingForModel.get(port) === message.requestId) waitingForModel.delete(port);
+        if (asks.get(message.requestId) === port && asks.delete(message.requestId)) deps.send({ type: "page_point_cancel", requestId: message.requestId });
         for (const [conversationId, run] of runs) if (run.requestId === message.requestId) { clearTimeout(run.settle); runs.delete(conversationId); deps.stopTask(conversationId); }
 
         return;
       }
 
-      const conversationId = deps.conversationForWindow(windowId);
+      if (message.type === "connect_model") {
+        if (waitingForModel.get(port) !== message.requestId) return;
+        await chrome.runtime.openOptionsPage().catch(() => post(port, { type: "reply", requestId: message.requestId, state: "error", text: "", error: "设置页没能打开，请从侧栏打开「模型与语音」。" }));
+        return;
+      }
+      if (message.type === "ask") {
+        const { requestId } = message;
+        if (!isPointAsk(message)) { post(port, { type: "result", requestId, text: "", error: "选的内容太多。去掉几处再试。" }); return; }
+        await begin(message);
+        return;
+      }
+
+      // WHY: 生成期间切换侧栏，原文、回答和交给助手的动作仍然属于发问时的会话。
+      if (!binding || binding.requestId !== message.requestId || stopped.has(message.requestId)) return;
+      const conversationId = binding.id;
 
       if (message.type === "exchange") {
         const transcript: ReadingTranscript = { threadId: crypto.randomUUID(), source: { text: message.picks.map((pick, i) => `[${i + 1}] ${pick.title}\n${pick.text}`).join("\n\n").slice(0, 6000) || "网页选取", surrounding: "", truncated: false, ...context() }, turns: [{ question: message.shown.slice(0, 2000), answer: message.answer.slice(0, ANSWER_MAX), state: "done" }] };
@@ -218,21 +258,9 @@ export function installPagePoint(deps: Dependencies) {
         return;
       }
 
-      const ask = message.type === "ask" ? message : message.ask;
+      const ask = message.ask;
 
       if (!isPointAsk(ask)) { post(port, { type: "result", requestId: message.requestId, text: "", error: "选的内容太多。去掉几处再试。" }); return; }
-
-      if (message.type === "ask") {
-        asks.set(message.requestId, port);
-        const { question, title, url, picks, slots, images, history } = message;
-
-        if (!deps.send({ type: "page_point_request", requestId: message.requestId, conversationId, question, title, url, picks, slots, images, history })) {
-          asks.delete(message.requestId);
-          post(port, { type: "reply", requestId: message.requestId, state: "error", text: "", error: "还没连上助手。请先连接模型。" });
-        }
-
-        return;
-      }
 
       if (message.type === "open") {
         asks.delete(message.requestId);
@@ -273,13 +301,14 @@ export function installPagePoint(deps: Dependencies) {
         if (runs.get(target) !== current) return;
         clearTimeout(current.settle);
         runs.delete(target);
-        post(port, { type: "result", requestId: message.requestId, text: "", error: "没能交给助手。请先连接模型。" });
+        post(port, { type: "result", requestId: message.requestId, text: "", error: "这次没能交给助手。" });
       }
     };
 
     port.onMessage.addListener((message: PointToBackground) => { void receive(message).catch(error => console.warn("[page-point]", error)); });
     port.onDisconnect.addListener(() => {
       disconnected = true;
+      waitingForModel.delete(port);
       offered.delete(port);
       for (const [id, owner] of dictating) if (owner === port) { dictating.delete(id); void chrome.runtime.sendMessage({ target: POINT_DICTATION_TARGET, id, phase: "cancel" } satisfies PointDictationCommand).catch(() => {}); }
       for (const [requestId, owner] of asks) if (owner === port) { asks.delete(requestId); deps.send({ type: "page_point_cancel", requestId }); }
@@ -288,6 +317,10 @@ export function installPagePoint(deps: Dependencies) {
   });
 
   return {
+    modelReady(): void {
+      for (const [port, requestId] of waitingForModel) post(port, { type: "model_ready", requestId });
+      waitingForModel.clear();
+    },
     disconnected(): void {
       for (const [requestId, port] of asks) post(port, { type: "reply", requestId, state: "error", text: "", error: "助手断线了，这次没答完。稍等再问一次。" });
       asks.clear();
@@ -302,7 +335,8 @@ export function installPagePoint(deps: Dependencies) {
       const port = asks.get(event.requestId);
 
       if (!port) return;
-      if (event.state === "done" || event.state === "error") asks.delete(event.requestId);
+      if (event.state === "needs_model") waitingForModel.set(port, event.requestId);
+      if (event.state === "done" || event.state === "error" || event.state === "needs_model") asks.delete(event.requestId);
       post(port, { type: "reply", requestId: event.requestId, state: event.state, text: event.text, ...(event.error ? { error: event.error } : {}) });
     },
     server(msg: ServerMessage): void {

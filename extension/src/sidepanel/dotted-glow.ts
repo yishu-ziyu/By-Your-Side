@@ -32,7 +32,8 @@ export function mountDottedGlow(canvas: HTMLCanvasElement, anchor: () => HTMLEle
     color = getComputedStyle(canvas).getPropertyValue("--accent").trim() || "#2d4a86";
     placed = `${orb.left - box.left},${orb.top - box.top}`;
     const cx = orb.left - box.left + orb.width / 2;
-    const cy = orb.top - box.top - 40;
+    const setup = !!canvas.closest(".no-model");
+    const cy = orb.top - box.top + (setup ? orb.height / 2 : -40);
     dots = [];
 
     for (let j = -1; j * GAP < box.height + GAP; j++) {
@@ -42,7 +43,10 @@ export function mountDottedGlow(canvas: HTMLCanvasElement, anchor: () => HTMLEle
       for (let i = -1; i * GAP < box.width + GAP; i++) {
         const x = i * GAP + (j % 2 ? GAP / 2 : 0);
         const dx = (x - cx) / (box.width * 0.55);
-        const weight = Math.exp(-(dy * dy + dx * dx));
+        const wave = setup ? (y - cy - Math.sin(dx * 5) * 22) / (BAND * .55) : dy;
+        const weight = setup
+          ? Math.exp(-wave * wave) * Math.min(1, Math.abs(dx) * 3)
+          : Math.exp(-(dy * dy + dx * dx));
 
         if (weight > 0.03) dots.push({ x, y, weight, phase: Math.random() * 2, speed: 0.4 + Math.random() * 0.9 });
       }

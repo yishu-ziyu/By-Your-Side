@@ -15,6 +15,14 @@ export const BUBBLE_STYLES = `
 .bubble button:hover { background: var(--ink-hover); color: var(--ink-fg); }
 .bubble button:focus-visible { outline: 2px solid var(--pen); outline-offset: -1px; }
 .bubble button svg { width: 13px; height: 13px; }
+.bubble .setup { display: grid; gap: 3px; padding: 13px 15px 5px; font-size: var(--t-meta); color: var(--ink-fg-2); }
+.setup strong { color: var(--ink-fg); font-size: var(--t-body); }
+.bubble:has(.setup) .row { flex-wrap: wrap; padding: 6px 12px 12px 15px; align-items: center; }
+.bubble:has(.setup) .editor { flex-basis: 100%; margin-bottom: 6px; }
+.bubble:has(.setup) :is(.send, .mic) { display: none; }
+.bubble .connect-model { display: none; margin-left: auto; background: var(--ink-fg); color: var(--ink); font-weight: 500; height: 30px; padding: 0 12px; }
+.bubble:has(.setup) .connect-model { display: inline-flex; }
+.bubble .connect-model:hover { background: var(--ink-fg); color: var(--ink); opacity: .87; }
 .out { padding: 11px 14px 4px; max-height: min(320px, 46vh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .out .answer { font-size: 13.5px; line-height: 1.65; overflow-wrap: anywhere; }
 .out .answer > :first-child { margin-top: 0; } .out .answer > :last-child { margin-bottom: 0; }
@@ -79,6 +87,7 @@ interface BubbleHooks {
   stop(): void;
   dictate(): void;
   typed(): void;
+  connect(): void;
   undo(): void;
   openTab(tabId: number): void;
   locate(): void;
@@ -131,7 +140,12 @@ export class PointBubble {
     this.closer.setAttribute("aria-label", "关闭");
     const row = document.createElement("div");
     row.className = "row";
-    row.append(this.editor, this.elapsed, this.mic, this.closer, this.send);
+    const connect = document.createElement("button");
+    connect.type = "button";
+    connect.className = "connect-model";
+    connect.append("连接模型", icon(ArrowUpRight));
+    connect.addEventListener("click", () => this.hooks.connect());
+    row.append(this.editor, this.elapsed, this.mic, this.closer, this.send, connect);
     this.el.append(this.head, row);
     root.append(this.el);
     this.editor.addEventListener("input", () => { this.keepCaret(); this.reconcile(); this.refresh(); this.hooks.typed(); });
@@ -346,6 +360,16 @@ export class PointBubble {
     el.textContent = text;
 
     return el;
+  }
+
+  showSetup(): void {
+    const el = document.createElement("div");
+    el.className = "setup";
+    el.setAttribute("role", "status");
+    const title = document.createElement("strong");
+    title.textContent = "连接模型，继续提问";
+    el.append(title, "选中的内容和问题会保留，连上后返回本页自动发送。");
+    this.setHead(el);
   }
 
   note(text: string, extra = "", warn = false): HTMLElement {

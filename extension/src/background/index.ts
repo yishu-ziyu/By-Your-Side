@@ -15,7 +15,9 @@ import {
   setConversationRunActivity,
 } from './live-tab-activity.js';
 import { activeTargetTabs, isPanelUrl, popoutSource } from "./target-window.js";
-import { REFRESH_LIVE_MODELS } from "../inproc/shared.js";
+import { modelConfig } from "../shared/connections.js";
+import { ConversationOpenings, type PageSession } from "./page-session.js";
+import { INPROC_CONFIG_KEY, REFRESH_LIVE_MODELS } from "../inproc/shared.js";
 import { installEdgePill } from "./edge-pill.js";
 import { EDGE_TASK_ABORT, EDGE_TASK_STEER, SOFT_YIELD_RESUME } from "../shared/edge-pill.js";
 import { createBackgroundSoftYield } from "./soft-yield.js";
@@ -174,11 +176,29 @@ function followFocused(id: string): void {
   controller(id);
 }
 
-// WHY: 网页里的请求（右键菜单、划词转侧栏、页内直说）要投进侧栏当前的会话。停在还没建的空白上时，先建一个再投。
-async function conversationForRequest(windowId: number | undefined): Promise<string> {
-  const current = conversationForWindow(windowId, true);
-  if (current && knownConversation(current)) return current;
-  return await openConversation(windowId) ?? current;
+function pageSelection(windowId: number | undefined) {
+  const candidate = panelForWindow(windowId, true);
+  const port = candidate && (windowId == null || panelWindow.get(candidate) === windowId) ? candidate : undefined;
+  const id = port ? panelConversation(port) : candidate ? null : selectedConversationId;
+  return { id, port };
+}
+
+async function conversationForRequest(windowId: number | undefined, selection = pageSelection(windowId)): Promise<string> {
+  const { id, port } = selection;
+  if (id && knownConversation(id)) return id;
+  const draft = port && id && id !== "default" ? id : undefined;
+  const opened = await openConversation(windowId, selection, draft);
+  if (!opened) throw new Error("会话暂时无法创建。");
+  return opened;
+}
+
+async function sessionForPoint(windowId: number, cancelled: () => boolean): Promise<PageSession> {
+  await startupReady;
+  const selection = pageSelection(windowId);
+  const stored = await chrome.storage.local.get(INPROC_CONFIG_KEY);
+  if (!modelConfig(stored[INPROC_CONFIG_KEY])) return { kind: "needs_model" };
+  if (!await transport.ensureInprocPort(5_000) || cancelled()) return { kind: "unavailable" };
+  return { kind: "ready", id: await conversationForRequest(windowId, selection) };
 }
 
 function selectInPanel(port: chrome.runtime.Port, id: string): void {
@@ -537,6 +557,7 @@ function handleConversationUpdated(msg: Extract<ServerMessage, { type: "conversa
 
 function handleHelloOk(msg: Extract<ServerMessage, { type: "hello_ok" }>): void {
   helloSnapshot = msg;
+  if (msg.model || msg.models?.length) pagePoint.modelReady();
 
   for (const c of controllers.values()) c.noteHelloOk(msg);
   broadcastToAllPanels({ kind: "server", msg });
@@ -548,8 +569,8 @@ const pendingClearChat = new Map<string, (msg: Extract<ServerMessage, { type: "c
 
 const skillPackages = installSkillPackages({
   conversationForRequest: async windowId => {
-    const id = await conversationForRequest(windowId);
-    return knownConversation(id) ? id : null;
+    const id = await conversationForRequest(windowId).catch(() => null);
+    return id && knownConversation(id) ? id : null;
   },
   send: message => transport.sendClientMessage(message),
 });
@@ -557,7 +578,6 @@ const skillPackages = installSkillPackages({
 const transport = new Uplink({
  onServerMessage(msg) {
    connector.receive(msg);
-   if (msg.type === "conversation_created" && msg.requestId) queueMicrotask(() => openingConversations.get(msg.requestId)?.(msg.conversation.id));
 
    if (skillPackages.receive(msg)) return;
 
@@ -622,6 +642,7 @@ const transport = new Uplink({
      syncConversationTitle(msg.conversation.id, msg.conversation.title);
      controller(msg.conversation.id);
      reading.created(msg);
+     openingConversations.finish(msg.requestId, msg.conversation.id);
      // WHY: the requester must receive the request-to-conversation mapping before the general selection update.
      broadcastToAllPanels({ kind: "server", msg });
      broadcastConversations();
@@ -653,7 +674,7 @@ const transport = new Uplink({
  onConnState(...args) {
    connectionSnapshot = args;
 
-   if (args[0] !== "connected") { voiceRelay.disconnected(); reading.disconnected(); pagePoint.disconnected(); pttCapsule.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
+   if (args[0] !== "connected") { openingConversations.disconnect(); voiceRelay.disconnected(); reading.disconnected(); pagePoint.disconnected(); pttCapsule.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
 
    if (args[0] === "connected") { transport.sendClientMessage({ type: "conversation_list" }); if (connectedPanels.size) browseHabits.panelOpened(); }
 
@@ -671,36 +692,22 @@ const reading = installReading({
   stopTask: id => controller(id).stop(),
 });
 
-const CONVERSATION_OPEN_MS = 10_000;
-const openingConversations = new Map<string, (id: string | null) => void>();
+const openingConversations = new ConversationOpenings(requestId => transport.sendClientMessage({ type: "conversation_create", requestId }));
 
-function openConversation(windowId: number | undefined): Promise<string | null> {
-  const requestId = `page-point-${crypto.randomUUID()}`;
-
-  return new Promise<string | null>(resolve => {
-    const timer = setTimeout(() => done(null), CONVERSATION_OPEN_MS);
-    const done = (id: string | null) => {
-      if (!openingConversations.delete(requestId)) return;
-      clearTimeout(timer);
-      if (id) {
-        const port = panelForWindow(windowId);
-        if (port) selectInPanel(port, id);
-        else followFocused(id);
-        broadcastConversations();
-      }
-      resolve(id);
-    };
-    openingConversations.set(requestId, done);
-    if (!transport.sendClientMessage({ type: "conversation_create", requestId })) done(null);
-  });
+function openConversation(windowId: number | undefined, selection = pageSelection(windowId), draft?: string): Promise<string | null> {
+  const { id, port } = selection;
+  const requestId = draft ?? `page-point-${crypto.randomUUID()}`;
+  return openingConversations.open(requestId, created => {
+    if (port && connectedPanels.has(port) && panelConversation(port) === id) selectInPanel(port, created);
+    else if (!port && !connectedPanels.size && selectedConversationId === id) followFocused(created);
+  }, panelCreations.has(requestId));
 }
 
 const pagePoint = installPagePoint({
-  // WHY: 侧栏停在还没建的空白上时，页内直说要先建会话。对 page-point 来说，这个会话等于"现在用不了"。
   heldByUser: async id => { if (!knownConversation(id)) return true; const c = controller(id); await c.ready; return c.isUserHeld(LEAD_SESSION_ID); },
   openConversation,
   send: message => transport.sendClientMessage(message),
-  conversationForWindow,
+  sessionForPoint,
   act: (id, text, context, attachments) => controller(id).spoken(text, context, undefined, true, attachments),
   note: async (id, exchange) => { const c = controller(id); await c.ready; await c.noteExchange(exchange); },
   stopTask: id => controller(id).stop(),
@@ -846,7 +853,10 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
     void syncPanelTranslationState(port);
   }
 
-  if (routed.kind === "client" && routed.msg?.type === "conversation_create" && typeof routed.msg.requestId === "string") panelCreations.set(routed.msg.requestId, port);
+  if (routed.kind === "client" && routed.msg?.type === "conversation_create" && typeof routed.msg.requestId === "string") {
+    if (openingConversations.has(routed.msg.requestId)) return;
+    panelCreations.set(routed.msg.requestId, port);
+  }
 
   if ((routed.kind !== "sync" && routed.kind !== "panel_window") || !focusedPanel) focusPanel(port);
 
@@ -1057,7 +1067,9 @@ installQuietTabs();
 chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
  if (!tab?.id) return;
  const tabId = tab.id;
- const target = controller(await conversationForRequest(tab.windowId));
+ const id = await conversationForRequest(tab.windowId).catch(() => null);
+ if (!id) return;
+ const target = controller(id);
 
  if (info.menuItemId === TEACH_MENU_ID) {
   const selected = clipSelection(String(info.selectionText ?? ""));
@@ -1282,7 +1294,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
 
  if (msg.type !== "mark_action" || !isMarkActionId(msg.action)) return;
  const action = msg.action;
- void conversationForRequest(sender.tab?.windowId).then(id => controller(id).runMarkAction(action)).then(() => sendResponse({ ok: true }));
+ void conversationForRequest(sender.tab?.windowId).then(id => controller(id).runMarkAction(action)).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "暂时无法开始，请重试。" }));
 
  return true;
 });

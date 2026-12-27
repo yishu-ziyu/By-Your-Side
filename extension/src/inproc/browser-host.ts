@@ -231,7 +231,11 @@ export function startInprocHost(deps: InprocHostDeps): void {
       return;
     }
 
-    if (message.type === "warm_up") return;
+    if (message.type === "page_point_request") {
+      client?.connection.send({ type: "page_point_event", requestId: message.requestId, state: "needs_model", text: "" });
+      return;
+    }
+    if (message.type === "warm_up" || message.type === "page_point_cancel") return;
 
     if (message.type === "nudge_request") {
       client?.connection.send({ type: "nudge_result", requestId: message.requestId, nudge: null });
