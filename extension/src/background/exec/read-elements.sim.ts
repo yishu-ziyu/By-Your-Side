@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { h, installFakePage, type FakeElement } from "../../testing/fake-page.js";
+
+function setupReadElementsMock(body: FakeElement) {
+  installFakePage(body);
+
+  let qsaCalls = 0;
+  const rawDoc = globalThis.document as unknown as {
+    querySelectorAll: (sel: string) => FakeElement[];
+    body: FakeElement;
+    documentElement: FakeElement;
+    getElementById?: (id: string) => FakeElement | null;
+    baseURI?: string;
+  };
+  const origQsa = rawDoc.querySelectorAll.bind(rawDoc);
+  rawDoc.querySelectorAll = (sel: string) => {
+    qsaCalls += 1;
+    if (sel.includes(">")) {
+      const parts = sel.split(">").map(s => s.trim());
+      let cur: FakeElement[] = parts[0] === "body" ? [rawDoc.body] : origQsa(parts[0]!);
+      for (let i = 1; i < parts.length; i += 1) {
+        const part = parts[i]!;
+        const nthMatch = /^([a-z0-9-]+):nth-child\((\d+)\)$/i.exec(part);
+        const next: FakeElement[] = [];
+        for (const parent of cur) {
+          if (nthMatch) {
+            const child = parent.children[Number(nthMatch[2]) - 1];
+            if (child && child.tagName.toLowerCase() === nthMatch[1]!.toLowerCase()) next.push(child);
+          } else {
+            for (const child of parent.children) if (child.matches(part)) next.push(child);
+          }
+        }
+        cur = next;
+      }
+      return cur;
+    }
+    return origQsa(sel);
+  };
+  rawDoc.getElementById = () => null;
+  rawDoc.baseURI = "https://shop.example/list";
+
+  (globalThis as unknown as { __sideagent: unknown }).__sideagent = {
+    dom: { readField: () => ({ sensitive: false }) },
+  };
+  (globalThis as unknown as { location: unknown }).location = { origin: "https://shop.example" };
+  (globalThis as unknown as { chrome: unknown }).chrome = {
+    runtime: { id: "ext-test" },
+    tabs: {
+      get: async (id: number) => ({ id, url: "https://shop.example/list", title: "List" }),
+      query: async () => [{ id: 1, url: "https://shop.example/list", title: "List" }],
+      onRemoved: { addListener: () => {} },
+      onUpdated: { addListener: () => {} },
+    },
+    windows: { onRemoved: { addListener: () => {} }, onFocusChanged: { addListener: () => {} } },
+    storage: {
+      local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      onChanged: { addListener: () => {} },
+    },
+    debugger: { onEvent: { addListener: () => {} }, onDetach: { addListener: () => {} } },
+    webNavigation: { onCommitted: { addListener: () => {} } },
+    scripting: {
+      executeScript: async (spec: { func?: (...args: unknown[]) => unknown; args?: unknown[]; files?: string[] }) => {
+        if (spec.files) return [{ result: true, documentId: "doc-1" }];
+        const result = spec.func ? spec.func(...(spec.args ?? [])) : undefined;
+        return [{ result, documentId: "doc-1" }];
+      },
+    },
+  };
+
+  return { getQsaCalls: () => qsaCalls, resetQsaCalls: () => { qsaCalls = 0; } };
+}
+
+test("readElements constructs unique paths without per-ancestor querySelectorAll storms and handles duplicate IDs", async () => {
+  const rows = Array.from({ length: 40 }, (_, i) =>
+    h("div", { id: i < 2 ? "dup-wrap" : "" },
+      h("div", {},
+        h("div", {},
+          h("a", { role: "link", rect: [10, i * 20, 120, 18] }, `Item ${i}`),
+        ),
+      ),
+    ),
+  );
+  const section = h("section", { "aria-label": "Products" },
+    h("div", { id: "unique-root" }, h("a", { role: "link", rect: [10, 0, 120, 18] }, "Pinned")),
+    ...rows,
+  );
+  const body = h("body", {}, section);
+  const mock = setupReadElementsMock(body);
+
+  const { readElements } = await import("./read-elements.js");
+  mock.resetQsaCalls();
+
+  const res = await readElements({ tabId: 1, selector: "a", limit: 41 });
+  assert.equal(res.total, 41);
+  assert.equal(res.elements.length, 41);
+  assert.equal(res.elements[0]!.target, "loc=css:#unique-root > a:nth-child(1)");
+  assert.match(res.elements[1]!.target ?? "", /^loc=css:body > section:nth-child\(1\) > div:nth-child\(2\)/, "duplicate #id must not be used as anchor");
+  assert.equal(res.elements[1]!.scopeLabels?.[0], "section: Products");
+  assert.ok(mock.getQsaCalls() <= 6, `expected O(1) QSA calls (got ${mock.getQsaCalls()}), not O(limit * depth)`);
+
+  for (let i = 0; i < res.elements.length; i += 1) {
+    const css = res.elements[i]!.target!.slice("loc=css:".length);
+    const hits = document.querySelectorAll(css);
+    assert.equal(hits.length, 1, `selector must resolve uniquely: ${css}`);
+    assert.equal(hits[0]!.textContent, res.elements[i]!.text);
+  }
+});

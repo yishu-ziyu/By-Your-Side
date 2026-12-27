@@ -935,7 +935,8 @@ export class TabActivityEngine {
       tab.lastSubmitVia = input.via;
       tab.lastSubmitButtonLabel = input.buttonLabel;
       const matched = this.findTrackedWrites(tab, input.writeId, input.fieldSlot);
-      const targets = matched.length ? matched : this.activeNonEmptyTrackedWrites(tab);
+      // WHY: Enter has an originating editor. A different draft on the same page is not evidence of submission.
+      const targets = matched.length || input.via === "enter" ? matched : this.activeNonEmptyTrackedWrites(tab);
 
       if (targets.length && input.hadContent !== false) {
         highPriority.push(...this.handleFieldTouch(tab, targets, "submitted", true, { via: input.via, buttonLabel: input.buttonLabel }));

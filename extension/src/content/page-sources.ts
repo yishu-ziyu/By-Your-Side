@@ -21,34 +21,152 @@ const ids = new WeakMap<HTMLElement, string>();
 
 const normalizeSourceText = (text: string) => text.replace(/\s+/g, ' ').trim();
 
-function sourceText(element: HTMLElement): string {
-  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-  const pieces: string[] = [];
-  let node: Node | null;
-  let size = 0;
+const EXCLUDED_SOURCE = '[data-bys-translation],[data-bys-pending],script,style,input,textarea,[contenteditable]';
+const EXCLUDED_PHRASE = '[data-bys-translation],[data-bys-pending],script,style,noscript,input,textarea,[contenteditable]';
+const EXCLUDED_PHRASE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'INPUT', 'TEXTAREA']);
+const NUMBER_CANDIDATE_SELECTOR = 'td,th,tr,p,li,pre,blockquote,h1,h2,h3,dd,figcaption';
+const VISIBILITY_OPTS = { checkOpacity: true, checkVisibilityCSS: true } as const;
+const HAS_DIGIT = /\d/;
+const NEEDS_FULL_FOLD = /[^\x00-\x7f\u4e00-\u9fff\u3001\u3002]/;
+const HAS_WHITESPACE = /\s/;
+const HAS_UPPER_ASCII = /[A-Z]/;
+const CACHE_IDLE_MS = 1500;
 
-  while ((node = walker.nextNode())) {
-    const parent = node.parentElement;
-
-    if (parent?.closest('[data-bys-translation],[data-bys-pending],script,style,input,textarea,[contenteditable]')) continue;
-
-    if (parent?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && getComputedStyle(parent).visibility !== 'hidden') { const text = node.textContent ?? ''; pieces.push(text); size += text.length; }
-
-    if (size > 8000) return '';
-  }
-
-  return normalizeSourceText(pieces.join(' '));
+interface NumberIndex {
+  tooLarge: boolean;
+  candidateSet: Set<HTMLElement>;
+  byIntKey: Map<number, Text[]>;
+  fallbackOverflowed: boolean;
 }
 
-function elementText(element: HTMLElement): string {
-  const text = sourceText(element);
+interface PhraseIndex {
+  visible: Map<Element, boolean>;
+  page: string;
+  spans: FoldedSpan[];
+}
+
+interface PageLookupCache {
+  url: string;
+  sourceTexts: WeakMap<HTMLElement, string>;
+  tableHeaders: WeakMap<Element, string>;
+  numbers: NumberIndex | null;
+  phrase: PhraseIndex | null;
+}
+
+let lookupCache: PageLookupCache | null = null;
+let domObserver: MutationObserver | null = null;
+let cacheIdleTimer: ReturnType<typeof setTimeout> | undefined;
+
+function createLookupCache(): PageLookupCache {
+  return {
+    url: location.href,
+    sourceTexts: new WeakMap(),
+    tableHeaders: new WeakMap(),
+    numbers: null,
+    phrase: null,
+  };
+}
+
+function invalidateLookupCache(): void {
+  lookupCache = null;
+}
+
+function teardownLookupCache(): void {
+  if (cacheIdleTimer !== undefined) {
+    clearTimeout(cacheIdleTimer);
+    cacheIdleTimer = undefined;
+  }
+
+  domObserver?.disconnect();
+  domObserver = null;
+  lookupCache = null;
+}
+
+function acquireLookupCache(): PageLookupCache {
+  if (typeof MutationObserver !== 'function' || !document.documentElement) {
+    return createLookupCache();
+  }
+
+  if (!domObserver) {
+    domObserver = new MutationObserver(invalidateLookupCache);
+    domObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+  } else if (domObserver.takeRecords().length > 0) {
+    // WHY: takeRecords drains same-tick synchronous DOM mutations that have not fired the async MutationObserver callback yet.
+    invalidateLookupCache();
+  }
+
+  if (lookupCache && lookupCache.url !== location.href) invalidateLookupCache();
+  if (cacheIdleTimer !== undefined) clearTimeout(cacheIdleTimer);
+  cacheIdleTimer = setTimeout(teardownLookupCache, CACHE_IDLE_MS);
+  lookupCache ??= createLookupCache();
+
+  return lookupCache;
+}
+
+function isSourceNodeVisible(parent: Element): boolean {
+  return !parent.closest(EXCLUDED_SOURCE)
+    && parent.checkVisibility(VISIBILITY_OPTS)
+    && getComputedStyle(parent).visibility !== 'hidden';
+}
+
+function sourceText(element: HTMLElement, cache?: WeakMap<HTMLElement, string>): string {
+  const cached = cache?.get(element);
+
+  if (cached !== undefined) return cached;
+
+  let result = '';
+
+  if (element.childNodes.length === 1 && element.firstChild?.nodeType === 3) {
+    if (isSourceNodeVisible(element)) {
+      const raw = element.firstChild.nodeValue ?? '';
+      result = raw.length > 8000 ? '' : normalizeSourceText(raw);
+    }
+  } else {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const parentVisible = new Map<Element, boolean>();
+    const pieces: string[] = [];
+    let node: Node | null;
+    let size = 0;
+
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+
+      if (!parent) continue;
+      let ok = parentVisible.get(parent);
+
+      if (ok === undefined) {
+        ok = isSourceNodeVisible(parent);
+        parentVisible.set(parent, ok);
+      }
+
+      if (ok) {
+        const text = node.textContent ?? '';
+        pieces.push(text);
+        size += text.length;
+      }
+
+      if (size > 8000) {
+        cache?.set(element, '');
+
+        return '';
+      }
+    }
+
+    result = normalizeSourceText(pieces.join(' '));
+  }
+
+  cache?.set(element, result);
+
+  return result;
+}
+
+function elementText(element: HTMLElement, cache?: WeakMap<HTMLElement, string>): string {
+  const text = sourceText(element, cache);
 
   return text.length <= 8000 ? text : '';
 }
 
-export function registerSource(element: HTMLElement): PageElementSource | null {
-  const text = elementText(element);
-
+function registerSourceWithText(element: HTMLElement, text: string): PageElementSource | null {
   if (!text) return null;
   let id = ids.get(element);
 
@@ -63,6 +181,10 @@ export function registerSource(element: HTMLElement): PageElementSource | null {
   }
 
   return { document: documentToken, id, url: location.href, title: (element.getAttribute('aria-label') ?? element.querySelector('caption,h1,h2,h3')?.textContent ?? document.title).trim().slice(0, 160), text, kind: 'section' };
+}
+
+export function registerSource(element: HTMLElement): PageElementSource | null {
+  return registerSourceWithText(element, elementText(element));
 }
 
 export function resolveSource(source: PageElementSource): HTMLElement | null {
@@ -101,28 +223,147 @@ export function registerSelection(range: Range): PageElementSource | null {
 
 const NOISE_CONTAINER = 'time,nav,aside,header,footer';
 
-function contextTextOf(element: HTMLElement): string {
+function contextTextOf(element: HTMLElement, cache: PageLookupCache): string {
   const row = element.closest<HTMLElement>('tr');
+
   if (row) {
     const table = row.closest('table');
-    const headers = table ? Array.from(table.querySelectorAll<HTMLElement>('caption,thead th')).map(h => sourceText(h)).join(' ') : '';
-    return `${headers} ${sourceText(row)}`.trim();
+    let headers = '';
+
+    if (table) {
+      const cached = cache.tableHeaders.get(table);
+
+      if (cached !== undefined) {
+        headers = cached;
+      } else {
+        headers = Array.from(table.querySelectorAll<HTMLElement>('caption,thead th')).map(h => sourceText(h, cache.sourceTexts)).join(' ');
+        cache.tableHeaders.set(table, headers);
+      }
+    }
+
+    return `${headers} ${sourceText(row, cache.sourceTexts)}`.trim();
   }
+
   const block = element.closest<HTMLElement>('li,p,blockquote,dd,figcaption,article,section');
-  const text = block ? sourceText(block) : sourceText(element);
-  return text || sourceText(element);
+  const text = block ? sourceText(block, cache.sourceTexts) : sourceText(element, cache.sourceTexts);
+
+  return text || sourceText(element, cache.sourceTexts);
 }
 
-function elementStrictNumbers(element: HTMLElement): string[] {
-  return extractStrictNumberSpans(sourceText(element)).map(span => span.comparable);
+function elementStrictNumbers(element: HTMLElement, cache: PageLookupCache): string[] {
+  return extractStrictNumberSpans(sourceText(element, cache.sourceTexts)).map(span => span.comparable);
 }
 
-function matchesContextRequirement(element: HTMLElement, context: readonly string[], strictContext: boolean): boolean {
+function matchesContextRequirement(element: HTMLElement, context: readonly string[], strictContext: boolean, cache: PageLookupCache): boolean {
   if (!context.length) return !strictContext;
-  const matched = hasContextOverlap(context, contextTextOf(element));
+  const matched = hasContextOverlap(context, contextTextOf(element, cache));
+
   if (matched) return true;
   if (strictContext) return false;
+
   return !element.closest('article,[role="article"]');
+}
+
+function intPrefixKeyOf(text: string): number | null {
+  const len = text.length;
+  let i = 0;
+
+  while (i < len) {
+    const c = text.charCodeAt(i);
+
+    if (c >= 48 && c <= 57) {
+      let val = c - 48;
+      let digits = 1;
+      i += 1;
+
+      while (i < len) {
+        const ch = text.charCodeAt(i);
+
+        if (ch >= 48 && ch <= 57) {
+          if (digits < 12) { val = val * 10 + (ch - 48); digits += 1; }
+          i += 1;
+        } else if (ch === 44) {
+          i += 1;
+        } else {
+          break;
+        }
+      }
+
+      return val;
+    }
+
+    i += 1;
+  }
+
+  return null;
+}
+
+function indexTextNodeIntKeys(node: Text, byIntKey: Map<number, Text[]>): void {
+  const data = node.data;
+  const len = data.length;
+  let i = 0;
+
+  while (i < len) {
+    const c = data.charCodeAt(i);
+
+    if (c < 48 || c > 57) { i += 1; continue; }
+    let val = c - 48;
+    let digits = 1;
+    i += 1;
+
+    while (i < len) {
+      const ch = data.charCodeAt(i);
+
+      if (ch >= 48 && ch <= 57) {
+        if (digits < 12) { val = val * 10 + (ch - 48); digits += 1; }
+        i += 1;
+      } else if (ch === 44) {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+
+    if (i < len && data.charCodeAt(i) === 46) {
+      let j = i + 1;
+
+      while (j < len && data.charCodeAt(j) >= 48 && data.charCodeAt(j) <= 57) j += 1;
+      if (j > i + 1) i = j;
+    }
+
+    let list = byIntKey.get(val);
+
+    if (!list) {
+      byIntKey.set(val, [node]);
+    } else if (list[list.length - 1] !== node) {
+      list.push(node);
+    }
+  }
+}
+
+function buildNumberIndex(): NumberIndex {
+  const elements = document.querySelectorAll<HTMLElement>(NUMBER_CANDIDATE_SELECTOR);
+
+  if (elements.length > 5000) {
+    return { tooLarge: true, candidateSet: new Set(), byIntKey: new Map(), fallbackOverflowed: false };
+  }
+
+  const candidateSet = new Set<HTMLElement>(elements);
+  const byIntKey = new Map<number, Text[]>();
+  let fallbackOverflowed = false;
+
+  if (document.body) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let seen = 0;
+
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null, seen += 1) {
+      if (seen >= MAX_TEXT_NODES) fallbackOverflowed = true;
+      // WHY: strict number spans never cross text-node boundaries and always begin with a digit run (ignoring commas), so indexing integer prefixes via charCode scanning avoids regex and object allocations on unqueried numbers.
+      if (HAS_DIGIT.test(node.data)) indexTextNodeIntKeys(node, byIntKey);
+    }
+  }
+
+  return { tooLarge: false, candidateSet, byIntKey, fallbackOverflowed };
 }
 
 export function findUniqueSource(query: string, context: readonly string[] = [], strictContext = false): PageElementSource | null {
@@ -130,30 +371,74 @@ export function findUniqueSource(query: string, context: readonly string[] = [],
 
   if (!needle || needle.length > 200) return null;
   const requireContext = strictContext || !isStrongNumber(query);
+
   if (requireContext && !context.length) return null;
+  const key = intPrefixKeyOf(needle);
 
-  const elements = Array.from(document.querySelectorAll<HTMLElement>('td,th,tr,p,li,pre,blockquote,h1,h2,h3,dd,figcaption'));
+  if (key === null) return null;
+  const cache = acquireLookupCache();
+  cache.numbers ??= buildNumberIndex();
+  // WHY: only the structural number index survives between queries. CSS can change text visibility without a DOM mutation.
+  cache.sourceTexts = new WeakMap();
+  cache.tableHeaders = new WeakMap();
 
-  if (elements.length > 5000) return null;
-  const matches = elements.filter(element =>
-    !element.closest(NOISE_CONTAINER)
-    && element.checkVisibility()
-    && elementStrictNumbers(element).includes(needle),
-  );
-  const leaves = matches.filter(element => !matches.some(other => other !== element && element.contains(other)));
+  if (cache.numbers.tooLarge) return null;
+  const textNodes = cache.numbers.byIntKey.get(key);
 
-  if (leaves.length) {
-    const eligible = leaves.filter(leaf =>
-      elementStrictNumbers(leaf).filter(n => n === needle).length === 1
-      && matchesContextRequirement(leaf, context, requireContext),
-    );
-    return eligible.length === 1 ? registerSource(eligible[0]!) : null;
+  if (textNodes?.length) {
+    const candidateElements = new Set<HTMLElement>();
+
+    for (const node of textNodes) {
+      for (let cur = node.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+        if (cache.numbers.candidateSet.has(cur)) candidateElements.add(cur);
+      }
+    }
+
+    if (candidateElements.size) {
+      const matchedCounts = new Map<HTMLElement, number>();
+      const matches: HTMLElement[] = [];
+
+      for (const element of candidateElements) {
+        if (element.closest(NOISE_CONTAINER) || !element.checkVisibility()) continue;
+        const nums = elementStrictNumbers(element, cache);
+        let count = 0;
+
+        for (const n of nums) if (n === needle) count += 1;
+        if (count > 0) {
+          matches.push(element);
+          matchedCounts.set(element, count);
+        }
+      }
+
+      const leaves = matches.filter(element => !matches.some(other => other !== element && element.contains(other)));
+
+      if (leaves.length) {
+        const eligible = leaves.filter(leaf =>
+          matchedCounts.get(leaf) === 1
+          && matchesContextRequirement(leaf, context, requireContext, cache),
+        );
+
+        if (eligible.length !== 1) return null;
+        const winner = eligible[0]!;
+
+        return registerSourceWithText(winner, elementText(winner, cache.sourceTexts));
+      }
+    }
   }
 
-  return context.length ? groundedFallbackNumber(needle, context) : null;
+  return context.length ? groundedFallbackNumber(needle, key, context, cache) : null;
 }
 
-const foldPhrase = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\u200b-\u200d\u2060\ufeff\u00ad]/g, '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐-―−]/g, '-');
+function foldPhrase(text: string): string {
+  // WHY: ASCII, CJK unified ideographs, and 、/。 are already NFKC-normalized with no curly quotes or zero-width chars, so skipping normalize('NFKC') and regex chains avoids per-node ICU work on common pages.
+  if (!NEEDS_FULL_FOLD.test(text)) {
+    const lowered = HAS_UPPER_ASCII.test(text) ? text.toLowerCase() : text;
+
+    return HAS_WHITESPACE.test(lowered) ? lowered.replace(/\s+/g, '') : lowered;
+  }
+
+  return text.normalize('NFKC').toLowerCase().replace(/[\s\u200b-\u200d\u2060\ufeff\u00ad]/g, '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐-―−]/g, '-');
+}
 
 const MAX_PHRASE_PAGE_CHARS = 1_000_000;
 
@@ -226,13 +511,30 @@ function spanIndexAt(spans: readonly FoldedSpan[], target: number): number {
   return lo;
 }
 
-export function findPhraseSource(query: string, before: string, near: string): PageElementSource | null {
-  const needle = foldPhrase(query);
+function matchesExcludedPhraseEl(el: Element): boolean {
+  return EXCLUDED_PHRASE_TAGS.has(el.tagName.toUpperCase())
+    || el.hasAttribute('data-bys-translation')
+    || el.hasAttribute('data-bys-pending')
+    || el.hasAttribute('contenteditable');
+}
 
-  if (!needle) return null;
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  const visible = new Map<Element, boolean>();
+function buildPhraseIndex(): PhraseIndex {
   const spans: FoldedSpan[] = [];
+
+  const visible = new Map<Element, boolean>();
+  if (!document.body) return { page: '', spans, visible };
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const excluded = new Map<Element, boolean>();
+  const isExcluded = (el: Element | null): boolean => {
+    if (!el) return false;
+    const cached = excluded.get(el);
+
+    if (cached !== undefined) return cached;
+    const res = matchesExcludedPhraseEl(el) || isExcluded(el.parentElement);
+    excluded.set(el, res);
+
+    return res;
+  };
   const chunks: string[] = [];
   let total = 0;
   let seen = 0;
@@ -242,17 +544,19 @@ export function findPhraseSource(query: string, before: string, near: string): P
     const parent = node.parentElement;
 
     if (!parent) continue;
+    // WHY: folding before checkVisibility skips layout/style checks on whitespace-only indentation text nodes without changing seen counts or output spans.
+    const folded = foldPhrase(node.data);
+
+    if (!folded) continue;
     let shown = visible.get(parent);
 
     if (shown === undefined) {
-      shown = !parent.closest('[data-bys-translation],[data-bys-pending],script,style,noscript,input,textarea,[contenteditable]') && parent.checkVisibility({ checkVisibilityCSS: true });
+      if (isExcluded(parent)) continue;
+      shown = parent.checkVisibility(VISIBILITY_OPTS);
       visible.set(parent, shown);
     }
 
     if (!shown) continue;
-    const folded = foldPhrase(node.data);
-
-    if (!folded) continue;
     spans.push({ node, start: total, end: total + folded.length });
     chunks.push(folded);
     total += folded.length;
@@ -260,8 +564,26 @@ export function findPhraseSource(query: string, before: string, near: string): P
     if (total > MAX_PHRASE_PAGE_CHARS) break;
   }
 
+  return { page: chunks.join(''), spans, visible };
+}
+
+function visibilityChanged(index: PhraseIndex): boolean {
+  // WHY: :hover and media queries can reveal a second match, so recheck hidden parents too.
+  for (const [element, shown] of index.visible) {
+    if (element.checkVisibility(VISIBILITY_OPTS) !== shown) return true;
+  }
+  return false;
+}
+
+export function findPhraseSource(query: string, before: string, near: string): PageElementSource | null {
+  const needle = foldPhrase(query);
+
+  if (!needle) return null;
+  const cache = acquireLookupCache();
+  if (!cache.phrase || visibilityChanged(cache.phrase)) cache.phrase = buildPhraseIndex();
+  const { page, spans } = cache.phrase;
+
   if (!spans.length) return null;
-  const page = chunks.join('');
   const context = foldPhrase(near);
   const lead = foldPhrase(before);
   const candidates: PhraseCandidate[] = [];
@@ -296,21 +618,24 @@ export function findPhraseSource(query: string, before: string, near: string): P
 
 const MAX_TEXT_NODES = 20_000;
 
-function groundedFallbackNumber(needle: string, context: readonly string[]): PageElementSource | null {
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  let found: HTMLElement | null = null;
-  let seen = 0;
+function groundedFallbackNumber(needle: string, key: number, context: readonly string[], cache: PageLookupCache): PageElementSource | null {
+  const index = cache.numbers;
 
-  for (let node = walker.nextNode(); node; node = walker.nextNode(), seen += 1) {
-    if (seen >= MAX_TEXT_NODES) return null;
+  if (!index || index.fallbackOverflowed) return null;
+  const nodes = index.byIntKey.get(key);
+
+  if (!nodes?.length) return null;
+  let found: HTMLElement | null = null;
+
+  for (const node of nodes) {
     const parent = node.parentElement;
 
-    if (!parent || parent.closest(`[data-bys-translation],[data-bys-pending],script,style,noscript,input,textarea,[contenteditable],${NOISE_CONTAINER}`)) continue;
-    const hits = extractStrictNumberSpans(node.textContent ?? '').filter(span => span.comparable === needle).length;
+    if (!parent || parent.closest(`${EXCLUDED_PHRASE},${NOISE_CONTAINER}`)) continue;
+    const hits = extractStrictNumberSpans(node.data).filter(span => span.comparable === needle).length;
 
-    if (!hits || !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+    if (!hits || !parent.checkVisibility(VISIBILITY_OPTS)) continue;
     const scope = parent.closest<HTMLElement>('article,[role="article"],li,tr,p,section,div') ?? parent;
-    const scopeText = sourceText(scope);
+    const scopeText = sourceText(scope, cache.sourceTexts);
 
     if (!scopeText || scopeText.length > 1200 || !hasContextOverlap(context, scopeText)) continue;
 
@@ -318,5 +643,5 @@ function groundedFallbackNumber(needle: string, context: readonly string[]): Pag
     found = parent;
   }
 
-  return found ? registerSource(found) : null;
+  return found ? registerSourceWithText(found, elementText(found, cache.sourceTexts)) : null;
 }

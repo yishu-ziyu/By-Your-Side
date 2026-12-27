@@ -85,3 +85,28 @@ test("几个大输入框各有名字：快照里分得清", async () => {
   assert.match(text, /textarea "审核意见" placeholder="请输入内容"/);
   assert.match(text, /div "评论" value="已经写的字"/);
 });
+
+test("body 带 id 时子元素路径仍锚定在 body；深层内嵌 id 节点仍写出短路径", async () => {
+  installFakePage(h("body", { id: "page-body", rect: [0, 0, 900, 700] },
+    h("div", { rect: [10, 10, 200, 30] }, h("button", { rect: [10, 10, 80, 24] }, "普通按钮")),
+    h("div", { rect: [10, 50, 200, 30], style: { display: "none" } }, "隐藏兄弟"),
+    h("div", { rect: [10, 90, 200, 30] }, h("button", { rect: [10, 90, 80, 24] }, "第三个块")),
+  ));
+  const scope = globalThis as unknown as { __sideagent?: { snapshot(scope?: string): string } };
+  delete scope.__sideagent;
+  await import(`./snapshot.js?run=${runs++}`);
+  const text = scope.__sideagent!.snapshot("viewport");
+  assert.match(text, /button "普通按钮" loc=css:body > div:nth-of-type\(1\) > button:nth-of-type\(1\)/);
+  assert.match(text, /button "第三个块" loc=css:body > div:nth-of-type\(3\) > button:nth-of-type\(1\)/);
+});
+
+test("被小尺寸 overflow:hidden 容器裁切的 position:fixed 按钮在视口快照里依然可见", async () => {
+  const text = await snapshotOf(
+    h("div", { rect: [0, 0, 20, 20], style: { overflowX: "hidden", overflowY: "hidden" } },
+      h("button", { rect: [100, 100, 80, 28], style: { position: "fixed" } }, "悬浮提交"),
+      h("button", { rect: [100, 140, 80, 28] }, "被裁掉的按钮"),
+    ),
+  );
+  assert.match(text, /button "悬浮提交"/);
+  assert.doesNotMatch(text, /被裁掉的按钮/);
+});
