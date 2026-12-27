@@ -11,11 +11,12 @@ for (const provider of ['stepfun', 'stepfun-realtime']) for (const phase of ['st
     class UnwantedDevice { constructor() { opens++; throw new Error('unexpected device'); } }
     let resolveSettings!: (settings: Record<string, unknown>) => void;
     const stored = new Promise<Record<string, unknown>>(resolve => { resolveSettings = resolve; });
+    let requested = false;
     const runtime = {
       id: 'own',
       onMessage: { addListener: (fn: typeof receive) => { receive = fn; } },
       connect: () => ({
-        onMessage: { addListener: (fn: (result: unknown) => void) => { void stored.then(fn); } },
+        onMessage: { addListener: (fn: (result: unknown) => void) => { requested = true; void stored.then(fn); } },
         onDisconnect: { addListener() {} }, disconnect() {},
       }),
     };
@@ -26,6 +27,7 @@ for (const provider of ['stepfun', 'stepfun-realtime']) for (const phase of ['st
     }
     installPushToTalk();
     const start = send('start');
+    assert.ok(requested, '录音页必须先向后台请求配置');
     await send(phase);
     resolveSettings({ provider, key: 'fixture', nonce: 'fixture' });
     const result = await start;
