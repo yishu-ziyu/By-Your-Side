@@ -101,12 +101,18 @@ type Row = { name: string; status: string; exitCode: number | null; seconds: num
 type NodeResult = { node: string; ran: Row[]; raw: string; timedOut?: boolean };
 
 async function runNode(node: Node, names: string[]): Promise<NodeResult> {
+  if (!names.length) return { node: node.name, ran: [], raw: "" };
   if (node.kind === "local") {
-    execFileSync("bash", ["-lc", `rm -f ${OUT}/summary-*.json`]);
-    const r = await sh("npx", ["tsx", join(HERE, "run-all.mts"), `--only=${names.join(",")}`, `--jobs=${node.jobs}`], undefined, { SIDEAGENT_ACCEPTANCE_DIST: distDir });
-    const latest = execFileSync("bash", ["-lc", `ls -t ${OUT}/summary-*.json | head -1`], { encoding: "utf8" }).trim();
-    const summary = JSON.parse(await readFile(latest, "utf8"));
-    return { node: node.name, ran: summary.results, raw: r.out };
+    // WHY: 只读本次子进程写出的结果，同一目录里的旧报告或并发任务不能替它报通过。
+    const runStamp = new Date().toISOString().replace(/[:.]/g, "-") + "-" + crypto.randomUUID();
+    const r = await sh("npx", ["tsx", join(HERE, "run-all.mts"), `--only=${names.join(",")}`, `--jobs=${node.jobs}`], undefined, { SIDEAGENT_ACCEPTANCE_DIST: distDir, BYS_SHARD_STAMP: runStamp });
+    try {
+      const { results } = JSON.parse(await readFile(join(OUT, `summary-${runStamp}.json`), "utf8")) as { results: Row[] };
+      if (Array.isArray(results) && results.every(row => names.includes(row?.name) && ["pass", "fail"].includes(row.status))) {
+        return { node: node.name, ran: results, raw: r.out };
+      }
+    } catch { /* WHY: 子进程可能在写完汇总前就退出，交给下方按缺失用例汇报。 */ }
+    return { node: node.name, ran: [], raw: r.out, timedOut: r.timedOut };
   }
   const deadline = (5 + Math.ceil(names.length / node.jobs) * 6) * 60_000;
   const r = node.kind === "ssh"
@@ -228,6 +234,7 @@ console.log(`用例 ${wanted.length} 个 → ${nodes.map((n) => `${n.name}×${sh
 
 const ready: Node[] = [];
 for (const node of nodes) {
+  if (!prepare && !shards.get(node)?.length) continue;
   if ((await syncNode(node)) && (await ensureChrome(node))) ready.push(node);
   else console.log(`[${node.name}] 不可用，本片用例记为未跑`);
 }

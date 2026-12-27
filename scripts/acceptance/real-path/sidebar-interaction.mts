@@ -2,7 +2,7 @@ import { useSavedSettingsModel } from './inproc-config.mts';
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
+import { walk, createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel, textOf, type Rule } from "./scripted-model.mts";
 
 requireHeadless();
@@ -180,12 +180,9 @@ try {
   const worker = await rp.attach((await rp.serviceWorker())!.targetId);
   await rp.evaluate(worker, `chrome.tabs.query({}).then(tabs => { const t=tabs.find(t => t.url === ${JSON.stringify(`${origin}/writers`)}); return chrome.tabs.sendMessage(t.id,{type:'ask-hotkey'}); })`);
 
-  type ShadowNode = { attributes?: string[]; children?: ShadowNode[]; shadowRoots?: ShadowNode[]; backendNodeId: number };
-
   const shadow = await until(async () => {
     const doc = await rp!.cdp.send("DOM.getDocument", { depth:-1, pierce:true }, work);
-    const find = (node: ShadowNode): ShadowNode | undefined => node.attributes?.includes('data-sideagent-ask') ? node : [...(node.children ?? []), ...(node.shadowRoots ?? [])].map(find).find(Boolean);
-    const host = find(doc.root);
+    const host = walk(doc.root, node => node.attributes?.includes('data-sideagent-ask') === true);
 
     if (!host?.shadowRoots?.[0]) return undefined;
 

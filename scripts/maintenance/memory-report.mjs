@@ -18,7 +18,8 @@ for (const dir of readdirSync(root)) {
     if (!line) continue;
     let event;
     try { event = JSON.parse(line); } catch { continue; }
-    const key = `${event.session}|${event.time}|${event.type}|${JSON.stringify(event.data).slice(0, 200)}`;
+    if (!event || typeof event.time !== "string" || !Number.isFinite(Date.parse(event.time)) || typeof event.type !== "string") continue;
+    const key = `${event.session}|${event.time}|${event.type}|${JSON.stringify(event.data ?? {}).slice(0, 200)}`;
 
     if (seen.has(key)) continue;
     seen.add(key);

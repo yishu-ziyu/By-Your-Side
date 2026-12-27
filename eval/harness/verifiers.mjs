@@ -451,7 +451,7 @@ export function runDeterministicChecks(task, tr, tracePath) {
     const tabsVerified = Boolean(checks.tabs && fails.every((f) => !f.startsWith("tab ") && !f.startsWith("required tab") && !f.startsWith("no final tab")));
     const changed = Boolean(
       tr?.page_changed
-      || userDownloads(tr).length > 0
+      || userDownloads(tr, tracePath).length > 0
       || (tr?.page_state?.translationCount ?? 0) > 0
       || tr?.page_state?.hasMarksOverlay
       || langShifted

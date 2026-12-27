@@ -34,9 +34,7 @@ const localSite = createServer((req, res) => {
 await new Promise<void>(r => localSite.listen(0, "127.0.0.1", r));
 const localPort = siteAddress(localSite).port;
 
-const proxyHits: string[] = [];
 const proxyServer = createServer((req, res) => {
-  proxyHits.push(`${req.method} ${req.url}`);
   const parsed = new URL(req.url!);
   const upstream = httpRequest(
     {

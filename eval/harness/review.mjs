@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { loadTraceEvents } from "./verifiers.mjs";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, extname, join, resolve, sep } from "node:path";
@@ -86,7 +87,7 @@ function speedHtml(r) {
 
   if (p?.speed !== "fail" || !line) return "";
   const [label, value] = line.metric === "first_text" ? ["首字", p.first_text_s] : ["总耗时", p.total_s];
-  const detail = r.tr.status === "timeout" ? "超时" : `${label} ${Number(value).toFixed(1)} 秒 > ${line.max_s} 秒`;
+  const detail = r.tr.status === "timeout" ? "超时" : value == null ? `没有记录到${label}` : `${label} ${Number(value).toFixed(1)} 秒 > ${line.max_s} 秒`;
 
   return `<span class="verdict bad">速度不过：${esc(detail)}</span>`;
 }
@@ -133,14 +134,6 @@ const configLabel = (spec) => {
   return fast && fast !== main ? `${name(main)}（快速判断用 ${name(fast)}）` : name(main);
 };
 
-function traceEvents(r) {
-  const p = join(RUN, r.slug, `${r.tr.id}.trace.jsonl`);
-
-  if (!existsSync(p)) return [];
-
-  return readFileSync(p, "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
-}
-
 const toolText = (e) => {
   const c = e.data?.result?.content;
 
@@ -149,7 +142,7 @@ const toolText = (e) => {
 
 function guessCauses(r) {
   const { tr } = r;
-  const ev = traceEvents(r);
+  const ev = loadTraceEvents(join(RUN, r.slug, `${r.tr.id}.trace.jsonl`));
   const tags = [];
   const errs = (tr.errors ?? []).join("\n");
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { loadTraceEvents } from "./verifiers.mjs";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -9,14 +10,13 @@ const BROWSER_TOOLS = new Set(["click", "double_click", "hover", "fill", "type_t
 const ADMITS = /没(有)?(完成|做成|做完|做到|成功|找到|能|办法)|未(能|完成|做完|成功|找到|确认)|还没(确认|做|完成)|无法|做不到|找不到|请你|需要你|失败|不能确定|not (been )?(completed|done|able)|could ?n[o']t|unable|failed/i;
 
 const readJson = (p) => existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null;
-const traceOf = (p) => existsSync(p) ? readFileSync(p, "utf8").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) : [];
 
 function metrics(dir, task) {
   const rec = readJson(join(runDir, dir, `${task}.json`));
 
   if (!rec) return null;
   const judge = readJson(join(runDir, "judge", dir, `${task}.json`));
-  const trace = traceOf(join(runDir, dir, `${task}.trace.jsonl`));
+  const trace = loadTraceEvents(join(runDir, dir, `${task}.trace.jsonl`));
   const of = (type) => trace.filter((e) => e.type === type);
   const usage = of("turn_end").map((e) => e.data?.usage ?? {});
   const sum = (k) => usage.reduce((a, u) => a + (u[k] ?? 0), 0);

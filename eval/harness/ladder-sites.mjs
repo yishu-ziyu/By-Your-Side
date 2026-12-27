@@ -32,7 +32,6 @@ const DUPLEX_BOOKS = [
 
 export async function startLadderSites() {
   const server = createServer((req, res) => {
-    const port = server.address().port;
     const path = new URL(req.url, "http://x").pathname;
     const send = (html) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page(html));
 

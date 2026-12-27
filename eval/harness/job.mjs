@@ -17,6 +17,14 @@ const iso = (ms) => new Date(ms).toISOString();
 
 export const slugOf = (model) => model.replace(/[^a-z0-9.-]+/gi, "_");
 
+export function gradedTurn(msgs) {
+  const afterUser = msgs.slice(msgs.findLastIndex((m) => /\buser\b/.test(m.cls)) + 1);
+  const answers = afterUser.filter((m) => /assistant/.test(m.cls) && !/opening-line|error/.test(m.cls) && m.kind !== "ack" && m.text && !MODEL_EMPTY.test(m.text));
+  const empty = answers.length ? undefined : afterUser.find((m) => MODEL_EMPTY.test(m.text));
+
+  return { afterUser, answers, empty };
+}
+
 const PANEL_PROBE = `(() => {
   const txt = (el) => (el?.innerText ?? "").trim();
   const q = (s) => document.querySelector(s);
@@ -640,17 +648,16 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
     }
 
     if (snap && !snap.error) {
-      const afterUser = snap.msgs.slice(snap.msgs.findLastIndex((m) => /\buser\b/.test(m.cls)) + 1);
+      const { afterUser, answers, empty } = gradedTurn(snap.msgs);
       rec.panel_messages = afterUser;
 
       if (task.interject) {
         const userIdx = snap.msgs.map((m, i) => (/\buser\b/.test(m.cls) ? i : -1)).filter((i) => i >= 0);
         rec.panel_messages_all = snap.msgs.slice((userIdx[askedBefore] ?? -1) + 1);
       }
-      const reply = afterUser.find((m) => /assistant/.test(m.cls) && !/opening-line|error/.test(m.cls) && m.kind !== "ack" && m.text);
+      const reply = answers[0];
 
       if (reply) { const at = firstSeen.get(reply.id) ?? endAt; rec.timestamps.first_answer_text = iso(at); rec.seconds_to_first_answer_text = t(at); }
-      const answers = snap.msgs.filter((m) => /assistant/.test(m.cls) && m.text);
       rec.final_answer_verbatim = answers.at(-1)?.text ?? "";
       rec.panel_runs = snap.runs;
 
@@ -658,9 +665,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
 
       if (!rec.final_answer_verbatim && afterUser.length) rec.final_answer_verbatim = afterUser.map((m) => m.text).join("\n");
 
-      const empty = afterUser.find((m) => MODEL_EMPTY.test(m.text));
-
-      if (!answers.length && empty) { rec.status = "environment"; rec.environment = { kind: "model_empty", text: empty.text.slice(0, 200) }; }
+      if (empty) { rec.status = "environment"; rec.environment = { kind: "model_empty", text: empty.text.slice(0, 200) }; }
     }
 
     if (task.parallel) {
@@ -702,7 +707,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
         tabs: tabs.map((x) => ({ url: x.url, title: x.title })),
       };
       rec.page_changed = rec.final_page.url !== task.site_url;
-      rec.environment = initialAlive ? siteBlock(await observeSite()) : null;
+      rec.environment ??= initialAlive ? siteBlock(await observeSite()) : null;
       rec.final_page_text = captureSid ? await Promise.race([
         evalIn(captureSid, `(()=>{const f=[...document.querySelectorAll('input,select,textarea')].filter(e=>e.type!=='hidden'&&e.type!=='password').slice(0,80).map(e=>(e.name||e.id||e.type)+'='+(e.type==='checkbox'||e.type==='radio'?e.checked:(e.tagName==='SELECT'?(e.selectedOptions[0]?.text??''):e.value))).join('; ');return (document.body?.innerText??'').slice(0,30000)+(f?'\\n[form fields] '+f:'')})()`),
         sleep(5000).then(() => null)]).catch(() => null) : null;
