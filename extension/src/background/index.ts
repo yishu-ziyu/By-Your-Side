@@ -616,8 +616,9 @@ const transport = new Uplink({
      syncConversationTitle(msg.conversation.id, msg.conversation.title);
      controller(msg.conversation.id);
      reading.created(msg);
-     broadcastConversations();
+     // WHY: the requester must receive the request-to-conversation mapping before the general selection update.
      broadcastToAllPanels({ kind: "server", msg });
+     broadcastConversations();
 
      return;
    }

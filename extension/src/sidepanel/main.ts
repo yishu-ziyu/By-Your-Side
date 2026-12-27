@@ -580,7 +580,6 @@ type ConversationCreation = { phase: "idle" } | {
   // WHY: pending 是“只摆了空白首页、还没真建”的状态。发出第一句话才建，没发就走不留空会话。
   phase: "pending" | "send_when_created";
   id: string;
-  previousDraft: string | null;
 };
 let creation: ConversationCreation = { phase: "idle" };
 
@@ -1221,30 +1220,24 @@ function focusInputIfUnblocked(): void {
   inputEl.focus({ preventScroll: true });
 }
 
-function selectConversation(id: string, notify = true, previousDraft: string | null = creation.phase === "idle" || creation.phase === "pending" ? null : creation.previousDraft, deleted = false): void {
+function selectConversation(id: string, notify = true, replacedId?: string): void {
+  const replacing = replacedId === selectedConversationId;
   const waiting = sendAfterRead.get(selectedConversationId);
   if (waiting && waiting.target !== targetedTask) { waiting.target = targetedTask; waiting.text = null; }
   targetedTask = null;
   const preserveInitialDraft = !hasConversation() && (inputEl.value.length > 0 || attachments.getAttachments().length > 0 || pendingAsk !== null);
 
-  if (deleted || id !== selectedConversationId) { cancelPendingKeySaves(); if (!voiceStartPending) voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
+  if (replacing || id !== selectedConversationId) { cancelPendingKeySaves(); if (!voiceStartPending) voiceUI.stop(); dictationUI?.cancel(); memoryInline.asksUnanswered("switched_conversation"); }
   completedConversations.delete(id);
   const currentSummary = conversations.get(id);
   if (currentSummary?.unread) conversations.set(id, { ...currentSummary, unread: false });
   conversationMenuCtrl.close(false);
 
-  if (deleted || id !== selectedConversationId || !hasConversation()) {
-    const recycled = deleted && id === selectedConversationId;
-    const typed = previousDraft !== null && inputEl.value !== previousDraft ? inputEl.value : null;
-
-    if (typed !== null && previousDraft !== null) inputEl.value = previousDraft;
-    if (creation.phase !== "idle") creation.previousDraft = null;
-
-    if (!deleted && hasConversation()) saveDraft();
-    // WHY: 离开的还是一个没建出来的空白时，里面的字不能丢：还没开始建就先存着，下次出现空白首页放回去；
-    if (creation.phase !== "idle" && creation.id === selectedConversationId && id !== creation.id) {
-      if (creation.phase === "pending") stashPendingDraft(creation.id);
-      else moveDraft(creation.id, id);
+  if (replacing || id !== selectedConversationId || !hasConversation()) {
+    const recycled = replacing && id === selectedConversationId;
+    if (!replacing && hasConversation()) saveDraft();
+    if (creation.phase === "pending" && creation.id === selectedConversationId && id !== creation.id) {
+      stashPendingDraft(creation.id);
     }
     selectedConversationId = id;
     availability = hasTransport() ? "ready" : "selected_offline";
@@ -1271,8 +1264,7 @@ function selectConversation(id: string, notify = true, previousDraft: string | n
       draftRestoreGeneration += 1;
       currentDraftReady = true;
       updateStarterVisibility();
-    } else if (typed !== null) { inputEl.value = typed; syncSteerSend(); autoResize(); saveDraft(); currentDraftReady = true; updateStarterVisibility(); }
-    else void restoreDraft(id).catch(() => addMsg("msg error", "未能恢复这段会话的输入草稿。"));
+    } else void restoreDraft(id).catch(() => addMsg("msg error", "未能恢复这段会话的输入草稿。"));
   }
 
   renderConversations();
@@ -1341,7 +1333,7 @@ function requestNewConversation(continueDraft?: string): boolean {
 
   if (hasConversation()) saveDraft();
   const id = crypto.randomUUID();
-  creation = { phase: "pending", id, previousDraft: null };
+  creation = { phase: "pending", id };
   if (continueDraft) {
     conversationDrafts.set(id, { text: continueDraft, attachments: [], pages: [], ask: null });
   } else if (pendingDraft) {
@@ -1375,23 +1367,40 @@ function moveDraft(from: string, to: string): void {
   draftFingerprints.delete(from);
 }
 
-// WHY: 空白首页上点建议按钮、回答卡片，走的是带现成文字的发送。建会话期间先记下来，建好再发。
-let pendingSend: { quick?: string; quickPage?: PageContext } | null = null;
+type SubmittedInput = {
+  text: string;
+  quick: boolean;
+  context?: PageContext;
+  mentioned: PageContext[];
+  pendingAtts: Attachment[];
+  ask: PendingAsk | null;
+};
 
-function deferSend(quick?: string, quickPage?: PageContext): false {
-  const pending = creation.phase === "pending";
+let pendingSend: { input: SubmittedInput; fingerprint?: string } | null = null;
+
+function deferSend(input: SubmittedInput): false {
+  if (creation.phase !== "pending") return false;
+  saveDraft();
   creation.phase = "send_when_created";
-  pendingSend = { quick, quickPage };
-  if (pending) createPendingConversation();
+  pendingSend = { input, fingerprint: draftFingerprints.get(creation.id) };
+  createPendingConversation();
   return false;
 }
 
-// WHY: 停在空白上就开口说话的话，建好会话后由语音端把开头的指令投到新会话；打字的话直接发
 function sendAfterCreated(conversationId: string): void {
   if (voiceStartPending) { voiceStartPending = false; voiceUI.retarget(conversationId); return; }
   const held = pendingSend;
   pendingSend = null;
-  sendInput(held?.quick, held?.quickPage);
+  if (held) submitInput(held.input, held.fingerprint !== draftFingerprints.get(conversationId));
+}
+
+function resetCreationAfterFailure(): void {
+  if (creation.phase !== "send_when_created") return;
+  creation.phase = "pending";
+  if (creation.id !== selectedConversationId) stashPendingDraft(creation.id);
+  pendingSend = null;
+  if (voiceStartPending) voiceUI.stop();
+  voiceStartPending = false;
 }
 
 // WHY: 第一句话发出去了才真建会话。建不出来就退回空白首页，字还在。
@@ -1401,9 +1410,7 @@ function createPendingConversation(): void {
 
   // WHY: 后台转发消息要经过某个会话的控制器。借 default 的传，不依赖空白首页的编号有没有控制器。
   if (!send({ type: "conversation_create", requestId: id, conversationId: "default" })) {
-    creation = { phase: "pending", id, previousDraft: creation.previousDraft };
-    pendingSend = null;
-    voiceStartPending = false;
+    resetCreationAfterFailure();
     noticeSendFailed();
   } else {
     if (bootCreateTimer !== null) clearTimeout(bootCreateTimer);
@@ -1411,9 +1418,8 @@ function createPendingConversation(): void {
       bootCreateTimer = null;
 
       if (creation.phase !== "send_when_created" || creation.id !== id) return;
-      creation = { phase: "pending", id, previousDraft: creation.previousDraft };
-      pendingSend = null;
-      voiceStartPending = false;
+      resetCreationAfterFailure();
+      noticeSendFailed();
       renderConversations();
     }, BOOT_CREATE_FALLBACK_MS);
   }
@@ -4742,7 +4748,8 @@ const inputContext = (): VoiceInputContext => {
 // WHY: 停在还没建的空白上就开口说话，先建会话，建好再由 retarget 把开头的指令投到新会话。先回 true，让语音端等着。
 let voiceStartPending = false;
 function sendVoice(msg: ClientMessage): boolean {
-  if (creation.phase !== "idle" && msg.type === "voice" && msg.command.kind === "start") {
+  if (creation.phase !== "idle" && creation.id === selectedConversationId && msg.type === "voice" && msg.command.kind === "start") {
+    if (pendingSend) return false;
     voiceStartPending = true;
     if (creation.phase === "pending") { creation.phase = "send_when_created"; createPendingConversation(); }
     return true;
@@ -4863,8 +4870,9 @@ function handleServerMessage(raw: string | ServerMessage): void {
 
     const completed = msg.type === "conversation_created" && takeConversationCreation(msg.requestId);
     if (completed) {
+      // WHY: 刚按发送就切去旧会话时，创建结果仍属于原请求。只向它返回的编号移交草稿。
       moveDraft(completed.id, msg.conversation.id);
-      selectConversation(msg.conversation.id, true, completed.previousDraft);
+      selectConversation(msg.conversation.id, true, completed.id);
 
       if (completed.phase === "send_when_created") sendAfterCreated(msg.conversation.id);
     }
@@ -5133,7 +5141,7 @@ function handleBgMessage(envelope: BgToPanel): void {
       applyTeamRun(emptyTeamRun());
     }
 
-    creation = { phase: "idle" };
+    resetCreationAfterFailure();
     sendWhenRead(selectedConversationId);
     renderConversations();
     modelMenu.reset();
@@ -5332,7 +5340,7 @@ function handleConversationDeleted(id: string, nextSelectedId: string): void {
   for (const table of [completedConversations, resultByConversation, separateAskOrigins, resendAfterConnect, conversationDrafts, draftFingerprints, sendAfterRead]) table.delete(id);
   attachments.forget(id);
   fileErrorsElsewhere.delete(id);
-  if (selectedConversationId === id) selectConversation(nextSelectedId, true, null, true);
+  if (selectedConversationId === id) selectConversation(nextSelectedId, true, id);
   else renderConversations();
   draftWrites = draftWrites.catch(() => {}).then(() => chrome.storage.local.remove([DRAFT_KEY + id, DRAFT_ATTACHMENTS_KEY + id]));
 }
@@ -5969,8 +5977,6 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     return false;
   }
 
-  const held=panelLive(sessionRun.values(), teamView).userHasPage;
-
   const typed = Array.from(quick ?? inputEl.value).filter((ch) => {
     const code = ch.charCodeAt(0);
 
@@ -6001,12 +6007,6 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     return false;
   }
 
-  if (creation.phase !== "idle") return deferSend(quick, quickPage);
-
-  for (const oldBtn of messagesEl.querySelectorAll(".notice-continue-btn")) oldBtn.remove();
-
-  if (!panelActivity.running&&!held) runStartAt = Date.now();
-
   const context: PageContext | undefined = quickPage ?? (pendingAsk && !quick
     ? {
         tabId: pendingAsk.tabId,
@@ -6017,6 +6017,18 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     : undefined);
 
   const mentioned = quick ? [] : tabMentions.pages();
+
+  // WHY: 创建会话的等待期间，用户可能继续改字。只发送按下发送时已确认的内容，后来输入的保留为草稿。
+  const input = { text, quick: !!quick, context, mentioned, pendingAtts, ask: quick ? null : pendingAsk };
+  if (creation.phase !== "idle" && creation.id === selectedConversationId) return deferSend(input);
+  return submitInput(input);
+}
+
+function submitInput(input: SubmittedInput, keepDraft = false): boolean {
+  const { text, quick, context, mentioned, pendingAtts, ask } = input;
+  const held = panelLive(sessionRun.values(), teamView).userHasPage;
+  for (const oldBtn of messagesEl.querySelectorAll(".notice-continue-btn")) oldBtn.remove();
+  if (!panelActivity.running && !held) runStartAt = Date.now();
 
   const clientAttachments = pendingAtts.length > 0 ? pendingAtts : undefined;
   const conversation = selectedConversationId;
@@ -6050,7 +6062,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   if (!panelActivity.running && !held) { currentCitationSource = citationPage ? captureCitationContext(citationPage) : null; citationRequestPending = true; }
 
   const queued = queuedSends.some((e) => e.kind === "client" && e.msg.type === "task_action" && e.msg.request.requestId === request.requestId);
-  unconfirmedSend = { requestId: request.requestId, text, ask: quick ? null : pendingAsk, attachments: pendingAtts, conversationId: conversation, postedOn: queued ? "queued" : channel.port ?? "queued" };
+  unconfirmedSend = { requestId: request.requestId, text, ask, attachments: pendingAtts, conversationId: conversation, postedOn: queued ? "queued" : channel.port ?? "queued" };
 
   materialsTray?.noteRequestSent({ ...request, context: context ?? (activeTabInfo ? {
     tabId: activeTabInfo.id, title: activeTabInfo.title, url: activeTabInfo.url,
@@ -6076,7 +6088,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
   resendAfterConnect.delete(conversation);
   if (!quick) userSentAt = performance.now();
 
-  if (quick) return true;
+  if (quick || keepDraft) return true;
   inputEl.value = "";
   tabMentions.clear();
   syncSteerSend();
