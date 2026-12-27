@@ -330,8 +330,9 @@ export class AnswerSources {
         this.lastCitedText = text;
         return this.lastCitedResult.slice();
       }
-      if (this.lastCitedPlainProse && !NON_PLAIN_PROSE_RE.test(tailWindow)) {
-        const segment = text.slice(this.lastCitedScanFrom);
+      // WHY: an opening card can be many chunks behind its closing tag. Inspect everything since the last parsed citation.
+      const segment = text.slice(this.lastCitedScanFrom);
+      if (this.lastCitedPlainProse && !NON_PLAIN_PROSE_RE.test(segment)) {
         const cites = extractProseCites(segment);
         let maxEnd = 0;
         let missed = this.lastCitedHasMiss;

@@ -137,3 +137,25 @@ test("AnswerSources.cited incremental cache matches fresh parsing across streami
   archivedLoaded = true;
   assert.deepEqual(store.cited(replyWithArchive).map(source => source.id), [archivedSource.id]);
 });
+
+test("纯正文后流式追加图表，跨块的卡片标签不能让节点引用消失", () => {
+  const records = [
+    { id: "s11223344", text: "Distributed cluster latency dropped by 42 percent in Tokyo.", from: "https://example.com/1" },
+    { id: "s55667788", text: "Quarterly revenue grew steadily across enterprise customers.", from: "https://example.com/2" },
+  ];
+  const prose = '<cite source="s11223344" anchor="latency dropped by 42 percent">延迟下降</cite>。\n';
+  const card = '<card title="概览"><diagram>A["增长"] --> B["结论"]</diagram><cite node="A" source="s55667788" anchor="revenue grew steadily" /></card>';
+  for (const step of [1, 3, 12, 47]) {
+    const stream = new AnswerSources();
+    stream.restore(records);
+    let text = prose;
+    assert.equal(stream.cited(text).length, 1);
+    for (let i = 0; i < card.length; i += step) {
+      text += card.slice(i, i + step);
+      const fresh = new AnswerSources();
+      fresh.restore(records);
+      assert.deepEqual(stream.cited(text), fresh.cited(text), 'chunk ' + step + ' at ' + i);
+    }
+    assert.deepEqual(stream.cited(text).map(source => source.id).sort(), records.map(source => source.id));
+  }
+});
