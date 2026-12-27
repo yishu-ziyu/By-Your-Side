@@ -332,3 +332,9 @@ test("timeoutMs expires pending promises, respects sleep wait credit, and stops 
     /computed for over 1 second/,
   );
 });
+
+test("未等待的操作在脚本返回时被拒绝，不能先派发给浏览器", async () => {
+  const host = fakeHost();
+  await assert.rejects(runBrowserProgram({ code: "browser.snapshot(); return 1;", call: host.call }), /Unawaited browser calls/);
+  assert.deepEqual(host.calls, []);
+});

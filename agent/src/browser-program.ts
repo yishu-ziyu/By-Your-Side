@@ -1223,9 +1223,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
   vm.setProp(vm.global, "__consoleUsed", consoleUsed);
   consoleUsed.dispose();
 
-  async function drainPendingJobs(): Promise<void> {
-    let sliceStart = Date.now();
-    cpuDeadline = sliceStart + CPU_MS;
+  function drainJobSlice(): boolean {
+    const sliceStart = Date.now();
 
     for (;;) {
       guard();
@@ -1237,15 +1236,12 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         throw thrown(error);
       }
 
-      if (jobs.value === 0 || !vm.runtime.hasPendingJob()) return;
+      if (jobs.value === 0 || !vm.runtime.hasPendingJob()) return true;
       const now = Date.now();
 
       // WHY: keep one 1s CPU budget across microtask batches so infinite Promise loops cannot bypass it, while yielding between long slices so AbortSignal still interrupts promptly.
       if (now >= cpuDeadline) throw stop(CPU_BUDGET_ERROR);
-      if (now - sliceStart >= MICROTASK_YIELD_MS) {
-        await yieldTick();
-        sliceStart = Date.now();
-      }
+      if (now - sliceStart >= MICROTASK_YIELD_MS) return false;
     }
   }
 
@@ -1286,7 +1282,9 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
     for (;;) {
       wakeSignal.reset();
-      await drainPendingJobs();
+      cpuDeadline = Date.now() + CPU_MS;
+      // WHY: even awaiting an already resolved promise dispatches queued host actions before the unawaited-call check.
+      while (!drainJobSlice()) await yieldTick();
 
       const state = vm.getPromiseState(program);
 
