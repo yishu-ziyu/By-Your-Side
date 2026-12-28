@@ -1,3 +1,5 @@
+import { positionPath } from "../shared/css-path.js";
+import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { readingSurface } from "../shared/reading-scope.js";
 import { readMainText } from "./read-main-text.js";
 import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
@@ -191,7 +193,9 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
         path = tag;
       } else if (el.id) {
         path = `#${CSS.escape(el.id)}`;
-      } else if (!el.parentElement || idx === 0) {
+      } else if (idx === 0 && el.parentElement) {
+        path = positionPath(el);
+      } else if (!el.parentElement) {
         path = tag;
       } else {
         const parentPath = prefixAt(idx - 1);
@@ -375,7 +379,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
       let rect: DOMRect | null = null;
 
       // WHY: checkVisibility() is always false for display:contents (no layout box), so checking it first avoids calling getComputedStyle on every visible element.
-      if (!el.checkVisibility(VISIBILITY_OPTS)) {
+      if (!Element.prototype.checkVisibility.call(el, VISIBILITY_OPTS)) {
         if (!hasNoOwnBox(el)) return;
         boxless = true;
       } else {
@@ -408,14 +412,17 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
       ancestorNth.push(nth);
       ancestorPrefix.push(undefined);
 
+      const sensitive = el.getAttribute("contenteditable") !== null && readFieldInPage.call(el, null, 0, SENSITIVE_FIELD_NAME.source)?.sensitive;
       if (!boxless && inVp) {
-        const d = describe(el, tag, stackIdx);
+        const d = sensitive ? emitLine(el, `textbox "${clean(el.getAttribute("aria-label") ?? "", MAX_LABEL)}" [sensitive]`, stackIdx) : describe(el, tag, stackIdx);
 
         if (d) pushLine(pad(depth) + d);
       }
 
-      if (el.shadowRoot) walkChildren(el.shadowRoot, depth + 1, boxless, inVp);
-      walkChildren(el, depth, boxless, inVp);
+      if (!sensitive) {
+        if (el.shadowRoot) walkChildren(el.shadowRoot, depth + 1, boxless, inVp);
+        walkChildren(el, depth, boxless, inVp);
+      }
 
       ancestorEls.pop();
       ancestorNth.pop();

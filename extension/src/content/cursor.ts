@@ -1149,10 +1149,11 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     let elapsed = 0;
 
     const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
       elapsed += dt * 1000;
-      [s, v] = springStep(s, v, dt, spring);
+      const steps = Math.max(1, Math.ceil(dt * 120));
+      for (let i = 0; i < steps; i++) [s, v] = springStep(s, v, dt / steps, spring);
       const target = companion ? inst.companion?.point ?? inst.aim ?? from : to;
       if (!springSettled(s, v) && elapsed < ms * 2) {
         setPos(inst, pointOnArc(from, target, s));
@@ -1172,15 +1173,15 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
   function scheduleSettle(inst: Instance, delay = PARK_AFTER_MS): void {
     clearTimeout(inst.parkTimer);
-    inst.parkTimer = setTimeout(() => afterLabelFades(inst, () => clearDoneAction(inst)), delay);
+    inst.parkTimer = setTimeout(() => afterLabelFades(inst, () => clearTerminalAction(inst)), delay);
   }
 
-  function clearDoneAction(inst: Instance): void {
-    if (inst.action?.phase === "done") clearAction(inst);
+  function clearTerminalAction(inst: Instance): void {
+    if (inst.action && inst.action.phase !== "active") clearAction(inst);
   }
 
   function finishPark(inst: Instance): void {
-    clearDoneAction(inst);
+    clearTerminalAction(inst);
     const home = homeFor(inst.restIndex, inst.el.dataset.primary === "true");
     setResting(inst, true);
     if (isHiddenAtRest(inst)) {
@@ -1749,7 +1750,8 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     const path = event.composedPath();
 
     for (const m of handoffMarks) if (m.kind === "field" && path.includes(m.node)) m.phase = "touched";
-    syncHandoff();
+    const current = handoffMarks;
+    requestAnimationFrame(() => { if (current === handoffMarks) syncHandoff(); });
   }
 
   function onHandoffClick(event: MouseEvent): void {
@@ -2033,7 +2035,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     userSettle = setTimeout(() => { userAnchor = at; }, USER_IDLE_MS);
 
     const anchor = userAnchor;
-    const moved = !!anchor && Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y) > USER_MOVE_PX;
+    const moved = (anchor ? Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y) : Math.hypot(e.movementX, e.movementY)) > USER_MOVE_PX;
 
     if (e.type !== "pointerdown" && !moved) {
       if (!anchor) userAnchor = at;
@@ -2082,11 +2084,8 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   let voiceHere = false;
   let feedback: (FeedbackPillView & { at: number }) | null = null;
   let feedbackTimer: number | undefined;
-  let lastAction: { kind: "click" | "fill" | "hover"; name: string; at: number } | null = null;
-  let lastDoneAt = 0;
   let mainRemote: CrossPageMember | null = null;
 
-  const SAME_RESULT_MS = 3000;
 
   const send = async (message: Record<string, unknown>) => (await tell(message) as { ok?: boolean } | undefined)?.ok === true;
 
@@ -2129,7 +2128,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
         void send({ type: "handback_click" });
       },
       other: other => {
-        const member = remoteMembers.find(m => m.sessionId === other.id);
+        const member = remoteMembers.find(m => m.sessionId === other.id && m.tabId === other.tabId);
 
         if (member) jumpToMember(member);
       },
@@ -2165,18 +2164,19 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
   function feedbackView(f: FeedbackPillView & { at: number }): EdgeTabView {
     const hint = f.detail;
-    const last = lastAction && f.at - lastAction.at < SAME_RESULT_MS ? lastAction : null;
+    // WHY: 执行反馈与光标动作没有共享标识，不能按到达时间猜属于哪个并行助手。
 
     if (f.kind === "pending") return { tone: "wait", a: "在等", b: "页面响应", end: "stop" };
 
     if (f.kind === "success") return { tone: "ok", a: "", b: f.text };
 
-    if (f.kind === "unknown") return { tone: "unk", a: last ? `${VERB[last.kind]}了${last.name || "这里"}` : "", b: "结果还不确定", hint };
+    if (f.kind === "unknown") return { tone: "unk", a: "", b: "结果还不确定", hint };
 
-    return { tone: "err", a: last?.name || "这一步", b: f.text, hint };
+    return { tone: "err", a: "这一步", b: f.text, hint };
   }
 
   function statusView(status: CursorStatus): EdgeTabView {
+    if (status.state === "done") return { tone: "ok", a: "", b: STATUS_COPY.done.text };
     if (status.state === "failed") return { tone: "err", a: "这一步", b: "没做成" };
 
     if (status.state === "reading") return { tone: "work", a: "在读", b: "这个页面", end: "stop" };
@@ -2209,7 +2209,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     const newest = (list: typeof local) => list.sort(([, x], [, y]) => (y.action?.at ?? 0) - (x.action?.at ?? 0))[0];
     const active = newest(local.filter(([, inst]) => inst.action?.phase === "active"));
     const finished = newest(local.filter(([, inst]) => inst.action && inst.action.phase !== "active"));
-    const status = local.find(([, inst]) => inst.status && inst.status.state !== "done");
+    const status = local.find(([, inst]) => inst.status && inst.status.state !== "done") ?? local.find(([, inst]) => inst.status?.state === "done");
     let view: EdgeTabView | null = null;
     let owner: string | null = null;
     const remote = [...remoteMembers];
@@ -2232,7 +2232,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
     if (view && !view.end && (view.tone === "ok" || view.tone === "unk" || view.tone === "err") && (activeMembers.size || local.some(([, inst]) => inst.status?.state === "waiting" || inst.status?.state === "reading" || inst.status?.state === "translating"))) view = { ...view, end: "stop" };
 
-    const others: EdgeTabOther[] = remote.map(m => ({ id: m.sessionId, name: displayNameFor(m.sessionId), title: m.title, local: false }));
+    const others: EdgeTabOther[] = remote.map(m => ({ id: m.sessionId, tabId: m.tabId, name: displayNameFor(m.sessionId), title: m.title, local: false }));
 
     for (const [id, inst] of local) {
       if (id === owner || id === DEFAULT_ID || remoteMembers.some(m => m.sessionId === id)) continue;
@@ -2242,7 +2242,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     }
 
     tab().rest(!voiceHere && !pageControl && !entryOff);
-    tab().render(view, others);
+    tab().render(view, pageControl ? [] : others);
   }
 
   function showCrossPill(view: CrossPageView): void {
@@ -2273,7 +2273,6 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     const id = view.id || `f-${Date.now()}`;
     const repeat = feedback?.id === id;
 
-    if (view.kind === "success" && !repeat && Date.now() - lastDoneAt < SAME_RESULT_MS) return;
     const at = repeat ? feedback!.at : Date.now();
     clearFeedback();
     feedback = { id, text: view.text, kind: view.kind ?? "success", at };
@@ -2359,7 +2358,6 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     softYield = null;
     taskPill = null;
     voiceHere = false;
-    lastAction = null;
     mainRemote = null;
     edgeTab?.destroy();
     edgeTab = null;
@@ -2468,7 +2466,6 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
         if (!inst.visible) showAtRest(inst);
         inst.action = { id: actionId, kind, phase: "active", anchor, rect, name: actionName(anchor, label), at: Date.now() };
-        lastAction = { kind, name: inst.action.name, at: inst.action.at };
 
         if (feedback && feedback.kind !== "success") clearFeedback();
         setResting(inst, false);
@@ -2496,10 +2493,6 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
         cancelFly(inst);
         inst.action.phase = outcome;
         inst.action.at = Date.now();
-
-        if (outcome === "done") lastDoneAt = inst.action.at;
-
-        if (lastAction) lastAction.at = inst.action.at;
 
         if (outcome === "done" && inst.action.kind === "click" && point) {
           setPos(inst, { x: point[0], y: point[1] });
@@ -2759,7 +2752,12 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
   };
 
   ns.edgeTab = () => edgeTab?.state() ?? null;
-  ns.uncoverPageTarget = (target, x, y, token) => (edgeTab?.uncoverTarget(target, x, y, token) ?? false) || (ns.floatCard?.uncover(target, x, y, token) ?? false);
+  ns.uncoverPageTarget = (target, x, y, token) => {
+    const edge = edgeTab?.uncoverTarget(target, x, y, token);
+    const card = ns.floatCard?.uncover(target, x, y, token);
+    if (card && !edge) edgeTab?.uncoverTarget(target, x, y, token);
+    return !!(edge || card);
+  };
   ns.restorePageTarget = (token) => { edgeTab?.restoreTarget(token); ns.floatCard?.restore(token); };
 
   ns.marksState = () =>

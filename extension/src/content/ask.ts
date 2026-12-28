@@ -968,6 +968,7 @@ installPageAssist();
   }
 
   function hide(): void {
+    clearTimeout(judging);
     const restoreFocus = Boolean(root.activeElement);
     const shown = isVisible() && isCard();
     const fromRect = shown ? cardShell.getBoundingClientRect() : null;
@@ -1264,7 +1265,7 @@ installPageAssist();
 
       const first = [...item.node.children].find(child => !/^H[1-6]$/.test(child.tagName) && child.textContent?.trim()) ?? item.node.firstElementChild;
       const summaryText = (first?.textContent ?? item.node.textContent ?? '').trim();
-      const sentenceEnd = summaryText.search(/[。！？]|[.!?](?=\s|$)/u);
+      const sentenceEnd = summaryText.search(/[。！？]|[!?](?=\s|$)|(?<!\b(?:Dr|Mrs?|Ms|Prof|Sr|Jr|e\.g|i\.e|[A-Z]))\.(?=\s|$)/iu);
       const summaryLimit = sentenceEnd >= 0 && sentenceEnd < 100 ? sentenceEnd + 1 : 100;
       const hasMoreText = summaryText.length > summaryLimit;
       const done = turn.state === 'done';
@@ -1742,7 +1743,7 @@ installPageAssist();
     if (!target?.range || !notes.fits(target.range)) return false;
     const opened = await rpc('reading_open', { source: target.source });
 
-    if (!notes.reveal(opened.record.threadId)) {
+    if (!notes.reveal(opened.record.threadId, question)) {
       const sent = await rpc('reading_send', { threadId: opened.record.threadId, question, depth: 'fast' });
 
       if (!notes.keep(sent.record, target.range)) return false;
@@ -1942,7 +1943,7 @@ installPageAssist();
       }
       else if (action === 'retry') {
         const index = Number(target.dataset.turn);
-        await send(record!.turns.at(-1)!.question, true, false, deepTurns.has(index) ? 'deep' : 'fast');
+        await send(record!.turns.at(-1)!.question, true, false, deepTurns.has(index) || record?.depth === 'deep' ? 'deep' : 'fast');
       }
       else if (action === 'deep') {
         closeMenu();
@@ -2104,7 +2105,9 @@ installPageAssist();
       return;
     }
     judging = window.setTimeout(() => {
+      if (snapshot !== target || !isVisible() || isCard() || !barEnabled || pageMuted || getSelection()?.isCollapsed) return;
       void rpc('reading_kind', { text }).then(result => {
+        if (result.kind === 'none' || !READING_KINDS.some(kind => kind === result.kind)) return;
         if (judged.size >= JUDGED_LIMIT) judged.delete(judged.keys().next().value!);
         judged.set(text, READING_KINDS.find(kind => kind === result.kind) ?? 'none');
         if (snapshot === target && isVisible() && !isCard()) render();
@@ -2381,20 +2384,19 @@ installPageAssist();
     }
 
     if (raw.type !== READING_VOICE || !('phase' in raw)) return;
-    const message = raw as ReadingVoiceMessage;
-
-    if (message.phase === 'heard' && !!voice && voice.phase !== 'listening') {
-      voice.heard = message.text.trim();
+    if (raw.phase === 'heard' && typeof raw.text === 'string' && !!voice && voice.phase !== 'listening') {
+      voice.heard = raw.text.trim();
       voice.phase = voice.heard ? 'thinking' : 'transcribing';
       render();
     }
-    else if (message.phase === 'speaking') speakingThread = message.threadId;
-    else if (message.phase === 'quiet' && speakingThread === message.threadId) speakingThread = '';
+    else if (raw.phase === 'speaking' && raw.threadId && typeof raw.threadId === 'string') speakingThread = raw.threadId;
+    else if (raw.phase === 'quiet' && typeof raw.threadId === 'string' && speakingThread === raw.threadId) speakingThread = '';
+    else return;
 
     pushPointer();
   });
 
-  installPushToTalkKeys({ start: companionStart, stop: companionStop, cancel: companionCancel });
+  installPushToTalkKeys({ start: companionStart, stop: companionStop, cancel: companionCancel }, pagePick.active);
 
   void rpc('reading_get').then(result => {
     if (result.record && !record) {

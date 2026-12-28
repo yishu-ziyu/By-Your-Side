@@ -24,7 +24,7 @@ import { overlayHostSelector } from "../shared/overlay.js";
 
   const MAX_ROOTS = 12;
   const BIG_ROOT = 1500;
-  const SHOWING_ATTRS = ["hidden", "style", "class", "open", "aria-hidden", "aria-expanded", "aria-modal", "aria-valuenow", "aria-valuetext"];
+  const SHOWING_ATTRS = ["hidden", "style", "class", "open", "aria-hidden", "aria-expanded", "aria-modal", "aria-valuenow", "aria-valuetext", "aria-label", "aria-labelledby", "title"];
   const NOISE_WINDOW_MS = 3000;
   const STILL_MS = 1500;
   const HOVER_MS = 200;

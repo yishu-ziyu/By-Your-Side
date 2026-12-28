@@ -1,9 +1,10 @@
+import type { PointRect } from "../../../shared/point-mode.js";
 import { POINT_SLOT_VALUE_MAX, POINT_SLOTS_MAX, type PointBlock, type PointSlot } from "../../../shared/page-point.js";
 import { extractEditableFields } from "./point-dom.js";
 
 const ATOMIC_BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,figcaption,dt,dd";
 const FALLBACK_BLOCKS = "label,a,span,div";
-const EDITABLE_INNER = 'input,textarea,select,[contenteditable]:not([contenteditable="false"])';
+const EDITABLE_INNER = 'input,textarea,select,button,a[href],summary,[role="button"],[role="link"],[tabindex],[contenteditable]:not([contenteditable="false"])';
 const BLOCK_DESCENDANT = "p,li,h1,h2,h3,h4,h5,h6,blockquote,ul,ol,table,form,article,section";
 const INSERTABLE = "p,li,dd,dt,blockquote,div";
 const SKIP_EL = "script,style,noscript,template,svg,canvas,video,select,textarea,input,button,[aria-hidden=true]";
@@ -31,7 +32,7 @@ function ensureEditStyles(): void {
 }
 
 function cleanCloneShell(target: HTMLElement): HTMLElement {
-  const shell = document.createElement(target.matches("td,th,li,p,blockquote,figcaption,dt,dd,h1,h2,h3,h4,h5,h6") ? target.tagName.toLowerCase() : "div");
+  const shell = document.createElement(target.matches("a,label") ? "span" : target.tagName.toLowerCase());
   if (target.className && typeof target.className === "string") shell.className = target.className;
 
   if (target instanceof HTMLTableCellElement && shell instanceof HTMLTableCellElement) {
@@ -40,6 +41,9 @@ function cleanCloneShell(target: HTMLElement): HTMLElement {
   }
 
   const cs = getComputedStyle(target);
+  for (const prop of ["display", "color", "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "white-space", "text-align", "text-decoration", "padding", "margin", "background-color", "border-radius"]) {
+    shell.style.setProperty(prop, cs.getPropertyValue(prop));
+  }
   // WHY: grid items rely on explicit placement tracks; copying them keeps the hidden original's cell occupied without shifting neighbors.
   if (cs.gridColumn && cs.gridColumn !== "auto") shell.style.gridColumn = cs.gridColumn;
   if (cs.gridRow && cs.gridRow !== "auto") shell.style.gridRow = cs.gridRow;
@@ -144,17 +148,16 @@ function ensureOverlay(el: HTMLElement): TextEditOverlay {
 }
 
 function cleanBlockText(root: HTMLElement): string {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const parts: string[] = [];
-
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const parent = node.parentElement;
-    if (!parent || parent.closest(SKIP_EL)) continue;
-    const text = node.nodeValue ?? "";
-    if (text.trim()) parts.push(text);
-  }
-
-  return squash(parts.join(""));
+  const keep: string[] = [];
+  const collect = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) { keep.push(node.nodeValue ?? ""); return; }
+    if (!(node instanceof Element) || node.matches(SKIP_EL) || node.hasAttribute("hidden")) return;
+    if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && getComputedStyle(node).display !== "contents") return;
+    if (node.tagName === "BR") keep.push("\n");
+    else node.childNodes.forEach(collect);
+  };
+  root.childNodes.forEach(collect);
+  return keep.join("").trim();
 }
 
 function textBlocks(root: HTMLElement): HTMLElement[] {
@@ -168,11 +171,11 @@ function textBlocks(root: HTMLElement): HTMLElement[] {
 
     // WHY: keeping atomic blocks whole prevents fragmenting inline citations or icons into separate spans that leave stray trailing punctuation.
     if (el.matches(ATOMIC_BLOCKS) && !el.querySelector(EDITABLE_INNER) && !el.querySelector(BLOCK_DESCENDANT)) {
-      if (cleanBlockText(el)) { out.push(el); return; }
+      if (isHiddenOriginal || cleanBlockText(el)) { out.push(el); return; }
     }
 
     const own = [...el.childNodes].some(node => node.nodeType === Node.TEXT_NODE && squash(node.nodeValue ?? ""));
-    if (own && el.matches(FALLBACK_BLOCKS) && !el.querySelector("input,textarea,select,button,img,svg,video")) {
+    if (own && el.matches(FALLBACK_BLOCKS) && !el.querySelector(EDITABLE_INNER) && !el.querySelector("img,svg,video")) {
       out.push(el);
       return;
     }
@@ -198,15 +201,22 @@ export class PageEdits {
   private readonly writings = new Map<number, Writing | null>();
   private readonly undos: Array<() => void> = [];
 
-  constructor(picks: ReadonlyArray<{ number: number; element: HTMLElement; region: boolean }>) {
+  constructor(picks: ReadonlyArray<{ number: number; element: HTMLElement; region: PointRect | false | null }>) {
     for (const { number, element, region } of picks) {
+      if (region === null) continue;
+      const within = (el: HTMLElement) => {
+        if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+        if (!region) return true;
+        const r = el.getBoundingClientRect();
+        return r.left >= region.x && r.top >= region.y && r.right <= region.x + region.width && r.bottom <= region.y + region.height;
+      };
       const origin = resolveOriginalElement(element);
       const { fields, elements } = extractEditableFields(origin, `p${number}f`);
 
-      for (const field of fields) this.add({ id: field.fieldId, pick: number, kind: field.kind === "text" ? "field" : field.kind === "checkbox" ? "check" : "select", label: field.label, value: field.currentValue, ...(field.options ? { options: field.options } : {}) }, elements.get(field.fieldId)!);
+      for (const field of fields) if (within(elements.get(field.fieldId)!)) this.add({ id: field.fieldId, pick: number, kind: field.kind === "text" ? "field" : field.kind === "checkbox" ? "check" : "select", label: field.label, value: field.currentValue, ...(field.options ? { options: field.options } : {}) }, elements.get(field.fieldId)!);
       const editor = origin.isContentEditable ? origin : origin.querySelector<HTMLElement>('[contenteditable]:not([contenteditable="false"])');
 
-      if (editor) this.add({ id: `p${number}e_1`, pick: number, kind: "field", label: "正文", value: editor.innerText }, editor);
+      if (editor && within(editor)) this.add({ id: `p${number}e_1`, pick: number, kind: "field", label: "正文", value: editor.innerText }, editor);
       else if (!region) for (const [index, block] of textBlocks(origin).entries()) {
         const overlay = overlaysByOriginal.get(block);
         this.add({
@@ -300,6 +310,14 @@ export class PageEdits {
   private keepField(element: HTMLElement): () => void {
     if (element instanceof HTMLInputElement && (element.type === "checkbox" || element.type === "radio")) {
       const was = element.checked;
+      if (element.type === "radio") {
+        const group = element.getRootNode() as ParentNode;
+        const checked = element.name ? [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(el => el.name === element.name && el.form === element.form && el.checked) : undefined;
+        return () => {
+          setRadio(element, was);
+          if (checked?.isConnected) setRadio(checked, true);
+        };
+      }
 
       return () => { if (element.checked !== was) element.click(); };
     }
@@ -341,7 +359,9 @@ export class PageEdits {
     } else if (target instanceof HTMLInputElement && slot.kind === "check") {
       if (!done) return;
 
-      if (target.checked !== /^(true|是|1)$/i.test(text.trim())) target.click();
+      const next = /^(true|是|1)$/i.test(text.trim());
+      if (target.type === "radio") setRadio(target, next);
+      else if (target.checked !== next) target.click();
     } else if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
       if (text !== writing.text || done) setValue(target, text, done);
     } else if (slot.kind === "field") {
@@ -358,6 +378,13 @@ export class PageEdits {
     if (!text.startsWith(before) || text === before) return;
     appendFading(target, text.slice(before.length));
   }
+}
+
+function setRadio(input: HTMLInputElement, checked: boolean): void {
+  if (input.checked === checked) return;
+  input.checked = checked;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 function editorOf(element: HTMLElement): HTMLElement {

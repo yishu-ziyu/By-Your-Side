@@ -1,16 +1,17 @@
 const PTT_HOLD_MS = 150;
 
-interface PttKeyEvent { type: "keydown" | "keyup"; code: string; repeat: boolean }
+interface PttKeyEvent { type: "keydown" | "keyup"; code: string; repeat: boolean; modified?: boolean }
 
 interface PttKeyHandlers { onStart: () => void; onStop: () => void; onCancel: () => void }
 
 interface PttKeys {
-  handle: (event: PttKeyEvent) => void;
+  handle: (event: PttKeyEvent) => boolean;
   reset: () => void;
 }
 
 export function createPttKeys(handlers: PttKeyHandlers, key: () => string): PttKeys {
   let state: "idle" | "armed" | "recording" | "spent" = "idle";
+  const held = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const disarm = () => {
@@ -29,7 +30,8 @@ export function createPttKeys(handlers: PttKeyHandlers, key: () => string): PttK
     handle(event) {
       if (event.code === key()) {
         if (event.type === "keydown") {
-          if (event.repeat || state !== "idle") return;
+          if (event.repeat || state !== "idle") return state !== "idle";
+          if (held.size || event.modified) return false;
           state = "armed";
           timer = setTimeout(() => {
             timer = undefined;
@@ -37,7 +39,7 @@ export function createPttKeys(handlers: PttKeyHandlers, key: () => string): PttK
             handlers.onStart();
           }, PTT_HOLD_MS);
 
-          return;
+          return true;
         }
 
         const was = state;
@@ -46,12 +48,16 @@ export function createPttKeys(handlers: PttKeyHandlers, key: () => string): PttK
 
         if (was === "recording") handlers.onStop();
 
-        return;
+        return was !== "idle";
       }
 
+      if (event.type === "keydown") held.add(event.code);
+      else held.delete(event.code);
       if (event.type === "keydown" && (state === "armed" || state === "recording")) cancel();
+      return false;
     },
     reset() {
+      held.clear();
       cancel();
       state = "idle";
     },
