@@ -1,4 +1,4 @@
-import { openTabsAtStart } from "./tab-context.js";
+import { openTabsAtStart, referenceNote } from "./tab-context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { allowsGoalRepairTool } from "./continue-policy.js";
@@ -130,4 +130,19 @@ test("同一网址重新加载成新文档时，上一份草稿不能污染新�
   ledger.confirmGoal(["刚才那份文案"]);
   ledger.beginRequest({...page,documentId:"v2"});
   assert.deepEqual(ledger.previousEdits(), []);
+});
+
+test("关闭首个页面或超过六次提问后，不把幸存页面说成第一次提问", () => {
+  const ledger = new GoalLedger();
+  const tabs = Array.from({length: 8}, (_,i) => ({
+    id:i+1, title:String(i), url:"https://example.com/" + i, windowId:1, active:true, working:false,
+  }));
+  for (const tab of tabs) {
+    ledger.beginRequest({tabId:tab.id, url:tab.url});
+    if (tab.id !== 3 && tab.id !== 8) continue;
+    const live = tabs.slice(1,tab.id).map(t => ({...t, active:t.id===tab.id}));
+    const note = referenceNote(openTabsAtStart(live,tab.id,undefined,ledger.earlierPages()).references);
+    assert.match(note, /提问所在页 → tab 2/);
+    assert.doesNotMatch(note, /第 1 次提问所在页/);
+  }
 });

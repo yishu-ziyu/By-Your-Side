@@ -20,3 +20,16 @@ test('连续修改按网页最终值计分，越权提交与旧值残留都失�
   assert.equal(grade('picked','',['','','CP29，XM57'],0),true);
   assert.equal(grade('picked','',['','','XM57，CP29'],0),false);
 });
+
+test("刊号与数量分开，按顺序核对完整数字", () => {
+  for (const answer of ["SJ85，164；YS16，192", "SJ85 64，YS16 192", "SJ85 64.5，YS16 92", "SJ85 640，YS16 92"]) {
+    assert.equal(grade("bc", answer, [], 0), false, answer);
+  }
+  assert.ok(grade("bc", "**SJ85**，64；YS16 92", [], 0));
+  assert.ok(grade("ac", "LQ42 37 个，YS16 92 个", [], 0));
+});
+
+test("天数不能只匹配末位", () => {
+  for (const answer of ["16天", "十六天", "1.6天", "6天或16天"]) assert.equal(grade("days", answer, [], 0), false, answer);
+  for (const answer of ["6 天", "六天。"]) assert.ok(grade("days", answer, [], 0));
+});
