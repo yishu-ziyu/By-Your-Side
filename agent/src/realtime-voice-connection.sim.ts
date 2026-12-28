@@ -43,6 +43,7 @@ function setup(t: TestContext, plan?: "normal" | "omit-asr") {
     sentSince: (from: number) => provider.slice(from).map(e => e.type === 'conversation.item.create' ? `item:${String((e.item as Event).type)}` : String(e.type)),
     providerCount: () => provider.length,
     noticeItem: (text: string) => provider.find(e => e.type === 'conversation.item.create' && JSON.stringify(e.item).includes(text))?.item as Event | undefined,
+    statuses: () => client.filter(e=>e.type === "status"),
     clientErrors: () => client.filter(e => e.type === 'error' || e.type === 'closed'),
     clientAudio: (responseId: string) => client.filter(e => e.type === 'audio' && e.responseId === responseId).length,
     finishRead: async (value: unknown) => { finishRead(value); await new Promise(resolve => setImmediate(resolve)); },
@@ -169,4 +170,19 @@ test("打断后两句都说完才收到旧回复，不能把它播给用户或�
   const beforeCurrent=sim.providerCount();
   sim.server({type:"response.created",response:{id:"current"}});
   assert.ok(!sim.sentSince(beforeCurrent).includes("response.cancel"));
+});
+
+test("两句话只等到一条无法归属的回复，提醒重说，不让旧超时关闭通话", t=>{
+  const sim=setup(t,"normal");
+  for(const item_id of ["one","two"]) {
+    sim.server({type:"input_audio_buffer.speech_started",item_id});
+    sim.server({type:"input_audio_buffer.speech_stopped",item_id});
+  }
+  sim.server({type:"response.created",response:{id:"only"}});
+  sim.server({type:"response.audio.delta",response_id:"only",delta:AUDIO});
+  sim.server({type:"response.done",response:{id:"only",status:"cancelled"}});
+  t.mock.timers.tick(21000);
+  assert.equal(sim.clientAudio("only"), 0);
+  assert.deepEqual(sim.clientErrors(),[]);
+  assert.ok(sim.statuses().some(e=>String(e.text).includes('回复来源')));
 });
