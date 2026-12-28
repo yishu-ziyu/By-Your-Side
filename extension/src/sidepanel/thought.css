@@ -84,15 +84,6 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-#thought .th-heading {
-  display: block;
-  font-size: var(--fs-read);
-  line-height: 1.45;
-  font-weight: 600;
-  text-wrap: balance;
-  overflow-wrap: anywhere;
-  margin: 1px 0 9px;
-}
 #thought .th-info p {
   color: var(--text-secondary);
   margin: 0;
@@ -109,7 +100,7 @@
   color: var(--content-bg);
   padding-inline: var(--s-3);
 }
-#thought .th-info:not([hidden]) + .th-heading:not([hidden]) {
+#thought .th-info:not([hidden]) + .th-result:not(:empty) {
   margin-top: var(--s-3);
 }
 #thought .th-result {

@@ -8,7 +8,6 @@ import {
   THOUGHT_PORT,
   headingOf,
   parseThought,
-  controlsFromHeader,
   validInput,
   type ThoughtEvent,
   type IntentInput,
@@ -81,8 +80,7 @@ export function acceptThoughtPort(
         const spec = parseThought(raw, input);
         post(spec ? { kind: "ready", spec } : { kind: "empty" });
       } catch {
-        const spec = controlsFromHeader(raw, input);
-        post(spec ? { kind: "ready", spec } : { kind: "error", reason: "invalid" });
+        post({ kind: "error", reason: "invalid" });
       }
     } catch {
       if (!controller.signal.aborted) post({ kind: "error", reason: signal.aborted ? "timeout" : "model" });

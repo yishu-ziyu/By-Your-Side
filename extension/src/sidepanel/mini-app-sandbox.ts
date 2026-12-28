@@ -1,4 +1,5 @@
 import { removeWebRtc } from "./sandbox-offline.js";
+import { mountThoughtSurface } from "./thought/surface.js";
 
 type MiniAppMessage = { html: string; state: string | null; maxHeight?: number };
 
@@ -67,9 +68,10 @@ const bridge = (state: string | null, maxHeight: number) => `<script>
 </script>`.replace(/<\/(?!script>$)/g, "<\\/");
 
 let written = false;
+const thought=location.hash==="#thought";
 
 window.addEventListener("message", (event: MessageEvent<unknown>) => {
-  if (event.source !== window.parent || written) return;
+  if (thought || event.source !== window.parent || written) return;
   const { html, state, maxHeight } = event.data as MiniAppMessage;
 
   written = true;
@@ -80,4 +82,7 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
 });
 
 // WHY: the parent treats later loads as navigation. Announce readiness only once the initial document has loaded.
-window.addEventListener("load", () => window.parent.postMessage({ miniApp: "ready" }, "*"), { once: true });
+window.addEventListener("load", () => {
+  if(thought){removeWebRtc();mountThoughtSurface()}
+  else window.parent.postMessage({ miniApp: "ready" }, "*");
+}, { once: true });

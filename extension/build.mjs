@@ -40,6 +40,7 @@ await esbuild.build({
     "diagram-engine": "src/sidepanel/diagram-engine.ts",
     "diagram-engine-more": "src/sidepanel/diagram-engine-more.ts",
     "code-highlight-worker": "src/sidepanel/code-highlight-worker.ts",
+    "thought-worker": "src/sidepanel/thought/worker.ts",
     "file-read": "src/sidepanel/file-read/index.ts",
   },
 });

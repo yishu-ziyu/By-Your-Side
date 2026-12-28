@@ -22,7 +22,7 @@ import {
   type Choice,
 } from "../../shared/thought.js";
 import { activeTargetTab } from "../target-window.js";
-import { spanLabel } from "../../shared/thought-visual.js";
+import type { SceneOutput } from "./scene.js";
 import { redactCredentialText } from "../../../../shared/untrusted.js";
 import { evaluateCursorPrivacy, hasSecretText } from "../../../../shared/cursor-ask.js";
 
@@ -35,7 +35,9 @@ type Preview = {
   values: Record<string, Choice>;
   draft: string;
   outcome?: string;
-  touched: Set<string>;
+  touched: boolean;
+  worker: Worker;
+  started: boolean;
 };
 type Opts = { input: HTMLTextAreaElement; connected(): boolean; conversation(): string; onToggle(): void; busy(): boolean };
 const AUTO_LIMIT = 8;
@@ -66,37 +68,19 @@ async function readPage(t: Target): Promise<Evidence> {
   if (!response?.page?.blocks?.length && !response?.page?.selected) throw new Error("empty");
   return { tabId: t.tabId, url: t.url, page: response.page, stamp };
 }
-function stateValues(spec: Spec, encoded: string) {
-  const next = { ...spec.initial };
-  const state: unknown = JSON.parse(encoded);
-  if (!state || typeof state !== "object") return next;
-  for (const [raw, value] of Object.entries(state)) {
-    const key = raw.replace(/^\$/, "");
-    if (!Object.hasOwn(next, key)) continue;
-    const v = value && typeof value === "object" && "value" in value ? value.value : value;
-    if ((typeof v === "string" && v.length < 1000) || (typeof v === "number" && Number.isFinite(v)) || typeof v === "boolean")
-      next[key] = v;
-  }
-  return next;
+function reusable(view: Preview) {
+  if (!view.touched) return {};
+  return Object.fromEntries(
+    Object.entries(view.values).filter(
+      ([key, value]) =>
+        !hasSecretText(key) && (typeof value !== "string" || (redactCredentialText(value) === value && !hasSecretText(value))),
+    ),
+  );
 }
 
-function settings(view: Preview) {
-  const choices = Object.entries(view.values)
-    .filter(([, v]) => v !== "")
-    .map(([k, v]) => {
-      const span = view.spec.spans[k];
-      const value =
-        span && typeof v === "number"
-          ? spanLabel(span, v)
-          : typeof v === "boolean"
-            ? v
-              ? "是"
-              : "否"
-            : String(v) + (view.spec.units[k] ?? "");
-      return `${view.spec.labels[k]}：${value}`;
-    })
-    .join("，");
-  return [choices, view.outcome].filter(Boolean).join("\n");
+function dispose(view: Preview | undefined) {
+  view?.worker.terminate();
+  view?.frame.remove();
 }
 
 async function reveal(origin: Evidence, id: number, quote?: string) {
@@ -126,8 +110,6 @@ function shell(input: HTMLTextAreaElement) {
   panel.hidden = true;
   const message = document.createElement("div");
   message.className = "th-info";
-  const title = document.createElement("strong");
-  title.className = "th-heading";
   const result = document.createElement("div");
   result.className = "th-result";
   const foot = document.createElement("div");
@@ -139,10 +121,10 @@ function shell(input: HTMLTextAreaElement) {
   info.hidden = true;
   foot.append(refs, apply);
   bar.append(entry, status, cancel, suspend, update, close);
-  panel.append(message, title, result, foot, info);
+  panel.append(message, result, foot, info);
   root.append(bar, panel);
   input.before(root);
-  return { root, bar, entry, status, update, suspend, cancel, close, panel, message, title, result, foot, info, refs, apply };
+  return { root, bar, entry, status, update, suspend, cancel, close, panel, message, result, foot, info, refs, apply };
 }
 
 export function mountThought(options: Opts) {
@@ -177,7 +159,8 @@ export function mountThought(options: Opts) {
     ui.suspend.title = paused ? "恢复自动生成" : "暂停自动生成";
     ui.suspend.setAttribute("aria-label", ui.suspend.title);
     ui.update.hidden = !on || working || !input.value.trim();
-    ui.title.hidden = ui.foot.hidden = !current;
+    ui.apply.hidden = !current?.outcome && !undoable;
+    ui.foot.hidden = !current || (ui.apply.hidden && !current.spec.refs.length);
     ui.message.hidden = !ui.message.hasChildNodes();
     ui.panel.hidden = ui.message.hidden && !current && !staging;
     ui.refs.hidden = !current?.spec.refs.length;
@@ -198,7 +181,7 @@ export function mountThought(options: Opts) {
   }
   function discardStaging() {
     clearTimeout(renderTimer);
-    staging?.frame.remove();
+    dispose(staging);
     staging = undefined;
   }
   function stop() {
@@ -214,17 +197,17 @@ export function mountThought(options: Opts) {
     discardStaging();
   }
   function forget() {
-    current?.frame.remove();
+    dispose(current);
     current = undefined;
     ui.info.replaceChildren();
     ui.info.hidden = true;
-    ui.title.textContent = "";
   }
   function off() {
     serial++;
     stop();
     forget();
     inserted = "";
+    undoable = false;
     armed = false;
     target = undefined;
     mode = "off";
@@ -244,7 +227,7 @@ export function mountThought(options: Opts) {
     staging = undefined;
     forget();
     current = next;
-    ui.title.textContent = next.spec.title;
+
     next.frame.classList.remove("th-staging");
     next.frame.inert = false;
     ui.refs.lastChild!.textContent = `查看原文 · ${next.spec.refs.length}`;
@@ -252,7 +235,7 @@ export function mountThought(options: Opts) {
     ui.refs.setAttribute("aria-expanded", "false");
     resetApply();
     working = false;
-    status(next.spec.partial ? "仅生成选项" : mode === "auto" ? "本页自动" : "仅此一次");
+    status(mode === "auto" ? "本页自动" : "仅此一次");
     say();
   }
   function draw(spec: Spec, origin: Evidence, draft: string) {
@@ -261,16 +244,50 @@ export function mountThought(options: Opts) {
     el.title = spec.title;
     el.className = "th-staging";
     el.inert = true;
-    const touched = new Set(
-      Object.keys(spec.initial).filter((k) => current?.touched.has(k) && current.spec.labels[k] === spec.labels[k]),
-    );
-    staging = { frame: el, spec, values: { ...spec.initial }, origin, draft, touched };
-    el.src = chrome.runtime.getURL("answer-ui.html");
+    el.referrerPolicy = "no-referrer";
+    const worker = new Worker(chrome.runtime.getURL("thought-worker.js"), { type: "module" });
+    const view: Preview = { frame: el, spec, worker, values: {}, origin, draft, touched: false, started: false };
+    staging = view;
+    const failure = () => {
+      if (staging === view) fail(invalid);
+      else if (current === view) {
+        forget();
+        fail(invalid);
+      }
+    };
+    worker.onerror = failure;
+    worker.onmessage = (event: MessageEvent<{ kind: string; scene: SceneOutput; action: boolean }>) => {
+      if (current !== view && staging !== view) return;
+      const { kind, scene, action } = event.data;
+      if (kind === "error") {
+        failure();
+        return;
+      }
+      if (kind !== "scene") return;
+      if (action) {
+        view.touched = true;
+        if (current === view && working) {
+          stop();
+          status("已保留调整，点刷新继续");
+        }
+      }
+      view.values = scene.values;
+      const note = scene.note;
+      if ((action || !view.outcome) && note !== view.outcome) {
+        view.outcome = note;
+        if (view === current) {
+          resetApply();
+          paint();
+        }
+      }
+      view.frame.contentWindow?.postMessage({ kind: "draw", html: scene.html }, "*");
+    };
+    el.src = chrome.runtime.getURL("mini-app.html#thought");
     ui.result.append(el);
     paint();
     renderTimer = window.setTimeout(() => {
-      if (staging?.frame === el) fail(invalid);
-    }, 4500);
+      if (staging === view) failure();
+    }, 6000);
   }
   window.addEventListener("message", (event) => {
     const view =
@@ -280,49 +297,35 @@ export function mountThought(options: Opts) {
           ? current
           : undefined;
     if (!view || !event.data || typeof event.data !== "object") return;
-    const { miniApp, h, state } = event.data;
-    if (miniApp === "ready" && staging === view) {
-      view.frame.contentWindow?.postMessage(
-        {
-          thought: true,
-          title: view.spec.title,
-          html: view.spec.program,
-          maxHeight: Math.min(470, Math.floor(innerHeight * 0.49)),
-        },
-        "*",
-      );
+    const { miniApp, h, action, id } = event.data;
+    if (miniApp === "ready" && staging === view && !view.started) {
+      view.started = true;
+      const prior = current ? reusable(current) : {};
+      view.touched = !!Object.keys(prior).length;
+      view.worker.postMessage({ program: view.spec.program, prior, width: view.frame.clientWidth });
     } else if (miniApp === "height" && Number.isFinite(h)) {
-      view.frame.style.height = `${Math.max(64, Math.min(470, Math.floor(innerHeight * 0.49), h + 6))}px`;
+      view.frame.style.height = Math.max(42, Math.min(850, h + 3)) + "px";
     } else if (miniApp === "mounted" && view === staging) {
       ready(view);
     } else if (miniApp === "error") {
       if (view === current) forget();
-      if (!view.spec.partial && !current) {
-        discardStaging();
-        draw({ ...view.spec, partial: true, program: view.spec.fieldsOnly }, view.origin, view.draft);
-      } else fail(invalid);
-    } else if (miniApp === "locate" && view === current && Number.isSafeInteger(event.data.index)) {
-      const source = view.spec.sources[event.data.index];
-      if (source)
-        void reveal(view.origin, source.id, source.text).then((ok) => {
-          if (!ok && current === view) status("原句已变化，请重新生成");
-        });
-    } else if (miniApp === "outcome" && typeof event.data.text === "string" && event.data.text.length <= 550) {
+      fail(invalid);
+    } else if (miniApp === "locate" && view === current && view.spec.refs.includes(id)) {
+      const source = view.spec.sources.find((x) => x.id === id);
+      void reveal(view.origin, id, source?.text || undefined).then((ok) => {
+        if (!ok && current === view) status("原句已变化，请重新生成");
+      });
+    } else if (
+      miniApp === "selection" &&
+      view === current &&
+      typeof event.data.text === "string" &&
+      event.data.text.length <= 500
+    ) {
       view.outcome = event.data.text.trim();
-    } else if (miniApp === "save" && typeof state === "string" && state.length <= 5000) {
-      try {
-        const values = stateValues(view.spec, state);
-        if (view === current && JSON.stringify(values) !== JSON.stringify(view.values)) {
-          for (const k of Object.keys(values)) if (values[k] !== view.values[k]) view.touched.add(k);
-          if (working) {
-            stop();
-            status("已保留调整，点右侧刷新");
-          }
-          resetApply();
-          paint();
-        }
-        view.values = values;
-      } catch {}
+      resetApply();
+      paint();
+    } else if (miniApp === "interaction" && view === current && action && typeof action.type === "string") {
+      view.worker.postMessage(action);
     }
   });
   function receive(ev: ThoughtEvent, origin: Evidence, draft: string) {
@@ -338,10 +341,6 @@ export function mountThought(options: Opts) {
     requestPort?.disconnect();
     requestPort = undefined;
     if (ev.kind === "ready") {
-      if (ev.spec.partial && current) {
-        fail("新界面没有生成完整，保留了你刚才的选择。");
-        return;
-      }
       draw(ev.spec, origin, draft);
       return;
     }
@@ -400,16 +399,7 @@ export function mountThought(options: Opts) {
       const origin = await readPage(t);
       if (!valid()) return;
       const payload: IntentInput = { draft, page: origin.page };
-      if (current?.touched.size) {
-        const touched = current.touched;
-        const values = Object.fromEntries(
-          Object.entries(current.values).filter(
-            ([k, v]) =>
-              touched.has(k) && (typeof v !== "string" || (v.length < 250 && redactCredentialText(v) === v && !hasSecretText(v))),
-          ),
-        );
-        payload.prior = { title: current.spec.title, labels: current.spec.labels, values };
-      }
+      if (current?.touched) payload.prior = { title: current.spec.title, values: reusable(current) };
       armed = false;
       requests++;
       lastRequest = Date.now();
@@ -502,7 +492,7 @@ export function mountThought(options: Opts) {
     target = { tabId: tab.id, url: tab.url, windowId: tab.windowId, conversation: options.conversation() };
     const consentTarget = target;
     status(new URL(tab.url).hostname);
-    say("仅在此页将草稿、网页摘录和调整过的选项发给主模型，会消耗额度。自动模式最多连续生成 8 次，换页即关。");
+    say("仅在本页把草稿、网页摘录和你在预览里调整的内容发给主模型。生成会消耗额度，自动模式最多连续生成 8 次，换页即关。");
     const actions = document.createElement("div");
     actions.className = "th-consent";
     const once = createButton("只生成一次"),
@@ -564,10 +554,11 @@ export function mountThought(options: Opts) {
       const text = origin.page.blocks[id - 1]?.text;
       if (!text) continue;
       const excerpt = spec.sources.find((source) => source.id === id);
-      const b = createButton(excerpt?.text ?? text);
+      const b = createButton(excerpt?.text || text);
       b.title = "回到网页原文";
       b.onclick = async () => {
-        if (!(await reveal(origin, id, excerpt?.text)) && current?.origin === origin) status("原文已变化，请重新生成");
+        if (!(await reveal(origin, id, excerpt?.text || undefined)) && current?.origin === origin)
+          status("原文已变化，请重新生成");
       };
       ui.info.append(b);
     }
@@ -579,7 +570,7 @@ export function mountThought(options: Opts) {
     const title = undo ? "撤回写入" : inserted && input.value.endsWith(inserted) ? "更新草稿" : "写入草稿";
     ui.apply.replaceChildren(icon(undo ? RotateCcw : Check, { "aria-hidden": "true" }), title);
     ui.apply.setAttribute("aria-label", title);
-    ui.apply.title = title;
+    ui.apply.title = !undo && current?.outcome ? current.outcome : title;
     ui.apply.disabled = false;
   }
   ui.apply.onclick = () => {
@@ -588,8 +579,8 @@ export function mountThought(options: Opts) {
       stop();
       paint();
     }
-    const summary = settings(current);
-    if (!summary) return;
+    const summary = current.outcome;
+    if (!summary && !undoable) return;
     const original = inserted && input.value.endsWith(inserted) ? input.value.slice(0, -inserted.length) : input.value;
     const undo = undoable && !!inserted && input.value.endsWith(inserted);
     inserted = undo ? "" : `\n${summary}`;
@@ -603,6 +594,7 @@ export function mountThought(options: Opts) {
       silent = false;
     }
     resetApply(!undo);
+    paint();
     status(undo ? "已撤回" : "已写入，仍可修改");
   };
   input.addEventListener("input", changed);
