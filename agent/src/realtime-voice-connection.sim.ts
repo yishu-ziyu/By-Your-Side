@@ -185,4 +185,13 @@ test("两句话只等到一条无法归属的回复，提醒重说，不让旧�
   assert.equal(sim.clientAudio("only"), 0);
   assert.deepEqual(sim.clientErrors(),[]);
   assert.ok(sim.statuses().some(e=>String(e.text).includes('回复来源')));
+  sim.server({type:"input_audio_buffer.speech_started",item_id:"three"});
+  sim.server({type:"input_audio_buffer.speech_stopped",item_id:"three"});
+  const start = sim.providerCount();
+  sim.server({type:"response.created",response:{id:"very-late"}});
+  assert.ok(sim.sentSince(start).includes("response.cancel"));
+  sim.server({type:"response.done",response:{id:"very-late",status:"cancelled"}});
+  const next = sim.providerCount();
+  sim.server({type:"response.created",response:{id:"third"}});
+  assert.ok(!sim.sentSince(next).includes("response.cancel"));
 });
