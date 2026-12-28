@@ -5,6 +5,7 @@ import { withTimeout } from "../timeout.js";
 import { ensureEffectScript } from "./page-call.js";
 import { flushDeferredPageChanges, hasPageBaseline } from "../page-changes.js";
 import { readPageChanges } from "./snapshot.js";
+import { belongsToClick } from "../page-events.js";
 import { isOwnBackupDownload } from "../../shared/memory-backup.js";
 import { ERROR_PAGE_NOTE, settlesContent, waitForInteractive, type PageReadiness } from "./page-readiness.js";
 
@@ -268,7 +269,7 @@ async function clickDownloads(tabId: number, since: number): Promise<EffectDownl
   for (;;) {
     const found = await Promise.resolve(chrome.downloads.search({ startedAfter })).catch(() => []);
     const owned = await Promise.all(found.map(isOwnBackupDownload));
-    items = found.filter((_, index) => !owned[index]);
+    items = found.filter((item, index) => !owned[index] && belongsToClick(item, tabId, since));
     const pendingDownload = items.some(i => i.state === "in_progress");
     const docs = (networkRingFor(tabId)?.entries ?? []).filter(e => e.startedAt >= since && e.resourceType === "document");
     const mayBecomeDownload = items.length === 0 && docs.some(e => e.failed !== undefined || e.canceled || e.endedTs === undefined);
