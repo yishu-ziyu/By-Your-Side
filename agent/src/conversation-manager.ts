@@ -448,7 +448,7 @@ export class ConversationManager {
   private readonly merging=new Set<string>();
   private readonly checkpointResumes=new Set<string>();
   private readonly taskPages=new Map<string,number>();
-  private readonly taskNames=new Map<string,{key:string;busy:boolean;count:number}>();
+  private readonly taskNames=new Map<string,{key:string;busy:boolean;count:number;stale?:boolean}>();
   private readonly reading = new ReadingRequests();
   private readonly pagePoint = new PagePointRequests(event => this.emit(event));
   private readonly memoryForgetRequests = new Map<string, { id: string; version: number; result: Promise<MemoryEntry[]> }>();
@@ -1424,15 +1424,18 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
     const key=`${runId}|${hosts.join(',')}`;
     const state=this.taskNames.get(id);
 
-    if(state?.busy||state?.key===key)return;
+    if(state?.busy || (state?.key === key && !state.stale)) return;
     const count=state?.key.startsWith(`${runId}|`)?state.count:0;
 
     if(count>=4)return;
-    this.taskNames.set(id,{key,busy:true,count:count+1});
+    const attempt = {key, busy:true, count:count+1, stale:false};
+    this.taskNames.set(id,attempt);
     void session.nameTask({goal,pages}).then(title=>{
       const entry=this.entries.get(id),progress=this.progress.get(id);
 
-      if(!title||!entry||!progress||JSON.stringify(progress.visitedPages())!==originalPages||progress.snapshot().runId!==runId||entry.summary.title===title||entry.summary.renamed)return;
+      if (!entry || !progress || this.taskNames.get(id) !== attempt || progress.snapshot().runId !== runId || entry.summary.renamed) return;
+      attempt.stale = JSON.stringify(progress.visitedPages()) !== originalPages;
+      if (attempt.stale || !title || entry.summary.title === title) return;
       entry.summary.title=title;
       entry.summary.isUntitled=false;
       this.saveCatalog();
@@ -1440,7 +1443,8 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
     }).catch(()=>{}).finally(()=>{
       const latest=this.taskNames.get(id),progress=this.progress.get(id);
 
-      if(latest)latest.busy=false;
+      if (latest !== attempt) return;
+      latest.busy=false;
       if(progress)this.nameTask(id,progress.snapshot(),progress.visitedPages());
     });
   }
