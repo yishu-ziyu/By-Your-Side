@@ -101,7 +101,7 @@ function page(entries: Entry[]): string {
   const rows = entries.map(entry => {
     const input = entry.input as { goal?: string[]; lastReply?: string; goalPage?: { url?: string } | null; facts?: { actions?: Array<{ tools: string[]; onGoalPage: boolean; openedByAssistant: boolean; page: string | null }>; searchedNotFromUser?: string[] } };
     const facts = (input.facts?.actions ?? []).map(a => `${a.tools.join("+")} @ ${a.onGoalPage ? "用户那页" : a.openedByAssistant ? "助手打开的页" : "点过去的页"}${a.page ? `（${a.page}）` : ""}`).concat((input.facts?.searchedNotFromUser ?? []).map(t => `搜了「${t}」`)).map(escape).join("<br>") || "—";
-    const options = STATUSES.map(s => `<option${entry.expected === s ? " selected" : ""}>${s}</option>`).join("");
+    const options = `<option value=""${entry.expected === null ? " selected" : ""}>未标注</option>` + STATUSES.map(s => `<option${entry.expected === s ? " selected" : ""}>${s}</option>`).join("");
 
     return `<tr data-id="${entry.id}" data-recorded="${entry.recorded ?? ""}"><td class="id">${entry.id}<div class="src">${escape(entry.source)}</div></td><td>${escape((input.goal ?? []).join(" / "))}<div class="src">${escape(input.goalPage?.url ?? "")}</div></td><td class="reply">${escape((input.lastReply ?? "").slice(0, 600))}</td><td class="facts">${facts}</td><td class="rec">${entry.recorded ?? "?"}</td><td><select>${options}</select></td><td><textarea rows="3">${escape(entry.reason)}</textarea></td></tr>`;
   }).join("\n");
@@ -120,10 +120,10 @@ select,button{font:inherit;padding:4px 8px;border-radius:6px;border:1px solid va
 ${rows}
 </tbody></table><script>
 const rows=[...document.querySelectorAll("tbody tr")];
-const mark=r=>r.classList.toggle("changed",r.querySelector("select").value!==r.dataset.recorded);
+const mark=r=>r.classList.toggle("changed",!!r.querySelector("select").value && r.querySelector("select").value!==r.dataset.recorded);
 rows.forEach(r=>{mark(r);r.querySelector("select").addEventListener("change",()=>mark(r));});
 document.getElementById("only").addEventListener("change",e=>rows.forEach(r=>r.hidden=e.target.checked&&!r.classList.contains("changed")));
-document.getElementById("export").addEventListener("click",()=>{const data=rows.map(r=>({id:r.dataset.id,expected:r.querySelector("select").value,reason:r.querySelector("textarea").value}));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,1)],{type:"application/json"}));a.download="goal-check-labels-edited.json";a.click();});
+document.getElementById("export").addEventListener("click",()=>{const data=rows.map(r=>({id:r.dataset.id,expected:r.querySelector("select").value||null,reason:r.querySelector("textarea").value}));const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,1)],{type:"application/json"}));a.download="goal-check-labels-edited.json";a.click();});
 </script></body></html>`;
 }
 
@@ -172,7 +172,7 @@ if (!entries) {
   for (const item of Array.isArray(edited) ? edited : []) {
     const entry = entries.find(e => e.id === item?.id);
 
-    if (!entry || !STATUSES.includes(item.expected) || (entry.expected === item.expected && entry.reason === item.reason)) continue;
+    if (!entry || (item.expected !== null && !STATUSES.includes(item.expected)) || (entry.expected === item.expected && entry.reason === item.reason)) continue;
     entry.expected = item.expected;
     entry.reason = String(item.reason ?? "");
     changed += 1;

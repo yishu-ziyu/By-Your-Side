@@ -33,6 +33,12 @@ await new Promise<void>((done) => siteServer.listen(0, "127.0.0.1", done));
 
 type ChatMessage = { role: string; content?: string | Array<{ text?: string }> | null };
 
+function isMessage(m: unknown): m is ChatMessage {
+  if (!m || typeof m !== "object" || !("role" in m) || typeof m.role !== "string") return false;
+  return !("content" in m) || m.content == null || typeof m.content === "string" || (Array.isArray(m.content)
+    && m.content.every(item => item && typeof item === "object" && (item.text === undefined || typeof item.text === "string")));
+}
+
 const textOf = (c: ChatMessage["content"]) => Array.isArray(c) ? c.map((p) => p.text ?? "").join("") : c ?? "";
 
 const DECISION_MARKER = "You interpret the CURRENT direct user message";
@@ -50,10 +56,15 @@ const proxy = createServer(async (req, res) => {
   req.setEncoding("utf8"); for await (const c of req) body += c;
 
   if (req.method === "POST" && (req.url ?? "").endsWith("/chat/completions")) {
-    const payload = JSON.parse(body) as { messages?: ChatMessage[]; tools?: unknown[] };
+    const payload: unknown = JSON.parse(body);
+    if (!payload || typeof payload !== "object" || !("messages" in payload) || !Array.isArray(payload.messages) ||
+      !payload.messages.every(isMessage) || ("tools" in payload && !Array.isArray(payload.tools))) {
+      res.writeHead(400).end("聊天请求格式不符");
+      return;
+    }
     const sent = (payload.messages ?? []).filter((m) => m.role !== "assistant").map((m) => textOf(m.content)).join("\n");
 
-    if (payload.tools?.length) mainRequests.push(sent);
+    if ("tools" in payload && Array.isArray(payload.tools) && payload.tools.length) mainRequests.push(sent);
 
     if (sent.includes(DECISION_MARKER)) body = JSON.stringify({ ...payload, messages: [{ role: "user", content: "DECISION::none" }] });
   }
@@ -108,7 +119,13 @@ const shot = async (name: string) => {
 async function storedIds(): Promise<string[]> {
   const text = await rp.evaluate(ext, `(async () => { const db = await (${idbOpen})(); const v = await new Promise((res, rej) => { const r = db.transaction("kv").objectStore("kv").get("memories"); r.onsuccess = () => res(r.result ?? null); r.onerror = () => rej(r.error); }); db.close(); return v; })()`);
 
-  return text ? ((JSON.parse(String(text)) as { entries?: JsonRecord[] }).entries ?? []).map((e) => String(e.id)) : [];
+  if (text === null) return [];
+  const doc: unknown = JSON.parse(String(text));
+  if (!doc || typeof doc !== "object" || !("entries" in doc) || !Array.isArray(doc.entries)) throw new Error("记忆存储格式不符");
+  return doc.entries.map(item => {
+    if (!item || typeof item.id !== "string") throw new Error("记忆条目缺少编号");
+    return item.id;
+  });
 }
 
 const NOW = Date.now();

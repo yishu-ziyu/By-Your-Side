@@ -19,7 +19,7 @@ const USAGE = `开发统一入口：查环境、跑用例、跑评测、读使�
   npm run lab -- logs [参数原样转给 logs.mjs]
   npm run lab -- methods [--since 日期] [--traces 文件]   （网站方法待修、笔记升级候选的周报）
   npm run lab -- sites start|stop|status
-  npm run lab -- clean          （Ego 只关名字以 bys 开头的任务空间）
+  npm run lab -- clean          （Ego 任务空间由各次评测自行回收）
   npm run lab -- gallery [用例…] [--compare=上次总览目录] [--dist=扩展]   （界面总览；也可 npm run gallery）`;
 
 const LOAD_LIMIT = Number(option("load-limit") ?? 20);
@@ -101,7 +101,11 @@ function pidOf(site) {
   if (!existsSync(file)) return null;
   const pid = Number(readFileSync(file, "utf8").trim());
 
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   try {
+    const [bin, args] = site.command(site.dir);
+    const command = execFileSync("ps", ["-ww", "-p", String(pid), "-o", "command="], { encoding: "utf8" }).trim();
+    if (command !== [bin, ...args].join(" ")) return null;
     process.kill(pid, 0);
 
     return pid;
@@ -143,6 +147,7 @@ async function sites(sub) {
 
       if (!pid) { console.log(`${site.name} 没在跑（或不是本入口启动的）`); continue; }
       process.kill(pid, "SIGTERM");
+      rmSync(join(site.dir, `${site.name}.pid`), { force: true });
       console.log(`✓ 已停 ${site.name}（pid ${pid}）`);
     } else {
       console.error("用法：npm run lab -- sites start|stop|status");
@@ -489,53 +494,16 @@ function evaluate() {
   const run = spawnSync(process.execPath, ["eval/harness/run.mjs", ...(hasModels ? [] : ["--models", "kimi-coding/k3.2-flash"]), "--run-id", runId, "--concurrency", "1", ...extra],
     { cwd: repo, stdio: "inherit", env: { ...env, BYS_TASKS: "eval/tasks/duplex.jsonl" } });
 
-  if (run.status === 0) spawnSync(process.execPath, ["eval/harness/duplex-metrics.mjs", runDir], { cwd: repo, stdio: "inherit" });
+  if (run.status !== 0) process.exit(run.status ?? 1);
+  const metrics = spawnSync(process.execPath, ["eval/harness/duplex-metrics.mjs", runDir], { cwd: repo, stdio: "inherit" });
+  if (metrics.status !== 0 || !existsSync(join(runDir, "duplex.md"))) throw new Error("插话评测没有生成有效读数");
   console.log(`\n读数：${join(runDir, "duplex.md")}\n运行目录：${runDir}`);
   process.exit(run.status ?? 1);
 }
 
-function egoBusy(commands) {
-  return commands.filter(line => (/compare-real\.mts\s+\S+\s+\S+\s+ego\b/.test(line) || /^\S*ego-browser nodejs/.test(line.trim())) && !line.includes("lab.mjs"));
-}
-
-function ego(code) {
-  const result = spawnSync("ego-browser", ["nodejs", "-e", code], { encoding: "utf8", timeout: 60_000 });
-  const line = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.split("\n").reverse().find(text => text.trim().startsWith("{") || text.trim().startsWith("["));
-
-  if (result.error || !line) throw new Error(result.error?.message ?? (result.stderr || result.stdout || "ego-browser 没有输出").slice(-300));
-
-  return JSON.parse(line);
-}
-
 async function clean() {
-  const commands = (spawnSync("ps", ["-axo", "command="], { encoding: "utf8" }).stdout ?? "").split("\n");
-
-  console.log("Ego 任务空间：");
-
-  if (spawnSync("which", ["ego-browser"]).status !== 0) {
-    console.log("  没装 ego-browser，跳过");
-  } else if (egoBusy(commands).length) {
-    console.log(`  有评测正在用 Ego（${egoBusy(commands).length} 个进程），这次一个也不关。等它跑完再清。`);
-  } else {
-    try {
-      const spaces = ego("const s = await listTaskSpaces(); console.log(JSON.stringify(s.map(x => ({ id: x.spaceId ?? x.id, name: x.name ?? '', ownership: x.ownership ?? '' }))));");
-      const mine = spaces.filter(space => /^bys/i.test(String(space.name ?? "")));
-      console.log(`  共 ${spaces.length} 个；名字以 bys 开头的 ${mine.length} 个要关，其余 ${spaces.length - mine.length} 个不碰。`);
-
-      for (const space of spaces) console.log(`    ${mine.includes(space) ? "关" : "留"}  #${space.id}「${space.name}」 ownership=${space.ownership || "?"}`);
-
-      for (const space of mine) {
-        const closed = ego(`let task; try { task = await takeOverTaskSpace(${JSON.stringify(space.id)}); } catch { task = await taskSpace(${JSON.stringify(space.id)}); }
-const tabs = await task.tabs(); let n = 0;
-for (const t of tabs) { await task.cdp("Target.closeTarget", { targetId: t.targetId }).then(() => n++).catch(() => {}); }
-console.log(JSON.stringify({ n }));`);
-        console.log(`  ✓ 关了「${space.name}」（${closed.n} 个标签页）`);
-      }
-    } catch (error) {
-      console.log(`  ✗ 读不到任务空间：${error.message}`);
-    }
-  }
-
+  // WHY: a bys prefix does not identify the process that owns a live task space.
+  console.log("Ego 任务空间由创建它的评测回收，保留其他任务的页面。");
   console.log("测试浏览器：");
   const browsers = testBrowsers();
 

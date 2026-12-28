@@ -13,16 +13,18 @@ const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 const quoted = (quote: unknown, source: string) => typeof quote === "string" && flat(quote).length >= 4 && flat(source).includes(flat(quote));
 const bare = (text: string) => text.replace(/[\s\p{P}\p{S}]/gu, "");
 
-export function screenSpan(quote: string, screen: ScreenLine[]): Box | null {
+function* matchingLines(quote: string, screen: ScreenLine[]) {
   const want = bare(quote);
-  if (want.length < 4) return null;
-  const owners: number[] = [];
-  const all = screen.map((line, i) => { const t = bare(line.text); owners.push(...Array.from(t, () => i)); return t; }).join("");
-  const at = all.indexOf(want);
-  if (at < 0) return null;
-  const lines = screen.slice(owners[at], owners[at + want.length - 1]! + 1);
-  const x = Math.min(...lines.map(l => l.box[0])), y = Math.min(...lines.map(l => l.box[1]));
-  return [x, y, Math.max(...lines.map(l => l.box[0] + l.box[2])) - x, Math.max(...lines.map(l => l.box[1] + l.box[3])) - y];
+  if (want.length < 4) return;
+  const owners: ScreenLine[] = [];
+  const all = screen.map(line => {
+    const t = bare(line.text);
+    for (let i = 0; i < t.length; i++) owners.push(line);
+    return t;
+  }).join("");
+  for (let at = all.indexOf(want); at >= 0; at = all.indexOf(want, at + 1)) {
+    yield owners.slice(at, at + want.length);
+  }
 }
 
 const overlaps = (a: Box, b: Box) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
@@ -41,9 +43,12 @@ export function evidenceProblem(item: unknown, seen: Seen): string | null {
     const box = e.box;
     const inside = Array.isArray(box) && box.length === 4 && box.every(v => typeof v === "number" && v >= 0 && v <= 1) && box[0] + box[2] <= 1.001 && box[1] + box[3] <= 1.001 && box[2] > 0 && box[3] > 0;
     if (!inside) return "截图位置不在画面里";
-    const span = typeof e.quote === "string" ? screenSpan(e.quote, seen.screen) : null;
-    if (!span) return "截图上认不出引用的文字";
-    return overlaps(box as Box, span) ? null : "引用的文字不在标出的位置";
+    let found = false;
+    for (const lines of matchingLines(typeof e.quote === "string" ? e.quote : "", seen.screen)) {
+      found = true;
+      if (lines.some(line => overlaps(box as Box, line.box))) return null;
+    }
+    return found ? "引用的文字不在标出的位置" : "截图上认不出引用的文字";
   }
 
   if (e.kind === "timing") {

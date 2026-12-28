@@ -4,6 +4,7 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildFingerprint } from "../acceptance/build-fingerprint.mjs";
 import { createAcceptanceReport } from "./acceptance-report.mjs";
 
 const control = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -41,8 +42,8 @@ try {
   const controlPackage = JSON.parse(await readFile(join(control, "package.json"), "utf8"));
   for (const name of ["check:code", "check:hardcoded-matching", "check:comments", "typecheck", "build"]) if (candidatePackage.scripts[name] !== controlPackage.scripts[name]) throw new Error(`不能在执行任务中修改验收命令：${name}`);
   if (run("code", "npm", ["run", "check:code"])) {
-    const built = join(repo, "extension/dist/background.js");
-    receipt.buildSha256 = sha256(await readFile(built));
+    const built = join(repo, "extension/dist");
+    receipt.buildSha256 = await buildFingerprint(built);
     const changed = git(["diff", "--name-only", task.controllerCommit, receipt.commit]).split("\n");
     if (changed.some(file => /^extension\/src\/(sidepanel|content)/.test(file))) {
       run("ui", "npm", ["run", "check:ui"]);
@@ -55,7 +56,7 @@ try {
       run("acceptance", "npx", ["--no-install", "tsx", "scripts/acceptance/real-path/run-all.mts", `--only=${task.cases.join(",")}`, "--jobs=1"], { SIDEAGENT_ACCEPTANCE_DIST: join(repo, "extension/dist"), SIDEAGENT_RECORD: "1" });
       const summaries = (await readdir(suite)).filter(file => /^summary-.*\.json$/.test(file) && !before.has(file));
       if (summaries.length !== 1) throw new Error("本轮没有交回唯一的验收摘要");
-      if (sha256(await readFile(built)) !== receipt.buildSha256) throw new Error("验收期间构建内容发生变化");
+      if (await buildFingerprint(built) !== receipt.buildSha256) throw new Error("验收期间构建内容发生变化");
       const report = await createAcceptanceReport({ repo, summary: join(suite, summaries[0]), output: join(out, "report"), title: task.title, expectedCommit: receipt.commit, expectedCases: task.cases, expectedBuildSha256: receipt.buildSha256 });
       receipt.reportStatus = report.status;
       receipt.reportManifestSha256 = sha256(await readFile(report.manifest));

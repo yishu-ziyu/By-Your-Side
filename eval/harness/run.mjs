@@ -81,7 +81,13 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   // WHY: the name becomes the folder name; other characters all turn into one underscore, and two versions would overwrite each other.
   if (badName !== undefined) throw new Error(`--arms 的名字只能用英文字母、数字、点和单个连字符：${badName}`);
   const repoHead = (() => { try { return execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"]).toString().trim(); } catch { return null; } })();
-  const code = { repo: REPO, repo_head: repoHead, arms };
+  const measurement = createHash("sha256");
+  for (const dir of [join(EVAL_DIR, "harness"), join(REPO, "scripts/acceptance")]) {
+    for (const file of files(dir).filter(f => /\.(?:m?[jt]s|py|sh)$/.test(f))) measurement.update(relative(dir, file)).update(readFileSync(file));
+  }
+  const method = measurement.update(readFileSync(TASKS_FILE)).digest("hex");
+  const code = { repo: REPO, repo_head: repoHead, arms, method };
+  if (prev && prev.code?.method !== method) throw new Error("--resume：评测程序或题库版本不同，或旧记录无法核对，请另起运行。");
 
   for (const [name, a] of Object.entries(prev?.arms ?? {})) if (arms?.[name]?.dist_sha !== a.dist_sha) throw new Error(`--resume: arm ${name} is now ${arms?.[name]?.dist_sha ?? "missing"}, the run used ${a.dist_sha}`);
 

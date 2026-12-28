@@ -21,18 +21,21 @@ if (existsSync(dir)) {
   process.exit(1);
 }
 
+const from = join(main, "node_modules");
+if (!existsSync(from)) throw new Error("主目录缺少 node_modules，请先在主目录运行 npm ci。");
+const dependencies = readdirSync(from);
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 if (!base) git(["fetch", "-q", "origin", "main"], main);
 if (base && !/^[a-f0-9]{40}$/.test(base)) throw new Error("--base 必须是完整提交指纹");
 git(["worktree", "add", "-q", "-b", branch, dir, base ?? "origin/main"], main);
 
-const from = join(main, "node_modules");
 const to = join(dir, "node_modules");
 mkdirSync(to);
-for (const name of readdirSync(from)) {
+for (const name of dependencies) {
   if (name === "@sideagent" || name === "node_modules") continue;
   symlinkSync(join(from, name), join(to, name));
 }
 mkdirSync(join(to, "@sideagent"));
 for (const pkg of ["agent", "extension"]) symlinkSync(`../../${pkg}`, join(to, "@sideagent", pkg));
 
-console.log(`工作树：${dir}\n分支：${branch}（从 ${base ?? "origin/main"} 新建）\n依赖已接好。合并后在主目录运行：git worktree remove ${dir}`);
+console.log(`工作树：${dir}\n分支：${branch}（从 ${base ?? "origin/main"} 新建）\n依赖已接好。合并后在主目录运行：git worktree remove ${quote(dir)}\n确认分支已合并后清理本地分支：git branch -d -- ${quote(branch)}`);

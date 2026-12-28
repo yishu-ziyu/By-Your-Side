@@ -184,7 +184,7 @@ function browserControls(cdp: ReturnType<typeof createCdp>, id: string) {
     return panel.targetId;
   };
 
-  const click = async (sessionId: string, selector: string, button: "left" | "right" = "left") => {
+  const click = async (sessionId: string, selector: string, button: "left" | "right" = "left", onPress?: () => void) => {
     const read = () => evaluate(sessionId, `(() => {
       const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
       return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null;
@@ -203,6 +203,7 @@ function browserControls(cdp: ReturnType<typeof createCdp>, id: string) {
     }
 
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y }, sessionId);
+    onPress?.();
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount: 1 }, sessionId);
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount: 1 }, sessionId);
   };
@@ -228,8 +229,9 @@ function browserControls(cdp: ReturnType<typeof createCdp>, id: string) {
 
   const typeText = (sessionId: string, text: string) => cdp.send("Input.insertText", { text }, sessionId);
 
-  const pressEnter = async (sessionId: string) => {
+  const pressEnter = async (sessionId: string, onPress?: () => void) => {
     const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    onPress?.();
     await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key }, sessionId);
     await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key }, sessionId);
   };
@@ -242,7 +244,7 @@ function browserControls(cdp: ReturnType<typeof createCdp>, id: string) {
   const screenshot = async (sessionId: string, file: string) => {
     await capture(sessionId, file);
 
-    if (process.env.SIDEAGENT_GALLERY !== "1" || !/sidepanel\.html$/.test(String(await evaluate(sessionId, "location.pathname")))) return;
+    if (process.env.SIDEAGENT_GALLERY !== "1" || !/^\/(?:sidepanel|settings)\.html$/.test(String(await evaluate(sessionId, "location.pathname")))) return;
     const was = await evaluate(sessionId, '({ dark: matchMedia("(prefers-color-scheme: dark)").matches, reduce: matchMedia("(prefers-reduced-motion: reduce)").matches })') as { dark: boolean; reduce: boolean };
     const media = (dark: boolean) => cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }, { name: "prefers-reduced-motion", value: was.reduce ? "reduce" : "no-preference" }] }, sessionId);
 

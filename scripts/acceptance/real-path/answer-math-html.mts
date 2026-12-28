@@ -1,6 +1,7 @@
+import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { REPO, createChecks, launchRealPath, requireHeadless, sleep, until, type Json } from "./harness.mts";
+import { REPO, createChecks, launchRealPath, requireHeadless, siteAddress, sleep, until, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -24,6 +25,15 @@ ${[...FORMULAS, LINK, BROKEN].map((tex, i) => `m${i} = ${math(tex)}`).join("\n")
 inline = Math("E = mc^2", true)
 </ui>`;
 
+let imageRequests = 0;
+const imageSite = createServer((_req, res) => {
+  imageRequests++;
+  res.writeHead(200, { "Content-Type": "image/gif" }).end(Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"));
+});
+await new Promise<void>(done => imageSite.listen(0, "127.0.0.1", done));
+imageSite.unref();
+const imageUrl = `http://127.0.0.1:${siteAddress(imageSite).port}/diagram.gif`;
+
 const HTML = `网页片段如下。
 
 <table><tr><th>项目</th><th>数值</th></tr><tr><td><b>毛利率</b></td><td>62.4%</td></tr></table>
@@ -33,6 +43,8 @@ const HTML = `网页片段如下。
 <a href="javascript:window.__ran=4">危险链接</a> <a href="https://example.com/ok">正常链接</a>
 
 <form action="https://example.com"><button>提交</button></form><iframe srcdoc="<script>parent.__ran=5</script>"></iframe>
+
+<img src="${imageUrl}" alt="图表">
 
 片段结束。`;
 
@@ -89,11 +101,19 @@ try {
   await rp.screenshot(panel, join(out, "html.png"));
   check("回答里的脚本、事件、表单和内嵌网页都不生效", page.ran === null && page.handlers === 0 && page.dangerous === 0, page);
   check("表格和正常链接照常显示，链接在新页打开", page.cells.includes("毛利率") && page.link?.href === "https://example.com/ok" && page.link.target === "_blank" && page.link.rel.includes("noopener"), page);
+  const gate = ".msg.assistant button[data-answer-image]";
+  const blocked = await rp.evaluate(panel, `document.querySelector('${gate}')?.checkVisibility() && !document.querySelector('img[src="${imageUrl}"]')`);
+  check("点击前外链图片仅显示加载按钮，没有发出请求", !!blocked && imageRequests === 0, imageRequests);
+  await rp.evaluate(panel, `document.querySelector('${gate}').scrollIntoView({ block: "center" })`);
+  await rp.click(panel, gate);
+  await until(async () => await rp.evaluate(panel, `document.querySelector('img[src="${imageUrl}"]')?.naturalWidth === 1`) || undefined, 5000, "图片加载");
+  check("点开后显示该张图片", imageRequests > 0, imageRequests);
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
   if (panel) await rp.screenshot(await rp.attach(panel.targetId), join(out, "failure.png")).catch(() => {});
   check("流程完成", false, String(error)); } finally {
   await writeFile(join(out, "result.json"), JSON.stringify(checks, null, 2));
+  imageSite.close();
   await rp.close(); await rp.remove(); await model.close();
 }
 

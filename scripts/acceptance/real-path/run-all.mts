@@ -1,8 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { trackTempDir } from "../temp-profile.mjs";
 import { mkdir, mkdtemp, open, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
+import { buildFingerprint } from "../build-fingerprint.mjs";
 import { join } from "node:path";
 import { REPO } from "./harness.mts";
 import { PR_CASES } from "../nodes.mts";
@@ -48,7 +49,7 @@ let dist = process.env.SIDEAGENT_ACCEPTANCE_DIST;
 
 if (!dist) {
   const suiteDir = await mkdtemp(join(tmpdir(), "sideagent-suite-dist-"));
-  process.on("exit", () => rmSync(suiteDir, { recursive: true, force: true }));
+  trackTempDir(suiteDir, null);
   dist = join(suiteDir, "extension");
   execFileSync(process.execPath, [join(REPO, "extension/build.mjs")], { env: { ...process.env, SIDEAGENT_BUILD_DIST: dist }, stdio: ["ignore", "ignore", "inherit"] });
 }
@@ -100,7 +101,7 @@ const summary = {
   startedAt,
   logDir,
   selectedCases: cases,
-  buildSha256: createHash("sha256").update(await readFile(join(dist, "background.js"))).digest("hex"),
+  buildSha256: await buildFingerprint(dist),
   runKind: part ? "ci-part" : pr ? "pr" : only ? "filtered" : "full",
   part,
   jobs,

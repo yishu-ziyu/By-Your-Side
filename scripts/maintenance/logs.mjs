@@ -228,20 +228,26 @@ function voiceTimings(lines) {
     }
 
     const userDone = panel("user_done");
+    const assignedAudio = new Set();
     for (const [i, done] of userDone.entries()) {
       const t0 = done.at;
       const next = userDone[i + 1]?.at ?? Infinity;
-      const answerAudio = (e) => e.at >= Math.max(t0 - 1000, userDone[i - 1]?.at ?? -Infinity) && e.at < next && (e.at >= t0 || !e.ref);
+      const audio = panel("remote_audio").find(e => !assignedAudio.has(e) && e.at < next &&
+        (e.key ? e.key === done.key : e.at >= (i ? t0 : t0 - 1000)));
+      if (audio) assignedAudio.add(audio);
       const delegations = panel("delegation").filter((e) => e.key === done.key);
       const ids = new Set([...delegations.map((e) => e.ref), `host-${done.key}`]);
       const routed = host("gpt_live_delegation").find((e) => ids.has(e.delegationId)) ?? host("gpt_live_host_gate_failed").find((e) => ids.has(e.delegationId));
       const result = host("gpt_live_delegation_context").find((e) => ids.has(e.delegationId) && e.channel === "speakable");
-      const resultAudio = result ? panel("result_audio").find((e) => e.at >= result.at && (ids.has(e.ref) || e.ref === "live-context")) : undefined;
+      const refersToResult = e => result && e.at >= result.at && (e.ref === result.delegationId ||
+        (result.viaSession && e.ref === "live-context" && e.at < next && !host("gpt_live_delegation_context").some(other =>
+          other !== result && other.viaSession && other.channel === "speakable" && other.at >= result.at && other.at <= e.at)));
+      const resultAudio = panel("result_audio").find(refersToResult);
       const gate = host("gpt_live_host_gate").find((e) => e.turnId === done.key);
       const bound = host("gpt_live_task_bound").find((e) => ids.has(e.delegationId));
-      const ownResult = (point) => result && panel(point).some((e) => e.at >= result.at && (ids.has(e.ref) || e.ref === "live-context"));
+      const ownResult = (point) => panel(point).some(refersToResult);
       tables.live.push({ at: t0, cells: {
-        首声: since(t0, panel("remote_audio").find(answerAudio)), 委派到达: since(t0, delegations[0]), 宿主判完: since(t0, routed),
+        首声: since(t0, audio), 委派到达: since(t0, delegations[0]), 宿主判完: since(t0, routed),
         送回结果: since(t0, result), 结果出声: since(t0, resultAudio),
       }, note: [gate ? "宿主补判" : "", routed?.kind ?? "", bound ? "开了任务" : "", ownResult("result_unvoiced") ? "结果没念出来" : ownResult("result_resent") ? "结果重送过" : ""].filter(Boolean).join(" ") });
     }

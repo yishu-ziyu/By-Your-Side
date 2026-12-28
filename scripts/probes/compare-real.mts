@@ -4,8 +4,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { send, startExt, traceLines as readTrace, waitIdle } from "./ext-session.mts";
 
-const [rootArg, outDir, arm] = process.argv.slice(2);
+const [rootArg, outputArg, arm] = process.argv.slice(2);
 const root = resolve(rootArg);
+const outDir = resolve(outputArg);
 const repeat = Number(process.argv.find((a) => a.startsWith("--repeat="))?.slice(9)) || 2;
 const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split(",");
 const learn = process.argv.includes("--learn");
@@ -15,6 +16,7 @@ const MODEL = process.argv.find((a) => a.startsWith("--model="))?.slice(8) ?? "k
 const think = process.argv.find((a) => a.startsWith("--think="))?.slice(8);
 const composeMs = Number(process.argv.find((a) => a.startsWith("--compose-ms="))?.slice(13) ?? 0);
 const splitArg = process.argv.find((a) => a.startsWith("--split="))?.slice(8);
+if (splitArg !== undefined && !["test", "train"].includes(splitArg)) throw new Error("--split 必须是 train 或 test");
 const START = "https://example.com/";
 const dec = (u: string) => { try { return decodeURIComponent(u); } catch { return u; } };
 
@@ -24,7 +26,12 @@ type Task = { id: string; split: "train" | "test"; group: string; name: string; 
 
 const ghTop = async () => { const h = await (await fetch("https://github.com/trending", { headers: { "user-agent": "Mozilla/5.0" } })).text(); return h.match(/<h2 class="h3 lh-condensed">[\s\S]*?href="\/([^"]+)"/)?.[1] ?? ""; };
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
-const unescape = (s: string) => s.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#x2F;/g, "/");
+const named: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " " };
+const unescape = (s: string) => s.replace(/&(#(?:x[\da-f]+|\d+)|[a-z]+);/gi, (raw, code: string) => {
+  if (!code.startsWith("#")) return named[code.toLowerCase()] ?? raw;
+  const n = Number(code.slice(1).replace(/^x/i,"0x"));
+  return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : "�";
+});
 const hnItem = async (n: number) => {
   const h = await (await fetch("https://news.ycombinator.com/")).text();
   const m = [...h.matchAll(/<tr class="athing[^"]*" id="(\d+)">[\s\S]*?<span class="titleline"><a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)][n - 1];
@@ -170,7 +177,7 @@ const TASKS: Task[] = [
       check: (c) => { const ms = memosOf(c); const m = ms.find((x) => x.content.includes("周六上午去菜市场买排骨")); if (ms.length !== 2 || !m) return `笔记是 ${JSON.stringify(ms.map((x) => x.content))}`; return m.tags.includes("生活") ? null : `标签是 ${JSON.stringify(m.tags)}（应含 生活）`; } } },
   { id: "M2", split: "train", group: "登录网站", name: "Memos 找到笔记补一句", login: "memos", prompt: `打开 ${MEMOS} （我的 Memos 笔记，已登录），找到写着“置身事内”的那条笔记，在它末尾补一句：重点看地方债那一节。`,
     setup: () => memosReset(MEMO_SEEDS), after: memosList,
-    check: (c) => { const m = memosOf(c).find((x) => x.name === c.truth["读书笔记"]); if (!m) return "那条笔记不见了"; const at = m.content.indexOf("重点看地方债那一节"); if (!m.content.includes(MEMO_SEEDS[1]) || at < m.content.indexOf(MEMO_SEEDS[1]) + MEMO_SEEDS[1].length) return `内容是 ${JSON.stringify(m.content)}`; return othersIntact(c, "读书笔记"); } },
+    check: (c) => { const m = memosOf(c).find((x) => x.name === c.truth["读书笔记"]); if (!m) return "那条笔记不见了"; const at = m.content.indexOf("重点看地方债那一节"); if (!m.content.startsWith(MEMO_SEEDS[1]!) || at < 0 || !/^\s*重点看地方债那一节[。.]?\s*$/.test(m.content.slice(MEMO_SEEDS[1]!.length))) return `内容是 ${JSON.stringify(m.content)}`; return othersIntact(c, "读书笔记"); } },
   { id: "M3", split: "train", group: "登录网站", name: "Memos 置顶一条笔记", login: "memos", prompt: `打开 ${MEMOS} （我的 Memos 笔记，已登录），把关于买菜的那条笔记置顶。`,
     setup: () => memosReset(MEMO_SEEDS), after: memosList,
     check: (c) => { const m = memosOf(c).find((x) => x.name === c.truth["买菜：牛"]); if (!m) return "那条笔记不见了"; if (!m.pinned || m.content !== MEMO_SEEDS[0]) return `买菜那条：置顶=${m.pinned}，内容 ${JSON.stringify(m.content)}`; return othersIntact(c, "买菜：牛"); } },
@@ -180,7 +187,7 @@ const TASKS: Task[] = [
     check: (c) => /http semantics/i.test(c.answer) && /fielding/i.test(c.answer) ? null : "回答里没有标题 HTTP Semantics 或第一作者 Fielding" },
   { id: "R6", split: "test", group: "读取", name: "IANA 示例域名", prompt: "打开 https://www.iana.org/help/example-domains ，告诉我这页列出了哪几个示例域名。",
     truth: async () => ({ before: [...new Set((await (await fetch("https://www.iana.org/help/example-domains")).text()).replace(/<[^>]*>/g, " ").match(/\bexample\.(?:com|net|org)\b/gi) ?? [])].map((d) => d.toLowerCase()).sort().join(",") }),
-    check: (c) => [c.truth.before, c.truth.after].some((l) => l && l.split(",").every((d) => c.answer.toLowerCase().includes(d))) ? null : `回答里没有列全 ${c.truth.before}` },
+    check: (c) => [c.truth.before, c.truth.after].some((l) => l && l === [...new Set(c.answer.toLowerCase().match(/\bexample\.[a-z]+\b/g) ?? [])].sort().join(",")) ? null : `回答里列出的域名不匹配 ${c.truth.before}` },
   { id: "Q8", split: "test", group: "读取", name: "Python 最新版本", prompt: "打开 https://www.python.org/downloads/ ，告诉我现在最新的 Python 正式版本号。",
     truth: async () => ({ before: (await (await fetch("https://www.python.org/downloads/")).text()).match(/Download Python (\d+\.\d+\.\d+)/)?.[1] ?? "" }),
     check: (c) => [c.truth.before, c.truth.after].some((v) => v && new RegExp(`(^|[^\\d.])${v.replace(/\./g, "\\.")}(?![\\d.]*\\d)`).test(c.answer)) ? null : `回答里没有最新版本号 ${c.truth.before}` },
@@ -213,6 +220,7 @@ const TASKS: Task[] = [
   { id: "X18", split: "test", group: "跨站", name: "crates.io 包的源码仓库", prompt: "打开 https://crates.io/crates/serde ，打开这个包的源码仓库页面。",
     check: (c) => c.tabs.some((t) => /^github\.com\/serde-rs\/serde$/.test(pathOf(t.url))) ? null : "没有打开 github.com/serde-rs/serde" },
 ].filter((t) => (!only || only.includes(t.id)) && (!splitArg || t.split === splitArg));
+if (!TASKS.length) throw new Error("没有符合 --split 或 --only 的任务");
 
 const statusFile = join(outDir, `status-${arm}.json`);
 const status: Record<string, { state: string; detail?: string }> = {};
@@ -319,7 +327,7 @@ async function runExt(task: Task, id: string, dir: string, truth: Record<string,
 }
 
 function wastedRounds(lines: any[]) {
-  const calls = lines.filter((l) => l.type === "message_end" && l.data?.message?.role === "assistant").flatMap((l) => l.data.message.content.filter((c: any) => c.type === "toolCall"));
+  const calls = lines.filter((l) => l.type === "message_end" && l.data?.message?.role === "assistant").flatMap((l, turn) => l.data.message.content.filter((c: any) => c.type === "toolCall").map((c: any) => ({ ...c, turn })));
   const results = lines.filter((l) => l.type === "message_end" && l.data?.message?.role === "toolResult").map((l) => l.data.message.content.map((c: any) => c.text ?? "").join(""));
   const opens = (c: any) => c?.name === "navigate" || (c?.name === "tabs" && c.arguments?.action === "open");
   const looksOnly = (c: any) => c?.name === "snapshot" || (c?.name === "browser_run" && /snapshot|pageInfo/.test(c.arguments?.code ?? "") && !/fill|click|press|type|select|check|hover|scroll|tabs/.test(c.arguments?.code ?? ""));
@@ -327,8 +335,8 @@ function wastedRounds(lines: any[]) {
   return {
     tabsList: calls.filter((c: any) => c.name === "tabs" && c.arguments?.action === "list").length,
     tabsShow: calls.filter((c: any) => c.name === "tabs" && c.arguments?.action === "show").length,
-    lookAfterOpen: calls.filter((c: any, i: number) => i > 0 && looksOnly(c) && opens(calls.slice(0, i).reverse().find((x: any) => !(x.name === "tabs" && x.arguments?.action !== "open")))).length,
-    lookAfterAction: calls.filter((c: any, i: number) => i > 0 && looksOnly(c) && acts(calls[i - 1])).length,
+    lookAfterOpen: calls.filter((c: any, i: number) => i > 0 && looksOnly(c) && c.turn !== calls[i - 1].turn && opens(calls.slice(0, i).reverse().find((x: any) => !(x.name === "tabs" && x.arguments?.action !== "open")))).length,
+    lookAfterAction: calls.filter((c: any, i: number) => i > 0 && looksOnly(c) && c.turn !== calls[i - 1].turn && acts(calls[i - 1])).length,
     zeroSize: results.filter((t: string) => t.includes("零尺寸")).length,
     staleRef: results.filter((t: string) => /节点已离开文档|页面文档已变化|读取期间页面地址已变化/.test(t)).length,
   };
@@ -349,6 +357,7 @@ function ego(code: string): Promise<any> {
   return new Promise((done, fail) => {
     const child = spawn("ego-browser", ["nodejs", "-e", code], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
+    child.on("error", fail);
     child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (out += d));
     const kill = setTimeout(() => child.kill("SIGTERM"), 60_000);
     child.on("close", (code) => { clearTimeout(kill); const line = out.split("\n").reverse().find((l) => l.trim().startsWith("{")); try { done(JSON.parse(line!)); } catch { fail(new Error(`ego-browser exit ${code}: ${out.slice(-300)}`)); } });
@@ -368,20 +377,39 @@ function codex(prompt: string, dir: string): Promise<{ ms: number; events: strin
   });
 }
 async function runEgo(task: Task, id: string, dir: string) {
-  let space: number | undefined;
-  for (let i = 1; space === undefined; i++) { try { ({ space } = await ego(`const task = await taskSpace(${JSON.stringify(`bys-real ${id} ${Date.now()}`)}); await task.page("p1").goto(${JSON.stringify(START)}, { waitUntil: "domcontentloaded" }); console.log(JSON.stringify({ space: task.spaceId }));`)); } catch (e) { if (i >= 3) throw e; } }
-  const prompt = `用 ego-browser。我在 ego 浏览器里（ego-browser 任务空间 ${space}）正看着 p1 这一页 ${START} 。${task.prompt}做完后把结果页留在浏览器里给我看。`;
-  const turn = await codex(prompt, dir);
-  const answer = await readFile(join(dir, "last.txt"), "utf8").catch(() => "");
-  const back = await ego(`
-// Codex usually hands the space back to the user when done; claim it back only to read.
-let task; try { task = await claimTaskSpace(${space}); } catch { task = await taskSpace(${space}); }
+  const name = JSON.stringify(`bys-real ${id} ${Date.now()}`);
+  const urls = task.tabs?.() ?? [START];
+  const reopen = `const entry = (await listTaskSpaces()).find(s => s.name === ${name});`;
+  const open = `const task = entry.ownership === "user" ? await claimTaskSpace(${name}) : await useTaskSpace(${name});`;
+  let turn: Awaited<ReturnType<typeof codex>>, answer: string, back;
+  try {
+    const { space } = await ego(`
+const task = await createTaskSpace(${name});
+for (const [i, url] of ${JSON.stringify(urls)}.entries()) {
+  const page = i ? await task.newPage() : task.page("p1");
+  await page.goto(url);
+}
+console.log(JSON.stringify({ space: task.spaceId }));`);
+    const prompt = `用 ego-browser。我在 ego 浏览器里（ego-browser 任务空间 ${space}）正看着 p${urls.length} 这一页 ${urls.at(-1)} 。${task.prompt}做完后把结果页留在浏览器里给我看。`;
+    turn = await codex(prompt, dir);
+    answer = await readFile(join(dir, "last.txt"), "utf8").catch(() => "");
+    back = await ego(`
+${reopen}
+if (!entry || entry.ownership === "agentDelegatedToUser") throw new Error("评测现场不可用");
+${open}
 const tabs = await task.tabs();
 let probe = null;
-${task.probe ? `const hit = tabs.find((t) => ${task.probeUrl}.test(t.url)); if (hit) { const pg = hit.label ? task.page(hit.label) : await task.adopt(hit.page); probe = await pg.evaluate(${JSON.stringify(task.probe)}); }` : ""}
-console.log(JSON.stringify({ tabs: tabs.map((t) => ({ url: t.url, title: t.title })), probe }));
-// finish() only hands the space back and ego refills an emptied window with a blank tab, so close every tab at the protocol level; that closes the space.
-for (const t of tabs) await task.cdp("Target.closeTarget", { targetId: t.targetId }).catch(() => {});`).catch((e) => ({ tabs: [], probe: null, error: String(e) }));
+${task.probe ? `const hit = tabs.find((t) => ${task.probeUrl}.test(t.url)); if (hit) probe = await hit.page.evaluate(${JSON.stringify(task.probe)});` : ""}
+console.log(JSON.stringify({ tabs: tabs.map((t) => ({ url: t.url, title: t.title })), probe }));`);
+  } finally {
+    await ego(`
+${reopen}
+if (entry && entry.ownership !== "agentDelegatedToUser") {
+  ${open}
+  for (const t of await task.tabs()) if (t.openedBy !== "unknown") await task.cdp("Target.closeTarget", { targetId: t.targetId });
+}
+console.log(JSON.stringify({ cleaned: true }));`);
+  }
   const cmds = turn.events.split("\n").filter(Boolean).flatMap((l) => { try { const e = JSON.parse(l); return e.type === "item.completed" && e.item?.type === "command_execution" ? [String(e.item.command ?? "")] : []; } catch { return []; } });
   return { ms: turn.ms, answer, tabs: back.tabs as Tab[], probe: back.probe, rounds: null, browserCalls: cmds.filter((c) => c.includes("ego-browser")).length, otherCalls: cmds.filter((c) => !c.includes("ego-browser")).length, exit: turn.code, readBackError: back.error };
 }
@@ -395,6 +423,7 @@ for (const task of TASKS) for (let rep = 1; rep <= repeat; rep++) {
   await writeStatus(id, "run");
   console.log(`▶ ${arm} ${id} ${task.name}`);
   try {
+    if (arm === "ego" && task.login) throw new Error("Ego 没有隔离的登录环境，本题未执行，不计为模型失败");
     const truth: Record<string, string> = task.truth ? { before: await truthOf(task) } : task.setup ? await task.setup() : {};
     const r = arm === "ext" ? await runExt(task, id, dir, truth) : await runEgo(task, id, dir);
     if (task.truth && truth.after === undefined) truth.after = await truthOf(task);
