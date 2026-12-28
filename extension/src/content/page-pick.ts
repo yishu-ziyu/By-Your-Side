@@ -60,10 +60,10 @@ interface LiveOutput { box: HTMLElement; chartSlot: string; chart: HTMLElement |
 
 const viewRect = (): PickRect => ({ x: 0, y: 0, width: document.documentElement.clientWidth || innerWidth, height: innerHeight });
 
-function captureOrigin(element: HTMLElement, rect: PickRect): PickOrigin {
+function captureOrigin(element: HTMLElement, rect: PickRect, includeSelf = false): PickOrigin {
   const scrollers: OriginScroller[] = [];
 
-  for (let el = element.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+  for (let el: HTMLElement | null = includeSelf ? element : element.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
     const style = getComputedStyle(el);
     if (/auto|scroll|overlay/.test(style.overflowY) || /auto|scroll|overlay/.test(style.overflowX)) scrollers.push({ el, top: el.scrollTop, left: el.scrollLeft });
   }
@@ -432,7 +432,8 @@ class PointSession {
     if (!live.isConnected) return null;
     const rect = live.getBoundingClientRect();
 
-    return item.offset ? { x: rect.x + item.offset.x, y: rect.y + item.offset.y, width: item.offset.width, height: item.offset.height } : { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    const self = item.origin.scrollers.find(s => s.el === live);
+    return item.offset ? { x: rect.x + item.offset.x + (self ? self.left - live.scrollLeft : 0), y: rect.y + item.offset.y + (self ? self.top - live.scrollTop : 0), width: item.offset.width, height: item.offset.height } : { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
   }
 
   private dragged(): PickRect | null {
@@ -509,12 +510,19 @@ class PointSession {
 
   private place(): void {
     if (!this.bubble.visible) return;
-    const touched = this.edits?.touched.filter(el => el.isConnected).map(el => rectOfElement(el)) ?? [];
+    const edited = this.edits?.touched ?? [];
+    const touched = edited.map(rectOfElement);
 
     if (touched.length) {
       const x = Math.min(...touched.map(r => r.x)), y = Math.min(...touched.map(r => r.y));
       const rect = { x, y, width: Math.max(...touched.map(r => r.x + r.width)) - x, height: Math.max(...touched.map(r => r.y + r.height)) - y };
-      this.bubble.setAway(isRectAway(rect, viewRect()));
+      this.bubble.setAway(edited.every((el, i) => {
+        let clip = viewRect();
+        for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+          if (/auto|scroll|overlay|hidden|clip/.test(getComputedStyle(parent).overflow)) clip = intersectRect(clip, rectOfElement(parent));
+        }
+        return isRectAway(touched[i]!, clip);
+      }));
       this.bubble.place(rect, null);
 
       return;
@@ -617,7 +625,7 @@ class PointSession {
     }
     if (this.stopped) return;
     const base = element.getBoundingClientRect();
-    const origin = captureOrigin(element, region ?? rectOfElement(element));
+    const origin = captureOrigin(element, region ?? rectOfElement(element), !!region);
     this.kept.set(id, { id, element: resolveOriginalElement(element), offset: region ? { ...region, x: region.x - base.x, y: region.y - base.y } : null, origin, fresh: true, pick, image: dataUrl?.split(",")[1] ?? "" });
     this.touch = { id, dx: at.x - raw.x, dy: at.y - raw.y };
     this.bubble.resetSpot();
@@ -666,7 +674,7 @@ class PointSession {
   }
 
   private freshEdits(): PageEdits {
-    return new PageEdits(this.order.map((id, index) => { const item = this.kept.get(id)!; return { number: index + 1, element: item.element, region: !!item.offset }; }));
+    return new PageEdits(this.order.map((id, index) => { const item = this.kept.get(id)!; return { number: index + 1, element: item.element, region: item.offset ? this.keptRect(item) : false as const }; }));
   }
 
   private toggleDictation(): void {
@@ -735,11 +743,12 @@ class PointSession {
     if (!written) return;
 
     const items = this.order.map(id => this.kept.get(id)!);
+    const edits = this.freshEdits();
     if (items.length) {
       const verdict = evaluateCursorPrivacy({
         url: location.href, scopedByUser: true,
         hasPasswordInput: items.some(item => item.element.matches('input[type="password"]') || !!item.element.querySelector('input[type="password"]')),
-        visibleTextSample: items.map(item => item.pick.text).join("\n"),
+        visibleTextSample: [...items.map(item => item.pick.text), ...edits.slots.flatMap(slot => [slot.label, slot.value, ...(slot.options ?? [])])].join("\n"),
       });
 
       if (verdict.blocked && this.warned !== verdict.code) {
@@ -751,7 +760,7 @@ class PointSession {
       }
     }
 
-    this.edits = this.freshEdits();
+    this.edits = edits;
     this.ask = {
       question: question.slice(0, 2000), title: document.title.slice(0, 500), url: location.href.slice(0, 4096),
       picks: items.map(item => item.pick), slots: this.edits.slots,
@@ -782,7 +791,8 @@ class PointSession {
     this.post({ type: "stop", requestId: this.requestId });
     this.requestId = "";
     this.opening = false;
-    if (!this.stopped) this.fail("已中止。");
+    if (this.stopped) this.edits?.undo();
+    else this.fail("已中止。");
   }
 
   // WHY: a failed try must leave the page as it was and keep the user's sentence, so Enter alone tries again.
@@ -1206,5 +1216,5 @@ export function installPagePick(hooks: { selectionShortcut(): boolean; sends(eve
     else if (!hooks.selectionShortcut()) open();
   }, true);
 
-  return { open: () => open(), close: () => session?.stop() };
+  return { open: () => open(), close: () => session?.stop(), active: () => !!session };
 }

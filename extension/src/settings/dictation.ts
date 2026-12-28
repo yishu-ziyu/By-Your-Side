@@ -85,6 +85,7 @@ export async function mountDictationSettings(): Promise<void> {
         if (revisions.markVerified(mine)) report("Realtime 3 听写连接成功。请保存后用左侧麦克风试说一句。", "ok");
       } else {
         const minimax = selected === "minimax-cn" ? await readMiniMaxConnection() : null;
+        if (!revisions.isCurrent(mine)) return;
         if (minimax && !minimax.key) throw new Error(`${MINIMAX_CONNECTION_NOTES[minimax.state]}先连接，或选择其他服务。`);
         await transcribeDictation(selected, minimax?.key ?? key.value, dictationWav([new ArrayBuffer(48_000)]), controller.signal);
         if (revisions.markVerified(mine)) report("连接成功。请保存后用左侧麦克风试说一句。", "ok");
@@ -97,9 +98,13 @@ export async function mountDictationSettings(): Promise<void> {
     const tested = revisions.isVerified();
     cancel();
     if (savePhase === "conflict") { report("其他窗口修改了语音转文字设置，请重新打开此页后再保存。", "err"); return; }
-    savePhase = "saving"; save.disabled = true;
+    savePhase = "saving";
+    const controls = [save, provider, source, key, test];
+    for (const control of controls) control.disabled = true;
+    const revision = revisions.current();
     try {
       const minimax = selected === "minimax-cn" ? await readMiniMaxConnection() : null;
+      if (!revisions.isCurrent(revision)) { report("设置已变化，请重新核对后保存。", "err"); return; }
       if (minimax && !minimax.key) { report(`没有保存。${MINIMAX_CONNECTION_NOTES[minimax.state]}`, "err"); return; }
       const values: Record<string, unknown> = { [DICTATION_CONFIG_KEY]: { provider: selected, keySource: source.value === "voice" ? "voice" : "own" } };
       if (ownKey()) values[`${DICTATION_KEY_PREFIX}${selected}`] = key.value.trim();
@@ -115,7 +120,7 @@ export async function mountDictationSettings(): Promise<void> {
           : "已保存，下次点击左侧麦克风时生效。识别服务尚未验证。";
       report(changedKeys.size ? `${message} 其他服务的密钥修改仍未保存。` : message, "ok");
     } catch { report("保存失败，请重试。", "err"); }
-    finally { save.disabled = false; savePhase = "editing"; }
+    finally { for (const control of controls) control.disabled = false; savePhase = "editing"; }
   });
   const updateSourceNote = async () => {
     document.getElementById("dictation-key-source-note")!.textContent = (await readVoiceDictationKey()).description;

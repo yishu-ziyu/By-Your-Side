@@ -7,7 +7,7 @@ import { createPttKeys } from "./ptt-keys.js";
 
 export interface PttCompanion { start: () => boolean; stop: () => boolean; cancel: () => void }
 
-export function installPushToTalkKeys(companion?: PttCompanion): void {
+export function installPushToTalkKeys(companion?: PttCompanion, reserved?: () => boolean): void {
   let interaction = 0;
   let started: Promise<boolean> = Promise.resolve(false);
   const report = (phase: PttPageMessage["phase"], turn = interaction): Promise<boolean> => {
@@ -55,7 +55,14 @@ export function installPushToTalkKeys(companion?: PttCompanion): void {
   }, () => key);
 
   for (const type of ["keydown", "keyup"] as const) {
-    addEventListener(type, event => { if (enabled && event.isTrusted && extensionAlive()) keys.handle({ type, code: event.code, repeat: event.repeat }); }, true);
+    addEventListener(type, event => {
+      if (!enabled || !event.isTrusted || !extensionAlive()) return;
+      if (reserved?.()) { keys.reset(); return; }
+      const modified = event.shiftKey || (event.ctrlKey && !key.startsWith("Control")) ||
+        (event.altKey && !key.startsWith("Alt")) || (event.metaKey && !key.startsWith("Meta"));
+      const consumed = keys.handle({ type, code: event.code, repeat: event.repeat, modified });
+      if (consumed && /^F\d+$/.test(event.code)) event.preventDefault();
+    }, true);
   }
 
   addEventListener("blur", event => { if (event.isTrusted) keys.reset(); });

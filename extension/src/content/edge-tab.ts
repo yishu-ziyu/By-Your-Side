@@ -19,6 +19,7 @@ export interface EdgeTabView {
 
 export interface EdgeTabOther {
   id: string;
+  tabId?: number;
   name: string;
   title: string;
   local: boolean;
@@ -528,7 +529,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   }
 
   function renderList(): void {
-    listRows = others.map(o => `${o.id}|${o.title}|${o.detail ?? ""}`).join("\n");
+    listRows = others.map(o => `${o.id}|${o.tabId}|${o.title}|${o.detail ?? ""}`).join("\n");
     list.replaceChildren(...others.flatMap(o => {
       const row = document.createElement("button");
       row.type = "button";
@@ -563,6 +564,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
         ev.stopPropagation();
         detail.hidden = !detail.hidden;
         row.setAttribute("aria-expanded", String(!detail.hidden));
+        paintBubble();
+        kick();
       };
 
       return [row, detail];
@@ -699,6 +702,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
 
       for (const it of items) if (!it.leaving) fadeOut(it);
       closeAt = reduced.matches ? 0 : performance.now() + CONTENT_OUT_MS;
+      if (reduced.matches) { W.snap(resting ? REST.w : CLOSED.w); Hs.snap(resting ? REST.h : CLOSED.h); }
       setList(false);
       paintBubble();
       kick();
@@ -791,7 +795,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       bhead.setAttribute("aria-label", `另外 ${count} 位助手，展开列表`);
     }
 
-    const rows = others.map(o => `${o.id}|${o.title}|${o.detail ?? ""}`).join("\n");
+    const rows = others.map(o => `${o.id}|${o.tabId}|${o.title}|${o.detail ?? ""}`).join("\n");
 
     if (listOpen && rows !== listRows) renderList();
     const width = listOpen ? PANEL_W : Math.round(8 + 18 + 5 + (bhead.querySelector<HTMLElement>(".n")?.offsetWidth ?? 14) + 10);

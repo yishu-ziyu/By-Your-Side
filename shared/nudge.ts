@@ -90,7 +90,7 @@ interface NudgeDraft { sentence: unknown; evidence: unknown; actionLabel: unknow
 
 interface NudgeReply extends Partial<NudgeDraft> { offer?: unknown }
 
-const width = (v: string) => [...v].reduce((sum, ch) => sum + (ch.codePointAt(0)! < 0x2e80 ? 0.5 : 1), 0);
+const width = (v: string) => [...v].reduce((sum, ch) => sum + (/[\p{Script=Latin}\p{Nd} ]/u.test(ch) ? 0.5 : 1), 0);
 
 const isEvidence = (max: number) => (e: unknown): e is NudgeEvidence => !!e && typeof e === 'object'
   && 'text' in e && typeof e.text === 'string' && !!e.text.trim() && chars(e.text) <= max

@@ -57,8 +57,12 @@ function gateImage(img: HTMLImageElement): void {
   const alt = img.getAttribute("alt");
 
   if (alt) placeholder.setAttribute(GATE_ALT, alt);
+  for (const name of ["title", "width", "height", "align"]) {
+    const attr = img.getAttribute(name);
+    if (attr !== null) placeholder.setAttribute(GATE + "-" + name, attr);
+  }
   placeholder.title = url.href;
-  placeholder.textContent = ["图片", url.host, ...(carriesData(url) ? ["带参数"] : []), "点开看"].join(" · ");
+  placeholder.textContent = [alt || "图片", url.host, ...(carriesData(url) ? ["带参数"] : []), "点开看"].join(" · ");
   img.replaceWith(placeholder);
 }
 
@@ -73,6 +77,10 @@ export function imagePlaceholdersAsText(root: ParentNode): void {
 function loadedImage(placeholder: Element): HTMLImageElement {
   const img = document.createElement("img");
   img.alt = placeholder.getAttribute(GATE_ALT) ?? "";
+  for (const name of ["title", "width", "height", "align"]) {
+    const attr = placeholder.getAttribute(GATE + "-" + name);
+    if (attr !== null) img.setAttribute(name, attr);
+  }
   img.src = placeholder.getAttribute(GATE)!;
 
   return img;
@@ -92,6 +100,8 @@ export function openGatedImage(event: MouseEvent): void {
   const placeholder = event.target.closest(`button[${GATE}]`);
 
   if (!placeholder) return;
+  event.preventDefault();
+  event.stopPropagation();
 
   for (let node: Node | null = placeholder.parentNode; node; node = node.parentNode) opened.get(node)?.add(placeholder.getAttribute(GATE)!);
   placeholder.replaceWith(loadedImage(placeholder));

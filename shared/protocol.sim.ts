@@ -65,3 +65,11 @@ it("会话消息在对象和序列化输入下执行相同的结构限制", () =
   assert.equal(parseClientMessage(JSON.stringify(message)), null);
   assert.deepEqual(parseClientMessage('{"type":"conversation_list"}'), { type: "conversation_list" });
 });
+
+it("确认卡在两个协议入口使用相同的尺寸和字段限制", () => {
+  const view = { id: "a", host: "example.com", label: "提交" };
+  for (const value of [view, {...view, host: 1}, {...view, label: "a".repeat(65536)}, {...view, extra: {}}, {...view, route: "other"}]) {
+    assert.equal(!!parseClientMessage({type:"tool_waiting_user",id:"t",waiting:true,send:value}), value === view);
+    assert.equal(!!parseServerMessage({type:"agent_event", event:{kind:"send_confirm_wait",waiting:true,confirm:value}}), value === view);
+  }
+});

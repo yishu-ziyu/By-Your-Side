@@ -1381,10 +1381,12 @@ async function handOffSpoken(tab: chrome.tabs.Tab, conversationId: string, text:
  else pttCapsule.failed(tab.id!, "这句话没交给助手：助手没连上。", text);
 }
 
-chrome.runtime.onMessage.addListener((raw: Partial<PttCapsuleAction> | Partial<PttLevelMessage> | undefined, sender) => {
+chrome.runtime.onMessage.addListener((raw: Partial<PttCapsuleAction> | Partial<PttLevelMessage> | { type: "ptt_capsule_ready" } | undefined, sender) => {
  if (sender.id !== chrome.runtime.id) return;
 
  if (raw?.type === PTT_LEVEL && typeof raw.level === "number") { pttCapsule.level(raw.level); return; }
+
+ if (raw?.type === "ptt_capsule_ready" && sender.frameId === 0 && sender.tab?.id != null) { pttCapsule.replay(sender.tab.id); return; }
 
  if (raw?.type !== "ptt_capsule_action" || sender.tab?.id == null) return;
  const tab = sender.tab;
@@ -1890,7 +1892,7 @@ async function applyCursorStatusEvent(
     case "tool_start": {
       const name = event.name;
 
-      if (READ_TOOLS.has(name) || isWriteTool(name)) void statusTabId(sid, event.params?.tabId).then(tabId => glowPage(key(sid), tabId));
+      if (name !== "open_tab" && (READ_TOOLS.has(name) || isWriteTool(name))) void statusTabId(sid, event.params?.tabId).then(tabId => glowPage(key(sid), tabId));
 
       if (name === "page_translation" && event.params?.action === "translate") {
         await setCursorStatus(sid, "translating", event.params?.tabId);
@@ -2963,7 +2965,9 @@ async function executeToolCall(
       page_transform:(p,s)=>pageTransformTool(p,s,beforeDispatch),
       switch_tab:(p,s)=>switchTab(p,s,beforeDispatch),
       navigate:(p,s)=>navigate(p,s,beforeDispatch,sendGuard.cancelled),
-      open_tab:(p,s)=>openTab(p,s,beforeDispatch,sendGuard.cancelled),
+      open_tab:(p,s)=>openTab(p,s,beforeDispatch,sendGuard.cancelled,undefined, tabId => {
+        if (!sendGuard.cancelled()) void glowPage(key(sid), tabId);
+      }),
       close_tab:(p,s)=>closeTab(p,s,beforeDispatch),
       download_url:(p,s)=>downloadUrl(p,s,beforeDispatch),
       fill:(p,s)=>fill(p,s,guardPair,actionCallId),

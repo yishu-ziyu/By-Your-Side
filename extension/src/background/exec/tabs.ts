@@ -51,6 +51,7 @@ export async function openTab(
   beforeDispatch?: (() => Promise<void>) & {checkNow?: () => void},
   cancelled?: () => boolean,
   beside?: chrome.tabs.Tab,
+  onBound?: (tabId: number | null) => void,
 ): Promise<{ tabId: number; url: string; title: string; note?: string; retry?: string; tabClosed?: true } & Partial<PageReadiness>> {
   const previous = await getWorkingTabId(sessionId);
   await beforeDispatch?.();
@@ -61,6 +62,7 @@ export async function openTab(
   if (tab.id == null) throw new Error("创建标签页失败");
   void quietOpenedTab(tab.id);
   await setWorkingTab(tab.id, sessionId);
+  onBound?.(tab.id);
 
   try{await ensureAttached(tab.id);}catch{}
 
@@ -77,7 +79,10 @@ export async function openTab(
     if (!ready?.download) throw error;
     const working = await getWorkingTabId(sessionId);
 
-    if (working === tab.id || working == null) await setWorkingTab(previous, sessionId);
+    if (working === tab.id || working == null) {
+      await setWorkingTab(previous, sessionId);
+      onBound?.(previous ?? null);
+    }
 
     return { tabId: tab.id, url: params.url ?? "", title: "", ...ready, ...retry, note: downloadNote(ready.download, "closed"), tabClosed: true };
   }

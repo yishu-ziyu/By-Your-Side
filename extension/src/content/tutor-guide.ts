@@ -60,6 +60,7 @@ interface GuideSession<Inst> {
   name: string;
   kind: GuideTargetKind;
   initialValue: string;
+  initialChecked?: boolean;
   inputTouched: boolean;
   options?: MarkOptions;
   step?: number;
@@ -318,7 +319,9 @@ export function createTutorGuide<Inst>(host: TutorGuideHost<Inst>): TutorGuideCo
     const w = g.watch;
 
     if (!w) return;
-    const changed = location.href !== w.url ? "url" : g.lastChange >= w.since ? "dom" : null;
+    const current = guideElement(liveGuideNode(g));
+    const toggled = g.initialChecked !== undefined && current instanceof HTMLInputElement && current.checked !== g.initialChecked;
+    const changed = location.href !== w.url ? "url" : toggled ? "input" : g.lastChange >= w.since ? "dom" : null;
 
     if (!changed) return;
     finishGuide(g, changed);
@@ -486,14 +489,17 @@ export function createTutorGuide<Inst>(host: TutorGuideHost<Inst>): TutorGuideCo
 
     const now = performance.now();
     const pressed = g.down && now - g.down.at < GUIDE_PRESS_MS ? g.down : null;
+    // WHY: 按下时的波纹和聚焦样式不是点击结果，先丢弃这些待投递的变化。
+    g.observer.takeRecords();
+    g.lastChange = -1;
     g.watch = {
-      since: pressed?.at ?? now,
+      since: now,
       url: pressed?.url ?? location.href,
       timer: setTimeout(() => guideNoChange(g), EFFECT_SETTLE_MAX_MS),
       poll: setInterval(() => checkGuide(g), 100),
       settled: false,
     };
-    checkGuide(g);
+    setTimeout(() => { if (guide === g) checkGuide(g); }, 0);
   }
 
   function endGuide(g: GuideSession<Inst>, hidePointer = false): void {
@@ -556,6 +562,7 @@ export function createTutorGuide<Inst>(host: TutorGuideHost<Inst>): TutorGuideCo
       name: full.length > 20 ? `${full.slice(0, 19)}…` : full,
       kind,
       initialValue: readControlValue(el),
+      initialChecked: el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio") ? el.checked : undefined,
       inputTouched: false,
       mark: null,
       label: say,

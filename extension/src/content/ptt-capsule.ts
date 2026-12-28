@@ -201,8 +201,8 @@ export function createPttCapsule() {
   addEventListener('keydown', event => {
     if (!event.isTrusted || event.key !== 'Escape' || !shown) return;
 
-    if (shown.phase === 'doing') { send('stop'); if (speaking()) send('hush'); }
-    else if (speaking()) send('hush');
+    if (speaking()) send('hush');
+    else if (shown.phase === 'doing') send('stop');
     else if (shown.phase !== 'listening' && shown.phase !== 'transcribing') hide();
   }, true);
 
@@ -215,6 +215,8 @@ export function createPttCapsule() {
 
     if (message?.type === PTT_LEVEL && shown?.phase === 'listening' && typeof message.level === 'number') drawLevel(message.level);
   });
+
+  void tell({ type: 'ptt_capsule_ready' });
 
   return { show, hide: () => hide(false) };
 }

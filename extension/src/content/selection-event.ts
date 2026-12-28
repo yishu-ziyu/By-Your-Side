@@ -132,7 +132,7 @@ export function renderSelectionEvent(event: SelectionEvent, source: { text: stri
     settle(answer) {
       if (answer === null || suggestion === 'settled') return;
       const useSuggestion = suggestion === 'awaiting';
-      suggestion = 'settled';
+      if (answer.trim() || !useSuggestion) suggestion = 'settled';
       title.placeholder = '活动名称';
       if (!useSuggestion) return;
       title.value = (answer.split('\n').find(line => line.trim()) ?? '').trim().slice(0, TITLE_LIMIT) || source.title;

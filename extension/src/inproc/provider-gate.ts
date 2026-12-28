@@ -153,22 +153,6 @@ function unsentReply(model: Model<Api>, stopReason: "aborted" | "error", errorMe
   return { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, usage: structuredClone(NO_USAGE), stopReason, errorMessage, timestamp: Date.now() };
 }
 
-const ABORT_RELEASE_MS = 2_000;
-
-function holdUntilDone(release: Release, signal: AbortSignal | undefined): () => void {
-  let forced: ReturnType<typeof setTimeout> | undefined;
-  const onAbort = () => { forced = setTimeout(release, ABORT_RELEASE_MS); };
-
-  if (signal?.aborted) onAbort();
-  else signal?.addEventListener("abort", onAbort, { once: true });
-
-  return () => {
-    signal?.removeEventListener("abort", onAbort);
-    clearTimeout(forced);
-    release();
-  };
-}
-
 export function gatedStream(
   gate: ProviderGate, model: Model<Api>, purpose: QueuePurpose, signal: AbortSignal | undefined,
   start: () => AssistantMessageEventStream, onWait: (wait: ModelQueueWait) => void, onQueued?: (sent: Promise<void>) => void,
@@ -178,11 +162,10 @@ export function gatedStream(
   const now = purpose === "main" ? gate.tryAcquire(model.provider) : undefined;
 
   const run = (release: Release) => {
-    const done = holdUntilDone(release, signal);
     let source: AssistantMessageEventStream;
 
     try { source = start(); } catch (error) {
-      done();
+      release();
       throw error;
     }
 
@@ -190,7 +173,7 @@ export function gatedStream(
       try {
         for await (const event of source) out.push(event);
       } finally {
-        done();
+        release();
         out.end();
       }
     })();
@@ -245,13 +228,12 @@ export async function gatedCall(
     return unsentReply(model, "aborted", "Request was aborted");
   }
 
-  const done = holdUntilDone(release, signal);
 
   try {
     noteWait(onWait, model.provider, purpose, queuedAt);
 
     return await call();
-  } finally { done(); }
+  } finally { release(); }
 }
 
 function noteWait(onWait: (wait: ModelQueueWait) => void, provider: string, purpose: QueuePurpose, queuedAt: number): void {

@@ -1,3 +1,4 @@
+import { backupDocuments } from "../fixtures/backup-fixture.mts";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,8 +7,8 @@ import { REPO, launchRealPath, requireHeadless, until } from "./harness.mts";
 requireHeadless();
 const out = join(REPO, "out/acceptance/real-path", `memory-restore-atomic-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const before = { memories: JSON.stringify({ entries: [{ id: "old-memory", status: "active", text: "原记忆" }] }), tasks: JSON.stringify({ tasks: [{ id: "old-task", title: "原任务" }] }), "site-notes": JSON.stringify({ sites: { old: "原站点" } }) };
-const incoming = { memories: JSON.stringify({ entries: [{ id: "new-memory", status: "active", text: "新记忆" }] }), tasks: JSON.stringify({ tasks: [{ id: "new-task", title: "新任务" }] }), "site-notes": JSON.stringify({ sites: { fresh: "新站点" } }) };
+const before = backupDocuments("old", "原记忆", "原任务", "old", "原站点");
+const incoming = backupDocuments("new", "新记忆", "新任务", "fresh", "新站点");
 
 type Interruption = "写记忆出错" | "写设置出错" | "扩展中途重启";
 

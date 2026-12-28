@@ -32,12 +32,16 @@ export async function mountReadingVoice(): Promise<void> {
       await chrome.windows.update(tab.windowId, { focused: true });
     } catch { state.textContent = '原网页已关闭，请重新打开原文。'; }
   });
+  let generation = 0;
   action.addEventListener('click', async () => {
+    const current = ++generation;
     action.disabled = true;
     try {
       if (connection) {
         release(); state.textContent = '正在识别…';
-        const result = await connection.finish(); connection = undefined;
+        const result = await connection.finish();
+        if (current !== generation) return;
+        connection = undefined;
         text.textContent = result;
         state.textContent = result ? '试说成功，文字未发送。' : '没有听到说话，请再试一次。';
         action.textContent = '再试一句';
@@ -46,11 +50,15 @@ export async function mountReadingVoice(): Promise<void> {
       }
       cancel(); controller = new AbortController();
       const credential = key.value.trim() || (await readVoiceDictationKey()).key;
+      if (current !== generation) return;
       if (!credential) throw new Error('请先填写 Realtime 3 密钥。');
       if (key.value.trim()) { await chrome.storage.local.set({ [INPROC_VOICE_KEY]: credential }); key.value = ''; }
+      if (current !== generation) return;
       state.textContent = '正在连接，请允许麦克风…'; text.textContent = '';
       const signal = controller.signal;
-      connection = await openRealtimeDictation(credential, signal, value => { text.textContent = value; }, message => { cancel(); state.textContent = message; action.textContent = '重新试说'; action.disabled = false; });
+      const opened = await openRealtimeDictation(credential, signal, value => { if (!signal.aborted) text.textContent = value; }, message => { if (signal.aborted) return; cancel(); state.textContent = message; action.textContent = '重新试说'; action.disabled = false; });
+      if (signal.aborted) { opened.cancel(); return; }
+      connection = opened;
       const media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
       if (signal.aborted) { media.getTracks().forEach(track => track.stop()); return; }
       stream = media;
@@ -63,12 +71,22 @@ export async function mountReadingVoice(): Promise<void> {
       };
       audio.createMediaStreamSource(stream).connect(capture);
       await audio.resume();
+      if (signal.aborted) return;
       state.textContent = '现在说一句话，说完点击结束。'; action.textContent = '结束试说';
-    } catch (error) { cancel(); state.textContent = plainError(error, '试说失败，请重试。'); action.textContent = '重新试说'; }
-    finally { action.disabled = false; }
+    } catch (error) { if (current !== generation) return; cancel(); state.textContent = plainError(error, '试说失败，请重试。'); action.textContent = '重新试说'; }
+    finally { if (current === generation) action.disabled = false; }
   });
   addEventListener('pagehide', cancel);
-  document.getElementById('settings-nav')?.addEventListener('click', () => { if (!connection && !action.disabled) return; cancel(); action.disabled = false; action.textContent = '试说一句'; state.textContent = '试说已中止。'; });
+  const stopTrial = () => {
+    if (!connection && !action.disabled) return;
+    generation++;
+    cancel();
+    action.disabled = false;
+    action.textContent = '试说一句';
+    state.textContent = '试说已中止。';
+  };
+  action.addEventListener('cancel', stopTrial);
+  document.getElementById('settings-nav')?.addEventListener('click', stopTrial);
 }
 
 function mountPttKey(): void {

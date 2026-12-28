@@ -102,7 +102,7 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
     case "steps":
       return `<ol class="gc-steps" data-gc-key="b${i}">${b.items.map((s, j) => keyed(key(j), `<li class="gc-step"><span class="num">${j + 1}</span><div><div class="t">${t(s.title)}</div>${s.detail ? `<div class="d">${t(s.detail)}</div>` : ""}</div></li>`)).join("")}${extra}</ol>`;
     case "options":
-      return `<div class="gc-options" data-gc-key="b${i}">${b.items.map((o, j) => keyed(key(j), `<div class="gc-option${o.pick ? " pick" : ""}"${fromAttrs(o.from)}><div class="gc-row"><span class="name">${t(o.name)}</span>${o.pick ? '<span class="badge">推荐</span>' : ""}${o.value ? cellHtml({ ...o.value, value: tidyNumber(o.value.value) }, "span", ' class="price"') : ""}${o.meta ? `<span class="meta">${t(o.meta)}</span>` : ""}</div><div class="gc-why">${t(o.why)}</div></div>`)).join("")}${extra}</div>`;
+      return `<div class="gc-options" data-gc-key="b${i}">${b.items.map((o, j) => keyed(key(j), `<div class="gc-option${o.pick ? " pick" : ""}"${fromAttrs(o.from)}><div class="gc-row"><span class="name">${t(o.name)}</span>${o.pick ? '<span class="badge">推荐</span>' : ""}${o.value ? cellHtml({ ...o.value, value: tidyNumber(o.value.value) }, "span", ' class="price"') : ""}${o.meta ? `<span class="meta">${t(o.meta)}</span>` : ""}</div>${o.value?.formula ? `<div class="gc-why">${formulaHtml(o.value.formula, o.value.expr)}</div>` : ""}<div class="gc-why">${t(o.why)}</div></div>`)).join("")}${extra}</div>`;
     case "table":
       return `<table class="gc-table" data-gc-key="b${i}"><thead><tr>${b.cols.map((c) => `<th>${t(c)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r, j) => keyed(key(j), `<tr${r.tag ? ' class="best"' : ""}${fromAttrs(r.from)}>${r.cells.map((c) => cellHtml(c, "td", "", t)).join("")}</tr>`)).join("")}${extra}</tbody></table>`;
     case "checks":
@@ -395,12 +395,18 @@ export function renderAnswerHtml(text: string, renderProse: (markdown: string) =
 
   const spans = cardSpans(text);
   let spanAt = 0;
+  const occurrences = new Map<string, number>();
 
   return parts.map((p) => {
     if ("prose" in p) return p.prose.trim() ? restoreTokens(withMermaidDiagrams(prepareProse(p.prose), renderProse)) : "";
     const span = spans[spanAt++];
 
-    if (p.card) return cardHtml(p.card, sources);
+    if (p.card) {
+      const key = p.card.key;
+      const occurrence = occurrences.get(key) ?? 0;
+      occurrences.set(key, occurrence + 1);
+      return cardHtml(occurrence ? { ...p.card, key: key + ":" + occurrence } : p.card, sources);
+    }
     if (span?.tag === "ui" || span?.tag === "app") return unfinishedAppHtml(span.tag);
 
     return "";

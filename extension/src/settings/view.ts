@@ -41,12 +41,6 @@ export function renderSettings(): void {
         <span class="row-ctl"><select id="backup-model" class="sel" aria-label="备用模型"></select></span>
       </div>
     </div>
-    <details id="model-roles-detail" class="settings-detail">
-      <summary>三个模型分别管什么？</summary>
-      <p><strong>主模型：</strong>负责复杂对话、看图读页和多步操作；只配这一项就能用全部功能。</p>
-      <p><strong>快速模型：</strong>负责划词解释、整页翻译、⌘J 即时改写、自动起标题、记记忆和答后核对。必须选首字快、不用每次先思考的模型才提速；主模型限单并发时，换别家的快模型还能避免排队。</p>
-      <p><strong>备用模型：</strong>平时不消耗额度，只在主模型限流或出错时自动接手。选和主模型不同的服务商，才能在一家故障时顶上。</p>
-    </details>
     <p id="backup-status" class="settings-status settings-sr-only" role="status" aria-live="polite"></p>
     <p id="connection-draft-note" class="settings-note" hidden>连接有未保存的修改。<button id="connection-draft-return" type="button" class="btn btn-quiet">返回继续填写</button></p>
   </section>

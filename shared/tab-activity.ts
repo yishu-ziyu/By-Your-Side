@@ -846,7 +846,7 @@ export class TabActivityEngine {
 
     // WHY: clicking a button blurs the previously filled input, firing a trusted change event (emitted as input) under the pointer/effect lease rather than a keyboard lease.
     if (input.kind === "input") {
-      return matchesKeyboardLease(tab.leases.values(), now, wallTime) || matchesInputSideEffectLease(tab.leases.values(), now, wallTime);
+      return matchesKeyboardLease(tab.leases.values(), now, wallTime) || (input.fromChange === true && matchesInputSideEffectLease(tab.leases.values(), now, wallTime));
     }
 
     return input.kind !== "field_state" && input.kind !== "spa_nav" && input.kind !== "compose" && matchesKeyboardLease(tab.leases.values(), now, wallTime);

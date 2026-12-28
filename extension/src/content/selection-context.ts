@@ -16,7 +16,8 @@ export function selectionSurrounding(range: Range, text: string, limit: number):
 
   if (!root) return '';
 
-  const picked = squash(text);
+  const inCode = (node?: Element | null) => !!node?.closest("pre,code");
+  const picked = inCode(startEl) ? text : squash(text);
   const quote = picked.length > limit / 3 ? `${picked.slice(0, Math.floor(limit / 3))}…` : picked;
   const side = Math.floor((limit - quote.length) / 2);
   const MAX_STEPS = 3000;
@@ -31,9 +32,10 @@ export function selectionSurrounding(range: Range, text: string, limit: number):
     let size = 0;
 
     const take = (node: Node, value: string) => {
-      if (!value.trim() || skip(node.parentElement)) return;
+      const code = inCode(node.parentElement);
+      if ((!code && !value.trim()) || skip(node.parentElement)) return;
       const piece = clip(value, forward);
-      parts.push(` ${piece} `);
+      parts.push(code ? piece : ` ${squash(piece)} `);
       size += piece.length;
     };
 
@@ -56,7 +58,7 @@ export function selectionSurrounding(range: Range, text: string, limit: number):
       take(node, node.nodeValue ?? '');
     }
 
-    return clip(squash((forward ? parts : parts.reverse()).join('')), forward);
+    return clip((forward ? parts : parts.reverse()).join(''), forward);
   };
 
   const before = collect(false);
@@ -76,5 +78,5 @@ export function selectionSurrounding(range: Range, text: string, limit: number):
   }
   const head = heading && !before.includes(heading) ? `小节：${heading.slice(0, 120)}\n` : '';
 
-  return (head + squash(`${before} 【此处选中】${quote}【选中结束】 ${after}`)).slice(0, limit);
+  return (head + `${before} 【此处选中】${quote}【选中结束】 ${after}`.trim()).slice(0, limit);
 }

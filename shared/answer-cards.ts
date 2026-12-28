@@ -8,7 +8,7 @@ export type CardInput = { id: string; label: string; value: number; min: number;
 
 export type CardField = { id: string; label: string; value: string; options?: string[]; from?: string; required: boolean };
 
-export type Cell = { value: string; expr?: string; unit?: string };
+export type Cell = { value: string; formula?: string; expr?: string; unit?: string };
 
 export type Block =
   | { kind: "inputs"; items: CardInput[] }
@@ -146,7 +146,11 @@ function calc(expression: string): number | undefined {
 
 const NAME = /(?<![\d.])[A-Za-z_]\w*/g;
 
+// WHY: 逗号在函数里也可能是参数分隔符。替换变量和去空格前先排除有歧义的写法。
+function ambiguousArguments(expr: string): boolean { return /[a-z]\s*\(/i.test(expr) && /\d,\d{3}(?!\d)/.test(expr); }
+
 export function evaluate(expression: string, vars: ReadonlyMap<string, number>): number | undefined {
+  if (ambiguousArguments(expression)) return undefined;
   let unknown = false;
   const s = expression.replace(NAME, (name) => {
     if (name in FUNCS) return name;
@@ -198,9 +202,9 @@ const MAX_INPUTS = 6;
 
 const MAX_FIELDS = 6;
 
-const SECRET_FIELD_ZH = /密码|口令|卡号|信用卡|银行卡|储蓄卡|有效期|验证码|校验码|安全码|动态码|身份证/;
+const SECRET_FIELD_ZH = /密码|口令|卡号|信用卡|银行卡|储蓄卡|有效期|验证码|校验码|安全码|动态码|身份证|护照|证件号|证件号码|社会保障号|驾驶证号|社保号/; // WHY: hardcode-ok 高敏证件和凭据字段不能做成提交给模型的表单。
 
-const SECRET_FIELD_EN = /\b(?:pin|cvv\d?|cvc\d?|otp\w*|password\w*|passcode|card\s*num(?:ber)?|security\s*code|one[-\s]*time\w*)\b/i;
+const SECRET_FIELD_EN = /\b(?:pin|cvv\d?|cvc\d?|otp\w*|password\w*|passcode|card\s*num(?:ber)?|security\s*code|passport|ssn|social[\s-]*security[\s-]*(?:number|no)|(?:id|identity|identification|document)[\s-]*(?:num(?:ber)?|no)|one[-\s]*time\w*)\b/i;
 
 function cardField(a: Attrs): CardField | undefined {
   const id = str(a.id);
@@ -242,16 +246,18 @@ function cardInput(a: Attrs): CardInput | undefined {
   return { id, label, value: Math.min(max, Math.max(min, value)), min, max, step, unit: str(a.unit) };
 }
 
-const cell = (v: { value: string; expr?: string; unit?: string }): Cell => ({ value: v.value, expr: v.expr, unit: v.unit });
+const cell = ({ value, formula, expr, unit }: Cell): Cell => ({ value, formula, expr, unit });
 
-function rowSource(tab: string | true | undefined, raws: string[]): RowSource | undefined {
+function rowSource(tab: string | true | undefined, raws: string[], unit = ""): RowSource | undefined {
   const id = typeof tab === "string" && /^\d+$/.test(tab.trim()) ? tab.trim() : undefined;
 
   if (!id) return undefined;
 
   for (const raw of raws) {
     const body = raw.startsWith("=") ? raw.slice(1).replace(/[¥￥$€£\s]/g, "") : raw;
-    const n = /[−-]?\d[\d,]*(?:\.\d+)?/.exec(body)?.[0]?.replace("−", "-");
+    const match = /([−-]?\d[\d,]*(?:\.\d+)?)([%％元万亿千kKmM]?)/.exec(body); // WHY: hardcode-ok 数字定位要和页面索引使用相同的单位后缀。
+    const suffix = match?.[2] || (!raw.startsWith("=") && /^[%％元万亿千kKmM]$/.test(unit) ? unit : ""); // WHY: hardcode-ok 卡片可能分开声明数值与单位，公式的结果单位不能套给操作数。
+    const n = match && match[1]!.replace("−", "-") + suffix;
 
     if (n) return { tab: id, find: n };
   }
@@ -288,28 +294,30 @@ function parseCard(source: string, closed: boolean): Card | undefined {
   const top = attrsOf(head[1]!);
   const card: Card = { key: digest(source), title: str(top.title) ?? "", sub: str(top.sub), blocks: [], buttons: [], closed, numbers: new Set(), values: new Map(), formulas: false };
 
-  for (const n of source.match(/\d[\d,]*(?:\.\d+)?/g) ?? []) card.numbers.add(plain(n));
+
   let tagged = false;
   let picked = false;
   let primary = false;
   const resolve = (raw: string, unit?: string): { value: string; computed?: number; formula?: string; expr?: string; unit?: string } => {
     if (!raw.startsWith("=")) {
+      const shown = /^[¥￥$€£]?\s*(-?[\d,]+(?:\.\d+)?)\s*元?$/.exec(raw.trim());
+      if (shown) card.numbers.add(plain(shown[1]!));
       const constant = /^-?[\d,]+(?:\.\d+)?$/.test(raw.trim()) ? Number(raw.replace(/,/g, "")) : undefined;
       return { value: withUnit(raw, unit), ...(constant !== undefined && Number.isFinite(constant) ? { computed: constant } : {}) };
     }
     card.formulas = true;
     const symbol = /[¥￥$€£]/.exec(raw)?.[0];
-    const expression = raw.slice(1).replace(/[¥￥$€£]/g, "").replace(/\s*元\s*$/, "");
+    const expression = raw.slice(1).replace(/[¥￥$€£元]/g, "");
     const live = usesVars(expression, vars);
-    const n = live ? evaluate(expression, vars) : calc(expression);
-    unit ??= symbol ?? (/元\s*$/.test(raw) ? "元" : undefined);
+    const n = live ? evaluate(expression, vars) : ambiguousArguments(expression) ? undefined : calc(expression);
+    unit ??= symbol ?? (raw.includes("元") ? "元" : undefined);
 
     if (n === undefined) return { value: "—", expr: expression, unit };
     card.numbers.add(String(n));
     card.numbers.add(plain(formatNumber(n)));
     const formula = live ? showFormula(expression, vars) : /[-+*/×÷−^?(]/.test(expression.replace(/^\s*-/, "")) ? prettyFormula(expression) : undefined;
 
-    return { value: withUnit(formatNumber(n), unit), computed: n, formula, expr: expression.replace(/\s+/g, ""), unit };
+    return { value: withUnit(formatNumber(n), unit), computed: n, formula, expr: expression, unit };
   };
   const last = () => card.blocks.at(-1);
   const group = <K extends Block["kind"]>(kind: K, make: () => Extract<Block, { kind: K }>): Extract<Block, { kind: K }> => {
@@ -372,9 +380,11 @@ function parseCard(source: string, closed: boolean): Card | undefined {
 
     if (tag === "field") {
       const field = cardField(a);
+      if (!field || fieldIds.has(field.id) || fieldIds.size >= MAX_FIELDS) continue;
       const block = group("fields", () => ({ kind: "fields", items: [] }));
 
-      if (field && !fieldIds.has(field.id) && fieldIds.size < MAX_FIELDS) { fieldIds.add(field.id); block.items.push(field); }
+      fieldIds.add(field.id);
+      block.items.push(field);
     } else if (tag === "input") {
       const id = str(a.id);
       const input = id ? inputs.get(id) : undefined;
@@ -388,7 +398,7 @@ function parseCard(source: string, closed: boolean): Card | undefined {
       if (!label || !raw) continue;
       const v = resolve(raw, str(a.unit));
 
-      const stat: Stat = { id: inputs.has(str(a.id) ?? "") ? undefined : str(a.id), label, value: v.value, formula: v.formula, computed: v.computed, note: str(a.note), expr: v.expr, unit: v.unit, from: rowSource(a.tab, [raw]) };
+      const stat: Stat = { id: inputs.has(str(a.id) ?? "") ? undefined : str(a.id), label, value: v.value, formula: v.formula, computed: v.computed, note: str(a.note), expr: v.expr, unit: v.unit, from: rowSource(a.tab, [raw], str(a.unit)) };
 
       if (str(a.tag) && !tagged) { stat.tag = str(a.tag); tagged = true; }
 
@@ -409,7 +419,7 @@ function parseCard(source: string, closed: boolean): Card | undefined {
       if (!name || !why) continue;
       const pick: boolean = a.pick !== undefined && !picked;
       picked ||= pick;
-      group("options", () => ({ kind: "options", items: [] })).items.push({ name, meta: str(a.meta), value: a.value === undefined ? undefined : cell(resolve(str(a.value) ?? "", str(a.unit))), why, pick, from: rowSource(a.tab, [str(a.value) ?? ""]) });
+      group("options", () => ({ kind: "options", items: [] })).items.push({ name, meta: str(a.meta), value: a.value === undefined ? undefined : cell(resolve(str(a.value) ?? "", str(a.unit))), why, pick, from: rowSource(a.tab, [str(a.value) ?? ""], str(a.unit)) });
     } else if (tag === "table") {
       const cols = (str(a.cols) ?? "").split("|").map((c) => c.trim()).slice(0, MAX_COLS);
 
@@ -477,7 +487,7 @@ export function cardEvidence(card: Card): EvidenceRow[] {
   return stats.map((s, i) => ({ label: s.label, value: s.value, formula: s.formula, expr: s.expr, unit: s.unit, source: card.source, tab: named[i] && named.filter((t) => t?.name === named[i]!.name).length === 1 ? named[i]!.tab : undefined }));
 }
 
-const MAY_HAVE_CARD = /<card[\s>]|(?:^|\n)<diagram>/;
+const MAY_HAVE_CARD = /<(?:card|app|ui)[\s>]|(?:^|\n)<diagram>/;
 
 function codeRanges(text: string): Array<[number, number]> {
   return [...text.matchAll(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g)]
@@ -581,7 +591,7 @@ export function resolveProse(prose: string, cards: Card[], mark = (value: string
   return outsideCode(prose, (part) => {
     const out = fillRefs(part, values, mark, done ? "见下方卡片" : "…");
 
-    return guard ? out.replace(/((?:预算|低于|高于|不超过|不到|超过|至少|最多|以内)\s*(?:是|为)?\s*)?[¥￥$]\s?(\d[\d,]*(?:\.\d+)?)(?!\d|[.,]\d|\s*(?:万|千|亿|[kKwW]|以内|以下|以上|左右|起))/g, (all, condition: string | undefined, n: string) => (condition || numbers.has(plain(n)) ? all : "见下方卡片")) : out;
+    return guard ? out.replace(/((?:预算|低于|高于|不超过|不到|超过|至少|最多|以内)\s*(?:是|为)?\s*)?[¥￥$€£]\s?(\d[\d,]*(?:\.\d+)?)(?!\d|[.,]\d|\s*(?:万|千|亿|[kKwW]|以内|以下|以上|左右|起))/g, (all, condition: string | undefined, n: string) => (condition || numbers.has(plain(n)) ? all : "见下方卡片")) : out; // WHY: hardcode-ok 只核对可计算金额，预算和上下界不能当成计算结果替换。
   });
 }
 
@@ -722,7 +732,7 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
     switch (b.kind) {
       case "stats": return b.items.map((s) => `- ${t(s.label)}：${s.value}${s.formula ? `（${s.formula}）` : ""}${s.note ? `，${t(s.note)}` : ""}${s.tag ? ` · ${s.tag}` : ""}`).join("\n");
       case "steps": return b.items.map((s, i) => `${i + 1}. ${t(s.title)}${s.detail ? `：${t(s.detail)}` : ""}`).join("\n");
-      case "options": return b.items.map((o) => `- ${t(o.name)}${o.pick ? "（推荐）" : ""}${o.value ? ` ${o.value.value}` : ""}${o.meta ? `，${t(o.meta)}` : ""}：${t(o.why)}`).join("\n");
+      case "options": return b.items.map((o) => `- ${t(o.name)}${o.pick ? "（推荐）" : ""}${o.value ? ` ${o.value.value}` : ""}${o.value?.formula ? "（" + o.value.formula + "）" : ""}${o.meta ? `，${t(o.meta)}` : ""}：${t(o.why)}`).join("\n");
       case "table": return [`| ${b.cols.map(local).join(" | ")} |`, `|${b.cols.map(() => " --- ").join("|")}|`, ...b.rows.map((r) => `| ${r.cells.map(cell => local(cell.value)).join(" | ")}${r.tag ? `（${r.tag}）` : ""} |`)].join("\n");
       case "checks": return b.items.map((c) => `- [ ] ${t(c.text)}${c.note ? `（${t(c.note)}）` : ""}`).join("\n");
       case "callout": return `> ${t(b.text)}`;

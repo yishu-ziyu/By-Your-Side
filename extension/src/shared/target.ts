@@ -158,34 +158,28 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
   }
 
   function choices(pool: Element[]): string {
+    const docs = sameOriginDocuments();
     const lines = pool.slice(0, 5).map((el, i) => {
+      const parts: string[] = [];
       let path = "";
-
-      try {
-        const doc = el.ownerDocument;
-        const parts: string[] = [];
-
-        for (let node: Element | null = el; node && node !== doc.documentElement && !path; node = node.parentElement) {
-          const id = node.getAttribute("id");
-          const parent = node.parentElement;
-
-          if (id && doc.querySelectorAll("#" + CSS.escape(id)).length === 1) parts.unshift("#" + CSS.escape(id));
-          else parts.unshift(parent ? node.tagName.toLowerCase() + ":nth-child(" + (Array.prototype.indexOf.call(parent.children, node) + 1) + ")" : node.tagName.toLowerCase());
-
-          const css = parts.join(" > ");
-
-          if (doc.querySelectorAll(css).length === 1 && doc.querySelector(css) === el) path = css;
-        }
-      } catch {
-        path = "";
+      const root = el.getRootNode() as Document | ShadowRoot;
+      for (let node: Element | null = el; node && !path && parts.length < 12; node = node.parentElement) {
+        const parent: Element | Document | ShadowRoot = node.parentElement ?? root;
+        const index = Array.prototype.indexOf.call(parent.children, node) + 1;
+        const name = node.localName;
+        const id = node.getAttribute("id");
+        const tag = /^[a-z][a-z0-9-]*$/.test(name) ? name : "";
+        const segment = id && /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(id) && root.querySelectorAll("#" + id).length === 1
+          ? "#" + id : tag + ":nth-child(" + index + ")";
+        parts.unshift(segment);
+        const css = parts.join(" > ");
+        if (root.querySelectorAll(css).length !== 1 || root.querySelector(css) !== el) continue;
+        const hits = docs.flatMap(doc => queryAllOpenShadow(doc, css));
+        if (hits.length === 1 && hits[0] === el) path = css;
       }
-
-      const text = normalize(accessibleName(el) || el.textContent || "").slice(0, 60);
-      const href = el.getAttribute("href");
-
-      return (i + 1) + ") " + (path && el.ownerDocument === document ? "loc=css:" + path : "（同源 frame 内，没有顶层路径）") + " <" + el.tagName.toLowerCase() + "> \"" + text + "\"" + (href ? " href=" + href.slice(0, 80) : "") + (isVisible(el) ? "" : "（隐藏）");
+      const tag = el.tagName.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 30);
+      return (i + 1) + ") " + (path ? "loc=css:" + path : "请重新 snapshot 获取引用") + " <" + tag + ">" + (isVisible(el) ? "" : "（隐藏）");
     });
-
     return "候选：" + lines.join("；") + (pool.length > 5 ? "；另有 " + (pool.length - 5) + " 个" : "") + "。";
   }
 
@@ -206,7 +200,7 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
           pool.length +
           " 个元素: " +
           label +
-          "。操作未执行；跨 frame/区域同名不会自动选择第一个匹配。" + choices(pool) + "选定一个，用它的 loc=css 直接操作。",
+          "。操作未执行；跨 frame/区域同名不会自动选择第一个匹配。" + choices(pool) + "仅在确定目标时使用已列出的路径。",
       );
     }
 
@@ -233,7 +227,7 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
           top.length +
           " 个元素: " +
           label +
-          "。操作未执行；不会自动选择第一个匹配。" + choices(top) + "选定一个，用它的 loc=css 直接操作。",
+          "。操作未执行；不会自动选择第一个匹配。" + choices(top) + "仅在确定目标时使用已列出的路径。",
       );
     }
 
@@ -491,7 +485,7 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
             pool.length +
             " 个元素: " +
             label +
-            "。操作未执行；重复名字不会自动选择第一个匹配。" + choices(pool) + "选定一个，用它的 loc=css 直接操作。",
+            "。操作未执行；重复名字不会自动选择第一个匹配。" + choices(pool) + "仅在确定目标时使用已列出的路径。",
         );
       }
 

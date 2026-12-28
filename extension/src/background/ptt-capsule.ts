@@ -158,7 +158,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
       t.last = { phase: 'doing', heard: t.heard, step: stepOf(view), ack: t.ack };
       show(t.tabId, current(t)!);
     } else if (view.state === 'paused') {
-      showAndSay(t, { phase: 'waiting', heard: t.heard, reason: '页面现在归你。操作完，点「交还」。' });
+      showAndSay(t, { phase: 'waiting', heard: t.heard, reason: '页面现在归你。操作完，点「继续」。' });
     } else if (t.sawRun && (view.state === 'idle' || view.state === 'cancelled' || view.state === 'failed')) {
       mark(t, 'task_end');
 
@@ -196,6 +196,10 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
       onChange();
     },
     tabId: () => capture.phase === "recording" ? capture.tabId : trackedTask()?.tabId ?? null,
+    replay(tabId: number) {
+      const task = trackedTask();
+      if (task?.tabId === tabId) show(tabId, current(task));
+    },
     recording(tabId: number) {
       voice.hush();
       hideOtherTab(tabId);

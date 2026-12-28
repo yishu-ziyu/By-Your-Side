@@ -428,6 +428,12 @@ export function findUniqueSource(query: string, context: readonly string[] = [],
 
         if (eligible.length !== 1) return null;
         const winner = eligible[0]!;
+        for (const node of textNodes) {
+          const parent = node.parentElement;
+          if (!parent || winner.contains(parent) || parent.closest(`${EXCLUDED_PHRASE},${NOISE_CONTAINER}`) || !cache.surface.contains(parent)) continue;
+          if (extractStrictNumberSpans(node.data).some(span => span.comparable === needle)
+            && matchesContextRequirement(parent, context, requireContext, cache)) return null;
+        }
 
         return registerSourceWithText(winner, elementText(winner, cache));
       }

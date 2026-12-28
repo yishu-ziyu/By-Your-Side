@@ -27,10 +27,10 @@ import { tell } from "./alive.js";
     form: HTMLFormElement,
     event: { readonly defaultPrevented: boolean },
     tokens: readonly string[],
-    method: string,
+    method: () => string,
     report: (tokens: readonly string[], navigated?: true) => void,
   ): void {
-    const isGet = method === "get";
+    const isGet = () => method() === "get";
     let done = false;
     let timer: number | undefined;
 
@@ -53,7 +53,7 @@ import { tell } from "./alive.js";
     };
 
     const onUnload = () => {
-      finish(true, isGet && !event.defaultPrevented ? true : undefined);
+      finish(true, isGet() && !event.defaultPrevented ? true : undefined);
     };
 
     window.addEventListener("pagehide", onUnload);
@@ -65,7 +65,7 @@ import { tell } from "./alive.js";
         return;
       }
 
-      finish(true, isGet && !event.defaultPrevented ? true : undefined);
+      finish(true, isGet() && !event.defaultPrevented ? true : undefined);
     }, 0);
   }
 
@@ -77,7 +77,7 @@ import { tell } from "./alive.js";
 
     if (!tokens.length) return;
     const report = (items: readonly string[], navigated?: true) => void tell({ type: FILL_UNDO_SUBMIT, tokens: items, ...(navigated ? { navigated } : {}) });
-    const method = ((event as SubmitEvent).submitter?.getAttribute("formmethod")?.toLowerCase() || form.method || "").toLowerCase();
+    const method = () => ((event as SubmitEvent).submitter?.getAttribute("formmethod")?.toLowerCase() || form.method || "").toLowerCase();
 
     watchFormSubmit(form, event, tokens, method, report);
   }, true);

@@ -196,6 +196,11 @@ test("answer-cards uses explicit fresh-mount tokens, stable slot keys, and struc
     markFreshApp();
     const freshHtml = renderAnswerHtml('<app title="工具"><div>hi</div></app>', (md) => md);
     const replayHtml = renderAnswerHtml('<app title="工具"><div>hi</div></app>', (md) => md);
+    const same = '<card title="t"><stat label="a" value="3" /></card>';
+    const ids = () => [...renderAnswerHtml(same + "\n" + same, md=>md).matchAll(/data-gc-card="([^"]+)"/g)].map(m=>m[1]);
+    const first = ids();
+    assert.equal(new Set(first).size, 2);
+    assert.deepEqual(ids(), first);
     const nonce = /data-app-fresh="([^"]+)"/.exec(freshHtml)?.[1];
     assert.ok(nonce, "markFreshApp() 后首次渲染的闭合 <app> 应携带不可伪造的挂载令牌");
     assert.equal(/data-app-fresh=/.test(replayHtml), false, "紧随其后的历史卡片不应继承 fresh 标记");

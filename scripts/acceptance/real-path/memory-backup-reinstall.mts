@@ -1,3 +1,4 @@
+import { backupDocuments } from "../fixtures/backup-fixture.mts";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { REPO, launchRealPath, requireHeadless, until } from "./harness.mts";
 requireHeadless();
 const out = join(REPO, "out/acceptance/real-path", `memory-backup-reinstall-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const docs = { memories: JSON.stringify({ entries: [{ id: "fixture-memory", status: "active", text: "重装后仍在" }] }), tasks: JSON.stringify({ tasks: [{ id: "fixture-task", title: "过往任务" }] }), "site-notes": JSON.stringify({ sites: { "fixture.example": "站点笔记" } }) };
+const docs = backupDocuments("fixture", "重装后仍在", "过往任务", "fixture.example", "站点笔记");
 let rp: Awaited<ReturnType<typeof launchRealPath>> | undefined;
 let result: Record<string, unknown> = {};
 try {

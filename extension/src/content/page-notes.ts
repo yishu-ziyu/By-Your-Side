@@ -406,6 +406,21 @@ export function installPageNotes(options: Options) {
   }
 
   const refresh = () => {
+    for (const note of notes.values()) {
+      if (!note.host.isConnected || !note.marked || note.asleep) continue;
+      const block = note.block.getBoundingClientRect();
+      const right = block.right + NOTE_GAP + NOTE_WIDTH + 8;
+      const margin = right <= innerWidth && (note.margin || options.gutterBlank(note.block, { left: block.right + 1, right, top: block.top, bottom: block.top + 120 }));
+      if (margin === note.margin) continue;
+      note.margin = margin;
+      note.host.setAttribute(NOTE_ATTR, margin ? 'margin' : 'below');
+      note.host.style.display = margin ? 'block' : 'flow-root';
+      note.host.style.height = margin ? '0' : '';
+      note.host.style.margin = margin ? '' : '6px 0';
+      note.box.classList.toggle('margin', margin);
+      note.box.classList.toggle('below', !margin);
+      note.box.style.left = note.box.style.top = '';
+    }
     for (const note of notes.values()) if (!note.host.isConnected) { note.untone(); notes.delete(note.threadId); }
     mark();
     relayout();
@@ -500,10 +515,11 @@ export function installPageNotes(options: Options) {
       if (!note?.host.isConnected || note.asleep) return null;
       return note.box.getBoundingClientRect();
     },
-    reveal(threadId: string): boolean {
+    reveal(threadId: string, question: string): boolean {
       const note = notes.get(threadId);
 
-      if (!note?.host.isConnected || note.asleep) return false;
+      const last = note?.record.turns.at(-1);
+      if (!note?.host.isConnected || note.asleep || last?.question !== question || last.state !== 'done' || !last.answer.trim()) return false;
       note.box.classList.remove('folded');
       relayout();
 
