@@ -77,6 +77,7 @@ interface DispatchedCall {
   prepareFillReadback?: boolean;
   fillTarget?: FillReadbackTarget;
   copyProof?: unknown;
+  lateCopy?: (proof: unknown) => void;
   heldReason?: HeldReason;
 }
 
@@ -298,7 +299,7 @@ export class ToolRpc {
     if (entry) entry.fact = fact;
   }
 
-  async call(name: ToolName, params: Record<string, unknown>, timeoutMs?: number, sessionId?: string, programId?: string, executionEpoch?: number, sdkId?: string, signal?: AbortSignal, programDeadline?: number, beforeDispatch?: () => void): Promise<unknown> {
+  async call(name: ToolName, params: Record<string, unknown>, timeoutMs?: number, sessionId?: string, programId?: string, executionEpoch?: number, sdkId?: string, signal?: AbortSignal, programDeadline?: number, beforeDispatch?: () => void, lateCopy?: (proof: unknown) => void): Promise<unknown> {
     try {
       if(this.beforeCall)await this.beforeCall();
       beforeDispatch?.();
@@ -408,6 +409,7 @@ export class ToolRpc {
         }
 
         this.registerDispatch(id, sdkId, name, sessionId, targetSeq, outParams, programId);
+        if (lateCopy && name === "fill") this.dispatched.get(id)!.lateCopy = lateCopy;
         send(frame);
       } catch (err) {
         clearTimeout(timer);
@@ -504,6 +506,7 @@ export class ToolRpc {
         disp.fact = executionFact ?? (ok ? "executed" : "unknown");
 
         if (ok) this.applyTargetReceipt(disp.name, disp.targetParams, cleanData, disp.sessionId, disp.targetSeq);
+        if (ok && disp.fact === "executed" && extracted.copyProof !== undefined) disp.lateCopy?.(extracted.copyProof);
         this.fireLateResult({
           id,
           toolCallId: disp.sdkId,

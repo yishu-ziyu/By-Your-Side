@@ -51,6 +51,7 @@ function waitingFor(snapshot: TaskProgressSnapshot, nextStep: TaskNextStep | und
         return waitingCopy(nextStep.reason, snapshot.continuation?.lastError ?? null);
       case "continuation_stopped":
         return waitingCopy(nextStep.reason, snapshot.continuation?.stopReason ?? null);
+      case "restricted_page":
       case "failure_limit":
       case "unknown_with_baseline":
       case "unknown_without_baseline":
@@ -102,6 +103,7 @@ export function projectTaskView(snapshot: TaskProgressSnapshot): TaskView {
   const failed = executionResults.find(item => item.reason && (item.status === 'blocked' || item.status === 'unknown' && !isSupersededUnknown(item, executionResults)));
 
   if (failed?.reason) view.failureReason = failed.reason;
+  else if (snapshot.lastAction?.failed && snapshot.lastAction.reason) view.failureReason = snapshot.lastAction.reason;
 
   if (snapshot.unresolvedEffect || snapshot.untrackedWritePending) view.unresolvedEffect = true;
   const materials = snapshot.recoveryInput?.materials;

@@ -115,7 +115,7 @@ export interface TaskProgressSnapshot {
   opaqueEffectRan?:boolean;
   controlVersion?:number;
   active: Array<{ member: string; action: string; since: number }>;
-  lastAction: { action: string; failed: boolean; at: number } | null;
+  lastAction: { action: string; failed: boolean; at: number; reason?: string } | null;
   lastReadAt?: number;
   successVerified: false;
   conversationContext?: VoiceConversationContext;
@@ -127,7 +127,7 @@ export interface TaskProgressSnapshot {
   goalCheck?: { status: "done" | "needs_user" | "continue" | "open" | "blocked"; remaining: string | null; at: number; items?: import("./task-goals.js").ReviewedGoal[] };
   goalPage?: { title: string; url: string };
   interjections?: number;
-  foldedResults?: { count: number; recent: string[] };
+  foldedResults?: { count: number; recent: string[]; effects?: import("./task-results.js").FoldedEffects };
 }
 
 export interface VoiceTarget {id:string;title:string;runId:string|null;controlVersion?:number}
@@ -438,6 +438,11 @@ function validGoalState(s: TaskProgressSnapshot): boolean {
     && (s.goalCheck?.items === undefined || isGoalReview(s.goalCheck.items));
 }
 
+function validLastAction(action: TaskProgressSnapshot["lastAction"]): boolean {
+  return action === null || !!action && typeof action.action === "string" && typeof action.failed === "boolean" && Number.isFinite(action.at)
+    && (action.reason === undefined || typeof action.reason === "string" && action.reason.length <= 100);
+}
+
 export function isTaskProgressSnapshot(v: unknown): v is TaskProgressSnapshot {
   if (!v || typeof v !== "object") return false;
   const s = v as TaskProgressSnapshot;
@@ -457,7 +462,7 @@ export function isTaskProgressSnapshot(v: unknown): v is TaskProgressSnapshot {
     && (s.nextStep === undefined || isTaskNextStep(s.nextStep))
     && validGoalState(s)
     && s.successVerified === false && Array.isArray(s.active) && s.active.length <= 12 && s.active.every(a => a && typeof a.member === "string" && typeof a.action === "string" && a.action.length <= 100 && Number.isFinite(a.since))
-    && (s.lastAction === null || !!s.lastAction && typeof s.lastAction.action === "string" && typeof s.lastAction.failed === "boolean" && Number.isFinite(s.lastAction.at))
+    && validLastAction(s.lastAction)
     && (s.conversationContext === undefined || isVoiceConversationContext(s.conversationContext)
       && (s.conversationContext.latestDelivery == null
         || s.conversationContext.latestDelivery.conversationId === s.conversationId && s.conversationContext.latestDelivery.runId === (s.runId ?? null)))

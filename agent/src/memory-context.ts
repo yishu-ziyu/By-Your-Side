@@ -31,7 +31,7 @@ export interface MemoryContextSelection {
   skipped: { replacedOrInvalid: number; expired: number; otherSite: number; notHere: number; overCap: number; notRelevant: number };
 }
 
-const ASKED_ABOUT_PAST = /之前|上次|以前|前几天|昨天|做过|订阅过|买过|填过|earlier|last time|before|previously|did you/i;
+export const ASKED_ABOUT_PAST = /之前|上次|上回|那次|以前|前几天|昨天|那天(?!气)|做过|订阅过|买过|填过|earlier|last time|before|previously|\bdid you (?:book|find|order|send|save|buy|submit|visit|reserve)\b/i; // WHY: hardcode-ok 仅控制用户明确追问过往时的历史任务候选，不能仅凭普通英文疑问句引入历史。
 
 export function taskContextChars(task: TaskHistoryEntry, withReply = false): number {
   if (withReply) return hostMemoryBlock({ kind: "task", id: task.id, fingerprint: "0".repeat(64) }, formatTaskHistory([task], true)).length + 1;

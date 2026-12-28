@@ -52,6 +52,7 @@ export function reconcileSavedOpenQuote(
   nextText: string,
   maxChars: number,
 ): string | undefined {
-  if (!currentQuote || nextText === previousText || !parseSavedOpen(currentQuote)) return currentQuote;
-  return parseSavedOpen(nextText) ? nextText.slice(0, maxChars) : undefined;
+  if (nextText === previousText) return currentQuote;
+  if (parseSavedOpen(nextText)) return nextText.length <= maxChars ? nextText : undefined;
+  return currentQuote && parseSavedOpen(currentQuote) ? undefined : currentQuote;
 }

@@ -112,7 +112,10 @@ export async function recheckGoal(original: GoalVerdict, input: GoalCheckInput, 
   const { model, trace, page, tabId } = context;
   const evidence: Evidence = { reads: [], contents: [], page: input.page, failed: false };
   const needsPage = !original.verifiedByHost && original.verificationSubject !== "file" && original.verificationSubject !== "answer";
-  const requested = original.verificationTargets?.length ? original.verificationTargets : [{ target: "body" }];
+  // SAFETY: 核对模型只选择当前页或本轮已读过的跨页目标，不能自行增加其他页面。
+  const requested = (original.verificationTargets?.length ? original.verificationTargets : [{ target: "body" }])
+    .filter(probe => probe.tabId === undefined || probe.tabId === tabId ||
+      context.priorReads.some(read => read.tabId === probe.tabId && read.target === probe.target));
   const targets = needsPage ? [...new Map([...requested, ...context.priorReads].map(probe => [`${probe.tabId ?? tabId}:${probe.target}`, probe])).values()] : [];
 
   if (page && tabId !== null && targets.length) await readTargets(evidence, targets, page, tabId, context);

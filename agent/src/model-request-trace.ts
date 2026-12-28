@@ -71,7 +71,7 @@ export class ModelRequestTrace {
 
   observe(request: ModelRequestObservation): void {
     try {
-      this.requestAt = Date.now();
+      const preparing = Date.now();
       let systemPromptSha256: string;
       if (request.systemPrompt === this.lastSystemPrompt) {
         systemPromptSha256 = this.lastSystemPromptSha256;
@@ -102,10 +102,10 @@ export class ModelRequestTrace {
         toolsSha256, toolCount: request.tools.length, effort: request.effort,
         shape: this.shape.measure(`${systemPromptSha256}${toolsSha256}`, request.messages),
         images: this.images(request.messages),
-        warmUp: warmUpSummary(request.origin, this.requestAt),
+        warmUp: warmUpSummary(request.origin, preparing),
         ...(request.promptWarm ? { promptWarm: request.promptWarm } : {}),
       });
-    } catch {  }
+    } catch {  } finally { this.requestAt = Date.now(); }
   }
 
   response(status: number): void {

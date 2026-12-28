@@ -24,6 +24,7 @@ export interface TaskResultEvidence {
   runId: string;
   observedAt?: number;
   effectful?: true;
+  submitPressed?: true;
   awaitingConfirmation?: true;
 }
 
@@ -57,19 +58,56 @@ const FILL_RESULT_TOOLS = new Set(["fill", "type_text", "page_operation", "selec
 
 const SUBMIT_HINT = /提交|发送|submit|send/i;
 
+export interface FoldedEffects {
+  acted: boolean;
+  committed: boolean;
+  filled: boolean;
+  pressed: boolean;
+  submitted: boolean;
+}
+
+function submittedResult(item:Pick<TaskResultItem, "tool" | "status" | "target" | "description" | "evidence">):boolean {
+  return item.status === "satisfied" && ((item.tool === "click" && SUBMIT_HINT.test(`${item.target ?? ""} ${item.description}`))
+    || item.tool === "fetch" && item.evidence?.effectful === true);
+}
+
+type SummaryResult = Pick<TaskResultItem, "tool" | "status" | "target" | "description" | "evidence">;
+
+function submissionAfterLastFill(results:readonly SummaryResult[], previous?:FoldedEffects) {
+  let filled = previous?.filled === true, pressed = previous?.pressed === true, submitted = previous?.submitted === true;
+  const ordered = results.filter(item=>item.status==="satisfied").sort((a,b)=>(a.evidence?.observedAt ?? 0)-(b.evidence?.observedAt ?? 0));
+  for (const item of ordered) {
+    if (FILL_RESULT_TOOLS.has(item.tool)) {
+      filled = true;
+      pressed = item.tool === "fill" && item.evidence?.submitPressed === true;
+      submitted = false;
+    } else if (submittedResult(item)) submitted = true;
+  }
+  return {filled,pressed,submitted};
+}
+
+export function foldedEffects(results:readonly TaskResultItem[], previous?: FoldedEffects): FoldedEffects {
+  const done = results.filter(item => item.status === "satisfied");
+  return {
+    acted: previous?.acted === true || done.some(resultHasWriteEffect),
+    committed: previous?.committed === true || done.some(resultLocksWhenUnknown),
+    ...submissionAfterLastFill(results,previous),
+  };
+}
+
 export function endingFromResults(
   results: ReadonlyArray<Pick<TaskResultItem, "tool" | "status" | "target" | "description" | "evidence">>,
   outcome: import("./task-state.js").TaskOutcome,
+  folded?: FoldedEffects,
 ): string {
   const fills = new Set(results.flatMap(item => {
     const target = item.evidence?.target?.trim() || item.target?.trim();
     return FILL_RESULT_TOOLS.has(item.tool) && item.status === "satisfied" && target ? [target] : [];
   }));
-  const submitted = results.some((item) => item.status === "satisfied" && (
-    (item.tool === "click" && SUBMIT_HINT.test(`${item.target ?? ""} ${item.description}`))
-    || item.tool === "fetch" && item.evidence?.effectful === true
-  ));
-
+  const {submitted,pressed} = submissionAfterLastFill(results, folded);
+  // WHY: earlier fields may be edited again, so a sum of the two windows would double-count them.
+  if (folded?.filled) return submitted ? "已填写并提交" : pressed ? "已填写，已按回车" : "已填写，没提交";
+  if (fills.size && pressed && !submitted) return `填好 ${fills.size} 栏，已按回车`;
   if (fills.size) return submitted ? `填好 ${fills.size} 栏并提交了` : `填好 ${fills.size} 栏，没提交`;
   if (outcome === "stopped") return "你中止了任务";
   if (outcome === "error") return "上次出错";
@@ -99,6 +137,7 @@ function isTaskResultEvidence(v: unknown): v is TaskResultEvidence {
     && (e.target === null || text(e.target, 500))
     && (e.observedAt === undefined || Number.isFinite(e.observedAt))
     && (e.effectful === undefined || e.effectful === true)
+    && (e.submitPressed === undefined || e.submitPressed === true)
     && (e.awaitingConfirmation === undefined || e.awaitingConfirmation === true);
 }
 

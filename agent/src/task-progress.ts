@@ -3,7 +3,7 @@ import { TaskGoalBook } from './task-goals.js';
 import type { ServerMessage, PageContext, Attachment } from "../../shared/protocol.js";
 import type { TaskProgressSnapshot, UserDelivery, UserDeliveryRemainingItem, UserDeliverySourceRef, VoiceConversationContext } from "../../shared/voice.js";
 import { USER_DELIVERY_FACT_DESCRIPTION_MAX, USER_DELIVERY_FACT_ITEM_MAX, USER_DELIVERY_SOURCE_MAX, deliveryTextWithNote } from "../../shared/voice.js";
-import { deriveResultDescription, extractResultTarget, isSupersededUnknown, resultLocksWhenUnknown, resultToolHasWriteEffect, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration } from "../../shared/task-results.js";
+import { foldedEffects, deriveResultDescription, extractResultTarget, isSupersededUnknown, resultLocksWhenUnknown, resultToolHasWriteEffect, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration } from "../../shared/task-results.js";
 import { UserDeliveryLedger } from "./user-delivery-ledger.js";
 import { TaskResultBook } from "./task-results.js";
 import { sanitizeTrace } from "../../shared/trace-sanitize.js";
@@ -101,8 +101,9 @@ export class TaskProgress {
 
   private foldCompletedResultsIfFull(): void {
     if (this.results.list().length < MAX_TASK_RESULTS) return;
+    const effects = foldedEffects(this.results.list(), this.foldedResults.effects);
     const folded = this.results.fold();
-    if (folded.length) this.foldedResults = { count: this.foldedResults.count + folded.length, recent: [...this.foldedResults.recent, ...folded].slice(-8) };
+    if (folded.length) this.foldedResults = { effects, count: this.foldedResults.count + folded.length, recent: [...this.foldedResults.recent, ...folded].slice(-8) };
   }
 
   registerResults(intents: readonly TaskResultRegistration[]): void { this.results.register(intents); this.notifyUpdate(); }
@@ -154,7 +155,7 @@ export class TaskProgress {
   private startUrl: string | null = null;
   private goalPage: { title: string; url: string } | null = null;
   private interjections = 0;
-  private foldedResults: { count: number; recent: string[] } = { count: 0, recent: [] };
+  private foldedResults: NonNullable<TaskProgressSnapshot["foldedResults"]> = { count: 0, recent: [] };
   private updateGoalCheck(e: Extract<import("../../shared/protocol.js").AgentUiEvent, {kind:"goal_check"}>): void {
     if (e.status === "checking") {
       this.checking = e.held ? "held" : "answered";
@@ -210,7 +211,7 @@ export class TaskProgress {
     const clean=String(sanitizeTrace(text)).trim();
     const requirements=clean&&prior.requirements.at(-1)!==clean?[...prior.requirements,clean]:[...prior.requirements];
     const state = this.currentState();
-    const interjected=requirements.length>prior.requirements.length&&(state==='running'||state==='paused');
+    const interjected=Boolean(clean || attachments?.length)&&(state==='running'||state==='paused');
     const attachmentKeys=[...new Set([...prior.attachmentKeys,...(attachments??[]).map(attachmentRecoveryKey)])];
 
     if(requirements.length>64||requirements.some(t=>t.length>12000)||requirements.reduce((n,t)=>n+t.length,0)>RECOVERY_INPUT_MAX||attachmentKeys.length>16)throw new Error('原任务补充内容已达到保留上限，这条修改未接收；请先交付已有结果或另开任务。');
@@ -254,7 +255,7 @@ export class TaskProgress {
     this.interjections = snapshot.interjections ?? 0;
     const folded = snapshot.foldedResults;
     this.foldedResults = folded && Number.isSafeInteger(folded.count) && Array.isArray(folded.recent)
-      ? { count: folded.count, recent: folded.recent.filter((text): text is string => typeof text === "string").slice(-8) } : { count: 0, recent: [] };
+      ? { effects:folded.effects && foldedEffects([],folded.effects), count: folded.count, recent: folded.recent.filter((text): text is string => typeof text === "string").slice(-8) } : { count: 0, recent: [] };
     const checkingEnded = snapshot.checking === true;
     this.checking = false;
     const interrupted = !checkingEnded && !!this.runId && !!this.goal && snapshot.continuation?.state !== 'WAITING_CONDITION' && ["none", "running", "paused", "interrupted"].includes(snapshot.state);
@@ -564,7 +565,7 @@ if(page)this.recoveryInput.page=page;
       const fact = e.executionFact;
 
       if (!this.cancelled) {
-        this.lastAction = { action: started.action, failed: e.isError, at: this.clock() };
+        this.lastAction = { action: started.action, failed: e.isError, at: this.clock(), ...(e.isError && e.reason ? {reason:e.reason.slice(0,100)} : {}) };
 
         if(!isResultMetaTool(e.name))this.lastBrowserFailed=e.isError;
 
@@ -578,14 +579,14 @@ if(page)this.recoveryInput.page=page;
           }
         }
 
-        if(!e.isError&&((RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)||e.name==='list_tabs'||started.tabAction==='list')&&fact!=='not_executed'){
+        if(!e.isError&&((RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)||e.name==='list_tabs'||e.name==='navigate'||started.tabAction==='list')&&fact!=='not_executed'){
           if(this.completedReads.size>=100)this.completedReads.delete(this.completedReads.keys().next().value!);
-          this.completedReads.set(key,{name:e.name,readVersion:started.readVersion});
+          this.completedReads.set(key,{name:e.name==="navigate"?"snapshot":e.name,readVersion:started.readVersion});
         }
 
         if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) this.lastReadAt = this.lastAction.at;
         this.results.noteEnd({ toolCallId: e.toolCallId, name: e.name, target: started.target, member, runId: this.runId, failed: e.isError, executionFact: fact,
-          effectful:started.durableEffect, reason:e.reason });
+          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed });
 
         if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
 
@@ -628,7 +629,7 @@ if(page)this.recoveryInput.page=page;
 
     if (this.interjections) snapshot.interjections = this.interjections;
 
-    if (this.foldedResults.count) snapshot.foldedResults = { count: this.foldedResults.count, recent: [...this.foldedResults.recent] };
+    if (this.foldedResults.count) snapshot.foldedResults = { ...this.foldedResults, recent: [...this.foldedResults.recent] };
 
     if (snapshot.goalPlan) {
       snapshot.resultState = snapshot.results?.some(item => item.status === 'unknown' && !isSupersededUnknown(item, snapshot.results!)) ? 'unknown' : goalsSatisfied(snapshot.goalPlan) ? 'satisfied' : 'pending';

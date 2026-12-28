@@ -186,7 +186,7 @@ export class AnswerCheck {
     const progress = this.host.run.progress();
     const next = this.policy.next(verdict, { runId: pass.runId, snapshot: pass.snapshot, goal: this.host.run.goal(), failed: this.host.evidence.ledger.failuresFor(pass.runId), progress: progress?.progressVersion, stoppedForNoProgress: progress?.hasStopped });
 
-    if ("prompt" in next && !movedTo) return this.askAgain(pass, verdict, next.prompt, judged.retryFingerprint);
+    if ("prompt" in next && movedTo === null) return this.askAgain(pass, verdict, next.prompt, judged.retryFingerprint);
     this.settle(pass, verdict, next, movedTo);
   }
 
@@ -452,11 +452,12 @@ export class AnswerCheck {
   private async pageMovedTo(pass: Pass): Promise<string | null> {
     const page = this.host.page();
 
-    if (!page || !pass.endedOn || pass.tabId === null) return null;
+    if (!page || pass.tabId === null) return null;
+    if (!pass.endedOn) return "";
     const view = await (page.call("snapshot", { tabId: pass.tabId }, 4_000) as Promise<PageView | null>).catch(() => null);
     const now = view?.url ? String(view.url) : "";
     const withoutHash = (url: string) => url.split("#")[0];
 
-    return now && withoutHash(now) !== withoutHash(pass.endedOn) ? now : null;
+    return !now || withoutHash(now) !== withoutHash(pass.endedOn) ? now : null;
   }
 }

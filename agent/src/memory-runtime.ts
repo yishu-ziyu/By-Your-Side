@@ -15,7 +15,7 @@ import { recordIntent } from "../../shared/site-methods.js";
 import { InProcessLock, type DocumentPersistence } from "./document-persistence.js";
 import { formatTaskHistory, isNamedTask, listedTask, type TaskHistoryStore } from "./task-history.js";
 import { decideMemory, looksSecret, placeMemory, type MemoryComplete, type MemoryConversation, type MemoryDecision, type MemoryPlacement } from "./memory-decision.js";
-import { isCorrectionNamed, MEMORY_CONTEXT_MAX_CHARS, selectMemoryContext, taskContextChars, type MemoryContextRule, type MemoryContextSelection } from "./memory-context.js";
+import { ASKED_ABOUT_PAST, isCorrectionNamed, MEMORY_CONTEXT_MAX_CHARS, selectMemoryContext, taskContextChars, type MemoryContextRule, type MemoryContextSelection } from "./memory-context.js";
 import { isNamedForRequest, isRelevantMemory, isRelevantPastTask } from "./memory-relevance.js";
 import { dismiss as dismissHabit, emptyHabitState, observe as observeHabit, type HabitState } from "./memory-habit.js";
 import { CORRECTION_ASK_PROMPT, CorrectionParseError, isUserCorrection, correctionAskInput, correctionMessageKey, correctionRuleKey, decideCorrectionAsk, parseCorrectionVerdict, type CorrectionVerdict } from "./memory-correction.js";
@@ -236,7 +236,7 @@ function pendingQueueFor(store: MemoryStore): PendingJudgments {
 
 class ProviderFailure extends Error {}
 
-const REFERS_TO_EARLIER_TASK = /上次|上回|那次|那天(?!气)|(?:之前|以前|昨天|前几天)[^，。？！,.?!\s]{0,2}?(?:订|做|买|约|定|查|说|填|办|问)|last time|previously|did you/i;
+
 
 const TASK_DATE_TIMEOUT_MS = 12_000;
 
@@ -1003,7 +1003,7 @@ export class MemoryRuntime {
       return task && taskFingerprint(task) === taskFingerprint(item.task) && usableOnHost(task, hostname) && withinValidity(task.validity, now) ? [{ ...item, task }] : [];
     });
     this.usedThisTurn = selection.entries.map(item => item.entry);
-    const refersBack = REFERS_TO_EARLIER_TASK.test(turn.text);
+    const refersBack = ASKED_ABOUT_PAST.test(turn.text);
     const named = (rule: MemoryContextRule, text: string) => ((rule === "asked" || rule === "in-validity") && refersBack) || isNamedForRequest(text, turn.text);
     const shown = selection.entries.filter(({ entry, rule }) => rule === "site" && (!entry.experience || isCorrectionNamed(entry, turn.text)) || named(rule, entry.text)).map(item => item.entry);
     const shownTasks = selection.tasks.filter(({ task, rule }) => {
@@ -1202,6 +1202,10 @@ export class MemoryRuntime {
 
       if (review.feedback === "none" || !review.aspect) return;
       const aspect = review.aspect;
+      if (turn.correction) {
+        const correction = await this.turnCorrectionVerdict(turn).catch(() => null);
+        if (correction?.reusable && correction.about === "assistant") return;
+      }
       const doc = docFor(styleDocs, this.store);
       const ask = await doc.exclusive(async () => {
         const step = observeStyle(parseStyleState(await doc.read()), { aspect, feedback: review.feedback, conversationId: this.conversationId, turnKey: turn.key, at: Date.now(), rule: review.rule, evidence: review.evidence }, review.lasting);
@@ -1385,6 +1389,7 @@ export class MemoryRuntime {
   private async interest(turn: ActiveUserTurn, raw: string, signal?: AbortSignal): Promise<MemoryToolResult> {
     if (this.paused()) return result("none", [], SELF_USE_MEMORY_PAUSED);
 
+    if (looksSecret(turn.text)) return result("none", [], "这句话含敏感信息，没有存入记忆。");
     if (!recordIntent(turn.text)?.memory) return result("none", [], "这句话没有要求把兴趣记进记忆（没说「记下来」、只点名了别处，或内容是电话、账号这类个人资料）；尚未写入记忆。");
     const topic = normalizeInterestTopic(raw);
 

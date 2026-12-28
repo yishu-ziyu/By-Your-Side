@@ -1,6 +1,7 @@
 import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSHandle } from "quickjs-emscripten";
 import { TOOL_NAMES, type ToolName } from "../../shared/protocol.js";
 import { FETCH_MAX_BYTES } from "../../shared/fetch.js";
+import { redactCredentialText } from "../../shared/untrusted.js";
 import { redactUrlCredentials } from "../../shared/network.js";
 import { HOST_PAGE_PROBES } from "../../shared/effect-policy.js";
 import { isRenderImageParams, isSaveFileParams, rejectRenderImageParams, rejectSaveFileParams, type RenderImageParams, type RenderedImageReceipt, type SaveFileParams, type SavedFileReceipt } from "./artifacts-tool.js";
@@ -1081,6 +1082,24 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     return options.call(canonical as ToolName, params, id);
   }
 
+  async function withArrivalSnapshot(canonical: string, value: unknown, params: Record<string, unknown>, id: string, url: string): Promise<unknown> {
+    const tabId = fieldsOf(value)?.workingTabId ?? params.tabId;
+    const read = {parentId:options.id ?? "program", id:nextSubId(id)(), name:"snapshot", params:typeof tabId === "number" ? {tabId} : {}};
+    emit({...read, phase:"start"});
+    try {
+      const page = fieldsOf(await options.call("snapshot", read.params, read.id));
+      if (typeof page?.text !== "string" || (page.url && page.url !== url)) throw new Error("Page unavailable or changed");
+      value = withArrivalText(canonical, value, page.text);
+      emit({...read, phase:"end", result:page});
+    } catch {
+      const error = "Snapshot unavailable after navigation; read the page again before acting.";
+      emit({...read, phase:"end", error});
+      notes.add(error);
+      if (canonical === "navigate") value = {...fieldsOf(value), snapshotError:error};
+    }
+    return value;
+  }
+
   const bridge = vm.newFunction("browserCall", (nameHandle, paramsHandle) => {
     guard();
 
@@ -1149,18 +1168,13 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
         if (canonical === "fetch" && result && typeof result === "object" && (result as FetchReply).truncated) {
           const reply = result as FetchReply;
-          notes.add(`fetch ${redactUrlCredentials(reply.url).slice(0, 120)} read only the first ${reply.bytes} bytes; text past that point was not read, so something missing from it is not evidence that the page lacks it.`);
+          notes.add(`fetch ${redactCredentialText(redactUrlCredentials(reply.url)).slice(0, 120)} read only the first ${reply.bytes} bytes; text past that point was not read, so something missing from it is not evidence that the page lacks it.`);
         }
 
         const landed = arrivalOf(canonical, result);
 
         if (landed && (landed.readiness === "interactive" || landed.readiness === "complete")) {
-          try {
-            const page = await options.call("snapshot", {}, nextSubId(id)()) as { text?: unknown };
-
-            if (typeof page?.text === "string") value = withArrivalText(canonical, value, page.text);
-          } catch {  }
-
+          value = await withArrivalSnapshot(canonical, value, params, id, landed.url);
           guard();
         }
 
