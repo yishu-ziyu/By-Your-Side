@@ -518,3 +518,25 @@ test("恢复等待正文的任务时，仅看到导航栏不能解除限制",asy
   await (session.resumeInterruptedTask as Function).call(session,{state:"interrupted",runId:"r",goal:"总结全文"},context);
   assert.equal(session.isSourcePreparationOnly,true);
 });
+
+test("探索后完成填写，稍后生成的结论不能越过此前暂存的文字", async () => {
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
+  const ladder = new ExploreLadderPolicy();
+  const ext = captureExtension(ladder.extension());
+  const visible:string[] = [];
+  const session = new mod.BrowserAgentSession(makeFakeLoop(), null, {emit(){},setStatus(){}},makeModels(),100);
+  session.exploreLadder = ladder;
+  session.passVoiceGate = (event:{delta:string}) => visible.push(event.delta);
+  const gate = session.answerGate as {runStarted():void; settle():void};
+  const emit = (delta:string) => (session.emitGatedUiEvent as Function).call(session,{kind:"text_delta",delta});
+  gate.runStarted();
+  for (const target of ["a","b"]) ext.emit("tool_result",{toolName:"click",input:{target},content:[],details:{menuOpened:true,menuExpanded:true},isError:false});
+  emit("正在查找。");
+  ladder.completed("fill");
+  emit("填好了。");
+  gate.settle();
+  assert.deepEqual(visible,["正在查找。","填好了。"]);
+  gate.runStarted();
+  emit("新回答");
+  assert.equal(visible.at(-1),"新回答");
+});
