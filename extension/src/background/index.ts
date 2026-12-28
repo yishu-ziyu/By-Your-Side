@@ -3059,7 +3059,7 @@ async function executeToolCall(
             : await handler(params, key(sid));
 
           executionFact = "executed";
-          if (["snapshot", "page_text", "read_element", "read_elements", "screenshot"].includes(name) && !params.readback) pageState?.observed();
+          if (["snapshot", "page_text", "read_element", "read_elements", "screenshot"].includes(name) && !params.readback) pageState?.observed(name, r);
 
           return r;
         } catch (error) {

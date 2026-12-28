@@ -125,7 +125,7 @@ test("手动修改在空闲后保留，旧读和并发的旧写不能越过新�
   const observation = ctrl.pageState("c1",10);
   touch();
   advance(3000);
-  observation.observed();
+  observation.observed("snapshot", { text: "旧内容" });
   assert.equal(ctrl.pageState("c1",10).canWrite(), false);
   ctrl.pageState("c1",10).observed("page_text", {text:"", totalChars:0, tabId:10});
   assert.equal(ctrl.pageState("c1",10).canWrite(), false);

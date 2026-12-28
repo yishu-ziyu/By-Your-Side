@@ -325,7 +325,7 @@ function isVoiceStart(c: Record<string, unknown>): boolean {
 const validUserStart = (c: Extract<VoiceCommand, { kind: "gpt_live_user_start" }>): boolean => id(c.turnId) && (c.overlap === undefined || c.overlap === true);
 
 function validTranscript(c: Extract<VoiceCommand,{kind:"gpt_live_transcript"}>): boolean {
-  return id(c.turnId) && (c.role === 'user' || c.role === 'assistant') && shortText(c.text, 4000);
+  return id(c.turnId) && (c.role === 'user' || c.role === 'assistant') && (shortText(c.text, 4000) || c.role === 'user' && c.text === '');
 }
 
 export function isVoiceClientMessage(v: unknown): v is VoiceClientMessage {

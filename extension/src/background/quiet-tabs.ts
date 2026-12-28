@@ -68,7 +68,8 @@ export function installQuietTabs(): void {
       const ids = await quieted();
       if (!ids.includes(tabId)) return;
       await setQuieted(ids.filter(id => id !== tabId));
-      await chrome.tabs.update(tabId, { muted: false });
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.mutedInfo?.reason !== "user") await chrome.tabs.update(tabId, { muted: false });
     }).catch(() => {});
   });
   chrome.tabs.onRemoved.addListener(tabId => {

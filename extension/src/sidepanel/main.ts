@@ -1004,6 +1004,7 @@ function bindUserBubbleRequestId(text: string, requestId?: string): HTMLElement 
 }
 
 function syncReceiptBubbleRequestId(receipt: TaskReceipt): void {
+  if (["accepted", "applied", "queued"].includes(receipt.status)) confirmSentText(receipt.text, receipt.requestId);
   if (!receipt.text.trim()) return;
   if (receipt.conversationId !== selectedConversationId && receipt.originConversationId !== selectedConversationId) return;
   bindUserBubbleRequestId(receipt.text, receipt.requestId);

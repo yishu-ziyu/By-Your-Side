@@ -521,8 +521,9 @@ this.setPhase('listening');}},this.analyser);
       const known = live.turns.get(turn.id);
       live.turns.delete(turn.id);
 
-      if (turn.transcript?.trim() && (turn.role === 'user' || turn.role === 'assistant' && known && !known.muted)) {
-        this.command({ kind: 'gpt_live_transcript', turnId: turn.id, role: turn.role, text: turn.transcript.slice(0, 4000) });
+      const transcript = turn.transcript?.trim().slice(0, 4000) ?? "";
+      if (turn.role === 'user' || (transcript && turn.role === 'assistant' && known && !known.muted)) {
+        this.command({ kind: 'gpt_live_transcript', turnId: turn.id, role: turn.role, text: transcript });
       }
 
       if (turn.role === 'user' && turn.transcript) this.event({ kind: 'text', turn: known?.turn ?? this.turn, role: 'user', text: turn.transcript });

@@ -204,7 +204,12 @@ export class SoftYieldController {
     const atStart = this.touches.get(key);
     return {
       canWrite: () => this.touches.get(key) === atStart && (!atStart || atStart.observed) && !this.isYielding(conversationId, tabId),
-      observed: () => { if (atStart && !this.isYielding(conversationId, tabId)) atStart.observed = true; },
+      observed: (tool: string, result: unknown) => {
+        if (!atStart || !result || typeof result !== "object" || this.isYielding(conversationId, tabId)) return;
+        if ("tabId" in result && result.tabId != null && result.tabId !== tabId) return;
+        if (tool === "page_text" && !hasPageContent(result)) return;
+        atStart.observed = true;
+      },
     };
   }
 
@@ -279,4 +284,9 @@ export class SoftYieldController {
     this.resumeConversation(conversationId, "cancelled");
     for (const [key, touch] of this.touches) if (touch.conversationId === conversationId) this.touches.delete(key);
   }
+}
+
+function hasPageContent(result: object): boolean {
+  const page = result as {text?: unknown; sitePreview?: unknown; siteView?: unknown};
+  return !!(page.siteView || page.sitePreview || typeof page.text === "string" && page.text.trim());
 }

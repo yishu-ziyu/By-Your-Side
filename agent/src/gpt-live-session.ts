@@ -163,6 +163,10 @@ export class GptLiveSession {
 
         return;
       case 'gpt_live_transcript':
+        if (command.role === 'user' && !command.text.trim()) {
+          this.speech.finish(command.turnId);
+          return;
+        }
         this.dialogue.set(command.turnId, { role: command.role, text: command.text });
 
         while (this.dialogue.size > 12) this.dialogue.delete(this.dialogue.keys().next().value!);
