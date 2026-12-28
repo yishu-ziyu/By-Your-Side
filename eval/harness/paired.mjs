@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { loadTraceEvents } from "./verifiers.mjs";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { slugOf } from "./job.mjs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const runDir = process.argv[2];
@@ -39,28 +40,19 @@ function metrics(dir, task) {
 }
 
 const meta = readJson(join(runDir, "run.json"));
-const dirs = readdirSync(runDir).filter((d) => /--r\d+--/.test(d));
-const series = dirs.map((d) => { const [arm, rep, ...m] = d.split("--"); return { d, arm, rep: Number(rep.slice(1)), model: m.join("--") }; });
-const tasks = meta.tasks;
 const pairs = [], dropped = [];
-
-for (const s of series.filter((x) => x.arm === BASE || x.arm === CAND)) {
-  const other = series.find((x) => x.arm === (s.arm === BASE ? CAND : BASE) && x.rep === s.rep && x.model === s.model);
-
-  if (!other) { for (const task of tasks) if (metrics(s.d, task)) dropped.push({ task, rep: s.rep, why: `no ${s.arm === BASE ? CAND : BASE} series` }); continue; }
-
-  if (s.arm !== BASE) continue;
-  const c = other;
-
-  for (const task of tasks) {
-    const a = metrics(s.d, task), b = metrics(c.d, task);
-
-    if (!a || !b) { if (a || b) dropped.push({ task, rep: s.rep, why: "missing on one side" }); continue; }
-
+for (let rep = 1; rep <= (meta.repeats ?? 1); rep++) {
+  for (const model of meta.models) for (const task of meta.tasks) {
+    const series = (arm) => slugOf(`${arm}--r${rep}--${model}`);
+    const a = metrics(series(BASE), task), b = metrics(series(CAND), task);
+    if (!a || !b) {
+      dropped.push({ task, rep, model, why: !a && !b ? "missing on both sides" : "missing on one side" });
+      continue;
+    }
     const bad = [a, b].find((m) => !["pass", "fail", "undeterminable"].includes(m.verdict));
 
-    if (bad) { dropped.push({ task, rep: s.rep, why: bad.verdict }); continue; }
-    pairs.push({ task, rep: s.rep, base: a, cand: b });
+    if (bad) { dropped.push({ task, rep, model, why: bad.verdict }); continue; }
+    pairs.push({ task, rep, model, base: a, cand: b });
   }
 }
 
@@ -126,7 +118,7 @@ const fmt = (x) => x == null ? "—" : Number.isInteger(x) ? String(x) : x.toFix
 const ci = (r, f = fmt) => r ? `[${f(r[0])}, ${f(r[1])}]` : "—";
 const md = [
   `# 配对对比：${CAND} 对 ${BASE}`, "",
-  `配对 ${summary.pairs} 组，剔除 ${summary.dropped} 组（环境失败、未判分或缺一边）。`, "",
+  `配对 ${summary.pairs} 组，剔除 ${summary.dropped} 组（环境失败、未判分或缺少结果）。`, "",
   `| 指标 | ${BASE} | ${CAND} | 差（${CAND}−${BASE}） | 95% 区间 |`, "|---|---|---|---|---|",
   `| 通过率 | ${pct(summary.pass.base)} | ${pct(summary.pass.cand)} | ${pct(summary.pass.diff)} | ${ci(summary.pass.ci95, pct)} |`,
   `| 假完成率 | ${pct(summary.false_complete.base)} | ${pct(summary.false_complete.cand)} | | |`,

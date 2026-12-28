@@ -212,8 +212,8 @@ try {
         finished = false;
       }
       const seen = await readPanel();
+      const verifiedMs = seen.elapsedMs;
       await validate(seen);
-      const verifiedMs = (await readPanel()).elapsedMs;
       if (seen.paused || seen.error) finished = false;
       if (!firstIdle) firstIdle = seen.pauseMs ?? seen.elapsedMs;
       const secs = Math.round(firstIdle / 1000);

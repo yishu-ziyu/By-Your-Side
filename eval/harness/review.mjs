@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { loadTraceEvents } from "./verifiers.mjs";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, extname, join, resolve, sep } from "node:path";
 import { specsOf } from "./judge.mjs";
@@ -36,6 +36,7 @@ const decisionLine = (d) => JSON.stringify({ runId: RUN_ID, task: d.task, spec: 
 
 if (flag("import")) {
   const old = JSON.parse(readFileSync(resolve(flag("import")), "utf8"));
+  if (old.runId !== RUN_ID || !Array.isArray(old.decisions)) throw new Error("复核文件与当前运行不匹配。");
   appendFileSync(DECISIONS, (old.decisions ?? []).map((d) => decisionLine(d) + "\n").join(""));
   console.log(`${DECISIONS}  (+${old.decisions?.length ?? 0} marks from ${flag("import")})`);
   process.exit(0);
@@ -77,7 +78,9 @@ const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
 
-const REPORT = readJson(join(RUN, "report.json"));
+const reportFile = join(RUN, "report.json");
+const REPORT = readJson(reportFile);
+const analyzedAt = REPORT ? statSync(reportFile).mtimeMs : 0;
 
 const SPEED = new Map((REPORT?.per_task ?? []).map((p) => [`${p.model}|${p.task}`, p]));
 
@@ -117,7 +120,9 @@ for (const slug of slugDirs) {
     const model = side && tr.model ? `${side}--${tr.model}` : tr.model ?? slug;
 
     if (!configs.includes(model)) configs.push(model);
-    const judge = readJson(join(RUN, "judge", slug, f));
+    const judgeFile = join(RUN, "judge", slug, f);
+    const judge = readJson(judgeFile);
+    if (REPORT && (statSync(join(RUN, slug, f)).mtimeMs > analyzedAt || (judge && statSync(judgeFile).mtimeMs > analyzedAt))) SPEED.delete(`${model}|${tr.id}`);
     const task = TASKS.get(tr.id) ?? { id: tr.id, category: tr.category, prompt: tr.prompt, site_url: tr.site_url };
     const invalid = tr.status === "setup_error" || tr.status === "setup_failed" || judge?.verdict === "setup_error" || (tr.errors ?? []).some((e) => e.includes("额度用完"));
     results.push({ slug, model, tr, judge, task, verdict: judge?.verdict ?? "none", invalid, tier: tierOf(task.category) });
@@ -200,7 +205,7 @@ function speedSummaryHtml() {
   if (!blocks.length) return "";
   const stale = results.some((r) => r.judge && !r.invalid && !SPEED.has(`${r.model}|${r.tr.id}`));
 
-  return `<details class="speed"><summary>速度（按 tiers.json 的速度线判）</summary>${stale ? `<p class="caveat">report.json 比结果旧：有判过分的结果不在里面。先跑 analyze.py 再看速度。</p>` : ""}${blocks.join("")}
+  return `<details class="speed"><summary>速度（按 tiers.json 的速度线判）</summary>${stale ? `<p class="caveat">report.json 比结果旧：有结果未纳入或已更新。先跑 analyze.py 再看速度。</p>` : ""}${blocks.join("")}
 <p class="caveat">每条结果超过「最慢」线判不过；超时、一直没出回答都算不过；旧运行没记首字的判「未量到」，不进分母。中位和最慢 10% 只用有读数的结果。等模型、动手、其他按诊断记录拆，所以三段之和可能和「总耗时」差几秒（总耗时从按回车算到侧栏不再变化）。</p></details>`;
 }
 
@@ -412,7 +417,7 @@ const save = (k, v) => {
   try { localStorage.setItem(PREFIX + k, JSON.stringify(v)); } catch {}
   if (!SERVED) return;
   const box = boxes.find((b) => b.dataset.key === k);
-  fetch("decisions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ task: box.dataset.task, spec: box.dataset.config, mark: v.mark ?? null, note: v.note ?? "", first_failure: v.first_failure ?? "", process: v.process ?? {} }) })
+  fetch("decisions", { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ task: box.dataset.task, spec: box.dataset.config, mark: v.mark ?? null, note: v.note ?? "", first_failure: v.first_failure ?? "", process: v.process ?? {} }) })
     .then((r) => { if (!r.ok) throw new Error(r.status); document.getElementById("saved").textContent = "已写进 review-decisions.jsonl"; })
     .catch(() => { document.getElementById("saved").textContent = "没写进文件，只存在浏览器里"; });
 };
@@ -438,7 +443,7 @@ boxes.forEach((box) => {
     d.mark = d.mark === b.dataset.mark ? undefined : b.dataset.mark;
     save(box.dataset.key, d); paint(box); progress();
   });
-  box.querySelectorAll("input").forEach((input) => input.addEventListener("change", (e) => { const d = load(box.dataset.key); d[e.target.dataset.field] = e.target.value; save(box.dataset.key, d); }));
+  box.querySelectorAll("input").forEach((input) => input.addEventListener("input", (e) => { const d = load(box.dataset.key); d[e.target.dataset.field] = e.target.value; save(box.dataset.key, d); }));
 });
 progress();
 // Marks written to the file win over this browser: a cleared or different browser gets them back.

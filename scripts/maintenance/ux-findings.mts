@@ -91,8 +91,9 @@ async function review(row: Row): Promise<Review> {
       const out = reply.content.flatMap(c => (c.type === "text" ? [c.text] : [])).join("");
       const json = out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1);
       const findings = (JSON.parse(json) as { findings?: unknown }).findings;
+      if (!Array.isArray(findings)) throw new Error("复审结果缺少 findings 数组");
       const planted = plant ? [{ experience: "（植入的假问题）页面翻译完成后没有提示", severity: "awkward", evidence: [{ kind: "trace", line: traceLines.length + 50, quote: "translation_done" }] }] : [];
-      return { row, ...sortFindings([...(Array.isArray(findings) ? findings : []), ...planted], seen) };
+      return { row, ...sortFindings([...findings, ...planted], seen) };
     } catch (error) {
       if (attempt === 1) return { row, kept: [], dropped: [], failed: error instanceof Error ? error.message.slice(0, 120) : String(error) };
     }
@@ -101,9 +102,10 @@ async function review(row: Row): Promise<Review> {
 }
 
 const reviews: Review[] = [];
-for (let i = 0; i < rows.length; i += 4) {
-  reviews.push(...await Promise.all(rows.slice(i, i + 4).map(review)));
-  console.log(`复审 ${Math.min(i + 4, rows.length)}/${rows.length}`);
+const concurrency = model.provider === "kimi-coding" ? 1 : 4;
+for (let i = 0; i < rows.length; i += concurrency) {
+  reviews.push(...await Promise.all(rows.slice(i, i + concurrency).map(review)));
+  console.log(`复审 ${Math.min(i + concurrency, rows.length)}/${rows.length}`);
 }
 
 const NAME: Record<Severity, string> = { blocks: "挡住任务", slows: "拖慢", awkward: "别扭" };

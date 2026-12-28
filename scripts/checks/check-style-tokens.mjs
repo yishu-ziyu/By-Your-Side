@@ -10,7 +10,6 @@ const TS_DIRS = ["extension/src/sidepanel", "extension/src/content", "extension/
 
 const RADIUS_FREE = /^(0|50%|999px|9999px|inherit)$/;
 const COLOR = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(/gi;
-const EMOJI = /\p{Extended_Pictographic}/u;
 const EMOJI_ALL = /\p{Extended_Pictographic}/gu;
 
 export const LABEL = { fontSize: "写死的字号", radius: "写死的圆角", color: "写死的颜色", emoji: "界面里的 emoji" };
@@ -58,7 +57,7 @@ function stringLiterals(ts) {
 }
 
 export function countEmoji(ts) {
-  return stringLiterals(ts).filter(literal => EMOJI.test(literal)).length;
+  return stringLiterals(ts).reduce((n, literal) => n + (literal.match(EMOJI_ALL)?.length ?? 0), 0);
 }
 
 export function countHtmlEmoji(html) {

@@ -6,10 +6,8 @@ const DUPLEX_LOG = `<script>
   (() => {
     const read = () => JSON.parse(localStorage.getItem("duplexLog") || "[]");
     const record = (type, name, value) => {
-      const log = read(), last = log.at(-1), t = Date.now();
-      // 连续打字合成一条，记最后的值和时刻
-      if (type === "input" && last?.type === "input" && last.name === name && t - last.t < 1500) Object.assign(last, { t, value });
-      else log.push({ t, type, name, value: String(value ?? "").slice(0, 200) });
+      const log = read(), t = Date.now();
+      log.push({ t, type, name, value: String(value ?? "").slice(0, 200) });
       localStorage.setItem("duplexLog", JSON.stringify(log));
     };
     window.__duplexRecord = record;

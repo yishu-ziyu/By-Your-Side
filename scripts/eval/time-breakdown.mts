@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
 
-type Line = { time: string; runId: string | null; turn: number; type: string; data?: { text?: string; elapsedMs?: number; toolName?: string; usage?: Usage; status?: string; attempt?: number; args?: { kind?: string } } };
+type Line = { time: string; runId: string | null; turn: number; type: string; data?: { text?: string; elapsedMs?: number; toolName?: string; usage?: Usage; status?: string; attempt?: number; toolCallId?: string; isError?: boolean; args?: { kind?: string; outcome?: string } } };
 
 type Row = { id: string; prompt: string; totalMs: number; modelMs: number; firstTokenMs: number[]; firstTextMs: number | null; calls: Array<{ context: number; cached: number }>; continues: number; afterMs: number; toolMs: number; turns: number; tools: Record<string, { n: number; ms: number }>; askedAfterFinding: number };
 
@@ -33,12 +33,16 @@ function breakdown(lines: Line[]): Array<Row & { runId: string; text: string }> 
       firstTextMs: firstText ? ms(firstText) - ms(start) : null,
       calls: [] as Row["calls"], continues: 0, afterMs: lastAfter ? ms(lastAfter) - ms(answered) : 0, toolMs: 0, turns: 0, tools: {} as Row["tools"], askedAfterFinding: 0 };
     let asked: number | null = null;
+    const findings = new Set<string>();
     let running = 0, busySince = 0, delivered = false;
 
     for (const l of run) {
       if (l.type === "model_request") { asked ??= ms(l); if (delivered) row.askedAfterFinding++; }
 
-      if (l.type === "tool_execution_start" && l.data?.toolName === "send_user_message" && l.data.args?.kind === "finding") delivered = true;
+      if (l.data?.toolName === "send_user_message" && l.data.toolCallId) {
+        if (l.type === "tool_execution_start" && l.data.args?.kind === "finding" && l.data.args.outcome === "complete") findings.add(l.data.toolCallId);
+        if (l.type === "tool_execution_end" && findings.delete(l.data.toolCallId) && !l.data.isError) delivered = true;
+      }
 
       if (l.type === "first_response") row.firstTokenMs.push(Number(l.data?.elapsedMs ?? 0));
 
@@ -84,18 +88,29 @@ if (!dir) throw new Error("用法：time-breakdown.mts <everyday-baseline 产物
 
 const out = process.argv.find((a) => a.startsWith("--out="))?.slice(6);
 
+function resultRows(text: string) {
+  const rows: unknown = JSON.parse(text);
+  if (!Array.isArray(rows)) throw new Error("result-ext.json 应为数组");
+  return rows.map(row => {
+    if (!row || typeof row.id !== "string" || !/^[a-z0-9_-]+$/i.test(row.id) || !["pass", "fail", "error"].includes(row.outcome)
+        || (row.replied !== undefined && typeof row.replied !== "boolean")) throw new Error("result-ext.json 含无效结果");
+    return { id: row.id, outcome: row.outcome, replied: row.replied === true };
+  });
+}
+
 async function guardrail(root: string): Promise<{ rows: Array<Row & { pass: boolean }>; missing: string[] }> {
   const subdirs = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((d) => d.isDirectory() || d.isSymbolicLink()).map((d) => join(root, d.name));
   const rows: Array<Row & { pass: boolean }> = [];
   const missing: string[] = [];
 
   for (const d of [root, ...subdirs]) {
-    const results = await readFile(join(d, "result-ext.json"), "utf8").then((t) => JSON.parse(t) as Array<{ id: string; outcome: string }>, () => []);
+    const results = await readFile(join(d, "result-ext.json"), "utf8").then(resultRows, error => { if (error.code === "ENOENT") return []; throw error; });
 
     for (const r of results) {
-      const runs = breakdown(parse(await readFile(join(d, "ext", r.id, "trace.jsonl"), "utf8").catch(() => "")));
-
-      if (!runs.length) { missing.push(r.id); continue; }
+      const traces = await Promise.all((r.replied ? ["trace.jsonl", "trace-reply.jsonl"] : ["trace.jsonl"]).map(async file =>
+        breakdown(parse(await readFile(join(d, "ext", r.id, file), "utf8").catch(() => "")))));
+      const runs = traces.flat();
+      if (traces.some(trace => !trace.length)) { missing.push(r.id); continue; }
       const add = (f: (x: Row) => number) => runs.reduce((a, x) => a + f(x), 0);
       rows.push({ ...runs[0]!, id: r.id, pass: r.outcome === "pass", totalMs: add((x) => x.totalMs), modelMs: add((x) => x.modelMs), toolMs: add((x) => x.toolMs), turns: add((x) => x.turns),
         afterMs: runs.at(-1)!.afterMs, askedAfterFinding: add((x) => x.askedAfterFinding), firstTokenMs: runs.flatMap((x) => x.firstTokenMs), calls: runs.flatMap((x) => x.calls) });

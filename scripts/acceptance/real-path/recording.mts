@@ -59,6 +59,56 @@ function recordingsUnder(dir: string): string[] {
   });
 }
 
+export function frameRows(text: string): Frame[] {
+  const lines = text.split("\n");
+  const frames: Frame[] = [];
+  for (const [i, line] of lines.entries()) {
+    if (!line.trim()) continue;
+    let frame;
+    try { frame = JSON.parse(line); }
+    catch (cause) {
+      if (i === lines.length - 1) break;
+      throw new Error(`帧记录第 ${i + 1} 行损坏`, { cause });
+    }
+    if (!frame || !TRACKS.includes(frame.track) || !Number.isFinite(frame.at) || frame.at < 0 ||
+        typeof frame.file !== "string" || !/^\d+\.jpg$/.test(frame.file)) throw new Error(`帧记录第 ${i + 1} 行格式不符`);
+    frames.push(frame);
+  }
+  return frames.sort((x,y) => x.at - y.at);
+}
+
+export function framePacer() {
+  const paced = new Map<string, { last: number; pending?: () => void; timer?: ReturnType<typeof setTimeout> }>();
+  function release(id: string) {
+    const state = paced.get(id);
+    if (!state) return;
+    clearTimeout(state.timer);
+    state.pending?.();
+    paced.delete(id);
+  }
+  return {
+    release,
+    flush() { for (const id of paced.keys()) release(id); },
+    push(id: string, at: number, gap: number, save: () => void) {
+      const state = paced.get(id) ?? { last: -Infinity };
+      paced.set(id, state);
+      clearTimeout(state.timer);
+      if (at - state.last >= gap) {
+        state.pending = undefined;
+        state.last = at;
+        return save();
+      }
+      const due = state.last + gap;
+      state.pending = () => {
+        state.pending = undefined;
+        state.last = due;
+        save();
+      };
+      state.timer = setTimeout(state.pending, (due - at) * 1000);
+    },
+  };
+}
+
 export async function startRecording(dir: string, extensionId: string, { fps }: { fps?: number } = {}) {
   for (const recording of recordingsUnder(join(REPO, "out"))) {
     for (const old of [FRAMES, "frames"].map((name) => join(recording, name))) {
@@ -94,13 +144,19 @@ export async function startRecording(dir: string, extensionId: string, { fps }: 
     };
 
     const gapAt = (at: number) => at > FULL_RATE_SECONDS ? 1 / Math.min(fps ?? LONG_RUN_FPS, LONG_RUN_FPS) : fps ? 1 / fps : 0;
-    const paced = new Map<string, { last: number; pending?: () => void; timer?: ReturnType<typeof setTimeout> }>();
-    const flush = () => {
-      for (const state of paced.values()) {
-        clearTimeout(state.timer);
-        state.pending?.();
-      }
+    const pace = framePacer();
+    const detach = (session: string) => {
+      const source = sessions.get(session);
+      if (!source) return;
+      sessions.delete(session);
+      seen.delete(source.target);
+      current = null;
+      pace.release(session);
     };
+    const offDetached = cdp.onEvent("Target.detachedFromTarget", ({ params }: { params: { sessionId: string } }) => detach(params.sessionId));
+    const offDestroyed = cdp.onEvent("Target.targetDestroyed", ({ params }: { params: { targetId: string } }) => {
+      for (const [id, source] of sessions) if (source.target === params.targetId) detach(id);
+    });
 
     const off = cdp.onEvent("Page.screencastFrame", (message: ScreencastFrame) => {
       const source = message.sessionId && sessions.get(message.sessionId);
@@ -125,23 +181,7 @@ export async function startRecording(dir: string, extensionId: string, { fps }: 
       const gap = gapAt(at);
 
       if (!gap || stopped) return save();
-      const state = paced.get(message.sessionId!) ?? { last: -Infinity };
-      paced.set(message.sessionId!, state);
-      clearTimeout(state.timer);
-
-      if (at - state.last >= gap) {
-        state.pending = undefined;
-        state.last = at;
-        return save();
-      }
-
-      const due = state.last + gap;
-      state.pending = () => {
-        state.pending = undefined;
-        state.last = due;
-        save();
-      };
-      state.timer = setTimeout(state.pending, (due - at) * 1000);
+      pace.push(message.sessionId!, at, gap, save);
     });
 
     const poll = (async () => {
@@ -157,8 +197,11 @@ export async function startRecording(dir: string, extensionId: string, { fps }: 
           try {
             const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
             sessions.set(sessionId, { track, target: target.targetId });
+            if (track === "panel") current = null;
             await cdp.send("Page.startScreencast", { format: "jpeg", quality: 70, everyNthFrame: 1 }, sessionId);
           } catch {
+            seen.delete(target.targetId);
+            for (const [id, source] of sessions) if (source.target === target.targetId) detach(id);
           }
         }
 
@@ -168,12 +211,14 @@ export async function startRecording(dir: string, extensionId: string, { fps }: 
 
     unfollow = async () => {
       stopped = true;
-      flush();
+      pace.flush();
       await poll;
       await Promise.all([...sessions.keys()].map(async (sessionId) => {
         await cdp.send("Page.stopScreencast", {}, sessionId, 2000).catch(() => {});
         await cdp.send("Target.detachFromTarget", { sessionId }, undefined, 2000).catch(() => {});
       }));
+      offDetached();
+      offDestroyed();
       off();
     };
   };
@@ -207,9 +252,12 @@ const label = (size: number, text: string, x = "10", name = "") => `drawtext${na
 const seconds = (t: number) => `${t.toFixed(3)}s`;
 
 async function load(dir: string) {
-  const meta = JSON.parse(await readFile(join(dir, "recording.json"), "utf8")) as { started: number; ended?: number };
-  const lines = (await readFile(join(dir, "frames.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean);
-  const frames = lines.map((line) => JSON.parse(line) as Frame).sort((a, b) => a.at - b.at);
+  const meta = JSON.parse(await readFile(join(dir, "recording.json"), "utf8"));
+  if (!meta || !Number.isFinite(meta.started) || (meta.ended !== undefined && !Number.isFinite(meta.ended))) throw new Error("录屏时间记录无效");
+  const frames = frameRows(await readFile(join(dir, "frames.jsonl"), "utf8").catch(error => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }));
   const last = frames.at(-1)?.at ?? 0;
 
   return { frames, end: Math.max(meta.ended ? meta.ended - meta.started : 0, last + 0.5) };

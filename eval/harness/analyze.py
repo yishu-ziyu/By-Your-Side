@@ -46,8 +46,8 @@ def speed_check(category, tr, verdict):
     if not spec or spec.get('max_s') is None or verdict in ('environment', 'setup_error'): return None, None
     field = METRIC_FIELD[spec['metric']]
     v = tr.get(field)
-    if tr['status'] == 'timeout': return 'fail', v
     if field not in tr: return 'unmeasured', None
+    if tr['status'] == 'timeout': return 'fail', v
     if v is None: return 'fail', None
     return ('pass' if v <= spec['max_s'] else 'fail'), v
 
@@ -151,9 +151,9 @@ def tier_summary(rs):
     for t, spec in TIERS.items():
         tj = [r for r in rs if r['category'] in spec['categories'] and r['verdict'] in ('pass', 'fail', 'undeterminable')]
         environment = sum(r['verdict'] == 'environment' for r in rs if r['category'] in spec['categories'])
-        if tj or environment:
+        if any(r['category'] in spec['categories'] for r in rs):
             rate = round(sum(r['pass_'] for r in tj) / len(tj), 3) if tj else None
-            out[t] = dict(name=spec['name'], environment=sum(r['verdict'] == 'environment' for r in rs if r['category'] in spec['categories']), n_judged=len(tj), pass_rate=rate, target=spec['target'], gap=(round(rate - spec['target'], 3) if spec['target'] and rate is not None else None),
+            out[t] = dict(name=spec['name'], environment=environment, n_judged=len(tj), pass_rate=rate, target=spec['target'], gap=(round(rate - spec['target'], 3) if spec['target'] and rate is not None else None),
                           speed=speed_summary([r for r in rs if r['category'] in spec['categories']]))
     return out
 

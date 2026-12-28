@@ -251,6 +251,7 @@ export function attribute(rows: Row[], rowRuns: Set<string>[], lines: string[], 
       mainReportedBreakdown: { input: counter("input"), cacheRead: counter("cacheRead"), cacheWrite: counter("cacheWrite"), output: counter("output") },
       sideAttemptsRecorded: sideAttempts, sideResponsesWithUsage: responses,
       sideReportedTokens: responses ? sideUsage.reduce((sum, usage) => sum + usage.tokens, 0) : null };
+    if (task?.onPage?.includes(row.k) && !facts) row.error ??= "缺少本轮页面事实，无法核对是否换了目标";
     row.changedGoal = !!task?.onPage?.includes(row.k) && !!facts && (facts.actions.some(a => a.page !== null && !a.onGoalPage && a.openedByAssistant) || facts.searchedNotFromUser.length > 0);
     row.verdict = mine.filter(r => r.type === "goal_check").map(r => r.data?.status).filter((s): s is string => typeof s === "string").at(-1) ?? null;
   });

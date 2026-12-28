@@ -42,9 +42,9 @@ export function observeTurn(say: string, selectors: string[]): string {
       if (!user?.isConnected && started !== undefined) user = [...root.querySelectorAll(".msg.user")].findLast(el => !previous.has(el) && el.querySelector(".user-msg-text")?.textContent === expected);
       const running = !!user && pill.classList.contains("running");
       const answer = after(".msg.assistant:not(.opening-line):not([data-delivery-kind='ack']):not([data-delivery-kind='start_ack'])").filter(rendered).at(-1);
-      const error = after(".msg.error").filter(rendered).at(-1);
-      const card = after(".ai-task-card").filter(rendered).at(-1);
-      const feedback = after(".msg.assistant, .msg.error, .run-steps, .ai-task-card, .handoff-card");
+      const error = after(".msg.error, .msg.error-card").filter(rendered).at(-1);
+      const card = after(".run-check").filter(rendered).at(-1);
+      const feedback = after(".msg.assistant, .msg.error, .msg.error-card, .run-steps, .ai-task-card, .handoff-card");
       if (firstFeedbackMs === null && document.visibilityState === "visible" && ((running && inView(pill)) || feedback.some(inView))) firstFeedbackMs = elapsed();
       const paused = !!user && (banner?.dataset.phase === "user" || after(".handoff-card").some(rendered));
       if (paused && pauseMs === null) pauseMs = elapsed();

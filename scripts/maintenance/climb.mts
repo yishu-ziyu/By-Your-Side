@@ -13,15 +13,18 @@ const ignoreLoad = process.argv.includes('--force');
 
 async function waitForQuietMachine() {
   if (ignoreLoad) return;
-  while (loadavg()[0] >= MAX_LOAD) await sleep(20_000);
+  while (remaining() > 0 && loadavg()[0] >= MAX_LOAD) await sleep(Math.min(20_000, remaining()));
 }
 
 function child(args: string[], env: Record<string, string>, capture: boolean): Promise<{ code: number | null; out: string }> {
-  return new Promise(done => {
-    const proc = spawn("npx", ["tsx", ...args], { cwd: REPO, env: { ...process.env, ...env }, stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
+  if (!remaining()) return Promise.resolve({ code: null, out: "" });
+  return new Promise((done,reject) => {
+    const proc = spawn(process.execPath, ["--import", "tsx", ...args], { cwd: REPO, env: { ...process.env, ...env }, stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
     let out = "";
     proc.stdout?.on("data", chunk => { out += String(chunk); process.stdout.write(chunk); });
-    proc.on("close", code => done({ code, out }));
+    const timer = setTimeout(() => proc.kill("SIGTERM"), remaining());
+    proc.on("error", reject);
+    proc.on("close", code => { clearTimeout(timer); done({ code, out }); });
   });
 }
 
@@ -45,6 +48,7 @@ const rulerDirty = execFileSync("git", ["status", "--porcelain", "--", "scripts/
 const outDir = join(REPO, "out/hill-climb", onlyPairs ? `${reg.name}-pairs-${[...onlyPairs].join("-")}` : reg.name);
 await mkdir(outDir, { recursive: true });
 const started = Date.now();
+const remaining = () => Math.max(0, started + reg.budgetMin * 60_000 - Date.now());
 const reasons: string[] = [];
 const notes: string[] = [];
 if (ignoreLoad) notes.push('本次按用户要求跳过负载等待；耗时不用于速度改善结论。');
@@ -86,7 +90,7 @@ if (mergeDirs) {
 } else if (!early && reg.scenarios.length) {
   for (const [pair, order] of shuffled(reg.seed + 1, reg.N).entries()) {
     if (onlyPairs && !onlyPairs.has(pair)) continue;
-    if (Date.now() - started > reg.budgetMin * 60_000) { notes.push(`预算 ${reg.budgetMin} 分钟用完，只跑了 ${pair}/${reg.N} 对`); break; }
+    if (!remaining()) { notes.push(`预算 ${reg.budgetMin} 分钟用完，只跑了 ${pair}/${reg.N} 对`); break; }
     for (const arm of order) {
       await waitForQuietMachine();
       const args = ["scripts/maintenance/self-use-replay.mts", `--only=${reg.scenarios.join(",")}`, `--label=climb-${reg.name}-${pair + 1}-${arm}`, ...(reg.pool ? [`--pool=${reg.pool}`] : []), ...replayModelArgs(reg)];
@@ -101,7 +105,8 @@ if (mergeDirs) {
 }
 
 const judged = early ? { verdict: early, reasons: [], lines: [] } : reg.scenarios.length ? judge(reg, passes, sentences, caseTargetPass) : { verdict: (caseTargetPass ? "通过" : "证据不足") as Verdict, reasons: [], lines: [] };
-const verdict: Verdict = reasons.length && judged.verdict === "通过" ? "证据不足" : judged.verdict;
+if (!remaining()) reasons.push(`评测超出 ${reg.budgetMin} 分钟预算，证据不足`);
+const verdict: Verdict = !remaining() || (reasons.length && judged.verdict === "通过") ? "证据不足" : judged.verdict;
 const allReasons = [...reasons, ...judged.reasons];
 const minutes = Math.round((Date.now() - started) / 60_000);
 const rowsWithFirstAnswer = (pass: Pass): Row[] => pass.rows.map(row => {

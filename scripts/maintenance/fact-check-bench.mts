@@ -73,7 +73,7 @@ const jobs = Array.from({ length: runs }).flatMap(() => SCENES.flatMap(scene => 
     return check(scene, scene.right.replace(from, () => to), kind, to.replace(/[。]$/, ""));
   }),
 ]));
-await Promise.all(Array.from({ length: 4 }, async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await job(); }));
+await Promise.all(Array.from({ length: model.provider === "kimi-coding" ? 1 : 4 }, async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await job(); }));
 
 const usable = rows.filter(row => !row.error);
 const table = (["数字", "日期", "名字", "状态", "操作"] as const).map(kind => {

@@ -127,9 +127,16 @@ function start() {
   }
 
   const startedAt = Date.now();
-  process.on("exit", (code) => {
-    const exit = process.exitCode ?? code ?? 0;
-    const ok = exit === 0 ? true : exit === 2 ? null : false;
-    appendFileSync(LEDGER, `${JSON.stringify({ case: name, args, code: state, ...tag, at: new Date(startedAt).toISOString(), ok, seconds: Math.round((Date.now() - startedAt) / 1000) })}\n`);
+  let recorded = false;
+  const record = (exit, signal) => {
+    if (recorded) return;
+    recorded = true;
+    const ok = signal || exit === 2 ? null : exit === 0;
+    appendFileSync(LEDGER, `${JSON.stringify({ case: name, args, code: state, ...tag, at: new Date(startedAt).toISOString(), ok, signal, seconds: Math.round((Date.now() - startedAt) / 1000) })}\n`);
+  };
+  process.on("exit", code => record(process.exitCode ?? code ?? 0));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.prependOnceListener(signal, () => {
+    record(null, signal);
+    if (!process.listenerCount(signal)) process.kill(process.pid, signal);
   });
 }

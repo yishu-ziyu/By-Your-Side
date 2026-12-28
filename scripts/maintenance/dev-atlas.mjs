@@ -69,7 +69,10 @@ export async function importReport(home, report, metadata = {}) {
         states = sampled;
       } catch {}
     }
-    rows.push({ id: `${id}-${c.name}`, reportId: id, key: c.name, title: names[c.name] ?? c.name, status: c.status, seconds: c.seconds ?? 0, commit: m.source.commit, date: m.source.startedAt, states, videos: media.filter(x => x.kind === "video").map(x => ({ src: x.src, label: x.source?.endsWith("slow.mp4") ? "慢放" : "原速" })), note: c.status === "pass" ? "" : c.status === "not-run" ? "这条流程未运行。" : "本轮验收未通过，请结合截图与录屏复核。", task: metadata.task ?? m.title, phase: metadata.phase ?? "imported", imported: !metadata.receipt, integrity: "verified", current: false });
+    const issues = [m.issues, c.issues].flatMap(list => Array.isArray(list) ? list.filter(text => typeof text === "string" && text.trim()) : []);
+    const status = c.status === "pass" && issues.length ? "fail" : c.status;
+    const result = c.status === "pass" ? "" : c.status === "not-run" ? "这条流程未运行。" : "本轮验收未通过，请结合截图与录屏复核。";
+    rows.push({ id: `${id}-${c.name}`, reportId: id, key: c.name, title: names[c.name] ?? c.name, status, seconds: c.seconds ?? 0, commit: m.source.commit, date: m.source.startedAt, states, videos: media.filter(x => x.kind === "video").map(x => ({ src: x.src, label: x.source?.endsWith("slow.mp4") ? "慢放" : "原速" })), note: [result, ...issues].filter(Boolean).join("；"), task: metadata.task ?? m.title, phase: metadata.phase ?? "imported", imported: !metadata.receipt, integrity: "verified", current: false });
   }
   if (new Set(rows.map(r => r.key)).size !== rows.length) throw new Error("报告包含重复用例");
   await save(record, { id, date: m.source.startedAt, rows });

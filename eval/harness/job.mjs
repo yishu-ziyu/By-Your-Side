@@ -520,7 +520,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
       rec.status = "dry_run_ok";
       rec.dry = {
         panel: await evalIn(ps, PANEL_PROBE),
-        modelLabel: await evalIn(ps, "document.querySelector('#model-name')?.textContent ?? ''"),
+        modelLabel: await evalIn(ps, "document.querySelector('#think-chip .think-model')?.textContent ?? ''"),
         pageState: await evalIn(pageSid, PAGE_STATE_PROBE).catch(() => null),
       };
       await rp.screenshot(ps, join(outDir, `${task.id}-dry.png`)).catch(() => {});
@@ -535,7 +535,6 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
     };
 
     const sendAndSettle = async (text) => {
-      const answers = await evalIn(ps, "document.querySelectorAll('#messages .msg.assistant').length");
       const asked = await evalIn(ps, "document.querySelectorAll('#messages .msg.user').length");
 
       const sent = () => until(async () => evalIn(ps, `document.querySelectorAll('#messages .msg.user').length > ${asked}`), 15000, "earlier turn sent");
@@ -553,11 +552,11 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
         await sent().catch(shot); });
 
       const settled = await until(async () => evalIn(ps, `(() => { const idle = !document.querySelector('#status-pill')?.classList.contains('running') && !document.querySelector('#send-btn')?.classList.contains('stopping');
-        const empty = [...document.querySelectorAll('#messages .msg')].slice(-3).find((m) => ${MODEL_EMPTY}.test(m.innerText))?.innerText;
-
-        const remembered = [...document.querySelectorAll('#messages > *')].slice(-4).some((m) => /已记住|记忆已更新/.test(m.innerText));
-
-        return idle && (document.querySelectorAll('#messages .msg.assistant').length > ${answers} ? 'answer' : empty ? 'empty: ' + empty : remembered ? 'remembered' : ''); })()`), capMs, "earlier turn done").catch(shot);
+        const user = [...document.querySelectorAll('#messages .msg.user')].at(-1);
+        const current = [...document.querySelectorAll('#messages > *')].filter(m => user && (user.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING));
+        const empty = current.find(m => ${MODEL_EMPTY}.test(m.innerText))?.innerText;
+        const remembered = current.some(m => /已记住|记忆已更新/.test(m.innerText));
+        return idle && (current.some(m => m.matches('.msg.assistant:not(.opening-line):not([data-delivery-kind="ack"])') && m.innerText.trim()) ? 'answer' : empty ? 'empty: ' + empty : remembered ? 'remembered' : ''); })()`), capMs, "earlier turn done").catch(shot);
 
       await sleep(4000);
       rec.before_turns.push({ prompt: text, answer: settled === "answer" ? await evalIn(ps, "[...document.querySelectorAll('#messages .msg.assistant')].at(-1)?.innerText ?? ''") : "", empty: settled !== "answer", ended_by: settled.startsWith("empty") ? "empty_notice" : settled });
@@ -646,8 +645,9 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
       const began = Date.now();
       let at;
 
-      if (x.stop) { at = Date.now(); await rp.click(ps, "#send-btn"); }
-      else { await rp.click(ps, "#input"); await rp.typeText(ps, x.text); at = Date.now(); await rp.pressEnter(ps); }
+      const mark = () => { at = Date.now(); };
+      if (x.stop) await rp.click(ps, "#send-btn", "left", mark);
+      else { await rp.click(ps, "#input"); await rp.typeText(ps, x.text); await rp.pressEnter(ps, mark); }
       rec.interjections.push({ kind: x.kind ?? (x.stop ? "stop" : "text"), text: x.text ?? null, at: t(at), at_ms: at, typed_ms: at - began });
     };
 
@@ -663,6 +663,7 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
 
     const answeredCards = new Set();
     const firstSeen = new Map();
+    let nextShot = rec._t0 + 2000;
     let firstOut = null, lastChange = Date.now(), lastSig = "", ended = null, lastTraceRead = 0;
     const deadline = rec._t0 + capMs;
     let snap;
@@ -711,10 +712,11 @@ export async function runJob({ task, model, outDir, capMs = 240000, log = () => 
 
       const visible = afterUser.some((m) => m.text) || snap.runs.some((r) => r.chips.length || (r.title && !r.title.startsWith("正在")) || r.thinking);
 
-      if ((snap.running || snap.streaming || snap.abortVisible) && rec.panel_wait.length < 15 && now - rec._t0 >= (rec.panel_wait.length + 1) * 2000) {
-        const file = `${task.id}-panel-wait-${(rec.panel_wait.length + 1) * 2}s.png`;
+      if ((snap.running || snap.streaming || snap.abortVisible) && rec.panel_wait.length < 15 && now >= nextShot) {
+        const file = `${task.id}-panel-wait-${Math.floor((now - rec._t0) / 1000)}s.png`;
         const process = snap.runs.map((r) => [r.title, ...r.chips.map((c) => c.label)].filter(Boolean).join(" · ")).filter(Boolean).join(" | ");
         await rp.screenshot(ps, join(outDir, file)).catch(() => {});
+        nextShot = Date.now() + 2000;
         rec.panel_wait.push({ at_s: t(Date.now()), file, process: process.slice(0, 300) });
       }
 

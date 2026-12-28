@@ -325,10 +325,15 @@ async function collect(runId, taskId) {
     const found = runs.find(run => run.head_sha === row.commit && run.path?.split("@")[0] === ".github/workflows/dev-pipeline.yml" && run.event === "pull_request");
     const ci = found ? { databaseId: found.id, workflowId: found.workflow_id, attempt: found.run_attempt, status: found.status, conclusion: found.conclusion, url: found.html_url } : null;
     if (!ci || ci.status !== "completed") { row.phase = "awaiting-ci"; await saveState(dir, state); console.log(`${taskId}：CI 尚未完成`); return; }
+    const pr = JSON.parse(command("gh", ["pr", "view", row.pr, "--json", "headRefOid,body,statusCheckRollup,isDraft"]));
+    if (pr.headRefOid !== row.commit) {
+      row.phase = "needs-repair";
+      row.error = "PR 已变化，不能使用旧报告";
+      await saveState(dir, state);
+      throw new Error(row.error);
+    }
     if (row.phase === "published" && row.atlasPublished === atlasURL && row.ci?.databaseId === ci.databaseId && row.ci?.attempt === ci.attempt) { await syncAtlas(home); console.log(`${row.pr}\n${atlasURL}`); return; }
     interruptedMessage(); verifyBranch(row);
-    const pr = JSON.parse(command("gh", ["pr", "view", row.pr, "--json", "headRefOid,body,statusCheckRollup,isDraft"]));
-    if (pr.headRefOid !== row.commit) throw new Error("PR 已变化，不能使用旧报告");
     const artifacts = JSON.parse(command("gh", ["api", `repos/${snapshot.repo}/actions/runs/${ci.databaseId}/artifacts`]));
     const artifactName = `dev-pipeline-report-${ci.attempt}`;
     const artifact = artifacts.artifacts.find(item => item.name === artifactName && !item.expired);
