@@ -411,7 +411,7 @@ export class RealtimeVoiceConnection {
         const noticeResponse = creating?.speechSeq === this.speechSeq && this.sendingResponse;
         const autoForSpeech = this.autoResponsePending === this.speechSeq && !this.sendingResponse;
         this.activeResponseId = id;
-        const planOrigin = this.planMode && !noticeResponse ? this.planResponseOrigins.shift() : this.speechSeq;
+        const planOrigin = this.planMode && !noticeResponse ? this.takePlanOrigin(event) : this.speechSeq;
         this.responseInputs.set(id, planOrigin ?? -1);
         if (this.planMode && this.planResponseOrigins.length === 0) this.clearTimer('plan-source');
 
@@ -451,8 +451,6 @@ export class RealtimeVoiceConnection {
 
       case 'input_audio_buffer.speech_started':
         this.interruptPreviousResponse();
-        this.planResponseOrigins.length = 0;
-        this.clearTimer("plan-source");
         this.browserAbort.abort(); this.browserAbort = new AbortController();
         this.speech = { phase: 'speaking' };
         this.silenceOutput();
@@ -699,6 +697,18 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     if (this.held) this.dropResponse(this.held.id);
     this.sendToClient({type: 'status', phase: 'idle', text: message});
     this.log({type: 'plan_routing_failed'});
+  }
+
+  private takePlanOrigin(event: ProviderEvent): number | undefined {
+    // WHY: Without an explicit input ID, an earlier response may still arrive first after an interruption.
+    const input = asString(asRecord(event.response)?.input_item_id) ?? asString(event.input_item_id);
+    if (!input) return this.planResponseOrigins.shift();
+    const seq = this.speechItems.get(input)?.seq;
+    if (seq == null) return undefined;
+    const index = this.planResponseOrigins.indexOf(seq);
+    if (index < 0) return undefined;
+    this.planResponseOrigins.splice(0, index + 1);
+    return seq;
   }
 
   private gatePlanResponse(id: string): void {
