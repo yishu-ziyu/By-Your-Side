@@ -201,7 +201,11 @@ export async function startRecording(dir: string, extensionId: string, { fps }: 
             await cdp.send("Page.startScreencast", { format: "jpeg", quality: 70, everyNthFrame: 1 }, sessionId);
           } catch {
             seen.delete(target.targetId);
-            for (const [id, source] of sessions) if (source.target === target.targetId) detach(id);
+            for (const [id, source] of sessions) {
+              if (source.target !== target.targetId) continue;
+              detach(id);
+              await cdp.send("Target.detachFromTarget", { sessionId: id }, undefined, 2000).catch(() => {});
+            }
           }
         }
 
