@@ -61,13 +61,16 @@ export function endingFromResults(
   results: ReadonlyArray<Pick<TaskResultItem, "tool" | "status" | "target" | "description" | "evidence">>,
   outcome: import("./task-state.js").TaskOutcome,
 ): string {
-  const fills = results.filter((item) => FILL_RESULT_TOOLS.has(item.tool) && item.status === "satisfied");
+  const fills = new Set(results.flatMap(item => {
+    const target = item.evidence?.target?.trim() || item.target?.trim();
+    return FILL_RESULT_TOOLS.has(item.tool) && item.status === "satisfied" && target ? [target] : [];
+  }));
   const submitted = results.some((item) => item.status === "satisfied" && (
     (item.tool === "click" && SUBMIT_HINT.test(`${item.target ?? ""} ${item.description}`))
     || item.tool === "fetch" && item.evidence?.effectful === true
   ));
 
-  if (fills.length) return submitted ? `填好 ${fills.length} 栏并提交了` : `填好 ${fills.length} 栏，没提交`;
+  if (fills.size) return submitted ? `填好 ${fills.size} 栏并提交了` : `填好 ${fills.size} 栏，没提交`;
   if (outcome === "stopped") return "你中止了任务";
   if (outcome === "error") return "上次出错";
   if (outcome === "partial") return "上次没做完";

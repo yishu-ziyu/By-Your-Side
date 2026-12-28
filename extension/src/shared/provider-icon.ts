@@ -6,7 +6,7 @@ const ICONS = new Map(Object.entries({
   "github-copilot": "githubcopilot", google: "gemini", groq: "groq", huggingface: "huggingface", meta: "meta", minimax: "minimax", "minimax-cn": "minimax",
   mistral: "mistral", moonshotai: "moonshot", "moonshotai-cn": "moonshot", nvidia: "nvidia", openai: "openai", "openai-codex": "openai",
   openrouter: "openrouter", "qwen-token-plan": "qwen", "qwen-token-plan-cn": "qwen", "qwen-token-plan-individual": "qwen", together: "together",
-  "vercel-ai-gateway": "vercel", xai: "xai", xiaomi: "xiaomi", "xiaomi-token-plan-cn": "xiaomi",
+  "vercel-ai-gateway": "vercel", xai: "xai", xiaomi: "xiaomi", "xiaomi-token-plan-cn": "xiaomi", "xiaomi-token-plan-sgp": "xiaomi", "xiaomi-token-plan-ams": "xiaomi",
   "step-plan": "stepfun", kimi: "kimi", moonshot: "moonshot", gemini: "gemini",
 }));
 

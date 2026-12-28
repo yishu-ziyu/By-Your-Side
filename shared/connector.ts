@@ -127,7 +127,7 @@ export function advanceRun(state: ConnectorRunState, msg: ServerMessage): Connec
     case "run_stopped":
       return { ...state, stopped: true };
     case "error":
-      return { ...state, error: event.message };
+      return state.started ? { ...state, error: event.message } : finish({ ...state, error: event.message });
     default:
       return state;
   }

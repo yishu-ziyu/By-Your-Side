@@ -379,6 +379,24 @@ export interface SendConfirmView {
   expiresAt?: number;
 }
 
+const confirmTextLimits = { id: 64, host: 1024, label: 4096, content: 65_536, recipient: 4096, query: 4096, path: 32_768, method: 64, body: 262_144 };
+const confirmChoices: Record<string, readonly string[]> = {
+  route: ["click", "script", "enter", "request"], kind: ["search", "send", "request", "network", "submit", "delete"],
+  outcome: ["send", "decline", "stopped", "left", "timeout"], clicked: ["yes", "no", "unknown", "changed", "unverified"],
+};
+
+function validSendConfirm(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const view = value as Record<string, unknown>;
+  if (typeof view.id !== "string" || !view.id || typeof view.host !== "string" || typeof view.label !== "string") return false;
+  return Object.entries(view).every(([key, item]) => {
+    if (key === "startedAt" || key === "expiresAt") return item === undefined || Number.isFinite(item);
+    if (Object.hasOwn(confirmChoices, key)) return item === undefined || (typeof item === "string" && confirmChoices[key]!.includes(item));
+    return Object.hasOwn(confirmTextLimits, key) && (item === undefined || typeof item === "string" && item.length <= confirmTextLimits[key as keyof typeof confirmTextLimits]);
+  });
+}
+
 export interface ConversationEnvelope { conversationId?: string }
 
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -867,7 +885,7 @@ const CLIENT_CHECKS: { [T in Exclude<ClientMessage["type"], MemoryClientType | k
   warm_up: () => true,
   tool_result: (msg) => typeof msg.id === "string" && typeof msg.ok === "boolean" && (msg.tabActivity === undefined || isLiveTabActivityPayload(msg.tabActivity)),
   tab_activity: (msg) => typeof msg.tabId === "number" && Number.isSafeInteger(msg.tabId) && msg.tabId >= 0 && isLiveTabActivityPayload(msg.activity) && msg.activity.tabId === msg.tabId,
-  tool_waiting_user: (msg) => typeof msg.id === "string" && typeof msg.waiting === "boolean",
+  tool_waiting_user: (msg) => typeof msg.id === "string" && typeof msg.waiting === "boolean" && validSendConfirm(msg.send),
   conversation_create: (msg) => (msg.reading === undefined || isReadingTranscript(msg.reading)) && validRequestId(msg.requestId) && (msg.title === undefined || (typeof msg.title === "string" && msg.title.length <= CONVERSATION_TITLE_MAX)),
   conversation_rename: (msg) => validConversationId(msg.conversationId) && typeof msg.title === "string" && msg.title.length <= CONVERSATION_TITLE_MAX,
   conversation_delete: (msg) => validConversationId(msg.conversationId),
@@ -1212,7 +1230,7 @@ const AGENT_EVENT_CHECKS: { [K in AgentEventMessage["event"]["kind"]]: (msg: Age
   tool_end: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.name === "string" && typeof msg.event.isError === "boolean",
   tool_observation: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.text === "string",
   tool_late_result: (msg) => typeof msg.event.toolCallId === "string" && typeof msg.event.ok === "boolean",
-  send_confirm_wait: (msg) => typeof msg.event.waiting === "boolean",
+  send_confirm_wait: (msg) => typeof msg.event.waiting === "boolean" && validSendConfirm(msg.event.confirm),
   guide_wait: (msg) => typeof msg.event.waiting === "boolean",
   goal_check: (msg) => typeof msg.event.status === "string" && (msg.event.items === undefined || isGoalReview(msg.event.items)),
   artifact: (msg) => typeof msg.event.filename === "string" && ["saved", "deleted"].includes(msg.event.action),

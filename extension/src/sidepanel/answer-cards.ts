@@ -102,7 +102,7 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
     case "steps":
       return `<ol class="gc-steps" data-gc-key="b${i}">${b.items.map((s, j) => keyed(key(j), `<li class="gc-step"><span class="num">${j + 1}</span><div><div class="t">${t(s.title)}</div>${s.detail ? `<div class="d">${t(s.detail)}</div>` : ""}</div></li>`)).join("")}${extra}</ol>`;
     case "options":
-      return `<div class="gc-options" data-gc-key="b${i}">${b.items.map((o, j) => keyed(key(j), `<div class="gc-option${o.pick ? " pick" : ""}"${fromAttrs(o.from)}><div class="gc-row"><span class="name">${t(o.name)}</span>${o.pick ? '<span class="badge">推荐</span>' : ""}${o.value ? cellHtml({ ...o.value, value: tidyNumber(o.value.value) }, "span", ' class="price"') : ""}${o.meta ? `<span class="meta">${t(o.meta)}</span>` : ""}</div><div class="gc-why">${t(o.why)}</div></div>`)).join("")}${extra}</div>`;
+      return `<div class="gc-options" data-gc-key="b${i}">${b.items.map((o, j) => keyed(key(j), `<div class="gc-option${o.pick ? " pick" : ""}"${fromAttrs(o.from)}><div class="gc-row"><span class="name">${t(o.name)}</span>${o.pick ? '<span class="badge">推荐</span>' : ""}${o.value ? cellHtml({ ...o.value, value: tidyNumber(o.value.value) }, "span", ' class="price"') : ""}${o.meta ? `<span class="meta">${t(o.meta)}</span>` : ""}</div>${o.value?.formula ? `<div class="gc-why">${formulaHtml(o.value.formula, o.value.expr)}</div>` : ""}<div class="gc-why">${t(o.why)}</div></div>`)).join("")}${extra}</div>`;
     case "table":
       return `<table class="gc-table" data-gc-key="b${i}"><thead><tr>${b.cols.map((c) => `<th>${t(c)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r, j) => keyed(key(j), `<tr${r.tag ? ' class="best"' : ""}${fromAttrs(r.from)}>${r.cells.map((c) => cellHtml(c, "td", "", t)).join("")}</tr>`)).join("")}${extra}</tbody></table>`;
     case "checks":
@@ -648,13 +648,16 @@ export const invalidateAppActions = (): void => { actionRevision += 1; };
 const submittedStates = new WeakMap<HTMLElement, Record<string, string>>();
 
 export function slotKeysFor(card: HTMLElement, conversationId = conversationOf()): string[] {
-  const key = card.dataset.gcCard;
+  let key = card.dataset.gcCard;
 
   if (!key) return [];
   const msg = card.closest<HTMLElement>(".msg");
   const anchors: string[] = [];
 
   if (msg) {
+    const peers = [...msg.querySelectorAll<HTMLElement>(".gen-card[data-gc-card]")].filter(node => node.dataset.gcCard === key);
+    const position = peers.indexOf(card);
+    if (position > 0) key += ":" + position;
     const deliveryId = msg.dataset.deliveryId?.trim();
     const msgId = msg.dataset.messageId?.trim() || msg.dataset.msgId?.trim();
     const seq = msg.dataset.seq?.trim();
@@ -670,7 +673,7 @@ export function slotKeysFor(card: HTMLElement, conversationId = conversationOf()
   for (let el = msg?.previousElementSibling; el; el = el.previousElementSibling) {
     if (el.matches(".msg.user")) { asked = el.textContent ?? ""; break; }
   }
-  anchors.push(digest(asked));
+  if (!anchors.length) anchors.push(digest(asked));
 
   return [...new Set(anchors.map((anchor) => `${conversationId}:${key}:${anchor}`))];
 }

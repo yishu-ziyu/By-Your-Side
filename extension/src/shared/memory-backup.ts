@@ -1,3 +1,7 @@
+import { isStoredMemoryEntry, isFormat2MemoryEntry, isMemoryEntry, MEMORY_FORMAT_VERSION, validMemoryId } from "../../../shared/memory.js";
+import { isTaskHistoryEntry } from "../../../shared/task-history.js";
+import { isLearnedOperationFile } from "../../../shared/learned-operations.js";
+import { experiencesIn } from "../../../shared/site-experience.js";
 import { bytesToBase64 } from "../../../shared/bytes.js";
 import { textSha256 } from "../../../shared/copied-field.js";
 import { isRecord } from "../../../shared/record.js";
@@ -67,7 +71,7 @@ export function backupFileName(installAt: number): string {
   const d = new Date(installAt);
   const pad = (n: number) => String(n).padStart(2, "0");
 
-  return `${BACKUP_FOLDER}/记忆备份-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
+  return `${BACKUP_FOLDER}/记忆备份-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${installAt}.json`;
 }
 
 export function readMemoryDocuments(): Promise<Record<string, string>> {
@@ -166,9 +170,22 @@ export function collectBackup(): Promise<MemoryBackup> {
   });
 }
 
-function isDocumentText(text: string): boolean {
+function isDocumentText(key: typeof BACKUP_DOCUMENTS[number], text: string): boolean {
   try {
-    return isRecord(JSON.parse(text));
+    const doc: unknown = JSON.parse(text);
+    if (!isRecord(doc)) return false;
+    if (key === "learned-operations") return isLearnedOperationFile(doc);
+    if (key === "tasks") return doc.format === 1 && Array.isArray(doc.tasks) && doc.tasks.every(isTaskHistoryEntry);
+    if (key === "site-notes") {
+      return experiencesIn(text) !== null && isRecord(doc.sites) && Object.values(doc.sites).every(notes =>
+        Array.isArray(notes) && notes.every(note => isRecord(note) && typeof note.text === "string" && note.text.length > 0
+          && note.text.length <= 200 && typeof note.runId === "string" && Number.isFinite(note.at)));
+    }
+    const revision = (v: unknown) => v === undefined || (Number.isSafeInteger(v) && Number(v) >= 0);
+    const check = doc.format === 1 ? isStoredMemoryEntry : doc.format === 2 ? isFormat2MemoryEntry : doc.format === MEMORY_FORMAT_VERSION ? isMemoryEntry : null;
+    return !!check && revision(doc.rev) && revision(doc.methodRev) && Array.isArray(doc.entries) && doc.entries.every(check)
+      && new Set(doc.entries.map(entry => entry.id)).size === doc.entries.length
+      && (doc.forgottenExperiences === undefined || (Array.isArray(doc.forgottenExperiences) && doc.forgottenExperiences.every(validMemoryId)));
   } catch {
     return false;
   }
@@ -192,7 +209,8 @@ export function parseBackup(text: string): MemoryBackup | string {
   const documents: Record<string, string> = {};
 
   for (const [key, value] of Object.entries(raw.documents)) {
-    if (!isBackupDocumentKey(key) || typeof value !== "string" || !isDocumentText(value)) return "备份文件里有看不懂的内容。";
+    if (key === "habits" || key === "pending-memory") continue;
+    if (!isBackupDocumentKey(key) || typeof value !== "string" || !isDocumentText(key, value)) return "备份文件里有看不懂的内容。";
     documents[key] = value;
   }
 

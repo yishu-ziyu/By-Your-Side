@@ -61,7 +61,7 @@ function startChrome(signal: AbortSignal, interrupted: (message: string) => void
   });
 }
 
-export async function startPointRecording(id: string, signal: AbortSignal, level: (value: number) => void, interrupted: (message: string) => void): Promise<Finish> {
+export async function startPointRecording(id: string, signal: AbortSignal, level: (value: number) => void, interrupted: (message: string) => void, opening: () => void): Promise<Finish> {
   const port = chrome.runtime.connect({ name: POINT_SETUP_PORT + id });
   let released = false;
   const release = () => {
@@ -78,14 +78,16 @@ export async function startPointRecording(id: string, signal: AbortSignal, level
     });
     signal.throwIfAborted();
     if ("error" in setup) throw new Error(setup.error);
-    if (setup.provider === "chrome") return startChrome(signal, interrupted);
+    if (setup.provider === "chrome") { opening(); return startChrome(signal, interrupted); }
     const onLimit = () => interrupted("听写时间已到，请重新开始。");
     if (setup.provider === "stepfun-realtime") {
       const realtime = await connectRealtimeDictation({ nonce: setup.nonce, removeRule: async () => release() }, signal, () => {}, interrupted);
       signal.throwIfAborted();
+      opening();
       const mic = await recordDictation(signal, level, onLimit, { push: pcm => realtime.push(pcm), retain: false });
       return () => { mic.stop(); return realtime.finish(); };
     }
+    opening();
     const mic = await recordDictation(signal, level, onLimit);
     return () => transcribeDictation(setup.provider, setup.key, mic.stop(), signal);
   } finally { release(); }

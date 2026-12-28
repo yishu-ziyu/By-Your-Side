@@ -269,10 +269,20 @@ function commandCodeProvider(listings: readonly CommandCodeListing[], anthropicC
   });
 }
 
-function withoutThinkingBlocks(payload: unknown): unknown {
+export function withoutPastThinkingBlocks(payload: unknown): unknown {
   if (!isRecord(payload) || !Array.isArray(payload.messages)) return undefined;
 
-  const messages = payload.messages.map((message: unknown) => {
+  // WHY: 当前工具轮次的签名思考块必须原样回传，只有已结束的历史轮次可以去除。
+  let preserveFrom = payload.messages.length;
+  while (preserveFrom >= 2) {
+    const result = payload.messages[preserveFrom - 1];
+    const assistant = payload.messages[preserveFrom - 2];
+    if (result?.role !== "user" || !Array.isArray(result.content) || !result.content.some((b: unknown) => isRecord(b) && b.type === "tool_result")
+      || assistant?.role !== "assistant" || !Array.isArray(assistant.content) || !assistant.content.some((b: unknown) => isRecord(b) && b.type === "tool_use")) break;
+    preserveFrom -= 2;
+  }
+  const messages = payload.messages.map((message: unknown, index: number) => {
+    if (index >= preserveFrom) return message;
     if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) return message;
 
     return { ...message, content: message.content.filter((block: unknown) => !isRecord(block) || (block.type !== "thinking" && block.type !== "redacted_thinking")) };
@@ -544,7 +554,7 @@ function createCoreModelPort(
     const headers = runtime.headersFor(model);
     const merged = {
       ...options, fetch: fetchForModel(model), ...(headers ? { headers: { ...options?.headers, ...headers } } : {}),
-      ...(model.provider === COMMANDCODE_PROVIDER_ID && model.api === "anthropic-messages" ? { onPayload: withoutThinkingBlocks } : {}),
+      ...(model.provider === COMMANDCODE_PROVIDER_ID && model.api === "anthropic-messages" ? { onPayload: withoutPastThinkingBlocks } : {}),
     };
 
     return { ...merged, ...(model.api === "openai-codex-responses" ? { transport: "sse" as const } : {}),
@@ -620,7 +630,12 @@ function createCoreModelPort(
       const [lowest] = thinkingProfile(backup).levels;
       console.debug("[sideagent]", `side call switched to backup: ${model.provider}/${model.id} -> ${backup.provider}/${backup.id}`);
 
-      return complete(backup, context, { ...options, reasoning: lowest === "off" ? undefined : lowest }, observer);
+      const { maxTokens, signal, sessionId, temperature } = options ?? {};
+      return complete(backup, context, {
+        maxTokens, signal, sessionId, reasoning: lowest === "off" ? undefined : lowest,
+        ...(backup.api !== "openai-codex-responses" && temperature !== undefined ? { temperature } : {}),
+        ...(queueOptions(options).purpose === "main" ? { userWaiting: true } : {}),
+      }, observer);
     },
     observe: port,
     pi: runtime.models,

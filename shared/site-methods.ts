@@ -71,10 +71,10 @@ export function siteMethodsFor(value: string): readonly SiteMethod[] {
 export interface RecordIntent { flomo: boolean; memory: boolean;  named: boolean }
 
 const NAMES_FLOMO = /flomo|浮墨/i;
-const NAMES_MEMORY = /记住|记(?:在|到|进)\s*(?:你的)?记忆|\bremember\b/i;
+const NAMES_MEMORY = /记住|(?:记录?|保存|存)(?:在|到|进|入)\s*(?:你的)?记忆|\bremember\b/i; // WHY: hardcode-ok 明确写入记忆时不能附带写入外部服务。
 const RECORD_VERB = /记下|记一下|记一笔|记录(?:下来|一下)|帮我记|存下来|note (?:this|it|that) down|write (?:this|it|that) down/i;
 const NOT_RECORD = /(?:不用|不要|别|无需|不必)(?:再)?(?:帮我)?(?:记|存)/;
-const OTHER_PLACE = /(?:记|存)(?:到|进|在|入)(?!\s*(?:flomo|浮墨|记忆|你的记忆|这|那|里|下))\s*\S/i;
+const OTHER_PLACE = /(?:记录?|保存|存)(?:到|进|在|入)(?!\s*(?:flomo|浮墨|记忆|你的记忆|这|那|里|下))\s*\S/i; // WHY: hardcode-ok 明确指定保存目的地时必须禁用默认双写。
 const PERSONAL_DATA = /电话|手机|号码|邮箱|地址|密码|口令|验证码|身份证|护照|银行卡|卡号|账号|@|\d{5,}/;
 
 export function recordIntent(text: string): RecordIntent | null {

@@ -151,7 +151,7 @@ export function installPushToTalk(): void {
     return result;
   };
 
-  type PointCapture = { id: string; abort: AbortController; finish?: () => Promise<string> };
+  type PointCapture = { id: string; abort: AbortController; ready?: ReturnType<typeof startPointRecording>; opening?: boolean; stopping?: boolean };
   let pointCapture: PointCapture | null = null;
   const cancelled = (): PointDictationReply => ({ ok: false, reason: "cancelled", message: "已取消" });
 
@@ -176,7 +176,8 @@ export function installPushToTalk(): void {
       void chrome.runtime.sendMessage({ type: POINT_DICTATION_END, id, message }).catch(() => {});
     };
     try {
-      capture.finish = await startPointRecording(id, capture.abort.signal, level, interrupted);
+      capture.ready = startPointRecording(id, capture.abort.signal, level, interrupted, () => { capture.opening = true; });
+      await capture.ready;
       return pointCapture === capture ? { ok: true } : cancelled();
     } catch (error) {
       if (pointCapture !== capture) return cancelled();
@@ -189,9 +190,13 @@ export function installPushToTalk(): void {
   const stopPointDictation = async (id: string): Promise<PointDictationReply> => {
     const capture = pointCapture;
     if (!capture || capture.id !== id) return cancelled();
-    if (!capture.finish) { cancelPointCapture(id); return cancelled(); }
+    if (!capture.opening) { cancelPointCapture(id); return cancelled(); }
+    if (!capture.ready || capture.stopping) return cancelled();
+    capture.stopping = true;
     try {
-      const text = (await capture.finish()).trim();
+      const finish = await capture.ready;
+      if (pointCapture !== capture) return cancelled();
+      const text = (await finish()).trim();
       if (pointCapture !== capture) return cancelled();
       if (!text) return { ok: false, reason: "empty", message: "没有听到声音，再试一次。" };
       return { ok: true, text };

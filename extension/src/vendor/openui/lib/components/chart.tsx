@@ -73,11 +73,18 @@ function Cartesian({ spec, width }: { spec: Spec; width: number }) {
   const [hover, setHover] = useState<number | null>(null);
   const { rows, series, type, height, format, x } = spec;
   const stacked = spec.stacked && type !== "line";
-  const tops = rows.map((row) => {
-    let total = 0;
-    return series.map((s) => (total += Math.max(0, num(row[s]))));
+  const stacks = rows.map(row => {
+    let positive = 0, negative = 0;
+    return series.map(s => {
+      const value = num(row[s]);
+      const base = value < 0 ? negative : positive;
+      const top = base + value;
+      if (value < 0) negative = top;
+      else positive = top;
+      return { base, top };
+    });
   });
-  const values = stacked ? tops.map((t) => t[t.length - 1] ?? 0) : rows.flatMap((row) => series.map((s) => num(row[s])));
+  const values = stacked ? stacks.flatMap(row => row.map(point => point.top)) : rows.flatMap(row => series.map(s => num(row[s])));
   const step = niceStep((Math.max(0, ...values) - Math.min(0, ...values)) / 5);
   const lo = Math.floor(Math.min(0, ...values) / step) * step;
   const hi = Math.max(lo + step, Math.ceil(Math.max(0, ...values) / step) * step);
@@ -131,9 +138,9 @@ function Cartesian({ spec, width }: { spec: Spec; width: number }) {
             const inner = Math.min(band * 0.7, 72 * Math.max(1, stacked ? 1 : series.length));
             if (stacked)
               return series.map((s, si) => {
-                const top = y(tops[i][si]);
-                const base = y(tops[i][si - 1] ?? 0);
-                return <rect key={`${i}-${s}`} x={xAt(i) - inner / 2} y={top} width={inner} height={Math.max(0, base - top)} fill={seriesColor(si)} rx={si === series.length - 1 ? 4 : 0} />;
+                const top = y(stacks[i][si].top);
+                const base = y(stacks[i][si].base);
+                return <rect key={`${i}-${s}`} x={xAt(i) - inner / 2} y={Math.min(top, base)} width={inner} height={Math.abs(base - top)} fill={seriesColor(si)} rx={si === series.length - 1 ? 4 : 0} />;
               });
             const each = inner / series.length;
             return series.map((s, si) => {
@@ -143,8 +150,8 @@ function Cartesian({ spec, width }: { spec: Spec; width: number }) {
           })}
         {(type === "line" || type === "area") &&
           series.map((s, si) => {
-            const top = (i: number) => (stacked ? tops[i][si] : num(rows[i][s]));
-            const base = (i: number) => (stacked ? (tops[i][si - 1] ?? 0) : 0);
+            const top = (i: number) => (stacked ? stacks[i][si].top : num(rows[i][s]));
+            const base = (i: number) => (stacked ? (stacks[i][si].base) : 0);
             const points = rows.map((_, i) => `${xAt(i).toFixed(1)},${y(top(i)).toFixed(1)}`);
             const under = rows.map((_, i) => `${xAt(i).toFixed(1)},${y(base(i)).toFixed(1)}`).reverse();
             return (
@@ -291,9 +298,13 @@ function toSpec(props: z.infer<typeof chartProps>): Spec | null {
   const keys = Object.keys(first);
   const named = (props.series ?? []).filter((s) => typeof s === "string" && numeric(s));
   // WHY: 模型可能把类目键和数值键写反。按写的画出来是一张没有柱子的空图，看着像真结果，所以按数据实际的类型纠正。
-  const swapped = !scatter && !named.length && !!props.series?.length;
-  const x = (!swapped && props.x && props.x in first ? props.x : null) ?? keys.find((k) => (scatter ? numeric(k) : !numeric(k))) ?? keys[0];
-  const series = (named.length ? named : keys.filter((k) => k !== x && numeric(k))).slice(0, 8);
+  const stated = props.series ?? [];
+  const category = (key: string) => rows.some(row => typeof row[key] === "string" && String(row[key]).trim() !== "");
+  const swapped = !scatter && !named.length && stated.length === 1 && category(stated[0]) && !!props.x && numeric(props.x);
+  if (stated.length && !named.length && !swapped) return null;
+  const inferred = scatter ? keys.find(numeric) : keys.find(k => !numeric(k) && category(k)) ?? keys.find(k => category(k) && !named.includes(k));
+  const x = swapped ? stated[0] : props.x && props.x in first ? props.x : inferred ?? keys[0];
+  const series = (swapped && props.x ? [props.x] : named.length ? named : keys.filter(k => k !== x && numeric(k))).slice(0, 8);
   if (!series.length) return null;
   const type = (["bar", "line", "area", "pie", "donut", "scatter"] as const).includes(props.type) ? props.type : "bar";
   return {

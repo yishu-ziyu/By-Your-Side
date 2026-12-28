@@ -70,7 +70,7 @@ export function isPayLabel(text: string): boolean {
 
   if (/下单并支付|提交订单并支付|确认并支付/.test(t)) return true;
 
-  if (/^(pay|place order|buy now|complete purchase|checkout)\b/i.test(t)) return true;
+  if (/^(pay|place (?:your |the )?order|buy now|(?:complete|confirm|submit) (?:your )?(?:purchase|payment)|checkout)\b/i.test(t)) return true;
 
   return /[¥￥$€£]\s?\d/.test(t) && /支付|付款|购买|下单|pay|buy|order/i.test(t);
 }

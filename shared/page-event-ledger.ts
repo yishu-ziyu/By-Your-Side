@@ -30,7 +30,7 @@
  *
  * Downloads: Page.downloadWillBegin ties a download to the armed tab; the file itself
  * is written by Chrome into the user's download folder and its outcome comes only from
- * chrome.downloads (joined by URL). CDP progress is never taken as completion.
+ * chrome.downloads (correlated by URL, filename and time). CDP progress is never taken as completion.
  */
 
 export type PageEventKind = "popup" | "download" | "filechooser";
@@ -93,7 +93,25 @@ interface DownloadRecord {
   completed: boolean;
 }
 
+interface DownloadStart {
+  tabId: number;
+  guid: string;
+  url: string;
+  suggestedFilename: string;
+  at: number;
+  chromeId?: number;
+}
+
+export interface ChromeDownloadIdentity {
+  chromeId: number;
+  url: string;
+  finalUrl?: string;
+  filename: string;
+  startedAt: number;
+}
+
 interface PageEventLedger {
+  starts: DownloadStart[];
   arms: Map<string, ArmedPageEvent>;
   downloads: Map<string, DownloadRecord>;
   dialogs: Map<number, PendingJsDialog>;
@@ -111,6 +129,7 @@ const MAX_ARMS = 64;
 
 export function createPageEventLedger(): PageEventLedger {
   return {
+    starts: [],
     arms: new Map(),
     downloads: new Map(),
     dialogs: new Map(),
@@ -256,6 +275,10 @@ export function matchDownloadBegin(
 ): { arm: ArmedPageEvent; download: DownloadRecord } | undefined {
   const now = input.now ?? Date.now();
 
+  // WHY: 未主动等待的标签也会下载同一文件，必须纳入归属冲突判断。
+  ledger.starts = ledger.starts.filter(event => now - event.at <= 30_000).slice(-127);
+  ledger.starts.push({ tabId: input.tabId, guid: input.guid, url: input.url, suggestedFilename: input.suggestedFilename, at: now });
+
   for (const arm of ledger.arms.values()) {
     if (arm.kind !== "download" || arm.status !== "armed" || arm.tabId !== input.tabId) continue;
     const downloadId = mintDownloadId(ledger);
@@ -292,22 +315,28 @@ export function matchDownloadBegin(
   return undefined;
 }
 
-export function bindChromeDownload(
-  ledger: PageEventLedger,
-  input: { chromeId: number; url: string; finalUrl?: string },
-): DownloadRecord | undefined {
+export function chromeDownloadSource(ledger: PageEventLedger, item: ChromeDownloadIdentity): DownloadStart | undefined {
+  const known = ledger.starts.find(start => start.chromeId === item.chromeId);
+  if (known) return known;
+  const name = item.filename.split(/[\\/]/).pop()?.normalize();
+  if (!name || !Number.isFinite(item.startedAt)) return undefined;
+  const original = name.replace(/ \(\d+\)(?=\.[^.]+$|$)/, "");
+  const candidates = ledger.starts.filter(start => {
+    const suggested = start.suggestedFilename.normalize();
+    return Math.abs(start.at - item.startedAt) <= 3000 && (start.url === item.url || start.url === item.finalUrl)
+      && (suggested === name || suggested === original);
+  });
+  return candidates.length === 1 && candidates[0]?.chromeId === undefined ? candidates[0] : undefined;
+}
+
+export function bindChromeDownload(ledger: PageEventLedger, input: ChromeDownloadIdentity): DownloadRecord | undefined {
   for (const download of ledger.downloads.values()) if (download.chromeId === input.chromeId) return download;
-
-  for (const download of ledger.downloads.values()) {
-    if (download.chromeId !== undefined) continue;
-
-    if (download.url !== input.url && download.url !== input.finalUrl) continue;
-    download.chromeId = input.chromeId;
-
-    return download;
-  }
-
-  return undefined;
+  const start = chromeDownloadSource(ledger, input);
+  if (!start) return undefined;
+  start.chromeId = input.chromeId;
+  const download = [...ledger.downloads.values()].find(d => d.guid === start.guid && d.tabId === start.tabId);
+  if (download) download.chromeId = input.chromeId;
+  return download;
 }
 
 export function applyChromeDownload(

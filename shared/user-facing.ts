@@ -34,7 +34,7 @@ export function plainStep(description: string): string {
 
   const text = cleaned !== description.trim() && !/\s/.test(cleaned) && cleaned.length <= 6 ? `${cleaned}页面上的一项` : cleaned;
   const [head = "", ...rest] = text.split(" ");
-  const plain = /^[a-z][a-z0-9_]*$/.test(head) ? [toolAction(head), ...rest].join(" ") : text;
+  const plain = TOOL_ACTIONS.has(head) ? [toolAction(head), ...rest].join(" ") : text;
 
   return plain || "处理这一步";
 }

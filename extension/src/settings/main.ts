@@ -20,7 +20,7 @@ import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 import { CONNECTOR_ENABLE_MESSAGE, CONNECTOR_ENABLED_KEY, type ConnectorEnableReply } from "../../../shared/connector.js";
 import { isVoiceDiagnosticsOn, VOICE_DIAGNOSTICS_KEY } from "../shared/voice-diagnostics.js";
 import { PTT_LAB_KEY, VOICE_CHAT_LAB_KEY, isLabOn } from "../shared/voice-labs.js";
-import { plainError } from "../../../shared/user-facing.js";
+import { isProviderBusyError, isQuotaError, plainError } from "../../../shared/user-facing.js";
 import { CONTINUATION_KEY } from '../../../shared/task-continuation.js';
 import { EDGE_ENTRY_KEY, isEdgeEntryOff } from "../shared/edge-entry.js";
 import { IDLE_CURSOR_KEY, isIdleCursorOff } from "../shared/idle-cursor.js";
@@ -859,7 +859,8 @@ function draft(): { ok: true; config: InprocModelConfig; key: string } | { ok: f
 const KEY_REJECTED = /\b(401|403)\b|unauthori[sz]ed|invalid.*(api.?key|token)|api.?key.*(not valid|invalid)|API_KEY_INVALID|forbidden/i;
 
 function explainFailure(raw: string): string {
-  if (/concurrent request limit|too many concurrent/i.test(raw)) return "同时发的请求太多，服务商拒绝了这一个。等前面的请求做完再试。";
+  if (isQuotaError(raw)) return "服务商额度不足。请检查余额或套餐用量。";
+  if (isProviderBusyError(raw)) return "服务商正忙或请求太频繁，请稍后再试。";
 
   return KEY_REJECTED.test(raw) ? "服务商不接受这个密钥。如果密钥没错，就检查它能不能用这个模型。"
     : /\b429\b|rate.?limit|quota|insufficient|余额|额度/i.test(raw) ? "服务商拒绝了请求：额度用完或请求太频繁。稍后再试，或换一个模型。"
@@ -921,7 +922,7 @@ type ProbeOk = { ok: true; config: InprocModelConfig; key: string; elapsed: numb
 type ProbeFail = { ok: false; cancelled?: boolean; local?: string; reason?: string; raw?: string; definite?: boolean; timedOut?: boolean; config?: InprocModelConfig; key?: string; credential?: unknown };
 
 function rejectsConfig(raw: string): boolean {
-  if (/concurrent request limit|too many concurrent/i.test(raw)) return false;
+  if (isProviderBusyError(raw) || isQuotaError(raw)) return false;
 
   return KEY_REJECTED.test(raw) || /\b404\b|model.*(not.*found|does not exist)|不存在/i.test(raw); // WHY: hardcode-ok 服务商的报错原文，不是用户原句
 }
@@ -1881,6 +1882,7 @@ addEventListener("beforeunload", (event) => {
 const voiceLabs = [["voice-chat", VOICE_CHAT_LAB_KEY], ["ptt", PTT_LAB_KEY]] as const;
 
 function showLabDetail(id: string, on: boolean): void {
+  if (id === "ptt" && !on) document.getElementById("reading-voice-action")?.dispatchEvent(new Event("cancel"));
   document.querySelector<HTMLElement>(`[data-lab-detail="${id}"]`)!.hidden = !on;
 }
 
