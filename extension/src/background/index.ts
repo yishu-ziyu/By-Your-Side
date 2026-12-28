@@ -146,7 +146,12 @@ const panelSelection = new Map<chrome.runtime.Port, string>();
 
 let focusedPanel: chrome.runtime.Port | undefined;
 
-const tabFocus = new TabFocus();
+// WHY: 启动查询返回前可能已切页，先还原各窗口的活动页，再按顺序处理事件。
+const focusReady = chrome.tabs.query({ active: true }).catch(() => []).then(tabs => {
+  const focus = new TabFocus();
+  for (const tab of tabs) if (tab.id !== undefined) focus.activate(tab.windowId, tab.id);
+  return focus;
+});
 const panelWindow = new Map<chrome.runtime.Port, number>();
 
 // WHY: a panel that has not reported its window yet still counts, so a just-opened panel never shows a redundant 「侧栏」 button.
@@ -163,7 +168,7 @@ function publishPanelState(): void {
 const panelCreations = new Map<string, chrome.runtime.Port>();
 
 chrome.windows.onRemoved.addListener(windowId => {
-  tabFocus.close(windowId);
+  void focusReady.then(focus => focus.close(windowId));
   void chrome.storage.session.remove(BLANK_DRAFT_PREFIX + windowId).catch(() => {});
 });
 
@@ -1209,16 +1214,16 @@ async function runPageTranslationTool(
  return receipt;
 }
 
-chrome.tabs.onDetached.addListener(tabId => tabFocus.remove(tabId));
+chrome.tabs.onDetached.addListener(tabId => void focusReady.then(focus => focus.remove(tabId)));
 chrome.tabs.onRemoved.addListener((tabId) => {
- tabFocus.remove(tabId);
+ void focusReady.then(focus => focus.remove(tabId));
  tabPrewarm.invalidate(tabId);
  tabTranslationSeq.delete(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
  if (changeInfo.url || changeInfo.status === "loading") {
-  tabFocus.navigate(tabId);
+  void focusReady.then(focus => focus.navigate(tabId));
   tabPrewarm.invalidate(tabId);
   tabTranslationSeq.set(tabId, (tabTranslationSeq.get(tabId) ?? 0) + 1);
 
@@ -1233,7 +1238,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onActivated.addListener((info) => {
- tabFocus.activate(info.windowId, info.tabId);
+ void focusReady.then(focus => focus.activate(info.windowId, info.tabId));
  void notifyTabTranslationState(info.tabId);
  for (const c of controllers.values()) if (c.needsControlBanner()) c.restoreControlBannerOnActivate(info.tabId);
 });
@@ -3609,8 +3614,8 @@ async function attachPageContext<T extends Extract<ClientMessage, { type: "user_
       : null;
 
     if (!page) return msg;
-    const previousTabId = tabFocus.previous(page.tabId);
-    const doc = msg.text || msg.attachments?.length
+    const previousTabId = (await focusReady).previous(page.tabId);
+    const doc = msg.spoken || msg.text || msg.attachments?.length
       ? await withTimeout(readCurrentDocument(page.tabId), 500, "无法确认网页文档").catch(() => null)
       : null;
     const documentId = doc?.url === page.url ? doc.documentId : undefined;
@@ -3996,7 +4001,7 @@ running: () => lastStatus !== "idle" || [...statusBySession.values()].some((stat
 notice: emitNotice,
 worksOn: isControllerWorkingOnTab,
 pauseFromPage: (tabId: number) => { softYield.clearTab(tabId); void handleTakeover(tabId); if (!exchange.wait) requestPanelControl("pause", tabId); },
-voiceInput:async(input:import('../../../shared/voice.js').VoiceInputContext)=>{const enriched=await attachPageContext({type:'user_message',text:'',context:input.context,attachments:input.attachments});
+voiceInput:async(input:import('../../../shared/voice.js').VoiceInputContext)=>{const enriched=await attachPageContext({type:'user_message',text:'',spoken:true,context:input.context,attachments:input.attachments});
 
 return {context:enriched.context,attachments:enriched.attachments};}, ready: Promise.all([controlReady, historyReady]) };
 
