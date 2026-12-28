@@ -8,7 +8,7 @@ import { RunOrbActivity, orbStateRuns } from "./run-orb.js";
 import { mountLiveGraph, type LiveGraph } from "./branch-view.js";
 import { reducedMotion } from "./branch-graph.js";
 import { mountVoiceUI } from "./voice-ui.js";
-import { observeForCue } from "./cue.js";
+import { observeForCue, handoffCue } from "./cue.js";
 import { declinedToSend, resetSendConfirmCards, sendConfirmCard } from "./send-confirm-card.js";
 import { mountDictation } from "./dictation.js";
 import { createOrb, type OrbHandle } from "./orb.js";
@@ -60,7 +60,7 @@ import { CONNECTION_PREFIX, credentialFingerprint, modelConfig, withModelSetting
 import { mountModelMenu } from "./model-menu.js";
 import { chipLabel } from "./models.js";
 import { mountReadingSettings } from "../shared/reading-settings.js";
-import { D_STATE, D_TAP } from "../shared/motion-tokens.js";
+import { D_TAP } from "../shared/motion-tokens.js";
 import { AttachmentsManager } from "./attachments.js";
 import { PagePicker, pickDetail } from "./page-pick.js";
 import { QuoteSelection, sentQuotes } from "./quote-selection.js";
@@ -158,6 +158,7 @@ async function markPageRefs(answer: HTMLElement): Promise<void> {
 }
 
 function attachAnswerActions(answer: HTMLElement, delivered?: UserDelivery): void {
+  if (delivered?.runId) answer.dataset.answerRunId = delivered.runId;
   if ((currentRun ?? lastRun)?.sendDeclined) {
     for (let node: Element | null = answer; node && !node.matches(".msg.user"); node = node.previousElementSibling) {
       node.querySelectorAll(".send-declined-card").forEach(card => card.remove());
@@ -573,6 +574,7 @@ let cancelPendingKeySaves = (): void => {};
 let dictationUI: ReturnType<typeof mountDictation> | undefined;
 
 const PANEL_CONVERSATION_KEY = "sideagent-panel-conversation";
+let startupFloatConversation: string | undefined;
 
 if (popoutConversation) {
   try { if (isFloat || !sessionStorage.getItem(PANEL_CONVERSATION_KEY)) sessionStorage.setItem(PANEL_CONVERSATION_KEY, popoutConversation); } catch {  }
@@ -850,11 +852,7 @@ const proactiveCard = installProactiveCard({
   mount: node => { appendToMessages(node); scrollToEnd(); },
   selected: () => selectedConversationId,
   ready: () => starterReady() && conversationEmpty(),
-  memory: text => {
-    memorySearch.value = text;
-    memoryDrawerCtrl.setSearchQuery(text);
-    openMemoryDrawer();
-  },
+  memory: id => memoryDrawerCtrl.showHabit(id),
   ask: appendToDraft,
 });
 
@@ -1136,7 +1134,14 @@ function applyConversationsEnvelope(envelope: Extract<BgToPanel, { kind: "conver
     ? "default"
     : envelope.selectedConversationId;
 
-  if (bootDecision.phase !== "decided") resolveBootSession(nextSelectedId, known || envelope.conversations.length > 0);
+  if (bootDecision.phase !== "decided") {
+    if (isFloat && startupFloatConversation && (!known || conversations.has(startupFloatConversation))) {
+      const latest = startupFloatConversation;
+      startupFloatConversation = undefined;
+      finishBootSession();
+      selectConversation(latest);
+    } else resolveBootSession(nextSelectedId, known || envelope.conversations.length > 0);
+  }
   else if (nextSelectedId !== selectedConversationId || !hasConversation()) {
     selectConversation(nextSelectedId, nextSelectedId !== envelope.selectedConversationId);
   }
@@ -1220,6 +1225,7 @@ function resetConversationRender(): void {
   teamRunId = null;
   panelActivity = panelLive([], null);
   syncMessageDeleteAvailability();
+  pendingHandoff = null;
   applyHandoffPhase("agent");
   lastHistorySeq = 0;
   seqElements.clear();
@@ -1227,6 +1233,8 @@ function resetConversationRender(): void {
   clearPendingRedelivers();
   deliveredBubbles.clear();
   receiptMessages.clear();
+  separateRequests.clear();
+  separateReceipts.clear();
   memoryInline.resetUsedLines();
   leadDeliveryMode = null;
   currentLeadDraft = null;
@@ -1648,7 +1656,12 @@ if (isFloat) {
 async function openFloat(): Promise<void> {
   const tab = await activeTargetTab();
 
-  if (!tab?.url || !/^https?:/.test(tab.url)) {
+  // WHY: 浏览器自带的 PDF 阅读页和扩展商店也可能使用 HTTPS，确认内容脚本已装入后才能关闭原侧栏。
+  const ready = tab?.id && tab.url && /^https?:/.test(tab.url) && await chrome.scripting.executeScript({
+    target: { tabId:tab.id }, world: "ISOLATED",
+    func: () => typeof window.__sideagent?.readMainText === "function",
+  }).then(rows => rows[0]?.result === true, () => false);
+  if (!ready) {
     addMsg("msg notice", "这个页面放不了浮动卡片。换到一个普通网页再试。");
     return;
   }
@@ -1662,14 +1675,16 @@ if (isFloat) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !(FLOAT_CARD_KEY in changes)) return;
     const next = readFloatCard(changes[FLOAT_CARD_KEY]!.newValue);
-    if (next && hasConversation() && next.conversation !== selectedConversationId) selectConversation(next.conversation);
+    if (!next?.open) { startupFloatConversation = undefined; return; }
+    if (!hasConversation()) { startupFloatConversation = next.conversation; return; }
+    if (next.conversation !== selectedConversationId) selectConversation(next.conversation);
   });
 }
 
 async function rememberFloatConversation(id: string): Promise<void> {
   const stored = readFloatCard((await chrome.storage.local.get(FLOAT_CARD_KEY))[FLOAT_CARD_KEY]);
 
-  if (stored && stored.conversation !== id) await chrome.storage.local.set({ [FLOAT_CARD_KEY]: { ...stored, conversation: id } });
+  if (stored && selectedConversationId === id && stored.conversation !== id) await chrome.storage.local.set({ [FLOAT_CARD_KEY]: { ...stored, conversation: id } });
 }
 
 if (isPopout) {
@@ -1765,7 +1780,11 @@ function takeAutoRetryLock(conversationId: string): void {
   const done = new Promise<void>(resolve => { release = resolve; });
   const lock = { conversationId, held: false, release: () => release() };
   autoRetryLock = lock;
-  void navigator.locks.request(`${AUTO_RETRY_LOCK}:${conversationId}`, () => { lock.held = true; return done; });
+  void navigator.locks.request(`${AUTO_RETRY_LOCK}:${conversationId}`, () => {
+    lock.held = true;
+    if (autoRetryLock === lock && selectedConversationId === conversationId) errorCards.ownerChanged();
+    return done;
+  });
 }
 
 async function ownsAutoRetry(): Promise<boolean> {
@@ -1891,6 +1910,7 @@ let runStartAt = 0;
 
 interface RunHost {
   sendDeclined?: boolean;
+  confirmations: Set<string>;
   doneMarkShown?: boolean;
   orbActivity: RunOrbActivity;
   root: HTMLDetailsElement;
@@ -1962,6 +1982,7 @@ function setRunTitle(run: RunHost, text: string, now = false): void {
 
   const paint = () => {
     paintAction(run.titleEl, text);
+    if (!run.receipt) run.titleEl.querySelector(".act-verb")?.after(run.timeEl);
     run.titleAt = Date.now();
     run.titleTimer = 0;
   };
@@ -2081,6 +2102,8 @@ function applyHandoffPhase(phase: "leaving" | "user" | "rereading" | "agent"): v
   const banner = document.getElementById("handoff-banner");
 
   if (!banner) return;
+  if (phase === "user") showPendingHandoff();
+  else if (phase === "agent" || phase === "rereading") handoffCue(false);
   banner.hidden = phase === "agent";
   banner.dataset.phase = phase;
   banner.textContent = phase === "user" ? (handoffCard?.dataset.choice === "true" ? "等你选择 · 助手在旁边等" : "你在操作 · 助手在旁边等") : phase === "rereading" ? "助手先重读页面" : phase === "leaving" ? "正在暂停助手" : "";
@@ -2312,7 +2335,7 @@ messagesEl.addEventListener("scroll", () => {
 });
 
 new ResizeObserver(() => {
-  if (pinned && !userScrolling()) followToEnd();
+  if (pinned) scrollToEnd();
   syncScrollFade();
   followLive(currentRun?.body ?? null, false);
 }).observe(messagesEl);
@@ -2546,6 +2569,8 @@ function activeTabContext(): PageContext | undefined {
 }
 
 const separateAskOrigins = new Map<string, string>();
+const separateReceipts = new Map<string, TaskReceipt>();
+const separateRequests = new Map<string, string>();
 let targetedTask: TaskReceipt | null = null;
 
 function reviseTask(receipt: TaskReceipt): void {
@@ -2565,7 +2590,17 @@ function isSeparateAsk(receipt: TaskReceipt): boolean {
 
 function renderSeparateAsk(receipt: TaskReceipt): void {
   separateAskOrigins.set(receipt.conversationId, receipt.originConversationId!);
-  const key = receipt.taskId ?? `${receipt.conversationId}:${receipt.requestId}`;
+  const requestKey = `${receipt.conversationId}:${receipt.requestId}`;
+  const taskKey = receipt.taskId && `task:${receipt.taskId}`;
+  const key = separateRequests.get(requestKey) ?? (taskKey && separateRequests.get(taskKey)) ?? taskKey ?? requestKey;
+  separateRequests.set(requestKey, key);
+  if (taskKey) separateRequests.set(taskKey, key);
+  const prior = separateReceipts.get(key);
+  if (prior && (receipt.updatedAt < prior.updatedAt || (prior.taskId && !receipt.taskId && receipt.action === "start"))) return;
+  if (prior?.result && receipt.action === "status" && !receipt.result) {
+    receipt = { ...receipt, result: prior.result };
+  }
+  separateReceipts.set(key, receipt);
   const previous = receiptMessages.get(key);
   const root = document.createElement("div");
   root.className = "msg separate-ask";
@@ -2821,6 +2856,7 @@ function ensureRun(): NonNullable<typeof currentRun> {
   retirePlanCard();
 
   currentRun = {
+    confirmations: new Set(),
     root,
     body,
     timeEl,
@@ -2921,7 +2957,7 @@ function refreshLiveStatus(run: RunHost): string {
   const step = Number.isFinite(run.thinkFrom) ? "思考" : (tool?.chip.dataset.past || run.lastToolShort || "这一步");
   const status = liveStatus({ step: plainStep(step), from, now: Date.now() });
   if (!status) return "";
-  const shown = run.titleEl.textContent ?? "";
+  const shown = (run.titleEl.textContent ?? "").replace(run.timeEl.textContent ?? "", "");
   if (shown !== status.title && (shown === "" || shown.startsWith("正在：") || shown === "仍在处理")) setRunTitle(run, status.title, true); // WHY: hardcode-ok 比的是侧栏自己写的标题，不是用户原句
   return status.time;
 }
@@ -3002,6 +3038,7 @@ function paintReceipt(title: HTMLElement, head: string, names: string[], tail: s
     const k = names.length - i, front = Math.ceil(k / 2);
     chain.textContent = i === 0 ? names.join(" → ") : [...names.slice(0, front), "…", ...names.slice(names.length - (k - front))].join(" → ");
   });
+  if (names.length === 1) wordings.push(() => { verb.textContent = head + "："; chain.textContent = names[0]!; });
   if (names.length > 1) wordings.push(() => { chain.textContent = `… → ${names[names.length - 1]}`; });
   wordings.push(() => { chain.textContent = ""; verb.textContent = head; });
   verb.textContent = head;
@@ -3147,7 +3184,8 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
 const RUN_ENDINGS = { user: "已暂停", completed: "本轮结束", failed: "出错", stopped: "已中止" } as const;
 
 function syncRunOrb(run: RunHost): void {
-  const state = run.orbActivity.state(panelActivity.userHasPage);
+  const activity = run.orbActivity.state(panelActivity.userHasPage);
+  const state = run.root.hasAttribute("data-wait-user") && (activity === "thinking" || activity === "executing") ? "waiting" : activity;
   run.root.dataset.phase = state;
   const ending = state in RUN_ENDINGS ? RUN_ENDINGS[state as keyof typeof RUN_ENDINGS] : null;
 
@@ -3155,6 +3193,30 @@ function syncRunOrb(run: RunHost): void {
   const reading = run.readingTools.size > 0 && [...run.readingTools.values()].every(Boolean);
   run.orb.setState(state === "executing" && reading ? "reading" : state);
   run.orb.setRunning(!isApplyingHistory() && orbStateRuns(state));
+}
+
+function finishReceipt(run: RunHost, endedAt: number, hasResumeReceipt: boolean): void {
+  const outcome = run.orbActivity.state();
+  const done = Array.from(run.body.querySelectorAll<HTMLElement>(".chip:not(.prep):not(.note)"));
+  const ended = outcome === "failed" || outcome === "stopped" ? outcome : "completed";
+  const only = done.length === 1 && ended === "completed" ? done[0] : null;
+  clearTimeout(run.titleTimer);
+
+  const failed = done.filter(chip => chip.classList.contains("error")).length;
+  const skillChip = ended === "completed" ? done.find(chip => chip.dataset.skill === "saved" || chip.dataset.skill === "used") ?? done.find(chip => chip.dataset.skill === "unused") : undefined;
+  const head = hasResumeReceipt && done.length === 0 && ended === "completed" ? "恢复记录"
+    : skillChip?.dataset.past ? skillChip.dataset.past
+    : only?.dataset.past ? only.dataset.past
+    : finishedRunTitle(ended === "completed" ? done.length - failed : done.length, ended, failed);
+  run.receipt = { head: run.checkNote && !done.length ? run.checkNote : head, total: spokenDuration(run.start, endedAt), steps: done.length, failed, ended };
+
+  if (Number.isFinite(endedAt)) run.root.dataset.endedAt = String(endedAt);
+
+  if ((!done.length && (run.checkNote || (hasResumeReceipt && ended === "completed"))) || skillChip || only?.dataset.past) setRunTitle(run, run.receipt.head, true);
+  else {
+    const names = ended === "failed" ? [] : done.filter(chip => !chip.classList.contains("error")).map(chip => chip.dataset.short ?? "").filter(Boolean);
+    paintReceipt(run.titleEl, head, names, ended === "completed" && failed ? ` · ${failed} 次没做成` : "");
+  }
 }
 
 function finishRun(): void {
@@ -3175,7 +3237,7 @@ function finishRun(): void {
   const hasResumeReceipt = !!run.body.querySelector(".receipt-history");
   const keepProcess = run.changedPage || hasResumeReceipt || outcome === "failed" || outcome === "stopped" || cardTurn(run.root);
 
-  if (!run.checkNote && (!hasSteps || !keepProcess)) {
+  if (!run.checkNote && !run.check && (!hasSteps || !keepProcess)) {
     const drop = () => {
       run.root.remove();
       run.graph.el.remove();
@@ -3189,34 +3251,15 @@ function finishRun(): void {
       if (lastRun === run) lastRun = null;
     };
 
-    if (run.root.classList.contains("run-quieting") && !reducedMotion()) window.setTimeout(drop, D_STATE);
-    else drop();
+    drop();
 
     return;
   }
 
   run.root.classList.add("done");
+  if (run.checkNote || run.check) run.root.hidden = false;
   syncRunOrb(run);
-  const done = Array.from(run.body.querySelectorAll<HTMLElement>(".chip:not(.prep):not(.note)"));
-  const ended = outcome === "failed" || outcome === "stopped" ? outcome : "completed";
-  const only = done.length === 1 && ended === "completed" ? done[0] : null;
-  clearTimeout(run.titleTimer);
-
-  const failed = done.filter(chip => chip.classList.contains("error")).length;
-  const skillChip = ended === "completed" ? done.find(chip => chip.dataset.skill === "saved" || chip.dataset.skill === "used") ?? done.find(chip => chip.dataset.skill === "unused") : undefined;
-  const head = hasResumeReceipt && done.length === 0 && ended === "completed" ? "恢复记录"
-    : skillChip?.dataset.past ? skillChip.dataset.past
-    : only?.dataset.past ? only.dataset.past
-    : finishedRunTitle(ended === "completed" ? done.length - failed : done.length, ended, failed);
-  run.receipt = { head, total: spokenDuration(run.start, endedAt), steps: done.length, failed, ended };
-
-  if (Number.isFinite(endedAt)) run.root.dataset.endedAt = String(endedAt);
-
-  if (hasResumeReceipt && done.length === 0 && ended === "completed" || skillChip || only?.dataset.past) setRunTitle(run, head, true);
-  else {
-    const names = ended === "failed" ? [] : done.filter(chip => !chip.classList.contains("error")).map(chip => chip.dataset.short ?? "").filter(Boolean);
-    paintReceipt(run.titleEl, head, names, ended === "completed" && failed ? ` · ${failed} 次没做成` : "");
-  }
+  finishReceipt(run, endedAt, hasResumeReceipt);
 
   run.timeEl.textContent = "";
   run.metaEl.hidden = true;
@@ -3689,41 +3732,13 @@ function closeLeadDraft(): void {
   currentLeadDraftDetails = null;
 }
 
-let quietTimer = 0;
-
 function quietRunForProse(): void {
   const run = currentRun;
-
   if (!run || run.body.querySelector(".chip") || run.root.classList.contains("plan-card")) return;
   stopLiveSeconds(run);
   run.thinkFrom = Number.NaN;
   run.timeEl.textContent = "";
-  clearTimeout(quietTimer);
-  quietTimer = 0;
-  const root = run.root;
-
-  if (isApplyingHistory() || reducedMotion()) {
-    root.classList.remove("run-quieting");
-    root.hidden = true;
-
-    return;
-  }
-
-  root.classList.add("run-quieting");
-  quietTimer = window.setTimeout(() => {
-    quietTimer = 0;
-
-    if (!root.isConnected) return;
-
-    if (run.body.querySelector(".chip")) {
-      root.classList.remove("run-quieting");
-
-      return;
-    }
-
-    root.hidden = true;
-    root.classList.remove("run-quieting");
-  }, D_STATE);
+  run.root.hidden = true;
 }
 
 function appendLeadAnswer(delta: string): void {
@@ -3914,6 +3929,15 @@ const BOOKKEEPING_TOOLS = new Set(["send_user_message"]);
 const PAGE_VIEWING_TOOLS = new Set(["scroll", "hover", "arm_event", "wait_event", "disarm_event"]);
 
 let handoffCard: HTMLElement | null = null;
+let pendingHandoff: { id: string; ask: string; choice: boolean } | null = null;
+
+function showPendingHandoff(): void {
+  if (!pendingHandoff || teamView?.phase === "draining" || teamView?.phase === "restoring") return;
+  showHandoffCard(pendingHandoff.ask, pendingHandoff.choice);
+  pendingHandoff = null;
+  if (!isReplayingHistory()) handoffCue(true);
+}
+
 
 function showHandoffCard(ask: string, choice = false): void {
   const card = document.createElement("div");
@@ -3946,6 +3970,8 @@ function showHandoffCard(ask: string, choice = false): void {
 }
 
 function collapseHandoffCard(stopped = false): void {
+  pendingHandoff = null;
+  handoffCue(false);
   for (const card of messagesEl.querySelectorAll<HTMLElement>(".handoff-card")) {
     card.textContent = stopped ? "任务已中止" : card.dataset.choice === "true" ? "已继续 · 我从当前页面接着做" : "你已交还 · 我从你所在的页面接着做";
     card.className = "handoff-done";
@@ -3954,7 +3980,7 @@ function collapseHandoffCard(stopped = false): void {
 }
 
 function changesPage(name: string, tabsAction: string | undefined, method: unknown): boolean {
-  if (name === "tabs") return tabsAction === "open" || tabsAction === "close";
+  if (name === "tabs") return tabsAction === "open" || tabsAction === "close" || tabsAction === "show";
 
   if (name === "fetch") return String(method ?? "GET").toUpperCase() === "POST";
 
@@ -3970,7 +3996,8 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
   if (ev.name === "hand_to_user") {
     run.orbActivity.observe({ kind: "tool_start", ...ev }, "main");
     syncRunOrb(run);
-    showHandoffCard(String(ev.params.ask ?? ""), !!handoffChoices(ev.params.ask, ev.params.kind, ev.params.options));
+    pendingHandoff = { id: ev.toolCallId, ask: String(ev.params.ask ?? ""), choice: !!handoffChoices(ev.params.ask, ev.params.kind, ev.params.options) };
+    if (panelActivity.userHasPage) showPendingHandoff();
 
     return;
   }
@@ -3984,7 +4011,6 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
     return;
   }
 
-  run.root.classList.remove("run-quieting");
   run.root.hidden = false;
   startLiveSeconds(run);
   ensureRun();
@@ -4065,6 +4091,11 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
   scrollToEnd();
 }
 
+function stepFailed(ev: Parameters<typeof onToolEnd>[0], entry: ToolChipEntry): boolean {
+  if (ev.timeout && !ev.isError) entry.chip.dataset.past = ev.timeout.copy;
+  return (ev.isError || !!ev.timeout) && !ev.repeatRefused && !ev.heldReason;
+}
+
 function onToolEnd(ev: { toolCallId: string; isError: boolean; pageTitle?: string; timeout?: { copy: string; retry: boolean }; reason?: string; repeatRefused?: true; heldReason?: HeldReason; sendConfirmed?: true; pageTarget?: { target: string; label: string; tabId: number; url: string }; skill?: { id: string; name: string; outcome: "saved" | "used" | "unused" } }): void {
   if (!ev.heldReason && (ev as { sendDeclined?: unknown }).sendDeclined === true) ev = { ...ev, heldReason: "declined" };
   const run = currentRun ?? lastRun;
@@ -4074,7 +4105,7 @@ function onToolEnd(ev: { toolCallId: string; isError: boolean; pageTitle?: strin
 
   if (run) {
     run.readingTools.delete(ev.toolCallId);
-    run.orbActivity.observe({ kind: "tool_end", name: "", ...ev });
+    run.orbActivity.observe({ kind: "tool_end", name: "", ...ev, isError: ev.isError || Boolean(ev.timeout) });
     syncRunOrb(run);
   }
 
@@ -4087,7 +4118,7 @@ function onToolEnd(ev: { toolCallId: string; isError: boolean; pageTitle?: strin
   }
 
   if (!entry) return;
-  const failed = ev.isError && !ev.repeatRefused && !ev.heldReason;
+  const failed = stepFailed(ev, entry);
   entry.dot.className = `chip-dot ${failed ? "error" : "done"}`;
   entry.chip.classList.remove("running");
 
@@ -4251,6 +4282,22 @@ function syncVoiceGuideStatus(waiting: boolean, guide?: { step: number; target?:
   voiceUI.setGuideStatus(guide.target ? `已在网页圈出第 ${guide.step} 步「${guide.target}」，等你操作` : `已在网页圈出第 ${guide.step} 步，等你操作`);
 }
 
+function noteConfirmation(run: RunHost, ev: Extract<AgentUiEvent,{kind:"send_confirm_wait"}>): void {
+  const key = ev.confirm?.id ?? "pending";
+  if (ev.waiting) run.confirmations.add(key);
+  else run.confirmations.delete(key);
+  const waiting = run.confirmations.size > 0;
+  run.root.toggleAttribute("data-wait-user", waiting);
+  syncRunOrb(run);
+  if (waiting) {
+    closeThink(run, eventTime());
+    setRunTitle(run, "等你确认", true);
+  } else {
+    setRunTitle(run, THINKING_TITLE, true);
+    openThink(run, eventTime());
+  }
+}
+
 function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string | null): void {
   if (sessionId && !isLeadSession(sessionId)) return;
 
@@ -4333,24 +4380,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
         scrollToEnd();
       }
 
-      if (ev.confirm?.clicked) break;
-
-      if (run) {
-        run.root.toggleAttribute("data-wait-user", ev.waiting);
-
-        if (ev.waiting) {
-          closeThink(run, eventTime());
-          setRunTitle(run, "等你确认", true);
-        } else {
-          setRunTitle(run, "正在：思考", true);
-          openThink(run, eventTime());
-        }
-      }
-
-      if (run && !ev.waiting && run.guideHint) {
-        run.guideHint = null;
-        renderTrail(run);
-      }
+      if (run && !ev.confirm?.clicked) noteConfirmation(run, ev);
 
       break;
     }
@@ -4360,16 +4390,18 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
 
       if (!run) break;
       const waiting = ev.waiting && ev.guide;
-      setRunTitle(run, waiting ? `第 ${waiting.step} 步 · 等你操作` : THINKING_TITLE, true);
-      run.root.toggleAttribute("data-wait-user", !!waiting);
+      setRunTitle(run, waiting ? `第 ${waiting.step} 步 · 等你操作` : run.confirmations.size ? "等你确认" : THINKING_TITLE, true);
+      run.root.toggleAttribute("data-wait-user", !!waiting || run.confirmations.size > 0);
+      syncRunOrb(run);
 
-      if (waiting) closeThink(run, eventTime());
+      if (waiting || run.confirmations.size) closeThink(run, eventTime());
       else openThink(run, eventTime());
       run.guideHint = waiting && waiting.state === "no_change" ? (waiting.target ? `点了「${waiting.target}」，页面没有变化` : "点了，页面没有变化") : null;
       renderTrail(run);
       break;
     }
     case "tool_end":
+      if (ev.isError && ev.toolCallId === pendingHandoff?.id) pendingHandoff = null;
       onToolEnd(ev);
 
       if (ev.readback && !ev.isError) showReadback(ev.readback, fieldKeyOf(ev.toolCallId, ev.readback, ev.pageTarget));
@@ -5541,6 +5573,7 @@ function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryRece
   if (!original || text === undefined) return;
   bubble.dataset.failed = "true";
   bubble.classList.add("undelivered");
+  chapters.deliveryFailed();
   const tag = document.createElement("span");
   tag.className = "delivery-tag";
   tag.textContent = "未送达";
@@ -5579,6 +5612,8 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   if (wholeConversation) messagesEl.style.display = "none";
 
   let appliedSteps = 0;
+  // WHY: 截断的历史可能从插话开始，见到任务状态前不把它当成一次新的提问。
+  let truncated = wholeConversation && (entries[0]?.seq ?? 0) > 1;
 
   try {
     try {
@@ -5616,7 +5651,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
           bubble.dataset.seq = String(entry.seq);
           userBubbles.set(entry.seq, bubble);
           bindHistorySeq(bubble, entry.seq);
-          chapters.noteUserTurn(bubble, entry.item, !panelActivity.running && !panelActivity.userHasPage);
+          chapters.noteUserTurn(bubble, entry.item, !truncated && !panelActivity.running && !panelActivity.userHasPage);
 
           if (entry.item.card) proactiveCard.turn(entry.item.card, bubble, entry.occurredAt);
           else if (entry.item.context) renderTurnContext(bubble, entry.item.context);
@@ -5626,6 +5661,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
           if (entry.item.undelivered) handleDeliveryReceipt({ seq: entry.seq, ok: false, text: entry.item.text, original: entry.item.undelivered.original });
         }
         else {
+          if (entry.item.msg.type === "status") truncated = false;
           chapters.noteServer(entry.item.msg);
           handleServerMessage(entry.item.msg);
         }
@@ -5656,6 +5692,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   if (currentRun && !restoring) syncRunOrb(currentRun);
   const wasPrimed = historyPrimed;
   historyPrimed = true;
+  memoryInline.noteReopenedAsks(restoring);
   const quotes = attachments.quotes();
   if (restoring || !wasPrimed || quotes.length > 0) quoteSelection.mark(quotes);
   if (restoring || !wasPrimed) updateStarterVisibility();
@@ -6257,7 +6294,10 @@ messagesEl.before(selfUseBanner);
 watchSelfUse(active => { selfUseBanner.hidden = !active; });
 const panelOpenedAt = Date.now();
 uiEvent("ui_panel_open");
-document.addEventListener("visibilitychange", () => uiEvent(document.hidden ? "ui_panel_hidden" : "ui_panel_visible"));
+document.addEventListener("visibilitychange", () => {
+  uiEvent(document.hidden ? "ui_panel_hidden" : "ui_panel_visible");
+  if (!document.hidden) memoryInline.noteReopenedAsks();
+});
 window.addEventListener("pagehide", () => {
   memoryInline.asksUnanswered("panel_closed");
   uiEvent("ui_panel_close", { openMs: Date.now() - panelOpenedAt });

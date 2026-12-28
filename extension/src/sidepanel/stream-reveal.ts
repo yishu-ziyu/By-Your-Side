@@ -403,7 +403,7 @@ class Reveal {
       return;
     }
 
-    if (this.shown < this.target.length || this.finalAt === null) {
+    if (this.shown < this.target.length) {
       this.rafId = window.requestAnimationFrame(this.tick);
     }
   };

@@ -248,6 +248,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
   return {
     el,
     start(tool) {
+      if (tool.name === "browser_run") return;
       const next = {
         ...tool,
         host: tool.host ?? hostOf(tool.url ?? tool.params.url) ?? undefined,

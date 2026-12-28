@@ -192,7 +192,7 @@ export async function runPrimaryAction(answer: HTMLElement, { keyboard = false }
 
   if (undo && (undo.state !== "ready" || isFillUndoPending(answer) || keyboard)) return;
   const action = listResultActions(answer).find((a) => a.primary);
-  if (action) uiEvent("ui_answer_action", { action: action.id, from: keyboard ? "enter" : "button" });
+  if (action) uiEvent("ui_answer_action", { action: action.id, from: keyboard ? "enter" : "button" }, answer.dataset.answerRunId ?? null);
   try {
     await action?.run(answer);
     if (action?.id.startsWith("copy")) showCopied(answer);
@@ -244,7 +244,7 @@ export function attachAnswerActions(answer: HTMLElement): void {
 
   sources.onclick = (event) => {
     panel.hidden = !panel.hidden;
-    uiEvent("ui_answer_sources", { open: !panel.hidden });
+    uiEvent("ui_answer_sources", { open: !panel.hidden }, answer.dataset.answerRunId ?? null);
     sources.setAttribute("aria-expanded", String(!panel.hidden));
 
     if (!panel.hidden) {
@@ -414,7 +414,7 @@ export async function offerWorkingTab(answer: HTMLElement, conversationId: strin
   button.append(siteGlyph(tabUrl, host, { title: tab.title, favIconUrl: tab.favIconUrl }), "切过去看");
 
   button.onclick = async () => {
-    uiEvent("ui_answer_show_tab");
+    uiEvent("ui_answer_show_tab", {}, answer.dataset.answerRunId ?? null);
     button.disabled = true;
     const now = await chrome.tabs.get(tabId).catch(() => null);
 

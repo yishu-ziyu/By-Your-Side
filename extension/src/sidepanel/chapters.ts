@@ -15,6 +15,12 @@ function chapterName(text: string): string {
   return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX - 1).join("")}…` : plain;
 }
 
+function startsChapter(name: string, params: Record<string, unknown>): boolean {
+  if (name === "tabs") return ["open","close","show"].includes(String(params.action));
+  if (name === "fetch") return String(params.method ?? "GET").toUpperCase() === "POST";
+  return name === "guide_step" || isWriteTool(name) && !["hover","scroll","arm_event","wait_event","disarm_event","clear_marks","page_skim","mark","tab_ownership"].includes(name);
+}
+
 export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump: () => void) {
   const row = document.createElement("nav");
   row.className = "chapter-row";
@@ -77,10 +83,11 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
 
   const entries: Array<{ bubble: HTMLElement; name: string }> = [];
 
+  const missing = (bubble: HTMLElement) => !bubble.isConnected || bubble.classList.contains("undelivered");
   const pruneDisconnected = () => {
-    if (pending && !pending.bubble.isConnected) pending = null;
+    if (pending && missing(pending.bubble)) pending = null;
     for (let i = entries.length - 1; i >= 0; i--) {
-      if (!entries[i]!.bubble.isConnected) entries.splice(i, 1);
+      if (missing(entries[i]!.bubble)) entries.splice(i, 1);
     }
   };
 
@@ -125,6 +132,7 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
 
   return {
     flush: (): void => { if (syncQueued) sync(); },
+    deliveryFailed: (): void => sync(),
 
     noteUserTurn(bubble: HTMLElement, item: Extract<PanelHistoryItem, { kind: "user" }>, idle: boolean): void {
       pruneDisconnected();
@@ -143,7 +151,7 @@ export function mountChapters(messages: HTMLElement, frame: HTMLElement, onJump:
       if (event.kind === "agent_start" && phase === "errored") phase = "active";
       else if (event.kind === "error") phase = "errored";
       else if (event.kind === "agent_end" && phase !== "errored") phase = "ended";
-      else if (event.kind === "tool_start" && isWriteTool(event.name) && pending && phase !== "ended") {
+      else if (event.kind === "tool_start" && startsChapter(event.name, event.params) && pending && phase !== "ended") {
         const { bubble, text } = pending;
         pending = null;
 
