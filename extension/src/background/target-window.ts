@@ -26,8 +26,8 @@ async function targetWindowId(): Promise<number | undefined> {
   return (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined))?.id;
 }
 
-export async function activeTargetTabs(): Promise<chrome.tabs.Tab[]> {
-  const windowId = await targetWindowId();
+export async function activeTargetTabs(sourceWindow?: number): Promise<chrome.tabs.Tab[]> {
+  const windowId = sourceWindow ?? await targetWindowId();
   const tabs = await chrome.tabs.query(windowId == null ? { active: true, lastFocusedWindow: true } : { active: true, windowId });
 
   return tabs.filter(tab => !isPanelUrl(tab.url));

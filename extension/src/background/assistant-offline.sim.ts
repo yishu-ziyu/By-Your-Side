@@ -81,3 +81,37 @@ test("语音任务收尾断线保留失败或停止状态，空闲时立即停�
   assert.equal(hushed, before + 1);
   capsule.closed(7);
 });
+
+test("听写失败到用户关闭期间，边缘任务提示仍避开失败卡", () => {
+  Object.assign(globalThis,{chrome:{tabs:{sendMessage:async()=>{}}}});
+  const capsule=installPttCapsule(()=>{}, {prepare(){},speak:()=>null,hush(){}});
+  capsule.recording(43);
+  capsule.failed(43,"没听见");
+  assert.equal(capsule.tabId(),43);
+  capsule.closed(43);
+  assert.equal(capsule.tabId(),null);
+});
+
+test("语音结果等待用户补充时仍保留卡片预览", t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const shown: PttCapsule[]=[];
+  Object.assign(globalThis,{chrome:{tabs:{sendMessage:async (_:number,m:{capsule:PttCapsule})=>shown.push(m.capsule)}}});
+  const capsule=installPttCapsule(()=>{}, {prepare(){},speak:()=>null,hush(){}});
+  capsule.handedOff(18,"c","查看");
+  const view = (state:string) => capsule.server({type:"task_view",view:{conversationId:"c",state,active:[],goalStatus:{status:"waiting",remaining:"还要一个条件"}}} as never);
+  view("running");
+  capsule.server({type:"agent_event",conversationId:"c",event:{kind:"user_delivery",delivery:{text:'<card title="一组数据"><stat label="总数" value="12"/></card>'}}} as never);
+  view("idle");
+  t.mock.timers.tick(900);
+  const item=shown.at(-1);
+  assert.equal(item?.phase,"waiting");
+  assert.ok(item?.card?.rows.length);
+});
+
+test("听写失败后页面重载会释放旧文档的占位", () => {
+  Object.assign(globalThis,{chrome:{tabs:{sendMessage:async()=>{}}}});
+  const capsule=installPttCapsule(()=>{}, {prepare(){},speak:()=>null,hush(){}});
+  capsule.failed(9,"没听见");
+  capsule.replay(9);
+  assert.equal(capsule.tabId(),null);
+});

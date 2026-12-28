@@ -442,11 +442,13 @@ export class ConversationManager {
     return receipt.status === 'accepted';
   }
   private readonly taskQueue:TaskQueue;
+  // WHY: keep the spoken reference with its waiting job without persisting a voice transcript in the queue.
+  private readonly queuedVoiceTurns = new WeakMap<object, NonNullable<UserInputOptions["voiceHistory"]>>();
   private readonly pendingStarts=new Set<string>();
   private readonly merging=new Set<string>();
   private readonly checkpointResumes=new Set<string>();
   private readonly taskPages=new Map<string,number>();
-  private readonly taskNames=new Map<string,{key:string;busy:boolean;count:number}>();
+  private readonly taskNames=new Map<string,{key:string;busy:boolean;count:number;stale?:boolean}>();
   private readonly reading = new ReadingRequests();
   private readonly pagePoint = new PagePointRequests(event => this.emit(event));
   private readonly memoryForgetRequests = new Map<string, { id: string; version: number; result: Promise<MemoryEntry[]> }>();
@@ -506,7 +508,12 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
 
           if(earlier?.length)this.progress.get(request.conversationId)?.inheritTurns(earlier);
 
-          const receipt=await this.dispatchTaskAction(request,()=>true,request.context?undefined:{pageObservation:'on-demand'});
+          const job = this.taskQueue.get(request.conversationId);
+          const voiceHistory = job && this.queuedVoiceTurns.get(job);
+          const options: UserInputOptions = request.context ? {} : {pageObservation:"on-demand"};
+          if (voiceHistory) options.voiceHistory = voiceHistory;
+          const receipt=await this.dispatchTaskAction(request,()=>true,options);
+          if (job) this.queuedVoiceTurns.delete(job);
 
           if(receipt.status!=='accepted')this.pendingStarts.delete(request.conversationId);
 
@@ -951,7 +958,9 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
     route?: VoiceRouteContext,
   ): Promise<VoiceRouteResult | null> {
     const only = prepared.plan.steps.length === 1 ? prepared.plan.steps[0] : undefined;
-    if (route?.nativeChat && only?.action === 'chat') return { kind: 'none', nativeChat: true };
+    const context = before.conversationContext;
+    const sourced = context?.latestResult || (context?.latestDelivery && context.latestDelivery.kind !== "ack");
+    if (route?.nativeChat && only?.action === 'chat' && !sourced) return { kind: 'none', nativeChat: true };
     if (only?.action === 'chat' && route?.pendingDelegation) return { kind: 'none', resumeReadOnly: 'chat' };
     if (prepared.replyText && only?.action === 'chat' && isFactFreeClosedUtterance(text)) {
       if (!stillCurrent()) return { kind: 'none', resumeReadOnly: 'chat' };
@@ -1037,6 +1046,10 @@ return snapshot?{...snapshot,controlVersion:this.controlVersions.get(id)??0}:nul
       ...(!newPage && route.input?.context ? { context: route.input.context } : {}),
       ...(route.input?.attachments ? { attachments: route.input.attachments } : {}),
     }, step.text.slice(0, 36));
+    const job = this.taskQueue.get(target);
+    if (job && route.nativeChat && route.recentTurns?.length && !this.queuedVoiceTurns.has(job)) {
+      this.queuedVoiceTurns.set(job, structuredClone(route.recentTurns.slice(-12)));
+    }
     await this.taskQueue.persisted();
     receipts.push(receipt);
     journal[index]!.targetId = target;
@@ -1404,21 +1417,25 @@ return { kind: "silent" };}
 
     if(!session?.nameTask||entry?.summary.renamed||!snap.runId||!snap.goal)return;
     const runId=snap.runId,goal=snap.goal;
+    const originalPages = JSON.stringify(pages);
     const hosts=[...new Set(pages.flatMap(page=>{const host=memoryHostOfUrl(page.url);
 
 return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)===host)?'+':''}`]:[];}))].sort();
     const key=`${runId}|${hosts.join(',')}`;
     const state=this.taskNames.get(id);
 
-    if(state?.busy||state?.key===key)return;
+    if(state?.busy || (state?.key === key && !state.stale)) return;
     const count=state?.key.startsWith(`${runId}|`)?state.count:0;
 
     if(count>=4)return;
-    this.taskNames.set(id,{key,busy:true,count:count+1});
+    const attempt = {key, busy:true, count:count+1, stale:false};
+    this.taskNames.set(id,attempt);
     void session.nameTask({goal,pages}).then(title=>{
       const entry=this.entries.get(id),progress=this.progress.get(id);
 
-      if(!title||!entry||!progress||progress.snapshot().runId!==runId||entry.summary.title===title||entry.summary.renamed)return;
+      if (!entry || !progress || this.taskNames.get(id) !== attempt || progress.snapshot().runId !== runId || entry.summary.renamed) return;
+      attempt.stale = JSON.stringify(progress.visitedPages()) !== originalPages;
+      if (attempt.stale || !title || entry.summary.title === title) return;
       entry.summary.title=title;
       entry.summary.isUntitled=false;
       this.saveCatalog();
@@ -1426,7 +1443,8 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
     }).catch(()=>{}).finally(()=>{
       const latest=this.taskNames.get(id),progress=this.progress.get(id);
 
-      if(latest)latest.busy=false;
+      if (latest !== attempt) return;
+      latest.busy=false;
       if(progress)this.nameTask(id,progress.snapshot(),progress.visitedPages());
     });
   }
@@ -1436,8 +1454,8 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
 
     if(!history||!progress||!snap?.runId||!snap.goal||!stateIs(snap.state,'idle','cancelled','failed'))return;
 
-    const acted=(snap.results??[]).some(item=>resultHasWriteEffect(item));
-    const committed=(snap.results??[]).some(item=>resultLocksWhenUnknown(item));
+    const acted=snap.foldedResults?.effects?.acted || (snap.results??[]).some(item=>resultHasWriteEffect(item));
+    const committed=snap.foldedResults?.effects?.committed || (snap.results??[]).some(item=>resultLocksWhenUnknown(item));
     const view=projectTaskView(snap);
     const delivery=snap.conversationContext?.latestDelivery;
     const lastReply=[...(snap.conversationContext?.recentTurns??[])].reverse().find(turn=>turn.role==='assistant')?.text??'';
@@ -1461,7 +1479,7 @@ return host?[host]:[];}))].slice(0,16);
     if(snap.goalPage?.title)raw.page=clip(snap.goalPage.title,200);
     const entrySummary = this.entries.get(id)?.summary;
     if (entrySummary) {
-      const line = endingFromResults(snap.results ?? [], raw.outcome);
+      const line = endingFromResults(snap.results ?? [], raw.outcome, snap.foldedResults?.effects);
       if (line) entrySummary.ending = line;
       if (hosts[0]) entrySummary.site = hosts[0];
       else delete entrySummary.site;
@@ -1501,7 +1519,8 @@ return host?[host]:[];}))].slice(0,16);
       const count=(snap.results??[]).filter(item=>item.status==='satisfied').length+(snap.foldedResults?.count??0);
 
       if(!count)return;
-      this.publishDelivery(id,'finding','助手没给出最后的回答就停了。页面上可能已经改了一部分，请看一下。',
+      const edits = snap.foldedResults?.effects?.acted || snap.results?.some(item => item.status === "satisfied" && resultHasWriteEffect(item));
+      this.publishDelivery(id,'finding',edits ? '助手没给出最后的回答就停了。页面上可能已经改了一部分，请看一下。' : '这次没有给出最后的回答。',
         undefined,{runId:snap.runId,controlVersion:snap.controlVersion,states:['idle']});
 
       return;

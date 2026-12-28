@@ -72,7 +72,7 @@ export async function snapshot(
 
   const read = (seen: chrome.tabs.Tab) => withObservedDocumentIdentity(tabId, sessionId, async () => {
     const [result, display] = await Promise.all([
-      snapshotTab(tabId, params.scope),
+      snapshotTab(tabId, params.scope, sessionId),
       Promise.resolve().then(() => chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, world: 'ISOLATED', func: readPageDisplay })).then(r => r[0]?.result ?? null).catch(() => null),
     ]);
     const current=await chrome.tabs.get(tabId);
@@ -112,6 +112,7 @@ export async function snapshot(
 export async function snapshotTab(
   tabId: number,
   scope: "full_page" | "viewport" = "full_page",
+  sessionId: string = LEAD_SESSION_ID,
 ): Promise<{ text: string; tabId: number; textEvidence?:PageTextEvidence }> {
   if (scope === "viewport") {
     const dom = await domSnapshot(tabId, scope);
@@ -149,7 +150,7 @@ export async function snapshotTab(
   try {
     // WHY: telling what an action changed needs to know whether the page was moving before it, so watching starts when the page is read, not at the first action.
     void ensureEffectScript(tabId).catch(() => {});
-    return { ...await axSnapshot(tabId), tabId };
+    return { ...await axSnapshot(tabId,sessionId), tabId };
   } catch (e) {
     const dom = await domSnapshot(tabId, scope);
     clearAxSnapshot(tabId);
@@ -208,8 +209,8 @@ async function readFrames(tabId: number, nodes: readonly AxNodeLite[]): Promise<
 
 const MAX_CHANGED_ROOTS = 12;
 
-export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel: string; field?: true }>, opts: { scrub: (body: string) => string; current: () => boolean }): Promise<{ text: string; refs: number[] } | null> {
-  if (!hasPageBaseline(tabId)) return null;
+export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel: string; field?: true }>, opts: { sessionKey:string; scrub: (body: string) => string; current: () => boolean }): Promise<{ text: string; refs: number[] } | null> {
+  if (!hasPageBaseline(tabId,opts.sessionKey)) return null;
 
   if (!roots.length) return { text: "", refs: [] };
   const objectGroup = `bys-page-changes-${crypto.randomUUID()}`;
@@ -246,11 +247,11 @@ export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel:
   const { entries } = axTreeToText(list, undefined, ranges, secret);
   const lines = entries.map(line => line.ref !== undefined && inFields.has(line.ref) ? { ...line, inField: true } : line);
   const found = repeatedItems(list);
-  const fresh = (freshLines(tabId, lines) ?? []).flatMap(line => line.ref === undefined ? [] : [line.ref]);
-  const items = await withTimeout(readItems(tabId, fresh, list, found), ITEM_TIMEOUT_MS, "读所在那一项超时").catch(() => new Map<number, string>());
+  const fresh = (freshLines(tabId, lines, opts.sessionKey) ?? []).flatMap(line => line.ref === undefined ? [] : [line.ref]);
+  const items = await withTimeout(readItems(tabId, fresh, list, found, opts.sessionKey), ITEM_TIMEOUT_MS, "读所在那一项超时").catch(() => new Map<number, string>());
 
   if (!opts.current()) return null;
-  const changes = pageChangesSince(tabId, lines, opts.scrub, items, found);
+  const changes = pageChangesSince(tabId, lines, opts.scrub, items, found, opts.sessionKey);
 
   if (changes) addAxRefs(tabId, changes.refs);
 
@@ -260,8 +261,8 @@ export async function readPageChanges(tabId: number, roots: ReadonlyArray<{ sel:
 const MAX_ITEM_LOOKUPS = 8;
 const ITEM_TIMEOUT_MS = 300;
 
-async function readItems(tabId: number, refs: readonly number[], nodes: readonly AxNodeLite[], found: RepeatedItems): Promise<Map<number, string>> {
-  const known = knownItems(tabId);
+export async function readItems(tabId: number, refs: readonly number[], nodes: readonly AxNodeLite[], found: RepeatedItems, sessionKey = ""): Promise<Map<number, string>> {
+  const known = knownItems(tabId,sessionKey);
   const isItem = (id: number) => found.items.has(id) || known.items.has(id);
   const out = new Map<number, string>();
   const reads = new Map<number, Promise<AxNodeLite[] | undefined>>();
@@ -276,7 +277,9 @@ async function readItems(tabId: number, refs: readonly number[], nodes: readonly
     return read;
   };
 
-  await Promise.all(refs.slice(0, MAX_ITEM_LOOKUPS).map(async ref => {
+  const mapped = (ref:number) => found.byRef.has(ref) || known.byRef.has(ref);
+  const ordered = [...refs.filter(mapped), ...refs.filter(ref => !mapped(ref))];
+  await Promise.all(ordered.slice(0, MAX_ITEM_LOOKUPS).map(async ref => {
     const remembered = found.byRef.get(ref) ?? known.byRef.get(ref);
     let item = remembered?.item ?? enclosingItem(nodes, ref, isItem);
     const from = remembered?.from ?? 0;
@@ -297,10 +300,10 @@ async function readItems(tabId: number, refs: readonly number[], nodes: readonly
   return out;
 }
 
-async function axSnapshot(tabId: number): Promise<{ text: string; textEvidence: PageTextEvidence }> {
+async function axSnapshot(tabId: number, sessionId:string): Promise<{ text: string; textEvidence: PageTextEvidence }> {
   const { nodes, secret, zeroSize, found, text, backendIds, shown } = await readAxPage(tabId);
   const textEvidence=axTextEvidence(withoutSecretText(nodes, secret));
-  rememberPage(tabId, shown, found);
+  rememberPage(tabId, shown, found, sessionId);
   recordAxSnapshot(tabId, backendIds);
   const registered = new Set(backendIds);
   recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && registered.has(n.backendDOMNodeId) && zeroSize.get(n.backendDOMNodeId) !== false));

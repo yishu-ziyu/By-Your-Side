@@ -15,7 +15,7 @@ export type VoiceDeliveryEvent =
 
 export type VoiceDeliveryAction = { type: 'speak_progress'; delegationId: string; runId: string; step: string | null; quietMs: number; text: string };
 
-type Progress = { boundAt: number; said?: { at: number; step: string | null; count: number } };
+type Progress = { runId:string; boundAt: number; said?: { at: number; step: string | null; count: number } };
 
 export function createVoiceDelivery(clock: VoiceDeliveryClock): { handle(event: VoiceDeliveryEvent): VoiceDeliveryAction[] } {
   const progress = new Map<string, Progress>();
@@ -49,10 +49,8 @@ export function createVoiceDelivery(clock: VoiceDeliveryClock): { handle(event: 
       switch (event.type) {
         case 'user_spoke': lastUserAt = clock.now(); return [];
         case 'bound': {
-          const state = progress.get(event.delegationId);
-
-          if (state) state.boundAt = clock.now();
-          else progress.set(event.delegationId, { boundAt: clock.now() });
+          const state = [...progress.values()].find(p => p.runId === event.runId);
+          progress.set(event.delegationId, state ?? { runId:event.runId, boundAt: clock.now() });
 
           return [];
         }

@@ -1,3 +1,4 @@
+import { asRecord } from "../../shared/record.js";
 import type { CopyTextRange } from "../../shared/copy-range.js";
 import { copiedFieldProof, textSha256, type CopiedFieldProof } from '../../shared/copied-field.js';
 import type { ToolRpc } from './rpc.js';
@@ -69,9 +70,9 @@ export class CopiedFields {
             tabId: proof.tabId, target, properties: ['value'],
             copyRead: { documentId: proof.documentId, deadline, nodeIdentity: { kind: 'ax', backendNodeId: proof.backendNodeId } },
           }, remaining);
-          if (!current() || !data || typeof data !== 'object') continue;
-          const field = data as Record<string, unknown>;
-          const node = field.nodeIdentity as Record<string, unknown> | undefined;
+          const field = asRecord(data);
+          if (!current() || !field) continue;
+          const node = asRecord(field.nodeIdentity);
           if (field.tabId !== proof.tabId || field.documentId !== proof.documentId || field.target !== target
             || node?.kind !== 'ax' || node.backendNodeId !== proof.backendNodeId || typeof field.value !== 'string') continue;
           const sha256 = await textSha256(field.value);

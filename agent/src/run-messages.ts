@@ -68,3 +68,9 @@ export function unsavedFieldsSeenInMessages(messages: readonly { role: string; c
   }
   return false;
 }
+
+export function memoryChangedInRun(messages: readonly { role: string; toolName?: string; isError?: boolean; details?: unknown }[]): boolean {
+  return messages.some((m) => m.role === "toolResult" && m.toolName === "user_memory" && !m.isError
+    && !!m.details && typeof m.details === "object" && "action" in m.details
+    && (m.details.action === "saved" || m.details.action === "updated" || m.details.action === "forgotten"));
+}

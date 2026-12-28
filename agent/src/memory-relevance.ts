@@ -49,6 +49,8 @@ export function isNamedForRequest(memory: string, query: string): boolean {
   const asked = namingTerms(query);
 
   for (const term of namingTerms(memory)) if (asked.has(term)) return true;
+  const requested = memoryTerms(query);
+  for (const term of memoryTerms(memory)) if (ACTION_TERMS.has(term) && requested.has(term)) return true;
 
   return false;
 }

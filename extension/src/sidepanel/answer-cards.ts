@@ -317,6 +317,7 @@ async function drawDiagram(figure: HTMLElement): Promise<void> {
         for (const node of canvas.querySelectorAll<SVGElement>(".pele-node[data-id], .pele-cluster[data-id]")) {
           if (!cited.has(node.dataset.id)) continue;
           node.dataset.cited = "";
+          node.classList.toggle("gc-sel", figure.dataset.selectedNode === node.dataset.id);
           node.setAttribute("tabindex", "0");
           node.setAttribute("role", "button");
         }
@@ -340,7 +341,8 @@ function openCite(node: SVGElement): void {
   for (const el of figure.querySelectorAll(".gc-sel")) el.classList.remove("gc-sel");
   quote.hidden = again;
 
-  if (again) return;
+  if (again) { delete figure.dataset.selectedNode; return; }
+  figure.dataset.selectedNode = node.dataset.id;
   node.classList.add("gc-sel");
   quote.querySelector(".gc-quote-from")!.textContent = cite.dataset.from ? `原文 · ${cite.dataset.from}` : "原文";
   quote.querySelector("q")!.textContent = cite.textContent;
@@ -582,6 +584,7 @@ export function dropPlaceholders(root: HTMLElement): void {
   }
 
   for (const el of root.querySelectorAll(".gen-card .gc-stats, .gen-card .gc-steps, .gen-card .gc-options, .gen-card .gc-checks")) if (!el.children.length) el.remove();
+  for (const body of root.querySelectorAll(".gen-card > .gc-body:empty")) body.remove();
 }
 
 function mergeCards(kept: readonly Element[], content: DocumentFragment, shown: boolean): ChildNode[] {
@@ -1250,7 +1253,7 @@ export async function mountApp(box: HTMLElement, say: (text: string) => boolean 
           if (!current() || actionRevision !== revision || currentUserTurn() !== turn || conversationOf() !== conversation || !target || !now || now.tabId !== target.tabId || now.url !== target.url || now.documentId !== target.documentId) throw new Error("页面或对话已经变化，操作未执行。请重新打开工具。");
           await run();
           if (current()) box.querySelector<HTMLElement>(":scope > .gc-app-bar")?.setAttribute("hidden", "");
-        })().catch((error: unknown) => { if (current()) appBar(box, plainError(error, "没能完成这一步，重试或重新打开工具。")); }).finally(() => { action = { phase: "idle", key }; });
+        })().catch((error: unknown) => { cancel?.(); if (current()) appBar(box, plainError(error, "没能完成这一步，重试或重新打开工具。")); }).finally(() => { action = { phase: "idle", key }; });
       },
     });
     return true;
@@ -1606,6 +1609,7 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
         for (const other of el.closest(".gc-input")?.querySelectorAll<HTMLInputElement>(".gc-range") ?? []) other.value = el.value;
         const card = el.closest<HTMLElement>(".gen-card")!;
         recompute(card);
+        save(card);
       }
     }
   });

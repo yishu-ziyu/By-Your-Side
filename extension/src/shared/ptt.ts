@@ -53,7 +53,7 @@ export type PttCapsule =
   | { phase: "transcribing" }
   | { phase: "failed"; reason: string; heard?: string }
   | { phase: "doing"; heard: string; step: string | null; ack: string | null; speaking?: true }
-  | { phase: "waiting"; heard: string; reason: string; speaking?: true }
+  | { phase: "waiting"; heard: string; reason: string; card?: CardPreview; speaking?: true }
   | { phase: "done"; heard: string; result: string; left: string | null; card?: CardPreview; speaking?: true }
   | { phase: "stopped"; heard: string };
 

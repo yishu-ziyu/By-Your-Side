@@ -417,8 +417,8 @@ export class RealtimeVoiceConnection {
 
         if (creating) {
           this.notification = { phase: 'generating', responseId: id };
-          if (creating.speechSeq !== this.speechSeq || this.pendingStop) this.queuedNotify.unshift(creating.notice);
-          else if (creating.notice.id) this.sendToClient({ type: 'delivery_response', deliveryId: creating.notice.id, responseId: id });
+          if (!this.pendingStop && creating.speechSeq !== this.speechSeq) this.queuedNotify.unshift(creating.notice);
+          else if (!this.pendingStop && creating.notice.id) this.sendToClient({ type: 'delivery_response', deliveryId: creating.notice.id, responseId: id });
         }
         this.log({type:'response_created',responseId:id,requested:this.sendingResponse,autoPending:this.autoResponsePending!==null});
         this.finishRequest();

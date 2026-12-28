@@ -58,7 +58,7 @@ export function mountAnswerCommand(opts: {
     const answer = target;
     close();
     if (!answer) return;
-    uiEvent("ui_answer_action", { action: action.id, from: "menu" });
+    uiEvent("ui_answer_action", { action: action.id, from: "menu" }, answer.dataset.answerRunId ?? null);
       try {
       await action.run(answer);
       if (action.id.startsWith("copy")) showCopied(answer);

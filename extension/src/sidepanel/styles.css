@@ -1078,6 +1078,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   position: absolute;
   position-anchor: --messages-frame;
   right: 16px;
+  bottom: var(--s-3);
   bottom: calc(anchor(bottom) + 12px);
   z-index: 2;
   display: inline-flex;
@@ -2606,7 +2607,7 @@ details.thinking pre::-webkit-scrollbar-thumb, .run-body::-webkit-scrollbar-thum
 
 #marginalia-mode { font:inherit; max-width:220px; border:1px solid var(--content-border); border-radius:var(--r-tail); background:var(--content-bg); color:var(--text-secondary); padding:3px 6px; }
 
-#app:has(#marginalia-rail:not([hidden])) #messages-frame, #app:has(#marginalia-rail:not([hidden])) #starter, #app:has(#marginalia-rail:not([hidden])) #to-bottom { display:none; }
+#app:has(#marginalia-rail:not([hidden])) .chapter-row, #app:has(#marginalia-rail:not([hidden])) #messages-frame, #app:has(#marginalia-rail:not([hidden])) #starter, #app:has(#marginalia-rail:not([hidden])) #to-bottom { display:none; }
 
 #ghost-bar { display:flex; align-items:center; gap:8px; padding:4px 10px 6px; background:var(--chrome-frame); flex-shrink:0; }
 #ghost-bar .ghost-actions { display:flex; gap:6px; flex-shrink:0; }
@@ -3194,7 +3195,11 @@ details.thinking pre strong { font-weight: 500; color: var(--text-secondary); }
 #ctx-pop .ctx-bar { height: 4px; margin: 6px 0; border-radius: 2px; background: var(--content-subtle); overflow: hidden; }
 #ctx-pop .ctx-bar b { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
 @keyframes think-swap { from { opacity: 0; transform: translateY(3px); filter: blur(2px); } }
-@container panel (max-width: 340px) {
+@container panel (max-width: 430px) {
+  #composer-bar:has(#takeover-btn:not([hidden]), #steer-send-btn:not([hidden])) #think-chip { padding: 0 3px; gap: 2px; }
+  #composer-bar:has(#takeover-btn:not([hidden]), #steer-send-btn:not([hidden])) #think-chip :is(.think-sep, .think-level) { display: none; }
+}
+@container panel (max-width: 389px) {
   #think-chip { flex-shrink: 0; padding: 0 5px; gap: 2px; }
   #think-chip .think-model, #think-chip .think-sep, #think-chip .think-level { display: none; }
   #think-chip:not(.ringed)::before { content: ""; width: 15px; height: 15px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 18a6 6 0 0 0 0-12v12z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 18a6 6 0 0 0 0-12v12z'/%3E%3C/svg%3E") center / contain no-repeat; }
@@ -3723,15 +3728,8 @@ details.run-steps:not(.done) .run-time:empty {
   margin-left: 0;
   animation: none;
 }
-details.run-steps.run-quieting {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--d-state) var(--e-exit);
-}
-details.run-steps.run-quieting .run-time { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  details.run-steps:not(.done) .run-time,
-  details.run-steps.run-quieting { transition: none; }
+  details.run-steps:not(.done) .run-time { transition: none; }
 }
 
 .run-trail:has(> .trail-aside:only-child) { border-left: 0; padding-left: 0; margin-left: 0; }

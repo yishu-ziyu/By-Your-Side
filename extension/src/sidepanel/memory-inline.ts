@@ -301,6 +301,17 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, sen
 
   const openMemoryAsks = new Map<string, number>();
 
+  function noteReopenedAsks(restoring = true): void {
+    if (!restoring || document.hidden) return;
+    for (const el of asksHost.querySelectorAll<HTMLElement>("[data-memory-ask]")) {
+      const id = el.dataset.memoryAsk!;
+      const card = memoryAskCards.get(id);
+      if (openMemoryAsks.has(id) || card?.phase !== "open" || !el.getClientRects().length) continue;
+      openMemoryAsks.set(id, Date.now());
+      uiEvent("ui_memory_ask_shown", { askId:id, source:askSource(card.ask) });
+    }
+  }
+
   function askSource(event: MemoryAskEvent): string {
     return event.evidence ? "browsing" : event.quotes ? "style" : event.habit ? "habit" : "correction";
   }
@@ -564,6 +575,7 @@ export function mountMemoryInline({ messagesEl, asksHost, onInspectorUpdate, sen
     renderReceipt: renderMemoryReceipt,
     renderAsk: renderMemoryAsk,
     asksUnanswered: memoryAsksUnanswered,
+    noteReopenedAsks,
     settle,
     settleIgnored,
     settleTaskHistory(requestId: string, ok: boolean, error?: string): boolean {

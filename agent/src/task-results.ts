@@ -186,7 +186,7 @@ export class TaskResultBook {
     return item;
   }
 
-  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean;  reason?: string }): void {
+  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; reason?: string }): void {
     if (!input.runId) return;
     const write=resultLocksWhenUnknown({tool:input.name,evidence:{effectful:input.effectful}});
     let item = this.items.find(candidate => (candidate.status === "pending" || candidate.status === "unknown") && candidate.evidence?.toolCallId === input.toolCallId && candidate.evidence.member === input.member && candidate.evidence.tool === input.name && candidate.evidence.runId === input.runId && candidate.evidence.target === input.target);
@@ -224,6 +224,7 @@ export class TaskResultBook {
     const evidence: TaskResultEvidence = { toolCallId: input.toolCallId, tool: input.name, target: input.target, member: input.member, runId: input.runId, observedAt: this.clock() };
 
     if (input.effectful && !isWriteTool(input.name)) evidence.effectful = true;
+    if (input.name === "fill" && input.submitPressed && !input.failed) evidence.submitPressed = true;
     item.evidence = evidence;
   }
 

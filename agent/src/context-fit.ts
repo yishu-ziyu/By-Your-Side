@@ -347,7 +347,7 @@ interface RunContext {
   url: string | null;
 }
 
-function leadingJson(line: string): unknown {
+export function leadingJson(line: string): unknown {
   let depth = 0;
   let quoted = false;
 

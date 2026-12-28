@@ -402,3 +402,141 @@ test("交还期间才核实到的步骤，交还成功后不会被一起放掉",
   book.releaseAfterHandback(ids);
   assert.deepEqual(book.list().map(item => [item.id, item.status]), [["s2", "satisfied"]]);
 });
+
+test("页面同址刷新后不把两个文档拼在一起；用户中止可取消快照",async()=>{
+  const mod=await loadBundled<SessionModule>("agent/src/session.ts");
+  const context={tabId:7,url:"https://example.com/a",title:"Alpha"};
+  let signal:AbortSignal|undefined;
+  const rpc={
+    call:async(name:string,...args:unknown[])=>{
+      if (name==="snapshot") {signal=args[6] as AbortSignal;return {text:"当前状态",url:context.url,documentId:"new"};}
+      return {text:"旧正文",totalChars:3,url:context.url,documentId:"old"};
+    },drainTabActivity(){},
+  } as unknown as ToolRpc;
+  const session=new mod.BrowserAgentSession(makeFakeLoop(),null,{emit(){},setStatus(){}},makeModels(),100,null,rpc);
+  const read=session.readUserPageForPrompt as (ctx:typeof context,phase:"task")=>Promise<string|null>;
+  const result=await read.call(session,context,"task");
+  assert.ok(!result?.includes("旧正文"));
+  assert.ok(signal);
+});
+
+test("正文提取器为空时提供完整且未截断的无障碍正文",async()=>{
+  const mod=await loadBundled<SessionModule>("agent/src/session.ts");
+  const context={tabId:7,url:"https://example.com/a",title:"Alpha"};
+  const text="正文".repeat(900)+"末尾原文";
+  const rpc={call:async(name:string)=>name==="snapshot"?
+    {text:"tree head",url:context.url,textEvidence:{truncated:false,fragments:[{id:"1",kind:"text",text}]}}:
+    {text:"",totalChars:0,url:context.url}} as unknown as ToolRpc;
+  const session=new mod.BrowserAgentSession(makeFakeLoop(),null,{emit(){},setStatus(){}},makeModels(),100,null,rpc);
+  const read=session.readUserPageForPrompt as (ctx:typeof context,phase:"task")=>Promise<string|null>;
+  assert.match(await read.call(session,context,"task")??"",/末尾原文/);
+});
+
+test("跨三页后重返未变化的页面，核对仍能读到其正文",async()=>{
+  const mod=await loadBundled<SessionModule>("agent/src/session.ts");
+  const context={tabId:7,url:"https://example.com/a",title:"Alpha"};
+  const rpc={call:async()=>({text:"销量 4700",totalChars:7,url:context.url})} as unknown as ToolRpc;
+  const session=new mod.BrowserAgentSession(makeFakeLoop(),null,{emit(){},setStatus(){}},makeModels(),100,null,rpc);
+  const read=session.readUserPageForPrompt as (ctx:typeof context,phase:"task")=>Promise<string|null>;
+  const ledger=session.goalLedger as import("./goal-ledger.js").GoalLedger;
+  ledger.record("page_at_start",await read.call(session,context,"task")??"");
+  ledger.record("page_at_start","第二页");ledger.record("page_at_start","第三页");
+  ledger.record("page_at_start",await read.call(session,context,"task")??"");
+  const data=ledger.input({snapshot:null,goal:"销量",requestStartedAt:0,copies:[],files:[],lastReply:"4700",tabId:7,page:null,userTookOver:false});
+  assert.ok(data.observations?.some(o=>o.text.includes("4700")));
+});
+
+test("预读取消时原生快照调用也被取消",async()=>{
+  const mod=await loadBundled<SessionModule>("agent/src/session.ts");
+  let signal:AbortSignal|undefined,done!:(value:null)=>void;
+  const rpc={drainTabActivity(){},call:async(name:string,...args:unknown[])=>{
+    if(name!=="snapshot")return null;
+    signal=args[6] as AbortSignal;
+    return new Promise<null>(resolve=>{done=resolve;});
+  }} as unknown as ToolRpc;
+  const session=new mod.BrowserAgentSession(makeFakeLoop(),null,{emit(){},setStatus(){}},makeModels(),100,null,rpc);
+  const read=(session.readUserPageForPrompt as Function).call(session,{url:"https://example.org/",tabId:5,title:"Doc"},"task");
+  (session.abort as Function).call(session);
+  done(null);
+  await read;
+  assert.equal(signal?.aborted,true);
+});
+
+test("冷启动按已写下的上下文去重，未写入的补充仍在下次提供",async()=>{
+  const {ProductContext}=await import("./product-context.js");
+  const {RUN_CONTEXT_HEADER}=await import("./context-fit.js");
+  const previous={role:"user",text:"整理文件"},later={role:"user",text:"只看日期"};
+  const message={role:"user",content:RUN_CONTEXT_HEADER+"\n"+JSON.stringify({task:{runId:"r",goal:"整理文件"},conversationHistory:[previous]})};
+  const product=Object.assign(new ProductContext(),{history:()=>[message]});
+  const get=Reflect.get(product,"newTurns").bind(product);
+  assert.deepEqual(get([previous,later]),[later]);
+  assert.deepEqual(get([previous,later]),[later]);
+});
+
+test("开始读页时先到的补充与原请求一起送出",async()=>{
+  const mod=await loadBundled<SessionModule>("agent/src/session.ts");
+  const sent:string[]=[];
+  const loop=Object.assign(makeFakeLoop(),{prompt:async(text:string)=>{sent.push(text);},steer:async()=>{throw Error("不应单独启动");}});
+  const session=new mod.BrowserAgentSession(loop,null,{emit(){},setStatus(){}},makeModels(),100);
+  let ready!:()=>void;
+  const pending=new Promise<void>(resolve=>{ready=resolve;});
+  Object.assign(session,{
+    readInitialPage:async()=>null,readOpenTabsForPrompt:async()=>null,openSavedPages:async()=>null,
+    isDirectWholePageTranslation:()=>false,mentionedPagesText:(pages:unknown[])=>pages?pending.then(()=>"指定页面"):Promise.resolve(""),
+  });
+  const launch=(session.promptWithFreshPageObservation as Function).call(session,loop,"整理清单",undefined,[]);
+  const extra=(session.steerCurrentTask as Function).call(session,"只保留第一列",undefined,undefined,{pages:[{tabId:1,title:"产品",url:"https://example.org/"}]});
+  await new Promise(done=>setImmediate(done));
+  const premature=sent.length;
+  ready();
+  await Promise.allSettled([launch,extra]);
+  assert.equal(premature,0);
+  assert.equal(sent.length,1);
+  assert.match(sent[0]!,/整理清单[\s\S]*只保留第一列[\s\S]*指定页面/);
+});
+
+test("反复找不到控件时，普通回复和部分交付都等核对",async()=>{
+  const mod=await loadBundled<SessionModule>("agent/src/session.ts");
+  const ladder=new ExploreLadderPolicy(),ext=captureExtension(ladder.extension());
+  const session=new mod.BrowserAgentSession(makeFakeLoop(),null,{emit(){},setStatus(){}},makeModels(),100);
+  session.exploreLadder=ladder;
+  const holds=(event:object)=>(session.holdsAnswer as Function).call(session,event);
+  assert.equal(holds({kind:"text_delta"}),false);
+  for(const target of ["a","b"]) ext.emit("tool_result",{toolName:"click",input:{target},content:[],details:{menuOpened:true,menuExpanded:true},isError:false});
+  assert.ok(holds({kind:"text_delta"}));
+  assert.ok(holds({kind:"user_delivery",delivery:{kind:"finding"}}));
+  assert.equal(holds({kind:"user_delivery",delivery:{kind:"ack"}}),false);
+});
+
+test("恢复等待正文的任务时，仅看到导航栏不能解除限制",async()=>{
+  const mod=await loadBundled<SessionModule>("agent/src/session.ts");
+  const context={tabId:1,title:"文章",url:"https://example.org/article"};
+  const rpc={setPageTarget(){},call:async(name:string)=>name==="page_text"?{...context,text:"",totalChars:0}:{...context,text:"导航栏"}} as unknown as ToolRpc;
+  const loop=makeFakeLoop();
+  const session=new mod.BrowserAgentSession(loop,null,{emit(){},setStatus(){}},makeModels(),100,null,rpc);
+  (session.setSourcePreparation as Function).call(session,true);
+  await (session.resumeInterruptedTask as Function).call(session,{state:"interrupted",runId:"r",goal:"总结全文"},context);
+  assert.equal(session.isSourcePreparationOnly,true);
+});
+
+test("探索后完成填写，稍后生成的结论不能越过此前暂存的文字", async () => {
+  const mod = await loadBundled<SessionModule>("agent/src/session.ts");
+  const ladder = new ExploreLadderPolicy();
+  const ext = captureExtension(ladder.extension());
+  const visible:string[] = [];
+  const session = new mod.BrowserAgentSession(makeFakeLoop(), null, {emit(){},setStatus(){}},makeModels(),100);
+  session.exploreLadder = ladder;
+  session.passVoiceGate = (event:{delta:string}) => visible.push(event.delta);
+  const gate = session.answerGate as {runStarted():void; settle():void};
+  const emit = (delta:string) => (session.emitGatedUiEvent as Function).call(session,{kind:"text_delta",delta});
+  gate.runStarted();
+  for (const target of ["a","b"]) ext.emit("tool_result",{toolName:"click",input:{target},content:[],details:{menuOpened:true,menuExpanded:true},isError:false});
+  emit("正在查找。");
+  ladder.completed("fill");
+  emit("填好了。");
+  gate.settle();
+  assert.deepEqual(visible,["正在查找。","填好了。"]);
+  gate.runStarted();
+  emit("新回答");
+  assert.equal(visible.at(-1),"新回答");
+});

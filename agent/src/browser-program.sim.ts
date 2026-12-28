@@ -368,3 +368,20 @@ test("直接读元素仍须唯一定位，等待专用选项不会被转发",asy
   await runBrowserProgram({code:'return browser.readElement({target:".row",any:true})',call:async(_name,params)=>{calls.push(params);return {};}});
   assert.deepEqual(calls,[{target:".row"}]);
 });
+
+test("导航后补读标记独立步骤和明确的失败信息",async()=>{
+  for(const fails of [true,false]){
+    const steps:string[]=[];
+    const result=await runBrowserProgram({
+      code:'return await browser.navigate({url:"https://a.example/"})',
+      call:async(name)=>{
+        if(name==="navigate")return {url:"https://a.example/",readiness:"complete",workingTabId:5};
+        if(fails)throw new Error("unavailable");
+        return {text:"正文",tabId:5,url:"https://a.example/"};
+      },
+      onStep:step=>{if(step.name==="snapshot")steps.push(step.phase);},
+    });
+    assert.deepEqual(steps,["start","end"]);
+    assert.match(JSON.stringify(result.value),fails?/snapshot.*unavailable/i:/正文/);
+  }
+});

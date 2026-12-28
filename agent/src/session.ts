@@ -15,7 +15,7 @@ import { CopiedFields, type CopyCheck } from "./copied-fields.js";
 import { AnswerCheck } from "./answer-check.js";
 import type { VerifiedRun } from "./answer-check-host.js";
 import { AnswerGate } from "./answer-gate.js";
-import { detailsHaveUnsavedAlert, finalAssistantText, lastAssistantError, lastAssistantHasToolCall, lastAssistantStopReason, type AgentEndEvent } from "./run-messages.js";
+import { memoryChangedInRun, detailsHaveUnsavedAlert, finalAssistantText, lastAssistantError, lastAssistantHasToolCall, lastAssistantStopReason, type AgentEndEvent } from "./run-messages.js";
 import { realtimeBrowserError, REALTIME_FILL_READBACK_TIMEOUT_MS, type RealtimeFillReadback } from './realtime-browser-tools.js';
 import { classifyDirectExecutionFeedback, type ExecutionFeedback } from '../../shared/execution-feedback.js';
 import { isTransientModelError } from "../../shared/provider-busy.js";
@@ -134,6 +134,7 @@ function unansweredRunNotice(hasFinalText: boolean, toolUsedThisRun: boolean): s
   return "模型这次没有回答，可能是请求太频繁或服务暂时不可用。可以再发一次，或换一个模型。";
 }
 
+type StartingPrompt = { submitted?:boolean; corrections?:Array<{ready:Promise<void>;record:CorrectionRecord;images:SessionImageContent[]}> };
 type CorrectionRecord = {
   id:string;input:string|null;text:string;attachments?:Attachment[];
 };
@@ -244,7 +245,7 @@ export class BrowserAgentSession {
   private displayAbort:AbortController|null=null;
   private authorizedDisplayCall: string | null = null;
   private displayWork:Promise<void>|null=null;
-  private starting:object|null=null;
+  private starting:StartingPrompt|null=null;
   private deferredSteers:Array<{text:string;context?:PageContext;attachments?:Attachment[];pages?:PageContext[]}>=[];
   private deliveryRunId: () => string | null = () => null;
   private explicitDelivery = false;
@@ -501,10 +502,10 @@ export class BrowserAgentSession {
   }
 
   async prepareCopyCheck(): Promise<PreparedCopy> {
-    const scope = this.copyScope(), epoch = this.controlEpoch;
+    const scope = this.copyScope();
     const intent = await this.copyIntentForRequest();
     return { ...(intent.range ? {range:intent.range} : {}), record: result => {
-      if (scope === this.copyScope() && epoch === this.controlEpoch && !this.hold.isHeld()) this.copiedFields.record(result, scope);
+      if (scope === this.copyScope()) this.copiedFields.record(result, scope);
     }};
   }
 
@@ -633,6 +634,7 @@ export class BrowserAgentSession {
 
   observeProgramStep(step: ProgramStep): void {
     this.noProgressPolicy?.noteProgramStep(step);
+    if (step.phase === "end" && !step.error) this.exploreLadder?.completed(step.name);
     this.goalLedger.observeProgramStep(step);
 
     if (step.phase === "start") this.noteTyped(enteredValues(step.name, step.params));
@@ -645,6 +647,7 @@ export class BrowserAgentSession {
         executionFact:this.rpc?.getExecutionFact(step.id),
         resultText:step.error ?? (step.name==='screenshot'?'Screenshot captured; image attached to program result.':(JSON.stringify(step.result)??'undefined').slice(0,RESULT_TEXT_MAX)),
         ...(held ? {heldReason:held} : {}),
+        ...(step.error ? {} : submitPressed(step.name,step.result)),
         ...(step.error ? (held ? {} : {reason:step.reason??plainToolError(step.error)}) : fieldReadbackOf(step.result))});
       this.emitReadObservation(step.id,step.name,step.params,step.result,!!step.error);
     }
@@ -896,11 +899,14 @@ if(required.includes(key))candidates.set(key,attachment);
   }
 
   private holdsAnswer(event: AgentUiEvent): boolean {
+    // WHY: A tool can finish exploration between two deltas. A later answer must not overtake the queued text.
+    const pending = !!this.answerGate.held?.length;
+    if (event.kind === "text_delta") return pending || this.exploreLadder?.needsReview() === true;
     const kind = event.kind === 'user_delivery' ? event.delivery.kind : event.kind === 'user_delivery_stream' ? event.stream.kind : null;
 
     if (!kind || kind === 'ack') return false;
 
-    return this.spokenAsk || this.severalAsksNow();
+    return pending || this.spokenAsk || this.severalAsksNow() || this.exploreLadder?.needsReview() === true;
   }
 
   settleAnswerGate(): boolean {
@@ -965,6 +971,11 @@ if(required.includes(key))candidates.set(key,attachment);
     if (this.modelName() === modelId) this.emitThinkingLevel();
   }
   private controlEpoch = 0;
+  private readonly pageReads = new Set<AbortController>();
+  private cancelPageReads():void {
+    for (const read of this.pageReads) read.abort();
+    this.pageReads.clear();
+  }
   private readonly pendingCorrections: CorrectionRecord[] = [];
   private handbackDelivery: { id: string; epoch: number; anchor: string; ids: string[] } | null = null;
   notifyUser(message: string): void { this.callbacks.emit({ kind: "notice", message }); }
@@ -1202,6 +1213,7 @@ if(required.includes(key))candidates.set(key,attachment);
       deliveryEmit.current = event => wrapper.emitValidatedDelivery(event);
       wrapper.productContext = productContext;
       if (productContext) {
+        productContext.history = () => session.agent.state.messages;
         productContext.previousEdits = () => wrapper.goalLedger.previousEdits();
         productContext.sources = wrapper.quoteSources.records;
       }
@@ -1759,7 +1771,14 @@ return;}
 
     if (inputOptions?.pageObservation === "on-demand") {
       const reply = `${finalText}\n\n[Conversation reply: respond to the user's message. The page is background context, not a request for a page summary or a new task. Use tools if needed to answer the actual question.]`;
-      void session.prompt(reply, { ...(images.length > 0 ? { images } : {}), streamingBehavior: "steer" }).catch((err: unknown) => this.emitError(err));
+      this.requestStartedAt = Date.now();
+      this.goalLedger.beginRequest(context ?? null);
+      const run = this.deliveryRunId(), epoch = this.controlEpoch, starting = {};
+      this.starting = starting;
+      const current = () => run === this.deliveryRunId() && epoch === this.controlEpoch && !this.hold.isHeld() && this.starting === starting;
+      void this.openSavedPages(context, epoch, current).then(saved => {
+        if (current()) return this.submitPrepared(session, saved ? `${reply}\n\n${saved}` : reply, images);
+      }).catch((err: unknown) => this.emitError(err)).finally(() => { if (this.starting === starting) this.starting = null; });
     } else {
       const work=this.promptWithFreshPageObservation(session, finalText, context, images, inputOptions?.pages);
 
@@ -1782,6 +1801,24 @@ return;}
     try { await this.startWithFreshPageObservation(session, finalText, context, images, pages, preparationEpoch, preparationRun); } finally {
       if (this.starting === starting) this.starting = null;
     }
+  }
+
+  private async submitPrepared(session:AgentLoop, prompt:string, images:SessionImageContent[]):Promise<void> {
+    const start=this.starting;
+    if (!start) return;
+    const parts=[prompt], attachments=[...images];
+    // WHY: a correction that arrived before the first model call can still be reading a mentioned page.
+    for (const correction of start.corrections ?? []) {
+      await correction.ready;
+      if (this.starting !== start) return;
+      if (!correction.record.input || !this.pendingCorrections.includes(correction.record)) continue;
+      parts.push(correction.record.input);
+      attachments.push(...correction.images);
+    }
+    if (this.hold.isHeld() || this.starting !== start) return;
+    start.submitted=true;
+    for (const correction of start.corrections ?? []) this.unreserveCorrection(correction.record);
+    await session.prompt(parts.join("\n\n"), { ...(attachments.length ? {images:attachments} : {}), streamingBehavior:"steer" });
   }
 
   private async startWithFreshPageObservation(session: AgentLoop, finalText: string, context: PageContext | undefined, images: SessionImageContent[], pages: PageContext[] | undefined, preparationEpoch: number, preparationRun: string | null): Promise<void> {
@@ -1814,7 +1851,7 @@ return;}
     const promptText = [withMentions, observation, referenceNote(openTabs?.references)].filter(Boolean).join("\n\n");
 
     try {
-      await session.prompt(promptText, { ...(images.length > 0 ? { images } : {}), streamingBehavior: "steer" });
+      await this.submitPrepared(session,promptText,images);
     } catch (error) {
       if (!session.isStreaming) this.callbacks.setStatus(this.hold.isHeld() ? "user" : "idle");
       throw error;
@@ -1857,6 +1894,7 @@ return;}
       const failed=result.isError===true;
       const detailReason=(result.details as {reason?:unknown}|undefined)?.reason;
       this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:failed,resultText:firstText(result),
+        ...(failed?{}:submitPressed(name,result.details)),
         ...(failed?{reason:typeof detailReason==='string'&&detailReason?detailReason:plainToolError(firstResultText(result))}:{}),
         executionFact:this.rpc?.getExecutionFact(id)});
       this.emitReadObservation(id,name,input,result,failed);
@@ -1962,28 +2000,30 @@ return;}
     const startedAt = Date.now(), id=`initial-${randomUUID()}`;
     const epoch=this.controlEpoch,run=this.deliveryRunId();
 
+    const controller = new AbortController();
+    this.pageReads.add(controller);
     try {
-      const freshMain = () => (this.rpc!.call("page_text", { tabId, max: PRE_OBSERVATION_MAIN_TEXT_MAX, siteView: "preview" }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<{ sitePreview?: string; text?: unknown; totalChars?: unknown; url?: unknown }>).catch(() => null);
-      const [freshOrRetriedMain, tree] = await Promise.all([
+      const read = async (name:"page_text"|"snapshot", params:Record<string,unknown>) => {
+        if (controller.signal.aborted) return null;
+        const result = await this.rpc!.call(name, params, PRE_OBSERVATION_TIMEOUT_MS, undefined, undefined, undefined, undefined, controller.signal).catch(() => null);
+        return isRecord(result) ? result : null;
+      };
+      const freshMain = () => read("page_text", {tabId,max:PRE_OBSERVATION_MAIN_TEXT_MAX,siteView:"preview"});
+      const [first, tree] = await Promise.all([
         freshMain().then(res => res ?? freshMain()),
-        (this.rpc.call("snapshot", { tabId }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<{ text?: unknown; url?: unknown; textEvidence?: { fragments?: Array<{ text?: unknown }> } }>).catch(() => null),
+        read("snapshot", {tabId}),
       ]);
       const treeUrl = typeof tree?.url === "string" ? tree.url : undefined;
-      let main = freshOrRetriedMain && typeof freshOrRetriedMain.url === "string"
-        && (freshOrRetriedMain.url !== context.url || (treeUrl && freshOrRetriedMain.url !== treeUrl))
-        ? await freshMain()
-        : freshOrRetriedMain;
-
-      if(epoch!==this.controlEpoch||run!==this.deliveryRunId()||this.hold.isHeld())return null;
+      const mainRead = await matchingPageSource(tree,first,context.url,freshMain);
+      if (!mainRead || controller.signal.aborted || epoch!==this.controlEpoch || run!==this.deliveryRunId() || this.hold.isHeld()) return null;
+      let main = mainRead.page;
       const siteInfo = siteSupplement(main, context.url, treeUrl);
       let mainLinks = mainTextLinksBlock(main);
       const preview = pageReading(main);
       let wholeRead = false;
       const readablePage = /^(?:https?|file):/i.test(preview?.url ?? context.url ?? '');
       const treeText = typeof tree?.text === "string" ? tree.text.trim() : "";
-      const treeEvidenceChars = (tree?.textEvidence?.fragments ?? []).reduce((total, fragment) => total + (typeof fragment.text === "string" ? fragment.text.length : 0), 0);
-      const extractorBlank = !preview?.text.trim() && treeEvidenceChars >= AX_TREE_SOURCE_MIN_CHARS;
-      if (readablePage && !extractorBlank && (!preview?.text.trim() || preview.totalChars > preview.text.length)) {
+      if (readablePage && (!preview?.text.trim() || preview.totalChars > preview.text.length)) {
         const scope = await this.resolveSourceScope(run);
         if(epoch!==this.controlEpoch||run!==this.deliveryRunId()||this.hold.isHeld())return null;
         this.runTrace.record('page_read_scope', { scope, tabId, previewChars: preview?.text.length ?? 0, totalChars: preview?.totalChars ?? null });
@@ -1993,15 +2033,15 @@ return;}
         }
         if (scope === 'whole') {
           const exceedsLimit = (preview?.totalChars ?? 0) > ANSWER_SOURCE_MAX_CHARS;
-          const readFull = () => (this.rpc!.call('page_text', { tabId, max: ANSWER_SOURCE_MAX_CHARS }, PRE_OBSERVATION_TIMEOUT_MS) as Promise<{ text?: unknown; totalChars?: unknown; url?: unknown; links?: unknown }>).catch(() => null);
+          const readFull = () => read("page_text", {tabId,max:ANSWER_SOURCE_MAX_CHARS});
           const fullRaw = !exceedsLimit ? await readFull().then(res => res ?? readFull()) : null;
-          const full = pageReading(fullRaw);
+          const full = mainRead.matches(fullRaw) ? pageReading(fullRaw) : null;
           if(epoch!==this.controlEpoch||run!==this.deliveryRunId()||this.hold.isHeld())return null;
           if (!full?.text.trim() || full.url !== (preview?.url ?? context.url) || full.totalChars !== full.text.length) {
             if (this.wholeSourceUnavailable(preview, full, { exceedsLimit, role, tabId, url: context.url }) === 'prepare') this.setSourcePreparation(true);
             main = null;
           } else {
-            main = full;
+            main = {...full};
             mainLinks = mainTextLinksBlock(fullRaw);
             wholeRead = true;
             if (role === 'current') this.goalLedger.recordWholeSource(full.url, full.text);
@@ -2038,6 +2078,7 @@ return;}
       if (!repeat) this.deliveredObservationDigests.add(digest);
       this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, siteChars: siteInfo.length, chars: body.length, mainText: text.length, tree: ax.length, repeat });
 
+      if (repeat && role === "current") this.goalLedger.record(phase === "task" ? "page_at_start" : "page_at_steer", observation);
       return repeat ? this.repeatObservation(context, role, main) : observation;
     } catch (error) {
       this.runTrace.record("pre_observation_failed", {
@@ -2050,7 +2091,7 @@ return;}
       if (error instanceof IncompletePageSource) throw error;
 
       return null;
-    }
+    } finally { this.pageReads.delete(controller); }
   }
 
   steer(text: string, context?: PageContext, attachments?: Attachment[], spoken = false): void {
@@ -2610,6 +2651,27 @@ return;}
     return resolved.page;
   }
 
+  private lastPageWasWaiting(): boolean {
+    const messages = this.session?.agent.state.messages ?? [];
+    for (let i=messages.length-1;i>=0;i--) {
+      const message=messages[i]!;
+      if (message.role!=="user") continue;
+      const blocks=extractObservationBlocks(customText(message.content));
+      if (blocks.length) return blocks.some(block=>block.includes("[SOURCE NOT READY]"));
+    }
+    return false;
+  }
+
+  private resumedObservation(context:PageContext, tree:string, source:PageReading|null):string {
+    if (!this.isSourcePreparationOnly) return freshPageObservationText(context,tree);
+    if (!source?.text.trim() || source.url!==context.url || source.totalChars!==source.text.length) {
+      return freshPageObservationText(context,"[SOURCE NOT READY] Only same-page reading and waiting are available.\n"+tree);
+    }
+    this.setSourcePreparation(false);
+    this.goalLedger.recordWholeSource(context.url,source.text);
+    return freshPageObservationText(context,source.text+"\n\n"+tree,"both");
+  }
+
   async resumeInterruptedTask(snapshot: TaskProgressSnapshot, context?: PageContext, attachments?: Attachment[], pages?: PageContext[]): Promise<void> {
     const resumeEpoch=this.controlEpoch;
 
@@ -2640,7 +2702,8 @@ return;}
 
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
     this.answerCheck.reset();
-    this.setSourcePreparation(false);
+    const waitingForSource = this.isSourcePreparationOnly || this.lastPageWasWaiting();
+    this.setSourcePreparation(waitingForSource);
     this.answerCheck.forgetUnsavedFields();
     this.deliveredResultThisRun = false;
     this.activeGoal = snapshot.goal;
@@ -2681,6 +2744,7 @@ return;}
     }
 
     const mentioned = await this.mentionedPagesText(pages, context);
+    const resumed = waitingForSource ? pageReading(await this.rpc.call("page_text", {tabId:context.tabId,max:ANSWER_SOURCE_MAX_CHARS},PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null)) : null;
     const current = this.conversationSnapshot();
 
     if (this.controlEpoch!==resumeEpoch||this.hold.isHeld()||current && (current.runId !== snapshot.runId || current.state !== "interrupted" || (current.controlVersion??0)!==(snapshot.controlVersion??0))) {
@@ -2743,10 +2807,11 @@ return;}
 
     const earlier = restoredAttachments.filter(a => a.type === "quote").filter(quote => !attachments?.some(sent => sent.id === quote.id));
     const quoted = earlierQuoteNotes(earlier) + quotesOf(attachments) + pickedParts(restoredAttachments, this.modelSeesImages());
-    const prompt = `${withPageContext(continuation, context)}${quoted}${mentioned}\n\n${freshPageObservationText(context, clipped)}`;
     this.requestStartedAt = Date.now();
     this.goalLedger.beginRequest(context);
-    this.goalLedger.record("page_at_start", freshPageObservationText(context, clipped));
+    const observation = this.resumedObservation(context,clipped,resumed);
+    const prompt = `${withPageContext(continuation, context)}${quoted}${mentioned}\n\n${observation}`;
+    this.goalLedger.record("page_at_start", observation);
     const images = extractImages(restoredAttachments);
     void session.prompt(prompt, images.length > 0 ? { images } : undefined).catch((error: unknown) => this.emitError(error));
   }
@@ -2762,7 +2827,7 @@ return;}
   private reserveCorrection(text:string,attachments?:Attachment[]):CorrectionRecord{
     const record={id:randomUUID(),input:null,text,...(attachments?.length?{attachments}:{})};
     this.pendingCorrections.push(record);
-    if (this.starting === null) this.controlEpoch += 1;
+    if (this.starting === null) {this.controlEpoch += 1;this.cancelPageReads();}
     this.callbacks.setStatus("running");
 
     return record;
@@ -2877,6 +2942,12 @@ return;}
     this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
     const images = extractImages(attachments);
     const record = this.reserveCorrection(text, attachments);
+    const start = this.starting;
+    let prepared:(()=>void)|undefined;
+    if (start && !start.submitted && !session.isStreaming) {
+      const ready = new Promise<void>(resolve=>{prepared=resolve;});
+      (start.corrections ??= []).push({ready,record,images});
+    }
     const runId = this.deliveryRunId();
     const epoch = this.controlEpoch;
 
@@ -2903,6 +2974,7 @@ return;}
       record.input = input;
       this.rememberAttachments(attachments);
 
+      if (prepared) return;
       if (images.length) await session.steer(input, images); else await session.steer(input);
 
       if (options?.rewrite && session.interruptText?.()) this.runTrace.record("steer_reshape", { text });
@@ -2910,7 +2982,7 @@ return;}
       this.unreserveCorrection(record);
       this.attachedFiles = [...before, ...this.attachedFiles.filter(a => ![...before, ...(attachments ?? [])].some(b => b.id === a.id))].slice(-16);
       throw error instanceof TaskActionRejected ? error : new TaskActionRejected('这条修改没有送到，原任务没变。请再发一次。');
-    }
+    } finally { prepared?.(); }
   }
 
   abort(): void {
@@ -2921,6 +2993,7 @@ return;}
     this.runTrace.record("abort");
     this.translator.dropPrefetch();
     this.controlEpoch += 1;
+    this.cancelPageReads();
     if (this.starting !== null) { this.starting = null; if (!this.session?.isStreaming) this.session?.clearQueue(); }
     this.cancelPendingHandback();
     this.hold.abort();
@@ -2941,6 +3014,7 @@ return;}
 
     if (this.pendingCorrections.length > 0) this.clearPiSteeringQueue();
     this.controlEpoch += 1;
+    this.cancelPageReads();
     this.starting = null;
     this.cancelPendingHandback();
     this.memoryRuntime?.invalidateUserTurn("steer");
@@ -3073,6 +3147,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       if (epoch !== this.controlEpoch || this.pendingHandback?.epoch !== epoch) return;
       const prompt = text + mentioned;
       this.deliveredResultThisRun = false;
+      this.runClock?.reset();
       this.handbackPromptEpoch = epoch;
       this.armHandbackRestoreTimer(epoch);
 
@@ -3119,10 +3194,11 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
   }
 
   private contextUsage(message: AssistantMessage): Extract<AgentUiEvent, { kind: "context_usage" }> | null {
+    if (message.stopReason === "aborted" || message.stopReason === "error") return null;
     const { input, cacheRead, cacheWrite } = message.usage;
     const used = input + cacheRead + cacheWrite;
     const model = this.session?.model;
-    const selected = this.modelName();
+    const selected = `${message.provider}/${message.model}`;
     const window = model && model.provider === message.provider && model.id === message.model
       ? model.contextWindow
       : this.modelRuntime?.getModel(message.provider, message.model)?.contextWindow ?? model?.contextWindow;
@@ -3160,7 +3236,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
             const text = ev.partial.content.filter(part => part.type === "text").map(part => part.text).join("");
             this.publishQuoteSources(text);
             if (ev.delta.trim() && !this.explicitDelivery) this.deliveredResultThisRun = true;
-            emit({ kind: "text_delta", delta: ev.delta });
+            this.emitGatedUiEvent({ kind: "text_delta", delta: ev.delta });
           }
           else if((ev.type==='toolcall_delta'||ev.type==='toolcall_end')&&this.explicitDelivery){
             const part=ev.partial.content[ev.contentIndex];
@@ -3252,6 +3328,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
             executionFact: this.rpc?.getExecutionFact(event.toolCallId),
             ...(failureReason ? { reason: failureReason } : {}),
             ...(heldReason ? { heldReason } : {}),
+            ...submitPressed(event.toolName,event.result?.details,event.isError),
             ...(!event.isError && (event.result?.details as { sendConfirmed?: unknown } | undefined)?.sendConfirmed === true ? { sendConfirmed: true as const } : {}),
             ...(event.isError ? {} : fieldReadbackOf(event.result?.details)),
             ...(this.skillFacts.has(event.toolCallId) ? { skill: this.skillFacts.get(event.toolCallId)! } : {}),
@@ -3335,7 +3412,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     const finish = () => this.finishAgentEnd(event);
 
     if (this.goalCheckEligible(event.messages)) {
-      this.answerCheck.start(event, this.spokenAsk || this.severalAsksNow(), finish);
+      this.answerCheck.start(event, this.spokenAsk || this.severalAsksNow() || this.exploreLadder?.needsReview() === true, finish);
 
       return;
     }
@@ -3437,6 +3514,8 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       return false;
     }
 
+    // WHY: Plain-text continuation starts at the cut, so the next turn cannot reconstruct buffered deltas.
+    if (hasText && !hasToolCall && this.answerGate.held?.some(item => item.kind === "text_delta")) this.answerGate.release();
     this.lengthRecovery = { key: recoveryKey, count: attempts + 1 };
     const prompt = hasToolCall || !hasText
       ? "Your previous turn hit the output length limit before finishing its tool call, so nothing from that call ran. Keep reasoning brief and execute the next step in smaller chunks (for multi-item HTML/images, render one item or use a compact template loop inside browser_run)."
@@ -3509,8 +3588,11 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     this.steers += 1;
   }
 
+  openingTabId(): number | undefined { return this.activeGoalPage?.tabId; }
+
   userAskedToOpen(): boolean {
-    return OPEN_INTENT.test(this.activeGoal ?? "");
+    const goal = this.activeGoal ?? "";
+    return OPEN_INTENT.test(goal) && !/(?:然后|接着|并且|并|帮我|再|，|,|\band\b|\bthen\b).{0,12}(?:总结|查询|提取|整理|分析|对比|填写|搜索|翻译|summari[sz]e|extract|compare|translate|search|fill)/i.test(goal); // WHY: hardcode-ok 只有单独打开页面的要求才自动展示，阅读任务继续在后台。
   }
 
   deliveryTabId(): number | undefined {
@@ -3521,11 +3603,12 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     const runId = this.deliveryRunId();
     const working = this.rpc?.getPageTarget?.() ?? null;
 
-    if (this.expectedStoppedAgentEnd || this.hold.isHeld() || working === null || !this.runTabs.wasOpenedInRun(runId, working) || !OPEN_INTENT.test(this.activeGoal ?? "")) return;
-    const front = await (this.rpc!.call("get_active_tab", {}, 2_000) as Promise<{ tab?: { id?: unknown } | null } | null>).then(data => (typeof data?.tab?.id === "number" ? data.tab.id : null), () => null);
-    const start = this.activeGoalPage?.tabId ?? null;
-
-    if (front === null || front === working || (start !== null && front !== start)) return;
+    const epoch = this.controlEpoch, start = this.openingTabId();
+    const current = () => runId === this.deliveryRunId() && epoch === this.controlEpoch && !this.expectedStoppedAgentEnd
+      && !this.hold.isHeld() && this.rpc?.getPageTarget?.() === working && this.userAskedToOpen();
+    if (working === null || start === undefined || !current() || !this.runTabs.wasOpenedInRun(runId, working)) return;
+    const data = await this.rpc!.call("get_active_tab", {}, 2_000).catch(() => null);
+    if (!isRecord(data) || !isRecord(data.tab) || data.tab.id !== start || data.tab.id === working || !current()) return;
     await this.rpc!.call("switch_tab", { tabId: working, show: true }, 4_000).catch(() => {});
   }
 
@@ -3660,6 +3743,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
     if(name==='list_tabs'||name==='tabs'&&params?.action==='list'){
       const details=result&&typeof result==='object'&&'details' in result?(result as {details:unknown}).details:result;
+      if (params?.url || isRecord(details) && details.filtered === true) return;
       const tabs=(details as {tabs?:Array<{id?:number}>}|null)?.tabs;
 
       if(Array.isArray(tabs)&&tabs.length<=2048&&tabs.every(tab=>Number.isSafeInteger(tab.id))){
@@ -3773,34 +3857,50 @@ function extractObservationBlocks(text: string): string[] {
   return blocks;
 }
 
-function siteSupplement(page: { url?: unknown; sitePreview?: string } | null, url: string | undefined, treeUrl: string | undefined): string {
+async function matchingPageSource(tree:Record<string,unknown>|null,first:Record<string,unknown>|null,url:string,retry:()=>Promise<Record<string,unknown>|null>) {
+  const matches = (data:Record<string,unknown>|null) => (!data?.url || data.url === url)
+    && (!tree?.documentId || !data?.documentId || data.documentId === tree.documentId);
+  if (tree?.url && tree.url !== url) return null;
+  let page = matches(first) ? first : await retry();
+  if (!matches(page)) return null;
+  const fallback = !pageReading(page)?.text.trim() ? completeTreeSource(tree?.textEvidence) : "";
+  if (fallback) page = {text:fallback, url, totalChars:fallback.length};
+  return {page,matches};
+}
+
+function completeTreeSource(evidence:unknown):string {
+  if (!isRecord(evidence) || evidence.truncated !== false || !Array.isArray(evidence.fragments)) return "";
+  const text = evidence.fragments.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("").trim();
+  return text.length >= AX_TREE_SOURCE_MIN_CHARS && text.length <= ANSWER_SOURCE_MAX_CHARS ? text : "";
+}
+
+function siteSupplement(page: { url?: unknown; sitePreview?: unknown } | null, url: string | undefined, treeUrl: string | undefined): string {
   return page && url && page.url === url && (!treeUrl || treeUrl === url) && typeof page.sitePreview === "string"
     ? page.sitePreview.slice(0, 5400) : "";
 }
 
 function freshPageObservationText(context: PageContext, snapshotText: string, kind: "both" | "text" | "tree" = "tree", role: PageRole = "current"): string {
-  const title = (context.title || "(untitled)").replace(/\s+/g, " ");
   const which = role === "mentioned" ? "a page the user pulled in with @ (not the page they are looking at)" : "the page the user is looking at";
 
   return [
     FRESH_OBSERVATION_HEADER,
     kind === "both"
-      ? `[This is tab ${context.tabId} "${title}" — ${context.url}, ${which}: its main text, then its accessibility tree with element refs. Answer questions about it from the main text in your first round; do not re-read it. Act on it with the refs in the tree.]`
+      ? `[This is tab ${context.tabId}, ${which}: its main text, then its accessibility tree with element refs. Answer questions about it from the main text in your first round; do not re-read it. Act on it with the refs in the tree.]`
       : kind === "text"
-      ? `[This is the main text of tab ${context.tabId} "${title}" — ${context.url}, ${which}. Answer questions about it from this text in your first round; do not re-read it. It has no element refs: to act on the page, snapshot it first or inside browser_run.]`
+      ? `[This is the main text of tab ${context.tabId}, ${which}. Answer questions about it from this text in your first round; do not re-read it. It has no element refs: to act on the page, snapshot it first or inside browser_run.]`
       : role === "mentioned"
-      ? `[This is tab ${context.tabId} "${title}" — ${context.url}, ${which}. Use this observation; do not spend a round re-reading it.]`
-      : `[This is tab ${context.tabId} "${title}" — ${context.url}, ${which}. Act on this observation in your first round: do not spend a round re-reading it. If your working tab is not tab ${context.tabId}, switch to it first (tabs action:"switch").]`,
-    wrapPageContent(redactCredentialText(snapshotText), { tabId: context.tabId, title: context.title, url: context.url }),
+      ? `[This is tab ${context.tabId}, ${which}. Use this observation; do not spend a round re-reading it.]`
+      : `[This is tab ${context.tabId}, ${which}. Act on this observation in your first round: do not spend a round re-reading it. If your working tab is not tab ${context.tabId}, switch to it first (tabs action:"switch").]`,
+    wrapPageContent(redactCredentialText(snapshotText), { tabId: context.tabId, title: redactCredentialText(context.title ?? ""), url: redactCredentialText(context.url) }),
   ].join("\n");
 }
 
 function unchangedPageObservationText(context: PageContext): string {
-  const title = (context.title || "(untitled)").replace(/\s+/g, " ");
 
   return [
     "[FRESH PAGE OBSERVATION — read by the runtime just now, before this task started]",
-    `[Tab ${context.tabId} "${title}" — ${context.url} is unchanged since your earlier observation of it in this conversation: same main text, same accessibility tree, same refs. Use that observation; read again only if the question needs a part it does not show.]`,
+    wrapPageContent("", {tabId:context.tabId,title:redactCredentialText(context.title ?? ""),url:redactCredentialText(context.url)}),
+    `[Tab ${context.tabId} is unchanged since your earlier observation of it in this conversation: same main text, same accessibility tree, same refs. Use that observation; read again only if the question needs a part it does not show.]`,
   ].join("\n");
 }
 
@@ -3858,6 +3958,10 @@ function steerNeedsPageObservation(text: string): boolean {
 
 const READBACK_MATCHES: ReadonlySet<string> = new Set(["same", "reformatted", "not_held", "different", "unreadable"]);
 
+function submitPressed(name: string, data: unknown, failed = false): {submitPressed?:true} {
+  return !failed && name === "fill" && isRecord(data) && isRecord(data.submit) && data.submit.pressed === true ? {submitPressed:true} : {};
+}
+
 function fieldReadbackOf(data: unknown): { readback?: FieldReadback } {
   const readback = (data as { readback?: unknown } | null | undefined)?.readback as Partial<FieldReadback> | undefined;
 
@@ -3888,10 +3992,6 @@ function isAbortLike(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
 
   return /abort/i.test(message);
-}
-
-function memoryChangedInRun(messages: readonly { role: string; toolName?: string; isError?: boolean }[]): boolean {
-  return messages.some((m) => m.role === "toolResult" && m.toolName === "user_memory" && !m.isError);
 }
 
 function runProducedNothing(messages: AgentEndEvent["messages"]): boolean {

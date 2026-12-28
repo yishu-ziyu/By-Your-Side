@@ -66,3 +66,15 @@ test("换个说法查过往任务：给出其余任务的目录让模型自己�
   for (const params of [{ ids: ["hidden"] }, { query: "体检报告" }]) assert.ok(!(await history(params)).includes("体检报告"), "按编号、按原词也读不到");
   runtime.invalidateUserTurn();
 });
+
+test("普通英文提问不引入过往任务，明确追问仍可用",()=>{
+  assert.equal(select([task("old")],"Did you know whales can sing?").tasks.length,0);
+  assert.equal(select([task("old")],"What did you do last time?").tasks.length,1);
+});
+
+test("用户主动保存的浏览偏好保留动作匹配，历史任务仍过滤通用动作",async()=>{
+  const {isNamedForRequest,isRelevantPastTask}=await import("./memory-relevance.js");
+  assert.ok(isNamedForRequest("关闭标签页前先问我","关闭这个标签页"));
+  assert.ok(isNamedForRequest("Always open websites in a new tab","Open this website"));
+  assert.equal(isRelevantPastTask("打开标签页","打开这个标签页",true),false);
+});

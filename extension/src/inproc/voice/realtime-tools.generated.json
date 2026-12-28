@@ -135,67 +135,11 @@
       "properties": {
        "type": "array",
        "items": {
-        "anyOf": [
-         {
-          "type": "string",
-          "const": "textContent"
-         },
-         {
-          "type": "string",
-          "const": "visibleText"
-         },
-         {
-          "type": "string",
-          "const": "value"
-         },
-         {
-          "type": "string",
-          "const": "displayValue"
-         },
-         {
-          "type": "string",
-          "const": "visible"
-         },
-         {
-          "type": "string",
-          "const": "enabled"
-         },
-         {
-          "type": "string",
-          "const": "checked"
-         },
-         {
-          "type": "string",
-          "const": "selected"
-         },
-         {
-          "type": "string",
-          "const": "expanded"
-         },
-         {
-          "type": "string",
-          "const": "pressed"
-         },
-         {
-          "type": "string",
-          "const": "paused"
-         },
-         {
-          "type": "string",
-          "const": "ended"
-         },
-         {
-          "type": "string",
-          "const": "currentTime"
-         },
-         {
-          "type": "string",
-          "const": "duration"
-         }
-        ]
+        "type": "string",
+        "maxLength": 100
        },
        "maxItems": 14,
-       "description": "Read these state properties; omit for complete text/value. A property this element has no valid value for comes back null with a note."
+       "description": "State properties: textContent, visibleText, value, displayValue, visible, enabled, checked, selected, expanded, pressed, paused, ended, currentTime, duration. Unknown names are ignored. Omit for complete text/value."
       },
       "expect": {
        "anyOf": [

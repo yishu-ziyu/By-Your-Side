@@ -1,6 +1,7 @@
 import { OVERLAY_ATTR, OVERLAY_KIND_PAY_STOP } from "../shared/overlay.js";
 import { bringForwardForUser } from "./foreground.js";
-import type { HeldReason } from "../../../shared/protocol.js";
+import { parseExecutionKey } from "./tab-bindings.js";
+import { isLeadSession, type HeldReason } from "../../../shared/protocol.js";
 
 type PayStopWindow = Window & { __sideagentPayStop?: Element | null };
 
@@ -45,18 +46,18 @@ export const payStopText = (label: string) =>
   "The user must click this button themselves. Do not try another way: do not press Enter, do not click another button, do not use browser_run or a script. " +
   "If the page shows the amount, the merchant or the payment method, tell the user; then stop.";
 
-export async function showPayStopOnPage(tabId: number, label: string, x: number, y: number): Promise<void> {
+export async function showPayStopOnPage(tabId: number, label: string, x: number, y: number, sessionId: string): Promise<void> {
   const page = { target: { tabId, frameIds: [0] }, world: "ISOLATED" as const };
   await chrome.scripting.executeScript({ injectImmediately: true, ...page, func: rememberPayButton, args: [x, y] }).catch(() => {});
-  await bringForwardForUser(tabId, "pay_stop");
+  if (isLeadSession(parseExecutionKey(sessionId).sessionId)) await bringForwardForUser(tabId, "pay_stop");
 
   try {
     await chrome.scripting.executeScript({ injectImmediately: true, ...page, func: showPayStop, args: [OVERLAY_ATTR, OVERLAY_KIND_PAY_STOP, label] });
   } catch {  }
 }
 
-export async function stopBeforePay(tabId: number, label: string, x: number, y: number): Promise<never> {
-  await showPayStopOnPage(tabId, label, x, y);
+export async function stopBeforePay(tabId: number, label: string, x: number, y: number, sessionId: string): Promise<never> {
+  await showPayStopOnPage(tabId, label, x, y, sessionId);
 
   throw Object.assign(new Error(payStopText(label)), { executionFact: "not_executed" as const, heldReason: "pay" satisfies HeldReason });
 }

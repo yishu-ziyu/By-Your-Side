@@ -14,7 +14,7 @@ function makeEvent<T extends unknown[] = unknown[]>() {
   };
 }
 
-test("background/index.ts: 懒实例化、双窗口精准路由、全局广播去扇出、waiting 恢复与热唤醒零 get(null)", async () => {
+test("background/index.ts: 懒实例化、双窗口精准路由、全局广播去扇出、waiting 恢复与热唤醒零 get(null)", async t => {
   const onConnect = makeEvent<[unknown]>();
   const onMessage = makeEvent<[unknown, unknown, unknown]>();
   const tabsOnUpdated = makeEvent<[number, unknown, unknown]>();
@@ -281,6 +281,94 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     panelA.onMessage.fire(lost);
     await settle();
     assert.equal(retries().at(-1), "resent");
+
+    const contextUpdate = panelA.received.find(e=>e.kind==="turn_context");
+    assert.ok(contextUpdate?.kind==="turn_context");
+    panelA.received.length=0;
+    panelA.onMessage.fire({kind:"sync",conversationId:"default",afterSeq:contextUpdate.seq});
+    await settle();
+    assert.ok(panelA.received.some(e=>e.kind==="turn_context" && e.seq===contextUpdate.seq));
+
+    const task = (runId:string) => inproc.onMessage.fire({ type:"task_view", conversationId:"conv-5", view:{
+      conversationId:"conv-5",runId,controlVersion:1,observedAt:Date.now(),state:"running",goal:"参考页的任务",
+      revisions:[],page:{tabId:45,urlHash:"abc"},active:[],lastAction:null,waiting:null,results:[],outstanding:[],latestDelivery:null,resumable:false,
+    }} satisfies ServerMessage);
+    task("r1");
+    await settle();
+    const edge = (type: string, extra = {}) => new Promise<unknown>(done => {
+      onMessage.fire({ type, ...extra }, { id:"ext-sim", tab:mockTabs[0], frameId:0 }, done);
+    });
+    const {task: shown} = await edge("EDGE_PILL_GET") as {task: { conversationId: string; runId: string }};
+    assert.equal(shown.conversationId, "conv-5");
+    assert.equal(shown.runId, "r1");
+    const origin = {conversationId:shown.conversationId, runId:shown.runId};
+    inprocSent = [];
+    assert.deepEqual(await edge("EDGE_TASK_STEER", {...origin,text:"只读"}), {ok:true});
+    assert.deepEqual(await edge("EDGE_TASK_ABORT", origin), {ok:true});
+    const actions = inprocSent.filter((msg:any) => msg.type==="task_action").map((msg:any) => [msg.request.action,msg.request.conversationId,msg.request.expectedRunId]);
+    assert.deepEqual(actions,[["steer","conv-5","r1"],["abort","conv-5","r1"]]);
+    task("r2");
+    await settle();
+    assert.deepEqual(await edge("EDGE_TASK_ABORT", origin), {ok:false});
+
+    const {Uplink} = await import("./uplink.js");
+    const {INPROC_VOICE_KEY} = await import("../inproc/shared.js");
+    localStore[INPROC_VOICE_KEY]="simulation";
+    const phases:string[]=[];
+    let wake!: (ready:boolean)=>void;
+    t.mock.method(chrome.runtime,"sendMessage",async (msg:{phase:string;target:string})=>{
+      if (msg.target==="inproc-ptt") phases.push(msg.phase);
+      return {ok:true};
+    });
+    t.mock.method(Uplink.prototype,"ensureInprocPort",()=>new Promise<boolean>(done=>{wake=done;}));
+    const start = edge("ptt",{phase:"start"});
+    await settle();
+    assert.ok(wake);
+    await edge("ptt",{phase:"cancel"});
+    wake(true);
+    await start;
+    assert.deepEqual(phases,["cancel"]);
+    const next = edge("ptt",{phase:"start"});
+    await edge("ptt",{phase:"cancel"});
+    await settle();
+    wake(true);
+    await next;
+    assert.deepEqual(phases,["cancel","cancel"]);
+
+    const {LEAD_SESSION_ID} = await import("../../../shared/protocol.js");
+    async function restoreHeld(id: string, phase: "user" | "draining") {
+      sessionStore["controlGate:"+id] = { owner:"agent", generation:3,lastStatus:"running", sessions:{[LEAD_SESSION_ID]:"user"},
+        team:{groupId:id, generation:1, phase,capturedAt:1000, members:[{sessionId:LEAD_SESSION_ID, role:"lead",phase, tabId:101}]} };
+      panelA.onMessage.fire({kind:"select_conversation",conversationId:id});
+      panelA.onMessage.fire({kind:"sync",conversationId:id,afterSeq:0});
+      await settle();
+    }
+    await restoreHeld("conv-7","user");
+    inproc.onMessage.fire({type:"status",sessionId:"worker-7",conversationId:"conv-7",state:"running"});
+    await settle();
+    inprocSent=[];
+    panelA.onMessage.fire({kind:"control",action:"takeover",conversationId:"conv-7"});
+    await settle();
+    const takeover = inprocSent.find((v:any)=>v.type==="takeover") as {requestId:string;members?:{sessionId:string}[]} | undefined;
+    assert.ok(takeover?.members?.some(m=>m.sessionId==="worker-7"),"从单页接管扩大到整项任务时必须包含其他成员");
+    inproc.onMessage.fire({type:"control_result",requestId:takeover!.requestId,action:"takeover",ok:true,state:"user",conversationId:"conv-7"});
+    await settle();
+    const {PendingControlTimeout}=await import("./control-pending.js");
+    const watch=t.mock.method(PendingControlTimeout.prototype,"arm");
+    await restoreHeld("conv-8","draining");
+    assert.ok(watch.mock.callCount() > 0,"恢复未完成的接管也要恢复超时");
+    inproc.onMessage.fire({type:"conversation_updated", conversation:{...conversations[9]!,runId:"same-run", state:"user"}});
+    await settle();
+    await restoreHeld("conv-9","user");
+    panelA.received.length=0;
+    inprocSent=[];
+    inproc.onMessage.fire({type:"task_control",requestId:"handback",conversationId:"conv-9",action:"resume",runId:"same-run"});
+    await settle();
+    assert.ok(inprocSent.some((m:any) => m.type==="handback"),"先请求交还");
+    assert.ok(!panelA.received.some(m=>m.kind==="handoff_phase" && m.phase==="agent"),"确认之前不恢复助手态");
+    inproc.onMessage.fire({type:"control_result",action:"handback",requestId:"handback",ok:false,state:"user",conversationId:"conv-9"});
+    await settle();
+    assert.ok(panelA.received.some(m=>m.kind==="handoff_phase" && m.phase==="user"));
 
     assert.ok(localGetNullCalls <= 4, `startup/background index must not call local.get(null) (only uplink reads; got ${localGetNullCalls})`);
   } finally {

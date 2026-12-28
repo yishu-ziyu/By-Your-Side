@@ -31,6 +31,7 @@ export function observeForCue(ev: AgentUiEvent): void {
       waitingFor = null;
       awaitingVerdict = false;
       break;
+    case "error":
     case "run_stopped":
       completion = "stopped";
       break;
@@ -57,12 +58,14 @@ export function observeForCue(ev: AgentUiEvent): void {
     case "guide_wait":
       waitOn(ev.waiting ? `guide-${ev.guide?.step ?? ""}` : null);
       break;
-    case "tool_start":
-      if (ev.name === "hand_to_user") waitOn(`hand-${ev.toolCallId}`);
-      break;
     default:
       break;
   }
+}
+
+export function handoffCue(ready: boolean): void {
+  if (ready) waitOn("handoff");
+  else if (waitingFor === "handoff") waitOn(null);
 }
 
 function cueDone(): void {

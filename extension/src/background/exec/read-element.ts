@@ -49,7 +49,7 @@ function typedReadElementError(error: unknown): Error {
   return error instanceof Error ? error : new Error(text);
 }
 
-function readInPage(kind: "ref" | "css", ref: number | null, selector: string | null, properties: ElementProperty[], supplied: Element | null, readback: {deadline:number;originalNode?:boolean} | null, sensitiveName: string, layout = false, readField?: typeof readFieldInPage): ReadReply {
+export function readInPage(kind: "ref" | "css", ref: number | null, selector: string | null, properties: ElementProperty[], supplied: Element | null, readback: {deadline:number;originalNode?:boolean} | null, sensitiveName: string, layout = false, readField?: typeof readFieldInPage): ReadReply {
   try {
     if(readback&&Date.now()>=readback.deadline)throw new Error('READBACK_TIMEOUT');
 
@@ -171,7 +171,7 @@ function readInPage(kind: "ref" | "css", ref: number | null, selector: string | 
       else if (property === 'value' || property === 'displayValue') value = readValueProperty(property === 'displayValue');
       else if (property === 'visible' && element.nodeType !== 3) {
         const style = getComputedStyle(element);
-        value = element.getClientRects().length > 0 && style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.display !== 'none';
+        value = element.getClientRects().length > 0 && Element.prototype.checkVisibility?.call(element,{opacityProperty:true}) !== false && style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.display !== 'none';
       } else if (property === 'enabled' && element.nodeType !== 3) value = !el.matches(':disabled') && el.getAttribute('aria-disabled') !== 'true';
       else if (property === 'checked' && tagName === 'input' && ['checkbox', 'radio'].includes(el.type)) value = el.checked;
       else if (property === 'selected' && tagName === 'option') value = el.selected;
@@ -268,16 +268,21 @@ function readInPage(kind: "ref" | "css", ref: number | null, selector: string | 
 
     if(secretField)data.secret=true;
 
-    if(layout || properties.length === 0){
-      const box=element.nodeType===3?element.parentElement:el;
+    const visibleLayout = (box: Element | null) => {
       const visibleBox = (node: Element) => node.getClientRects().length > 0
-        && (typeof node.checkVisibility !== 'function' || node.checkVisibility({ visibilityProperty: true }));
+        && Element.prototype.checkVisibility?.call(node, {visibilityProperty:true, opacityProperty:true}) !== false;
       let rendered = !!box && visibleBox(box);
       if (box && !rendered && getComputedStyle(box).display === 'contents') {
         for (const child of box.querySelectorAll('*')) {
           if (visibleBox(child)) { rendered = true; break; }
         }
-        if (!rendered && getComputedStyle(box).visibility === 'visible') {
+        const showsContents = (node: Element) => {
+          if (getComputedStyle(node).visibility !== 'visible') return false;
+          let parent = node.parentElement;
+          while (parent && getComputedStyle(parent).display === "contents") parent = parent.parentElement;
+          return !parent || Element.prototype.checkVisibility?.call(parent, {visibilityProperty:true,opacityProperty:true}) !== false;
+        };
+        if (!rendered && showsContents(box)) {
           const range = box.ownerDocument.createRange();
           for (const child of box.childNodes) {
             if (child.nodeType !== Node.TEXT_NODE) continue;
@@ -287,7 +292,10 @@ function readInPage(kind: "ref" | "css", ref: number | null, selector: string | 
         }
       }
 
-      if(rendered)data.layoutText=element.nodeType===3?textContent:maskValue(String(el.innerText??textContent));
+      return rendered;
+    };
+    if(layout || properties.length === 0){
+      if(visibleLayout(element.nodeType===3 ? element.parentElement : el))data.layoutText=element.nodeType===3?textContent:maskValue(String(el.innerText??textContent));
       else data.unrendered=true;
     }
 

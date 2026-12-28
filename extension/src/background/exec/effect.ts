@@ -1,4 +1,5 @@
 import { EMPTY_EFFECT_REPORT, downloadEvidence, pendingRequests, requestEvidence, settleEffectReport, type EffectDownload, type EffectReport, type PageAppeared } from "../../../../shared/effect.js";
+import { redactCredentialText, wrapPageContent } from "../../../../shared/untrusted.js";
 import { undoScrubber } from "../fill-undo.js";
 import { networkRingFor } from "../network-log.js";
 import { withTimeout } from "../timeout.js";
@@ -150,7 +151,7 @@ async function arrive(tabId: number, previousDocumentId: string | undefined): Pr
   return ready();
 }
 
-async function withDocumentChange(tabId: number, token: string, report: EffectReport | undefined, startUrl: string, pageUrl: string, replaced: boolean): Promise<EffectReport | undefined> {
+export async function withDocumentChange(tabId: number, token: string, report: EffectReport | undefined, startUrl: string, pageUrl: string, replaced: boolean): Promise<EffectReport | undefined> {
   const moved = !!startUrl && !!pageUrl && withoutHash(startUrl) !== withoutHash(pageUrl);
 
   if (!moved && !replaced) return report;
@@ -158,7 +159,11 @@ async function withDocumentChange(tabId: number, token: string, report: EffectRe
   const readiness = replaced ? await arrive(tabId, effectDocuments.get(token)) : "complete";
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = URL.canParse(tab?.url ?? pageUrl) ? new URL(tab?.url ?? pageUrl) : null;
-  const where = [tab?.title ? `"${tab.title.slice(0, 120)}"` : "", url ? `${url.origin}${url.pathname}` : ""].filter(Boolean).join(" — ");
+  const address = !url ? "" : url.origin !== "null" && url.protocol !== "blob:"
+    ? url.origin + url.pathname.split("/").map(segment => redactCredentialText(segment)).join("/")
+    : url.protocol === "about:" ? url.protocol + url.pathname : url.protocol;
+  const location = [tab?.title ? redactCredentialText(tab.title).slice(0,120) : "", address].filter(Boolean).join(" — ");
+  const where = location ? wrapPageContent(location) : "";
   const arrived = { url: tab?.url ?? pageUrl, title: tab?.title ?? "", readiness, ...(readiness === "error_page" ? { note: ERROR_PAGE_NOTE } : {}) };
   const state = readiness === "error_page" ? `; ${ERROR_PAGE_NOTE}` : readiness === "timeout" ? "; it was still loading when this step ended" : "";
 
@@ -248,7 +253,7 @@ async function readAppeared(tabId: number, sessionKey: string, roots: Roots | nu
   let live = true;
 
   try {
-    const changes = await withTimeout(readPageChanges(tabId, roots, { scrub: undoScrubber(sessionKey), current: () => live }), PAGE_CHANGES_TIMEOUT_MS, "读新出现的内容超时");
+    const changes = await withTimeout(readPageChanges(tabId, roots, { sessionKey, scrub: undoScrubber(sessionKey), current: () => live }), PAGE_CHANGES_TIMEOUT_MS, "读新出现的内容超时");
 
     return { text: changes?.text ?? "" };
   } catch {
@@ -263,7 +268,7 @@ const DOWNLOAD_WAIT_MS = 3000;
 async function clickDownloads(tabId: number, since: number): Promise<EffectDownload[]> {
   if (!chrome.downloads?.search) return [];
   const startedAfter = new Date(since - 50).toISOString();
-  const deadline = Date.now() + DOWNLOAD_WAIT_MS;
+  const deadline = since + DOWNLOAD_WAIT_MS;
   let items: chrome.downloads.DownloadItem[] = [];
 
   for (;;) {

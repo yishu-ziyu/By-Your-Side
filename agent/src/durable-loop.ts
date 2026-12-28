@@ -154,6 +154,12 @@ export class DurableAgentLoop implements AgentLoop {
   get sessionId(): string { return this.options.sessionId ?? ""; }
 
   async setModel(model: Model<Api>): Promise<void> {
+    if (this.modelRef?.provider !== model.provider || this.modelRef.id !== model.id) {
+      this.warming?.abort();
+      this.warming = undefined;
+      this.lastWarm = undefined;
+      this.modelCalledAt = 0;
+    }
     this.modelRef = model;
     await this.ready;
     await this.configure();

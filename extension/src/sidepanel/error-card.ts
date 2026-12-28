@@ -33,6 +33,7 @@ export function mountErrorCards(host: ErrorCardHost) {
   let stopOnline: (() => void) | null = null;
   let autoUsed = 0;
   let auto = false;
+  let waitingForOwner: { el: HTMLElement; until: number } | null = null;
   let stopCountdown: (() => void) | null = null;
 
   const button = (label: string, act: string, primary = false) => {
@@ -46,7 +47,7 @@ export function mountErrorCards(host: ErrorCardHost) {
   };
 
   const clearOnline = () => { stopOnline?.(); stopOnline = null; };
-  const clearTimers = () => { clearOnline(); stopCountdown?.(); stopCountdown = null; };
+  const clearTimers = () => { waitingForOwner = null; clearOnline(); stopCountdown?.(); stopCountdown = null; };
 
   const superseded = (el: HTMLElement) => [...document.querySelectorAll(".msg.user")].some(u => (el.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
 
@@ -77,17 +78,24 @@ export function mountErrorCards(host: ErrorCardHost) {
         menu.hidden = true;
         trigger.disabled = true;
         trigger.textContent = "正在切换…";
-        row.querySelector('[data-act="later"]')?.remove();
+        const card = presentation?.el;
         stopCountdown?.();
         stopCountdown = null;
-        row.parentElement?.querySelectorAll(".error-card-countdown, .error-card-wait").forEach(el => el.remove());
-
+        const laterButton = row.querySelector<HTMLButtonElement>('[data-act="later"]');
+        if (laterButton) {
+          laterButton.disabled = true;
+          laterButton.textContent = "稍后重试";
+        }
+        const current = () => !!card && presentation?.el === card && card.isConnected && card.contains(trigger);
         try {
           await host.switchModel(option.id);
-          recover(`已换成 ${displayName(option)}`);
+          if (current()) recover(`已换成 ${displayName(option)}`);
         } catch {
+          if (!card || !current()) return;
           trigger.disabled = false;
+          if (laterButton) laterButton.disabled = false;
           trigger.textContent = "换一个模型 ▾";
+          armCountdown(card);
         }
       });
       menu.append(item);
@@ -106,6 +114,9 @@ export function mountErrorCards(host: ErrorCardHost) {
   function later(b: HTMLButtonElement): void {
     b.disabled = true;
     let left = LATER_SECONDS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    stopCountdown?.();
+    stopCountdown = () => clearTimeout(timer);
 
     const tick = () => {
       if (!b.isConnected || !presentation?.el.contains(b)) { b.textContent = "稍后重试"; return; }
@@ -113,7 +124,7 @@ export function mountErrorCards(host: ErrorCardHost) {
       if (left === 0) return recover("已重试");
       b.textContent = `${left} 秒后自动重试…`;
       left -= 1;
-      setTimeout(tick, 1000);
+      timer = setTimeout(tick, 1000);
     };
 
     tick();
@@ -136,8 +147,9 @@ export function mountErrorCards(host: ErrorCardHost) {
     line.replaceChildren(visibleText, spoken);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let owner: boolean | null = null;
-    stopCountdown = () => clearTimeout(timer);
-    const live = () => presentation?.el === el && el.isConnected && el.contains(line);
+    let cancelled = false;
+    stopCountdown = () => { cancelled = true; clearTimeout(timer); };
+    const live = () => !cancelled && presentation?.el === el && el.isConnected && el.contains(line);
 
     const tick = () => {
       if (!live()) return;
@@ -161,7 +173,7 @@ export function mountErrorCards(host: ErrorCardHost) {
 
       if (!live()) return;
 
-      if (!mine) { manual(el); return; }
+      if (!mine) { waitingForOwner = {el, until: due}; manual(el); return; }
 
       if (Date.now() >= due) tick();
     });
@@ -350,6 +362,16 @@ export function mountErrorCards(host: ErrorCardHost) {
   }
 
   const api = {
+    ownerChanged(): void {
+      const waiting = waitingForOwner;
+      waitingForOwner = null;
+      if (!waiting || !presentation || presentation.phase !== "shown" || presentation.el !== waiting.el) return;
+      const {el, copy} = presentation;
+      if (!el.isConnected || superseded(el) || waiting.until <= Date.now() || el.querySelector("button:disabled")) return;
+      auto = true;
+      el.replaceChildren(...render(copy).childNodes);
+      armCountdown(el);
+    },
     recoveryFailed(reason: string): boolean {
       if (presentation?.phase !== "recovering") return false;
       const { el: card, copy } = presentation;

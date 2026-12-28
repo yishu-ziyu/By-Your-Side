@@ -86,7 +86,7 @@ import { detachSoon, sendCommand } from "./debugger.js";
 import { isMarkActionId, markActionUserText } from "../shared/mark-actions.js";
 import { bringForwardForUser } from "./foreground.js";
 import { circledNames, locatedRef } from "./located-names.js";
-import { getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, clearConversationTitle, assertTargetTabOpen, resolveReadableTab } from "./state.js";
+import { rememberRequestWindow, getWorkingTabMap as allWorkingTabs, getWorkingTabId as workingTabForKey, setSessionClaimBlocked as blockKey, executionKey, parseExecutionKey, findSessionsForTab, guardToolAccess, setVisibleConversationId, setWindowVisibleConversation, clearWindowVisibleConversation, setConversationTitle, clearConversationTitles, clearConversationTitle, assertTargetTabOpen, resolveReadableTab } from "./state.js";
 import { isRestrictedPage, RestrictedPageError } from '../../../shared/restricted-page.js';
 import { approveNetworkOrigin, confirmRequest, confirmUnverifiedNetwork, isDirectPublicHost, isNetworkOriginApproved, isNetworkOriginRead, markDirectPublicHost, markNetworkOriginRead, reportSendClick, type SendGuard } from "./send-confirm.js";
 import { readElement } from "./exec/read-element.js";
@@ -285,7 +285,12 @@ chrome.runtime.onInstalled.addListener(() => {
 installCursorSpots();
 
 const pttTimingSink = createVoiceCaptureSink(message => console.debug("[sideagent]", message));
-const pttTiming = (pttId: string, conversationId: string, point: string, at = Date.now()) => pttTimingSink.appendLine(voiceCaptureDayKey(at), pttTimingLine(at, pttId, conversationId, point));
+let pttCleanupDay: string | undefined;
+const pttTiming = (pttId: string, conversationId: string, point: string, at = Date.now()) => {
+ const day = voiceCaptureDayKey(at);
+ if (day !== pttCleanupDay) { pttCleanupDay = day; pttTimingSink.cleanup(at); }
+ pttTimingSink.appendLine(day, pttTimingLine(at, pttId, conversationId, point));
+};
 const pttVoice = createPttVoice((conversationId, message) => controller(conversationId).notice(message, "error"));
 const pttCapsule = installPttCapsule(() => edgePill.refresh(), pttVoice, pttTiming);
 
@@ -874,7 +879,8 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
     panelCreations.set(routed.msg.requestId, port);
   }
 
-  if ((routed.kind !== "sync" && routed.kind !== "panel_window") || !focusedPanel) focusPanel(port);
+  const passive = routed.kind === "sync" || routed.kind === "panel_window" || (routed.kind === "client" && routed.msg?.type === "task_view_query");
+  if (!passive || !focusedPanel) focusPanel(port);
 
   if (routed.kind === "select_conversation") sendConversations(port);
 
@@ -950,18 +956,22 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
 });
 
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
- const msg = raw as { type?: unknown; text?: unknown } | null;
- if (sender.id !== chrome.runtime.id || (msg?.type !== EDGE_TASK_STEER && msg?.type !== EDGE_TASK_ABORT)) return;
+ const msg = raw as { type?: unknown; text?: unknown; conversationId?: unknown; runId?: unknown } | null;
+ if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || (msg?.type !== EDGE_TASK_STEER && msg?.type !== EDGE_TASK_ABORT)) return;
  const tabId = sender.tab?.id;
- void (async () => {
-  let target: ReturnType<typeof controller> | null = null;
-  for (const c of controllers.values()) if (tabId != null && await c.worksOn(tabId)) { target = c; break; }
-  target ??= controller(selectedConversationId);
-  if (msg.type === EDGE_TASK_ABORT) { target.stop(); sendResponse({ ok: true }); return; }
-  const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 2000) : "";
-  sendResponse({ ok: Boolean(text) && await target.spoken(text, undefined, undefined, true) });
- })();
+ const shown = tabId && edgePill.taskFor(tabId);
+ const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 2000) : "";
+ if (!shown || !shown.runId || shown.conversationId !== msg.conversationId || shown.runId !== msg.runId || (msg.type === EDGE_TASK_STEER && !text)) {
+  sendResponse({ok:false});
+  return;
+ }
 
+ const target = controller(shown.conversationId);
+ void target.ready.then(async () => {
+  const live = edgePill.taskFor(tabId!);
+  if (live?.conversationId !== shown.conversationId || live.runId !== shown.runId) return false;
+  return target.edgeAction(shown.runId!, msg.type === EDGE_TASK_STEER ? text : undefined, sender.tab?.windowId);
+ }).then(ok => sendResponse({ok}), () => sendResponse({ok:false}));
  return true;
 });
 
@@ -981,22 +991,32 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
  if (!isPttPageMessage(raw) || sender.id !== chrome.runtime.id || sender.tab?.id == null) return;
  const tab = sender.tab;
  const tabId = tab.id!;
+ // WHY: An immediate cancel must also supersede a start still waiting on settings or the offscreen host.
+ const turn = raw.phase === "stop" ? pttTurn : ++pttTurn;
+ const dropped = () => {
+  if (turn === pttTurn) return false;
+  sendResponse({ok: false, reason: "cancelled"});
+  return true;
+ };
  void (async () => {
-  if (raw.phase === "start" && !(await readVoiceDictationKey()).key) {
+  const configured = raw.phase !== "start" || !!(await readVoiceDictationKey()).key;
+  if (dropped()) return;
+  if (!configured) {
    await chrome.tabs.create({ url: chrome.runtime.getURL(`settings.html?readingTab=${tabId}#voice`) });
    sendResponse({ ok: false, reason: "failed", message: "请先配置网页语音。" });
    return;
   }
   const command: PttCommand = { target: PTT_TARGET, phase: raw.phase };
   const releasedAt = Date.now();
-  if (raw.phase === "start") { pttVoice.prepare(); pttTurn++; reading.interrupt(tabId); pttCapsule.recording(tabId); }
-  const turn = pttTurn;
-  const reply = await (chrome.runtime.sendMessage(command) as Promise<PttReply | undefined>).catch(() => undefined);
+  const ready = raw.phase !== "start" || await transport.ensureInprocPort(5_000);
+  if (dropped()) return;
+  if (raw.phase === "start") { pttVoice.prepare(); reading.interrupt(tabId); pttCapsule.recording(tabId); }
+  const reply = ready ? await (chrome.runtime.sendMessage(command) as Promise<PttReply | undefined>).catch(() => undefined) : undefined;
   const conversationId = conversationForWindow(tab.windowId);
   const conversation = controller(conversationId);
 
-  if (turn !== pttTurn) {  }
-  else if (raw.phase === "cancel") pttCapsule.closed(tabId);
+  if (dropped()) return;
+  if (raw.phase === "cancel") pttCapsule.closed(tabId);
   else if (!reply) {
    const text = "按住说话没有接上：助手还没启动好，稍后再试。";
    conversation.notice(text, "error");
@@ -1004,6 +1024,7 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
   } else if (!reply.ok) {
    if (reply.reason === "permission") {
     await chrome.tabs.create({ url: chrome.runtime.getURL("voice-permission.html") });
+    if (dropped()) return;
     pttCapsule.failed(tabId, "麦克风还没授权，已打开授权页。");
    } else if (reply.reason !== "cancelled") {
     conversation.notice(pttFailureText(reply), "error");
@@ -1024,6 +1045,7 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
 
   sendResponse(reply ?? { ok: false, reason: "failed" });
  })().catch(error => {
+  if (dropped()) return;
   console.error("[ptt] background_failed", raw.phase, tabId, error instanceof Error ? error.message : String(error));
   pttCapsule.failed(tabId, "语音没有接上，请重新按住说话。");
   sendResponse({ ok: false, reason: "failed", message: "语音没有接上" });
@@ -1346,12 +1368,12 @@ async function routeSpoken(tab: chrome.tabs.Tab, conversationId: string, text: s
  const source = probe && typeof probe === "object" && "source" in probe ? probe.source : undefined;
 
  if (!selection) return handOffSpoken(tab, conversationId, text, pttId, undefined, turn);
- const prefetched = reading.prefetch(tab.id!, text, source);
+ const prefetched = reading.prefetch(tab.id!, text, source, turn);
  const routed = reading.route(text, selection, asked);
  const early = await Promise.race([prefetched, routed]);
  const route = early ?? await routed;
 
- if (turn !== pttTurn) { reading.cancelPrefetch(); return; }
+ if (turn !== pttTurn) { reading.cancelPrefetch(turn); return; }
  pttTiming(pttId, conversationId, `routed_${route}`);
  let card = false;
 
@@ -1363,7 +1385,7 @@ async function routeSpoken(tab: chrome.tabs.Tab, conversationId: string, text: s
  }
 
  if (card) return pttCapsule.dismiss(tab.id!);
- reading.cancelPrefetch();
+ reading.cancelPrefetch(turn);
 
  return handOffSpoken(tab, conversationId, text, pttId, selection, turn);
 }
@@ -1845,7 +1867,7 @@ function gazeForRead(sid: string, name: string, params: Record<string, unknown> 
   if (name === "read_element" && typeof params?.target === "string") read = { kind: "element", target: params.target };
   else if (name === "read_elements" && typeof params?.selector === "string") read = { kind: "elements", selector: params.selector };
 
-  if (!read) return;
+  if (!read) { settleGaze(sid, "off"); return; }
   const view = read;
   queueGaze(k, async () => {
     const tabId = await statusTabId(sid, params?.tabId);
@@ -2051,7 +2073,16 @@ function clearHistory(): void {
  void chrome.storage.session.remove(CONTROL_STORE).catch(() => {});
 }
 
+function finishSessionActivity(sid: string) {
+  commitTrail(key(sid));
+  if (lastStatus === "idle") rememberRequestWindow(conversationId);
+  if (!isLeadSession(sid)) return;
+  setConversationRunActivity(conversationId, null);
+  softYield.clearConversation(conversationId);
+}
+
 function dispose(): void {
+ rememberRequestWindow(conversationId);
  disposed = true;
  clearHistory();
 }
@@ -2086,6 +2117,7 @@ type PendingControl =
     }
   | {
       action: "handback";
+      captured: Map<string, { tabId:number; url:string; documentId:string|null }>;
       requestId: string;
       tabId: number;
       timeout: PendingControlTimeout;
@@ -2276,6 +2308,22 @@ async function hydrateControl(): Promise<void> {
     epochRunId = saved?.runId ?? null;
     const applied = applyControlSnapshot(gate, got[CONTROL_STORE], team);
     lastStatus = applied.lastStatus;
+    const recovering = team.view();
+    if (recovering?.phase === "draining") {
+      const wait = beginTakeoverWait();
+      const requestId = nextControlRequestId("takeover");
+      const first = recovering.members[0]?.tabId;
+      const pageTabId = first != null && recovering.members.every(m => m.tabId === first && gate.isSessionBlocked(m.sessionId)) ? first : undefined;
+      const generation = pageTabId == null ? (await gate.beginTakeover(CONTROL_TIMEOUT_MS)).generation : gate.gen;
+      exchange.state = {phase:"takeover",wait,request:{
+        action:"takeover", requestId, generation, pageTabId, fallbackStatus:lastStatus,
+        undo:() => { for (const m of recovering.members) {
+          gate.releaseSession(m.sessionId);
+          setSessionClaimBlocked(m.sessionId,false);
+        } },
+        timeout:new PendingControlTimeout(CONTROL_TIMEOUT_MS, () => failPendingControl(requestId,"助手没有确认恢复接管，请重新接管。")),
+      }};
+    }
 
     if (applied.restoredUser || teamHeld()) {
       lastStatus = "user";
@@ -2558,6 +2606,7 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
 
     if (!acc.accept) {
       emitNotice("交还确认已过期，已忽略。", "error");
+      emitHandoffPhase("user");
       emitLocalStatus("user");
       void showUserControlGuarded(pending.tabId);
 
@@ -2573,6 +2622,16 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
 
   if (anyRestored && view) {
     const applied = applyMemberGates(gate, view);
+    const restored = view.members.filter(m => m.phase === "restored");
+    void returnCursorsForSessions(restored.map(m => key(m.sessionId)));
+    for (const member of restored) {
+      const page = pending.captured.get(member.sessionId);
+      if (!page || (member.tabId != null && member.tabId !== page.tabId)) continue;
+      leaveAuthorizedUserPhase(page.tabId, `takeover:${conversationId}`);
+      handleTabHandback(conversationId, page.tabId, page.url, page.documentId);
+      refreshObservedDocument(page.tabId, key(member.sessionId), page.documentId, page.url);
+      void glowPage(key(member.sessionId), page.tabId);
+    }
 
     for (const m of view.members) {
       statusBySession.set(m.sessionId, m.phase === "restored" ? "running" : "user");
@@ -2581,9 +2640,11 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
     }
 
     if (applied.globalHandback || allRestored) {
+      emitHandoffPhase("agent");
       void hideControlBannersForOwner(conversationId, pending.tabId != null ? [pending.tabId] : []);
       emitLocalStatus("running");
     } else {
+      emitHandoffPhase("user");
       emitLocalStatus("user");
       void showUserControlGuarded();
     }
@@ -2593,6 +2654,7 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
     return;
   }
 
+  emitHandoffPhase("user");
   emitLocalStatus("user");
   void showUserControlGuarded(pending.tabId);
   emitTeam();
@@ -2732,11 +2794,7 @@ return;}
       noteRunSettle(conversationId, msg.state === "running" ? { busy: true, checking: false } : { busy: lastStatus !== "idle" });
 
       if (msg.state === "idle") {
-        commitTrail(key(sid));
-        if (isLeadSession(sid)) {
-          setConversationRunActivity(conversationId, null);
-          softYield.clearConversation(conversationId);
-        }
+        finishSessionActivity(sid);
       }
 
       if (msg.state === "running") {
@@ -3115,13 +3173,13 @@ async function drainPage(sessionIds: string[]): Promise<{ generation: number; su
 }
 
 async function stopRunningLoad(sessionIds: string[], tabId: number | undefined): Promise<void> {
-  if (!gate.hasRunningStep(tabId != null ? sessionIds : undefined)) return;
-  const target = tabId ?? await getWorkingTabId();
-
-  if (target == null) return;
-
-  // WHY: chrome.tabs has no way to cancel a pending navigation; without this the in-flight step moves the page after the user owns it.
-  try { await sendCommand(target, "Page.stopLoading"); } catch { }
+  const running = sessionIds.filter(id => gate.hasRunningStep([id]));
+  if (!running.length) return;
+  // WHY: Each member may have its own page. Only stop pages with work still in flight.
+  const targets = tabId != null ? [tabId] : await Promise.all(running.map(id => getWorkingTabId(id)));
+  await Promise.all([...new Set(targets)].map(async target => {
+    if (target != null) await sendCommand(target, "Page.stopLoading").catch(() => {});
+  }));
 }
 
 async function handleTakeover(requestedTabId?: number,remoteRequestId?:string,wholeTask=false,ask?:string,targets?:string[]): Promise<void> {
@@ -3143,7 +3201,10 @@ async function handleTakeover(requestedTabId?: number,remoteRequestId?:string,wh
   if (exchange.captureToken !== null) { emitNotice("正在读原任务的页面…"); return; }
   handoffAsk = ask ?? null;
 
-  if (gate.isUser() || team.view()?.phase === "user") {
+  const held = team.view();
+  const alreadyHeld = held?.phase === "user" && !wholeTask && requestedTabId != null
+    && held.members.some(member => member.tabId === requestedTabId && gate.isSessionBlocked(member.sessionId));
+  if (gate.isUser() || alreadyHeld) {
     void showUserControlGuarded();
     emitLocalStatus("user");
     emitTeam();
@@ -3333,6 +3394,7 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
 
   emitHandoffPhase("rereading");
   const pages = [];
+  const captured = new Map<string, { tabId:number; url:string; documentId:string|null }>();
 
   const settleCancelled = () => { if (handbackCaptureSeq === token + 1 || exchange.captureToken === token) emitHandoffPhase(teamHeld() ? "user" : "agent"); };
 
@@ -3355,12 +3417,10 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
 
     if (bound) {
       try {
-        snapshot = (await snapshotTab(bound.id)).text;
+        snapshot = (await snapshotTab(bound.id, "full_page", key(member.sessionId))).text;
         const currentDoc = await readCurrentDocument(bound.id).catch(() => null);
         const liveUrl = currentDoc?.url ?? bound.url;
-        leaveAuthorizedUserPhase(bound.id, `takeover:${conversationId}`);
-        handleTabHandback(conversationId, bound.id, liveUrl, currentDoc?.documentId ?? null);
-        refreshObservedDocument(bound.id, key(member.sessionId), currentDoc?.documentId ?? null, liveUrl);
+        captured.set(member.sessionId, { tabId:bound.id, url:liveUrl, documentId:currentDoc?.documentId ?? null });
       } catch (e) {
         snapshotError = oneLine(e);
         emitNotice(`读不了 ${displayNameFor(member.sessionId)} 的页面：${snapshotError}。这个页面仍归你。`, "error");
@@ -3384,20 +3444,12 @@ async function readAndHandBack(remoteRequestId: string | undefined, token: numbe
     return;
   }
 
-  await returnCursorsForSessions(frozen.map((member) => key(member.sessionId)));
-
-  if (exchange.captureToken !== token || gate.gen !== generation || !teamHeld()) { settleCancelled(); return; }
-
-  for (const page of pages) {
-    if (page.ok && page.context?.tabId != null) void glowPage(key(page.sessionId), page.context.tabId);
-  }
-
-  emitHandoffPhase("agent");
   const leadPage = pages.find((p) => isLeadSession(p.sessionId) && p.ok);
   const members = pages.map(toTeamMemberHandback);
   const requestId = remoteRequestId ?? nextControlRequestId("handback");
   const pending: Extract<PendingControl, { action: "handback" }> = {
     action: "handback",
+    captured,
     requestId,
     tabId: leadPage && leadPage.ok ? leadPage.context.tabId : activeId ?? 0,
     timeout: new PendingControlTimeout(CONTROL_TIMEOUT_MS, () =>
@@ -3494,6 +3546,7 @@ if(!current)return;remoteControl=null;clearTimeout(current.timer);current.abortA
 
 function pauseEchoSatisfied(request: Extract<ServerMessage, { type: "task_control" }>): boolean {
   const view = team.view();
+  if (request.scope === "page" && !gate.isUser() && !view?.members.some(member => member.tabId === request.tabId)) return false;
   const scopeIds = request.scope === "page" && view?.members.length ? view.members.map(m => m.sessionId) : undefined;
   const membersAllBlocked = view ? view.members.every(m => gate.isSessionBlocked(m.sessionId)) : false;
 
@@ -3562,7 +3615,7 @@ return;}
     } else await handleHandback(request.requestId);
 
     if(remoteControl===current&&exchange.pending?.requestId!==request.requestId){
-      if(request.action==='pause'&&(gate.isUser()||team.view()?.phase==='user'))finishRemoteControl(true);
+      if(request.action==='pause'&&pauseEchoSatisfied(request))finishRemoteControl(true);
       else if(request.action==='resume'&&team.view()?.members.some(m=>m.phase==='restoring'))return;
       else if(request.action==='resume'&&team.view()?.phase==='restored')finishRemoteControl(true);
       else finishRemoteControl(false,'页面控制没有改变。');
@@ -3742,7 +3795,8 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
 
           const retry = pendingRetries.get(port);
           pendingRetries.delete(port);
-          void attachPageContext(client, panelWindow.get(port)).then((enriched) => {
+          const sourceWindow = panelWindow.get(port) ?? popoutSource(port.sender?.url);
+          void attachPageContext(client, sourceWindow).then((enriched) => {
             const mentioned = wireClient.type === "task_action" ? wireClient.request.pages : undefined;
             if (entry.item.kind === "user" && (enriched.context || mentioned?.length)) {
               const { title, url, selection } = enriched.context ?? { title: "", url: "", selection: undefined };
@@ -3762,7 +3816,9 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
               ? {...wireClient,conversationId,request:{...wireClient.request,context:enriched.context,attachments:enriched.attachments}}
               : { ...enriched, conversationId };
 
-            if (!uplink.sendClientMessage(original)) {
+            const sent = uplink.sendClientMessage(original);
+            if (sent && client.type === "user_message" && lastStatus === "idle") rememberRequestWindow(conversationId, sourceWindow);
+            if (!sent) {
               panelHistory.markUndelivered(entry.seq, original);
               flushHistory();
               broadcast({ kind: "delivery", seq: entry.seq, ok: false, text: client.text, original } satisfies BgToPanel);
@@ -3950,6 +4006,9 @@ function syncPanel(rawPort: chrome.runtime.Port, afterSeq?: number) {
         }
 
         port.postMessage({ kind: "history", entries: panelHistory.since(afterSeq ?? 0), replay: true } satisfies BgToPanel);
+        if (afterSeq) for (const {seq, item} of panelHistory.recentContexts(afterSeq)) {
+          if (item.kind === "user" && item.context) port.postMessage({ kind:"turn_context", seq, context:item.context });
+        }
         port.postMessage({ kind: "server", msg: { type: "status", state: lastStatus } } satisfies BgToPanel);
 
         const status: Extract<ServerMessage, { type: "team_status" }> = { type: "team_status", team: team.view() };
@@ -4005,6 +4064,16 @@ async function noteExchange(item: WaitingExchange): Promise<void> {
 }
 
 return { importReading, tellRestored: () => { void historyReady.then(() => restoredExchanges.splice(0).forEach(tellAssistant)); }, noteExchange, clearHistory, dispose, noteHelloOk, reconcileRun: reconcileControlRun, needsControlBanner: () => !controlHydrated || pageIsYours(), isUserHeld: (sid: string) => gate.isSessionBlocked(sid), callbacks, handlePanelMessage, syncPanel, deliverAsk, restoreControlBannerOnUpdate, restoreControlBannerOnActivate, runMarkAction, handback: () => requestPanelControl('resume'),
+edgeAction: async (runId: string, text?: string, windowId?: number) => {
+  const context = text ? (await attachPageContext({ type:"steer" as const, text, context:undefined as PageContext | undefined },windowId)).context : undefined;
+  const view = lastTaskViews.get(conversationId);
+  if (view?.state !== "running" || view.runId !== runId) return false;
+  const request: TaskActionRequest = { requestId:crypto.randomUUID(), conversationId, source:"text", expectedRunId:runId,
+    ...(text ? {action:"steer", text, context} : {action:"abort", scope:"task"}) };
+  const sent = uplink.sendClientMessage({type:"task_action", request});
+  if (sent && text) recordAndBroadcastHistory({kind:"user", text, requestId:request.requestId});
+  return sent;
+},
 spoken: async (text: string, context?: PageContext, card?: NudgeCard, typed = false, attachments?: import("../../../shared/protocol.js").Attachment[]) => {
   const sent = uplink.sendClientMessage(await attachPageContext({ type: lastStatus === "idle" ? "user_message" : "steer", text, context, ...(attachments?.length ? { attachments } : {}), ...(card || typed ? {} : { spoken: true as const }) }));
 

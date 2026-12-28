@@ -278,3 +278,21 @@ test("工作页在预检后关闭，后台重启也不误用当前活动页", as
   await restored.setWorkingTab(11,key);
   assert.equal((await restored.resolveWorkingTab(undefined,key)).id, 11);
 });
+
+test("等待模型时切到别的窗口，浮窗任务仍读取原窗口，关掉原窗不串页",async()=>{
+  const harness=createStateHarness();
+  const first={id:12,windowId:1,title:"A",url:"https://a.example",active:true};
+  const other={id:22,windowId:2,title:"B",url:"https://b.example",active:true};
+  const api=globalThis.chrome;
+  Object.assign(api.tabs,{query:async(q:{windowId?:number})=>[...harness.tabs.values()].filter(t=>t.windowId===(q.windowId??2))});
+  Object.assign(api.windows,{getLastFocused:async()=>({id:2})});
+  harness.tabs.set(12,first); harness.tabs.set(22,other);
+  const state=await import("./state.js");
+  const k=executionKey("pop-ctx");
+  state.rememberRequestWindow("pop-ctx",1);
+  assert.equal((await state.resolveReadableTab(undefined,k)).id,12);
+  harness.tabs.delete(12);
+  await assert.rejects(state.resolveReadableTab(undefined,k),/没有可读取/);
+  state.rememberRequestWindow("pop-ctx",undefined);
+  assert.equal((await state.resolveReadableTab(undefined,k)).id,22);
+});

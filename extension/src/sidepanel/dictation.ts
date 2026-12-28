@@ -151,7 +151,26 @@ export function mountDictation(opts: {
     }
   };
 
+  let finalizingChrome = false;
+  function finishChrome(r: SpeechRecognitionLike): void {
+    if (finalizingChrome) return;
+    finalizingChrome = true;
+    const finish = () => {
+      clearTimeout(timer);
+      if (rec !== r) return;
+      rec = null;
+      r.onresult = r.onend = r.onerror = null;
+      finalizingChrome = false;
+      stop(true);
+    };
+    const timer = setTimeout(finish, 1500);
+    r.onend = finish;
+    r.onerror = finish;
+    try { r.stop(); } catch { finish(); }
+  }
+
   const stopRecognition = (abort: boolean): void => {
+    finalizingChrome = false;
     const r = rec;
     rec = null;
     if (!r) return;
@@ -366,6 +385,7 @@ export function mountDictation(opts: {
       provisional = undefined;
     }
     if (phase !== "recording") return;
+    if (keep && engine === "chrome" && rec) return finishChrome(rec);
     phase = "idle";
     const mine = session;
     const conversation = conversationAtStart;

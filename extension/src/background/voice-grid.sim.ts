@@ -154,3 +154,16 @@ test('不在前台或链接与控件对不上时，不返回行列目标', async
   assert.equal(await look(), undefined);
   await assert.rejects(snapshot({ tabId: 1, voiceGrid: { row: 0, column: 1 } }, 'lead'), /DECISION_INVALID/);
 });
+
+test("没找到行列时保留当前快照种类，找到后只登记该链接", async () => {
+  const {clearAxSnapshot, snapshotRefKind, isAxRef} = await import("./axstate.js");
+  const {observeVoiceGrid} = await import("./browser-observation.js");
+  draft=null;
+  clearAxSnapshot(1);
+  found=null;
+  assert.equal(await observeVoiceGrid(1,"lead",{row:2,column:3}),undefined);
+  assert.equal(snapshotRefKind(1),"dom");
+  await observe();
+  assert.ok(isAxRef(1,125));
+  assert.equal(isAxRef(1,11),false);
+});

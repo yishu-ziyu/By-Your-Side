@@ -122,3 +122,18 @@ test("second consecutive stopReason=length stops cleanly and surfaces explicit t
   const truncationNotice = h.events.find(e => e.kind === "notice" && e.progress !== true && typeof e.message === "string" && e.message.includes("长度上限"));
   assert.ok(truncationNotice, "expected explicit truncation notice when second turn still hits length");
 });
+
+test("查找期间暂存的回答被截断，接着写之前仍能看到前半段", async () => {
+  const { BrowserAgentSession } = await loadBundledSession();
+  const h = makeHarness();
+  const session = new BrowserAgentSession(h.loop, null, {emit: event => h.events.push(event as Record<string, unknown>),setStatus(){}},makeModels(kimiModel),100);
+  session.deliveryRunId = () => "run-continued";
+  const gate = session.answerGate as {runStarted():void;held:unknown[]};
+  gate.runStarted();
+  gate.held.push({kind:"text_delta", delta:"前半段"});
+  const recover = session.tryRecoverTruncatedTurn as Function;
+  assert.ok(recover.call(session,{type:"agent_end",messages:[{role:"assistant",stopReason:"length",content:[{type:"text",text:"前半段"}]}]}));
+  gate.runStarted();
+  (session.emitGatedUiEvent as Function).call(session,{kind:"text_delta",delta:"后半段"});
+  assert.deepEqual(h.events.filter(e=>e.kind==="text_delta").map(e=>e.delta),["前半段","后半段"]);
+});

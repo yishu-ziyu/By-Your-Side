@@ -112,7 +112,9 @@ export function holdPendingMessage(card: HTMLElement, bubble: HTMLElement | null
 
   if (!slot) return;
   bubble.classList.add("held-pending");
+  const context = bubble.nextElementSibling;
   slot.append(bubble);
+  if (context?.matches(".ctx-chips")) slot.append(context);
 }
 
 function invert(first: DOMRect, last: DOMRect): string {
@@ -150,7 +152,9 @@ function paintConnected(card: HTMLElement, model: string | null): void {
 function releaseHeld(bubble: HTMLElement, card: HTMLElement): void {
   bubble.classList.remove("held-pending");
   bubble.style.transform = "";
+  const context = bubble.nextElementSibling;
   card.after(bubble);
+  if (context?.matches(".ctx-chips")) bubble.after(context);
 }
 
 export async function playConnectArrival(card: HTMLElement, model: string | null, bubble: HTMLElement | null): Promise<void> {

@@ -206,6 +206,7 @@ function openedPageTitle(resultText: string): string | null {
     title = line[2] ?? "";
   }
 
+  if (!title) title = /^Created tab \d+: (.+?) — \S+; document:/.exec(resultText)?.[1] ?? "";
   title = title.trim();
 
   if (!title || /^https?:\/\//.test(title)) return null;
@@ -217,7 +218,9 @@ export function toolEndForUi<T extends { kind: "tool_end"; name: string; isError
   const { resultText, ...rest } = event;
   const text = resultText ?? "";
   const pageTitle = event.isError ? null : (event.pageTitle?.trim() || openedPageTitle(text));
-  const timeout = event.isError ? describeTimeout(text) : null;
+  const notReady = ["navigate", "open_tab", "tabs"].includes(event.name) &&
+    /^(?:Navigation result: |Created tab \d+: |Opened ).*; document: timeout(?:[.\n]|$)/.test(text);
+  const timeout = event.isError ? describeTimeout(text) : notReady ? { copy: "页面加载超时，内容可能不完整", retry: false } : null;
 
   return {
     ...rest,
