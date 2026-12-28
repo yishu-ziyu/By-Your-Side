@@ -33,3 +33,9 @@ test("天数不能只匹配末位", () => {
   for (const answer of ["16天", "十六天", "1.6天", "6天或16天"]) assert.equal(grade("days", answer, [], 0), false, answer);
   for (const answer of ["6 天", "六天。"]) assert.ok(grade("days", answer, [], 0));
 });
+
+test("编号列表和自然中文不引入多余的数量", () => {
+  assert.ok(grade("bc", "1、SJ85：64\n2、YS16：92", [], 0));
+  assert.ok(grade("days", "一共六天", [], 0));
+  assert.equal(grade("days", "十六 天", [], 0), false);
+});
