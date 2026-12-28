@@ -3514,6 +3514,8 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       return false;
     }
 
+    // WHY: Plain-text continuation starts at the cut, so the next turn cannot reconstruct buffered deltas.
+    if (hasText && !hasToolCall && this.answerGate.held?.some(item => item.kind === "text_delta")) this.answerGate.release();
     this.lengthRecovery = { key: recoveryKey, count: attempts + 1 };
     const prompt = hasToolCall || !hasText
       ? "Your previous turn hit the output length limit before finishing its tool call, so nothing from that call ran. Keep reasoning brief and execute the next step in smaller chunks (for multi-item HTML/images, render one item or use a compact template loop inside browser_run)."
