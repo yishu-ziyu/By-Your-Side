@@ -64,7 +64,7 @@ function speechFor(capsule: PttCapsule): string | null {
 }
 
 export function installPttCapsule(onChange: () => void, voice: PttVoice, timing: PttTiming = () => {}) {
-  type Capture = { phase: "idle" } | { phase: "recording"; tabId: number } | { phase: "tracking"; task: Tracked };
+  type Capture = { phase: "idle" } | { phase: "recording" | "failed"; tabId: number } | { phase: "tracking"; task: Tracked };
   let capture: Capture = { phase: "idle" };
   const trackedTask = () => capture.phase === "tracking" ? capture.task : null;
 
@@ -140,7 +140,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
     if (view.state === 'failed') return show(t.tabId, { phase: 'failed', reason: '出错了，回侧栏看看。' });
     const goal = view.goalStatus;
 
-    if (goal?.status === 'waiting') return showAndSay(t, { phase: 'waiting', heard: t.heard, reason: goal.remaining ?? '需要你回一句' });
+    if (goal?.status === 'waiting') return showAndSay(t, { phase: 'waiting', heard: t.heard, reason: goal.remaining ?? '需要你回一句', ...(t.card ? {card:t.card} : {}) });
     const left = goal && goal.status !== 'done' ? goal.remaining ?? view.latestDelivery?.unfinished?.[0] ?? null : null;
     showAndSay(t, { phase: 'done', heard: t.heard, result: t.result ? firstSentence(t.result) : '做完了。', left, ...t.card ? { card: t.card } : {} });
   };
@@ -179,7 +179,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
       clearTimeout(tracked.settle);
       show(tracked.tabId, null);
     }
-    if (capture.phase === "recording" && capture.tabId !== nextTabId) show(capture.tabId, null);
+    if ((capture.phase === "recording" || capture.phase === "failed") && capture.tabId !== nextTabId) show(capture.tabId, null);
   };
 
   return {
@@ -195,8 +195,9 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
       if (last) show(t.tabId, last.phase === 'doing' ? { phase: 'waiting', heard: t.heard, reason: '助手断线了。在侧栏看做到哪了，没做完就点「继续原任务」。' } : last);
       onChange();
     },
-    tabId: () => capture.phase === "recording" ? capture.tabId : trackedTask()?.tabId ?? null,
+    tabId: () => capture.phase === "recording" || capture.phase === "failed" ? capture.tabId : trackedTask()?.tabId ?? null,
     replay(tabId: number) {
+      if (capture.phase === "failed" && capture.tabId === tabId) { capture = {phase:"idle"}; onChange(); }
       const task = trackedTask();
       if (task?.tabId === tabId) show(tabId, current(task));
     },
@@ -221,18 +222,18 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
     failed(tabId: number, reason: string, heard?: string) {
       hideOtherTab(tabId);
       clearTimeout(trackedTask()?.settle);
-      capture = { phase: "idle" };
+      capture = { phase: "failed", tabId };
       show(tabId, heard ? { phase: 'failed', reason, heard } : { phase: 'failed', reason });
       onChange();
     },
     closed(tabId: number) {
       if (capture.phase === "tracking" && capture.task.tabId === tabId) { clearTimeout(capture.task.settle); silence(capture.task); capture = { phase: "idle" }; voice.hush(); }
 
-      if (capture.phase === "recording" && capture.tabId === tabId) capture = { phase: "idle" };
+      if ((capture.phase === "recording" || capture.phase === "failed") && capture.tabId === tabId) capture = { phase: "idle" };
       onChange();
     },
     dismiss(tabId: number) {
-      if (capture.phase === "recording" && capture.tabId === tabId) capture = { phase: "idle" };
+      if ((capture.phase === "recording" || capture.phase === "failed") && capture.tabId === tabId) capture = { phase: "idle" };
       show(tabId, null);
       onChange();
     },

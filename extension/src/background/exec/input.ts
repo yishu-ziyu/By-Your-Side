@@ -21,14 +21,14 @@ import { getWorkingTabId, resolveWorkingTab } from "../state.js";
 import { resolveKey } from "../../shared/keymap.js";
 import { addAxRefs, axBackendNodeFor, isAxNode } from "../axstate.js";
 import type { AxNodeLite } from "../axtree.js";
-import { wrapPageContent } from "../../../../shared/untrusted.js";
+import { redactCredentialText, wrapPageContent } from "../../../../shared/untrusted.js";
 import { observedNodeRange, OBSERVED_NODE_RECT_JS } from "../observed-node-rect.js";
 import { refindDetachedRef } from "../ref-refind.js";
 import { cursorContext } from "../cursor-context.js";
 import { withIsolatedReadContext } from "../isolated-read-context.js";
 import { oneLine } from "../util.js";
 import { isPayLabel, isSendLabel, resolveImplicitMarkActions, sendLabelKind } from "../../shared/mark-actions.js";
-import { confirmCommit, takeDeleteAgreement, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
+import { confirmCommit, rememberDeleteDialog, takeDeleteAgreement, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
 import { stopBeforePay } from "../pay-stop.js";
 import { getMarkMotion } from "../mark-motion.js";
 import { parseExecutionKey } from "../tab-bindings.js";
@@ -224,8 +224,32 @@ async function readCommitDetails(tabId: number, x: number, y: number, kind: Comm
     const found = read.result?.value;
     if (!found || target === null) return { binding: "unavailable", route: "click", kind };
 
-    return { binding: await textSha256(`${target}\0${found.values}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}) };
+    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}) };
   } catch { return { binding: "unavailable", route: "click", kind }; }
+}
+
+async function deleteDialogSnapshot(tabId: number) {
+  return chrome.scripting.executeScript({target: {tabId}, world: "ISOLATED", func: () => {
+    const visible = (node: Element) => node.getClientRects().length && Element.prototype.checkVisibility.call(node);
+    const dialogs = [...document.querySelectorAll('dialog,[role="dialog"],[role="alertdialog"]')].filter(visible);
+    const buttons = dialogs.length === 1 ? [...dialogs[0]!.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"]')].filter(visible) : [];
+    return { count: dialogs.length, controls: buttons.map(el => {
+      const r = el.getBoundingClientRect();
+      const label = el.getAttribute("aria-label") || el.innerText || (el instanceof HTMLInputElement ? el.value : "");
+      return {x:r.left + r.width / 2, y:r.top + r.height / 2, label};
+    }) };
+  }}).then(results => results[0], () => undefined);
+}
+
+async function bindNewDeleteDialog(tabId: number, guard: SendGuard, documentId: string) {
+  const frame = await deleteDialogSnapshot(tabId);
+  if (frame?.documentId !== documentId || !frame.result) return;
+  const buttons = frame.result.controls.filter(button => commitOf([button.label], ANY_PLACE)?.kind === "delete");
+  if (buttons.length !== 1) return;
+  const {x,y,label} = buttons[0]!;
+  if (!(await commitAt(tabId,x,y,[label]))?.dialog) return;
+  const { binding } = await readCommitDetails(tabId,x,y,"delete");
+  if (binding) await rememberDeleteDialog(tabId, guard, binding);
 }
 
 async function sendTargetIdentity(tabId: number, x: number, y: number): Promise<number | null> {
@@ -1033,6 +1057,7 @@ async function assertPointerTargetsSafeBeforePress(
   x: number,
   y: number,
   options: {
+    sessionId: string;
     wasFrame: boolean | undefined;
     sendConfirmed: boolean;
     single: boolean;
@@ -1051,7 +1076,7 @@ async function assertPointerTargetsSafeBeforePress(
   }
 
   const pay = current.buttons.find(isPayLabel);
-  if (pay) await stopBeforePay(tabId, pay, x, y);
+  if (pay) await stopBeforePay(tabId, pay, x, y, options.sessionId);
 
   if (!options.sendConfirmed && (options.sendGuard || !options.single) && await commitAt(tabId, x, y, current.buttons, current.frame)) {
     throw prePressNotExecuted("操作目标已变为提交或删除按钮，未点击；请重新查看页面。");
@@ -1241,7 +1266,7 @@ const TOP_AT_JS = `function(point) {
   return top;
 }`;
 
-async function explainRefusal(tabId: number, backendNodeId: number, error: unknown, point?: [number, number]): Promise<string> {
+export async function explainRefusal(tabId: number, backendNodeId: number, error: unknown, point?: [number, number]): Promise<string> {
   const message = oneLine(error).replace(/^Error:\s*/, "").split(/\s+at\s+\S+\s+\(/)[0]!.trim();
 
   if (!/覆盖/.test(message)) return message;
@@ -1258,7 +1283,11 @@ async function explainRefusal(tabId: number, backendNodeId: number, error: unkno
     const { nodes } = await sendCommand<{ nodes: AxNodeLite[] }>(tabId, "Accessibility.getPartialAXTree", { backendNodeId: hit, fetchRelatives: true });
     const byId = new Map(nodes.map(n => [n.nodeId, n]));
     const targetTree = await sendCommand<{ nodes: AxNodeLite[] }>(tabId, "Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
-    const holdsTarget = new Set(targetTree.nodes.map(n => n.nodeId));
+    const relatives = new Map(targetTree.nodes.map(node => [node.nodeId, node]));
+    const holdsTarget = new Set<string>();
+    for (let node = targetTree.nodes.find(n => n.backendDOMNodeId === backendNodeId); node && !holdsTarget.has(node.nodeId); node = node.parentId ? relatives.get(node.parentId) : undefined) {
+      holdsTarget.add(node.nodeId);
+    }
     const first = nodes.find(n => n.backendDOMNodeId === hit);
     let named = first;
 
@@ -1271,7 +1300,7 @@ async function explainRefusal(tabId: number, backendNodeId: number, error: unkno
 
     if (!named || id === undefined) return message;
     const ownText = named.childIds?.map(c => byId.get(c)).find(c => c?.role?.value === "StaticText")?.name?.value;
-    const name = String(named.name?.value || ownText || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const name = redactCredentialText(String(named.name?.value || ownText || "")).replace(/\s+/g, " ").trim().slice(0, 40);
 
     if (isAxNode(tabId, backendNodeId)) addAxRefs(tabId, [id]);
 
@@ -1465,7 +1494,7 @@ async function withUncoveredTarget<T>(params: ClickParams, sessionId: string, be
     const backendNodeId = axBackendNodeFor(tabId, parseRef(params.target));
     if (backendNodeId !== undefined) {
       const contextId = await cursorContext(tabId);
-      await mutateOnBackendNode(tabId, backendNodeId, `function(x, y, token) { return window.__sideagent?.uncoverPageTarget?.(this, x, y, token) ?? false; }`, [x, y, token], contextId);
+      await mutateOnBackendNode(tabId, backendNodeId, `function(x, y, token) { return window.__sideagent?.uncoverPageTarget?.(this.nodeType === 3 ? this.parentElement : this, x, y, token) ?? false; }`, [x, y, token], contextId);
     } else {
       await ensureDomOps(tabId);
       await callDom(tabId, (target: string, px: number, py: number, id: string) => {
@@ -1566,7 +1595,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
   const { plate: name, buttons, frame } = await namesOfClickTarget(tabId, params, point);
   const payName = buttons.find(isPayLabel);
 
-  if (payName) await stopBeforePay(tabId, payName, point[0], point[1]);
+  if (payName) await stopBeforePay(tabId, payName, point[0], point[1], sessionId);
   const sendName = buttons.find(isSendLabel) ?? "";
 
   if (sendName && clickCount > 1) throw notExecuted(new Error(SEND_MULTI_CLICK));
@@ -1586,6 +1615,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       return readSendDetails(tabId, x, y);
     }).finally(() => { asking = false; });
   };
+  let bindDialog: (() => Promise<void>) | undefined;
   const followsDelete = await takeDeleteAgreement(tabId, sendGuard);
   const confirmCommitHere = async (names: readonly string[]): Promise<boolean> => {
     const commit = sendGuard || clickCount > 1 ? await commitAt(tabId, x, y, names, frame) : null;
@@ -1595,12 +1625,17 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     const pressed = await sendTargetIdentity(tabId, x, y);
     let asking = true;
 
-    return confirmCommit(tabId, commit, followsDelete, sendGuard, async () => {
+    const agreed = await confirmCommit(tabId, commit, followsDelete, sendGuard, async () => {
       if (target && asking) [x, y] = (await resolvePointerTarget(tabId, params, beforeDispatch)).point;
       if (pressed === null || await sendTargetIdentity(tabId, x, y) !== pressed) return { binding: "unavailable", route: "click", kind: commit.kind };
 
       return readCommitDetails(tabId, x, y, commit.kind);
     }).finally(() => { asking = false; });
+    if (agreed && commit.kind === "delete" && !commit.dialog) {
+      const frame = await deleteDialogSnapshot(tabId);
+      if (frame?.result?.count === 0 && frame.documentId) bindDialog = () => bindNewDeleteDialog(tabId, sendGuard, frame.documentId!);
+    }
+    return agreed;
   };
   const confirmHere = async (label: string, names: readonly string[]) => await confirmSendHere(label) || await confirmCommitHere(names);
   let sendConfirmed = await confirmHere(sendName, buttons);
@@ -1651,7 +1686,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       const finalButtons = finalNames.buttons;
       const finalPay = finalButtons.find(isPayLabel);
 
-      if (finalPay) await stopBeforePay(tabId, finalPay, x, y);
+      if (finalPay) await stopBeforePay(tabId, finalPay, x, y, sessionId);
 
       if (!sendConfirmed && (x !== point[0] || y !== point[1])) {
         const finalName = finalButtons.find(isSendLabel) ?? "";
@@ -1677,6 +1712,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       const [effectToken, undoMark] = await Promise.all([effectPending, undoPending]);
       undo = undoMark;
       await assertPointerTargetsSafeBeforePress(tabId, x, y, {
+        sessionId,
         wasFrame: frame,
         sendConfirmed,
         single: clickCount === 1,
@@ -1740,6 +1776,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         }
 
         effect = settled.effect;
+        await bindDialog?.().catch(() => {});
       } finally {
         dialogWatch.stop();
       }
@@ -1963,7 +2000,7 @@ export async function fill(
   const data = copy ? { ...written, source: { ...sourceSummary(value), ...(copy.early ? { early: true as const } : {}) }, ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) } : written;
 
   const { id: filledTab } = await resolveWorkingTab(params.tabId, sessionId);
-  if (filledTab !== undefined) rememberFilled(data.readback, sessionId, filledTab, params.replace === undefined ? value : data.readback?.observed ?? "");
+  if (filledTab !== undefined) rememberFilled(data.readback, sessionId, filledTab, params.replace === undefined ? value : data.readback?.observed ?? "", params.target);
 
   if (params.replace !== undefined && data.readback) data.readback = data.readback.match === "same" ? withoutText(data.readback) : { ...data.readback, observed: data.readback.observed?.slice(0, FIELD_READBACK_MAX) };
   const failed = data.typing === "failed" || data.readback?.match === "not_held" || data.readback?.match === "different";
@@ -1982,13 +2019,24 @@ export async function fill(
   return { ...data, submit: failed ? { refused: "这一栏没写进去，没有回车。" } : copy?.early ? { refused: "来源网页还没加载完，复制到的可能是临时文字，所以没有回车。重新读一遍来源，确认内容对了再提交。" } : await submitAfterFill(params, sessionId, beforeDispatch) };
 }
 
-const filledFields = new Map<string, { tabId: number; name: string; value: string }[]>();
+type SavedField = { tabId: number; name: string; value: string; fieldId?: string };
+const filledFields = new Map<string, SavedField[]>();
 
-function rememberFilled(readback: FieldReadback | undefined, sessionId: string, tabId: number, value: string): void {
+function rememberFilled(readback: FieldReadback | undefined, sessionId: string, tabId: number, value: string, target?: string): void {
   if (!readback?.name) return;
-  const filled = filledFields.get(sessionId) ?? [], here = filled.filter(field => field.tabId === tabId && field.name !== readback.name);
-  if (!readback.sensitive && readback.match === "same" && value) here.push({ tabId, name: readback.name, value });
+  const fieldId = /^(?:css:)?#([\w-]+)$/.exec(target ?? "")?.[1];
+  const filled = filledFields.get(sessionId) ?? [], here = filled.filter(field => field.tabId === tabId && (field.name !== readback.name || field.fieldId !== fieldId));
+  if (!readback.sensitive && readback.match === "same" && value) here.push({ tabId, name: readback.name, value, fieldId });
   filledFields.set(sessionId, [...filled.filter(field => field.tabId !== tabId), ...here.slice(-20)].slice(-200));
+}
+
+export function changedFieldsInPage(wanted: SavedField[]): string[] {
+  const controls = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input:not([type=password]):not([type=hidden]), textarea")];
+  return wanted.flatMap(({ name, value, fieldId }) => {
+    const matching = controls.filter(el => (!fieldId || el.id === fieldId) &&
+      [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.placeholder].some(label => label?.trim() === name));
+    return matching.length === 1 && matching[0]!.value !== value ? [name] : [];
+  });
 }
 
 async function noteFieldsNotSaved(tabId: number, sessionId: string, effect: EffectReport, awaitPage: boolean): Promise<void> {
@@ -1996,11 +2044,7 @@ async function noteFieldsNotSaved(tabId: number, sessionId: string, effect: Effe
   if ((awaitPage || fields.length) && effect.arrived?.readiness !== "timeout") await waitForQuietDom(tabId);
   if (!fields.length) return;
   filledFields.set(sessionId, filled.filter(field => field.tabId !== tabId));
-  const changed = await callDom(tabId, (wanted: { name: string; value: string }[]) => {
-    const controls = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input:not([type=password]):not([type=hidden]), textarea")];
-    const nameOf = (el: HTMLInputElement | HTMLTextAreaElement) => [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.placeholder].map(text => text?.trim()).filter(Boolean);
-    return wanted.flatMap(({ name, value }) => controls.some(el => nameOf(el).includes(name) && el.value && el.value !== value) ? [name] : []);
-  }, [fields]).catch(() => [] as string[]);
+  const changed = await callDom(tabId, changedFieldsInPage, [fields]).catch(() => [] as string[]);
   // WHY: 网站可能显示“保存成功”却没存上。新页面同名栏里不是刚填的值是确凿事实；不回显旧值，它可能是用户的隐私。
   if (changed.length) effect.alerts.push(`after this page change, the field(s) ${changed.map(name => JSON.stringify(name)).join(", ")} ${UNSAVED_FIELDS_ALERT}, so the change may not have been saved; do not report it as saved unless you confirm it where the result shows`);
 }
@@ -2024,10 +2068,11 @@ async function submitAfterFill(params: { target: string; tabId?: number }, sessi
     const tab = await resolveWorkingTab(params.tabId, sessionId);
     const tabId = tab.id!;
     const backendNodeId = axBackendNodeFor(tabId, parseRef(params.target));
-    const probe = backendNodeId !== undefined
+    const readProbe = async () => backendNodeId !== undefined
       ? await readOnBackendNode<ReturnType<typeof submitProbeInPage>>(tabId, backendNodeId, `function() { return (${submitProbeInPage.toString()}).call(this, null); }`)
       : await ensureDomOps(tabId).then(() => readDom(tabId, submitProbeInPage as (t: string) => ReturnType<typeof submitProbeInPage>, [params.target]));
 
+    const probe = await readProbe();
     if (!probe) return { refused: "读不到这个框，没有回车。" };
 
     if ("refused" in probe) return probe;
@@ -2040,12 +2085,18 @@ async function submitAfterFill(params: { target: string; tabId?: number }, sessi
     let pressed: Awaited<ReturnType<typeof pressKey>>;
 
     try {
-      pressed = await pressKey({ key: "Enter", tabId }, sessionId, beforeDispatch);
+      pressed = await pressKey({ key: "Enter", tabId }, sessionId, beforeDispatch, async () => {
+        const last = await readProbe();
+        if (!last || "refused" in last || last.labels.some(label => isSendLabel(label) || isPayLabel(label))) {
+          throw new FillRefused("焦点或表单内容变了，已填好，没有回车。");
+        }
+      });
     } catch (error) {
+      if (error && typeof error === "object" && "executionFact" in error && error.executionFact === "not_executed") throw error;
       return { uncertain: `回车可能已经送到页面，结果不确定（${oneLine(error)}）。先看页面，不要再按一次。` };
     }
 
-    return pressed.pressed ? { pressed: true, ...(pressed.effect ? { effect: pressed.effect } : {}), ...(pressed.appeared ? { appeared: pressed.appeared } : {}), ...(pressed.dialog ? { dialog: pressed.dialog } : {}) } : { pressed: false, dialog: pressed.dialog };
+    return pressed.pressed ? { pressed: true, ...(pressed.singleLineInput ? {singleLineInput:true} : {}), ...(pressed.effect ? { effect: pressed.effect } : {}), ...(pressed.appeared ? { appeared: pressed.appeared } : {}), ...(pressed.dialog ? { dialog: pressed.dialog } : {}) } : { pressed: false, dialog: pressed.dialog };
   } catch (error) {
     return { refused: `没能按回车（${oneLine(error)}）：已填好，没有回车。` };
   }
@@ -2525,6 +2576,7 @@ export async function pressKey(
   params: { key: string; tabId?: number },
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard | GuardPair,
+  verifyFocus?: () => Promise<void>,
 ): Promise<{ pressed: true; dialog?: OpenedDialog; effect?: EffectReport; appeared?: PageAppeared; singleLineInput?: true } | { pressed: false; dialog: OpenedDialog }> {
   const readGuard = readGuardOf(beforeDispatch);
   const writeGuard = writeGuardOf(beforeDispatch);
@@ -2570,6 +2622,7 @@ export async function pressKey(
   const sequenceGuard = Object.assign(async () => {
     checkSequence();
     await (writeGuard ?? readGuard)?.();
+    await verifyFocus?.();
     checkSequence();
   }, { kind: "write" as const, checkNow: checkSequence, noteEffect: () => {
     nativeInputs++;
@@ -2589,7 +2642,10 @@ export async function pressKey(
 
   const pressing = withEffectLease(keyboardTabId, () => withKeyboardLease(keyboardTabId, async () => {
     await sendCommand(keyboardTabId, "Input.dispatchKeyEvent", rawKeyDown, sequenceGuard);
-    await sendCommand(keyboardTabId, "Input.dispatchKeyEvent", { type: "keyUp", ...base }, sequenceGuard);
+    // WHY: A cancellation may invalidate further presses but must not strand a pressed key. Do not queue input behind a native dialog.
+    const release = () => { if (interrupted) throw new FillRefused("原生弹窗中断了按键，剩余输入未派发。"); };
+    await sendCommand(keyboardTabId, "Input.dispatchKeyEvent", { type: "keyUp", ...base }, Object.assign(async () => release(), {checkNow:release}));
+    checkSequence();
 
     return await collectEffect(keyboardTabId, effectToken);
   }));
@@ -2818,11 +2874,17 @@ async function markText(tabId: number, terms: string[], sessionId: string, befor
       if (!cursor?.mark) throw new Error("cursor 未注入");
       const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA"]);
       const hits = words.map(() => [] as Range[]);
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      const perTerm = Math.max(1, Math.floor(120 / words.length));
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
         acceptNode: (n) => {
-          const el = n.parentElement;
-
-          return !el || skip.has(el.tagName) || el.closest(`[${overlay}]`) || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+          if (n.nodeType === Node.ELEMENT_NODE) return (n as Element).tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+          let el = n.parentElement;
+          if (!el || skip.has(el.tagName) || el.closest(`[${overlay}]`)) return NodeFilter.FILTER_REJECT;
+          while (el && getComputedStyle(el).display === "contents") {
+            if (getComputedStyle(el).visibility !== "visible") return NodeFilter.FILTER_REJECT;
+            el = el.parentElement;
+          }
+          return el?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
         },
       });
 
@@ -2831,7 +2893,7 @@ async function markText(tabId: number, terms: string[], sessionId: string, befor
       let block: Element | null | undefined;
 
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        if (!(n instanceof Text) || !n.parentElement) continue;
+        if (!(n instanceof Text) || !n.parentElement) { block = undefined; continue; }
         const own = n.parentElement.closest(BLOCK);
 
         if (own !== block || !groups.length) groups.push([]);
@@ -2849,7 +2911,8 @@ async function markText(tabId: number, terms: string[], sessionId: string, befor
         words.forEach((word, i) => {
           const term = word.replace(/ /g, " ");
 
-          for (let at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + term.length)) {
+          if (!term || hits[i]!.length >= perTerm) return;
+          for (let at = text.indexOf(term); at >= 0 && hits[i]!.length < perTerm; at = text.indexOf(term, at + term.length)) {
             const first = nodeAt(at);
             const last = nodeAt(at + term.length - 1);
             const range = document.createRange();

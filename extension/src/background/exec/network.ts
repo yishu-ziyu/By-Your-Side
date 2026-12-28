@@ -7,7 +7,8 @@ import { resolveReadableTab } from "../state.js";
 type NetworkParams = ToolContract["network"]["params"];
 type NetworkResult = ToolContract["network"]["data"];
 
-const clearedAt = new Map<number, number>();
+const clearKey = (tabId:number) => "networkClearedAt:" + tabId;
+chrome.tabs.onRemoved.addListener(tabId => { void chrome.storage.session.remove(clearKey(tabId)).catch(() => {}); });
 
 export async function network(params: NetworkParams, sessionId: string = LEAD_SESSION_ID): Promise<NetworkResult> {
   const tab = await resolveReadableTab(params.tabId, sessionId);
@@ -21,8 +22,9 @@ export async function network(params: NetworkParams, sessionId: string = LEAD_SE
   }
 
   if (params.clear === true) {
-    clearedAt.set(tab.id, Date.now());
+    const clearedAt = Date.now();
     const cleared = clearNetworkRing(tab.id);
+    await chrome.storage.session.set({ [clearKey(tab.id)]:clearedAt });
 
     const idle = networkIdleFor(tab.id)!;
 
@@ -80,5 +82,7 @@ async function requestsBeforeRecording(tabId: number, recorded: readonly Network
   const expression = `({ origin: performance.timeOrigin, rows: performance.getEntriesByType("resource").map(e => [e.name, e.initiatorType, e.responseStatus || 0, e.encodedBodySize || 0, e.duration, performance.timeOrigin + e.startTime]) })`;
   const reply = await sendCommand<{ result?: { value?: unknown } }>(tabId, "Runtime.evaluate", { expression, returnByValue: true }, undefined, 1500).catch(() => undefined);
 
-  return pageTimingEntries(reply?.result?.value, recorded, clearedAt.get(tabId));
+  const key = clearKey(tabId);
+  const time = (await chrome.storage.session.get(key))[key];
+  return pageTimingEntries(reply?.result?.value, recorded, typeof time === "number" ? time : undefined);
 }

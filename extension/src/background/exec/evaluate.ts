@@ -12,9 +12,9 @@ interface CdpEvalResult {
 }
 
 function invokeBareFunction(code: string): string {
-  // WHY: only what follows the closing semicolon may be dropped; an address inside the code holds // too.
-  const body = code.trim().replace(/;+\s*(\/\/[^\n]*)?$/, "");
-  return /^(async\s+)?(\(\s*\)\s*=>|function\s*[\w$]*\s*\(\s*\))/.test(body) ? `(${body}\n)()` : code;
+  // WHY: Keep semicolons and comments in place. An extra return wrapper keeps punctuation inside literals intact.
+  const body = code.trim();
+  return /^(async\s+)?(\(\s*\)\s*=>|function\s*[\w$]*\s*\(\s*\))/.test(body) ? `(() => {return ${body}\n})()()` : code;
 }
 
 // WHY: Chrome refuses these plain lookups in a read-only run although they change nothing, and scripts that only read the page failed on them. The stand-ins are built from calls it does allow and run under the same refusal.

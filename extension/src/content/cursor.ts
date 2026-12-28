@@ -2132,8 +2132,8 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
 
         if (member) jumpToMember(member);
       },
-      steer: text => send({ type: EDGE_TASK_STEER, text }),
-      abort: () => { void send({ type: EDGE_TASK_ABORT }); },
+      steer: (text, {conversationId, runId}) => send({ type: EDGE_TASK_STEER, text, conversationId, runId }),
+      abort: ({conversationId, runId}) => { void send({ type: EDGE_TASK_ABORT, conversationId, runId }); },
       open: openPanel,
       moved: dy => { try { void chrome.storage.local.set({ [EDGE_Y_KEY]: dy }); } catch {  } },
     });

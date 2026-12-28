@@ -33,8 +33,8 @@ interface EdgeTabHandlers {
   action(): void;
   other(other: EdgeTabOther): void;
   moved?(dy: number): void;
-  steer?(text: string): Promise<boolean>;
-  abort?(): void;
+  steer?(text: string, task: NonNullable<EdgeTask>): Promise<boolean>;
+  abort?(task: NonNullable<EdgeTask>): void;
   open?(): void;
 }
 
@@ -465,10 +465,10 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     ev.preventDefault();
     const text = input.value.trim();
 
-    if (!text || sending || !handlers.steer) return;
+    if (!text || !task || sending || !handlers.steer) return;
     sending = true;
     sendBtn.disabled = input.disabled = true;
-    void handlers.steer(text).then(ok => {
+    void handlers.steer(text, task).then(ok => {
       sending = false;
       input.disabled = false;
 
@@ -484,7 +484,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     });
   });
   more.querySelector<HTMLButtonElement>(".open")!.addEventListener("click", () => handlers.open?.());
-  more.querySelector<HTMLButtonElement>(".abort")!.addEventListener("click", () => { handlers.abort?.(); setCard(false); });
+  more.querySelector<HTMLButtonElement>(".abort")!.addEventListener("click", () => { if (task) handlers.abort?.(task); setCard(false); });
 
   clip.addEventListener("click", ev => {
     ev.stopPropagation();

@@ -90,7 +90,7 @@ async function readDocument(tabId: number, max: number) {
       target, injectImmediately: true, world: "ISOLATED",
       func: (limit: number) => window.__sideagent?.readMainText?.(limit), args: [max],
     });
-    return reply?.result;
+    return reply?.result && { ...reply.result, documentId:reply.documentId };
   };
   const ready = await read();
 

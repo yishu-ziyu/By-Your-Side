@@ -41,6 +41,16 @@ let groupingTail: Promise<void> = Promise.resolve();
 let visibleConversationId = DEFAULT_CONVERSATION_ID;
 
 const visibleConversationByWindow = new Map<number, string>();
+const requestWindows = new Map<string, number>();
+
+export function rememberRequestWindow(conversation: string, windowId?: number): void {
+  if (windowId === undefined) requestWindows.delete(conversation);
+  else requestWindows.set(conversation, windowId);
+}
+
+export function requestWindow(key: string): number | undefined {
+  return requestWindows.get(parseExecutionKey(key).conversationId);
+}
 
 export class TabAccessDeniedError extends Error {
   readonly executionFact = "not_executed" as const;
@@ -212,7 +222,7 @@ export async function resolveReadableTab(tabId: number | undefined, key: string)
   const id = tabId ?? await getWorkingTabId(key);
 
   if (id != null) return chrome.tabs.get(id);
-  const [active] = await activeTargetTabs();
+  const [active] = await activeTargetTabs(requestWindow(key));
 
   if (!active?.id) throw new Error("没有可读取的页面");
 
@@ -414,7 +424,7 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
 
   if (blocked) throw new Error(CLAIM_BLOCKED_ERROR);
   await assertTargetTabOpen(undefined, normalized);
-  const [active] = await activeTargetTabs();
+  const [active] = await activeTargetTabs(requestWindow(key));
 
   if (active?.id == null) throw new Error("没有可用的活动标签页，请使用 open_tab 新建页面");
   const activeResource = await getTabResource(active.id);
@@ -454,7 +464,7 @@ export async function assertTargetTabOpen(requestedTabId: number | undefined, ke
     gone = closedWorking;
   }
 
-  const [active] = await activeTargetTabs().catch(() => []);
+  const [active] = await activeTargetTabs(requestWindow(key)).catch(() => []);
   const what = gone === closedWorking ? `工作标签页 ${gone} 已关闭` : `标签页 ${gone} 不存在或已关闭`;
 
   const message = active?.id != null
