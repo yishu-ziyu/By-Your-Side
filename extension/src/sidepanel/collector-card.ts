@@ -1,3 +1,5 @@
+import { rowsToGrid } from "../shared/data-grid.js";
+import type { Columns } from "../shared/draft-scope.js";
 import { activeTargetTab } from "./target-window.js";
 import { createElement as icon, X } from "lucide";
 import { MISSING_CELL, TabCollectorController, type CollectedRow, type CollectorSession } from "../../../shared/tab-collector.js";
@@ -9,6 +11,7 @@ export interface CollectorCardHandle {
 interface CollectorCardOptions {
   composerEl: HTMLElement;
   inputEl: HTMLTextAreaElement;
+  explore?: (data:Columns|null,open?:boolean)=>void;
 }
 
 function defaultFields(raw: string): string[] {
@@ -58,7 +61,19 @@ async function readTabSnapshot(tabId: number, fields: string[]): Promise<Collect
   }
 }
 
-export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions): CollectorCardHandle {
+export function collectionGrid(session:CollectorSession):Columns|null {
+  const fields=session.fields;
+  const rows=session.rows.map(row=>[row.title,...fields.map(f=>row.cells[f]?.value??MISSING_CELL)]);
+  const grid=rowsToGrid(["网页",...fields],rows,"收集表");
+  if(!grid)return null;
+  grid.table.origins=grid.rows.map(i=>{
+    const {url,tabId,title}=session.rows[i]!;
+    return {url,tabId,title};
+  });
+  return grid.table;
+}
+
+export function mountCollectorCard({ composerEl, inputEl, explore }: CollectorCardOptions): CollectorCardHandle {
   const root = document.createElement("section");
   root.id = "collector-card";
   root.className = "bys-tray-card";
@@ -91,7 +106,12 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
   closeBtn.setAttribute("aria-label", "收起");
   closeBtn.append(icon(X, { width: 16, height: 16, "aria-hidden": "true" }));
 
-  actionsEl.append(toggleBtn, sendBtn);
+  const chartBtn=document.createElement("button");
+  chartBtn.type="button";
+  chartBtn.textContent="看图表";
+  chartBtn.className="bys-tray-btn";
+  chartBtn.addEventListener("click",()=>{const grid=collectionGrid(controller.snapshot);if(grid)explore?.(grid,true);});
+  actionsEl.append(toggleBtn,chartBtn,sendBtn);
   header.append(titleEl, closeBtn);
 
   const fieldsInput = document.createElement("input");
@@ -106,6 +126,9 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
   root.append(header, fieldsInput, tableWrap, actionsEl);
 
   const render = (session: CollectorSession): void => {
+    const grid=explore?collectionGrid(session):null;
+    chartBtn.hidden=!grid;
+    explore?.(grid);
     toggleBtn.textContent = session.active ? "结束收集" : "开始收集";
     fieldsInput.disabled = session.active;
     fieldsInput.hidden = session.active;
@@ -140,6 +163,8 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
       for (const field of session.fields) {
         const td = document.createElement("td");
         td.textContent = row.cells[field]?.value ?? "—";
+        if (/^[¥￥$€£+\-−]?[\d,]+(?:\.\d+)?(?:元|㎡|%)?$/.test(td.textContent)) td.dataset.numeric="";
+        td.dataset.field=field;
         td.addEventListener("click", () => {
           void controller.inspectCell(row, field);
         });
@@ -184,6 +209,7 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
 
   sendBtn.addEventListener("click", () => {
     const { fields, rows } = controller.snapshot;
+    explore?.(null);
     const lines = rows.map((row) => fields.map((f) => `${f}: ${row.cells[f]?.value ?? "—"}`).join(" | "));
     inputEl.value = `这是我刚跨标签页收集到的 ${rows.length} 条记录，请帮我做对比并给出建议：\n${lines.join("\n")}`;
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
@@ -192,6 +218,7 @@ export function mountCollectorCard({ composerEl, inputEl }: CollectorCardOptions
 
   closeBtn.addEventListener("click", () => {
     controller.stop();
+    explore?.(null);
     root.hidden = true;
   });
 

@@ -74,7 +74,7 @@ function quantityOf(cell: string): Quantity | null {
 const numberOf = (cell: string): number | null => quantityOf(cell)?.value ?? null;
 
 // WHY: bars are only comparable in one unit: units of one kind are converted, and a column that mixes kinds, or two units we do not know, is not charted.
-function columnValues(cells: string[]): (number | null)[] | null {
+export function columnValues(cells: string[]): (number | null)[] | null {
   const found = cells.map(quantityOf);
   const present = found.filter((item) => item !== null);
   const unitOf = (item: Quantity): Unit => UNITS[item.unit] ?? [item.scale === "B" ? "" : item.scale === "%" ? "%" : item.unit, 1];

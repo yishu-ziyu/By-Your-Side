@@ -406,7 +406,6 @@ const messagesEl = document.getElementById("messages")!;
 const chapters = mountChapters(messagesEl, document.getElementById("messages-frame")!, () => { pinned = false; });
 
 const composerEl = document.getElementById("composer") as HTMLElement;
-const scopePreview = connectLiveDraft(document.querySelector<HTMLTextAreaElement>("#input")!);
 
 const inputEl = document.getElementById("input") as HTMLTextAreaElement;
 const refreshCaret = mountComposerCaret(inputEl);
@@ -801,6 +800,7 @@ async function restoreDraft(id: string): Promise<void> {
     if (pendingAsk) applyPendingAsk(pendingAsk);
     else askCiteEl.hidden = true;
     autoResize();
+    scopePreview.restore();
     draftFingerprints.set(id, draftFingerprint({ text: inputEl.value, attachments: attachments.getAttachments(), ask: pendingAsk, pages: tabMentions.items() }));
   } finally { restoringDraft = false; }
   finishDraftRestore(id);
@@ -1042,17 +1042,23 @@ function conversationEmpty(): boolean {
   });
 }
 
-const collectorCard = mountCollectorCard({ composerEl, inputEl });
+const scopePreview = connectLiveDraft(inputEl, () => pageOffers.sync(), () =>
+  !pendingAsk && !tabMentions.items().length && !attachments?.getAttachments().length && !inputEl.value.startsWith("/"));
+const collectorCard = mountCollectorCard({ composerEl, inputEl, explore:scopePreview.collect });
 const fastActionBanner = mountFastActionBanner({ composerEl, onChanged: () => pageOffers.sync() });
 const pageOffers = mountPageOffers({
   composerEl,
   inputEl,
-  actions: (url) => slashSkills.pageActions(url),
+  actions: (url) => {
+    const open=scopePreview.offer();
+    return [...(open?[{key:"data:explore",label:"探索表格",note:"",run:open}]:[]),...slashSkills.pageActions(url)];
+  },
   ready: () => conversationEmpty(),
   onFastActionRun: (result, url) => fastActionBanner.showRunResult(result, url),
   onOpenCollector: () => collectorCard.open(),
 });
 
+scopePreview.start();
 let wasEmpty = conversationEmpty();
 app.classList.toggle("conversation-empty", wasEmpty);
 function syncEmpty(): void {
@@ -2380,7 +2386,15 @@ toBottomBtn.onclick = () => {
 const USER_MSG_FILES_SHOWN = 4;
 
 function pickChip(pick: PagePick, src?: string): HTMLElement {
-  const chip = document.createElement("div");
+  const revisit=scopePreview.canRestore(pick.id);
+  const chip = document.createElement(revisit?"button":"div");
+  if(chip instanceof HTMLButtonElement){
+    chip.type="button";
+    chip.setAttribute("aria-label","继续调整 "+pick.title);
+    chip.addEventListener("click",()=>{
+      if(!scopePreview.reopen(pick.id)) addMsg("msg notice","请先处理输入框里的草稿或引用，再接着调整表格。");
+    });
+  }
   chip.className = "file-chip user-msg-file user-msg-pick";
   chip.title = pick.text.slice(0, 300) || pick.title;
   const thumb = document.createElement("img");
@@ -2393,7 +2407,7 @@ function pickChip(pick: PagePick, src?: string): HTMLElement {
   name.textContent = pick.title;
   const meta = document.createElement("span");
   meta.className = "file-chip-meta";
-  meta.textContent = pickDetail(pick);
+  meta.textContent = pickDetail(pick)+(revisit?" · 继续调整":"");
   text.append(name, meta);
   if (src) chip.append(thumb);
   chip.append(text);
@@ -5415,6 +5429,7 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   draftGeneration = readDraftGeneration();
   draftRevision++;
   conversationDrafts.clear();
+  scopePreview.forget();
   draftFingerprints.clear();
   sendAfterRead.clear();
   fileErrorsElsewhere.clear();
@@ -6063,7 +6078,8 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
 
   if (!quick) forgetSendAfterRead(selectedConversationId);
 
-  const pendingAtts = quick ? [] : attachments.getAttachments();
+  const selectedData = quick || quickPage ? null : scopePreview.material();
+  const pendingAtts = quick ? [] : selectedData?.picks ?? attachments.getAttachments();
 
   if (!text && pendingAtts.length === 0) return false;
 
@@ -6074,7 +6090,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
     return false;
   }
 
-  const context: PageContext | undefined = quickPage ?? (pendingAsk && !quick
+  const context: PageContext | undefined = quickPage ?? selectedData?.page ?? (pendingAsk && !quick
     ? {
         tabId: pendingAsk.tabId,
         title: pendingAsk.title,
