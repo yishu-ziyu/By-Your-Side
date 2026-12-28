@@ -24,7 +24,7 @@ const WAITING_TEXT: Record<WaitingReason, string> = {
 const INTERRUPTION_TEXT: Record<string, string> = {
   host_restart: "扩展后台重启了",
   connection_lost: "扩展后台断开了",
-  manual_continuation: "你中止了任务",
+  manual_continuation: "你补充了要求，可以继续原任务",
 };
 
 export function waitingCopy(reason: WaitingReason, detail: string | null): { reason: WaitingReason; text: string; detail: string | null } {

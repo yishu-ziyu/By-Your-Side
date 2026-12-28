@@ -422,7 +422,7 @@ export async function runPageTranslation(
       if (stalledBatches >= 3) halt = true;
     };
 
-    const fail = (error: Error | undefined, model: boolean) => { failure ??= {error, model}; halt = true; };
+    const fail = (error: Error | undefined, model: boolean) => { if (!failure || (failure.model && !model)) failure = {error, model}; halt = true; };
 
     const throttled = (reason: Error, launchEpoch: number) => {
       if (window.onThrottle(launchEpoch, inFlight.size, now())) {

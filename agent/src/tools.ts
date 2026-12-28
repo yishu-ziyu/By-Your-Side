@@ -96,7 +96,7 @@ function sourceNote(source: NonNullable<ToolContract["fill"]["data"]["source"]>,
 function appearedNote(appeared: import("../../shared/effect.js").PageAppeared | undefined, unattributed = false): string {
   if (!appeared) return "";
 
-  if ("redrawn" in appeared) return unattributed ? "" : "\nA large part of this page changed after this action; snapshot to read it.";
+  if ("redrawn" in appeared) return unattributed ? "\nA large part of the page changed, possibly independently of the action; snapshot to read it." : "\nA large part of this page changed after this action; snapshot to read it.";
 
   if (!appeared.text) return "";
   const head = unattributed ? "Also new on the page since you last read it, not necessarily from this action" : "New on the page since you last read it";
@@ -121,7 +121,7 @@ function submitNote(submit: ToolContract["fill"]["data"]["submit"]): string {
 
   if (submit.dialog) return `\n${submit.pressed ? "Pressed Enter" : "Enter not dispatched"}; ${dialogNote(submit.dialog)}\nUse accept_dialog or dismiss_dialog as the user asked.`;
 
-  return `\nPressed Enter.${formatEffectReport(submit.pressed && submit.effect?.changed ? submit.effect : undefined, "key press")}${appearedNote(submit.pressed ? submit.appeared : undefined)}`;
+  return `\nPressed Enter.${formatEffectReport(submit.pressed && (submit.effect?.changed || submit.singleLineInput) ? submit.effect : undefined, "key press")}${appearedNote(submit.pressed ? submit.appeared : undefined)}`;
 }
 
 function downloadReceipt(download: Omit<NonNullable<ToolContract["wait_event"]["data"]["download"]>, "path"> & { path?: string | null }): string {
@@ -279,6 +279,7 @@ interface BrowserToolExecution {
   memoryForValue?: (value: string) => { id: string; text: string; createdAt: number } | undefined;
   siteNotesFor?: (url: string) => Promise<string | null>;
   openForUser?: () => boolean;
+  openingTab?: () => number | undefined;
   observeCall?: (name: string, params: Record<string, unknown>, result: unknown) => void;
   learnedOperations?: {
     save: (candidate: unknown, runtime: LearnedOperationRuntime) => Promise<unknown>;
@@ -441,7 +442,8 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       // WHY: Abortable user-wait tools never click for the user and wait up to 2 minutes, so voice interrupt/hangup must abort them and trigger host tool_cancel cleanup.
       const callSignal = isAbortableUserWaitTool(name) ? signal : undefined;
 
-      return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, sdkId, callSignal, programDeadline, scope?.beforeDispatch);
+      return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, sdkId, callSignal, programDeadline, scope?.beforeDispatch,
+        preparedCopy ? proof => preparedCopy.record({copyProof:proof}) : undefined);
     };
 
     const invokeReleasingIdleOwner = async (executionEpoch?: number) => {
@@ -492,6 +494,12 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
   const showOpenedForUser = async (scopedCall: ReturnType<typeof makeCall>, tabId: number): Promise<boolean> => {
     if (!execution?.openForUser?.()) return false;
+    const origin = execution.openingTab?.();
+    if (origin !== undefined) {
+      const front = await scopedCall("get_active_tab", {}).catch(() => null);
+      if (!front || typeof front !== "object" || !("tab" in front) || !front.tab || typeof front.tab !== "object"
+        || !("id" in front.tab) || front.tab.id !== origin || !execution.openForUser()) return false;
+    }
     await scopedCall("switch_tab", { tabId, show: true }).catch(() => undefined);
     const front = await (readAfterNavigate("get_active_tab", {}) as Promise<ToolContract["get_active_tab"]["data"]>).then((d) => d.tab, () => null);
 
@@ -566,7 +574,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       parameters: Type.Object({
         tabId: Type.Optional(Type.Number({ description: "Tab id to read; omit for the working tab" })),
         target: Type.String({ description: 'Current "@N" snapshot ref, "loc=css:...", or unique native CSS selector' }),
-        properties: Type.Optional(Type.Array(Type.Union(ELEMENT_PROPERTIES.map(p => Type.Literal(p))), { maxItems: ELEMENT_PROPERTIES.length, description: 'Read these state properties; omit for complete text/value. A property this element has no valid value for comes back null with a note.' })),
+        properties: Type.Optional(Type.Array(Type.String({maxLength:100}), { maxItems: ELEMENT_PROPERTIES.length, description: `State properties: ${ELEMENT_PROPERTIES.join(", ")}. Unknown names are ignored. Omit for complete text/value.` })),
         expect: Type.Optional(Type.Union([
           Type.Object({ property: Type.Union(['visible','enabled','checked','selected','paused','ended'].map(p => Type.Literal(p))), equals: Type.Boolean({description:'Boolean true/false, never a quoted string.'}) }),
           Type.Object({ property: Type.Union([Type.Literal('expanded'),Type.Literal('pressed')]), equals: Type.Union([Type.Boolean(),Type.Literal('mixed')]) }),
@@ -579,7 +587,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       execute: async (_id, params) => {
         const data = (await call("read_element", params)) as ToolContract["read_element"]["data"];
         const stateOnly = { tabId: data.tabId, target: data.target, tagName: data.tagName, properties: data.properties, note: data.note, check: data.check };
-        const projected = params.properties?.length || params.expect ? (data.inputRange ? { ...stateOnly, inputRange: data.inputRange } : stateOnly) : data;
+        const projected = params.properties?.some(key => ELEMENT_PROPERTIES.some(valid => key === valid)) || params.expect ? (data.inputRange ? { ...stateOnly, inputRange: data.inputRange } : stateOnly) : data;
 
         return textResult(wrapPageContent(redactCredentialText(JSON.stringify(projected)), { tabId: data.tabId }), data);
       },
@@ -656,7 +664,8 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
             const page = moved ? await pageAfter(working.id) : null;
             const notes = changed ? await siteNotesAfter(working.url) : "";
 
-            const text = `\n[After this program the working tab ${working.id} shows "${(working.title || "(untitled)").replace(/\s+/g, " ").slice(0, 120)}" — ${url ? `${url.origin}${url.pathname}` : "(no address)"}; that is the page now.]`;
+            const address = url ? url.origin + url.pathname : "(no address)";
+            const text = `\n[After this program the working tab is ${working.id}.]\n${wrapPageContent(redactCredentialText(working.title || "(untitled)"), {tabId:working.id,url:redactCredentialText(address)})}`;
 
             return page
               ? { text: `${text}\n\n${PROGRAM_PAGE_LABEL}\n${wrapPageContent(redactCredentialText(page.text), { tabId: page.tabId })}${notes}`, page }
@@ -828,7 +837,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
               const candidate = tabSiteHost(tab.url);
               return candidate === host || candidate?.endsWith(`.${host}`);
             });
-            return textResult(tabs.length ? formatTabs(tabs) : "No open tabs match this website.", { ...data, tabs });
+            return textResult(tabs.length ? formatTabs(tabs) : "No open tabs match this website.", { ...data, tabs, filtered:true });
           }
 
           return textResult(formatTabs(data.tabs), data);
@@ -850,7 +859,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
 
           if (data.tabClosed) return textResult(text, data);
 
-          if (params.url && execution?.openForUser?.()) await call("switch_tab", { tabId: data.tabId, show: true }).catch(() => undefined);
+          if (params.url) await showOpenedForUser(call, data.tabId);
 
           const front = await (readAfterNavigate("get_active_tab", {}) as Promise<ToolContract["get_active_tab"]["data"]>).then((d) => d.tab, () => null);
           const notes: string[] = [];
@@ -881,7 +890,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           if (opened.tabClosed) return textResult(`Opened ${opened.url} in a new tab, which Chrome then closed`, opened);
           const shown = (await call("switch_tab", { tabId: opened.tabId, show: true })) as ToolContract["switch_tab"]["data"];
 
-          return textResult(`Opened ${opened.url} in a new tab in front of the user (tab ${opened.tabId}): ${opened.title || "(loading)"}; document: ${opened.readiness ?? "not checked"}. The user is looking at it now.\n${switchResultText(shown)}`, { ...opened, shown });
+          return textResult(`Opened ${opened.url} in a new tab (tab ${opened.tabId}): ${opened.title || "(loading)"}; document: ${opened.readiness ?? "not checked"}.\n${switchResultText(shown)}`, { ...opened, shown });
         }
 
         if (params.action === "switch" || params.action === "show") {
@@ -920,7 +929,10 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const notes = await siteNotesAfter(data.url);
 
         try {
-          const page = (await readAfterNavigate("snapshot", {})) as ToolContract["snapshot"]["data"];
+          if (scope?.signal?.aborted || (scope && execution && scope.epoch !== execution.epoch())) return textResult(head + notes, data);
+          const target = data.workingTabId ?? rpc.getPageTarget?.();
+          const page = (await call("snapshot", typeof target === "number" ? {tabId:target} : {}, undefined, _id + "/arrival")) as ToolContract["snapshot"]["data"];
+          if (page.url && data.url && page.url !== data.url) return textResult(head + notes, data);
 
           return textResult(`${head}\n\n${freshSnapshotLabel(page, data.readiness)}\n${wrapPageContent(redactCredentialText(page.text), { tabId: page.tabId })}${notes}`, { ...data, page });
         } catch {

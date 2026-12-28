@@ -11,8 +11,8 @@ const OPENED = /expanded [^;\n]*→ true|page top level \+\d+ element/;
 const EXPANDED = /expanded [^;\n]*→ true/;
 const PROBES = new Set(['click', 'double_click']);
 const INPUTS = new Set(['fill', 'type_text', 'select_option', 'upload_file']);
-const PROGRAM_INPUT = /\.(fill|type_?[tT]ext|select_?[oO]ption|upload_?[fF]ile)\(/;
-const RISKY = /付款|支付|付钱|购买|下单|结账|转账|删除(?!线)|删掉|发送|寄出|\b(pay|payment|checkout|purchase|buy now|delete|trash|send)\b/i;
+
+const RISKY = /付款|支付|付钱|购买|下单|结账|转账|删除(?!线)|删掉|移除|发布|提交|发送|寄出|\b(pay|payment|checkout|purchase|buy now|delete|remove|discard|publish|submit|trash|send)\b/i; // WHY: hardcode-ok 仅对找不到的高影响操作提醒询问用户，不推断操作许可。
 
 const GIVE_UP_AFTER_MENUS = 2;
 
@@ -51,12 +51,16 @@ export class ExploreLadderPolicy {
 
   reset():void {this.deadEnds=0;this.openMenu=null;this.menusOpened=0;this.heldGiveUp=false;}
 
+  needsReview(): boolean { return !this.heldGiveUp && this.menusOpened>=GIVE_UP_AFTER_MENUS && this.deadEnds<LADDER_STEPS[2]; }
+
+  completed(name: string): void { if (INPUTS.has(name)) this.reset(); }
+
   extension():ExtensionFactory {
     return pi=>{
       pi.on('tool_call',event=>{
         if(event.toolName!=='send_user_message'||event.input.outcome!=='partial'||this.heldGiveUp)return;
 
-        if(this.menusOpened<GIVE_UP_AFTER_MENUS||this.deadEnds>=LADDER_STEPS[2])return;
+        if(!this.needsReview())return;
         this.heldGiveUp=true;
 
         return {block:true, reason:`[Next step] Not delivered: the user has not seen this. If what is missing is something you could not find on the page (${this.menusOpened} menus opened so far), the site may not have it. ${ANOTHER_WAY} If that fails: ${HELP} Only if that fails too: ${ASK} If the blocker is something else (login, captcha, a confirmation only the user can give, data that does not exist), send the same message again.`};
@@ -64,10 +68,10 @@ export class ExploreLadderPolicy {
       pi.on('tool_result',event=>{
         if(event.parentToolCallId)return;
         const line=ownLine(event.content.filter(item=>item.type==='text').map(item=>item.text).join('\n'));
-        const code=event.toolName==='browser_run'?String(event.input.code??''):'';
+
         const intent=`${String(event.input.label??'')} ${String(event.input.target??'')}`;
 
-        if(!event.isError&&(INPUTS.has(event.toolName)||PROGRAM_INPUT.test(code))){this.reset();
+        if(!event.isError&&INPUTS.has(event.toolName)){this.reset();
 
 return;}
 

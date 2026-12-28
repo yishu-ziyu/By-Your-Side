@@ -5,7 +5,8 @@ import type {TaskProgressSnapshot, VoiceConversationContext} from '../../shared/
 import {nextStepIgnoringPlaceholder, nextStepInstruction} from '../../shared/task-next-step.js';
 import {localDateOf} from '../../shared/memory.js';
 import {harnessFlag} from '../../shared/harness-flags.js';
-import {STATE_NOTE_HEADER} from './context-fit.js';
+import {isRecord} from '../../shared/record.js';
+import {leadingJson,RUN_CONTEXT_HEADER,STATE_NOTE_HEADER} from './context-fit.js';
 import {siteHintFor} from './site-hints.js';
 import {pluginsNote, type PluginId} from '../../shared/plugins.js';
 import {mentionedServiceUrls, recordIntent, siteOfUrl} from '../../shared/site-methods.js';
@@ -77,7 +78,7 @@ export class ProductContext {
   private toldOff: ReadonlySet<PluginId> = new Set();
   onProjection?: (data: {capabilityVersion:string;tools:string[];historyTurns:number;reportSource:string|null})=>void;
   private snapshot:()=>TaskProgressSnapshot|null=()=>null;
-  private shownTurns:Turn[]=[];
+  history?: () => readonly {role:string;content?:unknown}[];
   private projections:Array<{at:number;message:{role:'custom';customType:'sideagent-result-projection';display:false;timestamp:number;content:string}}>=[];
   private noted:{key:string;state:NotedState}|null=null;
   bind(snapshot:()=>TaskProgressSnapshot|null):void { this.snapshot=snapshot; }
@@ -113,7 +114,8 @@ export class ProductContext {
       });
       pi.on('before_agent_start',async event=>{
         const page=this.pageUrl();
-        const asked=this.snapshot()?.goal??String("prompt" in event ? (event.prompt??'') : '');
+        const snapshot=this.snapshot();
+        const asked=snapshot?.recoveryInput?.requirements.at(-1)??snapshot?.goal??String("prompt" in event ? (event.prompt??'') : '');
         const named=mentionedServiceUrls(asked).filter(url=>!page||siteOfUrl(url)!==siteOfUrl(page));
         const notes=(await Promise.all([page,...named].map(url=>this.siteNotes?.(url).catch(()=>null)??null))).filter(Boolean).join('\n\n')||null;
         const apps=await this.miniApps?.().catch(()=>false)??false;
@@ -153,10 +155,25 @@ export class ProductContext {
 
   private newTurns(turns:Turn[]):Turn[] {
     const same=(a:Turn,b:Turn)=>a.role===b.role&&a.text===b.text;
-    let overlap=Math.min(turns.length,this.shownTurns.length);
-
-    while(overlap>0&&!turns.slice(0,overlap).every((turn,i)=>same(turn,this.shownTurns[this.shownTurns.length-overlap+i]!)))overlap-=1;
-    this.shownTurns=turns;
+    // WHY: 生成提示期间可能中止，只有已经写入会话的运行上下文才算展示过。
+    const shown:Turn[]=[];
+    const messages = this.history?.() ?? [];
+    for (let i=messages.length-1; i>=0 && shown.length<turns.length; i--) {
+      const message=messages[i]!;
+      if (message.role !== "user" || typeof message.content !== "string" || !message.content.startsWith(RUN_CONTEXT_HEADER)) continue;
+      for (const line of message.content.split("\n")) {
+        if (!line.startsWith("{")) continue;
+        try {
+          const state=leadingJson(line);
+          if (!isRecord(state) || !isRecord(state.task) || !Array.isArray(state.conversationHistory)) continue;
+          const history=state.conversationHistory.filter((t):t is Turn=>isRecord(t) && (t.role==="user" || t.role==="assistant") && typeof t.text==="string");
+          shown.unshift(...history.slice(-12));
+          break;
+        } catch { continue; }
+      }
+    }
+    let overlap=Math.min(turns.length,shown.length);
+    while(overlap>0&&!turns.slice(0,overlap).every((turn,i)=>same(turn,shown[shown.length-overlap+i]!)))overlap-=1;
 
     return turns.slice(overlap);
   }

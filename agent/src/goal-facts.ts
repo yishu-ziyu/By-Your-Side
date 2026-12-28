@@ -94,7 +94,7 @@ export class PageTrail {
       this.writeCount += 1;
     }
 
-    this.typed.push(...typedValuesOf(name, params));
+    if (record(data.readback).sensitive !== true) this.typed.push(...typedValuesOf(name, params));
 
     if (name === "close_tab" && tab >= 0 && data.closed === true) {
       this.closedTabs.add(tab);

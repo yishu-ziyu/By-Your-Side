@@ -83,6 +83,7 @@ type DelegationGroup = {
   usedText: string;
   phase: 'new' | 'routing' | 'routed';
   repaired: boolean;
+  incomplete?: boolean;
   runId?: string | null;
   conversationId?: string;
   late: Delegation[];
@@ -219,7 +220,7 @@ export class GptLiveSession {
 
       if (this.closed || this.groups.has(turnId) || !text.trim()) return;
       this.deps.diagnostic?.('gpt_live_host_gate', { turnId, chars: text.length });
-      void this.delegate(`host-${turnId}`, text, turnId, true);
+      void this.delegate(`host-${crypto.randomUUID()}`, text, turnId, true);
     }, HOST_GATE_MS);
 
     this.gateTimers.add(timer);
@@ -301,30 +302,7 @@ export class GptLiveSession {
       delegated: delegated.slice(0, 80), userWords: (userWords ?? '').slice(0, 80),
     });
     group.phase = 'routed';
-    const receipt = result.kind === 'action' || result.kind === 'steer' ? result.receipts?.[0] : undefined;
-
-    if ((result.kind === 'action' || result.kind === 'steer') && result.ok && result.status === 'accepted' && receipt?.runId) {
-      record.state = { phase: 'bound', owner: receipt.conversationId, runId: receipt.runId };
-      this.delivery.handle({ type: 'bound', delegationId: id, runId: receipt.runId });
-      this.watchProgress();
-      group.runId = receipt.runId;
-      group.conversationId = receipt.conversationId;
-      this.deps.diagnostic?.("gpt_live_task_bound", {delegationId:id,runId:receipt.runId});
-      this.answer(record, 'commentary', result.message);
-      this.resolveLate(group);
-      if (userTurnId) this.repairWithUserWords(userTurnId, this.dialogue.get(userTurnId)?.text ?? '');
-
-      return;
-    }
-
-    if (result.kind === 'action' && result.ok && result.status === 'queued' && receipt?.conversationId) {
-      record.state = { phase: 'queued', owner: receipt.conversationId, request: receipt.requestId };
-      this.deps.diagnostic?.('gpt_live_task_queued', { delegationId: id, conversationId: receipt.conversationId });
-      this.answer(record, 'commentary', '这件事排在正在做的上一件后面，还没开始做，也还没有结果。可以简短告诉用户上一件做完就接着做；不要说已经做了、已经记下或已经保存。');
-      this.resolveLate(group);
-
-      return;
-    }
+    if (this.trackResult(result, record, group, userTurnId)) return;
 
     if (record.viaSession) {
       const differs = result.kind === 'action' || result.kind === 'steer' || result.kind === 'clarify' ? result.message : result.kind === 'none' ? result.spokenText : undefined;
@@ -345,6 +323,46 @@ export class GptLiveSession {
 
     this.resolveLate(group);
     record.state = { phase: 'done' };
+  }
+  private trackResult(result: VoiceRouteResult, record: Delegation, group: DelegationGroup, userTurnId?: string): boolean {
+    const id = record.id;
+    if ((result.kind === "listening" || result.kind === "clarify") && userTurnId) {
+      group.incomplete = true;
+      const latest = this.dialogue.get(userTurnId)?.text;
+      if (latest && this.releaseIncomplete(group, latest)) this.gate(userTurnId, latest);
+    }
+    const receipt = result.kind === 'action' || result.kind === 'steer' ? result.receipts?.[0] : undefined;
+    if ((result.kind === "action" || result.kind === "steer") && result.ok && result.receipts && result.receipts.length > 1
+      && this.bindSeparateResults(record, result.receipts)) {
+      this.answer(record, "commentary", result.message);
+      this.resolveLate(group);
+      return true;
+    }
+
+    if ((result.kind === 'action' || result.kind === 'steer') && result.ok && result.status === 'accepted' && receipt?.runId) {
+      record.state = { phase: 'bound', owner: receipt.conversationId, runId: receipt.runId };
+      this.delivery.handle({ type: 'bound', delegationId: id, runId: receipt.runId });
+      this.watchProgress();
+      group.runId = receipt.runId;
+      group.conversationId = receipt.conversationId;
+      this.deps.diagnostic?.("gpt_live_task_bound", {delegationId:id,runId:receipt.runId});
+      this.answer(record, 'commentary', result.message);
+      this.resolveLate(group);
+      if (userTurnId) this.repairWithUserWords(userTurnId, this.dialogue.get(userTurnId)?.text ?? '');
+
+      return true;
+    }
+
+    if (result.kind === 'action' && result.ok && result.status === 'queued' && receipt?.conversationId) {
+      record.state = { phase: 'queued', owner: receipt.conversationId, request: receipt.requestId };
+      this.deps.diagnostic?.('gpt_live_task_queued', { delegationId: id, conversationId: receipt.conversationId });
+      this.answer(record, 'commentary', '这件事排在正在做的上一件后面，还没开始做，也还没有结果。可以简短告诉用户上一件做完就接着做；不要说已经做了、已经记下或已经保存。');
+      this.resolveLate(group);
+
+      return true;
+    }
+
+    return false;
   }
   private reportRouteFailure(record:Delegation,group:DelegationGroup,error:unknown):void {
     const message = error instanceof VoiceIntentError
@@ -378,8 +396,30 @@ export class GptLiveSession {
     this.answer(record, 'commentary', '这句已并入同一句请求处理，不用另外回答。');
     record.state = { phase: 'done' };
   }
+  private bindSeparateResults(record: Delegation, receipts: readonly import("../../shared/task-actions.js").TaskReceipt[]): boolean {
+    let attached = false;
+    for (const receipt of receipts) {
+      if (receipt.status !== "queued" && !(receipt.status === "accepted" && receipt.runId)) continue;
+      const part: Delegation = attached ? {id: crypto.randomUUID(), viaSession:true, text:record.text, state:{phase:"routing"}} : record;
+      if (attached) this.delegations.set(part.id, part);
+      attached = true;
+      if (receipt.status === "queued") {
+        part.state = {phase:"queued", owner:receipt.conversationId, request:receipt.requestId};
+      } else {
+        part.state = {phase:"bound", owner:receipt.conversationId, runId:receipt.runId!};
+        this.delivery.handle({type:"bound", delegationId:part.id, runId:receipt.runId!});
+        this.watchProgress();
+      }
+    }
+    return attached;
+  }
+  private releaseIncomplete(group: DelegationGroup, words:string): boolean {
+    if (!group.incomplete || !words.trim() || covers(group.usedText, words)) return false;
+    return this.groups.delete(group.key);
+  }
   private repairWithUserWords(turnId: string, userWords: string): void {
     const group = this.groups.get(turnId);
+    if (group && this.releaseIncomplete(group, userWords)) return;
 
     if (!group?.runId || group.repaired || covers(group.usedText, userWords)) return;
     group.repaired = true;
@@ -457,7 +497,7 @@ export class GptLiveSession {
   notify(snapshot: TaskProgressSnapshot): boolean {
     const delivery = snapshot.conversationContext?.latestDelivery;
     const name = snapshot.conversationId !== this.deps.getSnapshot()?.conversationId ? taskName(snapshot) : undefined;
-    if (delivery && delivery.runId === snapshot.runId) {
+    if (delivery && delivery.runId === snapshot.runId && delivery.kind !== "ack" && !this.cancelled.has(delivery.id)) {
       return this.completeDelivery(name ? { ...delivery, text: aboutTask(name, delivery.text) } : delivery);
     }
 
