@@ -51,7 +51,7 @@ export function grade(check: string, raw: string, fields: string[], submissions:
     if(groups.map(g=>g[0]).join()!==expected.join())return false;
     return groups.every((group, i) => {
       const part = answer.slice(group.index + group[0].length, groups[i+1]?.index);
-      const values = part.match(/[-+]?\d+(?:,\d{3})*(?:\.\d+)?/g);
+      const values = part.match(/[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*[十百千万亿%‰])?/g);
       return values?.length === 1 && values[0] === (i === 0 ? n : "92");
     });
   }
