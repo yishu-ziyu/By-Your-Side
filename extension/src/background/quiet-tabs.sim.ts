@@ -23,6 +23,8 @@ test("并发后台静音记录不丢失，浏览器旧会话里的标签编号�
   await Promise.all([1,2,4].map(quietIfBackground));
   assert.deepEqual(tabs.map(t=>t.mutedInfo.muted), [true,true,false,true]);
   assert.deepEqual(store[key], [1,2]);
+  Object.assign(tabs[1]!.mutedInfo, {reason:"user"});
+  activate({tabId:2});
   activate({tabId:1});
   await quietIfBackground(4);
   assert.deepEqual(tabs.map(t=>t.mutedInfo.muted), [false,true,false,true]);
