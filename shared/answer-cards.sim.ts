@@ -87,3 +87,10 @@ test("界面检查和渲染使用同一根组件且拒绝无语句的程序",()=
   assert.equal(programIssue('<ui>page = Col([Text("hi")])</ui>'),null);
   assert.ok(programIssue('<ui>Text("hi")</ui>'));
 });
+
+test("实时重算与首次显示都拒绝有歧义的千分位，保留参数空格", async () => {
+  const { evaluate } = await import("./answer-cards.js");
+  assert.equal(evaluate("min(10,000,20)", new Map()), undefined);
+  assert.equal(evaluate("max(500, 100)", new Map()), 500);
+  assert.equal(evaluate("min(amount,100)", new Map([["amount",200]])), 100);
+});
