@@ -142,7 +142,7 @@ function install() {
           return;
         }
         history.set(msg.stamp, snapshot.fragments);
-        if (history.size > 3) history.delete(history.keys().next().value!);
+        if (history.size > 9) history.delete(history.keys().next().value!);
         respond({ page: snapshot.result });
       } catch {
         respond({ error: "unavailable" });

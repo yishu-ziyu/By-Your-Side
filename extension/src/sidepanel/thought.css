@@ -107,6 +107,91 @@
   position: relative;
   max-width: 100%;
 }
+#thought .th-comment {
+  margin-top: var(--s-2);
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  background: var(--content-subtle);
+  border-radius: var(--r-sm);
+  padding: var(--s-1);
+}
+#thought .th-comment textarea {
+  field-sizing: content;
+  min-height: 30px;
+  max-height: 114px;
+  resize: none;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  padding: var(--s-1) var(--s-2);
+}
+#thought .th-comment textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  border-radius: var(--r-sm);
+}
+#thought .th-comment button {
+  width: 28px;
+  padding: 0;
+}
+#thought .th-foot {
+  flex-wrap: wrap;
+}
+#thought .th-foot .th-reply {
+  color: var(--accent);
+}
+#thought .th-aside {
+  display: flex;
+  align-items: flex-start;
+  margin-top: var(--s-2);
+  gap: var(--s-1);
+  font-size: var(--fs-ui);
+  line-height: 1.55;
+  color: var(--text-primary);
+  padding: var(--s-1) var(--s-1) var(--s-1) var(--s-2);
+  background: var(--accent-soft);
+  border-radius: var(--r-sm);
+  overflow-wrap: anywhere;
+}
+#thought .th-aside > span {
+  margin: var(--s-1) 0;
+  min-width: 0;
+}
+#thought .th-aside .th-expand {
+  flex: 1;
+  min-width: 0;
+  padding: var(--s-1) 0;
+  font-size: inherit;
+  color: var(--accent);
+  justify-content: space-between;
+  text-align: left;
+  white-space: normal;
+}
+#thought .th-aside .th-expand span {
+  min-width: 0;
+}
+#thought .th-aside .th-expand svg {
+  flex: none;
+}
+#thought .th-aside .th-dismiss {
+  margin-left: auto;
+  padding: var(--s-1);
+  min-width: 28px;
+}
+#thought .th-aside .th-expand:hover {
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#thought .th-aside:not([hidden]) ~ .th-foot:not([hidden]) {
+  border-top: none;
+  padding-top: 0;
+}
 #thought iframe {
   display: block;
   border: 0;

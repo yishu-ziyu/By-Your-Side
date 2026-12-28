@@ -139,6 +139,61 @@ function clean(html: string) {
   return wrap;
 }
 
+// WHY: 拖动和窄屏会让浮动文字越过裁剪边界。保留模型画出的结构和锚点，只移动越界的文字。
+const shifts = new WeakMap<HTMLElement, { x: number; y: number; css: string }>();
+function fitLabels(host: HTMLElement) {
+  const box = host.getBoundingClientRect();
+  if (!box.width) return;
+  const fixes: (() => void)[] = [];
+  for (const el of host.querySelectorAll("*")) {
+    if (
+      !(el instanceof HTMLElement) ||
+      el.childElementCount ||
+      !el.textContent?.trim() ||
+      el.matches("style,textarea,option,script")
+    )
+      continue;
+    const style = getComputedStyle(el);
+    if (style.position !== "absolute" || style.visibility === "hidden") continue;
+    const old = shifts.get(el);
+    const own = old && el.style.translate === old.css ? old : undefined;
+    if (!own && style.translate !== "none") continue;
+    const size = el.getBoundingClientRect();
+    if (!size.width || !size.height) continue;
+    let left = box.left,
+      right = box.right,
+      top = box.top,
+      bottom = box.bottom;
+    for (let parent = el.parentElement; parent && parent !== host; parent = parent.parentElement) {
+      const css = getComputedStyle(parent);
+      if (css.overflowX === "visible" && css.overflowY === "visible") continue;
+      const r = parent.getBoundingClientRect();
+      if (css.overflowX !== "visible") {
+        left = Math.max(left, r.left);
+        right = Math.min(right, r.right);
+      }
+      if (css.overflowY !== "visible") {
+        top = Math.max(top, r.top);
+        bottom = Math.min(bottom, r.bottom);
+      }
+    }
+    const x =
+      left + size.width + 6 <= right
+        ? Math.min(right - 3 - size.right, Math.max(left + 3 - size.left, -(own?.x ?? 0))) + (own?.x ?? 0)
+        : 0;
+    const y =
+      top + size.height + 6 <= bottom
+        ? Math.min(bottom - 3 - size.bottom, Math.max(top + 3 - size.top, -(own?.y ?? 0))) + (own?.y ?? 0)
+        : 0;
+    if (!own && !x && !y) continue;
+    fixes.push(() => {
+      el.style.translate = x || y ? x + "px " + y + "px" : "";
+      if (x || y) shifts.set(el, { x, y, css: el.style.translate });
+      else shifts.delete(el);
+    });
+  }
+  for (const fix of fixes) fix();
+}
 const selector = "[data-id],[data-drag],[data-ref],button,input,select,textarea,summary,[name],[role=button]";
 function value(el: Element): Choice {
   if (el instanceof HTMLInputElement) {
@@ -163,6 +218,19 @@ export function mountThoughtSurface() {
   let drag: Element | undefined;
   let lastMove = 0;
   const width = () => Math.round(host.getBoundingClientRect().width);
+  function deliberate(el: Element, kind: "input" | "click" | "adjust" | "drag") {
+    const label =
+      el.getAttribute("aria-label") ||
+      el.getAttribute("placeholder") ||
+      (el.matches("input[type=checkbox],input[type=radio]") ? el.closest("label")?.innerText.trim() : null) ||
+      (kind === "click" ? el.textContent?.trim() : null) ||
+      el.getAttribute("data-id") ||
+      el.getAttribute("name") ||
+      el.id ||
+      el.localName;
+    const choice = kind === "drag" || kind === "click" ? undefined : value(el);
+    post("reaction", { kind, label: label.slice(0, 180), choice });
+  }
   function dispatch(type: string, el: Element, event?: PointerEvent) {
     const id = el.getAttribute("data-id") || el.getAttribute("name") || el.id || el.getAttribute("data-drag") || "";
     const action: SceneEvent = { type, id: id.slice(0, 96), width: width(), value: value(el) };
@@ -176,10 +244,14 @@ export function mountThoughtSurface() {
   }
   host.addEventListener("compositionstart", () => {
     busyIME = true;
+    post("editing");
   });
   host.addEventListener("compositionend", (e) => {
     busyIME = false;
-    if (e.target instanceof Element) dispatch("input", e.target);
+    if (e.isTrusted && e.target instanceof Element) {
+      dispatch("input", e.target);
+      deliberate(e.target, "input");
+    }
   });
   host.addEventListener("keydown", (e) => {
     if (!e.isTrusted || e.isComposing || !(e.target instanceof Element)) return;
@@ -187,10 +259,14 @@ export function mountThoughtSurface() {
     if ((e.key === "Enter" || e.key === " ") && el.matches('[role="button"]:not(button):not(input)')) {
       e.preventDefault();
       if (el.hasAttribute("data-ref")) post("locate", { id: Number(el.getAttribute("data-ref")) });
-      else dispatch("click", el);
+      else {
+        dispatch("click", el);
+        deliberate(el, "click");
+      }
     }
   });
-  function selection() {
+  function selection(e: Event) {
+    if (!e.isTrusted) return;
     const picked = getSelection();
     const text = picked?.anchorNode && host.contains(picked.anchorNode) ? picked.toString().trim() : "";
     if (text && text.length <= 500) {
@@ -206,11 +282,23 @@ export function mountThoughtSurface() {
       post("locate", { id: Number(el.getAttribute("data-ref")) });
       return;
     }
-    if (el.closest("[data-drag]") || el.matches("input:not([type=button]),textarea,select,summary")) return;
+    if (el.matches("summary")) {
+      deliberate(el, "click");
+      return;
+    }
+    if (el.closest("[data-drag]") || el.matches("input:not([type=button]),textarea,select")) return;
     dispatch("click", el);
+    deliberate(el, "click");
   });
   host.addEventListener("input", (e) => {
-    if (e.target instanceof Element && !busyIME) dispatch("input", e.target);
+    const el = e.target;
+    if (!e.isTrusted || !(el instanceof Element) || busyIME) return;
+    dispatch("input", el);
+    if (el.matches("input[type=range]")) post("editing");
+    else deliberate(el, el.matches("select,input[type=radio],input[type=checkbox]") ? "adjust" : "input");
+  });
+  host.addEventListener("change", (e) => {
+    if (e.isTrusted && e.target instanceof Element && e.target.matches("input[type=range]")) deliberate(e.target, "adjust");
   });
   for (const kind of ["focusin", "focusout", "pointerover", "pointerout"] as const) {
     const focus = kind.startsWith("focus");
@@ -225,6 +313,7 @@ export function mountThoughtSurface() {
     if (!e.isPrimary || e.button !== 0 || !(e.target instanceof Element)) return;
     drag = e.target.closest("[data-drag]") ?? undefined;
     if (!drag) return;
+    if (e.isTrusted) post("editing");
     host.setPointerCapture(e.pointerId);
     dispatch("down", drag, e);
   });
@@ -237,6 +326,7 @@ export function mountThoughtSurface() {
     host.addEventListener(end, (e) => {
       if (drag && e.isPrimary) {
         dispatch("up", drag, e);
+        if (e.isTrusted && end === "pointerup") deliberate(drag, "drag");
         drag = undefined;
       }
     });
@@ -245,6 +335,10 @@ export function mountThoughtSurface() {
     post("height", { h });
   }
   new ResizeObserver(measure).observe(document.body);
+  host.addEventListener("transitionend", (e) => {
+    if (e.propertyName !== "translate") fitLabels(host);
+  });
+  new ResizeObserver(() => fitLabels(host)).observe(host);
   let lastWidth = width();
   window.addEventListener("resize", () => {
     const next = width();
@@ -258,7 +352,9 @@ export function mountThoughtSurface() {
     try {
       const fragment = clean(e.data.html);
       patch(host, fragment);
+      fitLabels(host);
       measure();
+      post("visible", { text: host.innerText.replace(/\s+/g, " ").trim().slice(0, 900) });
       if (!shown) {
         lastWidth = width();
         if (!host.innerText.trim() && !host.querySelector("svg,button,input,textarea,select,[data-id],[data-drag]"))

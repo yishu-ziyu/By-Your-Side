@@ -10,18 +10,23 @@ import {
   Play,
   ArrowUpRight,
   TextQuote,
+  ChevronLeft,
+  MessageCircle,
+  ArrowUp,
 } from "lucide";
 import {
   THOUGHT_READ,
   THOUGHT_REVEAL,
   THOUGHT_PORT,
   type IntentInput,
+  type Reaction,
   type ThoughtEvent,
   type SourcePage,
   type Spec,
   type Choice,
 } from "../../shared/thought.js";
 import { activeTargetTab } from "../target-window.js";
+import { ReactionHistory, reaction, continuedInput, REACTION_IDLE, MAX_REQUESTS, cleanText } from "./reactions.js";
 import type { SceneOutput } from "./scene.js";
 import { redactCredentialText } from "../../../../shared/untrusted.js";
 import { evaluateCursorPrivacy, hasSecretText } from "../../../../shared/cursor-ask.js";
@@ -33,14 +38,16 @@ type Preview = {
   frame: HTMLIFrameElement;
   origin: Evidence;
   values: Record<string, Choice>;
+  before?: Record<string, Choice>;
   draft: string;
+  visible: string;
   outcome?: string;
+  extension: boolean;
   touched: boolean;
   worker: Worker;
   started: boolean;
 };
 type Opts = { input: HTMLTextAreaElement; connected(): boolean; conversation(): string; onToggle(): void; busy(): boolean };
-const AUTO_LIMIT = 8;
 const IDLE = 950;
 const invalid = "这次生成的界面没法操作。原话还在，可以重新生成。";
 
@@ -110,27 +117,75 @@ function shell(input: HTMLTextAreaElement) {
   panel.hidden = true;
   const message = document.createElement("div");
   message.className = "th-info";
+  const previous = createButton("返回上一步", ChevronLeft, false);
+  previous.className = "th-previous";
+  previous.hidden = true;
+  const aside = document.createElement("div");
+  aside.className = "th-aside";
+  aside.hidden = true;
+  aside.setAttribute("aria-live", "polite");
   const result = document.createElement("div");
   result.className = "th-result";
   const foot = document.createElement("div");
   foot.className = "th-foot";
   const refs = createButton("依据", TextQuote);
+  const reply = createButton("补一句", MessageCircle);
+  reply.className = "th-reply";
+  reply.title = "说说刚才的感受，不改原草稿";
+  const comment = document.createElement("div");
+  comment.className = "th-comment";
+  comment.hidden = true;
+  const response = document.createElement("textarea");
+  response.rows = 1;
+  response.setAttribute("aria-label", "对这一步的想法");
+  response.autocomplete = "off";
+  response.placeholder = "哪里不对，或刚想到了什么…";
+  response.maxLength = 240;
+  const submit = createButton("接着想", ArrowUp, false);
+  const cancelReply = createButton("收起补充", X, false);
+  comment.append(response, submit, cancelReply);
   const apply = createButton("写入草稿", Check);
   const info = document.createElement("div");
   info.className = "th-refs";
   info.hidden = true;
-  foot.append(refs, apply);
-  bar.append(entry, status, cancel, suspend, update, close);
-  panel.append(message, result, foot, info);
+  foot.append(refs, reply, apply);
+  bar.append(entry, previous, status, cancel, suspend, update, close);
+  panel.append(message, result, aside, comment, foot, info);
   root.append(bar, panel);
   input.before(root);
-  return { root, bar, entry, status, update, suspend, cancel, close, panel, message, result, foot, info, refs, apply };
+  return {
+    root,
+    bar,
+    entry,
+    previous,
+    aside,
+    reply,
+    response,
+    submit,
+    comment,
+    cancelReply,
+    status,
+    update,
+    suspend,
+    cancel,
+    close,
+    panel,
+    message,
+    result,
+    foot,
+    info,
+    refs,
+    apply,
+  };
 }
 
 export function mountThought(options: Opts) {
   const input = options.input,
     ui = shell(input);
   let target: Target | undefined, current: Preview | undefined, staging: Preview | undefined;
+  const trail = new ReactionHistory();
+  const stack: Preview[] = [];
+  let following = false;
   let generation = 0,
     serial = 0,
     requests = 0,
@@ -152,6 +207,7 @@ export function mountThought(options: Opts) {
     ui.entry.setAttribute("aria-expanded", String(mode !== "off"));
     ui.entry.setAttribute("aria-pressed", String(on));
     ui.close.hidden = mode === "off";
+    ui.previous.hidden = stack.length === 0;
     ui.cancel.hidden = !working;
     ui.suspend.hidden = !(mode === "auto" || mode === "paused") || working;
     const paused = mode === "paused";
@@ -160,7 +216,9 @@ export function mountThought(options: Opts) {
     ui.suspend.setAttribute("aria-label", ui.suspend.title);
     ui.update.hidden = !on || working || !input.value.trim();
     ui.apply.hidden = !current?.outcome && !undoable;
-    ui.foot.hidden = !current || (ui.apply.hidden && !current.spec.refs.length);
+    ui.reply.hidden =
+      mode !== "auto" || (working && !following) || !ui.comment.hidden || !current || current.draft !== input.value.trim();
+    ui.foot.hidden = !current || (ui.apply.hidden && ui.reply.hidden && !current.spec.refs.length);
     ui.message.hidden = !ui.message.hasChildNodes();
     ui.panel.hidden = ui.message.hidden && !current && !staging;
     ui.refs.hidden = !current?.spec.refs.length;
@@ -184,7 +242,19 @@ export function mountThought(options: Opts) {
     dispose(staging);
     staging = undefined;
   }
+  function clearAside() {
+    ui.aside.replaceChildren();
+    ui.aside.hidden = true;
+  }
+  function closeComment(erase = false) {
+    ui.comment.hidden = true;
+    ui.reply.setAttribute("aria-expanded", "false");
+    if (erase) ui.response.value = "";
+  }
   function stop() {
+    following = false;
+    closeComment();
+    clearAside();
     clearTimeout(timer);
     clearTimeout(networkTimer);
     generation++;
@@ -197,12 +267,16 @@ export function mountThought(options: Opts) {
     discardStaging();
   }
   function forget() {
+    closeComment(true);
+    clearAside();
+    for (const v of stack.splice(0)) dispose(v);
     dispose(current);
     current = undefined;
     ui.info.replaceChildren();
     ui.info.hidden = true;
   }
   function off() {
+    trail.clear();
     serial++;
     stop();
     forget();
@@ -222,10 +296,11 @@ export function mountThought(options: Opts) {
     status(current ? "保留上次结果" : "未生成");
     say(text);
   }
-  function ready(next: Preview) {
-    clearTimeout(renderTimer);
-    staging = undefined;
-    forget();
+  function show(next: Preview) {
+    closeComment(true);
+    ui.info.replaceChildren();
+    ui.info.hidden = true;
+    next.frame.hidden = false;
     current = next;
 
     next.frame.classList.remove("th-staging");
@@ -235,10 +310,23 @@ export function mountThought(options: Opts) {
     ui.refs.setAttribute("aria-expanded", "false");
     resetApply();
     working = false;
-    status(mode === "auto" ? "本页自动" : "仅此一次");
+    status(mode === "auto" ? "本页自动" : mode === "paused" ? "已暂停" : "仅此一次");
     say();
   }
-  function draw(spec: Spec, origin: Evidence, draft: string) {
+  function ready(next: Preview) {
+    clearTimeout(renderTimer);
+    staging = undefined;
+    if (next.extension && current) {
+      current.worker.postMessage({ hidden: true });
+      current.frame.inert = true;
+      current.frame.hidden = true;
+      stack.push(current);
+      if (stack.length > 3) dispose(stack.shift());
+    } else forget();
+    show(next);
+    ui.panel.scrollTop = 0;
+  }
+  function draw(spec: Spec, origin: Evidence, draft: string, extension = false) {
     const el = document.createElement("iframe");
     el.setAttribute("sandbox", "allow-scripts");
     el.title = spec.title;
@@ -246,7 +334,18 @@ export function mountThought(options: Opts) {
     el.inert = true;
     el.referrerPolicy = "no-referrer";
     const worker = new Worker(chrome.runtime.getURL("thought-worker.js"), { type: "module" });
-    const view: Preview = { frame: el, spec, worker, values: {}, origin, draft, touched: false, started: false };
+    const view: Preview = {
+      frame: el,
+      spec,
+      worker,
+      visible: "",
+      extension,
+      values: {},
+      origin,
+      draft,
+      touched: false,
+      started: false,
+    };
     staging = view;
     const failure = () => {
       if (staging === view) fail(invalid);
@@ -264,13 +363,9 @@ export function mountThought(options: Opts) {
         return;
       }
       if (kind !== "scene") return;
-      if (action) {
-        view.touched = true;
-        if (current === view && working) {
-          stop();
-          status("已保留调整，点刷新继续");
-        }
-      }
+      if (action) view.touched = true;
+      if (action && current === view && mode === "auto" && !view.before)
+        trail.changed(view.spec.title, view.values, scene.values);
       view.values = scene.values;
       const note = scene.note;
       if ((action || !view.outcome) && note !== view.outcome) {
@@ -289,6 +384,76 @@ export function mountThought(options: Opts) {
       if (staging === view) failure();
     }, 6000);
   }
+  function mark(view: Preview, act: Reaction["action"], label: string, value?: unknown) {
+    if (view !== current || mode !== "auto") return;
+    const item = reaction(view.spec.title, act, label, value);
+    if (!item) {
+      if (act === "input") trail.discardUnfinishedInput();
+      if (following) stop();
+      clearTimeout(timer);
+      status("这次调整仅在本地使用");
+      paint();
+      return;
+    }
+    const hint = cleanText(ui.aside.querySelector("span")?.textContent, 140);
+    if (hint) item.hintShown = hint;
+    if (!trail.remember(item)) return;
+    if (view.before) trail.changed(view.spec.title, view.before, view.values);
+    view.touched = true;
+    if (input.value.trim() !== view.draft || composing || (working && !following)) return;
+    stop();
+    if (requests >= MAX_REQUESTS) {
+      mode = "paused";
+      status("已暂停");
+      say("本页已连续生成 8 次。点播放可继续。");
+      return;
+    }
+    status("本页自动");
+    say();
+    const ticket = generation;
+    timer = window.setTimeout(
+      () => {
+        if (current === view && ticket === generation && mode === "auto" && input.value.trim() === view.draft) void run(true);
+      },
+      Math.max(REACTION_IDLE, 3500 - (Date.now() - lastRequest)),
+    );
+  }
+  function offer(spec: Spec, origin: Evidence, draft: string) {
+    const parent = current;
+    if (!parent) return;
+    clearAside();
+    const line = spec.aside || spec.title;
+    if (!cleanText(line, 180)) return;
+    const text = document.createElement("span");
+    text.textContent = line;
+    if (spec.program) {
+      const go = createButton(line, undefined, false);
+      go.className = "th-expand";
+      go.append(text, icon(ChevronRight, { "aria-hidden": "true" }));
+      go.onclick = () => {
+        if (parent !== current || draft !== input.value.trim()) return;
+        stop();
+        const entry = reaction(parent.spec.title, "opened", line);
+        if (entry) trail.remember(entry);
+        parent.touched = true;
+        working = true;
+        status("正在展开…");
+        draw(spec, origin, draft, true);
+      };
+      ui.aside.append(go);
+    } else ui.aside.append(text);
+    const dismiss = createButton("收起这个想法", X, false);
+    dismiss.className = "th-dismiss";
+    dismiss.onclick = () => {
+      const entry = reaction(parent.spec.title, "dismissed", line);
+      if (entry) trail.remember(entry);
+      clearAside();
+    };
+    ui.aside.append(dismiss);
+    ui.aside.hidden = false;
+    const bottom = ui.aside.getBoundingClientRect().bottom + ui.foot.offsetHeight;
+    ui.panel.scrollTop += Math.max(0, bottom - ui.panel.getBoundingClientRect().bottom);
+  }
   window.addEventListener("message", (event) => {
     const view =
       staging?.frame.contentWindow === event.source
@@ -303,6 +468,18 @@ export function mountThought(options: Opts) {
       const prior = current ? reusable(current) : {};
       view.touched = !!Object.keys(prior).length;
       view.worker.postMessage({ program: view.spec.program, prior, width: view.frame.clientWidth });
+    } else if (miniApp === "visible" && typeof event.data.text === "string") {
+      view.visible = cleanText(event.data.text, 480);
+    } else if (miniApp === "editing" && view === current && mode === "auto" && input.value.trim() === view.draft) {
+      view.before ??= view.values;
+      if (!working || following) {
+        stop();
+        status("本页自动");
+        paint();
+      }
+    } else if (miniApp === "reaction" && view === current) {
+      mark(view, event.data.kind, event.data.label, event.data.choice);
+      view.before = undefined;
     } else if (miniApp === "height" && Number.isFinite(h)) {
       view.frame.style.height = Math.max(42, Math.min(850, h + 3)) + "px";
     } else if (miniApp === "mounted" && view === staging) {
@@ -313,6 +490,7 @@ export function mountThought(options: Opts) {
     } else if (miniApp === "locate" && view === current && view.spec.refs.includes(id)) {
       const source = view.spec.sources.find((x) => x.id === id);
       void reveal(view.origin, id, source?.text || undefined).then((ok) => {
+        if (ok && source?.text) mark(view, "source", source.text);
         if (!ok && current === view) status("原句已变化，请重新生成");
       });
     } else if (
@@ -322,6 +500,7 @@ export function mountThought(options: Opts) {
       event.data.text.length <= 500
     ) {
       view.outcome = event.data.text.trim();
+      mark(view, "select", event.data.text);
       resetApply();
       paint();
     } else if (miniApp === "interaction" && view === current && action && typeof action.type === "string") {
@@ -330,16 +509,25 @@ export function mountThought(options: Opts) {
   });
   function receive(ev: ThoughtEvent, origin: Evidence, draft: string) {
     if (ev.kind === "start") {
-      status("正在理解这页…");
+      status(following ? "正在结合刚才的操作…" : "正在理解这页…");
       return;
     }
     if (ev.kind === "title") {
-      status(ev.text);
+      if (!following) status(ev.text);
       return;
     }
     clearTimeout(networkTimer);
     requestPort?.disconnect();
     requestPort = undefined;
+    if (following) {
+      if (ev.kind !== "error") ui.response.value = "";
+      following = false;
+      working = false;
+      status(ev.kind === "error" ? "保留当前探索" : "本页自动");
+      if (ev.kind === "ready") offer(ev.spec, origin, draft);
+      paint();
+      return;
+    }
     if (ev.kind === "ready") {
       draw(ev.spec, origin, draft);
       return;
@@ -361,18 +549,22 @@ export function mountThought(options: Opts) {
       }[ev.reason],
     );
   }
-  async function run() {
+  async function run(follow = false) {
     if (!target || idle() || composing) return;
     stop();
+    if (follow && (!current || mode !== "auto" || requests >= MAX_REQUESTS || current.draft !== input.value.trim())) return;
+    following = follow;
     const cycle = generation,
       t = target,
       draft = input.value.trim();
     if (!draft) {
+      following = false;
       status("等你输入");
       say();
       return;
     }
     if (options.busy()) {
+      following = false;
       status("回答结束后可手动生成");
       paint();
       return;
@@ -386,7 +578,7 @@ export function mountThought(options: Opts) {
       return;
     }
     working = true;
-    status("读取当前页…");
+    status(follow ? "正在结合刚才的操作…" : "读取当前页…");
     say();
     const valid = () => cycle === generation && target === t && input.value.trim() === draft;
     try {
@@ -398,8 +590,15 @@ export function mountThought(options: Opts) {
       }
       const origin = await readPage(t);
       if (!valid()) return;
-      const payload: IntentInput = { draft, page: origin.page };
-      if (current?.touched) payload.prior = { title: current.spec.title, values: reusable(current) };
+      let payload: IntentInput = { draft, page: origin.page };
+      if (current && (current.touched || follow || current.draft !== draft)) {
+        payload = continuedInput(
+          payload,
+          { title: current.spec.title, values: reusable(current), visible: current.visible, draft: current.draft },
+          trail,
+          follow,
+        );
+      }
       armed = false;
       requests++;
       lastRequest = Date.now();
@@ -436,6 +635,7 @@ export function mountThought(options: Opts) {
     }
     stop();
     if (!input.value.trim()) {
+      trail.clear();
       forget();
       status(mode === "auto" ? "本页自动" : "等你输入");
       say();
@@ -452,7 +652,7 @@ export function mountThought(options: Opts) {
       paint();
       return;
     }
-    if (requests >= AUTO_LIMIT) {
+    if (requests >= MAX_REQUESTS) {
       mode = "paused";
       status("已暂停");
       say("已连续生成 8 次。点播放可继续。");
@@ -492,11 +692,13 @@ export function mountThought(options: Opts) {
     target = { tabId: tab.id, url: tab.url, windowId: tab.windowId, conversation: options.conversation() };
     const consentTarget = target;
     status(new URL(tab.url).hostname);
-    say("仅在本页把草稿、网页摘录和你在预览里调整的内容发给主模型。生成会消耗额度，自动模式最多连续生成 8 次，换页即关。");
+    say(
+      "主模型会收到本页摘录和草稿。「本页跟着我想」还会结合预览里的操作、选中文字和补充，在操作间歇判断是否接着想。每次判断消耗额度，连续最多 8 次，换页即关。",
+    );
     const actions = document.createElement("div");
     actions.className = "th-consent";
     const once = createButton("只生成一次"),
-      auto = createButton("本页随输入生成", ChevronRight);
+      auto = createButton("本页跟着我想", ChevronRight);
     const enable = async (which: "auto" | "once") => {
       const now = await activeTargetTab().catch(() => undefined);
       if (turn !== serial || target !== consentTarget || !same(target, now, options.conversation())) {
@@ -522,6 +724,70 @@ export function mountThought(options: Opts) {
     ui.message.append(actions);
     paint();
   }
+  ui.reply.onclick = () => {
+    if (!current || mode !== "auto" || (working && !following) || current.draft !== input.value.trim()) return;
+    if (following) {
+      stop();
+      status("本页自动");
+    }
+    clearTimeout(timer);
+    ui.comment.hidden = false;
+    ui.reply.setAttribute("aria-expanded", "true");
+    paint();
+    ui.response.focus();
+  };
+  ui.cancelReply.onclick = () => {
+    closeComment();
+    paint();
+    ui.reply.focus();
+  };
+  ui.response.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      ui.submit.click();
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      ui.cancelReply.click();
+    }
+  };
+  ui.submit.onclick = () => {
+    const value = ui.response.value.trim();
+    if (!current || !value || mode !== "auto" || working || current.draft !== input.value.trim()) return;
+    if (requests >= MAX_REQUESTS) {
+      mode = "paused";
+      closeComment();
+      status("已暂停");
+      say("本页已连续生成 8 次。点播放可继续。");
+      return;
+    }
+    const label = ui.aside.querySelector("span")?.textContent || current.spec.title;
+    const item = reaction(current.spec.title, "reply", label, value);
+    if (!item) {
+      status("补充可能含敏感内容，未发送");
+      return;
+    }
+    trail.remember(item);
+    current.touched = true;
+    closeComment();
+    void run(true);
+  };
+  ui.previous.onclick = () => {
+    const old = stack.pop();
+    if (!old) return;
+    stop();
+    if (current) {
+      const entry = reaction(current.spec.title, "back", old.spec.title);
+      if (entry) trail.remember(entry);
+    }
+    dispose(current);
+    old.touched = true;
+    old.draft = input.value.trim();
+    old.worker.postMessage({ hidden: false });
+    show(old);
+  };
   ui.entry.onclick = () => void ask();
   ui.close.onclick = () => {
     off();
@@ -549,6 +815,7 @@ export function mountThought(options: Opts) {
     ui.refs.setAttribute("aria-expanded", String(!ui.info.hidden));
     ui.info.replaceChildren();
     if (ui.info.hidden) return;
+    const view = current;
     const { origin, spec } = current;
     for (const id of spec.refs) {
       const text = origin.page.blocks[id - 1]?.text;
@@ -559,6 +826,7 @@ export function mountThought(options: Opts) {
       b.onclick = async () => {
         if (!(await reveal(origin, id, excerpt?.text || undefined)) && current?.origin === origin)
           status("原文已变化，请重新生成");
+        else if (current === view) mark(view, "source", excerpt?.text || text);
       };
       ui.info.append(b);
     }
@@ -575,10 +843,8 @@ export function mountThought(options: Opts) {
   }
   ui.apply.onclick = () => {
     if (!current) return;
-    if (working) {
-      stop();
-      paint();
-    }
+    stop();
+    paint();
     const summary = current.outcome;
     if (!summary && !undoable) return;
     const original = inserted && input.value.endsWith(inserted) ? input.value.slice(0, -inserted.length) : input.value;
@@ -593,7 +859,12 @@ export function mountThought(options: Opts) {
     } finally {
       silent = false;
     }
+    if (mode === "auto") {
+      const entry = reaction(current.spec.title, undo ? "undo" : "write", summary ?? "");
+      if (entry) trail.remember(entry);
+    }
     resetApply(!undo);
+    current.draft = input.value.trim();
     paint();
     status(undo ? "已撤回" : "已写入，仍可修改");
   };
@@ -615,7 +886,11 @@ export function mountThought(options: Opts) {
   chrome.tabs.onUpdated.addListener((id, info) => {
     if (id === target?.tabId && (info.status === "loading" || (info.url && info.url !== target.url))) off();
   });
-  window.addEventListener("pagehide", () => stop());
+  window.addEventListener("pagehide", () => {
+    stop();
+    forget();
+    trail.clear();
+  });
   paint();
   return {
     active: () => !idle(),

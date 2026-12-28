@@ -8,6 +8,8 @@ let pending: number | undefined;
 let born = 0;
 let stopped = false;
 let pulses = 0;
+let hiddenAt: number | undefined;
+let lastWidth = 0;
 const tell = (data: unknown) => globalThis.postMessage(data);
 
 function stop() {
@@ -19,7 +21,8 @@ function stop() {
 }
 
 function step(e: SceneEvent) {
-  if (!player || stopped) return;
+  if (!player || stopped || hiddenAt !== undefined) return;
+  lastWidth = e.width;
   clearTimeout(alarm);
   if (e.type !== "timer") pulses = 0;
   try {
@@ -32,9 +35,20 @@ function step(e: SceneEvent) {
   }
 }
 
-self.onmessage = async (event: MessageEvent<Start | SceneEvent>) => {
+self.onmessage = async (event: MessageEvent<Start | SceneEvent | { hidden: boolean }>) => {
   const data = event.data;
   if (stopped) return;
+  if ("hidden" in data) {
+    if (data.hidden) {
+      hiddenAt = performance.now();
+      clearTimeout(alarm);
+    } else if (hiddenAt !== undefined) {
+      born += performance.now() - hiddenAt;
+      hiddenAt = undefined;
+      if (pending) alarm = setTimeout(() => step({ type: "timer", width: lastWidth }), pending);
+    }
+    return;
+  }
   if ("program" in data) {
     if (player) return;
     try {

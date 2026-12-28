@@ -5,6 +5,7 @@ import type { ModelRuntime } from "./model-runtime.js";
 import { isPanelUrl } from "../shared/panel-url.js";
 import {
   THOUGHT_INSTRUCTION,
+  FOLLOW_INSTRUCTION,
   THOUGHT_PORT,
   headingOf,
   parseThought,
@@ -49,7 +50,7 @@ export function acceptThoughtPort(
       const stream = modelPort.streamSimple(
         model,
         {
-          systemPrompt: THOUGHT_INSTRUCTION,
+          systemPrompt: input.follow ? THOUGHT_INSTRUCTION + "\n" + FOLLOW_INSTRUCTION : THOUGHT_INSTRUCTION,
           messages: [{ role: "user", content: JSON.stringify(input), timestamp: Date.now() }],
         },
         { signal, maxTokens: 3200, sessionId: crypto.randomUUID(), ...(level === "off" ? {} : { reasoning: level }) },
