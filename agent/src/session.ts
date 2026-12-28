@@ -899,12 +899,14 @@ if(required.includes(key))candidates.set(key,attachment);
   }
 
   private holdsAnswer(event: AgentUiEvent): boolean {
-    if (event.kind === "text_delta") return this.exploreLadder?.needsReview() === true;
+    // WHY: A tool can finish exploration between two deltas. A later answer must not overtake the queued text.
+    const pending = !!this.answerGate.held?.length;
+    if (event.kind === "text_delta") return pending || this.exploreLadder?.needsReview() === true;
     const kind = event.kind === 'user_delivery' ? event.delivery.kind : event.kind === 'user_delivery_stream' ? event.stream.kind : null;
 
     if (!kind || kind === 'ack') return false;
 
-    return this.spokenAsk || this.severalAsksNow() || this.exploreLadder?.needsReview() === true;
+    return pending || this.spokenAsk || this.severalAsksNow() || this.exploreLadder?.needsReview() === true;
   }
 
   settleAnswerGate(): boolean {
