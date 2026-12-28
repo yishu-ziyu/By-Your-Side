@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { runLibraryAction } from "../vendor/openui/lib/actions";
 import { library } from "../vendor/openui/lib/library";
 
-type Program = { html: string; state?: string | null; maxHeight?: number; streaming?: boolean };
+let localView=false;
+type Program = { thought?:boolean; html: string; state?: string | null; maxHeight?: number; streaming?: boolean };
 
 const post = (kind: string, data: Record<string, unknown> = {}) => parent.postMessage({ miniApp: kind, ...data }, "*");
 
@@ -24,6 +25,7 @@ function sendText(event: ActionEvent): string {
 }
 
 function onAction(event: ActionEvent): void {
+  if(localView)return;
   if (event.type === "continue_conversation") post("send", { text: sendText(event) });
   else if (event.type === "open_url") post("open", { url: event.params.url });
   else void runLibraryAction(event);
@@ -83,6 +85,12 @@ addEventListener("message", (event: MessageEvent<Program>) => {
   const first = surface.phase === "empty";
   const streaming = event.data.streaming === true;
   if (first) {
+    localView=event.data.thought===true;
+    if(localView){
+      const el=document.createElement("style");
+      el.textContent="body{margin:0;padding:3px 3px 5px;overscroll-behavior:contain}#root{--iui-font:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;overflow-wrap:anywhere}#root .iui-card{padding:12px;min-width:0}#root .iui-badge{white-space:normal;overflow-wrap:anywhere;max-width:100%;height:auto;border-radius:8px}#root .iui-row{flex-wrap:wrap}#root .iui-radio-pills{flex-wrap:wrap}#root .iui-title{overflow-wrap:anywhere}#root select{width:100%}#root .iui-radio-group{gap:5px}#root .iui-text{font-size:14px;line-height:1.55}#root .iui-caption{line-height:1.55}#root a{pointer-events:none}#root .iui-title{line-height:1.4}#root .iui-col{max-width:100%}";
+      document.head.appendChild(el);
+    }
     initialState = parseState(event.data.state ?? null);
     followTheme();
     surface = { phase: "streaming", root: createRoot(document.getElementById("root")!) };
@@ -90,6 +98,10 @@ addEventListener("message", (event: MessageEvent<Program>) => {
   surface.phase = streaming ? "streaming" : "complete";
   surface.root.render(<Renderer response={event.data.html} isStreaming={streaming} library={library} onAction={onAction} onError={onError} onStateUpdate={saveState} initialState={initialState} />);
   if (first) watchHeight(event.data.maxHeight ?? 720);
+  if(localView)requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    const ok=document.querySelector("#root input,#root select,#root button,#root [role=radio],#root [role=slider],#root [role=combobox]");
+    if(!failed)post(ok?"mounted":"error");
+  }));
 });
 
 // WHY: 浏览器在布局来不及跟上时会报这条，界面其实正常；当成出错会让用户看到假的故障。
@@ -104,7 +116,7 @@ document.addEventListener("click", (event) => {
 
   if (!link) return;
   event.preventDefault();
-  post("open", { url: link.href });
+  if(!localView)post("open", { url: link.href });
 }, true);
 
 // WHY: the parent treats later loads as navigation. Announce readiness only once the initial document has loaded.

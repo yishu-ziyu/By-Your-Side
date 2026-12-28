@@ -1,3 +1,4 @@
+import {acceptThoughtPort} from "./thought.js";
 import { loadFileRead } from "../shared/file-read.js";
 import { createConversationRuntime, GptLiveSession, LearnedOperationStore, MemoryStore, RealtimeVoiceSession, SiteExperienceStore, SiteNotesStore, TaskHistoryStore, startHostCore, useMemoryHabits, usePausedMemory, usePendingMemoryJudgments, useStyleSignals, type ArtifactPersistence, type ClientConn, type DocumentPersistence, type HostCore } from "@sideagent/agent/browser-core";
 import type { SessionLogPort } from "@sideagent/agent/browser-core";
@@ -77,6 +78,8 @@ export function startInprocHost(deps: InprocHostDeps): void {
 
   const taskRecords = new TaskRecordStore(new IdbDocument("task-records"));
 
+  let sharedModels:ReturnType<ModelRuntime["createCoreModels"]>|null=null;
+
   async function ensureCore(): Promise<HostCore> {
     if (runtime.phase === "ready") return runtime.core;
 
@@ -85,6 +88,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
     if (runtime.phase === "starting") return runtime.pending;
 
     const modelPort = models.createCoreModels(() => selected, () => fastSelected, () => backupSelected);
+    sharedModels=modelPort;
     let pattern = "";
 
     const currentPattern = () => {
@@ -507,6 +511,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
   setInterval(() => client?.port.postMessage({ type: "inproc_keepalive" }), INPROC_KEEPALIVE_MS);
 
   deps.onConnect(next => {
+    if (acceptThoughtPort(next,models,()=>selected,()=>sharedModels))return;
     if (next.name !== INPROC_PORT_NAME) return;
 
     const conn: ClientConn = {

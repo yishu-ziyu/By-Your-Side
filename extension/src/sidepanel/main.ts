@@ -83,6 +83,7 @@ import { canAppendTraceFast, coalesceHistoryEntries, indexLatestTasks } from "./
 import { liveStatus, runMetaLine, STEER_OTHER_WAY } from "../../../shared/run-status.js";
 import { TaskBar, hostOf } from "./task-bar.js";
 import { mountComposerGlide } from "./composer-glide.js";
+import {mountThought} from "./thought/panel.js";
 import { connectDraft as connectLiveDraft } from "./draft/connect.js";
 import { mountComposerCaret } from "./composer-caret.js";
 import { animateSentBubble } from "./sent-bubble.js";
@@ -800,6 +801,7 @@ async function restoreDraft(id: string): Promise<void> {
     if (pendingAsk) applyPendingAsk(pendingAsk);
     else askCiteEl.hidden = true;
     autoResize();
+    thoughtPreview.reset();
     scopePreview.restore();
     draftFingerprints.set(id, draftFingerprint({ text: inputEl.value, attachments: attachments.getAttachments(), ask: pendingAsk, pages: tabMentions.items() }));
   } finally { restoringDraft = false; }
@@ -1042,8 +1044,12 @@ function conversationEmpty(): boolean {
   });
 }
 
+const thoughtPreview=mountThought({
+  input:inputEl,connected:()=>modelConnected===true,conversation:()=>selectedConversationId,
+  busy:()=>panelActivity.running,onToggle:()=>scopePreview.restore(),
+});
 const scopePreview = connectLiveDraft(inputEl, () => pageOffers.sync(), () =>
-  !pendingAsk && !tabMentions.items().length && !attachments?.getAttachments().length && !inputEl.value.startsWith("/"));
+  !thoughtPreview.active() && !pendingAsk && !tabMentions.items().length && !attachments?.getAttachments().length && !inputEl.value.startsWith("/"));
 const collectorCard = mountCollectorCard({ composerEl, inputEl, explore:scopePreview.collect });
 const fastActionBanner = mountFastActionBanner({ composerEl, onChanged: () => pageOffers.sync() });
 const pageOffers = mountPageOffers({
@@ -5429,6 +5435,7 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   draftGeneration = readDraftGeneration();
   draftRevision++;
   conversationDrafts.clear();
+  thoughtPreview.reset();
   scopePreview.forget();
   draftFingerprints.clear();
   sendAfterRead.clear();
@@ -6078,7 +6085,7 @@ function sendInput(quick?: string, quickPage?: PageContext): boolean {
 
   if (!quick) forgetSendAfterRead(selectedConversationId);
 
-  const selectedData = quick || quickPage ? null : scopePreview.material();
+  const selectedData = quick || quickPage || thoughtPreview.active() ? null : scopePreview.material();
   const pendingAtts = quick ? [] : selectedData?.picks ?? attachments.getAttachments();
 
   if (!text && pendingAtts.length === 0) return false;
@@ -6181,6 +6188,7 @@ function submitInput(input: SubmittedInput, keepDraft = false): boolean {
   if (!quick) userSentAt = performance.now();
 
   if (quick || keepDraft) return true;
+  thoughtPreview.reset();
   inputEl.value = "";
   tabMentions.clear();
   syncSteerSend();

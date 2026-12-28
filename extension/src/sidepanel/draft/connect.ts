@@ -143,6 +143,7 @@ export function connectDraft(input: HTMLTextAreaElement, available: () => void, 
     available();
   }
   async function check() {
+    if (document.documentElement.hasAttribute("data-free-exploration")) return;
     if (link || pending || collection) return;
     pending = true;
     const turn = ++serial;
