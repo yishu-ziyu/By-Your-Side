@@ -187,8 +187,9 @@ test("同意删除后，只有紧接着的下一次点击才免问；别的删�
   const { guard, views } = makeGuard("task-delete");
   const button = { kind: "delete" as const, label: "删除", dialog: false };
   const inDialog = { ...button, dialog: true };
-  const details = async () => ({ binding: "row-1", content: "旧照片.zip" });
-  const ask = async (commit: typeof button, follows: boolean) => {
+  let binding = "row-1";
+  const details = async () => ({ binding, content: "旧照片.zip" });
+  const ask = async (commit: typeof button, follows: string | false) => {
     const seen = views.length, pending = mod.confirmCommit(9, commit, follows, guard, details);
     for (let i = 0; i < 20 && views.length === seen; i++) await new Promise(r => setTimeout(r, 5));
     const asked = views.length > seen;
@@ -198,10 +199,18 @@ test("同意删除后，只有紧接着的下一次点击才免问；别的删�
   };
 
   assert.equal(await ask(button, await mod.takeDeleteAgreement(9, guard)), true, "第一次删除要问");
+  assert.equal(await ask(inDialog, await mod.takeDeleteAgreement(9, guard)), true, "没有出现后续弹窗时，旧同意不能用于另一个删除");
+  await ask(button, false);
+  await mod.rememberDeleteDialog(9,guard,"row-1");
+  binding="row-2";
+  assert.equal(await ask(inDialog, await mod.takeDeleteAgreement(9, guard)), true, "换了删除目标必须重新确认");
+  await ask(button,false);
+  await mod.rememberDeleteDialog(9,guard,binding);
   assert.equal(await ask(inDialog, await mod.takeDeleteAgreement(9, guard)), false, "网页自己的二次确认不再问");
   assert.equal(await ask(inDialog, await mod.takeDeleteAgreement(9, guard)), true, "那次同意已经用掉，下一个弹窗要问");
 
   await ask(button, false);
+  await mod.rememberDeleteDialog(9,guard,binding);
   assert.equal(await mod.takeDeleteAgreement(9, makeGuard("task-other").guard), false, "别的任务用不了");
   assert.equal(await mod.takeDeleteAgreement(9, guard), false, "中间点过别处就作废");
   panel.close();

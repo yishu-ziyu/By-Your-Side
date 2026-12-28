@@ -139,3 +139,16 @@ test("同一轮连续记录大截图时不通过 WeakRef 延长所有截图的�
   const fallback = (trace as unknown as { imageFallbackCache: Map<string, unknown> }).imageFallbackCache;
   assert.equal(fallback.size, 0);
 });
+
+test("统计响应头耗时不含请求摘要的准备时间",t=>{
+  t.mock.timers.enable({apis:["Date"],now:1000});
+  let elapsed:unknown;
+  const trace=new ModelRequestTrace((type,data)=>{
+    if(type==="model_request")t.mock.timers.tick(1000);
+    if(type==="response_headers")elapsed=data?.sinceRequestMs;
+  });
+  trace.observe({systemPrompt:"",messages:[],tools:[]});
+  t.mock.timers.tick(40);
+  trace.response(200);
+  assert.equal(elapsed,40);
+});

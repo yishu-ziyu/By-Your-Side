@@ -86,3 +86,10 @@ test('没绑定过或已收尾的委派：不念', () => {
   voice.send(5_000, { type: 'done', delegationId: 'd1' });
   assert.deepEqual(voice.run(5_000, 60_000, () => [busy('A'), busy('A', 'never-bound')]), []);
 });
+
+test("同一任务被补充后，语音进度共用一次冷却",()=>{
+  const voice=setup("d1");
+  voice.send(100,{type:"bound",delegationId:"d2",runId:"run-d1"});
+  const spoken=voice.run(0,20_000,()=>[busy("A"),{...busy("A","d2"),runId:"run-d1"}]);
+  assert.equal(spoken.length,1);
+});

@@ -27,3 +27,22 @@ test("建议文字仅拉丁字母、数字和空格按半宽计算", () => {
   assert.ok(fits("é2 ".repeat(14)));
   assert.equal(fits("ع".repeat(40)),false);
 });
+
+test("复合填写已按下回车时不能再断言没提交", () => {
+  const evidence = { tool:"fill", toolCallId:"i", target:"邮箱", member:"lead", runId:"task",submitPressed:true as const };
+  const result = { tool:"fill", status:"satisfied" as const,target:"邮箱", description:"输入地址", evidence };
+  assert.equal(endingFromResults([result],"complete"),"填好 1 栏，已按回车");
+});
+
+test("新填写后不沿用旧表单的提交或回车",async()=>{
+  const {foldedEffects}=await import("./task-results.js");
+  const fill={id:"a",tool:"fill",target:"#one",status:"satisfied" as const,description:"填写",evidence:null};
+  const submit={...fill,id:"b",tool:"click",target:"#submit",description:"提交"};
+  const next={...fill,id:"c",target:"#secondForm"};
+  const folded=foldedEffects([...Array.from({length:63},()=>fill),submit]);
+  assert.match(endingFromResults([next],"complete",folded),/没提交/);
+  assert.match(endingFromResults([fill,submit,next],"complete"),/没提交/);
+  assert.match(endingFromResults([next,submit],"complete",folded),/并提交/);
+  assert.match(endingFromResults([next],"complete",{...folded,pressed:true,submitted:false}),/没提交/);
+  assert.equal(foldedEffects([next],folded).submitted,false);
+});

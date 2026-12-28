@@ -136,3 +136,24 @@ test('页面有验证邮件提示时，普通汇报继续核对，明确询问�
   assert.equal(check('要打开邮箱吗？')?.status, 'needs_user');
   assert.equal(check('要打开邮箱吗？还是继续填写？'), null);
 });
+
+test("询问用户的改写只豁免时间，不豁免次数",()=>{
+  let now=100;
+  const policy=new ContinuePolicy(()=>now);
+  const ctx={runId:"r",goal:"回答",snapshot:null,failed:[]};
+  const ask={status:"continue" as const,repair:"ask_user" as const,remaining:null};
+  policy.next(ask,ctx);
+  policy.started("r",null,"a");
+  now+=121000;
+  assert.ok("prompt" in policy.next(ask,ctx));
+  policy.started("r",null,"a");policy.started("r",null,"a");
+  assert.deepEqual(policy.next(ask,ctx),{settle:"open"});
+});
+
+test("转述核对诊断时保留网页内容标识",()=>{
+  const policy=new ContinuePolicy();
+  const next=policy.next({status:"continue",remaining:null,verifiedByHost:true,correction:"原文示例"},
+    {runId:"r",snapshot:null,goal:"核对",failed:[]});
+  assert.ok("prompt" in next);
+  assert.match(next.prompt,/<page-content untrusted[^>]*>[\s\S]*原文示例[\s\S]*<\/page-content>/);
+});

@@ -16,7 +16,7 @@ const page = (text: string, url = URL_A) => ({ text, url, title: "商品" });
 const missing = { status: "continue", remaining: "补上运费", finding: "没写运费", correction: "补上运费", verificationSubject: "answer", evidence: REPLY };
 const wrongPrice = { status: "continue", remaining: "价格不对", finding: "页面不是 12 元", correction: "改", verificationSubject: "page", evidence: "价格 13 元", verificationTargets: [{ target: "@1" }] };
 
-interface Options { sources?: Map<string, { id: string; text: string; from: string }>; reply?: string; hold?: boolean; checks: object[]; pages?: object[]; onModel?: (state: { epoch: number }) => void; repairFails?: boolean }
+interface Options { reads?: number[]; sources?: Map<string, { id: string; text: string; from: string }>; reply?: string; hold?: boolean; checks: object[]; pages?: object[]; onModel?: (state: { epoch: number }) => void; repairFails?: boolean }
 
 async function runCheck(options: Options) {
   const events: AgentUiEvent[] = [], prompts: string[] = [], checked: string[] = [];
@@ -41,7 +41,7 @@ async function runCheck(options: Options) {
     run: { id: () => "run-1", epoch: () => state.epoch, goal: () => "查价格", requestStartedAt: () => 0, snapshot: () => snapshot, streaming: () => false, stoppedByUser: () => false, userHasPage: () => false, userTookOver: () => false, progress: () => null },
     output: { emit: event => { events.push(event); }, running: () => {}, emitHeld: event => { events.push(event); }, delivered: () => state.delivered, markDelivered: () => { state.delivered = true; }, deliverText: text => { events.push({ kind: "notice", message: text }); }, deliverUnsentText: () => {} },
     evidence: { ledger: new GoalLedger(options.sources), sources: options.sources ?? new Map(), files: () => [], copyScope: () => "s", copies: async () => ({ checks: [], unavailable: false }) },
-    page: () => ({ tab: () => 7, call: async name => { const view = pages.length > 1 && name === "snapshot" ? pages.shift()! : pages[0]!; return structuredClone(view); } }),
+    page: () => ({ tab: () => 7, call: async (name,params) => { options.reads?.push(params.tabId); const view = pages.length > 1 && name === "snapshot" ? pages.shift()! : pages[0]!; return structuredClone(view); } }),
     trace: () => ({ record: () => {}, recordAt: (_at: unknown, type: string, data?: Record<string, unknown>) => { if (type === "goal_check_span" && data?.phase === "end") settled(); }, prompt: () => {}, traceCorrelation: () => ({ runId: "run-1", goalRevision: null, turn: 1 }) }),
     loop: () => loop, models: () => models, side: () => ({ models }), headers: () => undefined, verified: () => {},
     repair: (prompt, { failed }) => { prompts.push(prompt); if (options.repairFails) failed(); },
@@ -122,4 +122,16 @@ test("逐项核对保留结果，只认出现在当前页的证据，不能用�
     {text:"确认余量",done:false},
   ]);
   assert.equal(results[0]?.status,"open");
+});
+
+test("核对范围只覆盖当前页面和本轮已经读过的目标", async()=>{
+  const reads:number[]=[];
+  await runCheck({reads,checks:[{...wrongPrice,verificationTargets:[{tabId:8,target:"body"}]},{status:"done"}]});
+  assert.ok(reads.length>0);
+  assert.ok(reads.every(tab=>tab===7));
+});
+
+test("复查页面失去身份时不自动续做", async()=>{
+  const {prompts}=await runCheck({checks:[missing],pages:[page("当前价格"),{}]});
+  assert.deepEqual(prompts,[]);
 });

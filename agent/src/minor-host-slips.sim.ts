@@ -81,3 +81,105 @@ test("撤回未读补充不受已消费的旧指令影响", async () => {
   });
   assert.equal(await loop.clearQueue(["补充"]).withdrawn,true);
 });
+
+test("同一任务插话后仍登记已提交的复制，换任务后不再登记",async()=>{
+  const {BrowserAgentSession}=await loadBundled<typeof import("./session.js")>("agent/src/session.ts");
+  let scope="a";
+  const seen:string[]=[];
+  const session=Object.assign(Object.create(BrowserAgentSession.prototype),{
+    controlEpoch:1,copyScope:()=>scope,copyIntentForRequest:async()=>({}),hold:{isHeld:()=>false},
+    copiedFields:{record:(_value:unknown,key:string)=>seen.push(key)},
+  });
+  const copy=await session.prepareCopyCheck();
+  session.controlEpoch+=1;copy.record({});
+  scope="b";copy.record({});
+  assert.deepEqual(seen,["a"]);
+});
+
+test("迟到的复制结果仅向私有核对登记一次",async t=>{
+  t.mock.timers.enable({apis:["setTimeout","Date"]});
+  let id="";
+  const rpc=new ToolRpc(frame=>{if(frame.type==="tool_call")id=frame.id;});
+  const privateRecords:unknown[]=[], events:unknown[]=[];
+  rpc.onLateResult=info=>events.push(info);
+  const call=rpc.call("fill", {target:"@1",from:{target:"@2"}},100,undefined,undefined,undefined,"fill-one",undefined,undefined,undefined,
+    (proof:unknown)=>privateRecords.push(proof));
+  t.mock.timers.tick(100);
+  await assert.rejects(call,/timed out/);
+  for(let i=0;i<2;i++)rpc.handleResult(id,true,{copyProof:{example:"private"}});
+  assert.deepEqual(privateRecords,[{example:"private"}]);
+  assert.doesNotMatch(JSON.stringify(events),/private/);
+});
+
+test("查前台标签时任务切换，旧回复不再自动切页",async()=>{
+  const {BrowserAgentSession}=await loadBundled<typeof import("./session.js")>("agent/src/session.ts");
+  let run="a",switches=0;
+  const session=Object.assign(Object.create(BrowserAgentSession.prototype),{
+    controlEpoch:1,deliveryRunId:()=>run,activeGoal:"打开网站",activeGoalPage:{tabId:1},
+    rpc:{getPageTarget:()=>2,call:async(name:string)=>{
+      if(name==="get_active_tab"){run="b";return {tab:{id:1}};}
+      switches+=1;
+    }},
+    hold:{isHeld:()=>false},runTabs:{wasOpenedInRun:()=>true},
+  });
+  await session.showOpenedPage();
+  assert.equal(switches,0);
+  session.activeGoal="打开官网并总结这篇文章";
+  assert.equal(session.userAskedToOpen(),false);
+});
+
+test("错误与中止的回复不更新用量，正常回复标明真正的回答模型",async()=>{
+  const {BrowserAgentSession}=await loadBundled<typeof import("./session.js")>("agent/src/session.ts");
+  const session=Object.assign(Object.create(BrowserAgentSession.prototype),{
+    session:{model:{provider:"test",id:"selected",contextWindow:1000}},
+    modelRuntime:{getModel:()=>({contextWindow:2000})},
+  });
+  const msg={provider:"test",model:"answered",usage:{input:4,cacheRead:0,cacheWrite:0}};
+  for (const stopReason of ["error","aborted"]) assert.equal(session.contextUsage({...msg,stopReason}),null);
+  assert.equal(session.contextUsage({...msg,stopReason:"stop"}).model,"test/answered");
+});
+
+test("切换模型后清除旧预热状态",async()=>{
+  const {DurableAgentLoop}=await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const warming=new AbortController();
+  const loop=Object.assign(Object.create(DurableAgentLoop.prototype),{warming,modelRef:{provider:"test",id:"a"},modelCalledAt:100,lastWarm:{},configure:async()=>{}});
+  await loop.setModel({provider:"test",id:"b"});
+  assert.equal(loop.modelCalledAt,0);
+  assert.ok(warming.signal.aborted);
+  assert.equal(loop.lastWarm,undefined);
+});
+
+test("程序未执行填写时保留已探索次数，危险控件找不到时让用户处理",async()=>{
+  const { ExploreLadderPolicy }=await import("./explore-ladder.js");
+  const policy=new ExploreLadderPolicy();
+  let toolResult!:(event:unknown)=>{content:{text:string}[]}|undefined;
+  await policy.extension()({on(name:string,fn:typeof toolResult){if(name==="tool_result")toolResult=fn;}} as never);
+  const missing=(target:string)=>toolResult({toolName:"click",input:{target},isError:true,content:[{type:"text",text:"未找到目标"}]});
+  missing("Menu"); missing("Menu");
+  toolResult({toolName:"browser_run",input:{code:"if (false) browser.fill({})"},isError:false,content:[]});
+  assert.match(JSON.stringify(missing("Menu")),/3 places/);
+  assert.match(JSON.stringify(missing("Remove")),/pays, deletes or sends/);
+});
+
+test("按需提问也按当前用户目标和文档建立核对依据",async()=>{
+  const {BrowserAgentSession}=await loadBundled<typeof import("./session.js")>("agent/src/session.ts");
+  let prompt="",seen=0;
+  const agent=Object.assign(Object.create(BrowserAgentSession.prototype),{
+    setSourcePreparation(){},answerCheck:{forgetUnsavedFields(){}},session:{model:{},prompt:async(text:string)=>{prompt=text;}},runningOrStarting:()=>false,abandonUnconsumedCorrections:()=>true,
+    takePendingDownloadAttachments:()=>[],rememberAttachments(){},mainEffort:{reset(){}},modelSeesImages:()=>false,
+    conversationSnapshot:()=>null,runTrace:{begin(){}},deliveryRunId:()=>"r",hold:{isHeld:()=>false},plugins:()=>[],
+    goalLedger:{beginRequest(){seen++;}},openSavedPages:async()=>"已处理打开口令",
+    clearTransientPhase(){},callbacks:{emit(){},setStatus(){}},runTabs:{begin(){}},controlEpoch:1,
+  });
+  agent.sendUserMessage("上班",undefined,[],{pageObservation:"on-demand"});
+  await new Promise(done=>setImmediate(done));
+  assert.equal(seen,1);
+  assert.match(prompt,/已处理打开口令/);
+});
+
+test("记忆读取不能当成成功写入",async()=>{
+  const {memoryChangedInRun}=await import("./run-messages.js");
+  const check=(action:string)=>memoryChangedInRun([{role:"toolResult",toolName:"user_memory",details:{action}}]);
+  for(const action of ["none","recall","history","clarify"]) assert.equal(check(action),false);
+  for(const action of ["saved","updated","forgotten"]) assert.equal(check(action),true);
+});

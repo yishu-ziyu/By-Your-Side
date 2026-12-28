@@ -143,3 +143,25 @@ test("等确认时版面变了：橙框跟着走；目标没了就收起；结�
   assert.equal(overlay().length, 0);
   assert.equal(page.listening(), 0);
 });
+
+test("点击结果单独恢复时仍能看出用户已确认发送", async () => {
+  const {SEND_CONFIRM_PANEL_PORT} = await import("../relay.js");
+  const {reportSendClick}=await import("./send-confirm.js");
+  let reply!: (m:object)=>void;
+  let disconnect!: ()=>void;
+  for(const listen of connectListeners) listen({
+    name:SEND_CONFIRM_PANEL_PORT, sender:{id:"ext-test-id",url:"chrome-extension://ext-test-id/sidepanel.html"},
+    onMessage:{addListener(fn:typeof reply){reply=fn;}},onDisconnect:{addListener(fn:typeof disconnect){disconnect=fn;}},
+    postMessage(){},disconnect(){},
+  });
+  const user=guard();
+  const pending = confirmSend(0,"确认",user.guard,async()=>"draft");
+  await new Promise(done=>setImmediate(done));
+  assert.ok(user.views[0]?.id);
+  reply({id:user.views[0].id,choice:"send"});
+  assert.equal(await pending,true);
+  await reportSendClick(user.guard, Promise.resolve({sendConfirmed:true}));
+  disconnect();
+  assert.equal(user.views.at(-1)?.clicked,"yes");
+  assert.equal(user.views.at(-1)?.outcome,"send");
+});

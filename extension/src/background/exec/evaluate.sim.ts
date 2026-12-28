@@ -75,3 +75,9 @@ test("只读脚本里不带参数的 matchAll 和浏览器里一样能用", () =
   const count = runInNewContext(`var Document = function () {}, Element = function () {}; ${PLAIN_LOOKUPS}; [..."ab".matchAll()].length`);
   assert.equal(count, 3);
 });
+
+test("函数字符串里的分号和双斜杠按原文保留", async () => {
+  ran=[];returned="";secrets=[];
+  await evaluateJs({code:'() => "a;//b"',tabId:1});
+  assert.ok(ran[0]?.includes('"a;//b"'));
+});

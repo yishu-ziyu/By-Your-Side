@@ -455,3 +455,39 @@ test("译文缺项时补译仍使用发起请求时的风格",async()=>{
   assert.equal(prompts.length,2);
   assert.match(prompts[1]!,/OLDSTYLE/);
 });
+
+test("并发译文中先有模型错误，后有页面写入错误时优先保留页面错误",async()=>{
+  const page=makePage(4);
+  let release!:()=>void, applying!:()=>void;
+  const entered=new Promise<void>(resolve=>{applying=resolve;});
+  const failure=new Error("页面写入结果未知");
+  const run=runPageTranslation({action:"translate"},async command=>{
+    if(command.action==="apply"){applying();await new Promise<void>(r=>{release=r;});throw failure;}
+    return page.call(command);
+  },async batch=>{
+    if(batch[0]!.id!=="1"){await entered;throw new Error("模型未完成");}
+    return batch.flatMap(block=>block.segments.map(s=>({id:s.id,text:"翻译"})));
+  },new AbortController().signal,{concurrency:2,settle:async()=>{}});
+  await entered;
+  await new Promise(r=>setImmediate(r));
+  release();
+  await assert.rejects(run,err=>err===failure);
+});
+
+test("预取等待主请求 100 毫秒，超时、取消与下一轮均不放行旧请求",async t=>{
+  t.mock.timers.enable({apis:["setTimeout","Date"]});
+  const {PageTranslator}=await import("./page-translator.js");
+  const calls:string[]=[];
+  const translator=new PageTranslator({
+    model:()=>({id:"m",provider:"test"}),style:()=>"",effort:()=>"off",trace(){},
+    peek:async({tabId}:{tabId:number})=>({blocks:[{id:"b",segments:[{id:"1",text:"Article number "+tabId+"."}]}]}),
+    complete:async(_model:unknown,ctx:{messages:unknown[]})=>{calls.push(JSON.stringify(ctx.messages)); throw Error("sim");},errorText:String,
+  } as never);
+  const advance=async(ms:number)=>{t.mock.timers.tick(ms);await new Promise(done=>setImmediate(done));};
+  translator.prefetch(1);await advance(5000);translator.mainRequestStarted();await advance(100);
+  translator.prefetch(2);translator.dropPrefetch();translator.mainRequestStarted();await advance(100);
+  translator.prefetch(3);translator.prefetch(4);translator.mainRequestStarted();await advance(99);
+  assert.equal(calls.length,0);
+  await advance(1);
+  assert.equal(calls.length,1);assert.match(calls[0]!,/Article number 4/);
+});

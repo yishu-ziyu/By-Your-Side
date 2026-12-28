@@ -195,3 +195,14 @@ test("两句话只等到一条无法归属的回复，提醒重说，不让旧�
   sim.server({type:"response.created",response:{id:"third"}});
   assert.ok(!sim.sentSince(next).includes("response.cancel"));
 });
+
+test("通知等待生成时停声，不会把同一条再放回播放队列", t=>{
+  const sim=setup(t);
+  notifyAndAccept(sim,"完成了第一件");
+  sim.connection.handle({type:"stop_speech"});
+  sim.server({type:"response.created",response:{id:"late"}});
+  const n=sim.providerCount();
+  sim.server({type:"response.done",response:{id:"late",status:"cancelled"}});
+  t.mock.timers.tick(1000);
+  assert.ok(!sim.sentSince(n).includes("item:message"));
+});

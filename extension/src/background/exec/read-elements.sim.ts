@@ -112,3 +112,34 @@ test("单元素读取仅接受布尔类型的 any 标志", async () => {
   const { readElement } = await import("./read-element.js");
   await assert.rejects(readElement({ target: "css=div", any: "false" } as never), /any.*布尔/);
 });
+
+test("透明元素的文字不作为默认可见文字返回", async () => {
+  const el = h("span",{style:{opacity:"0"}}, "hidden");
+  setupReadElementsMock(h("body",{},el));
+  Object.assign(globalThis, {Node:{TEXT_NODE:3,ELEMENT_NODE:1}});
+  Object.assign(el,{checkVisibility:(opts:{opacityProperty?:boolean})=>!opts.opacityProperty});
+  const {readInPage} = await import("./read-element.js");
+  const value=readInPage("css",null,null,[],el as unknown as Element,null,"",true,(()=>null) as never);
+  assert.ok(value.ok, JSON.stringify(value));
+  assert.equal(value.data.unrendered,true);
+});
+
+test("同名表单字段不影响祖先可见性判断", async () => {
+  const el = h("form",{}, "form");
+  setupReadElementsMock(h("body",{},el));
+  Object.assign(globalThis, {Node:{TEXT_NODE:3,ELEMENT_NODE:1}});
+  Object.assign(el,{checkVisibility:h("input",{name:"checkVisibility"})});
+  const {readInPage}=await import("./read-element.js");
+  const reply = readInPage("css",null,null,["visible"],el as unknown as Element,null,"",false,(()=>null) as never);
+  assert.ok(reply.ok && reply.data.properties?.visible);
+});
+
+test("嵌套的无布局容器内直接文字仍可读", async () => {
+  const el = h("span",{style:{display:"contents"}},"显示给用户的文字");
+  setupReadElementsMock(h("body",{},h("div",{style:{display:"contents"}},el)));
+  Object.assign(globalThis,{Node:{TEXT_NODE:3,ELEMENT_NODE:1}});
+  Object.assign(el,{ownerDocument:{location:{href:"https://shop.example/list"}, createRange:()=>({selectNode(){},getClientRects:()=>[{}]})}});
+  const {readInPage}=await import("./read-element.js");
+  const reply=readInPage("css",null,null,[],el as unknown as Element,null,"",true,(()=>null) as never);
+  assert.ok(reply.ok && reply.data.layoutText==="显示给用户的文字",JSON.stringify(reply));
+});

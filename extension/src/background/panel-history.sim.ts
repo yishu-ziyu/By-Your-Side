@@ -156,3 +156,22 @@ test("PanelHistory: restore 含重复旧 context_usage 时新记录会全部清�
   assert.equal(kept.length, 1);
   assert.equal(kept[0]!.seq, latest.seq);
 });
+
+test("长中文来源跨重启保留可核对的引用片段，历史仍在原预算内",async()=>{
+  const {capturedCite}=await import("../../../shared/answer-source.js");
+  const history=new PanelHistory(100);
+  const anchor="经复核共计四十份",id="s12345678";
+  const source={id,from:"https://example.org/report",text:"甲".repeat(90000)+anchor+"乙".repeat(1000)};
+  history.record({kind:"user",text:"结果如何？"});
+  history.record({kind:"server",msg:{type:"agent_event",event:{kind:"answer_sources",sources:[source]}}});
+  history.record({kind:"server",msg:{type:"agent_event",event:{kind:"text_delta",delta:`<cite source="${id}" anchor="${anchor}">40 份</cite>`}}});
+  const stored=history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES);
+  assert.ok(new TextEncoder().encode(JSON.stringify(stored)).length<=HISTORY_PERSIST_BUDGET_BYTES);
+  const restored=new PanelHistory(100);
+  restored.restore(stored);
+  const items=restored.since();
+  assert.ok(items.some(e=>e.item.kind==="user"));
+  const sources=items.flatMap(({item})=>item.kind==="server"&&item.msg.type==="agent_event"&&item.msg.event.kind==="answer_sources"?item.msg.event.sources:[]);
+  assert.ok(capturedCite({source:id,anchor},new Map(sources.map(s=>[s.id,s]))));
+  assert.equal(source.text.length,91000+anchor.length);
+});

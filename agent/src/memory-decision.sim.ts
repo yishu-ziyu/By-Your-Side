@@ -505,3 +505,19 @@ test("负向硬门：一次性临时要求、敏感凭据、无原话依据、�
     about: ASKED_TO_KEEP,
   }, quotedUser, []), /原话依据/);
 });
+
+test("同一条沟通反馈只询问一次是否记住",async()=>{
+  const events:AgentUiEvent[]=[];
+  const store=new MemoryStore(memoryDocument());
+  const text="不对，以后都用中文回复我";
+  const complete:MemoryComplete=async(system)=>{
+    if(isDecisionPrompt(system))return JSON.stringify(NONE_DECISION);
+    if(isCorrectionPrompt(system))return JSON.stringify({...CORRECTION,rule:"以后都用中文回复我",evidence:"以后都用中文回复我"});
+    if(isReviewPrompt(system))return JSON.stringify({feedback:"complaint",aspect:"language",lasting:true,rule:"回复时用中文",evidence:"以后都用中文回复我"});
+    throw Error("unexpected");
+  };
+  const runtime=new MemoryRuntime(store,"style-overlap",event=>events.push(event),complete);
+  runtime.beginUserTurn(text,page,[{role:"assistant",text:"Here is my answer."}]);
+  runtime.afterTurn();await flush();
+  assert.equal(events.filter(e=>e.kind==="memory_ask").length,1);
+});

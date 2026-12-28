@@ -132,3 +132,35 @@ test("核对明细跨恢复保留，后续修改使旧结论失效，撤销修�
   undo();
   assert.deepEqual(restored.snapshot().goalCheck,stored.goalCheck);
 });
+
+test("未登记的读取失败原因在重启后仍可见，不增加写入记录",()=>{
+  const progress=new TaskProgress("chat");
+  progress.request("读页面");
+  progress.observe({type:"agent_event",event:{kind:"tool_start",name:"snapshot",toolCallId:"s",params:{}}});
+  progress.observe({type:"agent_event",event:{kind:"tool_end",name:"snapshot",toolCallId:"s",isError:true,resultText:"失败",reason:"网页没有加载完成"}});
+  const restored=new TaskProgress("chat");
+  restored.restoreResults(progress.snapshot());
+  const snapshot=restored.snapshot();
+  assert.equal(projectTaskView(snapshot).failureReason,"网页没有加载完成");
+  assert.equal(snapshot.results?.length??0,0);
+});
+
+test("回车状态、写入事实在满账本折叠后保留，不保留原字段值",async()=>{
+  const {endingFromResults}=await import("../../shared/task-results.js");
+  const p=new TaskProgress("chat");
+  p.request("填写");
+  p.observe({type:"agent_event",event:{kind:"agent_start"}});
+  for(let i=0;i<64;i++){
+    p.observe({type:"agent_event", event:{kind:"tool_start",name:"fill",toolCallId:"f"+i,params:{target:"#item"+i,value:"示例内容"}}});
+    p.observe({type:"agent_event", event:{kind:"tool_end",name:"fill",toolCallId:"f"+i,isError:false,resultText:"done",executionFact:"executed",submitPressed:true}});
+    if(i===0)assert.equal(p.snapshot().results?.[0]?.evidence?.submitPressed,true);
+  }
+  p.recordRequirement("补充");
+  const restarted=new TaskProgress("chat");
+  restarted.restoreResults(p.snapshot());
+  const snapshot=restarted.snapshot();
+  assert.equal(snapshot.foldedResults?.effects?.acted,true);
+  assert.equal(snapshot.foldedResults?.effects?.committed,true);
+  assert.match(endingFromResults(snapshot.results??[],"complete",snapshot.foldedResults?.effects),/填写.*回车/);
+  assert.doesNotMatch(JSON.stringify(snapshot.foldedResults?.effects),/示例内容/);
+});
