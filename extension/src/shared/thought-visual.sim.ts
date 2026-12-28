@@ -16,6 +16,13 @@ const input: IntentInput = {
 const interval = { kind: "span", id: "place", label: "位置", initial: 5.5, min: 3, max: 8, step: 0.5, size: 1, format: "clock" };
 const pack = (c: object, source: string) => JSON.stringify({ title: "试一试", refs: [], controls: [c] }) + "\n" + source;
 const body = 'room = @Max([$place - 3, 8 - ($place + 1)])\nroot = Col([place, Outcome("最长 " + room, "比较两边")], 2)';
+test("一日轨道上模型只写小时单位也能按时分显示，时间跨度更长时保留原单位", () => {
+  for (const unit of ["时", "小时", "h", "hours"]) {
+    const hours = { ...interval, format: undefined, unit };
+    assert.equal(spanLabel(movable(hours, undefined), 5.5), "05:30–06:30");
+    assert.equal(spanLabel(movable({ ...hours, max: 48 }, undefined), 5.5), "5.5–6.5" + unit);
+  }
+});
 test("连续区间保留原来的半格，限制在轨道内，写回显示两端", () => {
   const spec = parseThought(pack(interval, body), input)!;
   const span = spec.spans.place!;

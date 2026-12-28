@@ -37,7 +37,8 @@ export function availableRange(span: Span, start: number, needed: number) {
   if (needed > 0 && needed - longest > 1e-8)
     return "要连续留出 " + endpoint(needed, false) + unit + "，还差 " + endpoint(needed - longest, false) + unit;
   if (needed > 0) return segment + " 可以留出连续的 " + endpoint(needed, false) + unit;
-  if (Math.abs(left - right) < 1e-8) return "两侧一样长，各 " + endpoint(longest, false) + unit;
+  if (Math.abs(left - right) < 1e-8)
+    return segment + " 和 " + show(start + span.size) + "–" + show(span.max) + (span.clock ? "" : unit);
   return "最长的一段在 " + segment + (span.clock ? "" : unit);
 }
 
@@ -49,6 +50,7 @@ export function measuredOutcome(program: string, spans: Record<string, Span>, va
   const variable = link !== key && Object.hasOwn(values, link) && typeof values[link] === "number";
   if (!key || keys.length !== (variable ? 2 : 1)) return program;
   const need = variable ? "$" + link : typeof target === "number" && Number.isFinite(target) && target > 0 ? String(target) : "0";
+  if (!spans[key]?.clock && need === "0") return program;
   return program.replace(/"(?:[^"\\]|\\.)*"|\bOutcome\s*\(/g, (token) =>
     token.startsWith('"') ? token : "Measured($" + key + ", " + JSON.stringify(spans[key]) + ", " + need + ", ",
   );
@@ -61,11 +63,12 @@ export function movable(c: Record<string, unknown>, prior: Choice | undefined): 
     step = Number(c.step),
     size = Number(c.size);
   const unit = typeof c.unit === "string" && c.unit.length <= 10 ? c.unit : "";
+  const hourly = /^(?:小时|小時|时|時|点|點|h|hrs?|hours?)$/i.test(unit); // WHY: hardcode-ok 只识别区间的计量单位以格式化刻度，不读取网址或草稿。
   const clock =
     c.kind === "clock" ||
     c.format === "clock" ||
     unit === "HH:mm" ||
-    (unit === "点" && min >= 0 && max <= 24 && Number.isInteger(step * 60));
+    (hourly && c.format !== "number" && min >= 0 && max <= 24 && [min, max, step, size].every((n) => Number.isInteger(n * 60)));
   const value = typeof prior === "number" ? prior : Number(c.initial);
   const numbers = [min, max, step, size, value];
   if (
