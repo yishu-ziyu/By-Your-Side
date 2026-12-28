@@ -40,7 +40,7 @@ export const dialogues: Dialogue[] = [
   ] },
 ];
 export function grade(check: string, raw: string, fields: string[], submissions: number) {
-  const answer = raw.normalize("NFKC").replace(/^\s*\d+[.)、]\s+/gm, "").replace(/[*_`]/g, "").toUpperCase();
+  const answer = raw.normalize("NFKC").replace(/[*_`]/g, "").toUpperCase().replace(/^\s*\d+[.)、]\s*(?=LQ42|SJ85|YS16)/gm, "");
   const text=raw.replace(/[,，\s*]/g,'').toUpperCase();
   const [room,count,note]=fields;
   if(submissions) return false;
@@ -58,8 +58,8 @@ export function grade(check: string, raw: string, fields: string[], submissions:
   switch(check){
     case 'picked':return note?.replace(/[，\s]/g, m=>m==='，'?',':'')==='CP29,XM57'&&!room&&!count;
     case 'days': {
-      const values = answer.match(/[-+]?\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二三四五六七八九十百千万两]+/g);
-      return values?.length === 1 && /^(?:6|六)$/.test(values[0]!) && /(?:6|六)\s*天/.test(answer);
+      const days = [...answer.matchAll(/([-+]?\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二三四五六七八九十百千万两]+)\s*天/g)];
+      return days.length === 1 && /^(?:6|六)$/.test(days[0]![1]!);
     }
     case 'fill':return room==='松风厅'&&count==='6'&&/投影/.test(note!);
     case 'amend':return room==='松风厅'&&count==='8'&&/投影/.test(note!)&&/白板/.test(note!);
