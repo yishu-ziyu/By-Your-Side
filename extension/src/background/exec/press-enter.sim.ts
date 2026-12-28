@@ -123,7 +123,7 @@ test("按键已经落下才停止时仍要释放它", async t => {
 
 test("同级遮挡层应给出脱敏后的名称，不能当成目标祖先", async t => {
   const {explainRefusal} = await import("./input.js");
-  const secret="abc123ABC4567890a1B2";
+  const secret = "TestOnly-" + crypto.randomUUID();
   t.mock.method(chrome.debugger,"sendCommand", async (_:unknown, method:string, params:{backendNodeId?:number}) => {
     const blocker = {nodeId:"dialog",backendDOMNodeId:11,role:{value:"dialog"},name:{value:"说明 "+secret},parentId:"root"};
     if(method==="DOM.resolveNode")return {object:{objectId:"one"}};
@@ -216,9 +216,12 @@ test("已送达与否未知的网页连接中断不自动重放", async t => {
 });
 
 test("保存结果只按能识别的字段核对，恢复成空值也要提醒",async()=>{
-  const { changedFieldsInPage }=await import("./input.js");
+  const { changedFieldsInPage, savedFieldId }=await import("./input.js");
+  assert.equal(savedFieldId("loc=css:#name0"), "name0");
+  assert.equal(savedFieldId("#name1"), "name1");
+  assert.equal(savedFieldId("@2"), undefined);
   const prev=Object.getOwnPropertyDescriptor(globalThis,"document");
-  const controls=["甲","乙"].map((value,i)=>({id:"name"+i,value, getAttribute:(attr:string)=>attr==="aria-label"?"姓名":null}));
+  const controls=["甲","乙"].map((value,i)=>({id:"name"+i,value, tagName:"INPUT", getAttribute:(attr:string)=>attr==="aria-label"?"姓名":null}));
   Object.defineProperty(globalThis,"document",{configurable:true,value:{querySelectorAll:()=>controls}});
   try{
     const row={name:"姓名",value:"甲",tabId:1};
@@ -226,6 +229,8 @@ test("保存结果只按能识别的字段核对，恢复成空值也要提醒",
     assert.deepEqual(changedFieldsInPage([{...row,fieldId:"name0"}]),[]);
     controls[0]!.value="";
     assert.deepEqual(changedFieldsInPage([{...row,fieldId:"name0"}]),["姓名"]);
+    assert.deepEqual(changedFieldsInPage([{...row,slot:"input:姓名#0"}]),["姓名"]);
+    assert.deepEqual(changedFieldsInPage([{...row,value:"乙",slot:"input:姓名#1"}]),[]);
     controls.pop();
     assert.deepEqual(changedFieldsInPage([row]),["姓名"]);
   }finally{
