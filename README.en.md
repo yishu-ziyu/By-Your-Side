@@ -31,7 +31,7 @@ You supply the model account. Your provider sets the fees and usage limits. This
 
 Download the file ending in `-unpacked.zip` from [GitHub Releases](https://github.com/yishu-ziyu/By-Your-Side/releases/latest) and unzip it.
 
-For the latest changes on `main`, build the extension with Node.js 22 or later and npm.
+For the latest changes on `main`, build the extension with Git, Node.js 22 or later, and npm.
 
 ```bash
 git clone https://github.com/yishu-ziyu/By-Your-Side.git
