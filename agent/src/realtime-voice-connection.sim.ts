@@ -145,13 +145,28 @@ test("套餐语音未确认转写配置时拒绝就绪", t=>{
   assert.match(JSON.stringify(sim.clientErrors()),/转写/);
 });
 
-test("改口后第一句没有回复也不能让第二句被误取消", t=>{
+test("改口后按明确的输入编号接收第二句回复", t=>{
   const sim=setup(t,"normal");
   for(const item_id of ["one","two"]) {
     sim.server({type:"input_audio_buffer.speech_started",item_id});
     sim.server({type:"input_audio_buffer.speech_stopped",item_id});
   }
   const start=sim.providerCount();
-  sim.server({type:"response.created",response:{id:"new"}});
+  sim.server({type:"response.created",response:{id:"new",input_item_id:"two"}});
   assert.ok(!sim.sentSince(start).includes("response.cancel"));
+});
+
+test("打断后两句都说完才收到旧回复，不能把它播给用户或占用新回复", t=>{
+  const sim=setup(t,"normal");
+  for(const item_id of ["one","two"]) {
+    sim.server({type:"input_audio_buffer.speech_started",item_id});
+    sim.server({type:"input_audio_buffer.speech_stopped",item_id});
+  }
+  const start=sim.providerCount();
+  sim.server({type:"response.created",response:{id:"late"}});
+  assert.ok(sim.sentSince(start).includes("response.cancel"));
+  sim.server({type:"response.done",response:{id:"late",status:"cancelled"}});
+  const beforeCurrent=sim.providerCount();
+  sim.server({type:"response.created",response:{id:"current"}});
+  assert.ok(!sim.sentSince(beforeCurrent).includes("response.cancel"));
 });
