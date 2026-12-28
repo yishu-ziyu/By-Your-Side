@@ -75,3 +75,10 @@ test("工具执行前的播报不算最终结果，只有执行后的回答可�
   assert.equal(run([...steps, idle]).status, "failed");
   assert.equal(run([...steps, event({ kind: "text_delta", delta: "读到了结果。" }), idle]).answer, "读到了结果。");
 });
+
+test("启动前收到错误也结束外部任务", () => {
+  const state = run([event({ kind: "error", message: "还没有连接模型" })]);
+  assert.equal(state.status, "failed");
+  assert.equal(state.ended, true);
+  assert.equal(state.error, "还没有连接模型");
+});

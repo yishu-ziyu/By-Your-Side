@@ -58,3 +58,32 @@ test("表格列名和正文中的数值引用按本卡展开，复制时不带�
   assert.match(output,/至少 6 个.*拦下 20 个/);
   assert.doesNotMatch(output,/\{=/);
 });
+
+import { answerSpeech, answerMarkdown } from "./answer-cards.js";
+import { programIssue } from "./ui-program.js";
+
+test("卡片正文不把公式操作数当作最终金额",()=>{
+  const source = '<card><stat label="合计" value="=68*12" unit="€" /></card>';
+  for (const amount of ["¥68", "€999", "£999"]) assert.equal(answerSpeech(amount+"\n"+source),"见下方卡片");
+  assert.equal(answerSpeech("€816\n"+source),"€816");
+});
+test("单位可写在中间，选项保留算式，歧义千分位不应算成零",()=>{
+  assert.match(answerMarkdown('<card><option name="价" why="折后" value="=1699元-50元" /></card>'),/1,649 元.*1,?699 − 50/);
+  assert.equal(stat("=min(10,000,20)"),"—");
+});
+test("卡片字段不接受证件号",()=>{
+  for(const label of ["护照号","证件号","ID number","Social Security Number"]) {
+    const part = splitAnswer('<card><field label="'+label+'" id="contact" /></card>').find(p=>"card" in p);
+    assert.ok(!part?.card?.blocks.some(b=>b.kind==="fields"),label);
+  }
+});
+test("卡片行定位保留量纲，朗读和复制不返回应用源码",()=>{
+  const part = splitAnswer('<card><stat label="比率" value="15" tab="2" unit="%" /></card>').find(p=>"card" in p);
+  const b = part?.card?.blocks[0];
+  assert.equal(b?.kind==="stats" && b.items[0]?.from?.find,"15%");
+  for (const render of [answerSpeech,answerMarkdown]) assert.doesNotMatch(render("总结\n<app>hello</app>"),/hello/);
+});
+test("界面检查和渲染使用同一根组件且拒绝无语句的程序",()=>{
+  assert.equal(programIssue('<ui>page = Col([Text("hi")])</ui>'),null);
+  assert.ok(programIssue('<ui>Text("hi")</ui>'));
+});

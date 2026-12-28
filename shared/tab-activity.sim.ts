@@ -121,7 +121,7 @@ describe("tab-activity attribution, CAS, and diversion fences", () => {
 
     engine.beginLease(7, { id: "eff", kind: "effect" });
     engine.beginLease(7, { id: "ptr", kind: "pointer", x: 200, y: 120 });
-    assert.equal(engine.ingestPageEvent(7, { kind: "input", wallTime: now }).attributed, "assistant");
+    assert.equal(engine.ingestPageEvent(7, { kind: "input", fromChange: true, wallTime: now }).attributed, "assistant");
     assert.equal(engine.ingestPageEvent(7, { kind: "keydown", key: "a", wallTime: now }).attributed, "user");
     assert.equal(engine.ingestPageEvent(7, { kind: "pointerdown", x: 20, y: 20, wallTime: now }).attributed, "user");
   });
@@ -370,4 +370,12 @@ it("重写同一字段后，旧写入号的迟到事件不能改变新草稿", (
   assert.equal(engine.checkFieldWriteCas("c1", 7, url, "editor").allowed, true);
   engine.ingestPageEvent(7, { kind: "input", writeId: "new", fieldSlot: "editor", wallTime: 2001, isEmpty: true });
   assert.equal(engine.checkFieldWriteCas("c1", 7, url, "editor").allowed, false);
+});
+
+it("滚动与指针租约只吸收失焦产生的 change，不吸收真实输入", () => {
+  const now = 50_000;
+  const engine = new TabActivityEngine(() => now);
+  engine.beginLease(7, { id: "scroll", kind: "effect" });
+  assert.equal(engine.ingestPageEvent(7, { kind: "input", fromChange: true, wallTime: now }).attributed, "assistant");
+  assert.equal(engine.ingestPageEvent(7, { kind: "input", wallTime: now }).attributed, "user");
 });

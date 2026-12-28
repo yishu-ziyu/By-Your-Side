@@ -25,3 +25,24 @@ test("反复取消或关闭页面时，不留下已失去用途的下载记录",
   }
   assert.equal(ledger.downloads.size, 0);
 });
+
+import { bindChromeDownload } from "./page-event-ledger.js";
+
+test("相同网址按文件名识别反序事件，未登记的同名下载不误绑", () => {
+  const ledger = createPageEventLedger();
+  const url = "https://example.com/export";
+  const start = (tabId: number, suggestedFilename: string, armed = true) => {
+    if (armed) armPageEvent(ledger,{tabId,kind:"download",now:10000});
+    matchDownloadBegin(ledger,{tabId,guid:String(tabId),url,suggestedFilename,now:10000});
+  };
+  const bind = (chromeId:number,filename:string,startedAt=10000) => bindChromeDownload(ledger,{chromeId,url,filename,startedAt});
+  start(1,"a.csv");
+  start(2,"b.csv");
+  assert.equal(bind(2,"/tmp/b.csv")?.tabId,2);
+  assert.equal(bind(1,"/tmp/a.csv")?.tabId,1);
+  start(3,"c.csv");
+  start(4,"c.csv",false);
+  assert.equal(bind(4,"c.csv"),undefined);
+  start(5,"d.csv");
+  assert.equal(bind(6,"d.csv",50000),undefined);
+});

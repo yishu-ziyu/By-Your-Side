@@ -35,3 +35,34 @@ for (const provider of ['stepfun', 'stepfun-realtime']) for (const phase of ['st
     assert.ok(!result.ok && result.reason === 'cancelled');
   });
 }
+
+test("识别设备已经开始初始化，立即停止会等启动完成并收回文字", async t => {
+  let receive!: (command: PointDictationCommand, sender: { id: string }, respond: (value: PointDictationReply) => void) => void;
+  const send = (phase: PointDictationCommand["phase"]) => new Promise<PointDictationReply>(respond => receive({target:POINT_DICTATION_TARGET,id:"s",phase},{id:"own"},respond));
+  let ready!: () => void;
+  const starting = new Promise<void>(resolve => { ready = resolve; });
+  let finishOpening!: () => void;
+  class Recognition {
+    onstart!: () => void;
+    onresult!: (event:unknown) => void;
+    onend!: () => void;
+    start() { finishOpening = () => this.onstart(); ready(); }
+    stop() { this.onresult({results:[[{transcript:"简短输入"}]]}); this.onend(); }
+    abort() {}
+  }
+  const runtime = { id:"own", onMessage:{addListener:(fn:typeof receive)=>{receive=fn;}}, connect:()=>({
+    onMessage:{addListener:(fn:(v:unknown)=>void)=>queueMicrotask(()=>fn({provider:"chrome"}))},onDisconnect:{addListener(){}},disconnect(){},
+  }) };
+  for (const [key,value] of Object.entries({chrome:{runtime},window:{SpeechRecognition:Recognition}})) {
+    const before = Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>{if(before) Object.defineProperty(globalThis,key,before); else Reflect.deleteProperty(globalThis,key);});
+  }
+  installPushToTalk();
+  const start = send("start");
+  await starting;
+  const stop = send("stop");
+  finishOpening();
+  assert.ok((await start).ok);
+  assert.deepEqual(await stop,{ok:true,text:"简短输入"});
+});

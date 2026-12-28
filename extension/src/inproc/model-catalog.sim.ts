@@ -297,3 +297,31 @@ test("the thinking level chosen for Step 5 preview carries over without replacin
   const chosen = { ...old, "stepfun/step-5": "medium" };
   assert.deepEqual(readEffortChoices(JSON.stringify(chosen)), chosen);
 });
+
+test("当前工具调用的思考块保留，旧轮次不再携带", async () => {
+  const { withoutPastThinkingBlocks } = await loadModelRuntime();
+  const current = {role:"assistant",content:[{type:"redacted_thinking"},{type:"thinking"},{type:"tool_use"}]};
+  const last = {role:"user",content:[{type:"tool_result"}]};
+  const old = {role:"assistant",content:[{type:"thinking"},{type:"text",text:"旧回答"}]};
+  assert.deepEqual(withoutPastThinkingBlocks({messages:[old,current,last]}),{messages:[{role:"assistant",content:[old.content[1]]},current,last]});
+});
+
+test("换到 ChatGPT 备用连接时不携带原连接的温度和请求头", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  const backup = runtime.models.getModels("openai-codex")[0]!;
+  const primary = runtime.models.getModels("anthropic")[0]!;
+  const calls: unknown[] = [];
+  runtime.models.completeSimple = async (model, _context, options) => {
+    calls.push(options);
+    return { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: 1, stopReason: "error",
+      errorMessage: "failed to fetch", content: [],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+  };
+  const port = runtime.createCoreModels(()=>null,()=>null,()=>({provider:backup.provider,modelId:backup.id}));
+  await port.completeSimple(primary, {messages:[]}, {temperature:0,headers:{"X-Fixture":"primary"}});
+  const sent = calls.at(-1) as {temperature?:number;headers?:Record<string,string>;transport?:string};
+  assert.equal(sent.transport,"sse");
+  assert.equal(sent.temperature,undefined);
+  assert.equal(sent.headers?.["X-Fixture"],undefined);
+});
