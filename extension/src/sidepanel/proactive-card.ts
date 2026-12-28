@@ -6,7 +6,7 @@ type Deps = {
   selected: () => string;
   ready: () => boolean;
   ask: (text: string) => void;
-  memory: (text: string) => void;
+  memory: (id: string) => void;
 };
 
 const SOURCE_LIMIT = 24;
@@ -80,7 +80,7 @@ export function installProactiveCard(deps: Deps) {
     const method = el("p", "", card.preparation.memory.text);
     const edit = el("button", "pc-memory-edit", "查看或修改这条习惯");
     edit.type = "button";
-    edit.addEventListener("click", () => deps.memory(card.preparation!.memory.text));
+    edit.addEventListener("click", () => deps.memory(card.preparation!.memory.id));
     details.append(summary, method, edit);
     return details;
   };

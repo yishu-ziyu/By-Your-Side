@@ -123,6 +123,8 @@ function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false
 
     if (blocked) return "助手会看当前页面，换个做法继续。做不到的部分，助手会告诉你。";
 
+    if (!checkedDone && declaredUnfinished(view).length) return "还有要求未完成，可以继续提问。";
+
     if (remaining.length) return "还有步骤没做完。点「继续原任务」，从剩下的部分接着做。";
 
     if (view.waiting || view.resumable) return "这一轮结束了。还有事要你看一下。";
@@ -145,7 +147,7 @@ function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false
   const visible = checkpointUnavailable
     || stateIs(view.state, "interrupted", "failed")
     || (view.state === "cancelled" && (remaining.length > 0 || !!view.waiting))
-    || (view.state === "idle" && (remaining.some((r) => !(coveredByCheck && (r.status === "unknown" || r.status === "blocked"))) || waitingShows));
+    || (view.state === "idle" && ((!coveredByCheck && declaredUnfinished(view).length > 0) || remaining.some((r) => !(coveredByCheck && (r.status === "unknown" || r.status === "blocked"))) || waitingShows));
 
   return {
     visible,

@@ -94,7 +94,7 @@ function showLevel(answer: HTMLElement, next: Level): void {
 function commit(answer: HTMLElement, next: Level): void {
   const before = level.get(answer);
 
-  if (before !== undefined && before !== next) uiEvent("ui_answer_shorten", { from: before, to: next });
+  if (before !== undefined && before !== next) uiEvent("ui_answer_shorten", { from: before, to: next }, answer.dataset.answerRunId ?? null);
   level.set(answer, next);
   answer.dataset.shortenLevel = String(next);
   const grip = answer.querySelector<HTMLElement>(".shorten-grip");
@@ -120,20 +120,41 @@ export function isShortened(answer: HTMLElement): boolean {
 
 export function visibleMarkdown(body: HTMLElement): string {
   const inline = (el: Element): string => Array.from(el.childNodes).map((node) => {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+    if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? "").replace(/[\\`*_[\]~|]/g, "\\$&");
     if (!(node instanceof HTMLElement)) return "";
+    if (node.matches("ol,ul,blockquote")) {
+      if (el.tagName === "LI") return "";
+      return node.tagName === "BLOCKQUOTE" ? quote(node) : list(node);
+    }
+    if (node.tagName === "CODE") {
+      const raw = node.textContent ?? "";
+      const ticks = "`".repeat(Math.max(1, ...Array.from(raw.matchAll(/`+/g), m => m[0].length + 1)));
+      const gap = raw.startsWith("`") || raw.endsWith("`") ? " " : "";
+      return ticks + gap + raw + gap + ticks;
+    }
     const text = inline(node);
 
     switch (node.tagName) {
       case "STRONG": case "B": return `**${text}**`;
       case "EM": case "I": return `*${text}*`;
-      case "CODE": return `\`${text}\``;
       case "A": return node.getAttribute("href") ? `[${text}](${node.getAttribute("href")})` : text;
       case "BR": return "\n";
       default: return text;
     }
   }).join("");
   const line = (el: Element) => inline(el).replace(/\s+/g, " ").trim();
+
+  const quote = (root: Element): string => {
+    const body = visibleMarkdown(root as HTMLElement) || line(root);
+    return body.split("\n").map(part => "> " + part).join("\n");
+  };
+  const list = (root: Element, indent = ""): string => Array.from(root.children).map((li, index) => {
+    const marker = root.tagName === "OL" ? `${Number(root.getAttribute("start") ?? 1) + index}. ` : "- ";
+    const next = indent + " ".repeat(marker.length);
+    const nested = [...li.children].filter(el => el.matches("ul,ol,blockquote"));
+    return [indent + marker + line(li), ...nested.map(el => el.tagName === "BLOCKQUOTE"
+      ? quote(el).split("\n").map(part => next + part).join("\n") : list(el, next))].join("\n");
+  }).join("\n");
 
   return Array.from(body.children).map((el) => {
     const code = el.matches("pre") ? el.querySelector("code") : el.querySelector(":scope > pre > code");
@@ -144,8 +165,8 @@ export function visibleMarkdown(body: HTMLElement): string {
       return ticks + lang + "\n" + raw.replace(/\n$/, "") + "\n" + ticks;
     }
     if (HEADING.test(el.tagName)) return `${"#".repeat(Number(el.tagName[1]))} ${line(el)}`;
-    if (el.tagName === "UL") return Array.from(el.children).map((li) => `- ${line(li)}`).join("\n");
-    if (el.tagName === "OL") return Array.from(el.children).map((li, i) => `${i + 1}. ${line(li)}`).join("\n");
+    if (el.tagName === "BLOCKQUOTE") return quote(el);
+    if (el.tagName === "UL" || el.tagName === "OL") return list(el);
     if (el.tagName === "TABLE") {
       const rows = Array.from(el.querySelectorAll("tr")).map((tr) => `| ${Array.from(tr.children).map(line).join(" | ")} |`);
       const cols = el.querySelector("tr")?.children.length ?? 0;

@@ -110,12 +110,13 @@ export function describeTool(name: string, params: Record<string, unknown>): Too
         list: "列出标签页",
         active: "定位当前页",
         switch: "切换标签页",
+        show: "切到指定标签页",
         close: "关闭标签页",
       };
 
       const full = action ? byAction[action] : undefined;
 
-      return { short, full: full ?? short };
+      return { short: action === "show" ? full! : short, full: full ?? short };
     }
 
     case "browser_run": {
@@ -285,19 +286,19 @@ export function finishedRunTitle(steps: number, outcome: "failed" | "stopped" | 
 
 export const HELD_TEXT: Record<HeldReason, string> = {
   pay: "停在付款前，等你自己点",
-  stopped: "没发：你中止了任务",
+  stopped: "没发：你已接管或中止任务",
   left: "没发：你离开了这个页面",
   timeout: "没发：2 分钟没确认",
   declined: "你选择不发送：草稿留在页面上，不会发出，要发时再跟我说",
   commit_declined: "你选择先不要：这一步没有做",
-  commit_stopped: "没做：你中止了任务",
+  commit_stopped: "没做：你已接管或中止任务",
   commit_left: "没做：你离开了这个页面",
   commit_timeout: "没做：2 分钟没确认",
   repeat: "你选择不发送：这次没再问，草稿留在页面上",
   busy: "没发：前一个确认还在等你",
   send_changed: "没发：确认后的内容、收件人或目标已变化",
   send_unverified: "没发：无法核对发送内容",
-  guide_stopped: "你中止了，这一步没做完",
+  guide_stopped: "你已接管或中止任务，这一步没做完",
   guide_left: "你离开了这个页面，这一步没做完",
   guide_no_change: "点了两次，页面都没有变化",
   guide_timeout: "2 分钟没点，这一步先放着",
@@ -324,7 +325,7 @@ export function splitAction(text: string): { verb: string; object: string } {
 const PREP_TOOLS = new Set(["list_tabs", "get_active_tab", "snapshot", "read_element", "read_elements", "screenshot", "wait_for", "sleep", "scroll", "arm_event", "wait_event", "disarm_event", "judge_browser_action", "clear_marks"]);
 
 export function isPrepTool(name: string, params: Parameters<typeof describeTool>[1]): boolean {
-  if (name === "tabs") return params.action !== "open" && params.action !== "close";
+  if (name === "tabs") return params.action !== "open" && params.action !== "close" && params.action !== "show";
 
   return PREP_TOOLS.has(name);
 }

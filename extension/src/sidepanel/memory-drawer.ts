@@ -73,6 +73,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
   let memoryRestore: { id: string; pendingRequestId: string | null; error: string } | null = null;
   let currentMemoryHostname = "";
   let memoryQuery = "";
+  let habitId: string | null = null;
   let pastTasks: TaskHistoryEntry[] = [];
   let pastTasksRequestId: string | null = null;
   let pastTasksError = "";
@@ -367,6 +368,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     if (shown) memoryHistoryOpen.recordToggle(shown.open, shown.dataset.forced === "1");
     if (memoryState.takeDeferredRefresh(memoryEditorBusy())) queueMicrotask(() => { if (!memoryDrawer.hidden) requestMemoryList(); });
     const memories = renderMemoryFacts();
+    if (habitId) return;
     const tasks = pastTasks.filter(task => memoryMatches(task.goal, task.summary));
     memoryBody.appendChild(renderPastTasks(tasks));
 
@@ -380,6 +382,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
   }
 
   memorySearch.addEventListener("input", () => {
+    habitId = null;
     memoryQuery = memorySearch.value.trim().toLowerCase();
     renderMemoryDrawer();
   });
@@ -739,18 +742,39 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     const active = all.filter(entry => entry.status === "active");
     memoryTitle.textContent = active.length ? `记忆 · ${active.length}` : "记忆";
     const shown = all.filter(entry => memoryMatches(entry.text));
+    if (habitId && hasMemoryList()) {
+      let match = memoryState.get(habitId);
+      const seen = new Set<string>();
+      while (match?.replacedBy && !seen.has(match.id)) {
+        seen.add(match.id);
+        match = memoryState.get(match.replacedBy);
+      }
+      if (match?.status === "active") {
+        shown.splice(0, shown.length, match);
+      } else {
+        shown.length = 0;
+      }
+    }
     const methods = shown.filter(entry => entry.status === "active" && entry.kind === "method");
     const entries = shown.filter(entry => entry.status === "active" && entry.kind !== "method");
     const history = shown.filter(entry => entry.status !== "active");
     const matched = shown.length;
     memoryBody.replaceChildren();
+    if (habitId && !memoryListError && hasMemoryList() && !shown.length) {
+      const gone = document.createElement("p");
+      gone.className = "memory-quiet";
+      gone.textContent = "这条习惯已不在当前记忆中。";
+      memoryTitle.textContent = "这条习惯";
+      memoryBody.append(gone);
+      return 0;
+    }
     const inspection = renderMemoryInspection();
     if (inspection) memoryBody.appendChild(inspection);
 
     const intro = document.createElement("p");
     intro.className = "memory-quiet memory-intro";
     intro.textContent = "你在会话里说过的邮箱、姓名、偏好和日程，会自动记在这里。关于你的记忆，每次回答都会用。带日期的记忆，过了那天就不再用。你可以修改或忘记任何一条。";
-    if (!memoryQuery) memoryBody.appendChild(intro);
+    if (!memoryQuery && !habitId) memoryBody.appendChild(intro);
 
     if (memoryListError) {
       const failure = document.createElement("div");
@@ -793,7 +817,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
       memoryBody.appendChild(empty);
     }
 
-    if (!memoryQuery) memoryBody.appendChild(renderSeenGroup());
+    if (!memoryQuery && !habitId) memoryBody.appendChild(renderSeenGroup());
     memoryBody.appendChild(renderMethodGroup(methods));
     if (history.length) memoryBody.appendChild(renderMemoryHistory(history));
 
@@ -874,7 +898,8 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
     if (memoryState.noteRev(undefined, memoryEditorBusy())) requestMemoryList();
   });
 
-  function openMemoryDrawer(inspection: MemoryInspection | null = null): void {
+  function openMemoryDrawer(inspection: MemoryInspection | null = null, focusId: string | null = null): void {
+    habitId = focusId;
     memoryInspection = inspection;
     memoryEdit = null;
     memoryForget = null;
@@ -893,6 +918,7 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
   function closeMemoryDrawer(): void {
     if (!memoryDrawer.hidden) uiEvent("ui_memory_drawer_close");
     memoryDrawer.hidden = true;
+    habitId = null;
     memorySearch.value = "";
     memoryQuery = "";
     memoryShade.hidden = true;
@@ -1024,6 +1050,11 @@ export function mountMemoryDrawer(deps: MemoryDrawerDeps) {
   return {
     memoryState,
     openMemoryDrawer,
+    showHabit(id: string): void {
+      memorySearch.value = "";
+      memoryQuery = "";
+      openMemoryDrawer(null, id);
+    },
     openForEdit(entry: MemoryEntry): void {
       openMemoryDrawer();
       beginEdit(entry);
