@@ -329,8 +329,8 @@ export class PageEdits {
         const group = element.getRootNode() as ParentNode;
         const checked = element.name ? [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(el => el.name === element.name && el.form === element.form && el.checked) : undefined;
         return () => {
-          setRadio(element, was);
           if (checked?.isConnected) setRadio(checked, true);
+          else setRadio(element, was);
         };
       }
 
@@ -402,7 +402,9 @@ export class PageEdits {
 
 function setRadio(input: HTMLInputElement, checked: boolean): void {
   if (input.checked === checked) return;
-  input.checked = checked;
+  // WHY: Controlled forms listen for a click to commit a choice. Clicking a selected radio cannot clear it.
+  if (checked) { input.click(); return; }
+  input.checked = false;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
