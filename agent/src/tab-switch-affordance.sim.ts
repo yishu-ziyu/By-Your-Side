@@ -173,3 +173,55 @@ test("点击后弹出的新标签没接手成：说清工作页没变，不去�
   assert.doesNotMatch(text, /now your working tab/);
   assert.ok(!calls.some(c => c.name === "switch_tab"));
 });
+
+test("未确认切到前台时，不宣称用户已经看到了",async()=>{
+  const {rpc}=makeMockRpc(name=>name==="open_tab"?{tabId:42,url:"https://x.example/"}:{tabId:42});
+  const tool=toolBy(createBrowserTools(rpc),"tabs");
+  const result=await tool.execute("tc",{action:"show",url:"https://x.example/"},undefined,undefined,undefined as never);
+  assert.doesNotMatch(JSON.stringify(result.content),/looking at it now|in front of the user/);
+});
+
+test("用户离开原标签时不自动把新页带到前台",async()=>{
+  const {rpc,calls}=makeMockRpc(name=>name==="open_tab"?{tabId:42,url:"https://x.example/"}:
+    name==="get_active_tab"?{tab:{id:27}}:{});
+  const tool=toolBy(createBrowserTools(rpc,undefined,undefined,{epoch:()=>1,canWrite:()=>true,openForUser:()=>true,openingTab:()=>10}),"tabs");
+  await tool.execute("tc",{action:"open",url:"https://x.example/"},undefined,undefined,undefined as never);
+  assert.ok(!calls.some(c=>c.name==="switch_tab"));
+});
+
+test("仅按域名列出标签页时保留筛选范围",async()=>{
+  const {rpc}=makeMockRpc(()=>({tabs:[]}));
+  const tool=toolBy(createBrowserTools(rpc),"tabs");
+  const result=await tool.execute("tc",{action:"list",url:"https://x.example"},undefined,undefined,undefined as never);
+  assert.ok(result.details && typeof result.details === "object" && "filtered" in result.details && result.details.filtered===true);
+});
+
+test("点击后有大幅重绘时即使不能归因也提醒重读",async()=>{
+  const {rpc}=makeMockRpc(()=>({clicked:true,appeared:{redrawn:true},effect:{changed:false,evidence:[],weak:[],alerts:[]}}));
+  const result=await toolBy(createBrowserTools(rpc),"click").execute("tc",{target:"#next"},undefined,undefined,undefined as never);
+  assert.match(JSON.stringify(result.content),/large part.*snapshot/i);
+});
+
+test("属性列表没有可识别项时仍返回普通读取的正文",async()=>{
+  const {rpc}=makeMockRpc(()=>({tagName:"div",tabId:1,textContent:"完整正文"}));
+  const read=toolBy(createBrowserTools(rpc),"read_element");
+  const result=await read.execute("t",{target:"main",properties:["innerText"]},undefined,undefined,undefined as never);
+  assert.match(JSON.stringify(result.content),/完整正文/);
+});
+
+test("导航返回前用户已改变要求，不再发出旧补读",async()=>{
+  let epoch=1;
+  const {rpc,calls}=makeMockRpc(name=>{
+    if(name==="navigate"){ epoch++;return {workingTabId:10,url:"https://a.example/",readiness:"complete"}; }
+    return {tabId:10,text:"旧结果"};
+  });
+  const tool=toolBy(createBrowserTools(rpc,undefined,undefined,{epoch:()=>epoch,canWrite:()=>true}),"navigate");
+  await tool.execute("tc",{url:"https://a.example/"},undefined,undefined,undefined as never);
+  assert.ok(!calls.some(c=>c.name==="snapshot"));
+});
+
+test("单行输入框填好并回车后无变化，提示核对效果",async()=>{
+  const {rpc}=makeMockRpc(()=>({filled:true,submit:{pressed:true,singleLineInput:true,effect:{changed:false,evidence:[],weak:[],alerts:[]}}}));
+  const result=await toolBy(createBrowserTools(rpc),"fill").execute("t",{target:"#q",value:"Kyoto",submit:true},undefined,undefined,undefined as never);
+  assert.match(JSON.stringify(result.content),/attributable to this key press/);
+});

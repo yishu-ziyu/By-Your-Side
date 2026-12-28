@@ -100,3 +100,52 @@ test("没有话轮号时，委派仍使用合法的任务请求编号",async t=>
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(requestId??"",/^[\w-]{1,128}$/);
 });
+
+test("任务中止后不能让收到确认遮住房间里的最终状态", t=>{
+  const session=new GptLiveSession({getSnapshot:()=>null,emit:()=>{}});
+  t.after(()=>session.close(false));
+  let settled=false;
+  Object.assign(session,{settle:()=>{settled=true;return undefined;}});
+  session.notify({runId:"run",state:"cancelled",conversationContext:{latestDelivery:{id:"ack",kind:"ack",runId:"run"}}} as never);
+  assert.equal(settled,true);
+});
+
+test("一轮语音安排两个任务，分别跟踪已启动和排队中的结果",async t=>{
+  const events:VoiceEvent[]=[];
+  const session=new GptLiveSession({getSnapshot:()=>null,
+    emit:e=>{events.push(e);if(e.kind==="input_turn")session.command({kind:"commit",turn:e.turn,input:{}});},
+    route:async()=>({kind:"action",ok:true,status:"queued",message:"已接收",receipts:[
+      {conversationId:"a",requestId:"a1",runId:"run-a",status:"accepted",action:"start"},
+      {conversationId:"b",requestId:"b1",runId:null,status:"queued",action:"start"},
+    ]} as never),
+  });
+  t.after(()=>session.close(false));
+  session.command({kind:"delegation",delegationId:"d1",text:"查日程和邮件"});
+  await new Promise(done=>setImmediate(done));
+  assert.ok(session.bindQueued("b","run-b"));
+  for(const runId of ["run-b","run-a"]) {
+    assert.ok(session.completeDelivery({id:"d-"+runId,runId,kind:"finding",text:"已完成 "+runId} as never));
+  }
+  assert.equal(events.filter(e=>(e.kind==="delegation_context"||e.kind==="live_context")&&e.channel==="speakable").length,2);
+});
+
+test("第一段只让等待，完整转写再到时可以路由，重复转写不再执行",async t=>{
+  const sent:string[]=[];
+  const session=new GptLiveSession({getSnapshot:()=>null,
+    emit:e=>{if(e.kind==="input_turn")session.command({kind:"commit",turn:e.turn,input:{}});},
+    route:async text=>{sent.push(text);return sent.length===1?{kind:"listening"}:{kind:"silent"};},
+  });
+  t.after(()=>session.close(false));
+  session.command({kind:"gpt_live_user_start",turnId:"turn"});
+  const say=(text:string)=>session.command({kind:"gpt_live_transcript",role:"user",turnId:"turn",text});
+  say("帮我查");
+  session.command({kind:"delegation",delegationId:"d1",userTurnId:"turn",text:"查"});
+  await new Promise(done=>setImmediate(done));
+  say("帮我查日程");
+  session.command({kind:"delegation",delegationId:"d2",userTurnId:"turn",text:"查日程"});
+  await new Promise(done=>setImmediate(done));
+  say("帮我查日程");
+  session.command({kind:"delegation",delegationId:"d3",userTurnId:"turn",text:"查日程"});
+  await new Promise(done=>setImmediate(done));
+  assert.deepEqual(sent,["帮我查","帮我查日程"]);
+});

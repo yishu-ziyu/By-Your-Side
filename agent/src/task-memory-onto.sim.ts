@@ -408,3 +408,89 @@ test("当前任务结束后既保存结局，也清掉前一轮的旧站点",()=
   assert.equal(summary.site,undefined);
   assert.ok(saved);
 });
+
+test("重新编辑可恢复网址口令，过长的地址不能截断后自动打开",()=>{
+  const text="我说上班时打开 https://example.com/";
+  assert.equal(reconcileSavedOpenQuote(undefined,"普通备注",text,100),text);
+  assert.equal(reconcileSavedOpenQuote(text,text,text+"a".repeat(100),50),undefined);
+});
+
+test("语音接着追问过往任务时使用实际结果",async()=>{
+  const manager=Object.assign(Object.create(ConversationManager.prototype),{answerSourcedChat:async()=>({kind:"grounded"})});
+  const result=await manager.tryExecuteSingleVoiceStep("c","那个活动叫什么？",{plan:{steps:[{action:"chat"}]}},false,"req",
+    {conversationContext:{latestDelivery:{kind:"finding",text:"活动名称"}}},new Map(),{},()=>true,{nativeChat:true});
+  assert.equal(result.kind,"grounded");
+});
+
+test("运行中重复相同补充时仍处理满账本",()=>{
+  const progress=new TaskProgress("c");
+  progress.request("继续");
+  Object.assign(progress,{currentState:()=>"running"});
+  progress.recordRequirement("继续");
+  assert.equal(progress.snapshot().interjections,1);
+});
+
+test("导航附带的快照也会更新恢复页",()=>{
+  const progress=new TaskProgress("c");
+  progress.request("打开官网",{tabId:1,title:"start",url:"https://a.example/"});
+  const send=(event:import("../../shared/protocol.js").AgentUiEvent)=>progress.observe({type:"agent_event",event});
+  send({kind:"tool_start",name:"navigate",toolCallId:"t",params:{url:"https://b.example/"}});
+  send({kind:"tool_end",name:"navigate",toolCallId:"t",resultText:"done",isError:false});
+  send({kind:"tool_observation",name:"snapshot",toolCallId:"t",workingTab:true,tabId:2,url:"https://b.example/",text:"内容",target:null,truncated:false});
+  assert.equal(progress.snapshot().recoveryInput?.page?.tabId,2);
+});
+
+test("给任务起名时页面已经换掉，旧名称不能发布",async()=>{
+  let pages=[{url:"https://first.example/"}],count=0;
+  const summary={title:"原名"};
+  const manager=Object.assign(Object.create(ConversationManager.prototype),{
+    taskNames:new Map(),entries:new Map([["c",{summary,runtime:{session:{nameTask:async()=>++count===1?"旧页面":null}}}]]),
+    progress:new Map([["c",{visitedPages:()=>pages,snapshot:()=>({runId:"run",goal:"看网页"})}]]),saveCatalog(){},emit(){},
+  });
+  manager.nameTask("c",{runId:"run",goal:"看网页"},pages);
+  pages=[{url:"https://next.example/"}];
+  await new Promise(done=>setImmediate(done));
+  assert.equal(summary.title,"原名");
+  assert.equal(count,2);
+});
+
+test("未返回结果的纯读取任务不声称修改过页面",async()=>{
+  let message="";
+  const manager=Object.assign(Object.create(ConversationManager.prototype),{
+    progress:new Map([["c",{hasFinding:()=>false}]]),entries:new Map(),makeupFacts:()=>({}),
+    getTaskProgress:()=>({runId:"r",state:"idle",nextStep:{delivery:"partial"},results:[{tool:"snapshot",status:"satisfied"}]}),
+    publishDelivery:(_id:string,_kind:string,text:string)=>{message=text;},
+  });
+  await manager.fulfillOwedDelivery("c");
+  assert.doesNotMatch(message,/改了一部分/);
+});
+
+test("补充要求点名的网站由最新输入决定",async()=>{
+  const {ProductContext}=await import("./product-context.js");
+  const context=new ProductContext();
+  const urls:Array<string|null>=[];
+  context.siteNotes=async url=>{urls.push(url);return null;};
+  context.bind(()=>({goal:"先总结",recoveryInput:{requirements:["先总结","把这些记进 flomo"]}}) as never);
+  let before!:(event:unknown)=>Promise<unknown>;
+  await context.extension()({getActiveTools:()=>[],getAllTools:()=>[],on:(name:string,fn:typeof before)=>{if(name==="before_agent_start")before=fn;}} as never);
+  await before({systemPrompt:""});
+  assert.ok(urls.some(url=>url?.includes("flomo")));
+});
+
+test("排队的语音开始后仍带有当时的语音指代上下文，不写入任务标题",async()=>{
+  const harness=createManagerHarness();
+  const manager=harness.makeManager();
+  await manager.ensureDefault();
+  const context=[{role:"user",text:"刚说过的那项技术是量子计算"}];
+  let options:unknown;
+  Object.assign(manager, {dispatchTaskAction:async(r:{conversationId:string;text:string},_still:unknown,opts:unknown)=>{
+    options=opts;
+    return {status:"accepted",runId:"r",conversationId:r.conversationId,text:r.text};
+  }});
+  const receipts:Array<{text:string}>=[];
+  await Reflect.get(manager,"enqueueBusyVoiceStart").call(manager,"default",{text:"另开一件查这个技术"},0,1,"request",receipts,[{}],()=>{},()=>true,
+    {nativeChat:true,recentTurns:context});
+  assert.deepEqual((options as {voiceHistory?:unknown})?.voiceHistory,context);
+  assert.equal(receipts[0]?.text,"另开一件查这个技术");
+  manager.dispose();
+});

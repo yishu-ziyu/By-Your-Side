@@ -185,3 +185,11 @@ test("字数要求针对文件或存在多个约束时不按最终回复判定",
   assert.equal(measure(["至少800字","改成至少1200字"]),undefined);
   assert.equal(measure(["回答至少800字"]).askedAtLeast,800);
 });
+
+test("敏感字段的输入值不进入核对摘要",()=>{
+  const ledger=new GoalLedger();
+  ledger.beginRequest({tabId:1,url:"https://a.example/"});
+  ledger.observeCall("fill",{tabId:1,value:"示例值",target:"@1"},{readback:{sensitive:true}});
+  const input=ledger.input({snapshot:null,goal:"填写",requestStartedAt:0,copies:[],files:[],lastReply:"好的",tabId:1,page:null,userTookOver:false});
+  assert.doesNotMatch(JSON.stringify(input.facts),/示例值/);
+});
