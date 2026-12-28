@@ -1,3 +1,4 @@
+import { parseTarget } from "../../shared/target.js";
 import { AIM_JS, STILL_AIMED_JS, type AimedRect } from "../../shared/aim.js";
 import { recordCircled } from "../located-names.js";
 import { activeTargetTabs } from "../target-window.js";
@@ -2019,23 +2020,42 @@ export async function fill(
   return { ...data, submit: failed ? { refused: "这一栏没写进去，没有回车。" } : copy?.early ? { refused: "来源网页还没加载完，复制到的可能是临时文字，所以没有回车。重新读一遍来源，确认内容对了再提交。" } : await submitAfterFill(params, sessionId, beforeDispatch) };
 }
 
-type SavedField = { tabId: number; name: string; value: string; fieldId?: string };
+export function savedFieldId(target?: string) {
+  const parsed = parseTarget(target);
+  if (parsed?.kind !== "loc" && parsed?.kind !== "css") return undefined;
+  return /^(?:css:)?#([\w-]+)$/.exec(parsed.sel)?.[1];
+}
+
+type SavedField = { tabId: number; name: string; value: string; fieldId?: string; slot?: string };
 const filledFields = new Map<string, SavedField[]>();
 
 function rememberFilled(readback: FieldReadback | undefined, sessionId: string, tabId: number, value: string, target?: string): void {
   if (!readback?.name) return;
-  const fieldId = /^(?:css:)?#([\w-]+)$/.exec(target ?? "")?.[1];
-  const filled = filledFields.get(sessionId) ?? [], here = filled.filter(field => field.tabId === tabId && (field.name !== readback.name || field.fieldId !== fieldId));
-  if (!readback.sensitive && readback.match === "same" && value) here.push({ tabId, name: readback.name, value, fieldId });
+  const fieldId = savedFieldId(target);
+  const slot = readback.slot;
+  const filled = filledFields.get(sessionId) ?? [];
+  const here = filled.filter(field => field.tabId === tabId && (field.name !== readback.name ||
+    (fieldId ? fieldId !== field.fieldId : slot !== field.slot)));
+  if (!readback.sensitive && readback.match === "same" && value) here.push({ tabId, name: readback.name, value, fieldId, slot });
   filledFields.set(sessionId, [...filled.filter(field => field.tabId !== tabId), ...here.slice(-20)].slice(-200));
 }
 
 export function changedFieldsInPage(wanted: SavedField[]): string[] {
   const controls = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input:not([type=password]):not([type=hidden]), textarea")];
-  return wanted.flatMap(({ name, value, fieldId }) => {
+  return wanted.flatMap(({ name, value, fieldId, slot }) => {
     const matching = controls.filter(el => (!fieldId || el.id === fieldId) &&
       [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.placeholder].some(label => label?.trim() === name));
-    return matching.length === 1 && matching[0]!.value !== value ? [name] : [];
+    if (fieldId || !slot) return matching.length === 1 && matching[0]!.value !== value ? [name] : [];
+    // WHY: Slot ordinals restart in each form. Ambiguous matches cannot prove that a save failed.
+    const positions = new Map<HTMLFormElement | null, number>();
+    const exact = matching.filter(el => {
+      const kind = el.tagName.toLowerCase();
+      if (!slot.startsWith(kind + ":")) return false;
+      const n = positions.get(el.form) ?? 0;
+      positions.set(el.form,n+1);
+      return slot === kind + ":" + name + "#" + n;
+    });
+    return exact.length === 1 && exact[0]!.value !== value ? [name] : [];
   });
 }
 
