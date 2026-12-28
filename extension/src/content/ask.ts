@@ -12,6 +12,7 @@ import { installSonarPinpoint } from "./sonar-pinpoint.js";
 import { installMemoryMark } from "./memory-mark.js";
 import { installPageAssist } from "./page-assist-bridge.js";
 import { installPushToTalkKeys } from "./ptt.js";
+import { installDraftPreview } from "./draft-preview.js";
 import { installPagePick } from "./page-pick.js";
 import { copyText } from "../shared/copy-text.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
@@ -2298,6 +2299,7 @@ installPageAssist();
     pagePick.close();
   };
 
+  installDraftPreview();
   const pagePick = installPagePick({
     selectionShortcut() {
       const sel = selectionSnapshot();

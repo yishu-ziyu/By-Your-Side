@@ -83,6 +83,7 @@ import { canAppendTraceFast, coalesceHistoryEntries, indexLatestTasks } from "./
 import { liveStatus, runMetaLine, STEER_OTHER_WAY } from "../../../shared/run-status.js";
 import { TaskBar, hostOf } from "./task-bar.js";
 import { mountComposerGlide } from "./composer-glide.js";
+import { connectDraft as connectLiveDraft } from "./draft/connect.js";
 import { mountComposerCaret } from "./composer-caret.js";
 import { animateSentBubble } from "./sent-bubble.js";
 import type { TaskView } from "../../../shared/task-view.js";
@@ -405,6 +406,7 @@ const messagesEl = document.getElementById("messages")!;
 const chapters = mountChapters(messagesEl, document.getElementById("messages-frame")!, () => { pinned = false; });
 
 const composerEl = document.getElementById("composer") as HTMLElement;
+const scopePreview = connectLiveDraft(document.querySelector<HTMLTextAreaElement>("#input")!);
 
 const inputEl = document.getElementById("input") as HTMLTextAreaElement;
 const refreshCaret = mountComposerCaret(inputEl);
@@ -5770,6 +5772,7 @@ function autoResize(): void {
   refreshCaret();
   syncSteerSend();
   composerEl.classList.toggle("has-text", Boolean(inputEl.value.trim()));
+  if (!inputEl.value) scopePreview.sync();
   materialsTray?.sync();
 }
 

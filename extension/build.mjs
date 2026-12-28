@@ -173,6 +173,7 @@ for (const [from, to] of [
   ["mini-app.html", "mini-app.html"],
   ["answer-ui.html", "answer-ui.html"],
   ["src/vendor/openui/LICENSE", "openui-MIT.txt"],
+  ["src/sidepanel/draft.css", "draft.css"],
   ["src/sidepanel/styles.css", "styles.css"],
   ["src/sidepanel/motion-tokens.css", "motion-tokens.css"],
   ["src/sidepanel/answer-cards.css", "answer-cards.css"],
