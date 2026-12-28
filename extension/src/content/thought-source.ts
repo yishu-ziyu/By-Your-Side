@@ -37,7 +37,8 @@ function read() {
     const value = node.textContent?.trim();
     if (!value || !parent || parent.closest(ignore) || !surface.contains(parent)) continue;
     const row = parent.closest("tr");
-    const group = row && row.cells.length > 1 && !row.querySelector("table") ? row : (parent.closest<HTMLElement>(choose) ?? parent);
+    const group =
+      row && row.cells.length > 1 && !row.querySelector("table") ? row : (parent.closest<HTMLElement>(choose) ?? parent);
     if (!chunks.has(group)) chunks.set(group, []);
     chunks.get(group)!.push(value.slice(0, 10800));
   }
@@ -79,6 +80,53 @@ function read() {
   }
   return { result, fragments };
 }
+// WHY: 网页常把整篇正文放在一个容器内。只在已读片段中找到唯一可见的原句时才定位，避免把整篇当成依据。
+function locate(block: Passage, quote: string) {
+  const compact = (value: string) => value.replace(/[\s|]/g, "");
+  const key = compact(quote);
+  if (key.length < 4 || !compact(block.text).includes(key)) return false;
+  const walk = document.createTreeWalker(block.node, NodeFilter.SHOW_TEXT);
+  const nodes: { text: Text; start: number; end: number }[] = [];
+  let joined = "";
+  for (let item = walk.nextNode(); item && joined.length < 120000; item = walk.nextNode()) {
+    if (!item.parentElement || item.parentElement.closest(ignore)) continue;
+    const start = joined.length;
+    joined += compact(item.textContent ?? "");
+    nodes.push({ text: item as Text, start, end: joined.length });
+  }
+  const offset = joined.indexOf(key);
+  if (offset < 0 || joined.indexOf(key, offset + 1) >= 0) return false;
+  function point(pos: number) {
+    const part = nodes.find((t) => t.start <= pos && pos < t.end);
+    if (!part) return;
+    let at = part.start;
+    for (let i = 0; i < part.text.length; i++) {
+      if (!compact(part.text.data[i]!)) continue;
+      if (at++ === pos) return { node: part.text, index: i };
+    }
+  }
+  const a = point(offset),
+    b = point(offset + key.length - 1);
+  if (!a || !b) return false;
+  const range = document.createRange();
+  range.setStart(a.node, a.index);
+  range.setEnd(b.node, b.index + 1);
+  if (!range.getClientRects().length || compact(range.toString()) !== key) return false;
+  const name = "bys-thought-ref";
+  const glow = new Highlight(range);
+  const style = document.createElement("style");
+  style.textContent = "::highlight(bys-thought-ref){background: #ffdb82;color:#251800}";
+  document.head.append(style);
+  CSS.highlights.set(name, glow);
+  a.node.parentElement?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  const rect = range.getBoundingClientRect();
+  if (rect.bottom > innerHeight || rect.top < 0) window.scrollBy({ top: rect.top - innerHeight / 3, behavior: "instant" });
+  window.setTimeout(() => {
+    if (CSS.highlights.get(name) === glow) CSS.highlights.delete(name);
+    style.remove();
+  }, 3200);
+  return true;
+}
 function install() {
   const world = globalThis as typeof globalThis & { bysThoughtReader?: boolean };
   if (world.bysThoughtReader || window.top !== window) return;
@@ -102,6 +150,14 @@ function install() {
     } else if (msg.type === THOUGHT_REVEAL) {
       const block = history.get(msg.stamp)?.[Number(msg.id) - 1];
       const live = block?.node;
+      if (typeof msg.quote === "string") {
+        respond({ ok: !!(block && live?.isConnected && locate(block, msg.quote)) });
+        return;
+      }
+      if (block && live?.isConnected && locate(block, block.text)) {
+        respond({ ok: true });
+        return;
+      }
       const ok = !!(
         block &&
         live?.isConnected &&

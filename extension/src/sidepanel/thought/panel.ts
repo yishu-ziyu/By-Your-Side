@@ -22,19 +22,30 @@ import {
   type Choice,
 } from "../../shared/thought.js";
 import { activeTargetTab } from "../target-window.js";
+import { spanLabel } from "../../shared/thought-visual.js";
 import { redactCredentialText } from "../../../../shared/untrusted.js";
 import { evaluateCursorPrivacy, hasSecretText } from "../../../../shared/cursor-ask.js";
 
 type Target = { tabId: number; url: string; windowId: number; conversation: string };
 type Evidence = { tabId: number; url: string; page: SourcePage; stamp: string };
-type Preview = { spec: Spec; frame: HTMLIFrameElement; origin: Evidence; values: Record<string, Choice>; draft: string };
+type Preview = {
+  spec: Spec;
+  frame: HTMLIFrameElement;
+  origin: Evidence;
+  values: Record<string, Choice>;
+  draft: string;
+  outcome?: string;
+  touched: Set<string>;
+};
 type Opts = { input: HTMLTextAreaElement; connected(): boolean; conversation(): string; onToggle(): void; busy(): boolean };
 const AUTO_LIMIT = 8;
 const IDLE = 950;
 const invalid = "这次生成的界面没法操作。原话还在，可以重新生成。";
 
 function same(t: Target | undefined, tab: chrome.tabs.Tab | undefined, conversation: string) {
-  return !!t && !!tab && t.tabId === tab.id && t.url === tab.url && t.windowId === tab.windowId && t.conversation === conversation;
+  return (
+    !!t && !!tab && t.tabId === tab.id && t.url === tab.url && t.windowId === tab.windowId && t.conversation === conversation
+  );
 }
 
 function createButton(title: string, graphic?: Parameters<typeof icon>[0], text = true) {
@@ -70,10 +81,29 @@ function stateValues(spec: Spec, encoded: string) {
 }
 
 function settings(view: Preview) {
-  return Object.entries(view.values)
+  const choices = Object.entries(view.values)
     .filter(([, v]) => v !== "")
-    .map(([k, v]) => `${view.spec.labels[k]}：${typeof v === "boolean" ? (v ? "是" : "否") : String(v) + (view.spec.units[k] ?? "")}`)
+    .map(([k, v]) => {
+      const span = view.spec.spans[k];
+      const value =
+        span && typeof v === "number"
+          ? spanLabel(span, v)
+          : typeof v === "boolean"
+            ? v
+              ? "是"
+              : "否"
+            : String(v) + (view.spec.units[k] ?? "");
+      return `${view.spec.labels[k]}：${value}`;
+    })
     .join("，");
+  return [choices, view.outcome].filter(Boolean).join("\n");
+}
+
+async function reveal(origin: Evidence, id: number, quote?: string) {
+  const result = await chrome.tabs
+    .sendMessage(origin.tabId, { type: THOUGHT_REVEAL, stamp: origin.stamp, id, quote, url: origin.url }, { frameId: 0 })
+    .catch(() => null);
+  return !!result?.ok;
 }
 function shell(input: HTMLTextAreaElement) {
   const root = document.createElement("section");
@@ -218,7 +248,9 @@ export function mountThought(options: Opts) {
     next.frame.classList.remove("th-staging");
     next.frame.inert = false;
     ui.refs.lastChild!.textContent = `查看原文 · ${next.spec.refs.length}`;
-    ui.apply.disabled = false;
+    ui.refs.setAttribute("aria-label", ui.refs.lastChild!.textContent);
+    ui.refs.setAttribute("aria-expanded", "false");
+    resetApply();
     working = false;
     status(next.spec.partial ? "仅生成选项" : mode === "auto" ? "本页自动" : "仅此一次");
     say();
@@ -229,7 +261,10 @@ export function mountThought(options: Opts) {
     el.title = spec.title;
     el.className = "th-staging";
     el.inert = true;
-    staging = { frame: el, spec, values: { ...spec.initial }, origin, draft };
+    const touched = new Set(
+      Object.keys(spec.initial).filter((k) => current?.touched.has(k) && current.spec.labels[k] === spec.labels[k]),
+    );
+    staging = { frame: el, spec, values: { ...spec.initial }, origin, draft, touched };
     el.src = chrome.runtime.getURL("answer-ui.html");
     ui.result.append(el);
     paint();
@@ -239,12 +274,21 @@ export function mountThought(options: Opts) {
   }
   window.addEventListener("message", (event) => {
     const view =
-      staging?.frame.contentWindow === event.source ? staging : current?.frame.contentWindow === event.source ? current : undefined;
+      staging?.frame.contentWindow === event.source
+        ? staging
+        : current?.frame.contentWindow === event.source
+          ? current
+          : undefined;
     if (!view || !event.data || typeof event.data !== "object") return;
     const { miniApp, h, state } = event.data;
     if (miniApp === "ready" && staging === view) {
       view.frame.contentWindow?.postMessage(
-        { thought: true, html: view.spec.program, maxHeight: Math.min(470, Math.floor(innerHeight * 0.49)) },
+        {
+          thought: true,
+          title: view.spec.title,
+          html: view.spec.program,
+          maxHeight: Math.min(470, Math.floor(innerHeight * 0.49)),
+        },
         "*",
       );
     } else if (miniApp === "height" && Number.isFinite(h)) {
@@ -257,15 +301,24 @@ export function mountThought(options: Opts) {
         discardStaging();
         draw({ ...view.spec, partial: true, program: view.spec.fieldsOnly }, view.origin, view.draft);
       } else fail(invalid);
+    } else if (miniApp === "locate" && view === current && Number.isSafeInteger(event.data.index)) {
+      const source = view.spec.sources[event.data.index];
+      if (source)
+        void reveal(view.origin, source.id, source.text).then((ok) => {
+          if (!ok && current === view) status("原句已变化，请重新生成");
+        });
+    } else if (miniApp === "outcome" && typeof event.data.text === "string" && event.data.text.length <= 550) {
+      view.outcome = event.data.text.trim();
     } else if (miniApp === "save" && typeof state === "string" && state.length <= 5000) {
       try {
         const values = stateValues(view.spec, state);
         if (view === current && JSON.stringify(values) !== JSON.stringify(view.values)) {
+          for (const k of Object.keys(values)) if (values[k] !== view.values[k]) view.touched.add(k);
           if (working) {
             stop();
             status("已保留调整，点右侧刷新");
           }
-          ui.apply.disabled = false;
+          resetApply();
           paint();
         }
         view.values = values;
@@ -347,10 +400,12 @@ export function mountThought(options: Opts) {
       const origin = await readPage(t);
       if (!valid()) return;
       const payload: IntentInput = { draft, page: origin.page };
-      if (current) {
+      if (current?.touched.size) {
+        const touched = current.touched;
         const values = Object.fromEntries(
           Object.entries(current.values).filter(
-            ([, v]) => typeof v !== "string" || (v.length < 250 && redactCredentialText(v) === v && !hasSecretText(v)),
+            ([k, v]) =>
+              touched.has(k) && (typeof v !== "string" || (v.length < 250 && redactCredentialText(v) === v && !hasSecretText(v))),
           ),
         );
         payload.prior = { title: current.spec.title, labels: current.spec.labels, values };
@@ -385,6 +440,10 @@ export function mountThought(options: Opts) {
   }
   function changed() {
     if (idle() || silent || composing) return;
+    if (inserted && !input.value.endsWith(inserted)) {
+      inserted = "";
+      resetApply();
+    }
     stop();
     if (!input.value.trim()) {
       forget();
@@ -497,24 +556,32 @@ export function mountThought(options: Opts) {
   ui.refs.onclick = () => {
     if (!current) return;
     ui.info.hidden = !ui.info.hidden;
+    ui.refs.setAttribute("aria-expanded", String(!ui.info.hidden));
     ui.info.replaceChildren();
     if (ui.info.hidden) return;
     const { origin, spec } = current;
     for (const id of spec.refs) {
       const text = origin.page.blocks[id - 1]?.text;
       if (!text) continue;
-      const b = createButton(text);
+      const excerpt = spec.sources.find((source) => source.id === id);
+      const b = createButton(excerpt?.text ?? text);
       b.title = "回到网页原文";
       b.onclick = async () => {
-        const result = await chrome.tabs
-          .sendMessage(origin.tabId, { type: THOUGHT_REVEAL, stamp: origin.stamp, id, url: origin.url }, { frameId: 0 })
-          .catch(() => null);
-        if (!result?.ok) status("原文已变化，请重新生成");
+        if (!(await reveal(origin, id, excerpt?.text)) && current?.origin === origin) status("原文已变化，请重新生成");
       };
       ui.info.append(b);
     }
   };
-  let inserted = "";
+  let inserted = "",
+    undoable = false;
+  function resetApply(undo = false) {
+    undoable = undo;
+    const title = undo ? "撤回写入" : inserted && input.value.endsWith(inserted) ? "更新草稿" : "写入草稿";
+    ui.apply.replaceChildren(icon(undo ? RotateCcw : Check, { "aria-hidden": "true" }), title);
+    ui.apply.setAttribute("aria-label", title);
+    ui.apply.title = title;
+    ui.apply.disabled = false;
+  }
   ui.apply.onclick = () => {
     if (!current) return;
     if (working) {
@@ -524,7 +591,8 @@ export function mountThought(options: Opts) {
     const summary = settings(current);
     if (!summary) return;
     const original = inserted && input.value.endsWith(inserted) ? input.value.slice(0, -inserted.length) : input.value;
-    inserted = `\n${summary}`;
+    const undo = undoable && !!inserted && input.value.endsWith(inserted);
+    inserted = undo ? "" : `\n${summary}`;
     silent = true;
     try {
       input.value = original + inserted;
@@ -534,8 +602,8 @@ export function mountThought(options: Opts) {
     } finally {
       silent = false;
     }
-    ui.apply.disabled = true;
-    status("已写入，仍可修改");
+    resetApply(!undo);
+    status(undo ? "已撤回" : "已写入，仍可修改");
   };
   input.addEventListener("input", changed);
   input.addEventListener("compositionstart", () => {
