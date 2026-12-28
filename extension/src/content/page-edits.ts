@@ -165,7 +165,7 @@ function textBlocks(root: HTMLElement): HTMLElement[] {
   const out: HTMLElement[] = [];
 
   const visit = (el: HTMLElement) => {
-    if (el.matches(SKIP_EL) || el.hasAttribute(EDIT_HOST_ATTR)) return;
+    if (el.matches(SKIP_EL) || el.closest(EDITABLE_INNER) || el.hasAttribute(EDIT_HOST_ATTR)) return;
     const isHiddenOriginal = el.getAttribute(ORIG_HIDDEN_ATTR) === "1";
     if (!isHiddenOriginal && !el.checkVisibility({ visibilityProperty: true })) return;
 
@@ -188,7 +188,19 @@ function textBlocks(root: HTMLElement): HTMLElement[] {
   return out;
 }
 
-interface Writing { op: "edit" | "insert"; slot: PointSlot; target: HTMLElement; overlay?: TextEditOverlay; text: string; settled: boolean }
+function fieldState(el: HTMLElement) {
+  if (el instanceof HTMLInputElement && el.type === "checkbox") return el.checked;
+  if (el instanceof HTMLInputElement && el.type === "radio") {
+    if (!el.name) return el.checked;
+    const group = el.getRootNode() as ParentNode;
+    return [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(other =>
+      other.name === el.name && other.form === el.form && other.checked) ?? null;
+  }
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return el.value;
+  return el.innerText;
+}
+
+interface Writing { field?: { expected: ReturnType<typeof fieldState> }; op: "edit" | "insert"; slot: PointSlot; target: HTMLElement; overlay?: TextEditOverlay; text: string; settled: boolean }
 
 export interface EditOutcome { count: number; page: boolean; missed: number }
 
@@ -302,9 +314,12 @@ export class PageEdits {
       return { op, slot, target: overlay.host, overlay, text: "", settled: false };
     }
 
-    this.undos.push(this.keepField(element));
-
-    return { op, slot, target: element, text: "", settled: false };
+    const field = { expected: fieldState(element) };
+    const restore = this.keepField(element);
+    this.undos.push(() => {
+      if (field.expected === fieldState(element)) restore();
+    });
+    return { op, slot, field, target: element, text: "", settled: false };
   }
 
   private keepField(element: HTMLElement): () => void {
@@ -348,7 +363,11 @@ export class PageEdits {
       return;
     }
 
-    const { target, slot } = writing;
+    const { target, slot, field } = writing;
+    if (field && field.expected !== fieldState(target)) {
+      writing.settled = true;
+      return;
+    }
 
     if (target instanceof HTMLSelectElement) {
       if (!done) return;
@@ -368,6 +387,7 @@ export class PageEdits {
       if (done) typeInto(target, text);
     } else this.stream(target, writing.text, text, done);
 
+    if (field) field.expected = fieldState(target);
     writing.text = text;
     writing.settled = done;
   }

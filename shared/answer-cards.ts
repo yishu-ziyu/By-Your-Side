@@ -146,7 +146,11 @@ function calc(expression: string): number | undefined {
 
 const NAME = /(?<![\d.])[A-Za-z_]\w*/g;
 
+// WHY: 逗号在函数里也可能是参数分隔符。替换变量和去空格前先排除有歧义的写法。
+function ambiguousArguments(expr: string): boolean { return /[a-z]\s*\(/i.test(expr) && /\d,\d{3}(?!\d)/.test(expr); }
+
 export function evaluate(expression: string, vars: ReadonlyMap<string, number>): number | undefined {
+  if (ambiguousArguments(expression)) return undefined;
   let unknown = false;
   const s = expression.replace(NAME, (name) => {
     if (name in FUNCS) return name;
@@ -305,9 +309,7 @@ function parseCard(source: string, closed: boolean): Card | undefined {
     const symbol = /[¥￥$€£]/.exec(raw)?.[0];
     const expression = raw.slice(1).replace(/[¥￥$€£元]/g, "");
     const live = usesVars(expression, vars);
-    // WHY: 在函数内 10,000 同时可能是两个参数和一个千分位数，不能悄悄将它解释成 10 和 0。
-    const ambiguous = /[a-z]\s*\(/i.test(expression) && /\d,\d{3}(?!\d)/.test(expression);
-    const n = ambiguous ? undefined : live ? evaluate(expression, vars) : calc(expression);
+    const n = live ? evaluate(expression, vars) : ambiguousArguments(expression) ? undefined : calc(expression);
     unit ??= symbol ?? (raw.includes("元") ? "元" : undefined);
 
     if (n === undefined) return { value: "—", expr: expression, unit };
@@ -315,7 +317,7 @@ function parseCard(source: string, closed: boolean): Card | undefined {
     card.numbers.add(plain(formatNumber(n)));
     const formula = live ? showFormula(expression, vars) : /[-+*/×÷−^?(]/.test(expression.replace(/^\s*-/, "")) ? prettyFormula(expression) : undefined;
 
-    return { value: withUnit(formatNumber(n), unit), computed: n, formula, expr: expression.replace(/\s+/g, ""), unit };
+    return { value: withUnit(formatNumber(n), unit), computed: n, formula, expr: expression, unit };
   };
   const last = () => card.blocks.at(-1);
   const group = <K extends Block["kind"]>(kind: K, make: () => Extract<Block, { kind: K }>): Extract<Block, { kind: K }> => {

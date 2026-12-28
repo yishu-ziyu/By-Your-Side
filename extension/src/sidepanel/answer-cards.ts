@@ -395,12 +395,18 @@ export function renderAnswerHtml(text: string, renderProse: (markdown: string) =
 
   const spans = cardSpans(text);
   let spanAt = 0;
+  const occurrences = new Map<string, number>();
 
   return parts.map((p) => {
     if ("prose" in p) return p.prose.trim() ? restoreTokens(withMermaidDiagrams(prepareProse(p.prose), renderProse)) : "";
     const span = spans[spanAt++];
 
-    if (p.card) return cardHtml(p.card, sources);
+    if (p.card) {
+      const key = p.card.key;
+      const occurrence = occurrences.get(key) ?? 0;
+      occurrences.set(key, occurrence + 1);
+      return cardHtml(occurrence ? { ...p.card, key: key + ":" + occurrence } : p.card, sources);
+    }
     if (span?.tag === "ui" || span?.tag === "app") return unfinishedAppHtml(span.tag);
 
     return "";
@@ -648,16 +654,13 @@ export const invalidateAppActions = (): void => { actionRevision += 1; };
 const submittedStates = new WeakMap<HTMLElement, Record<string, string>>();
 
 export function slotKeysFor(card: HTMLElement, conversationId = conversationOf()): string[] {
-  let key = card.dataset.gcCard;
+  const key = card.dataset.gcCard;
 
   if (!key) return [];
   const msg = card.closest<HTMLElement>(".msg");
   const anchors: string[] = [];
 
   if (msg) {
-    const peers = [...msg.querySelectorAll<HTMLElement>(".gen-card[data-gc-card]")].filter(node => node.dataset.gcCard === key);
-    const position = peers.indexOf(card);
-    if (position > 0) key += ":" + position;
     const deliveryId = msg.dataset.deliveryId?.trim();
     const msgId = msg.dataset.messageId?.trim() || msg.dataset.msgId?.trim();
     const seq = msg.dataset.seq?.trim();
@@ -673,7 +676,7 @@ export function slotKeysFor(card: HTMLElement, conversationId = conversationOf()
   for (let el = msg?.previousElementSibling; el; el = el.previousElementSibling) {
     if (el.matches(".msg.user")) { asked = el.textContent ?? ""; break; }
   }
-  if (!anchors.length) anchors.push(digest(asked));
+  anchors.push(digest(asked));
 
   return [...new Set(anchors.map((anchor) => `${conversationId}:${key}:${anchor}`))];
 }
