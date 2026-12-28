@@ -110,3 +110,18 @@ test("被小尺寸 overflow:hidden 容器裁切的 position:fixed 按钮在视�
   assert.match(text, /button "悬浮提交"/);
   assert.doesNotMatch(text, /被裁掉的按钮/);
 });
+
+test("带普通名称的验证码和一次性密码框不显示草稿", async () => {
+  const snapshot = await snapshotOf(
+    h("div", { role: "textbox", contenteditable: "true", "aria-label":"消息", id:"otp" }, "123987"),
+    h("div", { role: "textbox", contenteditable: "true", "aria-label":"其他", autocomplete:"one-time-code" }, h("span", {}, "914802")),
+  );
+  assert.doesNotMatch(snapshot, /123987|914802/);
+  assert.match(snapshot, /消息/);
+});
+
+test("同名字段不会遮蔽表单的可见性判断", async () => {
+  const form = h("form", {}, h("button", {}, "保存"));
+  Object.defineProperty(form, "checkVisibility", { value: h("input") });
+  assert.match(await snapshotOf(form), /保存/);
+});
