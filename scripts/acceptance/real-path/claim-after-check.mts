@@ -333,7 +333,7 @@ try {
   verdicts.push({ holdMs: 1_000, probe: "VERDICT-CONTINUE" }, { holdMs: 0, probe: "VERDICT-DONE" });
   const fixedBeforeR = Number(await rp.evaluate(panel, `[...document.querySelectorAll("#messages .msg.assistant[data-delivery-id]")].filter(m => m.textContent.includes(${JSON.stringify(FIXED)})).length`));
   const fixedR = (s: Sample) => s.answers.filter(t => t.includes(FIXED)).length > fixedBeforeR;
-  const claimR = (t: string) => t.includes(CASES.r.claim) || (!!t.trim() && CASES.r.claim.startsWith(t.trim()));
+  const claimR = (t: string) => t.includes(CASES.r.claim);
   const r = await runCase("r", s => fixedR(s) && !s.answers.some(claimR), {}, 30_000);
   evidence.r = {
     claimShownMs: first(r.samples, s => s.answers.some(claimR)),
