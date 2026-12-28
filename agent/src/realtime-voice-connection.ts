@@ -486,7 +486,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
 
         if (this.planMode && !this.options.diagnostic) {
           if (this.planResponseOrigins.length >= 32) return this.fatal('语音回复来源无法确认，请重新开启语音。');
-          if (this.planResponseOrigins.length === 0) this.armTimer('plan-source', 20_000, () => this.fatal('语音回复来源仍未确认，已关闭语音；网页任务保留，请重新开启语音。'));
+          this.armTimer('plan-source', 20_000, () => this.expirePlanOrigins());
           this.planResponseOrigins.push(this.speechSeq);
         }
         if (this.planMode && !this.options.diagnostic && !this.latestInput) this.armTimer('plan-routing', 20_000, () => this.failPlanRouting('没有及时听清这句话，未执行，请重说。'));
@@ -697,6 +697,15 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     if (this.held) this.dropResponse(this.held.id);
     this.sendToClient({type: 'status', phase: 'idle', text: message});
     this.log({type: 'plan_routing_failed'});
+  }
+
+  private expirePlanOrigins(): void {
+    const latest = this.planResponseOrigins.at(-1);
+    this.planResponseOrigins.length = 0;
+    if (latest === this.speechSeq) {
+      this.sendToClient({type: 'status', phase: 'idle', text: '没能确认这次语音的回复来源，未播放。请先核对侧栏里的任务进度，再决定是否重说。'});
+    }
+    this.maybeFlush();
   }
 
   private takePlanOrigin(event: ProviderEvent): number | undefined {
