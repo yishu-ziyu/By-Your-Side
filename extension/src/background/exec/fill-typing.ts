@@ -310,7 +310,8 @@ export function submitProbeInPage(this: unknown, target: string | null): { refus
   const name = [el.getAttribute("aria-label"), ...by, ...fieldLabels, el.getAttribute("placeholder"), el.getAttribute("name"), el.id, el.getAttribute("title")].join(" ");
 
   if (/消息|留言|回复|评论|聊天|弹幕|message|reply|comment|chat/i.test(name)) return { refused: "这个框像是发消息的，回车可能直接发出去：已填好，没有回车。要发送请点「发送」，会先问用户。" };
-  let region: Element | null = el.closest("form");
+  const form = (el as HTMLInputElement).form ?? el.closest("form");
+  let region: Element | null = form;
 
   if (!region) {
     region = el.parentElement;
@@ -325,14 +326,18 @@ export function submitProbeInPage(this: unknown, target: string | null): { refus
   const maybe = /发送|send|支付|付款|购买|下单|结账|pay|buy|order|checkout|purchase|[¥￥$€£]/i;
   const found = new Set<string>();
 
-  for (const node of region.querySelectorAll("*")) {
+  for (const node of new Set([...(form?.elements ?? []), ...region.querySelectorAll("*")])) {
     if (node === el) continue;
     const own = node.tagName === "INPUT" ? (node as HTMLInputElement).value : (node.textContent ?? "");
 
-    for (const raw of [node.getAttribute("aria-label"), node.getAttribute("title"), own]) {
+    const labelled = (node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
+      .map(id => el.ownerDocument.getElementById(id)?.textContent).join(" ");
+    const button = node.tagName === "BUTTON" || node.getAttribute("role") === "button"
+      || node.tagName === "INPUT" && ["image","submit","button"].includes((node as HTMLInputElement).type);
+    for (const raw of [node.getAttribute("aria-label"), labelled, node.getAttribute("title"), node.getAttribute("alt"), own]) {
       const text = (raw ?? "").trim().replace(/\s+/g, " ");
 
-      if (text && text.length <= 40 && maybe.test(text)) found.add(text);
+      if (text && (button || text.length <= 40) && maybe.test(text)) found.add(text);
     }
   }
 

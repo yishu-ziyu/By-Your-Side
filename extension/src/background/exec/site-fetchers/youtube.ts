@@ -2,7 +2,7 @@ import type { CollectionRead } from "../../../../../shared/site-collections.js";
 import type { SiteView, VideoItem } from "../../../../../shared/site-views.js";
 
 // WHY: Executed in Chrome's isolated world. Keep all runtime helpers self-contained.
-export function probeYouTube(mode: CollectionRead = "read"): SiteView | null {
+export function probeYouTube(mode: CollectionRead = "read", seenIds: string[] = []): SiteView | null {
   const index = mode === "index";
   const url = location.href;
   const clean = (value: string | null | undefined, limit = 220) => (value || "").trim().replace(/\s+/g, " ").slice(0, limit);
@@ -20,21 +20,24 @@ export function probeYouTube(mode: CollectionRead = "read"): SiteView | null {
   };
   function videoCards(): SiteView | null {
     const videos: VideoItem[] = [];
-    const seen = new Set<string>();
+    const seen = new Set(seenIds);
+    let found = false;
     for (const el of document.querySelectorAll("ytd-video-renderer, ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer")) {
       if (videos.length >= (index ? 13 : 30)) break;
       if (!el.getClientRects().length || el.closest("ytd-ad-slot-renderer, ytd-promoted-video-renderer, ytd-reel-shelf-renderer") || el.querySelector("ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer")) continue;
       const a = el.querySelector<HTMLAnchorElement>("a#video-title, a#video-title-link, a.yt-lockup-metadata-view-model__title");
       const id = a && watchId(a);
       const title = a && clean(a.title || a.textContent);
-      if (!id || !/^[\w-]{11}$/.test(id) || !title || seen.has(id)) continue;
+      if (!id || !/^[\w-]{11}$/.test(id) || !title) continue;
+      found = true;
+      if (seen.has(id)) continue;
       const duration = [...el.querySelectorAll("#overlays badge-shape, ytd-thumbnail-overlay-time-status-renderer #text, .yt-badge-shape__text, #time-status #text")]
         .map(n => clean(n.textContent)).find(t => /^\d+(:\d{2}){1,2}$/.test(t)) ?? "";
       const channel = text(el, "ytd-channel-name a, ytd-channel-name #text, .yt-content-metadata-view-model__metadata-row a");
       videos.push({ id, title, duration, channel, url: "https://www.youtube.com/watch?v=" + id, metadata: index ? "" : text(el, "#metadata-line, .yt-content-metadata-view-model__metadata-row:last-child", 120) });
       seen.add(id);
     }
-    if (!videos.length) return null;
+    if (!found) return null;
     const channel = clean(document.querySelector("#channel-header-container #channel-name, yt-page-header-renderer h1")?.textContent);
     return { kind: "videos", url, videos, ...(channel ? { channel } : {}) };
   }

@@ -27,7 +27,7 @@ async function readView(tabId: number, url: string, mode: CollectionRead = "read
     return response?.result?.url === url && response.result.page === page ? response.result : null;
   }
   if (kind === "video" || kind === "videos") {
-    const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeYouTube, args: [mode] });
+    const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeYouTube, args: [mode, pick.seenIds ?? []] });
     return result?.result?.url === url && result.result.kind === kind ? result.result : null;
   }
   const [result] = await chrome.scripting.executeScript({ target, injectImmediately: true, world: "ISOLATED", func: probeXThread, args: [mode] });

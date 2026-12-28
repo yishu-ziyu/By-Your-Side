@@ -217,11 +217,20 @@ export class DurableAgentLoop implements AgentLoop {
     await this.options.persistence?.appendMessage(appMessage);
   }
 
-  clearQueue() {
+  clearQueue(unread?: readonly string[]) {
     const cleared = { steering: this.queued.filter(item => item.kind === "steer").map(item => item.text), followUp: this.queued.filter(item => item.kind === "followUp").map(item => item.text) };
-    const ids = this.queued.splice(0).map(item => item.id);
-    if (!ids.length || !this.harness) return cleared;
-    const withdrawn = Promise.all(ids.map(id => this.harness!.abortSubmission(id, ctx))).then(results => results.every(result => result === "aborted" || result === "not_found"), () => false);
+    const pending = this.queued.splice(0).reverse();
+    if (!pending.length || !this.harness) return cleared;
+    // WHY: 已读补充也可能仍在等待整轮结束。同文重复时，最晚提交的才是未读项。
+    const wanted = unread?.slice();
+    const outcomes = pending.map(({id,text,kind}) => {
+      const index = kind === "steer" ? wanted?.indexOf(text) : -1;
+      const needed = !wanted || (index !== undefined && index >= 0);
+      if (needed && wanted) wanted.splice(index!,1);
+      return this.harness!.abortSubmission(id,ctx).then(result =>
+        !needed || result === "aborted" || result === "not_found", () => !needed);
+    });
+    const withdrawn = Promise.all(outcomes).then(results => !wanted?.length && results.every(Boolean));
 
     return { ...cleared, withdrawn };
   }

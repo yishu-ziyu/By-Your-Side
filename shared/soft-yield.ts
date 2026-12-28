@@ -78,6 +78,8 @@ export class SoftYieldController {
   private readonly idleMs: number;
   private readonly schedule: (fn: () => void, ms: number) => TimerHandle;
   private readonly onTabState?: (snapshot: SoftYieldSnapshot) => void;
+  // WHY: The idle timer hides the pill. Only a successful observation after the last touch makes a new write safe.
+  private readonly touches = new Map<string, { conversationId: string; tabId: number; observed: boolean }>();
   private readonly entries = new Map<string, YieldEntry>();
   private readonly tabSnapshots = new Map<number, { active: boolean; composing: boolean; resumeAt: number | null }>();
 
@@ -163,9 +165,11 @@ export class SoftYieldController {
       const k = keyOf(conversationId, tabId);
       let entry = this.entries.get(k);
 
+      if (event.kind === "compose" && !entry && !event.active) continue;
+      this.touches.set(k, { conversationId, tabId, observed: false });
+
       if (event.kind === "compose") {
         if (!entry) {
-          if (!event.active) continue;
           entry = { conversationId, tabId, active: true, composing: true, touchedSeq: 1, resumeAt: null, timer: null, waiters: new Set() };
           this.entries.set(k, entry);
         } else {
@@ -193,6 +197,15 @@ export class SoftYieldController {
     if (changed) this.emitTab(tabId);
 
     return changed;
+  }
+
+  pageState(conversationId: string, tabId: number) {
+    const key = keyOf(conversationId, tabId);
+    const atStart = this.touches.get(key);
+    return {
+      canWrite: () => this.touches.get(key) === atStart && (!atStart || atStart.observed) && !this.isYielding(conversationId, tabId),
+      observed: () => { if (atStart && !this.isYielding(conversationId, tabId)) atStart.observed = true; },
+    };
   }
 
   isYielding(conversationId: string, tabId: number): boolean {
@@ -259,9 +272,11 @@ export class SoftYieldController {
 
   clearTab(tabId: number): void {
     this.resumeTab(tabId, "tab_closed");
+    for (const [key, touch] of this.touches) if (touch.tabId === tabId) this.touches.delete(key);
   }
 
   clearConversation(conversationId: string): void {
     this.resumeConversation(conversationId, "cancelled");
+    for (const [key, touch] of this.touches) if (touch.conversationId === conversationId) this.touches.delete(key);
   }
 }

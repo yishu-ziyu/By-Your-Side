@@ -47,7 +47,7 @@ export function assertArtifactFilename(filename: string): void {
   if (!FILENAME.test(filename)) throw new Error(`文件名无效：${JSON.stringify(filename)}。只用一层文件名并带扩展名，例如 products.csv。`);
 }
 
-export type ArtifactData = {filename: string; content: string; encoding?: "base64"};
+export type ArtifactData = {filename: string; content: string; encoding?: "base64"; shown?: boolean};
 
 export interface ArtifactPersistence {
   load(): Promise<ArtifactData[]>;
@@ -62,7 +62,7 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
 
   for (const item of initial) {
     files.set(item.filename, item.content);
-    shown.add(item.filename);
+    if (item.shown !== false) shown.add(item.filename);
 
     if (item.encoding === "base64") images.add(item.filename);
   }
@@ -83,7 +83,7 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
     const write = async (): Promise<void> => {
       if(event.action === "deleted") await persistence.delete(event.filename);
       else {
-        const item: ArtifactData = {filename:event.filename,content:event.content!};
+        const item: ArtifactData = {filename:event.filename,content:event.content!,shown:visible};
 
         if(event.encoding)item.encoding=event.encoding;
         await persistence.save(item);

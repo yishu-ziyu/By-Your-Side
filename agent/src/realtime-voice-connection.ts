@@ -184,6 +184,7 @@ function configurationIssues(createdModel: string | null, session: Record<string
 
   if (session.voice !== voice) issues.push(`音色未生效：${String(session.voice ?? '缺失')}`);
 
+  if (model === "stepaudio-2.5-realtime" && asRecord(session.input_audio_transcription)?.model !== "stepaudio-2.5-asr") issues.push("语音转写未生效");
   if (session.input_audio_format !== 'pcm16') issues.push(`输入格式不是 pcm16：${String(session.input_audio_format ?? '缺失')}`);
 
   if (session.output_audio_format !== 'pcm16') issues.push(`输出格式不是 pcm16：${String(session.output_audio_format ?? '缺失')}`);
@@ -450,6 +451,8 @@ export class RealtimeVoiceConnection {
 
       case 'input_audio_buffer.speech_started':
         this.interruptPreviousResponse();
+        this.planResponseOrigins.length = 0;
+        this.clearTimer("plan-source");
         this.browserAbort.abort(); this.browserAbort = new AbortController();
         this.speech = { phase: 'speaking' };
         this.silenceOutput();

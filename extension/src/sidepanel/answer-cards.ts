@@ -1,6 +1,7 @@
 import { resolveDiagramCite, replaceProseCites, type AnswerSourceMap } from "../../../shared/answer-source.js";
 import { extractContextTokens, isStrongNumber } from "../../../shared/citation-match.js";
 import DOMPurify from "dompurify";
+import { marked } from "marked";
 import { activeTargetTab, isPopout, targetWindowId } from "./target-window.js";
 import { ChartColumn, createElement as icon, LayoutGrid, Table2 } from "lucide";
 import { parseTableRows, renderSelectionChartWidget, type SelectionTable } from "../shared/table-chart.js";
@@ -406,7 +407,7 @@ export function renderAnswerHtml(text: string, renderProse: (markdown: string) =
   }).join("");
 }
 
-const MERMAID_FENCE = /^```mermaid[ \t]*\n([\s\S]*?)\n```[ \t]*$/gm;
+const MERMAID_FENCE = /^ {0,3}(?:`{3,}|~{3,})mermaid[ \t]*\r?$/m;
 const DRAWABLE = new Set(["flowchart", "graph", "timeline", "sequenceDiagram", "mindmap", "pie", "gantt", "stateDiagram", "stateDiagram-v2", "classDiagram", "erDiagram", "journey", "quadrantChart", "xychart", "xychart-beta"]);
 
 function diagramStart(source: string): number {
@@ -429,11 +430,18 @@ function withMermaidDiagrams(prose: string, renderProse: (markdown: string) => s
   const out: string[] = [];
   let cursor = 0;
 
-  for (const match of prose.matchAll(MERMAID_FENCE)) {
-    const [fence, source = ""] = match;
-
+  if (!MERMAID_FENCE.test(prose)) return renderProse(prose);
+  prose = prose.replace(/\r\n?/g, "\n");
+  let offset = 0;
+  for (const token of marked.lexer(prose)) {
+    const start = prose.indexOf(token.raw, offset);
+    if (start < 0) return renderProse(prose);
+    offset = start + token.raw.length;
+    if (token.type !== "code" || token.lang !== "mermaid") continue;
+    const fence = token.raw.trimEnd();
+    if (!/(?:^|\n) {0,3}(?:`{3,}|~{3,})$/.test(fence)) continue;
+    const source = token.text;
     if (!DRAWABLE.has(diagramKind(source))) continue;
-    const start = match.index;
     const before = prose.slice(cursor, start);
 
     if (before.trim()) out.push(renderProse(before));
@@ -748,7 +756,16 @@ export function answeredFrom(card: HTMLElement, submitted?: Record<string, strin
 
     if (el.matches(".undelivered")) return null;
     const text = (el.querySelector(".user-msg-text") ?? el).textContent?.trim() ?? "";
-    const pairs = new Map(text.split("；").flatMap((part) => { const at = part.indexOf("："); return at > 0 ? [[part.slice(0, at), part.slice(at + 1)] as [string, string]] : []; }));
+    const pairs = new Map<string, string>();
+    let field = "";
+    for (const part of text.split("；")) {
+      const at = part.indexOf("：");
+      const label = at > 0 ? part.slice(0, at) : "";
+      if (label && labels.includes(label)) {
+        field = label;
+        pairs.set(label, part.slice(at + 1));
+      } else if (field) pairs.set(field, pairs.get(field) + "；" + part);
+    }
 
     return [...pairs.keys()].some((k) => labels.includes(k)) ? pairs : null;
   }

@@ -15,7 +15,7 @@ export interface AgentLoop extends Pick<
   | "abort" | "dispose" | "getActiveToolNames" | "getToolDefinition" | "isStreaming"
   | "model" | "prompt" | "sendCustomMessage" | "sessionId" | "setActiveToolsByName" | "setModel" | "steer" | "subscribe"
 > {
-  clearQueue(): ReturnType<AgentSession["clearQueue"]> & { withdrawn?: Promise<boolean> };
+  clearQueue(unread?: readonly string[]): ReturnType<AgentSession["clearQueue"]> & { withdrawn?: Promise<boolean> };
   readonly agent: {
     readonly state: Pick<AgentSession["agent"]["state"], "tools" | "messages">;
     continue(): Promise<void>;
@@ -163,7 +163,7 @@ class FailoverLoop implements AgentLoop {
   warmPromptCache(...args: Parameters<NonNullable<AgentLoop["warmPromptCache"]>>) { return this.inner.warmPromptCache?.(...args) ?? Promise.resolve("skipped" as const); }
   get keepsRunAfterDisconnect() { return this.inner.keepsRunAfterDisconnect === true; }
   interruptText() { return this.inner.interruptText?.() ?? false; }
-  clearQueue() { return this.inner.clearQueue(); }
+  clearQueue(unread?: readonly string[]) { return this.inner.clearQueue(unread); }
   getActiveToolNames() { return this.inner.getActiveToolNames(); }
   getToolDefinition(name: string) { return this.inner.getToolDefinition(name); }
   setActiveToolsByName(names: string[]) { return this.inner.setActiveToolsByName(names); }

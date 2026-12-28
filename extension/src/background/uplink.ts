@@ -430,7 +430,13 @@ export class Uplink {
           this.modelStorageVersion += 1;
           return true;
         }).then(async ok => {
-          try { if (ok) await this.pushModelConfig(); port.postMessage({ type: "inproc_key_save_result", requestId: message.requestId, ok }); }
+          try {
+            if (ok) {
+              await this.pushModelConfig();
+              void this.refreshLiveModels([message.target.provider], true).catch(() => {});
+            }
+            port.postMessage({ type: "inproc_key_save_result", requestId: message.requestId, ok });
+          }
           catch { try { port.postMessage({ type: "inproc_key_save_result", requestId: message.requestId, ok: false }); } catch {  } }
         }, () => { try { port.postMessage({ type: "inproc_key_save_result", requestId: message.requestId, ok: false }); } catch {  } }).finally(() => keySaves.delete(message.requestId));
         return;
@@ -518,9 +524,7 @@ export class Uplink {
   }
 
   private credentialChanged(providerId: string, change: chrome.storage.StorageChange): void {
-    const renewed = isRecord(change.oldValue) && isRecord(change.newValue) && change.oldValue.type === "oauth" && change.newValue.type === "oauth";
-
-    if (renewed || credentialContents(change.oldValue) === credentialContents(change.newValue)) return;
+    if (credentialContents(change.oldValue, true) === credentialContents(change.newValue, true)) return;
     this.liveListAsked.delete(providerId);
     this.credentialEpoch.set(providerId, (this.credentialEpoch.get(providerId) ?? 0) + 1);
     if (change.oldValue) void this.saveLiveModels({ [providerId]: [] });

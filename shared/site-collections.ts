@@ -1,6 +1,7 @@
 export type CollectionRead = "index" | "read" | "discussion";
 
 export interface ReadOptions {
+  seenIds?: string[];
   section?: "text" | "bold" | "tags" | "links";
   query?: string;
   position?: number;

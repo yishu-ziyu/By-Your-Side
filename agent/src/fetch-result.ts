@@ -21,10 +21,11 @@ export function formatFetchReply(reply: FetchReply): string {
   return `${head} Browser runtime: response not saved to a local file.\n${wrapPageContent(safe, { url })}`;
 }
 
-export function fetchFailureReason(reply: FetchReply): string | null {
-  if (reply.ok || reply.status === 0) return null;
+export function fetchFailureReason(reply: FetchReply, method?: unknown): string | null {
+  if (reply.ok || (reply.status === 0 && method === "POST")) return null;
 
-  if (reply.status === 401 || reply.status === 403) return "要登录才能下";
+  if (reply.status === 401) return "要登录才能下";
+  if (reply.status === 403) return "访问被拒绝（403）";
   if (reply.status === 404) return "页面不存在（404）";
   if (reply.status >= 500) return `对方服务器出错（${reply.status}）`;
 

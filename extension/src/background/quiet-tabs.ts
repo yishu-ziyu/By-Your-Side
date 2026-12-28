@@ -1,29 +1,38 @@
-import { findSessionsForTab } from "./state.js";
+import { getTabResource } from "./state.js";
 
 const KEY = "sideagent_quieted_tabs";
 const opened = new Set<number>();
 const unseen = new Set<number>();
 
+// WHY: Tab IDs belong to one browser session. Serialize restoration, activation and updates so a stale read cannot drop another tab.
+let pending = Promise.resolve();
+function serial(update: () => Promise<void>): Promise<void> {
+  const next = pending.then(update);
+  pending = next.catch(() => {});
+  return next;
+}
+
 async function quieted(): Promise<number[]> {
-  const value = (await chrome.storage.local.get(KEY))[KEY];
+  const value = (await chrome.storage.session.get(KEY))[KEY];
 
   return Array.isArray(value) ? value.filter((id): id is number => typeof id === "number") : [];
 }
 
 async function setQuieted(ids: number[]): Promise<void> {
-  await chrome.storage.local.set({ [KEY]: ids.slice(-200) });
+  await chrome.storage.session.set({ [KEY]: ids.slice(-200) });
 }
 
 async function isAssistantTab(tabId: number): Promise<boolean> {
-  return opened.has(tabId) || (await findSessionsForTab(tabId).catch(() => [])).length > 0;
+  return opened.has(tabId) || !!await getTabResource(tabId).catch(() => null);
 }
 
 export async function quietIfBackground(tabId: number): Promise<void> {
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-
-  if (!tab || tab.active || tab.mutedInfo?.muted) return;
-  await chrome.tabs.update(tabId, { muted: true });
-  await setQuieted([...(await quieted()).filter(id => id !== tabId), tabId]);
+  return serial(async () => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.active || tab.mutedInfo?.muted) return;
+    await chrome.tabs.update(tabId, { muted: true });
+    await setQuieted([...(await quieted()).filter(id => id !== tabId), tabId]);
+  });
 }
 
 export async function quietOpenedTab(tabId: number): Promise<void> {
@@ -39,20 +48,24 @@ async function requiet(): Promise<void> {
   const ids = await quieted();
 
   if (!ids.length) return;
-  const tabs = await chrome.tabs.query({});
-  const open = tabs.filter(tab => tab.id !== undefined && ids.includes(tab.id));
-
-  for (const tab of open) if (!tab.active && !tab.mutedInfo?.muted) await chrome.tabs.update(tab.id!, { muted: true }).catch(() => {});
-  await setQuieted(open.filter(tab => !tab.active).map(tab => tab.id!));
+  const keep: number[] = [];
+  for (const id of ids) {
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (!tab || tab.mutedInfo?.reason === "user") continue;
+    if (!tab.active) keep.push(id);
+    if (tab.active === !!tab.mutedInfo?.muted) await chrome.tabs.update(id, { muted: !tab.active }).catch(() => {});
+  }
+  await setQuieted(keep);
 }
 
 export function installQuietTabs(): void {
-  void requiet().catch(() => {});
+  void serial(requiet).catch(() => {});
   chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
     if (change.audible && !tab.active) void isAssistantTab(tabId).then(mine => (mine ? quietIfBackground(tabId) : undefined)).catch(() => {});
   });
   chrome.tabs.onActivated.addListener(({ tabId }) => {
-    void quieted().then(async ids => {
+    void serial(async () => {
+      const ids = await quieted();
       if (!ids.includes(tabId)) return;
       await setQuieted(ids.filter(id => id !== tabId));
       await chrome.tabs.update(tabId, { muted: false });
@@ -61,6 +74,9 @@ export function installQuietTabs(): void {
   chrome.tabs.onRemoved.addListener(tabId => {
     opened.delete(tabId);
     unseen.delete(tabId);
-    void quieted().then(ids => (ids.includes(tabId) ? setQuieted(ids.filter(id => id !== tabId)) : undefined)).catch(() => {});
+    void serial(async () => {
+      const ids = await quieted();
+      if (ids.includes(tabId)) await setQuieted(ids.filter(id => id !== tabId));
+    }).catch(() => {});
   });
 }

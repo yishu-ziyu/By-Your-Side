@@ -179,7 +179,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
       }
       const label = document.createElement("span");
       label.className = "run-graph-label";
-      setText(label, laneText(tool, "running"));
+      setText(label, laneText(tool, tool.failed ? "dead" : "running"));
       row.append(label);
     }
 
@@ -235,7 +235,7 @@ export function mountLiveGraph(opts: { history: () => boolean }): LiveGraph {
 
   const attachYou = (): Group => {
     const tool: GraphTool = { id: "you", name: "hand_to_user", params: {}, label: "你", user: true };
-    if (current && current.root.dataset.state === "live" && current.kind !== "b3") {
+    if (current && current.root.dataset.state === "live" && current.kind !== "b3" && current.tools.length < MAX_LANES) {
       current.tools.push(tool);
       addLane(current, tool, current.tools.length - 1);
 
@@ -396,6 +396,7 @@ function paintRails(group: Group): void {
   const put = (key: string, node: SVGElement, grow: boolean) => {
     keep.add(key);
     node.setAttribute("data-k", key);
+    if (node.hasAttribute("stroke-dasharray")) grow = false;
     if (grow) node.setAttribute("pathLength", "1");
     const prev = rail.querySelector(`[data-k="${CSS.escape(key)}"]`);
     if (prev) prev.replaceWith(node);

@@ -25,6 +25,7 @@ let cachedResources: TabResourceMap | undefined;
 
 const claimBlocked = new Set<string>();
 
+const CLOSED_TABS_KEY = "closedWorkingTabs";
 const closedWorkingTabs = new Map<string, number>();
 
 const tabTransfers = new Map<number, string>();
@@ -137,7 +138,11 @@ async function loadMap(): Promise<TabBindingMap> {
   if (cached !== undefined) return cached;
 
   try {
-    const got = await chrome.storage.session.get(STORAGE_KEY);
+    const [got, closed] = await Promise.all([chrome.storage.session.get(STORAGE_KEY), chrome.storage.session.get(CLOSED_TABS_KEY)]);
+    if (cached !== undefined) return cached;
+    for (const [key, id] of Object.entries(closed[CLOSED_TABS_KEY] ?? {})) {
+      if (typeof id === "number") closedWorkingTabs.set(key, id);
+    }
     const value = got[STORAGE_KEY];
     cached = value && typeof value === "object" && !Array.isArray(value) ? value as TabBindingMap : {};
   } catch { cached = {}; }
@@ -162,7 +167,8 @@ async function persist(map: TabBindingMap, resources: TabResourceMap): Promise<v
   cachedResources = resources;
 
   try {
-    await chrome.storage.session.set({ [STORAGE_KEY]: map, [RESOURCE_STORAGE_KEY]: resources });
+    for (const key of closedWorkingTabs.keys()) if (typeof map[key] === "number") closedWorkingTabs.delete(key);
+    await chrome.storage.session.set({ [STORAGE_KEY]: map, [RESOURCE_STORAGE_KEY]: resources, [CLOSED_TABS_KEY]: Object.fromEntries(closedWorkingTabs) });
   } catch {  }
 }
 
@@ -407,7 +413,7 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
   }
 
   if (blocked) throw new Error(CLAIM_BLOCKED_ERROR);
-
+  await assertTargetTabOpen(undefined, normalized);
   const [active] = await activeTargetTabs();
 
   if (active?.id == null) throw new Error("没有可用的活动标签页，请使用 open_tab 新建页面");
@@ -429,7 +435,7 @@ export async function resolveWorkingTab(preferredTabId?: number, key: string = L
 export async function assertTargetTabOpen(requestedTabId: number | undefined, key: string): Promise<void> {
   const normalized = keyOf(key);
 
-  await mutateState(async () => {});
+  await mutateState(loadMap);
   const closedWorking = closedWorkingTabs.get(normalized);
   let gone: number;
 

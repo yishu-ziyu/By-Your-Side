@@ -30,7 +30,7 @@ function projectView(method: string, view: SiteView, seenIds: string[]): Fields 
   }
   if (view.kind === "videos") {
     const videos = view.videos.filter(v => !seenIds.includes(v.id));
-    return { status: "partial", videos, channel: view.channel, scope: "Loaded ordinary videos in DOM order, at most 30 before deduplication. Not a full playlist." };
+    return { status: "partial", videos, channel: view.channel, scope: "Loaded ordinary videos in DOM order, at most 30 unseen videos. Not a full playlist." };
   }
   const known = new Set(seenIds);
   const posts = view.posts.filter(p => {
@@ -242,9 +242,11 @@ async function readViewMethod(
   }
   if (params.section !== undefined || params.offset !== undefined) throw new Error("INVALID_ARGUMENT: section text and its offset are only available on indexed pages");
   const seen = params.seenIds ?? [];
-  if (!Array.isArray(seen) || seen.length > 500 || seen.some(v => typeof v !== "string" || !/^[\w-]{1,32}$/.test(v))) throw new Error("INVALID_ARGUMENT: expected up to 500 prior IDs");
-  const discussion = canUsePageIndex(sourceUrl) && (id.endsWith(".comments") || id.endsWith(".discussion") || id === "x.thread");
-  const data = await call("page_text", { tabId: base.tabId, siteView: discussion ? "discussion" : "read" });
+  const priorId = id === "github.repositories" ? /^[\w.-]{1,100}\/[\w.-]{1,100}$/ : /^[\w-]{1,32}$/; // WHY: hardcode-ok Repository search returns owner/name pairs.
+  if (!Array.isArray(seen) || seen.length > 500 || seen.some(v => typeof v !== "string" || !priorId.test(v))) throw new Error("INVALID_ARGUMENT: expected up to 500 prior IDs");
+  const discussion = id === "x.thread" || (canUsePageIndex(sourceUrl) && (id.endsWith(".comments") || id.endsWith(".discussion")));
+  const pick = id === "youtube.videos" && seen.length ? { seenIds: seen } : undefined; // WHY: hardcode-ok Skip already read cards before the video probe limits the list.
+  const data = await call("page_text", { tabId: base.tabId, siteView: discussion ? "discussion" : "read", ...(pick ? {pick} : {}) });
   await unchanged();
   const view = data?.siteView as SiteView | undefined;
   if (!view || view.url !== sourceUrl) return { ...base, status: "unavailable", reason: "The requested page is not rendered or its identity could not be verified." };

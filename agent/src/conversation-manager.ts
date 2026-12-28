@@ -1464,6 +1464,8 @@ return host?[host]:[];}))].slice(0,16);
       const line = endingFromResults(snap.results ?? [], raw.outcome);
       if (line) entrySummary.ending = line;
       if (hosts[0]) entrySummary.site = hosts[0];
+      else delete entrySummary.site;
+      this.saveCatalog();
       this.emit({ type: "conversation_updated", conversationId: id, conversation: { ...entrySummary } });
     }
     const entry=redactTaskSecrets(raw);
@@ -1552,7 +1554,8 @@ return;}
 
     try{
       const origin=job.request.originConversationId,originSession=this.entries.get(origin)?.runtime.session;
-      const running=!!originSession?.isStreaming()&&!originSession.isHeld();
+      const running=originSession?.isStreaming() || originSession?.isHeld();
+      const separateRun=this.getTaskProgress(id)?.runId??null;
       const sent=await this.dispatchTaskAction({requestId:`merge-${randomUUID()}`,conversationId:origin,source:'text',action:running?'steer':'start',
         expectedRunId:this.getTaskProgress(origin)?.runId??null,text:job.request.text,...(job.request.context??here?{context:job.request.context??here}:{}),...(job.request.pages?{pages:job.request.pages}:{}),...(job.request.attachments?{attachments:job.request.attachments}:{})}).catch((error:unknown)=>({status:'rejected' as const,message:error instanceof Error?error.message:String(error)}));
 
@@ -1563,9 +1566,11 @@ return;}
         return;
       }
 
-      if(['queued','suspended'].includes(job.state))this.taskQueue.cancel(id);
-      else if(this.entries.has(id))await this.dispatchTaskAction({requestId:`merge-abort-${randomUUID()}`,conversationId:id,source:'text',action:'abort',expectedRunId:this.getTaskProgress(id)?.runId??null}).catch(()=>undefined);
-      this.taskQueue.settleSeparate(id,{merged:true});
+      const stopped=['queued','suspended'].includes(job.state) ? this.taskQueue.cancel(id)
+        : this.entries.has(id) && separateRun ? await this.dispatchTaskAction({requestId:`merge-abort-${randomUUID()}`,conversationId:id,source:'text',action:'abort',expectedRunId:separateRun}).catch(()=>undefined)
+        : undefined;
+      if (stopped?.status === "applied") this.taskQueue.settleSeparate(id,{merged:true});
+      else this.emit({type:"agent_event",conversationId:origin,event:{kind:"notice",message:"已把补充交给上一件，没能确认另开的任务是否已中止。请查看它的进度。"}});
     }finally{this.merging.delete(id);}
   }
 

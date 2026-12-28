@@ -31,7 +31,7 @@ export interface GoalCheckInput {
   lastReply: string;
   page: { title: string; url: string; text: string; tabId?: number; translation?: unknown } | null;
   files?: GoalCheckFile[];
-  observations?: Array<{ tool: string; text: string; earlier?: boolean }>;
+  observations?: Array<{ tool: string; text: string; earlier?: boolean; stale?: boolean }>;
   readWords?: ReadIndex;
   userTookOver?: boolean;
   refusedByUser?: readonly string[];
@@ -88,7 +88,11 @@ function chineseNumber(text: string): number | null {
 }
 
 function replyLength(goal: readonly string[], reply: string): { askedAtLeast: number; chars: number; met: boolean } | undefined {
-  const match = /(?:至少|不少于|不低于|最少|起码)\s*([0-9]+|[零一二两三四五六七八九十百千万]+)\s*个?(?:汉)?字/u.exec(goal.join("\n"));
+  const request = goal.join("\n");
+  if (/(?:另存|保存为|写入|填入|写进|导出|下载|发到|存到)/.test(request)) return undefined; // WHY: hardcode-ok 字数可能约束交付物，歧义时不把侧栏回复长度作为完成证据。
+  const matches = [...request.matchAll(/(?:至少|不少于|不低于|最少|起码)\s*([0-9]+|[零一二两三四五六七八九十百千万]+)\s*个?(?:汉)?字/gu)]; // WHY: hardcode-ok 只量化明确的字数下限，不根据任务主题判断。
+  if (matches.length !== 1) return undefined;
+  const match = matches[0];
   const asked = match ? /^[0-9]+$/.test(match[1]!) ? Number(match[1]) : chineseNumber(match[1]!) : null;
 
   if (!asked) return undefined;
@@ -261,7 +265,7 @@ function userDependencyReason(input: GoalCheckInput, parsed: GoalReply): string 
 
 export function defersWork(reply: string): boolean {
   const tail = reply.trimEnd().slice(-160);
-  const defers = /(无法|还不能|不能|没法)(仅凭[^，。]{0,12})?(判断|确定|比较)|(我|接下来我?|让我)(会|再|先|去|这就|马上)*(逐一|逐个)?(去)?(查看|打开|查一?下|看一?下|核对)|\b(cannot|unable to) (determine|compare)|\bI('ll| will) (check|open)/i.test(tail);
+  const defers = /看不出|\bcan[’']t tell|(无法|还不能|不能|没法)(仅凭[^，。]{0,12})?(判断|确定|比较)|(我|接下来我?|让我)(会|再|先|去|这就|马上)*(逐一|逐个)?(去)?(查看|打开|查一?下|看一?下|核对)|\b(cannot|unable to) (determine|compare)|\bI([’']ll| will) (check|open)/i.test(tail); // WHY: hardcode-ok 识别答复中尚未兑现的承诺供核对，不能据此授权操作。
 
   return defers && (/页|列表|详情|网页|网站|\bpage|\blist|\bdetail/i.test(reply) || /逐一|逐个|one by one/i.test(tail));
 }
@@ -276,7 +280,7 @@ function wholePageRead(item: { tool: string; text: string }): boolean {
   return item.tool === "snapshot" || item.tool === "page_at_start" || item.tool === "page_at_steer" || item.text.includes("RootWebArea");
 }
 
-function staleReads<T extends { tool: string; text: string }>(observations: readonly T[]): Set<T> {
+export function staleReads<T extends { tool: string; text: string }>(observations: readonly T[]): Set<T> {
   return new Set(observations.filter((item, index) => wholePageRead(item) && observations.slice(index + 1).some(later => PAGE_ACTIONS.has(later.tool))));
 }
 
@@ -673,7 +677,7 @@ function goalCheckContent(input: GoalCheckInput): { content: string; notInReads:
       return items.map(item => {
         const text = goalEvidence(item.text, shares.get(item)!, query);
 
-        return { tool: item.tool, earlier: item.earlier, stale: stale.has(item) || undefined, text, truncated: text.length < item.text.length || undefined };
+        return { tool: item.tool, earlier: item.earlier, stale: stale.has(item) || (input.page && item.stale) || undefined, text, truncated: text.length < item.text.length || undefined };
       });
     })(),
   });

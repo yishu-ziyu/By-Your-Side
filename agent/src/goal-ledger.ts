@@ -5,7 +5,7 @@ import { redactCredentialText, wrapPageContent } from "../../shared/untrusted.js
 import { answerMarkdown, splitAnswer } from "../../shared/answer-cards.js";
 import type { ProgramStep } from "./browser-program.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
-import { deferReadWords, GOAL_CHECK_BOOKKEEPING_TOOLS, isPageReading, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
+import { deferReadWords, GOAL_CHECK_BOOKKEEPING_TOOLS, isPageReading, staleReads, newReadIndex, readWords, type GoalCheckInput, type GoalVerificationTarget } from "./goal-check.js";
 import { localDateOf } from "../../shared/memory.js";
 import { PageTrail } from "./goal-facts.js";
 import { readsBehind } from "./goal-evidence.js";
@@ -229,6 +229,7 @@ export class GoalLedger {
     const asked = snapshot?.recoveryInput?.requirements?.length ? snapshot.recoveryInput.requirements : [run.goal];
     const earlier = asked.length > this.confirmed.length && this.confirmed.every((text, index) => asked[index] === text) ? this.confirmed.length : 0;
     const goal = asked.slice(earlier);
+    const stale = staleReads(this.observations);
     const reads = readsBehind(this.observations.filter(item => !isPageReading(item.tool)), run.lastReply, READS_CHECKED);
     return {
       copies: run.copies,
@@ -241,7 +242,7 @@ export class GoalLedger {
       goalPage: snapshot?.goalPage ?? null,
       facts: this.trail.facts(asked, snapshot?.goalPage ?? null),
       files: run.files,
-      observations: this.observations.filter(item => isPageReading(item.tool) || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
+      observations: this.observations.filter(item => isPageReading(item.tool) || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(stale.has(item) ? {stale:true} : {}), ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
       readWords: this.words,
       lastReply: answerMarkdown(run.lastReply, this.sources),
       replyCards: replyCards(run.lastReply),

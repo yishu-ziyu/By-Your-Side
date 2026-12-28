@@ -73,6 +73,7 @@ type LiveCall = {
   lastUserTurn: string | null;
   resultsAwaitingAudio: Array<{ key: string; ref: string }>;
   unvoiced: Map<string, { message: Record<string, unknown>; ref: string; sentAt: number; ackedAt: number | null; seq?: number; resent: boolean }>;
+  commentaryAcks?: Map<string, number>;
   sessionSent: number;
   sessionAcked: number;
   unvoicedTimer: ReturnType<typeof setInterval> | null;
@@ -558,13 +559,7 @@ this.setPhase('listening');}},this.analyser);
     }
 
     if (e.type === 'delegation.context.appended' && e.delegation_item_id) {
-      const speakable = live.speakables.get(e.delegation_item_id);
-      const pending = live.unvoiced.get(e.delegation_item_id);
-
-      if (speakable?.state === 'sent') speakable.state = 'appended';
-
-      if (pending && pending.ackedAt === null) pending.ackedAt = Date.now();
-
+      this.acknowledgeDelegation(live, e.delegation_item_id);
       return;
     }
 
@@ -597,6 +592,29 @@ this.setPhase('listening');}},this.analyser);
     }
     live.resultsAwaitingAudio.length = 0;
     live.unvoiced.clear();
+  }
+  private acknowledgeDelegation(live: LiveCall, id: string): void {
+    // WHY: 同一委派的开工说明和最终结果只有同一个编号，先按发送顺序扣除说明的确认。
+    const pendingNotes = live.commentaryAcks?.get(id) ?? 0;
+    if (pendingNotes) {
+      if (pendingNotes === 1) live.commentaryAcks!.delete(id);
+      else live.commentaryAcks!.set(id, pendingNotes - 1);
+      return;
+    }
+    const speakable = live.speakables.get(id);
+    const pending = live.unvoiced.get(id);
+
+    if (speakable?.state === 'sent') speakable.state = 'appended';
+
+    if (pending && pending.ackedAt === null) pending.ackedAt = Date.now();
+  }
+
+  private trackDelegation(live: LiveCall, e: Extract<VoiceEvent, {kind:"delegation_context"}>, sent: Record<string, unknown>): void {
+    if (e.channel !== 'speakable') {
+      const notes = live.commentaryAcks ??= new Map();
+      notes.set(e.delegationId, (notes.get(e.delegationId) ?? 0) + 1);
+    }
+    if(e.channel==='speakable'){live.speakables.set(e.delegationId,{state:'sent'});live.resultsAwaitingAudio.push({key:e.delegationId,ref:e.delegationId});this.mark('result_sent',{ref:e.delegationId});this.awaitVoice(live,e.delegationId,e.delegationId,sent);}
   }
   private awaitVoice(live: LiveCall, key: string, ref: string, message: Record<string, unknown>): void {
     live.unvoiced.set(key, { message, ref, sentAt: Date.now(), ackedAt: null, ...(message.event_id ? { seq: live.sessionSent } : {}), resent: false });
@@ -1057,7 +1075,7 @@ return;}
         const sent={type:'delegation.context.append',delegation_item_id:e.delegationId,channel:e.channel,content:[{type:'input_text',text:e.text}]};
         this.live.dc.send(JSON.stringify(sent));
 
-        if(e.channel==='speakable'){this.live.speakables.set(e.delegationId,{state:'sent'});this.live.resultsAwaitingAudio.push({key:e.delegationId,ref:e.delegationId});this.mark('result_sent',{ref:e.delegationId});this.awaitVoice(this.live,e.delegationId,e.delegationId,sent);}
+        this.trackDelegation(this.live, e, sent);
       }
 
       return;

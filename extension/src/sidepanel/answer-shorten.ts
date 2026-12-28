@@ -25,12 +25,20 @@ function splitFirstSentence(p: HTMLElement): void {
     acceptNode: (node) => node.parentElement?.closest(CHROME) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
 
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    const m = /[。！？!?]+["”’」』）)]*|\.(?=\s)/.exec(node.data);
-
-    if (!m) continue;
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node as Text);
+  const prose = texts.map(node => node.data).join("");
+  for (const m of prose.matchAll(/[。！？!?]+["”’」』）)]*|\.(?=\s)/g)) {
+    let end = m.index + m[0].length;
+    if (m[0] === "." && /\b(?:e\.g|i\.e|Mr|Ms|Mrs|Dr|Prof|(?:[a-z]\.)+[a-z])\.$/i.test(prose.slice(0, end))) continue;
+    const node = texts.find(text => {
+      if (end <= text.length) return true;
+      end -= text.length;
+      return false;
+    });
+    if (!node) return;
     const range = document.createRange();
-    range.setStart(node, m.index + m[0].length);
+    range.setStart(node, end);
     const tail = Array.from(p.children).find((child) => child.matches(CHROME));
 
     if (tail) range.setEndBefore(tail);
@@ -128,6 +136,13 @@ export function visibleMarkdown(body: HTMLElement): string {
   const line = (el: Element) => inline(el).replace(/\s+/g, " ").trim();
 
   return Array.from(body.children).map((el) => {
+    const code = el.matches("pre") ? el.querySelector("code") : el.querySelector(":scope > pre > code");
+    if (code) {
+      const raw = code.textContent ?? "";
+      const ticks = "`".repeat(Math.max(3, ...Array.from(raw.matchAll(/`+/g), m => m[0].length + 1)));
+      const lang = [...code.classList].find(name => name.startsWith("language-"))?.slice(9) ?? "";
+      return ticks + lang + "\n" + raw.replace(/\n$/, "") + "\n" + ticks;
+    }
     if (HEADING.test(el.tagName)) return `${"#".repeat(Number(el.tagName[1]))} ${line(el)}`;
     if (el.tagName === "UL") return Array.from(el.children).map((li) => `- ${line(li)}`).join("\n");
     if (el.tagName === "OL") return Array.from(el.children).map((li, i) => `${i + 1}. ${line(li)}`).join("\n");
@@ -139,15 +154,20 @@ export function visibleMarkdown(body: HTMLElement): string {
     }
     if (el.classList.contains("gen-card")) {
       const title = el.querySelector(".gc-title");
-      const items = Array.from(el.querySelectorAll(".gc-input,.gc-option,.gc-stat,.gc-step,.gc-check,.gc-callout,.gc-table tbody tr"));
+      const items = Array.from(el.querySelectorAll(".gc-input,.gc-field,.gc-option,.gc-stat,.gc-step,.gc-check,.gc-callout,.gc-table tbody tr"));
       const cells = (item: Element) => {
+        if (item.classList.contains("gc-field")) {
+          const value = item.querySelector<HTMLInputElement>(".gc-text")?.value ?? item.querySelector<HTMLElement>(".gc-chip[aria-checked=true]")?.dataset.gcOption ?? "";
+          return (item.getAttribute("data-gc-label") ?? "") + "：" + value;
+        }
         const input = item.querySelector<HTMLInputElement>(".gc-num");
         if (input) return `${item.querySelector(".k")?.textContent?.trim() ?? ""}：${input.value} ${input.dataset.gcUnit ?? ""}`.trim();
         const parts = Array.from(item.querySelectorAll(".name,.price,.meta,.gc-why,.k > span:first-child,.v,.n,.t,.d,td")).map(line).filter(Boolean);
         return parts.length ? parts.join(" · ") : line(item);
       };
 
-      return [title ? `**${line(title)}**` : "", ...items.map((item) => `- ${cells(item)}`)].filter(Boolean).join("\n");
+      const foot = el.querySelector(".gc-foot");
+      return [title ? `**${line(title)}**` : "", ...items.map((item) => `- ${cells(item)}`), foot ? line(foot) : ""].filter(Boolean).join("\n");
     }
 
     return line(el);

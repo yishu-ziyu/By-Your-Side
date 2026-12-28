@@ -682,14 +682,8 @@ export function takeActionTarget(callId?: string): PageTarget | null {
   return next;
 }
 
-async function rememberActionTarget(tabId: number, target: string | undefined, label: string, callId?: string): Promise<PageTarget> {
-  let url = "";
-
-  try { url = (await chrome.tabs.get(tabId)).url ?? ""; } catch {  }
-  const entry = { target: target ?? "", label, tabId, url };
-  recordActionTarget(callId, entry);
-
-  return entry;
+export function rememberActionTarget(tabId: number, target: string | undefined, label: string, callId: string | undefined, url: string | undefined): void {
+  recordActionTarget(callId, {target: target ?? "", label, tabId, url: url ?? ""});
 }
 
 async function onCursor(sessionId: string, act: (id: string) => unknown): Promise<void> {
@@ -715,11 +709,12 @@ const leaveCursorsTowardPanel = (sessionId: string = LEAD_SESSION_ID) => onCurso
 const returnCursorsFromPanel = (sessionId: string = LEAD_SESSION_ID) => onCursor(sessionId, (id) =>
   window.__sideagent?.cursor?.for(id)?.returnFromPanel?.() ?? window.__sideagent?.cursor?.returnFromPanel?.());
 
-export async function inspectStepTarget(tabId: number, target: string, caption: string, expectedUrl?: string): Promise<boolean> {
+export async function inspectStepTarget(tabId: number, target: string, caption: string, expectedUrl?: string, current = () => true): Promise<boolean> {
   let url = "";
 
   try { url = (await chrome.tabs.get(tabId)).url ?? ""; } catch { return false; }
 
+  if (!current()) return false;
   if (expectedUrl && url && stripHash(expectedUrl) !== stripHash(url)) {
     await clearStepInspect(tabId);
 
@@ -727,7 +722,8 @@ export async function inspectStepTarget(tabId: number, target: string, caption: 
   }
 
   try {
-    await ensureCursor(tabId);
+    await Promise.all([ensureCursor(tabId), ensureDomOps(tabId)]);
+    if (!current()) return false;
     const found = await callDom(
       tabId,
       async (t: string, say: string): Promise<boolean> => {
@@ -779,11 +775,11 @@ export async function inspectStepTarget(tabId: number, target: string, caption: 
       [target, caption],
     );
 
-    if (!found) await clearStepInspect(tabId);
+    if (!found && current()) await clearStepInspect(tabId);
 
     return found === true;
   } catch {
-    await clearStepInspect(tabId).catch(() => {});
+    if (current()) await clearStepInspect(tabId).catch(() => {});
 
     return false;
   }
@@ -1516,7 +1512,7 @@ export async function hover(
     await readDom(tabId, (px: number, py: number, id: string) => { window.__sideagent?.cursor?.for(id)?.expect?.(px, py); }, [x, y, cursorId(sessionId)], undefined, read).catch(() => {});
     await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, write);
   });
-  await rememberActionTarget(tabId, params.target, params.label?.trim() ?? "", toolCallId);
+  rememberActionTarget(tabId, params.target, params.label?.trim() ?? "", toolCallId, tab.url);
 
   return { hovered: true };
 }
@@ -1738,7 +1734,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
           pressing.catch(() => {});
           void endCursorAction(tabId, cid, actionId, "done", [x, y]);
 
-          await rememberActionTarget(tabId, target, name, toolCallId);
+          rememberActionTarget(tabId, target, name, toolCallId, tab.url);
 
           return { clicked: true, dialog: settled.dialog, ...(presses < clickCount ? { presses } : {}), ...(sendConfirmed ? { sendConfirmed: true as const } : {}) };
         }
@@ -1791,7 +1787,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
             fallbackClick.catch(() => {});
             void endCursorAction(tabId, cid, actionId, "done", [x, y]);
 
-            await rememberActionTarget(tabId, target, name, toolCallId);
+            rememberActionTarget(tabId, target, name, toolCallId, tab.url);
 
             return { clicked: true, dialog: fallbackSettled.dialog, ...(sendConfirmed ? { sendConfirmed: true as const } : {}) };
           }
@@ -1810,7 +1806,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         if (fallbackAppeared) clicked.appeared = fallbackAppeared;
 
         if (sendConfirmed) clicked.sendConfirmed = true;
-        await rememberActionTarget(tabId, target, name, toolCallId);
+        rememberActionTarget(tabId, target, name, toolCallId, tab.url);
         clicked.timing = clock.phases;
 
         return clicked;
@@ -1839,7 +1835,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
     // WHY: 脚本里的连续点击不读新页面，不多等；单独的点击工具马上要读新页面，页面画完才读得到内容。
     if (effect?.documentChanged && !opened.newTab) await noteFieldsNotSaved(tabId, sessionId, effect, !!params.awaitPage);
     clock.mark("pageQuiet");
-    await rememberActionTarget(tabId, target, name, toolCallId);
+    rememberActionTarget(tabId, target, name, toolCallId, tab.url);
     clicked.timing = clock.phases;
 
     return clicked;
@@ -2186,7 +2182,7 @@ async function fillField(
         if (params.memory) await markMemoryField(tabId, params.memory, backendNodeId, params.target);
 
         const filled = { ...filledResult(range, await finalizeFieldWrite(sessionId, tabId, tab.url, { backendNodeId }, whole, "replace", params.replace === undefined ? params.readbackMax : whole.length + 1), select), ...(typing === "failed" ? { typing } : {}) };
-        await rememberActionTarget(tabId, params.target, params.target, toolCallId);
+        rememberActionTarget(tabId, params.target, filled.readback?.name || "输入框", toolCallId, tab.url);
 
         return { ...filled, ...(refound ? { refound } : {}), copiedTarget: await copiedTarget() };
       } catch (e) {
@@ -2219,9 +2215,10 @@ async function fillField(
 
     if (params.memory) await markMemoryField(tabId, params.memory, undefined, params.target);
 
-    await rememberActionTarget(tabId, params.target, params.target, toolCallId);
+    const readback = await finalizeFieldWrite(sessionId, tabId, tab.url, { target: params.target }, whole, "replace", params.replace === undefined ? params.readbackMax : whole.length + 1);
+    rememberActionTarget(tabId, params.target, readback.name || "输入框", toolCallId, tab.url);
 
-    return { ...filledResult(filled.range, await finalizeFieldWrite(sessionId, tabId, tab.url, { target: params.target }, whole, "replace", params.replace === undefined ? params.readbackMax : whole.length + 1), "select" in filled && filled.select === true), ...(filled.typing === "failed" ? { typing: filled.typing } : {}), copiedTarget: await copiedTarget() };
+    return { ...filledResult(filled.range, readback, "select" in filled && filled.select === true), ...(filled.typing === "failed" ? { typing: filled.typing } : {}), copiedTarget: await copiedTarget() };
   } catch (error) {
     await endCursorAction(tabId, cid, actionId, error instanceof FillRefused || (error as { executionFact?: string })?.executionFact === "not_executed" ? "failed" : "unknown");
     throw error;
@@ -2437,7 +2434,7 @@ export async function typeText(
   await withEffectLease(tabId, () => withKeyboardLease(tabId, () => sendCommand(tabId, "Input.insertText", { text: params.text }, writeGuard ?? readGuard)));
   await undo.done();
   const readback = await finalizeFieldWrite(sessionId, tabId, tab.url, { target: null }, params.text, "insert");
-  await rememberActionTarget(tabId, "", readback.name, toolCallId);
+  rememberActionTarget(tabId, "", readback.name, toolCallId, tab.url);
 
   return { typed: true, readback };
 }
@@ -2473,7 +2470,7 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
   let confirmed = false;
   const shift = info && tab.id != null ? (info.modifiers & 8) !== 0 : false;
 
-  if (info && tab.id != null && ((info.key === "Enter" && !shift) || info.key === " ")) {
+  if (info && tab.id != null && (info.key === "Enter" || info.key === " ")) {
     const read = await sendCommand<{ result?: { value?: unknown } }>(tab.id, "Runtime.evaluate", { expression: `(${keyPayCandidatesInPage.toString()})(${info.key === "Enter"})`, returnByValue: true }).catch(() => undefined);
     if (!isKeyPayCandidates(read?.result?.value)) throw notExecuted(new Error("无法核对焦点所在页面中回车或空格的作用，没有按；请由用户自己操作。"));
     let names = read.result.value.names;

@@ -2,7 +2,7 @@ export interface SavedOpen { trigger: string; urls: string[] }
 
 const TRIGGER = /(?:我说|说到|提到|听到|一说|说起)\s*[“"「『]?([^“”"「」『』，,。；;\n]{2,24}?)[”"」』]?\s*(?:的时候|时|，|,|就|你就)/u;
 
-const URL = /https?:\/\/[^\s"'<>，。；、）)\]」”]+/gu;
+const URL = /https?:\/\/[^\s"'<>，。；、！？）)\]」”]+/gu;
 
 export function normalizeTriggerKey(text: string): string {
   return text.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");

@@ -1,3 +1,4 @@
+import { isRecord } from '../../shared/record.js';
 import { knownSiteHome } from '../../shared/request-confirm.js';
 import type { ToolContract } from '../../shared/protocol.js';
 import type { VoiceRouteResult } from '../../shared/voice.js';
@@ -72,11 +73,12 @@ export async function runDirect(action:DirectAction,host:DirectHost):Promise<Voi
   } catch { return valid()?ask('没能确认当前页面，请再指一下。'):stop(); }
   if (!valid()) return stop();
   try {
-    await host.run({name:site?'tabs':'click',args,text:host.text,inputId:host.inputId,callId:host.inputId});
+    const result = await host.run({name:site?'tabs':'click',args,text:host.text,inputId:host.inputId,callId:host.inputId});
     if (host.signal.aborted) return stop();
     const after=await host.active();
     if (host.signal.aborted) return stop();
-    if (after?.url===expected && (site || after.id===host.tabId)) return {kind:'action',ok:true,message:site?'网站已打开。':'链接已打开。'};
+    const target = isRecord(result) && result.ok === true && typeof result.openedTabId === "number" ? result.openedTabId : host.tabId;
+    if (after?.url===expected && (site || after.id===target)) return {kind:'action',ok:true,message:site?'网站已打开。':'链接已打开。'};
   } catch (error) {
     if (host.signal.aborted) return stop();
     if (error instanceof Error && error.message.includes('DECISION_STALE')) return ask('刚才的页面位置变了，请再指一下。');

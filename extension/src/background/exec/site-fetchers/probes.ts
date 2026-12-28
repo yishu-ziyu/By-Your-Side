@@ -456,12 +456,12 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
         .replace(/\n{3,}/g, "\n\n")
         .trim();
 
-    const readRichText = (root: Element | null, maxChars: number): string => {
+    const readRichText = (root: Element | null, maxChars: number, onClip?: () => void): string => {
       if (!root) return "";
       const parts: string[] = [];
       let len = 0;
       const walk = (node: Node, depth: number): void => {
-        if (depth > 24 || len >= maxChars) return;
+        if (depth > 24 || len >= maxChars) { onClip?.(); return; }
         if (node.nodeType === Node.TEXT_NODE) {
           const val = node.textContent ?? "";
           if (val) { parts.push(val); len += val.length; }
@@ -479,6 +479,7 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
         for (const child of el.childNodes) walk(child, depth + 1);
       };
       walk(root, 0);
+      if (len > maxChars) onClip?.();
       return collapseSpaces(parts.join("")).slice(0, maxChars);
     };
 
@@ -674,14 +675,16 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
         if (focal && statusId !== focal) continue;
         if (index && (!statusId || tweets.some(t => t.statusId === statusId))) continue;
         const author = parseAuthor(firstOutside(articleEl, '[data-testid="User-Name"]', quoteEl));
-        const mainText = readRichText(firstOutside(articleEl, '[data-testid="tweetText"]', quoteEl), index ? (focal ? 2501 : 241) : MAX_TWEET_CHARS);
+        let clipped = false;
+        const mainText = readRichText(firstOutside(articleEl, '[data-testid="tweetText"]', quoteEl), index ? (focal ? 2501 : 241) : MAX_TWEET_CHARS, () => { clipped = true; });
 
         let quoted: PostContent | undefined;
         if (quoteEl && (!index || focal)) {
           const quoteTextEl = quoteEl.matches('[data-testid="tweetText"]')
             ? quoteEl
             : quoteEl.querySelector('[data-testid="tweetText"]');
-          const quoteText = readRichText(quoteTextEl, index ? 851 : MAX_TWEET_CHARS);
+          let quoteClipped = false;
+          const quoteText = readRichText(quoteTextEl, index ? 851 : MAX_TWEET_CHARS, () => { quoteClipped = true; });
           if (quoteText || quoteEl.querySelector("time, [data-testid=tweetPhoto], video")) {
             const quoteAuthor = parseAuthor(quoteEl.querySelector('[data-testid="User-Name"]'));
             const { timestamp: quoteTime, statusId: quoteId } = extractTimeAndStatus(quoteEl, null);
@@ -689,6 +692,7 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
               ...quoteAuthor,
               statusId: quoteId, permalink: permalink(quoteAuthor.authorHandle, quoteId),
               ...media(quoteEl, null, quoteId),
+              ...(quoteClipped ? { needsExpansion: true } : {}),
               ...(quoteTime ? { timestamp: quoteTime } : {}),
               text: quoteText,
             };
@@ -704,7 +708,7 @@ export function probeXThread(mode?: CollectionRead): XThreadProbe | null {
           ...author,
           ...(timestamp ? { timestamp } : {}),
           text: mainText,
-          ...assets, permalink: permalink(author.authorHandle, statusId),
+          ...assets, ...(clipped ? { needsExpansion: true } : {}), permalink: permalink(author.authorHandle, statusId),
           ...(engagement ? { engagement } : {}),
           ...(/^(?:Pinned|置顶|已置頂)/i.test(context.trim()) ? { pinned: true } : {}), // WHY: hardcode-ok X renders pinned status as a localized label, not a data field.
           ...(quoted ? { quoted } : {}),

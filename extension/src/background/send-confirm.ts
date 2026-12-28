@@ -418,13 +418,13 @@ const INLINE_SECRET = /(pass(?:word|wd|code)?|pwd|token|secret|authorization|api
 
 export function requestSummary(body: string | undefined): string | undefined {
   if (!body?.trim()) return undefined;
-  const scrub = (value: unknown, hidden: boolean): unknown => hidden ? "••••"
-    : Array.isArray(value) ? value.map(item => scrub(item, false))
-      : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, scrub(item, secretField(key))]))
+  const scrub = (value: unknown, path = ""): unknown => secretField(path) ? "••••"
+    : Array.isArray(value) ? value.map(item => scrub(item, path))
+      : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, scrub(item, path + "." + key)]))
         : typeof value === "string" && INLINE_SECRET.test(value) ? "••••" : value;
   let text: string | undefined;
 
-  try { text = JSON.stringify(scrub(JSON.parse(body), false)); } catch {
+  try { text = JSON.stringify(scrub(JSON.parse(body))); } catch {
     if (/^[^=&\s]+=[^&]*(?:&[^=&\s]+=[^&]*)*$/.test(body.trim())) text = [...new URLSearchParams(body.trim())].map(([key, value]) => `${key}=${secretField(key) ? "••••" : value}`).join("&");
   }
 
