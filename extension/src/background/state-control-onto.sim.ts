@@ -261,3 +261,20 @@ test("control.ts: shouldAcknowledgePauseEcho converges remote pause echo safely"
   team.markRestored("main");
   assert.equal(team.view()?.phase, "partial");
 });
+
+test("工作页在预检后关闭，后台重启也不误用当前活动页", async () => {
+  const key = executionKey("closed");
+  const h = createStateHarness({workingTabs:{[key]:10}});
+  h.tabs.set(11, {id:11, url:"https://active.example", title:"active", active:true, windowId:1});
+  h.setActiveTab(11);
+  const stateAt = (name:string):Promise<typeof import("./state.js")> => import("./state.js?run=" + name);
+  const state = await stateAt("closing");
+  await state.assertTargetTabOpen(undefined,key);
+  h.removeTab(10);
+  await assert.rejects(state.resolveWorkingTab(undefined, key), /已关闭/);
+  const restored = await stateAt("after-close");
+  await assert.rejects(restored.assertTargetTabOpen(undefined,key), /已关闭/);
+  await assert.rejects(restored.resolveWorkingTab(undefined,key), /已关闭/);
+  await restored.setWorkingTab(11,key);
+  assert.equal((await restored.resolveWorkingTab(undefined,key)).id, 11);
+});

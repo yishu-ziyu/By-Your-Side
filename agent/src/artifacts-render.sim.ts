@@ -157,3 +157,18 @@ test("上一轮没存上的文件，下一轮补存时仍记在上一轮名下",
   await store.flush!();
   assert.deepEqual(owners, ["run-1"]);
 });
+
+test("恢复对话后，工作文件仍然不显示，旧版已交付文件仍然可见", async () => {
+  const saved: import("./artifacts-tool.js").ArtifactData[] = [];
+  const store = createArtifactStore(() => {}, {
+    load: async () => saved, save: async item => {saved.push(item);}, delete: async () => {},
+  });
+  store.save("scratch.txt", "A", false);
+  store.save("public.txt", "A", true);
+  await store.flush!();
+  const visible: string[] = [];
+  const restored = createArtifactStore(event => { if(event.kind==="artifact") visible.push(event.filename); },
+    undefined, [...saved, {filename:"legacy.txt", content:"C"}]);
+  for (const filename of restored.names()) restored.save(filename, "B");
+  assert.deepEqual(visible, ["public.txt", "legacy.txt"]);
+});

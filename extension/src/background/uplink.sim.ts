@@ -477,6 +477,7 @@ test("inproc_key_save 在保存凭据后等待最新 pushModelConfig 完成再�
   const resIdx = port.sent.findIndex((m) => m.type === "inproc_key_save_result" && m.requestId === "req-save-1");
   assert.ok(cfgIdx >= 0, "应推送更新后的新密钥");
   assert.ok(resIdx > cfgIdx, "inproc_key_save_result 必须在最新 inproc_config 之后发送");
+  assert.ok(port.sent.findIndex(m => m.type === "inproc_list_models") > cfgIdx, "更新密钥后重新获取该提供商的模型目录");
   assert.equal(port.sent[resIdx]?.ok, true);
 });
 
@@ -714,4 +715,20 @@ test("启动快照读完前仅模型目录变更，握手也不能把旧目录�
   assert.ok(configs.length > 0);
   for (const config of configs) assert.deepEqual(config.liveModels, latest);
   assert.ok(port.sent.some(m => m.type === "hello"));
+});
+
+test("重新登录后旧账户在途的模型目录不能写回新账户", async () => {
+  const key = INPROC_CREDENTIAL_PREFIX + "kimi-coding";
+  const oldValue = { type: "oauth", access: "a", refresh: "r", expires: 9999999999999, accountId: "one" };
+  const harness = createUplinkHarness({ initialStore: { [key]: oldValue, [LIVE_MODELS_KEY]: { "kimi-coding": ["old"] } }, autoAnswerModelList: false });
+  const { Uplink } = await import("./uplink.js");
+  new Uplink({ onServerMessage() {}, onConnState() {} }).start();
+  await flushAsync();
+  const port = harness.ports[0]!;
+  const list = port.sent.find(m => m.type === "inproc_list_models");
+  assert.ok(list);
+  harness.emitChange({ [key]: { oldValue, newValue: { ...oldValue, accountId: "two", access: "b" } } });
+  port.emit({ type: "inproc_model_list", requestId: list.requestId, results: { "kimi-coding": ["stale"] } });
+  await flushAsync();
+  assert.deepEqual(harness.store[LIVE_MODELS_KEY], { "kimi-coding": [] });
 });

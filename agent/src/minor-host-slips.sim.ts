@@ -63,3 +63,21 @@ test("没读到的补充：确认撤掉了才让用户重发；没撤掉就说�
   assert.match(await told("stopped", false), /先别重新发送/);
   assert.match(await told("ended", false), /不用重发/);
 });
+
+test("主动建议只有明确拒绝才算无建议，格式错误也保留一次判断记录", async () => {
+  const context = { page: {title:"Blog",url:"https://example.com/", text:"demo"}, recent:[] } as never;
+  const seen:string[]=[];
+  for (const reply of [{offer:false}, {}, {offer:"false"}, null]) {
+    await judgeNudge(scriptedHost([reply]),fixtureModel,context,{onVerdict: v=>seen.push(v.verdict)}).catch(()=>null);
+  }
+  assert.deepEqual(seen,["no_offer","rejected","rejected","failed"]);
+});
+
+test("撤回未读补充不受已消费的旧指令影响", async () => {
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+  const loop = Object.assign(Object.create(DurableAgentLoop.prototype),{
+    queued: [{id:"old",kind:"steer",text:"补充"},{id:"pending",kind:"steer",text:"补充"}],
+    harness: {abortSubmission:async (id:string)=>id==="old"?"settled":"aborted"},
+  });
+  assert.equal(await loop.clearQueue(["补充"]).withdrawn,true);
+});

@@ -486,3 +486,26 @@ test("刷新撤销资格尚未写入时，撤销也不能关掉用户移动过�
   assert.equal(await prep.undo("moving"), true);
   assert.deepEqual(removedTabIds, []);
 });
+
+test("点建议只执行用户看见的内容，暂停时不打断原任务", async () => {
+  const offer = makeOffer("read", 22, []);
+  delete offer.card.preparation;
+  offer.card.actionLabel="整理";
+  offer.card.sentence="这页摘要";
+  offer.prompt="与卡片无关的隐藏任务";
+  await setup({initialPanel:offer});
+  let onMessage!: (msg: unknown, sender: unknown, reply: (res: unknown) => void) => void;
+  Object.assign(chrome, {runtime:{id:"demo",onMessage:{addListener(fn:typeof onMessage){onMessage=fn;}}}});
+  Object.assign(chrome.storage, {onChanged:{addListener(){}}});
+  const { installNudge } = await import("./nudge.js");
+  const performed: string[]=[];
+  const nudge = installNudge({send:()=>true, selected:()=>offer.conversationId, panelOpen:async()=>true, act:async (_id,text)=>{performed.push(text);return true;}});
+  const click = () => new Promise(resolve => onMessage({type:"NUDGE_ACT",id:offer.card.id},{id:"demo",url:"chrome-extension://demo/sidepanel.html"},resolve));
+  nudge.view({conversationId:offer.conversationId,state:"paused"} as never);
+  assert.deepEqual(await click(),{ok:false,reason:"busy"});
+  nudge.view({conversationId:offer.conversationId,state:"idle"} as never);
+  assert.deepEqual(await click(),{ok:true});
+  assert.equal(performed.length,1);
+  assert.match(performed[0]!,/整理这页摘要/);
+  assert.ok(!performed[0]!.includes(offer.prompt));
+});

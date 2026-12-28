@@ -60,3 +60,24 @@ test("在网页上指着提问时助手断线：卡片马上说断线了，之�
   point.server({ type: "task_view", view: { conversationId: "c1", state: "running", active: [] } } as never);
   assert.equal(posted.length, 2);
 });
+
+test("语音任务收尾断线保留失败或停止状态，空闲时立即停止确认句", () => {
+  const shown: Array<PttCapsule | null> = [];
+  Object.assign(globalThis, { chrome: { tabs: { sendMessage: async (_tab: number, msg: { capsule: PttCapsule | null }) => shown.push(msg.capsule) } } });
+  let hushed = 0;
+  const capsule = installPttCapsule(() => {}, { prepare() {}, speak: () => new Promise(() => {}), hush() { hushed++; } });
+  const view = (state: string) => capsule.server({ type: "task_view", view: { conversationId: "c", state, active: [] } } as never);
+  for (const [state, expected] of [["failed", "failed"], ["cancelled", "stopped"]]) {
+    capsule.handedOff(7, "c", "整理订单");
+    view("running");
+    view(state!);
+    capsule.disconnected();
+    assert.equal(shown.at(-1)?.phase, expected);
+  }
+  capsule.handedOff(7, "c", "帮我取消明天的会议");
+  view("running");
+  const before = hushed;
+  view("idle");
+  assert.equal(hushed, before + 1);
+  capsule.closed(7);
+});

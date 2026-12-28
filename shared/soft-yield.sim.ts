@@ -111,3 +111,26 @@ test("manual resume, steer, and abort immediately wake blocked tool waiters with
   abort.abort();
   assert.deepEqual(await w3, { waited: true, reason: "cancelled", userTouched: true });
 });
+
+test("手动修改在空闲后保留，旧读和并发的旧写不能越过新修改", () => {
+  const { ctrl, advance } = createHarness(2500);
+  const pending = ctrl.pageState("c1", 10);
+  const touch = () => ctrl.onUserActivity(10, { kind: "input", wallTime: 1000 }, ["c1"], () => false);
+  touch();
+  assert.equal(pending.canWrite(), false);
+  advance(3000);
+  assert.equal(ctrl.isYielding("c1",10), false);
+  assert.equal(ctrl.pageState("c1", 10).canWrite(), false);
+  assert.equal(ctrl.pageState("c1", 11).canWrite(), true);
+  const observation = ctrl.pageState("c1",10);
+  touch();
+  advance(3000);
+  observation.observed();
+  assert.equal(ctrl.pageState("c1",10).canWrite(), false);
+  ctrl.pageState("c1",10).observed();
+  assert.equal(ctrl.pageState("c1",10).canWrite(), true);
+  assert.equal(pending.canWrite(), false);
+  touch();
+  ctrl.clearConversation("c1");
+  assert.equal(ctrl.pageState("c1",10).canWrite(), true);
+});

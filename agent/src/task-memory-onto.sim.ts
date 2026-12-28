@@ -372,3 +372,39 @@ test("Track B-4b: saved-opens 统一口令归一化、条目匹配与兴趣解�
   assert.equal(reconcileSavedOpenQuote(entry.sourceQuote, entry.sourceQuote, "普通备注", 200), undefined);
   assert.equal(reconcileSavedOpenQuote(entry.sourceQuote, entry.sourceQuote, "我说晨会时打开 https://cal.example/", 200), "我说晨会时打开 https://cal.example/");
 });
+
+test("保存打开口令时忽略网址后的中文标点", () => {
+  const entry={status:"active",kind:"method",sourceQuote:"我说上班时打开 https://mail.example/a！"};
+  assert.deepEqual(matchSavedOpenEntry(entry,"上班")?.urls,["https://mail.example/a"]);
+});
+
+test("接管中的原任务仍可收补充，独立任务未确认停下时不能标记合并", async () => {
+  for(const status of ["rejected","unknown","failed","applied"]) {
+    const actions:string[]=[];
+    let merged=false;
+    const manager=Object.assign(Object.create(ConversationManager.prototype),{
+      taskQueue:{get:()=>({request:{originConversationId:"origin",source:"text",text:"补充"},receipt:{},state:"running"}),settleSeparate:()=>{merged=true;}},
+      entries:new Map([["origin",{runtime:{session:{isStreaming:()=>true,isHeld:()=>true}}}],["other",{}]]),
+      merging:new Set(),getTaskProgress:()=>({runId:"r"}),emit(){},emitReceipt(){},
+      dispatchTaskAction:async ({action}:{action:string})=>{actions.push(action);return {status:action==="abort"?status:"accepted"};},
+    });
+    await manager.mergeSeparateAsk("other");
+    assert.equal(merged,status==="applied");
+    assert.deepEqual(actions,["steer","abort"]);
+  }
+});
+
+test("当前任务结束后既保存结局，也清掉前一轮的旧站点",()=>{
+  let saved=false;
+  const summary={site:"previous.example"};
+  const progress=new TaskProgress("c");
+  progress.request("整理说明");
+  const snap={...progress.snapshot(),state:"idle",goalCheck:{status:"done"}};
+  const manager=Object.assign(Object.create(ConversationManager.prototype),{
+    taskHistory:{}, progress:new Map([["c",progress]]),getTaskProgress:()=>snap,
+    entries:new Map([["c",{summary,runtime:{session:{}}}]]),saveCatalog:()=>{saved=true;},emit(){},
+  });
+  manager.recordTaskHistory("c");
+  assert.equal(summary.site,undefined);
+  assert.ok(saved);
+});

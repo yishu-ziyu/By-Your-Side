@@ -58,3 +58,8 @@ describe("claim-hold sidebar readback slot deduplication", () => {
     assert.equal(evidenceLine(sensitive, "k"), null);
   });
 });
+
+it("未提供字段编号时，跨标签页的同名字段不覆盖", () => {
+  const value: FieldReadback = {name: "姓名", match: "same", observed: "甲"};
+  assert.notEqual(readbackKey(undefined, "tab-1", value), readbackKey(undefined, "tab-2", value));
+});

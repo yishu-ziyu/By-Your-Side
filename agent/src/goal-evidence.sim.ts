@@ -146,3 +146,42 @@ test("关闭首个页面或超过六次提问后，不把幸存页面说成第�
     assert.doesNotMatch(note, /第 1 次提问所在页/);
   }
 });
+
+test("核对预算只有一段时保留回答所依据的原文", () => {
+  assert.match(goalEvidence("x".repeat(3500) + "4700" + "y".repeat(3000), 1000, "下载 4700 次"), /4700/);
+});
+
+test("核对筛掉点击记录后仍标明此前页面已失效", () => {
+  const ledger = new GoalLedger();
+  ledger.record("page_at_start", "start");
+  ledger.record("snapshot", "旧价格 4700");
+  ledger.record("click", "changed");
+  for(let i=0;i<5;i++) ledger.record("fetch", "nothing");
+  const input = ledger.input({snapshot:null,goal:"看价格",requestStartedAt:0,copies:[],files:[],
+    lastReply:"4700",tabId:1,page:{title:"A",url:"https://a.example",text:"new"},userTookOver:false});
+  let sent = "";
+  recordHostGoalCheck({ provider: "p", id: "m", reasoning: false } as never, input, "sim", { status: "done", remaining: null }, { checkId: "c", record: (event: { input?: unknown }) => { sent = event.input as string; } } as never);
+  const observations = JSON.parse(sent).observations;
+  assert.equal(observations.find((item: {tool:string})=>item.tool==="snapshot").stale,true);
+  assert.equal(observations.find((item: {tool:string})=>item.tool==="page_at_start").stale,true);
+});
+
+test("提问末尾链接保留问号，查询参数不算提问",async()=>{
+  const {asksUser,defersWork}=await import("./goal-check.js");
+  assert.equal(asksUser("这个链接对吗 https://example.org？"),true);
+  assert.equal(asksUser("Should I submit at https://example.org?"),true);
+  assert.equal(asksUser("https://example.org?q=1"),false);
+  for (const text of ["从这个列表页看不出哪款最轻","I can't tell from this list","I’ll check each detail page"]) assert.ok(defersWork(text));
+});
+
+test("字数要求针对文件或存在多个约束时不按最终回复判定",()=>{
+  const measure=(goal:string[])=>{
+    let sent="";
+    const input={goal, lastReply:"链接", page:null, copies:[]} as unknown as GoalCheckInput;
+    recordHostGoalCheck({provider:"p",id:"m",reasoning:false} as never,input,"sim",{status:"done",remaining:null},{checkId:"c",record:(event:{input?:unknown})=>{sent=event.input as string;}} as never);
+    return JSON.parse(sent).replyLength;
+  };
+  assert.equal(measure(["至少800字的文章保存为文件，回答只给下载链接"]),undefined);
+  assert.equal(measure(["至少800字","改成至少1200字"]),undefined);
+  assert.equal(measure(["回答至少800字"]).askedAtLeast,800);
+});

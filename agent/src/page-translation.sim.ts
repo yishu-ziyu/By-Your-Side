@@ -441,3 +441,17 @@ test("runPageTranslation skips false retries for preserved inline terms and mixe
   assert.equal(done.has("6"), true);
   assert.equal(receipt.incompleteReason, "model-output");
 });
+
+test("译文缺项时补译仍使用发起请求时的风格",async()=>{
+  const {PageTranslator}=await import("./page-translator.js");
+  const prompts:string[]=[];
+  const translator=new PageTranslator({
+    style:()=>prompts.length?"NEWSTYLE":"OLDSTYLE",model:()=>({id:"test",provider:"test"}),
+    effort:()=>"off",trace(){},complete:async(_model:unknown,ctx:{systemPrompt:string})=>{
+      prompts.push(ctx.systemPrompt);return {content:[{type:"text",text:"[]"}]};
+    },
+  } as never);
+  await translator.translateBatch([{id:"a",segments:[{id:"a1",text:"This paragraph describes the test."}]}],"中文",new AbortController().signal).catch(()=>{});
+  assert.equal(prompts.length,2);
+  assert.match(prompts[1]!,/OLDSTYLE/);
+});
