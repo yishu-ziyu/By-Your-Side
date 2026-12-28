@@ -4,6 +4,44 @@ import type { PanelHistoryEntry, PanelHistoryItem, PanelHistoryServerMessage } f
 import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../../shared/user-facing.js";
 
+import {capturedCite, extractProseCites, type AnswerSource} from "../../../shared/answer-source.js";
+import {splitAnswer} from "../../../shared/answer-cards.js";
+
+function sourceWindows(sources:AnswerSource[], entries:PanelHistoryEntry[]):AnswerSource[] {
+  const originals=new Map(sources.map(source=>[source.id,source]));
+  const ranges=new Map<AnswerSource,Array<{start:number;end:number}>>();
+  const collect=(cite:{source:string;anchor:string})=>{
+    const match=capturedCite(cite,originals);
+    if (!match) return;
+    const list=ranges.get(match.source) ?? [];
+    list.push({start:Math.max(0,match.start-500),end:match.end+1200});
+    ranges.set(match.source,list);
+  };
+  const text=entries.map(({item})=>{
+    if(item.kind!=="server"||item.msg.type!=="agent_event")return "\n";
+    const event=item.msg.event;
+    if (event.kind==="text_delta") return event.delta;
+    if (event.kind==="user_delivery") return "\n"+event.delivery.text+"\n";
+    if (event.kind==="fact_check" && event.replacement) return "\n"+event.replacement+"\n";
+    return "";
+  }).join("");
+  for (const part of splitAnswer(text)) {
+    if ("prose" in part) for(const cite of extractProseCites(part.prose)) collect(cite);
+    if ("card" in part && part.card) for (const block of part.card.blocks) {
+      if (block.kind==="diagram") for(const cite of Object.values(block.cites)) if ("anchor" in cite) collect(cite);
+    }
+  }
+  return [...ranges].map(([source, spans])=>{
+    const merged:Array<{start:number;end:number}>=[];
+    for(const span of spans.sort((a,b)=>a.start-b.start)) {
+      const last=merged.at(-1);
+      if (last && last.end >= span.start) last.end=Math.max(last.end,span.end);
+      else merged.push(span);
+    }
+    return {...source,text:merged.map(span=>source.text.slice(span.start,span.end)).join("\n…\n")};
+  });
+}
+
 const DEFAULT_PANEL_HISTORY_LIMIT = 5_000;
 
 export const HISTORY_PERSIST_BUDGET_BYTES = 256 * 1024;
@@ -378,6 +416,15 @@ export class PanelHistory {
     return false;
   }
 
+  // WHY: An async context update can arrive after a panel saw the original sequence. Replay the context without appending another user message.
+  recentContexts(afterSeq:number): PanelHistoryEntry[] {
+    const out: PanelHistoryEntry[] = [];
+    for (let node = this.tail; node && out.length < 16; node = node.prev) {
+      if (node.entry.seq <= afterSeq && node.entry.item.kind === "user" && node.entry.item.context) out.push(node.entry);
+    }
+    return out.reverse();
+  }
+
   since(afterSeq = 0): PanelHistoryEntry[] {
     if (afterSeq <= 0) {
       const out: PanelHistoryEntry[] = [];
@@ -418,9 +465,16 @@ export class PanelHistory {
       const piece = answerPiece(node.entry.item);
 
       if (!piece) {
-        const entry = node.entry;
-        const size = textEncoder.encode(JSON.stringify(entry)).length + 1;
-
+        let entry = node.entry;
+        let size = textEncoder.encode(JSON.stringify(entry)).length + 1;
+        const item=entry.item;
+        // WHY: 宿主会话保有完整原文。侧栏窗口容纳不下正文时，仅为已核对过的锚点保留上下文。
+        if (bytes+size>budgetBytes && item.kind==="server" && item.msg.type==="agent_event" && item.msg.event.kind==="answer_sources") {
+          const sources=sourceWindows(item.msg.event.sources,this.since());
+          entry={...entry,item:{...item,msg:{...item.msg,event:{kind:"answer_sources",sources}}}};
+          size=textEncoder.encode(JSON.stringify(entry)).length+1;
+          if (!sources.length || bytes+size>budgetBytes) { node=node.prev; continue; }
+        }
         if (out.length > 0 && bytes + size > budgetBytes) break;
         out.push(entry);
         bytes += size;

@@ -178,7 +178,7 @@ export function createPttCapsule() {
     detail.hidden = !detail.textContent;
     left.hidden = !(capsule.phase === 'done' && capsule.left);
     left.querySelector('span')!.textContent = capsule.phase === 'done' ? capsule.left ?? '' : '';
-    drawCard(capsule.phase === 'done' ? capsule.card : undefined);
+    drawCard(capsule.phase === 'done' || capsule.phase === 'waiting' ? capsule.card : undefined);
 
     side.replaceChildren();
 

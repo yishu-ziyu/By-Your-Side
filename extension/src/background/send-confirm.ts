@@ -103,7 +103,7 @@ const commitTexts = (label: string): Record<Exclude<Outcome, "send">, string> =>
 interface CommitAsk { texts: ReturnType<typeof commitTexts>; key: string | null }
 const COMMIT_HELD: Record<Exclude<Outcome, "send">, HeldReason> = { decline: "commit_declined", stopped: "commit_stopped", left: "commit_left", timeout: "commit_timeout" };
 const DIALOG_FOLLOWS_MS = 60_000;
-const deleteAgreed = new Map<number, { task: string; page: string | undefined; until: number }>();
+const deleteAgreed = new Map<number, { task: string; page: string; until: number; binding: string }>();
 
 const REPEAT_TEXT = `用户这一轮已经拒绝发送（选了「先不发」）：这一轮所有发送都已拦下，不会再问，这次也没有发出去。不要再试任何办法发送（点按钮、回车、提交表单、requestSubmit、脚本都一样会被拦）。现在就收尾：告诉用户没有发送，或者问用户要不要发。`;
 
@@ -345,26 +345,34 @@ export async function confirmSendIfNeeded(tabId: number, label: string, guard: S
 
 const pageOf = (tabId: number) => chrome.tabs.get(tabId).then(tab => tab.url, () => undefined);
 
-// WHY: many sites ask "delete?" in their own dialog after the first button, and the user has just agreed to exactly that. Only the very next click or key on the same page may use that answer, so it can never cover another item.
-export async function takeDeleteAgreement(tabId: number, guard: SendGuard | undefined): Promise<boolean> {
-  const agreed = deleteAgreed.get(tabId);
-
-  return deleteAgreed.delete(tabId) && !!guard?.task && agreed!.task === guard.task && Date.now() < agreed!.until && agreed!.page === await pageOf(tabId);
+// SAFETY: Only a dialog observed immediately after the approved click can inherit that approval.
+export async function rememberDeleteDialog(tabId: number, guard: SendGuard, binding: string): Promise<void> {
+  const page = await pageOf(tabId);
+  if (!page || !guard.task || guard.cancelled() || !binding || binding === "unavailable") return;
+  deleteAgreed.set(tabId, { task: guard.task, page, until: Date.now() + DIALOG_FOLLOWS_MS, binding });
 }
 
-export async function confirmCommit(tabId: number, commit: { kind: CommitKind; label: string; dialog: boolean }, followsDelete: boolean, guard: SendGuard, readContent: () => Promise<SendDetails>): Promise<boolean> {
+export async function takeDeleteAgreement(tabId: number, guard: SendGuard | undefined): Promise<string | false> {
+  const agreed = deleteAgreed.get(tabId);
+  deleteAgreed.delete(tabId);
+  if (!agreed || !guard?.task || agreed.task !== guard.task || Date.now() >= agreed.until || agreed.page !== await pageOf(tabId)) return false;
+  return agreed.binding;
+}
+
+export async function confirmCommit(tabId: number, commit: { kind: CommitKind; label: string; dialog: boolean }, followsDelete: string | false, guard: SendGuard, readContent: () => Promise<SendDetails>): Promise<boolean> {
   const { kind, label, dialog } = commit;
   const task = guard.task === undefined ? null : `${guard.task}:${kind}`;
 
   const before = task && closed.get(task);
 
   if (before) throw notSent(commitTexts(label)[before], COMMIT_HELD[before]);
-  if (kind === "delete" && dialog && followsDelete) return true;
-  const approved = await confirmSend(tabId, label, guard, readContent, undefined, { texts: commitTexts(label), key: task });
-
-  if (approved && kind === "delete" && !dialog && guard.task) deleteAgreed.set(tabId, { task: guard.task, page: await pageOf(tabId), until: Date.now() + DIALOG_FOLLOWS_MS });
-
-  return approved;
+  if (kind === "delete" && dialog && followsDelete && (await readContent().catch(() => null))?.binding === followsDelete) {
+    confirmedChecks.set(guard, async () => {
+      if ((await readContent().catch(() => null))?.binding !== followsDelete) throw notSent("删除目标已变化，未执行。", "send_changed");
+    });
+    return true;
+  }
+  return confirmSend(tabId, label, guard, readContent, undefined, { texts: commitTexts(label), key: task });
 }
 
 export async function confirmSend(tabId: number, label: string, guard: SendGuard, readContent: () => Promise<string | SendDetails | undefined>, lockScope?: string, commit?: CommitAsk): Promise<boolean> {
@@ -578,7 +586,7 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
 
   if (final === "send") {
     const list = confirmedViews.get(guard) ?? [];
-    list.push(withoutDraft);
+    list.push({ ...withoutDraft, outcome: final });
     confirmedViews.set(guard, list);
   }
 

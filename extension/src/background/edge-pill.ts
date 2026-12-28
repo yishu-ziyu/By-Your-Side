@@ -36,7 +36,7 @@ export function installEdgePill(capsuleTab: () => number | null = () => null) {
     const done = view.results.flatMap((r): EdgeTaskStep[] => r.status === 'pending' ? [] : [{ text: r.description, state: STEP_STATE[r.status] }]);
     const now = view.active.map((a): EdgeTaskStep => ({ text: a.action, state: 'now' }));
 
-    return { goal: view.goal ?? '', startedAt: startedAt.get(runKey(view)) ?? view.observedAt, steps: [...done.slice(-(now.length ? 2 : 3)), ...now.slice(-1)] };
+    return { conversationId: view.conversationId, runId: view.runId, goal: view.goal ?? '', startedAt: startedAt.get(runKey(view)) ?? view.observedAt, steps: [...done.slice(-(now.length ? 2 : 3)), ...now.slice(-1)] };
   };
 
   const send = (tabId: number) => { void chrome.tabs.sendMessage(tabId, { type: EDGE_PILL_SHOW, pill: pillFor(tabId), task: taskFor(tabId), voice: capsuleTab() === tabId }).catch(() => {  }); };
@@ -60,6 +60,7 @@ export function installEdgePill(capsuleTab: () => number | null = () => null) {
       if (view.state === 'running' && !startedAt.has(runKey(view))) startedAt.set(runKey(view), view.observedAt);
       views.set(view.conversationId, view); publish();
     },
+    taskFor,
     refresh: publish,
     disconnected() { views.clear(); publish(); },
     panel(open: boolean) {

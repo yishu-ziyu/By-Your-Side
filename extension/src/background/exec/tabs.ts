@@ -3,7 +3,7 @@ import { activeTargetTabs, isPanelUrl } from "../target-window.js";
 import { LEAD_SESSION_ID, isLeadSession, type SwitchTabVerification, type TabInfo } from "../../../../shared/protocol.js";
 import { ensureAttached } from "../debugger.js";
 import { bringForwardForUser } from "../foreground.js";
-import { getTabResource, getWorkingTabId, resolveWorkingTab, setWorkingTab } from "../state.js";
+import { requestWindow, getTabResource, getWorkingTabId, resolveWorkingTab, setWorkingTab } from "../state.js";
 import { parseExecutionKey } from "../tab-bindings.js";
 import { ERROR_PAGE_NOTE, downloadNote, retryTransientErrorPage, settlesContent, waitForInteractive, waitForQuietDom, type PageReadiness } from "./page-readiness.js";
 
@@ -28,8 +28,9 @@ export async function listTabs(sessionId: string = LEAD_SESSION_ID): Promise<{ t
 
 export async function getActiveTab(sessionId: string = LEAD_SESSION_ID): Promise<{ tab: TabInfo | null }> {
   const workingId = await getWorkingTabId(sessionId);
-  const [active] = await activeTargetTabs();
-  const tab = active ?? (await chrome.tabs.query({ active: true })).find(t => !isPanelUrl(t.url));
+  const windowId = requestWindow(sessionId);
+  const [active] = await activeTargetTabs(windowId);
+  const tab = active ?? (windowId == null ? (await chrome.tabs.query({ active: true })).find(t => !isPanelUrl(t.url)) : undefined);
 
   if (!tab || tab.id == null) return { tab: null };
 
@@ -54,9 +55,12 @@ export async function openTab(
   onBound?: (tabId: number | null) => void,
 ): Promise<{ tabId: number; url: string; title: string; note?: string; retry?: string; tabClosed?: true } & Partial<PageReadiness>> {
   const previous = await getWorkingTabId(sessionId);
+  const windowId = beside?.windowId ?? requestWindow(sessionId)
+    ?? (previous != null ? await chrome.tabs.get(previous).then(t => t.windowId, () => undefined) : undefined)
+    ?? (await activeTargetTabs())[0]?.windowId;
   await beforeDispatch?.();
   beforeDispatch?.checkNow?.();
-  const placement = beside?.id != null ? { windowId: beside.windowId, index: beside.index + 1, openerTabId: beside.id } : {};
+  const placement = beside?.id != null ? { windowId: beside.windowId, index: beside.index + 1, openerTabId: beside.id } : { windowId };
   const tab = await chrome.tabs.create({ url: params.url, active: false, ...placement });
 
   if (tab.id == null) throw new Error("创建标签页失败");

@@ -14,13 +14,14 @@ export const EDGE_PILL_GET = 'EDGE_PILL_GET';
 export const EDGE_PILL_OPEN = 'EDGE_PILL_OPEN';
 
 export type EdgeTaskStep = { text: string; state: 'done' | 'failed' | 'unknown' | 'now' };
-export type EdgeTask = { goal: string; startedAt: number; steps: EdgeTaskStep[] } | null;
+export type EdgeTask = { conversationId: string; runId: string | null; goal: string; startedAt: number; steps: EdgeTaskStep[] } | null;
 
 export function isEdgeTask(value: unknown): value is EdgeTask {
   if (value === null) return true;
-  const v = value as { goal?: unknown; startedAt?: unknown; steps?: unknown } | undefined;
+  const v = value as { conversationId?: unknown; runId?: unknown; goal?: unknown; startedAt?: unknown; steps?: unknown } | undefined;
 
-  return typeof v === 'object' && typeof v.goal === 'string' && typeof v.startedAt === 'number' && Array.isArray(v.steps)
+  return typeof v === 'object' && typeof v.conversationId === 'string' && (v.runId === null || typeof v.runId === 'string')
+    && typeof v.goal === 'string' && typeof v.startedAt === 'number' && Array.isArray(v.steps)
     && v.steps.every(s => typeof s?.text === 'string' && ['done', 'failed', 'unknown', 'now'].includes(s?.state));
 }
 

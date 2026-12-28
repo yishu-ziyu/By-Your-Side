@@ -36,7 +36,8 @@ function unscriptableByDesign(url:string|undefined):boolean { return isRestricte
 
 export const ERROR_PAGE_NOTE="Chrome shows its own error page for this address (for example the site could not be reached); the page did not open.";
 
-const TRANSIENT_NET_ERRORS=new Set(['ERR_CONNECTION_CLOSED','ERR_CONNECTION_RESET','ERR_CONNECTION_REFUSED','ERR_CONNECTION_FAILED','ERR_CONNECTION_TIMED_OUT','ERR_TIMED_OUT','ERR_EMPTY_RESPONSE','ERR_NETWORK_CHANGED','ERR_INTERNET_DISCONNECTED']);
+// WHY: A connection that closed after sending the request cannot be replayed safely, even for a link.
+const TRANSIENT_NET_ERRORS=new Set(['ERR_CONNECTION_REFUSED','ERR_CONNECTION_FAILED','ERR_CONNECTION_TIMED_OUT','ERR_INTERNET_DISCONNECTED']);
 
 const RETRY_DELAY_MS=1000;
 
@@ -57,17 +58,23 @@ async function tabAfterWait(tabId:number,errorUrl:string|undefined,error:string)
 
   if(!tab||!sameUrl(tab.pendingUrl??tab.url,where))return 'changed';
 
-  if(tab.status==='complete'&&!tab.pendingUrl&&await readNetErrorName(tabId)===error)return 'error_page';
+  if(tab.status==='complete'&&!tab.pendingUrl&&await readNetErrorName(tabId)===error) {
+    const current = await chrome.tabs.get(tabId).catch(()=>null);
+    return current && current.status==='complete' && !current.pendingUrl && sameUrl(current.url,where) ? 'error_page' : 'changed';
+  }
 
   return 'reloading';
 }
 
 export async function retryTransientErrorPage(tabId:number,url:string,ready:PageReadiness,timeoutMs:number,cancelled?:()=>boolean):Promise<{ready:PageReadiness;retry?:string}> {
   if(ready.readiness!=='error_page')return {ready};
+  const before = await chrome.tabs.get(tabId).catch(()=>null);
+  if (!before?.url || before.pendingUrl || !sameUrl(before.url,url)) return {ready};
   const error=await readNetErrorName(tabId);
 
   if(!error||!TRANSIENT_NET_ERRORS.has(error))return {ready};
   const errorUrl=(await chrome.tabs.get(tabId).catch(()=>null))?.url;
+  if (!errorUrl || !sameUrl(errorUrl,before.url)) return {ready};
   const first=`The first attempt hit ${error} (a one-off network error)`;
   const userTookOver={ready,retry:`${first}; it was not retried because the user took over the page or the task stopped.`};
 

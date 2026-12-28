@@ -247,12 +247,11 @@ export async function observeVoiceGrid(tabId: number, member: string, cell: Voic
     const controls = decisionControls(nodes);
     const control = link && voiceGridControl(controls, link);
 
-    if (latestLook.get(key) !== look) return undefined;
-    const refs = new Set(controls.map(c => Number(c.ref.slice(1))));
+    if (latestLook.get(key) !== look || !documentId || !url || !control) return undefined;
+    const refs = new Set([Number(control.ref.slice(1))]);
     addAxRefs(tabId, [...refs]);
     recordLocatedNodes(tabId, nodes.filter(n => n.backendDOMNodeId !== undefined && refs.has(n.backendDOMNodeId)));
 
-    if (!documentId || !url || !control) return undefined;
     const observation: BrowserObservation = { id: crypto.randomUUID(), tabId, url, controls: [control], voiceGrid: { row: cell.row, column: cell.column, target: control.ref } };
     if (seenByTab.size >= MAX_SEEN && !seenByTab.has(key)) seenByTab.delete(seenByTab.keys().next().value!);
     seenByTab.set(key, { observation, documentId, observedAt: Date.now(), controls, dialogs: decisionDialogs(nodes), link });

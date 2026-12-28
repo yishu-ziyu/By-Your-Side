@@ -52,6 +52,23 @@ function speakable(markdown: string): string {
     .replace(/<[^>]+>/g, ' ').replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '').replace(/[*_~|]/g, '').replace(/\s+/g, ' ').trim();
 }
 
+// WHY: Only cut plain speech, never a Markdown link still arriving from the model.
+export function speechPart(rest: string, done: boolean, first: boolean) {
+  let consumed = done ? rest.length : sentencesEnd(rest) || (first ? firstClauseEnd(rest) : 0);
+  if (!done) {
+    const cut = rest.slice(0, consumed).search(/\[[^\]]*(?:\]\([^)]*)?$/);
+    if (cut >= 0) consumed = cut;
+  }
+  const spoken = speakable(rest.slice(0,consumed));
+  return {consumed, text:spoken.slice(0, speechCut(spoken)), pending:spoken.slice(speechCut(spoken))};
+}
+
+function speechCut(text:string):number {
+  if (text.length <= 120) return text.length;
+  const end = sentencesEnd(text.slice(0,120));
+  return end || (/[\uD800-\uDBFF]/.test(text[119]!) ? 119 : 120);
+}
+
 type Dependencies = {
   send: (message: ClientMessage) => boolean;
   selected: () => string;
@@ -100,7 +117,7 @@ export function installReading(deps: Dependencies) {
       if (!selection.trim() || !deps.send({type: 'reading_kind', requestId, conversationId: deps.selected(), selection: selection.slice(0, READING_KIND_SELECTION_LIMIT)})) done('none');
     });
   };
-  let speaking: { threadId: string; requestId: string; said: number; busy: boolean } | null = null;
+  let speaking: { threadId: string; requestId: string; said: number; busy: boolean; pending?: string } | null = null;
   let voiced: ReadingRecord | null = null;
   let prefetched: { threadId: string; requestId: string; key: string; latest?: ReadingEvent; timer: ReturnType<typeof setTimeout>; decide: (route: ReadingRoute | null) => void } | null = null;
   const runs = new Map<string, { threadId: string; sawRun: boolean; settle?: ReturnType<typeof setTimeout>; deliveries: string[]; text: string }>();
@@ -112,7 +129,11 @@ export function installReading(deps: Dependencies) {
     return runs.delete(id);
   };
 
-  const cancelPrefetch = () => {
+  let prefetchTurn: number | undefined;
+  let prefetchGeneration = 0;
+  const cancelPrefetch = (turn?:number) => {
+    if (turn !== undefined && turn !== prefetchTurn) return;
+    prefetchGeneration++;
     if (!prefetched) return;
     clearTimeout(prefetched.timer);
     prefetched.decide(null);
@@ -265,16 +286,19 @@ export function installReading(deps: Dependencies) {
 
     if (!s || !turn || s.busy || s.threadId !== record.threadId || s.requestId !== record.requestId) return;
     const rest = turn.answer.slice(s.said);
-    const end = turn.state === 'done' ? rest.length : turn.state === 'streaming' ? sentencesEnd(rest) || (s.said === 0 ? firstClauseEnd(rest) : 0) : 0;
+    const next = s.pending
+      ? { consumed: 0, text: s.pending.slice(0,speechCut(s.pending)), pending: s.pending.slice(speechCut(s.pending)) }
+      : speechPart(turn.state === "done" || turn.state === "streaming" ? rest : "", turn.state === "done", s.said === 0);
 
-    if (!end) {
+    if (!next.consumed && !next.text) {
       if (turn.state !== 'streaming' && turn.state !== 'pending') endSpeaking();
 
       return;
     }
 
-    s.said += end;
-    const text = speakable(rest.slice(0, end));
+    s.said += next.consumed;
+    s.pending = next.pending;
+    const {text} = next;
 
     if (!text) return say(record);
     const playing = deps.voice.speak(text, record.modelConversationId, true);
@@ -321,6 +345,7 @@ export function installReading(deps: Dependencies) {
   };
 
   const stop = (record: ReadingRecord, announce = true) => {
+    hush(record.threadId);
     if (!record.requestId || !readingBusy(record)) return;
     const turn = record.turns.at(-1)!;
 
@@ -329,7 +354,6 @@ export function installReading(deps: Dependencies) {
     turn.state = 'stopped';
     turn.step = undefined;
     finishDiagnostic(record);
-    hush(record.threadId);
 
     if (announce) publish(record);
   };
@@ -502,9 +526,12 @@ export function installReading(deps: Dependencies) {
         }
       });
     },
-    prefetch(tabId: number, question: string, source: unknown): Promise<ReadingRoute | null> {
+    prefetch(tabId: number, question: string, source: unknown, turn?: number): Promise<ReadingRoute | null> {
       cancelPrefetch();
+      prefetchTurn = turn;
+      const generation = prefetchGeneration;
       return ready.then(() => {
+        if (generation !== prefetchGeneration) return null;
         const record = [...records.values()].filter(r => r.source.tabId === tabId).sort((a, b) => a.updatedAt - b.updatedAt).at(-1);
 
         if (!record || readingBusy(record)) return null;
@@ -557,7 +584,7 @@ export function installReading(deps: Dependencies) {
 
         if (prefetched?.requestId === event.requestId) {
           prefetched.latest = event;
-          if (event.act) prefetched.decide('task');
+          if (event.act) prefetched.decide(record?.agentConversationId && record.turns.at(-1)?.agent ? 'reading' : 'task');
           else if (event.text.trim()) prefetched.decide('reading');
           else if (event.state === 'error' || event.state === 'stopped') prefetched.decide(null);
 
@@ -601,6 +628,7 @@ export function installReading(deps: Dependencies) {
       else if (run.sawRun && stateIs(view.state, 'idle', 'cancelled', 'failed', 'interrupted')) run.settle = setTimeout(() => { if (runs.get(conversationId) === run) finishAgent(record, view); }, SETTLE_MS);
     },
     disconnected() {
+      cancelPrefetch();
       opening.clear();
       for (const id of runs.keys()) removeRun(id);
       void ready.then(() => { for (const r of records.values()) if (readingBusy(r)) { Object.assign(r.turns.at(-1)!, {state: 'error', error: '连接中断，已保留回答。恢复连接后可以重试。'}); publish(r); } });
