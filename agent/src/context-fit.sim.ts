@@ -259,3 +259,13 @@ test("连续密集的附件搜索命中也受文本预算约束，并提供继�
   assert.ok(body.type === "text" && body.text.length < 17000);
   assert.match(body.text, /continue at offset 16000/);
 });
+
+test("同名图片按附件顺序选择最新版本", async () => {
+  const name="demo.png",mimeType="image/png";
+  const tool=createReadAttachmentTool(()=>[
+    {type:"file",name,mimeType,format:"image",dataBase64:"old"},
+    {type:"image",name,mimeType,dataBase64:"new"},
+  ] as never);
+  const result=await tool.execute("read",{name},undefined,undefined as never,undefined as never);
+  assert.equal(result.content.find(part=>part.type==="image")?.data,"new");
+});

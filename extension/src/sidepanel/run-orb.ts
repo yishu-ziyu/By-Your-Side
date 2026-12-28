@@ -26,6 +26,10 @@ export class RunOrbActivity {
 
   onlyStepFailed(): boolean { return this.failure === "step" && this.phase !== "stopped"; }
 
+  confirmStepOutcome(): void {
+    if (this.onlyStepFailed() && this.phase === "finished") this.failure = "none";
+  }
+
   stop(): void { this.phase = "stopped"; }
   finish(): void { if (this.phase !== "stopped") this.phase = "finished"; this.tools.clear(); }
 

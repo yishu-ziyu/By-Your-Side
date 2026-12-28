@@ -338,3 +338,33 @@ test("未等待的操作在脚本返回时被拒绝，不能先派发给浏览�
   await assert.rejects(runBrowserProgram({ code: "browser.snapshot(); return 1;", call: host.call }), /Unawaited browser calls/);
   assert.deepEqual(host.calls, []);
 });
+
+test("长网页逐段读取后，只有实际读到的各段进入引用来源", async () => {
+  const url = "https://github.com/cli/cli", text = "a".repeat(9000) + "b".repeat(3000);
+  const reads: Array<{url:string;text:string}> = [];
+  await runBrowserProgram({
+    code: `for (const offset of [0,9000]) await browser.siteMethod({id:"github.repository",section:"text",offset});`,
+    call: async (name, args) => name === "list_tabs" ? {tabs:[{id:7,working:true,url}]} :
+      {tabId:7,url,text:text.slice(0,Number(args.max)),totalChars:text.length},
+    onStep(step) { if (step.read) reads.push(step.read); },
+  });
+  assert.deepEqual(reads.map(read => [read.url, read.text.length]), [[url,9000],[url,3000]]);
+});
+
+test("不透明读取与提交结果未知分开记录，403 不臆断登录状态",async()=>{
+  const failures:Array<string|undefined>=[];
+  for(const [method,status] of [["GET",0],["POST",0],["GET",403]]) {
+    await runBrowserProgram({
+      code:`return browser.fetch({url:"https://example.com/",method:"${method}"})`,
+      call:async()=>({ok:false,status,url:"https://example.com/",text:""}),
+      onStep:step=>{if(step.phase==="end") failures.push(step.reason);},
+    });
+  }
+  assert.deepEqual(failures,["没拿到内容（0）",undefined,"访问被拒绝（403）"]);
+});
+
+test("直接读元素仍须唯一定位，等待专用选项不会被转发",async()=>{
+  const calls:Record<string,unknown>[]=[];
+  await runBrowserProgram({code:'return browser.readElement({target:".row",any:true})',call:async(_name,params)=>{calls.push(params);return {};}});
+  assert.deepEqual(calls,[{target:".row"}]);
+});

@@ -355,7 +355,7 @@ async function readResolvedNode(
   check();
   const contextId = await isolatedReadContext(tabId);
   check();
-  const expression = `(${resolveTargetSelector.toString()})(${JSON.stringify(target.kind)}, ${JSON.stringify(target.selector)}, ${JSON.stringify(DEMONSTRATION_GUARDS)}, ${any})`;
+  const expression = `(${resolveTargetSelector.toString()})(${JSON.stringify(target.kind)}, ${JSON.stringify(target.selector)}, ${JSON.stringify(DEMONSTRATION_GUARDS)}, ${any === true})`;
 
   const evaluated = await sendCommand<{ result?: { objectId?: string }; exceptionDetails?: { exception?: { description?: string }; text?: string } }>(
     tabId,
@@ -529,6 +529,7 @@ async function readElementInner(
   };
 
   check();
+  if (params.any !== undefined && typeof params.any !== "boolean") throw new Error("INVALID_ARGUMENT: any 必须是布尔值。");
   const {properties, unsupported} = validateElementRead(params);
 
   const withNote = <T extends ReadElementResult>(result: T): T => {

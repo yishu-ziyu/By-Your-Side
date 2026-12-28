@@ -21,7 +21,7 @@
 <details>
 <summary>从源码构建</summary>
 
-准备好 Node.js 22 或更高版本和 npm，在终端运行以下命令。
+请先安装 Git、Node.js 22 或更高版本和 npm，再在终端运行以下命令。
 
 ```bash
 git clone https://github.com/yishu-ziyu/By-Your-Side.git

@@ -87,15 +87,15 @@ export class PageTranslator {
     return texts.length === block.segments.length && texts.every((text, i) => text !== undefined && !isUntranslatedSentence(block.segments[i]!.text, text, language));
   }
 
-  private translateAndRemember(blocks: TranslationBlock[], language: string, signal: AbortSignal, meta: TranslateMeta): Promise<TranslationSegment[]> {
+  private translateAndRemember(blocks: TranslationBlock[], language: string, signal: AbortSignal, meta: TranslateMeta, style = this.host.style()): Promise<TranslationSegment[]> {
     const model = this.modelName();
-    const request = this.request(blocks, language, signal, meta);
+    const request = this.request(blocks, language, signal, meta, style);
 
     if (model) {
       const texts = request.then(segments => new Map(segments.map(segment => [segment.id, segment.text])), () => new Map<string, string>());
 
       for (const block of blocks) {
-        const key = translationMemory.key(model, language, this.host.style(), block);
+        const key = translationMemory.key(model, language, style, block);
         translationMemory.remember(key, texts.then(got => {
           const values = block.segments.map(segment => got.get(segment.id));
           return this.usable(block, language, values) ? values : null;
@@ -114,12 +114,12 @@ export class PageTranslator {
     return translateWithMemory(blocks, signal, {
       lookup: block => model && !meta?.retry ? translationMemory.get(translationMemory.key(model, language, style, block)) : undefined,
       isUsable: (block, texts) => this.usable(block, language, texts),
-      translate: missing => this.translateAndRemember(missing, language, signal, batchMeta),
+      translate: missing => this.translateAndRemember(missing, language, signal, batchMeta, style),
       onRemembered: (count, waitedMs) => this.host.trace("page_translation_request", { ...meta, phase: "remembered", blocks: count, waitedMs }),
     });
   }
 
-  private async request(blocks: TranslationBlock[], language: string, signal: AbortSignal, meta?: TranslateMeta): Promise<TranslationSegment[]> {
+  private async request(blocks: TranslationBlock[], language: string, signal: AbortSignal, meta: TranslateMeta, style: string): Promise<TranslationSegment[]> {
     const model = this.host.model();
 
     if (!model) throw new Error('当前翻译模型不可用。');
@@ -135,7 +135,7 @@ export class PageTranslator {
       const startedAt = Date.now();
 
       const reply = await this.host.complete(model, {
-        systemPrompt: translationPrompt(this.host.style()) + (attempt ? '\nThe previous answer was malformed. Return one complete JSON array only, with every supplied segment id, no prose or extra JSON.' : ''),
+        systemPrompt: translationPrompt(style) + (attempt ? '\nThe previous answer was malformed. Return one complete JSON array only, with every supplied segment id, no prose or extra JSON.' : ''),
         messages: [{role: 'user', content: JSON.stringify({language, blocks:ask}), timestamp: Date.now()}],
       }, {signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]), maxTokens: 10000, ...(effort === 'off' ? {} : {reasoning: effort})});
 

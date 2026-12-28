@@ -42,6 +42,7 @@ const OFFERS_TRANSLATION = /(?<!编)译|翻成|(?:转|换|改写)(?:成|为)[^�
 export type NudgeVerdict =
   | { verdict: "offer"; actionLabel: string; sentence: string; party?: string; evidence: string; memoryId?: string }
   | { verdict: "no_offer" }
+  | { verdict: "failed"; reason?: string }
   | { verdict: "rejected"; reply: string };
 
 export function judgeNudge(host: SideCallHost, model: Model<Api>, context: NudgeContext, options: { memories?: readonly NudgeMemory[]; sessionId?: string; headers?: Record<string, string>; signal?: AbortSignal; canTranslate?: boolean; onVerdict?: (verdict: NudgeVerdict) => void } = {}): Promise<Nudge | null> {
@@ -49,6 +50,7 @@ export function judgeNudge(host: SideCallHost, model: Model<Api>, context: Nudge
 
   return sideJudgment(host, model, {
     purpose: "nudge",
+    onRecord: line => { if (line.outcome === "failed") onVerdict?.({verdict:"failed", reason:line.reason}); },
     systemPrompt: canTranslate ? NUDGE_PROMPT : NO_TRANSLATION_PROMPT,
     content: payload(context, memories),
     maxTokens: 800,
@@ -61,7 +63,7 @@ export function judgeNudge(host: SideCallHost, model: Model<Api>, context: Nudge
       const nudge = accepted && !canTranslate && OFFERS_TRANSLATION.test(`${accepted.actionLabel} ${accepted.prompt.replace(/《[^》]*》|「[^」]*」|“[^”]*”/g, "")}`) ? null : accepted; // WHY: hardcode-ok the offered task's own words decide whether it is the switched-off feature.
 
       onVerdict?.(nudge ? { verdict: "offer", actionLabel: nudge.actionLabel, sentence: nudge.sentence, ...(nudge.party ? { party: nudge.party } : {}), evidence: nudge.evidence[0]!.text, ...(nudge.preparation ? { memoryId: nudge.preparation.memory.id } : {}) }
-        : "offer" in reply && reply.offer === true ? { verdict: "rejected", reply: text.slice(0, 400) } : { verdict: "no_offer" });
+        : "offer" in reply && reply.offer === false ? { verdict: "no_offer" } : { verdict: "rejected", reply: text.slice(0, 400) });
 
       return nudge;
     },

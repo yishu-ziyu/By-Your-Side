@@ -84,7 +84,7 @@ export function listResultActions(answer: HTMLElement): ResultAction[] {
   const table = tableTsv(answerBody(answer));
   const pageBtn = answer.querySelector<HTMLButtonElement>(".answer-show-tab");
   if (table) actions.push({ id: "copy-table", label: "复制为表格", shortcut: actions.length ? undefined : "↵", primary: !actions.length, run: copyAnswerTable });
-  if (pageBtn) {
+  if (pageBtn && !pageBtn.disabled) {
     actions.push({
       id: "show-page",
       label: "在页面上查看",
@@ -159,6 +159,7 @@ function refreshPrimaryAction(answer: HTMLElement): void {
 const COPIED_MS = 1500;
 
 export function showFailed(answer: HTMLElement): void {
+  answer.querySelector(".answer-primary")?.classList.remove("copied");
   noteFailure(answer, "没做成");
 }
 
@@ -421,6 +422,7 @@ export async function offerWorkingTab(answer: HTMLElement, conversationId: strin
       button.replaceChildren(...button.querySelectorAll(".answer-source-glyph"), "那一页已关掉");
       button.title = "那一页已经关掉了";
       button.setAttribute("aria-label", "那一页已经关掉了");
+      refreshPrimaryAction(answer);
 
       return;
     }

@@ -28,9 +28,7 @@ export function createBackgroundSoftYield(onTabYieldChange?: (tabId: number, act
     resumeTab(tabId: number): boolean {
       return controller.resumeTab(tabId, "manual_resume");
     },
-    resumeTabForSteer(tabId: number): boolean {
-      return controller.resumeTab(tabId, "steer");
-    },
+    pageState: (cid: string, tabId: number) => controller.pageState(cid, tabId),
     resumeForSteer(conversationId: string): boolean {
       return controller.resumeConversation(conversationId, "steer");
     },

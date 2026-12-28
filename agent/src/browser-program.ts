@@ -1116,6 +1116,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
       throw new Error(`browser.${name} takes one object of named fields, e.g. browser.${name}({...}); got ${Array.isArray(raw) ? "array" : typeof raw}`);
     }
     const params = raw;
+    if (target === "read_element") delete params.any;
 
     const deferred = vm.newPromise();
     pending.add(deferred);
@@ -1191,7 +1192,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         const handle = vm.newString(json);
         deferred.resolve(handle);
         handle.dispose();
-        const fetchFailed = canonical === "fetch" && result && typeof result === "object" ? fetchFailureReason(result as FetchReply) : null;
+        const fetchFailed = canonical === "fetch" && result && typeof result === "object" ? fetchFailureReason(result as FetchReply, params.method) : null;
         const read = readOf(canonical, value);
         emit(fetchFailed
           ? { ...step, phase: "end", result, error: `HTTP ${(result as FetchReply).status} (not ok)`, reason: fetchFailed, elapsedMs: Date.now() - started }
@@ -1348,7 +1349,7 @@ function withArrivalText(canonical: string, value: unknown, text: string): unkno
 }
 
 function readOf(canonical: string, value: unknown): { url: string; text: string } | undefined {
-  const page = canonical === "navigate" || canonical === "open_tab" || canonical === "snapshot" || (canonical === "siteMethod" && fieldsOf(value)?.offset === 0 && fieldsOf(value)?.status === "observed")
+  const page = canonical === "navigate" || canonical === "open_tab" || canonical === "snapshot" || (canonical === "siteMethod" && typeof fieldsOf(value)?.offset === "number" && ["observed", "partial"].includes(String(fieldsOf(value)?.status)))
     ? fieldsOf(value)
     : fieldsOf(effectOf(canonical, value)?.arrived);
 

@@ -54,3 +54,41 @@ test("组合键按到一半被停下，之后在别的标签页照常能按键",
   await pressKey({ key: "Tab", tabId: 2 }, "lead").catch((error: Error) => assert.doesNotMatch(error.message, /先释放/));
   assert.ok(keys.includes("Tab"));
 });
+
+test("单行框中 Shift+Enter 同样核对支付操作", async () => {
+  await assert.rejects(press("Shift+Enter", "立即支付"), /可能直接付款/);
+  assert.deepEqual(keys, []);
+});
+
+test("确认摘要隐藏嵌套银行卡字段，不隐藏订单号", async () => {
+  const {requestSummary} = await import("../send-confirm.js");
+  const summary = requestSummary(JSON.stringify({order: {number: "ABC"}, card:{number:"test_card_number", cvc:"test_cvc"}}));
+  assert.match(summary!, /ABC/);
+  assert.doesNotMatch(summary!, /test_card_number|test_cvc/);
+});
+
+test("自动回车会检查表单外的关联按钮与引用的名称", async () => {
+  const { submitProbeInPage } = await import("./fill-typing.js");
+  class Input {
+    type="text"; tagName="INPUT";
+    getAttribute() { return null; }
+    closest() { return null; }
+    ownerDocument = {activeElement:this, getElementById: () => ({textContent:"立即支付"})};
+    form = {querySelectorAll: () => [], elements: [{tagName:"BUTTON",textContent:"",getAttribute:(key:string) => key==="aria-labelledby"?"pay":null}]};
+  }
+  Object.assign(globalThis,{Element:Input});
+  const result = submitProbeInPage.call(new Input(), null);
+  assert.ok("labels" in result && result.labels.includes("立即支付"));
+});
+
+test("只切换助手工作页时，前台保持原页仍算成功", async () => {
+  const { switchTab } = await import("./tabs.js");
+  const selection = await switchTab({ tabId: 1 }, "lead");
+  assert.equal(selection.verification?.verified, true);
+});
+
+test("操作后跳转不改变步骤原来的页面和栏名", async () => {
+  const { rememberActionTarget, takeActionTarget } = await import("./input.js");
+  await rememberActionTarget(1, "@17", "收件人", "call", "https://before.example/");
+  assert.deepEqual(takeActionTarget("call"), {tabId:1,target:"@17",label:"收件人",url:"https://before.example/"});
+});

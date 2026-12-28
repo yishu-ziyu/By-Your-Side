@@ -144,6 +144,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   let loaded = false;
   let dismissedFor: string | null = null;
   let clarify: HTMLElement | null = null;
+  let closeIfDisabled: (() => void) | null = null;
 
   const host = composerEl.parentElement ?? composerEl;
 
@@ -178,6 +179,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
 
   onSavedToolsChange(() => { refresh(); });
   onPluginsChange(() => {
+    closeIfDisabled?.();
     refresh();
     if (!manage.hidden && !editing) renderManageList();
   });
@@ -262,6 +264,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   }
 
   function startOperation(operation: SkillOperationSummary): void {
+    if (!pluginOn(`operation:${operation.id}`)) return;
     const configured = skillPackageConfig(operation.id)?.input ?? {};
     if (schemaMatches(operation.inputSchema, configured)) {
       setInput("");
@@ -273,7 +276,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     const title = el("div", "pskill-clarify-title");
     title.append(icon(Zap), document.createTextNode(` ${operation.name}`));
     let fields: OperationField[] = [];
-    const card = askFirst(`运行「${operation.name}」`, title, "运行", (form) => { fields = appendOperationFields(form, operation.inputSchema, configured, operation.inputs); }, () => {
+    const card = askFirst(`operation:${operation.id}`, `运行「${operation.name}」`, title, "运行", (form) => { fields = appendOperationFields(form, operation.inputSchema, configured, operation.inputs); }, () => {
       const input = Object.fromEntries(fields.map(field => [field.name, field.read()]));
       return () => runOperation(operation, input);
     });
@@ -281,7 +284,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
   }
 
   // WHY: submit reads the fields first and only then returns what to run, so a field that cannot be read keeps the card open with the reason.
-  function askFirst(label: string, title: HTMLElement, go: string, build: (form: HTMLElement) => void, submit: () => () => void): HTMLElement {
+  function askFirst(plugin: OwnPluginId, label: string, title: HTMLElement, go: string, build: (form: HTMLElement) => void, submit: () => () => void): HTMLElement {
     setInput("");
     clarify?.remove();
     const card = el("form", "pskill-clarify");
@@ -293,8 +296,10 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     const confirm = el("button", "pskill-btn primary", go);
     confirm.type = "submit";
     const finish = (run?: () => void): void => {
+      if (clarify !== card) return;
       card.remove();
       clarify = null;
+      closeIfDisabled = null;
       run?.();
       inputEl.focus({ preventScroll: true });
     };
@@ -302,12 +307,14 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     card.append(error.line, actions);
     card.addEventListener("submit", (event) => {
       event.preventDefault();
+      if (clarify !== card || !pluginOn(plugin)) return finish();
       let start: () => void;
       try { start = submit(); } catch { return error.show("参数里的 JSON 格式不正确。"); }
       finish(start);
     });
     card.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(); } });
     clarify = card;
+    closeIfDisabled = () => { if (!pluginOn(plugin)) finish(); };
     host.insertBefore(card, composerEl);
     card.querySelector<HTMLElement>("input, textarea")?.focus({ preventScroll: true });
 
@@ -325,7 +332,7 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     }
 
     const fields = questions.map((_, i) => Object.assign(el("input"), { type: "text", name: `q${i + 1}` }));
-    askFirst(`运行「${skill.name}」前先确认`, el("div", "pskill-clarify-title", skill.name), "开始", (form) => {
+    askFirst(`skill:${skill.id}`, `运行「${skill.name}」前先确认`, el("div", "pskill-clarify-title", skill.name), "开始", (form) => {
       fields.forEach((field, i) => {
         const label = el("label", "pskill-field");
         label.append(el("span", undefined, questions[i]), field);
@@ -539,6 +546,11 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     direct.checked = runnable;
 
     if (runnable) {
+      const updateFields = () => {
+        for (const field of [emoji, body, q1, q2]) field.disabled = direct.checked;
+      };
+      direct.addEventListener("change", updateFields);
+      updateFields();
       const wrap = el("label", "pskill-check");
       wrap.append(direct, el("span", undefined, "在这个网站上直接运行：助手先验证一次，以后换个词直接重新读页面"));
       form.append(wrap);
@@ -555,7 +567,8 @@ export function mountSlashSkills({ composerEl, inputEl, run, runOperation, openT
     form.addEventListener("submit", (e) => {
       e.preventDefault();
 
-      if (!name.value.trim() || !body.value.trim()) return error.show("名字和提示词都要填。");
+      if (!name.value.trim()) return error.show("请填写名字。");
+      if (!direct.checked && !body.value.trim()) return error.show("请填写提示词。");
 
       if (runnable && direct.checked) {
         closeManage();

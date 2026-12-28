@@ -71,7 +71,7 @@ import { TabSkeletonCache } from "../../../shared/tab-prewarm.js";
 import { isReplayRequest } from "../shared/cursor-trail.js";
 import { commitTrail } from "./exec/trail.js";
 import { click, cursorGaze, doubleClick, hover, clearMarks, cancelMarkHold, fill, selectOption, uploadFile, hideCursorsForSessions, leaveCursorsForSessions, returnCursorsForSessions, inspectStepTarget, clearStepInspect, locatedStillThere, pointAtLocated, takeActionTarget, getControlBannerOwner, hideControlBannersForOwner, repaintTeamControlBanner, hideUserControlBanners, mark, playLastTrail, pressKeyGuarded, scroll, showHandoffMarks, showTeamControlBanners, stopTrailReplay, typeText } from "./exec/input.js";
-import type { GuardPair, ReadGuard, WriteGuard } from "./exec/page-call.js";
+import { notExecuted, type GuardPair, type ReadGuard, type WriteGuard } from "./exec/page-call.js";
 import { guideStep } from "./exec/guide.js";
 import { armEvent, waitEvent, disarmEvent, consumeEvents } from "./exec/page-events.js";
 import { acceptDialog, dismissDialog, dialogInfo } from "./exec/dialog.js";
@@ -153,6 +153,13 @@ const focusReady = chrome.tabs.query({ active: true }).catch(() => []).then(tabs
   return focus;
 });
 const panelWindow = new Map<chrome.runtime.Port, number>();
+const panelInspections = new WeakMap<chrome.runtime.Port, { tabId?: number }>();
+
+function clearPanelInspection(port: chrome.runtime.Port) {
+  const prior = panelInspections.get(port);
+  panelInspections.delete(port);
+  if (prior?.tabId != null) void clearStepInspect(prior.tabId);
+}
 
 // WHY: a panel that has not reported its window yet still counts, so a just-opened panel never shows a redundant 「侧栏」 button.
 function panelOpenInWindow(windowId: number): boolean {
@@ -909,6 +916,7 @@ chrome.runtime.onConnect.addListener(port => {
  if (initial) void initial.ready.then(() => { if (connectedPanels.has(port) && panelConversation(port) === initialId) initial.syncPanel(port); });
 
  port.onDisconnect.addListener(() => {
+   clearPanelInspection(port);
    const closedWindowId = panelWindow.get(port);
    connectedPanels.delete(port); panelSelection.delete(port); panelWindow.delete(port);
 
@@ -951,7 +959,6 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   target ??= controller(selectedConversationId);
   if (msg.type === EDGE_TASK_ABORT) { target.stop(); sendResponse({ ok: true }); return; }
   const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 2000) : "";
-  if (text && tabId != null) softYield.resumeTabForSteer(tabId);
   sendResponse({ ok: Boolean(text) && await target.spoken(text, undefined, undefined, true) });
  })();
 
@@ -1937,6 +1944,7 @@ async function getWorkingTabMap() {
 
 const panelHistory = new PanelHistory();
 const goneRetries = new Map<string, number>();
+let pendingRetries = new WeakMap<chrome.runtime.Port, { key: string; text: string; at: number }>();
 const waitingExchanges: WaitingExchange[] = [];
 let restoredExchanges: WaitingExchange[] = [];
 const historyKey = `${HISTORY_PREFIX}${conversationId}`;
@@ -2031,6 +2039,7 @@ function clearHistory(): void {
  waitingExchanges.length = 0;
  restoredExchanges.length = 0;
  goneRetries.clear();
+ pendingRetries = new WeakMap();
  lastTaskViews.delete(conversationId);
  lastStatus = "idle";
  statusBySession.clear();
@@ -2809,10 +2818,6 @@ function handleToolServerMessage(msg: ServerMessage): boolean {
 
 const uplink = {
  sendClientMessage: (msg: ClientMessage) => {
-   if (msg.type === "steer" || (msg.type === "task_action" && msg.request.action === "steer")) {
-     softYield.resumeForSteer(conversationId);
-   }
-
    if (msg.type === "abort" || (msg.type === "task_action" && (msg.request.action === "abort" || msg.request.action === "pause"))) {
      softYield.clearConversation(conversationId);
    }
@@ -2866,8 +2871,16 @@ async function executeToolCall(
   await controlReady;
   params = structuredClone(params);
   let pageEffectStarted = false;
-  const readGuard: ReadGuard = Object.assign(async () => { checkIdentity(); await checkContinuationPage(); checkIdentity(); }, { kind: "read" as const, checkNow: () => checkIdentity() });
-  const writeGuard: WriteGuard = Object.assign(async () => { checkIdentity(); await checkContinuationPage(); checkIdentity(); }, { kind: "write" as const, checkNow: () => checkIdentity(), noteEffect: () => { pageEffectStarted = true; } });
+  let pageState: ReturnType<typeof softYield.pageState> | undefined;
+  const verifyDispatch = () => {
+    checkIdentity();
+    if (pageState && WRITE_TOOL_SET.has(name) && !pageState.canWrite()) {
+      throw notExecuted(new Error("页面经过手动操作，请重新读取这一页，再按最新内容继续。"));
+    }
+  };
+  const checkDispatch = async () => { verifyDispatch(); await checkContinuationPage(); verifyDispatch(); };
+  const readGuard: ReadGuard = Object.assign(checkDispatch, { kind: "read" as const, checkNow: verifyDispatch });
+  const writeGuard: WriteGuard = Object.assign(async () => checkDispatch(), { kind: "write" as const, checkNow: verifyDispatch, noteEffect: () => { pageEffectStarted = true; } });
   const guardPair: GuardPair = { read: readGuard, write: writeGuard };
   const beforeDispatch = writeGuard;
   const pointerGuard = Object.assign(async () => readGuard(), { kind: "read" as const, checkNow: readGuard.checkNow, notePointerEffect: writeGuard.noteEffect });
@@ -3022,7 +3035,8 @@ async function executeToolCall(
       if (!TABLESS_TOOLS.has(name) && !(name === "page_translation" && params.action === "settle")) {
         const yieldTabId = typeof params.tabId === "number" ? params.tabId : await workingTabForKey(key(sid)).catch(() => null);
         await softYield.waitIfYielding(conversationId, yieldTabId, WRITE_TOOL_SET.has(name), sendGuard);
-        checkIdentity();
+        if (yieldTabId != null) pageState = softYield.pageState(conversationId, yieldTabId);
+        verifyDispatch();
         await checkContinuationPage();
       }
 
@@ -3030,7 +3044,7 @@ async function executeToolCall(
 
       return gate.run(id, name, async () => {
         await assertBrowserDecision(key(sid),name,params);
-        checkIdentity();
+        verifyDispatch();
 
         if(gate.gen!==operationGeneration)throw new Error('操作所属控制轮次已失效，操作未执行。');
         executionFact = isMigratedGuardTool ? "not_executed" : "unknown";
@@ -3045,6 +3059,7 @@ async function executeToolCall(
             : await handler(params, key(sid));
 
           executionFact = "executed";
+          if (["snapshot", "page_text", "read_element", "read_elements", "screenshot"].includes(name) && !params.readback) pageState?.observed(name, r);
 
           return r;
         } catch (error) {
@@ -3713,6 +3728,7 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
           const entry = recordAndBroadcastHistory({
             kind: "user",
             text: client.text,
+            ...(wireClient.type === "task_action" ? { requestId: wireClient.request.requestId } : {}),
             attachments: client.attachments,
           });
 
@@ -3720,6 +3736,8 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
 
           void stopTrailReplay(key());
 
+          const retry = pendingRetries.get(port);
+          pendingRetries.delete(port);
           void attachPageContext(client, panelWindow.get(port)).then((enriched) => {
             const mentioned = wireClient.type === "task_action" ? wireClient.request.pages : undefined;
             if (entry.item.kind === "user" && (enriched.context || mentioned?.length)) {
@@ -3744,6 +3762,8 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
               panelHistory.markUndelivered(entry.seq, original);
               flushHistory();
               broadcast({ kind: "delivery", seq: entry.seq, ok: false, text: client.text, original } satisfies BgToPanel);
+            } else if (retry && retry.text === client.text && Date.now() - retry.at <= GONE_RETRY_WINDOW_MS) {
+              goneRetries.set(retry.key, Date.now());
             }
           });
           break;
@@ -3795,7 +3815,7 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
           const retryKey = `${request.seq}\n${request.text}`;
           const resent = goneRetries.has(retryKey);
 
-          if (!resent) goneRetries.set(retryKey, now);
+          if (!resent) pendingRetries.set(port, { key: retryKey, text: request.text, at: now });
           port.postMessage({ kind: "delivery", seq: request.seq, ok: false, reason: resent ? "resent" : "gone", conversationId } satisfies BgToPanel);
           break;
         }
@@ -3876,27 +3896,19 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
         break;
       }
       case "inspect_step": {
+        clearPanelInspection(port);
+        if (!msg.target || !connectedPanels.has(port)) break;
+        const inspection: { tabId?: number } = {};
+        const target = msg.target;
+        panelInspections.set(port, inspection);
+        const current = () => panelInspections.get(port) === inspection && panelConversation(port) === conversationId;
         void (async () => {
-          if (!msg.target) {
-            const tabId = msg.tabId ?? await getWorkingTabId() ?? undefined;
-
-            if (tabId != null) await clearStepInspect(tabId);
-            broadcast({ kind: "inspect_step_result", ok: true } satisfies BgToPanel);
-
-            return;
-          }
-
           const tabId = msg.tabId ?? await getWorkingTabId() ?? (await activeTargetTabs())[0]?.id;
-
-          if (tabId == null) {
-            broadcast({ kind: "inspect_step_result", ok: false } satisfies BgToPanel);
-
-            return;
-          }
-
-          const ok = await inspectStepTarget(tabId, msg.target, msg.caption ?? "", msg.url);
-          broadcast({ kind: "inspect_step_result", ok } satisfies BgToPanel);
-        })();
+          if (!current()) return;
+          inspection.tabId = tabId;
+          const ok = tabId != null && await inspectStepTarget(tabId, target, msg.caption ?? "", msg.url, current);
+          if (current()) port.postMessage({ kind: "inspect_step_result", requestId: msg.requestId, ok, conversationId } satisfies BgToPanel);
+        })().catch(() => {});
         break;
       }
     }

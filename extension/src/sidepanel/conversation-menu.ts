@@ -603,6 +603,7 @@ export function mountConversationMenu(opts: ConversationMenuMountOptions): Conve
       e.preventDefault();
       activeIndex = moveConversationIndex(activeIndex, e.key === "ArrowDown" ? 1 : -1, rows.length);
       syncActiveRow(true);
+      if (document.activeElement !== filterEl) rows[activeIndex]?.focus({ preventScroll: true });
       return;
     }
     if (e.key === "Enter" && !e.isComposing && document.activeElement === filterEl) {

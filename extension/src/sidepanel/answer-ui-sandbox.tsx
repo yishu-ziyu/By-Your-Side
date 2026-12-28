@@ -17,7 +17,8 @@ function valueText(value: unknown): string {
 
 function sendText(event: ActionEvent): string {
   const context = event.params.context;
-  const entries = Object.entries({ ...(event.formState ?? {}), ...(context === undefined ? {} : { context }) });
+  const fields = Object.entries(event.formState ?? {});
+  const entries = context === undefined ? fields : [["context", context] as const, ...fields.filter(([key]) => key !== "context")];
   const detail = entries.map(([name, value]) => `${name.replace(/^\$/, "")}：${valueText(value)}`).join("；").slice(0, CONTEXT_MAX);
 
   return detail ? `${event.humanFriendlyMessage}（当前 ${detail}）` : event.humanFriendlyMessage;

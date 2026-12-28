@@ -96,10 +96,10 @@ export async function switchTab(
 
   if (params.show === true) await bringForwardForUser(params.tabId, "user_asked");
 
-  return { tabId: params.tabId, verification: await readSwitchVerification(params.tabId, sessionId) };
+  return { tabId: params.tabId, verification: await readSwitchVerification(params.tabId, sessionId, params.show === true) };
 }
 
-async function readSwitchVerification(tabId: number, sessionId: string): Promise<SwitchTabVerification> {
+async function readSwitchVerification(tabId: number, sessionId: string, show: boolean): Promise<SwitchTabVerification> {
   try {
     const tab = await chrome.tabs.get(tabId);
     const win = await chrome.windows.get(tab.windowId);
@@ -109,7 +109,7 @@ async function readSwitchVerification(tabId: number, sessionId: string): Promise
     const windowFocused = win.focused === true;
 
     const verification: SwitchTabVerification = {
-      verified: activeTabId === tabId && windowFocused && workingTabId === tabId,
+      verified: workingTabId === tabId && (!show || (activeTabId === tabId && windowFocused)),
       windowId: tab.windowId,
       windowFocused,
       workingTabId,

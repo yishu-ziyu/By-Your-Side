@@ -103,11 +103,9 @@ export class LiveSpeech {
   async confirmed(id:string):Promise<AbortSignal|undefined> {
     const active=this.active;
     if (!active || active.id !== id) return;
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try {
-      const done=await Promise.race([active.ready.then(()=>true),new Promise<false>(resolve=>{timer=setTimeout(()=>resolve(false),1500);})]);
-      if (done && !active.cancel.signal.aborted) return active.cancel.signal;
-    } finally { clearTimeout(timer); }
+    // WHY: 以同轮最终转写为准。下一次发言或断开都会取消并唤醒当前等待。
+    await active.ready;
+    if (!active.cancel.signal.aborted) return active.cancel.signal;
   }
 }
 
@@ -117,7 +115,7 @@ export class GptLiveSession {
   private readonly inputs = new Map<number, Input>();
   private readonly delegations = new Map<string, Delegation>();
   private readonly groups = new Map<string, DelegationGroup>();
-  private fixSeq = 0;
+
   private readonly speech = new LiveSpeech();
   private spokenOver: string | null = null;
   private readonly notices = new Set<string>();
@@ -165,6 +163,10 @@ export class GptLiveSession {
 
         return;
       case 'gpt_live_transcript':
+        if (command.role === 'user' && !command.text.trim()) {
+          this.speech.finish(command.turnId);
+          return;
+        }
         this.dialogue.set(command.turnId, { role: command.role, text: command.text });
 
         while (this.dialogue.size > 12) this.dialogue.delete(this.dialogue.keys().next().value!);
@@ -244,7 +246,7 @@ export class GptLiveSession {
     const origin: Input = { turn: ++this.turn, snapshot: this.deps.getSnapshot(), targets: this.deps.getTargets?.(), context: { phase: 'pending' } };
     this.inputs.set(origin.turn, origin);
     this.deps.emit({ kind: 'input_turn', turn: origin.turn });
-    const requestId = `gptlive-${this.deps.voiceId ?? 'voice'}-${group.key}`;
+    const requestId = `gptlive-${crypto.randomUUID()}`;
     const recentTurns = userTurnId ? [...this.dialogue].filter(([turnId]) => turnId !== userTurnId).map(([, turn]) => turn) : [];
     let result: VoiceRouteResult;
     let userWords: string | undefined;
@@ -393,7 +395,7 @@ export class GptLiveSession {
     }
 
     try {
-      const outcome = await this.deps.dispatchTask({ requestId: `gptlive-${this.deps.voiceId ?? 'voice'}-${group.key}-fix${++this.fixSeq}`, conversationId: group.conversationId, source: 'voice', action: 'steer', expectedRunId: group.runId, text }, () => !this.closed) as { status?: string } | undefined;
+      const outcome = await this.deps.dispatchTask({ requestId: `gptlive-fix-${crypto.randomUUID()}`, conversationId: group.conversationId, source: 'voice', action: 'steer', expectedRunId: group.runId, text }, () => !this.closed) as { status?: string } | undefined;
       this.deps.diagnostic?.('gpt_live_delegation_repair', { group: group.key, why, chars: text.length, status: outcome?.status ?? 'unknown' });
     } catch (error) {
       this.deps.diagnostic?.('gpt_live_delegation_repair', { group: group.key, why, chars: text.length, status: 'error', detail: error instanceof Error ? error.message.slice(0, 200) : 'unknown' });

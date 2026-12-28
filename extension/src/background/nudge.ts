@@ -153,7 +153,7 @@ export function installNudge(deps: Deps) {
       if (type === NUDGE_UNDO) return await preparation.undo(offer.card.id) ? { ok: true } : { ok: false, reason: 'gone' };
       if (type === NUDGE_DISMISS) { await consume(offer, false); return { ok: true }; }
       if (offer.result || await preparation.receipt(offer.card.id)) return { ok: false, reason: 'gone' };
-      if (views.get(offer.conversationId)?.state === 'running') return { ok: false, reason: 'busy' };
+      if (occupied(views.get(offer.conversationId))) return { ok: false, reason: 'busy' };
       if (offer.card.preparation) {
         if (occupied(views.get(offer.conversationId)) || taskRunningOn(offer.tabId)) return { ok: false, reason: 'busy' };
         if (Date.now() - offer.at >= NUDGE_PANEL_TTL_MS || !await enabled() || !await pageCurrent(offer)) {
@@ -175,7 +175,8 @@ export function installNudge(deps: Deps) {
       const tab = await chrome.tabs.get(offer.tabId).catch(() => null);
       const context: PageContext | undefined = tab?.url ? { tabId: offer.tabId, title: tab.title ?? '', url: tab.url } : undefined;
       const said = offer.card.actionLabel + offer.card.sentence + (offer.card.party ? '（' + offer.card.party + '）' : '');
-      if (!await deps.act(offer.conversationId, said + '\n' + offer.prompt + '\n\n' + CARD_REPLY, offer.card, context)) return { ok: false, reason: 'offline' };
+      if (occupied(views.get(offer.conversationId))) return { ok: false, reason: 'busy' };
+      if (!await deps.act(offer.conversationId, said + '\n\n' + CARD_REPLY, offer.card, context)) return { ok: false, reason: 'offline' };
       await consume(offer, false);
       return { ok: true };
     } finally { acting.delete(offer.card.id); }

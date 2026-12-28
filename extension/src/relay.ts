@@ -57,7 +57,7 @@ export type ConnState = "connecting" | "connected" | "disconnected";
 export type PanelHistoryServerMessage = Extract<ServerMessage, { type: "status" | "agent_event" | "team_status" }>;
 
 export type PanelHistoryItem =
-  | { kind: "user"; text: string; attachments?: Attachment[]; undelivered?: { original: ClientMessage }; context?: UserTurnContext; card?: NudgeCard }
+  | { kind: "user"; text: string; requestId?: string; attachments?: Attachment[]; undelivered?: { original: ClientMessage }; context?: UserTurnContext; card?: NudgeCard }
   | { kind: "server"; msg: PanelHistoryServerMessage };
 
 export interface UserTurnContext {
@@ -86,7 +86,7 @@ export type PanelToBg =
   | { kind: "focus" }
   | { kind: "panel_window"; windowId: number }
   | { kind: "ping" }
-  | { kind: "inspect_step"; target?: string; tabId?: number; url?: string; caption?: string }
+  | { kind: "inspect_step"; requestId: number; target?: string; tabId?: number; url?: string; caption?: string }
   | { kind: "page_refs_check"; id: string; names: string[] }
   | { kind: "page_ref_point"; id: string; name: string }
   | { kind: "fill_undo"; conversationId?: string };
@@ -123,7 +123,7 @@ type BgToPanelPayload =
   | { kind: "turn_context"; seq: number; context: UserTurnContext }
   | { kind: "mention_status"; seq: number; tabId: number; status: "read" | "unread"; reason?: string }
   | { kind: "synced" }
-  | { kind: "inspect_step_result"; ok: boolean }
+  | { kind: "inspect_step_result"; requestId: number; ok: boolean }
   | { kind: "page_refs_found"; id: string; names: string[] }
   | { kind: "page_ref_pointed"; id: string; ok: boolean }
   | { kind: "handoff_phase"; phase: "leaving" | "user" | "rereading" | "agent" }

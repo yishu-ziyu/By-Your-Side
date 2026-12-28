@@ -15,13 +15,13 @@ const video: SiteView = { kind: "video", url: "https://www.youtube.com/watch?v=a
   title: "Title", author: "Author", duration: "", description: "intro", chapters: [{time:"0:00",title:"Intro"}],
   links: [{label:"More",url:"https://example.org/learn"}], comments: [{author:"viewer",text:"private-to-comments",pinned:false,creator:false}] };
 
-function runtime(view: SiteView, next = view.url, mode: "discussion" | "read" = "read") {
+function runtime(view: SiteView, next = view.url, mode: "discussion" | "read" = "read", seenIds?: string[]) {
   const calls: string[] = [];
   return { calls, check() {}, async call(name: string, args: Record<string, unknown>) {
     calls.push(name);
     if (name === "list_tabs") return {tabs: [{id: 1, working: true, url: calls.length === 1 ? view.url : next}]};
     assert.equal(name, "page_text");
-    assert.deepEqual(args, {tabId: 1, siteView: mode});
+    assert.deepEqual(args, {tabId: 1, siteView: mode, ...(seenIds ? {pick:{seenIds}} : {})});
     return {siteView: view};
   }};
 }
@@ -110,7 +110,7 @@ test("caption query keeps cue time and full transcript remains available", async
 test("seen IDs exclude only requested videos and keep the rendered order",async()=>{
   const list: SiteView = {kind:"videos",url:"https://www.youtube.com/results?search_query=botany",
     videos:["a","b","c"].map(id => ({id,title:id,channel:"Study",duration:"1:03",metadata:"",url:"https://www.youtube.com/watch?v="+id}))};
-  const result = await runSiteMethod({id:"youtube.videos",seenIds:["b"]},runtime(list));
+  const result = await runSiteMethod({id:"youtube.videos",seenIds:["b"]},runtime(list,list.url,"read",["b"]));
   assert.deepEqual(result.videos,[list.videos[0],list.videos[2]]);
   await assert.rejects(runSiteMethod({id:"youtube.videos",seenIds:["a".repeat(500)]},runtime(list)),/prior IDs/);
 });
@@ -186,4 +186,12 @@ test("only short separately identified context fits beside a post; large threads
   const large=sitePreview({...thread,nearby:Array.from({length:4},()=>({...reply,text:"z".repeat(310)}))});
   assert.ok(!large.includes("zzzzz"));
   assert.ok(large.includes("x.thread"));
+});
+
+test("媒体叠层保留主帖讨论", async () => {
+  for (const route of ["/photo/1", "/video/1"]) {
+    const media = {...thread, url: url + route};
+    const nearby = await runSiteMethod({id: "x.thread"}, runtime(media, media.url, "discussion"));
+    assert.deepEqual(nearby.nearby, [reply]);
+  }
 });

@@ -184,6 +184,7 @@ function configurationIssues(createdModel: string | null, session: Record<string
 
   if (session.voice !== voice) issues.push(`音色未生效：${String(session.voice ?? '缺失')}`);
 
+  if (model === "stepaudio-2.5-realtime" && asRecord(session.input_audio_transcription)?.model !== "stepaudio-2.5-asr") issues.push("语音转写未生效");
   if (session.input_audio_format !== 'pcm16') issues.push(`输入格式不是 pcm16：${String(session.input_audio_format ?? '缺失')}`);
 
   if (session.output_audio_format !== 'pcm16') issues.push(`输出格式不是 pcm16：${String(session.output_audio_format ?? '缺失')}`);
@@ -410,7 +411,7 @@ export class RealtimeVoiceConnection {
         const noticeResponse = creating?.speechSeq === this.speechSeq && this.sendingResponse;
         const autoForSpeech = this.autoResponsePending === this.speechSeq && !this.sendingResponse;
         this.activeResponseId = id;
-        const planOrigin = this.planMode && !noticeResponse ? this.planResponseOrigins.shift() : this.speechSeq;
+        const planOrigin = this.planMode && !noticeResponse ? this.takePlanOrigin(event) : this.speechSeq;
         this.responseInputs.set(id, planOrigin ?? -1);
         if (this.planMode && this.planResponseOrigins.length === 0) this.clearTimer('plan-source');
 
@@ -485,7 +486,7 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
 
         if (this.planMode && !this.options.diagnostic) {
           if (this.planResponseOrigins.length >= 32) return this.fatal('语音回复来源无法确认，请重新开启语音。');
-          if (this.planResponseOrigins.length === 0) this.armTimer('plan-source', 20_000, () => this.fatal('语音回复来源仍未确认，已关闭语音；网页任务保留，请重新开启语音。'));
+          this.armTimer('plan-source', 20_000, () => this.reportUnmatchedSpeech());
           this.planResponseOrigins.push(this.speechSeq);
         }
         if (this.planMode && !this.options.diagnostic && !this.latestInput) this.armTimer('plan-routing', 20_000, () => this.failPlanRouting('没有及时听清这句话，未执行，请重说。'));
@@ -696,6 +697,27 @@ if(item&&itemId)this.speechItems.set(itemId,{...item,at:this.speech.at});}
     if (this.held) this.dropResponse(this.held.id);
     this.sendToClient({type: 'status', phase: 'idle', text: message});
     this.log({type: 'plan_routing_failed'});
+  }
+
+  private reportUnmatchedSpeech(): void {
+    const latest = this.planResponseOrigins.at(-1);
+    // WHY: Timeout is not cancellation. Keep pending origins so delayed audio cannot consume a later turn.
+    if (latest === this.speechSeq) {
+      this.sendToClient({type: 'status', phase: 'idle', text: '没能确认这次语音的回复来源，未播放。请核对侧栏里的任务进度，重新开启语音后再说。'});
+    }
+    this.maybeFlush();
+  }
+
+  private takePlanOrigin(event: ProviderEvent): number | undefined {
+    // WHY: Without an explicit input ID, an earlier response may still arrive first after an interruption.
+    const input = asString(asRecord(event.response)?.input_item_id) ?? asString(event.input_item_id);
+    if (!input) return this.planResponseOrigins.shift();
+    const seq = this.speechItems.get(input)?.seq;
+    if (seq == null) return undefined;
+    const index = this.planResponseOrigins.indexOf(seq);
+    if (index < 0) return undefined;
+    this.planResponseOrigins.splice(0, index + 1);
+    return seq;
   }
 
   private gatePlanResponse(id: string): void {

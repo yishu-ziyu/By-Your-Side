@@ -118,6 +118,7 @@ async function openAnswerSource(from: Element, source: UserDeliverySourceRef, cl
 
  return; }
 
+  clearFailure(from);
   const tabId = opened.tab.id;
   const tab = await waitForLoad(tabId, source.url);
   if (!tab) { toast("来源页已变化，未定位原文"); return; }

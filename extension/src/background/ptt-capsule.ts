@@ -23,12 +23,12 @@ const ACK_FILLER = /^(?:能不能帮我|可不可以帮我|能不能|可不可�
 
 const ACK_BARE = /^(?:嗯+|呃+|啊+|那个|这个|好的?|好吧|行|对|ok|okay)$/i;
 
-const ACK_HESITANT = /不用|算了|想想|没事|等等|等一下|先别|取消/;
+const ACK_HESITANT = /^(?:不用了?|算了|我?再?想想|没事|等等|等一下|先别|取消)[。！？!，,\s]*$/; // WHY: hardcode-ok 仅独立的犹豫短语抑制本地语音确认，不影响任务识别和派发。
 
 const ACK_UNSAFE = /[我你他她]|不要|别|就行|就好|就可以|即可|也行|都行|最好/;
 
 function ackFor(heard: string): string | null {
-  if (ACK_HESITANT.test(heard)) return null;
+  if (ACK_HESITANT.test(heard.trim())) return null;
 
   if (/[?？]|吗|什么|怎么|为什么|多少|哪/.test(heard)) return ACK_QUESTION;
   const clauses = heard.split(/[，,。！!；;…\n]+/).map(part => part.trim()).filter(part => part && !ACK_BARE.test(part)).map(part => {
@@ -162,7 +162,12 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
     } else if (t.sawRun && (view.state === 'idle' || view.state === 'cancelled' || view.state === 'failed')) {
       mark(t, 'task_end');
 
-      if (view.state !== 'idle') { silence(t); show(t.tabId, { phase: 'doing', heard: t.heard, step: stepOf(view), ack: t.ack }); }
+      if (view.state !== 'idle') return settle(view);
+      if (t.ackUtterance === t.utterance && t.speaking) {
+        voice.hush();
+        t.utterance++;
+        t.speaking = false;
+      }
       t.settle = setTimeout(() => settle(view), SETTLE_MS);
     }
   };

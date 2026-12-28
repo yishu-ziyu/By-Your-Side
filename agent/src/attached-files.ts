@@ -195,11 +195,10 @@ export function createReadAttachmentTool(attachments: () => readonly Attachment[
       if (savedObservation !== null) return savedObservation;
 
       const all = attachments();
-      const files = all.filter(isFile);
-      const file = files.filter(item => item.name === name).at(-1);
+      const file = all.filter(item => (isFile(item) || isImage(item)) && item.name === name).at(-1);
 
-      if (!file) {
-        const image = all.filter(isImage).filter(item => item.name === name).at(-1);
+      if (!file || !isFile(file)) {
+        const image = file && isImage(file) ? file : undefined;
 
         if (image) {
           if (!seesImages()) throw new Error("当前模型不能读取图片，请使用支持图片的模型。");

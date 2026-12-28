@@ -986,8 +986,10 @@ function resolveUserEntryRequestId(item: unknown, text: string, restoring: boole
 
   if (explicit) return explicit;
 
-  if (!restoring && unconfirmedSend && unconfirmedSend.conversationId === selectedConversationId && unconfirmedSend.text === text) {
-    return unconfirmedSend.requestId;
+  if (!restoring) {
+    for (const pending of unconfirmedSends.values()) {
+      if (pending.conversationId === selectedConversationId && pending.text === text && pending.postedOn === channel.port) return pending.requestId;
+    }
   }
 
   return undefined;
@@ -1002,6 +1004,7 @@ function bindUserBubbleRequestId(text: string, requestId?: string): HTMLElement 
 }
 
 function syncReceiptBubbleRequestId(receipt: TaskReceipt): void {
+  if (["accepted", "applied", "queued"].includes(receipt.status)) confirmSentText(receipt.text, receipt.requestId);
   if (!receipt.text.trim()) return;
   if (receipt.conversationId !== selectedConversationId && receipt.originConversationId !== selectedConversationId) return;
   bindUserBubbleRequestId(receipt.text, receipt.requestId);
@@ -1196,6 +1199,7 @@ function renderConversations(): void {
 }
 
 function resetConversationRender(): void {
+  if (inspectChip || inspectTimer) queueInspect(null);
   sourceExcerpts.clear();
   resetFillUndo();
   resetSendConfirmCards();
@@ -2013,6 +2017,7 @@ interface ToolChipEntry {
 const toolChips = new Map<string, ToolChipEntry>();
 
 let inspectTimer = 0;
+let inspectRequestId = 0;
 let inspectChip: HTMLElement | null = null;
 
 function pageTargetOf(chip: HTMLElement): { target: string; tabId?: number; url?: string; caption: string } | null {
@@ -2031,28 +2036,15 @@ function pageTargetOf(chip: HTMLElement): { target: string; tabId?: number; url?
   };
 }
 
-function sendInspect(chip: HTMLElement | null): void {
-  inspectChip = chip;
-  const found = chip ? pageTargetOf(chip) : null;
-
-  if (!found) {
-    channel.port?.postMessage({ kind: "inspect_step" } satisfies PanelToBg);
-
-    return;
-  }
-
-  channel.port?.postMessage({
-    kind: "inspect_step",
-    target: found.target,
-    tabId: found.tabId,
-    url: found.url,
-    caption: found.caption,
-  } satisfies PanelToBg);
-}
-
 function queueInspect(chip: HTMLElement | null): void {
   window.clearTimeout(inspectTimer);
-  inspectTimer = window.setTimeout(() => sendInspect(chip), D_TAP);
+  const requestId = ++inspectRequestId;
+  inspectChip = chip;
+  inspectTimer = window.setTimeout(() => {
+    inspectTimer = 0;
+    const found = chip?.isConnected ? pageTargetOf(chip) : null;
+    channel.port?.postMessage({ kind: "inspect_step", requestId, ...found } satisfies PanelToBg);
+  }, chip ? D_TAP : 0);
 }
 
 function bindStepInspect(chip: HTMLElement): void {
@@ -2060,6 +2052,10 @@ function bindStepInspect(chip: HTMLElement): void {
   chip.addEventListener("pointerleave", () => queueInspect(null));
   chip.addEventListener("focus", () => queueInspect(chip));
   chip.addEventListener("blur", () => queueInspect(null));
+}
+
+function applyStepResult(requestId: number, ok: boolean): void {
+  if (inspectChip?.isConnected && requestId === inspectRequestId) markChipPageGone(inspectChip, !ok);
 }
 
 function markChipPageGone(chip: HTMLElement, gone: boolean): void {
@@ -3126,6 +3122,8 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
 
   if (flags.userHasPage && currentRun) {
     stopLiveSeconds(currentRun);
+  } else if (previous.userHasPage && currentRun && flags.running) {
+    startLiveSeconds(currentRun, currentRun.start);
   }
 
   if (currentRun) {
@@ -3483,10 +3481,6 @@ function foldAnsweredRun(run: RunHost): void {
 
   if (!answer || !run.receipt) return;
 
-  if (run.receipt.ended === "failed" && run.orbActivity.onlyStepFailed() && !run.root.classList.contains("plan-card")) {
-    run.receipt.ended = "completed";
-    run.receipt.head = finishedRunTitle(run.receipt.steps - run.receipt.failed, "completed");
-  }
   const openings: HTMLElement[] = [];
   const seenOpenings = new Set<HTMLElement>();
 
@@ -3559,7 +3553,9 @@ function runCheckStatus(run: RunHost): { text: string; tone: "ok" | "warn" | nul
   if (run.root.dataset.runId && sendChangedRuns.has(run.root.dataset.runId)) return null;
   if (run.check === "checking") return { text: "核对中…", tone: null };
 
-  if (run.check === "done") return { text: "已核对页面", tone: "ok" };
+  if (run.check === "done") return run.answer?.hostNote
+    ? { text: "页面结果还没核实", tone: "warn" }
+    : { text: "已核对页面", tone: "ok" };
   const notDone = run.receipt.failed ? `有 ${run.receipt.failed} 步没做成` : "还没做成";
 
   if (run.check === "not_done") return resumeCardShown() ? null : { text: notDone, tone: "warn" };
@@ -3591,6 +3587,12 @@ function paintAnsweredTitle(run: RunHost): void {
   const title = run.titleEl;
 
   if (!run.receipt || !title) return;
+  if (run.check === "done" && !run.answer?.hostNote && run.receipt.ended === "failed" && run.orbActivity.onlyStepFailed() && !run.root.classList.contains("plan-card")) {
+    run.receipt.ended = "completed";
+    run.receipt.head = finishedRunTitle(run.receipt.steps - run.receipt.failed, "completed");
+    run.orbActivity.confirmStepOutcome();
+    syncRunOrb(run);
+  }
   clearTimeout(run.titleTimer);
   const verb = document.createElement("span");
   verb.className = "act-verb";
@@ -4374,6 +4376,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       fieldTargets.delete(ev.toolCallId);
       break;
     case "agent_start":
+      resumeEntry.holdForCheck(false);
       if (!citationRequestPending) currentCitationSource = null;
 
       citationRequestPending = false;
@@ -4919,7 +4922,7 @@ function handleServerMessage(raw: string | ServerMessage): void {
       if (pending) {
         clearTimeout(pending.timer); receiptForks.delete(msg.requestId);
         const {request} = pending;
-        const moved: TaskActionRequest = {requestId:crypto.randomUUID(),conversationId:msg.conversation.id,source:'text',action:'start',expectedRunId:null,forkedFrom:{conversationId:request.conversationId,requestId:request.requestId},text:request.text,context:request.context,attachments:request.attachments};
+        const moved: TaskActionRequest = {requestId:crypto.randomUUID(),conversationId:msg.conversation.id,source:'text',action:'start',expectedRunId:null,forkedFrom:{conversationId:request.conversationId,requestId:request.requestId},text:request.text,context:request.context,pages:request.pages,attachments:request.attachments};
 
         if (send({type:'task_action',conversationId:msg.conversation.id,request:moved})) { pending.resolve(); selectConversation(msg.conversation.id); }
         else pending.reject(new Error('新会话已建好，原来的消息还没发出。连接恢复后，再发一次。'));
@@ -5154,9 +5157,7 @@ function handleBgMessage(envelope: BgToPanel): void {
 
   if (envelope.kind === "inspect_step_result") {
     if ((envelope.conversationId ?? "default") !== selectedConversationId) return;
-    if (inspectChip) {
-      markChipPageGone(inspectChip, !envelope.ok);
-    }
+    applyStepResult(envelope.requestId, envelope.ok);
 
     return;
   }
@@ -5397,6 +5398,7 @@ function handleConversationDeleted(id: string, nextSelectedId: string): void {
   conversations.delete(id);
   for (const table of [completedConversations, resultByConversation, separateAskOrigins, resendAfterConnect, conversationDrafts, draftFingerprints, sendAfterRead]) table.delete(id);
   attachments.forget(id);
+  for (const item of unconfirmedSends.values()) if (item.conversationId === id) confirmSentText(item.text, item.requestId);
   fileErrorsElsewhere.delete(id);
   if (selectedConversationId === id) selectConversation(nextSelectedId, true, id);
   else renderConversations();
@@ -5412,6 +5414,7 @@ function handleChatHistoryCleared(nextConversations: ConversationSummary[], next
   for (const c of nextConversations) upsertConversation(c);
   draftGeneration = readDraftGeneration();
   draftRevision++;
+  unconfirmedSends.clear();
   conversationDrafts.clear();
   draftFingerprints.clear();
   sendAfterRead.clear();
@@ -5449,7 +5452,7 @@ function eventTime(): number { return historyEventTime(isApplyingHistory(), hist
 
 const userBubbles = new Map<number, HTMLElement>();
 
-const pendingRedelivers = new Map<number, { original: ClientMessage; timer: ReturnType<typeof setTimeout> }>();
+const pendingRedelivers = new Map<number, { original: ClientMessage; awaitingHistory?: boolean; timer: ReturnType<typeof setTimeout> }>();
 
 const REDELIVER_TIMEOUT_MS = 10_000;
 
@@ -5474,6 +5477,20 @@ function removeUserBubble(seq: number, bubble: HTMLElement): void {
   userBubbles.delete(seq);
 }
 
+function replaceRetriedBubble(requestId: string | undefined, text: string): void {
+  for (const [seq, pending] of pendingRedelivers) {
+    if (!pending.awaitingHistory) continue;
+    const msg = pending.original;
+    if (msg.type === "task_action" ? requestId !== msg.request.requestId
+      : (msg.type !== "user_message" && msg.type !== "steer") || requestId || text !== msg.text) continue;
+    clearTimeout(pending.timer);
+    pendingRedelivers.delete(seq);
+    const bubble = userBubbles.get(seq);
+    if (bubble) removeUserBubble(seq, bubble);
+    return;
+  }
+}
+
 function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryReceipt): void {
   const bubble = userBubbles.get(seq);
   const pending = pendingRedelivers.get(seq);
@@ -5496,13 +5513,20 @@ function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryRece
   if (reason) {
     if (!pending) return;
 
-    if (reason === "gone" && !send(pending.original)) {
-      enableRetry(bubble);
-      noticeSendFailed();
-
+    if (reason === "gone") {
+      if (!send(pending.original)) {
+        enableRetry(bubble);
+        noticeSendFailed();
+        return;
+      }
+      pending.awaitingHistory = true;
+      pending.timer = setTimeout(() => {
+        pendingRedelivers.delete(seq);
+        enableRetry(bubble);
+      }, REDELIVER_TIMEOUT_MS);
+      pendingRedelivers.set(seq, pending);
       return;
     }
-
     removeUserBubble(seq, bubble);
 
     return;
@@ -5575,9 +5599,9 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
             runStartAt = eventTime();
           }
           const entryRequestId = resolveUserEntryRequestId(entry.item, entry.item.text, restoring);
-          const sentHere = !!entryRequestId && entryRequestId === unconfirmedSend?.requestId
-            && unconfirmedSend.conversationId === selectedConversationId;
-          confirmSentText(entry.item.text, entryRequestId);
+          const sentHere = !!entryRequestId && unconfirmedSends.get(entryRequestId)?.conversationId === selectedConversationId;
+          confirmSentText(entry.item.text, entryRequestId, restoring);
+          if (!restoring) replaceRetriedBubble(entryRequestId, entry.item.text);
           const resent = resending && resending.conversationId === selectedConversationId && resending.text === entry.item.text ? resending : null;
           resending = null;
           resendAfterConnect.delete(selectedConversationId);
@@ -5738,7 +5762,10 @@ function flushQueuedSends(): void {
   for (const queued of queuedSends.splice(0)) {
     channel.port.postMessage(queued);
 
-    if (unconfirmedSend?.postedOn === "queued" && queued.kind === "client" && queued.msg.type === "task_action" && queued.msg.request.requestId === unconfirmedSend.requestId) unconfirmedSend.postedOn = channel.port;
+    if (queued.kind === "client" && queued.msg.type === "task_action") {
+      const pending = unconfirmedSends.get(queued.msg.request.requestId);
+      if (pending?.postedOn === "queued") pending.postedOn = channel.port;
+    }
   }
 }
 
@@ -5871,7 +5898,6 @@ materialsTray = new MaterialsTray({
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
     inputEl.focus({ preventScroll: true });
   },
-  onAddFiles: (files) => { void attachments.addFiles(files); },
   onRemove: removeDraftMaterials,
 });
 materialsTray.sync();
@@ -5974,35 +6000,58 @@ function noticeSendFailed(): void {
   addMsg("msg notice", "这条消息没有发出。侧栏和扩展后台断开了。你的文字和引用都还在。连接恢复后，再发送一次。");
 }
 
-let unconfirmedSend: { requestId: string; text: string; ask: PendingAsk | null; attachments: ReturnType<typeof attachments.getAttachments>; conversationId: string; postedOn: chrome.runtime.Port | "queued" } | null = null;
+type UnconfirmedSend = {
+  requestId: string;
+  text: string;
+  ask: PendingAsk | null;
+  attachments: Attachment[];
+  pages: PageContext[];
+  conversationId: string;
+  postedOn: chrome.runtime.Port | "queued";
+  notice?: HTMLElement;
+};
+const unconfirmedSends = new Map<string, UnconfirmedSend>();
 
-function confirmSentText(text: string, requestId?: string): void {
-  if (!unconfirmedSend) return;
+function confirmSentText(text: string, requestId?: string, restoring = false): void {
+  requestId ??= resolveUserEntryRequestId(null, text, restoring);
+  if (!requestId) return;
+  unconfirmedSends.get(requestId)?.notice?.remove();
+  unconfirmedSends.delete(requestId);
+}
 
-  if (requestId ? unconfirmedSend.requestId === requestId : unconfirmedSend.text === text) unconfirmedSend = null;
+function restoreSubmission(lost: UnconfirmedSend): boolean {
+  if (selectedConversationId !== lost.conversationId || !unconfirmedSends.has(lost.requestId)) return false;
+  if (!currentDraftReady || inputEl.value || pendingAsk || attachments.reading() || attachments.getAttachments().length || tabMentions.items().length) return false;
+  inputEl.value = withoutQuoteHeads(lost.text, lost.attachments.filter(a => a.type === "quote"));
+  if (lost.attachments.length) attachments.restore(lost.attachments, selectedConversationId);
+  if (lost.pages.length) tabMentions.restore(lost.pages.map(page => ({...page, status: "pending"})));
+  if (lost.ask) applyPendingAsk(lost.ask);
+  autoResize();
+  saveDraft();
+  confirmSentText(lost.text, lost.requestId);
+  return true;
 }
 
 function restoreLostSend(): void {
-  const lost = unconfirmedSend;
-
-  if (!lost || lost.postedOn === "queued" || lost.postedOn === channel.port || lost.conversationId !== selectedConversationId) return;
-  unconfirmedSend = null;
-  materialsTray?.forgetRequest(lost.conversationId, lost.requestId);
-
-  if (resending?.conversationId === lost.conversationId && resending.text === lost.text) resending = null;
-
-  if (!inputEl.value.trim() && !pendingAsk) {
-    inputEl.value = withoutQuoteHeads(lost.text, lost.attachments.filter(a => a.type === "quote"));
-
-    if (lost.attachments.length > 0) attachments.restore(lost.attachments, selectedConversationId);
-
-    if (lost.ask) applyPendingAsk(lost.ask);
-    autoResize();
-    saveDraft();
+  for (const lost of unconfirmedSends.values()) {
+    if (lost.postedOn === "queued" || lost.postedOn === channel.port || lost.conversationId !== selectedConversationId || lost.notice?.isConnected) continue;
+    materialsTray?.forgetRequest(lost.conversationId, lost.requestId);
+    if (resending?.conversationId === lost.conversationId && resending.text === lost.text) resending = null;
+    if (restoreSubmission(lost)) {
+      addMsg("msg notice", "断线时没有收到发送确认。已放回输入框，重新发送前请先核对会话。");
+      continue;
+    }
+    const label = lost.text.slice(0, 40) || `${lost.attachments.length} 个附件`;
+    const notice = addMsg("msg notice", `「${label}」没有收到发送确认。请先处理输入框里的草稿，再取回这条消息。`);
+    lost.notice = notice;
+    const recover = document.createElement("button");
+    recover.type = "button";
+    recover.textContent = "取回消息";
+    recover.onclick = () => {
+      if (!restoreSubmission(lost)) recover.textContent = "请先清空输入框和材料";
+    };
+    notice.append(recover);
   }
-
-  sendFailNotifiedFor = null;
-  noticeSendFailed();
 }
 
 type SendAfterRead = { notice: HTMLElement | null; text: string | null; items: string; target: TaskReceipt | null };
@@ -6135,7 +6184,7 @@ function submitInput(input: SubmittedInput, keepDraft = false): boolean {
   if (!panelActivity.running && !held) { currentCitationSource = citationPage ? captureCitationContext(citationPage) : null; citationRequestPending = true; }
 
   const queued = queuedSends.some((e) => e.kind === "client" && e.msg.type === "task_action" && e.msg.request.requestId === request.requestId);
-  unconfirmedSend = { requestId: request.requestId, text, ask, attachments: pendingAtts, conversationId: conversation, postedOn: queued ? "queued" : channel.port ?? "queued" };
+  unconfirmedSends.set(request.requestId, { requestId: request.requestId, text, ask, attachments: pendingAtts, pages: mentioned, conversationId: conversation, postedOn: queued ? "queued" : channel.port ?? "queued" });
 
   materialsTray?.noteRequestSent({ ...request, context: context ?? (activeTabInfo ? {
     tabId: activeTabInfo.id, title: activeTabInfo.title, url: activeTabInfo.url,

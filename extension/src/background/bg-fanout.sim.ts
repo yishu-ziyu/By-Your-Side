@@ -270,6 +270,18 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     await settle();
     assert.equal(sessionGetCalls, sessionGetsBeforeTab, "non-complete tabs.onUpdated must not scan control gates or workingTabs");
 
+    const lost = { kind: "redeliver", seq: 90001, text:"恢复一次", conversationId:"default" };
+    panelA.onMessage.fire(lost);
+    panelA.onMessage.fire(lost);
+    await settle();
+    const retries = () => panelA.received.flatMap(m => m.kind === "delivery" && m.seq === lost.seq ? [m.reason] : []);
+    assert.deepEqual(retries(), ["gone","gone"]);
+    panelA.onMessage.fire({ kind: "client", msg: {type:"user_message", text:lost.text, conversationId:"default"} });
+    await settle();
+    panelA.onMessage.fire(lost);
+    await settle();
+    assert.equal(retries().at(-1), "resent");
+
     assert.ok(localGetNullCalls <= 4, `startup/background index must not call local.get(null) (only uplink reads; got ${localGetNullCalls})`);
   } finally {
     if (prevChrome === undefined) delete (globalThis as Record<string, unknown>).chrome;

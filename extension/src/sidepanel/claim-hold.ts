@@ -21,7 +21,7 @@ export function readbackKey(
 
   if (typeof readback.slot === "string" && readback.slot) return `${scope}\u0000slot:${readback.slot}`;
 
-  return typeof target === "string" && target ? `${scope}\u0000${target}` : `name\u0000${readback.name || "这一栏"}`;
+  return typeof target === "string" && target ? `${scope}\u0000${target}` : `${scope}\u0000name\u0000${readback.name || "这一栏"}`;
 }
 
 export function nextWorkingTab(current: string, name: string, params: Record<string, unknown>, toolCallId: string): string {

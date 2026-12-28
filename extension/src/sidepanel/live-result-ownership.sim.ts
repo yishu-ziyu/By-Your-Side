@@ -5,7 +5,9 @@ import {VoiceClient} from './voice-client.js';
 function call(t: TestContext) {
   t.mock.timers.enable({apis:['Date','setInterval','setTimeout'],now:1_000_000});
   const played:string[]=[], marks:Array<{point:string;ref?:string}>=[], sent:Array<{type:string}>=[];
+  const transcripts:string[]=[];
   const client=new VoiceClient(m=>{
+    if (m.command.kind === "gpt_live_transcript") transcripts.push(m.command.text);
     if(m.command.kind==='playback_done')played.push(m.command.responseId);
     if(m.command.kind==='timing')marks.push({point:m.command.point,ref:m.command.ref});
     return true;
@@ -25,7 +27,7 @@ function call(t: TestContext) {
   const refs=(point:string)=>marks.filter(m=>m.point===point).map(m=>m.ref);
 
   return {
-    client,played,refs,sent,
+    client,played,refs,sent,event,receive,transcripts,
     wait(ms:number){for(let passed=0;passed<ms;passed+=50)t.mock.timers.tick(50);},
     result(id:string){receive({kind:'delegation_context',delegationId:id,channel:'speakable',text:'查到了'});event({type:'delegation.context.appended',delegation_item_id:id});},
     progress(){receive({kind:'live_context',channel:'speakable',text:'还在做，稍等。'});event({type:'session.context.appended'});},
@@ -113,4 +115,24 @@ test('插话后才送来的新结果仍可正常确认',t=>{
   c.begin('u2','user');c.wait(500);c.end('u2','user');c.result('new');
   c.begin('a2','assistant');c.sound();c.end('a2','assistant');
   assert.deepEqual(c.played,['new']);assert.deepEqual(c.refs('result_audio'),['new']);
+});
+
+test("同一委派的开工确认不能触发结果重发", t => {
+  const c = call(t);
+  c.receive({kind:"delegation_context", delegationId:"job", channel:"commentary", text:"开始查找"});
+  c.result("job");
+  c.wait(3000);
+  assert.deepEqual(c.refs("result_resent"), []);
+  c.event({type:"delegation.context.appended", delegation_item_id:"job"});
+  c.wait(3000);
+  assert.deepEqual(c.refs("result_resent"), ["job"]);
+});
+
+test('空白或缺失的语音转写也会结束这一轮等待', t => {
+  const c = call(t);
+  c.begin("one","user");
+  c.event({type:"turn.done",turn:{id:"one",role:"user",transcript:"   "}});
+  c.begin("two","user");
+  c.event({type:"turn.done",turn:{id:"two",role:"user"}});
+  assert.deepEqual(c.transcripts, ["",""]);
 });

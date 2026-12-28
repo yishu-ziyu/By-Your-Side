@@ -223,7 +223,8 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
     messagesEl: {
       querySelectorAll: (sel: string) => (sel === ".msg.user" ? bubbles : []),
     },
-    unconfirmedSend: { requestId: "req-2", text: "继续", conversationId: "conv-1" } as { requestId: string; text: string; conversationId: string } | null,
+    channel: {port: "current"},
+    unconfirmedSends: new Map(["req-1", "req-2"].map(requestId => [requestId, { requestId, text: "继续", conversationId: "conv-1", postedOn: "current" }])),
   };
 
   vm.createContext(sandbox);
@@ -232,7 +233,7 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
   const fnBubbleFor = sandbox as unknown as {
     lastUserBubbleFor: (text: string, requestId?: string) => typeof bubble1 | null;
     bindUserBubbleRequestId: (text: string, requestId?: string) => typeof bubble1 | null;
-    syncReceiptBubbleRequestId?: (receipt: { text: string; requestId: string; conversationId: string; originConversationId?: string }) => void;
+    syncReceiptBubbleRequestId?: (receipt: { text: string; requestId: string; conversationId: string; originConversationId?: string; status?: string }) => void;
     confirmSentText: (text: string, requestId?: string) => void;
     readEntryRequestId?: (item: unknown) => string | undefined;
     resolveUserEntryRequestId?: (item: unknown, text: string, restoring: boolean) => string | undefined;
@@ -252,14 +253,18 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
   assert.equal(bubble2.dataset.requestId, "req-2");
 
   fnBubbleFor.confirmSentText("继续", "req-1");
-  assert.equal(sandbox.unconfirmedSend?.requestId, "req-2");
+  assert.deepEqual([...sandbox.unconfirmedSends.keys()], ["req-2"]);
 
   fnBubbleFor.confirmSentText("继续", "req-2");
-  assert.equal(sandbox.unconfirmedSend, null);
+  assert.equal(sandbox.unconfirmedSends.size, 0);
 
-  sandbox.unconfirmedSend = { requestId: "req-3", text: "继续", conversationId: "conv-1" };
+  sandbox.unconfirmedSends.set("req-3", { requestId: "req-3", text: "继续", conversationId: "conv-1", postedOn: "current" });
   fnBubbleFor.confirmSentText("继续");
-  assert.equal(sandbox.unconfirmedSend, null);
+  assert.equal(sandbox.unconfirmedSends.size, 0);
+
+  sandbox.unconfirmedSends.set("req-4", { requestId: "req-4", text: "继续", conversationId: "conv-1", postedOn: "current" });
+  fnBubbleFor.syncReceiptBubbleRequestId?.({ text: "", requestId: "req-4", conversationId: "conv-2", originConversationId: "conv-1", status: "queued" });
+  assert.equal(sandbox.unconfirmedSends.size, 0);
 
   assert.equal(fnBubbleFor.readEntryRequestId?.({ kind: "user", text: "继续", requestId: "req-live" }), "req-live");
   assert.equal(
@@ -272,14 +277,14 @@ test("II-1: lastUserBubbleFor and confirmSentText bind by requestId before text 
   );
   assert.equal(fnBubbleFor.readEntryRequestId?.({ kind: "user", text: "继续" }), undefined);
 
-  sandbox.unconfirmedSend = { requestId: "req-live-1", text: "继续", conversationId: "conv-1" };
+  sandbox.unconfirmedSends.set("req-live-1", { requestId: "req-live-1", text: "继续", conversationId: "conv-1", postedOn: "current" });
   assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续" }, "继续", true), undefined);
   assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续" }, "继续", false), "req-live-1");
   assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "其他" }, "其他", false), undefined);
   assert.equal(fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续", requestId: "req-explicit" }, "继续", false), "req-explicit");
   const liveResolved = fnBubbleFor.resolveUserEntryRequestId?.({ kind: "user", text: "继续" }, "继续", false);
   fnBubbleFor.confirmSentText("继续", liveResolved);
-  assert.equal(sandbox.unconfirmedSend, null);
+  assert.equal(sandbox.unconfirmedSends.size, 0);
 });
 
 test("VII-2: PageNotesStore persists modelConversationId safely", () => {

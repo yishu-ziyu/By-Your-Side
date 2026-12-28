@@ -47,7 +47,6 @@ interface MaterialsTrayOptions {
   mentions(): MentionedTab[];
   attachments(): AttachmentSnapshot[];
   onMention(): void;
-  onAddFiles(files: File[]): void;
   onRemove(items: TrayRemoval[]): (() => void) | void;
 }
 
@@ -103,7 +102,7 @@ export class MaterialsTray {
       if (!event.dataTransfer?.files.length) return;
       event.preventDefault();
       this.root.classList.remove("is-over");
-      opts.onAddFiles(Array.from(event.dataTransfer.files));
+      // WHY: 父级输入框已经统一接收拖入文件，材料条只收起高亮。
     });
     let width = 0;
     new ResizeObserver(([entry]) => {
@@ -147,7 +146,11 @@ export class MaterialsTray {
       return;
     }
 
-    const signature = JSON.stringify({ draft, expanded: this.expanded, preview: this.previewKey, delivery: this.delivery(), materials: this.materials, selected: [...this.selected], undo: this.undo?.label ?? null });
+    const preview = this.materials.find(item => item.key === this.previewKey);
+    const previewContent = preview?.kind === "page" ? this.pageOf(preview)?.url
+      : preview?.kind === "selection" ? this.opts.selection()?.text
+      : preview ? this.attachmentOf(preview)?.text : undefined;
+    const signature = JSON.stringify({ previewContent: previewContent?.slice(0, PREVIEW_TEXT_MAX + 1), draft, expanded: this.expanded, preview: this.previewKey, delivery: this.delivery(), materials: this.materials, selected: [...this.selected], undo: this.undo?.label ?? null });
 
     if (signature === this.lastSignature) return;
     this.lastSignature = signature;

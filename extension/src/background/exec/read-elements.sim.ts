@@ -107,3 +107,8 @@ test("readElements constructs unique paths without per-ancestor querySelectorAll
     assert.equal(hits[0]!.textContent, res.elements[i]!.text);
   }
 });
+
+test("单元素读取仅接受布尔类型的 any 标志", async () => {
+  const { readElement } = await import("./read-element.js");
+  await assert.rejects(readElement({ target: "css=div", any: "false" } as never), /any.*布尔/);
+});

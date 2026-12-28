@@ -1614,7 +1614,9 @@ if(required.includes(key))candidates.set(key,attachment);
           ? [...rawContent, { type: "text", text: liveActivity }]
           : rawContent;
 
-        return {ok:true, content,
+        const details = name === "click" && isRecord(result) && isRecord(result.details) ? result.details : undefined;
+        const opened = details && isRecord(details.newTab) ? details.newTab.tabId : undefined;
+        return {ok:true, content, ...(typeof opened === "number" ? { openedTabId: opened } : {}),
           toolCallId, executionFact:executionFact(),
           ...(readback?{readback,transportId:toolCallId?this.rpc?.getTransportId?.(toolCallId):undefined}:{}),
           ...(feedback?{feedback}:{})};
@@ -2770,8 +2772,8 @@ return;}
 
     if(index>=0)this.pendingCorrections.splice(index,1);
   }
-  private clearPiSteeringQueue(): { cleared: boolean; withdrawn?: Promise<boolean> } {
-    try { return { cleared: true, withdrawn: this.session?.clearQueue().withdrawn }; }
+  private clearPiSteeringQueue(unread?: readonly string[]): { cleared: boolean; withdrawn?: Promise<boolean> } {
+    try { return { cleared: true, withdrawn: this.session?.clearQueue(unread).withdrawn }; }
     catch (error) { this.runTrace.record("steer_queue_clear_failed", { error }); return { cleared: false }; }
   }
   private consumeCorrection(text:string,deliveryId?:string):void{
@@ -2811,7 +2813,7 @@ return;}
 
     if(this.pendingCorrections.length===0)return true;
 
-    const { cleared, withdrawn } = this.clearPiSteeringQueue();
+    const { cleared, withdrawn } = this.clearPiSteeringQueue(this.pendingCorrections.map(record => record.input!));
 
     if(!cleared){
       this.runTrace.record("steer_unconsumed",{reason,count:this.pendingCorrections.length,texts:this.pendingCorrections.map(record=>record.input),uncleared:true});

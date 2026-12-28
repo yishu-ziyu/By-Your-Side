@@ -63,3 +63,40 @@ test('改口中止旧规划不播服务故障，第二句仍正常回复',async 
   await talk('one','点第二个');await talk('two','改点第三个');
   assert.deepEqual(events.flatMap(e=>e.kind==='delegation_context'&&e.channel==='speakable'?[e.text]:[]),['已打开第三个']);
 });
+
+test("转写晚于委派两秒仍使用同轮原话", async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const speech=new LiveSpeech();
+  speech.begin("turn");
+  const signal=speech.confirmed("turn");
+  t.mock.timers.tick(2000);
+  speech.finish("turn");
+  assert.equal((await signal)?.aborted,false);
+  speech.close();
+});
+
+test("只认可本次点击真正新开的前台标签",async()=>{
+  for(const id of [2,3]) {
+    let clicked=false;
+    const url="https://example.org/",next=url+"next";
+    const result=await runDirect({row:1,column:1},{
+      inputId:"q",tabId:1,text:"打开第一个链接",signal:new AbortController().signal,current:()=>true,
+      active:async()=>({id:clicked?id:1,windowId:1,active:true,working:true,title:"links",url:clicked?next:url}),
+      observe:async()=>({id:"a",tabId:1,url,voiceGrid:{row:1,column:1,target:"@1"},controls:[{ref:"@1",role:"link",url:next}]}) as never,
+      run:async()=>{clicked=true;return {ok:true,openedTabId:2};},
+    });
+    assert.equal(result.kind,id===2?"action":"clarify");
+  }
+});
+
+test("没有话轮号时，委派仍使用合法的任务请求编号",async t=>{
+  let requestId:string|undefined;
+  const session=new GptLiveSession({getSnapshot:()=>null,
+    emit:e=>{if(e.kind==="input_turn")session.command({kind:"commit",turn:e.turn,input:{}});},
+    route:async(_text,_current,ctx)=>{requestId=ctx.requestId;return {kind:"silent"};},
+  });
+  t.after(()=>session.close(false));
+  session.command({kind:"delegation",delegationId:"d-1",text:"做报告"});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(requestId??"",/^[\w-]{1,128}$/);
+});

@@ -93,6 +93,7 @@ export function mountAnswerCommand(opts: {
       run: async () => {
         const body = answer.cloneNode(true) as HTMLElement;
         body.querySelectorAll(".answer-actions,.answer-panel,.answer-command-menu").forEach((n) => n.remove());
+        body.querySelectorAll(".shorten-off").forEach(node => node.classList.remove("shorten-off"));
         opts.continueInNew(answerPlainText(body).slice(0, 400));
       },
     },

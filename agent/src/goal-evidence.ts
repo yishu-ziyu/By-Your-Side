@@ -77,11 +77,13 @@ export function goalEvidence(text: string, budget: number, query: string): strin
     if (used + size > budget) return;
     selected.add(index); used += size;
   };
+  const ranked = chunks.map((chunk, index) => ({ index, score: chunk.score })).sort((a, b) => b.score - a.score || a.index - b.index);
+  if (ranked[0]?.score) take(ranked[0].index);
   take(0);
   if (text.includes('Source URL: ')) {
     chunks.forEach((chunk, index) => { if (SOURCE_URL_RE.test(text.slice(chunk.start, chunk.end))) take(index); });
   }
-  for (const { index } of chunks.map((chunk, index) => ({ index, score: chunk.score })).sort((a, b) => b.score - a.score || a.index - b.index)) take(index);
+  for (const { index } of ranked) take(index);
   if (!selected.size) return text.slice(0, budget);
   const ranges: Array<{ start: number; end: number }> = [];
   for (const index of [...selected].sort((a, b) => a - b)) {

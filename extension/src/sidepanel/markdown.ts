@@ -33,8 +33,7 @@ function codeBlockHead(code: Element): HTMLElement {
   const wrap = document.createElement("button");
   wrap.type = "button";
   wrap.className = "code-block-wrap";
-  wrap.setAttribute("aria-label", "换行");
-  wrap.setAttribute("aria-pressed", "true");
+  wrap.setAttribute("aria-label", "不换行");
   wrap.dataset.codeBlock = TOKEN;
   const copy = document.createElement("button");
   copy.type = "button";
@@ -91,7 +90,11 @@ function flash(button: HTMLElement, state: "copied" | "failed"): void {
   void button.offsetWidth;
   button.classList.add(state);
   clearTimeout(Number(button.dataset.copiedTimer));
-  button.dataset.copiedTimer = String(setTimeout(() => button.classList.remove(state), COPIED_MS));
+  button.setAttribute("aria-label", state === "copied" ? "已复制" : "复制失败");
+  button.dataset.copiedTimer = String(setTimeout(() => {
+    button.classList.remove(state);
+    button.setAttribute("aria-label", "复制代码");
+  }, COPIED_MS));
 }
 
 if (typeof document !== "undefined") document.addEventListener("click", openGatedImage);
@@ -106,7 +109,7 @@ if (IN_SIDE_PANEL) {
 
     if (button.classList.contains("code-block-wrap")) {
       const wrapped = !block.classList.toggle("code-block-nowrap");
-      button.setAttribute("aria-pressed", String(wrapped));
+      button.setAttribute("aria-label", wrapped ? "不换行" : "换行");
 
       return;
     }

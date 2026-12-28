@@ -132,3 +132,10 @@ test("small directories fit in one read, but feeds and long release descriptions
   assert.ok(releases.length < 2250);
   assert.match(releases,/preview shortened/);
 });
+
+test("仓库搜索结果的已读标识可直接复用",async()=>{
+  const collection:SiteCollection={...sample,page:"repoSearch",url:"https://github.com/search?q=cli&type=repositories",
+    items:[{id:"cli/cli",title:"CLI"},{id:"tools/lib.js",title:"Library"}]};
+  const result=await runSiteMethod({id:"github.repositories",seenIds:["cli/cli"]},runtime(collection));
+  assert.deepEqual(result.items,[collection.items[1]]);
+});

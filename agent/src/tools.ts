@@ -1281,7 +1281,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       execute: async (_id, params) => {
         const data = (await call("fetch", params)) as ToolContract["fetch"]["data"];
         const text = formatFetchReply(data as FetchReply);
-        const reason = fetchFailureReason(data as FetchReply);
+        const reason = fetchFailureReason(data as FetchReply, params.method);
 
         return reason
           ? { content: [{ type: "text" as const, text }], details: { ...data, reason }, isError: true as const }
