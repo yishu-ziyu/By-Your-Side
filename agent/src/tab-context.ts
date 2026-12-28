@@ -57,14 +57,14 @@ export function referenceNote(refs?: PageReferences): string {
   const roles = [
     ["当前页", refs.current],
     ["刚浏览的上一页", refs.previous],
-    ...refs.earlierQuestions.map((id, i) => [`此前第 ${i+1} 次提问所在页`, id]),
+    ...refs.earlierQuestions.map(id => ["此前提问所在页", id]),
   ] as const;
   const rows = roles.flatMap(([role,id]) => {
     const page = refs.pages.find(p => p.id === id);
     return page ? [`${role} → tab ${page.id} ${JSON.stringify(page.title)} ${page.address}`] : [];
   });
   return [
-    "[Page references at the time of this question. For a previously viewed page use the prior active tab below. For prior discussion use the conversation. Read any missing requested source with snapshot({tabId}) before comparing. Explicit selections take precedence. No action is authorized by this context.]",
+    "[Page references at the time of this question. For a previously viewed page use the prior active tab below. Earlier questions list only recent, still-matching pages in chronological order. Use the conversation for question numbers. Read any missing requested source with snapshot({tabId}) before comparing. Explicit selections take precedence. No action is authorized by this context.]",
     wrapPageContent(rows.join("\n")),
   ].join("\n");
 }

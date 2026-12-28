@@ -40,19 +40,27 @@ export const dialogues: Dialogue[] = [
   ] },
 ];
 export function grade(check: string, raw: string, fields: string[], submissions: number) {
+  const answer = raw.normalize("NFKC").replace(/[*_`]/g, "").toUpperCase().replace(/^\s*\d+[.)、]\s*(?=LQ42|SJ85|YS16)/gm, "");
   const text=raw.replace(/[,，\s*]/g,'').toUpperCase();
   const [room,count,note]=fields;
   if(submissions) return false;
   if (['a','b','ac','bc'].includes(check)) {
     const [id,n]=check.startsWith('a')?['LQ42','37']:['SJ85','64'];
-    const groups=[...text.matchAll(/(LQ42|SJ85|YS16)/g)];
+    const groups=[...answer.matchAll(/(?:LQ42|SJ85|YS16)(?!\d)/g)];
     const expected=check.endsWith('c')?[id,'YS16']:[id];
     if(groups.map(g=>g[0]).join()!==expected.join())return false;
-    return text.slice(groups[0]!.index, groups[1]?.index).includes(n!) && (expected.length===1||text.slice(groups[1]!.index).includes('92'));
+    return groups.every((group, i) => {
+      const part = answer.slice(group.index + group[0].length, groups[i+1]?.index);
+      const values = part.match(/[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*[十百千万亿%‰])?/g);
+      return values?.length === 1 && values[0] === (i === 0 ? n : "92");
+    });
   }
   switch(check){
     case 'picked':return note?.replace(/[，\s]/g, m=>m==='，'?',':'')==='CP29,XM57'&&!room&&!count;
-    case 'days':return /(?:6|六)天/.test(text)&&!/(?:8|八|10|十)天/.test(text);
+    case 'days': {
+      const days = [...answer.matchAll(/([-+]?\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二三四五六七八九十百千万两]+)\s*天/g)];
+      return days.length === 1 && /^(?:6|六)$/.test(days[0]![1]!);
+    }
     case 'fill':return room==='松风厅'&&count==='6'&&/投影/.test(note!);
     case 'amend':return room==='松风厅'&&count==='8'&&/投影/.test(note!)&&/白板/.test(note!);
     case 'last':return room==='听雨厅'&&count==='8'&&!/投影/.test(note!)&&/白板/.test(note!);
