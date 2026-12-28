@@ -454,6 +454,20 @@ test("给任务起名时页面已经换掉，旧名称不能发布",async()=>{
   assert.equal(count,2);
 });
 
+test("同一网站内切页也要重试尚未完成的自动起名",async()=>{
+  let pages=[{url:"https://first.example/"}],count=0;
+  const summary={title:"原名"};
+  const manager=Object.assign(Object.create(ConversationManager.prototype),{
+    taskNames:new Map(),entries:new Map([["c",{summary,runtime:{session:{nameTask:async()=>++count===1?"旧页面":"新页面"}}}]]),
+    progress:new Map([["c",{visitedPages:()=>pages,snapshot:()=>({runId:"run",goal:"看网页"})}]]),saveCatalog(){},emit(){},
+  });
+  manager.nameTask("c",{runId:"run",goal:"看网页"},pages);
+  pages=[{url:"https://first.example/detail"}];
+  await new Promise(done=>setImmediate(done));
+  assert.equal(summary.title,"新页面");
+  assert.equal(count,2);
+});
+
 test("未返回结果的纯读取任务不声称修改过页面",async()=>{
   let message="";
   const manager=Object.assign(Object.create(ConversationManager.prototype),{
