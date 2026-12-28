@@ -39,3 +39,7 @@ test("编号列表和自然中文不引入多余的数量", () => {
   assert.ok(grade("days", "一共六天", [], 0));
   assert.equal(grade("days", "十六 天", [], 0), false);
 });
+
+test("带倍率或百分号的数值不是缺陷个数", () => {
+  for (const value of ["92万", "92 千", "92%"]) assert.equal(grade("bc", "SJ85 64；YS16 " + value, [], 0), false);
+});
