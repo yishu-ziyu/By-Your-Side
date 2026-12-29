@@ -6,12 +6,12 @@ export class PendingControlTimeout {
     private readonly onTimeout: () => void,
   ) {}
 
-  arm(): void {
+  arm(delayMs = this.timeoutMs): void {
     this.pause();
     this.timer = setTimeout(() => {
       this.timer = null;
       this.onTimeout();
-    }, this.timeoutMs);
+    }, delayMs);
   }
 
   pause(): void {

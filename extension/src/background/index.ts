@@ -2102,6 +2102,9 @@ const gate = new ControlGate();
 let team = new TeamControl();
 const CONTROL_STORE = `controlGate:${conversationId}`;
 const CONTROL_TIMEOUT_MS = 10_000;
+// WHY: After acknowledgement the session has 30 seconds to start again. Allow delivery time within the 45-second control request.
+const HANDBACK_PROGRESS_MS = 35_000;
+let expiredHandback: {groupId:string; generation:number} | undefined;
 const STEP_STILL_RUNNING = "助手手上的一步超过 10 秒还没结束，这一页可能还会被它改动。";
 let controlRequestSeq = 0;
 let handbackCaptureSeq = 0;
@@ -2536,6 +2539,17 @@ function failPendingControl(requestId: string, reason: string): void {
 
   if (!pending) return;
 
+  if (pending.action === "handback") {
+    const view = team.view();
+    if (view) expiredHandback = {groupId:view.groupId, generation:view.generation};
+    if (pending.acknowledged && view) {
+      const members = view.members.map(member => member.phase === "restoring" ? {...member, phase:"user" as const} : member);
+      team.hydrate({...view, members, phase:members.every(m => m.phase === "user") ? "user" : "partial"});
+      emitTeam();
+      reason = "未能及时确认原任务已恢复，尚未交还的页面仍归你。";
+    }
+    if (remoteControl?.request.requestId === requestId) finishRemoteControl(false, reason, true);
+  }
   undoPendingControl(pending, pending.action === "takeover" ? pending.fallbackStatus : "user");
 
   emitNotice(reason, "error");
@@ -2555,6 +2569,21 @@ function restoreCapturedMembers(pending: PendingHandback, members: TeamMemberVie
     refreshObservedDocument(page.tabId, key(member.sessionId), page.documentId, page.url);
     void glowPage(key(member.sessionId), page.tabId);
   }
+}
+
+function staleHandbackProgress(incoming: NonNullable<ReturnType<TeamControl["view"]>>): boolean {
+  if (!["restored","restoring","partial"].includes(incoming.phase)) return false;
+  if (expiredHandback?.groupId === incoming.groupId && expiredHandback.generation === incoming.generation) return true;
+  const expected = team.view();
+  if (!expected || expected.phase === "aborted") return true;
+  const pending = exchange.pending;
+  if (pending?.action !== "handback") return false;
+  if (!pending.acknowledged || incoming.members.length !== expected.members.length) return true;
+  return incoming.members.some(member => {
+    const before = expected.members.find(item => item.sessionId === member.sessionId);
+    return !before || (before.tabId != null && member.tabId !== before.tabId)
+      || (before.capturedAt != null && member.capturedAt !== before.capturedAt);
+  });
 }
 
 function finishAcknowledgedHandback(members: TeamMemberView[], allRestored: boolean): void {
@@ -2640,14 +2669,17 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
       return;
     }
 
+    expiredHandback = undefined;
     team.hydrate(msg.team);
   }
 
   const view = team.view();
   // WHY: The first handback reply can acknowledge only the start of the restore. Keep the captured pages until the matching member updates arrive.
   if (view?.members.some(member => member.phase === "restoring")) {
-    pending.acknowledged = true;
-    pending.timeout.arm();
+    if (!pending.acknowledged) {
+      pending.acknowledged = true;
+      pending.timeout.arm(HANDBACK_PROGRESS_MS);
+    }
     return;
   }
   clearPendingControl(pending.requestId);
@@ -2742,7 +2774,7 @@ return;}
     } else if (msg.type === "team_status") {
       const incoming = msg.team;
 
-      if (!incoming) return;
+      if (!incoming || staleHandbackProgress(incoming)) return;
       const acc = acceptIncomingTeam({
         incoming,
         local: team.view(),
@@ -3606,7 +3638,12 @@ return;}
 
   let settle=()=>{};
   const settled=new Promise<void>(resolve=>{settle=resolve;});
-  const current={request,timer:setTimeout(()=>finishRemoteControl(false,'页面控制结果尚无法确认。',true),45000),abortAck:undefined as ((ok:boolean)=>void)|undefined,settled,settle};remoteControl=current;
+  const current={request,timer:setTimeout(() => {
+    if (remoteControl?.request !== request) return;
+    if (exchange.pending?.action === "handback" && exchange.pending.requestId === request.requestId) {
+      failPendingControl(request.requestId, "页面控制结果尚无法确认。");
+    } else finishRemoteControl(false,"页面控制结果尚无法确认。",true);
+  },45_000),abortAck:undefined as ((ok:boolean)=>void)|undefined,settled,settle};remoteControl=current;
 
   try{
     if(request.action==='abort'){
