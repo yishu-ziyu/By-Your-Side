@@ -260,7 +260,7 @@ try {
   measured.stopConfirmGoneMs = confirmGoneMs; measured.stopPanelIdleMs = idleMs;
   check("g 等确认时点「停」：服务器 0 条，确认和任务 2 秒内结束", sent() === sentBeforeG && confirmGoneMs <= 2000 && idleMs <= 2000 && !(await panelText()).includes("G 不该出现。"), { sentDelta: sent() - sentBeforeG, confirmGoneMs, idleMs });
   const runG = await lastRun();
-  check("g 侧栏：那一步写「没发：你中止了任务」，不标失败", !!runG?.steps.some(step => step.text.includes("没发：你中止了任务")) && runG.steps.every(step => !step.error), { run: runG });
+  check("g 侧栏：那一步写「没发：你已接管或中止任务」，不标失败", !!runG?.steps.some(step => step.text.includes("没发：你已接管或中止任务")) && runG.steps.every(step => !step.error), { run: runG });
   await panelShot("g-panel.png");
 
   const confirmThenDecline = async (key: "h" | "j" | "o", text: string) => {
