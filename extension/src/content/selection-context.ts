@@ -61,8 +61,9 @@ export function selectionSurrounding(range: Range, text: string, limit: number):
     return clip((forward ? parts : parts.reverse()).join(''), forward);
   };
 
-  const before = collect(false);
-  const after = collect(true);
+  const prior = collect(false), next = collect(true);
+  const before = inCode(start.parentElement) ? prior : prior.trimEnd();
+  const after = inCode(end.parentElement) ? next : next.trimStart();
 
   let heading = '';
   const back = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
