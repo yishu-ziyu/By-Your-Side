@@ -157,7 +157,8 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     permissions: { onAdded: makeEvent(), onRemoved: makeEvent(), async contains() { return false; } },
   };
 
-  const settle = () => new Promise((r) => setTimeout(r, 40));
+  const realTimeout = setTimeout;
+  const settle = () => new Promise((r) => realTimeout(r, 40));
 
   try {
     await import("./index.js");
@@ -370,6 +371,7 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     await settle();
     assert.ok(panelA.received.some(m=>m.kind==="handoff_phase" && m.phase==="user"));
 
+    t.mock.timers.enable({apis:["setTimeout"]});
     panelA.received.length=0;
     inproc.onMessage.fire({type:"task_control",requestId:"resume-again",conversationId:"conv-9",action:"resume",runId:"same-run"});
     await settle();
@@ -380,15 +382,75 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     await settle();
     const recovered=()=>panelA.received.filter(m=>m.kind==="handoff_phase" && m.phase==="agent");
     assert.equal(recovered().length,0,"确认恢复中，仍未成功交还");
+    t.mock.timers.tick(11_000);
+    await settle();
+    assert.equal(panelA.received.some(m=>m.kind==="handoff_phase" && m.phase==="user"),false,"主会话已确认恢复，11 秒时不能误报交还超时");
     inproc.onMessage.fire({type:"team_status",conversationId:"conv-9",team:{...returning("restored"),generation:2}});
     await settle();
     assert.equal(recovered().length,0,"忽略不属于本轮的恢复结果");
+    const changedPage = returning("restored");
+    changedPage.members[0]!.tabId=202;
+    inproc.onMessage.fire({type:"team_status",conversationId:"conv-9",team:changedPage});
+    await settle();
+    assert.equal(recovered().length,0,"忽略来自其他页面的恢复结果");
     inproc.onMessage.fire({type:"team_status",conversationId:"conv-9",team:returning("restored")});
     await settle();
     assert.equal(recovered().length,1,"等待后续恢复成功消息再切回助手态");
     inproc.onMessage.fire({type:"team_status",conversationId:"conv-9",team:returning("restored")});
     await settle();
     assert.equal(recovered().length,1,"不重复恢复");
+    const startRestore = async (n:number) => {
+      const conversationId="conv-"+n, requestId="resume-"+n, runId="run-"+n;
+      inproc.onMessage.fire({type:"conversation_updated", conversation:{...conversations[n]!,runId,state:"user"}});
+      await settle();
+      await restoreHeld(conversationId,"user");
+      panelA.received.length=0;
+      inprocSent=[];
+      inproc.onMessage.fire({type:"task_control",requestId,conversationId,action:"resume",runId});
+      await settle();
+      assert.ok(inprocSent.some((m:any) => m.type==="handback" && m.requestId===requestId));
+      return {
+        acknowledge: () => inproc.onMessage.fire({type:"control_result",action:"handback",requestId,ok:true,state:"user",conversationId,runId,team:{...returning("restoring"),groupId:conversationId}}),
+        restore: () => inproc.onMessage.fire({type:"team_status",conversationId,runId,team:{...returning("restored"),groupId:conversationId}}),
+      };
+    };
+    const timedOut=()=>panelA.received.some(m=>m.kind==="handoff_phase" && m.phase==="user");
+    const first=await startRestore(10);
+    t.mock.timers.tick(9_999);
+    assert.equal(timedOut(),false);
+    t.mock.timers.tick(1);
+    assert.equal(timedOut(),true,"首次确认仍限十秒");
+    first.acknowledge(); first.restore();
+    await settle();
+    assert.equal(recovered().length,0,"首次确认超时后不能应用旧交还");
+    const delayed=await startRestore(11);
+    delayed.acknowledge();
+    await settle();
+    t.mock.timers.tick(29_999);
+    assert.equal(timedOut(),false,"覆盖主会话的恢复时限");
+    delayed.acknowledge();
+    t.mock.timers.tick(5_000);
+    await settle();
+    assert.equal(timedOut(),false,"等待覆盖恢复与投递");
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(timedOut(),true,"重复确认不能无限推迟超时");
+    const phase = () => (sessionStore["controlGate:conv-11"] as {team?:{phase?:string}}).team?.phase;
+    assert.equal(phase(),"user","超时后允许手动重试，不能永久显示恢复中");
+    delayed.restore();
+    await settle();
+    assert.equal(recovered().length,0,"恢复超时后不能应用旧结果");
+    assert.equal(phase(),"user","迟到的成功状态不能更改过期交还的页面控制权");
+    const old=await startRestore(12);
+    old.acknowledge();
+    await settle();
+    inproc.onMessage.fire({type:"conversation_updated",conversation:{...conversations[12]!,runId:"new-run",state:"running"}});
+    old.restore();
+    t.mock.timers.tick(45_000);
+    await settle();
+    assert.equal(recovered().length,0,"新任务不接收旧交还结果");
+    assert.equal(timedOut(),false,"新任务不接收旧超时提示");
+    t.mock.timers.reset();
     assert.ok(localGetNullCalls <= 4, `startup/background index must not call local.get(null) (only uplink reads; got ${localGetNullCalls})`);
   } finally {
     if (prevChrome === undefined) delete (globalThis as Record<string, unknown>).chrome;

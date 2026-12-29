@@ -100,3 +100,26 @@ test("PR 用例失败时 Actions 控制台不包含原始日志，本机仍能�
   assert.match(readFileSync(join(repo,"out/acceptance/real-path/logs-01/one.log"),"utf8"),/private-probe/);
   assert.match(execute(false),/private-probe/);
 });
+
+test("自动浏览器失败报告只打包本轮可公开结果，不含原日志或载荷",async t=>{
+  const {ciCases}=await import("../acceptance/ci-cases.mjs");
+  const {spawnSync}=await import("node:child_process");
+  const {repo,root,stamp,logDir,summary,png}=fixture(t);
+  const cases=ciCases("1");
+  const selected="source-budget";
+  const name=cases.includes(selected)?selected:cases[0]!;
+  const dir=join(root,stamp+"-"+name);
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(join(dir,"result.json"),JSON.stringify({status:"FAIL",private:"fixture-private",checks:[{pass:false,actual:"fixture-private"}]}));
+  png(join(dir,"scratch.png"));
+  writeFileSync(join(logDir,name+".log"),"fixture-private\n"+JSON.stringify({artifacts:dir}));
+  writeFileSync(summary,JSON.stringify({runKind:"ci-part",part:"1",startedAt:"2026-01-01T01:30:00.000Z",logDir,
+      results:cases.map(entry=>({name:entry,status:entry===name?"fail":"pass",seconds:2,details:"fixture-private"}))}));
+  const run=spawnSync(process.execPath,[join(process.cwd(),"scripts/acceptance/ci-summary.mjs"),"1"], {cwd:repo,env:{...process.env,GITHUB_OUTPUT:"",GITHUB_STEP_SUMMARY:"",GITHUB_ACTIONS:"true"}});
+  assert.equal(run.status,1);
+  const output=join(repo,"out/browser-evidence");
+  assert.ok(existsSync(join(output,"summary.json")));
+  assert.equal(readFileSync(join(output,"summary.json"),"utf8").includes("fixture-private"),false);
+  assert.deepEqual(JSON.parse(readFileSync(join(output,name,"result.json"),"utf8")),{status:"FAIL",checks:[false]});
+  assert.equal(existsSync(join(output,name,"scratch.png")), false);
+});
