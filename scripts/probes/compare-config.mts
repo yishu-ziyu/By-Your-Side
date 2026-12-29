@@ -53,7 +53,7 @@ export async function checkModels(root: string, plan: Config) {
 
 export async function recordPlan(out: string, plan: Config, tasks: string[], repeat: number) {
   const file = join(out, "comparison.json");
-  const data = JSON.stringify({ ...plan, tasks, repeat, revision: plan.mode === "same-model" ? 3 : 2 }, null, 2);
+  const data = JSON.stringify({ ...plan, tasks, repeat, revision: plan.mode === "same-model" ? 4 : 2 }, null, 2);
   const existing = await readdir(out);
   if (!existing.includes("comparison.json") && existing.some(f => /^(status|result)-(ego|ext)\.json$/.test(f))) {
     throw new Error("此目录已有旧版结果，无法确认评测条件，请使用新目录。");
@@ -70,26 +70,44 @@ export class UnverifiedComparison extends Error {}
 
 // WHY: 思考强度来自请求发出时的记录，实际型号来自模型调用结束时的记录。自动升档或换用备用模型都不能算作同档对比。
 export function extensionEvidence(plan: Config, lines: TraceRow[]) {
-  const observed = [...new Set(lines.flatMap(l => l.type === "run_start" && l.data?.model ? [l.data.model] : []))];
-  const requests = lines.filter(l => l.type === "model_request");
-  const calls = lines.filter(l => l.type === "model_call" && (l.data?.job === "main" || l.data?.job === "main_hedge"));
+  const starts = lines.filter(l => l?.type === "run_start");
+  const observed = [...new Set(starts.flatMap(l => l.data?.model ? [l.data.model] : []))];
+  const requests = lines.filter(l => l?.type === "model_request");
+  const calls = lines.filter(l => l?.type === "model_call" && (l.data?.job === "main" || l.data?.job === "main_hedge"));
   const evidence = {observed, requests: requests.length, efforts: [...new Set(requests.map(l=>l.data?.effort))], models: [...new Set(calls.map(l=>l.data?.model))]};
   if (plan.mode !== "same-model") return evidence;
   const fail = () => { throw new UnverifiedComparison("扩展主请求型号或推理档位不匹配，或缺少本轮完整调用证据，未计分"); };
-  if (!requests.length || observed.length !== 1 || observed[0] !== plan.model ||
-      lines.some(l=>!l.type || l.droppedEvents || l.type === "trace_limit" || l.type === "model_fallback")) fail();
-  const key = (l: TraceRow) => JSON.stringify([l.sessionId,l.runId,l.turn]);
-  const counts = new Map<string,number>();
-  for (const request of requests) {
-    if (!request.runId || !Number.isInteger(request.turn) || request.data?.effort !== "high" ||
-      (request.data?.model !== undefined && request.data.model !== plan.model)) fail();
-    counts.set(key(request),(counts.get(key(request)) ?? 0)+1);
+  const start = starts[0];
+  if (!start || starts.length !== 1 || start.data?.model !== plan.model ||
+      typeof start.sessionId !== "string" || !start.sessionId.trim() ||
+      typeof start.runId !== "string" || !start.runId.trim()) return fail();
+
+  // WHY: 一次提问的启动行是第 0 轮。请求和调用自第 1 轮起按会话、任务和轮次对应，不能借另一任务的启动行或成功结果。
+  let started = false;
+  const counts = new Map<number, number>();
+  for (const line of lines) {
+    if (!line?.type || line.droppedEvents || line.type === "trace_limit" || line.type === "model_fallback") return fail();
+    if (line === start) { started = true; continue; }
+    const data = line.data;
+    const isRequest = line.type === "model_request";
+    const isMainCall = line.type === "model_call" && (data?.job === "main" || data?.job === "main_hedge");
+    if (!isRequest && !isMainCall) continue;
+    const turn = line.turn;
+    if (!started || line.sessionId !== start.sessionId || line.runId !== start.runId ||
+        typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 1) return fail();
+    const pending = counts.get(turn);
+    if (isRequest) {
+      if (data?.effort !== "high" || (data.model !== undefined && data.model !== plan.model)) return fail();
+      counts.set(turn, (pending ?? 0) + 1);
+    } else {
+      if (data?.model !== plan.model || pending === undefined) return fail();
+      if (data.job === "main") {
+        if (!pending) return fail();
+        counts.set(turn, pending - 1);
+      }
+    }
   }
-  for (const call of calls) {
-    if (call.data?.model !== plan.model || !counts.has(key(call))) fail();
-    if (call.data?.job === "main") counts.set(key(call),counts.get(key(call))!-1);
-  }
-  if ([...counts.values()].some(count=>count!==0) || !calls.some(l=>l.data?.outcome === "ok")) fail();
+  if (!counts.size || [...counts.values()].some(count => count !== 0) || !calls.some(l => l.data?.outcome === "ok")) return fail();
   return evidence;
 }
 
