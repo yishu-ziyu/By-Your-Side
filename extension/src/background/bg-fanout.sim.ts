@@ -370,6 +370,25 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     await settle();
     assert.ok(panelA.received.some(m=>m.kind==="handoff_phase" && m.phase==="user"));
 
+    panelA.received.length=0;
+    inproc.onMessage.fire({type:"task_control",requestId:"resume-again",conversationId:"conv-9",action:"resume",runId:"same-run"});
+    await settle();
+    const returning = (phase: "restoring" | "restored") => ({
+      groupId:"conv-9", generation:1, phase,capturedAt:1000, members:[{sessionId:LEAD_SESSION_ID, role:"lead" as const,phase,tabId:101}],
+    });
+    inproc.onMessage.fire({type:"control_result",action:"handback",requestId:"resume-again",ok:true,state:"user",conversationId:"conv-9",team:returning("restoring")});
+    await settle();
+    const recovered=()=>panelA.received.filter(m=>m.kind==="handoff_phase" && m.phase==="agent");
+    assert.equal(recovered().length,0,"确认恢复中，仍未成功交还");
+    inproc.onMessage.fire({type:"team_status",conversationId:"conv-9",team:{...returning("restored"),generation:2}});
+    await settle();
+    assert.equal(recovered().length,0,"忽略不属于本轮的恢复结果");
+    inproc.onMessage.fire({type:"team_status",conversationId:"conv-9",team:returning("restored")});
+    await settle();
+    assert.equal(recovered().length,1,"等待后续恢复成功消息再切回助手态");
+    inproc.onMessage.fire({type:"team_status",conversationId:"conv-9",team:returning("restored")});
+    await settle();
+    assert.equal(recovered().length,1,"不重复恢复");
     assert.ok(localGetNullCalls <= 4, `startup/background index must not call local.get(null) (only uplink reads; got ${localGetNullCalls})`);
   } finally {
     if (prevChrome === undefined) delete (globalThis as Record<string, unknown>).chrome;
