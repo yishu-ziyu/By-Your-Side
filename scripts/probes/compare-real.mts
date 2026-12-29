@@ -1,4 +1,4 @@
-import { checkModels, comparison, recordPlan } from "./compare-config.mts";
+import { checkModels, comparison, recordPlan, extensionEvidence, cliEvidence, UnverifiedComparison } from "./compare-config.mts";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -241,7 +241,7 @@ async function writeStatus(id: string, state: string, detail?: string) {
   const ids = TASKS.flatMap((t) => Array.from({ length: repeat }, (_, i) => `${t.id}-${i + 1}`));
   const nameOf = (id: string) => { const t = TASKS.find((x) => id.startsWith(x.id + "-"))!; return `${t.split === "test" ? "测试" : "训练"} · ${t.group} · ${t.name} · 第 ${id.split("-")[1]} 次`; };
   const isTest = (id: string) => TASKS.find((x) => id.startsWith(x.id + "-"))!.split === "test";
-  const cell = (id: string, s?: { state: string; detail?: string }) => !s ? `<td class="wait">等待</td>` : `<td class="${s.state}">${{ run: "运行中", pass: "做对", fail: "没做对", err: "出错" }[s.state] ?? s.state}${s.detail ? `<br><small>${(isTest(id) ? s.detail.split(" · ")[0] : s.detail).replace(/</g, "&lt;")}</small>` : ""}</td>`;
+  const cell = (id: string, s?: { state: string; detail?: string }) => !s ? `<td class="wait">等待</td>` : `<td class="${s.state}">${{ run: "运行中", pass: "做对", fail: "没做对", err: "出错", skipped: "未计分" }[s.state] ?? s.state}${s.detail ? `<br><small>${(isTest(id) ? s.detail.split(" · ")[0] : s.detail).replace(/</g, "&lt;")}</small>` : ""}</td>`;
   const arms = (["ext", "ego"] as const).filter((a) => a === arm || Object.keys(all[a]).length);
   const running = arms.some((a) => ids.some((id) => !all[a][id] || all[a][id].state === "run"));
   await writeFile(page, `<!doctype html><meta charset="utf-8">${running ? '<meta http-equiv="refresh" content="4">' : ""}<title>真实网站对比</title>
@@ -297,17 +297,16 @@ async function runExt(task: Task, id: string, dir: string, truth: Record<string,
       const mine = all.slice(seenLines); seenLines = all.length;
       await writeFile(join(dir, `trace${tag}.jsonl`), mine.join("\n") + "\n");
       const lines = mine.map((l) => { try { return JSON.parse(l); } catch { return {}; } });
-      const observed = [...new Set(lines.filter(l => l.type === "run_start").map(l => l.data?.model).filter(Boolean))];
-      if (plan.mode === "same-model" && (observed.length !== 1 || observed[0] !== MODEL)) throw new Error("实际模型与同模型对比设定不符，未计分");
       const rounds = lines.filter((l) => l.type === "model_request").length;
       const tools = lines.filter((l) => l.type === "tool_execution_start").map((l) => l.data?.toolName);
       await rp.screenshot(panel, join(dir, `panel${tag}.png`)).catch(() => {});
       for (const stop of stops) await stop();
+      const verified = extensionEvidence(plan, lines);
       const usage = lines.filter((l) => l.type === "turn_end").map((l) => l.data?.usage ?? {});
       const cacheShare = +(usage.reduce((n, u) => n + (u.cacheRead ?? 0), 0) / Math.max(1, usage.reduce((n, u) => n + (u.input ?? 0) + (u.cacheRead ?? 0), 0))).toFixed(2);
       const siteNotes = lines.filter((l) => l.type === "site_notes" && l.data?.phase === "used").map((l) => l.data.host);
       const asked = lines.filter((l) => l.type === "goal_check").at(-1)?.data?.status !== "done" && (lines.some((l) => l.type === "tool_execution_end" && l.data?.toolName === "send_user_message" && !l.data.isError && /"outcome":"partial"/.test(JSON.stringify(l.data.result ?? {}))) || /[?？]\s*$/.test(answer));
-      return { ms, answer, tabs, probe, rounds, asked, observed, browserCalls: tools.length, tools, wasted: wastedRounds(lines), button: await showTabButton(rp, sw, panel), cacheShare, cacheReadByRound: usage.map((u) => u.cacheRead ?? 0), siteNotes };
+      return { ms, answer, tabs, probe, rounds, asked, observed: verified.observed, modelEvidence: verified, browserCalls: tools.length, tools, wasted: wastedRounds(lines), button: await showTabButton(rp, sw, panel), cacheShare, cacheReadByRound: usage.map((u) => u.cacheRead ?? 0), siteNotes };
     };
     let first: Awaited<ReturnType<typeof ask>> & { replied?: true } = await ask(task.prompt, task.probe, "");
     if (reply && first.asked) {
@@ -392,7 +391,7 @@ async function runEgo(task: Task, id: string, dir: string) {
   const urls = task.tabs?.() ?? [START];
   const reopen = `const entry = (await listTaskSpaces()).find(s => s.name === ${name});`;
   const open = `const task = entry.ownership === "user" ? await claimTaskSpace(${name}) : await useTaskSpace(${name});`;
-  let turn: Awaited<ReturnType<typeof codex>>, answer: string, back;
+  let turn: Awaited<ReturnType<typeof codex>>, answer: string, back, modelEvidence;
   try {
     const { space } = await ego(`
 const task = await createTaskSpace(${name});
@@ -402,7 +401,9 @@ for (const [i, url] of ${JSON.stringify(urls)}.entries()) {
 }
 console.log(JSON.stringify({ space: task.spaceId }));`);
     const prompt = `用 ego-browser。我在 ego 浏览器里（ego-browser 任务空间 ${space}）正看着 p${urls.length} 这一页 ${urls.at(-1)} 。${task.prompt}做完后把结果页留在浏览器里给我看。`;
+    const started = Date.now();
     turn = await codex(prompt, dir);
+    modelEvidence = await cliEvidence(plan, turn.events, dir, started);
     answer = await readFile(join(dir, "last.txt"), "utf8").catch(() => "");
     back = await ego(`
 ${reopen}
@@ -422,12 +423,13 @@ if (entry && entry.ownership !== "agentDelegatedToUser") {
 console.log(JSON.stringify({ cleaned: true }));`);
   }
   const cmds = turn.events.split("\n").filter(Boolean).flatMap((l) => { try { const e = JSON.parse(l); return e.type === "item.completed" && e.item?.type === "command_execution" ? [String(e.item.command ?? "")] : []; } catch { return []; } });
-  return { ms: turn.ms, answer, tabs: back.tabs as Tab[], probe: back.probe, rounds: null, browserCalls: cmds.filter((c) => c.includes("ego-browser")).length, otherCalls: cmds.filter((c) => !c.includes("ego-browser")).length, exit: turn.code, readBackError: back.error };
+  return { ms: turn.ms, answer, modelEvidence, tabs: back.tabs as Tab[], probe: back.probe, rounds: null, browserCalls: cmds.filter((c) => c.includes("ego-browser")).length, otherCalls: cmds.filter((c) => !c.includes("ego-browser")).length, exit: turn.code, readBackError: back.error };
 }
 
 await mkdir(outDir, { recursive: true });
 await recordPlan(outDir, plan, TASKS.map(t => t.id), repeat);
 const results: unknown[] = [];
+const unscored: {id:string; reason:string}[] = [];
 for (const task of TASKS) for (let rep = 1; rep <= repeat; rep++) {
   const id = `${task.id}-${rep}`;
   const dir = join(outDir, arm, id);
@@ -448,10 +450,17 @@ for (const task of TASKS) for (let rep = 1; rep <= repeat; rep++) {
     const sec = (r as any).second;
     console.log(`${reason ? "✖" : "✔"} ${arm} ${id} ${row.seconds}s rounds=${(r as any).rounds} calls=${r.browserCalls}${(r as any).replied ? " replied" : ""}${reason ? " — " + reason : ""}${sec ? ` | second ${sec.reason ? "✖ " + sec.reason : "✔"} ${(sec.ms / 1000).toFixed(1)}s rounds=${sec.rounds} notes=${sec.siteNotes.join(",") || "none"}` : ""}`);
   } catch (e) {
-    results.push({ id, arm, comparison: plan, task: task.name, outcome: "error", error: String(e) });
-    await writeStatus(id, "err", String(e).slice(0, 120));
-    console.log(`! ${arm} ${id} ${String(e).slice(0, 200)}`);
+    if (e instanceof UnverifiedComparison) {
+      unscored.push({id,reason:e.message});
+      await writeStatus(id,"skipped",e.message);
+      console.log(`? ${arm} ${id} ${e.message}`);
+    } else {
+      results.push({ id, arm, comparison: plan, task: task.name, outcome: "error", error: String(e) });
+      await writeStatus(id, "err", String(e).slice(0, 120));
+      console.log(`! ${arm} ${id} ${String(e).slice(0, 200)}`);
+    }
   }
+  if (plan.mode === "same-model") await writeFile(join(outDir,`unscored-${arm}.json`),JSON.stringify(unscored,null,2));
   await writeFile(join(outDir, `result-${arm}.json`), JSON.stringify(results, null, 2));
 }
 if (arm === "ext") {
@@ -460,5 +469,9 @@ if (arm === "ext") {
   const secs = ok.map((r) => r.seconds).sort((a, b) => a - b);
   console.log(JSON.stringify({ pass: ok.filter((r) => r.outcome === "pass").length, of: results.length, rounds: ok.reduce((n, r) => n + r.rounds, 0), medianSeconds: secs[Math.floor(secs.length / 2)],
     wasted: Object.fromEntries(["tabsList", "tabsShow", "lookAfterOpen", "lookAfterAction", "zeroSize", "staleRef"].map((k) => [k, sum(k)])), buttonOk: ok.filter((r) => r.button?.ok).length, cacheShare: +(ok.reduce((n, r) => n + (r.cacheShare ?? 0), 0) / Math.max(1, ok.length)).toFixed(2) }));
+}
+if (unscored.length) {
+  console.error(`${unscored.length} 项未能核实同模型同档位，已从成绩和用时中排除。`);
+  process.exitCode = 1;
 }
 console.log(`done ${arm}`);
