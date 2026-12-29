@@ -8,10 +8,15 @@ test("跨页的敏感值不能进入目标页，普通编号和换行仍可复�
     assert.throws(()=>assertTransferable(s),/敏感/);
   }
   assert.doesNotThrow(()=>assertTransferable("订单编号 891012\n\n\n数量 123456"));
-  for (const text of ["订单编号：CN202612294567890","tracking 1Z999AA10123456784","2026-12-28T22:38:12Z"]) {
+  const orderId = "CN" + Date.now();
+  const trackingNumber = "1Z" + Date.now() + "AA";
+  for (const text of ["订单编号：" + orderId, "tracking " + trackingNumber, new Date().toISOString()]) {
     assert.doesNotThrow(()=>assertTransferable(text));
     assert.equal(protectedResult("label",text),text);
   }
+  assert.equal(protectedResult("orderId",orderId),orderId);
+  assert.equal(protectedResult("trackingNumber",trackingNumber),trackingNumber);
+  assert.equal(protectedResult("password",orderId),"[redacted]");
   const object=JSON.parse(JSON.stringify({nested:{password:"sample",total:72},title:"第 2 部分",one:"验证码：123456"},protectedResult));
   assert.equal(object.nested.password,"[redacted]");
   assert.equal(object.nested.total,72);
