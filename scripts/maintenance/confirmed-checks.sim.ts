@@ -20,7 +20,7 @@ function fixture(t: TestContext) {
     return createAcceptanceReport({repo,summary,output,expectedCommit:commit,prEvidence:true});
   };
   const png=(path:string)=>writeFileSync(path,Buffer.from([137,80,78,71,13,10,26,10]));
-  return {repo,root,stamp,logDir,output,run,png};
+  return {repo,root,stamp,logDir,output,run,png,summary};
 }
 
 test("验收日志支持 JSON 单行、多行、截图和读数及标准证据，只导出本轮安全字段", async t=>{
