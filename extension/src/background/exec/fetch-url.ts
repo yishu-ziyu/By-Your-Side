@@ -38,12 +38,30 @@ type AddressSpace = "public" | "local" | "loopback";
 
 const inSpace = (url: string, targetAddressSpace: AddressSpace, init: RequestInit) => fetch(url, { ...init, targetAddressSpace } as RequestInit);
 
-// WHY: Chrome connects only when the claimed place is the real one, so a public name that leads to this computer or the home network gives itself away here. Behind a proxy neither claim connects: nothing can tell, and a page is then read without asking (the owner's decision, in DECISIONS.md). The question carries no cookies and no path, and is a plain GET because some home devices drop anything else.
-const connects = (url: string, space: AddressSpace, signal: AbortSignal): Promise<boolean> =>
-  inSpace(new URL("/", url).href, space, { credentials: "omit", redirect: "manual", signal }).then(answer => { void answer.body?.cancel(); return true; }, () => false);
+type ProbeResult = "connected" | "failed" | "timeout";
 
-async function leadsHome(url: string, signal: AbortSignal): Promise<boolean> {
-  return (await Promise.all([connects(url, "local", signal), connects(url, "loopback", signal)])).includes(true);
+// WHY: Only contact the empty root without credentials. A failed classification alone never proves a proxy.
+async function probeRoot(url: string, space: AddressSpace | undefined, signal: AbortSignal): Promise<ProbeResult> {
+  const deadline = AbortSignal.timeout(3000);
+  const init: RequestInit = { credentials: "omit", redirect: "manual", cache: "no-store", signal: AbortSignal.any([signal,deadline]) };
+  try {
+    const root = new URL("/",url).href;
+    const response = await (space ? inSpace(root,space,init) : fetch(root,init));
+    void response.body?.cancel().catch(()=>{});
+    return "connected";
+  } catch (error) {
+    if (deadline.aborted || (error instanceof Error && error.name === "TimeoutError")) return "timeout";
+    return "failed";
+  }
+}
+
+async function readRoute(url: string, signal: AbortSignal, check: () => Promise<void>) {
+  const results = await Promise.all([probeRoot(url,"local",signal), probeRoot(url,"loopback",signal)]);
+  if (results.includes("connected")) return "local";
+  if (results.includes("timeout")) return "timeout";
+  await check();
+  const plain = await probeRoot(url, undefined, signal);
+  return plain === "connected" ? "unclassified" : plain;
 }
 
 function dispatchRawFetch(
@@ -121,7 +139,7 @@ export async function fetchUrl(
     const parsed = new URL(request.url);
     if (isReservedInvalidHost(parsed.hostname)) throw undelivered("保留域名无法连接");
     const approved = opts?.isUnverifiedNetworkApproved?.(parsed.origin, false) === true;
-    const isPublic = opts?.isDirectPublicHost?.(parsed.hostname) === true || !approved && await connects(request.url, "public", controller.signal);
+    const isPublic = opts?.isDirectPublicHost?.(parsed.hostname) === true || !approved && await probeRoot(request.url, "public", controller.signal) === "connected";
 
     if (!approved && !isPublic && !controller.signal.aborted) await askUnverified(parsed);
     await guardDispatch();
@@ -168,7 +186,10 @@ export async function fetchUrl(
         if (!approvedAlready) {
           if (isReservedInvalidHost(parsed.hostname)) throw undelivered(error);
 
-          if (await leadsHome(request.url, controller.signal)) {
+          const route = await readRoute(request.url, controller.signal, guardDispatch);
+          await guardDispatch();
+          if (route === "failed" && opts?.isDirectPublicHost?.(parsed.hostname)) throw undelivered(error);
+          if (route !== "unclassified") {
             await askUnverified(parsed);
             asked = true;
           }

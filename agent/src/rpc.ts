@@ -18,6 +18,7 @@ export function guideResultForModel(message: ToolResultMessage): ToolResultMessa
 const SLOW_TOOLS: ReadonlySet<string> = new Set(["navigate", "screenshot"]);
 
 interface ToolCallFrame {
+  voiceFill?: true;
   type: "tool_call";
   id: string;
   name: ToolName;
@@ -397,6 +398,7 @@ export class ToolRpc {
       try {
         const frame: ToolCallFrame = { type: "tool_call", id, name, params: outParams };
 
+        if (name === "fill" && prepared?.prepareFillReadback) frame.voiceFill = true;
         if (sdkId) frame.sdkId = sdkId;
 
         if (programId) frame.programId = programId;

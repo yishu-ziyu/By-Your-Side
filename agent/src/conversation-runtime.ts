@@ -29,7 +29,7 @@ export async function createConversationRuntime(
 
   const control = new TabControl(rpc);
   let toolSession: BrowserAgentSession | undefined;
-  let handToUser: ((ask: string, targets?: string[]) => Promise<void>) | undefined;
+  let handToUser: ((ask: string, targets?: string[], choices?: string[]) => Promise<void>) | undefined;
   let waitForCondition: ((input: ConditionRegistration) => Promise<unknown>) | undefined;
   const conditionTool = defineTool({
     name: 'wait_for_condition', label: '等待页面条件',
@@ -55,7 +55,7 @@ export async function createConversationRuntime(
   const handToUserTool = defineTool({
     name: "hand_to_user",
     label: "Hand the page to the user",
-    description: "Hand the page to the user only for a step they must do personally, such as captcha, 2FA, payment authorization, or secret fields. Never type those values yourself unless the user explicitly instructed you to obtain them. A login or registration button is not itself a personal step: click the user's chosen method yourself, then hand over only if the next step requires them. If a choice between methods is missing, ask only that choice and set kind=choice with the option labels; the user's answer resumes the task. Never use kind=choice for a step requiring the user to act on the page. Pass targets for fields and buttons the user must use. The task pauses; after handback, read the page and continue.",
+    description: "Hand the page to the user only for a step they must do personally, such as captcha, 2FA, payment authorization, or secret fields. Never type those values yourself unless the user explicitly instructed you to obtain them. A login or registration button is not itself a personal step: click the user's chosen method yourself, then hand over only if the next step requires them. If a choice between methods is missing, ask only that choice and set kind=choice with the option labels; only an explicit choice or handback resumes the task. Never use kind=choice for a step requiring the user to act on the page. Pass targets for fields and buttons the user must use. The task pauses; after handback, read the page and continue.",
     parameters: Type.Object({
       ask: Type.String({ description: "One plain sentence in the user's language: what to choose, or the specific page action only they can perform (at most 120 characters)." }),
       targets: Type.Optional(Type.Array(Type.String(), { description: "The fields the user must fill, in order, then the button to press (up to 6; extra ones are not circled). Same locators as click: @N ref from the latest snapshot, loc=..., or CSS." })),
@@ -69,7 +69,8 @@ export async function createConversationRuntime(
       if (!ask) throw new Error("ask 不能为空：写清用户要在页面上做什么。");
 
       if (!handToUser) throw new Error("现在不能把页面交给用户。");
-      await handToUser(ask, handoffChoices(ask, params.kind, params.options) ? undefined : targets);
+      const choices = handoffChoices(ask, params.kind, params.options) ?? undefined;
+      await handToUser(ask, choices ? undefined : targets, choices);
 
       return { content: [{ type: "text" as const, text: "The page is now the user's. Stop here; you will get the page back after the user hands it back." }], details: { ask }, terminate: true };
     },
@@ -291,7 +292,7 @@ export async function createConversationRuntime(
     }
   };
 
-  return { session, control, rpc, handleMessage, onWaitForCondition(fn: (input: ConditionRegistration) => Promise<unknown>) { waitForCondition = fn; }, onHandToUser(fn: (ask: string, targets?: string[]) => Promise<void>) { handToUser = fn; }, dispose() { session.dispose(); } };
+  return { session, control, rpc, handleMessage, onWaitForCondition(fn: (input: ConditionRegistration) => Promise<unknown>) { waitForCondition = fn; }, onHandToUser(fn: (ask: string, targets?: string[], choices?: string[]) => Promise<void>) { handToUser = fn; }, dispose() { session.dispose(); } };
 }
 
 function frozenMembersFromTakeover(msg: Extract<ClientMessage, { type: "takeover" }>): ActiveMemberInput[] {

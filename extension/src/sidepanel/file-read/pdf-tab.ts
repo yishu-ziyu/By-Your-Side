@@ -1,3 +1,4 @@
+import { base64Bytes } from "../../../../shared/bytes.js";
 import { getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from "pdfjs-dist";
 import { pdfAssets, pdfProblem } from "./pdf.js";
 import { readCapped } from "./zip.js";
@@ -7,26 +8,47 @@ const OUTLINE_MAX = 40;
 const PDF_MAX_BYTES = 150 * 1024 * 1024;
 const OPEN_MAX = 2;
 
-const open = new Map<string, PDFDocumentLoadingTask>();
+const open = new Map<string, Promise<PDFDocumentLoadingTask>>();
 let reading = 0;
 
-async function openPdf(documentId: string, url: string): Promise<PDFDocumentProxy> {
-  const known = open.get(documentId);
+async function createTask(url: string, base64?: string, verifiedGet?: boolean): Promise<PDFDocumentLoadingTask> {
+  const source = base64 ? {data:base64Bytes(base64)} : await downloadSource(url,verifiedGet);
+  return getDocument({ ...source, ...pdfAssets(), disableAutoFetch: true, disableStream: true, withCredentials: true });
+}
 
-  if (known) return ready(known);
+export async function openPdf(documentId: string, url: string, base64?: string, verifiedGet?: boolean, load = createTask) {
+  // WHY: A network copy can differ from what the user saw. Once the original is available it must win even on a later cache hit.
+  const key = JSON.stringify([documentId,url]);
+  const requested = base64 || open.has(key) ? key : "get:" + key;
+  let pending = open.get(requested);
+  if (!pending) {
+    const current = load(url,base64,verifiedGet);
+    open.set(requested,current);
+    pending = current;
+    current.then(task => task.promise).catch(() => {
+      if (open.get(requested) === current) open.delete(requested);
+      void current.then(task => task.destroy()).catch(()=>{});
+    });
+  }
+  const doc = await ready(await pending);
+  const browser = open.get(key);
+  if (browser && browser !== pending) return {doc:await ready(await browser),original:true};
+  return {doc, original:requested === key};
+}
+
+async function downloadSource(url:string, verifiedGet?:boolean) {
+  if (!verifiedGet || !/^https?:/.test(url)) throw new Error("未确认这份 PDF 可以直接读取。");
   const head = await fetch(url, { method: "HEAD", credentials: "include", signal: AbortSignal.timeout(5_000) }).catch(() => null);
   const size = head?.ok ? Number(head.headers.get("content-length") ?? 0) : 0;
 
   if (size > PDF_MAX_BYTES) throw new Error(`这份 PDF 有 ${Math.round(size / 1024 / 1024)} MB，超过 ${PDF_MAX_BYTES / 1024 / 1024} MB，没有解析`);
-  const source = size > 0 ? { url: new URL(url) } : { data: await downloadCapped(url) };
-  const task = getDocument({ ...source, ...pdfAssets(), disableAutoFetch: true, disableStream: true, withCredentials: true });
-  open.set(documentId, task);
-  task.promise.catch(() => { open.delete(documentId); void task.destroy(); });
-
-  return ready(task);
+  return size > 0 ? { url: new URL(url) } : { data: await downloadCapped(url) };
 }
 
-const ready = (task: PDFDocumentLoadingTask) => task.promise.catch(error => { throw pdfProblem(error); });
+const ready = (task: PDFDocumentLoadingTask) => task.promise.catch(error => {
+  if (error?.name === "PasswordException") throw new Error("浏览器阅读器的解锁状态不能用于解析这份 PDF，未读取原文件正文。");
+  throw pdfProblem(error);
+});
 
 async function downloadCapped(url: string): Promise<Uint8Array> {
   const response = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(60_000) });
@@ -59,22 +81,23 @@ async function outlineLines(doc: PDFDocumentProxy): Promise<string[]> {
 }
 
 // WHY: opening the panel reads several tabs at once, and closing a document that is still being read fails that read.
-export async function pdfTabText(documentId: string, url: string): Promise<string> {
+export async function pdfTabText(documentId: string, url: string, base64?: string, verifiedGet?:boolean): Promise<string> {
   reading++;
-  try { return await readText(documentId, url); } finally {
-    if (!--reading) for (const [id, task] of [...open].slice(0, -OPEN_MAX)) { open.delete(id); void task.destroy(); }
+  try { return await readText(documentId, url, base64, verifiedGet); } finally {
+    if (!--reading) for (const [id, pending] of [...open].slice(0, -OPEN_MAX)) { open.delete(id); void pending.then(task => task.destroy()).catch(()=>{}); }
   }
 }
 
-async function readText(documentId: string, url: string): Promise<string> {
+async function readText(documentId: string, url: string, base64?: string, verifiedGet?:boolean): Promise<string> {
   const file = url.replace(/#.*$/, "");
-  const doc = await openPdf(documentId, file);
+  const {doc, original} = await openPdf(documentId, file, base64, verifiedGet);
   const start = Math.min(Math.max(Number(/#(?:.*&)?page=(\d+)/.exec(url)?.[1]) || 1, 1), doc.numPages);
   const meta = await doc.getMetadata().catch(() => null);
   const info = (meta?.info ?? {}) as Record<string, unknown>;
   const field = (key: string) => (typeof info[key] === "string" && (info[key] as string).trim()) || "";
   const head = [`[PDF 文档，共 ${doc.numPages} 页。没有元素编号；正文由 PDF 文件解析，不是截图识别。]`];
 
+  if (!original) head.push("读取来源：浏览器未保留原文件，这是重新读取已确认的 GET 地址所得版本，可能与当前显示不同。");
   if (field("Title")) head.push(`标题：${field("Title")}`);
   if (field("Author")) head.push(`文档作者字段：${field("Author")}`);
   if (field("CreationDate")) head.push(`文件创建时间：${field("CreationDate").replace(/^D:(\d{4})(\d{2})?(\d{2})?.*$/, (_, y, m, d) => [y, m, d].filter(Boolean).join("-"))}`);

@@ -385,3 +385,17 @@ test("导航后补读标记独立步骤和明确的失败信息",async()=>{
     assert.match(JSON.stringify(result.value),fails?/snapshot.*unavailable/i:/正文/);
   }
 });
+
+test("跨页脚本读出的敏感内容不直接传给后续填写，普通内容仍能传递",async()=>{
+  const writes:unknown[]=[];
+  const call=async(name: ToolName,p:Record<string,unknown>)=>{
+    if(name==="js")return {value:{form:{password:"sample",city:"杭州"}}};
+    if(name==="fill")writes.push(p.value);
+    return {};
+  };
+  const run=(key:string)=>runBrowserProgram({code:'const data=await browser.js({tabId:1,code:"read"});await browser.fill({tabId:2,target:"#input",value:data.form.'+key+'});',call});
+  await assert.rejects(run("password"),/敏感/);
+  assert.deepEqual(writes,[]);
+  await run("city");
+  assert.deepEqual(writes,["杭州"]);
+});

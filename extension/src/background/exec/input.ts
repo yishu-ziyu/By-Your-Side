@@ -18,7 +18,9 @@ import { documentPoint, pointsOnTab } from "../../shared/cursor-trail.js";
 import { recordTrailPoint, trailForReplay } from "./trail.js";
 import { childFrameSession, holdAttach, releaseAttachHold, sendChildCommand, sendCommand } from "../debugger.js";
 import { bringForwardForUser, putBackUserTab } from "../foreground.js";
-import { getWorkingTabId, resolveWorkingTab } from "../state.js";
+import { readCurrentDocument } from "./page-readiness.js";
+import { assertTransferable } from "../../../../shared/page-transfer.js";
+import { getWorkingTabId, resolveReadableTab, resolveWorkingTab } from "../state.js";
 import { resolveKey } from "../../shared/keymap.js";
 import { addAxRefs, axBackendNodeFor, isAxNode } from "../axstate.js";
 import type { AxNodeLite } from "../axtree.js";
@@ -29,7 +31,7 @@ import { cursorContext } from "../cursor-context.js";
 import { withIsolatedReadContext } from "../isolated-read-context.js";
 import { oneLine } from "../util.js";
 import { isPayLabel, isSendLabel, resolveImplicitMarkActions, sendLabelKind } from "../../shared/mark-actions.js";
-import { confirmCommit, rememberDeleteDialog, takeDeleteAgreement, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
+import { confirmPageTransfer, confirmCommit, rememberDeleteDialog, takeDeleteAgreement, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
 import { stopBeforePay } from "../pay-stop.js";
 import { getMarkMotion } from "../mark-motion.js";
 import { parseExecutionKey } from "../tab-bindings.js";
@@ -1980,11 +1982,68 @@ async function readCopy({ from, copyRange, tabId }: { from?: FillSource; copyRan
   return { text, ranges: { ...(range ? { range } : {}), ...(requestedRange ? { requestedRange } : {}) }, ...(early ? { early } : {}) };
 }
 
+type CopyParams = { tabId?: number; expectedDocumentId?: string; target: string; from?: FillSource; copyRange?: CopyTextRange; submit?: boolean };
+
+async function prepareTransfer(params: CopyParams, sessionId: string, voice?: SendGuard) {
+  if (!params.from) return {params, copy: await readCopy(params,sessionId)};
+  const dest = await resolveReadableTab(params.tabId, sessionId);
+  if (dest.id == null) throw Error("无法确认填写页面，没有填写。");
+  const destinationId = dest.id;
+  const sourceId = params.from.tabId ?? destinationId;
+  const fixed = {...params,tabId:destinationId};
+  if (sourceId === destinationId) return {params:fixed,copy:await readCopy(fixed,sessionId)};
+  const copy = await readCopy(fixed,sessionId);
+  if (!copy) throw Error("没有读取到来源内容，未填写。");
+  assertTransferable(copy.text);
+  if (!voice) return {params:fixed,copy};
+
+  const [originalSource, originalTarget] = await Promise.all([readCurrentDocument(sourceId),readCurrentDocument(destinationId)]);
+  if (!originalSource || !originalTarget) throw Error("无法核实来源和目标，未填写。");
+  const fromOrigin = new URL(originalSource.url).origin;
+  if (fromOrigin !== "null" && fromOrigin === new URL(originalTarget.url).origin) {
+    if (params.expectedDocumentId && params.expectedDocumentId !== originalTarget.documentId) throw Error("原页面已变化，未填写。");
+    return {params:{...fixed,expectedDocumentId:originalTarget.documentId},copy};
+  }
+
+  const inspect = async () => {
+    const [source, target, identity] = await Promise.all([
+      readCurrentDocument(sourceId), readCurrentDocument(destinationId),
+      copyTargetIdentity({tabId:destinationId,target:params.target},sessionId,true),
+    ]);
+    if (!source || !target || !identity || identity.documentId !== target.documentId) throw Error("无法确认跨页填写目标，未填写。");
+    const origin = new URL(source.url), destination = new URL(target.url);
+    if (!origin.host || !destination.host) throw Error("无法确认跨页站点，未填写。");
+    return {source,target,identity,origin,destination};
+  };
+
+  const initial = await inspect();
+  if (params.expectedDocumentId && params.expectedDocumentId !== initial.target.documentId) throw Error("原目标页面已变化，未填写。");
+  if (originalSource.documentId !== initial.source.documentId || originalTarget.documentId !== initial.target.documentId) throw Error("确认前页面已变化，未填写。");
+  const details = async () => {
+    const {source,target,identity,origin,destination} = await inspect();
+    const field = await readPageField(destinationId,{backendNodeId:identity.backendNodeId},0);
+    const fresh = await readCopy(fixed,sessionId);
+    if (!field || field.sensitive || !fresh || fresh.text !== copy.text || initial.source.documentId !== source.documentId ||
+        initial.target.documentId !== target.documentId || initial.identity.backendNodeId !== identity.backendNodeId) {
+      throw Error("来源或填写位置已变化，未填写。");
+    }
+    const label = redactCredentialText(field.name || "目标输入框").slice(0,80);
+    return {
+      label, host:destination.host, recipient:origin.host, content:[...copy.text].length + " 个字符",
+      binding:await textSha256(JSON.stringify([identity,source.documentId,source.url,target.url,label,copy.text])),
+    };
+  };
+  await confirmPageTransfer(destinationId,voice,details);
+  // SAFETY: Consent is for a single, identified field. It does not also allow submitting the form.
+  return { params:{...fixed,submit:false,expectedDocumentId:initial.target.documentId}, copy, approvedTarget:initial.identity, voice };
+}
+
 export async function fill(
   params: { target: string; value?: string; replace?: string; from?: FillSource; copyRange?: CopyTextRange; tabId?: number; expectedDocumentId?:string; expectedBackendNodeId?:number; memory?: ToolContract["fill"]["params"]["memory"]; submit?: boolean; blur?: boolean },
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard | GuardPair,
   toolCallId?: string,
+  voiceGuard?: SendGuard,
 ): Promise<ToolContract["fill"]["data"]> {
   const hasValue = typeof params.value === "string";
 
@@ -1994,9 +2053,11 @@ export async function fill(
 
   if (params.replace !== undefined && (!params.replace || !hasValue)) throw notExecuted(new Error("fill 的 replace 是框里现有的一段原文，要和 value（换成的新字）一起给；填写未执行。"));
 
-  const copy = await readCopy(params, sessionId).catch((error: unknown) => { throw notExecuted(error); });
+  const transfer = await prepareTransfer(params, sessionId, voiceGuard).catch((error: unknown) => { throw notExecuted(error); });
+  params = { ...params, ...transfer.params };
+  const {copy} = transfer;
   const value = copy?.text ?? params.value!;
-  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copy ? { readbackMax: value.length + 1 } : {}) }, sessionId, beforeDispatch, toolCallId));
+  const { copiedTarget, ...written } = await withAppeared(params.tabId, sessionId, () => fillField({ ...params, value, ...(copy ? { readbackMax: value.length + 1 } : {}) }, sessionId, beforeDispatch, toolCallId, transfer.approvedTarget, transfer.voice));
   const copyProof = copy && copiedTarget ? { ...copiedTarget, sha256: await textSha256(value), chars: [...value].length, ...copy.ranges } : undefined;
   const data = copy ? { ...written, source: { ...sourceSummary(value), ...(copy.early ? { early: true as const } : {}) }, ...(copyProof ? { copyProof } : {}), ...(written.readback ? { readback: withoutText(written.readback) } : {}) } : written;
 
@@ -2159,6 +2220,8 @@ async function fillField(
   sessionId: string,
   beforeDispatch?: DispatchGuard | GuardPair,
   toolCallId?: string,
+  approvedTarget?: NonNullable<Awaited<ReturnType<typeof copyTargetIdentity>>>,
+  voiceGuard?: SendGuard,
 ): Promise<ToolContract["fill"]["data"] & { copiedTarget?: Awaited<ReturnType<typeof copyTargetIdentity>> }> {
   const readGuard = readGuardOf(beforeDispatch);
   const writeGuard = writeGuardOf(beforeDispatch);
@@ -2179,7 +2242,7 @@ async function fillField(
 
   const refound = params.expectedBackendNodeId === undefined && await refindDetachedRef(tabId, params.target);
   const ref = parseRef(params.target);
-  const backendNodeId = axBackendNodeFor(tabId, ref);
+  const backendNodeId = approvedTarget?.backendNodeId ?? axBackendNodeFor(tabId, ref);
 
   if(params.expectedBackendNodeId!==undefined && backendNodeId!==params.expectedBackendNodeId) {
     throw notExecuted(new Error('原 AX 对象身份无法核对，填写未执行。'));
@@ -2197,7 +2260,7 @@ async function fillField(
     try {
       targetRect = await rectOfBackendNode(tabId, backendNodeId, false, readGuard, true);
     } catch (e) {
-      if (params.expectedBackendNodeId!==undefined || !isDebuggerUnavailable(e)) {
+      if (approvedTarget || params.expectedBackendNodeId!==undefined || !isDebuggerUnavailable(e)) {
         if (isGuardStopError(e)) throw e;
         throw notExecuted(new Error(`ref @${ref} 填充失败（${oneLine(e)}）${await hiddenFieldHint(tabId, { backendNodeId })}`));
       }
@@ -2236,6 +2299,7 @@ async function fillField(
       await cursorMove(tabId, Math.round(targetRect.x + targetRect.width / 2), Math.round(targetRect.y + targetRect.height / 2), cid);
     }
 
+    if (voiceGuard) await recheckConfirmedSend(voiceGuard);
     if(params.expectedDocumentId) {
       try { await assertSameDocument(tabId,params.expectedDocumentId); }
       catch(error) { throw notExecuted(error); }
@@ -2262,7 +2326,7 @@ async function fillField(
 
         return { ...filled, ...(refound ? { refound } : {}), copiedTarget: await copiedTarget() };
       } catch (e) {
-        if (params.expectedBackendNodeId!==undefined || !isDebuggerUnavailable(e)) {
+        if (approvedTarget || params.expectedBackendNodeId!==undefined || !isDebuggerUnavailable(e)) {
           if (e && typeof e === "object" && "executionFact" in e && (e as { executionFact?: unknown }).executionFact === "not_executed") throw e;
           const reason = `ref @${ref} 填充失败（${oneLine(e)}）`;
 

@@ -24,9 +24,10 @@ const NETWORK_SENT_TEXT: Record<NonNullable<SendConfirmView["clicked"]>, string>
   unverified: "无法核对目标地址，未发出",
 };
 
-export const declinedToSend = (view: SendConfirmView | undefined): boolean => view?.outcome === "decline" && view.kind !== "submit" && view.kind !== "delete";
+export const declinedToSend = (view: SendConfirmView | undefined): boolean => view?.outcome === "decline" && view.kind !== "submit" && view.kind !== "delete" && view.kind !== "fill";
 
 const commitText = (view: SendConfirmView): string | null => {
+  if (view.kind === "fill") return view.outcome === "send" ? "你同意了这次跨站填写" : "没有跨站填写";
   if (view.kind !== "submit" && view.kind !== "delete") return null;
   const button = `「${view.label.trim()}」`;
 
@@ -48,7 +49,7 @@ const OUTCOME_TEXT: Record<Exclude<SendConfirmOutcome, "send">, string> = {
 
 const OPTIONAL_STR = ["content", "recipient", "query", "path", "method", "body"] as const;
 const OPTIONAL_NUM = ["startedAt", "expiresAt"] as const;
-const KINDS = ["search", "send", "request", "network", "submit", "delete"] as const;
+const KINDS = ["search", "send", "request", "network", "submit", "delete", "fill"] as const;
 
 function isSendConfirmView(v: unknown): v is SendConfirmView {
   if (!v || typeof v !== "object") return false;
@@ -312,7 +313,7 @@ export function sendConfirmCard(raw: unknown): HTMLElement | null {
   const el = document.createElement("div");
   el.className = "send-confirm";
   el.setAttribute("role", "group");
-  el.setAttribute("aria-label", "发送确认");
+  el.setAttribute("aria-label", raw.kind === "fill" ? "跨站填写确认" : "发送确认");
   const card: Card = { view: raw, el, answering: false };
   cards.set(raw.id, card);
   paint(card);

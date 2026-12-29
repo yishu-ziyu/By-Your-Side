@@ -1,5 +1,6 @@
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
-import { ensureAttached } from "../debugger.js";
+import { withOperationOrigin } from "./operation-navigation.js";
+import { ensureAttached, sendCommand } from "../debugger.js";
 import { assertNavigateAllowedByActivity, getTabDiversion, withNavigationLease } from "../live-tab-activity.js";
 import { resolveWorkingTab, setWorkingTab } from "../state.js";
 import { openTab } from "./tabs.js";
@@ -12,6 +13,7 @@ export async function navigate(
     tabId?: number;
     timeout?: number;
     inPlace?: boolean;
+    operationOrigin?: string;
   },
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: (() => Promise<void>) & {checkNow?: () => void},
@@ -41,7 +43,29 @@ export async function navigate(
   await beforeDispatch?.();
   beforeDispatch?.checkNow?.();
   const tabId = tab.id;
-  const {ready,retry}=await withNavigationLease(tabId, async () => retryTransientErrorPage(tabId,url,await waitForInteractive(tabId,timeoutMs,{previousDocumentId:staysHere?undefined:before?.documentId,requestedUrl:url,dispatch:()=>chrome.tabs.update(tabId, { url }),cancelled}),timeoutMs,cancelled));
+  const visit = async () => {
+    const result = await withNavigationLease(tabId, async () => retryTransientErrorPage(tabId,url,await waitForInteractive(tabId,timeoutMs,{
+      previousDocumentId:staysHere?undefined:before?.documentId, requestedUrl:url, cancelled,
+      dispatch:async () => {
+        await beforeDispatch?.();
+        beforeDispatch?.checkNow?.();
+        return chrome.tabs.update(tabId, {url});
+      },
+    }),timeoutMs,cancelled));
+    return result;
+  };
+  const {ready,retry} = params.operationOrigin
+    ? await withOperationOrigin(tabId,params.operationOrigin,url,async () => {
+        try {
+          const outcome = await visit();
+          if (outcome.ready.readiness === "timeout") throw Error("站点做法打开页面超时，已停止。");
+          return outcome;
+        } catch(error) {
+          await sendCommand(tabId,"Page.stopLoading").catch(()=>{});
+          throw error;
+        }
+      })
+    : await visit();
 
   if (settlesContent(ready.readiness)) { ready.quietMs = await waitForQuietDom(tabId); ready.waitMs += ready.quietMs; }
 

@@ -108,6 +108,26 @@ export function createTraceSink(sessionName: string): TraceSink {
   };
 }
 
+// WHY: A voice service can be shared with dictation. Only a completed push-to-talk event records actual use.
+export async function hasPreviousPttUse(): Promise<boolean> {
+  const db = await openDb();
+  const since = voiceCaptureDayKey(Date.now() - VOICE_CAPTURE_MAX_AGE_DAYS * 86_400_000);
+  const tx = db.transaction(VOICE, "readonly");
+  return new Promise<boolean>((resolve,reject) => {
+    const read = tx.objectStore(VOICE).index("day").openCursor(IDBKeyRange.lowerBound(since), "prev");
+    read.onerror = () => reject(read.error);
+    read.onsuccess = () => {
+      const cursor = read.result;
+      if (!cursor) return resolve(false);
+      try {
+        const row = JSON.parse((cursor.value as VoiceRow).line);
+        if (row.type === "timing" && row.src === "ptt" && row.point === "dictated") return resolve(true);
+      } catch {}
+      cursor.continue();
+    };
+  });
+}
+
 export function createVoiceCaptureSink(log: (message: string) => void): VoiceCaptureSink {
   const fail = (error: Error) => log(`[voice-capture] 写入失败：${error.message}`);
 

@@ -1,6 +1,7 @@
 import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSHandle } from "quickjs-emscripten";
 import { TOOL_NAMES, type ToolName } from "../../shared/protocol.js";
 import { FETCH_MAX_BYTES } from "../../shared/fetch.js";
+import { protectedResult, assertTransferable } from "../../shared/page-transfer.js";
 import { redactCredentialText } from "../../shared/untrusted.js";
 import { redactUrlCredentials } from "../../shared/network.js";
 import { HOST_PAGE_PROBES } from "../../shared/effect-policy.js";
@@ -1080,6 +1081,7 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
     if (name === "saveFile" && options.saveFile) return isSaveFileParams(params) ? options.saveFile(params) : rejectSaveFileParams();
     if (name === "renderImage" && options.renderImage) return isRenderImageParams(params) ? options.renderImage(params) : rejectRenderImageParams();
 
+    if (canonical === "fill" && typeof params.value === "string" && params.value.includes("[redacted]")) assertTransferable(params.value);
     return options.call(canonical as ToolName, params, id);
   }
 
@@ -1202,7 +1204,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
         // WHY: a read hands back what the expression returned. Programs used it as such, and with a wrapper around it they clicked on "[object Object]".
         if (canonical === "js") value = (value as { value?: unknown } | null)?.value;
 
-        const json = JSON.stringify(value ?? null);
+        const pageData = ["js","read_element","read_elements","page_text","fetch","network"].includes(canonical);
+        const json = JSON.stringify(value ?? null, pageData ? protectedResult : undefined);
 
         if (json.length > MAX_STEP_RESULT_CHARS) throw new Error("Browser result too large; extract a smaller result");
         const handle = vm.newString(json);

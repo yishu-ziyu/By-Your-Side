@@ -1,3 +1,4 @@
+import { clearOrphanedOperationRules } from "./exec/operation-navigation.js";
 import { withTimeout } from "./timeout.js";
 import { TabFocus } from "./tab-focus.js";
 import { installQuietTabs } from "./quiet-tabs.js";
@@ -319,6 +320,7 @@ const nudge = installNudge({
 
 installMemoryBackup();
 void migrateVoiceLabs().catch(() => {});
+void clearOrphanedOperationRules().catch(() => {});
 const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), shown: () => { const port = focusedPanel ?? [...connectedPanels].at(-1); return port ? panelConversation(port) : null; } });
 
 let conversationSummaries: import("../../../shared/protocol.js").ConversationSummary[] = [];
@@ -2926,7 +2928,7 @@ function handleToolServerMessage(msg: ServerMessage): boolean {
   if (msg.type !== "tool_call") return false;
   noteFillUndoRun(conversationId, msg.runId);
   inFlightToolIds.add(msg.id);
-  void executeToolCall(msg.id, msg.name, msg.params, msg.sessionId, msg.programId, msg.runId, msg.epochs?.[normalizeSessionId(msg.sessionId)], msg.programDeadline, msg.sdkId).finally(() => {
+  void executeToolCall(msg.id, msg.name, msg.params, msg.sessionId, msg.programId, msg.runId, msg.epochs?.[normalizeSessionId(msg.sessionId)], msg.programDeadline, msg.sdkId, msg.voiceFill).finally(() => {
     inFlightToolIds.delete(msg.id);
     cancelledToolCalls.delete(msg.id);
   });
@@ -2985,6 +2987,7 @@ async function executeToolCall(
   epoch?:number,
   programDeadline?:number,
   sdkId?:string,
+  voiceFill?:true,
 ): Promise<void> {
   await controlReady;
   params = structuredClone(params);
@@ -3086,7 +3089,7 @@ async function executeToolCall(
       }),
       close_tab:(p,s)=>closeTab(p,s,beforeDispatch),
       download_url:(p,s)=>downloadUrl(p,s,beforeDispatch),
-      fill:(p,s)=>fill(p,s,guardPair,actionCallId),
+      fill:(p,s)=>fill(p,s,guardPair,actionCallId,voiceFill ? sendGuard : undefined),
       select_option:(p,s)=>selectOption(p,s,guardPair),
       upload_file:(p,s)=>uploadFile(p,s,guardPair),
       type_text:(p,s)=>typeText(p,s,guardPair,actionCallId),

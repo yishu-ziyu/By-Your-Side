@@ -249,3 +249,30 @@ test("没人应答的确认，这一轮换什么办法都不再弹，也不说�
   assert.equal(await pending, "sent");
   panel.close();
 });
+
+test("跨站填写同意只对指定内容有效，拒绝后不写入，不授予提交权限", async()=>{
+  mock.setExecuteImpl(async()=>{throw Error("no page overlay")});
+  const panel=mock.openPanelPort();
+  const {guard,views}=makeGuard("copy-test");
+  let binding="before";
+  const confirm = ()=>mod.confirmPageTransfer(9,guard,async()=>({binding,host:"target.example",recipient:"source.example",label:"备注",content:"20 个字符"}));
+  const pending=confirm();
+  for(let i=0;i<20&&!views.length;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(views[0]!.kind,"fill");
+  binding="after";
+  panel.answer(views[0]!.id,"send");
+  await assert.rejects(pending,/变化/);
+  const seen=views.length;
+  const rejected=confirm();
+  for(let i=0;i<20&&views.length===seen;i++)await new Promise(r=>setTimeout(r,5));
+  panel.answer(views.at(-1)!.id,"decline");
+  await assert.rejects(rejected,/填写/);
+  panel.close();
+});
+
+test("跨站填写在询问前已不能核对时，说明未填写，不展示发送提示",async()=>{
+  const {guard,views}=makeGuard("copy-early");
+  let count=0;
+  await assert.rejects(mod.confirmPageTransfer(10,guard,async()=>({binding:String(++count),label:"城市"})),/未填写/);
+  assert.deepEqual(views,[]);
+});

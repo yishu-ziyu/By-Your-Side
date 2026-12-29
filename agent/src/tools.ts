@@ -1,3 +1,4 @@
+import { isHostDirectCallId } from "./host-direct-call.js";
 import type { PreparedCopy } from "../../shared/copied-field.js";
 import { runPageTranslation, type TranslateBatch } from "./page-translation.js";
 import type { TranslationReceipt, TranslationRequest } from "../../shared/page-translation.js";
@@ -124,14 +125,16 @@ function submitNote(submit: ToolContract["fill"]["data"]["submit"]): string {
   return `\nPressed Enter.${formatEffectReport(submit.pressed && (submit.effect?.changed || submit.singleLineInput) ? submit.effect : undefined, "key press")}${appearedNote(submit.pressed ? submit.appeared : undefined)}`;
 }
 
+const DOWNLOAD_LIMITS = "Only completed=true confirms a saved download. Supported safe downloads up to 47 MiB may be attached automatically. If attachment.name is present, use read_attachment to analyze it or upload_file to use the original. If attachmentError is present, report that the file was saved but not attached. Ask for a file selection only if needed. The file reader accepts up to 50 MiB. For larger files request a smaller excerpt. Do not repeat the download.";
+
 function downloadReceipt(download: Omit<NonNullable<ToolContract["wait_event"]["data"]["download"]>, "path"> & { path?: string | null }): string {
   const name = download.suggestedFilename || download.url;
 
-  if (download.completed && download.path) {
-    const saved = `Download complete, confirmed by Chrome's downloads API: "${name}" saved to ${download.path}${download.bytes !== undefined ? ` (${download.bytes} B)` : ""}.`;
+  if (download.completed && !download.danger) {
+    const saved = `Download complete, confirmed by Chrome's downloads API: "${name}" saved${download.path ? " to " + download.path : ""}${download.bytes !== undefined ? ` (${download.bytes} B)` : ""}. Do not repeat the download.`;
 
     if (download.attachment) return `${saved} Its content is available in this conversation as "${download.attachment.name}"; use upload_file to upload the original, or read_attachment to read its contents (including images)${download.attachment.truncated ? " (text was cut off at the size limit; do not claim to have read the whole file)" : ""}.`;
-    if (download.attachmentError) return `${saved} The file was saved, but its content could not be read automatically: ${download.attachmentError}. Ask the user to select the file if content access is needed.`;
+    if (download.attachmentError) return `${saved} The file could not be attached automatically: ${download.attachmentError}`;
 
     return saved;
   }
@@ -344,7 +347,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     const captured = download?.capturedFile;
     if (!download) return result;
     if (!captured) return download.completed && !download.danger
-      ? { ...data, download: { ...download, attachmentError: "没有取得可用的下载原件（响应类型、长度或捕获条件不满足），不能直接上传；请用户附上文件" } }
+      ? { ...data, download: { ...download, attachmentError: download.attachmentError ?? "没有取得可用的下载原件（响应类型、长度或捕获条件不满足），不能直接上传；请用户附上文件" } }
       : result;
     const publicDownload: NonNullable<ToolContract["wait_event"]["data"]["download"]> = { ...download };
     delete publicDownload.capturedFile;
@@ -441,7 +444,8 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
       }
 
       // WHY: Abortable user-wait tools never click for the user and wait up to 2 minutes, so voice interrupt/hangup must abort them and trigger host tool_cancel cleanup.
-      const callSignal = isAbortableUserWaitTool(name) ? signal : undefined;
+      const voiceCopy = name === "fill" && callParams.from !== undefined && isHostDirectCallId(sdkId);
+      const callSignal = isAbortableUserWaitTool(name) || voiceCopy ? signal : undefined;
 
       return rpc.call(name, callParams, rpcTimeoutMs, undefined, programId, executionEpoch, sdkId, callSignal, programDeadline, scope?.beforeDispatch,
         preparedCopy ? proof => preparedCopy.record({copyProof:proof}) : undefined);
@@ -1149,7 +1153,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     defineTool({
       name: "wait_event",
       label: "Wait page event",
-      description: "Consume a previously armed host token. Fails on forged/expired tokens. One-shot. For a download it then waits (up to 60 s, or timeoutMs if longer) until Chrome's downloads API reports the file complete or interrupted; only a completed receipt means the file was saved. A safe captured image or document also returns download.attachment.name: pass that name to upload_file to transfer the original bytes in this conversation. attachmentError means the saved file is not available for automatic upload.",
+      description: "Consume a previously armed host token. Fails on forged/expired tokens. One-shot. For a download, wait until Chrome reports completion or interruption (up to 60 s or timeoutMs if longer). " + DOWNLOAD_LIMITS,
       parameters: Type.Object({
         token: Type.String({ minLength: 8, maxLength: 120 }),
         timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 120000 })),
@@ -1193,7 +1197,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     defineTool({
       name: "download_url",
       label: "Download link",
-      description: "Download an HTTP(S) file link, including PNG/JPEG images and PDFs, into Chrome's download folder. On safe completion, supported responses up to 50 MB also return attachment.name: use upload_file with that filename to upload these exact original bytes in the same task, without asking the user to attach them. attachmentError means the file was saved but no usable original was captured. Only completed=true confirms it was saved; if incomplete, report that state without repeating the download. Chrome decides safety; do not bypass danger holds.",
+      description: "Download an HTTP(S) file link, including PNG/JPEG images and PDFs, into Chrome's download folder. Chrome decides safety. Do not bypass danger holds. Report incomplete downloads without repeating them. " + DOWNLOAD_LIMITS,
       parameters: Type.Object({ url: Type.String({ minLength: 1 }), filename: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), timeoutMs: Type.Optional(Type.Integer({ minimum: 1000, maximum: 20000 })), tabId: Type.Optional(Type.Integer()) }),
       execute: async (_id, params) => {
         const data = await call("download_url", params, undefined, undefined, (params.timeoutMs ?? 20_000) + 10_000) as ToolContract["download_url"]["data"];
