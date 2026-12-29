@@ -89,7 +89,7 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
       const calls = network("proxy");
       const res = await fetchUrl({ url }, { isDirectPublicHost, confirmUnverifiedNetwork: async () => assert.fail("不该问用户") });
       assert.deepEqual([res.text, res.sendConfirmed], ["内容", undefined]);
-      assert.deepEqual(calls.map(call => [call.url, call.space, call.credentials]), [[url, "public", "include"], [root, "local", "omit"], [root, "loopback", "omit"], [url, undefined, "include"]]);
+      assert.deepEqual(calls.map(call => [call.url, call.space, call.credentials]), [[url, "public", "include"], [root, "local", "omit"], [root, "loopback", "omit"], [root, undefined, "omit"], [url, undefined, "include"]]);
     }
   });
 
@@ -190,4 +190,32 @@ describe("fetchUrl background address-space and confirmation invariants", () => 
       /POST 请求不能沿用原授权重定向/,
     );
   });
+});
+
+it("地址核实本身没有响应时不能当成代理成功；用户确认前不读目标内容", async()=>{
+  const attempted: string[]=[];
+  let confirmations=0;
+  globalThis.fetch=(async(input: string | URL | Request,init?:RequestInit)=>{
+    const addr=String(input);
+    if (addr.endsWith("/") || (init as {targetAddressSpace?:string})?.targetAddressSpace) throw new TypeError("network unavailable");
+    attempted.push(addr);
+    return new Response("data");
+  }) as typeof fetch;
+  const url="https://docs.example.org/reports";
+  await assert.rejects(fetchUrl({url},{confirmUnverifiedNetwork:async()=>{confirmations++;throw new Error("先不读");}}),/先不读/);
+  assert.equal(confirmations,1);
+  assert.deepEqual(attempted,[]);
+});
+
+it("根页面核实时超时需确认，不携带登录信息重试",async()=>{
+  let asks=0;
+  globalThis.fetch=(async(input:string | URL | Request,init?: RequestInit)=>{
+    const space=(init as {targetAddressSpace?:string}).targetAddressSpace;
+    if (space==="public") throw new TypeError("request failed");
+    if(space) throw new DOMException("timeout","TimeoutError");
+    return new Response("ok");
+  }) as typeof fetch;
+  const result=await fetchUrl({url:"https://example.org/report"},{confirmUnverifiedNetwork:async()=>{asks++;}});
+  assert.equal(asks,1);
+  assert.equal(result.sendConfirmed,true);
 });

@@ -48,6 +48,9 @@ const ASK = '在左边填好卡号、有效期和安全码，点「保存」。'
 const GOAL2 = '帮我换一张卡';
 
 const ASK2 = '填好新卡号，点「保存」。';
+const GOAL3 = '我想设置登录方式';
+const ASK3 = '请选择登录方式';
+const choices = ['用户名登录','先不继续'];
 
 const STEER = '下次自行去邮箱里获取就行了，不需要问我。';
 
@@ -56,7 +59,11 @@ const VERDICT = JSON.stringify({ correction: true, reusable: true, about: 'site'
 const payloads: string[] = [];
 const taskRoute = {match:`"message":"${STEER}","clauses":`,steps:[{text:''}]};
 
+const ordinalRoute = {match:'"message":"第二个","clauses":',steps:[{text:''}]};
 const model = await startScriptedModel([
+  ordinalRoute,
+  {match:GOAL3,steps:[{tool:{name:"hand_to_user",args:{ask:ASK3,kind:"choice",options:choices}}},{text:"用户未选择前不应运行"}]},
+  {match:"用户名登录",steps:[{text:"已收到你的选择。"}]},
   taskRoute,
   { match: '"userMessage":"下次自行去邮箱里获取就行了，不需要问我。","recentTurns":[]', steps: [{ text: VERDICT }] },
   { match: '[HANDOFF BOUNDARY]', steps: [{ tool: { name: 'click', args: { target: '#claim' } } }, { text: '已领取 $30。' }] },
@@ -69,7 +76,11 @@ const model = await startScriptedModel([
   const content=p.messages?.at(-1)?.content;
   if (typeof content === 'string' && content.startsWith('{"message":') && content.includes('"clauses":')) {
     const input=JSON.parse(content);
-    if (input.tasks?.length===1) taskRoute.steps=[{text:JSON.stringify({steps:[{action:'steer',taskId:input.tasks[0].id}]})}];
+    const paused = input.tasks?.find((task:{state:string})=>task.state==="paused");
+    if (paused) {
+      const rule = input.message === "第二个" ? ordinalRoute : taskRoute;
+      rule.steps=[{text:JSON.stringify({steps:[{action:"steer",taskId:paused.id}]})}];
+    }
   }
 });
 
@@ -190,6 +201,9 @@ try {
   await rp.click(panel, '#input'); await rp.typeText(panel, STEER); await rp.pressEnter(panel);
   const steerSaved = await until(async () => await rp.evaluate(panel, `[...document.querySelectorAll(".msg.user .user-msg-text")].some(n => n.textContent === ${JSON.stringify(STEER)})`) || undefined, 10000, '补充要求已发出').catch(() => null);
   check('页面归用户期间的补充要求发成了自己的消息', !!steerSaved, steerSaved);
+  const savedPaused = await until(async () => await rp.evaluate(panel, 'document.body.textContent.includes("修改已保存，点「交还」后生效")') || undefined, 5000, '补充已保存，页面仍归用户').catch(() => false);
+  check('补充不会交还页面，用户可继续操作', !!savedPaused && !!(await card()) && !(await done()) && claims === 0 && payloads.length === sentBefore, {savedPaused, claims});
+  await rp.click(panel, '.handoff-card .btn-primary');
   await until(async () => !!(await done()), 10000, '卡片收起');
   check('交还后卡片收成一行「你已交还 · 我从你所在的页面接着做」', (await done()) === '你已交还 · 我从你所在的页面接着做' && !(await card()), { done: await done(), card: await card() });
   const handedBack = await settle(rings, noRings);
@@ -229,6 +243,19 @@ try {
   const stopped = await settle(async () => ({ rings: await rings(), bar: await pageBar() }), v => noRings(v.rings) && !v.bar, 10000);
   check('R3 交给用户期间点停止：圈全部清掉，「现在归你」收起', noRings(stopped.rings) && !stopped.bar, stopped);
   await rp.screenshot(work, join(out, 'stopped-page.png')); await rp.screenshot(panel, join(out, 'stopped-panel.png'));
+  await rp.click(panel,'#input');await rp.typeText(panel,GOAL3);await rp.pressEnter(panel);
+  await until(async()=>String((await card())?.text??'').includes(ASK3),30000,'选择登录方式');
+  const listed=await rp.evaluate(panel,'[...document.querySelectorAll(".handoff-card li")].map(item=>item.textContent)');
+  check('交接卡按实际顺序列出选项',JSON.stringify(listed)===JSON.stringify(choices),listed);
+  await until(async()=>await rp.evaluate(panel, '(()=>{const row=document.querySelector(".handoff-card li:last-child"),input=document.querySelector("#input");return !!row&&!!input&&row.getBoundingClientRect().bottom<input.getBoundingClientRect().top;})()') || undefined,4000,'最后一个选项可见');
+  await rp.screenshot(panel,join(out,'handoff-options.png'));
+  const beforeChoice=payloads.length;
+  await rp.click(panel,'#input');await rp.typeText(panel,'第二个');await rp.pressEnter(panel);
+  await until(async()=>String((await card())?.text??'').includes('仍在等你选择'),7000,'选中暂不继续后仍暂停');
+  check('选中否定选项，页面仍在用户手上',!!(await card()) && payloads.length===beforeChoice,await card());
+  await rp.click(panel,'#input');await rp.typeText(panel,'用户名登录');await rp.pressEnter(panel);
+  await until(async()=>payloads.length>beforeChoice,10000,'完整选项名得到确认');
+  check('选择用户名登录后继续，原话传到交还任务',!(await card()) && payloads[beforeChoice]!.includes("用户名登录"),await done());
 } catch (error) { check('流程完成', false, String(error)); } finally {
   await writeFile(join(out, 'payloads.json'), JSON.stringify(payloads.map(p => JSON.parse(p)), null, 1));
   await writeFile(join(out, 'result.json'), JSON.stringify({ checks, posts, notCovered: ['真实网站', '胶囊「继续」按钮路径（takeover-handback 已覆盖）', '20261010-hand-to-user R3（没填就交还）', '@ref 形式的圈目标'], modelRequests: model.requests }, null, 2));
