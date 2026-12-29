@@ -73,3 +73,30 @@ test("只有同一提交的自动任务能退回草稿，结果必须在远端�
   head=row.commit;
   assert.throws(()=>restoreDraft(row,(bin:string,args:string[])=>args[1]==="ready"?"":gh(bin,args)));
 });
+
+test("PR 用例失败时 Actions 控制台不包含原始日志，本机仍能看日志尾部",async t=>{
+  const {copyFileSync,symlinkSync}=await import("node:fs");
+  const {spawnSync}=await import("node:child_process");
+  const {fileURLToPath}=await import("node:url");
+  const {repo}=fixture(t);
+  const root=fileURLToPath(new URL("../../",import.meta.url));
+  const suite=join(repo,"scripts/acceptance/real-path"),dist=join(repo,"dist");
+  mkdirSync(suite,{recursive:true});mkdirSync(dist);
+  symlinkSync(join(root,"node_modules"),join(repo,"node_modules"),"dir");
+  for(const name of ["real-path/run-all.mts","build-fingerprint.mjs","temp-profile.mjs","promises.mjs","ci-cases.mjs"]) {
+    copyFileSync(join(root,"scripts/acceptance",name),join(repo,"scripts/acceptance",name));
+  }
+  writeFileSync(join(repo,"scripts/acceptance/nodes.mts"),'export const PR_CASES=["one"];');
+  writeFileSync(join(suite,"harness.mts"),'export const REPO=process.cwd();');
+  writeFileSync(join(suite,"one.mts"),'console.error("private-probe"); process.exit(1);');
+  const execute=(ci:boolean)=>{
+    const r=spawnSync(process.execPath,["--import","tsx",join(suite,"run-all.mts"),"--pr"],{
+      cwd:repo,encoding:"utf8",env:{...process.env,GITHUB_ACTIONS:ci?"true":"false",BYS_SHARD_STAMP:ci?"01":"02",SIDEAGENT_ACCEPTANCE_DIST:dist}});
+    assert.equal(r.status,1,r.stderr);
+    assert.match(r.stdout,/✘ one/);
+    return r.stdout+r.stderr;
+  };
+  assert.doesNotMatch(execute(true),/private-probe/);
+  assert.match(readFileSync(join(repo,"out/acceptance/real-path/logs-01/one.log"),"utf8"),/private-probe/);
+  assert.match(execute(false),/private-probe/);
+});
