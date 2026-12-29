@@ -6,7 +6,7 @@ const shots = {
   "error-recovery": /^(?:auth-(?:card|sheet|final)|busy-card|net-(?:card|final)|failure)$/,
   "target-gone": /^(?:rename-on-hover|swap-on-hover|control|mark-rerender-point)-sidebar$/,
   "sidebar-interaction": /^(?:selection-cite|(?:0-model-open|1-idle|2-running|3-done)-\d+)$/,
-  "handoff": /^(?:handed-(?:page|panel)|card-filled-page|resumed-panel|learned-method-panel|second-handed-page|stopped-(?:page|panel))$/,
+  "handoff": /^(?:handed-(?:page|panel)|handoff-options|card-filled-page|resumed-panel|learned-method-panel|second-handed-page|stopped-(?:page|panel))$/,
   "composer-expand": /^(?:01-idle|02-focus|02b-press|03-has-text|04-tile|05-connect|06-return|07-narrow)$/,
   "panel-send-confirm": /^(?:p1-panel-(?:waiting|done)|p2-panel-card|p4-panel-(?:reopened|replay)|p6-(?:other-conversation|other-task-row|result)|failure)$/,
   "pay-stop": /^(?:[afgh]-page|[adg]-panel)$/,
@@ -96,7 +96,7 @@ export async function caseEvidence(repo, name, paths, since) {
       } else if (file === "result.json" || file === "summary.json") {
         const data = await diagnostic(path);
         if (data) diagnostics.set(file,data);
-      } else if (file.endsWith(".png") && shots[name].test(file.replace(/(?:\.dark)?\.png$/, ""))) files.add(path);
+      } else if (file.endsWith(".png") && shots[name]?.test(file.replace(/(?:\.dark)?\.png$/, ""))) files.add(path);
     }
   }
   return { files, diagnostics };
