@@ -269,3 +269,10 @@ test("跨站填写同意只对指定内容有效，拒绝后不写入，不授�
   await assert.rejects(rejected,/填写/);
   panel.close();
 });
+
+test("跨站填写在询问前已不能核对时，说明未填写，不展示发送提示",async()=>{
+  const {guard,views}=makeGuard("copy-early");
+  let count=0;
+  await assert.rejects(mod.confirmPageTransfer(10,guard,async()=>({binding:String(++count),label:"城市"})),/未填写/);
+  assert.deepEqual(views,[]);
+});
