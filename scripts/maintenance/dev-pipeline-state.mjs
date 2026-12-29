@@ -101,3 +101,16 @@ export async function directory(path) {
   await mkdir(path, { recursive: true, mode: 0o700 });
   return path;
 }
+
+export function restoreDraft(row, command) {
+  const read = () => {
+    const current = JSON.parse(command("gh", ["pr", "view", row.pr, "--json", "state,headRefOid,isDraft"]));
+    if (current.state !== "OPEN" || current.headRefOid !== row.commit || typeof current.isDraft !== "boolean") {
+      throw new Error("PR 已关闭或版本发生变化，无法确认草稿状态");
+    }
+    return current.isDraft;
+  };
+  if (read()) return;
+  command("gh", ["pr", "ready", row.pr, "--undo"]);
+  if (!read()) throw new Error("GitHub 仍显示为就绪状态");
+}

@@ -76,7 +76,7 @@ async function runCase(name: string): Promise<Row> {
 
   console.log(`${status === "pass" ? "✔" : "✘"} ${name} (${seconds}s)`);
 
-  if (status === "fail") {
+  if (status === "fail" && process.env.GITHUB_ACTIONS !== "true") {
     const tail = (await readFile(logFile, "utf8")).trimEnd().split("\n").slice(-15).join("\n");
     console.log(`  ${logFile}\n${tail.replace(/^/gm, "  │ ")}`);
   }

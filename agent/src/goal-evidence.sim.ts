@@ -193,3 +193,34 @@ test("敏感字段的输入值不进入核对摘要",()=>{
   const input=ledger.input({snapshot:null,goal:"填写",requestStartedAt:0,copies:[],files:[],lastReply:"好的",tabId:1,page:null,userTookOver:false});
   assert.doesNotMatch(JSON.stringify(input.facts),/示例值/);
 });
+
+test("多页导航补读保留每段的真实来源，独立读取不能借用导航来源", async () => {
+  const { runBrowserProgram } = await import("./browser-program.js");
+  const urls = [0,1,2].map(i => "https://example.org/articles/" + i);
+  const markers = ["ALPHA_FACT","BETA_FACT","GAMMA_FACT"];
+  async function collect(extra: string) {
+    const ledger = new GoalLedger();
+    let active = 0;
+    const { value } = await runBrowserProgram({
+      id: "read-all",
+      code: `const pages={}; for (const url of ${JSON.stringify(urls)}) {
+        const page=await browser.navigate({url}); pages[String(Object.keys(pages).length)]=page.text;
+      } ${extra} return pages;`,
+      call: async (name, params) => {
+        if (name === "navigate") {
+          active = urls.indexOf(String(params.url));
+          return { url: urls[active], readiness: "complete", workingTabId: 7 };
+        }
+        return { tabId: 7, url: urls[active], text: "x".repeat(1500) + markers[active] + "y".repeat(5000) };
+      },
+      onStep: step => ledger.observeProgramStep(step),
+    });
+    ledger.recordProgramResult("read-all", JSON.stringify(value), {details:{value}}, false);
+    const input = ledger.input({snapshot:null,goal:"查标记",requestStartedAt:0,copies:[],files:[],lastReply:markers.join(" "),tabId:7,page:null,userTookOver:false});
+    return goalEvidence(input.observations!.find(o=>o.tool==="browser_run")!.text, 16000, markers.join(" "));
+  }
+  const text=await collect("");
+  assert.ok(text.length<=16000);
+  for (const marker of [...urls,...markers]) assert.ok(text.includes(marker),marker);
+  assert.doesNotMatch(await collect("await browser.snapshot();"), /Source URL:/);
+});

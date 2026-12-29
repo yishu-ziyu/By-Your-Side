@@ -6,6 +6,7 @@ import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep
 requireHeadless();
 
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-composer-expand`);
+console.log(`证据：${out}`);
 await mkdir(out, { recursive: true });
 
 const site = createServer((_req, res) => {

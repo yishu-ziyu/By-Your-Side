@@ -225,3 +225,18 @@ test("单行输入框填好并回车后无变化，提示核对效果",async()=>
   const result=await toolBy(createBrowserTools(rpc),"fill").execute("t",{target:"#q",value:"Kyoto",submit:true},undefined,undefined,undefined as never);
   assert.match(JSON.stringify(result.content),/attributable to this key press/);
 });
+
+test("打开地址后只根据目标标签和窗口焦点的核验结果报告前台可见", async () => {
+  for(const [tab,active,focused,expected] of [
+    [42,42,true,true],[42,42,false,false],[42,13,true,false],[13,13,true,false],
+  ] as const) {
+    const {rpc}=makeMockRpc(name => name==="open_tab"
+      ? {tabId:42,url:"https://example.org/"}
+      : {tabId:tab,verification:{verified:true,windowFocused:focused,activeTabId:active}});
+    const tool=toolBy(createBrowserTools(rpc),"tabs");
+    const result=await tool.execute("t",{action:"show",url:"https://example.org/"},undefined,undefined,undefined as never);
+    const text=JSON.stringify(result.content);
+    assert.equal(text.includes("in front of the user"), expected);
+    assert.equal(text.includes("the user was on this page"), expected);
+  }
+});

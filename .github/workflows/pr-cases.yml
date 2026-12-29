@@ -59,11 +59,13 @@ jobs:
         if: always()
         run: |
           python3 - <<'PYTHON'
-          import json, os, re, shutil, subprocess, sys
+          import json, os, subprocess, sys
           from pathlib import Path
           repo = Path.cwd()
           root = repo / 'out/acceptance/real-path'
           output = repo / 'out/pr-cases-report'
+          if output.exists() or output.is_symlink() or root.resolve() != root:
+              sys.exit('验收路径无效或已有旧报告，停止生成。')
           temp = Path(os.environ['RUNNER_TEMP'])
           def note(text):
               with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
@@ -77,6 +79,8 @@ jobs:
               note(f'报告未生成：本轮新增摘要数量为 {len(summaries)}，无法唯一确定测试结果。')
               sys.exit(1)
           summary = summaries[0]
+          if summary.is_symlink() or not summary.is_file() or summary.stat().st_nlink != 1:
+              sys.exit("本轮摘要不是独立的测试文件。")
           data = json.loads(summary.read_text())
           commit = (temp / 'pr-cases-commit').read_text().strip()
           if data.get('commit') != commit:
@@ -87,53 +91,19 @@ jobs:
           if datetime.fromisoformat(data['startedAt'].replace('Z', '+00:00')).timestamp() < before['started']:
               note('报告未生成：摘要运行时间早于本轮测试。')
               sys.exit(1)
-          result = subprocess.run(['npm', 'run', 'accept:report', '--', '--summary', str(summary), '--out', str(output), '--commit', commit])
-          diagnostics = output / 'diagnostics'
-          diagnostics.mkdir(parents=True, exist_ok=True)
-          shutil.copyfile(summary, diagnostics / 'summary.json')
-          logdir = Path(data['logDir']).resolve()
-          if not logdir.is_relative_to(root.resolve()):
-              note('诊断材料未复制：日志目录超出验收目录。')
-              sys.exit(1)
-          for row in data['results']:
-              if row['status'] == 'not-run' or not re.fullmatch(r'[a-zA-Z0-9_-]+', row['name']):
-                  continue
-              log = logdir / (row['name'] + '.log')
-              if not log.is_file() or log.is_symlink():
-                  continue
-              shutil.copyfile(log, diagnostics / log.name)
-              for line in log.read_text().splitlines():
-                  match = re.match(r'^\s*证据：\s*(.+?)\s*$', re.sub(r'\x1b\[[0-9;]*m', '', line))
-                  if not match:
-                      continue
-                  evidence = Path(match[1])
-                  evidence = (repo / evidence).resolve()
-                  if not evidence.is_relative_to(root.resolve()):
-                      continue
-                  for name in ('result.json', 'summary.json'):
-                      source = evidence / name
-                      if source.is_file() and not source.is_symlink() and source.stat().st_mtime >= before['started']:
-                          target = diagnostics / row['name'] / name
-                          target.parent.mkdir(parents=True, exist_ok=True)
-                          shutil.copyfile(source, target)
+          result = subprocess.run(['npm', 'run', 'accept:report', '--', '--pr-evidence', '--summary', str(summary), '--out', str(output), '--commit', commit])
           manifest = output / 'manifest.json'
           manifest_data = json.loads(manifest.read_text()) if manifest.is_file() else None
-          if manifest_data:
-              assets_root = (output / 'assets').resolve()
-              for entry in manifest_data.get('cases', []):
-                  if entry.get('status') == 'pass' and not entry.get('issues'):
-                      for media in entry.get('media', []):
-                          if media.get('kind') == 'video':
-                              target = (output / media['file']).resolve()
-                              if target.is_relative_to(assets_root) and target.is_file():
-                                  target.unlink()
+          if manifest_data and (output / 'index.html').is_file() and (output / 'diagnostics/summary.json').is_file():
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
+                  stream.write('ready=true\n')
           status = manifest_data['status'] if manifest_data else '未生成完整报告'
           note(f'报告状态：{status}；报告生成器退出码：{result.returncode}。测试结果保持 Key cases 原始状态。')
           sys.exit(result.returncode)
           PYTHON
       - name: Upload review evidence
         id: evidence
-        if: always()
+        if: always() && steps.report.outputs.ready == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-cases-evidence-${{ github.run_attempt }}
@@ -149,7 +119,6 @@ jobs:
             out/pr-cases-report/assets/**/*.avif
             out/pr-cases-report/assets/**/*.mp4
             out/pr-cases-report/diagnostics/summary.json
-            out/pr-cases-report/diagnostics/*.log
             out/pr-cases-report/diagnostics/*/result.json
             out/pr-cases-report/diagnostics/*/summary.json
           if-no-files-found: error
