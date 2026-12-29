@@ -81,3 +81,31 @@ test("CLI 只核对本次任务对应的执行上下文，不能拿命令行参�
   record("high",plan.egoModel,"/elsewhere");await assert.rejects(cliEvidence(plan,events,dir,start,dir));
   assert.equal(await cliEvidence(comparison([]),"",dir,start,dir),undefined);
 });
+
+test("主请求、调用和启动记录必须属于同一非空会话及任务",async()=>{
+  const {TraceRecorder}=await import("../../shared/run-trace-core.js");
+  const {comparison,extensionEvidence,UnverifiedComparison}=await import("./compare-config.mts");
+  const fair=comparison(["--mode=same-model"]);
+  const entries: string[]=[];
+  const recorder=new TraceRecorder(()=>({prepare:async()=>{},append:async line=>{entries.push(line);}}));
+  recorder.begin("",null,fair.model);
+  recorder.event({type:"turn_start"});
+  recorder.record("model_request",{effort:"high"});
+  recorder.record("model_call",{job:"main",model:fair.model,outcome:"ok"});
+  await recorder.flush();
+  const [start,turn,request,call]=entries.map(line=>JSON.parse(line));
+  const valid=[start,turn,request,call];
+  assert.equal(start.turn,0);
+  assert.equal(request.turn,1);
+  assert.equal(extensionEvidence(fair,valid).requests,1);
+  for (const invalid of [
+    [{...start,runId:"other"},request,call],
+    [{...start,sessionId:"other"},request,call],
+    valid.map(line=>({...line,sessionId:undefined})),
+    valid.map(line=>({...line,sessionId:"  "})),
+    valid.map(line=>({...line,runId:""})),
+    [start,request,call,{...start,runId:"another-task"}],
+    [request,start,call],
+  ]) assert.throws(()=>extensionEvidence(fair,invalid),UnverifiedComparison);
+  assert.doesNotThrow(()=>extensionEvidence(comparison([]),valid.map(line=>({...line,sessionId:undefined}))));
+});
