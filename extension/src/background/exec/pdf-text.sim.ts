@@ -6,7 +6,7 @@ test("读取已展示的 PDF 优先拿同一文档的字节，临时页面和提
   const prev=globalThis.chrome;
   t.after(()=>{Object.assign(globalThis,{chrome:prev});});
   let url="https://viewer.example/a.pdf", doc="first", visible="", change=false;
-  const encoded=btoa("%PDF-1.5\nVisible");
+  let encoded=btoa("%PDF-1.5\nVisible");
   const sent:PdfTabRead[]=[];
   Object.assign(globalThis,{chrome:{
     runtime:{sendMessage:async(msg:PdfTabRead)=>{sent.push(msg); if(change)doc="next";return {text:"parsed"};}},
@@ -20,6 +20,17 @@ test("读取已展示的 PDF 优先拿同一文档的字节，临时页面和提
   doc="temporary";url="blob:https://viewer.example/abc";
   assert.equal(await readPdfTab(3),"parsed");
   assert.equal(sent.at(-1)?.base64,encoded);
+  const original = encoded;
+  encoded=btoa("\xef\xbb\xbf"+atob(original));
+  assert.equal(await readPdfTab(3),"parsed");
+  assert.equal(sent.at(-1)?.base64,encoded);
+  for (const invalid of [btoa("<html>no document</html>"),"!!invalid!",btoa(" ".repeat(1024)+atob(original))]) {
+    encoded=invalid;
+    const before=sent.length;
+    await assert.rejects(readPdfTab(3),/截图/);
+    assert.equal(sent.length,before);
+  }
+  encoded=original;
   doc="form";url="https://viewer.example/export";
   const unavailable=async()=>({});
   const count=sent.length;
