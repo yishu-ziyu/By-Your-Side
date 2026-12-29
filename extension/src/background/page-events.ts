@@ -457,14 +457,20 @@ async function consumedPayload(consumed: ArmedPageEvent, timeoutMs?: number): Pr
     if (consumed.downloadId) await waitDownloadSettled(consumed.downloadId, downloadSettleMs(timeoutMs));
     const payload = armPayload(consumed, ledger.downloads);
     if (consumed.kind !== "download") return payload;
-    const capturedFile = takeDownloadBodyCapture(
+    const item = consumed.downloadId ? ledger.downloads.get(consumed.downloadId) : undefined;
+    const start = item && ledger.starts.find(s => s.guid === item.guid && s.chromeId === item.chromeId);
+    const unambiguous = item && start && !ledger.starts.some(s => s.guid !== item.guid && s.url === item.url && Math.abs(s.at-start.at) <= 3000);
+    const source = item && start && unambiguous && item.chromeId !== undefined && item.path && item.bytes !== undefined && item.token === consumed.token && item.tabId === consumed.tabId
+      ? { chromeId:item.chromeId, path:item.path, bytes:item.bytes, tabId:item.tabId, suggestedFilename:item.suggestedFilename, at:start.at } : undefined;
+    const capture = await takeDownloadBodyCapture(
       consumed.token,
       String(payload.url ?? ""),
       payload.completed === true,
       typeof payload.danger === "string" ? payload.danger : undefined,
+      source,
     );
 
-    return capturedFile ? { ...payload, capturedFile } : payload;
+    return { ...payload, ...capture };
   } finally {
     if (consumed.downloadId) ledger.downloads.delete(consumed.downloadId);
   }

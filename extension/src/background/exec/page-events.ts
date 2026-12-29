@@ -74,6 +74,7 @@ export async function waitEvent(
 
     if (payload.danger !== undefined) download.danger = String(payload.danger);
 
+    if (typeof payload.attachmentError === "string") download.attachmentError = payload.attachmentError;
     if (payload.capturedFile) download.capturedFile = payload.capturedFile as typeof download.capturedFile;
 
     return { ...base, download };
