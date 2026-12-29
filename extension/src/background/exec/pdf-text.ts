@@ -34,7 +34,7 @@ type Source = { base64?:string; verifiedGet?:boolean };
 const withoutFragment = (url:string) => url.split("#",1)[0]!;
 function usable(code?: string) {
   if (!code || code.length > INLINE_LIMIT * 4 / 3) return undefined;
-  // PDF.js searches the first 1024 bytes. Inspect only that prefix and preserve the original offsets.
+  // WHY: PDF.js searches the first 1024 bytes. Inspect only that prefix and preserve the original offsets.
   try {
     const prefix = atob(code.slice(0, Math.ceil(1024 / 3) * 4)).slice(0, 1024);
     return prefix.includes("%PDF-") ? code : undefined;
