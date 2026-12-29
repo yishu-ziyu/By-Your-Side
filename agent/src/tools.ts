@@ -224,14 +224,15 @@ function tabSiteHost(url: string): string | null {
   }
 }
 
-function switchResultText(data: ToolContract["switch_tab"]["data"]): string {
+function switchResultText(data: ToolContract["switch_tab"]["data"], targetTabId: number): string {
+  if (data.tabId !== targetTabId) return "The returned tab did not match the requested tab. Visibility is unconfirmed.";
   const base = `Working tab is now ${data.tabId}.`;
   const verification = data.verification;
 
   if (!verification) return `${base} Whether the user can see it was not verified.`;
 
   if (verification.verified === true && verification.activeTabId === data.tabId && verification.windowFocused === true) {
-    return `${base} Read-back right after: it was the active tab of its focused window at that moment, so the user was on this page.`;
+    return `${base} Read-back right after: it was in front of the user (active tab, focused window), so the user was on this page at that moment.`;
   }
 
   if (typeof verification.activeTabId === "number" && verification.activeTabId !== data.tabId) {
@@ -890,7 +891,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           if (opened.tabClosed) return textResult(`Opened ${opened.url} in a new tab, which Chrome then closed`, opened);
           const shown = (await call("switch_tab", { tabId: opened.tabId, show: true })) as ToolContract["switch_tab"]["data"];
 
-          return textResult(`Opened ${opened.url} in a new tab (tab ${opened.tabId}): ${opened.title || "(loading)"}; document: ${opened.readiness ?? "not checked"}.\n${switchResultText(shown)}`, { ...opened, shown });
+          return textResult(`Opened ${opened.url} in a new tab (tab ${opened.tabId}): ${opened.title || "(loading)"}; document: ${opened.readiness ?? "not checked"}.\n${switchResultText(shown, opened.tabId)}`, { ...opened, shown });
         }
 
         if (params.action === "switch" || params.action === "show") {
@@ -899,7 +900,7 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
           const show = params.action === "show" ? { show: true } : {};
           const data = (await call("switch_tab", { tabId: params.tabId, ...show })) as ToolContract["switch_tab"]["data"];
 
-          return textResult(switchResultText(data), data);
+          return textResult(switchResultText(data, params.tabId), data);
         }
 
         const data = (await call("close_tab", typeof params.tabId === "number" ? { tabId: params.tabId } : {})) as ToolContract["close_tab"]["data"];

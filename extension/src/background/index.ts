@@ -6,6 +6,7 @@ import { assertSameDocument, refreshObservedDocument } from './observation-docum
 import { readCurrentDocument } from './exec/page-readiness.js';
 import {
   advanceConversationTurn,
+  assertNavigateAllowedByActivity,
   bindConversationWorkingTab,
   clearConversationTabActivity,
   drainConversationTabActivity,
@@ -2117,6 +2118,7 @@ type PendingControl =
     }
   | {
       action: "handback";
+      acknowledged?: boolean;
       captured: Map<string, { tabId:number; url:string; documentId:string|null }>;
       requestId: string;
       tabId: number;
@@ -2539,11 +2541,35 @@ function failPendingControl(requestId: string, reason: string): void {
   emitNotice(reason, "error");
 }
 
+type PendingHandback = Extract<PendingControl, {action:"handback"}>;
+
+function restoreCapturedMembers(pending: PendingHandback, members: TeamMemberView[]): void {
+  for (const member of members) {
+    if (member.phase !== "restored") continue;
+    const page = pending.captured.get(member.sessionId);
+    if (!page || (member.tabId != null && member.tabId !== page.tabId)) continue;
+    pending.captured.delete(member.sessionId);
+    void returnCursorsForSessions([key(member.sessionId)]);
+    leaveAuthorizedUserPhase(page.tabId, `takeover:${conversationId}`);
+    handleTabHandback(conversationId, page.tabId, page.url, page.documentId);
+    refreshObservedDocument(page.tabId, key(member.sessionId), page.documentId, page.url);
+    void glowPage(key(member.sessionId), page.tabId);
+  }
+}
+
+function finishAcknowledgedHandback(members: TeamMemberView[], allRestored: boolean): void {
+  const pending = exchange.pending;
+  if (pending?.action !== "handback" || !pending.acknowledged) return;
+  restoreCapturedMembers(pending, members);
+  if (members.some(member => member.phase === "restoring")) return;
+  clearPendingControl(pending.requestId);
+  emitHandoffPhase(allRestored ? "agent" : "user");
+}
+
 function handleControlResult(msg: Extract<ServerMessage, { type: "control_result" }>): void {
   if (!exchange.pending || exchange.pending.requestId !== msg.requestId || exchange.pending.action !== msg.action) return;
-  const pending = clearPendingControl(msg.requestId);
-
-  if (!pending) return;
+  const pending = exchange.pending;
+  if (!msg.ok || pending.action === "takeover") clearPendingControl(msg.requestId);
 
   if (!msg.ok) {
     undoPendingControl(pending, msg.state === "running" ? "running" : "idle");
@@ -2605,6 +2631,7 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
     });
 
     if (!acc.accept) {
+      clearPendingControl(msg.requestId);
       emitNotice("交还确认已过期，已忽略。", "error");
       emitHandoffPhase("user");
       emitLocalStatus("user");
@@ -2617,21 +2644,19 @@ function handleControlResult(msg: Extract<ServerMessage, { type: "control_result
   }
 
   const view = team.view();
+  // WHY: The first handback reply can acknowledge only the start of the restore. Keep the captured pages until the matching member updates arrive.
+  if (view?.members.some(member => member.phase === "restoring")) {
+    pending.acknowledged = true;
+    pending.timeout.arm();
+    return;
+  }
+  clearPendingControl(pending.requestId);
   const anyRestored = view?.members.some((m) => m.phase === "restored") ?? msg.state === "running";
   const allRestored = view?.phase === "restored";
 
   if (anyRestored && view) {
     const applied = applyMemberGates(gate, view);
-    const restored = view.members.filter(m => m.phase === "restored");
-    void returnCursorsForSessions(restored.map(m => key(m.sessionId)));
-    for (const member of restored) {
-      const page = pending.captured.get(member.sessionId);
-      if (!page || (member.tabId != null && member.tabId !== page.tabId)) continue;
-      leaveAuthorizedUserPhase(page.tabId, `takeover:${conversationId}`);
-      handleTabHandback(conversationId, page.tabId, page.url, page.documentId);
-      refreshObservedDocument(page.tabId, key(member.sessionId), page.documentId, page.url);
-      void glowPage(key(member.sessionId), page.tabId);
-    }
+    restoreCapturedMembers(pending, view.members);
 
     for (const m of view.members) {
       statusBySession.set(m.sessionId, m.phase === "restored" ? "running" : "user");
@@ -2743,6 +2768,7 @@ return;}
 
       if (incoming.phase === "restoring" || incoming.phase === "partial" || incoming.phase === "restored") {
         const progress = reconcileTeamProgress(gate, incoming);
+        finishAcknowledgedHandback(incoming.members, progress.hideBanners);
 
         for (const [sessionId, memberState] of progress.statuses) statusBySession.set(sessionId, memberState);
 
@@ -3096,6 +3122,12 @@ async function executeToolCall(
 
       if (!TABLESS_TOOLS.has(name) && !(name === "page_translation" && params.action === "settle")) {
         const yieldTabId = typeof params.tabId === "number" ? params.tabId : await workingTabForKey(key(sid)).catch(() => null);
+        // WHY: A user-chosen destination needs a specific refusal. A fresh read can clear the generic pause, but cannot authorize overwriting this page.
+        if (name === "navigate" && yieldTabId != null && typeof params.url === "string" && !softYield.pageState(conversationId, yieldTabId).canWrite()) {
+          const tab = await chrome.tabs.get(yieldTabId);
+          await assertNavigateAllowedByActivity(key(sid), yieldTabId, tab.active, params.url);
+          checkIdentity();
+        }
         await softYield.waitIfYielding(conversationId, yieldTabId, WRITE_TOOL_SET.has(name), sendGuard);
         if (yieldTabId != null) pageState = softYield.pageState(conversationId, yieldTabId);
         verifyDispatch();

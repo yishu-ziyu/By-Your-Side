@@ -17,6 +17,7 @@ export interface ProgramStep {
   params: Record<string, unknown>;
   result?: unknown;
   read?: { url: string; text: string };
+  arrivalSnapshot?: true;
   error?: string;
   reason?: string;
   elapsedMs?: number;
@@ -1084,7 +1085,8 @@ export async function runBrowserProgram(options: ProgramOptions): Promise<{
 
   async function withArrivalSnapshot(canonical: string, value: unknown, params: Record<string, unknown>, id: string, url: string): Promise<unknown> {
     const tabId = fieldsOf(value)?.workingTabId ?? params.tabId;
-    const read = {parentId:options.id ?? "program", id:nextSubId(id)(), name:"snapshot", params:typeof tabId === "number" ? {tabId} : {}};
+    const read = { parentId: options.id ?? "program", id: nextSubId(id)(), name: "snapshot",
+      arrivalSnapshot: true as const, params: typeof tabId === "number" ? {tabId} : {} };
     emit({...read, phase:"start"});
     try {
       const page = fieldsOf(await options.call("snapshot", read.params, read.id));

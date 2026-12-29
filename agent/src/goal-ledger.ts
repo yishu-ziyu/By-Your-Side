@@ -138,6 +138,8 @@ export class GoalLedger {
 
   observeProgramStep(step: ProgramStep): void {
     if (step.phase !== 'end') return;
+    // WHY: The host's arrival snapshot is already included in its parent read. Independent reads and failed snapshots still disqualify the navigation-only mapping.
+    if (step.name === "snapshot" && step.arrivalSnapshot && !step.error) return;
     if (!this.programs.has(step.parentId) && this.programs.size >= 32) this.programs.delete(this.programs.keys().next().value!);
     const program = this.programs.get(step.parentId) ?? { reads: [], readOnly: true };
     this.programs.set(step.parentId, program);
