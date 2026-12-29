@@ -24,10 +24,11 @@ export function evidencePaths(text) {
     const line = raw.replace(/\u001b\[[0-9;]*m/g, "").trim();
     const value = /^(?:证据|录屏|(?:\d+\/\d+ 通过；)?截图和读数)：\s*(.+?)\s*$/.exec(line)?.[1];
     if (value) paths.add(value);
-    if (!line.includes('"artifacts"')) continue;
+    if (!/"(?:artifacts|out)"/.test(line)) continue;
     try {
-      const field = /^"artifacts"\s*:\s*("(?:[^"\\]|\\.)*"),?$/.exec(line);
-      const path = field ? JSON.parse(field[1]) : JSON.parse(line)?.artifacts;
+      const field = /^"(?:artifacts|out)"\s*:\s*("(?:[^"\\]|\\.)*"),?$/.exec(line);
+      const data = field ? null : JSON.parse(line);
+      const path = field ? JSON.parse(field[1]) : data?.artifacts ?? data?.out;
       if (typeof path === "string") paths.add(path);
     } catch {}
   }
