@@ -105,17 +105,20 @@ test("自动浏览器失败报告只打包本轮可公开结果，不含原日�
   const {ciCases}=await import("../acceptance/ci-cases.mjs");
   const {spawnSync}=await import("node:child_process");
   const {repo,root,stamp,logDir,summary,png}=fixture(t);
-  const cases=ciCases("1");
-  const selected="source-budget";
-  const name=cases.includes(selected)?selected:cases[0]!;
+  const {evidencePaths}=await import("./pr-evidence.mjs");
+  assert.deepEqual([...evidencePaths(JSON.stringify({status:"FAIL",out:root},null,2))],[root]);
+  const name="source-budget";
+  const part=ciCases("1").includes(name)?"1":"2";
+  const cases=ciCases(part);
+  assert.ok(cases.includes(name));
   const dir=join(root,stamp+"-"+name);
   mkdirSync(dir,{recursive:true});
   writeFileSync(join(dir,"result.json"),JSON.stringify({status:"FAIL",private:"fixture-private",checks:[{pass:false,actual:"fixture-private"}]}));
   png(join(dir,"scratch.png"));
-  writeFileSync(join(logDir,name+".log"),"fixture-private\n"+JSON.stringify({artifacts:dir}));
-  writeFileSync(summary,JSON.stringify({runKind:"ci-part",part:"1",startedAt:"2026-01-01T01:30:00.000Z",logDir,
+  writeFileSync(join(logDir,name+".log"),"fixture-private\n"+JSON.stringify({status:"fail",error:"fixture-private",out:dir}));
+  writeFileSync(summary,JSON.stringify({runKind:"ci-part",part,startedAt:"2026-01-01T01:30:00.000Z",logDir,
       results:cases.map(entry=>({name:entry,status:entry===name?"fail":"pass",seconds:2,details:"fixture-private"}))}));
-  const run=spawnSync(process.execPath,[join(process.cwd(),"scripts/acceptance/ci-summary.mjs"),"1"], {cwd:repo,env:{...process.env,GITHUB_OUTPUT:"",GITHUB_STEP_SUMMARY:"",GITHUB_ACTIONS:"true"}});
+  const run=spawnSync(process.execPath,[join(process.cwd(),"scripts/acceptance/ci-summary.mjs"),part], {cwd:repo,env:{...process.env,GITHUB_OUTPUT:"",GITHUB_STEP_SUMMARY:"",GITHUB_ACTIONS:"true"}});
   assert.equal(run.status,1);
   const output=join(repo,"out/browser-evidence");
   assert.ok(existsSync(join(output,"summary.json")));
