@@ -26,7 +26,7 @@ import { mountVoiceOrb } from "../shared/orb-style.js";
 import { syncColorScheme, syncColorTone } from "../shared/color-tone.js";
 import { dropPendingMessage, holdPendingMessage, noteNeedsModelManual, playConnectArrival, renderReceipt } from "./receipt-view.js";
 import { receiptCopy } from "./receipt-copy.js";
-import { handoffChoices } from "../../../shared/handoff-choice.js";
+import { handoffChoices, numberedHandoffQuestion } from "../../../shared/handoff-choice.js";
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, sendShortcutLabel, shouldSendOnKeydown, type SendShortcut } from "../../../shared/send-shortcut.js";
 import { TASK_TEXT_MAX, type TaskReceipt, type TaskActionRequest } from "../../../shared/task-actions.js";
 import DOMPurify from "dompurify";
@@ -3152,7 +3152,7 @@ function setSessionState(sessionId: string, state: AgentRunState): void {
       : teamView?.phase === "partial" || teamView?.phase === "restoring"
         ? PLACEHOLDER_PARTIAL
         : flags.composer === "user"
-          ? (handoffCard?.dataset.choice === "true" ? "回复你的选择，我会接着做" : handoffCard ? "做好了说一声，我接着做" : userTakeoverPlaceholder())
+          ? (handoffCard?.dataset.choice === "true" ? "输入你的选择" : handoffCard ? "补充要求会先保存，准备好后点「交还」" : userTakeoverPlaceholder())
           : flags.composer === "running"
             ? PLACEHOLDER_RUNNING
             : idlePlaceholder());
@@ -3929,28 +3929,43 @@ const BOOKKEEPING_TOOLS = new Set(["send_user_message"]);
 const PAGE_VIEWING_TOOLS = new Set(["scroll", "hover", "arm_event", "wait_event", "disarm_event"]);
 
 let handoffCard: HTMLElement | null = null;
-let pendingHandoff: { id: string; ask: string; choice: boolean } | null = null;
+let pendingHandoff: { id: string; ask: string; choices: string[] | null } | null = null;
 
 function showPendingHandoff(): void {
   if (!pendingHandoff || teamView?.phase === "draining" || teamView?.phase === "restoring") return;
-  showHandoffCard(pendingHandoff.ask, pendingHandoff.choice);
+  showHandoffCard(pendingHandoff.ask, pendingHandoff.choices);
   pendingHandoff = null;
   if (!isReplayingHistory()) handoffCue(true);
 }
 
 
-function showHandoffCard(ask: string, choice = false): void {
+function showHandoffCard(ask: string, choices: string[] | null): void {
+  const choice = !!choices;
   const card = document.createElement("div");
   card.className = "handoff-card";
   if (choice) card.dataset.choice = "true";
   const title = document.createElement("strong");
-  title.textContent = choice ? "需要你选一下" : "需要你来这一步";
-  const body = document.createElement("p");
-  body.className = "handoff-ask";
-  body.textContent = ask;
+  const inline = choices && numberedHandoffQuestion(ask, choices);
+  title.textContent = choice ? inline ?? ask : "需要你来这一步";
+  card.append(title);
+  if (!choice) {
+    const body = document.createElement("p");
+    body.className = "handoff-ask";
+    body.textContent = ask;
+    card.append(body);
+  }
+  if (choices && !inline) {
+    const list = document.createElement("ol");
+    for (const label of choices) {
+      const row = document.createElement("li");
+      row.textContent = label;
+      list.append(row);
+    }
+    card.append(list);
+  }
   const note = document.createElement("p");
   note.className = "handoff-note";
-  note.textContent = choice ? "回复选择后，我会接着操作。" : "交给你期间，我不读也不动这个页面。";
+  note.textContent = choice ? "回复选项名称或序号。拒绝或要求等待时，页面仍归你。" : "交给你期间，我不读也不动这个页面。";
   const actions = document.createElement("div");
   actions.className = "handoff-actions";
   const done = document.createElement("button");
@@ -3963,7 +3978,7 @@ function showHandoffCard(ask: string, choice = false): void {
   hint.className = "handoff-note";
   hint.textContent = "或点页面右边的「继续」";
   actions.append(done, hint);
-  card.append(title, body, note, actions);
+  card.append(note, actions);
   appendToMessages(card);
   scrollToEnd();
   handoffCard = card;
@@ -3996,7 +4011,7 @@ function onToolStart(ev: { toolCallId: string; name: string; params: Record<stri
   if (ev.name === "hand_to_user") {
     run.orbActivity.observe({ kind: "tool_start", ...ev }, "main");
     syncRunOrb(run);
-    pendingHandoff = { id: ev.toolCallId, ask: String(ev.params.ask ?? ""), choice: !!handoffChoices(ev.params.ask, ev.params.kind, ev.params.options) };
+    pendingHandoff = { id: ev.toolCallId, ask: String(ev.params.ask ?? ""), choices: handoffChoices(ev.params.ask, ev.params.kind, ev.params.options) };
     if (panelActivity.userHasPage) showPendingHandoff();
 
     return;
@@ -4570,6 +4585,11 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
   const key = `${ev.receipt.conversationId}:${ev.receipt.requestId}`;
   const previous = receiptMessages.get(key);
   const copy = receiptCopy(ev.receipt, selectedConversationId);
+  if (handoffCard && ev.receipt.conversationId === selectedConversationId && ev.receipt.taskState === "paused"
+    && ev.receipt.action === "steer" && ev.receipt.status === "accepted" && !isReplayingHistory()) {
+    const note = handoffCard.querySelector(".handoff-note");
+    if (note) note.textContent = handoffCard.dataset.choice === "true" ? "已记下这条消息，仍在等你选择。" : copy.summary;
+  }
 
   if (isForkDecisionSuppressed(ev.receipt) || copy.collapsed) {
     previous?.remove();

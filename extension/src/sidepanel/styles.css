@@ -3347,6 +3347,7 @@ details.thinking pre strong { font-weight: 500; color: var(--text-secondary); }
 .handoff-card { align-self: stretch; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1px solid var(--content-border); border-left: 3px solid var(--accent); border-radius: var(--r); background: var(--content-bg); font: var(--fs-ui)/var(--lh-ui) var(--font); }
 .handoff-card strong { font-size: var(--fs-ui); font-weight: 600; }
 .handoff-card > p { margin: 0; color: var(--text-primary); }
+.handoff-card > ol { margin: 0; padding-inline-start: 1.6em; list-style: decimal; color: var(--text-primary); overflow-wrap: anywhere; }
 .handoff-card .handoff-note { margin: 0; font-size: var(--fs-meta); color: var(--text-tertiary); }
 .handoff-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .handoff-card .btn-primary { font: 600 var(--fs-ui)/1 var(--font); padding: 8px 14px; border: 0; border-radius: var(--r-sm); background: var(--text-primary); color: var(--content-bg); cursor: pointer; }
