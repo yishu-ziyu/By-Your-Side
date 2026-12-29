@@ -41,6 +41,7 @@ const model = await startScriptedModel([
 });
 
 const out = join(REPO, "out/acceptance/real-path", `${new Date().toISOString().replace(/[:.]/g, "-")}-restart-resume${wipe ? "-wipe" : ""}${fromOtherPage ? '-' + fromOtherPage : ''}`);
+console.log(`证据：${out}`);
 await mkdir(out, { recursive: true });
 
 const rp = await launchRealPath();

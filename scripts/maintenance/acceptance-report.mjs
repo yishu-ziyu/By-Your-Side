@@ -1,3 +1,4 @@
+import { caseEvidence, checkPrRun, evidencePaths, readCaseLog } from "./pr-evidence.mjs";
 import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,7 +95,7 @@ function parseResults(summary) {
   return selected.map((name) => summary.results.find((row) => row.name === name));
 }
 
-export async function createAcceptanceReport({ repo, summary: summaryPath, output, title = "验收报告", expectedCommit, expectedCases, expectedBuildSha256 }) {
+export async function createAcceptanceReport({ repo, summary: summaryPath, output, title = "验收报告", expectedCommit, expectedCases, expectedBuildSha256, prEvidence = false }) {
   if (typeof repo !== "string" || !isAbsolute(repo) || typeof summaryPath !== "string" || !isAbsolute(summaryPath) || typeof output !== "string" || !isAbsolute(output)) throw new Error("repo、summary、output 必须是绝对路径");
   if (typeof title !== "string") throw new Error("title 必须是文字");
   if (expectedCommit !== undefined && (typeof expectedCommit !== "string" || !SHA.test(expectedCommit))) throw new Error("期望版本必须为 40 位 commit");
@@ -103,6 +104,8 @@ export async function createAcceptanceReport({ repo, summary: summaryPath, outpu
   await safePath(repo, root, output);
   const data = JSON.parse(await readFile(summaryPath, "utf8"));
   const selected = parseResults(data);
+  if (prEvidence) await checkPrRun(repo, summaryPath, output, data);
+  const diagnostics = new Map();
   if (expectedCases !== undefined && (!Array.isArray(expectedCases) || expectedCases.some(name => typeof name !== "string") || new Set(expectedCases).size !== expectedCases.length || JSON.stringify([...expectedCases].sort()) !== JSON.stringify(selected.map(row => row.name).sort()))) throw new Error("报告用例范围与任务单不一致");
   if (expectedBuildSha256 !== undefined && (!SHA256.test(expectedBuildSha256) || data.buildSha256 !== expectedBuildSha256)) throw new Error("报告构建指纹与本轮实际构建不一致");
   const issues = [];
@@ -126,13 +129,18 @@ export async function createAcceptanceReport({ repo, summary: summaryPath, outpu
     else if (logDir) {
       const log = await safePath(repo, root, join(logDir, `${row.name}.log`));
       let text = "";
-      try { text = await readFile(log, "utf8"); } catch (error) { if (!absent(error)) throw error; caseIssues.push("缺少该用例日志"); }
-      for (const line of text.split(/\r?\n/)) {
-        const match = /^\s*(?:证据|录屏)：\s*(.+?)\s*$/.exec(line.replace(/\u001b\[[0-9;]*m/g, ""));
-        if (!match) continue;
-        const path = match[1];
-        if (path === "不录") wantsVideo = false;
-        if (isAbsolute(path) || /^out[\\/]/.test(path) || /^(?:\.\.?[\\/])/.test(path)) await collectMedia(repo, root, path, files);
+      const since = Date.parse(data.startedAt);
+      try { text = prEvidence ? await readCaseLog(log, since) : await readFile(log, "utf8"); }
+      catch (error) { if (!absent(error)) throw error; }
+      if (!text) caseIssues.push("缺少该用例日志");
+      const paths = evidencePaths(text);
+      if (paths.has("不录")) wantsVideo = false;
+      if (prEvidence) {
+        const proof = await caseEvidence(repo, row.name, paths, since);
+        for (const path of proof.files) await collectMedia(repo, root, path, files);
+        for (const [name, payload] of proof.diagnostics) diagnostics.set(join(row.name, name), payload);
+      } else {
+        for (const path of paths) if (isAbsolute(path) || /^out[\\/]/.test(path) || /^(?:\.\.?[\\/])/.test(path)) await collectMedia(repo, root, path, files);
       }
     }
     const media = [...files.values()].map((file, index) => ({ kind: file.kind, source: relative(repo, file.path), file: join("assets", row.name, `${String(index + 1).padStart(3, "0")}${file.extension}`), path: file.path, sha256: file.sha256 }));
@@ -140,7 +148,9 @@ export async function createAcceptanceReport({ repo, summary: summaryPath, outpu
     const missingVideo = !media.some((file) => file.kind === "video");
     if (missingImage) caseIssues.push("缺少截图");
     if (missingVideo && wantsVideo) caseIssues.push("缺少录屏");
-    cases.push({ name: row.name, status: row.status, exitCode: row.exitCode, seconds: row.seconds, missingImage, missingVideo, issues: caseIssues, media });
+    // WHY: PR 验收只保留失败或证据不全的录屏，成功用例先核验视频，再从清单及下载包一并移除。
+    const retained = prEvidence && row.status === "pass" && !caseIssues.length ? media.filter(file => file.kind !== "video") : media;
+    cases.push({ name: row.name, status: row.status, exitCode: row.exitCode, seconds: row.seconds, missingImage, missingVideo, issues: caseIssues, media: retained });
   }
   const status = cases.some((row) => row.status === "fail") ? "fail" : issues.length || cases.some((row) => row.issues.length) ? "incomplete" : "pass";
   const manifest = {
@@ -154,7 +164,15 @@ export async function createAcceptanceReport({ repo, summary: summaryPath, outpu
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'"><title>${escape(title)}</title><style>${style}</style></head><body><header><h1>${escape(title)}</h1><p class="status ${status}">${escape(label(status))} · 测试通过 ${passed}/${cases.length}</p><div class="progress" aria-label="测试通过 ${passed}/${cases.length}"><span style="width:${cases.length ? Math.round(passed / cases.length * 100) : 0}%"></span></div><p class="meta">构建版本：<code>${escape(commit ?? "来源未确认")}</code><br>运行时间：${escape(manifest.source.startedAt ?? "未记录")}<br>构建 SHA-256：<code>${escape(manifest.source.buildSha256 ?? "未记录")}</code></p></header>${cases.map((row) => `<article><h2>${escape(row.name)}</h2><p class="status ${row.status}">测试${escape(label(row.status))} · ${row.seconds} 秒</p>${row.issues.length ? `<p class="meta">${row.issues.map(escape).join("；")}</p>` : ""}<div class="media">${row.media.map((file) => `<figure>${file.kind === "image" ? `<a href="${url(file.file)}"><img src="${url(file.file)}" alt="${escape(row.name)} 截图" loading="lazy"></a>` : `<video src="${url(file.file)}" controls preload="metadata" aria-label="${escape(row.name)} 录屏"></video>`}<figcaption>${escape(file.source)}</figcaption></figure>`).join("")}</div></article>`).join("")}<aside><h2>未验证项</h2>${unchecked.length ? `<ul>${unchecked.map((issue) => `<li>${escape(issue)}</li>`).join("")}</ul>` : "<p>本次选中范围的测试、来源与媒体证据均齐全；其他产品路径未在本报告中验证。</p>"}</aside></body></html>\n`;
   const markdownEscape = (value) => escape(value).replace(/[\\`*_[\]#|]/g, "\\$&");
   const markdown = `# ${markdownEscape(title)}\n\n${label(status)} · 测试通过 ${passed}/${cases.length}\n\n构建版本：${commit ?? "来源未确认"}\n\n运行时间：${markdownEscape(manifest.source.startedAt ?? "未记录")}\n\n构建 SHA-256：${manifest.source.buildSha256 ?? "未记录"}\n${cases.map((row) => `\n## ${markdownEscape(row.name)}\n\n测试${label(row.status)} · ${row.seconds} 秒\n${row.issues.length ? `\n${row.issues.map(markdownEscape).join("；")}\n` : ""}${row.media.map((file) => `\n${file.kind === "image" ? "!" : ""}[${file.kind === "image" ? "截图" : "录屏"}](${url(file.file)})\n`).join("")}`).join("")}\n## 未验证项\n\n${unchecked.length ? unchecked.map((issue) => `- ${markdownEscape(issue)}`).join("\n") : "本次选中范围的测试、来源与媒体证据均齐全；其他产品路径未在本报告中验证。"}\n`;
-  await mkdir(output, { recursive: true });
+  await mkdir(output, { recursive: !prEvidence });
+  if (prEvidence) {
+    diagnostics.set("summary.json", { commit, startedAt:data.startedAt, results:cases.map(({name,status,exitCode,seconds})=>({name,status,exitCode,seconds})) });
+    for (const [name, payload] of diagnostics) {
+      const dest = join(output, "diagnostics", name);
+      await mkdir(dirname(dest), { recursive: true });
+      await writeFile(dest, JSON.stringify(payload, null, 2), { flag: "wx" });
+    }
+  }
   for (const row of cases) for (const file of row.media) {
     await safePath(repo, root, file.path);
     const destination = join(output, file.file);
@@ -174,6 +192,7 @@ async function main() {
   const options = {};
   const args = process.argv.slice(2);
   for (let index = 0; index < args.length; index++) {
+    if (args[index] === "--pr-evidence") { options.prEvidence = true; continue; }
     const match = /^--(summary|out|commit|title)(?:=(.*))?$/.exec(args[index]);
     if (!match) throw new Error(`未知参数：${args[index]}`);
     const value = match[2] ?? args[++index];
@@ -182,7 +201,7 @@ async function main() {
     options[match[1]] = value;
   }
   const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-  const result = await createAcceptanceReport({ repo, summary: options.summary, output: options.out, title: options.title, expectedCommit: options.commit });
+  const result = await createAcceptanceReport({ repo, summary: options.summary, output: options.out, title: options.title, expectedCommit: options.commit, prEvidence: options.prEvidence });
   console.log(JSON.stringify(result, null, 2));
   if (result.status !== "pass") process.exitCode = 1;
 }

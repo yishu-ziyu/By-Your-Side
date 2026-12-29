@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { startAtlas, syncAtlas, atlasURL } from "./dev-atlas.mjs";
 import { mediaDigest } from "./acceptance-report.mjs";
-import { commit, digest, directory, json, lock, object, planSchema, reviewSchema, save, slug, validatePlan, within, workerSchema } from "./dev-pipeline-state.mjs";
+import { commit, digest, directory, restoreDraft, json, lock, object, planSchema, reviewSchema, save, slug, validatePlan, within, workerSchema } from "./dev-pipeline-state.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const command = (bin, args, cwd = repo) => execFileSync(bin, args, { cwd, encoding: "utf8", maxBuffer: 8_000_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -332,66 +332,92 @@ async function collect(runId, taskId) {
       await saveState(dir, state);
       throw new Error(row.error);
     }
-    if (row.phase === "published" && row.atlasPublished === atlasURL && row.ci?.databaseId === ci.databaseId && row.ci?.attempt === ci.attempt) { await syncAtlas(home); console.log(`${row.pr}\n${atlasURL}`); return; }
-    interruptedMessage(); verifyBranch(row);
-    const artifacts = JSON.parse(command("gh", ["api", `repos/${snapshot.repo}/actions/runs/${ci.databaseId}/artifacts`]));
-    const artifactName = `dev-pipeline-report-${ci.attempt}`;
-    const artifact = artifacts.artifacts.find(item => item.name === artifactName && !item.expired);
-    if (!artifact) {
-      row.phase = "needs-repair"; row.ci = ci; row.error = "本次 CI 尝试没有可下载的验收产物";
-      await saveState(dir, state); console.log(`${taskId}：${row.error}，保留草稿，${ci.url}`); return;
-    }
-    const cacheKey = `${ci.databaseId}:${ci.attempt}:${artifact.id}`;
-    const target = row.ci?.cacheKey === cacheKey && row.ci.directory ? row.ci.directory : await directory(join(dir, taskId, `ci-${ci.databaseId}-${ci.attempt}-${artifact.id}-${Date.now()}`));
-    let receipt;
-    try { receipt = await json(join(target, "verification.json")); }
-    catch {
-      command("gh", ["run", "download", String(ci.databaseId), "--name", artifactName, "--dir", target]);
-      receipt = await json(join(target, "verification.json"));
-    }
-    const sameCases = JSON.stringify([...task.cases].sort()) === JSON.stringify([...(receipt.cases ?? [])].sort());
-    if (receipt.commit !== row.commit || receipt.controllerCommit !== (row.controllerCommit ?? snapshot.base) || receipt.runId !== ci.databaseId || receipt.runAttempt !== ci.attempt || !sameCases || !["pass", "fail"].includes(receipt.status)) throw new Error("CI 交回的版本、尝试、用例范围或状态不符");
-    if (row.ci && row.ci.cacheKey !== cacheKey) {
-      row.previousCI ??= [];
-      row.previousCI.push({ commit: row.commit, controllerCommit: row.controllerCommit ?? snapshot.base, ci: row.ci });
-    }
-    row.ci = { ...ci, cacheKey, directory: target, receipt: join(target, "verification.json") };
-    if (ci.conclusion !== "success" || receipt.status !== "pass") {
-      if (!pr.isDraft) command("gh", ["pr", "ready", row.pr, "--undo"]);
-      row.phase = "needs-repair"; row.error = receipt.error ?? "CI 检查或验收未通过";
-      await saveState(dir, state); console.log(`${taskId}：未通过，保留草稿，${ci.url}`); return;
-    }
-    if (!/^[a-f0-9]{64}$/.test(receipt.buildSha256 ?? "")) throw new Error("CI 缺少实际构建指纹");
-    let reportManifest;
-    if (task.cases.length) {
-      const raw = await readFile(join(target, "report/manifest.json"));
-      if (digest(raw) !== receipt.reportManifestSha256) throw new Error("报告文件指纹不符");
-      reportManifest = JSON.parse(raw);
-      if (reportManifest.source?.commit !== row.commit || reportManifest.source?.buildSha256 !== receipt.buildSha256
-        || JSON.stringify(reportManifest.cases?.map(item => item.name).sort()) !== JSON.stringify([...task.cases].sort())) throw new Error("报告与 CI 验收范围或版本不一致");
-      for (const item of reportManifest.cases) for (const media of item.media ?? []) {
-        const file = within(target, await realpath(join(target, "report", media.file)));
-        if (await mediaDigest(file) !== media.sha256) throw new Error("报告媒体内容指纹不符");
+    async function failedAcceptance(reason) {
+      row.phase = "needs-repair";
+      row.error = reason;
+      if (row.ci?.databaseId !== ci.databaseId || row.ci?.attempt !== ci.attempt) {
+        if (row.ci?.receipt) {
+          row.previousCI ??= [];
+          row.previousCI.push({ commit: row.commit, controllerCommit: row.controllerCommit ?? snapshot.base, ci: row.ci });
+        }
+        row.ci = ci;
       }
+      try {
+        interruptedMessage();
+        restoreDraft(row, command);
+      } catch {
+        row.error = `${reason}，未能核实 GitHub 草稿状态，请检查 PR 当前版本与权限`;
+        await saveState(dir, state);
+        throw new Error(row.error);
+      }
+      await saveState(dir, state);
+      console.log(`${taskId}：${reason}，已确认 PR 为草稿，${ci.url}`);
     }
+    interruptedMessage();
     const quality = pr.statusCheckRollup.find(check => check.name === "quality");
-    if (ci.conclusion !== "success" || receipt.status !== "pass" || !quality || quality.conclusion !== "SUCCESS") {
-      row.phase = quality?.status === "IN_PROGRESS" ? "awaiting-ci" : "needs-repair";
+    const wasPublished = row.phase === "published" && row.atlasPublished === atlasURL &&
+      row.ci?.databaseId === ci.databaseId && row.ci?.attempt === ci.attempt;
+    let artifact, target, receipt, reportManifest;
+    try {
+      const artifacts = JSON.parse(command("gh", ["api", `repos/${snapshot.repo}/actions/runs/${ci.databaseId}/artifacts`]));
+      const artifactName = `dev-pipeline-report-${ci.attempt}`;
+      artifact = artifacts.artifacts.find(item => item.name === artifactName && !item.expired);
+      if (!artifact) {
+        return failedAcceptance("本次 CI 尝试没有可下载的验收产物");
+      }
+      const cacheKey = `${ci.databaseId}:${ci.attempt}:${artifact.id}`;
+      target = row.ci?.cacheKey === cacheKey && row.ci.directory ? row.ci.directory : await directory(join(dir, taskId, `ci-${ci.databaseId}-${ci.attempt}-${artifact.id}-${Date.now()}`));
+      try { receipt = await json(join(target, "verification.json")); }
+      catch {
+        command("gh", ["run", "download", String(ci.databaseId), "--name", artifactName, "--dir", target]);
+        receipt = await json(join(target, "verification.json"));
+      }
+      const sameCases = JSON.stringify([...task.cases].sort()) === JSON.stringify([...(receipt.cases ?? [])].sort());
+      if (receipt.commit !== row.commit || receipt.controllerCommit !== (row.controllerCommit ?? snapshot.base) || receipt.runId !== ci.databaseId || receipt.runAttempt !== ci.attempt || !sameCases || !["pass", "fail"].includes(receipt.status)) throw new Error("CI 交回的版本、尝试、用例范围或状态不符");
+      if (row.ci?.receipt && row.ci.cacheKey !== cacheKey) {
+        row.previousCI ??= [];
+        row.previousCI.push({ commit: row.commit, controllerCommit: row.controllerCommit ?? snapshot.base, ci: row.ci });
+      }
+      row.ci = { ...ci, cacheKey, directory: target, receipt: join(target, "verification.json") };
+      if (ci.conclusion !== "success" || receipt.status !== "pass") {
+        return failedAcceptance(receipt.error ?? "CI 检查或验收未通过");
+      }
+      if (!/^[a-f0-9]{64}$/.test(receipt.buildSha256 ?? "")) throw new Error("CI 缺少实际构建指纹");
+      if (task.cases.length) {
+        const raw = await readFile(join(target, "report/manifest.json"));
+        if (digest(raw) !== receipt.reportManifestSha256) throw new Error("报告文件指纹不符");
+        reportManifest = JSON.parse(raw);
+        if (reportManifest.status !== "pass") return failedAcceptance("验收报告不完整或未通过");
+        if (reportManifest.source?.commit !== row.commit || reportManifest.source?.buildSha256 !== receipt.buildSha256
+          || JSON.stringify(reportManifest.cases?.map(item => item.name).sort()) !== JSON.stringify([...task.cases].sort())) throw new Error("报告与 CI 验收范围或版本不一致");
+        for (const item of reportManifest.cases) for (const media of item.media ?? []) {
+          const file = within(target, await realpath(join(target, "report", media.file)));
+          if (await mediaDigest(file) !== media.sha256) throw new Error("报告媒体内容指纹不符");
+        }
+      }
+    } catch {
+      return failedAcceptance("本轮验收材料无法读取或与指定版本不符");
+    }
+    if (quality?.status === "IN_PROGRESS" || quality?.status === "QUEUED") {
+      row.phase = "awaiting-ci";
       await saveState(dir, state);
       console.log(`${taskId}：${row.phase}，${ci.url}`); return;
     }
+    if (quality?.conclusion !== "SUCCESS") return failedAcceptance("质量检查没有通过");
+    if (wasPublished && !pr.isDraft) { await syncAtlas(home); console.log(`${row.pr}\n${atlasURL}`); return; }
+    verifyBranch(row);
     row.report = { html: join(target, "report/index.html"), url: `https://github.com/${snapshot.repo}/actions/runs/${ci.databaseId}/artifacts/${artifact.id}`, bytes: artifact.size_in_bytes };
     if (reportManifest && row.visualReviewFor !== receipt.reportManifestSha256) {
       const images = [];
       for (const item of reportManifest.cases) for (const media of item.media ?? []) if (media.kind === "image" && images.length < 4) images.push(within(target, await realpath(join(target, "report", media.file))));
-      if (!images.length) throw new Error("没有可独立复核的截图");
+      if (!images.length) return failedAcceptance("没有可独立复核的截图");
       row.phase = "reviewing-evidence"; await saveState(dir, state);
       row.visualReview = await agent(join(dir, taskId), "visual-review", row.worktree, `只读复核所附真实验收截图和报告文件 ${join(target, "report/manifest.json")}。任务标准：${JSON.stringify(task.acceptance)}。检查截图是否有可确认的严重显示错误、错误页面、明显与声明不符；不要以截图推断不可见的动态动作、计时或未测试路径。模型脚本与真实模型、单次验收与统计收益要区分。findings 只列有证据的阻断问题，无法判断的限制写 summary。没有阻断问题时 approved=true。不要执行代码或打开其他应用。`, reviewSchema, false, images);
       row.visualReviewFor = receipt.reportManifestSha256;
       await saveState(dir, state);
     }
     if (reportManifest && (row.visualReview?.approved !== true || !Array.isArray(row.visualReview.findings) || row.visualReview.findings.length)) {
-      row.phase = "needs-repair"; await saveState(dir, state); console.log(`${taskId}：证据复核未通过，保留草稿`); return;
+      return failedAcceptance("证据复核未通过");
     }
     interruptedMessage(); verifyBranch(row);
     const latest = JSON.parse(command("gh", ["pr", "view", row.pr, "--json", "headRefOid,body,isDraft"]));

@@ -12,6 +12,7 @@ const run = process.argv.find(arg => arg.startsWith('--run='))?.slice(6) ?? 'can
 if (!/^[a-z0-9-]+$/.test(run)) throw Error('invalid run');
 
 const out = join(REPO, 'out/acceptance/handoff', run);
+console.log(`证据：${out}`);
 
 await mkdir(out, { recursive: true });
 
