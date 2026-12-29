@@ -2,11 +2,11 @@ import { join } from "node:path";
 
 export const BUSY = `(() => { const q = (s) => document.querySelector(s); return (q("#status-pill")?.classList.contains("running") ?? false) || (q("#send-btn")?.classList.contains("stopping") ?? false) || !!q(".msg.assistant.streaming, .msg.assistant[data-revealing], .thinking.streaming") || [...document.querySelectorAll(".run-check")].some((e) => e.textContent?.includes("核对中…")); })()`;
 
-export async function startExt(root: string, { model, tabs, cookies = [] }: { model: string; tabs: string[]; cookies?: object[] }) {
+export async function startExt(root: string, { model, tabs, cookies = [], settings }: { model: string; settings?: Record<string, unknown>; tabs: string[]; cookies?: object[] }) {
   const harness = await import(join(root, "scripts/acceptance/real-path/harness.mts"));
   const { storageItemsFor } = await import(join(root, "eval/harness/credentials.mjs"));
   const { until } = harness;
-  const cfg = storageItemsFor(model);
+  const cfg = settings ? { items: settings } : storageItemsFor(model);
   const rp = await harness.launchRealPath({ headed: true });
   try {
     const user: string = await rp.attach((await rp.targets()).find((t: { url: string }) => t.url === "about:blank")!.targetId);

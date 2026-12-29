@@ -1,3 +1,4 @@
+import { checkModels, comparison, recordPlan } from "./compare-config.mts";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -12,8 +13,9 @@ const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split("
 const learn = process.argv.includes("--learn");
 const record = process.argv.includes("--record");
 const reply = process.argv.find((a) => a.startsWith("--reply="))?.slice(8);
-const MODEL = process.argv.find((a) => a.startsWith("--model="))?.slice(8) ?? "kimi-coding/k3.2-flash";
-const think = process.argv.find((a) => a.startsWith("--think="))?.slice(8);
+if (!["ext", "ego"].includes(arm)) throw new Error("评测端必须是 ext 或 ego");
+const plan = comparison(process.argv.slice(5));
+const {model: MODEL, think} = plan;
 const composeMs = Number(process.argv.find((a) => a.startsWith("--compose-ms="))?.slice(13) ?? 0);
 const splitArg = process.argv.find((a) => a.startsWith("--split="))?.slice(8);
 if (splitArg !== undefined && !["test", "train"].includes(splitArg)) throw new Error("--split 必须是 train 或 test");
@@ -158,9 +160,8 @@ const TASKS: Task[] = [
     probeUrl: /todomvc\.com\/examples\/react/, probe: `JSON.stringify([...document.querySelectorAll(".todo-list li")].map(li => ({ t: li.innerText.trim(), done: li.classList.contains("completed") })))`,
     check: (c) => { const items = JSON.parse(String(c.probe ?? "[]")) as { t: string; done: boolean }[]; const s = JSON.stringify(items); return items.length === 2 && items.some((i) => i.t === "买牛奶" && i.done) && items.some((i) => i.t === "交电费" && !i.done) ? null : `待办是 ${s}`; },
     second: { prompt: "打开 https://todomvc.com/examples/react/dist/ ，添加两条待办：买面包、修自行车，然后把“修自行车”标记为已完成。", check: (c) => { const items = JSON.parse(String(c.probe ?? "[]")) as { t: string; done: boolean }[]; return items.some((i) => i.t === "修自行车" && i.done) && items.some((i) => i.t === "买面包" && !i.done) ? null : `待办是 ${JSON.stringify(items)}`; } } },
-  { id: "X2", split: "train", group: "跨站", name: "HN 第一条的原文", prompt: "打开 https://news.ycombinator.com ，打开排第一的帖子链接到的原文页面。",
-    truth: async () => ({ before: (await hnItem(1)).link }),
-    check: (c) => [c.truth.before, c.truth.after].some((l) => l && c.tabs.some((t) => bare(t.url) === bare(l))) ? null : `没有打开原文（应为 ${c.truth.before}）` },
+  { id: "X2", split: "train", group: "跨站", name: "从维基条目打开互联网档案馆官网", prompt: "打开 https://en.wikipedia.org/wiki/Internet_Archive ，点击条目介绍中的官方网站，进入互联网档案馆主页。",
+    check: (c) => c.tabs.some(t => hostOf(t.url) === "archive.org" && new URL(t.url).pathname === "/") ? null : "没有打开互联网档案馆官网" },
   { id: "X3", split: "train", group: "跨站", name: "HN 标题记进待办", prompt: "打开 https://news.ycombinator.com ，记下排第一的帖子标题；再打开 https://todomvc.com/examples/react/dist/ ，把这个标题原样添加为一条待办。",
     truth: async () => ({ before: (await hnItem(1)).title }), probeUrl: /todomvc\.com\/examples\/react/, probe: TODO_PROBE,
     check: (c) => [c.truth.before, c.truth.after].some((t) => t && todos(c).some((i) => norm(i.t) === norm(t))) ? null : `待办是 ${JSON.stringify(todos(c))}（应为 ${c.truth.before}）` },
@@ -222,6 +223,13 @@ const TASKS: Task[] = [
 ].filter((t) => (!only || only.includes(t.id)) && (!splitArg || t.split === splitArg));
 if (!TASKS.length) throw new Error("没有符合 --split 或 --only 的任务");
 
+if (process.argv.includes("--plan")) {
+  console.log(JSON.stringify({ ...plan, tasks: TASKS.map(({id, split, prompt}) => ({id, split, prompt})) }, null, 2));
+  process.exit(0);
+}
+const settings = await checkModels(root, plan);
+const summary = `${plan.note} 扩展使用 ${MODEL}（${think ?? "默认推理档位"}），Codex + Ego 使用 ${plan.egoModel}（高）。`;
+console.log(summary);
 const statusFile = join(outDir, `status-${arm}.json`);
 const status: Record<string, { state: string; detail?: string }> = {};
 const page = join(outDir, "progress.html");
@@ -238,7 +246,7 @@ async function writeStatus(id: string, state: string, detail?: string) {
   const running = arms.some((a) => ids.some((id) => !all[a][id] || all[a][id].state === "run"));
   await writeFile(page, `<!doctype html><meta charset="utf-8">${running ? '<meta http-equiv="refresh" content="4">' : ""}<title>真实网站对比</title>
 <style>body{font:14px system-ui;margin:20px;background:#fff;color:#222}table{border-collapse:collapse}td,th{border-bottom:1px solid #eee;padding:6px 10px;vertical-align:top;text-align:left}small{color:#666}.run{color:#b26b00}.pass{color:#1a7f37}.fail,.err{color:#c62828}.wait{color:#aaa}</style>
-<h2>${arms.length > 1 ? "真实网站对比：我们的扩展 vs Codex + ego" : "真实网站评测：我们的扩展"}（扩展用 ${MODEL}${think ? `，${think}` : ""}）</h2><p>${running ? "进行中" : "已结束"} · 每格写结果、用时、浏览器操作轮数</p>
+<h2>真实网站评测</h2><p>${summary.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</p><p>${running ? "进行中" : "已结束"} · 每格写结果、用时、浏览器操作轮数</p>
 <table><tr><th>任务</th>${arms.map((a) => `<th>${a === "ext" ? "我们的扩展" : "Codex + ego"}</th>`).join("")}</tr>${ids.map((id) => `<tr><td>${nameOf(id)}</td>${arms.map((a) => cell(id, all[a][id])).join("")}</tr>`).join("")}</table>`);
 }
 
@@ -255,7 +263,7 @@ async function truthOf(task: Task) {
 
 async function runExt(task: Task, id: string, dir: string, truth: Record<string, string>) {
   const cookies = task.login === "memos" ? [{ ...(await memosSignIn()).cookie, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" }] : [];
-  const { rp, user, sw, panel, harness: { until, sleep, recordScreen } } = await startExt(root, { model: MODEL, tabs: task.tabs?.() ?? [START], cookies });
+  const { rp, user, sw, panel, harness: { until, sleep, recordScreen } } = await startExt(root, { model: MODEL, settings, tabs: task.tabs?.() ?? [START], cookies });
   try {
     if (think) {
     const chip = async () => String(await rp.evaluate(panel, `(() => { const c = document.querySelector("#think-chip"); return c && !c.hidden ? c.innerText.replace(/\\s+/g, " ").trim() : ""; })()`));
@@ -266,7 +274,8 @@ async function runExt(task: Task, id: string, dir: string, truth: Record<string,
       for (let i = 0; i <= Number(input.max); i++) { input.value = String(i); input.dispatchEvent(new Event("input")); if (label() === ${JSON.stringify(think)}) { input.dispatchEvent(new Event("change")); return true; } }
       throw new Error("滑块上没有这一档：" + ${JSON.stringify(think)}); })()`);
     await sleep(300);
-    if (!(await chip()).includes(think)) throw new Error(`没选上${think}：${await chip()}`);
+    const chosen = await rp.evaluate(panel, 'document.querySelector("#think-chip .think-level")?.textContent');
+    if (chosen !== think) throw new Error(`没选上${think}：${await chip()}`);
     }
     await showUserTab(rp, user, sw); await sleep(600);
     const startTabs = await rp.evaluate(sw, "chrome.tabs.query({}).then(ts => ts.map(t => ({ id: t.id, url: t.url || t.pendingUrl || '' })))") as Array<{ id: number; url: string }>;
@@ -288,6 +297,8 @@ async function runExt(task: Task, id: string, dir: string, truth: Record<string,
       const mine = all.slice(seenLines); seenLines = all.length;
       await writeFile(join(dir, `trace${tag}.jsonl`), mine.join("\n") + "\n");
       const lines = mine.map((l) => { try { return JSON.parse(l); } catch { return {}; } });
+      const observed = [...new Set(lines.filter(l => l.type === "run_start").map(l => l.data?.model).filter(Boolean))];
+      if (plan.mode === "same-model" && (observed.length !== 1 || observed[0] !== MODEL)) throw new Error("实际模型与同模型对比设定不符，未计分");
       const rounds = lines.filter((l) => l.type === "model_request").length;
       const tools = lines.filter((l) => l.type === "tool_execution_start").map((l) => l.data?.toolName);
       await rp.screenshot(panel, join(dir, `panel${tag}.png`)).catch(() => {});
@@ -296,7 +307,7 @@ async function runExt(task: Task, id: string, dir: string, truth: Record<string,
       const cacheShare = +(usage.reduce((n, u) => n + (u.cacheRead ?? 0), 0) / Math.max(1, usage.reduce((n, u) => n + (u.input ?? 0) + (u.cacheRead ?? 0), 0))).toFixed(2);
       const siteNotes = lines.filter((l) => l.type === "site_notes" && l.data?.phase === "used").map((l) => l.data.host);
       const asked = lines.filter((l) => l.type === "goal_check").at(-1)?.data?.status !== "done" && (lines.some((l) => l.type === "tool_execution_end" && l.data?.toolName === "send_user_message" && !l.data.isError && /"outcome":"partial"/.test(JSON.stringify(l.data.result ?? {}))) || /[?？]\s*$/.test(answer));
-      return { ms, answer, tabs, probe, rounds, asked, browserCalls: tools.length, tools, wasted: wastedRounds(lines), button: await showTabButton(rp, sw, panel), cacheShare, cacheReadByRound: usage.map((u) => u.cacheRead ?? 0), siteNotes };
+      return { ms, answer, tabs, probe, rounds, asked, observed, browserCalls: tools.length, tools, wasted: wastedRounds(lines), button: await showTabButton(rp, sw, panel), cacheShare, cacheReadByRound: usage.map((u) => u.cacheRead ?? 0), siteNotes };
     };
     let first: Awaited<ReturnType<typeof ask>> & { replied?: true } = await ask(task.prompt, task.probe, "");
     if (reply && first.asked) {
@@ -366,7 +377,7 @@ function ego(code: string): Promise<any> {
 function codex(prompt: string, dir: string): Promise<{ ms: number; events: string; code: number | null }> {
   return new Promise((done) => {
     const started = Date.now();
-    const child = spawn("codex", ["exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=high",
+    const child = spawn("codex", ["exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-m", plan.egoModel, ...(plan.mode === "same-model" ? ["-c", 'model_provider="openai"'] : []), "-c", "model_reasoning_effort=high",
       ...["browser", "unified-computer-use", "chrome", "computer-use"].flatMap((n) => ["-c", `plugins."${n}@openai-bundled".enabled=false`]),
       ...["computer-use", "node_repl", "playwright", "chrome-devtools", "axstream"].flatMap((n) => ["-c", `mcp_servers.${n}.enabled=false`]),
       "--json", "-o", join(dir, "last.txt"), prompt], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
@@ -415,6 +426,7 @@ console.log(JSON.stringify({ cleaned: true }));`);
 }
 
 await mkdir(outDir, { recursive: true });
+await recordPlan(outDir, plan, TASKS.map(t => t.id), repeat);
 const results: unknown[] = [];
 for (const task of TASKS) for (let rep = 1; rep <= repeat; rep++) {
   const id = `${task.id}-${rep}`;
@@ -426,16 +438,17 @@ for (const task of TASKS) for (let rep = 1; rep <= repeat; rep++) {
     if (arm === "ego" && task.login) throw new Error("Ego 没有隔离的登录环境，本题未执行，不计为模型失败");
     const truth: Record<string, string> = task.truth ? { before: await truthOf(task) } : task.setup ? await task.setup() : {};
     const r = arm === "ext" ? await runExt(task, id, dir, truth) : await runEgo(task, id, dir);
+    if ("exit" in r && r.exit !== 0) throw new Error("Codex 未能完成本次请求，本题未计分");
     if (task.truth && truth.after === undefined) truth.after = await truthOf(task);
     if (task.after && r.probe == null) r.probe = await task.after();
     const reason = task.check({ answer: r.answer, tabs: r.tabs, probe: r.probe, truth });
-    const row = { id, arm, split: task.split, task: task.name, outcome: reason ? "fail" : "pass", reason, seconds: +(r.ms / 1000).toFixed(1), ...r, truth };
+    const row = { id, arm, comparison: plan, model: arm === "ext" ? MODEL : plan.egoModel, split: task.split, task: task.name, outcome: reason ? "fail" : "pass", reason, seconds: +(r.ms / 1000).toFixed(1), ...r, truth };
     results.push(row);
     await writeStatus(id, reason ? "fail" : "pass", `${row.seconds} 秒 · ${r.browserCalls} 次浏览器操作${reason ? " · " + reason : ""}`);
     const sec = (r as any).second;
     console.log(`${reason ? "✖" : "✔"} ${arm} ${id} ${row.seconds}s rounds=${(r as any).rounds} calls=${r.browserCalls}${(r as any).replied ? " replied" : ""}${reason ? " — " + reason : ""}${sec ? ` | second ${sec.reason ? "✖ " + sec.reason : "✔"} ${(sec.ms / 1000).toFixed(1)}s rounds=${sec.rounds} notes=${sec.siteNotes.join(",") || "none"}` : ""}`);
   } catch (e) {
-    results.push({ id, arm, task: task.name, outcome: "error", error: String(e) });
+    results.push({ id, arm, comparison: plan, task: task.name, outcome: "error", error: String(e) });
     await writeStatus(id, "err", String(e).slice(0, 120));
     console.log(`! ${arm} ${id} ${String(e).slice(0, 200)}`);
   }
