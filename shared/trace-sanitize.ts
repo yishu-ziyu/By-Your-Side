@@ -11,7 +11,7 @@ const IGNORED_TRACE_KEYS = new Set(["partialArgs", "__proto__"]);
 
 const URL_SECRET_PARAM_RE = /([?#&;](?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|api[_-]?key|apikey|auth[_-]?token|session[_-]?token|key|sig|signature|x-amz-signature|x-amz-security-token)=)([^&#;\s"'<>]*)/gi;
 
-function cleanCredentials(text: string): string {
+export function cleanCredentials(text: string): string {
   return text
     .replace(/data:image\/[^;,\s]+;base64,[A-Za-z0-9+/=]+/g, "[image omitted]")
     .replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [redacted]")

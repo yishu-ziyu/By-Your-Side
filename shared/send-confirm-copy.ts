@@ -8,7 +8,7 @@ export interface ConfirmCopy {
   quote?: string;
   yes: string;
   no: string;
-  kind: "search" | "send" | "request" | "network" | "submit" | "delete";
+  kind: "search" | "send" | "request" | "network" | "submit" | "delete" | "fill";
   tech?: { method: string; path: string; body?: string };
 }
 
@@ -36,6 +36,13 @@ export function confirmCopy(view: Pick<SendConfirmView, "host" | "label" | "cont
   const tech = view.route === "request" || path || view.body
     ? { method: method ?? "POST", path: path ?? view.label, ...(view.body || (view.content && looksJson(view.content)) ? { body: view.body ?? view.content } : {}) }
     : undefined;
+
+  if (kind === "fill") return {
+    kind,
+    headline: `允许把 ${view.recipient ?? "来源页"} 的内容填到 ${view.host} 吗？`,
+    impact: `将写入「${view.label}」${quote ? "，共 " + quote : ""}。只允许这一次填写，不提交表单。`,
+    yes: "允许填写", no: "先不填",
+  };
 
   if (kind === "search") {
     const what = quote ? `「${quote}」` : "这项内容";

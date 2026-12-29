@@ -375,6 +375,23 @@ export async function confirmCommit(tabId: number, commit: { kind: CommitKind; l
   return confirmSend(tabId, label, guard, readContent, undefined, { texts: commitTexts(label), key: task });
 }
 
+export async function confirmPageTransfer(tabId: number, guard: SendGuard, read: () => Promise<SendDetails & { label: string }>): Promise<void> {
+  const initial = await read();
+  if (!initial.binding || initial.binding === "unavailable") throw notSent("无法确认跨站填写目标，未填写。","send_unverified");
+  const key = guard.task ? guard.task + ":transfer" : null;
+  const texts = {
+    decline: "用户没有同意这次跨站填写。不要重试或换其他方式填写。",
+    stopped: "已中止跨站填写。", left: "你已离开页面，没有填写。", timeout: "未收到确认，没有跨站填写。",
+  };
+  const readBound = async (): Promise<SendDetails> => {
+    const state = await read().catch(() => undefined);
+    if (!state || state.binding !== initial.binding) return {binding:"unavailable"};
+    return { ...state, kind: "fill" };
+  };
+  await confirmSend(tabId, initial.label, guard, readBound, undefined, {key, texts});
+  await recheckConfirmedSend(guard);
+}
+
 export async function confirmSend(tabId: number, label: string, guard: SendGuard, readContent: () => Promise<string | SendDetails | undefined>, lockScope?: string, commit?: CommitAsk): Promise<boolean> {
 
   const key = commit ? commit.key : guard.task === undefined ? null : guard.task;
@@ -401,7 +418,7 @@ export async function confirmSend(tabId: number, label: string, guard: SendGuard
       const recheck = async () => {
         const next = await readContent().catch(() => undefined);
         if (!next || typeof next === "string" || next.binding !== original.binding || next.recipient !== original.recipient) {
-          throw notSent("确认期间发送内容、收件人或目标发生变化，或无法重新核对：没有发送。请重新检查后确认。", "send_changed");
+          throw notSent(original.kind === "fill" ? "确认期间来源内容或填写位置发生变化，未填写。" : "确认期间发送内容、收件人或目标发生变化，或无法重新核对：没有发送。请重新检查后确认。", "send_changed");
         }
       };
       await recheck();

@@ -370,7 +370,7 @@ export interface SendConfirmView {
   route?: "click" | "script" | "enter" | "request";
   outcome?: SendConfirmOutcome;
   clicked?: "yes" | "no" | "unknown" | "changed" | "unverified";
-  kind?: "search" | "send" | "request" | "network" | "submit" | "delete";
+  kind?: "search" | "send" | "request" | "network" | "submit" | "delete" | "fill";
   query?: string;
   path?: string;
   method?: string;
@@ -381,7 +381,7 @@ export interface SendConfirmView {
 
 const confirmTextLimits = { id: 64, host: 1024, label: 4096, content: 65_536, recipient: 4096, query: 4096, path: 32_768, method: 64, body: 262_144 };
 const confirmChoices: Record<string, readonly string[]> = {
-  route: ["click", "script", "enter", "request"], kind: ["search", "send", "request", "network", "submit", "delete"],
+  route: ["click", "script", "enter", "request"], kind: ["search", "send", "request", "network", "submit", "delete", "fill"],
   outcome: ["send", "decline", "stopped", "left", "timeout"], clicked: ["yes", "no", "unknown", "changed", "unverified"],
 };
 
@@ -455,7 +455,7 @@ export type ServerMessage = ConversationEnvelope & {epochs?:Record<string,number
       team?: TeamView;
     }
   | { type: "team_status"; team: TeamView | null }
-  | { type: "tool_call"; id: string; name: ToolName; params: Record<string, unknown>; sessionId?: string; programId?: string; programDeadline?: number;  sdkId?: string }
+  | { type: "tool_call"; id: string; voiceFill?: true; name: ToolName; params: Record<string, unknown>; sessionId?: string; programId?: string; programDeadline?: number;  sdkId?: string }
   | { type: "tool_cancel"; id: string }
   | { type: "agent_event"; event: AgentUiEvent; sessionId?: string });
 
@@ -658,7 +658,7 @@ export interface ToolContract {
   open_tab: { params: { url?: string }; data: { tabId: number; url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  tabClosed?: true } };
   switch_tab: { params: { tabId: number;  show?: boolean }; data: { tabId: number; verification?: SwitchTabVerification } };
   close_tab: { params: { tabId?: number }; data: { closed: true; tabId?: number } };
-  navigate: { params: { tabId?: number; url: string; timeout?: number; inPlace?: boolean }; data: { url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  workingTabId?: number } };
+  navigate: { params: { tabId?: number; url: string; timeout?: number; inPlace?: boolean; operationOrigin?: string }; data: { url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  workingTabId?: number } };
   snapshot: { params: { tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?:{row:number;column:number} }; data: { text: string; tabId: number; documentId?:string; textEvidence?:import("./page-text-evidence.js").PageTextEvidence; url?:string; translation?:import("./page-translation.js").TranslationDisplayState|null;marks?:import("./host-marks.js").HostDrawnMark[];observation?:import('./browser-decision.js').BrowserObservation } };
   page_text: { params: { tabId?: number; max?: number; siteView?: "preview" | import("./site-collections.js").CollectionRead; pick?: import("./site-collections.js").ReadOptions }; data: { siteView?: import("./site-views.js").SiteView; sitePreview?: string; documentId?:string; text: string; totalChars: number; tabId: number; url?: string; title?: string; links?: Array<{ text: string; href: string }>; source?: "dom" | "pdf" | "site-fetcher" } };
   click: {

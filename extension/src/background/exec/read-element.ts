@@ -489,9 +489,9 @@ export async function readElement(
   }
 }
 
-export async function copyTargetIdentity(params: { tabId?: number; target: string }, executionKey: string): Promise<Omit<CopiedFieldProof, 'sha256' | 'chars'> | null> {
+export async function copyTargetIdentity(params: { tabId?: number; target: string }, executionKey: string, allowSelect = false): Promise<Omit<CopiedFieldProof, 'sha256' | 'chars'> | null> {
   const data = await readElementInner(params, executionKey, undefined, false, true);
-  if (data.secret || !data.documentId || !data.nodeIdentity || !['input', 'textarea'].includes(data.tagName) && !data.editable) return null;
+  if (data.secret || !data.documentId || !data.nodeIdentity || !['input', 'textarea'].includes(data.tagName) && !data.editable && !(allowSelect && data.tagName === 'select')) return null;
   return { tabId: data.tabId, documentId: data.documentId, backendNodeId: data.nodeIdentity.backendNodeId };
 }
 

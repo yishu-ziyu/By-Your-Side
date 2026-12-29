@@ -235,7 +235,7 @@ const ALLOWED_METHODS = [
 ] as const;
 const ALLOWED = new Set<string>(ALLOWED_METHODS);
 const CONTENT_READS = new Set<string>(["snapshot", "read_element", "read_elements", "fetch", "network", "video_captions"]);
-const HOST_ONLY_PARAMS = new Set(["tabId", "inPlace", "readback", "copyRange", "from", "memory", "savePath", "headers", "body", "method", "expectChange"]);
+const HOST_ONLY_PARAMS = new Set(["tabId", "inPlace", "operationOrigin", "readback", "copyRange", "from", "memory", "savePath", "headers", "body", "method", "expectChange"]);
 
 function boundTab(value: unknown, id?: number): { id: number; url: string } | null {
   if (!isJsonObject(value) || !Array.isArray(value.tabs)) return null;
@@ -321,7 +321,7 @@ export async function runLearnedOperation(
       } else {
         await pinnedTab();
         if (name === "navigate") assertSite(params.url, operation.site);
-        sent = { ...clean, tabId, ...(name === "navigate" ? { inPlace: true } : {}) };
+        sent = { ...clean, tabId, ...(name === "navigate" ? { inPlace: true, operationOrigin: operation.site } : {}) };
       }
       const result = await runtime.call(name, sent, stepId);
       if (isJsonObject(result)) {
