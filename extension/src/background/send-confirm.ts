@@ -385,7 +385,7 @@ export async function confirmPageTransfer(tabId: number, guard: SendGuard, read:
   };
   const readBound = async (): Promise<SendDetails> => {
     const state = await read().catch(() => undefined);
-    if (!state || state.binding !== initial.binding) return {binding:"unavailable"};
+    if (!state || state.binding !== initial.binding) return {binding:"unavailable",kind:"fill"};
     return { ...state, kind: "fill" };
   };
   await confirmSend(tabId, initial.label, guard, readBound, undefined, {key, texts});
@@ -412,7 +412,7 @@ export async function confirmSend(tabId: number, label: string, guard: SendGuard
 
     const read = await readContent().catch(() => undefined);
     const original = typeof read === "string" ? { content: read } : read ?? {};
-    if (original.binding === "unavailable") throw notSent("无法核对发送内容：没有发送。请检查网页后重试。", "send_unverified");
+    if (original.binding === "unavailable") throw notSent(original.kind === "fill" ? "无法核对来源内容或目标，未填写。" : "无法核对发送内容：没有发送。请检查网页后重试。", "send_unverified");
     const approved = await askUser(tabId, guard, key, label, original, lockKey, commit);
     if (approved && original.binding !== undefined) {
       const recheck = async () => {

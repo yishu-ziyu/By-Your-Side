@@ -24,5 +24,7 @@ export function assertTransferable(value: string) {
 export function protectedResult(key: string, value: unknown): unknown {
   if (key && /^(?:password|passwd|pwd|secret|access[_-]?token|refresh[_-]?token|id[_-]?token|token|api[_-]?key|authorization|cookie|set-cookie)$/i.test(key)) return MASK;
   if (key && (typeof value === "string" || typeof value === "number") && SENSITIVE_FIELD_NAME.test(key)) return MASK;
+  if (/^(?:order(?:Id|Number)|tracking(?:Id|Number))$/i.test(key) && typeof value === "string" &&
+      /^[A-Z0-9-]{8,32}$/.test(value) && value.replace(/\D/g,"").length >= 8 && cleanCredentials(value) === value) return value;
   return typeof value === "string" ? mask(value) : value;
 }
