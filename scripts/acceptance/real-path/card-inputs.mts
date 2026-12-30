@@ -37,13 +37,13 @@ const LIVE_ANSWER = `<card title="会员费">
 
 开头先写 {=months}，${"这一段还在继续往下写。".repeat(14)}到这里合计 {=total}。
 
+最后按 {=months} 算，合计 {=total}。
+
 | 项目 | 数值 |
 | --- | --- |
 | 月数 | {=months} |
 | 合计 | {=total} |
-| 备注 | ${"表格也还在写".repeat(6)} |
-
-最后按 {=months} 算，合计 {=total}。边写边算结束。`;
+| 备注 | ${"表格也还在写".repeat(10)}边写边算结束 |`;
 
 const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>订阅</title><h1>订阅</h1><p>Notion ¥68/月；Duolingo ¥398/年</p>`));
 
