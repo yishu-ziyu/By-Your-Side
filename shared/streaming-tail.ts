@@ -105,7 +105,7 @@ function isFenceClose(src: string, start: number, end: number, fence: OpenFence)
 }
 
 // WHY: Citation filtering and rendering must agree on which lines are examples, including incomplete streaming blocks.
-export function mapOutsideCodeFences(text: string, project: (prose:string)=>string): string {
+export function mapOutsideCodeFences(text: string, project: (prose:string, offset:number)=>string): string {
   let fence: OpenFence | null = null;
   let start = 0;
   const out:string[] = [];
@@ -120,10 +120,10 @@ export function mapOutsideCodeFences(text: string, project: (prose:string)=>stri
     }
     const opener = parseFenceOpen(text,line.start,line.end);
     if (!opener) continue;
-    out.push(project(text.slice(start,line.start)));
+    out.push(project(text.slice(start,line.start), start));
     fence = {...opener,openLineStart:line.start};
   }
-  out.push(fence ? text.slice(fence.openLineStart) : project(text.slice(start)));
+  out.push(fence ? text.slice(fence.openLineStart) : project(text.slice(start), start));
   return out.join("");
 }
 

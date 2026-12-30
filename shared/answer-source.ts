@@ -1,5 +1,6 @@
 import { mapOutsideCodeFences } from "./streaming-tail.js";
-import { attributes, CITE } from "./answer-references.js";
+import { citeTags, type CiteTag } from "./answer-references.js";
+import { CITE_GAP, endsSentence, sentenceAt, sentenceBefore, trailsSentence, WRAPPERS } from "./cite-position.js";
 
 export interface AnswerSource {
   id: string;
@@ -120,11 +121,14 @@ export function resolveDiagramCite(cite: DiagramCite, sources?: AnswerSourceMap)
 export function capturedExcerpt(match: NonNullable<ReturnType<typeof capturedCite>>): { text: string; from: string; url?: string } {
   const {source} = match;
   let start = match.start;
-  const boundary = [...source.text.slice(0,start).matchAll(/(?:[.!?。！？]\s+|\n\s*\n)/g)].at(-1);
+  const boundary = [...source.text.slice(0,start).matchAll(/(?:[.!?]\s+|[。！？]\s*|\n\s*\n)/g)].at(-1);
   const sentence = boundary ? boundary.index! + boundary[0].length : 0;
   const throughAnchor = source.text.slice(sentence,match.end);
   if ([...throughAnchor].length <= 100 && throughAnchor.trim().split(/\s+/).length <= 20) start = sentence;
-  const text = source.text.slice(start);
+  // WHY: 摘录是被核对的那一句；往后多带会把下一节的标题也显示成出处。
+  const stop = /[。！？]|[.!?](?=\s)|(?=\n)/.exec(source.text.slice(match.end - 1));
+  const end = stop ? match.end - 1 + stop.index + stop[0].length : source.text.length;
+  const text = source.text.slice(start, end);
   const words = text.match(/\S+\s*/g) ?? [];
   const prefix = Array.from(words.slice(0, 20).join('')).slice(0, 100).join('').trimEnd();
   let url: string | undefined;
@@ -142,86 +146,142 @@ export interface ProseCite {
   claim: string;
 }
 
-const CODE_OR_LINK_SPLIT = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
-const PROSE_CITE_RE = /<cite\s+([^>\n]+)>([^<\n]{1,120})<\/cite>/g;
-const OPEN_PROSE_CITE_TAIL_RE = /<cite\s+([^>\n]+)>([^<\n]{0,120})(?:<\/(?:c(?:i(?:te?)?)?)?)?$/;
+export type ShownCite = { source: string; anchor: string; label: string; mark: boolean };
+
+const OPEN_CITE_TAIL_RE = /^([^<\n]{0,120})(?:<\/(?:c(?:i(?:te?)?)?)?)?$/;
 const PARTIAL_CITE_TAIL_RE = /(?:<cite(?:\s[^>\n]*)?|<\/c(?:i(?:t(?:e)?)?)?)$/;
 
-function citeAttr(rawAttrs: string, name: string): string | undefined {
-  const match = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(rawAttrs);
-  const value = match?.[1]?.trim();
-  return value || undefined;
-}
+type Placed = ShownCite & { tag: CiteTag; claim: string };
+type Span = { start: number; end: number };
 
-function surroundingSentence(text: string, start: number, end: number): string {
-  const left = text.slice(Math.max(0, start - 90), start);
-  const right = text.slice(end, Math.min(text.length, end + 90));
-  const leftCut = Math.max(left.lastIndexOf("\n"), left.lastIndexOf("。"), left.lastIndexOf("！"), left.lastIndexOf("？"));
-  const rightMatch = /[\n。！？]/.exec(right);
-  const head = leftCut >= 0 ? left.slice(leftCut + 1) : left;
-  const tail = rightMatch ? right.slice(0, rightMatch.index) : right;
-  return stripProseCites(`${head}${text.slice(start, end)}${tail}`).replace(/\s+/g, " ").trim().slice(0, 220);
-}
-
-export function extractProseCites(prose: string): ProseCite[] {
-  const out: ProseCite[] = [];
-  const parts = prose.split(CODE_OR_LINK_SPLIT);
-  let offset = 0;
-
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i] ?? "";
-    if (i % 2 === 0) {
-      for (const match of part.matchAll(PROSE_CITE_RE)) {
-        const rawAttrs = match[1] ?? "";
-        if (citeAttr(rawAttrs, "node")) continue;
-        const source = citeAttr(rawAttrs, "source");
-        const anchor = citeAttr(rawAttrs, "anchor");
-        const label = match[2] ?? "";
-        if (!source || !anchor || !label.trim()) continue;
-        const start = offset + match.index;
-        const end = start + match[0].length;
-        out.push({ raw: match[0], start, end, source, anchor, label, claim: surroundingSentence(prose, start, end) });
-      }
+// WHY: 挨着的几个出处算一组，连同只包着它们的括号一起判断、一起去掉，不留空括号。
+function grouped<T extends Span>(prose: string, items: T[]): Array<{ items: T[]; from: number; to: number }> {
+  const out: Array<{ items: T[]; from: number; to: number }> = [];
+  for (let first = 0, done = 0; first < items.length;) {
+    let last = first;
+    while (items[last + 1] && CITE_GAP.test(prose.slice(items[last]!.end, items[last + 1]!.start))) last += 1;
+    let from = items[first]!.start;
+    let to = items[last]!.end;
+    const closer = from > done ? WRAPPERS[prose[from - 1]!] : undefined;
+    if (closer && prose[to] === closer) { from -= 1; to += 1; }
+    // WHY: 只把出处加粗或斜体时，去掉名字后不能剩下一串星号。
+    const emphasis = /(\*{1,2}|_{1,2})$/.exec(prose.slice(done, from))?.[1];
+    if (emphasis && prose.startsWith(emphasis, to) && /^[ \t]*(?:\n|\||$)/.test(prose.slice(to + emphasis.length)) && endsSentence(prose.slice(done, from - emphasis.length).trimEnd())) {
+      from -= emphasis.length;
+      to += emphasis.length;
     }
-    offset += part.length;
+    out.push({ items: items.slice(first, last + 1), from, to });
+    first = last + 1;
+    done = to;
   }
+  return out;
+}
+
+// WHY: 标记贴着它说明的那句话；行首的列表、标题记号后面的空格要留着。
+function attached(done: string, head: string, trailing: boolean): string {
+  const trimmed = head.replace(trailing ? /[ \t]*(?:\r?\n)?[ \t]*$/ : /[ \t]+$/, "");
+  return /(?:^|\n)[ \t]*(?:[-+*>]|#{1,6}|\d{1,9}[.)])?$/.test(done + trimmed) ? head : trimmed;
+}
+
+// WHY: 另起在句末之后的名字不属于句子，模型起什么都不作数：和没有字的标记一样只留位置，核对它前面那一句。
+function projectCites(prose: string, render: (cite: Placed) => string): string {
+  const all = citeTags(prose);
+  const tags = all.filter((tag) => tag.closed && !tag.attrs.has("node"));
+  let out = "";
+  let done = 0;
+
+  for (const { items: group, from, to } of grouped(prose, tags)) {
+    const before = out + prose.slice(done, from);
+    const after = prose.slice(to);
+    const trailing = trailsSentence(before, after);
+    const marks = group.map((tag) => trailing || !tag.label.trim());
+    const onlyMarks = marks.every(Boolean);
+    let shown = "";
+    let at = onlyMarks ? group[0]!.start : from;
+    group.forEach((tag, i) => {
+      const source = tag.attrs.get("source") ?? "";
+      const anchor = tag.attrs.get("anchor") ?? "";
+      const mark = marks[i]!;
+      if (!onlyMarks) shown += prose.slice(at, tag.start);
+      at = tag.end;
+      const label = mark ? "" : tag.label;
+      const claim = trailing || (mark && endsSentence(before.trimEnd())) ? sentenceBefore(before)
+        : sentenceAt(before, label, stripProseCites(after));
+      shown += source && anchor ? render({ tag, source, anchor, label, mark, claim }) : label;
+    });
+    if (!onlyMarks) shown += prose.slice(at, to);
+    const head = prose.slice(done, from);
+    out += (onlyMarks ? attached(out, head, trailing) : head) + shown;
+    done = to;
+  }
+
+  return out + prose.slice(done);
+}
+
+export function extractProseCites(text: string): ProseCite[] {
+  const out: ProseCite[] = [];
+
+  mapOutsideCodeFences(text, (prose, offset) => {
+    projectCites(prose, ({ tag, source, anchor, label, claim }) => {
+      out.push({ raw: tag.raw, start: offset + tag.start, end: offset + tag.end, source, anchor, label, claim });
+      return label;
+    });
+    return prose;
+  });
 
   return out;
 }
 
-export function replaceProseCites(
-  prose: string,
-  render: (cite: { source: string; anchor: string; label: string }) => string,
-): string {
-  return prose.split(CODE_OR_LINK_SPLIT).map((part, i) => {
-    if (i % 2 === 1) return part;
-    const replaced = part.replace(PROSE_CITE_RE, (raw, rawAttrs: string, label: string) => {
-      if (citeAttr(rawAttrs, "node")) return raw;
-      const source = citeAttr(rawAttrs, "source");
-      const anchor = citeAttr(rawAttrs, "anchor");
-      if (!source || !anchor || !label.trim()) return label;
-      return render({ source, anchor, label });
-    });
-    return replaced
-      .replace(OPEN_PROSE_CITE_TAIL_RE, (raw, rawAttrs: string, partial: string) => (citeAttr(rawAttrs, "node") ? raw : partial))
-      .replace(PARTIAL_CITE_TAIL_RE, "");
-  }).join("");
+export function replaceProseCites(text: string, render: (cite: ShownCite) => string): string {
+  return mapOutsideCodeFences(text, (prose) => {
+    const replaced = projectCites(prose, render);
+    const open = citeTags(replaced).at(-1);
+    if (open && !open.closed && !open.attrs.has("node")) {
+      const rest = OPEN_CITE_TAIL_RE.exec(replaced.slice(open.end));
+      if (rest) {
+        const before = replaced.slice(0, open.start);
+        return endsSentence(before.trimEnd()) ? before : before + rest[1];
+      }
+    }
+    return replaced.replace(PARTIAL_CITE_TAIL_RE, "");
+  });
 }
 
 export function stripProseCites(prose: string): string {
   return replaceProseCites(prose, ({ label }) => label);
 }
 
+const SOURCE_LINK_OR_CODE = /(?<ticks>`+)[^\n]*?\k<ticks>|\[(?<name>[^\]\n]*)\]\(https?:\/\/(?:[^()\s]|\([^()\s]*\))+\)/g;
+
+// WHY: 另起在句末之后的来源链接和尾随出处标记是同一种东西，朗读时不念它的名字。地址本身当链接字的照常保留。
+export function stripTrailingLinks(text: string): string {
+  return mapOutsideCodeFences(text, (prose) => {
+    const links = [...prose.matchAll(SOURCE_LINK_OR_CODE)].flatMap((match) => {
+      const name = match.groups!.name;
+      return name === undefined || name.includes("://") ? [] : [{ start: match.index, end: match.index + match[0].length }];
+    });
+    let out = "";
+    let done = 0;
+    for (const { from, to } of grouped(prose, links)) {
+      const head = prose.slice(done, from);
+      if (!trailsSentence(out + head, prose.slice(to))) continue;
+      out += attached(out, head, true);
+      done = to;
+    }
+    return out + prose.slice(done);
+  });
+}
+
 // WHY: A source reference may carry a verbatim anchor even when its document is no longer included. Project only the reference, preserving displayed prose and examples.
 export function filterSourceCites(text:string, permitted:(id:string)=>boolean):string {
-  // WHY: Scan from left to right. Code outside a citation is an example, but backticks inside its quoted anchor belong to the citation.
-  const inline=/(?<!\x60)(?<ticks>\x60+)(?!\x60)[^\n]*?(?<!\x60)\k<ticks>(?!\x60)/;
-  const token=new RegExp([CITE.source,inline.source].join("|"),"g");
-  return mapOutsideCodeFences(text,prose=>prose.replace(token,(raw,attrs:string|undefined,label?:string)=>{
-    if (attrs===undefined) return raw;
-    const {values,wellFormed}=attributes(attrs);
-    const id=values.get("source");
-    if (wellFormed && (!id || permitted(id))) return raw;
-    return label ?? "";
-  }));
+  return mapOutsideCodeFences(text,prose=>{
+    let out="",done=0;
+    for (const tag of citeTags(prose)) {
+      const id=tag.attrs.get("source");
+      if (tag.wellFormed && (!id || permitted(id))) continue;
+      out+=prose.slice(done,tag.start)+tag.label;
+      done=tag.end;
+    }
+    return out+prose.slice(done);
+  });
 }

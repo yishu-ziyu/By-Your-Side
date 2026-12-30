@@ -1,5 +1,5 @@
-import { bindReferences, collectReferences, type References, type ReferenceBlock } from "./answer-references.js";
-import { resolveDiagramCite, stripProseCites, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
+import { bindReferences, citeTags, collectReferences, type References, type ReferenceBlock } from "./answer-references.js";
+import { resolveDiagramCite, stripProseCites, stripTrailingLinks, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
 import { bareSketchesEnd, sketchClaim, sketchesMarkdown, takeSketches, type SketchGroup } from "./answer-sketch.js";
 
 export type RowSource = { tab: string; find: string };
@@ -562,9 +562,10 @@ function bareDiagram(text: string, start: number): Omit<CardSpan, "tag"> {
 export function diagramCitationEnd(text: string, start: number): { end: number; writing: boolean } {
   let end = start;
   for (;;) {
-    const cite = /^\s*<cite\b[^>]*?(?:\/>|>[\s\S]*?<\/cite>)/.exec(text.slice(end));
+    const space = /^\s*/.exec(text.slice(end))![0].length;
+    const cite = citeTags(text.slice(end + space))[0];
 
-    if (cite) { end += cite[0].length; continue; }
+    if (cite?.start === 0 && cite.closed) { end += space + cite.end; continue; }
     const rest = text.slice(end);
     const writing = /^\s*<(?:c(?:i(?:t(?:e)?)?)?)?$|^\s*<cite\b/.test(rest) && /\S/.test(rest);
 
@@ -751,10 +752,10 @@ export function hasAnswerSketch(text: string): boolean {
 }
 
 export function answerSpeech(text: string): string {
-  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return text;
+  if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return stripTrailingLinks(text);
   const parts = splitAnswer(text);
   const cards = parts.flatMap((p) => ("card" in p && p.card ? [p.card] : []));
-  const prose = parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards)) : "")).join("").replace(/\n{3,}/g, "\n\n").trim();
+  const prose = stripTrailingLinks(parts.map((p) => ("prose" in p ? stripProseCites(resolveProse(p.prose, cards)) : "")).join("")).replace(/\n{3,}/g, "\n\n").trim();
 
   return prose || cards.map(card => {
     const results = card.formulas ? card.blocks.flatMap(block => block.kind === "stats" ? block.items.filter(stat => stat.computed !== undefined).map(stat => `${stat.label} ${stat.value}`) : []) : [];
