@@ -257,7 +257,7 @@ try {
   await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width: 250, height: 900, deviceScaleFactor: 2, mobile: false }, panel);
   await rp.evaluate(panel, `${CARDED}.querySelector('.gc-face[data-face="evidence"]').click()`);
   const evidenceNarrow = await cardAt(250, ".gc-evidence table", "evidence");
-  check("卡片的依据表窄栏不拆单词，不撑出卡片", evidenceNarrow[0]!.split.length === 0 && evidenceNarrow[0]!.card, evidenceNarrow);
+  check("卡片的依据表窄栏不拆单词，放得下时不出现滚动", evidenceNarrow[0]!.split.length === 0 && evidenceNarrow[0]!.card && !evidenceNarrow[0]!.scrolls, evidenceNarrow);
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
   if (panel) await rp.screenshot(await rp.attach(panel.targetId), join(out, "failure.png")).catch(() => {});

@@ -2272,12 +2272,12 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 .msg.assistant.markdown .md-table .cell-long { min-width:7em; }
 .msg.assistant.markdown .md-table a { word-break:inherit; overflow-wrap:inherit; }
 .msg.assistant.markdown .md-table .cell-run { overflow-wrap:anywhere; }
-.msg.assistant.markdown :is(.md-table, .gc-table-scroll, .gc-evidence):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.msg.assistant.markdown :is(.md-table, .gc-table-scroll):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 /* WHY: 从消息区继承来的 scrollbar-color 会让下面的常显细滚动条失效，macOS 上平时就看不出还能横滑。 */
-:is(.md-table, .gc-table-scroll, .gc-evidence) { scrollbar-color:auto; }
-:is(.md-table, .gc-table-scroll, .gc-evidence)::-webkit-scrollbar { height:5px; }
-:is(.md-table, .gc-table-scroll, .gc-evidence)::-webkit-scrollbar-track { background:transparent; }
-:is(.md-table, .gc-table-scroll, .gc-evidence)::-webkit-scrollbar-thumb { background:color-mix(in srgb, var(--text-3) 35%, transparent); border-radius:999px; }
+:is(.md-table, .gc-table-scroll) { scrollbar-color:auto; }
+:is(.md-table, .gc-table-scroll)::-webkit-scrollbar { height:5px; }
+:is(.md-table, .gc-table-scroll)::-webkit-scrollbar-track { background:transparent; }
+:is(.md-table, .gc-table-scroll)::-webkit-scrollbar-thumb { background:color-mix(in srgb, var(--text-3) 35%, transparent); border-radius:999px; }
 :is(.msg.assistant.markdown, .markdown.reading-specimen) code,
 :is(.msg.assistant.markdown, .markdown.reading-specimen) pre,
 :is(.msg.assistant.markdown, .markdown.reading-specimen) pre code,
