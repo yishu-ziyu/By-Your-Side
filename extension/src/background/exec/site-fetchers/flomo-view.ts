@@ -41,7 +41,8 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
   const query=pick.query?.toLowerCase();
   const single = pick.memoId !== undefined || pick.position !== undefined;
   const memoRows=Number.isInteger(pick.memoRows)?Math.max(1,Math.min(20,Number(pick.memoRows))):5;
-  const limit=index?memoRows:single?1:12;
+  const boundedText=mode==="read" && pick.memoRows!==undefined && !single;
+  const limit=index || boundedText ? memoRows : single ? 1 : 12;
   for (const [order,entry] of memos.entries()){
     if (items.length>=limit)break;
     if (pick.position && order+1!==pick.position)continue;
@@ -56,6 +57,11 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     const label="links="+links.length+" bold="+bold.length+" pictures="+photos;
     if(index){items.push({id:reference(key),position,date,title:"",label});continue}
     const text=content.innerText.trim();
+    if (boundedText) {
+      const end=6500;
+      items.push({id:reference(key),position,date,label,title:text.slice(0,end),...(text.length>end?{nextOffset:end}:{})});
+      continue;
+    }
     const tags=[...new Set([...(text.match(/(?:^|\s)#[^\s#]+/g)||[]).map(t=>t.trim()),...[...content.querySelectorAll('[data-tag],.tag')].filter(visible).map(t=>"#"+(t.textContent||"").trim().replace(/^#/,""))])];
     if(tag&&!tags.some(t=>t.slice(1).toLowerCase()===tag))continue;
     if(query&&!text.toLowerCase().includes(query))continue;

@@ -80,6 +80,11 @@ export class AnswerCheck {
     this.facts = new FactReview(host, messages => this.replyText(messages));
   }
 
+  private reviewSources() {
+    const {reads,sources} = this.host.evidence;
+    return reads?.sources(sources) ?? sources;
+  }
+
   reset(): void {
     this.policy.reset();
   }
@@ -96,7 +101,7 @@ export class AnswerCheck {
   needed(runId: string, messages: AgentEndEvent["messages"], usedTools: boolean): boolean {
     const reply = this.replyText(messages);
 
-    if (!usedTools && !asksUser(reply) && !defersWork(reply) && !citationEvidence(reply, this.host.evidence.sources).items.length && !writtenAnswerIssue(reply)) return false;
+    if (!usedTools && !asksUser(reply) && !defersWork(reply) && !citationEvidence(reply, this.reviewSources()).items.length && !writtenAnswerIssue(reply)) return false;
 
     return this.policy.mayCheck(runId);
   }
@@ -140,9 +145,10 @@ export class AnswerCheck {
     const { run } = this.host;
     const runId = run.id(), epoch = run.epoch(), snapshot = run.snapshot();
     const delegation = snapshot?.continuation;
+    const unchanged = this.host.evidence.reads?.watch();
 
     const current = () => {
-      if (run.id() !== runId || run.epoch() !== epoch || run.userHasPage()) return false;
+      if (run.id() !== runId || run.epoch() !== epoch || run.userHasPage() || unchanged?.()===false) return false;
 
       if (!delegation) return true;
       const live = run.snapshot()?.continuation;
@@ -218,7 +224,7 @@ export class AnswerCheck {
 
       const copies = await host.evidence.copies(pass.current);
 
-      if (!copies) return null;
+      if (!copies || !pass.current()) return null;
 
       if (copies.checks.length) host.trace().record("copy_check", { copies: copies.checks });
       found.copyUnavailable = copies.unavailable;
@@ -316,7 +322,7 @@ export class AnswerCheck {
   private async withCitationsPatched(pass: Pass, verdict: GoalVerdict, model: Model<Api>, headers: Record<string, string> | undefined, recheck: (reply: string) => Promise<GoalVerdict>): Promise<GoalVerdict> {
     if (!verdict.citationFix) return verdict;
     const trace = this.host.trace(), correlation = trace.traceCorrelation(), startedAt = Date.now();
-    const patched = await patchCitations(this.host.side()!, model, this.replyText(pass.event.messages).trim(), this.host.evidence.sources, verdict.citationFix, AbortSignal.timeout(16_000), headers).catch(() => null);
+    const patched = await patchCitations(this.host.side()!, model, this.replyText(pass.event.messages).trim(), this.reviewSources(), verdict.citationFix, AbortSignal.timeout(16_000), headers).catch(() => null);
     // WHY: the patch replaces an answer the user is already reading, so it must pass the same full check the rewritten answer would have faced.
     const checked = patched === null ? null : await recheck(patched).catch(() => null);
     const applied = patched !== null && checked?.status === "done";
@@ -426,7 +432,7 @@ export class AnswerCheck {
     if (result) output.emit(result);
     this.letGo(pass.check);
 
-    if (result) void this.facts.review(pass.event, pass.pageText);
+    if (result && pass.current()) void this.facts.review(pass.event, pass.pageText);
   }
 
   private letGo(check: CheckingAnswer): void {

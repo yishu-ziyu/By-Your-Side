@@ -555,7 +555,7 @@ async function readElementInner(
 
   if (tab.id == null) throw new Error(`标签页 ${tabId} 已关闭`);
   assertNoPendingDialog(tabId);
-  if (restrictMemoCheck(tab.url, params.reviewMemoRows, params.reviewOtherTitle, tab.id)) throw new Error("当前只核对标题或笔记结构，不能读取正文元素。");
+  if (restrictMemoCheck(tab.url, params.reviewMemoRows, params.reviewOtherTitle, tab.id, params.reviewMemoTitle, params.reviewMemoTextRows)) throw new Error("当前只核对标题或指定范围的笔记，不能额外读取页面元素。");
   const target = parseTarget(params.target);
 
   const checkDocument=async()=>{

@@ -18,7 +18,8 @@ export class FactReview {
     const { host } = this;
     const { run, output } = host;
     const epoch = run.epoch(), runId = run.id();
-    const current = () => epoch === run.epoch() && runId === run.id();
+    const unchanged=host.evidence.reads?.watch();
+    const current = () => epoch === run.epoch() && runId === run.id() && unchanged?.()!==false;
     const written = this.replyText(event.messages).trim();
     const answer = this.revised.get(event) ?? written;
     const withId = answerIdOf(host, runId), { answerId } = withId;
@@ -31,7 +32,8 @@ export class FactReview {
     }
 
     const request = run.goal();
-    const seen = seenThisRun(host.loop()?.agent.state.messages ?? event.messages, request);
+    const history = host.loop()?.agent.state.messages ?? event.messages;
+    const seen = seenThisRun(host.evidence.reads?.messages(history) ?? history, request);
     const input: FactCheckInput = { request, answer, seen: seen.text, images: seen.images, pageNow: "" };
     const side = host.side(), model = host.models()?.fastModel?.() ?? host.loop()?.model;
     const trace = host.trace(), correlation = trace.traceCorrelation();
@@ -50,6 +52,7 @@ export class FactReview {
 
     try {
       input.pageNow = knownPage ?? await this.readPage();
+      if (!current() || run.streaming() || run.userHasPage()) return skip("busy");
       const problems = await checkFacts(side, model, input, AbortSignal.timeout(100_000));
       trace.recordAt(correlation, "fact_check", { ms: Date.now() - startedAt, problems: problems.length, findings: problems, pageNow: input.pageNow.length > 0, ...facts });
       const latestId = this.latestDelivery()?.id;

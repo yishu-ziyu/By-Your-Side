@@ -61,3 +61,74 @@ test("只有能用结构信息完整回答时，才从计数任务推断不需�
   assert.equal(memoReviewRows("校对最近七条笔记的错别字，同时统计图片数量"),undefined);
   assert.equal(memoReviewScope([original,"校对错别字"]).rows,13);
 });
+
+test("否定需要是动作词，校对、识别和分别里的字不能充当禁止指令",()=>{
+  for(const request of [
+    "请分别读取最近七条笔记的正文并校对错别字，统计图片数量",
+    "最近七条笔记，校对错别字并将正文缩短，另附配图数",
+    "识别最近七条笔记的正文，再统计图片数",
+    "给最近七条笔记写一份不超过三行的正文摘要，统计图片数量",
+  ]) assert.equal(memoReviewRows(request),undefined,request);
+  for(const deny of ["别再看笔记正文","最好别读取原文","请勿查看笔记内容","不要再读正文","无须阅读正文","别在这轮自动核对中读取正文"]) {
+    assert.equal(memoReviewScope(["最近七条笔记",deny]).rows,7,deny);
+  }
+});
+
+test("恢复普通标题、计数和正文时按最新目标执行",()=>{
+  assert.equal(memoReviewScope(["只看标题","现在允许读正文"]).otherTitle,false);
+  assert.equal(memoReviewScope(["只看标题","现在允许读取文章正文"]).otherTitle,false);
+  assert.equal(memoReviewScope("仅阅读标题").otherTitle,true);
+  assert.equal(memoReviewScope("另一标签页的标题就够了").otherTitle,true);
+  assert.equal(memoReviewScope(["校对最近十三条笔记的错别字，同时统计图片数","只统计前两条"]).rows,2);
+  assert.equal(memoReviewRows("只看前七条笔记的图片数量，结果用表格前两列展示"),7);
+  assert.equal(memoReviewRows("校对最近七条笔记的错别字，同时只统计前两条的图片数"),undefined);
+});
+
+test("并行的局部统计不改变校对范围，改口则替换范围",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  const work="校对最近七条笔记的错别字";
+  for (const extra of ["同时只统计前两条的图片数","其中只统计前两条的链接数","顺便只列前两条的配图数"]) {
+    assert.equal(automaticReadScope([work,extra]).textRows,7,extra);
+    assert.equal(automaticReadScope(work+"，"+extra).textRows,7,extra);
+  }
+  assert.equal(automaticReadScope([work,"改为只统计前两条"]).rows,2);
+  assert.equal(automaticReadScope([work,"只统计前两条"]).rows,2);
+  assert.equal(automaticReadScope([work,"改为校对前两条笔记"]).textRows,2);
+});
+
+test("输出表格中的列和示例记录不改变来源，限制编辑不等于禁止校对",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  for (const output of ["输出表格的前两条放日期","结果整理成表格，表格前两列放序号和时间","生成表格的前两列是日期和序号"]) {
+    const q="最近十三条笔记，"+output+"，不读正文";
+    assert.deepEqual(automaticReadScope(q),{rows:13,otherTitle:false},q);
+  }
+  assert.equal(automaticReadScope("最近十三条笔记，核对另一个标签页表格的前两条记录，不读正文").otherTitle,true);
+  for(const operation of ["不要修改原文","无需更改笔记正文","别改正文","不改动正文"]) {
+    assert.equal(automaticReadScope("校对最近七条笔记的错字，"+operation+"，同时统计图片数量").textRows,7,operation);
+  }
+  assert.equal(automaticReadScope("校对最近七条笔记，别改正文，也不要再读取正文").rows,7);
+});
+
+test("也不、也不能等连词和否定词合在一起，仍须保持不明确页面的限制",async()=>{
+  const pages=[{tabId:56,url:"https://example.org/articles/18",title:"专栏文章"},{tabId:57,url:"https://example.org/forms/event",title:"报名表单"}];
+  const task=original+"；"+article+"；再核对表单前两条记录";
+  for (const deny of ["它也不能读正文","它也不读正文","它也不必读取正文","其中一个也不得查看正文"]) {
+    assert.equal(memoReviewScope(task+"。"+deny,pages).otherTitle,true,deny);
+    assert.equal(memoReviewScope("最近三条笔记，"+deny).rows,3,deny);
+  }
+});
+
+test("只说本页不读正文时不依赖网站名称，假设中的另一页不能获得读取许可",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  const a={tabId:2,title:"合成文章",url:"https://example.org/articles/x"};
+  const b={tabId:3,title:"登记表单",url:"https://example.org/forms/schedule"};
+  const m={tabId:4,title:"浮墨",url:"https://v.flomoapp.com/mine"};
+  for (const task of ["这页不要再读正文","标题就好，不要看正文","不要读取正文"]) {
+    assert.equal(automaticReadScope(task,[a,b],a).otherTitle,true,task);
+    const notes=automaticReadScope(task,[m],m);
+    assert.equal(task.includes("标题") ? notes.memoTitle : notes.rows, task.includes("标题") ? true : 5, task);
+  }
+  assert.equal(automaticReadScope("只看本页标题；例如核对另一张表单的前两条记录",[a,b],a).otherTitle,true);
+  assert.deepEqual(automaticReadScope("只看本页标题；再核对表单的前两条记录",[a,b],a).otherTitle,
+    {title:{tabId:a.tabId,url:a.url},read:{tabId:b.tabId,url:b.url}});
+});

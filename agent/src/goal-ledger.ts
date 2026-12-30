@@ -1,3 +1,4 @@
+import type { ReadEvidence } from "./read-evidence.js";
 import { discussionFor } from "./discussion-context.js";
 import type { QuestionPage, PageReferences } from "./tab-context.js";
 import type { AnswerSourceMap } from "../../shared/answer-source.js";
@@ -59,7 +60,7 @@ function firstFailureText(result: unknown): string {
 }
 
 export class GoalLedger {
-  constructor(private readonly sources?: AnswerSourceMap) {}
+  constructor(private readonly sources?: AnswerSourceMap, private readonly view?: ReadEvidence) {}
   private observations: Array<{ at: number; tool: string; text: string }> = [];
   private readonly words = newReadIndex();
   private readonly programs = new Map<string, { reads: Array<{ url: string; text: string }>; readOnly: boolean }>();
@@ -227,16 +228,25 @@ export class GoalLedger {
   }
 
   input(run: GoalRun): GoalCheckInput {
+    const scoped=this.view?.active()?this.view:undefined;
+    const sources=scoped && this.sources?scoped.sources(this.sources):this.sources;
+    const newer=new Set<string>();
+    const observations=scoped ? this.observations.slice().reverse().flatMap(item=>{
+      const text=scoped.visible(item.text,newer);
+      return text.trim()?[{...item,text}]:[];
+    }).reverse() : this.observations;
+    const words=scoped ? newReadIndex() : this.words;
+    if (scoped) for (const item of observations) readWords(item.text,words);
     const { snapshot, page, tabId } = run;
     const asked = snapshot?.recoveryInput?.requirements?.length ? snapshot.recoveryInput.requirements : [run.goal];
     const earlier = asked.length > this.confirmed.length && this.confirmed.every((text, index) => asked[index] === text) ? this.confirmed.length : 0;
     const goal = asked.slice(earlier);
-    const stale = staleReads(this.observations);
-    const reads = readsBehind(this.observations.filter(item => !isPageReading(item.tool)), run.lastReply, READS_CHECKED);
+    const stale = staleReads(observations);
+    const reads = readsBehind(observations.filter(item => !isPageReading(item.tool)), run.lastReply, READS_CHECKED);
     return {
       copies: run.copies,
       pageReferences: this.pageReferences,
-      discussion: discussionFor(snapshot?.conversationContext?.recentTurns, this.sources),
+      discussion: discussionFor(snapshot?.conversationContext?.recentTurns, sources),
       ...(this.priorEdits.length ? { priorEdits: [...this.priorEdits] } : {}),
       goal,
       ...(earlier ? { earlierDone: asked.slice(0, earlier) } : {}),
@@ -244,12 +254,12 @@ export class GoalLedger {
       goalPage: snapshot?.goalPage ?? null,
       facts: this.trail.facts(asked, snapshot?.goalPage ?? null),
       files: run.files,
-      observations: this.observations.filter(item => isPageReading(item.tool) || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(stale.has(item) ? {stale:true} : {}), ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
-      readWords: this.words,
-      lastReply: answerMarkdown(run.lastReply, this.sources),
+      observations: observations.filter(item => isPageReading(item.tool) || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(stale.has(item) ? {stale:true} : {}), ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
+      readWords: words,
+      lastReply: answerMarkdown(run.lastReply, sources),
       replyCards: replyCards(run.lastReply),
-      sourceCitations: citationEvidence(run.lastReply, this.sources),
-      wholeSource: this.wholeSource ?? undefined,
+      sourceCitations: citationEvidence(run.lastReply, sources),
+      wholeSource: this.wholeSource && (!scoped || scoped.permitsSource(this.wholeSource.url,this.wholeSource.text)) ? this.wholeSource : undefined,
       replyForm: splitAnswer(run.lastReply).some(part => "card" in part && !!part.card?.blocks.some(block => block.kind === "fields")) || undefined,
       page: page ? { ...(tabId === null ? {} : { tabId }), title: String(page.title ?? ""), url: String(page.url ?? ""), ...(page.translation ? { translation: page.translation } : {}), text: redactCredentialText(String(page.text ?? "")) } : null,
       userTookOver: run.userTookOver,

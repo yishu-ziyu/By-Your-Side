@@ -1,0 +1,89 @@
+import {strict as assert} from "node:assert";
+import test from "node:test";
+import { wrapPageContent } from "../../shared/untrusted.js";
+import { FRESH_OBSERVATION_HEADER,ReadEvidence } from "./read-evidence.js";
+import { memoReviewScope } from "../../shared/memo-scope.js";
+import { GoalLedger } from "./goal-ledger.js";
+import { seenThisRun } from "./fact-check.js";
+
+const memo={url:"https://v.flomoapp.com/mine",tabId:35,title:"合成笔记"};
+const form={url:"https://example.org/forms/1",tabId:88,title:"登记表单"};
+const article={url:"https://example.org/articles/2",tabId:80,title:"一篇文章"};
+const block=(page:typeof memo,text:string)=>[FRESH_OBSERVATION_HEADER,"[observation]",wrapPageContent(text,page)].join("\n");
+
+test("改口后按页过滤历史读数、事实材料和引用，不改动原始记录与表单",()=>{
+  const turns=["请总结笔记正文；核对登记表单；另看文章正文"];
+  const filter=new ReadEvidence(()=>memoReviewScope(turns,[memo,form,article]));
+  const old=block(memo,"旧笔记原文不应再带入"),allowed=block(form,"可用表单字段"),hidden=block(article,"不能复用的文章正文");
+  const many=block(memo,"取了13条"),two=block(memo,"仅两条结构");
+  const history=[{role:"user",content:"用户要求\n"+[old,allowed,hidden].join("\n")},{role:"user",content:[{type:"text",text:many+"\n"+two}]}];
+  const original=JSON.stringify(history);
+  const source={id:"s1234abcd",text:"旧笔记原文不应再带入",from:memo.url};
+  const sources=new Map([[source.id,source]]);
+  const ledger=new GoalLedger(sources,filter);
+  ledger.record("page_at_start",old);
+  ledger.recordWholeSource(memo.url,source.text);
+  filter.issuedPage(memo,undefined,old);
+  filter.issuedPage(memo,13,many);
+  filter.issuedPage(memo,2,two);
+  assert.equal(filter.sources(sources),sources);
+  turns.push("最近十三条笔记，不要再读取笔记正文，只统计前两条","文章只看标题");
+  const seen=seenThisRun(filter.messages(history),"用户要求");
+  assert.match(seen.text,/可用表单字段/);
+  assert.match(seen.text,/仅两条结构/);
+  assert.doesNotMatch(seen.text,/旧笔记|取了13条|文章正文/);
+  assert.equal(filter.sources(sources).get(source.id),undefined);
+  assert.equal(JSON.stringify(history),original);
+  const check=ledger.input({snapshot:null,goal:"核对",requestStartedAt:0,copies:[],files:[],lastReply:'<cite source="s1234abcd" anchor="旧笔记原文">摘录</cite>',tabId:35,page:null,userTookOver:false});
+  assert.doesNotMatch(JSON.stringify(check),/旧笔记原文不应再带入/);
+  assert.equal(check.sourceCitations?.documents.length,0);
+  turns.push("现在允许读取笔记正文");
+  assert.equal(filter.sources(sources).get(source.id),source);
+  assert.equal(filter.visible(old),old);
+});
+
+test("正文仍获准但从十三条收窄到两条，先前的整段引用窗口不能被重用",async()=>{
+  const {automaticReadScope}=await import("../../shared/memo-scope.js");
+  const turns=["校对最近十三条笔记的正文"];
+  const filter=new ReadEvidence(()=>automaticReadScope(turns));
+  const earlier={id:"s1234aaaa",from:memo.url,text:"前十三条中的第七条是旧窗口内容"};
+  const current={id:"s1234bbbb",from:memo.url,text:"只包含前两条的新窗口内容"};
+  const all=new Map([[earlier.id,earlier],[current.id,current]]);
+  const source=(x:typeof earlier)=>block(memo,`[source:${x.id}] ${x.text}`);
+  filter.issuedSource(memo,earlier.text);
+  filter.issuedPage(memo,"text:13",source(earlier));
+  assert.equal(filter.sources(all).get(earlier.id),earlier);
+  turns.push("改为只校对前两条笔记的正文");
+  filter.issuedSource(memo,current.text);
+  filter.issuedPage(memo,"text:2",source(current));
+  assert.equal(filter.sources(all).get(earlier.id),undefined);
+  assert.equal(filter.sources(all).get(current.id),current);
+  assert.equal(filter.visible(source(earlier)),"");
+  assert.equal(filter.visible(source(current)),source(current));
+  assert.equal(all.size,2);
+});
+
+test("同一范围、同一网页的重复索引只带一次，保留改口文字及变化后的读数",()=>{
+  const view=new ReadEvidence(()=>({rows:13,otherTitle:false}));
+  const first=block(memo,"同一批十三条结构"), changed=block(memo,"第十三条的图片数变了");
+  view.issuedPage(memo,13,first);
+  view.issuedPage(memo,13,changed);
+  const history=[{role:"user",content:"只看数量\n"+first},{role:"user",content:"不要再读取笔记正文\n"+first},{role:"user",content:changed}];
+  const visible=view.messages(history);
+  assert.equal(visible[0]?.content.trim(),"只看数量");
+  assert.equal(visible[1]?.content,history[1]?.content);
+  assert.equal(visible[2]?.content,changed);
+  assert.ok(history[0]?.content.includes(first));
+  assert.equal(view.messages(visible)[1]?.content,visible[1]?.content);
+});
+
+test("核对等待时收到新的许可、条数或页面限制，之前的校对批次作废",()=>{
+  const turns=["核对最近十三条笔记的图片数，不读正文"];
+  const view=new ReadEvidence(()=>memoReviewScope(turns));
+  for(const change of ["改为只统计前两条","现在允许读取笔记正文","另一页文章只看标题"]) {
+    const valid=view.watch();
+    assert.equal(valid(),true);
+    turns.push(change);
+    assert.equal(valid(),false,change);
+  }
+});

@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { makeLoop, makeModels, type SessionModule } from "../../scripts/acceptance/fixtures/agent-session.js";
+import { assistantReply, scriptedHost, makeLoop, makeModels, type SessionModule } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { loadBundled } from "../../scripts/checks/bundled.js";
 import type { PageContext } from "../../shared/protocol.js";
 import { TaskProgress } from "./task-progress.js";
 import type { ToolRpc } from "./rpc.js";
+import type { AnswerSourceMap } from "../../shared/answer-source.js";
+import type { FactReview } from "./fact-review.js";
+import type { GoalLedger } from "./goal-ledger.js";
 
 const notes = {tabId:35,title:"浮墨测试",url:"https://v.flomoapp.com/mine"};
 const article = {tabId:56,title:"合成文章",url:"https://example.org/articles/19"};
 const form = {tabId:71,title:"登记表单",url:"https://example.org/forms/e"};
 const initial = "只列最近十三条笔记的图片数，不读正文";
 const all = [notes,article,form];
-const bodies = ["SYNTHETIC_MEMO_BODY","SYNTHETIC_ARTICLE_BODY","SYNTHETIC_FORM_FIELDS"];
+const bodies = ["SYNTHETIC_MEMO_BODY 合成引用定位短语","SYNTHETIC_ARTICLE_BODY","SYNTHETIC_FORM_FIELDS"];
 type TaskState = ReturnType<TaskProgress["snapshot"]>;
 type Internal = {
   activeGoal: string;
@@ -21,12 +24,24 @@ type Internal = {
   readInitialPage(...args:unknown[]): Promise<string|null>;
   mentionedPagesText(...args:unknown[]): Promise<string>;
   setSourcePreparation(active:boolean):void;
+  subscribeEvents():void;
+  holdForUser():unknown;
+  queueSteerForResume(text:string,context?:PageContext):void;
+  continueAfterHandback(context:PageContext,snapshot:string):Promise<boolean>;
   promptWithFreshPageObservation(loop:ReturnType<typeof makeLoop>,text:string,context:PageContext,images:never[],pages?:PageContext[]):Promise<void>;
   steerCurrentTask(text:string,context?:PageContext):Promise<void>;
   resumeInterruptedTask(snapshot:TaskState,context:PageContext,attachments?:undefined,pages?:PageContext[]):Promise<void>;
-  goalLedger: {record(tool:string,text:string):void};
-  answerCheck: {host:{page():{call(name:string,params:{tabId:number},ms:number):Promise<unknown>}}};
+  goalLedger: Pick<GoalLedger, "record" | "input">;
+  quoteSources: {records:AnswerSourceMap};
+  publishQuoteSources(text:string):void;
+  answerCheck: {facts: FactReview; host:{side:()=>ReturnType<typeof scriptedHost>;page():{call(name:string,params:{tabId:number},ms:number):Promise<unknown>}}};
 };
+
+function signal<T>() {
+  let resolve!:(value:T)=>void;
+  const promise=new Promise<T>(done=>{resolve=done;});
+  return {promise,resolve};
+}
 
 async function example(goal:string,page=notes) {
   const {BrowserAgentSession} = await loadBundled<SessionModule<Internal>>("agent/src/session.ts");
@@ -34,8 +49,10 @@ async function example(goal:string,page=notes) {
   progress.request(goal,page);
   progress.observe({type:"agent_event",event:{kind:"agent_start"}});
   const sent:string[]=[], published:unknown[]=[], calls:string[]=[];
+  let notify: ((event:{type:"agent_start"})=>void)|undefined;
   const loop = makeLoop({
-    prompt:async (text:string)=>{sent.push(text);}, showsPageText:()=>false,
+    subscribe:(handler:typeof notify)=>{notify=handler;return ()=>{notify=undefined;};},
+    prompt:async (text:string)=>{sent.push(text);notify?.({type:"agent_start"});}, showsPageText:()=>false,
     sessionManager:{appendCustomEntry:(kind:string,entry:unknown)=>{published.push([kind,entry]);},getBranch:()=>[]},
   });
   const rpc = {
@@ -63,7 +80,7 @@ async function example(goal:string,page=notes) {
     progress.recordUserTurn(message);
   };
   async function beforeSend(changes:string[],pages:PageContext[]=[],watchMention=false){
-    const blocked=Promise.withResolvers<null>(),prepared=Promise.withResolvers<void>();
+    const blocked=signal<null>(),prepared=signal<void>();
     session.openSavedPages=()=>blocked.promise;
     const observe=session.readInitialPage.bind(session),mention=session.mentionedPagesText.bind(session);
     session.readInitialPage=async(...args)=>{const v=await observe(...args);if(!watchMention)prepared.resolve();return v;};
@@ -77,7 +94,7 @@ async function example(goal:string,page=notes) {
     assert.equal(sent.length,1);
     for(const message of [goal,...changes])assert.ok(sent[0]!.includes(message));
   }
-  return {session,progress,beforeSend,sent,calls,allEvidence:()=>JSON.stringify([...sent,...published])};
+  return {session,progress,loop,published,beforeSend,sent,calls,allEvidence:()=>JSON.stringify([...sent,...published])};
 }
 
 test("首读已完成但尚未提交，禁止正文使旧观察、引用和校对材料一同失效", async()=>{
@@ -128,4 +145,62 @@ test("标题限制在中断恢复时也生效，正常校对能读到正文",asy
     assert(x.sent[0]?.includes(expect));
     if(task==="只看标题")assert.doesNotMatch(x.allEvidence(),/SYNTHETIC_.*_BODY|ROWS_/);
   }
+});
+
+test("用户接管期间收紧范围，交还时不复用全页正文，普通表单仍能恢复",async()=>{
+  for (const page of [notes,article,form]){
+    const x=await example(page===notes?"总结最近十三条笔记的正文":page===article?"阅读文章正文":"核对表单",page);
+    x.session.subscribeEvents();
+    x.session.holdForUser();
+    const correction=page===notes?"不要再读取笔记正文，只统计前两条":page===article?"只看标题":"继续核对表单";
+    x.progress.recordRequirement(correction,page);
+    x.session.queueSteerForResume(correction,page);
+    assert.equal(await x.session.continueAfterHandback(page,bodies[all.indexOf(page)]!),true);
+    assert.equal(x.sent.length,1);
+    assert.doesNotMatch(x.allEvidence(),/SYNTHETIC_(MEMO|ARTICLE)_BODY/);
+    assert(x.sent[0]!.includes(page===form?bodies[2]!:page===article?article.title:"ROWS_2"));
+  }
+});
+
+test("允许校对时可以引文，提交后撤回时实际校对输入和引用都排除旧笔记，保留表单",async()=>{
+  const goal="校对最近七条笔记的错别字，同时统计图片数量";
+  for (const revoke of [false,true]) {
+    const {session,progress,loop,published,sent}=await example(goal);
+    await session.promptWithFreshPageObservation(loop,goal,notes,[],[form]);
+    assert.match(sent[0]!,/SYNTHETIC_MEMO_BODY/);
+    const source=[...session.quoteSources.records.values()].find(v=>v.from===notes.url);
+    assert.ok(source);
+    const answer='以下是合成样本的核对结果。<cite source="'+source.id+'" anchor="合成引用定位短语">摘录</cite>';
+    if(revoke)progress.recordRequirement("不要再读取笔记正文，只统计前两条",notes);
+    const messages=loop.agent.state.messages;
+    messages.push({role:"user",content:sent[0]!,timestamp:Date.now()},assistantReply(answer));
+    const requests:string[]=[];
+    session.answerCheck.host.side=()=>scriptedHost([{problems:[]}],requests);
+    await session.answerCheck.facts.review({type:"agent_end",messages,willRetry:false});
+    const check=session.goalLedger.input({snapshot:progress.snapshot(),goal,requestStartedAt:0,copies:[],files:[],lastReply:answer,tabId:notes.tabId,page:null,userTookOver:false});
+    const start=published.length;
+    session.publishQuoteSources(answer);
+    assert.equal(requests.length,1);
+    assert.match(requests[0]!,/SYNTHETIC_FORM_FIELDS/);
+    if(revoke)assert.match(requests[0]!,/ROWS_2/);
+    assert.equal(JSON.stringify(check.sourceCitations?.documents).includes("SYNTHETIC_MEMO_BODY"),!revoke);
+    assert.equal(JSON.stringify(published.slice(start)).includes("SYNTHETIC_MEMO_BODY"),!revoke);
+    assert.equal(check.observations?.some(v=>v.text.includes("SYNTHETIC_MEMO_BODY"))??false,!revoke);
+    assert.equal(requests[0]!.includes("SYNTHETIC_MEMO_BODY"),!revoke);
+  }
+});
+
+test("省略本页名称时，明确另有一项任务才能把标题限制和另一页分开",async()=>{
+  const otherForm="再核对另一个标签页表单的前两条记录";
+  const proof="另一页的最近七条笔记请校对错别字，同时统计图片数";
+  for (const [active,extra,task] of [[article,form,otherForm],[notes,form,otherForm],[article,notes,proof],[form,article,"再看另一页的文章正文"]] as const) {
+    const x=await example("只看本页标题，不读正文；"+task,active);
+    await x.beforeSend([],[extra]);
+    assert(x.sent[0]!.includes(active.title));
+    assert(!x.sent[0]!.includes(bodies[all.indexOf(active)]!));
+    assert(x.sent[0]!.includes(bodies[all.indexOf(extra)]!),task);
+  }
+  const unclear=await example("只看标题，不读正文",article);
+  await unclear.beforeSend([],[form,notes]);
+  assert.doesNotMatch(unclear.allEvidence(),/SYNTHETIC_/);
 });

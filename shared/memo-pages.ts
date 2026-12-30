@@ -6,7 +6,7 @@ type Page = Pick<PageContext, "tabId" | "url" | "title">;
 export type TitleLimit = boolean | { title: Identity; read: Identity };
 
 // WHY: Match only the page identities supplied with the task. A headline or query string mentioning a form cannot grant normal reads.
-function companion(page: Page): Companion | undefined {
+export function companion(page: Page): Companion | undefined {
   if (!URL.canParse(page.url) || !Number.isSafeInteger(page.tabId)) return;
   const url = new URL(page.url);
   if (url.protocol !== "https:" && url.protocol !== "http:") return;

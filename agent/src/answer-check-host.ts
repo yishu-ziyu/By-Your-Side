@@ -38,6 +38,7 @@ export interface AnswerOutput {
 
 export interface CheckEvidence {
   ledger: GoalLedger;
+  reads?: import("./read-evidence.js").ReadEvidence;
   sources: AnswerSourceMap;
   files(): GoalCheckFile[];
   copyScope(): string;

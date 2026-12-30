@@ -1,3 +1,4 @@
+import { MAX_MEMO_ROWS } from "../../../../shared/memo-scope.js";
 import { probeMemos } from "./site-fetchers/flomo-view.js";
 import { probeZhihu } from "./site-fetchers/zhihu-view.js";
 import { collectionPage, type CollectionKind, type CollectionRead, type ReadOptions, type SiteCollection } from "../../../../shared/site-collections.js";
@@ -36,6 +37,19 @@ async function readView(tabId: number, url: string, mode: CollectionRead = "read
   return { kind: "x", url, posts: x.tweets, nearby: x.nearby, ...(kind === "profile" && x.profile ? { profile: x.profile } : {}) };
 }
 
+// WHY: Apply an authorised text range inside the page, before the ordinary snapshot can include other notes or the editor.
+async function rangedMemoText(tabId:number,url:string,rows:number,max:number) {
+  if (!Number.isInteger(rows) || rows<1 || rows>MAX_MEMO_ROWS) throw new Error("笔记范围无效。");
+  const view=await readView(tabId,url,"read",{memoRows:rows,section:"text"});
+  if (view?.kind!=="collection" || view.page!=="memos" || view.url!==url || (await chrome.tabs.get(tabId)).url!==url) {
+    throw new Error("笔记页面已变化，未读取其他内容。");
+  }
+  const lines=view.items.map(({position,date,label,title,nextOffset})=>
+    `[${position} | ${date} | ${label}]\n${title}${nextOffset?"\n[Note shortened]":""}`);
+  const text=[`[Newest saved notes: ${lines.length} of ${rows} requested. No drafts.]`,...lines].join("\n");
+  return {tabId,url,text:text.slice(0,max),totalChars:text.length};
+}
+
 export async function pageText(params: ToolContract["page_text"]["params"], sessionId: string = LEAD_SESSION_ID): Promise<ToolContract["page_text"]["data"]> {
   const tab = await resolveReadableTab(params.tabId, sessionId);
 
@@ -43,6 +57,9 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
   if (params.reviewSourceUrl !== undefined && tab.url !== params.reviewSourceUrl) throw new Error("读取目标已经切换。");
   assertNoPendingDialog(tab.id);
   const max = params.max ?? 12_000;
+  if (params.reviewMemoTextRows!==undefined && params.siteView!=="index" && tab.url && sitePage(tab.url)==="memos") {
+    return rangedMemoText(tab.id,tab.url,params.reviewMemoTextRows,max);
+  }
 
   if (params.siteView && params.siteView !== "preview") {
     const empty = { text: "", totalChars: 0, tabId: tab.id, url: tab.url };
