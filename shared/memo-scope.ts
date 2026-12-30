@@ -12,7 +12,7 @@ function count(value: string): number | undefined {
 
 // WHY: Attach a number to its object before applying corrections. An unqualified revision inherits the last subject, not every prior task.
 function subject(text: string): "memo" | "other" | undefined {
-  const objects = /(笔记|浮墨|flomo|memos?)|表单|表格|订单|发票|邮件|消息|评论|搜索结果|另(?:一)?个?标签页/giu; // WHY: hardcode-ok Mixed requests use the same ordinal syntax for notes and for other lists.
+  const objects = /(笔记|浮墨|flomo|memos?)|表单|表格|订单|发票|邮件|消息|评论|搜索结果|另一?(?:个?标签页|[个项]?任务)/giu; // WHY: hardcode-ok Mixed requests use the same ordinal syntax for notes and for other lists.
   const last = [...text.matchAll(objects)].at(-1);
   if (last) return last[1] ? "memo" : "other";
 }
@@ -25,13 +25,18 @@ export function memoRange(text: string): number | undefined {
   for (const range of input.matchAll(ranges)) {
     const before = input.slice(cursor, range.index);
     cursor = range.index + range[0].length;
-    const following = input.slice(cursor).match(/^\s*(?:已保存的?|保存的)?\s*(笔记|memos?|表单|表格|订单|邮件|消息|评论)/iu); // WHY: hardcode-ok An immediately following noun binds more tightly than the previous clause.
+    const after = input.slice(cursor);
+    const following = after.match(/^[^\S\n]*(?:已保存的?|保存的)?[^\S\n]*(笔记|memos?|表单|表格|订单|邮件|消息|评论)/iu); // WHY: hardcode-ok An immediately following noun binds more tightly than the previous clause.
     const clause = before.split(/[。;!?，,\n]/u).at(-1)!.trim();
     const explicit = subject(following?.[1] ?? "") ?? subject(clause);
     if (following) cursor += following[0].length;
     current = explicit ?? subject(before) ?? current;
-    const revision = /(?:改成|改为|换成|换为|更正为|调整到|只(?:看|要|查|列)|还是|^就?)\s*$/u.test(clause); // WHY: hardcode-ok A bare revision may replace the previous range, an unrelated numbered task may not.
-    if (current === "other" || (selected !== undefined && !explicit && !revision)) continue;
+    // WHY: A range on its own can revise the active list. A range introducing a local instruction only describes that subset.
+    const suffix = input.slice(cursor).split(/[。;!?，,\n]/u, 1)[0]!.trim();
+    const standalone = /^(?:那|就|那就)?$/u.test(clause) && /^(?:吧|就好|就行|即可)?$/u.test(suffix); // WHY: hardcode-ok Only conversational endings may follow a bare correction.
+    const revision = /(?:改成|改为|换成|换为|更正为|调整到|只(?:看|要|查|列)|还是)\s*$/u.test(clause); // WHY: hardcode-ok Explicit changes may also restate constraints.
+    const subset = /其中|当中/u.test(clause) || /^(?:用|按|标出|标记|高亮|突出)/u.test(suffix); // WHY: hardcode-ok Formatting a subset does not replace the parent scope.
+    if (current === "other" || (selected !== undefined && !revision && (subset || (!explicit && !standalone)))) continue;
     const n = count(range[1]!);
     if (n && n > 0) selected = Math.min(n, MAX_MEMO_ROWS);
   }
@@ -40,7 +45,10 @@ export function memoRange(text: string): number | undefined {
 
 export function memoReviewRows(text: string): number | undefined {
   const rows = memoRange(text);
-  const clause = /(?:勿|不|别|无需|禁止|避免|不必|无须)[^，。！？；\n]{0,18}(?:正文|原文|笔记内容)|(?:正文|原文|笔记内容)[^，。！？；\n]{0,6}(?:勿|不|别|无需)|(?:do not|don't|without|never|avoid|skip)[^.!?\n]{0,28}(?:bod(?:y|ies)|contents?|note text)/iu; // WHY: hardcode-ok A no-prose constraint still applies without a recognized numeric limit.
+  const clause = /(?:勿|不|别|无需|禁止|避免|不必|无须|忽略|跳过)[^，。！？；\n]{0,18}(?:正文|原文|笔记内容)|(?:正文|原文|笔记内容)[^，。！？；\n]{0,6}(?:勿|不|别|无需)|(?:do not|don't|without|never|avoid|skip)[^.!?\n]{0,28}(?:bod(?:y|ies)|contents?|note text)/iu; // WHY: hardcode-ok A no-prose constraint still applies without a recognized numeric limit.
   const counts = /(?:图片|链接|加粗|配图|附件).{0,6}(?:数|几|序号)|(?:哪些|几条|有没有).{0,12}(?:链接|图片|加粗|配图|附件)/u; // WHY: hardcode-ok Checking whether a field exists doesn't require the text it contains.
-  return clause.test(text) || (rows && counts.test(text)) ? rows ?? 5 : undefined;
+  if (clause.test(text)) return rows ?? 5;
+  // WHY: A requested summary, excerpt, or link target cannot be verified from a count. A separate tab still uses its own normal checks.
+  const prose = /正文|原文|内容|摘要|标题|总结|概括|复述|引用|摘录|主题|要点|[写说]了什么|链接地址|网址|全文|原句|summari[sz]e|\b(?:body|contents?|summary|quotes?|urls?)\b/iu; // WHY: hardcode-ok Retain ordinary verification when structural and textual outputs are both requested.
+  return rows && counts.test(text) && !prose.test(text) ? rows : undefined;
 }

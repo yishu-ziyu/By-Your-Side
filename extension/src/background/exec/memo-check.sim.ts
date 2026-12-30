@@ -87,3 +87,30 @@ test("先把范围归给笔记，再应用改口，不把另一个任务的数�
   assert.equal(memoReviewRows("不看正文，只查图片数；"+form),5);
   assert.equal(memoReviewRows(form),undefined);
 });
+
+test("同一任务单独补一句条数可以改口，局部格式和其他任务的条数保持各自含义", () => {
+  const memo = "只列最近三条笔记的图片数量，不读正文";
+  const form = "再核对另一个标签页表单的前两条记录";
+  for (const [follow, expected] of [
+    ["前十三条吧", 13], ["就前１３条吧。", 13], ["前两条", 2],
+    ["前十三条吧\n" + form, 13], [form + "\n前两条吧", 3],
+    [form + "\n笔记改为前十三条", 13],
+    ["前两条用红色标出", 3], ["前两条按日期排", 3],
+    ["前两条笔记用红色标出", 3], ["其中前两条笔记有链接吗", 3],
+    ["那前十三条吧", 13], ["接下来处理另一项任务。前两条吧", 3],
+    ["前两条记录是另一标签页表单的", 3], ["预算 13 元，分两段写", 3],
+  ] as const) assert.equal(memoReviewRows(memo + "\n" + follow), expected, follow);
+});
+
+test("同时要求笔记原文或总结与计数时保留正文核对，明确禁止正文仍按索引", () => {
+  for (const request of [
+    "读取最近七条笔记的正文，逐条总结并列出图片数量",
+    "最近七条笔记逐条总结，同时统计图片数量",
+    "请列前七条的图片数量和笔记原文",
+    "把前七条笔记的图片数量、标题和摘要整理成表格",
+    "统计前七条笔记的链接数量，再提取链接地址",
+  ]) assert.equal(memoReviewRows(request), undefined, request);
+  assert.equal(memoReviewRows("统计最近七条笔记的链接数"), 7);
+  assert.equal(memoReviewRows("只列最近十三条笔记的图片数，忽略正文，另外核对最近两个订单的图片数量。"), 13);
+  assert.equal(memoReviewRows("只列最近七条笔记的图片数量，不读正文；再总结另一标签页的内容"), 7);
+});
