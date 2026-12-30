@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buttonPlaceInPage } from "../../shared/commit-label.js";
+import { buttonPlaceInPage, commitOf } from "../../shared/commit-label.js";
 import { readNamesInPage } from "../../shared/control-names.js";
-import { sendLabelKind } from "../../shared/mark-actions.js";
+import { isPayLabel, sendLabelKind } from "../../shared/mark-actions.js";
 import { FakeText, h, installFakePage, type FakeElement } from "../../testing/fake-page.js";
 import { enterSendButtonInPage } from "./enter-send-in-page.js";
 import { submitProbeInPage } from "./fill-typing.js";
@@ -188,42 +188,58 @@ for (const mode of ["bilingual", "translated"] as const) {
     }
   });
 
-  test(`${mode}: spaces inside a translation never join or part the original pieces of a copy`, async () => {
-    const bold = (text: string) => h("b", inline, text), menu = (...children: Array<FakeElement | string>) => h("li", { role: "menuitem" }, ...children);
+  test(`${mode}: a copied control never loses a confirmation it asked for before it was translated`, async () => {
+    const bold = (...text: string[]) => h("b", inline, ...text), menu = (...children: Array<FakeElement | string>) => h("li", { role: "menuitem" }, ...children);
+    const box = (display: string, ...text: string[]) => h("span", { style: { display } }, ...text);
     const controls: Array<() => FakeElement> = [
-      () => link("#", h("span", { style: { display: "flex" } }, "立即", h("wbr"), "支付")), () => role("确认", bold("付款")), () => menu("De", bold("lete")), () => menu("Pub", bold("lish")), () => menu("Publish", bold("it")),
-      () => menu("Delete", h("br"), "this comment"), () => menu("Publish", h("br"), "it"), () => menu("Publish ", bold("it")), () => menu("Delete", bold(" this comment")), () => menu(bold("Pay"), " ", bold("now")), () => menu("立即", h("br"), "支付"),
-      () => role(span("Delete"), h("span", { style: { display: "inline", visibility: "hidden" } }, " gap "), span("this")),
+      () => link("#", h("span", { style: { display: "flex" } }, "立即", h("wbr"), "支付")), () => role("确认", bold("付款")), () => menu("De", bold("lete")), () => menu("Pub", bold("lish")), () => menu("Publish", h("br"), "it"),
+      () => menu("Delete", h("br"), "this comment"), () => menu("Publish ", bold("it")), () => menu("Delete", bold(" this comment")), () => menu(bold("Pay"), " ", bold("now")), () => menu("立即", h("br"), "支付"), () => role("Publish"), () => link("#", "Place your order"),
+      ...["inline-block", "inline-flex"].flatMap(display => [["Delete", "this comment"], ["Post", "comment"], ["Pay", "now"], ["Close", "my account"]].flatMap(([first, second]) => [() => menu(box(display, first!), " ", box(display, second!)), () => role(bold(first!), " ", box(display, second!))])),
+      () => role(h("div", {}, "Place"), h("div", {}, "your order")), () => role(span("Delete"), h("span", { style: { display: "inline", visibility: "hidden" } }, " gap "), span("this")), () => role("Post ", h("code", inline, "it")),
+      // WHY: kept as they are, these show what a copy asks for without need.
+      () => menu("Open", h("br"), "the file"), () => role("Settings"),
     ];
-    const wordings = [["go right on", "with it"], ["go  right", "with it"], ["go right ", "with it"], ["go right", " with it"], ["go right  ", "  with it"], ["go\xa0right\xa0", "\xa0with it"], ["go\nright\n", "with it"], [" go right ", " with it "]];
+    const kept = (words: string[]) => (text: string) => { const said = words.shift(); return said === "=" ? text : said ?? "more"; };
+    const wordings = [["移除", "这条留言"], ["go right on", "with it"], ["移 除", "移 除"], ["=", "="], ["=", "with it"], ["go on", "="], ["go  right", "with it"], ["go right ", "with it"], ["go right", " with it"], ["go\xa0right\xa0", "\xa0with it"], ["go\nright\n", "with it"], [" go right ", " with it "], ["", "with it"]];
     const like = (el: FakeElement, ...children: Array<FakeElement | string>) => { const next = h(el.tagName, { style: el.computed }, ...children); for (const [name, value] of el.attributes) next.setAttribute(name, value); return next; };
     const rebuilt = (el: FakeElement): FakeElement => like(el, ...el.childNodes.map(node => node instanceof FakeText ? node.data : rebuilt(node)));
     const drawn = (el: FakeElement) => {
-      const read = (node: FakeElement | FakeText): string => node instanceof FakeText ? node.data.replace(/[ \t\n]+/g, " ") : node.tagName === "BR" ? "\n" : node.computed.visibility === "hidden" ? "" : node.hasAttribute("data-bys-translation") ? "\n" + node.textContent : node.childNodes.map(read).join("");
-      return read(el).replace(/ *\n */g, "\n").replace(/ +/g, " ").trim();
+      const read = (node: FakeElement | FakeText): string => node instanceof FakeText ? node.data.replace(/[ \t\n]+/g, " ") : node.tagName === "BR" ? "\n" : node.computed.visibility === "hidden" ? "" : node.hasAttribute("data-bys-translation") || node.tagName === "DIV" ? "\n" + node.childNodes.map(read).join("") + "\n" : node.childNodes.map(read).join("");
+      return el.childNodes.map(read).join("").replace(/ *\n[ \n]*/g, "\n").replace(/ +/g, " ").trim();
     };
     const copies: Array<[string, (el: FakeElement) => FakeElement]> = [
       ["clone", el => el.cloneNode()], ["innerHTML", rebuilt], ["innerText", el => like(el, drawn(el))], ["innerText on one line", el => like(el, drawn(el).replace(/\s+/g, " "))], ["textContent", el => like(el, el.textContent)],
     ];
-    const judged = (el: FakeElement) => { const { send, acts, pay } = enter(el); return [names(el)[0], acts[0], send, pay[0]]; };
-    const wrong: string[] = [];
-    // WHY: with the hidden words written out between them, our line no longer repeats the pieces beside it.
-    for (const [how, copy] of copies) for (const make of how === "textContent" ? controls.slice(0, -1) : controls) for (const wording of wordings) {
+    const asks = (el: FakeElement) => {
+      const read = names(el), { send, acts, pay } = enter(el);
+      return Object.entries({ pay: read.some(isPayLabel), send: read.some(name => sendLabelKind(name) === "send"), commit: !!commitOf(read), keyPay: pay.some(isPayLabel), keySend: !!send, keyCommit: !!commitOf(acts) }).filter(([, on]) => on).map(([kind]) => kind);
+    };
+    const lost: string[] = [];
+    for (const [how, copy] of copies) for (const make of controls) for (const wording of wordings) {
       const before = copy(make());
       installFakePage(h("body", {}, before));
-      const plain = judged(before), shown = make(), said = [...wording];
-      const restore = await translated(mode, text => text.trim() ? said.shift()! : text, shown), next = copy(shown);
+      const needed = asks(before), shown = make(), say = kept([...wording]);
+      const restore = await translated(mode, text => text.trim() ? say(text) : text, shown), next = copy(shown);
       shown.after(next); shown.remove();
       const check = (when: string) => {
-        const now = judged(next), readings = names(next), sure = !/one line|textContent/.test(how);
-        // WHY: once everything is one line of text, a space of ours and one of the page's look the same; there the original reading only has to be among those judged.
-        if (sure ? JSON.stringify(now) !== JSON.stringify(plain) : !readings.includes(plain[0]!)) wrong.push(`${how}${when} ${JSON.stringify(wording)}: ${JSON.stringify(plain)} -> ${JSON.stringify(now)} ${JSON.stringify(readings)}`);
+        const now = asks(next), gone = needed.filter(kind => !now.includes(kind));
+        if (gone.length) lost.push(`${how}${when} ${JSON.stringify(wording)} ${JSON.stringify(names(before))}: ${gone} ${JSON.stringify(names(next))}`);
       };
       check("");
-      if (mode === "translated") { await pageTranslation({ action: "display", tabId: 1, mode: "bilingual" }, "lead"); check(", then bilingual"); }
+      if (mode === "translated") for (const to of ["bilingual", "translated"] as const) { await pageTranslation({ action: "display", tabId: 1, mode: to }, "lead"); check(", then " + to); }
       await restore();
     }
-    assert.deepEqual(wrong.slice(0, 12), [], `${wrong.length} wrong`);
+    assert.deepEqual(lost.slice(0, 12), [], `${lost.length} lost`);
+  });
+
+  test(`${mode}: a translated control the page did not copy is judged by its own words alone`, async () => {
+    const menu = (...children: Array<FakeElement | string>) => h("li", { role: "menuitem" }, ...children);
+    const controls = () => [menu("Pay", h("b", inline, "ment method")), menu("Publish", h("br"), "ing guide"), menu(h("div", {}, "De"), h("div", {}, "lete"))];
+    const before = controls();
+    installFakePage(h("body", {}, ...before));
+    const plain = before.map(names), after = controls(), restore = await translated(mode, () => "go right", ...after);
+    assert.deepEqual(after.map(names), plain);
+    await restore();
   });
 
   test(`${mode}: a translation that only moves spaces still stands for its original once copied`, async () => {
