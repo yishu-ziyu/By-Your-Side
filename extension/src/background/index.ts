@@ -62,6 +62,7 @@ import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } fr
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
 import { rememberTaskTab, taskPageContext } from "./task-pages.js";
+import { retryPageNotice } from "./retry-page.js";
 import { VoiceRelay } from "./voice-relay.js";
 import {assertBrowserDecision} from './browser-observation.js';
 import { closeTab, getActiveTab, listTabs, openTab, switchTab } from "./exec/tabs.js";
@@ -3894,8 +3895,11 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
               panelHistory.markUndelivered(entry.seq, original);
               flushHistory();
               broadcast({ kind: "delivery", seq: entry.seq, ok: false, text: client.text, original } satisfies BgToPanel);
-            } else if (retry && retry.text === client.text && Date.now() - retry.at <= GONE_RETRY_WINDOW_MS) {
-              goneRetries.set(retry.key, Date.now());
+            } else {
+              if (retry && retry.text === client.text && Date.now() - retry.at <= GONE_RETRY_WINDOW_MS) goneRetries.set(retry.key, Date.now());
+              if (wireClient.type === "task_action" && wireClient.request.retry) {
+                void retryPageNotice(wireClient.request.context, (id) => chrome.tabs.get(id)).then((message) => { if (message) emitNotice(message); });
+              }
             }
           });
           break;
