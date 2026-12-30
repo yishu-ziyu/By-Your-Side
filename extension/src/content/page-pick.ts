@@ -5,6 +5,7 @@ import { PTT_KEY, pttKeyOf } from "../shared/ptt.js";
 import { isEditableTarget } from "../shared/ask-selection.js";
 import { sanitizeAnswerHtml } from "../shared/answer-html.js";
 import { renderMarkdownHtml } from "../shared/markdown.js";
+import { patchChildren } from "../shared/patch-nodes.js";
 import { READABLE_TABLE_STYLES, withReadableTables } from "../shared/readable-tables.js";
 import { parseSelectionTable, renderSelectionChartWidget } from "../shared/table-chart.js";
 import { extensionAlive, tell } from "./alive.js";
@@ -953,7 +954,7 @@ class PointSession {
         live.answer = answerNode(answer);
         live.box.append(live.answer);
       } else if (answer !== live.answerText) {
-        patchAnswer(live.answer, answer);
+        patchChildren(live.answer, [...answerNode(answer).childNodes]);
       }
 
       live.answerText = answer;
@@ -1181,15 +1182,6 @@ export function answerNode(markdown: string): HTMLElement {
   for (const anchor of el.querySelectorAll("a")) { anchor.target = "_blank"; anchor.rel = "noopener noreferrer"; }
 
   return el;
-}
-
-function patchAnswer(target: HTMLElement, markdown: string): void {
-  const next = answerNode(markdown);
-  let i = 0;
-
-  while (i < target.childNodes.length && i < next.childNodes.length && target.childNodes[i]!.isEqualNode(next.childNodes[i]!)) i += 1;
-  while (target.childNodes.length > i) target.lastChild!.remove();
-  while (next.childNodes.length > i) target.append(next.childNodes[i]!);
 }
 
 export function installPagePick(hooks: { selectionShortcut(): boolean; sends(event: KeyboardEvent): boolean }) {

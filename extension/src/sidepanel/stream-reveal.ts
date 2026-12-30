@@ -4,6 +4,7 @@ import { escHtml } from "../../../shared/code-highlight.js";
 import { repairStreamingTail } from "../../../shared/streaming-tail.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { D_STREAM_FADE } from "../shared/motion-tokens.js";
+import { patchNodes, unwrapAll } from "../shared/patch-nodes.js";
 import { dropPlaceholders, patchAnswer, patchCardNodes } from "./answer-cards.js";
 import { getCodeHighlighter } from "./code-highlighter.js";
 
@@ -164,7 +165,8 @@ function wrapRanges(nodes: ChildNode[], fades: Fade[], now: number): void {
     const end = offset + node.data.length;
 
     offset = end;
-    if (node.parentElement?.closest(".gen-card, .code-block-head")) continue;
+    // WHY: 单元格之间的空白一旦包进元素，浏览器会临时补出空格子，把各列挤开，淡完又弹回来。
+    if (node.parentElement?.matches("table, thead, tbody, tfoot, tr") || node.parentElement?.closest(".gen-card, .code-block-head")) continue;
     for (const range of ranges) {
       if (range.to <= start) break;
       const from = Math.max(range.from, start);
@@ -691,9 +693,11 @@ class Reveal {
     if (slot.repaired === effective && slot.nodes.some(isSelectionTouching)) return;
 
     const html = block.hasRef && cardsSource ? this.opts.render(`${effective}\n\n${cardsSource}`) : this.opts.render(effective);
-    const nodes = block.hasRef && cardsSource
+    const fresh = block.hasRef && cardsSource
       ? topNodes(html, this.el).filter((n) => !(n instanceof Element && n.classList.contains("gen-card")))
       : topNodes(html, this.el);
+    unwrapAll(slot.nodes.flatMap((n) => (n instanceof Element ? [...n.querySelectorAll(".chunk-fade")] : [])));
+    const nodes = patchNodes(slot.nodes, fresh);
     const prevLen = slot.visibleLen;
     const nextLen = nodes.reduce((sum, n) => sum + (n.textContent?.length ?? 0), 0);
     const fades = slot.fades

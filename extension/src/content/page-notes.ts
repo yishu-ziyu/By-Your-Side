@@ -12,6 +12,7 @@ import {
 } from '../shared/page-notes-store.js';
 import type { ReadingRecord } from '../shared/reading-state.js';
 import { PAPER_TOKENS } from './ask-styles.js';
+import { patchChildren, unwrapAll } from '../shared/patch-nodes.js';
 import { READABLE_TABLE_STYLES } from '../shared/readable-tables.js';
 import { syncColorTone } from '../shared/color-tone.js';
 import { MOTION_CSS_VARS } from '../shared/motion-tokens.js';
@@ -306,7 +307,8 @@ export function installPageNotes(options: Options) {
       note.text = '';
     }
     else if (note.text !== turn.answer) {
-      note.body.replaceChildren(...answerNode(turn.answer).childNodes);
+      unwrapAll(note.body.querySelectorAll('.fresh'));
+      patchChildren(note.body, [...answerNode(turn.answer).childNodes]);
 
       note.text = turn.answer;
       note.words = busy ? options.fade(note.body, note.words) : 0;
