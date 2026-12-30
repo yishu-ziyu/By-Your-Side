@@ -1,5 +1,6 @@
 import { validateTranslationCommand, type TranslationCommand, type TranslationReceipt } from '../../../../shared/page-translation.js';
-import { ACTION_BUTTON, translationInPage } from '../../shared/page-translation.js';
+import { GUARDED_LABEL } from '../../shared/mark-actions.js';
+import { translationInPage } from '../../shared/page-translation.js';
 import { pluginOn, pluginOnNow } from '../plugins.js';
 import { resolveWorkingTab } from '../state.js';
 
@@ -9,7 +10,7 @@ function requirePlugin(action: TranslationCommand['action'], on: boolean): void 
   if (!on && NEEDS_PLUGIN.has(action)) throw Object.assign(new Error('翻译插件已关闭，没有改动网页。可以在「设置 → 插件」里打开。'), {executionFact: 'not_executed' as const});
 }
 
-const runInPage = (tabId: number, command: TranslationCommand) => chrome.scripting.executeScript({injectImmediately:true,target: {tabId}, world: 'ISOLATED', func: translationInPage, args: [command, ACTION_BUTTON]});
+const runInPage = (tabId: number, command: TranslationCommand) => chrome.scripting.executeScript({injectImmediately:true,target: {tabId}, world: 'ISOLATED', func: translationInPage, args: [command, GUARDED_LABEL]});
 
 export async function restoreTranslation(tabId: number): Promise<void> {
   await runInPage(tabId, {action: 'restore'});

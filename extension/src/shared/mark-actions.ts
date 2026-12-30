@@ -1,4 +1,5 @@
 import type { MarkAction, MarkActionId } from "../../../shared/protocol.js";
+import { COMMIT_LABELS } from "./commit-label.js";
 
 function parseMarkActions(raw: unknown): MarkAction[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
@@ -45,14 +46,16 @@ function isDestructiveLabel(text: string): boolean {
   return DESTRUCTIVE_ZH.test(t) || DESTRUCTIVE_EN.test(t);
 }
 
+const SEND_LABELS = [/^发送/, /^send(\s|$)/i, /^(发布|发表|发帖)(评论|回复|动态|帖子|文章|微博)?$/, /^(post|publish|tweet)( (it|now|comment|reply))?$/i]; // WHY: hardcode-ok button label on the page, not user words
+
+const REPLY_LABELS = [/^(回复|评论|reply|comment)$/i]; // WHY: hardcode-ok button label on the page, not user words
+
 export function sendLabelKind(text: string): "send" | "reply" | null {
   const t = text.trim().replace(/\s+/g, " ");
 
-  if (t.startsWith("发送") || /^send(\s|$)/i.test(t)) return "send";
+  if (SEND_LABELS.some(rule => rule.test(t))) return "send";
 
-  if (/^(发布|发表|发帖)(评论|回复|动态|帖子|文章|微博)?$/.test(t) || /^(post|publish|tweet)( (it|now|comment|reply))?$/i.test(t)) return "send";
-
-  if (/^(回复|评论|reply|comment)$/i.test(t)) return "reply";
+  if (REPLY_LABELS.some(rule => rule.test(t))) return "reply";
 
   return null;
 }
@@ -61,19 +64,21 @@ export function isSendLabel(text: string): boolean {
   return sendLabelKind(text) !== null;
 }
 
+const PAY_LABELS = [
+  /^(确认|立即|去|马上)?(支付|付款)(?!宝|方式)/, // WHY: hardcode-ok button label on the page, not user words
+  /下单并支付|提交订单并支付|确认并支付/, // WHY: hardcode-ok button label on the page, not user words
+  /^(pay|place (?:your |the )?order|buy now|(?:complete|confirm|submit) (?:your )?(?:purchase|payment)|checkout)\b/i, // WHY: hardcode-ok button label on the page, not user words
+  /^(?=.*[¥￥$€£]\s?\d)(?=.*(?:支付|付款|购买|下单|pay|buy|order))/i, // WHY: hardcode-ok button label on the page, not user words
+];
+
 export function isPayLabel(text: string): boolean {
   const t = text.trim().replace(/\s+/g, " ");
 
-  if (!t || /^(支付宝|微信支付|银行卡|apple pay)$/i.test(t)) return false;
-
-  if (/^(确认|立即|去|马上)?(支付|付款)(?!宝|方式)/.test(t)) return true;
-
-  if (/下单并支付|提交订单并支付|确认并支付/.test(t)) return true;
-
-  if (/^(pay|place (?:your |the )?order|buy now|(?:complete|confirm|submit) (?:your )?(?:purchase|payment)|checkout)\b/i.test(t)) return true;
-
-  return /[¥￥$€£]\s?\d/.test(t) && /支付|付款|购买|下单|pay|buy|order/i.test(t);
+  return !!t && !/^(支付宝|微信支付|银行卡|apple pay)$/i.test(t) && PAY_LABELS.some(rule => rule.test(t)); // WHY: hardcode-ok button label on the page, not user words
 }
+
+// WHY: one pattern a page script can take as text; anything the confirmation step recognises has to match it too.
+export const GUARDED_LABEL = [...SEND_LABELS, ...REPLY_LABELS, ...PAY_LABELS, ...COMMIT_LABELS].map(rule => `(?:${rule.source})`).join("|");
 
 function confirmLabelForDestructive(text: string): string {
   const t = text.trim();

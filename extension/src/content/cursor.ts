@@ -1725,8 +1725,16 @@ const CONTROLS = "input,textarea,select,button,a,iframe,[role=button],[role=link
     return pageUnder(r).some((hit) => { const control = hit.closest(CONTROLS); return !!control && control !== own; });
   }
 
+  // WHY: players lay clear controls over the video, so the whole stack counts; a picture behind the target itself does not.
+  function mediaAt(x: number, y: number): Element[] {
+    return document.elementsFromPoint(x, y).filter((e) => e.matches("video,img,canvas,embed,object") && !e.closest(`[${OVERLAY_ATTR}]`));
+  }
+
   function coversMedia(r: { x: number; y: number; w: number; h: number }, target: Element | null): boolean {
-    return pageUnder(r).some((hit) => hit.matches("video,img,canvas,embed,object") && hit !== target);
+    const around = target?.getBoundingClientRect();
+    const behind = new Set(around ? mediaAt(around.x + around.width / 2, around.y + around.height / 2) : []);
+
+    return [0.02, 0.25, 0.5, 0.75, 0.98].some((i) => [0.1, 0.5, 0.9].some((j) => mediaAt(r.x + r.w * i, r.y + r.h * j).some((hit) => !behind.has(hit))));
   }
 
   function placeHandoffLabel(m: HandoffMark, labelEl: HTMLElement, frame: { x: number; y: number; w: number; h: number }): void {

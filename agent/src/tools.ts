@@ -187,9 +187,10 @@ function leftOut({ unsupported, controls }: { unsupported: number; controls?: nu
 function pageTranslationReceiptText(action: TranslationRequest["action"], result: TranslationReceipt): string {
   const { blocks: _blocks, ...receipt } = result;
   const applied = action === "translate" && receipt.translated > 0 && receipt.remaining === 0 && !receipt.incompleteReason;
+  const left = leftOut(receipt);
   const payload = applied
-    ? { status: "applied", ...receipt, note: `Translations are already rendered in the webpage; no extra snapshot or DOM check is needed.${leftOut(receipt)}` }
-    : receipt;
+    ? { status: "applied", ...receipt, note: `Translations are already rendered in the webpage; no extra snapshot or DOM check is needed.${left}` }
+    : left ? { ...receipt, note: left.trim() } : receipt;
 
   return JSON.stringify(payload);
 }

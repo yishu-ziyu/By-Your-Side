@@ -414,7 +414,7 @@ export async function runPageTranslation(
       const receipt = await call({...target, action: 'apply', translations});
       latest = receipt;
       acknowledgedWrite ||= (receipt.applied ?? receipt.translated) > 0;
-      const progressed = receipt.applied !== undefined ? receipt.applied > 0 : receipt.translated > before.translated || receipt.remaining < before.remaining;
+      const progressed = receipt.applied !== undefined ? receipt.applied > 0 || receipt.unsupported > before.unsupported : receipt.translated > before.translated || receipt.remaining < before.remaining;
       stalledBatches = progressed ? 0 : stalledBatches + 1;
 
       if (progressed) { arm(); window.onProgress(now()); }

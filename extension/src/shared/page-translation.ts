@@ -1,9 +1,6 @@
 import type { TranslationCommand, TranslationReceipt, TranslationMode, TranslationFont, TranslationPageResult } from '../../../shared/page-translation.js';
 
-// WHY: hardcode-ok button label on the page, not user words; a button that pays, sends, submits or deletes keeps its own label, because the user and the confirmation step both read it.
-export const ACTION_BUTTON = '^(?:pay|buy|check ?out|purchase|place|order|send|post|publish|tweet|reply|submit|confirm|delete|remove|erase|destroy|archive|close|deactivate|terminate|book|reserve|register|apply|sign|log|enroll|rsvp|subscribe|unsubscribe)\\b|^(?:支付|付款|购买|下单|结算|发送|发布|发表|回复|提交|确认|确定|删除|清空|注销|归档|预订|预约|报名|申请|注册|登录|投递|订阅)';
-
-export function translationInPage(command: TranslationCommand, actionButton = '^$'): TranslationPageResult {
+export function translationInPage(command: TranslationCommand, guardedLabel = '^$'): TranslationPageResult {
   let mutated = false;
   let applied = 0;
 
@@ -48,9 +45,14 @@ export function translationInPage(command: TranslationCommand, actionButton = '^
   const excluded = 'script,style,noscript,textarea,input,select,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
 
   const contentButtons = state?.contentButtons ?? new WeakSet<Element>();
-  const actionRule = new RegExp(actionButton, 'i');
+  const actionRule = new RegExp(guardedLabel, 'i');
   const keptButtons = new Set<Element>();
   const buttonKinds = new Map<Element, boolean>();
+
+  const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+  // WHY: a button the confirmation step asks about keeps its own words; that step and the user both read them.
+  const isGuarded = (button: HTMLElement, label: string) => [label, plain(button.innerText)].some(name => actionRule.test(name));
 
   // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. Once judged as content it stays so, because its text changes when translated.
   const isContentButton = (button: HTMLButtonElement) => {
@@ -60,9 +62,9 @@ export function translationInPage(command: TranslationCommand, actionButton = '^
     const texts: string[] = [];
     const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) if (!node.parentElement?.closest(excluded) && (node as Text).data.trim()) texts.push((node as Text).data);
-    const label = texts.join(' ').replace(/\s+/g, ' ').trim();
+    const label = plain(texts.join(' '));
     const words = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
-    const acts = Boolean(button.form && button.type === 'submit') || actionRule.test(label);
+    const acts = Boolean(button.form && button.type === 'submit') || isGuarded(button, label);
     const content = !acts && (words >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
     buttonKinds.set(button, content);
     if (content) contentButtons.add(button);
@@ -374,8 +376,13 @@ export function translationInPage(command: TranslationCommand, actionButton = '^
       const {element} = block, around = element.parentElement;
 
       if (!linesUpChildren(element)) element.append(output);
-      else if (around && !linesUpChildren(around) && !element.matches('li,td,th,dt,dd,main,body')) element.after(output);
-      else { output.style.gridColumn = '1 / -1'; output.style.flex = '1 1 auto'; element.append(output); }
+      else if (around && !linesUpChildren(around) && !element.matches('button,a,summary,[role="button"],[role="link"],[role="tab"],li,td,th,dt,dd,main,body')) element.after(output);
+      else {
+        output.style.gridColumn = '1 / -1'; output.style.flex = '1 1 auto';
+        let last: Node = block.segments.at(-1)!.node;
+        while (last.parentNode !== element) last = last.parentNode!;
+        element.insertBefore(output, last.nextSibling);
+      }
       block.output = output;
     } else if (!block.overrides) {
       const override = (element: HTMLElement, property: string, value: string, priority: string) => {
