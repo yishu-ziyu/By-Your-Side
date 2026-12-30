@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SoftYieldController } from "../../../shared/soft-yield.js";
 import { TabActivityEngine, digestFieldValue, type PageActivityInput } from "../../../shared/tab-activity.js";
-import { TAB_USER_ACTIVITY, WRITE_SLOT_ATTR, WRITE_TRACK_ATTR } from "../shared/user-activity.js";
+import { isPageActivityInput, TAB_USER_ACTIVITY, WRITE_SLOT_ATTR, WRITE_TRACK_ATTR } from "../shared/user-activity.js";
 import { installUserActivity } from "./user-activity.js";
 
 class MockElement {
@@ -242,4 +242,151 @@ test("另一输入框回车只反映当前内容，不能把助手草稿当成�
     engine.ingestPageEvent(7, submit);
     assert.equal(engine.checkFieldWriteCas("c1", 7, url, "draft").allowed, false);
   } finally { handle.stop(); }
+});
+
+// WHY: 下面的事件顺序、坐标和 isTrusted 照 Chrome 158 实测：点 label 文字时转发给控件的 click 坐标与原点击相同；脚本 click() 引出的 input/change/submit 是受信任事件。
+function causalEnv(dispatch: "pointer" | "none" = "pointer") {
+  const env = setupEnv();
+  const handle = installUserActivity();
+  assert.ok(handle);
+  const engine = new TabActivityEngine(() => 10_000);
+  engine.setConversationRun("c1", "run-1", 7);
+  if (dispatch === "pointer") {
+    engine.beginLease(7, { id: "effect", kind: "effect" });
+    engine.beginLease(7, { id: "pointer", kind: "pointer", x: 100, y: 27 });
+  }
+  const sy = new SoftYieldController({ idleMs: 2500 });
+  const node = (tag: string, type?: string, attrs: Record<string, string> = {}) => {
+    const el = new MockElement(tag, attrs);
+    el.ownerDocument = env.doc;
+    if (type) el.type = type;
+    return el;
+  };
+  const press = (target: MockElement, x = 100, y = 27) => {
+    env.dispatchDoc("pointerdown", { target, clientX: x, clientY: y });
+  };
+  const click = (target: MockElement, x = 100, y = 27, isTrusted = true) => {
+    env.dispatchDoc("click", { target, clientX: x, clientY: y, isTrusted });
+  };
+  const verdicts = () => env.emitted.splice(0).map(ev => {
+    assert.ok(isPageActivityInput(ev), ev.kind);
+    const { attributed } = engine.ingestPageEvent(7, ev);
+    if (attributed === "user") sy.onUserActivity(7, ev, ["c1"], () => false);
+    return `${ev.kind}:${attributed}`;
+  });
+  const finish = () => { sy.clearTab(7); handle.stop(); };
+  return { env, engine, sy, node, press, click, verdicts, finish };
+}
+
+const nextTask = () => new Promise(resolve => setTimeout(resolve, 5));
+
+for (const type of ["checkbox", "radio"]) {
+  test(`助手点${type === "checkbox" ? "勾选框" : "单选框"}（直接点、点 label 文字）不算用户操作，不让行`, async () => {
+    const t = causalEnv();
+    const box = t.node("input", type);
+    const label = t.node("label");
+    for (const viaLabel of [false, true]) {
+      t.press(viaLabel ? label : box);
+      t.click(viaLabel ? label : box);
+      if (viaLabel) t.click(box);
+      t.env.dispatchDoc("input", { target: box });
+      t.env.dispatchDoc("change", { target: box });
+      const out = t.verdicts();
+      assert.deepEqual(out.filter(v => !v.endsWith(":assistant")), []);
+      assert.equal(t.sy.isYielding("c1", 7), false);
+      await nextTask();
+    }
+    t.finish();
+  });
+}
+
+test("用户自己点勾选框仍然让行", () => {
+  const t = causalEnv("none");
+  const box = t.node("input", "checkbox");
+  t.press(box);
+  t.click(box);
+  t.env.dispatchDoc("input", { target: box });
+  assert.deepEqual(t.verdicts(), ["pointerdown:user", "click:user"]);
+  assert.equal(t.sy.isYielding("c1", 7), true);
+  t.finish();
+});
+
+test("助手点滑块、富文本按钮、提交按钮时，浏览器同步发出的 input 和 submit 归助手", async () => {
+  const t = causalEnv();
+  const slider = t.node("input", "range");
+  const editor = t.node("div", undefined, { contenteditable: "true" });
+  const button = t.node("button");
+
+  t.press(slider);
+  t.env.dispatchDoc("input", { target: slider });
+  assert.deepEqual(t.verdicts(), ["pointerdown:assistant", "input:assistant"]);
+  await nextTask();
+
+  t.press(button);
+  t.click(button);
+  t.env.dispatchDoc("input", { target: editor });
+  t.env.dispatchDoc("submit", { target: button });
+  assert.deepEqual(t.verdicts(), ["pointerdown:assistant", "click:assistant", "input:assistant", "submit_intent:assistant"]);
+  assert.equal(t.sy.isYielding("c1", 7), false);
+  t.finish();
+});
+
+test("脚本 click() 引出的 input、change、submit 不算用户", async () => {
+  const t = causalEnv("none");
+  const box = t.node("input", "checkbox");
+  const editor = t.node("div", undefined, { contenteditable: "true" });
+  const button = t.node("button");
+
+  t.click(box, 0, 0, false);
+  t.env.dispatchDoc("input", { target: box });
+  t.env.dispatchDoc("change", { target: box });
+  await nextTask();
+  t.click(button, 0, 0, false);
+  t.env.dispatchDoc("input", { target: editor });
+  t.env.dispatchDoc("submit", { target: button });
+  assert.deepEqual(t.verdicts(), []);
+  assert.equal(t.sy.isYielding("c1", 7), false);
+  t.finish();
+});
+
+test("脚本给文件框塞文件时，页面同步改写输入框不算用户", () => {
+  const t = causalEnv("none");
+  const chooser = t.node("input", "file");
+  const editor = t.node("div", undefined, { contenteditable: "true" });
+  t.env.dispatchDoc("input", { target: chooser, isTrusted: false });
+  t.env.dispatchDoc("change", { target: chooser, isTrusted: false });
+  t.env.dispatchDoc("input", { target: editor });
+  assert.deepEqual(t.verdicts(), []);
+  t.finish();
+});
+
+test("起因只管同一次激活：之后的输入、用户自己的按键和点击仍算用户", async () => {
+  const t = causalEnv();
+  const editor = t.node("textarea");
+  const button = t.node("button");
+
+  t.press(button);
+  t.click(button);
+  await nextTask();
+  t.env.dispatchDoc("input", { target: editor });
+  assert.equal(t.verdicts().at(-1), "input:user", "激活已经结束");
+
+  t.click(button, 0, 0, false);
+  t.env.dispatchDoc("keydown", { target: editor, key: "a", isComposing: false });
+  t.env.dispatchDoc("input", { target: editor });
+  assert.deepEqual(t.verdicts(), ["keydown:user", "input:user"], "脚本点击之后紧接着的用户按键");
+  await nextTask();
+
+  t.env.dispatchDoc("keydown", { target: editor, key: "a", isComposing: false });
+  t.click(button, 0, 0, false);
+  t.env.dispatchDoc("input", { target: editor });
+  assert.deepEqual(t.verdicts(), ["keydown:user", "input:user"], "页面在用户按键里调脚本点击");
+  await nextTask();
+
+  t.press(button, 400, 400);
+  t.click(button, 400, 400);
+  t.env.dispatchDoc("input", { target: editor });
+  t.env.dispatchDoc("submit", { target: button });
+  assert.deepEqual(t.verdicts(), ["pointerdown:user", "click:user", "input:user", "submit_intent:user"]);
+  t.finish();
 });

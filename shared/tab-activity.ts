@@ -85,7 +85,7 @@ export type PageActivityInput =
   | { kind: "pointerdown"; x: number; y: number; wallTime: number }
   | { kind: "click"; x: number; y: number; wallTime: number; label?: string; role?: string; isSendLike?: boolean }
   | { kind: "keydown"; key: string; wallTime: number; isSubmitKey?: boolean; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; nonEmpty?: boolean }
-  | { kind: "input"; wallTime: number; fromChange?: true; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean }
+  | { kind: "input"; wallTime: number; fromChange?: true; x?: number; y?: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean }
   | { kind: "submit_intent"; via: "enter" | "click" | "form"; wallTime: number; x?: number; y?: number; buttonLabel?: string; writeId?: string; fieldSlot?: string; fieldLabel?: string; sensitive?: boolean; hadContent?: boolean }
   | { kind: "field_state"; wallTime: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean; detached?: boolean; afterSubmit?: boolean }
   | { kind: "compose"; active: boolean; wallTime: number }
@@ -833,6 +833,7 @@ export class TabActivityEngine {
 
   private matchesAssistantLease(tab: TabState, input: PageActivityInput, now: number): boolean {
     const wallTime = input.wallTime;
+    // WHY: input and submit carry x,y when a pointer activation produced them, so they get the same verdict as that click.
     // WHY: Enter in a form makes the browser click its submit button itself, at 0,0; that click belongs to the key press.
     if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now, wallTime);
 

@@ -24,6 +24,7 @@ import { ConversationOpenings, type PageSession } from "./page-session.js";
 import { INPROC_CONFIG_KEY, REFRESH_LIVE_MODELS } from "../inproc/shared.js";
 import { installEdgePill } from "./edge-pill.js";
 import { EDGE_TASK_ABORT, EDGE_TASK_STEER, SOFT_YIELD_RESUME } from "../shared/edge-pill.js";
+import { YIELD_USER_TOUCHED_REFUSAL } from "../../../shared/soft-yield.js";
 import { createBackgroundSoftYield } from "./soft-yield.js";
 import { installFloatCard } from "./float-card.js";
 import { installMarginalia } from "./marginalia.js";
@@ -2997,7 +2998,7 @@ async function executeToolCall(
   const verifyDispatch = () => {
     checkIdentity();
     if (pageState && WRITE_TOOL_SET.has(name) && !pageState.canWrite()) {
-      throw notExecuted(new Error("页面经过手动操作，请重新读取这一页，再按最新内容继续。"));
+      throw notExecuted(new Error(YIELD_USER_TOUCHED_REFUSAL));
     }
   };
   const checkDispatch = async () => { verifyDispatch(); await checkContinuationPage(); verifyDispatch(); };

@@ -2,6 +2,10 @@ import type { PageActivityInput } from "./tab-activity.js";
 
 export const SOFT_YIELD_IDLE_MS = 2500;
 
+// WHY: the model repeats a refusal to the user, so it states only what happened to this step and what to do next; yielding never pauses the task.
+export const YIELD_USER_TOUCHED_REFUSAL = "这一步没有执行：页面刚有人工操作。任务没有暂停，重新读取这一页后按最新内容接着做，不用让用户说继续。";
+export const YIELD_STEER_REFUSAL = "这一步没有执行：刚收到新的补充要求。任务没有暂停，重新读取这一页后按新要求接着做。";
+
 export type SoftYieldResumeReason = "auto_idle" | "manual_resume" | "steer" | "cancelled" | "tab_closed";
 
 export interface SoftYieldSnapshot {

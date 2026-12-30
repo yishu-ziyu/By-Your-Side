@@ -45,6 +45,15 @@ function inOwnOverlay(event: Event): boolean {
   return event.target instanceof Element && Boolean(event.target.closest(`[${OVERLAY_ATTR}]`));
 }
 
+// WHY: a checked box carries no field content, and no user can flip one without a pointer, key or click event of their own.
+function isToggle(el: HTMLElement): boolean {
+  return el.tagName === "INPUT" && ["checkbox", "radio"].includes((el as HTMLInputElement).type);
+}
+
+function isFileChooser(node: EventTarget | null): boolean {
+  return node instanceof Element && node.tagName === "INPUT" && (node as HTMLInputElement).type === "file";
+}
+
 function editableElementOf(node: EventTarget | null): HTMLElement | null {
   if (!(node instanceof Element)) return null;
   const direct = node.closest<HTMLElement>("input,textarea,select,[contenteditable]");
@@ -138,11 +147,27 @@ export function installUserActivity(): UserActivityHandle | null {
     if (stopped) return;
     stopped = true;
     controller.abort();
+    clearTimeout(causeTimer);
 
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
 
     if (global.__sideagentUserActivity === handle) delete global.__sideagentUserActivity;
+  };
+
+  // WHY: the browser and page handlers fire input and submit on their own while carrying out an activation; only the listener in the page can tell which activation, because it is the same task.
+  let cause: { x: number; y: number } | "key" | "script" | null = null;
+  let causeTimer: number | undefined;
+
+  const beginCause = (next: NonNullable<typeof cause>) => {
+    cause = next;
+    clearTimeout(causeTimer);
+    causeTimer = window.setTimeout(() => { cause = null; }, 0);
+  };
+
+  // WHY: a script event inside a user's or the assistant's own gesture belongs to that gesture.
+  const beginScriptCause = () => {
+    if (!cause) beginCause("script");
   };
 
   const emit = (event: PageActivityInput) => {
@@ -216,11 +241,25 @@ export function installUserActivity(): UserActivityHandle | null {
 
   const onPointerDown = (event: PointerEvent) => {
     if (!event.isTrusted || inOwnOverlay(event)) return;
-    emit({ kind: "pointerdown", x: Math.round(event.clientX), y: Math.round(event.clientY), wallTime: wallTimeOf(event) });
+    const at = { x: Math.round(event.clientX), y: Math.round(event.clientY) };
+
+    beginCause(at);
+    emit({ kind: "pointerdown", ...at, wallTime: wallTimeOf(event) });
   };
 
   const onClick = (event: MouseEvent) => {
-    if (!event.isTrusted || inOwnOverlay(event) || !(event.target instanceof Element)) return;
+    if (inOwnOverlay(event) || !(event.target instanceof Element)) return;
+
+    if (!event.isTrusted) {
+      beginScriptCause();
+      return;
+    }
+
+    const at = { x: Math.round(event.clientX), y: Math.round(event.clientY) };
+
+    // WHY: a click at 0,0 comes from a key or an assistive tool and must not replace the pointer position of the gesture that led to it.
+    if (at.x || at.y) beginCause(at);
+    else if (!cause) beginCause("key");
     const wall = wallTimeOf(event);
     const control = event.target.closest<HTMLElement>(CLICKABLE);
     const label = control
@@ -241,7 +280,10 @@ export function installUserActivity(): UserActivityHandle | null {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (!event.isTrusted || event.isComposing || inOwnOverlay(event)) return;
+    if (!event.isTrusted || inOwnOverlay(event)) return;
+    beginCause("key");
+
+    if (event.isComposing) return;
     const wall = wallTimeOf(event);
     const editable = editableElementOf(event.target);
     const isSubmitKey = event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey);
@@ -272,15 +314,24 @@ export function installUserActivity(): UserActivityHandle | null {
   };
 
   const onInputOrChange = (event: Event) => {
-    if (!event.isTrusted || inOwnOverlay(event)) return;
+    if (inOwnOverlay(event)) return;
+
+    if (!event.isTrusted) {
+      // WHY: only a script can fill a file chooser with an untrusted event, so whatever the page rewrites in response is not the user's.
+      if (isFileChooser(event.target)) beginScriptCause();
+      return;
+    }
+
     const editable = editableElementOf(event.target);
 
-    if (!editable) return;
+    if (!editable || isToggle(editable) || cause === "script") return;
     const fromChange = event.type === "change" ? true : undefined;
+    // WHY: a change reports text typed before this activation blurred the field, so the activation did not produce it.
+    const at = !fromChange && typeof cause === "object" ? cause : null;
 
     // WHY: untracked editors discard snapshot fields anyway; gating before fieldSnapshot eliminates innerText layout, card scanning, and hashing on every user keystroke.
     if (!isTrackedField(editable)) {
-      emit({ kind: "input", wallTime: wallTimeOf(event), ...(fromChange ? { fromChange } : {}) });
+      emit({ kind: "input", wallTime: wallTimeOf(event), ...(fromChange ? { fromChange } : {}), ...at });
       return;
     }
 
@@ -289,6 +340,7 @@ export function installUserActivity(): UserActivityHandle | null {
       kind: "input",
       wallTime: wallTimeOf(event),
       ...(fromChange ? { fromChange } : {}),
+      ...at,
       writeId: snap.writeId,
       fieldSlot: snap.fieldSlot,
       label: snap.label,
@@ -299,17 +351,18 @@ export function installUserActivity(): UserActivityHandle | null {
   };
 
   const onSubmit = (event: SubmitEvent) => {
-    if (!event.isTrusted || inOwnOverlay(event)) return;
+    if (!event.isTrusted || inOwnOverlay(event) || cause === "script") return;
     const wall = wallTimeOf(event);
     const tracked = trackedDescriptors();
     const nonEmpty = tracked.find(item => !item.isEmpty) ?? tracked[0];
 
-    emit(submitIntent("form", wall, nonEmpty));
+    emit({ ...submitIntent("form", wall, nonEmpty), ...(typeof cause === "object" ? cause : null) });
     scheduleTrackedRecheck(tracked, true);
   };
 
   const onCompositionStart = (event: CompositionEvent) => {
     if (!event.isTrusted || inOwnOverlay(event)) return;
+    beginCause("key");
     emit({ kind: "compose", active: true, wallTime: wallTimeOf(event) });
   };
 
