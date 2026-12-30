@@ -118,16 +118,3 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
 
   return { content: shown.join("；").slice(0, 600), values: JSON.stringify(values), rect, ...(fields ? { fields } : {}) };
 }
-
-export function enterCommitButtonInPage(space: boolean): { x: number; y: number } | null {
-  let el = document.activeElement as HTMLElement | null;
-  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement;
-  if (!el) return null;
-  const own = el.closest<HTMLElement>('button,[role="button"],input[type="submit"],input[type="button"],a');
-  const button = own ?? (!space && el instanceof HTMLInputElement ? [...el.form?.elements ?? []].find((node): node is HTMLElement => "type" in node && (node.type === "submit" || node.type === "image")) : undefined);
-  if (!button || !button.getClientRects().length) return null;
-  let r = button.getBoundingClientRect();
-  if (r.top < 0 || r.bottom > innerHeight) { button.scrollIntoView({ block: "center", behavior: "instant" }); r = button.getBoundingClientRect(); }
-
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-}
