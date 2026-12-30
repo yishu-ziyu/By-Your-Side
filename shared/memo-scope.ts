@@ -12,7 +12,7 @@ function count(value: string): number | undefined {
 
 // WHY: Attach a number to its object before applying corrections. An unqualified revision inherits the last subject, not every prior task.
 function subject(text: string): "memo" | "other" | undefined {
-  const objects = /(笔记|浮墨|flomo|memos?)|表单|表格|订单|发票|邮件|消息|评论|搜索结果|另一?(?:个?标签页|[个项]?任务)/giu; // WHY: hardcode-ok Mixed requests use the same ordinal syntax for notes and for other lists.
+  const objects = /(笔记|浮墨|flomo|memos?)|表单|表格|订单|发票|邮件|消息|评论|搜索结果|另(?:外)?一?(?:个?标签页?|[个项]?任务|页)|文章|another tab/giu; // WHY: hardcode-ok Mixed requests use the same ordinal syntax for notes and for other lists.
   const last = [...text.matchAll(objects)].at(-1);
   if (last) return last[1] ? "memo" : "other";
 }
@@ -26,7 +26,7 @@ export function memoRange(text: string): number | undefined {
     const before = input.slice(cursor, range.index);
     cursor = range.index + range[0].length;
     const after = input.slice(cursor);
-    const following = after.match(/^[^\S\n]*(?:已保存的?|保存的)?[^\S\n]*(笔记|memos?|表单|表格|订单|邮件|消息|评论)/iu); // WHY: hardcode-ok An immediately following noun binds more tightly than the previous clause.
+    const following = after.match(/^[^\S\n]*(?:已保存的?|保存的)?[^\S\n]*(笔记|memos?|表单|表格|订单|邮件|消息|评论|文章)/iu); // WHY: hardcode-ok An immediately following noun binds more tightly than the previous clause.
     const clause = before.split(/[。;!?，,\n]/u).at(-1)!.trim();
     const explicit = subject(following?.[1] ?? "") ?? subject(clause);
     if (following) cursor += following[0].length;
@@ -43,12 +43,55 @@ export function memoRange(text: string): number | undefined {
   return selected;
 }
 
-export function memoReviewRows(text: string): number | undefined {
+const noProse = /(?:勿|不|别|无需|禁止|避免|不必|无须|忽略|跳过)[^，。！？；\n]{0,18}(?:正文|原文|笔记内容)|(?:正文|原文|笔记内容)[^，。！？；\n]{0,6}(?:勿|不|别|无需)|(?:do not|don't|without|never|avoid|skip)[^.!?\n]{0,28}(?:bod(?:y|ies)|contents?|note text)/iu; // WHY: hardcode-ok A no-prose constraint still applies without a recognized numeric limit.
+const counts = /(?:图片|链接|加粗|配图|附件).{0,6}(?:数|几|序号)|(?:哪些|几条|有没有).{0,12}(?:链接|图片|加粗|配图|附件)/u; // WHY: hardcode-ok Checking whether a field exists doesn't require the text it contains.
+const prose = /正文|原文|内容|摘要|标题|总结|概括|复述|引用|摘录|主题|要点|[写说]了什么|链接地址|网址|全文|原句|summari[sz]e|\b(?:body|contents?|summary|quotes?|urls?)\b/iu; // WHY: hardcode-ok Retain ordinary verification when structural and textual outputs are both requested.
+
+// WHY: Granting access after a prohibition needs an affirmative request associated with the notes. A reference or hypothetical must not lift it.
+function permitsProse(part: string): boolean {
+  const read = /^(?:现在|这次|改为|改成|接下来|笔记|这些笔记){0,2}(?:允许你?|同意|可以|请你?|需要)?(?:读取?|看|查看|阅读)(?:(?:这[一二三四五六七八九十两\d]+条)?笔记的?)?(?:正文|原文|笔记内容)(?:了|吧|并(?:逐条)?(?:总结|提取|概括|整理)[^?]*)?$/u; // WHY: hardcode-ok Direct requests may explicitly reinstate prose after a count-only turn.
+  return read.test(part.replace(/\s/gu, "")) || /^(?:please |now |you (?:may|can) )+read (?:the )?(?:memo |note )?(?:body|bodies|text|content)(?: and [^?]*)?\.?$/iu.test(part);
+}
+
+interface ReviewScope { rows?: number; otherTitle: boolean }
+
+export function memoReviewScope(input: string | readonly string[]): ReviewScope {
+  const turns = typeof input === "string" ? input.split("\n") : input;
+  const text = turns.join("\n");
   const rows = memoRange(text);
-  const clause = /(?:勿|不|别|无需|禁止|避免|不必|无须|忽略|跳过)[^，。！？；\n]{0,18}(?:正文|原文|笔记内容)|(?:正文|原文|笔记内容)[^，。！？；\n]{0,6}(?:勿|不|别|无需)|(?:do not|don't|without|never|avoid|skip)[^.!?\n]{0,28}(?:bod(?:y|ies)|contents?|note text)/iu; // WHY: hardcode-ok A no-prose constraint still applies without a recognized numeric limit.
-  const counts = /(?:图片|链接|加粗|配图|附件).{0,6}(?:数|几|序号)|(?:哪些|几条|有没有).{0,12}(?:链接|图片|加粗|配图|附件)/u; // WHY: hardcode-ok Checking whether a field exists doesn't require the text it contains.
-  if (clause.test(text)) return rows ?? 5;
-  // WHY: A requested summary, excerpt, or link target cannot be verified from a count. A separate tab still uses its own normal checks.
-  const prose = /正文|原文|内容|摘要|标题|总结|概括|复述|引用|摘录|主题|要点|[写说]了什么|链接地址|网址|全文|原句|summari[sz]e|\b(?:body|contents?|summary|quotes?|urls?)\b/iu; // WHY: hardcode-ok Retain ordinary verification when structural and textual outputs are both requested.
-  return rows && counts.test(text) && !prose.test(text) ? rows : undefined;
+  let active: ReturnType<typeof subject>, access: "index" | "prose" | undefined;
+  let otherTitle = false, otherSeen = false, memoSeen = false;
+  const memo: string[] = [];
+  for (const turn of turns) {
+    const direct = !/[“”「」『』"`]|如果|假设|假如|示例|例如|比如|\b(?:if|example)\b/iu.test(turn); // WHY: hardcode-ok Quoted and conditional permission is not a change to the current task.
+    for (const sentence of turn.normalize("NFKC").split(/[。!;\n]/u)) {
+      let local: ReturnType<typeof subject>;
+      for (const fragment of sentence.split(/,|然后|接着|(?<!不)再(?=核对|查|看|读|总结)/u)) { // WHY: hardcode-ok Consecutive requests may have no punctuation between objects.
+        const part = fragment.trim();
+        if (!part) continue;
+        local = subject(part) ?? local;
+        active = local ?? active;
+        memoSeen ||= active === "memo";
+        otherSeen ||= active === "other";
+        if (active !== "other") memo.push(part);
+        const ban = noProse.test(part) || /只(?:看|读|要)标题/u.test(part); // WHY: hardcode-ok A title-only request excludes the body.
+        if (ban) {
+          // WHY: A local subject owns the restriction. An ambiguous reference across two tasks must not release either body.
+          const unclear = (!local || /^(?:它|其中一|那个|有一个)/u.test(part)) && memoSeen && otherSeen; // WHY: hardcode-ok A pronoun alone may refer to either page.
+          if (local !== "other" || unclear) access = "index";
+          if (local === "other" || unclear) otherTitle = true;
+        } else if (direct && (local || !otherSeen || !memoSeen) && permitsProse(part)) {
+          if (active === "other") otherTitle = false;
+          else access = "prose";
+        }
+      }
+    }
+  }
+  const request = memo.join("\n");
+  const limited = access === "index" || (!access && rows && counts.test(request) && !prose.test(request));
+  return { rows: limited ? rows ?? 5 : undefined, otherTitle: memoSeen && otherTitle };
+}
+
+export function memoReviewRows(text: string): number | undefined {
+  return memoReviewScope(text).rows;
 }

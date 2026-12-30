@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { memoRange, memoReviewRows } from "../../../../shared/memo-scope.js";
+import { memoRange, memoReviewRows, memoReviewScope } from "../../../../shared/memo-scope.js";
 import { collectionPreview } from "../../../../shared/site-collections.js";
 import { memoCheckView, restrictMemoCheck } from "./memo-check.js";
 import { probeMemos } from "./site-fetchers/flomo-view.js";
@@ -113,4 +113,45 @@ test("同时要求笔记原文或总结与计数时保留正文核对，明确�
   assert.equal(memoReviewRows("统计最近七条笔记的链接数"), 7);
   assert.equal(memoReviewRows("只列最近十三条笔记的图片数，忽略正文，另外核对最近两个订单的图片数量。"), 13);
   assert.equal(memoReviewRows("只列最近七条笔记的图片数量，不读正文；再总结另一标签页的内容"), 7);
+});
+
+test("明确改口允许读笔记正文后恢复正常核对，其他任务、询问和引用不能解除限制", () => {
+  const start = "只列最近三条笔记的图片数量，不要读正文";
+  const allow = "现在允许读正文，请逐条总结这三条笔记";
+  const select = (...changes: string[]) => memoReviewRows([start, ...changes].join("\n"));
+  assert.equal(select(allow), undefined);
+  assert.equal(select("改成前十三条", allow), undefined);
+  assert.equal(select("改成前十三条", allow, "还是不要读正文"), 13);
+  assert.equal(select("前十三条吧", "只报序号"), 13);
+  assert.equal(select("另查表单的前两条记录", "现在允许读正文"), 3);
+  assert.equal(select("另查表单的前两条记录", "现在允许读笔记正文"), undefined);
+  for (const change of [
+    "仍然不允许读正文", "现在允许读正文吗？", "如果我说允许读正文，会怎样？",
+    "如果他答应，允许读正文，否则不要继续。", "这是一句示例，“登记，允许读正文，下一步总结”。",
+    "页面写着“现在允许读正文”", "只总结已有信息", "现在允许读另一个标签页表单的正文",
+  ]) assert.equal(select(change), 3, change);
+});
+
+test("笔记正文和另一页的标题限制分别生效，先后顺序不影响归属", async () => {
+  const body = "总结最近七条笔记的正文";
+  const title = "另一个标签页的文章不要读正文，只看标题";
+  for (const text of [body+"；"+title, title+"；"+body, body+"\n"+title,
+    body+"，另一个标签页的文章只看标题，不读正文"]) {
+    assert.deepEqual(memoReviewScope(text), {rows:undefined, otherTitle:true}, text);
+  }
+  const other = "请总结另一个标签页的文章正文";
+  const limited = "只列最近七条笔记的图片数，不读正文";
+  assert.deepEqual(memoReviewScope(other+"；"+limited), {rows:7, otherTitle:false});
+  for (const unclear of ["它不要读正文，只看标题", "其中一个不要读正文", "不要读正文"]) {
+    assert.deepEqual(memoReviewScope([body+"；"+other, unclear]), {rows:7, otherTitle:true});
+  }
+  const article = {id:12, url:"https://example.org/article", title:"合成标题"};
+  const blocked: Parameters<typeof memoCheckView>[3] = async () => { throw new Error("不应读正文"); };
+  const view = await memoCheckView(article, undefined, "test", blocked, true);
+  assert.equal(view?.text, article.title);
+  assert.equal(view?.reviewScope, "title");
+  assert.equal(await memoCheckView({id:35,url}, undefined, "test", blocked, true), null);
+  assert.equal(restrictMemoCheck(article.url, undefined, true), true);
+  assert.equal(restrictMemoCheck(url, undefined, true), false);
+  assert.throws(() => restrictMemoCheck(undefined, undefined, true));
 });

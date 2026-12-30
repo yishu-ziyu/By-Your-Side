@@ -56,7 +56,7 @@ interface SnapshotBody {
 }
 
 export async function snapshot(
-  params: { reviewMemoRows?: number; tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
+  params: { reviewMemoRows?: number; reviewOtherTitle?: boolean; tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
   sessionId: string = LEAD_SESSION_ID,
 ): Promise<{ text: string; tabId: number; documentId?:string; textEvidence?:PageTextEvidence; url?:string; translation?:TranslationDisplayState|null; marks?:HostDrawnMark[]; observation?:BrowserObservation }> {
   let tab = await resolveReadableTab(params.tabId, sessionId);
@@ -73,7 +73,7 @@ export async function snapshot(
   }
 
   const read = (seen: chrome.tabs.Tab) => withObservedDocumentIdentity(tabId, sessionId, async () => {
-    const memo = await memoCheckView(seen, params.reviewMemoRows, sessionId, pageText);
+    const memo = await memoCheckView(seen, params.reviewMemoRows, sessionId, pageText, params.reviewOtherTitle);
     if (memo) return memo;
     const [result, display] = await Promise.all([
       snapshotTab(tabId, params.scope, sessionId),
@@ -103,7 +103,7 @@ export async function snapshot(
   try {
     captured = await read(tab);
   } catch (error) {
-    if (params.reviewMemoRows !== undefined || !(error instanceof Error) || (error.message !== URL_MOVED_DURING_READ && (error as {code?: unknown}).code !== 'STALE_DOCUMENT')) throw error;
+    if (params.reviewMemoRows !== undefined || params.reviewOtherTitle || !(error instanceof Error) || (error.message !== URL_MOVED_DURING_READ && (error as {code?: unknown}).code !== 'STALE_DOCUMENT')) throw error;
     if ((await waitForInteractive(tabId, PAGE_MOVE_WAIT_MS)).readiness === 'timeout') throw error;
     tab = await chrome.tabs.get(tabId);
     assertNoPendingDialog(tabId);
