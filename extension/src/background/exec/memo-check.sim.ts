@@ -59,3 +59,11 @@ test("十三条索引不读正文；超出上限如实标明截断，摘要不�
   assert.equal(index(30).items.length,20);
   assert.match(collectionPreview(index(30)),/preview shortened/);
 });
+
+test("用户改变条数时采用最后的明确范围，后一句没有新数字则保留原限制", () => {
+  const first = "只列最近三条笔记的图片数量，不要读正文";
+  assert.equal(memoReviewRows(first+"\n改为最近十三条，仍然不要读正文"),13);
+  assert.equal(memoReviewRows(first+"\n改成前两条"),2);
+  assert.equal(memoReviewRows(first+"\n只需要序号"),3);
+  assert.equal(memoReviewRows("不要读正文，只查最近20条，改成最近五条"),5);
+});

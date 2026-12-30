@@ -1,4 +1,4 @@
-import { memoReviewRows } from "../../shared/memo-scope.js";
+import { memoRange, memoReviewRows } from "../../shared/memo-scope.js";
 import { discussionSource } from "./discussion-context.js";
 import { openTabsAtStart, referenceNote } from "./tab-context.js";
 import type { WebDemonstration } from "../../shared/demonstrated-skill.js";
@@ -3007,8 +3007,9 @@ return;}
     const before = this.attachedFiles;
 
     try{
+      const revisedCount = context && sitePage(context.url) === "memos" && memoRange(text) && this.memoReviewLimit();
       const [observation, mentioned] = await Promise.all([
-        steerNeedsPageObservation(text) || options?.pages?.some((page) => page.tabId === context?.tabId) ? this.requestedPageForPrompt(context, "steer") : Promise.resolve(null),
+        revisedCount || steerNeedsPageObservation(text) || options?.pages?.some((page) => page.tabId === context?.tabId) ? this.requestedPageForPrompt(context, "steer") : Promise.resolve(null),
         this.mentionedPagesText(options?.pages, context),
       ]);
 
@@ -3528,7 +3529,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       const tab = () => rpc.getPageTarget?.() ?? null;
       if (!rows) return {tab, call: (name, params, ms) => rpc.call(name, params, ms)};
       const scope = this.activeGoalPage, target = tab(), epoch = this.controlEpoch;
-      const current = () => this.activeGoalPage === scope && tab() === target && epoch === this.controlEpoch;
+      const current = () => this.activeGoalPage === scope && tab() === target && epoch === this.controlEpoch && rows === this.memoReviewLimit();
       return {tab, call: async (name, params, ms) => {
         if (!current()) return null;
         const result = await rpc.call(name, {...params, reviewMemoRows:rows}, ms);

@@ -11,7 +11,8 @@ function count(value: string): number | undefined {
 }
 
 export function memoRange(text: string): number | undefined {
-  const match = /(?:最近|最新|前)\s*([0-9]+|[一二三四五六七八九十两]+)\s*(?:条|篇|个)/u.exec(text.normalize("NFKC")); // WHY: hardcode-ok A bounded prefix refers to saved notes in time order, independently of their content.
+  const ranges = /(?:最近|最新|前)\s*([0-9]+|[一二三四五六七八九十两]+)\s*(?:条|篇|个)/gu; // WHY: hardcode-ok Only read explicit ranges, never incidental numbers or memo identifiers.
+  const match = [...text.normalize("NFKC").matchAll(ranges)].at(-1);
   if (!match) return;
   const n = count(match[1]!);
   return n && n > 0 ? Math.min(n, MAX_MEMO_ROWS) : undefined;
