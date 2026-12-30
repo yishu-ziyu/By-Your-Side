@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isTaskReceipt, type TaskActionRequest, type TaskReceipt } from '../../shared/task-actions.js';
+import { inputFingerprint } from './input-plan.js';
 import { canonicalValue } from './canonical-value.js';
 
-type RecordEntry = { fingerprint: string; pending: boolean; receipt: TaskReceipt; internal?: true };
+type RecordEntry = { inputHash?: string; fingerprint: string; pending: boolean; receipt: TaskReceipt; internal?: true };
 
 const keyOf = (a: Pick<TaskActionRequest,'conversationId'|'requestId'>) => `${a.conversationId}:${a.requestId}`;
 
@@ -77,6 +78,10 @@ export class TaskDispatcher {
     this.controlTails.delete(conversationId);
     this.store.forget(conversationId);
   }
+  matchesInput(request: TaskActionRequest, earlierId: string): boolean {
+    const saved = this.store.read(keyOf({conversationId: request.conversationId, requestId: earlierId}));
+    return !!saved?.inputHash && saved.inputHash === inputFingerprint(request);
+  }
   get(conversationId:string,requestId:string):TaskReceipt|undefined {
     const value=this.store.read(keyOf({conversationId,requestId}));
 
@@ -98,6 +103,7 @@ return value?this.store.receipt(value):undefined;
 
     const promise=prior.catch(()=>{}).then(async()=>{
       const record:RecordEntry={fingerprint,pending:true,receipt:base,...(options?.internal?{internal:true}: {})};
+      if (request.source === 'text' && !options?.internal) record.inputHash = inputFingerprint(request);
       const existing=this.store.read(key);
 
       if(existing)return existing.fingerprint===fingerprint?this.store.receipt(existing):conflict();
