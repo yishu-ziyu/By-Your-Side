@@ -111,10 +111,10 @@ for (const running of [false, true]) {
     assert.match(x.prompt, /Telephone/);
   });
 
-  test(`普通${way}里提了新要求：由助手端解除保护`, async () => {
+  test(`普通${way}里提了新要求：解除保护，事实照样告诉模型`, async () => {
     const x = await ordinaryTurn("电话换成 139 那个", running);
-    assert.deepEqual(x.asked, [{ keep: false, report: false }]);
-    assert.doesNotMatch(x.prompt, /Telephone/);
+    assert.deepEqual(x.asked, [{ keep: false }]);
+    assert.match(x.prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
   });
 }
 
