@@ -21,9 +21,8 @@
   --e-shimmer: cubic-bezier(0.714, 0.121, 0.211, 0.888);
   --e-sweep: cubic-bezier(0.4, 0, 0.2, 1);
 
-  --m-starter-glow: 900ms;
+  --m-starter-glow: 1200ms;
   --m-spin: 900ms;
-  --m-starter-glow-intro: 1200ms;
   --m-starter-step: 60ms;
   --m-starter-letter: 520ms;
   --m-starter-letter-step: 34ms;

@@ -1502,6 +1502,8 @@ function createPendingConversation(): void {
 
 conversationNew.onclick = () => {
   if (!hasConversation() || creation.phase !== "idle" && creation.phase !== "pending") return;
+  // WHY: 空白页再点新建会沿用草稿，标题没有重新挂载，只需重播已有的逐字动画。
+  for (const letter of document.getElementById("starter-brand")!.getAnimations({ subtree: true })) letter.currentTime = 0;
   if (creation.phase === "pending") { focusInputIfUnblocked(); return; }
   requestNewConversation();
 };
@@ -4722,7 +4724,6 @@ function post(envelope: PanelToBg): boolean {
   }
 }
 
-const INTRO_SEEN_KEY = "starter_intro_seen";
 {
   const canvas = document.querySelector<HTMLCanvasElement>("#starter-orb")!;
   const brand = document.getElementById("starter-brand")!;
@@ -4736,23 +4737,14 @@ const INTRO_SEEN_KEY = "starter_intro_seen";
   }));
   const glow = document.querySelector<HTMLCanvasElement>("#starter-glow")!;
   let stop: (() => void) | null = null;
-  let introPending = false;
   const observer = new IntersectionObserver(([entry]) => {
     if (entry?.isIntersecting && !stop) {
       const stopOrb = mountVoiceOrb(canvas, 56, () => "idle");
       const stopGlow = mountDottedGlow(glow, () => modelConnected === false || !brand.offsetParent ? canvas : brand);
       stop = () => { stopOrb(); stopGlow(); };
-      const starter = document.getElementById("starter")!;
-      if (introPending) { introPending = false; starter.classList.add("starter-intro"); void chrome.storage.local.set({ [INTRO_SEEN_KEY]: true }); }
-      starter.classList.remove("starter-enter");
-      void starter.offsetWidth;
-      starter.classList.add("starter-enter");
     } else if (!entry?.isIntersecting && stop) { stop(); stop = null; }
   });
-  void chrome.storage.local.get(INTRO_SEEN_KEY).then((stored) => {
-    introPending = stored[INTRO_SEEN_KEY] !== true;
-    observer.observe(canvas);
-  }, () => observer.observe(canvas));
+  observer.observe(canvas);
 }
 
 configureOpenThreads({

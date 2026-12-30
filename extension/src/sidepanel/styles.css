@@ -1121,26 +1121,19 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #starter { position: relative; }
 #starter > :not(#starter-glow) { position: relative; }
 #starter-glow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-#starter.starter-enter #starter-glow { animation: starterGlowIn var(--m-starter-glow) var(--e-enter) both; }
-#starter.starter-enter #starter-orb { animation: starterOrbIn var(--d-emph) var(--e-spring) both; }
-#starter.starter-enter > :is(#starter-title, #starter-sub) { animation: starterRise var(--d-emph) var(--e-enter) both; }
-#starter.starter-enter > #starter-title { animation-delay: var(--m-starter-step); }
-#starter.starter-enter > #starter-sub { animation-delay: calc(var(--m-starter-step) * 2); }
+#starter-brand { margin: 0 0 var(--s-5); font-family: "Caveat", cursive; font-size: var(--fs-display); font-weight: 600; line-height: 1.2; color: var(--text-primary); white-space: pre; }
+#starter-brand span { display: inline-block; animation: starterLetter var(--m-starter-letter) var(--e-enter) both; animation-delay: calc(var(--i) * var(--m-starter-letter-step)); }
+#starter-glow { animation: starterGlowIn var(--m-starter-glow) var(--e-enter) var(--m-starter-letter) both; }
+#starter-orb { animation: starterOrbIn var(--d-emph) var(--e-spring) var(--m-starter-orb-after-name) both; }
+#starter-title, #starter-sub { animation: starterRise var(--d-emph) var(--e-enter) var(--m-starter-text-after-name) both; }
+#starter-sub { animation-delay: calc(var(--m-starter-text-after-name) + var(--m-starter-step)); }
+@keyframes starterLetter { from { opacity: 0; transform: translateY(.45em); } }
 @keyframes starterGlowIn { from { opacity: 0; } }
 @keyframes starterOrbIn { from { opacity: 0; transform: scale(.95); } }
 @keyframes starterRise { from { opacity: 0; transform: translateY(6px); } }
-@media (prefers-reduced-motion: reduce) { #starter.starter-enter :is(#starter-glow, #starter-orb, #starter-title, #starter-sub) { animation: none; } }
-#starter-brand { display: none; margin: 0 0 var(--s-4); font-family: "Caveat", cursive; font-size: var(--fs-display); font-weight: 600; line-height: 1.2; color: var(--text-primary); white-space: pre; }
-#starter.starter-intro #starter-brand { display: block; }
-#starter.starter-intro #starter-brand { margin: 0 0 var(--s-5); }
-#starter-brand span { display: inline-block; }
-#starter.starter-intro.starter-enter #starter-brand span { animation: starterLetter var(--m-starter-letter) var(--e-enter) both; animation-delay: calc(var(--i) * var(--m-starter-letter-step)); }
-#starter.starter-intro.starter-enter #starter-glow { animation-delay: var(--m-starter-letter); animation-duration: var(--m-starter-glow-intro); }
-#starter.starter-intro.starter-enter #starter-orb { animation-delay: var(--m-starter-orb-after-name); }
-#starter.starter-intro.starter-enter > #starter-title { animation-delay: var(--m-starter-text-after-name); }
-#starter.starter-intro.starter-enter > #starter-sub { animation-delay: calc(var(--m-starter-text-after-name) + var(--m-starter-step)); }
-@keyframes starterLetter { from { opacity: 0; transform: translateY(.45em); } }
-@media (prefers-reduced-motion: reduce) { #starter-brand span { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  #starter-brand span, #starter-glow, #starter-orb, #starter-title, #starter-sub { animation: none; }
+}
 #app.starter-ready.conversation-empty:has(#status-pill.running, #send-btn.stopping) #starter { display: none; }
 #starter-title { margin: 0 0 3px; font-size: var(--fs-read); font-weight: 600; color: var(--text-primary); }
 #starter-sub { margin: 0 0 8px; max-width: 280px; font-size: var(--fs-meta); line-height: 1.45; text-wrap: balance; }
@@ -1164,7 +1157,7 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 #starter-connect svg { width: 14px; height: 14px; }
 #starter-connect:hover { opacity: .86; }
 #starter-connect:focus-visible { outline: 2px solid var(--apple-blue); outline-offset: 2px; }
-#app.no-model #starter.starter-intro #starter-brand { margin-block-start: calc(-1 * var(--s-5)); }
+#app.no-model #starter-brand { margin-block-start: calc(-1 * var(--s-5)); }
 #app.no-model.conversation-empty :is(#conversation-rename:disabled, #conversation-delete:disabled) { display: none; }
 #app.no-model #starter-orb { width: 80px; height: 80px; margin-bottom: var(--s-5); }
 #app.no-model #starter-title { font-size: calc(var(--fs-read) * 1.45); margin-bottom: var(--s-2); }
