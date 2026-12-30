@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { buttonPlaceInPage } from "../../shared/commit-label.js";
 import { readNamesInPage } from "../../shared/control-names.js";
 import { sendLabelKind } from "../../shared/mark-actions.js";
-import { h, installFakePage, type FakeElement, type FakeText } from "../../testing/fake-page.js";
+import { FakeText, h, installFakePage, type FakeElement } from "../../testing/fake-page.js";
 import { enterSendButtonInPage } from "./enter-send-in-page.js";
 import { submitProbeInPage } from "./fill-typing.js";
 import { keyEffectInPage, payNamesNearInPage, unmarkedControlInPage } from "./key-effect-in-page.js";
@@ -67,6 +67,7 @@ const enter = (el: FakeElement) => {
 
 async function translated(mode: "bilingual" | "translated", wording: (text: string) => string, ...content: FakeElement[]) {
   installFakePage(h("body", {}, ...content.map(el => h("div", {}, el))));
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
   const { document: page } = await pageTranslation({ action: "begin", tabId: 1, mode }, "lead");
   const { blocks } = await pageTranslation({ action: "collect", tabId: 1, document: page, maxBlocks: 8 }, "lead");
   const translations = blocks.flatMap(block => block.segments.map(({ id, text }) => ({ id, text: wording(text) })));
@@ -116,6 +117,53 @@ for (const mode of ["bilingual", "translated"] as const) {
   });
 }
 
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: icon titles and other words the browser never shows take no part`, async () => {
+    const icon = (title: string) => h("svg", inline, h("title", inline, title));
+    const controls = () => [
+      h("li", { role: "menuitem" }, icon("Trash icon"), "Delete"), h("li", { role: "menuitem" }, icon("Delete"), "Delete"), link("#", icon("Cart"), span("Place your order")),
+      role("Publish", icon("Arrow")), role(h("canvas", inline, "Fallback"), "Pay now"), role(h("div", { style: { visibility: "hidden" } }, "Hidden"), "Delete"), role(h("div", {}, "Pay"), h("div", {}, "now")),
+    ];
+    const before = controls();
+    installFakePage(h("body", {}, ...before));
+    const plain = before.map(el => [names(el), enter(el)]);
+    const after = controls(), restore = await translated(mode, () => "译文甲", ...after);
+    assert.deepEqual(after.map(el => [names(el), enter(el)]), plain);
+    await restore();
+  });
+
+  test(`${mode}: a translation the page copied into new text still stands for its original`, async () => {
+    const text = (el: FakeElement) => el.childNodes[0] as FakeText;
+    const copied: Array<[string, (el: FakeElement) => FakeElement]> = [
+      ["loading label", el => { const shown = el.textContent; el.textContent = "Working"; el.textContent = shown; return el; }],
+      ["clone", el => { const copy = el.cloneNode(); el.after(copy); el.remove(); return copy; }],
+      ["split text", el => { const node = text(el), rest = new FakeText(node.data.slice(2)); node.data = node.data.slice(0, 2); el.insertBefore(rest, node.nextSibling); return el; }],
+      ["same text in a second control", el => { const copy = h("div", { role: "button" }, el.textContent); el.after(copy); return copy; }],
+    ];
+    for (const [how, copy] of copied) {
+      const menu = h("li", { role: "menuitem" }, "Delete"), send = role("Publish"), plain = role("移除"), later = role("取消订单");
+      const restore = await translated(mode, words => words === "Delete" ? "移除" : words === "Publish" ? "公开这一篇" : words, menu, send, plain);
+      const [menuCopy, sendCopy] = [copy(menu), copy(send)];
+      plain.after(later);
+      assert.equal(names(menuCopy)[0], "Delete", how);
+      assert.equal(names(sendCopy)[0], "Publish", how);
+      assert.equal(enter(sendCopy).send, "always", how);
+      assert.deepEqual([names(plain), names(later)], [["移除"], ["取消订单"]], how);
+      await restore();
+      if (how === "clone" && mode === "translated") assert.equal(names(menuCopy)[0], "Delete", "after our own restore");
+    }
+  });
+
+  test(`${mode}: a copy that could stand for several originals is judged by every one of them`, async () => {
+    const open = h("li", { role: "menuitem" }, "Open the file"), drop = h("li", { role: "menuitem" }, "Delete");
+    const restore = await translated(mode, () => "译文甲", open, drop);
+    const copy = h("li", { role: "menuitem" }, "译文甲");
+    drop.after(copy);
+    assert.deepEqual(names(copy), ["Open the file", "Delete", "译文甲"]);
+    await restore();
+  });
+}
+
 test("a click that lands on our own line is judged as the control under it", async () => {
   const menu = h("li", { role: "menuitem" }, "Delete"), text = h("p", {}, "Edit or ", link("/c/1/delete", "Delete"));
   const restore = await translated("bilingual", () => "译文甲", menu, text);
@@ -129,13 +177,13 @@ test("a click that lands on our own line is judged as the control under it", asy
 test("a translation left behind by an earlier run of the extension stops clicks until it is gone", async () => {
   const menu = h("li", { role: "menuitem" }, "Delete");
   await translated("translated", () => "译文甲", menu);
-  Object.assign(globalThis, { __bysTranslation: undefined });
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
   await assert.rejects(translationContext(1), /原文/);
   await assert.rejects(pageTranslation({ action: "restore", tabId: 1 }, "lead"), /刷新/);
   await assert.rejects(translationContext(1), /原文/);
   const other = h("li", { role: "menuitem" }, "Delete");
   await translated("bilingual", () => "译文甲", other);
-  Object.assign(globalThis, { __bysTranslation: undefined });
+  Object.assign(globalThis, { __bysTranslation: undefined, __bysTranslationState: undefined });
   await pageTranslation({ action: "restore", tabId: 1 }, "lead");
   assert.deepEqual([other.textContent, await translationContext(1)], ["Delete", undefined]);
 });

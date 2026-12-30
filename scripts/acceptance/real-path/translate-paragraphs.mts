@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, walk, type DomNode, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
+import { controlsPage } from "../control-variety.mjs";
 
 requireHeadless();
 const out = join(REPO, "out/acceptance/real-path", new Date().toISOString().replace(/[:.]/g, "-") + "-translate-paragraphs");
@@ -31,7 +32,8 @@ const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart
 const chapters = `<main id="chapters"><div id="player"><video></video><div id="cover"></div></div><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?<i></i></button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="remove">Yes, delete my harbour account permanently</button><button type="button" id="wipe" aria-label="Delete harbour">Remove this harbour and all of its data</button><button type="button" id="order">Order of the soundings explained step by step</button><button type="button" id="captions">Captions on</button></section></main>`;
 const chapterStyle = '<style>body{margin:0}main{display:grid;grid-template-columns:600px 340px;gap:32px;padding:20px;font:16px/1.3 sans-serif}#player{position:relative;height:420px}#cover{position:absolute;inset:0}video{width:600px;height:420px;background:#234}ol{list-style:none;margin:0;padding:0;height:420px;overflow:auto}ol button{display:grid;grid-template-columns:40px 1fr;gap:8px;width:100%;padding:10px;border:0;background:none;font:inherit;text-align:left}ol b{display:block}#row{display:flex;gap:8px;width:320px}#row i{flex:0 0 24px}#faq{display:flex;gap:8px;width:420px}#faq i{flex:0 0 16px}#shelf{display:flex;width:260px}#tight{display:flex;white-space:nowrap}</style><script>window.jumps=[];addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b)window.jumps.push(b.dataset.t)})</script>';
 const spell = (word: string) => [...word].map(letter => `<span>${letter}</span>`).join("");
-const actions = `<main id="actions"><button type="button" id="letters">${spell("Publish")}</button><button type="button" id="drop"><u>D</u>elete the harbour record for good</button><button type="button" id="short">${spell("Captions")}</button><div role="button" id="act"><u>D</u>elete this harbour</div><div><a href="#" id="hash">Publish</a></div><div><a id="bare">Pay now</a></div><div><a href="/cart" id="buy">Buy now</a></div><button type="button" id="grow">How are old records cleared out here?</button><div role="button" id="fold">Corrections to the soundings</div><div><a href="/story" id="story">Delete key worn out after ten years at sea</a></div><a href="/pay-gap" id="card"><h3>Pay gap</h3><p>What harbour crews earn.</p></a><div><a href="#erase" id="jump">Delete a record</a></div><p id="erase">Learn how to <a href="/help">delete records</a>.</p><p id="sentence">You can create, <a href="/docs/delete">delete</a>, and list the records.</p><ul role="menu"><li role="menuitem" id="menu">Delete</li></ul><div><a href="#gone" id="comment">Delete this comment</a></div><div><a href="#gone" id="focus">Delete</a></div></main><script>window.done=[];addEventListener("click",e=>{const at=e.target.closest("#menu,#comment,#focus,#grow,#fold");if(at)window.done.push(at.id)})</script>`;
+const icon = (title: string) => `<svg width="9" height="9"><title>${title}</title></svg>`;
+const actions = `<main id="actions"><button type="button" id="letters">${spell("Publish")}</button><button type="button" id="drop"><u>D</u>elete the harbour record for good</button><button type="button" id="short">${spell("Captions")}</button><div role="button" id="act"><u>D</u>elete this harbour</div><div><a href="#" id="hash">Publish</a></div><div><a id="bare">Pay now</a></div><div><a href="/cart" id="buy">Buy now</a></div><button type="button" id="grow">How are old records cleared out here?</button><div role="button" id="fold">Corrections to the soundings</div><div><a href="/story" id="story">Delete key worn out after ten years at sea</a></div><a href="/pay-gap" id="card"><h3>Pay gap</h3><p>What harbour crews earn.</p></a><div><a href="#erase" id="jump">Delete a record</a></div><p id="erase">Learn how to <a href="/help">delete records</a>.</p><p id="sentence">You can create, <a href="/docs/delete">delete</a>, and list the records.</p><ul role="menu"><li role="menuitem" id="menu">${icon("Trash icon")}Delete</li></ul><div><a href="#gone" id="comment">${icon("Bin")}Delete this comment</a></div><div><a href="#gone" id="focus">Delete</a></div></main><script>window.done=[];addEventListener("click",e=>{const at=e.target.closest("#menu,#comment,#focus,#grow,#fold");if(at)window.done.push(at.id)})</script>`;
 const ACTIONS_KEPT = "Publish|Delete the harbour record for good|Captions";
 // WHY: 标签 12px 的字占 21px 高，上下各有约 4px 空白，空白碰到邻行不算压字。
 const LABEL_LEADING = 4;
@@ -53,7 +55,7 @@ function textFor(source: string): string {
   if (index === 4 && ++russianCalls > 1 || continuing && (index === 3 || index === 5)) return originals[2]!;
   return firstAnswers[index] ?? source;
 }
-const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(req.url === "/chapters" ? chapterStyle + chapters : req.url === "/actions" ? actions : req.url === "/multilingual" ? multilingual : req.url === "/letterless" ? letterless : page));
+const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(req.url === "/chapters" ? chapterStyle + chapters : req.url === "/actions" ? actions : req.url === "/controls" ? controlsPage : req.url === "/multilingual" ? multilingual : req.url === "/letterless" ? letterless : page));
 await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
 const url = `http://plain-site.test:${siteAddress(server).port}/article`;
 const scope = (quotes: string[], source = url) => ({ url: source, quotes });
@@ -90,6 +92,8 @@ const model = await startScriptedModel([
   attempt("操作网页再接着翻译", { mode: "translated" }),
   attempt("操作网页的按钮变了", { mode: "translated" }),
   attempt("操作网页改成对照", { mode: "bilingual" }),
+  attempt("控件网页对照翻译", { mode: "bilingual" }),
+  attempt("控件网页只留译文", { mode: "translated" }),
   clickOn("点已译的菜单项", "#menu"),
   clickOn("点已译的长链接", "#comment"),
   clickOn("点看着像删除的折叠标题", "#fold"),
@@ -293,7 +297,7 @@ try {
   const actingText = await wording(acting);
   check("拆成一个个字母的按钮保持原文", actingText === ACTIONS_KEPT, actingText);
   const reading = await wording(["grow", "fold", "act", "buy", "story", "card", "jump", "erase", "sentence", "menu", "comment"]);
-  check("折叠标题、链接、卡片、句子和菜单项照常译出", reading === "删除旧记录的办法|删除旧记录的办法|中文译文：D中文译文：elete this harbour|中文译文：Buy now|中文译文：Delete key worn out after ten years at sea|中文译文：Pay gap中文译文：What harbour crews earn.|中文译文：Delete a record|中文译文：Learn how to 中文译文：delete records.|中文译文：You can create, 中文译文：delete中文译文：, and list the records.|中文译文：Delete|中文译文：Delete this comment", reading);
+  check("折叠标题、链接、卡片、句子和菜单项照常译出", reading === "删除旧记录的办法|删除旧记录的办法|中文译文：D中文译文：elete this harbour|中文译文：Buy now|中文译文：Delete key worn out after ten years at sea|中文译文：Pay gap中文译文：What harbour crews earn.|中文译文：Delete a record|中文译文：Learn how to 中文译文：delete records.|中文译文：You can create, 中文译文：delete中文译文：, and list the records.|Trash icon中文译文：Delete|Bin中文译文：Delete this comment", reading);
   await say("操作网页再接着翻译");
   check("译文看着像删除按钮时，仍按原文判断，译文还在", await wording(["grow"]) === "删除旧记录的办法", await wording(["grow"]));
   await rp.evaluate(work, "document.querySelector('#grow').insertAdjacentHTML('afterbegin', '<u>D</u>elete: '); true");
@@ -336,10 +340,42 @@ try {
     const link = await answerFor(pick ? "点译文里的链接" : "点已译的长链接", false);
     check(mode + "时点已译的删除链接，先弹确认，拒绝后没有点下去", declined(link), link);
     await keyed(mode + "时在已译的删除链接上按回车，仍被拦下");
+    await rp.evaluate(work, "document.querySelector('#menu').replaceWith(document.querySelector('#menu').cloneNode(true)); true");
+    const copied = await answerFor("点已译的菜单项", false);
+    check(mode + "时网页把已译的删除菜单项换成复制品，点了照样先弹确认", declined(copied), copied);
     await quiet(mode + "时译文看着像删除、原文不是的标题，点了不问");
   }
   const agreed = await answerFor("点已译的菜单项", true);
   check("同意后才真的点到菜单项", !!agreed.asked && !agreed.early && agreed.done === "menu", agreed);
+  await say("还原网页原文");
+
+  const worlds = new Set<number>();
+  rp.cdp.onEvent("Runtime.executionContextCreated", (m: { sessionId?: string; params: { context: { id: number; origin: string; auxData?: { type?: string } } } }) => {
+    if (m.sessionId === work && m.params.context.auxData?.type === "isolated" && m.params.context.origin.startsWith("chrome-extension://")) worlds.add(m.params.context.id);
+  });
+  rp.cdp.onEvent("Runtime.executionContextsCleared", (m: { sessionId?: string }) => { if (m.sessionId === work) worlds.clear(); });
+  await rp.cdp.send("Runtime.enable", {}, work);
+  const inExtension = async (expression: string) => {
+    for (const contextId of worlds) {
+      const read = await rp.cdp.send("Runtime.evaluate", { expression: `globalThis.__bysTranslation && (${expression})`, contextId, returnByValue: true }, work).catch(() => null) as { result?: { value?: Json }; exceptionDetails?: Json } | null;
+      if (read?.exceptionDetails) return JSON.stringify(read.exceptionDetails);
+      if (read?.result?.value) return read.result.value;
+    }
+    return null;
+  };
+  // WHY: 数学字母在屏幕上是另一套字形，字还是那个字。
+  const reading2 = `const plain = text => (text ?? "").normalize("NFKC").replace(/\\s+/g, " ").trim(); const all = [...document.querySelectorAll("main > div *")];`;
+  for (const [name, command] of [["对照", "控件网页对照翻译"], ["只留译文", "控件网页只留译文"]] as const) {
+    await rp.cdp.send("Page.navigate", { url: new URL("/controls", url).href }, work);
+    await until(async () => await rp.evaluate(work, "document.readyState === 'complete' && !!document.querySelector('#v0') && !document.querySelector('[data-bys-translation]')"), 15000, "控件网页就绪");
+    const before = await rp.evaluate(work, `(() => { ${reading2} return all.map(el => plain(el.innerText || el.textContent)); })()`) as string[];
+    await say(command);
+    await rp.evaluate(work, "window.seen = 0; new MutationObserver(r => { window.seen += r.length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true }); document.addEventListener('selectionchange', () => window.seen++); true");
+    const read = await inExtension(`(() => { ${reading2} const before = ${JSON.stringify(before)}; const mine = all.filter(el => !el.closest("[data-bys-translation]")); const wrong = []; let ours = 0; mine.forEach((el, i) => { const words = globalThis.__bysTranslation.wordsOf(el); if (words) ours++; const text = typeof words === "string" ? words : (words ?? el).innerText || (words ?? el).textContent; if (plain(text) !== before[i] || words?.others?.length) wrong.push([el.closest("main > div").id, el.tagName, before[i], plain(text), words?.others ?? []]); }); return { ours, count: mine.length, expected: before.length, wrong }; })()`) as { ours: number; count: number; expected: number; wrong: Json[] } | null;
+    await sleep(200);
+    const touched = await rp.evaluate(work, "window.seen");
+    check(name + "时，各式控件译后读到的原文和译前浏览器显示的一字不差，读的时候网页毫无察觉", !!read && read.ours > 80 && read.count === read.expected && read.wrong.length === 0 && touched === 0, { read, touched });
+  }
   await say("还原网页原文");
 } catch (error) {
   check("流程完成", false, String(error));

@@ -19,6 +19,7 @@ export class FakeText {
   get previousSibling() { return beside(this, -1); }
   get nextSibling() { return beside(this, 1); }
   contains(other: unknown) { return other === this; }
+  cloneNode() { return new FakeText(this.data); }
 }
 
 export class FakeElement {
@@ -65,7 +66,22 @@ export class FakeElement {
   get children() { return this.childNodes.filter((node): node is FakeElement => node instanceof FakeElement); }
   get textContent(): string { return this.childNodes.map(node => node.textContent).join(""); }
   set textContent(text: string) { this.childNodes = []; this.appendChild(text); }
-  get innerText(): string { return this.textContent; }
+  get namespaceURI(): string { return this.tagName === "SVG" || this.parentElement?.namespaceURI === "svg" ? "svg" : "html"; }
+  // WHY: what a browser draws: icon titles, canvas fallback and folded details take no part, and boxes stand apart.
+  get drawsText(): boolean { return !/^(TITLE|DESC|CANVAS)$/.test(this.tagName) && this.computed.display !== "none" && (this.parentElement?.drawsText ?? true); }
+  get innerText(): string {
+    if (this.namespaceURI === "svg") return undefined as unknown as string;
+    if (!this.drawsText) return this.textContent;
+    const read = (el: FakeElement): string => !el.drawsText ? "" : el.childNodes.map(node => node instanceof FakeText ? (el.computed.visibility === "visible" ? node.data : "")
+      : /^(inline|contents)/.test(node.computed.display ?? "") ? read(node) : "\n" + read(node) + "\n").join("");
+    return read(this).trim();
+  }
+
+  cloneNode(): FakeElement {
+    const copy = new FakeElement(this.tagName, { rect: this.rect, style: this.computed, ...Object.fromEntries(this.attributes) });
+    for (const node of this.childNodes) copy.append(node.cloneNode());
+    return copy;
+  }
 
   appendChild(child: FakeElement | string) {
     const node = typeof child === "string" ? new FakeText(child) : child;
@@ -160,7 +176,8 @@ export function installFakePage(body: FakeElement, options: { title?: string; ac
     createTextNode: (text: string) => new FakeText(text),
     createRange: () => {
       let rect: Rect = NO_BOX;
-      return { selectNodeContents: (text: FakeText) => { rect = text.parentElement?.textRect ?? text.parentElement?.rect ?? NO_BOX; }, getBoundingClientRect: () => h("span", { rect }).getBoundingClientRect() };
+      let text: FakeText | null = null;
+      return { selectNodeContents: (node: FakeText) => { text = node; rect = node.parentElement?.textRect ?? node.parentElement?.rect ?? NO_BOX; }, getClientRects: () => text?.parentElement?.drawsText ? [h("span", { rect }).getBoundingClientRect()] : [], getBoundingClientRect: () => h("span", { rect }).getBoundingClientRect() };
     },
   };
   const page = {
