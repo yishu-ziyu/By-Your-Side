@@ -597,7 +597,7 @@ export interface DownloadReceipt {
   tabId: number;
   url: string;
   suggestedFilename: string;
-  path: string | null;
+  filename?: string;
   failure: string | null;
   completed: boolean;
   cancelled: boolean;
@@ -625,7 +625,6 @@ export type PageReadinessValue = "interactive" | "complete" | "timeout" | "downl
 
 export interface NavigationDownload {
   filename: string;
-  path: string;
   state: "in_progress" | "interrupted" | "complete";
   bytes?: number;
   error?: string;
@@ -744,7 +743,7 @@ export interface ToolContract {
         tabId: number;
         failure: string | null;
         completed: boolean;
-        path?: string;
+        filename?: string;
         bytes?: number;
         danger?: string;
         capturedFile?: { dataBase64: string; mimeType: string };
