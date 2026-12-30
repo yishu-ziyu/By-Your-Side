@@ -4,12 +4,19 @@ type Props = { rect?: Rect; style?: Record<string, string>; [attribute: string]:
 const NO_BOX: Rect = [0, 0, 0, 0];
 const DEFAULT_STYLE = { display: "block", visibility: "visible", opacity: "1", position: "static", overflowX: "visible", overflowY: "visible", clip: "auto", clipPath: "none" };
 
+const beside = (node: FakeElement | FakeText, step: number) => {
+  const around = node.parentElement?.childNodes ?? [];
+  return around[around.indexOf(node) + step] ?? null;
+};
+
 export class FakeText {
   readonly nodeType = 3;
   parentElement: FakeElement | null = null;
   constructor(public data: string) {}
   get textContent() { return this.data; }
   get length() { return this.data.length; }
+  get previousSibling() { return beside(this, -1); }
+  get nextSibling() { return beside(this, 1); }
 }
 
 export class FakeElement {
@@ -40,6 +47,8 @@ export class FakeElement {
   get title() { return this.getAttribute("title") ?? ""; }
   get id() { return this.getAttribute("id") ?? ""; }
   get isContentEditable(): boolean { return this.getAttribute("contenteditable") === "true" || !!this.parentElement?.isContentEditable; }
+  get previousSibling() { return beside(this, -1); }
+  get nextSibling() { return beside(this, 1); }
   get children() { return this.childNodes.filter((node): node is FakeElement => node instanceof FakeElement); }
   get textContent(): string { return this.childNodes.map(node => node.textContent).join(""); }
   set textContent(text: string) { this.childNodes = []; this.appendChild(text); }

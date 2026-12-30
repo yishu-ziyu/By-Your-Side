@@ -86,6 +86,7 @@ const model = await startScriptedModel([
   attempt("按钮换了用途后接着翻译", { mode: "translated" }),
   attempt("操作网页只留译文", { mode: "translated" }),
   attempt("操作网页再接着翻译", { mode: "translated" }),
+  attempt("操作网页的按钮变了", { mode: "translated" }),
   { match: "给两章加旁注", steps: [{ tool: { name: "page_skim", args: { points: [{ id: "a", quote: chapterList[0][2], note: "开场介绍这部短片会讲些什么内容。" }, { id: "b", quote: "Doing it by hand", note: "手动调整水深数字和换行。" }] } } }, { text: "给两章加旁注已处理。" }] },
   { match: "清掉旁注", steps: [{ tool: { name: "page_skim", args: { clear: true } } }, { text: "清掉旁注已处理。" }] },
   { match: "给章节标题加标注", steps: [{ tool: { name: "mark", args: { target: "ol li:nth-child(1) b", label: "导言" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(3) b", label: "手动调整水深" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(2) b", label: "什么是潮汐表，第一次看的人又该怎样读懂它的每一栏" } } }, { text: "给章节标题加标注已处理。" }] },
@@ -285,7 +286,7 @@ try {
   await say("操作网页再接着翻译");
   check("译文看着像删除按钮时，仍按原文判断，译文还在", await wording(["grow"]) === "删除旧记录的办法", await wording(["grow"]));
   await rp.evaluate(work, "document.querySelector('#grow').insertAdjacentHTML('afterbegin', '<u>D</u>elete: '); true");
-  await say("操作网页再接着翻译");
+  await say("操作网页的按钮变了");
   const grown = await wording(["grow"]);
   check("已译按钮被网页改成删除按钮后，换回原文", grown === "Delete: How are old records cleared out here?", grown);
   await say("还原网页原文");
