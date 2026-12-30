@@ -168,3 +168,21 @@ test("重复长原句不能默认定位第一段，补足上下文后只匹配�
   assert.equal(capturedCite({source: id, anchor: "乙段：相同结论需要独立复核"}, sources)?.start, text.indexOf("乙段"));
   assert.equal(capturedCite({source: id, anchor: "        "}, sources), undefined);
 });
+
+test("示意里的出处和正文出处走同一套核对、保存和局部修正", async () => {
+  const store = new AnswerSources();
+  const text = "Tooltips appear on hover or focus. Popovers appear when the button is clicked.";
+  store.add(text, "https://example.com/overlays");
+  const id = /\[source:(s[0-9a-f]+)\]/.exec(store.mark(text))?.[1];
+  assert.ok(id);
+  const reply = `<card title="对比"><sketch id="tip" kind="tooltip" name="Tooltip" opens="悬停或聚焦" trigger="复制" body="复制链接" /><cite node="tip" source="${id}" anchor="appear on hover or focus"></cite></card>`;
+  const evidence = citationEvidence(reply, store.records);
+  assert.deepEqual(evidence.items.map((item) => [item.node, item.claim]), [["tip", "Tooltip；出现：悬停或聚焦"]]);
+  assert.ok(evidence.items[0]!.text?.includes("appear on hover or focus"));
+  let streamed: ReturnType<typeof store.cited> = [];
+  for (let end = 1; end <= reply.length; end += 1) streamed = store.cited(reply.slice(0, end));
+  assert.deepEqual(streamed.map((source) => source.id), [id]);
+  assert.deepEqual(new AnswerSources().cited(reply), []);
+  const interrupted = reply.replace("</card>", '<cite node="tip" source="');
+  assert.deepEqual(store.cited(interrupted).map((source) => source.id), [id], "回答中断时，已经写完的来源也要跟着保存");
+});

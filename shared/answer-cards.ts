@@ -1,4 +1,6 @@
+import { bindReferences, collectReferences, type References, type ReferenceBlock } from "./answer-references.js";
 import { resolveDiagramCite, stripProseCites, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
+import { bareSketchesEnd, sketchClaim, sketchesMarkdown, takeSketches, type SketchGroup } from "./answer-sketch.js";
 
 export type RowSource = { tab: string; find: string };
 
@@ -20,7 +22,8 @@ export type Block =
   | { kind: "table"; cols: string[]; rows: Array<{ cells: Cell[]; tag?: string; from?: RowSource }> }
   | { kind: "checks"; items: Array<{ text: string; note?: string }> }
   | { kind: "callout"; tone: "info" | "warn"; text: string }
-  | { kind: "diagram"; source: string; cites: Record<string, DiagramCite> };
+  | ({ kind: "sketches" } & SketchGroup)
+  | { kind: "diagram"; source: string; cites: Record<string, DiagramCite>; stray?: number };
 
 export type CardButton = { label: string; tab?: string; submit?: boolean; primary: boolean };
 
@@ -287,7 +290,34 @@ function resolveStatNote(stat: Stat, vars: ReadonlyMap<string, number>): void {
   stat.note = prefix + value;
 }
 
-function parseCard(source: string, closed: boolean): Card | undefined {
+function markSketches(blocks: Block[], { cut, stray }: SketchGroup): void {
+  const last = blocks.filter((block) => block.kind === "sketches").at(-1);
+
+  if (last) Object.assign(last, { cut, stray });
+}
+
+function parseCardContent(content: string, closed: boolean, refs: References) {
+  const taken = takeSketches(content, closed);
+  let body = taken.body;
+  const diagramAt = body.indexOf("<diagram>");
+  let diagram: Extract<Block, { kind: "diagram" }> | undefined;
+
+  if (diagramAt >= 0 && !closed) {
+    body = body.slice(0, diagramAt);
+  } else if (diagramAt >= 0) {
+    const end = body.indexOf("</diagram>", diagramAt);
+    const text = body.slice(diagramAt + "<diagram>".length, end < 0 ? undefined : end).trim();
+
+    body = `${body.slice(0, diagramAt)}<diagram-at />${end < 0 ? "" : body.slice(end + "</diagram>".length)}`;
+
+    if (text) diagram = { kind: "diagram", source: text, cites: {} };
+  }
+  if (taken.sketches.length || diagram) body = collectReferences(body, refs, closed);
+
+  return { taken, body, diagram, diagramAt };
+}
+
+function parseCard(source: string, closed: boolean, refs: References): Card | undefined {
   const head = new RegExp(String.raw`^<card${ATTRS}\s*>`).exec(source);
 
   if (!head) return undefined;
@@ -329,30 +359,8 @@ function parseCard(source: string, closed: boolean): Card | undefined {
 
     return fresh;
   };
-  let body = source.slice(head[0].length);
-  const diagramAt = body.indexOf("<diagram>");
-  let diagram: Extract<Block, { kind: "diagram" }> | undefined;
-  const cites: Array<{ node: string; cite: DiagramCite }> = [];
-
-  if (diagramAt >= 0 && !closed) {
-    body = body.slice(0, diagramAt);
-  } else if (diagramAt >= 0) {
-    const end = body.indexOf("</diagram>", diagramAt);
-    const text = body.slice(diagramAt + "<diagram>".length, end < 0 ? undefined : end).trim();
-
-    body = `${body.slice(0, diagramAt)}<diagram-at />${end < 0 ? "" : body.slice(end + "</diagram>".length)}`;
-
-    if (text) diagram = { kind: "diagram", source: text, cites: {} };
-    body = body.replace(new RegExp(String.raw`<cite\b${ATTRS}\s*(?:/>|>([\s\S]*?)<\/cite>)`, "g"), (_all, rawAttrs: string, inner: string) => {
-      const a = attrsOf(rawAttrs);
-      const node = str(a.node);
-
-      if (node && str(a.anchor)) cites.push({ node, cite: { source: str(a.source) ?? '', anchor: str(a.anchor)! } });
-      else if (node && inner?.trim()) cites.push({ node, cite: { text: inner.trim(), from: str(a.from) } });
-
-      return "";
-    });
-  }
+  const { taken, diagram, diagramAt, body: parsedBody } = parseCardContent(source.slice(head[0].length), closed, refs);
+  let body = parsedBody;
   const htmlRows: string[][] = [];
   body = body.replace(/<tr\s*>([\s\S]*?)<\/tr\s*>/gi, (raw, inner: string) => {
     const cells = [...inner.matchAll(/<td(?:\s[^>]*)?>([\s\S]*?)<\/td\s*>/gi)].map(m => htmlCellText(m[1] ?? ""));
@@ -360,7 +368,7 @@ function parseCard(source: string, closed: boolean): Card | undefined {
     const index = htmlRows.push(cells) - 1;
     return `<tr html-row="${index}" />`;
   });
-  const component = new RegExp(String.raw`<(input|field|stat|step|option|table|tr|check|callout|button|source|diagram-at)\b${ATTRS}\s*\/?>(?:([^<]*)<\/\1>)?`, "g");
+  const component = new RegExp(String.raw`<(input|field|stat|step|option|table|tr|check|callout|button|source|sketch-at|diagram-at)\b${ATTRS}\s*\/?>(?:([^<]*)<\/\1>)?`, "g");
   const inputs = new Map<string, CardInput>();
 
   for (const m of body.matchAll(new RegExp(String.raw`<input\b${ATTRS}\s*\/?>`, "g"))) {
@@ -449,12 +457,16 @@ function parseCard(source: string, closed: boolean): Card | undefined {
       primary ||= isPrimary;
     } else if (tag === "source") {
       if (text) card.source = text;
+    } else if (tag === "sketch-at") {
+      const sketch = taken.sketches[Number(a.n)];
+
+      if (sketch) group("sketches", () => ({ kind: "sketches", sketches: [], cut: false, stray: 0 })).sketches.push(sketch);
     } else if (tag === "diagram-at" && diagram) {
-      for (const c of cites) diagram.cites[c.node] = c.cite;
       card.blocks.push(diagram);
     }
   }
 
+  markSketches(card.blocks, taken);
   const lastOpen = closed ? undefined : [...body.matchAll(/<(?:stat|step|option|table|tr|check|callout)\s/g)].at(-1)?.index;
   const tail = lastOpen === undefined ? "" : body.slice(lastOpen);
   const open = /^<(stat|step|option|table|tr|check|callout)\s((?:[^<>"]|"[^"]*")*(?:"[^"]*)?)$/.exec(tail) ?? /^<(callout)\b([^<>]*)>[^<]*(?:<\/?[a-z]*)?$/.exec(tail);
@@ -487,7 +499,7 @@ export function cardEvidence(card: Card): EvidenceRow[] {
   return stats.map((s, i) => ({ label: s.label, value: s.value, formula: s.formula, expr: s.expr, unit: s.unit, source: card.source, tab: named[i] && named.filter((t) => t?.name === named[i]!.name).length === 1 ? named[i]!.tab : undefined }));
 }
 
-const MAY_HAVE_CARD = /<(?:card|app|ui)[\s>]|(?:^|\n)<diagram>/;
+const MAY_HAVE_CARD = /<(?:card|app|ui)[\s>]|<sketch(?:[\s>]|$)|(?:^|\n)<diagram>/;
 
 function codeRanges(text: string): Array<[number, number]> {
   return [...text.matchAll(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g)]
@@ -512,11 +524,11 @@ export function cardSpans(text: string): CardSpan[] {
   const spans: CardSpan[] = [];
   let at = 0;
 
-  for (const m of masked.matchAll(/<(card|app|ui)[\s>]|(?<=^|\n)<diagram>/g)) {
+  for (const m of masked.matchAll(/<(card|app|ui)[\s>]|(?<=^|\n)<diagram>|<sketch(?=\s)/g)) {
     if (m.index < at || code.some(([a, b]) => m.index >= a && m.index < b)) continue;
 
     if (!m[1]) {
-      const span = bareDiagram(text, m.index);
+      const span = m[0] === "<diagram>" ? bareDiagram(text, m.index) : bareSketches(text, m.index);
       at = span.end;
       spans.push({ tag: "card", ...span });
       continue;
@@ -532,6 +544,12 @@ export function cardSpans(text: string): CardSpan[] {
 }
 
 export type CardSpan = { tag: "card" | "app" | "ui"; start: number; end: number; closed: boolean; bare?: { bodyEnd: number } };
+
+function bareSketches(text: string, start: number): Omit<CardSpan, "tag"> {
+  const { end, writing, openEnded } = bareSketchesEnd(text, start);
+
+  return { start, end: writing ? text.length : end, closed: !openEnded, bare: { bodyEnd: end } };
+}
 
 function bareDiagram(text: string, start: number): Omit<CardSpan, "tag"> {
   const close = text.indexOf("</diagram>", start);
@@ -565,18 +583,41 @@ function parseApp(source: string, closed: boolean, tag: "app" | "ui"): Card | un
 
 export function splitAnswer(text: string): AnswerPart[] {
   const parts: AnswerPart[] = [];
+  const groups: ReferenceBlock[] = [];
+  const detached: References = { cites: [], prose: [] };
+  const addProse = (prose: string) => {
+    if (prose.includes("<cite") && (text.includes("<sketch") || text.includes("<diagram>"))) {
+      let from = 0;
+      let filtered = "";
+      for (const [start, end] of codeRanges(prose)) {
+        filtered += collectReferences(prose.slice(from, start), detached) + prose.slice(start, end);
+        from = end;
+      }
+      prose = filtered + collectReferences(prose.slice(from), detached);
+    }
+    parts.push({ prose });
+  };
   let at = 0;
 
   for (const span of cardSpans(text)) {
-    parts.push({ prose: text.slice(at, span.start) });
+    addProse(text.slice(at, span.start));
     const body = span.bare ? `<card>\n${text.slice(span.start, span.bare.bodyEnd)}` : text.slice(span.start, span.closed ? span.end - span.tag.length - 3 : span.end);
 
-    parts.push({ card: span.tag === "card" ? parseCard(body, span.closed) : parseApp(body, span.closed, span.tag) });
+    const refs: References = { cites: [], prose: [] };
+    const card = span.tag === "card" ? parseCard(body, span.closed, refs) : parseApp(body, span.closed, span.tag);
+    parts.push({ card });
+    const local = card?.blocks.filter((block) => block.kind === "sketches" || block.kind === "diagram") ?? [];
+
+    groups.push(...local);
+    if (span.bare) detached.cites.push(...refs.cites);
+    else bindReferences(local, refs.cites);
+    if (refs.prose.length) parts.push({ prose: refs.prose.join("\n") });
     at = span.end;
   }
 
-  if (at < text.length) parts.push({ prose: text.slice(at).replace(/(?:<(?:c(?:a(?:r(?:d)?)?|i(?:t(?:e(?:\s[^>\n]*)?)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|<\/c(?:i(?:t(?:e)?)?)?|\{=[\w-]*)$/, "") });
+  if (at < text.length) addProse(text.slice(at).replace(/(?:<(?:sk(?:e(?:t(?:ch?)?)?)?|c(?:a(?:r(?:d)?)?|i(?:t(?:e(?:\s[^>\n]*)?)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|<\/c(?:i(?:t(?:e)?)?)?|\{=[\w-]*)$/, ""));
 
+  bindReferences(groups, detached.cites);
   return parts;
 }
 
@@ -704,6 +745,11 @@ export function calculationIssue(text: string): { evidence: string; correction: 
   return null;
 }
 
+// WHY: 与显示共用解析结果，避免把正文、代码示例或小程序里的同名标签当成示意。
+export function hasAnswerSketch(text: string): boolean {
+  return text.includes("<sketch") && splitAnswer(text).some(part => "card" in part && part.card?.blocks.some(block => block.kind === "sketches"));
+}
+
 export function answerSpeech(text: string): string {
   if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return text;
   const parts = splitAnswer(text);
@@ -712,8 +758,13 @@ export function answerSpeech(text: string): string {
 
   return prose || cards.map(card => {
     const results = card.formulas ? card.blocks.flatMap(block => block.kind === "stats" ? block.items.filter(stat => stat.computed !== undefined).map(stat => `${stat.label} ${stat.value}`) : []) : [];
-    return [card.title, ...results].filter(Boolean).join("；");
+    const sketches = card.blocks.flatMap(block => block.kind === "sketches" ? block.sketches.map(sketchClaim) : []);
+    return [card.title, ...results, ...sketches].filter(Boolean).join("；");
   }).filter(Boolean).join("；");
+}
+
+export function blockCites(block: Block): DiagramCite[] {
+  return block.kind === "diagram" ? Object.values(block.cites) : block.kind === "sketches" ? block.sketches.flatMap((sketch) => sketch.cites ?? []) : [];
 }
 
 export function diagramLabel(source: string, node: string): string {
@@ -739,7 +790,8 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
       case "inputs": return b.items.map((v) => `- ${v.label}：${showValue(v.value, v.unit)}`).join("\n");
       case "app": return b.surface === "ui" ? `（界面：${b.title}）` : `（小程序：${b.title}）`;
       case "fields": return b.items.map((f) => `- ${f.label}：${f.value || "（待填）"}${f.options ? `（可选：${f.options.join(" / ")}）` : ""}`).join("\n");
-      case "diagram": return [`\`\`\`mermaid\n${b.source}\n\`\`\``, ...Object.entries(b.cites).map(([node, cite]) => { const c = resolveDiagramCite(cite, sources); return c ? (!("text" in cite) ? `- ${diagramLabel(b.source, node)}：${c.url ? `[查看原文](${c.url})` : c.from ?? "已读取的页面"}` : `- ${diagramLabel(b.source, node)}：“${c.text}”${c.from ? `（${c.from}）` : ""}`) : `- ${diagramLabel(b.source, node)}：来源未能核对`; })].join("\n");
+      case "sketches": return sketchesMarkdown(b, sources);
+      case "diagram": return [`\`\`\`mermaid\n${b.source}\n\`\`\``, ...(b.stray ? [`有 ${b.stray} 处来源未能核对`] : []), ...Object.entries(b.cites).map(([node, cite]) => { const c = resolveDiagramCite(cite, sources); return c ? (!("text" in cite) ? `- ${diagramLabel(b.source, node)}：${c.url ? `[查看原文](${c.url})` : c.from ?? "已读取的页面"}` : `- ${diagramLabel(b.source, node)}：“${c.text}”${c.from ? `（${c.from}）` : ""}`) : `- ${diagramLabel(b.source, node)}：来源未能核对`; })].join("\n");
     }
   }), c.source ? `来源：${c.source}` : ""].filter(Boolean).join("\n\n");
 
@@ -762,6 +814,7 @@ export function cardPreview(text: string, maxRows = 3): CardPreview | null {
       case "steps": return b.items.map((s, i) => ({ label: `${i + 1}. ${s.title}` }));
       case "checks": return b.items.map((c) => ({ label: c.text }));
       case "callout": return [{ label: b.text }];
+      case "sketches": return b.sketches.map((s) => ({ label: s.text.name ?? "示意", value: s.text.opens }));
       case "diagram":
       case "app":
       case "inputs": return [];

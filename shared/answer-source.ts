@@ -2,6 +2,7 @@ export interface AnswerSource {
   id: string;
   text: string;
   from: string;
+  window?: { length: number; spans: Array<{ start: number; end: number }> };
 }
 
 export const ANSWER_SOURCE_MAX_CHARS = 120_000;
@@ -14,6 +15,65 @@ export function isAnswerSource(value: unknown): value is AnswerSource {
   return typeof v.id === 'string' && /^s(?:[0-9a-f]{8}|[0-9a-f]{16})$/.test(v.id)
     && typeof v.text === 'string' && v.text.length > 0 && v.text.length <= ANSWER_SOURCE_MAX_CHARS
     && typeof v.from === 'string' && v.from.length <= 500;
+}
+
+// WHY: 历史窗口可以含多段不连续原文。只有地址、原文长度和每一段的原始位置都吻合才允许恢复全文。
+function isWindowOf(saved: AnswerSource, full: AnswerSource): boolean {
+  const win = saved.window;
+  if (!win || full.window || saved.from !== full.from || win.length !== full.text.length || !Array.isArray(win.spans) || !win.spans.length) return false;
+  let end = 0;
+  for (const span of win.spans) {
+    if (!span || !Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < end || span.end <= span.start || span.end > win.length) return false;
+    end = span.end;
+  }
+  return win.spans.map(span => full.text.slice(span.start, span.end)).join("\n…\n") === saved.text;
+}
+
+// WHY: 侧栏和历史压缩共用同一轮次边界。旧回答保留自己的原文表，后来复用的文档编号不能改写它。
+export class AnswerSourceTurns {
+  private readonly runs = new Map<string, Map<string, AnswerSource>>();
+  private readonly ambiguous = new WeakMap<AnswerSourceMap, Set<string>>();
+  private runId?: string;
+  current = new Map<string, AnswerSource>();
+
+  beginTurn(): void {
+    this.runId = undefined;
+    this.current = new Map();
+  }
+
+  clear(): void {
+    this.runs.clear();
+    this.beginTurn();
+  }
+
+  select(runId?: string | null): void {
+    if (!runId || runId === this.runId) return;
+    const known = this.runs.get(runId);
+    if (known) this.current = known;
+    else {
+      if (this.runId) this.current = new Map();
+      this.runs.set(runId, this.current);
+    }
+    this.runId = runId;
+  }
+
+  receive(value: unknown): void {
+    if (!Array.isArray(value) || value.length > 512) return;
+    for (const source of value) {
+      if (!isAnswerSource(source) || this.ambiguous.get(this.current)?.has(source.id)) continue;
+      const known = this.current.get(source.id);
+
+      if (!known || isWindowOf(known, source)) this.current.set(source.id, source);
+      else if (isWindowOf(source, known)) continue;
+      else if (known.from !== source.from || known.text !== source.text) {
+        // WHY: 同一轮的两个不同文档共用编号时，不能通过到达顺序决定原文。
+        const ids = this.ambiguous.get(this.current) ?? new Set<string>();
+        ids.add(source.id);
+        this.ambiguous.set(this.current, ids);
+        this.current.delete(source.id);
+      }
+    }
+  }
 }
 
 export function capturedCite(cite: DiagramCite, sources?: AnswerSourceMap): { source: AnswerSource; start: number; end: number } | undefined {
@@ -72,7 +132,7 @@ export interface ProseCite {
 
 const CODE_OR_LINK_SPLIT = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
 const PROSE_CITE_RE = /<cite\s+([^>\n]+)>([^<\n]{1,120})<\/cite>/g;
-const OPEN_PROSE_CITE_TAIL_RE = /<cite\s+([^>\n]+)>([^<\n]{0,120})$/;
+const OPEN_PROSE_CITE_TAIL_RE = /<cite\s+([^>\n]+)>([^<\n]{0,120})(?:<\/(?:c(?:i(?:te?)?)?)?)?$/;
 const PARTIAL_CITE_TAIL_RE = /(?:<cite(?:\s[^>\n]*)?|<\/c(?:i(?:t(?:e)?)?)?)$/;
 
 function citeAttr(rawAttrs: string, name: string): string | undefined {
