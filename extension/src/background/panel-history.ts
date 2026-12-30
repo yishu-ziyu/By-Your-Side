@@ -304,7 +304,7 @@ export class PanelHistory {
     if (item.kind === "user" && item.requestId) {
       for (let node = this.tail; node; node = node.prev) {
         const original = node.entry.item;
-        if (original.kind === "user" && (original.requestId === item.requestId || original.requestId === retryOf) && original.text === item.text) return node.entry;
+        if (original.kind === "user" && (original.requestId === item.requestId || (retryOf && original.requestId === retryOf)) && original.text === item.text) return node.entry;
       }
     }
     const last = this.tail?.entry;
