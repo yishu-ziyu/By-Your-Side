@@ -26,6 +26,8 @@ function patchNode(kept: ChildNode, node: ChildNode): ChildNode {
   if (drawn !== null || node.hasAttribute("data-diagram")) return drawn === node.getAttribute("data-diagram") ? kept : node;
 
   if (kept.isEqualNode(node)) return kept;
+  // WHY: 用户改过卡片里的数后，正文引用处要重算；卡片靠新出现的引用元素得知。原地改字不会通知它，正文就会停在旧值。
+  if (kept.hasAttribute("data-gc-ref")) return node;
   syncAttributes(kept, node);
   patchChildren(kept, [...node.childNodes]);
 
