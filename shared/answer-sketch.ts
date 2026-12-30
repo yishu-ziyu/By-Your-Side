@@ -1,3 +1,4 @@
+import { CITE, attributes, clean } from "./answer-references.js";
 import { capturedCite, capturedExcerpt, type AnswerSourceMap } from "./answer-source.js";
 
 type Slot = "trigger" | "heading" | "body" | "link";
@@ -40,38 +41,15 @@ export type SketchGroup = { sketches: Sketch[]; cut: boolean; stray: number };
 
 const TAG = /<sketch(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:([^<]*)<\/sketch>)?/y;
 
-const CITE = /<cite(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:([^<]*)<\/cite>)?/y;
-
-const ATTRIBUTE = /(?<=^|[\s"'])([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-
 const OPEN_ATTRIBUTE = /(?<=^|[\s"'])([\w-]+)\s*=\s*(?:"([^"]*)|'([^']*))$/;
 
 // WHY: 引号没配对时，坏掉的一块只算到下一个已知标记或空行，免得把后面写对的内容一起吞掉。
 const BOUNDARY = /<\/?(?:sketch|cite|card|button|source|callout|stat|step|steps|option|table|tr|check|checklist|field|input|diagram)(?=[\s/>])|\n[^\S\n]*\n/g;
 
-// SAFETY: 去掉控制字符和文字方向控制符，免得示意里的字看起来和实际内容不一样。
-const clean = (text: string) => text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim();
-
 function matchAt(pattern: RegExp, text: string, at: number): RegExpExecArray | null {
   pattern.lastIndex = at;
 
   return pattern.exec(text);
-}
-
-function attributes(source: string): { values: Map<string, string>; wellFormed: boolean } {
-  const values = new Map<string, string>();
-  let repeated = false;
-  const rest = source.replace(ATTRIBUTE, (_all, name: string, double?: string, single?: string) => {
-    repeated ||= values.has(name);
-    values.set(name, clean(double ?? single ?? ""));
-
-    return " ";
-  });
-  const flags = rest.split(/[\s/]+/).filter(Boolean);
-
-  for (const flag of flags) if (flag === "dismiss") values.set(flag, "");
-
-  return { values, wellFormed: !repeated && flags.every((flag) => flag === "dismiss") };
 }
 
 const blank = (): Sketch => ({ id: "", text: {}, dismiss: false, others: [], incomplete: true, late: false });
@@ -176,28 +154,8 @@ export function takeSketches(body: string, closed: boolean): SketchGroup & { bod
   }
   if (!sketches.length) return { body: out + body.slice(at), sketches, cut: false, stray: 0 };
   if (closed) for (const sketch of sketches) sketch.cites = [];
-  let stray = 0;
-  const forDiagram = body.includes("<diagram>");
-  const rest = (out + body.slice(at)).replace(/<cite(?=[\s/>])[\s\S]*?(?:<\/cite>|(?=<cite[\s/>])|$)/g, (piece) => {
-    const tag = matchAt(CITE, piece, 0);
-    const values = tag && attributes(tag[1]!).values;
-    const node = values?.get("node");
-    // 只有显式 ID 没有命中时才按名称找。重复 ID 不能靠同名或排列顺序决定归属。
-    const ids = node ? sketches.filter((sketch) => sketch.id === node) : [];
-    const matches = node && !ids.length ? sketches.filter((sketch) => sketch.text.name === node) : ids;
 
-    if (!node || !matches.length) {
-      if (!forDiagram && (tag || closed)) stray += 1;
-
-      return piece;
-    }
-    if (matches.length > 1) stray += 1;
-    else (matches[0]!.cites ??= []).push({ node, source: values?.get("source") ?? "", anchor: values?.get("anchor") ?? "" });
-
-    return piece.slice(tag![0].length);
-  });
-
-  return { body: rest, sketches, cut: !closed, stray };
+  return { body: out + body.slice(at), sketches, cut: !closed, stray: 0 };
 }
 
 export function bareSketchesEnd(text: string, start: number): { end: number; writing: boolean; openEnded: boolean } {

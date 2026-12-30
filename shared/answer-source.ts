@@ -16,6 +16,52 @@ export function isAnswerSource(value: unknown): value is AnswerSource {
     && typeof v.from === 'string' && v.from.length <= 500;
 }
 
+// 侧栏和历史压缩共用同一轮次边界。旧回答保留自己的原文表，后来复用的文档编号不能改写它。
+export class AnswerSourceTurns {
+  private readonly runs = new Map<string, Map<string, AnswerSource>>();
+  private readonly ambiguous = new WeakMap<AnswerSourceMap, Set<string>>();
+  private runId?: string;
+  current = new Map<string, AnswerSource>();
+
+  beginTurn(): void {
+    this.runId = undefined;
+    this.current = new Map();
+  }
+
+  clear(): void {
+    this.runs.clear();
+    this.beginTurn();
+  }
+
+  select(runId?: string | null): void {
+    if (!runId || runId === this.runId) return;
+    const known = this.runs.get(runId);
+    if (known) this.current = known;
+    else {
+      if (this.runId) this.current = new Map();
+      this.runs.set(runId, this.current);
+    }
+    this.runId = runId;
+  }
+
+  receive(value: unknown): void {
+    if (!Array.isArray(value) || value.length > 512) return;
+    for (const source of value) {
+      if (!isAnswerSource(source) || this.ambiguous.get(this.current)?.has(source.id)) continue;
+      const known = this.current.get(source.id);
+
+      if (!known) this.current.set(source.id, source);
+      else if (known.from !== source.from || known.text !== source.text) {
+        // 同一轮的两个不同文档共用编号时，不能通过到达顺序决定原文。
+        const ids = this.ambiguous.get(this.current) ?? new Set<string>();
+        ids.add(source.id);
+        this.ambiguous.set(this.current, ids);
+        this.current.delete(source.id);
+      }
+    }
+  }
+}
+
 export function capturedCite(cite: DiagramCite, sources?: AnswerSourceMap): { source: AnswerSource; start: number; end: number } | undefined {
   if (!('anchor' in cite)) return undefined;
   const source = sources?.get(cite.source);
@@ -72,7 +118,7 @@ export interface ProseCite {
 
 const CODE_OR_LINK_SPLIT = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
 const PROSE_CITE_RE = /<cite\s+([^>\n]+)>([^<\n]{1,120})<\/cite>/g;
-const OPEN_PROSE_CITE_TAIL_RE = /<cite\s+([^>\n]+)>([^<\n]{0,120})$/;
+const OPEN_PROSE_CITE_TAIL_RE = /<cite\s+([^>\n]+)>([^<\n]{0,120})(?:<\/(?:c(?:i(?:te?)?)?)?)?$/;
 const PARTIAL_CITE_TAIL_RE = /(?:<cite(?:\s[^>\n]*)?|<\/c(?:i(?:t(?:e)?)?)?)$/;
 
 function citeAttr(rawAttrs: string, name: string): string | undefined {

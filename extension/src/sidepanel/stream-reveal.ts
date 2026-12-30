@@ -256,6 +256,30 @@ function highlightStaticCodeBlocks(root: HTMLElement): void {
   }
 }
 
+// 正文隔开的示意和节点引用仍可能属于同一条回答。把关联范围交给同一次解析，
+// 否则先冻结的块看不到后来的来源，也不知道后来出现了重名节点。
+function withReferenceContext(blocks: StreamBlock[], text: string): StreamBlock[] {
+  if (blocks.length < 2 || !text.includes("<cite") || (!text.includes("<sketch") && !text.includes("<diagram>"))) return blocks;
+  let first = -1;
+  let last = -1;
+
+  for (const [i, block] of blocks.entries()) {
+    if (block.kind === "code" || !(/<sketch\s|<diagram>/.test(block.raw) || (block.raw.includes("<cite") && /\bnode\s*=/.test(block.raw)))) continue;
+    if (first < 0) first = i;
+    last = i;
+  }
+  if (last <= first) return blocks;
+  const begin = blocks[first]!;
+  const end = blocks[last]!;
+  const raw = text.slice(begin.start, end.end);
+
+  return [
+    ...blocks.slice(0, first),
+    { ...begin, kind: "card", raw, end: end.end, frozen: end.frozen, hasRef: raw.includes("{=") },
+    ...blocks.slice(last + 1),
+  ];
+}
+
 function extractCardsSource(source: string): string {
   const parts: string[] = [];
 
@@ -483,7 +507,7 @@ class Reveal {
       this.entered = true;
     }
 
-    const { blocks } = this.freezer.update(shownText, final);
+    const blocks = withReferenceContext(this.freezer.update(shownText, final).blocks, shownText);
     const nextCardSig = blocks.filter((b) => b.kind === "card").map((b) => `${b.index}:${b.raw.length}:${b.frozen ? 1 : 0}`).join("|");
     const cardsChanged = nextCardSig !== this.cardSignature;
 

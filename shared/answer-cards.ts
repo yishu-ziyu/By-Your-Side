@@ -1,3 +1,4 @@
+import { bindReferences, collectReferences, type References, type ReferenceBlock } from "./answer-references.js";
 import { resolveDiagramCite, stripProseCites, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
 import { bareSketchesEnd, sketchClaim, sketchesMarkdown, takeSketches, type SketchGroup } from "./answer-sketch.js";
 
@@ -22,7 +23,7 @@ export type Block =
   | { kind: "checks"; items: Array<{ text: string; note?: string }> }
   | { kind: "callout"; tone: "info" | "warn"; text: string }
   | ({ kind: "sketches" } & SketchGroup)
-  | { kind: "diagram"; source: string; cites: Record<string, DiagramCite> };
+  | { kind: "diagram"; source: string; cites: Record<string, DiagramCite>; stray?: number };
 
 export type CardButton = { label: string; tab?: string; submit?: boolean; primary: boolean };
 
@@ -295,7 +296,7 @@ function markSketches(blocks: Block[], { cut, stray }: SketchGroup): void {
   if (last) Object.assign(last, { cut, stray });
 }
 
-function parseCard(source: string, closed: boolean): Card | undefined {
+function parseCard(source: string, closed: boolean, refs: References): Card | undefined {
   const head = new RegExp(String.raw`^<card${ATTRS}\s*>`).exec(source);
 
   if (!head) return undefined;
@@ -341,7 +342,6 @@ function parseCard(source: string, closed: boolean): Card | undefined {
   let body = taken.body;
   const diagramAt = body.indexOf("<diagram>");
   let diagram: Extract<Block, { kind: "diagram" }> | undefined;
-  const cites: Array<{ node: string; cite: DiagramCite }> = [];
 
   if (diagramAt >= 0 && !closed) {
     body = body.slice(0, diagramAt);
@@ -352,16 +352,8 @@ function parseCard(source: string, closed: boolean): Card | undefined {
     body = `${body.slice(0, diagramAt)}<diagram-at />${end < 0 ? "" : body.slice(end + "</diagram>".length)}`;
 
     if (text) diagram = { kind: "diagram", source: text, cites: {} };
-    body = body.replace(new RegExp(String.raw`<cite\b${ATTRS}\s*(?:/>|>([\s\S]*?)<\/cite>)`, "g"), (_all, rawAttrs: string, inner: string) => {
-      const a = attrsOf(rawAttrs);
-      const node = str(a.node);
-
-      if (node && str(a.anchor)) cites.push({ node, cite: { source: str(a.source) ?? '', anchor: str(a.anchor)! } });
-      else if (node && inner?.trim()) cites.push({ node, cite: { text: inner.trim(), from: str(a.from) } });
-
-      return "";
-    });
   }
+  if (taken.sketches.length || diagram) body = collectReferences(body, refs, closed);
   const htmlRows: string[][] = [];
   body = body.replace(/<tr\s*>([\s\S]*?)<\/tr\s*>/gi, (raw, inner: string) => {
     const cells = [...inner.matchAll(/<td(?:\s[^>]*)?>([\s\S]*?)<\/td\s*>/gi)].map(m => htmlCellText(m[1] ?? ""));
@@ -463,7 +455,6 @@ function parseCard(source: string, closed: boolean): Card | undefined {
 
       if (sketch) group("sketches", () => ({ kind: "sketches", sketches: [], cut: false, stray: 0 })).sketches.push(sketch);
     } else if (tag === "diagram-at" && diagram) {
-      for (const c of cites) diagram.cites[c.node] = c.cite;
       card.blocks.push(diagram);
     }
   }
@@ -585,18 +576,41 @@ function parseApp(source: string, closed: boolean, tag: "app" | "ui"): Card | un
 
 export function splitAnswer(text: string): AnswerPart[] {
   const parts: AnswerPart[] = [];
+  const groups: ReferenceBlock[] = [];
+  const detached: References = { cites: [], prose: [] };
+  const addProse = (prose: string) => {
+    if (prose.includes("<cite") && (text.includes("<sketch") || text.includes("<diagram>"))) {
+      let from = 0;
+      let filtered = "";
+      for (const [start, end] of codeRanges(prose)) {
+        filtered += collectReferences(prose.slice(from, start), detached) + prose.slice(start, end);
+        from = end;
+      }
+      prose = filtered + collectReferences(prose.slice(from), detached);
+    }
+    parts.push({ prose });
+  };
   let at = 0;
 
   for (const span of cardSpans(text)) {
-    parts.push({ prose: text.slice(at, span.start) });
+    addProse(text.slice(at, span.start));
     const body = span.bare ? `<card>\n${text.slice(span.start, span.bare.bodyEnd)}` : text.slice(span.start, span.closed ? span.end - span.tag.length - 3 : span.end);
 
-    parts.push({ card: span.tag === "card" ? parseCard(body, span.closed) : parseApp(body, span.closed, span.tag) });
+    const refs: References = { cites: [], prose: [] };
+    const card = span.tag === "card" ? parseCard(body, span.closed, refs) : parseApp(body, span.closed, span.tag);
+    parts.push({ card });
+    const local = card?.blocks.filter((block) => block.kind === "sketches" || block.kind === "diagram") ?? [];
+
+    groups.push(...local);
+    if (span.bare) detached.cites.push(...refs.cites);
+    else bindReferences(local, refs.cites);
+    if (refs.prose.length) parts.push({ prose: refs.prose.join("\n") });
     at = span.end;
   }
 
-  if (at < text.length) parts.push({ prose: text.slice(at).replace(/(?:<(?:sk(?:e(?:t(?:ch?)?)?)?|c(?:a(?:r(?:d)?)?|i(?:t(?:e(?:\s[^>\n]*)?)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|<\/c(?:i(?:t(?:e)?)?)?|\{=[\w-]*)$/, "") });
+  if (at < text.length) addProse(text.slice(at).replace(/(?:<(?:sk(?:e(?:t(?:ch?)?)?)?|c(?:a(?:r(?:d)?)?|i(?:t(?:e(?:\s[^>\n]*)?)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|<\/c(?:i(?:t(?:e)?)?)?|\{=[\w-]*)$/, ""));
 
+  bindReferences(groups, detached.cites);
   return parts;
 }
 
@@ -765,7 +779,7 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
       case "app": return b.surface === "ui" ? `（界面：${b.title}）` : `（小程序：${b.title}）`;
       case "fields": return b.items.map((f) => `- ${f.label}：${f.value || "（待填）"}${f.options ? `（可选：${f.options.join(" / ")}）` : ""}`).join("\n");
       case "sketches": return sketchesMarkdown(b, sources);
-      case "diagram": return [`\`\`\`mermaid\n${b.source}\n\`\`\``, ...Object.entries(b.cites).map(([node, cite]) => { const c = resolveDiagramCite(cite, sources); return c ? (!("text" in cite) ? `- ${diagramLabel(b.source, node)}：${c.url ? `[查看原文](${c.url})` : c.from ?? "已读取的页面"}` : `- ${diagramLabel(b.source, node)}：“${c.text}”${c.from ? `（${c.from}）` : ""}`) : `- ${diagramLabel(b.source, node)}：来源未能核对`; })].join("\n");
+      case "diagram": return [`\`\`\`mermaid\n${b.source}\n\`\`\``, ...(b.stray ? [`有 ${b.stray} 处来源未能核对`] : []), ...Object.entries(b.cites).map(([node, cite]) => { const c = resolveDiagramCite(cite, sources); return c ? (!("text" in cite) ? `- ${diagramLabel(b.source, node)}：${c.url ? `[查看原文](${c.url})` : c.from ?? "已读取的页面"}` : `- ${diagramLabel(b.source, node)}：“${c.text}”${c.from ? `（${c.from}）` : ""}`) : `- ${diagramLabel(b.source, node)}：来源未能核对`; })].join("\n");
     }
   }), c.source ? `来源：${c.source}` : ""].filter(Boolean).join("\n\n");
 

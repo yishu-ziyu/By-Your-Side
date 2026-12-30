@@ -118,8 +118,8 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
       }).join("")}${sketchNotesHtml(b, `b${i}`)}</div>`;
     case "diagram": {
       const cites = Object.entries(b.cites).flatMap(([node, cite]) => { const value = resolveDiagramCite(cite, sources); return value ? [[node, value] as const] : []; });
-      const missing = Object.keys(b.cites).length - cites.length;
-      const list = cites.length ? `<ul class="gc-cites" hidden>${cites.map(([node, c]) => `<li data-node="${esc(node)}" data-from="${esc(c.from ?? "")}" data-source-url="${esc(c.url ?? "")}" data-anchor="${esc(c.anchor ?? "")}" data-before="${esc(c.before ?? "")}" data-near="${esc(c.near ?? "")}">${esc(c.text)}</li>`).join("")}</ul><div class="gc-diagram-hint">点方块看原文</div><div class="gc-quote" hidden><div class="gc-quote-from"></div><q></q>${cites.some(([, c]) => c.url) ? '<div><a class="gc-source-link" hidden target="_blank" rel="noopener noreferrer">查看原文</a></div>' : ""}</div>` : "";
+      const missing = Object.keys(b.cites).length - cites.length + (b.stray ?? 0);
+      const list = cites.length ? `<ul class="gc-cites" hidden>${cites.map(([node, c]) => `<li data-node="${esc(node)}" data-from="${esc(c.from ?? "")}" data-source-url="${esc(c.url ?? "")}" data-anchor="${esc(c.anchor ?? "")}" data-before="${esc(c.before ?? "")}" data-near="${esc(c.near ?? "")}">${esc(c.text)}</li>`).join("")}</ul><div class="gc-diagram-hint gc-diagram-action">点方块看原文</div><div class="gc-quote" hidden><div class="gc-quote-from"></div><q></q>${cites.some(([, c]) => c.url) ? '<div><a class="gc-source-link" hidden target="_blank" rel="noopener noreferrer">查看原文</a></div>' : ""}</div>` : "";
 
       return keyed(`b${i}`, `<div class="gc-diagram" data-diagram="${encodeURIComponent(b.source)}"><div class="gc-diagram-canvas"></div>${list}${missing ? `<div class="gc-diagram-hint">有 ${missing} 处来源未能核对</div>` : ""}</div>`);
     }
@@ -304,7 +304,7 @@ async function drawDiagram(figure: HTMLElement): Promise<void> {
     pre.textContent = source;
     canvas.replaceChildren(pre);
 
-    for (const el of figure.querySelectorAll(":scope > .gc-diagram-hint, :scope > .gc-quote")) el.remove();
+    for (const el of figure.querySelectorAll(":scope > .gc-diagram-action, :scope > .gc-quote")) el.remove();
   };
   const cited = new Set([...figure.querySelectorAll<HTMLElement>(":scope > .gc-cites > li")].map((li) => li.dataset.node));
 

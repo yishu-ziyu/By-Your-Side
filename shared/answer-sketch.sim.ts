@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerMarkdown, answerSpeech, blockCites, cardPreview, splitAnswer } from "./answer-cards.js";
+import { AnswerSourceTurns } from "./answer-source.js";
 import type { Sketch } from "./answer-sketch.js";
 import { IncrementalBlockFreezer } from "./block-freezer.js";
 
@@ -256,4 +257,58 @@ test("同一回答中跨正文的重名示意、重复节点属性不能靠次�
     assert.match(answerMarkdown(text), /有 1 处来源未能核对/);
     assert.doesNotMatch(answerMarkdown(text), /<cite/);
   }
+});
+
+test("同一卡片内流程图节点与示意编号或名称冲突时不猜，独立卡片可以复用编号", () => {
+  for (const key of ["tip", "Tooltip"]) {
+    const flow = `<diagram>flowchart TB\n${key}["设置"] --> End["关闭"]</diagram>`;
+    const cite = `<cite node="${key}" source="s1234abcd" anchor="opens on click"></cite>`;
+    for (const body of [flow + cite + TIP, flow + TIP + cite, TIP + cite + flow, TIP + flow + cite]) {
+      const text = `<card>${body}</card>`;
+      assert.deepEqual(cards(text).flatMap((c) => c.blocks.flatMap(blockCites)), []);
+      assert.match(answerMarkdown(text), /有 1 处来源未能核对/);
+    }
+    const separate = `<card>${flow}${cite}</card><card>${TIP}${cite}</card>`;
+    assert.deepEqual(cards(separate).map((c) => c.blocks.flatMap(blockCites).length), [1, 1]);
+  }
+});
+
+test("正文夹在两个裸示意中间，来源可以在其目标前后出现", () => {
+  const prose = '<cite source="s11223344" anchor="plain text label">保留原句</cite>';
+  const tip = '<cite node="tip" source="s1234abcd" anchor="appear on hover"></cite>';
+  const pop = '<cite node="pop" source="s5678abcd" anchor="opens on click"></cite>';
+  for (const text of [TIP + prose + pop + POP + tip, POP + prose + tip + TIP + pop]) {
+    const owners = cards(text).flatMap((c) => c.blocks.flatMap((b) => b.kind === "sketches" ? b.sketches : []));
+    assert.deepEqual(owners.map((s) => s.cites?.map((ref) => ref.node)), owners.map((s) => [s.id]));
+    assert.match(answerMarkdown(text), /保留原句/);
+    assert.doesNotMatch(answerMarkdown(text), /<\/?cite|处来源未能核对/);
+  }
+});
+
+test("正文停在结束标记的每个位置都只保留文字", () => {
+  const prefix = TIP + '<cite source="s5678abcd" anchor="opens on click">点击才展开';
+  for (let i = 0; i <= "</cite>".length; i++) {
+    const md = answerMarkdown(prefix + "</cite>".slice(0, i));
+    assert.match(md, /点击才展开$/);
+    assert.doesNotMatch(md, /<cite/);
+  }
+});
+
+test("同一轮冲突的文档编号不按先后选取，不同轮重用编号不改写旧原文", () => {
+  const turns = new AnswerSourceTurns();
+  const a = { id: "s11111111", text: "甲的原文", from: "https://example.org/a" };
+  const b = { ...a, text: "乙的原文", from: "https://example.org/b" };
+  turns.select("first");
+  turns.receive([a]);
+  const first = turns.current;
+  turns.beginTurn();
+  turns.select("second");
+  turns.receive([b]);
+  assert.equal(first.get(a.id), a);
+  assert.equal(turns.current.get(a.id), b);
+  turns.select("first");
+  assert.equal(turns.current.get(a.id), a);
+  turns.beginTurn();
+  turns.receive([a, b, a]);
+  assert.equal(turns.current.has(a.id), false);
 });
