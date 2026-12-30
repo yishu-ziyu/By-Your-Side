@@ -21,7 +21,7 @@ function fieldLabel(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEleme
 }
 
 const secretField = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean =>
-  looksLikeCard(el.value) || !!readFieldInPage.call(el, null, 0, SENSITIVE_FIELD_NAME.source)?.sensitive || keptOutOfLog(`${el.getAttribute('autocomplete') ?? ''} ${el.name} ${el.id} ${fieldLabel(el)}`);
+  looksLikeCard(el.value) || !!readFieldInPage.call(el, null, 0, SENSITIVE_FIELD_NAME.source)?.secret || keptOutOfLog(`${el.getAttribute('autocomplete') ?? ''} ${el.name} ${el.id} ${fieldLabel(el)}`);
 
 const typedField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
   (t instanceof HTMLInputElement && !['checkbox', 'radio', 'submit', 'button', 'hidden', 'file', 'range', 'color'].includes(t.type)) || t instanceof HTMLTextAreaElement;

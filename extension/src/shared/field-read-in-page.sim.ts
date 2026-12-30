@@ -62,3 +62,12 @@ test("a secret field counts however its words are joined or cased", () => {
     assert.equal(read(new Field("input", "text", attrs))?.value, "482913", JSON.stringify(attrs));
   }
 });
+
+test("a dropdown named for a secret is marked so, and its choice still reads for the assistant to pick one", () => {
+  const marked = inPage.call(new Field("select", "select-one", { name: "card_number" }, "付款账户"), null, 500, SENSITIVE_FIELD_NAME.source) as { secret?: true; sensitive?: true; value?: string };
+  assert.deepEqual([marked.secret, marked.sensitive, marked.value], [true, undefined, "4829"]);
+  const typed = inPage.call(new Field("input", "text", { name: "otpCode" }), null, 500, SENSITIVE_FIELD_NAME.source) as { secret?: true; sensitive?: true };
+  assert.deepEqual([typed.secret, typed.sensitive], [true, true]);
+  const plain = inPage.call(new Field("select", "select-one", { name: "country" }, "国家"), null, 500, SENSITIVE_FIELD_NAME.source) as { secret?: true };
+  assert.equal(plain.secret, undefined);
+});

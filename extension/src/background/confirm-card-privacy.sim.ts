@@ -130,3 +130,27 @@ test("格式明确的密钥和登录令牌在摘要和清单里都遮住，长�
     assert.ok(!JSON.stringify(shown).includes(secret.slice(0, 8)), JSON.stringify(shown));
   }
 });
+
+function select(name: string, label: string, chosen: string, options: string[] = [chosen], wrapped = false) {
+  const field = h("select", { name }, ...options.map(option => h("option", {}, option)));
+  const tag = wrapped ? h("label", {}, h("span", {}, label), field) : h("label", {}, h("span", {}, label));
+  Object.assign(field, { type: "select-one", name, value: chosen, labels: label ? [tag] : [], selectedOptions: [{ text: chosen, value: chosen }] });
+
+  return { field, place: wrapped ? tag : field };
+}
+
+test("下拉框栏名是秘密栏时，确认卡也遮住选中项", async () => {
+  const shown = await card(
+    select("card_number", "付款账户", ACCOUNT).place,
+    select("pay_from", "银行卡", "4111111111111111").place,
+    select("holder", "身份证", "11010519491231002X", undefined, true).place,
+  );
+  const text = JSON.stringify(shown);
+  assert.deepEqual([ACCOUNT, "4111111111111111", "11010519491231002X"].filter(secret => text.includes(secret)), [], text);
+  assert.deepEqual(shown.fields?.items.map(item => "value" in item && item.value), ["••••", "••••", "••••"]);
+});
+
+test("包着下拉框的标签连选项文字一起带上时，选项里的字不让整栏被遮", async () => {
+  const shown = await card(select("doc_type", "证件类型", "护照", ["身份证", "护照"], true).place);
+  assert.deepEqual(shown.fields?.items, [{ name: "证件类型", value: "护照" }]);
+});

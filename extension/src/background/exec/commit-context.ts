@@ -95,7 +95,7 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
     const picks = /^(checkbox|radio)$/.test(field.type);
     const name = ownName(field, picks), value = held(field, picks);
     values.push(value);
-    const hidden = !!read.call(field, null, 0, sensitiveName)?.sensitive;
+    const hidden = !!read.call(field, null, 0, sensitiveName)?.secret;
     const label = cut(name, 80);
     if (value) shown.push(picks ? label : (label ? label + "：" : "") + (hidden ? "••••" : cut(value, 60)));
     const title = label || (picks ? "未命名的选项" : "未命名的栏");
