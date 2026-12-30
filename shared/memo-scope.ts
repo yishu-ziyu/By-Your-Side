@@ -48,16 +48,22 @@ const otherLimits = (()=>{
   const which = /(?:任何|所有|这些|其中的)?(?:外部|内部)?/.source; // WHY: hardcode-ok A modifier of the navigation target is not itself the object.
   const link = which+/(?:超?链接|网址|网页地址)/.source; // WHY: hardcode-ok A link can be followed separately from reading its parent.
   const media = which+/(?:图片|配图|附件|文件)/.source; // WHY: hardcode-ok A transfer restriction applies to the named attachment.
-  const bind = (operation: RegExp, object:string, container="")=>{
+  const bind = (operation: RegExp, object:string, container="", suffix="")=>{
     const action=operation.source, target=container+object;
-    return "(?:"+target+refusal+action+"|"+container+refusal+"(?:"+action+target+"|(?:把|将)"+target+action+"))"; // WHY: hardcode-ok Bind object-first, verb-first and disposal constructions to one operation.
+    const predicate="(?:"+action+target+"|(?:把|将)"+target+action+")"+suffix; // WHY: hardcode-ok A named object can precede or follow its verb.
+    return {first:"(?:"+target+refusal+action+suffix+"|"+container+refusal+predicate+")", predicate};
   };
-  return new RegExp([
+  const actions=[
     bind(/(?:打开|访问|点击|点开|跳转到|跟随)/,link,location), // WHY: hardcode-ok Opening a link is not opening the note.
     bind(/(?:下载|保存|打开|上传)/,media,location), // WHY: hardcode-ok Match only an explicit media target.
-    bind(/(?:翻译|机翻)/,body)+/(?:[成为到]\p{Letter}{1,8}?(?:语|文))?/u.source, // WHY: hardcode-ok Negative translation instructions may name a target language.
+    bind(/(?:翻译|机翻)/,body,"",/(?:[成为到]\p{Letter}{1,8}?(?:语|文))?/u.source), // WHY: hardcode-ok Translation instructions can name a target language.
     bind(/(?:修改|更改|编辑|改动?|重写|删除)/,body), // WHY: hardcode-ok A request to leave the text intact still permits proofreading.
-  ].join("|"),"gu");
+  ];
+  // WHY: A shared negative governs the entire list. Never discard it while an unrecognised action such as reading the text remains.
+  const first=actions.map(a=>a.first).join("|");
+  const next=actions.map(a=>a.predicate).join("|");
+  const join=/(?:或(?:者)?|和|与|及|以及|、|并且|也)/.source; // WHY: hardcode-ok Conjoined actions may use one negative or repeat it.
+  return new RegExp("(?:"+first+")(?:"+join+"(?:"+next+"|"+first+"))*"+/(?:了|吧|即可)?[.?\s]*$/.source,"gu"); // WHY: hardcode-ok Require the end of the clause.
 })();
 
 function restrictsProse(clause:string):boolean {
@@ -71,8 +77,6 @@ function restrictsProse(clause:string):boolean {
     const start=word.index+(denyAction.test(word.segment) ? 0 : Math.max(0,embedded));
     const directive=part.slice(start,start+10);
     if (!denyAction.test(directive)) continue;
-    // WHY: Refusing to edit a document does not withhold it from a requested proofread.
-    if (/^(?:不(?:要|必|用|准|得|能|许|允许)?|别|无需|禁止|请勿|勿)(?:再|直接)?(?:改动?|修改|更改|编辑|删|重写)/u.test(directive)) continue; // WHY: hardcode-ok Only distinguish the action being declined.
     return true;
   }
   return false;
