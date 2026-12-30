@@ -189,7 +189,11 @@ test("真正取消过的问题，重启后重试也不重做，并说清楚", as
   assert.equal(back.last("default", again)?.status, "rejected");
   assert.match(back.last("default", again)!.message, /取消/);
   const fresh = await back.send("default", { text: "做到一半取消的" });
+  assert.notEqual(fresh.requestId, ask.requestId);
   assert.equal(back.last("default", fresh)?.status, "accepted", "重新输入发送不受影响");
+  assert.equal(count(back, "做到一半取消的"), 1);
+  const records = (await back.records()).filter(task => task.goal === fresh.text);
+  assert.deepEqual(records.map(task => task.state).sort(), ["cancelled", "running"]);
   back.manager.dispose();
 });
 

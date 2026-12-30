@@ -22,7 +22,6 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
   const state: SavedWorld = structuredClone(saved ?? { summaries: [], jobs: [], snapshots: {}, records: null });
   const sessions = new Map<string, Session>();
   const sent: ServerMessage[] = [];
-  let asked = 0;
 
   const persistence: ConversationPersistence = {
     load: () => structuredClone(state.summaries),
@@ -102,8 +101,7 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
   };
 
   async function send(id: string, request: Partial<TaskActionRequest> & { text?: string }): Promise<TaskActionRequest> {
-    asked += 1;
-    const full: TaskActionRequest = { requestId: `ask-${asked}`, conversationId: id, source: "text", action: "start", expectedRunId: panelRun(id), ...request };
+    const full: TaskActionRequest = { requestId: crypto.randomUUID(), conversationId: id, source: "text", action: "start", expectedRunId: panelRun(id), ...request };
     await manager.handleMessage({ type: "task_action", conversationId: id, request: full });
     await settle();
 
