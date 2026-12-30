@@ -7,7 +7,9 @@ const DEFAULT_STYLE = { display: "block", visibility: "visible", opacity: "1", p
 export class FakeText {
   readonly nodeType = 3;
   parentElement: FakeElement | null = null;
-  constructor(readonly textContent: string) {}
+  constructor(public data: string) {}
+  get textContent() { return this.data; }
+  get length() { return this.data.length; }
 }
 
 export class FakeElement {
@@ -35,6 +37,7 @@ export class FakeElement {
     for (const child of children) this.appendChild(child);
   }
 
+  get title() { return this.getAttribute("title") ?? ""; }
   get id() { return this.getAttribute("id") ?? ""; }
   get isContentEditable(): boolean { return this.getAttribute("contenteditable") === "true" || !!this.parentElement?.isContentEditable; }
   get children() { return this.childNodes.filter((node): node is FakeElement => node instanceof FakeElement); }
@@ -66,16 +69,18 @@ export class FakeElement {
 
   matches(selector: string): boolean {
     return selector.split(",").some(part => {
-      const parsed = /^([a-z0-9]*|\*)(?:#([\w-]+))?((?:\[[^\]]+\])*)$/i.exec(part.trim());
+      const [, wantedPart = "", not] = /^(.*?)(?::not\((.+)\))?$/.exec(part.trim())!;
+      if (not && this.matches(not)) return false;
+      const parsed = /^([a-z0-9]*|\*)(?:#([\w-]+))?((?:\[[^\]]+\])*)$/i.exec(wantedPart.replace(/\.([\w-]+)/g, '[class="$1"]'));
       if (!parsed) throw new Error("测试页不认识选择器：" + part);
       const [, tag, id, conditions = ""] = parsed;
       if (tag && tag !== "*" && tag.toUpperCase() !== this.tagName) return false;
       if (id && id !== this.id) return false;
-      return [...conditions.matchAll(/\[([\w-]+)(?:(\*?=)"?([^"\]]*?)"?( i)?)?\]/g)].every(([, name = "", operator, wanted = "", fold]) => {
+      return [...conditions.matchAll(/\[([\w-]+)(?:([*^]?=)"?([^"\]]*?)"?( i)?)?\]/g)].every(([, name = "", operator, wanted = "", fold]) => {
         const own = this.getAttribute(name);
         if (own === null) return false;
         const [left, right] = fold ? [own.toLowerCase(), wanted.toLowerCase()] : [own, wanted];
-        return !operator || (operator === "=" ? left === right : left.includes(right));
+        return !operator || (operator === "=" ? left === right : operator === "^=" ? left.startsWith(right) : left.includes(right));
       });
     });
   }
@@ -114,6 +119,13 @@ export function installFakePage(body: FakeElement, options: { title?: string; ac
     querySelector: (selector: string) => html.querySelector(selector),
     querySelectorAll: (selector: string) => html.querySelectorAll(selector),
     elementFromPoint: (x: number, y: number) => at(html, x, y),
+    getElementById: (id: string) => html.querySelectorAll("*").find(el => el.id === id) ?? null,
+    getElementsByName: (name: string) => html.querySelectorAll(`[name="${name}"]`),
+    createTreeWalker: (root: FakeElement) => {
+      const texts = (el: FakeElement): FakeText[] => el.childNodes.flatMap(node => node instanceof FakeText ? [node] : texts(node));
+      const left = texts(root);
+      return { nextNode: () => left.shift() ?? null };
+    },
     createElement: (tag: string) => h(tag),
     createRange: () => {
       let rect: Rect = NO_BOX;
@@ -121,7 +133,7 @@ export function installFakePage(body: FakeElement, options: { title?: string; ac
     },
   };
   const page = {
-    document, Element: FakeElement, HTMLElement: FakeElement, ShadowRoot: class {}, CSS: { escape: (text: string) => text },
+    document, Element: FakeElement, HTMLElement: FakeElement, Text: FakeText, NodeFilter: { SHOW_TEXT: 4 }, ShadowRoot: class {}, CSS: { escape: (text: string) => text },
     getComputedStyle: (el: FakeElement) => el.computed,
     innerWidth: width, innerHeight: height, scrollX: 0, scrollY: 0,
     addEventListener: (type: string, listener: (event: unknown) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)); },
