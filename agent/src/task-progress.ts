@@ -3,7 +3,7 @@ import { TaskGoalBook } from './task-goals.js';
 import type { ServerMessage, PageContext, Attachment } from "../../shared/protocol.js";
 import type { TaskProgressSnapshot, UserDelivery, UserDeliveryRemainingItem, UserDeliverySourceRef, VoiceConversationContext } from "../../shared/voice.js";
 import { USER_DELIVERY_FACT_DESCRIPTION_MAX, USER_DELIVERY_FACT_ITEM_MAX, USER_DELIVERY_SOURCE_MAX, deliveryTextWithNote } from "../../shared/voice.js";
-import { foldedEffects, deriveResultDescription, extractResultTarget, isSupersededUnknown, isUnrunAttempt, resultLocksWhenUnknown, resultToolHasWriteEffect, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration } from "../../shared/task-results.js";
+import { foldedEffects, deriveResultDescription, extractResultTarget, isSupersededUnknown, resultLocksWhenUnknown, resultToolHasWriteEffect, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration } from "../../shared/task-results.js";
 import { UserDeliveryLedger } from "./user-delivery-ledger.js";
 import { TaskResultBook } from "./task-results.js";
 import { sanitizeTrace } from "../../shared/trace-sanitize.js";
@@ -129,7 +129,7 @@ export class TaskProgress {
       if (delivered.length >= USER_DELIVERY_FACT_ITEM_MAX) break;
     }
 
-    const allRemaining = items.filter((item) => ["pending", "blocked", "unknown"].includes(item.status) && !('tool' in item && (isSupersededUnknown(item, executionItems) || isUnrunAttempt(item))));
+    const allRemaining = items.filter((item) => ["pending", "blocked", "unknown"].includes(item.status) && !('tool' in item && isSupersededUnknown(item, executionItems)));
     const remaining: UserDeliveryRemainingItem[] = [];
 
     for (const item of allRemaining) {
@@ -393,17 +393,18 @@ return;}
   hasFinding(): boolean { return this.ledger.hasFinding(); }
   markPlayback(id: string, status: "speaking" | "played"): UserDelivery | null { return this.ledger.markPlayback(id, status); }
   // WHY: a program that stopped on one of its steps adds no fact of its own, and an attempt that never ran is not a failure of what the user asked.
-  private settleAttempt(member: string, e: Extract<import("../../shared/protocol.js").AgentUiEvent, {kind:"tool_end"}>, started: {stepFailure?:'not_run'|'failed'}): 'ran' | 'unrun' | 'repeats_step' {
+  private settleAttempt(member: string, e: Extract<import("../../shared/protocol.js").AgentUiEvent, {kind:"tool_end"}>, started: {stepFailure?:'not_run'|'failed'}): { speaks: boolean; unrun?: { heldReason?: import("../../shared/protocol.js").HeldReason; repeatsStep?: true } } {
     const program = e.parentToolCallId ? this.tools.get(`${member}:${e.parentToolCallId}`) : undefined;
     const neverRan = e.executionFact === 'not_executed';
 
     if (program) program.stepFailure = !e.isError ? undefined : neverRan ? 'not_run' : 'failed';
 
-    if (!e.isError) return 'ran';
+    if (!e.isError) return { speaks: true };
+    const held = e.heldReason ? { heldReason: e.heldReason } : {};
 
-    if (started.stepFailure) return started.stepFailure === 'not_run' ? 'unrun' : 'repeats_step';
+    if (started.stepFailure) return { speaks: false, ...(started.stepFailure === 'not_run' ? { unrun: { ...held, repeatsStep: true as const } } : {}) };
 
-    return neverRan ? 'unrun' : 'ran';
+    return neverRan ? { speaks: false, unrun: held } : { speaks: true };
   }
 
   observe(message: ServerMessage): void {
@@ -577,11 +578,10 @@ if(page)this.recoveryInput.page=page;
       }
 
       const fact = e.executionFact;
-      const attempt = this.settleAttempt(member, e, started);
-      const unrun = attempt === 'unrun';
+      const { speaks, unrun } = this.settleAttempt(member, e, started);
 
       if (!this.cancelled) {
-        if (attempt === 'ran') {
+        if (speaks) {
           this.lastAction = { action: started.action, failed: e.isError, at: this.clock(), ...(e.isError && e.reason ? {reason:e.reason.slice(0,100)} : {}) };
 
           if(!isResultMetaTool(e.name))this.lastBrowserFailed=e.isError;
@@ -604,13 +604,13 @@ if(page)this.recoveryInput.page=page;
 
         if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) this.lastReadAt = this.clock();
         this.results.noteEnd({ toolCallId: e.toolCallId, name: e.name, target: started.target, member, runId: this.runId, failed: e.isError, executionFact: fact,
-          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, ...(e.isError ? {notRun:unrun} : {}) });
+          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, unrun });
 
-        if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
+        if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!unrun&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
 
         if(started.durableEffect&&OPAQUE_EFFECT_TOOLS.has(e.name)&&fact!=='not_executed')this.opaqueEffectRan=true;
 
-        if(resultLocksWhenUnknown({tool:e.name,evidence:{effectful:started.durableEffect}})&&e.isError&&fact!=='not_executed'&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.unresolvedEffect=true;
+        if(resultLocksWhenUnknown({tool:e.name,evidence:{effectful:started.durableEffect}})&&e.isError&&fact!=='not_executed'&&!unrun&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.unresolvedEffect=true;
         this.foldCompletedResultsIfFull();
       }
     } else if (e.kind === "tool_late_result") {
@@ -632,6 +632,10 @@ if(page)this.recoveryInput.page=page;
     const snapshot:TaskProgressSnapshot = { goalPlan: this.goals.snapshot(), conversationId: this.conversationId, observedAt: this.clock(), state, goal: this.goal, startedAt: this.startedAt, runId: this.runId,
       active: [...this.tools.values()].slice(-12).map(({ member, action, since }) => ({ member, action, since })), lastAction: this.lastAction ? { ...this.lastAction } : null, lastReadAt: this.lastReadAt ?? undefined, successVerified: false, conversationContext,
       results: this.results.list(), executionState: this.results.state(), resultState: this.results.state() };
+
+    const unrunAttempts = this.results.unrunAttempts();
+
+    if (unrunAttempts.length) snapshot.unrunAttempts = unrunAttempts;
 
     if (this.continuation) snapshot.continuation = structuredClone(this.continuation);
     if (this.checking === "answered") snapshot.checking = true;

@@ -10,6 +10,8 @@ import {
   isSupersededUnknown,
   isTaskResultItem,
   isUnrunAttempt,
+  coversAttempt,
+  MAX_UNRUN_ATTEMPTS,
   normalizeTaskResultRegistration,
   resultCanUseExecution,
   resultStateOf,
@@ -20,8 +22,10 @@ import {
   type TaskResultItem,
   type TaskResultRegistration,
   type TaskResultState,
+  type UnrunAttempt,
 } from "../../shared/task-results.js";
 import type { TaskProgressSnapshot } from "../../shared/voice.js";
+import type { HeldReason } from "../../shared/protocol.js";
 
 
 const AUTO_RESULT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(["tab_ownership", "share_tab", "js", "scroll", "hover", "ask_user_to_point"]);
@@ -39,9 +43,40 @@ export class TaskResultBook {
   }
 
   private foldedIds = new Set<string>();
-  private beforeAttempt = new Map<string, TaskResultItem>();
+  // WHY: keyed by call, not item, because a registration may rename the item while the call is in flight. null means the call created it.
+  private beforeAttempt = new Map<string, TaskResultItem | null>();
+  private unrun: UnrunAttempt[] = [];
 
-  clear(): void { this.items = []; this.foldedIds.clear(); this.beforeAttempt.clear(); }
+  clear(): void { this.items = []; this.foldedIds.clear(); this.beforeAttempt.clear(); this.unrun = []; }
+
+  unrunAttempts(): UnrunAttempt[] { return this.unrun.map(attempt => ({ ...attempt })); }
+
+  private withdraw(item: TaskResultItem, prior: TaskResultItem | null): boolean {
+    if (prior?.id === item.id) {
+      delete item.reason;
+      Object.assign(item, prior);
+
+      return false;
+    }
+
+    if (!prior && item.id.startsWith(AUTO_RESULT_ID_PREFIX)) {
+      this.items = this.items.filter(candidate => candidate !== item);
+
+      return true;
+    }
+
+    item.status = "pending";
+    item.evidence = null;
+    delete item.reason;
+
+    return false;
+  }
+
+  private noteUnrun(attempt: UnrunAttempt): void {
+    const earlier = this.unrun.find(candidate => coversAttempt(candidate, attempt));
+    const heldReason = attempt.heldReason ?? earlier?.heldReason;
+    this.unrun = [...this.unrun.filter(candidate => !coversAttempt(candidate, attempt)), heldReason ? { ...attempt, heldReason } : attempt].slice(-MAX_UNRUN_ATTEMPTS);
+  }
 
   fold(): string[] {
     const settled = this.items.filter(item => item.status === "satisfied" || isSupersededUnknown(item, this.items));
@@ -97,13 +132,12 @@ export class TaskResultBook {
       if (existing.status === "pending" && existing.evidence) continue;
       Object.assign(existing, intent, { status: "pending", evidence: null });
       delete existing.reason;
-      delete existing.notRun;
     }
   }
 
   revise(): void {
-    // WHY: reopening an attempt that never ran would turn it into an obligation nobody asked for.
-    this.items = this.items.filter(item => !(isUnrunAttempt(item) && item.id.startsWith(AUTO_RESULT_ID_PREFIX)));
+    // WHY: what an attempt was waiting for belongs to the old request; that it never ran stays true.
+    this.unrun = this.unrun.map(({ heldReason: _heldReason, ...attempt }) => attempt);
 
     for (const item of this.items) {
       if (item.status !== "pending" && item.status !== "blocked") continue;
@@ -114,7 +148,6 @@ export class TaskResultBook {
       item.target = null;
       item.evidence = null;
       delete item.reason;
-      delete item.notRun;
     }
   }
 
@@ -127,8 +160,9 @@ export class TaskResultBook {
     }
   }
 
-  restore(snapshot: Pick<TaskProgressSnapshot, "results" | "runId">): void {
+  restore(snapshot: Pick<TaskProgressSnapshot, "results" | "runId" | "unrunAttempts">): void {
     this.beforeAttempt.clear();
+    this.unrun = Array.isArray(snapshot.unrunAttempts) ? snapshot.unrunAttempts.filter(isUnrunAttempt).slice(-MAX_UNRUN_ATTEMPTS).map(attempt => ({ ...attempt })) : [];
 
     if (!Array.isArray(snapshot.results) || snapshot.results.length > 64) { this.items = [];
 
@@ -146,8 +180,6 @@ export class TaskResultBook {
 
       if (item.reason) mapped.reason = item.reason;
 
-      if (item.notRun && status === "blocked") mapped.notRun = true;
-
       return mapped;
     });
   }
@@ -156,31 +188,29 @@ export class TaskResultBook {
     if (!input.runId) return;
 
     if(this.items.some(item=>item.evidence?.toolCallId===input.toolCallId&&item.evidence.member===input.member&&item.evidence.runId===input.runId))return;
-    const item = this.resolveStartItem(input);
+    const resolved = this.resolveStartItem(input);
 
-    if (!item) return;
-
-    if (item.status === "unknown" || item.status === "blocked" && !item.notRun) this.beforeAttempt.set(item.id, { ...item });
-    else this.beforeAttempt.delete(item.id);
-
+    if (!resolved) return;
+    const { item, prior } = resolved;
+    this.beforeAttempt.set(`${input.member}:${input.toolCallId}`, prior);
     item.status = "pending";
     delete item.reason;
-    delete item.notRun;
     const evidence: TaskResultEvidence = { toolCallId: input.toolCallId, tool: input.name, target: input.target, member: input.member, runId: input.runId, observedAt: this.clock() };
 
     if (input.effectful && !isWriteTool(input.name)) evidence.effectful = true;
     item.evidence = evidence;
   }
 
-  private resolveStartItem(input: { name: string; target: string | null; description?: string; effectful?:boolean; recordResult?:boolean }): TaskResultItem | null {
+  private resolveStartItem(input: { name: string; target: string | null; description?: string; effectful?:boolean; recordResult?:boolean }): { item: TaskResultItem; prior: TaskResultItem | null } | null {
     const binding = selectResultBinding(this.items, input.name, input.target, input.description);
 
     if (binding.kind === "exact" || binding.kind === "rebind") {
       const item = this.items.find(candidate => candidate.id === binding.itemId)!;
+      const prior = { ...item };
 
       if (binding.kind === "rebind") item.target = input.target;
 
-      return item;
+      return { item, prior };
     }
 
     if (binding.kind !== "create") return null;
@@ -198,38 +228,51 @@ export class TaskResultBook {
 
     this.items.push(item);
 
-    return item;
+    return { item, prior: null };
   }
 
-  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; reason?: string; notRun?: boolean }): void {
+  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; reason?: string; unrun?: { heldReason?: HeldReason; repeatsStep?: true } }): void {
     if (!input.runId) return;
+    const key = `${input.member}:${input.toolCallId}`;
+    const prior = this.beforeAttempt.get(key) ?? null;
+    this.beforeAttempt.delete(key);
     const write=resultLocksWhenUnknown({tool:input.name,evidence:{effectful:input.effectful}});
     let item = this.items.find(candidate => (candidate.status === "pending" || candidate.status === "unknown") && candidate.evidence?.toolCallId === input.toolCallId && candidate.evidence.member === input.member && candidate.evidence.tool === input.name && candidate.evidence.runId === input.runId && candidate.evidence.target === input.target);
 
-    if(!item&&write&&(input.failed||input.executionFact==='unknown')&&input.executionFact!=='not_executed'&&this.items.length<MAX_TASK_RESULTS){
+    if(!item&&write&&(input.failed||input.executionFact==='unknown')&&input.executionFact!=='not_executed'&&!input.unrun&&this.items.length<MAX_TASK_RESULTS){
       item={id:this.nextAutoId(),description:deriveResultDescription(input.name,undefined,input.target),tool:input.name,target:input.target,status:'pending',evidence:null};
       this.items.push(item);
     }
 
-    if (!item || !resultCanUseExecution(item.status === "unknown" ? {...item,status:"pending"} : item, input.name, input.target)) return;
+    const usable = item && resultCanUseExecution(item.status === "unknown" ? {...item,status:"pending"} : item, input.name, input.target) ? item : null;
 
-    const prior = this.beforeAttempt.get(item.id);
-    this.beforeAttempt.delete(item.id);
-    const unrun = input.failed ? input.notRun ?? input.executionFact === "not_executed" : input.executionFact === "not_executed";
+    if (!input.failed && input.executionFact !== 'not_executed') {
+      this.unrun = this.unrun.filter(attempt => !coversAttempt(attempt, { tool: input.name, target: input.target, description: usable?.description }));
+    }
 
-    // WHY: trying again without running leaves what is already owed (an unconfirmed write, a real failure) exactly as it was.
-    if (unrun && prior) {
-      Object.assign(item, prior);
+    // WHY: trying without running leaves what is already owed (a registered step, an unconfirmed write, a real failure) exactly as it was.
+    if (input.unrun) {
+      const attempt: UnrunAttempt = { tool: input.name, target: input.target, description: usable?.description ?? deriveResultDescription(input.name, undefined, input.target) };
+      const removed = usable !== null && this.withdraw(usable, prior);
+      const heldReason = input.unrun.heldReason;
+
+      if (input.unrun.repeatsStep) return;
+
+      if (heldReason) this.noteUnrun({ ...attempt, heldReason });
+      else if (removed && write) this.noteUnrun(attempt);
 
       return;
     }
+
+    if (!usable) return;
+    item = usable;
 
     if (!input.failed) {
       delete item.reason;
 
       if (input.executionFact === "not_executed") {
-        item.status = "pending";
-        item.evidence = null;
+        if (prior) this.withdraw(item, prior);
+        else { item.status = "pending"; item.evidence = null; }
 
         return;
       } else {
@@ -238,10 +281,7 @@ export class TaskResultBook {
     } else {
       if (input.reason) item.reason = input.reason;
       else delete item.reason;
-      if (unrun) {
-        item.status = "blocked";
-        item.notRun = true;
-      } else if (input.name === "page_translation" && input.executionFact === "executed") {
+      if (input.name === "page_translation" && input.executionFact === "executed") {
         item.status = "blocked";
       } else if (write) {
         item.status = "unknown";
@@ -262,11 +302,15 @@ export class TaskResultBook {
     const item = this.items.find(candidate => candidate.status === "unknown" && candidate.evidence?.toolCallId === input.toolCallId && candidate.evidence.runId === input.runId);
 
     if (!item) return false;
-    item.status = input.executionFact==='not_executed'?'blocked':'satisfied';
 
-    if (item.status === 'blocked') item.notRun = true;
+    if (input.executionFact === 'not_executed') {
+      if (this.withdraw(item, null) && resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description });
 
-    if (item.status === 'satisfied') delete item.reason;
+      return true;
+    }
+
+    item.status = 'satisfied';
+    delete item.reason;
 
     return true;
   }

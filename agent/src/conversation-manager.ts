@@ -36,7 +36,7 @@ import { TaskProgress } from "./task-progress.js";
 import { TaskContinuationObserver } from './task-continuation.js';
 import type { TaskContinuation } from '../../shared/task-continuation.js';
 import type { TaskProgressSnapshot, UserDeliveryFacts, VoiceRouteContext, VoiceRouteResult, VoiceTarget } from "../../shared/voice.js";
-import { projectTaskView } from "../../shared/task-view.js";
+import { projectTaskView, undoneAttempts } from "../../shared/task-view.js";
 import { isTaskActionRequest, type TaskActionRequest, type TaskReceipt } from "../../shared/task-actions.js";
 import { TaskDispatcher, TaskActionRejected, TaskActionFailed } from "./task-dispatcher.js";
 import {normalizeSpeech,progressSpeech} from './voice-receipt.js';
@@ -361,7 +361,7 @@ export class ConversationManager {
       if (!job && !snapshot?.runId && !prior.runId) return prior;
       if (prior.state === 'cancelled' && snapshot?.state !== 'cancelled') return prior;
       const hasActiveContinuation = isActiveContinuation(snapshot?.continuation);
-      const state = recordStateOf({ live: snapshot?.state, queued: job?.state, checkedDone: !hasActiveContinuation && snapshot?.goalCheck?.status === 'done', resumable: () => hasActiveContinuation || (!!snapshot && projectTaskView(snapshot).resumable) });
+      const state = recordStateOf({ live: snapshot?.state, queued: job?.state, checkedDone: !hasActiveContinuation && snapshot?.goalCheck?.status === 'done', resumable: () => hasActiveContinuation || (!!snapshot && (projectTaskView(snapshot).resumable || undoneAttempts(snapshot).length > 0)) });
       const delivery = snapshot?.conversationContext?.latestDelivery;
       const revision = prior.revision + (revised ? 1 : 0);
       const next: TaskRecord = { ...prior, runId: snapshot?.runId ?? prior.runId, state,
@@ -1607,6 +1607,7 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
     const acted=snap.foldedResults?.effects?.acted || (snap.results??[]).some(item=>resultHasWriteEffect(item));
     const committed=snap.foldedResults?.effects?.committed || (snap.results??[]).some(item=>resultLocksWhenUnknown(item));
     const view=projectTaskView(snap);
+    const undone=undoneAttempts(snap).length>0;
     const delivery=snap.conversationContext?.latestDelivery;
     const lastReply=[...(snap.conversationContext?.recentTurns??[])].reverse().find(turn=>turn.role==='assistant')?.text??'';
 
@@ -1621,7 +1622,7 @@ return host?[host]:[];}))].slice(0,16);
       id:snap.runId,conversationId:id,goal:clip(snap.goal,600),
       revisions:(snap.recoveryInput?.requirements??[]).filter(text=>text!==snap.goal).slice(-16).map(text=>clip(text,600)),
       hosts,
-      outcome:outcomeOf(snap.state,snap.goalCheck?snap.goalCheck.status==='done':!view.resumable&&!unfinished.length),
+      outcome:outcomeOf(snap.state,snap.goalCheck?snap.goalCheck.status==='done':!view.resumable&&!unfinished.length&&!undone),
       summary:clip(answerSpeech((delivery?deliveryTextWithNote(delivery):'')||lastReply).replace(/\s+/g,' ').trim(),600),
       unfinished,startedAt:snap.startedAt,endedAt:Date.now(),
     };
@@ -1641,7 +1642,7 @@ return host?[host]:[];}))].slice(0,16);
 
     if(acted)void session?.noticeHabit?.(entry).catch(()=>{});
 
-    if(!committed&&(!snap.goalCheck||snap.goalCheck.status==='done'))return;
+    if(!committed&&!undone&&(!snap.goalCheck||snap.goalCheck.status==='done'))return;
     const written=history.record(entry).catch(()=>{});
 
     const dating=(session?.datePastTask?.(entry)??Promise.resolve(null)).catch(()=>null);

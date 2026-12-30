@@ -1,5 +1,6 @@
 import { taskId } from "./task-actions.js";
 import { isWriteTool } from './effect-policy.js';
+import { isHeldReason, type HeldReason } from './protocol.js';
 
 export const TASK_RESULT_STATES = ["unregistered", "pending", "satisfied", "blocked", "unknown"] as const;
 
@@ -33,12 +34,20 @@ export interface TaskResultItem extends TaskResultRegistration {
   evidence: TaskResultEvidence | null;
   reason?: string;
   supersededBy?: string;
-  // WHY: an attempt that never ran (yielded to the user, declined, precondition unmet) is a step, not something still owed to the user.
-  notRun?: true;
 }
 
-export function isUnrunAttempt(item: Pick<TaskResultItem, "status" | "notRun">): boolean {
-  return item.status === "blocked" && item.notRun === true;
+// WHY: an attempt that never ran is a step, not something owed, so it is kept apart from the items; it only records why it did not run and that the task cannot yet be called done.
+export interface UnrunAttempt {
+  tool: string;
+  target: string | null;
+  description: string;
+  heldReason?: HeldReason;
+}
+
+export const MAX_UNRUN_ATTEMPTS = 16;
+
+export function coversAttempt(attempt: UnrunAttempt, done: Pick<UnrunAttempt, "tool" | "target"> & { description?: string }): boolean {
+  return attempt.tool === done.tool && (done.target !== null && attempt.target === done.target || attempt.description === done.description);
 }
 
 export function resultToolHasWriteEffect(tool:string):boolean {
@@ -156,8 +165,15 @@ export function isTaskResultItem(v: unknown): v is TaskResultItem {
     && TASK_RESULT_ITEM_STATUSES.includes(r.status)
     && (r.evidence === null || isTaskResultEvidence(r.evidence))
     && (r.reason === undefined || text(r.reason, 100))
-    && (r.notRun === undefined || r.notRun === true)
     && (r.supersededBy === undefined || typeof r.supersededBy === 'string' && taskId(r.supersededBy));
+}
+
+export function isUnrunAttempt(v: unknown): v is UnrunAttempt {
+  if (!v || typeof v !== "object") return false;
+  const a = v as UnrunAttempt;
+
+  return text(a.tool, 100) && text(a.description, 600) && (a.target === null || text(a.target, 500))
+    && (a.heldReason === undefined || isHeldReason(a.heldReason));
 }
 
 export function withoutFailureReasons(items: readonly TaskResultItem[]): TaskResultItem[] {

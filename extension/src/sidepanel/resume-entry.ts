@@ -82,7 +82,8 @@ function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: 
 
     if (unverifiedOnly) return phrase("还没确认完成", listed);
 
-    if (every("blocked")) return failedLine(view, listed.length);
+    // WHY: listed goals are the user's own names; only execution entries are named by a guess.
+    if (every("blocked") && !view.goalsListed) return failedLine(view, listed.length);
 
     return !stopped && every("unknown") ? phrase("结果未知", listed) : notDone(listed);
   };
