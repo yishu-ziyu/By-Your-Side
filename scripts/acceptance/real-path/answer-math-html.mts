@@ -48,7 +48,25 @@ const HTML = `网页片段如下。
 
 片段结束。`;
 
-const model = await startScriptedModel([{ match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
+const TABLES = `表格如下。
+
+| 机制 | 价值 | 代价 | 验证 |
+| --- | --- | --- | --- |
+| Compaction with reasons | 保存决策依据与被拒绝的方案 | 摘要可能丢失上下文中的细节 | 比较恢复后重复决策的次数 |
+| Acknowledgement receipt | 确认消息已经送达并被处理 | 增加一次往返和等待的时间 | 统计未确认消息的重发次数 |
+
+| 项目 | 状态 | 数量 | 结果 |
+| --- | --- | --- | --- |
+| 编辑 | 完成 | 3 | 通过 |
+| 校对 | 进行 | 5 | 待定 |
+
+| 状态 | 负责 | 说明 | 校验值 |
+| --- | --- | --- | --- |
+| 已完成 | 米娅 | 这一列的说明比较长，窄栏里要折成几行才放得下 | ${"9f86d081884c7d65".repeat(4)} |
+
+表格结束。`;
+
+const model = await startScriptedModel([{ match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
 const rp = await launchRealPath();
 const { checks, check } = createChecks<Json>();
 
@@ -108,6 +126,73 @@ try {
   await rp.click(panel, gate);
   await until(async () => await rp.evaluate(panel, `document.querySelector('img[src="${imageUrl}"]')?.naturalWidth === 1`) || undefined, 5000, "图片加载");
   check("点开后显示该张图片", imageRequests > 0, imageRequests);
+
+  await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "上一轮结束");
+  await rp.click(panel, "#input"); await rp.typeText(panel, "列四列表格"); await rp.pressEnter(panel);
+  const ANSWER = '[...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.innerText.includes("表格结束"))';
+  await until(async () => await rp.evaluate(panel, `!!${ANSWER}`) || undefined, 30_000, "四列表格显示");
+  await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "表格回答结束");
+  await sleep(1000);
+  type Table = { client: number; scroll: number; height: number; columns: number[]; rows: number[]; split: string[] };
+  const tablesAt = async (width: number) => {
+    await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 2, mobile: false }, panel);
+    await sleep(300);
+    await rp.evaluate(panel, `${ANSWER}.querySelector("table").scrollIntoView({ block: "start" })`);
+    await sleep(200);
+    await rp.screenshot(panel, join(out, `tables-${width}.png`));
+
+    return await rp.evaluate(panel, `(() => {
+      const lines = (cell) => { const r = document.createRange(); r.selectNodeContents(cell); return new Set([...r.getClientRects()].map(b => Math.round(b.top))).size; };
+      const split = (table) => { const hit = []; const walk = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/[A-Za-z]{2,}/g)) { if (/^[a-f0-9]+$/.test(m[0])) continue; const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) hit.push(m[0]); }
+        return hit; };
+      return {
+        page: document.documentElement.scrollWidth <= innerWidth && document.querySelector("#messages").scrollWidth <= document.querySelector("#messages").clientWidth,
+        tables: [...${ANSWER}.querySelectorAll("table")].map(t => ({ client: t.clientWidth, scroll: t.scrollWidth, height: Math.round(t.getBoundingClientRect().height),
+          columns: [...t.querySelectorAll("tbody tr:first-child td")].map(c => Math.round(c.getBoundingClientRect().width)), rows: [...t.querySelectorAll("tbody tr:first-child td")].map(lines), split: split(t) })),
+      };
+    })()`) as { page: boolean; tables: Table[] };
+  };
+  const wide = await tablesAt(420);
+  check("宽栏四列表格不用横向滚动，单词不拆开", wide.page && wide.tables[0]!.scroll <= wide.tables[0]!.client && wide.tables[0]!.split.length === 0, wide);
+  const narrow = await tablesAt(250);
+  const [long, short, mixed] = narrow.tables as [Table, Table, Table];
+  check("窄栏四列表格不拆开英文单词，中文每行至少五个字", long.split.length === 0 && long.rows.slice(1).every(rows => rows <= 3), long);
+  check("窄栏表格在自己里面横向滚动，侧栏不被撑宽", narrow.page && long.scroll > long.client, narrow);
+  check("窄栏短表照旧一眼看全", short.scroll <= short.client && short.rows.every(rows => rows === 1), short);
+  check("长短混排时短格不竖排，长串不把表撑开", mixed.rows[0] === 1 && mixed.rows[1] === 1 && mixed.scroll <= mixed.client * 2, mixed);
+
+  const at = `${ANSWER}.querySelector("table")`;
+  const left = async () => Number(await rp.evaluate(panel, `Math.round(${at}.scrollLeft)`));
+  const lastShown = `(() => { const t = ${at}.getBoundingClientRect(); const c = ${at}.querySelector("tbody td:last-child").getBoundingClientRect(); return c.left >= t.left - 1 && c.right <= t.right + 1; })()`;
+  const bar = await rp.evaluate(panel, `${at}.offsetHeight - ${at}.clientHeight`);
+  check("能横向滚动的表格用常显的细滚动条", bar === 5, bar);
+  const point = await rp.evaluate(panel, `(() => { const r = ${at}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 60 }; })()`) as { x: number; y: number };
+  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 600, deltaY: 0 }, panel);
+  await sleep(500);
+  const swiped = { left: await left(), last: await rp.evaluate(panel, lastShown) };
+  await rp.screenshot(panel, join(out, "tables-250-end.png"));
+  check("触控板横滑能看到最后一列", swiped.left > 0 && swiped.last === true, swiped);
+  const messagesTop = async () => Number(await rp.evaluate(panel, 'document.querySelector("#messages").scrollTop'));
+  const topBefore = await messagesTop();
+  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: -120 }, panel);
+  await sleep(500);
+  check("指针停在表格上时，上下滑仍然滚动对话", await messagesTop() < topBefore, { topBefore, topAfter: await messagesTop() });
+
+  await rp.evaluate(panel, `${at}.scrollLeft = 0; document.querySelector("#input").focus(); true`);
+  const press = async (key: string, code: number, modifiers = 0) => {
+    await rp.cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers }, panel);
+    await rp.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers }, panel);
+    await sleep(120);
+  };
+  const onTable = `document.activeElement === ${at}`;
+  for (let i = 0; i < 15 && !await rp.evaluate(panel, onTable); i++) await press("Tab", 9, 8);
+  const focus = await rp.evaluate(panel, `({ onTable: ${onTable}, outline: getComputedStyle(${at}).outlineStyle, tag: document.activeElement?.tagName })`) as { onTable: boolean; outline: string; tag: string };
+  await rp.screenshot(panel, join(out, "tables-250-focus.png"));
+  for (let i = 0; i < 12; i++) await press("ArrowRight", 39);
+  await sleep(400);
+  const keyed = { ...focus, left: await left(), last: await rp.evaluate(panel, lastShown) };
+  check("按 Tab 能选中表格并看见焦点，方向键能走到最后一列", keyed.onTable && keyed.outline !== "none" && keyed.left > 0 && keyed.last === true, keyed);
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
   if (panel) await rp.screenshot(await rp.attach(panel.targetId), join(out, "failure.png")).catch(() => {});
@@ -118,4 +203,4 @@ try {
 }
 
 console.log(`证据：${out}`);
-if (checks.length < 6 || checks.some(c => !c.pass)) process.exitCode = 1;
+if (checks.length < 17 || checks.some(c => !c.pass)) process.exitCode = 1;
