@@ -7,7 +7,7 @@ import {assertObservedDocument, assertSameDocument} from "../observation-documen
 import { chooseOptions, type OptionSpec } from "../../shared/choose-options.js";
 import { WRITE_VALUE_JS, type Written } from "../../shared/write-value.js";
 import { rangeIssueOf, type InputRangeReadout } from "../../../../shared/page-readout.js";
-import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
+import { SECRET_VALUE_FORMAT, SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSource, type PageInteractionMessage, type ToolContract } from "../../../../shared/protocol.js";
 import { textSha256 } from "../../../../shared/copied-field.js";
 import { copyUnitCount, parseCopyTextRange, selectCopyText, type CopyTextRange } from "../../../../shared/copy-range.js";
@@ -217,12 +217,9 @@ async function commitAt(tabId: number, x: number, y: number, buttons: readonly s
   return hit && { ...hit, dialog: place?.dialog === true };
 }
 
-// WHY: 栏名看不出是密钥的值按字样认，和给模型看页面时同一套规则；卡片上统一写成 ••••。
-const maskCredentials = (text: string) => redactCredentialText(text).replace(/^\[\[redacted\]: \d+ credential-looking line\(s\) removed\]\n?/, "••••").replaceAll("[redacted]", "••••");
-
 export async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind): Promise<SendDetails> {
   try {
-    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${readFieldInPage.toString()})`;
+    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${readFieldInPage.toString()}, ${JSON.stringify(SECRET_VALUE_FORMAT.source)})`;
     const [read, target] = await Promise.all([
       withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: ReturnType<typeof commitContextInPage> } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })),
       sendTargetIdentity(tabId, x, y),
@@ -230,11 +227,7 @@ export async function readCommitDetails(tabId: number, x: number, y: number, kin
     const found = read.result?.value;
     if (!found || target === null) return { binding: "unavailable", route: "click", kind };
 
-    // WHY: 删除确认的正文是要删的那一行本身，遮掉就认不出删的是哪个。
-    const content = kind === "delete" ? found.content : maskCredentials(found.content);
-    const fields = found.fields && { ...found.fields, items: found.fields.items.map(item => "value" in item ? { ...item, value: maskCredentials(item.value) } : item) };
-
-    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(content ? { content } : {}), ...(fields ? { fields } : {}) };
+    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}), ...(found.fields ? { fields: found.fields } : {}) };
   } catch { return { binding: "unavailable", route: "click", kind }; }
 }
 

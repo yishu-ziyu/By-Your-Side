@@ -110,3 +110,23 @@ test("样子像密钥的值在确认卡上遮住，普通内容原样给用户�
   assert.ok(!/redacted/.test(text), "卡片上用同一个遮挡符号，不露出内部英文标记");
   assert.deepEqual(shown.fields?.items.map(item => "value" in item && item.value), ["••••", "请用 •••• 登录", ACCOUNT]);
 });
+
+test("要用户核对的长号码、单号、用户名和附件名原样显示，摘要和清单一致", async () => {
+  const plain = ["11010519491231002X", "GB29NWBK60161331926819", "LSVAA49J132047612", "SF1234567890123", "ORD20261230000123", "91350100M000100Y43", "ZhangSan19900101", "BK2026123000987", "IMG_20261230_123456.jpg"];
+  const shown = await card(...plain.map((value, i) => input({ name: "f" + i, label: "第" + i + "项", value })));
+  assert.deepEqual(shown.fields?.items.map(item => "value" in item && item.value), plain);
+  assert.equal(shown.content, plain.map((value, i) => "第" + i + "项：" + value).join("；"));
+});
+
+test("格式明确的密钥和登录令牌在摘要和清单里都遮住，长到被截断也不露出开头", async () => {
+  const secrets = [
+    "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12",
+    "ghp_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56",
+    "AKIAIOSFODNN7EXAMPLE",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c",
+  ];
+  for (const secret of secrets) {
+    const shown = await card(input({ name: "note", label: "备注", value: secret }));
+    assert.ok(!JSON.stringify(shown).includes(secret.slice(0, 8)), JSON.stringify(shown));
+  }
+});

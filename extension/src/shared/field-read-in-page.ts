@@ -30,10 +30,10 @@ export function readFieldInPage(this: unknown, target: string | null, max: numbe
   const name = labelOf(field);
   const editable = tag === "input" || tag === "textarea" || field.isContentEditable;
   const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
+  // WHY: 只按拆开后的单词认：原样认会把邮件的 cc- 抄送栏当成卡号栏。大写缩写接单词的写法（PINCode）另拆一份。
+  const named = [field.getAttribute("name"), field.id, field.getAttribute("autocomplete"), labelOf(field, 1000), field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => String(part ?? ""));
   const sensitive = editable && ((tag === "input" && (field.type === "password" || field.hasAttribute("data-bys-was-password")))
-    // WHY: 下面按词匹配会把连字符拆开，用标准写法命名的卡号、验证码栏要按原样认；只认这几种，邮件的 cc- 栏照常可读。
-    || /one-time-code|\bcc-(num|csc|exp)/i.test([field.getAttribute("autocomplete"), field.getAttribute("name"), field.id].join(" "))
-    || new RegExp(sensitiveName, "i").test([field.getAttribute("name"), field.id, labelOf(field, 1000), field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => normalize(String(part ?? ""))).join(" ")));
+    || new RegExp(sensitiveName, "i").test([...named, ...named.map((text) => text.replace(/([A-Z])([A-Z][a-z])/g, "$1 $2"))].map(normalize).join(" ")));
 
   if (tag === "input" && field.type === "password") field.setAttribute("data-bys-was-password", "");
 

@@ -1,6 +1,6 @@
 import { redactUrlCredentials } from "./network.js";
 import { extractSearchQuery } from "./request-confirm.js";
-import { SENSITIVE_FIELD_NAME } from "./trace-sanitize.js";
+import { isSensitiveFieldName } from "./trace-sanitize.js";
 import { redactCredentialText } from "./untrusted.js";
 
 export const REF_ONLY = /^@?[a-z]?\d+$|^[#.][\w-]|^loc=|^\[[^\]]*\]$/i;
@@ -17,7 +17,7 @@ const clip = (value: string): string => value.length > 200 ? `${value.slice(0, 1
 function typedDetail(params: Record<string, unknown>, value: string | null): StepDetail | null {
   const label = text(params.label)?.trim();
 
-  if (!value || !label || REF_ONLY.test(label) || SENSITIVE_FIELD_NAME.test(label) || /token|secret|api.?key|密钥/i.test(label) || redactCredentialText(value) !== value) return null;
+  if (!value || !label || REF_ONLY.test(label) || isSensitiveFieldName(label) || /token|secret|api.?key|密钥/i.test(label) || redactCredentialText(value) !== value) return null; // WHY: hardcode-ok 栏名里的密钥字样，只用来决定步骤明细写不写填入值。
 
   return { text: `填入：${clip(value)}` };
 }

@@ -50,3 +50,14 @@ test("an identifier that spells the kind of secret with hyphens still counts", (
 test("an ordinary field reads back as it is", () => {
   for (const field of [new Field("input", "text", {}, "姓名"), new Field("input", "text", { name: "shippingAddress" }), new Field("textarea", "", { placeholder: "说说感受" })]) assert.equal(read(field)?.value, "482913");
 });
+
+test("a secret field counts however its words are joined or cased", () => {
+  const hidden: Array<[Record<string, string>, string]> = [
+    [{ name: "code" }, "One-time code"], [{ "aria-label": "One-time code" }, ""], [{ name: "passWord" }, ""], [{ name: "passCode" }, ""], [{ id: "passWd" }, ""], [{ name: "one_time" }, "One-time"],
+    [{ name: "PINCode" }, ""], [{ name: "ccNumber" }, ""], [{ autocomplete: "current-password" }, ""],
+  ];
+  for (const [attrs, label] of hidden) assert.equal(read(new Field("input", "text", attrs, label))?.sensitive, true, JSON.stringify(attrs) + label);
+  for (const attrs of [{ name: "phoneTime" }, { name: "accNumber" }, { autocomplete: "cc-name" }, { name: "cc_recipients" }] as Record<string, string>[]) {
+    assert.equal(read(new Field("input", "text", attrs))?.value, "482913", JSON.stringify(attrs));
+  }
+});

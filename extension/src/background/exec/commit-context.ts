@@ -4,7 +4,7 @@ import type { readFieldInPage } from "../../shared/field-read-in-page.js";
 
 export interface CommitContext { content: string; values: string; fields?: SendConfirmFields; rect: { left: number; top: number; width: number; height: number } }
 
-export function commitContextInPage(x: number, y: number, kind: CommitKind, sensitiveName: string, read: typeof readFieldInPage): CommitContext | null {
+export function commitContextInPage(x: number, y: number, kind: CommitKind, sensitiveName: string, read: typeof readFieldInPage, secretFormat: string): CommitContext | null {
   let el = document.elementFromPoint(x, y);
 
   while (el?.shadowRoot) {
@@ -37,7 +37,12 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
   // WHY: one list over the protocol's limit would get the whole confirmation message rejected, leaving nothing to confirm with.
   const ITEMS_MAX = 60, CHOICES_MAX = 60, VALUE_MAX = 500;
   const items: SendConfirmField[] = [], empty: string[] = [], groups = new Map<unknown, SendConfirmField>();
-  const cut = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + "…" : text;
+  // WHY: 上卡的字都从这里过：先遮再截断，否则被截短的密钥认不出来，开头会露出去。
+  const cut = (text: string, max: number) => {
+    const safe = text.replace(new RegExp(secretFormat, "g"), "••••");
+
+    return safe.length > max ? safe.slice(0, max - 1) + "…" : safe;
+  };
   const listed = scope ? [...scope.querySelectorAll<HTMLInputElement>(FIELDS), ...(form ? [...form.elements] as HTMLInputElement[] : [])]
     .filter((node, i, all) => all.indexOf(node) === i && !/^(hidden|submit|button|image|reset)$/.test(node.type) && node.getClientRects().length > 0 && node.tagName !== "FIELDSET") : [];
 
@@ -91,8 +96,9 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
     const name = ownName(field, picks), value = held(field, picks);
     values.push(value);
     const hidden = !!read.call(field, null, 0, sensitiveName)?.sensitive;
-    if (value) shown.push(picks ? name : (name ? name + "：" : "") + (hidden ? "••••" : cut(value, 60)));
-    const title = cut(name, 80) || (picks ? "未命名的选项" : "未命名的栏");
+    const label = cut(name, 80);
+    if (value) shown.push(picks ? label : (label ? label + "：" : "") + (hidden ? "••••" : cut(value, 60)));
+    const title = label || (picks ? "未命名的选项" : "未命名的栏");
 
     if (picks) addChoice(field, title);
     else if (value) items.push({ name: title, value: hidden ? "••••" : cut(value, VALUE_MAX) });
