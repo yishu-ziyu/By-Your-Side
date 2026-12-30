@@ -204,11 +204,13 @@ export function stripProseCites(prose: string): string {
 
 // WHY: A source reference may carry a verbatim anchor even when its document is no longer included. Project only the reference, preserving displayed prose and examples.
 export function filterSourceCites(text:string, permitted:(id:string)=>boolean):string {
-  const reference=new RegExp(CITE.source,"g");
-  return text.split(CODE_OR_LINK_SPLIT).map((part,index)=>index%2 ? part : part.replace(reference,(raw,attrs:string,label?:string)=>{
+  // WHY: Scan from left to right. Code outside a citation is an example, but backticks inside its quoted anchor belong to the citation.
+  const token=new RegExp([CITE.source,CODE_OR_LINK_SPLIT.source,/~~~[\s\S]*?(?:~~~|$)/.source].join("|"),"g");
+  return text.replace(token,(raw,attrs:string|undefined,label?:string)=>{
+    if (attrs===undefined) return raw;
     const {values,wellFormed}=attributes(attrs);
     const id=values.get("source");
     if (wellFormed && (!id || permitted(id))) return raw;
     return label ?? "";
-  })).join("");
+  });
 }

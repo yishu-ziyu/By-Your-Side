@@ -218,3 +218,24 @@ test("讨论摘要、历史摘要和核对上下文都不重新展开已撤回�
     assert(!text.includes(source.text));
   }
 });
+
+test("引文中的代码片段不打断引用；外层代码块内的示例仍原样保留", async()=>{
+  const { citationEvidence }=await import("./answer-sources.js");
+  const inline=String.fromCharCode(96);
+  const source={id:"s1234abcd",from:memo.url,text:"合成笔记说明使用 "+inline+"Widget"+inline+" 组件显示提示。"};
+  const store=new Map([[source.id,source]]);
+  const turns=["校对笔记的正文"];
+  const view=new ReadEvidence(()=>memoReviewScope(turns),store);
+  const cite='<cite node="tip" source="'+source.id+'" anchor="'+source.text+'"></cite>';
+  const answer='<sketch id="tip" name="提示" />\n'+cite;
+  assert.equal(citationEvidence(answer,store).documents[0]?.id,source.id);
+  assert.equal(view.assistantText(answer),answer);
+  turns.push("不要再读取笔记正文");
+  assert.equal(view.assistantText(answer),'<sketch id="tip" name="提示" />\n');
+  for(const fence of [inline.repeat(3),"~~~"]){
+    const demo=fence+"\n"+cite+"\n"+fence;
+    assert.equal(view.assistantText(demo+"\n"+cite),demo+"\n");
+  }
+  const prose='<cite source="'+source.id+'" anchor="'+source.text+'">摘录</cite>';
+  assert.equal(view.assistantText(prose),"摘录");
+});
