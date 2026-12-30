@@ -19,6 +19,7 @@ function dress(el: any): void {
     el.value ??= el.getAttribute("value") ?? "";
     Object.defineProperty(el, "form", { get: () => el.closest("form"), configurable: true });
   }
+  if (el.tagName === "SELECT") el.selectedOptions = [{ text: el.value, value: el.value }];
   if (el.tagName === "FORM") Object.defineProperty(el, "elements", { get: () => el.querySelectorAll("button,input,textarea,select"), configurable: true });
   Object.defineProperty(el, "ownerDocument", { get: () => document, configurable: true });
   el.focus = () => {};
@@ -53,6 +54,7 @@ world.chrome = {
       if (staleContext > 0) { staleContext -= 1; throw new Error("Cannot find context with specified id"); }
       if (code.startsWith("(() => { let el = document.activeElement")) return { result: page.active.tagName === "IFRAME" ? { objectId: "frame" } : {} };
       if (unreadable) return { exceptionDetails: {} };
+      if (code.includes("__sideagentKeyTarget")) return { result: { value: onPage(page, () => (0, eval)(code)) } };
       if (code.includes("InPage")) return { result: { value: onPage(page, () => (0, eval)(code)) } };
       if (code.includes("__sideagentEnterTarget =")) { onPage(page, () => { world.__sideagentEnterTarget = page.active; }); return { result: { value: true } }; }
       return { result: { value: true } };
@@ -235,4 +237,25 @@ test("核对以后焦点换到别的控件，就不按", async () => {
       assert.match(got.why, /变/);
     } finally { beforePress = null; }
   }
+});
+
+test("核对时认准同一个控件：换到长得一样的另一个框就不按，旁边的倒计时变了照常按", async () => {
+  const again = async (page: Page, change: () => void, agree?: () => void) => { beforePress = change; try { return await press("Enter", page, undefined, agree); } finally { beforePress = null; } };
+  const [mine, other] = [box(), box("周五开会", [0, 60, 200, 20])];
+  const two = at(mine, h("form", {}, mine, h("button", { rect: [0, 40, 60, 20] }, "发送")), h("form", {}, other, h("button", { rect: [0, 90, 60, 20] }, "发送")));
+  assert.equal((await again(two, () => { two.active = other; }, () => {})).pressed, false);
+
+  for (const send of [true, false]) {
+    const text = h("input", { type: "text", value: "周五开会", rect: [0, 0, 200, 20] });
+    const clock = h("button", { type: "button", rect: [80, 40, 60, 20] }, "剩余 59 秒");
+    const page = at(text, h("div", {}, text, clock, ...(send ? [h("button", { rect: [0, 40, 60, 20] }, "发送")] : [])));
+    const got = await again(page, () => { Object.defineProperty(clock, "innerText", { value: "剩余 58 秒", configurable: true }); }, send ? () => {} : undefined);
+    assert.deepEqual([got.pressed, got.asked], [true, send ? "发送" : null], got.why);
+  }
+});
+
+test("同意旁边的发送，不等于同意控件自己要做的事；排序菜单里的字不算草稿", async () => {
+  for (const got of await both("Enter", () => { const own = h("x-item", { tabindex: "0" }, "删除"); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, null], got.why);
+  for (const got of await both("Enter", () => { const own = h("x-field", { tabindex: "0" }, "请输入"); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
+  for (const got of await both("Enter", () => { const reply = h("button", { rect: [0, 40, 60, 20] }, "评论"); return at(reply, h("div", {}, h("select", { value: "最新", rect: [0, 0, 60, 20] }), reply)); })) assert.deepEqual([got.pressed, got.asked], [true, null], got.why);
 });

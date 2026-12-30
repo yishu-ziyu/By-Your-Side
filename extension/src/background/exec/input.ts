@@ -2618,17 +2618,18 @@ async function focusedPage(tabId: number, topContext: number): Promise<FocusedPa
   throw new Error("无法核对内嵌页面");
 }
 
-async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" | "other"): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf> }> {
+async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" | "other"): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf>; same: boolean }> {
   try {
-    const { page, effect } = await withIsolatedReadContext(tabId, async contextId => {
+    const { page, effect, same } = await withIsolatedReadContext(tabId, async contextId => {
       const page = await focusedPage(tabId, contextId);
+      const same = await page.read<boolean>(`(() => { const at = ${FOCUSED_JS}; const same = window.__sideagentKeyTarget === at; window.__sideagentKeyTarget = at; return same; })()`);
       const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${JSON.stringify(held)}, ${JSON.stringify(OVERLAY_ATTR)}, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()}, ${unmarkedControlInPage.toString()})`);
 
-      return { page, effect };
+      return { page, effect, same };
     });
     if (!effect || typeof effect.ownOverlay !== "boolean" || ![effect.pay, effect.acts].every(Array.isArray)) throw new Error("页面没有给出结果");
 
-    return { page, effect, commit: commitOf(effect.acts, effect.place ?? undefined) };
+    return { page, effect, commit: commitOf(effect.acts, effect.place ?? undefined), same: same === true };
   } catch {
     throw notExecuted(new Error(`无法核对按${enter ? "回车" : "空格"}会触发什么，没有按；请点对应的按钮，或由用户自己操作。`));
   }
@@ -2641,7 +2642,7 @@ async function readKeySendDetails(page: FocusedPage): Promise<SendDetails> {
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
     // WHY: the draft may stand in several boxes, or its button may be out of view; whatever is written beside it counts.
-    const beside = (JSON.parse(v.scope) as Array<{ value: { value?: string }; checked: boolean | null }>).flatMap(field => field.checked === null && field.value.value?.trim() ? [field.value.value.trim()] : []);
+    const beside = (JSON.parse(v.scope) as Array<{ value: { value?: string; select?: true }; checked: boolean | null }>).flatMap(field => field.checked === null && !field.value.select && field.value.value?.trim() ? [field.value.value.trim()] : []);
     const text = (raw.trim() || beside.join(" ")).replace(/\s+/g, " ").trim();
     const binding = await textSha256(`${v.field ? "field" : "none"}\0${raw}\0${v.scope}\0${v.recipient ?? ""}`);
     return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect && !page.embedded ? { rect: v.rect } : {}), route: "enter" };
@@ -2677,18 +2678,22 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
     const enter = info.key === "Enter";
     const tabId = tab.id;
     const held = !info.modifiers ? "" : info.modifiers === 8 ? "shift" : "other";
-    const { page, effect, commit } = await readKeyEffect(tabId, enter, held);
-    // WHY: the page can move the focus between the check and the press; the key must still set off what was checked.
+    const first = await readKeyEffect(tabId, enter, held);
+    const { page, effect, commit } = first;
+    const outcome = (read: typeof first) => JSON.stringify([read.effect.ownOverlay, read.effect.pay.some(isPayLabel), read.commit?.kind ?? "", read.effect.send]);
+    // WHY: the page can move the focus between the check and the press; the key must still go to the same control and set off the same thing. Words beside it, such as a countdown, may change meanwhile.
     sameTarget = async () => {
       const now = await readKeyEffect(tabId, enter, held);
-      if (JSON.stringify(now.effect) !== JSON.stringify(effect)) throw notExecuted(new Error("核对以后焦点或控件变了，没有按键；请重新查看页面。"));
+      if (!now.same || outcome(now) !== outcome(first)) throw notExecuted(new Error("核对以后焦点或控件变了，没有按键；请重新查看页面。"));
     };
 
     if (effect.ownOverlay) throw notExecuted(new Error("焦点在助手自己画的确认按钮或状态条上，只能由用户来按，没有按键。请在回复里请用户确认。"));
     const pay = effect.pay.find(isPayLabel)?.slice(0, 40);
 
     if (pay) throw notExecuted(new Error(`焦点所在的表单里有「${pay}」，按${enter ? "回车" : "空格"}可能直接付款：没有按。要做别的事请点对应的按钮；付款按钮要用户自己点，点它会停下交给用户。`));
-    confirmed = await confirmKeySend(tab.id, page, effect, sendGuard);
+    // WHY: agreeing to a send beside it is not agreeing to what the key itself would do.
+    const ownStep = commit && !sendLabelKind(commit.label);
+    confirmed = !ownStep && await confirmKeySend(tab.id, page, effect, sendGuard);
 
     // WHY: Enter in a form is mostly meant to accept a date or a suggestion, so asking the user about submitting interrupts them for nothing; a step really meant is made by clicking its button, which asks.
     if (!confirmed && commit) throw notExecuted(new Error(`按${enter ? "回车" : "空格"}会触发「${commit.label.slice(0, 12)}」：没有按。只是要选中候选项或收起日历，就直接点，或按 Tab、Escape；真要做这一步请点那个按钮，会先问用户。`));

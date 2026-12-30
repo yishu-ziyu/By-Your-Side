@@ -18,6 +18,7 @@ let button = "";
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
       if (method === "Input.dispatchKeyEvent") keys.push(params.key ?? "");
+      if (code.includes("__sideagentKeyTarget")) return { result: { value: true } };
       if (code.includes("function keyEffectInPage")) { const names = button ? [button] : []; return { result: { value: { ownOverlay: false, pay: names, acts: names, place: { submits: true, search: false, dialog: false, link: false }, send: "", label: "" } } }; }
       return { result: { value: null } };
     },

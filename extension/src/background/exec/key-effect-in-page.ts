@@ -13,7 +13,7 @@ export interface KeyEffect {
 }
 
 export function payNamesNearInPage(el: HTMLElement): string[] {
-  const nameOf = (node: Element) => (node.getAttribute("aria-label") || (node.tagName === "INPUT" ? (node as HTMLInputElement).value : (node as HTMLElement).innerText ?? node.textContent ?? "") || node.getAttribute("title") || "").trim().replace(/\s+/g, " ");
+  const nameOf = (node: Element) => (node.getAttribute("aria-label") || (node.tagName === "INPUT" ? (node as HTMLInputElement).value : (node as HTMLElement).innerText || node.textContent || "") || node.getAttribute("title") || "").trim().replace(/\s+/g, " ");
   const form = (el as HTMLInputElement).form ?? el.closest("form");
   let region: Element | null = form ?? el.closest('[role="dialog"],[role="form"]');
   if (!region) {
@@ -74,18 +74,19 @@ export function keyEffectInPage(enter: boolean, held: "" | "shift" | "other", ov
 
   if (!multi && (!type || /^(button|submit|reset|image)$/.test(type))) {
     const own = el.closest('button,[role="button"],input[type="submit"],input[type="button"],input[type="image"],a,summary,[role="link"],[role*="menuitem"],[role="option"],[role="tab"],[role="treeitem"],[onclick]');
-    if (!own && el !== document.body && !el.shadowRoot && !nameOf(el)) {
-      // WHY: a closed component holds the focus without showing what is in it, so only what stands beside it can tell.
-      effect.pay = payNamesOf(el);
+    const control = own ?? controlOf(el);
+    const kind = control ? use(control) : null;
+    effect.pay = effect.acts;
+    if (kind) effect.send = ({ send: "always", reply: "with_draft" } as const)[kind];
+    // WHY: a component can hold the focus without showing what is in it, so what stands beside it has to tell.
+    const hides = !own && !kind && el !== document.body && (el.tagName.includes("-") || !!el.shadowRoot || !nameOf(el));
+
+    if (hides) {
+      effect.pay = [...effect.pay, ...payNamesOf(el)];
       const button = enter ? sendButtonOf(el, kindOf) : undefined;
       if (button) askToSend(button);
-      return effect;
     }
-    const control = own ?? controlOf(el);
-    if (!control) return effect;
-    const kind = use(control);
-    effect.pay = effect.acts;
-    effect.send = kind === "send" ? "always" : kind === "reply" ? "with_draft" : "";
+
     return effect;
   }
   if (!enter) return effect;
