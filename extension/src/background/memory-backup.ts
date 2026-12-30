@@ -1,7 +1,11 @@
-import { BACKUP_ERROR_KEY, BACKUP_INSTALL_KEY, BACKUP_LAST_KEY, MEMORY_CHANGED, backupDataUrl, backupFileName, clearMemoryBackupDirty, collectBackup, isOwnBackupDownload, markMemoryBackupDirty, memoryBackupDirty, recoverPendingMemoryRestore, startBackupDownload } from "../shared/memory-backup.js";
+import { BACKUP_DOWNLOAD_KEY, BACKUP_ERROR_KEY, BACKUP_INSTALL_KEY, BACKUP_LAST_KEY, MEMORY_CHANGED, backupDownloadText, backupFileName, clearMemoryBackupDirty, collectBackup, isBackupBlobUrl, isOwnBackupDownload, markMemoryBackupDirty, memoryBackupDirty, recoverPendingMemoryRestore } from "../shared/memory-backup.js";
+import { textSha256 } from "../../../shared/copied-field.js";
 import { memoryBackupTiming } from "../../../shared/memory-backup-timing.js";
+import { INPROC_DOCUMENT, MEMORY_BACKUP_DOWNLOAD_TARGET } from "../inproc/shared.js";
 
 import { BROWSE_ON_KEY } from "../shared/browse-habits.js";
+import { withTimeout } from "./timeout.js";
+import { ensureInprocDocument } from "./inproc-document.js";
 
 const TRIGGER_KEYS = [BROWSE_ON_KEY];
 
@@ -56,7 +60,50 @@ async function restoreDownloadUi(): Promise<void> {
   await chrome.storage.local.remove(UI_DISABLED_KEY);
 }
 
-async function writeBackup(): Promise<void> {
+type DocumentClient = { url: string; postMessage(message: unknown, transfer: Transferable[]): void };
+type WorkerClients = { matchAll(options: { type: "window"; includeUncontrolled: boolean }): Promise<DocumentClient[]> };
+
+async function openBackupBlob(text: string) {
+  await ensureInprocDocument();
+  // SAFETY: send the snapshot only to the offscreen document, never to every extension page.
+  const { clients } = globalThis as typeof globalThis & { clients: WorkerClients };
+  const windows = await clients.matchAll({ type: "window", includeUncontrolled: true });
+  const documents = windows.filter(client => client.url === chrome.runtime.getURL(INPROC_DOCUMENT));
+  const doc = documents[0];
+  if (!doc || documents.length !== 1) throw new Error("无法确定备份文档。");
+  const { port1, port2 } = new MessageChannel();
+  const release = () => {
+    try { port1.postMessage("revoke"); } finally { port1.close(); }
+  };
+  try {
+    const response = new Promise<unknown>(resolve => { port1.onmessage = event => resolve(event.data); });
+    doc.postMessage({ target: MEMORY_BACKUP_DOWNLOAD_TARGET, text }, [port2]);
+    const url = await withTimeout(response, 10_000, "临时备份创建超时。");
+    if (!isBackupBlobUrl(url)) throw new Error("临时备份地址无效。");
+    return { url, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+export async function startBackupDownload(options: chrome.downloads.DownloadOptions): Promise<number> {
+  if (!isBackupBlobUrl(options.url)) throw new Error("临时备份地址无效。");
+  const urlHash = await textSha256(options.url);
+  // WHY: a worker restart can occur before Chrome returns the download ID.
+  await chrome.storage.local.set({ [BACKUP_DOWNLOAD_KEY]: { starting: true, urlHash } });
+  const started = chrome.downloads.download(options);
+  try {
+    const id = await withTimeout(started, 15_000, "下载启动超时。");
+    await chrome.storage.local.set({ [BACKUP_DOWNLOAD_KEY]: { id, urlHash } });
+    return id;
+  } catch (error) {
+    void started.then(id => chrome.downloads.cancel(id)).catch(() => {});
+    throw error;
+  }
+}
+
+async function cancelPreviousBackup(): Promise<void> {
   const items = await chrome.downloads.search({ state: "in_progress" });
   const owned = await Promise.all(items.map(isOwnBackupDownload));
   const active = items.filter((_, index) => owned[index]);
@@ -65,19 +112,26 @@ async function writeBackup(): Promise<void> {
     await settled(item.id);
     const [current] = await chrome.downloads.search({ id: item.id });
     if (current?.state === "in_progress") throw new Error("上一份备份仍在下载");
+    if (current) await chrome.downloads.erase({ id: item.id }).catch(() => {});
   }
+}
+
+async function writeBackup(): Promise<void> {
+  await cancelPreviousBackup();
   const backup = await collectBackup();
   if (!Object.keys(backup.documents).length && !(await chrome.storage.local.get(BACKUP_LAST_KEY))[BACKUP_LAST_KEY]) return;
   const filename = backupFileName(await installAt());
   const hideUi = typeof chrome.downloads.setUiOptions === "function";
 
-  if (hideUi) {
-    await chrome.storage.local.set({ [UI_DISABLED_KEY]: true });
-    await chrome.downloads.setUiOptions({ enabled: false }).catch(() => {});
-  }
-
+  const text = backupDownloadText(JSON.stringify(backup));
+  const bytes = new TextEncoder().encode(text).byteLength;
+  const { url, release } = await openBackupBlob(text);
   try {
-    const id = await startBackupDownload({ url: backupDataUrl(JSON.stringify(backup)), filename, conflictAction: "overwrite", saveAs: false });
+    if (hideUi) {
+      await chrome.storage.local.set({ [UI_DISABLED_KEY]: true });
+      await chrome.downloads.setUiOptions({ enabled: false }).catch(() => {});
+    }
+    const id = await startBackupDownload({ url, filename, conflictAction: "overwrite", saveAs: false });
     await settled(id);
     let [item] = await chrome.downloads.search({ id }).catch(() => []);
     if (item?.state === "in_progress") {
@@ -85,13 +139,14 @@ async function writeBackup(): Promise<void> {
       await settled(id);
       [item] = await chrome.downloads.search({ id }).catch(() => []);
     }
-    if (item?.state !== "complete") throw new Error("下载未完成");
-    await chrome.storage.local.set({ [BACKUP_LAST_KEY]: { at: backup.savedAt, file: filename } });
-    await chrome.downloads.erase({ id }).catch(() => {});
+    if (!item || item.id !== id || ![item.url, item.finalUrl].includes(url)) throw new Error("无法核实备份下载。");
+    if (item.state === "interrupted" || item.state === "complete") await chrome.downloads.erase({ id }).catch(() => {});
+    if (item.state !== "complete" || !item.filename || item.exists === false || item.bytesReceived !== bytes) throw new Error("下载未完成");
+    const path = item.filename.replaceAll("\\", "/");
+    const file = path.endsWith("/" + filename) ? filename : path.slice(path.lastIndexOf("/") + 1);
+    await chrome.storage.local.set({ [BACKUP_LAST_KEY]: { at: backup.savedAt, file } });
   } finally {
-    if (hideUi) {
-      await restoreDownloadUi();
-    }
+    try { release(); } finally { if (hideUi) await restoreDownloadUi(); }
   }
 }
 
@@ -104,8 +159,8 @@ async function attemptBackup(): Promise<void> {
     const retry: unknown = (await chrome.storage.local.get(RETRY_KEY))[RETRY_KEY];
     if (retry && typeof retry === "object" && "at" in retry && typeof retry.at === "number" && retry.at > Date.now()) { arm(retry.at); return; }
     await writeBackup();
-    const cleared = await clearMemoryBackupDirty(token);
     await chrome.storage.local.remove([RETRY_KEY, BACKUP_ERROR_KEY]);
+    const cleared = await clearMemoryBackupDirty(token);
     if (!cleared) { const action = memoryBackupTiming(Date.now(), { kind: "changed" }); if (action.kind === "schedule") arm(action.at); }
   } catch (error) {
     const failure = error instanceof Error && error.message === "记忆备份超过 8 MB，无法保存。"

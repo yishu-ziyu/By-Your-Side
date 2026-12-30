@@ -2,7 +2,6 @@ import { isStoredMemoryEntry, isFormat2MemoryEntry, isMemoryEntry, MEMORY_FORMAT
 import { isTaskHistoryEntry } from "../../../shared/task-history.js";
 import { isLearnedOperationFile } from "../../../shared/learned-operations.js";
 import { experiencesIn } from "../../../shared/site-experience.js";
-import { bytesToBase64 } from "../../../shared/bytes.js";
 import { textSha256 } from "../../../shared/copied-field.js";
 import { isRecord } from "../../../shared/record.js";
 import { BROWSE_ON_KEY } from "./browse-habits.js";
@@ -18,8 +17,7 @@ export const BACKUP_ERROR_KEY = "memory_backup_error";
 export const MAX_BACKUP_BYTES = 8 * 1024 * 1024;
 
 export const BACKUP_FOLDER = "By-Your-Side";
-
-const BACKUP_URL_PREFIX = "data:application/x-by-your-side-memory-backup+json;base64,";
+export const BACKUP_MIME = "application/x-by-your-side-memory-backup+json";
 
 export const BACKUP_STORAGE_KEYS = [BROWSE_ON_KEY] as const;
 
@@ -43,28 +41,20 @@ export interface MemoryBackup {
   storage: Partial<Record<(typeof BACKUP_STORAGE_KEYS)[number], unknown>>;
 }
 
-const BACKUP_DOWNLOAD_KEY = "memory_backup_download";
-let startingBackupDownload: Promise<number> | null = null;
+export const BACKUP_DOWNLOAD_KEY = "memory_backup_download";
 
-export async function startBackupDownload(options: chrome.downloads.DownloadOptions): Promise<number> {
-  const urlHash = await textSha256(options.url);
-  const started = chrome.downloads.download(options).then(async id => {
-    await chrome.storage.local.set({ [BACKUP_DOWNLOAD_KEY]: { id, urlHash } });
-    return id;
-  });
-  startingBackupDownload = started;
-  try { return await started; }
-  finally { if (startingBackupDownload === started) startingBackupDownload = null; }
+export function isBackupBlobUrl(url: unknown): url is string {
+  const prefix = "blob:" + chrome.runtime.getURL("");
+  return typeof url === "string" && url.startsWith(prefix)
+    && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(url.slice(prefix.length));
 }
 
 export async function isOwnBackupDownload(item: { id: number; url?: string; finalUrl?: string; byExtensionId?: string }): Promise<boolean> {
-  const url = [item.url, item.finalUrl].find(value => value?.startsWith(BACKUP_URL_PREFIX));
+  if (item.byExtensionId !== undefined && item.byExtensionId !== chrome.runtime.id) return false;
+  const url = [item.url, item.finalUrl].find(isBackupBlobUrl);
   if (!url) return false;
-  if (item.byExtensionId !== undefined) return item.byExtensionId === chrome.runtime.id;
-  await startingBackupDownload?.catch(() => undefined);
   const saved: unknown = (await chrome.storage.local.get(BACKUP_DOWNLOAD_KEY))[BACKUP_DOWNLOAD_KEY];
-  return !!saved && typeof saved === "object" && "id" in saved && saved.id === item.id
-    && "urlHash" in saved && saved.urlHash === await textSha256(url);
+  return isRecord(saved) && (saved.id === item.id || saved.starting === true) && saved.urlHash === await textSha256(url);
 }
 
 export function backupFileName(installAt: number): string {
@@ -74,13 +64,20 @@ export function backupFileName(installAt: number): string {
   return `${BACKUP_FOLDER}/记忆备份-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${installAt}.json`;
 }
 
-export function readMemoryDocuments(): Promise<Record<string, string>> {
+export function readMemoryDocuments(validate = false): Promise<Record<string, string>> {
   return memoryDb(false, async store => {
     const [keys, values] = await Promise.all([readRequest(store.getAllKeys()), readRequest<unknown[]>(store.getAll())]);
 
     if (keys.includes(MEMORY_RESTORE_JOURNAL)) throw new Error("记忆恢复尚未完成，暂不能读取或备份。");
 
-    return Object.fromEntries(keys.flatMap((key, i) => { const value = values[i]; return isBackupDocumentKey(key) && typeof value === "string" ? [[key, value]] : []; }));
+    const documents: Record<string, string> = {};
+    for (const [i, key] of keys.entries()) {
+      if (!isBackupDocumentKey(key)) continue;
+      const value = values[i];
+      if (validate && (typeof value !== "string" || !isDocumentText(key, value))) throw new Error("记忆内容不完整，保留上一份备份。");
+      if (typeof value === "string") documents[key] = value;
+    }
+    return documents;
   });
 }
 
@@ -162,10 +159,14 @@ export function clearMemoryBackupDirty(expected: string): Promise<boolean> {
 
 export function collectBackup(): Promise<MemoryBackup> {
   return withDocumentLocks(async () => {
-    const documents = await readMemoryDocuments();
+    const documents = await readMemoryDocuments(true);
     const stored = await chrome.storage.local.get([...BACKUP_STORAGE_KEYS]);
     const storage: MemoryBackup["storage"] = {};
-    for (const key of BACKUP_STORAGE_KEYS) if (stored[key] !== undefined) storage[key] = stored[key];
+    for (const key of BACKUP_STORAGE_KEYS) {
+      if (stored[key] === undefined) continue;
+      if (typeof stored[key] !== "boolean") throw new Error("浏览设置无效，保留上一份备份。");
+      storage[key] = stored[key];
+    }
     return { format: FORMAT, version: VERSION, savedAt: Date.now(), extensionVersion: chrome.runtime.getManifest().version, documents, storage };
   });
 }
@@ -265,8 +266,8 @@ export async function restoreBackup(backup: MemoryBackup): Promise<void> {
   });
 }
 
-export function backupDataUrl(text: string): string {
+export function backupDownloadText(text: string): string {
   const bytes = new TextEncoder().encode(text);
   if (bytes.byteLength > MAX_BACKUP_BYTES) throw new Error("记忆备份超过 8 MB，无法保存。");
-  return BACKUP_URL_PREFIX + bytesToBase64(bytes);
+  return text;
 }
