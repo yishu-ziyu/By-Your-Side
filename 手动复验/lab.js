@@ -1,6 +1,6 @@
 const room=crypto.randomUUID(),el=id=>document.getElementById(id),frame=document.querySelector('iframe');
 const guides={
-recover:'第一问 A 正在处理。在左侧依次发送“介绍白桦”和“介绍松树”，点下方“重启后台”。核对两条还在，点“继续并完成 A”，再点“完成当前问题”。两条应按顺序各启动一次。',
+recover:'第一问 A 正在处理。在左侧依次发送“介绍白桦”和“介绍松树”，点下方“重启后台”。核对两条还在，点左侧“继续原任务”，再点“完成当前问题”。两条应按顺序各启动一次。',
 drop:'依次发送“乙”和“丙”，点“重启后台”。在左侧乙的提示下点“取消追问”，再重启。点“继续并完成 A”，只有丙会启动。',
 savefail:'输入“介绍白桦”。第一次保存失败，已保存数量应为 0。点左侧“重试”，再点“重启后台”和“继续并完成 A”，应仅启动一次。',
 uncertain:'发送“核对清单”，点“完成当前问题”。追问已启动，此时模拟确认写入失败。点“重启后台”，核对提示保留不确定状态，累计只启动一次。',
@@ -40,7 +40,7 @@ function run(kind,q){
   const btn=(name,k)=>{let b=document.createElement('button');b.textContent=name;b.id=k;b.onclick=()=>{b.disabled=true;run(k)};el('actions').append(b)};
   if(['recover','drop','savefail','uncertain'].includes(mode)&&data.requests.length){
     btn('重启后台','restart');
-    if((data.running||data.reboots)&&!data.pending.some(r=>['starting','unknown'].includes(r.phase)))btn(!data.running?'继续并完成 A':'完成当前问题','finishNext');
+    if((data.running||(data.reboots&&data.pending.length))&&!data.pending.some(r=>['starting','unknown'].includes(r.phase)))btn(!data.running?'继续并完成 A':'完成当前问题','finishNext');
   }
   if(mode==='alias'&&data.totals.length) data.reboots?btn('重投最初的消息','resend'):btn('重启后台','restart');
   el('pending').textContent=['recover','drop','savefail','uncertain'].includes(mode)?'追问存档 '+data.pending.length+' 条'+(data.pending.length?' · '+data.pending.map(r=>r.text+'（'+({starting:'结果待核对',waiting:'等待',unknown:'结果待核对',retryable:'未启动'})[r.phase]+'）').join(' → '):''):'';

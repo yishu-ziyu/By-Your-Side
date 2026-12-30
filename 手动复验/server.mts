@@ -108,13 +108,14 @@ function trial(mode:string){
   }
   if(kind==='inspect'||kind==='reopen')return view();
   const packets:any[]=[];
+  if(kind==='send'&&q?.action==='resume'&&follow&&q.conversationId===id) kind='finishNext';
   if(kind==='followControl'&&follow){
     if(q?.type!=='follow_up_action'||q.conversationId!==id)throw Error('无效操作');
     await w.manager.handleMessage(q);
   }else if(kind==='finishNext'&&follow){
     if(w.manager.getTaskProgress(id)?.state==='interrupted'){
-      const q=await w.send(id,{action:'resume',expectedRunId:w.manager.getTaskProgress(id)?.runId,context:{tabId:1,url:'https://example.invalid/',title:'合成页'}});
-      if(w.last(id,q)?.status!=='accepted')throw Error('原任务未能恢复');
+      const command=await w.send(id,q??{action:'resume',expectedRunId:w.manager.getTaskProgress(id)?.runId,context:{tabId:1,url:'https://example.invalid/',title:'合成页'}});
+      if(w.last(id,command)?.status!=='accepted')throw Error('原任务未能恢复');
     }
     if(w.sessions.get(id).streaming)await w.finish(id,'已回答 '+w.manager.getTaskProgress(id).goal);
     else throw Error('当前没有正在进行的问题')

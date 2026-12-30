@@ -48,7 +48,10 @@ try{
       await step('restart');
       assert.deepEqual((await read()).pending.map(r=>r.text),['介绍松树']);
     }
-    await step('finishNext');
+    if(mode==='recover'){
+      await panel.locator('#resume-entry-root .resume-action').click();
+      await page.waitForFunction(()=>window.current.totals.length===1);
+    }else await step('finishNext');
     if(mode==='recover')await step('finishNext');
     await step('finishNext');
     assert.equal((await read()).queue,0);
