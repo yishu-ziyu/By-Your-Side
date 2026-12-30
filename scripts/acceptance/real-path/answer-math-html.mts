@@ -310,15 +310,16 @@ try {
   await rp.evaluate(panel, 'document.querySelector("#input").focus(); true');
   for (let i = 0; i < 15 && !await rp.evaluate(panel, `document.activeElement === ${liveTable}`); i++) await press("Tab", 9, 8);
   const kept = await rp.evaluate(panel, `new Promise(done => {
-    const table = ${liveTable}, seen = { focused: document.activeElement === table, writing: table.rows.length < 6, samples: 0, moved: 0, unfocused: 0 };
+    const table = ${liveTable}, seen = { focused: document.activeElement === table, writing: table.rows.length < 6, samples: 0, positions: {}, moved: 0, unfocused: 0 };
     table.scrollLeft = 30;
     const timer = setInterval(() => {
       const now = ${liveTable}; seen.samples++;
-      if (Math.round(now.scrollLeft) !== 30) seen.moved++;
+      const left = Math.round(now.scrollLeft); seen.positions[left] = (seen.positions[left] ?? 0) + 1;
+      if (left !== 30) seen.moved++;
       if (document.activeElement !== now) seen.unfocused++;
       if (${WIDE_LIVE}.textContent.includes("宽表结束")) { clearInterval(timer); done(seen); }
     }, 20);
-  })`) as { focused: boolean; writing: boolean; samples: number; moved: number; unfocused: number };
+  })`) as { focused: boolean; writing: boolean; samples: number; positions: Record<string, number>; moved: number; unfocused: number };
   check("侧栏生成途中，表格的横滑位置和键盘焦点一直保住", kept.focused && kept.writing && kept.samples > 50 && kept.moved === 0 && kept.unfocused === 0, kept);
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
