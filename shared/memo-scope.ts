@@ -42,12 +42,22 @@ const textField = /正文|原文|全文|笔记内容|笔记文字/u; // WHY: har
 const denyAction = /^(?:勿|不(?!同|超过|足|满|多于|少于|低于)|别|无需|禁止|避免|无须|忽略|跳过|莫|严禁)/u; // WHY: hardcode-ok Negation applies at a word boundary, not within a term like a proofreading object.
 // WHY: Remove just the action and object being declined. Other refusals in the same sentence still apply to reading.
 const otherLimits = (()=>{
-  const refusal = /(?:请)?(?:不(?:要|必|用|准|得|能|许|允许)?|别|无需|禁止|请勿|勿|无须|严禁)(?:再|直接|自动)?/.source; // WHY: hardcode-ok A negative auxiliary binds to the verb immediately following it.
-  const link = /(?:(?:笔记)?(?:正文|原文|全文)(?:中|里|内)?的?)?(?:任何|所有|这些|其中的)?(?:超?链接|网址|网页地址)/.source; // WHY: hardcode-ok Navigation of a link is separate from opening the note itself.
-  const navigate = /(?:打开|访问|点击|点开|跳转到|跟随)/.source; // WHY: hardcode-ok Only match these actions together with a navigation object.
-  const body = /(?:笔记的?)?(?:正文|原文|全文|笔记内容|笔记文字)/.source; // WHY: hardcode-ok A translation constraint applies to text, without blocking its use for proofreading.
-  const translate = /(?:翻译|机翻)/.source; // WHY: hardcode-ok Treat either word order consistently.
-  return new RegExp([refusal+navigate+link,link+refusal+navigate,refusal+translate+body,body+refusal+translate].join("|"),"gu");
+  const refusal = /(?:也|但|请)?(?:不(?:要|必|用|准|得|能|许|允许)?|别|无需|禁止|请勿|勿|无须|严禁)(?:再|直接|自动)?/.source; // WHY: hardcode-ok A negative auxiliary has a specific predicate.
+  const body = /(?:笔记的?)?(?:正文|原文|全文|笔记内容|笔记文字)/.source; // WHY: hardcode-ok The text can be an object or the container of a link or attachment.
+  const location = "(?:"+body+/(?:里面|中|里|内)?的?/.source+")?"; // WHY: hardcode-ok Locate the object within the body in either word order.
+  const which = /(?:任何|所有|这些|其中的)?(?:外部|内部)?/.source; // WHY: hardcode-ok A modifier of the navigation target is not itself the object.
+  const link = which+/(?:超?链接|网址|网页地址)/.source; // WHY: hardcode-ok A link can be followed separately from reading its parent.
+  const media = which+/(?:图片|配图|附件|文件)/.source; // WHY: hardcode-ok A transfer restriction applies to the named attachment.
+  const bind = (operation: RegExp, object:string, container="")=>{
+    const action=operation.source, target=container+object;
+    return "(?:"+target+refusal+action+"|"+container+refusal+"(?:"+action+target+"|(?:把|将)"+target+action+"))"; // WHY: hardcode-ok Bind object-first, verb-first and disposal constructions to one operation.
+  };
+  return new RegExp([
+    bind(/(?:打开|访问|点击|点开|跳转到|跟随)/,link,location), // WHY: hardcode-ok Opening a link is not opening the note.
+    bind(/(?:下载|保存|打开|上传)/,media,location), // WHY: hardcode-ok Match only an explicit media target.
+    bind(/(?:翻译|机翻)/,body)+/(?:[成为到]\p{Letter}{1,8}?(?:语|文))?/u.source, // WHY: hardcode-ok Negative translation instructions may name a target language.
+    bind(/(?:修改|更改|编辑|改动?|重写|删除)/,body), // WHY: hardcode-ok A request to leave the text intact still permits proofreading.
+  ].join("|"),"gu");
 })();
 
 function restrictsProse(clause:string):boolean {

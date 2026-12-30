@@ -202,3 +202,23 @@ test("重述同一份笔记不会结束输出表格，重复提及表格也不�
   }
   assert.deepEqual(memoReviewScope("总结最近十三条笔记，整理成表格，笔记日期放第一列，另查已有表格的前两条记录，不读正文"),{rows:undefined,otherTitle:true});
 });
+
+test("校对时禁止打开链接、下载附件或翻译不禁止读正文，正文禁读仍优先",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  const work="请校对最近两条笔记的正文";
+  for (const other of [
+    "正文中的链接不要打开","不要打开正文中的链接","不要点击正文里的任何链接","原文链接请勿访问",
+    "正文里的图片不用下载","不要下载正文中的附件","正文不要翻译","不要翻译正文","请不要把正文翻译成英语",
+    "只校对不要重写原文","不要直接修改笔记正文","不翻译正文也不打开链接","正文里不要打开外部网址",
+  ]) {
+    assert.equal(automaticReadScope(work+"，"+other).textRows,2,other);
+    assert.equal(automaticReadScope([work,other]).textRows,2,other);
+    assert.equal(automaticReadScope([original,other]).rows,13,other);
+    assert.equal(automaticReadScope(work+"，"+other+"，也不能读正文").rows,2,other);
+  }
+  for (const ban of ["不要打开笔记正文","原文不要看","正文不要再读取","不要读取正文和链接","这两条的正文不要查看",
+    "不要自动加载这两条笔记的正文","不要把笔记正文发送给模型","请跳过正文","笔记正文无需阅读",
+    "不要点击链接也不要读取正文","不翻译也不看正文","不允许在核对时读取正文","不要把正文带入核对"]) {
+    assert.equal(automaticReadScope(work+"，"+ban).rows,2,ban);
+  }
+});
