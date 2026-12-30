@@ -99,7 +99,7 @@ test("确认卡上哪一栏要遮住，按全局同一条规则判断", async ()
 });
 
 test("样子像密钥的值在确认卡上遮住，普通内容原样给用户核对", async () => {
-  const token = "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12";
+  const token = "sk-" + "x".repeat(29);
   const shown = await card(
     input({ name: "api_key", label: "API key", value: token }),
     input({ name: "note", label: "备注", value: "请用 " + token + " 登录" }),
@@ -120,10 +120,10 @@ test("要用户核对的长号码、单号、用户名和附件名原样显示�
 
 test("格式明确的密钥和登录令牌在摘要和清单里都遮住，长到被截断也不露出开头", async () => {
   const secrets = [
-    "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12",
-    "ghp_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56",
-    "AKIAIOSFODNN7EXAMPLE",
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c",
+    "sk-" + "x".repeat(29),
+    "ghp_" + "x".repeat(32),
+    "AKIA" + "X".repeat(16),
+    ["eyJ" + "x".repeat(33), "eyJ" + "y".repeat(43), "z".repeat(42)].join("."),
   ];
   for (const secret of secrets) {
     const shown = await card(input({ name: "note", label: "备注", value: secret }));
