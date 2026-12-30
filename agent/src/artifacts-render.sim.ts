@@ -172,3 +172,64 @@ test("恢复对话后，工作文件仍然不显示，旧版已交付文件仍�
   for (const filename of restored.names()) restored.save(filename, "B");
   assert.deepEqual(visible, ["public.txt", "legacy.txt"]);
 });
+
+const TOTAL_MAX = 128_000_000;
+const IMAGE_MAX = 8_000_000;
+const FILES_MAX = 500;
+
+test("会话里的文件有总量上限：满了明确拒绝，已有文件都不变，腾出地方后能继续存", async () => {
+  const disk = new Map<string, string>();
+  const store = createArtifactStore(() => {}, {
+    load: async () => [],
+    save: async item => { disk.set(item.filename, item.content); },
+    delete: async filename => { disk.delete(filename); },
+  });
+  const full = "A".repeat(IMAGE_MAX);
+  store.saveImage(full, { filename: "交付.png", deliver: true });
+  for (let n = 1; n < TOTAL_MAX / IMAGE_MAX; n += 1) store.saveImage(full, { filename: `草稿-${n}.png`, deliver: false });
+  const tool = createArtifactsTool({ store });
+  const run = (args: Record<string, unknown>) => tool.execute("c", args as never, undefined, undefined, undefined as never);
+
+  await assert.rejects(run({ command: "create", filename: "多出来.md", content: "x" }), (error: Error) => {
+    assert.match(error.message, /多出来\.md 没有保存/);
+    assert.match(error.message, /上限 128000000/);
+    assert.match(error.message, /草稿-1\.png/);
+    assert.doesNotMatch(error.message, /交付\.png/);
+    return true;
+  });
+  assert.throws(() => store.saveImage(full), /没有保存/);
+  await store.flush?.();
+  assert.equal(store.get("多出来.md"), undefined);
+  assert.equal(store.get("交付.png"), full);
+  assert.equal(disk.size, 16);
+
+  store.saveImage("BB", { filename: "草稿-1.png", deliver: false });
+  await run({ command: "create", filename: "多出来.md", content: "x" });
+  await run({ command: "delete", filename: "草稿-2.png" });
+  store.saveImage(full, { filename: "新图.png", deliver: true });
+  await store.flush?.();
+  assert.equal(disk.get("多出来.md"), "x");
+  assert.equal(disk.get("新图.png"), full);
+});
+
+test("会话里的文件有个数上限，满了仍可覆盖已有文件", () => {
+  const store = createArtifactStore(() => {});
+  for (let n = 0; n < FILES_MAX; n += 1) store.save(`${n}.txt`, "x");
+
+  assert.throws(() => store.save("多一个.txt", "x"), /多一个\.txt 没有保存.*上限 500/);
+  assert.equal(store.save("0.txt", "第二版").overwritten, true);
+  assert.equal(store.names().length, FILES_MAX);
+});
+
+test("以前存下的文件超过总量也全部能读能删，只是不再增加", () => {
+  const full = "A".repeat(IMAGE_MAX);
+  const saved = Array.from({ length: 20 }, (_, n) => ({ filename: `旧图-${n}.png`, content: full, encoding: "base64" as const }));
+  const store = createArtifactStore(() => {}, undefined, saved);
+
+  assert.equal(store.names().length, 20);
+  for (const item of saved) assert.equal(store.get(item.filename), full);
+  assert.throws(() => store.save("新的.md", "x"), /新的\.md 没有保存/);
+  assert.equal(store.saveImage(full, { filename: "旧图-0.png" }).overwritten, true);
+  assert.equal(store.delete("旧图-1.png"), true);
+  assert.equal(store.names().length, 19);
+});
