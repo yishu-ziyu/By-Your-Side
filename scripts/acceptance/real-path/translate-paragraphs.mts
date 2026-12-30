@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, walk, type DomNode, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, walk, type DomNode, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -31,8 +31,8 @@ const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart
 const chapters = `<main id="chapters"><div id="player"><video></video><div id="cover"></div></div><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?<i></i></button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="remove">Yes, delete my harbour account permanently</button><button type="button" id="wipe" aria-label="Delete harbour">Remove this harbour and all of its data</button><button type="button" id="order">Order of the soundings explained step by step</button><button type="button" id="captions">Captions on</button></section></main>`;
 const chapterStyle = '<style>body{margin:0}main{display:grid;grid-template-columns:600px 340px;gap:32px;padding:20px;font:16px/1.3 sans-serif}#player{position:relative;height:420px}#cover{position:absolute;inset:0}video{width:600px;height:420px;background:#234}ol{list-style:none;margin:0;padding:0;height:420px;overflow:auto}ol button{display:grid;grid-template-columns:40px 1fr;gap:8px;width:100%;padding:10px;border:0;background:none;font:inherit;text-align:left}ol b{display:block}#row{display:flex;gap:8px;width:320px}#row i{flex:0 0 24px}#faq{display:flex;gap:8px;width:420px}#faq i{flex:0 0 16px}#shelf{display:flex;width:260px}#tight{display:flex;white-space:nowrap}</style><script>window.jumps=[];addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b)window.jumps.push(b.dataset.t)})</script>';
 const spell = (word: string) => [...word].map(letter => `<span>${letter}</span>`).join("");
-const actions = `<main id="actions"><button type="button" id="letters">${spell("Publish")}</button><button type="button" id="drop"><u>D</u>elete the harbour record for good</button><button type="button" id="short">${spell("Captions")}</button><div role="button" id="act"><u>D</u>elete this harbour</div><div><a href="#" id="hash">Publish</a></div><div><a id="bare">Pay now</a></div><div><a href="/cart" id="buy">Buy now</a></div><button type="button" id="grow">How are old records cleared out here?</button><div role="button" id="fold">Corrections to the soundings</div><div><a href="/story" id="story">Delete key worn out after ten years at sea</a></div><a href="/pay-gap" id="card"><h3>Pay gap</h3><p>What harbour crews earn.</p></a><div><a href="#erase" id="jump">Delete a record</a></div><p id="erase">Learn how to <a href="/help">delete records</a>.</p></main>`;
-const ACTIONS_KEPT = "Publish|Delete the harbour record for good|Captions|Delete this harbour|Publish|Pay now|Buy now";
+const actions = `<main id="actions"><button type="button" id="letters">${spell("Publish")}</button><button type="button" id="drop"><u>D</u>elete the harbour record for good</button><button type="button" id="short">${spell("Captions")}</button><div role="button" id="act"><u>D</u>elete this harbour</div><div><a href="#" id="hash">Publish</a></div><div><a id="bare">Pay now</a></div><div><a href="/cart" id="buy">Buy now</a></div><button type="button" id="grow">How are old records cleared out here?</button><div role="button" id="fold">Corrections to the soundings</div><div><a href="/story" id="story">Delete key worn out after ten years at sea</a></div><a href="/pay-gap" id="card"><h3>Pay gap</h3><p>What harbour crews earn.</p></a><div><a href="#erase" id="jump">Delete a record</a></div><p id="erase">Learn how to <a href="/help">delete records</a>.</p><p id="sentence">You can create, <a href="/docs/delete">delete</a>, and list the records.</p><ul role="menu"><li role="menuitem" id="menu">Delete</li></ul><div><a href="#gone" id="comment">Delete this comment</a></div><div><a href="#gone" id="focus">Delete</a></div></main><script>window.done=[];addEventListener("click",e=>{const at=e.target.closest("#menu,#comment,#focus,#grow,#fold");if(at)window.done.push(at.id)})</script>`;
+const ACTIONS_KEPT = "Publish|Delete the harbour record for good|Captions";
 // WHY: 标签 12px 的字占 21px 高，上下各有约 4px 空白，空白碰到邻行不算压字。
 const LABEL_LEADING = 4;
 const KEPT = "Pay $20 now and keep the printed harbour chart|Yes, delete my harbour account permanently|Remove this harbour and all of its data|Captions on";
@@ -41,9 +41,11 @@ let russianCalls = 0;
 let dashCalls = 0;
 let remaining: number | undefined;
 let lastResult = "";
+let menuRef = "";
+const clickOn = (match: string, target: string) => ({ match, steps: [{ tool: { name: "click", args: { target } } }, { text: match + "已处理。" }] });
 const continuedSources: string[] = [];
 function textFor(source: string): string {
-  if (source === "How are old records cleared out here?") return "删除旧记录的办法";
+  if (source === "How are old records cleared out here?" || source === "Corrections to the soundings") return "删除旧记录的办法";
   if (source.trim() === "None.") { dashCalls++; return "—"; }
   const index = originals.indexOf(source);
   if (index < 0) return `中文译文：${source}`;
@@ -87,6 +89,13 @@ const model = await startScriptedModel([
   attempt("操作网页只留译文", { mode: "translated" }),
   attempt("操作网页再接着翻译", { mode: "translated" }),
   attempt("操作网页的按钮变了", { mode: "translated" }),
+  attempt("操作网页改成对照", { mode: "bilingual" }),
+  clickOn("点已译的菜单项", "#menu"),
+  clickOn("点已译的长链接", "#comment"),
+  clickOn("点看着像删除的折叠标题", "#fold"),
+  clickOn("点译文里的链接", "#comment [data-bys-translation]"),
+  { match: "按编号点菜单项", steps: [{ tool: { name: "snapshot", args: {} } }, { tool: { name: "click", args: { get target() { return menuRef; } } } }, { text: "按编号点菜单项已处理。" }] },
+  { match: "在已译的链接上按回车", steps: [{ tool: { name: "press_key", args: { key: "Enter" } } }, { text: "在已译的链接上按回车已处理。" }] },
   { match: "给两章加旁注", steps: [{ tool: { name: "page_skim", args: { points: [{ id: "a", quote: chapterList[0][2], note: "开场介绍这部短片会讲些什么内容。" }, { id: "b", quote: "Doing it by hand", note: "手动调整水深数字和换行。" }] } } }, { text: "给两章加旁注已处理。" }] },
   { match: "清掉旁注", steps: [{ tool: { name: "page_skim", args: { clear: true } } }, { text: "清掉旁注已处理。" }] },
   { match: "给章节标题加标注", steps: [{ tool: { name: "mark", args: { target: "ol li:nth-child(1) b", label: "导言" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(3) b", label: "手动调整水深" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(2) b", label: "什么是潮汐表，第一次看的人又该怎样读懂它的每一栏" } } }, { text: "给章节标题加标注已处理。" }] },
@@ -94,6 +103,8 @@ const model = await startScriptedModel([
 ], { delayMs: 100, textFor }, async payload => {
   const lastTool = payload.messages?.filter(m => m.role === "tool").at(-1);
   if (typeof lastTool?.content === "string") lastResult = lastTool.content;
+  const item = /\[ref=(\d+)\] menuitem/.exec(lastResult);
+  if (item) menuRef = "@" + item[1];
   if (typeof lastTool?.content === "string" && lastTool.content.startsWith("{")) {
     // WHY: 用户动过网页时，工具结果后面会另起几行附上这些操作，只有第一行是数据。
     const result = JSON.parse(lastTool.content.split("\n")[0]!);
@@ -277,18 +288,58 @@ try {
   await rp.cdp.send("Page.navigate", { url: new URL("/actions", url).href }, work);
   await until(async () => await rp.evaluate(work, "!!document.querySelector('#erase a')"), 15000, "操作网页就绪");
   const wording = (ids: string[]) => rp.evaluate(work, `${JSON.stringify(ids)}.map(id => document.getElementById(id).textContent).join("|")`) as Promise<string>;
-  const acting = ["letters", "drop", "short", "act", "hash", "bare", "buy"];
+  const acting = ["letters", "drop", "short"];
   await say("操作网页只留译文");
   const actingText = await wording(acting);
-  check("拆成一个个字母的按钮、role=button 和操作链接都保持原文", actingText === ACTIONS_KEPT, actingText);
-  const reading = await wording(["grow", "fold", "story", "card", "jump", "erase"]);
-  check("折叠标题、正文链接、卡片和目录链接照常译出", reading === "删除旧记录的办法|中文译文：Corrections to the soundings|中文译文：Delete key worn out after ten years at sea|中文译文：Pay gap中文译文：What harbour crews earn.|中文译文：Delete a record|中文译文：Learn how to 中文译文：delete records.", reading);
+  check("拆成一个个字母的按钮保持原文", actingText === ACTIONS_KEPT, actingText);
+  const reading = await wording(["grow", "fold", "act", "buy", "story", "card", "jump", "erase", "sentence", "menu", "comment"]);
+  check("折叠标题、链接、卡片、句子和菜单项照常译出", reading === "删除旧记录的办法|删除旧记录的办法|中文译文：D中文译文：elete this harbour|中文译文：Buy now|中文译文：Delete key worn out after ten years at sea|中文译文：Pay gap中文译文：What harbour crews earn.|中文译文：Delete a record|中文译文：Learn how to 中文译文：delete records.|中文译文：You can create, 中文译文：delete, 中文译文：and list the records.|中文译文：Delete|中文译文：Delete this comment", reading);
   await say("操作网页再接着翻译");
   check("译文看着像删除按钮时，仍按原文判断，译文还在", await wording(["grow"]) === "删除旧记录的办法", await wording(["grow"]));
   await rp.evaluate(work, "document.querySelector('#grow').insertAdjacentHTML('afterbegin', '<u>D</u>elete: '); true");
   await say("操作网页的按钮变了");
   const grown = await wording(["grow"]);
   check("已译按钮被网页改成删除按钮后，换回原文", grown === "Delete: How are old records cleared out here?", grown);
+
+  const clicked = () => rp.evaluate(work, "window.done.join()") as Promise<string>;
+  const card = `[...document.querySelectorAll('.send-confirm[data-state="open"]')].at(-1)`;
+  const answerFor = async (text: string, agree: boolean) => {
+    await rp.evaluate(work, "window.done.length = 0; true");
+    await send(text);
+    let over = false;
+    const finished = delivered(text).finally(() => { over = true; });
+    finished.catch(() => {});
+    let asked = "";
+    while (!over && !(asked = await rp.evaluate(panel, `${card}?.innerText ?? ""`) as string)) await sleep(100);
+    const early = await clicked();
+    if (asked) {
+      const button = agree ? "yes" : "no", id = await rp.evaluate(panel, `${card}.dataset.sendConfirm`);
+      if (agree) await until(() => rp.evaluate(panel, `!!document.querySelector('[data-send-confirm="${id}"] .send-confirm-yes[data-armed]')`), 10000, "确认按钮可点");
+      await rp.click(panel, `[data-send-confirm="${id}"] .send-confirm-${button}`);
+    }
+    await finished;
+    return { asked, early, done: await clicked() };
+  };
+  const declined = (hit: { asked: string; early: string; done: string }) => hit.asked.includes("Delete") && !hit.early && !hit.done;
+  const quiet = async (name: string) => { const hit = await answerFor("点看着像删除的折叠标题", false); check(name, !hit.asked && hit.done === "fold", hit); };
+  const keyed = async (name: string) => {
+    await rp.evaluate(work, "window.done.length = 0; document.querySelector('#focus').focus(); true");
+    await say("在已译的链接上按回车");
+    check(name, await clicked() === "" && lastResult.includes("「Delete」"), { done: await clicked(), lastResult });
+  };
+  for (const [mode, pick] of [["只留译文", 0], ["对照", 1]] as const) {
+    if (pick) await say("操作网页改成对照");
+    const menu = await answerFor("点已译的菜单项", false);
+    check(mode + "时点已译的删除菜单项，先弹确认，拒绝后没有点下去", declined(menu), menu);
+    const byRef = await answerFor("按编号点菜单项", false);
+    check(mode + "时按编号点同一项，也先弹确认", declined(byRef) && !!menuRef, { ...byRef, menuRef, lastResult: lastResult.slice(0, 300) });
+    const link = await answerFor(pick ? "点译文里的链接" : "点已译的长链接", false);
+    check(mode + "时点已译的删除链接，先弹确认，拒绝后没有点下去", declined(link), link);
+    await keyed(mode + "时在已译的删除链接上按回车，仍被拦下");
+    await quiet(mode + "时译文看着像删除、原文不是的标题，点了不问");
+  }
+  const agreed = await answerFor("点已译的菜单项", true);
+  check("同意后才真的点到菜单项", !!agreed.asked && !agreed.early && agreed.done === "menu", agreed);
   await say("还原网页原文");
 } catch (error) {
   check("流程完成", false, String(error));

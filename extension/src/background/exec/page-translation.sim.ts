@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { h, installFakePage, type FakeElement } from "../../testing/fake-page.js";
+import { buttonPlaceInPage } from "../../shared/commit-label.js";
+import { readNamesInPage } from "../../shared/control-names.js";
+import { sendLabelKind } from "../../shared/mark-actions.js";
+import { h, installFakePage, type FakeElement, type FakeText } from "../../testing/fake-page.js";
+import { enterSendButtonInPage } from "./enter-send-in-page.js";
+import { submitProbeInPage } from "./fill-typing.js";
+import { keyEffectInPage, payNamesNearInPage, unmarkedControlInPage } from "./key-effect-in-page.js";
 
 const quiet = { addListener() {}, removeListener() {} };
 Object.assign(globalThis, { chrome: {
@@ -13,6 +19,7 @@ Object.assign(globalThis, { chrome: {
 }, location: { href: "https://site.example/now" } });
 
 const { pageTranslation } = await import("./page-translation.js");
+const { translationContext } = await import("../cursor-context.js");
 
 const inline = { style: { display: "inline" } };
 const span = (...children: Array<FakeElement | string>) => h("span", inline, ...children);
@@ -34,25 +41,101 @@ test("a button split into pieces is read as the word it shows", async () => {
   assert.deepEqual(await offered(button(...letters("How"), " are the soundings corrected?")), ["How are the soundings corrected?"]);
 });
 
-test("role=button and links that act keep their own words", async () => {
-  for (const control of [role("Delete this harbour"), role(...letters("Publish")), link("#", "Publish"), link(null, "Submit the form"), link("javascript:void 0", "Pay now"), link("/cart", "Buy now"), link("/c/1/delete", "Delete"), h("a", { ...inline, role: "button", href: "/cart" }, "Place your order for the chart")]) assert.deepEqual(await offered(control), [], control.textContent);
-});
-
-test("content links, cards, accordions and tables of contents are still offered", async () => {
+test("only native buttons keep their own words; links, cards, accordions and menu items are offered", async () => {
+  const p = (...children: Array<FakeElement | string>) => h("p", {}, ...children);
   for (const content of [
-    role("How are the soundings corrected?"), role("Captions on"), link("/story", "Delete key worn out after ten years at sea"), link("/join", "Register"), link("/guide", "Submit papers"),
-    link("/pay-gap", h("h3", {}, "Pay gap")), h("p", {}, "Learn how to ", link("/help", "delete records"), "."),
+    role("Captions on"), role("Booking changes and refund policy"), h("h3", {}, h("span", { ...inline, role: "button" }, "Registration deadlines and fees")), role(h("h3", {}, "Register of historic ships")),
+    link("/cart", "Buy now"), link("#", "Publish"), link("/c/1/delete", "Delete this comment"), h("li", { role: "menuitem" }, "Delete"), h("summary", {}, "Delete account"),
+    p("You can create, ", link("/docs/delete", "delete"), ", and list the records."), p("Something wrong with this page? ", link("/feedback", "Send feedback"), "."),
+    p("You can ", h("em", inline, link("/d", "delete")), " the records at any time."), p("To remove it, click ", h("b", inline, link("/d", "Delete")), " in the settings page."),
   ]) assert.equal((await offered(content)).join(""), content.textContent);
-  assert.deepEqual(await offered(link("#erase", "Delete a record"), h("section", { id: "erase" }, "Records are erased here.")), ["Delete a record", "Records are erased here."]);
+  assert.deepEqual(await offered(button("Register of historic ships and every vessel")), []);
 });
 
-test("with a translation already on the page, the original words decide", async () => {
-  const shown = async (original: string, translation: string, ...before: string[]) => {
-    const control = button(...before.map(text => span(text)), translation);
-    const node = control.childNodes.at(-1);
-    Object.assign(globalThis, { __bysTranslation: { url: "https://site.example/before", mode: "translated", blocks: new Map([[control, { segments: [{ node, original, translation }] }]]) } });
-    try { return (await offered(control)).length; } finally { Object.assign(globalThis, { __bysTranslation: undefined }); }
-  };
-  assert.equal(await shown("How are old records cleared out here?", "删除旧记录的办法"), 1);
-  assert.equal(await shown("elete the harbour record for good", "港口记录的说明和办法", "D"), 0);
+test("a scoped quote finds a sentence whose link reads like a command", async () => {
+  installFakePage(h("body", {}, h("p", {}, "You can create, ", link("/docs/delete", "delete"), ", and list the records.")));
+  const begun = await pageTranslation({ action: "begin", tabId: 1, scope: { url: location.href, quotes: ["You can create, delete, and list the records."] } }, "lead");
+  assert.equal(begun.remaining, 1);
+  await pageTranslation({ action: "restore", tabId: 1 }, "lead");
+});
+
+const names = (el: FakeElement) => readNamesInPage(el as unknown as Element, 0, 0).buttons;
+const enter = (el: FakeElement) => {
+  Object.assign(document, { activeElement: el });
+  return keyEffectInPage(true, "", "data-own", sendLabelKind, enterSendButtonInPage, buttonPlaceInPage, payNamesNearInPage, unmarkedControlInPage);
+};
+
+async function translated(mode: "bilingual" | "translated", wording: (text: string) => string, ...content: FakeElement[]) {
+  installFakePage(h("body", {}, ...content.map(el => h("div", {}, el))));
+  const { document: page } = await pageTranslation({ action: "begin", tabId: 1, mode }, "lead");
+  const { blocks } = await pageTranslation({ action: "collect", tabId: 1, document: page, maxBlocks: 8 }, "lead");
+  const translations = blocks.flatMap(block => block.segments.map(({ id, text }) => ({ id, text: wording(text) })));
+  assert.equal((await pageTranslation({ action: "apply", tabId: 1, document: page, translations }, "lead")).applied, blocks.length);
+  return () => pageTranslation({ action: "restore", tabId: 1 }, "lead");
+}
+
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: clicks and keys are judged by the page's own words, whatever the translation says`, async () => {
+    const controls = () => [
+      link("/checkout/submit", "Place your order"), link("/c/1/delete", "Delete this comment"), h("li", { role: "menuitem" }, "Delete"), h("div", { onclick: "go()" }, "Publish"),
+      h("summary", {}, "Delete account"), role(...letters("Publish")), h("li", { role: "menuitem" }, "Reply"),
+    ];
+    for (const wording of [() => "译文甲", () => "删除旧记录的办法"]) {
+      const before = controls();
+      installFakePage(h("body", {}, ...before));
+      const plain = before.map(el => [names(el), enter(el)]);
+      const after = controls();
+      const restore = await translated(mode, wording, ...after);
+      assert.ok(after.every(el => el.parentElement!.textContent.includes(wording())));
+      assert.deepEqual(after.map(el => [names(el), enter(el)]), plain);
+      await restore();
+    }
+  });
+
+  test(`${mode}: words the page changed after the translation are the ones that count`, async () => {
+    const open = h("li", { role: "menuitem" }, "Open the file"), drop = h("li", { role: "menuitem" }, "Delete");
+    const restore = await translated(mode, () => "译文甲", open, drop);
+    (open.childNodes[0] as FakeText).data = "Delete";
+    (drop.childNodes[0] as FakeText).data = "Open the file";
+    assert.deepEqual([names(open), names(drop)], [["Delete"], ["Open the file"]]);
+    await restore();
+  });
+
+  test(`${mode}: what stands beside a box is read in the page's own words before Enter`, async () => {
+    const box = h("input", { type: "text", "aria-label": "Note" });
+    const pay = link("/pay", "Pay now"), send = role("Send");
+    const restore = await translated(mode, () => "译文甲", h("div", {}, box, pay, send));
+    Object.assign(box, { ownerDocument: document, type: "text" });
+    const effect = enter(box);
+    assert.ok(effect.pay.includes("Pay now") && effect.pay.includes("Send"));
+    Object.assign(box, { value: "hello" });
+    assert.equal(enter(box).send, "always");
+    const probe = submitProbeInPage.call(box, null);
+    assert.ok("labels" in probe && probe.labels.includes("Pay now") && probe.labels.includes("Send"));
+    await restore();
+  });
+}
+
+test("a click that lands on our own line is judged as the control under it", async () => {
+  const menu = h("li", { role: "menuitem" }, "Delete"), text = h("p", {}, "Edit or ", link("/c/1/delete", "Delete"));
+  const restore = await translated("bilingual", () => "译文甲", menu, text);
+  assert.deepEqual(names(menu.querySelector("[data-bys-translation]")!), ["Delete"]);
+  const copy = text.querySelector("[data-bys-translation]")!.querySelector("a")!;
+  assert.deepEqual([names(copy), copy.getAttribute("href")], [["Delete"], "/c/1/delete"]);
+  assert.equal(enter(copy).acts[0], "Delete");
+  await restore();
+});
+
+test("a translation left behind by an earlier run of the extension stops clicks until it is gone", async () => {
+  const menu = h("li", { role: "menuitem" }, "Delete");
+  await translated("translated", () => "译文甲", menu);
+  Object.assign(globalThis, { __bysTranslation: undefined });
+  await assert.rejects(translationContext(1), /原文/);
+  await assert.rejects(pageTranslation({ action: "restore", tabId: 1 }, "lead"), /刷新/);
+  await assert.rejects(translationContext(1), /原文/);
+  const other = h("li", { role: "menuitem" }, "Delete");
+  await translated("bilingual", () => "译文甲", other);
+  Object.assign(globalThis, { __bysTranslation: undefined });
+  await pageTranslation({ action: "restore", tabId: 1 }, "lead");
+  assert.deepEqual([other.textContent, await translationContext(1)], ["Delete", undefined]);
 });

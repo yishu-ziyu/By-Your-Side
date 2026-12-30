@@ -2,7 +2,7 @@ type Rect = readonly [left: number, top: number, width: number, height: number];
 type Props = { rect?: Rect; style?: Record<string, string>; [attribute: string]: unknown };
 
 const NO_BOX: Rect = [0, 0, 0, 0];
-const DEFAULT_STYLE = { display: "block", visibility: "visible", opacity: "1", position: "static", overflowX: "visible", overflowY: "visible", clip: "auto", clipPath: "none" };
+const DEFAULT_STYLE = { display: "block", visibility: "visible", opacity: "1", position: "static", overflowX: "visible", overflowY: "visible", clip: "auto", clipPath: "none", fontSize: "16px" };
 
 const beside = (node: FakeElement | FakeText, step: number) => {
   const around = node.parentElement?.childNodes ?? [];
@@ -15,8 +15,10 @@ export class FakeText {
   constructor(public data: string) {}
   get textContent() { return this.data; }
   get length() { return this.data.length; }
+  get isConnected() { return !!this.parentElement; }
   get previousSibling() { return beside(this, -1); }
   get nextSibling() { return beside(this, 1); }
+  contains(other: unknown) { return other === this; }
 }
 
 export class FakeElement {
@@ -46,6 +48,17 @@ export class FakeElement {
 
   get title() { return this.getAttribute("title") ?? ""; }
   get id() { return this.getAttribute("id") ?? ""; }
+  set id(name: string) { this.setAttribute("id", name); }
+  get href() { return new URL(this.getAttribute("href") ?? "", location.href).href; }
+  set href(to: string) { this.setAttribute("href", to); }
+  get dataset() {
+    const name = (key: PropertyKey) => "data-" + String(key).replace(/[A-Z]/g, letter => "-" + letter.toLowerCase());
+    return new Proxy<Record<string, string>>({}, {
+      get: (_, key) => this.getAttribute(name(key)) ?? undefined,
+      set: (_, key, value) => { this.setAttribute(name(key), String(value)); return true; },
+      deleteProperty: (_, key) => { this.attributes.delete(name(key)); return true; },
+    });
+  }
   get isContentEditable(): boolean { return this.getAttribute("contenteditable") === "true" || !!this.parentElement?.isContentEditable; }
   get previousSibling() { return beside(this, -1); }
   get nextSibling() { return beside(this, 1); }
@@ -59,6 +72,14 @@ export class FakeElement {
     node.parentElement = this;
     this.childNodes.push(node);
     return node;
+  }
+
+  append(...children: Array<FakeElement | FakeText | string>) { for (const child of children) this.insertBefore(child, null); }
+  after(next: FakeElement) { this.parentElement?.insertBefore(next, this.nextSibling); }
+  insertBefore(child: FakeElement | FakeText | string, before: FakeElement | FakeText | null) {
+    const node = typeof child === "string" ? new FakeText(child) : child;
+    node.parentElement = this;
+    this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, node);
   }
 
   remove() { if (this.parentElement) this.parentElement.childNodes = this.parentElement.childNodes.filter(node => node !== this); this.parentElement = null; this.isConnected = false; }
@@ -136,6 +157,7 @@ export function installFakePage(body: FakeElement, options: { title?: string; ac
       return { nextNode: () => left.shift() ?? null };
     },
     createElement: (tag: string) => h(tag),
+    createTextNode: (text: string) => new FakeText(text),
     createRange: () => {
       let rect: Rect = NO_BOX;
       return { selectNodeContents: (text: FakeText) => { rect = text.parentElement?.textRect ?? text.parentElement?.rect ?? NO_BOX; }, getBoundingClientRect: () => h("span", { rect }).getBoundingClientRect() };
@@ -144,6 +166,7 @@ export function installFakePage(body: FakeElement, options: { title?: string; ac
   const page = {
     document, Element: FakeElement, HTMLElement: FakeElement, Text: FakeText, NodeFilter: { SHOW_TEXT: 4 }, ShadowRoot: class {}, CSS: { escape: (text: string) => text },
     getComputedStyle: (el: FakeElement) => el.computed,
+    MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
     innerWidth: width, innerHeight: height, scrollX: 0, scrollY: 0,
     addEventListener: (type: string, listener: (event: unknown) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)); },
     removeEventListener: (type: string, listener: (event: unknown) => void) => { listeners.get(type)?.delete(listener); },
