@@ -2618,11 +2618,11 @@ async function focusedPage(tabId: number, topContext: number): Promise<FocusedPa
   throw new Error("无法核对内嵌页面");
 }
 
-async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" | "other"): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf>; same: boolean }> {
+async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" | "other", press = ""): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf>; same: boolean }> {
   try {
     const { page, effect, same } = await withIsolatedReadContext(tabId, async contextId => {
       const page = await focusedPage(tabId, contextId);
-      const same = await page.read<boolean>(`(() => { const at = ${FOCUSED_JS}; const same = window.__sideagentKeyTarget === at; window.__sideagentKeyTarget = at; return same; })()`);
+      const same = await page.read<boolean>(`(() => { const at = ${FOCUSED_JS}; const was = window.__sideagentKeyTarget; window.__sideagentKeyTarget = { press: ${JSON.stringify(press)}, at }; return was?.press === ${JSON.stringify(press)} && was.at === at; })()`);
       const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${JSON.stringify(held)}, ${JSON.stringify(OVERLAY_ATTR)}, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()}, ${unmarkedControlInPage.toString()})`);
 
       return { page, effect, same };
@@ -2678,12 +2678,13 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
     const enter = info.key === "Enter";
     const tabId = tab.id;
     const held = !info.modifiers ? "" : info.modifiers === 8 ? "shift" : "other";
-    const first = await readKeyEffect(tabId, enter, held);
+    const press = crypto.randomUUID();
+    const first = await readKeyEffect(tabId, enter, held, press);
     const { page, effect, commit } = first;
     const outcome = (read: typeof first) => JSON.stringify([read.effect.ownOverlay, read.effect.pay.some(isPayLabel), read.commit?.kind ?? "", read.effect.send]);
     // WHY: the page can move the focus between the check and the press; the key must still go to the same control and set off the same thing. Words beside it, such as a countdown, may change meanwhile.
     sameTarget = async () => {
-      const now = await readKeyEffect(tabId, enter, held);
+      const now = await readKeyEffect(tabId, enter, held, press);
       if (!now.same || outcome(now) !== outcome(first)) throw notExecuted(new Error("核对以后焦点或控件变了，没有按键；请重新查看页面。"));
     };
 

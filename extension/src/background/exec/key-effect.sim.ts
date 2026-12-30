@@ -254,6 +254,13 @@ test("核对时认准同一个控件：换到长得一样的另一个框就不�
   }
 });
 
+test("勾选后发送：外层另有读不了的框时，只核对按钮旁边的内容，照常先问再发", async () => {
+  for (const got of await both("Enter", () => {
+    const send = h("button", { rect: [0, 40, 60, 20] }, "发送");
+    return at(send, h("div", {}, h("input", { type: "text", name: "otp", placeholder: "验证码", value: "1", rect: [0, 900, 80, 20] }), box("备注", [0, 1200, 80, 20]), h("div", {}, h("input", { type: "checkbox", value: "on", rect: [0, 40, 20, 20] }), send)));
+  })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
+});
+
 test("同意旁边的发送，不等于同意控件自己要做的事；排序菜单里的字不算草稿", async () => {
   for (const got of await both("Enter", () => { const own = h("x-item", { tabindex: "0" }, "删除"); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, null], got.why);
   for (const got of await both("Enter", () => { const own = h("x-field", { tabindex: "0" }, "请输入"); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
