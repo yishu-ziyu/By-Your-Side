@@ -1,9 +1,10 @@
 import type { CommitKind } from "../../shared/commit-label.js";
 import type { SendConfirmField, SendConfirmFields } from "../../../../shared/protocol.js";
+import type { readFieldInPage } from "../../shared/field-read-in-page.js";
 
 export interface CommitContext { content: string; values: string; fields?: SendConfirmFields; rect: { left: number; top: number; width: number; height: number } }
 
-export function commitContextInPage(x: number, y: number, kind: CommitKind, sensitiveName: string): CommitContext | null {
+export function commitContextInPage(x: number, y: number, kind: CommitKind, sensitiveName: string, read: typeof readFieldInPage): CommitContext | null {
   let el = document.elementFromPoint(x, y);
 
   while (el?.shadowRoot) {
@@ -32,7 +33,6 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
   for (let node = owner.parentElement; !scope && node; node = node.parentElement) if (node.querySelector(FIELDS)) scope = node;
   // WHY: with no closer container the whole page is all there is; on a page full of fields that would list unrelated ones.
   if (scope === document.body && scope.querySelectorAll(FIELDS).length > LOOSE_FIELDS_MAX) scope = null;
-  const secret = new RegExp(sensitiveName, "i");
   const shown: string[] = [], values: string[] = [];
   // WHY: one list over the protocol's limit would get the whole confirmation message rejected, leaving nothing to confirm with.
   const ITEMS_MAX = 60, CHOICES_MAX = 60, VALUE_MAX = 500;
@@ -90,7 +90,7 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
     const picks = /^(checkbox|radio)$/.test(field.type);
     const name = ownName(field, picks), value = held(field, picks);
     values.push(value);
-    const hidden = field.type === "password" || secret.test([field.name, field.id, name].join(" "));
+    const hidden = !!read.call(field, null, 0, sensitiveName)?.sensitive;
     if (value) shown.push(picks ? name : (name ? name + "：" : "") + (hidden ? "••••" : cut(value, 60)));
     const title = cut(name, 80) || (picks ? "未命名的选项" : "未命名的栏");
 

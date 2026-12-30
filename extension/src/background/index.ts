@@ -423,7 +423,8 @@ const HISTORY_PREFIX = "history:";
 
 const HISTORY_CLEAN_SCHEMA_KEY = "sideagent_history_clean_v";
 
-const HISTORY_CLEAN_SCHEMA_VERSION = 1;
+// WHY: cleanStoredHistory 的规则每多一条就加一，清理过一遍的旧档才会再过一次。
+const HISTORY_CLEAN_SCHEMA_VERSION = 2;
 
 const HISTORY_META_KEY = "sideagent_history_meta_v1";
 

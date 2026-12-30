@@ -40,6 +40,13 @@ test("what sits in a password or code field never comes back, however the field 
   }
 });
 
+test("an identifier that spells the kind of secret with hyphens still counts", () => {
+  for (const attrs of [{ name: "cc-number" }, { id: "cc-csc" }, { name: "one-time-code" }] as Record<string, string>[]) {
+    assert.equal(read(new Field("input", "text", attrs, "Number"))?.sensitive, true, JSON.stringify(attrs));
+  }
+  assert.equal(read(new Field("input", "text", { id: "cc-recipients" }, "Cc"))?.value, "482913", "邮件抄送栏不是秘密栏");
+});
+
 test("an ordinary field reads back as it is", () => {
   for (const field of [new Field("input", "text", {}, "姓名"), new Field("input", "text", { name: "shippingAddress" }), new Field("textarea", "", { placeholder: "说说感受" })]) assert.equal(read(field)?.value, "482913");
 });

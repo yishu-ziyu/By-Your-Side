@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { h, installFakePage, type FakeElement } from "../testing/fake-page.js";
+import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, cleanStoredHistory } from "./panel-history.js";
+import type { PanelHistoryEntry, PanelHistoryItem } from "../relay.js";
+import type { SendConfirmView } from "../../../shared/protocol.js";
+
+type Listener = { addListener(): void; removeListener(): void };
+const quiet: Listener = { addListener() {}, removeListener() {} };
+
+Object.assign(globalThis, {
+  __name: (fn: unknown) => fn,
+  chrome: {
+    runtime: { id: "ext-sim", getURL: (path: string) => path, onConnect: quiet, onMessage: quiet },
+    tabs: { get: async (id: number) => ({ id, url: "https://form.example/", windowId: 1 }), query: async () => [], onRemoved: quiet, onUpdated: quiet, onActivated: quiet },
+    windows: { get: async () => ({ id: 1, focused: true }), onFocusChanged: quiet },
+    storage: { local: { get: async () => ({}), set: async () => {} }, session: { get: async () => ({}), set: async () => {} }, onChanged: quiet },
+    scripting: { executeScript: async () => [] },
+    debugger: {
+      attach: async () => {}, detach: async () => {}, getTargets: async () => [], onEvent: quiet, onDetach: quiet,
+      sendCommand: async (_: unknown, method: string, params: { expression?: string; returnByValue?: boolean }) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "DOM.describeNode") return { node: { backendNodeId: 5 } };
+        if (method !== "Runtime.evaluate") return {};
+        // WHY: the page really runs the source text it is sent, so a helper the text forgets to carry fails here.
+        return params.returnByValue ? { result: { value: (0, eval)(params.expression!) } } : { result: { objectId: "button" } };
+      },
+    },
+  },
+});
+
+const { readCommitDetails } = await import("./exec/input.js");
+
+const ADDRESS = "示例市示例路 1 号 2 单元";
+const ACCOUNT = "6222000011112222333";
+const BODY = '{"note":"只在请求正文里的一句话"}';
+const FILLED = [ADDRESS, ACCOUNT, "只在请求正文里的一句话"];
+
+const view: SendConfirmView = {
+  id: "c1", host: "form.example", label: "Submit", kind: "submit",
+  content: "收件地址：" + ADDRESS, body: BODY,
+  fields: { items: [{ name: "收款账户", value: ACCOUNT }], empty: [] },
+};
+
+const event = (waiting: boolean, confirm: SendConfirmView): PanelHistoryItem =>
+  ({ kind: "server", msg: { type: "agent_event", conversationId: "default", event: { kind: "send_confirm_wait", waiting, confirm } } });
+const outcome = event(false, { id: "c1", host: "form.example", label: "Submit", kind: "submit", body: BODY, outcome: "send" });
+const carries = (value: unknown) => FILLED.filter(text => JSON.stringify(value).includes(text));
+
+test("等确认时侧栏拿得到整张卡，关掉重开也在；这些内容一个字都不落盘", () => {
+  const history = new PanelHistory();
+  const shown = history.record(event(true, view));
+  assert.deepEqual(carries(shown), FILLED, "正在看的侧栏要看得到将要提交什么");
+  assert.deepEqual(carries(history.since(0)), FILLED, "还在等确认时重开侧栏，卡上内容仍在");
+  assert.deepEqual(carries(history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES)), [], "等待中的确认不能把表单内容写进磁盘");
+
+  history.record(outcome);
+  assert.deepEqual(carries(history.since(0)), [], "有了结果，重开只需要结果那一行");
+  assert.deepEqual(carries(history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES)), []);
+});
+
+test("以前已经存下的表单内容，清理和恢复时都去掉，结果那一行还在", () => {
+  const stored = { updatedAt: 1, entries: [{ seq: 1, item: event(true, view) }, { seq: 2, item: outcome }] as PanelHistoryEntry[] };
+  assert.deepEqual(carries(cleanStoredHistory(stored)), []);
+
+  const history = new PanelHistory();
+  history.restore(stored);
+  assert.deepEqual(carries(history.since(0)), []);
+  assert.deepEqual(carries(history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES)), []);
+  assert.match(JSON.stringify(history.since(0)), /"outcome":"send"/);
+});
+
+function input(props: { type?: string; name: string; label: string; value: string; [attribute: string]: string | undefined }) {
+  const { type = "text", name, label, value, ...attributes } = props;
+  const field = h("input", { type, name, ...attributes });
+  return Object.assign(field, { type, name, value, checked: false, labels: [{ textContent: label, childNodes: [{ textContent: label, contains: () => false }] }] });
+}
+
+async function card(...fields: FakeElement[]) {
+  Object.assign(globalThis, { HTMLFormElement: class {}, HTMLInputElement: class {}, HTMLSelectElement: class {} });
+  const button = h("button", { rect: [0, 500, 100, 30] }, "Submit order");
+  installFakePage(h("body", { rect: [0, 0, 900, 700] }, Object.assign(h("form", { rect: [0, 0, 900, 600] }, ...fields, button), { elements: [] })));
+  const details = await readCommitDetails(7, 10, 510, "submit");
+  assert.notEqual(details.binding, "unavailable");
+  return { content: details.content, fields: details.fields };
+}
+
+test("确认卡上哪一栏要遮住，按全局同一条规则判断", async () => {
+  const shown = await card(
+    input({ name: "number", label: "Number", value: "4111111111111111", autocomplete: "cc-number" }),
+    input({ name: "code", label: "Code", value: "839201", autocomplete: "one-time-code" }),
+    input({ name: "field7", label: "Field", value: "hunter2-shown", "data-bys-was-password": "" }),
+    input({ name: "cc-number", label: "Number two", value: "5500005555555559" }),
+  );
+  const text = JSON.stringify(shown);
+  assert.deepEqual(["4111111111111111", "839201", "hunter2-shown", "5500005555555559"].filter(secret => text.includes(secret)), []);
+  assert.match(text, /••••/);
+});
+
+test("样子像密钥的值在确认卡上遮住，普通内容原样给用户核对", async () => {
+  const token = "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12";
+  const shown = await card(
+    input({ name: "api_key", label: "API key", value: token }),
+    input({ name: "note", label: "备注", value: "请用 " + token + " 登录" }),
+    input({ name: "account", label: "收款账户", value: ACCOUNT }),
+  );
+  const text = JSON.stringify(shown);
+  assert.ok(!text.includes(token), text);
+  assert.ok(!/redacted/.test(text), "卡片上用同一个遮挡符号，不露出内部英文标记");
+  assert.deepEqual(shown.fields?.items.map(item => "value" in item && item.value), ["••••", "请用 •••• 登录", ACCOUNT]);
+});

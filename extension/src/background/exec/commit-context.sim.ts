@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, installFakePage, type FakeElement } from "../../testing/fake-page.js";
 import { commitContextInPage } from "./commit-context.js";
+import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { isSendConfirmFields } from "../../../../shared/protocol.js";
 
 Object.assign(globalThis, { HTMLFormElement: class {}, HTMLInputElement: class {}, HTMLSelectElement: class {} });
@@ -16,7 +17,7 @@ const fieldset = (legend: string, ...fields: FakeElement[]) => h("fieldset", {},
 function read(...fields: FakeElement[]) {
   const button = h("button", { rect: [0, 500, 100, 30] }, "Submit order");
   installFakePage(h("body", { rect: [0, 0, 900, 700] }, Object.assign(h("form", { rect: [0, 0, 900, 600] }, ...fields, button), { elements: [] })));
-  return commitContextInPage(10, 510, "submit", "password") as { content: string; fields?: unknown } | null;
+  return commitContextInPage(10, 510, "submit", "password", readFieldInPage) as { content: string; fields?: unknown } | null;
 }
 
 test("确认卡按组列出：单选给选中项，复选列出已勾和未勾，空的文本栏合成一行", () => {

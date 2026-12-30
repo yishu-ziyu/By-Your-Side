@@ -31,7 +31,8 @@ export function readFieldInPage(this: unknown, target: string | null, max: numbe
   const editable = tag === "input" || tag === "textarea" || field.isContentEditable;
   const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
   const sensitive = editable && ((tag === "input" && (field.type === "password" || field.hasAttribute("data-bys-was-password")))
-    || /one-time-code|cc-(number|csc|exp)/i.test(String(field.getAttribute("autocomplete") ?? ""))
+    // WHY: 下面按词匹配会把连字符拆开，用标准写法命名的卡号、验证码栏要按原样认；只认这几种，邮件的 cc- 栏照常可读。
+    || /one-time-code|\bcc-(num|csc|exp)/i.test([field.getAttribute("autocomplete"), field.getAttribute("name"), field.id].join(" "))
     || new RegExp(sensitiveName, "i").test([field.getAttribute("name"), field.id, labelOf(field, 1000), field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => normalize(String(part ?? ""))).join(" ")));
 
   if (tag === "input" && field.type === "password") field.setAttribute("data-bys-was-password", "");

@@ -217,9 +217,12 @@ async function commitAt(tabId: number, x: number, y: number, buttons: readonly s
   return hit && { ...hit, dialog: place?.dialog === true };
 }
 
-async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind): Promise<SendDetails> {
+// WHY: 栏名看不出是密钥的值按字样认，和给模型看页面时同一套规则；卡片上统一写成 ••••。
+const maskCredentials = (text: string) => redactCredentialText(text).replace(/^\[\[redacted\]: \d+ credential-looking line\(s\) removed\]\n?/, "••••").replaceAll("[redacted]", "••••");
+
+export async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind): Promise<SendDetails> {
   try {
-    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)})`;
+    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${readFieldInPage.toString()})`;
     const [read, target] = await Promise.all([
       withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: ReturnType<typeof commitContextInPage> } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })),
       sendTargetIdentity(tabId, x, y),
@@ -227,7 +230,11 @@ async function readCommitDetails(tabId: number, x: number, y: number, kind: Comm
     const found = read.result?.value;
     if (!found || target === null) return { binding: "unavailable", route: "click", kind };
 
-    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}), ...(found.fields ? { fields: found.fields } : {}) };
+    // WHY: 删除确认的正文是要删的那一行本身，遮掉就认不出删的是哪个。
+    const content = kind === "delete" ? found.content : maskCredentials(found.content);
+    const fields = found.fields && { ...found.fields, items: found.fields.items.map(item => "value" in item ? { ...item, value: maskCredentials(item.value) } : item) };
+
+    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(content ? { content } : {}), ...(fields ? { fields } : {}) };
   } catch { return { binding: "unavailable", route: "click", kind }; }
 }
 
