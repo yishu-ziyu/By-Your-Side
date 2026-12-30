@@ -1,6 +1,8 @@
 export type CollectionRead = "index" | "read" | "discussion";
 
 export interface ReadOptions {
+  cardRows?: number[];
+  nextPart?: boolean;
   seenIds?: string[];
   section?: "text" | "bold" | "tags" | "links";
   query?: string;
@@ -29,6 +31,7 @@ export interface SiteItem {
   metric?: string;
   nextOffset?: number;
   active?: boolean;
+  requestedRow?: number;
   label?: string;
 }
 
@@ -113,14 +116,22 @@ export function collectionPreview(view: SiteCollection): string {
     ].filter(Boolean).join(" | ");
   const activeLine = active ? line(active) : "";
   let included = false;
+  const shown = new Set<SiteItem>();
   for (const item of chosen) {
     const label = line(item);
     const reserve = !included && active !== item ? activeLine.length + 1 : 0;
     if (text.length + label.length + reserve > 2200) { shortened = true; break; }
     text += "\n" + label;
+    shown.add(item);
     if (item === active) included = true;
   }
   if (!included && activeLine) text += "\n" + activeLine;
   if (shortened || view.page === "repository") text += "\n[preview shortened]";
+  for (const item of view.items) {
+    if (!item.requestedRow || shown.has(item) || item === active) continue;
+    const label = view.page === "biliVideo" ? "Verified episode" : "Loaded card #" + item.requestedRow;
+    const extra = "\n" + label + ": " + line(item);
+    if (text.length + extra.length <= 5400) text += extra;
+  }
   return text;
 }
