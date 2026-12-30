@@ -239,3 +239,18 @@ test("引文中的代码片段不打断引用；外层代码块内的示例仍�
   const prose='<cite source="'+source.id+'" anchor="'+source.text+'">摘录</cite>';
   assert.equal(view.assistantText(prose),"摘录");
 });
+
+test("行中围栏符号不会遮掉后续引文，示例里的同类短标记不会提前结束代码块",async()=>{
+  const {filterSourceCites}=await import("../../shared/answer-source.js");
+  const hide=(v:string)=>filterSourceCites(v,()=>false);
+  for(const fence of ["~~~",String.fromCharCode(96).repeat(3)]){
+    const cite='<cite source="s1234abcd" anchor="旧摘录含 '+fence+' 标记">标签</cite>';
+    const prose="说明使用 "+fence+" 作为分隔符。\n";
+    assert.equal(hide(prose+cite),prose+"标签");
+    for(const newline of ["\n","\r\n"]){
+      const code=["  "+fence+fence+"ts",cite,fence,cite," "+fence+fence+"  ",""].join(newline);
+      assert.equal(hide(code+cite),code+"标签");
+      assert.equal(hide(code+cite+newline+code),code+"标签"+newline+code);
+    }
+  }
+});
