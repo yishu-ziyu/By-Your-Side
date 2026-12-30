@@ -2661,7 +2661,7 @@ async function confirmKeySend(tabId: number, page: FocusedPage, effect: KeyEffec
 
     if (effect.send === "with_draft") {
       const draft = await read();
-      if (draft.binding === "unavailable" || (draft.unread && !draft.content)) throw notExecuted(new Error(`无法核对「${effect.label}」会不会把草稿发出去，没有按；请点那个按钮，会先问用户。`));
+      if (draft.binding === "unavailable" || (draft.unread && !draft.content)) throw notExecuted(new Error(`无法核对「${effect.label}」会不会把草稿发出去，没有按；请由用户自己操作，不要改用点击或脚本。`));
       if (!draft.content) return false;
     }
     const confirmed = await confirmSend(tabId, effect.label, guard, read);
