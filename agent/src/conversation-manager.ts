@@ -423,6 +423,15 @@ export class ConversationManager {
     return {receipts};
   }
 
+  private async assertStartKept(origin: string, stable: string): Promise<void> {
+    const record = this.latestTask(await this.taskRecords.get(taskRecordId(origin, stable)));
+    const job = this.taskQueue.get(workerId(origin, stable));
+    if (job?.state === 'cancelled' || record?.state === 'cancelled') throw new TaskActionRejected('已取消的部分没有重做，请核对各项任务。');
+    if (!job && !record?.runId) throw new TaskActionRejected('未找到对应的待办或执行记录，请核对原任务。');
+    if (job?.state === 'failed' || record?.state === 'failed') throw new TaskActionRejected('独立任务已失败，请在原任务中核对启动情况。');
+    if (job?.state === 'unknown' && !job.receipt.runId) throw new Error('待办是否已启动尚无法确认。');
+  }
+
   private async executePlan(request: TaskActionRequest, plan: InputPlan, stillCurrent: () => boolean, durable: boolean, retry: boolean) {
     const receipts: TaskReceipt[] = [];
     const origin = plan.origin;
@@ -432,16 +441,7 @@ export class ConversationManager {
       if (!stillCurrent()) throw new TaskActionRejected('要求已变化，这条没有执行。');
       const stable = partId(plan.input, index);
       if (part.state === 'accepted') {
-        if (part.action === 'start') {
-          const record = this.latestTask(await this.taskRecords.get(taskRecordId(origin, stable)));
-          const job = this.taskQueue.get(workerId(origin, stable));
-          if (job?.state === 'cancelled' || record?.state === 'cancelled') throw new TaskActionRejected('已取消的部分没有重做，请核对各项任务。');
-          if (!job && !record?.runId) throw new TaskActionRejected('未找到对应的待办或执行记录，请核对原任务。');
-          if (job?.state === 'failed' || record?.state === 'failed') {
-            throw new TaskActionRejected('独立任务已失败，请在原任务中核对启动情况。');
-          }
-          if (job?.state === 'unknown' && !job.receipt.runId) throw new Error('待办是否已启动尚无法确认。');
-        }
+        if (part.action === 'start') await this.assertStartKept(origin, stable);
         continue;
       }
       if (part.state === 'sending') throw new Error('无法确认上次分派的执行结果。');
@@ -2148,6 +2148,15 @@ return receipt;
     return null;
   }
 
+  private handOverRun(id: string, ended: TaskProgressSnapshot): void {
+    if (this.pendingTextFollowUps.peek(id)?.after === ended.runId && ended.state !== 'interrupted') this.pendingTextFollowUps.release(id);
+    const handedOver = this.fulfillOwedDelivery(id).then(async () => { this.recordTaskHistory(id); await this.relaySeparateAnswer(id); });
+    const waited = handedOver.catch(() => {}).then(() => { if (this.handingOver.get(id) === waited) this.handingOver.delete(id); });
+    if (this.queueRun(id) || this.pendingTextFollowUps.size(id)) this.handingOver.set(id, waited);
+    void handedOver.then(async () => { await waited; await this.drainPendingTextFollowUp(id); })
+      .catch(() => this.emit({ type: 'agent_event', conversationId: id, event: { kind: 'error', message: '结果尚未保存并交付，请核对原任务。' } }));
+  }
+
   // WHY: 排队任务答完后，它的会话还能接着问。旧的排队记录只管它自己那一次，不能替后来的问题作决定。
   private queueRun(id: string): QueuedTask | undefined {
     const job = this.taskQueue.get(id);
@@ -2497,13 +2506,7 @@ return receipt;
       if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'agent_end') this.goalContinuing.delete(id);
 
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && isLeadSession(message.sessionId) && !progressSnapshot.continuation) {
-        if (this.pendingTextFollowUps.peek(id)?.after === progressSnapshot.runId && progressSnapshot.state !== 'interrupted') {
-          this.pendingTextFollowUps.release(id);
-        }
-        const handedOver = this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); });
-        const waited = handedOver.catch(() => {}).then(() => { if (this.handingOver.get(id) === waited) this.handingOver.delete(id); });
-        if (this.queueRun(id) || this.pendingTextFollowUps.size(id)) this.handingOver.set(id, waited);
-        void handedOver.then(async () => { await waited; await this.drainPendingTextFollowUp(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
+        this.handOverRun(id, progressSnapshot);
 
         try{this.taskQueue.finish(id,queueEndOf(progress.currentState()));}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
 

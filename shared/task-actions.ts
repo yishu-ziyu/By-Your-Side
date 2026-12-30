@@ -91,11 +91,13 @@ const receiptDiff = (v: unknown): v is TaskReceiptDiff => !!v && typeof v === 'o
   && Array.isArray((v as TaskReceiptDiff).changed) && (v as TaskReceiptDiff).changed.length >= 1 && (v as TaskReceiptDiff).changed.length <= 4 && (v as TaskReceiptDiff).changed.every(receiptChange)
   && Array.isArray((v as TaskReceiptDiff).preserved) && (v as TaskReceiptDiff).preserved.length <= 4 && (v as TaskReceiptDiff).preserved.every(p => typeof p === 'string' && p.length > 0 && p.length <= 32);
 
+const retryLinks = (r: TaskReceipt): boolean => (r.retryOf === undefined || taskId(r.retryOf))
+  && (r.followUp === undefined || !!r.followUp && taskId(r.followUp.ticket) && ['waiting','ready','unknown','cancelled'].includes(r.followUp.state));
+
 export function isTaskReceipt(v: unknown): v is TaskReceipt {
   if (!v || typeof v !== 'object') return false;
   const r = v as TaskReceipt;
-  if (r.followUp !== undefined && (!r.followUp || !taskId(r.followUp.ticket) || !['waiting','ready','unknown','cancelled'].includes(r.followUp.state))) return false;
-  if (r.retryOf !== undefined && !taskId(r.retryOf)) return false;
+  if (!retryLinks(r)) return false;
   if (r.taskId !== undefined && !taskId(r.taskId)) return false;
   if (r.taskState !== undefined && !TASK_RECORD_STATES.includes(r.taskState)) return false;
 

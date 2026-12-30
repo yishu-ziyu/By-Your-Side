@@ -343,14 +343,20 @@ export class PanelHistory {
     for (const node of [...existing]) this.unlinkNode(node);
   }
 
-  record(item: PanelHistoryItem, retryOf?: string): PanelHistoryEntry {
-    // WHY: 一次重试会经过完整的发送流程。沿用原消息的序号，实时显示和重开历史才都是一条。
-    if (item.kind === "user" && item.requestId) {
-      for (let node = this.tail; node; node = node.prev) {
-        const original = node.entry.item;
-        if (original.kind === "user" && (original.requestId === item.requestId || (retryOf && original.requestId === retryOf)) && original.text === item.text) return node.entry;
-      }
+  // WHY: 一次重试会经过完整的发送流程。沿用原消息的序号，实时显示和重开历史才都是一条。
+  private askedBefore(item: PanelHistoryItem, retryOf?: string): PanelHistoryEntry | undefined {
+    if (item.kind !== "user" || !item.requestId) return undefined;
+    const ids = [item.requestId, retryOf];
+    for (let node = this.tail; node; node = node.prev) {
+      const original = node.entry.item;
+      if (original.kind === "user" && original.requestId && ids.includes(original.requestId) && original.text === item.text) return node.entry;
     }
+    return undefined;
+  }
+
+  record(item: PanelHistoryItem, retryOf?: string): PanelHistoryEntry {
+    const asked = this.askedBefore(item, retryOf);
+    if (asked) return asked;
     const last = this.tail?.entry;
 
     if (last && sameStatus(last.item, item)) return last;
