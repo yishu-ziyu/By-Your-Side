@@ -74,7 +74,7 @@ export function keyEffectInPage(enter: boolean, held: "" | "shift" | "other", ov
 
   if (!multi && (!type || /^(button|submit|reset|image)$/.test(type))) {
     const own = el.closest('button,[role="button"],input[type="submit"],input[type="button"],input[type="image"],a,summary,[role="link"],[role*="menuitem"],[role="option"],[role="tab"],[role="treeitem"],[onclick]');
-    if (!own && el.tagName.includes("-") && !el.shadowRoot && !nameOf(el)) {
+    if (!own && el !== document.body && !el.shadowRoot && !nameOf(el)) {
       // WHY: a closed component holds the focus without showing what is in it, so only what stands beside it can tell.
       effect.pay = payNamesOf(el);
       const button = enter ? sendButtonOf(el, kindOf) : undefined;

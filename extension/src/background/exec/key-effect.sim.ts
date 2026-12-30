@@ -202,7 +202,7 @@ test("整页编辑器里只有普通回车是换段，带 Control 或 Meta 的�
 });
 
 test("看不进去的组件和表单里的搜索框，旁边有发送按钮时先问", async () => {
-  for (const make of [() => h("chat-box", {}), () => h("input", { type: "search", value: "在吗" })]) {
+  for (const make of [() => h("chat-box", {}), () => h("div", {}), () => h("input", { type: "search", value: "在吗" })]) {
     for (const got of await both("Enter", () => { const own = make(); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
   }
 });
