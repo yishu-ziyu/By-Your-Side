@@ -101,6 +101,7 @@ import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
 import { copiedValues, digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
+import { indexFocus } from "./index-focus.js";
 import { canUsePageIndex, sitePage } from "../../shared/site-views.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
@@ -2113,7 +2114,8 @@ return;}
     if (reviewOptions(policy)) return this.readBoundIndex(context,limit,undefined,defer);
     const { tabId, url } = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const page = await this.rpc.call("page_text", {tabId, siteView:"index"}, PRE_OBSERVATION_TIMEOUT_MS)
+    const pick = indexFocus(url, this.activeGoal ?? "");
+    const page = await this.rpc.call("page_text", {tabId, siteView:"index", ...(pick ? {pick} : {})}, PRE_OBSERVATION_TIMEOUT_MS)
       .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
     if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
     if (this.autoReadLimit(context) !== undefined) return null;
