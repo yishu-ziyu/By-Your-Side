@@ -1,6 +1,6 @@
 import { syncColorTone } from "../shared/color-tone.js";
 import type { EdgeTask } from "../shared/edge-pill.js";
-import { clearOffset, pageContent, type Box } from "./clear-spot.js";
+import { clearOffset, LOOK_AGAIN_MS, nextLookIn, pageContent, type Box, type Sight } from "./clear-spot.js";
 import { OVERLAY_ATTR, OVERLAY_KIND_EDGE_TAB } from "../shared/overlay.js";
 
 export type EdgeTabTone = "work" | "wait" | "ok" | "unk" | "err" | "hand" | "away" | "idle";
@@ -45,9 +45,9 @@ const MID = TOP + H / 2;
 const CLOSED = { w: 10, h: 30 };
 const REST = { w: 14, h: 36 };
 const SLIM = { h: 32, widths: [12, 4] };
-const LOOK_AGAIN_MS = 1000;
-const LOOK_REST = 20;
-const ARM_MS = 400;
+const LOOK_REST = 10;
+const LONGEST_REST_MS = 1000;
+const ARM_MS = 250;
 const SCROLL_REST_MS = 120;
 const PADL = 14;
 const GAP = 8;
@@ -326,6 +326,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   let looking: ReturnType<typeof setTimeout> | undefined;
   let arming: ReturnType<typeof setTimeout> | undefined;
   let quietUntil = 0;
+  let lookedAt = 0;
+  const sights = new Map<string, Sight>();
   let task: EdgeTask = null;
   let taskKey = "";
   let rowW = CLOSED.w;
@@ -399,9 +401,9 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   const held = () => hasDetails() || listOpen || activePress() || clip.matches(":hover") || bub.matches(":hover") || Boolean(shadow.activeElement?.matches(":focus-visible"));
 
   function setSlim(on: boolean): void {
-    const next = on && isOpen() && !held();
+    const next = on && !held();
 
-    if (next === slim) return;
+    if (!isOpen() || next === slim) return;
     slim = next;
     root.toggleAttribute("data-slim", slim);
     // WHY: the stop button appears under a pointer that was aimed at the mark, so it answers only once the user has had time to see it.
@@ -427,7 +429,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     root.toggleAttribute("data-looking", true);
 
     try {
-      const { covers, tooSlow } = pageContent(strip(Math.max(rowW, bubbleWidth()), 0, innerHeight / z), SLIM.widths[0]! * z);
+      const { covers, tooSlow } = pageContent(strip(Math.max(rowW, bubbleWidth()), 0, innerHeight / z), SLIM.widths[0]! * z, sights);
       const nearest = (boxes: (dy: number) => Box[]) => clearDy !== null && clearDy >= min && clearDy <= max && !boxes(clearDy).some(covers) ? clearDy : clearOffset(boxes, preferred, min, max, covers);
       const room = nearest(full);
       // WHY: a failure, or a page waiting to be handed back, needs the user, so its words stay even where there is no room.
@@ -435,8 +437,9 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       const narrow = room === null && maySlim;
       const mark = narrow ? SLIM.widths.map(width => ({ width, dy: nearest(dy => [strip(width, MID + dy - SLIM.h / 2, SLIM.h)]) })).find(found => found.dy !== null) : undefined;
 
-      // WHY: a look cut short has seen only part of the page, and moving on that would be a guess.
+      // WHY: a look cut short has seen only part of the page, and moving on that would be a guess; the next one goes on from here.
       if (tooSlow()) return;
+      sights.clear();
       slimW = mark?.width ?? SLIM.widths.at(-1)!;
       clearDy = room ?? mark?.dy ?? null;
       setSlim(narrow);
@@ -449,14 +452,16 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   function look(): void {
     const began = performance.now();
     findRoom();
-    const now = performance.now();
-    quietUntil = now + (now - began) * LOOK_REST;
+    lookedAt = performance.now();
+    quietUntil = lookedAt + Math.min(LONGEST_REST_MS, (lookedAt - began) * LOOK_REST);
     lookSoon(LOOK_AGAIN_MS);
   }
 
   function lookSoon(ms: number): void {
     clearTimeout(looking);
-    if (isOpen()) looking = setTimeout(look, Math.max(ms, quietUntil - performance.now()));
+    const now = performance.now();
+
+    if (isOpen()) looking = setTimeout(look, nextLookIn(ms, now - lookedAt, quietUntil - now));
   }
 
   const busy = () => sending || input.value.trim() !== "" || shadow.activeElement === input;
@@ -479,7 +484,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     const candidates = [0, ...targets.flatMap(target => surfaces.flatMap(surface => [target.bottom - surface.top + 8, target.top - surface.bottom - 8]))];
     const dy = candidates.sort((a, b) => Math.abs(a) - Math.abs(b)).find(offset => surfaces.every(surface => surface.top + offset >= 0 && surface.bottom + offset <= innerHeight
       && targets.every(target => !overlaps(surface, target, offset))));
-    if (dy !== undefined && dy !== 0) { shownDy = base + dy; root.style.transform = `translateY(${shownDy}px)`; }
+    if (dy !== undefined && dy !== 0) { shownDy = base + dy / zoom(); root.style.transform = `translateY(${shownDy}px)`; }
   }
 
   function uncoverTarget(target: Element, x: number, y: number, token: string): boolean {
@@ -537,8 +542,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     const r = clip.getBoundingClientRect();
     if (view?.tone === "idle" && (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom)) handlers.peek?.(false);
   }, { capture: true, signal });
-  addEventListener("resize", () => { if (userDy !== null) { userDy = clampDy(userDy); avoidTargets(); } lookSoon(0); }, { signal });
-  addEventListener("scroll", () => lookSoon(SCROLL_REST_MS), { capture: true, passive: true, signal });
+  addEventListener("resize", () => { if (userDy !== null) { userDy = clampDy(userDy); avoidTargets(); } sights.clear(); lookSoon(0); }, { signal });
+  addEventListener("scroll", () => { sights.clear(); lookSoon(SCROLL_REST_MS); }, { capture: true, passive: true, signal });
   for (const enter of ["pointerenter", "focusin"] as const) root.addEventListener(enter, () => setSlim(false), { capture: true });
   for (const leave of ["pointerleave", "focusout"] as const) root.addEventListener(leave, () => lookSoon(CARD_OUT_MS), { capture: true });
 
@@ -1048,12 +1053,12 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       if (raf !== undefined) cancelAnimationFrame(raf);
       raf = undefined;
       listening.abort();
+      host.remove();
       clearInterval(tick);
       clearTimeout(looking);
       clearTimeout(arming);
       clearTimeout(cardTimer);
       stopTone();
-      host.remove();
     },
     state(): EdgeTabState {
       const end = view?.end;

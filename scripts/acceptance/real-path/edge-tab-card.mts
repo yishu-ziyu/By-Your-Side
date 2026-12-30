@@ -151,7 +151,7 @@ try {
   const settledTab = (label: string, ok: (t: Tab) => boolean) => until(async () => { const t = await tab(); return t?.shown && t.tone === "work" && !t.card && ok(t) ? t : null; }, 20_000, label, 100);
   const still = await settledTab("进行中的提示", t => !!t.rect && !t.slim && t.rect.height < 41);
   const spot = still.rect!;
-  await rp.evaluate(work, `(() => { window.hits = 0; const c = document.createElement("div"), b = document.createElement("button"); c.id = "cover"; b.textContent = "虚构按钮"; b.onclick = () => { window.hits += 1; }; c.style.cssText = "position:fixed;right:8px;top:${Math.round(spot.y + 4)}px;width:96px;height:32px"; b.style.cssText = "width:100%;height:100%"; c.attachShadow({ mode: "closed" }).append(b); document.body.append(c); })()`);
+  await rp.evaluate(work, `(() => { window.hits = 0; const c = document.createElement("div"), b = document.createElement("button"); c.id = "cover"; b.textContent = "虚构按钮"; b.onclick = () => { window.hits += 1; }; c.style.cssText = "position:fixed;right:8px;top:${Math.round(spot.y + 4)}px;width:96px;height:32px"; b.style.cssText = "width:100%;height:100%"; c.attachShadow({ mode: "closed" }).append(b); const roll = document.createElement("div"); roll.style.cssText = "width:120px;height:20px;overflow:auto"; roll.innerHTML = "<div style='width:9000px;height:10px'></div>"; document.body.append(c, roll); setInterval(() => { roll.scrollLeft = (roll.scrollLeft + 3) % 5000; }, 50); })()`);
   const apart = (t: Tab, r: Rect) => !!t.rect && (t.rect.y >= r.y + r.height || t.rect.y + t.rect.height <= r.y || t.rect.x >= r.x + r.width);
   const button = await rp.evaluate(work, `(({ x, y, width, height }) => ({ x, y, width, height }))(document.querySelector("#cover").getBoundingClientRect())`) as Rect;
   const moved = await settledTab("给网页按钮让位", t => apart(t, button)).catch(() => null);
@@ -161,7 +161,7 @@ try {
   const [bx, by] = [button.x + button.width / 2, button.y + button.height / 2];
   await mouse(work, "mouseMoved", bx, by); await mouse(work, "mousePressed", bx, by); await mouse(work, "mouseReleased", bx, by);
   await shot(work, "g-gave-way.png");
-  check("g 盖住封闭组件里的网页按钮时让开并停稳：文字和停止键都在，点按钮由网页收到", Boolean(moved && !moved.slim && moved.a && moved.button) && steady && await rp.evaluate(work, "window.hits") === 1, { moved, button, places, hits: await rp.evaluate(work, "window.hits") });
+  check("g 网页一直有东西在滚动时，也从封闭组件里的按钮上让开并停稳：文字和停止键都在，点按钮由网页收到", Boolean(moved && !moved.slim && moved.a && moved.button) && steady && await rp.evaluate(work, "window.hits") === 1, { moved, button, places, hits: await rp.evaluate(work, "window.hits") });
 
   await rp.evaluate(work, `(() => { const d = document.createElement("div"); d.id = "crowd"; d.style.cssText = "position:fixed;inset:0 14px 0 auto;width:460px;background:#fff;font:14px/18px system-ui;text-align:right;overflow:hidden"; d.innerHTML = "虚构文字，写满整列，一直到右边。<br>".repeat(120); document.body.append(d); })()`);
   await mouse(work, "mouseMoved", 40, 320);
