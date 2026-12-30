@@ -687,7 +687,7 @@ export interface ToolContract {
     };
   };
   list_tabs: { params: Record<string, never>; data: { tabs: TabInfo[] } };
-  field_history: { params: { keep: boolean; report?: false }; data: { fields: WrittenField[] } };
+  field_history: { params: Record<string, never>; data: { fields: WrittenField[] } };
   get_active_tab: { params: Record<string, never>; data: { tab: TabInfo | null } };
   open_tab: { params: { url?: string }; data: { tabId: number; url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  tabClosed?: true } };
   switch_tab: { params: { tabId: number;  show?: boolean }; data: { tabId: number; verification?: SwitchTabVerification } };

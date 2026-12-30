@@ -77,7 +77,6 @@ import { createAnswerUiGuideTool, createArtifactStore, createArtifactsTool, type
 import { COMPOSE_USER_DELIVERY_PROMPT, assertDeliveryText, composeUserDeliveryInput, createSendUserMessageTool, createUserDelivery, deliverUserMessage, toolDeliveryId, projectDeliveryFacts, type DeliveryFactInput, type SendUserMessageOptions } from "./user-delivery.js";
 import { HELD_BY_OTHER_TASK_ERROR, SessionHold, handbackContinueText } from "../../shared/control.js";
 import { KEEP_EXISTING_VALUES, requirementsSection, writtenFieldsSection } from "../../shared/continuation-prompt.js";
-import { asksNothingNew } from "../../shared/handoff-choice.js";
 import { leadSystemPrompt } from "./prompt.js";
 import { STALE_STEP_MESSAGE } from "./tools.js";
 import { isPluginOn, toolsTurnedOff } from "../../shared/plugins.js";
@@ -1521,7 +1520,6 @@ if(required.includes(key))candidates.set(key,attachment);
     return true;
   }
   prepareRealtimeBrowserInput(text: string, context?: PageContext): void {
-    if (!asksNothingNew(text)) void this.writtenFieldsText(false, false);
     this.activeGoal = text;
     this.activeGoalPage = context ? {tabId: context.tabId, url: context.url} : null;
     this.rpc?.setPageTarget(undefined, context?.tabId ?? null);
@@ -1806,7 +1804,7 @@ return;}
     }
 
     this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
-    const fieldFacts = inputOptions?.conversationOnly ? undefined : this.fieldFactsForInput(text, sentByUser);
+    const fieldFacts = inputOptions?.conversationOnly ? undefined : this.writtenFieldsText();
 
     if (inputOptions?.pageObservation === "on-demand") {
       const reply = `${finalText}${this.pendingLiveTabActivity ? this.drainLiveTabActivityText() : ""}\n\n[Conversation reply: respond to the user's message. The page is background context, not a request for a page summary or a new task. Use tools if needed to answer the actual question.]`;
@@ -2907,9 +2905,9 @@ return;}
     return {page, pageText, params, limit, observationId};
   }
 
-  private async writtenFieldsText(keep: boolean, report = true): Promise<string> {
+  private async writtenFieldsText(): Promise<string> {
     try {
-      const data = await this.rpc?.call("field_history", { keep, ...(report ? {} : { report: false as const }) }, PRE_OBSERVATION_TIMEOUT_MS) as { fields?: unknown } | null | undefined;
+      const data = await this.rpc?.call("field_history", {}, PRE_OBSERVATION_TIMEOUT_MS) as { fields?: unknown } | null | undefined;
 
       return writtenFieldsSection(data?.fields);
     } catch (error) {
@@ -2919,12 +2917,7 @@ return;}
     }
   }
 
-  // WHY: a new turn and a mid-run message are judged the same way; only a new requirement lifts the hold on values someone else put in, and the model is told the facts either way.
-  private fieldFactsForInput(text: string, attachments?: readonly Attachment[]): Promise<string> {
-    return this.writtenFieldsText(asksNothingNew(text) && !attachments?.length);
-  }
-
-  async resumeInterruptedTask(snapshot: TaskProgressSnapshot, context?: PageContext, attachments?: Attachment[], pages?: PageContext[], amended = false): Promise<void> {
+  async resumeInterruptedTask(snapshot: TaskProgressSnapshot, context?: PageContext, attachments?: Attachment[], pages?: PageContext[]): Promise<void> {
     const resumeEpoch=this.controlEpoch;
 
     if (snapshot.state !== "interrupted" || !snapshot.runId || !snapshot.goal) {
@@ -3018,7 +3011,7 @@ return;}
     const checkpointData = wrapPageContent(redactCredentialText(JSON.stringify(checkpoint)), { title: "persisted restart checkpoint" });
 
     const requirements = snapshot.recoveryInput?.requirements ?? [];
-    const fieldFacts = await this.writtenFieldsText(!amended);
+    const fieldFacts = await this.writtenFieldsText();
     if (this.controlEpoch !== resumeEpoch || this.hold.isHeld()) throw new TaskActionRejected("原任务已取消或变了，没有恢复。", 'none');
 
     const clipped = safePageText.length > PRE_OBSERVATION_TEXT_MAX
@@ -3177,7 +3170,7 @@ return;}
       this.memoryRuntime?.invalidateUserTurn("steer");
       this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
       const updated=`原任务：${this.activeGoal}\n用户最新修改：${text}`;
-      await this.promptWithFreshPageObservation(session,withAttachments(withPageContext(updated,context),attachments,this.modelSeesImages()),context,extractImages(attachments),options?.pages,this.fieldFactsForInput(text,attachments));
+      await this.promptWithFreshPageObservation(session,withAttachments(withPageContext(updated,context),attachments,this.modelSeesImages()),context,extractImages(attachments),options?.pages,this.writtenFieldsText());
 
       return;
     }
@@ -3196,7 +3189,7 @@ return;}
     this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
     const images = extractImages(attachments);
     const record = this.reserveCorrection(text, attachments);
-    const fieldFacts = this.fieldFactsForInput(text, attachments);
+    const fieldFacts = this.writtenFieldsText();
     const start = this.starting, views = this.preparePages();
     let prepared:(()=>void)|undefined;
     if (start && !start.submitted && !session.isStreaming) {
@@ -3342,9 +3335,7 @@ return;}
     const handbackAttachments = [...unconsumedRecords.flatMap(record=>record.attachments??[]), ...queued.flatMap(q=>q.attachments??[])];
     const finalText = withAttachedFiles(withPageContext(text, context), handbackAttachments, this.modelSeesImages()) + pickedParts(handbackAttachments, this.modelSeesImages());
     this.handbackDelivery = unconsumedRecords.length > 0 ? { id: randomUUID(), epoch, anchor: finalText, ids: unconsumedRecords.map(record=>record.id) } : null;
-    // WHY: saying only "continue" asks for nothing new, so values someone else put in stay theirs. What was said before the takeover cannot be about what was changed during it, so only messages typed while paused can lift that.
-    const keepChanged = queued.every(q => asksNothingNew(q.text) && !q.attachments?.length);
-    void this.promptHandbackAfterStop(epoch, finalText,extractImages(handbackAttachments),context,pages,snapshotForPrompt,keepChanged);
+    void this.promptHandbackAfterStop(epoch, finalText,extractImages(handbackAttachments),context,pages,snapshotForPrompt);
     void started.then(ok=>{if(ok){this.deferredSteers.splice(0,queued.length);this.taskResultsHost?.releaseAfterHandback?.(released.map(item=>item.id));}});
 
     return started;
@@ -3398,7 +3389,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     this.runTrace.record("handback",{context,snapshot:observation});
   }
 
-  private async promptHandbackAfterStop(epoch: number, text: string, images:ReturnType<typeof extractImages>=[], context?: PageContext, pages: PageContext[]=[], snapshot?:string, keepChanged = false): Promise<void> {
+  private async promptHandbackAfterStop(epoch: number, text: string, images:ReturnType<typeof extractImages>=[], context?: PageContext, pages: PageContext[]=[], snapshot?:string): Promise<void> {
     const session = this.session;
 
     if (!session) return;
@@ -3413,7 +3404,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         if (copies.length) this.runTrace.record('copy_rebase', { copies });
       }
       if (epoch !== this.controlEpoch || this.pendingHandback?.epoch !== epoch) return;
-      const fieldFacts = await this.writtenFieldsText(keepChanged);
+      const fieldFacts = await this.writtenFieldsText();
       if (epoch !== this.controlEpoch || this.pendingHandback?.epoch !== epoch) return;
       const draft = this.preparePages();
       const [,mentioned] = await Promise.all([

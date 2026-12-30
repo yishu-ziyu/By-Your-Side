@@ -58,7 +58,7 @@ import {endingFromResults,resultHasWriteEffect,resultLocksWhenUnknown} from '../
 import { outcomeOf, queueEndOf, recordStateOf, stateIs } from '../../shared/task-state.js';
 import type {TaskHistoryEntry} from '../../shared/task-history.js';
 import { warmUpStarted } from './warm-connection.js';
-import { asksNothingNew, confirmsHandback, continuationInput, handoffVeto, RESUME_UNCONFIRMED, splitResume } from '../../shared/handoff-choice.js';
+import { confirmsHandback, continuationInput, handoffVeto, RESUME_UNCONFIRMED, splitResume } from '../../shared/handoff-choice.js';
 import { HELD_BY_OTHER_TASK_ERROR } from "../../shared/control.js";
 import { TaskRecordStore } from './task-record-store.js';
 import { TASK_RECORD_TEXT_MAX, type TaskRecord } from '../../shared/task-record.js';
@@ -2218,7 +2218,7 @@ return receipt;
         }
         this.taskPages.set(request.conversationId, context.tabId);
         this.progress.get(request.conversationId)!.prepareResume();
-        await entry.runtime.session.resumeInterruptedTask(snapshot, context, request.attachments, request.pages, !asksNothingNew(request.text) || !!request.attachments?.length);
+        await entry.runtime.session.resumeInterruptedTask(snapshot, context, request.attachments, request.pages);
       } catch (error) {
         this.pendingStarts.delete(request.conversationId);
         this.checkpointResumes.delete(request.conversationId);

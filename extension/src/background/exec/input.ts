@@ -43,7 +43,7 @@ import { enterSendButtonInPage, enterSendRectInPage, enterWouldSendInPage, keyPa
 import { grade, replaceInField, submitProbeInPage, typeIntoField, written, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
-import { beforeWrite, UserChangedFieldError } from "../fill-undo.js";
+import { beforeWrite, FieldDiffersError } from "../fill-undo.js";
 import { hiddenFieldHint } from "./hidden-field-hint.js";
 import { UNSAVED_FIELDS_ALERT, type EffectReport, type PageAppeared } from "../../../../shared/effect.js";
 import {
@@ -85,13 +85,13 @@ async function trackWrite(...args: Parameters<typeof beforeWrite>): ReturnType<t
   try {
     return await beforeWrite(...args);
   } catch (error) {
-    if (error instanceof UserChangedFieldError) throw Object.assign(new FillRefused(error.message), { prePressRefused: true as const });
+    if (error instanceof FieldDiffersError) throw Object.assign(new FillRefused(error.message), { prePressRefused: true as const });
     throw error;
   }
 }
 
 function isDebuggerUnavailable(error: unknown): boolean {
-  return /占用|DevTools|debugger|detach/i.test(oneLine(error));
+  return !(error instanceof FillRefused) && /占用|DevTools|debugger|detach/i.test(oneLine(error)); // WHY: hardcode-ok 只认浏览器调试器自己的报错；拒写里引用了页面现值，不能当成它再改走另一条写法。
 }
 
 interface DomRect {
@@ -1704,6 +1704,9 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       const effectPending = beginEffect(tabId, { point: [x, y] });
       const undoPending = trackWrite(sessionId, tabId, { point: [x, y] });
 
+      // WHY: a field refusal counts as told once thrown, so nothing may fail ahead of it and take its place.
+      undo = await undoPending;
+
       if (!force) {
         if (target) {
           await hitTestPointerTarget(tabId, target, x, y, fragment);
@@ -1712,8 +1715,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         }
       }
 
-      const [effectToken, undoMark] = await Promise.all([effectPending, undoPending]);
-      undo = undoMark;
+      const effectToken = await effectPending;
       await assertPointerTargetsSafeBeforePress(tabId, x, y, {
         sessionId,
         wasFrame: frame,

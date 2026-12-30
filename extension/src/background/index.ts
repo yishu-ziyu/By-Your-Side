@@ -141,7 +141,7 @@ const unguardedHandlers = {
   disarm_event: (p, sid) => disarmEvent(p, sid),
   consume_events: (p, sid) => consumeEvents(p, sid),
   dialog_info: (p, sid) => dialogInfo(p, sid),
-  field_history: async (p, sid) => ({ fields: await writtenFields(parseExecutionKey(sid).conversationId, p.keep === true, p.report !== false) }),
+  field_history: async (_p, sid) => ({ fields: await writtenFields(parseExecutionKey(sid).conversationId) }),
 } satisfies Partial<Record<ToolName, Handler>>;
 
 let selectedConversationId = "default";
