@@ -16,6 +16,7 @@ export interface FollowUp {
   state: 'waiting' | 'starting' | 'unknown' | 'retryable' | 'accepted' | 'cancelled';
   request?: TaskActionRequest;
   chat?: true;
+  stoppedWithParent?: true;
   runId?: string | null;
 }
 
@@ -55,6 +56,8 @@ export class FollowUpJournal {
   private snapshot: FollowUpSnapshot = {format: 1, version: 0, rows: []};
   private blocked = false;
   private readonly paused = new Set<string>();
+  // WHY: Keep one uncommitted draft per conversation only until its original owner changes.
+  private readonly failed = new Map<string, {root:string; request:TaskActionRequest; after:string|null; chat:boolean; generation:string}>();
 
   constructor(private readonly store?: FollowUpPersistence) {
     try {
@@ -71,8 +74,8 @@ export class FollowUpJournal {
 
   get unavailable() { return this.blocked; }
   generation(id: string) { return this.epoch + ':' + (this.generations.get(id) ?? 0); }
-  invalidate(id: string) { this.generations.set(id, (this.generations.get(id) ?? 0) + 1); }
-  invalidateAll() { this.epoch++; }
+  invalidate(id: string) { this.failed.delete(id); this.generations.set(id, (this.generations.get(id) ?? 0) + 1); }
+  invalidateAll() { this.epoch++; this.failed.clear(); }
   list(id?: string) { return this.snapshot.rows.filter(r => live(r) && (!id || r.conversationId === id)); }
   size(id: string) { return this.list(id).length; }
   peek(id: string) { return this.list(id)[0]; }
@@ -92,6 +95,15 @@ export class FollowUpJournal {
     });
   }
 
+  async retryFailed(request: TaskActionRequest, current: string | null): Promise<boolean> {
+    const draft = this.failed.get(request.conversationId);
+    if (!draft || request.retry?.of !== draft.root) return false;
+    if (current !== draft.after || this.generation(request.conversationId) !== draft.generation
+        || inputFingerprint(request) !== inputFingerprint(draft.request)) throw new TaskActionRejected('原追问已变化，未发送。');
+    await this.add(request,draft.request,draft.after,draft.chat,draft.generation);
+    return true;
+  }
+
   async add(original: TaskActionRequest, normalized: TaskActionRequest, after: string | null, chat: boolean, generation: string) {
     const id = original.conversationId, root = original.retry?.of ?? original.requestId;
     return this.mutate(rows => {
@@ -107,6 +119,15 @@ export class FollowUpJournal {
         fingerprint:inputFingerprint(original), after:first ? first.after : after, state:'waiting', request, ...(chat ? {chat:true} : {})};
       rows.push(row);
       return row;
+    }).then(row => {
+      if (this.failed.get(id)?.root === root) this.failed.delete(id);
+      return row;
+    }, error => {
+      if (!(error instanceof TaskActionRejected) && this.generation(id) === generation) {
+        this.failed.set(id,{root,request:structuredClone(normalized),after,chat,generation});
+        throw new TaskActionRejected('追问没有保存，尚未排队。请重试。');
+      }
+      throw error;
     });
   }
 
@@ -153,6 +174,7 @@ export class FollowUpJournal {
     return result;
   }
 
+  pause(row: FollowUp) { this.paused.add(row.ticket); }
   release(id: string) { for (const row of this.list(id)) this.paused.delete(row.ticket); }
 
   async cancel(id: string, ticket?: string) {
@@ -168,6 +190,7 @@ export class FollowUpJournal {
         }
         removed.push({...row});
         row.state = 'cancelled';
+        if (!ticket) row.stoppedWithParent = true;
         delete row.request;
       }
       return removed;

@@ -71,7 +71,7 @@ import { attemptId } from '../../shared/task-retry.js';
 type Runtime = Awaited<ReturnType<typeof createConversationRuntime>>;
 type RetryOutcome = Pick<TaskReceipt, 'action' | 'status' | 'runId' | 'message'>;
 
-type DispatchOptions = UserInputOptions & {handoffInput?:string; multipleActions?:boolean; pinnedRun?:boolean};
+type DispatchOptions = UserInputOptions & {rootInput?:string; handoffInput?:string; multipleActions?:boolean; pinnedRun?:boolean};
 
 function continuationInput(text:string):{amendment?:string}|null {
   const request=text.trim().replace(/^(?:请\s*|please\s+)/i,'');
@@ -304,13 +304,15 @@ export class ConversationManager {
     return this.catalog();
   }
 
-  private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
+  private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot, rootInput?: string): Promise<void> {
     await this.taskRecordLock.run(async () => {
       const job = this.taskQueue.get(request.conversationId);
       const queued = job?.request.requestId === request.requestId;
       const prior = await this.taskRecords.findExecution(request.conversationId, snapshot.runId ?? null)
         ?? (queued ? await this.taskRecords.findExecution(request.conversationId, null) : undefined);
-      const id = prior?.id ?? taskRecordId(request.conversationId, request.requestId);
+      // WHY: A retry has a distinct transport ID, but its successful acceptance belongs to the root input.
+      const root = rootInput && taskRecordId(request.conversationId, rootInput);
+      const id = prior?.id ?? (root && !await this.taskRecords.get(root) ? root : taskRecordId(request.conversationId, request.requestId));
       if (!prior && await this.taskRecords.get(id)) throw new Error('任务编号已被其他记录使用，原记录未改动。');
       await this.taskRecords.put({ id, inputHash: prior?.inputHash ?? inputFingerprint(request), originConversationId: prior?.originConversationId ?? request.originConversationId ?? request.conversationId,
         executionConversationId: request.conversationId, runId: snapshot.runId ?? null, goal: snapshot.goal ?? request.text ?? '使用所选资料',
@@ -2210,7 +2212,7 @@ return receipt;
     try {
       await entry.runtime.session.persistAcceptedTask(targetProgress.snapshot(), request.attachments);
       snapshotSaved = true;
-      await this.rememberTask(request, targetProgress.snapshot());
+      await this.rememberTask(request, targetProgress.snapshot(), inputOptions?.rootInput);
     } catch (error) {
       if (targetProgress.currentRunId() !== acceptedRunId) throw error;
       targetProgress.restoreResults(beforeAccept);
@@ -3092,7 +3094,7 @@ return true;}
     } catch {
       if (stillCurrent()) {
         const current = queue.peek(id);
-        if (current) this.showFollowUps(id);
+        if (current) { queue.pause(current); this.showFollowUps(id); }
         this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'追问状态未能确认，已暂停自动处理。请先核对原任务。'}});
       }
     } finally {
@@ -3120,12 +3122,17 @@ return true;}
     if (textInput) {
       const queue = this.pendingTextFollowUps;
       if (queue.unavailable) throw new Error('追问存档不可用。');
+      if (retry && await queue.retryFailed(request,this.getTaskProgress(conversationId)?.runId??null)) {
+        return {action:'start',status:'queued',runId:request.expectedRunId,message:'追问已保存，等待原任务完成。'};
+      }
       const follow = queue.find(conversationId, retry?.of ?? request.requestId);
       if (follow) {
         if (inputFingerprint(request) !== follow.fingerprint) throw new TaskActionRejected('这条追问的内容或材料已变化。');
         if (follow.state === 'accepted') return {action:'start',status:'accepted',runId:follow.runId??null,message:'这条追问已经收到，不会再做一遍。'};
         if (follow.state === 'cancelled') {
-          if (!retry || request.action !== 'start') throw new TaskActionRejected('这条追问已取消，未重新发送。');
+          if (!retry || !follow.stoppedWithParent || request.action !== 'start') {
+            throw new TaskActionRejected('这条追问已取消，未重新发送。');
+          }
           return undefined;
         }
         if (follow.state === 'unknown' || (follow.state === 'starting' && queue.pausedAtBoot(follow))) {
@@ -3209,8 +3216,10 @@ return true;}
       }
       const { retry: _retry, ...plain } = this.normalizeTextRequest(request);
       const normalized: TaskActionRequest = { ...plain, requestId: textInputId(request.conversationId, request.requestId) };
-      const behindQueue = normalized.action === 'start' && this.pendingTextFollowUps.size(request.conversationId) > 0
-        && this.handingOver.has(request.conversationId);
+      const waitingHead = this.pendingTextFollowUps.peek(request.conversationId);
+      const behindQueue = normalized.action === 'start' && !!waitingHead && !continuationInput(request.text ?? '')
+        && (this.handingOver.has(request.conversationId) || this.drainingFollowUps.has(request.conversationId)
+          || this.pendingTextFollowUps.pausedAtBoot(waitingHead) || waitingHead.state !== 'waiting');
       const routed = behindQueue || this.answeringHandoff(request.conversationId, request.text ?? "")
         ? null : await this.coordinateInput(normalized, () => true, true);
       if (routed === null || routed.chat) {
@@ -3221,6 +3230,9 @@ return true;}
         const hasDelegation = !!snap?.continuation && !['COMPLETED', 'STOPPED', 'FAILED'].includes(snap.continuation.state);
         const inputOptions = routed?.chat ? { conversationOnly: true, pageObservation: 'on-demand' as const } : undefined;
         if ((busy || behindQueue) && !held && !hasDelegation && (routed?.chat || normalized.action === 'start')) {
+          if (waitingHead && waitingHead.after !== (snap?.runId ?? null) && waitingHead.state !== 'starting') {
+            throw new TaskActionRejected('旧追问属于其他轮次，未把这条消息加入旧任务。请先核对原追问。');
+          }
           try {
             await this.pendingTextFollowUps.add(request,normalized,snap?.runId??null,!!routed?.chat,generation);
           } catch (error) {
@@ -3230,8 +3242,9 @@ return true;}
           if (this.pendingTextFollowUps.generation(request.conversationId)!==generation) throw new TaskActionRejected('追问已中止。');
           return { action: 'start' as const, status: 'queued' as const, runId: snap?.runId ?? null, requestId: request.requestId, text: request.text ?? '', message: '上一件完成后接着回答。' };
         }
+        const options = request.retry ? {...inputOptions,rootInput:textInputId(request.conversationId,request.retry.of)} : inputOptions;
         const reply = await this.dispatchTaskAction(routed?.chat ? {...normalized, action:'start'} : normalized, () => true,
-          inputOptions, true);
+          options, true);
         return {...reply, requestId:request.requestId, text:request.text??'',
           ...(reply.newConversationRequest ? {newConversationRequest:{...reply.newConversationRequest,requestId:request.requestId}} : {})};
       }
