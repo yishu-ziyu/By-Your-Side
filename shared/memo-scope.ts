@@ -47,7 +47,11 @@ const otherLimits = (()=>{
   const navigate = /(?:打开|访问|点击|点开|跳转到|跟随)/.source; // WHY: hardcode-ok Only match these actions together with a navigation object.
   const body = /(?:笔记的?)?(?:正文|原文|全文|笔记内容|笔记文字)/.source; // WHY: hardcode-ok A translation constraint applies to text, without blocking its use for proofreading.
   const translate = /(?:翻译|机翻)/.source; // WHY: hardcode-ok Treat either word order consistently.
-  return new RegExp([refusal+navigate+link,link+refusal+navigate,refusal+translate+body,body+refusal+translate].join("|"),"gu");
+  // WHY: A shared negative can govern a whole list. Only remove it when every remaining verb also targets navigation or translation.
+  const action = [refusal+navigate+link,link+refusal+navigate,refusal+translate+body,body+refusal+translate].join("|");
+  const join = /(?:或(?:者)?|和|与|及|以及|、|并且|也)/.source; // WHY: hardcode-ok A conjunction can share the original negative.
+  const rest = "(?:"+join+"(?:"+navigate+link+"|"+translate+body+"))*";
+  return new RegExp("(?:"+action+")"+rest+/(?:了|吧|即可)?[.?\s]*$/.source,"gu"); // WHY: hardcode-ok Keep an unrecognised tail under the original prohibition.
 })();
 
 function restrictsProse(clause:string):boolean {
