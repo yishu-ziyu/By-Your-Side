@@ -28,10 +28,11 @@ const chapterList = [
   [132, "The result, and your own taste", "It can look a little too perfect, so loosen the lines yourself."],
 ] as const;
 const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}`;
-const chapters = `<main id="chapters"><video></video><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?</button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="captions">Captions on</button></section></main>`;
-const chapterStyle = '<style>body{margin:0}main{display:grid;grid-template-columns:600px 340px;gap:32px;padding:20px;font:16px/1.3 sans-serif}video{width:600px;height:420px;background:#234}ol{list-style:none;margin:0;padding:0;height:420px;overflow:auto}ol button{display:grid;grid-template-columns:40px 1fr;gap:8px;width:100%;padding:10px;border:0;background:none;font:inherit;text-align:left}ol b{display:block}#row{display:flex;gap:8px;width:320px}#row i{flex:0 0 24px}#shelf{display:flex;width:260px}#tight{display:flex;white-space:nowrap}</style><script>window.jumps=[];addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b)window.jumps.push(b.dataset.t)})</script>';
+const chapters = `<main id="chapters"><div id="player"><video></video><div id="cover"></div></div><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?<i></i></button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="remove">Yes, delete my harbour account permanently</button><button type="button" id="order">Order of the soundings explained step by step</button><button type="button" id="captions">Captions on</button></section></main>`;
+const chapterStyle = '<style>body{margin:0}main{display:grid;grid-template-columns:600px 340px;gap:32px;padding:20px;font:16px/1.3 sans-serif}#player{position:relative;height:420px}#cover{position:absolute;inset:0}video{width:600px;height:420px;background:#234}ol{list-style:none;margin:0;padding:0;height:420px;overflow:auto}ol button{display:grid;grid-template-columns:40px 1fr;gap:8px;width:100%;padding:10px;border:0;background:none;font:inherit;text-align:left}ol b{display:block}#row{display:flex;gap:8px;width:320px}#row i{flex:0 0 24px}#faq{display:flex;gap:8px;width:420px}#faq i{flex:0 0 16px}#shelf{display:flex;width:260px}#tight{display:flex;white-space:nowrap}</style><script>window.jumps=[];addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b)window.jumps.push(b.dataset.t)})</script>';
 // WHY: 标签 12px 的字占 21px 高，上下各有约 4px 空白，空白碰到邻行不算压字。
 const LABEL_LEADING = 4;
+const KEPT = "Pay $20 now and keep the printed harbour chart|Yes, delete my harbour account permanently|Captions on";
 let continuing = false;
 let russianCalls = 0;
 let dashCalls = 0;
@@ -77,9 +78,10 @@ const model = await startScriptedModel([
   attempt("把右边的章节目录翻译成中文", { scope: scope(chapterList.flatMap(([, title, about]) => [title, about]), new URL("/chapters", url).href) }),
   attempt("只翻译一章", { scope: scope(["0:14 What is a tide table? The uneven edge of a shoreline"], new URL("/chapters", url).href) }),
   attempt("把目录所在网页整页翻译", {}),
+  attempt("目录网页只留译文", { mode: "translated" }),
   { match: "给两章加旁注", steps: [{ tool: { name: "page_skim", args: { points: [{ id: "a", quote: chapterList[0][2], note: "开场介绍这部短片会讲些什么内容。" }, { id: "b", quote: "Doing it by hand", note: "手动调整水深数字和换行。" }] } } }, { text: "给两章加旁注已处理。" }] },
   { match: "清掉旁注", steps: [{ tool: { name: "page_skim", args: { clear: true } } }, { text: "清掉旁注已处理。" }] },
-  { match: "给章节标题加标注", steps: [{ tool: { name: "mark", args: { target: "ol li:nth-child(1) b", label: "导言" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(3) b", label: "手动调整水深" } } }, { text: "给章节标题加标注已处理。" }] },
+  { match: "给章节标题加标注", steps: [{ tool: { name: "mark", args: { target: "ol li:nth-child(1) b", label: "导言" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(3) b", label: "手动调整水深" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(2) b", label: "什么是潮汐表，第一次看的人又该怎样读懂它的每一栏" } } }, { text: "给章节标题加标注已处理。" }] },
   { match: "还原网页原文", steps: [{ tool: { name: "page_translation", args: { action: "restore" } } }, { text: "还原网页原文已处理。" }] },
 ], { delayMs: 100, textFor }, async payload => {
   const lastTool = payload.messages?.filter(m => m.role === "tool").at(-1);
@@ -229,11 +231,15 @@ try {
   await say("把目录所在网页整页翻译");
   const whole = await placed();
   const receipt = JSON.parse(lastResult.split("\n")[0]!) as { controls?: number; unsupported?: number };
-  const buttonsKept = await rp.evaluate(work, "document.querySelector('#pay').textContent + '|' + document.querySelector('#captions').textContent");
-  check("整页翻译带上目录、折叠问题和横排条目，每处都读得清", whole.filter(x => x.chapter).length === 8 && !!whole.find(x => x.text.includes("How are the soundings")) && !!whole.find(x => x.owner === "row") && whole.every(x => x.ems >= 6 && !x.onVideo), whole);
-  check("付款和操作按钮保持原文，留下的按钮与放不下的段落都如实报数", buttonsKept === "Pay $20 now and keep the printed harbour chart|Captions on" && receipt.controls === 2 && receipt.unsupported === 1 && !whole.some(x => x.owner === "tight"), { buttonsKept, receipt });
+  const buttonsKept = await rp.evaluate(work, "['pay', 'remove', 'captions'].map(id => document.getElementById(id).textContent).join('|')");
+  check("整页翻译带上目录、折叠问题和横排条目，每处都读得清", whole.filter(x => x.chapter).length === 8 && whole.find(x => x.text.includes("How are the soundings"))?.owner === "faq" && !!whole.find(x => x.owner === "row") && whole.every(x => x.ems >= 6 && !x.onVideo), whole);
+  check("付款和操作按钮保持原文，留下的按钮与放不下的段落都如实报数", buttonsKept === KEPT && receipt.controls === 3 && receipt.unsupported === 1 && !whole.some(x => x.owner === "tight"), { buttonsKept, receipt });
   await say("还原网页原文");
   check("整页还原后目录和原来一模一样", await clean(), null);
+  await say("目录网页只留译文");
+  const only2 = await rp.evaluate(work, "({ kept: ['pay', 'remove', 'captions'].map(id => document.getElementById(id).textContent).join('|'), order: document.querySelector('#order').textContent, title: document.querySelector('ol b').textContent })") as { kept: string; order: string; title: string };
+  check("只留译文时，付款和删除按钮的字不变，正文按钮照常译出", only2.kept === KEPT && only2.order.startsWith("中文译文：") && only2.title === "中文译文：Intro", only2);
+  await say("还原网页原文");
 
   await say("给两章加旁注");
   const noteBoxes = await rp.evaluate(work, `[...document.querySelectorAll('[data-sideagent-skim="note"]')].map(el => { const r = el.getBoundingClientRect(); return { chapter: el.closest("[data-t]")?.dataset.t ?? null, width: Math.round(r.width) }; })`) as Array<{ chapter: string | null; width: number }>;
@@ -252,7 +258,8 @@ try {
     labelBoxes.push({ left: box.border[0]!, top: box.border[1]! + LABEL_LEADING, right: box.border[4]!, bottom: box.border[5]! - LABEL_LEADING });
   }
   const spots = await rp.evaluate(work, `(boxes => { const hit = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1; const texts = [...document.querySelectorAll("ol time, ol b, ol span")].flatMap(el => [...el.childNodes].filter(n => n.nodeType === 3).flatMap(n => { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()]; })); return boxes.map(b => ({ ...b, onVideo: hit(b, document.querySelector("video").getBoundingClientRect()), onText: texts.some(t => hit(b, t)) })); })(${JSON.stringify(labelBoxes)})`) as Array<{ onVideo: boolean; onText: boolean }>;
-  check("章节标注贴着自己的标题，不落到视频上，也不压住文字", spots.length === 2 && spots.every(s => !s.onVideo && !s.onText), spots);
+  check("章节标注贴着自己的标题，不落到视频上，也不压住文字", spots.length === 3 && spots.slice(0, 2).every(s => !s.onVideo && !s.onText), spots);
+  check("标签放不下、只能压住视频时如实告诉助手，播放器盖着透明层也一样", !spots[2]!.onVideo || /picture or video/.test(lastResult), { spot: spots[2], lastResult });
 } catch (error) {
   check("流程完成", false, String(error));
   if (panel) {
