@@ -295,7 +295,7 @@ test("限定校对允许引用已核实的元素与长笔记续读，收窄或�
   const events:unknown[]=[];
   const loop=makeLoop();
   const field="来自第二条笔记且已经核实的合成段落";
-  const next="第二条笔记后半段的合成续读内容。".repeat(6);
+  const next="第二条笔记后半段的合成续读内容。"+"后续段落中的说明。".repeat(7);
   const outside="第三条笔记内容不应借第二条的许可作为来源";
   const rpc={getPageTarget:()=>notes.tabId,getExecutionFact:()=>"executed",call:async(name:string)=>name==="list_tabs"?{tabs:[]}:
     {...notes,text:"第一条和第二条："+field,totalChars:field.length+8,reviewScope:"text"}} as unknown as ToolRpc;
