@@ -263,7 +263,8 @@ test("分派为独立任务时仅提供明确要求的有限笔记，不预读�
     s.startTask("只读前两条笔记的正文，请校对里面的错别字",undefined,undefined,{pageObservation:"on-demand",conversationOnly,pages:[notes,form]});
     const prompt=await ready.promise;
     assert.equal(prompt.includes("前两条笔记正文"),!conversationOnly);
-    assert.deepEqual(calls,conversationOnly?[]:[["page_text",notes.tabId,2]]);
+    // WHY: field_history 只告诉扩展“别人改过的栏还拦不拦”，不读页面。
+    assert.deepEqual(calls.filter(call=>(call as unknown[])[0]!=="field_history"),conversationOnly?[]:[["page_text",notes.tabId,2]]);
   }
 });
 
