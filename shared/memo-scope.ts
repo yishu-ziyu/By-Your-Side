@@ -40,11 +40,21 @@ const ranges = /(?:最近|最新|前)\s*([0-9]+|[一二三四五六七八九十�
 const boundaries = new Intl.Segmenter("zh",{granularity:"word"});
 const textField = /正文|原文|全文|笔记内容|笔记文字/u; // WHY: hardcode-ok A restriction on prose can accompany a request for metadata.
 const denyAction = /^(?:勿|不(?!同|超过|足|满|多于|少于|低于)|别|无需|禁止|避免|无须|忽略|跳过|莫|严禁)/u; // WHY: hardcode-ok Negation applies at a word boundary, not within a term like a proofreading object.
+// WHY: Remove just the action and object being declined. Other refusals in the same sentence still apply to reading.
+const otherLimits = (()=>{
+  const refusal = /(?:请)?(?:不(?:要|必|用|准|得|能|许|允许)?|别|无需|禁止|请勿|勿|无须|严禁)(?:再|直接|自动)?/.source; // WHY: hardcode-ok A negative auxiliary binds to the verb immediately following it.
+  const link = /(?:(?:笔记)?(?:正文|原文|全文)(?:中|里|内)?的?)?(?:任何|所有|这些|其中的)?(?:超?链接|网址|网页地址)/.source; // WHY: hardcode-ok Navigation of a link is separate from opening the note itself.
+  const navigate = /(?:打开|访问|点击|点开|跳转到|跟随)/.source; // WHY: hardcode-ok Only match these actions together with a navigation object.
+  const body = /(?:笔记的?)?(?:正文|原文|全文|笔记内容|笔记文字)/.source; // WHY: hardcode-ok A translation constraint applies to text, without blocking its use for proofreading.
+  const translate = /(?:翻译|机翻)/.source; // WHY: hardcode-ok Treat either word order consistently.
+  return new RegExp([refusal+navigate+link,link+refusal+navigate,refusal+translate+body,body+refusal+translate].join("|"),"gu");
+})();
+
 function restrictsProse(clause:string):boolean {
   // WHY: Negating omission requires the text. Neither an additive conjunction nor a double negative is itself a new grant.
-  const part = clause.replace(/不(?:仅|只|光|但|单)|(?:不要|别|不能|不得|不许|不可|勿|不允许)(?:再)?(?:跳过|忽略|略过|省略)/gu,""); // WHY: hardcode-ok Resolve the negated action before checking the object.
+  const part = clause.replace(otherLimits,"").replace(/不(?:仅|只|光|但|单)|(?:不要|别|不能|不得|不许|不可|勿|不允许)(?:再)?(?:跳过|忽略|略过|省略)/gu,""); // WHY: hardcode-ok Resolve the negated action before checking the object.
   if (/(?:do not|don['’]t|without|never|avoid|skip)[^.!?\n]{0,36}(?:bod(?:y|ies)|contents?|note text)/iu.test(part)) return true;
-  if (!textField.test(part)) return false;
+  if (!textField.test(clause)) return false;
   for (const word of boundaries.segment(part)) {
     // WHY: Segmenters can group adverbs with a negation. Only 别 needs a word boundary to distinguish nouns from commands.
     const embedded=word.segment.search(/不|勿|无需|禁止|避免|无须|忽略|跳过|严禁/u); // WHY: hardcode-ok A negative verb may start inside a segmented phrase.
@@ -66,7 +76,7 @@ function structuralOnly(parts: string[], countIntent = false): boolean {
   // WHY: Infer the index shortcut only for a fully covered operation. Any unrecognised work keeps ordinary reading available.
   const words = /现在|这次|接下来|顺序|从新到旧|从旧到新|结果|用|输出|表格|展示|整理成|日期|时间|作为|放|呈现|给我|返回|只|仅|请|帮我|需要|要|看|查|列出?|统计|计算|汇总|数一数|算|返回|给出|报告?|序号|编号|图片|配图|链接|附件|加粗(?:文字)?|数量?|有没有|哪些|有|几个|几条|几张|多少|张|笔记|已保存|浮墨|flomo|memos?|条目|的|各|分别|每条|逐条|按|里|中|和|及|与|并|改成|改为|改回|换成|还是|那|就|吧|即可|[?]/giu; // WHY: hardcode-ok Only metadata fields and their operators can be verified by the index.
   return parts.every(part => {
-    const rest = part.replace(ranges,"").replace(/(?:前|第)[一二三四五六七八九十两\d]+(?:行|列)/gu,"").replace(/\s/g,""); // WHY: hardcode-ok Output columns are not additional objects or requests for prose.
+    const rest = part.replace(otherLimits,"").replace(ranges,"").replace(/(?:前|第)[一二三四五六七八九十两\d]+(?:行|列)/gu,"").replace(/\s/g,""); // WHY: hardcode-ok Output columns are not additional objects or requests for prose.
     return !rest.replace(words,"") || rest.split("、").every(note=>/^(?:还有)?(?:预算|时间|\d+个标签)[\d元小时个标签]*$/u.test(note)); // WHY: hardcode-ok A separate numeric constraint does not ask for memo prose.
   });
 }
