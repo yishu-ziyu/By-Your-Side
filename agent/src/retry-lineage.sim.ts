@@ -209,6 +209,20 @@ test('追问已经启动又被停止，重试答已取消，不答曾经收到',
   w.manager.dispose();
 });
 
+test('提问一排上队就带着取消入口，取消后不再执行', async () => {
+  const w = await boot();
+  await w.send(home, { text: '任务 A' });
+  const b = await w.send(home, { text: '问题 B' });
+  const ticket = w.last(home, b)?.followUp;
+  assert.equal(ticket?.state, 'waiting');
+  await w.manager.handleMessage({ type: 'follow_up_action', conversationId: home, action: 'cancel', ticket: ticket!.ticket });
+  await settle();
+  assert.equal(w.last(home, b)?.followUp?.state, 'cancelled');
+  await w.finish(home, 'A 完成');
+  assert.equal(starts(w, '问题 B'), 0);
+  w.manager.dispose();
+});
+
 test('不管第几次重试、排没排过队，存档都落在最初编号下', async () => {
   let refuse = true, w = await boot(undefined, { ...split, writeRecords: raw => { if (refuse && raw.includes('"plans"')) throw Error('未保存'); } });
   await w.send(home, { text: '主任务' });

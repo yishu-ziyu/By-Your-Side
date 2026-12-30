@@ -3291,7 +3291,8 @@ return true;}
       return {status:accepted?'accepted' as const:'rejected' as const, runId:this.getTaskProgress(request.conversationId)?.runId??null,
         message:accepted?'已分派到对应任务。':routed.receipts?.map(receipt=>receipt.message).join('；')??'任务没有分派。'};
     }, { recheck: () => this.recordedAnswer(request, false) }).finally(release);
-    this.emitReceipt(receipt);
+    const waiting = receipt.status === 'queued' ? this.pendingTextFollowUps.find(request.conversationId, request.retry?.of ?? request.requestId) : undefined;
+    this.emitReceipt(waiting?.request ? this.followUpReceipt(waiting) : receipt);
     if (receipt.status === 'queued') void this.drainPendingTextFollowUp(request.conversationId);
   }
 
