@@ -550,7 +550,10 @@ function repairTableTail(source: string, lines: LineSpan[], blockStart: number, 
   if (lines.length === blockStart + 2 && !endsWithNewline) {
     const second = lines[blockStart + 1]!;
 
-    if (isDelimiterRow(source, second.start, second.end) && !isCompleteDelimiterRow(source, second.start, second.end, cols)) {
+    if (isDelimiterRow(source, second.start, second.end)) {
+      // WHY: 写满的分隔行也只有符号，放过去会被当成没写完的一行丢掉，表格就闪回成普通文字。
+      if (isCompleteDelimiterRow(source, second.start, second.end, cols)) return { keptLength: source.length, suffix: "", text: source };
+
       return { keptLength: second.start, suffix: synth, text: source.slice(0, second.start) + synth };
     }
   }
