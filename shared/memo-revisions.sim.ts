@@ -101,3 +101,15 @@ test("不只看标题不是仅限标题，明确禁令仍优先",()=>{
     assert.equal(rows("最近两条笔记，"+prefix+"笔记标题，还要读正文，但不要读取笔记正文"),2);
   }
 });
+
+test("限制的是打开链接或翻译，不能撤销正文校对，也不能替计数任务授权正文",()=>{
+  const task="请校对最近两条笔记的正文";
+  for (const action of ["正文中的链接不要打开","不要打开正文里的链接","请勿点击原文中的网址","不要翻译正文","笔记正文不用翻译","正文里的链接不要访问"]) {
+    checkProse(2,task+"，"+action);
+    assert.equal(rows("只统计最近两条笔记图片数，"+action),2,action);
+    assert.equal(rows(task+"，"+action+"，不读原文"),2,action);
+  }
+  for (const deny of ["不要打开正文","不读正文也不打开链接","不要翻译或读取正文","不要打开链接也不要读取全文","正文不要读"]) {
+    assert.equal(rows(task+"，"+deny),2,deny);
+  }
+});
