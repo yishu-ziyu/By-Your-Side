@@ -246,3 +246,22 @@ test("交还时重新读取尚未消费的提及页，暂停期间新限制优�
     assert.equal(x.calls.some(call=>call.includes(bodies[1]!)),!restrict);
   }
 });
+
+test("分派为独立任务时仅提供明确要求的有限笔记，不预读表单和普通聊天",async()=>{
+  type Worker={startTask(text:string,context:undefined,attachments:undefined,options:{pageObservation:"on-demand";conversationOnly:boolean;pages:PageContext[]}):void};
+  const {BrowserAgentSession}=await loadBundled<SessionModule<Worker>>("agent/src/session.ts");
+  for(const conversationOnly of [false,true]){
+    const ready=signal<string>();
+    const calls:unknown[]=[];
+    const loop=makeLoop({prompt:async(text:string)=>ready.resolve(text)});
+    const rpc={drainTabActivity:()=>null,getPageTarget:()=>null,call:async(name:string,p:Record<string,unknown>)=>{
+      calls.push([name,p.tabId,p.reviewMemoTextRows]);
+      return {...notes,text:"前两条笔记正文",totalChars:7,reviewScope:"text"};
+    }} as unknown as ToolRpc;
+    const s=new BrowserAgentSession(loop,null,{emit(){},setStatus(){}},makeModels(),100,null,rpc);
+    s.startTask("只读前两条笔记的正文，请校对里面的错别字",undefined,undefined,{pageObservation:"on-demand",conversationOnly,pages:[notes,form]});
+    const prompt=await ready.promise;
+    assert.equal(prompt.includes("前两条笔记正文"),!conversationOnly);
+    assert.deepEqual(calls,conversationOnly?[]:[["page_text",notes.tabId,2]]);
+  }
+});
