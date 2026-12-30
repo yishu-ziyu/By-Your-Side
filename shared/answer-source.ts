@@ -9,7 +9,7 @@ export interface AnswerSource {
 }
 
 export const ANSWER_SOURCE_MAX_CHARS = 120_000;
-export type DiagramCite = { source: string; anchor: string } | { text: string; from?: string };
+export type DiagramCite = { source: string; anchor: string };
 export type AnswerSourceMap = ReadonlyMap<string, AnswerSource>;
 
 export function isAnswerSource(value: unknown): value is AnswerSource {
@@ -80,7 +80,6 @@ export class AnswerSourceTurns {
 }
 
 export function capturedCite(cite: DiagramCite, sources?: AnswerSourceMap): { source: AnswerSource; start: number; end: number } | undefined {
-  if (!('anchor' in cite)) return undefined;
   const source = sources?.get(cite.source);
   if (!source) return undefined;
   const anchor = cite.anchor.trim();
@@ -102,8 +101,8 @@ export function capturedCite(cite: DiagramCite, sources?: AnswerSourceMap): { so
   return match ? {source,start:match.index,end:match.index+match[0].length} : undefined;
 }
 
-export function resolveDiagramCite(cite: DiagramCite, sources?: AnswerSourceMap): { text: string; from?: string; url?: string; anchor?: string; before?: string; near?: string } | undefined {
-  if ('text' in cite) return cite;
+// WHY: 引语只能从读过的原文里切出来；模型在引用里写的字没有任何通路进到这里。
+export function resolveDiagramCite(cite: DiagramCite, sources?: AnswerSourceMap): { text: string; from: string; url?: string; anchor: string; before: string; near: string } | undefined {
   const match = capturedCite(cite,sources);
   return match ? { ...capturedExcerpt(match), anchor: match.source.text.slice(match.start, match.end), before: match.source.text.slice(Math.max(0, match.start - 160), match.start), near: match.source.text.slice(match.start, match.start + 160) } : undefined;
 }

@@ -23,7 +23,7 @@ function sourceWindows(entries: PanelHistoryEntry[]): Map<AnswerSource, AnswerSo
     for (const part of splitAnswer(text)) {
       if ("prose" in part) for (const cite of extractProseCites(part.prose)) collect(cite, sources);
       if ("card" in part && part.card) for (const block of part.card.blocks) {
-        for (const cite of blockCites(block)) if ("anchor" in cite) collect(cite, sources);
+        for (const cite of blockCites(block)) collect(cite, sources);
       }
     }
   };
