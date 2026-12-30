@@ -188,6 +188,9 @@ function findSendFieldInPage(px: number, py: number): Element | null {
     const found = pick(node);
 
     if (found !== undefined) return found;
+
+    // WHY: what is written behind a dialog is not what the dialog sends.
+    if (node.matches("dialog,[role=dialog],[role=form]")) return null;
   }
 
   return null;
@@ -2635,17 +2638,18 @@ async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" |
   }
 }
 
-async function readKeySendDetails(page: FocusedPage): Promise<SendDetails> {
+async function readKeySendDetails(page: FocusedPage): Promise<SendDetails & { unread?: boolean }> {
   try {
     const secret = JSON.stringify(SENSITIVE_FIELD_NAME.source);
     const v = await page.read<{ field: PageField | null; scope: string | null; recipient: string | null; rect: SendDetails["rect"] } | null>(`(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; const control = el.closest("button,[role=button],input[type=submit],input[type=button],a,[role*=menuitem]"); const r = control?.getBoundingClientRect(); const field = r ? (${findSendFieldInPage.toString()})(r.left + r.width / 2, r.top + r.height / 2) : el; return { field: field ? read.call(field, null, 1000000, ${secret}) : null, scope: (${snapshotSendScopeInPage.toString()})(el, read, ${secret}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el), rect: (${enterSendRectInPage.toString()})(el, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}) }; })()`);
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
     // WHY: the draft may stand in several boxes, or its button may be out of view; whatever is written beside it counts.
-    const beside = (JSON.parse(v.scope) as Array<{ value: { value?: string; select?: true }; checked: boolean | null }>).flatMap(field => field.checked === null && !field.value.select && field.value.value?.trim() ? [field.value.value.trim()] : []);
+    const fields = JSON.parse(v.scope) as Array<{ value: { value?: string; select?: true }; checked: boolean | null; unread?: true }>;
+    const beside = fields.flatMap(field => field.checked === null && !field.value.select && field.value.value?.trim() ? [field.value.value.trim()] : []);
     const text = (raw.trim() || beside.join(" ")).replace(/\s+/g, " ").trim();
     const binding = await textSha256(`${v.field ? "field" : "none"}\0${raw}\0${v.scope}\0${v.recipient ?? ""}`);
-    return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect && !page.embedded ? { rect: v.rect } : {}), route: "enter" };
+    return { binding, unread: fields.some(field => field.unread), ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect && !page.embedded ? { rect: v.rect } : {}), route: "enter" };
   } catch { return { binding: "unavailable", route: "enter" }; }
 }
 
@@ -2657,7 +2661,7 @@ async function confirmKeySend(tabId: number, page: FocusedPage, effect: KeyEffec
 
     if (effect.send === "with_draft") {
       const draft = await read();
-      if (draft.binding === "unavailable") throw notExecuted(new Error(`无法核对「${effect.label}」会不会把草稿发出去，没有按；请点那个按钮，会先问用户。`));
+      if (draft.binding === "unavailable" || (draft.unread && !draft.content)) throw notExecuted(new Error(`无法核对「${effect.label}」会不会把草稿发出去，没有按；请点那个按钮，会先问用户。`));
       if (!draft.content) return false;
     }
     const confirmed = await confirmSend(tabId, effect.label, guard, read);

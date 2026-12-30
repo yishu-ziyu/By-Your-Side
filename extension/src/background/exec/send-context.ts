@@ -16,7 +16,7 @@ export function snapshotSendScopeInPage(target: Element | null, readField: typeo
       if (node.matches("dialog,[role=dialog],[role=form]")) break;
     }
   }
-  const read = (scope: Element | null): string | null => {
+  const read = (scope: Element | null, unread: Array<{ value: { name: string }; checked: null; unread: true }> = []): string | null => {
     const seen = new Set<Element>();
     const candidates = scope ? [...fieldsIn(scope), ...(scope instanceof HTMLFormElement ? [...scope.elements] : [])] : [];
     const fields: Array<{ value: NonNullable<ReturnType<typeof readFieldInPage>>; checked: boolean | null }> = [];
@@ -33,11 +33,11 @@ export function snapshotSendScopeInPage(target: Element | null, readField: typeo
       fields.push({ value, checked: field instanceof HTMLInputElement && /^(checkbox|radio)$/i.test(field.type) ? field.checked : null });
       if (fields.length > 100 || chars > 1_000_000) return null;
     }
-    return JSON.stringify(fields);
+    return JSON.stringify([...fields, ...unread]);
   };
 
-  // WHY: a wider place that holds an unrelated secret cannot be read; what stands right beside the button still can.
+  // WHY: a wider place that holds an unrelated secret cannot be read; what stands right beside the button still can, but the reader has to know that something was left out.
   const wide = scope && read(scope);
 
-  return wide ?? (scope && (!nearest || nearest === scope) ? null : read(nearest));
+  return wide ?? (scope && (!nearest || nearest === scope) ? null : read(nearest, scope ? [{ value: { name: "" }, checked: null, unread: true }] : []));
 }

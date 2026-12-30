@@ -261,6 +261,17 @@ test("勾选后发送：外层另有读不了的框时，只核对按钮旁边�
   })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
 });
 
+test("评论旁边没能读全时不当成没写草稿；弹窗里的发送不拿弹窗外的字去确认", async () => {
+  for (const got of await both("Enter", () => {
+    const reply = h("button", { rect: [0, 4000, 60, 20] }, "评论");
+    return at(reply, h("div", {}, box("说得好"), box("第二段", [0, 80, 60, 20]), h("input", { type: "text", name: "otp", placeholder: "验证码", value: "1", rect: [0, 900, 80, 20] }), h("div", {}, h("input", { type: "checkbox", value: "on", rect: [0, 3990, 20, 20] }), reply)));
+  })) assert.equal(got.pressed, false, got.why);
+  for (const got of await both("Enter", () => {
+    const send = h("button", { rect: [0, 40, 60, 20] }, "发送");
+    return at(send, h("div", {}, box("别处的草稿", [0, 300, 200, 20]), h("div", { role: "dialog" }, h("input", { type: "checkbox", value: "on", rect: [0, 40, 20, 20] }), send)));
+  })) assert.deepEqual([got.asked, got.content], ["发送", undefined], got.why);
+});
+
 test("同意旁边的发送，不等于同意控件自己要做的事；排序菜单里的字不算草稿", async () => {
   for (const got of await both("Enter", () => { const own = h("x-item", { tabindex: "0" }, "删除"); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, null], got.why);
   for (const got of await both("Enter", () => { const own = h("x-field", { tabindex: "0" }, "请输入"); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
