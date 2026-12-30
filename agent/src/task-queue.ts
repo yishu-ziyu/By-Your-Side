@@ -46,6 +46,7 @@ function isQueuedTask(value: unknown): value is QueuedTask {
 export class TaskQueue {
   async persisted(): Promise<void> { await this.options.persist?.flush?.(); }
   private readonly jobs = new Map<string, QueuedTask>();
+  private readonly adding = new Set<string>();
   private pumpPhase: 'idle' | 'running' | 'rerun_requested' = 'idle';
 
   private takeRerunRequest(): boolean {
@@ -108,6 +109,34 @@ export class TaskQueue {
     this.save(next);
     Object.assign(job, next);
   }
+  // WHY: The queue is written asynchronously. A visible in-memory entry alone cannot authorize a start.
+  async addPersisted(request: TaskActionRequest, title: string): Promise<TaskReceipt> {
+    const id = request.conversationId;
+    if (this.adding.has(id)) throw new Error('待办尚未保存。');
+    const existing = this.get(id);
+    if (existing) return existing.receipt;
+    this.adding.add(id);
+    try {
+      const receipt = this.add(request, title);
+      const job = this.get(id);
+      if (!job) return receipt;
+      try {
+        await this.persisted();
+      } catch (error) {
+        if (this.get(id) === job && job.state === 'queued') {
+          this.jobs.delete(id);
+          // WHY: A later queue snapshot may already include this unconfirmed addition.
+          this.options.persist?.save([...this.jobs.values()]);
+          await this.persisted();
+        }
+        throw error;
+      }
+      if (this.get(id) !== job || job.state !== 'queued') throw new Error('待办已变化，没有启动。');
+      this.options.changed(job);
+      return receipt;
+    } finally { this.adding.delete(id); }
+  }
+
   add(request: TaskActionRequest, title: string): TaskReceipt {
     if (!isTaskActionRequest(request) || request.action !== 'start') {
       throw Error('Invalid queued request');
@@ -140,7 +169,7 @@ export class TaskQueue {
       throw error;
     }
 
-    this.options.changed(job);
+    if (!this.adding.has(request.conversationId)) this.options.changed(job);
 
     return base;
   }
@@ -245,6 +274,8 @@ export class TaskQueue {
   applyControl(id: string, receipt: TaskReceipt): void {
     const job = this.get(id);
     if (!job || !['accepted','applied','queued'].includes(receipt.status)) return;
+    // WHY: 同一会话里后来的任务也会走到这里；停止或补充它，不能改写已经交回主会话的旧结果。
+    if (job.receipt.runId && receipt.runId && receipt.runId !== job.receipt.runId) return;
     const next = {...job.receipt,taskId:receipt.taskId ?? job.receipt.taskId,runId:receipt.runId,separatePhase:'active' as const,updatedAt:receipt.updatedAt};
     if (receipt.action === 'abort') {
       delete next.result;
@@ -299,7 +330,7 @@ export class TaskQueue {
           break;
         }
 
-        if (job.state !== 'queued' || this.options.blocked(job.request)) {
+        if (job.state !== 'queued' || this.adding.has(job.request.conversationId) || this.options.blocked(job.request)) {
           continue;
         }
 

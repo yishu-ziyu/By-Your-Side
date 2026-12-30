@@ -4,7 +4,7 @@ import test from "node:test";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
 import type { ConversationPersistence } from "./conversation-persistence.js";
 import { ConversationManager } from "./conversation-manager.js";
-import { TextFollowUpQueue, type QueuedTextFollowUp } from "./text-followup-queue.js";
+import { FollowUpJournal } from "./follow-up-journal.js";
 
 function rng(seed: number): () => number {
   let s = seed >>> 0;
@@ -14,24 +14,14 @@ function rng(seed: number): () => number {
   };
 }
 
-function makeItem(cid: string, id: string, text: string, conversationOnly = true): QueuedTextFollowUp {
-  return {
-    request: {
-      requestId: id,
-      conversationId: cid,
-      source: "text",
-      action: "start",
-      expectedRunId: null,
-      text,
-    },
-    inputOptions: conversationOnly ? { conversationOnly: true, pageObservation: "on-demand" } : undefined,
-  };
+function makeItem(conversationId: string, requestId: string, text: string) {
+  return {requestId, conversationId, source: "text" as const, action: "start" as const, expectedRunId: null, text};
 }
 
-test("TextFollowUpQueue: FIFO 顺序、按 requestId 幂等、中止清空与多会话隔离", () => {
+test("TextFollowUpQueue: FIFO 顺序、按 requestId 幂等、中止清空与多会话隔离", async () => {
   for (const seed of [11, 29, 73, 137, 251]) {
     const next = rng(seed);
-    const queue = new TextFollowUpQueue();
+    const queue = new FollowUpJournal();
     const expected = new Map<string, string[]>();
     const seen = new Map<string, Set<string>>();
     const cids = ["c1", "c2", "c3"];
@@ -48,7 +38,8 @@ test("TextFollowUpQueue: FIFO 顺序、按 requestId 幂等、中止清空与多
       if (op < 0.45) {
         const reuse = list.length > 0 && next() < 0.25;
         const reqId = reuse ? list[Math.floor(next() * list.length)]! : `req-${++seq}`;
-        const accepted = queue.enqueue(cid, makeItem(cid, reqId, `q-${reqId}`));
+        const item = makeItem(cid, reqId, `q-${reqId}`);
+        const accepted = await queue.add(item,item,null,true,queue.generation(cid)).then(()=>true,()=>false);
         const shouldAccept = !seenSet.has(reqId);
         assert.equal(accepted, shouldAccept, `seed=${seed} step=${step} idempotency`);
         if (shouldAccept) {
@@ -56,15 +47,19 @@ test("TextFollowUpQueue: FIFO 顺序、按 requestId 幂等、中止清空与多
           list.push(reqId);
         }
       } else if (op < 0.78) {
-        const popped = queue.shift(cid);
+        const popped = queue.peek(cid);
+        if (popped) {
+          await queue.claim(popped);
+          await queue.settle(popped,'accepted','run-'+step);
+        }
         const want = list.shift();
-        assert.equal(popped?.request.requestId, want, `seed=${seed} step=${step} fifo`);
+        assert.equal(popped?.request?.requestId, want, `seed=${seed} step=${step} fifo`);
       } else if (op < 0.92) {
-        const cleared = queue.clear(cid);
+        const cleared = (await queue.cancel(cid)).length;
         assert.equal(cleared, list.length, `seed=${seed} step=${step} clear count`);
         list.length = 0;
       } else {
-        assert.equal(queue.peek(cid)?.request.requestId, list[0], `seed=${seed} step=${step} peek`);
+        assert.equal(queue.peek(cid)?.request?.requestId, list[0], `seed=${seed} step=${step} peek`);
       }
 
       for (const other of cids) {
@@ -228,20 +223,19 @@ test("ConversationManager: 点停止后、助手还没真正停稳时发的下�
   manager.dispose();
 });
 
-test("TextFollowUpQueue: clear 递增 generation 且 prepend 保持队首顺序", () => {
-  const q = new TextFollowUpQueue();
+test("追问撤回启动后仍在队首，中止推进代次", async () => {
+  const q = new FollowUpJournal();
   const g0 = q.generation("c1");
-  const a = { request: { requestId: "r-a", conversationId: "c1", source: "text" as const, action: "start" as const, expectedRunId: null, text: "A" } };
-  const b = { request: { requestId: "r-b", conversationId: "c1", source: "text" as const, action: "start" as const, expectedRunId: null, text: "B" } };
-  q.enqueue("c1", a);
-  q.enqueue("c1", b);
-  const first = q.shift("c1")!;
-  assert.equal(first.request.requestId, "r-a");
-  q.prepend("c1", first);
-  assert.equal(q.peek("c1")?.request.requestId, "r-a");
+  const a = makeItem("c1","r-a","A"), b = makeItem("c1","r-b","B");
+  await q.add(a,a,'run',true,g0);
+  await q.add(b,b,'run',true,g0);
+  const first = await q.claim(q.peek("c1")!);
+  assert.equal(first.root, "r-a");
+  await q.settle(first,'waiting');
+  assert.equal(q.peek("c1")?.root, "r-a");
   assert.equal(q.generation("c1"), g0);
-  q.clear("c1");
-  assert.ok(q.generation("c1") > g0);
+  await q.cancel("c1");
+  assert.notEqual(q.generation("c1"), g0);
   assert.equal(q.size("c1"), 0);
 });
 

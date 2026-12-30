@@ -62,6 +62,7 @@ import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } fr
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
 import { Uplink, type UplinkHandlers } from "./uplink.js";
 import { rememberTaskTab, taskPageContext } from "./task-pages.js";
+import { retryPageNotice } from "./retry-page.js";
 import { VoiceRelay } from "./voice-relay.js";
 import {assertBrowserDecision} from './browser-observation.js';
 import { closeTab, getActiveTab, listTabs, openTab, switchTab } from "./exec/tabs.js";
@@ -2443,8 +2444,8 @@ function broadcast(msg: BgToPanel): void {
   }
 }
 
-function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0]): ReturnType<PanelHistory["record"]> {
-  const entry = panelHistory.record(item);
+function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0], retryOf?: string): ReturnType<PanelHistory["record"]> {
+  const entry = panelHistory.record(item, retryOf);
   if (disposed) return entry;
 
   if (item.kind === "user" || (item.kind === "server" && item.msg.type === "status" && item.msg.state === "idle")) flushHistory();
@@ -3859,7 +3860,7 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
             text: client.text,
             ...(wireClient.type === "task_action" ? { requestId: wireClient.request.requestId } : {}),
             attachments: client.attachments,
-          });
+          }, wireClient.type === "task_action" ? wireClient.request.retry?.of : undefined);
 
           if (handleReplayShortcut(wireClient, client.text)) break;
 
@@ -3894,8 +3895,11 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
               panelHistory.markUndelivered(entry.seq, original);
               flushHistory();
               broadcast({ kind: "delivery", seq: entry.seq, ok: false, text: client.text, original } satisfies BgToPanel);
-            } else if (retry && retry.text === client.text && Date.now() - retry.at <= GONE_RETRY_WINDOW_MS) {
-              goneRetries.set(retry.key, Date.now());
+            } else {
+              if (retry && retry.text === client.text && Date.now() - retry.at <= GONE_RETRY_WINDOW_MS) goneRetries.set(retry.key, Date.now());
+              if (wireClient.type === "task_action" && wireClient.request.retry) {
+                void retryPageNotice(wireClient.request.context, (id) => chrome.tabs.get(id)).then((message) => { if (message) emitNotice(message); });
+              }
             }
           });
           break;

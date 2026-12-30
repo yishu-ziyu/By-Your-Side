@@ -11,4 +11,5 @@ export interface ConversationPersistence {
   forget?(id: string): Promise<void>;
   clear?(): Promise<void> | void;
   taskQueue?: TaskQueuePersistence;
+  followUps?: import('./follow-up-journal.js').FollowUpPersistence;
 }

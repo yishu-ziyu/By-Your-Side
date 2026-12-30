@@ -67,6 +67,7 @@ import { QuoteSelection, sentQuotes } from "./quote-selection.js";
 import { withoutQuoteHeads, withQuoteHeads } from "../../../shared/quote.js";
 import type { PagePick } from "../../../shared/page-pick.js";
 import { MaterialsTray, type TrayRemoval } from "./materials-tray.js";
+import { retryRequest } from "../../../shared/task-retry.js";
 import { hideTabIdsInHtml } from "./tab-id-text.js";
 import { fileChip, fileMeta } from "./file-chip.js";
 import { LEAD_SESSION_ID, isLeadSession, parseServerMessage } from "../../../shared/protocol.js";
@@ -1010,7 +1011,7 @@ function syncReceiptBubbleRequestId(receipt: TaskReceipt): void {
   if (["accepted", "applied", "queued"].includes(receipt.status)) confirmSentText(receipt.text, receipt.requestId);
   if (!receipt.text.trim()) return;
   if (receipt.conversationId !== selectedConversationId && receipt.originConversationId !== selectedConversationId) return;
-  bindUserBubbleRequestId(receipt.text, receipt.requestId);
+  bindUserBubbleRequestId(receipt.text, receipt.retryOf ?? receipt.requestId);
 }
 
 function lastUserBubbleFor(text: string, requestId?: string): HTMLElement | null {
@@ -4665,8 +4666,32 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
   resumeEntry.noteReceipt(ev.receipt);
 
   if (isSeparateAsk(ev.receipt)) { renderSeparateAsk(ev.receipt); scrollToEnd(); return; }
-  const key = `${ev.receipt.conversationId}:${ev.receipt.requestId}`;
+  const key = `${ev.receipt.conversationId}:${ev.receipt.retryOf ?? ev.receipt.requestId}`;
   const previous = receiptMessages.get(key);
+  const follow = ev.receipt.followUp;
+  if (follow) {
+    const receipt = ev.receipt;
+    const box = document.createElement('div');
+    box.className = 'msg notice follow-up';
+    box.dataset.ticket = follow.ticket;
+    box.textContent = `「${clipTitle(receipt.text || '追问', 24)}」${receipt.message}`;
+    const button = (label: string, action: 'continue' | 'cancel') => {
+      const el = document.createElement('button');
+      el.type = 'button'; el.className = 'mt-head-button'; el.textContent = label;
+      el.onclick = () => {
+        if (selectedConversationId !== receipt.conversationId) return;
+        if (send({type:'follow_up_action',conversationId:receipt.conversationId,ticket:follow.ticket,action})) el.disabled = true;
+        else noticeSendFailed();
+      };
+      box.append(el);
+    };
+    if (follow.state === 'ready') button('继续追问','continue');
+    if (follow.state === 'waiting' || follow.state === 'ready') button('取消追问','cancel');
+    if (previous) previous.replaceWith(box);
+    else messagesEl.append(box);
+    receiptMessages.set(key,box);
+    return;
+  }
   const copy = receiptCopy(ev.receipt, selectedConversationId);
   if (handoffCard && ev.receipt.conversationId === selectedConversationId && ev.receipt.taskState === "paused"
     && ev.receipt.action === "steer" && ev.receipt.status === "accepted" && !isReplayingHistory()) {
@@ -6015,14 +6040,14 @@ materialsTray = new MaterialsTray({
   inputHasText: () => Boolean(inputEl.value.trim()),
   conversationId: () => selectedConversationId,
   onRetry: (original) => {
-    const request = { ...original, requestId: crypto.randomUUID() };
+    const request = retryRequest(original, conversations.get(original.conversationId)?.runId ?? null);
 
     if (!send({ type: "task_action", request })) { noticeSendFailed(); return false; }
     materialsTray?.noteRequestSent(request);
     return true;
   },
   onReceiptDetails: (receipt) => {
-    const card = receiptMessages.get(`${receipt.conversationId}:${receipt.requestId}`);
+    const card = receiptMessages.get(`${receipt.conversationId}:${receipt.retryOf ?? receipt.requestId}`);
 
     if (card instanceof HTMLDetailsElement) card.open = true;
     card?.scrollIntoView({ block: "nearest", behavior: "instant" });
