@@ -84,21 +84,22 @@ async function pngPixels(dataUrl: string): Promise<{ width: number; height: numb
 
 type CaptureRegion = { x: number; y: number; width: number; height: number };
 
-async function cropFractionalRegion(dataUrl: string, captured: CaptureRegion, requested: CaptureRegion, density: number): Promise<string> {
+async function cropRegion(dataUrl: string, captured: CaptureRegion, requested: CaptureRegion, density: number, outputDensity = density, tolerance = 1): Promise<string> {
   const bitmap = await decodePng(dataUrl);
 
   try {
-    if (Math.abs(bitmap.width - captured.width * density) > 1 || Math.abs(bitmap.height - captured.height * density) > 1) {
-      throw new Error("真实截图尺寸不匹配包围区域，无法安全裁切小数坐标");
+    if (Math.abs(bitmap.width - captured.width * density) > tolerance || Math.abs(bitmap.height - captured.height * density) > tolerance) {
+      throw new Error("真实截图尺寸与捕获区域不符，无法安全裁切，请重拍");
     }
 
-    const width = Math.round(requested.width * density), height = Math.round(requested.height * density);
+    const width = Math.round(requested.width * outputDensity), height = Math.round(requested.height * outputDensity);
 
     if (width < 1 || height < 1) throw new Error("截图区域缩放后不足一个像素，请增大区域或比例");
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("2d");
 
     if (!context) throw new Error("截图裁切上下文不可用");
+    context.imageSmoothingQuality = "high";
     context.drawImage(bitmap, (requested.x - captured.x) * density, (requested.y - captured.y) * density,
       requested.width * density, requested.height * density, 0, 0, width, height);
     const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
@@ -118,12 +119,26 @@ interface ViewportMetrics {
   devicePixelRatio: number;
   scrollX: number;
   scrollY: number;
+  pinch: number;
+  pinchX: number;
+  pinchY: number;
+}
+
+function shownRegion(view: ViewportMetrics): CaptureRegion {
+  return { x: view.scrollX + view.pinchX, y: view.scrollY + view.pinchY, width: view.cssWidth / view.pinch, height: view.cssHeight / view.pinch };
+}
+
+function insideRegion(outer: CaptureRegion, inner: CaptureRegion): boolean {
+  const slack = 0.01;
+
+  return inner.x >= outer.x - slack && inner.y >= outer.y - slack
+    && inner.x + inner.width <= outer.x + outer.width + slack && inner.y + inner.height <= outer.y + outer.height + slack;
 }
 
 async function queryViewport(
   tabId: number,
 ): Promise<ViewportMetrics & { documentId?: string }> {
-  const unknown: ViewportMetrics & { documentId?: string } = { cssWidth: 0, cssHeight: 0, devicePixelRatio: 0, scrollX: 0, scrollY: 0 };
+  const unknown: ViewportMetrics & { documentId?: string } = { cssWidth: 0, cssHeight: 0, devicePixelRatio: 0, scrollX: 0, scrollY: 0, pinch: 1, pinchX: 0, pinchY: 0 };
 
   try {
     const results = await withTimeout(chrome.scripting.executeScript({
@@ -131,7 +146,9 @@ async function queryViewport(
       injectImmediately: true,
       world: "ISOLATED",
       func: () => {
-        return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, x: scrollX, y: scrollY };
+        const visual = globalThis.visualViewport;
+
+        return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, x: scrollX, y: scrollY, pinch: visual?.scale || 1, pinchX: visual?.offsetLeft ?? 0, pinchY: visual?.offsetTop ?? 0 };
       },
     }), 3000, "Screenshot viewport read timed out");
 
@@ -139,7 +156,7 @@ async function queryViewport(
 
     const v = first?.result;
     const read: ViewportMetrics = v && v.w > 0 && v.h > 0
-      ? { cssWidth: Math.round(v.w), cssHeight: Math.round(v.h), devicePixelRatio: v.dpr, scrollX: v.x, scrollY: v.y }
+      ? { cssWidth: Math.round(v.w), cssHeight: Math.round(v.h), devicePixelRatio: v.dpr, scrollX: v.x, scrollY: v.y, pinch: v.pinch, pinchX: v.pinchX, pinchY: v.pinchY }
       : unknown;
 
     return first?.documentId ? { ...read, documentId: first.documentId } : read;
@@ -189,7 +206,7 @@ async function buildResult(opts: {
   dataUrl: string;
   source: ScreenshotResult["source"];
   preUrl: string;
-  preViewport: { cssWidth: number; cssHeight: number; devicePixelRatio: number };
+  preViewport: ViewportMetrics;
   verifyForeground: boolean;
   cssWidth: number;
   cssHeight: number;
@@ -295,6 +312,39 @@ function assertValidClip(clip: { x: number; y: number; width: number; height: nu
   }
 }
 
+function planCapture(view: ViewportMetrics, region: CaptureRegion, density: number, clipScale: number, zoom: number): { params: Record<string, unknown>; finish: (dataUrl: string) => Promise<string> } {
+  const zoomed = { x: region.x * zoom, y: region.y * zoom, width: region.width * zoom, height: region.height * zoom };
+  const zoomedDensity = density / zoom;
+  const fractional = Object.values(zoomed).some(value => !Number.isInteger(value));
+
+  const captured = fractional ? {
+    x: Math.floor(zoomed.x), y: Math.floor(zoomed.y),
+    width: Math.ceil(zoomed.x + zoomed.width) - Math.floor(zoomed.x),
+    height: Math.ceil(zoomed.y + zoomed.height) - Math.floor(zoomed.y),
+  } : zoomed;
+
+  if (captured.width * captured.height * zoomedDensity ** 2 > 100_000_000 || Math.max(captured.width, captured.height) * zoomedDensity > 32768) {
+    throw new Error("截图区域超过图像预算；请使用较小 clip，不返回截断或占位图。");
+  }
+
+  const shown = shownRegion(view);
+  const shownDensity = view.devicePixelRatio * view.pinch;
+
+  // WHY: 带 clip 时浏览器会把用户眼前的网页临时改成截图大小，拍完才改回来，窗口里露出大片空白，网页也会收到尺寸变化。
+  // 看得到的内容直接取现成画面自己裁；屏幕外的内容没画出来，只有带 clip 才能拍对。
+  if (density <= shownDensity && insideRegion(shown, region)) {
+    const untouched = density === shownDensity && insideRegion(region, shown);
+
+    // WHY: innerWidth 舍掉了零头，乘回像素比后最多差一个 CSS 像素。
+    return { params: {}, finish: async dataUrl => untouched ? dataUrl : cropRegion(dataUrl, shown, region, shownDensity, density, shownDensity + 1) };
+  }
+
+  return {
+    params: { clip: { ...captured, scale: clipScale }, captureBeyondViewport: true },
+    finish: async dataUrl => fractional ? cropRegion(dataUrl, captured, zoomed, zoomedDensity) : dataUrl,
+  };
+}
+
 export async function screenshot(
   params: ToolContract["screenshot"]["params"] = {},
   sessionId: string = LEAD_SESSION_ID,
@@ -334,9 +384,7 @@ export async function screenshot(
     scaleMode = "raw";
   }
 
-  const region = clip ?? (preViewport.cssWidth && preViewport.cssHeight
-    ? { x: preViewport.scrollX, y: preViewport.scrollY, width: preViewport.cssWidth, height: preViewport.cssHeight }
-    : undefined);
+  const region = clip ?? (preViewport.cssWidth && preViewport.cssHeight ? shownRegion(preViewport) : undefined);
 
   const clipScale =
     clip?.scale !== undefined
@@ -346,36 +394,10 @@ export async function screenshot(
         : 1;
 
   const density = dpr > 0 ? dpr * clipScale : undefined;
-  const zoom = region ? zoomValue : 1;
-  const zoomedRegion = region && { x: region.x * zoom, y: region.y * zoom, width: region.width * zoom, height: region.height * zoom };
-  const zoomedDensity = density && density / zoom;
-  const fractional = zoomedRegion && [zoomedRegion.x, zoomedRegion.y, zoomedRegion.width, zoomedRegion.height].some(value => !Number.isInteger(value));
+  const plan = region && density ? planCapture(preViewport, region, density, clipScale, zoomValue) : null;
 
-  const captureRegion = zoomedRegion && fractional ? {
-    x: Math.floor(zoomedRegion.x), y: Math.floor(zoomedRegion.y),
-    width: Math.ceil(zoomedRegion.x + zoomedRegion.width) - Math.floor(zoomedRegion.x),
-    height: Math.ceil(zoomedRegion.y + zoomedRegion.height) - Math.floor(zoomedRegion.y),
-  } : zoomedRegion;
-
-  if (captureRegion && zoomedDensity && (captureRegion.width * captureRegion.height * zoomedDensity ** 2 > 100_000_000 || Math.max(captureRegion.width, captureRegion.height) * zoomedDensity > 32768)) {
-    throw new Error("截图区域超过图像预算；请使用较小 clip，不返回截断或占位图。");
-  }
-
-  const cdpParams: Record<string, unknown> = { format: "png", fromSurface: true, optimizeForSpeed: true };
-
-  if (captureRegion) {
-    cdpParams.clip = {
-      x: captureRegion.x,
-      y: captureRegion.y,
-      width: captureRegion.width,
-      height: captureRegion.height,
-      scale: clipScale,
-    };
-    cdpParams.captureBeyondViewport = true;
-  }
-
-  const cssWidth = clip ? clip.width : preViewport.cssWidth;
-  const cssHeight = clip ? clip.height : preViewport.cssHeight;
+  const cssWidth = region?.width ?? preViewport.cssWidth;
+  const cssHeight = region?.height ?? preViewport.cssHeight;
 
   let dataUrl: string;
   let source: ScreenshotResult["source"];
@@ -386,13 +408,13 @@ export async function screenshot(
     await curtain(tab.id, true, beforeDispatch, () => { curtainDispatched = true; }, params.keepMarks === true);
 
     try {
-      const captured = await sendCommand<{ data?: string }>(tab.id, "Page.captureScreenshot", cdpParams, undefined, 10_000);
+      const captured = await sendCommand<{ data?: string }>(tab.id, "Page.captureScreenshot", { format: "png", fromSurface: true, optimizeForSpeed: true, ...plan?.params }, undefined, 10_000);
 
       if (!captured.data) throw new Error("Page.captureScreenshot 返回空数据");
       dataUrl = `data:image/png;base64,${captured.data}`;
       source = "cdp";
 
-      if (fractional && captureRegion && zoomedRegion && zoomedDensity) dataUrl = await cropFractionalRegion(dataUrl, captureRegion, zoomedRegion, zoomedDensity);
+      if (plan) dataUrl = await plan.finish(dataUrl);
     } catch (e) {
       if (clip || fullPage) throw new Error(`局部/全页截图失败（${oneLine(e)}）`);
       dataUrl = await visibleFallback(tab, e);
@@ -409,7 +431,7 @@ export async function screenshot(
       documentId: preViewport.documentId,
       origin: region ? { x: region.x, y: region.y } : undefined,
       scroll: region ? { x: preViewport.scrollX, y: preViewport.scrollY } : undefined,
-      density: source === "visible-tab" ? (dpr || undefined) : density,
+      density: source === "visible-tab" ? (dpr * preViewport.pinch || undefined) : density,
     });
   } catch (error) {
     if (curtainDispatched) throw Object.assign(error instanceof Error ? error : new Error(String(error)), {executionFact: "unknown"});
