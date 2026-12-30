@@ -33,7 +33,15 @@ test("有限正文只能通过带条数的快照核对，不能再补读页面�
   const view=await memoCheckView(notes,undefined,"session",async params=>{
     assert.equal(params.reviewMemoTextRows,7);
     assert.equal(params.reviewSourceUrl,notes.url);
-    return {tabId:31,url:notes.url,text:"前七条",totalChars:3};
+    return {tabId:31,url:notes.url,text:"前七条",totalChars:3,reviewScope:"text" as const};
   },false,false,7);
   assert.equal(view?.text,"前七条");
+});
+
+test("正文条数或页面身份不匹配时不采用普通整页结果",async()=>{
+  const {memoCheckView}=await import("./memo-check.js");
+  const tab={id:35,url:"https://v.flomoapp.com/mine"};
+  for(const invalid of [{reviewScope:undefined},{tabId:36},{url:tab.url+"?other"},{text:""}]) {
+    await assert.rejects(memoCheckView(tab,undefined,"test",async()=>({tabId:35,url:tab.url,text:"整页",totalChars:2,reviewScope:"text" as const,...invalid}),false,false,2));
+  }
 });

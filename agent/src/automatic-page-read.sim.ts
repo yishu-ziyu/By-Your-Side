@@ -57,7 +57,7 @@ async function example(goal:string,page=notes) {
   });
   const rpc = {
     getPageTarget:()=>page.tabId,drainTabActivity:()=>null,
-    call:async(name:string,args:{tabId?:number;siteView?:string;pick?:{memoRows?:number};reviewMemoRows?:number;reviewOtherTitle?:boolean;reviewMemoTitle?:boolean})=>{
+    call:async(name:string,args:{tabId?:number;siteView?:string;pick?:{memoRows?:number};reviewMemoRows?:number;reviewOtherTitle?:boolean;reviewMemoTitle?:boolean;reviewMemoTextRows?:number})=>{
       if (name==="list_tabs") return {tabs:all.map(p=>({...p,id:p.tabId,windowId:1,active:p===page}))};
       const tab=all.find(p=>p.tabId===args.tabId)??page;
       const memo=tab===notes;
@@ -65,7 +65,7 @@ async function example(goal:string,page=notes) {
       const rows=args.siteView==="index" ? args.pick?.memoRows??5 : memo?args.reviewMemoRows:undefined;
       const text=title?tab.title:rows?"ROWS_"+rows:bodies[all.indexOf(tab)]!;
       calls.push(name+" "+text);
-      return {...tab,text,totalChars:text.length,sitePreview:rows?text:undefined,reviewScope:title?"title":rows?"counts":undefined};
+      return {...tab,text,totalChars:text.length,sitePreview:rows?text:undefined,reviewScope:title?"title":rows?"counts":memo&&args.reviewMemoTextRows?"text":undefined};
     },
   } as unknown as ToolRpc;
   const session=new BrowserAgentSession(loop,null,{emit:(e:unknown)=>published.push(e),setStatus(){}},makeModels(),100,null,rpc);
