@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { ANSWER_SOURCE_MAX_CHARS, capturedCite, capturedExcerpt, extractProseCites, isAnswerSource, type AnswerSource } from '../../shared/answer-source.js';
 import { redactCredentialText } from '../../shared/untrusted.js';
-import { diagramLabel, splitAnswer } from '../../shared/answer-cards.js';
+import { blockCites, diagramLabel, splitAnswer } from '../../shared/answer-cards.js';
+import { sketchClaim } from '../../shared/answer-sketch.js';
 
 export interface CitationEvidence {
   items: Array<{ node: string; claim: string; ref: string; anchor: string; text: string | null; from: string | null; onRenderedNodeClick?: { excerpt: string; openOriginal?: string } }>;
@@ -22,7 +23,10 @@ export function citationEvidence(text: string, sources?: ReadonlyMap<string, Ans
       ...(preview ? { onRenderedNodeClick: { excerpt: preview.text, ...(preview.url ? { openOriginal: preview.url } : {}) } } : {}),
     };
   };
-  const diagramItems = parts.flatMap(part => 'card' in part && part.card ? part.card.blocks : [])
+  const blocks = parts.flatMap(part => 'card' in part && part.card ? part.card.blocks : []);
+  const sketchItems = blocks.flatMap(block => block.kind === 'sketches' ? block.items : [])
+    .flatMap(sketch => (sketch.cites ?? []).map(cite => cited(cite.node, sketchClaim(sketch), cite, true)));
+  const diagramItems = blocks
     .flatMap(block => block.kind === 'diagram' ? Object.entries(block.cites).flatMap(([node, cite]) => {
       if ('text' in cite) return [];
       const claim = diagramLabel(block.source, node);
@@ -30,7 +34,7 @@ export function citationEvidence(text: string, sources?: ReadonlyMap<string, Ans
     }) : []);
   const proseItems = parts.flatMap(part => 'prose' in part ? extractProseCites(part.prose) : [])
     .map((cite, index) => cited(`prose:${index}`, cite.claim || cite.label, cite, true));
-  const items = [...diagramItems, ...proseItems];
+  const items = [...diagramItems, ...sketchItems, ...proseItems];
   let remaining = ANSWER_SOURCE_MAX_CHARS;
   const selected = [...documents.values()].filter(source => {
     if (source.text.length > remaining) return false;
@@ -368,8 +372,7 @@ export class AnswerSources {
       for (const part of parts) {
         if (!('card' in part) || !part.card) continue;
         for (const block of part.card.blocks) {
-          if (block.kind !== 'diagram') continue;
-          for (const cite of Object.values(block.cites)) {
+          for (const cite of blockCites(block)) {
             const resolved = this.resolveCite(cite);
             if (resolved.missed) missed = true;
             if (resolved.source && !seen.has(resolved.source.id)) seen.set(resolved.source.id, resolved.source);

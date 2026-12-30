@@ -14,6 +14,7 @@ import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citat
 import { openCitedSource, peekCitedSource } from "./answer-sources.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 import { answerUiNet } from "./answer-ui-net.js";
+import { SKETCH_HINT, sketchHtml } from "./answer-sketch.js";
 import { describeSavedToolCapabilities, inferSavedToolCapabilities, TOOL_PAGE_MESSAGE, siteOf, type SavedToolSurface, type ToolCaptionsReply, type ToolPageContent, type ToolPageSection } from "../../../shared/saved-tools.js";
 import { removeTool, saveTool, savedToolWith } from "./saved-tools.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
@@ -68,11 +69,12 @@ function placeholder(p: PendingComponent, key: string, cols: number): string {
     case "check": return `<li class="gc-check gc-ph" ${ph}><label><span></span><span><span class="t">${BAR}</span>${has("note") ? `<span class="d">${BAR}</span>` : ""}</span></label></li>`;
     case "callout": return `<div class="gc-callout gc-ph" ${ph}>${BAR}</div>`;
     case "table": return `<div class="gc-ph gc-ph-table" ${ph}>${BAR}</div>`;
+    case "sketch": return `<div class="gc-sketch gc-ph" ${ph}>${BAR.repeat(3)}</div>`;
     case "diagram": return `<div class="gc-diagram gc-ph" ${ph}>${BAR.repeat(3)}</div>`;
   }
 }
 
-const KIND: Record<PendingComponent["tag"], Block["kind"]> = { stat: "stats", step: "steps", option: "options", table: "table", tr: "table", check: "checks", callout: "callout", diagram: "diagram" };
+const KIND: Record<PendingComponent["tag"], Block["kind"]> = { stat: "stats", step: "steps", option: "options", table: "table", tr: "table", check: "checks", callout: "callout", sketch: "sketches", diagram: "diagram" };
 
 const STANDALONE = new Set<PendingComponent["tag"]>(["table", "callout", "diagram"]);
 
@@ -109,6 +111,8 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
       return `<ul class="gc-checks" data-gc-key="b${i}">${b.items.map((c, j) => keyed(key(j), `<li class="gc-check"><label><input type="checkbox"><span><span class="t">${t(c.text)}</span>${c.note ? `<span class="d">${t(c.note)}</span>` : ""}</span></label></li>`)).join("")}${extra}</ul>`;
     case "callout":
       return keyed(`b${i}`, `<div class="gc-callout ${b.tone}">${t(b.text)}</div>`);
+    case "sketches":
+      return `<div class="gc-sketches" data-gc-key="b${i}">${b.items.map((s, j) => keyed(key(j), sketchHtml(s, sources))).join("")}${extra}${b.items.some((s) => s.kind) ? keyed(`b${i}.hint`, SKETCH_HINT) : ""}</div>`;
     case "diagram": {
       const cites = Object.entries(b.cites).flatMap(([node, cite]) => { const value = resolveDiagramCite(cite, sources); return value ? [[node, value] as const] : []; });
       const missing = Object.keys(b.cites).length - cites.length;
@@ -166,7 +170,7 @@ function cardHtml(card: Card, sources?: AnswerSourceMap): string {
   const n = card.blocks.length;
 
   if (p && p.tag !== "tr" && (STANDALONE.has(p.tag) || card.blocks.at(-1)?.kind !== KIND[p.tag])) {
-    const wrap = { stat: "div class=\"gc-stats\"", step: "ol class=\"gc-steps\"", option: "div class=\"gc-options\"", check: "ul class=\"gc-checks\"" } as const;
+    const wrap = { stat: "div class=\"gc-stats\"", step: "ol class=\"gc-steps\"", option: "div class=\"gc-options\"", check: "ul class=\"gc-checks\"", sketch: "div class=\"gc-sketches\"" } as const;
 
     blocks.push(p.tag === "table" || p.tag === "callout" || p.tag === "diagram" ? placeholder(p, `b${n}`, 0) : `<${wrap[p.tag]} data-gc-key="b${n}">${placeholder(p, `b${n}.0`, 0)}</${wrap[p.tag].split(" ")[0]}>`);
   }
@@ -583,7 +587,7 @@ export function dropPlaceholders(root: HTMLElement): void {
     el.remove();
   }
 
-  for (const el of root.querySelectorAll(".gen-card .gc-stats, .gen-card .gc-steps, .gen-card .gc-options, .gen-card .gc-checks")) if (!el.children.length) el.remove();
+  for (const el of root.querySelectorAll(".gen-card .gc-stats, .gen-card .gc-steps, .gen-card .gc-options, .gen-card .gc-checks, .gen-card .gc-sketches")) if (!el.children.length) el.remove();
   for (const body of root.querySelectorAll(".gen-card > .gc-body:empty")) body.remove();
 }
 

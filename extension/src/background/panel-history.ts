@@ -5,7 +5,7 @@ import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../../shared/user-facing.js";
 
 import {capturedCite, extractProseCites, type AnswerSource} from "../../../shared/answer-source.js";
-import {splitAnswer} from "../../../shared/answer-cards.js";
+import {blockCites, splitAnswer} from "../../../shared/answer-cards.js";
 
 function sourceWindows(sources:AnswerSource[], entries:PanelHistoryEntry[]):AnswerSource[] {
   const originals=new Map(sources.map(source=>[source.id,source]));
@@ -28,7 +28,7 @@ function sourceWindows(sources:AnswerSource[], entries:PanelHistoryEntry[]):Answ
   for (const part of splitAnswer(text)) {
     if ("prose" in part) for(const cite of extractProseCites(part.prose)) collect(cite);
     if ("card" in part && part.card) for (const block of part.card.blocks) {
-      if (block.kind==="diagram") for(const cite of Object.values(block.cites)) if ("anchor" in cite) collect(cite);
+      for(const cite of blockCites(block)) if ("anchor" in cite) collect(cite);
     }
   }
   return [...ranges].map(([source, spans])=>{
