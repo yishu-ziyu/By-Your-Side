@@ -87,3 +87,72 @@ test("核对等待时收到新的许可、条数或页面限制，之前的校�
     assert.equal(valid(),false,change);
   }
 });
+
+test("重启后保留获准工具的作者证据，不把撤回的自动观察算作读过",async()=>{
+  const {goalCheckRecord}=await import("./goal-check.js");
+  const view=new ReadEvidence(()=>({rows:2,otherTitle:false}));
+  const history=[
+    {role:"toolResult",toolName:"snapshot",content:"Authors: Alice B. Johnson, Élodie Dupont, Sean O’Connor."},
+    {role:"user",content:block(memo,"Former authors: Heidi Reed, Norman Miller, Carla Santos.")},
+  ];
+  const ledger=new GoalLedger(undefined,view);
+  ledger.restore(history);
+  const result=(lastReply:string)=>goalCheckRecord(ledger.input({snapshot:null,goal:"核对文章作者，同时只统计前两条笔记的图片数，不读笔记正文",requestStartedAt:0,copies:[],files:[],lastReply,tabId:71,page:{title:"文章",url:article.url,text:"正文暂时折叠"},userTookOver:false})).notInReads;
+  assert.deepEqual(result("Authors: Alice Johnson, Elodie Dupont, Sean O'Connor."),[]);
+  assert.deepEqual(result("Former authors: Heidi Reed, Norman Miller, Carla Santos."),["Heidi Reed","Norman Miller","Carla Santos"]);
+});
+
+test("新生成与历史里的讨论材料都按当前许可筛选，保留表单引文及用户自己说的话",async()=>{
+  const {ProductContext}=await import("./product-context.js");
+  const {RUN_CONTEXT_HEADER}=await import("./context-fit.js");
+  const {automaticReadScope}=await import("../../shared/memo-scope.js");
+  const items=[
+    {id:"s1234abcd",from:memo.url,text:"第七条笔记的合成引文只供校对。"},
+    {id:"s4321abcd",from:form.url,text:"表单上的合成说明文字仍然有效。"},
+  ];
+  const sources=new Map(items.map(x=>[x.id,x]));
+  const turns=["校对最近十三条笔记的正文，同时核对表单"];
+  const view=new ReadEvidence(()=>automaticReadScope(turns),sources);
+  view.issuedSource(memo,items[0]!.text);
+  const cites=items.map((x,i)=>'<cite source="'+x.id+'" anchor="'+x.text+'">摘录'+i+'</cite>').join("");
+  const user="我写下的原话需要保留";
+  const product=new ProductContext();
+  product.sources=sources;
+  product.reads=view;
+  const handlers=new Map<string,Function>();
+  product.extension()({on:(name:string,fn:Function)=>handlers.set(name,fn),getAllTools:()=>[],getActiveTools:()=>[]} as never);
+  product.bind(()=>({goal:turns.at(-1),conversationContext:{recentTurns:[{role:"user",text:turns[0]},{role:"assistant",text:cites},{role:"user",text:user}]}} as never));
+  const project=async()=>RUN_CONTEXT_HEADER+"\n\n"+(await handlers.get("before_agent_start")!({systemPrompt:""})).message.content;
+  const original=await project();
+  assert(original.includes(items[0]!.text));
+  turns.push("现在只统计前两条笔记，不读正文");
+  const current=await project();
+  const history=[{role:"user",content:original},{role:"assistant",content:cites},{role:"user",content:user}];
+  const visible=view.messages(history);
+  for (const text of [current,visible[0]!.content,visible[1]!.content]){
+    assert(!text.includes(items[0]!.text));
+    assert(text.includes(items[1]!.text));
+    assert(text.includes("摘录0"));
+  }
+  assert.equal(visible[2]!.content,user);
+  assert.equal(history[0]!.content,original);
+  turns.push("现在允许读笔记正文");
+  assert.equal(automaticReadScope(turns).textRows,2);
+  assert(!(await project()).includes(items[0]!.text));
+  turns.push("改为校对最近十三条笔记的正文");
+  assert.equal(automaticReadScope(turns).textRows,13);
+  assert((await project()).includes(items[0]!.text));
+});
+
+test("投影已撤销的引用时只去掉来源属性，保留标签、独立来源和代码示例",()=>{
+  const hidden={id:"s1234abcd",from:memo.url,text:"第七条笔记的合成摘录"};
+  const kept={id:"sabcde123",from:form.url,text:"完整保留表单的来源"};
+  const view=new ReadEvidence(()=>({rows:2,otherTitle:false}),new Map([[hidden.id,hidden],[kept.id,kept]]));
+  const node='<cite node="figure" source="s1234abcd" anchor="第七条笔记的合成摘录"></cite>';
+  const formRef='<cite source="sabcde123" anchor="完整保留表单的来源">登记</cite>';
+  const prose='<cite source="s1234abcd" anchor="第七条笔记的合成摘录">比较</cite>';
+  assert.equal(view.assistantText(prose+node+formRef),"比较"+formRef);
+  assert.equal(view.assistantText(node.replace("></cite>","/>")),"");
+  const example="模板："+"`"+prose+"`";
+  assert.equal(view.assistantText(example),example);
+});

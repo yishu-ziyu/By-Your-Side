@@ -132,3 +132,51 @@ test("只说本页不读正文时不依赖网站名称，假设中的另一页�
   assert.deepEqual(automaticReadScope("只看本页标题；再核对表单的前两条记录",[a,b],a).otherTitle,
     {title:{tabId:a.tabId,url:a.url},read:{tabId:b.tabId,url:b.url}});
 });
+
+test("标题范围能识别带指示词的页面名，且不截断同时要求的正文", async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  const {windowForPage}=await import("./automatic-read.js");
+  const a={title:"文章",tabId:9,url:"https://example.org/articles/night"};
+  const f={title:"报名表单",tabId:8,url:"https://example.org/forms/1"};
+  for(const q of ["只看这篇文章的标题","请仅查看当前页面的标题","只读取当前网页的标题","我只要这个页面的标题","只读该文章标题","只看另一标签页的文章标题"]) {
+    const policy=automaticReadScope(q+"；核对另一页表单的前两条记录",[f,a],a);
+    assert.equal(windowForPage(policy,a.tabId,a.url),"title",q);
+    assert.equal(windowForPage(policy,f.tabId,f.url),undefined,q);
+  }
+  for(const task of ["只看这篇文章的标题和正文","只读这篇文章的标题、正文","只看文章标题与正文"]) {
+    assert.equal(automaticReadScope(task,[a],a).otherTitle,false,task);
+  }
+});
+
+test("重复指向输出表格的行不另起输入任务，明确核对另一页的表格仍可独立操作",()=>{
+  for(const text of ["表格的前两条标红","这张表格的前两条加粗","表格中前两条用蓝色","表格里的前两条记录单列"]) {
+    assert.deepEqual(memoReviewScope("最近十三条笔记，整理成表格，"+text+"，不读正文"),{rows:13,otherTitle:false},text);
+  }
+  assert.deepEqual(memoReviewScope(["最近十三条笔记，整理成表格","表格中前两条标红，不读正文"]),{rows:13,otherTitle:false});
+  assert.deepEqual(memoReviewScope("总结最近十三条笔记，整理成表格，再核对另一标签页表格的前两条记录，不读正文"),{rows:undefined,otherTitle:true});
+});
+
+test("标题、结构和正文权限按同一目标的直接改口切换，示例不扩大范围",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  const title="只看笔记标题";
+  for (const count of ["改为只统计最近两条笔记的图片数","现在只统计前两条的链接数量","改成只看前两条笔记的图片数量"]) {
+    assert.deepEqual(automaticReadScope([title,count]),{rows:2,otherTitle:false},count);
+  }
+  assert.equal(automaticReadScope([title,"再看表单前两条记录"]).memoTitle,true);
+  assert.equal(automaticReadScope([title,"例如只统计前两条的图片数"]).memoTitle,true);
+  for(const allow of ["现在允许读全文了","现在允许读取笔记全文","可以看笔记内容","现在可以读笔记文字"]) {
+    assert.equal(automaticReadScope([original,allow]).textRows,13,allow);
+  }
+  for(const other of ["现在允许读全文吗？","如果允许读全文了","不要再读全文了","允许查看表单全文"]) {
+    assert.equal(automaticReadScope([original,other]).rows,13,other);
+  }
+});
+
+test("不仅读和不要跳过不等于禁止读取，指向同一任务的明确禁令仍然有效",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  for (const task of ["不仅读最近七条笔记的正文，还要统计图片数","读取最近七条笔记，不要跳过正文","最近七条笔记的正文不能忽略","最近七条笔记不只要看正文，还要校对"]) {
+    assert.equal(automaticReadScope(task).textRows,7,task);
+    assert.equal(automaticReadScope(task+"，不要读取正文").rows,7,task);
+  }
+  assert.equal(automaticReadScope("最近七条笔记，跳过正文").rows,7);
+});

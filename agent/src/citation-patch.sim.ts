@@ -76,3 +76,41 @@ test("出处问题不能抢走用户仍需确认的事", async () => {
   assert.equal(verdict.status, "needs_user");
   assert.equal(verdict.remaining, "选择日期");
 });
+
+test("引用修正与重查沿用该次核对的页面许可，改口后不再提交旧快照",async()=>{
+  const { AnswerCheck }=await import("./answer-check.js");
+  const { GoalCheckLog }=await import("./goal-check-log.js");
+  const { GoalLedger }=await import("./goal-ledger.js");
+  const { ReadEvidence }=await import("./read-evidence.js");
+  const { automaticReadScope }=await import("../../shared/memo-scope.js");
+  const { assistantReply }=await import("../../scripts/acceptance/fixtures/agent-session.js");
+  for(const changeAt of [0,1,2]){
+    const turns=["校对最近十三条笔记，同时概括另一个标签页的文章正文"];
+    const reads=new ReadEvidence(()=>automaticReadScope(turns),sources);
+    const ledger=new GoalLedger(sources,reads);
+    const inputFor=(lastReply:string)=>ledger.input({snapshot:null,goal:turns.join("\n"),requestStartedAt:0,copies:[],files:[],lastReply,tabId:35,
+      page:{text:"旧页面第七条合成备注",url:"https://v.flomoapp.com/mine",title:"合成笔记"},userTookOver:false});
+    const sent:string[]=[];
+    const side=scriptedHost([
+      {status:"done",citationChecks:checks([2])},
+      {citations:[{index:2,anchor:GOOD}]},
+      {status:"done",citationChecks:checks([])},
+    ],sent);
+    const complete=side.models.completeSimple;
+    side.models.completeSimple=async(...args:Parameters<typeof complete>)=>{
+      const response=await complete(...args);
+      if(sent.length===changeAt)turns.push("笔记改成只计前两条图片数，不读正文");
+      return response;
+    };
+    const trace={record(){},recordAt(){},prompt(){},traceCorrelation:()=>({runId:"synthetic",goalRevision:null,turn:1})};
+    const host={evidence:{ledger,reads,sources},run:{snapshot:()=>null},trace:()=>trace,side:()=>side,headers:()=>undefined};
+    const instance=new AnswerCheck(host as never);
+    const text=answer(BAD);
+    const event={type:"agent_end",messages:[{role:"user",content:turns[0]},assistantReply(text)],willRetry:false};
+    const pass={event,runId:"synthetic",epoch:1,current:reads.watch(),log:new GoalCheckLog(trace as never)};
+    await instance["firstVerdict"](pass as never,model,inputFor(text),text,Date.now(),inputFor);
+    assert.equal(sent.length,changeAt||3);
+    assert.ok(sent[0]!.includes("旧页面第七条合成备注"));
+    if(!changeAt)assert.ok(sent[2]!.includes("旧页面第七条合成备注"));
+  }
+});

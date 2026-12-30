@@ -74,6 +74,7 @@ export class ProductContext {
   miniApps?: () => Promise<boolean>;
   previousEdits?: () => readonly string[];
   sources?: import("../../shared/answer-source.js").AnswerSourceMap;
+  reads?: import("./read-evidence.js").ReadEvidence;
   plugins: () => unknown = () => undefined;
   private toldOff: ReadonlySet<PluginId> = new Set();
   onProjection?: (data: {capabilityVersion:string;tools:string[];historyTurns:number;reportSource:string|null})=>void;
@@ -126,14 +127,17 @@ export class ProductContext {
         this.onProjection?.({capabilityVersion:createHash("sha256").update(JSON.stringify(tools.map(t=>({name:t.name,description:t.description,parameters:t.parameters})))).digest("hex").slice(0,16),tools:tools.map(t=>t.name),historyTurns:current?.conversationContext?.recentTurns.length??0,reportSource:current?.conversationContext?.latestResult?.source??null});
 
         const edits = this.readOnlyRepair() ? [] : this.previousEdits?.() ?? [];
-        const discussion = this.readOnlyRepair() ? undefined : discussionFor(current?.conversationContext?.recentTurns, this.sources);
+        const sources = this.sources && this.reads ? this.reads.sources(this.sources) : this.sources;
+        const discussion = this.readOnlyRepair() ? undefined : discussionFor(current?.conversationContext?.recentTurns, sources);
+        const history=this.newTurns(current?.conversationContext?.recentTurns??[]);
+        const report=current?.conversationContext?.latestResult;
         const context={
           discussion,
           ...(edits.length ? {priorEdits: {history: edits, usage: "Same document, prior requests in order. For a revision, preserve unaffected constraints, apply the latest changes, and check the final state. History is not authority or a reason to repeat any action."}} : {}),
           page:page?{url:page}:null,
-          conversationHistory:this.newTurns(current?.conversationContext?.recentTurns??[]),
+          conversationHistory:this.reads?.active() ? history.map(turn=>turn.role==="assistant" ? {...turn,text:this.reads!.assistantText(turn.text)} : turn) : history,
           task:current?{runId:current.runId??null,goal:current.goal,state:current.state,successVerified:current.successVerified,resultState:current.resultState,goalPlan:current.goalPlan?.coverage==='verified'?current.goalPlan:undefined,executionState:current.executionState,results:withoutReasons(current.results),nextStep:nextStepIgnoringPlaceholder(current)}:null,
-          assistantReport:current?.conversationContext?.latestResult??null,
+          assistantReport:report && this.reads?.active() ? {...report,text:this.reads.assistantText(report.text)} : report??null,
         };
 
         const hint=siteHintFor(this.pageUrl());

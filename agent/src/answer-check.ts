@@ -207,6 +207,7 @@ export class AnswerCheck {
       const startedAt = Date.now();
       model = host.models()?.fastModel?.() ?? host.loop()?.model ?? null;
       const page = await this.readPage(pass);
+      if (!pass.current()) return null;
 
       if (host.run.id() === pass.runId) host.output.emit({ kind: "goal_check", status: "checking", pageRead: true });
       const reply = this.replyText(pass.event.messages);
@@ -230,6 +231,7 @@ export class AnswerCheck {
       found.copyUnavailable = copies.unavailable;
       input = inputFor(copies.checks);
       const verdict = await this.firstVerdict(pass, model, input, reply, startedAt, lastReply => inputFor(copies.checks, lastReply));
+      if (!pass.current()) return null;
       found.verdict = verdict;
 
       if (verdict.status === "continue") {
@@ -320,12 +322,13 @@ export class AnswerCheck {
   }
 
   private async withCitationsPatched(pass: Pass, verdict: GoalVerdict, model: Model<Api>, headers: Record<string, string> | undefined, recheck: (reply: string) => Promise<GoalVerdict>): Promise<GoalVerdict> {
-    if (!verdict.citationFix) return verdict;
+    if (!verdict.citationFix || !pass.current()) return verdict;
     const trace = this.host.trace(), correlation = trace.traceCorrelation(), startedAt = Date.now();
     const patched = await patchCitations(this.host.side()!, model, this.replyText(pass.event.messages).trim(), this.reviewSources(), verdict.citationFix, AbortSignal.timeout(16_000), headers).catch(() => null);
     // WHY: the patch replaces an answer the user is already reading, so it must pass the same full check the rewritten answer would have faced.
-    const checked = patched === null ? null : await recheck(patched).catch(() => null);
-    const applied = patched !== null && checked?.status === "done";
+    // WHY: Rechecking would resubmit the page captured before the patch. A correction while waiting invalidates that snapshot.
+    const checked = patched === null || !pass.current() ? null : await recheck(patched).catch(() => null);
+    const applied = patched !== null && checked?.status === "done" && pass.current();
     trace.recordAt(correlation, "citation_patch", { ms: Date.now() - startedAt, citations: verdict.citationFix.length, patched: patched !== null, applied });
 
     if (applied) {

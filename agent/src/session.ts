@@ -145,7 +145,7 @@ type StartingPrompt = {
   corrections?: Array<{ready:Promise<void>; record:CorrectionRecord; images:SessionImageContent[]; pages:PreparedPages}>;
 };
 type CorrectionRecord = {
-  id:string;input:string|null;text:string;attachments?:Attachment[]; userInput?:string;
+  id:string;input:string|null;text:string;attachments?:Attachment[]; userInput?:string; pages?:PageContext[];
 };
 
 interface VoiceTurnDeliveryGate {
@@ -558,7 +558,7 @@ export class BrowserAgentSession {
   private continuationEnabled: () => boolean = () => false;
   private runPhase: RunPhase = { kind: "normal" };
   private readonly sentQuoteSources = new Set<string>();
-  private readonly readEvidence = new ReadEvidence(()=>this.memoReviewScope());
+  private readonly readEvidence = new ReadEvidence(()=>this.memoReviewScope(),this.quoteSources.records);
   private readonly goalLedger = new GoalLedger(this.quoteSources.records,this.readEvidence);
   private readonly deliveredObservationDigests = new Set<string>();
   private observationDigestsHydrated = false;
@@ -611,7 +611,8 @@ export class BrowserAgentSession {
   }
 
   private alreadyShown(digest: string, observation: string): boolean {
-    return this.deliveredObservationDigests.has(digest) && this.session?.showsPageText?.(observation) !== false;
+    // WHY: An unread, queued correction can already have a digest. Its replacement after handback still needs the approved page text.
+    return !this.pendingHandback && this.deliveredObservationDigests.has(digest) && this.session?.showsPageText?.(observation) !== false;
   }
 
   private hydrateObservationDigests(): void {
@@ -1244,6 +1245,7 @@ if(required.includes(key))candidates.set(key,attachment);
         productContext.history = () => session.agent.state.messages;
         productContext.previousEdits = () => wrapper.goalLedger.previousEdits();
         productContext.sources = wrapper.quoteSources.records;
+        productContext.reads = wrapper.readEvidence;
       }
       wrapper.failurePolicy = failurePolicy;
 
@@ -2920,6 +2922,11 @@ return;}
       if (isUserCorrection(latestInput)) this.mainEffort.raise(session.model, "user_correction");
     } else this.memoryRuntime?.invalidateUserTurn();
 
+    // WHY: A restarted conversation has no in-memory page bindings. Rebuild them from the same window before deciding whether the form is readable.
+    if (this.memoReviewScope().otherTitle === true) {
+      await this.readOpenTabsForPrompt(context);
+      if (this.controlEpoch!==resumeEpoch || this.hold.isHeld()) throw new TaskActionRejected("原任务已取消或变了，没有恢复。");
+    }
     const policy = this.memoReviewScope();
     const {page,pageText,params,limit,observationId} = await this.readRecoveryPage(context,expectedPage,policy);
     const draft = this.preparePages();
@@ -3154,6 +3161,9 @@ return;}
       if(!current())throw new TaskActionRejected('原任务已中止或变了，修改没有发送。');
       this.requestStartedAt = Date.now();
       const asked = withAttachments(withPageContext(text, context), attachments, this.modelSeesImages()) + mentioned + this.drainLiveTabActivityText();
+      // WHY: Retain only page identities for handback. The previous observation may no longer be authorised by the time the user returns control.
+      const targets=[...(options?.pages??[]), ...(reread && context ? [context] : [])];
+      if (targets.length) record.pages=targets.map(({tabId,url,title})=>({tabId,url,title}));
       record.userInput = `${asked}\n${STEER_CONTRACT_NOTE}`;
       record.input = record.userInput;
       this.rememberAttachments(attachments);
@@ -3256,7 +3266,7 @@ return;}
     if (released.length) this.runTrace.record("handback_released_unknown", { items: released });
     const text = handbackContinueText(context, "[The authorised page observation follows the user amendments below.]",this.activeGoal??undefined)+(released.length?`\n[Steps interrupted by the takeover are no longer tracked; the current page shows their result. Do not re-check them: ${released.map(item=>item.description).join("; ")}]`:'')+(unconsumed.length?`\n用户已经接受但尚未消费的补充：\n${unconsumed.join('\n')}`:'')+(queued.length?`\n用户暂停时补充了以下要求：\n${queued.map(q=>withPageContext(q.text,q.context)+quotesOf(q.attachments)).join('\n')}\n用户现在已明确要求继续，先前等待继续的条件已经满足。按以上最新要求继续原任务。`:'');
     const epoch = ++this.controlEpoch;
-    const pages = queued.flatMap(q=>q.pages??[]);
+    const pages = [...unconsumedRecords,...queued].flatMap(q=>q.pages??[]);
     this.rememberReviewPages(context,pages);
     const snapshotForPrompt = windowForPage(this.memoReviewScope(),context.tabId,context.url)===undefined ? snapshot : undefined;
     let resolveStarted!: (started: boolean) => void;

@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import type { AnswerSource, AnswerSourceMap } from "../../shared/answer-source.js";
+import { filterSourceCites, type AnswerSource, type AnswerSourceMap } from "../../shared/answer-source.js";
 import { reviewOptions, windowForPage, type ReadWindow } from "../../shared/automatic-read.js";
 import type { ReviewScope } from "../../shared/memo-scope.js";
 import type { PageContext } from "../../shared/protocol.js";
+import { RUN_CONTEXT_HEADER } from "./context-fit.js";
+import { isRecord } from "../../shared/record.js";
 import { redactCredentialText } from "../../shared/untrusted.js";
 
 export const FRESH_OBSERVATION_HEADER = "[FRESH PAGE OBSERVATION — read by the runtime just now, before this task started]";
@@ -16,7 +18,7 @@ export class ReadEvidence {
   private readonly issued = new Map<string,Receipt>();
   private readonly sourceWindows = new Map<string,Receipt>();
 
-  constructor(private readonly policy:()=>ReviewScope) {}
+  constructor(private readonly policy:()=>ReviewScope, private readonly catalog?:AnswerSourceMap) {}
 
   issuedPage(context:PageContext,limit:ReadWindow,value:string):void {
     const receipt={tabId:context.tabId,url:context.url,limit};
@@ -60,16 +62,49 @@ export class ReadEvidence {
     });
   }
 
+  private allowedId(id: unknown): boolean {
+    const source=typeof id==="string" ? this.catalog?.get(id) : undefined;
+    return !!source && this.permitsSource(source.from,source.text);
+  }
+
+  // WHY: The anchor in an assistant citation is copied from the page. Keep the visible label and never rewrite the user's words.
+  assistantText(text: string): string {
+    if (!this.catalog || !text.includes("<cite") || !this.active()) return text;
+    return filterSourceCites(text,id=>this.allowedId(id));
+  }
+
+  // WHY: A previous run can already contain the resolved quote in addition to the source reference.
+  private priorContext(text: string): string {
+    if (!this.catalog || !text.startsWith(RUN_CONTEXT_HEADER)) return text;
+    return text.split("\n").map(line=>{
+      if (!line.startsWith("{") || (!line.includes("excerpts") && !line.includes("<cite"))) return line;
+      let state: unknown;
+      try { state=JSON.parse(line); } catch { return line; }
+      if (!isRecord(state) || !Array.isArray(state.conversationHistory)) return line;
+      const discussion=state.discussion;
+      if (isRecord(discussion) && Array.isArray(discussion.excerpts)) {
+        discussion.excerpts=discussion.excerpts.filter(item=>isRecord(item) && this.allowedId(item.source));
+      }
+      for (const turn of state.conversationHistory) {
+        if (turn?.role==="assistant" && typeof turn.text==="string") turn.text=this.assistantText(turn.text);
+      }
+      const report=state.assistantReport;
+      if (isRecord(report) && typeof report.text==="string") report.text=this.assistantText(report.text);
+      return JSON.stringify(state);
+    }).join("\n");
+  }
+
   // WHY: Work on a projection of the original chat. Superseded page reads must not reappear just because a later call includes history.
   messages<T extends {role?:string;content?:unknown}>(history:readonly T[]): T[] {
-    if(!this.active())return history.slice();
+    if(!this.active()) return history.slice();
     const newer=new Set<string>();
     return history.slice().reverse().map(message=>{
-      if (message.role!=="user") return message;
+      if (message.role!=="user" && message.role!=="assistant") return message;
+      const project=(value:string)=>message.role==="assistant" ? this.assistantText(value) : this.visible(this.priorContext(value),newer);
       const content=message.content;
-      if (typeof content==="string") return {...message,content:this.visible(content,newer)};
+      if (typeof content==="string") return {...message,content:project(content)};
       if (!Array.isArray(content)) return message;
-      return {...message,content:content.map(item=>item?.type==="text"&&typeof item.text==="string" ? {...item,text:this.visible(item.text,newer)} : item)};
+      return {...message,content:content.map(item=>item?.type==="text"&&typeof item.text==="string" ? {...item,text:project(item.text)} : item)};
     }).reverse();
   }
 
