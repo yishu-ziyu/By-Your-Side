@@ -178,3 +178,43 @@ test("投影已撤销的引用时只去掉来源属性，保留标签、独立�
   const example="模板："+"`"+prose+"`";
   assert.equal(view.assistantText(example),example);
 });
+
+test("图文引用共用相同的属性解析，撤回后引号与空格写法不影响来源过滤",()=>{
+  const source={id:"s1234abcd",from:memo.url,text:"第七条笔记中的旧合成摘录"};
+  const keep={id:"s66667777",from:form.url,text:"另一张表单的合成摘录"};
+  const view=new ReadEvidence(()=>({rows:2,otherTitle:false}),new Map([[source.id,source],[keep.id,keep]]));
+  for(const tag of [
+    "<cite node='tip' source='s1234abcd' anchor='第七条笔记中的旧合成摘录'></cite>",
+    '<cite node = "tip" source = "s1234abcd" anchor = "第七条笔记中的旧合成摘录"></cite>',
+    "<cite source='s1234abcd' node='tip' anchor='第七条笔记中的旧合成摘录' />",
+  ]) {
+    assert.equal(view.assistantText(tag),"");
+    const permitted=tag.replace(source.text,keep.text).replace(source.id,keep.id);
+    assert.equal(view.assistantText(permitted),permitted);
+  }
+});
+
+test("讨论摘要、历史摘要和核对上下文都不重新展开已撤回的图中引文",async()=>{
+  const { ProductContext }=await import("./product-context.js");
+  const { RUN_CONTEXT_HEADER }=await import("./context-fit.js");
+  const source={id:"s44445555",from:memo.url,text:"之前校对的第七条笔记内容"};
+  const store=new Map([[source.id,source]]);
+  const view=new ReadEvidence(()=>({rows:2,otherTitle:false}),store);
+  const answer='<sketch id="old" name="前一次摘录" />\n<cite node="old" source="s44445555" anchor="'+source.text+'"></cite>';
+  const goal="只统计前两条笔记的图片，不读正文";
+  const snapshot={goal,conversationContext:{recentTurns:[{role:"user",text:"校对笔记"},{role:"assistant",text:answer},{role:"user",text:goal}]}} as never;
+  const owner=new ProductContext();
+  owner.sources=store;
+  owner.reads=view;
+  owner.bind(()=>snapshot);
+  const hooks=new Map<string,Function>();
+  owner.extension()({on:(name:string,fn:Function)=>hooks.set(name,fn),getAllTools:()=>[],getActiveTools:()=>[]} as never);
+  const current=(await hooks.get("before_agent_start")!({systemPrompt:""})).message.content;
+  const historic=RUN_CONTEXT_HEADER+"\n"+JSON.stringify({task:{goal},conversationHistory:[],discussion:{lastReply:answer,excerpts:[]}});
+  const restored=view.messages([{role:"user",content:historic}])[0]!.content;
+  const check=new GoalLedger(store,view).input({snapshot,goal,requestStartedAt:0,copies:[],files:[],lastReply:answer,tabId:memo.tabId,page:null,userTookOver:false});
+  for(const text of [current,restored,JSON.stringify(check)]){
+    assert(text.includes("前一次摘录"));
+    assert(!text.includes(source.text));
+  }
+});

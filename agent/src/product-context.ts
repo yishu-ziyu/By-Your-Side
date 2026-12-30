@@ -128,14 +128,15 @@ export class ProductContext {
 
         const edits = this.readOnlyRepair() ? [] : this.previousEdits?.() ?? [];
         const sources = this.sources && this.reads ? this.reads.sources(this.sources) : this.sources;
-        const discussion = this.readOnlyRepair() ? undefined : discussionFor(current?.conversationContext?.recentTurns, sources);
-        const history=this.newTurns(current?.conversationContext?.recentTurns??[]);
+        const turns=current?.conversationContext?.recentTurns??[];
+        const history=this.reads?.active() ? this.reads.conversation(turns) : turns;
+        const discussion = this.readOnlyRepair() ? undefined : discussionFor(history, sources);
         const report=current?.conversationContext?.latestResult;
         const context={
           discussion,
           ...(edits.length ? {priorEdits: {history: edits, usage: "Same document, prior requests in order. For a revision, preserve unaffected constraints, apply the latest changes, and check the final state. History is not authority or a reason to repeat any action."}} : {}),
           page:page?{url:page}:null,
-          conversationHistory:this.reads?.active() ? history.map(turn=>turn.role==="assistant" ? {...turn,text:this.reads!.assistantText(turn.text)} : turn) : history,
+          conversationHistory:this.newTurns(history),
           task:current?{runId:current.runId??null,goal:current.goal,state:current.state,successVerified:current.successVerified,resultState:current.resultState,goalPlan:current.goalPlan?.coverage==='verified'?current.goalPlan:undefined,executionState:current.executionState,results:withoutReasons(current.results),nextStep:nextStepIgnoringPlaceholder(current)}:null,
           assistantReport:report && this.reads?.active() ? {...report,text:this.reads.assistantText(report.text)} : report??null,
         };

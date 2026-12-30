@@ -2054,12 +2054,13 @@ return;}
     this.reviewPages.set(origin,known);
   }
 
-  private readonly restoredReadTurns = new WeakMap<object,readonly string[]>();
+  private readonly restoredRead = new WeakMap<object,{turns:readonly string[];openingUrl?:string}>();
 
   private readonly policyCache = new WeakMap<object,{turns:string[]; pageCount:number; scope:ReviewScope}>();
 
   private memoReviewScope() {
-    const saved = this.activeGoalPage && this.restoredReadTurns.get(this.activeGoalPage);
+    const restored = this.activeGoalPage ? this.restoredRead.get(this.activeGoalPage) : undefined;
+    const saved = restored?.turns;
     const current = this.conversationSnapshot()?.recoveryInput?.requirements;
     const turns = saved && !saved.every((t,i)=>current?.[i]===t) ? saved : current ?? [];
     const goal = this.activeGoal;
@@ -2068,7 +2069,11 @@ return;}
     const cached = this.activeGoalPage && this.policyCache.get(this.activeGoalPage);
     const pageCount = pages?.size ?? 0;
     if (cached && cached.pageCount === pageCount && inputs.length === cached.turns.length && inputs.every((t,i)=>cached.turns[i]===t)) return cached.scope;
-    const scope = automaticReadScope(inputs, pages ? [...pages.values()] : [],this.activeGoalPage??undefined);
+    // WHY: On restart the working page can differ from the one meant by "this page". Only a unique match can restore that reference.
+    const known = pages ? [...pages.values()] : [];
+    const matches = restored ? known.filter(page=>page.url===restored.openingUrl) : undefined;
+    const opening = matches ? (matches.length===1 ? matches[0] : undefined) : this.activeGoalPage??undefined;
+    const scope = automaticReadScope(inputs,known,opening);
     if (this.activeGoalPage) this.policyCache.set(this.activeGoalPage,{turns:[...inputs],pageCount,scope});
     return scope;
   }
@@ -2924,7 +2929,7 @@ return;}
     this.deliveredResultThisRun = false;
     this.activeGoal = snapshot.goal;
     this.activeGoalPage={tabId:context.tabId,url:context.url};
-    this.restoredReadTurns.set(this.activeGoalPage,[...(snapshot.recoveryInput?.requirements ?? [snapshot.goal])]);
+    this.restoredRead.set(this.activeGoalPage,{turns:[...(snapshot.recoveryInput?.requirements ?? [snapshot.goal])],openingUrl:snapshot.goalPage?.url});
     this.rememberReviewPages(context,pages);
     this.rpc.setPageTarget?.(undefined, context.tabId);
     this.runTrace.begin(snapshot.goal, context, this.modelName());

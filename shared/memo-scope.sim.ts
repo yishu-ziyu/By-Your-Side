@@ -180,3 +180,25 @@ test("不仅读和不要跳过不等于禁止读取，指向同一任务的明�
   }
   assert.equal(automaticReadScope("最近七条笔记，跳过正文").rows,7);
 });
+
+test("引号修饰字段名称时保留字段，引用整条指令不改变当前许可",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  for (const field of ["“正文”","「笔记正文」","『笔记内容』","\"原文\"","‘全文’","'正文'"]) {
+    assert.equal(automaticReadScope("只列最近两条笔记的图片数，不要读"+field).rows,2,field);
+    assert.equal(automaticReadScope(["校对最近两条笔记","不要再读取"+field]).rows,2,field);
+  }
+  assert.equal(automaticReadScope("只看“标题”").otherTitle,true);
+  assert.equal(automaticReadScope("只看这篇文章的「标题」").otherTitle,true);
+  for(const quote of ["原话是“现在允许读正文”","“现在允许阅读正文”","网页写着「允许读全文」"]) {
+    assert.equal(automaticReadScope(["只看前两条笔记的图片数",quote]).rows,2,quote);
+    assert.equal(automaticReadScope([original,quote]).rows,13,quote);
+  }
+  assert.equal(automaticReadScope([original,"现在允许读笔记正文，帮我检查“的”和“地”的用法"]).textRows,13);
+});
+
+test("重述同一份笔记不会结束输出表格，重复提及表格也不接管笔记限制",()=>{
+  for(const clause of ["笔记日期放第一列","把笔记时间写在表头","笔记的图片数放第二列，笔记日期放第一列"]) {
+    assert.deepEqual(memoReviewScope("最近十三条笔记，整理成表格，"+clause+"，表格的前两条标红，不读正文"),{rows:13,otherTitle:false});
+  }
+  assert.deepEqual(memoReviewScope("总结最近十三条笔记，整理成表格，笔记日期放第一列，另查已有表格的前两条记录，不读正文"),{rows:undefined,otherTitle:true});
+});

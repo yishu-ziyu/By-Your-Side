@@ -1,3 +1,5 @@
+import { attributes, CITE } from "./answer-references.js";
+
 export interface AnswerSource {
   id: string;
   text: string;
@@ -202,9 +204,11 @@ export function stripProseCites(prose: string): string {
 
 // WHY: A source reference may carry a verbatim anchor even when its document is no longer included. Project only the reference, preserving displayed prose and examples.
 export function filterSourceCites(text:string, permitted:(id:string)=>boolean):string {
-  const reference=/<cite\b((?:\s+[\w-]+(?:="[^"]*")?)*)\s*(?:\/>|>([^<]*)<\/cite>)/g;
+  const reference=new RegExp(CITE.source,"g");
   return text.split(CODE_OR_LINK_SPLIT).map((part,index)=>index%2 ? part : part.replace(reference,(raw,attrs:string,label?:string)=>{
-    const id=citeAttr(attrs,"source");
-    return !id || permitted(id) ? raw : label ?? "";
+    const {values,wellFormed}=attributes(attrs);
+    const id=values.get("source");
+    if (wellFormed && (!id || permitted(id))) return raw;
+    return label ?? "";
   })).join("");
 }

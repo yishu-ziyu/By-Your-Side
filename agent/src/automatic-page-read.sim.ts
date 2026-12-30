@@ -265,3 +265,19 @@ test("分派为独立任务时仅提供明确要求的有限笔记，不预读�
     assert.deepEqual(calls,conversationOnly?[]:[["page_text",notes.tabId,2]]);
   }
 });
+
+test("中断前转到另一页时，原要求中的本页仍指任务起始页",async()=>{
+  for(const [start,work,question] of [
+    [article,form,"只看本页标题，不读正文；再核对另一个标签页表单的前两条记录"],
+    [form,article,"只看本页标题；请概括另一页的文章正文"],
+  ] as const) {
+    const x=await example(question,start);
+    x.progress.recordRequirement("继续核对",work);
+    x.progress.interrupt("host_restart");
+    const saved=x.progress.snapshot();
+    assert.equal(saved.goalPage?.url,start.url);
+    await x.session.resumeInterruptedTask(saved,work);
+    assert(x.sent[0]!.includes(bodies[all.indexOf(work)]!),question);
+    assert(!x.sent[0]!.includes(bodies[all.indexOf(start)]!),question);
+  }
+});

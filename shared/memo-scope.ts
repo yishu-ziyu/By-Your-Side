@@ -93,6 +93,16 @@ function permitsProse(part: string): boolean {
   return read.test(part.replace(/\s/gu,"")) || /^(?:please |now |you (?:may|can) )+read (?:the )?(?:memo |note )?(?:body|bodies|text|content)(?: and [^?]*)?\.?$/iu.test(part);
 }
 
+// WHY: Quoted field names still identify what the user limited. Quoted instructions are examples and cannot grant a broader read.
+function instructionText(turn:string):string {
+  const quoted=/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'|\x60[^\x60]*\x60/gu;
+  const field=/^(?:(?:笔记|文章|页面|网页|表单|这篇文章|当前页|本页)的?)?(?:标题|正文|全文|原文|内容|文字|序号|日期|时间|图片|链接|配图|加粗|附件|图片数|图片数量|链接数|链接数量|笔记|文章|表单|表格)$/u; // WHY: hardcode-ok A field is a noun without an imperative or row revision.
+  return turn.normalize("NFKC").replace(quoted,raw=>{
+    const value=raw.slice(1,-1).replace(/\s/gu,"");
+    return field.test(value) ? value : "…";
+  });
+}
+
 const directInstruction = (turn:string) => !/[“”「」『』"`]|如果|假设|假如|示例|例如|比如|\b(?:if|example)\b/iu.test(turn); // WHY: hardcode-ok Examples and hypothetical permission must not broaden access.
 type Instruction = { part: string; target?: Subject; ambiguous: boolean; direct: boolean; newTurn: boolean };
 
@@ -101,20 +111,22 @@ function* instructions(turns: readonly string[], opening?:Subject): Generator<In
   let active: Subject | undefined, otherSeen = false, memoSeen = false, outputTable = false;
   for (const [index,turn] of turns.entries()) {
     let newTurn=index>0;
-    const plain = turn.normalize("NFKC").replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|\x60[^\x60]*\x60/gu,"…");
-    const direct = directInstruction(plain);
-    for (const sentence of plain.split(/[。!;\n]/u)) {
+    const direct = directInstruction(turn);
+    for (const sentence of turn.split(/[。!;\n]/u)) {
       let local: Subject | undefined;
       for (const fragment of sentence.split(/,|然后|接着|(?<=正文|原文|标题|数量|图片数|笔记内容)(?=再)/u)) { // WHY: hardcode-ok Keep the full negative clause when interpreting a follow-up.
         const part = fragment.trim();
         if (!part) continue;
+        if (/^(?:(?:原话是|网页写着|页面写着|引用|原文是)[:：]?)?…$/u.test(part)) continue; // WHY: hardcode-ok Referencing an instruction does not add another operation to a count.
         const explicit = subject(part,outputTable);
-        if (explicit || part.includes("表格")) outputTable = part.includes("表格") && explicit!=="form"; // WHY: hardcode-ok An unrelated task ends the previous table reference.
         const implied = !explicit && counts.test(part) && /最近|最新/u.test(part) ? "memo" : undefined; // WHY: hardcode-ok An unnamed recent note count can start a separate task.
         // WHY: An unqualified opening title belongs to the confirmed current page when another task names its own separate page.
         const openingTitle = !active && index===0 && titlesOnly.test(part.replace(/\s/gu,"")) ? opening : undefined;
         local = explicit ?? implied ?? local ?? openingTitle;
+        const previous=active;
         active = local ?? active;
+        if (part.includes("表格")) outputTable=explicit!=="form"; // WHY: hardcode-ok A table can remain an output through several clauses about the same input.
+        else if (active!==previous && !(previous===undefined && active==="memo")) outputTable=false;
         memoSeen ||= active === "memo";
         otherSeen ||= !!active && active !== "memo";
         const ambiguous = (!local || /^(?:它|其中一|那个|有一个)/u.test(part)) && memoSeen && otherSeen; // WHY: hardcode-ok An unclear reference cannot release either page.
@@ -165,7 +177,7 @@ function addsProse(part:string,previous:string[],access:string|undefined):boolea
 }
 
 function resolve(input: string | readonly string[], pages: readonly PageContext[], origin?:Origin) {
-  const turns = typeof input === "string" ? input.split("\n") : input;
+  const turns = (typeof input === "string" ? input.split("\n") : input).map(instructionText);
   const requested = new Set<Subject>(), titles = new Set<Subject>();
   const memo: string[] = [];
   let onlyCounts=false, unnamedTitle=false, priorIndexRows:number|undefined;

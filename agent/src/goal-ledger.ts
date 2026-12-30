@@ -248,6 +248,7 @@ export class GoalLedger {
     const words=scoped ? this.independent : this.words;
     const reply=scoped?.assistantText(run.lastReply) ?? run.lastReply;
     const { snapshot, page, tabId } = run;
+    const history = snapshot?.conversationContext?.recentTurns??[];
     const asked = snapshot?.recoveryInput?.requirements?.length ? snapshot.recoveryInput.requirements : [run.goal];
     const earlier = asked.length > this.confirmed.length && this.confirmed.every((text, index) => asked[index] === text) ? this.confirmed.length : 0;
     const goal = asked.slice(earlier);
@@ -256,7 +257,7 @@ export class GoalLedger {
     return {
       copies: run.copies,
       pageReferences: this.pageReferences,
-      discussion: discussionFor(snapshot?.conversationContext?.recentTurns, sources),
+      discussion: discussionFor(scoped ? scoped.conversation(history) : history, sources),
       ...(this.priorEdits.length ? { priorEdits: [...this.priorEdits] } : {}),
       goal,
       ...(earlier ? { earlierDone: asked.slice(0, earlier) } : {}),

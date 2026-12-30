@@ -76,6 +76,10 @@ export class ReadEvidence {
     return filterSourceCites(text,id=>this.allowedId(id));
   }
 
+  conversation<T extends {role:string;text:string}>(turns:readonly T[]):T[] {
+    return turns.map(turn=>turn.role==="assistant" ? {...turn,text:this.assistantText(turn.text)} : turn);
+  }
+
   // WHY: A previous run can already contain the resolved quote in addition to the source reference.
   private priorContext(text: string): string {
     if (!this.catalog || !text.startsWith(RUN_CONTEXT_HEADER)) return text;
@@ -85,8 +89,9 @@ export class ReadEvidence {
       try { state=JSON.parse(line); } catch { return line; }
       if (!isRecord(state) || !Array.isArray(state.conversationHistory)) return line;
       const discussion=state.discussion;
-      if (isRecord(discussion) && Array.isArray(discussion.excerpts)) {
-        discussion.excerpts=discussion.excerpts.filter(item=>isRecord(item) && this.allowedId(item.source));
+      if (isRecord(discussion)) {
+        if (Array.isArray(discussion.excerpts)) discussion.excerpts=discussion.excerpts.filter(item=>isRecord(item) && this.allowedId(item.source));
+        if (typeof discussion.lastReply==="string") discussion.lastReply=this.assistantText(discussion.lastReply);
       }
       for (const turn of state.conversationHistory) {
         if (turn?.role==="assistant" && typeof turn.text==="string") turn.text=this.assistantText(turn.text);
