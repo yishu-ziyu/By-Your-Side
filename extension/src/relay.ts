@@ -76,10 +76,10 @@ export interface PanelHistoryEntry {
 }
 
 export type PanelToBg =
-  | { kind: "select_conversation"; conversationId: string }
+  | { kind: "select_conversation"; conversationId: string; selection?: number }
   | { kind: "client"; msg: ClientMessage }
   | { kind: "control"; action: "takeover" | "handback"; conversationId?: string; tabId?: number }
-  | { kind: "sync"; afterSeq?: number; conversationId?: string; clearGeneration?: string }
+  | { kind: "sync"; afterSeq?: number; conversationId?: string; clearGeneration?: string; selection?: number; blank?: boolean }
   | { kind: "redeliver"; seq: number; text: string; conversationId?: string }
   | { kind: "delete_message"; seqs: number[]; conversationId?: string }
   | { kind: "retry" }
@@ -110,7 +110,7 @@ export type BgToPanel = BgToPanelPayload & { conversationId?: string };
 type BgToPanelPayload =
   | { kind: "page_section"; update: ViewportSectionUpdate | null; tabId: number }
   | { kind: "marginalia"; update: ViewportSectionUpdate; state: import("../../shared/reading.js").ReadingEvent["state"]; text: string; error?: string }
-  | { kind: "conversations"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; resumeReading?: boolean; listKnown?: boolean; clearGeneration?: string }
+  | { kind: "conversations"; conversations: import("../../shared/protocol.js").ConversationSummary[]; selectedConversationId: string; selection?: number; resumeReading?: boolean; listKnown?: boolean; clearGeneration?: string }
   | { kind: "server"; msg: ServerMessage }
   | { kind: "pong" }
   | { kind: "conn"; state: ConnState; detail?: string }

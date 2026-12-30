@@ -1,7 +1,7 @@
-import type { CollectionKind, CollectionRead, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
+import type { CollectionKind, CollectionRead, ReadOptions, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
 
 // WHY: executeScript serializes this function into an isolated world with no module imports.
-export function probeBili(page: CollectionKind, mode: CollectionRead): SiteCollection | null {
+export function probeBili(page: CollectionKind, mode: CollectionRead, pick: ReadOptions = {}): SiteCollection | null {
   const index = mode === "index";
   const url = location.href;
   const value = (el?: Element | null, limit = 200) => (el?.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, limit);
@@ -10,17 +10,21 @@ export function probeBili(page: CollectionKind, mode: CollectionRead): SiteColle
   const items: SiteItem[] = [];
   const facts: SiteCollection["facts"] = {};
   function list(): SiteCollection | null {
+    const rows = index && page === "biliList" ? pick.cardRows?.filter(n => Number.isInteger(n) && n >= 6 && n <= 10).slice(0, 2) ?? [] : [];
+    const limit = Math.max(6, ...rows);
     const visited = new Set<string>();
     const cards = document.querySelectorAll(".bili-video-card, .small-item, .fav-video-list .video-item, .bili-card-video");
     for (const el of cards) {
-      if (items.length === (index ? 6 : 36)) break;
+      if (visited.size >= (index ? limit : 36)) break;
       if (!el.getClientRects().length || el.closest(".bili-video-card.is-ad, .ad-report, [data-ad-id]") || el.querySelector(".bili-video-card__info--ad,.bili-video-card__info--ad-text")) continue;
       const link = el.querySelector<HTMLAnchorElement>('a[href*="/video/"]');
       const id = link?.pathname.match(videoPath)?.[1];
       const title = text(el, "h3, .bili-video-card__info--tit, .title, .bili-card-video__title") || link?.title?.slice(0, 200);
       if (!id || !title || visited.has(id)) continue;
       visited.add(id);
-      items.push({ id, title, url: "https://www.bilibili.com/video/" + id + "/",
+      const requestedRow = rows.includes(visited.size) ? visited.size : undefined;
+      if (index && visited.size > 6 && !requestedRow) continue;
+      items.push({ id, title, ...(requestedRow ? {requestedRow} : {}), url: "https://www.bilibili.com/video/" + id + "/",
         author: text(el, ".bili-video-card__info--author, .up-name, .up, .bili-card-video__author"),
         duration: text(el, ".bili-video-card__stats__duration, .duration, .length, .bili-cover-card__stats__duration"),
         date: text(el, ".bili-video-card__info--date, .pubdate, .time", 40),
@@ -54,23 +58,28 @@ export function probeBili(page: CollectionKind, mode: CollectionRead): SiteColle
   if (name) facts.list = name;
   if (multipart) { facts.currentPart = current; facts.totalParts = total; }
   else if (parts.length) facts.listStatus = "Unverified or incomplete playlist; don't infer part numbers or URLs.";
-  for (const [i, el] of parts.entries()) {
-    if (mode === "discussion") break;
-    if (i >= (index ? 25 : 100) && i !== selected) continue;
-    const title = text(el, ".title-txt, .part, .title") || el.querySelector<HTMLElement>("[title]")?.title.slice(0, 200);
-    if (!title) continue;
-    const link = el.querySelector<HTMLAnchorElement>('a[href*="/video/"]');
-    const linked = link?.pathname.match(videoPath)?.[1];
-    const part = multipart ? i + 1 : undefined;
-    const linkedPart = link && new URL(link.href).searchParams.get("p");
-    const suffix = linkedPart && /^\d+$/.test(linkedPart) ? "?p=" + linkedPart : "";
-    items.push({id: part ? "P" + part : "Item " + (i + 1), title, duration: text(el,".duration"),
-      ...(part ? { url: "https://www.bilibili.com/video/" + id + "/?p=" + part } : linked && link ? {url:"https://www.bilibili.com" + link.pathname + suffix} : {}),
-      active: verified && current === i + 1 });
+  function collectEpisodes() {
+    const next = index && pick.nextPart && multipart && current < total ? current + 1 : 0;
+    for (const [i, el] of parts.entries()) {
+      if (i >= (index ? 25 : 100) && i !== selected && i + 1 !== next) continue;
+      const title = text(el, ".title-txt, .part, .title") || el.querySelector<HTMLElement>("[title]")?.title.slice(0, 200);
+      if (!title) continue;
+      const link = el.querySelector<HTMLAnchorElement>('a[href*="/video/"]');
+      const linked = link?.pathname.match(videoPath)?.[1];
+      const part = multipart ? i + 1 : undefined;
+      const linkedPart = link && new URL(link.href).searchParams.get("p");
+      const suffix = linkedPart && /^\d+$/.test(linkedPart) ? "?p=" + linkedPart : "";
+      items.push({id: part ? "P" + part : "Item " + (i + 1), title, duration: text(el,".duration"),
+        ...(part ? { url: "https://www.bilibili.com/video/" + id + "/?p=" + part } : linked && link ? {url:"https://www.bilibili.com" + link.pathname + suffix} : {}),
+        ...(part && part === next ? {requestedRow:part} : {}), active: verified && current === i + 1 });
+    }
   }
-  if (mode !== "discussion") return {kind:"collection",page,url,heading,facts,items,
-    ...(!index ? {excerpt:text(document,"#v_desc .desc-info-text, #v_desc .desc-info, .video-desc-container",1600)} : {}),
-    scope:"Rendered video and episode metadata only, not a transcript."};
+  if (mode !== "discussion") {
+    collectEpisodes();
+    return {kind:"collection",page,url,heading,facts,items,
+      ...(!index ? {excerpt:text(document,"#v_desc .desc-info-text, #v_desc .desc-info, .video-desc-container",1600)} : {}),
+      scope:"Rendered video and episode metadata only, not a transcript."};
+  }
   const comments: SiteItem[] = [];
   const roots: ParentNode[] = [document.querySelector("bili-comments")?.shadowRoot ?? document];
   for (const root of roots) {

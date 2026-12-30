@@ -13,6 +13,7 @@ export interface SyncResolutionInput {
   knownIds: ReadonlySet<string>;
   requestedId?: string;
   validRequestedId: boolean;
+  requestedBlank?: boolean;
   panelClearGeneration?: string;
 }
 
@@ -32,11 +33,29 @@ export function resolveBackgroundSyncTarget(input: SyncResolutionInput): SyncRes
     return { missedClear: false, targetId: input.selectedConversationId, shouldSelectInPanel: false };
   }
 
-  if (input.listKnown && input.requestedId !== "default" && !input.knownIds.has(input.requestedId)) {
+  // WHY: 空白新会话还没建，目录里本来就没有它。后台重启后要靠侧栏说明，不能当成已删除的会话。
+  if (input.listKnown && input.requestedId !== "default" && !input.requestedBlank && !input.knownIds.has(input.requestedId)) {
     return { missedClear: false, targetId: "default", shouldSelectInPanel: true };
   }
 
   return { missedClear: false, targetId: input.requestedId, shouldSelectInPanel: true };
+}
+
+export interface PanelSelectionInput {
+  selectedConversationId: string;
+  selection?: number;
+  issuedSelection: number;
+  listKnown: boolean;
+  knownIds: { readonly size: number; has(id: string): boolean };
+  blankId: string | null;
+}
+
+// WHY: 后台发出列表时可能还没收到侧栏刚做的切换。编号落后的列表只更新目录，不改选中的会话；返回 null 表示保持现状。
+export function resolvePanelSelection(input: PanelSelectionInput): string | null {
+  if ((input.selection ?? 0) < input.issuedSelection) return null;
+  // WHY: 空白首页的编号要么还没建、要么正在建，都不在列表里，不能当成"会话没了"被拉回 default
+  if (input.selectedConversationId === input.blankId) return input.blankId;
+  return input.listKnown && input.knownIds.size > 0 && !input.knownIds.has(input.selectedConversationId) ? "default" : input.selectedConversationId;
 }
 
 export function pruneStaleConversationIds(

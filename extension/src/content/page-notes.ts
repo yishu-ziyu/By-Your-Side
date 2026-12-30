@@ -12,6 +12,8 @@ import {
 } from '../shared/page-notes-store.js';
 import type { ReadingRecord } from '../shared/reading-state.js';
 import { PAPER_TOKENS } from './ask-styles.js';
+import { patchChildren, unwrapAll } from '../shared/patch-nodes.js';
+import { READABLE_TABLE_STYLES } from '../shared/readable-tables.js';
 import { syncColorTone } from '../shared/color-tone.js';
 import { MOTION_CSS_VARS } from '../shared/motion-tokens.js';
 
@@ -50,6 +52,7 @@ const NOTE_STYLES = `${PAPER_TOKENS}
 .text hr { display: none; }
 .text a { color: var(--pen); }
 .text code { font-family: ui-monospace, SFMono-Regular, monospace; }
+${READABLE_TABLE_STYLES}
 .text .fresh { animation: word-in .4s var(--ease-word) both; }
 .text.thinking::before { content: ""; display: block; width: 8px; height: 8px; margin: .4em 0; border-radius: 50%; background: var(--pen); animation: thinking 1.25s ease-in-out infinite; }
 .text.err { color: var(--warn); }
@@ -304,7 +307,8 @@ export function installPageNotes(options: Options) {
       note.text = '';
     }
     else if (note.text !== turn.answer) {
-      note.body.replaceChildren(...answerNode(turn.answer).childNodes);
+      unwrapAll(note.body.querySelectorAll('.fresh'));
+      patchChildren(note.body, [...answerNode(turn.answer).childNodes]);
 
       note.text = turn.answer;
       note.words = busy ? options.fade(note.body, note.words) : 0;

@@ -1,7 +1,7 @@
-import type { CollectionKind, CollectionRead, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
+import type { CollectionKind, CollectionRead, ReadOptions, SiteCollection, SiteItem } from "../../../../../shared/site-collections.js";
 
 // SAFETY: Limit this probe to the displayed note or its public list. Never export signed media or share query parameters.
-export function probeNotes(page: CollectionKind, mode: CollectionRead): SiteCollection | null {
+export function probeNotes(page: CollectionKind, mode: CollectionRead, pick: ReadOptions = {}): SiteCollection | null {
   const index = mode === "index";
   const url = location.href;
   const clean = (el?: Element | null, max=180) => (el?.textContent || "").trim().replace(/\s+/g," ").slice(0,max);
@@ -9,18 +9,24 @@ export function probeNotes(page: CollectionKind, mode: CollectionRead): SiteColl
   const items: SiteItem[] = [];
   const facts: SiteCollection["facts"] = {};
   const note = document.querySelector(".note-detail-mask .note-container, .note-container");
-  if (page !== "note") {
+  function list(): SiteCollection | null {
+    const rows = index && page === "notes" ? pick.cardRows?.filter(n => Number.isInteger(n) && n >= 6 && n <= 10).slice(0, 2) ?? [] : [];
+    const limit = Math.max(6, ...rows);
     if (note && note.getClientRects().length) return null;
+    const visited = new Set<string>();
     for (const card of document.querySelectorAll("section.note-item")) {
-      if (items.length >= (index ? 6 : 35)) break;
+      if (visited.size >= (index ? limit : 35)) break;
       if (!card.getClientRects().length || card.querySelector(".ad-mark, .ad-tag, .ads-tag, .sponsor-label")) continue;
       const path = card.querySelector<HTMLAnchorElement>('a[href*="/explore/"], a.cover')?.pathname;
       const id = path?.match(/^\/(?:explore|search_result)\/([a-f\d]{24})\/?$/i)?.[1];
-      if (!id || items.some(v=>v.id===id)) continue;
+      if (!id || visited.has(id)) continue;
       const title = text(card,".footer .title, .title");
       const author = text(card,".author .name, .author .username");
       if (!title && !author) continue;
-      items.push({id,title,author,date:text(card,".author .time"),metric:text(card,".like-wrapper .count",30), label:card.querySelector(".play-icon,.video-icon") ? "video" : ""});
+      visited.add(id);
+      const requestedRow = rows.includes(visited.size) ? visited.size : undefined;
+      if (index && visited.size > 6 && !requestedRow) continue;
+      items.push({id,title,author,...(requestedRow ? {requestedRow} : {}),date:text(card,".author .time"),metric:text(card,".like-wrapper .count",30), label:card.querySelector(".play-icon,.video-icon") ? "video" : ""});
     }
     if (page === "notebook") {
       facts.name = text(document,".user-info .user-name, .user-name");
@@ -31,6 +37,7 @@ export function probeNotes(page: CollectionKind, mode: CollectionRead): SiteColl
       scope:"Loaded cards in DOM order. Fields: note ID, title, author, date, likes as displayed. Open the visible card to read it. Not a complete collection."} : null;
   }
 
+  if (page !== "note") return list();
   const id = location.pathname.split("/").filter(Boolean).pop();
   if (!note || !id || !/^[a-f\d]{24}$/i.test(id)) return null;
   const bound = note.getAttribute("data-note-id");

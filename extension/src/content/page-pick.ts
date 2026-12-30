@@ -5,6 +5,8 @@ import { PTT_KEY, pttKeyOf } from "../shared/ptt.js";
 import { isEditableTarget } from "../shared/ask-selection.js";
 import { sanitizeAnswerHtml } from "../shared/answer-html.js";
 import { renderMarkdownHtml } from "../shared/markdown.js";
+import { patchChildren } from "../shared/patch-nodes.js";
+import { READABLE_TABLE_STYLES, withReadableTables } from "../shared/readable-tables.js";
 import { parseSelectionTable, renderSelectionChartWidget } from "../shared/table-chart.js";
 import { extensionAlive, tell } from "./alive.js";
 import { calm, PageEdits, resolveOriginalElement, visibleEditElement } from "./page-edits.js";
@@ -48,7 +50,8 @@ const STYLES = `${PAPER_TOKENS}
 @keyframes pk-sweep { from { background-position: 160% 0; } to { background-position: -60% 0; } }
 @media (prefers-reduced-motion: reduce) { .kept.fresh, .writing { animation: none; } }
 ${CHART_STYLES}
-${BUBBLE_STYLES}`;
+${BUBBLE_STYLES}
+${READABLE_TABLE_STYLES}`;
 
 interface OriginScroller { el: Element; top: number; left: number }
 
@@ -951,7 +954,7 @@ class PointSession {
         live.answer = answerNode(answer);
         live.box.append(live.answer);
       } else if (answer !== live.answerText) {
-        patchAnswer(live.answer, answer);
+        patchChildren(live.answer, [...answerNode(answer).childNodes]);
       }
 
       live.answerText = answer;
@@ -1175,19 +1178,10 @@ class PointSession {
 export function answerNode(markdown: string): HTMLElement {
   const el = document.createElement("div");
   el.className = "answer";
-  el.innerHTML = sanitizeAnswerHtml(renderMarkdownHtml(markdown), { images: false });
+  el.innerHTML = withReadableTables(sanitizeAnswerHtml(renderMarkdownHtml(markdown), { images: false }));
   for (const anchor of el.querySelectorAll("a")) { anchor.target = "_blank"; anchor.rel = "noopener noreferrer"; }
 
   return el;
-}
-
-function patchAnswer(target: HTMLElement, markdown: string): void {
-  const next = answerNode(markdown);
-  let i = 0;
-
-  while (i < target.childNodes.length && i < next.childNodes.length && target.childNodes[i]!.isEqualNode(next.childNodes[i]!)) i += 1;
-  while (target.childNodes.length > i) target.lastChild!.remove();
-  while (next.childNodes.length > i) target.append(next.childNodes[i]!);
 }
 
 export function installPagePick(hooks: { selectionShortcut(): boolean; sends(event: KeyboardEvent): boolean }) {
