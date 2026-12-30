@@ -164,6 +164,51 @@ for (const mode of ["bilingual", "translated"] as const) {
   });
 }
 
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: a copied control of several lines keeps its original lines apart`, async () => {
+    const lines: Record<string, string> = { "Delete": "移除", "this comment": "这条留言", "Pay": "交", "now": "费", "Publish": "公开", "it": "它", "Open": "打开", "the file": "文件" };
+    const controls = () => [["Delete", "this comment"], ["Pay", "now"], ["Publish", "it"], ["Open", "the file"]].map(([first, second]) => h("li", { role: "menuitem" }, first!, h("br"), second!));
+    const before = controls();
+    installFakePage(h("body", {}, ...before));
+    const judged = (el: FakeElement) => { const { send, acts } = enter(el); return [names(el)[0], acts[0], send]; };
+    const plain = before.map(judged);
+    const copies: Array<[string, (el: FakeElement) => FakeElement]> = [
+      ["clone", el => el.cloneNode()],
+      ["innerText in one piece", el => h("li", { role: "menuitem" }, [...el.childNodes].filter(node => node instanceof FakeText).map(node => node.textContent).join("\n"))],
+    ];
+    for (const [how, copy] of copies) {
+      const shown = controls(), restore = await translated(mode, text => lines[text] ?? text, ...shown);
+      const redrawn = shown.map(el => { const next = copy(el); el.after(next); el.remove(); return next; });
+      assert.deepEqual(redrawn.map(judged), plain, how);
+      if (mode === "translated") {
+        await pageTranslation({ action: "display", tabId: 1, mode: "bilingual" }, "lead");
+        assert.deepEqual(redrawn.map(judged), plain, how + ", then bilingual");
+      }
+      await restore();
+    }
+  });
+
+  test(`${mode}: a line-break hint in a nested row parts no words`, async () => {
+    const row = { style: { display: "flex" } }, words = () => h("span", row, "立即", h("wbr"), "支付");
+    const controls = () => [link("#", words()), h("div", { ...row, role: "button" }, words())];
+    const before = controls();
+    installFakePage(h("body", {}, ...before));
+    const plain = before.map(el => [names(el), enter(el)]), after = controls(), restore = await translated(mode, text => text === "立即" ? "Go" : "ahead", ...after);
+    assert.deepEqual(before.map(names), [["立即支付"], ["立即支付"]]);
+    assert.deepEqual(after.map(el => [names(el), enter(el)]), plain);
+    await restore();
+  });
+
+  test(`${mode}: a nested box we read otherwise than the browser is still judged by its joined words`, async () => {
+    // WHY: stands for any element the browser draws in a way this reading does not know yet.
+    const odd = h("x-odd"), row = h("span", { style: { display: "flex" } }, "立即", odd, "支付"), control = link("#", row);
+    for (const el of [row, control]) Object.defineProperty(el, "innerText", { get: () => el.textContent });
+    const restore = await translated(mode, text => text === "立即" ? "Go" : "ahead", control);
+    assert.ok(names(control).includes("立即支付"), names(control).join("|"));
+    await restore();
+  });
+}
+
 test("a click that lands on our own line is judged as the control under it", async () => {
   const menu = h("li", { role: "menuitem" }, "Delete"), text = h("p", {}, "Edit or ", link("/c/1/delete", "Delete"));
   const restore = await translated("bilingual", () => "译文甲", menu, text);

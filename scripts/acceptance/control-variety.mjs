@@ -31,6 +31,8 @@ export const controls = [
  '<div role=button><div>Pay</div><div>now</div></div>',
  '<div role=button>Pay<br>now</div>',
  '<div role=button>Pay<wbr>now</div>',
+ '<a href="#"><span style="display:flex">立即<wbr>支付</span></a>',
+ '<div role=button style="display:flex"><span style="display:grid">立即<wbr>支付</span></div>',
  '<div role=button style="width:20px"><span>Place your</span> <span>order</span> <span>right</span>\n<span>now</span></div>',
  '<div role=button style="width:20px;white-space:pre-line">Place\nyour <i>order</i></div>',
  '<div role=button style="width:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Place your <i>order</i> right now</div>',
