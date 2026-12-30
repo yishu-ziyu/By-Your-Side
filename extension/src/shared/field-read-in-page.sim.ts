@@ -80,3 +80,11 @@ test("a one-time secret stays hidden whatever punctuation its label carries", ()
     assert.equal(read(new Field("input", "text", { id: "cc-recipients" }, label))?.value, "482913", label);
   }
 });
+
+test("one-time said of an ordinary field leaves what was typed readable", () => {
+  for (const label of ["One-time delivery date", "One-time reminder time", "One-time order quantity", "One-time shipping address", "One-time announcement", "One-time tip", "One-time transfer", "One-time event time zone"]) {
+    assert.equal(read(new Field("input", "text", { name: "field1" }, label))?.value, "482913", label);
+  }
+  assert.equal(read(new Field("textarea", "", { placeholder: "Write a one-time message" }))?.value, "482913", "消息正文");
+  for (const label of ["one-time login", "One-time verification", "One-time passphrase"]) assert.equal(read(new Field("input", "text", {}, label))?.sensitive, true, label);
+});

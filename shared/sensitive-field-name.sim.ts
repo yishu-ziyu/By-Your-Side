@@ -20,7 +20,7 @@ test("栏名里的词怎么连写、大小写怎么分，各处都认得是同�
 test("「一次性」的栏：连字符写法照旧遮（说钱的除外），别的写法要跟着密码码类字样才遮", () => {
   const secret = [
     "One-time login code", "One-time access code", "one-time authentication code", "One-time 6-digit code", "one-time key", "One-time secret", "oneTimeLink", "onetimecode", "One-time passwords",
-    "One-time (6-digit) code", "One-time: code", "One-time, 6-digit code", "One-time recovery phrase", "One time (6-digit) code", "one time: recovery code", "one-time login", "one-time verification",
+    "One-time (6-digit) code", "One-time: code", "One-time, 6-digit code", "One-time recovery phrase", "One time (6-digit) code", "one time: recovery code", "one-time login", "one-time verification", "One-time passphrase", "One-time payment verification",
     "One-time payment code", "one-time payment auth code", "One-time code for payment", "one_time_login_token", "One-time gift card PIN",
   ];
   const money = [
