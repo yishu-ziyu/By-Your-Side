@@ -73,7 +73,12 @@ const TABLE_ANSWER = "| 机制 | 价值 | 代价 | 验证 |\n| --- | --- | --- |
 
 const COUNTS_ANSWER = "| 检查项 | 改前 | 改后 | 说明 |\n| --- | --- | --- | --- |\n| 截图时页面保持原样 | 0/20 | 20/20 | 连续截图二十次，画面没有缩到左上角 |\n| 前台标签页不受影响 | 3/10 | 10/10 | 切换标签后继续操作，页面没有空白 |\n\n计数结束。";
 
+const WIDE_COLUMNS = [..."甲乙丙丁戊己庚辛壬癸子丑寅卯"];
+const WIDE_TABLE = [WIDE_COLUMNS, WIDE_COLUMNS.map(() => "---"), ...[1, 2, 3, 4, 5].map(n => WIDE_COLUMNS.map(() => String(n)))].map(cells => "| " + cells.join(" | ") + " |").join("\n");
+const WIDE_ANSWER = "宽表如下。\n\n" + WIDE_TABLE + "\n\n" + "表格后面的正文还在继续写。".repeat(8) + "宽表结束。";
+
 const model = await startScriptedModel([
+  { match: "慢慢列宽表", steps: [{ text: WIDE_ANSWER, chunkDelayMs: 150 }] },
   { match: "列成计数表格", steps: [{ text: COUNTS_ANSWER, chunkDelayMs: 120 }] },
   { match: "列成四列表格", steps: [{ text: TABLE_ANSWER }] },
   { match: "这里是什么意思", steps: [{ text: "已收到这处提问。" }] },
@@ -672,6 +677,26 @@ try {
   const countsDone = await inCard<{ samples: number; split: string[] }>(`function(){${COUNTS_SEEN}}`);
   await shot("12-counts-card");
   check("阅读卡生成途中和写完后，20/20 这类短数字都在一行", countsDuring.samples > 10 && countsDuring.split.length === 0 && countsDone.samples === 4 && countsDone.split.length === 0, { during: { samples: countsDuring.samples, split: countsDuring.split.slice(0, 6) }, done: countsDone });
+
+  await openReading("/blank", 1280);
+  await click(await until(() => pointOf("textarea"), 5_000, "输入框"));
+  await rp.typeText(work, "慢慢列宽表");
+  await rp.pressEnter(work);
+  const LIVE_TABLE = `const t=[...this.querySelectorAll(".answer")].at(-1)?.querySelector("table");`;
+  await until(() => inCard<boolean>(`function(){${LIVE_TABLE}return !!t&&t.scrollWidth-t.clientWidth>=30}`), 30_000, "生成中的宽表可以横滑");
+  await inCard<boolean>(`function(){this.querySelector("textarea").focus();return true}`);
+  for (let i = 0; i < 25 && !await inCard<boolean>(`function(){${LIVE_TABLE}return this.activeElement===t}`); i++) {
+    for (const type of ["rawKeyDown", "keyUp"]) await rp.cdp.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 }, work);
+    await sleep(30);
+  }
+  type LiveTable = { left: number; focused: boolean; writing: boolean; done: boolean };
+  const liveTable = () => inCard<LiveTable>(`function(){${LIVE_TABLE}const a=[...this.querySelectorAll(".answer")].at(-1).textContent;return {left:Math.round(t.scrollLeft),focused:this.activeElement===t,writing:!a.includes("表格后面的正文"),done:a.includes("宽表结束")}}`);
+  await inCard<boolean>(`function(){${LIVE_TABLE}t.scrollLeft=30;return true}`);
+  const liveSeen = [await liveTable()];
+  await until(async () => { liveSeen.push(await liveTable()); return liveSeen.at(-1)!.done || undefined; }, 40_000, "宽表写完", 30);
+  await shot("13-live-table");
+  const lost = { samples: liveSeen.length, startedWhileWriting: liveSeen[0]!.writing, moved: liveSeen.filter(s => s.left !== 30).length, unfocused: liveSeen.filter(s => !s.focused).length };
+  check("阅读卡生成途中到整条写完，表格的横滑位置和键盘焦点一直保住", lost.startedWhileWriting && lost.samples > 30 && lost.moved === 0 && lost.unfocused === 0, lost);
 } catch (error) {
   if (!String(error).includes("live-done")) console.error(error);
   if (!String(error).includes("live-done")) check("流程完成", false, String(error instanceof Error ? error.stack ?? error.message : error).slice(0, 1500));
