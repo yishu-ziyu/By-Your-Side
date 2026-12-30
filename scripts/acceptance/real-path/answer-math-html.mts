@@ -66,7 +66,23 @@ const TABLES = `表格如下。
 
 表格结束。`;
 
-const model = await startScriptedModel([{ match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
+const MIXED_TABLES = `混合表格如下。
+
+<card title="合计">
+<stat id="months" label="月数" value="=7*2" />
+</card>
+
+| 项目 | 状态 | 数量 | 结果 |
+| --- | --- | --- | --- |
+| 编辑 | 完成 | {=months} | 通过 |
+
+| 机制 | 价值 | 来源 | 验证 |
+| --- | --- | --- | --- |
+| Compaction<br>Acknowledgement | 保存决策依据与被拒绝的方案 | Acknowledgement https://example.com/a/very/long/path | Acknowledgement receipt {=months} |
+
+混合结束。`;
+
+const model = await startScriptedModel([{ match: "列混合表格", steps: [{ text: MIXED_TABLES }] }, { match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
 const rp = await launchRealPath();
 const { checks, check } = createChecks<Json>();
 
@@ -134,21 +150,21 @@ try {
   await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "表格回答结束");
   await sleep(1000);
   type Table = { client: number; scroll: number; height: number; columns: number[]; rows: number[]; split: string[] };
-  const tablesAt = async (width: number) => {
+  const tablesAt = async (width: number, answer = ANSWER, name = "tables") => {
     await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 2, mobile: false }, panel);
     await sleep(300);
-    await rp.evaluate(panel, `${ANSWER}.querySelector("table").scrollIntoView({ block: "start" })`);
+    await rp.evaluate(panel, `[...${answer}.querySelectorAll("table")].find(t => !t.closest(".gen-card")).scrollIntoView({ block: "start" })`);
     await sleep(200);
-    await rp.screenshot(panel, join(out, `tables-${width}.png`));
+    await rp.screenshot(panel, join(out, `${name}-${width}.png`));
 
     return await rp.evaluate(panel, `(() => {
       const lines = (cell) => { const r = document.createRange(); r.selectNodeContents(cell); return new Set([...r.getClientRects()].map(b => Math.round(b.top))).size; };
       const split = (table) => { const hit = []; const walk = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
-        while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/[A-Za-z]{2,}/g)) { if (/^[a-f0-9]+$/.test(m[0])) continue; const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) hit.push(m[0]); }
+        while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/(?<![!-~])[A-Za-z]{2,}(?![!-~])/g)) { const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) hit.push(m[0]); }
         return hit; };
       return {
         page: document.documentElement.scrollWidth <= innerWidth && document.querySelector("#messages").scrollWidth <= document.querySelector("#messages").clientWidth,
-        tables: [...${ANSWER}.querySelectorAll("table")].map(t => ({ client: t.clientWidth, scroll: t.scrollWidth, height: Math.round(t.getBoundingClientRect().height),
+        tables: [...${answer}.querySelectorAll("table")].filter(t => !t.closest(".gen-card")).map(t => ({ client: t.clientWidth, scroll: t.scrollWidth, height: Math.round(t.getBoundingClientRect().height),
           columns: [...t.querySelectorAll("tbody tr:first-child td")].map(c => Math.round(c.getBoundingClientRect().width)), rows: [...t.querySelectorAll("tbody tr:first-child td")].map(lines), split: split(t) })),
       };
     })()`) as { page: boolean; tables: Table[] };
@@ -193,6 +209,17 @@ try {
   await sleep(400);
   const keyed = { ...focus, left: await left(), last: await rp.evaluate(panel, lastShown) };
   check("按 Tab 能选中表格并看见焦点，方向键能走到最后一列", keyed.onTable && keyed.outline !== "none" && keyed.left > 0 && keyed.last === true, keyed);
+
+  await rp.click(panel, "#input"); await rp.typeText(panel, "列混合表格"); await rp.pressEnter(panel);
+  const MIXED = '[...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.innerText.includes("混合结束"))';
+  await until(async () => await rp.evaluate(panel, `!!${MIXED}`) || undefined, 30_000, "混合表格显示");
+  await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "混合表格回答结束");
+  await sleep(1000);
+  const mixedNarrow = await tablesAt(250, MIXED, "mixed");
+  const mixedWide = await tablesAt(420, MIXED, "mixed");
+  const [withValue, withBreaks] = mixedNarrow.tables as [Table, Table];
+  check("短表里带自动算出的数值时，窄栏仍一眼看全", withValue.scroll <= withValue.client && withValue.rows.every(rows => rows === 1), withValue);
+  check("格子里有换行、网址或数值时，普通单词不拆开", withBreaks.split.length === 0 && mixedWide.tables[1]!.split.length === 0 && mixedNarrow.page, { narrow: withBreaks, wide: mixedWide.tables[1]! });
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
   if (panel) await rp.screenshot(await rp.attach(panel.targetId), join(out, "failure.png")).catch(() => {});
@@ -203,4 +230,4 @@ try {
 }
 
 console.log(`证据：${out}`);
-if (checks.length < 17 || checks.some(c => !c.pass)) process.exitCode = 1;
+if (checks.length < 19 || checks.some(c => !c.pass)) process.exitCode = 1;
