@@ -370,7 +370,8 @@ try {
     await until(async () => await rp.evaluate(work, "document.readyState === 'complete' && !!document.querySelector('#v0') && !document.querySelector('[data-bys-translation]')"), 15000, "控件网页就绪");
     const before = await rp.evaluate(work, `(() => { ${reading2} return all.map(el => plain(el.innerText || el.textContent)); })()`) as string[];
     await say(command);
-    await rp.evaluate(work, "window.seen = 0; new MutationObserver(r => { window.seen += r.length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true }); document.addEventListener('selectionchange', () => window.seen++); true");
+    // WHY: 助手自己的浮动标签会在这段时间淡出并改自己的属性，那不是网页被碰到；网页自己的节点仍一处都不能变。
+    await rp.evaluate(work, "window.seen = 0; new MutationObserver(r => { const own = n => n.nodeType === 1 && n.hasAttribute('data-sideagent-overlay'); window.seen += r.filter(m => !own(m.target) && !(m.type === 'childList' && [...m.addedNodes, ...m.removedNodes].every(own))).length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true }); document.addEventListener('selectionchange', () => window.seen++); true");
     const read = await inExtension(`(() => { ${reading2} const before = ${JSON.stringify(before)}; const mine = all.filter(el => !el.closest("[data-bys-translation]")); const wrong = []; let ours = 0; mine.forEach((el, i) => { const words = globalThis.__bysTranslation.wordsOf(el); if (words) ours++; const text = typeof words === "string" ? words : (words ?? el).innerText || (words ?? el).textContent; if (plain(text) !== before[i] || words?.others?.length) wrong.push([el.closest("main > div").id, el.tagName, before[i], plain(text), words?.others ?? []]); }); return { ours, count: mine.length, expected: before.length, wrong }; })()`) as { ours: number; count: number; expected: number; wrong: Json[] } | null;
     await sleep(200);
     const touched = await rp.evaluate(work, "window.seen");
