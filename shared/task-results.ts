@@ -36,7 +36,7 @@ export interface TaskResultItem extends TaskResultRegistration {
   supersededBy?: string;
 }
 
-// WHY: an attempt that never ran is a step, not something owed, so it is kept apart from the items; it only records why it did not run and that the task cannot yet be called done.
+// WHY: an attempt that never ran is a step, not something owed, so it is kept apart from the items; it is remembered only while something holds it back, to say what is being waited for.
 export interface UnrunAttempt {
   tool: string;
   target: string | null;

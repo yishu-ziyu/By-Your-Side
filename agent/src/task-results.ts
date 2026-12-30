@@ -73,9 +73,12 @@ export class TaskResultBook {
   }
 
   private noteUnrun(attempt: UnrunAttempt): void {
-    const earlier = this.unrun.find(candidate => coversAttempt(candidate, attempt));
-    const heldReason = attempt.heldReason ?? earlier?.heldReason;
-    this.unrun = [...this.unrun.filter(candidate => !coversAttempt(candidate, attempt)), heldReason ? { ...attempt, heldReason } : attempt].slice(-MAX_UNRUN_ATTEMPTS);
+    this.unrun = [...this.unrun.filter(candidate => !coversAttempt(candidate, attempt)), attempt].slice(-MAX_UNRUN_ATTEMPTS);
+  }
+
+  // WHY: once the user says to carry on, what a step was waiting for is over; a gate that still applies stops the next try and records it again.
+  userResumed(): void {
+    this.unrun = [];
   }
 
   fold(): string[] {
@@ -94,6 +97,7 @@ export class TaskResultBook {
   }
 
   releaseAfterHandback(ids: readonly string[]): void {
+    this.userResumed();
     const open = this.releasableAfterHandback().filter(item => ids.includes(item.id)).map(item => item.id);
     this.items = this.items.filter(item => !open.includes(item.id));
   }
@@ -136,8 +140,8 @@ export class TaskResultBook {
   }
 
   revise(): void {
-    // WHY: what an attempt was waiting for belongs to the old request; that it never ran stays true.
-    this.unrun = this.unrun.map(({ heldReason: _heldReason, ...attempt }) => attempt);
+    // WHY: what an attempt was waiting for belongs to the old request.
+    this.unrun = [];
 
     for (const item of this.items) {
       if (item.status !== "pending" && item.status !== "blocked") continue;
@@ -253,13 +257,10 @@ export class TaskResultBook {
     // WHY: trying without running leaves what is already owed (a registered step, an unconfirmed write, a real failure) exactly as it was.
     if (input.unrun) {
       const attempt: UnrunAttempt = { tool: input.name, target: input.target, description: usable?.description ?? deriveResultDescription(input.name, undefined, input.target) };
-      const removed = usable !== null && this.withdraw(usable, prior);
+      if (usable) this.withdraw(usable, prior);
       const heldReason = input.unrun.heldReason;
 
-      if (input.unrun.repeatsStep) return;
-
-      if (heldReason) this.noteUnrun({ ...attempt, heldReason });
-      else if (removed && write) this.noteUnrun(attempt);
+      if (heldReason && !input.unrun.repeatsStep) this.noteUnrun({ ...attempt, heldReason });
 
       return;
     }
@@ -304,7 +305,7 @@ export class TaskResultBook {
     if (!item) return false;
 
     if (input.executionFact === 'not_executed') {
-      if (this.withdraw(item, null) && resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description });
+      this.withdraw(item, null);
 
       return true;
     }

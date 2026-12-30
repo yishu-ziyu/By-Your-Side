@@ -235,6 +235,48 @@ test("没执行的那一步后来做成了，或核对说做完了：记成做�
   assert.equal(recorded(checked).ending, "做完了");
 });
 
+test("没执行的尝试换了定位做成后：记成做完，不留半截状态", () => {
+  const w = world();
+  w.step("click", { target: "e12" }, { error: YIELD, fact: "not_executed" });
+  w.step("snapshot", {});
+  w.step("click", { target: "e47" });
+  w.end();
+  assert.equal(w.view().resumable, false);
+  assert.deepEqual(recorded(w), { ending: "做完了", outcome: "complete" });
+});
+
+test("记成没做完的，一定能说继续接着做", () => {
+  for (const held of ["pay", "commit_declined", undefined] as const) {
+    const w = world();
+    w.step("click", { target: "@5" }, notRun(held));
+    w.end();
+    assert.equal(recorded(w).outcome === "partial", w.view().resumable, String(held));
+  }
+});
+
+test("停在付款前，用户付完说继续：等待提示和续做入口不再留着", () => {
+  const w = world();
+  w.step("click", { target: "@5", label: "立即支付" }, notRun("pay"));
+  w.end();
+  w.progress.interrupt("manual_continuation");
+  w.progress.prepareResume();
+  w.emit({ kind: "agent_start" });
+  w.step("snapshot", {});
+  w.end();
+  assert.equal(w.summary().visible, false);
+  assert.equal(w.view().resumable, false);
+  assert.equal(recorded(w).ending, "做完了");
+});
+
+test("接管中付完款再交还：等待提示不再留着", () => {
+  const w = world();
+  w.step("click", { target: "@5", label: "立即支付" }, notRun("pay"));
+  w.emit({ kind: "agent_end" });
+  w.progress.releaseAfterHandback([]);
+  assert.equal(w.view().waiting, null);
+  assert.equal(w.view().resumable, false);
+});
+
 test("逐项目标没做成时说出事项名", () => {
   const w = world();
   w.end();

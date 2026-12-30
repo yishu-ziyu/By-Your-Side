@@ -36,9 +36,9 @@ export interface TaskView {
 
 const OPEN_STATUSES = new Set(["pending", "blocked", "unknown"]);
 
-// WHY: while an attempt that never ran is left and no check says done, nothing may call the task done.
+// WHY: only an attempt something stopped (a held step) keeps the task open; one that merely never ran is a step, not something owed. Record state, history, resume entry and banner all read this one answer. Stored tasks may still carry attempts without a reason.
 export function undoneAttempts(snapshot: TaskProgressSnapshot): UnrunAttempt[] {
-  return snapshot.goalCheck?.status === "done" ? [] : snapshot.unrunAttempts ?? [];
+  return snapshot.goalCheck?.status === "done" ? [] : (snapshot.unrunAttempts ?? []).filter(attempt => attempt.heldReason);
 }
 
 function awaitedStep(snapshot: TaskProgressSnapshot): TaskView["waiting"] {
@@ -113,7 +113,7 @@ export function projectTaskView(snapshot: TaskProgressSnapshot): TaskView {
     outstanding,
     goalsListed: snapshot.goalPlan?.coverage === 'verified',
     latestDelivery: latestDeliveryRef(snapshot.conversationContext?.latestDelivery),
-    resumable: (snapshot.state === "interrupted" || (stateIs(snapshot.state, "idle", "failed") && ((snapshot.nextStep ? nextStepIgnoringPlaceholder(snapshot).delivery : undefined) === "partial"||outstanding.length>0||awaitedStep(snapshot)!==null||(!!snapshot.goalCheck&&snapshot.goalCheck.status!=="done")))) && !!snapshot.recoveryInput,
+    resumable: (snapshot.state === "interrupted" || (stateIs(snapshot.state, "idle", "failed") && ((snapshot.nextStep ? nextStepIgnoringPlaceholder(snapshot).delivery : undefined) === "partial"||outstanding.length>0||undoneAttempts(snapshot).length>0||(!!snapshot.goalCheck&&snapshot.goalCheck.status!=="done")))) && !!snapshot.recoveryInput,
     ...(snapshot.goalCheck ? { goalStatus: { status: snapshot.goalCheck.status === "done" ? "done" as const : snapshot.goalCheck.status === "needs_user" ? "waiting" as const : snapshot.goalCheck.status === "blocked" ? "blocked" as const : "open" as const, remaining: snapshot.goalCheck.remaining } } : {}),
   };
 

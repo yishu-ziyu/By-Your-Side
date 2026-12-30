@@ -113,6 +113,35 @@ test("页面没交给用户：继续时顺带说的话记进原任务，不丢",
   } finally { h.manager.dispose(); }
 });
 
+test("交还没有成功：顺带的要求既不记进原任务，也不留在队列里", async () => {
+  const h = await open("running", { held: true });
+  try {
+    const queued: string[] = [];
+    const session = (h.manager as unknown as { entries: Map<string, { runtime: { session: Record<string, unknown> } }> }).entries.get("default")!.runtime.session;
+    session.queueSteerForResume = (text: string) => { queued.push(text); return () => { queued.splice(queued.indexOf(text), 1); }; };
+    Object.assign((h.manager as unknown as { controls: object }).controls, { request: async () => ({ ok: false, reason: "页面读取失败" }) });
+    const before = h.requirements();
+    const receipt = await h.resume("继续原任务，别提交");
+    assert.equal(receipt.status, "rejected", receipt.message);
+    assert.deepEqual(h.requirements(), before);
+    assert.deepEqual(queued, []);
+  } finally { h.manager.dispose(); }
+});
+
+for (const state of ["interrupted", "unfinished"] as const) {
+  test(`接着做没有启动（${state}）：顺带的要求不记进原任务`, async () => {
+    const h = await open(state);
+    try {
+      const session = (h.manager as unknown as { entries: Map<string, { runtime: { session: Record<string, unknown> } }> }).entries.get("default")!.runtime.session;
+      session.resumeInterruptedTask = async () => { throw new TaskActionRejected("当前页面变了，没有继续。", "none"); };
+      const before = h.requirements();
+      const receipt = await h.resume("继续，日期列也带上");
+      assert.equal(receipt.status, "rejected", receipt.message);
+      assert.deepEqual(h.requirements(), before);
+    } finally { h.manager.dispose(); }
+  });
+}
+
 test("页面没交给用户：问句和等待仍不继续，回话不提暂停和交还", async () => {
   const h = await open("unfinished");
   try {

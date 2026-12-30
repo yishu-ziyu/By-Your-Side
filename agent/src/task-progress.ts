@@ -64,7 +64,9 @@ export class TaskProgress {
   private get cancelled(): boolean { return this.runDisposition === "cancelled"; }
   private get interrupted(): boolean { return this.runDisposition === "interrupted"; }
   private clearInterruption(): void {
-    if (this.interrupted) this.runDisposition = "normal";
+    if (!this.interrupted) return;
+    this.runDisposition = "normal";
+    this.results.userResumed();
   }
   private restartRecovery = false;
   private interruptionReason:TaskProgressSnapshot['interruptionReason'];
@@ -191,8 +193,10 @@ export class TaskProgress {
   }
   interrupt(reason:NonNullable<TaskProgressSnapshot['interruptionReason']>):boolean {
     if(!this.runId||!this.goal||this.cancelled){this.notifyUpdate();return false;}
-    const snapshot=this.snapshot();
+    const snapshot=this.snapshot(),input=this.recoveryInput;
     this.restoreResults({...snapshot,state:'running',interruptionReason:reason});
+    // WHY: interrupting does not reload what was asked, so an addition recorded just before can still be taken back.
+    this.recoveryInput=input;
     this.lifecycleFrozen=true;
     this.notifyUpdate();
 

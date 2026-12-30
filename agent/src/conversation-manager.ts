@@ -107,6 +107,8 @@ function resumeConsent(request: TaskActionRequest, handedOver: boolean, input?: 
   return amendment ? { amendment } : {};
 }
 
+type StagedRequirement = { keep(): void; revoke(): Promise<void> };
+
 interface ConversationEntry { summary: ConversationSummary; runtime: Runtime; creationRequestId?: string }
 
 function tabOwnerIdle(input: { busy: boolean; snapshot: TaskProgressSnapshot | null }): boolean {
@@ -2003,7 +2005,13 @@ return receipt;
     request = prepared.request;
     snapshot = prepared.snapshot;
 
-    const checkpointReceipt = await this.resumeOrPauseInterruptedTask(request, entry, snapshot, stillCurrent);
+    let checkpointReceipt;
+    try { checkpointReceipt = await this.resumeOrPauseInterruptedTask(request, entry, snapshot, stillCurrent); }
+    catch (error) {
+      if (error instanceof TaskActionRejected) await prepared.staged?.revoke();
+      throw error;
+    }
+    prepared.staged?.keep();
     if (checkpointReceipt) return checkpointReceipt;
     if (request.action === 'start') return this.startDispatchedTask(request, title, entry, snapshot, stillCurrent, inputOptions);
     if (request.action === 'pause' || request.action === 'resume' || request.action === 'abort') {
@@ -2098,14 +2106,19 @@ return receipt;
       if (!request.context || request.context.url !== delegation.url) throw new TaskActionRejected('请先回到原委托页面。', 'none');
       await observer.control('revise', '用户修改了原委托');
       const current = this.progress.get(request.conversationId)!;
-      current.recordRequirement(request.text ?? '', request.context, request.attachments);
+      const revoke = current.recordRequirement(request.text ?? '', request.context, request.attachments);
       current.recordUserTurn(request.text ?? '', request.requestId);
       current.reviseResults();
       const live = current.snapshot().continuation!;
       current.setContinuation({ ...live, state: 'RUNNING', processingVersion: live.observedVersion, segmentStartedAt: Date.now() });
       await this.saveContinuation(request.conversationId);
       try { await entry.runtime.session.continueCondition(current.snapshot(), true); }
-      catch (error) { await observer.control('pause', error instanceof Error ? error.message : '未能继续原委托'); throw error; }
+      catch (error) {
+        if (error instanceof TaskActionRejected) revoke();
+        await observer.control('pause', error instanceof Error ? error.message : '未能继续原委托');
+        if (error instanceof TaskActionRejected) await this.saveContinuation(request.conversationId);
+        throw error;
+      }
       return { snapshot, receipt: { status: 'accepted', runId: snapshot.runId ?? null, message: '正在按当前要求继续原委托。' } };
     }
     if (request.action === 'steer') {
@@ -2123,33 +2136,25 @@ return receipt;
     explicitAmendment: boolean,
     entry: ConversationEntry,
     initialSnapshot: TaskProgressSnapshot,
-  ): Promise<{ request: TaskActionRequest; snapshot: TaskProgressSnapshot }> {
+  ): Promise<{ request: TaskActionRequest; snapshot: TaskProgressSnapshot; staged?: StagedRequirement }> {
     let request = initialRequest;
     let snapshot = initialSnapshot;
+    let staged: StagedRequirement | undefined;
     const picksUp = request.action === 'resume'
       && (snapshot.state === 'interrupted' || stateIs(snapshot.state, 'idle', 'failed') && (projectTaskView(snapshot).resumable || explicitAmendment));
     // WHY: 先确认接得下去再写记录。写完才拒绝的话，回执写着未送达，原任务里却已经多了这句。
     if (picksUp) this.assertCanResume(request, entry, snapshot);
     if (amendment && picksUp) {
-      const progress = this.progress.get(request.conversationId)!;
-      const rollback = progress.recordRequirement(amendment, undefined, request.attachments);
-      try {
-        await entry.runtime.session.persistAcceptedTask(progress.snapshot(), request.attachments);
-      } catch (error) { rollback(); throw error; }
-      progress.recordUserTurn(originalRequest.text ?? '', request.requestId);
-      snapshot = progress.snapshot();
+      staged = await this.stageRequirement(request, entry, amendment, undefined, originalRequest.text ?? '');
+      snapshot = this.progress.get(request.conversationId)!.snapshot();
     }
     if (request.action === 'steer' && stateIs(snapshot.state, 'idle', 'failed') && !entry.runtime.session.isStreaming()) {
       if (!snapshot.runId || !snapshot.recoveryInput || !request.context?.tabId || !entry.runtime.session.available) {
         throw new TaskActionRejected('续接需要原任务记录、当前页面和可用模型；补充尚未发送。', entry.runtime.session.available ? 'none' : 'retry');
       }
       if (this.runningTasks() >= 2) throw new TaskActionRejected('当前执行名额已满；这条续接未执行，原任务记录保持不变。', 'retry');
+      staged = await this.stageRequirement(request, entry, request.text ?? '', request.context, request.text ?? '');
       const progress = this.progress.get(request.conversationId)!;
-      const rollback = progress.recordRequirement(request.text ?? '', request.context, request.attachments);
-      try {
-        await entry.runtime.session.persistAcceptedTask(progress.snapshot(), request.attachments);
-      } catch (error) { rollback(); throw error; }
-      progress.recordUserTurn(request.text ?? '', request.requestId);
       progress.interrupt('manual_continuation');
       snapshot = progress.snapshot();
       request = { ...request, action: 'resume' };
@@ -2161,7 +2166,24 @@ return receipt;
       snapshot = this.getTaskProgress(request.conversationId)!;
       this.publishRunIdentity(request.conversationId);
     }
-    return { request, snapshot };
+    return { request, snapshot, ...(staged ? { staged } : {}) };
+  }
+
+  // WHY: the resume that follows needs the requirement already saved, and can still be refused; what the user said is noted only once it is not.
+  private async stageRequirement(request: TaskActionRequest, entry: ConversationEntry, text: string, context: PageContext | undefined, said: string): Promise<StagedRequirement> {
+    const progress = this.progress.get(request.conversationId)!;
+    const rollback = progress.recordRequirement(text, context, request.attachments);
+    try {
+      await entry.runtime.session.persistAcceptedTask(progress.snapshot(), request.attachments);
+    } catch (error) { rollback(); throw error; }
+
+    return {
+      keep: () => this.progress.get(request.conversationId)?.recordUserTurn(said, request.requestId),
+      revoke: async () => {
+        rollback();
+        await entry.runtime.session.persistTaskResults?.(progress.snapshot());
+      },
+    };
   }
 
   private assertCanResume(request: TaskActionRequest, entry: ConversationEntry, snapshot: TaskProgressSnapshot): void {
@@ -2363,15 +2385,27 @@ return receipt;
     if (action !== 'resume' && !stateIs(snapshot.state, 'running', 'paused', ...(action === 'abort' ? ['cancelled', 'interrupted'] as const : []))) {
       throw new TaskActionRejected('当前没有正在执行的任务，操作未执行。', 'none');
     }
+    const expectedRunId = request.expectedRunId;
+    let outcome: { ok: boolean; reason?: string; uncertain?: boolean; partial?: boolean } = { ok: false };
+    const control = async () => {
+      this.controlVersions.set(request.conversationId, (this.controlVersions.get(request.conversationId) ?? 0) + 1);
+      outcome = await this.controls.request(request.conversationId, request.requestId, action, expectedRunId, request.scope, request.tabId);
+      // WHY: only a plain refusal means nothing took effect; thrown here so whatever was stored for this resume is taken back.
+      if (!outcome.ok && !outcome.uncertain && !outcome.partial) throw new TaskActionRejected(outcome.reason ?? '页面控制没有生效。', 'none');
+    };
     // WHY: 交还一生效就接着做，补充要先存进去。
-    if (amendment) await this.deliverRequirement({ ...request, text: amendment }, entry, request.expectedRunId, () =>
-      entry.runtime.session.queueSteerForResume(amendment, request.context, request.attachments, request.pages));
-    this.controlVersions.set(request.conversationId, (this.controlVersions.get(request.conversationId) ?? 0) + 1);
-    const result = await this.controls.request(request.conversationId, request.requestId, action, request.expectedRunId, request.scope, request.tabId);
-    if (!result.ok) {
-      if (result.uncertain) throw new Error('Control outcome unknown');
-      if (result.partial) throw new TaskActionFailed(result.reason ?? '部分成员已继续，其余仍暂停。');
-      throw new TaskActionRejected(result.reason ?? '页面控制没有生效。', 'none');
+    if (amendment) await this.deliverRequirement({ ...request, text: amendment }, entry, expectedRunId, async () => {
+      const withdraw = entry.runtime.session.queueSteerForResume(amendment, request.context, request.attachments, request.pages);
+      try { await control(); }
+      catch (error) {
+        if (error instanceof TaskActionRejected) withdraw();
+        throw error;
+      }
+    });
+    else await control();
+    if (!outcome.ok) {
+      if (outcome.uncertain) throw new Error('Control outcome unknown');
+      throw new TaskActionFailed(outcome.reason ?? '部分成员已继续，其余仍暂停。');
     }
     if (this.getTaskProgress(request.conversationId)?.runId !== request.expectedRunId) throw new Error('Run changed during control');
     const message = action === 'pause'
@@ -2380,7 +2414,7 @@ return receipt;
     return { status: 'applied' as const, runId: request.expectedRunId, message };
   }
 
-  private async deliverRequirement(request: TaskActionRequest, entry: ConversationEntry, runId: string | null, deliver: () => void | Promise<void>): Promise<void> {
+  private async deliverRequirement(request: TaskActionRequest, entry: ConversationEntry, runId: string | null, deliver: () => unknown): Promise<void> {
     const progress = this.progress.get(request.conversationId)!;
     const revoke = progress.recordRequirement(request.text ?? '', request.context, request.attachments);
 
@@ -2679,7 +2713,7 @@ return receipt;
         deliveryFacts: () => progress.deliveryFacts(),
         answerSources: () => progress.answerSources(),
         releasableAfterHandback: () => progress.releasableAfterHandback(),
-        releaseAfterHandback: ids => { progress.releaseAfterHandback(ids); if (ids.length) runtime.session.persistTaskResults?.(progress.snapshot()); },
+        releaseAfterHandback: ids => { progress.releaseAfterHandback(ids); runtime.session.persistTaskResults?.(progress.snapshot()); },
       });
       runtime.session.bindDeliveryRun?.(() => this.progress.get(id)?.currentRunId() ?? null);
 
