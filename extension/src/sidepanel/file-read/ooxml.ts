@@ -122,8 +122,19 @@ const oneLine = (text: string): string => text.split("\n").map(line => line.trim
 
 const tableRow = (cells: string[]): string => `| ${cells.map(cell => oneLine(cell).replace(/\|/g, "\\|")).join(" | ")} |`;
 
-// WHY: a table inside a table is written out again at every level around it, so each level keeps only what could still fit.
-const fitting = (text: string): string => text.length > TEXT_FULL ? text.slice(0, TEXT_FULL) : text;
+// WHY: real files nest a few levels and keep at most TEXT_FULL characters, so they stay far below this; only a file made to be slow gets here.
+const WORD_WORK_MAX = 200_000_000;
+
+// WHY: a table inside a table is written out again at every level around it, so each level keeps only what could still fit, and says so when it drops something.
+function fitting(text: string, styles: WordStyles): string {
+  styles.workLeft -= text.length;
+  const room = styles.workLeft < 0 ? 0 : TEXT_FULL;
+
+  if (text.length <= room) return text;
+  styles.cutShort();
+
+  return text.slice(0, room);
+}
 
 // WHY: Word 用 0–8 表示标题级别，9 是「正文文本」，不能当标题。
 function outlineLevel(value: string | null): number | null {
@@ -132,7 +143,7 @@ function outlineLevel(value: string | null): number | null {
   return level >= 0 && level < 9 ? Math.min(6, level + 1) : null;
 }
 
-interface WordStyles { headings: Map<string, number>; lists: Set<string>; paddingLeft: number }
+interface WordStyles { headings: Map<string, number>; lists: Set<string>; paddingLeft: number; workLeft: number; cutShort: () => void }
 
 async function wordStyles(zip: ZipReader): Promise<WordStyles> {
   const doc = await xmlOf(zip, "word/styles.xml");
@@ -151,7 +162,7 @@ async function wordStyles(zip: ZipReader): Promise<WordStyles> {
   }
 
   // WHY: every added cell takes 3 characters, so by this many the text after it no longer fits.
-  return { headings, lists, paddingLeft: TEXT_FULL };
+  return { headings, lists, paddingLeft: TEXT_FULL, workLeft: WORD_WORK_MAX, cutShort: () => { zip.cut.add("word/document.xml"); } };
 }
 
 function runText(node: Element): string {
@@ -190,7 +201,7 @@ function wordParagraph(p: Element, styles: WordStyles): string {
 }
 
 function wordTable(tbl: Element, styles: WordStyles): string {
-  const rows = children(tbl, "tr").map(tr => children(tr, "tc").map(tc => fitting(wordBlocks(tc, styles).join(" "))));
+  const rows = children(tbl, "tr").map(tr => children(tr, "tc").map(tc => fitting(oneLine(wordBlocks(tc, styles).join(" ")), styles)));
 
   if (!rows.length) return "";
   const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
@@ -201,19 +212,18 @@ function wordTable(tbl: Element, styles: WordStyles): string {
     return tableRow([...row, ...Array(padding).fill("")]);
   });
 
-  return fitting([lines[0], tableRow(Array(width).fill("---")), ...lines.slice(1)].join("\n"));
+  return fitting([lines[0], tableRow(Array(width).fill("---")), ...lines.slice(1)].join("\n"), styles);
 }
 
-function wordBlocks(container: Element, styles: WordStyles): string[] {
-  const out: string[] = [];
-
+function wordBlocks(container: Element, styles: WordStyles, out: string[] = []): string[] {
   for (const el of children(container)) {
-    if (el.localName === "p") out.push(wordParagraph(el, styles));
-    else if (el.localName === "tbl") out.push(wordTable(el, styles));
-    else if (["sdt", "sdtContent", "customXml", "ins", "smartTag"].includes(el.localName)) for (const block of wordBlocks(el, styles)) out.push(block);
+    const block = el.localName === "p" ? wordParagraph(el, styles) : el.localName === "tbl" ? wordTable(el, styles) : "";
+
+    if (block) out.push(block);
+    else if (["sdt", "sdtContent", "customXml", "ins", "smartTag"].includes(el.localName)) wordBlocks(el, styles, out);
   }
 
-  return out.filter(Boolean);
+  return out;
 }
 
 export async function readDocx(zip: ZipReader): Promise<string> {

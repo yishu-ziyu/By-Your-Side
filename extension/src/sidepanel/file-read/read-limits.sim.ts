@@ -221,6 +221,21 @@ test("PDF 有一页一直读不完时留下前面的页", async t => {
   assert.deepEqual(read.parts, { kind: "page", count: 4 });
 });
 
+test("单元格里先有大量空行时，后面的正文照样读得到；真写不下才说只读了一部分", async () => {
+  const cell = (inner: string) => word(paragraph("开头") + `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>前</w:t>${inner}</w:r></w:p></w:tc></w:tr></w:tbl>`);
+  const spaced = await readAttachmentFile(cell(`${"<w:br/>".repeat(FILE_TEXT_MAX + 1_000)}<w:t>最后一句</w:t>`), "a");
+  assert.match(spaced.text, /前 最后一句/);
+  assert.equal(spaced.truncated, undefined);
+  assertPartial(await readAttachmentFile(cell(`<w:t>${"长".repeat(FILE_TEXT_MAX + 1_000)}</w:t>`), "a"));
+});
+
+test("许多层相套的长单元格，工作量到顶就停，不会一直占住界面", async () => {
+  const deep = `${"<w:tbl><w:tr><w:tc>".repeat(100)}${paragraph("|".repeat(300_000))}${"</w:tc></w:tr></w:tbl>".repeat(100)}`;
+  const started = performance.now();
+  assertPartial(await readAttachmentFile(word(paragraph("开头") + `<w:tbl><w:tr>${`<w:tc>${deep}</w:tc>`.repeat(60)}</w:tr></w:tbl>`), "a"));
+  assert.ok(performance.now() - started < 15_000, `用了 ${Math.round(performance.now() - started)} 毫秒`);
+});
+
 test("名字极长的标签和层层相套的表格也能很快停下", async () => {
   const long = "w".repeat(1_000_000);
   const started = performance.now();
