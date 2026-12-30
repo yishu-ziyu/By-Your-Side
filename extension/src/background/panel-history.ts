@@ -4,42 +4,74 @@ import type { PanelHistoryEntry, PanelHistoryItem, PanelHistoryServerMessage } f
 import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../../shared/user-facing.js";
 
-import {capturedCite, extractProseCites, type AnswerSource} from "../../../shared/answer-source.js";
-import {splitAnswer} from "../../../shared/answer-cards.js";
+import {AnswerSourceTurns, capturedCite, extractProseCites, type AnswerSource, type AnswerSourceMap} from "../../../shared/answer-source.js";
+import {blockCites, hasAnswerSketch, splitAnswer} from "../../../shared/answer-cards.js";
 
-function sourceWindows(sources:AnswerSource[], entries:PanelHistoryEntry[]):AnswerSource[] {
-  const originals=new Map(sources.map(source=>[source.id,source]));
+function sourceWindows(entries: PanelHistoryEntry[]): Map<AnswerSource, AnswerSource> {
+  const turns = new AnswerSourceTurns();
   const ranges=new Map<AnswerSource,Array<{start:number;end:number}>>();
-  const collect=(cite:{source:string;anchor:string})=>{
+  const collect=(cite:{source:string;anchor:string}, originals: AnswerSourceMap)=>{
     const match=capturedCite(cite,originals);
     if (!match) return;
     const list=ranges.get(match.source) ?? [];
-    list.push({start:Math.max(0,match.start-500),end:match.end+1200});
+    list.push({start:Math.max(0,match.start-500),end:Math.min(match.source.text.length,match.end+1200)});
     ranges.set(match.source,list);
   };
-  const text=entries.map(({item})=>{
-    if(item.kind!=="server"||item.msg.type!=="agent_event")return "\n";
-    const event=item.msg.event;
-    if (event.kind==="text_delta") return event.delta;
-    if (event.kind==="user_delivery") return "\n"+event.delivery.text+"\n";
-    if (event.kind==="fact_check" && event.replacement) return "\n"+event.replacement+"\n";
-    return "";
-  }).join("");
-  for (const part of splitAnswer(text)) {
-    if ("prose" in part) for(const cite of extractProseCites(part.prose)) collect(cite);
-    if ("card" in part && part.card) for (const block of part.card.blocks) {
-      if (block.kind==="diagram") for(const cite of Object.values(block.cites)) if ("anchor" in cite) collect(cite);
+  // WHY: 同一个节点名可以在下一条回答里重用。只拼接同一段输出的增量，不能把独立回复当成一张卡片。
+  const read = (text: string, sources: AnswerSourceMap) => {
+    if (!text.includes("<cite")) return;
+    for (const part of splitAnswer(text)) {
+      if ("prose" in part) for (const cite of extractProseCites(part.prose)) collect(cite, sources);
+      if ("card" in part && part.card) for (const block of part.card.blocks) {
+        for (const cite of blockCites(block)) if ("anchor" in cite) collect(cite, sources);
+      }
     }
+  };
+  let pending = "";
+  let previous: AnswerPiece | null = null;
+  let pendingSources: AnswerSourceMap = turns.current;
+  const flush = () => {
+    read(pending, pendingSources);
+    pending = "";
+    previous = null;
+  };
+
+  for (const { item } of entries) {
+    const piece = answerPiece(item);
+    if (piece) {
+      if (previous && (piece.runId !== previous.runId || piece.sessionId !== previous.sessionId || piece.conversationId !== previous.conversationId)) flush();
+      turns.select(piece.runId);
+      pendingSources = turns.current;
+      pending += piece.event.delta;
+      previous = piece;
+      continue;
+    }
+    if (item.kind === "user") { flush(); turns.beginTurn(); continue; }
+    if (item.msg.type !== "agent_event") {
+      if (item.msg.type === "status" && item.msg.state === "idle") flush();
+      continue;
+    }
+    const event = item.msg.event;
+    if (event.kind === "answer_sources" || event.kind === "user_delivery" || event.kind === "user_delivery_stream" || event.kind === "fact_check") turns.select(item.msg.runId);
+    if (event.kind === "answer_sources") turns.receive(event.sources);
+    else if (event.kind === "user_delivery") { flush(); read(event.delivery.text, turns.current); }
+    else if (event.kind === "user_delivery_stream") read(event.stream.text, turns.current);
+    else if (event.kind === "fact_check" && event.replacement) read(event.replacement, turns.current);
+    else if (["agent_start", "agent_end", "turn_start", "turn_end", "tool_start", "run_stopped"].includes(event.kind)) flush();
   }
-  return [...ranges].map(([source, spans])=>{
+  flush();
+  const windows = new Map<AnswerSource, AnswerSource>();
+  for (const [source, spans] of ranges) {
     const merged:Array<{start:number;end:number}>=[];
     for(const span of spans.sort((a,b)=>a.start-b.start)) {
       const last=merged.at(-1);
       if (last && last.end >= span.start) last.end=Math.max(last.end,span.end);
       else merged.push(span);
     }
-    return {...source,text:merged.map(span=>source.text.slice(span.start,span.end)).join("\n…\n")};
-  });
+    const text = merged.map(span => source.text.slice(span.start, span.end)).join("\n…\n");
+    windows.set(source, source.window || text === source.text ? source : { ...source, text, window: { length: source.text.length, spans: merged } });
+  }
+  return windows;
 }
 
 const DEFAULT_PANEL_HISTORY_LIMIT = 5_000;
@@ -129,6 +161,7 @@ interface HistoryNode {
   prev: HistoryNode | null;
   next: HistoryNode | null;
   streamKey?: string;
+  stoppedSketch?: boolean;
   usageKey?: string;
   planKey?: string;
   receiptKey?: string;
@@ -214,6 +247,12 @@ export class PanelHistory {
     }
   }
 
+  private stopSketch(node: HistoryNode | undefined, runId?: string | null): void {
+    if (!node) return;
+    const stream = deliveryStream(node.entry.item);
+    if (stream && stream.kind !== "ack" && (!runId || stream.runId === runId) && hasAnswerSketch(stream.text)) node.stoppedSketch = true;
+  }
+
   private indexNode(node: HistoryNode): void {
     const item = node.entry.item;
     this.bySeq.set(node.entry.seq, node);
@@ -224,8 +263,13 @@ export class PanelHistory {
 
     if (event.kind === "user_delivery_stream") {
       const key = `${conv}\0${event.stream.id}`;
+      if (event.stream.phase === "cancelled") this.stopSketch(firstInIndex(this.streamNodes, key), event.stream.runId);
       node.streamKey = key;
       addToIndex(this.streamNodes, key, node);
+    } else if (event.kind === "run_stopped") {
+      for (const [key, nodes] of this.streamNodes) {
+        if (key.startsWith(`${conv}\0`)) this.stopSketch(nodes.values().next().value, item.msg.runId);
+      }
     } else if (event.kind === "context_usage") {
       node.usageKey = conv;
       addToIndex(this.usageNodes, conv, node);
@@ -309,12 +353,23 @@ export class PanelHistory {
       item = { ...item, msg: { ...item.msg, event } };
     }
 
-    const stream = item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery_stream" ? item.msg.event.stream : null;
+    const stream = deliveryStream(item);
     const completed = item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery" ? item.msg.event.delivery : null;
 
     if ((stream || completed) && item.kind === "server") {
       const key = `${conversationKey(item.msg.conversationId)}\0${stream?.id ?? completed!.id}`;
-      this.removeIndexed(this.streamNodes, key);
+      const previous = firstInIndex(this.streamNodes, key);
+      const prior = previous && deliveryStream(previous.entry.item);
+      let keep = false;
+      if (previous && prior && stream && prior.kind !== "ack" && stream.kind !== "ack") {
+        if (previous.stoppedSketch && prior.runId === stream.runId) return previous.entry;
+        if (stream.phase === "cancelled" && prior.phase === "streaming" && hasAnswerSketch(prior.text)) {
+          if (prior.runId && stream.runId && prior.runId !== stream.runId) return previous.entry;
+          // WHY: 保留实际显示过的最后一段和独立的取消事件，不能伪造正式答复。
+          keep = true;
+        }
+      }
+      if (!keep) this.removeIndexed(this.streamNodes, key);
     }
 
     if (contextUsage(item) && item.kind === "server") {
@@ -447,6 +502,7 @@ export class PanelHistory {
 
   // WHY: walking backwards from the tail stops as soon as the 256 KB persistence budget fills, avoiding O(N) re-joining and re-serialization of thousands of older entries on every save.
   persistWindow(budgetBytes: number): PanelHistoryEntry[] {
+    let windows: Map<AnswerSource, AnswerSource> | undefined;
     const out: PanelHistoryEntry[] = [];
     let bytes = 0;
     let node = this.tail;
@@ -470,7 +526,8 @@ export class PanelHistory {
         const item=entry.item;
         // WHY: 宿主会话保有完整原文。侧栏窗口容纳不下正文时，仅为已核对过的锚点保留上下文。
         if (bytes+size>budgetBytes && item.kind==="server" && item.msg.type==="agent_event" && item.msg.event.kind==="answer_sources") {
-          const sources=sourceWindows(item.msg.event.sources,this.since());
+          const indexed = windows ??= sourceWindows(this.since());
+          const sources = item.msg.event.sources.flatMap(source => indexed.get(source) ?? []);
           entry={...entry,item:{...item,msg:{...item.msg,event:{kind:"answer_sources",sources}}}};
           size=textEncoder.encode(JSON.stringify(entry)).length+1;
           if (!sources.length || bytes+size>budgetBytes) { node=node.prev; continue; }
@@ -669,6 +726,10 @@ function taskPlan(item: PanelHistoryItem) {
 
 function userDelivery(item: PanelHistoryItem) {
   return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery" ? item.msg.event.delivery : undefined;
+}
+
+function deliveryStream(item: PanelHistoryItem) {
+  return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery_stream" ? item.msg.event.stream : null;
 }
 
 function deliveryIdOf(item: PanelHistoryItem): string | undefined {

@@ -14,6 +14,7 @@ import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citat
 import { openCitedSource, peekCitedSource } from "./answer-sources.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 import { answerUiNet } from "./answer-ui-net.js";
+import { sketchHtml, sketchNotesHtml } from "./answer-sketch.js";
 import { describeSavedToolCapabilities, inferSavedToolCapabilities, TOOL_PAGE_MESSAGE, siteOf, type SavedToolSurface, type ToolCaptionsReply, type ToolPageContent, type ToolPageSection } from "../../../shared/saved-tools.js";
 import { removeTool, saveTool, savedToolWith } from "./saved-tools.js";
 import { isPageElementSource, type PageElementSource } from "../../../shared/protocol.js";
@@ -109,10 +110,16 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
       return `<ul class="gc-checks" data-gc-key="b${i}">${b.items.map((c, j) => keyed(key(j), `<li class="gc-check"><label><input type="checkbox"><span><span class="t">${t(c.text)}</span>${c.note ? `<span class="d">${t(c.note)}</span>` : ""}</span></label></li>`)).join("")}${extra}</ul>`;
     case "callout":
       return keyed(`b${i}`, `<div class="gc-callout ${b.tone}">${t(b.text)}</div>`);
+    case "sketches":
+      return `<div class="gc-sketches" data-gc-key="b${i}">${b.sketches.map((s, j) => {
+        const html = sketchHtml(s, b.cut, sources);
+
+        return keyed(key(j), s.late ? `<div class="gc-sketch gc-ph" aria-hidden="true">${BAR.repeat(3)}${html ? `<div class="gc-sketch gc-sketch-late">${html}</div>` : ""}</div>` : `<div class="gc-sketch"${s.kind ? ` data-sketch="${s.kind}"` : ""}>${html}</div>`);
+      }).join("")}${sketchNotesHtml(b, `b${i}`)}</div>`;
     case "diagram": {
       const cites = Object.entries(b.cites).flatMap(([node, cite]) => { const value = resolveDiagramCite(cite, sources); return value ? [[node, value] as const] : []; });
-      const missing = Object.keys(b.cites).length - cites.length;
-      const list = cites.length ? `<ul class="gc-cites" hidden>${cites.map(([node, c]) => `<li data-node="${esc(node)}" data-from="${esc(c.from ?? "")}" data-source-url="${esc(c.url ?? "")}" data-anchor="${esc(c.anchor ?? "")}" data-before="${esc(c.before ?? "")}" data-near="${esc(c.near ?? "")}">${esc(c.text)}</li>`).join("")}</ul><div class="gc-diagram-hint">点方块看原文</div><div class="gc-quote" hidden><div class="gc-quote-from"></div><q></q>${cites.some(([, c]) => c.url) ? '<div><a class="gc-source-link" hidden target="_blank" rel="noopener noreferrer">查看原文</a></div>' : ""}</div>` : "";
+      const missing = Object.keys(b.cites).length - cites.length + (b.stray ?? 0);
+      const list = cites.length ? `<ul class="gc-cites" hidden>${cites.map(([node, c]) => `<li data-node="${esc(node)}" data-from="${esc(c.from ?? "")}" data-source-url="${esc(c.url ?? "")}" data-anchor="${esc(c.anchor ?? "")}" data-before="${esc(c.before ?? "")}" data-near="${esc(c.near ?? "")}">${esc(c.text)}</li>`).join("")}</ul><div class="gc-diagram-hint gc-diagram-action">点方块看原文</div><div class="gc-quote" hidden><div class="gc-quote-from"></div><q></q>${cites.some(([, c]) => c.url) ? '<div><a class="gc-source-link" hidden target="_blank" rel="noopener noreferrer">查看原文</a></div>' : ""}</div>` : "";
 
       return keyed(`b${i}`, `<div class="gc-diagram" data-diagram="${encodeURIComponent(b.source)}"><div class="gc-diagram-canvas"></div>${list}${missing ? `<div class="gc-diagram-hint">有 ${missing} 处来源未能核对</div>` : ""}</div>`);
     }
@@ -158,7 +165,7 @@ function cardHtml(card: Card, sources?: AnswerSourceMap): string {
   const blocks = card.blocks.map((b, i) => {
     const p = card.pending;
     const joins = p && i === card.blocks.length - 1 && !STANDALONE.has(p.tag) && KIND[p.tag] === b.kind;
-    const items = b.kind === "table" ? b.rows.length : b.kind === "callout" || b.kind === "diagram" || b.kind === "app" ? 0 : b.items.length;
+    const items = b.kind === "table" ? b.rows.length : b.kind === "callout" || b.kind === "diagram" || b.kind === "app" || b.kind === "sketches" ? 0 : b.items.length;
 
     return blockHtml(b, i, joins ? placeholder(p, `b${i}.${items}`, b.kind === "table" ? b.cols.length : 0) : "", card.values, sources);
   });
@@ -297,7 +304,7 @@ async function drawDiagram(figure: HTMLElement): Promise<void> {
     pre.textContent = source;
     canvas.replaceChildren(pre);
 
-    for (const el of figure.querySelectorAll(":scope > .gc-diagram-hint, :scope > .gc-quote")) el.remove();
+    for (const el of figure.querySelectorAll(":scope > .gc-diagram-action, :scope > .gc-quote")) el.remove();
   };
   const cited = new Set([...figure.querySelectorAll<HTMLElement>(":scope > .gc-cites > li")].map((li) => li.dataset.node));
 
@@ -569,7 +576,15 @@ function syncChildren(to: Element, from: Element): void {
 export function dropPlaceholders(root: HTMLElement): void {
   for (const el of root.querySelectorAll<HTMLElement>(".gen-card .gc-app[data-app-live]")) el.outerHTML = `<div class="gc-app"><div class="gc-app-wait"><span>界面没有写完</span></div></div>`;
 
+  for (const el of root.querySelectorAll(".gen-card [data-gc-late][hidden]")) el.removeAttribute("hidden");
+
   for (const el of root.querySelectorAll<HTMLElement>(".gen-card .gc-ph")) {
+    // WHY: 回答中途停下时，已经收到的字要留给用户看，只是标明没写完。
+    if (el.querySelector(":scope > .gc-sketch-late")) {
+      el.classList.remove("gc-ph");
+      el.removeAttribute("aria-hidden");
+      continue;
+    }
     // WHY: 回答结束会清掉占位。没闭合的界面只剩这个占位，清掉后用户只看得到文字。
     if (el.classList.contains("gc-app")) {
       const label = el.querySelector(".gc-app-wait span");
@@ -583,7 +598,7 @@ export function dropPlaceholders(root: HTMLElement): void {
     el.remove();
   }
 
-  for (const el of root.querySelectorAll(".gen-card .gc-stats, .gen-card .gc-steps, .gen-card .gc-options, .gen-card .gc-checks")) if (!el.children.length) el.remove();
+  for (const el of root.querySelectorAll(".gen-card .gc-stats, .gen-card .gc-steps, .gen-card .gc-options, .gen-card .gc-checks, .gen-card .gc-sketches")) if (!el.children.length) el.remove();
   for (const body of root.querySelectorAll(".gen-card > .gc-body:empty")) body.remove();
 }
 

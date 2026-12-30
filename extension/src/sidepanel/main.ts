@@ -1,8 +1,8 @@
 import { confirmAction } from "../shared/confirm-action.js";
-import { sourceExcerpts, receiveSourceExcerpts } from "./answer-sources.js";
+import type { AnswerSourceMap } from "../../../shared/answer-source.js";
 import { createMarginalia } from "./marginalia.js";
 import { attachSourceCitations, captureCitationContext, type CitationContext } from "./sonar-citations.js";
-import { attachAnswerSources } from "./answer-sources.js";
+import { attachAnswerSources, sourceTurns, sourcesForAnswer } from "./answer-sources.js";
 import { factCheckAnswerId, renderFactCheck } from "./fact-check-note.js";
 import { RunOrbActivity, orbStateRuns } from "./run-orb.js";
 import { mountLiveGraph, type LiveGraph } from "./branch-view.js";
@@ -15,12 +15,12 @@ import { createOrb, type OrbHandle } from "./orb.js";
 import { renderMarkdownHtml } from "./markdown.js";
 import { bindAnswerCards, invalidateAppActions, markFreshApp, renderAnswerHtml } from "./answer-cards.js";
 import { appMarkup } from "../../../shared/saved-tools.js";
-import { answerSpeech } from "../../../shared/answer-cards.js";
+import { answerMarkdown, answerSpeech, hasAnswerSketch } from "../../../shared/answer-cards.js";
 import { linkifyPageRefs, quotedNames } from "./page-refs.js";
 import { attachAnswerActions as attachCopyActions, dropShowTab, offerWorkingTab, setAnswerTime, siteGlyph } from "./answer-actions.js";
 import { adoptFillUndo, fillUndoOf, fillUndoLabel, handFillUndoToCard, isFillUndoPending, noteFillUndo, requestFillUndo, resetFillUndo, setFillUndoHost } from "./fill-undo.js";
 import { attachShorten } from "./answer-shorten.js";
-import { revealText } from "./stream-reveal.js";
+import { revealText, showReceivedText } from "./stream-reveal.js";
 import { configureOpenThreads, receiveOpenThreadsTasks, refreshOpenThreads } from "./open-threads.js";
 import { mountVoiceOrb } from "../shared/orb-style.js";
 import { syncColorScheme, syncColorTone } from "../shared/color-tone.js";
@@ -242,9 +242,14 @@ const PANEL_HTML = { FORBID_TAGS: ["style", "link", "meta", "base", "form", "ifr
 
 const DECLINED_ANSWER = '<div class="gen-card send-declined-card"><div class="gc-actions"><button type="button" class="gc-btn primary" data-card-say="现在发送吧">现在发送吧</button></div></div>';
 
-function renderMarkdown(text: string): string {
+function renderFor(answer: HTMLElement): (text: string) => string {
+  const sources = sourcesForAnswer(answer);
+  return text => renderMarkdown(text, sources);
+}
+
+function renderMarkdown(text: string, sources: AnswerSourceMap = sourceTurns.current): string {
   try {
-    return hideTabIdsInHtml(DOMPurify.sanitize(renderAnswerHtml(text, renderMarkdownHtml, sourceExcerpts), PANEL_HTML));
+    return hideTabIdsInHtml(DOMPurify.sanitize(renderAnswerHtml(text, renderMarkdownHtml, sources), PANEL_HTML));
   } catch (error) {
     // WHY: 一条回答排版失败若往外抛，重开侧栏时它后面的整段对话都不会显示；退回纯文字。
     console.error("answer render failed", error);
@@ -1205,7 +1210,7 @@ function renderConversations(): void {
 
 function resetConversationRender(): void {
   if (inspectChip || inspectTimer) queueInspect(null);
-  sourceExcerpts.clear();
+  sourceTurns.clear();
   resetFillUndo();
   resetSendConfirmCards();
   planCardRun = null;
@@ -3703,22 +3708,68 @@ function isSameReplayStaticRender(el: HTMLElement, text: string): boolean {
     && lastReplayStaticRender.epoch === answerSourcesEpoch;
 }
 
-function closeBlocks(): void {
-  if (currentAssistant) {
+const sketchSnapshots = new WeakSet<HTMLElement>();
+const streamRuns = new WeakMap<HTMLElement, string | null>();
+
+function showSketchSnapshot(answer: HTMLElement): boolean {
+  if (sketchSnapshots.has(answer)) return true;
+  if (!hasAnswerSketch(answer.dataset.markdown ?? "")) return false;
+  showReceivedText(answer, renderFor(answer));
+  answer.classList.remove("streaming");
+  if (!answer.querySelector(".gc-sketch-mark.is-incomplete, .gc-sketch-note[data-gc-late]")) {
+    const note = document.createElement("div");
+    note.className = "gc-sketch-note sketch-interruption";
+    note.textContent = "回答未完成";
+    answer.append(note);
+  }
+  // WHY: 只提供复制，不登记任务结果、朗读或触发答后操作。
+  attachCopyActions(answer);
+  sketchSnapshots.add(answer);
+  return true;
+}
+
+function resumeSketch(answer: HTMLElement): void {
+  if (!sketchSnapshots.delete(answer)) return;
+  answer.removeAttribute("title");
+  answer.classList.remove("answer-latest");
+  for (const node of answer.querySelectorAll(":scope > .sketch-interruption, :scope > .answer-actions, :scope > .answer-panel")) node.remove();
+}
+
+function interruptSketches(reason: "stop" | "error" | "offline" | "end", runId?: string | null): void {
+  const matches = (el: HTMLElement) => !runId || !streamRuns.get(el) || streamRuns.get(el) === runId;
+  for (const el of deliveredBubbles.values()) {
+    if (el.dataset.streaming !== "true" || !matches(el)) continue;
+    if (showSketchSnapshot(el) && reason === "stop") el.dataset.streaming = "cancelled";
+  }
+  if (reason === "end") return;
+  for (const el of [leadAnswer?.el, currentAssistant]) {
+    if (el && matches(el)) showSketchSnapshot(el);
+  }
+}
+
+function closeBlocks(disconnected = false): void {
+  if (currentAssistant && !sketchSnapshots.has(currentAssistant)) {
     const answer = currentAssistant;
     if (isSameReplayStaticRender(answer, currentAssistantText)) attachAnswerActions(answer);
-    else revealText(answer, currentAssistantText, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd, after: () => attachAnswerActions(answer) });
+    else revealText(answer, currentAssistantText, { render: renderFor(answer), live: !isReplayingHistory(), final: true, onProgress: scrollToEnd, after: () => attachAnswerActions(answer) });
   }
   lastReplayStaticRender = null;
 
   document.querySelector(".msg.assistant.streaming")?.classList.remove("streaming");
 
-  currentAssistant = null;
-  currentAssistantText = "";
+  if (!disconnected || !currentAssistant || !sketchSnapshots.has(currentAssistant)) {
+    currentAssistant = null;
+    currentAssistantText = "";
+  }
 
   closeLeadDraft();
 
   if (leadAnswer) {
+    if (sketchSnapshots.has(leadAnswer.el)) {
+      if (!disconnected) leadAnswer.phase = "closed";
+      return;
+    }
+    if (/<sketch\s/.test(leadAnswer.text)) revealText(leadAnswer.el, leadAnswer.text, { render: renderFor(leadAnswer.el), live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
     leadAnswer.el.classList.remove("streaming");
     leadAnswer.phase = "closed";
   }
@@ -3743,7 +3794,7 @@ function quietRunForProse(): void {
   run.root.hidden = true;
 }
 
-function appendLeadAnswer(delta: string): void {
+function appendLeadAnswer(delta: string, runId?: string | null): void {
   ensureRun();
 
   if (leadAnswer?.phase === "closed") foldLeadAnswer();
@@ -3753,9 +3804,12 @@ function appendLeadAnswer(delta: string): void {
     leadAnswer = { phase: "streaming", el: addMsg("msg assistant markdown streaming", ""), text: "" };
   }
 
+  if (sketchSnapshots.has(leadAnswer.el)) leadAnswer.el.classList.add("streaming");
+  resumeSketch(leadAnswer.el);
+  streamRuns.set(leadAnswer.el, runId ?? null);
   bindHistorySeq(leadAnswer.el);
   leadAnswer.text += delta;
-  revealText(leadAnswer.el, leadAnswer.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
+  revealText(leadAnswer.el, leadAnswer.text, { render: renderFor(leadAnswer.el), live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
   if (isReplayingHistory()) lastReplayStaticRender = { el: leadAnswer.el, text: leadAnswer.text, epoch: answerSourcesEpoch };
 }
 
@@ -3764,6 +3818,7 @@ function foldLeadAnswer(): void {
   const { el: answer, text, phase } = leadAnswer;
   leadAnswer = null;
   lastReplayStaticRender = null;
+  if (sketchSnapshots.has(answer)) return;
   answer.remove();
 
   if (!currentRun || !text) return;
@@ -3775,7 +3830,7 @@ function foldLeadAnswer(): void {
 
 function keepOpeningLine(line: HTMLElement, text: string): void {
   if (!isSameReplayStaticRender(line, text)) {
-    revealText(line, text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
+    revealText(line, text, { render: renderFor(line), live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
   }
   lastReplayStaticRender = null;
   line.classList.remove("streaming");
@@ -3836,8 +3891,9 @@ function appendTrace(pre: HTMLElement, delta: string): void {
   if (!delta) return;
   const text = (traceText.get(pre) ?? "") + delta;
   traceText.set(pre, text);
+  const sketched = /<sketch\s/.test(text);
 
-  if (canAppendTraceFast(delta)) {
+  if (!sketched && canAppendTraceFast(delta)) {
     const last = pre.lastChild;
     if (last && last.nodeType === Node.TEXT_NODE) (last as Text).appendData(delta);
     else pre.append(document.createTextNode(delta));
@@ -3845,7 +3901,8 @@ function appendTrace(pre: HTMLElement, delta: string): void {
     return;
   }
 
-  const parts = text.replace(/\n{2,}/g, "\n").split(/\*\*([^*\n]+)\*\*/g).map((part, i) => {
+  // WHY: 「执行过程」按纯文字显示；示意的写法对用户是代码，先换成可读的文字，没写完的部分照样保留。
+  const parts = (sketched ? answerMarkdown(text, sourceTurns.current) : text).replace(/\n{2,}/g, "\n").split(/\*\*([^*\n]+)\*\*/g).map((part, i) => {
     if (i % 2 === 0) return part;
 
     const strong = document.createElement("strong");
@@ -3857,13 +3914,16 @@ function appendTrace(pre: HTMLElement, delta: string): void {
   pre.replaceChildren(...parts);
 }
 
-function appendDelta(delta: string): void {
+function appendDelta(delta: string, runId?: string | null): void {
   if (!currentAssistant) {
     currentAssistant = addMsg("msg assistant markdown streaming", "");
   }
+  if (sketchSnapshots.has(currentAssistant)) currentAssistant.classList.add("streaming");
+  resumeSketch(currentAssistant);
+  streamRuns.set(currentAssistant, runId ?? null);
   bindHistorySeq(currentAssistant);
   currentAssistantText += delta;
-  revealText(currentAssistant, currentAssistantText, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
+  revealText(currentAssistant, currentAssistantText, { render: renderFor(currentAssistant), live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
   if (isReplayingHistory()) lastReplayStaticRender = { el: currentAssistant, text: currentAssistantText, epoch: answerSourcesEpoch };
 
   scrollToEnd();
@@ -4315,9 +4375,12 @@ function noteConfirmation(run: RunHost, ev: Extract<AgentUiEvent,{kind:"send_con
   }
 }
 
+const SOURCE_EVENTS = new Set<AgentUiEvent["kind"]>(["answer_sources", "text_delta", "user_delivery", "user_delivery_stream"]);
+
 function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string | null): void {
   if (sessionId && !isLeadSession(sessionId)) return;
 
+  if (SOURCE_EVENTS.has(ev.kind)) sourceTurns.select(runId);
   if (!isReplayingHistory()) observeForCue(ev);
   noteFieldTarget(ev);
 
@@ -4340,14 +4403,14 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       break;
     case "answer_sources":
       answerSourcesEpoch += 1;
-      receiveSourceExcerpts(ev.sources);
+      sourceTurns.receive(ev.sources);
       break;
     case "fact_check": {
       lastReplayStaticRender = null;
       const answer = renderFactCheck(ev, messagesEl, (answer, text) => {
         answer.dataset.markdown = text;
         if (answer === currentAssistant) currentAssistantText = text;
-        revealText(answer, text, { render: renderMarkdown, live: false, final: true, after: () => attachAnswerActions(answer) });
+        revealText(answer, text, { render: renderFor(answer), live: false, final: true, after: () => attachAnswerActions(answer) });
       });
       bindHistorySeq(answer);
       if (!isReplayingHistory()) uiEvent("ui_fact_check", {
@@ -4363,9 +4426,9 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
 
       if (leadDeliveryMode === "explicit") {
         if (leadToolUsed) appendLeadDelta(ev.delta);
-        else appendLeadAnswer(ev.delta);
+        else appendLeadAnswer(ev.delta, runId);
       } else {
-        appendDelta(ev.delta);
+        appendDelta(ev.delta, runId);
       }
 
       break;
@@ -4481,7 +4544,11 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
     case "context_usage":
       modelMenu.usage({ used: ev.used, window: ev.window, model: ev.model });
       break;
+    case "run_stopped":
+      interruptSketches("stop", runId);
+      break;
     case "agent_end":
+      interruptSketches("end", runId);
       closeBlocks();
       memoryInline.flushUsedLine();
       foldLeadAnswer();
@@ -4497,7 +4564,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       artifactCards.apply(ev);
       break;
     case 'user_delivery_stream':
-      handleUserDeliveryStream(ev.stream);
+      handleUserDeliveryStream(ev.stream, runId);
       break;
     case "notice":
       if (ev.aside) {
@@ -4523,6 +4590,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
       }
       break;
     case "error": {
+      interruptSketches("error", runId);
       const copy = describeModelError(ev.message);
 
       if (copy) errorCards.show({ ...copy, ...(ev.modelConnection ? { modelConnection: ev.modelConnection } : {}) }, !isReplayingHistory());
@@ -4544,7 +4612,7 @@ function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string |
   }
 }
 
-function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeliveryStream): void {
+function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeliveryStream, runId?: string | null): void {
   if (s.kind === "ack") {
     if (!isReplayingHistory() && currentRun && s.phase === "streaming" && s.text.trim()) {
       currentRun.aside = s.text.trim();
@@ -4555,19 +4623,32 @@ function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeli
 
   if (s.phase === "streaming") adoptLeadAnswer(s.id, s.kind, s.runId);
   const bubble = deliveredBubbles.get(s.id);
+  const owner = bubble && streamRuns.get(bubble);
+  const incoming = s.runId ?? runId ?? null;
+  if (s.phase === "cancelled" && bubble && owner && incoming && owner !== incoming && hasAnswerSketch(bubble.dataset.markdown ?? "")) return;
   const state = bubble ? { streaming: bubble.dataset.streaming === 'true', cancelled: bubble.dataset.streaming === 'cancelled' } : undefined;
   const plan = deliveryPresentation({ kind: 'stream', phase: s.phase }, state);
 
   if (plan === 'ignore' || plan === 'status') return;
-  if (plan === 'mark_cancelled') { bubble!.dataset.streaming = 'cancelled'; bubble!.title = '这次回答未完成'; return; }
+  if (plan === 'mark_cancelled') {
+    bubble!.dataset.streaming = 'cancelled';
+    bubble!.title = '这次回答未完成';
+    showSketchSnapshot(bubble!);
+    return;
+  }
   if (!bubble) quietRunForProse();
 
   const target = bubble ?? addMsg('msg assistant markdown', '');
   if (!bubble) { target.dataset.deliveryId = s.id; target.dataset.deliveryKind = s.kind; deliveredBubbles.set(s.id, target); }
   bindHistorySeq(target);
 
+  // WHY: 重连时重发同一段并不代表有新内容，仍应允许复制。
+  if (sketchSnapshots.has(target) && target.dataset.markdown === s.text) return;
+  resumeSketch(target);
+  streamRuns.set(target, incoming);
   target.dataset.streaming = 'true';
-  revealText(target, s.text, { render: renderMarkdown, live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
+  revealText(target, s.text, { render: renderFor(target), live: !isReplayingHistory(), final: false, onProgress: scrollToEnd });
+  if (isReplayingHistory()) showSketchSnapshot(target);
   scrollToEnd();
 }
 
@@ -4675,8 +4756,9 @@ function handleUserDelivery(delivery: UserDelivery): void {
   if (plan === 'update_text') {
     const answer = existing!;
     bindHistorySeq(answer);
+    resumeSketch(answer);
     delete answer.dataset.streaming;
-    revealText(answer, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
+    revealText(answer, delivery.text, { render: renderFor(answer), live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
       after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(answer, delivery); attachDeliverySources(answer, delivery); } } });
     existing!.dataset.deliveryKind = delivery.kind;
     voiceUI.deliver?.(delivery);
@@ -4691,7 +4773,7 @@ function handleUserDelivery(delivery: UserDelivery): void {
 
   const bubble = addMsg("msg assistant markdown", "");
   bindHistorySeq(bubble);
-  revealText(bubble, delivery.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
+  revealText(bubble, delivery.text, { render: renderFor(bubble), live: !isReplayingHistory(), final: true, onProgress: scrollToEnd,
     after: () => { if (delivery.kind === 'reply' || delivery.kind === 'finding') { attachAnswerActions(bubble, delivery); attachDeliverySources(bubble, delivery); } } });
   bubble.dataset.deliveryId = delivery.id;
   bubble.dataset.deliveryKind = delivery.kind;
@@ -5117,7 +5199,7 @@ function handleBgMessage(envelope: BgToPanel): void {
         const item = entry.item;
 
         if (item.kind === "server" && item.msg.type === "agent_event" && (item.msg.event.kind === "user_delivery" || item.msg.event.kind === "user_delivery_stream")) {
-          handleAgentEvent(item.msg.event, item.msg.sessionId);
+          handleAgentEvent(item.msg.event, item.msg.sessionId, item.msg.runId);
         }
       }
 
@@ -5237,8 +5319,9 @@ function handleBgMessage(envelope: BgToPanel): void {
   } else if (envelope.state === "connecting") {
     setStatus("retry", "连接中…");
   } else {
+    interruptSketches("offline");
     if (!panelLive(sessionRun.values(), teamView).userHasPage) {
-      closeBlocks();
+      closeBlocks(true);
       finishRun();
       sessionRun.clear();
       applyTeamRun(emptyTeamRun());
@@ -5616,6 +5699,12 @@ function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryRece
   bubble.append(tag, retry);
 }
 
+function showRestoredSketches(restoring: boolean): void {
+  if (!restoring) return;
+  if (leadAnswer) showSketchSnapshot(leadAnswer.el);
+  if (currentAssistant) showSketchSnapshot(currentAssistant);
+}
+
 function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   historyMode = restoring ? "replaying" : "applying_updates";
   // WHY: only for a full restore, since hiding the list loses the scroll position.
@@ -5638,6 +5727,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
         historyOccurredAt = entry.occurredAt;
 
         if (entry.item.kind === "user") {
+          sourceTurns.beginTurn();
           const steering = panelActivity.running && !entry.item.undelivered;
 
           restoreSupersededAnswer();
@@ -5680,6 +5770,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
 
         lastHistorySeq = step.lastSeq;
       }
+      showRestoredSketches(restoring);
     } finally {
       if (wholeConversation) {
         messagesEl.style.display = "";
@@ -5754,6 +5845,7 @@ function connect(): void {
     if (channel.port !== p) return;
     channel = { phase: "disconnected", port: null };
     setTransportConnected(false);
+    interruptSketches("offline");
     voiceUI.disconnect();
     scheduleReconnect();
   });
@@ -5823,6 +5915,7 @@ function replaceDeadPort(): void {
   const dead = channel.port;
   channel = { phase: "disconnected", port: null };
   setTransportConnected(false);
+  interruptSketches("offline");
   voiceUI.disconnect();
 
   try {

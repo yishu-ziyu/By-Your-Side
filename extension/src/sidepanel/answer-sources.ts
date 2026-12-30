@@ -1,11 +1,14 @@
-import { isAnswerSource, capturedCite, type AnswerSource } from '../../../shared/answer-source.js';
-import { canonicalPageKey, extractClaimQuotes } from '../../../shared/citation-match.js';
+import { AnswerSourceTurns, capturedCite, type AnswerSourceMap } from "../../../shared/answer-source.js";
+import { canonicalPageKey, extractClaimQuotes } from "../../../shared/citation-match.js";
 
-export const sourceExcerpts = new Map<string, AnswerSource>();
+export const sourceTurns = new AnswerSourceTurns();
+const answerSources = new WeakMap<HTMLElement, AnswerSourceMap>();
 
-export function receiveSourceExcerpts(value: unknown): void {
-  if (!Array.isArray(value) || value.length > 512) return;
-  for (const source of value) if (isAnswerSource(source) && !sourceExcerpts.has(source.id)) sourceExcerpts.set(source.id, source);
+export function sourcesForAnswer(answer: HTMLElement): AnswerSourceMap {
+  const known = answerSources.get(answer);
+  if (known) return known;
+  answerSources.set(answer, sourceTurns.current);
+  return sourceTurns.current;
 }
 
 import { isPopout, targetWindowId } from "./target-window.js";
@@ -61,11 +64,11 @@ async function waitForLoad(tabId: number, expectedUrl: string, timeoutMs = 10_00
   return matches(await chrome.tabs.get(tabId).catch(() => null));
 }
 
-function quoteLocatorsFor(url: string, claim: string): Array<{ query: string; before: string; near: string }> {
+function quoteLocatorsFor(url: string, claim: string, sources: AnswerSourceMap): Array<{ query: string; before: string; near: string }> {
   const targetKey = canonicalPageKey(url);
   const quotes = extractClaimQuotes(claim);
   if (!quotes.length) return [];
-  const matchingSources = [...sourceExcerpts.values()].filter(source => canonicalPageKey(source.from) === targetKey);
+  const matchingSources = [...sources.values()].filter(source => canonicalPageKey(source.from) === targetKey);
   const out: Array<{ query: string; before: string; near: string }> = [];
 
   for (const quote of quotes) {
@@ -87,8 +90,9 @@ function quoteLocatorsFor(url: string, claim: string): Array<{ query: string; be
   return out;
 }
 
-async function pinpointClaim(tabId: number, url: string, claim: string): Promise<PageElementSource | null> {
-  const locators = quoteLocatorsFor(url, claim);
+async function pinpointClaim(tabId: number, url: string, claim: string, from: Element): Promise<PageElementSource | null> {
+  const answer = from.closest<HTMLElement>(".msg.assistant");
+  const locators = quoteLocatorsFor(url, claim, answer ? sourcesForAnswer(answer) : sourceTurns.current);
 
   if (!locators.length) return null;
   let context = await captureCitationContext({ tabId, url });
@@ -122,7 +126,7 @@ async function openAnswerSource(from: Element, source: UserDeliverySourceRef, cl
   const tabId = opened.tab.id;
   const tab = await waitForLoad(tabId, source.url);
   if (!tab) { toast("来源页已变化，未定位原文"); return; }
-  const passage = claim && tab?.url ? await pinpointClaim(tabId, tab.url, claim) : null;
+  const passage = claim && tab?.url ? await pinpointClaim(tabId, tab.url, claim, from) : null;
 
   if (!passage) {
     if (opened.reused) await chrome.scripting.executeScript({ target: { tabId }, func: () => window.scrollTo({ top: 0 }) }).catch(() => undefined);

@@ -1,4 +1,5 @@
 import { diagramCitationEnd } from "./answer-cards.js";
+import { bareSketchesEnd } from "./answer-sketch.js";
 
 export type StreamBlockKind = "markdown" | "code" | "table" | "card";
 
@@ -21,7 +22,7 @@ export interface BlockSplitResult {
 function classifyBlock(raw: string): StreamBlockKind {
   const trimmed = raw.trimStart();
 
-  if (/^<(?:card|app|ui)[\s>]|^<diagram>/.test(trimmed)) return "card";
+  if (/^<(?:card|app|ui|sketch)[\s>]|^<diagram>/.test(trimmed)) return "card";
   if (/^ {0,3}(?:```|~~~)/.test(trimmed)) return "code";
   if (/^\|.+\|\s*\n\s*\|[\s:|-]+\|/.test(trimmed)) return "table";
 
@@ -48,6 +49,11 @@ function isFenceCloseLine(line: string, fence: Fence): boolean {
 }
 
 function customBlockEnd(source: string, at: number, tag: string): number {
+  if (tag === "sketch") {
+    const span = bareSketchesEnd(source, at);
+
+    return span.writing ? -1 : span.end;
+  }
   const closeTag = `</${tag}>`;
   const closeAt = source.indexOf(closeTag, at);
 
@@ -128,11 +134,11 @@ export class IncrementalBlockFreezer {
 
     while (i < source.length) {
       if (mode === "markdown") {
-        const tagMatch = /^<(card|app|ui)(?=[\s>])|^<diagram>/.exec(source.slice(i));
+        const tagMatch = /^<(card|app|ui|sketch)(?=[\s>])|^<diagram>/.exec(source.slice(i));
 
         if (tagMatch) {
           if (i > blockStart && source.slice(blockStart, i).trim()) { out.push({ start: blockStart, end: i }); blockStart = i; }
-          const endPos = customBlockEnd(source, i + tagMatch[0].length, tagMatch[1] ?? "diagram");
+          const endPos = customBlockEnd(source, tagMatch[1] === "sketch" ? i : i + tagMatch[0].length, tagMatch[1] ?? "diagram");
 
           if (endPos < 0) break;
           out.push({ start: blockStart, end: endPos });
