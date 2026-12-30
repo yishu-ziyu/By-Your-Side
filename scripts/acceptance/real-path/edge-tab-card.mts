@@ -171,7 +171,7 @@ try {
   const readable = slim?.rect ? slim.rect.x >= edge - 14 : false;
   const inset = (px: number) => rp.evaluate(work, `document.querySelector("#crowd").style.right = "${px}px"; true`);
   await inset(5);
-  const thin = await settledTab("文字再靠边时收成细条", t => t.slim && !!t.rect && t.rect.width < 5).catch(() => null);
+  const thin = await settledTab("文字再靠边时收成细条", t => t.slim && !!t.rect && t.rect.width < 3.5).catch(() => null);
   await shot(work, "h-thin.png");
   await inset(14);
   if (slim?.rect) await mouse(work, "mouseMoved", slim.rect.x + slim.rect.width / 2, slim.rect.y + slim.rect.height / 2);
