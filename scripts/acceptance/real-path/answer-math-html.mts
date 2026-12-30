@@ -80,6 +80,14 @@ const MIXED_TABLES = `混合表格如下。
 | --- | --- | --- | --- |
 | Compaction<br>Acknowledgement | 保存决策依据与被拒绝的方案 | Acknowledgement https://example.com/a/very/long/path | Acknowledgement receipt {=months} |
 
+| 指标 | 季度收入 | 同比增长 | 完成情况 | 负责人员 | 更新状态 |
+| --- | --- | --- | --- | --- | --- |
+| 甲 | 已达标 | 百分之五 | 进行中 | 米娅 | 已更新 |
+
+| 权限 | 说明 |
+| --- | --- |
+| Read/Write/Execute/Administration | Authentication,Authorization,Accounting |
+
 混合结束。`;
 
 const CARD_TABLE = `卡片表格如下。
@@ -170,7 +178,7 @@ try {
     return await rp.evaluate(panel, `(() => {
       const lines = (cell) => { const r = document.createRange(); r.selectNodeContents(cell); return new Set([...r.getClientRects()].map(b => Math.round(b.top))).size; };
       const split = (table) => { const hit = []; const walk = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
-        while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/(?<![!-~])[A-Za-z]{2,}(?![!-~])/g)) { const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) hit.push(m[0]); }
+        while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/(?<![A-Za-z0-9])[A-Za-z]{2,}(?![A-Za-z0-9])/g)) { const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) hit.push(m[0]); }
         return hit; };
       return {
         page: document.documentElement.scrollWidth <= innerWidth && document.querySelector("#messages").scrollWidth <= document.querySelector("#messages").clientWidth,
@@ -229,6 +237,9 @@ try {
   const mixedWide = await tablesAt(420, MIXED, "mixed");
   const [withValue, withBreaks] = mixedNarrow.tables as [Table, Table];
   check("短表里带自动算出的数值时，窄栏仍一眼看全", withValue.scroll <= withValue.client && withValue.rows.every(rows => rows === 1), withValue);
+  const [, , manyShort, joined] = mixedNarrow.tables as [Table, Table, Table, Table];
+  check("六列短词表窄栏每格最多两行，不挤成一字一行", manyShort.rows.every(rows => rows <= 2) && mixedNarrow.page, manyShort);
+  check("斜杠和逗号连写的英文只在符号后断开", joined.split.length === 0 && mixedWide.tables[3]!.split.length === 0, { narrow: joined, wide: mixedWide.tables[3]! });
   check("格子里有换行、网址或数值时，普通单词不拆开", withBreaks.split.length === 0 && mixedWide.tables[1]!.split.length === 0 && mixedNarrow.page, { narrow: withBreaks, wide: mixedWide.tables[1]! });
 
   await rp.click(panel, "#input"); await rp.typeText(panel, "列卡片表格"); await rp.pressEnter(panel);
@@ -245,7 +256,7 @@ try {
     return await rp.evaluate(panel, `[...${CARDED}.querySelectorAll("${selector}")].map(t => {
       let box = t; while (box.parentElement && !box.matches(".gen-card") && box.scrollWidth <= box.clientWidth) box = box.parentElement;
       const split = []; const walk = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
-      while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/(?<![!-~])[A-Za-z]{2,}(?![!-~])/g)) { const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+      while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/(?<![A-Za-z0-9])[A-Za-z]{2,}(?![A-Za-z0-9])/g)) { const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
       const card = t.closest(".gen-card");
       return { split, scrolls: !box.matches(".gen-card") && getComputedStyle(box).overflowX === "auto", table: Math.round(t.getBoundingClientRect().width), room: Math.round(t.closest(".gc-body, .gc-evidence").clientWidth) - 28, card: card.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth <= innerWidth };
     })`) as { split: string[]; scrolls: boolean; table: number; room: number; card: boolean }[];
@@ -268,4 +279,4 @@ try {
 }
 
 console.log(`证据：${out}`);
-if (checks.length < 22 || checks.some(c => !c.pass)) process.exitCode = 1;
+if (checks.length < 24 || checks.some(c => !c.pass)) process.exitCode = 1;
