@@ -68,7 +68,7 @@ test('分项中一项排队失败，查询进度后仍只补未收的项',async(
   const ask=await w.send(home,{action:'steer',text:'甲；乙'});
   assert.equal(w.last(home,ask)?.status,'rejected');
   await w.send(home,{text:'进度？',action:'steer'});
-  for(const j of w.queue.list().filter(j=>j.request.text.startsWith('填队列')))w.queue.cancel(j.request.conversationId);
+  for(const j of w.queue.list().filter(j=>j.request.text?.startsWith('填队列')))w.queue.cancel(j.request.conversationId);
   await w.finish(holder,'完成');
   await w.finish(w.queue.list().find(j=>j.request.text==='甲；')!.request.conversationId,'甲完成');
   const again=await retry(w,ask);

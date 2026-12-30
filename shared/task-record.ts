@@ -10,12 +10,13 @@ export interface TaskRecord {
   controlVersion: number;
   state: TaskRecordState;
   updatedAt: number;
+  inputHash?: string;
   delivery?: { id: string; text: string; revision: number };
 }
 
 export const TASK_RECORD_TEXT_MAX = 14000;
 
-const KEYS = new Set(['id', 'originConversationId', 'executionConversationId', 'runId', 'goal', 'revision', 'controlVersion', 'state', 'updatedAt', 'delivery']);
+const KEYS = new Set(['id', 'originConversationId', 'executionConversationId', 'runId', 'goal', 'revision', 'controlVersion', 'state', 'updatedAt', 'delivery', 'inputHash']);
 const DELIVERY_KEYS = new Set(['id', 'text', 'revision']);
 const id = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 const version = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
@@ -23,7 +24,7 @@ const text = (value: unknown, limit: number): value is string => typeof value ==
 
 export function isTaskRecord(value: unknown): value is TaskRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (Object.keys(value).some(key => !KEYS.has(key)) || [...KEYS].some(key => key !== 'delivery' && !Object.hasOwn(value, key))) return false;
+  if (Object.keys(value).some(key => !KEYS.has(key)) || [...KEYS].some(key => key !== 'delivery' && key !== 'inputHash' && !Object.hasOwn(value, key))) return false;
   if (!('id' in value) || !id(value.id)
     || !('originConversationId' in value) || !id(value.originConversationId)
     || !('executionConversationId' in value) || !id(value.executionConversationId)
@@ -33,6 +34,7 @@ export function isTaskRecord(value: unknown): value is TaskRecord {
     || !('controlVersion' in value) || !version(value.controlVersion)
     || !('updatedAt' in value) || !version(value.updatedAt)
     || !('state' in value) || !TASK_RECORD_STATES.some(state => state === value.state)) return false;
+  if ('inputHash' in value && (typeof value.inputHash !== 'string' || !/^[0-9a-f]{32}$/.test(value.inputHash))) return false;
   if (!('delivery' in value) || value.delivery === undefined) return true;
   const delivery = value.delivery;
 

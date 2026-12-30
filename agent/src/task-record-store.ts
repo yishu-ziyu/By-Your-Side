@@ -1,11 +1,12 @@
+import { isInputPlan, type InputPlan } from './input-plan.js';
 import { isTaskRecord, type TaskRecord } from '../../shared/task-record.js';
 import { InProcessLock, type DocumentPersistence } from './document-persistence.js';
 
-function recordsFrom(raw: string): TaskRecord[] {
+function recordsFrom(raw: string): { tasks: TaskRecord[]; plans: InputPlan[] } {
   const file: unknown = JSON.parse(raw);
 
   if (!file || typeof file !== 'object' || Array.isArray(file)
-    || Object.keys(file).some(key => key !== 'format' && key !== 'tasks')
+    || Object.keys(file).some(key => key !== 'format' && key !== 'tasks' && key !== 'plans')
     || !('format' in file) || file.format !== 1
     || !('tasks' in file) || !Array.isArray(file.tasks)
     || !file.tasks.every(isTaskRecord)
@@ -13,7 +14,11 @@ function recordsFrom(raw: string): TaskRecord[] {
     throw new Error('任务记录无法读取，原记录已保留；未接收新改动。');
   }
 
-  return file.tasks;
+  const plans = 'plans' in file ? file.plans : [];
+  if (!Array.isArray(plans) || !plans.every(isInputPlan) || new Set(plans.map(p => p.input)).size !== plans.length) {
+    throw new Error('分派记录无法读取，原记录已保留。');
+  }
+  return { tasks: file.tasks, plans };
 }
 
 function compareRecords(a: TaskRecord, b: TaskRecord): number {
@@ -25,6 +30,35 @@ const TERMINAL_TASK_STATES: ReadonlySet<TaskRecord['state']> = new Set(['complet
 export class TaskRecordStore {
   private readonly lock = new InProcessLock();
   private records: TaskRecord[] = [];
+  private plans = new Map<string, InputPlan>();
+
+  private async write(tasks: TaskRecord[], plans = this.plans): Promise<void> {
+    if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks, ...(plans.size ? { plans: [...plans.values()] } : {}) }));
+  }
+
+  async inputPlan(origin: string, input: string): Promise<InputPlan | undefined> {
+    return this.readLocked(() => {
+      const plan = this.plans.get(input);
+      return plan?.origin === origin ? structuredClone(plan) : undefined;
+    });
+  }
+
+  async savePlan(plan: InputPlan): Promise<void> {
+    const next = structuredClone(plan);
+    if (!isInputPlan(next)) throw new Error('分派记录无效。');
+    await this.exclusive(async () => {
+      const tasks = await this.ensureLoaded();
+      const prior = this.plans.get(next.input);
+      if ((prior?.version ?? 0) !== next.version || (prior && (prior.origin !== next.origin || prior.fingerprint !== next.fingerprint))) {
+        throw new Error('分派记录已经变化，请核对原任务。');
+      }
+      next.version++;
+      const plans = new Map(this.plans).set(next.input, next);
+      await this.write(tasks, plans);
+      this.plans = plans;
+      plan.version = next.version;
+    });
+  }
   private loaded = false;
 
   constructor(private readonly doc?: DocumentPersistence) {}
@@ -39,6 +73,7 @@ export class TaskRecordStore {
     await this.exclusive(async () => {
       if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks: [] }));
       this.records = [];
+      this.plans.clear();
       this.loaded = true;
     });
   }
@@ -47,8 +82,10 @@ export class TaskRecordStore {
     await this.exclusive(async () => {
       const current = await this.ensureLoaded();
       const records = current.filter(record => record.originConversationId !== conversationId && record.executionConversationId !== conversationId);
-      if (current.length === records.length) return;
-      if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks: records }));
+      const plans = new Map([...this.plans].filter(([, plan]) => plan.origin !== conversationId));
+      if (current.length === records.length && plans.size === this.plans.size) return;
+      await this.write(records, plans);
+      this.plans = plans;
       this.records = records;
     });
   }
@@ -112,7 +149,7 @@ export class TaskRecordStore {
       const updated = records.filter(item => item.id !== next.id);
       updated.push(next);
       updated.sort(compareRecords);
-      if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks: updated }));
+      await this.write(updated);
       this.records = updated;
       this.loaded = true;
     });
@@ -134,13 +171,16 @@ export class TaskRecordStore {
     const raw = await this.doc.read();
     if (raw === null) {
       this.records = [];
+      this.plans.clear();
       this.loaded = true;
       return this.records;
     }
 
     let parsed: TaskRecord[];
     try {
-      parsed = recordsFrom(raw);
+      const stored = recordsFrom(raw);
+      this.plans = new Map(stored.plans.map(p => [p.input, p]));
+      parsed = stored.tasks;
     } catch {
       throw new Error('任务记录无法读取，原记录已保留；未接收新改动。');
     }
