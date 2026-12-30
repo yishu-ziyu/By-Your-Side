@@ -55,6 +55,19 @@ test("任务历史：旧版存下的内容读出来就已隐去，补标题时�
   assert.doesNotMatch(formatTaskHistory([...await store.peekByIds(["t1"])], true), /val_/);
   assert.match(raw(), /val_old1/, "只是读一读不改写存档");
   await store.patchLabel("t1", 2, { title: "token=val_new2", next: "下一步" });
-  assert.doesNotMatch(raw(), /val_/);
+  await store.setNotHere("t1", "example.com", true);
+  assert.match(raw(), /val_old1/, "别的改动也不改写用户的原话");
+  assert.doesNotMatch(raw(), /val_new2/);
   assert.match(raw(), /下一步/);
+  assert.doesNotMatch(formatTaskHistory(await store.list(), true), /val_/);
+});
+
+test("任务历史：只换掉密钥本身，前后的话都留着", () => {
+  const after = "，然后打开订单页导出十二条，发给小王";
+  const typed = redactTaskSecrets(entry({ goal: `密码：val_h8${after}`, summary: `密码：请到设置里自行修改${after}`, done: "token：128000 的上下文够用", page: "https://x.example/doc?key=abc12345def" }));
+  assert.equal(typed.goal.endsWith(after), true);
+  assert.doesNotMatch(typed.goal, /val_/);
+  assert.equal(typed.summary, `密码：请到设置里自行修改${after}`);
+  assert.equal(typed.done, "token：128000 的上下文够用");
+  assert.match(typed.page!, /abc12345def/);
 });

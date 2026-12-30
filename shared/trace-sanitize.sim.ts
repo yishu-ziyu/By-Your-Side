@@ -133,10 +133,30 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     const big = `{"keyword":"茶","id":12345678901234567890,"rows":${JSON.stringify(Array.from({ length: 600 }, (_, i) => `第 ${i} 行`))}}`;
     assert.equal((sanitizeTraceForStore({ result: big }) as { result: string }).result, big);
     const deep = "[".repeat(2000) + '"token"' + "]".repeat(2000);
-    assert.equal(JSON.parse(redactDiagnosticJsonlLine(JSON.stringify({ text: deep }))).text, deep);
+    assert.equal(JSON.parse(redactDiagnosticJsonlLine(JSON.stringify({ text: deep }))).text, "[omitted: nested too deep to check]");
     const page = { header: { title: "价格表" }, pageHeader: "Note: 会议改到周三", headers: { A1: "名称" }, news: "Weekly Digest topic=AI 今天的文章；验证码 2026 年上线" };
     assert.deepEqual(JSON.parse(redactDiagnosticJsonlLine(JSON.stringify(page))), page);
     assert.doesNotMatch(redactDiagnosticJsonlLine(JSON.stringify({ headers: [{ name: "X-V", value: "leak1", enabled: true }, { key: "X-W", value: "leak2" }] })), /leak/);
+  });
+
+  it("一行凭据后面还有一行时，两行都隐去", () => {
+    for (const next of [`Cookie: sid=${placeholder("p6")}; b=${placeholder("q7")}`, `X-Api-Key: ${placeholder("r8")}`, `password: ${placeholder("s9")}`]) {
+      const out = String(redactStoredTrace(`Authorization: ${placeholder("t1")}\n${next}`));
+      assert.doesNotMatch(out, /val_/, out);
+    }
+  });
+
+  it("整组请求头里混着中文或特殊名字时，其余照样隐去", () => {
+    const sets = [{ "X-Vendor": "hdr_j1", "X-Note": "中文" }, { ":authority": "a.example", "X-Vendor": "hdr_k2" }];
+    for (const headers of sets) assert.doesNotMatch(redactDiagnosticJsonlLine(JSON.stringify({ headers })), /hdr_/);
+    assert.doesNotMatch(redactDiagnosticJsonlLine(JSON.stringify({ rawHeaders: "GET / HTTP/1.1\nX-Vendor:hdr_l3" })), /hdr_/);
+  });
+
+  it("重复内容再长也很快处理完", () => {
+    const started = performance.now();
+    for (const piece of ["http://" + ":a".repeat(60_000), "eyJ-".repeat(30_000)]) sanitizeTraceForStore({ result: JSON.stringify({ token: "x", body: piece }) });
+    sanitizeTraceForStore({ headers: Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`X-${i}-${"n".repeat(2_000)}`, "v"])) });
+    assert.ok(performance.now() - started < 4_000, `${Math.round(performance.now() - started)} 毫秒`);
   });
 
   it("跨页搬运和任务目标沿用原来的规则，不因记录规则变严而受影响", () => {

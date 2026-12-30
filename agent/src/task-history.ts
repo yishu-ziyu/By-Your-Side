@@ -1,6 +1,6 @@
 import { normalizeMemoryHostname, withNotOnHost } from "../../shared/memory.js";
 import { isTaskHistoryEntry, TASK_HISTORY_MAX, validTaskLabel, type TaskHistoryEntry } from "../../shared/task-history.js";
-import { cleanRecordText } from "../../shared/trace-sanitize.js";
+import { cleanHistoryText } from "../../shared/trace-sanitize.js";
 import { queueDocumentMutation, type DocumentPersistence } from "./document-persistence.js";
 import { isRelevantMemory } from "./memory-relevance.js";
 import { ensureExternalRestoreListener, getExternalRestoreEpoch, onExternalMemoryRestore } from "./memory-store.js";
@@ -62,7 +62,7 @@ function scrubTask(entry: TaskHistoryEntry, clean: (text: string) => string): Ta
 export function redactTaskSecrets(entry: TaskHistoryEntry): TaskHistoryEntry {
   const values = [...new Set([entry.goal, ...entry.revisions].flatMap(secretValues))].sort((a, b) => b.length - a.length);
 
-  return scrubTask(entry, text => cleanRecordText(values.reduce((out, value) => out.split(value).join(TASK_SECRET_PLACEHOLDER), text)));
+  return scrubTask(entry, text => cleanHistoryText(values.reduce((out, value) => out.split(value).join(TASK_SECRET_PLACEHOLDER), text)));
 }
 
 function withoutRoute(task: TaskHistoryEntry): TaskHistoryEntry {
@@ -71,6 +71,9 @@ function withoutRoute(task: TaskHistoryEntry): TaskHistoryEntry {
 
   return rest;
 }
+
+// WHY: an older record is cleaned only where it is shown or given to the model; the saved words are the user's and stay as they are.
+const shownTask = (task: TaskHistoryEntry): TaskHistoryEntry => scrubTask(withoutRoute(task), cleanHistoryText);
 
 interface HistoryFile { format: 1; tasks: TaskHistoryEntry[] }
 
@@ -128,7 +131,7 @@ function cloneTaskEntries(tasks: readonly TaskHistoryEntry[]): TaskHistoryEntry[
 }
 
 function buildTaskSlot(persisted: string | null, epoch: number, tasks: TaskHistoryEntry[], invalid: unknown[], readOnly: boolean): CachedTaskSlot {
-  const sortedPublic = tasks.map(withoutRoute).sort((a, b) => b.endedAt - a.endedAt);
+  const sortedPublic = tasks.map(shownTask).sort((a, b) => b.endedAt - a.endedAt);
   const byId = new Map<string, TaskHistoryEntry>();
   for (const task of sortedPublic) byId.set(task.id, task);
   return { persisted, epoch, tasks, sortedPublic, byId, invalid, readOnly, dirtyUsage: false, flushTimer: null, cancelRestoreHook: null };
@@ -208,7 +211,7 @@ export class TaskHistoryStore {
   }
 
   async patchLabel(id: string, endedAt: number, label: { title: string; next: string }): Promise<void> {
-    await this.mutate(tasks => tasks.map(task => (task.id === id && task.endedAt === endedAt ? redactTaskSecrets({ ...task, title: label.title, next: label.next }) : task)));
+    await this.mutate(tasks => tasks.map(task => (task.id === id && task.endedAt === endedAt ? { ...task, title: cleanHistoryText(label.title), next: cleanHistoryText(label.next) } : task)));
   }
 
   async markUsed(ids: readonly string[], now: number): Promise<void> {
@@ -327,8 +330,7 @@ export class TaskHistoryStore {
           const tasks: TaskHistoryEntry[] = [];
           const invalid: unknown[] = [];
           for (const item of file.tasks as unknown[]) {
-            // WHY: older records were cleaned by looser rules; only what looks like a secret itself is dropped here, and the file changes with the next ordinary save.
-            if (isTaskHistoryEntry(item)) tasks.push(scrubTask(item, cleanRecordText));
+            if (isTaskHistoryEntry(item)) tasks.push(item);
             else invalid.push(item);
           }
           slot = buildTaskSlot(raw, epoch, tasks, invalid, false);
@@ -369,7 +371,7 @@ export class TaskHistoryStore {
       // WHY: a read-only host can acknowledge a skipped write. Only a later read establishes committed history.
       bumpTaskContentVersion(this.doc);
 
-      return cloneTaskEntries(next.map(withoutRoute));
+      return cloneTaskEntries(next.map(shownTask));
     }));
   }
 }

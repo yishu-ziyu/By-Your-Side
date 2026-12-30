@@ -1,5 +1,5 @@
 // WHY: these names decide what a local record (trace, voice diagnostic, task history) may keep. SENSITIVE_FIELD_NAME is separate: it decides which page fields may be read or filled.
-const CREDENTIAL_NAME = /(?:^|-)(?:[a-z]*(?:password|passwd|token)|pwd|passcode|passphrase|secret|jwt|otp|pin|credentials?|authorization|cookies?|sessionid|(?:api|access|private|secret|auth|client|signing|encryption|subscription)-?key)$|(?:密码|口令|密钥|秘钥|令牌|验证码|校验码|动态码|安全码)$/; // WHY: hardcode-ok 这是记录里的字段名，不是猜用户意图。
+const CREDENTIAL_NAME = /(?:^|-)(?:[a-z]*(?:password|passwd|pwd|token)(?:-(?:confirm|confirmation|value|v))?|passcode|passphrase|secret|jwt|otp|pin|cvv|cvc|auth|credentials?|authorization|cookies?|sessionid|(?:api|access|private|secret|auth|client|signing|encryption|subscription)-?key)$|(?:密码|口令|密钥|秘钥|令牌|验证码|校验码|动态码|安全码)$/; // WHY: hardcode-ok 这是记录里的字段名，不是猜用户意图。
 
 const TYPED_CODE = /(?:password|passwd|pwd|passcode|pin|otp|密码|口令|验证码|校验码|动态码|安全码)$/i; // WHY: hardcode-ok 这是记录里的字段名，不是猜用户意图。
 
@@ -21,30 +21,43 @@ const URL_SECRET_PARAM_RE = /([?#&;](?:password|passwd|pwd|secret|token|access[_
 
 export function cleanCredentials(text: string): string {
   return text
-    .replace(/data:image\/[^;,\s]+;base64,[A-Za-z0-9+/=]+/g, "[image omitted]")
+    .replace(/data:image\/[^;,\s]{1,64};base64,[A-Za-z0-9+/=]+/g, "[image omitted]")
     .replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [redacted]")
     .replace(URL_SECRET_PARAM_RE, "$1[redacted]")
     .replace(/((?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|密码|口令)["']?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, "[redacted]")
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@");
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{1,4096}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, "[redacted]")
+    .replace(/(https?:\/\/)[^\s/@]{1,256}?:[^\s/@]{1,1024}@/gi, "$1[redacted]@");
 }
 
-const STATED_SECRET = /(密码|口令|验证码|校验码|动态码|安全码|密钥|秘钥|令牌|(?<![A-Za-z])(?:password|passwd|passcode|passphrase|otp|cvv|(?:api|access|private|secret|client)[ _-]?key)(?![A-Za-z]))((?:\\*["'])?(?:\s*(?:应该是|应当是|改成|改为|换成|是|为|is\b|[:：=]))*\s*(?:\\*["'])?)([A-Za-z0-9][\w!@#$%^*+./~-]{3,}|[零一二三四五六七八九幺]{4,})(?!\s*[年月日])/giu; // WHY: hardcode-ok 这是记录里要隐去的说法，不是猜用户意图。
+const STATED_SECRET = /(authorization|(?<![A-Za-z])(?:token|secret|verification code|pin)(?![A-Za-z])|密码|口令|验证码|校验码|动态码|安全码|密钥|秘钥|令牌|(?<![A-Za-z])(?:password|passwd|passcode|passphrase|otp|cvv|(?:api|access|private|secret|client)[ _-]?key)(?![A-Za-z]))((?:\\*["'])?(?:[^\S\r\n]*(?:应该是|应当是|就是|用的是|设为|设成|改成|改为|换成|是|为|is\b|[:：=]))*[^\S\r\n]*(?:\\*["'])?)(\d{2,4}(?:[ -]\d{2,4}){1,3}(?![\w-])|[A-Za-z0-9][\w!?@#$%^*+./~-]{3,}|[０-９]{4,}|[零一二三四五六七八九幺]{4,})(?!\s*[年月日])/giu; // WHY: hardcode-ok 这是记录里要隐去的说法，不是猜用户意图。
 
 function looksSecret(label: string, value: string): boolean {
-  if (/^(?:\d+|[零一二三四五六七八九幺]+)$/u.test(value)) return TYPED_CODE.test(label) || /^cvv$/i.test(label); // WHY: hardcode-ok 判断记录里的值像不像验证码，不是猜用户意图。
+  if (/^(?:[\d -]+|[０-９]+|[零一二三四五六七八九幺]+)$/u.test(value)) return TYPED_CODE.test(label) || /^(?:cvv|verification code)$/i.test(label); // WHY: hardcode-ok 判断记录里的值像不像验证码，不是猜用户意图。
 
   return value.length >= 6 && /[A-Za-z]/.test(value) && /\d/.test(value);
 }
 
 // WHY: page text, transfers and task goals keep the narrower cleanCredentials: there "令牌：128000" or "API key: required" is ordinary content. A record may drop more, but only where the value itself looks like a secret, and only that one place.
 export function cleanRecordText(text: string): string {
-  return cleanCredentials(text
+  return cleanCredentials(cleanStatedSecrets(text));
+}
+
+// WHY: task history is read again as prose, so only the secret itself goes; the sentence around it stays, also where a label is followed by plain words.
+export function cleanHistoryText(text: string): string {
+  return cleanStatedSecrets(text)
+    .replace(/\bBearer\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]{6,}/gi, "Bearer [redacted]")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{1,4096}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, "[redacted]")
+    .replace(/(https?:\/\/)[^\s/@]{1,256}?:[^\s/@]{1,1024}@/gi, "$1[redacted]@")
+    .replace(URL_SECRET_PARAM_RE, (whole, name: string, value: string) => !/^[?#&;]key=$/i.test(name) && looksSecret(name, value) ? `${name}[redacted]` : whole);
+}
+
+function cleanStatedSecrets(text: string): string {
+  return text
     .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=[^\r\n]*/gi, "Digest [redacted]")
-    .replace(/(authorization\s*[:=：]\s*)[a-z][\w-]*\s+[^\s"'<>\\]+/gi, "$1[redacted]")
-    .replace(/(\bcookie\s*[:=]\s*)[\w.-]+=[^\r\n"'\\]*/gi, "$1[redacted]")
+    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+[^\s"'<>\\]+/gi, "$1[redacted]")
+    .replace(/(\bcookie[^\S\r\n]*[:=][^\S\r\n]*)[\w.-]+=[^\r\n"'\\]*/gi, "$1[redacted]")
     .replace(/((?:password|passwd|pwd|secret|token|api[_-]?key)\\+["']\s*:\s*\\+["'])[^"'\\]+/gi, "$1[redacted]")
-    .replace(STATED_SECRET, (whole, label: string, link: string, value: string) => looksSecret(label, value) ? `${label}${link}[redacted]` : whole));
+    .replace(STATED_SECRET, (whole, label: string, link: string, value: string) => looksSecret(label, value) ? `${label}${link}[redacted]` : whole);
 }
 
 function credentialWords(name: string): string {
@@ -59,7 +72,10 @@ function holdsCredential(key: string, value: unknown): boolean {
   return typeof value !== "number" || TYPED_CODE.test(credentialWords(key));
 }
 
-function describesCredential(target: unknown, name: unknown): boolean {
+function describesCredential(object: Record<string, unknown>): boolean {
+  const target = object.target ?? object.selector;
+  const name = object.name ?? object.label ?? object.key ?? object.field;
+
   if (typeof target === "string" && SENSITIVE_TARGET.test(target.slice(0, 1024))) return true;
 
   return typeof name === "string" && holdsCredential(name, "");
@@ -104,17 +120,29 @@ export function redactDiagnosticJsonlLine(line: string): string {
   return `${JSON.stringify(redactStoredTrace(parsed))}\n`;
 }
 
+const NESTED_DEPTH_MAX = 200;
+
+function nestedDeeperThan(value: object, max: number): boolean {
+  let level: object[] = [value];
+
+  for (let depth = 0; level.length; depth++) {
+    if (depth > max) return true;
+    level = level.flatMap(item => Object.values(item).filter((child): child is object => child !== null && typeof child === "object"));
+  }
+
+  return false;
+}
+
 // WHY: a record often holds another record as text. It is rewritten only when something in it has to go; otherwise the text stays exactly as it was.
 function withoutNestedSecrets(text: string, full: boolean): string {
-  const parsed = parsedRecord(text);
+  const parsed = text.length <= MAX_TEXT ? parsedRecord(text) : undefined;
 
   if (!parsed) return text;
 
-  try {
-    const clean = JSON.stringify(scrubTrace(parsed, full, false));
+  if (nestedDeeperThan(parsed, NESTED_DEPTH_MAX)) return "[omitted: nested too deep to check]";
+  const clean = JSON.stringify(scrubTrace(parsed, full, false));
 
-    return clean === JSON.stringify(parsed) ? text : clean;
-  } catch { return text; }
+  return clean === JSON.stringify(parsed) ? text : clean;
 }
 
 function isGoalCheckObject(obj: Record<string, unknown>): boolean {
@@ -133,18 +161,21 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
   const max = limits ? { text: rootHasGoalCheck ? 512_000 : MAX_TEXT, depth: 12, entries: 256, key: 256 } : { text: Infinity, depth: Infinity, entries: Infinity, key: Infinity };
 
   function headerValue(name: string, value: unknown, depth: number): unknown {
+    budget.nodes -= 1;
+    budget.chars -= name.length;
+
     return PLAIN_HEADERS.has(name.trim().toLowerCase()) && typeof value === "string" ? visit(value, depth) : "[redacted]";
   }
 
   // WHY: table headers and page headers use the same word; an exchange header has a plain ASCII name and value.
-  const isExchangeHeader = (name: unknown, value: unknown): name is string => typeof name === "string" && /^[\w-]+$/.test(name) && !(typeof value === "string" && /[^\t\x20-\x7e]/.test(value));
+  const isExchangeHeader = (name: unknown, value: unknown): name is string => typeof name === "string" && /^:?[\w-]+$/.test(name) && !(typeof value === "string" && /[^\t\x20-\x7e]/.test(value));
 
   function visitHeaders(key: string, value: unknown, depth: number): unknown {
-    if (!/^(?:request|response)?[-_]?headers$/i.test(key) || !value) return undefined;
+    if (!/^(?:request|response|raw|extra)?[-_]?headers$/i.test(key) || !value) return undefined;
 
     if (typeof value === "string") {
-      return /^[\w-]+:\s/.test(value) ? value.slice(0, max.text).split(/\r?\n/).map(line => {
-        const [, name, rest] = /^([\w-]+):\s*(.*)$/.exec(line) ?? [];
+      return /^:?[\w-]+:/m.test(value) ? value.slice(0, Math.min(max.text, budget.chars)).split(/\r?\n/).slice(0, max.entries).map(line => {
+        const [, name, rest] = /^(:?[\w-]+):\s*(.*)$/.exec(line) ?? [];
 
         return name === undefined ? visit(line, depth) : `${name}: ${String(headerValue(name, rest, depth))}`;
       }).join("\n") : undefined;
@@ -161,9 +192,9 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
       return isExchangeHeader(name, item.value) ? { ...visit(item, depth) as object, value: headerValue(name, item.value, depth) } : visit(item, depth);
     });
 
-    if (!Object.entries(value).every(([name, item]) => isExchangeHeader(name, item))) return undefined;
+    if (!Object.entries(value).some(([name, item]) => isExchangeHeader(name, item))) return undefined;
 
-    return Object.fromEntries(Object.entries(value).slice(0, max.entries).map(([name, item]) => [cleanText(name.slice(0, max.key), full, record), headerValue(name, item, depth)]));
+    return Object.fromEntries(Object.entries(value).slice(0, Math.max(0, Math.min(max.entries, budget.nodes))).map(([name, item]) => [cleanText(name.slice(0, max.key), full, record), headerValue(name, item, depth)]));
   }
 
   function visitText(value: string, depth: number): unknown {
@@ -217,8 +248,7 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
       return { type: "image", mimeType: visit(object.mimeType ?? object.mediaType, depth + 1), base64Chars, omitted: true, ...meta };
     }
 
-    const target = object.target ?? object.selector;
-    const sensitive = describesCredential(target, object.name);
+    const sensitive = describesCredential(object);
     const inputTool = full && /^(fill|type_text|browser_run)$/.test(String(object.toolName ?? object.name ?? ""));
     const result: Record<string, unknown> = Object.create(null);
     let count = 0;
