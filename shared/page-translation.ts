@@ -19,6 +19,7 @@ export interface TranslationReceipt {
   translated: number;
   remaining: number;
   unsupported: number;
+  controls?: number;
   blocks: TranslationBlock[];
   applied?: number;
   incompleteReason?: 'page-changing' | 'batch-limit' | 'model-output';

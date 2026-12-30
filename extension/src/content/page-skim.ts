@@ -1,4 +1,4 @@
-import type { SkimPoint } from "../../../shared/page-assist.js";
+import type { SkimPlacement, SkimPoint } from "../../../shared/page-assist.js";
 import { PAPER_TOKENS } from "./ask-styles.js";
 import { collectTextNodes } from "./page-notes.js";
 
@@ -90,13 +90,27 @@ function blockOf(range: Range): Element {
   return el ?? document.body;
 }
 
+const linesUpChildren = (element: Element): boolean => /flex|grid/.test(getComputedStyle(element).display);
+
+// WHY: placed next to a flex or grid column, a note becomes one more column and can shrink to the width of a time stamp.
+function noteSpot(block: Element): { element: Element; inside: boolean } {
+  let element = block;
+
+  while (element !== document.body && element.parentElement && linesUpChildren(element.parentElement)) {
+    if (!linesUpChildren(element)) return { element, inside: true };
+    element = element.parentElement;
+  }
+
+  return { element, inside: element === document.body || INSIDE.has(element.tagName) };
+}
+
 export class PageSkimLayer {
   private host: HTMLDivElement | null = null;
   private notes: HTMLElement[] = [];
   private mounted: MountedPoint[] = [];
   private styleTag: HTMLStyleElement | null = null;
 
-  apply(points: SkimPoint[]): { matched: number; missed: string[] } {
+  apply(points: SkimPoint[]): { matched: number; missed: string[]; placement?: SkimPlacement } {
     this.clear();
     const plain = buildTextIndex(false);
     let uncited: TextIndex | null = null;
@@ -153,7 +167,7 @@ export class PageSkimLayer {
       window.addEventListener("scroll", this.reposition, { passive: true, capture: true });
       window.addEventListener("resize", this.reposition, { passive: true });
     }
-    return { matched: matched.length, missed };
+    return { matched: matched.length, missed, placement: inMargin ? "margin" : "below" };
   }
 
   clear(): void {
@@ -209,8 +223,9 @@ export class PageSkimLayer {
         note.textContent = point.note;
         return note;
       }));
-      if (block === document.body || INSIDE.has(block.tagName)) block.append(host);
-      else block.after(host);
+      const spot = noteSpot(block);
+      if (spot.inside) spot.element.append(host);
+      else spot.element.after(host);
       this.notes.push(host);
     }
   }

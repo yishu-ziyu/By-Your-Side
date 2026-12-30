@@ -8,7 +8,7 @@ import { chooseOptions, type OptionSpec } from "../../shared/choose-options.js";
 import { WRITE_VALUE_JS, type Written } from "../../shared/write-value.js";
 import { rangeIssueOf, type InputRangeReadout } from "../../../../shared/page-readout.js";
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
-import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSource, type PageInteractionMessage, type ToolContract } from "../../../../shared/protocol.js";
+import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSource, type MarkLabelSpot, type PageInteractionMessage, type ToolContract } from "../../../../shared/protocol.js";
 import { textSha256 } from "../../../../shared/copied-field.js";
 import { copyUnitCount, parseCopyTextRange, selectCopyText, type CopyTextRange } from "../../../../shared/copy-range.js";
 import { copyTargetIdentity, readFillSource } from "./read-element.js";
@@ -2833,18 +2833,18 @@ export async function mark(
     if (!end.object?.objectId) throw notExecuted(new Error(`ref ${params.through} 已失效，操作未执行。请重新 snapshot 后使用新的 ref`));
     await assertSameDocument(tabId, observedDocument);
 
-    await mutateOnBackendNode(tabId, backendNodeId, `function(end,label,target,id,actions,options) {
+    const spot = await mutateOnBackendNode<MarkLabelSpot | undefined>(tabId, backendNodeId, `function(end,label,target,id,actions,options) {
       const {range, rect} = (${observedNodeRange.toString()}).call(this,end,(${OBSERVED_NODE_RECT_JS}));
-      window.__sideagent.cursor.for(id).mark(rect,label ?? undefined,target,actions ?? undefined,options,range);
+      return window.__sideagent.cursor.for(id).mark(rect,label ?? undefined,target,actions ?? undefined,options,range);
     }`, [new CdpObjectArg(end.object.objectId), params.label ?? null, params.target, cid, actions, { style, motion }], contextId, undefined, writeGuard ?? readGuard);
 
-    return { marked: true };
+    return { marked: true, ...(spot ? { label: spot } : {}) };
   }
 
-  await callCursorAt(tabId, located, cid, "mark", [params.label ?? null, params.target, actions, { style, motion }], observedDocument, writeGuard ?? readGuard);
+  const spot = await callCursorAt<MarkLabelSpot | undefined>(tabId, located, cid, "mark", [params.label ?? null, params.target, actions, { style, motion }], observedDocument, writeGuard ?? readGuard);
   if (backendNodeId !== undefined) recordCircled(tabId, backendNodeId);
 
-  return { marked: true };
+  return { marked: true, ...(spot ? { label: spot } : {}) };
 }
 
 async function locateTarget(tabId: number, target: string, beforeDispatch?: DispatchGuard | GuardPair): Promise<{ backendNodeId?: number; rect: DomRect }> {

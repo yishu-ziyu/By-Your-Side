@@ -1,6 +1,9 @@
 import type { TranslationCommand, TranslationReceipt, TranslationMode, TranslationFont, TranslationPageResult } from '../../../shared/page-translation.js';
 
-export function translationInPage(command: TranslationCommand): TranslationPageResult {
+// WHY: hardcode-ok button label on the page, not user words; a button that pays, sends, submits or deletes keeps its own label, because the user and the confirmation step both read it.
+export const ACTION_BUTTON = '^(?:pay|buy|check ?out|purchase|place|order|send|post|publish|tweet|reply|submit|confirm|delete|remove|erase|destroy|archive|close|deactivate|terminate|book|reserve|register|apply|sign|log|enroll|rsvp|subscribe|unsubscribe)\\b|^(?:支付|付款|购买|下单|结算|发送|发布|发表|回复|提交|确认|确定|删除|清空|注销|归档|预订|预约|报名|申请|注册|登录|投递|订阅)';
+
+export function translationInPage(command: TranslationCommand, actionButton = '^$'): TranslationPageResult {
   let mutated = false;
   let applied = 0;
 
@@ -9,7 +12,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
 
   type Override = {element: HTMLElement; property: string; value: string; priority: string; hadStyle: boolean; applied: string};
 
-  type Block = {pendingMark?: HTMLElement; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; overrides?: Override[]};
+  type Block = {pendingMark?: HTMLElement; id: string; element: HTMLElement; segments: Segment[]; output?: HTMLElement; overrides?: Override[]; unplaced?: boolean};
 
   type Scope = { url: string; targets: Map<HTMLElement, Array<{ node: Text; original: string }>> };
 
@@ -18,7 +21,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont; color: string;
     next: number; blocks: Map<HTMLElement, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
     restore: () => void; markTimer?: ReturnType<typeof setTimeout>;
-    pageChanged: () => void; dirty: boolean; scannedAt: number; scanCost: number; skipped: number;
+    pageChanged: () => void; dirty: boolean; scannedAt: number; scanCost: number; skipped: number; controls: number; contentButtons: WeakSet<Element>;
   };
 
   const looks = (owner?: {mode?: TranslationMode; fontSize?: number | null; fontFamily?: TranslationFont; color?: string}) => ({mode: owner?.mode ?? 'bilingual' as const, fontSize: owner?.fontSize ?? null, fontFamily: owner?.fontFamily ?? 'original' as const, color: owner?.color ?? 'original'});
@@ -42,15 +45,61 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     return segment?.node === node && node.data === (state?.mode === 'translated' ? segment.translation ?? segment.original : segment.original) ? segment.original : node.data;
   };
 
-  const excluded = 'script,style,noscript,textarea,input,select,button,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
+  const excluded = 'script,style,noscript,textarea,input,select,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
 
+  const contentButtons = state?.contentButtons ?? new WeakSet<Element>();
+  const actionRule = new RegExp(actionButton, 'i');
+  const keptButtons = new Set<Element>();
+  const buttonKinds = new Map<Element, boolean>();
+
+  // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. Once judged as content it stays so, because its text changes when translated.
+  const isContentButton = (button: HTMLButtonElement) => {
+    if (contentButtons.has(button)) return true;
+    const known = buttonKinds.get(button);
+    if (known !== undefined) return known;
+    const texts: string[] = [];
+    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (!node.parentElement?.closest(excluded) && (node as Text).data.trim()) texts.push((node as Text).data);
+    const label = texts.join(' ').replace(/\s+/g, ' ').trim();
+    const words = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
+    const acts = Boolean(button.form && button.type === 'submit') || actionRule.test(label);
+    const content = !acts && (words >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
+    buttonKinds.set(button, content);
+    if (content) contentButtons.add(button);
+    return content;
+  };
+
+  const lineUp = new Map<Element, boolean>();
+  const linesUpChildren = (element: Element) => {
+    let row = lineUp.get(element);
+    if (row === undefined) lineUp.set(element, row = /flex|grid/.test(getComputedStyle(element).display));
+    return row;
+  };
+
+  // WHY: a style read after each write makes the page lay itself out again every time; on a long page that took seconds.
+  const readLayout = (blocks: Block[]) => { for (const {element} of blocks) if (linesUpChildren(element) && element.parentElement) linesUpChildren(element.parentElement); };
+
+  const boxInside = (from: HTMLElement, limit: HTMLElement) => {
+    let element = from;
+    while (element !== limit && element.parentElement && /^(?:inline|contents|ruby)/.test(getComputedStyle(element).display)) element = element.parentElement;
+    return element;
+  };
+
+  const taggedOf = (parent: HTMLElement) => (parent.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,div,section,article,main') ?? parent) as HTMLElement;
+
+  // WHY: a translation added to a flex or grid box becomes one more column in it, so each column is its own paragraph; text in a button stays in that button and keeps its click.
   const paragraphOf = (text: Text): HTMLElement | null => {
     const parent = text.parentElement;
 
     if (!parent || !text.data.length || parent.closest(excluded)) return null;
     if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') return null;
+    const button = parent.closest('button');
 
-    return (parent.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,div,section,article,main') ?? parent) as HTMLElement;
+    if (button && !isContentButton(button)) { if (/\p{L}/u.test(text.data)) keptButtons.add(button); return null; }
+    const tagged = taggedOf(parent);
+
+    if (button && tagged !== button && tagged.contains(button)) return boxInside(parent, button);
+    return linesUpChildren(tagged) ? boxInside(parent, tagged) : tagged;
   };
 
   const readParagraphs = (root: HTMLElement = document.body) => {
@@ -168,13 +217,44 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       element, nodes, text: normalize(nodes.map((node, index) => original(element, node, index)).join('')),
     }));
     const scope: Scope = { url: location.href, targets: new Map() };
+    const compact = (text: string) => text.replace(/\s+/g, '');
+
+    // WHY: a quote may run across the columns of one entry, such as its time, title and summary.
+    const acrossColumns = (quote: string) => {
+      const entries = new Map<HTMLElement, typeof paragraphs>();
+      for (const p of paragraphs) {
+        const entry = p.element.closest<HTMLElement>('button') ?? taggedOf(p.element);
+        if (entry !== p.element) entries.set(entry, [...(entries.get(entry) ?? []), p]);
+      }
+      const found = [...entries].flatMap(([entry, parts]) => {
+        let text = '';
+        const spans = new Map<HTMLElement, [number, number]>();
+        const walker = document.createTreeWalker(entry, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.parentElement?.closest(excluded)) continue;
+          const part = parts.find(p => p.nodes.includes(node as Text)), from = text.length;
+          text += compact(part ? original(part.element, node as Text, part.nodes.indexOf(node as Text)) : (node as Text).data);
+          if (part) spans.set(part.element, [spans.get(part.element)?.[0] ?? from, text.length]);
+        }
+        const start = text.indexOf(quote);
+        return start < 0 ? [] : [parts.filter(p => { const [from, to] = spans.get(p.element)!; return from < start + quote.length && to > start; })];
+      });
+      return found.length === 1 ? found[0]! : [];
+    };
 
     for (const quote of command.scope.quotes) {
-      const matches = paragraphs.filter(p => p.text.includes(normalize(quote)));
-      if (matches.length !== 1) throw new Error('原文摘录没有唯一对应的段落，请核对原文，未翻译页面。');
-      const { element, nodes } = matches[0]!;
-      if (tooLarge(nodes) || scope.targets.has(element)) throw new Error('请为每个可翻译的段落提供一条独立摘录，未翻译页面。');
-      scope.targets.set(element, nodes.map((node, index) => ({ node, original: original(element, node, index) })));
+      const direct = paragraphs.filter(p => p.text.includes(normalize(quote)));
+      const matches = direct.length ? direct : acrossColumns(compact(quote));
+      const excerpt = `「${[...normalize(quote)].slice(0, 40).join('')}」`;
+      if (direct.length > 1) throw new Error(`原文摘录没有唯一对应的段落，请核对原文，未翻译页面。${excerpt}在页面上有 ${direct.length} 处，请引用更完整的一句。`);
+      if (!matches.length) {
+        const inButton = [...keptButtons].some(button => compact(button.textContent ?? '').includes(compact(quote)));
+        throw new Error(`原文摘录没有唯一对应的段落，请核对原文，未翻译页面。${excerpt}${inButton ? '是操作按钮上的字，不在页面上翻译。' : '没有找到。'}`);
+      }
+      for (const { element, nodes } of matches) {
+        if (tooLarge(nodes)) throw new Error(`${excerpt}所在的段落太长，无法在页面上翻译，未翻译页面。`);
+        scope.targets.set(element, nodes.map((node, index) => ({ node, original: original(element, node, index) })));
+      }
     }
 
     if (state && !stale && (
@@ -199,7 +279,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
       token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
       ...looks(command), next: 0,
       blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
-      pageChanged: () => {}, dirty: true, scannedAt: 0, scanCost: 0, skipped: 0,
+      pageChanged: () => {}, dirty: true, scannedAt: 0, scanCost: 0, skipped: 0, controls: 0, contentButtons,
     };
     const owned = state;
     state.restore = () => { clearTimeout(owned.markTimer); owned.observer.disconnect();
@@ -262,7 +342,7 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     mutated = true;
 
     if (block.segments.every(s => s.translation !== undefined)) unmark(block);
-    block.output?.remove(); block.output = undefined;
+    block.output?.remove(); block.output = undefined; block.unplaced = false;
 
     for (const segment of block.segments) segment.node.data = current.mode === 'translated' ? segment.translation ?? segment.original : segment.original;
 
@@ -291,7 +371,12 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
         } else output.append(document.createTextNode(segment.translation!));
       }
 
-      block.element.append(output); block.output = output;
+      const {element} = block, around = element.parentElement;
+
+      if (!linesUpChildren(element)) element.append(output);
+      else if (around && !linesUpChildren(around) && !element.matches('li,td,th,dt,dd,main,body')) element.after(output);
+      else { output.style.gridColumn = '1 / -1'; output.style.flex = '1 1 auto'; element.append(output); }
+      block.output = output;
     } else if (!block.overrides) {
       const override = (element: HTMLElement, property: string, value: string, priority: string) => {
         const {style} = element, saved = {element, property, value: style.getPropertyValue(property), priority: style.getPropertyPriority(property), hadStyle: element.hasAttribute('style')};
@@ -307,6 +392,22 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     }
   };
 
+  // WHY: a page can squeeze an added line to a character or two whatever its styles say, so its real width is read once everything is in place; a translation nobody can read is taken out and reported.
+  const dropSqueezed = (written: Block[]) => {
+    const squeezed = written.filter(({output, segments}) => {
+      if (!output) return false;
+      const box = output.getBoundingClientRect(), em = parseFloat(getComputedStyle(output).fontSize);
+      if (!box.height || box.width >= em * 6 || box.height <= em * 4) return false;
+      const source = document.createRange();
+      source.setStartBefore(segments[0]!.node); source.setEndAfter(segments.at(-1)!.node);
+      return source.getBoundingClientRect().width > box.width * 2;
+    });
+
+    for (const block of squeezed) { block.output!.remove(); block.output = undefined; block.unplaced = true; }
+
+    return squeezed.length;
+  };
+
   const applyDisplay = () => {
     if (scope || lookKeys.every(key => command[key] === undefined)) return;
     if (current.scope && [...current.blocks.values()].some(b => !inScope(b.element) && b.segments.some(s => s.translation !== undefined))) {
@@ -317,7 +418,10 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
 
     for (const key of lookKeys) if (command[key] !== undefined) Object.assign(current, {[key]: command[key]});
 
-    for (const block of current.blocks.values()) if (block.segments.every(s => s.translation !== undefined)) render(block);
+    const shown = [...current.blocks.values()].filter(block => block.segments.every(s => s.translation !== undefined));
+    readLayout(shown);
+    for (const block of shown) render(block);
+    dropSqueezed(shown);
   };
   applyDisplay();
 
@@ -330,11 +434,13 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
 
     if (unchanged.length < affected.length) current.dirty = true;
 
+    readLayout(unchanged);
     for (const block of unchanged) {
       for (const s of block.segments) s.translation = translations.get(s.id)!;
       render(block);
       applied++;
     }
+    applied -= dropSqueezed(unchanged);
     syncTranslatedAttr(current);
   }
 
@@ -366,7 +472,9 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   };
   const scanPage = () => {
     const startedAt = performance.now();
+    keptButtons.clear();
     current.skipped = syncBlocks();
+    current.controls = scopedGroups ? 0 : keptButtons.size;
     current.dirty = false;
     current.scannedAt = performance.now();
     current.scanCost = current.scannedAt - startedAt;
@@ -423,9 +531,8 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
   const blocks: TranslationReceipt['blocks'] = checkedBatch().map(block => ({id: block.id, segments: block.segments.map(s => ({id: s.id, text: s.original}))}));
 
   if (command.action === 'begin' || command.action === 'collect' || command.action === 'apply') {
-    if (command.action !== 'apply') for (const block of pending) {
-      if (block.pendingMark?.isConnected) continue;
-
+    const unmarked = command.action === 'apply' ? [] : pending.filter(block => !block.pendingMark?.isConnected && !linesUpChildren(block.element));
+    for (const block of unmarked) {
       if (!document.getElementById('sideagent-translation-style')) {
         const style = document.createElement('style'); style.id = 'sideagent-translation-style';
         style.textContent = '@keyframes sideagent-translation-wait{from{background-position:200% 0}to{background-position:0 0}}@media (prefers-reduced-motion:reduce){[data-bys-translation="pending"]{animation:none!important}}';
@@ -445,8 +552,10 @@ export function translationInPage(command: TranslationCommand): TranslationPageR
     }, 185_000);
   }
 
+  const unplaced = eligible.filter(b => b.unplaced).length;
+  const keptLabels = () => current.controls ? {controls: current.controls} : {};
   const receipt: Omit<TranslationReceipt, 'tabId'> = {document: current.token, language: current.language, ...looks(current),
-    translated: eligible.length - pending.length, remaining: pending.length, unsupported: current.skipped, blocks};
+    translated: eligible.length - pending.length - unplaced, remaining: pending.length, unsupported: current.skipped + unplaced, blocks, ...keptLabels()};
 
   if (command.action === 'apply') receipt.applied = applied;
   current.observer.takeRecords();

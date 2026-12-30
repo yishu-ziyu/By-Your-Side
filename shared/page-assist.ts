@@ -1,3 +1,5 @@
+export type SkimPlacement = "margin" | "below";
+
 export interface SkimPoint {
   id: string;
   quote: string;

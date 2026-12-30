@@ -601,13 +601,13 @@ function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostD
     return { total, items };
   };
   const crossOriginIframes = readCrossOriginIframes();
-  type Block={element:HTMLElement;output?:HTMLElement;segments:Array<{node:Text;original:string;translation?:string}>};
+  type Block={element:HTMLElement;output?:HTMLElement;unplaced?:boolean;segments:Array<{node:Text;original:string;translation?:string}>};
 
   const state=(globalThis as typeof globalThis & {__bysTranslation?:{token:string;url:string;mode:'bilingual'|'translated';fontFamily:'original'|'songti';color:string;blocks:Map<HTMLElement,Block>}}).__bysTranslation;
   const url=new URL(location.href);url.hash='';
 
   if(!state||state.url!==url.href)return {translation:null,marks,crossOriginIframes};
-  const blocks=[...state.blocks.values()].filter(b=>b.segments.every(s=>s.translation!==undefined));
+  const blocks=[...state.blocks.values()].filter(b=>!b.unplaced&&b.segments.every(s=>s.translation!==undefined));
 
   const displayValid=blocks.length>0&&blocks.every(b=>{
     if(!b.element.isConnected||!b.segments.every(s=>s.node.isConnected&&b.element.contains(s.node)&&s.node.data===(state.mode==='translated'?s.translation:s.original)))return false;
