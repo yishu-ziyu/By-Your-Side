@@ -31,7 +31,11 @@ export function cleanCredentials(text: string): string {
 
 const STATED_SECRET = /(authorization|(?<![A-Za-z])(?:token|secret|verification code|pin)(?![A-Za-z])|密码|口令|验证码|校验码|动态码|安全码|密钥|秘钥|令牌|(?<![A-Za-z])(?:password|passwd|passcode|passphrase|otp|cvv|(?:api|access|private|secret|client)[ _-]?key)(?![A-Za-z]))((?:\\*["'])?(?:[^\S\r\n]*(?:应该是|应当是|就是|用的是|设为|设成|改成|改为|换成|是|为|is\b|[:：=]))*[^\S\r\n]*(?:\\*["'])?)(\d{2,4}(?:[ -]\d{2,4}){1,3}(?![\w-])|[A-Za-z0-9][\w!?@#$%^*+./~-]{3,}|[０-９]{4,}|[零一二三四五六七八九幺]{4,})(?!\s*[年月日])/giu; // WHY: hardcode-ok 这是记录里要隐去的说法，不是猜用户意图。
 
+const VERSION_OR_DATE = /^(?:v?\d+(?:\.\d+)+|(?:19|20)\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?)$/i;
+
 function looksSecret(label: string, value: string): boolean {
+  if (VERSION_OR_DATE.test(value)) return false;
+
   if (/^(?:[\d -]+|[０-９]+|[零一二三四五六七八九幺]+)$/u.test(value)) return TYPED_CODE.test(label) || /^(?:cvv|verification code)$/i.test(label); // WHY: hardcode-ok 判断记录里的值像不像验证码，不是猜用户意图。
 
   return value.length >= 6 && /[A-Za-z]/.test(value) && /\d/.test(value);
@@ -54,7 +58,7 @@ export function cleanHistoryText(text: string): string {
 function cleanStatedSecrets(text: string): string {
   return text
     .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=[^\r\n]*/gi, "Digest [redacted]")
-    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+[^\s"'<>\\]+/gi, "$1[redacted]")
+    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+(?![\w-]+(?::|[^\S\r\n]+[:=]|=(?![=\s]|$)))[^\s"'<>\\]+/gi, "$1[redacted]") // WHY: a next word that names its own value is another field on the same line, not the rest of this one.
     .replace(/(\bcookie[^\S\r\n]*[:=][^\S\r\n]*)[\w.-]+=[^\r\n"'\\]*/gi, "$1[redacted]")
     .replace(/((?:password|passwd|pwd|secret|token|api[_-]?key)\\+["']\s*:\s*\\+["'])[^"'\\]+/gi, "$1[redacted]")
     .replace(STATED_SECRET, (whole, label: string, link: string, value: string) => looksSecret(label, value) ? `${label}${link}[redacted]` : whole);
@@ -133,11 +137,40 @@ function nestedDeeperThan(value: object, max: number): boolean {
   return false;
 }
 
+function endOfQuoted(text: string, from: number, slashes: number): number {
+  for (let at = text.indexOf('"', from); at !== -1; at = text.indexOf('"', at + 1)) {
+    let before = 0;
+    while (before <= slashes && text[at - 1 - before] === "\\") before += 1;
+
+    if (before <= slashes) return at - before;
+  }
+
+  return text.length;
+}
+
+// WHY: a record that is too long or cut off cannot be read as one, but its field names still say which values have to go. It is gone through once, whatever its length.
+function withoutNamedSecrets(text: string): string {
+  if (!/^\s*["[{]/.test(text)) return text;
+  let out = "";
+  let from = 0;
+
+  for (const match of text.matchAll(/(\\{0,15})"([^"\\\r\n]{1,64})\1"\s{0,64}:\s{0,64}(?:\1"|(-?\d[\d.]{0,64}))/g)) {
+    const [whole, slashes, name, number] = match;
+
+    if (match.index < from || !holdsCredential(name!, number === undefined ? "" : Number(number))) continue;
+    const start = match.index + whole.length;
+    out += `${text.slice(from, start - (number?.length ?? 0))}[redacted]`;
+    from = number === undefined ? endOfQuoted(text, start, slashes!.length) : start;
+  }
+
+  return out + text.slice(from);
+}
+
 // WHY: a record often holds another record as text. It is rewritten only when something in it has to go; otherwise the text stays exactly as it was.
 function withoutNestedSecrets(text: string, full: boolean): string {
   const parsed = text.length <= MAX_TEXT ? parsedRecord(text) : undefined;
 
-  if (!parsed) return text;
+  if (!parsed) return withoutNamedSecrets(text);
 
   if (nestedDeeperThan(parsed, NESTED_DEPTH_MAX)) return "[omitted: nested too deep to check]";
   const clean = JSON.stringify(scrubTrace(parsed, full, false));

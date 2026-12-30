@@ -59,6 +59,19 @@ function scrubTask(entry: TaskHistoryEntry, clean: (text: string) => string): Ta
   return changed ? redacted : entry;
 }
 
+// WHY: a placeholder can be longer than what it replaces; one label that no longer fits must not make the whole record unreadable.
+function withLabels(task: TaskHistoryEntry, labels: { title: string; next: string }): TaskHistoryEntry {
+  const labelled = { ...task };
+
+  for (const key of ["title", "next"] as const) {
+    const label = cleanHistoryText(labels[key]);
+
+    if (validTaskLabel(label)) labelled[key] = label;
+  }
+
+  return labelled;
+}
+
 export function redactTaskSecrets(entry: TaskHistoryEntry): TaskHistoryEntry {
   const values = [...new Set([entry.goal, ...entry.revisions].flatMap(secretValues))].sort((a, b) => b.length - a.length);
 
@@ -211,7 +224,7 @@ export class TaskHistoryStore {
   }
 
   async patchLabel(id: string, endedAt: number, label: { title: string; next: string }): Promise<void> {
-    await this.mutate(tasks => tasks.map(task => (task.id === id && task.endedAt === endedAt ? { ...task, title: cleanHistoryText(label.title), next: cleanHistoryText(label.next) } : task)));
+    await this.mutate(tasks => tasks.map(task => (task.id === id && task.endedAt === endedAt ? withLabels(task, label) : task)));
   }
 
   async markUsed(ids: readonly string[], now: number): Promise<void> {

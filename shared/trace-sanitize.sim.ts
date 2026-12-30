@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { assertTransferable, protectedResult } from "./page-transfer.js";
-import { redactDiagnosticJsonlLine, redactStoredTrace, sanitizeTrace, sanitizeTraceForStore } from "./trace-sanitize.js";
+import { cleanHistoryText, redactDiagnosticJsonlLine, redactStoredTrace, sanitizeTrace, sanitizeTraceForStore } from "./trace-sanitize.js";
 
 // WHY: composed here so that no fixture reads like a stored password; none of these was ever a real credential.
 const placeholder = (tag: string): string => ["val", tag].join("_");
@@ -144,6 +144,31 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
       const out = String(redactStoredTrace(`Authorization: ${placeholder("t1")}\n${next}`));
       assert.doesNotMatch(out, /val_/, out);
     }
+  });
+
+  it("同一行里接着写的下一项也隐去，带等号结尾的凭据照样整个隐去", () => {
+    for (const next of [`Cookie: sid=${placeholder("p6")}`, `X-Api-Key: ${placeholder("r8")}`, `password: ${placeholder("s9")}`]) {
+      const line = `Authorization: ${placeholder("t1")} ${next}`;
+      for (const out of [String(redactStoredTrace(line)), cleanHistoryText(line)]) assert.doesNotMatch(out, /val_/, out);
+    }
+    for (const scheme of ["Basic", "Custom"]) assert.doesNotMatch(cleanHistoryText(`Authorization: ${scheme} ${placeholder("w2")}== 之后重试`), /val_/);
+  });
+
+  it("记录太长或被截断时，仍按字段名隐去；其余内容不动", () => {
+    const filler = "说明文字".repeat(20_000);
+    const record = { confirmPassword: placeholder("one"), "安全码": 1234, note: filler, inner: JSON.stringify({ clientSecret: `a"${placeholder("two")}`, title: "保留" }), tokens: 1200 };
+    for (const text of [JSON.stringify(record), JSON.stringify(record).slice(0, -1)]) {
+      const out = String(redactStoredTrace(text));
+      assert.doesNotMatch(out, /val_|1234/);
+      assert.ok(out.includes(filler) && out.includes("保留") && out.includes("1200"));
+    }
+    const started = performance.now();
+    for (const piece of ["\\", '"', '\\"', '"a":"', '"token":"\\']) redactStoredTrace("[" + piece.repeat(100_000));
+    assert.ok(performance.now() - started < 5_000, `${Math.round(performance.now() - started)} 毫秒`);
+  });
+
+  it("版本号和日期不当成密钥", () => {
+    for (const text of ["整理 token v1.2.3 的变更说明", "验证码 2026-12-31 上线", "密码 2024-10 更新过"]) assert.equal(cleanHistoryText(text), text);
   });
 
   it("整组请求头里混着中文或特殊名字时，其余照样隐去", () => {

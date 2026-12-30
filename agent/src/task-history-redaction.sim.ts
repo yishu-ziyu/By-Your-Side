@@ -71,3 +71,14 @@ test("任务历史：只换掉密钥本身，前后的话都留着", () => {
   assert.equal(typed.done, "token：128000 的上下文够用");
   assert.match(typed.page!, /abc12345def/);
 });
+
+test("任务历史：补上的标题隐去后放不下时只是不写标题，整条记录照样读得到", async () => {
+  const { doc } = memoryDoc([entry({ outcome: "partial" })]);
+  const store = new TaskHistoryStore(doc);
+  await store.patchLabel("t1", 2, { title: "整理 token abc123 的变更说明文档哦", next: "发给小王" });
+  store.invalidateCache();
+  const [read] = await store.list();
+  assert.equal(read?.goal, "配置服务");
+  assert.equal(isTaskHistoryEntry(read), true);
+  assert.equal(read?.next, "发给小王");
+});
