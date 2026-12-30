@@ -129,3 +129,54 @@ test('分派记录拒绝过期写入，清空和删除原会话后不复活',asy
   await store.clear();
   assert.equal(await store.inputPlan(home,'abc'),undefined);
 });
+
+test('同文重试换了附带页也不能复用成功记录',async()=>{
+  const w=conversationWorld();await w.manager.ensureDefault();
+  const ask=await w.send(home,{text:'整理资料',pages:[{title:'A',url:'https://a.invalid',tabId:1}]});
+  const changed=await w.send(home,{...retryRequest(ask,w.panelRun(home)),pages:[{title:'B',url:'https://b.invalid',tabId:2}]});
+  assert.equal(w.last(home,changed)?.status,'rejected');
+  assert.equal(count(w,'整理资料'),1);
+  w.manager.dispose();
+});
+
+test('普通会话正在交付 A，已排队 B 先于此时到达的 C',async()=>{
+  let release!:()=>void;
+  const gate=new Promise<void>(done=>{release=done});
+  const w=conversationWorld(undefined,{slowHandover:()=>gate,route:text=>[{action:'chat',text}]});
+  await w.manager.ensureDefault();await w.send(home,{text:'A'});
+  const b=await w.send(home,{action:'steer',text:'B'});
+  assert.equal(w.last(home,b)?.status,'queued');
+  await w.finish(home,'A 的回答');
+  const incoming=w.send(home,{text:'C'});
+  await settle();release();await incoming;await settle();
+  await w.finish(home,'第二条的回答');await settle();
+  assert.deepEqual(w.started(home),['A','B','C']);
+  w.manager.dispose();
+});
+
+test('已经完成的分项被删除后重试，不能靠进程内成功记录误报仍在队列',async()=>{
+  const w=conversationWorld();
+  await w.manager.ensureDefault();
+  await w.send(home,{text:'主任务'});
+  const ask=await w.send(home,{text:'子任务',action:'steer'});
+  const id=w.queue.list()[0]!.request.conversationId;
+  await w.finish(id,'完成');
+  await w.manager.deleteConversation(id);
+  const again=await w.send(home,retryRequest(ask,w.panelRun(home)));
+  assert.equal(w.last(home,again)?.status,'rejected');
+  assert.equal(w.queue.list().length,0);
+  w.manager.dispose();
+});
+
+test('待办在接收存档阶段失败，重试不得把失败当成正在排队',async()=>{
+  const w=conversationWorld(undefined,{persistAccepted:id=>{if(id!==home)throw Error('子任务无法保存')}});
+  await w.manager.ensureDefault();
+  await w.send(home,{text:'主任务'});
+  const q=await w.send(home,{action:'steer',text:'子项'});
+  await settle();
+  assert.equal(count(w,'子项'),0);
+  assert.equal(w.queue.list()[0]?.state,'failed');
+  const again=await w.send(home,retryRequest(q,w.panelRun(home)));
+  assert(!['accepted','queued'].includes(w.last(home,again)!.status));
+  w.manager.dispose();
+});
