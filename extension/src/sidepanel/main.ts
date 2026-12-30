@@ -3607,7 +3607,7 @@ function runCheckStatus(run: RunHost): { text: string; tone: "ok" | "warn" | nul
   if (run.check === "done") return run.answer?.hostNote
     ? { text: "页面结果还没核实", tone: "warn" }
     : { text: "已核对页面", tone: "ok" };
-  const notDone = run.receipt.failed ? `有 ${run.receipt.failed} 步没做成` : "还没做成";
+  const notDone = run.receipt.failed ? `有 ${run.receipt.failed} 步没做成` : "还没做完";
 
   if (run.check === "not_done") return resumeCardShown() ? null : { text: notDone, tone: "warn" };
 

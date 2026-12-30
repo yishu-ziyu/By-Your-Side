@@ -33,6 +33,12 @@ export interface TaskResultItem extends TaskResultRegistration {
   evidence: TaskResultEvidence | null;
   reason?: string;
   supersededBy?: string;
+  // WHY: an attempt that never ran (yielded to the user, declined, precondition unmet) is a step, not something still owed to the user.
+  notRun?: true;
+}
+
+export function isUnrunAttempt(item: Pick<TaskResultItem, "status" | "notRun">): boolean {
+  return item.status === "blocked" && item.notRun === true;
 }
 
 export function resultToolHasWriteEffect(tool:string):boolean {
@@ -150,6 +156,7 @@ export function isTaskResultItem(v: unknown): v is TaskResultItem {
     && TASK_RESULT_ITEM_STATUSES.includes(r.status)
     && (r.evidence === null || isTaskResultEvidence(r.evidence))
     && (r.reason === undefined || text(r.reason, 100))
+    && (r.notRun === undefined || r.notRun === true)
     && (r.supersededBy === undefined || typeof r.supersededBy === 'string' && taskId(r.supersededBy));
 }
 

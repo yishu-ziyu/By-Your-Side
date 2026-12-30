@@ -3,7 +3,7 @@ import { TaskGoalBook } from './task-goals.js';
 import type { ServerMessage, PageContext, Attachment } from "../../shared/protocol.js";
 import type { TaskProgressSnapshot, UserDelivery, UserDeliveryRemainingItem, UserDeliverySourceRef, VoiceConversationContext } from "../../shared/voice.js";
 import { USER_DELIVERY_FACT_DESCRIPTION_MAX, USER_DELIVERY_FACT_ITEM_MAX, USER_DELIVERY_SOURCE_MAX, deliveryTextWithNote } from "../../shared/voice.js";
-import { foldedEffects, deriveResultDescription, extractResultTarget, isSupersededUnknown, resultLocksWhenUnknown, resultToolHasWriteEffect, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration } from "../../shared/task-results.js";
+import { foldedEffects, deriveResultDescription, extractResultTarget, isSupersededUnknown, isUnrunAttempt, resultLocksWhenUnknown, resultToolHasWriteEffect, RESULT_VERIFY_READ_TOOLS, type TaskResultRegistration } from "../../shared/task-results.js";
 import { UserDeliveryLedger } from "./user-delivery-ledger.js";
 import { TaskResultBook } from "./task-results.js";
 import { sanitizeTrace } from "../../shared/trace-sanitize.js";
@@ -81,7 +81,7 @@ export class TaskProgress {
   private latestResult: NonNullable<VoiceConversationContext["latestResult"]> | null = null;
   private readonly ledger: UserDeliveryLedger;
   private readonly members = new Map<string, "running" | "paused" | "idle" | "failed">();
-  private readonly tools = new Map<string, { member: string; name: string; action: string; since: number; target: string | null; tabId:number|null; readVersion:number; write:boolean; durableEffect:boolean; tabAction?:string }>();
+  private readonly tools = new Map<string, { member: string; name: string; action: string; since: number; target: string | null; tabId:number|null; readVersion:number; write:boolean; durableEffect:boolean; tabAction?:string; stepFailure?:'not_run'|'failed' }>();
   private readonly readback=new TaskReadback();
   private readonly completedReads=new Map<string,{name:string;readVersion:number}>();
   private failureLimit=false;
@@ -129,7 +129,7 @@ export class TaskProgress {
       if (delivered.length >= USER_DELIVERY_FACT_ITEM_MAX) break;
     }
 
-    const allRemaining = items.filter((item) => ["pending", "blocked", "unknown"].includes(item.status) && !('tool' in item && isSupersededUnknown(item, executionItems)));
+    const allRemaining = items.filter((item) => ["pending", "blocked", "unknown"].includes(item.status) && !('tool' in item && (isSupersededUnknown(item, executionItems) || isUnrunAttempt(item))));
     const remaining: UserDeliveryRemainingItem[] = [];
 
     for (const item of allRemaining) {
@@ -392,6 +392,20 @@ return;}
  for (const member of new Set([...this.tools.values()].map(t=>t.member))) this.results.abandonMember(member); this.tools.clear(); this.members.clear(); this.turnText = ""; this.notifyUpdate(); }
   hasFinding(): boolean { return this.ledger.hasFinding(); }
   markPlayback(id: string, status: "speaking" | "played"): UserDelivery | null { return this.ledger.markPlayback(id, status); }
+  // WHY: a program that stopped on one of its steps adds no fact of its own, and an attempt that never ran is not a failure of what the user asked.
+  private settleAttempt(member: string, e: Extract<import("../../shared/protocol.js").AgentUiEvent, {kind:"tool_end"}>, started: {stepFailure?:'not_run'|'failed'}): 'ran' | 'unrun' | 'repeats_step' {
+    const program = e.parentToolCallId ? this.tools.get(`${member}:${e.parentToolCallId}`) : undefined;
+    const neverRan = e.executionFact === 'not_executed';
+
+    if (program) program.stepFailure = !e.isError ? undefined : neverRan ? 'not_run' : 'failed';
+
+    if (!e.isError) return 'ran';
+
+    if (started.stepFailure) return started.stepFailure === 'not_run' ? 'unrun' : 'repeats_step';
+
+    return neverRan ? 'unrun' : 'ran';
+  }
+
   observe(message: ServerMessage): void {
     const member = "sessionId" in message ? message.sessionId ?? "main" : "main";
     const staleRun = "runId" in message && typeof message.runId === "string" && this.runId !== null && message.runId !== this.runId;
@@ -563,11 +577,15 @@ if(page)this.recoveryInput.page=page;
       }
 
       const fact = e.executionFact;
+      const attempt = this.settleAttempt(member, e, started);
+      const unrun = attempt === 'unrun';
 
       if (!this.cancelled) {
-        this.lastAction = { action: started.action, failed: e.isError, at: this.clock(), ...(e.isError && e.reason ? {reason:e.reason.slice(0,100)} : {}) };
+        if (attempt === 'ran') {
+          this.lastAction = { action: started.action, failed: e.isError, at: this.clock(), ...(e.isError && e.reason ? {reason:e.reason.slice(0,100)} : {}) };
 
-        if(!isResultMetaTool(e.name))this.lastBrowserFailed=e.isError;
+          if(!isResultMetaTool(e.name))this.lastBrowserFailed=e.isError;
+        }
 
         if (started.durableEffect && fact !== 'not_executed') this.goals.invalidatePage(started.tabId);
 
@@ -584,9 +602,9 @@ if(page)this.recoveryInput.page=page;
           this.completedReads.set(key,{name:e.name==="navigate"?"snapshot":e.name,readVersion:started.readVersion});
         }
 
-        if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) this.lastReadAt = this.lastAction.at;
+        if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) this.lastReadAt = this.clock();
         this.results.noteEnd({ toolCallId: e.toolCallId, name: e.name, target: started.target, member, runId: this.runId, failed: e.isError, executionFact: fact,
-          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed });
+          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, ...(e.isError ? {notRun:unrun} : {}) });
 
         if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
 

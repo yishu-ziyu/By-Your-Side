@@ -152,7 +152,7 @@ const TOOL_ERROR_REASONS: Array<[RegExp, string]> = [
 export function plainToolError(errorText: string): string {
   const text = errorText.trim();
 
-  if (!text) return "没做成";
+  if (!text) return "";
   const download = /^Download failed[^:]*:\s*([^.。\n]{1,20})/.exec(text)?.[1]?.trim();
   if (download && /[一-鿿]/.test(download)) return download;
 
@@ -164,7 +164,8 @@ export function plainToolError(errorText: string): string {
 
   for (const [pattern, reason] of TOOL_ERROR_REASONS) if (pattern.test(text)) return reason;
 
-  return "没做成";
+  // WHY: a placeholder stored as a cause reads back as one, and then stands in for the name of what was not done.
+  return "";
 }
 
 const INTERNAL_ERROR_TEXT = /[{}[\]<>]|\b[a-z]{2,}[ _.:][a-z]{2,}\b|\b[A-Z]+_[A-Z_]+\b|\b(?:snapshot|ref|worker|selector|tabId|undefined|null|Error)\b/;
@@ -218,13 +219,14 @@ export function toolEndForUi<T extends { kind: "tool_end"; name: string; isError
   const { resultText, ...rest } = event;
   const text = resultText ?? "";
   const pageTitle = event.isError ? null : (event.pageTitle?.trim() || openedPageTitle(text));
+  const reason = event.isError && !event.reason ? plainToolError(text) : "";
   const notReady = ["navigate", "open_tab", "tabs"].includes(event.name) &&
     /^(?:Navigation result: |Created tab \d+: |Opened ).*; document: timeout(?:[.\n]|$)/.test(text);
   const timeout = event.isError ? describeTimeout(text) : notReady ? { copy: "页面加载超时，内容可能不完整", retry: false } : null;
 
   return {
     ...rest,
-    ...(event.isError && !event.reason ? { reason: plainToolError(text) } : {}),
+    ...(reason ? { reason } : {}),
     ...(pageTitle ? { pageTitle } : {}),
     ...(timeout ? { timeout: { copy: timeout.copy, retry: timeout.retry } } : {}),
   };

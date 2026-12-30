@@ -9,6 +9,7 @@ import {
   isResultMetaTool,
   isSupersededUnknown,
   isTaskResultItem,
+  isUnrunAttempt,
   normalizeTaskResultRegistration,
   resultCanUseExecution,
   resultStateOf,
@@ -38,8 +39,9 @@ export class TaskResultBook {
   }
 
   private foldedIds = new Set<string>();
+  private beforeAttempt = new Map<string, TaskResultItem>();
 
-  clear(): void { this.items = []; this.foldedIds.clear(); }
+  clear(): void { this.items = []; this.foldedIds.clear(); this.beforeAttempt.clear(); }
 
   fold(): string[] {
     const settled = this.items.filter(item => item.status === "satisfied" || isSupersededUnknown(item, this.items));
@@ -95,10 +97,14 @@ export class TaskResultBook {
       if (existing.status === "pending" && existing.evidence) continue;
       Object.assign(existing, intent, { status: "pending", evidence: null });
       delete existing.reason;
+      delete existing.notRun;
     }
   }
 
   revise(): void {
+    // WHY: reopening an attempt that never ran would turn it into an obligation nobody asked for.
+    this.items = this.items.filter(item => !(isUnrunAttempt(item) && item.id.startsWith(AUTO_RESULT_ID_PREFIX)));
+
     for (const item of this.items) {
       if (item.status !== "pending" && item.status !== "blocked") continue;
 
@@ -108,6 +114,7 @@ export class TaskResultBook {
       item.target = null;
       item.evidence = null;
       delete item.reason;
+      delete item.notRun;
     }
   }
 
@@ -121,6 +128,8 @@ export class TaskResultBook {
   }
 
   restore(snapshot: Pick<TaskProgressSnapshot, "results" | "runId">): void {
+    this.beforeAttempt.clear();
+
     if (!Array.isArray(snapshot.results) || snapshot.results.length > 64) { this.items = [];
 
  return; }
@@ -137,6 +146,8 @@ export class TaskResultBook {
 
       if (item.reason) mapped.reason = item.reason;
 
+      if (item.notRun && status === "blocked") mapped.notRun = true;
+
       return mapped;
     });
   }
@@ -149,8 +160,12 @@ export class TaskResultBook {
 
     if (!item) return;
 
+    if (item.status === "unknown" || item.status === "blocked" && !item.notRun) this.beforeAttempt.set(item.id, { ...item });
+    else this.beforeAttempt.delete(item.id);
+
     item.status = "pending";
     delete item.reason;
+    delete item.notRun;
     const evidence: TaskResultEvidence = { toolCallId: input.toolCallId, tool: input.name, target: input.target, member: input.member, runId: input.runId, observedAt: this.clock() };
 
     if (input.effectful && !isWriteTool(input.name)) evidence.effectful = true;
@@ -186,7 +201,7 @@ export class TaskResultBook {
     return item;
   }
 
-  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; reason?: string }): void {
+  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; reason?: string; notRun?: boolean }): void {
     if (!input.runId) return;
     const write=resultLocksWhenUnknown({tool:input.name,evidence:{effectful:input.effectful}});
     let item = this.items.find(candidate => (candidate.status === "pending" || candidate.status === "unknown") && candidate.evidence?.toolCallId === input.toolCallId && candidate.evidence.member === input.member && candidate.evidence.tool === input.name && candidate.evidence.runId === input.runId && candidate.evidence.target === input.target);
@@ -197,6 +212,17 @@ export class TaskResultBook {
     }
 
     if (!item || !resultCanUseExecution(item.status === "unknown" ? {...item,status:"pending"} : item, input.name, input.target)) return;
+
+    const prior = this.beforeAttempt.get(item.id);
+    this.beforeAttempt.delete(item.id);
+    const unrun = input.failed ? input.notRun ?? input.executionFact === "not_executed" : input.executionFact === "not_executed";
+
+    // WHY: trying again without running leaves what is already owed (an unconfirmed write, a real failure) exactly as it was.
+    if (unrun && prior) {
+      Object.assign(item, prior);
+
+      return;
+    }
 
     if (!input.failed) {
       delete item.reason;
@@ -212,7 +238,10 @@ export class TaskResultBook {
     } else {
       if (input.reason) item.reason = input.reason;
       else delete item.reason;
-      if (input.executionFact === "not_executed" || (input.name === "page_translation" && input.executionFact === "executed")) {
+      if (unrun) {
+        item.status = "blocked";
+        item.notRun = true;
+      } else if (input.name === "page_translation" && input.executionFact === "executed") {
         item.status = "blocked";
       } else if (write) {
         item.status = "unknown";
@@ -234,6 +263,8 @@ export class TaskResultBook {
 
     if (!item) return false;
     item.status = input.executionFact==='not_executed'?'blocked':'satisfied';
+
+    if (item.status === 'blocked') item.notRun = true;
 
     if (item.status === 'satisfied') delete item.reason;
 

@@ -239,6 +239,8 @@ const PAGE_CHANGE_TOOLS = new Set(["page_translation", "navigate", "open_tab", "
 
 const PROGRAM_TOOLS = new Set(["browser_run", "learned_operation"]);
 
+const reasonField = (reason: string): { reason?: string } => reason ? { reason } : {};
+
 import { createHostDirectCallId, isHostDirectCallId } from "./host-direct-call.js";
 export { createHostDirectCallId, isHostDirectCallId };
 
@@ -668,12 +670,13 @@ export class BrowserAgentSession {
       if (!step.error && step.read?.text && step.read?.url) this.quoteSources.add(step.read.text, step.read.url);
       if (!step.error && step.name==="siteMethod" && step.params.id==="flomo.read") this.recordMemoSource(step.result);
       const held = step.error ? this.rpc?.heldReason?.(step.id) : undefined;
-      this.callbacks.emit({kind:'tool_end',toolCallId:step.id,name:step.name,isError:!!step.error,
+      const reason = step.error && !held ? step.reason ?? plainToolError(step.error) : undefined;
+      this.callbacks.emit({kind:'tool_end',toolCallId:step.id,parentToolCallId:step.parentId,name:step.name,isError:!!step.error,
         executionFact:this.rpc?.getExecutionFact(step.id),
         resultText:step.error ?? (step.name==='screenshot'?'Screenshot captured; image attached to program result.':(JSON.stringify(step.result)??'undefined').slice(0,RESULT_TEXT_MAX)),
         ...(held ? {heldReason:held} : {}),
         ...(step.error ? {} : submitPressed(step.name,step.result)),
-        ...(step.error ? (held ? {} : {reason:step.reason??plainToolError(step.error)}) : fieldReadbackOf(step.result))});
+        ...(step.error ? (reason ? {reason} : {}) : fieldReadbackOf(step.result))});
       this.emitReadObservation(step.id,step.name,step.params,step.result,!!step.error);
     }
   }
@@ -1973,14 +1976,14 @@ return;}
       const detailReason=(result.details as {reason?:unknown}|undefined)?.reason;
       this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:failed,resultText:firstText(result),
         ...(failed?{}:submitPressed(name,result.details)),
-        ...(failed?{reason:typeof detailReason==='string'&&detailReason?detailReason:plainToolError(firstResultText(result))}:{}),
+        ...(failed?reasonField(typeof detailReason==='string'&&detailReason?detailReason:plainToolError(firstResultText(result))):{}),
         executionFact:this.rpc?.getExecutionFact(id)});
       this.emitReadObservation(id,name,input,result,failed);
 
       return result;
     }catch(error){
       const message=error instanceof Error?error.message:String(error);
-      this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:true,resultText:message,reason:plainToolError(message),executionFact:this.rpc?.getExecutionFact(id)});throw error;
+      this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:true,resultText:message,...reasonField(plainToolError(message)),executionFact:this.rpc?.getExecutionFact(id)});throw error;
     }finally{
       if(this.authorizedDisplayCall===id)this.authorizedDisplayCall=previous;
     }
@@ -2873,7 +2876,7 @@ return;}
       page = await this.rpc!.call("snapshot", params, PRE_OBSERVATION_TIMEOUT_MS) as { text?: unknown; tabId?: unknown; url?:unknown };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      this.callbacks.emit({ kind: "tool_end", toolCallId: observationId, name: "snapshot", isError: true, resultText: reason.slice(0, RESULT_TEXT_MAX), reason: plainToolError(reason), executionFact: "not_executed" });
+      this.callbacks.emit({ kind: "tool_end", toolCallId: observationId, name: "snapshot", isError: true, resultText: reason.slice(0, RESULT_TEXT_MAX), ...reasonField(plainToolError(reason)), executionFact: "not_executed" });
       throw new TaskActionRejected(`继续前没有读到当前页面，原任务仍保持中断：${reason.slice(0, 160)}`, 'retry');
     }
 

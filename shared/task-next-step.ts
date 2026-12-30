@@ -1,7 +1,7 @@
 import { goalsReadyForDelivery } from './task-goals.js';
 import { isWriteTool } from './effect-policy.js';
 import { isHostPageProbe, requiresControlGate } from './effect-policy.js';
-import { deriveResultDescription, extractResultTarget, isSupersededUnknown, selectResultBinding, MAX_TASK_RESULTS } from './task-results.js';
+import { deriveResultDescription, extractResultTarget, isSupersededUnknown, isUnrunAttempt, selectResultBinding, MAX_TASK_RESULTS } from './task-results.js';
 import { taskId } from './task-actions.js';
 import type { TaskProgressSnapshot } from './voice.js';
 
@@ -106,7 +106,7 @@ export function decideTaskNextStep(snapshot: TaskProgressSnapshot, facts: NextSt
       return decide('continue','remaining',true,'partial',snapshot.goalPlan.goals.filter(goal=>goal.status!=='satisfied').map(goal=>goal.id));
     }
   } else {
-    const blocked=results.filter(item=>item.status==='blocked'||item.status==='unknown'&&!isSupersededUnknown(item,results));
+    const blocked=results.filter(item=>item.status==='blocked'&&!isUnrunAttempt(item)||item.status==='unknown'&&!isSupersededUnknown(item,results));
 
     if(blocked.length)return decide('change_method','tool_failed',true,'partial',blocked.map(item=>item.id));
     const pending=results.filter(item=>item.status==='pending');
@@ -129,7 +129,7 @@ export function nextStepIgnoringPlaceholder(snapshot: TaskProgressSnapshot): Tas
   const next = snapshot.nextStep ?? decideTaskNextStep(snapshot);
 
   if (snapshot.goalPlan?.coverage === 'verified' || next.reason !== 'remaining') return next;
-  const openWork = (snapshot.results ?? []).some(item => ['pending', 'blocked', 'unknown'].includes(item.status));
+  const openWork = (snapshot.results ?? []).some(item => ['pending', 'blocked', 'unknown'].includes(item.status) && !isUnrunAttempt(item));
 
   return openWork ? next : decideTaskNextStep({ ...snapshot, goalPlan: undefined });
 }

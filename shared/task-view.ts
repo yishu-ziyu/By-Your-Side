@@ -1,6 +1,6 @@
 import { isUnfinishedItem, USER_DELIVERY_KINDS, type TaskProgressSnapshot, type UserDelivery, type UserDeliveryKind } from "./voice.js";
 import { nextStepIgnoringPlaceholder, TASK_NEXT_REASONS, type TaskNextStep } from "./task-next-step.js";
-import { isSupersededUnknown, TASK_RESULT_ITEM_STATUSES, type TaskResultItemStatus } from "./task-results.js";
+import { isSupersededUnknown, isUnrunAttempt, TASK_RESULT_ITEM_STATUSES, type TaskResultItemStatus } from "./task-results.js";
 import { waitingCopy } from './task-status-copy.js';
 import { isLiveTaskState, stateIs, type LiveTaskState } from "./task-state.js";
 import { isTaskMaterials, type TaskMaterialReference } from './task-recovery.js';
@@ -78,7 +78,11 @@ export function projectTaskView(snapshot: TaskProgressSnapshot): TaskView {
 
   const results = rawResults.map((item): TaskViewResultItem => ({ id: item.id, description: item.description, status: item.status }));
 
-  const outstanding=results.filter((item,i)=>OPEN_STATUSES.has(item.status)&&!('tool' in rawResults[i]!&&isSupersededUnknown(rawResults[i] as import('./task-results.js').TaskResultItem,executionResults)));
+  const outstanding=results.filter((item,i)=>{
+    const raw=rawResults[i]!;
+
+    return OPEN_STATUSES.has(item.status)&&!('tool' in raw&&(isSupersededUnknown(raw,executionResults)||isUnrunAttempt(raw)));
+  });
 
   const view: TaskView = {
     conversationId: snapshot.conversationId,
@@ -100,7 +104,7 @@ export function projectTaskView(snapshot: TaskProgressSnapshot): TaskView {
     ...(snapshot.goalCheck ? { goalStatus: { status: snapshot.goalCheck.status === "done" ? "done" as const : snapshot.goalCheck.status === "needs_user" ? "waiting" as const : snapshot.goalCheck.status === "blocked" ? "blocked" as const : "open" as const, remaining: snapshot.goalCheck.remaining } } : {}),
   };
 
-  const failed = executionResults.find(item => item.reason && (item.status === 'blocked' || item.status === 'unknown' && !isSupersededUnknown(item, executionResults)));
+  const failed = executionResults.find(item => item.reason && !isUnrunAttempt(item) && (item.status === 'blocked' || item.status === 'unknown' && !isSupersededUnknown(item, executionResults)));
 
   if (failed?.reason) view.failureReason = failed.reason;
   else if (snapshot.lastAction?.failed && snapshot.lastAction.reason) view.failureReason = snapshot.lastAction.reason;
