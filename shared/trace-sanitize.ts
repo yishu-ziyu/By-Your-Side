@@ -58,7 +58,7 @@ export function cleanHistoryText(text: string): string {
 function cleanStatedSecrets(text: string): string {
   return text
     .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=[^\r\n]*/gi, "Digest [redacted]")
-    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)(?:basic|bearer|digest|negotiate|ntlm|hawk|oauth|token|api-?key|hmac[\w-]{0,32}|aws4-[\w-]{1,32})[^\S\r\n]+(?![^\s"'<>\\]{1,256}[:：](?:\s|$))[^\s"'<>\\\p{Script=Han}，；。、（）]+(?:(?<==)\\*["'](?=[^\s"'\\,;)}\]])[^"'\s]{1,4096}["']?)?/giu, "$1[redacted]")
+    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)(?:basic|bearer|digest|negotiate|ntlm|hawk|oauth|token|api-?key|hmac[\w-]{0,32}|aws4-[\w-]{1,32})[^\S\r\n]+(?![^\s"'<>\\]{1,256}[:：](?:\s|$))[^\s"'<>\\\p{Script=Han}，；。、（）]+(?:(?<==)\\*["'](?=[^\s"'\\,;)}\]])[^"'\s\p{Script=Han}，；。、（）]{1,4096}["']?)?/giu, "$1[redacted]")
     // WHY: after an unknown first word, the next one belongs to it only when it does not itself name a value; otherwise it is another field on the same line.
     .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+[^\s"'<>\\:：=\p{Script=Han}，；。、（）]+={0,2}(?![^\s"'<>\\,;)}\]\p{Script=Han}，；。、（）])(?![^\S\r\n]*[:：=])/giu, "$1[redacted]")
     .replace(/(\bcookie[^\S\r\n]*[:=][^\S\r\n]*)[\w.-]+=[^\r\n"'\\]*/gi, "$1[redacted]")
@@ -75,7 +75,7 @@ function holdsCredential(key: string, value: unknown): boolean {
 
   if (value === null || typeof value === "boolean" || !CREDENTIAL_NAME.test(credentialWords(key))) return false;
 
-  return typeof value !== "number" || TYPED_CODE.test(credentialWords(key));
+  return (typeof value !== "number" && !exactJson.isRawJSON?.(value)) || TYPED_CODE.test(credentialWords(key));
 }
 
 function describesCredential(object: Record<string, unknown>): boolean {
@@ -93,11 +93,20 @@ function cleanText(text: string, full: boolean, record: boolean): string {
   return record ? cleanRecordText(shown) : cleanCredentials(shown);
 }
 
+interface ExactJson { rawJSON(text: string): object; isRawJSON(value: unknown): boolean }
+
+const exactJson = JSON as unknown as Partial<ExactJson>;
+
+// WHY: a long id read as a number loses its last digits; it is kept as written so that a record can still be matched to its source.
+function exactNumber(_key: string, value: unknown, context?: { source?: string }): unknown {
+  return typeof value === "number" && context?.source !== undefined && String(value) !== context.source && exactJson.rawJSON ? exactJson.rawJSON(context.source) : value;
+}
+
 function parsedRecord(text: string): object | undefined {
   if (!/^\s*["[{]/.test(text) || !/headers|pass|secret|token|key|cookie|authoriz|密|令|码/i.test(text)) return undefined;
 
   try {
-    const value: unknown = JSON.parse(text);
+    const value: unknown = JSON.parse(text, exactNumber);
 
     return typeof value === "string" ? parsedRecord(value) : value && typeof value === "object" ? value : undefined;
   } catch { return undefined; }
@@ -263,7 +272,7 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
       return items;
     }
 
-    if (!value || typeof value !== "object") return value;
+    if (!value || typeof value !== "object" || exactJson.isRawJSON?.(value)) return value;
     const object = value as Record<string, unknown>;
     const goalCheck = isGoalCheckObject(object);
 

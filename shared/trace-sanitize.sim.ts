@@ -190,6 +190,15 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     for (const next of ["token", "password", "API_KEY"]) assert.doesNotMatch(cleanHistoryText(`curl -H "Authorization: Basic ${placeholder("c2")}=" --data ${next}="${placeholder("d3")}"`), /val_/);
   });
 
+  it("隐去同一段记录里的密钥时，长编号和小数写法原样保留", () => {
+    const text = `{"id":12345678901234567890,"rate":1.50,"输出令牌":2.50,"list":[9007199254740993],"headers":{"X-Vendor":"${placeholder("e1")}"}}`;
+    const { result } = sanitizeTraceForStore({ result: text }) as { result: string };
+    assert.doesNotMatch(result, /val_/);
+    for (const kept of ['"id":12345678901234567890', '"rate":1.50', '"输出令牌":2.50', "[9007199254740993]"]) assert.ok(result.includes(kept), result);
+    assert.ok(redactDiagnosticJsonlLine(JSON.stringify({ text })).includes("12345678901234567890"));
+    assert.equal(cleanHistoryText(`Authorization: Basic ${placeholder("f2")}='，然后整理十二条`), "Authorization: [redacted]'，然后整理十二条");
+  });
+
   it("版本号和日期不当成密钥", () => {
     for (const text of ["整理 token v1.2.3 的变更说明", "验证码 2026-12-31 上线", "密码 2024-10 更新过"]) assert.equal(cleanHistoryText(text), text);
   });
