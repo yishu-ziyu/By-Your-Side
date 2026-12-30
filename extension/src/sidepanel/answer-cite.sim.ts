@@ -23,7 +23,7 @@ test("句末另起的出处名字不显示，换成没有字的标记，悬停�
     `- 过量会失眠！${cite("健康影响")}\n- 另一条`,
     `过量会失眠。（${cite("健康影响")}）`,
     `过量会失眠。**${cite("健康影响")}**`,
-    `过量会失眠。\n${cite("主要成分")}`,
+    `过量会失眠。\n${selfClosing}`,
     `| 过量会失眠。${cite("健康影响")} | 备注 |`,
     `Too much coffee hurts sleep. ${cite("Health")}`,
     `过量会失眠。${selfClosing}适量没事。`,
@@ -83,11 +83,11 @@ test("复制和朗读里没有标记，也没有模型起的出处名字", () =>
   const plain = "过量会失眠。\n适量没事。截止日期是12 月 18 日。";
   assert.equal(answerMarkdown(text, sources), plain);
   assert.equal(answerSpeech(text), plain);
-  assert.equal(answerSpeech("过量会失眠。[健康影响](https://zh.example.org/coffee#健康影响)\n见[原帖](https://zh.example.org/coffee)。"), "过量会失眠。\n见[原帖](https://zh.example.org/coffee)。");
+  assert.equal(answerSpeech("过量会失眠。[健康影响](https://zh.example.org/coffee#健康影响)\n见[原帖](https://zh.example.org/coffee)。", [{ url: "https://zh.example.org/coffee" }]), "过量会失眠。\n见[原帖](https://zh.example.org/coffee)。");
 });
 
-test("对不上原文的尾随出处整个去掉，代码示例原样保留", () => {
-  assert.equal(visible(render(`过量会失眠。${cite("健康影响", "never written anywhere here")}`)), "过量会失眠。");
+test("对不上原文的出处留作纯文本，代码示例原样保留", () => {
+  assert.equal(visible(render(`过量会失眠。${cite("健康影响", "never written anywhere here")}`)), "过量会失眠。健康影响");
   const code = "写法是 `。<cite source=\"s1234abcd\" anchor=\"x\"/>` 这样。";
   assert.equal(render(code), code);
 });
