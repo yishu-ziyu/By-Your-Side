@@ -2,6 +2,7 @@ export interface AnswerSource {
   id: string;
   text: string;
   from: string;
+  window?: { length: number; spans: Array<{ start: number; end: number }> };
 }
 
 export const ANSWER_SOURCE_MAX_CHARS = 120_000;
@@ -14,6 +15,18 @@ export function isAnswerSource(value: unknown): value is AnswerSource {
   return typeof v.id === 'string' && /^s(?:[0-9a-f]{8}|[0-9a-f]{16})$/.test(v.id)
     && typeof v.text === 'string' && v.text.length > 0 && v.text.length <= ANSWER_SOURCE_MAX_CHARS
     && typeof v.from === 'string' && v.from.length <= 500;
+}
+
+// WHY: 历史窗口可以含多段不连续原文。只有地址、原文长度和每一段的原始位置都吻合才允许恢复全文。
+function isWindowOf(saved: AnswerSource, full: AnswerSource): boolean {
+  const win = saved.window;
+  if (!win || full.window || saved.from !== full.from || win.length !== full.text.length || !Array.isArray(win.spans) || !win.spans.length) return false;
+  let end = 0;
+  for (const span of win.spans) {
+    if (!span || !Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < end || span.end <= span.start || span.end > win.length) return false;
+    end = span.end;
+  }
+  return win.spans.map(span => full.text.slice(span.start, span.end)).join("\n…\n") === saved.text;
 }
 
 // WHY: 侧栏和历史压缩共用同一轮次边界。旧回答保留自己的原文表，后来复用的文档编号不能改写它。
@@ -50,7 +63,8 @@ export class AnswerSourceTurns {
       if (!isAnswerSource(source) || this.ambiguous.get(this.current)?.has(source.id)) continue;
       const known = this.current.get(source.id);
 
-      if (!known) this.current.set(source.id, source);
+      if (!known || isWindowOf(known, source)) this.current.set(source.id, source);
+      else if (isWindowOf(source, known)) continue;
       else if (known.from !== source.from || known.text !== source.text) {
         // WHY: 同一轮的两个不同文档共用编号时，不能通过到达顺序决定原文。
         const ids = this.ambiguous.get(this.current) ?? new Set<string>();

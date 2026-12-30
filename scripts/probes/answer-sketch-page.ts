@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { visibleMarkdown } from "../../extension/src/sidepanel/answer-shorten.js";
 import { sketchesToText } from "../../extension/src/sidepanel/answer-sketch.js";
 import { bindAnswerCards, renderAnswerHtml } from "../../extension/src/sidepanel/answer-cards.js";
 import { renderMarkdownHtml } from "../../extension/src/sidepanel/markdown.js";
@@ -104,13 +105,13 @@ function contrast(selector: string): number {
   return (high! + 0.05) / (low! + 0.05);
 }
 
-function copied(text: string): string {
+function copied(text: string, markdown = false): string {
   root.replaceChildren();
   const el = start();
   reopen(el, text, true);
   sketchesToText(el);
 
-  return el.innerText;
+  return markdown ? visibleMarkdown(el) : el.innerText;
 }
 
 const probe = {

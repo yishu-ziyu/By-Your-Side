@@ -14,7 +14,7 @@ function sourceWindows(entries: PanelHistoryEntry[]): Map<AnswerSource, AnswerSo
     const match=capturedCite(cite,originals);
     if (!match) return;
     const list=ranges.get(match.source) ?? [];
-    list.push({start:Math.max(0,match.start-500),end:match.end+1200});
+    list.push({start:Math.max(0,match.start-500),end:Math.min(match.source.text.length,match.end+1200)});
     ranges.set(match.source,list);
   };
   // WHY: 同一个节点名可以在下一条回答里重用。只拼接同一段输出的增量，不能把独立回复当成一张卡片。
@@ -68,7 +68,8 @@ function sourceWindows(entries: PanelHistoryEntry[]): Map<AnswerSource, AnswerSo
       if (last && last.end >= span.start) last.end=Math.max(last.end,span.end);
       else merged.push(span);
     }
-    windows.set(source, {...source,text:merged.map(span=>source.text.slice(span.start,span.end)).join("\n…\n")});
+    const text = merged.map(span => source.text.slice(span.start, span.end)).join("\n…\n");
+    windows.set(source, source.window || text === source.text ? source : { ...source, text, window: { length: source.text.length, spans: merged } });
   }
   return windows;
 }

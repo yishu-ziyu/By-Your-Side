@@ -238,3 +238,35 @@ test("另一轮迟到的同编号取消不能删掉当前示意", () => {
   history.record(streamed("", "cancelled", "r2"));
   assert.deepEqual(streamStates(history).map(s => [s.phase, s.text]), [["streaming", partialSketch]]);
 });
+
+test("压缩后同轮重新收到完整原文，旧回答和后续引用都能核对，冲突原文不能顶替", async () => {
+  const { AnswerSourceTurns, capturedCite } = await import("../../../shared/answer-source.js");
+  const history = new PanelHistory();
+  const doc = { id: "s12345678", from: "https://example.org/page", text: "甲".repeat(40000) + "第一条定位原句" + "乙".repeat(30000) + "后续新增的原文" + "丙".repeat(20000) + "第二条定位原句" };
+  const cite = (anchor: string) => ({ source: doc.id, anchor });
+
+  history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "answer_sources", sources: [doc] } } });
+  for (const anchor of ["第一条定位原句", "第二条定位原句"]) {
+    const delta = `<cite source="${doc.id}" anchor="${anchor}">原文</cite>`;
+    history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "text_delta", delta } } });
+  }
+  const entries = history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES);
+  const saved = entries.flatMap(({ item }) => item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "answer_sources" ? item.msg.event.sources : []);
+  assert.equal(saved.length, 1);
+  assert.ok(saved[0]!.text.length < doc.text.length);
+  const turns = new AnswerSourceTurns();
+  turns.receive(JSON.parse(JSON.stringify(saved)));
+  const old = turns.current;
+  assert.ok(capturedCite(cite("第一条定位原句"), old));
+  turns.receive([doc]);
+  assert.ok(capturedCite(cite("第二条定位原句"), old));
+  assert.ok(capturedCite(cite("后续新增的原文"), turns.current));
+  turns.receive(saved);
+  assert.equal(turns.current.get(doc.id), doc);
+  for (const changed of [{ ...doc, from: "https://example.org/other" }, { ...doc, text: doc.text.replace("第一条", "不一致") }]) {
+    const conflict = new AnswerSourceTurns();
+    conflict.receive(saved);
+    conflict.receive([changed]);
+    assert.equal(conflict.current.has(doc.id), false);
+  }
+});

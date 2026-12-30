@@ -16,7 +16,7 @@ function citeHtml(cite: SketchCite, name: string, open: boolean, sources?: Answe
 
   // WHY: 边写边显示时原文可能晚一步才到，先不下「未能核对」的结论；回答停下时再露出来。
   if (!found) return `<span${open ? " data-gc-late hidden" : ""}>来源未能核对</span>`;
-  if (!found.url || !found.anchor) return `“${esc(found.text)}”${found.from ? `（${esc(found.from)}）` : ""}`;
+  if (!found.url || !found.anchor) return `<span>“${esc(found.text)}”${found.from ? `（${esc(found.from)}）` : ""}</span>`;
 
   return `<span class="prose-cite" role="button" tabindex="0" data-cite-url="${esc(found.url)}" data-cite-anchor="${esc(found.anchor)}" data-cite-before="${esc(found.before ?? "")}" data-cite-near="${esc(found.near ?? "")}" title="${esc(found.text)}" aria-label="${esc(`查看原文：${name}，${found.text}`)}">查看原文</span>`;
 }

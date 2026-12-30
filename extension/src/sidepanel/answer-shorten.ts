@@ -175,8 +175,12 @@ export function visibleMarkdown(body: HTMLElement): string {
     }
     if (el.classList.contains("gen-card")) {
       const title = el.querySelector(".gc-title");
-      const items = Array.from(el.querySelectorAll(".gc-input,.gc-field,.gc-option,.gc-stat,.gc-step,.gc-check,.gc-callout,.gc-table tbody tr"));
+      const items = Array.from(el.querySelectorAll(".gc-input,.gc-field,.gc-option,.gc-stat,.gc-step,.gc-check,.gc-callout,.gc-table tbody tr,.gc-sketches > .gc-sketch,.gc-sketch-note,.gc-diagram"));
       const cells = (item: Element) => {
+        if (item.matches(".gc-sketch,.gc-diagram")) {
+          const content = item.querySelector(":scope > .gc-sketch-late") ?? item;
+          return Array.from(content.children).map(line).filter(Boolean).join("\n  - ");
+        }
         if (item.classList.contains("gc-field")) {
           const value = item.querySelector<HTMLInputElement>(".gc-text")?.value ?? item.querySelector<HTMLElement>(".gc-chip[aria-checked=true]")?.dataset.gcOption ?? "";
           return (item.getAttribute("data-gc-label") ?? "") + "：" + value;

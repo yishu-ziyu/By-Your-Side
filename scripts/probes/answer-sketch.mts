@@ -80,6 +80,11 @@ try {
   assert.doesNotMatch(copied, /不能点|查看原文/);
   console.log("✓ 复制：带完整示例、原句和网址");
 
+  const markdown = await narrow.evaluate((text) => probe.copied(text, true), CARD);
+  for (const part of ["复制链接", "了解更多", "A popover appears when its button is clicked"]) assert.ok(markdown.includes(part), part);
+  assert.equal(markdown.split(SOURCE.from).length - 1, 2);
+  console.log("✓ 可见内容转 Markdown 时，两张示意及两条来源都保留");
+
   const moving = await open(360, false, false, true);
   const resumed = await moving.evaluate(([text, at]) => probe.resume(text, at), [CARD, CARD.indexOf("再看")] as const);
   assert.deepEqual(resumed, { marked: true, drawn: 2, cards: 1, unfinished: false });
