@@ -66,7 +66,7 @@ export function cleanHistoryText(text: string): string {
 
 function cleanStatedSecrets(text: string): string {
   return text
-    .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=(?:\\*"[^"\r\n\\]{0,4096}(?:\\*")?|[^\s,"'\\\p{Script=Han}，；。、（）]*)(?:\s*,\s*[\w*-]{1,64}=(?:\\*"[^"\r\n\\]{0,4096}(?:\\*")?|[^\s,"'\\\p{Script=Han}，；。、（）]*))*/giu, "Digest [redacted]")
+    .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=(?:\\*"(?:[^"\r\n\\]|\\+(?![\\"])){0,4096}(?:\\*")?|[^\s,"'\\\p{Script=Han}，；。、（）]*)(?:\s*,\s*[\w*-]{1,64}=(?:\\*"(?:[^"\r\n\\]|\\+(?![\\"])){0,4096}(?:\\*")?|[^\s,"'\\\p{Script=Han}，；。、（）]*))*/giu, "Digest [redacted]")
     .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)(?:basic|bearer|digest|negotiate|ntlm|hawk|oauth|token|api-?key|hmac[\w-]{0,32}|aws4-[\w-]{1,32})[^\S\r\n]+(?![^\s"'<>\\]{1,256}[:：](?:\s|$))[^\s"'<>\\\p{Script=Han}，；。、（）]+(?:(?<==)\\*["'](?=[^\s"'\\,;)}\]])[^"'\s\p{Script=Han}，；。、（）]{1,4096}["']?)?/giu, "$1[redacted]")
     // WHY: after an unknown first word, the next one belongs to it only when it does not itself name a value; otherwise it is another field on the same line.
     .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+[^\s"'<>\\:：=\p{Script=Han}，；。、（）]+={0,2}(?![^\s"'<>\\,;)}\]\p{Script=Han}，；。、（）])(?![^\S\r\n]*[:：=])/giu, "$1[redacted]")
@@ -112,13 +112,13 @@ function exactNumber(_key: string, value: unknown, context?: { source?: string }
   return typeof value === "number" && context?.source !== undefined && String(value) !== context.source && exactJson.rawJSON ? exactJson.rawJSON(context.source) : value;
 }
 
-function parsedRecord(text: string): object | undefined {
+function parsedRecord(text: string, layers = 0): { record: object; layers: number } | undefined {
   if (!/^\s*["[{]/.test(text) || !/headers|pass|secret|token|key|cookie|authoriz|密|令|码/i.test(text)) return undefined;
 
   try {
     const value: unknown = JSON.parse(text, exactNumber);
 
-    return typeof value === "string" ? parsedRecord(value) : value && typeof value === "object" ? value : undefined;
+    return typeof value === "string" ? parsedRecord(value, layers + 1) : value && typeof value === "object" ? { record: value, layers } : undefined;
   } catch { return undefined; }
 }
 
@@ -193,10 +193,15 @@ function withoutNestedSecrets(text: string, full: boolean): string {
 
   if (!parsed) return withoutNamedSecrets(text);
 
-  if (nestedDeeperThan(parsed, NESTED_DEPTH_MAX)) return "[omitted: nested too deep to check]";
-  const clean = JSON.stringify(scrubTrace(parsed, full, false));
+  if (nestedDeeperThan(parsed.record, NESTED_DEPTH_MAX)) return "[omitted: nested too deep to check]";
+  let clean = JSON.stringify(scrubTrace(parsed.record, full, false));
 
-  return clean === JSON.stringify(parsed) ? text : clean;
+  if (clean === JSON.stringify(parsed.record)) return text;
+
+  // WHY: whoever reads the record unwraps it as many times as it was wrapped.
+  for (let i = 0; i < parsed.layers; i++) clean = JSON.stringify(clean);
+
+  return clean;
 }
 
 function isGoalCheckObject(obj: Record<string, unknown>): boolean {

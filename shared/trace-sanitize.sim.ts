@@ -213,8 +213,15 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
       assert.doesNotMatch(out, /val_/, out);
       assert.ok(out.endsWith("https://shop.example/orders 导出十二条并发给小王"), out);
     }
+    assert.doesNotMatch(cleanHistoryText(`Digest username="CORP\\u", response="${placeholder("u3")}"`), /val_/);
     const nested = JSON.stringify({ note: `Digest username="${placeholder("s1")}",response="${placeholder("t2")}"` });
     assert.doesNotMatch(cleanHistoryText(nested), /val_/);
+  });
+
+  it("包了几层的记录隐去后仍是几层，按原来的办法读得出来", () => {
+    const wrapped = JSON.stringify(JSON.stringify({ headers: { "X-Vendor": placeholder("v4") }, rows: [1, 2] }));
+    const { result } = sanitizeTraceForStore({ result: wrapped }) as { result: string };
+    assert.deepEqual(JSON.parse(JSON.parse(result) as string), { headers: { "X-Vendor": "[redacted]" }, rows: [1, 2] });
   });
 
   it("版本号和日期不当成密钥", () => {
