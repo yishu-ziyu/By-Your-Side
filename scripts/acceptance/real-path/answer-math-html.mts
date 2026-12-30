@@ -100,7 +100,16 @@ const CARD_TABLE = `卡片表格如下。
 
 卡片结束。`;
 
-const model = await startScriptedModel([{ match: "列卡片表格", steps: [{ text: CARD_TABLE }] }, { match: "列混合表格", steps: [{ text: MIXED_TABLES }] }, { match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
+const COUNTS = `计数表格如下。
+
+| 检查项 | 改前 | 改后 | 说明 |
+| --- | --- | --- | --- |
+| 截图时页面保持原样 | 0/20 | 20/20 | 连续截图二十次，画面没有缩到左上角 |
+| 前台标签页不受影响 | 3/10 | 10/10 | 切换标签后继续操作，页面没有空白 |
+
+计数结束。`;
+
+const model = await startScriptedModel([{ match: "列计数表格", steps: [{ text: COUNTS, chunkDelayMs: 120 }] }, { match: "列卡片表格", steps: [{ text: CARD_TABLE }] }, { match: "列混合表格", steps: [{ text: MIXED_TABLES }] }, { match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
 const rp = await launchRealPath();
 const { checks, check } = createChecks<Json>();
 
@@ -269,6 +278,23 @@ try {
   await rp.evaluate(panel, `${CARDED}.querySelector('.gc-face[data-face="evidence"]').click()`);
   const evidenceNarrow = await cardAt(250, ".gc-evidence table", "evidence");
   check("卡片的依据表窄栏不拆单词，放得下时不出现滚动", evidenceNarrow[0]!.split.length === 0 && evidenceNarrow[0]!.card && !evidenceNarrow[0]!.scrolls, evidenceNarrow);
+
+  await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "卡片一轮收尾");
+  await rp.evaluate(panel, `(() => { window.__counts = { samples: 0, split: [] }; window.__countsTimer = setInterval(() => {
+    const table = [...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.textContent.includes("计数表格"))?.querySelector("table");
+    for (const cell of table?.querySelectorAll("td") ?? []) { const text = cell.textContent.trim(); if (!/^\\d+\\/\\d+$/.test(text)) continue;
+      const r = document.createRange(); r.selectNodeContents(cell); window.__counts.samples++;
+      if (new Set([...r.getClientRects()].filter(b => b.width).map(b => Math.round(b.top))).size > 1) window.__counts.split.push(text); }
+  }, 20); return true; })()`);
+  await rp.click(panel, "#input"); await rp.typeText(panel, "列计数表格"); await rp.pressEnter(panel);
+  const COUNTED = '[...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.innerText.includes("计数结束"))';
+  await until(async () => await rp.evaluate(panel, `!!${COUNTED}`) || undefined, 30_000, "计数表格写完");
+  const during = await rp.evaluate(panel, "(clearInterval(window.__countsTimer), window.__counts)") as { samples: number; split: string[] };
+  check("侧栏生成途中，20/20 这类短数字始终在一行", during.samples > 20 && during.split.length === 0, { samples: during.samples, split: during.split.slice(0, 6) });
+  await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "计数回答收尾");
+  await sleep(800);
+  const counts = (await tablesAt(250, COUNTED, "counts")).tables[0]!;
+  check("侧栏写完后，短数字在一行，说明列每行至少五个字", counts.rows[1] === 1 && counts.rows[2] === 1 && counts.rows[3]! <= 4, counts);
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
   if (panel) await rp.screenshot(await rp.attach(panel.targetId), join(out, "failure.png")).catch(() => {});
@@ -279,4 +305,4 @@ try {
 }
 
 console.log(`证据：${out}`);
-if (checks.length < 24 || checks.some(c => !c.pass)) process.exitCode = 1;
+if (checks.length < 26 || checks.some(c => !c.pass)) process.exitCode = 1;

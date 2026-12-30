@@ -71,7 +71,10 @@ const KIND_CALL = '{"selection":"';
 
 const TABLE_ANSWER = "| 机制 | 价值 | 代价 | 验证 |\n| --- | --- | --- | --- |\n| Compaction with reasons | 保存决策依据与被拒绝的方案 | 摘要可能丢失上下文中的细节 | 比较恢复后重复决策的次数 |\n| Acknowledgement receipt | 确认消息已经送达并被处理 | 增加一次往返和等待的时间 | 统计未确认消息的重发次数 |";
 
+const COUNTS_ANSWER = "| 检查项 | 改前 | 改后 | 说明 |\n| --- | --- | --- | --- |\n| 截图时页面保持原样 | 0/20 | 20/20 | 连续截图二十次，画面没有缩到左上角 |\n| 前台标签页不受影响 | 3/10 | 10/10 | 切换标签后继续操作，页面没有空白 |\n\n计数结束。";
+
 const model = await startScriptedModel([
+  { match: "列成计数表格", steps: [{ text: COUNTS_ANSWER, chunkDelayMs: 120 }] },
   { match: "列成四列表格", steps: [{ text: TABLE_ANSWER }] },
   { match: "这里是什么意思", steps: [{ text: "已收到这处提问。" }] },
   { match: FOLLOW_UP, steps: [{ text: FOLLOW_ANSWER }] },
@@ -652,6 +655,23 @@ try {
   const marginTable = (await rp.cdp.send("Runtime.callFunctionOn", { objectId: marginId, returnByValue: true, functionDeclaration: `function(){${TABLE_SEEN}}` }, work)).result.value as TableSeen;
   await shot("11-table-margin");
   check("页边批注里的四列表格也不拆单词", !!marginTable && readable(marginTable), marginTable);
+
+  await openReading("/blank", 1280);
+  const COUNTS_SEEN = `const out={samples:0,split:[]};for(const c of [...this.querySelectorAll(".answer td")]){const t=c.textContent.trim();if(!/^\\d+\\/\\d+$/.test(t)||!c.getClientRects().length)continue;const r=document.createRange();r.selectNodeContents(c);out.samples++;if(new Set([...r.getClientRects()].filter(b=>b.width).map(b=>Math.round(b.top))).size>1)out.split.push(t)}return out`;
+  await click(await until(() => pointOf("textarea"), 5_000, "输入框"));
+  await rp.typeText(work, "列成计数表格");
+  await rp.pressEnter(work);
+  const countsDuring = { samples: 0, split: [] as string[] };
+  await until(async () => {
+    const seenNow = await inCard<{ samples: number; split: string[] }>(`function(){${COUNTS_SEEN}}`);
+    countsDuring.samples += seenNow.samples; countsDuring.split.push(...seenNow.split);
+    return (await inCard<string>(`function(){return [...this.querySelectorAll('.answer')].at(-1)?.textContent??''}`)).includes("计数结束") || undefined;
+  }, 30_000, "计数表格写完", 30);
+  await until(async () => (await inCard<boolean>(`function(){return !this.querySelector('.surface').classList.contains('live')}`)) || undefined, 20_000, "计数回答收尾");
+  await sleep(500);
+  const countsDone = await inCard<{ samples: number; split: string[] }>(`function(){${COUNTS_SEEN}}`);
+  await shot("12-counts-card");
+  check("阅读卡生成途中和写完后，20/20 这类短数字都在一行", countsDuring.samples > 10 && countsDuring.split.length === 0 && countsDone.samples === 4 && countsDone.split.length === 0, { during: { samples: countsDuring.samples, split: countsDuring.split.slice(0, 6) }, done: countsDone });
 } catch (error) {
   if (!String(error).includes("live-done")) console.error(error);
   if (!String(error).includes("live-done")) check("流程完成", false, String(error instanceof Error ? error.stack ?? error.message : error).slice(0, 1500));
