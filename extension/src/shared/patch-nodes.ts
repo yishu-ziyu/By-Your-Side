@@ -38,12 +38,15 @@ export function patchNodes(kept: ChildNode[], next: ChildNode[]): ChildNode[] {
 }
 
 export function patchChildren(parent: Element, next: ChildNode[]): void {
-  const want = patchNodes([...parent.childNodes], next);
+  const kept = [...parent.childNodes];
+  const want = patchNodes(kept, next);
+  // WHY: 换掉前面的元素时不能挪动后面留下的；元素离开页面再放回，横滑位置和焦点一样会丢。
   want.forEach((node, i) => {
-    const at = parent.childNodes[i] ?? null;
-    if (at !== node) parent.insertBefore(node, at);
+    const old = kept[i];
+    if (!old) parent.append(node);
+    else if (old !== node) old.replaceWith(node);
   });
-  while (parent.childNodes.length > want.length) parent.lastChild!.remove();
+  for (const extra of kept.slice(want.length)) extra.remove();
 }
 
 export function unwrapAll(spans: Iterable<Element>): void {
