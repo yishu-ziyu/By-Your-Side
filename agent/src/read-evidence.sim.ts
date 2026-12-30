@@ -87,3 +87,25 @@ test("核对等待时收到新的许可、条数或页面限制，之前的校�
     assert.equal(valid(),false,change);
   }
 });
+
+test("三条图片计数后只允许前两条正文，沿用已取得的计数，不复用第三条正文",async()=>{
+  const {automaticReadScope}=await import("../../shared/memo-scope.js");
+  const turns=["只统计最近三条笔记的图片数，不读正文。"];
+  const evidence=new ReadEvidence(()=>automaticReadScope(turns));
+  const counts=block(memo,"图片数 2、0、3");
+  const extra=block(memo,"第三条的旧正文");
+  const both=block(memo,"第一、二条正文");
+  evidence.issuedPage(memo,3,counts);
+  evidence.issuedPage(memo,"text:3",extra);
+  evidence.issuedPage(memo,"text:2",both);
+  turns.push("只读前两条笔记的正文，请校对里面的错别字，列出错误及正确写法。");
+  assert.equal(automaticReadScope(turns).textRows,2);
+  assert.equal(evidence.visible(counts),counts);
+  assert.equal(evidence.visible(extra),"");
+  assert.equal(evidence.visible(both),both);
+  turns.push("改为只统计前两条，不读正文");
+  assert.equal(evidence.visible(counts),"");
+  assert.equal(evidence.visible(both),"");
+  turns.splice(1,2,"改成只读前两条笔记的正文");
+  assert.equal(evidence.visible(counts),"");
+});

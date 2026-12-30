@@ -79,7 +79,8 @@ test("排除其余笔记不会禁止选中的两条，也不能给计数任务�
     checkProse(2,"请只校对最近两条笔记，"+clause);
     assert.equal(rows("最近两条笔记只统计图片数量，"+clause),2);
   }
-  checkProse(2,notes,"只读前两条笔记的正文");
+  assert.equal(memoReviewScope([notes,"只读前两条笔记的正文"],pages).textRows,2);
+  assert.equal(rows(notes,"只读前两条笔记的正文吗？"),3);
   assert.equal(rows(notes,"如果只读前两条笔记的正文可以吗？"),3);
   assert.equal(rows("请校对最近两条笔记，不要读这两条笔记的正文"),2);
   assert.equal(rows("请校对最近两条笔记，其余笔记不要读正文，也不要读这两条的正文"),2);
