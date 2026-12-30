@@ -103,7 +103,7 @@ import { ASK_MENU_ID, ASK_STORE, EXPLAIN_PROMPT, TEACH_MENU_ID, TEACH_PAGE_DRAFT
 import { tabOwnership } from "./tab-ownership.js";
 import { installConnector } from "./connector.js";
 import { attachAntigravityHost } from "./antigravity.js";
-import { fillUndoView, noteFillUndoRun, releaseKeptFields, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo, writtenFields } from "./fill-undo.js";
+import { fillUndoView, noteFillUndoRun, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo, writtenFields } from "./fill-undo.js";
 import {
   clearCursorStatus,
   clearAmbientCursorStatus,
@@ -141,7 +141,7 @@ const unguardedHandlers = {
   disarm_event: (p, sid) => disarmEvent(p, sid),
   consume_events: (p, sid) => consumeEvents(p, sid),
   dialog_info: (p, sid) => dialogInfo(p, sid),
-  field_history: async (p, sid) => ({ fields: await writtenFields(parseExecutionKey(sid).conversationId, p.keep === true) }),
+  field_history: async (p, sid) => ({ fields: await writtenFields(parseExecutionKey(sid).conversationId, p.keep === true, p.report !== false) }),
 } satisfies Partial<Record<ToolName, Handler>>;
 
 let selectedConversationId = "default";
@@ -762,10 +762,7 @@ const connector = installConnector({
 });
 
 const voiceRelay = new VoiceRelay(msg => {
-  if (msg.type === "voice" && msg.command.kind === "commit") {
-    advanceConversationTurn(msg.conversationId ?? "default");
-    releaseKeptFields(msg.conversationId ?? "default");
-  }
+  if (msg.type === "voice" && msg.command.kind === "commit") advanceConversationTurn(msg.conversationId ?? "default");
 
   return transport.sendClientMessage(msg);
 }, panelConversation, (id, input) => controller(id).voiceInput(input));
@@ -2952,7 +2949,6 @@ const uplink = {
    if (msg.type === "user_message" || msg.type === "steer" || (msg.type === "task_action" && (msg.request.action === "start" || msg.request.action === "steer"))) {
      userTurn += 1;
      advanceConversationTurn(conversationId);
-     releaseKeptFields(conversationId);
    }
 
    if (msg.type === "user_message" || (msg.type === "task_action" && msg.request.action === "start")) resetFillUndo(conversationId);

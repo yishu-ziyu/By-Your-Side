@@ -77,7 +77,7 @@ import { createAnswerUiGuideTool, createArtifactStore, createArtifactsTool, type
 import { COMPOSE_USER_DELIVERY_PROMPT, assertDeliveryText, composeUserDeliveryInput, createSendUserMessageTool, createUserDelivery, deliverUserMessage, toolDeliveryId, projectDeliveryFacts, type DeliveryFactInput, type SendUserMessageOptions } from "./user-delivery.js";
 import { HELD_BY_OTHER_TASK_ERROR, SessionHold, handbackContinueText } from "../../shared/control.js";
 import { requirementsSection, writtenFieldsSection } from "../../shared/continuation-prompt.js";
-import { confirmsHandback } from "../../shared/handoff-choice.js";
+import { asksNothingNew } from "../../shared/handoff-choice.js";
 import { leadSystemPrompt } from "./prompt.js";
 import { STALE_STEP_MESSAGE } from "./tools.js";
 import { isPluginOn, toolsTurnedOff } from "../../shared/plugins.js";
@@ -1521,6 +1521,7 @@ if(required.includes(key))candidates.set(key,attachment);
     return true;
   }
   prepareRealtimeBrowserInput(text: string, context?: PageContext): void {
+    if (!asksNothingNew(text)) void this.writtenFieldsText(false, false);
     this.activeGoal = text;
     this.activeGoalPage = context ? {tabId: context.tabId, url: context.url} : null;
     this.rpc?.setPageTarget(undefined, context?.tabId ?? null);
@@ -1774,6 +1775,7 @@ return;}
       throw new TaskActionRejected('未读补充尚未清理，本次任务未启动。请重试或重新连接。', 'retry');
     }
 
+    const sentByUser = attachments;
     attachments = [...this.takePendingDownloadAttachments(), ...(attachments ?? [])];
     const finalText = withAttachments(withPageContext(withVoiceHistory(text, inputOptions?.voiceHistory), context), attachments, this.modelSeesImages());
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
@@ -1804,6 +1806,7 @@ return;}
     }
 
     this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
+    const fieldFacts = inputOptions?.conversationOnly ? undefined : this.fieldFactsForInput(text, sentByUser);
 
     if (inputOptions?.pageObservation === "on-demand") {
       const reply = `${finalText}${this.pendingLiveTabActivity ? this.drainLiveTabActivityText() : ""}\n\n[Conversation reply: respond to the user's message. The page is background context, not a request for a page summary or a new task. Use tools if needed to answer the actual question.]`;
@@ -1819,11 +1822,12 @@ return;}
       void Promise.all([
         this.openSavedPages(context,epoch,current),
         notes && this.mentionedPagesText([notes],context,starting.pages),
-      ]).then(([saved]) => {
-        if (current()) return this.submitPrepared(session, saved ? `${reply}\n\n${saved}` : reply, images);
+        fieldFacts,
+      ]).then(([saved, , facts]) => {
+        if (current()) return this.submitPrepared(session, [reply, facts, saved].filter(Boolean).join("\n\n"), images);
       }).catch((err: unknown) => this.emitError(err)).finally(() => { if (this.starting === starting) this.starting = null; });
     } else {
-      const work=this.promptWithFreshPageObservation(session, finalText, context, images, inputOptions?.pages);
+      const work=this.promptWithFreshPageObservation(session, finalText, context, images, inputOptions?.pages, fieldFacts);
 
       if(this.displayAbort)this.displayWork=work;
       void work.catch((err: unknown) => this.emitError(err)).finally(()=>{if(this.displayWork===work)this.displayWork=null;});
@@ -1844,12 +1848,13 @@ return;}
     context: PageContext | undefined,
     images: SessionImageContent[],
     pages?: PageContext[],
+    fieldFacts?: Promise<string>,
   ): Promise<void> {
     const preparationEpoch=this.controlEpoch,preparationRun=this.deliveryRunId();
     const starting: StartingPrompt = {pages:this.preparePages()};
     this.starting=starting;
 
-    try { await this.startWithFreshPageObservation(session, finalText, context, images, pages, preparationEpoch, preparationRun); } finally {
+    try { await this.startWithFreshPageObservation(session, finalText, context, images, pages, preparationEpoch, preparationRun, fieldFacts); } finally {
       if (this.starting === starting) this.starting = null;
     }
   }
@@ -1895,7 +1900,7 @@ return;}
     }
   }
 
-  private async startWithFreshPageObservation(session: AgentLoop, finalText: string, context: PageContext | undefined, images: SessionImageContent[], pages: PageContext[] | undefined, preparationEpoch: number, preparationRun: string | null): Promise<void> {
+  private async startWithFreshPageObservation(session: AgentLoop, finalText: string, context: PageContext | undefined, images: SessionImageContent[], pages: PageContext[] | undefined, preparationEpoch: number, preparationRun: string | null, fieldFacts?: Promise<string>): Promise<void> {
     this.callbacks.setStatus("running");
     this.requestStartedAt = Date.now();
     this.rememberReviewPages(context, pages);
@@ -1912,13 +1917,14 @@ return;}
     }
     const draft = this.starting?.pages;
     const single = !images.length && !pages?.length;
-    const [observation, openTabs, mentioned, savedOpen] = await Promise.all([
+    const [observation, openTabs, mentioned, savedOpen, facts] = await Promise.all([
       skipObservation
         ? (this.runTrace.record("pre_observation", { phase: "task", tabId: context.tabId, ms: 0, chars: 0, mainText: 0, tree: 0, repeat: false, omitted: "whole_page_translation" }), Promise.resolve(null))
         : context && draft ? draft.capture(context,"current",hold=>this.readInitialPage(context,single,hold)) : this.readInitialPage(context,single),
       listing,
       this.mentionedPagesText(pages, context, draft),
       this.openSavedPages(context, preparationEpoch, () => preparationEpoch === this.controlEpoch && preparationRun === this.deliveryRunId() && !this.hold.isHeld()),
+      fieldFacts,
     ]);
 
     if(preparationEpoch!==this.controlEpoch||preparationRun!==this.deliveryRunId()||this.hold.isHeld()){if(!session.isStreaming&&this.starting===null)session.clearQueue();
@@ -1933,7 +1939,7 @@ return;}
     this.goalLedger.setPageReferences(openTabs?.references);
     const withTabs = openTabs ? `${withSaved}\n\n${openTabs.text}` : withSaved;
     const withMentions = withTabs + mentioned;
-    const promptText = [withMentions, observation, referenceNote(openTabs?.references)].filter(Boolean).join("\n\n");
+    const promptText = [withMentions, facts, observation, referenceNote(openTabs?.references)].filter(Boolean).join("\n\n");
 
     try {
       await this.submitPrepared(session,promptText,images);
@@ -2901,13 +2907,24 @@ return;}
     return {page, pageText, params, limit, observationId};
   }
 
-  private async writtenFieldsText(keep: boolean): Promise<string> {
-    const data = await this.rpc?.call("field_history", { keep }, PRE_OBSERVATION_TIMEOUT_MS).catch((error: unknown) => {
-      this.runTrace.record("field_history_failed", { error: String(error).slice(0, 160) });
-      return null;
-    }) as { fields?: unknown } | null | undefined;
+  private async writtenFieldsText(keep: boolean, report = true): Promise<string> {
+    try {
+      const data = await this.rpc?.call("field_history", { keep, ...(report ? {} : { report: false as const }) }, PRE_OBSERVATION_TIMEOUT_MS) as { fields?: unknown } | null | undefined;
 
-    return writtenFieldsSection(data?.fields);
+      return writtenFieldsSection(data?.fields);
+    } catch (error) {
+      this.runTrace.record("field_history_failed", { error: String(error).slice(0, 160) });
+
+      return "";
+    }
+  }
+
+  // WHY: a new turn and a mid-run message are judged the same way; only a new requirement lifts the hold on values someone else put in.
+  private fieldFactsForInput(text: string, attachments?: readonly Attachment[]): Promise<string> {
+    if (asksNothingNew(text) && !attachments?.length) return this.writtenFieldsText(true);
+    void this.writtenFieldsText(false, false);
+
+    return Promise.resolve("");
   }
 
   async resumeInterruptedTask(snapshot: TaskProgressSnapshot, context?: PageContext, attachments?: Attachment[], pages?: PageContext[], amended = false): Promise<void> {
@@ -3154,7 +3171,7 @@ return;}
       this.memoryRuntime?.invalidateUserTurn("steer");
       this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
       const updated=`原任务：${this.activeGoal}\n用户最新修改：${text}`;
-      await this.promptWithFreshPageObservation(session,withAttachments(withPageContext(updated,context),attachments,this.modelSeesImages()),context,extractImages(attachments),options?.pages);
+      await this.promptWithFreshPageObservation(session,withAttachments(withPageContext(updated,context),attachments,this.modelSeesImages()),context,extractImages(attachments),options?.pages,this.fieldFactsForInput(text,attachments));
 
       return;
     }
@@ -3173,6 +3190,7 @@ return;}
     this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
     const images = extractImages(attachments);
     const record = this.reserveCorrection(text, attachments);
+    const fieldFacts = this.fieldFactsForInput(text, attachments);
     const start = this.starting, views = this.preparePages();
     let prepared:(()=>void)|undefined;
     if (start && !start.submitted && !session.isStreaming) {
@@ -3191,14 +3209,15 @@ return;}
     try{
       const revisedCount = context && sitePage(context.url) === "memos" && memoRange(text) && this.memoReviewLimit();
       const reread = revisedCount || steerNeedsPageObservation(text) || options?.pages?.some(page=>page.tabId===context?.tabId);
-      const [,mentioned] = await Promise.all([
+      const [,mentioned,facts] = await Promise.all([
         context && reread ? views.capture(context,"current",hold=>this.requestedPageForPrompt(context,"steer","current",hold)) : null,
         this.mentionedPagesText(options?.pages, context, views),
+        fieldFacts,
       ]);
 
       if(!current())throw new TaskActionRejected('原任务已中止或变了，修改没有发送。', 'none');
       this.requestStartedAt = Date.now();
-      const asked = withAttachments(withPageContext(text, context), attachments, this.modelSeesImages()) + mentioned + this.drainLiveTabActivityText();
+      const asked = withAttachments(withPageContext(text, context), attachments, this.modelSeesImages()) + mentioned + this.drainLiveTabActivityText() + (facts ? `\n\n${facts}` : "");
       // WHY: Retain only page identities for handback. The previous observation may no longer be authorised by the time the user returns control.
       const targets=[...(options?.pages??[]), ...(reread && context ? [context] : [])];
       if (targets.length) record.pages=targets.map(({tabId,url,title})=>({tabId,url,title}));
@@ -3318,7 +3337,7 @@ return;}
     const finalText = withAttachedFiles(withPageContext(text, context), handbackAttachments, this.modelSeesImages()) + pickedParts(handbackAttachments, this.modelSeesImages());
     this.handbackDelivery = unconsumedRecords.length > 0 ? { id: randomUUID(), epoch, anchor: finalText, ids: unconsumedRecords.map(record=>record.id) } : null;
     // WHY: saying only "continue" asks for nothing new, so values someone else put in stay theirs.
-    const keepChanged = !unconsumed.length && queued.every(q => confirmsHandback(q.text) && !q.attachments?.length);
+    const keepChanged = [...unconsumedRecords, ...queued].every(q => asksNothingNew(q.text) && !q.attachments?.length);
     void this.promptHandbackAfterStop(epoch, finalText,extractImages(handbackAttachments),context,pages,snapshotForPrompt,keepChanged);
     void started.then(ok=>{if(ok){this.deferredSteers.splice(0,queued.length);this.taskResultsHost?.releaseAfterHandback?.(released.map(item=>item.id));}});
 

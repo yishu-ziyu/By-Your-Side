@@ -177,10 +177,12 @@ function announce(text: string): void {
 function fieldText(field: SendConfirmField): string {
   if ("value" in field) return field.value;
   if ("picked" in field) return field.picked ?? "未选";
-  const { name, checked, unchecked } = field;
-  if (checked.length + unchecked.length === 1 && (checked[0] ?? unchecked[0]) === name) return checked.length ? "已勾" : "未勾";
+  const { name, checked, unchecked, moreChecked, moreUnchecked } = field;
+  if (checked.length + unchecked.length === 1 && !moreChecked && !moreUnchecked && (checked[0] ?? unchecked[0]) === name) return checked.length ? "已勾" : "未勾";
 
-  return [checked.length ? `已勾：${checked.join("、")}` : "", unchecked.length ? `未勾：${unchecked.join("、")}` : ""].filter(Boolean).join("；");
+  const list = (words: string, names: string[], more = 0) => names.length || more ? `${words}：${names.join("、")}${more ? `${names.length ? "，" : ""}还有 ${more} 项未列出` : ""}` : "";
+
+  return [list("已勾", checked, moreChecked), list("未勾", unchecked, moreUnchecked)].filter(Boolean).join("；");
 }
 
 function fieldList({ items, empty, omitted }: SendConfirmFields): HTMLElement {

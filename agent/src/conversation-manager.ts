@@ -58,7 +58,7 @@ import {endingFromResults,resultHasWriteEffect,resultLocksWhenUnknown} from '../
 import { outcomeOf, queueEndOf, recordStateOf, stateIs } from '../../shared/task-state.js';
 import type {TaskHistoryEntry} from '../../shared/task-history.js';
 import { warmUpStarted } from './warm-connection.js';
-import { confirmsHandback, handoffVeto, RESUME_UNCONFIRMED, splitResume } from '../../shared/handoff-choice.js';
+import { asksNothingNew, confirmsHandback, continuationInput, handoffVeto, RESUME_UNCONFIRMED, splitResume } from '../../shared/handoff-choice.js';
 import { HELD_BY_OTHER_TASK_ERROR } from "../../shared/control.js";
 import { TaskRecordStore } from './task-record-store.js';
 import { TASK_RECORD_TEXT_MAX, type TaskRecord } from '../../shared/task-record.js';
@@ -87,27 +87,7 @@ function refusal(message: string, receipts: readonly TaskReceipt[], partial: boo
 
 type DispatchOptions = UserInputOptions & {rootInput?:string; handoffInput?:string; multipleActions?:boolean; pinnedRun?:boolean};
 
-function continuationInput(text:string):{amendment?:string}|null {
-  const request=text.trim().replace(/^(?:请\s*|please\s+)/i,'');
-  if (handoffVeto(request)) return null;
-  const compound=request.match(/^(继续原任务|继续刚才的任务|继续刚才任务|从中断处继续|接着完成原任务|resume previous task|continue the previous task)\s*[，,；;。:：]\s*(\S[\s\S]*)$/i);
-
-  if(compound)return {amendment:compound[2]!.trim()};
-  const normalized = request.replace(/[\s。！!？?，,；;：:]+/g, '').toLowerCase();
-
-  return [
-    '继续', '继续原任务', '继续刚才的任务', '继续刚才任务', '从中断处继续', '接着完成原任务',
-    'continue', 'resumeprevioustask', 'continuetheprevioustask',
-  ].includes(normalized)?{}:null;
-}
-
 function isInterruptedResumeText(text:string):boolean { return continuationInput(text)!==null; }
-
-function asksNothingNew(text: string | undefined): boolean {
-  if (!text) return true;
-  const resume = continuationInput(text);
-  return resume ? !resume.amendment : confirmsHandback(text);
-}
 
 // WHY: 同意继续只在这里拆一次：话里有没有马上继续的指令，要交给续做路径的补充是什么。拆不出来就拒绝。
 function resumeConsent(request: TaskActionRequest, handedOver: boolean, input?: DispatchOptions): { amendment?: string } {
@@ -2216,7 +2196,7 @@ return receipt;
         }
         this.taskPages.set(request.conversationId, context.tabId);
         this.progress.get(request.conversationId)!.prepareResume();
-        await entry.runtime.session.resumeInterruptedTask(snapshot, context, request.attachments, request.pages, !asksNothingNew(request.text));
+        await entry.runtime.session.resumeInterruptedTask(snapshot, context, request.attachments, request.pages, !asksNothingNew(request.text) || !!request.attachments?.length);
       } catch (error) {
         this.pendingStarts.delete(request.conversationId);
         this.checkpointResumes.delete(request.conversationId);

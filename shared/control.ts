@@ -205,7 +205,7 @@ export function handbackContinueText(context: PageContext, snapshot: string, req
   return [
     "[HANDOFF BOUNDARY]",
     "[The CURRENT page and snapshot are authoritative. Stay on this tab: do not navigate, reload, close, or reopen this page or site. Reading or using another tab or site is allowed only when the original goal or a user instruction requires it (for example fetching a code from the user's mailbox); then return to this tab to continue. These stay-on-page instructions apply only to this restored original task and expire when that original task ends.]",
-    "[Continue the original task only from the supplied snapshot. Do not repeat an external action that already happened (send, submit, delete, pay). Whether a field or choice is filled now is what the current page shows, not what an earlier reply said. If everything asked for is already done, acknowledge that and stop.]",
+    "[Continue the original task only from the supplied snapshot. Do not repeat an action that already happened (adding to a cart, creating an item, toggling, sending, submitting, deleting, paying). Whether a field or choice is filled now is what the current page shows, not what an earlier reply said. If everything asked for is already done, acknowledge that and stop.]",
     ...requirementsSection(requirements),
     "[Applying an amendment does not by itself finish the original task. If authorized work remains, perform its next step now; do not end with a promise to continue in another reply. Continue bounded tool calls until the requested result or explicit stop condition is reached.]",
     `[User's current page: tab ${context.tabId} "${title}" — ${context.url}]`,

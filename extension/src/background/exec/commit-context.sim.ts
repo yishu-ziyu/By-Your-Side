@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, installFakePage, type FakeElement } from "../../testing/fake-page.js";
 import { commitContextInPage } from "./commit-context.js";
+import { isSendConfirmFields } from "../../../../shared/protocol.js";
 
 Object.assign(globalThis, { HTMLFormElement: class {}, HTMLInputElement: class {}, HTMLSelectElement: class {} });
 
@@ -38,6 +39,14 @@ test("确认卡按组列出：单选给选中项，复选列出已勾和未勾�
     ],
     empty: ["E-mail address", "Delivery instructions"],
   });
+});
+
+test("一组超过协议上限的复选框：卡片数据仍然合法，已勾的优先列出并写明还有几项", () => {
+  const found = read(fieldset("批量选择", ...Array.from({ length: 140 }, (_, i) => input("checkbox", "row", "第 " + i + " 行", { checked: i >= 135 }))));
+  assert.ok(isSendConfirmFields(found?.fields), "超限的清单会让整条确认消息被拒收");
+  const group = found.fields.items[0] as { checked: string[]; unchecked: string[]; moreUnchecked?: number };
+  assert.deepEqual(group.checked, ["第 135 行", "第 136 行", "第 137 行", "第 138 行", "第 139 行"]);
+  assert.equal(group.checked.length + group.unchecked.length + (group.moreUnchecked ?? 0), 140);
 });
 
 test("长表单的最后一项也在清单里", () => {

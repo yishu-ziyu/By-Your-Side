@@ -20,6 +20,7 @@ type Internal = {
   activeGoal: string;
   conversationSnapshot: () => Snapshot | null;
   subscribeEvents(): void;
+  sendUserMessage(text: string, context?: PageContext): void;
   holdForUser(): unknown;
   queueSteerForResume(text: string, context?: PageContext): void;
   continueAfterHandback(context: PageContext, snapshot: string): Promise<boolean>;
@@ -74,7 +75,7 @@ test("交还：按助手写过的值分三类陈述事实，带上全部要求",
   const prompt = x.sent[0]!;
   bothRequirements(prompt);
   assert.match(prompt, /still hold[^\n]*Customer name/i);
-  assert.match(prompt, /different value[^\n]*Telephone/i);
+  assert.match(prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
   assert.match(prompt, /before you wrote[^\n]*Pizza Size[^\n]*restore button/i);
   assert.deepEqual(x.asked, [{ keep: true }]);
 });
@@ -90,6 +91,33 @@ test("暂停时只说了继续，被别人改过的栏仍要保留；带了新�
   assert.deepEqual((await handback(FACTS, "电话换成 139 那个")).asked, [{ keep: false }]);
 });
 
+async function ordinaryTurn(text: string, running: boolean) {
+  const x = await example(FACTS);
+  const steered: string[] = [];
+  const loop = (x.session as unknown as { session: { isStreaming: boolean; steer(text: string): Promise<void> } }).session;
+  Object.defineProperty(loop, "isStreaming", { value: running, configurable: true });
+  loop.steer = async (input: string) => { steered.push(input); };
+  x.session.sendUserMessage(text, page);
+  for (let i = 0; i < 50 && !(running ? steered : x.sent).length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  return { asked: x.asked, prompt: (running ? steered : x.sent)[0]! };
+}
+
+for (const running of [false, true]) {
+  const way = running ? "插话" : "新一轮";
+
+  test(`普通${way}里只说继续：取一次字段事实并保住别人改过的栏`, async () => {
+    const x = await ordinaryTurn("继续", running);
+    assert.deepEqual(x.asked, [{ keep: true }]);
+    assert.match(x.prompt, /Telephone/);
+  });
+
+  test(`普通${way}里提了新要求：由助手端解除保护`, async () => {
+    const x = await ordinaryTurn("电话换成 139 那个", running);
+    assert.deepEqual(x.asked, [{ keep: false, report: false }]);
+    assert.doesNotMatch(x.prompt, /Telephone/);
+  });
+}
+
 test("中断续接：同样列要求和字段事实，带新要求时不锁住旧值", async () => {
   for (const amended of [false, true]) {
     const x = await example(FACTS);
@@ -98,7 +126,7 @@ test("中断续接：同样列要求和字段事实，带新要求时不锁住�
     await x.session.resumeInterruptedTask({ ...snapshot, goal: LAST }, page, undefined, undefined, amended);
     const prompt = x.sent[0]!;
     bothRequirements(prompt);
-    assert.match(prompt, /different value[^\n]*Telephone/i);
+    assert.match(prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
     assert.deepEqual(x.asked, [{ keep: !amended }]);
   }
 });

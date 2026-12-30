@@ -367,7 +367,7 @@ export interface WrittenField { tabId: number; name: string; state: "kept" | "be
 export type SendConfirmField =
   | { name: string; value: string }
   | { name: string; picked: string | null }
-  | { name: string; checked: string[]; unchecked: string[] };
+  | { name: string; checked: string[]; unchecked: string[]; moreChecked?: number; moreUnchecked?: number };
 
 export interface SendConfirmFields { items: SendConfirmField[]; empty: string[]; omitted?: number }
 
@@ -408,7 +408,8 @@ export function isSendConfirmFields(value: unknown): value is SendConfirmFields 
 
   return confirmNames(empty) && (omitted === undefined || Number.isSafeInteger(omitted)) && Array.isArray(items) && items.length <= CONFIRM_LIST_MAX && items.every(item => {
     if (!item || typeof item !== "object") return false;
-    const { name, value: text, picked, checked, unchecked } = item as Record<string, unknown>;
+    const { name, value: text, picked, checked, unchecked, moreChecked, moreUnchecked } = item as Record<string, unknown>;
+    if ([moreChecked, moreUnchecked].some(count => count !== undefined && !Number.isSafeInteger(count))) return false;
     if (typeof name !== "string" || name.length > 1024) return false;
     if (typeof text === "string") return text.length <= 1024;
     return picked === null || typeof picked === "string" || confirmNames(checked) && confirmNames(unchecked);
@@ -686,7 +687,7 @@ export interface ToolContract {
     };
   };
   list_tabs: { params: Record<string, never>; data: { tabs: TabInfo[] } };
-  field_history: { params: { keep?: boolean }; data: { fields: WrittenField[] } };
+  field_history: { params: { keep: boolean; report?: false }; data: { fields: WrittenField[] } };
   get_active_tab: { params: Record<string, never>; data: { tab: TabInfo | null } };
   open_tab: { params: { url?: string }; data: { tabId: number; url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  tabClosed?: true } };
   switch_tab: { params: { tabId: number;  show?: boolean }; data: { tabId: number; verification?: SwitchTabVerification } };

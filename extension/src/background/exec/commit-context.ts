@@ -34,7 +34,8 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
   if (scope === document.body && scope.querySelectorAll(FIELDS).length > LOOSE_FIELDS_MAX) scope = null;
   const secret = new RegExp(sensitiveName, "i");
   const shown: string[] = [], values: string[] = [];
-  const ITEMS_MAX = 60, VALUE_MAX = 500;
+  // WHY: one list over the protocol's limit would get the whole confirmation message rejected, leaving nothing to confirm with.
+  const ITEMS_MAX = 60, CHOICES_MAX = 60, VALUE_MAX = 500;
   const items: SendConfirmField[] = [], empty: string[] = [], groups = new Map<unknown, SendConfirmField>();
   const cut = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + "…" : text;
   const listed = scope ? [...scope.querySelectorAll<HTMLInputElement>(FIELDS), ...(form ? [...form.elements] as HTMLInputElement[] : [])]
@@ -75,7 +76,7 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
     let group = groups.get(key);
 
     if (!group) {
-      const title = (box && groupName(box)) || (radio || shared ? tidy(field.name) : "") || option;
+      const title = (box && groupName(box)) || (radio || shared ? cut(tidy(field.name), 80) : "") || option;
       group = radio ? { name: title, picked: null } : { name: title, checked: [], unchecked: [] };
       groups.set(key, group);
       items.push(group);
@@ -96,6 +97,14 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
     if (picks) addChoice(field, title);
     else if (value) items.push({ name: title, value: hidden ? "••••" : cut(value, VALUE_MAX) });
     else empty.push(title);
+  }
+
+  for (const group of groups.values()) {
+    if (!("checked" in group)) continue;
+    const moreChecked = group.checked.length - CHOICES_MAX;
+    const moreUnchecked = group.unchecked.length - Math.max(0, CHOICES_MAX - group.checked.length);
+    if (moreChecked > 0) Object.assign(group, { checked: group.checked.slice(0, CHOICES_MAX), moreChecked });
+    if (moreUnchecked > 0) Object.assign(group, { unchecked: group.unchecked.slice(0, group.unchecked.length - moreUnchecked), moreUnchecked });
   }
 
   const omitted = Math.max(0, items.length - ITEMS_MAX) + Math.max(0, empty.length - ITEMS_MAX);

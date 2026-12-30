@@ -39,6 +39,25 @@ export function confirmsHandback(reply: string, choices?: readonly string[]): bo
 
 const particles = /啊|呀|哈|啦|哦|喔|嘛|呗|一下/gu; // WHY: hardcode-ok 语气词不带要求。
 
+export function continuationInput(text: string): { amendment?: string } | null {
+  const request = text.trim().replace(/^(?:请\s*|please\s+)/i, '');
+  if (handoffVeto(request)) return null;
+  const compound = request.match(/^(继续原任务|继续刚才的任务|继续刚才任务|从中断处继续|接着完成原任务|resume previous task|continue the previous task)\s*[，,；;。:：]\s*(\S[\s\S]*)$/i); // WHY: hardcode-ok 续做原任务只认完整的固定指令。
+  if (compound) return { amendment: compound[2]!.trim() };
+  const command = request.replace(/[\s。！!？?，,；;：:]+/g, '').toLowerCase();
+  return [
+    '继续', '继续原任务', '继续刚才的任务', '继续刚才任务', '从中断处继续', '接着完成原任务',
+    'continue', 'resumeprevioustask', 'continuetheprevioustask',
+  ].includes(command) ? {} : null;
+}
+
+// WHY: 一句话有没有新要求只在这里判断：续接提示和“别人改过的栏还拦不拦”必须同一个答案。
+export function asksNothingNew(text: string | undefined): boolean {
+  if (!text) return true;
+  const resume = continuationInput(text);
+  return resume ? !resume.amendment : confirmsHandback(text);
+}
+
 // WHY: 页面没交给用户时，话里要有一个分句本身就是马上执行的继续指令，其余分句算补充；“明天再继续”“别继续了”拆不出这样的分句。
 export function splitResume(text: string): { supplement: boolean } | null {
   if (handoffVeto(text)) return null;

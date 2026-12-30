@@ -39,7 +39,7 @@ export type LiveTabEvent =
   | { kind: "user_edit"; rev: number; tabId: number; label?: string; fieldSlot?: string; state: "edited" | "cleared"; sensitive?: true }
   | { kind: "user_submit"; rev: number; tabId: number; via: "enter" | "click" | "form"; buttonLabel?: string; clearedFieldLabel?: string; fieldSlot?: string; sensitive?: true }
   | { kind: "user_navigate"; rev: number; tabId: number; via: "spa_push" | "traverse" | "load"; fromUrl: string; toUrl: string }
-  | { kind: "fills_undone"; rev: number; tabId: number; fields: string[] };
+  | { kind: "fills_undone"; rev: number; tabId: number; fields: string[]; more?: number };
 
 export interface LiveTabActivityPayload {
   tabId: number;
@@ -272,7 +272,8 @@ export function isLiveTabEvent(value: unknown): value is LiveTabEvent {
   }
 
   if (item.kind === "fills_undone") {
-    return Array.isArray(item.fields) && item.fields.length <= MAX_UNDONE_FIELDS && item.fields.every(field => typeof field === "string" && field.length <= MAX_EVENT_LABEL_CHARS);
+    return Array.isArray(item.fields) && item.fields.length <= MAX_UNDONE_FIELDS && item.fields.every(field => typeof field === "string" && field.length <= MAX_EVENT_LABEL_CHARS)
+      && (item.more === undefined || Number.isSafeInteger(item.more));
   }
 
   if (item.kind === "user_navigate") {
@@ -394,7 +395,7 @@ function wrapUntrustedLabel(label: string | undefined, tabId: number): string {
 
 function formatSingleEvent(event: LiveTabEvent): string {
   if (event.kind === "fills_undone") {
-    return `- User undid your fills with the side panel's restore button; these now hold what they held before you filled them: ${event.fields.map(field => wrapUntrustedLabel(field, event.tabId)).join(", ")}`;
+    return `- User undid your fills with the side panel's restore button; these now hold what they held before you filled them: ${event.fields.map(field => wrapUntrustedLabel(field, event.tabId)).join(", ")}${event.more ? ` and ${event.more} more not listed here` : ""}`;
   }
 
   if (event.kind === "user_navigate") {
@@ -555,7 +556,9 @@ export class TabActivityEngine {
     tab.tabRevision += 1;
     const names = fields.slice(0, MAX_UNDONE_FIELDS).map(field => clipText(redactCredentialText(field), MAX_EVENT_LABEL_CHARS) ?? "");
 
-    return { tabId, tabRevision: tab.tabRevision, events: [{ kind: "fills_undone", rev: tab.tabRevision, tabId, fields: names }] };
+    const more = fields.length - names.length;
+
+    return { tabId, tabRevision: tab.tabRevision, events: [{ kind: "fills_undone", rev: tab.tabRevision, tabId, fields: names, ...(more ? { more } : {}) }] };
   }
 
   advanceTurn(conversationId: string): number {

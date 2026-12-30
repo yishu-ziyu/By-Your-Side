@@ -72,6 +72,20 @@ test("撤回后的栏仍记得助手写过什么，并标明是撤回的；再�
   assert.equal(undo.fillUndoView("b")?.state, "restored");
 });
 
+test("撤回记号不随下一句话丢失，撤回后用户自己填的值可以按新要求改", async () => {
+  const tel = textField("tel", "Telephone");
+  page(tel);
+  await assistantWrites("c", tel, "13800000000");
+  await undo.restoreFills("c");
+  undo.resetFillUndo("c");
+  assert.deepEqual(await facts("c"), [{ name: "Telephone", state: "before", undone: true }]);
+  Object.assign(tel, { value: "13700000000" });
+  const write = await undo.beforeWrite("c::main", 7, { target: "#tel" }, true);
+  Object.assign(tel, { value: "13900000000" });
+  await write.done();
+  assert.deepEqual(await facts("c"), [{ name: "Telephone", state: "kept" }]);
+});
+
 test("交还时扩展还按用户接管拦写入，读栏位记录照样放行", async () => {
   const gate = new ControlGate();
   await gate.run("click-1", "click", async () => {});

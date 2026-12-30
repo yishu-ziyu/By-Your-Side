@@ -18,7 +18,7 @@ type UndoOutcome = "restored" | "user_changed" | "gone" | "failed";
 
 type UndoWhere = { backendNodeId: number } | { target: string } | { point: [number, number] } | { focused: true };
 
-interface Entry { token: string; name: string; kind: "text" | "select" | "check" | "radio"; sensitive: boolean; before: UndoState; after: UndoState }
+interface Entry { token: string; name: string; kind: "text" | "select" | "check" | "radio"; sensitive: boolean; before: UndoState; after: UndoState; undone?: true }
 
 interface Closed { token: string; name: string; reason: "submitted" | "page_changed"; tabId: number; documentId: string }
 
@@ -279,7 +279,7 @@ const viewOf = (conversationId: string): FillUndoView | null => {
 
 const emit = (conversationId: string) => watchers.get(conversationId)?.(viewOf(conversationId));
 
-type Remembered = Entry & { tabId: number; documentId: string; undone?: true };
+type Remembered = Entry & { tabId: number; documentId: string };
 
 const writeHistory = new Map<string, Map<string, Remembered>>();
 const keptFields = new Map<string, Set<string>>();
@@ -387,7 +387,11 @@ export class UserChangedFieldError extends Error {
   }
 }
 
-export async function writtenFields(conversationId: string, keep: boolean): Promise<WrittenField[]> {
+export async function writtenFields(conversationId: string, keep: boolean, report = true): Promise<WrittenField[]> {
+  // WHY: only the assistant side knows whether the user asked for something new, so it alone lifts the hold.
+  if (!keep) releaseKeptFields(conversationId);
+
+  if (!report) return [];
   const facts: WrittenField[] = [];
   const documents = new Map<number, string | undefined>();
 
@@ -432,7 +436,8 @@ export async function beforeWrite(sessionKey: string, tabId: number, where: Undo
 
   if (write && probe.token) {
     const known = rememberedWrite(conversationId, tabId, doc.documentId, probe.token);
-    if (known) {
+    // WHY: a restored fill is no longer the assistant's write, so it has nothing to protect from the next one.
+    if (known && !known.undone) {
       const live = probe.state ?? await byToken<UndoState>(tabId, "read", known);
       // WHY: a field back at what it held before the first write (a tag box that empties itself once the tag is taken) holds nothing of the user's to lose.
       if (live && !sameState(live, known.after) && !sameState(live, known.before) && (next === undefined || sameState(next, known.before))) throw new UserChangedFieldError(known.name || probe.name);
@@ -466,13 +471,17 @@ export async function beforeWrite(sessionKey: string, tabId: number, where: Undo
         const after = await byToken<UndoState>(tabId, "read", draft);
 
         if (after && known) {
-          known.after = after;
+          // WHY: touching a restored field without changing it must not erase that it was restored.
+          if (!(known.undone && sameState(after, known.before))) {
+            known.after = after;
+            delete known.undone;
 
-          if (JSON.stringify(known.before) === JSON.stringify(after)) {
-            tab.entries.delete(probe.token);
-            forgetHistory(conversationId, tabId, [probe.token], doc.documentId);
-          } else {
-            rememberEntry(conversationId, tabId, doc.documentId, known);
+            if (sameState(after, known.before)) {
+              tab.entries.delete(probe.token);
+              forgetHistory(conversationId, tabId, [probe.token], doc.documentId);
+            } else {
+              rememberEntry(conversationId, tabId, doc.documentId, known);
+            }
           }
         } else if (after && probe.state && JSON.stringify(after) !== JSON.stringify(probe.state)) {
           const recorded = { ...draft, after };
@@ -533,6 +542,7 @@ export async function restoreFills(conversationId: string): Promise<Array<{ tabI
       if (now && JSON.stringify(now) === JSON.stringify(entry.before)) {
         kept.push(nameOf(entry));
         const written = historyOf(conversationId).get(historyKey(tabId, ledger.tabs.get(tabId)?.documentId ?? "", entry.token));
+        entry.undone = true;
 
         if (written) written.undone = true;
         undone.set(tabId, [...undone.get(tabId) ?? [], nameOf(entry)]);
