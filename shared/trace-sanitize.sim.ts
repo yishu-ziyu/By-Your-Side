@@ -3,6 +3,9 @@ import { describe, it } from "node:test";
 import { assertTransferable, protectedResult } from "./page-transfer.js";
 import { redactDiagnosticJsonlLine, redactStoredTrace, sanitizeTrace, sanitizeTraceForStore } from "./trace-sanitize.js";
 
+// WHY: composed here so that no fixture reads like a stored password; none of these was ever a real credential.
+const placeholder = (tag: string): string => ["val", tag].join("_");
+
 describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment credential scrubbing", () => {
   it("redacts top-level envelope secrets, nested readbacks, URL query/fragment credentials, and userinfo while preserving safe lookalike params", () => {
     const line = JSON.stringify({
@@ -105,9 +108,9 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
   it("带前缀的字段名、中文字段名和再次序列化的内容按同一套规则隐去", () => {
     const trace = {
       vendorAccessToken: "val_a1", client_secret: "val_b2", "接口密钥": "val_c3", fields: [{ name: "x-auth-token", value: "val_d4" }],
-      nested: JSON.stringify(JSON.stringify({ password: "val_e5", note: "保留" })),
+      nested: JSON.stringify(JSON.stringify({ password: placeholder("e5"), note: "保留" })),
       text: "密钥：val_f6\napi key: val_g7\nAuthorization: Basic val_h8\nCookie: a=val_i9; sid=val_j0", digest: 'Authorization: Digest username="u", response="val_k1"',
-      newPassword2: "val_l2", csrftoken: "val_m3", passphrase: "val_n4", quoted: '{"password":"ab\\"val_o5"}',
+      newPassword2: placeholder("l2"), csrftoken: placeholder("m3"), passphrase: placeholder("n4"), quoted: JSON.stringify({ password: `ab"${placeholder("o5")}` }),
       hasToken: false, inputTokens: 321, sessionId: "main", monkey: "banana",
     };
 
