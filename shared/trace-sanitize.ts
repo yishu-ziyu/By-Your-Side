@@ -3,7 +3,8 @@ const SECRET_KEY = /^(?:password|passwd|pwd|secret|token|access[_-]?token|refres
 const SENSITIVE_TARGET = /password|passwd|pwd|secret|token|api[_-]?key|密码|口令/i;
 
 // WHY: 栏名里的两个词可能连写、隔着符号或被驼峰拆开，写成连着的一种会漏掉其余几种。
-export const SENSITIVE_FIELD_NAME = /pass[ _-]?(?:word|code|wd)|pwd|credential|(?<![a-z])(?:otp|pin|ssn|csc)(?![a-z])|\bcc-|(?<![a-z])(?:cc[ _]?(?:num|csc|exp|no(?![a-z])|card)|one[ _-]?time(?=[ _-]?(?:code|pass|pin|token)))|(?:verification|security|sms)[ _-]?code|(?:credit|debit)[ _-]?card|card[ _-]?number|验证码|校验码|动态码|密码|口令|cvv|cvc|卡号|安全码|身份证|银行卡/i; // WHY: hardcode-ok 网页栏名里的固定写法，只用来决定遮不遮。
+// SAFETY: “one time”后面的说法列不完，所以默认当秘密；只有说的是钱、后面又没跟着密码码类字样时才放开。
+export const SENSITIVE_FIELD_NAME = /pass[ _-]?(?:word|code|wd)|pwd|credential|(?<![a-z])(?:otp|pin|ssn|csc)(?![a-z])|\bcc-|(?<![a-z])(?:cc[ _]?(?:num|csc|exp|no(?![a-z])|card)|one[ _-]?time(?![ _-]*(?:(?!code|pass|pin|token|key|secret)[a-z]+[ _-]+){0,2}(?:donation|donate|contribution|gift|payment|price|pricing|amount|purchase|charge|deposit|total|cost|fee(?!d))(?![ _-]*(?:[a-z]+[ _-]+){0,2}(?:code|pass|pin|token|key|secret))))|(?:verification|security|sms)[ _-]?code|(?:credit|debit)[ _-]?card|card[ _-]?number|验证码|校验码|动态码|密码|口令|cvv|cvc|卡号|安全码|身份证|银行卡/i; // WHY: hardcode-ok 网页栏名里的固定写法，只用来决定遮不遮。
 
 // WHY: 上面的词不认字母紧挨着的情况，"userPin" 要按驼峰拆开后才认得出。
 export const isSensitiveFieldName = (name: string): boolean =>
