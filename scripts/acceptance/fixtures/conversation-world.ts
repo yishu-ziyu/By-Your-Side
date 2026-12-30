@@ -59,6 +59,12 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
         abort: () => { session.streaming = false; },
         settleAnswerGate: () => {},
         queueSteerForResume: () => {},
+        recoveryContext: async (_snapshot: unknown, context: unknown) => context,
+        resumeInterruptedTask: async () => {
+          session.streaming = true;
+          emit({type:"agent_event",event:{kind:"agent_start"}});
+          emit({type:"status",state:"running"});
+        },
         steerCurrentTask: async (text: string) => { if (hooks.rejectSteer?.()) throw new TaskActionRejected("补充未送达"); session.steered.push(text); },
         readPersistedTaskResults: () => structuredClone(state.snapshots[id] ?? null),
         persistTaskResults: keep,
