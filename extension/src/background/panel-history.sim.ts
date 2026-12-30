@@ -175,3 +175,98 @@ test("长中文来源跨重启保留可核对的引用片段，历史仍在原�
   assert.ok(capturedCite({source:id,anchor},new Map(sources.map(s=>[s.id,s]))));
   assert.equal(source.text.length,91000+anchor.length);
 });
+
+test("压缩历史分别解析每条回复，重复使用示意 ID 不会互相覆盖", () => {
+  const history = new PanelHistory();
+  const sources = ["悬停显示简短提示", "点击展开更多设置"].map((anchor, i) => ({
+    id: i ? "s22222222" : "s11111111", from: "https://example.org/" + i, text: "甲".repeat(48000) + anchor,
+  }));
+  history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "answer_sources", sources } } });
+  for (const [i, source] of sources.entries()) {
+    const text = `<sketch id="same" name="示意${i}" /><cite node="same" source="${source.id}" anchor="${source.text.slice(48000)}"></cite>`;
+    const delivery = { id: "answer-" + i, conversationId: "default", kind: "reply" as const, status: "composed" as const, text, composedAt: 100 + i, runId: null };
+    history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "user_delivery", delivery } } });
+  }
+  const saved = history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES);
+  const restored = new PanelHistory();
+  restored.restore(saved);
+  assert.ok(new TextEncoder().encode(JSON.stringify(saved)).length <= HISTORY_PERSIST_BUDGET_BYTES);
+  const kept = restored.since().flatMap(({ item }) => item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "answer_sources" ? item.msg.event.sources : []);
+  assert.deepEqual(kept.map((s) => s.id), sources.map((s) => s.id));
+  for (const [i, source] of kept.entries()) assert.ok(source.text.endsWith(sources[i]!.text.slice(48000)));
+});
+
+const partialSketch = '比较两种浮层。\n<card><sketch name="提示" body="只收到这些';
+const streamed = (text: string, phase: "streaming" | "cancelled" = "streaming", runId = "r1"): PanelHistoryItem => ({
+  kind: "server", msg: { type: "agent_event", conversationId: "test", runId,
+    event: { kind: "user_delivery_stream", stream: { id: "reply", kind: "reply", runId, phase, text } } },
+});
+function streamStates(history: PanelHistory) {
+  return history.since().flatMap(({ item }) => item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery_stream" ? [item.msg.event.stream] : []);
+}
+
+test("取消示意只保留最后收到的快照和取消状态，重开后旧增量不能复活，正式答案可替换", () => {
+  const history = new PanelHistory();
+  history.record(streamed(partialSketch.slice(0, -2)));
+  history.record(streamed(partialSketch));
+  history.record(streamed("", "cancelled"));
+  const copy = new PanelHistory();
+  copy.restore(history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES));
+  copy.record(streamed("", "cancelled"));
+  copy.record(streamed(partialSketch + "迟到的字"));
+  const states = streamStates(copy);
+  assert.deepEqual(states.filter(s => s.text).map(s => s.text), [partialSketch]);
+  assert.equal(states.at(-1)?.phase, "cancelled");
+  const delivery = { id: "reply", conversationId: "test", runId: "r1", kind: "reply" as const, status: "composed" as const, text: "正式回答", composedAt: 123 };
+  copy.record({ kind: "server", msg: { type: "agent_event", conversationId: "test", event: { kind: "user_delivery", delivery } } });
+  assert.deepEqual(streamStates(copy), []);
+  assert.equal(copy.since().length, 1);
+});
+
+test("普通文字和代码示例仍然沿用原有取消语义", () => {
+  for (const [text, run] of [["普通回答", "r1"], ["`<sketch name=\"提示\" />`", "r1"], ["```\n" + partialSketch, "r1"]] as const) {
+    const history = new PanelHistory();
+    history.record(streamed(text));
+    history.record(streamed("", "cancelled", run));
+    assert.deepEqual(streamStates(history).map(s => s.text), [""]);
+  }
+});
+
+test("另一轮迟到的同编号取消不能删掉当前示意", () => {
+  const history = new PanelHistory();
+  history.record(streamed(partialSketch));
+  history.record(streamed("", "cancelled", "r2"));
+  assert.deepEqual(streamStates(history).map(s => [s.phase, s.text]), [["streaming", partialSketch]]);
+});
+
+test("压缩后同轮重新收到完整原文，旧回答和后续引用都能核对，冲突原文不能顶替", async () => {
+  const { AnswerSourceTurns, capturedCite } = await import("../../../shared/answer-source.js");
+  const history = new PanelHistory();
+  const doc = { id: "s12345678", from: "https://example.org/page", text: "甲".repeat(40000) + "第一条定位原句" + "乙".repeat(30000) + "后续新增的原文" + "丙".repeat(20000) + "第二条定位原句" };
+  const cite = (anchor: string) => ({ source: doc.id, anchor });
+
+  history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "answer_sources", sources: [doc] } } });
+  for (const anchor of ["第一条定位原句", "第二条定位原句"]) {
+    const delta = `<cite source="${doc.id}" anchor="${anchor}">原文</cite>`;
+    history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "text_delta", delta } } });
+  }
+  const entries = history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES);
+  const saved = entries.flatMap(({ item }) => item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "answer_sources" ? item.msg.event.sources : []);
+  assert.equal(saved.length, 1);
+  assert.ok(saved[0]!.text.length < doc.text.length);
+  const turns = new AnswerSourceTurns();
+  turns.receive(JSON.parse(JSON.stringify(saved)));
+  const old = turns.current;
+  assert.ok(capturedCite(cite("第一条定位原句"), old));
+  turns.receive([doc]);
+  assert.ok(capturedCite(cite("第二条定位原句"), old));
+  assert.ok(capturedCite(cite("后续新增的原文"), turns.current));
+  turns.receive(saved);
+  assert.equal(turns.current.get(doc.id), doc);
+  for (const changed of [{ ...doc, from: "https://example.org/other" }, { ...doc, text: doc.text.replace("第一条", "不一致") }]) {
+    const conflict = new AnswerSourceTurns();
+    conflict.receive(saved);
+    conflict.receive([changed]);
+    assert.equal(conflict.current.has(doc.id), false);
+  }
+});

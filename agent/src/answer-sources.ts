@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { ANSWER_SOURCE_MAX_CHARS, capturedCite, capturedExcerpt, extractProseCites, isAnswerSource, type AnswerSource } from '../../shared/answer-source.js';
 import { redactCredentialText } from '../../shared/untrusted.js';
-import { diagramLabel, splitAnswer } from '../../shared/answer-cards.js';
+import { blockCites, diagramLabel, splitAnswer } from '../../shared/answer-cards.js';
+import { sketchClaim } from '../../shared/answer-sketch.js';
 
 export interface CitationEvidence {
   items: Array<{ node: string; claim: string; ref: string; anchor: string; text: string | null; from: string | null; onRenderedNodeClick?: { excerpt: string; openOriginal?: string } }>;
@@ -22,7 +23,10 @@ export function citationEvidence(text: string, sources?: ReadonlyMap<string, Ans
       ...(preview ? { onRenderedNodeClick: { excerpt: preview.text, ...(preview.url ? { openOriginal: preview.url } : {}) } } : {}),
     };
   };
-  const diagramItems = parts.flatMap(part => 'card' in part && part.card ? part.card.blocks : [])
+  const blocks = parts.flatMap(part => 'card' in part && part.card ? part.card.blocks : []);
+  const sketchItems = blocks.flatMap(block => block.kind === 'sketches' ? block.sketches : [])
+    .flatMap(sketch => (sketch.cites ?? []).map(cite => cited(cite.node, sketchClaim(sketch), cite, true)));
+  const diagramItems = blocks
     .flatMap(block => block.kind === 'diagram' ? Object.entries(block.cites).flatMap(([node, cite]) => {
       if ('text' in cite) return [];
       const claim = diagramLabel(block.source, node);
@@ -30,7 +34,7 @@ export function citationEvidence(text: string, sources?: ReadonlyMap<string, Ans
     }) : []);
   const proseItems = parts.flatMap(part => 'prose' in part ? extractProseCites(part.prose) : [])
     .map((cite, index) => cited(`prose:${index}`, cite.claim || cite.label, cite, true));
-  const items = [...diagramItems, ...proseItems];
+  const items = [...diagramItems, ...sketchItems, ...proseItems];
   let remaining = ANSWER_SOURCE_MAX_CHARS;
   const selected = [...documents.values()].filter(source => {
     if (source.text.length > remaining) return false;
@@ -45,7 +49,7 @@ const REBUILD_DELTA_THRESHOLD = 16;
 const CITE_CACHE_LIMIT = 512;
 const CITE_DELTA_TRIGGER_RE = /[>`~]/;
 const CITE_CLOSE_OR_FENCE_RE = /<\/cite>|\/>|<\/(?:card|diagram|app|ui)>|[`~]/;
-const NON_PLAIN_PROSE_RE = /[`~]|<(?:card|app|ui)[\s>]|(?:^|\n)<diagram>/;
+const NON_PLAIN_PROSE_RE = /[`~]|<(?:card|app|ui|sketch)[\s>]|(?:^|\n)<diagram>/;
 
 interface CandidateNeedle {
   source: AnswerSource;
@@ -316,8 +320,9 @@ export class AnswerSources {
       && this.lastCitedText.length > 0
       && text.length >= this.lastCitedText.length
       && text.startsWith(this.lastCitedText);
-    if (isExtension) {
-      if (text.length === this.lastCitedText.length) return this.lastCitedResult.slice();
+    if (isExtension && text.length === this.lastCitedText.length) return this.lastCitedResult.slice();
+    // WHY: 示意的归属还取决于后到的名称、ID 和起始标签，不能沿用只看正文闭合符的增量结果。
+    if (isExtension && !text.includes('<sketch')) {
       const delta = text.slice(this.lastCitedText.length);
       // WHY: during streaming deltas, appending text without a closing tag or code-fence delimiter cannot alter closed citations, so returning the cached result skips full reparsing.
       if (!CITE_DELTA_TRIGGER_RE.test(delta)) {
@@ -368,8 +373,7 @@ export class AnswerSources {
       for (const part of parts) {
         if (!('card' in part) || !part.card) continue;
         for (const block of part.card.blocks) {
-          if (block.kind !== 'diagram') continue;
-          for (const cite of Object.values(block.cites)) {
+          for (const cite of blockCites(block)) {
             const resolved = this.resolveCite(cite);
             if (resolved.missed) missed = true;
             if (resolved.source && !seen.has(resolved.source.id)) seen.set(resolved.source.id, resolved.source);

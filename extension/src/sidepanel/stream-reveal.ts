@@ -256,6 +256,30 @@ function highlightStaticCodeBlocks(root: HTMLElement): void {
   }
 }
 
+// WHY: 正文隔开的示意和节点引用仍可能属于同一条回答。把关联范围交给同一次解析，
+// 否则先冻结的块看不到后来的来源，也不知道后来出现了重名节点。
+function withReferenceContext(blocks: StreamBlock[], text: string): StreamBlock[] {
+  if (blocks.length < 2 || !text.includes("<cite") || (!text.includes("<sketch") && !text.includes("<diagram>"))) return blocks;
+  let first = -1;
+  let last = -1;
+
+  for (const [i, block] of blocks.entries()) {
+    if (block.kind === "code" || !(/<sketch\s|<diagram>/.test(block.raw) || (block.raw.includes("<cite") && /\bnode\s*=/.test(block.raw)))) continue;
+    if (first < 0) first = i;
+    last = i;
+  }
+  if (last <= first) return blocks;
+  const begin = blocks[first]!;
+  const end = blocks[last]!;
+  const raw = text.slice(begin.start, end.end);
+
+  return [
+    ...blocks.slice(0, first),
+    { ...begin, kind: "card", raw, end: end.end, frozen: end.frozen, hasRef: raw.includes("{=") },
+    ...blocks.slice(last + 1),
+  ];
+}
+
 function extractCardsSource(source: string): string {
   const parts: string[] = [];
 
@@ -322,6 +346,13 @@ class Reveal {
       this.lastFrameAt = now;
       this.rafId = window.requestAnimationFrame(this.tick);
     }
+  }
+
+  // WHY: 重开侧栏时示意块已有一版静态内容；接着写之前要先接管它，否则半截和写完的会并排留下。
+  resume(text: string): void {
+    this.target = text;
+    this.entered = true;
+    this.rewind(text.length);
   }
 
   flush(): void {
@@ -476,7 +507,7 @@ class Reveal {
       this.entered = true;
     }
 
-    const { blocks } = this.freezer.update(shownText, final);
+    const blocks = withReferenceContext(this.freezer.update(shownText, final).blocks, shownText);
     const nextCardSig = blocks.filter((b) => b.kind === "card").map((b) => `${b.index}:${b.raw.length}:${b.frozen ? 1 : 0}`).join("|");
     const cardsChanged = nextCardSig !== this.cardSignature;
 
@@ -801,8 +832,22 @@ const reveals = new WeakMap<HTMLElement, Reveal>();
 
 const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
+// WHY: 暂时显示所有已收到的内容。丢弃当前动效进度，后续增量仍能接管同一个气泡。
+export function showReceivedText(el: HTMLElement, render: Options["render"]): void {
+  const reveal = reveals.get(el);
+  if (reveal) {
+    reveal.flush();
+    reveals.delete(el);
+  } else {
+    patchAnswer(el, render(el.dataset.markdown ?? ""));
+    highlightStaticCodeBlocks(el);
+  }
+  dropPlaceholders(el);
+}
+
 export function revealText(el: HTMLElement, text: string, opts: Options & { live: boolean; final: boolean; after?: () => void }): void {
   let reveal = reveals.get(el);
+  const before = el.dataset.markdown;
 
   el.dataset.markdown = text;
   if (!opts.live || reducedMotion()) {
@@ -823,6 +868,7 @@ export function revealText(el: HTMLElement, text: string, opts: Options & { live
   if (!reveal) {
     reveal = new Reveal(el, opts);
     reveals.set(el, reveal);
+    if (before && /<sketch\s/.test(before) && el.childNodes.length) reveal.resume(before);
   }
   reveal.update(text, opts.final, opts.after);
 }

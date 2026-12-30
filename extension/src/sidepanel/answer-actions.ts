@@ -1,13 +1,14 @@
-import { sourceExcerpts } from "./answer-sources.js";
+import { sourcesForAnswer } from "./answer-sources.js";
 import { isPopout, targetWindowId } from "./target-window.js";
 import { Check, createElement as icon, Ellipsis, Undo2 } from "lucide";
 import { WORKING_TABS_STORAGE_KEY, executionKey } from "../../../shared/protocol.js";
 import { tabFileKind } from "../../../shared/tab-icon.js";
 import { imagePlaceholdersAsText } from "../shared/answer-html.js";
+import { sketchesToText } from "./answer-sketch.js";
 import { cachedFaviconDataUrl, resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
 import { createTabFileIcon } from "../shared/tab-file-icon.js";
 import { noteFailure } from "./sonar-citations.js";
-import { answerMarkdown } from "../../../shared/answer-cards.js";
+import { answerMarkdown, diagramLabel } from "../../../shared/answer-cards.js";
 import { answerFillUndoOf as fillUndoOf, fillUndoLabel, isFillUndoPending, onFillUndoChange, requestFillUndo } from "./fill-undo.js";
 import { isShortened, visibleBody, visibleMarkdown } from "./answer-shorten.js";
 import { bindMotionIcon, setMotionIcon } from "./motion-icon.js";
@@ -31,6 +32,22 @@ function answerBody(answer: HTMLElement): HTMLElement {
   const body = visibleBody(answer, CHROME);
   for (const card of body.querySelectorAll('.gen-card[data-face="chart"]')) card.removeAttribute("data-face");
   imagePlaceholdersAsText(body);
+  sketchesToText(body);
+  // WHY: 图上的原文列表平时隐藏，复制时按实际绑定的节点展开，不能只复制「点方块看原文」。
+  for (const diagram of body.querySelectorAll<HTMLElement>(".gc-diagram[data-diagram]")) {
+    const list = diagram.querySelector(".gc-cites");
+    if (!list) continue;
+    const source = decodeURIComponent(diagram.dataset.diagram!);
+    const lines = [...list.querySelectorAll<HTMLElement>("li[data-node]")].map(item => {
+      const line = document.createElement("div");
+      const { node, sourceUrl, anchor } = item.dataset;
+      line.textContent = diagramLabel(source, node!) + "：“" + item.textContent + "”" + (anchor && sourceUrl ? " " + sourceUrl : "");
+      return line;
+    });
+    diagram.querySelector(".gc-diagram-action")?.remove();
+    diagram.querySelector(".gc-quote")?.remove();
+    list.replaceWith(...lines);
+  }
 
   return body;
 }
@@ -53,7 +70,10 @@ async function copyAnswerText(answer: HTMLElement): Promise<void> {
 
 async function copyAnswerMarkdown(answer: HTMLElement): Promise<void> {
   if (isShortened(answer) || answer.querySelector(".gc-num")) return navigator.clipboard.writeText(visibleMarkdown(answerBody(answer)));
-  await navigator.clipboard.writeText(answer.dataset.markdown ? answerMarkdown(answer.dataset.markdown, sourceExcerpts).trim() : answerPlainText(answerBody(answer)));
+  if (!answer.dataset.markdown) return navigator.clipboard.writeText(answerPlainText(answerBody(answer)));
+  const text = answerMarkdown(answer.dataset.markdown, sourcesForAnswer(answer)).trim();
+  const note = answer.querySelector(":scope > .sketch-interruption")?.textContent;
+  await navigator.clipboard.writeText(note ? `${text}\n\n${note}` : text);
 }
 
 function removeShowTab(button: Element): void {
@@ -207,6 +227,10 @@ const SECTION_TITLES = { sources: "读过的网页", memory: "本轮参考" } as
 
 let answerPanelCount = 0;
 
+function refreshOnShorten(this: HTMLElement): void {
+  refreshPrimaryAction(this);
+}
+
 export function attachAnswerActions(answer: HTMLElement): void {
   if (answer.querySelector(".answer-actions") || !answer.textContent?.trim()) return;
   const actions = document.createElement("div");
@@ -270,7 +294,7 @@ export function attachAnswerActions(answer: HTMLElement): void {
   });
 
   actions.append(primary, more, sources, time, feedback);
-  answer.addEventListener("answer-shorten", () => refreshPrimaryAction(answer));
+  answer.addEventListener("answer-shorten", refreshOnShorten);
   answer.append(actions, panel);
   document.querySelectorAll(".answer-latest").forEach(node => node.classList.remove("answer-latest"));
   answer.classList.add("answer-latest");
