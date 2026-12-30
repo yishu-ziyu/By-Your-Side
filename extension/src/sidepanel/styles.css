@@ -2268,7 +2268,8 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 :is(.msg.assistant.markdown, .markdown.reading-specimen) td { padding:7px 9px; line-height:1.7; }
 /* WHY: 正文的 anywhere 会让每列都能缩到一个字母宽，表格永远不溢出，也就永远滚不起来。 */
 .msg.assistant.markdown .md-table :is(th, td) { word-break:normal; overflow-wrap:normal; }
-.msg.assistant.markdown .md-table:has(.cell-long) .cell-short { white-space:nowrap; }
+.msg.assistant.markdown :is(.md-table .cell-tiny, .md-table:has(.cell-long) .cell-short) { white-space:nowrap; }
+.msg.assistant.markdown .md-table .cell-short { min-width:4em; }
 .msg.assistant.markdown .md-table .cell-long { min-width:7em; }
 .msg.assistant.markdown .md-table a { word-break:inherit; overflow-wrap:inherit; }
 .msg.assistant.markdown .md-table .cell-run { overflow-wrap:anywhere; }

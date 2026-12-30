@@ -107,6 +107,7 @@
 .gc-option.pick .gc-why { color: var(--text-primary); }
 
 .gc-table-scroll { overflow-x: auto; }
+.msg.assistant.markdown .gen-card .md-table .cell-short { min-width: 3em; }
 .msg.assistant.markdown .gen-card .md-table .cell-long { min-width: 6em; }
 .msg.assistant.markdown .gen-card .gc-evidence .md-table .cell-short { white-space: normal; }
 .msg.assistant.markdown .gc-table { display: table; width: 100%; border-collapse: collapse; font-size: var(--fs-meta); line-height: 1.5; font-variant-numeric: tabular-nums; }
