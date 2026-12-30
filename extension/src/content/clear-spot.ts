@@ -83,10 +83,13 @@ export function pageContent(area: Box): (box: Box) => boolean {
   return box => {
     if (controls.some(control => meets(control, box))) return true;
 
-    for (let y = box.top + 1; y < box.bottom; y += STEP) {
-      for (let x = box.right - 3; x > box.left; x -= 12) if (known(x, y)) return true;
-    }
+    const xs = [box.left + 1];
+    const ys = [box.bottom - 1];
 
-    return false;
+    for (let x = box.right - 3; x > box.left + 1; x -= 12) xs.push(x);
+
+    for (let y = box.top + 1; y < box.bottom - 1; y += STEP) ys.push(y);
+
+    return ys.some(y => xs.some(x => known(x, y)));
   };
 }

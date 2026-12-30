@@ -164,7 +164,8 @@ try {
   await mouse(work, "mouseMoved", 40, 320);
   const slim = await settledTab("没有空处时收成窄标", t => t.slim && !!t.rect && t.rect.width < 14).catch(() => null);
   await shot(work, "h-slim.png");
-  const readable = slim?.rect ? slim.rect.x >= width - 14 : false;
+  const edge = await rp.evaluate(work, "document.documentElement.clientWidth") as number;
+  const readable = slim?.rect ? slim.rect.x >= edge - 14 : false;
   if (slim?.rect) await mouse(work, "mouseMoved", slim.rect.x + slim.rect.width / 2, slim.rect.y + slim.rect.height / 2);
   const opened2 = await until(async () => { const t = await tab(); return t && !t.slim && t.button && t.rect && t.rect.width > 60 ? t : null; }, 4000, "指上去展开").catch(() => null);
   await mouse(work, "mouseMoved", 40, 320);
