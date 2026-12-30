@@ -82,7 +82,17 @@ const MIXED_TABLES = `混合表格如下。
 
 混合结束。`;
 
-const model = await startScriptedModel([{ match: "列混合表格", steps: [{ text: MIXED_TABLES }] }, { match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
+const CARD_TABLE = `卡片表格如下。
+
+<card title="对比">
+<stat id="ack" label="Acknowledgement receipt" value="=7*2" note="确认消息已经送达" />
+<table cols="机制|价值|代价|验证"><tr cells="Compaction with reasons|保存决策依据与被拒绝的方案|摘要可能丢失上下文中的细节|比较恢复后重复决策的次数" /><tr cells="Acknowledgement receipt|确认消息已经送达并被处理|增加一次往返和等待的时间|统计未确认消息的重发次数" /></table>
+<table cols="项目|状态|结果"><tr cells="编辑|完成|通过" /></table>
+</card>
+
+卡片结束。`;
+
+const model = await startScriptedModel([{ match: "列卡片表格", steps: [{ text: CARD_TABLE }] }, { match: "列混合表格", steps: [{ text: MIXED_TABLES }] }, { match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
 const rp = await launchRealPath();
 const { checks, check } = createChecks<Json>();
 
@@ -220,6 +230,34 @@ try {
   const [withValue, withBreaks] = mixedNarrow.tables as [Table, Table];
   check("短表里带自动算出的数值时，窄栏仍一眼看全", withValue.scroll <= withValue.client && withValue.rows.every(rows => rows === 1), withValue);
   check("格子里有换行、网址或数值时，普通单词不拆开", withBreaks.split.length === 0 && mixedWide.tables[1]!.split.length === 0 && mixedNarrow.page, { narrow: withBreaks, wide: mixedWide.tables[1]! });
+
+  await rp.click(panel, "#input"); await rp.typeText(panel, "列卡片表格"); await rp.pressEnter(panel);
+  const CARDED = '[...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.innerText.includes("卡片结束"))';
+  await until(async () => await rp.evaluate(panel, `!!${CARDED}`) || undefined, 30_000, "卡片表格显示");
+  await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "卡片回答结束");
+  await sleep(1000);
+  const cardAt = async (width: number, selector: string, name: string) => {
+    await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 2, mobile: false }, panel);
+    await rp.evaluate(panel, `${CARDED}.querySelector("${selector}").scrollIntoView({ block: "center" })`);
+    await sleep(400);
+    await rp.screenshot(panel, join(out, `${name}-${width}.png`));
+
+    return await rp.evaluate(panel, `[...${CARDED}.querySelectorAll("${selector}")].map(t => {
+      let box = t; while (box.parentElement && !box.matches(".gen-card") && box.scrollWidth <= box.clientWidth) box = box.parentElement;
+      const split = []; const walk = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) for (const m of walk.currentNode.data.matchAll(/(?<![!-~])[A-Za-z]{2,}(?![!-~])/g)) { const r = document.createRange(); r.setStart(walk.currentNode, m.index); r.setEnd(walk.currentNode, m.index + m[0].length); if (new Set([...r.getClientRects()].map(b => Math.round(b.top))).size > 1) split.push(m[0]); }
+      const card = t.closest(".gen-card");
+      return { split, scrolls: !box.matches(".gen-card") && getComputedStyle(box).overflowX === "auto", table: Math.round(t.getBoundingClientRect().width), room: Math.round(t.closest(".gc-body, .gc-evidence").clientWidth) - 28, card: card.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth <= innerWidth };
+    })`) as { split: string[]; scrolls: boolean; table: number; room: number; card: boolean }[];
+  };
+  const cardNarrow = await cardAt(250, ".gc-table", "card");
+  const cardWide = await cardAt(420, ".gc-table", "card");
+  check("卡片里的四列表格窄栏不拆单词，在卡片内横向滚动", cardNarrow[0]!.split.length === 0 && cardNarrow[0]!.scrolls && cardNarrow[0]!.card, cardNarrow);
+  check("卡片表格宽栏不拆单词也不用滚动，短表仍铺满卡片", cardWide[0]!.split.length === 0 && !cardWide[0]!.scrolls && [...cardNarrow, ...cardWide].filter((_, i) => i % 2 === 1).every(t => !t.scrolls && Math.abs(t.table - t.room) <= 1), cardWide);
+  await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width: 250, height: 900, deviceScaleFactor: 2, mobile: false }, panel);
+  await rp.evaluate(panel, `${CARDED}.querySelector('.gc-face[data-face="evidence"]').click()`);
+  const evidenceNarrow = await cardAt(250, ".gc-evidence table", "evidence");
+  check("卡片的依据表窄栏不拆单词，不撑出卡片", evidenceNarrow[0]!.split.length === 0 && evidenceNarrow[0]!.card, evidenceNarrow);
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
   if (panel) await rp.screenshot(await rp.attach(panel.targetId), join(out, "failure.png")).catch(() => {});
@@ -230,4 +268,4 @@ try {
 }
 
 console.log(`证据：${out}`);
-if (checks.length < 19 || checks.some(c => !c.pass)) process.exitCode = 1;
+if (checks.length < 22 || checks.some(c => !c.pass)) process.exitCode = 1;

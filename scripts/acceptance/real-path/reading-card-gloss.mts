@@ -69,7 +69,10 @@ type Seen = { model: string; depth: string | null; user: string; reasoning: unkn
 const seen: Seen[] = [];
 const KIND_CALL = '{"selection":"';
 
+const TABLE_ANSWER = "| 机制 | 价值 | 代价 | 验证 |\n| --- | --- | --- | --- |\n| Compaction with reasons | 保存决策依据与被拒绝的方案 | 摘要可能丢失上下文中的细节 | 比较恢复后重复决策的次数 |\n| Acknowledgement receipt | 确认消息已经送达并被处理 | 增加一次往返和等待的时间 | 统计未确认消息的重发次数 |";
+
 const model = await startScriptedModel([
+  { match: "列成四列表格", steps: [{ text: TABLE_ANSWER }] },
   { match: "这里是什么意思", steps: [{ text: "已收到这处提问。" }] },
   { match: FOLLOW_UP, steps: [{ text: FOLLOW_ANSWER }] },
   { match: "解释这段选中的文字", steps: [{ text: EXPLAIN_ANSWER }] },
@@ -624,6 +627,31 @@ try {
   await selectMarker("/blank", 360);
   const narrowControls = await inCard<{ask:boolean;explain:boolean;translate:boolean;more:boolean;close:boolean}>(`function(){const visible=(selector)=>{const e=this.querySelector(selector),r=e?.getBoundingClientRect();return !!r&&r.width>0&&r.left>=0&&r.right<=innerWidth};return {ask:visible('[data-act="ask"]'),explain:visible('[data-act="explain"]'),translate:visible('[data-prompt="translate"]'),more:visible('[data-act="more"]'),close:visible('[data-act="dismiss"]')}}`);
   check("窄窗口第一层动作完整可见", Object.values(narrowControls).every(Boolean), narrowControls);
+
+  const TABLE_SEEN = `const t=[...this.querySelectorAll("table")].find(t=>t.textContent.includes("Acknowledgement")&&t.getBoundingClientRect().width);if(!t)return null;const split=[];const w=document.createTreeWalker(t,4);while(w.nextNode())for(const m of w.currentNode.data.matchAll(/[A-Za-z]{2,}/g)){const r=document.createRange();r.setStart(w.currentNode,m.index);r.setEnd(w.currentNode,m.index+m[0].length);if(new Set([...r.getClientRects()].map(b=>Math.round(b.top))).size>1)split.push(m[0])}return {split,client:t.clientWidth,scroll:t.scrollWidth,overflow:getComputedStyle(t).overflowX}`;
+  type TableSeen = { split: string[]; client: number; scroll: number; overflow: string };
+  const readable = (t: TableSeen) => t.split.length === 0 && (t.scroll <= t.client || t.overflow === "auto");
+  await openReading("/blank", 1280);
+  const tableGrip = (await pointOf(".resize"))!;
+  await drag(tableGrip, { x: tableGrip.x - 160, y: tableGrip.y });
+  await sleep(250);
+  await click(await until(() => pointOf("textarea"), 5_000, "输入框"));
+  await rp.typeText(work, "列成四列表格");
+  await rp.pressEnter(work);
+  await until(() => inCard<TableSeen | null>(`function(){${TABLE_SEEN}}`), 20_000, "阅读卡里的表格");
+  await until(async () => (await inCard<boolean>(`function(){return !this.querySelector('.surface').classList.contains('live')}`)) || undefined, 20_000, "表格写完");
+  await sleep(500);
+  const cardTable = (await inCard<TableSeen | null>(`function(){${TABLE_SEEN}}`))!;
+  await shot("10-table-card");
+  check("阅读卡拉到最窄：四列表格不拆单词，可横向滚动", readable(cardTable) && cardTable.scroll > cardTable.client, cardTable);
+  await click({ x: 1100, y: 760 });
+  await until(async () => (await noteOf("margin"))?.text.includes("Acknowledgement") || undefined, 10_000, "表格收成页边批注");
+  await sleep(400);
+  const marginRoot = shadowOf((await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work) as { root: DomNode }).root, "data-sideagent-note", "margin")!;
+  const marginId = String((await rp.cdp.send("DOM.resolveNode", { backendNodeId: marginRoot.backendNodeId }, work)).object.objectId);
+  const marginTable = (await rp.cdp.send("Runtime.callFunctionOn", { objectId: marginId, returnByValue: true, functionDeclaration: `function(){${TABLE_SEEN}}` }, work)).result.value as TableSeen;
+  await shot("11-table-margin");
+  check("页边批注里的四列表格也不拆单词", !!marginTable && readable(marginTable), marginTable);
 } catch (error) {
   if (!String(error).includes("live-done")) console.error(error);
   if (!String(error).includes("live-done")) check("流程完成", false, String(error instanceof Error ? error.stack ?? error.message : error).slice(0, 1500));
