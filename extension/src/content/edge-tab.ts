@@ -414,6 +414,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     reshape(MORPH);
   }
 
+  // WHY: a failure, or a page waiting to be handed back, needs the user, so its words stay even where there is no room.
+  const maySlim = (shown: EdgeTabView) => ["work", "wait", "away", "ok"].includes(shown.tone) || Boolean(shown.tone === "hand" && shown.allowCard);
   const zoom = () => (root.getBoundingClientRect().width || CANVAS_W) / CANVAS_W;
   const bubbleWidth = () => Math.round(8 + 18 + 5 + (bhead.querySelector<HTMLElement>(".n")?.offsetWidth ?? 14) + 10);
 
@@ -434,9 +436,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       const { covers, tooSlow } = pageContent(column, SLIM.widths[0]! * z, sights, LOOK_BUDGET_MS);
       const nearest = (boxes: (dy: number) => Box[]) => clearDy !== null && clearDy >= min && clearDy <= max && !boxes(clearDy).some(covers) ? clearDy : clearOffset(boxes, preferred, min, max, covers);
       const room = nearest(full);
-      // WHY: a failure, or a page waiting to be handed back, needs the user, so its words stay even where there is no room.
-      const maySlim = ["work", "wait", "away", "ok"].includes(view.tone) || Boolean(view.tone === "hand" && view.allowCard);
-      const narrow = room === null && maySlim;
+      const narrow = room === null && maySlim(view);
       const slimAt = (width: number) => (dy: number): Box[] => [strip(width, MID + dy - SLIM.h / 2, SLIM.h)];
       const mark = narrow ? SLIM.widths.map(width => ({ width, dy: nearest(slimAt(width)) })).find(found => found.dy !== null) : undefined;
 
@@ -865,6 +865,9 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     items = [...items.filter(i => i.leaving), ...kept];
 
     rowW = width;
+
+    if (!maySlim(next)) setSlim(false);
+
     if (hasDetails() && !canCard() && !busy()) setCard(false);
     else if (!hasDetails() && canCard() && !activePress() && clip.matches(":hover")) setCard(true);
     reshape(opening ? OPEN : MORPH);
