@@ -224,6 +224,12 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     assert.deepEqual(JSON.parse(JSON.parse(result) as string), { headers: { "X-Vendor": "[redacted]" }, rows: [1, 2] });
   });
 
+  it("很长的记录里隐去纯数字的安全码后，整段仍读得出来", () => {
+    const record = { note: "x".repeat(64_001), "安全码": 1234, inner: JSON.stringify({ pin: 5678, keep: 1 }), tail: "keep" };
+    const out = JSON.parse(String(redactStoredTrace(JSON.stringify(record)))) as typeof record;
+    assert.deepEqual([out["安全码"], JSON.parse(out.inner), out.tail], ["[redacted]", { pin: "[redacted]", keep: 1 }, "keep"]);
+  });
+
   it("版本号和日期不当成密钥", () => {
     for (const text of ["整理 token v1.2.3 的变更说明", "验证码 2026-12-31 上线", "密码 2024-10 更新过"]) assert.equal(cleanHistoryText(text), text);
   });

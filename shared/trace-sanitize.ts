@@ -180,7 +180,8 @@ function withoutNamedSecrets(text: string): string {
 
     if (match.index < from || !holdsCredential(name!, number === undefined ? "" : Number(number))) continue;
     const start = match.index + whole.length;
-    out += `${text.slice(from, start - (number?.length ?? 0))}[redacted]`;
+    // WHY: a number stands bare; what replaces it is text and needs its quotes, or the rest of the record can no longer be read.
+    out += number === undefined ? `${text.slice(from, start)}[redacted]` : `${text.slice(from, start - number.length)}${slashes}"[redacted]${slashes}"`;
     from = number === undefined ? endOfQuoted(text, start, slashes!.length) : start;
   }
 
