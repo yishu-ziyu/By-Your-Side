@@ -13,6 +13,7 @@ import { declinedToSend, resetSendConfirmCards, sendConfirmCard } from "./send-c
 import { mountDictation } from "./dictation.js";
 import { createOrb, type OrbHandle } from "./orb.js";
 import { renderMarkdownHtml } from "./markdown.js";
+import { withReadableTables } from "../shared/readable-tables.js";
 import { bindAnswerCards, invalidateAppActions, markFreshApp, renderAnswerHtml } from "./answer-cards.js";
 import { appMarkup } from "../../../shared/saved-tools.js";
 import { answerMarkdown, answerSpeech, hasAnswerSketch } from "../../../shared/answer-cards.js";
@@ -250,7 +251,8 @@ function renderFor(answer: HTMLElement): (text: string) => string {
 
 function renderMarkdown(text: string, sources: AnswerSourceMap = sourceTurns.current): string {
   try {
-    return hideTabIdsInHtml(DOMPurify.sanitize(renderAnswerHtml(text, renderMarkdownHtml, sources), PANEL_HTML));
+    // WHY: 放在最后：引用和算出的数值此时已经还原，格子长短按用户看到的字算。
+    return withReadableTables(hideTabIdsInHtml(DOMPurify.sanitize(renderAnswerHtml(text, renderMarkdownHtml, sources), PANEL_HTML)));
   } catch (error) {
     // WHY: 一条回答排版失败若往外抛，重开侧栏时它后面的整段对话都不会显示；退回纯文字。
     console.error("answer render failed", error);
