@@ -58,7 +58,7 @@ export function cleanHistoryText(text: string): string {
 function cleanStatedSecrets(text: string): string {
   return text
     .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=[^\r\n]*/gi, "Digest [redacted]")
-    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)(?:basic|bearer|digest|negotiate|ntlm|hawk|oauth|token|api-?key|hmac[\w-]{0,32}|aws4-[\w-]{1,32})[^\S\r\n]+(?![^\s"'<>\\]{1,256}[:：](?:\s|$))[^\s"'<>\\\p{Script=Han}，；。、（）]+(?:(?<==)\\*["'][^"'\r\n]{0,4096}["']?)?/giu, "$1[redacted]")
+    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)(?:basic|bearer|digest|negotiate|ntlm|hawk|oauth|token|api-?key|hmac[\w-]{0,32}|aws4-[\w-]{1,32})[^\S\r\n]+(?![^\s"'<>\\]{1,256}[:：](?:\s|$))[^\s"'<>\\\p{Script=Han}，；。、（）]+(?:(?<==)\\*["'](?=[^\s"'\\,;)}\]])[^"'\s]{1,4096}["']?)?/giu, "$1[redacted]")
     // WHY: after an unknown first word, the next one belongs to it only when it does not itself name a value; otherwise it is another field on the same line.
     .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+[^\s"'<>\\:：=\p{Script=Han}，；。、（）]+={0,2}(?![^\s"'<>\\,;)}\]\p{Script=Han}，；。、（）])(?![^\S\r\n]*[:：=])/giu, "$1[redacted]")
     .replace(/(\bcookie[^\S\r\n]*[:=][^\S\r\n]*)[\w.-]+=[^\r\n"'\\]*/gi, "$1[redacted]")

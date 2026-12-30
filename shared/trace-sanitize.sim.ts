@@ -181,6 +181,15 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     for (const name of ["Token token", "OAuth oauth_token"]) assert.doesNotMatch(cleanHistoryText(`Authorization: ${name}="${placeholder("n7")}" 之后重试`), /val_/);
   });
 
+  it("命令里凭据后面的收尾引号不算参数开头，后面的话和下一个凭据各归各处理", () => {
+    const told = `用 curl -H 'Authorization: Basic ${placeholder("c1")}=' https://h.example/orders 导出，然后整理十二条并发给小王`;
+    for (const out of [cleanHistoryText(told), String(redactStoredTrace(told))]) {
+      assert.doesNotMatch(out, /val_/);
+      assert.ok(out.endsWith(" https://h.example/orders 导出，然后整理十二条并发给小王"), out);
+    }
+    for (const next of ["token", "password", "API_KEY"]) assert.doesNotMatch(cleanHistoryText(`curl -H "Authorization: Basic ${placeholder("c2")}=" --data ${next}="${placeholder("d3")}"`), /val_/);
+  });
+
   it("版本号和日期不当成密钥", () => {
     for (const text of ["整理 token v1.2.3 的变更说明", "验证码 2026-12-31 上线", "密码 2024-10 更新过"]) assert.equal(cleanHistoryText(text), text);
   });
