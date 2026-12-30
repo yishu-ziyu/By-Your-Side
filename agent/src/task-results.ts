@@ -316,6 +316,9 @@ export class TaskResultBook {
     // WHY: a late outcome arrives without the call's parameters, so the mark waits here for it.
     if (item.status === "unknown" && input.callKey) evidence.callKey = input.callKey;
     item.evidence = evidence;
+
+    // WHY: an unknown outcome may still arrive as "never ran", and then what this call replaced has to come back.
+    if (item.status === "unknown" && prior) this.beforeAttempt.set(key, prior);
   }
 
   resolveLateResult(input: { toolCallId: string; runId: string; ok: boolean; data?: unknown; executionFact?:import('../../shared/protocol.js').ToolExecutionFact; heldReason?: HeldReason; sendConfirmed?: true }): boolean {
@@ -326,7 +329,9 @@ export class TaskResultBook {
 
     if (input.executionFact === 'not_executed') {
       if (input.heldReason || resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description, ...(input.heldReason ? { heldReason: input.heldReason } : {}), ...(item.evidence?.callKey ? { callKey: item.evidence.callKey } : {}) });
-      this.withdraw(item, null);
+      const key = `${item.evidence!.member}:${input.toolCallId}`;
+      this.withdraw(item, this.beforeAttempt.get(key) ?? null);
+      this.beforeAttempt.delete(key);
 
       return true;
     }

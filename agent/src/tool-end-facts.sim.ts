@@ -8,6 +8,7 @@ import { projectTaskView } from "../../shared/task-view.js";
 import type { AgentUiEvent, HeldReason } from "../../shared/protocol.js";
 import { ToolRpc } from "./rpc.js";
 import { TaskProgress } from "./task-progress.js";
+import { TaskResultBook } from "./task-results.js";
 import { createBrowserTools } from "./tools.js";
 
 const { BrowserAgentSession } = await loadBundled<typeof import("./session.js")>("agent/src/session.ts");
@@ -90,6 +91,7 @@ function world() {
     rpc.rejectAll(Object.assign(new Error("连接断开，结果未知。"), { executionFact: "unknown" as const }));
     await done;
     const id = waiting.shift()!;
+    if (answer.silent) return;
     if (answer.held) rpc.handleResult(id, false, { heldReason: answer.held }, "没有执行", "not_executed");
     else if (answer.refused) rpc.handleResult(id, false, undefined, answer.refused, "not_executed");
     else rpc.handleResult(id, true, answer.ok ?? {}, undefined, "executed");
@@ -210,4 +212,30 @@ test("超时后迟到的结果说没执行，照原样重试做成：记录清�
   assert.equal(w.settle().unrun.length, 1);
   await w.run("main", "click", { point: [812, 640] });
   assert.deepEqual(w.settle().unrun, []);
+});
+
+test("结果不明后再试一次，迟到的结果说这次没执行：上一次仍记着结果不明", async () => {
+  const w = world();
+  await w.late("click", { target: "@5", label: "发送" }, { silent: true });
+  const before = w.progress.snapshot().results!;
+  assert.deepEqual(before.map(item => item.status), ["unknown"]);
+  await w.reread();
+  await w.late("click", { target: "@5", label: "发送" }, { refused: "目标不在页面上，本次没有执行。" });
+  assert.deepEqual(w.progress.snapshot().results, before, "第一次可能已经发出去了，不能跟着这次重试一起抹掉");
+});
+
+test("翻译失败后再试时停了回音，迟到的结果说没执行：原来的失败照旧记着", async () => {
+  const results = new TaskResultBook(() => 1);
+  const call = { name: "page_translation", target: null, member: "main", runId: "r", effectful: true };
+  const attempt = (toolCallId: string, executionFact: "executed" | "unknown") => {
+    results.noteStart({ ...call, toolCallId });
+    results.noteEnd({ ...call, toolCallId, failed: true, executionFact, reason: "页面没有反应" });
+  };
+  attempt("a", "executed");
+  const failed = results.list();
+  assert.deepEqual(failed.map(item => item.status), ["blocked"]);
+  attempt("b", "unknown");
+  assert.deepEqual(results.list().map(item => item.status), ["unknown"]);
+  results.resolveLateResult({ toolCallId: "b", runId: "r", ok: false, executionFact: "not_executed" });
+  assert.deepEqual(results.list(), failed);
 });
