@@ -19,13 +19,18 @@ test("栏名里的词怎么连写、大小写怎么分，各处都认得是同�
 
 test("「一次性」的栏默认按秘密认，只有说的是钱时才照常显示", () => {
   const secret = [
-    "One-time login code", "One-time access code", "one-time authentication code", "One-time 6-digit code", "one-time key", "One-time secret", "one time", "oneTimeLink",
+    "One-time login code", "One-time access code", "one-time authentication code", "One-time 6-digit code", "one-time key", "One-time secret", "oneTimeLink", "onetimecode", "One-time passwords",
     "One-time payment code", "one-time payment auth code", "One-time code for payment", "one_time_login_token", "One-time gift card PIN",
   ];
   const money = [
     "One-time donation", "one_time_price", "one time fee", "oneTimeAmount", "oneTimeAmountInput", "One-time payment amount (USD)", "One-time purchase", "One-time setup fee",
     "One-time gift", "one-time contribution", "One time charge", "One-time total cost", "One-time deposit",
   ];
+  const ordinary = [
+    "Select one time slot", "Choose one timezone", "Pick one time", "one_time_slot", "Guests at one time", "One time zone", "onetime_delivery_date", "Every one time",
+    "one time passenger count", "one time monkey", "one time shipping",
+  ];
+  assert.deepEqual(ordinary.filter(name => protectedResult(name, "482913") !== "482913"), [], "时间、数量类的栏要让人看得见");
   assert.deepEqual(secret.filter(name => protectedResult(name, "482913") !== "[redacted]"), [], "该遮的");
   assert.deepEqual(money.filter(name => protectedResult(name, "482913") !== "482913"), [], "金额要让人看得见");
 });
