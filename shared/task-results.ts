@@ -36,18 +36,34 @@ export interface TaskResultItem extends TaskResultRegistration {
   supersededBy?: string;
 }
 
-// WHY: an attempt that never ran is a step, not something owed, so it is kept apart from the items; it is remembered only while something holds it back, to say what is being waited for.
+// WHY: a write that never ran is a fact about the task but not an item of it, so it is kept apart: never listed or called a failure, and the task is not done while it stands.
 export interface UnrunAttempt {
   tool: string;
   target: string | null;
   description: string;
   heldReason?: HeldReason;
+  // WHY: the page has been read since, so the same thing may now answer to another ref.
+  reread?: true;
+  // WHY: the user has moved the task on, so nothing is being waited for any more while the write is still not done.
+  dismissed?: true;
 }
 
 export const MAX_UNRUN_ATTEMPTS = 16;
 
-export function coversAttempt(attempt: UnrunAttempt, done: Pick<UnrunAttempt, "tool" | "target"> & { description?: string }): boolean {
-  return attempt.tool === done.tool && (done.target !== null && attempt.target === done.target || attempt.description === done.description);
+export function sameAttempt(attempt: UnrunAttempt, other: Pick<UnrunAttempt, "tool" | "target"> & { description?: string }): boolean {
+  return attempt.tool === other.tool && (other.target !== null && attempt.target === other.target || attempt.description === other.description);
+}
+
+const writeKind = (tool: string) => tool === "double_click" ? "click" : FILL_RESULT_TOOLS.has(tool) ? "fill" : tool;
+
+// WHY: an element ref names a thing only until the next read, so after one any successful write of the same kind answers for the attempt.
+// SAFETY: a held step is answered only by its own gate: a confirmed send for one that waited for confirmation, and no other ref for a payment, which the assistant never presses.
+export function coversAttempt(attempt: UnrunAttempt, done: Pick<UnrunAttempt, "tool" | "target"> & { description?: string; sendConfirmed?: boolean }): boolean {
+  if (sameAttempt(attempt, done)) return true;
+
+  if (!attempt.reread || writeKind(attempt.tool) !== writeKind(done.tool)) return false;
+
+  return !attempt.heldReason || attempt.heldReason !== "pay" && done.sendConfirmed === true;
 }
 
 export function resultToolHasWriteEffect(tool:string):boolean {
@@ -173,7 +189,8 @@ export function isUnrunAttempt(v: unknown): v is UnrunAttempt {
   const a = v as UnrunAttempt;
 
   return text(a.tool, 100) && text(a.description, 600) && (a.target === null || text(a.target, 500))
-    && (a.heldReason === undefined || isHeldReason(a.heldReason));
+    && (a.heldReason === undefined || isHeldReason(a.heldReason))
+    && (a.reread === undefined || a.reread === true) && (a.dismissed === undefined || a.dismissed === true);
 }
 
 export function withoutFailureReasons(items: readonly TaskResultItem[]): TaskResultItem[] {

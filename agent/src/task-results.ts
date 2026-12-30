@@ -11,6 +11,7 @@ import {
   isTaskResultItem,
   isUnrunAttempt,
   coversAttempt,
+  sameAttempt,
   MAX_UNRUN_ATTEMPTS,
   normalizeTaskResultRegistration,
   resultCanUseExecution,
@@ -73,11 +74,27 @@ export class TaskResultBook {
   }
 
   private noteUnrun(attempt: UnrunAttempt): void {
-    this.unrun = [...this.unrun.filter(candidate => !coversAttempt(candidate, attempt)), attempt].slice(-MAX_UNRUN_ATTEMPTS);
+    const kept = [...this.unrun.filter(candidate => !sameAttempt(candidate, attempt)), attempt];
+
+    // WHY: when full, a step someone is waited on for is the last to be forgotten.
+    while (kept.length > MAX_UNRUN_ATTEMPTS) kept.splice(Math.max(0, kept.findIndex(candidate => !candidate.heldReason)), 1);
+    this.unrun = kept;
   }
 
-  // WHY: once the user says to carry on, what a step was waiting for is over; a gate that still applies stops the next try and records it again.
-  userResumed(): void {
+  private noteDone(done: Parameters<typeof coversAttempt>[1]): void {
+    this.unrun = this.unrun.filter(attempt => !coversAttempt(attempt, done));
+  }
+
+  noteRead(): void {
+    this.unrun = this.unrun.map(attempt => ({ ...attempt, reread: true }));
+  }
+
+  // WHY: the user moving the task on ends the waiting, not the fact that the step never ran; a gate that still applies stops the next try and records it afresh.
+  dismissWaiting(): void {
+    this.unrun = this.unrun.map(attempt => ({ ...attempt, dismissed: true }));
+  }
+
+  clearUnrun(): void {
     this.unrun = [];
   }
 
@@ -97,7 +114,7 @@ export class TaskResultBook {
   }
 
   releaseAfterHandback(ids: readonly string[]): void {
-    this.userResumed();
+    this.dismissWaiting();
     const open = this.releasableAfterHandback().filter(item => ids.includes(item.id)).map(item => item.id);
     this.items = this.items.filter(item => !open.includes(item.id));
   }
@@ -141,7 +158,7 @@ export class TaskResultBook {
 
   revise(): void {
     // WHY: what an attempt was waiting for belongs to the old request.
-    this.unrun = [];
+    this.dismissWaiting();
 
     for (const item of this.items) {
       if (item.status !== "pending" && item.status !== "blocked") continue;
@@ -235,7 +252,7 @@ export class TaskResultBook {
     return { item, prior: null };
   }
 
-  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; reason?: string; unrun?: { heldReason?: HeldReason; repeatsStep?: true } }): void {
+  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; sendConfirmed?:true; reason?: string; unrun?: { heldReason?: HeldReason; repeatsStep?: true } }): void {
     if (!input.runId) return;
     const key = `${input.member}:${input.toolCallId}`;
     const prior = this.beforeAttempt.get(key) ?? null;
@@ -251,7 +268,7 @@ export class TaskResultBook {
     const usable = item && resultCanUseExecution(item.status === "unknown" ? {...item,status:"pending"} : item, input.name, input.target) ? item : null;
 
     if (!input.failed && input.executionFact !== 'not_executed') {
-      this.unrun = this.unrun.filter(attempt => !coversAttempt(attempt, { tool: input.name, target: input.target, description: usable?.description }));
+      this.noteDone({ tool: input.name, target: input.target, description: usable?.description, sendConfirmed: input.sendConfirmed });
     }
 
     // WHY: trying without running leaves what is already owed (a registered step, an unconfirmed write, a real failure) exactly as it was.
@@ -259,8 +276,9 @@ export class TaskResultBook {
       const attempt: UnrunAttempt = { tool: input.name, target: input.target, description: usable?.description ?? deriveResultDescription(input.name, undefined, input.target) };
       if (usable) this.withdraw(usable, prior);
       const heldReason = input.unrun.heldReason;
+      const owed = !!heldReason || resultLocksWhenUnknown({ tool: input.name, evidence: { effectful: input.effectful } });
 
-      if (heldReason && !input.unrun.repeatsStep) this.noteUnrun({ ...attempt, heldReason });
+      if (owed && !input.unrun.repeatsStep) this.noteUnrun(heldReason ? { ...attempt, heldReason } : attempt);
 
       return;
     }
@@ -305,11 +323,13 @@ export class TaskResultBook {
     if (!item) return false;
 
     if (input.executionFact === 'not_executed') {
+      if (resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description });
       this.withdraw(item, null);
 
       return true;
     }
 
+    this.noteDone({ tool: item.tool, target: item.target, description: item.description });
     item.status = 'satisfied';
     delete item.reason;
 

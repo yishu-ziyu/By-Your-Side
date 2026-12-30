@@ -1604,7 +1604,10 @@ return host?[`${host}${pages.some(other=>other.title&&memoryHostOfUrl(other.url)
 return host?[host]:[];}))].slice(0,16);
 
     const clip=(text:string,max:number)=>text.length>max?`${text.slice(0,max-1)}…`:text;
-    const unfinished=(snap.goalCheck?(snap.goalCheck.status!=='done'&&snap.goalCheck.remaining?[snap.goalCheck.remaining]:[]):delivery?.unfinished?.length?delivery.unfinished:view.outstanding.map(item=>item.description)).slice(0,16).map(text=>clip(text,300));
+    const listed=snap.goalCheck?(snap.goalCheck.status!=='done'&&snap.goalCheck.remaining?[snap.goalCheck.remaining]:[]):delivery?.unfinished?.length?delivery.unfinished:view.outstanding.map(item=>item.description);
+    // WHY: only the user can pay and the extension cannot see whether they did, so history says it is unconfirmed rather than leaving it out.
+    const unpaid=undoneAttempts(snap).some(attempt=>attempt.heldReason==='pay')?['付款是否完成没法核实']:[];
+    const unfinished=[...unpaid,...listed].slice(0,16).map(text=>clip(text,300));
 
     const raw:TaskHistoryEntry={
       id:snap.runId,conversationId:id,goal:clip(snap.goal,600),

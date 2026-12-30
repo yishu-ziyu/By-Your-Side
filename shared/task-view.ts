@@ -36,14 +36,14 @@ export interface TaskView {
 
 const OPEN_STATUSES = new Set(["pending", "blocked", "unknown"]);
 
-// WHY: only an attempt something stopped (a held step) keeps the task open; one that merely never ran is a step, not something owed. Record state, history, resume entry and banner all read this one answer. Stored tasks may still carry attempts without a reason.
+// WHY: record state, history, resume entry and banner all read this one answer to "did a write never happen". The banner says something only for a step still waited on, and never names an attempt as a failure.
 export function undoneAttempts(snapshot: TaskProgressSnapshot): UnrunAttempt[] {
-  return snapshot.goalCheck?.status === "done" ? [] : (snapshot.unrunAttempts ?? []).filter(attempt => attempt.heldReason);
+  return snapshot.goalCheck?.status === "done" ? [] : snapshot.unrunAttempts ?? [];
 }
 
 function awaitedStep(snapshot: TaskProgressSnapshot): TaskView["waiting"] {
   for (const attempt of [...undoneAttempts(snapshot)].reverse()) {
-    const waiting = attempt.heldReason ? userStepCopy(attempt.heldReason) : null;
+    const waiting = attempt.heldReason && !attempt.dismissed ? userStepCopy(attempt.heldReason) : null;
 
     if (waiting) return waiting;
   }

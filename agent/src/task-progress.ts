@@ -66,7 +66,7 @@ export class TaskProgress {
   private clearInterruption(): void {
     if (!this.interrupted) return;
     this.runDisposition = "normal";
-    this.results.userResumed();
+    this.results.dismissWaiting();
   }
   private restartRecovery = false;
   private interruptionReason:TaskProgressSnapshot['interruptionReason'];
@@ -168,6 +168,7 @@ export class TaskProgress {
     }
     this.checking = false;
     if (e.status === "unavailable") return;
+    if (e.status === "done") this.results.clearUnrun();
     this.goalCheck = { status:e.status, remaining:e.remaining ?? null, at:this.clock(), ...(e.items ? {items:structuredClone(e.items)} : {}) };
     this.hostContinuation = e.status === "continue";
   }
@@ -552,6 +553,8 @@ return;}
       }
     } else if (e.kind === "tool_observation") {
       if (!this.cancelled && this.runId) {
+        // WHY: fresh page text also arrives attached to a result or a resumed run, with no read step of its own.
+        this.results.noteRead();
         if (typeof e.url === "string") this.noteRunSource(e.url, e.title);
         const key=`${member}:${e.toolCallId}`,read=this.completedReads.get(key);
 
@@ -606,9 +609,12 @@ if(page)this.recoveryInput.page=page;
           this.completedReads.set(key,{name:e.name==="navigate"?"snapshot":e.name,readVersion:started.readVersion});
         }
 
-        if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) this.lastReadAt = this.clock();
+        if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) {
+          this.lastReadAt = this.clock();
+          if (fact !== 'not_executed') this.results.noteRead();
+        }
         this.results.noteEnd({ toolCallId: e.toolCallId, name: e.name, target: started.target, member, runId: this.runId, failed: e.isError, executionFact: fact,
-          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, unrun });
+          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, sendConfirmed:e.sendConfirmed, unrun });
 
         if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!unrun&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
 
