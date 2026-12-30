@@ -38,8 +38,9 @@ import { parseExecutionKey } from "../tab-bindings.js";
 import { beginEffect, beginWatch, collectEffect, endWatch, pageChangesAfter, watchChangesAfter } from "./effect.js";
 import { waitForQuietDom } from "./page-readiness.js";
 import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "../../shared/commit-label.js";
-import { commitContextInPage, enterCommitButtonInPage } from "./commit-context.js";
-import { enterSendButtonInPage, enterSendRectInPage, enterWouldSendInPage, keyPayCandidatesInPage } from "./enter-send-in-page.js";
+import { commitContextInPage } from "./commit-context.js";
+import { enterSendButtonInPage, enterSendRectInPage } from "./enter-send-in-page.js";
+import { keyEffectInPage, payNamesNearInPage, type KeyEffect } from "./key-effect-in-page.js";
 import { grade, replaceInField, submitProbeInPage, typeIntoField, written, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
@@ -2165,9 +2166,11 @@ async function submitAfterFill(params: { target: string; tabId?: number }, sessi
     const risky = probe.labels.find(label => isSendLabel(label) || isPayLabel(label));
 
     if (risky) return { refused: `这个框旁边有「${risky.slice(0, 12)}」，回车可能直接发出去或付款：已填好，没有回车。要做这一步请点那个按钮，会先问用户。` };
-    const commit = await keyCommit(tabId, false).catch(() => null);
+    const found = await readKeyEffect(tabId, true, false).catch(() => undefined);
 
-    if (commit) return { refused: `回车会触发「${commit.label.slice(0, 12)}」：已填好，没有回车。要做这一步请点那个按钮，会先问用户。` };
+    if (!found) return { refused: "无法核对回车会触发什么：已填好，没有回车。要做这一步请点对应的按钮。" };
+    if (found.effect.send || found.effect.pay.some(isPayLabel)) return { refused: "回车可能直接发出去或付款：已填好，没有回车。要做这一步请点对应的按钮，会先问用户。" };
+    if (found.commit) return { refused: `回车会触发「${found.commit.label.slice(0, 12)}」：已填好，没有回车。要做这一步请点那个按钮，会先问用户。` };
     let pressed: Awaited<ReturnType<typeof pressKey>>;
 
     try {
@@ -2579,28 +2582,86 @@ export async function typeText(
   return { typed: true, readback };
 }
 
-function isKeyPayCandidates(value: unknown): value is ReturnType<typeof keyPayCandidatesInPage> {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
-  return typeof candidate.focused === "boolean" && typeof candidate.frame === "boolean" && Array.isArray(candidate.names) && candidate.names.every(name => typeof name === "string");
+const FOCUSED_JS = "(() => { let el = document.activeElement; while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement; return el; })()";
+
+interface FocusedPage { embedded: boolean; read<T>(expression: string): Promise<T | undefined> }
+
+async function focusedPage(tabId: number, topContext: number): Promise<FocusedPage> {
+  type Evaluated = { result?: { value?: unknown; objectId?: string }; exceptionDetails?: unknown };
+  let sessionId: string | undefined;
+  let contextId = topContext;
+
+  for (let depth = 0; depth < 8; depth += 1) {
+    const [session, context] = [sessionId, contextId];
+    const command = <T>(method: string, params: Record<string, unknown>) => session ? sendChildCommand<T>(tabId, session, method, params) : sendCommand<T>(tabId, method, params);
+    const active = (await command<Evaluated>("Runtime.evaluate", { expression: FOCUSED_JS, contextId: context })).result?.objectId;
+    const node = active ? (await command<{ node?: { nodeName?: string; frameId?: string } }>("DOM.describeNode", { objectId: active })).node : undefined;
+    if (active) await command("Runtime.releaseObject", { objectId: active }).catch(() => undefined);
+
+    if (!node || !/^(IFRAME|FRAME)$/.test(node.nodeName ?? "")) return {
+      embedded: depth > 0,
+      read: async <T>(expression: string) => {
+        const out = await command<Evaluated>("Runtime.evaluate", { expression, contextId: context, returnByValue: true });
+        if (out.exceptionDetails) throw new Error("页面没有给出结果");
+        return out.result?.value as T | undefined;
+      },
+    };
+    const world = { frameId: node.frameId, worldName: "sideagent-trusted-read" };
+    if (!node.frameId) throw new Error("无法核对内嵌页面");
+    const same = await command<{ executionContextId?: number }>("Page.createIsolatedWorld", world).catch(() => undefined);
+    // WHY: a page from another site runs in its own process and answers only through its own session.
+    if (!same?.executionContextId) sessionId = await childFrameSession(tabId, node.frameId);
+    const next = same?.executionContextId ?? (await sendChildCommand<{ executionContextId?: number }>(tabId, sessionId!, "Page.createIsolatedWorld", world)).executionContextId;
+    if (!next) throw new Error("无法核对内嵌页面");
+    contextId = next;
+  }
+  throw new Error("无法核对内嵌页面");
 }
 
-async function readEnterSendDetails(tabId: number, contextId: number): Promise<SendDetails> {
+async function readKeyEffect(tabId: number, enter: boolean, shiftOnly: boolean): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf> }> {
   try {
-    const expression = `(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; return { field: read.call(el, null, 1000000, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), scope: (${snapshotSendScopeInPage.toString()})(el, read, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el), rect: (${enterSendRectInPage.toString()})(el, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}) }; })()`;
-    const v = (await sendCommand<{ result?: { value?: { field: PageField | null; scope: string | null; recipient: string | null; rect: SendDetails["rect"] } | null } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })).result?.value;
+    const { page, effect } = await withIsolatedReadContext(tabId, async contextId => {
+      const page = await focusedPage(tabId, contextId);
+      const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${shiftOnly}, ${JSON.stringify(OVERLAY_ATTR)}, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()})`);
+
+      return { page, effect };
+    });
+    if (!effect || typeof effect.ownOverlay !== "boolean" || ![effect.pay, effect.acts].every(Array.isArray)) throw new Error("页面没有给出结果");
+
+    return { page, effect, commit: commitOf(effect.acts, effect.place ?? undefined) };
+  } catch {
+    throw notExecuted(new Error(`无法核对按${enter ? "回车" : "空格"}会触发什么，没有按；请点对应的按钮，或由用户自己操作。`));
+  }
+}
+
+async function readKeySendDetails(page: FocusedPage): Promise<SendDetails> {
+  try {
+    const secret = JSON.stringify(SENSITIVE_FIELD_NAME.source);
+    const v = await page.read<{ field: PageField | null; scope: string | null; recipient: string | null; rect: SendDetails["rect"] } | null>(`(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; const control = el.closest("button,[role=button],input[type=submit],input[type=button],a,[role*=menuitem]"); const r = control?.getBoundingClientRect(); const field = r ? (${findSendFieldInPage.toString()})(r.left + r.width / 2, r.top + r.height / 2) : el; return { field: field ? read.call(field, null, 1000000, ${secret}) : null, scope: (${snapshotSendScopeInPage.toString()})(el, read, ${secret}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el), rect: (${enterSendRectInPage.toString()})(el, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}) }; })()`);
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
     const text = raw.replace(/\s+/g, " ").trim();
     const binding = await textSha256(`${v.field ? "field" : "none"}\0${raw}\0${v.scope}\0${v.recipient ?? ""}`);
-    return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect ? { rect: v.rect } : {}), route: "enter" };
+    return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect && !page.embedded ? { rect: v.rect } : {}), route: "enter" };
   } catch { return { binding: "unavailable", route: "enter" }; }
 }
 
-async function keyCommit(tabId: number, space: boolean): ReturnType<typeof commitAt> {
-  const at = (await withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: { x: number; y: number } | null } }>(tabId, "Runtime.evaluate", { expression: `(${enterCommitButtonInPage.toString()})(${space})`, contextId, returnByValue: true }))).result?.value;
+async function confirmKeySend(tabId: number, page: FocusedPage, effect: KeyEffect, guard: SendGuard): Promise<boolean> {
+  try {
+    if (!effect.send) return false;
+    await page.read(`(() => { window.__sideagentEnterTarget = ${FOCUSED_JS}; return true; })()`);
+    const read = () => readKeySendDetails(page);
 
-  return at ? commitAt(tabId, at.x, at.y, (await sendNamesAt(tabId, at.x, at.y)).buttons) : null;
+    if (effect.send === "with_draft") {
+      const draft = await read();
+      if (draft.binding === "unavailable") throw notExecuted(new Error(`无法核对「${effect.label}」会不会把草稿发出去，没有按；请点那个按钮，会先问用户。`));
+      if (!draft.content) return false;
+    }
+    const confirmed = await confirmSend(tabId, effect.label, guard, read);
+    await page.read("(() => { window.__sideagentEnterTarget?.focus(); return true; })()").catch(() => undefined);
+    if (confirmed) await recheckConfirmedSend(guard);
+    return confirmed;
+  } finally { await page.read("(() => { delete window.__sideagentEnterTarget; return true; })()").catch(() => undefined); }
 }
 
 export async function pressKeyGuarded(params: { key: string; tabId?: number }, sessionId: string, sendGuard: SendGuard, beforeDispatch?: DispatchGuard | GuardPair) {
@@ -2608,48 +2669,19 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
   const tab = await resolveWorkingTab(params.tabId, sessionId);
   if (tab.id != null) await assertWriteAllowedByActivity(sessionId, tab.id, tab.url);
   let confirmed = false;
-  const shift = info && tab.id != null ? (info.modifiers & 8) !== 0 : false;
 
   if (info && tab.id != null && (info.key === "Enter" || info.key === " ")) {
-    const read = await sendCommand<{ result?: { value?: unknown } }>(tab.id, "Runtime.evaluate", { expression: `(${keyPayCandidatesInPage.toString()})(${info.key === "Enter"})`, returnByValue: true }).catch(() => undefined);
-    if (!isKeyPayCandidates(read?.result?.value)) throw notExecuted(new Error("无法核对焦点所在页面中回车或空格的作用，没有按；请由用户自己操作。"));
-    let names = read.result.value.names;
-    if (read.result.value.frame) {
-      const frames = await chrome.scripting.executeScript({ injectImmediately: true, target: { tabId: tab.id, allFrames: true }, world: "ISOLATED", func: keyPayCandidatesInPage, args: [info.key === "Enter"] }).catch(() => []);
-      const focused = frames.flatMap(frame => isKeyPayCandidates(frame.result) && frame.result.focused && !frame.result.frame ? [frame.result] : []);
-      if (!focused.length) throw notExecuted(new Error("无法核对内嵌页面中回车或空格的作用，没有按；请由用户自己操作。"));
-      names = focused.flatMap(frame => frame.names);
-    }
-    const pay = names.find(isPayLabel)?.slice(0, 40);
+    const enter = info.key === "Enter";
+    const { page, effect, commit } = await readKeyEffect(tab.id, enter, info.modifiers === 8);
 
-    if (pay) throw notExecuted(new Error(`焦点所在的表单里有「${pay}」，按${info.key === "Enter" ? "回车" : "空格"}可能直接付款：没有按。要做别的事请点对应的按钮；付款按钮要用户自己点，点它会停下交给用户。`));
-  }
+    if (effect.ownOverlay) throw notExecuted(new Error("焦点在助手自己画的确认按钮或状态条上，只能由用户来按，没有按键。请在回复里请用户确认。"));
+    const pay = effect.pay.find(isPayLabel)?.slice(0, 40);
 
-  if (info && tab.id != null && info.key === "Enter" && !shift) {
-    const tabId = tab.id;
-    const probed = await withIsolatedReadContext(tabId, async contextId => ({
-      contextId,
-      value: (await sendCommand<{ result?: { value?: ReturnType<typeof enterWouldSendInPage> } }>(tabId, "Runtime.evaluate", { expression: `(${enterWouldSendInPage.toString()})(${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()})`, contextId, returnByValue: true })).result?.value,
-    })).catch(() => undefined);
-    const hit = probed?.value;
-
-    if (hit?.send && probed) {
-      const enterContextId = probed.contextId;
-      try {
-        confirmed = await confirmSend(tabId, hit.label, sendGuard, () => readEnterSendDetails(tabId, enterContextId));
-        await sendCommand(tabId, "Runtime.evaluate", { expression: `(() => { window.__sideagentEnterTarget?.focus(); return true; })()`, contextId: enterContextId }).catch(() => undefined);
-        if (confirmed) await recheckConfirmedSend(sendGuard);
-      } finally {
-        await sendCommand(tabId, "Runtime.evaluate", { expression: `(() => { delete window.__sideagentEnterTarget; return true; })()`, contextId: enterContextId }).catch(() => undefined);
-      }
-    }
-  }
-
-  if (info && !confirmed && tab.id != null && ((info.key === "Enter" && !shift) || info.key === " ")) {
-    const commit = await keyCommit(tab.id, info.key === " ").catch(() => null);
+    if (pay) throw notExecuted(new Error(`焦点所在的表单里有「${pay}」，按${enter ? "回车" : "空格"}可能直接付款：没有按。要做别的事请点对应的按钮；付款按钮要用户自己点，点它会停下交给用户。`));
+    confirmed = await confirmKeySend(tab.id, page, effect, sendGuard);
 
     // WHY: Enter in a form is mostly meant to accept a date or a suggestion, so asking the user about submitting interrupts them for nothing; a step really meant is made by clicking its button, which asks.
-    if (commit) throw notExecuted(new Error(`按${info.key === " " ? "空格" : "回车"}会触发「${commit.label.slice(0, 12)}」：没有按。只是要选中候选项或收起日历，就直接点，或按 Tab、Escape；真要做这一步请点那个按钮，会先问用户。`));
+    if (!confirmed && commit) throw notExecuted(new Error(`按${enter ? "回车" : "空格"}会触发「${commit.label.slice(0, 12)}」：没有按。只是要选中候选项或收起日历，就直接点，或按 Tab、Escape；真要做这一步请点那个按钮，会先问用户。`));
   }
   const result = await pressKey(params, sessionId, beforeDispatch);
 
