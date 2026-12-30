@@ -239,3 +239,29 @@ test("翻译失败后再试时停了回音，迟到的结果说没执行：原�
   results.resolveLateResult({ toolCallId: "b", runId: "r", ok: false, executionFact: "not_executed" });
   assert.deepEqual(results.list(), failed);
 });
+
+test("结果不明的重试还没回音时点了继续，迟到的结果说没执行：上一次仍记着", () => {
+  const results = new TaskResultBook(() => 1);
+  const call = { name: "click", target: "@5", member: "main", runId: "r" };
+  const attempt = (toolCallId: string) => {
+    results.noteStart({ ...call, toolCallId });
+    results.noteEnd({ ...call, toolCallId, failed: true, executionFact: "unknown", reason: "连接断开" });
+  };
+  attempt("a");
+  const first = results.list();
+  attempt("b");
+  results.restore({ results: results.list(), runId: "r" });
+  results.resolveLateResult({ toolCallId: "b", runId: "r", ok: false, executionFact: "not_executed" });
+  assert.deepEqual(results.list(), first);
+});
+
+test("只有一次尝试时点了继续，迟到的结果说没执行：照旧撤掉", () => {
+  const results = new TaskResultBook(() => 1);
+  const call = { name: "click", target: "@5", member: "main", runId: "r", toolCallId: "a" };
+  results.noteStart(call);
+  results.noteEnd({ ...call, failed: true, executionFact: "unknown", reason: "连接断开" });
+  results.restore({ results: results.list(), runId: "r" });
+  results.resolveLateResult({ toolCallId: "a", runId: "r", ok: false, executionFact: "not_executed" });
+  assert.deepEqual(results.list(), []);
+  assert.equal(results.unrunAttempts().length, 1);
+});
