@@ -129,8 +129,7 @@ export function resolveDiagramCite(cite: DiagramCite, sources?: AnswerSourceMap)
 export function capturedExcerpt(match: NonNullable<ReturnType<typeof capturedCite>>): { text: string; from: string; url?: string } {
   const {source} = match;
   let start = match.start;
-  const boundary = [...source.text.slice(0,start).matchAll(/(?:[.!?]\s+|[。！？]\s*|\n\s*\n)/g)].at(-1);
-  const sentence = boundary ? boundary.index! + boundary[0].length : 0;
+  const sentence = Math.min(excerptStart(source.text, start), start);
   const throughAnchor = source.text.slice(sentence,match.end);
   if ([...throughAnchor].length <= 100 && throughAnchor.trim().split(/\s+/).length <= 20) start = sentence;
   const text = source.text.slice(start, excerptEnd(source.text, match.end - 1));
@@ -141,14 +140,23 @@ export function capturedExcerpt(match: NonNullable<ReturnType<typeof capturedCit
   return { text: (start ? '…' : '') + prefix + (prefix.length < text.length ? '…' : ''), from: source.from, ...(url ? { url } : {}) };
 }
 
-// WHY: 摘录是被核对的那一句；往后多带会把下一节的标题也显示成出处。页面按行硬折时下一行小写开头或本行停在逗号上，仍是同一句。
+// WHY: 摘录是被核对的那一句；多带会把前后节的标题和读页记号也显示成出处。页面按行硬折时下一行小写开头或本行停在逗号上，仍是同一句。
+function excerptBreaks(text: string, at: number): boolean {
+  const ch = text[at]!;
+  if (ch === "\n") return !/^[ \t]*\p{Ll}/u.test(text.slice(at + 1, at + 40)) && !/[,，、][ \t\r]*$/.test(text.slice(Math.max(0, at - 8), at));
+  return endsAt(text, at) && !((ch === "!" || ch === "?") && /[A-Za-z0-9=&]/.test(text[at + 1] ?? ""));
+}
+
+function excerptStart(text: string, to: number): number {
+  let at = to - 1;
+  while (at >= 0 && !excerptBreaks(text, at)) at -= 1;
+  const lead = /(?:\s*(?:\[ref=\d+\] )?(?:text: )?)/y;
+  lead.lastIndex = at + 1;
+  return at + 1 + (lead.exec(text)?.[0].length ?? 0);
+}
+
 function excerptEnd(text: string, from: number): number {
-  for (let i = from; i < text.length; i += 1) {
-    const ch = text[i]!;
-    if (ch === "\n") {
-      if (!/^[ \t]*\p{Ll}/u.test(text.slice(i + 1, i + 40)) && !/[,，、][ \t\r]*$/.test(text.slice(Math.max(0, i - 8), i))) return i;
-    } else if (endsAt(text, i) && !((ch === "!" || ch === "?") && /[A-Za-z0-9=&]/.test(text[i + 1] ?? ""))) return i + 1;
-  }
+  for (let i = from; i < text.length; i += 1) if (excerptBreaks(text, i)) return text[i] === "\n" ? i : i + 1;
   return text.length;
 }
 

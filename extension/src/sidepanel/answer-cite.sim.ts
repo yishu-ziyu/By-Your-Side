@@ -175,4 +175,5 @@ test("摘录不在硬换行和缩写处截成半句，也不带上下一节标�
   assert.equal(excerpt("Coffee contains caffeine and\nother compounds such as\nchlorogenic acid. Next.", "Coffee contains caffeine"), "Coffee contains caffeine and\nother compounds such as\nchlorogenic acid.");
   assert.equal(excerpt("Many drinks, e.g. green tea, contain caffeine. Next.", "Many drinks"), "Many drinks, e.g. green tea, contain caffeine.");
   assert.equal(excerpt("适量饮用风险较低\n\n## 健康影响\n\n下一节。", "适量饮用风险较低"), "适量饮用风险较低");
+  assert.equal(excerpt("会带来副作用。\n  [ref=28] heading \"健康影响\" level=2\n  [ref=31] text: 每天不超过 400 毫克通常是安全的。", "每天不超过 400 毫克"), "…每天不超过 400 毫克通常是安全的。");
 });
