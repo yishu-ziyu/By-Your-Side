@@ -283,7 +283,13 @@ test("别的追问正在启动时，被清掉的那句不会被误说成已收�
   slow = false;
   for (let i = 0; i < 6; i += 1) await settle();
   assert.doesNotMatch(w.receipts("default", again.requestId).map((receipt) => receipt.message).join("；"), /已经收到/);
+  // WHY: An explicitly retried start arriving while another question is committing goes behind that question.
+  assert.equal(w.last("default", again)?.status, "queued");
+  assert.equal(count(w, "另一句追问"), 1);
+  assert.equal(count(w, "被清掉的追问"), 0);
+  await w.finish("default", "另一句已完成");
   assert.equal(count(w, "被清掉的追问"), 1);
+  assert.equal(w.last("default", again)?.status, "accepted");
   w.manager.dispose();
 });
 
