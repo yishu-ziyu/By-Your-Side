@@ -1807,19 +1807,12 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
   background: var(--glass-surface-elevated);
 }
 #conversation-switcher .conversation-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-weight: 500; }
-#conversation-switcher .conversation-badge {
-  display: inline-grid;
-  place-items: center;
+#conversation-switcher .conversation-dot {
   flex: none;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: var(--r-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--fs-micro);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 #conversation-switcher .conversation-chevron {
   display: inline-grid;

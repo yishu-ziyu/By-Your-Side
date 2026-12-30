@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversationMenuTier, conversationMenuTime, conversationStatus, moveConversationIndex, switcherWaitingTier } from "./conversation-menu.js";
+import { conversationMenuTier, conversationMenuTime, conversationStatus, moveConversationIndex, blocksOnYou, switcherWaitingTier } from "./conversation-menu.js";
 import { conversationOutcome } from "./selectors.js";
 
 const now = new Date(2026, 11, 24, 20, 20).getTime();
@@ -47,4 +47,13 @@ test("switcherWaitingTier matches full conversationOutcome + conversationStatus 
       }
     }
   }
+});
+
+test("the top bar dot lights only when another conversation is stopped until you act", () => {
+  assert.equal(blocksOnYou({ state: "user" }), true);
+  assert.equal(blocksOnYou({ state: "running", waiting: true }), true);
+  assert.equal(blocksOnYou({ state: "running" }), false);
+  assert.equal(blocksOnYou({ state: "idle" }), false);
+  assert.equal(blocksOnYou({ state: "idle", checkpoint: "interrupted" }), false);
+  assert.equal(blocksOnYou({ state: "idle", checkpoint: "unavailable" }), false);
 });
