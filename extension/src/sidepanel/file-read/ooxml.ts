@@ -1,3 +1,7 @@
+import { FILE_TEXT_MAX } from "../../../../shared/protocol.js";
+import { breathe } from "./breathe.js";
+import { cleanText } from "./text.js";
+import { xmlPieces } from "./xml-pieces.js";
 import { ZipReader } from "./zip.js";
 
 export class OfficeError extends Error {}
@@ -10,10 +14,35 @@ function parseXml(text: string): Document {
   return doc;
 }
 
-async function xmlOf(zip: ZipReader, name: string): Promise<Document | null> {
-  const text = await zip.textOf(name);
+async function* piecesOf(zip: ZipReader, name: string, container?: string): AsyncGenerator<Document> {
+  for await (const xml of xmlPieces(zip, name, container)) {
+    yield parseXml(xml);
+    await breathe();
+  }
+}
 
-  return text === null ? null : parseXml(text);
+async function xmlOf(zip: ZipReader, name: string): Promise<Document | null> {
+  for await (const doc of piecesOf(zip, name)) return doc;
+
+  return null;
+}
+
+// WHY: what an attachment keeps is limited, so the readers stop collecting here instead of building everything first. The margin covers the list indent that trimming takes off the start.
+const TEXT_FULL = FILE_TEXT_MAX + 100;
+
+class OfficeText {
+  private readonly parts: string[] = [];
+  private length = 0;
+
+  get full(): boolean { return this.length > TEXT_FULL; }
+
+  add(text: string, separator = "\n\n"): void {
+    if (this.full || !text) return;
+    this.parts.push(this.parts.length ? separator : "", text);
+    this.length += text.length;
+  }
+
+  toString(): string { return this.parts.join(""); }
 }
 
 function children(node: Element, name?: string): Element[] {
@@ -62,6 +91,18 @@ async function relations(zip: ZipReader, part: string): Promise<Map<string, stri
   return map;
 }
 
+// WHY: shapes, tables and paragraphs do not nest in themselves in real files; taking each text once keeps nested copies from multiplying it.
+function outermost(node: Element, name: string): Element[] {
+  const out: Element[] = [];
+
+  for (const el of node.children) {
+    if (el.localName === name) out.push(el);
+    else for (const inner of outermost(el, name)) out.push(inner);
+  }
+
+  return out;
+}
+
 function resolvePath(dir: string, target: string): string {
   const parts = (target.startsWith("/") ? target.slice(1) : dir + target).split("/");
   const out: string[] = [];
@@ -74,9 +115,12 @@ function resolvePath(dir: string, target: string): string {
   return out.join("/");
 }
 
-const tidy = (text: string): string => text.replace(/[ \t ]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+// WHY: the look-behind keeps a long run of spaces from being scanned again from each of its characters.
+const squeeze = (text: string): string => cleanText(text).replace(/(?<![ \t ])[ \t ]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
 
-const tableRow = (cells: string[]): string => `| ${cells.map(cell => cell.replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim()).join(" | ")} |`;
+const oneLine = (text: string): string => text.split("\n").map(line => line.trim()).filter(Boolean).join(" ");
+
+const tableRow = (cells: string[]): string => `| ${cells.map(cell => oneLine(cell).replace(/\|/g, "\\|")).join(" | ")} |`;
 
 // WHY: Word 用 0–8 表示标题级别，9 是「正文文本」，不能当标题。
 function outlineLevel(value: string | null): number | null {
@@ -85,7 +129,7 @@ function outlineLevel(value: string | null): number | null {
   return level >= 0 && level < 9 ? Math.min(6, level + 1) : null;
 }
 
-interface WordStyles { headings: Map<string, number>; lists: Set<string> }
+interface WordStyles { headings: Map<string, number>; lists: Set<string>; paddingLeft: number }
 
 async function wordStyles(zip: ZipReader): Promise<WordStyles> {
   const doc = await xmlOf(zip, "word/styles.xml");
@@ -103,7 +147,8 @@ async function wordStyles(zip: ZipReader): Promise<WordStyles> {
     if (id && (child(child(style, "pPr"), "numPr") || /^list (bullet|number)/.test(name))) lists.add(id);
   }
 
-  return { headings, lists };
+  // WHY: every added cell takes 3 characters, so by this many the text after it no longer fits.
+  return { headings, lists, paddingLeft: TEXT_FULL };
 }
 
 function runText(node: Element): string {
@@ -145,8 +190,13 @@ function wordTable(tbl: Element, styles: WordStyles): string {
   const rows = children(tbl, "tr").map(tr => children(tr, "tc").map(tc => wordBlocks(tc, styles).join(" ")));
 
   if (!rows.length) return "";
-  const width = Math.max(...rows.map(row => row.length));
-  const lines = rows.map(row => tableRow([...row, ...Array(width - row.length).fill("")]));
+  const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  const lines = rows.map(row => {
+    const padding = Math.min(width - row.length, styles.paddingLeft);
+    styles.paddingLeft -= padding;
+
+    return tableRow([...row, ...Array(padding).fill("")]);
+  });
 
   return [lines[0], tableRow(Array(width).fill("---")), ...lines.slice(1)].join("\n");
 }
@@ -157,33 +207,59 @@ function wordBlocks(container: Element, styles: WordStyles): string[] {
   for (const el of children(container)) {
     if (el.localName === "p") out.push(wordParagraph(el, styles));
     else if (el.localName === "tbl") out.push(wordTable(el, styles));
-    else if (["sdt", "sdtContent", "customXml", "ins", "smartTag"].includes(el.localName)) out.push(...wordBlocks(el, styles));
+    else if (["sdt", "sdtContent", "customXml", "ins", "smartTag"].includes(el.localName)) for (const block of wordBlocks(el, styles)) out.push(block);
   }
 
   return out.filter(Boolean);
 }
 
 export async function readDocx(zip: ZipReader): Promise<string> {
-  const doc = await xmlOf(zip, "word/document.xml");
-  const body = doc && descendants(doc, "body")[0];
-
-  if (!body) throw new OfficeError("这不是有效的 Word 文件");
   const styles = await wordStyles(zip);
-  const sections = [wordBlocks(body, styles).join("\n\n")];
+  const text = new OfficeText();
+  let found = false;
 
-  for (const [part, title] of [["word/footnotes.xml", "Footnotes"], ["word/endnotes.xml", "Endnotes"]] as const) {
-    const notes = await xmlOf(zip, part);
-    const texts = notes ? descendants(notes, part.includes("foot") ? "footnote" : "endnote").filter(note => Number(attr(note, "id")) > 0).map(note => wordBlocks(note, styles).join(" ")).filter(Boolean) : [];
+  for await (const doc of piecesOf(zip, "word/document.xml", "body")) {
+    const body = descendants(doc, "body")[0];
 
-    if (texts.length) sections.push(`## ${title}\n${texts.map((text, i) => `${i + 1}. ${text}`).join("\n")}`);
+    if (!body) break;
+    found = true;
+
+    for (const block of wordBlocks(body, styles)) text.add(squeeze(block));
+
+    if (text.full) break;
   }
 
-  const comments = await xmlOf(zip, "word/comments.xml");
-  const notes = comments ? descendants(comments, "comment").map(comment => `- ${attr(comment, "author") ?? ""}: ${wordBlocks(comment, styles).join(" ")}`).filter(line => line.length > 4) : [];
+  if (!found) throw new OfficeError("这不是有效的 Word 文件");
 
-  if (notes.length) sections.push(`## Comments\n${notes.join("\n")}`);
+  for (const [part, title] of [["footnotes", "Footnotes"], ["endnotes", "Endnotes"]] as const) {
+    let count = 0;
 
-  return tidy(sections.join("\n\n"));
+    if (text.full) break;
+
+    for await (const doc of piecesOf(zip, `word/${part}.xml`, part)) {
+      for (const note of descendants(doc, part.slice(0, -1))) {
+        const line = Number(attr(note, "id")) > 0 && wordBlocks(note, styles).join(" ");
+
+        if (line) text.add(squeeze(`${count ? "" : `## ${title}\n`}${++count}. ${line}`), count > 1 ? "\n" : undefined);
+      }
+
+      if (text.full) break;
+    }
+  }
+
+  let comments = 0;
+
+  if (!text.full) for await (const doc of piecesOf(zip, "word/comments.xml", "comments")) {
+    for (const comment of descendants(doc, "comment")) {
+      const line = `- ${attr(comment, "author") ?? ""}: ${wordBlocks(comment, styles).join(" ")}`;
+
+      if (line.length > 4) text.add(squeeze(`${comments ? "" : "## Comments\n"}${line}`), comments++ ? "\n" : undefined);
+    }
+
+    if (text.full) break;
+  }
+
+  return text.toString().trim();
 }
 
 const SHEET_ROWS_MAX = 5_000;
@@ -219,7 +295,7 @@ function excelNumber(raw: string): string {
 function columnIndex(ref: string): number {
   let n = 0;
 
-  for (const ch of ref.replace(/\d+$/, "").toUpperCase()) n = n * 26 + ch.charCodeAt(0) - 64;
+  for (const ch of (/^[a-z]+/i.exec(ref)?.[0] ?? "").toUpperCase()) n = n * 26 + ch.charCodeAt(0) - 64;
 
   return n - 1;
 }
@@ -240,14 +316,38 @@ function stringItem(si: Element): string {
   return children(si, "r").map(r => child(r, "t")?.textContent ?? "").join("");
 }
 
+interface Workbook { strings: string[]; dateStyles: boolean[]; date1904: boolean }
+
+function cellText(c: Element, { strings, dateStyles, date1904 }: Workbook): string {
+  const type = attr(c, "t");
+  const v = child(c, "v")?.textContent ?? "";
+
+  if (type === "s") return strings[Number(v)] ?? "";
+  let value: string;
+
+  if (type === "inlineStr") value = child(c, "is") ? stringItem(child(c, "is")!) : "";
+  else if (type === "b") value = v === "1" ? "TRUE" : "FALSE";
+  else if (type === "str" || type === "e") value = v;
+  else if (v && dateStyles[Number(attr(c, "s") ?? 0)] && Number(v) >= 0 && Number(v) <= EXCEL_DATE_MAX) value = excelDate(Number(v), date1904);
+  else value = v ? excelNumber(v) : "";
+
+  if (!value && child(c, "f")?.textContent) value = `=${child(c, "f")!.textContent}`;
+
+  return oneLine(value).slice(0, TEXT_FULL);
+}
+
 export async function readXlsx(zip: ZipReader): Promise<{ text: string; sheets: number; note?: string }> {
   const workbook = await xmlOf(zip, "xl/workbook.xml");
 
   if (!workbook) throw new OfficeError("这不是有效的 Excel 文件");
   const rels = await relations(zip, "xl/workbook.xml");
   const date1904 = ["1", "true"].includes(attr(descendants(workbook, "workbookPr")[0], "date1904") ?? "");
-  const shared = await xmlOf(zip, "xl/sharedStrings.xml");
-  const strings = shared ? children(shared.documentElement, "si").map(stringItem) : [];
+  const strings: string[] = [];
+
+  for await (const shared of piecesOf(zip, "xl/sharedStrings.xml", "sst")) {
+    for (const si of children(shared.documentElement, "si")) strings.push(oneLine(stringItem(si)).slice(0, TEXT_FULL));
+  }
+
   const stylesDoc = await xmlOf(zip, "xl/styles.xml");
   const customFormats = new Map<number, string>();
 
@@ -259,23 +359,27 @@ export async function readXlsx(zip: ZipReader): Promise<{ text: string; sheets: 
     return DATE_FORMAT_IDS.has(id) || (customFormats.has(id) && isDateFormat(customFormats.get(id)!));
   });
 
-  const sections: string[] = [];
+  const book = { strings, dateStyles, date1904 };
+  const text = new OfficeText();
   const clipped: string[] = [];
-  const sheets = descendants(workbook, "sheet");
+  let sheets = 0;
 
-  for (const sheet of sheets) {
+  for (const sheet of descendants(workbook, "sheet")) {
     const name = attr(sheet, "name") ?? "Sheet";
     const path = rels.get(relId(sheet) ?? "");
-    const doc = path ? await xmlOf(zip, path) : null;
 
-    if (!doc) continue;
+    if (!path || !zip.has(path)) continue;
+    sheets++;
+
+    if (text.full) continue;
     const hidden = attr(sheet, "state") && attr(sheet, "state") !== "visible";
     const rows: string[] = [];
     let width = 0;
     let fullWidth = 0;
     let rowCount = 0;
+    let kept = 0;
 
-    for (const row of descendants(doc, "row")) {
+    for await (const doc of piecesOf(zip, path, "sheetData")) for (const row of descendants(doc, "row")) {
       const cells: string[] = [];
       let next = 0;
       let beyond = false;
@@ -291,21 +395,9 @@ export async function readXlsx(zip: ZipReader): Promise<{ text: string; sheets: 
           fullWidth = Math.max(fullWidth, next);
           continue;
         }
-        const type = attr(c, "t");
-        const v = child(c, "v")?.textContent ?? "";
-        let value: string;
-
-        if (type === "s") value = strings[Number(v)] ?? "";
-        else if (type === "inlineStr") value = child(c, "is") ? stringItem(child(c, "is")!) : "";
-        else if (type === "b") value = v === "1" ? "TRUE" : "FALSE";
-        else if (type === "str" || type === "e") value = v;
-        else if (v && dateStyles[Number(attr(c, "s") ?? 0)] && Number(v) >= 0 && Number(v) <= EXCEL_DATE_MAX) value = excelDate(Number(v), date1904);
-        else value = v ? excelNumber(v) : "";
-
-        if (!value && child(c, "f")?.textContent) value = `=${child(c, "f")!.textContent}`;
 
         while (cells.length < col) cells.push("");
-        cells[col] = value.replace(/\s*\n\s*/g, " ").trim();
+        cells[col] = cellText(c, book);
       }
 
       while (cells.length && !cells.at(-1)) cells.pop();
@@ -313,25 +405,34 @@ export async function readXlsx(zip: ZipReader): Promise<{ text: string; sheets: 
       if (!cells.length && !beyond) continue;
       rowCount++;
 
-      if (rows.length >= SHEET_ROWS_MAX) continue;
+      if (rowCount > SHEET_ROWS_MAX) continue;
       width = Math.max(width, cells.length);
-      rows.push(`${attr(row, "r") ?? rowCount} | ${cells.join(" | ")}${beyond ? " | …" : ""}`);
+
+      if (kept > TEXT_FULL) continue;
+      const line = cleanText(`${attr(row, "r") ?? rowCount} | ${cells.join(" | ")}${beyond ? " | …" : ""}`);
+      rows.push(line);
+      kept += line.length;
     }
 
-    if (rowCount > rows.length) clipped.push(`「${name}」只读了前 ${rows.length} 行（共 ${rowCount} 行）`);
-    if (fullWidth) clipped.push(`「${name}」只读了前 ${SHEET_COLS_MAX} 列（共 ${fullWidth} 列）`);
-    const header = `[Sheet: ${name}]${hidden ? " (hidden)" : ""} ${rowCount} rows × ${fullWidth || width} columns${fullWidth ? ` (only the first ${SHEET_COLS_MAX} are listed)` : ""}. Each line is: row number | ${Array.from({ length: Math.min(width, 26) }, (_, i) => columnName(i)).join(" | ")}${width > 26 ? " | …" : ""}`;
+    const cut = zip.cut.has(path);
 
-    sections.push(rows.length ? `${header}\n${rows.join("\n")}` : `${header}\n(empty)`);
+    if (cut) clipped.push(`「${name}」只读了前 ${Math.min(rowCount, SHEET_ROWS_MAX)} 行`);
+    else if (rowCount > SHEET_ROWS_MAX) clipped.push(`「${name}」只读了前 ${SHEET_ROWS_MAX} 行（共 ${rowCount} 行）`);
+
+    if (cut && !rowCount) continue;
+    if (fullWidth) clipped.push(`「${name}」只读了前 ${SHEET_COLS_MAX} 列（共 ${fullWidth} 列）`);
+    const header = `[Sheet: ${name}]${hidden ? " (hidden)" : ""} ${rowCount}${cut ? "+" : ""} rows × ${fullWidth || width} columns${fullWidth ? ` (only the first ${SHEET_COLS_MAX} are listed)` : ""}. Each line is: row number | ${Array.from({ length: Math.min(width, 26) }, (_, i) => columnName(i)).join(" | ")}${width > 26 ? " | …" : ""}`;
+
+    text.add(rows.length ? `${header}\n${rows.join("\n")}` : `${header}\n(empty)`);
   }
 
-  if (!sections.length) throw new OfficeError("这个 Excel 文件里没有工作表");
+  if (!sheets) throw new OfficeError("这个 Excel 文件里没有工作表");
 
-  return { text: sections.join("\n\n"), sheets: sections.length, ...(clipped.length ? { note: `${clipped.join("；")}。` } : {}) };
+  return { text: text.toString(), sheets, ...(clipped.length ? { note: `${clipped.join("；")}。` } : {}) };
 }
 
 function drawingParagraphs(node: Element): string[] {
-  return descendants(node, "p").map(p => descendants(p, "t").map(t => t.textContent ?? "").join("").trim()).filter(Boolean);
+  return outermost(node, "p").map(p => descendants(p, "t").map(t => t.textContent ?? "").join("").trim()).filter(Boolean);
 }
 
 function slideText(doc: Document): string {
@@ -341,7 +442,7 @@ function slideText(doc: Document): string {
   const titles: string[] = [];
   const body: string[] = [];
 
-  for (const shape of descendants(tree, "sp")) {
+  for (const shape of outermost(tree, "sp")) {
     const type = attr(descendants(shape, "ph")[0], "type");
     const paragraphs = drawingParagraphs(child(shape, "txBody") ?? shape);
 
@@ -351,7 +452,7 @@ function slideText(doc: Document): string {
     else body.push(...paragraphs.map(text => `- ${text}`));
   }
 
-  for (const table of descendants(tree, "tbl")) {
+  for (const table of outermost(tree, "tbl")) {
     const rows = children(table, "tr").map(tr => children(tr, "tc").map(tc => drawingParagraphs(tc).join(" ")));
 
     if (rows.length) body.push(rows.map(tableRow).join("\n"));
@@ -365,26 +466,28 @@ export async function readPptx(zip: ZipReader): Promise<{ text: string; slides: 
 
   if (!presentation) throw new OfficeError("这不是有效的 PowerPoint 文件");
   const rels = await relations(zip, "ppt/presentation.xml");
-  const sections: string[] = [];
+  const text = new OfficeText();
   let index = 0;
 
   for (const slide of descendants(presentation, "sldId")) {
     const path = rels.get(relId(slide) ?? "");
-    const doc = path ? await xmlOf(zip, path) : null;
 
-    if (!doc || !path) continue;
+    if (!path || !zip.has(path)) continue;
     index++;
+    const doc = text.full ? null : await xmlOf(zip, path);
+
+    if (!doc) continue;
     const hidden = attr(doc.documentElement, "show") === "0";
     const lines = [`[Slide ${index}]${hidden ? " (hidden)" : ""}`, slideText(doc)];
     const notesPath = [...(await relations(zip, path)).values()].find(target => /notesSlide\d*\.xml$/.test(target));
     const notes = notesPath ? await xmlOf(zip, notesPath) : null;
-    const notesText = notes ? descendants(notes, "sp").filter(sp => attr(descendants(sp, "ph")[0], "type") === "body").flatMap(sp => drawingParagraphs(sp)).join("\n") : "";
+    const notesText = notes ? outermost(notes.documentElement, "sp").filter(sp => attr(descendants(sp, "ph")[0], "type") === "body").flatMap(sp => drawingParagraphs(sp)).join("\n") : "";
 
     if (notesText) lines.push(`Speaker notes: ${notesText}`);
-    sections.push(lines.filter(Boolean).join("\n"));
+    text.add(squeeze(lines.filter(Boolean).join("\n")));
   }
 
-  if (!sections.length) throw new OfficeError("这个 PowerPoint 文件里没有幻灯片");
+  if (!index) throw new OfficeError("这个 PowerPoint 文件里没有幻灯片");
 
-  return { text: tidy(sections.join("\n\n")), slides: sections.length };
+  return { text: text.toString().trim(), slides: index };
 }

@@ -1,7 +1,6 @@
 import { base64Bytes } from "../../../../shared/bytes.js";
 import { getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy } from "pdfjs-dist";
-import { pdfAssets, pdfProblem } from "./pdf.js";
-import { readCapped } from "./zip.js";
+import { pageItems, pdfAssets, pdfProblem } from "./pdf.js";
 
 const PDF_TEXT_BUDGET = 14_000;
 const OUTLINE_MAX = 40;
@@ -56,6 +55,29 @@ async function downloadCapped(url: string): Promise<Uint8Array> {
   if (!response.ok || !response.body) throw new Error(`下载 PDF 失败（${response.status}）`);
 
   return readCapped(response.body, PDF_MAX_BYTES, () => new Error(`这份 PDF 超过 ${PDF_MAX_BYTES / 1024 / 1024} MB，没有解析`));
+}
+
+async function readCapped(stream: ReadableStream<Uint8Array>, max: number, tooBig: () => Error): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+
+    if (done) break;
+    total += value.length;
+
+    if (total > max) { await reader.cancel(); throw tooBig(); }
+    chunks.push(value);
+  }
+
+  const out = new Uint8Array(total);
+  let at = 0;
+
+  for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+
+  return out;
 }
 
 async function outlineLines(doc: PDFDocumentProxy): Promise<string[]> {
@@ -114,8 +136,8 @@ async function readText(documentId: string, url: string, base64?: string, verifi
   let cutPage: number | null = null;
 
   for (; page <= doc.numPages && used < PDF_TEXT_BUDGET; page++) {
-    const content = await (await doc.getPage(page)).getTextContent();
-    const text = content.items.map(item => ("str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "")).join("").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+    const items = await pageItems(await doc.getPage(page), PDF_TEXT_BUDGET);
+    const text = items.map(item => (typeof item.str === "string" ? item.str + (item.hasEOL ? "\n" : " ") : "")).join("").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
     const block = `--- 第 ${page} 页 ---\n${text || "（这一页没有可提取的文字，可能是图片）"}`;
     const room = PDF_TEXT_BUDGET - used;
 
