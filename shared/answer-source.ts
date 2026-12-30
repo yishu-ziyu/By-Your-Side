@@ -1,3 +1,4 @@
+import { mapOutsideCodeFences } from "./streaming-tail.js";
 import { attributes, CITE } from "./answer-references.js";
 
 export interface AnswerSource {
@@ -205,12 +206,13 @@ export function stripProseCites(prose: string): string {
 // WHY: A source reference may carry a verbatim anchor even when its document is no longer included. Project only the reference, preserving displayed prose and examples.
 export function filterSourceCites(text:string, permitted:(id:string)=>boolean):string {
   // WHY: Scan from left to right. Code outside a citation is an example, but backticks inside its quoted anchor belong to the citation.
-  const token=new RegExp([CITE.source,CODE_OR_LINK_SPLIT.source,/~~~[\s\S]*?(?:~~~|$)/.source].join("|"),"g");
-  return text.replace(token,(raw,attrs:string|undefined,label?:string)=>{
+  const inline=/(?<!\x60)(?<ticks>\x60+)(?!\x60)[^\n]*?(?<!\x60)\k<ticks>(?!\x60)/;
+  const token=new RegExp([CITE.source,inline.source].join("|"),"g");
+  return mapOutsideCodeFences(text,prose=>prose.replace(token,(raw,attrs:string|undefined,label?:string)=>{
     if (attrs===undefined) return raw;
     const {values,wellFormed}=attributes(attrs);
     const id=values.get("source");
     if (wellFormed && (!id || permitted(id))) return raw;
     return label ?? "";
-  });
+  }));
 }
