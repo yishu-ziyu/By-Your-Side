@@ -1,7 +1,7 @@
 import type { TranslationCommand, TranslationReceipt, TranslationMode, TranslationFont, TranslationPageResult } from '../../../shared/page-translation.js';
-import type { ControlReader } from './control-names.js';
+import type { OriginalWords } from './control-names.js';
 
-export function translationInPage(command: TranslationCommand, guardedLabel: string, guardedLinkLabel: string): TranslationPageResult {
+export function translationInPage(command: TranslationCommand, guardedLabel: string): TranslationPageResult {
   let mutated = false;
   let applied = 0;
 
@@ -14,7 +14,8 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
   type Scope = { url: string; targets: Map<HTMLElement, Array<{ node: Text; original: string }>> };
 
-  type State = {
+  type State = OriginalWords & {
+    segmentOf: WeakMap<Text, Segment>;
     scope?: Scope;
     token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont; color: string;
     next: number; blocks: Map<HTMLElement, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
@@ -35,7 +36,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
   const newToken = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join('-');
 
-  const world = globalThis as typeof globalThis & {__bysTranslation?: State; __sideagentControls?: ControlReader};
+  const world = globalThis as typeof globalThis & {__bysTranslation?: State};
   let state = world.__bysTranslation;
 
   const original = (element: HTMLElement, node: Text, index: number) => {
@@ -45,13 +46,12 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
   const excluded = 'script,style,noscript,textarea,input,select,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
 
-  const guarded = new RegExp(guardedLabel, 'i'), guardedLink = new RegExp(guardedLinkLabel, 'i');
+  const guarded = new RegExp(guardedLabel, 'i');
   const keptButtons = new Set<Element>();
   const buttonKinds = new Map<Element, boolean>();
-  const actingControls = new Map<Element, boolean>();
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
-  const originals = new Map([...state?.blocks.values() ?? []].flatMap(block => block.segments.map(s => [s.node, s] as const)));
-  const originalText = (node: Text) => { const s = originals.get(node); return s && s.translation !== undefined && node.data === s.translation ? s.original : node.data; };
+  const segmentOf = state?.segmentOf ?? new WeakMap<Text, Segment>();
+  const originalText = (node: Text) => { const s = segmentOf.get(node); return s?.translation !== undefined && node.data === s.translation ? s.original : node.data; };
 
   // WHY: what innerText shows, with our translations put back to the page's own words; pieces of one word stay one word.
   const shownText = (root: Element, skip = '[data-bys-translation]') => {
@@ -68,55 +68,30 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     return plain(read(root));
   };
 
-  const controls = () => {
-    if (!world.__sideagentControls) throw new Error('网页已变化，未翻译页面。请在当前页面重新翻译。');
-    return world.__sideagentControls;
+  // WHY: the confirmation step judges a control by these words, so that a translation never changes what it asks about. Text the page has changed since counts as it is now; null means nothing of ours shows here.
+  const wordsOf = (el: Element) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let ours = false, all = '';
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      if (node.parentElement?.closest('[data-bys-translation]')) { ours = true; continue; }
+      const text = originalText(node);
+      ours ||= text !== node.data;
+      all += text;
+    }
+    return ours ? shownText(el) || plain(all) : null;
   };
-  const showsOurs = (control: Element) => {
-    if (!originals.size) return false;
-    const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (originalText(node as Text) !== (node as Text).data) return true;
-    return !!control.querySelector('[data-bys-translation]');
-  };
-  const namesOf = (control: Element) => [shownText(control, excluded), ...controls().namesOf(control, showsOurs(control) ? shownText : undefined)];
-  const wordsIn = (label: string) => label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
 
   // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. A button the confirmation step asks about keeps its own words. Judged on the page's own words every time, since a page can turn the same button into another one.
   const isContentButton = (button: HTMLButtonElement) => {
     const known = buttonKinds.get(button);
     if (known !== undefined) return known;
-    const names = namesOf(button), label = names[0]!, words = wordsIn(label);
+    const label = shownText(button, excluded);
+    const names = [label, wordsOf(button) ?? plain(button.innerText || button.textContent || ''), plain(button.getAttribute('aria-label') ?? ''), plain(button.title)];
+    const words = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
     const acts = Boolean(button.form && button.type === 'submit') || names.some(name => guarded.test(name));
     const content = !acts && (words >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
     buttonKinds.set(button, content);
     return content;
-  };
-
-  // WHY: a link that opens a page, or jumps to a place in this one, is text to read unless its whole label is a short command standing on its own, such as "Buy now".
-  const opensPage = (link: Element) => {
-    const href = link.getAttribute('href')?.trim();
-    if (link.getAttribute('role') === 'button' || !link.matches('a')) return false;
-    if (href === undefined) return link.hasAttribute('name');
-    return href !== '#' && !/^(?:#!|javascript:)/i.test(href);
-  };
-  const isJump = (link: Element) => {
-    const at = /^#(.+)/.exec(link.getAttribute('href') ?? '')?.[1];
-    if (!at) return false;
-    let id = at;
-    try { id = decodeURIComponent(at); } catch { id = at; }
-    return !!document.getElementById(id) || document.getElementsByName(id).length > 0;
-  };
-  const inSentence = (link: Element) => {
-    const beside = (node: Node | null) => node?.nodeType === 3 ? originalText(node as Text) : '';
-    return /\p{L}[\s“"'(]*$/u.test(beside(link.previousSibling)) || /^\s*\p{L}/u.test(beside(link.nextSibling));
-  };
-  const actsWhenClicked = (control: Element) => {
-    let acts = actingControls.get(control);
-    if (acts !== undefined) return acts;
-    if (!opensPage(control)) acts = namesOf(control).some(name => guarded.test(name));
-    else acts = !isJump(control) && !control.querySelector('h1,h2,h3,h4,h5,h6,p') && !control.closest('h1,h2,h3,h4,h5,h6') && !inSentence(control) && wordsIn(shownText(control, excluded)) <= 2 && namesOf(control).some(name => guardedLink.test(name));
-    actingControls.set(control, acts);
-    return acts;
   };
 
   const lineUp = new Map<Element, boolean>();
@@ -145,10 +120,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') return null;
     const button = parent.closest('button');
 
-    const control = controls().controlOf(parent);
-    const kept = button && !isContentButton(button) ? button : control && control !== button && actsWhenClicked(control) ? control : null;
-
-    if (kept) { if (/\p{L}/u.test(text.data)) keptButtons.add(kept); return null; }
+    if (button && !isContentButton(button)) { if (/\p{L}/u.test(text.data)) keptButtons.add(button); return null; }
     const tagged = taggedOf(parent);
 
     if (button && tagged !== button && tagged.contains(button)) return boxInside(parent, button);
@@ -211,6 +183,15 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     if (command.document && (stale || command.document !== state?.token)) throw new Error('网页已变化，这批译文未写入。请在当前页面重新翻译。');
   };
   checkDocument();
+
+  // WHY: after the extension restarts, its earlier translation is still on the page but the record of the original words is gone. Lines added beside the text can be taken out; replaced text cannot be put back.
+  const dropLost = () => {
+    if (state || document.documentElement.dataset.bysTranslated !== 'true') return;
+    if (!document.querySelector('[data-bys-translation="true"]')) throw new Error('页面上留着以前的译文，原文已经读不到了。请先刷新页面。');
+    for (const el of document.querySelectorAll('[data-bys-translation]')) { el.remove(); mutated = true; }
+    syncTranslatedAttr(undefined);
+  };
+  if (command.action === 'begin' || command.action === 'restore') dropLost();
   const songti = '"Songti SC", "STSong", "SimSun", serif';
 
   const restoreLook = (block: Block) => {
@@ -328,7 +309,18 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
       undo(block); owned.blocks.delete(element);
       syncTranslatedAttr(owned);
     };
+    // WHY: a click can land on the line we added; it belongs to the control that line stands in, or to the link it copies.
+    const sourceOf = (el: Element): Element => {
+      const output = el.closest('[data-bys-translation]');
+      if (!output) return el;
+      const block = [...owned.blocks.values()].find(b => b.output === output);
+      const at = [...output.childNodes].findIndex(node => node.contains(el));
+      const source = at < 0 ? output.parentElement : block?.segments[at]?.node.parentElement;
+      if (!source) throw new Error('读不到这处译文的原文');
+      return source;
+    };
     state = {
+      wordsOf, sourceOf, segmentOf,
       token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
       ...looks(command), next: 0,
       blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
@@ -416,7 +408,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
         const anchor = segment.node.parentElement?.closest('a');
 
         if (anchor && anchor !== block.element && /^(https?:|mailto:|tel:)/i.test(anchor.href)) {
-          const link = document.createElement('a'); link.href = anchor.href;
+          const link = document.createElement('a'); link.setAttribute('href', anchor.getAttribute('href')!);
           link.target = anchor.target; link.rel = anchor.rel;
 
           for (const [property] of lookStyles()) link.style.setProperty(property, 'inherit', 'important');
@@ -520,7 +512,9 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
       if (tooLarge(nodes) || (current.reverted.get(element) ?? 0) >= 2) { skipped++; continue; }
 
       const id = String(++current.next);
-      current.blocks.set(element, {id, element, segments: nodes.map((node, i) => ({id: `${id}:${i}`, node, original: node.data}))});
+      const segments = nodes.map((node, i) => ({id: `${id}:${i}`, node, original: node.data}));
+      for (const segment of segments) segmentOf.set(segment.node, segment);
+      current.blocks.set(element, {id, element, segments});
     }
 
     for (const [element, block] of current.blocks) if (inScope(element) && !groups.has(element)) { undo(block); current.blocks.delete(element); }

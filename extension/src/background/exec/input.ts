@@ -27,7 +27,7 @@ import type { AxNodeLite } from "../axtree.js";
 import { redactCredentialText, wrapPageContent } from "../../../../shared/untrusted.js";
 import { observedNodeRange, OBSERVED_NODE_RECT_JS } from "../observed-node-rect.js";
 import { refindDetachedRef } from "../ref-refind.js";
-import { cursorContext } from "../cursor-context.js";
+import { cursorContext, translationContext } from "../cursor-context.js";
 import { withIsolatedReadContext } from "../isolated-read-context.js";
 import { oneLine } from "../util.js";
 import { isPayLabel, isSendLabel, resolveImplicitMarkActions, SEND_LABEL_KIND_JS, sendLabelKind } from "../../shared/mark-actions.js";
@@ -243,7 +243,7 @@ async function deleteDialogSnapshot(tabId: number) {
     const buttons = dialogs.length === 1 ? [...dialogs[0]!.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"]')].filter(visible) : [];
     return { count: dialogs.length, controls: buttons.map(el => {
       const r = el.getBoundingClientRect();
-      const label = el.getAttribute("aria-label") || el.innerText || (el instanceof HTMLInputElement ? el.value : "");
+      const label = el.getAttribute("aria-label") || (globalThis.__bysTranslation?.wordsOf(el) ?? el.innerText) || (el instanceof HTMLInputElement ? el.value : "");
       return {x:r.left + r.width / 2, y:r.top + r.height / 2, label};
     }) };
   }}).then(results => results[0], () => undefined);
@@ -991,18 +991,19 @@ async function pageNamesOfClickTarget(
   const read = `function() { const el = this.nodeType === 3 ? this.parentElement : this; return el ? (${readNamesInPage.toString()})(el, 0, 0) : { plate: "", buttons: [] }; }`;
 
   let fromTarget = none;
+  const translated = await translationContext(tabId);
 
   try {
     if (target) {
       const backendNodeId = axBackendNodeFor(tabId, parseRef(target));
 
-      if (backendNodeId !== undefined) fromTarget = (await mutateOnBackendNode<{ plate: string; buttons: string[] }>(tabId, backendNodeId, read)) ?? none;
+      if (backendNodeId !== undefined) fromTarget = (await mutateOnBackendNode<{ plate: string; buttons: string[] }>(tabId, backendNodeId, read, undefined, translated)) ?? none;
       else {
         await ensureDomOps(tabId);
         fromTarget = await callDom(tabId, readNamesInPage, [target, 0, 0]);
       }
     }
-  } catch {  }
+  } catch { if (translated !== undefined) throw notExecuted(new Error("读不到要点的地方翻译前的原文，未点击；请先还原译文再试。")); }
 
   let atPoint: { plate: string; buttons: string[]; frame?: boolean; unverified?: boolean } = none;
 
@@ -2126,7 +2127,7 @@ async function submitAfterFill(params: { target: string; tabId?: number }, sessi
     const tabId = tab.id!;
     const backendNodeId = axBackendNodeFor(tabId, parseRef(params.target));
     const readProbe = async () => backendNodeId !== undefined
-      ? await readOnBackendNode<ReturnType<typeof submitProbeInPage>>(tabId, backendNodeId, `function() { return (${submitProbeInPage.toString()}).call(this, null); }`)
+      ? await readOnBackendNode<ReturnType<typeof submitProbeInPage>>(tabId, backendNodeId, `function() { return (${submitProbeInPage.toString()}).call(this, null); }`, undefined, await translationContext(tabId))
       : await ensureDomOps(tabId).then(() => readDom(tabId, submitProbeInPage as (t: string) => ReturnType<typeof submitProbeInPage>, [params.target]));
 
     const probe = await readProbe();
@@ -2589,14 +2590,16 @@ async function focusedPage(tabId: number, topContext: number): Promise<FocusedPa
 }
 
 async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" | "other", press = ""): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf>; same: boolean }> {
+  const translated = await translationContext(tabId);
   try {
-    const { page, effect, same } = await withIsolatedReadContext(tabId, async contextId => {
+    const read = async (contextId: number) => {
       const page = await focusedPage(tabId, contextId);
       const same = await page.read<boolean>(`(() => { const at = ${FOCUSED_JS}; const was = window.__sideagentKeyTarget; window.__sideagentKeyTarget = { press: ${JSON.stringify(press)}, at }; return was?.press === ${JSON.stringify(press)} && was.at === at; })()`);
       const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${JSON.stringify(held)}, ${JSON.stringify(OVERLAY_ATTR)}, ${SEND_LABEL_KIND_JS}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()}, ${unmarkedControlInPage.toString()})`);
 
       return { page, effect, same };
-    });
+    };
+    const { page, effect, same } = await (translated === undefined ? withIsolatedReadContext(tabId, read) : read(translated));
     if (!effect || typeof effect.ownOverlay !== "boolean" || ![effect.pay, effect.acts].every(Array.isArray)) throw new Error("页面没有给出结果");
 
     return { page, effect, commit: commitOf(effect.acts, effect.place ?? undefined), same: same === true };

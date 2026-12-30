@@ -1,5 +1,5 @@
 import type { MarkAction, MarkActionId } from "../../../shared/protocol.js";
-import { COMMIT_LABELS, DELETE_LABELS } from "./commit-label.js";
+import { COMMIT_LABELS } from "./commit-label.js";
 
 function parseMarkActions(raw: unknown): MarkAction[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
@@ -84,13 +84,8 @@ export function isPayLabel(text: string): boolean {
   return !!t && !/^(支付宝|微信支付|银行卡|apple pay)$/i.test(t) && PAY_LABELS.some(rule => rule.test(t)); // WHY: hardcode-ok button label on the page, not user words
 }
 
-const oneRule = (...rules: readonly RegExp[]) => rules.map(rule => `(?:${rule.source})`).join("|");
-
 // WHY: one pattern a page script can take as text; anything the confirmation step recognises has to match it too.
-export const GUARDED_LABEL = oneRule(...SEND_LABELS, ...REPLY_LABELS, ...PAY_LABELS, ...COMMIT_LABELS);
-
-// WHY: a link that opens another page is not asked about for submitting or signing up, only for these.
-export const GUARDED_LINK_LABEL = oneRule(...SEND_LABELS, ...REPLY_LABELS, ...PAY_LABELS, ...DELETE_LABELS);
+export const GUARDED_LABEL = [...SEND_LABELS, ...REPLY_LABELS, ...PAY_LABELS, ...COMMIT_LABELS].map(rule => `(?:${rule.source})`).join("|");
 
 function confirmLabelForDestructive(text: string): string {
   const t = text.trim();

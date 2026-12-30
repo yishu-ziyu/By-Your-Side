@@ -13,7 +13,7 @@ export interface KeyEffect {
 }
 
 export function payNamesNearInPage(el: HTMLElement): string[] {
-  const nameOf = (node: Element) => (node.getAttribute("aria-label") || (node.tagName === "INPUT" ? (node as HTMLInputElement).value : (node as HTMLElement).innerText || node.textContent || "") || node.getAttribute("title") || "").trim().replace(/\s+/g, " ");
+  const nameOf = (node: Element) => (node.getAttribute("aria-label") || (node.tagName === "INPUT" ? (node as HTMLInputElement).value : globalThis.__bysTranslation?.wordsOf(node) ?? ((node as HTMLElement).innerText || node.textContent || "")) || node.getAttribute("title") || "").trim().replace(/\s+/g, " ");
   const form = (el as HTMLInputElement).form ?? el.closest("form");
   let region: Element | null = form ?? el.closest('[role="dialog"],[role="form"]');
   if (!region) {
@@ -42,13 +42,15 @@ export function unmarkedControlInPage(el: HTMLElement): Element | null {
   const active = pointed ? document.querySelector(`#${CSS.escape(pointed)}`) : null;
   if (active) return active;
   if (el === document.body || /^(dialog|alertdialog|document|main|region|list|listbox|menu|grid|table|tree|tablist|toolbar|group|log|feed|article)$/.test(el.getAttribute("role") ?? "")) return null;
-  const name = (el.innerText || el.textContent || "").trim();
+  const name = (globalThis.__bysTranslation?.wordsOf(el) ?? (el.innerText || el.textContent || "")).trim();
 
   return name.length <= 40 && !el.querySelector("button,a,input,select,textarea,[role=button],[tabindex]") ? el : null;
 }
 
 // WHY: the one place that says what Enter or Space will set off. It runs in whichever page holds the focus, so an embedded page is judged by the same code as the page around it.
 export function keyEffectInPage(enter: boolean, held: "" | "shift" | "other", overlayAttr: string, kindOf: KindOf, sendButtonOf: typeof enterSendButtonInPage, placeOf: typeof buttonPlaceInPage, payNamesOf: typeof payNamesNearInPage, controlOf: typeof unmarkedControlInPage): KeyEffect {
+  // WHY: the focus can rest on a link copied into our translation; the page's own link is what it stands for.
+  const onPage = (node: HTMLElement) => (globalThis.__bysTranslation?.sourceOf(node) ?? node) as HTMLElement;
   const effect: KeyEffect = { ownOverlay: false, pay: [], acts: [], place: null, send: "", label: "" };
   let el = document.activeElement as HTMLElement | null;
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement;
@@ -58,9 +60,10 @@ export function keyEffectInPage(enter: boolean, held: "" | "shift" | "other", ov
     const root = node.getRootNode();
     node = "host" in root ? root.host as Element : null;
   }
+  el = onPage(el);
   const clean = (text: unknown) => String(text ?? "").trim().replace(/\s+/g, " ").slice(0, 2000);
   // WHY: an icon button shows no text of its own; its name is only in the markup.
-  const nameOf = (node: Element) => clean((node as HTMLElement).innerText || (node as HTMLInputElement).value || node.textContent);
+  const nameOf = (node: Element) => clean(globalThis.__bysTranslation?.wordsOf(node) ?? ((node as HTMLElement).innerText || (node as HTMLInputElement).value || node.textContent));
   const use = (control: Element) => {
     effect.acts = [clean(control.getAttribute("aria-label")), clean(control.getAttribute("title")), nameOf(control)].filter(Boolean);
     effect.place = placeOf(control);

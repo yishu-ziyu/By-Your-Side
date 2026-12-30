@@ -21,8 +21,6 @@ const APPLY = [
   /^(?:confirm |complete |finish )?(?:your |my )?(?:apply|register|sign up|enroll|rsvp|reserve|book|booking|reservation|registration)\b/i, // WHY: hardcode-ok button label on the page, not user words
 ];
 
-export const DELETE_LABELS: readonly RegExp[] = DELETE;
-
 export const COMMIT_LABELS: readonly RegExp[] = [...DELETE, ...SUBMIT, ...APPLY];
 
 // WHY: only irreversible steps ask first. A search box, or a link that merely opens a form, can always be undone by going back.
