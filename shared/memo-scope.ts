@@ -85,7 +85,7 @@ function revisedRange(part: string, selected?: number): number | undefined {
 }
 
 function permitsProse(part: string): boolean {
-  const read = /^(?:现在|这次|改为|改成|接下来|笔记|这些笔记){0,2}(?:允许你?|同意|可以|请你?|需要)?(?:读取?|看|查看|阅读)(?:(?:(?:这|前|最近|最新)[一二三四五六七八九十两\d]+条)?(?:笔记|文章|表单)的?)?(?:正文|原文|笔记内容)(?:了|吧|并(?:逐条)?(?:总结|提取|概括|整理|校对|纠错|翻译|润色)[^?]*)?$/u; // WHY: hardcode-ok Only direct affirmative instructions may supersede a restriction.
+  const read = /^(?:现在|这次|改为|改成|接下来|笔记|这些笔记){0,2}(?:允许你?|同意|可以|请你?|需要)?(?:只|仅)?(?:读取?|看|查看|阅读)(?:(?:(?:这|前|最近|最新)[一二三四五六七八九十两\d]+条)?(?:笔记|文章|表单)的?)?(?:正文|原文|笔记内容)(?:了|吧|并(?:逐条)?(?:总结|提取|概括|整理|校对|纠错|翻译|润色)[^?]*)?$/u; // WHY: hardcode-ok Only direct affirmative instructions may supersede a restriction.
   return read.test(part.replace(/\s/gu,"")) || /^(?:please |now |you (?:may|can) )+read (?:the )?(?:memo |note )?(?:body|bodies|text|content)(?: and [^?]*)?\.?$/iu.test(part);
 }
 
@@ -136,6 +136,13 @@ function openingSubject(turns: readonly string[], pages:readonly PageContext[], 
   }) ? here : undefined;
 }
 
+// WHY: Only an explicit exclusion of the remainder leaves an already bounded selection unchanged.
+function excludesRemaining(part:string):boolean {
+  const text=part.replace(/\s/gu,"");
+  return /^(?:请)?(?:不要|不能|禁止|别|勿|无需)(?:再)?(?:读|读取|看|查看|阅读|打开)(?:其他|其它|其余|剩下)的?笔记(?:的?(?:正文|原文|内容))?$/u.test(text) || // WHY: hardcode-ok The refusal applies only to other notes.
+    /^(?:其他|其它|其余|剩下)的?笔记(?:的?(?:正文|原文|内容))?(?:一律|都|也)?(?:不要|不能|禁止|别|勿|无需)(?:再)?(?:读|读取|看|查看|阅读|打开)(?:正文|原文|内容)?$/u.test(text); // WHY: hardcode-ok The excluded notes may be the grammatical subject.
+}
+
 function replacesWithCount(part:string, newTurn:boolean): boolean {
   const revision = /改(?:为|成|回)(?:只|仅)/u.test(part); // WHY: hardcode-ok An explicit replacement may follow another clause in the same turn.
   return (newTurn || revision) && /^(?:请|现在|那就|改成|改为|改回|笔记)*(?:只|仅)(?:统计|计算|数|算|列出?|看|查)/u.test(part) && (counts.test(part) || /统计|计算|数|算/u.test(part)); // WHY: hardcode-ok Only explicit count instructions replace earlier prose.
@@ -151,6 +158,7 @@ function resolve(input: string | readonly string[], pages: readonly PageContext[
     const peer = target && target !== "memo" ? target : undefined;
     if (peer) requested.add(peer);
     else {
+      if (range && excludesRemaining(part)) continue;
       if (direct && replacesWithCount(part,newTurn)) {
         memo.length=0;
         onlyCounts=true;
