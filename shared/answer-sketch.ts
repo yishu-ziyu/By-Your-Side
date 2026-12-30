@@ -40,7 +40,7 @@ export type SketchGroup = { sketches: Sketch[]; cut: boolean; stray: number };
 
 const TAG = /<sketch(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:([^<]*)<\/sketch>)?/y;
 
-const CITE = /<cite(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:[^<]*<\/cite>)?/y;
+const CITE = /<cite(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:([^<]*)<\/cite>)?/y;
 
 const ATTRIBUTE = /(?<=^|[\s"'])([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
@@ -215,6 +215,13 @@ export function bareSketchesEnd(text: string, start: number): { end: number; wri
     const cite = matchAt(CITE, text, next);
 
     if (cite) {
+      // 没有 node 的引用从第一个正文字开始交还正文。空引用仍按缺少归属处理。
+      if (!cite[0].endsWith("/>") && !attributes(cite[1]!).values.get("node")) {
+        const label = cite[2] ?? text.slice(next + cite[0].length);
+
+        if (/^\s*[^\s<]/.test(label)) return { end, writing: false, openEnded: false };
+        if (cite[2] === undefined && !label.trim()) return { end, writing: true, openEnded: true };
+      }
       end = next + cite[0].length;
       // WHY: 来源的内容都在标记里，只差收尾的 </cite> 时已经收全，不算没写完，也别把半个收尾标记当正文。
       if (!/(?:\/|<\/cite)>$/.test(cite[0]) && /^[^<]*(?:<\/?[a-z]*)?$/.test(text.slice(end))) return { end: text.length, writing: true, openEnded: false };

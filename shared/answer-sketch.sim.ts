@@ -183,3 +183,44 @@ test("没有外壳时，逐字到达的几块示意始终算一张卡，和重�
   assert.deepEqual(live, reopened);
   assert.equal(live.filter(([kind]) => kind === "card").length, 1);
 });
+
+test("裸示意在正文引用前结束，示意来源与正文各自保留", () => {
+  const origin = '<cite source="s1234abcd" node="tip" anchor="appear on hover"></cite>';
+  const prose = '<cite source="s5678abcd" anchor="opens on click">点击才展开</cite>，可以继续操作。';
+
+  for (const gap of ["", "\n", "\n\n"]) {
+    for (const before of [TIP, TIP + origin]) {
+      const text = before + gap + prose;
+      const parts = splitAnswer(text);
+      assert.deepEqual(parts.at(-1), { prose: gap + prose });
+      assert.deepEqual(cards(text).flatMap((c) => c.blocks.flatMap(blockCites)).map((c) => "source" in c && c.source), before === TIP ? [] : ["s1234abcd"]);
+      assert.match(answerMarkdown(text), /点击才展开，可以继续操作。$/);
+      assert.doesNotMatch(answerMarkdown(text), /处来源未能核对/);
+    }
+  }
+});
+
+test("逐字追加正文引用时保留已收到的字，后面的裸示意另起一组", () => {
+  const start = TIP + '\n\n<cite source="s5678abcd" anchor="opens on click">';
+  const label = "点击才展开";
+  const whole = start + label + "</cite>。\n\n" + POP;
+  const freezer = new IncrementalBlockFreezer();
+
+  for (let i = 1; i < whole.length; i++) {
+    const prefix = whole.slice(0, i);
+    freezer.update(prefix, false);
+    if (i > start.length) assert.ok(answerMarkdown(prefix).includes(label.slice(0, i - start.length)), prefix);
+  }
+  const live = freezer.update(whole, true).blocks;
+  assert.deepEqual(live, new IncrementalBlockFreezer().update(whole, true).blocks);
+  assert.deepEqual(live.map((b) => b.kind), ["card", "markdown", "card"]);
+  assert.match(live[1]!.raw, /点击才展开/);
+});
+
+test("裸示意后没有节点也没有正文的空引用仍保留未核对提示，不泄露标记", () => {
+  for (const close of ["/>", "></cite>"]) {
+    const copied = answerMarkdown(TIP + '<cite source="s1234abcd" anchor="appear on hover"' + close);
+    assert.match(copied, /有 1 处来源未能核对/);
+    assert.doesNotMatch(copied, /<cite/);
+  }
+});
