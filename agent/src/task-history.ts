@@ -1,5 +1,6 @@
 import { normalizeMemoryHostname, withNotOnHost } from "../../shared/memory.js";
-import { isTaskHistoryEntry, TASK_HISTORY_MAX, type TaskHistoryEntry } from "../../shared/task-history.js";
+import { isTaskHistoryEntry, TASK_HISTORY_MAX, validTaskLabel, type TaskHistoryEntry } from "../../shared/task-history.js";
+import { cleanRecordText } from "../../shared/trace-sanitize.js";
 import { queueDocumentMutation, type DocumentPersistence } from "./document-persistence.js";
 import { isRelevantMemory } from "./memory-relevance.js";
 import { ensureExternalRestoreListener, getExternalRestoreEpoch, onExternalMemoryRestore } from "./memory-store.js";
@@ -20,7 +21,7 @@ function secretValues(text: string): string[] {
   for (const match of text.matchAll(SECRET_AFTER_KEYWORD)) {
     const value = VALUE_TOKEN.exec(text.slice(match.index + match[0].length))?.[0];
 
-    if (value && /[A-Za-z0-9]/u.test(value)) values.push(value);
+    if (value && /[A-Za-z0-9]/u.test(value) && !value.startsWith("[redacted]")) values.push(value);
   }
 
   for (const match of text.matchAll(CARD_NUMBER)) values.push(match[1]!);
@@ -28,18 +29,40 @@ function secretValues(text: string): string[] {
   return values;
 }
 
+function scrubTask(entry: TaskHistoryEntry, clean: (text: string) => string): TaskHistoryEntry {
+  let changed = false;
+  const scrub = (text: string, max: number) => {
+    const full = clean(text);
+    // WHY: a placeholder can be longer than what it replaces, and an over-long record would no longer be readable as history. A placeholder cut in half would be cleaned again on every read.
+    const next = full.length > max ? `${full.slice(0, max - 1).replace(/[[（][^\]）]{0,9}$/u, "")}…` : full;
+
+    if (next !== text) changed = true;
+
+    return next;
+  };
+  const redacted: TaskHistoryEntry = { ...entry, goal: scrub(entry.goal, 600), revisions: entry.revisions.map(text => scrub(text, 600)), summary: scrub(entry.summary, 600), unfinished: entry.unfinished.map(text => scrub(text, 300)) };
+
+  if (entry.page !== undefined) redacted.page = scrub(entry.page, 200);
+
+  if (entry.done !== undefined) redacted.done = scrub(entry.done, 200);
+
+  for (const key of ["title", "next"] as const) {
+    const text = entry[key];
+
+    if (text === undefined) continue;
+    const label = scrub(text, Infinity);
+
+    if (validTaskLabel(label)) redacted[key] = label;
+    else delete redacted[key];
+  }
+
+  return changed ? redacted : entry;
+}
+
 export function redactTaskSecrets(entry: TaskHistoryEntry): TaskHistoryEntry {
   const values = [...new Set([entry.goal, ...entry.revisions].flatMap(secretValues))].sort((a, b) => b.length - a.length);
 
-  if (!values.length) return entry;
-  const scrub = (text: string) => values.reduce((out, value) => out.split(value).join(TASK_SECRET_PLACEHOLDER), text);
-  const redacted: TaskHistoryEntry = { ...entry, goal: scrub(entry.goal), revisions: entry.revisions.map(scrub), summary: scrub(entry.summary), unfinished: entry.unfinished.map(scrub) };
-
-  if (entry.page !== undefined) redacted.page = scrub(entry.page);
-
-  if (entry.done !== undefined) redacted.done = scrub(entry.done);
-
-  return redacted;
+  return scrubTask(entry, text => cleanRecordText(values.reduce((out, value) => out.split(value).join(TASK_SECRET_PLACEHOLDER), text)));
 }
 
 function withoutRoute(task: TaskHistoryEntry): TaskHistoryEntry {
@@ -185,7 +208,7 @@ export class TaskHistoryStore {
   }
 
   async patchLabel(id: string, endedAt: number, label: { title: string; next: string }): Promise<void> {
-    await this.mutate(tasks => tasks.map(task => (task.id === id && task.endedAt === endedAt ? { ...task, title: label.title, next: label.next } : task)));
+    await this.mutate(tasks => tasks.map(task => (task.id === id && task.endedAt === endedAt ? redactTaskSecrets({ ...task, title: label.title, next: label.next }) : task)));
   }
 
   async markUsed(ids: readonly string[], now: number): Promise<void> {
@@ -304,7 +327,8 @@ export class TaskHistoryStore {
           const tasks: TaskHistoryEntry[] = [];
           const invalid: unknown[] = [];
           for (const item of file.tasks as unknown[]) {
-            if (isTaskHistoryEntry(item)) tasks.push(item);
+            // WHY: older records were cleaned by looser rules; only what looks like a secret itself is dropped here, and the file changes with the next ordinary save.
+            if (isTaskHistoryEntry(item)) tasks.push(scrubTask(item, cleanRecordText));
             else invalid.push(item);
           }
           slot = buildTaskSlot(raw, epoch, tasks, invalid, false);

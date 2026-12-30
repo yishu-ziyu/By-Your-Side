@@ -1,4 +1,5 @@
 import {VOICE_DIAG_MAX_SECONDS,VOICE_DIAG_SAMPLE_RATE,type VoiceDiagRecord} from '../../../shared/voice.js';
+import {redactStoredTrace} from '../../../shared/trace-sanitize.js';
 
 const VOICE_DIAG_MAX_CAPTURES = 20;
 
@@ -342,7 +343,7 @@ export class VoiceDiagnosticLog {
       };
     });
 
-    return JSON.stringify({
+    return JSON.stringify(redactStoredTrace({
       kind: 'voice-diagnostic',
       exportedAt: new Date().toISOString(),
       voiceId: this.voiceId,
@@ -351,7 +352,7 @@ export class VoiceDiagnosticLog {
       maxSeconds: this.maxSeconds,
       sessionNotes: this.looseNotes,
       captures,
-    }, null, 2);
+    }), null, 2);
   }
   clear(): void {
     this.items.splice(0, this.items.length);
