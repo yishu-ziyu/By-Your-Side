@@ -109,7 +109,11 @@ const COUNTS = `计数表格如下。
 
 计数结束。`;
 
-const model = await startScriptedModel([{ match: "列计数表格", steps: [{ text: COUNTS, chunkDelayMs: 120 }] }, { match: "列卡片表格", steps: [{ text: CARD_TABLE }] }, { match: "列混合表格", steps: [{ text: MIXED_TABLES }] }, { match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
+const WIDE_COLUMNS = [..."甲乙丙丁戊己庚辛壬癸子丑寅卯"];
+const WIDE_TABLE = [WIDE_COLUMNS, WIDE_COLUMNS.map(() => "---"), ...[1, 2, 3, 4, 5].map(n => WIDE_COLUMNS.map(() => String(n)))].map(cells => "| " + cells.join(" | ") + " |").join("\n");
+const WIDE_ANSWER = "宽表如下。\n\n" + WIDE_TABLE + "\n\n" + "表格后面的正文还在继续写。".repeat(8) + "宽表结束。";
+
+const model = await startScriptedModel([{ match: "慢慢列宽表", steps: [{ text: WIDE_ANSWER, chunkDelayMs: 150 }] }, { match: "列计数表格", steps: [{ text: COUNTS, chunkDelayMs: 120 }] }, { match: "列卡片表格", steps: [{ text: CARD_TABLE }] }, { match: "列混合表格", steps: [{ text: MIXED_TABLES }] }, { match: "列四列表格", steps: [{ text: TABLES }] }, { match: "写公式", steps: [{ text: MATH }] }, { match: "网页片段", steps: [{ text: HTML }] }]);
 const rp = await launchRealPath();
 const { checks, check } = createChecks<Json>();
 
@@ -280,8 +284,10 @@ try {
   check("卡片的依据表窄栏不拆单词，放得下时不出现滚动", evidenceNarrow[0]!.split.length === 0 && evidenceNarrow[0]!.card && !evidenceNarrow[0]!.scrolls, evidenceNarrow);
 
   await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "卡片一轮收尾");
-  await rp.evaluate(panel, `(() => { window.__counts = { samples: 0, split: [] }; window.__countsTimer = setInterval(() => {
+  await rp.evaluate(panel, `(() => { window.__counts = { samples: 0, split: [], frames: 0, shifted: 0, text: "", columns: "" }; window.__countsTimer = setInterval(() => {
     const table = [...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.textContent.includes("计数表格"))?.querySelector("table");
+    if (table?.rows.length) { const seen = window.__counts, columns = [...table.rows[0].cells].map(c => c.getBoundingClientRect().width.toFixed(1)).join(); seen.frames++;
+      if (table.textContent === seen.text && columns !== seen.columns) seen.shifted++; seen.text = table.textContent; seen.columns = columns; }
     for (const cell of table?.querySelectorAll("td") ?? []) { const text = cell.textContent.trim(); if (!/^\\d+\\/\\d+$/.test(text)) continue;
       const r = document.createRange(); r.selectNodeContents(cell); window.__counts.samples++;
       if (new Set([...r.getClientRects()].filter(b => b.width).map(b => Math.round(b.top))).size > 1) window.__counts.split.push(text); }
@@ -289,12 +295,32 @@ try {
   await rp.click(panel, "#input"); await rp.typeText(panel, "列计数表格"); await rp.pressEnter(panel);
   const COUNTED = '[...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.innerText.includes("计数结束"))';
   await until(async () => await rp.evaluate(panel, `!!${COUNTED}`) || undefined, 30_000, "计数表格写完");
-  const during = await rp.evaluate(panel, "(clearInterval(window.__countsTimer), window.__counts)") as { samples: number; split: string[] };
+  const during = await rp.evaluate(panel, "(clearInterval(window.__countsTimer), window.__counts)") as { samples: number; split: string[]; frames: number; shifted: number };
   check("侧栏生成途中，20/20 这类短数字始终在一行", during.samples > 20 && during.split.length === 0, { samples: during.samples, split: during.split.slice(0, 6) });
+  check("侧栏生成途中，文字没变时列宽不变", during.frames > 50 && during.shifted === 0, { frames: during.frames, shifted: during.shifted });
   await until(async () => await rp.evaluate(panel, ready) || undefined, 30_000, "计数回答收尾");
   await sleep(800);
   const counts = (await tablesAt(250, COUNTED, "counts")).tables[0]!;
   check("侧栏写完后，短数字在一行，说明列每行至少五个字", counts.rows[1] === 1 && counts.rows[2] === 1 && counts.rows[3]! <= 4, counts);
+
+  await rp.click(panel, "#input"); await rp.typeText(panel, "慢慢列宽表"); await rp.pressEnter(panel);
+  const WIDE_LIVE = '[...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.textContent.includes("宽表如下"))';
+  const liveTable = `${WIDE_LIVE}?.querySelector("table")`;
+  await until(async () => await rp.evaluate(panel, `(() => { const t = ${liveTable}; return !!t && t.scrollWidth - t.clientWidth >= 60; })()`) || undefined, 30_000, "生成中的宽表可以横滑");
+  await rp.evaluate(panel, 'document.querySelector("#input").focus(); true');
+  for (let i = 0; i < 15 && !await rp.evaluate(panel, `document.activeElement === ${liveTable}`); i++) await press("Tab", 9, 8);
+  const kept = await rp.evaluate(panel, `new Promise(done => {
+    const table = ${liveTable}, seen = { focused: document.activeElement === table, writing: table.rows.length < 6, samples: 0, positions: {}, moved: 0, unfocused: 0 };
+    table.scrollLeft = 30;
+    const timer = setInterval(() => {
+      const now = ${liveTable}; seen.samples++;
+      const left = Math.round(now.scrollLeft); seen.positions[left] = (seen.positions[left] ?? 0) + 1;
+      if (left !== 30) seen.moved++;
+      if (document.activeElement !== now) seen.unfocused++;
+      if (${WIDE_LIVE}.textContent.includes("宽表结束")) { clearInterval(timer); done(seen); }
+    }, 20);
+  })`) as { focused: boolean; writing: boolean; samples: number; positions: Record<string, number>; moved: number; unfocused: number };
+  check("侧栏生成途中，表格的横滑位置和键盘焦点一直保住", kept.focused && kept.writing && kept.samples > 50 && kept.moved === 0 && kept.unfocused === 0, kept);
 } catch (error) {
   const panel = (await rp.targets()).find(t => t.url.includes("sidepanel"));
   if (panel) await rp.screenshot(await rp.attach(panel.targetId), join(out, "failure.png")).catch(() => {});
@@ -305,4 +331,4 @@ try {
 }
 
 console.log(`证据：${out}`);
-if (checks.length < 26 || checks.some(c => !c.pass)) process.exitCode = 1;
+if (checks.length < 28 || checks.some(c => !c.pass)) process.exitCode = 1;

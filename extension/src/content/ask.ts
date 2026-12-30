@@ -25,6 +25,7 @@ import { judgeReadingKindFast } from '../../../shared/reading-fast-kind.js';
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, shouldSendOnKeydown, type SendShortcut } from '../../../shared/send-shortcut.js';
 import { readingBusy, type ReadingRecord } from '../shared/reading-state.js';
 import { renderMarkdownHtml } from '../shared/markdown.js';
+import { patchChildren, unwrapAll } from '../shared/patch-nodes.js';
 import { withReadableTables } from '../shared/readable-tables.js';
 import { ASK_STYLES } from './ask-styles.js';
 import { selectionSurrounding } from './selection-context.js';
@@ -1250,13 +1251,16 @@ installPageAssist();
       const interrupted = turn.state === 'stopped' && corrected.includes(index + 1);
 
       if (item.text !== turn.answer) {
-        item.node.innerHTML = withReadableTables(sanitizeAnswerHtml(renderMarkdownHtml(turn.answer), { images: false }));
+        const next = document.createElement('div');
+        next.innerHTML = withReadableTables(sanitizeAnswerHtml(renderMarkdownHtml(turn.answer), { images: false }));
 
-        for (const anchor of item.node.querySelectorAll('a')) {
+        for (const anchor of next.querySelectorAll('a')) {
           anchor.target = '_blank';
           anchor.rel = 'noopener noreferrer';
         }
 
+        unwrapAll(item.node.querySelectorAll('.fresh, .lead'));
+        patchChildren(item.node, [...next.childNodes]);
         item.text = turn.answer;
         const live = turn.state === 'pending' || turn.state === 'streaming';
         item.words = live ? fadeNewWords(item.node, item.words) : 0;
