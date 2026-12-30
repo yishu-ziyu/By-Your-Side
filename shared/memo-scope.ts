@@ -58,13 +58,13 @@ function restrictsProse(clause:string):boolean {
   return false;
 }
 
-const titlesOnly = /(?:只|仅)(?:需要?|用|要)?(?:看|读取?|阅读|查看|获取|给出|列出|返回)?(?:(?:当前|本|这|该|此|那|另(?:外)?一?)?(?:一?[个篇条张])?(?:网页|页面?|标签页|文章|专栏|笔记|表单)的?){0,3}标题(?!和|及|与|、)|标题(?:就够了|即可|就行|就好)|\b(?:title only|only (?:read |show )?(?:the )?title)\b/iu; // WHY: hardcode-ok Title-only requests exclude page text regardless of the name of another task.
+const titlesOnly = /(?<!不|不仅)(?:只|仅)(?:需要?|用|要)?(?:看|读取?|阅读|查看|获取|给出|列出|返回)?(?:(?:当前|本|这|该|此|那|另(?:外)?一?)?(?:一?[个篇条张])?(?:网页|页面?|标签页|文章|专栏|笔记|表单)的?){0,3}标题(?!和|及|与|、)|标题(?:就够了|即可|就行|就好)|\b(?:title only|only (?:read |show )?(?:the )?title)\b/iu; // WHY: hardcode-ok Title-only requests exclude page text regardless of the name of another task.
 const counts = /(?:图片|链接|加粗|配图|附件).{0,6}(?:数|几|序号)|(?:哪些|几条|几张|几个|多少|有没有).{0,12}(?:链接|图片|加粗|配图|附件)/u; // WHY: hardcode-ok A count request is only a hint, never permission to read prose.
 
 function structuralOnly(parts: string[], countIntent = false): boolean {
   if (!countIntent && !parts.some(part => counts.test(part))) return false;
   // WHY: Infer the index shortcut only for a fully covered operation. Any unrecognised work keeps ordinary reading available.
-  const words = /结果|用|输出|表格|展示|整理成|日期|时间|作为|放|呈现|给我|返回|只|仅|请|帮我|需要|要|看|查|列出?|统计|计算|汇总|数一数|返回|给出|报告?|序号|编号|图片|配图|链接|附件|加粗(?:文字)?|数量?|有没有|哪些|有|几个|几条|几张|多少|张|笔记|已保存|浮墨|flomo|memos?|条目|的|各|分别|每条|逐条|按|里|中|和|及|与|并|改成|改为|改回|换成|还是|那|就|吧|即可|[?]/giu; // WHY: hardcode-ok Only metadata fields and their operators can be verified by the index.
+  const words = /现在|这次|接下来|顺序|从新到旧|从旧到新|结果|用|输出|表格|展示|整理成|日期|时间|作为|放|呈现|给我|返回|只|仅|请|帮我|需要|要|看|查|列出?|统计|计算|汇总|数一数|算|返回|给出|报告?|序号|编号|图片|配图|链接|附件|加粗(?:文字)?|数量?|有没有|哪些|有|几个|几条|几张|多少|张|笔记|已保存|浮墨|flomo|memos?|条目|的|各|分别|每条|逐条|按|里|中|和|及|与|并|改成|改为|改回|换成|还是|那|就|吧|即可|[?]/giu; // WHY: hardcode-ok Only metadata fields and their operators can be verified by the index.
   return parts.every(part => {
     const rest = part.replace(ranges,"").replace(/(?:前|第)[一二三四五六七八九十两\d]+(?:行|列)/gu,"").replace(/\s/g,""); // WHY: hardcode-ok Output columns are not additional objects or requests for prose.
     return !rest.replace(words,"") || rest.split("、").every(note=>/^(?:还有)?(?:预算|时间|\d+个标签)[\d元小时个标签]*$/u.test(note)); // WHY: hardcode-ok A separate numeric constraint does not ask for memo prose.
@@ -162,7 +162,7 @@ function excludesRemaining(part:string):boolean {
 
 function replacesWithCount(part:string, newTurn:boolean): boolean {
   const revision = /改(?:为|成|回)(?:只|仅)/u.test(part); // WHY: hardcode-ok An explicit replacement may follow another clause in the same turn.
-  const action=/^(?:请|现在|那就|改成|改为|改回|笔记)*(?:只|仅)(统计|计算|数|算|看|查|列出?)/u.exec(part)?.[1]; // WHY: hardcode-ok A direct counting request replaces earlier work. A narrower view must also specify a metadata field.
+  const action=/^(?:请|现在|这次|接下来|那就|改成|改为|改回|笔记)*(?:只|仅)(统计|计算|数|算|看|查|列出?)/u.exec(part)?.[1]; // WHY: hardcode-ok A direct counting request replaces earlier work. A narrower view must also specify a metadata field.
   return (newTurn || revision) && !!action && (counts.test(part) || /^(统计|计算|数|算)$/u.test(action)); // WHY: hardcode-ok A count can refer back to an already selected field.
 }
 
