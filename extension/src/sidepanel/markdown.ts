@@ -1,7 +1,6 @@
 import { Check, createElement as icon } from "lucide";
 import { openGatedImage, sanitizeAnswerHtml } from "../shared/answer-html.js";
 import { renderMarkdownHtml as renderShared } from "../shared/markdown.js";
-import { markTableCells } from "./table-cells.js";
 
 const IN_SIDE_PANEL = typeof location !== "undefined" && location.pathname.endsWith("/sidepanel.html");
 
@@ -65,7 +64,7 @@ function codeBlockHead(code: Element): HTMLElement {
 export function renderMarkdownHtml(text: string): string {
   const html = sanitizeAnswerHtml(renderShared(text));
 
-  if (!IN_SIDE_PANEL || !/<(?:pre|table)\b/.test(html)) return html;
+  if (!IN_SIDE_PANEL || !html.includes("<pre")) return html;
   const template = document.createElement("template");
   template.innerHTML = html;
 
@@ -82,8 +81,6 @@ export function renderMarkdownHtml(text: string): string {
     pre.replaceWith(block);
     block.append(codeBlockHead(code), pre);
   }
-  // WHY: 放在代码块之后：带标记的外层会让格子里的代码块认不出来。
-  markTableCells(template.content);
 
   return template.innerHTML;
 }

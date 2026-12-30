@@ -2269,9 +2269,9 @@ details.run-steps.done .chip:hover { background: transparent; color: var(--text-
 /* WHY: 正文的 anywhere 会让每列都能缩到一个字母宽，表格永远不溢出，也就永远滚不起来。 */
 .msg.assistant.markdown .md-table :is(th, td) { word-break:normal; overflow-wrap:normal; }
 .msg.assistant.markdown .md-table .cell-short { white-space:nowrap; }
-.msg.assistant.markdown .md-table :is(.cell-long, .cell-break) { min-width:7em; }
-.msg.assistant.markdown .md-table .cell-break { overflow-wrap:anywhere; }
+.msg.assistant.markdown .md-table .cell-long { min-width:7em; }
 .msg.assistant.markdown .md-table a { word-break:inherit; overflow-wrap:inherit; }
+.msg.assistant.markdown .md-table .cell-run { overflow-wrap:anywhere; }
 .msg.assistant.markdown .md-table:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 /* WHY: 从消息区继承来的 scrollbar-color 会让下面的常显细滚动条失效，macOS 上平时就看不出还能横滑。 */
 .md-table { scrollbar-color:auto; }
