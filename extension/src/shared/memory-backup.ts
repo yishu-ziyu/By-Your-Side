@@ -1,4 +1,4 @@
-import { isStoredMemoryEntry, isFormat2MemoryEntry, isMemoryEntry, MEMORY_FORMAT_VERSION, validMemoryId } from "../../../shared/memory.js";
+import { isStoredMemoryEntry, isFormat2MemoryEntry, isMemoryEntry, memoryRelationsHold, repairMemoryRelations, MEMORY_FORMAT_VERSION, validMemoryId } from "../../../shared/memory.js";
 import { isTaskHistoryEntry } from "../../../shared/task-history.js";
 import { isLearnedOperationFile } from "../../../shared/learned-operations.js";
 import { experiencesIn } from "../../../shared/site-experience.js";
@@ -73,7 +73,7 @@ export function readMemoryDocuments(validate = false): Promise<Record<string, st
     const documents: Record<string, string> = {};
     for (const [i, key] of keys.entries()) {
       if (!isBackupDocumentKey(key)) continue;
-      const value = values[i];
+      const value = validate ? withoutUnreadableTasks(key, values[i], 0) : values[i];
       if (validate && (typeof value !== "string" || !isDocumentText(key, value))) throw new Error("记忆内容不完整，保留上一份备份。");
       if (typeof value === "string") documents[key] = value;
     }
@@ -171,6 +171,27 @@ export function collectBackup(): Promise<MemoryBackup> {
   });
 }
 
+// WHY: reading history already skips an unreadable task and keeps it aside; one such task must not stop every later backup.
+function withoutUnreadableTasks(key: string, value: unknown, least: number): unknown {
+  if (key !== "tasks" || typeof value !== "string" || isDocumentText("tasks", value)) return value;
+
+  try {
+    const doc: unknown = JSON.parse(value);
+
+    const tasks = isRecord(doc) && Array.isArray(doc.tasks) ? doc.tasks.filter(isTaskHistoryEntry) : [];
+
+    return isRecord(doc) && Array.isArray(doc.tasks) && tasks.length >= least ? JSON.stringify({ ...doc, tasks }) : value;
+  } catch { return value; }
+}
+
+function withSoundRelations(key: string, text: string): string {
+  if (key !== "memories") return text;
+  const doc = JSON.parse(text) as { format: number; entries: unknown[] };
+  const entries = doc.entries.filter(isMemoryEntry);
+
+  return doc.format !== MEMORY_FORMAT_VERSION || memoryRelationsHold(entries) ? text : JSON.stringify({ ...doc, entries: repairMemoryRelations(entries) });
+}
+
 function isDocumentText(key: typeof BACKUP_DOCUMENTS[number], text: string): boolean {
   try {
     const doc: unknown = JSON.parse(text);
@@ -209,10 +230,12 @@ export function parseBackup(text: string): MemoryBackup | string {
   if (!isRecord(raw.documents) || !isRecord(raw.storage)) return "备份文件不完整。";
   const documents: Record<string, string> = {};
 
-  for (const [key, value] of Object.entries(raw.documents)) {
+  for (const [key, stored] of Object.entries(raw.documents)) {
     if (key === "habits" || key === "pending-memory") continue;
+    // WHY: a file with nothing readable in it must not replace a good history with an empty one.
+    const value = withoutUnreadableTasks(key, stored, 1);
     if (!isBackupDocumentKey(key) || typeof value !== "string" || !isDocumentText(key, value)) return "备份文件里有看不懂的内容。";
-    documents[key] = value;
+    documents[key] = withSoundRelations(key, value);
   }
 
   const storage: MemoryBackup["storage"] = {};

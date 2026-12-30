@@ -1,4 +1,5 @@
 import {
+  checkMemoryRelations,
   hasStatusFields,
   isFormat2MemoryEntry,
   isMemoryEntry,
@@ -7,7 +8,10 @@ import {
   MEMORY_QUOTE_MAX,
   memoryHostOfUrl,
   isStoredMemoryEntry,
+  memoryRelationsHold,
   normalizeMemoryHostname,
+  repairMemoryRelations,
+  upgradeLegacyRelations,
   upgradeMemoryEntry,
   usableOnHost,
   validMemoryId,
@@ -622,7 +626,7 @@ export class MemoryStore {
       const result = await mutate(entries, forgotten, state.methodRev ?? 0);
 
       if (unchanged?.()) return cloneValue(result);
-      checkInvariants(entries);
+      checkMemoryRelations(entries);
 
       if (commitGuard && !commitGuard()) throw new Error("Memory save is no longer authorized");
       const nextState: StoreState = {
@@ -682,127 +686,13 @@ function parseStoreRaw(raw: string): StoreState {
 
   if (file.forgottenExperiences !== undefined && (!Array.isArray(file.forgottenExperiences) || file.forgottenExperiences.some(id => !validMemoryId(id)))) throw new Error("Memory store is corrupt");
 
-  const entries = format < MEMORY_FORMAT_VERSION ? upgradeLegacyEntries(upgraded) : upgraded;
+  const entries = format < MEMORY_FORMAT_VERSION ? upgradeLegacyRelations(upgraded) : memoryRelationsHold(upgraded) ? upgraded : repairMemoryRelations(upgraded);
 
   return { format: MEMORY_FORMAT_VERSION, rev, methodRev: typeof file.methodRev === "number" ? file.methodRev : 0, entries, forgottenExperiences: (file.forgottenExperiences as string[] | undefined) ?? [] };
 }
 
 function isRev(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) >= 0;
-}
-
-function checkInvariants(entries: MemoryEntry[]): void {
-  const byId = new Map(entries.map(e => [e.id, e]));
-  const activeFacts = new Set<string>();
-
-  for (const entry of entries) {
-    if (entry.status === "active") {
-      if (activeFacts.has(entry.factId)) throw new Error(`Memory invariant violated: fact ${entry.factId} has more than one active value`);
-      activeFacts.add(entry.factId);
-    }
-
-    if (entry.replacedBy === undefined) continue;
-    const next = byId.get(entry.replacedBy);
-
-    if (!next) throw new Error(`Memory invariant violated: ${entry.id} is replaced by a missing entry`);
-
-    if (next.factId !== entry.factId) throw new Error(`Memory invariant violated: ${entry.id} is replaced by an entry of another fact`);
-  }
-
-  const acyclic = new Set<string>();
-
-  for (const start of entries) {
-    const path = new Set<string>();
-    let cursor: MemoryEntry | undefined = start;
-
-    while (cursor && !acyclic.has(cursor.id)) {
-      if (path.has(cursor.id)) throw new Error(`Memory invariant violated: replacement cycle through ${cursor.id}`);
-      path.add(cursor.id);
-      cursor = cursor.replacedBy === undefined ? undefined : byId.get(cursor.replacedBy);
-    }
-
-    for (const id of path) acyclic.add(id);
-  }
-}
-
-function upgradeLegacyEntries(input: MemoryEntry[]): MemoryEntry[] {
-  const entries = input.map(e => ({ ...e }));
-  const byId = new Map(entries.map(e => [e.id, e]));
-  const orphaned = new Set<string>();
-  const older = (a: MemoryEntry, b: MemoryEntry) => (a.createdAt === b.createdAt ? a.id < b.id : a.createdAt < b.createdAt);
-
-  for (const entry of entries) {
-    if (entry.replacedBy === undefined || byId.has(entry.replacedBy)) continue;
-    delete entry.replacedBy;
-    orphaned.add(entry.id);
-  }
-
-  for (const start of entries) {
-    const path: MemoryEntry[] = [];
-    let cursor: MemoryEntry | undefined = start;
-
-    while (cursor && !path.includes(cursor)) {
-      path.push(cursor);
-      cursor = cursor.replacedBy === undefined ? undefined : byId.get(cursor.replacedBy);
-    }
-
-    if (!cursor) continue;
-    const oldest = path.slice(path.indexOf(cursor)).reduce((min, e) => (older(e, min) ? e : min));
-
-    delete oldest.replacedBy;
-    orphaned.add(oldest.id);
-  }
-
-  const grouped = assignFactIds(entries);
-  const facts = new Map<string, MemoryEntry[]>();
-
-  for (const entry of grouped) facts.set(entry.factId, [...(facts.get(entry.factId) ?? []), entry]);
-
-  for (const members of facts.values()) {
-    for (const entry of members) {
-      if (orphaned.has(entry.id) && entry.status !== "active") entry.status = "invalid";
-    }
-
-    const active = members.filter(e => e.status === "active");
-
-    if (active.length < 2) continue;
-    const keep = active.reduce((max, e) => (e.updatedAt > max.updatedAt || (e.updatedAt === max.updatedAt && e.id > max.id) ? e : max));
-
-    delete keep.replacedBy;
-
-    for (const entry of active) {
-      if (entry === keep) continue;
-      entry.status = "replaced";
-      entry.replacedBy = keep.id;
-    }
-  }
-
-  return grouped;
-}
-
-function assignFactIds(entries: MemoryEntry[]): MemoryEntry[] {
-  const parent = new Map(entries.map(e => [e.id, e.id]));
-  const created = new Map(entries.map(e => [e.id, e.createdAt]));
-
-  const root = (id: string): string => {
-    let r = id;
-
-    while (parent.get(r) !== r) r = parent.get(r)!;
-
-    return r;
-  };
-
-  for (const entry of entries) {
-    if (entry.replacedBy === undefined || !parent.has(entry.replacedBy)) continue;
-    const a = root(entry.id);
-    const b = root(entry.replacedBy);
-
-    if (a === b) continue;
-    const [keep, drop] = created.get(b)! < created.get(a)! ? [b, a] : [a, b];
-    parent.set(drop, keep);
-  }
-
-  return entries.map(e => ({ ...e, factId: root(e.id) }));
 }
 
 function removeFact(entries: MemoryEntry[], forgotten: string[], factId: string): void {

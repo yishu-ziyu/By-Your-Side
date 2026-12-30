@@ -194,6 +194,143 @@ export function upgradeMemoryEntry(entry: MemoryEntry | Format2MemoryEntry | Leg
   return entry;
 }
 
+// WHY: a fact has one current value, and what it replaced must lead to it. Writing, importing and reading all rely on this, so the rule lives in one place.
+export function checkMemoryRelations(entries: readonly MemoryEntry[]): void {
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const activeFacts = new Set<string>();
+
+  for (const entry of entries) {
+    if (entry.status === "active") {
+      if (activeFacts.has(entry.factId)) throw new Error(`Memory invariant violated: fact ${entry.factId} has more than one active value`);
+      activeFacts.add(entry.factId);
+    }
+
+    if (entry.replacedBy === undefined) continue;
+    const next = byId.get(entry.replacedBy);
+
+    if (!next) throw new Error(`Memory invariant violated: ${entry.id} is replaced by a missing entry`);
+
+    if (next.factId !== entry.factId) throw new Error(`Memory invariant violated: ${entry.id} is replaced by an entry of another fact`);
+  }
+
+  const acyclic = new Set<string>();
+
+  for (const start of entries) {
+    const path = new Set<string>();
+    let cursor: MemoryEntry | undefined = start;
+
+    while (cursor && !acyclic.has(cursor.id)) {
+      if (path.has(cursor.id)) throw new Error(`Memory invariant violated: replacement cycle through ${cursor.id}`);
+      path.add(cursor.id);
+      cursor = cursor.replacedBy === undefined ? undefined : byId.get(cursor.replacedBy);
+    }
+
+    for (const id of path) acyclic.add(id);
+  }
+}
+
+function cutBrokenLinks(entries: MemoryEntry[], sameFactOnly: boolean): ReadonlySet<string> {
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const orphaned = new Set<string>();
+  const older = (a: MemoryEntry, b: MemoryEntry) => (a.createdAt === b.createdAt ? a.id < b.id : a.createdAt < b.createdAt);
+
+  for (const entry of entries) {
+    const next = entry.replacedBy === undefined ? undefined : byId.get(entry.replacedBy);
+
+    if (entry.replacedBy === undefined || (next && (!sameFactOnly || next.factId === entry.factId))) continue;
+    delete entry.replacedBy;
+    orphaned.add(entry.id);
+  }
+
+  for (const start of entries) {
+    const path: MemoryEntry[] = [];
+    let cursor: MemoryEntry | undefined = start;
+
+    while (cursor && !path.includes(cursor)) {
+      path.push(cursor);
+      cursor = cursor.replacedBy === undefined ? undefined : byId.get(cursor.replacedBy);
+    }
+
+    if (!cursor) continue;
+    const oldest = path.slice(path.indexOf(cursor)).reduce((min, e) => (older(e, min) ? e : min));
+
+    delete oldest.replacedBy;
+    orphaned.add(oldest.id);
+  }
+
+  return orphaned;
+}
+
+function settleFacts(entries: MemoryEntry[], orphaned: ReadonlySet<string>): MemoryEntry[] {
+  const facts = new Map<string, MemoryEntry[]>();
+
+  for (const entry of entries) facts.set(entry.factId, [...(facts.get(entry.factId) ?? []), entry]);
+
+  for (const members of facts.values()) {
+    for (const entry of members) {
+      if (orphaned.has(entry.id) && entry.status !== "active") entry.status = "invalid";
+    }
+
+    const active = members.filter(e => e.status === "active");
+
+    if (active.length < 2) continue;
+    const keep = active.reduce((max, e) => (e.updatedAt > max.updatedAt || (e.updatedAt === max.updatedAt && e.id > max.id) ? e : max));
+
+    delete keep.replacedBy;
+
+    for (const entry of active) {
+      if (entry === keep) continue;
+      entry.status = "replaced";
+      entry.replacedBy = keep.id;
+    }
+  }
+
+  return entries;
+}
+
+// WHY: entries already say which fact they belong to, so that is trusted and only links that contradict it are cut; forgetting a fact must still remove everything it ever held.
+export function repairMemoryRelations(input: readonly MemoryEntry[]): MemoryEntry[] {
+  const entries = input.map(e => ({ ...e }));
+
+  return settleFacts(entries, cutBrokenLinks(entries, true));
+}
+
+export function upgradeLegacyRelations(input: readonly MemoryEntry[]): MemoryEntry[] {
+  const entries = input.map(e => ({ ...e }));
+  const orphaned = cutBrokenLinks(entries, false);
+
+  return settleFacts(assignFactIds(entries), orphaned);
+}
+
+function assignFactIds(entries: MemoryEntry[]): MemoryEntry[] {
+  const parent = new Map(entries.map(e => [e.id, e.id]));
+  const created = new Map(entries.map(e => [e.id, e.createdAt]));
+
+  const root = (id: string): string => {
+    let r = id;
+
+    while (parent.get(r) !== r) r = parent.get(r)!;
+
+    return r;
+  };
+
+  for (const entry of entries) {
+    if (entry.replacedBy === undefined || !parent.has(entry.replacedBy)) continue;
+    const a = root(entry.id);
+    const b = root(entry.replacedBy);
+
+    if (a === b) continue;
+    const [keep, drop] = created.get(b)! < created.get(a)! ? [b, a] : [a, b];
+    parent.set(drop, keep);
+  }
+
+  return entries.map(e => ({ ...e, factId: root(e.id) }));
+}
+
+export function memoryRelationsHold(entries: readonly MemoryEntry[]): boolean {
+  try { checkMemoryRelations(entries); return true; } catch { return false; }
+}
+
 export function memoryTaskUrl(text: string, currentUrl?: string): string | undefined {
   const urls = [...new Set((text.match(/https?:\/\/[^\s<>"“”]+/gu) ?? []).map(url => url.replace(/[，。；！？）)\]】]+$/gu, "")))];
 

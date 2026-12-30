@@ -103,6 +103,14 @@ export async function startBackupDownload(options: chrome.downloads.DownloadOpti
   }
 }
 
+const OLD_BACKUP_URL = "^data:application/x-by-your-side-memory-backup\\+json;";
+
+// WHY: Chrome can write back a record left by an earlier version after a quick restart, so this runs on every start, not once.
+export async function clearOldBackupRecords(): Promise<void> {
+  for (const item of await chrome.downloads.search({ urlRegex: OLD_BACKUP_URL, state: "in_progress" })) await chrome.downloads.cancel(item.id).catch(() => {});
+  await chrome.downloads.erase({ urlRegex: OLD_BACKUP_URL });
+}
+
 async function cancelPreviousBackup(): Promise<void> {
   const items = await chrome.downloads.search({ state: "in_progress" });
   const owned = await Promise.all(items.map(isOwnBackupDownload));
@@ -179,6 +187,7 @@ async function attemptBackup(): Promise<void> {
 export function installMemoryBackup(): void {
   if (!chrome.downloads?.download) return;
   running = running.then(async () => {
+    await clearOldBackupRecords().catch(() => console.error("旧版备份的下载记录没能清掉，下次启动再试。"));
     await restoreDownloadUi();
     await recoverPendingMemoryRestore();
     if (await memoryBackupDirty()) { const action = memoryBackupTiming(Date.now(), { kind: "changed" }); if (action.kind === "schedule") arm(action.at); }
