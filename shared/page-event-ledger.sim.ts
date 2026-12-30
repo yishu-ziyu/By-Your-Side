@@ -26,7 +26,7 @@ test("反复取消或关闭页面时，不留下已失去用途的下载记录",
   assert.equal(ledger.downloads.size, 0);
 });
 
-import { bindChromeDownload } from "./page-event-ledger.js";
+import { bindChromeDownloads, savedFileName } from "./page-event-ledger.js";
 
 test("相同网址按文件名识别反序事件，未登记的同名下载不误绑", () => {
   const ledger = createPageEventLedger();
@@ -35,7 +35,10 @@ test("相同网址按文件名识别反序事件，未登记的同名下载不�
     if (armed) armPageEvent(ledger,{tabId,kind:"download",now:10000});
     matchDownloadBegin(ledger,{tabId,guid:String(tabId),url,suggestedFilename,now:10000});
   };
-  const bind = (chromeId:number,filename:string,startedAt=10000) => bindChromeDownload(ledger,{chromeId,url,filename,startedAt});
+  const bind = (chromeId:number,path:string,startedAt=10000) => {
+    bindChromeDownloads(ledger,[{chromeId,url,filename:savedFileName(path),startedAt}],ledger.starts);
+    return [...ledger.downloads.values()].find(download => download.chromeId === chromeId);
+  };
   start(1,"a.csv");
   start(2,"b.csv");
   assert.equal(bind(2,"/tmp/b.csv")?.tabId,2);
@@ -45,4 +48,19 @@ test("相同网址按文件名识别反序事件，未登记的同名下载不�
   assert.equal(bind(4,"c.csv"),undefined);
   start(5,"d.csv");
   assert.equal(bind(6,"d.csv",50000),undefined);
+});
+
+test("文件名未定的下载也算可能的另一方；读清单之后才开始的下载等下一次清单", () => {
+  const ledger = createPageEventLedger();
+  const url = "https://example.com/export";
+  const item = (chromeId: number, filename: string) => ({ chromeId, url, filename, startedAt: 10000 });
+  matchDownloadBegin(ledger, { tabId: 1, guid: "g", url, suggestedFilename: "a.csv", now: 10000 });
+  const [start] = ledger.starts;
+  assert.ok(start);
+  bindChromeDownloads(ledger, [item(1, "a.csv"), item(2, "")], [start]);
+  assert.equal(start.chromeId, undefined);
+  bindChromeDownloads(ledger, [item(1, "a.csv")], []);
+  assert.equal(start.chromeId, undefined);
+  bindChromeDownloads(ledger, [item(1, "a.csv")], [start]);
+  assert.equal(start.chromeId, 1);
 });

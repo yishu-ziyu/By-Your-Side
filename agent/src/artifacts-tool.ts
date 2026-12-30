@@ -10,6 +10,11 @@ const ARTIFACT_MAX_CHARS = 256_000;
 
 const IMAGE_ARTIFACT_MAX_CHARS = 8_000_000;
 
+// WHY: every file of a conversation is loaded into memory when it opens. The total still fits 16 images or 500 texts at their own limit.
+const CONVERSATION_MAX_CHARS = 128_000_000;
+
+const CONVERSATION_MAX_FILES = 500;
+
 const FILENAME = /^[^/\\:*?"<>|.][^/\\:*?"<>|]{0,99}\.[A-Za-z0-9]{1,8}$/;
 
 export interface RenderImageRequest {
@@ -66,6 +71,26 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
 
     if (item.encoding === "base64") images.add(item.filename);
   }
+
+  // WHY: files saved before this limit stay readable, replaceable and deletable; only growth is refused.
+  const put = (filename: string, content: string): boolean => {
+    const before = files.get(filename);
+    const growth = content.length - (before?.length ?? 0);
+    const used = [...files.values()].reduce((sum, saved) => sum + saved.length, 0);
+    const problem = before === undefined && files.size >= CONVERSATION_MAX_FILES ? `本会话已有 ${files.size} 个文件，上限 ${CONVERSATION_MAX_FILES} 个`
+      : growth > 0 && used + growth > CONVERSATION_MAX_CHARS ? `本会话的文件已有 ${used} 字符，存下后共 ${used + growth} 字符，上限 ${CONVERSATION_MAX_CHARS}` : "";
+
+    if (problem) {
+      const working = [...files.keys()].filter(name => name !== filename && !shown.has(name))
+        .sort((a, b) => files.get(b)!.length - files.get(a)!.length).slice(0, 5);
+
+      throw new Error(`${filename} 没有保存：${problem}。已有文件都没有变。${working.length ? `可以先删掉不再需要的工作文件，例如 ${working.join("、")}。` : ""}不要为腾地方删除已交给用户的文件；放不下就告诉用户，请他在新会话里继续。`);
+    }
+
+    files.set(filename, content);
+
+    return before !== undefined;
+  };
 
   let tail: Promise<void> = Promise.resolve();
   // WHY: one failed write must not lose the file or hold back later saves and clicks: it is reported once and written again at the next chance.
@@ -127,8 +152,7 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
       assertArtifactFilename(filename);
 
       if (content.length > ARTIFACT_MAX_CHARS) throw new Error(`文件过大（${content.length} 字符，上限 ${ARTIFACT_MAX_CHARS}），未保存。请拆成多个文件或精简内容。`);
-      const overwritten = files.has(filename);
-      files.set(filename, content);
+      const overwritten = put(filename, content);
       images.delete(filename);
 
       if (deliver) shown.add(filename);
@@ -155,8 +179,7 @@ export function createArtifactStore(emit: (event: AgentUiEvent, runId?: string |
         for (let n = 2; files.has(filename); n += 1) filename = `${stem}-${n}.png`;
       }
 
-      const overwritten = files.has(filename);
-      files.set(filename, base64);
+      const overwritten = put(filename, base64);
       images.add(filename);
       if (opts.deliver === true) shown.add(filename);
       const isShown = shown.has(filename);

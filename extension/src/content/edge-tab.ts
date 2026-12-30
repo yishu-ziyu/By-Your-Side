@@ -1,5 +1,6 @@
 import { syncColorTone } from "../shared/color-tone.js";
 import type { EdgeTask } from "../shared/edge-pill.js";
+import { clearOffset, LOOK_AGAIN_MS, LOOK_BUDGET_MS, nextLookIn, pageContent, type Box, type Sight } from "./clear-spot.js";
 import { OVERLAY_ATTR, OVERLAY_KIND_EDGE_TAB } from "../shared/overlay.js";
 
 export type EdgeTabTone = "work" | "wait" | "ok" | "unk" | "err" | "hand" | "away" | "idle";
@@ -43,6 +44,11 @@ const H = 40;
 const MID = TOP + H / 2;
 const CLOSED = { w: 10, h: 30 };
 const REST = { w: 14, h: 36 };
+const SLIM = { h: 32, widths: [12, 4] };
+const LOOK_REST = 10;
+const LONGEST_REST_MS = 1000;
+const ARM_MS = 250;
+const SCROLL_REST_MS = 120;
 const PADL = 14;
 const GAP = 8;
 const WGAP = 4;
@@ -151,8 +157,15 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .lk{font-size:12px;color:var(--ink2);padding:4px 8px;border-radius:8px;transition:background-color .12s ease}
 .lk:hover{background:var(--btn);color:var(--ink)}
 .lk.danger:hover{color:var(--err)}
+.dot{position:absolute;border-radius:3px;background:var(--accent);opacity:0;pointer-events:none;transition:opacity .12s ease}
+.root[data-slim] .dot{opacity:1;animation:beat 1.6s ease-in-out infinite}
+.root[data-slim][data-tone="ok"] .dot{background:var(--ok);animation:none}
+.root[data-slim][data-tone="hand"] .dot{background:var(--warn);animation:none}
+.root[data-slim] .clip>.el{opacity:0!important}
+.root:is([data-slim],[data-arming]) .clip>.el *,.root[data-looking] *{pointer-events:none!important}
+@keyframes beat{50%{opacity:.35}}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media (prefers-reduced-motion:reduce){.shim{animation:none;background:none;color:var(--ink2)}.rg,.ck{animation-duration:.01s;animation-delay:0s}}
+@media (prefers-reduced-motion:reduce){.root[data-slim] .dot{animation:none}.shim{animation:none;background:none;color:var(--ink2)}.rg,.ck{animation-duration:.01s;animation-delay:0s}}
 `;
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -242,6 +255,7 @@ interface EdgeTabState {
   end: string | null;
   endEnabled: boolean;
   offset: number | null;
+  slim: boolean;
   task: boolean;
   card: { rect: { x: number; y: number; width: number; height: number }; input: { x: number; y: number; width: number; height: number }; goal: string; steps: number; placeholder: string } | null;
   rect: { x: number; y: number; width: number; height: number } | null;
@@ -264,7 +278,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
 <path class="shape" filter="url(#sh)" style="fill:var(--panel)"/><path class="hl" fill="none" stroke="url(#hair)" stroke-width=".75"/></svg>
 <div class="clip" role="button" tabindex="0"></div><div class="more" inert><div class="goal"></div><div class="meta"></div><div class="steps"></div>
 <form class="say"><input type="text" enterkeyhint="send" aria-label="补一句，交给正在做的这一轮" placeholder="补一句，下一步前会看到…"><button class="send" type="submit" aria-label="发送" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button></form>
-<div class="links"><button type="button" class="lk open">打开侧栏</button><button type="button" class="lk danger abort">停止任务</button></div></div><i class="grip" aria-hidden="true"></i><div class="bub"><div class="bhead" role="button" tabindex="0" aria-haspopup="true" aria-expanded="false"></div><div class="rows"></div></div><span class="sr" role="status" aria-live="polite"></span></div>`;
+<div class="links"><button type="button" class="lk open">打开侧栏</button><button type="button" class="lk danger abort">停止任务</button></div></div><i class="grip" aria-hidden="true"></i><i class="dot" aria-hidden="true"></i><div class="bub"><div class="bhead" role="button" tabindex="0" aria-haspopup="true" aria-expanded="false"></div><div class="rows"></div></div><span class="sr" role="status" aria-live="polite"></span></div>`;
   const root = shadow.querySelector<HTMLDivElement>(".root")!;
   const [mainShape, bubShape] = Array.from(shadow.querySelectorAll<SVGPathElement>("path.shape"));
   const [mainHair, bubHair] = Array.from(shadow.querySelectorAll<SVGPathElement>("path.hl"));
@@ -276,6 +290,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   const list = shadow.querySelector<HTMLDivElement>(".rows")!;
   const live = shadow.querySelector<HTMLSpanElement>(".sr")!;
   const grip = shadow.querySelector<HTMLElement>(".grip")!;
+  const dot = shadow.querySelector<HTMLElement>(".dot")!;
   const more = shadow.querySelector<HTMLDivElement>(".more")!;
   const say = more.querySelector<HTMLFormElement>("form.say")!;
   const input = say.querySelector<HTMLInputElement>("input")!;
@@ -305,6 +320,14 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   const avoidedTargets = new Map<string, Element>();
   let userDy: number | null = null;
   let shownDy = 0;
+  let clearDy: number | null = null;
+  let slim = false;
+  let slimW = SLIM.widths[0]!;
+  let looking: ReturnType<typeof setTimeout> | undefined;
+  let arming: ReturnType<typeof setTimeout> | undefined;
+  let quietUntil = 0;
+  let lookedAt = 0;
+  const sights = new Map<string, Sight>();
   let task: EdgeTask = null;
   let taskKey = "";
   let rowW = CLOSED.w;
@@ -346,8 +369,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
   }
 
   function reshape(spring: readonly [number, number]): void {
-    const w = hasDetails() ? Math.max(rowW, CARD_W) : rowW;
-    const h = hasDetails() ? H + more.offsetHeight : H;
+    const w = hasDetails() ? Math.max(rowW, CARD_W) : slim ? slimW : rowW;
+    const h = hasDetails() ? H + more.offsetHeight : slim ? SLIM.h : H;
 
     if (reduced.matches) { W.snap(w); Hs.snap(h); } else { W.aim(w, spring); Hs.aim(h, spring); }
     kick();
@@ -374,26 +397,101 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     reshape(MORPH);
   }
 
+  // WHY: what the user is pointing at, typing in or dragging must not move away.
+  const held = () => hasDetails() || listOpen || activePress() || clip.matches(":hover") || bub.matches(":hover") || Boolean(shadow.activeElement?.matches(":focus-visible"));
+
+  function setSlim(on: boolean): void {
+    const next = on && !held();
+
+    if (!isOpen() || next === slim) return;
+    slim = next;
+    root.toggleAttribute("data-slim", slim);
+    // WHY: the stop button appears under a pointer that was aimed at the mark, so it answers only once the user has had time to see it.
+    clearTimeout(arming);
+    root.toggleAttribute("data-arming", !slim);
+    arming = setTimeout(() => root.removeAttribute("data-arming"), ARM_MS);
+    paintBubble();
+    reshape(MORPH);
+  }
+
+  // WHY: a failure, or a page waiting to be handed back, needs the user, so its words stay even where there is no room.
+  const maySlim = (shown: EdgeTabView) => ["work", "wait", "away", "ok"].includes(shown.tone) || Boolean(shown.tone === "hand" && shown.allowCard);
+  const zoom = () => (root.getBoundingClientRect().width || CANVAS_W) / CANVAS_W;
+  const bubbleWidth = () => Math.round(8 + 18 + 5 + (bhead.querySelector<HTMLElement>(".n")?.offsetWidth ?? 14) + 10);
+
+  // WHY: the page decides where there is room. With none in the whole column, only a narrow strip stays, and it opens again under the pointer or the keyboard.
+  function findRoom(): void {
+    if (!isOpen() || !view || view.tone === "idle" || document.hidden || held()) { sights.clear(); return; }
+    const edge = root.getBoundingClientRect().right;
+    const z = zoom();
+    const preferred = userDy ?? 0;
+    const [min, max] = [clampDy(-Infinity), clampDy(Infinity)];
+    const strip = (width: number, from: number, height: number): Box => ({ left: edge - width * z, right: edge, top: from * z, bottom: (from + height) * z });
+    const full = (dy: number): Box[] => [strip(rowW, TOP + dy, H), ...(others.length ? [strip(bubbleWidth(), TOP + dy + H + BUBBLE_GAP, BUBBLE_H)] : [])];
+    root.toggleAttribute("data-looking", true);
+
+    try {
+      const column = strip(Math.max(rowW, bubbleWidth()), 0, innerHeight / z);
+      const carried = sights.size > 0;
+      const { covers, tooSlow } = pageContent(column, SLIM.widths[0]! * z, sights, LOOK_BUDGET_MS);
+      const nearest = (boxes: (dy: number) => Box[]) => clearDy !== null && clearDy >= min && clearDy <= max && !boxes(clearDy).some(covers) ? clearDy : clearOffset(boxes, preferred, min, max, covers);
+      const room = nearest(full);
+      const narrow = room === null && maySlim(view);
+      const slimAt = (width: number) => (dy: number): Box[] => [strip(width, MID + dy - SLIM.h / 2, SLIM.h)];
+      const mark = narrow ? SLIM.widths.map(width => ({ width, dy: nearest(slimAt(width)) })).find(found => found.dy !== null) : undefined;
+
+      // WHY: a look cut short has seen only part of the page, and moving on that would be a guess; the next one goes on from here.
+      if (tooSlow()) return;
+      sights.clear();
+      const chosen = room !== null ? full(room) : mark ? slimAt(mark.width)(mark.dy!) : [];
+
+      // WHY: part of what this look knows may be seconds old, so the one place it chose is looked at again before anything moves there.
+      if (carried && chosen.some(pageContent(column, SLIM.widths[0]! * z).covers)) return;
+      slimW = mark?.width ?? SLIM.widths.at(-1)!;
+      clearDy = room ?? mark?.dy ?? null;
+      setSlim(narrow);
+    } finally { root.removeAttribute("data-looking"); }
+
+    if (slim && W.to !== slimW) reshape(MORPH);
+    avoidTargets();
+  }
+
+  function look(): void {
+    const began = performance.now();
+    findRoom();
+    lookedAt = performance.now();
+    quietUntil = lookedAt + Math.min(LONGEST_REST_MS, (lookedAt - began) * LOOK_REST);
+    lookSoon(LOOK_AGAIN_MS);
+  }
+
+  function lookSoon(ms: number): void {
+    clearTimeout(looking);
+    const now = performance.now();
+
+    if (isOpen()) looking = setTimeout(look, nextLookIn(ms, now - lookedAt, quietUntil - now));
+  }
+
   const busy = () => sending || input.value.trim() !== "" || shadow.activeElement === input;
 
   function clampDy(dy: number): number {
     const min = EDGE_MARGIN - TOP;
-    const max = innerHeight - EDGE_MARGIN - TOP - H - (isOpen() && others.length ? BUBBLE_GAP + BUBBLE_H : 0);
+    const max = innerHeight / zoom() - EDGE_MARGIN - TOP - H - (isOpen() && others.length ? BUBBLE_GAP + BUBBLE_H : 0);
 
     return Math.round(Math.max(min, Math.min(max, dy)));
   }
 
   function avoidTargets(): void {
-    shownDy = userDy ?? 0;
+    const base = clearDy ?? userDy ?? 0;
+    shownDy = base;
     root.style.transform = shownDy ? `translateY(${shownDy}px)` : "";
-    if (userDy !== null || !isOpen() || view?.tone === "hand" || !avoidedTargets.size) return;
+    if (!isOpen() || view?.tone === "hand" || !avoidedTargets.size || pointer.phase === "dragging") return;
     const targets = [...avoidedTargets.values()].filter(el => el.isConnected).map(el => el.getBoundingClientRect());
     const surfaces = [clip, ...(others.length ? [bub] : [])].map(el => el.getBoundingClientRect());
     const overlaps = (a: DOMRect, b: DOMRect, dy: number) => a.left < b.right && a.right > b.left && a.top + dy < b.bottom && a.bottom + dy > b.top;
     const candidates = [0, ...targets.flatMap(target => surfaces.flatMap(surface => [target.bottom - surface.top + 8, target.top - surface.bottom - 8]))];
     const dy = candidates.sort((a, b) => Math.abs(a) - Math.abs(b)).find(offset => surfaces.every(surface => surface.top + offset >= 0 && surface.bottom + offset <= innerHeight
       && targets.every(target => !overlaps(surface, target, offset))));
-    if (dy !== undefined && dy !== 0) { shownDy = dy; root.style.transform = `translateY(${dy}px)`; }
+    if (dy !== undefined && dy !== 0) { shownDy = base + dy / zoom(); root.style.transform = `translateY(${shownDy}px)`; }
   }
 
   function uncoverTarget(target: Element, x: number, y: number, token: string): boolean {
@@ -429,13 +527,14 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     if (pointer.phase === "pressed") {
       if (Math.abs(d) < DRAG_SLOP) return;
       pointer.phase = "dragging";
+      clearDy = null;
       clip.setPointerCapture(ev.pointerId);
       clip.classList.add("dragging");
       if (!busy()) setCard(false);
     }
 
     ev.preventDefault();
-    userDy = clampDy(pointer.from + d);
+    userDy = clampDy(pointer.from + d / zoom());
     avoidTargets();
   }, { capture: true, signal });
   for (const end of ["pointerup", "pointercancel"] as const) addEventListener(end, ev => {
@@ -443,13 +542,21 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     const dragged = pointer.phase === "dragging";
     pointer = { phase: dragged ? "after_drag" : "idle" };
     if (!dragged) return;
+    avoidTargets();
     clip.classList.remove("dragging");
     handlers.moved?.(userDy ?? 0);
     clip.blur();
     const r = clip.getBoundingClientRect();
     if (view?.tone === "idle" && (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom)) handlers.peek?.(false);
   }, { capture: true, signal });
-  addEventListener("resize", () => { if (userDy !== null) { userDy = clampDy(userDy); avoidTargets(); } }, { signal });
+  addEventListener("resize", () => { if (userDy !== null) { userDy = clampDy(userDy); avoidTargets(); } sights.clear(); lookSoon(0); }, { signal });
+  addEventListener("scroll", ev => {
+    // WHY: something small scrolling elsewhere all the time must not make a slow page start over each time.
+    if (sights.size && (!(ev.target instanceof Element) || ev.target.getBoundingClientRect().right > innerWidth - rowW * zoom())) sights.clear();
+    lookSoon(SCROLL_REST_MS);
+  }, { capture: true, passive: true, signal });
+  for (const enter of ["pointerenter", "focusin"] as const) root.addEventListener(enter, () => setSlim(false), { capture: true });
+  for (const leave of ["pointerleave", "focusout"] as const) root.addEventListener(leave, () => lookSoon(CARD_OUT_MS), { capture: true });
 
   clip.addEventListener("pointerenter", () => { clearTimeout(cardTimer); if (!hasDetails() && canCard()) cardTimer = setTimeout(() => { if (pointer.phase !== "dragging") setCard(true); }, CARD_IN_MS); });
   clip.addEventListener("pointerleave", () => { clearTimeout(cardTimer); if (hasDetails() && !busy()) cardTimer = setTimeout(() => setCard(false), CARD_OUT_MS); });
@@ -697,6 +804,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       if (!isOpen()) return;
       setCard(false);
       surface = "closed";
+      clearTimeout(looking);
       host.dataset.shown = "false";
       root.toggleAttribute("data-rest", resting);
 
@@ -714,7 +822,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     root.hidden = false;
     root.removeAttribute("data-rest");
     const opening = !isOpen();
-    if (opening) surface = "summary";
+    if (opening) { surface = "summary"; clearDy = null; sights.clear(); setSlim(false); }
+    root.dataset.tone = next.tone;
     host.dataset.shown = "true";
     closeAt = 0;
 
@@ -756,6 +865,9 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     items = [...items.filter(i => i.leaving), ...kept];
 
     rowW = width;
+
+    if (!maySlim(next)) setSlim(false);
+
     if (hasDetails() && !canCard() && !busy()) setCard(false);
     else if (!hasDetails() && canCard() && !activePress() && clip.matches(":hover")) setCard(true);
     reshape(opening ? OPEN : MORPH);
@@ -767,11 +879,13 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     if (!was || was.a !== next.a || was.b !== next.b) live.textContent = text.trim();
 
     paintBubble();
+    if (opening) look();
+    else lookSoon(0);
     kick();
   }
 
   function paintBubble(): void {
-    const count = isOpen() ? others.length : 0;
+    const count = isOpen() && !slim ? others.length : 0;
     const first = others[0];
     const key = first ? `${first.id}|${first.title}|${count}` : "";
 
@@ -798,7 +912,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     const rows = others.map(o => `${o.id}|${o.tabId}|${o.title}|${o.detail ?? ""}`).join("\n");
 
     if (listOpen && rows !== listRows) renderList();
-    const width = listOpen ? PANEL_W : Math.round(8 + 18 + 5 + (bhead.querySelector<HTMLElement>(".n")?.offsetWidth ?? 14) + 10);
+    const width = listOpen ? PANEL_W : bubbleWidth();
     const height = listOpen ? BUBBLE_H + Math.min(ROWS_MAX_H, list.scrollHeight) : BUBBLE_H;
 
     if (reduced.matches) { BW.snap(width); BH.snap(height); } else { BW.aim(width, BW.x < 1 ? OPEN : MORPH); BH.aim(height, MORPH); }
@@ -829,15 +943,19 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       const step = dt / (FADE_MS / 1000);
       fade = isOpen() || resting ? Math.min(1, fade + step) : Math.max(0, fade - step);
     } else {
-      fade = !isOpen() && resting ? 1 : clamp01((W.x - CLOSED.w) / 14);
+      fade = (slim && isOpen()) || (!isOpen() && resting) ? 1 : clamp01((W.x - CLOSED.w) / 14);
     }
 
     paint();
     const settled = W.still && Hs.still && BW.still && BH.still && items.every(i => i.x.still) && !closeAt && fade === (isOpen() || resting ? 1 : 0);
 
-    if (!isOpen() && settled && resting) return;
-
     if (!isOpen() && settled) {
+      clearDy = null;
+      slim = false;
+      root.removeAttribute("data-slim");
+      avoidTargets();
+
+      if (resting) return;
       W.snap(CLOSED.w);
       Hs.snap(CLOSED.h);
       root.hidden = true;
@@ -858,7 +976,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     const w = W.x;
     const h = Hs.x;
     const isDark = dark.matches;
-    const k = !isOpen() && resting ? 0.5 : clamp01((w - 20) / 120);
+    const k = slim || (!isOpen() && resting) ? 0.5 : clamp01((w - 20) / 120);
     const up = clip.classList.contains("up");
     const mid = h <= H ? MID : up ? TOP + H - h / 2 : TOP + h / 2;
     mainShape!.setAttribute("d", shapePath(X, w, h, mid, 9, H / 2));
@@ -874,6 +992,8 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     hairStops.forEach((s, i) => { s.setAttribute("stop-color", hairColor); s.setAttribute("stop-opacity", String(ho[i]! * k)); });
 
     Object.assign(clip.style, { left: `${X - w}px`, top: `${mid - h / 2}px`, width: `${Math.max(0, w - 1)}px`, height: `${h}px` });
+    const [dotW, dotH] = slimW < 8 ? [slimW - 1, 20] : [6, 6];
+    Object.assign(dot.style, { left: `${X - w / 2 - dotW / 2}px`, top: `${MID - dotH / 2}px`, width: `${dotW}px`, height: `${dotH}px` });
     Object.assign(grip.style, { left: `${X - 8}px`, top: `${MID - 7}px`, opacity: String(!isOpen() && resting ? 0.45 * clamp01((28 - w) / 10) : 0) });
 
     for (const it of items) it.el.style.right = `${it.x.x}px`;
@@ -930,9 +1050,13 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       if (hasDetails()) { fillCard(); reshape(MORPH); }
     },
     setOffset(dy: number | null): void {
-      if (activePress()) return;
-      userDy = dy === null ? null : clampDy(dy);
+      const next = dy === null ? null : clampDy(dy);
+
+      if (activePress() || next === userDy) return;
+      userDy = next;
+      clearDy = null;
       avoidTargets();
+      look();
     },
     uncoverTarget,
     restoreTarget(token: string): void {
@@ -943,10 +1067,12 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
       if (raf !== undefined) cancelAnimationFrame(raf);
       raf = undefined;
       listening.abort();
+      host.remove();
       clearInterval(tick);
+      clearTimeout(looking);
+      clearTimeout(arming);
       clearTimeout(cardTimer);
       stopTone();
-      host.remove();
     },
     state(): EdgeTabState {
       const end = view?.end;
@@ -960,10 +1086,11 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
         end: !isOpen() || !end ? null : typeof end === "string" ? end : end.label,
         endEnabled: Boolean(isOpen() && end && (typeof end === "string" || end.enabled)),
         offset: userDy,
+        slim: slim && isOpen(),
         task: Boolean(task),
         card: hasDetails() ? { rect: rectOf(more), input: rectOf(input), goal: task?.goal ?? "", steps: task?.steps.length ?? 0, placeholder: input.placeholder } : null,
         rect: shownRect,
-        button: isOpen() ? (b => b ? rectOf(b) : null)(clip.querySelector(":scope > .el:not([data-leaving]) button")) : null,
+        button: isOpen() && !slim ? (b => b ? rectOf(b) : null)(clip.querySelector(":scope > .el:not([data-leaving]) button")) : null,
       };
     },
   };

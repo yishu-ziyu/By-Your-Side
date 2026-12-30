@@ -68,7 +68,7 @@ export async function waitEvent(
       completed: Boolean(payload.completed),
     };
 
-    if (payload.path !== undefined) download.path = String(payload.path);
+    if (typeof payload.filename === "string") download.filename = payload.filename;
 
     if (payload.bytes !== undefined) download.bytes = Number(payload.bytes);
 

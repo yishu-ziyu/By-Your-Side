@@ -127,11 +127,11 @@ function submitNote(submit: ToolContract["fill"]["data"]["submit"]): string {
 
 const DOWNLOAD_LIMITS = "Only completed=true confirms a saved download. Supported safe downloads up to 47 MiB may be attached automatically. If attachment.name is present, use read_attachment to analyze it or upload_file to use the original. If attachmentError is present, report that the file was saved but not attached. Ask for a file selection only if needed. The file reader accepts up to 50 MiB. For larger files request a smaller excerpt. Do not repeat the download.";
 
-function downloadReceipt(download: Omit<NonNullable<ToolContract["wait_event"]["data"]["download"]>, "path"> & { path?: string | null }): string {
-  const name = download.suggestedFilename || download.url;
+function downloadReceipt(download: NonNullable<ToolContract["wait_event"]["data"]["download"]>): string {
+  const name = download.filename || download.suggestedFilename || download.url;
 
   if (download.completed && !download.danger) {
-    const saved = `Download complete, confirmed by Chrome's downloads API: "${name}" saved${download.path ? " to " + download.path : ""}${download.bytes !== undefined ? ` (${download.bytes} B)` : ""}. Do not repeat the download.`;
+    const saved = `Download complete, confirmed by Chrome's downloads API: "${name}" saved${download.bytes !== undefined ? ` (${download.bytes} B)` : ""}. Do not repeat the download.`;
 
     if (download.attachment) return `${saved} Its content is available in this conversation as "${download.attachment.name}"; use upload_file to upload the original, or read_attachment to read its contents (including images)${download.attachment.truncated ? " (text was cut off at the size limit; do not claim to have read the whole file)" : ""}.`;
     if (download.attachmentError) return `${saved} The file could not be attached automatically: ${download.attachmentError}`;

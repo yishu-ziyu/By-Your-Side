@@ -1,4 +1,5 @@
 import { plainError } from "./user-facing.js";
+import type { HeldReason } from "./protocol.js";
 import type { TaskNextStep } from "./task-next-step.js";
 
 type WaitingReason = Exclude<TaskNextStep["reason"], "in_flight" | "remaining" | "receipts_reviewed" | "open_task">;
@@ -19,7 +20,27 @@ const WAITING_TEXT: Record<WaitingReason, string> = {
   deadline: "关注期限已到，已有结果保留",
   budget: "关注预算已用完，已有结果保留",
   continuation_stopped: "关注已中止，已有结果保留",
+  user_step: "有一步还没做，等你确认",
 };
+
+const NOT_SENT = "还没发，等你确认";
+const NOT_DONE = WAITING_TEXT.user_step;
+const NOT_POINTED = "还差你在网页上点一步";
+
+// WHY: null means the user already answered no, so nothing is being waited for.
+const USER_STEP_TEXT: Record<HeldReason, string | null> = {
+  pay: "停在付款前，等你自己点",
+  commit_timeout: NOT_DONE, commit_left: NOT_DONE, commit_stopped: NOT_DONE,
+  timeout: NOT_SENT, left: NOT_SENT, stopped: NOT_SENT, send_changed: NOT_SENT, send_unverified: NOT_SENT, busy: NOT_SENT,
+  guide_timeout: NOT_POINTED, guide_left: NOT_POINTED, guide_stopped: NOT_POINTED, guide_no_change: NOT_POINTED,
+  declined: null, commit_declined: null, repeat: null,
+};
+
+export function userStepCopy(held: HeldReason): { reason: "user_step"; text: string; detail: null } | null {
+  const text = USER_STEP_TEXT[held];
+
+  return text ? { reason: "user_step", text, detail: null } : null;
+}
 
 const INTERRUPTION_TEXT: Record<string, string> = {
   host_restart: "扩展后台重启了",

@@ -6,9 +6,8 @@ import { withTimeout } from "../timeout.js";
 import { ensureEffectScript } from "./page-call.js";
 import { flushDeferredPageChanges, hasPageBaseline } from "../page-changes.js";
 import { readPageChanges } from "./snapshot.js";
-import { belongsToClick } from "../page-events.js";
-import { isOwnBackupDownload } from "../../shared/memory-backup.js";
-import { ERROR_PAGE_NOTE, settlesContent, waitForInteractive, type PageReadiness } from "./page-readiness.js";
+import { downloadOrigins } from "../page-events.js";
+import { ERROR_PAGE_NOTE, describeDownload, settlesContent, waitForInteractive, type PageReadiness } from "./page-readiness.js";
 
 const changedRoots = new WeakMap<EffectReport, { roots: Array<{ sel: string; field?: true }> | "many"; since: number }>();
 
@@ -273,8 +272,8 @@ async function clickDownloads(tabId: number, since: number): Promise<EffectDownl
 
   for (;;) {
     const found = await Promise.resolve(chrome.downloads.search({ startedAfter })).catch(() => []);
-    const owned = await Promise.all(found.map(isOwnBackupDownload));
-    items = found.filter((item, index) => !owned[index] && belongsToClick(item, tabId, since));
+    const origins = await downloadOrigins();
+    items = found.filter(item => { const origin = origins.get(item.id); return origin?.tabId === tabId && origin.at >= since; });
     const pendingDownload = items.some(i => i.state === "in_progress");
     const docs = (networkRingFor(tabId)?.entries ?? []).filter(e => e.startedAt >= since && e.resourceType === "document");
     const mayBecomeDownload = items.length === 0 && docs.some(e => e.failed !== undefined || e.canceled || e.endedTs === undefined);
@@ -283,24 +282,5 @@ async function clickDownloads(tabId: number, since: number): Promise<EffectDownl
     await new Promise(resolve => setTimeout(resolve, 150));
   }
 
-  return items.map(i => {
-    const base = i.filename.split(/[\\/]/).pop() || (() => {
-      try {
-        return decodeURIComponent(new URL(i.finalUrl || i.url).pathname.split("/").pop() ?? "");
-      } catch {
-        return "";
-      }
-    })();
-
-    return {
-      url: i.finalUrl || i.url,
-      referrer: i.referrer ?? "",
-      filename: base || "(no name yet)",
-      path: i.filename,
-      state: i.state as EffectDownload["state"],
-      bytes: i.state === "complete" ? (i.fileSize >= 0 ? i.fileSize : i.bytesReceived) : undefined,
-      error: i.error,
-      danger: i.danger && i.danger !== "safe" && i.danger !== "accepted" ? i.danger : undefined,
-    };
-  });
+  return items.map(item => ({ ...describeDownload(item), url: item.finalUrl || item.url, referrer: item.referrer ?? "" }));
 }

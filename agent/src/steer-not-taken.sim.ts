@@ -70,7 +70,7 @@ function interruptedTask(): TaskProgressSnapshot {
 
 test("接管期间的补充没收下：要求退回，附件也不存", async () => {
   let held = false;
-  const h = harness({ isHeld: () => held, queueSteerForResume: () => { throw new TaskActionRejected("任务没有暂停，补充要求未保存。"); } });
+  const h = harness({ isHeld: () => held, queueSteerForResume: () => { throw new TaskActionRejected("任务没有暂停，补充要求未保存。", "none"); } });
   await h.manager.ensureDefault();
   await h.act("a", "start", "整理订单");
   const before = h.manager.getTaskProgress("default")?.recoveryInput;

@@ -123,6 +123,42 @@ test("MemoryStore 与 TaskHistoryStore 读缓存命中且隔离调用方原地�
   assert.equal(taskDoc.reads, 2);
 });
 
+test("已存下的记忆关系对不上时照常能读，之后也能继续修改", async () => {
+  const at = (id: string, factId: string, replacedBy?: string): MemoryEntry => ({ ...makeMemory(id, `内容 ${id}`), factId, ...(replacedBy ? { status: "replaced" as const, replacedBy } : {}) });
+  const broken = [
+    [at("a", "f"), at("b", "f")],
+    [at("a", "f", "gone"), at("b", "g")],
+    [at("a", "f", "b"), at("b", "g")],
+    [at("a", "f", "c"), at("c", "f", "a"), at("b", "g")],
+  ];
+
+  for (const entries of broken) {
+    const { doc } = instrumentedDoc(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 1, entries }));
+    const store = new MemoryStore(doc);
+    const read = await store.list();
+    assert.deepEqual(read.map(entry => [entry.id, entry.factId, entry.text]).sort(), entries.map(entry => [entry.id, entry.factId, entry.text]).sort());
+    const facts = read.filter(entry => entry.status === "active").map(entry => entry.factId);
+    assert.equal(new Set(facts).size, facts.length, "一件事只留一个当前值");
+    const active = read.find(entry => entry.status === "active")!;
+    await store.setNotHere({ id: active.id, expectedVersion: active.version, hostname: "a.example", off: true });
+    assert.deepEqual((await new MemoryStore(doc).list()).find(entry => entry.id === active.id)?.notOnHosts, ["a.example"]);
+  }
+});
+
+test("记忆关系修好以后，忘掉一件事仍会删掉它的旧内容，别的事不受影响", async () => {
+  const entries: MemoryEntry[] = [
+    { ...makeMemory("a", "旧地址"), factId: "f", status: "replaced", replacedBy: "gone" },
+    { ...makeMemory("b", "新地址"), factId: "f" },
+    { ...makeMemory("x", "喜欢深色"), factId: "g", replacedBy: "y" },
+    { ...makeMemory("y", "住北京"), factId: "h" },
+  ];
+  const { doc } = instrumentedDoc(JSON.stringify({ format: MEMORY_FORMAT_VERSION, rev: 1, entries }));
+  const store = new MemoryStore(doc);
+  const target = (await store.list()).find(entry => entry.id === "b")!;
+  await store.forget({ id: target.id, expectedVersion: target.version });
+  assert.deepEqual((await store.list()).map(entry => [entry.id, entry.status]), [["x", "active"], ["y", "active"]]);
+});
+
 test("markUsed 延迟合并写回且在 MEMORY_RESTORED 恢复前自动取消，防止旧计数覆盖新备份", async () => {
   const listeners: Array<(msg: unknown) => void> = [];
   const prevChrome = (globalThis as { chrome?: unknown }).chrome;

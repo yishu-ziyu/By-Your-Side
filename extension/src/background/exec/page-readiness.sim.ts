@@ -8,7 +8,7 @@ let result: unknown = null;
   tabs: { get: async () => ({ url: "https://a.example/", status: "loading" }), onUpdated: { addListener() {}, removeListener() {} } },
 };
 
-const { waitForInteractive, waitForQuietDom } = await import("./page-readiness.js");
+const { downloadNote, waitForInteractive, waitForQuietDom } = await import("./page-readiness.js");
 
 async function clocked<T>(t: TestContext, work: () => Promise<T>): Promise<T | undefined> {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
@@ -85,4 +85,16 @@ test("a matching download still in progress at the navigation deadline stays a d
   const unrelated = await navigate("https://a.example/different");
   assert.equal(unrelated?.readiness, "timeout");
   assert.equal(unrelated?.download, undefined);
+});
+
+test("打开网址变成下载时，只说保存后的文件名和结果，不说它在电脑上的位置", async t => {
+  const url = "https://a.example/report";
+  const item = { id: 8, url, state: "complete", filename: "/Users/someone/Downloads/report (1).csv", fileSize: 5, bytesReceived: 5 };
+  let created: ((value: typeof item) => void) | undefined;
+  Object.assign(chrome, { downloads: { onCreated: { addListener(fn: typeof created) { created = fn; }, removeListener() {} }, search: async () => [item] } });
+  t.after(() => { Reflect.deleteProperty(chrome, "downloads"); });
+  const ready = await clocked(t, () => waitForInteractive(1, 1000, { requestedUrl: url, previousDocumentId: "new", dispatch: async () => { created?.(item); } }));
+  const told = JSON.stringify(ready) + downloadNote(ready!.download!);
+  assert.doesNotMatch(told, /someone/);
+  assert.match(told, /"report \(1\)\.csv": Chrome's downloads API reports it complete.*5 B/);
 });

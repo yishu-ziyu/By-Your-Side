@@ -26,6 +26,8 @@ export const INPROC_BACKUP_CONFIG_KEY = "inproc_backup_model_config";
 
 export const INPROC_DOCUMENT = "inproc.html";
 
+export const MEMORY_BACKUP_DOWNLOAD_TARGET = "memory-backup-download";
+
 export const INPROC_KEEPALIVE_MS = 20_000;
 
 export const INPROC_VOICE_KEY = "inproc_voice_key";

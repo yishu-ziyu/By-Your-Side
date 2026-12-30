@@ -64,7 +64,9 @@ export class TaskProgress {
   private get cancelled(): boolean { return this.runDisposition === "cancelled"; }
   private get interrupted(): boolean { return this.runDisposition === "interrupted"; }
   private clearInterruption(): void {
-    if (this.interrupted) this.runDisposition = "normal";
+    if (!this.interrupted) return;
+    this.runDisposition = "normal";
+    this.results.dismissWaiting();
   }
   private restartRecovery = false;
   private interruptionReason:TaskProgressSnapshot['interruptionReason'];
@@ -81,7 +83,7 @@ export class TaskProgress {
   private latestResult: NonNullable<VoiceConversationContext["latestResult"]> | null = null;
   private readonly ledger: UserDeliveryLedger;
   private readonly members = new Map<string, "running" | "paused" | "idle" | "failed">();
-  private readonly tools = new Map<string, { member: string; name: string; action: string; since: number; target: string | null; tabId:number|null; readVersion:number; write:boolean; durableEffect:boolean; tabAction?:string }>();
+  private readonly tools = new Map<string, { member: string; name: string; action: string; since: number; target: string | null; tabId:number|null; readVersion:number; write:boolean; durableEffect:boolean; tabAction?:string; stepFailure?:'not_run'|'failed' }>();
   private readonly readback=new TaskReadback();
   private readonly completedReads=new Map<string,{name:string;readVersion:number}>();
   private failureLimit=false;
@@ -166,6 +168,7 @@ export class TaskProgress {
     }
     this.checking = false;
     if (e.status === "unavailable") return;
+    if (e.status === "done") this.results.clearUnrun();
     this.goalCheck = { status:e.status, remaining:e.remaining ?? null, at:this.clock(), ...(e.items ? {items:structuredClone(e.items)} : {}) };
     this.hostContinuation = e.status === "continue";
   }
@@ -191,8 +194,10 @@ export class TaskProgress {
   }
   interrupt(reason:NonNullable<TaskProgressSnapshot['interruptionReason']>):boolean {
     if(!this.runId||!this.goal||this.cancelled){this.notifyUpdate();return false;}
-    const snapshot=this.snapshot();
+    const snapshot=this.snapshot(),input=this.recoveryInput;
     this.restoreResults({...snapshot,state:'running',interruptionReason:reason});
+    // WHY: interrupting does not reload what was asked, so an addition recorded just before can still be taken back.
+    this.recoveryInput=input;
     this.lifecycleFrozen=true;
     this.notifyUpdate();
 
@@ -392,6 +397,21 @@ return;}
  for (const member of new Set([...this.tools.values()].map(t=>t.member))) this.results.abandonMember(member); this.tools.clear(); this.members.clear(); this.turnText = ""; this.notifyUpdate(); }
   hasFinding(): boolean { return this.ledger.hasFinding(); }
   markPlayback(id: string, status: "speaking" | "played"): UserDelivery | null { return this.ledger.markPlayback(id, status); }
+  // WHY: a program that stopped on one of its steps adds no fact of its own, and an attempt that never ran is not a failure of what the user asked.
+  private settleAttempt(member: string, e: Extract<import("../../shared/protocol.js").AgentUiEvent, {kind:"tool_end"}>, started: {stepFailure?:'not_run'|'failed'}): { speaks: boolean; unrun?: { heldReason?: import("../../shared/protocol.js").HeldReason; repeatsStep?: true } } {
+    const program = e.parentToolCallId ? this.tools.get(`${member}:${e.parentToolCallId}`) : undefined;
+    const neverRan = e.executionFact === 'not_executed';
+
+    if (program) program.stepFailure = !e.isError ? undefined : neverRan ? 'not_run' : 'failed';
+
+    if (!e.isError) return { speaks: true };
+    const held = e.heldReason ? { heldReason: e.heldReason } : {};
+
+    if (started.stepFailure) return { speaks: false, ...(started.stepFailure === 'not_run' ? { unrun: { ...held, repeatsStep: true as const } } : {}) };
+
+    return neverRan ? { speaks: false, unrun: held } : { speaks: true };
+  }
+
   observe(message: ServerMessage): void {
     const member = "sessionId" in message ? message.sessionId ?? "main" : "main";
     const staleRun = "runId" in message && typeof message.runId === "string" && this.runId !== null && message.runId !== this.runId;
@@ -533,6 +553,8 @@ return;}
       }
     } else if (e.kind === "tool_observation") {
       if (!this.cancelled && this.runId) {
+        // WHY: fresh page text also arrives attached to a result or a resumed run, with no read step of its own.
+        this.results.noteRead();
         if (typeof e.url === "string") this.noteRunSource(e.url, e.title);
         const key=`${member}:${e.toolCallId}`,read=this.completedReads.get(key);
 
@@ -563,11 +585,14 @@ if(page)this.recoveryInput.page=page;
       }
 
       const fact = e.executionFact;
+      const { speaks, unrun } = this.settleAttempt(member, e, started);
 
       if (!this.cancelled) {
-        this.lastAction = { action: started.action, failed: e.isError, at: this.clock(), ...(e.isError && e.reason ? {reason:e.reason.slice(0,100)} : {}) };
+        if (speaks) {
+          this.lastAction = { action: started.action, failed: e.isError, at: this.clock(), ...(e.isError && e.reason ? {reason:e.reason.slice(0,100)} : {}) };
 
-        if(!isResultMetaTool(e.name))this.lastBrowserFailed=e.isError;
+          if(!isResultMetaTool(e.name))this.lastBrowserFailed=e.isError;
+        }
 
         if (started.durableEffect && fact !== 'not_executed') this.goals.invalidatePage(started.tabId);
 
@@ -584,19 +609,22 @@ if(page)this.recoveryInput.page=page;
           this.completedReads.set(key,{name:e.name==="navigate"?"snapshot":e.name,readVersion:started.readVersion});
         }
 
-        if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) this.lastReadAt = this.lastAction.at;
+        if (!e.isError && (RESULT_VERIFY_READ_TOOLS as readonly string[]).includes(e.name)) {
+          this.lastReadAt = this.clock();
+          if (fact !== 'not_executed') this.results.noteRead();
+        }
         this.results.noteEnd({ toolCallId: e.toolCallId, name: e.name, target: started.target, member, runId: this.runId, failed: e.isError, executionFact: fact,
-          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed });
+          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, sendConfirmed:e.sendConfirmed, callKey:e.callKey, unrun });
 
-        if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
+        if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!unrun&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
 
         if(started.durableEffect&&OPAQUE_EFFECT_TOOLS.has(e.name)&&fact!=='not_executed')this.opaqueEffectRan=true;
 
-        if(resultLocksWhenUnknown({tool:e.name,evidence:{effectful:started.durableEffect}})&&e.isError&&fact!=='not_executed'&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.unresolvedEffect=true;
+        if(resultLocksWhenUnknown({tool:e.name,evidence:{effectful:started.durableEffect}})&&e.isError&&fact!=='not_executed'&&!unrun&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.unresolvedEffect=true;
         this.foldCompletedResultsIfFull();
       }
     } else if (e.kind === "tool_late_result") {
-      if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact });
+      if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact, heldReason:e.heldReason, sendConfirmed:e.sendConfirmed });
     } else {
       return;
     }
@@ -614,6 +642,10 @@ if(page)this.recoveryInput.page=page;
     const snapshot:TaskProgressSnapshot = { goalPlan: this.goals.snapshot(), conversationId: this.conversationId, observedAt: this.clock(), state, goal: this.goal, startedAt: this.startedAt, runId: this.runId,
       active: [...this.tools.values()].slice(-12).map(({ member, action, since }) => ({ member, action, since })), lastAction: this.lastAction ? { ...this.lastAction } : null, lastReadAt: this.lastReadAt ?? undefined, successVerified: false, conversationContext,
       results: this.results.list(), executionState: this.results.state(), resultState: this.results.state() };
+
+    const unrunAttempts = this.results.unrunAttempts();
+
+    if (unrunAttempts.length) snapshot.unrunAttempts = unrunAttempts;
 
     if (this.continuation) snapshot.continuation = structuredClone(this.continuation);
     if (this.checking === "answered") snapshot.checking = true;

@@ -1,3 +1,5 @@
+import { FILE_READ_MAX_BYTES } from "../../../../shared/protocol.js";
+
 export class ZipError extends Error {}
 
 interface ZipEntry {
@@ -8,9 +10,19 @@ interface ZipEntry {
   encrypted: boolean;
 }
 
-const ENTRY_MAX_BYTES = 200 * 1024 * 1024;
+const PART_BYTES_MAX = 200 * 1024 * 1024;
+// WHY: Office XML packs to about a tenth of its size, so this is what the largest accepted attachment normally unpacks to.
+const FILE_BYTES_MAX = 10 * FILE_READ_MAX_BYTES;
+// WHY: 90,000 rows of 60 filled cells need about 11 million elements; the smallest element takes 4 bytes, so the byte limits alone would allow ten times more work.
+const FILE_ELEMENTS_MAX = 16_000_000;
+// WHY: unpacking hands over everything one input slice expands to at once, up to about a thousand times its size.
+const INPUT_SLICE_BYTES = 16 * 1024;
 
 export class ZipReader {
+  readonly cut = new Set<string>();
+  elementsLeft = FILE_ELEMENTS_MAX;
+  readonly startedAt = performance.now();
+  private bytesLeft = FILE_BYTES_MAX;
   private readonly entries = new Map<string, ZipEntry>();
 
   private constructor(private readonly bytes: Uint8Array) {}
@@ -22,32 +34,51 @@ export class ZipReader {
     return zip;
   }
 
-  async bytesOf(name: string): Promise<Uint8Array | null> {
+  has(name: string): boolean {
+    return this.entries.has(name);
+  }
+
+  // WHY: ends with null when a size limit left the rest of the part unread.
+  async *textOf(name: string): AsyncGenerator<string | null> {
     const entry = this.entries.get(name);
 
-    if (!entry) return null;
+    if (!entry) return;
 
     if (entry.encrypted) throw new ZipError("文件加了密码");
-
-    if (entry.size > ENTRY_MAX_BYTES) throw new ZipError("文件里有一部分大得不正常");
     const view = new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength);
     const at = entry.localOffset;
 
     if (at + 30 > this.bytes.length || view.getUint32(at, true) !== 0x04034b50) throw new ZipError("文件已损坏");
     const start = at + 30 + view.getUint16(at + 26, true) + view.getUint16(at + 28, true);
-    const raw = this.bytes.subarray(start, start + entry.compressedSize);
+    const raw = sliced(this.bytes.subarray(start, start + entry.compressedSize));
 
-    if (entry.method === 0) return raw;
+    if (entry.method !== 0 && entry.method !== 8) throw new ZipError("文件用了不支持的压缩方式");
+    const reader = (entry.method === 0 ? raw : raw.pipeThrough(new DecompressionStream("deflate-raw"))).getReader();
+    const decoder = new TextDecoder("utf-8");
+    let partLeft = PART_BYTES_MAX;
 
-    if (entry.method !== 8) throw new ZipError("文件用了不支持的压缩方式");
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
 
-    return inflateRaw(raw);
-  }
+        if (done) break;
+        const kept = value.subarray(0, Math.min(partLeft, this.bytesLeft));
+        partLeft -= kept.length;
+        this.bytesLeft -= kept.length;
+        yield decoder.decode(kept, { stream: true });
 
-  async textOf(name: string): Promise<string | null> {
-    const bytes = await this.bytesOf(name);
+        if (kept.length < value.length) {
+          this.cut.add(name);
+          yield null;
 
-    return bytes ? new TextDecoder("utf-8").decode(bytes) : null;
+          return;
+        }
+      }
+
+      yield decoder.decode();
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
   }
 
   private readDirectory(): void {
@@ -114,31 +145,13 @@ export class ZipReader {
   }
 }
 
-async function inflateRaw(raw: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-
-  return readCapped(stream, ENTRY_MAX_BYTES, () => new ZipError("文件里有一部分大得不正常"));
-}
-
-export async function readCapped(stream: ReadableStream<Uint8Array>, max: number, tooBig: () => Error): Promise<Uint8Array> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  for (;;) {
-    const { done, value } = await reader.read();
-
-    if (done) break;
-    total += value.length;
-
-    if (total > max) { await reader.cancel(); throw tooBig(); }
-    chunks.push(value);
-  }
-
-  const out = new Uint8Array(total);
+function sliced(raw: Uint8Array): ReadableStream<Uint8Array<ArrayBuffer>> {
   let at = 0;
 
-  for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
-
-  return out;
+  return new ReadableStream({
+    pull(controller) {
+      if (at < raw.length) controller.enqueue(raw.slice(at, at += INPUT_SLICE_BYTES));
+      else controller.close();
+    },
+  });
 }

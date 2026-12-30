@@ -16,11 +16,14 @@ export function handoffVeto(text: string): boolean {
 
 const resumeNow = /^(?:(?:我已经|我|已经|已)?(?:做好了|填好了|完成了|弄好了|好了)[,、 ]*)?(?:请|可以|现在|然后|接着|再)?(?:继续(?:操作|执行|原任务|刚才的任务|当前任务|这个任务|任务)?|交还(?:给你)?(?:继续)?|接着做|恢复任务)(?:吧|了)?$/u; // WHY: hardcode-ok 交还页面需要完整的控制指令，普通补充和闲聊继续等待。
 const normalize = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+// WHY: 同一句指令说两遍还是这一句。只折叠整段重复，不认任何应答词；长句不会是口头重复。
+const once = (text: string) => text.length > 60 ? text : text.replace(/^(.+?)(?:[\s,、。.!;]*\1)+$/u, "$1");
 
 export function confirmsHandback(reply: string, choices?: readonly string[]): boolean {
   if (!reply || handoffVeto(reply)) return false;
   const text = normalize(reply).replace(/[。.!]+$/u, "").trim();
-  if (resumeNow.test(text) || /^(?:(?:please |you can )?(?:continue|resume)(?: (?:the )?(?:previous |current )?task)?|go ahead)$/.test(text)) return true;
+  const command = once(text);
+  if (resumeNow.test(command) || /^(?:(?:please |you can )?(?:continue|resume)(?: (?:the )?(?:previous |current )?task)?|go ahead)$/.test(command)) return true;
   if (!choices?.length) return false;
   const exact = choices.filter(option => normalize(option) === text);
   if (exact.length) return exact.length === 1 && !handoffVeto(exact[0]!);
@@ -32,6 +35,34 @@ export function confirmsHandback(reply: string, choices?: readonly string[]): bo
   if (!position) return false;
   const option = choices[(Number(position) || "一二三四五六".indexOf(position) + 1) - 1];
   return !!option && !handoffVeto(option);
+}
+
+const particles = /啊|呀|哈|啦|哦|喔|嘛|呗|一下/gu; // WHY: hardcode-ok 语气词不带要求。
+
+// WHY: 单独的应答不带内容；其余的话原样交给模型，这里不猜它想不想改什么。
+const acknowledged = /^(?:好的?|行|嗯+|可以了|没问题|收到|ok(?:ay)?)$/i; // WHY: hardcode-ok 整个分句只有应答。
+
+const clausesOf = (text: string) => text.split(/[，,。.;；!！、\n]+/u).map(clause => clause.replace(particles, "").trim()).filter(Boolean);
+const statesRequirement = (clause: string) => !confirmsHandback(clause) && !acknowledged.test(clause);
+
+export function continuationInput(text: string): { amendment?: string } | null {
+  const request = text.trim().replace(/^(?:请\s*|please\s+)/i, '');
+  if (handoffVeto(request)) return null;
+  const compound = request.match(/^(继续原任务|继续刚才的任务|继续刚才任务|从中断处继续|接着完成原任务|resume previous task|continue the previous task)\s*[，,；;。:：]\s*(\S[\s\S]*)$/i); // WHY: hardcode-ok 续做原任务只认完整的固定指令。
+  if (compound) return clausesOf(compound[2]!).some(statesRequirement) ? { amendment: compound[2]!.trim() } : {};
+  const command = request.replace(/[\s。！!？?，,；;：:]+/g, '').toLowerCase();
+  return [
+    '继续', '继续原任务', '继续刚才的任务', '继续刚才任务', '从中断处继续', '接着完成原任务',
+    'continue', 'resumeprevioustask', 'continuetheprevioustask',
+  ].includes(command) ? {} : null;
+}
+
+// WHY: 页面没交给用户时，话里要有一个分句本身就是马上执行的继续指令，其余分句算补充；“明天再继续”“别继续了”拆不出这样的分句。
+export function splitResume(text: string): { supplement: boolean } | null {
+  if (handoffVeto(text)) return null;
+  if (confirmsHandback(text)) return { supplement: false };
+  const clauses = clausesOf(text);
+  return clauses.some(clause => confirmsHandback(clause)) ? { supplement: clauses.some(statesRequirement) } : null;
 }
 
 // WHY: keep the question intact. Number labels in place when all choices are already named, otherwise show an ordered list.
