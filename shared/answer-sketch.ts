@@ -95,7 +95,7 @@ function fieldsSketch(values: Map<string, string>, inner: string): Sketch {
 
   if (extra) text.note = [text.note, extra].filter(Boolean).join(" ");
   sketch.dismiss = values.has("dismiss") && values.get("dismiss") !== "false";
-  sketch.id = values.get("id") || text.name || "";
+  sketch.id = values.get("id") ?? "";
   const kind = values.get("kind") ?? "";
 
   if (!Object.hasOwn(SKETCH_KINDS, kind)) {
@@ -182,14 +182,17 @@ export function takeSketches(body: string, closed: boolean): SketchGroup & { bod
     const tag = matchAt(CITE, piece, 0);
     const values = tag && attributes(tag[1]!).values;
     const node = values?.get("node");
-    const owner = node ? sketches.find((sketch) => sketch.id === node || sketch.text.name === node) : undefined;
+    // 只有显式 ID 没有命中时才按名称找。重复 ID 不能靠同名或排列顺序决定归属。
+    const ids = node ? sketches.filter((sketch) => sketch.id === node) : [];
+    const matches = node && !ids.length ? sketches.filter((sketch) => sketch.text.name === node) : ids;
 
-    if (!node || !owner) {
+    if (!node || !matches.length) {
       if (!forDiagram && (tag || closed)) stray += 1;
 
       return piece;
     }
-    (owner.cites ??= []).push({ node, source: values?.get("source") ?? "", anchor: values?.get("anchor") ?? "" });
+    if (matches.length > 1) stray += 1;
+    else (matches[0]!.cites ??= []).push({ node, source: values?.get("source") ?? "", anchor: values?.get("anchor") ?? "" });
 
     return piece.slice(tag![0].length);
   });

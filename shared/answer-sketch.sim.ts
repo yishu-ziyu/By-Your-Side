@@ -114,6 +114,48 @@ test("来源写到一半、写错对象时有说明，已经写完的来源不�
   assert.match(answerMarkdown(`<card>${TIP}<cite node="tip" source="s1234abcd></card>`), /有 1 处来源未能核对/);
 });
 
+test("示意来源优先认唯一的显式 ID，名称相撞或前后顺序变化都不影响归属", () => {
+  const cite = '<cite node="pop" source="s1234abcd" anchor="opens on click"></cite>';
+  const sameName = TIP.replace('name="Tooltip"', 'name="pop"');
+
+  for (const tip of [sameName, sameName.replace('id="tip" ', "")]) {
+    for (const body of [tip + POP + cite, POP + tip + cite, tip + cite + POP]) {
+      for (const tail of ["", "</card>"]) {
+        const owners = sketches(body, tail).filter((s) => s.cites?.length);
+        assert.deepEqual(owners.map((s) => s.text.name), ["Popover"]);
+      }
+    }
+  }
+});
+
+test("示意来源只在没有匹配 ID 时认唯一名称，重复的 ID 不退回同名示意，其他引用照常保留", () => {
+  const cite = (node: string) => `<cite node="${node}" source="s1234abcd" anchor="opens on click"></cite>`;
+  const withoutId = TIP.replace('id="tip" ', "");
+  const duplicate = POP.replace('id="pop"', 'id="tip"');
+
+  assert.equal(sketches(withoutId + cite("Tooltip"))[0]?.cites?.length, 1);
+  assert.equal(sketches(TIP + cite("Tooltip"))[0]?.cites?.length, 1);
+  for (const body of [
+    TIP.replace('name="Tooltip"', 'name="tip"') + duplicate + cite("tip"),
+    withoutId + withoutId + cite("Tooltip"),
+    TIP + cite("tip") + duplicate,
+  ]) {
+    const all = body + POP + cite("pop");
+    assert.deepEqual(sketches(all).map((s) => s.cites?.length), [0, 0, 1]);
+    assert.match(answerMarkdown(`<card>${all}</card>`), /有 1 处来源未能核对/);
+  }
+});
+
+test("混排时歧义的示意引用不转给流程图，流程图自己的引用仍保留", () => {
+  const diagram = '<diagram>graph LR\nA["开始"] --> B["结束"]</diagram>';
+  const cite = (node: string) => `<cite node="${node}" source="s1234abcd" anchor="opens on click"></cite>`;
+  const text = `<card>${TIP}${TIP}${diagram}${cite("tip")}${cite("A")}</card>`;
+  const flow = cards(text)[0]?.blocks.find((block) => block.kind === "diagram");
+
+  assert.deepEqual(Object.keys(flow?.cites ?? {}), ["A"]);
+  assert.match(answerMarkdown(text), /有 1 处来源未能核对/);
+});
+
 test("出处只认助手读过的原文，复制时带上原句和链接，对不上就直说", () => {
   const source = { id: "s1234abcd", from: "https://example.com/tooltip", text: "Tooltips appear on hover or focus. They hold plain text only." };
   const cite = (anchor: string) => `<card title="对比">${TIP}<cite node="tip" source="s1234abcd" anchor="${anchor}"></cite></card>`;
