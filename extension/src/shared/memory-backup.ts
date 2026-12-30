@@ -73,7 +73,7 @@ export function readMemoryDocuments(validate = false): Promise<Record<string, st
     const documents: Record<string, string> = {};
     for (const [i, key] of keys.entries()) {
       if (!isBackupDocumentKey(key)) continue;
-      const value = validate ? withoutUnreadableTasks(key, values[i], 0) : values[i];
+      const value = validate ? withoutUnreadableTasks(key, values[i]) : values[i];
       if (validate && (typeof value !== "string" || !isDocumentText(key, value))) throw new Error("记忆内容不完整，保留上一份备份。");
       if (typeof value === "string") documents[key] = value;
     }
@@ -172,7 +172,7 @@ export function collectBackup(): Promise<MemoryBackup> {
 }
 
 // WHY: reading history already skips an unreadable task and keeps it aside; one such task must not stop every later backup.
-function withoutUnreadableTasks(key: string, value: unknown, least: number): unknown {
+function withoutUnreadableTasks(key: string, value: unknown): unknown {
   if (key !== "tasks" || typeof value !== "string" || isDocumentText("tasks", value)) return value;
 
   try {
@@ -180,7 +180,8 @@ function withoutUnreadableTasks(key: string, value: unknown, least: number): unk
 
     const tasks = isRecord(doc) && Array.isArray(doc.tasks) ? doc.tasks.filter(isTaskHistoryEntry) : [];
 
-    return isRecord(doc) && Array.isArray(doc.tasks) && tasks.length >= least ? JSON.stringify({ ...doc, tasks }) : value;
+    // WHY: with nothing readable left, an empty list would replace a good backup or a good history.
+    return tasks.length ? JSON.stringify({ ...doc as object, tasks }) : value;
   } catch { return value; }
 }
 
@@ -232,8 +233,7 @@ export function parseBackup(text: string): MemoryBackup | string {
 
   for (const [key, stored] of Object.entries(raw.documents)) {
     if (key === "habits" || key === "pending-memory") continue;
-    // WHY: a file with nothing readable in it must not replace a good history with an empty one.
-    const value = withoutUnreadableTasks(key, stored, 1);
+    const value = withoutUnreadableTasks(key, stored);
     if (!isBackupDocumentKey(key) || typeof value !== "string" || !isDocumentText(key, value)) return "备份文件里有看不懂的内容。";
     documents[key] = withSoundRelations(key, value);
   }

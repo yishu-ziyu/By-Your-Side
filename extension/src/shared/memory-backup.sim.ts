@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { backupFileName, collectBackup, parseBackup } from "./memory-backup.js";
-import { checkMemoryRelations, type MemoryEntry } from "../../../shared/memory.js";
+import { checkMemoryRelations, upgradeLegacyRelations, type MemoryEntry } from "../../../shared/memory.js";
 
 const parse = (documents:Record<string,string>) => parseBackup(JSON.stringify({format:"by-your-side-memory-backup",version:1,documents,storage:{}}));
 const memories = JSON.stringify({format:3,rev:1,entries:[]});
@@ -52,7 +52,26 @@ test("一条读不懂的旧任务不会让备份一直失败", async t => {
   const backup = await collectBackup();
   assert.deepEqual((JSON.parse(backup.documents.tasks!) as {tasks:{id:string}[]}).tasks.map(task => task.id),["t1"]);
   assert.equal(backup.documents.memories,memories);
+  const lost = String(stored.get("tasks"));
+  stored.set("tasks",JSON.stringify({format:1,tasks:[{...good,goal:"长".repeat(601)}]}));
+  await assert.rejects(collectBackup(),/保留上一份备份/);
+  stored.set("tasks",JSON.stringify({format:1,tasks:[]}));
+  assert.deepEqual((JSON.parse((await collectBackup()).documents.tasks!) as {tasks:unknown[]}).tasks,[]);
+  stored.set("tasks",lost);
   const older = parse({memories,tasks:String(stored.get("tasks"))});
   assert.ok(typeof older !== "string");
   assert.deepEqual(older.documents,backup.documents);
+});
+
+test("替换链很长的坏备份也能很快修好", () => {
+  const entry = (i:number) => ({id:"m"+i,factId:"f",version:1,text:"t",scope:{kind:"all"},sourceConversationId:"seed",createdAt:i,updatedAt:i,kind:"profile",useCount:0,formatVersion:3,...(i<9999?{status:"replaced",replacedBy:"m"+(i+1)}:{status:"active"})});
+  const started = performance.now();
+  for (const format of [3,2]) {
+    const entries = [...Array.from({length:10_000},(_,i) => entry(i)),{...entry(9999),id:"extra",updatedAt:1}].map(({factId,formatVersion,...rest}) => format === 3 ? {...rest,factId,formatVersion} : {...rest,formatVersion:2});
+    const result = parse({memories:JSON.stringify({format,rev:1,entries})});
+    assert.ok(typeof result !== "string");
+    const read = (JSON.parse(result.documents.memories!) as {entries:MemoryEntry[]}).entries;
+    checkMemoryRelations(format === 3 ? read : upgradeLegacyRelations(read.map(item => ({...item,factId:item.id,formatVersion:3}))));
+  }
+  assert.ok(performance.now()-started < 8000);
 });

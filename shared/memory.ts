@@ -242,20 +242,26 @@ function cutBrokenLinks(entries: MemoryEntry[], sameFactOnly: boolean): Readonly
     orphaned.add(entry.id);
   }
 
+  const checked = new Set<MemoryEntry>();
+
   for (const start of entries) {
-    const path: MemoryEntry[] = [];
+    const path = new Set<MemoryEntry>();
     let cursor: MemoryEntry | undefined = start;
 
-    while (cursor && !path.includes(cursor)) {
-      path.push(cursor);
+    while (cursor && !checked.has(cursor) && !path.has(cursor)) {
+      path.add(cursor);
       cursor = cursor.replacedBy === undefined ? undefined : byId.get(cursor.replacedBy);
     }
 
-    if (!cursor) continue;
-    const oldest = path.slice(path.indexOf(cursor)).reduce((min, e) => (older(e, min) ? e : min));
+    if (cursor && path.has(cursor)) {
+      const steps = [...path];
+      const oldest = steps.slice(steps.indexOf(cursor)).reduce((min, e) => (older(e, min) ? e : min));
 
-    delete oldest.replacedBy;
-    orphaned.add(oldest.id);
+      delete oldest.replacedBy;
+      orphaned.add(oldest.id);
+    }
+
+    for (const entry of path) checked.add(entry);
   }
 
   return orphaned;
@@ -310,6 +316,8 @@ function assignFactIds(entries: MemoryEntry[]): MemoryEntry[] {
     let r = id;
 
     while (parent.get(r) !== r) r = parent.get(r)!;
+
+    for (let step = id; step !== r;) { const next = parent.get(step)!; parent.set(step, r); step = next; }
 
     return r;
   };

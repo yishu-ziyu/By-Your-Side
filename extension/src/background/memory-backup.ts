@@ -107,8 +107,11 @@ const OLD_BACKUP_URL = "^data:application/x-by-your-side-memory-backup\\+json;";
 
 // WHY: Chrome can write back a record left by an earlier version after a quick restart, so this runs on every start, not once.
 export async function clearOldBackupRecords(): Promise<void> {
-  for (const item of await chrome.downloads.search({ urlRegex: OLD_BACKUP_URL, state: "in_progress" })) await chrome.downloads.cancel(item.id).catch(() => {});
-  await chrome.downloads.erase({ urlRegex: OLD_BACKUP_URL });
+  for (const item of await chrome.downloads.search({ urlRegex: OLD_BACKUP_URL })) {
+    if (item.byExtensionId !== undefined && item.byExtensionId !== chrome.runtime.id) continue;
+    if (item.state === "in_progress") await chrome.downloads.cancel(item.id).catch(() => {});
+    await chrome.downloads.erase({ id: item.id });
+  }
 }
 
 async function cancelPreviousBackup(): Promise<void> {
