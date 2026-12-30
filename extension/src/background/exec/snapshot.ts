@@ -25,6 +25,8 @@ import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { overlayHostSelector } from "../../shared/overlay.js";
 import { ensureEffectScript, readOnBackendNode } from "./page-call.js";
+import { memoCheckView } from "./memo-check.js";
+import { pageText } from "./page-text.js";
 import { readPdfTab } from "./pdf-text.js";
 
 const URL_MOVED_DURING_READ = '读取期间页面地址已变化，请重新读取当前页面。';
@@ -54,7 +56,7 @@ interface SnapshotBody {
 }
 
 export async function snapshot(
-  params: { tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
+  params: { reviewMemoRows?: number; tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
   sessionId: string = LEAD_SESSION_ID,
 ): Promise<{ text: string; tabId: number; documentId?:string; textEvidence?:PageTextEvidence; url?:string; translation?:TranslationDisplayState|null; marks?:HostDrawnMark[]; observation?:BrowserObservation }> {
   let tab = await resolveReadableTab(params.tabId, sessionId);
@@ -71,6 +73,8 @@ export async function snapshot(
   }
 
   const read = (seen: chrome.tabs.Tab) => withObservedDocumentIdentity(tabId, sessionId, async () => {
+    const memo = await memoCheckView(seen, params.reviewMemoRows, sessionId, pageText);
+    if (memo) return memo;
     const [result, display] = await Promise.all([
       snapshotTab(tabId, params.scope, sessionId),
       Promise.resolve().then(() => chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, world: 'ISOLATED', func: readPageDisplay })).then(r => r[0]?.result ?? null).catch(() => null),
@@ -99,7 +103,7 @@ export async function snapshot(
   try {
     captured = await read(tab);
   } catch (error) {
-    if (!(error instanceof Error) || (error.message !== URL_MOVED_DURING_READ && (error as {code?: unknown}).code !== 'STALE_DOCUMENT')) throw error;
+    if (params.reviewMemoRows !== undefined || !(error instanceof Error) || (error.message !== URL_MOVED_DURING_READ && (error as {code?: unknown}).code !== 'STALE_DOCUMENT')) throw error;
     if ((await waitForInteractive(tabId, PAGE_MOVE_WAIT_MS)).readiness === 'timeout') throw error;
     tab = await chrome.tabs.get(tabId);
     assertNoPendingDialog(tabId);

@@ -96,6 +96,7 @@ import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
 import { copiedValues, digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
+import { memoReviewRows } from "../../shared/memo-scope.js";
 import { canUsePageIndex, sitePage } from "../../shared/site-views.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
@@ -1943,7 +1944,7 @@ return;}
     const extras = (pages ?? []).filter((page, i, all) => page.tabId !== context?.tabId && all.findIndex((p) => p.tabId === page.tabId) === i);
 
     if (!extras.length) return "";
-    const parts = await Promise.all(extras.map((page) => this.readUserPageForPrompt(page, "task", "mentioned")));
+    const parts = await Promise.all(extras.map((page) => this.requestedPageForPrompt(page, "task", "mentioned")));
     const text = parts.filter((part): part is string => !!part).join("\n\n");
 
     return text ? `\n\n[MENTIONED TABS — pages the user pulled in with @]\n${text}` : "";
@@ -1973,18 +1974,23 @@ return;}
       : '没有读到同一页面的完整正文，整篇分析尚未开始。请等页面加载完成后重试。');
   }
 
+  private memoReviewLimit(): number | undefined {
+    return memoReviewRows([this.activeGoal ?? "", ...this.currentUserRequirements()].join("\n"));
+  }
+
   private async readInitialPage(context: PageContext | undefined, single: boolean): Promise<string | null> {
-    const fallback = () => this.readUserPageForPrompt(context, "task");
+    const fallback = () => this.requestedPageForPrompt(context, "task");
     if (!this.rpc || !single || !context || context.selection?.text || this.isSourcePreparationOnly ||
         isRestrictedPage(context.url) || !canUsePageIndex(context.url)) return fallback();
 
     const { tabId, url } = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const page = await this.rpc.call("page_text", {tabId, siteView:"index"}, PRE_OBSERVATION_TIMEOUT_MS)
+    const memoRows = sitePage(url) === "memos" ? this.memoReviewLimit() : undefined;
+    const page = await this.rpc.call("page_text", {tabId, siteView:"index", ...(memoRows ? {pick:{memoRows}} : {})}, PRE_OBSERVATION_TIMEOUT_MS)
       .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
     if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
     const index = siteSupplement(page, url, undefined);
-    if (!index || page?.tabId !== tabId) return fallback();
+    if (!index || page?.tabId !== tabId) return memoRows ? null : fallback();
 
     // WHY: Do not reuse an index as a complete source or infer that the rest of a dynamic page is unchanged.
     this.noProgressPolicy?.seedObserved(index);
@@ -2005,6 +2011,22 @@ return;}
     if (!reference) return unchangedPageObservationText(context);
     this.goalLedger.recordWholeSource(context.url, reference);
     return freshPageObservationText(context, this.quoteSources.mark(reference), "text", role);
+  }
+
+  private async requestedPageForPrompt(context: PageContext | undefined, phase: "task" | "steer", role: PageRole = "current"): Promise<string | null> {
+    const tabId = context?.tabId;
+
+    if (!this.rpc || !context || typeof tabId !== "number") return null;
+    if (isRestrictedPage(context.url)) return freshPageObservationText(context, RESTRICTED_PAGE_FACT, 'text', role);
+    const memoRows = sitePage(context.url) === "memos" ? this.memoReviewLimit() : undefined;
+    if (memoRows) {
+      const epoch = this.controlEpoch, run = this.deliveryRunId();
+      const result = await this.rpc.call("page_text", {tabId,siteView:"index",pick:{memoRows}}, PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null);
+      if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld() || !isRecord(result) || result.tabId !== tabId) return null;
+      const index = siteSupplement(result,context.url,undefined);
+      return index ? freshPageObservationText(context,index,"text",role) : null;
+    }
+    return this.readUserPageForPrompt(context,phase,role);
   }
 
   private async readUserPageForPrompt(context: PageContext | undefined, phase: "task" | "steer", role: PageRole = "current"): Promise<string | null> {
@@ -2976,7 +2998,7 @@ return;}
 
     try{
       const [observation, mentioned] = await Promise.all([
-        steerNeedsPageObservation(text) || options?.pages?.some((page) => page.tabId === context?.tabId) ? this.readUserPageForPrompt(context, "steer") : Promise.resolve(null),
+        steerNeedsPageObservation(text) || options?.pages?.some((page) => page.tabId === context?.tabId) ? this.requestedPageForPrompt(context, "steer") : Promise.resolve(null),
         this.mentionedPagesText(options?.pages, context),
       ]);
 
@@ -3491,7 +3513,19 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     page: () => {
       const rpc = this.rpc;
 
-      return rpc && { tab: () => rpc.getPageTarget?.() ?? null, call: (name, params, timeoutMs) => rpc.call(name, params, timeoutMs) };
+      if (!rpc) return null;
+      const rows = this.memoReviewLimit();
+      const tab = () => rpc.getPageTarget?.() ?? null;
+      if (!rows) return {tab, call: (name, params, ms) => rpc.call(name, params, ms)};
+      const scope = this.activeGoalPage, target = tab(), epoch = this.controlEpoch;
+      const current = () => this.activeGoalPage === scope && tab() === target && epoch === this.controlEpoch;
+      return {tab, call: async (name, params, ms) => {
+        if (!current()) return null;
+        const result = await rpc.call(name, {...params, reviewMemoRows:rows}, ms);
+        if (!current() || !isRecord(result) || result.tabId !== params.tabId) return null;
+        if (typeof result.url === "string" && sitePage(result.url) === "memos" && result.reviewScope !== "counts") return null;
+        return result;
+      }};
     },
     trace: () => this.runTrace,
     loop: () => this.session,

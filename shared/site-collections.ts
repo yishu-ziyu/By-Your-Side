@@ -1,6 +1,9 @@
+import { MAX_MEMO_ROWS } from "./memo-scope.js";
+
 export type CollectionRead = "index" | "read" | "discussion";
 
 export interface ReadOptions {
+  memoRows?: number;
   seenIds?: string[];
   section?: "text" | "bold" | "tags" | "links";
   query?: string;
@@ -33,6 +36,7 @@ export interface SiteItem {
 }
 
 export interface SiteCollection {
+  memoRows?: number;
   kind: "collection";
   page: CollectionKind;
   url: string;
@@ -100,11 +104,11 @@ export function collectionPreview(view: SiteCollection): string {
   if (view.page === "note") return heading + "\nOnly distinct carousel slides, excluding duplicates and comment photos. No comments or image contents read.";
   // WHY: A bounded episode/release directory is cheaper than another model turn. Open feeds have no natural end.
   const directory = view.page === "zhAnswer" || view.page === "zhArticle" || view.page === "biliVideo" || view.page === "releases" || view.page === "repository";
-  const limit = directory ? 24 : 5;
+  const limit = directory ? 24 : view.page === "memos" && Number.isInteger(view.memoRows) ? Math.min(MAX_MEMO_ROWS, Math.max(1, Number(view.memoRows))) : 5;
   const chosen = view.items.slice(0, limit);
   const active = view.items.find(item => item.active);
   let text = heading + "\n" + view.scope;
-  let shortened = view.items.length > chosen.length;
+  let shortened = view.items.length > chosen.length || (view.page === "memos" && Number(view.facts.loaded) > chosen.length);
   const line = (item: SiteItem) => view.page === "repository" && item.url ? item.url : [
       item.active ? "Current" : "",
       view.page === "memos" ? [item.position, "memoId=" + item.id].join(" | ")

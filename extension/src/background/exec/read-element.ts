@@ -1,6 +1,7 @@
 import {isolatedReadContext} from '../isolated-read-context.js';
 import {withObservedDocumentIdentity, recordObservedDocument, assertSameDocument} from "../observation-document.js";
 import {elementMatches, unsupportedPropertiesNote, validateElementRead, type ElementProperty, type ElementValue} from "../../../../shared/element-state.js";
+import { restrictMemoCheck } from "./memo-check.js";
 import { LEAD_SESSION_ID, type ToolContract } from "../../../../shared/protocol.js";
 import { axBackendNodeFor, isAxRef, snapshotRefKind } from "../axstate.js";
 import { parseTarget as sharedParseTarget, resolveArgs, resolveTargetSelector } from "../../shared/target.js";
@@ -554,6 +555,7 @@ async function readElementInner(
 
   if (tab.id == null) throw new Error(`标签页 ${tabId} 已关闭`);
   assertNoPendingDialog(tabId);
+  if (restrictMemoCheck(tab.url, params.reviewMemoRows)) throw new Error("核对笔记结构时不能读取正文元素。");
   const target = parseTarget(params.target);
 
   const checkDocument=async()=>{

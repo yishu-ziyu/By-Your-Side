@@ -40,7 +40,8 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
   const tag=pick.tag?.replace(/^#/,"").toLowerCase();
   const query=pick.query?.toLowerCase();
   const single = pick.memoId !== undefined || pick.position !== undefined;
-  const limit=index?6:single?1:12;
+  const memoRows=Number.isInteger(pick.memoRows)?Math.max(1,Math.min(20,Number(pick.memoRows))):5;
+  const limit=index?memoRows:single?1:12;
   for (const [order,entry] of memos.entries()){
     if (items.length>=limit)break;
     if (pick.position && order+1!==pick.position)continue;
@@ -66,6 +67,6 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     if (start && start>=slice.length) continue;
     items.push({id:reference(key),position,date,title:slice.slice(start,end),label,...(single && slice.length>end && end<=240_000?{nextOffset:end}:{})});
   }
-  return {kind:"collection",page,url:location.href,heading:"flomo",facts,items,
+  return {kind:"collection",page,url:location.href,heading:"flomo",facts,items,...(index?{memoRows}:{}),
     scope:"Loaded saved memos only, newest first by displayed date (ignore pinned order). Use memoId from the index or id from a match to keep reading the same item if the order changes. No drafts. Never infer a whole account count."};
 }
