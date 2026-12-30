@@ -4,7 +4,7 @@ import { test } from "node:test";
 type Region = { x: number; y: number; width: number; height: number; scale: number };
 const listener = { addListener() {}, removeListener() {} };
 const area = () => { const data: Record<string, unknown> = {}; return { get: async () => ({ ...data }), set: async (next: object) => { Object.assign(data, next); }, remove: async () => {} }; };
-const page = { url: "https://a.example/", width: 900, height: 800, dpr: 2, scrollX: 0, scrollY: 300, pinch: 1, pinchX: 0, pinchY: 0, contentHeight: 5000, zoom: 1 };
+const page = { url: "https://a.example/", width: 900, height: 800, dpr: 2, scrollX: 0, scrollY: 300, pinch: 1, pinchX: 0, pinchY: 0, contentHeight: 5000, zoom: 1, lost: [0, 0] };
 const base = { ...page };
 let captures: Array<{ clip?: Region; captureBeyondViewport?: boolean }> = [];
 let draws: number[][] = [];
@@ -32,7 +32,7 @@ Object.assign(globalThis, {
       captures.push(params);
       const size = params.clip ? { width: params.clip.width * params.clip.scale, height: params.clip.height * params.clip.scale } : page;
       const pixels = params.clip ? page.dpr / page.zoom : page.dpr;
-      return { data: image(Math.round(size.width * pixels), Math.round(size.height * pixels)) };
+      return { data: image(Math.round(size.width * pixels) - (params.clip ? 0 : page.lost[0]!), Math.round(size.height * pixels) - (params.clip ? 0 : page.lost[1]!)) };
     } },
   },
 });
@@ -72,6 +72,13 @@ test("页面缩放过：裁切按设备像素对准，视口的零头不当成�
   const zoomed = await shoot({ clip: { x: 10, y: 310, width: 100, height: 50 } }, { zoom: 1.1, dpr: 2.2, width: 818, height: 727 });
   assert.deepEqual([zoomed.resized, zoomed.shot.pixelWidth, zoomed.shot.pixelHeight], [false, 100, 50]);
   assert.deepEqual(draws[0]!.map(value => Math.round(value)), [22, 22, 220, 110, 0, 0, 100, 50]);
+});
+
+test("放大很多倍时拍原始像素：视口取整差几个像素，也不当成拍错", async () => {
+  const { shot, resized } = await shoot({ scale: "raw" }, { zoom: 2, dpr: 4, width: 451, height: 400, lost: [2, 0] });
+  assert.deepEqual([resized, shot.pixelWidth, shot.pixelHeight], [false, 1804, 1600]);
+  const half = await shoot({ scale: "raw" }, { zoom: 1.25, dpr: 2.5, width: 716, height: 473, lost: [0, -1] });
+  assert.deepEqual([half.resized, half.shot.pixelWidth, half.shot.pixelHeight], [false, 1790, 1183]);
 });
 
 test("双指放大后：拍到的就是用户眼前放大的那一块", async () => {

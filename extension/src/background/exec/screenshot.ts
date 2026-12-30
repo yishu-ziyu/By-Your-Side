@@ -94,6 +94,8 @@ async function cropRegion(dataUrl: string, captured: CaptureRegion, requested: C
 
     const width = Math.round(requested.width * outputDensity), height = Math.round(requested.height * outputDensity);
 
+    if (outputDensity === density && insideRegion(requested, captured) && Math.abs(bitmap.width - requested.width * density) <= 1 && Math.abs(bitmap.height - requested.height * density) <= 1) return dataUrl;
+
     if (width < 1 || height < 1) throw new Error("截图区域缩放后不足一个像素，请增大区域或比例");
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("2d");
@@ -333,10 +335,8 @@ function planCapture(view: ViewportMetrics, region: CaptureRegion, density: numb
   // WHY: 带 clip 时浏览器会把用户眼前的网页临时改成截图大小，拍完才改回来，窗口里露出大片空白，网页也会收到尺寸变化。
   // 看得到的内容直接取现成画面自己裁；屏幕外的内容没画出来，只有带 clip 才能拍对。
   if (density <= shownDensity && insideRegion(shown, region)) {
-    const untouched = density === shownDensity && insideRegion(region, shown);
-
     // WHY: innerWidth 舍掉了零头，乘回像素比后最多差一个 CSS 像素。
-    return { params: {}, finish: async dataUrl => untouched ? dataUrl : cropRegion(dataUrl, shown, region, shownDensity, density, shownDensity + 1) };
+    return { params: {}, finish: dataUrl => cropRegion(dataUrl, shown, region, shownDensity, density, shownDensity + 1) };
   }
 
   return {
