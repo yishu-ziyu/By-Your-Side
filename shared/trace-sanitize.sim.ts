@@ -174,6 +174,13 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     assert.ok(performance.now() - started < 5_000, `${Math.round(performance.now() - started)} 毫秒`);
   });
 
+  it("说明登录方式的中文句子不会被整句删掉，带引号的参数照样隐去", () => {
+    const text = "Authorization：OAuth 授权流程已经配好，订单页还有十二条未处理";
+    assert.equal(cleanHistoryText(text), text);
+    assert.match(String(redactStoredTrace(text)), /授权流程已经配好，订单页还有十二条未处理/);
+    for (const name of ["Token token", "OAuth oauth_token"]) assert.doesNotMatch(cleanHistoryText(`Authorization: ${name}="${placeholder("n7")}" 之后重试`), /val_/);
+  });
+
   it("版本号和日期不当成密钥", () => {
     for (const text of ["整理 token v1.2.3 的变更说明", "验证码 2026-12-31 上线", "密码 2024-10 更新过"]) assert.equal(cleanHistoryText(text), text);
   });
