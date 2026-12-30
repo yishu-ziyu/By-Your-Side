@@ -95,7 +95,7 @@ return value?this.store.receipt(value):undefined;
     const now = await recheck().catch(error => error instanceof TaskActionRejected ? { ...rejection(error), runId: previous.runId }
       : { status: 'unknown' as const, message: '执行结果尚无法确认；不会自动重做。', runId: previous.runId });
     if (!now || now.status === previous.status) return previous;
-    const { followUp: _followUp, taskState: _taskState, recovery: _recovery, ...rest } = previous;
+    const { followUp: _followUp, taskState: _taskState, recovery: _recovery, partial: _partial, ...rest } = previous;
     const receipt: TaskReceipt = { ...rest, ...now, updatedAt: Date.now() };
     if (now.status !== 'unknown') this.store.save(key, { ...saved, receipt });
     return receipt;

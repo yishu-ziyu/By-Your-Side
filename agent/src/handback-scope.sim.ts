@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { idleSession } from "../../scripts/acceptance/fixtures/agent-session.js";
-import { conversationWorld } from "../../scripts/acceptance/fixtures/conversation-world.js";
+import { conversationWorld, settle } from "../../scripts/acceptance/fixtures/conversation-world.js";
 import type { ServerMessage } from "../../shared/protocol.js";
 import type { TaskActionRequest, TaskReceipt } from "../../shared/task-actions.js";
 import { retryRequest } from "../../shared/task-retry.js";
@@ -21,7 +21,7 @@ function interrupted(): TaskProgressSnapshot {
 }
 
 async function open(state: "interrupted" | "unfinished" | "finished" | "running", options: { held?: boolean; available?: boolean; steer?: () => void } = {}) {
-  const resumed: TaskProgressSnapshot[] = [], receipts: TaskReceipt[] = [];
+  const resumed: TaskProgressSnapshot[] = [], receipts: TaskReceipt[] = [], order: string[] = [];
   const restored = state === "interrupted" ? interrupted() : null;
   let streaming = false, held = false;
   let send: (message: ServerMessage) => void = () => {};
@@ -41,6 +41,7 @@ async function open(state: "interrupted" | "unfinished" | "finished" | "running"
       },
       abort: () => {},
       steerCurrentTask: async () => options.steer?.(),
+      queueSteerForResume: (text: string) => { order.push(`补充:${text}`); },
       // WHY: 分派器不可用时走的是不带分项记录的补充。
       routeTaskInput: async () => { throw new SideCallError("timeout"); },
       settleAnswerGate: () => false,
@@ -84,7 +85,9 @@ async function open(state: "interrupted" | "unfinished" | "finished" | "running"
     await manager.handleMessage({ type: "task_action", request });
     return receipts.filter(item => item.requestId === request.requestId).at(-1)!;
   };
-  return { manager, resume, resumed, submit };
+  Object.assign((manager as unknown as { controls: object }).controls, { request: async (_id: string, _request: string, action: string) => { order.push(action); return { ok: true }; } });
+  const requirements = () => manager.getTaskProgress("default")?.recoveryInput?.requirements ?? ["整理订单"];
+  return { manager, resume, resumed, submit, order, requirements };
 }
 
 const HANDOFF_WORDS = /暂停|交还/;
@@ -184,5 +187,126 @@ test("分派要求存不下的补充：不给原样重试", async () => {
     const q = await w.send("default", { text: "再加一列", action: "steer" });
     assert.equal(w.last("default", q)?.status, "rejected");
     assert.equal(w.last("default", q)?.recovery, "none");
+  } finally { w.manager.dispose(); }
+});
+
+for (const state of ["interrupted", "unfinished"] as const) {
+  test(`页面没交给用户（${state}）：语音顺带说的要求和限制也记进原任务`, async () => {
+    for (const text of ["继续，日期列也带上", "继续，但是别发出去"]) {
+      const h = await open(state);
+      try {
+        const receipt = await h.resume(text, "voice");
+        assert.equal(receipt.status, "accepted", receipt.message);
+        assert.equal(h.resumed.length, 1);
+        assert.equal(h.resumed[0]!.recoveryInput?.requirements.at(-1), text);
+      } finally { h.manager.dispose(); }
+    }
+  });
+
+  test(`页面没交给用户（${state}）：延后和部分否定里没有马上继续的话，不执行`, async () => {
+    const h = await open(state);
+    try {
+      for (const source of ["text", "voice"] as const) {
+        for (const text of ["别继续了", "别再继续", "明天再继续", "晚点继续", "下次继续，日期列也带上"]) {
+          const receipt = await h.resume(text, source);
+          assert.equal(receipt.status, "rejected", `${source} ${text}`);
+          assert.doesNotMatch(receipt.message, HANDOFF_WORDS, text);
+        }
+      }
+      assert.equal(h.resumed.length, 0);
+      assert.deepEqual(h.requirements(), ["整理订单"]);
+    } finally { h.manager.dispose(); }
+  });
+
+  test(`页面没交给用户（${state}）：只带语气词的继续不记成新要求`, async () => {
+    for (const text of ["继续啊", "继续一下", "继续啊继续啊"]) {
+      const h = await open(state);
+      try {
+        const receipt = await h.resume(text);
+        assert.equal(receipt.status, "accepted", `${text} ${receipt.message}`);
+        assert.deepEqual(h.resumed[0]!.recoveryInput?.requirements, ["整理订单"], text);
+      } finally { h.manager.dispose(); }
+    }
+  });
+}
+
+test("接不下去时，顺带说的话也不先写进原任务", async () => {
+  const h = await open("interrupted", { available: false });
+  try {
+    const receipt = await h.resume("继续，日期列也带上");
+    assert.equal(receipt.status, "rejected");
+    assert.equal(receipt.recovery, "retry");
+    assert.deepEqual(h.requirements(), ["整理订单"]);
+  } finally { h.manager.dispose(); }
+});
+
+test("交给用户时带补充的继续：先存补充再交还", async () => {
+  const h = await open("running", { held: true });
+  try {
+    const receipt = await h.resume("继续原任务，日期列也带上");
+    assert.equal(receipt.status, "applied", receipt.message);
+    assert.deepEqual(h.order, ["补充:日期列也带上", "resume"]);
+  } finally { h.manager.dispose(); }
+});
+
+test("网页关注：继续时带的修改按修改原委托处理", async () => {
+  const revised: string[] = [], continued: string[] = [], controls: string[] = [];
+  let continuation: Record<string, unknown> = { state: "PAUSED", url: page.url, condition: { description: "价格变化" } };
+  const snapshot = () => ({ state: "idle", runId: "r", continuation, recoveryInput: { requirements: ["盯价格"] } });
+  const manager = Object.assign(Object.create(ConversationManager.prototype), {
+    lifecycle: "connected", controlVersions: new Map(), pendingStarts: new Set(), checkpointResumes: new Set(), taskRecords: { get() {} },
+    entries: new Map([["c", { summary: {}, runtime: {
+      session: { isHeld: () => false, isStreaming: () => false, settleAnswerGate: () => false, continueCondition: async () => { continued.push("run"); } },
+      control: { isGroupHeld: () => false },
+    } }]]),
+    observers: new Map([["c", { resume: async () => { controls.push("resume"); }, control: async (name: string) => { controls.push(name); } }]]),
+    progress: new Map([["c", {
+      recordRequirement: (text: string) => { revised.push(text); return () => {}; }, recordUserTurn() {}, reviseResults() {},
+      snapshot, setContinuation: (next: Record<string, unknown>) => { continuation = next; },
+    }]]),
+    taskQueue: { get() {} }, getTaskProgress: snapshot, saveContinuation: async () => {}, queueTaskView() {}, continuesOpenTask: async () => false,
+  });
+  const text = "继续，价格低于 100 再提醒";
+  const receipt = await manager.executeDispatchedTaskAction({ conversationId: "c", requestId: "d", expectedRunId: "r", source: "text", action: "resume", text, context: page }, "任务", () => true);
+  assert.equal(receipt.status, "accepted", receipt.message);
+  assert.deepEqual(revised, [text]);
+  assert.deepEqual(controls, ["revise"]);
+  assert.deepEqual(continued, ["run"]);
+});
+
+test("重启后停着的待办：延后的话不启动，带的要求并进待办", async () => {
+  const first = conversationWorld();
+  await first.queued("占第二个名额");
+  const waiting = await first.queued("第三件，排队");
+  const saved = first.saved();
+  first.manager.dispose();
+  const back = conversationWorld(saved);
+  try {
+    await back.manager.ensureDefault();
+    await settle();
+    assert.equal(back.job(waiting)?.state, "suspended");
+    const later = await back.send(waiting, { action: "resume", expectedRunId: null, text: "明天再继续" });
+    assert.equal(back.last(waiting, later)?.status, "rejected");
+    assert.equal(back.job(waiting)?.state, "suspended");
+    await back.send(waiting, { action: "resume", expectedRunId: null, text: "继续，日期列也带上" });
+    await settle();
+    assert.match(back.started(waiting).join(), /第三件，排队[\s\S]*日期列也带上/);
+  } finally { back.manager.dispose(); }
+});
+
+test("一句话拆成两项、只送到一项：写明部分未送达", async () => {
+  let n = 0;
+  const w = conversationWorld(undefined, {
+    rejectSteer: () => ++n === 2,
+    route: (_text, tasks) => ["加日期列，", "再加备注列"].map(text => ({ action: "steer", text, taskId: tasks[0]!.id })),
+  });
+  try {
+    await w.manager.ensureDefault();
+    await w.send("default", { text: "整理订单" });
+    const q = await w.send("default", { text: "加日期列，再加备注列", action: "steer" });
+    const receipt = w.last("default", q)!;
+    assert.equal(receipt.status, "rejected");
+    assert.match(receipt.message, /^部分未送达：/);
+    assert.equal(receipt.partial, true);
   } finally { w.manager.dispose(); }
 });

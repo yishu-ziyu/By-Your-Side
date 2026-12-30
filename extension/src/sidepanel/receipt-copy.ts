@@ -48,7 +48,7 @@ export function receiptCopy(receipt: TaskReceipt, selectedConversationId: string
   }
 
   // WHY: 这是这条消息唯一的文字记录；发了下一条之后，也要看得出它没有送到。
-  const undelivered = receipt.status === "rejected" && !!receipt.text && ["start", "steer", "resume"].includes(receipt.action);
+  const undelivered = receipt.status === "rejected" && !receipt.partial && !!receipt.text && ["start", "steer", "resume"].includes(receipt.action);
   const said = `${undelivered ? "未送达：" : ""}${receipt.message}`;
 
   return { summary: local ? said : `${receipt.targetTitle} · ${said}`, detail, collapsed: false };

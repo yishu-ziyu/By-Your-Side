@@ -37,6 +37,17 @@ export function confirmsHandback(reply: string, choices?: readonly string[]): bo
   return !!option && !handoffVeto(option);
 }
 
+const particles = /啊|呀|哈|啦|哦|喔|嘛|呗|一下/gu; // WHY: hardcode-ok 语气词不带要求。
+
+// WHY: 页面没交给用户时，话里要有一个分句本身就是马上执行的继续指令，其余分句算补充；“明天再继续”“别继续了”拆不出这样的分句。
+export function splitResume(text: string): { supplement: boolean } | null {
+  if (handoffVeto(text)) return null;
+  if (confirmsHandback(text)) return { supplement: false };
+  const clauses = text.split(/[，,。.;；!！、\n]+/u).map(clause => clause.replace(particles, "").trim()).filter(Boolean);
+  const rest = clauses.filter(clause => !confirmsHandback(clause));
+  return rest.length < clauses.length ? { supplement: rest.length > 0 } : null;
+}
+
 // WHY: keep the question intact. Number labels in place when all choices are already named, otherwise show an ordered list.
 export function numberedHandoffQuestion(ask: string, choices: readonly string[]): string | null {
   let result = "", start = 0;

@@ -58,7 +58,7 @@ import {endingFromResults,resultHasWriteEffect,resultLocksWhenUnknown} from '../
 import { outcomeOf, queueEndOf, recordStateOf, stateIs } from '../../shared/task-state.js';
 import type {TaskHistoryEntry} from '../../shared/task-history.js';
 import { warmUpStarted } from './warm-connection.js';
-import { confirmsHandback, handoffVeto, RESUME_UNCONFIRMED } from '../../shared/handoff-choice.js';
+import { confirmsHandback, handoffVeto, RESUME_UNCONFIRMED, splitResume } from '../../shared/handoff-choice.js';
 import { HELD_BY_OTHER_TASK_ERROR } from "../../shared/control.js";
 import { TaskRecordStore } from './task-record-store.js';
 import { TASK_RECORD_TEXT_MAX, type TaskRecord } from '../../shared/task-record.js';
@@ -69,7 +69,7 @@ import { inputFingerprint, planInput, sameMaterial, taskRecordId, textInputId, w
 import { attemptId } from '../../shared/task-retry.js';
 
 type Runtime = Awaited<ReturnType<typeof createConversationRuntime>>;
-type RetryOutcome = Pick<TaskReceipt, 'action' | 'status' | 'runId' | 'message' | 'recovery'>;
+type RetryOutcome = Pick<TaskReceipt, 'action' | 'status' | 'runId' | 'message' | 'recovery' | 'partial'>;
 
 const delivered = (receipt: TaskReceipt) => ['accepted','applied','queued'].includes(receipt.status);
 
@@ -77,6 +77,12 @@ const delivered = (receipt: TaskReceipt) => ['accepted','applied','queued'].incl
 function sharedRecovery(receipts: readonly TaskReceipt[]): NonNullable<TaskReceipt['recovery']> {
   const refused = receipts.filter(receipt => !delivered(receipt));
   return refused.length && refused.every(receipt => receipt.recovery === 'retry') ? 'retry' : 'none';
+}
+
+// WHY: 聚合回执是这句话唯一的文字记录。送到了一部分却写成整句没送达，用户重打一遍会把做过的再做一次。
+function refusal(message: string, receipts: readonly TaskReceipt[], partial: boolean) {
+  return { status: 'rejected' as const, recovery: sharedRecovery(receipts),
+    ...(partial ? { partial: true as const, message: `部分未送达：${message}` } : { message }) };
 }
 
 type DispatchOptions = UserInputOptions & {rootInput?:string; handoffInput?:string; multipleActions?:boolean; pinnedRun?:boolean};
@@ -96,6 +102,24 @@ function continuationInput(text:string):{amendment?:string}|null {
 }
 
 function isInterruptedResumeText(text:string):boolean { return continuationInput(text)!==null; }
+
+// WHY: 同意继续只在这里拆一次：话里有没有马上继续的指令，要交给续做路径的补充是什么。拆不出来就拒绝。
+function resumeConsent(request: TaskActionRequest, handedOver: boolean, input?: DispatchOptions): { amendment?: string } {
+  // WHY: 继续按钮不带话。
+  if (request.source !== 'voice' && request.text === undefined) return {};
+  const text = request.text ?? '';
+  // WHY: 只拆出一步时，规划器的复述不能替掉用户原话；拆出多步时，其余内容由各自的步骤送达。
+  const said = input?.multipleActions ? text : input?.handoffInput ?? text;
+  const compound = continuationInput(said);
+  const split = compound ? null : splitResume(said);
+  // WHY: 整句确认只管交接。页面没交给用户时，回话不能让人去找不存在的交还按钮。
+  const whole = request.source === 'text' && isInterruptedResumeText(text) || confirmsHandback(text);
+  if (handoffVeto(input?.handoffInput ?? text) || !compound && !split || handedOver && !whole) {
+    throw new TaskActionRejected(handedOver ? "任务仍在暂停。请明确说“继续”或点「交还」。" : "这句没有当作继续，什么都没执行。要接着做，请说“继续”。", 'none');
+  }
+  const amendment = compound ? compound.amendment : split?.supplement ? said.trim() : undefined;
+  return amendment ? { amendment } : {};
+}
 
 interface ConversationEntry { summary: ConversationSummary; runtime: Runtime; creationRequestId?: string }
 
@@ -426,10 +450,10 @@ export class ConversationManager {
       catch { throw new TaskActionRejected('分派要求未能保存，没有启动。请重试。', request.action === 'start' ? 'retry' : 'none'); }
     }
     const receipts = await this.executePlan(request, plan, stillCurrent, internal, false);
-    const accepted = receipts.every(delivered);
     if (!internal) this.emitReceipt({requestId:request.requestId,conversationId:origin,source:request.source,action:request.action,runId:this.getTaskProgress(origin)?.runId??null,
-      text:request.text,targetTitle:'任务安排',...(accepted?{status:'accepted' as const}:{status:'rejected' as const,recovery:sharedRecovery(receipts)}),
-      message:accepted?'已分派到对应任务。':receipts.map(receipt=>receipt.message).join('；'),updatedAt:Date.now()});
+      text:request.text,targetTitle:'任务安排',updatedAt:Date.now(),
+      ...(receipts.every(delivered) ? {status:'accepted' as const,message:'已分派到对应任务。'}
+        : refusal(receipts.map(receipt=>receipt.message).join('；'), receipts, receipts.some(delivered)))});
     return {receipts};
   }
 
@@ -444,6 +468,18 @@ export class ConversationManager {
 
   private async executePlan(request: TaskActionRequest, plan: InputPlan, stillCurrent: () => boolean, durable: boolean, retry: boolean) {
     const receipts: TaskReceipt[] = [];
+    try {
+      await this.deliverParts(request, plan, receipts, stillCurrent, durable, retry);
+    } catch (error) {
+      // WHY: 别的分项已经送到，这一项的拒绝只能算在它自己头上，不能让整句变成没送达。
+      if (!(error instanceof TaskActionRejected) || plan.parts.length === 1 || !plan.parts.some(part => part.state === 'accepted')) throw error;
+      receipts.push({ requestId: request.requestId, conversationId: plan.origin, source: request.source, action: request.action, runId: request.expectedRunId,
+        text: request.text ?? '', targetTitle: '任务安排', status: 'rejected', recovery: error.recovery, message: error.message, updatedAt: Date.now() });
+    }
+    return receipts;
+  }
+
+  private async deliverParts(request: TaskActionRequest, plan: InputPlan, receipts: TaskReceipt[], stillCurrent: () => boolean, durable: boolean, retry: boolean): Promise<void> {
     const origin = plan.origin;
     const attempt = retry ? textInputId(origin, request.requestId) : request.requestId;
     const partId = (prefix: string, i: number) => plan.parts.length === 1 ? prefix : `${prefix}-${i}`;
@@ -508,7 +544,6 @@ export class ConversationManager {
       if (durable) await this.taskRecords.savePlan(plan);
       if (!received && part.action !== 'start') break;
     }
-    return receipts;
   }
 
   continuationEnabled: () => boolean = () => false;
@@ -1915,6 +1950,13 @@ return;}
           if(!original||!request.context||pageRecoveryKey(request.context.tabId,request.context.url)?.urlHash!==original.urlHash)throw new TaskActionRejected('请先打开这项待办原来的页面再继续；原要求和附件仍保留。', 'none');
         }
 
+        const amendment=request.action==='resume'?resumeConsent(request,false,inputOptions).amendment:undefined;
+
+        if(amendment&&waiting.state==='suspended'){
+          try{this.taskQueue.revise(request.conversationId,amendment,request);}
+          catch(error){throw new TaskActionRejected(error instanceof Error?error.message:'修改未保存。','none');}
+        }
+
         const result=request.action==='abort'?this.taskQueue.cancel(request.conversationId):request.action==='steer'?this.taskQueue.revise(request.conversationId,request.text??'',request):request.action==='status'?this.taskQueue.get(request.conversationId)?.receipt:request.action==='resume'?this.taskQueue.resumePending(request.conversationId,request.context):undefined;
 
         if(!result)throw new TaskActionRejected('待办已变化，这条操作未执行。', 'none');
@@ -1960,7 +2002,8 @@ return receipt;
     const resolved = await this.resolveDispatchedRequest(originalRequest, entry, initialSnapshot, inputOptions?.conversationOnly);
     let request = resolved.request;
     let snapshot = initialSnapshot;
-    const { continuation, explicitAmendment } = this.consentToResume(request, resolved, entry, snapshot, inputOptions?.handoffInput);
+    const consent = this.consentToResume(request, resolved.explicitAmendment, entry, snapshot, inputOptions);
+    request = consent.request;
 
     const delegated = await this.handleDelegationAction(request, entry, snapshot);
     if (delegated.receipt) return delegated.receipt;
@@ -1969,7 +2012,7 @@ return receipt;
     if (request.action === 'status') return { status: 'applied' as const, runId: snapshot.runId ?? null, message: progressSpeech(snapshot) };
     if (!this.connected && request.action !== 'abort') throw new TaskActionRejected('连接尚未恢复，原任务和待办已保留。', 'retry');
 
-    const prepared = await this.prepareCheckpointContinuation(originalRequest, request, continuation, explicitAmendment, entry, snapshot);
+    const prepared = await this.prepareCheckpointContinuation(originalRequest, request, consent.amendment, consent.explicitAmendment, entry, snapshot);
     request = prepared.request;
     snapshot = prepared.snapshot;
 
@@ -1977,7 +2020,7 @@ return receipt;
     if (checkpointReceipt) return checkpointReceipt;
     if (request.action === 'start') return this.startDispatchedTask(request, title, entry, snapshot, stillCurrent, inputOptions);
     if (request.action === 'pause' || request.action === 'resume' || request.action === 'abort') {
-      return this.controlDispatchedTask(request, request.action, entry, snapshot);
+      return this.controlDispatchedTask(request, request.action, entry, snapshot, consent.amendment);
     }
     if (request.action !== 'steer') throw new TaskActionRejected('这项调度能力尚未开放。', 'none');
     return this.steerDispatchedTask(request, entry, snapshot, inputOptions, stillCurrent);
@@ -1988,7 +2031,7 @@ return receipt;
     entry: ConversationEntry,
     snapshot: TaskProgressSnapshot,
     conversationOnly = false,
-  ): Promise<{ request: TaskActionRequest; continuation: { amendment?: string } | null; explicitAmendment: boolean }> {
+  ): Promise<{ request: TaskActionRequest; explicitAmendment: boolean }> {
     const settledRequest = this.normalizeTextRequest(originalRequest);
     const continuation = !conversationOnly && settledRequest.source === 'text' ? continuationInput(settledRequest.text ?? '') : null;
     const explicitAmendment = !!continuation?.amendment && !!snapshot.runId && !!snapshot.recoveryInput;
@@ -2011,27 +2054,27 @@ return receipt;
     if (request.expectedControlVersion !== undefined && request.expectedControlVersion !== (this.controlVersions.get(request.conversationId) ?? 0)) {
       throw new TaskActionRejected('页面归属又变了，旧计划的后续步骤没有执行。', 'none');
     }
-    return { request, continuation, explicitAmendment };
+    return { request, explicitAmendment };
   }
 
   private consentToResume(
     request: TaskActionRequest,
-    resolved: { continuation: { amendment?: string } | null; explicitAmendment: boolean },
+    explicitAmendment: boolean,
     entry: ConversationEntry,
     snapshot: TaskProgressSnapshot,
-    handoffInput?: string,
-  ): { continuation: { amendment?: string } | null; explicitAmendment: boolean } {
-    const text = request.text ?? '';
-    if (request.action !== 'resume' || request.source !== 'voice' && request.text === undefined) return resolved;
-    // WHY: 整句确认只管交接。页面没交给用户时只挡否定、提问和等待，回话也不能让人去找不存在的交还按钮。
+    inputOptions?: DispatchOptions,
+  ): { request: TaskActionRequest; amendment?: string; explicitAmendment: boolean } {
+    if (request.action !== 'resume') return { request, explicitAmendment };
     const handedOver = entry.runtime.session.isHeld() || entry.runtime.control.isGroupHeld();
-    const plain = !!resolved.continuation || confirmsHandback(text);
-    if (handoffVeto(handoffInput ?? text) || handedOver && !plain) {
-      throw new TaskActionRejected(handedOver ? "任务仍在暂停。请明确说“继续”或点「交还」。" : "这句没有当作继续，什么都没执行。", 'none');
+    const { amendment } = resumeConsent(request, handedOver, inputOptions);
+    if (!amendment) return { request, explicitAmendment };
+    const delegation = snapshot.continuation;
+    if (delegation && this.observers.has(request.conversationId) && !['COMPLETED', 'STOPPED', 'FAILED'].includes(delegation.state)) {
+      if (handedOver) throw new TaskActionRejected('页面还在你手上，这句没有执行。请先单独说“继续”，再说要改什么。', 'none');
+      // WHY: 网页关注的“继续”只恢复观察，带着要求时按修改原委托办。
+      return { request: { ...request, action: 'steer', text: amendment }, explicitAmendment };
     }
-    if (handedOver || plain || request.source !== 'text' || !text.trim()) return resolved;
-    // WHY: 这句话不只是一句“继续”时，原话随原任务带上，不能只续做、把后半句丢掉。
-    return { continuation: { amendment: text.trim() }, explicitAmendment: !!snapshot.runId && projectTaskView(snapshot).resumable };
+    return { request, amendment, explicitAmendment: explicitAmendment || !!snapshot.runId && projectTaskView(snapshot).resumable };
   }
 
   private async handleDelegationAction(
@@ -2089,15 +2132,18 @@ return receipt;
   private async prepareCheckpointContinuation(
     originalRequest: TaskActionRequest,
     initialRequest: TaskActionRequest,
-    continuation: { amendment?: string } | null,
+    amendment: string | undefined,
     explicitAmendment: boolean,
     entry: ConversationEntry,
     initialSnapshot: TaskProgressSnapshot,
   ): Promise<{ request: TaskActionRequest; snapshot: TaskProgressSnapshot }> {
     let request = initialRequest;
     let snapshot = initialSnapshot;
-    const amendment = request.action === 'resume' && originalRequest.source === 'text' ? continuation?.amendment : undefined;
-    if (amendment && (snapshot.state === 'interrupted' || stateIs(snapshot.state, 'idle', 'failed') && explicitAmendment)) {
+    const picksUp = request.action === 'resume'
+      && (snapshot.state === 'interrupted' || stateIs(snapshot.state, 'idle', 'failed') && (projectTaskView(snapshot).resumable || explicitAmendment));
+    // WHY: 先确认接得下去再写记录。写完才拒绝的话，回执写着未送达，原任务里却已经多了这句。
+    if (picksUp) this.assertCanResume(request, entry, snapshot);
+    if (amendment && picksUp) {
       const progress = this.progress.get(request.conversationId)!;
       const rollback = progress.recordRequirement(amendment, undefined, request.attachments);
       try {
@@ -2124,12 +2170,23 @@ return receipt;
     if (stateIs(snapshot.state, 'idle', 'failed') && (projectTaskView(snapshot).resumable || explicitAmendment)
       && (request.action === 'resume' || request.action === 'start' && isInterruptedResumeText(request.text ?? ''))) {
       if (request.action !== 'resume') throw new TaskActionRejected('请继续原任务，不要将未完成事项重新登记为新任务。', 'none');
-      if (!request.context?.tabId || !entry.runtime.session.available) throw new TaskActionRejected('继续前需要当前页面和可用模型，原任务的未完成记录保持不变。', entry.runtime.session.available ? 'none' : 'retry');
       this.progress.get(request.conversationId)!.interrupt('manual_continuation');
       snapshot = this.getTaskProgress(request.conversationId)!;
       this.publishRunIdentity(request.conversationId);
     }
     return { request, snapshot };
+  }
+
+  private assertCanResume(request: TaskActionRequest, entry: ConversationEntry, snapshot: TaskProgressSnapshot): void {
+    const available = entry.runtime.session.available;
+    if (snapshot.state === 'interrupted') {
+      if (!request.expectedRunId || !snapshot.goal) throw new TaskActionRejected('没有可以接着做的原任务。', 'none');
+      if (this.checkpointResumes.has(request.conversationId)) throw new TaskActionRejected('正在恢复原任务，不用再点继续。', 'none');
+    } else if (!request.context?.tabId || !available) {
+      throw new TaskActionRejected('继续前需要当前页面和可用模型，原任务的未完成记录保持不变。', available ? 'none' : 'retry');
+    }
+    if (this.runningTasks() >= 2) throw new TaskActionRejected('现在同时做的任务太多，原任务还在，稍后再继续。', 'retry');
+    if (!available) throw new TaskActionRejected('当前模型不可用，原任务还在。', 'retry');
   }
 
   private async resumeOrPauseInterruptedTask(
@@ -2139,10 +2196,7 @@ return receipt;
     stillCurrent: () => boolean,
   ) {
     if (request.action === 'resume' && snapshot.state === 'interrupted') {
-      if (!request.expectedRunId || !snapshot.goal) throw new TaskActionRejected('没有可以接着做的原任务。', 'none');
-      if (this.checkpointResumes.has(request.conversationId)) throw new TaskActionRejected('正在恢复原任务，不用再点继续。', 'none');
-      if (this.runningTasks() >= 2) throw new TaskActionRejected('现在同时做的任务太多，原任务还在，稍后再继续。', 'retry');
-      if (!entry.runtime.session.available) throw new TaskActionRejected('当前模型不可用，原任务还在。', 'retry');
+      this.assertCanResume(request, entry, snapshot);
       this.pendingStarts.add(request.conversationId);
       this.checkpointResumes.add(request.conversationId);
       const version = this.controlVersions.get(request.conversationId) ?? 0;
@@ -2312,6 +2366,7 @@ return receipt;
     action: 'pause' | 'resume' | 'abort',
     entry: ConversationEntry,
     snapshot: TaskProgressSnapshot,
+    amendment?: string,
   ) {
     if (!request.expectedRunId) throw new TaskActionRejected('当前没有可控制的任务。', 'none');
     if (action === 'resume' && !entry.runtime.session.isHeld() && !entry.runtime.control.isGroupHeld()) {
@@ -2321,6 +2376,9 @@ return receipt;
     if (action !== 'resume' && !stateIs(snapshot.state, 'running', 'paused', ...(action === 'abort' ? ['cancelled', 'interrupted'] as const : []))) {
       throw new TaskActionRejected('当前没有正在执行的任务，操作未执行。', 'none');
     }
+    // WHY: 交还一生效就接着做，补充要先存进去。
+    if (amendment) await this.deliverRequirement({ ...request, text: amendment }, entry, request.expectedRunId, () =>
+      entry.runtime.session.queueSteerForResume(amendment, request.context, request.attachments, request.pages));
     this.controlVersions.set(request.conversationId, (this.controlVersions.get(request.conversationId) ?? 0) + 1);
     const result = await this.controls.request(request.conversationId, request.requestId, action, request.expectedRunId, request.scope, request.tabId);
     if (!result.ok) {
@@ -3141,7 +3199,8 @@ return true;}
     const outstanding = plan.parts.some(part => part.state !== 'accepted');
     const receipts = await this.executePlan(request, plan, () => true, true, true);
     const failed = receipts.find(r => !['accepted', 'queued', 'applied'].includes(r.status));
-    if (failed) return { ...base, status: failed.status, message: failed.message, recovery: failed.recovery };
+    if (failed?.status === 'rejected') return { ...base, ...refusal(failed.message, [failed], plan.parts.some(part => part.state === 'accepted')) };
+    if (failed) return { ...base, status: failed.status, message: failed.message };
     return { ...base, status: 'accepted', message: outstanding ? '已补交之前未送达的部分。' : '这条已经收到，不会再做一遍。' };
   }
 
@@ -3277,8 +3336,10 @@ return true;}
     const accepted = routed.receipts?.every(receipt => ['accepted','applied','queued'].includes(receipt.status));
     const waiting = routed.receipts?.find(receipt => (receipt.taskState === 'interrupted' || receipt.taskState === 'paused') && receipt.conversationId === request.conversationId);
     if (accepted && waiting) return { action: waiting.action, status: waiting.status, runId: waiting.runId, message: waiting.message, taskState: waiting.taskState };
-    return {...(accepted?{status:'accepted' as const}:{status:'rejected' as const,recovery:sharedRecovery(routed.receipts??[])}), runId:this.getTaskProgress(request.conversationId)?.runId??null,
-      message:accepted?'已分派到对应任务。':routed.receipts?.map(receipt=>receipt.message).join('；')??'任务没有分派。'};
+    const receipts = routed.receipts ?? [];
+    return {...(accepted ? {status:'accepted' as const,message:'已分派到对应任务。'}
+      : refusal(receipts.map(receipt=>receipt.message).join('；') || '任务没有分派。', receipts, receipts.some(delivered))),
+      runId:this.getTaskProgress(request.conversationId)?.runId??null};
   }
 
   private async dispatchTextInput(request: TaskActionRequest): Promise<void> {

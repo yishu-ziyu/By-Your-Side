@@ -68,3 +68,8 @@ test("对话里的回执是唯一的文字记录，并写明这句没送达", ()
   assert.equal(copy.collapsed, false);
   assert.equal(copy.summary, "未送达：原任务已停止或发生变化，操作未执行。");
 });
+
+test("只送到一部分的回执，不写成整句未送达", () => {
+  const copy = receiptCopy({ ...rejected("none", "部分未送达：修改已送达当前任务：加日期列；补充未送达"), partial: true } as TaskReceipt, "c");
+  assert.equal(copy.summary, "部分未送达：修改已送达当前任务：加日期列；补充未送达");
+});
