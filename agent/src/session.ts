@@ -2019,8 +2019,7 @@ return;}
     return rows || otherTitle ? {reviewSourceUrl:url} : {};
   }
 
-  private autoReadLimit({url,tabId}: PageContext): number | "title" | undefined {
-    const policy = this.memoReviewScope();
+  private autoReadLimit({url,tabId}: PageContext, policy = this.memoReviewScope()): number | "title" | undefined {
     return sitePage(url) === "memos" ? policy.rows : titleOnlyFor(policy.otherTitle,tabId,url) ? "title" : undefined;
   }
 
@@ -2029,12 +2028,14 @@ return;}
     if (!this.rpc || !single || !context || context.selection?.text || this.isSourcePreparationOnly ||
         isRestrictedPage(context.url) || !canUsePageIndex(context.url)) return fallback();
 
-    const limit = this.autoReadLimit(context);
+    const policy = this.memoReviewScope();
+    const limit = this.autoReadLimit(context,policy);
     if (limit === "title") return fallback();
-    if (limit) return this.readMemoIndex(context, limit);
+    // WHY: Preserve the URL binding for a mixed task even when this particular tab allows normal reads.
+    if (policy.rows || policy.otherTitle) return this.readBoundIndex(context, limit);
     const { tabId, url } = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const page = await this.rpc.call("page_text", {tabId, siteView:"index", ...this.reviewSource(url)}, PRE_OBSERVATION_TIMEOUT_MS)
+    const page = await this.rpc.call("page_text", {tabId, siteView:"index"}, PRE_OBSERVATION_TIMEOUT_MS)
       .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
     if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
     if (this.autoReadLimit(context) !== undefined) return null;
@@ -2043,15 +2044,16 @@ return;}
     return this.presentIndex(context, index, start);
   }
 
-  private async readMemoIndex(context: PageContext, memoRows: number, role?: PageRole): Promise<string | null> {
+  private async readBoundIndex(context: PageContext, memoRows: number | undefined, role?: PageRole): Promise<string | null> {
     if (!this.rpc) return null;
     const {tabId,url} = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const result = await this.rpc.call("page_text", {tabId,siteView:"index",pick:{memoRows},reviewSourceUrl:url}, PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null);
-    if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld() || !isRecord(result) || result.tabId !== tabId) return null;
-    if (this.memoReviewLimit() !== memoRows) return null;
-    const index = siteSupplement(result,url,undefined);
-    if (!index) return null;
+    const pick = memoRows ? {memoRows} : undefined;
+    const result = await this.rpc.call("page_text", {tabId,siteView:"index",pick,reviewSourceUrl:url}, PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null);
+    if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld() || this.autoReadLimit(context) !== memoRows) return null;
+    if (result && (!isRecord(result) || result.tabId !== tabId || result.url !== url)) return null;
+    const index = siteSupplement(isRecord(result) ? result : null,url,undefined);
+    if (!index) return memoRows ? null : this.requestedPageForPrompt(context,"task");
     return role ? freshPageObservationText(context,index,"text",role) : this.presentIndex(context,index,start);
   }
 
@@ -2089,7 +2091,7 @@ return;}
       "[Tab title only. Do not read this page's body.]",
       wrapPageContent(redactCredentialText(context.title ?? ""), { tabId, title: "", url: redactCredentialText(context.url) }),
     ].join("\n");
-    if (memoRows) return this.readMemoIndex(context,memoRows,role);
+    if (memoRows) return this.readBoundIndex(context,memoRows,role);
     return this.readUserPageForPrompt(context,phase,role);
   }
 
