@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { assistantReply, scriptedHost, makeLoop, makeModels, type SessionModule } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { loadBundled } from "../../scripts/checks/bundled.js";
+import {titleOnlyFor, type TitleLimit} from "../../shared/memo-pages.js";
 import type { PageContext } from "../../shared/protocol.js";
 import { TaskProgress } from "./task-progress.js";
 import type { ToolRpc } from "./rpc.js";
@@ -29,7 +30,7 @@ type Internal = {
   queueSteerForResume(text:string,context?:PageContext):void;
   continueAfterHandback(context:PageContext,snapshot:string):Promise<boolean>;
   promptWithFreshPageObservation(loop:ReturnType<typeof makeLoop>,text:string,context:PageContext,images:never[],pages?:PageContext[]):Promise<void>;
-  steerCurrentTask(text:string,context?:PageContext):Promise<void>;
+  steerCurrentTask(text:string,context?:PageContext,attachments?:undefined,options?:{pages:PageContext[]}):Promise<void>;
   resumeInterruptedTask(snapshot:TaskState,context:PageContext,attachments?:undefined,pages?:PageContext[]):Promise<void>;
   goalLedger: Pick<GoalLedger, "record" | "input">;
   quoteSources: {records:AnswerSourceMap};
@@ -57,11 +58,11 @@ async function example(goal:string,page=notes) {
   });
   const rpc = {
     getPageTarget:()=>page.tabId,drainTabActivity:()=>null,
-    call:async(name:string,args:{tabId?:number;siteView?:string;pick?:{memoRows?:number};reviewMemoRows?:number;reviewOtherTitle?:boolean;reviewMemoTitle?:boolean;reviewMemoTextRows?:number})=>{
+    call:async(name:string,args:{tabId?:number;siteView?:string;pick?:{memoRows?:number};reviewMemoRows?:number;reviewOtherTitle?:TitleLimit;reviewMemoTitle?:boolean;reviewMemoTextRows?:number})=>{
       if (name==="list_tabs") return {tabs:all.map(p=>({...p,id:p.tabId,windowId:1,active:p===page}))};
       const tab=all.find(p=>p.tabId===args.tabId)??page;
       const memo=tab===notes;
-      const title=memo?args.reviewMemoTitle:args.reviewOtherTitle;
+      const title=memo?args.reviewMemoTitle:titleOnlyFor(args.reviewOtherTitle??false,tab.tabId,tab.url);
       const rows=args.siteView==="index" ? args.pick?.memoRows??5 : memo?args.reviewMemoRows:undefined;
       const text=title?tab.title:rows?"ROWS_"+rows:bodies[all.indexOf(tab)]!;
       calls.push(name+" "+text);
@@ -187,6 +188,8 @@ test("允许校对时可以引文，提交后撤回时实际校对输入和引�
     assert.equal(JSON.stringify(published.slice(start)).includes("SYNTHETIC_MEMO_BODY"),!revoke);
     assert.equal(check.observations?.some(v=>v.text.includes("SYNTHETIC_MEMO_BODY"))??false,!revoke);
     assert.equal(requests[0]!.includes("SYNTHETIC_MEMO_BODY"),!revoke);
+    assert.equal(requests[0]!.includes("合成引用定位短语"),!revoke);
+    assert.equal(JSON.stringify(check.sourceCitations).includes("合成引用定位短语"),!revoke);
   }
 });
 
@@ -203,4 +206,43 @@ test("省略本页名称时，明确另有一项任务才能把标题限制和�
   const unclear=await example("只看标题，不读正文",article);
   await unclear.beforeSend([],[form,notes]);
   assert.doesNotMatch(unclear.allEvidence(),/SYNTHETIC_/);
+});
+
+test("重启后重新确认文章与表单的归属，恢复提问保留独立的表单核对",async()=>{
+  for (const target of [article,form]) {
+    const x=await example("另一个标签页的文章只看标题；再核对表单的前两条记录",target);
+    x.progress.interrupt("host_restart");
+    await x.session.resumeInterruptedTask(x.progress.snapshot(),target);
+    assert.equal(x.sent.length,1);
+    assert.equal(x.sent[0]!.includes(bodies[2]!),target===form);
+    assert(!x.sent[0]!.includes(bodies[1]!));
+    if(target===article)assert(x.sent[0]!.includes(article.title));
+  }
+});
+
+test("交还时重新读取尚未消费的提及页，暂停期间新限制优先，不重放旧正文", async()=>{
+  for (const restrict of [false,true]) {
+    const x=await example("核对本页表单", form);
+    const steered:string[]=[];
+    Object.assign(x.loop,{isStreaming:true,showsPageText:()=>true,steer:async(text:string)=>{steered.push(text);return "queued";},
+      abort:async()=>{Object.assign(x.loop,{isStreaming:false});}});
+    x.session.subscribeEvents();
+    const amend="同时读取文章内容，比较两个页面";
+    x.progress.recordRequirement(amend,form);
+    await x.session.steerCurrentTask(amend,form,undefined,{pages:[article]});
+    assert(steered[0]?.includes(bodies[1]!));
+    x.session.holdForUser();
+    if(restrict){
+      const title="文章只看标题，表单仍按原要求核对";
+      x.progress.recordRequirement(title,form);
+      x.session.queueSteerForResume(title,form);
+    }
+    x.calls.length=0;
+    assert(await x.session.continueAfterHandback(form,bodies[2]!));
+    assert(x.sent[0]?.includes(amend));
+    assert(x.sent[0]?.includes(bodies[2]!));
+    assert(x.sent[0]?.includes(article.title));
+    assert.equal(x.sent[0]!.includes(bodies[1]!),!restrict);
+    assert.equal(x.calls.some(call=>call.includes(bodies[1]!)),!restrict);
+  }
 });

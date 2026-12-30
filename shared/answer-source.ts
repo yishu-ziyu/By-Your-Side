@@ -139,3 +139,12 @@ export function replaceProseCites(
 export function stripProseCites(prose: string): string {
   return replaceProseCites(prose, ({ label }) => label);
 }
+
+// WHY: A source reference may carry a verbatim anchor even when its document is no longer included. Project only the reference, preserving displayed prose and examples.
+export function filterSourceCites(text:string, permitted:(id:string)=>boolean):string {
+  const reference=/<cite\b((?:\s+[\w-]+(?:="[^"]*")?)*)\s*(?:\/>|>([^<]*)<\/cite>)/g;
+  return text.split(CODE_OR_LINK_SPLIT).map((part,index)=>index%2 ? part : part.replace(reference,(raw,attrs:string,label?:string)=>{
+    const id=citeAttr(attrs,"source");
+    return !id || permitted(id) ? raw : label ?? "";
+  })).join("");
+}

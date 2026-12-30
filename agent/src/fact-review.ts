@@ -34,7 +34,7 @@ export class FactReview {
     const request = run.goal();
     const history = host.loop()?.agent.state.messages ?? event.messages;
     const seen = seenThisRun(host.evidence.reads?.messages(history) ?? history, request);
-    const input: FactCheckInput = { request, answer, seen: seen.text, images: seen.images, pageNow: "" };
+    const input: FactCheckInput = { request, answer:host.evidence.reads?.assistantText(answer) ?? answer, seen: seen.text, images: seen.images, pageNow: "" };
     const side = host.side(), model = host.models()?.fastModel?.() ?? host.loop()?.model;
     const trace = host.trace(), correlation = trace.traceCorrelation();
     const facts = { seenChars: seen.text.length, images: seen.images.length, roles: seen.roles };
