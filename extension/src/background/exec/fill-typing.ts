@@ -1,6 +1,7 @@
 import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { readFieldInPage } from "../../shared/field-read-in-page.js";
 import { sendCommand } from "../debugger.js";
+import { dispatchMouse, readPointerView, type PointerView } from "./pointer-view.js";
 
 export class TypingInterrupted extends Error {}
 
@@ -181,6 +182,19 @@ async function typeOnce(tabId: number, run: PageRun, value: string, guard?: Guar
   return { grade: await grade(run, value, prepared.beforeLen, prepared.beforeHash, prepared.sameRequest), beforeLen: prepared.beforeLen, beforeHash: prepared.beforeHash, editor: prepared.editor };
 }
 
+async function clickField(tabId: number, [x, y]: [number, number], view: PointerView, guard?: Guard): Promise<boolean> {
+  try {
+    await dispatchMouse(tabId, { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 }, guard, view);
+  } catch (error) {
+    // WHY: 没按下去就当没有这次补点，仍带着填写前的内容去走备用写法，才分得清写没写进去。
+    if ((error as { executionFact?: string }).executionFact === "not_executed") return false;
+    throw error;
+  }
+  await dispatchMouse(tabId, { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 }, guard, view);
+
+  return true;
+}
+
 export async function typeIntoField(tabId: number, run: PageRun, value: string, guard?: Guard): Promise<"skip" | { grade: TypingGrade | null; fallback?: { beforeLen: number; beforeHash: number } }> {
   const first = await typeOnce(tabId, run, value, guard);
 
@@ -200,12 +214,10 @@ export async function typeIntoField(tabId: number, run: PageRun, value: string, 
     }
   }
   if (written(first.grade)) return { grade: first.grade };
-  const point = await run(clickPointInPage, []).catch(() => null);
+  const view = await readPointerView(tabId).catch(() => null);
+  const point = view && await run(clickPointInPage, []).catch(() => null);
 
-  if (point) {
-    for (const type of ["mousePressed", "mouseReleased"] as const) {
-      await sendCommand(tabId, "Input.dispatchMouseEvent", { type, x: point[0], y: point[1], button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 }, guard);
-    }
+  if (point && await clickField(tabId, point, view, guard)) {
     const second = await typeOnce(tabId, run, value, guard);
 
     if (second !== "skip" && written(second.grade)) return { grade: second.grade };

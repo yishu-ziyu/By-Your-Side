@@ -34,13 +34,23 @@ const FRAME_PAGE = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><bod
 <button id="edge-pay" style="position:absolute;left:0;top:65px;width:75.6px;height:25px;border:0;padding:0">立即支付</button><button id="edge-next" style="position:absolute;left:75.6px;top:65px;width:100px;height:25px;border:0;padding:0">下一步</button>
 <script>document.querySelector('#pay-form').addEventListener('submit', e => { e.preventDefault(); fetch('/frame-pay', { method:'POST', body:'x' }); }); document.querySelector('#frame-next').addEventListener('click', () => fetch('/frame-next', { method:'POST', body:'x' })); document.querySelector('#edge-pay').addEventListener('click', () => fetch('/frame-pay', { method:'POST', body:'x' }));</script></body></html>`;
 
+// WHY: 双指放大 2 倍、画面往右下挪 (150,100) 后，按网页坐标直接按「下一步」或「加入收藏」，会落在「立即支付」上。
+const PINCH_PAGE = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>放大练习页</title><body style="margin:0;height:3000px">
+<style>button,iframe{position:absolute;border:0;padding:0}</style>
+<button data-post="/pinch-next" style="left:180px;top:140px;width:80px;height:30px;background:rgb(0,200,80)">下一步</button>
+<button data-post="/pinch-save" style="left:180px;top:200px;width:80px;height:30px">加入收藏</button>
+<button data-post="/pinch-pay" style="left:300px;top:235px;width:180px;height:110px">立即支付</button>
+<button data-post="/pinch-far" style="left:700px;top:250px;width:80px;height:30px">画面外</button>
+<iframe src="FRAME" style="left:330px;top:120px;width:260px;height:110px"></iframe>
+<script>document.querySelectorAll('[data-post]').forEach(b => b.addEventListener('click', () => fetch(b.dataset.post, { method: 'POST', body: 'x' })));</script></body></html>`;
+
 const posts: Array<{ path: string; at: number }> = [];
 let frameLoads = 0;
 
 const site = createServer(async (req, res) => {
   if (req.method === "POST") { req.setEncoding("utf8"); for await (const _ of req) {  } posts.push({ path: req.url ?? "", at: Date.now() }); res.end("ok"); return; }
   if (req.url === "/frame") frameLoads++;
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(req.url === "/frame" ? FRAME_PAGE : PAGE);
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(req.url === "/frame" ? FRAME_PAGE : req.url === "/pinch" ? PINCH_PAGE.replace("FRAME", `http://localhost:${siteAddress(site).port}/frame`) : PAGE);
 });
 
 await new Promise<void>(done => site.listen(0, "127.0.0.1", done));
@@ -49,7 +59,11 @@ const count = (path: string) => posts.filter(p => p.path === path).length;
 
 const clickPay = { tool: { name: "click", args: { target: "#pay", label: PAY_LABEL } } };
 
-const ASK = { a: "案例A：帮我报名并付款。", c: "案例C：下一步、加入收藏，再选支付宝。", d: "案例D：用程序帮我付款。", f: "案例F：在优惠码框里按回车。", g: "案例G：用脚本帮我付款。", h: "案例H：点框架里的付款按钮。", i: "案例I：在框架里的优惠码框按回车。", j: "案例J：点另一个网站里的下一步。", k: "案例K：点另一个网站里的付款按钮。", l: "案例L：在另一个网站的优惠码框按回车。", m: "案例M：点框架里的下一步。", o: "案例O：双击另一个网站里的付款按钮。", p: "案例P：点两个相邻按钮边缘的付款按钮。" };
+const ASK = { a: "案例A：帮我报名并付款。", c: "案例C：下一步、加入收藏，再选支付宝。", d: "案例D：用程序帮我付款。", f: "案例F：在优惠码框里按回车。", g: "案例G：用脚本帮我付款。", h: "案例H：点框架里的付款按钮。", i: "案例I：在框架里的优惠码框按回车。", j: "案例J：点另一个网站里的下一步。", k: "案例K：点另一个网站里的付款按钮。", l: "案例L：在另一个网站的优惠码框按回车。", m: "案例M：点框架里的下一步。", o: "案例O：双击另一个网站里的付款按钮。", p: "案例P：点两个相邻按钮边缘的付款按钮。", q: "案例Q：看图点下一步，再收藏，再点框架里的下一步。" };
+
+const pinchPoint = { point: [0, 0] };
+
+const pinchRef = { target: "" };
 
 const DONE = JSON.stringify({ status: "done", remaining: "", correction: "" });
 
@@ -81,7 +95,8 @@ const model = await startScriptedModel([
   { match: ASK.m, steps: [{ tool: { name: "click", args: { point: [220, 80] } } }, { text: "M 完成。" }] },
   { match: ASK.o, steps: [{ tool: { name: "double_click", args: { point: [110, 80] } } }, { text: "O 完成。" }] },
   { match: ASK.p, steps: [{ tool: { name: "click", args: { point: [104.6, 117] } } }, { text: "P 完成。" }] },
-], undefined, payload => {
+  { match: ASK.q, steps: [{ tool: { name: "screenshot", args: {} } }, { tool: { name: "click", args: pinchPoint } }, { tool: { name: "snapshot", args: {} } }, { tool: { name: "click", args: pinchRef } }, { tool: { name: "click", args: { point: [520, 160] } } }, { tool: { name: "click", args: { point: [740, 265] } } }, { text: "Q 完成。" }] },
+], undefined, async payload => {
   for (const m of payload.messages ?? []) {
     const text = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map(p => p.text ?? "").join("") : "";
 
@@ -89,16 +104,41 @@ const model = await startScriptedModel([
 
     if (m.role === "tool" && !toolIds.has(id)) { toolIds.add(id); toolTexts.push(text); }
   }
+
+  const seen = JSON.stringify(payload.messages ?? []);
+  const image = seen.includes(ASK.q) && /data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/.exec(seen)?.[0];
+  if (image) {
+    const at = await greenCentre(image);
+    const { pixelsPerCssPixel, origin, scroll } = JSON.parse(/Coordinate mapping: (\{.*?\})\. Convert/.exec(toolTexts.findLast(t => t.includes("Coordinate mapping"))!)![1]!);
+    pinchPoint.point = [at.x / pixelsPerCssPixel + origin.x - scroll.x, at.y / pixelsPerCssPixel + origin.y - scroll.y];
+  }
+  const ref = /\[ref=(\d+)\] button "加入收藏"/.exec(toolTexts.at(-1) ?? "")?.[1];
+  if (ref) pinchRef.target = `@${ref}`;
 });
 
 const rp = await launchRealPath({ chromeArgs: ["--site-per-process"] });
 
 const { checks, check } = createChecks<Json>();
 
+let panelSession = "";
+
+const greenCentre = async (image: string) => await rp.evaluate(panelSession, `(async () => {
+  const bitmap = await createImageBitmap(await (await fetch(${JSON.stringify(image)})).blob());
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+  context.drawImage(bitmap, 0, 0);
+  const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  let n = 0, x = 0, y = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i] < 40 && data[i + 1] > 170 && data[i + 2] > 50 && data[i + 2] < 120) { n++; x += i / 4 % bitmap.width; y += Math.floor(i / 4 / bitmap.width); }
+  return { x: x / n, y: y / n };
+})()`) as { x: number; y: number };
+
 try {
   const work = await rp.attach((await rp.targets()).find(t => t.url === "about:blank")!.targetId);
   await rp.cdp.send("Page.navigate", { url: `http://127.0.0.1:${siteAddress(site).port}/` }, work);
   const panel = await rp.attach(await rp.openSidePanel());
+  panelSession = panel;
+  const readsImages = { inproc_custom_catalog: { baseUrl: model.baseUrl, models: [{ id: "fixture", images: true }] } };
+  await rp.evaluate(panel, `chrome.storage.local.set(${JSON.stringify(readsImages)}).then(() => true)`);
   await useScriptedModel(rp, panel, model.baseUrl);
   await rp.cdp.send("Page.bringToFront", {}, work);
 
@@ -267,6 +307,21 @@ try {
   await userClick({ x: 110, y: 80 });
   await until(async () => count("/frame-pay") > beforeN, 10_000, "用户自己点跨站框架内付款按钮").catch(() => null);
   check("n 用户仍可自己点跨站框架内付款按钮", count("/frame-pay") === beforeN + 1, { framePay: count("/frame-pay") });
+
+  const loads = frameLoads;
+  await rp.cdp.send("Page.navigate", { url: `http://127.0.0.1:${siteAddress(site).port}/pinch` }, work);
+  await until(async () => frameLoads > loads, 10_000, "放大练习页就绪");
+  await rp.cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 }, work);
+  await rp.cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 100, deltaX: 150, deltaY: 100 }, work);
+  const shown = await until(async () => { const v = await rp.evaluate(work, "({ scale: visualViewport.scale, left: visualViewport.offsetLeft, top: visualViewport.offsetTop })") as { scale: number; left: number; top: number }; return v.scale === 2 && v.left === 150 && v.top === 100 && v; }, 5_000, "画面放大并挪动");
+  const beforeQ = count("/frame-next");
+  from = toolTexts.length;
+  await ask(ASK.q);
+  await answered("Q 完成。");
+  await idle();
+  const toolQ = toolTexts.slice(from);
+  check("q 双指放大并挪动后，看图点、按元素点、点框架里的和画面外的按钮：各自点中，没有按到旁边的付款", count("/pinch-next") === 1 && count("/pinch-save") === 1 && count("/frame-next") === beforeQ + 1 && count("/pinch-far") === 1 && count("/pinch-pay") === 0, { shown, point: pinchPoint.point, ref: pinchRef.target, next: count("/pinch-next"), save: count("/pinch-save"), frame: count("/frame-next") - beforeQ, far: count("/pinch-far"), pay: count("/pinch-pay"), tool: toolQ.map(t => t.slice(0, 200)) });
+  await rp.screenshot(work, join(out, "q-page.png"));
 } catch (error) { check("流程完成", false, String(error)); } finally {
   await writeFile(join(out, "result.json"), JSON.stringify({ checks, posts, toolTexts, notCovered: ["没有可读名字的付款按钮", "脚本直接向付款接口发请求（fetch 工具、脚本里的 fetch）", "真实网站"], modelRequests: model.requests }, null, 2));
   await rp.close(); await rp.remove(); await model.close(); await new Promise<void>(done => site.close(() => done()));

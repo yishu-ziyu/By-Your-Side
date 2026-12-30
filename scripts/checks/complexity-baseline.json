@@ -26,7 +26,6 @@
     "agent/src/voice-intent.ts#parseVoiceIntent": 53,
     "extension/src/sidepanel/steps.ts#describeTool": 52,
     "extension/src/sidepanel/voice-client.ts#receive": 52,
-    "agent/src/tools.ts#createBrowserTools>makeCall>call2": 51,
-    "extension/src/background/exec/screenshot.ts#screenshot": 51
+    "agent/src/tools.ts#createBrowserTools>makeCall>call2": 51
   }
 }
