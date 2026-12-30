@@ -362,11 +362,21 @@ export type ClientMessage = ConversationEnvelope & (
 
 export type SendConfirmOutcome = "send" | "decline" | "stopped" | "left" | "timeout";
 
+export interface WrittenField { tabId: number; name: string; state: "kept" | "before" | "changed"; undone?: true }
+
+export type SendConfirmField =
+  | { name: string; value: string }
+  | { name: string; picked: string | null }
+  | { name: string; checked: string[]; unchecked: string[] };
+
+export interface SendConfirmFields { items: SendConfirmField[]; empty: string[]; omitted?: number }
+
 export interface SendConfirmView {
   id: string;
   host: string;
   label: string;
   content?: string;
+  fields?: SendConfirmFields;
   recipient?: string;
   route?: "click" | "script" | "enter" | "request";
   outcome?: SendConfirmOutcome;
@@ -386,6 +396,25 @@ const confirmChoices: Record<string, readonly string[]> = {
   outcome: ["send", "decline", "stopped", "left", "timeout"], clicked: ["yes", "no", "unknown", "changed", "unverified"],
 };
 
+const CONFIRM_LIST_MAX = 128;
+
+function confirmNames(value: unknown): boolean {
+  return Array.isArray(value) && value.length <= CONFIRM_LIST_MAX && value.every(name => typeof name === "string" && name.length <= 1024);
+}
+
+export function isSendConfirmFields(value: unknown): value is SendConfirmFields {
+  if (!value || typeof value !== "object") return false;
+  const { items, empty, omitted } = value as Record<string, unknown>;
+
+  return confirmNames(empty) && (omitted === undefined || Number.isSafeInteger(omitted)) && Array.isArray(items) && items.length <= CONFIRM_LIST_MAX && items.every(item => {
+    if (!item || typeof item !== "object") return false;
+    const { name, value: text, picked, checked, unchecked } = item as Record<string, unknown>;
+    if (typeof name !== "string" || name.length > 1024) return false;
+    if (typeof text === "string") return text.length <= 1024;
+    return picked === null || typeof picked === "string" || confirmNames(checked) && confirmNames(unchecked);
+  });
+}
+
 function validSendConfirm(value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -393,6 +422,7 @@ function validSendConfirm(value: unknown): boolean {
   if (typeof view.id !== "string" || !view.id || typeof view.host !== "string" || typeof view.label !== "string") return false;
   return Object.entries(view).every(([key, item]) => {
     if (key === "startedAt" || key === "expiresAt") return item === undefined || Number.isFinite(item);
+    if (key === "fields") return item === undefined || isSendConfirmFields(item);
     if (Object.hasOwn(confirmChoices, key)) return item === undefined || (typeof item === "string" && confirmChoices[key]!.includes(item));
     return Object.hasOwn(confirmTextLimits, key) && (item === undefined || typeof item === "string" && item.length <= confirmTextLimits[key as keyof typeof confirmTextLimits]);
   });
@@ -535,6 +565,7 @@ export const TOOL_NAMES = [
   "download_url",
   "select_option",
   "upload_file",
+  "field_history",
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -655,6 +686,7 @@ export interface ToolContract {
     };
   };
   list_tabs: { params: Record<string, never>; data: { tabs: TabInfo[] } };
+  field_history: { params: { keep?: boolean }; data: { fields: WrittenField[] } };
   get_active_tab: { params: Record<string, never>; data: { tab: TabInfo | null } };
   open_tab: { params: { url?: string }; data: { tabId: number; url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  tabClosed?: true } };
   switch_tab: { params: { tabId: number;  show?: boolean }; data: { tabId: number; verification?: SwitchTabVerification } };

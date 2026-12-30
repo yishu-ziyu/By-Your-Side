@@ -12,6 +12,7 @@ import {
   type ToolName,
 } from "./protocol.js";
 import { requiresControlGate, WRITE_TOOL_SET } from "./effect-policy.js";
+import { requirementsSection } from "./continuation-prompt.js";
 
 type ControlOwner = "agent" | "user";
 
@@ -198,16 +199,15 @@ export function applyControlSnapshot(
   return { restoredUser: false, lastStatus: snap.lastStatus === "running" ? "running" : "idle" };
 }
 
-export function handbackContinueText(context: PageContext, snapshot: string,originalGoal?:string): string {
+export function handbackContinueText(context: PageContext, snapshot: string, requirements: readonly string[] = []): string {
   const title = (context.title || "(untitled)").replace(/\s+/g, " ");
 
   return [
     "[HANDOFF BOUNDARY]",
     "[The CURRENT page and snapshot are authoritative. Stay on this tab: do not navigate, reload, close, or reopen this page or site. Reading or using another tab or site is allowed only when the original goal or a user instruction requires it (for example fetching a code from the user's mailbox); then return to this tab to continue. These stay-on-page instructions apply only to this restored original task and expire when that original task ends.]",
-    "[Continue the original task only from the supplied snapshot. Do not repeat completed steps; treat every completed step as complete and do not redo it. If the original task is already complete, acknowledge that and stop.]",
-    "[The user may have edited fields or content on this page while it was theirs. Those visible values are the user's current decisions: do not overwrite them to satisfy an earlier instruction, keep them, and report any conflict instead of resolving it silently.]",
-    ...(originalGoal?["[Original user goal; apply subsequent amendments as constraints]",originalGoal]:[]),
-    "[Applying an amendment does not by itself finish the original goal. If authorized work remains, perform its next step now; do not end with a promise to continue in another reply. Continue bounded tool calls until the requested result or explicit stop condition is reached. Never redo completed steps.]",
+    "[Continue the original task only from the supplied snapshot. Do not repeat an external action that already happened (send, submit, delete, pay). Whether a field or choice is filled now is what the current page shows, not what an earlier reply said. If everything asked for is already done, acknowledge that and stop.]",
+    ...requirementsSection(requirements),
+    "[Applying an amendment does not by itself finish the original task. If authorized work remains, perform its next step now; do not end with a promise to continue in another reply. Continue bounded tool calls until the requested result or explicit stop condition is reached.]",
     `[User's current page: tab ${context.tabId} "${title}" — ${context.url}]`,
     "[Current snapshot]",
     snapshot,

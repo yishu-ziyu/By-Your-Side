@@ -51,6 +51,7 @@ export class FakeElement {
 
   remove() { if (this.parentElement) this.parentElement.childNodes = this.parentElement.childNodes.filter(node => node !== this); this.parentElement = null; this.isConnected = false; }
   getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  hasAttribute(name: string) { return this.attributes.has(name); }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
   getRootNode() { return globalThis.document; }
   getClientRects() { return this.rect[2] > 0 && this.rect[3] > 0 ? [this.getBoundingClientRect()] : []; }

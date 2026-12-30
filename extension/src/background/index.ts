@@ -7,6 +7,7 @@ import { assertSameDocument, refreshObservedDocument } from './observation-docum
 import { readCurrentDocument } from './exec/page-readiness.js';
 import {
   advanceConversationTurn,
+  fillsUndoneActivity,
   assertNavigateAllowedByActivity,
   bindConversationWorkingTab,
   clearConversationTabActivity,
@@ -102,7 +103,7 @@ import { ASK_MENU_ID, ASK_STORE, EXPLAIN_PROMPT, TEACH_MENU_ID, TEACH_PAGE_DRAFT
 import { tabOwnership } from "./tab-ownership.js";
 import { installConnector } from "./connector.js";
 import { attachAntigravityHost } from "./antigravity.js";
-import { fillUndoView, noteFillUndoRun, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo } from "./fill-undo.js";
+import { fillUndoView, noteFillUndoRun, releaseKeptFields, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo, writtenFields } from "./fill-undo.js";
 import {
   clearCursorStatus,
   clearAmbientCursorStatus,
@@ -140,6 +141,7 @@ const unguardedHandlers = {
   disarm_event: (p, sid) => disarmEvent(p, sid),
   consume_events: (p, sid) => consumeEvents(p, sid),
   dialog_info: (p, sid) => dialogInfo(p, sid),
+  field_history: async (p, sid) => ({ fields: await writtenFields(parseExecutionKey(sid).conversationId, p.keep === true) }),
 } satisfies Partial<Record<ToolName, Handler>>;
 
 let selectedConversationId = "default";
@@ -760,7 +762,10 @@ const connector = installConnector({
 });
 
 const voiceRelay = new VoiceRelay(msg => {
-  if (msg.type === "voice" && msg.command.kind === "commit") advanceConversationTurn(msg.conversationId ?? "default");
+  if (msg.type === "voice" && msg.command.kind === "commit") {
+    advanceConversationTurn(msg.conversationId ?? "default");
+    releaseKeptFields(msg.conversationId ?? "default");
+  }
 
   return transport.sendClientMessage(msg);
 }, panelConversation, (id, input) => controller(id).voiceInput(input));
@@ -2947,6 +2952,7 @@ const uplink = {
    if (msg.type === "user_message" || msg.type === "steer" || (msg.type === "task_action" && (msg.request.action === "start" || msg.request.action === "steer"))) {
      userTurn += 1;
      advanceConversationTurn(conversationId);
+     releaseKeptFields(conversationId);
    }
 
    if (msg.type === "user_message" || (msg.type === "task_action" && msg.request.action === "start")) resetFillUndo(conversationId);
@@ -2971,7 +2977,7 @@ const MIGRATED_GUARD_TOOLS: ReadonlySet<ToolName> = new Set([
   "scroll",
 ]);
 
-const TABLESS_TOOLS: ReadonlySet<string> = new Set(["open_tab", "list_tabs", "get_active_tab", "tab_ownership", "fetch", "observe_page"]);
+const TABLESS_TOOLS: ReadonlySet<string> = new Set(["open_tab", "list_tabs", "get_active_tab", "tab_ownership", "fetch", "observe_page", "field_history"]);
 
 async function requestConfirmTab(key: string): Promise<number> {
   const tab = await resolveReadableTab(undefined, key).catch(() => null);
@@ -3994,7 +4000,9 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
         break;
       case "fill_undo":
         if (lastStatus !== "idle" || inFlightToolIds.size > 0) broadcast({ kind: "fill_undo", undo: fillUndoView(conversationId), refused: "busy" });
-        else void restoreFills(conversationId);
+        else void restoreFills(conversationId).then(undone => {
+          for (const { tabId, fields } of undone) uplink.sendClientMessage({ type: "tab_activity", tabId, activity: fillsUndoneActivity(tabId, fields) });
+        });
         break;
       case "page_refs_check": {
         void (async () => {

@@ -1,6 +1,7 @@
 import type { CommitKind } from "../../shared/commit-label.js";
+import type { SendConfirmField, SendConfirmFields } from "../../../../shared/protocol.js";
 
-export interface CommitContext { content: string; values: string; rect: { left: number; top: number; width: number; height: number } }
+export interface CommitContext { content: string; values: string; fields?: SendConfirmFields; rect: { left: number; top: number; width: number; height: number } }
 
 export function commitContextInPage(x: number, y: number, kind: CommitKind, sensitiveName: string): CommitContext | null {
   let el = document.elementFromPoint(x, y);
@@ -33,21 +34,74 @@ export function commitContextInPage(x: number, y: number, kind: CommitKind, sens
   if (scope === document.body && scope.querySelectorAll(FIELDS).length > LOOSE_FIELDS_MAX) scope = null;
   const secret = new RegExp(sensitiveName, "i");
   const shown: string[] = [], values: string[] = [];
+  const ITEMS_MAX = 60, VALUE_MAX = 500;
+  const items: SendConfirmField[] = [], empty: string[] = [], groups = new Map<unknown, SendConfirmField>();
+  const cut = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + "…" : text;
+  const listed = scope ? [...scope.querySelectorAll<HTMLInputElement>(FIELDS), ...(form ? [...form.elements] as HTMLInputElement[] : [])]
+    .filter((node, i, all) => all.indexOf(node) === i && !/^(hidden|submit|button|image|reset)$/.test(node.type) && node.getClientRects().length > 0 && node.tagName !== "FIELDSET") : [];
 
-  for (const field of scope ? [...scope.querySelectorAll<HTMLInputElement>(FIELDS), ...(form ? [...form.elements] as HTMLInputElement[] : [])].filter((node, i, all) => all.indexOf(node) === i) : []) {
-    if (/^(hidden|submit|button|image|reset)$/.test(field.type) || !field.getClientRects().length) continue;
+  const groupName = (box: Element) => {
+    const legend = box.tagName === "FIELDSET" ? [...box.children].find(child => child.tagName === "LEGEND") : undefined;
+    const by = box.getAttribute("aria-labelledby");
+    const referred = by ? by.split(/\s+/).map(id => document.querySelector(`[id="${CSS.escape(id)}"]`)?.textContent ?? "").join(" ") : "";
+
+    return cut(tidy(legend?.textContent || box.getAttribute("aria-label") || referred).replace(/[:：*\s]+$/, ""), 80);
+  };
+  const boxOf = (field: Element) => {
+    const GROUPS = 'fieldset,[role="group"],[role="radiogroup"]';
+
+    for (let box = field.closest(GROUPS); box; box = box.parentElement?.closest(GROUPS) ?? null) if (groupName(box)) return box;
+
+    return null;
+  };
+
+  const ownName = (field: HTMLInputElement, picks: boolean) => {
     const label = field.labels?.[0];
     const words = label ? [...label.childNodes].filter(node => !node.contains(field)).map(node => node.textContent).join(" ") : "";
-    const name = tidy(field.getAttribute("aria-label") || words || field.placeholder || field.name).replace(/[:：*]+$/, "");
+    const own = tidy(field.getAttribute("aria-label") || words || (picks ? "" : field.placeholder) || "").replace(/[:：*\s]+$/, "");
+
+    return own || tidy(picks && field.value !== "on" && field.value || field.name);
+  };
+  const held = (field: HTMLInputElement, picks: boolean) => {
+    if (picks) return field.checked ? "✓" : "";
+    if (field instanceof HTMLSelectElement) return tidy((field as HTMLSelectElement).selectedOptions[0]?.text);
+
+    return tidy(field.type === "file" ? [...field.files ?? []].map(file => file.name).join("、") : field.isContentEditable ? field.innerText : field.value);
+  };
+  const addChoice = (field: HTMLInputElement, option: string) => {
+    const radio = field.type === "radio", box = boxOf(field);
+    const shared = !!field.name && listed.filter(other => other.type === field.type && other.name === field.name).length > 1;
+    const key = radio ? `radio ${field.name || values.length}` : box ?? (shared ? `checkbox ${field.name}` : field);
+    let group = groups.get(key);
+
+    if (!group) {
+      const title = (box && groupName(box)) || (radio || shared ? tidy(field.name) : "") || option;
+      group = radio ? { name: title, picked: null } : { name: title, checked: [], unchecked: [] };
+      groups.set(key, group);
+      items.push(group);
+    }
+
+    if ("picked" in group) { if (field.checked) group.picked = option; }
+    else if ("checked" in group) (field.checked ? group.checked : group.unchecked).push(option);
+  };
+
+  for (const field of listed) {
     const picks = /^(checkbox|radio)$/.test(field.type);
-    const value = picks ? (field.checked ? "✓" : "") : field instanceof HTMLSelectElement ? tidy((field as HTMLSelectElement).selectedOptions[0]?.text) : tidy(field.type === "file" ? [...field.files ?? []].map(file => file.name).join("、") : field.isContentEditable ? field.innerText : field.value);
+    const name = ownName(field, picks), value = held(field, picks);
     values.push(value);
-    if (!value) continue;
     const hidden = field.type === "password" || secret.test([field.name, field.id, name].join(" "));
-    shown.push(picks ? name : (name ? name + "：" : "") + (hidden ? "••••" : value.length > 60 ? value.slice(0, 59) + "…" : value));
+    if (value) shown.push(picks ? name : (name ? name + "：" : "") + (hidden ? "••••" : cut(value, 60)));
+    const title = cut(name, 80) || (picks ? "未命名的选项" : "未命名的栏");
+
+    if (picks) addChoice(field, title);
+    else if (value) items.push({ name: title, value: hidden ? "••••" : cut(value, VALUE_MAX) });
+    else empty.push(title);
   }
 
-  return { content: shown.join("；").slice(0, 600), values: JSON.stringify(values), rect };
+  const omitted = Math.max(0, items.length - ITEMS_MAX) + Math.max(0, empty.length - ITEMS_MAX);
+  const fields = items.length || empty.length ? { items: items.slice(0, ITEMS_MAX), empty: empty.slice(0, ITEMS_MAX), ...(omitted ? { omitted } : {}) } : undefined;
+
+  return { content: shown.join("；").slice(0, 600), values: JSON.stringify(values), rect, ...(fields ? { fields } : {}) };
 }
 
 export function enterCommitButtonInPage(space: boolean): { x: number; y: number } | null {

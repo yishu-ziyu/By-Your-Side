@@ -12,6 +12,7 @@ export const MAX_LIVE_EVENTS = 8;
 export const MAX_EVENT_LABEL_CHARS = 40;
 export const MAX_EVENT_URL_CHARS = 500;
 export const MAX_FIELD_SLOT_CHARS = 80;
+const MAX_UNDONE_FIELDS = 32;
 export const PENDING_GESTURE_LEAD_TOLERANCE_MS = 80;
 
 const TRACKING_PARAMS = new Set([
@@ -37,7 +38,8 @@ export type LiveTabEvent =
   | { kind: "user_click"; rev: number; tabId: number; label?: string; role?: string; isSendLike?: true }
   | { kind: "user_edit"; rev: number; tabId: number; label?: string; fieldSlot?: string; state: "edited" | "cleared"; sensitive?: true }
   | { kind: "user_submit"; rev: number; tabId: number; via: "enter" | "click" | "form"; buttonLabel?: string; clearedFieldLabel?: string; fieldSlot?: string; sensitive?: true }
-  | { kind: "user_navigate"; rev: number; tabId: number; via: "spa_push" | "traverse" | "load"; fromUrl: string; toUrl: string };
+  | { kind: "user_navigate"; rev: number; tabId: number; via: "spa_push" | "traverse" | "load"; fromUrl: string; toUrl: string }
+  | { kind: "fills_undone"; rev: number; tabId: number; fields: string[] };
 
 export interface LiveTabActivityPayload {
   tabId: number;
@@ -269,6 +271,10 @@ export function isLiveTabEvent(value: unknown): value is LiveTabEvent {
       && (item.sensitive === undefined || item.sensitive === true);
   }
 
+  if (item.kind === "fills_undone") {
+    return Array.isArray(item.fields) && item.fields.length <= MAX_UNDONE_FIELDS && item.fields.every(field => typeof field === "string" && field.length <= MAX_EVENT_LABEL_CHARS);
+  }
+
   if (item.kind === "user_navigate") {
     return (item.via === "spa_push" || item.via === "traverse" || item.via === "load")
       && typeof item.fromUrl === "string" && item.fromUrl.length <= MAX_EVENT_URL_CHARS
@@ -387,6 +393,10 @@ function wrapUntrustedLabel(label: string | undefined, tabId: number): string {
 }
 
 function formatSingleEvent(event: LiveTabEvent): string {
+  if (event.kind === "fills_undone") {
+    return `- User undid your fills with the side panel's restore button; these now hold what they held before you filled them: ${event.fields.map(field => wrapUntrustedLabel(field, event.tabId)).join(", ")}`;
+  }
+
   if (event.kind === "user_navigate") {
     return `- User navigated tab ${event.tabId} (${event.via}) from ${safeUrl(event.fromUrl)} to ${safeUrl(event.toUrl)}`;
   }
@@ -538,6 +548,14 @@ export class TabActivityEngine {
 
   bindWorkingTab(conversationId: string, tabId: number | null): void {
     this.ensureConversation(conversationId).workingTabId = tabId;
+  }
+
+  noteFillsUndone(tabId: number, fields: readonly string[]): LiveTabActivityPayload {
+    const tab = this.ensureTab(tabId);
+    tab.tabRevision += 1;
+    const names = fields.slice(0, MAX_UNDONE_FIELDS).map(field => clipText(redactCredentialText(field), MAX_EVENT_LABEL_CHARS) ?? "");
+
+    return { tabId, tabRevision: tab.tabRevision, events: [{ kind: "fills_undone", rev: tab.tabRevision, tabId, fields: names }] };
   }
 
   advanceTurn(conversationId: string): number {

@@ -6,6 +6,7 @@ import { callDom, mutateOnBackendNode, ensureDomOps } from "./exec/page-call.js"
 import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { readCurrentDocument } from "./exec/page-readiness.js";
 import { parseExecutionKey } from "./tab-bindings.js";
+import type { WrittenField } from "../../../shared/protocol.js";
 
 type UndoKind = "text" | "select" | "check" | "radio" | "rich" | "other";
 
@@ -278,9 +279,13 @@ const viewOf = (conversationId: string): FillUndoView | null => {
 
 const emit = (conversationId: string) => watchers.get(conversationId)?.(viewOf(conversationId));
 
-type Remembered = Entry & { tabId: number; documentId: string };
+type Remembered = Entry & { tabId: number; documentId: string; undone?: true };
 
 const writeHistory = new Map<string, Map<string, Remembered>>();
+const keptFields = new Map<string, Set<string>>();
+const FACTS_MAX = 64;
+
+const sameState = (a: UndoState | null | undefined, b: UndoState) => JSON.stringify(a) === JSON.stringify(b);
 
 const historyKey = (tabId: number, documentId: string, token: string) => `${tabId}\t${documentId}\t${token}`;
 
@@ -376,11 +381,36 @@ function forgetEntries(ledger: Ledger, tabId: number, tokens: readonly string[],
 const NOOP = { done: async () => {} };
 
 export class UserChangedFieldError extends Error {
-  constructor(field: string) {
-    const name = field || "未命名的栏";
-    super(`「${name}」在助手上次填写后被改过，本次写入未生效。撤回不得覆盖用户后来的修改，请说明冲突。`);
+  constructor(field: string, rule = "撤回不得覆盖用户后来的修改，请说明冲突。") {
+    super(`「${field || "未命名的栏"}」在助手上次填写后被改过，本次写入未生效。${rule}`);
     this.name = "UserChangedFieldError";
   }
+}
+
+export async function writtenFields(conversationId: string, keep: boolean): Promise<WrittenField[]> {
+  const facts: WrittenField[] = [];
+  const documents = new Map<number, string | undefined>();
+
+  for (const [key, item] of writeHistory.get(conversationId) ?? []) {
+    if (!documents.has(item.tabId)) documents.set(item.tabId, (await readCurrentDocument(item.tabId).catch(() => null))?.documentId);
+    if (documents.get(item.tabId) !== item.documentId) continue;
+    const now = await byToken<UndoState>(item.tabId, "read", item);
+
+    if (!now) continue;
+    const state = sameState(now, item.after) ? "kept" : sameState(now, item.before) ? "before" : "changed";
+
+    if (keep && state === "changed") {
+      const held = keptFields.get(conversationId) ?? new Set<string>();
+      keptFields.set(conversationId, held.add(key));
+    }
+    facts.push({ tabId: item.tabId, name: nameOf(item), state, ...(state === "before" && item.undone ? { undone: true as const } : {}) });
+  }
+
+  return facts.slice(-FACTS_MAX);
+}
+
+export function releaseKeptFields(conversationId: string): void {
+  keptFields.delete(conversationId);
 }
 
 export async function beforeWrite(sessionKey: string, tabId: number, where: UndoWhere, write = false, next?: UndoState): Promise<{ done(): Promise<void> }> {
@@ -392,13 +422,20 @@ export async function beforeWrite(sessionKey: string, tabId: number, where: Undo
 
   if (!doc) return NOOP;
 
+  // WHY: a click writes a choice field as much as a fill does.
+  if (probe.token && (write || probe.kind === "check" || probe.kind === "radio") && keptFields.get(conversationId)?.has(historyKey(tabId, doc.documentId, probe.token))) {
+    const held = rememberedWrite(conversationId, tabId, doc.documentId, probe.token);
+    const live = held && (probe.state ?? await byToken<UndoState>(tabId, "read", held));
+
+    if (held && live && !sameState(live, held.after) && !sameState(live, held.before)) throw new UserChangedFieldError(held.name || probe.name, "接着做原任务时保留现在的值，请说明它和要求的不同。");
+  }
+
   if (write && probe.token) {
     const known = rememberedWrite(conversationId, tabId, doc.documentId, probe.token);
     if (known) {
       const live = probe.state ?? await byToken<UndoState>(tabId, "read", known);
-      const same = (a: UndoState | undefined, b: UndoState) => JSON.stringify(a) === JSON.stringify(b);
       // WHY: a field back at what it held before the first write (a tag box that empties itself once the tag is taken) holds nothing of the user's to lose.
-      if (live && !same(live, known.after) && !same(live, known.before) && (next === undefined || same(next, known.before))) throw new UserChangedFieldError(known.name || probe.name);
+      if (live && !sameState(live, known.after) && !sameState(live, known.before) && (next === undefined || sameState(next, known.before))) throw new UserChangedFieldError(known.name || probe.name);
     }
   }
 
@@ -462,19 +499,21 @@ async function checkDocuments(ledger: Ledger, onlyTab?: number): Promise<boolean
   return changed;
 }
 
-export async function restoreFills(conversationId: string): Promise<void> {
+export async function restoreFills(conversationId: string): Promise<Array<{ tabId: number; fields: string[] }>> {
   const ledger = ledgers.get(conversationId);
+  const undone = new Map<number, string[]>();
+  const report = () => [...undone].map(([tabId, fields]) => ({ tabId, fields }));
 
-  if (!ledger) { watchers.get(conversationId)?.({ state: "page_changed", fields: [], notes: [] }); return; }
+  if (!ledger) { watchers.get(conversationId)?.({ state: "page_changed", fields: [], notes: [] }); return report(); }
 
-  if (ledger.restoring || ledger.result) return emit(conversationId);
+  if (ledger.restoring || ledger.result) { emit(conversationId); return report(); }
   ledger.restoring = true;
 
   try {
     await checkDocuments(ledger);
     const open = [...ledger.tabs.entries()].flatMap(([tabId, tab]) => [...tab.entries.values()].map((entry) => ({ tabId, entry })));
 
-    if (!open.length) return;
+    if (!open.length) return report();
     const restored: typeof open = [];
     const skipped: Extract<FillUndoView, { state: "restored" }>["skipped"] = [];
 
@@ -493,7 +532,10 @@ export async function restoreFills(conversationId: string): Promise<void> {
 
       if (now && JSON.stringify(now) === JSON.stringify(entry.before)) {
         kept.push(nameOf(entry));
-        forgetHistory(conversationId, tabId, [entry.token], ledger.tabs.get(tabId)?.documentId);
+        const written = historyOf(conversationId).get(historyKey(tabId, ledger.tabs.get(tabId)?.documentId ?? "", entry.token));
+
+        if (written) written.undone = true;
+        undone.set(tabId, [...undone.get(tabId) ?? [], nameOf(entry)]);
       } else skipped.push({ field: nameOf(entry), reason: "failed" });
     }
 
@@ -504,6 +546,8 @@ export async function restoreFills(conversationId: string): Promise<void> {
     ledger.restoring = false;
     emit(conversationId);
   }
+
+  return report();
 }
 
 export function watchFillUndo(conversationId: string, onView: (view: FillUndoView | null) => void): void {
@@ -514,6 +558,7 @@ export function unwatchFillUndo(conversationId: string): void {
   watchers.delete(conversationId);
   ledgers.delete(conversationId);
   writeHistory.delete(conversationId);
+  keptFields.delete(conversationId);
   runs.delete(conversationId);
 }
 

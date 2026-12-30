@@ -85,7 +85,7 @@ async function trackWrite(...args: Parameters<typeof beforeWrite>): ReturnType<t
   try {
     return await beforeWrite(...args);
   } catch (error) {
-    if (error instanceof UserChangedFieldError) throw new FillRefused(error.message);
+    if (error instanceof UserChangedFieldError) throw Object.assign(new FillRefused(error.message), { prePressRefused: true as const });
     throw error;
   }
 }
@@ -227,7 +227,7 @@ async function readCommitDetails(tabId: number, x: number, y: number, kind: Comm
     const found = read.result?.value;
     if (!found || target === null) return { binding: "unavailable", route: "click", kind };
 
-    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}) };
+    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}), ...(found.fields ? { fields: found.fields } : {}) };
   } catch { return { binding: "unavailable", route: "click", kind }; }
 }
 

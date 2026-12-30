@@ -103,6 +103,12 @@ function continuationInput(text:string):{amendment?:string}|null {
 
 function isInterruptedResumeText(text:string):boolean { return continuationInput(text)!==null; }
 
+function asksNothingNew(text: string | undefined): boolean {
+  if (!text) return true;
+  const resume = continuationInput(text);
+  return resume ? !resume.amendment : confirmsHandback(text);
+}
+
 // WHY: 同意继续只在这里拆一次：话里有没有马上继续的指令，要交给续做路径的补充是什么。拆不出来就拒绝。
 function resumeConsent(request: TaskActionRequest, handedOver: boolean, input?: DispatchOptions): { amendment?: string } {
   // WHY: 继续按钮不带话。
@@ -2210,7 +2216,7 @@ return receipt;
         }
         this.taskPages.set(request.conversationId, context.tabId);
         this.progress.get(request.conversationId)!.prepareResume();
-        await entry.runtime.session.resumeInterruptedTask(snapshot, context, request.attachments, request.pages);
+        await entry.runtime.session.resumeInterruptedTask(snapshot, context, request.attachments, request.pages, !asksNothingNew(request.text));
       } catch (error) {
         this.pendingStarts.delete(request.conversationId);
         this.checkpointResumes.delete(request.conversationId);

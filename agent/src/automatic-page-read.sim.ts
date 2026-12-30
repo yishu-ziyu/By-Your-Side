@@ -60,6 +60,7 @@ async function example(goal:string,page=notes) {
     getPageTarget:()=>page.tabId,drainTabActivity:()=>null,
     call:async(name:string,args:{tabId?:number;siteView?:string;pick?:{memoRows?:number};reviewMemoRows?:number;reviewOtherTitle?:TitleLimit;reviewMemoTitle?:boolean;reviewMemoTextRows?:number})=>{
       if (name==="list_tabs") return {tabs:all.map(p=>({...p,id:p.tabId,windowId:1,active:p===page}))};
+      if (name==="field_history") return {fields:[]};
       const tab=all.find(p=>p.tabId===args.tabId)??page;
       const memo=tab===notes;
       const title=memo?args.reviewMemoTitle:titleOnlyFor(args.reviewOtherTitle??false,tab.tabId,tab.url);

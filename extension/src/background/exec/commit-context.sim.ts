@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { h, installFakePage, type FakeElement } from "../../testing/fake-page.js";
+import { commitContextInPage } from "./commit-context.js";
+
+Object.assign(globalThis, { HTMLFormElement: class {}, HTMLInputElement: class {}, HTMLSelectElement: class {} });
+
+function input(type: string, name: string, words: string, props: { checked?: boolean; value?: string } = {}) {
+  const field = h("input", { type, name });
+  return Object.assign(field, { type, name, value: props.value ?? "", checked: !!props.checked, labels: words ? [{ childNodes: [{ textContent: words, contains: () => false }] }] : [] });
+}
+
+const fieldset = (legend: string, ...fields: FakeElement[]) => h("fieldset", {}, h("legend", {}, legend), ...fields);
+
+function read(...fields: FakeElement[]) {
+  const button = h("button", { rect: [0, 500, 100, 30] }, "Submit order");
+  installFakePage(h("body", { rect: [0, 0, 900, 700] }, Object.assign(h("form", { rect: [0, 0, 900, 600] }, ...fields, button), { elements: [] })));
+  return commitContextInPage(10, 510, "submit", "password") as { content: string; fields?: unknown } | null;
+}
+
+test("确认卡按组列出：单选给选中项，复选列出已勾和未勾，空的文本栏合成一行", () => {
+  const found = read(
+    input("text", "custname", "Customer name: ", { value: "张三" }),
+    input("email", "custemail", "E-mail address: "),
+    fieldset("Pizza Size", input("radio", "size", "Small"), input("radio", "size", "Large", { checked: true })),
+    fieldset("Pizza Toppings", input("checkbox", "topping", "Bacon", { checked: true }), input("checkbox", "topping", "Onion")),
+    fieldset("Delivery", input("radio", "slot", "Noon"), input("radio", "slot", "Evening")),
+    input("checkbox", "agree", "同意条款"),
+    input("text", "comments", "Delivery instructions: "),
+  );
+  assert.deepEqual(found?.fields, {
+    items: [
+      { name: "Customer name", value: "张三" },
+      { name: "Pizza Size", picked: "Large" },
+      { name: "Pizza Toppings", checked: ["Bacon"], unchecked: ["Onion"] },
+      { name: "Delivery", picked: null },
+      { name: "同意条款", checked: [], unchecked: ["同意条款"] },
+    ],
+    empty: ["E-mail address", "Delivery instructions"],
+  });
+});
+
+test("长表单的最后一项也在清单里", () => {
+  const found = read(...Array.from({ length: 12 }, (_, i) => input("text", "f" + i, "第 " + i + " 项", { value: "内容".repeat(30) + i })));
+  assert.ok(JSON.stringify(found?.fields ?? null).includes("内容11"));
+});
