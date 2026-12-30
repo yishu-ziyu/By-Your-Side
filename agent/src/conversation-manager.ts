@@ -2919,15 +2919,9 @@ return receipt;
   }
 
   private async persistAbortedConversation(id: string, entry: ConversationEntry): Promise<void> {
-    // WHY: 排队的追问没能存成取消，也要先把正在做的这件存成已停止，否则重启后它又像没停过。
-    const unsaved = await this.cancelFollowUps(id).then(() => undefined, (error: unknown) => ({ error }));
-    await this.persistAbortedTask(id, entry);
-    if (unsaved) throw unsaved.error;
-  }
-
-  private async persistAbortedTask(id: string, entry: ConversationEntry): Promise<void> {
     this.pendingStarts.delete(id);
     this.checkpointResumes.delete(id);
+    await this.cancelFollowUps(id);
     const progress = this.progress.get(id);
     progress?.abort();
     this.taskQueue.finish(id, 'cancelled');

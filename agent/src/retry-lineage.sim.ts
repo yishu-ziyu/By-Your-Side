@@ -209,6 +209,41 @@ test('追问已经启动又被停止，重试答已取消，不答曾经收到',
   w.manager.dispose();
 });
 
+test('不管第几次重试、排没排过队，存档都落在最初编号下', async () => {
+  let refuse = true, w = await boot(undefined, { ...split, writeRecords: raw => { if (refuse && raw.includes('"plans"')) throw Error('未保存'); } });
+  await w.send(home, { text: '主任务' });
+  const routed = await w.send(home, { text: '独立整理' });
+  refuse = false;
+  await retry(w, routed);
+  assert.deepEqual(JSON.parse(w.saved().records!).plans.map((p: { input: string }) => p.input), [textInputId(home, routed.requestId)]);
+  w.manager.dispose();
+  w = await boot();
+  await w.send(home, { text: '任务 A' });
+  const queued = await w.send(home, { text: '问题 B' });
+  await retry(w, queued);
+  await stop(w);
+  await w.send(home, { text: '任务 C' });
+  await w.send(home, { ...retryRequest(queued, w.panelRun(home)), requestId: attemptId(queued.requestId, 2), retry: { of: queued.requestId, attempt: 2 } });
+  await w.finish(home, 'C 完成');
+  assert.equal(starts(w, '问题 B'), 1);
+  assert.equal((await w.records()).find(t => t.goal === '问题 B')!.id, taskRecordId(home, textInputId(home, queued.requestId)));
+  w.manager.dispose();
+});
+
+test('追问没存进队列，重试时换了网页也不入队', async () => {
+  let fail = true;
+  const w = await boot(undefined, { ...chat, saveFollowUps: async () => { if (fail) throw Error('未保存'); } });
+  await w.send(home, { text: '任务 A' });
+  const b = await w.send(home, { text: '问题 B', context: page() });
+  fail = false;
+  const bad = await w.send(home, { ...retryRequest(b, w.panelRun(home)), context: page({ url: 'https://b.invalid/' }) });
+  assert.equal(status(w, bad), 'rejected');
+  assert(!w.saved().followUps?.rows.length);
+  const good = await w.send(home, { ...retryRequest(bad, w.panelRun(home)), context: page() });
+  assert.equal(status(w, good), 'queued');
+  w.manager.dispose();
+});
+
 test('首次没保存的提问，重试时换了网页或选文就不执行', async () => {
   for (const changed of [page({ url: 'https://b.invalid/' }), page({ selection: { text: '第二段' } }), undefined]) {
     let refuse = true;
