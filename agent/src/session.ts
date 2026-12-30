@@ -666,6 +666,7 @@ export class BrowserAgentSession {
     if (step.phase === 'start') this.callbacks.emit({kind:'tool_start',toolCallId:step.id,name:step.name,params:step.params});
     else {
       if (!step.error && step.read?.text && step.read?.url) this.quoteSources.add(step.read.text, step.read.url);
+      if (!step.error && step.name==="siteMethod" && step.params.id==="flomo.read") this.recordMemoSource(step.result);
       const held = step.error ? this.rpc?.heldReason?.(step.id) : undefined;
       this.callbacks.emit({kind:'tool_end',toolCallId:step.id,name:step.name,isError:!!step.error,
         executionFact:this.rpc?.getExecutionFact(step.id),
@@ -3963,11 +3964,19 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     this.callbacks.emit({ kind: "answer_sources", sources });
   }
 
+  private recordMemoSource(result:unknown):void {
+    if (!isRecord(result) || result.method!=="flomo.read" || (result.status!=="observed" && result.status!=="partial") ||
+        typeof result.sourceUrl!=="string" || sitePage(result.sourceUrl)!=="memos" || typeof result.text!=="string" ||
+        typeof result.position!=="number" || typeof result.tabId!=="number" || typeof result.memoId!=="string") return;
+    this.quoteSources.add(result.text,result.sourceUrl);
+    this.readEvidence.independentRead(result.tabId,result.sourceUrl,result.text,result.position);
+  }
+
   private collectQuoteSources(name: string, result: unknown): void {
     const details = result && typeof result === "object" && "details" in result ? result.details : result;
     if (["navigate", "tabs", "open_tab", "browser_run", "click"].includes(name)) {
       if (details && typeof details === "object" && "page" in details) this.collectQuoteSources("snapshot", details.page);
-      if (name === "browser_run" && details && typeof details === "object" && "value" in details) this.quoteSources.addProgramSlices(details.value);
+      if (name === "browser_run" && details && typeof details === "object" && "value" in details) this.quoteSources.addProgramSlices(details.value,(source,slice)=>this.readEvidence.derivedSource(source,slice));
       return;
     }
     if (name !== "read_element" && name !== "snapshot") return;
@@ -3975,6 +3984,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
     if (!read || !read.text.trim()) return;
     const from = read.url ?? "读取的页面片段";
     this.quoteSources.add(read.text, from);
+    if (name==="read_element" && read.url && read.tabId!==null) this.readEvidence.independentRead(read.tabId,read.url,read.text);
   }
 
   private async persistQuoteSources(): Promise<void> {

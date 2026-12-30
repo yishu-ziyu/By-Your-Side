@@ -17,6 +17,7 @@ type Receipt = {tabId:number; url:string; limit:ReadWindow};
 export class ReadEvidence {
   private readonly issued = new Map<string,Receipt>();
   private readonly sourceWindows = new Map<string,Receipt>();
+  private readonly independent = new Map<string,Receipt>();
 
   constructor(private readonly policy:()=>ReviewScope, private readonly catalog?:AnswerSourceMap) {}
 
@@ -32,6 +33,38 @@ export class ReadEvidence {
     const key=fingerprint(redactCredentialText(text).trim());
     this.sourceWindows.set(key,{tabId:context.tabId,url:context.url,limit});
     while (this.sourceWindows.size>128) this.sourceWindows.delete(this.sourceWindows.keys().next().value!);
+  }
+
+  // WHY: A saved memo returned by the host has a verified position. An arbitrary element or program slice must instead be part of an authorised source.
+  independentRead(tabId:number,url:string,text:string,position?:number):void {
+    const scope=this.policy();
+    if (!scope.textRows || !Number.isSafeInteger(tabId)) return;
+    const limit=windowForPage(scope,tabId,url);
+    if (limit!=="text:"+scope.textRows) return;
+    const safe=redactCredentialText(text).trim();
+    if (position===undefined) {
+      if (!this.catalog) return;
+      for (const source of this.catalog.values()) {
+        if (source.from===url && this.derivedSource(source,safe,tabId)) return;
+      }
+      return;
+    }
+    if (!Number.isSafeInteger(position) || position<1 || position>scope.textRows) return;
+    this.rememberIndependent(safe,{tabId,url,limit});
+  }
+
+  private rememberIndependent(text:string,receipt:Receipt):void {
+    this.independent.set(fingerprint(receipt.url+"\0"+text),receipt);
+    while (this.independent.size>128) this.independent.delete(this.independent.keys().next().value!);
+  }
+
+  derivedSource(source:AnswerSource,slice:string,tabId?:number):boolean {
+    if (!this.policy().textRows || !source.text.includes(slice)) return false;
+    const receipt=this.independent.get(fingerprint(source.from+"\0"+source.text)) ?? this.sourceWindows.get(fingerprint(source.text));
+    if (!receipt || receipt.url!==source.from || (tabId!==undefined && receipt.tabId!==tabId)) return false;
+    if (receipt.limit!==windowForPage(this.policy(),receipt.tabId,receipt.url)) return false;
+    this.rememberIndependent(slice,receipt);
+    return true;
   }
 
   // WHY: A policy change while a verification is preparing its input also invalidates the evidence it captured earlier.
@@ -123,6 +156,8 @@ export class ReadEvidence {
     const window=windowForPage(scope,id,from);
     if (window===undefined) return true;
     if (typeof window==="number" || window==="title") return false;
+    const part=this.independent.get(fingerprint(from+"\0"+text.trim()));
+    if (part && part.limit===window) return true;
     const receipt=this.sourceWindows.get(fingerprint(text.trim()));
     return receipt?.url===from && receipt.limit===window;
   }
