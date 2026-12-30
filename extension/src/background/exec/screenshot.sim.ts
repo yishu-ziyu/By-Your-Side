@@ -4,7 +4,7 @@ import { test } from "node:test";
 type Region = { x: number; y: number; width: number; height: number; scale: number };
 const listener = { addListener() {}, removeListener() {} };
 const area = () => { const data: Record<string, unknown> = {}; return { get: async () => ({ ...data }), set: async (next: object) => { Object.assign(data, next); }, remove: async () => {} }; };
-const page = { url: "https://a.example/", width: 900, height: 800, dpr: 2, scrollX: 0, scrollY: 300, pinch: 1, pinchX: 0, pinchY: 0, contentHeight: 5000, zoom: 1, lost: [0, 0], pan: 0 };
+const page = { url: "https://a.example/", width: 900, height: 800, dpr: 2, scrollX: 0, scrollY: 300, pinch: 1, pinchX: 0, pinchY: 0, contentHeight: 5000, zoom: 1, lost: [0, 0], pan: 0, bar: 0, broken: false };
 const base = { ...page };
 let captures: Array<{ clip?: Region; captureBeyondViewport?: boolean }> = [];
 let draws: number[][] = [];
@@ -21,15 +21,17 @@ Object.assign(globalThis, {
   chrome: {
     runtime: { id: "sim", getURL: (path: string) => path, onMessage: listener, onConnect: listener },
     storage: { session: area(), local: area(), onChanged: listener },
-    tabs: { query: async () => [tab], get: async () => tab, getZoom: async () => page.zoom, onUpdated: listener, onRemoved: listener, onCreated: listener, onActivated: listener },
+    tabs: { query: async () => [tab], get: async () => tab, getZoom: async () => page.zoom, captureVisibleTab: async () => "data:image/png;base64," + image(Math.round(page.width * page.dpr) - page.lost[0]!, Math.round(page.height * page.dpr)), onUpdated: listener, onRemoved: listener, onCreated: listener, onActivated: listener },
     tabGroups: { query: async () => [], onRemoved: listener },
     windows: { get: async () => ({ focused: true }), onFocusChanged: listener },
-    scripting: { executeScript: async ({ args }: { args?: unknown[] }) => [{ documentId: "d", result: args ? undefined : { w: page.width, h: page.height, dpr: page.dpr, x: page.scrollX, y: page.scrollY, pinch: page.pinch, pinchX: page.pinchX, pinchY: page.pinchY } }] },
+    scripting: { executeScript: async ({ args }: { args?: unknown[] }) => [{ documentId: "d", result: args ? undefined : { w: page.width, h: page.height, dpr: page.dpr, x: page.scrollX, y: page.scrollY, pinch: page.pinch, pinchX: page.pinchX, pinchY: page.pinchY, seenWidth: (page.width - page.bar) / page.pinch, seenHeight: (page.height - page.bar) / page.pinch } }] },
     debugger: { attach: async () => {}, onEvent: listener, onDetach: listener, sendCommand: async (_target: unknown, method: string, params: { clip?: Region; captureBeyondViewport?: boolean }) => {
       if (method === "Page.getLayoutMetrics") return { cssContentSize: { width: page.width, height: page.contentHeight } };
 
       if (method !== "Page.captureScreenshot") return {};
       captures.push(params);
+
+      if (page.broken) throw new Error("Unable to capture screenshot");
       page.pinchX += page.pan;
 
       if (params.clip) Object.assign(page, { pinch: 1, pinchX: 0, pinchY: 0 });
@@ -108,4 +110,25 @@ test("屏幕外和整页的内容：不拿眼前的画面顶替", async () => {
 test("要求放大细节时：重新绘制，不把现成画面拉大", async () => {
   const { shot, resized } = await shoot({ clip: { x: 0, y: 300, width: 100, height: 100, scale: 2 } });
   assert.deepEqual([resized, shot.pixelWidth], [true, 400]);
+});
+
+test("滚动条占掉的地方不算看得到的内容：不把滚动条当成网页拍进去", async () => {
+  const under = await shoot({ clip: { x: 0, y: 330, width: 900, height: 200 } }, { bar: 15 });
+  assert.equal(under.resized, true);
+  assert.equal((await shoot({ clip: { x: 0, y: 330, width: 885, height: 200 } }, { bar: 15 })).resized, false);
+  assert.equal((await shoot({}, { bar: 15 })).resized, false);
+});
+
+test("普通屏幕上把网页缩小看：默认截图仍重新绘制，字才看得清", async () => {
+  const shrunk = { zoom: 0.5, dpr: 0.5 };
+  const { shot, resized } = await shoot({}, shrunk);
+  assert.deepEqual([resized, shot.pixelWidth], [true, 900]);
+  assert.equal((await shoot({ scale: "raw" }, shrunk)).resized, false);
+});
+
+test("拍图失败改用备用办法：双指放大和视口取整都能对上坐标", async () => {
+  const pinched = await shoot({}, { broken: true, pinch: 2, pinchX: 100, pinchY: 50 });
+  assert.deepEqual([pinched.shot.source, pinched.shot.pixelWidth, pinched.shot.coordinates?.pixelsPerCssPixel, pinched.shot.coordinates?.origin], ["visible-tab", 1800, 4, { x: 100, y: 350 }]);
+  const rounded = await shoot({}, { broken: true, zoom: 2, dpr: 4, width: 451, height: 400, lost: [2, 0] });
+  assert.deepEqual([rounded.shot.source, rounded.shot.pixelWidth], ["visible-tab", 1802]);
 });

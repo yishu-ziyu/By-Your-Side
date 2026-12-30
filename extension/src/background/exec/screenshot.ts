@@ -124,15 +124,19 @@ interface ViewportMetrics {
   pinch: number;
   pinchX: number;
   pinchY: number;
+  seenWidth: number;
+  seenHeight: number;
 }
 
 function shownRegion(view: ViewportMetrics): CaptureRegion {
   return { x: view.scrollX + view.pinchX, y: view.scrollY + view.pinchY, width: view.cssWidth / view.pinch, height: view.cssHeight / view.pinch };
 }
 
-function insideRegion(outer: CaptureRegion, inner: CaptureRegion): boolean {
-  const slack = 0.01;
+function contentRegion(view: ViewportMetrics): CaptureRegion {
+  return { ...shownRegion(view), width: view.seenWidth, height: view.seenHeight };
+}
 
+function insideRegion(outer: CaptureRegion, inner: CaptureRegion, slack = 0.01): boolean {
   return inner.x >= outer.x - slack && inner.y >= outer.y - slack
     && inner.x + inner.width <= outer.x + outer.width + slack && inner.y + inner.height <= outer.y + outer.height + slack;
 }
@@ -140,7 +144,7 @@ function insideRegion(outer: CaptureRegion, inner: CaptureRegion): boolean {
 async function queryViewport(
   tabId: number,
 ): Promise<ViewportMetrics & { documentId?: string }> {
-  const unknown: ViewportMetrics & { documentId?: string } = { cssWidth: 0, cssHeight: 0, devicePixelRatio: 0, scrollX: 0, scrollY: 0, pinch: 1, pinchX: 0, pinchY: 0 };
+  const unknown: ViewportMetrics & { documentId?: string } = { cssWidth: 0, cssHeight: 0, devicePixelRatio: 0, scrollX: 0, scrollY: 0, pinch: 1, pinchX: 0, pinchY: 0, seenWidth: 0, seenHeight: 0 };
 
   try {
     const results = await withTimeout(chrome.scripting.executeScript({
@@ -150,7 +154,7 @@ async function queryViewport(
       func: () => {
         const visual = globalThis.visualViewport;
 
-        return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, x: scrollX, y: scrollY, pinch: visual?.scale || 1, pinchX: visual?.offsetLeft ?? 0, pinchY: visual?.offsetTop ?? 0 };
+        return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, x: scrollX, y: scrollY, pinch: visual?.scale || 1, pinchX: visual?.offsetLeft ?? 0, pinchY: visual?.offsetTop ?? 0, seenWidth: visual?.width ?? innerWidth, seenHeight: visual?.height ?? innerHeight };
       },
     }), 3000, "Screenshot viewport read timed out");
 
@@ -158,7 +162,7 @@ async function queryViewport(
 
     const v = first?.result;
     const read: ViewportMetrics = v && v.w > 0 && v.h > 0
-      ? { cssWidth: Math.round(v.w), cssHeight: Math.round(v.h), devicePixelRatio: v.dpr, scrollX: v.x, scrollY: v.y, pinch: v.pinch, pinchX: v.pinchX, pinchY: v.pinchY }
+      ? { cssWidth: Math.round(v.w), cssHeight: Math.round(v.h), devicePixelRatio: v.dpr, scrollX: v.x, scrollY: v.y, pinch: v.pinch, pinchX: v.pinchX, pinchY: v.pinchY, seenWidth: v.seenWidth, seenHeight: v.seenHeight }
       : unknown;
 
     return first?.documentId ? { ...read, documentId: first.documentId } : read;
@@ -258,7 +262,9 @@ async function buildResult(opts: {
     throw new Error("STALE_DOCUMENT: 截图期间文档被替换，已丢弃旧图，请重新观察。");
   }
 
-  if (opts.density && (Math.abs(pixels.width - opts.cssWidth * opts.density) > 1 || Math.abs(pixels.height - opts.cssHeight * opts.density) > 1)) {
+  const slack = opts.source === "visible-tab" ? (opts.density ?? 0) + 1 : 1;
+
+  if (opts.density && (Math.abs(pixels.width - opts.cssWidth * opts.density) > slack || Math.abs(pixels.height - opts.cssHeight * opts.density) > slack)) {
     throw new Error(`截图像素比例与捕获区域不符：${pixels.width}x${pixels.height}，不能按 ${opts.density} 像素/CSS 像素使用`);
   }
 
@@ -340,7 +346,8 @@ function planCapture(view: ViewportMetrics, region: CaptureRegion, density: numb
 
   // WHY: 带 clip 时浏览器会把用户眼前的网页临时改成截图大小，拍完才改回来，窗口里露出大片空白，网页也会收到尺寸变化。
   // 看得到的内容直接取现成画面自己裁；屏幕外的内容没画出来，只有带 clip 才能拍对。
-  if (density <= shownDensity && insideRegion(shown, region)) {
+  // 滚动条占掉的地方不是网页内容；网页报的尺寸会取整，留一个 CSS 像素的余地。
+  if (density <= shownDensity && insideRegion(shown, region) && (insideRegion(region, shown) || insideRegion(contentRegion(view), region, 1))) {
     // WHY: innerWidth 舍掉了零头，乘回像素比后最多差一个 CSS 像素。
     return { onScreen: true, params: {}, finish: dataUrl => cropRegion(dataUrl, shown, region, shownDensity, density, shownDensity + 1) };
   }
