@@ -103,12 +103,14 @@ export async function startBackupDownload(options: chrome.downloads.DownloadOpti
   }
 }
 
+const BACKUP_FILE = /[\\/]记忆备份-[\d-]+(?: \(\d+\))?\.json$/; // WHY: hardcode-ok 这是扩展自己给备份起的文件名，不是用户说的话。
 const OLD_BACKUP_URL = "^data:application/x-by-your-side-memory-backup\\+json;";
 
 // WHY: Chrome can write back a record left by an earlier version after a quick restart, so this runs on every start, not once.
 export async function clearOldBackupRecords(): Promise<void> {
   for (const item of await chrome.downloads.search({ urlRegex: OLD_BACKUP_URL })) {
-    if (item.byExtensionId !== undefined && item.byExtensionId !== chrome.runtime.id) continue;
+    // WHY: without the extension's mark a download may come from any page; only the name this extension gives its backups tells.
+    if (item.byExtensionId === undefined ? !BACKUP_FILE.test(item.filename ?? "") : item.byExtensionId !== chrome.runtime.id) continue;
     if (item.state === "in_progress") await chrome.downloads.cancel(item.id).catch(() => {});
     await chrome.downloads.erase({ id: item.id });
   }

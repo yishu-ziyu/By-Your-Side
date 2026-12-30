@@ -7,10 +7,11 @@ const OLD = "data:application/x-by-your-side-memory-backup+json;base64,";
 test("旧版备份留下的下载记录会清掉，别的下载和新备份不动", async t => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
   let items = [
-    { id: 1, state: "interrupted", url: OLD + "e30=" },
-    { id: 2, state: "complete", url: OLD + "e30=" },
-    { id: 3, state: "in_progress", url: OLD + "e30=" },
+    { id: 1, state: "interrupted", url: OLD + "e30=", filename: "/Downloads/By Your Side/记忆备份-20261201-080000-1.json" },
+    { id: 2, state: "complete", url: OLD + "e30=", filename: "C:\\Downloads\\By Your Side\\记忆备份-20261201-080000-1 (1).json" },
+    { id: 3, state: "in_progress", url: OLD + "e30=", byExtensionId: "fixture" },
     { id: 7, state: "complete", url: OLD + "e30=", byExtensionId: "someone-else" },
+    { id: 8, state: "in_progress", url: OLD + "e30=", filename: "/Downloads/别的页面.json" },
     { id: 4, state: "complete", url: "data:application/json;base64,e30=" },
     { id: 5, state: "complete", url: "https://files.example/by-your-side-memory-backup+json" },
     { id: 6, state: "complete", url: "blob:chrome-extension://fixture/1" },
@@ -28,5 +29,5 @@ test("旧版备份留下的下载记录会清掉，别的下载和新备份不�
   });
   await clearOldBackupRecords();
   assert.deepEqual(cancelled, [3]);
-  assert.deepEqual(items.map(item => item.id), [7, 4, 5, 6]);
+  assert.deepEqual(items.map(item => item.id), [7, 8, 4, 5, 6]);
 });
