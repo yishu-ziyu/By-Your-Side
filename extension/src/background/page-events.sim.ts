@@ -18,7 +18,7 @@ const url = "https://example.com/export";
 const folder = "/Users/someone/Downloads/";
 
 Object.assign(globalThis, { chrome: {
-  runtime: { id: "self" },
+  runtime: { id: "self", getURL: (path: string) => "chrome-extension://self/" + path },
   storage: { local: { get: async () => ({}) } },
   scripting: { executeScript: async () => [] },
   extension: { isAllowedFileSchemeAccess: async () => true },
