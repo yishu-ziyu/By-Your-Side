@@ -2443,8 +2443,8 @@ function broadcast(msg: BgToPanel): void {
   }
 }
 
-function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0]): ReturnType<PanelHistory["record"]> {
-  const entry = panelHistory.record(item);
+function recordAndBroadcastHistory(item: Parameters<PanelHistory["record"]>[0], retryOf?: string): ReturnType<PanelHistory["record"]> {
+  const entry = panelHistory.record(item, retryOf);
   if (disposed) return entry;
 
   if (item.kind === "user" || (item.kind === "server" && item.msg.type === "status" && item.msg.state === "idle")) flushHistory();
@@ -3859,7 +3859,7 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
             text: client.text,
             ...(wireClient.type === "task_action" ? { requestId: wireClient.request.requestId } : {}),
             attachments: client.attachments,
-          });
+          }, wireClient.type === "task_action" ? wireClient.request.retry?.of : undefined);
 
           if (handleReplayShortcut(wireClient, client.text)) break;
 

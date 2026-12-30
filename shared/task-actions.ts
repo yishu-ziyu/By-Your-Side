@@ -40,6 +40,7 @@ export interface TaskReceiptDiff {
 }
 
 export interface TaskReceipt {
+  retryOf?: string;
   taskId?: string;
   taskState?: TaskRecordState;
   newConversationRequest?: TaskActionRequest;
@@ -92,6 +93,7 @@ const receiptDiff = (v: unknown): v is TaskReceiptDiff => !!v && typeof v === 'o
 export function isTaskReceipt(v: unknown): v is TaskReceipt {
   if (!v || typeof v !== 'object') return false;
   const r = v as TaskReceipt;
+  if (r.retryOf !== undefined && !taskId(r.retryOf)) return false;
   if (r.taskId !== undefined && !taskId(r.taskId)) return false;
   if (r.taskState !== undefined && !TASK_RECORD_STATES.includes(r.taskState)) return false;
 

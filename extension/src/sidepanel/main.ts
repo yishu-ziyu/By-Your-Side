@@ -1006,7 +1006,7 @@ function syncReceiptBubbleRequestId(receipt: TaskReceipt): void {
   if (["accepted", "applied", "queued"].includes(receipt.status)) confirmSentText(receipt.text, receipt.requestId);
   if (!receipt.text.trim()) return;
   if (receipt.conversationId !== selectedConversationId && receipt.originConversationId !== selectedConversationId) return;
-  bindUserBubbleRequestId(receipt.text, receipt.requestId);
+  bindUserBubbleRequestId(receipt.text, receipt.retryOf ?? receipt.requestId);
 }
 
 function lastUserBubbleFor(text: string, requestId?: string): HTMLElement | null {
@@ -4585,7 +4585,7 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
   resumeEntry.noteReceipt(ev.receipt);
 
   if (isSeparateAsk(ev.receipt)) { renderSeparateAsk(ev.receipt); scrollToEnd(); return; }
-  const key = `${ev.receipt.conversationId}:${ev.receipt.requestId}`;
+  const key = `${ev.receipt.conversationId}:${ev.receipt.retryOf ?? ev.receipt.requestId}`;
   const previous = receiptMessages.get(key);
   const copy = receiptCopy(ev.receipt, selectedConversationId);
   if (handoffCard && ev.receipt.conversationId === selectedConversationId && ev.receipt.taskState === "paused"
@@ -5930,7 +5930,7 @@ materialsTray = new MaterialsTray({
     return true;
   },
   onReceiptDetails: (receipt) => {
-    const card = receiptMessages.get(`${receipt.conversationId}:${receipt.requestId}`);
+    const card = receiptMessages.get(`${receipt.conversationId}:${receipt.retryOf ?? receipt.requestId}`);
 
     if (card instanceof HTMLDetailsElement) card.open = true;
     card?.scrollIntoView({ block: "nearest", behavior: "instant" });

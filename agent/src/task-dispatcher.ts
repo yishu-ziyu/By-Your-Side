@@ -86,6 +86,7 @@ return value?this.store.receipt(value):undefined;
     const key=keyOf(request), fingerprint=hash(canonicalValue(request));
     const base:TaskReceipt={requestId:request.requestId,conversationId:request.conversationId,source:request.source,action:request.action,runId:request.expectedRunId,text:request.text??'',targetTitle,status:'unknown',message:'执行结果尚无法确认。',updatedAt:Date.now()};
 
+    if (request.retry) base.retryOf = request.retry.of;
     if (request.originConversationId) base.originConversationId = request.originConversationId;
     const conflict=()=>({...base,status:'rejected' as const,message:'同一请求编号的内容发生变化，操作未执行。'});
     const pending=this.active.get(key);
