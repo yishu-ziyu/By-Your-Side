@@ -18,7 +18,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel = '^
     token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont; color: string;
     next: number; blocks: Map<HTMLElement, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
     restore: () => void; markTimer?: ReturnType<typeof setTimeout>;
-    pageChanged: () => void; dirty: boolean; scannedAt: number; scanCost: number; skipped: number; controls: number; contentButtons: WeakSet<Element>;
+    pageChanged: () => void; dirty: boolean; scannedAt: number; scanCost: number; skipped: number; controls: number;
   };
 
   const looks = (owner?: {mode?: TranslationMode; fontSize?: number | null; fontFamily?: TranslationFont; color?: string}) => ({mode: owner?.mode ?? 'bilingual' as const, fontSize: owner?.fontSize ?? null, fontFamily: owner?.fontFamily ?? 'original' as const, color: owner?.color ?? 'original'});
@@ -44,30 +44,30 @@ export function translationInPage(command: TranslationCommand, guardedLabel = '^
 
   const excluded = 'script,style,noscript,textarea,input,select,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
 
-  const contentButtons = state?.contentButtons ?? new WeakSet<Element>();
-  const actionRule = new RegExp(guardedLabel, 'i');
+  const guarded = new RegExp(guardedLabel, 'i');
   const keptButtons = new Set<Element>();
   const buttonKinds = new Map<Element, boolean>();
-
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const originals = new Map([...state?.blocks.values() ?? []].flatMap(block => block.segments.map(s => [s.node, s] as const)));
+  const originalText = (node: Text) => { const s = originals.get(node); return s && s.translation !== undefined && node.data === s.translation ? s.original : node.data; };
 
-  // WHY: a button the confirmation step asks about keeps its own words; that step and the user both read them.
-  const isGuarded = (button: HTMLElement, label: string) => [label, button.innerText, button.getAttribute('aria-label') ?? '', button.title].map(plain).some(name => actionRule.test(name));
-
-  // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. Once judged as content it stays so, because its text changes when translated.
-  const isContentButton = (button: HTMLButtonElement) => {
-    if (contentButtons.has(button)) return true;
-    const known = buttonKinds.get(button);
-    if (known !== undefined) return known;
+  const textsIn = (button: HTMLElement, skip: string) => {
     const texts: string[] = [];
     const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (!node.parentElement?.closest(excluded) && (node as Text).data.trim()) texts.push((node as Text).data);
-    const label = plain(texts.join(' '));
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (!node.parentElement?.closest(skip)) texts.push(originalText(node as Text));
+    return plain(texts.join(' '));
+  };
+
+  // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. A button the confirmation step asks about keeps its own words. Judged on the page's own words every time, since a page can turn the same button into another one.
+  const isContentButton = (button: HTMLButtonElement) => {
+    const known = buttonKinds.get(button);
+    if (known !== undefined) return known;
+    const label = textsIn(button, excluded);
+    const names = [label, textsIn(button, '[data-bys-translation],script,style'), plain(button.getAttribute('aria-label') ?? ''), plain(button.title)];
     const words = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
-    const acts = Boolean(button.form && button.type === 'submit') || isGuarded(button, label);
+    const acts = Boolean(button.form && button.type === 'submit') || names.some(name => guarded.test(name));
     const content = !acts && (words >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
     buttonKinds.set(button, content);
-    if (content) contentButtons.add(button);
     return content;
   };
 
@@ -281,7 +281,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel = '^
       token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
       ...looks(command), next: 0,
       blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
-      pageChanged: () => {}, dirty: true, scannedAt: 0, scanCost: 0, skipped: 0, controls: 0, contentButtons,
+      pageChanged: () => {}, dirty: true, scannedAt: 0, scanCost: 0, skipped: 0, controls: 0,
     };
     const owned = state;
     state.restore = () => { clearTimeout(owned.markTimer); owned.observer.disconnect();
