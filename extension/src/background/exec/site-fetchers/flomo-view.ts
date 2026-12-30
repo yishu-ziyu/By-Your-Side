@@ -40,9 +40,11 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
   const tag=pick.tag?.replace(/^#/,"").toLowerCase();
   const query=pick.query?.toLowerCase();
   const single = pick.memoId !== undefined || pick.position !== undefined;
-  const limit=index?6:single?1:12;
+  const memoRows=Number.isInteger(pick.memoRows)?Math.max(1,Math.min(20,Number(pick.memoRows))):5;
+  const boundedText=mode==="read" && pick.memoRows!==undefined && !single;
+  const limit=index || boundedText ? memoRows : single ? 1 : 12;
   for (const [order,entry] of memos.entries()){
-    if (items.length>=limit)break;
+    if (items.length>=limit || (boundedText && order>=limit))break;
     if (pick.position && order+1!==pick.position)continue;
     const {content,n,date,key}=entry;
     if (pick.memoId !== undefined && refs.get(key) !== pick.memoId) continue;
@@ -55,6 +57,11 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     const label="links="+links.length+" bold="+bold.length+" pictures="+photos;
     if(index){items.push({id:reference(key),position,date,title:"",label});continue}
     const text=content.innerText.trim();
+    if (boundedText) {
+      const end=Math.min(6500,Math.floor(24000/limit));
+      items.push({id:reference(key),position,date,label,title:text.slice(0,end),...(text.length>end?{nextOffset:end}:{})});
+      continue;
+    }
     const tags=[...new Set([...(text.match(/(?:^|\s)#[^\s#]+/g)||[]).map(t=>t.trim()),...[...content.querySelectorAll('[data-tag],.tag')].filter(visible).map(t=>"#"+(t.textContent||"").trim().replace(/^#/,""))])];
     if(tag&&!tags.some(t=>t.slice(1).toLowerCase()===tag))continue;
     if(query&&!text.toLowerCase().includes(query))continue;
@@ -66,6 +73,6 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     if (start && start>=slice.length) continue;
     items.push({id:reference(key),position,date,title:slice.slice(start,end),label,...(single && slice.length>end && end<=240_000?{nextOffset:end}:{})});
   }
-  return {kind:"collection",page,url:location.href,heading:"flomo",facts,items,
+  return {kind:"collection",page,url:location.href,heading:"flomo",facts,items,...(index||boundedText?{memoRows}:{}),
     scope:"Loaded saved memos only, newest first by displayed date (ignore pinned order). Use memoId from the index or id from a match to keep reading the same item if the order changes. No drafts. Never infer a whole account count."};
 }

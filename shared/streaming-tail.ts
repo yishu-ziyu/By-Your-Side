@@ -104,6 +104,29 @@ function isFenceClose(src: string, start: number, end: number, fence: OpenFence)
   return len >= fence.length && isBlank(src, idx + len, end);
 }
 
+// WHY: Citation filtering and rendering must agree on which lines are examples, including incomplete streaming blocks.
+export function mapOutsideCodeFences(text: string, project: (prose:string)=>string): string {
+  let fence: OpenFence | null = null;
+  let start = 0;
+  const out:string[] = [];
+  for (const line of splitLines(text)) {
+    if (fence) {
+      if (isFenceClose(text,line.start,line.end,fence)) {
+        out.push(text.slice(fence.openLineStart,line.end));
+        start = line.end;
+        fence = null;
+      }
+      continue;
+    }
+    const opener = parseFenceOpen(text,line.start,line.end);
+    if (!opener) continue;
+    out.push(project(text.slice(start,line.start)));
+    fence = {...opener,openLineStart:line.start};
+  }
+  out.push(fence ? text.slice(fence.openLineStart) : project(text.slice(start)));
+  return out.join("");
+}
+
 function isPartialFenceClose(src: string, start: number, end: number, fence: OpenFence): boolean {
   const spaces = leadingSpaces(src, start, end);
 

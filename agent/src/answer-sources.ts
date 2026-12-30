@@ -271,7 +271,7 @@ export class AnswerSources {
     for (const source of sources) this.persisted.add(source.id);
   }
 
-  addProgramSlices(value: unknown): void {
+  addProgramSlices(value: unknown, derived?: (source:AnswerSource,slice:string)=>boolean): void {
     const strings: string[] = [];
     const visit = (node: unknown, depth: number) => {
       if (depth > 3 || strings.length >= 24) return;
@@ -286,7 +286,10 @@ export class AnswerSources {
       if (safe.length < 40 || safe.length > ANSWER_SOURCE_MAX_CHARS) continue;
       const owners = snapshot.filter(candidate => candidate.text.includes(safe));
       const urls = new Set(owners.map(owner => owner.from));
-      if (urls.size === 1) this.add(safe, owners[0]!.from);
+      if (urls.size === 1) {
+        this.add(safe, owners[0]!.from);
+        if (derived) owners.some(owner=>derived(owner,safe));
+      }
     }
   }
 

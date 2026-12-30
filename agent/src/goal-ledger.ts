@@ -1,3 +1,4 @@
+import { FRESH_OBSERVATION_HEADER, type ReadEvidence } from "./read-evidence.js";
 import { discussionFor } from "./discussion-context.js";
 import type { QuestionPage, PageReferences } from "./tab-context.js";
 import type { AnswerSourceMap } from "../../shared/answer-source.js";
@@ -11,7 +12,7 @@ import { PageTrail } from "./goal-facts.js";
 import { readsBehind } from "./goal-evidence.js";
 import { citationEvidence } from './answer-sources.js';
 import { isHostControlMessageText } from './continue-policy.js';
-import { fetchShown } from './context-fit.js';
+import { fetchShown, RUN_CONTEXT_HEADER } from './context-fit.js';
 
 function replyCards(text: string): NonNullable<GoalCheckInput["replyCards"]> {
   return splitAnswer(text).flatMap(part => ("card" in part && part.card ? [part.card] : []))
@@ -59,9 +60,11 @@ function firstFailureText(result: unknown): string {
 }
 
 export class GoalLedger {
-  constructor(private readonly sources?: AnswerSourceMap) {}
+  constructor(private readonly sources?: AnswerSourceMap, private readonly view?: ReadEvidence) {}
   private observations: Array<{ at: number; tool: string; text: string }> = [];
   private readonly words = newReadIndex();
+  // WHY: Non-automatic tool results survive restarts and scope changes. Under a limit, page observations are checked separately after projection.
+  private readonly independent = newReadIndex();
   private readonly programs = new Map<string, { reads: Array<{ url: string; text: string }>; readOnly: boolean }>();
   private elementReads: { scope: string; targets: GoalVerificationTarget[] } | null = null;
   private failures: { runId: string | null; items: Failure[] } = { runId: null, items: [] };
@@ -131,6 +134,7 @@ export class GoalLedger {
     const safe = redactCredentialText(text);
     const all = [...this.observations, { at: Date.now(), tool, text: safe }];
     readWords(safe, this.words);
+    if (this.view && !isPageReading(tool)) readWords(safe,this.independent);
     const pages = all.filter(item => isPageReading(item.tool)).slice(-2);
     const tools = all.filter(item => !isPageReading(item.tool)).slice(-READS_KEPT);
     this.observations = all.filter(item => pages.includes(item) || tools.includes(item));
@@ -179,7 +183,9 @@ export class GoalLedger {
     this.record('browser_run', sources.map(source => wrapPageContent(
       `Result key: ${JSON.stringify(source.key)}\nSource URL: ${JSON.stringify(source.url)}\n${source.text}`,
     )).join('\n\n'));
-    deferReadWords(() => [redactCredentialText(text)], this.words);
+    const fullResult=() => [redactCredentialText(text)];
+    deferReadWords(fullResult,this.words);
+    if (this.view) deferReadWords(fullResult,this.independent);
   }
 
   restore(messages: ReadonlyArray<{ role: string; toolName?: string; content?: unknown }>): void {
@@ -193,6 +199,11 @@ export class GoalLedger {
     if (!messages.length) return;
     const snapshot = messages.slice();
     deferReadWords(() => extractRestoredTexts(snapshot), this.words);
+    if (this.view) deferReadWords(function* () {
+      for (const text of extractRestoredTexts(snapshot)) {
+        if (!text.startsWith(RUN_CONTEXT_HEADER) && !text.includes(FRESH_OBSERVATION_HEADER)) yield text;
+      }
+    },this.independent);
   }
 
   recordFailure(runId: string | null, tool: string, isError: boolean, result: unknown): void {
@@ -227,16 +238,26 @@ export class GoalLedger {
   }
 
   input(run: GoalRun): GoalCheckInput {
+    const scoped=this.view?.active()?this.view:undefined;
+    const sources=scoped && this.sources?scoped.sources(this.sources):this.sources;
+    const newer=new Set<string>();
+    const observations=scoped ? this.observations.slice().reverse().flatMap(item=>{
+      const text=scoped.visible(item.text,newer);
+      return text.trim()?[{...item,text}]:[];
+    }).reverse() : this.observations;
+    const words=scoped ? this.independent : this.words;
+    const reply=scoped?.assistantText(run.lastReply) ?? run.lastReply;
     const { snapshot, page, tabId } = run;
+    const history = snapshot?.conversationContext?.recentTurns??[];
     const asked = snapshot?.recoveryInput?.requirements?.length ? snapshot.recoveryInput.requirements : [run.goal];
     const earlier = asked.length > this.confirmed.length && this.confirmed.every((text, index) => asked[index] === text) ? this.confirmed.length : 0;
     const goal = asked.slice(earlier);
-    const stale = staleReads(this.observations);
-    const reads = readsBehind(this.observations.filter(item => !isPageReading(item.tool)), run.lastReply, READS_CHECKED);
+    const stale = staleReads(observations);
+    const reads = readsBehind(observations.filter(item => !isPageReading(item.tool)), reply, READS_CHECKED);
     return {
       copies: run.copies,
       pageReferences: this.pageReferences,
-      discussion: discussionFor(snapshot?.conversationContext?.recentTurns, this.sources),
+      discussion: discussionFor(scoped ? scoped.conversation(history) : history, sources),
       ...(this.priorEdits.length ? { priorEdits: [...this.priorEdits] } : {}),
       goal,
       ...(earlier ? { earlierDone: asked.slice(0, earlier) } : {}),
@@ -244,12 +265,12 @@ export class GoalLedger {
       goalPage: snapshot?.goalPage ?? null,
       facts: this.trail.facts(asked, snapshot?.goalPage ?? null),
       files: run.files,
-      observations: this.observations.filter(item => isPageReading(item.tool) || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(stale.has(item) ? {stale:true} : {}), ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
-      readWords: this.words,
-      lastReply: answerMarkdown(run.lastReply, this.sources),
-      replyCards: replyCards(run.lastReply),
-      sourceCitations: citationEvidence(run.lastReply, this.sources),
-      wholeSource: this.wholeSource ?? undefined,
+      observations: observations.filter(item => isPageReading(item.tool) || reads.includes(item)).map(item => ({ tool: item.tool, text: item.text, ...(stale.has(item) ? {stale:true} : {}), ...(item.at < run.requestStartedAt ? { earlier: true } : {}) })),
+      readWords: words,
+      lastReply: answerMarkdown(reply, sources),
+      replyCards: replyCards(reply),
+      sourceCitations: citationEvidence(reply, sources),
+      wholeSource: this.wholeSource && (!scoped || scoped.permitsSource(this.wholeSource.url,this.wholeSource.text)) ? this.wholeSource : undefined,
       replyForm: splitAnswer(run.lastReply).some(part => "card" in part && !!part.card?.blocks.some(block => block.kind === "fields")) || undefined,
       page: page ? { ...(tabId === null ? {} : { tabId }), title: String(page.title ?? ""), url: String(page.url ?? ""), ...(page.translation ? { translation: page.translation } : {}), text: redactCredentialText(String(page.text ?? "")) } : null,
       userTookOver: run.userTookOver,
