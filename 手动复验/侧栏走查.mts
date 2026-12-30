@@ -1,0 +1,53 @@
+import { chromium } from "playwright";
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const stage=process.argv[2]??'after', base='http://127.0.0.1:'+ (process.env.LAB_PORT||41827);
+const b=await chromium.launch({executablePath:process.env.HOME+'/Library/Caches/ms-playwright/chromium_headless_shell-1208/chrome-headless-shell-mac-arm64/chrome-headless-shell',headless:true,args:['--disable-extensions','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
+const page=await b.newPage({viewport:{width:1170,height:900},serviceWorkers:'block',reducedMotion:'reduce'});
+page.setDefaultTimeout(3800);
+page.on('response',r=>{if(r.status()>=400)console.log('HTTP',r.status(),r.url())});const errs=[];page.on('pageerror',e=>{errs.push(e.message);console.log('pageerror',e.stack?.slice(0,370))});
+page.on('console',m=>{if(m.type()==='error')console.log('error',m.text().slice(0,150))});
+await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
+const panel=page.frameLocator('iframe'),input=panel.locator('#input'),retry=panel.locator('.mt-delivery button').filter({hasText:'重试'});
+const read=()=>page.evaluate(()=>window.current);
+const shot=async(label)=>{await page.waitForTimeout(240);await page.screenshot({path:'out/repair/'+stage+'-'+label+'.png'});fs.writeFileSync('out/repair/'+stage+'-'+label+'.json',JSON.stringify(await read(),null,2))};
+async function step(k){await page.locator('#'+k).click();await page.waitForFunction(k=>document.body.dataset.step===k,k);await page.waitForTimeout(120)}
+async function send(text){
+ const n=(await read()).requests.length;await input.fill(text);await input.press('Enter');await page.waitForFunction(n=>Number(document.body.dataset.n)>n,n);await page.waitForTimeout(120);
+ const state=await read();console.log('issued',state.requests.at(-1).action,state.requests.at(-1).text,state.events.at(-1).message,'queued',state.queue);
+}
+async function again(){const n=(await read()).requests.length;await retry.click();await page.waitForFunction(n=>Number(document.body.dataset.n)>n,n);await page.waitForTimeout(140)}
+try{
+ await page.goto(base);
+ for(const mode of (process.argv[3]||'split,queue,write,conflict,steer').split(',')){
+ if(mode!=='split')await page.locator('#mode').selectOption(mode);
+ await page.waitForFunction(m=>document.body.dataset.mode===m,mode);await input.waitFor({state:'visible'});await page.waitForTimeout(180);
+ if(mode==='split'){
+  await send('整理甲；整理乙');if(process.env.LIVE){await again();assert.equal((await read()).totals.length,0)}
+  await step('free');await shot(mode+'-first');if(!process.env.LIVE)await step('restart');await again()
+ }else if(mode==='queue'){
+  await send('先看第一份记录');await step('hold');await send('再看第二份记录');await step('advance');await shot('queue-order');if((await read()).running)await step('advance')
+ }else if(mode==='steer'){
+  await send('把时间改成明天');await step('change');await again()
+ }else{
+  await send('整理这份记录');await shot(mode+'-first');await step('restart');await again()
+ }
+ const s=await read();await shot(mode);console.log(mode,'runs',s.totals,'steered',s.steered,'last',s.events.at(-1)?.message,'display',await panel.locator('.mt-delivery').allTextContents());
+ const bubbles=await panel.locator('.msg.user').allTextContents();
+ await step('reopen');await shot(mode+'-history');const history=await panel.locator('.msg.user').allTextContents();console.log('bubbles',bubbles,history);
+ if(stage==='after'){
+ assert.deepEqual(s.totals,mode==='split'?['整理甲；','整理乙']:mode==='queue'?['先看第一份记录','再看第二份记录']:mode==='steer'?['另一件新任务']:['整理这份记录']);
+ assert.equal(s.steered.length,0);
+ if(mode==='write'||mode==='conflict'){
+ const snapshots=s.snapshots;const prior=snapshots[0].snapshots.default.runId;
+ assert.equal(snapshots.find(x=>x.label==='重启前').snapshots.default.runId,prior);
+ assert.equal(snapshots.find(x=>x.label==='恢复后').snapshots.default.runId,prior);
+ if(mode==='conflict')assert(snapshots.at(-1).records.some(t=>t.runId==='prior-other-run'));
+ }
+ if(mode!=='steer')assert.doesNotMatch(await panel.locator('#messages').innerText(),/任务未能保存|待办已满/);
+ assert.equal(s.queue,0);assert.deepEqual(history,bubbles);assert.equal(history.length,mode==="queue"?2:1);
+ if(mode==='steer')assert.equal(s.events.at(-1).status,'rejected');
+ }
+ }
+ assert.deepEqual(errs,[])
+}catch(e){console.error(e);await shot('failure');console.log(await page.locator('#err').innerText(),(await page.frames()[1]?.locator('body').innerText())?.slice(-280));process.exitCode=1}finally{await b.close()}
