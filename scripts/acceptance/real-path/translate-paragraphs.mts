@@ -28,11 +28,11 @@ const chapterList = [
   [132, "The result, and your own taste", "It can look a little too perfect, so loosen the lines yourself."],
 ] as const;
 const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}`;
-const chapters = `<main id="chapters"><div id="player"><video></video><div id="cover"></div></div><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?<i></i></button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="remove">Yes, delete my harbour account permanently</button><button type="button" id="order">Order of the soundings explained step by step</button><button type="button" id="captions">Captions on</button></section></main>`;
+const chapters = `<main id="chapters"><div id="player"><video></video><div id="cover"></div></div><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?<i></i></button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="remove">Yes, delete my harbour account permanently</button><button type="button" id="wipe" aria-label="Delete harbour">Remove this harbour and all of its data</button><button type="button" id="order">Order of the soundings explained step by step</button><button type="button" id="captions">Captions on</button></section></main>`;
 const chapterStyle = '<style>body{margin:0}main{display:grid;grid-template-columns:600px 340px;gap:32px;padding:20px;font:16px/1.3 sans-serif}#player{position:relative;height:420px}#cover{position:absolute;inset:0}video{width:600px;height:420px;background:#234}ol{list-style:none;margin:0;padding:0;height:420px;overflow:auto}ol button{display:grid;grid-template-columns:40px 1fr;gap:8px;width:100%;padding:10px;border:0;background:none;font:inherit;text-align:left}ol b{display:block}#row{display:flex;gap:8px;width:320px}#row i{flex:0 0 24px}#faq{display:flex;gap:8px;width:420px}#faq i{flex:0 0 16px}#shelf{display:flex;width:260px}#tight{display:flex;white-space:nowrap}</style><script>window.jumps=[];addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b)window.jumps.push(b.dataset.t)})</script>';
 // WHY: 标签 12px 的字占 21px 高，上下各有约 4px 空白，空白碰到邻行不算压字。
 const LABEL_LEADING = 4;
-const KEPT = "Pay $20 now and keep the printed harbour chart|Yes, delete my harbour account permanently|Captions on";
+const KEPT = "Pay $20 now and keep the printed harbour chart|Yes, delete my harbour account permanently|Remove this harbour and all of its data|Captions on";
 let continuing = false;
 let russianCalls = 0;
 let dashCalls = 0;
@@ -231,13 +231,13 @@ try {
   await say("把目录所在网页整页翻译");
   const whole = await placed();
   const receipt = JSON.parse(lastResult.split("\n")[0]!) as { controls?: number; unsupported?: number };
-  const buttonsKept = await rp.evaluate(work, "['pay', 'remove', 'captions'].map(id => document.getElementById(id).textContent).join('|')");
+  const buttonsKept = await rp.evaluate(work, "['pay', 'remove', 'wipe', 'captions'].map(id => document.getElementById(id).textContent).join('|')");
   check("整页翻译带上目录、折叠问题和横排条目，每处都读得清", whole.filter(x => x.chapter).length === 8 && whole.find(x => x.text.includes("How are the soundings"))?.owner === "faq" && !!whole.find(x => x.owner === "row") && whole.every(x => x.ems >= 6 && !x.onVideo), whole);
-  check("付款和操作按钮保持原文，留下的按钮与放不下的段落都如实报数", buttonsKept === KEPT && receipt.controls === 3 && receipt.unsupported === 1 && !whole.some(x => x.owner === "tight"), { buttonsKept, receipt });
+  check("付款和操作按钮保持原文，留下的按钮与放不下的段落都如实报数", buttonsKept === KEPT && receipt.controls === 4 && receipt.unsupported === 1 && !whole.some(x => x.owner === "tight"), { buttonsKept, receipt });
   await say("还原网页原文");
   check("整页还原后目录和原来一模一样", await clean(), null);
   await say("目录网页只留译文");
-  const only2 = await rp.evaluate(work, "({ kept: ['pay', 'remove', 'captions'].map(id => document.getElementById(id).textContent).join('|'), order: document.querySelector('#order').textContent, title: document.querySelector('ol b').textContent })") as { kept: string; order: string; title: string };
+  const only2 = await rp.evaluate(work, "({ kept: ['pay', 'remove', 'wipe', 'captions'].map(id => document.getElementById(id).textContent).join('|'), order: document.querySelector('#order').textContent, title: document.querySelector('ol b').textContent })") as { kept: string; order: string; title: string };
   check("只留译文时，付款和删除按钮的字不变，正文按钮照常译出", only2.kept === KEPT && only2.order.startsWith("中文译文：") && only2.title === "中文译文：Intro", only2);
   await say("还原网页原文");
 
