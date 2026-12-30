@@ -42,6 +42,7 @@ import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "
 import { commitContextInPage } from "./commit-context.js";
 import { enterSendButtonInPage, enterSendRectInPage } from "./enter-send-in-page.js";
 import { keyEffectInPage, payNamesNearInPage, unmarkedControlInPage, type KeyEffect } from "./key-effect-in-page.js";
+import { dispatchMouse, outsideZoomedView, readPointerView, type PointerView } from "./pointer-view.js";
 import { grade, replaceInField, submitProbeInPage, typeIntoField, written, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
@@ -1032,6 +1033,7 @@ async function assertPointerTargetsSafeBeforePress(
   options: {
     sessionId: string;
     wasFrame: boolean | undefined;
+    view: PointerView;
     sendConfirmed: boolean;
     single: boolean;
     sendGuard?: SendGuard;
@@ -1046,6 +1048,11 @@ async function assertPointerTargetsSafeBeforePress(
     throw prePressNotExecuted(options.wasFrame || current.frame
       ? "内嵌页面的操作目标已变化，未点击；请重新查看页面。"
       : "无法核对操作目标的最新状态，未点击；请重新查看页面。");
+  }
+
+  // WHY: 放大后看不到的地方，最外层网页照样收得到点击，跨站框架收不到；与其报点过了没反应，不如直说没点。
+  if (current.frame && outsideZoomedView(options.view, x, y)) {
+    throw prePressNotExecuted("网页正被双指放大，内嵌页面里的这个位置在看得到的画面外，点不到，未点击；请让用户缩回原大小或挪过去再试。");
   }
 
   const pay = current.buttons.find(isPayLabel);
@@ -1096,6 +1103,9 @@ async function framePointNames(tabId: number, x: number, y: number): Promise<{ p
     if (!rootId) throw new Error("无法核对内嵌页面");
     let sessionId: string | undefined;
     let sessionRootId = rootId;
+    const { left, top } = await readPointerView(tabId);
+    // WHY: 最外层网页的 getBoxModel 按双指放大后看得到的画面算，x、y 按整个视口算；跨站框架内部没有这层偏移。
+    const inViewport = (quad: number[] | undefined) => sessionId ? quad : quad?.map((value, i) => value + (i % 2 ? top : left));
     const command = <T>(method: string, params: Record<string, unknown>) => sessionId
       ? sendChildCommand<T>(tabId, sessionId, method, params)
       : sendCommand<T>(tabId, method, params);
@@ -1110,7 +1120,7 @@ async function framePointNames(tabId: number, x: number, y: number): Promise<{ p
         const box = await command<{ model?: { content?: number[] } }>("DOM.getBoxModel", { backendNodeId: hit.backendNodeId });
         const child = await childFrameSession(tabId, node.frameId);
         const viewport = await sendChildCommand<{ result?: { value?: { width?: number; height?: number } } }>(tabId, child, "Runtime.evaluate", { expression: "({width:innerWidth,height:innerHeight})", returnByValue: true });
-        [x, y] = pointInFrame(box.model?.content, viewport.result?.value?.width, viewport.result?.value?.height, x, y);
+        [x, y] = pointInFrame(inViewport(box.model?.content), viewport.result?.value?.width, viewport.result?.value?.height, x, y);
         sessionId = child;
         sessionRootId = node.frameId;
         continue;
@@ -1124,7 +1134,7 @@ async function framePointNames(tabId: number, x: number, y: number): Promise<{ p
         if (typeof owner.backendNodeId !== "number") throw new Error("无法核对内嵌页面");
         const box = await command<{ model?: { content?: number[] } }>("DOM.getBoxModel", { backendNodeId: owner.backendNodeId });
         const viewport = await command<{ result?: { value?: { width?: number; height?: number } } }>("Runtime.evaluate", { contextId: world.executionContextId, expression: "({width:innerWidth,height:innerHeight})", returnByValue: true });
-        [localX, localY] = pointInFrame(box.model?.content, viewport.result?.value?.width, viewport.result?.value?.height, x, y);
+        [localX, localY] = pointInFrame(inViewport(box.model?.content), viewport.result?.value?.width, viewport.result?.value?.height, x, y);
       }
       const resolved = await command<{ object?: { objectId?: string } }>("DOM.resolveNode", { backendNodeId: hit.backendNodeId, executionContextId: world.executionContextId });
       if (!resolved.object?.objectId) throw new Error("无法核对内嵌页面");
@@ -1512,7 +1522,7 @@ export async function hover(
 
   await withPointerLease(tabId, x, y, async () => {
     await readDom(tabId, (px: number, py: number, id: string) => { window.__sideagent?.cursor?.for(id)?.expect?.(px, py); }, [x, y, cursorId(sessionId)], undefined, read).catch(() => {});
-    await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, write);
+    await dispatchMouse(tabId, { type: "mouseMoved", x, y }, write);
   });
   rememberActionTarget(tabId, params.target, params.label?.trim() ?? "", toolCallId, tab.url);
 
@@ -1669,7 +1679,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       }
 
       await beforeDispatch?.();
-      await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y },beforeDispatch);
+      await dispatchMouse(tabId, { type: "mouseMoved", x, y }, beforeDispatch);
       pointer.phase = "moved";
       const effectPending = beginEffect(tabId, { point: [x, y] });
       const undoPending = trackWrite(sessionId, tabId, { point: [x, y] });
@@ -1677,6 +1687,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       // WHY: a field refusal counts as told once thrown, so nothing may fail ahead of it and take its place.
       undo = await undoPending;
 
+      const checkedView = await readPointerView(tabId);
       if (!force) {
         if (target) {
           await hitTestPointerTarget(tabId, target, x, y, fragment);
@@ -1689,6 +1700,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       await assertPointerTargetsSafeBeforePress(tabId, x, y, {
         sessionId,
         wasFrame: frame,
+        view: checkedView,
         sendConfirmed,
         single: clickCount === 1,
         sendGuard,
@@ -1713,24 +1725,24 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         await withPointerLease(tabId, x, y, async () => {
           for (let n = 1; n <= clickCount && !interrupted; n++) {
             await beforeDispatch?.();
-            await sendCommand(tabId, "Input.dispatchMouseEvent", {
+            await dispatchMouse(tabId, {
               type: "mousePressed",
               x,
               y,
               button,
               buttons: pressedButtonsMask(button),
               clickCount: n,
-            }, unlessDialog(dispatch));
+            }, unlessDialog(dispatch), checkedView);
             pointer.phase = "press_dispatched";
             presses = n;
-            await sendCommand(tabId, "Input.dispatchMouseEvent", {
+            await dispatchMouse(tabId, {
               type: "mouseReleased",
               x,
               y,
               button,
               buttons: 0,
               clickCount: n,
-            }, unlessDialog());
+            }, unlessDialog(), checkedView);
           }
         });
         clock.mark("press");
