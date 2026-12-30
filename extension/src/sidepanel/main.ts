@@ -13,7 +13,7 @@ import { declinedToSend, resetSendConfirmCards, sendConfirmCard } from "./send-c
 import { mountDictation } from "./dictation.js";
 import { createOrb, type OrbHandle } from "./orb.js";
 import { renderMarkdownHtml } from "./markdown.js";
-import { withReadableTables } from "./table-cells.js";
+import { withReadableTables } from "../shared/readable-tables.js";
 import { bindAnswerCards, invalidateAppActions, markFreshApp, renderAnswerHtml } from "./answer-cards.js";
 import { appMarkup } from "../../../shared/saved-tools.js";
 import { answerMarkdown, answerSpeech, hasAnswerSketch } from "../../../shared/answer-cards.js";

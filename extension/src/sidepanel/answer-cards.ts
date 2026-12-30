@@ -105,7 +105,7 @@ function blockHtml(b: Block, i: number, extra: string, values: ReadonlyMap<strin
     case "options":
       return `<div class="gc-options" data-gc-key="b${i}">${b.items.map((o, j) => keyed(key(j), `<div class="gc-option${o.pick ? " pick" : ""}"${fromAttrs(o.from)}><div class="gc-row"><span class="name">${t(o.name)}</span>${o.pick ? '<span class="badge">推荐</span>' : ""}${o.value ? cellHtml({ ...o.value, value: tidyNumber(o.value.value) }, "span", ' class="price"') : ""}${o.meta ? `<span class="meta">${t(o.meta)}</span>` : ""}</div>${o.value?.formula ? `<div class="gc-why">${formulaHtml(o.value.formula, o.value.expr)}</div>` : ""}<div class="gc-why">${t(o.why)}</div></div>`)).join("")}${extra}</div>`;
     case "table":
-      return `<table class="gc-table" data-gc-key="b${i}"><thead><tr>${b.cols.map((c) => `<th>${t(c)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r, j) => keyed(key(j), `<tr${r.tag ? ' class="best"' : ""}${fromAttrs(r.from)}>${r.cells.map((c) => cellHtml(c, "td", "", t)).join("")}</tr>`)).join("")}${extra}</tbody></table>`;
+      return `<div class="gc-table-scroll" data-gc-key="b${i}"><table class="gc-table"><thead><tr>${b.cols.map((c) => `<th>${t(c)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r, j) => keyed(key(j), `<tr${r.tag ? ' class="best"' : ""}${fromAttrs(r.from)}>${r.cells.map((c) => cellHtml(c, "td", "", t)).join("")}</tr>`)).join("")}${extra}</tbody></table></div>`;
     case "checks":
       return `<ul class="gc-checks" data-gc-key="b${i}">${b.items.map((c, j) => keyed(key(j), `<li class="gc-check"><label><input type="checkbox"><span><span class="t">${t(c.text)}</span>${c.note ? `<span class="d">${t(c.note)}</span>` : ""}</span></label></li>`)).join("")}${extra}</ul>`;
     case "callout":

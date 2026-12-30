@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isShortCell } from "./table-cells.js";
+import { isShortCell } from "./readable-tables.js";
 
 test("短内容整格不折行，长内容才保底列宽", () => {
   for (const text of ["", "3", "完成", "已完成", "62.4%", "Completed", " 米娅 "]) assert.equal(isShortCell(text), true, text);

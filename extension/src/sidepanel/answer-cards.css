@@ -106,6 +106,8 @@
 .gc-option.pick { background: var(--well); }
 .gc-option.pick .gc-why { color: var(--text-primary); }
 
+.gc-table-scroll, .gc-evidence { overflow-x: auto; }
+.msg.assistant.markdown .gen-card .md-table .cell-long { min-width: 6em; }
 .msg.assistant.markdown .gc-table { display: table; width: 100%; border-collapse: collapse; font-size: var(--fs-meta); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .msg.assistant.markdown .gc-table :is(th, td) { border: 0; }
 .msg.assistant.markdown .gc-table th { padding: var(--s-1) 6px var(--s-1) 0; text-align: left; font-weight: 500; color: var(--text-tertiary); border-bottom: 1px solid var(--content-border); }

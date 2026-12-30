@@ -1,3 +1,5 @@
+import { READABLE_TABLE_STYLES } from '../shared/readable-tables.js';
+
 export const PAPER_TOKENS = `
 :host {
   all: initial;
@@ -256,6 +258,7 @@ button.icon.small svg { width: 14px; height: 14px; stroke-width: 1.85; }
 .answer hr { height: 1px; margin: 10px 0; border: 0; background: var(--ink-rule); }
 .answer table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; font-size: var(--t-ui); }
 .answer td, .answer th { padding: 4px 8px; border: 1px solid var(--ink-rule); }
+${READABLE_TABLE_STYLES}
 
 .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; margin-top: 6px; min-height: 22px; font-size: var(--t-meta); color: var(--ink-mute); }
 .meta:empty { display: none; }

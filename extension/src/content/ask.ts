@@ -25,6 +25,7 @@ import { judgeReadingKindFast } from '../../../shared/reading-fast-kind.js';
 import { DEFAULT_SEND_SHORTCUT, parseSendShortcut, SEND_SHORTCUT_KEY, shouldSendOnKeydown, type SendShortcut } from '../../../shared/send-shortcut.js';
 import { readingBusy, type ReadingRecord } from '../shared/reading-state.js';
 import { renderMarkdownHtml } from '../shared/markdown.js';
+import { withReadableTables } from '../shared/readable-tables.js';
 import { ASK_STYLES } from './ask-styles.js';
 import { selectionSurrounding } from './selection-context.js';
 import { createReadAloud } from './read-aloud.js';
@@ -1249,7 +1250,7 @@ installPageAssist();
       const interrupted = turn.state === 'stopped' && corrected.includes(index + 1);
 
       if (item.text !== turn.answer) {
-        item.node.innerHTML = sanitizeAnswerHtml(renderMarkdownHtml(turn.answer), { images: false });
+        item.node.innerHTML = withReadableTables(sanitizeAnswerHtml(renderMarkdownHtml(turn.answer), { images: false }));
 
         for (const anchor of item.node.querySelectorAll('a')) {
           anchor.target = '_blank';
