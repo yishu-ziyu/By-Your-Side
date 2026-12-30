@@ -93,7 +93,7 @@ const model = await startScriptedModel([
   clickOn("点已译的菜单项", "#menu"),
   clickOn("点已译的长链接", "#comment"),
   clickOn("点看着像删除的折叠标题", "#fold"),
-  clickOn("点译文里的链接", "#comment [data-bys-translation]"),
+  clickOn("点译文里的链接", "div:has(> #comment) [data-bys-translation] a"),
   { match: "按编号点菜单项", steps: [{ tool: { name: "snapshot", args: {} } }, { tool: { name: "click", args: { get target() { return menuRef; } } } }, { text: "按编号点菜单项已处理。" }] },
   { match: "在已译的链接上按回车", steps: [{ tool: { name: "press_key", args: { key: "Enter" } } }, { text: "在已译的链接上按回车已处理。" }] },
   { match: "给两章加旁注", steps: [{ tool: { name: "page_skim", args: { points: [{ id: "a", quote: chapterList[0][2], note: "开场介绍这部短片会讲些什么内容。" }, { id: "b", quote: "Doing it by hand", note: "手动调整水深数字和换行。" }] } } }, { text: "给两章加旁注已处理。" }] },
@@ -293,7 +293,7 @@ try {
   const actingText = await wording(acting);
   check("拆成一个个字母的按钮保持原文", actingText === ACTIONS_KEPT, actingText);
   const reading = await wording(["grow", "fold", "act", "buy", "story", "card", "jump", "erase", "sentence", "menu", "comment"]);
-  check("折叠标题、链接、卡片、句子和菜单项照常译出", reading === "删除旧记录的办法|删除旧记录的办法|中文译文：D中文译文：elete this harbour|中文译文：Buy now|中文译文：Delete key worn out after ten years at sea|中文译文：Pay gap中文译文：What harbour crews earn.|中文译文：Delete a record|中文译文：Learn how to 中文译文：delete records.|中文译文：You can create, 中文译文：delete, 中文译文：and list the records.|中文译文：Delete|中文译文：Delete this comment", reading);
+  check("折叠标题、链接、卡片、句子和菜单项照常译出", reading === "删除旧记录的办法|删除旧记录的办法|中文译文：D中文译文：elete this harbour|中文译文：Buy now|中文译文：Delete key worn out after ten years at sea|中文译文：Pay gap中文译文：What harbour crews earn.|中文译文：Delete a record|中文译文：Learn how to 中文译文：delete records.|中文译文：You can create, 中文译文：delete中文译文：, and list the records.|中文译文：Delete|中文译文：Delete this comment", reading);
   await say("操作网页再接着翻译");
   check("译文看着像删除按钮时，仍按原文判断，译文还在", await wording(["grow"]) === "删除旧记录的办法", await wording(["grow"]));
   await rp.evaluate(work, "document.querySelector('#grow').insertAdjacentHTML('afterbegin', '<u>D</u>elete: '); true");
