@@ -188,6 +188,51 @@ for (const mode of ["bilingual", "translated"] as const) {
     }
   });
 
+  test(`${mode}: spaces inside a translation never join or part the original pieces of a copy`, async () => {
+    const bold = (text: string) => h("b", inline, text), menu = (...children: Array<FakeElement | string>) => h("li", { role: "menuitem" }, ...children);
+    const controls: Array<() => FakeElement> = [
+      () => link("#", h("span", { style: { display: "flex" } }, "立即", h("wbr"), "支付")), () => role("确认", bold("付款")), () => menu("De", bold("lete")), () => menu("Pub", bold("lish")), () => menu("Publish", bold("it")),
+      () => menu("Delete", h("br"), "this comment"), () => menu("Publish", h("br"), "it"), () => menu("Publish ", bold("it")), () => menu("Delete", bold(" this comment")), () => menu(bold("Pay"), " ", bold("now")), () => menu("立即", h("br"), "支付"),
+      () => role(span("Delete"), h("span", { style: { display: "inline", visibility: "hidden" } }, " gap "), span("this")),
+    ];
+    const wordings = [["go right on", "with it"], ["go  right", "with it"], ["go right ", "with it"], ["go right", " with it"], ["go right  ", "  with it"], ["go\xa0right\xa0", "\xa0with it"], ["go\nright\n", "with it"], [" go right ", " with it "]];
+    const like = (el: FakeElement, ...children: Array<FakeElement | string>) => { const next = h(el.tagName, { style: el.computed }, ...children); for (const [name, value] of el.attributes) next.setAttribute(name, value); return next; };
+    const rebuilt = (el: FakeElement): FakeElement => like(el, ...el.childNodes.map(node => node instanceof FakeText ? node.data : rebuilt(node)));
+    const drawn = (el: FakeElement) => {
+      const read = (node: FakeElement | FakeText): string => node instanceof FakeText ? node.data.replace(/[ \t\n]+/g, " ") : node.tagName === "BR" ? "\n" : node.computed.visibility === "hidden" ? "" : node.hasAttribute("data-bys-translation") ? "\n" + node.textContent : node.childNodes.map(read).join("");
+      return read(el).replace(/ *\n */g, "\n").replace(/ +/g, " ").trim();
+    };
+    const copies: Array<[string, (el: FakeElement) => FakeElement]> = [
+      ["clone", el => el.cloneNode()], ["innerHTML", rebuilt], ["innerText", el => like(el, drawn(el))], ["innerText on one line", el => like(el, drawn(el).replace(/\s+/g, " "))], ["textContent", el => like(el, el.textContent)],
+    ];
+    const judged = (el: FakeElement) => { const { send, acts, pay } = enter(el); return [names(el)[0], acts[0], send, pay[0]]; };
+    const wrong: string[] = [];
+    // WHY: with the hidden words written out between them, our line no longer repeats the pieces beside it.
+    for (const [how, copy] of copies) for (const make of how === "textContent" ? controls.slice(0, -1) : controls) for (const wording of wordings) {
+      const before = copy(make());
+      installFakePage(h("body", {}, before));
+      const plain = judged(before), shown = make(), said = [...wording];
+      const restore = await translated(mode, text => text.trim() ? said.shift()! : text, shown), next = copy(shown);
+      shown.after(next); shown.remove();
+      const check = (when: string) => {
+        const now = judged(next), readings = names(next), sure = !/one line|textContent/.test(how);
+        // WHY: once everything is one line of text, a space of ours and one of the page's look the same; there the original reading only has to be among those judged.
+        if (sure ? JSON.stringify(now) !== JSON.stringify(plain) : !readings.includes(plain[0]!)) wrong.push(`${how}${when} ${JSON.stringify(wording)}: ${JSON.stringify(plain)} -> ${JSON.stringify(now)} ${JSON.stringify(readings)}`);
+      };
+      check("");
+      if (mode === "translated") { await pageTranslation({ action: "display", tabId: 1, mode: "bilingual" }, "lead"); check(", then bilingual"); }
+      await restore();
+    }
+    assert.deepEqual(wrong.slice(0, 12), [], `${wrong.length} wrong`);
+  });
+
+  test(`${mode}: a translation that only moves spaces still stands for its original once copied`, async () => {
+    const control = h("li", { role: "menuitem" }, "Delete ", h("b", inline, "this")), restore = await translated(mode, text => text.trim(), control), copy = control.cloneNode();
+    control.after(copy); control.remove();
+    assert.equal(names(copy)[0], "Delete this");
+    await restore();
+  });
+
   test(`${mode}: a line-break hint in a nested row parts no words`, async () => {
     const row = { style: { display: "flex" } }, words = () => h("span", row, "立即", h("wbr"), "支付");
     const controls = () => [link("#", words()), h("div", { ...row, role: "button" }, words())];
