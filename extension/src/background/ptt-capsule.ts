@@ -244,7 +244,7 @@ export function installPttCapsule(onChange: () => void, voice: PttVoice, timing:
 
       const tracked = trackedTask();
       if (msg.type === 'agent_event' && tracked && msg.conversationId === tracked.conversationId && msg.event.kind === 'user_delivery') {
-        tracked.result = answerSpeech(msg.event.delivery.text);
+        tracked.result = answerSpeech(msg.event.delivery.text, msg.event.delivery.sources);
         const card = cardPreview(msg.event.delivery.text);
         tracked.card = card && tracked.result.split('；').includes(card.title) ? { ...card, title: '' } : card;
       }

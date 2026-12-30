@@ -34,7 +34,7 @@ export type RealtimeVoiceDependencies = {
 };
 
 
-export function spokenDeliveryText(delivery: Pick<UserDelivery, 'kind' | 'text' | 'facts' | 'hostNote'>, owner: TaskProgressSnapshot | null | undefined, currentConversationId: string | undefined): string {
+export function spokenDeliveryText(delivery: Pick<UserDelivery, 'kind' | 'text' | 'facts' | 'hostNote' | 'sources'>, owner: TaskProgressSnapshot | null | undefined, currentConversationId: string | undefined): string {
   const remaining = delivery.facts ? delivery.facts.remaining.length + (delivery.facts.omittedRemaining ?? 0) : 0;
   const task = owner && owner.conversationId !== currentConversationId ? taskName(owner) : '这项任务';
 
@@ -42,7 +42,7 @@ export function spokenDeliveryText(delivery: Pick<UserDelivery, 'kind' | 'text' 
     return remaining ? `${task}还有 ${remaining} 项结果没完成或还没确认，具体内容在侧栏。` : `${task}的结果还没确认，具体内容在侧栏。`;
   }
 
-  return answerSpeech(owner?.goalCheck?.status === 'done' ? delivery.text : deliveryTextWithNote(delivery));
+  return answerSpeech(owner?.goalCheck?.status === 'done' ? delivery.text : deliveryTextWithNote(delivery), delivery.sources);
 }
 
 export class RealtimeVoiceSession {

@@ -1,6 +1,6 @@
 import { wallTime, type SourcePage, type SourceRequest, type VisitResult } from "../shared/source-visit.js";
 import { AnswerSourceTurns, capturedCite, capturedExcerpt, type AnswerSourceMap } from "../../../shared/answer-source.js";
-import { sentenceAt, sentenceBefore, trailsSentence, WRAPPERS } from "../../../shared/cite-position.js";
+import { isSourceName, sentenceAt, sentenceBefore, trailsStatement, WRAPPERS } from "../../../shared/cite-position.js";
 import { extractClaimQuotes } from "../../../shared/citation-match.js";
 
 export const sourceTurns = new AnswerSourceTurns();
@@ -425,18 +425,18 @@ function textAround(link: Element, others: ReadonlySet<Element> = new Set()): { 
   return { before: read(range => range.setEndBefore(link)), after: read(range => range.setStartAfter(link)) };
 }
 
-// WHY: 另起在句末之后的链接不是句子里的话，只看位置；地址本身当链接字时要让用户看见地址。
+// WHY: 和正文出处同一判定；地址本身当链接字时要让用户看见地址。
 function isTrailingSource(link: HTMLAnchorElement, others: ReadonlySet<Element>): boolean {
   if (link.classList.contains("cite-mark")) return true;
   const name = link.textContent?.trim() ?? "";
-  if (!name || name.includes("://")) return false;
+  if (!name || name.includes("://") || !isSourceName(name)) return false;
   let { before, after } = textAround(link, others);
   before = before.replace(/[、，,;； \t]+$/, "");
   after = after.replace(/^[、，,;； \t]+/, "");
   const closer = WRAPPERS[before.at(-1) ?? ""];
   if (closer && after.startsWith(closer)) { before = before.slice(0, -1); after = after.slice(1); }
 
-  return trailsSentence(before, after);
+  return trailsStatement(before, after);
 }
 
 // WHY: 来源链接只能按它所在那一句里的引语找原句，不能从整段里挑一句当成链接名指的地方。

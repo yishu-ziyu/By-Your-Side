@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerMarkdown, answerSpeech } from "../../../shared/answer-cards.js";
-import { extractProseCites } from "../../../shared/answer-source.js";
+import { capturedCite, capturedExcerpt, extractProseCites, filterSourceCites } from "../../../shared/answer-source.js";
 
 const stub = new Proxy(function () {}, { get: (_t, key) => key === Symbol.toPrimitive ? () => "" : stub, apply: () => stub, construct: () => stub }) as never;
 Object.assign(globalThis, { location: new URL("chrome-extension://x/sidepanel.html"), chrome: stub, document: stub, window: globalThis, addEventListener: () => {}, ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} }, matchMedia: () => ({ matches: false, addEventListener: () => {} }) });
@@ -96,4 +96,83 @@ test("边写边出时不闪出尾随标签的半截名字", () => {
   for (const text of [`过量会失眠。<cite source="${source.id}" anchor="${ANCHOR}">健康`, `过量会失眠。<cite source="${source.id}" anchor="${ANCHOR}">健康影响</ci`, `过量会失眠。<cite source="s12`]) {
     assert.equal(visible(render(text)).trim(), "过量会失眠。", text);
   }
+});
+
+const BAD = "never written anywhere here";
+const linked = (html: string) => [...html.matchAll(/<span class="prose-cite"[^>]*>(.*?)<\/span>/g)].map((match) => match[1]);
+
+test("挂着出处的值和答案不会因为位置被删掉", () => {
+  for (const [text, values] of [
+    [`价格如下。\n${cite("95 元")}\n${cite("120 元")}`, ["95 元", "120 元"]],
+    [`**结论。**\n${cite("95 毫克")}`, ["95 毫克"]],
+    [`什么时候截止？${cite("12 月 18 日")}`, ["12 月 18 日"]],
+    [`首选哪个？${cite("蟒蛇")}`, ["蟒蛇"]],
+    [`推荐如下。\n${cite("《三体》")}\n${cite("《球状闪电》")}`, ["《三体》", "《球状闪电》"]],
+    [`价格如下。${cite("95 元")}`, ["95 元"]],
+    [`价格如下。${cite("九十五元")}`, ["九十五元"]],
+    [`喝多了伤什么。${cite("副作用")}`, ["副作用"]],
+    [`The deadline is Dec. ${cite("18")}`, ["18"]],
+    [`It opens on Jan. ${cite("5")}`, ["5"]],
+    [`Due in Sept. ${cite("Monday")}`, ["Monday"]],
+    [`It is 6 ft. ${cite("tall")}`, ["tall"]],
+  ] as const) {
+    assert.deepEqual(linked(render(text)), values, text);
+    for (const value of values) {
+      assert.ok(answerMarkdown(text, sources).includes(value), `复制：${text}`);
+      assert.ok(answerSpeech(text).includes(value), `朗读：${text}`);
+    }
+  }
+});
+
+test("对不上原文时，字照原样留作纯文本", () => {
+  for (const [text, shown] of [
+    [`过量会失眠。${cite("健康影响", BAD)}`, "过量会失眠。健康影响"],
+    [`过量会失眠。（${cite("健康影响", BAD)}）`, "过量会失眠。（健康影响）"],
+  ] as const) {
+    assert.equal(visible(render(text)), shown, text);
+    assert.equal(answerMarkdown(text, sources), shown, text);
+  }
+});
+
+test("一条回答里出处很多时仍然很快", () => {
+  const text = Array.from({ length: 20 }, (_, i) => `第${i}项是${cite(`${i} 元`)}。`).join("");
+  const started = performance.now();
+  render(text);
+  answerMarkdown(text, sources);
+  answerSpeech(text);
+  const claims = extractProseCites(text);
+  assert.ok(performance.now() - started < 1000, "出处处理耗时随条数成倍增长");
+  assert.equal(claims.length, 20);
+  assert.equal(claims[3]!.claim, "第3项是3 元。");
+});
+
+test("朗读只去掉本轮来源的尾随链接名，书名、文件、图片和成列的链接照念", () => {
+  const read = [{ url: "https://zh.example.org/coffee" }];
+  const url = "https://zh.example.org/coffee";
+  const other = "https://files.example.org/report";
+  assert.equal(answerSpeech(`过量会失眠。[健康影响](${url}#健康影响)\n见[原帖](${url})。`, read), `过量会失眠。\n见[原帖](${url})。`);
+  for (const text of [
+    `改好的文件在这里。[下载报告](${other})`,
+    `这本书叫什么？[《三体》](${url})`,
+    `推荐三篇。\n[《三体》](${url})\n[《球状闪电》](${url})`,
+    `封面是哪张？![封面](${url})`,
+    `封面如下。![封面](${url})`,
+    `报名截止。[12 月 18 日](${url})`,
+  ]) assert.equal(answerSpeech(text, read), text, text);
+  const unread = `过量会失眠。[健康影响](${url})`;
+  assert.equal(answerSpeech(unread), unread);
+});
+
+test("过滤掉的来源标记不留下结束标签", () => {
+  const long = "很长的话".repeat(40);
+  for (const label of [long, "第一行\n第二行"]) {
+    assert.equal(filterSourceCites(`开头。${cite(label)}结尾。`, () => false), `开头。${label}结尾。`);
+  }
+});
+
+test("摘录不在硬换行和缩写处截成半句，也不带上下一节标题", () => {
+  const excerpt = (text: string, anchor: string) => capturedExcerpt(capturedCite({ source: source.id, anchor }, new Map([[source.id, { ...source, text }]]))!).text;
+  assert.equal(excerpt("Coffee contains caffeine and\nother compounds such as\nchlorogenic acid. Next.", "Coffee contains caffeine"), "Coffee contains caffeine and\nother compounds such as\nchlorogenic acid.");
+  assert.equal(excerpt("Many drinks, e.g. green tea, contain caffeine. Next.", "Many drinks"), "Many drinks, e.g. green tea, contain caffeine.");
+  assert.equal(excerpt("适量饮用风险较低\n\n## 健康影响\n\n下一节。", "适量饮用风险较低"), "适量饮用风险较低");
 });

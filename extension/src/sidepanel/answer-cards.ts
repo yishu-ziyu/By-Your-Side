@@ -386,15 +386,16 @@ export function renderAnswerHtml(text: string, renderProse: (markdown: string) =
   const ref = new RegExp(`bysref${nonce}x([0-9a-f]+)x([^<]*?)x${nonce}end`, "g");
   const proseCiteHtml: string[] = [];
   const citeTokenRe = new RegExp(`byscite${nonce}x(\\d+)x${nonce}end`, "g");
-  const prepareProse = (prose: string) => replaceProseCites(resolveProse(prose, cards, bold), ({ source, anchor, label, mark }) => {
+  const linkable = (cite: { source: string; anchor: string }) => !!resolveDiagramCite(cite, sources)?.url;
+  const prepareProse = (prose: string) => replaceProseCites(resolveProse(prose, cards, bold), ({ source, anchor, label, words, mark }) => {
     const resolved = resolveDiagramCite({ source, anchor }, sources);
-    if (!resolved?.url || !resolved.anchor) return label;
+    if (!resolved?.url || !resolved.anchor) return words;
     const title = esc(`回原页核对：${resolved.text}`);
     const idx = proseCiteHtml.push(
       `<span class="prose-cite${mark ? " cite-mark" : ""}" role="button" tabindex="0" data-cite-url="${esc(resolved.url)}" data-cite-anchor="${esc(resolved.anchor)}" data-cite-before="${esc(resolved.before ?? "")}" data-cite-near="${esc(resolved.near ?? "")}" title="${title}"${mark ? ` aria-label="${title}"` : ""}>${esc(label)}</span>`,
     ) - 1;
     return `byscite${nonce}x${idx}x${nonce}end`;
-  });
+  }, linkable);
   const restoreTokens = (html: string) => html
     .replace(ref, (all, hexId: string, value: string) => {
       const id = decodeRefTokenId(hexId);
