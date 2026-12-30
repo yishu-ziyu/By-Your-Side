@@ -31,7 +31,7 @@ export function readFieldInPage(this: unknown, target: string | null, max: numbe
   };
   const name = labelOf(field);
   const editable = tag === "input" || tag === "textarea" || field.isContentEditable;
-  const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").toLowerCase();
+  const normalize = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().replace(/[_.]+|-+(?!time)|(?<!\bone)-+/g, " ");
   // WHY: 只按拆开后的单词认：原样认会把邮件的 cc- 抄送栏当成卡号栏。大写缩写接单词的写法（PINCode）另拆一份。
   const named = [field.getAttribute("name"), field.id, field.getAttribute("autocomplete"), labelOf(field, 1000), field.getAttribute("placeholder"), field.getAttribute("aria-label"), field.getAttribute("title")].map((part) => String(part ?? ""));
   // WHY: `secret`: what the field holds is not to be shown or kept in records. `sensitive`: it is also never read back. A dropdown's choices are page content the assistant needs in order to pick one, so only the first applies to it.

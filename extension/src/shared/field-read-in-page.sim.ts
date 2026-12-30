@@ -71,3 +71,12 @@ test("a dropdown named for a secret is marked so, and its choice still reads for
   const plain = inPage.call(new Field("select", "select-one", { name: "country" }, "国家"), null, 500, SENSITIVE_FIELD_NAME.source) as { secret?: true };
   assert.equal(plain.secret, undefined);
 });
+
+test("a one-time secret stays hidden whatever punctuation its label carries", () => {
+  for (const label of ["One-time (6-digit) code", "One-time: code", "One-time, 6-digit code", "One-time recovery phrase", "one-time login"]) {
+    assert.equal(read(new Field("input", "text", { name: "field1" }, label))?.sensitive, true, label);
+  }
+  for (const label of ["One-time donation", "Select one time slot", "Choose one timezone", "Cc"]) {
+    assert.equal(read(new Field("input", "text", { id: "cc-recipients" }, label))?.value, "482913", label);
+  }
+});
