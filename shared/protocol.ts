@@ -508,7 +508,7 @@ export type AgentUiEvent =
   | { kind: "tool_observation"; toolCallId: string; name: string; target: string | null; tabId: number | null; workingTab: boolean; text: string; truncated: boolean; tabIds?: number[]; url?:string; title?:string }
   | { kind: "send_confirm_wait"; waiting: boolean; confirm?: SendConfirmView }
   | { kind: "guide_wait"; waiting: boolean; guide?: GuideWait }
-  | { kind: "tool_late_result"; toolCallId: string; name: string; ok: boolean; executionFact: ToolExecutionFact }
+  | { kind: "tool_late_result"; toolCallId: string; name: string; ok: boolean; executionFact: ToolExecutionFact; heldReason?: HeldReason; sendConfirmed?: true }
   | { kind: "execution_feedback"; feedback: import('./execution-feedback.js').ExecutionFeedback }
   | { kind: "turn_start" }
   | { kind: "turn_end" }

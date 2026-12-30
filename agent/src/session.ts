@@ -40,7 +40,7 @@ import {ProductContext, productSystemPrompt} from "./product-context.js";
 import {redactCredentialText, wrapPageContent} from "../../shared/untrusted.js";
 import { NO_MODEL_TEXT, plainError, plainToolError } from "../../shared/user-facing.js";
 import {createHash, randomUUID} from "node:crypto";
-import {FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback} from "../../shared/protocol.js";
+import {FIELD_READBACK_MAX, LEAD_SESSION_ID, isHeldReason, type FieldReadback} from "../../shared/protocol.js";
 import { formatLiveTabActivityForModel, isFieldSlot, mergeLiveTabActivityPayloads, type LiveTabActivityPayload } from "../../shared/tab-activity.js";
 import {RepeatedToolFailurePolicy} from "./tool-failure-policy.js";
 import {NoProgressPolicy, noProgressMessage} from "./no-progress-policy.js";
@@ -670,14 +670,9 @@ export class BrowserAgentSession {
     else {
       if (!step.error && step.read?.text && step.read?.url) this.quoteSources.add(step.read.text, step.read.url);
       if (!step.error && step.name==="siteMethod" && step.params.id==="flomo.read") this.recordMemoSource(step.result);
-      const held = step.error ? this.rpc?.heldReason?.(step.id) : undefined;
-      const reason = step.error && !held ? step.reason ?? plainToolError(step.error) : undefined;
       this.callbacks.emit({kind:'tool_end',toolCallId:step.id,parentToolCallId:step.parentId,name:step.name,isError:!!step.error,
-        executionFact:this.rpc?.getExecutionFact(step.id),
         resultText:step.error ?? (step.name==='screenshot'?'Screenshot captured; image attached to program result.':(JSON.stringify(step.result)??'undefined').slice(0,RESULT_TEXT_MAX)),
-        ...(held ? {heldReason:held} : {}),
-        ...(step.error ? {} : submitPressed(step.name,step.result)),
-        ...(step.error ? (reason ? {reason} : {}) : fieldReadbackOf(step.result))});
+        ...toolEndFacts(this.rpc, {id:step.id,name:step.name,isError:!!step.error,data:step.result,error:step.error,stated:step.reason})});
       this.emitReadObservation(step.id,step.name,step.params,step.result,!!step.error);
     }
   }
@@ -874,12 +869,15 @@ if(required.includes(key))candidates.set(key,attachment);
   ) {
     const lateHandler = (info: Parameters<NonNullable<ToolRpc["onLateResult"]>>[0]) => {
       if ((info.sessionId ?? LEAD_SESSION_ID) !== LEAD_SESSION_ID) return;
+      // WHY: a late outcome settles the same records an on-time one would, so it carries the same two facts.
+      const held = (info.data as { heldReason?: unknown } | null | undefined)?.heldReason;
       this.callbacks.emit({
         kind: "tool_late_result",
         toolCallId: info.toolCallId ?? info.id,
         name: info.name,
         ok: info.ok,
         executionFact: info.executionFact,
+        ...(info.ok ? sendConfirmedOf(info.data) : info.executionFact === "not_executed" && isHeldReason(held) ? { heldReason: held } : {}),
       });
     };
 
@@ -1981,17 +1979,14 @@ return;}
 
       if(name==='read_element'&&input.readback&&!current())throw new Error('READBACK_STALE');
       const failed=result.isError===true;
-      const detailReason=(result.details as {reason?:unknown}|undefined)?.reason;
       this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:failed,resultText:firstText(result),
-        ...(failed?{}:submitPressed(name,result.details)),
-        ...(failed?reasonField(typeof detailReason==='string'&&detailReason?detailReason:plainToolError(firstResultText(result))):{}),
-        executionFact:this.rpc?.getExecutionFact(id)});
+        ...toolEndFacts(this.rpc, {id,name,isError:failed,data:result.details,error:firstResultText(result),stated:(result.details as {reason?:unknown}|undefined)?.reason})});
       this.emitReadObservation(id,name,input,result,failed);
 
       return result;
     }catch(error){
       const message=error instanceof Error?error.message:String(error);
-      this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:true,resultText:message,...reasonField(plainToolError(message)),executionFact:this.rpc?.getExecutionFact(id)});throw error;
+      this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:true,resultText:message,...toolEndFacts(this.rpc, {id,name,isError:true,error:message})});throw error;
     }finally{
       if(this.authorizedDisplayCall===id)this.authorizedDisplayCall=previous;
     }
@@ -3594,25 +3589,13 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
 
           if (!(event.isError && firstResultText(event.result).startsWith(STALE_STEP_MESSAGE)) && !this.rpc?.heldReason?.(event.toolCallId)) this.forgetWarmedObservation(event.toolName);
 
-          const heldReason = event.isError ? this.rpc?.heldReason?.(event.toolCallId) : undefined;
-          const detailReason = event.isError ? (event.result?.details as { reason?: unknown } | undefined)?.reason : undefined;
-          const failureReason = event.isError && !heldReason
-            ? (typeof detailReason === "string" && detailReason ? detailReason : plainToolError(firstResultText(event.result)))
-            : undefined;
-          const closed = event.result?.details as { closed?: unknown; tabId?: unknown } | undefined;
           emit({
             kind: "tool_end",
-            ...(!event.isError && closed?.closed === true && typeof closed.tabId === "number" ? { closedTabId: closed.tabId } : {}),
             toolCallId: event.toolCallId,
             name: event.toolName,
             isError: event.isError,
             resultText: firstText(event.result),
-            executionFact: this.rpc?.getExecutionFact(event.toolCallId),
-            ...(failureReason ? { reason: failureReason } : {}),
-            ...(heldReason ? { heldReason } : {}),
-            ...submitPressed(event.toolName,event.result?.details,event.isError),
-            ...(!event.isError && (event.result?.details as { sendConfirmed?: unknown } | undefined)?.sendConfirmed === true ? { sendConfirmed: true as const } : {}),
-            ...(event.isError ? {} : fieldReadbackOf(event.result?.details)),
+            ...toolEndFacts(this.rpc, { id: event.toolCallId, name: event.toolName, isError: event.isError, data: event.result?.details, error: firstResultText(event.result), stated: (event.result?.details as { reason?: unknown } | undefined)?.reason }),
             ...(this.skillFacts.has(event.toolCallId) ? { skill: this.skillFacts.get(event.toolCallId)! } : {}),
           });
           this.skillFacts.delete(event.toolCallId);
@@ -4276,8 +4259,34 @@ function steerNeedsPageObservation(text: string): boolean {
 
 const READBACK_MATCHES: ReadonlySet<string> = new Set(["same", "reformatted", "not_held", "different", "unreadable"]);
 
-function submitPressed(name: string, data: unknown, failed = false): {submitPressed?:true} {
-  return !failed && name === "fill" && isRecord(data) && isRecord(data.submit) && data.submit.pressed === true ? {submitPressed:true} : {};
+// WHY: every way a browser call ends reports the same facts from here. Hand-written copies had each dropped some, so a sent message still read as unsent and a stopped payment as an ordinary click.
+function toolEndFacts(rpc: ToolRpc | null, call: { id: string; name: string; isError: boolean; data?: unknown; error?: string | undefined; stated?: unknown }) {
+  const executionFact = rpc?.getExecutionFact(call.id);
+
+  if (call.isError) {
+    const heldReason = rpc?.heldReason?.(call.id);
+    const reason = heldReason ? "" : typeof call.stated === "string" && call.stated ? call.stated : plainToolError(call.error ?? "");
+
+    return { executionFact, ...reasonField(reason), ...(heldReason ? { heldReason } : {}) };
+  }
+
+  const data = call.data as { closed?: unknown; tabId?: unknown } | null | undefined;
+
+  return {
+    executionFact,
+    ...sendConfirmedOf(data),
+    ...submitPressed(call.name, data),
+    ...fieldReadbackOf(data),
+    ...(data?.closed === true && typeof data.tabId === "number" ? { closedTabId: data.tabId } : {}),
+  };
+}
+
+function submitPressed(name: string, data: unknown): {submitPressed?:true} {
+  return name === "fill" && isRecord(data) && isRecord(data.submit) && data.submit.pressed === true ? {submitPressed:true} : {};
+}
+
+function sendConfirmedOf(data: unknown): { sendConfirmed?: true } {
+  return isRecord(data) && data.sendConfirmed === true ? { sendConfirmed: true } : {};
 }
 
 function fieldReadbackOf(data: unknown): { readback?: FieldReadback } {

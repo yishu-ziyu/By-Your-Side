@@ -316,20 +316,20 @@ export class TaskResultBook {
     item.evidence = evidence;
   }
 
-  resolveLateResult(input: { toolCallId: string; runId: string; ok: boolean; data?: unknown; executionFact?:import('../../shared/protocol.js').ToolExecutionFact }): boolean {
+  resolveLateResult(input: { toolCallId: string; runId: string; ok: boolean; data?: unknown; executionFact?:import('../../shared/protocol.js').ToolExecutionFact; heldReason?: HeldReason; sendConfirmed?: true }): boolean {
     if(input.executionFact==='unknown'||!input.ok&&input.executionFact!=='not_executed')return false;
     const item = this.items.find(candidate => candidate.status === "unknown" && candidate.evidence?.toolCallId === input.toolCallId && candidate.evidence.runId === input.runId);
 
     if (!item) return false;
 
     if (input.executionFact === 'not_executed') {
-      if (resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description });
+      if (input.heldReason || resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description, ...(input.heldReason ? { heldReason: input.heldReason } : {}) });
       this.withdraw(item, null);
 
       return true;
     }
 
-    this.noteDone({ tool: item.tool, target: item.target, description: item.description });
+    this.noteDone({ tool: item.tool, target: item.target, description: item.description, sendConfirmed: input.sendConfirmed });
     item.status = 'satisfied';
     delete item.reason;
 

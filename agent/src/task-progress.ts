@@ -624,7 +624,7 @@ if(page)this.recoveryInput.page=page;
         this.foldCompletedResultsIfFull();
       }
     } else if (e.kind === "tool_late_result") {
-      if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact });
+      if (!this.cancelled) this.results.resolveLateResult({ toolCallId: e.toolCallId, runId: this.runId ?? "", ok: e.ok, executionFact:e.executionFact, heldReason:e.heldReason, sendConfirmed:e.sendConfirmed });
     } else {
       return;
     }
