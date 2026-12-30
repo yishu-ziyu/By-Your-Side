@@ -58,7 +58,9 @@ export function cleanHistoryText(text: string): string {
 function cleanStatedSecrets(text: string): string {
   return text
     .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=[^\r\n]*/gi, "Digest [redacted]")
-    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+(?![\w-]+(?::|[^\S\r\n]+[:=]|=(?![=\s]|$)))[^\s"'<>\\]+/gi, "$1[redacted]") // WHY: a next word that names its own value is another field on the same line, not the rest of this one.
+    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)(?:basic|bearer|digest|negotiate|ntlm|hawk|oauth|token|api-?key|hmac[\w-]{0,32}|aws4-[\w-]{1,32})[^\S\r\n]+(?![^\s"'<>\\]{1,256}[:：](?:\s|$))[^\s"'<>\\]+/gi, "$1[redacted]")
+    // WHY: after an unknown first word, the next one belongs to it only when it does not itself name a value; otherwise it is another field on the same line.
+    .replace(/(authorization[^\S\r\n]*[:=：][^\S\r\n]*)[a-z][\w-]*[^\S\r\n]+[^\s"'<>\\:：=]+={0,2}(?![^\s"'<>\\,;，；。、)）}\]])(?![^\S\r\n]*[:：=])/gi, "$1[redacted]")
     .replace(/(\bcookie[^\S\r\n]*[:=][^\S\r\n]*)[\w.-]+=[^\r\n"'\\]*/gi, "$1[redacted]")
     .replace(/((?:password|passwd|pwd|secret|token|api[_-]?key)\\+["']\s*:\s*\\+["'])[^"'\\]+/gi, "$1[redacted]")
     .replace(STATED_SECRET, (whole, label: string, link: string, value: string) => looksSecret(label, value) ? `${label}${link}[redacted]` : whole);

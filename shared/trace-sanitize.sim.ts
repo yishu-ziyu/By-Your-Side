@@ -151,7 +151,14 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
       const line = `Authorization: ${placeholder("t1")} ${next}`;
       for (const out of [String(redactStoredTrace(line)), cleanHistoryText(line)]) assert.doesNotMatch(out, /val_/, out);
     }
-    for (const scheme of ["Basic", "Custom"]) assert.doesNotMatch(cleanHistoryText(`Authorization: ${scheme} ${placeholder("w2")}== 之后重试`), /val_/);
+    for (const next of [`密码: ${placeholder("k1")}`, `{password: ${placeholder("k2")}}`, `(X-Api-Key: ${placeholder("k3")})`, `x.api_key: ${placeholder("k4")}`, `token = ${placeholder("k5")}`]) {
+      const line = `Authorization: ${placeholder("t1")} ${next}`;
+      for (const out of [String(redactStoredTrace(line)), cleanHistoryText(line)]) assert.doesNotMatch(out, /val_/, out);
+    }
+    for (const scheme of ["Basic", "Bearer", "Custom"]) for (const end of ["== 之后重试", "=' https://a.example", "=，重试", "=", " 之后重试"]) {
+      const line = `curl -H 'Authorization: ${scheme} ${placeholder("w2")}${end}`;
+      for (const out of [String(redactStoredTrace(line)), cleanHistoryText(line)]) assert.doesNotMatch(out, /val_/, out);
+    }
   });
 
   it("记录太长或被截断时，仍按字段名隐去；其余内容不动", () => {
