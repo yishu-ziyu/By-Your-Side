@@ -207,6 +207,16 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     assert.match(cleanHistoryText(`Cookie: sid=${placeholder("p7")}; then open the orders page`), /then open the orders page/);
   });
 
+  it("命令里的 Digest 参数整组隐去，网址和后面的要求留着", () => {
+    const told = `用 curl -H 'Authorization: Digest username="${placeholder("q8")}", realm="a, b", uri=/x, qop=auth, response="${placeholder("r9")}"' https://shop.example/orders 导出十二条并发给小王`;
+    for (const out of [cleanHistoryText(told), String(redactStoredTrace(told))]) {
+      assert.doesNotMatch(out, /val_/, out);
+      assert.ok(out.endsWith("https://shop.example/orders 导出十二条并发给小王"), out);
+    }
+    const nested = JSON.stringify({ note: `Digest username="${placeholder("s1")}",response="${placeholder("t2")}"` });
+    assert.doesNotMatch(cleanHistoryText(nested), /val_/);
+  });
+
   it("版本号和日期不当成密钥", () => {
     for (const text of ["整理 token v1.2.3 的变更说明", "验证码 2026-12-31 上线", "密码 2024-10 更新过"]) assert.equal(cleanHistoryText(text), text);
   });
