@@ -65,6 +65,8 @@ let turn = 0;
 let answer: (message: unknown) => void = () => {};
 for (const listener of panelOpened) listener({ name: SEND_CONFIRM_PANEL_PORT, sender: { id: "ext-test-id", url: "chrome-extension://ext-test-id/sidepanel.html" }, onDisconnect: quiet, onMessage: { addListener: (listener: typeof answer) => { answer = listener; } }, postMessage() {}, disconnect() {} });
 
+let beforePress: (() => void) | null = null;
+
 async function press(key: string, page: Page, embedded?: Page, agree?: () => void): Promise<{ pressed: boolean; asked: string | null; content?: string; why: string }> {
   [outer, inner, keys] = [page, embedded, []];
   let asked: string | null = null, content: string | undefined, stop = false, why = "";
@@ -75,7 +77,9 @@ async function press(key: string, page: Page, embedded?: Page, agree?: () => voi
     agree();
     setTimeout(() => answer({ id: view?.id, choice: "send" }), 0);
   } };
-  await pressKeyGuarded({ key, tabId: 1 }, "lead", guard as never).catch((error: Error) => { why = error.message; });
+  const moved = beforePress;
+  const dispatch = moved ? Object.assign(async () => { if (!asked || agree) moved(); }, { checkNow() {} }) : undefined;
+  await pressKeyGuarded({ key, tabId: 1 }, "lead", guard as never, dispatch as never).catch((error: Error) => { why = error.message; });
   return { pressed: keys.length > 0, asked, content, why };
 }
 
@@ -177,4 +181,58 @@ test("页面刷新后留下的旧环境会重新建立，不会一直按不了",
 
 test("名字里带搜索字样的消息框仍按发送处理", async () => {
   for (const got of await both("Enter", () => { const text = h("input", { type: "text", placeholder: "搜索或输入消息", value: "在吗" }); return at(text, h("form", {}, text, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
+});
+
+const iconOnly = (tag: string, name: string) => { const el = h(tag, {}, name); Object.defineProperty(el, "innerText", { value: "", configurable: true }); return el; };
+
+test("只有图标说明的删除和提交按钮、很长的付款按钮，同样不按", async () => {
+  for (const key of ["Enter", "Space"]) {
+    for (const got of await both(key, () => { const own = iconOnly("button", "删除"); return at(own, own); })) assert.equal(got.pressed, false, got.why);
+    for (const got of await both(key, () => { const own = h("button", {}, "Annual plan for your whole team with priority support, buy for $99"); return at(own, own); })) assert.match(got.why, /付款/);
+  }
+  for (const got of await both("Enter", () => { const text = h("input", { type: "text", value: "x" }); return at(text, h("form", {}, text, iconOnly("button", "提交申请"))); })) assert.equal(got.pressed, false, got.why);
+});
+
+test("整页编辑器里只有普通回车是换段，带 Control 或 Meta 的仍先问", async () => {
+  for (const key of ["Control+Enter", "Meta+Enter"]) {
+    const paper = h("body", { contenteditable: "true" }, "周五开会");
+    const got = await press(key, { body: paper, active: paper });
+    assert.deepEqual([got.pressed, got.asked], [false, "回车发送"], got.why);
+  }
+});
+
+test("看不进去的组件和表单里的搜索框，旁边有发送按钮时先问", async () => {
+  for (const make of [() => h("chat-box", {}), () => h("input", { type: "search", value: "在吗" })]) {
+    for (const got of await both("Enter", () => { const own = make(); return at(own, h("form", {}, own, h("button", { type: "button" }, "发送"))); })) assert.deepEqual([got.pressed, got.asked], [false, "发送"], got.why);
+  }
+});
+
+test("评论旁边写好的草稿，不管按钮在哪、有几个框都算数", async () => {
+  const cases = [
+    () => { const reply = h("button", { rect: [0, 4000, 60, 20] }, "评论"); return at(reply, h("div", {}, box("说得好"), reply)); },
+    () => { const reply = h("button", { rect: [0, 40, 60, 20] }, "评论"); return at(reply, h("form", {}, box("说得好"), box("第二段", [0, 80, 60, 20]), reply)); },
+    () => { const reply = h("a", { role: "link", tabindex: "0", rect: [0, 40, 60, 20] }, "回复"); return at(reply, h("div", {}, box("说得好"), reply)); },
+  ];
+  for (const build of cases) for (const got of await both("Enter", build)) { assert.equal(got.pressed, false, got.why); assert.ok(got.asked, got.why); }
+});
+
+test("没标角色但能聚焦的短文字控件，按它自己的名字判断；弹窗和大段文字不算控件", async () => {
+  for (const [name, asked] of [["删除", null], ["立即支付", null], ["发送", "发送"]] as const) {
+    for (const got of await both("Enter", () => { const own = h("div", { tabindex: "0" }, name); return at(own, box(), own); })) assert.deepEqual([got.pressed, got.asked], [false, asked], `${name} ${got.why}`);
+  }
+  for (const got of await both("Enter", () => { const dialog = h("div", { role: "dialog", tabindex: "-1" }, h("p", {}, "删除这篇草稿？"), h("button", {}, "取消")); return at(dialog, dialog); })) assert.equal(got.pressed, true, got.why);
+});
+
+test("核对以后焦点换到别的控件，就不按", async () => {
+  for (const agree of [undefined, () => {}]) {
+    const text = agree ? box() : h("input", { type: "text", value: "x" });
+    const remove = h("button", { rect: [0, 90, 60, 20] }, "删除");
+    const page = at(text, h("div", {}, text, h("button", { rect: [0, 40, 60, 20] }, agree ? "发送" : "查看")), remove);
+    beforePress = () => { page.active = remove; };
+    try {
+      const got = await press("Enter", page, undefined, agree);
+      assert.equal(got.pressed, false);
+      assert.match(got.why, /变/);
+    } finally { beforePress = null; }
+  }
 });

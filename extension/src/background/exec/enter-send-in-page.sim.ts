@@ -5,9 +5,9 @@ import { contents, h, installFakePage } from "../../testing/fake-page.js";
 import { submitProbeInPage } from "./fill-typing.js";
 import { buttonPlaceInPage } from "../../shared/commit-label.js";
 import { enterSendButtonInPage, enterSendRectInPage } from "./enter-send-in-page.js";
-import { keyEffectInPage, payNamesNearInPage } from "./key-effect-in-page.js";
+import { keyEffectInPage, payNamesNearInPage, unmarkedControlInPage } from "./key-effect-in-page.js";
 
-const enterEffect = () => keyEffectInPage(true, false, "data-own", sendLabelKind, enterSendButtonInPage, buttonPlaceInPage, payNamesNearInPage);
+const enterEffect = () => keyEffectInPage(true, "", "data-own", sendLabelKind, enterSendButtonInPage, buttonPlaceInPage, payNamesNearInPage, unmarkedControlInPage);
 
 const editor = (text = "周五开会") => h("div", { rect: [200, 300, 700, 480], contenteditable: "true", role: "textbox" }, text);
 

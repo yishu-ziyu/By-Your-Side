@@ -40,7 +40,7 @@ import { waitForQuietDom } from "./page-readiness.js";
 import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "../../shared/commit-label.js";
 import { commitContextInPage } from "./commit-context.js";
 import { enterSendButtonInPage, enterSendRectInPage } from "./enter-send-in-page.js";
-import { keyEffectInPage, payNamesNearInPage, type KeyEffect } from "./key-effect-in-page.js";
+import { keyEffectInPage, payNamesNearInPage, unmarkedControlInPage, type KeyEffect } from "./key-effect-in-page.js";
 import { grade, replaceInField, submitProbeInPage, typeIntoField, written, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
@@ -2166,7 +2166,7 @@ async function submitAfterFill(params: { target: string; tabId?: number }, sessi
     const risky = probe.labels.find(label => isSendLabel(label) || isPayLabel(label));
 
     if (risky) return { refused: `这个框旁边有「${risky.slice(0, 12)}」，回车可能直接发出去或付款：已填好，没有回车。要做这一步请点那个按钮，会先问用户。` };
-    const found = await readKeyEffect(tabId, true, false).catch(() => undefined);
+    const found = await readKeyEffect(tabId, true, "").catch(() => undefined);
 
     if (!found) return { refused: "无法核对回车会触发什么：已填好，没有回车。要做这一步请点对应的按钮。" };
     if (found.effect.send || found.effect.pay.some(isPayLabel)) return { refused: "回车可能直接发出去或付款：已填好，没有回车。要做这一步请点对应的按钮，会先问用户。" };
@@ -2598,7 +2598,7 @@ async function focusedPage(tabId: number, topContext: number): Promise<FocusedPa
     const node = active ? (await command<{ node?: { nodeName?: string; frameId?: string } }>("DOM.describeNode", { objectId: active })).node : undefined;
     if (active) await command("Runtime.releaseObject", { objectId: active }).catch(() => undefined);
 
-    if (!node || !/^(IFRAME|FRAME)$/.test(node.nodeName ?? "")) return {
+    if (!node?.frameId && !/^(IFRAME|FRAME)$/.test(node?.nodeName ?? "")) return {
       embedded: depth > 0,
       read: async <T>(expression: string) => {
         const out = await command<Evaluated>("Runtime.evaluate", { expression, contextId: context, returnByValue: true });
@@ -2606,8 +2606,8 @@ async function focusedPage(tabId: number, topContext: number): Promise<FocusedPa
         return out.result?.value as T | undefined;
       },
     };
-    const world = { frameId: node.frameId, worldName: "sideagent-trusted-read" };
-    if (!node.frameId) throw new Error("无法核对内嵌页面");
+    const world = { frameId: node?.frameId, worldName: "sideagent-trusted-read" };
+    if (!node?.frameId) throw new Error("无法核对内嵌页面");
     const same = await command<{ executionContextId?: number }>("Page.createIsolatedWorld", world).catch(() => undefined);
     // WHY: a page from another site runs in its own process and answers only through its own session.
     if (!same?.executionContextId) sessionId = await childFrameSession(tabId, node.frameId);
@@ -2618,11 +2618,11 @@ async function focusedPage(tabId: number, topContext: number): Promise<FocusedPa
   throw new Error("无法核对内嵌页面");
 }
 
-async function readKeyEffect(tabId: number, enter: boolean, shiftOnly: boolean): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf> }> {
+async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" | "other"): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf> }> {
   try {
     const { page, effect } = await withIsolatedReadContext(tabId, async contextId => {
       const page = await focusedPage(tabId, contextId);
-      const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${shiftOnly}, ${JSON.stringify(OVERLAY_ATTR)}, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()})`);
+      const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${JSON.stringify(held)}, ${JSON.stringify(OVERLAY_ATTR)}, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()}, ${unmarkedControlInPage.toString()})`);
 
       return { page, effect };
     });
@@ -2640,7 +2640,9 @@ async function readKeySendDetails(page: FocusedPage): Promise<SendDetails> {
     const v = await page.read<{ field: PageField | null; scope: string | null; recipient: string | null; rect: SendDetails["rect"] } | null>(`(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; const control = el.closest("button,[role=button],input[type=submit],input[type=button],a,[role*=menuitem]"); const r = control?.getBoundingClientRect(); const field = r ? (${findSendFieldInPage.toString()})(r.left + r.width / 2, r.top + r.height / 2) : el; return { field: field ? read.call(field, null, 1000000, ${secret}) : null, scope: (${snapshotSendScopeInPage.toString()})(el, read, ${secret}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el), rect: (${enterSendRectInPage.toString()})(el, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}) }; })()`);
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
-    const text = raw.replace(/\s+/g, " ").trim();
+    // WHY: the draft may stand in several boxes, or its button may be out of view; whatever is written beside it counts.
+    const beside = (JSON.parse(v.scope) as Array<{ value: { value?: string }; checked: boolean | null }>).flatMap(field => field.checked === null && field.value.value?.trim() ? [field.value.value.trim()] : []);
+    const text = (raw.trim() || beside.join(" ")).replace(/\s+/g, " ").trim();
     const binding = await textSha256(`${v.field ? "field" : "none"}\0${raw}\0${v.scope}\0${v.recipient ?? ""}`);
     return { binding, ...(text ? { content: text.length > SEND_CONTENT_MAX ? `${text.slice(0, SEND_CONTENT_MAX)}…` : text } : {}), ...(v.recipient ? { recipient: v.recipient.length > 40 ? `${v.recipient.slice(0, 40)}…` : v.recipient } : {}), ...(v.rect && !page.embedded ? { rect: v.rect } : {}), route: "enter" };
   } catch { return { binding: "unavailable", route: "enter" }; }
@@ -2669,10 +2671,18 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
   const tab = await resolveWorkingTab(params.tabId, sessionId);
   if (tab.id != null) await assertWriteAllowedByActivity(sessionId, tab.id, tab.url);
   let confirmed = false;
+  let sameTarget: (() => Promise<void>) | undefined;
 
   if (info && tab.id != null && (info.key === "Enter" || info.key === " ")) {
     const enter = info.key === "Enter";
-    const { page, effect, commit } = await readKeyEffect(tab.id, enter, info.modifiers === 8);
+    const tabId = tab.id;
+    const held = !info.modifiers ? "" : info.modifiers === 8 ? "shift" : "other";
+    const { page, effect, commit } = await readKeyEffect(tabId, enter, held);
+    // WHY: the page can move the focus between the check and the press; the key must still set off what was checked.
+    sameTarget = async () => {
+      const now = await readKeyEffect(tabId, enter, held);
+      if (JSON.stringify(now.effect) !== JSON.stringify(effect)) throw notExecuted(new Error("核对以后焦点或控件变了，没有按键；请重新查看页面。"));
+    };
 
     if (effect.ownOverlay) throw notExecuted(new Error("焦点在助手自己画的确认按钮或状态条上，只能由用户来按，没有按键。请在回复里请用户确认。"));
     const pay = effect.pay.find(isPayLabel)?.slice(0, 40);
@@ -2683,7 +2693,7 @@ export async function pressKeyGuarded(params: { key: string; tabId?: number }, s
     // WHY: Enter in a form is mostly meant to accept a date or a suggestion, so asking the user about submitting interrupts them for nothing; a step really meant is made by clicking its button, which asks.
     if (!confirmed && commit) throw notExecuted(new Error(`按${enter ? "回车" : "空格"}会触发「${commit.label.slice(0, 12)}」：没有按。只是要选中候选项或收起日历，就直接点，或按 Tab、Escape；真要做这一步请点那个按钮，会先问用户。`));
   }
-  const result = await pressKey(params, sessionId, beforeDispatch);
+  const result = await pressKey(params, sessionId, beforeDispatch, sameTarget);
 
   return Object.assign(result, confirmed ? { sendConfirmed: true as const } : {}) as typeof result & { sendConfirmed?: true };
 }
