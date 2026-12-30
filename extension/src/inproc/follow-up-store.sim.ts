@@ -1,0 +1,30 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {installFakeIndexedDb} from '../../../scripts/acceptance/fixtures/fake-indexed-db.js';
+import {openConversationStore} from './conversation-store.js';
+import {FollowUpJournal} from '../../../agent/src/follow-up-journal.js';
+
+test('两个后台读到同一版本时，迟到的旧写入不得覆盖；旧会话索引、独立待办不变',async()=>{
+  const {dbs}=installFakeIndexedDb();
+  await openConversationStore(()=>{});
+  const kv=dbs.get('sideagent-conversations')!.get('kv')!;
+  const baseline=[{id:'default',title:'旧对话',state:'idle',mode:'act',createdAt:1,updatedAt:1}];
+  const before=[{state:'queued',request:{conversationId:'worker'}}];
+  kv.set('index',baseline);kv.set('queue',before);
+  const open=async()=>openConversationStore(()=>{});
+  const a=await open(),b=await open();
+  const one=new FollowUpJournal(a.followUps),two=new FollowUpJournal(b.followUps);
+  const request={requestId:'b',conversationId:'default',text:'B',action:'start' as const,source:'text' as const,expectedRunId:null};
+  const saved=await one.add(request,request,'A',true,one.generation('default'));
+  await assert.rejects(two.add(request,request,'A',true,two.generation('default')));
+  const restored=await open();
+  const q=new FollowUpJournal(restored.followUps);
+  assert.equal(q.peek('default')?.ticket,saved.ticket);
+  assert.equal(q.size('default'),1);
+  await q.cancel('default',saved.ticket);
+  await assert.rejects(one.claim(saved));
+  const last=await open();
+  assert.equal(new FollowUpJournal(last.followUps).size('default'),0);
+  assert.deepEqual(kv.get('index'),baseline);
+  assert.deepEqual(kv.get('queue'),before);
+});
