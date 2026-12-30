@@ -9,7 +9,7 @@ import { SideCallError } from "./side-judgment.js";
 import type { ReadingKind } from "../../shared/reading.js";
 import { realtimeBrowserError, validateRealtimeBrowserTool, type RealtimeBrowserCall } from './realtime-browser-tools.js';
 import type { VoiceInputContext } from '../../shared/voice.js';
-import {isMerged, TaskQueue} from "./task-queue.js";
+import {isMerged, TaskQueue, type QueuedTask} from "./task-queue.js";
 import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
 import {answerSpeech} from '../../shared/answer-cards.js';
 import { ReadingRequests, ReadingSetupError } from "./reading.js";
@@ -278,7 +278,7 @@ export class ConversationManager {
     this.voiceTurns.forget(id);
 
     const keyed: ReadonlyArray<{ delete(key: string): boolean }> = [
-      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps,
+      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps, this.handingOver,
       this.pendingStarts, this.merging, this.checkpointResumes, this.taskPages, this.taskNames, this.voiceConfirmations,
       this.controlVersions, this.pendingHandoffs, this.messagePumps, this.lastTaskViews, this.taskViewQueued,
       this.taskMutations, this.skillDrafts, this.directVoiceInputs, this.goalContinuing,
@@ -301,7 +301,8 @@ export class ConversationManager {
 
   private async rememberTask(request: TaskActionRequest, snapshot: TaskProgressSnapshot): Promise<void> {
     await this.taskRecordLock.run(async () => {
-      const queued = this.taskQueue.get(request.conversationId);
+      const job = this.taskQueue.get(request.conversationId);
+      const queued = job?.request.requestId === request.requestId;
       const prior = await this.taskRecords.findExecution(request.conversationId, snapshot.runId ?? null)
         ?? (queued ? await this.taskRecords.findExecution(request.conversationId, null) : undefined);
       const id = prior?.id ?? `task-${createHash('sha256').update(request.conversationId + ':' + request.requestId).digest('hex').slice(0,32)}`;
@@ -313,7 +314,8 @@ export class ConversationManager {
 
   private async syncTask(id: string, revised = false, snapshot = this.getTaskProgress(id)): Promise<TaskRecord | undefined> {
     return this.taskRecordLock.run(async () => {
-      const job = this.taskQueue.get(id);
+      const queued = this.taskQueue.get(id);
+      const job = queued && (queued.receipt.runId ?? null) === (snapshot?.runId ?? null) ? queued : undefined;
       const prior = await this.taskRecords.findExecution(id,snapshot?.runId ?? null);
       if (!prior) return;
       if (prior.state === 'cancelled' && snapshot?.state !== 'cancelled') return prior;
@@ -467,6 +469,7 @@ export class ConversationManager {
   private readonly voiceTurnAborts=new Map<string,AbortController>();
   private readonly pendingTextFollowUps=new TextFollowUpQueue();
   private readonly drainingFollowUps=new Set<string>();
+  private readonly handingOver=new Map<string,Promise<void>>();
   private readonly messagePumps=new Map<string,(message:ServerMessage)=>void>();
   private clearGeneration = 0;
   voiceTargets(){return [...this.catalog().map(c=>({id:c.id,title:c.title,runId:this.progress.get(c.id)?.currentRunId()??c.runId??null,controlVersion:this.controlVersions.get(c.id)??0})),...this.taskQueue.list().filter(j=>['queued','suspended'].includes(j.state)&&!this.entries.has(j.request.conversationId)&&!this.unopened.has(j.request.conversationId)).map(j=>({id:j.request.conversationId,title:j.title,runId:null,controlVersion:0}))];}
@@ -1586,7 +1589,8 @@ return;}
     try{
       const origin=job.request.originConversationId,originSession=this.entries.get(origin)?.runtime.session;
       const running=originSession?.isStreaming() || originSession?.isHeld();
-      const separateRun=this.getTaskProgress(id)?.runId??null;
+      const currentRun=this.getTaskProgress(id)?.runId??null;
+      const separateRun=job.receipt.runId&&job.receipt.runId!==currentRun?null:currentRun;
       const sent=await this.dispatchTaskAction({requestId:`merge-${randomUUID()}`,conversationId:origin,source:'text',action:running?'steer':'start',
         expectedRunId:this.getTaskProgress(origin)?.runId??null,text:job.request.text,...(job.request.context??here?{context:job.request.context??here}:{}),...(job.request.pages?{pages:job.request.pages}:{}),...(job.request.attachments?{attachments:job.request.attachments}:{})}).catch((error:unknown)=>({status:'rejected' as const,message:error instanceof Error?error.message:String(error)}));
 
@@ -1608,7 +1612,7 @@ return;}
   private async relaySeparateAnswer(id: string): Promise<void> {
     if(this.taskMutations.has(id))return;
     const record=await this.syncTask(id);
-    const job=this.taskQueue.get(id),snapshot=this.getTaskProgress(id);
+    const job=this.queueRun(id),snapshot=this.getTaskProgress(id);
     const delivery=snapshot?.conversationContext?.latestDelivery;
     if(!job?.request.originConversationId)return;
     if (this.taskMutations.has(id) || snapshot?.state==='running' || record && record.runId !== snapshot?.runId) return;
@@ -1845,6 +1849,8 @@ return receipt;
     stillCurrent: () => boolean,
     inputOptions?: DispatchOptions,
   ) {
+    // WHY: 先等上一件的结果交回主会话，再看当前状态；新任务一开始，那份结果就对不上任务编号了。
+    if (originalRequest.action === 'start') await this.handingOver.get(originalRequest.conversationId);
     if (!stillCurrent()) throw new TaskActionRejected('语音已结束或你正在说新指令，本句未发送。');
     const entry = this.entries.get(originalRequest.conversationId);
     const initialSnapshot = this.getTaskProgress(originalRequest.conversationId);
@@ -2052,6 +2058,20 @@ return receipt;
     return null;
   }
 
+  // WHY: 排队任务答完后，它的会话还能接着问。旧的排队记录只管它自己那一次，不能替后来的问题作决定。
+  private queueRun(id: string): QueuedTask | undefined {
+    const job = this.taskQueue.get(id);
+
+    return job && job.receipt.runId === (this.progress.get(id)?.currentRunId() ?? null) ? job : undefined;
+  }
+
+  private queueAllowsStart(request: TaskActionRequest): boolean {
+    const job = this.taskQueue.get(request.conversationId);
+    if (!job) return true;
+
+    return job.request.requestId === request.requestId ? job.state === 'starting' : ['completed', 'cancelled', 'failed'].includes(job.state);
+  }
+
   private async startDispatchedTask(
     request: TaskActionRequest,
     title: string,
@@ -2089,7 +2109,8 @@ return receipt;
       }
     }
 
-    if (!stillCurrent()) throw new TaskActionRejected('任务已取消或暂停，没有启动。');
+    // WHY: 要在改动任务记录之前拦下。登记之后再拒绝，会把还能继续的旧任务顶掉。
+    if (!stillCurrent() || !this.queueAllowsStart(request)) throw new TaskActionRejected('任务已取消或暂停，没有启动。');
 
     const targetProgress = this.progress.get(request.conversationId)!;
     const beforeAccept = targetProgress.snapshot();
@@ -2105,9 +2126,9 @@ return receipt;
       throw new TaskActionRejected(`任务未能保存到本地，尚未接收、没有启动：${error instanceof Error ? error.message : String(error)}`);
     }
 
-    const queued = this.taskQueue.get(request.conversationId);
-    if (queued && queued.state !== 'starting' || !stillCurrent() || this.lifecycle === "disposed") {
+    if (!this.queueAllowsStart(request) || !stillCurrent() || this.lifecycle === "disposed") {
       targetProgress.abort();
+      this.publishRunIdentity(request.conversationId);
       await entry.runtime.session.persistTaskResults?.(targetProgress.snapshot());
       await this.syncTask(request.conversationId, false, targetProgress.snapshot());
       throw new TaskActionRejected('任务已取消或暂停，没有启动。');
@@ -2372,7 +2393,10 @@ return receipt;
       if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'agent_end') this.goalContinuing.delete(id);
 
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && isLeadSession(message.sessionId) && !progressSnapshot.continuation) {
-        void this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); await this.drainPendingTextFollowUp(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
+        const handedOver = this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); });
+        const waited = handedOver.catch(() => {}).then(() => { if (this.handingOver.get(id) === waited) this.handingOver.delete(id); });
+        if (this.queueRun(id)) this.handingOver.set(id, waited);
+        void handedOver.then(() => this.drainPendingTextFollowUp(id)).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
 
         try{this.taskQueue.finish(id,queueEndOf(progress.currentState()));}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
 

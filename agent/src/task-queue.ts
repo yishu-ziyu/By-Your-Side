@@ -245,6 +245,8 @@ export class TaskQueue {
   applyControl(id: string, receipt: TaskReceipt): void {
     const job = this.get(id);
     if (!job || !['accepted','applied','queued'].includes(receipt.status)) return;
+    // WHY: 同一会话里后来的任务也会走到这里；停止或补充它，不能改写已经交回主会话的旧结果。
+    if (job.receipt.runId && receipt.runId && receipt.runId !== job.receipt.runId) return;
     const next = {...job.receipt,taskId:receipt.taskId ?? job.receipt.taskId,runId:receipt.runId,separatePhase:'active' as const,updatedAt:receipt.updatedAt};
     if (receipt.action === 'abort') {
       delete next.result;
