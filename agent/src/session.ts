@@ -1804,10 +1804,16 @@ return;}
       this.requestStartedAt = Date.now();
       this.rememberReviewPages(context, inputOptions.pages);
       this.goalLedger.beginRequest(context ?? null);
-      const run = this.deliveryRunId(), epoch = this.controlEpoch, starting = {};
+      const run = this.deliveryRunId(), epoch = this.controlEpoch;
+      const starting: StartingPrompt = {pages:this.preparePages()};
       this.starting = starting;
       const current = () => run === this.deliveryRunId() && epoch === this.controlEpoch && !this.hold.isHeld() && this.starting === starting;
-      void this.openSavedPages(context, epoch, current).then(saved => {
+      // WHY: An independent job has no current tab. Give it the selected memo window so it need not search for the tab and take a full snapshot.
+      const notes = this.queuedMemoPage(context,inputOptions);
+      void Promise.all([
+        this.openSavedPages(context,epoch,current),
+        notes && this.mentionedPagesText([notes],context,starting.pages),
+      ]).then(([saved]) => {
         if (current()) return this.submitPrepared(session, saved ? `${reply}\n\n${saved}` : reply, images);
       }).catch((err: unknown) => this.emitError(err)).finally(() => { if (this.starting === starting) this.starting = null; });
     } else {
@@ -1816,6 +1822,14 @@ return;}
       if(this.displayAbort)this.displayWork=work;
       void work.catch((err: unknown) => this.emitError(err)).finally(()=>{if(this.displayWork===work)this.displayWork=null;});
     }
+  }
+
+  private queuedMemoPage(context:PageContext|undefined,options:UserInputOptions): PageContext|undefined {
+    if (context || options.conversationOnly || !options.pages?.length) return;
+    const notes=options.pages.filter(page=>sitePage(page.url)==="memos");
+    if (notes.length!==1) return;
+    const page=notes[0]!;
+    if (windowForPage(this.memoReviewScope(),page.tabId,page.url)!==undefined) return page;
   }
 
   private async promptWithFreshPageObservation(
