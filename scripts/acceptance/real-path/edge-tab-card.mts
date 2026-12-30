@@ -151,14 +151,17 @@ try {
   const settledTab = (label: string, ok: (t: Tab) => boolean) => until(async () => { const t = await tab(); return t?.shown && t.tone === "work" && !t.card && ok(t) ? t : null; }, 20_000, label, 100);
   const still = await settledTab("进行中的提示", t => !!t.rect && !t.slim && t.rect.height < 41);
   const spot = still.rect!;
-  await rp.evaluate(work, `(() => { window.hits = 0; const b = document.createElement("button"); b.id = "cover"; b.textContent = "虚构按钮"; b.onclick = () => { window.hits += 1; }; b.style.cssText = "position:fixed;right:8px;top:${Math.round(spot.y + 4)}px;width:96px;height:32px"; document.body.append(b); })()`);
+  await rp.evaluate(work, `(() => { window.hits = 0; const c = document.createElement("div"), b = document.createElement("button"); c.id = "cover"; b.textContent = "虚构按钮"; b.onclick = () => { window.hits += 1; }; c.style.cssText = "position:fixed;right:8px;top:${Math.round(spot.y + 4)}px;width:96px;height:32px"; b.style.cssText = "width:100%;height:100%"; c.attachShadow({ mode: "closed" }).append(b); document.body.append(c); })()`);
   const apart = (t: Tab, r: Rect) => !!t.rect && (t.rect.y >= r.y + r.height || t.rect.y + t.rect.height <= r.y || t.rect.x >= r.x + r.width);
   const button = await rp.evaluate(work, `(({ x, y, width, height }) => ({ x, y, width, height }))(document.querySelector("#cover").getBoundingClientRect())`) as Rect;
   const moved = await settledTab("给网页按钮让位", t => apart(t, button)).catch(() => null);
+  const places: number[] = [];
+  for (let i = 0; i < 12; i++) { await sleep(300); const t = await tab(); if (t?.rect) places.push(Math.round(t.rect.y)); }
+  const steady = places.length === 12 && new Set(places.slice(2)).size === 1;
   const [bx, by] = [button.x + button.width / 2, button.y + button.height / 2];
   await mouse(work, "mouseMoved", bx, by); await mouse(work, "mousePressed", bx, by); await mouse(work, "mouseReleased", bx, by);
   await shot(work, "g-gave-way.png");
-  check("g 盖住网页按钮时让开：文字和停止键都在，点按钮由网页收到", Boolean(moved && !moved.slim && moved.a && moved.button) && await rp.evaluate(work, "window.hits") === 1, { moved, button, hits: await rp.evaluate(work, "window.hits") });
+  check("g 盖住封闭组件里的网页按钮时让开并停稳：文字和停止键都在，点按钮由网页收到", Boolean(moved && !moved.slim && moved.a && moved.button) && steady && await rp.evaluate(work, "window.hits") === 1, { moved, button, places, hits: await rp.evaluate(work, "window.hits") });
 
   await rp.evaluate(work, `(() => { const d = document.createElement("div"); d.id = "crowd"; d.style.cssText = "position:fixed;inset:0 14px 0 auto;width:460px;background:#fff;font:14px/18px system-ui;text-align:right;overflow:hidden"; d.innerHTML = "虚构文字，写满整列，一直到右边。<br>".repeat(120); document.body.append(d); })()`);
   await mouse(work, "mouseMoved", 40, 320);
@@ -166,11 +169,16 @@ try {
   await shot(work, "h-slim.png");
   const edge = await rp.evaluate(work, "document.documentElement.clientWidth") as number;
   const readable = slim?.rect ? slim.rect.x >= edge - 14 : false;
+  const inset = (px: number) => rp.evaluate(work, `document.querySelector("#crowd").style.right = "${px}px"; true`);
+  await inset(5);
+  const thin = await settledTab("文字再靠边时收成细条", t => t.slim && !!t.rect && t.rect.width < 5).catch(() => null);
+  await shot(work, "h-thin.png");
+  await inset(14);
   if (slim?.rect) await mouse(work, "mouseMoved", slim.rect.x + slim.rect.width / 2, slim.rect.y + slim.rect.height / 2);
   const opened2 = await until(async () => { const t = await tab(); return t && !t.slim && t.button && t.rect && t.rect.width > 60 ? t : null; }, 4000, "指上去展开").catch(() => null);
   await mouse(work, "mouseMoved", 40, 320);
   const back = await settledTab("移开收回窄标", t => t.slim).catch(() => null);
-  check("h 整列都有内容时收成窄标，不压文字；指上去看得到状态和停止键，移开收回", readable && Boolean(opened2?.a) && Boolean(back), { slim, opened2, back: back?.rect ?? null });
+  check("h 整列都有内容时收成窄标，不压文字；指上去看得到状态和停止键，移开收回", readable && Boolean(thin?.rect && thin.rect.x >= edge - 5) && Boolean(opened2?.a) && Boolean(back), { slim, thin, opened2, back: back?.rect ?? null });
 
   await rp.evaluate(work, "document.activeElement?.blur?.(); true");
   const steps: Array<{ tone: string | null; slim: boolean; a: string }> = [];
