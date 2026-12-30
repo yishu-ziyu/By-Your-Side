@@ -5,7 +5,7 @@ import { toolStartForUi } from "../../../shared/tool-event-for-ui.js";
 import { toolEndForUi } from "../../../shared/user-facing.js";
 
 import {AnswerSourceTurns, capturedCite, extractProseCites, type AnswerSource, type AnswerSourceMap} from "../../../shared/answer-source.js";
-import {blockCites, splitAnswer} from "../../../shared/answer-cards.js";
+import {blockCites, hasAnswerSketch, splitAnswer} from "../../../shared/answer-cards.js";
 
 function sourceWindows(entries: PanelHistoryEntry[]): Map<AnswerSource, AnswerSource> {
   const turns = new AnswerSourceTurns();
@@ -160,6 +160,7 @@ interface HistoryNode {
   prev: HistoryNode | null;
   next: HistoryNode | null;
   streamKey?: string;
+  stoppedSketch?: boolean;
   usageKey?: string;
   planKey?: string;
   receiptKey?: string;
@@ -245,6 +246,12 @@ export class PanelHistory {
     }
   }
 
+  private stopSketch(node: HistoryNode | undefined, runId?: string | null): void {
+    if (!node) return;
+    const stream = deliveryStream(node.entry.item);
+    if (stream && stream.kind !== "ack" && (!runId || stream.runId === runId) && hasAnswerSketch(stream.text)) node.stoppedSketch = true;
+  }
+
   private indexNode(node: HistoryNode): void {
     const item = node.entry.item;
     this.bySeq.set(node.entry.seq, node);
@@ -255,8 +262,13 @@ export class PanelHistory {
 
     if (event.kind === "user_delivery_stream") {
       const key = `${conv}\0${event.stream.id}`;
+      if (event.stream.phase === "cancelled") this.stopSketch(firstInIndex(this.streamNodes, key), event.stream.runId);
       node.streamKey = key;
       addToIndex(this.streamNodes, key, node);
+    } else if (event.kind === "run_stopped") {
+      for (const [key, nodes] of this.streamNodes) {
+        if (key.startsWith(`${conv}\0`)) this.stopSketch(nodes.values().next().value, item.msg.runId);
+      }
     } else if (event.kind === "context_usage") {
       node.usageKey = conv;
       addToIndex(this.usageNodes, conv, node);
@@ -340,12 +352,23 @@ export class PanelHistory {
       item = { ...item, msg: { ...item.msg, event } };
     }
 
-    const stream = item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery_stream" ? item.msg.event.stream : null;
+    const stream = deliveryStream(item);
     const completed = item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery" ? item.msg.event.delivery : null;
 
     if ((stream || completed) && item.kind === "server") {
       const key = `${conversationKey(item.msg.conversationId)}\0${stream?.id ?? completed!.id}`;
-      this.removeIndexed(this.streamNodes, key);
+      const previous = firstInIndex(this.streamNodes, key);
+      const prior = previous && deliveryStream(previous.entry.item);
+      let keep = false;
+      if (previous && prior && stream && prior.kind !== "ack" && stream.kind !== "ack") {
+        if (previous.stoppedSketch && prior.runId === stream.runId) return previous.entry;
+        if (stream.phase === "cancelled" && prior.phase === "streaming" && hasAnswerSketch(prior.text)) {
+          if (prior.runId && stream.runId && prior.runId !== stream.runId) return previous.entry;
+          // 保留实际显示过的最后一段和独立的取消事件，不能伪造正式答复。
+          keep = true;
+        }
+      }
+      if (!keep) this.removeIndexed(this.streamNodes, key);
     }
 
     if (contextUsage(item) && item.kind === "server") {
@@ -702,6 +725,10 @@ function taskPlan(item: PanelHistoryItem) {
 
 function userDelivery(item: PanelHistoryItem) {
   return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery" ? item.msg.event.delivery : undefined;
+}
+
+function deliveryStream(item: PanelHistoryItem) {
+  return item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery_stream" ? item.msg.event.stream : null;
 }
 
 function deliveryIdOf(item: PanelHistoryItem): string | undefined {

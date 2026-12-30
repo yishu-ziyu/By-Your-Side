@@ -738,6 +738,11 @@ export function calculationIssue(text: string): { evidence: string; correction: 
   return null;
 }
 
+// 与显示共用解析结果，避免把正文、代码示例或小程序里的同名标签当成示意。
+export function hasAnswerSketch(text: string): boolean {
+  return text.includes("<sketch") && splitAnswer(text).some(part => "card" in part && part.card?.blocks.some(block => block.kind === "sketches"));
+}
+
 export function answerSpeech(text: string): string {
   if (!MAY_HAVE_CARD.test(text) && !text.includes("{=") && !text.includes("<cite")) return text;
   const parts = splitAnswer(text);

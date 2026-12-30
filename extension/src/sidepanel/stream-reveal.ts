@@ -832,6 +832,19 @@ const reveals = new WeakMap<HTMLElement, Reveal>();
 
 const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
+// 暂时显示所有已收到的内容。丢弃当前动效进度，后续增量仍能接管同一个气泡。
+export function showReceivedText(el: HTMLElement, render: Options["render"]): void {
+  const reveal = reveals.get(el);
+  if (reveal) {
+    reveal.flush();
+    reveals.delete(el);
+  } else {
+    patchAnswer(el, render(el.dataset.markdown ?? ""));
+    highlightStaticCodeBlocks(el);
+  }
+  dropPlaceholders(el);
+}
+
 export function revealText(el: HTMLElement, text: string, opts: Options & { live: boolean; final: boolean; after?: () => void }): void {
   let reveal = reveals.get(el);
   const before = el.dataset.markdown;

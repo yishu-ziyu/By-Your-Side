@@ -195,3 +195,46 @@ test("压缩历史分别解析每条回复，重复使用示意 ID 不会互相�
   assert.deepEqual(kept.map((s) => s.id), sources.map((s) => s.id));
   for (const [i, source] of kept.entries()) assert.ok(source.text.endsWith(sources[i]!.text.slice(48000)));
 });
+
+const partialSketch = '比较两种浮层。\n<card><sketch name="提示" body="只收到这些';
+const streamed = (text: string, phase: "streaming" | "cancelled" = "streaming", runId = "r1"): PanelHistoryItem => ({
+  kind: "server", msg: { type: "agent_event", conversationId: "test", runId,
+    event: { kind: "user_delivery_stream", stream: { id: "reply", kind: "reply", runId, phase, text } } },
+});
+function streamStates(history: PanelHistory) {
+  return history.since().flatMap(({ item }) => item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "user_delivery_stream" ? [item.msg.event.stream] : []);
+}
+
+test("取消示意只保留最后收到的快照和取消状态，重开后旧增量不能复活，正式答案可替换", () => {
+  const history = new PanelHistory();
+  history.record(streamed(partialSketch.slice(0, -2)));
+  history.record(streamed(partialSketch));
+  history.record(streamed("", "cancelled"));
+  const copy = new PanelHistory();
+  copy.restore(history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES));
+  copy.record(streamed("", "cancelled"));
+  copy.record(streamed(partialSketch + "迟到的字"));
+  const states = streamStates(copy);
+  assert.deepEqual(states.filter(s => s.text).map(s => s.text), [partialSketch]);
+  assert.equal(states.at(-1)?.phase, "cancelled");
+  const delivery = { id: "reply", conversationId: "test", runId: "r1", kind: "reply" as const, status: "composed" as const, text: "正式回答", composedAt: 123 };
+  copy.record({ kind: "server", msg: { type: "agent_event", conversationId: "test", event: { kind: "user_delivery", delivery } } });
+  assert.deepEqual(streamStates(copy), []);
+  assert.equal(copy.since().length, 1);
+});
+
+test("普通文字和代码示例仍然沿用原有取消语义", () => {
+  for (const [text, run] of [["普通回答", "r1"], ["`<sketch name=\"提示\" />`", "r1"], ["```\n" + partialSketch, "r1"]] as const) {
+    const history = new PanelHistory();
+    history.record(streamed(text));
+    history.record(streamed("", "cancelled", run));
+    assert.deepEqual(streamStates(history).map(s => s.text), [""]);
+  }
+});
+
+test("另一轮迟到的同编号取消不能删掉当前示意", () => {
+  const history = new PanelHistory();
+  history.record(streamed(partialSketch));
+  history.record(streamed("", "cancelled", "r2"));
+  assert.deepEqual(streamStates(history).map(s => [s.phase, s.text]), [["streaming", partialSketch]]);
+});

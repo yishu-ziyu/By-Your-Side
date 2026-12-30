@@ -70,7 +70,10 @@ async function copyAnswerText(answer: HTMLElement): Promise<void> {
 
 async function copyAnswerMarkdown(answer: HTMLElement): Promise<void> {
   if (isShortened(answer) || answer.querySelector(".gc-num")) return navigator.clipboard.writeText(visibleMarkdown(answerBody(answer)));
-  await navigator.clipboard.writeText(answer.dataset.markdown ? answerMarkdown(answer.dataset.markdown, sourcesForAnswer(answer)).trim() : answerPlainText(answerBody(answer)));
+  if (!answer.dataset.markdown) return navigator.clipboard.writeText(answerPlainText(answerBody(answer)));
+  const text = answerMarkdown(answer.dataset.markdown, sourcesForAnswer(answer)).trim();
+  const note = answer.querySelector(":scope > .sketch-interruption")?.textContent;
+  await navigator.clipboard.writeText(note ? `${text}\n\n${note}` : text);
 }
 
 function removeShowTab(button: Element): void {
@@ -224,6 +227,10 @@ const SECTION_TITLES = { sources: "读过的网页", memory: "本轮参考" } as
 
 let answerPanelCount = 0;
 
+function refreshOnShorten(this: HTMLElement): void {
+  refreshPrimaryAction(this);
+}
+
 export function attachAnswerActions(answer: HTMLElement): void {
   if (answer.querySelector(".answer-actions") || !answer.textContent?.trim()) return;
   const actions = document.createElement("div");
@@ -287,7 +294,7 @@ export function attachAnswerActions(answer: HTMLElement): void {
   });
 
   actions.append(primary, more, sources, time, feedback);
-  answer.addEventListener("answer-shorten", () => refreshPrimaryAction(answer));
+  answer.addEventListener("answer-shorten", refreshOnShorten);
   answer.append(actions, panel);
   document.querySelectorAll(".answer-latest").forEach(node => node.classList.remove("answer-latest"));
   answer.classList.add("answer-latest");
