@@ -264,6 +264,18 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     const replayed = panelB.received.find((m) => m.kind === "history" && m.replay === true);
     assert.ok(replayed && replayed.kind === "history" && replayed.entries.length >= 21, "switching window 2 back to default replays all missed streaming entries");
 
+    // WHY: 后台重启后不认识空白新会话的编号；另一个侧栏在前台时，重连也要留在空白页并收到它的内容。
+    panelA.onMessage.fire({ kind: "focus" });
+    const panelC = makePanel();
+    onConnect.fire(panelC);
+    panelC.onMessage.fire({ kind: "sync", conversationId: "blank-1", afterSeq: 0, selection: 3, blank: true });
+    await settle();
+    const restored = panelC.received.filter((m) => m.kind === "conversations").at(-1);
+    assert.equal(restored?.kind === "conversations" && restored.selectedConversationId, "blank-1", "重连后仍是空白新会话");
+    assert.equal(restored?.kind === "conversations" && restored.selection, 3, "列表带回侧栏最近一次切换的编号");
+    assert.ok(panelC.received.some((m) => m.kind === "history" && m.conversationId === "blank-1"), "空白页也要完成同步");
+    panelC.disconnect();
+
     const sessionGetsBeforeTab = sessionGetCalls;
     for (let k = 0; k < 50; k += 1) {
       tabsOnUpdated.fire(101, { title: `T-${k}` }, mockTabs[0]);

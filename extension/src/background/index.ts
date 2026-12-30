@@ -149,6 +149,7 @@ let selectedConversationId = "default";
 const connectedPanels = new Set<chrome.runtime.Port>();
 
 const panelSelection = new Map<chrome.runtime.Port, string>();
+const seenSelections = new WeakMap<chrome.runtime.Port, number>();
 
 let focusedPanel: chrome.runtime.Port | undefined;
 
@@ -345,6 +346,7 @@ function sendConversations(port: chrome.runtime.Port): void {
       kind: "conversations",
       conversations: conversationSummaries,
       selectedConversationId: selected,
+      selection: seenSelections.get(port),
       resumeReading: reading.resumeOnOpen(selected),
       listKnown: conversationSummariesLoaded,
       clearGeneration: clearGeneration || undefined,
@@ -820,6 +822,7 @@ function handlePanelSync(port: chrome.runtime.Port, msg: Extract<PanelToBg, { ki
     knownIds,
     requestedId: msg.conversationId,
     validRequestedId: validConversationId(msg.conversationId),
+    requestedBlank: msg.blank,
     panelClearGeneration: msg.clearGeneration,
   });
 
@@ -866,6 +869,8 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
 
   const selectedAtReceipt = panelConversation(port);
 
+  if ((msg.kind === "select_conversation" || msg.kind === "sync") && msg.selection !== undefined) seenSelections.set(port, msg.selection);
+
   if (msg.kind === "select_conversation" && validConversationId(msg.conversationId)) selectInPanel(port, msg.conversationId);
 
   const synced = msg.kind === "sync" ? handlePanelSync(port, msg) : null;
@@ -905,7 +910,7 @@ function routePanelPortMessage(port: chrome.runtime.Port, raw: unknown): void {
   const requested = synced ? synced.targetId : routed.kind === "client" ? routed.msg?.conversationId : "conversationId" in routed ? routed.conversationId : undefined;
   const targetId = validConversationId(requested) ? requested : selectedAtReceipt;
   const target = targetId === "default"
-    || (routed.kind === "sync" && (!conversationSummariesLoaded || summaryById.has(targetId) || knownStoredHistoryIds.has(targetId)))
+    || (routed.kind === "sync" && (routed.blank || !conversationSummariesLoaded || summaryById.has(targetId) || knownStoredHistoryIds.has(targetId)))
     ? controller(targetId)
     : controllers.get(targetId);
 

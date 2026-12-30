@@ -92,7 +92,7 @@ import { plainStep } from "../../../shared/user-facing.js";
 import { ResumeEntry } from "./resume-entry.js";
 import { deliveryPresentation } from "./delivery-presentation.js";
 import { BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NAME, parseDeliveryReceipt, type BgToPanel, type DeliveryReceipt, type FillUndoView, type PanelHistoryEntry, type PanelToBg, type UserTurnContext } from "../relay.js";
-import { didMissClearGeneration, ensureClearedConversations, isBlankHome, pruneStaleConversationIds } from "../shared/conversation-sync.js";
+import { didMissClearGeneration, ensureClearedConversations, isBlankHome, pruneStaleConversationIds, resolvePanelSelection } from "../shared/conversation-sync.js";
 import { ASK_STORE, type PendingAsk } from "../shared/ask-selection.js";
 import { NUDGE_DRAFT_KEY } from "../shared/nudge.js";
 import { installProactiveCard } from "./proactive-card.js";
@@ -578,6 +578,7 @@ const askCiteClose = document.getElementById("ask-cite-close") as HTMLButtonElem
 let pendingAsk: PendingAsk | null = null;
 
 let selectedConversationId = "default";
+let issuedSelection = 0;
 let cancelPendingKeySaves = (): void => {};
 let dictationUI: ReturnType<typeof mountDictation> | undefined;
 
@@ -1136,11 +1137,20 @@ function applyConversationsEnvelope(envelope: Extract<BgToPanel, { kind: "conver
   const known = envelope.listKnown === true;
   setConversationList(envelope.conversations, known);
 
-  // WHY: 空白首页的编号要么还没建、要么正在建，都不在列表里，不能当成"会话没了"被拉回 default
-  const pendingBlank = creation.phase !== "idle" && creation.id === envelope.selectedConversationId;
-  const nextSelectedId = !pendingBlank && known && envelope.conversations.length > 0 && !conversations.has(envelope.selectedConversationId)
-    ? "default"
-    : envelope.selectedConversationId;
+  const nextSelectedId = resolvePanelSelection({
+    selectedConversationId: envelope.selectedConversationId,
+    selection: envelope.selection,
+    issuedSelection,
+    listKnown: known,
+    knownIds: conversations,
+    blankId: creation.phase === "idle" ? null : creation.id,
+  });
+
+  if (nextSelectedId === null) {
+    renderConversations();
+    refreshOpenThreads();
+    return;
+  }
 
   if (bootDecision.phase !== "decided") {
     if (isFloat && startupFloatConversation && (!known || conversations.has(startupFloatConversation))) {
@@ -1334,8 +1344,9 @@ function selectConversation(id: string, notify = true, replacedId?: string): voi
   taskBar.reset();
   queryTaskView();
 
-  if (notify) channel.port?.postMessage({ kind: "select_conversation", conversationId: id } satisfies PanelToBg);
-  channel.port?.postMessage({ kind: "sync", conversationId: id, afterSeq: lastHistorySeq } satisfies PanelToBg);
+  issuedSelection += 1;
+  if (notify) channel.port?.postMessage({ kind: "select_conversation", conversationId: id, selection: issuedSelection } satisfies PanelToBg);
+  channel.port?.postMessage({ kind: "sync", conversationId: id, afterSeq: lastHistorySeq, selection: issuedSelection, blank: onBlankPage() } satisfies PanelToBg);
   focusInputIfUnblocked();
 }
 
@@ -5876,7 +5887,7 @@ function connect(): void {
     voiceUI.disconnect();
     scheduleReconnect();
   });
-  const sync: Extract<PanelToBg, { kind: "sync" }> = { kind: "sync", afterSeq: lastHistorySeq };
+  const sync: Extract<PanelToBg, { kind: "sync" }> = { kind: "sync", afterSeq: lastHistorySeq, selection: issuedSelection, blank: onBlankPage() };
   if (observedClearGeneration !== null) sync.clearGeneration = observedClearGeneration;
 
   if (hasConversation()) sync.conversationId = selectedConversationId;
