@@ -39,7 +39,13 @@ export interface TaskReceiptDiff {
   preserved: string[];
 }
 
+// WHY: 被拒绝的请求要说清原样重发有没有用。只有 retry（瞬时原因）给重试；busy 是当前任务占着，new_conversation 还可以另开会话。
+export const TASK_RECOVERIES = ['retry', 'none', 'busy', 'new_conversation'] as const;
+
+export type TaskRecovery = typeof TASK_RECOVERIES[number];
+
 export interface TaskReceipt {
+  recovery?: TaskRecovery;
   retryOf?: string;
   followUp?: { ticket: string; state: 'waiting' | 'ready' | 'unknown' | 'cancelled' };
   taskId?: string;
@@ -110,6 +116,7 @@ export function isTaskReceipt(v: unknown): v is TaskReceipt {
     && (r.diff === undefined || receiptDiff(r.diff))
     && (r.needsModel === undefined || r.needsModel === true && r.status === 'rejected')
     && (r.busyConflict === undefined || r.busyConflict === true && r.status === 'rejected')
+    && (r.recovery === undefined || TASK_RECOVERIES.includes(r.recovery))
     && (r.separatePhase === undefined || ['active', 'merged', 'stopped'].includes(r.separatePhase))
     && (r.result === undefined || !!r.result && typeof r.result.text === 'string' && r.result.text.length <= 14000 && Number.isFinite(r.result.at) && r.originConversationId !== undefined);
 }

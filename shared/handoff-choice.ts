@@ -16,11 +16,14 @@ export function handoffVeto(text: string): boolean {
 
 const resumeNow = /^(?:(?:我已经|我|已经|已)?(?:做好了|填好了|完成了|弄好了|好了)[,、 ]*)?(?:请|可以|现在|然后|接着|再)?(?:继续(?:操作|执行|原任务|刚才的任务|当前任务|这个任务|任务)?|交还(?:给你)?(?:继续)?|接着做|恢复任务)(?:吧|了)?$/u; // WHY: hardcode-ok 交还页面需要完整的控制指令，普通补充和闲聊继续等待。
 const normalize = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+// WHY: 同一句指令说两遍还是这一句。只折叠整段重复，不认任何应答词；长句不会是口头重复。
+const once = (text: string) => text.length > 60 ? text : text.replace(/^(.+?)(?:[\s,、。.!;]*\1)+$/u, "$1");
 
 export function confirmsHandback(reply: string, choices?: readonly string[]): boolean {
   if (!reply || handoffVeto(reply)) return false;
   const text = normalize(reply).replace(/[。.!]+$/u, "").trim();
-  if (resumeNow.test(text) || /^(?:(?:please |you can )?(?:continue|resume)(?: (?:the )?(?:previous |current )?task)?|go ahead)$/.test(text)) return true;
+  const command = once(text);
+  if (resumeNow.test(command) || /^(?:(?:please |you can )?(?:continue|resume)(?: (?:the )?(?:previous |current )?task)?|go ahead)$/.test(command)) return true;
   if (!choices?.length) return false;
   const exact = choices.filter(option => normalize(option) === text);
   if (exact.length) return exact.length === 1 && !handoffVeto(exact[0]!);

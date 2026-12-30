@@ -702,7 +702,7 @@ export class BrowserAgentSession {
   persistRecoveryAttachments(runId:string|null,attachments?:Attachment[]):void | Promise<void> {
     if(!runId||!attachments?.length)return;
 
-    if(attachments.length>16||!attachments.every(isAttachment))throw new TaskActionRejected('任务附件无效，修改未接收。');
+    if(attachments.length>16||!attachments.every(isAttachment))throw new TaskActionRejected('任务附件无效，修改未接收。', 'none');
     const saved = this.session?.sessionManager?.appendCustomEntry('sideagent-recovery-attachments-v1',{runId,attachments});
 
     if(saved instanceof Promise)return saved.then(()=>{});
@@ -729,7 +729,7 @@ if(required.includes(key))candidates.set(key,attachment);
 
     for(const attachment of supplied??[])if(isAttachment(attachment))candidates.set(attachmentRecoveryKey(attachment),attachment);
 
-    if(required.some(key=>!candidates.has(key)))throw new TaskActionRejected('原任务需要的附件还没恢复，请重新附上原图；原任务还在，没有用其他图片替代。');
+    if(required.some(key=>!candidates.has(key)))throw new TaskActionRejected('原任务需要的附件还没恢复，请重新附上原图；原任务还在，没有用其他图片替代。', 'none');
 
     return required.map(key=>candidates.get(key)!);
   }
@@ -751,7 +751,7 @@ if(required.includes(key))candidates.set(key,attachment);
   async flushPersistence(): Promise<void> { await this.session?.flushPersistence?.(); await this.artifactStore?.flush?.(); }
   async continueCondition(snapshot: TaskProgressSnapshot, userInitiated = false): Promise<void> {
     const c = snapshot.continuation;
-    if (!c || c.state !== 'RUNNING' || !c.processingVersion || !this.session?.model || this.session.isStreaming || this.hold.isHeld()) throw new TaskActionRejected('当前不能自动继续。');
+    if (!c || c.state !== 'RUNNING' || !c.processingVersion || !this.session?.model || this.session.isStreaming || this.hold.isHeld()) throw new TaskActionRejected('当前不能自动继续。', 'none');
     this.activeGoal = snapshot.goal;
     this.activeGoalPage = { tabId: c.tabId, url: c.url };
     this.rpc?.setPageTarget(undefined, c.tabId);
@@ -1766,7 +1766,7 @@ return;}
     }
 
     if (!this.runningOrStarting(session) && !this.abandonUnconsumedCorrections("superseded")) {
-      throw new TaskActionRejected('未读补充尚未清理，本次任务未启动。请重试或重新连接。');
+      throw new TaskActionRejected('未读补充尚未清理，本次任务未启动。请重试或重新连接。', 'retry');
     }
 
     attachments = [...this.takePendingDownloadAttachments(), ...(attachments ?? [])];
@@ -2826,16 +2826,16 @@ return;}
     const expected = snapshot.recoveryInput?.page;
     if (!expected) {
       if (current) return current;
-      throw new TaskActionRejected('没有可核对的原任务页面，请先打开要继续的网页。');
+      throw new TaskActionRejected('没有可核对的原任务页面，请先打开要继续的网页。', 'none');
     }
-    if (!this.rpc) throw new TaskActionRejected('浏览器尚未连接，原任务仍保留。');
+    if (!this.rpc) throw new TaskActionRejected('浏览器尚未连接，原任务仍保留。', 'retry');
     const tabs = await this.rpc.call('list_tabs', {}, PRE_OBSERVATION_TIMEOUT_MS);
     const resolved = recoveryPage(expected, current, tabs);
     const label = snapshot.recoveryInput?.materials?.find(item => item.key === `page:${expected.tabId}:${expected.urlHash}`)?.label;
     const target = label ? `「${label}」` : '原任务页面';
     if (!resolved.page) throw new TaskActionRejected(resolved.ambiguous
       ? `找到多个符合原任务记录的页面，请切到要继续的那一页，再说“继续”。`
-      : `没找到${target}，它可能已关闭或跳到了其他内容。请重新打开该页，再说“继续”；原任务记录仍保留。`);
+      : `没找到${target}，它可能已关闭或跳到了其他内容。请重新打开该页，再说“继续”；原任务记录仍保留。`, 'none');
     if (current?.tabId !== resolved.page.tabId) this.callbacks.emit({ kind: 'notice', message: `接回原任务页面「${resolved.page.title || '原页面'}」；先核对页面，再接着做。` });
     return resolved.page;
   }
@@ -2874,21 +2874,21 @@ return;}
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.callbacks.emit({ kind: "tool_end", toolCallId: observationId, name: "snapshot", isError: true, resultText: reason.slice(0, RESULT_TEXT_MAX), reason: plainToolError(reason), executionFact: "not_executed" });
-      throw new TaskActionRejected(`继续前没有读到当前页面，原任务仍保持中断：${reason.slice(0, 160)}`);
+      throw new TaskActionRejected(`继续前没有读到当前页面，原任务仍保持中断：${reason.slice(0, 160)}`, 'retry');
     }
 
     if (!page || page.tabId !== context.tabId || !matchesReadLimit(page,windowForPage(policy,context.tabId,context.url)) ||
         (options && page.url !== context.url) || this.autoReadLimit(context) !== limit ||
         (expectedPage && (typeof page.url !== "string" || pageRecoveryKey(context.tabId,page.url)?.urlHash !== expectedPage.urlHash))) {
       this.callbacks.emit({kind:'tool_end',toolCallId:observationId,name:'snapshot',isError:true,resultText:'当前页面身份已变化或无法核对，原检查点保留。',reason:'当前页面身份已变化或无法核对',executionFact:'not_executed'});
-      throw new TaskActionRejected('当前页面变了或无法核对，原任务还在，没有继续。');
+      throw new TaskActionRejected('当前页面变了或无法核对，原任务还在，没有继续。', 'none');
     }
 
     const pageText = typeof page.text === "string" ? page.text.trim() : "";
 
     if (!pageText) {
       this.callbacks.emit({ kind: "tool_end", toolCallId: observationId, name: "snapshot", isError: true, resultText: "当前页面没有可读取内容。", reason: "当前页面没有可读取内容", executionFact: "not_executed" });
-      throw new TaskActionRejected("继续前没有读到当前页面内容，原任务仍保持中断。");
+      throw new TaskActionRejected("继续前没有读到当前页面内容，原任务仍保持中断。", 'retry');
     }
 
     return {page, pageText, params, limit, observationId};
@@ -2898,28 +2898,28 @@ return;}
     const resumeEpoch=this.controlEpoch;
 
     if (snapshot.state !== "interrupted" || !snapshot.runId || !snapshot.goal) {
-      throw new TaskActionRejected("没有可以接着做的原任务。");
+      throw new TaskActionRejected("没有可以接着做的原任务。", 'none');
     }
 
-    if (this.hold.isHeld()) throw new TaskActionRejected("页面现在归你，请先交还。");
+    if (this.hold.isHeld()) throw new TaskActionRejected("页面现在归你，请先交还。", 'none');
     const session = this.session;
 
-    if (!session?.model) throw new TaskActionRejected(this.guidanceMessage());
+    if (!session?.model) throw new TaskActionRejected(this.guidanceMessage(), 'retry');
 
-    if (session.isStreaming) throw new TaskActionRejected("当前任务已经在执行，不需要再次继续。");
+    if (session.isStreaming) throw new TaskActionRejected("当前任务已经在执行，不需要再次继续。", 'none');
 
     if (!this.rpc || !context || typeof context.tabId !== "number") {
-      throw new TaskActionRejected("继续前需要打开原任务页面，让我先重新读取当前状态。");
+      throw new TaskActionRejected("继续前需要打开原任务页面，让我先重新读取当前状态。", 'none');
     }
 
     const expectedPage=snapshot.recoveryInput?.page;
 
-    if(expectedPage&&pageRecoveryKey(context.tabId,context.url)?.urlHash!==expectedPage.urlHash)throw new TaskActionRejected('当前页面不是原任务保留的页面，请先打开原任务页面再继续；没有在另一页执行。');
+    if(expectedPage&&pageRecoveryKey(context.tabId,context.url)?.urlHash!==expectedPage.urlHash)throw new TaskActionRejected('当前页面不是原任务保留的页面，请先打开原任务页面再继续；没有在另一页执行。', 'none');
     const restoredAttachments=this.recoveryAttachments(snapshot,attachments);
     this.rememberAttachments(restoredAttachments);
 
     if (!this.abandonUnconsumedCorrections("superseded")) {
-      throw new TaskActionRejected("未读补充尚未清理，原任务保持中断。请重试或重新连接。");
+      throw new TaskActionRejected("未读补充尚未清理，原任务保持中断。请重试或重新连接。", 'retry');
     }
 
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
@@ -2945,7 +2945,7 @@ return;}
     // WHY: A restarted conversation has no in-memory page bindings. Rebuild them from the same window before deciding whether the form is readable.
     if (this.memoReviewScope().otherTitle === true) {
       await this.readOpenTabsForPrompt(context);
-      if (this.controlEpoch!==resumeEpoch || this.hold.isHeld()) throw new TaskActionRejected("原任务已取消或变了，没有恢复。");
+      if (this.controlEpoch!==resumeEpoch || this.hold.isHeld()) throw new TaskActionRejected("原任务已取消或变了，没有恢复。", 'none');
     }
     const policy = this.memoReviewScope();
     const {page,pageText,params,limit,observationId} = await this.readRecoveryPage(context,expectedPage,policy);
@@ -2957,14 +2957,14 @@ return;}
 
     if (this.controlEpoch!==resumeEpoch || this.hold.isHeld() || JSON.stringify(policy)!==JSON.stringify(this.memoReviewScope()) ||
         current && (current.runId !== snapshot.runId || current.state !== "interrupted" || (current.controlVersion??0)!==(snapshot.controlVersion??0))) {
-      throw new TaskActionRejected("原任务已取消或变了，没有恢复。");
+      throw new TaskActionRejected("原任务已取消或变了，没有恢复。", 'none');
     }
 
     const safePageText = redactCredentialText(pageText);
     this.callbacks.emit({ kind: "tool_end", toolCallId: observationId, name: "snapshot", isError: false, resultText: safePageText.slice(0, RESULT_TEXT_MAX), executionFact: "executed" });
     this.emitReadObservation(observationId,"snapshot",params,page,false);
 
-    if (session.isStreaming) throw new TaskActionRejected("已有任务在做，原任务没有重复启动。");
+    if (session.isStreaming) throw new TaskActionRejected("已有任务在做，原任务没有重复启动。", 'none');
 
     const results = snapshot.results ?? [];
 
@@ -3029,7 +3029,7 @@ return;}
   }
 
   queueSteerForResume(text:string,context?:PageContext,attachments?:Attachment[],pages?:PageContext[]):void{
-    if(!this.hold.isHeld())throw new TaskActionRejected('任务没有暂停，补充要求未保存。');
+    if(!this.hold.isHeld())throw new TaskActionRejected('任务没有暂停，补充要求未保存。', 'none');
     this.memoryRuntime?.invalidateUserTurn("steer");
     this.memoryRuntime?.beginUserTurn(text,context,this.conversationSnapshot()?.conversationContext?.recentTurns);
     this.rememberAttachments(attachments);
@@ -3131,7 +3131,7 @@ return;}
       const runId=this.deliveryRunId(), epoch=++this.controlEpoch;this.displayAbort?.abort();
       await this.displayWork.catch(()=>{});
 
-      if(!session||epoch!==this.controlEpoch||this.hold.isHeld()||runId!==this.deliveryRunId())throw new TaskActionRejected('原任务已变化，修改未执行。');
+      if(!session||epoch!==this.controlEpoch||this.hold.isHeld()||runId!==this.deliveryRunId())throw new TaskActionRejected('原任务已变化，修改未执行。', 'none');
       this.rememberAttachments(attachments);
       this.memoryRuntime?.invalidateUserTurn("steer");
       this.memoryRuntime?.beginUserTurn(text, context, this.conversationSnapshot()?.conversationContext?.recentTurns);
@@ -3141,9 +3141,9 @@ return;}
       return;
     }
 
-    if (this.hold.isHeld()) throw new TaskActionRejected("页面现在归你，请先用侧栏交还。");
+    if (this.hold.isHeld()) throw new TaskActionRejected("页面现在归你，请先用侧栏交还。", 'none');
 
-    if (!session || !this.runningOrStarting(session)) throw new TaskActionRejected("当前没有正在执行的主任务，修改未发送。");
+    if (!session || !this.runningOrStarting(session)) throw new TaskActionRejected("当前没有正在执行的主任务，修改未发送。", 'none');
     this.clearTransientPhase();
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
     this.deliveredResultThisRun = false;
@@ -3178,7 +3178,7 @@ return;}
         this.mentionedPagesText(options?.pages, context, views),
       ]);
 
-      if(!current())throw new TaskActionRejected('原任务已中止或变了，修改没有发送。');
+      if(!current())throw new TaskActionRejected('原任务已中止或变了，修改没有发送。', 'none');
       this.requestStartedAt = Date.now();
       const asked = withAttachments(withPageContext(text, context), attachments, this.modelSeesImages()) + mentioned + this.drainLiveTabActivityText();
       // WHY: Retain only page identities for handback. The previous observation may no longer be authorised by the time the user returns control.
@@ -3190,7 +3190,7 @@ return;}
       if (prepared) return;
       const refreshed = views.refresh();
       if (refreshed) await refreshed;
-      if(!current())throw new TaskActionRejected('原任务已中止或变了，修改没有发送。');
+      if(!current())throw new TaskActionRejected('原任务已中止或变了，修改没有发送。', 'none');
       const observation = views.finish(value=>this.goalLedger.record("page_at_steer",value));
       const input = observation ? `${asked}\n\n${observation}\n${STEER_CONTRACT_NOTE}` : record.input;
       record.input = input;
@@ -3199,7 +3199,7 @@ return;}
     }catch(error){
       this.unreserveCorrection(record);
       this.attachedFiles = [...before, ...this.attachedFiles.filter(a => ![...before, ...(attachments ?? [])].some(b => b.id === a.id))].slice(-16);
-      throw error instanceof TaskActionRejected ? error : new TaskActionRejected('这条修改没有送到，原任务没变。请再发一次。');
+      throw error instanceof TaskActionRejected ? error : new TaskActionRejected('这条修改没有送到，原任务没变。请再发一次。', 'retry');
     } finally { prepared?.(); }
   }
 
@@ -3249,7 +3249,7 @@ return;}
     this.handbackFailureReason = null;
 
     if (!this.hold.isHeld()) {
-      this.callbacks.emit({ kind: "notice", message: "现在不是你在操作页面，不用交还。" });
+      this.callbacks.emit({ kind: "notice", message: "页面现在没有交给你，这一步不用做。" });
 
       return Promise.resolve(false);
     }
@@ -3386,7 +3386,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         ready=true;
         if (context) this.reportHandback(context,value);
       });
-      if (!ready) throw new TaskActionRejected("未能按最新读取范围核对页面，暂未继续。");
+      if (!ready) throw new TaskActionRejected("未能按最新读取范围核对页面，暂未继续。", 'retry');
       const prompt = [text+mentioned,fresh].filter(Boolean).join("\n\n");
       this.deliveredResultThisRun = false;
       this.runClock?.reset();

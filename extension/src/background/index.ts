@@ -3437,7 +3437,7 @@ async function handleHandback(remoteRequestId?:string): Promise<void> {
   }
 
   if (!teamHeld()) {
-    emitNotice("现在不是你在操作页面，不用交还。");
+    emitNotice("页面现在没有交给你，这一步不用做。");
 
     return;
   }

@@ -203,7 +203,7 @@ test("Track B-3a: TaskDispatcher 忙冲突写出 busyConflict:true，且语音�
     },
     "默认",
     async () => {
-      throw new TaskActionRejected("忙着呢，先等当前事做完", true);
+      throw new TaskActionRejected("忙着呢，先等当前事做完", "new_conversation");
     },
   );
   assert.equal(rejected.busyConflict, true);

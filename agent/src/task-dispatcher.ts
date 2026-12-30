@@ -1,23 +1,21 @@
 import { createHash } from 'node:crypto';
-import { isTaskReceipt, type TaskActionRequest, type TaskReceipt } from '../../shared/task-actions.js';
+import { isTaskReceipt, type TaskActionRequest, type TaskReceipt, type TaskRecovery } from '../../shared/task-actions.js';
 import { inputFingerprint, materialKey } from './input-plan.js';
 import { canonicalValue } from './canonical-value.js';
 
 type RecordEntry = { inputHash?: string; material?: string; fingerprint: string; pending: boolean; receipt: TaskReceipt; internal?: true };
 
-type ActionResult = Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'|'busyConflict'|'separatePhase'|'taskState'>>;
+type ActionResult = Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'|'busyConflict'|'separatePhase'|'taskState'|'recovery'>>;
 
 const keyOf = (a: Pick<TaskActionRequest,'conversationId'|'requestId'>) => `${a.conversationId}:${a.requestId}`;
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export class TaskActionRejected extends Error {
-  constructor(
-    message: string,
-    readonly allowNewConversation = false,
-    readonly busyConflict = allowNewConversation,
-  ) { super(message); }
+  constructor(message: string, readonly recovery: TaskRecovery) { super(message); }
 }
+
+const rejection = (error: TaskActionRejected) => ({ status: 'rejected' as const, message: error.message, recovery: error.recovery });
 
 export class TaskActionFailed extends Error {}
 
@@ -94,10 +92,10 @@ return value?this.store.receipt(value):undefined;
   private async answerAgain(saved: RecordEntry, key: string, recheck?: () => Promise<ActionResult | undefined>): Promise<TaskReceipt> {
     const previous = this.store.receipt(saved);
     if (!recheck || previous.status === 'unknown') return previous;
-    const now = await recheck().catch(error => error instanceof TaskActionRejected ? { status: 'rejected' as const, message: error.message, runId: previous.runId }
+    const now = await recheck().catch(error => error instanceof TaskActionRejected ? { ...rejection(error), runId: previous.runId }
       : { status: 'unknown' as const, message: '执行结果尚无法确认；不会自动重做。', runId: previous.runId });
     if (!now || now.status === previous.status) return previous;
-    const { followUp: _followUp, taskState: _taskState, ...rest } = previous;
+    const { followUp: _followUp, taskState: _taskState, recovery: _recovery, ...rest } = previous;
     const receipt: TaskReceipt = { ...rest, ...now, updatedAt: Date.now() };
     if (now.status !== 'unknown') this.store.save(key, { ...saved, receipt });
     return receipt;
@@ -108,7 +106,7 @@ return value?this.store.receipt(value):undefined;
 
     if (request.retry) base.retryOf = request.retry.of;
     if (request.originConversationId) base.originConversationId = request.originConversationId;
-    const conflict=()=>({...base,status:'rejected' as const,message:'同一请求编号的内容发生变化，操作未执行。'});
+    const conflict=()=>({...base,status:'rejected' as const,recovery:'none' as const,message:'同一请求编号的内容发生变化，操作未执行。'});
     const pending=this.active.get(key);
 
     if(pending)return pending.fingerprint===fingerprint?pending.promise:Promise.resolve(conflict());
@@ -127,12 +125,16 @@ return value?this.store.receipt(value):undefined;
       let receipt:TaskReceipt;
 
       try { receipt={...base,...await execute(),updatedAt:Date.now()}; }
-      catch(error) { receipt={...base,status:error instanceof TaskActionRejected?'rejected':error instanceof TaskActionFailed?'failed':'unknown',message:error instanceof TaskActionRejected||error instanceof TaskActionFailed?error.message:'执行结果尚无法确认；不会自动重做。',updatedAt:Date.now()};
+      catch(error) {
+        receipt = { ...base, updatedAt: Date.now(), ...(error instanceof TaskActionRejected ? rejection(error)
+          : error instanceof TaskActionFailed ? { status: 'failed' as const, message: error.message }
+          : { status: 'unknown' as const, message: '执行结果尚无法确认；不会自动重做。' }) };
 
-      if (error instanceof TaskActionRejected && request.action === 'start') {
-        if (error.busyConflict) receipt.busyConflict = true;
-        if (error.allowNewConversation) receipt.newConversationRequest = structuredClone(request);
-      } }
+        if (error instanceof TaskActionRejected && request.action === 'start') {
+          if (error.recovery === 'busy' || error.recovery === 'new_conversation') receipt.busyConflict = true;
+          if (error.recovery === 'new_conversation') receipt.newConversationRequest = structuredClone(request);
+        }
+      }
 
       this.store.save(key,{...record,pending:false,receipt});
 

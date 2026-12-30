@@ -6046,13 +6046,6 @@ materialsTray = new MaterialsTray({
     materialsTray?.noteRequestSent(request);
     return true;
   },
-  onReceiptDetails: (receipt) => {
-    const card = receiptMessages.get(`${receipt.conversationId}:${receipt.retryOf ?? receipt.requestId}`);
-
-    if (card instanceof HTMLDetailsElement) card.open = true;
-    card?.scrollIntoView({ block: "nearest", behavior: "instant" });
-    card?.querySelector<HTMLElement>("summary,button")?.focus({ preventScroll: true });
-  },
   page: () => activeTabInfo ? { tabId: activeTabInfo.id, title: activeTabInfo.title, url: activeTabInfo.url } : null,
   selection: () => pendingAsk,
   mentions: () => tabMentions.items(),

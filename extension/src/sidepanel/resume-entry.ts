@@ -212,14 +212,16 @@ export class ResumeEntry {
     this.opts.root.replaceChildren();
   }
 
-  noteReceipt(receipt: { requestId: string; status: string; message?: string }): void {
+  noteReceipt(receipt: { requestId: string; status: string }): void {
     if (!this.pendingRequestId || receipt.requestId !== this.pendingRequestId) return;
 
     if (receipt.status === "accepted" || receipt.status === "applied" || receipt.status === "queued") {
       return;
     }
 
-    this.failRequest(receipt.message?.trim() || (receipt.status === "rejected" ? "这次继续没有执行。" : "这次继续没有得到确认。"));
+    // WHY: 原因写在对话里的回执上，这里只把按钮还给用户。
+    this.clearPending();
+    this.rerender();
   }
 
   private failRequest(note: string): void {
