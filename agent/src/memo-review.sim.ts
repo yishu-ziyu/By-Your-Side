@@ -54,3 +54,37 @@ test("改口进入当前任务后立即调整条数和正文范围，撤回许�
   assert.equal(calls,before);
   assert.equal((await review() as {text:string}).text,"rows=13");
 });
+
+test("当前页是表单且未点名标签号时，等原有标签清单再首读，只取一次清单", async () => {
+  type Start = {activeGoal:string;activeGoalPage:typeof page;promptWithFreshPageObservation(loop:ReturnType<typeof makeLoop>,text:string,context:typeof page,images:never[]):Promise<void>};
+  const {BrowserAgentSession} = await loadBundled<SessionModule<Start>>("agent/src/session.ts");
+  const task = "只列最近三条笔记的图片数，不读正文；另一个标签页的文章只看标题；再核对表单的前两条记录";
+  const article = {tabId:56, url:"https://example.org/articles/18", title:"文章"};
+  const form = {tabId:71, url:"https://example.org/forms/event", title:"表单"};
+  for (const selected of [form,article]) {
+    const reads: number[] = [];
+    let listings = 0, sent = "";
+    const loop = makeLoop({prompt:async (text:string) => { sent = text; }});
+    const rpc = {
+      getPageTarget: () => selected.tabId,
+      drainTabActivity: () => null,
+      call: async (name:string, args:{tabId:number}) => {
+        if (name === "list_tabs") {
+          listings++;
+          await new Promise(resolve => setImmediate(resolve));
+          return {tabs:[article,page,form].map(p=>({...p,id:p.tabId,windowId:1,active:p===selected}))};
+        }
+        reads.push(args.tabId);
+        return {...selected, text:"模拟字段", totalChars:4};
+      },
+    } as unknown as ToolRpc;
+    const session = new BrowserAgentSession(loop,null,{emit(){},setStatus(){}},null,undefined,null,rpc);
+    session.activeGoal = task;
+    session.activeGoalPage = selected;
+    await session.promptWithFreshPageObservation(loop, task, selected, []);
+    assert.equal(listings,1);
+    assert.equal(sent.includes("模拟字段"), selected===form);
+    assert.equal(reads.length>0,selected===form);
+    assert.ok(reads.every(id=>id===form.tabId));
+  }
+});

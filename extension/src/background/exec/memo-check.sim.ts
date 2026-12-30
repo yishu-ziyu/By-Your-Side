@@ -155,3 +155,44 @@ test("笔记正文和另一页的标题限制分别生效，先后顺序不影�
   assert.equal(restrictMemoCheck(url, undefined, true), false);
   assert.throws(() => restrictMemoCheck(undefined, undefined, true));
 });
+
+test("表格是输出格式时保留笔记禁令，作为另一页数据来源时独立核对", () => {
+  const prefix = "最近十三条笔记，";
+  for (const format of ["把有图片的序号整理成表格", "用表格列出有图序号", "输出为表格", "以表格形式展示", "改用 Markdown 表格"]) {
+    for (const q of [prefix+format+"，不读正文", prefix+"不读正文，"+format]) {
+      assert.deepEqual(memoReviewScope(q), {rows:13, otherTitle:false}, q);
+    }
+  }
+  assert.equal(memoReviewRows(prefix+"不读正文，整理成表格\n前两条吧"), 2);
+  assert.equal(memoReviewRows(prefix+"不读正文；再核对表格的前两条记录\n前五条吧"), 13);
+  assert.equal(memoReviewRows("读取最近十三条笔记正文，整理成表格"), undefined);
+});
+
+test("标题限制按同一任务的标签号和网址核对，不能压住另一页表单", async () => {
+  const memo = "只列最近三条笔记的图片数，不读正文";
+  const title = "另一个标签页的文章只看标题";
+  const form = "再核对表单的前两条记录";
+  const a = {tabId:56,url:"https://example.org/articles/18",title:"专栏文章"};
+  const b = {tabId:71,url:"https://example.org/forms/event",title:"报名表单"};
+  const never: Parameters<typeof memoCheckView>[3] = async () => { throw new Error("不应读笔记"); };
+  for (const parts of [[memo,title,form],[title,form,memo],[form,title,memo],[form,memo,title]]) {
+    const {rows,otherTitle} = memoReviewScope(parts.join("；"), [b,a]);
+    assert.equal(rows, 3);
+    assert.equal((await memoCheckView({...a,id:a.tabId},rows,"test",never,otherTitle))?.text,a.title);
+    assert.equal(await memoCheckView({...b,id:b.tabId},rows,"test",never,otherTitle),null);
+    assert.equal(restrictMemoCheck(b.url,rows,otherTitle,b.tabId),false);
+    assert.equal(restrictMemoCheck(a.url,rows,otherTitle,a.tabId),true);
+    assert.equal(restrictMemoCheck(b.url,rows,otherTitle,a.tabId),true);
+    assert.equal(restrictMemoCheck(b.url+"?different",rows,otherTitle,b.tabId),true);
+  }
+  const request = [memo,title,form].join("；");
+  for (const pages of [[a],[b],[a,b,{...b,tabId:73}],[a,{...b,url:"https://example.org/doc?type=form"}],[a,{...b,title:"文章"}]]) {
+    const {otherTitle,rows} = memoReviewScope(request,pages);
+    assert.equal(restrictMemoCheck(b.url,rows,otherTitle,b.tabId),true);
+  }
+  assert.equal(memoReviewScope([request,"允许读文章正文"],[a,b]).otherTitle,false);
+  assert.equal(memoReviewScope([request,"允许读文章正文"],[a,b]).rows,3);
+  const reverse = memoReviewScope([memo,"文章需要正文摘要","表单只看标题"],[a,b]);
+  assert.equal(restrictMemoCheck(a.url,reverse.rows,reverse.otherTitle,a.tabId),false);
+  assert.equal(restrictMemoCheck(b.url,reverse.rows,reverse.otherTitle,b.tabId),true);
+});

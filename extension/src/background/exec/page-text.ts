@@ -40,6 +40,7 @@ export async function pageText(params: ToolContract["page_text"]["params"], sess
   const tab = await resolveReadableTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
+  if (params.reviewSourceUrl !== undefined && tab.url !== params.reviewSourceUrl) throw new Error("读取目标已经切换。");
   assertNoPendingDialog(tab.id);
   const max = params.max ?? 12_000;
 

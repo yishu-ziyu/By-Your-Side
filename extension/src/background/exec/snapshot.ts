@@ -56,13 +56,14 @@ interface SnapshotBody {
 }
 
 export async function snapshot(
-  params: { reviewMemoRows?: number; reviewOtherTitle?: boolean; tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
+  params: { reviewSourceUrl?: string; reviewMemoRows?: number; reviewOtherTitle?: import("../../../../shared/memo-pages.js").TitleLimit; tabId?: number; scope?: "full_page" | "viewport"; voiceGrid?: VoiceGridCell },
   sessionId: string = LEAD_SESSION_ID,
 ): Promise<{ text: string; tabId: number; documentId?:string; textEvidence?:PageTextEvidence; url?:string; translation?:TranslationDisplayState|null; marks?:HostDrawnMark[]; observation?:BrowserObservation }> {
   let tab = await resolveReadableTab(params.tabId, sessionId);
 
   if (tab.id == null) throw new Error("工作标签页无效");
   const tabId = tab.id;
+  if (params.reviewSourceUrl !== undefined && tab.url !== params.reviewSourceUrl) throw new Error(URL_MOVED_DURING_READ);
   assertNoPendingDialog(tabId);
 
   if (params.voiceGrid) {
@@ -103,7 +104,7 @@ export async function snapshot(
   try {
     captured = await read(tab);
   } catch (error) {
-    if (params.reviewMemoRows !== undefined || params.reviewOtherTitle || !(error instanceof Error) || (error.message !== URL_MOVED_DURING_READ && (error as {code?: unknown}).code !== 'STALE_DOCUMENT')) throw error;
+    if (params.reviewSourceUrl !== undefined || params.reviewMemoRows !== undefined || params.reviewOtherTitle || !(error instanceof Error) || (error.message !== URL_MOVED_DURING_READ && (error as {code?: unknown}).code !== 'STALE_DOCUMENT')) throw error;
     if ((await waitForInteractive(tabId, PAGE_MOVE_WAIT_MS)).readiness === 'timeout') throw error;
     tab = await chrome.tabs.get(tabId);
     assertNoPendingDialog(tabId);

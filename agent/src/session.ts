@@ -1,3 +1,4 @@
+import { titleOnlyFor } from "../../shared/memo-pages.js";
 import { memoRange, memoReviewScope } from "../../shared/memo-scope.js";
 import { discussionSource } from "./discussion-context.js";
 import { openTabsAtStart, referenceNote } from "./tab-context.js";
@@ -1788,6 +1789,7 @@ return;}
     if (inputOptions?.pageObservation === "on-demand") {
       const reply = `${finalText}\n\n[Conversation reply: respond to the user's message. The page is background context, not a request for a page summary or a new task. Use tools if needed to answer the actual question.]`;
       this.requestStartedAt = Date.now();
+      this.rememberReviewPages(context, inputOptions.pages);
       this.goalLedger.beginRequest(context ?? null);
       const run = this.deliveryRunId(), epoch = this.controlEpoch, starting = {};
       this.starting = starting;
@@ -1840,16 +1842,23 @@ return;}
   private async startWithFreshPageObservation(session: AgentLoop, finalText: string, context: PageContext | undefined, images: SessionImageContent[], pages: PageContext[] | undefined, preparationEpoch: number, preparationRun: string | null): Promise<void> {
     this.callbacks.setStatus("running");
     this.requestStartedAt = Date.now();
+    this.rememberReviewPages(context, pages);
     this.goalLedger.beginRequest(context ?? null);
     const wholePageTranslation = this.isDirectWholePageTranslation(finalText, context);
     this.translator.dropPrefetch();
     if (wholePageTranslation && this.rpc && typeof context?.tabId === "number") this.translator.prefetch(context.tabId);
     const skipObservation = wholePageTranslation && !images.length && !pages?.length && !!context && typeof context.tabId === "number" && !isRestrictedPage(context.url);
+    const listing = this.readOpenTabsForPrompt(context);
+    // WHY: When a title-only page is not bound yet, resolve it from the one existing tab listing before observing the current form.
+    if (this.memoReviewScope().otherTitle === true) {
+      await listing;
+      if (preparationEpoch !== this.controlEpoch || preparationRun !== this.deliveryRunId() || this.hold.isHeld()) return;
+    }
     const [observation, openTabs, mentioned, savedOpen] = await Promise.all([
       skipObservation
         ? (this.runTrace.record("pre_observation", { phase: "task", tabId: context.tabId, ms: 0, chars: 0, mainText: 0, tree: 0, repeat: false, omitted: "whole_page_translation" }), Promise.resolve(null))
         : this.readInitialPage(context, !images.length && !pages?.length),
-      this.readOpenTabsForPrompt(context),
+      listing,
       this.mentionedPagesText(pages, context),
       this.openSavedPages(context, preparationEpoch, () => preparationEpoch === this.controlEpoch && preparationRun === this.deliveryRunId() && !this.hold.isHeld()),
     ]);
@@ -1928,19 +1937,27 @@ return;}
     if (!this.rpc) return null;
 
     try {
+      const origin = this.activeGoalPage;
       const warmTabs = this.warmedObservation && context?.tabId === this.warmedObservation.tabId && context.url === this.warmedObservation.url && Date.now() - this.warmedObservation.at < 5_000
         ? this.warmedObservation.tabs
         : undefined;
       if (warmTabs && this.warmedObservation) this.warmedObservation.tabs = undefined;
       const data = (warmTabs ? await warmTabs : null) ?? ((await this.rpc.call("list_tabs", {}, PRE_OBSERVATION_TIMEOUT_MS)) as { tabs?: TabInfo[] });
 
-      return Array.isArray(data?.tabs) ? openTabsAtStart(data.tabs, context?.tabId, context?.previousTabId, this.goalLedger.earlierPages()) : null;
+      if (!Array.isArray(data?.tabs)) return null;
+      if (origin && origin === this.activeGoalPage && this.memoReviewScope().otherTitle === true) {
+        const current = data.tabs.find(t => t.id === context?.tabId && t.url === context?.url);
+        if (current) this.rememberReviewPages(context, data.tabs.filter(t => t.windowId === current.windowId)
+          .map(({id,title,url}) => ({tabId:id,title,url})));
+      }
+      return openTabsAtStart(data.tabs, context?.tabId, context?.previousTabId, this.goalLedger.earlierPages());
     } catch {
       return null;
     }
   }
 
   private async mentionedPagesText(pages: PageContext[] | undefined, context: PageContext | undefined): Promise<string> {
+    this.rememberReviewPages(context, pages);
     const extras = (pages ?? []).filter((page, i, all) => page.tabId !== context?.tabId && all.findIndex((p) => p.tabId === page.tabId) === i);
 
     if (!extras.length) return "";
@@ -1974,19 +1991,37 @@ return;}
       : '没有读到同一页面的完整正文，整篇分析尚未开始。请等页面加载完成后重试。');
   }
 
+  private readonly reviewPages = new WeakMap<object, Map<number, PageContext>>();
+
+  private rememberReviewPages(context?: PageContext, pages?: PageContext[]): void {
+    const origin = this.activeGoalPage;
+    if (!origin) return;
+    const known = this.reviewPages.get(origin) ?? new Map<number, PageContext>();
+    for (const {tabId,url,title} of [...(context ? [context] : []), ...(pages ?? [])]) {
+      if (!known.has(tabId)) known.set(tabId,{tabId,url,title});
+    }
+    this.reviewPages.set(origin,known);
+  }
+
   private memoReviewScope() {
     const turns = this.currentUserRequirements();
     const goal = this.activeGoal;
-    return memoReviewScope(goal && turns[0] !== goal ? [goal, ...turns] : turns);
+    const pages = this.activeGoalPage && this.reviewPages.get(this.activeGoalPage);
+    return memoReviewScope(goal && turns[0] !== goal ? [goal, ...turns] : turns, pages ? [...pages.values()] : []);
   }
 
   private memoReviewLimit(): number | undefined {
     return this.memoReviewScope().rows;
   }
 
-  private autoReadLimit(url: string): number | "title" | undefined {
+  private reviewSource(url: string): {reviewSourceUrl?: string} {
+    const {rows, otherTitle} = this.memoReviewScope();
+    return rows || otherTitle ? {reviewSourceUrl:url} : {};
+  }
+
+  private autoReadLimit({url,tabId}: PageContext): number | "title" | undefined {
     const policy = this.memoReviewScope();
-    return sitePage(url) === "memos" ? policy.rows : policy.otherTitle ? "title" : undefined;
+    return sitePage(url) === "memos" ? policy.rows : titleOnlyFor(policy.otherTitle,tabId,url) ? "title" : undefined;
   }
 
   private async readInitialPage(context: PageContext | undefined, single: boolean): Promise<string | null> {
@@ -1994,15 +2029,15 @@ return;}
     if (!this.rpc || !single || !context || context.selection?.text || this.isSourcePreparationOnly ||
         isRestrictedPage(context.url) || !canUsePageIndex(context.url)) return fallback();
 
-    const limit = this.autoReadLimit(context.url);
+    const limit = this.autoReadLimit(context);
     if (limit === "title") return fallback();
     if (limit) return this.readMemoIndex(context, limit);
     const { tabId, url } = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const page = await this.rpc.call("page_text", {tabId, siteView:"index"}, PRE_OBSERVATION_TIMEOUT_MS)
+    const page = await this.rpc.call("page_text", {tabId, siteView:"index", ...this.reviewSource(url)}, PRE_OBSERVATION_TIMEOUT_MS)
       .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
     if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
-    if (this.autoReadLimit(url) !== undefined) return null;
+    if (this.autoReadLimit(context) !== undefined) return null;
     const index = siteSupplement(page, url, undefined);
     if (!index || page?.tabId !== tabId) return fallback();
     return this.presentIndex(context, index, start);
@@ -2012,7 +2047,7 @@ return;}
     if (!this.rpc) return null;
     const {tabId,url} = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const result = await this.rpc.call("page_text", {tabId,siteView:"index",pick:{memoRows}}, PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null);
+    const result = await this.rpc.call("page_text", {tabId,siteView:"index",pick:{memoRows},reviewSourceUrl:url}, PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null);
     if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld() || !isRecord(result) || result.tabId !== tabId) return null;
     if (this.memoReviewLimit() !== memoRows) return null;
     const index = siteSupplement(result,url,undefined);
@@ -2048,7 +2083,7 @@ return;}
 
     if (!this.rpc || !context || typeof tabId !== "number") return null;
     if (isRestrictedPage(context.url)) return freshPageObservationText(context, RESTRICTED_PAGE_FACT, 'text', role);
-    const memoRows = this.autoReadLimit(context.url);
+    const memoRows = this.autoReadLimit(context);
     if (memoRows === "title") return [
       FRESH_OBSERVATION_HEADER,
       "[Tab title only. Do not read this page's body.]",
@@ -2067,14 +2102,14 @@ return;}
     const epoch=this.controlEpoch,run=this.deliveryRunId();
     // SAFETY: A user may narrow the active memo request while the page or its quotes are still loading.
     const current = () => epoch === this.controlEpoch && run === this.deliveryRunId()
-      && !this.hold.isHeld() && this.autoReadLimit(context.url) === undefined;
+      && !this.hold.isHeld() && this.autoReadLimit(context) === undefined;
 
     const controller = new AbortController();
     this.pageReads.add(controller);
     try {
       const read = async (name:"page_text"|"snapshot", params:Record<string,unknown>) => {
         if (controller.signal.aborted || !current()) return null;
-        const result = await this.rpc!.call(name, params, PRE_OBSERVATION_TIMEOUT_MS, undefined, undefined, undefined, undefined, controller.signal).catch(() => null);
+        const result = await this.rpc!.call(name, {...params, ...this.reviewSource(context.url)}, PRE_OBSERVATION_TIMEOUT_MS, undefined, undefined, undefined, undefined, controller.signal).catch(() => null);
         return current() && isRecord(result) ? result : null;
       };
       const freshMain = () => read("page_text", {tabId,max:PRE_OBSERVATION_MAIN_TEXT_MAX,siteView:"preview"});
@@ -3006,6 +3041,7 @@ return;}
     this.clearTransientPhase();
     this.failurePolicy?.reset(); this.noProgressPolicy?.reset(); this.restrictedPagePolicy?.reset(); this.exploreLadder?.reset(); this.runClock?.reset();
     this.deliveredResultThisRun = false;
+    this.rememberReviewPages(context, options?.pages);
     this.noteSteer(text, context, attachments);
 
     if (isUserCorrection(text)) this.mainEffort.raise(session.model, "user_correction");
@@ -3553,7 +3589,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
       const limited = !!rows || otherTitle;
       const current = () => {
         const next = this.memoReviewScope();
-        return rows === next.rows && otherTitle === next.otherTitle &&
+        return rows === next.rows && JSON.stringify(otherTitle) === JSON.stringify(next.otherTitle) &&
           (!limited || (this.activeGoalPage === scope && tab() === target && epoch === this.controlEpoch));
       };
       return {tab, call: async (name, params, ms) => {
@@ -3566,7 +3602,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         // WHY: A successful element read has already been scoped at the actual target. Its contract does not return a page URL.
         if (name === "read_element") return result;
         if (typeof result.url !== "string") return null;
-        const expected = sitePage(result.url) === "memos" ? (rows && "counts") : (otherTitle && "title");
+        const expected = sitePage(result.url) === "memos" ? (rows && "counts") : (titleOnlyFor(otherTitle,params.tabId,result.url) && "title");
         return expected && result.reviewScope !== expected ? null : result;
       }};
     },
