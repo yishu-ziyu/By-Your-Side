@@ -14,7 +14,7 @@ export type SavedWorld = { summaries: ConversationSummary[]; jobs: QueuedTask[];
 
 type Session = { streaming: boolean; held: boolean; started: string[]; steered: string[]; emit: (message: ServerMessage) => void };
 
-type Hooks = { persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void>; rejectSteer?: () => boolean; writeRecords?: (text: string) => void; route?: (text: string, tasks: readonly TaskRecord[]) => Array<{ action: string; text: string }> };
+type Hooks = { saveQueue?: (jobs: QueuedTask[]) => Promise<void>; persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void>; rejectSteer?: () => boolean; writeRecords?: (text: string) => void; route?: (text: string, tasks: readonly TaskRecord[]) => Array<{ action: string; text: string }> };
 
 export const settle = async (): Promise<void> => { for (let i = 0; i < 10; i += 1) await new Promise((done) => setTimeout(done, 1)); };
 
@@ -23,11 +23,24 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
   const sessions = new Map<string, Session>();
   const sent: ServerMessage[] = [];
 
+  let queueWrite = Promise.resolve();
   const persistence: ConversationPersistence = {
     load: () => structuredClone(state.summaries),
     save: (next) => { state.summaries = structuredClone(next); },
     saveReading: () => {},
-    taskQueue: { load: () => structuredClone(state.jobs), save: (jobs) => { state.jobs = structuredClone(jobs); } },
+    taskQueue: {
+      load: () => structuredClone(state.jobs),
+      save(jobs) {
+        const copy = structuredClone(jobs);
+        if (!hooks.saveQueue) { state.jobs = copy; return; }
+        queueWrite = queueWrite.catch(() => {}).then(async () => {
+          await hooks.saveQueue!(copy);
+          state.jobs = copy;
+        });
+        void queueWrite.catch(() => {});
+      },
+      flush: () => queueWrite,
+    },
   };
 
   const manager: ConversationManager = new ConversationManager(async (id, emit) => {
