@@ -79,6 +79,7 @@ const model = await startScriptedModel([
   attempt("只翻译一章", { scope: scope(["0:14 What is a tide table? The uneven edge of a shoreline"], new URL("/chapters", url).href) }),
   attempt("把目录所在网页整页翻译", {}),
   attempt("目录网页只留译文", { mode: "translated" }),
+  attempt("按钮换了用途后接着翻译", { mode: "translated" }),
   { match: "给两章加旁注", steps: [{ tool: { name: "page_skim", args: { points: [{ id: "a", quote: chapterList[0][2], note: "开场介绍这部短片会讲些什么内容。" }, { id: "b", quote: "Doing it by hand", note: "手动调整水深数字和换行。" }] } } }, { text: "给两章加旁注已处理。" }] },
   { match: "清掉旁注", steps: [{ tool: { name: "page_skim", args: { clear: true } } }, { text: "清掉旁注已处理。" }] },
   { match: "给章节标题加标注", steps: [{ tool: { name: "mark", args: { target: "ol li:nth-child(1) b", label: "导言" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(3) b", label: "手动调整水深" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(2) b", label: "什么是潮汐表，第一次看的人又该怎样读懂它的每一栏" } } }, { text: "给章节标题加标注已处理。" }] },
@@ -239,7 +240,12 @@ try {
   await say("目录网页只留译文");
   const only2 = await rp.evaluate(work, "({ kept: ['pay', 'remove', 'wipe', 'captions'].map(id => document.getElementById(id).textContent).join('|'), order: document.querySelector('#order').textContent, title: document.querySelector('ol b').textContent })") as { kept: string; order: string; title: string };
   check("只留译文时，付款和删除按钮的字不变，正文按钮照常译出", only2.kept === KEPT && only2.order.startsWith("中文译文：") && only2.title === "中文译文：Intro", only2);
+  await rp.evaluate(work, "document.querySelector('#order').textContent = 'Submit your harbour application right now'; true");
+  await say("按钮换了用途后接着翻译");
+  const reused = await rp.evaluate(work, "document.querySelector('#order').textContent + '|' + document.querySelector('ol b').textContent");
+  check("网页把正文按钮改成提交按钮后，它不再被翻译，其余译文还在", reused === "Submit your harbour application right now|中文译文：Intro", reused);
   await say("还原网页原文");
+  await rp.evaluate(work, "document.querySelector('#order').textContent = 'Order of the soundings explained step by step'; true");
 
   await say("给两章加旁注");
   const noteBoxes = await rp.evaluate(work, `[...document.querySelectorAll('[data-sideagent-skim="note"]')].map(el => { const r = el.getBoundingClientRect(); return { chapter: el.closest("[data-t]")?.dataset.t ?? null, width: Math.round(r.width) }; })`) as Array<{ chapter: string | null; width: number }>;
