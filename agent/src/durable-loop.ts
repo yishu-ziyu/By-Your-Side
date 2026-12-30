@@ -424,7 +424,7 @@ export class DurableAgentLoop implements AgentLoop {
   private async open(): Promise<void> {
     const pi = this.options.models.pi;
     if (!pi) throw new Error("模型目录没有接上，pi-durable 无法调用模型。");
-    const stream = streamThrough(this.options.models, context => this.observe(context), this.options.onModelResponse, this.options.effort, this.options.firstEventTimeoutMs, (cut, live) => { if (live) this.cutText = cut; else if (this.cutText === cut) this.cutText = null; }, this.options.onModelHedge);
+    const stream = streamThrough(this.options.models, context => this.observe(context), this.options.onModelResponse, this.options.effort, this.options.firstEventTimeoutMs, (cut, live) => { if (live) this.cutText = cut; else if (this.cutText === cut) this.cutText = null; }, this.options.onModelHedge, this.options.pendingTextRoute);
     const models = withStream(pi, (model, context, streamOptions) => this.request(
       (messages, mode) => stream(model, normalizeContext({ ...context, messages }), streamOptions, mode),
       model, forModel(context.messages), streamOptions?.signal,

@@ -175,6 +175,7 @@ export function installReading(deps: Dependencies) {
   const advance = (record: ReadingRecord, composed: ReturnType<typeof compose>) => {
     if (composed.correction) record.correctedTurns = [...(record.correctedTurns ?? []), composed.candidate.turns.length - 1];
     record.interruptedTurn = undefined;
+    record.retryCount = composed.retry ? (record.retryCount ?? 0) + 1 : undefined;
     record.depth = composed.candidate.depth;
     record.canAct = true;
     record.turns = composed.candidate.turns;

@@ -4,6 +4,7 @@ import type { WebDemonstration } from "../../shared/demonstrated-skill.js";
 import { isRecord } from "../../shared/record.js";
 import { learnDemonstration } from "./demonstrated-skills.js";
 import { UNSAVED_FIELDS_ALERT } from "../../shared/effect.js";
+import { ReadingProviderError, ReadingSetupError } from './reading.js';
 import { untranslatedReadingWords, isReadingTranslationRepair } from './reading-translation.js';
 import { AnswerSources } from "./answer-sources.js";
 import { ANSWER_SOURCE_MAX_CHARS, isAnswerSource } from "../../shared/answer-source.js";
@@ -267,6 +268,19 @@ export class BrowserAgentSession {
   private currentUserRequirements(snapshot = this.conversationSnapshot()): string[] {
     const requirements = snapshot?.recoveryInput?.requirements;
     return requirements?.length ? requirements : [this.activeGoal ?? ''];
+  }
+
+  private pendingTextRoute?: Promise<void>;
+
+  holdTextForRouting(): () => void {
+    // WHY: 归属判断可能比正文还慢。每条插话都处理完才放行；独立追问不丢原回答。
+    const before = this.pendingTextRoute;
+    let release!: () => void;
+    const promise = new Promise<void>(resolve => { release = resolve; });
+    const pending = before ? Promise.all([before, promise]).then(() => {}) : promise;
+    this.pendingTextRoute = pending;
+    void pending.then(() => { if (this.pendingTextRoute === pending) this.pendingTextRoute = undefined; });
+    return release;
   }
 
   async routeTaskInput(text: string, tasks: readonly import('../../shared/task-record.js').TaskRecord[], whole = false): Promise<import('./task-routing.js').TaskRoutingStep[]> {
@@ -1171,6 +1185,7 @@ if(required.includes(key))candidates.set(key,attachment);
         inRunContinuation: () => !!resultHost?.isGoalRepair || !!resultHost?.isInRunGuard,
         onModelResponse: status => resultHost?.modelRequestTrace.response(status),
         onToolTurnFault: fault => resultHost?.runTrace.record("tool_turn_rejected", fault),
+        pendingTextRoute: () => resultHost?.pendingTextRoute,
         onModelHedge: ({ type, ...data }) => resultHost?.runTrace.record(type, data),
         onContextFit: data => resultHost?.runTrace.record("context_fit", data),
         effort: model => resultHost?.mainEffort.level(model) ?? "off",
@@ -2440,7 +2455,7 @@ return;}
     const fast = deep ? undefined : this.modelRuntime?.fastModel?.();
     const main = this.session?.model;
 
-    if (!(fast ?? main) || !this.modelRuntime) throw new Error("当前模型不可用");
+    if (!(fast ?? main) || !this.modelRuntime) throw new ReadingSetupError('model');
 
     if (fast) {
       let wrote = false;
@@ -2504,7 +2519,9 @@ return;}
       if (backup) { outcome = 'fallback'; return await this.streamReading(backup, transcript, signal, onText, trace, requestId, true, deep); }
 
       if (result.stopReason === 'error' || result.stopReason === 'aborted') {
-        throw new SideCallError(signal.aborted ? 'cancelled' : isParamRejection(result.errorMessage) ? 'rejected_params' : 'provider_error');
+        if (signal.aborted) throw signal.reason;
+        if (isParamRejection(result.errorMessage)) throw new SideCallError('rejected_params');
+        throw new ReadingProviderError(result.errorMessage ?? '', `${model.provider}/${model.id}`);
       }
 
       if (result.stopReason === 'length' || !text.trim()) throw new SideCallError('bad_format');
@@ -2525,7 +2542,7 @@ return;}
       outcome = 'done';
       return text;
     } catch (error) {
-      if (error instanceof SideCallError) { outcome = error.message; throw error; }
+      if (error instanceof SideCallError || error instanceof ReadingProviderError) { outcome = error.message; throw error; }
       const timedOut = signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError';
 
       outcome = timedOut ? 'timeout' : signal.aborted ? 'cancelled' : 'provider_error';
@@ -2993,6 +3010,7 @@ return;}
     this.runTrace.record("abort");
     this.translator.dropPrefetch();
     this.controlEpoch += 1;
+    this.pendingTextRoute = undefined;
     this.cancelPageReads();
     if (this.starting !== null) { this.starting = null; if (!this.session?.isStreaming) this.session?.clearQueue(); }
     this.cancelPendingHandback();
@@ -3014,6 +3032,7 @@ return;}
 
     if (this.pendingCorrections.length > 0) this.clearPiSteeringQueue();
     this.controlEpoch += 1;
+    this.pendingTextRoute = undefined;
     this.cancelPageReads();
     this.starting = null;
     this.cancelPendingHandback();

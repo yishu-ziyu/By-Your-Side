@@ -12,7 +12,7 @@ import type { VoiceInputContext } from '../../shared/voice.js';
 import {isMerged, TaskQueue} from "./task-queue.js";
 import {TASK_CHECKPOINT_UNAVAILABLE} from '../../shared/task-recovery.js';
 import {answerSpeech} from '../../shared/answer-cards.js';
-import { ReadingRequests } from "./reading.js";
+import { ReadingRequests, ReadingSetupError } from "./reading.js";
 import { PagePointRequests } from "./page-point.js";
 import { isHostDirectCallId } from "./host-direct-call.js";
 import type { UserInputOptions } from "./session.js";
@@ -2598,6 +2598,16 @@ return receipt;
     return this.get(id) ?? await this.openEntry(id);
   }
 
+  private async readingSession(id?: string): Promise<Runtime['session']> {
+    // WHY: 点「＋」只生成草稿编号。划词自带上下文，可用默认模型，但不能把选段导入另一个对话。
+    try {
+      const entry = await this.entryOrDefault(id) ?? await this.ensureDefault();
+      return entry.runtime.session;
+    } catch {
+      throw new ReadingSetupError('session');
+    }
+  }
+
   private async handleReadingOrNudgeMessage(message: ClientMessage): Promise<boolean> {
     if (message.type === 'reading_cancel') { this.reading.cancel(message.threadId, message.requestId);
 
@@ -2605,11 +2615,9 @@ return receipt;
 
     if (message.type === 'reading_request') {
       await this.reading.run(message.requestId, message.transcript, async (transcript, signal, onText) => {
-        const entry = await this.entryOrDefault(message.conversationId);
-
-        if (signal.aborted || !entry) throw new Error('阅读请求不可用');
-
-        return entry.runtime.session.answerReading(transcript, signal, onText, message.requestId);
+        const session = await this.readingSession(message.conversationId);
+        signal.throwIfAborted();
+        return session.answerReading(transcript, signal, onText, message.requestId);
       }, event => this.emit(event));
 
       return true;
@@ -2630,8 +2638,8 @@ return receipt;
 
     const ask = async <T>(run: (session: Runtime['session']) => Promise<T>, fallback: T): Promise<T> => {
       try {
+        if (message.type === 'reading_kind' || message.type === 'reading_route') return await run(await this.readingSession(message.conversationId));
         const entry = await this.entryOrDefault(message.conversationId);
-
         return entry ? await run(entry.runtime.session) : fallback;
       } catch { return fallback; }
     };
@@ -2951,6 +2959,9 @@ return true;}
   }
 
   private async dispatchTextInput(request: TaskActionRequest): Promise<void> {
+    const session = this.entries.get(request.conversationId)?.runtime.session;
+    const release = request.action === 'steer' && session?.isStreaming() && !session.isHeld()
+      ? session.holdTextForRouting?.() : undefined;
     const receipt = await this.inputDispatcher.dispatch(request, '任务安排', async () => {
       const normalized = { ...this.normalizeTextRequest(request), requestId: `input-${createHash('sha256').update(request.conversationId+':'+request.requestId).digest('hex').slice(0,32)}` };
       const routed = this.answeringHandoff(request.conversationId, request.text ?? "") ? null : await this.coordinateInput(normalized, () => true, true);
@@ -2984,7 +2995,7 @@ return true;}
       if (accepted && waiting) return { action: waiting.action, status: waiting.status, runId: waiting.runId, message: waiting.message, taskState: waiting.taskState };
       return {status:accepted?'accepted' as const:'rejected' as const, runId:this.getTaskProgress(request.conversationId)?.runId??null,
         message:accepted?'已分派到对应任务。':routed.receipts?.map(receipt=>receipt.message).join('；')??'任务没有分派。'};
-    });
+    }).finally(release);
     this.emitReceipt(receipt);
   }
 
