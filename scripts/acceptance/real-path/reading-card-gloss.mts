@@ -343,10 +343,14 @@ try {
   await click(await until(() => clickable('.back-card[data-turn="1"]'), 5_000, "切回第二轮准备转侧栏"));
   await sleep(200);
   await click(await until(() => pointOf('[data-act="handoff"]'), 5_000, "在侧栏继续"));
-  const panelHandoff = await until(async () => {
+  // WHY: 问答和引用分两步写进侧栏，隔十几到几十毫秒；只等问答就读，会在两步之间读到空引用。引用一直不来时，下面的判定照样失败。
+  let panelHandoff = { text: "", cite: "" };
+  await until(async () => {
     const value = await rp.evaluate(panel, `(() => ({ text:document.body.innerText, cite:document.querySelector('#ask-cite:not([hidden]) #ask-cite-text')?.textContent??'' }))()`) as {text:string;cite:string};
-    return value.text.includes('这里是什么意思') && value.text.includes('已收到这处提问') ? value : undefined;
-  }, 30_000, "侧栏收到已有问答");
+    const arrived = value.text.includes('这里是什么意思') && value.text.includes('已收到这处提问');
+    if (arrived) panelHandoff = value;
+    return arrived && value.cite ? true : undefined;
+  }, 30_000, "侧栏收到已有问答和引用").catch(() => undefined);
   check("转侧栏：保留提问、回答和当前引用", panelHandoff.cite === 'bank', {cite:panelHandoff.cite, question:panelHandoff.text.includes('这里是什么意思'), answer:panelHandoff.text.includes('已收到这处提问')});
   await rp.cdp.send("Target.activateTarget", { targetId: workTargetId }).catch(() => {});
   await rp.cdp.send("Page.bringToFront", {}, work);
