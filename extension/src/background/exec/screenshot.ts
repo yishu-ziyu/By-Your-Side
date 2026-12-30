@@ -210,6 +210,7 @@ async function buildResult(opts: {
   preUrl: string;
   preViewport: ViewportMetrics;
   verifyForeground: boolean;
+  onScreen: boolean;
   cssWidth: number;
   cssHeight: number;
   fullPage?: boolean;
@@ -243,6 +244,11 @@ async function buildResult(opts: {
   }
 
   const mismatch = viewportMismatch(opts.preViewport, viewport);
+
+  // WHY: 带 clip 的拍法会让浏览器自己收回双指放大，只有取现成画面时才能据此判断用户挪动过。
+  if (opts.onScreen && (["pinch", "pinchX", "pinchY"] as const).some(key => viewport[key] !== opts.preViewport[key])) {
+    throw new Error("截图期间用户缩放或挪动了放大的画面，已丢弃本次截图，请重拍。");
+  }
 
   if (mismatch || (opts.scroll && (viewport.scrollX !== opts.scroll.x || viewport.scrollY !== opts.scroll.y))) {
     throw new Error(`截图期间视口变化（${mismatch ?? "滚动位置改变"}），已丢弃本次截图，请重拍。`);
@@ -314,7 +320,7 @@ function assertValidClip(clip: { x: number; y: number; width: number; height: nu
   }
 }
 
-function planCapture(view: ViewportMetrics, region: CaptureRegion, density: number, clipScale: number, zoom: number): { params: Record<string, unknown>; finish: (dataUrl: string) => Promise<string> } {
+function planCapture(view: ViewportMetrics, region: CaptureRegion, density: number, clipScale: number, zoom: number): { onScreen: boolean; params: Record<string, unknown>; finish: (dataUrl: string) => Promise<string> } {
   const zoomed = { x: region.x * zoom, y: region.y * zoom, width: region.width * zoom, height: region.height * zoom };
   const zoomedDensity = density / zoom;
   const fractional = Object.values(zoomed).some(value => !Number.isInteger(value));
@@ -336,10 +342,11 @@ function planCapture(view: ViewportMetrics, region: CaptureRegion, density: numb
   // 看得到的内容直接取现成画面自己裁；屏幕外的内容没画出来，只有带 clip 才能拍对。
   if (density <= shownDensity && insideRegion(shown, region)) {
     // WHY: innerWidth 舍掉了零头，乘回像素比后最多差一个 CSS 像素。
-    return { params: {}, finish: dataUrl => cropRegion(dataUrl, shown, region, shownDensity, density, shownDensity + 1) };
+    return { onScreen: true, params: {}, finish: dataUrl => cropRegion(dataUrl, shown, region, shownDensity, density, shownDensity + 1) };
   }
 
   return {
+    onScreen: false,
     params: { clip: { ...captured, scale: clipScale }, captureBeyondViewport: true },
     finish: async dataUrl => fractional ? cropRegion(dataUrl, captured, zoomed, zoomedDensity) : dataUrl,
   };
@@ -426,7 +433,7 @@ export async function screenshot(
 
     return await buildResult({
       tabId: tab.id, dataUrl, source, preUrl: pre.url ?? "", preViewport,
-      verifyForeground: source === "visible-tab", cssWidth, cssHeight,
+      verifyForeground: source === "visible-tab", onScreen: source === "visible-tab" || plan?.onScreen === true, cssWidth, cssHeight,
       fullPage: fullPage || undefined, clip: params.clip, scale: params.clip?.scale !== undefined ? undefined : scaleMode,
       documentId: preViewport.documentId,
       origin: region ? { x: region.x, y: region.y } : undefined,

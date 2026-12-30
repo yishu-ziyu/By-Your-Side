@@ -4,7 +4,7 @@ import { test } from "node:test";
 type Region = { x: number; y: number; width: number; height: number; scale: number };
 const listener = { addListener() {}, removeListener() {} };
 const area = () => { const data: Record<string, unknown> = {}; return { get: async () => ({ ...data }), set: async (next: object) => { Object.assign(data, next); }, remove: async () => {} }; };
-const page = { url: "https://a.example/", width: 900, height: 800, dpr: 2, scrollX: 0, scrollY: 300, pinch: 1, pinchX: 0, pinchY: 0, contentHeight: 5000, zoom: 1, lost: [0, 0] };
+const page = { url: "https://a.example/", width: 900, height: 800, dpr: 2, scrollX: 0, scrollY: 300, pinch: 1, pinchX: 0, pinchY: 0, contentHeight: 5000, zoom: 1, lost: [0, 0], pan: 0 };
 const base = { ...page };
 let captures: Array<{ clip?: Region; captureBeyondViewport?: boolean }> = [];
 let draws: number[][] = [];
@@ -30,6 +30,9 @@ Object.assign(globalThis, {
 
       if (method !== "Page.captureScreenshot") return {};
       captures.push(params);
+      page.pinchX += page.pan;
+
+      if (params.clip) Object.assign(page, { pinch: 1, pinchX: 0, pinchY: 0 });
       const size = params.clip ? { width: params.clip.width * params.clip.scale, height: params.clip.height * params.clip.scale } : page;
       const pixels = params.clip ? page.dpr / page.zoom : page.dpr;
       return { data: image(Math.round(size.width * pixels) - (params.clip ? 0 : page.lost[0]!), Math.round(size.height * pixels) - (params.clip ? 0 : page.lost[1]!)) };
@@ -89,6 +92,8 @@ test("双指放大后：拍到的就是用户眼前放大的那一块", async ()
   const whole = await shoot({}, pinched);
   assert.deepEqual([whole.resized, whole.shot.pixelWidth, whole.shot.pixelHeight, whole.shot.cssWidth], [false, 450, 400, 450]);
   assert.deepEqual(whole.shot.coordinates?.origin, { x: 100, y: 350 });
+  await assert.rejects(shoot({}, { ...pinched, pan: 30 }), /请重拍/, "拍的瞬间画面被挪走：坐标对不上，不能用");
+  assert.equal((await shoot({ clip: { x: 0, y: 2000, width: 300, height: 200 } }, pinched)).shot.pixelWidth, 300, "拍屏幕外时浏览器会自己收回放大，不算用户挪动");
 });
 
 test("屏幕外和整页的内容：不拿眼前的画面顶替", async () => {
