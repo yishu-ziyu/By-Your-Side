@@ -53,11 +53,12 @@ test("an ordinary field reads back as it is", () => {
 
 test("a secret field counts however its words are joined or cased", () => {
   const hidden: Array<[Record<string, string>, string]> = [
-    [{ name: "code" }, "One-time code"], [{ "aria-label": "One-time code" }, ""], [{ name: "passWord" }, ""], [{ name: "passCode" }, ""], [{ id: "passWd" }, ""], [{ name: "one_time" }, "One-time"],
+    [{ name: "code" }, "One-time code"], [{ "aria-label": "One-time code" }, ""], [{ name: "passWord" }, ""], [{ name: "passCode" }, ""], [{ id: "passWd" }, ""], [{ name: "one_time_pass" }, "One-time"],
     [{ name: "PINCode" }, ""], [{ name: "ccNumber" }, ""], [{ autocomplete: "current-password" }, ""],
   ];
   for (const [attrs, label] of hidden) assert.equal(read(new Field("input", "text", attrs, label))?.sensitive, true, JSON.stringify(attrs) + label);
-  for (const attrs of [{ name: "phoneTime" }, { name: "accNumber" }, { autocomplete: "cc-name" }, { name: "cc_recipients" }] as Record<string, string>[]) {
+  for (const label of ["One-time donation", "One time payment amount (USD)"]) assert.equal(read(new Field("input", "text", {}, label))?.value, "482913", label);
+  for (const attrs of [{ name: "oneTimeAmount" }, { name: "phoneTime" }, { name: "accNumber" }, { autocomplete: "cc-name" }, { name: "cc_recipients" }] as Record<string, string>[]) {
     assert.equal(read(new Field("input", "text", attrs))?.value, "482913", JSON.stringify(attrs));
   }
 });
