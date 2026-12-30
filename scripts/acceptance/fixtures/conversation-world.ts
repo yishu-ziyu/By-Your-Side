@@ -6,13 +6,15 @@ import type { ConversationPersistence } from "../../../agent/src/conversation-pe
 import type { QueuedTask, TaskQueue } from "../../../agent/src/task-queue.js";
 import { TaskRecordStore } from "../../../agent/src/task-record-store.js";
 import { createUserDelivery } from "../../../agent/src/user-delivery.js";
+import type { TaskRecord } from "../../../shared/task-record.js";
+import { TaskActionRejected } from "../../../agent/src/task-dispatcher.js";
 import { idleSession } from "./agent-session.js";
 
 export type SavedWorld = { summaries: ConversationSummary[]; jobs: QueuedTask[]; snapshots: Record<string, TaskProgressSnapshot>; records: string | null };
 
 type Session = { streaming: boolean; held: boolean; started: string[]; steered: string[]; emit: (message: ServerMessage) => void };
 
-type Hooks = { persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void>; route?: (text: string) => Array<{ action: string; text: string }> };
+type Hooks = { persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void>; rejectSteer?: () => boolean; writeRecords?: (text: string) => void; route?: (text: string, tasks: readonly TaskRecord[]) => Array<{ action: string; text: string }> };
 
 export const settle = async (): Promise<void> => { for (let i = 0; i < 10; i += 1) await new Promise((done) => setTimeout(done, 1)); };
 
@@ -45,11 +47,11 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
         abort: () => { session.streaming = false; },
         settleAnswerGate: () => {},
         queueSteerForResume: () => {},
-        steerCurrentTask: async (text: string) => { session.steered.push(text); },
+        steerCurrentTask: async (text: string) => { if (hooks.rejectSteer?.()) throw new TaskActionRejected("补充未送达"); session.steered.push(text); },
         readPersistedTaskResults: () => structuredClone(state.snapshots[id] ?? null),
         persistTaskResults: keep,
         persistAcceptedTask: async (snapshot: TaskProgressSnapshot) => { await hooks.persistAccepted?.(id, snapshot); keep(snapshot); },
-        routeTaskInput: async (text: string) => hooks.route?.(text) ?? [{ action: "start", text }],
+        routeTaskInput: async (text: string, tasks: readonly TaskRecord[]) => hooks.route?.(text, tasks) ?? [{ action: "start", text }],
         startTask: (text: string) => {
           hooks.startTask?.(id, text);
           session.started.push(text);
@@ -82,7 +84,7 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
     })();
   }, persistence);
 
-  manager.taskRecords = new TaskRecordStore({ read: async () => state.records, write: async (text) => { state.records = text; }, exclusive: async (run) => run() });
+  manager.taskRecords = new TaskRecordStore({ read: async () => state.records, write: async (text) => { hooks.writeRecords?.(text); state.records = text; }, exclusive: async (run) => run() });
 
   const inner = manager as unknown as { taskQueue: TaskQueue; fulfillOwedDelivery(id: string): Promise<void> };
   const queue = inner.taskQueue;
