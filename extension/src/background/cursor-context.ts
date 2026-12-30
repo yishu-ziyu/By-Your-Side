@@ -113,7 +113,7 @@ const ORIGINAL_UNREADABLE = "页面上有译文，但读不到原文，没有操
 
 // WHY: only the extension's own world knows the words our translation replaced; the page's world and the trusted read world would judge a button by the translation. Undefined means the page shows none, and any world will do.
 export async function translationContext(tabId: number): Promise<number | undefined> {
-  const found = await readDom(tabId, () => globalThis.__bysTranslation ? "shown" : document.documentElement?.dataset.bysTranslated === "true" ? "lost" : "", []);
+  const found = await readDom(tabId, () => globalThis.__bysTranslation?.used ? "shown" : document.documentElement?.dataset.bysTranslated === "true" ? "lost" : "", []);
   if (!found) return undefined;
   if (found === "lost") throw notExecuted(new Error(ORIGINAL_UNREADABLE));
   return probeContext(tabId, verifiedTranslation, "globalThis.top === globalThis && !!globalThis.__bysTranslation?.wordsOf", ORIGINAL_UNREADABLE).catch(error => { throw notExecuted(error); });

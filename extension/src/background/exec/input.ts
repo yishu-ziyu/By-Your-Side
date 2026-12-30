@@ -244,7 +244,7 @@ async function deleteDialogSnapshot(tabId: number) {
     const buttons = dialogs.length === 1 ? [...dialogs[0]!.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"]')].filter(visible) : [];
     return { count: dialogs.length, controls: buttons.map(el => {
       const r = el.getBoundingClientRect();
-      const label = el.getAttribute("aria-label") || (globalThis.__bysTranslation?.wordsOf(el) ?? el.innerText) || (el instanceof HTMLInputElement ? el.value : "");
+      const label = el.getAttribute("aria-label") || (globalThis.__bysTranslation?.wordsOf(el) ?? el).innerText || (el instanceof HTMLInputElement ? el.value : "");
       return {x:r.left + r.width / 2, y:r.top + r.height / 2, label};
     }) };
   }}).then(results => results[0], () => undefined);

@@ -13,7 +13,11 @@ export interface KeyEffect {
 }
 
 export function payNamesNearInPage(el: HTMLElement): string[] {
-  const nameOf = (node: Element) => (node.getAttribute("aria-label") || (node.tagName === "INPUT" ? (node as HTMLInputElement).value : globalThis.__bysTranslation?.wordsOf(node) ?? ((node as HTMLElement).innerText || node.textContent || "")) || node.getAttribute("title") || "").trim().replace(/\s+/g, " ");
+  const namesOf = (node: Element) => {
+    const words = globalThis.__bysTranslation?.wordsOf(node), read = words ?? (node as HTMLElement);
+    const name = node.getAttribute("aria-label") || (node.tagName === "INPUT" ? (node as HTMLInputElement).value : read.innerText || read.textContent) || node.getAttribute("title") || "";
+    return [name, ...node.hasAttribute("aria-label") ? [] : words?.others ?? []].map(text => text.trim().replace(/\s+/g, " "));
+  };
   const form = (el as HTMLInputElement).form ?? el.closest("form");
   let region: Element | null = form ?? el.closest('[role="dialog"],[role="form"]');
   if (!region) {
@@ -30,8 +34,7 @@ export function payNamesNearInPage(el: HTMLElement): string[] {
     if (node === el) continue;
     const button = node.matches(BUTTONS);
     if (!button && !node.matches("a,[onclick]")) continue;
-    const name = nameOf(node);
-    if (name && (button || name.length <= 40)) names.push(name);
+    names.push(...namesOf(node).filter(name => name && (button || name.length <= 40)));
   }
   return names;
 }
@@ -42,7 +45,7 @@ export function unmarkedControlInPage(el: HTMLElement): Element | null {
   const active = pointed ? document.querySelector(`#${CSS.escape(pointed)}`) : null;
   if (active) return active;
   if (el === document.body || /^(dialog|alertdialog|document|main|region|list|listbox|menu|grid|table|tree|tablist|toolbar|group|log|feed|article)$/.test(el.getAttribute("role") ?? "")) return null;
-  const name = (globalThis.__bysTranslation?.wordsOf(el) ?? (el.innerText || el.textContent || "")).trim();
+  const read = globalThis.__bysTranslation?.wordsOf(el) ?? el, name = (read.innerText || read.textContent || "").trim();
 
   return name.length <= 40 && !el.querySelector("button,a,input,select,textarea,[role=button],[tabindex]") ? el : null;
 }
@@ -63,9 +66,10 @@ export function keyEffectInPage(enter: boolean, held: "" | "shift" | "other", ov
   el = onPage(el);
   const clean = (text: unknown) => String(text ?? "").trim().replace(/\s+/g, " ").slice(0, 2000);
   // WHY: an icon button shows no text of its own; its name is only in the markup.
-  const nameOf = (node: Element) => clean(globalThis.__bysTranslation?.wordsOf(node) ?? ((node as HTMLElement).innerText || (node as HTMLInputElement).value || node.textContent));
+  const namesOf = (node: Element) => { const words = globalThis.__bysTranslation?.wordsOf(node), read = words ?? (node as HTMLElement); return [read.innerText || (node as HTMLInputElement).value || read.textContent, ...words?.others ?? []].map(clean); };
+  const nameOf = (node: Element) => namesOf(node)[0]!;
   const use = (control: Element) => {
-    effect.acts = [clean(control.getAttribute("aria-label")), clean(control.getAttribute("title")), nameOf(control)].filter(Boolean);
+    effect.acts = [clean(control.getAttribute("aria-label")), clean(control.getAttribute("title")), ...namesOf(control)].filter(Boolean);
     effect.place = placeOf(control);
     const label = effect.acts.find(name => kindOf(name)) ?? "";
     effect.label = label.slice(0, 40);

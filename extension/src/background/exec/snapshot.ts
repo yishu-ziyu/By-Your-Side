@@ -603,7 +603,7 @@ function readPageDisplay():{translation:TranslationDisplayState|null;marks:HostD
   const crossOriginIframes = readCrossOriginIframes();
   type Block={element:HTMLElement;output?:HTMLElement;unplaced?:boolean;segments:Array<{node:Text;original:string;translation?:string}>};
 
-  const state=(globalThis as typeof globalThis & {__bysTranslation?:{token:string;url:string;mode:'bilingual'|'translated';fontFamily:'original'|'songti';color:string;blocks:Map<HTMLElement,Block>}}).__bysTranslation;
+  const state=(globalThis as typeof globalThis & {__bysTranslationState?:{token:string;url:string;mode:'bilingual'|'translated';fontFamily:'original'|'songti';color:string;blocks:Map<HTMLElement,Block>}}).__bysTranslationState;
   const url=new URL(location.href);url.hash='';
 
   if(!state||state.url!==url.href)return {translation:null,marks,crossOriginIframes};

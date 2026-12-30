@@ -1,6 +1,9 @@
 // WHY: kept by the translation script in the extension's own world, the only one where the words it replaced are known. A page without our translation has none, and is read as it stands.
 export interface OriginalWords {
-  wordsOf: (el: Element) => string | null;
+  // WHY: true once anything was written; a copy the page made of a translation outlives our own restore, so it never goes back.
+  used: boolean;
+  // WHY: null means the control shows nothing of ours. The others are further readings to judge too, when a word cannot be traced to one original for certain.
+  wordsOf: (el: Element) => { innerText: string; textContent: string; others: string[] } | null;
   sourceOf: (el: Element) => Element;
 }
 
@@ -15,7 +18,7 @@ export interface ClickNames { plate: string; buttons: string[]; frame?: boolean 
 export function readNamesInPage(t: Element | string | null, px: number, py: number): ClickNames {
   const clean = (s: unknown) => String(s ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
   const original = globalThis.__bysTranslation;
-  const textOf = (n: Element) => original?.wordsOf(n) ?? ((n as HTMLElement).innerText || (n as HTMLInputElement).value || n.textContent);
+  const textsOf = (n: Element) => { const words = original?.wordsOf(n), read = words ?? (n as HTMLElement); return [read.innerText || (n as HTMLInputElement).value || read.textContent, ...words?.others ?? []].map(clean).filter(Boolean); };
   let el: Element | null | undefined;
 
   if (typeof t === "string") el = window.__sideagent?.dom?.resolve(t);
@@ -34,10 +37,11 @@ export function readNamesInPage(t: Element | string | null, px: number, py: numb
   if (!el) return { plate: "", buttons: [] };
   if (original) el = original.sourceOf(el);
   const control = el.closest('button,[role="button"],input[type="submit"],input[type="button"],a') ?? el;
-  const buttons = [control.getAttribute("aria-label"), control.getAttribute("title"), textOf(control)].map(clean).filter(Boolean);
+  const attributes = [control.getAttribute("aria-label"), control.getAttribute("title")].map(clean).filter(Boolean), texts = textsOf(control);
+  const buttons = [...attributes, ...texts];
 
   // WHY: a form's own button goes by its name; only a nameless one is called "提交表单".
-  if ("form" in el && el.form && "type" in el && (el.type === "submit" || el.type === "image")) return { plate: buttons[buttons.length - 1] || "提交表单", buttons };
+  if ("form" in el && el.form && "type" in el && (el.type === "submit" || el.type === "image")) return { plate: texts[0] || attributes.at(-1) || "提交表单", buttons };
 
-  return { plate: t === null ? "" : clean(el.getAttribute("aria-label") || el.getAttribute("title") || textOf(el)), buttons, frame: t === null && /^(IFRAME|FRAME)$/.test(el.tagName) };
+  return { plate: t === null ? "" : clean(el.getAttribute("aria-label") || el.getAttribute("title") || textsOf(el)[0]), buttons, frame: t === null && /^(IFRAME|FRAME)$/.test(el.tagName) };
 }

@@ -1,5 +1,5 @@
 import type { TranslationCommand, TranslationReceipt, TranslationMode, TranslationFont, TranslationPageResult } from '../../../shared/page-translation.js';
-import type { OriginalWords } from './control-names.js';
+import type { TranslationRecord } from './original-words.js';
 
 export function translationInPage(command: TranslationCommand, guardedLabel: string): TranslationPageResult {
   let mutated = false;
@@ -14,8 +14,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
   type Scope = { url: string; targets: Map<HTMLElement, Array<{ node: Text; original: string }>> };
 
-  type State = OriginalWords & {
-    segmentOf: WeakMap<Text, Segment>;
+  type State = {
     scope?: Scope;
     token: string; url: string; language: string; mode: TranslationMode; fontSize: number | null; fontFamily: TranslationFont; color: string;
     next: number; blocks: Map<HTMLElement, Block>; reverted: Map<HTMLElement, number>; observer: MutationObserver;
@@ -36,8 +35,9 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
   const newToken = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join('-');
 
-  const world = globalThis as typeof globalThis & {__bysTranslation?: State};
-  let state = world.__bysTranslation;
+  const world = globalThis as typeof globalThis & {__bysTranslationState?: State};
+  let state = world.__bysTranslationState;
+  const record = globalThis.__bysTranslation as TranslationRecord;
 
   const original = (element: HTMLElement, node: Text, index: number) => {
     const segment = state?.blocks.get(element)?.segments[index];
@@ -50,46 +50,16 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
   const keptButtons = new Set<Element>();
   const buttonKinds = new Map<Element, boolean>();
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
-  const segmentOf = state?.segmentOf ?? new WeakMap<Text, Segment>();
-  const originalText = (node: Text) => { const s = segmentOf.get(node); return s?.translation !== undefined && node.data === s.translation ? s.original : node.data; };
-
-  // WHY: what innerText shows, with our translations put back to the page's own words; pieces of one word stay one word.
-  const shownText = (root: Element, skip = '[data-bys-translation]') => {
-    const read = (element: Element): string => {
-      const seen = getComputedStyle(element).visibility === 'visible';
-      return [...element.childNodes].map(node => {
-        if (node.nodeType === 3) return seen ? originalText(node as Text) : '';
-        if (node.nodeType !== 1 || (node as Element).matches(skip)) return '';
-        const {display} = getComputedStyle(node as Element);
-        if (display === 'none') return '';
-        return (node as Element).tagName === 'BR' || !/^(?:inline|contents|ruby)/.test(display) ? ` ${read(node as Element)} ` : read(node as Element);
-      }).join('');
-    };
-    return plain(read(root));
-  };
-
-  // WHY: the confirmation step judges a control by these words, so that a translation never changes what it asks about. Text the page has changed since counts as it is now; null means nothing of ours shows here.
-  const wordsOf = (el: Element) => {
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let ours = false, all = '';
-    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-      if (node.parentElement?.closest('[data-bys-translation]')) { ours = true; continue; }
-      const text = originalText(node);
-      ours ||= text !== node.data;
-      all += text;
-    }
-    return ours ? shownText(el) || plain(all) : null;
-  };
-
   // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. A button the confirmation step asks about keeps its own words. Judged on the page's own words every time, since a page can turn the same button into another one.
   const isContentButton = (button: HTMLButtonElement) => {
     const known = buttonKinds.get(button);
     if (known !== undefined) return known;
-    const label = shownText(button, excluded);
-    const names = [label, wordsOf(button) ?? plain(button.innerText || button.textContent || ''), plain(button.getAttribute('aria-label') ?? ''), plain(button.title)];
-    const words = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
+    const label = record.shownText(button, excluded);
+    const words = record.wordsOf(button) ?? {innerText: button.innerText, textContent: button.textContent, others: []};
+    const names = [label, plain(words.innerText || words.textContent || ''), ...words.others, plain(button.getAttribute('aria-label') ?? ''), plain(button.title)];
+    const wordCount = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
     const acts = Boolean(button.form && button.type === 'submit') || names.some(name => guarded.test(name));
-    const content = !acts && (words >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
+    const content = !acts && (wordCount >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
     buttonKinds.set(button, content);
     return content;
   };
@@ -177,7 +147,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     if (active) document.documentElement.dataset.bysTranslated = 'true';
     else delete document.documentElement.dataset.bysTranslated;
   };
-  const restoreStale = () => { if (state && stale) { mutated = true; state.restore(); delete world.__bysTranslation; state = undefined; syncTranslatedAttr(undefined); } };
+  const restoreStale = () => { if (state && stale) { mutated = true; state.restore(); delete world.__bysTranslationState; state = undefined; syncTranslatedAttr(undefined); } };
   const checkDocument = () => {
     restoreStale();
     if (command.document && (stale || command.document !== state?.token)) throw new Error('网页已变化，这批译文未写入。请在当前页面重新翻译。');
@@ -219,7 +189,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
     restoreLook(block);
   };
 
-  const clear = () => { if (state?.blocks.size) mutated = true; state?.restore(); delete world.__bysTranslation; syncTranslatedAttr(undefined); };
+  const clear = () => { if (state?.blocks.size) mutated = true; state?.restore(); delete world.__bysTranslationState; syncTranslatedAttr(undefined); };
 
   const dropManual = () => { for (const el of document.querySelectorAll('[data-bys-translation="manual"]')) { el.remove(); mutated = true; } };
 
@@ -309,18 +279,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
       undo(block); owned.blocks.delete(element);
       syncTranslatedAttr(owned);
     };
-    // WHY: a click can land on the line we added; it belongs to the control that line stands in, or to the link it copies.
-    const sourceOf = (el: Element): Element => {
-      const output = el.closest('[data-bys-translation]');
-      if (!output) return el;
-      const block = [...owned.blocks.values()].find(b => b.output === output);
-      const at = [...output.childNodes].findIndex(node => node.contains(el));
-      const source = at < 0 ? output.parentElement : block?.segments[at]?.node.parentElement;
-      if (!source) throw new Error('读不到这处译文的原文');
-      return source;
-    };
     state = {
-      wordsOf, sourceOf, segmentOf,
       token: newToken(), url: documentUrl(), language: command.language ?? '简体中文',
       ...looks(command), next: 0,
       blocks: new Map(), reverted: new Map(), observer: new MutationObserver(() => {}), restore: () => {},
@@ -331,13 +290,13 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
  for (const b of owned.blocks.values()) undo(b); owned.blocks.clear(); owned.reverted.clear(); delete document.documentElement.dataset.bysTranslated; };
 
-    world.__bysTranslation = state;
+    world.__bysTranslationState = state;
     state.pageChanged = () => {
       owned.dirty = true;
 
       if (owned.url !== documentUrl()) { owned.restore();
 
- if (world.__bysTranslation === owned) delete world.__bysTranslation;
+ if (world.__bysTranslationState === owned) delete world.__bysTranslationState;
 
  return; }
 
@@ -484,9 +443,10 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
     if (unchanged.length < affected.length) current.dirty = true;
 
+    for (const {segments} of unchanged) for (const s of segments) s.translation = translations.get(s.id)!;
+    record.noteTranslations(unchanged.map(b => b.segments));
     readLayout(unchanged);
     for (const block of unchanged) {
-      for (const s of block.segments) s.translation = translations.get(s.id)!;
       render(block);
       applied++;
     }
@@ -513,7 +473,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
 
       const id = String(++current.next);
       const segments = nodes.map((node, i) => ({id: `${id}:${i}`, node, original: node.data}));
-      for (const segment of segments) segmentOf.set(segment.node, segment);
+      for (const segment of segments) record.segmentOf.set(segment.node, segment);
       current.blocks.set(element, {id, element, segments});
     }
 
@@ -524,6 +484,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel: str
   };
   const scanPage = () => {
     const startedAt = performance.now();
+    record.notePageText();
     keptButtons.clear();
     current.skipped = syncBlocks();
     current.controls = scopedGroups ? 0 : keptButtons.size;
