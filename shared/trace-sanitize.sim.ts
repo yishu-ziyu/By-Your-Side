@@ -202,7 +202,9 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
   it("句子里提到 Cookie 时只隐去它的值，后面的话留着；一行里的几个值都隐去", () => {
     for (const mark of ["，", " ", "。"]) assert.equal(cleanHistoryText(`用 Cookie: sid=${placeholder("g1")}${mark}打开订单页导出十二条并发给小王`), `用 Cookie: [redacted]${mark}打开订单页导出十二条并发给小王`);
     const line = `Set-Cookie: sid=${placeholder("h2")}; Path=/; HttpOnly; theme=${placeholder("j3")}==; Secure; b=${placeholder("k4")}`;
-    for (const out of [cleanHistoryText(line), String(redactStoredTrace(line))]) assert.doesNotMatch(out, /val_/, out);
+    const more = ["a=1,2", "Expires=Wed, 09 Jun 2027 10:18:14 GMT", "a=1; flag", "AMCV_1%40AdobeOrg=1", "items[]=1"].map(first => `Cookie: x=1; ${first}; sid=${placeholder("m5")}`);
+    for (const text of [line, ...more, `Cookie: AMCV_1%40AdobeOrg=1; sid=${placeholder("n6")}`]) for (const out of [cleanHistoryText(text), String(redactStoredTrace(text))]) assert.doesNotMatch(out, /val_/, out);
+    assert.match(cleanHistoryText(`Cookie: sid=${placeholder("p7")}; then open the orders page`), /then open the orders page/);
   });
 
   it("版本号和日期不当成密钥", () => {
