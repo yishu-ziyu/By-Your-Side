@@ -657,21 +657,17 @@ try {
   check("页边批注里的四列表格也不拆单词", !!marginTable && readable(marginTable), marginTable);
 
   await openReading("/blank", 1280);
-  const COUNTS_SEEN = `const out={samples:0,split:[]};for(const c of [...this.querySelectorAll(".answer td")]){const t=c.textContent.trim();if(!/^\\d+\\/\\d+$/.test(t)||!c.getClientRects().length)continue;const r=document.createRange();r.selectNodeContents(c);out.samples++;if(new Set([...r.getClientRects()].filter(b=>b.width).map(b=>Math.round(b.top))).size>1)out.split.push(t)}return out`;
   await click(await until(() => pointOf("textarea"), 5_000, "输入框"));
   await rp.typeText(work, "列成计数表格");
+  // WHY: 在页面里连续采样，不经调试通道往返；机器忙时也不会稀到漏掉拆行的瞬间。
+  const watching = rp.cdp.send("Runtime.callFunctionOn", { objectId: await shadowId(), returnByValue: true, awaitPromise: true, functionDeclaration: `function(){const root=this;return new Promise(done=>{
+    const seen={samples:0,split:[],done:null},began=performance.now();
+    const read=()=>{const answer=[...root.querySelectorAll(".answer")].at(-1),out={numbers:0,split:[]};for(const c of answer?.querySelectorAll("td")??[]){const t=c.textContent.trim();if(!/^\\d+\\/\\d+$/.test(t)||!c.getClientRects().length)continue;const r=document.createRange();r.selectNodeContents(c);out.numbers++;if(new Set([...r.getClientRects()].filter(b=>b.width).map(b=>Math.round(b.top))).size>1)out.split.push(t)}return {...out,ended:!!answer?.textContent.includes("计数结束")}};
+    const timer=setInterval(()=>{const now=read();if(now.ended||performance.now()-began>25000){clearInterval(timer);setTimeout(()=>{seen.done=read();done(seen)},800)}else{seen.samples+=now.numbers;seen.split.push(...now.split)}},20)})}` }, work, 40_000);
   await rp.pressEnter(work);
-  const countsDuring = { samples: 0, split: [] as string[] };
-  await until(async () => {
-    const seenNow = await inCard<{ samples: number; split: string[] }>(`function(){${COUNTS_SEEN}}`);
-    countsDuring.samples += seenNow.samples; countsDuring.split.push(...seenNow.split);
-    return (await inCard<string>(`function(){return [...this.querySelectorAll('.answer')].at(-1)?.textContent??''}`)).includes("计数结束") || undefined;
-  }, 30_000, "计数表格写完", 30);
-  await until(async () => (await inCard<boolean>(`function(){return !this.querySelector('.surface').classList.contains('live')}`)) || undefined, 20_000, "计数回答收尾");
-  await sleep(500);
-  const countsDone = await inCard<{ samples: number; split: string[] }>(`function(){${COUNTS_SEEN}}`);
+  const countsSeen = (await watching).result.value as { samples: number; split: string[]; done: { numbers: number; split: string[]; ended: boolean } };
   await shot("12-counts-card");
-  check("阅读卡生成途中和写完后，20/20 这类短数字都在一行", countsDuring.samples > 10 && countsDuring.split.length === 0 && countsDone.samples === 4 && countsDone.split.length === 0, { during: { samples: countsDuring.samples, split: countsDuring.split.slice(0, 6) }, done: countsDone });
+  check("阅读卡生成途中和写完后，20/20 这类短数字都在一行", countsSeen.samples > 10 && countsSeen.split.length === 0 && countsSeen.done.ended && countsSeen.done.numbers === 4 && countsSeen.done.split.length === 0, { ...countsSeen, split: countsSeen.split.slice(0, 6) });
 } catch (error) {
   if (!String(error).includes("live-done")) console.error(error);
   if (!String(error).includes("live-done")) check("流程完成", false, String(error instanceof Error ? error.stack ?? error.message : error).slice(0, 1500));
