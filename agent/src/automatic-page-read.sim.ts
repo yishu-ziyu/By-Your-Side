@@ -60,6 +60,7 @@ async function example(goal:string,page=notes) {
     getPageTarget:()=>page.tabId,drainTabActivity:()=>null,
     call:async(name:string,args:{tabId?:number;siteView?:string;pick?:{memoRows?:number};reviewMemoRows?:number;reviewOtherTitle?:TitleLimit;reviewMemoTitle?:boolean;reviewMemoTextRows?:number})=>{
       if (name==="list_tabs") return {tabs:all.map(p=>({...p,id:p.tabId,windowId:1,active:p===page}))};
+      if (name==="field_history") return {fields:[]};
       const tab=all.find(p=>p.tabId===args.tabId)??page;
       const memo=tab===notes;
       const title=memo?args.reviewMemoTitle:titleOnlyFor(args.reviewOtherTitle??false,tab.tabId,tab.url);
@@ -262,7 +263,8 @@ test("分派为独立任务时仅提供明确要求的有限笔记，不预读�
     s.startTask("只读前两条笔记的正文，请校对里面的错别字",undefined,undefined,{pageObservation:"on-demand",conversationOnly,pages:[notes,form]});
     const prompt=await ready.promise;
     assert.equal(prompt.includes("前两条笔记正文"),!conversationOnly);
-    assert.deepEqual(calls,conversationOnly?[]:[["page_text",notes.tabId,2]]);
+    // WHY: field_history 只比对助手写过的栏现在是什么，不读页面。
+    assert.deepEqual(calls.filter(call=>(call as unknown[])[0]!=="field_history"),conversationOnly?[]:[["page_text",notes.tabId,2]]);
   }
 });
 

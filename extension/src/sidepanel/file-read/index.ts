@@ -53,13 +53,14 @@ export async function readAttachmentFile(file: File, id: string, onProgress: (fr
   let parts: FileAttachment["parts"];
   let pageImages: FileAttachment["pageImages"];
   let note: string | undefined;
+  let cut = false;
 
   try {
     if (format === "image") {
       text = "图片原件可用于上传；尚未提取图片中的文字。";
     } else if (format === "pdf") {
       const pdf = await readPdf(bytes, onProgress);
-      ({ text, note } = pdf);
+      ({ text, note, cut } = pdf);
       parts = { kind: "page", count: pdf.pages };
 
       if (pdf.pageImages.length) pageImages = pdf.pageImages;
@@ -76,6 +77,8 @@ export async function readAttachmentFile(file: File, id: string, onProgress: (fr
         text = deck.text;
         parts = { kind: "slide", count: deck.slides };
       }
+
+      cut = zip.cut.size > 0;
     } else {
       const raw = cleanText(decodeText(bytes));
       text = format === "html" ? htmlText(raw) : raw;
@@ -88,12 +91,13 @@ export async function readAttachmentFile(file: File, id: string, onProgress: (fr
 
   onProgress(1);
   text = cleanText(text);
-  const truncated = text.length > FILE_TEXT_MAX;
+  const tooLong = text.length > FILE_TEXT_MAX;
+  const truncated = cut || tooLong;
 
-  if (truncated) {
+  if (tooLong) {
     text = text.slice(0, FILE_TEXT_MAX);
     note = [note, `文字太多，只留了前 ${FILE_TEXT_MAX.toLocaleString("en-US")} 个字符。`].filter(Boolean).join(" ");
-  }
+  } else if (cut) note ??= "内容太多，只读了前一部分。";
 
   if (!text.replace(/\[(Page \d+|Sheet: [^\]]+|Slide \d+)\][^\n]*/g, "").trim() && !pageImages?.length) {
     throw new FileReadError(`${file.name} 里没有读得出的文字。`);

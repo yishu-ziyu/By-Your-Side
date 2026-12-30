@@ -1,5 +1,6 @@
 import type { TaskView } from "../../../shared/task-view.js";
 import { displayNameFor } from "../../../shared/cast.js";
+import { plainStep } from "../../../shared/user-facing.js";
 import { clip, formatDuration } from "./steps.js";
 
 export function stateHeadline(state: TaskView["state"], resumable?: boolean): string {
@@ -116,7 +117,7 @@ function buildTaskBarModel(input: TaskBarInputs): TaskBarModel {
   const openTask = view?.state === "idle" && (view.goalStatus ? view.goalStatus.status !== "done" : view.resumable);
   const waitingOnUser = openTask && view?.goalStatus?.status === "waiting";
   const blocked = openTask && view?.goalStatus?.status === "blocked";
-  const stillOpen = view?.goalStatus?.remaining ?? view?.latestDelivery?.unfinished?.[0] ?? view?.outstanding[0]?.description ?? null;
+  const stillOpen = view?.goalStatus?.remaining ?? view?.latestDelivery?.unfinished?.[0] ?? (view?.outstanding[0] ? plainStep(view.outstanding[0].description) : null);
 
   const hasViewStory = isOngoing || openTask;
   const visible = hasViewStory || !!controlNote;

@@ -791,7 +791,7 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
       case "app": return b.surface === "ui" ? `（界面：${b.title}）` : `（小程序：${b.title}）`;
       case "fields": return b.items.map((f) => `- ${f.label}：${f.value || "（待填）"}${f.options ? `（可选：${f.options.join(" / ")}）` : ""}`).join("\n");
       case "sketches": return sketchesMarkdown(b, sources);
-      case "diagram": return [`\`\`\`mermaid\n${b.source}\n\`\`\``, ...(b.stray ? [`有 ${b.stray} 处来源未能核对`] : []), ...Object.entries(b.cites).map(([node, cite]) => { const c = resolveDiagramCite(cite, sources); return c ? (!("text" in cite) ? `- ${diagramLabel(b.source, node)}：${c.url ? `[查看原文](${c.url})` : c.from ?? "已读取的页面"}` : `- ${diagramLabel(b.source, node)}：“${c.text}”${c.from ? `（${c.from}）` : ""}`) : `- ${diagramLabel(b.source, node)}：来源未能核对`; })].join("\n");
+      case "diagram": return [`\`\`\`mermaid\n${b.source}\n\`\`\``, ...(b.stray ? [`有 ${b.stray} 处来源未能核对`] : []), ...Object.entries(b.cites).map(([node, cite]) => { const c = resolveDiagramCite(cite, sources); return `- ${diagramLabel(b.source, node)}：${!c ? "来源未能核对" : c.url ? `[查看原文](${c.url})` : c.from}`; })].join("\n");
     }
   }), c.source ? `来源：${c.source}` : ""].filter(Boolean).join("\n\n");
 

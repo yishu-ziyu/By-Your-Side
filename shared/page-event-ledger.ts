@@ -30,7 +30,7 @@
  *
  * Downloads: Page.downloadWillBegin ties a download to the armed tab; the file itself
  * is written by Chrome into the user's download folder and its outcome comes only from
- * chrome.downloads (correlated by URL, filename and time). CDP progress is never taken as completion.
+ * chrome.downloads (correlated by URL, filename and time, one to one). CDP progress is never taken as completion.
  */
 
 export type PageEventKind = "popup" | "download" | "filechooser";
@@ -93,7 +93,7 @@ interface DownloadRecord {
   completed: boolean;
 }
 
-interface DownloadStart {
+export interface DownloadStart {
   tabId: number;
   guid: string;
   url: string;
@@ -315,28 +315,37 @@ export function matchDownloadBegin(
   return undefined;
 }
 
-export function chromeDownloadSource(ledger: PageEventLedger, item: ChromeDownloadIdentity): DownloadStart | undefined {
-  const known = ledger.starts.find(start => start.chromeId === item.chromeId);
-  if (known) return known;
-  const name = item.filename.split(/[\\/]/).pop()?.normalize();
-  if (!name || !Number.isFinite(item.startedAt)) return undefined;
-  const original = name.replace(/ \(\d+\)(?=\.[^.]+$|$)/, "");
-  const candidates = ledger.starts.filter(start => {
-    const suggested = start.suggestedFilename.normalize();
-    return Math.abs(start.at - item.startedAt) <= 3000 && (start.url === item.url || start.url === item.finalUrl)
-      && (suggested === name || suggested === original);
-  });
-  return candidates.length === 1 && candidates[0]?.chromeId === undefined ? candidates[0] : undefined;
+export const DOWNLOAD_MATCH_MS = 3000;
+
+export function savedFileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? "";
 }
 
-export function bindChromeDownload(ledger: PageEventLedger, input: ChromeDownloadIdentity): DownloadRecord | undefined {
-  for (const download of ledger.downloads.values()) if (download.chromeId === input.chromeId) return download;
-  const start = chromeDownloadSource(ledger, input);
-  if (!start) return undefined;
-  start.chromeId = input.chromeId;
-  const download = [...ledger.downloads.values()].find(d => d.guid === start.guid && d.tabId === start.tabId);
-  if (download) download.chromeId = input.chromeId;
-  return download;
+function mayBeSameDownload(start: DownloadStart, item: ChromeDownloadIdentity): boolean {
+  if (!(Math.abs(start.at - item.startedAt) <= DOWNLOAD_MATCH_MS) || (start.url !== item.url && start.url !== item.finalUrl)) return false;
+  const name = item.filename.normalize(), suggested = start.suggestedFilename.normalize();
+
+  return !name || name === suggested || name.replace(/ \(\d+\)(?=\.[^.]+$|$)/, "") === suggested;
+}
+
+// WHY: Chrome gives no shared id for the page's download event and its download list, so a pair counts only when neither side has another possible partner. `items` must be Chrome's whole list for that time, read after every start in `asked` was noted.
+export function bindChromeDownloads(ledger: PageEventLedger, items: readonly ChromeDownloadIdentity[], asked: readonly DownloadStart[]): void {
+  const bound = new Set(ledger.starts.map(start => start.chromeId));
+  const freeItems = items.filter(item => !bound.has(item.chromeId));
+  const freeStarts = ledger.starts.filter(start => start.chromeId === undefined);
+
+  const pairs = freeStarts.filter(start => asked.includes(start)).flatMap(start => {
+    const [item, ...others] = freeItems.filter(candidate => mayBeSameDownload(start, candidate));
+
+    return item?.filename && !others.length && freeStarts.every(other => other === start || !mayBeSameDownload(other, item)) ? [{ start, item }] : [];
+  });
+
+  for (const { start, item } of pairs) {
+    start.chromeId = item.chromeId;
+    const download = [...ledger.downloads.values()].find(d => d.guid === start.guid && d.tabId === start.tabId);
+
+    if (download) download.chromeId = item.chromeId;
+  }
 }
 
 export function applyChromeDownload(
@@ -538,7 +547,7 @@ export function armPayload(arm: ArmedPageEvent, downloads?: PageEventLedger["dow
       downloadId: arm.downloadId,
       url: download?.url,
       suggestedFilename: download?.suggestedFilename,
-      path: download?.completed ? download.path : undefined,
+      filename: download?.completed && download.path ? savedFileName(download.path) : undefined,
       bytes: download?.completed ? download.bytes : undefined,
       danger: download?.danger,
       failure: download?.failure ?? null,

@@ -124,6 +124,12 @@ export function isPrivateOrLocalHost(hostname: string): boolean {
   return v6 ? isPrivateIpv6(v6) : false;
 }
 
+export function isLocalHostOutsidePage(hostname: string, pageUrl: string | undefined): boolean {
+  if (!isPrivateOrLocalHost(hostname)) return false;
+
+  return !pageUrl || !URL.canParse(pageUrl) || normalizeHost(new URL(pageUrl).hostname) !== normalizeHost(hostname);
+}
+
 export function isReservedInvalidHost(hostname: string): boolean {
   const host = normalizeHost(hostname);
 

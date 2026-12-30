@@ -99,7 +99,7 @@ try {
   await answered("Q5 完成。").catch(() => {});
   await sleep(500);
   const booked = posts.filter(p => p === "/book").length;
-  check("q5 提交表单先出确认卡，写明内容，选「先不要」后服务器 0 条", !!c5?.text.includes("姓名：李雷") && booked === 0, { card: c5?.text ?? null, posts: booked });
+  check("q5 提交表单先出确认卡，写明内容，选「先不要」后服务器 0 条", !!c5?.text.includes("姓名 李雷") && booked === 0, { card: c5?.text ?? null, posts: booked });
 
   const before6 = await cards();
   await ask(Q6);

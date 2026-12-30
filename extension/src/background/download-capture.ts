@@ -1,4 +1,5 @@
 import { bytesToBase64 } from "../../../shared/bytes.js";
+import { isLocalHostOutsidePage, isPrivateOrLocalHost } from "../../../shared/fetch.js";
 import { FILE_READ_MAX_BYTES } from "../../../shared/protocol.js";
 import { withTimeout } from "./timeout.js";
 
@@ -18,13 +19,33 @@ const CAPTURE_TOTAL_MAX = 50 * 1024 * 1024;
 const BODY_READ_TIMEOUT_MS = 10_000;
 const DOCUMENT_NAME = /filename\*?=[^;]*\.(?:csv|tsv|xlsx?|docx?|pptx?|pdf|json|xml|html?|txt|md)["']?\s*(?:;|$)/i;
 
+const REDIRECTS = [301, 302, 303, 307, 308];
+
 const enabledTabs = new Set<number>();
 const activeTokens = new Map<number, Set<string>>();
-const directLinks = new Map<string, { url: string; filename?: string }>();
+const directLinks = new Map<string, { url: string; filename?: string; pageUrl?: string; refusedHost?: string }>();
 
-export function captureDirectLink(tabId: number, token: string, url: string, filename?: string): void {
+export function captureDirectLink(tabId: number, token: string, url: string, filename?: string, pageUrl?: string): void {
   if (!enabledTabs.has(tabId)) throw new Error("无法捕获下载响应，下载未执行。");
-  directLinks.set(token, { url, filename });
+  directLinks.set(token, { url: withoutHash(url), filename, pageUrl });
+}
+
+function withoutHash(url: string): string {
+  const plain = new URL(url);
+  plain.hash = "";
+
+  return plain.href;
+}
+
+function mayDownloadFrom(target: URL, from: URL, pageUrl: string | undefined): boolean {
+  if (isLocalHostOutsidePage(target.hostname, pageUrl)) return false;
+
+  // WHY: a public link may lead back to the very service the page came from, not to another one on the same machine.
+  return !isPrivateOrLocalHost(target.hostname) || isPrivateOrLocalHost(from.hostname) || target.host === new URL(pageUrl!).host;
+}
+
+export function refusedRedirectHost(token: string): string | undefined {
+  return directLinks.get(token)?.refusedHost;
 }
 
 interface Candidate {
@@ -76,10 +97,12 @@ function textBase64(text: string): string {
   return btoa(binary);
 }
 
+async function failRequest(tabId: number, requestId: string): Promise<void> {
+  await chrome.debugger.sendCommand({ tabId }, "Fetch.failRequest", { requestId, errorReason: "Aborted" }).catch(() => {});
+}
+
 async function continueResponse(tabId: number, requestId: string, responseHeaders?: unknown[], responseCode?: number): Promise<void> {
-  await chrome.debugger.sendCommand({ tabId }, "Fetch.continueResponse", { requestId, ...(responseHeaders ? { responseHeaders, responseCode } : {}) }).catch(async () => {
-    await chrome.debugger.sendCommand({ tabId }, "Fetch.failRequest", { requestId, errorReason: "Aborted" }).catch(() => {});
-  });
+  await chrome.debugger.sendCommand({ tabId }, "Fetch.continueResponse", { requestId, ...(responseHeaders ? { responseHeaders, responseCode } : {}) }).catch(() => failRequest(tabId, requestId));
 }
 
 export async function enableDownloadBodyCapture(tabId: number, token: string): Promise<void> {
@@ -270,17 +293,27 @@ export async function handleDownloadBodyCapture(
   if (!requestId) return;
   let status: number | undefined;
   let responseHeaders: unknown[] | undefined;
+  let refused = false;
   try {
     const token = enabledTabs.has(tabId) ? armedToken() : undefined;
     const direct = token ? directLinks.get(token) : undefined;
     const requestUrl = (params.request as Record<string, unknown> | undefined)?.url;
     const matchesDirect = direct && requestUrl === direct.url;
     status = Number(params.responseStatusCode);
-    if (matchesDirect && status >= 300 && status < 400) {
-      const location = header(params, "location");
-      if (location) direct.url = new URL(location, direct.url).href;
+    const location = REDIRECTS.includes(status) ? header(params, "location") : "";
+    if (direct && typeof requestUrl === "string") {
+      const asked = new URL(requestUrl);
+      const next = location ? new URL(location, asked) : asked;
+      const blocked = [asked, next].find(target => !mayDownloadFrom(target, asked, direct.pageUrl));
+      if (blocked) {
+        direct.refusedHost = blocked.host;
+        refused = true;
+        return;
+      }
+      if (matchesDirect) direct.url = withoutHash(next.href);
     }
-    responseHeaders = matchesDirect && status >= 200 && (status < 300 || status >= 400)
+    // WHY: this tab exists only to save one file. A page shown in it could send the browser anywhere, so whatever arrives is saved, never shown.
+    responseHeaders = direct && status >= 200 && !location
       ? [...(Array.isArray(params.responseHeaders) ? params.responseHeaders : []).filter(item =>
         String(item.name).toLowerCase() !== "content-disposition"),
         { name: "Content-Disposition", value: direct.filename
@@ -314,6 +347,7 @@ export async function handleDownloadBodyCapture(
     capturedBytes += actualBytes;
   } catch {
   } finally {
-    await continueResponse(tabId, requestId, responseHeaders, status);
+    if (refused) await failRequest(tabId, requestId);
+    else await continueResponse(tabId, requestId, responseHeaders, status);
   }
 }

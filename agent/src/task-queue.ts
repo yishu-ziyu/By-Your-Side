@@ -154,7 +154,7 @@ export class TaskQueue {
     if (request.taskId) base.taskId = request.taskId;
 
     if (this.list().filter(j => j.state === 'queued' || j.state === 'suspended').length >= this.options.maxWaiting) {
-      return { ...base, status: 'rejected', message: '待办已满，这项要求尚未接收；可以先取消一项待办。' };
+      return { ...base, status: 'rejected', recovery: 'retry', message: '待办已满，这项要求尚未接收；可以先取消一项待办。' };
     }
 
     base.separatePhase = 'active';

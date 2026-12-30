@@ -7,11 +7,12 @@ import {
 } from "../../../shared/protocol.js";
 import type { ConnState } from "../relay.js";
 import {
-  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_DOCUMENT, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, LIVE_MODELS_KEY, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, STEPFUN_PROVIDER_ID, type StoredCredential,
+  ANTIGRAVITY_CATALOG_KEY, CODEX_CATALOG_KEY, CUSTOM_CATALOG_KEY, CUSTOM_PROVIDER_ID, fetchCustomCatalog, INPROC_BACKUP_CONFIG_KEY, INPROC_CONFIG_KEY, INPROC_CREDENTIAL_PREFIX, INPROC_FAST_CONFIG_KEY, INPROC_PORT_NAME, INPROC_VOICE_KEY, INPROC_VOICE_MODEL_KEY, installVoiceHeaderRule, LIVE_MODELS_KEY, modelCredential, OPENDESIGN_BASE_URL, OPENDESIGN_CATALOG_KEY, OPENDESIGN_PROVIDER_ID, pickCredentials, resolveVoiceKey, STEPFUN_PROVIDER_ID, type StoredCredential,
 } from "../inproc/shared.js";
 import { isObjectValue as isRecord } from "../../../shared/record.js";
 import { CORE_SETTING_KEYS } from "../shared/core-settings.js";
 import { CONNECTION_PREFIX, credentialContents, credentialFingerprint, modelConfig, readConnections, withModelSettings } from "../shared/connections.js";
+import { ensureInprocDocument } from "./inproc-document.js";
 
 const LIVE_LIST_FRESH_MS = 10 * 60_000;
 
@@ -385,11 +386,7 @@ export class Uplink {
     this.connectStarted = performance.now();
 
     try {
-      const existing = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
-
-      if (existing.length === 0) {
-        await chrome.offscreen.createDocument({ url: INPROC_DOCUMENT, reasons: [chrome.offscreen.Reason.WORKERS, chrome.offscreen.Reason.USER_MEDIA], justification: "Run the agent loop inside the extension and record push-to-talk speech" });
-      }
+      await ensureInprocDocument();
     } catch (err) {
       if (this.link !== opening) return;
       const detail = `助手没有启动：${err instanceof Error ? err.message : String(err)}`;

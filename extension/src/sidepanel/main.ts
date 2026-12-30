@@ -3609,7 +3609,7 @@ function runCheckStatus(run: RunHost): { text: string; tone: "ok" | "warn" | nul
   if (run.check === "done") return run.answer?.hostNote
     ? { text: "页面结果还没核实", tone: "warn" }
     : { text: "已核对页面", tone: "ok" };
-  const notDone = run.receipt.failed ? `有 ${run.receipt.failed} 步没做成` : "还没做成";
+  const notDone = run.receipt.failed ? `有 ${run.receipt.failed} 步没做成` : "还没做完";
 
   if (run.check === "not_done") return resumeCardShown() ? null : { text: notDone, tone: "warn" };
 
@@ -6047,13 +6047,6 @@ materialsTray = new MaterialsTray({
     if (!send({ type: "task_action", request })) { noticeSendFailed(); return false; }
     materialsTray?.noteRequestSent(request);
     return true;
-  },
-  onReceiptDetails: (receipt) => {
-    const card = receiptMessages.get(`${receipt.conversationId}:${receipt.retryOf ?? receipt.requestId}`);
-
-    if (card instanceof HTMLDetailsElement) card.open = true;
-    card?.scrollIntoView({ block: "nearest", behavior: "instant" });
-    card?.querySelector<HTMLElement>("summary,button")?.focus({ preventScroll: true });
   },
   page: () => activeTabInfo ? { tabId: activeTabInfo.id, title: activeTabInfo.title, url: activeTabInfo.url } : null,
   selection: () => pendingAsk,

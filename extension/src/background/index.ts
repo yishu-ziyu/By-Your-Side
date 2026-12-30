@@ -7,6 +7,7 @@ import { assertSameDocument, refreshObservedDocument } from './observation-docum
 import { readCurrentDocument } from './exec/page-readiness.js';
 import {
   advanceConversationTurn,
+  fillsUndoneActivity,
   assertNavigateAllowedByActivity,
   bindConversationWorkingTab,
   clearConversationTabActivity,
@@ -24,6 +25,7 @@ import { ConversationOpenings, type PageSession } from "./page-session.js";
 import { INPROC_CONFIG_KEY, REFRESH_LIVE_MODELS } from "../inproc/shared.js";
 import { installEdgePill } from "./edge-pill.js";
 import { EDGE_TASK_ABORT, EDGE_TASK_STEER, SOFT_YIELD_RESUME } from "../shared/edge-pill.js";
+import { YIELD_USER_TOUCHED_REFUSAL } from "../../../shared/soft-yield.js";
 import { createBackgroundSoftYield } from "./soft-yield.js";
 import { installFloatCard } from "./float-card.js";
 import { installMarginalia } from "./marginalia.js";
@@ -101,7 +103,7 @@ import { ASK_MENU_ID, ASK_STORE, EXPLAIN_PROMPT, TEACH_MENU_ID, TEACH_PAGE_DRAFT
 import { tabOwnership } from "./tab-ownership.js";
 import { installConnector } from "./connector.js";
 import { attachAntigravityHost } from "./antigravity.js";
-import { fillUndoView, noteFillUndoRun, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo } from "./fill-undo.js";
+import { fillUndoView, noteFillUndoRun, resetFillUndo, restoreFills, unwatchFillUndo, watchFillUndo, writtenFields } from "./fill-undo.js";
 import {
   clearCursorStatus,
   clearAmbientCursorStatus,
@@ -139,6 +141,7 @@ const unguardedHandlers = {
   disarm_event: (p, sid) => disarmEvent(p, sid),
   consume_events: (p, sid) => consumeEvents(p, sid),
   dialog_info: (p, sid) => dialogInfo(p, sid),
+  field_history: async (_p, sid) => ({ fields: await writtenFields(parseExecutionKey(sid).conversationId) }),
 } satisfies Partial<Record<ToolName, Handler>>;
 
 let selectedConversationId = "default";
@@ -420,7 +423,8 @@ const HISTORY_PREFIX = "history:";
 
 const HISTORY_CLEAN_SCHEMA_KEY = "sideagent_history_clean_v";
 
-const HISTORY_CLEAN_SCHEMA_VERSION = 1;
+// WHY: cleanStoredHistory 的规则每多一条就加一，清理过一遍的旧档才会再过一次。
+const HISTORY_CLEAN_SCHEMA_VERSION = 2;
 
 const HISTORY_META_KEY = "sideagent_history_meta_v1";
 
@@ -2970,7 +2974,7 @@ const MIGRATED_GUARD_TOOLS: ReadonlySet<ToolName> = new Set([
   "scroll",
 ]);
 
-const TABLESS_TOOLS: ReadonlySet<string> = new Set(["open_tab", "list_tabs", "get_active_tab", "tab_ownership", "fetch", "observe_page"]);
+const TABLESS_TOOLS: ReadonlySet<string> = new Set(["open_tab", "list_tabs", "get_active_tab", "tab_ownership", "fetch", "observe_page", "field_history"]);
 
 async function requestConfirmTab(key: string): Promise<number> {
   const tab = await resolveReadableTab(undefined, key).catch(() => null);
@@ -2997,7 +3001,7 @@ async function executeToolCall(
   const verifyDispatch = () => {
     checkIdentity();
     if (pageState && WRITE_TOOL_SET.has(name) && !pageState.canWrite()) {
-      throw notExecuted(new Error("页面经过手动操作，请重新读取这一页，再按最新内容继续。"));
+      throw notExecuted(new Error(YIELD_USER_TOUCHED_REFUSAL));
     }
   };
   const checkDispatch = async () => { verifyDispatch(); await checkContinuationPage(); verifyDispatch(); };
@@ -3436,7 +3440,7 @@ async function handleHandback(remoteRequestId?:string): Promise<void> {
   }
 
   if (!teamHeld()) {
-    emitNotice("现在不是你在操作页面，不用交还。");
+    emitNotice("页面现在没有交给你，这一步不用做。");
 
     return;
   }
@@ -3993,7 +3997,9 @@ function handlePanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
         break;
       case "fill_undo":
         if (lastStatus !== "idle" || inFlightToolIds.size > 0) broadcast({ kind: "fill_undo", undo: fillUndoView(conversationId), refused: "busy" });
-        else void restoreFills(conversationId);
+        else void restoreFills(conversationId).then(undone => {
+          for (const { tabId, fields } of undone) uplink.sendClientMessage({ type: "tab_activity", tabId, activity: fillsUndoneActivity(tabId, fields) });
+        });
         break;
       case "page_refs_check": {
         void (async () => {
