@@ -241,11 +241,13 @@
 
 .gc-sketches { display: flex; flex-direction: column; gap: var(--s-3); }
 .gc-sketch { display: flex; flex-direction: column; gap: var(--s-2); min-width: 0; }
-.gc-sketch-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--s-2); }
-.gc-sketch-origin { font-size: var(--fs-micro); color: var(--text-tertiary); overflow-wrap: anywhere; }
+.gc-sketch-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s-2); }
+.gc-sketch-mark { padding: 0 6px; border: 1px dashed var(--text-secondary); border-radius: var(--r-tail); font-size: var(--fs-micro); font-weight: 500; color: var(--text-primary); white-space: nowrap; }
+.gc-sketch-mark.is-incomplete { border-style: solid; border-color: var(--warn); }
+.gc-sketch-origin { margin-left: auto; font-size: var(--fs-micro); color: var(--text-secondary); overflow-wrap: anywhere; }
 .gc-sketch-origin .prose-cite { color: var(--text-primary); }
 .gc-sketch-name { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
-.gc-sketch-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: var(--s-3) 10px; border-radius: var(--radius-inner); background: var(--well); cursor: default; user-select: none; }
+.gc-sketch-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px; border-radius: var(--radius-inner); background: var(--well); cursor: default; user-select: none; }
 .gc-sketch-float, .gc-sketch-trigger { box-sizing: border-box; max-width: 100%; border: 1px solid var(--text-tertiary); border-radius: var(--s-2); background: var(--content-bg); overflow-wrap: anywhere; }
 .gc-sketch-float { position: relative; display: flex; flex-direction: column; gap: 2px; width: min(100%, 220px); padding: var(--s-2) 10px; font-size: var(--fs-meta); line-height: 1.5; }
 .gc-sketch-float.is-tip { width: auto; padding: 3px var(--s-2); }
@@ -253,17 +255,18 @@
 .gc-sketch-float.has-close { padding-right: 28px; }
 .gc-sketch-float.has-close::before { content: "×"; position: absolute; top: 3px; right: 9px; font-size: var(--fs-read); line-height: 1.5; color: var(--text-secondary); }
 .gc-sketch-heading { font-weight: 600; color: var(--text-primary); }
-.gc-sketch-body { color: var(--text-secondary); }
-.is-tip .gc-sketch-body { color: var(--text-primary); }
+.gc-sketch-body { color: var(--text-primary); }
 .gc-sketch-link { color: var(--text-primary); text-decoration: underline; text-underline-offset: 2px; }
 .gc-sketch-trigger { position: relative; padding: 3px 10px; font-size: var(--fs-meta); line-height: 1.5; color: var(--text-primary); }
 .gc-sketch[data-sketch="tooltip"] .gc-sketch-trigger::after { content: ""; position: absolute; right: -5px; bottom: -8px; width: 11px; height: 16px; background: var(--text-primary); clip-path: polygon(0 0, 0 82%, 26% 62%, 44% 100%, 62% 92%, 44% 56%, 80% 56%); }
 .gc-sketch[data-sketch="popover"] .gc-sketch-trigger { box-shadow: inset 0 0 0 1px var(--text-tertiary); }
 .msg.assistant.markdown .gc-sketch-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--s-2); margin: 0; font-size: var(--fs-meta); line-height: 1.5; }
 .msg.assistant.markdown .gc-sketch-facts :is(dt, dd) { margin: 0; min-width: 0; font-weight: 400; overflow-wrap: anywhere; }
-.gc-sketch-facts dt { color: var(--text-tertiary); }
+.gc-sketch-facts dt { color: var(--text-secondary); }
 .gc-sketch-facts dd { color: var(--text-primary); }
-.gc-sketch-hint { font-size: var(--fs-micro); color: var(--text-tertiary); }
+.gc-sketch-note { font-size: var(--fs-meta); color: var(--text-primary); }
+.gc-sketch-late, .gc-sketch:not(.gc-ph) > .gc-bar { display: none; }
+.gc-sketch:not(.gc-ph) > .gc-sketch-late { display: flex; }
 .gc-sketch.gc-ph { min-height: 120px; justify-content: center; padding: var(--s-3); border-radius: var(--radius-inner); background: var(--well); }
 
 .gc-ph { animation: gcContentIn var(--d-state) var(--e-enter) var(--d-micro) both; }

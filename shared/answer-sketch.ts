@@ -23,93 +23,213 @@ export const MAX_SKETCHES = 4;
 
 export type SketchCite = { node: string; source: string; anchor: string };
 
-export type Sketch = { id: string; kind?: SketchKind; text: Partial<Record<Field, string>>; dismiss: boolean; cites?: SketchCite[] };
+export type Sketch = {
+  id: string;
+  kind?: SketchKind;
+  text: Partial<Record<Field, string>>;
+  dismiss: boolean;
+  unknownKind?: string;
+  others: Array<{ name: string; text: string }>;
+  raw?: string;
+  incomplete: boolean;
+  late: boolean;
+  cites?: SketchCite[];
+};
 
-const TAG = /<sketch\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:([^<]*)<\/sketch>)?/g;
+export type SketchGroup = { sketches: Sketch[]; cut: boolean; stray: number };
 
-const CITE = /<cite\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:[^<]*<\/cite>)?/g;
+const TAG = /<sketch(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:([^<]*)<\/sketch>)?/y;
 
-const LEFTOVER = /<sketch\b[^<]*/g;
+const CITE = /<cite(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>(?:[^<]*<\/cite>)?/y;
+
+const ATTRIBUTE = /(?<=^|[\s"'])([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+const OPEN_ATTRIBUTE = /(?<=^|[\s"'])([\w-]+)\s*=\s*(?:"([^"]*)|'([^']*))$/;
+
+// WHY: 引号没配对时，坏掉的一块只算到下一个已知标记或空行，免得把后面写对的内容一起吞掉。
+const BOUNDARY = /<\/?(?:sketch|cite|card|button|source|callout|stat|step|steps|option|table|tr|check|checklist|field|input|diagram)(?=[\s/>])|\n[^\S\n]*\n/g;
 
 // SAFETY: 去掉控制字符和文字方向控制符，免得示意里的字看起来和实际内容不一样。
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/g, " ").trim();
 
-function attributes(source: string): Map<string, string> {
-  const out = new Map<string, string>();
+function matchAt(pattern: RegExp, text: string, at: number): RegExpExecArray | null {
+  pattern.lastIndex = at;
 
-  for (const m of source.matchAll(/([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g)) out.set(m[1]!, clean(m[2] ?? m[3] ?? ""));
-
-  return out;
+  return pattern.exec(text);
 }
 
-function drawableKind(kind: string, text: Sketch["text"], dismiss: boolean): SketchKind | undefined {
-  if (!Object.hasOwn(SKETCH_KINDS, kind)) return undefined;
-  const known = kind as SketchKind;
-  const spec: SketchSpec = SKETCH_KINDS[known];
-  const complete = !!text.name && !!text.opens && spec.needs.every((slot) => text[slot]);
-  const fitting = SLOTS.every((slot) => !text[slot] || spec.needs.includes(slot) || spec.may.includes(slot)) && (!dismiss || spec.dismiss);
-  const bounded = FIELDS.every((field) => [...(text[field] ?? "")].length <= LIMITS[field]);
+function attributes(source: string): { values: Map<string, string>; wellFormed: boolean } {
+  const values = new Map<string, string>();
+  let repeated = false;
+  const rest = source.replace(ATTRIBUTE, (_all, name: string, double?: string, single?: string) => {
+    repeated ||= values.has(name);
+    values.set(name, clean(double ?? single ?? ""));
 
-  return complete && fitting && bounded ? known : undefined;
+    return " ";
+  });
+  const flags = rest.split(/[\s/]+/).filter(Boolean);
+
+  for (const flag of flags) if (flag === "dismiss") values.set(flag, "");
+
+  return { values, wellFormed: !repeated && flags.every((flag) => flag === "dismiss") };
 }
 
-function readSketch(source: string, inner: string): Sketch | undefined {
-  const attrs = attributes(source);
-  const text: Sketch["text"] = {};
+const blank = (): Sketch => ({ id: "", text: {}, dismiss: false, others: [], incomplete: true, late: false });
 
-  for (const field of FIELDS) {
-    const value = attrs.get(field);
+function rawSketch(source: string): Sketch | undefined {
+  const raw = clean(source.replace(/^<sketch/, "").replace(/[\w-]+\s*=\s*["'“”]/g, " ").replace(/\/?>\s*$/, "").replace(/["'“”]/g, " "));
 
-    if (value) text[field] = value;
+  return raw ? { ...blank(), raw } : undefined;
+}
+
+function fieldsSketch(values: Map<string, string>, inner: string): Sketch {
+  const sketch = blank();
+  const { text } = sketch;
+
+  for (const [name, value] of values) {
+    if (!value || name === "id" || name === "kind" || name === "dismiss") continue;
+    if (Object.hasOwn(LIMITS, name)) text[name as Field] = value;
+    else sketch.others.push({ name, text: value });
   }
   const extra = clean(inner);
 
   if (extra) text.note = [text.note, extra].filter(Boolean).join(" ");
-  if (!Object.keys(text).length) return undefined;
-  const dismiss = attrs.has("dismiss") && attrs.get("dismiss") !== "false";
-  const kind = attrs.get("kind") ?? "";
+  sketch.dismiss = values.has("dismiss") && values.get("dismiss") !== "false";
+  sketch.id = values.get("id") || text.name || "";
+  const kind = values.get("kind") ?? "";
 
-  return { id: attrs.get("id") || text.name || "", kind: drawableKind(kind, text, dismiss), text, dismiss };
+  if (!Object.hasOwn(SKETCH_KINDS, kind)) {
+    if (kind) sketch.unknownKind = kind;
+    sketch.incomplete = !kind || !text.name;
+
+    return sketch;
+  }
+  const known = kind as SketchKind;
+  const spec: SketchSpec = SKETCH_KINDS[known];
+  sketch.incomplete = !text.name || !text.opens || spec.needs.some((slot) => !text[slot]);
+  const fitting = SLOTS.every((slot) => !text[slot] || spec.needs.includes(slot) || spec.may.includes(slot)) && (!sketch.dismiss || spec.dismiss);
+  const bounded = FIELDS.every((field) => [...(text[field] ?? "")].length <= LIMITS[field]);
+
+  if (!sketch.incomplete && fitting && bounded && !sketch.others.length) sketch.kind = known;
+
+  return sketch;
 }
 
-function salvage(source: string): Sketch | undefined {
-  const note = clean(source.replace(/^<sketch\b/, "").replace(/\b[\w-]+\s*=\s*["']/g, " ").replace(/\/>|["'>]/g, " "));
+const hasContent = (sketch: Sketch) => !!sketch.raw || !!sketch.unknownKind || sketch.others.length > 0 || Object.keys(sketch.text).length > 0;
 
-  return note ? { id: "", text: { note }, dismiss: false } : undefined;
+function openValue(source: string): Map<string, string> | undefined {
+  const open = OPEN_ATTRIBUTE.exec(source);
+  const settled = (open ? source.slice(0, open.index) : source).replace(/^<sketch/, "").replace(/(?<=[\s"'])(?!dismiss\b)[\w-]*\s*=?\s*$/, "");
+  const { values, wellFormed } = attributes(settled);
+
+  if (!wellFormed || (open && values.has(open[1]!))) return undefined;
+
+  return open ? values.set(open[1]!, clean(open[2] ?? open[3] ?? "")) : values;
 }
 
-export function takeSketches(body: string, closed: boolean): { body: string; sketches: Sketch[] } {
-  if (!body.includes("<sketch")) return { body, sketches: [] };
+function unfinishedSketch(source: string): Sketch | undefined {
+  const values = openValue(source);
+
+  if (!values) return rawSketch(source);
+  const sketch = fieldsSketch(values, "");
+
+  return hasContent(sketch) ? { ...sketch, kind: undefined, incomplete: true } : undefined;
+}
+
+type Piece = { end: number; sketch?: Sketch; openEnded: boolean };
+
+function readAt(text: string, at: number): Piece {
+  const tag = matchAt(TAG, text, at);
+  const parsed = tag && attributes(tag[1]!);
+
+  if (tag && parsed?.wellFormed) {
+    const sketch = fieldsSketch(parsed.values, tag[2] ?? "");
+
+    return { end: at + tag[0].length, sketch: hasContent(sketch) ? sketch : undefined, openEnded: false };
+  }
+  const rest = text.slice(at);
+  // WHY: 正在写的那句话里可能提到 <button> 这类字样；到目前为止写法都对，就整段算这一块，不能在那里截断。
+  const stillWriting = !/\n[^\S\n]*\n/.test(rest) && openValue(rest);
+  const end = stillWriting ? text.length : matchAt(BOUNDARY, text, at + 1)?.index ?? text.length;
+
+  return { end, sketch: unfinishedSketch(text.slice(at, end)), openEnded: end === text.length };
+}
+
+const START = /<sketch(?=[\s/>])/g;
+
+export function takeSketches(body: string, closed: boolean): SketchGroup & { body: string } {
   const sketches: Sketch[] = [];
-  const place = (sketch: Sketch | undefined) => {
-    if (!sketch) return "";
-    if (sketches.length >= MAX_SKETCHES) sketch.kind = undefined;
+  let out = "";
+  let at = 0;
 
-    return `<sketch-at n="${sketches.push(sketch) - 1}" />`;
-  };
-  let rest = body.replace(TAG, (_all, attrs: string, inner: string | undefined) => place(readSketch(attrs, inner ?? "")));
+  for (let m = matchAt(START, body, 0); m; m = matchAt(START, body, at)) {
+    const { end, sketch, openEnded } = readAt(body, m.index);
+    out += body.slice(at, m.index);
+    at = end;
+    const late = openEnded && !closed;
 
-  if (!closed) return { body: rest, sketches };
-  rest = rest.replace(LEFTOVER, (all) => (all.startsWith("<sketch-at") ? all : place(salvage(all))));
-  for (const sketch of sketches) sketch.cites = [];
-  rest = rest.replace(CITE, (all, attrs: string) => {
-    const cite = attributes(attrs);
-    const node = cite.get("node");
+    if (!sketch && !late) continue;
+    const item = { ...(sketch ?? blank()), late };
+
+    if (sketches.length >= MAX_SKETCHES) item.kind = undefined;
+    out += `<sketch-at n="${sketches.push(item) - 1}" />`;
+  }
+  if (!sketches.length) return { body: out + body.slice(at), sketches, cut: false, stray: 0 };
+  if (closed) for (const sketch of sketches) sketch.cites = [];
+  let stray = 0;
+  const forDiagram = body.includes("<diagram>");
+  const rest = (out + body.slice(at)).replace(/<cite(?=[\s/>])[\s\S]*?(?:<\/cite>|(?=<cite[\s/>])|$)/g, (piece) => {
+    const tag = matchAt(CITE, piece, 0);
+    const values = tag && attributes(tag[1]!).values;
+    const node = values?.get("node");
     const owner = node ? sketches.find((sketch) => sketch.id === node || sketch.text.name === node) : undefined;
 
-    if (!node || !owner) return all;
-    owner.cites!.push({ node, source: cite.get("source") ?? "", anchor: cite.get("anchor") ?? "" });
+    if (!node || !owner) {
+      if (!forDiagram && (tag || closed)) stray += 1;
 
-    return "";
+      return piece;
+    }
+    (owner.cites ??= []).push({ node, source: values?.get("source") ?? "", anchor: values?.get("anchor") ?? "" });
+
+    return piece.slice(tag![0].length);
   });
 
-  return { body: rest, sketches };
+  return { body: rest, sketches, cut: !closed, stray };
+}
+
+export function bareSketchesEnd(text: string, start: number): { end: number; writing: boolean; openEnded: boolean } {
+  let end = start;
+
+  for (;;) {
+    const next = end + /^\s*/.exec(text.slice(end))![0].length;
+
+    if (matchAt(START, text, next)?.index === next) {
+      const piece = readAt(text, next);
+      end = piece.end;
+      if (piece.openEnded) return { end, writing: true, openEnded: true };
+      continue;
+    }
+    const cite = matchAt(CITE, text, next);
+
+    if (cite) {
+      end = next + cite[0].length;
+      // WHY: 来源的内容都在标记里，只差收尾的 </cite> 时已经收全，不算没写完，也别把半个收尾标记当正文。
+      if (!/(?:\/|<\/cite)>$/.test(cite[0]) && /^[^<]*(?:<\/?[a-z]*)?$/.test(text.slice(end))) return { end: text.length, writing: true, openEnded: false };
+      continue;
+    }
+    const rest = text.slice(next);
+    const half = /^<(?:s(?:k(?:e(?:t(?:ch?)?)?)?)?|c(?:i(?:te?)?)?)?$|^<cite\s(?:"[^"]*"|[^">])*(?:"[^"]*)?$/.test(rest);
+
+    return half ? { end: text.length, writing: true, openEnded: true } : { end, writing: !rest, openEnded: false };
+  }
 }
 
 export function sketchFacts(sketch: Sketch): Array<{ label: string; text: string }> {
   const { opens, closes, note } = sketch.text;
+  const others = sketch.others.map(({ name, text }) => `${name}「${text}」`).join("，");
+  const rows: Array<[string, string | undefined]> = [["出现", opens], ["关闭", closes], ["说明", note], ["种类", sketch.unknownKind], ["其他", others], ["收到的文字", sketch.raw]];
 
-  return [{ label: "出现", text: opens }, { label: "关闭", text: closes }, { label: "说明", text: note }].flatMap(({ label, text }) => (text ? [{ label, text }] : []));
+  return rows.flatMap(([label, text]) => (text ? [{ label, text }] : []));
 }
 
 export function sketchSample(sketch: Sketch): string {
@@ -125,7 +245,17 @@ export function sketchClaim(sketch: Sketch): string {
   return [sketch.text.name, ...sketchFacts(sketch).map(({ label, text }) => `${label}：${text}`)].filter(Boolean).join("；");
 }
 
-export function sketchMarkdown(sketch: Sketch, sources?: AnswerSourceMap): string {
+export const SKETCH_INCOMPLETE = "内容不完整";
+
+export function sketchGroupNotes({ sketches, cut, stray }: SketchGroup): { cut?: string; stray?: string } {
+  const told = sketches.some((sketch) => sketch.late && hasContent(sketch));
+
+  return { cut: cut && !told ? "回答没有写完，后面的内容或来源可能缺失" : undefined, stray: stray ? `有 ${stray} 处来源未能核对` : undefined };
+}
+
+export const isEmptySketch = (sketch: Sketch) => !hasContent(sketch);
+
+function sketchMarkdown(sketch: Sketch, sources?: AnswerSourceMap): string {
   const sample = sketchSample(sketch);
   const lines = [...sketchFacts(sketch).map(({ label, text }) => `${label}：${text}`), ...(sample ? [`示例：${sample}`] : [])];
 
@@ -134,14 +264,13 @@ export function sketchMarkdown(sketch: Sketch, sources?: AnswerSourceMap): strin
     const excerpt = match && capturedExcerpt(match);
     lines.push(!excerpt ? "来源未能核对" : `来源：“${excerpt.text}”${excerpt.url ? ` [查看原文](${excerpt.url})` : `（${excerpt.from}）`}`);
   }
+  const title = [sketch.text.name && `**${sketch.text.name}**`, sketch.incomplete && `（${SKETCH_INCOMPLETE}）`].filter(Boolean).join("");
 
-  return sketch.text.name ? [`- **${sketch.text.name}**`, ...lines.map((line) => `  - ${line}`)].join("\n") : lines.map((line) => `- ${line}`).join("\n");
+  return title ? [`- ${title}`, ...lines.map((line) => `  - ${line}`)].join("\n") : lines.map((line) => `- ${line}`).join("\n");
 }
 
-export function bareSketchesAsText(prose: string): string {
-  return prose.replace(TAG, (_all, attrs: string, inner: string | undefined) => {
-    const sketch = readSketch(attrs, inner ?? "");
+export function sketchesMarkdown(group: SketchGroup, sources?: AnswerSourceMap): string {
+  const notes = sketchGroupNotes(group);
 
-    return sketch ? `\n\n${sketchMarkdown(sketch)}\n\n` : "";
-  });
+  return [...group.sketches.filter(hasContent).map((sketch) => sketchMarkdown(sketch, sources)), ...[notes.stray, notes.cut].flatMap((note) => (note ? [`\n${note}`] : []))].join("\n");
 }

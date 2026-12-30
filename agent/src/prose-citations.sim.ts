@@ -182,4 +182,7 @@ test("示意里的出处和正文出处走同一套核对、保存和局部修�
   let streamed: ReturnType<typeof store.cited> = [];
   for (let end = 1; end <= reply.length; end += 1) streamed = store.cited(reply.slice(0, end));
   assert.deepEqual(streamed.map((source) => source.id), [id]);
+  assert.deepEqual(new AnswerSources().cited(reply), []);
+  const interrupted = reply.replace("</card>", '<cite node="tip" source="');
+  assert.deepEqual(store.cited(interrupted).map((source) => source.id), [id], "回答中断时，已经写完的来源也要跟着保存");
 });

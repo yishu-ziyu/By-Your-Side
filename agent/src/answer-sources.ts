@@ -24,7 +24,7 @@ export function citationEvidence(text: string, sources?: ReadonlyMap<string, Ans
     };
   };
   const blocks = parts.flatMap(part => 'card' in part && part.card ? part.card.blocks : []);
-  const sketchItems = blocks.flatMap(block => block.kind === 'sketches' ? block.items : [])
+  const sketchItems = blocks.flatMap(block => block.kind === 'sketches' ? block.sketches : [])
     .flatMap(sketch => (sketch.cites ?? []).map(cite => cited(cite.node, sketchClaim(sketch), cite, true)));
   const diagramItems = blocks
     .flatMap(block => block.kind === 'diagram' ? Object.entries(block.cites).flatMap(([node, cite]) => {
@@ -49,7 +49,7 @@ const REBUILD_DELTA_THRESHOLD = 16;
 const CITE_CACHE_LIMIT = 512;
 const CITE_DELTA_TRIGGER_RE = /[>`~]/;
 const CITE_CLOSE_OR_FENCE_RE = /<\/cite>|\/>|<\/(?:card|diagram|app|ui)>|[`~]/;
-const NON_PLAIN_PROSE_RE = /[`~]|<(?:card|app|ui)[\s>]|(?:^|\n)<diagram>/;
+const NON_PLAIN_PROSE_RE = /[`~]|<(?:card|app|ui|sketch)[\s>]|(?:^|\n)<diagram>/;
 
 interface CandidateNeedle {
   source: AnswerSource;

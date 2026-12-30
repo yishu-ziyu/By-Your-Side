@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { answerMarkdown, answerSpeech, blockCites, cardPreview, splitAnswer } from "./answer-cards.js";
 import type { Sketch } from "./answer-sketch.js";
+import { IncrementalBlockFreezer } from "./block-freezer.js";
 
 const TIP = '<sketch id="tip" kind="tooltip" name="Tooltip" opens="悬停或聚焦" closes="移开就消失" trigger="复制" body="复制链接" />';
 const POP = '<sketch id="pop" kind="popover" name="Popover" opens="点击" closes="点 × 或外面" trigger="工作区" heading="什么是工作区" body="一组共享设置的项目" link="了解更多" dismiss />';
 const cards = (text: string) => splitAnswer(text).flatMap((part) => ("card" in part && part.card ? [part.card] : []));
-const sketches = (inside: string, tail = "</card>"): Sketch[] => cards(`<card title="对比">${inside}${tail}`).flatMap((card) => card.blocks.flatMap((block) => (block.kind === "sketches" ? block.items : [])));
+const sketches = (inside: string, tail = "</card>"): Sketch[] => cards(`<card title="对比">${inside}${tail}`).flatMap((card) => card.blocks.flatMap((block) => (block.kind === "sketches" ? block.sketches : [])));
 
 test("支持的两种浮层按同一套字段画出，连续的示意归在一组", () => {
   assert.deepEqual(sketches(TIP + POP).map((s) => [s.kind, s.text.name, s.dismiss]), [["tooltip", "Tooltip", false], ["popover", "Popover", true]]);
@@ -32,13 +33,38 @@ test("种类不认识、缺必填、超长、放了这种浮层没有的内容�
   }
 });
 
-test("引号没配对或写在卡片外面，仍留下文字", () => {
-  const broken = answerMarkdown('<card title="对比"><sketch kind="tooltip" name="Tooltip opens="悬停" body="复制链接" /></card>');
-  for (const word of ["Tooltip", "悬停", "复制链接"]) assert.ok(broken.includes(word), broken);
-  assert.doesNotMatch(broken, /<sketch|sketch-at/);
-  const bare = answerMarkdown(`结论。\n${TIP}`);
-  assert.match(bare, /\*\*Tooltip\*\*[\s\S]*悬停或聚焦[\s\S]*复制链接/);
-  assert.doesNotMatch(bare, /<sketch/);
+test("坏字段：不认识的、重复的、引号没配对的，文字都留下并标明，后面写对的照常画", () => {
+  const good = POP;
+  const cases: Array<[string, string[]]> = [
+    [TIP.replace("note", "note").replace(" />", ' hint="只放纯文字" />'), ["hint「只放纯文字」", "复制链接"]],
+    [TIP.replace(" />", ' href="https://evil.example/x" onclick="run()" />'), ["href「https://evil.example/x」", "onclick「run()」"]],
+    [TIP.replace(" />", ' name="另一个名字" />'), ["Tooltip", "另一个名字", "悬停或聚焦"]],
+    ['<sketch kind="tooltip" name="Tooltip opens="悬停" body="复制链接" />', ["Tooltip", "悬停", "复制链接"]],
+    ["<sketch kind=“tooltip” name=“引号打错” body=“复制链接” />", ["引号打错", "复制链接"]],
+    [TIP.replace(" />", ">浮层里另写的一句</sketch>"), ["浮层里另写的一句"]],
+  ];
+
+  for (const [bad, words] of cases) {
+    const both = sketches(bad + good);
+    assert.equal(both.at(-1)?.kind, "popover", bad);
+    const copied = answerMarkdown(`<card title="对比">${bad}${good}</card>`);
+    for (const word of words) assert.ok(copied.includes(word), `${word} 丢了：${copied}`);
+    assert.doesNotMatch(copied, /<sketch|sketch-at/);
+  }
+});
+
+test("缺了必填内容只标明不完整，不替它补", () => {
+  const copied = answerMarkdown(`<card title="对比">${TIP.replace('opens="悬停或聚焦" ', "")}</card>`);
+  assert.match(copied, /\*\*Tooltip\*\*（内容不完整）/);
+  assert.doesNotMatch(copied, /出现/);
+  assert.doesNotMatch(answerMarkdown(`<card title="对比">${TIP}</card>`), /内容不完整|没有写完/);
+});
+
+test("没有卡片外壳也照样画，前后的正文不受影响，代码里的写法原样保留", () => {
+  const text = `开头。\n${TIP}\n${POP}\n\n结尾。`;
+  assert.deepEqual(cards(text).flatMap((card) => card.blocks.map((block) => block.kind === "sketches" && block.sketches.length)), [2]);
+  assert.match(answerMarkdown(text), /^开头。[\s\S]*复制链接[\s\S]*了解更多[\s\S]*结尾。$/);
+  assert.match(answerMarkdown('开头。\n<sketch kind="tooltip" name="坏的\n\n结尾。'), /坏的[\s\S]*\n\n结尾。$/);
   assert.match(answerMarkdown("写法是 `<sketch kind=\"tooltip\" name=\"a\" />`"), /`<sketch kind="tooltip" name="a" \/>`/);
   assert.equal(sketches("<sketch-at n=\"0\" />").length, 0);
 });
@@ -48,14 +74,44 @@ test("超过四个时后面的改成文字，不会少", () => {
   assert.deepEqual(sketches(many).map((s) => !!s.kind), [true, true, true, true, false, false]);
 });
 
-test("边写边显示：写完一个画一个，写到一半的只占位，写完前不下来源结论", () => {
-  const partial = '<sketch id="pop" kind="popover" name="Pop';
-  const [card] = cards(`<card title="对比">${TIP}${partial}`);
-  assert.equal(card!.pending?.tag, "sketch");
-  assert.equal(sketches(TIP + partial, "").length, 1);
-  assert.equal(sketches(TIP, "")[0]!.cites, undefined);
-  assert.deepEqual(sketches(TIP)[0]!.cites, []);
-  for (let end = 1; end <= POP.length; end += 1) assert.doesNotThrow(() => answerMarkdown(`<card title="对比">${TIP}${POP.slice(0, end)}`));
+test("在每个字的位置中断：收到的字都在，没收到的不出现，也说明没写完", () => {
+  const cite = '<cite node="tip" source="s1234abcd" anchor="appear on hover or focus"></cite>';
+  const inside = `${TIP}\n${POP.replace('body="一组共享设置的项目"', "body=\"先点 <button> 再看，it's ok\"")}\n${cite}`;
+
+  for (const [open, close] of [["一句结论。\n<card>\n", "\n</card>"], ["一句结论。\n", ""]] as const) {
+    const whole = open + inside + close;
+    const values = [...whole.matchAll(/(?:name|opens|closes|trigger|heading|body|link)="([^"]*)"/g)].map((m) => ({ from: m.index + m[0].indexOf('"') + 1, text: m[1]! }));
+
+    for (let end = open.length; end < whole.length; end += 1) {
+      const text = whole.slice(0, end);
+      const copied = answerMarkdown(text);
+      const got = values.filter(({ from }) => from < end).map(({ from, text: value }) => value.slice(0, end - from).trim()).filter(Boolean);
+      for (const value of got) assert.ok(copied.includes(value), `断在 ${end}，「${value}」丢了：${copied}`);
+      for (const { text: value } of values.filter(({ from }) => from >= end)) if (!got.some((seen) => seen.includes(value))) assert.ok(!copied.includes(value), `断在 ${end}，还没收到就出现了：${value}`);
+      assert.doesNotMatch(copied, /<sketch|sketch-at|kind=/, `断在 ${end}`);
+      if (open.includes("<card>") && got.length) assert.match(copied, /内容不完整|回答没有写完/, `断在 ${end}：${copied}`);
+      const drawn = cards(text).flatMap((card) => card.blocks.flatMap((block) => (block.kind === "sketches" ? block.sketches : []))).filter((sketch) => sketch.kind).length;
+      assert.equal(drawn, [TIP, "dismiss />"].filter((mark) => text.includes(mark)).length, `断在 ${end}`);
+    }
+  }
+});
+
+test("来源写到一半、写错对象时有说明，已经写完的来源不受影响", () => {
+  const good = '<cite node="tip" source="s1234abcd" anchor="appear on hover"></cite>';
+  assert.equal(sketches(TIP + good + '<cite node="ti', "")[0]!.cites?.length, 1);
+  assert.match(answerMarkdown(`<card>${TIP}${good}<cite node="ti`), /回答没有写完/);
+  for (const half of ["<", "<ci", '<cite node="ti', '<cite node="tip" source="s1234abcd" anchor="a > b']) {
+    const text = `结论。\n${TIP}\n${half}`;
+    assert.match(answerMarkdown(text), /回答没有写完/, half);
+    assert.equal(sketches(TIP).length, cards(text).flatMap((card) => card.blocks).length, half);
+  }
+  for (const tail of ["", "</ci"]) {
+    const text = `结论。\n${TIP}\n<cite node="tip" source="s1234abcd" anchor="appear on hover">${tail}`;
+    assert.equal(cards(text).flatMap((card) => card.blocks.flatMap(blockCites)).length, 1);
+    assert.doesNotMatch(answerMarkdown(text), /<|回答没有写完/);
+  }
+  assert.match(answerMarkdown(`<card>${TIP}<cite node="nobody" source="s1234abcd" anchor="appear on hover"></cite></card>`), /有 1 处来源未能核对/);
+  assert.match(answerMarkdown(`<card>${TIP}<cite node="tip" source="s1234abcd></card>`), /有 1 处来源未能核对/);
 });
 
 test("出处只认助手读过的原文，复制时带上原句和链接，对不上就直说", () => {
@@ -74,4 +130,14 @@ test("朗读和网页上的预览也有内容，文字方向控制符被去掉",
   assert.equal(answerSpeech(`一句结论。\n${alone}`), "一句结论。");
   assert.deepEqual(cardPreview(alone)?.rows, [{ label: "Tooltip", value: "悬停或聚焦", tag: undefined }].map(({ label, value }) => ({ label, value })));
   assert.equal(sketches(TIP.replace("复制链接", `复制${String.fromCodePoint(0x202e)}链接`))[0]!.text.body, "复制 链接");
+});
+
+test("没有外壳时，逐字到达的几块示意始终算一张卡，和重开后一次读入一样", () => {
+  const whole = `开头。\n${TIP}\n${POP}\n<cite node="tip" source="s1234abcd" anchor="appear on hover"></cite>\n\n结尾。`;
+  const freezer = new IncrementalBlockFreezer();
+  for (let end = 1; end < whole.length; end += 1) freezer.update(whole.slice(0, end), false);
+  const live = freezer.update(whole, true).blocks.map((block) => [block.kind, block.raw.trim()]);
+  const reopened = new IncrementalBlockFreezer().update(whole, true).blocks.map((block) => [block.kind, block.raw.trim()]);
+  assert.deepEqual(live, reopened);
+  assert.equal(live.filter(([kind]) => kind === "card").length, 1);
 });

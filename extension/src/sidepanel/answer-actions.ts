@@ -4,6 +4,7 @@ import { Check, createElement as icon, Ellipsis, Undo2 } from "lucide";
 import { WORKING_TABS_STORAGE_KEY, executionKey } from "../../../shared/protocol.js";
 import { tabFileKind } from "../../../shared/tab-icon.js";
 import { imagePlaceholdersAsText } from "../shared/answer-html.js";
+import { sketchesToText } from "./answer-sketch.js";
 import { cachedFaviconDataUrl, resolveRealFaviconDataUrl } from "../shared/favicon-cache.js";
 import { createTabFileIcon } from "../shared/tab-file-icon.js";
 import { noteFailure } from "./sonar-citations.js";
@@ -31,6 +32,7 @@ function answerBody(answer: HTMLElement): HTMLElement {
   const body = visibleBody(answer, CHROME);
   for (const card of body.querySelectorAll('.gen-card[data-face="chart"]')) card.removeAttribute("data-face");
   imagePlaceholdersAsText(body);
+  sketchesToText(body);
 
   return body;
 }

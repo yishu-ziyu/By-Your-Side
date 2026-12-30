@@ -15,7 +15,7 @@ import { createOrb, type OrbHandle } from "./orb.js";
 import { renderMarkdownHtml } from "./markdown.js";
 import { bindAnswerCards, invalidateAppActions, markFreshApp, renderAnswerHtml } from "./answer-cards.js";
 import { appMarkup } from "../../../shared/saved-tools.js";
-import { answerSpeech } from "../../../shared/answer-cards.js";
+import { answerMarkdown, answerSpeech } from "../../../shared/answer-cards.js";
 import { linkifyPageRefs, quotedNames } from "./page-refs.js";
 import { attachAnswerActions as attachCopyActions, dropShowTab, offerWorkingTab, setAnswerTime, siteGlyph } from "./answer-actions.js";
 import { adoptFillUndo, fillUndoOf, fillUndoLabel, handFillUndoToCard, isFillUndoPending, noteFillUndo, requestFillUndo, resetFillUndo, setFillUndoHost } from "./fill-undo.js";
@@ -3719,6 +3719,8 @@ function closeBlocks(): void {
   closeLeadDraft();
 
   if (leadAnswer) {
+    // WHY: 断线时不会再有收尾消息，写到一半的示意要在这里从占位换成已收到的文字。
+    if (/<sketch\s/.test(leadAnswer.text)) revealText(leadAnswer.el, leadAnswer.text, { render: renderMarkdown, live: !isReplayingHistory(), final: true, onProgress: scrollToEnd });
     leadAnswer.el.classList.remove("streaming");
     leadAnswer.phase = "closed";
   }
@@ -3836,8 +3838,9 @@ function appendTrace(pre: HTMLElement, delta: string): void {
   if (!delta) return;
   const text = (traceText.get(pre) ?? "") + delta;
   traceText.set(pre, text);
+  const sketched = /<sketch\s/.test(text);
 
-  if (canAppendTraceFast(delta)) {
+  if (!sketched && canAppendTraceFast(delta)) {
     const last = pre.lastChild;
     if (last && last.nodeType === Node.TEXT_NODE) (last as Text).appendData(delta);
     else pre.append(document.createTextNode(delta));
@@ -3845,7 +3848,8 @@ function appendTrace(pre: HTMLElement, delta: string): void {
     return;
   }
 
-  const parts = text.replace(/\n{2,}/g, "\n").split(/\*\*([^*\n]+)\*\*/g).map((part, i) => {
+  // WHY: 「执行过程」按纯文字显示；示意的写法对用户是代码，先换成可读的文字，没写完的部分照样保留。
+  const parts = (sketched ? answerMarkdown(text, sourceExcerpts) : text).replace(/\n{2,}/g, "\n").split(/\*\*([^*\n]+)\*\*/g).map((part, i) => {
     if (i % 2 === 0) return part;
 
     const strong = document.createElement("strong");

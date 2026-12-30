@@ -324,6 +324,13 @@ class Reveal {
     }
   }
 
+  // WHY: 重开侧栏时示意块已有一版静态内容；接着写之前要先接管它，否则半截和写完的会并排留下。
+  resume(text: string): void {
+    this.target = text;
+    this.entered = true;
+    this.rewind(text.length);
+  }
+
   flush(): void {
     this.cancelTimers();
     this.shown = this.target.length;
@@ -803,6 +810,7 @@ const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: re
 
 export function revealText(el: HTMLElement, text: string, opts: Options & { live: boolean; final: boolean; after?: () => void }): void {
   let reveal = reveals.get(el);
+  const before = el.dataset.markdown;
 
   el.dataset.markdown = text;
   if (!opts.live || reducedMotion()) {
@@ -823,6 +831,7 @@ export function revealText(el: HTMLElement, text: string, opts: Options & { live
   if (!reveal) {
     reveal = new Reveal(el, opts);
     reveals.set(el, reveal);
+    if (before && /<sketch\s/.test(before) && el.childNodes.length) reveal.resume(before);
   }
   reveal.update(text, opts.final, opts.after);
 }

@@ -1,5 +1,5 @@
 import { resolveDiagramCite, stripProseCites, type AnswerSourceMap, type DiagramCite } from "./answer-source.js";
-import { bareSketchesAsText, sketchClaim, sketchMarkdown, takeSketches, type Sketch } from "./answer-sketch.js";
+import { bareSketchesEnd, sketchClaim, sketchesMarkdown, takeSketches, type SketchGroup } from "./answer-sketch.js";
 
 export type RowSource = { tab: string; find: string };
 
@@ -21,12 +21,12 @@ export type Block =
   | { kind: "table"; cols: string[]; rows: Array<{ cells: Cell[]; tag?: string; from?: RowSource }> }
   | { kind: "checks"; items: Array<{ text: string; note?: string }> }
   | { kind: "callout"; tone: "info" | "warn"; text: string }
-  | { kind: "sketches"; items: Sketch[] }
+  | ({ kind: "sketches" } & SketchGroup)
   | { kind: "diagram"; source: string; cites: Record<string, DiagramCite> };
 
 export type CardButton = { label: string; tab?: string; submit?: boolean; primary: boolean };
 
-export type PendingComponent = { tag: "stat" | "step" | "option" | "table" | "tr" | "check" | "callout" | "sketch" | "diagram"; written: string };
+export type PendingComponent = { tag: "stat" | "step" | "option" | "table" | "tr" | "check" | "callout" | "diagram"; written: string };
 
 export type Card = { key: string; title: string; sub?: string; blocks: Block[]; buttons: CardButton[]; source?: string; closed: boolean; numbers: Set<string>; values: Map<string, string>; formulas: boolean; pending?: PendingComponent };
 
@@ -289,6 +289,12 @@ function resolveStatNote(stat: Stat, vars: ReadonlyMap<string, number>): void {
   stat.note = prefix + value;
 }
 
+function markSketches(blocks: Block[], { cut, stray }: SketchGroup): void {
+  const last = blocks.filter((block) => block.kind === "sketches").at(-1);
+
+  if (last) Object.assign(last, { cut, stray });
+}
+
 function parseCard(source: string, closed: boolean): Card | undefined {
   const head = new RegExp(String.raw`^<card${ATTRS}\s*>`).exec(source);
 
@@ -455,16 +461,17 @@ function parseCard(source: string, closed: boolean): Card | undefined {
     } else if (tag === "sketch-at") {
       const sketch = taken.sketches[Number(a.n)];
 
-      if (sketch) group("sketches", () => ({ kind: "sketches", items: [] })).items.push(sketch);
+      if (sketch) group("sketches", () => ({ kind: "sketches", sketches: [], cut: false, stray: 0 })).sketches.push(sketch);
     } else if (tag === "diagram-at" && diagram) {
       for (const c of cites) diagram.cites[c.node] = c.cite;
       card.blocks.push(diagram);
     }
   }
 
-  const lastOpen = closed ? undefined : [...body.matchAll(/<(?:stat|step|option|table|tr|check|callout|sketch)\s/g)].at(-1)?.index;
+  markSketches(card.blocks, taken);
+  const lastOpen = closed ? undefined : [...body.matchAll(/<(?:stat|step|option|table|tr|check|callout)\s/g)].at(-1)?.index;
   const tail = lastOpen === undefined ? "" : body.slice(lastOpen);
-  const open = /^<(stat|step|option|table|tr|check|callout|sketch)\s((?:[^<>"]|"[^"]*")*(?:"[^"]*)?)$/.exec(tail) ?? /^<(callout)\b([^<>]*)>[^<]*(?:<\/?[a-z]*)?$/.exec(tail);
+  const open = /^<(stat|step|option|table|tr|check|callout)\s((?:[^<>"]|"[^"]*")*(?:"[^"]*)?)$/.exec(tail) ?? /^<(callout)\b([^<>]*)>[^<]*(?:<\/?[a-z]*)?$/.exec(tail);
 
   if (diagramAt >= 0 && !closed) card.pending = { tag: "diagram", written: "" };
   else if (open) card.pending = { tag: open[1] as PendingComponent["tag"], written: open[2] ?? "" };
@@ -494,7 +501,7 @@ export function cardEvidence(card: Card): EvidenceRow[] {
   return stats.map((s, i) => ({ label: s.label, value: s.value, formula: s.formula, expr: s.expr, unit: s.unit, source: card.source, tab: named[i] && named.filter((t) => t?.name === named[i]!.name).length === 1 ? named[i]!.tab : undefined }));
 }
 
-const MAY_HAVE_CARD = /<(?:card|app|ui|sketch)[\s>]|(?:^|\n)<diagram>/;
+const MAY_HAVE_CARD = /<(?:card|app|ui)[\s>]|<sketch(?:[\s>]|$)|(?:^|\n)<diagram>/;
 
 function codeRanges(text: string): Array<[number, number]> {
   return [...text.matchAll(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g)]
@@ -519,11 +526,11 @@ export function cardSpans(text: string): CardSpan[] {
   const spans: CardSpan[] = [];
   let at = 0;
 
-  for (const m of masked.matchAll(/<(card|app|ui)[\s>]|(?<=^|\n)<diagram>/g)) {
+  for (const m of masked.matchAll(/<(card|app|ui)[\s>]|(?<=^|\n)<diagram>|<sketch(?=\s)/g)) {
     if (m.index < at || code.some(([a, b]) => m.index >= a && m.index < b)) continue;
 
     if (!m[1]) {
-      const span = bareDiagram(text, m.index);
+      const span = m[0] === "<diagram>" ? bareDiagram(text, m.index) : bareSketches(text, m.index);
       at = span.end;
       spans.push({ tag: "card", ...span });
       continue;
@@ -539,6 +546,12 @@ export function cardSpans(text: string): CardSpan[] {
 }
 
 export type CardSpan = { tag: "card" | "app" | "ui"; start: number; end: number; closed: boolean; bare?: { bodyEnd: number } };
+
+function bareSketches(text: string, start: number): Omit<CardSpan, "tag"> {
+  const { end, writing, openEnded } = bareSketchesEnd(text, start);
+
+  return { start, end: writing ? text.length : end, closed: !openEnded, bare: { bodyEnd: end } };
+}
 
 function bareDiagram(text: string, start: number): Omit<CardSpan, "tag"> {
   const close = text.indexOf("</diagram>", start);
@@ -575,21 +588,19 @@ export function splitAnswer(text: string): AnswerPart[] {
   let at = 0;
 
   for (const span of cardSpans(text)) {
-    parts.push({ prose: withoutBareSketches(text.slice(at, span.start)) });
+    parts.push({ prose: text.slice(at, span.start) });
     const body = span.bare ? `<card>\n${text.slice(span.start, span.bare.bodyEnd)}` : text.slice(span.start, span.closed ? span.end - span.tag.length - 3 : span.end);
 
     parts.push({ card: span.tag === "card" ? parseCard(body, span.closed) : parseApp(body, span.closed, span.tag) });
     at = span.end;
   }
 
-  if (at < text.length) parts.push({ prose: withoutBareSketches(text.slice(at)).replace(/(?:<(?:c(?:a(?:r(?:d)?)?|i(?:t(?:e(?:\s[^>\n]*)?)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|<\/c(?:i(?:t(?:e)?)?)?|\{=[\w-]*)$/, "") });
+  if (at < text.length) parts.push({ prose: text.slice(at).replace(/(?:<(?:sk(?:e(?:t(?:ch?)?)?)?|c(?:a(?:r(?:d)?)?|i(?:t(?:e(?:\s[^>\n]*)?)?)?)?|a(?:p(?:p)?)?)?|(?<=^|\n)<d(?:i(?:a(?:g(?:r(?:a(?:m)?)?)?)?)?)?|<\/c(?:i(?:t(?:e)?)?)?|\{=[\w-]*)$/, "") });
 
   return parts;
 }
 
 const outsideCode = (text: string, edit: (prose: string) => string, omitCode = false) => text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/).map((part, i) => (i % 2 ? omitCode ? "" : part : edit(part))).join("");
-
-const withoutBareSketches = (prose: string) => (prose.includes("<sketch") ? outsideCode(prose, bareSketchesAsText) : prose);
 
 export function resolveProse(prose: string, cards: Card[], mark = (value: string, _id: string) => value): string {
   const values = new Map(cards.flatMap((c) => [...c.values]).reverse());
@@ -721,13 +732,13 @@ export function answerSpeech(text: string): string {
 
   return prose || cards.map(card => {
     const results = card.formulas ? card.blocks.flatMap(block => block.kind === "stats" ? block.items.filter(stat => stat.computed !== undefined).map(stat => `${stat.label} ${stat.value}`) : []) : [];
-    const sketches = card.blocks.flatMap(block => block.kind === "sketches" ? block.items.map(sketchClaim) : []);
+    const sketches = card.blocks.flatMap(block => block.kind === "sketches" ? block.sketches.map(sketchClaim) : []);
     return [card.title, ...results, ...sketches].filter(Boolean).join("；");
   }).filter(Boolean).join("；");
 }
 
 export function blockCites(block: Block): DiagramCite[] {
-  return block.kind === "diagram" ? Object.values(block.cites) : block.kind === "sketches" ? block.items.flatMap((sketch) => sketch.cites ?? []) : [];
+  return block.kind === "diagram" ? Object.values(block.cites) : block.kind === "sketches" ? block.sketches.flatMap((sketch) => sketch.cites ?? []) : [];
 }
 
 export function diagramLabel(source: string, node: string): string {
@@ -753,7 +764,7 @@ export function answerMarkdown(text: string, sources?: AnswerSourceMap): string 
       case "inputs": return b.items.map((v) => `- ${v.label}：${showValue(v.value, v.unit)}`).join("\n");
       case "app": return b.surface === "ui" ? `（界面：${b.title}）` : `（小程序：${b.title}）`;
       case "fields": return b.items.map((f) => `- ${f.label}：${f.value || "（待填）"}${f.options ? `（可选：${f.options.join(" / ")}）` : ""}`).join("\n");
-      case "sketches": return b.items.map((s) => sketchMarkdown(s, sources)).join("\n");
+      case "sketches": return sketchesMarkdown(b, sources);
       case "diagram": return [`\`\`\`mermaid\n${b.source}\n\`\`\``, ...Object.entries(b.cites).map(([node, cite]) => { const c = resolveDiagramCite(cite, sources); return c ? (!("text" in cite) ? `- ${diagramLabel(b.source, node)}：${c.url ? `[查看原文](${c.url})` : c.from ?? "已读取的页面"}` : `- ${diagramLabel(b.source, node)}：“${c.text}”${c.from ? `（${c.from}）` : ""}`) : `- ${diagramLabel(b.source, node)}：来源未能核对`; })].join("\n");
     }
   }), c.source ? `来源：${c.source}` : ""].filter(Boolean).join("\n\n");
@@ -777,7 +788,7 @@ export function cardPreview(text: string, maxRows = 3): CardPreview | null {
       case "steps": return b.items.map((s, i) => ({ label: `${i + 1}. ${s.title}` }));
       case "checks": return b.items.map((c) => ({ label: c.text }));
       case "callout": return [{ label: b.text }];
-      case "sketches": return b.items.map((s) => ({ label: s.text.name ?? "示意", value: s.text.opens }));
+      case "sketches": return b.sketches.map((s) => ({ label: s.text.name ?? "示意", value: s.text.opens }));
       case "diagram":
       case "app":
       case "inputs": return [];
