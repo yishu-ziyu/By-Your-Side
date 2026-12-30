@@ -323,8 +323,9 @@ test("限定校对允许引用已核实的元素与长笔记续读，收窄或�
   assert.ok(!third||!filtered().has(third.id));
   s.publishQuoteSources('<cite source="'+continued.id+'" anchor="第二条笔记后半段的合成续读内容">校对</cite>');
   assert.ok(events.some(e=>(e as {kind:string}).kind==="answer_sources"));
+  const selectedIds:string[]=[target.id,continued.id,fragment.id];
   for(const goal of ["校对最近一条笔记正文","最近两条笔记不读正文"]){
     s.activeGoal=goal;
-    for(const item of [target,continued,fragment])assert.equal(filtered().get(item.id),undefined);
+    for(const id of selectedIds)assert.equal(filtered().get(id),undefined);
   }
 });
