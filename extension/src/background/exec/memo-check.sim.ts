@@ -67,3 +67,23 @@ test("用户改变条数时采用最后的明确范围，后一句没有新数�
   assert.equal(memoReviewRows(first+"\n只需要序号"),3);
   assert.equal(memoReviewRows("不要读正文，只查最近20条，改成最近五条"),5);
 });
+
+test("先把范围归给笔记，再应用改口，不把另一个任务的数字当作笔记条数", () => {
+  const memo="只列最近十三条笔记的图片数量，不要读正文";
+  const form="再核对另一个标签页表单的前两条记录";
+  for (const text of [
+    memo+"；"+form,
+    form+"；"+memo,
+    memo+"然后"+form,
+    memo+"\n"+form,
+    memo+"；表单的前两条改为前五条",
+    memo+"，再看订单前10条的图片数量",
+    memo+"；核对第2个标签页第3行的1300元",
+    "只查最近三条笔记的图片数量，改成最近十三条，不要读正文；"+form,
+    "前八条笔记只看图片数量；"+form+"。笔记改为最近十三条。",
+  ]) assert.equal(memoReviewRows(text),13,text);
+  assert.equal(memoReviewRows("只按图片数看前七条。请勿查看笔记内容。另查工单的前两条记录。"),7);
+  assert.equal(memoReviewRows(memo+"；改为前四条。"+form),4);
+  assert.equal(memoReviewRows("不看正文，只查图片数；"+form),5);
+  assert.equal(memoReviewRows(form),undefined);
+});

@@ -10,12 +10,32 @@ function count(value: string): number | undefined {
   return (tens[1] ? digit(tens[1]) : 1) * 10 + (tens[2] ? digit(tens[2]) : 0);
 }
 
+// WHY: Attach a number to its object before applying corrections. An unqualified revision inherits the last subject, not every prior task.
+function subject(text: string): "memo" | "other" | undefined {
+  const objects = /(笔记|浮墨|flomo|memos?)|表单|表格|订单|发票|邮件|消息|评论|搜索结果|另(?:一)?个?标签页/giu; // WHY: hardcode-ok Mixed requests use the same ordinal syntax for notes and for other lists.
+  const last = [...text.matchAll(objects)].at(-1);
+  if (last) return last[1] ? "memo" : "other";
+}
+
 export function memoRange(text: string): number | undefined {
   const ranges = /(?:最近|最新|前)\s*([0-9]+|[一二三四五六七八九十两]+)\s*(?:条|篇|个)/gu; // WHY: hardcode-ok Only read explicit ranges, never incidental numbers or memo identifiers.
-  const match = [...text.normalize("NFKC").matchAll(ranges)].at(-1);
-  if (!match) return;
-  const n = count(match[1]!);
-  return n && n > 0 ? Math.min(n, MAX_MEMO_ROWS) : undefined;
+  const input = text.normalize("NFKC");
+  let current: ReturnType<typeof subject>, selected: number | undefined;
+  let cursor = 0;
+  for (const range of input.matchAll(ranges)) {
+    const before = input.slice(cursor, range.index);
+    cursor = range.index + range[0].length;
+    const following = input.slice(cursor).match(/^\s*(?:已保存的?|保存的)?\s*(笔记|memos?|表单|表格|订单|邮件|消息|评论)/iu); // WHY: hardcode-ok An immediately following noun binds more tightly than the previous clause.
+    const clause = before.split(/[。;!?，,\n]/u).at(-1)!.trim();
+    const explicit = subject(following?.[1] ?? "") ?? subject(clause);
+    if (following) cursor += following[0].length;
+    current = explicit ?? subject(before) ?? current;
+    const revision = /(?:改成|改为|换成|换为|更正为|调整到|只(?:看|要|查|列)|还是|^就?)\s*$/u.test(clause); // WHY: hardcode-ok A bare revision may replace the previous range, an unrelated numbered task may not.
+    if (current === "other" || (selected !== undefined && !explicit && !revision)) continue;
+    const n = count(range[1]!);
+    if (n && n > 0) selected = Math.min(n, MAX_MEMO_ROWS);
+  }
+  return selected;
 }
 
 export function memoReviewRows(text: string): number | undefined {
