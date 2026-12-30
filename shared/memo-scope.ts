@@ -56,7 +56,7 @@ const otherLimits = (()=>{
   const actions=[
     bind(/(?:打开|访问|点击|点开|跳转到|跟随)/,link,location), // WHY: hardcode-ok Opening a link is not opening the note.
     bind(/(?:下载|保存|打开|上传)/,media,location), // WHY: hardcode-ok Match only an explicit media target.
-    bind(/(?:翻译|机翻)/,body,"",/(?:[成为到]\p{Letter}{1,8}?(?:语|文))?/u.source), // WHY: hardcode-ok Translation instructions can name a target language.
+    bind(/(?:翻译|机翻)/,body,"",/(?:[成为到](?:(?![语文或和与及并也读看查阅])\p{Letter}){1,8}[语文])?/u.source), // WHY: hardcode-ok Stop at the first language suffix. Never absorb a conjunction or reading verb into the language name.
     bind(/(?:修改|更改|编辑|改动?|重写|删除)/,body), // WHY: hardcode-ok A request to leave the text intact still permits proofreading.
   ];
   // WHY: A shared negative governs the entire list. Never discard it while an unrecognised action such as reading the text remains.
