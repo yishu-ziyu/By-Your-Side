@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, walk, type DomNode, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 
 requireHeadless();
@@ -21,10 +21,22 @@ const originals = [
 const firstAnswers = ["这个域名用于在文档示例中使用，无需许可。这不是服务；请避免用于测试和监控目的。", "这个范围用于示例文献记录，无需许可。这不是服务，建议不要用于测试和监控。"];
 const multilingual = '<article>' + originals.map(text => '<p>' + text + '</p>').join('') + '</article>';
 const letterless = '<article><p id="first">Hello world.</p><p id="dash">None.</p></article>';
+const chapterList = [
+  [0, "Intro", "Why the harbour survey exists and what this film covers."],
+  [14, "What is a tide table?", "The uneven edge of a shoreline, and what makes one hard to read."],
+  [82, "Doing it by hand", "Adjusting soundings and line breaks on a chart of two hundred pages."],
+  [132, "The result, and your own taste", "It can look a little too perfect, so loosen the lines yourself."],
+] as const;
+const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}`;
+const chapters = `<main id="chapters"><video></video><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?</button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="captions">Captions on</button></section></main>`;
+const chapterStyle = '<style>body{margin:0}main{display:grid;grid-template-columns:600px 340px;gap:32px;padding:20px;font:16px/1.3 sans-serif}video{width:600px;height:420px;background:#234}ol{list-style:none;margin:0;padding:0;height:420px;overflow:auto}ol button{display:grid;grid-template-columns:40px 1fr;gap:8px;width:100%;padding:10px;border:0;background:none;font:inherit;text-align:left}ol b{display:block}#row{display:flex;gap:8px;width:320px}#row i{flex:0 0 24px}#shelf{display:flex;width:260px}#tight{display:flex;white-space:nowrap}</style><script>window.jumps=[];addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b)window.jumps.push(b.dataset.t)})</script>';
+// WHY: 标签 12px 的字占 21px 高，上下各有约 4px 空白，空白碰到邻行不算压字。
+const LABEL_LEADING = 4;
 let continuing = false;
 let russianCalls = 0;
 let dashCalls = 0;
 let remaining: number | undefined;
+let lastResult = "";
 const continuedSources: string[] = [];
 function textFor(source: string): string {
   if (source.trim() === "None.") { dashCalls++; return "—"; }
@@ -34,7 +46,7 @@ function textFor(source: string): string {
   if (index === 4 && ++russianCalls > 1 || continuing && (index === 3 || index === 5)) return originals[2]!;
   return firstAnswers[index] ?? source;
 }
-const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(req.url === "/multilingual" ? multilingual : req.url === "/letterless" ? letterless : page));
+const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(req.url === "/chapters" ? chapterStyle + chapters : req.url === "/multilingual" ? multilingual : req.url === "/letterless" ? letterless : page));
 await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
 const url = `http://plain-site.test:${siteAddress(server).port}/article`;
 const scope = (quotes: string[], source = url) => ({ url: source, quotes });
@@ -62,9 +74,16 @@ const model = await startScriptedModel([
   attempt("处理中途停止的段落", { scope: scope(["The evening reading has just arrived."]) }),
   attempt("只保留译文翻译无字母译文段落", { mode: "translated" }),
   ...([["把译文改成紫色宋体大字", { color: "purple", fontFamily: "songti", fontSize: 22 }], ["网页上只留译文", { mode: "translated" }], ["换成一个不存在的颜色", { color: "purplish" }]] as const).map(([match, args]) => ({ match, steps: [{ tool: { name: "page_translation", args: { action: "display", ...args } } }, { text: match + "已处理。" }] })),
+  attempt("把右边的章节目录翻译成中文", { scope: scope(chapterList.flatMap(([, title, about]) => [title, about]), new URL("/chapters", url).href) }),
+  attempt("只翻译一章", { scope: scope(["0:14 What is a tide table? The uneven edge of a shoreline"], new URL("/chapters", url).href) }),
+  attempt("把目录所在网页整页翻译", {}),
+  { match: "给两章加旁注", steps: [{ tool: { name: "page_skim", args: { points: [{ id: "a", quote: chapterList[0][2], note: "开场介绍这部短片会讲些什么内容。" }, { id: "b", quote: "Doing it by hand", note: "手动调整水深数字和换行。" }] } } }, { text: "给两章加旁注已处理。" }] },
+  { match: "清掉旁注", steps: [{ tool: { name: "page_skim", args: { clear: true } } }, { text: "清掉旁注已处理。" }] },
+  { match: "给章节标题加标注", steps: [{ tool: { name: "mark", args: { target: "ol li:nth-child(1) b", label: "导言" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(3) b", label: "手动调整水深" } } }, { text: "给章节标题加标注已处理。" }] },
   { match: "还原网页原文", steps: [{ tool: { name: "page_translation", args: { action: "restore" } } }, { text: "还原网页原文已处理。" }] },
 ], { delayMs: 100, textFor }, async payload => {
   const lastTool = payload.messages?.filter(m => m.role === "tool").at(-1);
+  if (typeof lastTool?.content === "string") lastResult = lastTool.content;
   if (typeof lastTool?.content === "string" && lastTool.content.startsWith("{")) {
     // WHY: 用户动过网页时，工具结果后面会另起几行附上这些操作，只有第一行是数据。
     const result = JSON.parse(lastTool.content.split("\n")[0]!);
@@ -176,7 +195,64 @@ try {
   if (settled) {
     await send("还原网页原文");
     await until(async () => await rp.evaluate(work, "document.querySelector('article').outerHTML") === letterless, 15000, "还原无字母译文原文");
+    await delivered("还原网页原文");
   }
+
+  await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width: 1040, height: 800, deviceScaleFactor: 1, mobile: false }, work);
+  await rp.cdp.send("Page.navigate", { url: new URL("/chapters", url).href }, work);
+  await until(async () => await rp.evaluate(work, "document.querySelectorAll('#chapters ol button').length === 4"), 15000, "章节目录就绪");
+  const placed = () => rp.evaluate(work, `(() => {
+    const video = document.querySelector("video").getBoundingClientRect();
+    return [...document.querySelectorAll('[data-bys-translation="true"]')].map(el => {
+      const r = el.getBoundingClientRect(), box = el.closest("button,li,#tight,h2")?.getBoundingClientRect(), em = parseFloat(getComputedStyle(el).fontSize);
+      return { text: el.textContent, chapter: el.closest("[data-t]")?.dataset.t ?? null, owner: el.closest("[id]")?.id ?? null, ems: Math.round(r.width / em * 10) / 10, inBox: !!box && r.left >= box.left - 1 && r.right <= box.right + 1, onVideo: r.left < video.right && r.bottom > video.top && r.top < video.bottom };
+    });
+  })()`) as Promise<Array<{ text: string; chapter: string | null; owner: string | null; ems: number; inBox: boolean; onVideo: boolean }>>;
+  const readable = (at: { ems: number; inBox: boolean; onVideo: boolean }) => at.ems >= 6 && at.inBox && !at.onVideo;
+  const clean = async () => await rp.evaluate(work, "document.querySelector('#chapters').outerHTML") === chapters;
+  await say("把右边的章节目录翻译成中文");
+  const listed = await placed();
+  check("可点击目录的标题和简介都在各自章节里译出，不成窄条、不压视频", listed.length === 8 && listed.every(readable) && chapterList.every(([at, title, about]) => listed.filter(x => x.chapter === String(at)).map(x => x.text).join("|") === `中文译文：${title}|中文译文：${about}`), listed);
+  const times = await rp.evaluate(work, "[...document.querySelectorAll('ol time')].map(t => t.textContent).join()");
+  await rp.evaluate(work, "document.querySelector('ol li:nth-child(3)').scrollIntoView({ block: 'center' }); true");
+  await rp.click(work, "ol li:nth-child(3) button");
+  await rp.evaluate(work, "document.querySelector('ol li:nth-child(2)').scrollIntoView({ block: 'center' }); true");
+  await rp.click(work, 'ol li:nth-child(2) b');
+  const jumps = await rp.evaluate(work, "window.jumps.join()");
+  check("时间戳不变，点章节仍会跳转", times === chapterList.map(([at]) => clock(at)).join() && jumps === "82,14", { times, jumps });
+  await say("还原网页原文");
+  check("清除后目录和原来一模一样", await clean(), null);
+  await say("只翻译一章");
+  const one = await placed();
+  check("摘录连着时间、标题和简介时，只翻译那一章", one.length === 2 && one.every(x => x.chapter === "14" && readable(x)), one);
+  await say("还原网页原文");
+  await say("把目录所在网页整页翻译");
+  const whole = await placed();
+  const receipt = JSON.parse(lastResult.split("\n")[0]!) as { controls?: number; unsupported?: number };
+  const buttonsKept = await rp.evaluate(work, "document.querySelector('#pay').textContent + '|' + document.querySelector('#captions').textContent");
+  check("整页翻译带上目录、折叠问题和横排条目，每处都读得清", whole.filter(x => x.chapter).length === 8 && !!whole.find(x => x.text.includes("How are the soundings")) && !!whole.find(x => x.owner === "row") && whole.every(x => x.ems >= 6 && !x.onVideo), whole);
+  check("付款和操作按钮保持原文，留下的按钮与放不下的段落都如实报数", buttonsKept === "Pay $20 now and keep the printed harbour chart|Captions on" && receipt.controls === 2 && receipt.unsupported === 1 && !whole.some(x => x.owner === "tight"), { buttonsKept, receipt });
+  await say("还原网页原文");
+  check("整页还原后目录和原来一模一样", await clean(), null);
+
+  await say("给两章加旁注");
+  const noteBoxes = await rp.evaluate(work, `[...document.querySelectorAll('[data-sideagent-skim="note"]')].map(el => { const r = el.getBoundingClientRect(); return { chapter: el.closest("[data-t]")?.dataset.t ?? null, width: Math.round(r.width) }; })`) as Array<{ chapter: string | null; width: number }>;
+  check("旁注不掉进时间戳那一列", noteBoxes.length === 2 && noteBoxes.every(n => n.width >= 200) && noteBoxes.map(n => n.chapter).join() === "0,82", noteBoxes);
+  check("没有放在页边时，不说成页边旁注", /below/.test(lastResult) && !/each with its margin note/.test(lastResult), lastResult.slice(0, 400));
+  await say("清掉旁注");
+  check("清掉旁注后目录复原", await clean(), null);
+
+  await say("给章节标题加标注");
+  const { root } = await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work) as { root: DomNode };
+  const labels: DomNode[] = [];
+  walk(root, node => { if (node.attributes?.some(a => a.includes("mark-label"))) labels.push(node); return false; });
+  const labelBoxes: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+  for (const { backendNodeId } of labels) {
+    const { model: box } = await rp.cdp.send("DOM.getBoxModel", { backendNodeId }, work) as { model: { border: number[] } };
+    labelBoxes.push({ left: box.border[0]!, top: box.border[1]! + LABEL_LEADING, right: box.border[4]!, bottom: box.border[5]! - LABEL_LEADING });
+  }
+  const spots = await rp.evaluate(work, `(boxes => { const hit = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1; const texts = [...document.querySelectorAll("ol time, ol b, ol span")].flatMap(el => [...el.childNodes].filter(n => n.nodeType === 3).flatMap(n => { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()]; })); return boxes.map(b => ({ ...b, onVideo: hit(b, document.querySelector("video").getBoundingClientRect()), onText: texts.some(t => hit(b, t)) })); })(${JSON.stringify(labelBoxes)})`) as Array<{ onVideo: boolean; onText: boolean }>;
+  check("章节标注贴着自己的标题，不落到视频上，也不压住文字", spots.length === 2 && spots.every(s => !s.onVideo && !s.onText), spots);
 } catch (error) {
   check("流程完成", false, String(error));
   if (panel) {
