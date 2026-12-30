@@ -173,7 +173,7 @@ export function bareSketchesEnd(text: string, start: number): { end: number; wri
     const cite = matchAt(CITE, text, next);
 
     if (cite) {
-      // 没有 node 的引用从第一个正文字开始交还正文。空引用仍按缺少归属处理。
+      // WHY: 没有 node 的引用从第一个正文字开始交还正文。空引用仍按缺少归属处理。
       if (!cite[0].endsWith("/>") && !attributes(cite[1]!).values.get("node")) {
         const label = cite[2] ?? text.slice(next + cite[0].length);
 

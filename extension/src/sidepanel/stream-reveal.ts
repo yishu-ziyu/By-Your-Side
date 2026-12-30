@@ -256,7 +256,7 @@ function highlightStaticCodeBlocks(root: HTMLElement): void {
   }
 }
 
-// 正文隔开的示意和节点引用仍可能属于同一条回答。把关联范围交给同一次解析，
+// WHY: 正文隔开的示意和节点引用仍可能属于同一条回答。把关联范围交给同一次解析，
 // 否则先冻结的块看不到后来的来源，也不知道后来出现了重名节点。
 function withReferenceContext(blocks: StreamBlock[], text: string): StreamBlock[] {
   if (blocks.length < 2 || !text.includes("<cite") || (!text.includes("<sketch") && !text.includes("<diagram>"))) return blocks;
@@ -832,7 +832,7 @@ const reveals = new WeakMap<HTMLElement, Reveal>();
 
 const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-// 暂时显示所有已收到的内容。丢弃当前动效进度，后续增量仍能接管同一个气泡。
+// WHY: 暂时显示所有已收到的内容。丢弃当前动效进度，后续增量仍能接管同一个气泡。
 export function showReceivedText(el: HTMLElement, render: Options["render"]): void {
   const reveal = reveals.get(el);
   if (reveal) {

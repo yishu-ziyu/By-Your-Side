@@ -296,6 +296,27 @@ function markSketches(blocks: Block[], { cut, stray }: SketchGroup): void {
   if (last) Object.assign(last, { cut, stray });
 }
 
+function parseCardContent(content: string, closed: boolean, refs: References) {
+  const taken = takeSketches(content, closed);
+  let body = taken.body;
+  const diagramAt = body.indexOf("<diagram>");
+  let diagram: Extract<Block, { kind: "diagram" }> | undefined;
+
+  if (diagramAt >= 0 && !closed) {
+    body = body.slice(0, diagramAt);
+  } else if (diagramAt >= 0) {
+    const end = body.indexOf("</diagram>", diagramAt);
+    const text = body.slice(diagramAt + "<diagram>".length, end < 0 ? undefined : end).trim();
+
+    body = `${body.slice(0, diagramAt)}<diagram-at />${end < 0 ? "" : body.slice(end + "</diagram>".length)}`;
+
+    if (text) diagram = { kind: "diagram", source: text, cites: {} };
+  }
+  if (taken.sketches.length || diagram) body = collectReferences(body, refs, closed);
+
+  return { taken, body, diagram, diagramAt };
+}
+
 function parseCard(source: string, closed: boolean, refs: References): Card | undefined {
   const head = new RegExp(String.raw`^<card${ATTRS}\s*>`).exec(source);
 
@@ -338,22 +359,8 @@ function parseCard(source: string, closed: boolean, refs: References): Card | un
 
     return fresh;
   };
-  const taken = takeSketches(source.slice(head[0].length), closed);
-  let body = taken.body;
-  const diagramAt = body.indexOf("<diagram>");
-  let diagram: Extract<Block, { kind: "diagram" }> | undefined;
-
-  if (diagramAt >= 0 && !closed) {
-    body = body.slice(0, diagramAt);
-  } else if (diagramAt >= 0) {
-    const end = body.indexOf("</diagram>", diagramAt);
-    const text = body.slice(diagramAt + "<diagram>".length, end < 0 ? undefined : end).trim();
-
-    body = `${body.slice(0, diagramAt)}<diagram-at />${end < 0 ? "" : body.slice(end + "</diagram>".length)}`;
-
-    if (text) diagram = { kind: "diagram", source: text, cites: {} };
-  }
-  if (taken.sketches.length || diagram) body = collectReferences(body, refs, closed);
+  const { taken, diagram, diagramAt, body: parsedBody } = parseCardContent(source.slice(head[0].length), closed, refs);
+  let body = parsedBody;
   const htmlRows: string[][] = [];
   body = body.replace(/<tr\s*>([\s\S]*?)<\/tr\s*>/gi, (raw, inner: string) => {
     const cells = [...inner.matchAll(/<td(?:\s[^>]*)?>([\s\S]*?)<\/td\s*>/gi)].map(m => htmlCellText(m[1] ?? ""));
@@ -738,7 +745,7 @@ export function calculationIssue(text: string): { evidence: string; correction: 
   return null;
 }
 
-// 与显示共用解析结果，避免把正文、代码示例或小程序里的同名标签当成示意。
+// WHY: 与显示共用解析结果，避免把正文、代码示例或小程序里的同名标签当成示意。
 export function hasAnswerSketch(text: string): boolean {
   return text.includes("<sketch") && splitAnswer(text).some(part => "card" in part && part.card?.blocks.some(block => block.kind === "sketches"));
 }

@@ -33,7 +33,7 @@ function answerBody(answer: HTMLElement): HTMLElement {
   for (const card of body.querySelectorAll('.gen-card[data-face="chart"]')) card.removeAttribute("data-face");
   imagePlaceholdersAsText(body);
   sketchesToText(body);
-  // 图上的原文列表平时隐藏，复制时按实际绑定的节点展开，不能只复制「点方块看原文」。
+  // WHY: 图上的原文列表平时隐藏，复制时按实际绑定的节点展开，不能只复制「点方块看原文」。
   for (const diagram of body.querySelectorAll<HTMLElement>(".gc-diagram[data-diagram]")) {
     const list = diagram.querySelector(".gc-cites");
     if (!list) continue;

@@ -16,7 +16,7 @@ export function isAnswerSource(value: unknown): value is AnswerSource {
     && typeof v.from === 'string' && v.from.length <= 500;
 }
 
-// 侧栏和历史压缩共用同一轮次边界。旧回答保留自己的原文表，后来复用的文档编号不能改写它。
+// WHY: 侧栏和历史压缩共用同一轮次边界。旧回答保留自己的原文表，后来复用的文档编号不能改写它。
 export class AnswerSourceTurns {
   private readonly runs = new Map<string, Map<string, AnswerSource>>();
   private readonly ambiguous = new WeakMap<AnswerSourceMap, Set<string>>();
@@ -52,7 +52,7 @@ export class AnswerSourceTurns {
 
       if (!known) this.current.set(source.id, source);
       else if (known.from !== source.from || known.text !== source.text) {
-        // 同一轮的两个不同文档共用编号时，不能通过到达顺序决定原文。
+        // WHY: 同一轮的两个不同文档共用编号时，不能通过到达顺序决定原文。
         const ids = this.ambiguous.get(this.current) ?? new Set<string>();
         ids.add(source.id);
         this.ambiguous.set(this.current, ids);

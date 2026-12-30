@@ -29,7 +29,7 @@ export type References = { cites: Reference[]; prose: string[] };
 export type ReferenceBlock = Extract<Block, { kind: "sketches" | "diagram" }>;
 type Target = { kind: "sketch"; sketch: Sketch } | Extract<Block, { kind: "diagram" }>;
 
-// 只取节点元数据。正文引用留在原位，卡片内附带的正文在卡片后按普通引用显示。
+// WHY: 只取节点元数据。正文引用留在原位，卡片内附带的正文在卡片后按普通引用显示。
 export function collectReferences(text: string, refs: References, cardClosed?: boolean): string {
   const rest = text.replace(new RegExp(CITE.source, "g"), (raw: string, attrs: string, label?: string) => {
     const { values, wellFormed } = attributes(attrs);
@@ -50,7 +50,7 @@ export function collectReferences(text: string, refs: References, cardClosed?: b
   return rest;
 }
 
-// 流程图的标识在形状或连线外。忽略注释、标签、样式和边文字，避免把说明里的名字认成节点。
+// WHY: 流程图的标识在形状或连线外。忽略注释、标签、样式和边文字，避免把说明里的名字认成节点。
 function diagramIds(source: string): Set<string> {
   const nodes = source.replace(/"[^"]*"|%%[^\n]*|\|[^|\n]*\||:::[\w-]+/g, " ")
     .replace(/^\s*(?:graph|flowchart)\s+(?:LR|RL|TB|BT|TD)\b/i, "")
@@ -58,7 +58,7 @@ function diagramIds(source: string): Set<string> {
   return new Set(nodes.match(/[\p{L}\p{N}_]+(?:-[\p{L}\p{N}_]+)*/gu) ?? []);
 }
 
-// 一张显式卡片是独立范围。裸图和游离引用在整条回答解析后统一归属。
+// WHY: 一张显式卡片是独立范围。裸图和游离引用在整条回答解析后统一归属。
 // 同一对象的 ID 和名称可以相同，不同对象命中同一标识则不按顺序或对象类型猜测。
 export function bindReferences(blocks: ReferenceBlock[], cites: Reference[]): void {
   if (!blocks.length || !cites.length) return;

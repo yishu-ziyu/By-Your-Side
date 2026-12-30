@@ -17,7 +17,7 @@ function sourceWindows(entries: PanelHistoryEntry[]): Map<AnswerSource, AnswerSo
     list.push({start:Math.max(0,match.start-500),end:match.end+1200});
     ranges.set(match.source,list);
   };
-  // 同一个节点名可以在下一条回答里重用。只拼接同一段输出的增量，不能把独立回复当成一张卡片。
+  // WHY: 同一个节点名可以在下一条回答里重用。只拼接同一段输出的增量，不能把独立回复当成一张卡片。
   const read = (text: string, sources: AnswerSourceMap) => {
     if (!text.includes("<cite")) return;
     for (const part of splitAnswer(text)) {
@@ -364,7 +364,7 @@ export class PanelHistory {
         if (previous.stoppedSketch && prior.runId === stream.runId) return previous.entry;
         if (stream.phase === "cancelled" && prior.phase === "streaming" && hasAnswerSketch(prior.text)) {
           if (prior.runId && stream.runId && prior.runId !== stream.runId) return previous.entry;
-          // 保留实际显示过的最后一段和独立的取消事件，不能伪造正式答复。
+          // WHY: 保留实际显示过的最后一段和独立的取消事件，不能伪造正式答复。
           keep = true;
         }
       }

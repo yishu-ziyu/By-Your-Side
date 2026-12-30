@@ -3722,7 +3722,7 @@ function showSketchSnapshot(answer: HTMLElement): boolean {
     note.textContent = "回答未完成";
     answer.append(note);
   }
-  // 只提供复制，不登记任务结果、朗读或触发答后操作。
+  // WHY: 只提供复制，不登记任务结果、朗读或触发答后操作。
   attachCopyActions(answer);
   sketchSnapshots.add(answer);
   return true;
@@ -4375,10 +4375,12 @@ function noteConfirmation(run: RunHost, ev: Extract<AgentUiEvent,{kind:"send_con
   }
 }
 
+const SOURCE_EVENTS = new Set<AgentUiEvent["kind"]>(["answer_sources", "text_delta", "user_delivery", "user_delivery_stream"]);
+
 function handleAgentEvent(ev: AgentUiEvent, sessionId?: string, runId?: string | null): void {
   if (sessionId && !isLeadSession(sessionId)) return;
 
-  if (ev.kind === "answer_sources" || ev.kind === "text_delta" || ev.kind === "user_delivery" || ev.kind === "user_delivery_stream") sourceTurns.select(runId);
+  if (SOURCE_EVENTS.has(ev.kind)) sourceTurns.select(runId);
   if (!isReplayingHistory()) observeForCue(ev);
   noteFieldTarget(ev);
 
@@ -4640,7 +4642,7 @@ function handleUserDeliveryStream(s: import("../../../shared/voice.js").UserDeli
   if (!bubble) { target.dataset.deliveryId = s.id; target.dataset.deliveryKind = s.kind; deliveredBubbles.set(s.id, target); }
   bindHistorySeq(target);
 
-  // 重连时重发同一段并不代表有新内容，仍应允许复制。
+  // WHY: 重连时重发同一段并不代表有新内容，仍应允许复制。
   if (sketchSnapshots.has(target) && target.dataset.markdown === s.text) return;
   resumeSketch(target);
   streamRuns.set(target, incoming);
@@ -5697,6 +5699,12 @@ function handleDeliveryReceipt({ seq, ok, text, original, reason }: DeliveryRece
   bubble.append(tag, retry);
 }
 
+function showRestoredSketches(restoring: boolean): void {
+  if (!restoring) return;
+  if (leadAnswer) showSketchSnapshot(leadAnswer.el);
+  if (currentAssistant) showSketchSnapshot(currentAssistant);
+}
+
 function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
   historyMode = restoring ? "replaying" : "applying_updates";
   // WHY: only for a full restore, since hiding the list loses the scroll position.
@@ -5762,10 +5770,7 @@ function applyHistory(entries: PanelHistoryEntry[], restoring = false): void {
 
         lastHistorySeq = step.lastSeq;
       }
-      if (restoring) {
-        if (leadAnswer) showSketchSnapshot(leadAnswer.el);
-        if (currentAssistant) showSketchSnapshot(currentAssistant);
-      }
+      showRestoredSketches(restoring);
     } finally {
       if (wholeConversation) {
         messagesEl.style.display = "";

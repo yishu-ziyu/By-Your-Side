@@ -321,7 +321,7 @@ export class AnswerSources {
       && text.length >= this.lastCitedText.length
       && text.startsWith(this.lastCitedText);
     if (isExtension && text.length === this.lastCitedText.length) return this.lastCitedResult.slice();
-    // 示意的归属还取决于后到的名称、ID 和起始标签，不能沿用只看正文闭合符的增量结果。
+    // WHY: 示意的归属还取决于后到的名称、ID 和起始标签，不能沿用只看正文闭合符的增量结果。
     if (isExtension && !text.includes('<sketch')) {
       const delta = text.slice(this.lastCitedText.length);
       // WHY: during streaming deltas, appending text without a closing tag or code-fence delimiter cannot alter closed citations, so returning the cached result skips full reparsing.
