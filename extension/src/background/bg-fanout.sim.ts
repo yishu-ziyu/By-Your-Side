@@ -174,7 +174,7 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     const inproc = inprocState.port;
     const cleanedWaiting = localStore["history:conv-waiting"] as { entries: Array<{ item: { kind: string; msg?: { event?: { kind?: string } } } }> };
     assert.equal(cleanedWaiting.entries.some((e) => e.item.msg?.event?.kind === "thinking_delta"), false, "legacy thinking_delta should be cleaned once");
-    assert.equal(localStore["sideagent_history_clean_v"], 1, "schema version marker must be written after cleanup");
+    assert.equal(localStore["sideagent_history_clean_v"], 2, "schema version marker must be written after cleanup");
     assert.ok(localStore["sideagent_history_meta_v1"], "history metadata index must be populated");
 
     const panelA = makePanel();

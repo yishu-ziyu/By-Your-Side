@@ -2,7 +2,16 @@ const SECRET_KEY = /^(?:password|passwd|pwd|secret|token|access[_-]?token|refres
 
 const SENSITIVE_TARGET = /password|passwd|pwd|secret|token|api[_-]?key|密码|口令/i;
 
-export const SENSITIVE_FIELD_NAME = /password|passcode|passwd|pwd|credential|(?<![a-z])(?:otp|pin|ssn|csc)(?![a-z])|\bcc-|one-time|(?:verification|security|sms)[ _-]?code|(?:credit|debit)[ _-]?card|card[ _-]?number|验证码|校验码|动态码|密码|口令|cvv|cvc|卡号|安全码|身份证|银行卡/i;
+// WHY: 栏名里的两个词可能连写、隔着符号或被驼峰拆开，写成连着的一种会漏掉其余几种。
+// SAFETY: 记录类按原始栏名匹配，one-time 这个写法只对说钱的放开；页面读取会先把连字符换成空格，只有后面几个词内跟着验证码、密钥一类字样才当秘密。
+export const SENSITIVE_FIELD_NAME = /pass[ _-]?(?:word|code|wd)|pwd|credential|(?<![a-z])(?:otp|pin|ssn|csc)(?![a-z])|\bcc-|(?<![a-z])(?:cc[ _]?(?:num|csc|exp|no(?![a-z])|card)|one-time(?![^a-z0-9]*(?:[a-z]+[^a-z0-9]+){0,2}?(?:donation|donate|contribution|gift|payment|price|pricing|amount|purchase|charge|deposit|total|cost|fees?(?![a-z])))|one[ _-]?time(?=(?:[^a-z0-9]*[a-z0-9]+[^a-z0-9]+){0,3}?[^a-z0-9]*(?:code|passw(?:or)?d|passcode|token|secret|recovery|login|verification|passphrase|(?:pass|pin|key|link)s?(?![a-z]))))|(?:verification|security|sms)[ _-]?code|(?:credit|debit)[ _-]?card|card[ _-]?number|验证码|校验码|动态码|密码|口令|cvv|cvc|卡号|安全码|身份证|银行卡/i; // WHY: hardcode-ok 网页栏名里的固定写法，只用来决定遮不遮。
+
+// WHY: 上面的词不认字母紧挨着的情况，"userPin" 要按驼峰拆开后才认得出。
+export const isSensitiveFieldName = (name: string): boolean =>
+  SENSITIVE_FIELD_NAME.test(name) || SENSITIVE_FIELD_NAME.test(name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2"));
+
+// WHY: 只认前缀或结构一看就是密钥的写法；长的字母数字串多半是单号、证件号、用户名，凭长相猜会遮掉要人核对的内容。
+export const SECRET_VALUE_FORMAT = /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g;
 
 const MAX_TEXT = 64_000;
 export const GOAL_CHECK_FORMAT_SUFFIX = "\n\nYour previous reply could not be used. Reply with ONLY the JSON object described above: no other text, no markdown fences, no questions.";
@@ -17,7 +26,7 @@ export function cleanCredentials(text: string): string {
     .replace(/\bBearer\s+[^\s"'<>]+/gi, "Bearer [redacted]")
     .replace(URL_SECRET_PARAM_RE, "$1[redacted]")
     .replace(/((?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|密码|口令)["']?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, "[redacted]")
+    .replace(SECRET_VALUE_FORMAT, "[redacted]")
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@");
 }
 

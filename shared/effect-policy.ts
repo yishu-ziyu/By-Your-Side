@@ -50,6 +50,7 @@ const READ_TOOLS = new Set([
   "dialog_info",
   "read_attachment",
   "answer_ui_guide",
+  "field_history",
 ]);
 
 export const readsOnly = (name: string): boolean => READ_TOOLS.has(name);

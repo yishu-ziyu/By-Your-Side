@@ -74,6 +74,10 @@ export function bindConversationWorkingTab(sessionKey: string, tabId: number | n
   engine.bindWorkingTab(conversationIdOfSession(sessionKey), tabId);
 }
 
+export function fillsUndoneActivity(tabId: number, fields: readonly string[]): LiveTabActivityPayload {
+  return engine.noteFillsUndone(tabId, fields);
+}
+
 export function advanceConversationTurn(conversationId: string): number {
   return engine.advanceTurn(conversationId);
 }

@@ -65,17 +65,29 @@ function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: 
 
   const declared = declaredUnfinished(view);
 
-  const verb = view.state === "interrupted" || view.state === "cancelled" ? "还没做" : view.goalStatus?.status === "waiting" ? "等你决定" : "没做成";
+  // WHY: only a check that ran and found it blocked may call a named request a failure; without one the wording stays neutral.
+  const stopped = view.state === "interrupted" || view.state === "cancelled";
+  const verb = stopped ? "还没做" : view.goalStatus?.status === "waiting" ? "等你决定" : view.goalStatus?.status === "blocked" ? "没做成" : "还没做";
   const phrase = (head: string, items: string[]) => `${head}：${clipText(items[0]!, 24)}${items.length > 1 ? ` 等 ${items.length} 件` : ""}`;
-  const notDone = (items: string[], reason?: string) => phrase(verb, reason && verb === "没做成" ? [reason, ...items.slice(1)] : items);
+  const notDone = (items: string[]) => phrase(verb, items);
 
   const told = checkedRemaining(view) ?? (declared.length ? declared : view.latestDelivery?.unfinished?.length ? view.latestDelivery.unfinished : null);
 
   if (view.state === "idle" && told?.length) return notDone(told);
   const unverifiedOnly = remaining.length > 0 && remaining.every((r) => unverifiedGoal(view, r));
   const listed = remaining.map((r) => r.description);
-  const reason = view.failureReason;
-  const left = told ? (told.length ? notDone(told) : null) : listed.length ? (unverifiedOnly && !reason ? phrase("还没确认完成", listed) : notDone(listed, reason)) : null;
+  const every = (status: string) => remaining.length > 0 && remaining.every((r) => r.status === status);
+  const ownList = () => {
+    if (!listed.length) return null;
+
+    if (unverifiedOnly) return phrase("还没确认完成", listed);
+
+    // WHY: listed goals are the user's own names; only execution entries are named by a guess.
+    if (every("blocked") && !view.goalsListed) return failedLine(view, listed.length);
+
+    return !stopped && every("unknown") ? phrase("结果未知", listed) : notDone(listed);
+  };
+  const left = told ? (told.length ? notDone(told) : null) : ownList();
 
   const midway = !told && remaining.length > 0 && remaining.every((r) => r.status === "unknown");
 
@@ -87,12 +99,21 @@ function compactLine(view: TaskView, checkpointUnavailable: boolean, remaining: 
 
   if (view.state === "failed") return left ? `任务出错未能继续，${left}` : "任务出错未能继续，点下方继续或重发";
 
-  if (left) return remaining.some(r => r.status === "unknown") ? `${left}（结果未知）` : left;
+  if (left) return !every("unknown") && remaining.some(r => r.status === "unknown") ? `${left}（结果未知）` : left;
+
+  if (view.waiting?.reason === "tool_failed") return failedLine(view, 1);
 
   return blocking ?? "这一轮还需要你看一下";
 }
 
-function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false, resumeNote: string | null = null): ResumeSummary {
+// WHY: a failed step is named by a selector or a guess at one, so it is reported by count and cause.
+function failedLine(view: TaskView, count: number): string {
+  const head = count > 1 ? `有 ${count} 步没做成` : "有一步没做成";
+
+  return view.failureReason ? `${head}：${view.failureReason}` : head;
+}
+
+export function buildResumeSummary(view: TaskView | null, checkpointUnavailable = false, resumeNote: string | null = null): ResumeSummary {
   if (!view) {
     return { visible: false, failed: false, nextStep: "", resume: { available: false, reason: null }, gaps: [], line: "", note: null };
   }
@@ -212,14 +233,16 @@ export class ResumeEntry {
     this.opts.root.replaceChildren();
   }
 
-  noteReceipt(receipt: { requestId: string; status: string; message?: string }): void {
+  noteReceipt(receipt: { requestId: string; status: string }): void {
     if (!this.pendingRequestId || receipt.requestId !== this.pendingRequestId) return;
 
     if (receipt.status === "accepted" || receipt.status === "applied" || receipt.status === "queued") {
       return;
     }
 
-    this.failRequest(receipt.message?.trim() || (receipt.status === "rejected" ? "这次继续没有执行。" : "这次继续没有得到确认。"));
+    // WHY: 原因写在对话里的回执上，这里只把按钮还给用户。
+    this.clearPending();
+    this.rerender();
   }
 
   private failRequest(note: string): void {

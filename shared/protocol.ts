@@ -362,11 +362,21 @@ export type ClientMessage = ConversationEnvelope & (
 
 export type SendConfirmOutcome = "send" | "decline" | "stopped" | "left" | "timeout";
 
+export interface WrittenField { tabId: number; name: string; state: "kept" | "before" | "changed"; undone?: true }
+
+export type SendConfirmField =
+  | { name: string; value: string }
+  | { name: string; picked: string | null }
+  | { name: string; checked: string[]; unchecked: string[]; moreChecked?: number; moreUnchecked?: number };
+
+export interface SendConfirmFields { items: SendConfirmField[]; empty: string[]; omitted?: number }
+
 export interface SendConfirmView {
   id: string;
   host: string;
   label: string;
   content?: string;
+  fields?: SendConfirmFields;
   recipient?: string;
   route?: "click" | "script" | "enter" | "request";
   outcome?: SendConfirmOutcome;
@@ -386,6 +396,26 @@ const confirmChoices: Record<string, readonly string[]> = {
   outcome: ["send", "decline", "stopped", "left", "timeout"], clicked: ["yes", "no", "unknown", "changed", "unverified"],
 };
 
+const CONFIRM_LIST_MAX = 128;
+
+function confirmNames(value: unknown): boolean {
+  return Array.isArray(value) && value.length <= CONFIRM_LIST_MAX && value.every(name => typeof name === "string" && name.length <= 1024);
+}
+
+export function isSendConfirmFields(value: unknown): value is SendConfirmFields {
+  if (!value || typeof value !== "object") return false;
+  const { items, empty, omitted } = value as Record<string, unknown>;
+
+  return confirmNames(empty) && (omitted === undefined || Number.isSafeInteger(omitted)) && Array.isArray(items) && items.length <= CONFIRM_LIST_MAX && items.every(item => {
+    if (!item || typeof item !== "object") return false;
+    const { name, value: text, picked, checked, unchecked, moreChecked, moreUnchecked } = item as Record<string, unknown>;
+    if ([moreChecked, moreUnchecked].some(count => count !== undefined && !Number.isSafeInteger(count))) return false;
+    if (typeof name !== "string" || name.length > 1024) return false;
+    if (typeof text === "string") return text.length <= 1024;
+    return picked === null || typeof picked === "string" || confirmNames(checked) && confirmNames(unchecked);
+  });
+}
+
 function validSendConfirm(value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -393,6 +423,7 @@ function validSendConfirm(value: unknown): boolean {
   if (typeof view.id !== "string" || !view.id || typeof view.host !== "string" || typeof view.label !== "string") return false;
   return Object.entries(view).every(([key, item]) => {
     if (key === "startedAt" || key === "expiresAt") return item === undefined || Number.isFinite(item);
+    if (key === "fields") return item === undefined || isSendConfirmFields(item);
     if (Object.hasOwn(confirmChoices, key)) return item === undefined || (typeof item === "string" && confirmChoices[key]!.includes(item));
     return Object.hasOwn(confirmTextLimits, key) && (item === undefined || typeof item === "string" && item.length <= confirmTextLimits[key as keyof typeof confirmTextLimits]);
   });
@@ -473,11 +504,11 @@ export type AgentUiEvent =
   | { kind: "text_delta"; delta: string }
   | { kind: "thinking_delta"; delta: string }
   | { kind: "tool_start"; toolCallId: string; name: string; params: Record<string, unknown>; detail?: { text: string; href?: string }; valueHash?: string }
-  | { kind: "tool_end"; submitPressed?: true; closedTabId?: number; toolCallId: string; name: string; isError: boolean; resultText?: string; pageTitle?: string; timeout?: { copy: string; retry: boolean }; executionFact?: ToolExecutionFact;  reason?: string;  repeatRefused?: true;  heldReason?: HeldReason;  sendConfirmed?: true;  readback?: FieldReadback;  pageTarget?: { target: string; label: string; tabId: number; url: string };  skill?: { id: string; name: string; outcome: "saved" | "used" | "unused" } }
+  | { kind: "tool_end"; callKey?: string; parentToolCallId?: string; submitPressed?: true; closedTabId?: number; toolCallId: string; name: string; isError: boolean; resultText?: string; pageTitle?: string; timeout?: { copy: string; retry: boolean }; executionFact?: ToolExecutionFact;  reason?: string;  repeatRefused?: true;  heldReason?: HeldReason;  sendConfirmed?: true;  readback?: FieldReadback;  pageTarget?: { target: string; label: string; tabId: number; url: string };  skill?: { id: string; name: string; outcome: "saved" | "used" | "unused" } }
   | { kind: "tool_observation"; toolCallId: string; name: string; target: string | null; tabId: number | null; workingTab: boolean; text: string; truncated: boolean; tabIds?: number[]; url?:string; title?:string }
   | { kind: "send_confirm_wait"; waiting: boolean; confirm?: SendConfirmView }
   | { kind: "guide_wait"; waiting: boolean; guide?: GuideWait }
-  | { kind: "tool_late_result"; toolCallId: string; name: string; ok: boolean; executionFact: ToolExecutionFact }
+  | { kind: "tool_late_result"; toolCallId: string; name: string; ok: boolean; executionFact: ToolExecutionFact; heldReason?: HeldReason; sendConfirmed?: true }
   | { kind: "execution_feedback"; feedback: import('./execution-feedback.js').ExecutionFeedback }
   | { kind: "turn_start" }
   | { kind: "turn_end" }
@@ -535,6 +566,7 @@ export const TOOL_NAMES = [
   "download_url",
   "select_option",
   "upload_file",
+  "field_history",
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -655,6 +687,7 @@ export interface ToolContract {
     };
   };
   list_tabs: { params: Record<string, never>; data: { tabs: TabInfo[] } };
+  field_history: { params: Record<string, never>; data: { fields: WrittenField[] } };
   get_active_tab: { params: Record<string, never>; data: { tab: TabInfo | null } };
   open_tab: { params: { url?: string }; data: { tabId: number; url: string; title: string; readiness?: PageReadinessValue; waitMs?:number; quietMs?:number; retryMs?:number; documentId?:string; download?: NavigationDownload; note?: string;  retry?: string;  tabClosed?: true } };
   switch_tab: { params: { tabId: number;  show?: boolean }; data: { tabId: number; verification?: SwitchTabVerification } };

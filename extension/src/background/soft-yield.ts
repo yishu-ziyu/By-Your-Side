@@ -1,4 +1,4 @@
-import { SoftYieldController, type SoftYieldSnapshot } from "../../../shared/soft-yield.js";
+import { SoftYieldController, type SoftYieldSnapshot, YIELD_STEER_REFUSAL, YIELD_USER_TOUCHED_REFUSAL } from "../../../shared/soft-yield.js";
 import type { PageActivityInput } from "../../../shared/tab-activity.js";
 import { SOFT_YIELD_SHOW, type SoftYieldView } from "../shared/edge-pill.js";
 import { notExecuted } from "./exec/page-call.js";
@@ -48,10 +48,10 @@ export function createBackgroundSoftYield(onTabYieldChange?: (tabId: number, act
         if (guard.cancelled()) abort.abort();
         const outcome = await controller.waitUntilResumed(conversationId, tabId, abort.signal);
         if (outcome.reason === "steer") {
-          throw notExecuted(new Error("你刚才补充了新要求，已暂停旧动作以便按新指示继续。"));
+          throw notExecuted(new Error(YIELD_STEER_REFUSAL));
         }
         if (isWrite && outcome.userTouched && outcome.reason !== "cancelled") {
-          throw notExecuted(new Error("你刚才手动操作了这一页，已暂停原定操作以便按最新页面状态继续。"));
+          throw notExecuted(new Error(YIELD_USER_TOUCHED_REFUSAL));
         }
       } finally {
         clearInterval(poll);

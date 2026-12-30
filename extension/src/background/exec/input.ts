@@ -7,7 +7,7 @@ import {assertObservedDocument, assertSameDocument} from "../observation-documen
 import { chooseOptions, type OptionSpec } from "../../shared/choose-options.js";
 import { WRITE_VALUE_JS, type Written } from "../../shared/write-value.js";
 import { rangeIssueOf, type InputRangeReadout } from "../../../../shared/page-readout.js";
-import { SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
+import { SECRET_VALUE_FORMAT, SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
 import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSource, type PageInteractionMessage, type ToolContract } from "../../../../shared/protocol.js";
 import { textSha256 } from "../../../../shared/copied-field.js";
 import { copyUnitCount, parseCopyTextRange, selectCopyText, type CopyTextRange } from "../../../../shared/copy-range.js";
@@ -43,7 +43,7 @@ import { enterSendButtonInPage, enterSendRectInPage, enterWouldSendInPage, keyPa
 import { grade, replaceInField, submitProbeInPage, typeIntoField, written, TypingInterrupted, type PageRun } from "./fill-typing.js";
 import { watchDialog, type OpenedDialog } from "../page-events.js";
 import { switchTab } from "./tabs.js";
-import { beforeWrite, UserChangedFieldError } from "../fill-undo.js";
+import { beforeWrite, FieldDiffersError } from "../fill-undo.js";
 import { hiddenFieldHint } from "./hidden-field-hint.js";
 import { UNSAVED_FIELDS_ALERT, type EffectReport, type PageAppeared } from "../../../../shared/effect.js";
 import {
@@ -85,13 +85,13 @@ async function trackWrite(...args: Parameters<typeof beforeWrite>): ReturnType<t
   try {
     return await beforeWrite(...args);
   } catch (error) {
-    if (error instanceof UserChangedFieldError) throw new FillRefused(error.message);
+    if (error instanceof FieldDiffersError) throw Object.assign(new FillRefused(error.message), { prePressRefused: true as const });
     throw error;
   }
 }
 
 function isDebuggerUnavailable(error: unknown): boolean {
-  return /占用|DevTools|debugger|detach/i.test(oneLine(error));
+  return !(error instanceof FillRefused) && /占用|DevTools|debugger|detach/i.test(oneLine(error)); // WHY: hardcode-ok 只认浏览器调试器自己的报错；拒写里引用了页面现值，不能当成它再改走另一条写法。
 }
 
 interface DomRect {
@@ -217,9 +217,9 @@ async function commitAt(tabId: number, x: number, y: number, buttons: readonly s
   return hit && { ...hit, dialog: place?.dialog === true };
 }
 
-async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind): Promise<SendDetails> {
+export async function readCommitDetails(tabId: number, x: number, y: number, kind: CommitKind): Promise<SendDetails> {
   try {
-    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)})`;
+    const expression = `(${commitContextInPage.toString()})(${x}, ${y}, ${JSON.stringify(kind)}, ${JSON.stringify(SENSITIVE_FIELD_NAME.source)}, ${readFieldInPage.toString()}, ${JSON.stringify(SECRET_VALUE_FORMAT.source)})`;
     const [read, target] = await Promise.all([
       withIsolatedReadContext(tabId, contextId => sendCommand<{ result?: { value?: ReturnType<typeof commitContextInPage> } }>(tabId, "Runtime.evaluate", { expression, contextId, returnByValue: true })),
       sendTargetIdentity(tabId, x, y),
@@ -227,7 +227,7 @@ async function readCommitDetails(tabId: number, x: number, y: number, kind: Comm
     const found = read.result?.value;
     if (!found || target === null) return { binding: "unavailable", route: "click", kind };
 
-    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}) };
+    return { binding: await textSha256(`${target}\0${found.values}\0${found.content}`), rect: found.rect, route: "click", kind, ...(found.content ? { content: found.content } : {}), ...(found.fields ? { fields: found.fields } : {}) };
   } catch { return { binding: "unavailable", route: "click", kind }; }
 }
 
@@ -1704,6 +1704,9 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
       const effectPending = beginEffect(tabId, { point: [x, y] });
       const undoPending = trackWrite(sessionId, tabId, { point: [x, y] });
 
+      // WHY: a field refusal counts as told once thrown, so nothing may fail ahead of it and take its place.
+      undo = await undoPending;
+
       if (!force) {
         if (target) {
           await hitTestPointerTarget(tabId, target, x, y, fragment);
@@ -1712,8 +1715,7 @@ async function clickTarget(params: ClickParams, sessionId: string, clock: Return
         }
       }
 
-      const [effectToken, undoMark] = await Promise.all([effectPending, undoPending]);
-      undo = undoMark;
+      const effectToken = await effectPending;
       await assertPointerTargetsSafeBeforePress(tabId, x, y, {
         sessionId,
         wasFrame: frame,

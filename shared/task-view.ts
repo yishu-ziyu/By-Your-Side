@@ -1,7 +1,7 @@
 import { isUnfinishedItem, USER_DELIVERY_KINDS, type TaskProgressSnapshot, type UserDelivery, type UserDeliveryKind } from "./voice.js";
 import { nextStepIgnoringPlaceholder, TASK_NEXT_REASONS, type TaskNextStep } from "./task-next-step.js";
-import { isSupersededUnknown, TASK_RESULT_ITEM_STATUSES, type TaskResultItemStatus } from "./task-results.js";
-import { waitingCopy } from './task-status-copy.js';
+import { isSupersededUnknown, TASK_RESULT_ITEM_STATUSES, type TaskResultItemStatus, type UnrunAttempt } from "./task-results.js";
+import { userStepCopy, waitingCopy } from './task-status-copy.js';
 import { isLiveTaskState, stateIs, type LiveTaskState } from "./task-state.js";
 import { isTaskMaterials, type TaskMaterialReference } from './task-recovery.js';
 import { isTaskContinuation, type TaskContinuation } from './task-continuation.js';
@@ -36,12 +36,28 @@ export interface TaskView {
 
 const OPEN_STATUSES = new Set(["pending", "blocked", "unknown"]);
 
+// WHY: record state, history, resume entry and banner all read this one answer to "did a write never happen". The banner says something only for a step still waited on, and never names an attempt as a failure.
+export function undoneAttempts(snapshot: TaskProgressSnapshot): UnrunAttempt[] {
+  return snapshot.goalCheck?.status === "done" ? [] : snapshot.unrunAttempts ?? [];
+}
+
+function awaitedStep(snapshot: TaskProgressSnapshot): TaskView["waiting"] {
+  for (const attempt of [...undoneAttempts(snapshot)].reverse()) {
+    const waiting = attempt.heldReason && !attempt.dismissed ? userStepCopy(attempt.heldReason) : null;
+
+    if (waiting) return waiting;
+  }
+
+  return null;
+}
+
 function waitingFor(snapshot: TaskProgressSnapshot, nextStep: TaskNextStep | undefined): TaskView["waiting"] {
   if (snapshot.state === "paused") return waitingCopy("human_control", null);
 
   if (snapshot.state === "interrupted") return waitingCopy("restart_checkpoint", snapshot.interruptionReason ?? null);
 
   if (snapshot.state === "cancelled") return waitingCopy("cancelled", null);
+  const userStep = snapshot.state === "idle" ? awaitedStep(snapshot) : null;
 
   if (nextStep) {
     switch (nextStep.reason) {
@@ -55,12 +71,13 @@ function waitingFor(snapshot: TaskProgressSnapshot, nextStep: TaskNextStep | und
       case "failure_limit":
       case "unknown_with_baseline":
       case "unknown_without_baseline":
-      case "readback_required":
-      case "tool_failed":
       case "runtime_error":
       case "deadline":
       case "budget":
         return waitingCopy(nextStep.reason, null);
+      case "readback_required":
+      case "tool_failed":
+        return userStep ?? waitingCopy(nextStep.reason, null);
       default:
         break;
     }
@@ -68,7 +85,7 @@ function waitingFor(snapshot: TaskProgressSnapshot, nextStep: TaskNextStep | und
 
   if (snapshot.state === "failed") return waitingCopy("runtime_error", null);
 
-  return null;
+  return userStep;
 }
 
 export function projectTaskView(snapshot: TaskProgressSnapshot): TaskView {
@@ -96,7 +113,7 @@ export function projectTaskView(snapshot: TaskProgressSnapshot): TaskView {
     outstanding,
     goalsListed: snapshot.goalPlan?.coverage === 'verified',
     latestDelivery: latestDeliveryRef(snapshot.conversationContext?.latestDelivery),
-    resumable: (snapshot.state === "interrupted" || (stateIs(snapshot.state, "idle", "failed") && ((snapshot.nextStep ? nextStepIgnoringPlaceholder(snapshot).delivery : undefined) === "partial"||outstanding.length>0||(!!snapshot.goalCheck&&snapshot.goalCheck.status!=="done")))) && !!snapshot.recoveryInput,
+    resumable: (snapshot.state === "interrupted" || (stateIs(snapshot.state, "idle", "failed") && ((snapshot.nextStep ? nextStepIgnoringPlaceholder(snapshot).delivery : undefined) === "partial"||outstanding.length>0||undoneAttempts(snapshot).length>0||(!!snapshot.goalCheck&&snapshot.goalCheck.status!=="done")))) && !!snapshot.recoveryInput,
     ...(snapshot.goalCheck ? { goalStatus: { status: snapshot.goalCheck.status === "done" ? "done" as const : snapshot.goalCheck.status === "needs_user" ? "waiting" as const : snapshot.goalCheck.status === "blocked" ? "blocked" as const : "open" as const, remaining: snapshot.goalCheck.remaining } } : {}),
   };
 
