@@ -130,6 +130,7 @@ export class TaskRecordStore {
       const prior = records.find(item => item.id === next.id);
 
       if (prior) {
+        if (prior.inputHash && prior.inputHash !== next.inputHash) throw new Error('原始请求标识不能改变。');
         if (prior.originConversationId !== next.originConversationId || prior.executionConversationId !== next.executionConversationId) {
           throw new Error('任务归属不能改变，改动尚未保存。');
         }

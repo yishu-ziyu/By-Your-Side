@@ -71,7 +71,7 @@ import { attemptId } from '../../shared/task-retry.js';
 type Runtime = Awaited<ReturnType<typeof createConversationRuntime>>;
 type RetryOutcome = Pick<TaskReceipt, 'action' | 'status' | 'runId' | 'message'>;
 
-type DispatchOptions = UserInputOptions & {handoffInput?:string; multipleActions?:boolean};
+type DispatchOptions = UserInputOptions & {handoffInput?:string; multipleActions?:boolean; pinnedRun?:boolean};
 
 function continuationInput(text:string):{amendment?:string}|null {
   const request=text.trim().replace(/^(?:请\s*|please\s+)/i,'');
@@ -468,7 +468,7 @@ export class ConversationManager {
             expectedRunId:current.runId,expectedControlVersion:current.controlVersion,text,
             context:target.executionConversationId === origin ? request.context : undefined,
             pages:request.pages?.length?request.pages:request.context?[request.context]:undefined,attachments:request.attachments},stillCurrent,
-            {handoffInput:request.text,multipleActions:plan.parts.length>1},durable && target.executionConversationId === origin);
+            {handoffInput:request.text,multipleActions:plan.parts.length>1,pinnedRun:retry},durable && target.executionConversationId === origin);
         } catch (error) {
           if (durable && error instanceof TaskActionRejected) {
             part.state = 'pending';
@@ -1837,7 +1837,7 @@ return;}
     if (!isTaskActionRequest(request)) throw new Error('无效的任务请求');
     if (!this.entries.has(request.conversationId) && this.unopened.has(request.conversationId)) await this.openEntry(request.conversationId);
     const record = request.taskId ? await this.taskRecords.get(request.taskId) : undefined;
-    if (record && record.executionConversationId === request.conversationId && request.expectedRunId === null && record.runId !== null && ['running','paused','waiting'].includes(record.state)) request = {...request,expectedRunId:record.runId};
+    if (!inputOptions?.pinnedRun && !request.retry && record && record.executionConversationId === request.conversationId && request.expectedRunId === null && record.runId !== null && ['running','paused','waiting'].includes(record.state)) request = {...request,expectedRunId:record.runId};
     if (request.taskId && (!record || record.executionConversationId !== request.conversationId || record.runId !== request.expectedRunId)) throw new TaskActionRejected('任务身份已变化，操作未执行。');
     if (record?.state === 'cancelled' && request.action !== 'status') throw new TaskActionRejected('任务已经取消，不能继续。');
     const mutation = ['steer','abort','pause','resume'].includes(request.action);
@@ -3096,12 +3096,32 @@ return true;}
   // WHY: 用户重试时，前几次里可能有一次其实已经收下。查到就沿用那次的结果，不再做第二遍。
   private async takenAttempt(request: TaskActionRequest): Promise<RetryOutcome | undefined> {
     const { conversationId, retry } = request;
+    const textInput = request.source === 'text' && !request.taskId && !request.forkedFrom && ['start', 'steer'].includes(request.action);
+    if (textInput) {
+      // WHY: The dispatcher cache is empty after restart. A transport replay is not permission to retry an unfinished step.
+      const input = textInputId(conversationId, request.requestId);
+      const plan = await this.taskRecords.inputPlan(conversationId, input);
+      if (plan) {
+        if (plan.parts.some(p => p.state === 'sending')) return { action: request.action, runId: request.expectedRunId, status: 'unknown', message: '执行结果尚无法确认，请核对原任务。' };
+        if (plan.parts.some(p => p.state === 'pending')) throw new TaskActionRejected('上次分派未完成，请重试未送达的部分。');
+        return this.replayPlan(request, plan);
+      }
+      const prior = await this.taskRecords.get(taskRecordId(conversationId, input));
+      if (prior?.inputHash) {
+        if (prior.executionConversationId !== conversationId || prior.inputHash !== inputFingerprint(request)) {
+          throw new TaskActionRejected('这条消息的内容或材料已经变化，未重试。');
+        }
+        if (prior.state === 'cancelled' || prior.state === 'failed' || !prior.runId) throw new TaskActionRejected('原任务未完成，请核对原任务。');
+        return {action: request.action, runId: prior.runId, status: 'accepted', message: '这条已经收到，不会再做一遍。'};
+      }
+    }
     if (!retry) return undefined;
     const saved = new Map((await this.taskRecords.list(conversationId)).map(record => [record.id, record]));
 
     for (let attempt = retry.attempt - 1; attempt >= 0; attempt -= 1) {
       const id = attemptId(retry.of, attempt);
       const earlier = this.inputDispatcher.get(conversationId, id) ?? this.dispatcher.get(conversationId, id);
+      if (textInput && earlier && earlier.text !== (request.text ?? '')) throw new TaskActionRejected('重试内容已变化，未执行。');
       if (earlier?.status === 'unknown') return { action: earlier.action, status: 'unknown', runId: earlier.runId, message: earlier.message };
       if (earlier && ['accepted', 'applied'].includes(earlier.status)) return { action: earlier.action, status: 'accepted', runId: earlier.runId, message: '这条已经收到，不会再做一遍。' };
       if (earlier?.status === 'queued') {
@@ -3152,17 +3172,15 @@ return true;}
       const taken = await this.takenAttempt(request);
       if (taken) return taken;
       // WHY: 重试补充时先核原轮次。重新分派会用新任务的轮次替掉用户当时指向的那一轮。
-      const retryCurrent = () => !request.retry || request.action !== 'steer' ||
-        request.expectedRunId === (this.getTaskProgress(request.conversationId)?.runId ?? null);
-      if (!retryCurrent()) {
-        throw new TaskActionRejected('原任务已变化，这条补充没有发给新任务。请回到原任务核对。');
+      if (request.retry && request.action === 'steer') {
+        throw new TaskActionRejected('没有可核对的原任务分派记录，未把补充发给其他任务。请回到原任务核对。');
       }
       const { retry: _retry, ...plain } = this.normalizeTextRequest(request);
       const normalized: TaskActionRequest = { ...plain, requestId: textInputId(request.conversationId, request.requestId) };
       const behindQueue = normalized.action === 'start' && this.pendingTextFollowUps.size(request.conversationId) > 0
         && this.handingOver.has(request.conversationId);
       const routed = behindQueue || this.answeringHandoff(request.conversationId, request.text ?? "")
-        ? null : await this.coordinateInput(normalized, retryCurrent, true);
+        ? null : await this.coordinateInput(normalized, () => true, true);
       if (routed === null || routed.chat) {
         const entry = this.entries.get(request.conversationId);
         const snap = this.getTaskProgress(request.conversationId);
