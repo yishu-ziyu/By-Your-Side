@@ -21,6 +21,7 @@ const INPUT_SLICE_BYTES = 16 * 1024;
 export class ZipReader {
   readonly cut = new Set<string>();
   elementsLeft = FILE_ELEMENTS_MAX;
+  readonly startedAt = performance.now();
   private bytesLeft = FILE_BYTES_MAX;
   private readonly entries = new Map<string, ZipEntry>();
 

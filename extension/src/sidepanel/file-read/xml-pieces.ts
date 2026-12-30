@@ -10,8 +10,18 @@ const TAG_CHARS_MAX = 8 * 1024 * 1024;
 const PIECE_ELEMENTS = 20_000;
 const PIECE_CHARS = 1024 * 1024;
 const REOPEN_CHARS_MAX = 64 * 1024;
+// WHY: Office element names have a few dozen characters. The name is written out again to close every piece, so an endless one would cost its own length each time.
+const NAME_CHARS_MAX = 256;
+// WHY: the size limits bound memory; only time bounds what the rest of the work adds up to. A table of 90,000 rows takes a fraction of this.
+const FILE_MS_MAX = 2 * 60_000;
 
-const localName = (tag: string): string => /^<(?:[^\s\/>:]*:)?([^\s\/>]*)/.exec(tag)?.[1] ?? "";
+interface OpenTag { text: string; close: string; local: string }
+
+function openTag(text: string): OpenTag | null {
+  const name = /^<([^\s\/>]+)/.exec(text.slice(0, NAME_CHARS_MAX + 2))?.[1] ?? "";
+
+  return name && name.length <= NAME_CHARS_MAX ? { text, close: `</${name}>`, local: name.slice(name.indexOf(":") + 1) } : null;
+}
 
 // WHY: a quoted attribute value may contain ">".
 function tagEnd(text: string, from: number): number {
@@ -49,7 +59,8 @@ function markupEnd(text: string, at: number): number {
 
 // WHY: a whole part as one document costs many times its unpacked size, so a part is handed over in pieces that are each complete XML. A piece ends between two children of `container`; without one the part stays in one piece.
 export async function* xmlPieces(zip: ZipReader, part: string, container?: string): AsyncGenerator<string> {
-  const open: string[] = [];
+  const open: OpenTag[] = [];
+  let openChars = 0;
   let piece: string[] = [];
   let chars = 0;
   let elements = 0;
@@ -57,8 +68,8 @@ export async function* xmlPieces(zip: ZipReader, part: string, container?: strin
 
   const take = (text: string): void => { piece.push(text); chars += text.length; };
   // WHY: a cut can fall inside a character reference such as "&amp;", which would make the piece unreadable.
-  const closed = (): string => piece.join("").replace(/&[^;&<>\s]*$/, "") + open.map(tag => `</${/^<([^\s\/>]+)/.exec(tag)![1]}>`).reverse().join("");
-  const canSplit = (): boolean => (elements >= PIECE_ELEMENTS || chars >= PIECE_CHARS) && localName(open.at(-1) ?? "") === container && open.reduce((sum, tag) => sum + tag.length, 0) <= REOPEN_CHARS_MAX;
+  const closed = (): string => piece.join("").replace(/&[^;&<>\s]*$/, "") + open.map(tag => tag.close).reverse().join("");
+  const canSplit = (): boolean => (elements >= PIECE_ELEMENTS || chars >= PIECE_CHARS) && open.at(-1)?.local === container && openChars <= REOPEN_CHARS_MAX;
 
   for await (const text of zip.textOf(part)) {
     if (text === null) { if (open.length) yield closed(); return; }
@@ -76,9 +87,10 @@ export async function* xmlPieces(zip: ZipReader, part: string, container?: strin
 
       if (next === "!" || next === "?") continue;
 
-      if (next === "/") open.pop();
+      if (next === "/") openChars -= open.pop()?.text.length ?? 0;
       else {
-        const full = ++elements > PIECE_ELEMENTS_MAX || chars + start - from > PIECE_CHARS_MAX || open.length >= DEPTH_MAX || zip.elementsLeft-- <= 0;
+        const tag = pending[end - 2] === "/" ? undefined : openTag(pending.slice(start, end));
+        const full = tag === null || (elements % 1024 === 0 && performance.now() - zip.startedAt > FILE_MS_MAX) || ++elements > PIECE_ELEMENTS_MAX || chars + start - from > PIECE_CHARS_MAX || open.length >= DEPTH_MAX || zip.elementsLeft-- <= 0;
 
         if (full) {
           zip.cut.add(part);
@@ -88,14 +100,14 @@ export async function* xmlPieces(zip: ZipReader, part: string, container?: strin
           return;
         }
 
-        if (pending[end - 2] !== "/") { open.push(pending.slice(start, end)); continue; }
+        if (tag) { open.push(tag); openChars += tag.text.length; continue; }
       }
 
       if (!container || !canSplit()) continue;
       take(pending.slice(from, end));
       from = end;
       yield closed();
-      piece = [...open];
+      piece = open.map(tag => tag.text);
       chars = 0;
       elements = 0;
     }

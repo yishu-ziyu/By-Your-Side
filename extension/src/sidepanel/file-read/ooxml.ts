@@ -122,6 +122,9 @@ const oneLine = (text: string): string => text.split("\n").map(line => line.trim
 
 const tableRow = (cells: string[]): string => `| ${cells.map(cell => oneLine(cell).replace(/\|/g, "\\|")).join(" | ")} |`;
 
+// WHY: a table inside a table is written out again at every level around it, so each level keeps only what could still fit.
+const fitting = (text: string): string => text.length > TEXT_FULL ? text.slice(0, TEXT_FULL) : text;
+
 // WHY: Word 用 0–8 表示标题级别，9 是「正文文本」，不能当标题。
 function outlineLevel(value: string | null): number | null {
   const level = Number(value ?? Number.NaN);
@@ -187,7 +190,7 @@ function wordParagraph(p: Element, styles: WordStyles): string {
 }
 
 function wordTable(tbl: Element, styles: WordStyles): string {
-  const rows = children(tbl, "tr").map(tr => children(tr, "tc").map(tc => wordBlocks(tc, styles).join(" ")));
+  const rows = children(tbl, "tr").map(tr => children(tr, "tc").map(tc => fitting(wordBlocks(tc, styles).join(" "))));
 
   if (!rows.length) return "";
   const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
@@ -198,7 +201,7 @@ function wordTable(tbl: Element, styles: WordStyles): string {
     return tableRow([...row, ...Array(padding).fill("")]);
   });
 
-  return [lines[0], tableRow(Array(width).fill("---")), ...lines.slice(1)].join("\n");
+  return fitting([lines[0], tableRow(Array(width).fill("---")), ...lines.slice(1)].join("\n"));
 }
 
 function wordBlocks(container: Element, styles: WordStyles): string[] {

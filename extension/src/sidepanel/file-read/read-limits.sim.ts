@@ -220,3 +220,14 @@ test("PDF 有一页一直读不完时留下前面的页", async t => {
   assert.doesNotMatch(read.text, /page three|page four/);
   assert.deepEqual(read.parts, { kind: "page", count: 4 });
 });
+
+test("名字极长的标签和层层相套的表格也能很快停下", async () => {
+  const long = "w".repeat(1_000_000);
+  const started = performance.now();
+  const named = await readAttachmentFile(word(paragraph("开头") + `<${long}>${"<w:p/>".repeat(20_100)}</${long}>`), "a").catch((error: Error) => error);
+  if (!(named instanceof Error)) assert.match(named.text, /^开头/);
+  const cells = `<w:tr>${"<w:tc><w:p/></w:tc>".repeat(20_000)}</w:tr>`;
+  const nested = await readAttachmentFile(word(paragraph("开头") + "<w:tbl><w:tr><w:tc>".repeat(100) + `<w:tbl>${cells}</w:tbl>` + "</w:tc></w:tr></w:tbl>".repeat(100)), "a");
+  assert.match(nested.text, /^开头/);
+  assert.ok(performance.now() - started < 15_000, `用了 ${Math.round(performance.now() - started)} 毫秒`);
+});
