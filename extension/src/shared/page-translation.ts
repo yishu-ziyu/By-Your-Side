@@ -52,7 +52,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel = '^
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
 
   // WHY: a button the confirmation step asks about keeps its own words; that step and the user both read them.
-  const isGuarded = (button: HTMLElement, label: string) => [label, plain(button.innerText)].some(name => actionRule.test(name));
+  const isGuarded = (button: HTMLElement, label: string) => [label, button.innerText, button.getAttribute('aria-label') ?? '', button.title].map(plain).some(name => actionRule.test(name));
 
   // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. Once judged as content it stays so, because its text changes when translated.
   const isContentButton = (button: HTMLButtonElement) => {
