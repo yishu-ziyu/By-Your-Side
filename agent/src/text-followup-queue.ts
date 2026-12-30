@@ -54,6 +54,10 @@ export class TextFollowUpQueue {
     return this.queues.get(conversationId)?.[0];
   }
 
+  waiting(conversationId: string, originRequestId: string): QueuedTextFollowUp | undefined {
+    return this.queues.get(conversationId)?.find((item) => item.originRequestId === originRequestId);
+  }
+
   shift(conversationId: string): QueuedTextFollowUp | undefined {
     const list = this.queues.get(conversationId);
     if (!list?.length) return undefined;

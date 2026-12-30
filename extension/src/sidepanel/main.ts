@@ -67,6 +67,7 @@ import { QuoteSelection, sentQuotes } from "./quote-selection.js";
 import { withoutQuoteHeads, withQuoteHeads } from "../../../shared/quote.js";
 import type { PagePick } from "../../../shared/page-pick.js";
 import { MaterialsTray, type TrayRemoval } from "./materials-tray.js";
+import { retryRequest } from "../../../shared/task-retry.js";
 import { hideTabIdsInHtml } from "./tab-id-text.js";
 import { fileChip, fileMeta } from "./file-chip.js";
 import { LEAD_SESSION_ID, isLeadSession, parseServerMessage } from "../../../shared/protocol.js";
@@ -5922,7 +5923,7 @@ materialsTray = new MaterialsTray({
   inputHasText: () => Boolean(inputEl.value.trim()),
   conversationId: () => selectedConversationId,
   onRetry: (original) => {
-    const request = { ...original, requestId: crypto.randomUUID() };
+    const request = retryRequest(original, conversations.get(original.conversationId)?.runId ?? null);
 
     if (!send({ type: "task_action", request })) { noticeSendFailed(); return false; }
     materialsTray?.noteRequestSent(request);

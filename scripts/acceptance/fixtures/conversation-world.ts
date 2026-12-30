@@ -10,9 +10,9 @@ import { idleSession } from "./agent-session.js";
 
 export type SavedWorld = { summaries: ConversationSummary[]; jobs: QueuedTask[]; snapshots: Record<string, TaskProgressSnapshot>; records: string | null };
 
-type Session = { streaming: boolean; held: boolean; started: string[]; emit: (message: ServerMessage) => void };
+type Session = { streaming: boolean; held: boolean; started: string[]; steered: string[]; emit: (message: ServerMessage) => void };
 
-type Hooks = { persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void> };
+type Hooks = { persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void>; route?: (text: string) => Array<{ action: string; text: string }> };
 
 export const settle = async (): Promise<void> => { for (let i = 0; i < 10; i += 1) await new Promise((done) => setTimeout(done, 1)); };
 
@@ -31,7 +31,7 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
 
   const manager: ConversationManager = new ConversationManager(async (id, emit) => {
     await hooks.beforeCreate?.(id);
-    const session: Session = { streaming: false, held: false, started: [], emit };
+    const session: Session = { streaming: false, held: false, started: [], steered: [], emit };
     sessions.set(id, session);
     const keep = (snapshot: TaskProgressSnapshot) => { state.snapshots[id] = structuredClone(snapshot); };
 
@@ -45,11 +45,11 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
         abort: () => { session.streaming = false; },
         settleAnswerGate: () => {},
         queueSteerForResume: () => {},
-        steerCurrentTask: async () => {},
+        steerCurrentTask: async (text: string) => { session.steered.push(text); },
         readPersistedTaskResults: () => structuredClone(state.snapshots[id] ?? null),
         persistTaskResults: keep,
         persistAcceptedTask: async (snapshot: TaskProgressSnapshot) => { await hooks.persistAccepted?.(id, snapshot); keep(snapshot); },
-        routeTaskInput: async (text: string) => [{ action: "start", text }],
+        routeTaskInput: async (text: string) => hooks.route?.(text) ?? [{ action: "start", text }],
         startTask: (text: string) => {
           hooks.startTask?.(id, text);
           session.started.push(text);
@@ -132,6 +132,7 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
   return {
     manager, queue, sent, sessions, send, receipts, finish, queued, panelRun,
     last: (id: string, request: TaskActionRequest) => receipts(id, request.requestId).at(-1),
+    steered: (id: string) => sessions.get(id)?.steered ?? [],
     started: (id: string) => sessions.get(id)?.started ?? [],
     job: (id: string) => queue.get(id),
     records: () => manager.taskRecords.list("default"),

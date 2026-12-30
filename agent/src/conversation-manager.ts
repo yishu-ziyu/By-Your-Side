@@ -46,7 +46,7 @@ import {isFactFreeClosedUtterance,isVoiceBackchannel,isVoiceSilenceRequest,type 
 import {matchQuickNavTab,parseQuickNavIntent} from '../../shared/quick-nav.js';
 import type {VoiceTurnPreparation} from './voice-model.js';
 import { VoiceIntentError } from "./voice-errors.js";
-import { TextFollowUpQueue } from "./text-followup-queue.js";
+import { TextFollowUpQueue, type QueuedTextFollowUp } from "./text-followup-queue.js";
 import {pageRecoveryKey} from './task-recovery.js';
 import {redactTaskSecrets, type TaskHistoryStore} from './task-history.js';
 import { runLearnedOperation, type LearnedOperationStore } from './learned-operations.js';
@@ -64,8 +64,15 @@ import { TaskRecordStore } from './task-record-store.js';
 import { TASK_RECORD_TEXT_MAX, type TaskRecord } from '../../shared/task-record.js';
 import { InProcessLock } from './document-persistence.js';
 import { normalizeStaleTextSteer } from './text-task-routing.js';
+import { attemptId } from '../../shared/task-retry.js';
 
 type Runtime = Awaited<ReturnType<typeof createConversationRuntime>>;
+const digest = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32);
+
+const textInputId = (conversationId: string, requestId: string) => `input-${digest(`${conversationId}:${requestId}`)}`;
+
+const taskRecordId = (conversationId: string, requestId: string) => `task-${digest(`${conversationId}:${requestId}`)}`;
+
 type DispatchOptions = UserInputOptions & {handoffInput?:string; multipleActions?:boolean};
 
 function continuationInput(text:string):{amendment?:string}|null {
@@ -278,7 +285,7 @@ export class ConversationManager {
     this.voiceTurns.forget(id);
 
     const keyed: ReadonlyArray<{ delete(key: string): boolean }> = [
-      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps, this.handingOver,
+      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps, this.startingFollowUps, this.handingOver,
       this.pendingStarts, this.merging, this.checkpointResumes, this.taskPages, this.taskNames, this.voiceConfirmations,
       this.controlVersions, this.pendingHandoffs, this.messagePumps, this.lastTaskViews, this.taskViewQueued,
       this.taskMutations, this.skillDrafts, this.directVoiceInputs, this.goalContinuing,
@@ -305,7 +312,7 @@ export class ConversationManager {
       const queued = job?.request.requestId === request.requestId;
       const prior = await this.taskRecords.findExecution(request.conversationId, snapshot.runId ?? null)
         ?? (queued ? await this.taskRecords.findExecution(request.conversationId, null) : undefined);
-      const id = prior?.id ?? `task-${createHash('sha256').update(request.conversationId + ':' + request.requestId).digest('hex').slice(0,32)}`;
+      const id = prior?.id ?? taskRecordId(request.conversationId, request.requestId);
       await this.taskRecords.put({ id, originConversationId: prior?.originConversationId ?? request.originConversationId ?? request.conversationId,
         executionConversationId: request.conversationId, runId: snapshot.runId ?? null, goal: snapshot.goal ?? request.text ?? '使用所选资料',
         revision: prior?.revision ?? 0, controlVersion: snapshot.controlVersion ?? 0, state: 'running', updatedAt: Date.now() });
@@ -377,7 +384,7 @@ export class ConversationManager {
           const targetId = `task-worker-${createHash('sha256').update(origin+':'+requestId).digest('hex').slice(0,24)}`;
           const queued: TaskActionRequest = { ...request, requestId, conversationId:targetId, originConversationId:origin, action:'start', expectedRunId:null, text:step.text,
             context:undefined,pages:request.pages?.length?request.pages:request.context?[request.context]:undefined };
-          const record: TaskRecord = { id:`task-${createHash('sha256').update(origin+':'+requestId).digest('hex').slice(0,32)}`, originConversationId:origin, executionConversationId:targetId, runId:null, goal:step.text, revision:0, controlVersion:0, state:'queued', updatedAt:Date.now() };
+          const record: TaskRecord = { id:taskRecordId(origin,requestId), originConversationId:origin, executionConversationId:targetId, runId:null, goal:step.text, revision:0, controlVersion:0, state:'queued', updatedAt:Date.now() };
           if (!await this.taskRecords.get(record.id)) await this.taskRecords.put(record);
           try {
             const receipt = this.taskQueue.add({...queued,taskId:record.id},step.text.slice(0,36));
@@ -469,6 +476,7 @@ export class ConversationManager {
   private readonly voiceTurnAborts=new Map<string,AbortController>();
   private readonly pendingTextFollowUps=new TextFollowUpQueue();
   private readonly drainingFollowUps=new Set<string>();
+  private readonly startingFollowUps=new Map<string,QueuedTextFollowUp>();
   private readonly handingOver=new Map<string,Promise<void>>();
   private readonly messagePumps=new Map<string,(message:ServerMessage)=>void>();
   private clearGeneration = 0;
@@ -2938,6 +2946,7 @@ return true;}
     const putBack = () => this.pendingTextFollowUps.prepend(id, { ...next, request: { ...next.request, requestId: `input-${randomUUID()}` } });
     try {
       this.pendingTextFollowUps.shift(id);
+      this.startingFollowUps.set(id, next);
       const reply = await this.dispatchTaskAction(
         { ...next.request, expectedRunId: snap.runId ?? null },
         stillCurrent,
@@ -2975,6 +2984,7 @@ return true;}
       }
     } finally {
       this.drainingFollowUps.delete(id);
+      this.startingFollowUps.delete(id);
       if (cutOff) void this.drainPendingTextFollowUp(id);
     }
     if (shouldContinue && stillCurrent() && this.pendingTextFollowUps.size(id) > 0 && !this.isConversationActivelyRunning(id)) {
@@ -2982,12 +2992,48 @@ return true;}
     }
   }
 
+  // WHY: 用户重试时，前几次里可能有一次其实已经收下。查到就沿用那次的结果，不再做第二遍。
+  private async takenAttempt(request: TaskActionRequest): Promise<Pick<TaskReceipt, 'action' | 'status' | 'runId' | 'message'> | undefined> {
+    const { conversationId, retry } = request;
+    if (!retry) return undefined;
+    const saved = await this.taskRecords.list(conversationId);
+
+    for (let attempt = retry.attempt - 1; attempt >= 0; attempt -= 1) {
+      const id = attemptId(retry.of, attempt);
+      const earlier = this.inputDispatcher.get(conversationId, id) ?? this.dispatcher.get(conversationId, id);
+      if (earlier?.status === 'unknown') return { action: earlier.action, status: 'unknown', runId: earlier.runId, message: earlier.message };
+      if (earlier && ['accepted', 'applied'].includes(earlier.status)) return { action: earlier.action, status: 'accepted', runId: earlier.runId, message: '这条已经收到，不会再做一遍。' };
+      if (earlier?.status === 'queued') {
+        const starting = this.startingFollowUps.get(conversationId);
+        const waiting = this.pendingTextFollowUps.waiting(conversationId, id) ?? (starting?.originRequestId === id ? starting : undefined);
+        // WHY: 还没做成就不能说收到了。由这次重试接管那条排队，最后做没做成都回到这次重试上。
+        if (waiting) {
+          waiting.originRequestId = request.requestId;
+
+          return { action: earlier.action, status: 'queued', runId: earlier.runId, message: earlier.message };
+        }
+      } else if (earlier) continue;
+      const input = textInputId(conversationId, id);
+      // WHY: 一句话可能拆成几件事分别登记，编号后面带序号；有一件收下了，就不能整句重做。
+      const ids = new Set([input, ...Array.from({ length: 16 }, (_, part) => `${input}-${part}`)].map(part => taskRecordId(conversationId, part)));
+      const found = saved.filter(record => ids.has(record.id) && record.state !== 'failed');
+      const record = found.find(item => item.state !== 'cancelled') ?? found[0];
+      if (record?.state === 'cancelled') return { action: request.action, status: 'rejected', runId: record.runId, message: '这个问题之前已经取消，没有重做。还要做的话，请重新输入发送。' };
+      if (record) return { action: request.action, status: 'accepted', runId: record.runId, message: '这条已经收到，不会再做一遍。' };
+    }
+
+    return undefined;
+  }
+
   private async dispatchTextInput(request: TaskActionRequest): Promise<void> {
     const session = this.entries.get(request.conversationId)?.runtime.session;
     const release = request.action === 'steer' && session?.isStreaming() && !session.isHeld()
       ? session.holdTextForRouting?.() : undefined;
     const receipt = await this.inputDispatcher.dispatch(request, '任务安排', async () => {
-      const normalized = { ...this.normalizeTextRequest(request), requestId: `input-${createHash('sha256').update(request.conversationId+':'+request.requestId).digest('hex').slice(0,32)}` };
+      const taken = await this.takenAttempt(request);
+      if (taken) return taken;
+      const { retry: _retry, ...plain } = this.normalizeTextRequest(request);
+      const normalized: TaskActionRequest = { ...plain, requestId: textInputId(request.conversationId, request.requestId) };
       const routed = this.answeringHandoff(request.conversationId, request.text ?? "") ? null : await this.coordinateInput(normalized, () => true, true);
       if (routed === null || routed.chat) {
         const entry = this.entries.get(request.conversationId);
@@ -3029,6 +3075,12 @@ return true;}
 
       if (request.source === 'text' && ['start','steer'].includes(request.action) && !request.taskId && !request.forkedFrom) {
         await this.dispatchTextInput(request);
+        return true;
+      }
+
+      const taken = await this.takenAttempt(request);
+      if (taken) {
+        this.emitReceipt(await this.dispatcher.dispatch(request, this.entries.get(request.conversationId)?.summary.title ?? '', async () => taken));
         return true;
       }
 

@@ -24,6 +24,7 @@ export interface TaskActionRequest {
   pages?: PageContext[];
   attachments?: Attachment[];
   supplement?: true;
+  retry?: { of: string; attempt: number };
 }
 
 export interface TaskReceiptChange {
@@ -74,6 +75,7 @@ export function isTaskActionRequest(v: unknown): v is TaskActionRequest {
     && (a.scope===undefined||a.scope==='task'||a.scope==='page') && (a.tabId===undefined||Number.isSafeInteger(a.tabId)&&a.tabId>0)
     && (a.text === undefined || typeof a.text === 'string' && a.text.length <= TASK_TEXT_MAX)
     && (a.supplement === undefined || a.supplement === true && a.action === 'abort')
+    && (a.retry === undefined || taskId(a.retry?.of) && Number.isSafeInteger(a.retry.attempt) && a.retry.attempt > 0 && a.retry.attempt <= 1000)
     && (!['start','steer'].includes(a.action) || typeof a.text === 'string' && !!a.text.trim() || Array.isArray(a.attachments)&&a.attachments.length>0);
 }
 
