@@ -11,6 +11,7 @@ const READINGS_KEY = "readings";
 
 const QUEUE_KEY = "queue";
 
+const FOLLOW_UP_KEY = 'text-followups-v1';
 const QUEUE_LIMIT = 200;
 
 const ENDED: ReadonlyArray<QueuedTask["state"]> = ["completed", "cancelled", "failed"];
@@ -41,10 +42,12 @@ export async function openConversationStore(log: (message: string) => void): Pro
   let summaries: ConversationSummary[] = [];
   let queue: readonly unknown[] = [];
   const readings = new Map<string, ReadingTranscript>();
+  let followUps: unknown;
   let queueWrite: Promise<void> = Promise.resolve();
 
   try {
-    const [index, stored, queued] = await conversationsDb(false, store => Promise.all([readRequest<ConversationSummary[] | undefined>(store.get(INDEX_KEY)), readRequest<Record<string, ReadingTranscript> | undefined>(store.get(READINGS_KEY)), readRequest<unknown>(store.get(QUEUE_KEY))]));
+    const [index, stored, queued, pending] = await conversationsDb(false, store => Promise.all([readRequest<ConversationSummary[] | undefined>(store.get(INDEX_KEY)), readRequest<Record<string, ReadingTranscript> | undefined>(store.get(READINGS_KEY)), readRequest<unknown>(store.get(QUEUE_KEY)), readRequest<unknown>(store.get(FOLLOW_UP_KEY))]));
+    followUps = pending;
     usable = true;
     summaries = validSummaries(index);
     if (Array.isArray(queued)) queue = queued;
@@ -91,6 +94,7 @@ export async function openConversationStore(log: (message: string) => void): Pro
       queue = [];
       await queueWrite.catch(() => {});
       await clearConversationsDb();
+      followUps = undefined;
       usable = true;
       await clearAllSessionData();
       await clearDurableStorage();
@@ -109,6 +113,25 @@ export async function openConversationStore(log: (message: string) => void): Pro
         const { deleteDurableStorage } = await import("./durable-storage.js");
         await deleteDurableStorage(id);
       }
+    },
+    followUps: {
+      load() {
+        if (!usable) throw new Error('追问存档不可用。');
+        return followUps;
+      },
+      async commit(next, expectedVersion) {
+        if (!usable) throw new Error('追问存档不可用。');
+        // WHY: Read and compare inside the same strict transaction. A stale background must not overwrite another writer.
+        await conversationsDb(true, async store => {
+          const current = await readRequest<unknown>(store.get(FOLLOW_UP_KEY));
+          if (current === undefined ? expectedVersion !== 0
+            : !current || typeof current !== 'object' || !('version' in current) || current.version !== expectedVersion) {
+            throw new Error('追问存档版本已变化，未覆盖。');
+          }
+          await readRequest(store.put(next, FOLLOW_UP_KEY));
+        });
+        followUps = structuredClone(next);
+      },
     },
     taskQueue: {
       load: () => queue,

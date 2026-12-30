@@ -301,10 +301,10 @@ export class PanelHistory {
 
   record(item: PanelHistoryItem, retryOf?: string): PanelHistoryEntry {
     // WHY: 一次重试会经过完整的发送流程。沿用原消息的序号，实时显示和重开历史才都是一条。
-    if (retryOf && item.kind === "user") {
+    if (item.kind === "user" && item.requestId) {
       for (let node = this.tail; node; node = node.prev) {
         const original = node.entry.item;
-        if (original.kind === "user" && original.requestId === retryOf && original.text === item.text) return node.entry;
+        if (original.kind === "user" && (original.requestId === item.requestId || original.requestId === retryOf) && original.text === item.text) return node.entry;
       }
     }
     const last = this.tail?.entry;

@@ -10,11 +10,12 @@ import type { TaskRecord } from "../../../shared/task-record.js";
 import { TaskActionRejected } from "../../../agent/src/task-dispatcher.js";
 import { idleSession } from "./agent-session.js";
 
-export type SavedWorld = { summaries: ConversationSummary[]; jobs: QueuedTask[]; snapshots: Record<string, TaskProgressSnapshot>; records: string | null };
+type FollowUpSnapshot = import('../../../agent/src/follow-up-journal.js').FollowUpSnapshot;
+export type SavedWorld = { followUps?: FollowUpSnapshot; summaries: ConversationSummary[]; jobs: QueuedTask[]; snapshots: Record<string, TaskProgressSnapshot>; records: string | null };
 
 type Session = { streaming: boolean; held: boolean; started: string[]; steered: string[]; emit: (message: ServerMessage) => void };
 
-type Hooks = { saveQueue?: (jobs: QueuedTask[]) => Promise<void>; persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void>; rejectSteer?: () => boolean; writeRecords?: (text: string) => void; route?: (text: string, tasks: readonly TaskRecord[]) => Array<{ action: string; text: string }> };
+type Hooks = { saveFollowUps?: (next: FollowUpSnapshot) => Promise<void>; saveQueue?: (jobs: QueuedTask[]) => Promise<void>; persistAccepted?: (id: string, snapshot: TaskProgressSnapshot) => void | Promise<void>; startTask?: (id: string, text: string) => void; beforeCreate?: (id: string) => Promise<void>; slowHandover?: () => Promise<void>; rejectSteer?: () => boolean; writeRecords?: (text: string) => void; route?: (text: string, tasks: readonly TaskRecord[]) => Array<{ action: string; text: string }> };
 
 export const settle = async (): Promise<void> => { for (let i = 0; i < 10; i += 1) await new Promise((done) => setTimeout(done, 1)); };
 
@@ -28,6 +29,15 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
     load: () => structuredClone(state.summaries),
     save: (next) => { state.summaries = structuredClone(next); },
     saveReading: () => {},
+    followUps: {
+      load: () => structuredClone(state.followUps),
+      async commit(next, expected) {
+        await hooks.saveFollowUps?.(structuredClone(next));
+        if ((state.followUps?.version ?? 0) !== expected) throw Error('stale');
+        state.followUps = structuredClone(next);
+      },
+    },
+    async clear(){ state.followUps=undefined;state.summaries=[];state.jobs=[];state.snapshots={}; },
     taskQueue: {
       load: () => structuredClone(state.jobs),
       save(jobs) {

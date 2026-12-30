@@ -46,7 +46,7 @@ import {isFactFreeClosedUtterance,isVoiceBackchannel,isVoiceSilenceRequest,type 
 import {matchQuickNavTab,parseQuickNavIntent} from '../../shared/quick-nav.js';
 import type {VoiceTurnPreparation} from './voice-model.js';
 import { VoiceIntentError } from "./voice-errors.js";
-import { TextFollowUpQueue, type QueuedTextFollowUp } from "./text-followup-queue.js";
+import { FollowUpJournal, type FollowUp } from './follow-up-journal.js';
 import {pageRecoveryKey} from './task-recovery.js';
 import {redactTaskSecrets, type TaskHistoryStore} from './task-history.js';
 import { runLearnedOperation, type LearnedOperationStore } from './learned-operations.js';
@@ -278,12 +278,12 @@ export class ConversationManager {
     this.taskQueue.forget(id);
     this.dispatcher.forget(id);
     this.inputDispatcher.forget(id);
-    this.pendingTextFollowUps.forget(id);
+    await this.pendingTextFollowUps.forget(id);
     this.voicePlans.forget(id);
     this.voiceTurns.forget(id);
 
     const keyed: ReadonlyArray<{ delete(key: string): boolean }> = [
-      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps, this.startingFollowUps, this.handingOver,
+      this.entries, this.unopened, this.progress, this.observers, this.voiceTurnAborts, this.drainingFollowUps, this.handingOver,
       this.pendingStarts, this.merging, this.checkpointResumes, this.taskPages, this.taskNames, this.voiceConfirmations,
       this.controlVersions, this.pendingHandoffs, this.messagePumps, this.lastTaskViews, this.taskViewQueued,
       this.taskMutations, this.skillDrafts, this.directVoiceInputs, this.goalContinuing,
@@ -553,9 +553,8 @@ export class ConversationManager {
   private readonly voicePlans:VoicePlanStore;
   private readonly voiceTurns=new VoiceTurnGate();
   private readonly voiceTurnAborts=new Map<string,AbortController>();
-  private readonly pendingTextFollowUps=new TextFollowUpQueue();
+  private readonly pendingTextFollowUps: FollowUpJournal;
   private readonly drainingFollowUps=new Set<string>();
-  private readonly startingFollowUps=new Map<string,QueuedTextFollowUp>();
   private readonly handingOver=new Map<string,Promise<void>>();
   private readonly messagePumps=new Map<string,(message:ServerMessage)=>void>();
   private clearGeneration = 0;
@@ -583,6 +582,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
     private readonly memoryStore?: MemoryStore,
     readonly dispatcher = new TaskDispatcher(),
   ) {this.inputDispatcher=new TaskDispatcher(dispatcher.store);this.controls=new TaskControlBroker(emit);this.voicePlans=new VoicePlanStore();
+    this.pendingTextFollowUps = new FollowUpJournal(store?.followUps);
     this.taskQueue=new TaskQueue({persist:store?.taskQueue,maxRunning:2,maxWaiting:8,
       enabled:()=>this.connected,
       running:()=>this.runningTasks(),
@@ -633,6 +633,7 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
         ids.add(summary.id);
       }
     }
+    for (const row of this.pendingTextFollowUps.list()) ids.add(row.conversationId);
     for (const job of this.taskQueue.list()) {
       if (!["completed", "cancelled", "failed"].includes(job.state)) {
         ids.add(job.request.conversationId);
@@ -2019,7 +2020,7 @@ return receipt;
       this.queueTaskView(request.conversationId);
       if (entry.runtime.session.isStreaming()) entry.runtime.session.abort();
       if (request.action === 'abort') {
-        this.pendingTextFollowUps.clear(request.conversationId);
+        await this.cancelFollowUps(request.conversationId);
         this.progress.get(request.conversationId)!.abort();
       }
       await this.saveContinuation(request.conversationId);
@@ -2492,10 +2493,13 @@ return receipt;
       if (message.type === 'agent_event' && isLeadSession(message.sessionId) && message.event.kind === 'agent_end') this.goalContinuing.delete(id);
 
       if (message.type === 'agent_event' && message.event.kind === 'agent_end' && isLeadSession(message.sessionId) && !progressSnapshot.continuation) {
+        if (this.pendingTextFollowUps.peek(id)?.after === progressSnapshot.runId && progressSnapshot.state !== 'interrupted') {
+          this.pendingTextFollowUps.release(id);
+        }
         const handedOver = this.fulfillOwedDelivery(id).then(async()=>{ this.recordTaskHistory(id); await this.relaySeparateAnswer(id); });
         const waited = handedOver.catch(() => {}).then(() => { if (this.handingOver.get(id) === waited) this.handingOver.delete(id); });
         if (this.queueRun(id) || this.pendingTextFollowUps.size(id)) this.handingOver.set(id, waited);
-        void handedOver.then(() => this.drainPendingTextFollowUp(id)).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
+        void handedOver.then(async () => { await waited; await this.drainPendingTextFollowUp(id); }).catch(()=>this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'结果尚未保存并交付，请核对原任务。'}}));
 
         try{this.taskQueue.finish(id,queueEndOf(progress.currentState()));}catch{this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'任务结束状态未能保存，请核对已有结果。'}});}
 
@@ -2913,7 +2917,7 @@ return receipt;
   private async persistAbortedConversation(id: string, entry: ConversationEntry): Promise<void> {
     this.pendingStarts.delete(id);
     this.checkpointResumes.delete(id);
-    this.pendingTextFollowUps.clear(id);
+    await this.cancelFollowUps(id);
     const progress = this.progress.get(id);
     progress?.abort();
     this.taskQueue.finish(id, 'cancelled');
@@ -3011,77 +3015,89 @@ return true;}
     return this.pendingStarts.has(id) || this.progress.get(id)?.currentState() === 'running' || entry.runtime.session.isStreaming();
   }
 
-  private async drainPendingTextFollowUp(id: string): Promise<void> {
-    if (!this.connected || this.drainingFollowUps.has(id)) return;
-    const entry = this.entries.get(id);
+  private followUpReceipt(row: FollowUp, cancelled = false): TaskReceipt {
+    const id = row.conversationId;
     const snap = this.getTaskProgress(id);
-    if (!entry || !snap) {
-      this.pendingTextFollowUps.clear(id);
+    const uncertain = row.state === 'unknown' || row.state === 'starting';
+    const head = this.pendingTextFollowUps.peek(id);
+    const ready = !uncertain && head?.ticket === row.ticket && snap?.state === 'idle' && snap.runId === row.after;
+    const state = cancelled ? 'cancelled' : uncertain ? 'unknown' : ready ? 'ready' : 'waiting';
+    const message = cancelled ? '已取消这条追问。' : uncertain ? '追问是否启动尚未确认，已暂停后续追问，请核对原任务。'
+      : ready ? '已恢复追问，等待继续。' : row.after !== snap?.runId ? '原任务已变化，追问已保留，没有转给新任务。'
+      : snap?.state === 'interrupted' ? '已保留追问，继续原任务后按顺序回答。' : '已保存追问，上一件完成后接着回答。';
+    return { requestId: row.visible, ...(row.root !== row.visible ? {retryOf:row.root} : {}),
+      conversationId:id, action:'start', source:'text', runId:row.after, text:row.request?.text ?? '',
+      targetTitle:'排队追问', status:cancelled?'applied':uncertain?'unknown':'queued', message,
+      followUp:{ticket:row.ticket,state},updatedAt:Date.now() };
+  }
+
+  private showFollowUps(id: string, emit = this.emit): void {
+    if (this.pendingTextFollowUps.unavailable) {
+      emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'追问存档无法读取，已保留原数据。请先核对历史，未重放或覆盖。'}});
       return;
     }
-    if (this.isConversationActivelyRunning(id) || entry.runtime.session.isHeld() || snap.state === 'paused' || this.goalContinuing.has(id)) return;
-    const next = this.pendingTextFollowUps.peek(id);
-    if (!next) return;
-    const queueGen = this.pendingTextFollowUps.generation(id);
-    const connection = this.connections;
-    const controlVersion = this.controlVersions.get(id) ?? 0;
-    const stillCurrent = () =>
-      this.connected &&
-      this.entries.has(id) &&
-      this.pendingTextFollowUps.generation(id) === queueGen &&
-      (this.controlVersions.get(id) ?? 0) === controlVersion;
+    for (const row of this.pendingTextFollowUps.list(id)) {
+      const receipt = this.followUpReceipt(row);
+      emit({type:'agent_event',conversationId:id,event:{kind:'notice',message:receipt.message,receipt}});
+    }
+  }
+
+  private async cancelFollowUps(id: string, ticket?: string): Promise<void> {
+    const removed = await this.pendingTextFollowUps.cancel(id, ticket);
+    for (const row of removed) {
+      const receipt = this.followUpReceipt(row,true);
+      this.dispatcher.store.settle(receipt);
+      this.emitReceipt(receipt);
+    }
+    if (ticket) this.showFollowUps(id);
+  }
+
+  private async drainPendingTextFollowUp(id: string): Promise<void> {
+    const queue = this.pendingTextFollowUps;
+    if (!this.connected || this.drainingFollowUps.has(id) || this.handingOver.has(id)) return;
+    const entry = this.entries.get(id), snap = this.getTaskProgress(id);
+    const next = queue.peek(id);
+    if (!entry || !snap || !next?.request || next.state !== 'waiting' || queue.pausedAtBoot(next)) return;
+    if (this.isConversationActivelyRunning(id) || entry.runtime.session.isHeld() || snap.state === 'paused'
+        || this.goalContinuing.has(id) || next.after !== (snap.runId ?? null)) return;
+    const queueGen = queue.generation(id), connection = this.connections;
+    const version = this.controlVersions.get(id) ?? 0;
+    const stillCurrent = () => this.connected && this.connections === connection && this.entries.get(id) === entry
+      && queue.generation(id) === queueGen && (this.controlVersions.get(id) ?? 0) === version;
     this.drainingFollowUps.add(id);
-    let shouldContinue = false;
-    let cutOff = false;
-    // WHY: a request number is answered once; putting the question back under the same one would replay the refusal instead of asking.
-    const putBack = () => this.pendingTextFollowUps.prepend(id, { ...next, request: { ...next.request, requestId: `input-${randomUUID()}` } });
+    let drainAgain = false;
     try {
-      this.pendingTextFollowUps.shift(id);
-      this.startingFollowUps.set(id, next);
-      const reply = await this.dispatchTaskAction(
-        { ...next.request, expectedRunId: snap.runId ?? null },
-        stillCurrent,
-        next.inputOptions,
-        true,
-      );
-      if (reply.busyConflict && stillCurrent()) {
-        putBack();
+      const claimed = await queue.claim(next);
+      if (!stillCurrent() || this.getTaskProgress(id)?.runId !== next.after) {
+        if (this.lifecycle !== 'disposed') await queue.settle(claimed,'waiting');
+        drainAgain = this.connected && this.connections !== connection;
         return;
       }
-      cutOff = reply.status === 'rejected' && (!this.connected || this.connections !== connection)
-        && this.entries.has(id) && this.pendingTextFollowUps.generation(id) === queueGen;
-      if (cutOff) putBack();
-      if (next.originRequestId && !cutOff) {
-        const retryOf = this.inputDispatcher.get(id, next.originRequestId)?.retryOf;
-        const receipt: TaskReceipt = {
-          ...reply,
-          ...(retryOf ? { retryOf } : {}),
-          requestId: next.originRequestId,
-          conversationId: id,
-          originConversationId: next.request.originConversationId,
-          source: next.request.source,
-          action: next.request.action,
-          text: next.originText ?? next.request.text ?? '',
-          targetTitle: reply.targetTitle || entry.summary.title || '任务安排',
-          updatedAt: Date.now(),
-        };
-        this.dispatcher.store.settle(receipt);
-        if (stillCurrent() || this.connected && this.connections !== connection) this.emitReceipt(receipt);
+      const reply = await this.dispatchTaskAction({...next.request,expectedRunId:next.after},stillCurrent,
+        next.chat ? {conversationOnly:true,pageObservation:'on-demand'} : undefined,true);
+      if (this.lifecycle === 'disposed') return;
+      if (reply.busyConflict || (reply.status==='rejected' && this.connections!==connection)) {
+        await queue.settle(claimed,'waiting');
+        drainAgain = this.connected && this.connections!==connection;
+        return;
       }
-      if (!stillCurrent()) return;
-      shouldContinue = reply.status !== 'accepted' && reply.status !== 'applied';
-    } catch (error) {
+      const accepted = reply.status === 'accepted' || reply.status === 'applied';
+      const row = await queue.settle(claimed, accepted?'accepted':reply.status==='rejected'?'retryable':'unknown',reply.runId);
+      if (!row) return;
+      const receipt: TaskReceipt = { ...reply, requestId:row.visible, ...(row.visible!==row.root?{retryOf:row.root}:{}),
+        conversationId:id,source:'text',action:'start',text:next.request.text ?? '',updatedAt:Date.now() };
+      this.dispatcher.store.settle(receipt);
+      if (stillCurrent()) this.emitReceipt(receipt);
+      drainAgain = accepted && stillCurrent() && !this.isConversationActivelyRunning(id);
+    } catch {
       if (stillCurrent()) {
-        this.emit({ type: 'agent_event', conversationId: id, event: { kind: 'error', message: error instanceof Error ? error.message : '排队提问未能继续，请再发一次。' } });
-        shouldContinue = true;
+        const current = queue.peek(id);
+        if (current) this.showFollowUps(id);
+        this.emit({type:'agent_event',conversationId:id,event:{kind:'error',message:'追问状态未能确认，已暂停自动处理。请先核对原任务。'}});
       }
     } finally {
       this.drainingFollowUps.delete(id);
-      this.startingFollowUps.delete(id);
-      if (cutOff) void this.drainPendingTextFollowUp(id);
-    }
-    if (shouldContinue && stillCurrent() && this.pendingTextFollowUps.size(id) > 0 && !this.isConversationActivelyRunning(id)) {
-      void this.drainPendingTextFollowUp(id);
+      if (drainAgain) void this.drainPendingTextFollowUp(id);
     }
   }
 
@@ -3102,8 +3118,25 @@ return true;}
     const { conversationId, retry } = request;
     const textInput = request.source === 'text' && !request.taskId && !request.forkedFrom && ['start', 'steer'].includes(request.action);
     if (textInput) {
+      const queue = this.pendingTextFollowUps;
+      if (queue.unavailable) throw new Error('追问存档不可用。');
+      const follow = queue.find(conversationId, retry?.of ?? request.requestId);
+      if (follow) {
+        if (inputFingerprint(request) !== follow.fingerprint) throw new TaskActionRejected('这条追问的内容或材料已变化。');
+        if (follow.state === 'accepted') return {action:'start',status:'accepted',runId:follow.runId??null,message:'这条追问已经收到，不会再做一遍。'};
+        if (follow.state === 'cancelled') {
+          if (!retry || request.action !== 'start') throw new TaskActionRejected('这条追问已取消，未重新发送。');
+          return undefined;
+        }
+        if (follow.state === 'unknown' || (follow.state === 'starting' && queue.pausedAtBoot(follow))) {
+          return {action:'start',status:'unknown',runId:follow.after,message:'追问是否启动尚未确认，未重复发送。'};
+        }
+        if (follow.state === 'retryable' && !retry) throw new TaskActionRejected('上次未能启动，请明确重试。');
+        if (retry) await queue.address(follow,request);
+        return {action:'start',status:'queued',runId:follow.after,message:'追问已保存，等待原任务完成。'};
+      }
       // WHY: The dispatcher cache is empty after restart. A transport replay is not permission to retry an unfinished step.
-      const input = textInputId(conversationId, request.requestId);
+      const input = await this.taskRecords.resolvedInput(conversationId, request.requestId, inputFingerprint(request));
       const plan = await this.taskRecords.inputPlan(conversationId, input);
       if (plan) {
         if (plan.parts.some(p => p.state === 'sending')) return { action: request.action, runId: request.expectedRunId, status: 'unknown', message: '执行结果尚无法确认，请核对原任务。' };
@@ -3131,16 +3164,6 @@ return true;}
       const plan = await this.taskRecords.inputPlan(conversationId, input);
       if (plan) return this.replayPlan(request, plan);
       if (earlier && ['accepted', 'applied'].includes(earlier.status)) return { action: earlier.action, status: 'accepted', runId: earlier.runId, message: '这条已经收到，不会再做一遍。' };
-      if (earlier?.status === 'queued') {
-        const starting = this.startingFollowUps.get(conversationId);
-        const waiting = this.pendingTextFollowUps.waiting(conversationId, id) ?? (starting?.originRequestId === id ? starting : undefined);
-        // WHY: 还没做成就不能说收到了。由这次重试接管那条排队，最后做没做成都回到这次重试上。
-        if (waiting) {
-          waiting.originRequestId = request.requestId;
-
-          return { action: earlier.action, status: 'queued', runId: earlier.runId, message: earlier.message };
-        }
-      }
       // WHY: A pre-upgrade split has no complete list of destinations. Never infer the missing steps.
       if ([0, 1, 2].some(i => saved.has(taskRecordId(conversationId, `${input}-${i}`)))) {
         throw new TaskActionRejected('旧分项记录不完整，无法确认哪些已送达。请核对各项任务。');
@@ -3176,6 +3199,7 @@ return true;}
     const session = this.entries.get(request.conversationId)?.runtime.session;
     const release = request.action === 'steer' && session?.isStreaming() && !session.isHeld()
       ? session.holdTextForRouting?.() : undefined;
+    const generation = this.pendingTextFollowUps.generation(request.conversationId);
     const receipt = await this.inputDispatcher.dispatch(request, '任务安排', async () => {
       const taken = await this.takenAttempt(request);
       if (taken) return taken;
@@ -3197,12 +3221,13 @@ return true;}
         const hasDelegation = !!snap?.continuation && !['COMPLETED', 'STOPPED', 'FAILED'].includes(snap.continuation.state);
         const inputOptions = routed?.chat ? { conversationOnly: true, pageObservation: 'on-demand' as const } : undefined;
         if ((busy || behindQueue) && !held && !hasDelegation && (routed?.chat || normalized.action === 'start')) {
-          this.pendingTextFollowUps.enqueue(request.conversationId, {
-            request: { ...normalized, action: 'start', expectedRunId: null },
-            inputOptions,
-            originRequestId: request.requestId,
-            originText: request.text ?? '',
-          });
+          try {
+            await this.pendingTextFollowUps.add(request,normalized,snap?.runId??null,!!routed?.chat,generation);
+          } catch (error) {
+            if (error instanceof TaskActionRejected) throw error;
+            throw new TaskActionRejected('追问没有保存，尚未排队。请重试。');
+          }
+          if (this.pendingTextFollowUps.generation(request.conversationId)!==generation) throw new TaskActionRejected('追问已中止。');
           return { action: 'start' as const, status: 'queued' as const, runId: snap?.runId ?? null, requestId: request.requestId, text: request.text ?? '', message: '上一件完成后接着回答。' };
         }
         const reply = await this.dispatchTaskAction(routed?.chat ? {...normalized, action:'start'} : normalized, () => true,
@@ -3223,6 +3248,7 @@ return true;}
         message:accepted?'已分派到对应任务。':routed.receipts?.map(receipt=>receipt.message).join('；')??'任务没有分派。'};
     }).finally(release);
     this.emitReceipt(receipt);
+    if (receipt.status === 'queued') void this.drainPendingTextFollowUp(request.conversationId);
   }
 
   private async handleTaskServiceMessage(id: string, message: ClientMessage, freshlyOpened = false): Promise<boolean> {
@@ -3245,7 +3271,26 @@ return true;}
       return true;
     }
 
+    if (message.type === 'follow_up_action') {
+      try {
+        if (message.action === 'cancel') await this.cancelFollowUps(id,message.ticket);
+        else {
+          const row = this.pendingTextFollowUps.peek(id);
+          if (!row || row.ticket !== message.ticket || this.followUpReceipt(row).followUp?.state !== 'ready') {
+            throw new TaskActionRejected('原任务状态已变化，未继续追问。');
+          }
+          if (row.state === 'retryable') await this.pendingTextFollowUps.address(row,{...row.request!,requestId:randomUUID()});
+          this.pendingTextFollowUps.release(id);
+          await this.drainPendingTextFollowUp(id);
+        }
+      } catch (error) {
+        this.emit({ type:'agent_event',conversationId:id,event:{kind:'error',message:error instanceof TaskActionRejected ? error.message : '追问状态没有保存，未确认操作成功。'} });
+        this.showFollowUps(id);
+      }
+      return true;
+    }
     if (message.type === 'task_view_query') {
+      this.showFollowUps(id);
       this.setSelectedConversation(id);
       if (freshlyOpened) {
         const entry = this.entries.get(id);
@@ -3547,7 +3592,7 @@ return;
       }
     }
 
-    if (message.type === "abort") {this.pendingTextFollowUps.clear(id);this.pendingStarts.delete(id);this.checkpointResumes.delete(id);this.progress.get(id)?.abort();}
+    if (message.type === "abort") {this.pendingTextFollowUps.invalidate(id);this.pendingStarts.delete(id);this.checkpointResumes.delete(id);this.progress.get(id)?.abort();}
 
     if (message.type === 'user_message' || message.type === 'steer' || message.type === 'abort') this.goalContinuing.delete(id);
 
@@ -3724,6 +3769,7 @@ return;
       for(const result of this.voicePlans.list(summary.id))if(result.plan)emit({type:'agent_event',conversationId:summary.id,event:{kind:'notice',message:'语音计划',plan:result.plan}});
 
       for (const receipt of this.dispatcher.store.list(summary.id)) emit({type:'agent_event',conversationId:summary.id,event:{kind:'notice',message:receipt.message,receipt}});
+      this.showFollowUps(summary.id, emit);
       emit({ type: "status", conversationId: summary.id, epochs:this.epochs(runtime),state: runtime.session.isHeld() ? "user" : runtime.session.isStreaming() ? "running" : "idle" });
       this.emitTaskView(summary.id, true);
       modelsPromise ??= runtime.session.availableModels();
@@ -3777,6 +3823,7 @@ return;
 
   async clearAll(): Promise<ConversationSummary[]> {
     this.clearGeneration += 1;
+    this.pendingTextFollowUps.invalidateAll();
     const inFlight = [...this.pending.values()];
     this.pending.clear();
     this.requests.clear();
@@ -3794,7 +3841,7 @@ return;
     this.observers.clear();
     this.voiceTurnAborts.clear();
     this.voiceTurns.clear();
-    this.pendingTextFollowUps.clearAll();
+    await this.pendingTextFollowUps.clear();
     this.drainingFollowUps.clear();
     this.entries.clear();
     this.unopened.clear();
@@ -3834,7 +3881,7 @@ return;
     return list;
   }
 
-  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.reading.clear();this.pagePoint.clear();this.voiceTurns.clear();this.pendingTextFollowUps.clearAll();this.drainingFollowUps.clear();this.controls.disconnect();
+  dispose(): void { this.lifecycle="disposed";this.taskViewQueued.clear();this.reading.clear();this.pagePoint.clear();this.voiceTurns.clear();this.pendingTextFollowUps.invalidateAll();this.drainingFollowUps.clear();this.controls.disconnect();
     for (const observer of this.observers.values()) observer.dispose();
 
 for (const { runtime } of this.entries.values()) runtime.dispose(); }

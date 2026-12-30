@@ -1,4 +1,5 @@
-import { isInputPlan, type InputPlan } from './input-plan.js';
+import { attemptId } from '../../shared/task-retry.js';
+import { taskRecordId, textInputId, isInputPlan, type InputPlan } from './input-plan.js';
 import { isTaskRecord, type TaskRecord } from '../../shared/task-record.js';
 import { InProcessLock, type DocumentPersistence } from './document-persistence.js';
 
@@ -34,6 +35,22 @@ export class TaskRecordStore {
 
   private async write(tasks: TaskRecord[], plans = this.plans): Promise<void> {
     if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks, ...(plans.size ? { plans: [...plans.values()] } : {}) }));
+  }
+
+  // WHY: 5ee3fa8a indexed successful retries by their attempt ID. A matching fingerprint alone
+  // is insufficient: two independent questions can have the same text.
+  async resolvedInput(origin: string, requestId: string, fingerprint: string): Promise<string> {
+    return this.readLocked(records => {
+      const root = textInputId(origin, requestId);
+      const matches = new Set(records.filter(r => r.originConversationId === origin && r.inputHash === fingerprint).map(r => r.id));
+      const plans = new Set([...this.plans.values()].filter(p => p.origin === origin && p.fingerprint === fingerprint).map(p => p.input));
+      if ((!matches.size && !plans.size) || plans.has(root) || matches.has(taskRecordId(origin, root))) return root;
+      for (let i = 1; i <= 1000; i++) {
+        const input = textInputId(origin, attemptId(requestId, i));
+        if (plans.has(input) || matches.has(taskRecordId(origin, input))) return input;
+      }
+      return root;
+    });
   }
 
   async inputPlan(origin: string, input: string): Promise<InputPlan | undefined> {

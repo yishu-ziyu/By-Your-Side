@@ -4587,6 +4587,30 @@ function handleNoticeReceipt(ev: { receipt: TaskReceipt }): void {
   if (isSeparateAsk(ev.receipt)) { renderSeparateAsk(ev.receipt); scrollToEnd(); return; }
   const key = `${ev.receipt.conversationId}:${ev.receipt.retryOf ?? ev.receipt.requestId}`;
   const previous = receiptMessages.get(key);
+  const follow = ev.receipt.followUp;
+  if (follow) {
+    const receipt = ev.receipt;
+    const box = document.createElement('div');
+    box.className = 'msg notice follow-up';
+    box.dataset.ticket = follow.ticket;
+    box.textContent = `「${clipTitle(receipt.text || '追问', 24)}」${receipt.message}`;
+    const button = (label: string, action: 'continue' | 'cancel') => {
+      const el = document.createElement('button');
+      el.type = 'button'; el.className = 'mt-head-button'; el.textContent = label;
+      el.onclick = () => {
+        if (selectedConversationId !== receipt.conversationId) return;
+        if (send({type:'follow_up_action',conversationId:receipt.conversationId,ticket:follow.ticket,action})) el.disabled = true;
+        else noticeSendFailed();
+      };
+      box.append(el);
+    };
+    if (follow.state === 'ready') button('继续追问','continue');
+    if (follow.state === 'waiting' || follow.state === 'ready') button('取消追问','cancel');
+    if (previous) previous.replaceWith(box);
+    else messagesEl.append(box);
+    receiptMessages.set(key,box);
+    return;
+  }
   const copy = receiptCopy(ev.receipt, selectedConversationId);
   if (handoffCard && ev.receipt.conversationId === selectedConversationId && ev.receipt.taskState === "paused"
     && ev.receipt.action === "steer" && ev.receipt.status === "accepted" && !isReplayingHistory()) {
