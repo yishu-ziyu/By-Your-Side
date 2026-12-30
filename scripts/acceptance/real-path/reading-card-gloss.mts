@@ -74,7 +74,7 @@ const TABLE_ANSWER = "| 机制 | 价值 | 代价 | 验证 |\n| --- | --- | --- |
 const COUNTS_ANSWER = "| 检查项 | 改前 | 改后 | 说明 |\n| --- | --- | --- | --- |\n| 截图时页面保持原样 | 0/20 | 20/20 | 连续截图二十次，画面没有缩到左上角 |\n| 前台标签页不受影响 | 3/10 | 10/10 | 切换标签后继续操作，页面没有空白 |\n\n计数结束。";
 
 const WIDE_COLUMNS = [..."甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"];
-const WIDE_TABLE = [WIDE_COLUMNS, WIDE_COLUMNS.map(() => "---"), ...[1, 2, 3, 4, 5].map(n => WIDE_COLUMNS.map(() => String(n)))].map(cells => "| " + cells.join(" | ") + " |").join("\n");
+const WIDE_TABLE = [WIDE_COLUMNS, WIDE_COLUMNS.map(() => "---"), ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => WIDE_COLUMNS.map(() => String(n)))].map(cells => "| " + cells.join(" | ") + " |").join("\n");
 const WIDE_ANSWER = "宽表如下。\n\n" + WIDE_TABLE + "\n\n" + "表格后面的正文还在继续写。".repeat(8) + "宽表结束。";
 
 const model = await startScriptedModel([
