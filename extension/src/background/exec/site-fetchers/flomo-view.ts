@@ -44,7 +44,7 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
   const boundedText=mode==="read" && pick.memoRows!==undefined && !single;
   const limit=index || boundedText ? memoRows : single ? 1 : 12;
   for (const [order,entry] of memos.entries()){
-    if (items.length>=limit)break;
+    if (items.length>=limit || (boundedText && order>=limit))break;
     if (pick.position && order+1!==pick.position)continue;
     const {content,n,date,key}=entry;
     if (pick.memoId !== undefined && refs.get(key) !== pick.memoId) continue;
@@ -58,7 +58,7 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     if(index){items.push({id:reference(key),position,date,title:"",label});continue}
     const text=content.innerText.trim();
     if (boundedText) {
-      const end=6500;
+      const end=Math.min(6500,Math.floor(24000/limit));
       items.push({id:reference(key),position,date,label,title:text.slice(0,end),...(text.length>end?{nextOffset:end}:{})});
       continue;
     }
@@ -73,6 +73,6 @@ export function probeMemos(page: CollectionKind, mode: CollectionRead, pick: Rea
     if (start && start>=slice.length) continue;
     items.push({id:reference(key),position,date,title:slice.slice(start,end),label,...(single && slice.length>end && end<=240_000?{nextOffset:end}:{})});
   }
-  return {kind:"collection",page,url:location.href,heading:"flomo",facts,items,...(index?{memoRows}:{}),
+  return {kind:"collection",page,url:location.href,heading:"flomo",facts,items,...(index||boundedText?{memoRows}:{}),
     scope:"Loaded saved memos only, newest first by displayed date (ignore pinned order). Use memoId from the index or id from a match to keep reading the same item if the order changes. No drafts. Never infer a whole account count."};
 }

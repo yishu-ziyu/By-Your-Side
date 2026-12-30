@@ -41,13 +41,15 @@ async function readView(tabId: number, url: string, mode: CollectionRead = "read
 async function rangedMemoText(tabId:number,url:string,rows:number,max:number) {
   if (!Number.isInteger(rows) || rows<1 || rows>MAX_MEMO_ROWS) throw new Error("笔记范围无效。");
   const view=await readView(tabId,url,"read",{memoRows:rows,section:"text"});
-  if (view?.kind!=="collection" || view.page!=="memos" || view.url!==url || (await chrome.tabs.get(tabId)).url!==url) {
+  if (view?.kind!=="collection" || view.page!=="memos" || view.url!==url || view.memoRows!==rows ||
+      !view.items.length || view.items.length>rows || view.items.some((item,i)=>item.position!==i+1 || typeof item.title!=="string") ||
+      (await chrome.tabs.get(tabId)).url!==url) {
     throw new Error("笔记页面已变化，未读取其他内容。");
   }
-  const lines=view.items.map(({position,date,label,title,nextOffset})=>
-    `[${position} | ${date} | ${label}]\n${title}${nextOffset?"\n[Note shortened]":""}`);
+  const lines=view.items.map(({position,date,label,title,nextOffset,id})=>
+    `[${position} | ${date} | ${label}]\n${title}${nextOffset?"\n[Note shortened. Continue memoId="+id+" at offset "+nextOffset+".]":""}`);
   const text=[`[Newest saved notes: ${lines.length} of ${rows} requested. No drafts.]`,...lines].join("\n");
-  return {tabId,url,text:text.slice(0,max),totalChars:text.length};
+  return {tabId,url,text:text.slice(0,max),totalChars:text.length,reviewScope:"text" as const};
 }
 
 export async function pageText(params: ToolContract["page_text"]["params"], sessionId: string = LEAD_SESSION_ID): Promise<ToolContract["page_text"]["data"]> {

@@ -29,7 +29,7 @@ export async function memoCheckView(tab: {id?: number; url?: string; title?: str
     if (sitePage(tab.url)!=="memos") return null;
     if (tab.id==null) throw new Error("无法确认笔记页面。");
     const view=await read({tabId:tab.id,reviewSourceUrl:tab.url,reviewMemoTextRows:textRows},session);
-    if (view.tabId!==tab.id || view.url!==tab.url || !view.text) throw new Error("未能读取指定范围内的笔记。");
+    if (view.tabId!==tab.id || view.url!==tab.url || view.reviewScope!=="text" || !view.text) throw new Error("未能读取指定范围内的笔记。");
     return {tabId:tab.id,url:tab.url,text:view.text,reviewScope:"text"};
   }
   if (tab.id == null) throw new Error("无法确认核对的标签页。");

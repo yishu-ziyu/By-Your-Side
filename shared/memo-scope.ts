@@ -55,12 +55,12 @@ function restrictsProse(part:string):boolean {
 }
 
 const titlesOnly = /(?:只|仅)(?:需要?|用|要)?(?:看|读取?|阅读|查看|获取|给出|列出|返回)?(?:[这该本]页|页面|当前页|该标签页|另(?:外)?一?个?标签页|文章|笔记|的){0,4}标题(?!和|及|与)|标题(?:就够了|即可|就行|就好)|\b(?:title only|only (?:read |show )?(?:the )?title)\b/iu; // WHY: hardcode-ok Title-only requests exclude page text regardless of the name of another task.
-const counts = /(?:图片|链接|加粗|配图|附件).{0,6}(?:数|几|序号)|(?:哪些|几条|有没有).{0,12}(?:链接|图片|加粗|配图|附件)/u; // WHY: hardcode-ok A count request is only a hint, never permission to read prose.
+const counts = /(?:图片|链接|加粗|配图|附件).{0,6}(?:数|几|序号)|(?:哪些|几条|几张|几个|多少|有没有).{0,12}(?:链接|图片|加粗|配图|附件)/u; // WHY: hardcode-ok A count request is only a hint, never permission to read prose.
 
 function structuralOnly(parts: string[], countIntent = false): boolean {
   if (!countIntent && !parts.some(part => counts.test(part))) return false;
   // WHY: Infer the index shortcut only for a fully covered operation. Any unrecognised work keeps ordinary reading available.
-  const words = /结果|用|输出|表格|展示|整理成|日期|时间|作为|放|呈现|给我|返回|只|仅|请|帮我|需要|要|看|查|列出?|统计|计算|汇总|数一数|返回|给出|报告?|序号|编号|图片|配图|链接|附件|加粗(?:文字)?|数量?|有没有|哪些|有|几个|几条|笔记|已保存|浮墨|flomo|memos?|条目|的|各|分别|每条|逐条|按|里|中|和|及|与|并|改成|改为|换成|还是|那|就|吧|即可|[?]/giu; // WHY: hardcode-ok Only metadata fields and their operators can be verified by the index.
+  const words = /结果|用|输出|表格|展示|整理成|日期|时间|作为|放|呈现|给我|返回|只|仅|请|帮我|需要|要|看|查|列出?|统计|计算|汇总|数一数|返回|给出|报告?|序号|编号|图片|配图|链接|附件|加粗(?:文字)?|数量?|有没有|哪些|有|几个|几条|几张|多少|张|笔记|已保存|浮墨|flomo|memos?|条目|的|各|分别|每条|逐条|按|里|中|和|及|与|并|改成|改为|改回|换成|还是|那|就|吧|即可|[?]/giu; // WHY: hardcode-ok Only metadata fields and their operators can be verified by the index.
   return parts.every(part => {
     const rest = part.replace(ranges,"").replace(/(?:前|第)[一二三四五六七八九十两\d]+(?:行|列)/gu,"").replace(/\s/g,""); // WHY: hardcode-ok Output columns are not additional objects or requests for prose.
     return !rest.replace(words,"") || rest.split("、").every(note=>/^(?:还有)?(?:预算|时间|\d+个标签)[\d元小时个标签]*$/u.test(note)); // WHY: hardcode-ok A separate numeric constraint does not ask for memo prose.
@@ -73,8 +73,8 @@ function revisedRange(part: string, selected?: number): number | undefined {
     const before = part.slice(cursor,m.index).trim();
     cursor = m.index + m[0].length;
     const suffix = part.slice(cursor).trim();
-    const bare = /^(?:那|就|那就)?$/u.test(before) && /^(?:吧|就好|就行|即可)?$/u.test(suffix); // WHY: hardcode-ok A standalone range inherits the active list.
-    const changed = /(?:改成|改为|换成|换为|更正为|调整到|还是|(?:只|仅)(?:需|要|需要)?(?:看|查|列出?|统计|计算|算|数|汇总)?)$/u.test(before); // WHY: hardcode-ok Explicit count operators can supersede the previous request.
+    const bare = /^(?:那|就|那就)?$/u.test(before) && /^(?:吧|就好|就行|就够了?|即可)?$/u.test(suffix); // WHY: hardcode-ok A standalone range inherits the active list.
+    const changed = /(?:改成|改为|换成|换为|更正为|调整到|缩小到|缩到|还是|(?:只|仅)(?:需|要|需要)?(?:看|查|列出?|统计|计算|算|数|汇总|保留)?)$/u.test(before); // WHY: hardcode-ok Explicit count operators can supersede the previous request.
     const additional = /其中|当中|同时|顺便|另外/u.test(before); // WHY: hardcode-ok A parallel subtask can use a subset without shrinking the parent task.
     const subset = /^(?:笔记)?(?:用|按|标出|标记|高亮|突出)/u.test(suffix); // WHY: hardcode-ok Local formatting preserves the parent range.
     if (selected !== undefined && (additional || (!changed && (subset || (!bare && subject(part) !== "memo"))))) continue;
@@ -85,7 +85,7 @@ function revisedRange(part: string, selected?: number): number | undefined {
 }
 
 function permitsProse(part: string): boolean {
-  const read = /^(?:现在|这次|改为|改成|接下来|笔记|这些笔记){0,2}(?:允许你?|同意|可以|请你?|需要)?(?:读取?|看|查看|阅读)(?:(?:这[一二三四五六七八九十两\d]+条)?(?:笔记|文章|表单)的?)?(?:正文|原文|笔记内容)(?:了|吧|并(?:逐条)?(?:总结|提取|概括|整理)[^?]*)?$/u; // WHY: hardcode-ok Only direct affirmative instructions may supersede a restriction.
+  const read = /^(?:现在|这次|改为|改成|接下来|笔记|这些笔记){0,2}(?:允许你?|同意|可以|请你?|需要)?(?:读取?|看|查看|阅读)(?:(?:(?:这|前|最近|最新)[一二三四五六七八九十两\d]+条)?(?:笔记|文章|表单)的?)?(?:正文|原文|笔记内容)(?:了|吧|并(?:逐条)?(?:总结|提取|概括|整理|校对|纠错|翻译|润色)[^?]*)?$/u; // WHY: hardcode-ok Only direct affirmative instructions may supersede a restriction.
   return read.test(part.replace(/\s/gu,"")) || /^(?:please |now |you (?:may|can) )+read (?:the )?(?:memo |note )?(?:body|bodies|text|content)(?: and [^?]*)?\.?$/iu.test(part);
 }
 
@@ -97,8 +97,9 @@ function* instructions(turns: readonly string[], opening?:Subject): Generator<In
   let active: Subject | undefined, otherSeen = false, memoSeen = false;
   for (const [index,turn] of turns.entries()) {
     let newTurn=index>0;
-    const direct = directInstruction(turn);
-    for (const sentence of turn.normalize("NFKC").split(/[。!;\n]/u)) {
+    const plain = turn.normalize("NFKC").replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|\x60[^\x60]*\x60/gu,"…");
+    const direct = directInstruction(plain);
+    for (const sentence of plain.split(/[。!;\n]/u)) {
       let local: Subject | undefined;
       for (const fragment of sentence.split(/,|然后|接着|(?<=正文|原文|标题|数量|图片数|笔记内容)(?=再)/u)) { // WHY: hardcode-ok Keep the full negative clause when interpreting a follow-up.
         const part = fragment.trim();
@@ -135,6 +136,11 @@ function openingSubject(turns: readonly string[], pages:readonly PageContext[], 
   }) ? here : undefined;
 }
 
+function replacesWithCount(part:string, newTurn:boolean): boolean {
+  const revision = /改(?:为|成|回)(?:只|仅)/u.test(part); // WHY: hardcode-ok An explicit replacement may follow another clause in the same turn.
+  return (newTurn || revision) && /^(?:请|现在|那就|改成|改为|改回|笔记)*(?:只|仅)(?:统计|计算|数|算|列出?|看|查)/u.test(part) && (counts.test(part) || /统计|计算|数|算/u.test(part)); // WHY: hardcode-ok Only explicit count instructions replace earlier prose.
+}
+
 function resolve(input: string | readonly string[], pages: readonly PageContext[], origin?:Origin) {
   const turns = typeof input === "string" ? input.split("\n") : input;
   const requested = new Set<Subject>(), titles = new Set<Subject>();
@@ -145,12 +151,14 @@ function resolve(input: string | readonly string[], pages: readonly PageContext[
     const peer = target && target !== "memo" ? target : undefined;
     if (peer) requested.add(peer);
     else {
-      if (newTurn && range && direct && /^(?:请|现在|那就|改成|改为)*(?:只|仅)(?:统计|计算|数|算)/u.test(part)) { // WHY: hardcode-ok A follow-up limited to counting can supersede earlier prose tasks.
+      if (direct && replacesWithCount(part,newTurn)) {
         memo.length=0;
         onlyCounts=true;
         if (access==="prose") access=undefined;
       }
-      range = revisedRange(part,range);
+      // WHY: Asking about permission cannot change a previous counts-only task into a prose request.
+      if (memo.length && (!directInstruction(part) || /(?:允许|可以|能否|能不能|可否).*(?:吗|么|\?)/u.test(part)) && !restrictsProse(part)) continue; // WHY: hardcode-ok Distinguish an access question from an instruction.
+      if (directInstruction(part)) range = revisedRange(part,range);
       memo.push(part);
     }
     const title = titlesOnly.test(part) || titlesOnly.test(part.replace(/\s/gu,""));
@@ -169,7 +177,7 @@ function resolve(input: string | readonly string[], pages: readonly PageContext[
       else access = "prose";
     }
   }
-  const limited = access === "index" || (!access && range && structuralOnly(memo,onlyCounts));
+  const limited = access === "index" || (!access && structuralOnly(memo,onlyCounts));
   const policy: ReviewScope = {rows:limited ? range ?? 5 : undefined, otherTitle:unnamedTitle || bindTitleLimit(titles,requested,pages)};
   if (access === "title") policy.memoTitle = true;
   return {range,policy};

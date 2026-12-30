@@ -26,6 +26,7 @@ export function reviewOptions({rows, memoTitle, otherTitle, textRows}: ReviewSco
   return {reviewMemoRows:rows, reviewOtherTitle:otherTitle, ...(textRows?{reviewMemoTextRows:textRows}:{}), ...(memoTitle ? {reviewMemoTitle:true} : {})};
 }
 
-export function matchesReadLimit(result: {reviewScope?:unknown}, limit: ReadLimit): boolean {
+export function matchesReadLimit(result: {reviewScope?:unknown}, limit: ReadWindow): boolean {
+  if (typeof limit==="string" && limit.startsWith("text:")) return result.reviewScope==="text";
   return limit === undefined || result.reviewScope === (limit === "title" ? "title" : "counts");
 }

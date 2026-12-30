@@ -2058,7 +2058,8 @@ return;}
   }
 
   private memoReviewLimit(): number | undefined {
-    return this.memoReviewScope().rows;
+    const policy = this.memoReviewScope();
+    return policy.rows ?? policy.textRows;
   }
 
   private reviewSource(url:string): {reviewSourceUrl?:string;reviewMemoTextRows?:number} {
@@ -2079,7 +2080,7 @@ return;}
 
     const policy = this.memoReviewScope();
     const limit = this.autoReadLimit(context,policy);
-    if (limit === "title") return fallback();
+    if (limit === "title" || (policy.textRows && sitePage(context.url)==="memos")) return fallback();
     // WHY: Preserve the URL binding for a mixed task even when this particular tab allows normal reads.
     if (reviewOptions(policy)) return this.readBoundIndex(context,limit,undefined,defer);
     const { tabId, url } = context;
@@ -2161,7 +2162,9 @@ return;}
       const read = async (name:"page_text"|"snapshot", params:Record<string,unknown>) => {
         if (controller.signal.aborted || !current()) return null;
         const result = await this.rpc!.call(name, {...params, ...this.reviewSource(context.url)}, PRE_OBSERVATION_TIMEOUT_MS, undefined, undefined, undefined, undefined, controller.signal).catch(() => null);
-        return current() && isRecord(result) ? result : null;
+        if (!current() || !isRecord(result)) return null;
+        if (window !== undefined && (result.tabId !== tabId || result.url !== context.url || !matchesReadLimit(result,window))) return null;
+        return result;
       };
       const freshMain = () => read("page_text", {tabId,max:PRE_OBSERVATION_MAIN_TEXT_MAX,siteView:"preview"});
       const [first, tree] = await Promise.all([
@@ -2231,7 +2234,7 @@ return;}
         const observation = freshPageObservationText(context, body, text ? (ax ? "both" : "text") : "tree", role);
         this.hydrateObservationDigests();
         const digest = observationDigest(observation);
-        const repeat = this.alreadyShown(digest, observation);
+        const repeat = window === undefined && this.alreadyShown(digest, observation);
         if (!repeat) this.deliveredObservationDigests.add(digest);
         this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, siteChars: siteInfo.length, chars: body.length, mainText: text.length, tree: ax.length, repeat });
 
@@ -2852,7 +2855,7 @@ return;}
       throw new TaskActionRejected(`继续前没有读到当前页面，原任务仍保持中断：${reason.slice(0, 160)}`);
     }
 
-    if (!page || page.tabId !== context.tabId || !matchesReadLimit(page,limit) ||
+    if (!page || page.tabId !== context.tabId || !matchesReadLimit(page,windowForPage(policy,context.tabId,context.url)) ||
         (options && page.url !== context.url) || this.autoReadLimit(context) !== limit ||
         (expectedPage && (typeof page.url !== "string" || pageRecoveryKey(context.tabId,page.url)?.urlHash !== expectedPage.urlHash))) {
       this.callbacks.emit({kind:'tool_end',toolCallId:observationId,name:'snapshot',isError:true,resultText:'当前页面身份已变化或无法核对，原检查点保留。',reason:'当前页面身份已变化或无法核对',executionFact:'not_executed'});
@@ -3701,7 +3704,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
         // WHY: A successful element read has already been scoped at the actual target. Its contract does not return a page URL.
         if (name === "read_element") return result;
         if (typeof result.url !== "string") return null;
-        return matchesReadLimit(result,limitForPage(policy,params.tabId,result.url)) ? result : null;
+        return matchesReadLimit(result,windowForPage(policy,params.tabId,result.url)) ? result : null;
       }};
     },
     trace: () => this.runTrace,
