@@ -91,6 +91,7 @@ function world() {
     await done;
     const id = waiting.shift()!;
     if (answer.held) rpc.handleResult(id, false, { heldReason: answer.held }, "没有执行", "not_executed");
+    else if (answer.refused) rpc.handleResult(id, false, undefined, answer.refused, "not_executed");
     else rpc.handleResult(id, true, answer.ok ?? {}, undefined, "executed");
   };
 
@@ -157,5 +158,56 @@ test("超时后迟到的结果说用户确认后发出了：之前没发的记�
   await w.run("main", "click", { target: "@e12", label: "发送" }, { held: "send_unverified" });
   await w.reread();
   await w.late("click", { target: "@e31", label: "发送" }, { ok: { sendConfirmed: true } });
+  assert.deepEqual(w.settle().unrun, []);
+});
+
+const DIFFERS = "「同意」在助手上次填写后被改过，和当时写的不一样，本次写入未生效。只有用户在消息里要求改这一栏时才改：那就照原样再写一次。";
+const BARE: Array<[string, string, Args, Args]> = [
+  ["按坐标点击", "click", { point: [812, 640] }, { point: [30, 40] }],
+  ["往当前焦点输入", "type_text", { text: "张三" }, { text: "李四" }],
+];
+
+for (const path of PATHS) {
+  for (const [title, name, args, other] of BARE) {
+    test(`${title}被拒后照原样重试做成，没重读页面：${path} 路径不再记着没做`, async () => {
+      const w = world();
+      await w.run(path, name, args, { refused: DIFFERS });
+      await w.run(path, name, args);
+      const { unrun, view } = w.settle();
+      assert.deepEqual(unrun, []);
+      assert.equal(view.resumable, false, "已经做完的不能再让人接着做");
+    });
+
+    test(`${title}被拒后换了内容做成，没重读页面：${path} 路径原来那次仍记着`, async () => {
+      const w = world();
+      await w.run(path, name, args, { refused: DIFFERS });
+      await w.run(path, name, other);
+      assert.equal(w.settle().unrun.length, 1);
+    });
+
+    for (const held of ["pay", "commit_declined", "send_unverified"] as const) {
+      test(`${title}停下等用户（${held}）后照原样再来一次：${path} 路径仍记着`, async () => {
+        const w = world();
+        await w.run(path, name, args, { held });
+        await w.run(path, name, args);
+        assert.deepEqual(w.settle().unrun.map(attempt => attempt.heldReason), [held]);
+      });
+    }
+  }
+}
+
+test("换一条路径照原样重试也算同一次，记下的标记不含填过的字", async () => {
+  const w = world();
+  await w.run("program", "type_text", { text: "只在这一次里出现的内容" }, { refused: DIFFERS });
+  assert.doesNotMatch(JSON.stringify(w.progress.snapshot()), /只在这一次里出现的内容/);
+  await w.run("main", "type_text", { text: "只在这一次里出现的内容" });
+  assert.deepEqual(w.settle().unrun, []);
+});
+
+test("超时后迟到的结果说没执行，照原样重试做成：记录清掉", async () => {
+  const w = world();
+  await w.late("click", { point: [812, 640] }, { refused: DIFFERS });
+  assert.equal(w.settle().unrun.length, 1);
+  await w.run("main", "click", { point: [812, 640] });
   assert.deepEqual(w.settle().unrun, []);
 });

@@ -672,7 +672,7 @@ export class BrowserAgentSession {
       if (!step.error && step.name==="siteMethod" && step.params.id==="flomo.read") this.recordMemoSource(step.result);
       this.callbacks.emit({kind:'tool_end',toolCallId:step.id,parentToolCallId:step.parentId,name:step.name,isError:!!step.error,
         resultText:step.error ?? (step.name==='screenshot'?'Screenshot captured; image attached to program result.':(JSON.stringify(step.result)??'undefined').slice(0,RESULT_TEXT_MAX)),
-        ...toolEndFacts(this.rpc, {id:step.id,name:step.name,isError:!!step.error,data:step.result,error:step.error,stated:step.reason})});
+        ...toolEndFacts(this.rpc, {id:step.id,name:step.name,params:step.params,isError:!!step.error,data:step.result,error:step.error,stated:step.reason})});
       this.emitReadObservation(step.id,step.name,step.params,step.result,!!step.error);
     }
   }
@@ -1980,13 +1980,13 @@ return;}
       if(name==='read_element'&&input.readback&&!current())throw new Error('READBACK_STALE');
       const failed=result.isError===true;
       this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:failed,resultText:firstText(result),
-        ...toolEndFacts(this.rpc, {id,name,isError:failed,data:result.details,error:firstResultText(result),stated:(result.details as {reason?:unknown}|undefined)?.reason})});
+        ...toolEndFacts(this.rpc, {id,name,params:input,isError:failed,data:result.details,error:firstResultText(result),stated:(result.details as {reason?:unknown}|undefined)?.reason})});
       this.emitReadObservation(id,name,input,result,failed);
 
       return result;
     }catch(error){
       const message=error instanceof Error?error.message:String(error);
-      this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:true,resultText:message,...toolEndFacts(this.rpc, {id,name,isError:true,error:message})});throw error;
+      this.callbacks.emit({kind:'tool_end',toolCallId:id,name,isError:true,resultText:message,...toolEndFacts(this.rpc, {id,name,params:input,isError:true,error:message})});throw error;
     }finally{
       if(this.authorizedDisplayCall===id)this.authorizedDisplayCall=previous;
     }
@@ -3595,7 +3595,7 @@ return this.displayWork?.catch(()=>{})??Promise.resolve();}
             name: event.toolName,
             isError: event.isError,
             resultText: firstText(event.result),
-            ...toolEndFacts(this.rpc, { id: event.toolCallId, name: event.toolName, isError: event.isError, data: event.result?.details, error: firstResultText(event.result), stated: (event.result?.details as { reason?: unknown } | undefined)?.reason }),
+            ...toolEndFacts(this.rpc, { id: event.toolCallId, name: event.toolName, params: this.toolArgs.get(event.toolCallId), isError: event.isError, data: event.result?.details, error: firstResultText(event.result), stated: (event.result?.details as { reason?: unknown } | undefined)?.reason }),
             ...(this.skillFacts.has(event.toolCallId) ? { skill: this.skillFacts.get(event.toolCallId)! } : {}),
           });
           this.skillFacts.delete(event.toolCallId);
@@ -4259,21 +4259,38 @@ function steerNeedsPageObservation(text: string): boolean {
 
 const READBACK_MATCHES: ReadonlySet<string> = new Set(["same", "reformatted", "not_held", "different", "unreadable"]);
 
+// SAFETY: typed text goes into this mark and the mark is saved with the task, so it is salted per process and cannot be tried against guesses later.
+const CALL_KEY_SALT = randomUUID();
+
+const inKeyOrder = (value: unknown): unknown => Array.isArray(value) ? value.map(inKeyOrder)
+  : isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, inKeyOrder(value[key])])) : value;
+
+// WHY: a click at a point or typing into whatever has focus names no target, so only what was asked for tells one such call from another. The label is the model's wording, not part of the act.
+function callKeyOf(params: Record<string, unknown> | undefined): { callKey?: string } {
+  if (!params) return {};
+  const { label: _label, ...asked } = params;
+
+  return { callKey: createHash("sha256").update(CALL_KEY_SALT + JSON.stringify(inKeyOrder(asked))).digest("hex").slice(0, 32) };
+}
+
 // WHY: every way a browser call ends reports the same facts from here. Hand-written copies had each dropped some, so a sent message still read as unsent and a stopped payment as an ordinary click.
-function toolEndFacts(rpc: ToolRpc | null, call: { id: string; name: string; isError: boolean; data?: unknown; error?: string | undefined; stated?: unknown }) {
+function toolEndFacts(rpc: ToolRpc | null, call: { id: string; name: string; params: Record<string, unknown> | undefined; isError: boolean; data?: unknown; error?: string | undefined; stated?: unknown }) {
   const executionFact = rpc?.getExecutionFact(call.id);
+  // WHY: taken here, before the copy sent on to the task and the panel drops typed text and coordinates.
+  const identity = callKeyOf(call.params);
 
   if (call.isError) {
     const heldReason = rpc?.heldReason?.(call.id);
     const reason = heldReason ? "" : typeof call.stated === "string" && call.stated ? call.stated : plainToolError(call.error ?? "");
 
-    return { executionFact, ...reasonField(reason), ...(heldReason ? { heldReason } : {}) };
+    return { executionFact, ...identity, ...reasonField(reason), ...(heldReason ? { heldReason } : {}) };
   }
 
   const data = call.data as { closed?: unknown; tabId?: unknown } | null | undefined;
 
   return {
     executionFact,
+    ...identity,
     ...sendConfirmedOf(data),
     ...submitPressed(call.name, data),
     ...fieldReadbackOf(data),

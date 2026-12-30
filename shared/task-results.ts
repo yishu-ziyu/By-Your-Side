@@ -27,6 +27,7 @@ export interface TaskResultEvidence {
   effectful?: true;
   submitPressed?: true;
   awaitingConfirmation?: true;
+  callKey?: string;
 }
 
 export interface TaskResultItem extends TaskResultRegistration {
@@ -41,6 +42,8 @@ export interface UnrunAttempt {
   tool: string;
   target: string | null;
   description: string;
+  // WHY: what was asked for, as an opaque mark; only the same call carries the same one.
+  callKey?: string;
   heldReason?: HeldReason;
   // WHY: the page has been read since, so the same thing may now answer to another ref.
   reread?: true;
@@ -50,13 +53,17 @@ export interface UnrunAttempt {
 
 export const MAX_UNRUN_ATTEMPTS = 16;
 
-type Step = Pick<UnrunAttempt, "tool" | "target"> & { description?: string };
+type Step = Pick<UnrunAttempt, "tool" | "target"> & { description?: string; callKey?: string | undefined };
+
+// SAFETY: asking again word for word answers only for a step nobody is waited on for; a held one still needs its own gate.
+const repeatsCall = (attempt: UnrunAttempt, other: Step): boolean =>
+  !attempt.heldReason && attempt.callKey !== undefined && attempt.tool === other.tool && attempt.callKey === other.callKey;
 
 // WHY: a bare verb (a click at a point, say) names no particular thing, so two of them are not the same step.
 export function sameAttempt(attempt: UnrunAttempt, other: Step): boolean {
   if (attempt.tool !== other.tool) return false;
 
-  if (other.target !== null && attempt.target === other.target) return true;
+  if (repeatsCall(attempt, other) || other.target !== null && attempt.target === other.target) return true;
 
   return attempt.description === other.description && attempt.description !== deriveResultDescription(attempt.tool, undefined, null);
 }
@@ -180,7 +187,8 @@ function isTaskResultEvidence(v: unknown): v is TaskResultEvidence {
     && (e.observedAt === undefined || Number.isFinite(e.observedAt))
     && (e.effectful === undefined || e.effectful === true)
     && (e.submitPressed === undefined || e.submitPressed === true)
-    && (e.awaitingConfirmation === undefined || e.awaitingConfirmation === true);
+    && (e.awaitingConfirmation === undefined || e.awaitingConfirmation === true)
+    && (e.callKey === undefined || text(e.callKey, 64));
 }
 
 export function isTaskResultItem(v: unknown): v is TaskResultItem {
@@ -200,6 +208,7 @@ export function isUnrunAttempt(v: unknown): v is UnrunAttempt {
   const a = v as UnrunAttempt;
 
   return text(a.tool, 100) && text(a.description, 600) && (a.target === null || text(a.target, 500))
+    && (a.callKey === undefined || text(a.callKey, 64))
     && (a.heldReason === undefined || isHeldReason(a.heldReason))
     && (a.reread === undefined || a.reread === true) && (a.dismissed === undefined || a.dismissed === true);
 }

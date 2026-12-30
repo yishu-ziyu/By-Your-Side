@@ -252,7 +252,7 @@ export class TaskResultBook {
     return { item, prior: null };
   }
 
-  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; sendConfirmed?:true; reason?: string; unrun?: { heldReason?: HeldReason; repeatsStep?: true } }): void {
+  noteEnd(input: { toolCallId: string; name: string; target: string | null; member: string; runId: string | null; failed: boolean; executionFact?: import("../../shared/protocol.js").ToolExecutionFact; effectful?:boolean; submitPressed?:true; sendConfirmed?:true; callKey?: string; reason?: string; unrun?: { heldReason?: HeldReason; repeatsStep?: true } }): void {
     if (!input.runId) return;
     const key = `${input.member}:${input.toolCallId}`;
     const prior = this.beforeAttempt.get(key) ?? null;
@@ -268,12 +268,12 @@ export class TaskResultBook {
     const usable = item && resultCanUseExecution(item.status === "unknown" ? {...item,status:"pending"} : item, input.name, input.target) ? item : null;
 
     if (!input.failed && input.executionFact !== 'not_executed') {
-      this.noteDone({ tool: input.name, target: input.target, description: usable?.description, sendConfirmed: input.sendConfirmed });
+      this.noteDone({ tool: input.name, target: input.target, description: usable?.description, sendConfirmed: input.sendConfirmed, callKey: input.callKey });
     }
 
     // WHY: trying without running leaves what is already owed (a registered step, an unconfirmed write, a real failure) exactly as it was.
     if (input.unrun) {
-      const attempt: UnrunAttempt = { tool: input.name, target: input.target, description: usable?.description ?? deriveResultDescription(input.name, undefined, input.target) };
+      const attempt: UnrunAttempt = { tool: input.name, target: input.target, description: usable?.description ?? deriveResultDescription(input.name, undefined, input.target), ...(input.callKey ? { callKey: input.callKey } : {}) };
       if (usable) this.withdraw(usable, prior);
       const heldReason = input.unrun.heldReason;
       const owed = !!heldReason || resultLocksWhenUnknown({ tool: input.name, evidence: { effectful: input.effectful } });
@@ -313,6 +313,8 @@ export class TaskResultBook {
 
     if (input.effectful && !isWriteTool(input.name)) evidence.effectful = true;
     if (input.name === "fill" && input.submitPressed && !input.failed) evidence.submitPressed = true;
+    // WHY: a late outcome arrives without the call's parameters, so the mark waits here for it.
+    if (item.status === "unknown" && input.callKey) evidence.callKey = input.callKey;
     item.evidence = evidence;
   }
 
@@ -323,13 +325,13 @@ export class TaskResultBook {
     if (!item) return false;
 
     if (input.executionFact === 'not_executed') {
-      if (input.heldReason || resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description, ...(input.heldReason ? { heldReason: input.heldReason } : {}) });
+      if (input.heldReason || resultLocksWhenUnknown(item)) this.noteUnrun({ tool: item.tool, target: item.target, description: item.description, ...(input.heldReason ? { heldReason: input.heldReason } : {}), ...(item.evidence?.callKey ? { callKey: item.evidence.callKey } : {}) });
       this.withdraw(item, null);
 
       return true;
     }
 
-    this.noteDone({ tool: item.tool, target: item.target, description: item.description, sendConfirmed: input.sendConfirmed });
+    this.noteDone({ tool: item.tool, target: item.target, description: item.description, sendConfirmed: input.sendConfirmed, callKey: item.evidence?.callKey });
     item.status = 'satisfied';
     delete item.reason;
 

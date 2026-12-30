@@ -614,7 +614,7 @@ if(page)this.recoveryInput.page=page;
           if (fact !== 'not_executed') this.results.noteRead();
         }
         this.results.noteEnd({ toolCallId: e.toolCallId, name: e.name, target: started.target, member, runId: this.runId, failed: e.isError, executionFact: fact,
-          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, sendConfirmed:e.sendConfirmed, unrun });
+          effectful:started.durableEffect, reason:e.reason, submitPressed:e.submitPressed, sendConfirmed:e.sendConfirmed, callKey:e.callKey, unrun });
 
         if((started.durableEffect||e.name==='fetch')&&fact!=='not_executed'&&!unrun&&!this.results.list().some(item=>item.evidence?.toolCallId===e.toolCallId&&item.evidence.member===member))this.executionAuditComplete=false;
 
