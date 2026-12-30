@@ -75,7 +75,7 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
           emit({type:"agent_event",event:{kind:"agent_start"}});
           emit({type:"status",state:"running"});
         },
-        steerCurrentTask: async (text: string) => { if (hooks.rejectSteer?.()) throw new TaskActionRejected("补充未送达"); session.steered.push(text); },
+        steerCurrentTask: async (text: string) => { if (hooks.rejectSteer?.()) throw new TaskActionRejected("补充未送达", "none"); session.steered.push(text); },
         readPersistedTaskResults: () => structuredClone(state.snapshots[id] ?? null),
         persistTaskResults: keep,
         persistAcceptedTask: async (snapshot: TaskProgressSnapshot) => { await hooks.persistAccepted?.(id, snapshot); keep(snapshot); },

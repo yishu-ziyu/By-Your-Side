@@ -16,12 +16,12 @@ const GOAL = "帮我把报名表五项都填上";
 const STEER = "第五项填周六下午";
 const fill = (i: number, delayMs = 0) => ({ tool: { name: "fill", args: { target: `#f${i}`, value: `值${i}` } }, delayMs });
 const payloads: string[] = [];
-const model = await startScriptedModel([{ match: "报名表五项", steps: [fill(1), fill(2, 1500), fill(3, 9000), fill(4, 15000), fill(5), { text: "五项都填好了。" }] }], undefined, p => { payloads.push(JSON.stringify(p.messages)); });
+const model = await startScriptedModel([{ match: "报名表五项", steps: [fill(1), fill(2, 1500), fill(3, 9000), fill(4, 15000), fill(5, 45000), { text: "五项都填好了。" }] }], undefined, p => { payloads.push(JSON.stringify(p.messages)); });
 const rp = await launchRealPath();
 const { checks, check } = createChecks<Json>();
 const MID_Y = 84;
 type Rect = { x: number; y: number; width: number; height: number };
-type Tab = { shown: boolean; tone: string | null; a: string; rect: Rect | null; button: Rect | null; offset: number | null; task: boolean; card: { rect: Rect; input: Rect; goal: string; steps: number; placeholder: string } | null };
+type Tab = { shown: boolean; tone: string | null; a: string; rect: Rect | null; button: Rect | null; offset: number | null; slim: boolean; b: string; task: boolean; card: { rect: Rect; input: Rect; goal: string; steps: number; placeholder: string } | null };
 
 try {
   const work = await rp.attach((await rp.targets()).find(t => t.url === "about:blank")!.targetId);
@@ -144,6 +144,57 @@ try {
     await shot(work, "f-dark-reduced.png");
     check("f 发完移开收回；深色加减少动态效果照样展开", closed && Boolean(darkCard?.goal), { closed, beforeDark, darkCard: darkCard ?? null });
   }
+
+  // WHY: the page is changed under a running status, as a real page does; it must give way without being touched.
+  await rp.cdp.send("Emulation.setEmulatedMedia", { features: [] }, work);
+  await mouse(work, "mouseMoved", width - 600, 320);
+  const settledTab = (label: string, ok: (t: Tab) => boolean) => until(async () => { const t = await tab(); return t?.shown && t.tone === "work" && !t.card && ok(t) ? t : null; }, 20_000, label, 100);
+  const still = await settledTab("进行中的提示", t => !!t.rect && !t.slim && t.rect.height < 41);
+  const spot = still.rect!;
+  await rp.evaluate(work, `(() => { window.hits = 0; const c = document.createElement("div"), b = document.createElement("button"); c.id = "cover"; b.textContent = "虚构按钮"; b.onclick = () => { window.hits += 1; }; c.style.cssText = "position:fixed;right:8px;top:${Math.round(spot.y + 4)}px;width:96px;height:32px"; b.style.cssText = "width:100%;height:100%"; c.attachShadow({ mode: "closed" }).append(b); const roll = document.createElement("div"); roll.style.cssText = "width:120px;height:20px;overflow:auto"; roll.innerHTML = "<div style='width:9000px;height:10px'></div>"; document.body.append(c, roll); setInterval(() => { roll.scrollLeft = (roll.scrollLeft + 3) % 5000; }, 50); })()`);
+  const apart = (t: Tab, r: Rect) => !!t.rect && (t.rect.y >= r.y + r.height || t.rect.y + t.rect.height <= r.y || t.rect.x >= r.x + r.width);
+  const button = await rp.evaluate(work, `(({ x, y, width, height }) => ({ x, y, width, height }))(document.querySelector("#cover").getBoundingClientRect())`) as Rect;
+  const moved = await settledTab("给网页按钮让位", t => apart(t, button)).catch(() => null);
+  const places: number[] = [];
+  for (let i = 0; i < 12; i++) { await sleep(300); const t = await tab(); if (t?.rect) places.push(Math.round(t.rect.y)); }
+  const steady = places.length === 12 && new Set(places.slice(2)).size === 1;
+  const [bx, by] = [button.x + button.width / 2, button.y + button.height / 2];
+  await mouse(work, "mouseMoved", bx, by); await mouse(work, "mousePressed", bx, by); await mouse(work, "mouseReleased", bx, by);
+  await shot(work, "g-gave-way.png");
+  check("g 网页一直有东西在滚动时，也从封闭组件里的按钮上让开并停稳：文字和停止键都在，点按钮由网页收到", Boolean(moved && !moved.slim && moved.a && moved.button) && steady && await rp.evaluate(work, "window.hits") === 1, { moved, button, places, hits: await rp.evaluate(work, "window.hits") });
+
+  await rp.evaluate(work, `(() => { const d = document.createElement("div"); d.id = "crowd"; d.style.cssText = "position:fixed;inset:0 14px 0 auto;width:460px;background:#fff;font:14px/18px system-ui;text-align:right;overflow:hidden"; d.innerHTML = "虚构文字，写满整列，一直到右边。<br>".repeat(120); document.body.append(d); })()`);
+  await mouse(work, "mouseMoved", 40, 320);
+  const slim = await settledTab("没有空处时收成窄标", t => t.slim && !!t.rect && t.rect.width < 14).catch(() => null);
+  await shot(work, "h-slim.png");
+  const edge = await rp.evaluate(work, "document.documentElement.clientWidth") as number;
+  const readable = slim?.rect ? slim.rect.x >= edge - 14 : false;
+  const inset = (px: number) => rp.evaluate(work, `document.querySelector("#crowd").style.right = "${px}px"; true`);
+  await inset(5);
+  const thin = await settledTab("文字再靠边时收成细条", t => t.slim && !!t.rect && t.rect.width < 3.5).catch(() => null);
+  await shot(work, "h-thin.png");
+  await inset(14);
+  if (slim?.rect) await mouse(work, "mouseMoved", slim.rect.x + slim.rect.width / 2, slim.rect.y + slim.rect.height / 2);
+  const opened2 = await until(async () => { const t = await tab(); return t && !t.slim && t.button && t.rect && t.rect.width > 60 ? t : null; }, 4000, "指上去展开").catch(() => null);
+  await mouse(work, "mouseMoved", 40, 320);
+  const back = await settledTab("移开收回窄标", t => t.slim).catch(() => null);
+  check("h 整列都有内容时收成窄标，不压文字；指上去看得到状态和停止键，移开收回", readable && Boolean(thin?.rect && thin.rect.x >= edge - 5) && Boolean(opened2?.a) && Boolean(back), { slim, thin, opened2, back: back?.rect ?? null });
+
+  await rp.evaluate(work, "document.activeElement?.blur?.(); true");
+  const steps: Array<{ tone: string | null; slim: boolean; a: string }> = [];
+  for (let i = 0; i < 8 && !(steps.length > 1 && !steps.at(-1)!.slim); i++) {
+    const key = { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 };
+    await rp.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...key }, work); await rp.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key }, work);
+    await sleep(700);
+    const t = await tab();
+    if (t?.shown) steps.push({ tone: t.tone, slim: t.slim, a: t.a });
+  }
+  const focused = await rp.evaluate(work, "document.activeElement?.getAttribute?.('data-sideagent-overlay') ?? ''");
+  await shot(work, "i-keyboard.png");
+  check("i 用键盘操作时窄标不变宽，走到它上面才展开，读得到状态", steps.some(step => step.slim) && steps.at(-1)?.slim === false && Boolean(steps.at(-1)?.a) && focused === "edge-tab", { steps, focused });
+  await rp.evaluate(work, `document.activeElement?.blur?.(); document.querySelector("#crowd").remove(); document.querySelector("#cover").remove(); true`);
+  const again2 = await settledTab("空出来后恢复", t => !t.slim).catch(() => null);
+  check("j 网页空出来以后恢复成完整提示", Boolean(again2?.a && again2.button), { again2 });
 } catch (error) { check("流程完成", false, String(error)); } finally {
   await writeFile(join(out, "result.json"), JSON.stringify({ status: checks.every(c => c.pass) ? "pass" : "fail", checks, dependency: "real isolated extension, real side panel; local form page; scripted model" }, null, 2));
   await rp.close(); await rp.remove(); await model.close(); site.close();

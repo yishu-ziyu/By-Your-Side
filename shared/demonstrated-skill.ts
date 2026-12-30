@@ -1,4 +1,4 @@
-import { SENSITIVE_FIELD_NAME } from "./trace-sanitize.js";
+import { SENSITIVE_FIELD_NAME, isSensitiveFieldName } from "./trace-sanitize.js";
 import { redactCredentialText } from "./untrusted.js";
 
 export const MAX_DEMONSTRATED_STEPS = 24;
@@ -100,7 +100,7 @@ export function isUnsafeDemonstratedStep(step: DemonstratedStep): boolean {
   if (step.action === "click") return DESTRUCTIVE_CLICK_LABEL.test(step.target.label);
   const fields = [step.target.label, step.target.attribute?.value].filter(Boolean).join(" ");
 
-  return SENSITIVE_FIELD_NAME.test(fields);
+  return isSensitiveFieldName(fields);
 }
 
 export function isDemonstrationPlan(value: unknown): value is DemonstrationPlan {

@@ -50,15 +50,22 @@ const SEND_LABELS = [/^发送/, /^send(\s|$)/i, /^(发布|发表|发帖)(评论|
 
 const REPLY_LABELS = [/^(回复|评论|reply|comment)$/i]; // WHY: hardcode-ok button label on the page, not user words
 
-export function sendLabelKind(text: string): "send" | "reply" | null {
+function labelKind(text: string, send: readonly RegExp[], reply: readonly RegExp[]): "send" | "reply" | null {
   const t = text.trim().replace(/\s+/g, " ");
 
-  if (SEND_LABELS.some(rule => rule.test(t))) return "send";
+  if (send.some(rule => rule.test(t))) return "send";
 
-  if (REPLY_LABELS.some(rule => rule.test(t))) return "reply";
+  if (reply.some(rule => rule.test(t))) return "reply";
 
   return null;
 }
+
+export function sendLabelKind(text: string): "send" | "reply" | null {
+  return labelKind(text, SEND_LABELS, REPLY_LABELS);
+}
+
+// WHY: a function sent into a page cannot see this module's lists, so its source carries them.
+export const SEND_LABEL_KIND_JS = `(text) => (${labelKind.toString()})(text, [${SEND_LABELS.join(", ")}], [${REPLY_LABELS.join(", ")}])`;
 
 export function isSendLabel(text: string): boolean {
   return sendLabelKind(text) !== null;

@@ -4,7 +4,7 @@ import { isGoalReview, isTaskGoalPlan, type TaskGoalPlan } from './task-goals.js
 import type {TaskReceipt} from './task-actions.js';
 import {isTaskNextStep} from './task-next-step.js';
 import type {Attachment,PageContext} from './protocol.js';
-import { isTaskResultItem, isTaskResultState, type TaskResultItem, type TaskResultState } from './task-results.js';
+import { isTaskResultItem, isTaskResultState, isUnrunAttempt, MAX_UNRUN_ATTEMPTS, type TaskResultItem, type TaskResultState } from './task-results.js';
 import {isTaskRecoveryInput,type TaskRecoveryInput} from './task-recovery.js';
 import { isTaskContinuation, type TaskContinuation } from './task-continuation.js';
 
@@ -128,6 +128,7 @@ export interface TaskProgressSnapshot {
   goalPage?: { title: string; url: string };
   interjections?: number;
   foldedResults?: { count: number; recent: string[]; effects?: import("./task-results.js").FoldedEffects };
+  unrunAttempts?: import("./task-results.js").UnrunAttempt[];
 }
 
 export interface VoiceTarget {id:string;title:string;runId:string|null;controlVersion?:number}
@@ -467,6 +468,7 @@ export function isTaskProgressSnapshot(v: unknown): v is TaskProgressSnapshot {
       && (s.conversationContext.latestDelivery == null
         || s.conversationContext.latestDelivery.conversationId === s.conversationId && s.conversationContext.latestDelivery.runId === (s.runId ?? null)))
     && (s.results === undefined || Array.isArray(s.results) && s.results.length <= 64 && s.results.every(isTaskResultItem))
+    && (s.unrunAttempts === undefined || Array.isArray(s.unrunAttempts) && s.unrunAttempts.length <= MAX_UNRUN_ATTEMPTS && s.unrunAttempts.every(isUnrunAttempt))
     && (s.executionState === undefined || isTaskResultState(s.executionState))
     && (s.resultState === undefined || isTaskResultState(s.resultState));
 }

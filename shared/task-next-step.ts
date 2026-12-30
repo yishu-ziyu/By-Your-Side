@@ -7,7 +7,7 @@ import type { TaskProgressSnapshot } from './voice.js';
 
 export const TASK_NEXT_ACTIONS = ['continue', 'change_method', 'verify_unknown', 'ask_user', 'verify_result', 'deliver', 'wait', 'stop'] as const;
 
-export const TASK_NEXT_REASONS = ['cancelled', 'human_control', 'restart_checkpoint', 'failure_limit', 'restricted_page', 'unknown_with_baseline', 'unknown_without_baseline', 'in_flight', 'tool_failed', 'remaining', 'readback_required', 'receipts_reviewed', 'open_task', 'runtime_error', 'condition_wait', 'condition_invalid', 'deadline', 'budget', 'continuation_stopped'] as const;
+export const TASK_NEXT_REASONS = ['cancelled', 'human_control', 'restart_checkpoint', 'failure_limit', 'restricted_page', 'unknown_with_baseline', 'unknown_without_baseline', 'in_flight', 'tool_failed', 'remaining', 'readback_required', 'receipts_reviewed', 'open_task', 'runtime_error', 'condition_wait', 'condition_invalid', 'deadline', 'budget', 'continuation_stopped', 'user_step'] as const;
 
 export interface TaskNextStep {
   action: typeof TASK_NEXT_ACTIONS[number];
@@ -143,6 +143,7 @@ export function nextStepInstruction(decision: TaskNextStep): string {
     case 'condition_invalid': return '等待条件或页面身份无法核实，自动续做已停下；保留已有成果与未完成项，不在其他页面继续。';
     case 'deadline': return '关注期限已到，停止自动续做；如实说明已有成果和剩余事项，不能称目标已完成。';
     case 'budget': return '委托预算已用完，停止自动续做；如实说明已有成果和剩余事项，不能称目标已完成。';
+    case 'user_step': return '有一步没执行，停在等用户处理；如实说明在等什么，不能称已经完成。';
     case 'continuation_stopped': return '持续委托已停止，旧条件和迟到结果不能重新启动；保留已有成果，不执行后续动作。';
     case 'failure_limit': return '原地打转，已停下；说明卡点并请用户决定。';
     case 'restricted_page': return '浏览器不允许读取当前页面，请用户提供截图或文字。';

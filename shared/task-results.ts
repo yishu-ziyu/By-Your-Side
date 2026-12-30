@@ -1,5 +1,6 @@
 import { taskId } from "./task-actions.js";
 import { isWriteTool } from './effect-policy.js';
+import { isHeldReason, type HeldReason } from './protocol.js';
 
 export const TASK_RESULT_STATES = ["unregistered", "pending", "satisfied", "blocked", "unknown"] as const;
 
@@ -26,6 +27,7 @@ export interface TaskResultEvidence {
   effectful?: true;
   submitPressed?: true;
   awaitingConfirmation?: true;
+  callKey?: string;
 }
 
 export interface TaskResultItem extends TaskResultRegistration {
@@ -33,6 +35,53 @@ export interface TaskResultItem extends TaskResultRegistration {
   evidence: TaskResultEvidence | null;
   reason?: string;
   supersededBy?: string;
+}
+
+// WHY: a write that never ran is a fact about the task but not an item of it, so it is kept apart: never listed or called a failure, and the task is not done while it stands.
+export interface UnrunAttempt {
+  tool: string;
+  target: string | null;
+  description: string;
+  // WHY: what was asked for, as an opaque mark; only the same call carries the same one.
+  callKey?: string;
+  heldReason?: HeldReason;
+  // WHY: the page has been read since, so the same thing may now answer to another ref.
+  reread?: true;
+  // WHY: the user has moved the task on, so nothing is being waited for any more while the write is still not done.
+  dismissed?: true;
+}
+
+export const MAX_UNRUN_ATTEMPTS = 16;
+
+type Step = Pick<UnrunAttempt, "tool" | "target"> & { description?: string; callKey?: string | undefined };
+
+// SAFETY: asking again word for word answers only for a step nobody is waited on for; a held one still needs its own gate.
+const repeatsCall = (attempt: UnrunAttempt, other: Step): boolean =>
+  !attempt.heldReason && attempt.callKey !== undefined && attempt.tool === other.tool && attempt.callKey === other.callKey;
+
+// WHY: a bare verb (a click at a point, say) names no particular thing, so two of them are not the same step.
+export function sameAttempt(attempt: UnrunAttempt, other: Step): boolean {
+  if (attempt.tool !== other.tool) return false;
+
+  if (repeatsCall(attempt, other) || other.target !== null && attempt.target === other.target) return true;
+
+  return attempt.description === other.description && attempt.description !== deriveResultDescription(attempt.tool, undefined, null);
+}
+
+const writeKind = (tool: string) => tool === "double_click" ? "click" : FILL_RESULT_TOOLS.has(tool) ? "fill" : tool;
+
+// WHY: an element ref names a thing only until the next read, so after one any successful write of the same kind answers for the attempt.
+// SAFETY: a held step is answered only by its own gate: the same target going through, or a confirmed send. A payment the assistant never presses, so only the unchanged ref answers for it, never a later read's.
+export function coversAttempt(attempt: UnrunAttempt, done: Step & { sendConfirmed?: boolean }): boolean {
+  const sameTarget = done.target !== null && attempt.tool === done.tool && attempt.target === done.target;
+
+  if (attempt.heldReason === "pay") return sameTarget && !attempt.reread;
+
+  if (sameTarget) return true;
+
+  if (attempt.heldReason && done.sendConfirmed !== true) return false;
+
+  return sameAttempt(attempt, done) || !!attempt.reread && writeKind(attempt.tool) === writeKind(done.tool);
 }
 
 export function resultToolHasWriteEffect(tool:string):boolean {
@@ -138,7 +187,8 @@ function isTaskResultEvidence(v: unknown): v is TaskResultEvidence {
     && (e.observedAt === undefined || Number.isFinite(e.observedAt))
     && (e.effectful === undefined || e.effectful === true)
     && (e.submitPressed === undefined || e.submitPressed === true)
-    && (e.awaitingConfirmation === undefined || e.awaitingConfirmation === true);
+    && (e.awaitingConfirmation === undefined || e.awaitingConfirmation === true)
+    && (e.callKey === undefined || text(e.callKey, 64));
 }
 
 export function isTaskResultItem(v: unknown): v is TaskResultItem {
@@ -151,6 +201,16 @@ export function isTaskResultItem(v: unknown): v is TaskResultItem {
     && (r.evidence === null || isTaskResultEvidence(r.evidence))
     && (r.reason === undefined || text(r.reason, 100))
     && (r.supersededBy === undefined || typeof r.supersededBy === 'string' && taskId(r.supersededBy));
+}
+
+export function isUnrunAttempt(v: unknown): v is UnrunAttempt {
+  if (!v || typeof v !== "object") return false;
+  const a = v as UnrunAttempt;
+
+  return text(a.tool, 100) && text(a.description, 600) && (a.target === null || text(a.target, 500))
+    && (a.callKey === undefined || text(a.callKey, 64))
+    && (a.heldReason === undefined || isHeldReason(a.heldReason))
+    && (a.reread === undefined || a.reread === true) && (a.dismissed === undefined || a.dismissed === true);
 }
 
 export function withoutFailureReasons(items: readonly TaskResultItem[]): TaskResultItem[] {

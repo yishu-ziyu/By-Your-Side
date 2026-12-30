@@ -1,5 +1,5 @@
 import { isBrowseHabit, type BrowseHabit } from '../../../shared/browse-habits.js';
-import { SENSITIVE_FIELD_NAME } from '../../../shared/trace-sanitize.js';
+import { isSensitiveFieldName } from '../../../shared/trace-sanitize.js';
 
 export const BROWSE_ON_KEY = 'sideagent_browse_habits';
 export const BROWSE_INDUCE_AFTER_STEPS = 5;
@@ -32,7 +32,7 @@ export const induceDue = (pace: BrowsePace, at: number): boolean =>
 export const isBrowseOn = (stored: unknown) => stored !== false;
 
 // WHY: this log is only for spotting habits, so it leaves out more than what is hidden from the assistant; a field missed here costs nothing.
-export const keptOutOfLog = (label: string): boolean => SENSITIVE_FIELD_NAME.test(label) || /pass|card|cc-|otp|证件|护照|社保|social security/i.test(label); // WHY: hardcode-ok these are names of fields on web pages, used only to leave them out.
+export const keptOutOfLog = (label: string): boolean => isSensitiveFieldName(label) || /pass|card|cc-|otp|证件|护照|社保|social security/i.test(label); // WHY: hardcode-ok these are names of fields on web pages, used only to leave them out.
 
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 

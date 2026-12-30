@@ -38,13 +38,14 @@ import {
   applyChromeDownload,
   armPageEvent,
   armPayload,
-  bindChromeDownload, chromeDownloadSource, type ChromeDownloadIdentity,
+  bindChromeDownloads,
   cancelArm,
   clearPendingDialog,
   consumeArm,
   consumeBufferedEvents,
   createPageEventLedger,
   disposeTabArms,
+  DOWNLOAD_MATCH_MS,
   downloadSettled,
   getArm,
   markArmTimedOut,
@@ -53,9 +54,11 @@ import {
   matchPopup,
   pendingDialog,
   requireArm,
+  savedFileName,
   setPendingDialog,
   type ArmedPageEvent,
   type ChromeDownloadState,
+  type DownloadStart,
   type JsDialogType,
   type PageEventKind,
 } from "../../../shared/page-event-ledger.js";
@@ -81,10 +84,6 @@ let tabsListening = false;
 let downloadsListening = false;
 
 const DOWNLOAD_SETTLE_MS = 60_000;
-
-const unboundChromeDownloads = new Map<number, ChromeDownloadIdentity & { at: number }>();
-
-const UNBOUND_TTL_MS = 30_000;
 
 const downloadWaiters = new Map<string, Array<() => void>>();
 
@@ -213,24 +212,31 @@ async function onDebuggerEvent(tabId: number, method: string, params: Record<str
     if (typeof guid !== "string" || typeof url !== "string" || typeof suggestedFilename !== "string") return;
     const matched = matchDownloadBegin(ledger, { tabId, guid, url, suggestedFilename });
 
-    for (const [chromeId, item] of unboundChromeDownloads) {
-      if (Date.now() - item.at > UNBOUND_TTL_MS) { unboundChromeDownloads.delete(chromeId); continue; }
-      if (chromeDownloadSource(ledger, item)?.guid !== guid) continue;
-      if (bindChromeDownload(ledger, item)) void refreshChromeDownload(chromeId);
-      unboundChromeDownloads.delete(chromeId);
-      break;
-    }
+    void pairDownloads();
     if (matched) notifyWaiters(matched.arm);
   }
 }
 
-function identity(item: chrome.downloads.DownloadItem): ChromeDownloadIdentity {
-  return { chromeId: item.id, url: item.url, finalUrl: item.finalUrl, filename: item.filename.split(/[\\/]/).pop() ?? "", startedAt: Date.parse(item.startTime) };
+async function pairDownloads(): Promise<void> {
+  const asked = ledger.starts.filter(start => start.chromeId === undefined);
+
+  if (!asked.length || !chrome.downloads?.search) return;
+  const startedAfter = new Date(Math.min(...asked.map(start => start.at)) - DOWNLOAD_MATCH_MS).toISOString();
+  const found = await chrome.downloads.search({ startedAfter }).catch(() => []);
+  const own = await Promise.all(found.map(item => isOwnBackupDownload(item).catch(() => true)));
+
+  bindChromeDownloads(ledger, found.filter((_, index) => !own[index]).map(item => ({
+    chromeId: item.id, url: item.url, finalUrl: item.finalUrl, filename: savedFileName(item.filename), startedAt: Date.parse(item.startTime),
+  })), asked);
+  const paired = new Set(asked.map(start => start.chromeId));
+
+  for (const item of found) if (paired.has(item.id)) noteChromeDownload(item);
 }
 
-export function belongsToClick(item: chrome.downloads.DownloadItem, tabId: number, since: number): boolean {
-  const source = chromeDownloadSource(ledger, identity(item));
-  return source?.tabId === tabId && source.at >= since;
+export async function downloadOrigins(): Promise<ReadonlyMap<number, DownloadStart>> {
+  await pairDownloads();
+
+  return new Map(ledger.starts.flatMap(start => start.chromeId === undefined ? [] : [[start.chromeId, start] as const]));
 }
 
 function listenDownloads(): void {
@@ -238,41 +244,21 @@ function listenDownloads(): void {
 
   if (!chrome.downloads?.onCreated?.addListener) return;
   downloadsListening = true;
-  chrome.downloads.onCreated.addListener((item) => {
-    void onCreated(item).catch(() => {});
-  });
-  async function onCreated(item: chrome.downloads.DownloadItem): Promise<void> {
-    if (await isOwnBackupDownload(item)) return;
-    const now = Date.now();
-
-    for (const [id, pending] of unboundChromeDownloads) if (now - pending.at > UNBOUND_TTL_MS) unboundChromeDownloads.delete(id);
-
-    const incoming = identity(item);
-    if (chromeDownloadSource(ledger, incoming)) {
-      if (bindChromeDownload(ledger, incoming)) void refreshChromeDownload(item.id);
-    } else if (ledger.arms.size) unboundChromeDownloads.set(item.id, { ...incoming, at: now });
-  }
+  chrome.downloads.onCreated.addListener(() => { void pairDownloads(); });
   chrome.downloads.onChanged.addListener((delta) => {
-    if (delta.state || delta.error || delta.filename || delta.danger) void refreshChromeDownload(delta.id);
+    if (delta.state || delta.error || delta.filename || delta.danger) void pairDownloads().then(() => refreshChromeDownload(delta.id));
   });
 }
 
 async function refreshChromeDownload(chromeId: number): Promise<void> {
   const [item] = await chrome.downloads.search({ id: chromeId }).catch(() => []);
 
-  if (!item) return;
+  if (item) noteChromeDownload(item);
+}
 
-  const pending = unboundChromeDownloads.get(chromeId);
-  if (pending) {
-    const updated = identity(item);
-    if (chromeDownloadSource(ledger, updated)) {
-      bindChromeDownload(ledger, updated);
-      unboundChromeDownloads.delete(chromeId);
-    } else if (Date.now() - pending.at > UNBOUND_TTL_MS) unboundChromeDownloads.delete(chromeId);
-    else Object.assign(pending, updated);
-  }
+function noteChromeDownload(item: chrome.downloads.DownloadItem): void {
   const download = applyChromeDownload(ledger, {
-    chromeId,
+    chromeId: item.id,
     state: item.state as ChromeDownloadState,
     error: item.error,
     filename: item.filename || undefined,

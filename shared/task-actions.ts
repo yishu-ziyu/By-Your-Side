@@ -39,7 +39,15 @@ export interface TaskReceiptDiff {
   preserved: string[];
 }
 
+// WHY: 被拒绝的请求要说清原样重发有没有用。只有 retry（瞬时原因）给重试；busy 是当前任务占着，new_conversation 还可以另开会话。
+export const TASK_RECOVERIES = ['retry', 'none', 'busy', 'new_conversation'] as const;
+
+export type TaskRecovery = typeof TASK_RECOVERIES[number];
+
 export interface TaskReceipt {
+  recovery?: TaskRecovery;
+  // WHY: 一句话拆成几项、只送到一部分时，界面不能把整句写成没送达。
+  partial?: true;
   retryOf?: string;
   followUp?: { ticket: string; state: 'waiting' | 'ready' | 'unknown' | 'cancelled' };
   taskId?: string;
@@ -94,6 +102,9 @@ const receiptDiff = (v: unknown): v is TaskReceiptDiff => !!v && typeof v === 'o
 const retryLinks = (r: TaskReceipt): boolean => (r.retryOf === undefined || taskId(r.retryOf))
   && (r.followUp === undefined || !!r.followUp && taskId(r.followUp.ticket) && ['waiting','ready','unknown','cancelled'].includes(r.followUp.state));
 
+const refusalMarks = (r: TaskReceipt): boolean => [r.needsModel, r.busyConflict, r.partial].every(mark => mark === undefined || mark === true && r.status === 'rejected')
+  && (r.recovery === undefined || TASK_RECOVERIES.includes(r.recovery));
+
 export function isTaskReceipt(v: unknown): v is TaskReceipt {
   if (!v || typeof v !== 'object') return false;
   const r = v as TaskReceipt;
@@ -108,8 +119,7 @@ export function isTaskReceipt(v: unknown): v is TaskReceipt {
     && typeof r.text === 'string' && r.text.length <= 12000 && typeof r.targetTitle === 'string' && r.targetTitle.length <= 120
     && typeof r.message === 'string' && r.message.length <= 14000 && Number.isFinite(r.updatedAt)
     && (r.diff === undefined || receiptDiff(r.diff))
-    && (r.needsModel === undefined || r.needsModel === true && r.status === 'rejected')
-    && (r.busyConflict === undefined || r.busyConflict === true && r.status === 'rejected')
+    && refusalMarks(r)
     && (r.separatePhase === undefined || ['active', 'merged', 'stopped'].includes(r.separatePhase))
     && (r.result === undefined || !!r.result && typeof r.result.text === 'string' && r.result.text.length <= 14000 && Number.isFinite(r.result.at) && r.originConversationId !== undefined);
 }

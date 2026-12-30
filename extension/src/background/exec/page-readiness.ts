@@ -1,5 +1,7 @@
 import type {NavigationDownload,PageReadinessValue} from "../../../../shared/protocol.js";
+import {savedFileName} from "../../../../shared/page-event-ledger.js";
 import {sendCommand} from "../debugger.js";
+import {downloadOrigins} from "../page-events.js";
 import {withTimeout} from "../timeout.js";
 import {isRestrictedPage} from '../../../../shared/restricted-page.js';
 import {pendingRequests} from '../../../../shared/effect.js';
@@ -122,12 +124,11 @@ const sameUrl=(a:string|undefined,b:string)=>{
   try{return new URL(a).href===b;}catch{return false;}
 };
 
-function describeDownload(item:chrome.downloads.DownloadItem):NavigationDownload {
-  const base=item.filename.split(/[\\/]/).pop()||(()=>{try{return decodeURIComponent(new URL(item.finalUrl||item.url).pathname.split('/').pop()??'');}catch{return '';}})();
+export function describeDownload(item:chrome.downloads.DownloadItem):NavigationDownload {
+  const base=savedFileName(item.filename)||(()=>{try{return decodeURIComponent(new URL(item.finalUrl||item.url).pathname.split('/').pop()??'');}catch{return '';}})();
 
   return {
     filename:base||'(no name yet)',
-    path:item.filename,
     state:item.state as NavigationDownload['state'],
     bytes:item.state==='complete'?(item.fileSize>=0?item.fileSize:item.bytesReceived):undefined,
     error:item.error,
@@ -139,7 +140,7 @@ export function downloadNote(d:NavigationDownload,tab:'stays'|'closed'='stays'):
   const where=tab==='closed'?'Chrome closed the new tab it had opened for it':'the tab stays on its current page';
   const head=`This address started a download instead of opening a page; ${where}. Download "${d.filename}"`;
 
-  if(d.state==='complete')return `${head}: Chrome's downloads API reports it complete, saved to ${d.path}${d.bytes!==undefined?` (${d.bytes} B)`:''}.`;
+  if(d.state==='complete')return `${head}: Chrome's downloads API reports it complete and saved${d.bytes!==undefined?` (${d.bytes} B)`:''}.`;
 
   if(d.state==='interrupted')return `${head}: Chrome reports it failed (${d.error??'interrupted'}); no complete file was saved.`;
 
@@ -168,16 +169,21 @@ export async function waitForInteractive(tabId:number,timeoutMs:number,options:{
 
   const download=new Promise<PageReadiness>(resolve=>{
     if(!requested||!chrome.downloads?.onCreated)return;
+    const taken=new Set<number>();
     const take=(item:chrome.downloads.DownloadItem)=>{
-      if(matched||stopped||!(sameUrl(item.url,requested)||sameUrl(item.finalUrl,requested)))return;
-      matched=item;
+      if(taken.has(item.id)||stopped||!(sameUrl(item.url,requested)||sameUrl(item.finalUrl,requested)))return;
+      taken.add(item.id);
+      matched??=item;
       const deadline=Date.now()+DOWNLOAD_SETTLE_MS;
       const check=async()=>{
         const [current]=await Promise.resolve(chrome.downloads.search({id:item.id})).catch(()=>[]);
+        const origin=(await downloadOrigins()).get(item.id);
 
         if(stopped)return;
-        if(current)matched=current;
-        const latest=matched??item;
+        const own=!matched||matched.id===item.id,latest=current??item;
+
+        if(origin&&origin.tabId!==tabId){if(own)matched=undefined;return;}
+        if(own)matched=latest;
 
         if(latest.state!=='in_progress'||Date.now()>=deadline)resolve(downloadResult(latest));
         else downloadTimer=setTimeout(check,150);
