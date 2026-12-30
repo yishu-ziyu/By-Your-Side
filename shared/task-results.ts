@@ -50,20 +50,31 @@ export interface UnrunAttempt {
 
 export const MAX_UNRUN_ATTEMPTS = 16;
 
-export function sameAttempt(attempt: UnrunAttempt, other: Pick<UnrunAttempt, "tool" | "target"> & { description?: string }): boolean {
-  return attempt.tool === other.tool && (other.target !== null && attempt.target === other.target || attempt.description === other.description);
+type Step = Pick<UnrunAttempt, "tool" | "target"> & { description?: string };
+
+// WHY: a bare verb (a click at a point, say) names no particular thing, so two of them are not the same step.
+export function sameAttempt(attempt: UnrunAttempt, other: Step): boolean {
+  if (attempt.tool !== other.tool) return false;
+
+  if (other.target !== null && attempt.target === other.target) return true;
+
+  return attempt.description === other.description && attempt.description !== deriveResultDescription(attempt.tool, undefined, null);
 }
 
 const writeKind = (tool: string) => tool === "double_click" ? "click" : FILL_RESULT_TOOLS.has(tool) ? "fill" : tool;
 
 // WHY: an element ref names a thing only until the next read, so after one any successful write of the same kind answers for the attempt.
-// SAFETY: a held step is answered only by its own gate: a confirmed send for one that waited for confirmation, and no other ref for a payment, which the assistant never presses.
-export function coversAttempt(attempt: UnrunAttempt, done: Pick<UnrunAttempt, "tool" | "target"> & { description?: string; sendConfirmed?: boolean }): boolean {
-  if (sameAttempt(attempt, done)) return true;
+// SAFETY: a held step is answered only by its own gate: the same target going through, or a confirmed send. A payment the assistant never presses, so only the unchanged ref answers for it, never a later read's.
+export function coversAttempt(attempt: UnrunAttempt, done: Step & { sendConfirmed?: boolean }): boolean {
+  const sameTarget = done.target !== null && attempt.tool === done.tool && attempt.target === done.target;
 
-  if (!attempt.reread || writeKind(attempt.tool) !== writeKind(done.tool)) return false;
+  if (attempt.heldReason === "pay") return sameTarget && !attempt.reread;
 
-  return !attempt.heldReason || attempt.heldReason !== "pay" && done.sendConfirmed === true;
+  if (sameTarget) return true;
+
+  if (attempt.heldReason && done.sendConfirmed !== true) return false;
+
+  return sameAttempt(attempt, done) || !!attempt.reread && writeKind(attempt.tool) === writeKind(done.tool);
 }
 
 export function resultToolHasWriteEffect(tool:string):boolean {

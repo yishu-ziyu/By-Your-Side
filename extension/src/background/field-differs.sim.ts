@@ -150,13 +150,14 @@ test("写成现值不算改；页面把原本空的框清空了不拦", async ()
   await fill("f::main", tel, "13911112222");
 });
 
-test("撤回后：原本空的栏直接重填；勾选框是被撤回改掉的，先说一次", async () => {
+test("撤回后：原本空的栏和勾选框都是被撤回改掉的，各先说一次", async () => {
   const tel = textField("tel", "Telephone"), news = checkbox("news", "订阅邮件");
   page(tel, news);
   await fill("g::main", tel, "13800000000");
   await click("g::main", news);
   Object.assign(news, { click: () => Object.assign(news, { checked: !(news as unknown as { checked: boolean }).checked }) });
   await undo.restoreFills("g");
+  assert.match(await refusal(fill("g::main", tel, "13800000000")), /Telephone/);
   await fill("g::main", tel, "13800000000");
   assert.match(await refusal(click("g::main", news)), /订阅邮件/);
   await click("g::main", news);

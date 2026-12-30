@@ -171,3 +171,23 @@ test("程序里被拒的那一步之后不能在同一段程序里重试", async
   }), /本次写入未生效/);
   assert.deepEqual(sent, ["fill"]);
 });
+
+for (const held of ["pay", "commit_declined", "send_unverified"] as const) {
+  test(`按坐标被拦下（${held}）后又按坐标点了别处：仍记没做完`, () => {
+    const w = world();
+    w.step("click", { point: [812, 640] }, { held });
+    w.step("click", { point: [30, 40] });
+    w.end();
+    assertNotDone(w);
+  });
+}
+
+test("两次点击名字相同也不能顶掉等付款的记录", () => {
+  const w = world();
+  w.step("click", { target: "@5", label: "确认订单" }, { held: "pay" });
+  w.step("click", { target: "@8", label: "确认订单" }, {});
+  w.step("click", { target: "@9", label: "确认订单" });
+  w.end();
+  assertNotDone(w);
+  assert.match(recorded(w).unfinished.join(), /付款[^]*没法核实/);
+});

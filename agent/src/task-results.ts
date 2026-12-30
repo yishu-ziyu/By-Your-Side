@@ -74,7 +74,7 @@ export class TaskResultBook {
   }
 
   private noteUnrun(attempt: UnrunAttempt): void {
-    const kept = [...this.unrun.filter(candidate => !sameAttempt(candidate, attempt)), attempt];
+    const kept = [...this.unrun.filter(candidate => !sameAttempt(candidate, attempt) || !!candidate.heldReason && !attempt.heldReason), attempt];
 
     // WHY: when full, a step someone is waited on for is the last to be forgotten.
     while (kept.length > MAX_UNRUN_ATTEMPTS) kept.splice(Math.max(0, kept.findIndex(candidate => !candidate.heldReason)), 1);

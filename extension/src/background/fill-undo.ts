@@ -302,8 +302,8 @@ const FACTS_MAX = 64;
 
 const sameState = (a: UndoState | null | undefined, b: UndoState) => JSON.stringify(a) === JSON.stringify(b);
 
-// WHY: a box that was empty before the assistant typed and is empty again (a tag box that takes the tag and clears itself) holds nothing anyone could lose.
-const differsFromWritten = (entry: Entry, live: UndoState) => !sameState(live, entry.after) && !(entry.kind === "text" && entry.before.value === "" && live.value === "");
+// WHY: a box that was empty before the assistant typed and is empty again (a tag box that takes the tag and clears itself) holds nothing anyone could lose. An undone fill is different: the user took it out on purpose.
+const differsFromWritten = (entry: Entry, live: UndoState) => !sameState(live, entry.after) && !(entry.kind === "text" && !entry.undone && entry.before.value === "" && live.value === "");
 
 const historyKey = (tabId: number, documentId: string, token: string) => `${tabId}\t${documentId}\t${token}`;
 
