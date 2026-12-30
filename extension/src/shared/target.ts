@@ -428,7 +428,9 @@ export function resolveTargetSelector(kind: string, selector: string, guards?: D
     const formAction = form ? attr(form, "action") ?? "" : "";
     const formTarget = (form ? attr(form, "target") || "" : "").trim().toLowerCase();
     const field = [attr(el, "autocomplete"), attr(el, "id"), attr(el, "name"), attr(el, "placeholder"), attr(el, "aria-label"), target.label].join(" ");
-    const privateField = !guards?.sensitiveField || new RegExp(guards.sensitiveField, "i").test(field);
+    // WHY: 驼峰栏名要拆开才认得出；这段整体发进页面，只能就地拆。
+    const spelt = field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
+    const privateField = !guards?.sensitiveField || new RegExp(guards.sensitiveField, "i").test(`${field} ${spelt}`);
     if (action === "fill" || action === "select") {
       const searchInput = el instanceof HTMLInputElement && ["search", "text", "date", "number", "month", "week"].includes(el.type);
       const choice = action === "select" ? el instanceof HTMLSelectElement && !el.multiple : searchInput;

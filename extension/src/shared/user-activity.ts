@@ -51,7 +51,7 @@ export function isPageActivityInput(value: unknown): value is PageActivityInput 
 
   if (e.kind === "keydown") return typeof e.key === "string" && e.key.length <= 32 && isOptBool(e.isSubmitKey) && isFieldBase(e) && isOptBool(e.nonEmpty);
 
-  if (e.kind === "input") return isFieldBase(e) && isOptStr(e.digest, 64) && isOptBool(e.isEmpty) && (e.fromChange === undefined || e.fromChange === true);
+  if (e.kind === "input") return isFieldBase(e) && (e.x === undefined || isFiniteNum(e.x)) && (e.y === undefined || isFiniteNum(e.y)) && isOptStr(e.digest, 64) && isOptBool(e.isEmpty) && (e.fromChange === undefined || e.fromChange === true);
 
   if (e.kind === "submit_intent") return isSubmitIntentInput(e);
 

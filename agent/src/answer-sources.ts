@@ -27,10 +27,9 @@ export function citationEvidence(text: string, sources?: ReadonlyMap<string, Ans
   const sketchItems = blocks.flatMap(block => block.kind === 'sketches' ? block.sketches : [])
     .flatMap(sketch => (sketch.cites ?? []).map(cite => cited(cite.node, sketchClaim(sketch), cite, true)));
   const diagramItems = blocks
-    .flatMap(block => block.kind === 'diagram' ? Object.entries(block.cites).flatMap(([node, cite]) => {
-      if ('text' in cite) return [];
+    .flatMap(block => block.kind === 'diagram' ? Object.entries(block.cites).map(([node, cite]) => {
       const claim = diagramLabel(block.source, node);
-      return [cited(node, claim, cite, claim !== node)];
+      return cited(node, claim, cite, claim !== node);
     }) : []);
   const proseItems = parts.flatMap(part => 'prose' in part ? extractProseCites(part.prose) : [])
     .map((cite, index) => cited(`prose:${index}`, cite.claim || cite.label, cite, true));

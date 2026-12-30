@@ -12,6 +12,7 @@ export const MAX_LIVE_EVENTS = 8;
 export const MAX_EVENT_LABEL_CHARS = 40;
 export const MAX_EVENT_URL_CHARS = 500;
 export const MAX_FIELD_SLOT_CHARS = 80;
+const MAX_UNDONE_FIELDS = 32;
 export const PENDING_GESTURE_LEAD_TOLERANCE_MS = 80;
 
 const TRACKING_PARAMS = new Set([
@@ -37,7 +38,8 @@ export type LiveTabEvent =
   | { kind: "user_click"; rev: number; tabId: number; label?: string; role?: string; isSendLike?: true }
   | { kind: "user_edit"; rev: number; tabId: number; label?: string; fieldSlot?: string; state: "edited" | "cleared"; sensitive?: true }
   | { kind: "user_submit"; rev: number; tabId: number; via: "enter" | "click" | "form"; buttonLabel?: string; clearedFieldLabel?: string; fieldSlot?: string; sensitive?: true }
-  | { kind: "user_navigate"; rev: number; tabId: number; via: "spa_push" | "traverse" | "load"; fromUrl: string; toUrl: string };
+  | { kind: "user_navigate"; rev: number; tabId: number; via: "spa_push" | "traverse" | "load"; fromUrl: string; toUrl: string }
+  | { kind: "fills_undone"; rev: number; tabId: number; fields: string[]; more?: number };
 
 export interface LiveTabActivityPayload {
   tabId: number;
@@ -85,7 +87,7 @@ export type PageActivityInput =
   | { kind: "pointerdown"; x: number; y: number; wallTime: number }
   | { kind: "click"; x: number; y: number; wallTime: number; label?: string; role?: string; isSendLike?: boolean }
   | { kind: "keydown"; key: string; wallTime: number; isSubmitKey?: boolean; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; nonEmpty?: boolean }
-  | { kind: "input"; wallTime: number; fromChange?: true; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean }
+  | { kind: "input"; wallTime: number; fromChange?: true; x?: number; y?: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean }
   | { kind: "submit_intent"; via: "enter" | "click" | "form"; wallTime: number; x?: number; y?: number; buttonLabel?: string; writeId?: string; fieldSlot?: string; fieldLabel?: string; sensitive?: boolean; hadContent?: boolean }
   | { kind: "field_state"; wallTime: number; writeId?: string; fieldSlot?: string; label?: string; sensitive?: boolean; digest?: string; isEmpty?: boolean; detached?: boolean; afterSubmit?: boolean }
   | { kind: "compose"; active: boolean; wallTime: number }
@@ -269,6 +271,11 @@ export function isLiveTabEvent(value: unknown): value is LiveTabEvent {
       && (item.sensitive === undefined || item.sensitive === true);
   }
 
+  if (item.kind === "fills_undone") {
+    return Array.isArray(item.fields) && item.fields.length <= MAX_UNDONE_FIELDS && item.fields.every(field => typeof field === "string" && field.length <= MAX_EVENT_LABEL_CHARS)
+      && (item.more === undefined || Number.isSafeInteger(item.more));
+  }
+
   if (item.kind === "user_navigate") {
     return (item.via === "spa_push" || item.via === "traverse" || item.via === "load")
       && typeof item.fromUrl === "string" && item.fromUrl.length <= MAX_EVENT_URL_CHARS
@@ -387,6 +394,10 @@ function wrapUntrustedLabel(label: string | undefined, tabId: number): string {
 }
 
 function formatSingleEvent(event: LiveTabEvent): string {
+  if (event.kind === "fills_undone") {
+    return `- User undid your fills with the side panel's restore button; these now hold what they held before you filled them: ${event.fields.map(field => wrapUntrustedLabel(field, event.tabId)).join(", ")}${event.more ? ` and ${event.more} more not listed here` : ""}`;
+  }
+
   if (event.kind === "user_navigate") {
     return `- User navigated tab ${event.tabId} (${event.via}) from ${safeUrl(event.fromUrl)} to ${safeUrl(event.toUrl)}`;
   }
@@ -538,6 +549,16 @@ export class TabActivityEngine {
 
   bindWorkingTab(conversationId: string, tabId: number | null): void {
     this.ensureConversation(conversationId).workingTabId = tabId;
+  }
+
+  noteFillsUndone(tabId: number, fields: readonly string[]): LiveTabActivityPayload {
+    const tab = this.ensureTab(tabId);
+    tab.tabRevision += 1;
+    const names = fields.slice(0, MAX_UNDONE_FIELDS).map(field => clipText(redactCredentialText(field), MAX_EVENT_LABEL_CHARS) ?? "");
+
+    const more = fields.length - names.length;
+
+    return { tabId, tabRevision: tab.tabRevision, events: [{ kind: "fills_undone", rev: tab.tabRevision, tabId, fields: names, ...(more ? { more } : {}) }] };
   }
 
   advanceTurn(conversationId: string): number {
@@ -833,8 +854,14 @@ export class TabActivityEngine {
 
   private matchesAssistantLease(tab: TabState, input: PageActivityInput, now: number): boolean {
     const wallTime = input.wallTime;
+    // WHY: input and submit carry x,y when a pointer activation produced them, so they get the same verdict as that click.
     // WHY: Enter in a form makes the browser click its submit button itself, at 0,0; that click belongs to the key press.
-    if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now, wallTime);
+    if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) {
+      const pointed = matchesPointerLease(tab.leases.values(), input.x, input.y, now, wallTime);
+
+      // WHY: a hidden tab delays the timer that ends an activation, so the x,y on an input may be stale: they add attribution and never take away what the keyboard lease says.
+      if (pointed || input.kind !== "input") return pointed;
+    }
 
     // WHY: a submit event does not say who caused it: it belongs to whoever pressed or clicked last, and to no user when none has touched the page lately.
     if (input.kind === "submit_intent" && input.via === "form") {

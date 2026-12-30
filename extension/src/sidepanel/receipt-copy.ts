@@ -47,5 +47,9 @@ export function receiptCopy(receipt: TaskReceipt, selectedConversationId: string
     return { summary: "已继续原任务", detail, collapsed: false, inProcess: true };
   }
 
-  return { summary: local ? receipt.message : `${receipt.targetTitle} · ${receipt.message}`, detail, collapsed: false };
+  // WHY: 这是这条消息唯一的文字记录；发了下一条之后，也要看得出它没有送到。
+  const undelivered = receipt.status === "rejected" && !receipt.partial && !!receipt.text && ["start", "steer", "resume"].includes(receipt.action);
+  const said = `${undelivered ? "未送达：" : ""}${receipt.message}`;
+
+  return { summary: local ? said : `${receipt.targetTitle} · ${said}`, detail, collapsed: false };
 }

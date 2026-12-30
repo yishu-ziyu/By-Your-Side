@@ -70,6 +70,7 @@ export function readRecipientInPage(x: number | null, y: number | null, maxLengt
 
 export interface SendDetails {
   content?: string;
+  fields?: SendConfirmView["fields"];
   recipient?: string;
   binding?: string;
   rect?: { left: number; top: number; width: number; height: number };
@@ -522,7 +523,7 @@ export async function confirmRequest(tabId: number, request: Readonly<{ url: str
 }
 
 async function askUser(tabId: number, guard: SendGuard, key: string | null, label: string, details: SendDetails, lockKey: string, commit?: CommitAsk): Promise<boolean> {
-  const { content, recipient, rect, route } = details;
+  const { content, fields, recipient, rect, route } = details;
   const hasTab = isTabId(tabId);
   let host = details.host ?? "";
   if (!host && hasTab) try { host = hostOf((await chrome.tabs.get(tabId)).url); } catch {  }
@@ -557,6 +558,7 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
     host: details.host ?? (shown ? hostOf(shown.sender?.url) : host),
     label: label.trim(),
     ...(content ? { content } : {}),
+    ...(fields ? { fields } : {}),
     ...(recipient ? { recipient } : {}),
     ...(route ? { route } : {}),
     ...(details.kind ? { kind: details.kind } : {}),
@@ -598,7 +600,7 @@ async function askUser(tabId: number, guard: SendGuard, key: string | null, labe
   publishPending();
   shown?.disconnect();
   const final: Outcome = outcome === "send" && guard.cancelled() ? "stopped" : outcome;
-  const { content: _draft, ...withoutDraft } = view;
+  const { content: _draft, fields: _filled, ...withoutDraft } = view;
   guard.waiting(false, undefined, { ...withoutDraft, outcome: final });
 
   if (final === "send") {

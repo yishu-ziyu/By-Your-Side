@@ -41,7 +41,6 @@ interface MaterialsTrayOptions {
   inputHasText(): boolean;
   conversationId(): string;
   onRetry(request: TaskActionRequest): boolean;
-  onReceiptDetails(receipt: TaskReceipt): void;
   page(): TrayPage | null;
   selection(): PendingAsk | null;
   mentions(): MentionedTab[];
@@ -167,8 +166,9 @@ export class MaterialsTray {
     const delivery = this.deliveries.get(conversationId);
 
     if (!delivery || delivery.request.requestId !== receipt.requestId) return;
-    if (receipt.status === "accepted" || receipt.status === "applied") this.deliveries.delete(conversationId);
-    else delivery.receipt = receipt;
+    // WHY: 没送达的原因只写在对话里的回执上。这里只留还能动手的事：排队中，或原样重发有用。
+    if (receipt.status === "queued" || receipt.status === "rejected" && receipt.recovery === "retry") delivery.receipt = receipt;
+    else this.deliveries.delete(conversationId);
     this.sync();
   }
 
@@ -382,29 +382,25 @@ export class MaterialsTray {
     if (draft) this.fitChips(head, chips, toggle, countNumber);
     const delivery = this.delivery();
 
-    if (delivery && !(delivery.receipt?.status === "rejected" && (delivery.receipt.newConversationRequest || delivery.receipt.needsModel))) {
+    if (delivery) {
       const receipt = delivery.receipt;
-      const state = receipt?.status ?? "sending";
       const line = document.createElement("div");
       line.className = "mt-delivery";
-      line.dataset.state = state;
+      line.dataset.state = receipt?.status ?? "sending";
       line.setAttribute("role", "status");
-      const copy = document.createElement("span");
-      copy.className = "mt-delivery-copy";
-      copy.textContent = !receipt ? "正在发送…" : state === "queued" ? (receipt.message || "上一件完成后接着回答。") : state === "unknown" ? "尚未确认收到这条消息" : `未送达：${receipt.message}`;
-      copy.title = copy.textContent;
-      line.append(copy);
 
-      if (receipt && (state === "failed" || state === "rejected" || state === "unknown")) {
+      if (!receipt || receipt.status === "queued") {
+        const copy = document.createElement("span");
+        copy.className = "mt-delivery-copy";
+        copy.textContent = !receipt ? "正在发送…" : receipt.message || "上一件完成后接着回答。";
+        copy.title = copy.textContent;
+        line.append(copy);
+      } else {
         const retry = document.createElement("button");
         retry.type = "button";
         retry.className = "mt-head-button";
-        const canRetry = state !== "unknown" && !receipt.needsModel && !receipt.newConversationRequest;
-        retry.textContent = canRetry ? "重试" : "查看详情";
-        retry.addEventListener("click", () => {
-          if (canRetry) this.opts.onRetry(delivery.request);
-          else this.opts.onReceiptDetails(receipt);
-        });
+        retry.textContent = "重试发送";
+        retry.addEventListener("click", () => this.opts.onRetry(delivery.request));
         line.append(retry);
       }
       this.root.append(line);

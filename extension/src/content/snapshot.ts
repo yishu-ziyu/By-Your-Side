@@ -3,7 +3,7 @@ import { readFieldInPage } from "../shared/field-read-in-page.js";
 import { readingSurface } from "../shared/reading-scope.js";
 import { readMainText } from "./read-main-text.js";
 import { fullerText, RANGE_INPUT_TYPES } from "../../../shared/page-readout.js";
-import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
+import { SENSITIVE_FIELD_NAME, isSensitiveFieldName } from "../../../shared/trace-sanitize.js";
 
 (function () {
   const ns = (window.__sideagent ??= {});
@@ -316,7 +316,7 @@ import { SENSITIVE_FIELD_NAME } from "../../../shared/trace-sanitize.js";
     }
 
     function draftIn(el: Element, label: string): string {
-      if (el.getAttribute("contenteditable") === null || SENSITIVE_FIELD_NAME.test(label)) return "";
+      if (el.getAttribute("contenteditable") === null || isSensitiveFieldName(label)) return "";
       const written = clean(el.textContent ?? "", MAX_LABEL);
 
       return written && written !== label ? ` value="${written}"` : "";

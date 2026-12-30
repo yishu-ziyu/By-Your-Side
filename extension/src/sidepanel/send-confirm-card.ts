@@ -2,7 +2,7 @@ import { createElement as icon, Send } from "lucide";
 import { SEND_ARM_MS, SEND_CONFIRM_PANEL_PORT } from "../relay.js";
 import { HELD_TEXT } from "./steps.js";
 import { confirmCopy, confirmCountdown, confirmSecondsLeft } from "../../../shared/send-confirm-copy.js";
-import type { SendConfirmOutcome, SendConfirmView } from "../../../shared/protocol.js";
+import { isSendConfirmFields, type SendConfirmField, type SendConfirmFields, type SendConfirmOutcome, type SendConfirmView } from "../../../shared/protocol.js";
 
 const OUTCOMES: readonly SendConfirmOutcome[] = ["send", "decline", "stopped", "left", "timeout"];
 
@@ -60,6 +60,7 @@ function isSendConfirmView(v: unknown): v is SendConfirmView {
     && (o.clicked === undefined || CLICKS.includes(o.clicked))
     && (o.route === undefined || ["click", "script", "enter", "request"].includes(o.route as string))
     && (o.kind === undefined || (KINDS as readonly unknown[]).includes(o.kind))
+    && (o.fields === undefined || isSendConfirmFields(o.fields))
     && OPTIONAL_STR.every(key => o[key] === undefined || typeof o[key] === "string")
     && OPTIONAL_NUM.every(key => o[key] === undefined || (typeof o[key] === "number" && Number.isFinite(o[key])));
 }
@@ -173,6 +174,36 @@ function announce(text: string): void {
   if (region) region.textContent = text;
 }
 
+function fieldText(field: SendConfirmField): string {
+  if ("value" in field) return field.value;
+  if ("picked" in field) return field.picked ?? "未选";
+  const { name, checked, unchecked, moreChecked, moreUnchecked } = field;
+  if (checked.length + unchecked.length === 1 && !moreChecked && !moreUnchecked && (checked[0] ?? unchecked[0]) === name) return checked.length ? "已勾" : "未勾";
+
+  const list = (words: string, names: string[], more = 0) => names.length || more ? `${words}：${names.join("、")}${more ? `${names.length ? "，" : ""}还有 ${more} 项未列出` : ""}` : "";
+
+  return [list("已勾", checked, moreChecked), list("未勾", unchecked, moreUnchecked)].filter(Boolean).join("；");
+}
+
+function fieldList({ items, empty, omitted }: SendConfirmFields): HTMLElement {
+  const list = document.createElement("dl");
+  list.className = "send-confirm-fields";
+  list.tabIndex = 0;
+
+  const row = (name: string, text: string) => {
+    const term = document.createElement("dt"), detail = document.createElement("dd");
+    term.textContent = name;
+    detail.textContent = text;
+    list.append(term, detail);
+  };
+
+  for (const item of items) row(item.name, fieldText(item));
+  if (empty.length) row("未填", empty.join("、"));
+  if (omitted) row("其余", `还有 ${omitted} 栏没有列出，请看网页`);
+
+  return list;
+}
+
 function paint(card: Card): void {
   const { view, el } = card;
 
@@ -220,7 +251,8 @@ function paint(card: Card): void {
     el.append(impact);
   }
 
-  if (copy.quote) {
+  if (view.fields) el.append(fieldList(view.fields));
+  else if (copy.quote) {
     const quote = document.createElement("blockquote");
     quote.className = "send-confirm-quote";
     quote.textContent = copy.quote;

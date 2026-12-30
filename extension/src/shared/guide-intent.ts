@@ -1,4 +1,4 @@
-import { SENSITIVE_FIELD_NAME, redactStoredTrace } from "../../../shared/trace-sanitize.js";
+import { redactStoredTrace, isSensitiveFieldName } from "../../../shared/trace-sanitize.js";
 import { redactCredentialText } from "../../../shared/untrusted.js";
 
 export type GuideTargetKind = "click" | "input" | "select";
@@ -52,7 +52,7 @@ export function classifyGuideTarget(desc: GuideTargetDescriptor): GuideTargetKin
 export function isSensitiveGuideField(inputType?: string, labelOrName?: string): boolean {
   if ((inputType ?? "").toLowerCase() === "password") return true;
 
-  return Boolean(labelOrName && SENSITIVE_FIELD_NAME.test(labelOrName));
+  return Boolean(labelOrName && isSensitiveFieldName(labelOrName));
 }
 
 export function formatGuideFieldAfter(

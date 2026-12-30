@@ -199,6 +199,12 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     assert.equal(cleanHistoryText(`Authorization: Basic ${placeholder("f2")}='，然后整理十二条`), "Authorization: [redacted]'，然后整理十二条");
   });
 
+  it("句子里提到 Cookie 时只隐去它的值，后面的话留着；一行里的几个值都隐去", () => {
+    for (const mark of ["，", " ", "。"]) assert.equal(cleanHistoryText(`用 Cookie: sid=${placeholder("g1")}${mark}打开订单页导出十二条并发给小王`), `用 Cookie: [redacted]${mark}打开订单页导出十二条并发给小王`);
+    const line = `Set-Cookie: sid=${placeholder("h2")}; Path=/; HttpOnly; theme=${placeholder("j3")}==; Secure; b=${placeholder("k4")}`;
+    for (const out of [cleanHistoryText(line), String(redactStoredTrace(line))]) assert.doesNotMatch(out, /val_/, out);
+  });
+
   it("版本号和日期不当成密钥", () => {
     for (const text of ["整理 token v1.2.3 的变更说明", "验证码 2026-12-31 上线", "密码 2024-10 更新过"]) assert.equal(cleanHistoryText(text), text);
   });

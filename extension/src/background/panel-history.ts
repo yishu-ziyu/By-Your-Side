@@ -23,7 +23,7 @@ function sourceWindows(entries: PanelHistoryEntry[]): Map<AnswerSource, AnswerSo
     for (const part of splitAnswer(text)) {
       if ("prose" in part) for (const cite of extractProseCites(part.prose)) collect(cite, sources);
       if ("card" in part && part.card) for (const block of part.card.blocks) {
-        for (const cite of blockCites(block)) if ("anchor" in cite) collect(cite, sources);
+        for (const cite of blockCites(block)) collect(cite, sources);
       }
     }
   };
@@ -108,6 +108,17 @@ const MAX_DELETED_DELIVERY_IDS = 500;
 
 const textEncoder = new TextEncoder();
 
+// SAFETY: 确认卡上将要提交的内容（正文、逐栏清单、请求正文）不进历史条目；记录、清理旧档、恢复都只在这里去掉。
+function withoutFormData(item: PanelHistoryItem): PanelHistoryItem {
+  if (item?.kind !== "server" || item.msg.type !== "agent_event" || item.msg.event.kind !== "send_confirm_wait") return item;
+  const confirm = item.msg.event.confirm;
+
+  if (confirm?.content === undefined && confirm?.fields === undefined && confirm?.body === undefined) return item;
+  const { content: _content, fields: _fields, body: _body, ...kept } = confirm;
+
+  return { ...item, msg: { ...item.msg, event: { ...item.msg.event, confirm: kept } } };
+}
+
 function cleanEntry(entry: PanelHistoryEntry): PanelHistoryEntry | null {
   const item = entry?.item;
 
@@ -115,6 +126,8 @@ function cleanEntry(entry: PanelHistoryEntry): PanelHistoryEntry | null {
   const event = item.msg.event;
 
   if (event.kind === "thinking_delta") return null;
+
+  if (event.kind === "send_confirm_wait") return { ...entry, item: withoutFormData(item) };
 
   if (event.kind === "tool_start") return { ...entry, item: { ...item, msg: { ...item.msg, event: toolStartForUi(event) } } };
 
@@ -166,6 +179,8 @@ interface HistoryNode {
   planKey?: string;
   receiptKey?: string;
   deliveryKey?: string;
+  confirmKey?: string;
+  live?: PanelHistoryItem;
 }
 
 function addToIndex(map: Map<string, Set<HistoryNode>>, key: string, node: HistoryNode): void {
@@ -204,6 +219,10 @@ function sliceEntryForSince(entry: PanelHistoryEntry, afterSeq: number): PanelHi
     : entry;
 }
 
+function forPanel(node: HistoryNode): PanelHistoryEntry {
+  return node.live ? { ...node.entry, item: node.live } : node.entry;
+}
+
 // WHY: chunking one contiguous answer run forward keeps merged piece boundaries, seq, and occurredAt identical to full-array joining without scanning entries older than the persistence budget.
 function mergeAnswerRun(run: readonly PanelHistoryEntry[]): PanelHistoryEntry[] {
   const out: PanelHistoryEntry[] = [];
@@ -240,6 +259,8 @@ export class PanelHistory {
   private readonly deliveryNodes = new Map<string, Set<HistoryNode>>();
   private readonly deletedDeliveryIds = new Set<string>();
   private nextSeq = 1;
+  // WHY: 确认还没结果时侧栏可能重开，卡上的内容只留在内存里补给它；后台进程没了，这次确认也就没了。
+  private readonly openConfirms = new Map<string, HistoryNode>();
 
   constructor(private readonly limit = DEFAULT_PANEL_HISTORY_LIMIT) {
     if (!Number.isInteger(limit) || limit <= 0) {
@@ -327,6 +348,20 @@ export class PanelHistory {
     if (node.receiptKey !== undefined) removeFromIndex(this.receiptNodes, node.receiptKey, node);
 
     if (node.deliveryKey !== undefined) removeFromIndex(this.deliveryNodes, node.deliveryKey, node);
+
+    if (node.confirmKey !== undefined && this.openConfirms.get(node.confirmKey) === node) this.openConfirms.delete(node.confirmKey);
+  }
+
+  private trackConfirm(node: HistoryNode, shown: PanelHistoryItem): void {
+    if (shown.kind !== "server" || shown.msg.type !== "agent_event" || shown.msg.event.kind !== "send_confirm_wait" || !shown.msg.event.confirm) return;
+    const key = `${conversationKey(shown.msg.conversationId)}\0${shown.msg.event.confirm.id}`;
+    delete this.openConfirms.get(key)?.live;
+    this.openConfirms.delete(key);
+
+    if (!shown.msg.event.waiting) return;
+    node.live = shown;
+    node.confirmKey = key;
+    this.openConfirms.set(key, node);
   }
 
   private trimToLimit(): void {
@@ -445,11 +480,13 @@ export class PanelHistory {
       }
     }
 
+    const shown = item;
+    item = withoutFormData(item);
     const entry = { seq: this.nextSeq++, item, occurredAt: Date.now() };
-    this.appendNode(entry);
+    this.trackConfirm(this.appendNode(entry), shown);
     this.trimToLimit();
 
-    return entry;
+    return shown === item ? entry : { ...entry, item: shown };
   }
 
   markUndelivered(seq: number, original: import("../../../shared/protocol.js").ClientMessage): void {
@@ -498,7 +535,7 @@ export class PanelHistory {
       const out: PanelHistoryEntry[] = [];
 
       for (let node = this.head; node; node = node.next) {
-        out.push(sliceEntryForSince(node.entry, afterSeq));
+        out.push(sliceEntryForSince(forPanel(node), afterSeq));
       }
 
       return out;
@@ -507,7 +544,7 @@ export class PanelHistory {
     const out: PanelHistoryEntry[] = [];
 
     for (let node = this.tail; node && node.entry.seq > afterSeq; node = node.prev) {
-      out.push(sliceEntryForSince(node.entry, afterSeq));
+      out.push(sliceEntryForSince(forPanel(node), afterSeq));
     }
 
     return out.reverse();
@@ -592,7 +629,7 @@ export class PanelHistory {
 
     for (const entry of list) {
       if (!entry || !Number.isInteger(entry.seq) || !entry.item || entry.seq < this.nextSeq) continue;
-      this.appendNode(entry);
+      this.appendNode({ ...entry, item: withoutFormData(entry.item) });
       this.nextSeq = entry.seq + 1;
     }
 
@@ -716,6 +753,7 @@ export class PanelHistory {
     this.planNodes.clear();
     this.receiptNodes.clear();
     this.deliveryNodes.clear();
+    this.openConfirms.clear();
     this.deletedDeliveryIds.clear();
   }
 }

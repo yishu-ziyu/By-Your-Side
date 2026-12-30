@@ -63,7 +63,7 @@ export function observeTurn(say: string, selectors: string[]): string {
       lastHas = has.length;
       return { sent: !!user, running, idle: !!user && !running && document.querySelector("#send-btn")?.disabled === false && document.querySelector("#conversation-new")?.disabled === false,
         checking: after(".run-check").some(el => el.textContent.includes("核对中")), paused, answer: text, has,
-        error: error?.innerText.trim().slice(0,200) || null, cardFailed: /有 \\d+ 步没做成|还没做成/.test(card?.innerText ?? ""),
+        error: error?.innerText.trim().slice(0,200) || null, cardFailed: /有 \\d+ 步没做成|还没做完/.test(card?.innerText ?? ""),
         elapsedMs: elapsed(), firstFeedbackMs, answerReadyMs, pauseMs };
     };
     let lastHas = 0;

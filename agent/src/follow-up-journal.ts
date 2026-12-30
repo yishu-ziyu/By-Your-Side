@@ -100,7 +100,7 @@ export class FollowUpJournal {
     const draft = this.failed.get(request.conversationId);
     if (!draft || request.retry?.of !== draft.root) return false;
     if (current !== draft.after || this.generation(request.conversationId) !== draft.generation
-        || inputFingerprint(request) !== inputFingerprint(draft.request) || materialKey(request) !== materialKey(draft.request)) throw new TaskActionRejected('原追问已变化，未发送。');
+        || inputFingerprint(request) !== inputFingerprint(draft.request) || materialKey(request) !== materialKey(draft.request)) throw new TaskActionRejected('原追问已变化，未发送。', 'none');
     await this.add(request,draft.request,draft.after,draft.chat,draft.generation);
     return true;
   }
@@ -108,10 +108,10 @@ export class FollowUpJournal {
   async add(original: TaskActionRequest, normalized: TaskActionRequest, after: string | null, chat: boolean, generation: string) {
     const id = original.conversationId, root = original.retry?.of ?? original.requestId;
     return this.mutate(rows => {
-      if (this.generation(id) !== generation) throw new TaskActionRejected('追问已中止。');
+      if (this.generation(id) !== generation) throw new TaskActionRejected('追问已中止。', 'none');
       const existing = rows.find(r => r.conversationId === id && r.root === root);
       if (existing) {
-        if (existing.state !== 'cancelled' || !original.retry) throw new TaskActionRejected('追问已登记，请核对原消息。');
+        if (existing.state !== 'cancelled' || !original.retry) throw new TaskActionRejected('追问已登记，请核对原消息。', 'none');
         rows.splice(rows.indexOf(existing), 1);
       }
       const first = rows.find(r => r.conversationId === id && live(r));
@@ -126,7 +126,7 @@ export class FollowUpJournal {
     }, error => {
       if (!(error instanceof TaskActionRejected) && this.generation(id) === generation) {
         this.failed.set(id,{root,request:structuredClone(normalized),after,chat,generation});
-        throw new TaskActionRejected('追问没有保存，尚未排队。请重试。');
+        throw new TaskActionRejected('追问没有保存，尚未排队。请重试。', 'retry');
       }
       throw error;
     });
@@ -135,7 +135,7 @@ export class FollowUpJournal {
   async address(row: FollowUp, request: TaskActionRequest) {
     return this.mutate(rows => {
       const item = rows.find(r => r.ticket === row.ticket);
-      if (!item || !live(item)) throw new TaskActionRejected('追问状态已变化，请核对原消息。');
+      if (!item || !live(item)) throw new TaskActionRejected('追问状态已变化，请核对原消息。', 'none');
       item.visible = request.requestId;
       if (item.state === 'retryable') {
         item.state = 'waiting';
@@ -149,7 +149,7 @@ export class FollowUpJournal {
     return this.mutate(rows => {
       const item = rows.find(r => r.conversationId === row.conversationId && live(r));
       if (!item || item.ticket !== row.ticket || item.state !== 'waiting' || item.after !== row.after) {
-        throw new TaskActionRejected('当前追问已变化，没有启动。');
+        throw new TaskActionRejected('当前追问已变化，没有启动。', 'none');
       }
       item.state = 'starting';
       return item;
@@ -185,7 +185,7 @@ export class FollowUpJournal {
       for (const row of rows) {
         if (row.conversationId !== id || !live(row) || (ticket && row.ticket !== ticket)) continue;
         if (row.state === 'starting' || row.state === 'unknown') {
-          if (ticket) throw new TaskActionRejected('启动结果未知，无法确认取消，请核对原任务。');
+          if (ticket) throw new TaskActionRejected('启动结果未知，无法确认取消，请核对原任务。', 'none');
           row.state = 'unknown';
           continue;
         }
