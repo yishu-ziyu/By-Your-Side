@@ -19,6 +19,7 @@ let frameIdValue = "frame-main-1";
 let evalHits = 0;
 let hasCursor = true;
 let hasDom = true;
+let translation = "";
 
 (globalThis as unknown as { chrome: unknown }).chrome = {
   runtime: { id: "ext-test-id" },
@@ -49,6 +50,7 @@ let hasDom = true;
         const expr = String(params?.expression ?? "");
         const cid = params?.contextId;
         if (expr.includes("__sideagent?.cursor?.for")) return { result: { value: cid === 20 && hasCursor } };
+        if (expr.includes("__bysTranslation")) return { result: { value: cid === 20 && translation === "shown" } };
         if (expr.includes("__sideagent?.dom?.resolve")) return { result: { value: cid === 20 && hasDom } };
         return { result: { value: true } };
       }
@@ -57,6 +59,7 @@ let hasDom = true;
     onEvent: { addListener: (fn: EventListener) => { eventListeners.push(fn); } },
     onDetach: { addListener: (fn: DetachListener) => { detachListeners.push(fn); } },
   },
+  scripting: { executeScript: async () => [{ result: translation }] },
   tabs: {
     onUpdated: { addListener: (fn: TabUpdatedListener) => { updatedListeners.push(fn); } },
     onRemoved: { addListener: (fn: TabRemovedListener) => { removedListeners.push(fn); } },
@@ -143,4 +146,16 @@ test("先 isolatedReadContext 启用 Runtime.enable 后再调 domContext 与 cur
   for (const fn of eventListeners) fn({ tabId: 7 }, "Runtime.executionContextsCleared", {});
   const recovered = await cur.domContext(7);
   assert.equal(recovered, 20, "Runtime 已开启且 contexts 被清空时应 via disable/enable 重枚举恢复");
+});
+
+test("a page showing our translation is read where its original words are kept, or not at all", async () => {
+  existingContexts.set(8, [10, 20]);
+  assert.equal(await cur.translationContext(8), undefined);
+  translation = "shown";
+  assert.equal(await cur.translationContext(8), 20);
+  existingContexts.set(9, [10]);
+  await assert.rejects(cur.translationContext(9), /原文/);
+  translation = "lost";
+  await assert.rejects(cur.translationContext(8), /原文/);
+  translation = "";
 });

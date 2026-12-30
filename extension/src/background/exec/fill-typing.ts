@@ -317,8 +317,10 @@ export function submitProbeInPage(this: unknown, target: string | null): { refus
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
 
   if (active !== el) return { refused: "焦点已经不在这个框上，回车会落到别处：已填好，没有回车。" };
-  const by = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map(id => el.ownerDocument.getElementById(id)?.textContent ?? "");
-  const fieldLabels = "labels" in el ? [...((el as HTMLInputElement).labels ?? [])].map(label => label.textContent ?? "") : [];
+  const textsOf = (node: Element | null) => { const words = node && globalThis.__bysTranslation?.wordsOf(node); return [(words ?? node)?.textContent ?? "", ...words?.others ?? []]; };
+  const textOf = (node: Element | null) => textsOf(node)[0]!;
+  const by = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).flatMap(id => textsOf(el.ownerDocument.getElementById(id)));
+  const fieldLabels = "labels" in el ? [...((el as HTMLInputElement).labels ?? [])].flatMap(textsOf) : [];
   const name = [el.getAttribute("aria-label"), ...by, ...fieldLabels, el.getAttribute("placeholder"), el.getAttribute("name"), el.id, el.getAttribute("title")].join(" ");
 
   if (/消息|留言|回复|评论|聊天|弹幕|message|reply|comment|chat/i.test(name)) return { refused: "这个框像是发消息的，回车可能直接发出去：已填好，没有回车。要发送请点「发送」，会先问用户。" };
@@ -340,13 +342,13 @@ export function submitProbeInPage(this: unknown, target: string | null): { refus
 
   for (const node of new Set([...(form?.elements ?? []), ...region.querySelectorAll("*")])) {
     if (node === el) continue;
-    const own = node.tagName === "INPUT" ? (node as HTMLInputElement).value : (node.textContent ?? "");
+    const own = node.tagName === "INPUT" ? [(node as HTMLInputElement).value] : textsOf(node);
 
     const labelled = (node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
-      .map(id => el.ownerDocument.getElementById(id)?.textContent).join(" ");
+      .map(id => textOf(el.ownerDocument.getElementById(id))).join(" ");
     const button = node.tagName === "BUTTON" || node.getAttribute("role") === "button"
       || node.tagName === "INPUT" && ["image","submit","button"].includes((node as HTMLInputElement).type);
-    for (const raw of [node.getAttribute("aria-label"), labelled, node.getAttribute("title"), node.getAttribute("alt"), own]) {
+    for (const raw of [node.getAttribute("aria-label"), labelled, node.getAttribute("title"), node.getAttribute("alt"), ...own]) {
       const text = (raw ?? "").trim().replace(/\s+/g, " ");
 
       if (text && (button || text.length <= 40) && maybe.test(text)) found.add(text);

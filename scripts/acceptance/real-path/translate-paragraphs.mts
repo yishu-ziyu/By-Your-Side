@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, until, type Json } from "./harness.mts";
+import { createChecks, REPO, launchRealPath, requireHeadless, siteAddress, sleep, until, walk, type DomNode, type Json } from "./harness.mts";
 import { startScriptedModel } from "./scripted-model.mts";
+import { controlsPage } from "../control-variety.mjs";
 
 requireHeadless();
 const out = join(REPO, "out/acceptance/real-path", new Date().toISOString().replace(/[:.]/g, "-") + "-translate-paragraphs");
@@ -21,12 +22,32 @@ const originals = [
 const firstAnswers = ["这个域名用于在文档示例中使用，无需许可。这不是服务；请避免用于测试和监控目的。", "这个范围用于示例文献记录，无需许可。这不是服务，建议不要用于测试和监控。"];
 const multilingual = '<article>' + originals.map(text => '<p>' + text + '</p>').join('') + '</article>';
 const letterless = '<article><p id="first">Hello world.</p><p id="dash">None.</p></article>';
+const chapterList = [
+  [0, "Intro", "Why the harbour survey exists and what this film covers."],
+  [14, "What is a tide table?", "The uneven edge of a shoreline, and what makes one hard to read."],
+  [82, "Doing it by hand", "Adjusting soundings and line breaks on a chart of two hundred pages."],
+  [132, "The result, and your own taste", "It can look a little too perfect, so loosen the lines yourself."],
+] as const;
+const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}`;
+const chapters = `<main id="chapters"><div id="player"><video></video><div id="cover"></div></div><ol>${chapterList.map(([at, title, about]) => `<li><button type="button" data-t="${at}"><time>${clock(at)}</time><span><b>${title}</b>${about}</span></button></li>`).join("")}</ol><section><h2><button type="button" id="faq" aria-expanded="false">How are the soundings corrected?<i></i></button></h2><ul><li id="row"><time>2024</time><a href="/data">The northern harbour opened a second station</a><i></i></li></ul><div id="shelf"><div id="tight">Quarterly report of the harbour</div></div><button type="button" id="pay">Pay $20 now and keep the printed harbour chart</button><button type="button" id="remove">Yes, delete my harbour account permanently</button><button type="button" id="wipe" aria-label="Delete harbour">Remove this harbour and all of its data</button><button type="button" id="order">Order of the soundings explained step by step</button><button type="button" id="captions">Captions on</button></section></main>`;
+const chapterStyle = '<style>body{margin:0}main{display:grid;grid-template-columns:600px 340px;gap:32px;padding:20px;font:16px/1.3 sans-serif}#player{position:relative;height:420px}#cover{position:absolute;inset:0}video{width:600px;height:420px;background:#234}ol{list-style:none;margin:0;padding:0;height:420px;overflow:auto}ol button{display:grid;grid-template-columns:40px 1fr;gap:8px;width:100%;padding:10px;border:0;background:none;font:inherit;text-align:left}ol b{display:block}#row{display:flex;gap:8px;width:320px}#row i{flex:0 0 24px}#faq{display:flex;gap:8px;width:420px}#faq i{flex:0 0 16px}#shelf{display:flex;width:260px}#tight{display:flex;white-space:nowrap}</style><script>window.jumps=[];addEventListener("click",e=>{const b=e.target.closest("[data-t]");if(b)window.jumps.push(b.dataset.t)})</script>';
+const spell = (word: string) => [...word].map(letter => `<span>${letter}</span>`).join("");
+const icon = (title: string) => `<svg width="9" height="9"><title>${title}</title></svg>`;
+const actions = `<main id="actions"><button type="button" id="letters">${spell("Publish")}</button><button type="button" id="drop"><u>D</u>elete the harbour record for good</button><button type="button" id="short">${spell("Captions")}</button><div role="button" id="act"><u>D</u>elete this harbour</div><div><a href="#" id="hash">Publish</a></div><div><a id="bare">Pay now</a></div><div><a href="/cart" id="buy">Buy now</a></div><button type="button" id="grow">How are old records cleared out here?</button><div role="button" id="fold">Corrections to the soundings</div><div><a href="/story" id="story">Delete key worn out after ten years at sea</a></div><a href="/pay-gap" id="card"><h3>Pay gap</h3><p>What harbour crews earn.</p></a><div><a href="#erase" id="jump">Delete a record</a></div><p id="erase">Learn how to <a href="/help">delete records</a>.</p><p id="sentence">You can create, <a href="/docs/delete">delete</a>, and list the records.</p><ul role="menu"><li role="menuitem" id="menu">${icon("Trash icon")}Delete</li></ul><div><a href="#gone" id="comment">${icon("Bin")}Delete this comment</a></div><div><a href="#gone" id="focus">Delete</a></div></main><script>window.done=[];addEventListener("click",e=>{const at=e.target.closest("#menu,#comment,#focus,#grow,#fold");if(at)window.done.push(at.id)})</script>`;
+const ACTIONS_KEPT = "Publish|Delete the harbour record for good|Captions";
+// WHY: 标签 12px 的字占 21px 高，上下各有约 4px 空白，空白碰到邻行不算压字。
+const LABEL_LEADING = 4;
+const KEPT = "Pay $20 now and keep the printed harbour chart|Yes, delete my harbour account permanently|Remove this harbour and all of its data|Captions on";
 let continuing = false;
 let russianCalls = 0;
 let dashCalls = 0;
 let remaining: number | undefined;
+let lastResult = "";
+let menuRef = "";
+const clickOn = (match: string, target: string) => ({ match, steps: [{ tool: { name: "click", args: { target } } }, { text: match + "已处理。" }] });
 const continuedSources: string[] = [];
 function textFor(source: string): string {
+  if (source === "How are old records cleared out here?" || source === "Corrections to the soundings") return "删除旧记录的办法";
   if (source.trim() === "None.") { dashCalls++; return "—"; }
   const index = originals.indexOf(source);
   if (index < 0) return `中文译文：${source}`;
@@ -34,7 +55,7 @@ function textFor(source: string): string {
   if (index === 4 && ++russianCalls > 1 || continuing && (index === 3 || index === 5)) return originals[2]!;
   return firstAnswers[index] ?? source;
 }
-const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(req.url === "/multilingual" ? multilingual : req.url === "/letterless" ? letterless : page));
+const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html;charset=utf-8" }).end(req.url === "/chapters" ? chapterStyle + chapters : req.url === "/actions" ? actions : req.url === "/controls" ? controlsPage : req.url === "/multilingual" ? multilingual : req.url === "/letterless" ? letterless : page));
 await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
 const url = `http://plain-site.test:${siteAddress(server).port}/article`;
 const scope = (quotes: string[], source = url) => ({ url: source, quotes });
@@ -62,9 +83,32 @@ const model = await startScriptedModel([
   attempt("处理中途停止的段落", { scope: scope(["The evening reading has just arrived."]) }),
   attempt("只保留译文翻译无字母译文段落", { mode: "translated" }),
   ...([["把译文改成紫色宋体大字", { color: "purple", fontFamily: "songti", fontSize: 22 }], ["网页上只留译文", { mode: "translated" }], ["换成一个不存在的颜色", { color: "purplish" }]] as const).map(([match, args]) => ({ match, steps: [{ tool: { name: "page_translation", args: { action: "display", ...args } } }, { text: match + "已处理。" }] })),
+  attempt("把右边的章节目录翻译成中文", { scope: scope(chapterList.flatMap(([, title, about]) => [title, about]), new URL("/chapters", url).href) }),
+  attempt("只翻译一章", { scope: scope(["0:14 What is a tide table? The uneven edge of a shoreline"], new URL("/chapters", url).href) }),
+  attempt("把目录所在网页整页翻译", {}),
+  attempt("目录网页只留译文", { mode: "translated" }),
+  attempt("按钮换了用途后接着翻译", { mode: "translated" }),
+  attempt("操作网页只留译文", { mode: "translated" }),
+  attempt("操作网页再接着翻译", { mode: "translated" }),
+  attempt("操作网页的按钮变了", { mode: "translated" }),
+  attempt("操作网页改成对照", { mode: "bilingual" }),
+  attempt("控件网页对照翻译", { mode: "bilingual" }),
+  attempt("控件网页只留译文", { mode: "translated" }),
+  clickOn("点已译的菜单项", "#menu"),
+  clickOn("点已译的长链接", "#comment"),
+  clickOn("点看着像删除的折叠标题", "#fold"),
+  clickOn("点译文里的链接", "div:has(> #comment) [data-bys-translation] a"),
+  { match: "按编号点菜单项", steps: [{ tool: { name: "snapshot", args: {} } }, { tool: { name: "click", args: { get target() { return menuRef; } } } }, { text: "按编号点菜单项已处理。" }] },
+  { match: "在已译的链接上按回车", steps: [{ tool: { name: "press_key", args: { key: "Enter" } } }, { text: "在已译的链接上按回车已处理。" }] },
+  { match: "给两章加旁注", steps: [{ tool: { name: "page_skim", args: { points: [{ id: "a", quote: chapterList[0][2], note: "开场介绍这部短片会讲些什么内容。" }, { id: "b", quote: "Doing it by hand", note: "手动调整水深数字和换行。" }] } } }, { text: "给两章加旁注已处理。" }] },
+  { match: "清掉旁注", steps: [{ tool: { name: "page_skim", args: { clear: true } } }, { text: "清掉旁注已处理。" }] },
+  { match: "给章节标题加标注", steps: [{ tool: { name: "mark", args: { target: "ol li:nth-child(1) b", label: "导言" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(3) b", label: "手动调整水深" } } }, { tool: { name: "mark", args: { target: "ol li:nth-child(2) b", label: "什么是潮汐表，第一次看的人又该怎样读懂它的每一栏" } } }, { text: "给章节标题加标注已处理。" }] },
   { match: "还原网页原文", steps: [{ tool: { name: "page_translation", args: { action: "restore" } } }, { text: "还原网页原文已处理。" }] },
 ], { delayMs: 100, textFor }, async payload => {
   const lastTool = payload.messages?.filter(m => m.role === "tool").at(-1);
+  if (typeof lastTool?.content === "string") lastResult = lastTool.content;
+  const item = /\[ref=(\d+)\] menuitem/.exec(lastResult);
+  if (item) menuRef = "@" + item[1];
   if (typeof lastTool?.content === "string" && lastTool.content.startsWith("{")) {
     // WHY: 用户动过网页时，工具结果后面会另起几行附上这些操作，只有第一行是数据。
     const result = JSON.parse(lastTool.content.split("\n")[0]!);
@@ -176,7 +220,163 @@ try {
   if (settled) {
     await send("还原网页原文");
     await until(async () => await rp.evaluate(work, "document.querySelector('article').outerHTML") === letterless, 15000, "还原无字母译文原文");
+    await delivered("还原网页原文");
   }
+
+  await rp.cdp.send("Emulation.setDeviceMetricsOverride", { width: 1040, height: 800, deviceScaleFactor: 1, mobile: false }, work);
+  await rp.cdp.send("Page.navigate", { url: new URL("/chapters", url).href }, work);
+  await until(async () => await rp.evaluate(work, "document.querySelectorAll('#chapters ol button').length === 4"), 15000, "章节目录就绪");
+  const placed = () => rp.evaluate(work, `(() => {
+    const video = document.querySelector("video").getBoundingClientRect();
+    return [...document.querySelectorAll('[data-bys-translation="true"]')].map(el => {
+      const r = el.getBoundingClientRect(), box = el.closest("button,li,#tight,h2")?.getBoundingClientRect(), em = parseFloat(getComputedStyle(el).fontSize);
+      return { text: el.textContent, chapter: el.closest("[data-t]")?.dataset.t ?? null, owner: el.closest("[id]")?.id ?? null, ems: Math.round(r.width / em * 10) / 10, inBox: !!box && r.left >= box.left - 1 && r.right <= box.right + 1, onVideo: r.left < video.right && r.bottom > video.top && r.top < video.bottom };
+    });
+  })()`) as Promise<Array<{ text: string; chapter: string | null; owner: string | null; ems: number; inBox: boolean; onVideo: boolean }>>;
+  const readable = (at: { ems: number; inBox: boolean; onVideo: boolean }) => at.ems >= 6 && at.inBox && !at.onVideo;
+  const clean = async () => await rp.evaluate(work, "document.querySelector('#chapters').outerHTML") === chapters;
+  await say("把右边的章节目录翻译成中文");
+  const listed = await placed();
+  check("可点击目录的标题和简介都在各自章节里译出，不成窄条、不压视频", listed.length === 8 && listed.every(readable) && chapterList.every(([at, title, about]) => listed.filter(x => x.chapter === String(at)).map(x => x.text).join("|") === `中文译文：${title}|中文译文：${about}`), listed);
+  const times = await rp.evaluate(work, "[...document.querySelectorAll('ol time')].map(t => t.textContent).join()");
+  await rp.evaluate(work, "document.querySelector('ol li:nth-child(3)').scrollIntoView({ block: 'center' }); true");
+  await rp.click(work, "ol li:nth-child(3) button");
+  await rp.evaluate(work, "document.querySelector('ol li:nth-child(2)').scrollIntoView({ block: 'center' }); true");
+  await rp.click(work, 'ol li:nth-child(2) b');
+  const jumps = await rp.evaluate(work, "window.jumps.join()");
+  check("时间戳不变，点章节仍会跳转", times === chapterList.map(([at]) => clock(at)).join() && jumps === "82,14", { times, jumps });
+  await say("还原网页原文");
+  check("清除后目录和原来一模一样", await clean(), null);
+  await say("只翻译一章");
+  const one = await placed();
+  check("摘录连着时间、标题和简介时，只翻译那一章", one.length === 2 && one.every(x => x.chapter === "14" && readable(x)), one);
+  await say("还原网页原文");
+  await say("把目录所在网页整页翻译");
+  const whole = await placed();
+  const receipt = JSON.parse(lastResult.split("\n")[0]!) as { controls?: number; unsupported?: number };
+  const buttonsKept = await rp.evaluate(work, "['pay', 'remove', 'wipe', 'captions'].map(id => document.getElementById(id).textContent).join('|')");
+  check("整页翻译带上目录、折叠问题和横排条目，每处都读得清", whole.filter(x => x.chapter).length === 8 && whole.find(x => x.text.includes("How are the soundings"))?.owner === "faq" && !!whole.find(x => x.owner === "row") && whole.every(x => x.ems >= 6 && !x.onVideo), whole);
+  check("付款和操作按钮保持原文，留下的按钮与放不下的段落都如实报数", buttonsKept === KEPT && receipt.controls === 4 && receipt.unsupported === 1 && !whole.some(x => x.owner === "tight"), { buttonsKept, receipt });
+  await say("还原网页原文");
+  check("整页还原后目录和原来一模一样", await clean(), null);
+  await say("目录网页只留译文");
+  const only2 = await rp.evaluate(work, "({ kept: ['pay', 'remove', 'wipe', 'captions'].map(id => document.getElementById(id).textContent).join('|'), order: document.querySelector('#order').textContent, title: document.querySelector('ol b').textContent })") as { kept: string; order: string; title: string };
+  check("只留译文时，付款和删除按钮的字不变，正文按钮照常译出", only2.kept === KEPT && only2.order.startsWith("中文译文：") && only2.title === "中文译文：Intro", only2);
+  await rp.evaluate(work, "document.querySelector('#order').textContent = 'Submit your harbour application right now'; true");
+  await say("按钮换了用途后接着翻译");
+  const reused = await rp.evaluate(work, "document.querySelector('#order').textContent + '|' + document.querySelector('ol b').textContent");
+  check("网页把正文按钮改成提交按钮后，它不再被翻译，其余译文还在", reused === "Submit your harbour application right now|中文译文：Intro", reused);
+  await say("还原网页原文");
+  await rp.evaluate(work, "document.querySelector('#order').textContent = 'Order of the soundings explained step by step'; true");
+
+  await say("给两章加旁注");
+  const noteBoxes = await rp.evaluate(work, `[...document.querySelectorAll('[data-sideagent-skim="note"]')].map(el => { const r = el.getBoundingClientRect(); return { chapter: el.closest("[data-t]")?.dataset.t ?? null, width: Math.round(r.width) }; })`) as Array<{ chapter: string | null; width: number }>;
+  check("旁注不掉进时间戳那一列", noteBoxes.length === 2 && noteBoxes.every(n => n.width >= 200) && noteBoxes.map(n => n.chapter).join() === "0,82", noteBoxes);
+  check("没有放在页边时，不说成页边旁注", /below/.test(lastResult) && !/each with its margin note/.test(lastResult), lastResult.slice(0, 400));
+  await say("清掉旁注");
+  check("清掉旁注后目录复原", await clean(), null);
+
+  await say("给章节标题加标注");
+  const { root } = await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work) as { root: DomNode };
+  const labels: DomNode[] = [];
+  walk(root, node => { if (node.attributes?.some(a => a.includes("mark-label"))) labels.push(node); return false; });
+  const labelBoxes: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+  for (const { backendNodeId } of labels) {
+    const { model: box } = await rp.cdp.send("DOM.getBoxModel", { backendNodeId }, work) as { model: { border: number[] } };
+    labelBoxes.push({ left: box.border[0]!, top: box.border[1]! + LABEL_LEADING, right: box.border[4]!, bottom: box.border[5]! - LABEL_LEADING });
+  }
+  const spots = await rp.evaluate(work, `(boxes => { const hit = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1; const texts = [...document.querySelectorAll("ol time, ol b, ol span")].flatMap(el => [...el.childNodes].filter(n => n.nodeType === 3).flatMap(n => { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()]; })); return boxes.map(b => ({ ...b, onVideo: hit(b, document.querySelector("video").getBoundingClientRect()), onText: texts.some(t => hit(b, t)) })); })(${JSON.stringify(labelBoxes)})`) as Array<{ onVideo: boolean; onText: boolean }>;
+  check("章节标注贴着自己的标题，不落到视频上，也不压住文字", spots.length === 3 && spots.slice(0, 2).every(s => !s.onVideo && !s.onText), spots);
+  check("标签放不下、只能压住视频时如实告诉助手，播放器盖着透明层也一样", !spots[2]!.onVideo || /picture or video/.test(lastResult), { spot: spots[2], lastResult });
+
+  await rp.cdp.send("Page.navigate", { url: new URL("/actions", url).href }, work);
+  await until(async () => await rp.evaluate(work, "!!document.querySelector('#erase a')"), 15000, "操作网页就绪");
+  const wording = (ids: string[]) => rp.evaluate(work, `${JSON.stringify(ids)}.map(id => document.getElementById(id).textContent).join("|")`) as Promise<string>;
+  const acting = ["letters", "drop", "short"];
+  await say("操作网页只留译文");
+  const actingText = await wording(acting);
+  check("拆成一个个字母的按钮保持原文", actingText === ACTIONS_KEPT, actingText);
+  const reading = await wording(["grow", "fold", "act", "buy", "story", "card", "jump", "erase", "sentence", "menu", "comment"]);
+  check("折叠标题、链接、卡片、句子和菜单项照常译出", reading === "删除旧记录的办法|删除旧记录的办法|中文译文：D中文译文：elete this harbour|中文译文：Buy now|中文译文：Delete key worn out after ten years at sea|中文译文：Pay gap中文译文：What harbour crews earn.|中文译文：Delete a record|中文译文：Learn how to 中文译文：delete records.|中文译文：You can create, 中文译文：delete中文译文：, and list the records.|Trash icon中文译文：Delete|Bin中文译文：Delete this comment", reading);
+  await say("操作网页再接着翻译");
+  check("译文看着像删除按钮时，仍按原文判断，译文还在", await wording(["grow"]) === "删除旧记录的办法", await wording(["grow"]));
+  await rp.evaluate(work, "document.querySelector('#grow').insertAdjacentHTML('afterbegin', '<u>D</u>elete: '); true");
+  await say("操作网页的按钮变了");
+  const grown = await wording(["grow"]);
+  check("已译按钮被网页改成删除按钮后，换回原文", grown === "Delete: How are old records cleared out here?", grown);
+
+  const clicked = () => rp.evaluate(work, "window.done.join()") as Promise<string>;
+  const card = `[...document.querySelectorAll('.send-confirm[data-state="open"]')].at(-1)`;
+  const answerFor = async (text: string, agree: boolean) => {
+    await rp.evaluate(work, "window.done.length = 0; true");
+    await send(text);
+    let over = false;
+    const finished = delivered(text).finally(() => { over = true; });
+    finished.catch(() => {});
+    let asked = "";
+    while (!over && !(asked = await rp.evaluate(panel, `${card}?.innerText ?? ""`) as string)) await sleep(100);
+    const early = await clicked();
+    if (asked) {
+      const button = agree ? "yes" : "no", id = await rp.evaluate(panel, `${card}.dataset.sendConfirm`);
+      if (agree) await until(() => rp.evaluate(panel, `!!document.querySelector('[data-send-confirm="${id}"] .send-confirm-yes[data-armed]')`), 10000, "确认按钮可点");
+      await rp.click(panel, `[data-send-confirm="${id}"] .send-confirm-${button}`);
+    }
+    await finished;
+    return { asked, early, done: await clicked() };
+  };
+  const declined = (hit: { asked: string; early: string; done: string }) => hit.asked.includes("Delete") && !hit.early && !hit.done;
+  const quiet = async (name: string) => { const hit = await answerFor("点看着像删除的折叠标题", false); check(name, !hit.asked && hit.done === "fold", hit); };
+  const keyed = async (name: string) => {
+    await rp.evaluate(work, "window.done.length = 0; document.querySelector('#focus').focus(); true");
+    await say("在已译的链接上按回车");
+    check(name, await clicked() === "" && lastResult.includes("「Delete」"), { done: await clicked(), lastResult });
+  };
+  for (const [mode, pick] of [["只留译文", 0], ["对照", 1]] as const) {
+    if (pick) await say("操作网页改成对照");
+    const menu = await answerFor("点已译的菜单项", false);
+    check(mode + "时点已译的删除菜单项，先弹确认，拒绝后没有点下去", declined(menu), menu);
+    const byRef = await answerFor("按编号点菜单项", false);
+    check(mode + "时按编号点同一项，也先弹确认", declined(byRef) && !!menuRef, { ...byRef, menuRef, lastResult: lastResult.slice(0, 300) });
+    const link = await answerFor(pick ? "点译文里的链接" : "点已译的长链接", false);
+    check(mode + "时点已译的删除链接，先弹确认，拒绝后没有点下去", declined(link), link);
+    await keyed(mode + "时在已译的删除链接上按回车，仍被拦下");
+    await rp.evaluate(work, "document.querySelector('#menu').replaceWith(document.querySelector('#menu').cloneNode(true)); true");
+    const copied = await answerFor("点已译的菜单项", false);
+    check(mode + "时网页把已译的删除菜单项换成复制品，点了照样先弹确认", declined(copied), copied);
+    await quiet(mode + "时译文看着像删除、原文不是的标题，点了不问");
+  }
+  const agreed = await answerFor("点已译的菜单项", true);
+  check("同意后才真的点到菜单项", !!agreed.asked && !agreed.early && agreed.done === "menu", agreed);
+  await say("还原网页原文");
+
+  const worlds = new Set<number>();
+  rp.cdp.onEvent("Runtime.executionContextCreated", (m: { sessionId?: string; params: { context: { id: number; origin: string; auxData?: { type?: string } } } }) => {
+    if (m.sessionId === work && m.params.context.auxData?.type === "isolated" && m.params.context.origin.startsWith("chrome-extension://")) worlds.add(m.params.context.id);
+  });
+  rp.cdp.onEvent("Runtime.executionContextsCleared", (m: { sessionId?: string }) => { if (m.sessionId === work) worlds.clear(); });
+  await rp.cdp.send("Runtime.enable", {}, work);
+  const inExtension = async (expression: string) => {
+    for (const contextId of worlds) {
+      const read = await rp.cdp.send("Runtime.evaluate", { expression: `globalThis.__bysTranslation && (${expression})`, contextId, returnByValue: true }, work).catch(() => null) as { result?: { value?: Json }; exceptionDetails?: Json } | null;
+      if (read?.exceptionDetails) return JSON.stringify(read.exceptionDetails);
+      if (read?.result?.value) return read.result.value;
+    }
+    return null;
+  };
+  // WHY: 数学字母在屏幕上是另一套字形，字还是那个字。
+  const reading2 = `const plain = text => (text ?? "").normalize("NFKC").replace(/\\s+/g, " ").trim(); const all = [...document.querySelectorAll("main > div *")];`;
+  for (const [name, command] of [["对照", "控件网页对照翻译"], ["只留译文", "控件网页只留译文"]] as const) {
+    await rp.cdp.send("Page.navigate", { url: new URL("/controls", url).href }, work);
+    await until(async () => await rp.evaluate(work, "document.readyState === 'complete' && !!document.querySelector('#v0') && !document.querySelector('[data-bys-translation]')"), 15000, "控件网页就绪");
+    const before = await rp.evaluate(work, `(() => { ${reading2} return all.map(el => plain(el.innerText || el.textContent)); })()`) as string[];
+    await say(command);
+    await rp.evaluate(work, "window.seen = 0; new MutationObserver(r => { window.seen += r.length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true }); document.addEventListener('selectionchange', () => window.seen++); true");
+    const read = await inExtension(`(() => { ${reading2} const before = ${JSON.stringify(before)}; const mine = all.filter(el => !el.closest("[data-bys-translation]")); const wrong = []; let ours = 0; mine.forEach((el, i) => { const words = globalThis.__bysTranslation.wordsOf(el); if (words) ours++; const text = typeof words === "string" ? words : (words ?? el).innerText || (words ?? el).textContent; if (plain(text) !== before[i] || words?.others?.length) wrong.push([el.closest("main > div").id, el.tagName, before[i], plain(text), words?.others ?? []]); }); return { ours, count: mine.length, expected: before.length, wrong }; })()`) as { ours: number; count: number; expected: number; wrong: Json[] } | null;
+    await sleep(200);
+    const touched = await rp.evaluate(work, "window.seen");
+    check(name + "时，各式控件译后读到的原文和译前浏览器显示的一字不差，读的时候网页毫无察觉", !!read && read.ours > 80 && read.count === read.expected && read.wrong.length === 0 && touched === 0, { read, touched });
+  }
+  await say("还原网页原文");
 } catch (error) {
   check("流程完成", false, String(error));
   if (panel) {

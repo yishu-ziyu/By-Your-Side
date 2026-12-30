@@ -177,12 +177,20 @@ export const TABS_LIST_AT_START = "; the open tabs at task start are already in 
 export const TABS_RESULT_IN_BACKGROUND = ' A result left in a background tab is expected: the reply automatically gives the user a "切过去看" button for the working tab, so never call show just to deliver a result.';
 const TRANSLATION_JS_FALLBACK = " Use the translation tool rather than JS to write the translated paragraphs in the page.";
 
+function leftOut({ unsupported, controls }: { unsupported: number; controls?: number }): string {
+  return [
+    unsupported > 0 ? ` ${unsupported} paragraphs were NOT translated because they are too long, keep changing or have no readable room on the page; tell the user.` : "",
+    controls ? ` ${controls} button labels were left in the original language.` : "",
+  ].join("");
+}
+
 function pageTranslationReceiptText(action: TranslationRequest["action"], result: TranslationReceipt): string {
   const { blocks: _blocks, ...receipt } = result;
   const applied = action === "translate" && receipt.translated > 0 && receipt.remaining === 0 && !receipt.incompleteReason;
+  const left = leftOut(receipt);
   const payload = applied
-    ? { status: "applied", ...receipt, note: "Translations are already rendered in the webpage; no extra snapshot or DOM check is needed." }
-    : receipt;
+    ? { status: "applied", ...receipt, note: `Translations are already rendered in the webpage; no extra snapshot or DOM check is needed.${left}` }
+    : left ? { ...receipt, note: left.trim() } : receipt;
 
   return JSON.stringify(payload);
 }
@@ -540,12 +548,12 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
     defineTool({
       name: "page_translation",
       label: "翻译网页",
-      description: 'Render, adjust, or restore translations directly IN the webpage. When the user wants translation only in the sidebar, chat, or voice reply (or is translating pasted/quoted text), answer directly without modifying the page. When the user wants translation on the page — including translating the page, translating specific paragraphs/sections, or following up to put earlier translations onto the page — call this tool directly. Pass scope with the observed page URL and one unique source quote per paragraph for partial-page translation; omit scope for whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" when the user wants translation only without original text. action:"display" updates existing translations without re-translating: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体, color as a CSS color name or hex such as "purple" or "#7c3aed", and "original" for either to restore the site style; submit only the fields being changed, and for display-only requests call display only. action:"restore" restores original text. Keeps links and original nodes; skips editable fields, code, images, PDF, and frames. Report partial counts from the receipt honestly; if incompleteReason is present, keep completed text and do not restart automatically.' + TRANSLATION_JS_FALLBACK,
+      description: 'Render, adjust, or restore translations directly IN the webpage. When the user wants translation only in the sidebar, chat, or voice reply (or is translating pasted/quoted text), answer directly without modifying the page. When the user wants translation on the page — including translating the page, translating specific paragraphs/sections, or following up to put earlier translations onto the page — call this tool directly. Pass scope with the observed page URL and one unique source quote per paragraph for partial-page translation; omit scope for whole-page translation. action:"translate" also resumes incomplete work, default target 简体中文 and default bilingual; pass mode:"translated" when the user wants translation only without original text. action:"display" updates existing translations without re-translating: mode bilingual/translated, optional fontSize in px (10–48), fontFamily:"songti" for 宋体, color as a CSS color name or hex such as "purple" or "#7c3aed", and "original" for either to restore the site style; submit only the fields being changed, and for display-only requests call display only. action:"restore" restores original text. Keeps links, buttons and original nodes: text inside clickable entries such as a chapter list or a collapsible question is translated in place and still clicks. Skips editable fields, code, images, PDF, frames, and the labels of action buttons (controls in the receipt); unsupported counts paragraphs that could not be shown readably. Report partial counts from the receipt honestly; if incompleteReason is present, keep completed text and do not restart automatically.' + TRANSLATION_JS_FALLBACK,
       parameters: Type.Object({
         action: Type.Union([Type.Literal('translate'), Type.Literal('display'), Type.Literal('restore')]),
         scope: Type.Optional(Type.Object({
           url: Type.String({ description: 'Exact URL on which the source text was observed.' }),
-          quotes: Type.Array(Type.String({ minLength: 1, maxLength: 12000 }), { minItems: 1, maxItems: 64, description: 'One verbatim, unique excerpt of the original text per requested paragraph.' }),
+          quotes: Type.Array(Type.String({ minLength: 1, maxLength: 12000 }), { minItems: 1, maxItems: 64, description: 'One verbatim, unique excerpt of the original text per requested paragraph; for a list entry, its title and its summary may be separate excerpts.' }),
         })),
         tabId: Type.Optional(Type.Number()), language: Type.Optional(Type.String()),
         mode: Type.Optional(Type.Union([Type.Literal('bilingual'), Type.Literal('translated')])),
@@ -1420,14 +1428,16 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         if (typeof params.target !== "string" || !params.target.trim()) throw new Error("mark 需要 target；按文字圈时传 text；只想清除标注时传 clear:true。");
         const data = (await call("mark", { target: params.target, through: params.through, label: params.label, actions: params.actions })) as ToolContract["mark"]["data"];
 
-        return textResult(`Marked ${params.target}.`, data);
+        const covered = data.label === "over_media" ? " Its label had no clear spot and sits on a picture or video next to the target." : data.label === "over_content" ? " Its label had no clear spot and covers other page content." : "";
+
+        return textResult(`Marked ${params.target}.${covered}${covered && " Tell the user, or clear it and answer another way; do not report it as clearly placed."}`, data);
       },
     }),
     defineTool({
       name: "page_skim",
       label: "Highlight key points on page",
       description:
-        "Highlight 2-5 key sentences directly on the current webpage with brief paper-toned margin notes so the user can skim the original page without reading a long sidebar summary. Pass exact verbatim quotes from the page text, or set clear:true to remove skim highlights.",
+        "Highlight 2-5 key sentences directly on the current webpage with brief paper-toned notes, in the page margin when it is free and otherwise right below the quoted paragraph, so the user can skim the original page without reading a long sidebar summary. Pass exact verbatim quotes from the page text, or set clear:true to remove skim highlights.",
       parameters: Type.Object({
         tabId: Type.Optional(Type.Number()),
         points: Type.Optional(
@@ -1449,7 +1459,11 @@ export function createBrowserTools(rpc: ToolRpc, takeTab?: (tabId?: number) => P
         const total = params.points?.length ?? 0;
         const gap = missed.length ? ` Not found in the page text, so not highlighted: ${missed.join(", ")}; quote the page verbatim to retry those.` : "";
 
-        return textResult(`Highlighted ${data.matched ?? 0} of ${total} key points on the page, each with its margin note.${gap} Snapshots may not show the highlights; this count is the real result, report it as is.`, data);
+        const where = data.placement === "below"
+          ? "the notes are inserted right below the quoted paragraphs, not in the margin, and notes for one paragraph are stacked together"
+          : data.placement === "margin" ? "the notes are in the page margin beside them" : "no notes were added";
+
+        return textResult(`Highlighted ${data.matched ?? 0} of ${total} key points on the page; ${where}.${gap} Snapshots may not show the highlights; this count is the real result, report it as is.`, data);
       },
     }),
     defineTool({

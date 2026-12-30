@@ -1,4 +1,4 @@
-import type { PageTransformAction, SkimPoint } from "../../../../shared/page-assist.js";
+import type { PageTransformAction, SkimPlacement, SkimPoint } from "../../../../shared/page-assist.js";
 import { LEAD_SESSION_ID } from "../../../../shared/protocol.js";
 import { cssPathOf } from "../../shared/css-path.js";
 import { parseTarget } from "../../shared/target.js";
@@ -35,7 +35,7 @@ export async function pageSkimTool(
   params: { tabId?: number; points?: SkimPoint[]; clear?: boolean },
   sessionId: string = LEAD_SESSION_ID,
   beforeDispatch?: DispatchGuard,
-): Promise<{ ok: boolean; matched?: number; missed?: string[]; cleared?: boolean }> {
+): Promise<{ ok: boolean; matched?: number; missed?: string[]; placement?: SkimPlacement; cleared?: boolean }> {
   await beforeDispatch?.();
   const tab = await resolveWorkingTab(params.tabId, sessionId);
   if (tab.id == null) throw new Error("工作标签页无效");
@@ -44,8 +44,8 @@ export async function pageSkimTool(
     return { ok: true, cleared: true };
   }
   const points = Array.isArray(params.points) ? params.points : [];
-  const res = (await chrome.tabs.sendMessage(tab.id, { type: "bys_page_skim", points })) as { ok?: boolean; matched?: number; missed?: string[] } | undefined;
-  return { ok: Boolean(res?.ok), matched: res?.matched ?? 0, missed: Array.isArray(res?.missed) ? res.missed : [] };
+  const res = (await chrome.tabs.sendMessage(tab.id, { type: "bys_page_skim", points })) as { ok?: boolean; matched?: number; missed?: string[]; placement?: SkimPlacement } | undefined;
+  return { ok: Boolean(res?.ok), matched: res?.matched ?? 0, missed: Array.isArray(res?.missed) ? res.missed : [], ...(res?.placement ? { placement: res.placement } : {}) };
 }
 
 export async function pageTransformTool(

@@ -1,6 +1,6 @@
 import { D_LAYOUT, D_MICRO, D_STATE, E_EXIT, E_MOVE, MOTION_CSS_VARS } from "../shared/motion-tokens.js";
 import { resolveImplicitMarkActions } from "../shared/mark-actions.js";
-import type { MarkAction } from "../../../shared/protocol.js";
+import type { MarkAction, MarkLabelSpot } from "../../../shared/protocol.js";
 import { cursorColor, LEAD_CURSOR_ID } from "../shared/palette.js";
 import { displayNameFor } from "../../../shared/cast.js";
 import { cursorLabelPosition, type CursorLabelPlacement } from "../shared/cursor-label.js";
@@ -47,6 +47,8 @@ import { MODE_FRAMES, resolvePreset } from "../vendor/thinking-orbs.js";
 import { tell } from "./alive.js";
 
 const MARK_LABEL_SPACE_NEEDED_PX = 34;
+const TEXT_LEADING = 4;
+const CONTROLS = "input,textarea,select,button,a,iframe,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[contenteditable=true]";
 
 (function () {
   const ns = (window.__sideagent ??= {});
@@ -138,6 +140,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     seed?: number;
     drawn?: { w: number; h: number };
     frame?: { x: number; y: number; w: number; h: number };
+    labelSpot?: MarkLabelSpot;
   }
 
   let host: HTMLDivElement | null = null;
@@ -668,7 +671,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     const handoff = handoffMarks.find((m) => m.el === mark.el);
 
     if (labelEl && handoff) placeHandoffLabel(handoff, labelEl, mark.frame);
-    else if (labelEl) placeSketchLabel(mark.el, labelEl, mark.frame);
+    else if (labelEl) mark.labelSpot = placeSketchLabel(mark.el, labelEl, mark.frame, anchorElement(mark));
   }
 
   function relayoutHolds(): void {
@@ -1420,7 +1423,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     marksLayer!.appendChild(el);
 
     if (textRange) drawTextMark(el, textRange);
-    if (labelEl && isSketch) placeSketchLabel(el, labelEl, frame);
+    const labelSpot = labelEl && isSketch ? placeSketchLabel(el, labelEl, frame, element ?? null) : undefined;
     if (annotation) pageMarks.add(el, textRange ?? anchor);
     liveMarks.push({
       el,
@@ -1433,6 +1436,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
       seed,
       drawn: isSketch ? { w: rect.width, h: rect.height } : undefined,
       frame: isSketch ? frame : undefined,
+      labelSpot,
     });
 
     return el;
@@ -1501,7 +1505,27 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     return !!painted && painted !== document.documentElement && painted !== document.body;
   }
 
-  function placeSketchLabel(el: HTMLElement, labelEl: HTMLElement, frame: { x: number; y: number; w: number; h: number }): void {
+  function anchorElement(mark: LiveMark): Element | null {
+    const node = mark.observedNode instanceof Range ? mark.observedNode.commonAncestorContainer : mark.observedNode;
+
+    return node ? (node instanceof Element ? node : node.parentElement) : liveAnchor(mark);
+  }
+
+  function coversText(owner: Element, r: { x: number; y: number; w: number; h: number }): boolean {
+    const range = document.createRange();
+    const walker = document.createTreeWalker(owner, NodeFilter.SHOW_TEXT);
+
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      range.selectNodeContents(node);
+      if ([...range.getClientRects()].some((t) => t.left < r.x + r.w && t.right > r.x && t.top < r.y + r.h - TEXT_LEADING && t.bottom > r.y + TEXT_LEADING)) return true;
+    }
+
+    return false;
+  }
+
+  // WHY: in a list of buttons every spot beside an entry is another button, so refusing them all sends the label onto whatever lies outside the list, such as the video. The blank part of the entry itself is the closest spot.
+  function placeSketchLabel(el: HTMLElement, labelEl: HTMLElement, frame: { x: number; y: number; w: number; h: number }, target: Element | null): MarkLabelSpot {
     labelEl.style.display = "";
     const size = labelEl.getBoundingClientRect();
     const originX = (parseFloat(el.style.left) || 0) - window.scrollX;
@@ -1511,17 +1535,23 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
       left: Math.max(4 - originX, Math.min(p.left, innerWidth - 4 - size.width - originX)),
       top: Math.max(4 - originY, Math.min(p.top, innerHeight - 4 - size.height - originY)),
     });
+    const own = target?.closest(CONTROLS) ?? null;
+    const boxAt = (p: Position) => ({ x: originX + p.left, y: originY + p.top, w: size.width, h: size.height });
     const clear = (p: Position) => {
       const overlaps = p.left < frame.x + frame.w && p.left + size.width > frame.x && p.top < frame.y + frame.h && p.top + size.height > frame.y;
-      return !overlaps && !coversControl({ x: originX + p.left, y: originY + p.top, w: size.width, h: size.height });
+      return !overlaps && !coversControl(boxAt(p), own) && !(own && coversText(own, boxAt(p)));
     };
+    const offMedia = (p: Position) => clear(p) && !coversMedia(boxAt(p), target);
+    const inBlank = (p: Position) => !!target && p.left >= frame.x && !coversControl(boxAt(p), own) && !coversText(own ?? target, boxAt(p)) && !coversMedia(boxAt(p), null);
     const candidates = [
       { left: frame.x + frame.w + 8, top: frame.y + (frame.h - size.height) / 2 },
       { left: frame.x, top: frame.y + frame.h + 6 },
       { left: frame.x, top: frame.y - size.height - 6 },
       { left: frame.x - size.width - 8, top: frame.y + (frame.h - size.height) / 2 },
     ].map(clamp);
-    const at = candidates.find(clear);
+    const blank = clamp({ left: frame.x + frame.w - size.width - 6, top: frame.y + (frame.h - size.height) / 2 });
+    const away = candidates.find(offMedia) ?? (inBlank(blank) ? blank : undefined);
+    const at = away ?? candidates.find(clear);
 
     if (!at) {
       const fallback = placeGuideBubble(
@@ -1534,11 +1564,13 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
       labelEl.style.left = `${fallback.left}px`;
       labelEl.style.top = `${fallback.top}px`;
 
-      return;
+      return coversMedia(boxAt(fallback), target) ? "over_media" : "over_content";
     }
 
     labelEl.style.left = `${at.left}px`;
     labelEl.style.top = `${at.top}px`;
+
+    return away ? "clear" : "over_media";
   }
 
   function removeMark(el: HTMLDivElement): void {
@@ -1675,16 +1707,34 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     }
   }
 
-  function coversControl(r: { x: number; y: number; w: number; h: number }): boolean {
+  function pageUnder(r: { x: number; y: number; w: number; h: number }): Element[] {
+    const found = new Set<Element>();
+
     for (let i = 0; i <= 4; i++) {
       for (let j = 0; j <= 2; j++) {
         const hit = document.elementsFromPoint(r.x + 1 + ((r.w - 2) * i) / 4, r.y + 1 + ((r.h - 2) * j) / 2).find((e) => !e.closest(`[${OVERLAY_ATTR}]`));
 
-        if (hit?.closest("input,textarea,select,button,a,iframe,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[contenteditable=true]")) return true;
+        if (hit) found.add(hit);
       }
     }
 
-    return false;
+    return [...found];
+  }
+
+  function coversControl(r: { x: number; y: number; w: number; h: number }, own: Element | null = null): boolean {
+    return pageUnder(r).some((hit) => { const control = hit.closest(CONTROLS); return !!control && control !== own; });
+  }
+
+  // WHY: players lay clear controls over the video, so the whole stack counts; a picture behind the target itself does not.
+  function mediaAt(x: number, y: number): Element[] {
+    return document.elementsFromPoint(x, y).filter((e) => e.matches("video,img,canvas,embed,object") && !e.closest(`[${OVERLAY_ATTR}]`));
+  }
+
+  function coversMedia(r: { x: number; y: number; w: number; h: number }, target: Element | null): boolean {
+    const around = target?.getBoundingClientRect();
+    const behind = new Set(around ? mediaAt(around.x + around.width / 2, around.y + around.height / 2) : []);
+
+    return [0.02, 0.25, 0.5, 0.75, 0.98].some((i) => [0.1, 0.5, 0.9].some((j) => mediaAt(r.x + r.w * i, r.y + r.h * j).some((hit) => !behind.has(hit))));
   }
 
   function placeHandoffLabel(m: HandoffMark, labelEl: HTMLElement, frame: { x: number; y: number; w: number; h: number }): void {
@@ -1711,7 +1761,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
     labelEl.style.left = `${Math.max(4 - originX, Math.min(at.left, window.innerWidth - 4 - size.width - originX))}px`;
     labelEl.style.top = `${Math.max(4 - originY, Math.min(at.top, window.innerHeight - 4 - size.height - originY))}px`;
     const placed = labelEl.getBoundingClientRect();
-    if (coversControl({ x: placed.x, y: placed.y, w: placed.width, h: placed.height })) placeSketchLabel(m.el, labelEl, frame);
+    if (coversControl({ x: placed.x, y: placed.y, w: placed.width, h: placed.height })) placeSketchLabel(m.el, labelEl, frame, null);
   }
 
   function setHandoffLabel(m: HandoffMark, text: string | undefined): void {
@@ -2699,7 +2749,7 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
         actions?: MarkAction[],
         options?: MarkOptions,
         observedNode?: Node | Range,
-      ): void {
+      ): MarkLabelSpot | undefined {
         const inst = getInstance(id);
         const parsed = resolveImplicitMarkActions(label, actions);
         const mark = spawnMark(inst, rect, label, target, options, observedNode, parsed ? "confirm" : "explain");
@@ -2707,6 +2757,8 @@ const MARK_LABEL_SPACE_NEEDED_PX = 34;
         if (parsed) {
           holdInst(inst, Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2), parsed, target, mark);
         }
+
+        return liveMarks.find((m) => m.el === mark)?.labelSpot;
       },
 
       guide(rect: SideAgentRect, say: string, target: string, portName: string, options?: MarkOptions, observedNode?: Node): { name: string } {

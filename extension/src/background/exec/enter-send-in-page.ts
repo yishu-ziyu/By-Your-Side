@@ -2,7 +2,10 @@ type KindOf = (text: string) => "send" | "reply" | null;
 
 export function enterSendButtonInPage(el: HTMLElement, kindOf: KindOf): HTMLElement | undefined {
   const content = ((el as HTMLTextAreaElement).value ?? el.innerText ?? "").trim();
-  const isSend = (b: HTMLElement) => { const kind = kindOf(b.getAttribute("aria-label") || b.innerText || (b as HTMLInputElement).value || b.textContent || ""); return kind === "send" || (kind === "reply" && !!content); };
+  const isSend = (b: HTMLElement) => {
+    const own = b.getAttribute("aria-label"), words = own ? null : globalThis.__bysTranslation?.wordsOf(b), read = words ?? b;
+    return [own || read.innerText || (b as HTMLInputElement).value || read.textContent || "", ...words?.others ?? []].some(name => { const kind = kindOf(name); return kind === "send" || (kind === "reply" && !!content); });
+  };
   const shown = (node: Element) => node.getClientRects().length > 0;
   const find = (scope: Element) => { const all = [...scope.querySelectorAll<HTMLElement>("button,[role=button],input[type=submit]")].filter(isSend); return all.find(shown) ?? all[0]; };
   const form = el.closest("form,[role=dialog],[role=form]");

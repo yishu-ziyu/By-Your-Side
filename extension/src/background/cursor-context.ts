@@ -1,8 +1,10 @@
 import { sendCommand } from "./debugger.js";
+import { notExecuted, readDom } from "./exec/page-call.js";
 
 const contexts = new Map<number, Set<number>>();
 const verifiedCursor = new Map<number, number>();
 const verifiedDom = new Map<number, number>();
+const verifiedTranslation = new Map<number, number>();
 
 let listening = false;
 
@@ -11,11 +13,13 @@ export function invalidateExtensionContext(tabId: number, contextId?: number): v
     contexts.delete(tabId);
     verifiedCursor.delete(tabId);
     verifiedDom.delete(tabId);
+    verifiedTranslation.delete(tabId);
     return;
   }
   contexts.get(tabId)?.delete(contextId);
   if (verifiedCursor.get(tabId) === contextId) verifiedCursor.delete(tabId);
   if (verifiedDom.get(tabId) === contextId) verifiedDom.delete(tabId);
+  if (verifiedTranslation.get(tabId) === contextId) verifiedTranslation.delete(tabId);
 }
 
 function listen(): void {
@@ -103,4 +107,14 @@ export async function domContext(tabId: number): Promise<number> {
     "!!globalThis.__sideagent?.dom?.resolve",
     "页面操作执行环境不可用，操作未执行；请重新 snapshot 后重试",
   );
+}
+
+const ORIGINAL_UNREADABLE = "页面上有译文，但读不到原文，没有操作；请先还原译文或刷新页面，再重新 snapshot。";
+
+// WHY: only the extension's own world knows the words our translation replaced; the page's world and the trusted read world would judge a button by the translation. Undefined means the page shows none, and any world will do.
+export async function translationContext(tabId: number): Promise<number | undefined> {
+  const found = await readDom(tabId, () => globalThis.__bysTranslation?.used ? "shown" : document.documentElement?.dataset.bysTranslated === "true" ? "lost" : "", []);
+  if (!found) return undefined;
+  if (found === "lost") throw notExecuted(new Error(ORIGINAL_UNREADABLE));
+  return probeContext(tabId, verifiedTranslation, "globalThis.top === globalThis && !!globalThis.__bysTranslation?.wordsOf", ORIGINAL_UNREADABLE).catch(error => { throw notExecuted(error); });
 }

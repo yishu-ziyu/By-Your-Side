@@ -8,7 +8,7 @@ import { chooseOptions, type OptionSpec } from "../../shared/choose-options.js";
 import { WRITE_VALUE_JS, type Written } from "../../shared/write-value.js";
 import { rangeIssueOf, type InputRangeReadout } from "../../../../shared/page-readout.js";
 import { SECRET_VALUE_FORMAT, SENSITIVE_FIELD_NAME } from "../../../../shared/trace-sanitize.js";
-import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSource, type PageInteractionMessage, type ToolContract } from "../../../../shared/protocol.js";
+import { FIELD_READBACK_MAX, LEAD_SESSION_ID, type FieldReadback, type FillSource, type MarkLabelSpot, type PageInteractionMessage, type ToolContract } from "../../../../shared/protocol.js";
 import { textSha256 } from "../../../../shared/copied-field.js";
 import { copyUnitCount, parseCopyTextRange, selectCopyText, type CopyTextRange } from "../../../../shared/copy-range.js";
 import { copyTargetIdentity, readFillSource } from "./read-element.js";
@@ -27,16 +27,17 @@ import type { AxNodeLite } from "../axtree.js";
 import { redactCredentialText, wrapPageContent } from "../../../../shared/untrusted.js";
 import { observedNodeRange, OBSERVED_NODE_RECT_JS } from "../observed-node-rect.js";
 import { refindDetachedRef } from "../ref-refind.js";
-import { cursorContext } from "../cursor-context.js";
+import { cursorContext, translationContext } from "../cursor-context.js";
 import { withIsolatedReadContext } from "../isolated-read-context.js";
 import { oneLine } from "../util.js";
-import { isPayLabel, isSendLabel, resolveImplicitMarkActions, sendLabelKind } from "../../shared/mark-actions.js";
+import { isPayLabel, isSendLabel, resolveImplicitMarkActions, SEND_LABEL_KIND_JS, sendLabelKind } from "../../shared/mark-actions.js";
 import { confirmPageTransfer, confirmCommit, rememberDeleteDialog, takeDeleteAgreement, confirmSend, confirmSendIfNeeded, readRecipientInPage, recheckConfirmedSend, type SendDetails, type SendGuard } from "../send-confirm.js";
 import { stopBeforePay } from "../pay-stop.js";
 import { getMarkMotion } from "../mark-motion.js";
 import { parseExecutionKey } from "../tab-bindings.js";
 import { beginEffect, beginWatch, collectEffect, endWatch, pageChangesAfter, watchChangesAfter } from "./effect.js";
 import { waitForQuietDom } from "./page-readiness.js";
+import { readNamesInPage } from "../../shared/control-names.js";
 import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "../../shared/commit-label.js";
 import { commitContextInPage } from "./commit-context.js";
 import { enterSendButtonInPage, enterSendRectInPage } from "./enter-send-in-page.js";
@@ -243,7 +244,7 @@ async function deleteDialogSnapshot(tabId: number) {
     const buttons = dialogs.length === 1 ? [...dialogs[0]!.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"]')].filter(visible) : [];
     return { count: dialogs.length, controls: buttons.map(el => {
       const r = el.getBoundingClientRect();
-      const label = el.getAttribute("aria-label") || el.innerText || (el instanceof HTMLInputElement ? el.value : "");
+      const label = el.getAttribute("aria-label") || (globalThis.__bysTranslation?.wordsOf(el) ?? el).innerText || (el instanceof HTMLInputElement ? el.value : "");
       return {x:r.left + r.width / 2, y:r.top + r.height / 2, label};
     }) };
   }}).then(results => results[0], () => undefined);
@@ -987,32 +988,23 @@ async function pageNamesOfClickTarget(
   const target = params.target;
   const none = { plate: "", buttons: [] as string[] };
 
-  const read = `function() {
-    const el = this;
-    const clean = s => String(s || "").trim().replace(/\\s+/g, " ").slice(0, 40);
-    const text = n => clean((n.getAttribute && (n.getAttribute("aria-label") || n.getAttribute("title"))) || n.innerText || n.textContent);
-    // 快照编号可能落在按钮里的文字节点上：按包住它的元素读名字。
-    const base = el && el.nodeType === 3 ? el.parentElement : el;
-    const owner = (base && base.closest && base.closest('button,[role="button"],input[type="submit"],input[type="button"],a')) || base;
-    const buttons = owner && owner.getAttribute ? [owner.getAttribute("aria-label"), owner.getAttribute("title"), owner.innerText || owner.value || owner.textContent].map(clean).filter(Boolean) : [];
-    // 表单里的提交按钮有自己的名字（「发送」「报名」）就写它；只有没名字时才写「提交表单」。
-    if (el.form && (el.type === "submit" || el.type === "image")) return { plate: buttons[buttons.length - 1] || "提交表单", buttons };
-    return { plate: text(el), buttons };
-  }`;
+  // WHY: a snapshot number may stand for the text inside a button; the name is read from the element around it.
+  const read = `function() { const el = this.nodeType === 3 ? this.parentElement : this; return el ? (${readNamesInPage.toString()})(el, 0, 0) : { plate: "", buttons: [] }; }`;
 
   let fromTarget = none;
+  const translated = await translationContext(tabId);
 
   try {
     if (target) {
       const backendNodeId = axBackendNodeFor(tabId, parseRef(target));
 
-      if (backendNodeId !== undefined) fromTarget = (await mutateOnBackendNode<{ plate: string; buttons: string[] }>(tabId, backendNodeId, read)) ?? none;
+      if (backendNodeId !== undefined) fromTarget = (await mutateOnBackendNode<{ plate: string; buttons: string[] }>(tabId, backendNodeId, read, undefined, translated)) ?? none;
       else {
         await ensureDomOps(tabId);
         fromTarget = await callDom(tabId, readNamesInPage, [target, 0, 0]);
       }
     }
-  } catch {  }
+  } catch { if (translated !== undefined) throw notExecuted(new Error("读不到要点的地方翻译前的原文，未点击；请先还原译文再试。")); }
 
   let atPoint: { plate: string; buttons: string[]; frame?: boolean; unverified?: boolean } = none;
 
@@ -1020,32 +1012,6 @@ async function pageNamesOfClickTarget(
 
   if (atPoint.unverified) throw notExecuted(new Error("无法核对内嵌页面中的操作目标，未点击；请由用户自己操作。"));
   return { plate: target ? fromTarget.plate : atPoint.plate, buttons: [...(fromTarget.buttons ?? []), ...(atPoint.buttons ?? [])], frame: atPoint.frame };
-}
-
-function readNamesInPage(t: string | null, px: number, py: number): { plate: string; buttons: string[]; frame?: boolean } {
-  let el: Element | null | undefined;
-
-  if (t !== null) el = window.__sideagent?.dom?.resolve(t);
-  else {
-    el = document.elementFromPoint(px, py);
-
-    while (el?.shadowRoot) {
-      const inner = el.shadowRoot.elementFromPoint(px, py);
-
-      if (!inner || inner === el) break;
-      el = inner;
-    }
-  }
-
-  if (!el) return { plate: "", buttons: [] };
-  const clean = (s: unknown) => String(s ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
-  const label = (n: Element) => clean(n.getAttribute("aria-label") || n.getAttribute("title") || (n as HTMLElement).innerText || n.textContent);
-  const owner = el.closest('button,[role="button"],input[type="submit"],input[type="button"],a') ?? el;
-  const buttons = [owner.getAttribute("aria-label"), owner.getAttribute("title"), (owner as HTMLElement).innerText || (owner as HTMLInputElement).value || owner.textContent].map(clean).filter(Boolean);
-
-  if ("form" in el && el.form && "type" in el && (el.type === "submit" || el.type === "image")) return { plate: buttons[buttons.length - 1] || "提交表单", buttons };
-
-  return { plate: t === null ? "" : label(el), buttons, frame: t === null && /^(IFRAME|FRAME)$/.test(el.tagName) };
 }
 
 async function sendNamesAt(tabId: number, x: number, y: number): Promise<{ plate: string; buttons: string[]; frame?: boolean; unverified?: boolean }> {
@@ -1174,7 +1140,7 @@ async function framePointNames(tabId: number, x: number, y: number): Promise<{ p
       if (!resolved.object?.objectId) throw new Error("无法核对内嵌页面");
       const value = await command<{ result?: { value?: { matched?: boolean; plate?: string; buttons?: string[] } } }>("Runtime.callFunctionOn", {
         objectId: resolved.object.objectId, returnByValue: true, arguments: [{ value: localX }, { value: localY }],
-        functionDeclaration: `function(x,y) { const el = this.nodeType === 3 ? this.parentElement : this; let node = el; while (node) { const root = node.getRootNode(); const hit = root.elementFromPoint(x,y); if (!hit || (hit !== node && !node.contains(hit))) return {matched:false}; node = root.host || null; } const owner = el.closest('button,[role="button"],input[type="submit"],input[type="button"],a') || el; const clean = s => String(s || "").trim().replace(/\\s+/g, " ").slice(0, 40); const buttons = [owner.getAttribute("aria-label"), owner.getAttribute("title"), owner.innerText || owner.value || owner.textContent].map(clean).filter(Boolean); return {matched:true,plate:buttons.at(-1) || "",buttons}; }`,
+        functionDeclaration: `function(x,y) { const el = this.nodeType === 3 ? this.parentElement : this; let node = el; while (node) { const root = node.getRootNode(); const hit = root.elementFromPoint(x,y); if (!hit || (hit !== node && !node.contains(hit))) return {matched:false}; node = root.host || null; } const { buttons } = (${readNamesInPage.toString()})(el, 0, 0); return {matched:true,plate:buttons.at(-1) || "",buttons}; }`,
       });
       const names = value.result?.value;
       if (!names || names.matched !== true || typeof names.plate !== "string" || !Array.isArray(names.buttons) || !names.buttons.every(button => typeof button === "string")) throw new Error("无法核对内嵌页面");
@@ -2173,7 +2139,7 @@ async function submitAfterFill(params: { target: string; tabId?: number }, sessi
     const tabId = tab.id!;
     const backendNodeId = axBackendNodeFor(tabId, parseRef(params.target));
     const readProbe = async () => backendNodeId !== undefined
-      ? await readOnBackendNode<ReturnType<typeof submitProbeInPage>>(tabId, backendNodeId, `function() { return (${submitProbeInPage.toString()}).call(this, null); }`)
+      ? await readOnBackendNode<ReturnType<typeof submitProbeInPage>>(tabId, backendNodeId, `function() { return (${submitProbeInPage.toString()}).call(this, null); }`, undefined, await translationContext(tabId))
       : await ensureDomOps(tabId).then(() => readDom(tabId, submitProbeInPage as (t: string) => ReturnType<typeof submitProbeInPage>, [params.target]));
 
     const probe = await readProbe();
@@ -2636,14 +2602,16 @@ async function focusedPage(tabId: number, topContext: number): Promise<FocusedPa
 }
 
 async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" | "other", press = ""): Promise<{ page: FocusedPage; effect: KeyEffect; commit: ReturnType<typeof commitOf>; same: boolean }> {
+  const translated = await translationContext(tabId);
   try {
-    const { page, effect, same } = await withIsolatedReadContext(tabId, async contextId => {
+    const read = async (contextId: number) => {
       const page = await focusedPage(tabId, contextId);
       const same = await page.read<boolean>(`(() => { const at = ${FOCUSED_JS}; const was = window.__sideagentKeyTarget; window.__sideagentKeyTarget = { press: ${JSON.stringify(press)}, at }; return was?.press === ${JSON.stringify(press)} && was.at === at; })()`);
-      const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${JSON.stringify(held)}, ${JSON.stringify(OVERLAY_ATTR)}, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()}, ${unmarkedControlInPage.toString()})`);
+      const effect = await page.read<KeyEffect>(`(${keyEffectInPage.toString()})(${enter}, ${JSON.stringify(held)}, ${JSON.stringify(OVERLAY_ATTR)}, ${SEND_LABEL_KIND_JS}, ${enterSendButtonInPage.toString()}, ${buttonPlaceInPage.toString()}, ${payNamesNearInPage.toString()}, ${unmarkedControlInPage.toString()})`);
 
       return { page, effect, same };
-    });
+    };
+    const { page, effect, same } = await (translated === undefined ? withIsolatedReadContext(tabId, read) : read(translated));
     if (!effect || typeof effect.ownOverlay !== "boolean" || ![effect.pay, effect.acts].every(Array.isArray)) throw new Error("页面没有给出结果");
 
     return { page, effect, commit: commitOf(effect.acts, effect.place ?? undefined), same: same === true };
@@ -2655,7 +2623,7 @@ async function readKeyEffect(tabId: number, enter: boolean, held: "" | "shift" |
 async function readKeySendDetails(page: FocusedPage): Promise<SendDetails & { unread?: boolean }> {
   try {
     const secret = JSON.stringify(SENSITIVE_FIELD_NAME.source);
-    const v = await page.read<{ field: PageField | null; scope: string | null; recipient: string | null; rect: SendDetails["rect"] } | null>(`(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; const control = el.closest("button,[role=button],input[type=submit],input[type=button],a,[role*=menuitem]"); const r = control?.getBoundingClientRect(); const field = r ? (${findSendFieldInPage.toString()})(r.left + r.width / 2, r.top + r.height / 2) : el; return { field: field ? read.call(field, null, 1000000, ${secret}) : null, scope: (${snapshotSendScopeInPage.toString()})(el, read, ${secret}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el), rect: (${enterSendRectInPage.toString()})(el, ${sendLabelKind.toString()}, ${enterSendButtonInPage.toString()}) }; })()`);
+    const v = await page.read<{ field: PageField | null; scope: string | null; recipient: string | null; rect: SendDetails["rect"] } | null>(`(() => { const el = window.__sideagentEnterTarget; if (!el?.isConnected) return null; const read = ${readFieldInPage.toString()}; const control = el.closest("button,[role=button],input[type=submit],input[type=button],a,[role*=menuitem]"); const r = control?.getBoundingClientRect(); const field = r ? (${findSendFieldInPage.toString()})(r.left + r.width / 2, r.top + r.height / 2) : el; return { field: field ? read.call(field, null, 1000000, ${secret}) : null, scope: (${snapshotSendScopeInPage.toString()})(el, read, ${secret}), recipient: (${readRecipientInPage.toString()})(null, null, 65536, el), rect: (${enterSendRectInPage.toString()})(el, ${SEND_LABEL_KIND_JS}, ${enterSendButtonInPage.toString()}) }; })()`);
     if (!v || typeof v.scope !== "string" || v.field?.sensitive || v.field?.truncated || (v.field && v.field.value === undefined) || (v.recipient?.length ?? 0) > 65536) return { binding: "unavailable", route: "enter" };
     const raw = v.field?.value ?? "";
     // WHY: the draft may stand in several boxes, or its button may be out of view; whatever is written beside it counts.
@@ -2899,18 +2867,18 @@ export async function mark(
     if (!end.object?.objectId) throw notExecuted(new Error(`ref ${params.through} 已失效，操作未执行。请重新 snapshot 后使用新的 ref`));
     await assertSameDocument(tabId, observedDocument);
 
-    await mutateOnBackendNode(tabId, backendNodeId, `function(end,label,target,id,actions,options) {
+    const spot = await mutateOnBackendNode<MarkLabelSpot | undefined>(tabId, backendNodeId, `function(end,label,target,id,actions,options) {
       const {range, rect} = (${observedNodeRange.toString()}).call(this,end,(${OBSERVED_NODE_RECT_JS}));
-      window.__sideagent.cursor.for(id).mark(rect,label ?? undefined,target,actions ?? undefined,options,range);
+      return window.__sideagent.cursor.for(id).mark(rect,label ?? undefined,target,actions ?? undefined,options,range);
     }`, [new CdpObjectArg(end.object.objectId), params.label ?? null, params.target, cid, actions, { style, motion }], contextId, undefined, writeGuard ?? readGuard);
 
-    return { marked: true };
+    return { marked: true, ...(spot ? { label: spot } : {}) };
   }
 
-  await callCursorAt(tabId, located, cid, "mark", [params.label ?? null, params.target, actions, { style, motion }], observedDocument, writeGuard ?? readGuard);
+  const spot = await callCursorAt<MarkLabelSpot | undefined>(tabId, located, cid, "mark", [params.label ?? null, params.target, actions, { style, motion }], observedDocument, writeGuard ?? readGuard);
   if (backendNodeId !== undefined) recordCircled(tabId, backendNodeId);
 
-  return { marked: true };
+  return { marked: true, ...(spot ? { label: spot } : {}) };
 }
 
 async function locateTarget(tabId: number, target: string, beforeDispatch?: DispatchGuard | GuardPair): Promise<{ backendNodeId?: number; rect: DomRect }> {

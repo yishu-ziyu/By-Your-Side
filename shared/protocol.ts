@@ -607,6 +607,8 @@ export interface DownloadReceipt {
 
 export type MarkActionId = "confirm" | "cancel";
 
+export type MarkLabelSpot = "clear" | "over_media" | "over_content";
+
 export interface MarkAction {
   id: MarkActionId;
   label: string;
@@ -837,10 +839,10 @@ export interface ToolContract {
       } | null;
     };
   };
-  mark: { params: { tabId?: number; target?: string; through?: string; label?: string; actions?: MarkAction[]; text?: string[] }; data: { marked: true; counts?: Array<{ text: string; count: number }> } };
+  mark: { params: { tabId?: number; target?: string; through?: string; label?: string; actions?: MarkAction[]; text?: string[] }; data: { marked: true; label?: MarkLabelSpot; counts?: Array<{ text: string; count: number }> } };
   clear_marks: { params: {tabId?: number}; data: { cleared: true } };
   guide_step: { params: { tabId?: number; target: string; say: string; step: number }; data: GuideStepResult };
-  page_skim: { params: { tabId?: number; points?: Array<{ id: string; quote: string; note: string }>; clear?: boolean }; data: { ok: boolean; matched?: number; missed?: string[]; cleared?: boolean } };
+  page_skim: { params: { tabId?: number; points?: Array<{ id: string; quote: string; note: string }>; clear?: boolean }; data: { ok: boolean; matched?: number; missed?: string[]; placement?: import("./page-assist.js").SkimPlacement; cleared?: boolean } };
   page_transform: { params: { tabId?: number; actions?: Array<{ type: "enhance_table" | "hide_elements" | "collapse_elements"; selector: string; text?: string; label?: string }>; restore?: boolean }; data: { ok: boolean; affected?: number; report?: string[]; count?: number; restored?: number } };
 }
 

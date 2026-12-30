@@ -491,3 +491,20 @@ test("预取等待主请求 100 毫秒，超时、取消与下一轮均不放行
   await advance(1);
   assert.equal(calls.length,1);assert.match(calls[0]!,/Article number 4/);
 });
+
+test("整页翻译：前面一大片放不下时继续往后译，不误报网页一直在变", async () => {
+  const page = makePage(60);
+  const noRoom = new Set(page.blocks.slice(0, 30).map(b => b.id));
+  const call = async (command: TranslationCommand) => {
+    const had = new Set(page.done);
+    const receipt = await page.call(command);
+    const unplaced = [...page.done].filter(id => noRoom.has(id)).length;
+    receipt.translated -= unplaced;
+    receipt.unsupported = unplaced;
+    if (command.action === "apply") receipt.applied = [...page.done].filter(id => !had.has(id) && !noRoom.has(id)).length;
+    return receipt;
+  };
+  const translate: TranslateBatch = async blocks => blocks.flatMap(b => b.segments.map(s => ({ id: s.id, text: "这是对应的中文译文。" })));
+  const result = await runPageTranslation({ action: "translate" }, call, translate, new AbortController().signal, { concurrency: 1 });
+  assert.deepEqual([result.translated, result.unsupported, result.remaining, result.incompleteReason], [30, 30, 0, undefined]);
+});
