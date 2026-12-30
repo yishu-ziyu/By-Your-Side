@@ -156,7 +156,7 @@ export function installUserActivity(): UserActivityHandle | null {
   };
 
   // WHY: the browser and page handlers fire input and submit on their own while carrying out an activation; only the listener in the page can tell which activation, because it is the same task.
-  let cause: { x: number; y: number } | "key" | "script" | null = null;
+  let cause: { x: number; y: number } | "key" | "script" | "upload" | null = null;
   let causeTimer: number | undefined;
 
   const beginCause = (next: NonNullable<typeof cause>) => {
@@ -166,8 +166,8 @@ export function installUserActivity(): UserActivityHandle | null {
   };
 
   // WHY: a script event inside a user's or the assistant's own gesture belongs to that gesture.
-  const beginScriptCause = () => {
-    if (!cause) beginCause("script");
+  const beginScriptCause = (next: "script" | "upload") => {
+    if (!cause) beginCause(next);
   };
 
   const emit = (event: PageActivityInput) => {
@@ -239,23 +239,40 @@ export function installUserActivity(): UserActivityHandle | null {
     });
   };
 
+  const pointOf = (event: MouseEvent) => ({ x: Math.round(event.clientX), y: Math.round(event.clientY) });
+
   const onPointerDown = (event: PointerEvent) => {
-    if (!event.isTrusted || inOwnOverlay(event)) return;
-    const at = { x: Math.round(event.clientX), y: Math.round(event.clientY) };
+    if (inOwnOverlay(event)) return;
+
+    if (!event.isTrusted) {
+      beginScriptCause("script");
+      return;
+    }
+
+    const at = pointOf(event);
 
     beginCause(at);
     emit({ kind: "pointerdown", ...at, wallTime: wallTimeOf(event) });
+  };
+
+  // WHY: the browser delivers the release of a button or key in a later task than the press, and controls that act on pointerup, mouseup or keyup run in that one.
+  const onPointerUp = (event: PointerEvent) => {
+    if (event.isTrusted && !inOwnOverlay(event)) beginCause(pointOf(event));
+  };
+
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (event.isTrusted && !inOwnOverlay(event)) beginCause("key");
   };
 
   const onClick = (event: MouseEvent) => {
     if (inOwnOverlay(event) || !(event.target instanceof Element)) return;
 
     if (!event.isTrusted) {
-      beginScriptCause();
+      beginScriptCause("script");
       return;
     }
 
-    const at = { x: Math.round(event.clientX), y: Math.round(event.clientY) };
+    const at = pointOf(event);
 
     // WHY: a click at 0,0 comes from a key or an assistive tool and must not replace the pointer position of the gesture that led to it.
     if (at.x || at.y) beginCause(at);
@@ -318,13 +335,13 @@ export function installUserActivity(): UserActivityHandle | null {
 
     if (!event.isTrusted) {
       // WHY: only a script can fill a file chooser with an untrusted event, so whatever the page rewrites in response is not the user's.
-      if (isFileChooser(event.target)) beginScriptCause();
+      if (isFileChooser(event.target)) beginScriptCause("upload");
       return;
     }
 
     const editable = editableElementOf(event.target);
 
-    if (!editable || isToggle(editable) || cause === "script") return;
+    if (!editable || isToggle(editable) || cause === "script" || cause === "upload") return;
     const fromChange = event.type === "change" ? true : undefined;
     // WHY: a change reports text typed before this activation blurred the field, so the activation did not produce it.
     const at = !fromChange && typeof cause === "object" ? cause : null;
@@ -351,7 +368,8 @@ export function installUserActivity(): UserActivityHandle | null {
   };
 
   const onSubmit = (event: SubmitEvent) => {
-    if (!event.isTrusted || inOwnOverlay(event) || cause === "script") return;
+    // WHY: a page may finish the user's own submission with a later script click, so only the engine, which knows who last touched the page, can say whose it is.
+    if (!event.isTrusted || inOwnOverlay(event) || cause === "upload") return;
     const wall = wallTimeOf(event);
     const tracked = trackedDescriptors();
     const nonEmpty = tracked.find(item => !item.isEmpty) ?? tracked[0];
@@ -378,6 +396,8 @@ export function installUserActivity(): UserActivityHandle | null {
   const opts = { capture: true, signal: controller.signal };
 
   document.addEventListener("pointerdown", onPointerDown, opts);
+  document.addEventListener("pointerup", onPointerUp, opts);
+  document.addEventListener("keyup", onKeyUp, opts);
   document.addEventListener("click", onClick, opts);
   document.addEventListener("keydown", onKeyDown, opts);
   document.addEventListener("input", onInputOrChange, opts);

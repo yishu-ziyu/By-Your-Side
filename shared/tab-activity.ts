@@ -835,7 +835,12 @@ export class TabActivityEngine {
     const wallTime = input.wallTime;
     // WHY: input and submit carry x,y when a pointer activation produced them, so they get the same verdict as that click.
     // WHY: Enter in a form makes the browser click its submit button itself, at 0,0; that click belongs to the key press.
-    if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) return matchesPointerLease(tab.leases.values(), input.x, input.y, now, wallTime);
+    if ("x" in input && input.x !== undefined && input.y !== undefined && (input.x || input.y)) {
+      const pointed = matchesPointerLease(tab.leases.values(), input.x, input.y, now, wallTime);
+
+      // WHY: a hidden tab delays the timer that ends an activation, so the x,y on an input may be stale: they add attribution and never take away what the keyboard lease says.
+      if (pointed || input.kind !== "input") return pointed;
+    }
 
     // WHY: a submit event does not say who caused it: it belongs to whoever pressed or clicked last, and to no user when none has touched the page lately.
     if (input.kind === "submit_intent" && input.via === "form") {

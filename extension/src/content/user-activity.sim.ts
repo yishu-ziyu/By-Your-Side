@@ -390,3 +390,71 @@ test("起因只管同一次激活：之后的输入、用户自己的按键和�
   assert.deepEqual(t.verdicts(), ["pointerdown:user", "click:user", "input:user", "submit_intent:user"]);
   t.finish();
 });
+
+test("松开阶段仍是同一次激活：pointerup、mouseup 里写入的内容归点击者", async () => {
+  const t = causalEnv();
+  const editor = t.node("div", undefined, { contenteditable: "true" });
+  const button = t.node("button");
+  const release = (x: number, y: number) => t.env.dispatchDoc("pointerup", { target: button, clientX: x, clientY: y });
+
+  t.press(button);
+  await nextTask();
+  release(100, 27);
+  t.env.dispatchDoc("input", { target: editor });
+  assert.deepEqual(t.verdicts(), ["pointerdown:assistant", "input:assistant"]);
+  assert.equal(t.sy.isYielding("c1", 7), false);
+  await nextTask();
+
+  t.press(button, 400, 400);
+  await nextTask();
+  release(400, 400);
+  t.env.dispatchDoc("input", { target: editor });
+  assert.deepEqual(t.verdicts(), ["pointerdown:user", "input:user"]);
+  t.finish();
+});
+
+test("用户松开按键时页面调脚本点击，写入的内容仍算用户", async () => {
+  const t = causalEnv("none");
+  const editor = t.node("div", undefined, { contenteditable: "true" });
+  const button = t.node("button");
+
+  t.env.dispatchDoc("keydown", { target: editor, key: "Tab", isComposing: false });
+  await nextTask();
+  t.env.dispatchDoc("keyup", { target: editor, key: "Tab" });
+  t.click(button, 0, 0, false);
+  t.env.dispatchDoc("input", { target: editor });
+  assert.deepEqual(t.verdicts(), ["keydown:user", "input:user"]);
+  t.finish();
+});
+
+test("脚本派发的按下事件里页面写入内容不算用户", () => {
+  const t = causalEnv("none");
+  const editor = t.node("div", undefined, { contenteditable: "true" });
+
+  t.env.dispatchDoc("pointerdown", { target: t.node("button"), clientX: 100, clientY: 27, isTrusted: false });
+  t.env.dispatchDoc("input", { target: editor });
+  assert.deepEqual(t.verdicts(), []);
+  t.finish();
+});
+
+test("用户操作之后页面异步用脚本点击提交，仍记为用户提交", async () => {
+  const t = causalEnv("none");
+  const button = t.node("button");
+
+  t.press(button);
+  t.click(button);
+  await nextTask();
+  t.verdicts();
+  t.click(button, 0, 0, false);
+  t.env.dispatchDoc("submit", { target: button });
+  assert.deepEqual(t.verdicts(), ["submit_intent:user"]);
+  t.finish();
+});
+
+test("过期的点击坐标不夺走键盘租约的归属", () => {
+  const engine = new TabActivityEngine(() => 10_000);
+  engine.setConversationRun("c1", "run-1", 7);
+  engine.beginLease(7, { id: "keys", kind: "keyboard" });
+
+  assert.equal(engine.ingestPageEvent(7, { kind: "input", wallTime: 10_000, x: 100, y: 27 }).attributed, "assistant");
+});
