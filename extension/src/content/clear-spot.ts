@@ -22,7 +22,7 @@ const DISABLED = ':disabled,[disabled],[aria-disabled="true"]';
 const PICTURES = "img,canvas,svg";
 const FEW = 60;
 export const LOOK_AGAIN_MS = 1000;
-const LOOK_BUDGET_MS = 40;
+export const LOOK_BUDGET_MS = 40;
 const FEWEST = 8;
 
 // WHY: a page that never stops scrolling must not put the next look off forever, and a slow page must not be looked at back to back.
@@ -99,8 +99,8 @@ function drawsItself(el: Element): boolean {
 
 // WHY: what can be covered is what the user sees at a point, so every question is asked of the point: hidden rows of a scrolling list and controls inside closed components both come out right.
 // `sights` is what an earlier look that ran out of time already found; a new look goes on from there.
-export function pageContent(area: Box, narrow: number, sights: Map<string, Sight>): { covers: (box: Box) => boolean; tooSlow: () => boolean } {
-  const until = performance.now() + LOOK_BUDGET_MS;
+export function pageContent(area: Box, narrow: number, sights = new Map<string, Sight>(), budgetMs = Infinity): { covers: (box: Box) => boolean; tooSlow: () => boolean } {
+  const until = performance.now() + budgetMs;
   const written = new Map<Element, boolean>();
   const actions = new Map<Element, Sight>();
   const passing = new Map<Element, Element[]>();
@@ -144,7 +144,7 @@ export function pageContent(area: Box, narrow: number, sights: Map<string, Sight
     let found = disabled.get(root);
 
     if (!found) {
-      found = [...root.querySelectorAll(DISABLED)].filter(unasked);
+      found = [...root.querySelectorAll(DISABLED)].filter(el => unasked(el) && !isGround(el));
       disabled.set(root, found);
     }
 

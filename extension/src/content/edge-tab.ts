@@ -1,6 +1,6 @@
 import { syncColorTone } from "../shared/color-tone.js";
 import type { EdgeTask } from "../shared/edge-pill.js";
-import { clearOffset, LOOK_AGAIN_MS, nextLookIn, pageContent, type Box, type Sight } from "./clear-spot.js";
+import { clearOffset, LOOK_AGAIN_MS, LOOK_BUDGET_MS, nextLookIn, pageContent, type Box, type Sight } from "./clear-spot.js";
 import { OVERLAY_ATTR, OVERLAY_KIND_EDGE_TAB } from "../shared/overlay.js";
 
 export type EdgeTabTone = "work" | "wait" | "ok" | "unk" | "err" | "hand" | "away" | "idle";
@@ -419,7 +419,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
 
   // WHY: the page decides where there is room. With none in the whole column, only a narrow strip stays, and it opens again under the pointer or the keyboard.
   function findRoom(): void {
-    if (!isOpen() || !view || view.tone === "idle" || document.hidden || held()) return;
+    if (!isOpen() || !view || view.tone === "idle" || document.hidden || held()) { sights.clear(); return; }
     const edge = root.getBoundingClientRect().right;
     const z = zoom();
     const preferred = userDy ?? 0;
@@ -429,17 +429,24 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     root.toggleAttribute("data-looking", true);
 
     try {
-      const { covers, tooSlow } = pageContent(strip(Math.max(rowW, bubbleWidth()), 0, innerHeight / z), SLIM.widths[0]! * z, sights);
+      const column = strip(Math.max(rowW, bubbleWidth()), 0, innerHeight / z);
+      const carried = sights.size > 0;
+      const { covers, tooSlow } = pageContent(column, SLIM.widths[0]! * z, sights, LOOK_BUDGET_MS);
       const nearest = (boxes: (dy: number) => Box[]) => clearDy !== null && clearDy >= min && clearDy <= max && !boxes(clearDy).some(covers) ? clearDy : clearOffset(boxes, preferred, min, max, covers);
       const room = nearest(full);
       // WHY: a failure, or a page waiting to be handed back, needs the user, so its words stay even where there is no room.
       const maySlim = ["work", "wait", "away", "ok"].includes(view.tone) || Boolean(view.tone === "hand" && view.allowCard);
       const narrow = room === null && maySlim;
-      const mark = narrow ? SLIM.widths.map(width => ({ width, dy: nearest(dy => [strip(width, MID + dy - SLIM.h / 2, SLIM.h)]) })).find(found => found.dy !== null) : undefined;
+      const slimAt = (width: number) => (dy: number): Box[] => [strip(width, MID + dy - SLIM.h / 2, SLIM.h)];
+      const mark = narrow ? SLIM.widths.map(width => ({ width, dy: nearest(slimAt(width)) })).find(found => found.dy !== null) : undefined;
 
       // WHY: a look cut short has seen only part of the page, and moving on that would be a guess; the next one goes on from here.
       if (tooSlow()) return;
       sights.clear();
+      const chosen = room !== null ? full(room) : mark ? slimAt(mark.width)(mark.dy!) : [];
+
+      // WHY: part of what this look knows may be seconds old, so the one place it chose is looked at again before anything moves there.
+      if (carried && chosen.some(pageContent(column, SLIM.widths[0]! * z).covers)) return;
       slimW = mark?.width ?? SLIM.widths.at(-1)!;
       clearDy = room ?? mark?.dy ?? null;
       setSlim(narrow);
@@ -543,7 +550,11 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     if (view?.tone === "idle" && (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom)) handlers.peek?.(false);
   }, { capture: true, signal });
   addEventListener("resize", () => { if (userDy !== null) { userDy = clampDy(userDy); avoidTargets(); } sights.clear(); lookSoon(0); }, { signal });
-  addEventListener("scroll", () => { sights.clear(); lookSoon(SCROLL_REST_MS); }, { capture: true, passive: true, signal });
+  addEventListener("scroll", ev => {
+    // WHY: something small scrolling elsewhere all the time must not make a slow page start over each time.
+    if (sights.size && (!(ev.target instanceof Element) || ev.target.getBoundingClientRect().right > innerWidth - rowW * zoom())) sights.clear();
+    lookSoon(SCROLL_REST_MS);
+  }, { capture: true, passive: true, signal });
   for (const enter of ["pointerenter", "focusin"] as const) root.addEventListener(enter, () => setSlim(false), { capture: true });
   for (const leave of ["pointerleave", "focusout"] as const) root.addEventListener(leave, () => lookSoon(CARD_OUT_MS), { capture: true });
 
@@ -811,7 +822,7 @@ export function createEdgeTab(handlers: EdgeTabHandlers) {
     root.hidden = false;
     root.removeAttribute("data-rest");
     const opening = !isOpen();
-    if (opening) { surface = "summary"; clearDy = null; setSlim(false); }
+    if (opening) { surface = "summary"; clearDy = null; sights.clear(); setSlim(false); }
     root.dataset.tone = next.tone;
     host.dataset.shown = "true";
     closeAt = 0;
