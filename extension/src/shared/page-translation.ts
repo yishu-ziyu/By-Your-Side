@@ -1,6 +1,7 @@
 import type { TranslationCommand, TranslationReceipt, TranslationMode, TranslationFont, TranslationPageResult } from '../../../shared/page-translation.js';
+import type { ControlReader } from './control-names.js';
 
-export function translationInPage(command: TranslationCommand, guardedLabel = '^$'): TranslationPageResult {
+export function translationInPage(command: TranslationCommand, guardedLabel: string, guardedLinkLabel: string): TranslationPageResult {
   let mutated = false;
   let applied = 0;
 
@@ -34,7 +35,7 @@ export function translationInPage(command: TranslationCommand, guardedLabel = '^
 
   const newToken = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(36)).join('-');
 
-  const world = globalThis as typeof globalThis & {__bysTranslation?: State};
+  const world = globalThis as typeof globalThis & {__bysTranslation?: State; __sideagentControls?: ControlReader};
   let state = world.__bysTranslation;
 
   const original = (element: HTMLElement, node: Text, index: number) => {
@@ -44,31 +45,78 @@ export function translationInPage(command: TranslationCommand, guardedLabel = '^
 
   const excluded = 'script,style,noscript,textarea,input,select,pre,code,svg,canvas,iframe,[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[data-bys-translation],[hidden],[aria-hidden="true"],[id^="__sideagent"],[id^="sideagent-"]';
 
-  const guarded = new RegExp(guardedLabel, 'i');
+  const guarded = new RegExp(guardedLabel, 'i'), guardedLink = new RegExp(guardedLinkLabel, 'i');
   const keptButtons = new Set<Element>();
   const buttonKinds = new Map<Element, boolean>();
+  const actingControls = new Map<Element, boolean>();
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
   const originals = new Map([...state?.blocks.values() ?? []].flatMap(block => block.segments.map(s => [s.node, s] as const)));
   const originalText = (node: Text) => { const s = originals.get(node); return s && s.translation !== undefined && node.data === s.translation ? s.original : node.data; };
 
-  const textsIn = (button: HTMLElement, skip: string) => {
-    const texts: string[] = [];
-    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (!node.parentElement?.closest(skip)) texts.push(originalText(node as Text));
-    return plain(texts.join(' '));
+  // WHY: what innerText shows, with our translations put back to the page's own words; pieces of one word stay one word.
+  const shownText = (root: Element, skip = '[data-bys-translation]') => {
+    const read = (element: Element): string => {
+      const seen = getComputedStyle(element).visibility === 'visible';
+      return [...element.childNodes].map(node => {
+        if (node.nodeType === 3) return seen ? originalText(node as Text) : '';
+        if (node.nodeType !== 1 || (node as Element).matches(skip)) return '';
+        const {display} = getComputedStyle(node as Element);
+        if (display === 'none') return '';
+        return (node as Element).tagName === 'BR' || !/^(?:inline|contents|ruby)/.test(display) ? ` ${read(node as Element)} ` : read(node as Element);
+      }).join('');
+    };
+    return plain(read(root));
   };
+
+  const controls = () => {
+    if (!world.__sideagentControls) throw new Error('网页已变化，未翻译页面。请在当前页面重新翻译。');
+    return world.__sideagentControls;
+  };
+  const showsOurs = (control: Element) => {
+    if (!originals.size) return false;
+    const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (originalText(node as Text) !== (node as Text).data) return true;
+    return !!control.querySelector('[data-bys-translation]');
+  };
+  const namesOf = (control: Element) => [shownText(control, excluded), ...controls().namesOf(control, showsOurs(control) ? shownText : undefined)];
+  const wordsIn = (label: string) => label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
 
   // WHY: chapter lists, collapsible questions and whole cards are often one button around text to read; a short label such as "Captions on" is a control. A button the confirmation step asks about keeps its own words. Judged on the page's own words every time, since a page can turn the same button into another one.
   const isContentButton = (button: HTMLButtonElement) => {
     const known = buttonKinds.get(button);
     if (known !== undefined) return known;
-    const label = textsIn(button, excluded);
-    const names = [label, textsIn(button, '[data-bys-translation],script,style'), plain(button.getAttribute('aria-label') ?? ''), plain(button.title)];
-    const words = label.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{2}|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*\p{L}[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]*/gu)?.length ?? 0;
+    const names = namesOf(button), label = names[0]!, words = wordsIn(label);
     const acts = Boolean(button.form && button.type === 'submit') || names.some(name => guarded.test(name));
     const content = !acts && (words >= 5 || !!button.closest('h1,h2,h3,h4,h5,h6') || !!button.querySelector('h1,h2,h3,h4,h5,h6,p,time') || /^\d{1,2}(?::\d{2}){1,2}\s*\p{L}/u.test(label));
     buttonKinds.set(button, content);
     return content;
+  };
+
+  // WHY: a link that opens a page, or jumps to a place in this one, is text to read unless its whole label is a short command standing on its own, such as "Buy now".
+  const opensPage = (link: Element) => {
+    const href = link.getAttribute('href')?.trim();
+    if (link.getAttribute('role') === 'button' || !link.matches('a')) return false;
+    if (href === undefined) return link.hasAttribute('name');
+    return href !== '#' && !/^(?:#!|javascript:)/i.test(href);
+  };
+  const isJump = (link: Element) => {
+    const at = /^#(.+)/.exec(link.getAttribute('href') ?? '')?.[1];
+    if (!at) return false;
+    let id = at;
+    try { id = decodeURIComponent(at); } catch { id = at; }
+    return !!document.getElementById(id) || document.getElementsByName(id).length > 0;
+  };
+  const inSentence = (link: Element) => {
+    const beside = (node: Node | null) => node?.nodeType === 3 ? originalText(node as Text) : '';
+    return /\p{L}[\s“"'(]*$/u.test(beside(link.previousSibling)) || /^\s*\p{L}/u.test(beside(link.nextSibling));
+  };
+  const actsWhenClicked = (control: Element) => {
+    let acts = actingControls.get(control);
+    if (acts !== undefined) return acts;
+    if (!opensPage(control)) acts = namesOf(control).some(name => guarded.test(name));
+    else acts = !isJump(control) && !control.querySelector('h1,h2,h3,h4,h5,h6,p') && !control.closest('h1,h2,h3,h4,h5,h6') && !inSentence(control) && wordsIn(shownText(control, excluded)) <= 2 && namesOf(control).some(name => guardedLink.test(name));
+    actingControls.set(control, acts);
+    return acts;
   };
 
   const lineUp = new Map<Element, boolean>();
@@ -97,7 +145,10 @@ export function translationInPage(command: TranslationCommand, guardedLabel = '^
     if (parent.getClientRects().length === 0 || getComputedStyle(parent).visibility === 'hidden') return null;
     const button = parent.closest('button');
 
-    if (button && !isContentButton(button)) { if (/\p{L}/u.test(text.data)) keptButtons.add(button); return null; }
+    const control = controls().controlOf(parent);
+    const kept = button && !isContentButton(button) ? button : control && control !== button && actsWhenClicked(control) ? control : null;
+
+    if (kept) { if (/\p{L}/u.test(text.data)) keptButtons.add(kept); return null; }
     const tagged = taggedOf(parent);
 
     if (button && tagged !== button && tagged.contains(button)) return boxInside(parent, button);

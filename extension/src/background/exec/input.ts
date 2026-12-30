@@ -37,6 +37,7 @@ import { getMarkMotion } from "../mark-motion.js";
 import { parseExecutionKey } from "../tab-bindings.js";
 import { beginEffect, beginWatch, collectEffect, endWatch, pageChangesAfter, watchChangesAfter } from "./effect.js";
 import { waitForQuietDom } from "./page-readiness.js";
+import { readNamesInPage } from "../../shared/control-names.js";
 import { buttonPlaceInPage, commitOf, type ButtonPlace, type CommitKind } from "../../shared/commit-label.js";
 import { commitContextInPage } from "./commit-context.js";
 import { enterSendButtonInPage, enterSendRectInPage } from "./enter-send-in-page.js";
@@ -986,18 +987,8 @@ async function pageNamesOfClickTarget(
   const target = params.target;
   const none = { plate: "", buttons: [] as string[] };
 
-  const read = `function() {
-    const el = this;
-    const clean = s => String(s || "").trim().replace(/\\s+/g, " ").slice(0, 40);
-    const text = n => clean((n.getAttribute && (n.getAttribute("aria-label") || n.getAttribute("title"))) || n.innerText || n.textContent);
-    // 快照编号可能落在按钮里的文字节点上：按包住它的元素读名字。
-    const base = el && el.nodeType === 3 ? el.parentElement : el;
-    const owner = (base && base.closest && base.closest('button,[role="button"],input[type="submit"],input[type="button"],a')) || base;
-    const buttons = owner && owner.getAttribute ? [owner.getAttribute("aria-label"), owner.getAttribute("title"), owner.innerText || owner.value || owner.textContent].map(clean).filter(Boolean) : [];
-    // 表单里的提交按钮有自己的名字（「发送」「报名」）就写它；只有没名字时才写「提交表单」。
-    if (el.form && (el.type === "submit" || el.type === "image")) return { plate: buttons[buttons.length - 1] || "提交表单", buttons };
-    return { plate: text(el), buttons };
-  }`;
+  // WHY: a snapshot number may stand for the text inside a button; the name is read from the element around it.
+  const read = `function() { const el = this.nodeType === 3 ? this.parentElement : this; return el ? (${readNamesInPage.toString()})(el, 0, 0) : { plate: "", buttons: [] }; }`;
 
   let fromTarget = none;
 
@@ -1019,32 +1010,6 @@ async function pageNamesOfClickTarget(
 
   if (atPoint.unverified) throw notExecuted(new Error("无法核对内嵌页面中的操作目标，未点击；请由用户自己操作。"));
   return { plate: target ? fromTarget.plate : atPoint.plate, buttons: [...(fromTarget.buttons ?? []), ...(atPoint.buttons ?? [])], frame: atPoint.frame };
-}
-
-function readNamesInPage(t: string | null, px: number, py: number): { plate: string; buttons: string[]; frame?: boolean } {
-  let el: Element | null | undefined;
-
-  if (t !== null) el = window.__sideagent?.dom?.resolve(t);
-  else {
-    el = document.elementFromPoint(px, py);
-
-    while (el?.shadowRoot) {
-      const inner = el.shadowRoot.elementFromPoint(px, py);
-
-      if (!inner || inner === el) break;
-      el = inner;
-    }
-  }
-
-  if (!el) return { plate: "", buttons: [] };
-  const clean = (s: unknown) => String(s ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
-  const label = (n: Element) => clean(n.getAttribute("aria-label") || n.getAttribute("title") || (n as HTMLElement).innerText || n.textContent);
-  const owner = el.closest('button,[role="button"],input[type="submit"],input[type="button"],a') ?? el;
-  const buttons = [owner.getAttribute("aria-label"), owner.getAttribute("title"), (owner as HTMLElement).innerText || (owner as HTMLInputElement).value || owner.textContent].map(clean).filter(Boolean);
-
-  if ("form" in el && el.form && "type" in el && (el.type === "submit" || el.type === "image")) return { plate: buttons[buttons.length - 1] || "提交表单", buttons };
-
-  return { plate: t === null ? "" : label(el), buttons, frame: t === null && /^(IFRAME|FRAME)$/.test(el.tagName) };
 }
 
 async function sendNamesAt(tabId: number, x: number, y: number): Promise<{ plate: string; buttons: string[]; frame?: boolean; unverified?: boolean }> {
@@ -1164,7 +1129,7 @@ async function framePointNames(tabId: number, x: number, y: number): Promise<{ p
       if (!resolved.object?.objectId) throw new Error("无法核对内嵌页面");
       const value = await command<{ result?: { value?: { matched?: boolean; plate?: string; buttons?: string[] } } }>("Runtime.callFunctionOn", {
         objectId: resolved.object.objectId, returnByValue: true, arguments: [{ value: localX }, { value: localY }],
-        functionDeclaration: `function(x,y) { const el = this.nodeType === 3 ? this.parentElement : this; let node = el; while (node) { const root = node.getRootNode(); const hit = root.elementFromPoint(x,y); if (!hit || (hit !== node && !node.contains(hit))) return {matched:false}; node = root.host || null; } const owner = el.closest('button,[role="button"],input[type="submit"],input[type="button"],a') || el; const clean = s => String(s || "").trim().replace(/\\s+/g, " ").slice(0, 40); const buttons = [owner.getAttribute("aria-label"), owner.getAttribute("title"), owner.innerText || owner.value || owner.textContent].map(clean).filter(Boolean); return {matched:true,plate:buttons.at(-1) || "",buttons}; }`,
+        functionDeclaration: `function(x,y) { const el = this.nodeType === 3 ? this.parentElement : this; let node = el; while (node) { const root = node.getRootNode(); const hit = root.elementFromPoint(x,y); if (!hit || (hit !== node && !node.contains(hit))) return {matched:false}; node = root.host || null; } const { buttons } = (${readNamesInPage.toString()})(el, 0, 0); return {matched:true,plate:buttons.at(-1) || "",buttons}; }`,
       });
       const names = value.result?.value;
       if (!names || names.matched !== true || typeof names.plate !== "string" || !Array.isArray(names.buttons) || !names.buttons.every(button => typeof button === "string")) throw new Error("无法核对内嵌页面");
