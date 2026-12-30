@@ -146,3 +146,22 @@ test("同一次等待中样式表和其他响应不遮盖下载目标，过大�
     }
   }
 });
+
+test("下载途中转到直接写明的本机或内网地址就停下，转到其他公开网址照常继续", async t => {
+  const previous = globalThis.chrome;
+  const commands: string[] = [];
+  Object.assign(globalThis, { chrome: { debugger: { sendCommand: async (_: unknown, method: string) => { commands.push(method); } } } });
+  t.after(() => { Object.assign(globalThis, { chrome: previous }); });
+  const redirect = async (location: string) => {
+    commands.length = 0;
+    await enableDownloadBodyCapture(9, "go");
+    captureDirectLink(9, "go", "https://example.com/file#part");
+    await handleDownloadBodyCapture(9, { requestId: "r", request: { url: "https://example.com/file" }, responseStatusCode: 302, responseHeaders: [{ name: "Location", value: location }] }, () => "go");
+    const answer = commands.filter(name => name !== "Fetch.enable");
+    await releaseDownloadBodyCapture(9, "go");
+    return answer;
+  };
+  assert.deepEqual(await redirect("http://192.168.0.10/file"), ["Fetch.failRequest"]);
+  assert.deepEqual(await redirect("http://localhost:3000/file"), ["Fetch.failRequest"]);
+  assert.deepEqual(await redirect("https://cdn.example.net/file"), ["Fetch.continueResponse"]);
+});

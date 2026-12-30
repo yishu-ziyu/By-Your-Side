@@ -1,3 +1,5 @@
+import type { NavigationDownload } from "./protocol.js";
+
 export const EFFECT_SCOPE_SEL =
   'section,form,[role=dialog],[role=listbox],[role=menu],main,article,[class*="modal" i],[class*="dialog" i],[class*="popover" i],[class*="dropdown" i]';
 
@@ -204,15 +206,9 @@ export function pendingRequests(requests: readonly EffectRequest[], since: numbe
   }).length;
 }
 
-export interface EffectDownload {
+export interface EffectDownload extends NavigationDownload {
   url: string;
   referrer: string;
-  filename: string;
-  path: string;
-  state: "in_progress" | "interrupted" | "complete";
-  bytes?: number;
-  error?: string;
-  danger?: string;
 }
 
 export function downloadEvidence(downloads: readonly EffectDownload[], pageUrl: string): string[] {
@@ -224,7 +220,7 @@ export function downloadEvidence(downloads: readonly EffectDownload[], pageUrl: 
   return downloads.filter(d => sameSite(d.referrer) || sameSite(d.url)).map(d => {
     const head = `a download "${d.filename}" started while this click was processed`;
 
-    if (d.state === "complete") return `${head}; Chrome's downloads API reports it complete: saved to ${d.path}${d.bytes !== undefined ? ` (${d.bytes} B)` : ""}. If this is the file you meant to get, it is already saved: do not export it again just to confirm it`;
+    if (d.state === "complete") return `${head}; Chrome's downloads API reports it complete and saved${d.bytes !== undefined ? ` (${d.bytes} B)` : ""}. If this is the file you meant to get, it is already saved: do not export it again just to confirm it`;
 
     if (d.state === "interrupted") return `${head} but Chrome reports it failed (${d.error ?? "interrupted"}); no complete file was saved`;
 

@@ -1,4 +1,5 @@
 import { bytesToBase64 } from "../../../shared/bytes.js";
+import { isLocalHostOutsidePage } from "../../../shared/fetch.js";
 import { FILE_READ_MAX_BYTES } from "../../../shared/protocol.js";
 import { withTimeout } from "./timeout.js";
 
@@ -20,11 +21,15 @@ const DOCUMENT_NAME = /filename\*?=[^;]*\.(?:csv|tsv|xlsx?|docx?|pptx?|pdf|json|
 
 const enabledTabs = new Set<number>();
 const activeTokens = new Map<number, Set<string>>();
-const directLinks = new Map<string, { url: string; filename?: string }>();
+const directLinks = new Map<string, { url: string; filename?: string; pageUrl?: string; refusedHost?: string }>();
 
-export function captureDirectLink(tabId: number, token: string, url: string, filename?: string): void {
+export function captureDirectLink(tabId: number, token: string, url: string, filename?: string, pageUrl?: string): void {
   if (!enabledTabs.has(tabId)) throw new Error("无法捕获下载响应，下载未执行。");
-  directLinks.set(token, { url, filename });
+  directLinks.set(token, { url, filename, pageUrl });
+}
+
+export function refusedRedirectHost(token: string): string | undefined {
+  return directLinks.get(token)?.refusedHost;
 }
 
 interface Candidate {
@@ -76,10 +81,12 @@ function textBase64(text: string): string {
   return btoa(binary);
 }
 
+async function failRequest(tabId: number, requestId: string): Promise<void> {
+  await chrome.debugger.sendCommand({ tabId }, "Fetch.failRequest", { requestId, errorReason: "Aborted" }).catch(() => {});
+}
+
 async function continueResponse(tabId: number, requestId: string, responseHeaders?: unknown[], responseCode?: number): Promise<void> {
-  await chrome.debugger.sendCommand({ tabId }, "Fetch.continueResponse", { requestId, ...(responseHeaders ? { responseHeaders, responseCode } : {}) }).catch(async () => {
-    await chrome.debugger.sendCommand({ tabId }, "Fetch.failRequest", { requestId, errorReason: "Aborted" }).catch(() => {});
-  });
+  await chrome.debugger.sendCommand({ tabId }, "Fetch.continueResponse", { requestId, ...(responseHeaders ? { responseHeaders, responseCode } : {}) }).catch(() => failRequest(tabId, requestId));
 }
 
 export async function enableDownloadBodyCapture(tabId: number, token: string): Promise<void> {
@@ -270,15 +277,22 @@ export async function handleDownloadBodyCapture(
   if (!requestId) return;
   let status: number | undefined;
   let responseHeaders: unknown[] | undefined;
+  let refused = false;
   try {
     const token = enabledTabs.has(tabId) ? armedToken() : undefined;
     const direct = token ? directLinks.get(token) : undefined;
     const requestUrl = (params.request as Record<string, unknown> | undefined)?.url;
     const matchesDirect = direct && requestUrl === direct.url;
     status = Number(params.responseStatusCode);
-    if (matchesDirect && status >= 300 && status < 400) {
+    if (direct && typeof requestUrl === "string" && status >= 300 && status < 400) {
       const location = header(params, "location");
-      if (location) direct.url = new URL(location, direct.url).href;
+      const next = location ? new URL(location, requestUrl) : undefined;
+      if (next && isLocalHostOutsidePage(next.hostname, direct.pageUrl)) {
+        direct.refusedHost = next.host;
+        refused = true;
+        return;
+      }
+      if (next && matchesDirect) direct.url = next.href;
     }
     responseHeaders = matchesDirect && status >= 200 && (status < 300 || status >= 400)
       ? [...(Array.isArray(params.responseHeaders) ? params.responseHeaders : []).filter(item =>
@@ -314,6 +328,7 @@ export async function handleDownloadBodyCapture(
     capturedBytes += actualBytes;
   } catch {
   } finally {
-    await continueResponse(tabId, requestId, responseHeaders, status);
+    if (refused) await failRequest(tabId, requestId);
+    else await continueResponse(tabId, requestId, responseHeaders, status);
   }
 }
