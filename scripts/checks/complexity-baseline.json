@@ -4,7 +4,7 @@
     "agent/src/task-progress.ts#observe": 162,
     "extension/src/sidepanel/main.ts#handleAgentEvent": 127,
     "extension/src/background/exec/read-element.ts#readInPage": 121,
-    "agent/src/session.ts#subscribeEvents>subscribe:cb": 92,
+    "agent/src/session.ts#subscribeEvents>subscribe:cb": 78,
     "shared/answer-cards.ts#parseCard": 91,
     "extension/src/background/index.ts#createConversationController>onServerMessage": 89,
     "extension/src/background/fill-undo.ts#undoInPage": 87,
