@@ -281,3 +281,50 @@ test("中断前转到另一页时，原要求中的本页仍指任务起始页",
     assert(!x.sent[0]!.includes(bodies[all.indexOf(start)]!),question);
   }
 });
+
+test("限定校对允许引用已核实的元素与长笔记续读，收窄或撤回后不再发布",async()=>{
+  const {BrowserAgentSession}=await loadBundled<SessionModule<{
+    activeGoal:string;
+    quoteSources:{mark(text:string):string;records:AnswerSourceMap};
+    readEvidence:{sources(map:AnswerSourceMap):AnswerSourceMap};
+    collectQuoteSources(name:string,result:unknown):void;
+    observeProgramStep(step:unknown):void;
+    publishQuoteSources(text:string):void;
+    promptWithFreshPageObservation(loop:ReturnType<typeof makeLoop>,text:string,context:PageContext,images:never[]):Promise<void>;
+  }>>("agent/src/session.ts");
+  const events:unknown[]=[];
+  const loop=makeLoop();
+  const field="来自第二条笔记且已经核实的合成段落";
+  const next="第二条笔记后半段的合成续读内容。".repeat(6);
+  const outside="第三条笔记内容不应借第二条的许可作为来源";
+  const rpc={getPageTarget:()=>notes.tabId,getExecutionFact:()=>"executed",call:async(name:string)=>name==="list_tabs"?{tabs:[]}:
+    {...notes,text:"第一条和第二条："+field,totalChars:field.length+8,reviewScope:"text"}} as unknown as ToolRpc;
+  const s=new BrowserAgentSession(loop,null,{emit(e:unknown){events.push(e);},setStatus(){}},null,undefined,null,rpc);
+  s.activeGoal="校对最近两条笔记正文";
+  await s.promptWithFreshPageObservation(loop,s.activeGoal,notes,[]);
+  for(const text of [field,outside])s.collectQuoteSources("read_element",{...notes,tagName:"P",textContent:text});
+  for(const [position,text] of [[2,next],[3,outside]] as const){
+    s.observeProgramStep({parentId:"p",id:"p/"+position,phase:"end",name:"siteMethod",params:{id:"flomo.read"},
+      result:{method:"flomo.read",sourceUrl:notes.url,tabId:notes.tabId,position,offset:6500,memoId:"memo-000000000000000"+position,status:"partial",text}});
+  }
+  const slice=next.slice(4,55);
+  s.collectQuoteSources("browser_run",{value:{excerpt:slice}});
+  const records=s.quoteSources.records;
+  const source=(text:string)=>{
+    s.quoteSources.mark(text);
+    return [...records.values()].find(v=>v.text===text);
+  };
+  const target=source(field),continued=source(next),fragment=source(slice);
+  const filtered=()=>s.readEvidence.sources(records);
+  assert.ok(target&&filtered().has(target.id),"element");
+  assert.ok(continued&&filtered().has(continued.id),"continuation");
+  assert.ok(fragment&&filtered().has(fragment.id),"program slice");
+  const third=source(outside);
+  assert.ok(!third||!filtered().has(third.id));
+  s.publishQuoteSources('<cite source="'+continued.id+'" anchor="第二条笔记后半段的合成续读内容">校对</cite>');
+  assert.ok(events.some(e=>(e as {kind:string}).kind==="answer_sources"));
+  for(const goal of ["校对最近一条笔记正文","最近两条笔记不读正文"]){
+    s.activeGoal=goal;
+    for(const item of [target,continued,fragment])assert.equal(filtered().get(item.id),undefined);
+  }
+});
