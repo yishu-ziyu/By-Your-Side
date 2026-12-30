@@ -121,3 +121,14 @@ test("翻译、打开链接和读取正文共用否定词时，保留对读取�
   }
   checkProse(2,"只校对最近两条笔记的正文，不要翻译正文或打开其中的链接");
 });
+
+test("翻译目标语言不能吞掉下一项共用否定的阅读动作",()=>{
+  for(const language of ["英语","英文","法语","意大利语","德文"]){
+    const action="不要把正文翻译成"+language;
+    checkProse(2,"校对最近两条笔记的正文，"+action);
+    for(const tail of ["或者读取全文","或打开原文","并且查看笔记内容","和阅读正文"]) {
+      assert.equal(rows("只统计最近两条笔记的图片数，"+action+tail),2,language+tail);
+      assert.equal(rows("校对最近两条笔记的正文，"+action+tail),2,language+tail);
+    }
+  }
+});
