@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { parseClientMessage } from '../../shared/protocol.js';
 import { taskId, type TaskActionRequest } from '../../shared/task-actions.js';
 import { InProcessLock } from './document-persistence.js';
-import { inputFingerprint, textInputId } from './input-plan.js';
+import { inputFingerprint, isDigest, materialKey, textInputId } from './input-plan.js';
 import { TaskActionRejected } from './task-dispatcher.js';
 
 // WHY: ticket identifies one queue admission. Retries can change the visible request ID but not the owner or position.
@@ -12,6 +12,7 @@ export interface FollowUp {
   visible: string;
   ticket: string;
   fingerprint: string;
+  material?: string;
   after: string | null;
   state: 'waiting' | 'starting' | 'unknown' | 'retryable' | 'accepted' | 'cancelled';
   request?: TaskActionRequest;
@@ -36,7 +37,7 @@ function validSnapshot(value: unknown): value is FollowUpSnapshot {
   return s.rows.every(row => {
     if (!row || !taskId(row.root) || !taskId(row.visible) || !taskId(row.ticket) || !taskId(row.conversationId)
         || !(row.after === null || taskId(row.after)) || !(row.runId == null || taskId(row.runId))
-        || !/^[a-f0-9]{32}$/.test(row.fingerprint) || !['waiting','starting','unknown','retryable','accepted','cancelled'].includes(row.state)) return false;
+        || !isDigest(row.fingerprint) || !(row.material === undefined || isDigest(row.material)) || !['waiting','starting','unknown','retryable','accepted','cancelled'].includes(row.state)) return false;
     const id = key(row.conversationId, row.root);
     if (ids.has(id) || tickets.has(row.ticket)) return false;
     ids.add(id); tickets.add(row.ticket);
@@ -99,7 +100,7 @@ export class FollowUpJournal {
     const draft = this.failed.get(request.conversationId);
     if (!draft || request.retry?.of !== draft.root) return false;
     if (current !== draft.after || this.generation(request.conversationId) !== draft.generation
-        || inputFingerprint(request) !== inputFingerprint(draft.request)) throw new TaskActionRejected('原追问已变化，未发送。');
+        || inputFingerprint(request) !== inputFingerprint(draft.request) || materialKey(request) !== materialKey(draft.request)) throw new TaskActionRejected('原追问已变化，未发送。');
     await this.add(request,draft.request,draft.after,draft.chat,draft.generation);
     return true;
   }
@@ -116,7 +117,7 @@ export class FollowUpJournal {
       const first = rows.find(r => r.conversationId === id && live(r));
       const request = structuredClone({...normalized, action:'start' as const, expectedRunId:null});
       const row: FollowUp = {conversationId:id, root, visible:original.requestId, ticket:randomUUID(),
-        fingerprint:inputFingerprint(original), after:first ? first.after : after, state:'waiting', request, ...(chat ? {chat:true} : {})};
+        fingerprint:inputFingerprint(original), material:materialKey(original), after:first ? first.after : after, state:'waiting', request, ...(chat ? {chat:true} : {})};
       rows.push(row);
       return row;
     }).then(row => {

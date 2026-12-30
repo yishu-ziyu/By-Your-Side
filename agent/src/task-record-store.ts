@@ -37,19 +37,22 @@ export class TaskRecordStore {
     if (this.doc) await this.doc.write(JSON.stringify({ format: 1, tasks, ...(plans.size ? { plans: [...plans.values()] } : {}) }));
   }
 
-  // WHY: 5ee3fa8a indexed successful retries by their attempt ID. A matching fingerprint alone
-  // is insufficient: two independent questions can have the same text.
-  async resolvedInput(origin: string, requestId: string, fingerprint: string): Promise<string> {
+  // WHY: 旧版把成功的重试记在那一次的编号下。编号能推出来就算同一次提问；先按编号认，再看内容，
+  // 内容对不上时也要把记录交出去，由调用方拒绝，不能当成没做过。
+  async resolvedInput(origin: string, root: string, fingerprint: string): Promise<string> {
     return this.readLocked(records => {
-      const root = textInputId(origin, requestId);
-      const matches = new Set(records.filter(r => r.originConversationId === origin && r.inputHash === fingerprint).map(r => r.id));
-      const plans = new Set([...this.plans.values()].filter(p => p.origin === origin && p.fingerprint === fingerprint).map(p => p.input));
-      if ((!matches.size && !plans.size) || plans.has(root) || matches.has(taskRecordId(origin, root))) return root;
-      for (let i = 1; i <= 1000; i++) {
-        const input = textInputId(origin, attemptId(requestId, i));
-        if (plans.has(input) || matches.has(taskRecordId(origin, input))) return input;
+      const hashes = new Map(records.flatMap(r => r.originConversationId === origin && r.inputHash ? [[r.id, r.inputHash] as const] : []));
+      const plans = new Map([...this.plans.values()].flatMap(p => p.origin === origin ? [[p.input, p.fingerprint] as const] : []));
+      const first = textInputId(origin, root);
+      if (!hashes.size && !plans.size) return first;
+      let changed: string | undefined;
+      for (let i = 0; i <= 1000; i++) {
+        const input = textInputId(origin, attemptId(root, i));
+        const saved = plans.get(input) ?? hashes.get(taskRecordId(origin, input));
+        if (saved === fingerprint) return input;
+        if (saved) changed ??= input;
       }
-      return root;
+      return changed ?? first;
     });
   }
 

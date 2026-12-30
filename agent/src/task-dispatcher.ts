@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { isTaskReceipt, type TaskActionRequest, type TaskReceipt } from '../../shared/task-actions.js';
-import { inputFingerprint } from './input-plan.js';
+import { inputFingerprint, materialKey } from './input-plan.js';
 import { canonicalValue } from './canonical-value.js';
 
-type RecordEntry = { inputHash?: string; fingerprint: string; pending: boolean; receipt: TaskReceipt; internal?: true };
+type RecordEntry = { inputHash?: string; material?: string; fingerprint: string; pending: boolean; receipt: TaskReceipt; internal?: true };
+
+type ActionResult = Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'|'busyConflict'|'separatePhase'|'taskState'>>;
 
 const keyOf = (a: Pick<TaskActionRequest,'conversationId'|'requestId'>) => `${a.conversationId}:${a.requestId}`;
 
@@ -78,16 +80,29 @@ export class TaskDispatcher {
     this.controlTails.delete(conversationId);
     this.store.forget(conversationId);
   }
-  matchesInput(request: TaskActionRequest, earlierId: string): boolean {
-    const saved = this.store.read(keyOf({conversationId: request.conversationId, requestId: earlierId}));
-    return !!saved?.inputHash && saved.inputHash === inputFingerprint(request);
+  // WHY: 最早收到的那次才是用户的原话。后来因内容不符被拒的尝试，不能反过来当依据。
+  differsFromFirst(request: TaskActionRequest, attempts: string[]): boolean {
+    const first = attempts.map(requestId => this.store.read(keyOf({conversationId: request.conversationId, requestId}))).find(saved => saved?.inputHash);
+    return !!first && (first.inputHash !== inputFingerprint(request) || first.material !== materialKey(request));
   }
   get(conversationId:string,requestId:string):TaskReceipt|undefined {
     const value=this.store.read(keyOf({conversationId,requestId}));
 
 return value?this.store.receipt(value):undefined;
   }
-  dispatch(request:TaskActionRequest, targetTitle:string, execute:()=>Promise<Pick<TaskReceipt,'status'|'message'|'runId'> & Partial<Pick<TaskReceipt,'action'|'diff'|'busyConflict'|'separatePhase'|'taskState'>>>, options?:{deferredResume?:boolean; internal?:boolean}):Promise<TaskReceipt> {
+  // WHY: 上次的答复会过期：任务可能随后被取消或删除。重复送达时按存档重新回答，但绝不因此再执行。
+  private async answerAgain(saved: RecordEntry, key: string, recheck?: () => Promise<ActionResult | undefined>): Promise<TaskReceipt> {
+    const previous = this.store.receipt(saved);
+    if (!recheck || previous.status === 'unknown') return previous;
+    const now = await recheck().catch(error => error instanceof TaskActionRejected ? { status: 'rejected' as const, message: error.message, runId: previous.runId }
+      : { status: 'unknown' as const, message: '执行结果尚无法确认；不会自动重做。', runId: previous.runId });
+    if (!now || now.status === previous.status) return previous;
+    const { followUp: _followUp, taskState: _taskState, ...rest } = previous;
+    const receipt: TaskReceipt = { ...rest, ...now, updatedAt: Date.now() };
+    if (now.status !== 'unknown') this.store.save(key, { ...saved, receipt });
+    return receipt;
+  }
+  dispatch(request:TaskActionRequest, targetTitle:string, execute:()=>Promise<ActionResult>, options?:{deferredResume?:boolean; internal?:boolean; recheck?:()=>Promise<ActionResult|undefined>}):Promise<TaskReceipt> {
     const key=keyOf(request), fingerprint=hash(canonicalValue(request));
     const base:TaskReceipt={requestId:request.requestId,conversationId:request.conversationId,source:request.source,action:request.action,runId:request.expectedRunId,text:request.text??'',targetTitle,status:'unknown',message:'执行结果尚无法确认。',updatedAt:Date.now()};
 
@@ -103,10 +118,10 @@ return value?this.store.receipt(value):undefined;
 
     const promise=prior.catch(()=>{}).then(async()=>{
       const record:RecordEntry={fingerprint,pending:true,receipt:base,...(options?.internal?{internal:true}: {})};
-      if (request.source === 'text' && !options?.internal) record.inputHash = inputFingerprint(request);
+      if (request.source === 'text' && !options?.internal) Object.assign(record, {inputHash: inputFingerprint(request), material: materialKey(request)});
       const existing=this.store.read(key);
 
-      if(existing)return existing.fingerprint===fingerprint?this.store.receipt(existing):conflict();
+      if(existing)return existing.fingerprint===fingerprint?this.answerAgain(existing,key,options?.recheck):conflict();
       this.store.save(key,record);
 
       let receipt:TaskReceipt;

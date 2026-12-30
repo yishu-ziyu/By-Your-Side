@@ -19,6 +19,14 @@ export function inputFingerprint(request: TaskActionRequest): string {
   }));
 }
 
+// WHY: 标签会关掉重开、标题会变，网址和选文才是用户当时指着的内容。与正文指纹分开存，旧存档不受影响。
+export function materialKey(request: TaskActionRequest): string {
+  return digest(canonicalValue([request.context?.url ?? '', request.context?.selection?.text ?? '']));
+}
+
+export const sameMaterial = (saved: string | undefined, request: TaskActionRequest) => saved === undefined || saved === materialKey(request);
+export const isDigest = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+
 export interface InputPart {
   action: TaskAction;
   target?: Pick<TaskRecord, 'id' | 'executionConversationId' | 'runId' | 'revision' | 'controlVersion'>;
@@ -30,6 +38,7 @@ export interface InputPlan {
   origin: string;
   input: string;
   fingerprint: string;
+  material?: string;
   parts: InputPart[];
   version: number;
 }
@@ -49,7 +58,7 @@ function spansOf(original: string, part: string): [number, number][] {
   return spans;
 }
 
-export function planInput(request: TaskActionRequest, steps: TaskRoutingStep[], catalog: TaskRecord[]): InputPlan {
+export function planInput(request: TaskActionRequest, steps: TaskRoutingStep[], catalog: TaskRecord[], input = request.requestId): InputPlan {
   const parts = steps.map((step): InputPart => {
     if (step.action === 'chat' || step.action === 'clarify') throw new Error('非任务分派');
     const target = catalog.find(t => t.id === step.taskId);
@@ -60,14 +69,14 @@ export function planInput(request: TaskActionRequest, steps: TaskRoutingStep[], 
         runId: target.runId, revision: target.revision, controlVersion: target.controlVersion } } : {}),
     };
   });
-  return { origin: request.conversationId, input: request.requestId, fingerprint: inputFingerprint(request), parts, version: 0 };
+  return { origin: request.conversationId, input, fingerprint: inputFingerprint(request), material: materialKey(request), parts, version: 0 };
 }
 
 const version = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
 export function isInputPlan(value: unknown): value is InputPlan {
   const p = value as InputPlan;
-  return !!p && taskId(p.origin) && taskId(p.input) && typeof p.fingerprint === 'string'
-    && /^[0-9a-f]{32}$/.test(p.fingerprint) && version(p.version)
+  return !!p && taskId(p.origin) && taskId(p.input) && isDigest(p.fingerprint)
+    && (p.material === undefined || isDigest(p.material)) && version(p.version)
     && Array.isArray(p.parts) && p.parts.length >= 1 && p.parts.length <= 3 && p.parts.every((part: InputPart) => {
       if (!part || !TASK_ACTIONS.includes(part.action) || !['pending', 'sending', 'accepted'].includes(part.state)) return false;
       const t = part.target;

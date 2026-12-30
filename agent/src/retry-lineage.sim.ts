@@ -232,7 +232,7 @@ test('随整轮停止或仍在排队的提问，重建后也认得原来的网�
   const bad = await w.send(home, { ...retryRequest(b, w.panelRun(home)), context: page({ selection: { text: '第二段' } }) });
   assert.equal(status(w, bad), 'rejected');
   assert.equal(starts(w, '问题 B'), 0);
-  assert.equal(status(w, await retry(w, b)), 'accepted');
+  assert.equal(status(w, await retry(w, { ...b, retry: bad.retry })), 'accepted');
   assert.equal(starts(w, '问题 B'), 1);
   const c = await w.send(home, { text: '问题 C', context: page() });
   const swapped = await w.send(home, { ...retryRequest(c, w.panelRun(home)), context: page({ url: 'https://b.invalid/' }) });
@@ -278,6 +278,24 @@ test('更早版本没有内容指纹的记录，重建后迟到的原消息也�
   await w.send(home, q);
   assert.equal(status(w, q), 'accepted');
   assert.equal(starts(w, '更早的提问'), 0);
+  w.manager.dispose();
+});
+
+for (const broken of ['任务记录', '追问记录'] as const) test('停止时' + broken + '没写成，重试不答还在做，重建后仍是已停止', async () => {
+  let fail = false;
+  const hooks: Hooks = { ...chat, writeRecords: () => { if (fail && broken === '任务记录') throw Error('写入失败'); },
+    saveFollowUps: async () => { if (fail && broken === '追问记录') throw Error('写入失败'); } };
+  let w = await boot(undefined, hooks);
+  const a = await w.send(home, { text: '任务 A' });
+  await w.send(home, { text: '问题 B' });
+  fail = true;
+  await stop(w).catch(() => {});
+  fail = false;
+  const one = await retry(w, a);
+  assert.equal(status(w, one), 'rejected');
+  w = await reboot(w, hooks);
+  assert.equal(status(w, await retry(w, one)), 'rejected');
+  assert.equal(starts(w, '任务 A'), 0);
   w.manager.dispose();
 });
 
