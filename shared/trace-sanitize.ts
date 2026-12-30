@@ -1,6 +1,14 @@
+// WHY: these names decide what a local record (trace, voice diagnostic, task history) may keep. SENSITIVE_FIELD_NAME is separate: it decides which page fields may be read or filled.
+const CREDENTIAL_NAME = /(?:^|-)(?:[a-z]*(?:password|passwd|token)|pwd|passcode|passphrase|secret|jwt|otp|pin|credentials?|authorization|cookies?|sessionid|(?:api|access|private|secret|auth|client|signing|encryption|subscription)-?key)$|(?:密码|口令|密钥|秘钥|令牌|验证码|校验码|动态码|安全码)$/; // WHY: hardcode-ok 这是记录里的字段名，不是猜用户意图。
+
+const TYPED_CODE = /(?:password|passwd|pwd|passcode|pin|otp|密码|口令|验证码|校验码|动态码|安全码)$/i; // WHY: hardcode-ok 这是记录里的字段名，不是猜用户意图。
+
+// WHY: a service can name its credential header anything, so only headers known to describe the exchange keep their value.
+const PLAIN_HEADERS = new Set(["accept", "accept-language", "cache-control", "content-encoding", "content-language", "content-length", "content-type", "date", "last-modified", "origin", "range", "referer", "retry-after", "user-agent", "vary", "x-requested-with"]);
+
 const SECRET_KEY = /^(?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie)$/i;
 
-const SENSITIVE_TARGET = /password|passwd|pwd|secret|token|api[_-]?key|密码|口令/i;
+const SENSITIVE_TARGET = /password|passwd|pwd|passcode|secret|token|api[_-]?key|密码|口令|验证码|校验码|动态码|安全码/i; // WHY: hardcode-ok 这是记录里的栏位名，不是猜用户意图。
 
 export const SENSITIVE_FIELD_NAME = /password|passcode|passwd|pwd|credential|(?<![a-z])(?:otp|pin|ssn|csc)(?![a-z])|\bcc-|one-time|(?:verification|security|sms)[ _-]?code|(?:credit|debit)[ _-]?card|card[ _-]?number|验证码|校验码|动态码|密码|口令|cvv|cvc|卡号|安全码|身份证|银行卡/i;
 
@@ -21,8 +29,56 @@ export function cleanCredentials(text: string): string {
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@");
 }
 
-function cleanText(text: string, full: boolean): string {
-  return cleanCredentials(full ? text.replace(/(now contains:? )«(?:[\s\S]*»|[\s\S]*$)/g, "$1«[redacted]»") : text);
+const STATED_SECRET = /(密码|口令|验证码|校验码|动态码|安全码|密钥|秘钥|令牌|(?<![A-Za-z])(?:password|passwd|passcode|passphrase|otp|cvv|(?:api|access|private|secret|client)[ _-]?key)(?![A-Za-z]))((?:\\*["'])?(?:\s*(?:应该是|应当是|改成|改为|换成|是|为|is\b|[:：=]))*\s*(?:\\*["'])?)([A-Za-z0-9][\w!@#$%^*+./~-]{3,}|[零一二三四五六七八九幺]{4,})(?!\s*[年月日])/giu; // WHY: hardcode-ok 这是记录里要隐去的说法，不是猜用户意图。
+
+function looksSecret(label: string, value: string): boolean {
+  if (/^(?:\d+|[零一二三四五六七八九幺]+)$/u.test(value)) return TYPED_CODE.test(label) || /^cvv$/i.test(label); // WHY: hardcode-ok 判断记录里的值像不像验证码，不是猜用户意图。
+
+  return value.length >= 6 && /[A-Za-z]/.test(value) && /\d/.test(value);
+}
+
+// WHY: page text, transfers and task goals keep the narrower cleanCredentials: there "令牌：128000" or "API key: required" is ordinary content. A record may drop more, but only where the value itself looks like a secret, and only that one place.
+export function cleanRecordText(text: string): string {
+  return cleanCredentials(text
+    .replace(/\bDigest\s+(?:username|realm|nonce|uri|response|qop|nc|cnonce|opaque|algorithm)=[^\r\n]*/gi, "Digest [redacted]")
+    .replace(/(authorization\s*[:=：]\s*)[a-z][\w-]*\s+[^\s"'<>\\]+/gi, "$1[redacted]")
+    .replace(/(\bcookie\s*[:=]\s*)[\w.-]+=[^\r\n"'\\]*/gi, "$1[redacted]")
+    .replace(/((?:password|passwd|pwd|secret|token|api[_-]?key)\\+["']\s*:\s*\\+["'])[^"'\\]+/gi, "$1[redacted]")
+    .replace(STATED_SECRET, (whole, label: string, link: string, value: string) => looksSecret(label, value) ? `${label}${link}[redacted]` : whole));
+}
+
+function credentialWords(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/[\s_.]+/g, "-").replace(/\d+$/, "").toLowerCase();
+}
+
+function holdsCredential(key: string, value: unknown): boolean {
+  if (SECRET_KEY.test(key) || key === "signature") return true;
+
+  if (value === null || typeof value === "boolean" || !CREDENTIAL_NAME.test(credentialWords(key))) return false;
+
+  return typeof value !== "number" || TYPED_CODE.test(credentialWords(key));
+}
+
+function describesCredential(target: unknown, name: unknown): boolean {
+  if (typeof target === "string" && SENSITIVE_TARGET.test(target.slice(0, 1024))) return true;
+
+  return typeof name === "string" && holdsCredential(name, "");
+}
+
+function cleanText(text: string, full: boolean, record: boolean): string {
+  const shown = full ? text.replace(/(now contains:? )«(?:[\s\S]*»|[\s\S]*$)/g, "$1«[redacted]»") : text;
+
+  return record ? cleanRecordText(shown) : cleanCredentials(shown);
+}
+
+function parsedRecord(text: string): object | undefined {
+  if (!/^\s*["[{]/.test(text) || !/headers|pass|secret|token|key|cookie|authoriz|密|令|码/i.test(text)) return undefined;
+
+  try {
+    const value: unknown = JSON.parse(text);
+
+    return typeof value === "string" ? parsedRecord(value) : value && typeof value === "object" ? value : undefined;
+  } catch { return undefined; }
 }
 
 export function sanitizeTrace(value: unknown): unknown {
@@ -48,6 +104,19 @@ export function redactDiagnosticJsonlLine(line: string): string {
   return `${JSON.stringify(redactStoredTrace(parsed))}\n`;
 }
 
+// WHY: a record often holds another record as text. It is rewritten only when something in it has to go; otherwise the text stays exactly as it was.
+function withoutNestedSecrets(text: string, full: boolean): string {
+  const parsed = parsedRecord(text);
+
+  if (!parsed) return text;
+
+  try {
+    const clean = JSON.stringify(scrubTrace(parsed, full, false));
+
+    return clean === JSON.stringify(parsed) ? text : clean;
+  } catch { return text; }
+}
+
 function isGoalCheckObject(obj: Record<string, unknown>): boolean {
   return obj.v === 1 && typeof obj.checkId === "string" && typeof obj.promptSha === "string";
 }
@@ -59,20 +128,59 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
     : null;
   const rootHasGoalCheck = Boolean((rootObj && isGoalCheckObject(rootObj)) || (nestedData && isGoalCheckObject(nestedData)));
   const budget = limits ? { chars: rootHasGoalCheck ? 768_000 : 96_000, nodes: rootHasGoalCheck ? 4096 : 1024 } : { chars: Infinity, nodes: Infinity };
+  // WHY: sanitizeTrace (both flags) also prepares task goals the assistant works from, so it keeps the narrower text rule.
+  const record = !(full && limits);
   const max = limits ? { text: rootHasGoalCheck ? 512_000 : MAX_TEXT, depth: 12, entries: 256, key: 256 } : { text: Infinity, depth: Infinity, entries: Infinity, key: Infinity };
+
+  function headerValue(name: string, value: unknown, depth: number): unknown {
+    return PLAIN_HEADERS.has(name.trim().toLowerCase()) && typeof value === "string" ? visit(value, depth) : "[redacted]";
+  }
+
+  // WHY: table headers and page headers use the same word; an exchange header has a plain ASCII name and value.
+  const isExchangeHeader = (name: unknown, value: unknown): name is string => typeof name === "string" && /^[\w-]+$/.test(name) && !(typeof value === "string" && /[^\t\x20-\x7e]/.test(value));
+
+  function visitHeaders(key: string, value: unknown, depth: number): unknown {
+    if (!/^(?:request|response)?[-_]?headers$/i.test(key) || !value) return undefined;
+
+    if (typeof value === "string") {
+      return /^[\w-]+:\s/.test(value) ? value.slice(0, max.text).split(/\r?\n/).map(line => {
+        const [, name, rest] = /^([\w-]+):\s*(.*)$/.exec(line) ?? [];
+
+        return name === undefined ? visit(line, depth) : `${name}: ${String(headerValue(name, rest, depth))}`;
+      }).join("\n") : undefined;
+    }
+
+    if (typeof value !== "object") return undefined;
+
+    if (Array.isArray(value)) return value.slice(0, max.entries).map(item => {
+      if (Array.isArray(item)) return item.length === 2 && isExchangeHeader(item[0], item[1]) ? [item[0], headerValue(item[0], item[1], depth)] : visit(item, depth);
+
+      if (!item || typeof item !== "object" || !("value" in item)) return visit(item, depth);
+      const name = item.name ?? item.key;
+
+      return isExchangeHeader(name, item.value) ? { ...visit(item, depth) as object, value: headerValue(name, item.value, depth) } : visit(item, depth);
+    });
+
+    if (!Object.entries(value).every(([name, item]) => isExchangeHeader(name, item))) return undefined;
+
+    return Object.fromEntries(Object.entries(value).slice(0, max.entries).map(([name, item]) => [cleanText(name.slice(0, max.key), full, record), headerValue(name, item, depth)]));
+  }
+
+  function visitText(value: string, depth: number): unknown {
+    const source = record ? withoutNestedSecrets(value, full) : value;
+    const count = Math.min(source.length, max.text, budget.chars);
+    budget.chars -= count;
+    const text = cleanText(source.slice(0, count), full, record);
+
+    return count < source.length ? { text, truncated: true, originalChars: value.length } : text;
+  }
 
   function visit(value: unknown, depth = 0, redactInput = false, inReadback = false): unknown {
     if (--budget.nodes < 0 || budget.chars <= 0) return "[truncated: shared budget]";
 
     if (depth > max.depth) return "[truncated: depth limit]";
 
-    if (typeof value === "string") {
-      const count = Math.min(value.length, max.text, budget.chars);
-      budget.chars -= count;
-      const text = cleanText(value.slice(0, count), full);
-
-      return count < value.length ? { text, truncated: true, originalChars: value.length } : text;
-    }
+    if (typeof value === "string") return visitText(value, depth);
 
     if (value instanceof Error) return visit({ name: value.name, message: value.message }, depth + 1);
 
@@ -110,7 +218,7 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
     }
 
     const target = object.target ?? object.selector;
-    const sensitive = typeof target === "string" && SENSITIVE_TARGET.test(target.slice(0, 1024));
+    const sensitive = describesCredential(target, object.name);
     const inputTool = full && /^(fill|type_text|browser_run)$/.test(String(object.toolName ?? object.name ?? ""));
     const result: Record<string, unknown> = Object.create(null);
     let count = 0;
@@ -123,10 +231,13 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
         break;
       }
 
-      const safeKey = cleanText(key.slice(0, Math.min(max.key, budget.chars)), full);
+      const safeKey = cleanText(key.slice(0, Math.min(max.key, budget.chars)), full, record);
       budget.chars -= safeKey.length;
       const stored = object[key];
-      if (!full && goalCheck && key === "input" && typeof stored === "string") {
+      const headers = visitHeaders(key, stored, depth + 1);
+
+      if (headers) result[safeKey] = headers;
+      else if (!full && goalCheck && key === "input" && typeof stored === "string") {
         try {
           const retried = stored.endsWith(GOAL_CHECK_FORMAT_SUFFIX);
           const parsed: unknown = JSON.parse(retried ? stored.slice(0, -GOAL_CHECK_FORMAT_SUFFIX.length) : stored);
@@ -135,7 +246,7 @@ function scrubTrace(value: unknown, full: boolean, limits: boolean): unknown {
           result[safeKey] = visit(stored, depth + 1);
         }
       } else {
-        result[safeKey] = (full && goalCheck && GOAL_CHECK_PRIVATE_KEYS.has(key)) || SECRET_KEY.test(key) || key === "signature" ||
+        result[safeKey] = (full && goalCheck && GOAL_CHECK_PRIVATE_KEYS.has(key)) || holdsCredential(key, stored) ||
           ((sensitive || redactInput) && /^(text|value|code)$/.test(key)) ||
           (full && inReadback && /^(requested|observed)$/.test(key))
           ? "[redacted]" : visit(stored, depth + 1, inputTool && /^(args|arguments|params)$/.test(key), key === "readback");

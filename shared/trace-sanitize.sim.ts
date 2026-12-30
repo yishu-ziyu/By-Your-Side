@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { redactDiagnosticJsonlLine, sanitizeTraceForStore } from "./trace-sanitize.js";
+import { assertTransferable, protectedResult } from "./page-transfer.js";
+import { redactDiagnosticJsonlLine, redactStoredTrace, sanitizeTrace, sanitizeTraceForStore } from "./trace-sanitize.js";
+
+// WHY: composed here so that no fixture reads like a stored password; none of these was ever a real credential.
+const placeholder = (tag: string): string => ["val", tag].join("_");
 
 describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment credential scrubbing", () => {
   it("redacts top-level envelope secrets, nested readbacks, URL query/fragment credentials, and userinfo while preserving safe lookalike params", () => {
@@ -82,5 +86,79 @@ describe("trace-sanitize: diagnostic JSONL redaction and URL query/fragment cred
     const goalCheckOut = redactDiagnosticJsonlLine(goalCheckEnvelope);
     assert.equal(goalCheckOut.includes("outer_goal_tok"), false);
     assert.equal(goalCheckOut.includes("ZQMARK-normal-7431"), false);
+  });
+
+  it("请求头只留说明用途的几项，表格的表头照常保留", () => {
+    const trace = {
+      args: { headers: { "X-Vendor-Api-Key": "hdr_a1", "Proxy-Authorization": "hdr_b2", sessionid: "hdr_c3", type: "image", source: "hdr_d4", Accept: "application/json" } },
+      sent: { headers: [{ name: "X-Custom", value: "hdr_e5" }, { name: "Content-Type", value: "text/plain" }] },
+      requestHeaders: { "X-Vendor": "hdr_f6" }, pairs: { headers: [["X-Vendor", "hdr_g7"]] }, raw: { headers: "X-Vendor-Auth: hdr_h8\nAccept: a/b" }, nested: JSON.stringify({ headers: { "X-Vendor-Auth": "hdr_i9" } }),
+      table: { headers: ["名称", "价格"], rows: [["茶", "12"]] },
+    };
+
+    for (const out of [JSON.stringify(sanitizeTraceForStore(trace)), redactDiagnosticJsonlLine(JSON.stringify(trace))]) {
+      assert.doesNotMatch(out, /hdr_/);
+      assert.match(out, /application\/json/);
+      assert.match(out, /text\/plain/);
+      assert.match(out, /名称/);
+      assert.match(out, /价格/);
+    }
+  });
+
+  it("带前缀的字段名、中文字段名和再次序列化的内容按同一套规则隐去", () => {
+    const trace = {
+      vendorAccessToken: "val_a1", client_secret: "val_b2", "接口密钥": "val_c3", fields: [{ name: "x-auth-token", value: "val_d4" }],
+      nested: JSON.stringify(JSON.stringify({ password: placeholder("e5"), note: "保留" })),
+      text: "密钥：val_f6\napi key: val_g7\nAuthorization: Basic val_h8\nCookie: a=val_i9; sid=val_j0", digest: 'Authorization: Digest username="u", response="val_k1"',
+      newPassword2: placeholder("l2"), csrftoken: placeholder("m3"), passphrase: placeholder("n4"), quoted: JSON.stringify({ password: `ab"${placeholder("o5")}` }),
+      hasToken: false, inputTokens: 321, sessionId: "main", monkey: "banana",
+    };
+
+    for (const out of [JSON.stringify(sanitizeTraceForStore(trace)), redactDiagnosticJsonlLine(JSON.stringify(trace))]) {
+      assert.doesNotMatch(out, /val_/);
+      assert.match(out, /保留/);
+      assert.match(out, /"hasToken":false/);
+      assert.match(out, /"inputTokens":321/);
+      assert.match(out, /"sessionId":"main"/);
+      assert.match(out, /banana/);
+    }
+  });
+
+  it("记录里的普通字段、价格和说明不被隐去", () => {
+    const plain = { "输出令牌": 1200, "密码强度": "强", target: "Pin tab", text: "固定", price: "输入令牌：128000，每百万 $3", note: "验证码为 6 位，共 16 个活动；密钥：请到控制台自行创建", visible: true, columns: { headers: [{ name: "价格", value: "price", align: "left" }] } };
+    assert.deepEqual(JSON.parse(redactDiagnosticJsonlLine(JSON.stringify(plain))), plain);
+  });
+
+  it("记录里的数据文字没有要隐去的就原样保留，嵌套很深也能导出", () => {
+    const big = `{"keyword":"茶","id":12345678901234567890,"rows":${JSON.stringify(Array.from({ length: 600 }, (_, i) => `第 ${i} 行`))}}`;
+    assert.equal((sanitizeTraceForStore({ result: big }) as { result: string }).result, big);
+    const deep = "[".repeat(2000) + '"token"' + "]".repeat(2000);
+    assert.equal(JSON.parse(redactDiagnosticJsonlLine(JSON.stringify({ text: deep }))).text, deep);
+    const page = { header: { title: "价格表" }, pageHeader: "Note: 会议改到周三", headers: { A1: "名称" }, news: "Weekly Digest topic=AI 今天的文章；验证码 2026 年上线" };
+    assert.deepEqual(JSON.parse(redactDiagnosticJsonlLine(JSON.stringify(page))), page);
+    assert.doesNotMatch(redactDiagnosticJsonlLine(JSON.stringify({ headers: [{ name: "X-V", value: "leak1", enabled: true }, { key: "X-W", value: "leak2" }] })), /leak/);
+  });
+
+  it("跨页搬运和任务目标沿用原来的规则，不因记录规则变严而受影响", () => {
+    for (const text of ["输入令牌：128000", "The secret key: consistency, not talent", "密钥：请到控制台自行创建"]) assert.doesNotThrow(() => assertTransferable(text));
+    assert.equal(protectedResult("text", "输入令牌：$3 / 百万"), "输入令牌：$3 / 百万");
+    const goal = "把密钥：创建步骤、轮换周期、权限范围，三部分写成表格发到这页末尾";
+    assert.equal(sanitizeTrace(goal), goal);
+  });
+
+  it("很长的记录也能很快处理完", () => {
+    const text = Array.from({ length: 30_000 }, (_, i) => `密码是k${i}xyz`).join("，");
+    const started = performance.now();
+    assert.doesNotMatch(String(redactStoredTrace(text)), /k29999xyz/);
+    assert.ok(performance.now() - started < 5_000);
+  });
+
+  it("导出时隐去说出来的密码，不动错误码和普通叙述", () => {
+    for (const said of ["密码是一二三四五六", "验证码 884812", "我的密码 say_b2", "My password is say_c3"]) assert.match(String(redactStoredTrace(said)), /\[redacted\]$/, said);
+    const out = redactDiagnosticJsonlLine(JSON.stringify({ type: "asr", text: "我的密码是 say_a1，帮我登录", error: "code: ETIMEDOUT", note: "password reset 页面" }));
+    assert.doesNotMatch(out, /say_a1/);
+    assert.match(out, /帮我登录/);
+    assert.match(out, /ETIMEDOUT/);
+    assert.match(out, /password reset 页面/);
   });
 });
