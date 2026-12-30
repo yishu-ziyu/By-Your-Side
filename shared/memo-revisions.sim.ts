@@ -86,3 +86,18 @@ test("排除其余笔记不会禁止选中的两条，也不能给计数任务�
   assert.equal(rows("请校对最近两条笔记，其余笔记不要读正文，也不要读这两条的正文"),2);
   assert.equal(rows("不要读取其他笔记正文"),5);
 });
+
+test("授权校对之后再次只统计，时间前缀、计数动词和输出顺序不再放开正文",()=>{
+  for(const change of ["现在只统计前一条","请改为只算前一条","这次仅计算前一条","现在只统计前一条，按序号列出"]){
+    assert.deepEqual(memoReviewScope([notes,"只读前两条笔记的正文",change],pages),{rows:1,otherTitle:false},change);
+  }
+  checkProse(2,"现在只统计前两条笔记的图片数，同时校对错别字");
+});
+
+test("不只看标题不是仅限标题，明确禁令仍优先",()=>{
+  for (const prefix of ["不只看","不仅看","不仅仅看"]) {
+    assert.equal(memoReviewScope(prefix+"这篇文章的标题，还要读正文",pages).otherTitle,false);
+    checkProse(2,"最近两条笔记，"+prefix+"笔记标题，还要读正文");
+    assert.equal(rows("最近两条笔记，"+prefix+"笔记标题，还要读正文，但不要读取笔记正文"),2);
+  }
+});
