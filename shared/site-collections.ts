@@ -3,7 +3,6 @@ import { MAX_MEMO_ROWS } from "./memo-scope.js";
 export type CollectionRead = "index" | "read" | "discussion";
 
 export interface ReadOptions {
-  memoRows?: number;
   seenIds?: string[];
   section?: "text" | "bold" | "tags" | "links";
   query?: string;
@@ -13,6 +12,7 @@ export interface ReadOptions {
   tag?: string;
   from?: string;
   until?: string;
+  memoRows?: number;
 }
 
 export type CollectionKind =

@@ -1,3 +1,4 @@
+import { memoReviewRows } from "../../shared/memo-scope.js";
 import { discussionSource } from "./discussion-context.js";
 import { openTabsAtStart, referenceNote } from "./tab-context.js";
 import type { WebDemonstration } from "../../shared/demonstrated-skill.js";
@@ -96,7 +97,6 @@ import type { MemoryValidity } from "../../shared/memory.js";
 import { siteKey } from "./site-notes.js";
 import { copiedValues, digestRun, enteredValues, experienceHint, findLesson, keptLessons, tookDetour, type SiteExperienceStore } from "./site-experience.js";
 import { treeBesideText } from "./page-tree.js";
-import { memoReviewRows } from "../../shared/memo-scope.js";
 import { canUsePageIndex, sitePage } from "../../shared/site-views.js";
 import { siteMethodHint, siteMethodsFor } from "../../shared/site-methods.js";
 import { Value } from "typebox/value";
@@ -1983,15 +1983,31 @@ return;}
     if (!this.rpc || !single || !context || context.selection?.text || this.isSourcePreparationOnly ||
         isRestrictedPage(context.url) || !canUsePageIndex(context.url)) return fallback();
 
+    const limit = sitePage(context.url) === "memos" ? this.memoReviewLimit() : undefined;
+    if (limit) return this.readMemoIndex(context, limit);
     const { tabId, url } = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const memoRows = sitePage(url) === "memos" ? this.memoReviewLimit() : undefined;
-    const page = await this.rpc.call("page_text", {tabId, siteView:"index", ...(memoRows ? {pick:{memoRows}} : {})}, PRE_OBSERVATION_TIMEOUT_MS)
+    const page = await this.rpc.call("page_text", {tabId, siteView:"index"}, PRE_OBSERVATION_TIMEOUT_MS)
       .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
     if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
     const index = siteSupplement(page, url, undefined);
-    if (!index || page?.tabId !== tabId) return memoRows ? null : fallback();
+    if (!index || page?.tabId !== tabId) return fallback();
+    return this.presentIndex(context, index, start);
+  }
 
+  private async readMemoIndex(context: PageContext, memoRows: number, role?: PageRole): Promise<string | null> {
+    if (!this.rpc) return null;
+    const {tabId,url} = context;
+    const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
+    const result = await this.rpc.call("page_text", {tabId,siteView:"index",pick:{memoRows}}, PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null);
+    if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld() || !isRecord(result) || result.tabId !== tabId) return null;
+    const index = siteSupplement(result,url,undefined);
+    if (!index) return null;
+    return role ? freshPageObservationText(context,index,"text",role) : this.presentIndex(context,index,start);
+  }
+
+  private presentIndex(context: PageContext, index: string, start: number): string {
+    const {tabId,url} = context;
     // WHY: Do not reuse an index as a complete source or infer that the rest of a dynamic page is unchanged.
     this.noProgressPolicy?.seedObserved(index);
     this.emitReadObservation("index-" + randomUUID(), "page_text", { tabId }, { tabId, url, text:index }, false);
@@ -2019,13 +2035,7 @@ return;}
     if (!this.rpc || !context || typeof tabId !== "number") return null;
     if (isRestrictedPage(context.url)) return freshPageObservationText(context, RESTRICTED_PAGE_FACT, 'text', role);
     const memoRows = sitePage(context.url) === "memos" ? this.memoReviewLimit() : undefined;
-    if (memoRows) {
-      const epoch = this.controlEpoch, run = this.deliveryRunId();
-      const result = await this.rpc.call("page_text", {tabId,siteView:"index",pick:{memoRows}}, PRE_OBSERVATION_TIMEOUT_MS).catch(()=>null);
-      if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld() || !isRecord(result) || result.tabId !== tabId) return null;
-      const index = siteSupplement(result,context.url,undefined);
-      return index ? freshPageObservationText(context,index,"text",role) : null;
-    }
+    if (memoRows) return this.readMemoIndex(context,memoRows,role);
     return this.readUserPageForPrompt(context,phase,role);
   }
 
