@@ -50,7 +50,10 @@ export class ReadEvidence {
       const target=receipt?.url??url;
       if (!target) return "";
       const limit=windowForPage(scope,receipt?.tabId??Number(id),target);
-      if (limit!==undefined && receipt?.limit!==limit) return "";
+      // WHY: Only a previously issued, counts-only index can cover a separate metadata request. This never expands a browser read.
+      const priorIndex=typeof limit==="string" && limit.startsWith("text:") &&
+        typeof receipt?.limit==="number" && receipt.limit===scope.priorIndexRows;
+      if (limit!==undefined && receipt?.limit!==limit && !priorIndex) return "";
       // WHY: Prefer the latest identical observation. Other tabs, changed content, and the user's own words stay in place.
       if (receipt && limit!==undefined && newer) {
         if (newer.has(key)) return "";

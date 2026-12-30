@@ -3,7 +3,7 @@ import { sitePage } from "./site-views.js";
 import type { PageContext } from "./protocol.js";
 
 export const MAX_MEMO_ROWS = 20;
-export type ReviewScope = { rows?: number; otherTitle: TitleLimit; memoTitle?: true; textRows?:number };
+export type ReviewScope = { rows?: number; otherTitle: TitleLimit; memoTitle?: true; textRows?:number; priorIndexRows?:number };
 type Subject = "memo" | "article" | "form" | "other";
 
 function count(value: string): number | undefined {
@@ -148,24 +148,34 @@ function replacesWithCount(part:string, newTurn:boolean): boolean {
   return (newTurn || revision) && /^(?:请|现在|那就|改成|改为|改回|笔记)*(?:只|仅)(?:统计|计算|数|算|列出?|看|查)/u.test(part) && (counts.test(part) || /统计|计算|数|算/u.test(part)); // WHY: hardcode-ok Only explicit count instructions replace earlier prose.
 }
 
+function asksAboutReading(part:string):boolean {
+  return /(?:允许|可以|能否|能不能|可否|只读|只看).*(?:吗|么|\?)/u.test(part); // WHY: hardcode-ok An access question must not narrow a previously requested count.
+}
+
+// WHY: "Read only the first two bodies" may add proofreading to a count of three. Never infer permission to fetch a third body.
+function addsProse(part:string,previous:string[],access:string|undefined):boolean {
+  return (access==="index" || (!access && structuralOnly(previous))) && previous.some(value=>counts.test(value))
+    && permitsProse(part) && !/改成|改为|改回|换成|换为/u.test(part); // WHY: hardcode-ok A replacement discards the old count.
+}
+
 function resolve(input: string | readonly string[], pages: readonly PageContext[], origin?:Origin) {
   const turns = typeof input === "string" ? input.split("\n") : input;
   const requested = new Set<Subject>(), titles = new Set<Subject>();
   const memo: string[] = [];
-  let onlyCounts=false, unnamedTitle=false;
+  let onlyCounts=false, unnamedTitle=false, priorIndexRows:number|undefined;
   let access: "index" | "title" | "prose" | undefined, range: number | undefined;
   for (const {part,target,ambiguous,direct,newTurn} of instructions(turns,openingSubject(turns,pages,origin))) {
     const peer = target && target !== "memo" ? target : undefined;
     if (peer) requested.add(peer);
     else {
       if (range && excludesRemaining(part)) continue;
+      if (memo.length && (!directInstruction(part) || asksAboutReading(part)) && !restrictsProse(part)) continue;
+      if (newTurn) priorIndexRows = direct && addsProse(part,memo,access) ? range : undefined;
       if (direct && replacesWithCount(part,newTurn)) {
         memo.length=0;
         onlyCounts=true;
         if (access==="prose") access=undefined;
       }
-      // WHY: Asking about permission cannot change a previous counts-only task into a prose request.
-      if (memo.length && (!directInstruction(part) || /(?:允许|可以|能否|能不能|可否).*(?:吗|么|\?)/u.test(part)) && !restrictsProse(part)) continue; // WHY: hardcode-ok Distinguish an access question from an instruction.
       if (directInstruction(part)) range = revisedRange(part,range);
       memo.push(part);
     }
@@ -188,13 +198,15 @@ function resolve(input: string | readonly string[], pages: readonly PageContext[
   const limited = access === "index" || (!access && structuralOnly(memo,onlyCounts));
   const policy: ReviewScope = {rows:limited ? range ?? 5 : undefined, otherTitle:unnamedTitle || bindTitleLimit(titles,requested,pages)};
   if (access === "title") policy.memoTitle = true;
-  return {range,policy};
+  return {range,policy,priorIndexRows};
 }
 
 // WHY: A normal text task may still have a row boundary. Keep it independent from the permission to see bodies.
 export function automaticReadScope(input:string | readonly string[], pages:readonly PageContext[]=[],origin?:Origin):ReviewScope {
-  const {policy,range}=resolve(input,pages,origin);
-  return range && !policy.rows && !policy.memoTitle ? {...policy,textRows:range} : policy;
+  const {policy,range,priorIndexRows}=resolve(input,pages,origin);
+  if (!range || policy.rows || policy.memoTitle) return policy;
+  if (priorIndexRows && priorIndexRows>range) policy.priorIndexRows=priorIndexRows;
+  return {...policy,textRows:range};
 }
 
 export const memoRange = (text: string) => resolve(text,[]).range;
