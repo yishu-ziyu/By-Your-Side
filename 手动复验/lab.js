@@ -1,5 +1,10 @@
 const room=crypto.randomUUID(),el=id=>document.getElementById(id),frame=document.querySelector('iframe');
 const guides={
+recover:'第一问 A 正在处理。在左侧依次发送“介绍白桦”和“介绍松树”，点下方“重启后台”。核对两条还在，点“继续并完成 A”，再点“完成当前问题”。两条应按顺序各启动一次。',
+drop:'依次发送“乙”和“丙”，点“重启后台”。在左侧乙的提示下点“取消追问”，再重启。点“继续并完成 A”，只有丙会启动。',
+savefail:'输入“介绍白桦”。第一次保存失败，已保存数量应为 0。点左侧“重试”，再点“重启后台”和“继续并完成 A”，应仅启动一次。',
+uncertain:'发送“核对清单”，点“完成当前问题”。追问已启动，此时模拟确认写入失败。点“重启后台”，核对提示保留不确定状态，累计只启动一次。',
+alias:'输入“整理公告”，首次保存失败后点左侧“重试”。回答完成后点“重启后台”，再点“重投最初的消息”。另有任务正在运行，原问题仍应只启动一次。',
 long:'输入“整理公告”并发送。点“追加 12000 字、完成并重启”，再点“重投原请求”。可反复重投，整理公告的累计启动次数应始终为 1。正常已完成任务没有重试按钮，这里单独模拟原请求再次到达。',
 flush:'输入“整理报告”并发送。第一次模拟异步写入失败，启动和存档都应为 0。点“重启后台”，再点左侧输入框附近的“重试”。应有 1 条已存待办，且只启动一次。',
 mixed:'输入“整理甲；改乙”并发送。第一项启动，第二项第一次被拒。点左侧“重试”，查看第一项仍只启动一次，主任务收到一次“改乙”。',
@@ -26,13 +31,19 @@ function run(kind,q){
    send({kind:'conn',state:'connected',conversationId:data.id});
    send({kind:'history',conversationId:data.id,replay:true,entries:data.history});
    send({kind:'synced',conversationId:data.id});
-   if(['steer','child','mixed','double','flush','split'].includes(mode)&&kind==='init'){
+   if(['recover','drop','savefail','uncertain','steer','child','mixed','double','flush','split'].includes(mode)&&kind==='init'){
     send({kind:'server',conversationId:data.id,msg:{type:'status',state:'running',conversationId:data.id}});
     send({kind:'server',conversationId:data.id,msg:{type:'agent_event',conversationId:data.id,event:{kind:'agent_start'}}});
    }
   }else for(const p of data.packets)frame.contentWindow.receive(p);
   el('guide').textContent=guides[mode];el('actions').replaceChildren();
   const btn=(name,k)=>{let b=document.createElement('button');b.textContent=name;b.id=k;b.onclick=()=>{b.disabled=true;run(k)};el('actions').append(b)};
+  if(['recover','drop','savefail','uncertain'].includes(mode)&&data.requests.length){
+    btn('重启后台','restart');
+    if((data.running||data.reboots)&&!data.pending.some(r=>['starting','unknown'].includes(r.phase)))btn(!data.running?'继续并完成 A':'完成当前问题','finishNext');
+  }
+  if(mode==='alias'&&data.totals.length) data.reboots?btn('重投最初的消息','resend'):btn('重启后台','restart');
+  el('pending').textContent=['recover','drop','savefail','uncertain'].includes(mode)?'追问存档 '+data.pending.length+' 条'+(data.pending.length?' · '+data.pending.map(r=>r.text+'（'+({starting:'结果待核对',waiting:'等待',unknown:'结果待核对',retryable:'未启动'})[r.phase]+'）').join(' → '):''):'';
   if(mode==='long'&&data.requests.length) data.completedLong?btn('重投原请求','redeliver'):btn('追加 12000 字、完成并重启','long');
   if(mode==='child'&&!data.release&&data.requests.length)btn('结束旧子任务并启动新子任务','change');
   if(mode==='split'&&!data.release&&data.requests.length)btn('查询进度并释放名额','free');
@@ -55,5 +66,6 @@ function run(kind,q){
  }).catch(e=>{el('err').textContent=e.message;console.error(e)})
 }
 window.sendInput=q=>run('send',q);
+window.followControl=q=>run('followControl',q);
 el('mode').onchange=el('reset').onclick=()=>run('init');
 run('init');

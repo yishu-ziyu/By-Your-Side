@@ -1,6 +1,7 @@
 const listeners=[], event={addListener(){},removeListener(){}},area={get:async()=>({}),set:async()=>{},remove:async()=>{},onChanged:event};
 window.receive=x=>listeners.forEach(fn=>fn(structuredClone(x)));
 const port={onMessage:{addListener(fn){listeners.push(fn)}},onDisconnect:event,disconnect(){},postMessage(m){
+ if(m.kind==='client'&&m.msg.type==='follow_up_action')parent.followControl(structuredClone(m.msg));
  if(m.kind==='ping')queueMicrotask(()=>window.receive({kind:'pong'}));
  if(m.kind==='client'&&m.msg.type==='task_action')parent.sendInput(structuredClone(m.msg.request))
 }};

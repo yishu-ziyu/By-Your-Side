@@ -12,6 +12,8 @@ const base="default";
 function trial(mode:string){
  let w:any, id=base, held=false, unblock=()=>{}, gate:Promise<void>, cursor=0, failed=false, release=false;
  let child='',failedOnce=false,completedLong=false,changed=false;
+ const follow=['recover','drop','savefail','uncertain'].includes(mode);
+ let reboots=0,attempts=0;
  const inFlight: Promise<unknown>[]=[];
  let history=new PanelHistory(), events:any[]=[], requests:any[]=[], entries:any[]=[], snapshots:any[]=[], totals:string[]=[];
  const emit=(type:string,data:any)=>events.push({type,...data});
@@ -25,6 +27,7 @@ function trial(mode:string){
      if(mode==='mixed'&&parent&&taskInputClauses(text).length===2)steps=[{action:'start',taskId:null,clauses:[0]},{action:'steer',taskId:parent.id,clauses:[1]}];
      if(mode==='double'&&parent&&worker&&taskInputClauses(text).length===2)steps=[{action:'steer',taskId:parent.id,clauses:[0]},{action:'steer',taskId:worker.id,clauses:[1]}];
      if(mode==='child'&&worker)steps=[{action:'steer',taskId:worker.id}];
+     if(follow)steps=[{action:'chat',taskId:null}];
      if(mode==='queue'&&id!==base)steps=[{action:'chat',taskId:null}];
      if(mode==='split'&&taskInputClauses(text).length===2)steps=[0,1].map(n=>({action:'start',taskId:null,clauses:[n]}));
      if(mode==='steer'&&tasks.some(t=>t.state==='running'))steps=[{action:'steer',taskId:tasks.find(t=>t.state==='running')!.id}];
@@ -36,12 +39,23 @@ function trial(mode:string){
       if(['mixed','double'].includes(mode)&&!failedOnce){failedOnce=true;return true}
       return false;
     },
+    persistAccepted:async(cid,snapshot)=>{
+      if(mode==='alias'&&!failedOnce&&requests.length){failedOnce=true;throw Error('模拟首次保存失败')}
+    },
+    saveFollowUps:async next=>{
+      if(mode==='savefail'&&!failedOnce&&next.rows.some(r=>r.state==='waiting')){
+        failedOnce=true;emit('模拟入库失败',{message:'未收到排队确认'});throw Error('队列写入失败')
+      }
+      if(mode==='uncertain'&&!failedOnce&&next.rows.some(r=>r.state==='accepted')){
+        failedOnce=true;emit('模拟启动后的确认写入失败',{message:'已到达执行入口，无法确认最终状态'});throw Error('结果不明')
+      }
+    },
     saveQueue:async jobs=>{
       if(mode==='flush'&&!failedOnce&&jobs.length){failedOnce=true;emit('模拟故障',{message:'队列写入失败，尚未允许启动'});throw Error('异步写入失败')}
     },
     slowHandover:async()=>{if(held)await gate},
     writeRecords:raw=>{if(mode==='write'&&!failed&&requests.length&&raw.includes('task-'+digest('default:input-'+digest('default:'+requests[0].requestId)))){failed=true;throw new Error('模拟第二步写入失败')}},
-    startTask:(cid,text)=>{totals.push(text);emit('开始执行',{text,conversationId:cid,runId:w.manager.getTaskProgress(cid)?.runId})}
+    startTask:(cid,text)=>{attempts++;totals.push(text);emit('开始执行',{text,conversationId:cid,runId:w.manager.getTaskProgress(cid)?.runId})}
    });cursor=0;
  }
  function collect(){
@@ -57,12 +71,13 @@ function trial(mode:string){
   }return out
  }
  function capture(label:string){
-   const s=w.saved();snapshots.push({label,summary:w.manager.catalog(),plans:JSON.parse(s.records??'{}').plans,records:JSON.parse(s.records??'{"tasks":[]}').tasks,snapshots:s.snapshots,jobs:s.jobs.filter((j:any)=>!j.request.requestId.startsWith('pad-'))});
+   const s=w.saved();snapshots.push({label,followUps:s.followUps,summary:w.manager.catalog(),plans:JSON.parse(s.records??'{}').plans,records:JSON.parse(s.records??'{"tasks":[]}').tasks,snapshots:s.snapshots,jobs:s.jobs.filter((j:any)=>!j.request.requestId.startsWith('pad-'))});
  }
  function view(packets:any[]=[]){
   const c=w.manager.catalog().find((x:any)=>x.id===id);
   const delivered=[...w.sessions.keys()].flatMap((key:any)=>w.steered(key).map((text:string)=>({target:key===base?'主任务':key===child?'原来的子任务':'新子任务',text:text.length>200?'长补充（'+text.length+' 字）':text})));
-  return {id,mode,conv:c,packets,history:history.since(),requests,events,snapshots,totals,steered:w.steered(id),delivered,completedLong,stored:w.saved().jobs.filter((j:any)=>j.request.text===requests[0]?.text).length,active:w.manager.getTaskProgress(id)?.goal,activeRun:w.manager.getTaskProgress(id)?.runId,queue:w.manager.pendingTextFollowUps.size(id),running:w.sessions.get(id)?.streaming,held,release}
+  const pending=(w.saved().followUps?.rows??[]).filter((r:any)=>!!r.request).map((r:any)=>({text:r.request.text,phase:r.state,root:r.root}));
+  return {id,mode,conv:c,reboots,pending,attempts,packets,history:history.since(),requests,events,snapshots,totals,steered:w.steered(id),delivered,completedLong,stored:w.saved().jobs.filter((j:any)=>j.request.text===requests[0]?.text).length,active:w.manager.getTaskProgress(id)?.goal,activeRun:w.manager.getTaskProgress(id)?.runId,queue:w.manager.pendingTextFollowUps.size(id),running:w.sessions.get(id)?.streaming,held,release}
  }
  async function finishSplit(){
   for(let k=0;k<4;k++){
@@ -75,7 +90,8 @@ function trial(mode:string){
  async function act(kind:string,q?:any){
   if(kind==='init'){
    fresh();await w.manager.ensureDefault();
-   if(mode==='child'||mode==='double'){
+   if(follow){await w.send(base,{text:'正在处理的第一问 A'})}
+   else if(mode==='child'||mode==='double'){
     child=await w.queued('原来的子任务');
    }else if(mode==='flush'||mode==='mixed'){
     await w.send(base,{text:'正在处理的主任务'});
@@ -87,12 +103,28 @@ function trial(mode:string){
     await w.send(base,{text:mode==='steer'?'旧任务':'已完成的前问'});
     if(mode!=='steer')await w.finish(base,'前答')
    }
-   await settle();cursor=w.sent.length;events=[];totals=[];
+   await settle();cursor=w.sent.length;events=[];totals=[];attempts=0;
    capture('初始');return view()
   }
   if(kind==='inspect'||kind==='reopen')return view();
   const packets:any[]=[];
-  if(kind==='send'||kind==='redeliver'){
+  if(kind==='followControl'&&follow){
+    if(q?.type!=='follow_up_action'||q.conversationId!==id)throw Error('无效操作');
+    await w.manager.handleMessage(q);
+  }else if(kind==='finishNext'&&follow){
+    if(w.manager.getTaskProgress(id)?.state==='interrupted'){
+      const q=await w.send(id,{action:'resume',expectedRunId:w.manager.getTaskProgress(id)?.runId,context:{tabId:1,url:'https://example.invalid/',title:'合成页'}});
+      if(w.last(id,q)?.status!=='accepted')throw Error('原任务未能恢复');
+    }
+    if(w.sessions.get(id).streaming)await w.finish(id,'已回答 '+w.manager.getTaskProgress(id).goal);
+    else throw Error('当前没有正在进行的问题')
+  }else if(kind==='resend'&&mode==='alias'&&reboots){
+    const original=requests[0];
+    requests.push(original);emit('原编号再次送达',original);
+    const e=history.record({kind:'user',text:original.text,requestId:original.requestId});
+    packets.push({kind:'history',conversationId:id,entries:[e]});
+    await w.send(id,original);
+  }else if(kind==='send'||kind==='redeliver'){
     if(kind==='redeliver'){
       if(mode!=='long'||!completedLong)throw Error('请先完成并重启');
       q=retryRequest(requests.at(-1),w.panelRun(id));
@@ -107,6 +139,7 @@ function trial(mode:string){
     }
     if(held){inFlight.push(w.send(id,q));await settle()}else await w.send(id,q);
     if(mode==='split'&&release)await finishSplit()
+    if(mode==='alias'&&q.retry&&w.sessions.get(id).streaming)await w.finish(id,'问题已完成');
   }else if(kind==='free'&&mode==='split'&&!release){
    await w.send(base,{text:'查看进度',action:'steer'});
    emit('已查询进度',{message:'再次检查各项任务，再释放名额'});
@@ -133,9 +166,11 @@ function trial(mode:string){
    release=true;await w.finish(id,'旧任务结束');await w.send(id,{text:'另一件新任务',source:'voice'})
   }else if(kind!=='restart')throw Error('当前步骤不适用，请检查操作顺序');
   if(kind==='restart'&&!held){
-   capture('重启前');const saved=w.saved();w.manager.dispose();fresh(saved);await w.manager.ensureDefault();await settle();
+   reboots++;capture('重启前');const saved=w.saved();w.manager.dispose();fresh(saved);await w.manager.ensureDefault();await settle();
    if(!w.sessions.has(id))await w.manager.handleMessage({type:'task_view_query',conversationId:id,requestId:randomUUID()});
    cursor=w.sent.length;
+   if(follow)w.manager.replayState((m:any)=>w.sent.push(m),[]);
+   if(mode==='alias'&&reboots===1)await w.send(id,{source:'voice',text:'并行对照任务'});
    packets.push({kind:'conversations',conversations:w.manager.catalog(),selectedConversationId:id,listKnown:true});
   }
   await settle();packets.push(...collect());capture(kind==='restart'?'恢复后':kind);
@@ -143,7 +178,7 @@ function trial(mode:string){
  }
  return {act,close:()=>{held=false;unblock();w?.manager.dispose()}}
 }
-const port=Number(process.env.LAB_PORT||41873),origin='http://127.0.0.1:'+port;
+const port=Number(process.env.LAB_PORT||41879),origin='http://127.0.0.1:'+port;
 const rooms=new Map<string,ReturnType<typeof trial>>();
 const server=createServer(async(req,res)=>{
  try{

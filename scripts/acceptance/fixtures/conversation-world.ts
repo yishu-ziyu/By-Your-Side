@@ -62,7 +62,7 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
     return {
       session: {
         ...idleSession,
-        modelName: () => "custom/fixture",
+        modelName: () => "custom/fixture", thinkingInfo: () => null, availableModels: async () => [],
         available: true,
         isStreaming: () => session.streaming,
         isHeld: () => session.held,
@@ -90,7 +90,7 @@ export function conversationWorld(saved?: SavedWorld, hooks: Hooks = {}) {
         dispose: () => {},
       },
       rpc: { rejectAll: () => {} },
-      control: { setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => session.held, abortTeam: () => {} },
+      control: { teamView: () => null, setTabCoordinator: () => {}, setIdleOwnerCheck: () => {}, isGroupHeld: () => session.held, abortTeam: () => {} },
       onHandToUser: () => {},
       onWaitForCondition: () => {},
       handleMessage: (message: { type: string }) => {
