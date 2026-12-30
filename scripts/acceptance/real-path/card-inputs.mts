@@ -28,11 +28,28 @@ const ANSWER = `按 {=months} 算，一共花 {=total}。共 {=months} 个月，
 另外：
 <card title="别的清单"><stat id="pace" label="每人每月" value="3" unit="次/月" /><checklist><check text="另一张卡的项" /></checklist></card>`;
 
+const LIVE_TASK = "会员费边写边算";
+
+const LIVE_ANSWER = `<card title="会员费">
+<input id="months" label="月数" value="6" min="1" max="36" unit="个月" />
+<stat id="total" label="合计" value="=14*months" unit="元" />
+</card>
+
+开头先写 {=months}，${"这一段还在继续往下写。".repeat(14)}到这里合计 {=total}。
+
+| 项目 | 数值 |
+| --- | --- |
+| 月数 | {=months} |
+| 合计 | {=total} |
+| 备注 | ${"表格也还在写".repeat(6)} |
+
+最后按 {=months} 算，合计 {=total}。边写边算结束。`;
+
 const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>订阅</title><h1>订阅</h1><p>Notion ¥68/月；Duolingo ¥398/年</p>`));
 
 await new Promise<void>(resolve => site.listen(0, "127.0.0.1", resolve));
 
-const model = await startScriptedModel([{ match: TASK, steps: [{ text: ANSWER, chunkDelayMs: 40 }] }]);
+const model = await startScriptedModel([{ match: LIVE_TASK, steps: [{ text: LIVE_ANSWER, chunkDelayMs: 200 }] }, { match: TASK, steps: [{ text: ANSWER, chunkDelayMs: 40 }] }]);
 
 const rp = await launchRealPath();
 
@@ -167,6 +184,23 @@ try {
   await rp.evaluate(panel, `document.querySelector("#messages .gen-card .gc-inputs")?.scrollIntoView({ block: "start" }), true`);
   await sleep(300);
   await rp.screenshot(panel, join(artifacts, "4-dark.png"));
+
+  await rp.cdp.send("Emulation.setEmulatedMedia", { features: [] }, panel);
+  await until(async () => await rp.evaluate(panel, 'document.querySelector("#send-btn")?.disabled===false') || undefined, 30_000, "重开后可以提问");
+  await rp.click(panel, "#input");
+  await rp.typeText(panel, LIVE_TASK);
+  await rp.pressEnter(panel);
+  const LIVE = '[...document.querySelectorAll("#messages .msg.assistant")].findLast(m => m.textContent.includes("会员费") && m.querySelector(".gc-num"))';
+  await until(async () => await rp.evaluate(panel, `${LIVE}?.textContent.includes("开头先写") ?? false`) || undefined, 30_000, "正文正在写");
+  const changedEarly = await rp.evaluate(panel, `(() => { const plus = ${LIVE}.querySelector('.gc-bump[data-gc-bump="1"]'); for (let i = 0; i < 6; i++) plus.click(); return !${LIVE}.textContent.includes("边写边算结束"); })()`);
+  await until(async () => await rp.evaluate(panel, `${LIVE}.textContent.includes("边写边算结束")`) || undefined, 60_000, "边写边算写完");
+  await sleep(1_000);
+  const live = await rp.evaluate(panel, `(() => { const m = ${LIVE}; return { months: m.querySelector(".gc-num").value, total: m.querySelector(".gc-stat .v").textContent, prose: [...m.querySelectorAll(":scope > p")].map(p => p.textContent).join(" "), cells: [...m.querySelectorAll(":scope > table td")].map(c => c.textContent) }; })()`) as { months: string; total: string; prose: string; cells: string[] };
+  evidence.live = live;
+  assert.ok(changedEarly, "R4: 改数字时正文还没写完");
+  assert.equal(live.months, "12", "R4: 生成途中改到 12 个月");
+  assert.ok(live.total.includes("168"), `R4: 卡片合计跟着改：${live.total}`);
+  assert.ok(!/6 个月|84/.test(live.prose + live.cells.join()) && live.prose.includes("最后按 12 个月 算") && live.cells[1] === "12 个月" && live.cells[3]!.includes("168"), `R4: 写完后正文和表格都是改过的数字：${JSON.stringify(live)}`);
 } catch (caught) {
   error = caught instanceof Error ? caught.stack ?? caught.message : String(caught);
 }
