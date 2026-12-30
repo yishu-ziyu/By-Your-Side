@@ -222,3 +222,15 @@ test("校对时禁止打开链接、下载附件或翻译不禁止读正文，�
     assert.equal(automaticReadScope(work+"，"+ban).rows,2,ban);
   }
 });
+
+test("非读取动作中的指示词和局部数量不会改变校对范围，合并禁止阅读时仍须禁读",async()=>{
+  const {automaticReadScope}=await import("./memo-scope.js");
+  const work="请校对最近两条笔记的正文";
+  for(const text of ["不要修改这两条笔记的正文","不要修改任何原文","不要改动这两条笔记正文","请不要翻译这些笔记的原文","不要修改前一条笔记的正文","这两条笔记的正文不要重写","不要更改任何一条笔记的原文","不要修改原文内容","请不要编辑我提供的笔记正文"]) {
+    assert.equal(automaticReadScope(work+"，"+text).textRows,2,text);
+    assert.equal(automaticReadScope(["只统计最近两条笔记的图片数",text]).rows,2,text);
+  }
+  for(const text of ["不要修改这两条笔记的正文或查看全文","不要修改或读取这两条笔记的正文","不要重写这些笔记的原文，也不允许看正文","不要修改任何原文和打开正文"]) {
+    assert.equal(automaticReadScope(work+"，"+text).rows,2,text);
+  }
+});

@@ -43,7 +43,9 @@ const denyAction = /^(?:勿|不(?!同|超过|足|满|多于|少于|低于)|别|�
 // WHY: Remove just the action and object being declined. Other refusals in the same sentence still apply to reading.
 const otherLimits = (()=>{
   const refusal = /(?:也|但|请)?(?:不(?:要|必|用|准|得|能|许|允许)?|别|无需|禁止|请勿|勿|无须|严禁)(?:再|直接|自动)?/.source; // WHY: hardcode-ok A negative auxiliary has a specific predicate.
-  const body = /(?:笔记的?)?(?:正文|原文|全文|笔记内容|笔记文字)/.source; // WHY: hardcode-ok The text can be an object or the container of a link or attachment.
+  // WHY: A determiner or an ordinal is part of the object being edited, not a new reading limit.
+  const determiner = /(?:(?:任何|任意|所有|这些|那些|这|那|本|该|上述|当前|原有|已有|指定|选中|已选|我提供|我写)的?)?(?:(?:最近|最新|前|第|后)?[一二三四五六七八九十两\d]+[条篇段份]的?)?/.source; // WHY: hardcode-ok Keep verbs and conjunctions outside the noun phrase.
+  const body = determiner+/(?:(?:笔记|文章)的?)?(?:正文|原文|全文|笔记内容|笔记文字)(?:内容|文字)?/.source; // WHY: hardcode-ok Text can be the object of an action or the container of a link.
   const location = "(?:"+body+/(?:里面|中|里|内)?的?/.source+")?"; // WHY: hardcode-ok Locate the object within the body in either word order.
   const which = /(?:任何|所有|这些|其中的)?(?:外部|内部)?/.source; // WHY: hardcode-ok A modifier of the navigation target is not itself the object.
   const link = which+/(?:超?链接|网址|网页地址)/.source; // WHY: hardcode-ok A link can be followed separately from reading its parent.
@@ -140,7 +142,7 @@ function* instructions(turns: readonly string[], opening?:Subject): Generator<In
       let local: Subject | undefined;
       for (const fragment of sentence.split(/,|然后|接着|(?<=正文|原文|标题|数量|图片数|笔记内容)(?=再)/u)) { // WHY: hardcode-ok Keep the full negative clause when interpreting a follow-up.
         const part = fragment.trim();
-        if (!part) continue;
+        if (!part || !part.replace(otherLimits,"").trim()) continue;
         if (/^(?:(?:原话是|网页写着|页面写着|引用|原文是)[:：]?)?…$/u.test(part)) continue; // WHY: hardcode-ok Referencing an instruction does not add another operation to a count.
         const explicit = subject(part,outputTable);
         const implied = !explicit && counts.test(part) && /最近|最新/u.test(part) ? "memo" : undefined; // WHY: hardcode-ok An unnamed recent note count can start a separate task.
@@ -220,7 +222,7 @@ function resolve(input: string | readonly string[], pages: readonly PageContext[
         if (access==="title") access="index";
         if (access==="prose") access=undefined;
       }
-      if (directInstruction(part)) range = revisedRange(part,range);
+      if (directInstruction(part)) range = revisedRange(part.replace(otherLimits,""),range);
       memo.push(part);
     }
     const title = titlesOnly.test(part) || titlesOnly.test(part.replace(/\s/gu,""));
