@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ReadingProviderError } from "./reading.js";
 import { ConversationManager } from "./conversation-manager.js";
 import type { ConversationPersistence } from "./conversation-persistence.js";
 import type { ConversationSummary, ServerMessage } from "../../shared/protocol.js";
@@ -250,4 +251,43 @@ test("清空时有一段对话没写完：照样清空，之后的对话正常",
   pumps.at(-1)!({ type: "status", state: "running" });
   assert.ok(emitted.some(message => message.type === "status"));
   manager.dispose();
+});
+
+test("空白侧栏划词借用默认模型，重试也不新建对话或导入选段", async () => {
+  const emitted: ServerMessage[] = [], imports: string[] = [];
+  let attempts = 0;
+  const manager = new ConversationManager(async id => {
+    const base = fakeRuntime(id, [], imports);
+    return { ...base, session: { ...base.session,
+      judgeReadingKind: async () => "claim",
+      answerReading: async () => {
+        if (!attempts++) throw new Error("private provider details");
+        return "遮住重要内容或被屏幕边缘截断时。";
+      },
+    } } as never;
+  }, msg => emitted.push(msg));
+  try {
+    await manager.ensureDefault();
+    const conversationId = "blank-draft";
+    await manager.handleMessage({ type: "reading_kind", requestId: "kind", conversationId, selection: "a claim" });
+    for (const requestId of ["first", "retry"]) {
+      await manager.handleMessage({ type: "reading_request", conversationId, requestId, transcript: {
+        threadId: "t", source: { title: "指南", url: "https://example.com", text: "原文", surrounding: "", truncated: false, tabId: 1 },
+        turns: [{ question: "什么时候改变方向？", answer: "", state: "pending" }],
+      } });
+    }
+    const events = emitted.filter(m => m.type === "reading_event");
+    assert.deepEqual(events.map(m => m.state), ["pending", "error", "pending", "done"]);
+    assert.doesNotMatch(events[1]!.error!, /private provider/);
+    assert.match(events.at(-1)!.text, /屏幕边缘/);
+    assert.ok(emitted.some(m => m.type === "reading_kind_result" && m.kind === "claim"));
+    assert.equal(manager.get(conversationId), undefined);
+    assert.deepEqual(imports, []);
+  } finally { manager.dispose(); }
+});
+
+test("划词服务错误只显示故障类别，不把服务端原文送到页面", () => {
+  assert.equal(new ReadingProviderError("401 unauthorized private", "openai-codex/test").message, "ChatGPT 登录已失效");
+  assert.equal(new ReadingProviderError("network error private", "custom/test").message, "连不上模型服务");
+  assert.equal(new ReadingProviderError("429 private", "custom/test").message, "模型太忙了");
 });

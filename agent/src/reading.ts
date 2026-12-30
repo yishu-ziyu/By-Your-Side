@@ -1,5 +1,19 @@
 import { READING_ACT_MARKER, type ReadingEvent, type ReadingTranscript } from '../../shared/reading.js';
+import { classifyModelError } from '../../shared/user-facing.js';
 import { SideCallError } from './side-judgment.js';
+
+export class ReadingSetupError extends Error {
+  constructor(reason: 'session' | 'model') {
+    super(reason === 'session' ? '无法打开阅读会话' : '尚未连接模型，请先在设置里连接');
+  }
+}
+
+export class ReadingProviderError extends Error {
+  constructor(detail: string, model: string) {
+    // WHY: 复用侧栏的故障分类，服务端原文可能含请求内容，不能发到网页。
+    super(classifyModelError(detail, model).title);
+  }
+}
 
 type ReadingGenerate = (transcript: ReadingTranscript, signal: AbortSignal, onText: (text: string) => void) => Promise<string>;
 
@@ -39,8 +53,9 @@ export class ReadingRequests {
       });
       publish(abort.signal.aborted ? 'stopped' : 'done');
     } catch (error) {
-      const reason = error instanceof SideCallError ? error.message : undefined;
-      publish(abort.signal.aborted ? 'stopped' : 'error', abort.signal.aborted ? undefined : `这次回答没有完成${reason ? `（${reason}）` : ''}。已保留内容，可以重试。`);
+      const reason = error instanceof SideCallError || error instanceof ReadingSetupError || error instanceof ReadingProviderError ? error.message : '阅读服务异常';
+      if (abort.signal.aborted) publish('stopped');
+      else publish('error', `${reason}。问题已保留，可以重试。`);
     } finally {
       if (current()) this.active.delete(threadId);
     }

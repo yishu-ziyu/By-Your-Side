@@ -70,7 +70,7 @@ export function describeModelError(raw: string): ModelErrorCopy | null {
   return result;
 }
 
-function classifyModelError(text: string, model: string | undefined): Pick<ModelErrorCopy, "kind" | "title" | "copy" | "accountLogin"> {
+export function classifyModelError(text: string, model: string | undefined): Pick<ModelErrorCopy, "kind" | "title" | "copy" | "accountLogin"> {
   if (text === TOOL_TURN_FAILURE) return { kind: "other", title: "这一步未执行", copy: "模型没能发出有效的操作指令。可以重试，或换个模型继续。" };
   const quota = { kind: "quota", title: "额度用完了", copy: "充值或等额度恢复后再试，或换个模型立刻继续。" } as const;
   const quotaWords = /quota|insufficient|余额|额度/i.test(text);

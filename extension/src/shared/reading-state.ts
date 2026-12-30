@@ -4,6 +4,7 @@ export interface ReadingRecord extends ReadingTranscript {
   documentKey: string;
   modelConversationId: string;
   requestId?: string;
+  retryCount?: number;
   handoffRequestId?: string;
   handoffError?: string;
   transferredConversationId?: string;

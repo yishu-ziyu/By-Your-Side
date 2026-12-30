@@ -27,6 +27,7 @@ export interface AgentLoopOptions {
   onModelRequest?: (request: ModelRequestObservation) => void;
   onModelResponse?: (status: number) => void;
   onToolTurnFault?: (fault: { reason: TurnFault; retry: boolean }) => void;
+  pendingTextRoute?: () => Promise<void> | undefined;
   onModelHedge?: (record: ModelHedgeRecord) => void;
   onContextFit?: (record: ContextFitRecord) => void;
   effort?: (model: Model<Api>) => ModelThinkingLevel;
@@ -36,7 +37,7 @@ const RUNAWAY_TOOL_ARGS_BLANKS = 512;
 
 type MainStream = (model: Model<Api>, context: Parameters<StreamFn>[1], options?: Parameters<StreamFn>[2], mode?: ToolMode) => AssistantMessageEventStream;
 
-export function streamThrough(models: ModelPort, observe: (context: Parameters<StreamFn>[1]) => void, observeResponse: ((status: number) => void) | undefined, effort: ((model: Model<Api>) => ModelThinkingLevel) | undefined, firstEventTimeoutMs: number | undefined, onCut: (cut: () => boolean, live: boolean) => void, onHedge: ((record: ModelHedgeRecord) => void) | undefined): MainStream {
+export function streamThrough(models: ModelPort, observe: (context: Parameters<StreamFn>[1]) => void, observeResponse: ((status: number) => void) | undefined, effort: ((model: Model<Api>) => ModelThinkingLevel) | undefined, firstEventTimeoutMs: number | undefined, onCut: (cut: () => boolean, live: boolean) => void, onHedge: ((record: ModelHedgeRecord) => void) | undefined, pendingTextRoute?: AgentLoopOptions['pendingTextRoute']): MainStream {
   return (model, context, streamOptions, mode = "auto") => {
     observe(context);
     const level = effort?.(model);
@@ -57,7 +58,7 @@ export function streamThrough(models: ModelPort, observe: (context: Parameters<S
       toolChoice: mode === "repair" ? "required" : "auto",
       onPayload: async (payload: unknown, selected: Model<Api>) => observedHistory(await options?.onPayload?.(payload, selected) ?? payload),
     } : {};
-    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, mode === "auto" ? hedgeDelay(model) : 0, (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, ...choice, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge);
+    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, mode === "auto" ? hedgeDelay(model) : 0, (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, ...choice, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge, pendingTextRoute);
   };
 }
 
@@ -80,7 +81,15 @@ export type ModelHedgeRecord =
   | { type: "model_hedge"; model: string; hedgeMs: number }
   | { type: "model_hedge_winner"; model: string; winner: "first" | "hedge" | "none"; firstEventMs: number | null; hedgeError?: string };
 
-function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefined, timeoutMs: number, hedgeMs: number, start: (signal: AbortSignal, onProviderStreamEvent: (progress: boolean) => void, hedge: boolean, onQueued?: ModelQueueOptions["onQueued"]) => AssistantMessageEventStream, onCut?: (cut: () => boolean, live: boolean) => void, onHedge?: (record: ModelHedgeRecord) => void): AssistantMessageEventStream {
+function waitForRoute(route: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const done = () => { signal.removeEventListener("abort", done); resolve(); };
+    signal.addEventListener("abort", done, { once: true });
+    void route.then(done);
+  });
+}
+
+function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefined, timeoutMs: number, hedgeMs: number, start: (signal: AbortSignal, onProviderStreamEvent: (progress: boolean) => void, hedge: boolean, onQueued?: ModelQueueOptions["onQueued"]) => AssistantMessageEventStream, onCut?: (cut: () => boolean, live: boolean) => void, onHedge?: (record: ModelHedgeRecord) => void, pendingTextRoute?: AgentLoopOptions['pendingTextRoute']): AssistantMessageEventStream {
   type Attempt = { controller: AbortController; phase: "pending" | "started" | "inactive"; hedge: boolean; held: AssistantMessageEvent[] };
 
   const name = `${model.provider}/${model.id}`;
@@ -240,11 +249,21 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
           }
 
           win(attempt);
-
-          for (const held of attempt.held.splice(0)) out.push(held);
         }
 
-        if ("partial" in event) partial = event.partial;
+        // WHY: 模型可能已写完，但插话还没分派。保留截断入口，等新要求入队再决定丢弃或继续。
+        let pending;
+        while (!attempt.controller.signal.aborted && (pending = pendingTextRoute?.())) {
+          await waitForRoute(pending, attempt.controller.signal);
+        }
+        if (phase !== "open") break;
+        if (outer?.aborted) {
+          out.push({ type: "error", reason: "aborted", error: { ...emptyMessage(), stopReason: "aborted" } });
+          break;
+        }
+        if (attempt.held.length) for (const held of attempt.held.splice(0)) out.push(held);
+        // WHY: 供应商会原地追加内容，截断时只能带上插话前已放行的部分。
+        if ("partial" in event) partial = { ...event.partial, content: event.partial.content.map(part => ({ ...part })) };
         if (!("delta" in event) || event.delta.length > 0) alive();
 
         if (event.type === "toolcall_delta") {

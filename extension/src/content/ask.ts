@@ -1282,7 +1282,8 @@ installPageAssist();
       }
 
       const deep = deepTurns.has(index) || (index === lastIndex && record?.depth === 'deep');
-      const metaKey = [turn.state, turn.error ?? '', turn.agent ?? '', turn.step ?? '', hasDetails, item.detailed, interrupted, deep, index === lastIndex, sending].join('|');
+      const retries = index === lastIndex ? record?.retryCount : undefined;
+      const metaKey = [retries, turn.state, turn.error ?? '', turn.agent ?? '', turn.step ?? '', hasDetails, item.detailed, interrupted, deep, index === lastIndex, sending].join('|');
 
       if (metaKey !== item.metaKey) {
         item.metaKey = metaKey;
@@ -1296,8 +1297,11 @@ installPageAssist();
         };
 
         if (turn.agent && (turn.state === 'pending' || turn.state === 'streaming')) say(`助手在做：${turn.step ?? '交给助手'}`);
-        else if (turn.state === 'pending' || turn.state === 'streaming') say('正在回答…');
-        else if (turn.state === 'error') say(turn.error ?? '回答没有完成，可以重试。', true);
+        else if (turn.state === 'pending' || turn.state === 'streaming') say(retries ? '正在重试…' : '正在回答…');
+        else if (turn.state === 'error') {
+          const error = turn.error ?? '回答没有完成，可以重试。';
+          say(retries ? `第 ${retries} 次重试失败，${error}` : error, true);
+        }
         else if (interrupted) say('已停在这里，按新要求接着答');
         else if (turn.state === 'stopped') say('已中止，内容已保留');
 

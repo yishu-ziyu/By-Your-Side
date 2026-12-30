@@ -119,3 +119,25 @@ test("中断的任务已经存下新要求、只是后面的记录没存上：�
   assert.deepEqual(h.stored, ["p1"]);
   h.manager.dispose();
 });
+
+test("文字插话等归属判断期间旧回答先停，改方向送达后才解除等待", async () => {
+  const order: string[] = [];
+  const h = harness({
+    holdTextForRouting: () => { order.push("hold"); return () => order.push("release"); },
+    routeTaskInput: async (text: string, tasks: Array<{ id: string }>) => {
+      order.push("route");
+      return [{ action: "steer", taskId: tasks[0]!.id, text }];
+    },
+    steerCurrentTask: async () => { order.push("steer"); },
+  });
+  try {
+    await h.manager.ensureDefault();
+    await h.act("a", "start", "翻译原文");
+    await h.manager.handleMessage({ type: "task_action", request: {
+      requestId: "b", conversationId: "default", source: "text", action: "steer",
+      expectedRunId: h.manager.getTaskProgress("default")!.runId!, text: "改一下：只列出英文名称。",
+    } });
+    assert.deepEqual(order, ["hold", "route", "steer", "release"]);
+    assert.equal(h.receipts.at(-1)?.status, "accepted");
+  } finally { h.manager.dispose(); }
+});
