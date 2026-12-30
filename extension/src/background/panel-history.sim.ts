@@ -175,3 +175,23 @@ test("长中文来源跨重启保留可核对的引用片段，历史仍在原�
   assert.ok(capturedCite({source:id,anchor},new Map(sources.map(s=>[s.id,s]))));
   assert.equal(source.text.length,91000+anchor.length);
 });
+
+test("压缩历史分别解析每条回复，重复使用示意 ID 不会互相覆盖", () => {
+  const history = new PanelHistory();
+  const sources = ["悬停显示简短提示", "点击展开更多设置"].map((anchor, i) => ({
+    id: i ? "s22222222" : "s11111111", from: "https://example.org/" + i, text: "甲".repeat(48000) + anchor,
+  }));
+  history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "answer_sources", sources } } });
+  for (const [i, source] of sources.entries()) {
+    const text = `<sketch id="same" name="示意${i}" /><cite node="same" source="${source.id}" anchor="${source.text.slice(48000)}"></cite>`;
+    const delivery = { id: "answer-" + i, conversationId: "default", kind: "reply" as const, status: "composed" as const, text, composedAt: 100 + i, runId: null };
+    history.record({ kind: "server", msg: { type: "agent_event", event: { kind: "user_delivery", delivery } } });
+  }
+  const saved = history.persistWindow(HISTORY_PERSIST_BUDGET_BYTES);
+  const restored = new PanelHistory();
+  restored.restore(saved);
+  assert.ok(new TextEncoder().encode(JSON.stringify(saved)).length <= HISTORY_PERSIST_BUDGET_BYTES);
+  const kept = restored.since().flatMap(({ item }) => item.kind === "server" && item.msg.type === "agent_event" && item.msg.event.kind === "answer_sources" ? item.msg.event.sources : []);
+  assert.deepEqual(kept.map((s) => s.id), sources.map((s) => s.id));
+  for (const [i, source] of kept.entries()) assert.ok(source.text.endsWith(sources[i]!.text.slice(48000)));
+});

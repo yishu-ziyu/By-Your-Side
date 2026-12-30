@@ -114,7 +114,7 @@ test("来源写到一半、写错对象时有说明，已经写完的来源不�
   assert.match(answerMarkdown(`<card>${TIP}<cite node="tip" source="s1234abcd></card>`), /有 1 处来源未能核对/);
 });
 
-test("示意来源优先认唯一的显式 ID，名称相撞或前后顺序变化都不影响归属", () => {
+test("同一标识同时指向一张的名称和另一张的 ID，顺序不能决定归属", () => {
   const cite = '<cite node="pop" source="s1234abcd" anchor="opens on click"></cite>';
   const sameName = TIP.replace('name="Tooltip"', 'name="pop"');
 
@@ -122,7 +122,8 @@ test("示意来源优先认唯一的显式 ID，名称相撞或前后顺序变�
     for (const body of [tip + POP + cite, POP + tip + cite, tip + cite + POP]) {
       for (const tail of ["", "</card>"]) {
         const owners = sketches(body, tail).filter((s) => s.cites?.length);
-        assert.deepEqual(owners.map((s) => s.text.name), ["Popover"]);
+        assert.deepEqual(owners, []);
+        assert.match(answerMarkdown(`<card>${body}${tail}`), /有 1 处来源未能核对/);
       }
     }
   }
@@ -222,5 +223,37 @@ test("裸示意后没有节点也没有正文的空引用仍保留未核对提�
     const copied = answerMarkdown(TIP + '<cite source="s1234abcd" anchor="appear on hover"' + close);
     assert.match(copied, /有 1 处来源未能核对/);
     assert.doesNotMatch(copied, /<cite/);
+  }
+});
+
+test("示意与正文引用换序，原句只出现一次，来源不混入正文或代码", () => {
+  const cite = '<cite node="tip" source="s1234abcd" anchor="appear on hover"></cite>';
+  const prose = '<cite source="s5678abcd" anchor="opens on click">点击才展开</cite>';
+  const source = { id: "s1234abcd", from: "https://example.org/tip", text: "Tooltips appear on hover." };
+  const known = new Map([[source.id, source]]);
+
+  for (const text of [
+    TIP + prose + cite, TIP + cite + prose, cite + prose + TIP,
+    TIP + "\n\n" + prose + "。\n" + cite.replace("></cite>", " />"),
+    `<card>${TIP}${prose}${cite}</card>`, `<card>${TIP}</card>${prose}${cite}`,
+  ]) {
+    const md = answerMarkdown(text, known);
+    assert.equal(md.split(source.from).length, 2, text);
+    assert.equal(md.split("点击才展开").length, 2, text);
+    assert.doesNotMatch(md, /<\/?cite|处来源未能核对/);
+  }
+  assert.equal(answerMarkdown(TIP + "\n\n`" + cite + "`", known).includes("`" + cite + "`"), true);
+  assert.equal(cards(TIP + "\n\n```\n" + cite + "\n```").flatMap((c) => c.blocks.flatMap(blockCites)).length, 0);
+});
+
+test("同一回答中跨正文的重名示意、重复节点属性不能靠次序选中一个", () => {
+  const cite = '<cite node="tip" source="s1234abcd" anchor="appear on hover"></cite>';
+  for (const text of [
+    TIP + "\n\n正文。\n\n" + POP.replace('id="pop"', 'id="tip"') + cite,
+    TIP + POP + "结论。" + cite.replace('node="tip"', 'node="pop" node="tip"'),
+  ]) {
+    assert.equal(cards(text).flatMap((c) => c.blocks.flatMap(blockCites)).length, 0);
+    assert.match(answerMarkdown(text), /有 1 处来源未能核对/);
+    assert.doesNotMatch(answerMarkdown(text), /<cite/);
   }
 });
