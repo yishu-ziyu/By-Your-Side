@@ -73,7 +73,7 @@ const TABLE_ANSWER = "| 机制 | 价值 | 代价 | 验证 |\n| --- | --- | --- |
 
 const COUNTS_ANSWER = "| 检查项 | 改前 | 改后 | 说明 |\n| --- | --- | --- | --- |\n| 截图时页面保持原样 | 0/20 | 20/20 | 连续截图二十次，画面没有缩到左上角 |\n| 前台标签页不受影响 | 3/10 | 10/10 | 切换标签后继续操作，页面没有空白 |\n\n计数结束。";
 
-const WIDE_COLUMNS = [..."甲乙丙丁戊己庚辛壬癸子丑寅卯"];
+const WIDE_COLUMNS = [..."甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"];
 const WIDE_TABLE = [WIDE_COLUMNS, WIDE_COLUMNS.map(() => "---"), ...[1, 2, 3, 4, 5].map(n => WIDE_COLUMNS.map(() => String(n)))].map(cells => "| " + cells.join(" | ") + " |").join("\n");
 const WIDE_ANSWER = "宽表如下。\n\n" + WIDE_TABLE + "\n\n" + "表格后面的正文还在继续写。".repeat(8) + "宽表结束。";
 
@@ -662,21 +662,17 @@ try {
   check("页边批注里的四列表格也不拆单词", !!marginTable && readable(marginTable), marginTable);
 
   await openReading("/blank", 1280);
-  const COUNTS_SEEN = `const out={samples:0,split:[]};for(const c of [...this.querySelectorAll(".answer td")]){const t=c.textContent.trim();if(!/^\\d+\\/\\d+$/.test(t)||!c.getClientRects().length)continue;const r=document.createRange();r.selectNodeContents(c);out.samples++;if(new Set([...r.getClientRects()].filter(b=>b.width).map(b=>Math.round(b.top))).size>1)out.split.push(t)}return out`;
   await click(await until(() => pointOf("textarea"), 5_000, "输入框"));
   await rp.typeText(work, "列成计数表格");
+  // WHY: 在页面里连续采样，不经调试通道往返；机器忙时也不会稀到漏掉拆行的瞬间。
+  const watching = rp.cdp.send("Runtime.callFunctionOn", { objectId: await shadowId(), returnByValue: true, awaitPromise: true, functionDeclaration: `function(){const root=this;return new Promise(done=>{
+    const seen={samples:0,split:[],done:null},began=performance.now();
+    const read=()=>{const answer=[...root.querySelectorAll(".answer")].at(-1),out={numbers:0,split:[]};for(const c of answer?.querySelectorAll("td")??[]){const t=c.textContent.trim();if(!/^\\d+\\/\\d+$/.test(t)||!c.getClientRects().length)continue;const r=document.createRange();r.selectNodeContents(c);out.numbers++;if(new Set([...r.getClientRects()].filter(b=>b.width).map(b=>Math.round(b.top))).size>1)out.split.push(t)}return {...out,ended:!!answer?.textContent.includes("计数结束")}};
+    const timer=setInterval(()=>{const now=read();if(now.ended||performance.now()-began>25000){clearInterval(timer);setTimeout(()=>{seen.done=read();done(seen)},800)}else{seen.samples+=now.numbers;seen.split.push(...now.split)}},20)})}` }, work, 40_000);
   await rp.pressEnter(work);
-  const countsDuring = { samples: 0, split: [] as string[] };
-  await until(async () => {
-    const seenNow = await inCard<{ samples: number; split: string[] }>(`function(){${COUNTS_SEEN}}`);
-    countsDuring.samples += seenNow.samples; countsDuring.split.push(...seenNow.split);
-    return (await inCard<string>(`function(){return [...this.querySelectorAll('.answer')].at(-1)?.textContent??''}`)).includes("计数结束") || undefined;
-  }, 30_000, "计数表格写完", 30);
-  await until(async () => (await inCard<boolean>(`function(){return !this.querySelector('.surface').classList.contains('live')}`)) || undefined, 20_000, "计数回答收尾");
-  await sleep(500);
-  const countsDone = await inCard<{ samples: number; split: string[] }>(`function(){${COUNTS_SEEN}}`);
+  const countsSeen = (await watching).result.value as { samples: number; split: string[]; done: { numbers: number; split: string[]; ended: boolean } };
   await shot("12-counts-card");
-  check("阅读卡生成途中和写完后，20/20 这类短数字都在一行", countsDuring.samples > 10 && countsDuring.split.length === 0 && countsDone.samples === 4 && countsDone.split.length === 0, { during: { samples: countsDuring.samples, split: countsDuring.split.slice(0, 6) }, done: countsDone });
+  check("阅读卡生成途中和写完后，20/20 这类短数字都在一行", countsSeen.samples > 10 && countsSeen.split.length === 0 && countsSeen.done.ended && countsSeen.done.numbers === 4 && countsSeen.done.split.length === 0, { ...countsSeen, split: countsSeen.split.slice(0, 6) });
 
   await openReading("/blank", 1280);
   await click(await until(() => pointOf("textarea"), 5_000, "输入框"));
@@ -689,14 +685,30 @@ try {
     for (const type of ["rawKeyDown", "keyUp"]) await rp.cdp.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 }, work);
     await sleep(30);
   }
-  type LiveTable = { left: number; focused: boolean; writing: boolean; done: boolean };
-  const liveTable = () => inCard<LiveTable>(`function(){${LIVE_TABLE}const a=[...this.querySelectorAll(".answer")].at(-1).textContent;return {left:Math.round(t.scrollLeft),focused:this.activeElement===t,writing:!a.includes("表格后面的正文"),done:a.includes("宽表结束")}}`);
-  await inCard<boolean>(`function(){${LIVE_TABLE}t.scrollLeft=30;return true}`);
-  const liveSeen = [await liveTable()];
-  await until(async () => { liveSeen.push(await liveTable()); return liveSeen.at(-1)!.done || undefined; }, 40_000, "宽表写完", 30);
+  const live = (await rp.cdp.send("Runtime.callFunctionOn", { objectId: await shadowId(), returnByValue: true, awaitPromise: true, functionDeclaration: `function(){const root=this;return new Promise(done=>{
+    const answer=()=>[...root.querySelectorAll(".answer")].at(-1),table=()=>answer()?.querySelector("table"),first=table();first.scrollLeft=30;
+    const seen={set:Math.round(first.scrollLeft),focused:root.activeElement===first,writing:!answer().textContent.includes("表格后面的正文"),samples:0,otherTable:0,unfocused:0,positions:{}},began=performance.now();
+    const timer=setInterval(()=>{const t=table(),at=Math.round(t?.scrollLeft??-1);seen.samples++;seen.positions[at]=(seen.positions[at]??0)+1;if(t!==first)seen.otherTable++;if(root.activeElement!==t)seen.unfocused++;
+      if(answer().textContent.includes("宽表结束")||performance.now()-began>40000){clearInterval(timer);done(seen)}},20)})}` }, work, 60_000)).result.value as { set: number; focused: boolean; writing: boolean; samples: number; otherTable: number; unfocused: number; positions: Record<string, number> };
   await shot("13-live-table");
-  const lost = { samples: liveSeen.length, startedWhileWriting: liveSeen[0]!.writing, moved: liveSeen.filter(s => s.left !== 30).length, unfocused: liveSeen.filter(s => !s.focused).length };
-  check("阅读卡生成途中到整条写完，表格的横滑位置和键盘焦点一直保住", lost.startedWhileWriting && lost.samples > 30 && lost.moved === 0 && lost.unfocused === 0, lost);
+  check("阅读卡生成途中到整条写完，横滑位置始终停在 30px，键盘焦点不丢", live.set === 30 && live.focused && live.writing && live.samples > 30 && live.otherTable === 0 && live.unfocused === 0 && live.positions["30"] === live.samples, live);
+  await openReading("/blank", 1280);
+  await click(await until(() => pointOf("textarea"), 5_000, "输入框"));
+  await rp.typeText(work, "慢慢列宽表");
+  await rp.pressEnter(work);
+  await until(() => inCard<boolean>(`function(){${LIVE_TABLE}return !!t}`), 30_000, "宽表开始写");
+  await click({ x: 1100, y: 760 });
+  await until(async () => (await noteOf("margin"))?.text.includes("宽表如下") || undefined, 10_000, "写到一半收成页边批注");
+  const liveRoot = shadowOf((await rp.cdp.send("DOM.getDocument", { depth: -1, pierce: true }, work) as { root: DomNode }).root, "data-sideagent-note", "margin")!;
+  const liveNote = String((await rp.cdp.send("DOM.resolveNode", { backendNodeId: liveRoot.backendNodeId }, work)).object.objectId);
+  // WHY: 在页面里连续采样，不经调试通道往返；机器忙时采样也不会稀到漏掉一次归零。
+  const note = (await rp.cdp.send("Runtime.callFunctionOn", { objectId: liveNote, returnByValue: true, awaitPromise: true, functionDeclaration: `function(){const root=this;return new Promise(done=>{
+    const table=()=>root.querySelector("table"),seen={set:null,max:0,writing:false,samples:0,otherTable:0,positions:{}};let first=null;const began=performance.now();
+    const timer=setInterval(()=>{const t=table(),text=root.querySelector(".text")?.textContent??"";
+      if(!first){if(t&&t.scrollWidth-t.clientWidth>=30){first=t;t.scrollLeft=30;seen.set=Math.round(t.scrollLeft);seen.max=t.scrollWidth-t.clientWidth;seen.writing=!text.includes("表格后面的正文")}}
+      else{seen.samples++;if(t!==first)seen.otherTable++;const at=Math.round(t?.scrollLeft??-1);seen.positions[at]=(seen.positions[at]??0)+1}
+      if(text.includes("宽表结束")||performance.now()-began>40000){clearInterval(timer);done(seen)}},20)})}` }, work, 60_000)).result.value as { set: number | null; max: number; writing: boolean; samples: number; otherTable: number; positions: Record<string, number> };
+  check("页边批注边写边看：横滑位置始终停在 30px，表格没有被换掉", note.set === 30 && note.writing && note.samples > 20 && note.otherTable === 0 && note.positions["30"] === note.samples, note);
 } catch (error) {
   if (!String(error).includes("live-done")) console.error(error);
   if (!String(error).includes("live-done")) check("流程完成", false, String(error instanceof Error ? error.stack ?? error.message : error).slice(0, 1500));
