@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { makeLoop, makeModels, type SessionModule } from "../../scripts/acceptance/fixtures/agent-session.js";
 import { loadBundled } from "../../scripts/checks/bundled.js";
-import { asksNothingNew, continuationInput, splitResume } from "../../shared/handoff-choice.js";
+import { continuationInput, splitResume } from "../../shared/handoff-choice.js";
 import type { PageContext } from "../../shared/protocol.js";
 import { TaskProgress } from "./task-progress.js";
 import type { ToolRpc } from "./rpc.js";
@@ -25,7 +25,7 @@ type Internal = {
   holdForUser(): unknown;
   queueSteerForResume(text: string, context?: PageContext): void;
   continueAfterHandback(context: PageContext, snapshot: string): Promise<boolean>;
-  resumeInterruptedTask(snapshot: Snapshot, context: PageContext, attachments?: undefined, pages?: undefined, amended?: boolean): Promise<void>;
+  resumeInterruptedTask(snapshot: Snapshot, context: PageContext, attachments?: undefined, pages?: undefined): Promise<void>;
 };
 
 async function example(facts: unknown[]) {
@@ -78,7 +78,7 @@ test("交还：按助手写过的值分三类陈述事实，带上全部要求",
   assert.match(prompt, /still hold[^\n]*Customer name/i);
   assert.match(prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
   assert.match(prompt, /before you wrote[^\n]*Pizza Size[^\n]*restore button/i);
-  assert.deepEqual(x.asked, [{ keep: true }]);
+  assert.deepEqual(x.asked, [{}]);
 });
 
 test("交还：没有事实就不对页面上的值下任何断言", async () => {
@@ -103,39 +103,32 @@ test("交还和中断续接：没有栏位事实时，也不许悄悄改掉已�
   }
 });
 
-test("只有应答、自己弄好了、继续时，不算新要求；续接和放开保护是同一个答案", () => {
-  for (const text of ["继续啊", "继续一下", "好的，继续", "我改好了，继续", "改好了，继续", "手机号我自己改了", "从中断处继续", "继续原任务，好的"]) {
-    assert.equal(asksNothingNew(text), true, text);
-  }
-
-  for (const text of ["电话换成 139 那个", "继续原任务，别提交", "继续，日期列也带上", "帮我改了", "我想换成大号", "把备注改好"]) {
-    assert.equal(asksNothingNew(text), false, text);
-  }
-
-  for (const text of ["继续啊", "继续一下", "好的，继续", "我改好了，继续", "改好了，继续"]) {
+test("只带应答和继续的话不记成补充，别的话原样交给模型", () => {
+  for (const text of ["继续啊", "继续一下", "好的，继续"]) {
     assert.deepEqual(splitResume(text), { supplement: false }, text);
+  }
+
+  for (const text of ["我改好了，继续", "改好了，继续", "继续，改好"]) {
+    assert.deepEqual(splitResume(text), { supplement: true }, text);
   }
 
   assert.deepEqual(continuationInput("继续原任务，好的"), {});
   assert.equal(splitResume("手机号我自己改了"), null, "没说继续就不算同意继续");
 });
 
-test("接管前没读到的补充，不放开接管期间改过的栏", async () => {
+test("接管前没读到的补充照样送到", async () => {
   const x = await example(FACTS);
   (x.session as unknown as { pendingCorrections: unknown[] }).pendingCorrections.push({ id: "p", input: "备注写加急", text: "备注写加急" });
   x.session.holdForUser();
   assert.equal(await x.session.continueAfterHandback(page, "SNAPSHOT"), true);
   assert.ok(x.sent[0]!.includes("备注写加急"), "没读到的补充仍要送到");
-  assert.deepEqual(x.asked, [{ keep: true }]);
+  assert.deepEqual(x.asked, [{}]);
 });
 
-test("暂停时只交代自己改了什么，改过的栏仍保留", async () => {
-  assert.deepEqual((await handback(FACTS, "手机号我自己改了")).asked, [{ keep: true }]);
-});
-
-test("暂停时只说了继续，被别人改过的栏仍要保留；带了新要求就按新要求", async () => {
-  assert.deepEqual((await handback(FACTS, "继续")).asked, [{ keep: true }]);
-  assert.deepEqual((await handback(FACTS, "电话换成 139 那个")).asked, [{ keep: false }]);
+test("暂停时说什么都不改变怎么读栏位记录", async () => {
+  for (const said of ["继续", "手机号我自己改了", "电话换成 139 那个", "好的"]) {
+    assert.deepEqual((await handback(FACTS, said)).asked, [{}], said);
+  }
 });
 
 async function ordinaryTurn(text: string, running: boolean) {
@@ -152,28 +145,22 @@ async function ordinaryTurn(text: string, running: boolean) {
 for (const running of [false, true]) {
   const way = running ? "插话" : "新一轮";
 
-  test(`普通${way}里只说继续：取一次字段事实并保住别人改过的栏`, async () => {
-    const x = await ordinaryTurn("继续", running);
-    assert.deepEqual(x.asked, [{ keep: true }]);
-    assert.match(x.prompt, /Telephone/);
-  });
-
-  test(`普通${way}里提了新要求：解除保护，事实照样告诉模型`, async () => {
-    const x = await ordinaryTurn("电话换成 139 那个", running);
-    assert.deepEqual(x.asked, [{ keep: false }]);
-    assert.match(x.prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
+  test(`普通${way}：只取字段事实告诉模型，不按话里的意思放开或拦住`, async () => {
+    for (const text of ["继续", "电话换成 139 那个"]) {
+      const x = await ordinaryTurn(text, running);
+      assert.deepEqual(x.asked, [{}], text);
+      assert.match(x.prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
+    }
   });
 }
 
-test("中断续接：同样列要求和字段事实，带新要求时不锁住旧值", async () => {
-  for (const amended of [false, true]) {
-    const x = await example(FACTS);
-    x.progress.interrupt("manual_continuation");
-    const snapshot = x.progress.snapshot();
-    await x.session.resumeInterruptedTask({ ...snapshot, goal: LAST }, page, undefined, undefined, amended);
-    const prompt = x.sent[0]!;
-    bothRequirements(prompt);
-    assert.match(prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
-    assert.deepEqual(x.asked, [{ keep: !amended }]);
-  }
+test("中断续接：同样列要求和字段事实", async () => {
+  const x = await example(FACTS);
+  x.progress.interrupt("manual_continuation");
+  const snapshot = x.progress.snapshot();
+  await x.session.resumeInterruptedTask({ ...snapshot, goal: LAST }, page);
+  const prompt = x.sent[0]!;
+  bothRequirements(prompt);
+  assert.match(prompt, /Differ from what your fill tool last wrote[^\n]*Telephone/i);
+  assert.deepEqual(x.asked, [{}]);
 });

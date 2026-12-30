@@ -102,13 +102,13 @@ test("程序里一步让步、之后点提交被用户拒绝：提示条和等�
   assertNotCalledFailure(w);
 });
 
-test("没执行的尝试不是还没办的事：没有声明时不挂提示条，也不能续做", async () => {
+test("没执行的写入不进清单、不挂提示条，但不记做完、能接着做", async () => {
   const w = world();
   await w.program(FORM, yieldOn("@10"));
   w.step("click", { target: "@76", label: "提交" }, { error: "你选择先不要", fact: "not_executed" });
   w.end();
   assert.deepEqual(w.view().outstanding, []);
-  assert.equal(w.view().resumable, false);
+  assert.equal(w.view().resumable, true);
   assert.equal(w.summary().visible, false);
   assert.equal(w.view().waiting, null);
 });
@@ -254,7 +254,7 @@ test("记成没做完的，一定能说继续接着做", () => {
   }
 });
 
-test("停在付款前，用户付完说继续：等待提示和续做入口不再留着", () => {
+test("停在付款前，用户说继续：只撤等待提示，付款没法核实就不记做完", () => {
   const w = world();
   w.step("click", { target: "@5", label: "立即支付" }, notRun("pay"));
   w.end();
@@ -264,17 +264,17 @@ test("停在付款前，用户付完说继续：等待提示和续做入口不�
   w.step("snapshot", {});
   w.end();
   assert.equal(w.summary().visible, false);
-  assert.equal(w.view().resumable, false);
-  assert.equal(recorded(w).ending, "做完了");
+  assert.equal(w.view().resumable, true);
+  assert.equal(recorded(w).ending, "上次没做完");
 });
 
-test("接管中付完款再交还：等待提示不再留着", () => {
+test("接管后交还：只撤等待提示", () => {
   const w = world();
   w.step("click", { target: "@5", label: "立即支付" }, notRun("pay"));
   w.emit({ kind: "agent_end" });
   w.progress.releaseAfterHandback([]);
   assert.equal(w.view().waiting, null);
-  assert.equal(w.view().resumable, false);
+  assert.equal(w.view().resumable, true);
 });
 
 test("逐项目标没做成时说出事项名", () => {

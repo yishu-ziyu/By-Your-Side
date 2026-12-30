@@ -28,7 +28,7 @@ Object.assign(globalThis, {
 const undo = await import("./fill-undo.js");
 const { ControlGate } = await import("../../../shared/control.js");
 const partial = undo as Partial<typeof undo>;
-const facts = async (conversation: string) => (await partial.writtenFields?.(conversation, false) ?? []).map(({ name, state, undone }) => ({ name, state, ...(undone ? { undone } : {}) }));
+const facts = async (conversation: string) => (await partial.writtenFields?.(conversation) ?? []).map(({ name, state, undone }) => ({ name, state, ...(undone ? { undone } : {}) }));
 
 function textField(id: string, label: string) {
   const field = h("input", { id, type: "text", "aria-label": label });
@@ -46,17 +46,15 @@ async function assistantWrites(conversation: string, field: FakeElement, value: 
   await write.done();
 }
 
-test("别人改过的栏在接着做时不能被写回旧值，换了新要求后可以改", async () => {
+test("别人改过的栏第一次写回旧值被拒，别的栏照写，看过拒绝后再写一次可以改", async () => {
   const tel = textField("tel", "Telephone"), name = textField("name", "Customer name");
   page(tel, name);
   await assistantWrites("a", name, "张三");
   await assistantWrites("a", tel, "13800000000");
   Object.assign(tel, { value: "13911112222" });
   undo.resetFillUndo("a");
-  await partial.writtenFields?.("a", true);
   await assert.rejects(assistantWrites("a", tel, "13800000000"), /被改过/);
   await assistantWrites("a", name, "张三丰");
-  partial.releaseKeptFields?.("a");
   await assistantWrites("a", tel, "13800000000");
 });
 
@@ -72,7 +70,7 @@ test("撤回后的栏仍记得助手写过什么，并标明是撤回的；再�
   assert.equal(undo.fillUndoView("b")?.state, "restored");
 });
 
-test("撤回记号不随下一句话丢失，撤回后用户自己填的值可以按新要求改", async () => {
+test("撤回记号不随下一句话丢失，撤回后别人填的值先说一次再改", async () => {
   const tel = textField("tel", "Telephone");
   page(tel);
   await assistantWrites("c", tel, "13800000000");
@@ -80,6 +78,7 @@ test("撤回记号不随下一句话丢失，撤回后用户自己填的值可�
   undo.resetFillUndo("c");
   assert.deepEqual(await facts("c"), [{ name: "Telephone", state: "before", undone: true }]);
   Object.assign(tel, { value: "13700000000" });
+  await assert.rejects(undo.beforeWrite("c::main", 7, { target: "#tel" }, true), /13700000000/);
   const write = await undo.beforeWrite("c::main", 7, { target: "#tel" }, true);
   Object.assign(tel, { value: "13900000000" });
   await write.done();
