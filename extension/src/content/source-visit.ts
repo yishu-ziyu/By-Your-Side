@@ -78,9 +78,10 @@ export function prepareSourceVisit(id: string, order: number, expected: string, 
         // WHY: 整节可能比屏幕高，只看开头；在屏幕范围内的开头仍可能被内部滚动框挡住。
         const head = { getBoundingClientRect: () => {
           const r = target.getBoundingClientRect();
-          return { left: r.left, top: r.top, width: r.width, height: Math.min(r.height, 32) } as DOMRect;
+          // WHY: 章节锚点常是零尺寸的空标签，按一个像素算它的位置。
+          return { left: r.left, top: r.top, width: Math.max(r.width, 1), height: Math.max(1, Math.min(r.height, 32)) } as DOMRect;
         } };
-        const shown = () => sourceInView(target as HTMLElement, head);
+        const shown = () => sourceInView((target.parentElement ?? target) as HTMLElement, head);
         if (!shown() || getComputedStyle(document.documentElement).scrollBehavior === "smooth") {
           target.scrollIntoView({ block: "start", behavior: "instant" });
         }

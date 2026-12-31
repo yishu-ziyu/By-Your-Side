@@ -97,3 +97,25 @@ test("章节藏在内部滚动框里时先滚出来，再报已定位", async ()
   assert.ok(scrolled, "被内部滚动框挡住的章节应当滚出来");
   dispose();
 });
+
+test("零尺寸的章节锚点滚到之后算已定位", async () => {
+  const win = setup();
+  const target = {
+    parentElement: null, isConnected: true,
+    getClientRects: () => [1], getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }),
+    scrollIntoView() {},
+  };
+  const at = url + "#late";
+  Object.assign(location, { href: at, hash: "#late" });
+  Object.assign(document, { getElementById: () => target, getElementsByName: () => [], documentElement: {} });
+  Object.assign(globalThis, {
+    innerHeight: 800, innerWidth: 400,
+    getComputedStyle: () => ({ display: "inline", position: "static", scrollBehavior: "auto", overflowX: "visible", overflowY: "visible" }),
+    chrome: { runtime: { sendMessage: async () => ({ ok: true }) } },
+  });
+  const dispose = observeSourceInput();
+  assert.equal(prepareSourceVisit("a", Date.now() + 1, at), "ready");
+  Object.assign(win, { scrollY: 0 });
+  assert.equal(await page.bysSourceVisit!.fragment("#late", false), "located");
+  dispose();
+});
