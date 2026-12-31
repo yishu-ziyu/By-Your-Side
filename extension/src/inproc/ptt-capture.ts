@@ -75,7 +75,7 @@ async function openMicrophone(onFrame: (frame: ArrayBuffer) => void, onLevel: (l
   };
 }
 
-export function installPushToTalk(): void {
+export function installPushToTalk(): () => boolean {
   let current: Recording | null = null;
   let standby: { dictation: Dictation; expire: ReturnType<typeof setTimeout> } | null = null;
 
@@ -242,4 +242,5 @@ export function installPushToTalk(): void {
 
     return true;
   });
+  return () => !!current || !!pointCapture;
 }

@@ -3,6 +3,7 @@ import { BROWSE_EVENT, keptOutOfLog, type BrowseStep } from '../shared/browse-ha
 import { looksLikeCard, readFieldInPage } from '../shared/field-read-in-page.js';
 import { isHttpUrl } from '../shared/nudge.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
+import { onPageChange } from './page-change.js';
 import { extensionAlive, tell } from './alive.js';
 
 const CLICKABLE = 'a,button,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch],[role=radio],input[type=submit],input[type=button],input[type=checkbox],input[type=radio]';
@@ -26,18 +27,30 @@ const secretField = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElem
 const typedField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
   (t instanceof HTMLInputElement && !['checkbox', 'radio', 'submit', 'button', 'hidden', 'file', 'range', 'color'].includes(t.type)) || t instanceof HTMLTextAreaElement;
 
-export function installBrowseLog(paused: () => boolean = () => false): void {
+export function installBrowseLog(paused: () => boolean = () => false, signal?: AbortSignal): void {
   if (!isHttpUrl(location.href) || window.top !== window) return;
 
-  let href = '';
-  const visit = () => {
-    if (document.hidden || location.href === href) return;
-    href = location.href;
-    setTimeout(() => { if (!paused()) send({ kind: 'visit', title: squash(document.title, 200) }); }, 800);
-  };
+  let visited = '';
+  let pending = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function visit() {
+    const url = location.href;
+    if (!document.hidden && pending === url) return;
+    clearTimeout(timer);
+    pending = '';
+    if (document.hidden || visited === url || !extensionAlive()) return;
+    pending = url;
+    timer = setTimeout(() => {
+      pending = '';
+      if (document.hidden || location.href !== url || !extensionAlive()) return;
+      visited = url;
+      if (!paused()) send({ kind: 'visit', title: squash(document.title, 200) });
+    }, 800);
+  }
 
+  onPageChange(visit, signal);
+  signal?.addEventListener('abort', () => clearTimeout(timer), { once: true });
   visit();
-  setInterval(() => { if (extensionAlive()) visit(); }, 1000);
 
   document.addEventListener('click', event => {
     if (paused() || !event.isTrusted || !(event.target instanceof Element) || event.target.closest(`[${OVERLAY_ATTR}]`)) return;
@@ -52,7 +65,7 @@ export function installBrowseLog(paused: () => boolean = () => false): void {
     const link = el.closest('a');
 
     send({ kind: 'click', label, ...(link?.href && !link.href.startsWith('javascript:') ? { href: link.href.slice(0, 500) } : {}) });
-  }, true);
+  }, { capture: true, signal });
 
   document.addEventListener('change', event => {
     const el = event.target;
@@ -66,7 +79,7 @@ export function installBrowseLog(paused: () => boolean = () => false): void {
     else value = squash(el.value, 120);
 
     if (value) send({ kind: 'fill', label, value });
-  }, true);
+  }, { capture: true, signal });
 
   document.addEventListener('keydown', event => {
     const el = event.target;
@@ -75,5 +88,5 @@ export function installBrowseLog(paused: () => boolean = () => false): void {
     const value = squash(el.value, 120);
 
     if (value) send({ kind: 'submit', label: fieldLabel(el), value });
-  }, true);
+  }, { capture: true, signal });
 }

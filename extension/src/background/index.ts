@@ -62,7 +62,7 @@ import { CLEAR_CHAT_HISTORY, BLANK_DRAFT_PREFIX, DRAFT_GENERATION, PANEL_PORT_NA
 import { resolveBackgroundSyncTarget, ensureClearedConversations, isBlankHome } from "../shared/conversation-sync.js";
 import type { PanelHistoryEntry, PanelHistoryServerMessage, UserTurnContext } from "../relay.js";
 import { HISTORY_PERSIST_BUDGET_BYTES, PanelHistory, answerPiece, cleanStoredHistory, exchangeRows, historyKeysToDrop, historyUpdatedAt, storedExchanges, type StoredPanelHistory, type WaitingExchange } from "./panel-history.js";
-import { Uplink, type UplinkHandlers } from "./uplink.js";
+import { HOST_RECOVERY_KEY, Uplink, type UplinkHandlers } from "./uplink.js";
 import { rememberTaskTab, taskPageContext } from "./task-pages.js";
 import { retryPageNotice } from "./retry-page.js";
 import { VoiceRelay } from "./voice-relay.js";
@@ -207,6 +207,7 @@ function pageSelection(windowId: number | undefined) {
 }
 
 async function conversationForRequest(windowId: number | undefined, selection = pageSelection(windowId)): Promise<string> {
+  if (!await transport.ready()) throw new Error("助手暂时无法连接，请重试。");
   const { id, port } = selection;
   if (id && knownConversation(id)) return id;
   const draft = port && id && id !== "default" ? id : undefined;
@@ -220,7 +221,7 @@ async function sessionForPoint(windowId: number, cancelled: () => boolean): Prom
   const selection = pageSelection(windowId);
   const stored = await chrome.storage.local.get(INPROC_CONFIG_KEY);
   if (!modelConfig(stored[INPROC_CONFIG_KEY])) return { kind: "needs_model" };
-  if (!await transport.ensureInprocPort(5_000) || cancelled()) return { kind: "unavailable" };
+  if (!await transport.ready() || cancelled()) return { kind: "unavailable" };
   return { kind: "ready", id: await conversationForRequest(windowId, selection) };
 }
 
@@ -311,6 +312,7 @@ const marginalia = installMarginalia({
 });
 
 const nudge = installNudge({
+  ready: () => transport.ready(),
   send: message => transport.sendClientMessage(message),
   selected: () => selectedConversationId,
   panelOpen: async (windowId, tabId) => {
@@ -323,7 +325,7 @@ const nudge = installNudge({
   act: (conversationId, text, card, context) => controller(conversationId).spoken(text, context, card),
 });
 
-installMemoryBackup();
+installMemoryBackup(() => transport.ensureInprocPort(5_000));
 void migrateVoiceLabs().catch(() => {});
 void clearOrphanedOperationRules().catch(() => {});
 const browseHabits = installBrowseHabits({ send: message => transport.sendClientMessage(message), shown: () => { const port = focusedPanel ?? [...connectedPanels].at(-1); return port ? panelConversation(port) : null; } });
@@ -607,6 +609,16 @@ const skillPackages = installSkillPackages({
 });
 
 const transport = new Uplink({
+ occupied: () => connectedPanels.size > 0 || busyConversations.size > 0 || checkingConversations.size > 0 ||
+   pendingClearChat.size > 0 || connector.busy() || reading.busy() || pagePoint.busy() ||
+   [...controllers.values()].some(c => c.running()) ||
+   conversationSummaries.some(c => c.waiting || c.continuing || c.state !== "idle"),
+ onSleep() {
+   connectionSnapshot = ["connecting"];
+   helloSnapshot = null;
+   latestModelInfo.clear();
+   for (const c of controllers.values()) c.callbacks.onConnState("connecting");
+ },
  onServerMessage(msg) {
    connector.receive(msg);
 
@@ -705,6 +717,8 @@ const transport = new Uplink({
  onConnState(...args) {
    connectionSnapshot = args;
 
+   // WHY: a cold wake is not a lost connection. Clearing pending page requests here would cancel the first action.
+   if (args[0] === "connecting" && !args[1]) return;
    if (args[0] !== "connected") { openingConversations.disconnect(); voiceRelay.disconnected(); reading.disconnected(); pagePoint.disconnected(); pttCapsule.disconnected(); edgePill.disconnected(); nudge.disconnected(); browseHabits.disconnected(); }
 
    if (args[0] === "connected") { transport.sendClientMessage({ type: "conversation_list" }); if (connectedPanels.size) browseHabits.panelOpened(); }
@@ -715,6 +729,7 @@ const transport = new Uplink({
 });
 
 const reading = installReading({
+  ready: () => transport.ready(),
   send: message => transport.sendClientMessage(message), selected: () => selectedConversationId,
   import: async (id, record) => { const c = controller(id); await c.ready; await c.importReading(record); },
   select: (id, tabId) => void selectForTab(id, tabId),
@@ -735,6 +750,7 @@ function openConversation(windowId: number | undefined, selection = pageSelectio
 }
 
 const pagePoint = installPagePoint({
+  ready: () => transport.ready(),
   heldByUser: async id => { if (!knownConversation(id)) return true; const c = controller(id); await c.ready; return c.isUserHeld(LEAD_SESSION_ID); },
   openConversation,
   send: message => transport.sendClientMessage(message),
@@ -745,6 +761,7 @@ const pagePoint = installPagePoint({
 });
 
 const connector = installConnector({
+  ready: () => transport.ready(),
   send: message => transport.sendClientMessage(message),
   show: id => {
     const target = panelForWindow(undefined);
@@ -923,6 +940,7 @@ chrome.runtime.onConnect.addListener(port => {
  if (port.name !== PANEL_PORT_NAME || port.sender?.id !== chrome.runtime.id || !isPanelUrl(port.sender?.url)) return;
  voiceRelay.attach(port);
  connectedPanels.add(port);
+ transport.wake();
  publishPanelState();
  edgePill.panel(true);
  browseHabits.panelOpened();
@@ -937,6 +955,7 @@ chrome.runtime.onConnect.addListener(port => {
  port.onDisconnect.addListener(() => {
    clearPanelInspection(port);
    const closedWindowId = panelWindow.get(port);
+   transport.touch();
    connectedPanels.delete(port); panelSelection.delete(port); panelWindow.delete(port);
 
    if (closedWindowId !== undefined) syncWindowVisibleConversation(closedWindowId);
@@ -1021,6 +1040,7 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
   }
   const command: PttCommand = { target: PTT_TARGET, phase: raw.phase };
   const releasedAt = Date.now();
+  transport.touch();
   const ready = raw.phase !== "start" || await transport.ensureInprocPort(5_000);
   if (dropped()) return;
   if (raw.phase === "start") { pttVoice.prepare(); reading.interrupt(tabId); pttCapsule.recording(tabId); }
@@ -1068,7 +1088,7 @@ chrome.runtime.onMessage.addListener((raw: Partial<PttPageMessage> | undefined, 
 });
 
 async function translateTab(tab: { id?: number; title?: string; url?: string; windowId?: number }): Promise<boolean> {
- if (tab.id == null || !await pluginOn("translation")) return false;
+ if (tab.id == null || !await pluginOn("translation") || !await transport.ready()) return false;
  const msg: ClientMessage = { type: "page_translate", context: { tabId: tab.id, title: tab.title ?? "", url: tab.url ?? "" }, conversationId: conversationForWindow(tab.windowId) };
 
  for (const end = Date.now() + 5_000; Date.now() < end; await new Promise(done => setTimeout(done, 200))) if (transport.sendClientMessage(msg)) return true;
@@ -1363,8 +1383,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
 
 chrome.runtime.onMessage.addListener((raw: { type?: unknown } | undefined, sender) => {
  if (raw?.type !== PTT_WARM || sender.id !== chrome.runtime.id || sender.tab?.id == null) return;
- transport.sendClientMessage({ type: "warm_up", connection: true, conversationId: conversationForWindow(sender.tab.windowId) });
- void readVoiceDictationKey().then(({ key }) => {
+ const id = conversationForWindow(sender.tab.windowId);
+ void readVoiceDictationKey().then(async ({ key }) => {
+  if (!await transport.ready()) return;
+  transport.sendClientMessage({ type: "warm_up", connection: true, conversationId: id });
   if (key) {
    pttVoice.prepare();
    return chrome.runtime.sendMessage({ target: PTT_TARGET, phase: "warm" } satisfies PttCommand);
@@ -1755,11 +1777,12 @@ function isActiveControlSnapshot(raw: unknown): boolean {
 }
 
 startupReady = (async () => {
+ let recover = true;
  try {
   const [sessionKeys, localKeys, local] = await Promise.all([
    storageKeys(chrome.storage.session),
    storageKeys(chrome.storage.local),
-   chrome.storage.local.get(["selectedConversationId", HISTORY_META_KEY]),
+   chrome.storage.local.get(["selectedConversationId", HISTORY_META_KEY, HOST_RECOVERY_KEY, INPROC_CONFIG_KEY]),
   ]);
   const controlKeys = sessionKeys ? sessionKeys.filter(key => key.startsWith("controlGate:")) : null;
   const stored = controlKeys
@@ -1806,14 +1829,18 @@ startupReady = (async () => {
   }
 
   if (knownStoredHistoryIds.size > MAX_STORED_HISTORY_KEYS) scheduleHistoryPrune();
+ // WHY: installations predating clean sleep have no recovery marker. Inspect their persisted work once.
+ recover = local[HOST_RECOVERY_KEY] === true ||
+   (local[HOST_RECOVERY_KEY] !== false && (!!local[INPROC_CONFIG_KEY] || knownStoredHistoryIds.size > 0)) ||
+   Object.entries(stored).some(([key,value]) => key.startsWith("controlGate:") && isActiveControlSnapshot(value));
  } catch (error) {
   console.error("[sideagent] 启动恢复失败，仍继续连接", error);
  } finally {
   startupDone = true;
  }
 
- transport.start();
- installContinuationWakeup(() => transport.wake());
+ transport.start({ defer: !recover && !connectedPanels.size });
+ installContinuationWakeup(HOST_RECOVERY_KEY, () => { void transport.recover().catch(() => transport.wake()); });
 })();
 
 const busyConversations = new Set<string>();

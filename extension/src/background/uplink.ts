@@ -14,6 +14,10 @@ import { CORE_SETTING_KEYS } from "../shared/core-settings.js";
 import { CONNECTION_PREFIX, credentialContents, credentialFingerprint, modelConfig, readConnections, withModelSettings } from "../shared/connections.js";
 import { ensureInprocDocument } from "./inproc-document.js";
 
+// WHY: unless the previous host explicitly quiesced, reconnect on worker restart to recover work.
+export const HOST_RECOVERY_KEY = "inproc_recovery_pending";
+const IDLE_MS = 90_000;
+
 const LIVE_LIST_FRESH_MS = 10 * 60_000;
 
 const LIVE_LIST_ANSWER_MS = 25_000;
@@ -143,6 +147,8 @@ async function readVoiceStorage(): Promise<Record<string, unknown>> {
 }
 
 export interface UplinkHandlers {
+  occupied?(): boolean;
+  onSleep?(): void;
   onServerMessage(msg: ServerMessage): void;
   onConnState(state: ConnState, detail?: string): void;
 }
@@ -187,7 +193,34 @@ export class Uplink {
     this.voiceKeyPush = createCoalescedRunner(() => this.flushVoiceKey());
   }
 
-  start(): void {
+  private lastUse = Date.now();
+  private closing: Promise<void> | null = null;
+
+  touch(): void { this.lastUse = Date.now(); }
+
+  private sleepIfIdle(port: chrome.runtime.Port): void {
+    if (this.link.phase !== "connected" || this.inprocPort !== port || !this.handlers.occupied
+      || this.handlers.occupied() || this.catalogRefreshPending || this.liveListWaiting.size || this.readyWaiters.size
+      || Date.now() - this.lastUse < IDLE_MS) return;
+
+    // WHY: detach before closing so the disconnect callback cannot resurrect a sleeping host.
+    this.clearReconnectTimer();
+    this.teardown();
+    this.closing = this.closeIdleHost();
+    this.handlers.onSleep?.();
+  }
+
+  private async closeIdleHost(): Promise<void> {
+    try {
+      await chrome.offscreen.closeDocument();
+      await chrome.storage.local.set({ [HOST_RECOVERY_KEY]: false });
+    } catch {
+      // WHY: A failed close may have left a live host. Reattach instead of abandoning its state.
+      this.wake();
+    } finally { this.closing = null; }
+  }
+
+  start(options: { defer?: boolean } = {}): void {
     if (!this.watchingStorage) {
       this.watchingStorage = true;
       chrome.storage.onChanged.addListener((changes, area) => {
@@ -226,11 +259,38 @@ export class Uplink {
         }
       });
     }
-    void this.connectInproc();
+    if (!options.defer) this.wake();
   }
-  wake(): void { if (this.link.phase === "idle") void this.connectInproc(); }
+
+  wake(): void {
+    this.touch();
+    if (this.link.phase === "idle") void this.connectInproc();
+  }
+
+  async recover(): Promise<void> {
+    if (this.link.phase !== "idle" || this.closing) return;
+    const stored = await chrome.storage.local.get(HOST_RECOVERY_KEY);
+    if (stored[HOST_RECOVERY_KEY] === true && !this.closing) this.wake();
+  }
+
+  private readonly readyWaiters = new Set<() => void>();
+
+  ready(timeoutMs = 5_000): Promise<boolean> {
+    this.wake();
+    if (this.link.phase === "connected") return Promise.resolve(true);
+    return new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        this.readyWaiters.delete(done);
+        resolve(this.link.phase === "connected");
+      };
+      const timer = setTimeout(done, timeoutMs);
+      this.readyWaiters.add(done);
+    });
+  }
 
   async ensureInprocPort(timeoutMs: number): Promise<boolean> {
+    this.touch();
     if (this.inprocPort) return true;
     this.wake();
     const deadline = Date.now() + timeoutMs;
@@ -254,6 +314,7 @@ export class Uplink {
   sendClientMessage(msg: ClientMessage): boolean {
     try {
       if (this.inprocPort) {
+        this.touch();
         this.inprocPort.postMessage(msg);
 
         return true;
@@ -282,6 +343,7 @@ export class Uplink {
   private postToPort(port: chrome.runtime.Port, msg: unknown): boolean {
     if (this.inprocPort !== port) return false;
     try {
+      this.touch();
       port.postMessage(msg);
       return true;
     } catch {
@@ -354,6 +416,7 @@ export class Uplink {
       this.retryAttempt = 0;
       this.link = { phase: "connected", port };
       this.handlers.onConnState("connected", msg.model);
+      for (const done of this.readyWaiters) done();
     }
 
     this.handlers.onServerMessage(msg);
@@ -386,6 +449,8 @@ export class Uplink {
     this.connectStarted = performance.now();
 
     try {
+      if (this.closing) await this.closing;
+      if (this.handlers.occupied) await chrome.storage.local.set({ [HOST_RECOVERY_KEY]: true });
       await ensureInprocDocument();
     } catch (err) {
       if (this.link !== opening) return;
@@ -438,7 +503,11 @@ export class Uplink {
         }, () => { try { port.postMessage({ type: "inproc_key_save_result", requestId: message.requestId, ok: false }); } catch {  } }).finally(() => keySaves.delete(message.requestId));
         return;
       }
-      if (isKeepalive(raw)) return;
+      if (isKeepalive(raw)) {
+        if (raw.idle === true) this.sleepIfIdle(port);
+        return;
+      }
+      this.touch();
       if (isModelList(raw)) { this.liveListWaiting.get(raw.requestId)?.(raw.results); return; }
 
       if (isCredentialWrite(raw)) void this.persistCredential(raw.providerId, raw.credential);
@@ -674,7 +743,7 @@ function isModelList(raw: unknown): raw is { type: "inproc_model_list"; requestI
   return isRecord(raw) && raw.type === "inproc_model_list" && typeof raw.requestId === "string";
 }
 
-function isKeepalive(raw: unknown): raw is { type: "inproc_keepalive" } {
+function isKeepalive(raw: unknown): raw is { type: "inproc_keepalive"; idle?: boolean } {
   return typeof raw === "object" && raw !== null && "type" in raw && raw.type === "inproc_keepalive";
 }
 

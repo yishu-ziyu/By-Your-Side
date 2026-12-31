@@ -18,6 +18,7 @@ export class ReadingProviderError extends Error {
 type ReadingGenerate = (transcript: ReadingTranscript, signal: AbortSignal, onText: (text: string) => void) => Promise<string>;
 
 export class ReadingRequests {
+  get busy(): boolean { return this.active.size > 0; }
   private readonly active = new Map<string, { requestId: string; abort: AbortController }>();
   async run(requestId: string, transcript: ReadingTranscript, generate: ReadingGenerate, emit: (event: ReadingEvent) => void): Promise<void> {
     const threadId = transcript.threadId;

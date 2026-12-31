@@ -25,7 +25,7 @@ function pcmFromHex(hex: string): Float32Array<ArrayBuffer> {
   return samples;
 }
 
-export function installPttSpeech(): void {
+export function installPttSpeech(): () => boolean {
   let current: { abort: AbortController; context: AudioContext; done: (reply: PttSpeechReply) => void; startedWall: number } | null = null;
   let connectionHint: HTMLLinkElement | null = null;
 
@@ -148,4 +148,5 @@ export function installPttSpeech(): void {
 
     return true;
   });
+  return () => !!current;
 }

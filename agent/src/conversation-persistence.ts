@@ -5,8 +5,8 @@ import type { TaskQueuePersistence } from "./task-queue.js";
 export interface ConversationPersistence {
   load(): ConversationSummary[];
   save(summaries: ConversationSummary[]): void;
-  saveReading(id: string, transcript: ReadingTranscript): void;
-  readingFor?(id: string): ReadingTranscript | undefined;
+  saveReading(id: string, transcript: ReadingTranscript): void | Promise<void>;
+  readingFor?(id: string): ReadingTranscript | undefined | Promise<ReadingTranscript | undefined>;
   forgetReading?(id: string): Promise<void>;
   forget?(id: string): Promise<void>;
   clear?(): Promise<void> | void;

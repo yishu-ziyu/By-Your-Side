@@ -226,3 +226,67 @@ test("未打开的历史任务向语音暴露已保存的控制版本，首次�
     assert.equal(receipt.status, "applied");
   } finally { manager.dispose(); }
 });
+
+test("同时打开同一会话只读一次划词记录，读取失败可重试，导入前不会提前可用", async () => {
+  const reads: string[] = [];
+  const imported: string[] = [];
+  const transcript = { threadId: "t", source: { title: "页", url: "https://example.com", text: "摘录", surrounding: "", truncated: false, tabId: 1 }, turns: [] };
+  let failOnce = true;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const manager = new ConversationManager(
+    async id => {
+      const base = runtime();
+      return { ...base, session: { ...base.session, async importReading(value: unknown) {
+        assert.deepEqual(value, transcript);
+        imported.push(id);
+      } } } as never;
+    },
+    () => {},
+    {
+      load: () => [saved("c1"), saved("c2")], save() {}, saveReading() {},
+      async readingFor(id) {
+        reads.push(id);
+        if (failOnce) { failOnce = false; throw new Error("断开"); }
+        entered();
+        await hold;
+        return transcript;
+      },
+    },
+  );
+  await manager.ensureDefault();
+  assert.deepEqual(reads, []);
+  await assert.rejects(manager.ensureOpen("c1"), /暂时打不开/);
+  const first = manager.ensureOpen("c1");
+  await started;
+  const second = manager.ensureOpen("c1");
+  assert.deepEqual(manager.list().map(row => row.id), ["default"]);
+  release();
+  assert.equal(await first, await second);
+  assert.deepEqual(reads, ["c1", "c1"]);
+  assert.deepEqual(imported, ["c1"]);
+  manager.dispose();
+});
+
+test("休眠前等待保存，并在保存期间重新核对任务和接管", async () => {
+  const app = start(["default"], () => true);
+  const entry = await app.manager.ensureDefault();
+  let streaming = true;
+  let held = false;
+  let flushes = 0;
+  Object.assign(entry.runtime.session, {
+    isStreaming: () => streaming,
+    isHeld: () => held,
+    flushPersistence: async () => { if (++flushes === 1) held = true; },
+  });
+  assert.equal(await app.manager.prepareSleep(), false);
+  assert.equal(flushes, 0);
+  streaming = false;
+  assert.equal(await app.manager.prepareSleep(), false);
+  assert.equal(flushes, 1);
+  held = false;
+  assert.equal(await app.manager.prepareSleep(), true);
+  app.manager.dispose();
+});

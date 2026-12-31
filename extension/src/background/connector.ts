@@ -10,6 +10,7 @@ const TITLE_MAX = 40;
 const RELOAD_DELAY_MS = 300;
 
 interface ConnectorDeps {
+  ready?: () => Promise<boolean>;
   send: (message: ClientMessage) => boolean;
   show: (conversationId: string) => void;
   run: (conversationId: string, text: string) => Promise<boolean>;
@@ -49,7 +50,7 @@ function isTaskRecord(value: unknown): value is TaskRecord {
     && isRunState(r.state);
 }
 
-export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void } {
+export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void; busy: () => boolean } {
   let port: chrome.runtime.Port | null = null;
   let isHydrated = false;
   const pending = new Map<string, { taskId: string; text: string }>();
@@ -83,12 +84,14 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     persist();
   };
 
-  const start = (taskId: string, text: string) => {
+  const start = async (taskId: string, text: string) => {
     if (tasks.has(taskId) || [...pending.values()].some(p => p.taskId === taskId)) return;
     const requestId = `connector-${taskId}`;
-    pending.set(requestId, { taskId, text });
-
-    if (!deps.send({ type: "conversation_create", requestId, title: text.slice(0, TITLE_MAX) })) {
+    const request = { taskId, text };
+    pending.set(requestId, request);
+    const ready = !deps.ready || await deps.ready().catch(() => false);
+    if (pending.get(requestId) !== request) return;
+    if (!ready || !deps.send({ type: "conversation_create", requestId, title: text.slice(0, TITLE_MAX) })) {
       pending.delete(requestId);
       post({ type: "rejected", taskId, reason: "By Your Side 还没准备好，请稍后再试" });
     }
@@ -157,7 +160,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     if (!message) return;
 
     if (message.type === "run") {
-      if (isHydrated) start(message.taskId, message.text);
+      if (isHydrated) void start(message.taskId, message.text);
       else void hydrated.then(() => start(message.taskId, message.text));
       return;
     }
@@ -191,16 +194,22 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     current.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
 
-      if (port === current) port = null;
+      if (port === current) {
+        port = null;
+        void chrome.alarms.create(RETRY_ALARM, { delayInMinutes: 1 });
+      }
     });
     post({ type: "hello", extensionVersion: chrome.runtime.getManifest().version });
   };
 
   const sync = async () => {
-    if (await enabled()) { connect();
+    if (await enabled()) {
+      connect();
+      if (!port) void chrome.alarms.create(RETRY_ALARM, { delayInMinutes: 1 });
+      return;
+    }
 
- return; }
-
+    void chrome.alarms.clear?.(RETRY_ALARM);
     if (!port) return;
     const current = port;
     port = null;
@@ -238,10 +247,11 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
   chrome.permissions.onAdded.addListener(() => void sync());
   chrome.permissions.onRemoved.addListener(() => void sync());
   chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === RETRY_ALARM) void sync(); });
-  void chrome.alarms.create(RETRY_ALARM, { periodInMinutes: 1 });
+  void chrome.alarms.clear?.(RETRY_ALARM);
   void sync();
 
   return {
+    busy: () => !!pending.size || !!tasks.size,
     receive(msg) {
       if (isHydrated) applyReceive(msg);
       else receiveQueue.push(msg);

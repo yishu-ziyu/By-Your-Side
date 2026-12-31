@@ -45,6 +45,7 @@ type VoiceHandshake = 'waiting_both' | 'waiting_server' | 'waiting_panel' | 'rea
 export class VoiceService {
   private readonly deliveryOwners = new Map<string, string>();
   private lastUnexpectedEnd: ReconnectTicket | null = null;
+  get busy(): boolean { return !!this.active; }
   private active: {
     id: string;
     conversationId: string;

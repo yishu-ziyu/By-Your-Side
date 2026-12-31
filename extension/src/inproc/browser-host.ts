@@ -34,6 +34,7 @@ type Inbound = ClientMessage
   | { type: "inproc_key_save_result"; requestId: string; ok: boolean };
 
 interface InprocHostDeps {
+  busy(): boolean;
   createRuntime: typeof createModelRuntime;
   onConnect: (listener: (port: chrome.runtime.Port) => void) => void;
 }
@@ -504,7 +505,21 @@ export function startInprocHost(deps: InprocHostDeps): void {
     }
   }
 
-  setInterval(() => client?.port.postMessage({ type: "inproc_keepalive" }), INPROC_KEEPALIVE_MS);
+  let lastMessage = Date.now();
+  let queued = 0;
+  const quiet = () => !queued && !deps.busy() && !pendingKeySaves.size && !deferredCreates.length
+    && runtime.phase !== "starting" && Date.now() - lastMessage >= 80_000;
+  setInterval(() => {
+    const owner = client;
+    if (!owner) return;
+    const beat = (idle: boolean) => {
+      if (owner === client) owner.port.postMessage({ type: "inproc_keepalive", idle });
+    };
+    if (!quiet()) { beat(false); return; }
+    const core = activeCore();
+    if (!core) { beat(true); return; }
+    void core.prepareSleep().then(ok => beat(ok && quiet()), () => beat(false));
+  }, INPROC_KEEPALIVE_MS);
 
   deps.onConnect(next => {
     if (next.name !== INPROC_PORT_NAME) return;
@@ -518,6 +533,7 @@ export function startInprocHost(deps: InprocHostDeps): void {
     activeCore()?.adoptClient(conn);
     let queue = Promise.resolve();
     next.onMessage.addListener((raw: Inbound) => {
+      lastMessage = Date.now();
       if (raw.type === "inproc_key_save_result") {
         if (typeof raw.requestId === "string" && typeof raw.ok === "boolean") { keySaveReplies.get(raw.requestId)?.(raw.ok); keySaveReplies.delete(raw.requestId); }
         return;
@@ -541,7 +557,8 @@ export function startInprocHost(deps: InprocHostDeps): void {
         savedKeyTransactions.delete(conversationId);
         for (const [id, pending] of pendingKeySaves) if (pending.conversationId === conversationId) cancelKeySave(id);
       }
-      queue = queue.then(() => handle(raw)).catch(error => {
+      queued++;
+      queue = queue.then(() => handle(raw)).finally(() => { queued--; }).catch(error => {
         conn.send({ type: "agent_event", event: { kind: "error", message: error instanceof Error ? error.message : String(error) } });
       });
     });

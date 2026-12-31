@@ -608,6 +608,25 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
     this.pumpTasks();
   }
   private pumpTasks(){if(this.connected)void this.taskQueue.pump().catch(()=>this.emit({type:'agent_event',conversationId:DEFAULT_CONVERSATION_ID,event:{kind:'error',message:'待办调度未能保存状态，请核对任务记录；不会自动重做。'}}));}
+  private canSleep(): boolean {
+    if (this.runningTasks() || this.editingHistory || this.pending.size || this.deletions.size ||
+      this.voicePlans.busy || this.taskMutations.size || this.pendingHandoffs.size || this.skillRuns.size ||
+      this.reading.busy || this.pagePoint.busy || this.pendingTextFollowUps.list().length ||
+      this.taskQueue.list().some(job => !["completed", "cancelled", "failed"].includes(job.state))) return false;
+
+    for (const { summary, runtime } of this.entries.values()) {
+      if (summary.state !== "idle" || summary.waiting || summary.continuing || runtime.session.isHeld() ||
+        runtime.control.isGroupHeld() || isActiveContinuation(this.progress.get(summary.id)?.snapshot().continuation)) return false;
+    }
+    return true;
+  }
+
+  async prepareSleep(): Promise<boolean> {
+    if (!this.canSleep()) return false;
+    await Promise.all([this.taskQueue.persisted(), ...[...this.entries.values()].map(e => e.runtime.session.flushPersistence?.())]);
+    return this.canSleep();
+  }
+
   private runningTasks(){return new Set([...this.pendingStarts,...[...this.entries.values()].flatMap(e => e.runtime.session.isStreaming()||this.progress.get(e.summary.id)?.currentState()==='running' ? [e.summary.id] : [])]).size;}
   readonly controls:TaskControlBroker;
   constructor(
@@ -727,14 +746,8 @@ return !!job&&job.request.originConversationId===origin&&job.receipt.runId===(th
     }
   }
 
-  private async reopen(summary: ConversationSummary): Promise<ConversationEntry> {
-    const restoring = !this.entries.has(summary.id) && !this.pending.has(summary.id);
-    const entry = await this.create(summary.id, summary.title, summary);
-    const reading = restoring ? this.store?.readingFor?.(summary.id) : undefined;
-
-    if (reading) await entry.runtime.session.importReading(reading);
-
-    return entry;
+  private reopen(summary: ConversationSummary): Promise<ConversationEntry> {
+    return this.create(summary.id, summary.title, summary);
   }
 
   private async openEntry(id: string): Promise<ConversationEntry | undefined> {
@@ -2657,6 +2670,18 @@ return receipt;
         this.disposeStaleRuntime(runtime);
         throw new Error("CONVERSATION_CLEARED");
       }
+      // WHY: Other requests sharing this creation must not see a session before its reading handoff is imported.
+      if (restored && this.store?.readingFor) {
+        try {
+          const reading = await this.store.readingFor(id);
+          if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
+          if (reading) await runtime.session.importReading(reading);
+          if (this.isInvalidCreation(generation)) throw new Error("CONVERSATION_CLEARED");
+        } catch (error) {
+          this.disposeStaleRuntime(runtime);
+          throw error;
+        }
+      }
       summary.model = runtime.session.modelName();
       runtime.onHandToUser?.((ask, targets, choices) => this.handToUser(id, ask, targets, choices));
       runtime.control.setTabCoordinator?.(async (owner, members, userNamedThisPage) => {
@@ -2942,7 +2967,7 @@ return receipt;
           if (message.reading) {
             await entry.runtime.session.importReading(message.reading);
             if (generation !== this.clearGeneration) throw new Error("CONVERSATION_CLEARED");
-            this.store?.saveReading(entry.summary.id, message.reading);
+            await this.store?.saveReading(entry.summary.id, message.reading);
           }
 
           return entry;
@@ -3002,7 +3027,7 @@ return receipt;
         if (message.type === "conversation_replace_history") {
           const entry = this.entries.get(message.conversationId) ?? await this.openEntry(message.conversationId);
           if (!entry) throw new Error("会话尚未加载，请重新打开后再试。");
-          const imported = this.store?.readingFor?.(message.conversationId);
+          const imported = await this.store?.readingFor?.(message.conversationId);
           await entry.runtime.session.replaceHistory(message.turns, imported ? undefined : message.windowStart);
           if (imported) await this.store?.forgetReading?.(message.conversationId);
           const progress = this.progress.get(message.conversationId)!;

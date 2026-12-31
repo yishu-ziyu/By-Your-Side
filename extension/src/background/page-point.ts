@@ -16,6 +16,7 @@ const SETTLE_MS = 800;
 const ANSWER_MAX = 6000;
 
 interface Dependencies {
+  ready?: () => Promise<boolean>;
   send(message: ClientMessage): boolean;
   sessionForPoint(windowId: number, cancelled: () => boolean): Promise<PageSession>;
   act(conversationId: string, text: string, context: PageContext, attachments: Attachment[]): Promise<boolean>;
@@ -136,6 +137,15 @@ export function installPagePoint(deps: Dependencies) {
       else if (message.phase === "cancel") dictating.delete(message.id);
       else if (message.phase === "stop") post(port, { type: "dictated", id: message.id, phase: "transcribing" });
 
+      if (message.phase === "start" && deps.ready) {
+        const ready = await deps.ready();
+        if (disconnected || dictating.get(message.id) !== port) return;
+        if (!ready) {
+          dictating.delete(message.id);
+          post(port, { type: "dictated", id: message.id, phase: "error", error: "听写服务还没就绪，请稍后再试。" });
+          return;
+        }
+      }
       const reply = await (chrome.runtime.sendMessage(command) as Promise<PointDictationReply | undefined>).catch(() => undefined);
 
       if (disconnected || message.phase === "cancel" || dictating.get(message.id) !== port) return;
@@ -323,6 +333,7 @@ export function installPagePoint(deps: Dependencies) {
       for (const [port, requestId] of waitingForModel) post(port, { type: "model_ready", requestId });
       waitingForModel.clear();
     },
+    busy: () => !!asks.size || !!runs.size || !!dictating.size,
     disconnected(): void {
       for (const [requestId, port] of asks) post(port, { type: "reply", requestId, state: "error", text: "", error: "助手断线了，这次没答完。稍等再问一次。" });
       asks.clear();

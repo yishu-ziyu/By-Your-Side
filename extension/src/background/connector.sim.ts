@@ -145,3 +145,24 @@ test("取消已开始的派发，空闲先于停止事件也不能拿开场白�
   const updates = harness.getPort().sent.filter(m => (m as { ended?: boolean }).ended) as Array<{ status: string; answer: string }>;
   assert.deepEqual(updates.map(u => [u.status,u.answer]), [["cancelled", ""]]);
 });
+
+test("唤醒期间取消的连接器请求不会补发", async () => {
+  const harness = createConnectorHarness();
+  const { installConnector } = await import("./connector.js");
+  const calls: unknown[] = [];
+  let wake!: (ready: boolean) => void;
+  const connector = installConnector({
+    ready: () => new Promise(resolve => { wake = resolve; }),
+    send: message => { calls.push(message); return true; },
+    show: () => {}, run: async () => true, stop: () => {}, busy: () => false,
+  });
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  harness.getPort().emit({ type: "run", taskId: "task_cold0001", text: "汇总" });
+  assert.ok(connector.busy());
+  harness.getPort().emit({ type: "cancel", taskId: "task_cold0001" });
+  wake(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(connector.busy(), false);
+  assert.equal(calls.length, 0);
+});

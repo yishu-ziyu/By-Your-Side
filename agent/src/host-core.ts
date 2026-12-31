@@ -39,6 +39,7 @@ export interface HostCore {
   onClientGone(conn: ClientConn): boolean;
   handleMessage(msg: ClientMessage): void;
   sendHelloOk(conn: ClientConn): void;
+  prepareSleep(): Promise<boolean>;
   disposeAll(): void;
 }
 
@@ -47,6 +48,7 @@ function userFacingError(message: string): string {
 }
 
 export async function startHostCore(options: HostCoreOptions): Promise<HostCore> {
+  let handling = 0;
   let current: ClientConn | null = null;
   let voice: VoiceService | null = null;
 
@@ -118,15 +120,21 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
         const conversationId = msg.conversationId ?? "default";
 
         if (options.onVoiceCommand?.(msg, conversationId)) return;
-        void voice?.handle(conversationId, msg);
+        handling++;
+        void voice.handle(conversationId, msg).finally(() => { handling--; });
 
         return;
       }
 
+      handling++;
       void conversations.handleMessage(msg).catch((err) => current?.send({
         type: "agent_event", conversationId: msg.conversationId,
         event: { kind: "error", message: userFacingError(err instanceof Error ? err.message : String(err)) },
-      }));
+      })).finally(() => { handling--; });
+    },
+    async prepareSleep() {
+      if (handling || voice?.busy) return false;
+      return await conversations.prepareSleep() && !handling && !voice?.busy;
     },
     sendHelloOk(conn) {
       const session = activeSession();

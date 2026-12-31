@@ -70,6 +70,7 @@ function speechCut(text:string):number {
 }
 
 type Dependencies = {
+  ready?: () => Promise<boolean>;
   send: (message: ClientMessage) => boolean;
   selected: () => string;
   import: (conversationId: string, record: ReadingRecord) => Promise<void>;
@@ -391,6 +392,37 @@ export function installReading(deps: Dependencies) {
     return {ok: true, record};
   };
 
+  const sendReading = async (record: ReadingRecord, raw: Parameters<typeof compose>[1]) => {
+    const composed = compose(record, raw);
+    const {turn, retry, last, busy, spoken} = composed;
+
+    if (composed.correction && busy) stop(record, false);
+    advance(record, composed);
+    const adopted = prefetched && prefetched.threadId === record.threadId && prefetched.key === transcriptKey(record) ? prefetched : null;
+
+    if (adopted) { clearTimeout(adopted.timer); adopted.decide('reading'); prefetched = null; } else cancelPrefetch();
+    record.requestId = adopted?.requestId ?? crypto.randomUUID();
+    beginDiagnostic(record);
+    hush();
+
+    if (spoken) speaking = {threadId: record.threadId, requestId: record.requestId, said: 0, busy: false};
+
+    const issued = record.requestId;
+    const connected = adopted || !deps.ready || await deps.ready();
+    // WHY: a stop or navigation during cold start must take precedence over a delayed request.
+    if (records.get(record.threadId) !== record || record.requestId !== issued || !readingBusy(record)) return {ok: true, record};
+    if (!adopted && (!connected || !deps.send({type: 'reading_request', requestId: record.requestId, transcript: record, conversationId: record.modelConversationId}))) {
+      Object.assign(turn, {state: 'error', answer: retry && last ? last.answer : '', error: '未连接到助手。内容已保留，连接恢复后可重试。'});
+    }
+
+    publish(record);
+
+    if (adopted?.latest) apply(record, adopted.latest);
+    await diagnostics.get(record.threadId)?.trace.flush();
+
+    return {ok: true, record};
+  };
+
   const documentKey = (sender: chrome.runtime.MessageSender) => sender.documentId ? `document:${sender.documentId}` : `url:${sender.url}`;
   chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     if (!raw || typeof raw.type !== 'string' || !raw.type.startsWith('reading_') || !sender.tab?.id || sender.frameId !== 0) return;
@@ -407,6 +439,9 @@ export function installReading(deps: Dependencies) {
     const opened = raw.type === 'reading_handoff' ? chrome.sidePanel.open({tabId: tab.id!}) : Promise.resolve();
     void (async () => {
       await ready;
+      if (deps.ready && ['reading_handoff','reading_kind'].includes(raw.type) && !await deps.ready()) {
+        throw new Error('助手尚未连接，请稍后重试。');
+      }
       const ownedDocument = (r: ReadingRecord) => r.source.tabId === tab.id && r.documentKey === documentKey(sender);
       const owned = (r: ReadingRecord) => ownedDocument(r) && r.source.url === sender.url;
       let record = typeof raw.threadId === 'string' ? records.get(raw.threadId) : [...records.values()].filter(owned).sort((a,b)=>a.updatedAt-b.updatedAt).at(-1);
@@ -466,32 +501,7 @@ export function installReading(deps: Dependencies) {
         return {ok: true};
       }
 
-      if (raw.type === 'reading_send') {
-        const composed = compose(record, raw);
-        const {turn, retry, last, busy, spoken} = composed;
-
-        if (composed.correction && busy) stop(record, false);
-        advance(record, composed);
-        const adopted = prefetched && prefetched.threadId === record.threadId && prefetched.key === transcriptKey(record) ? prefetched : null;
-
-        if (adopted) { clearTimeout(adopted.timer); adopted.decide('reading'); prefetched = null; } else cancelPrefetch();
-        record.requestId = adopted?.requestId ?? crypto.randomUUID();
-        beginDiagnostic(record);
-        hush();
-
-        if (spoken) speaking = {threadId: record.threadId, requestId: record.requestId, said: 0, busy: false};
-
-        if (!adopted && !deps.send({type: 'reading_request', requestId: record.requestId, transcript: record, conversationId: record.modelConversationId})) {
-          Object.assign(turn, {state: 'error', answer: retry && last ? last.answer : '', error: '未连接到助手。内容已保留，连接恢复后可重试。'});
-        }
-
-        publish(record);
-
-        if (adopted?.latest) apply(record, adopted.latest);
-        await diagnostics.get(record.threadId)?.trace.flush();
-
-        return {ok: true, record};
-      }
+      if (raw.type === 'reading_send') return sendReading(record, raw);
 
       if (raw.type === 'reading_handoff') {
         await opened;
@@ -628,6 +638,7 @@ export function installReading(deps: Dependencies) {
       else if (view.state === 'paused') { turn.step = '页面现在归你，操作完在侧栏点「交还」'; publish(record); }
       else if (run.sawRun && stateIs(view.state, 'idle', 'cancelled', 'failed', 'interrupted')) run.settle = setTimeout(() => { if (runs.get(conversationId) === run) finishAgent(record, view); }, SETTLE_MS);
     },
+    busy: () => !!speaking || !!prefetched || !!runs.size || !!opening.size || [...records.values()].some(readingBusy),
     disconnected() {
       cancelPrefetch();
       opening.clear();

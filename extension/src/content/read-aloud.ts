@@ -278,6 +278,10 @@ export function createReadAloud(root: ShadowRoot): ReadAloud {
 
     bar.hidden = true;
     phase = 'idle';
+    text = '';
+    segments = [];
+    chunks = [];
+    voice = undefined;
   }
 
   async function start(fallback: string, range: Range | null): Promise<void> {
