@@ -119,3 +119,24 @@ test("零尺寸的章节锚点滚到之后算已定位", async () => {
   assert.equal(await page.bysSourceVisit!.fragment("#late", false), "located");
   dispose();
 });
+
+test("写在 body 上但作用于整个窗口的 overflow 不算遮挡", async () => {
+  const win = setup();
+  const rect = (top: number, height: number) => ({ left: 0, top, width: 400, height, right: 400, bottom: top + height });
+  const body = { parentElement: null, clientTop: 0, clientLeft: 0, clientWidth: 400, clientHeight: 800, getBoundingClientRect: () => rect(-1300, 800) };
+  const html = {};
+  const target = { parentElement: body, isConnected: true, getClientRects: () => [1], getBoundingClientRect: () => rect(20, 40), scrollIntoView() {} };
+  const at = url + "#late";
+  Object.assign(location, { href: at, hash: "#late" });
+  Object.assign(document, { body, documentElement: html, getElementById: () => target, getElementsByName: () => [] });
+  Object.assign(globalThis, {
+    innerHeight: 800, innerWidth: 400,
+    getComputedStyle: (el: unknown) => ({ display: "block", position: "static", scrollBehavior: "auto", overflowX: el === body ? "hidden" : "visible", overflowY: el === body ? "auto" : "visible" }),
+    chrome: { runtime: { sendMessage: async () => ({ ok: true }) } },
+  });
+  const dispose = observeSourceInput();
+  assert.equal(prepareSourceVisit("a", Date.now() + 1, at), "ready");
+  Object.assign(win, { scrollY: 0 });
+  assert.equal(await page.bysSourceVisit!.fragment("#late", false), "located");
+  dispose();
+});

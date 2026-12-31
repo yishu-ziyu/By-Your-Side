@@ -2,6 +2,11 @@ import { D_EMPH } from "../shared/motion-tokens.js";
 
 type Box = Pick<Element, "getBoundingClientRect">;
 
+function rootOverflowVisible(): boolean {
+  const root = getComputedStyle(document.documentElement);
+  return root.overflowX === "visible" && root.overflowY === "visible";
+}
+
 function clippingParents(element: HTMLElement, target: Box) {
   const clips: { node: HTMLElement; x: boolean; y: boolean }[] = [];
   for (let node = target === element ? element.parentElement : element; node && node !== document.scrollingElement; node = node.parentElement) {
@@ -9,7 +14,9 @@ function clippingParents(element: HTMLElement, target: Box) {
     if (style.display === "contents" || style.display === "inline") continue;
     const x = style.overflowX !== "visible";
     const y = style.overflowY !== "visible";
-    if (x || y) clips.push({ node, x, y });
+    // WHY: html 没设 overflow 时，写在 body 上的 overflow 作用于整个窗口，body 自己并不裁切内容。
+    const viewportOwns = node === document.body && style.position !== "fixed" && rootOverflowVisible();
+    if ((x || y) && !viewportOwns) clips.push({ node, x, y });
     if (style.position === "fixed") break;
   }
   return clips;
