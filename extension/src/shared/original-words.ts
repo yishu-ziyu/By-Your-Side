@@ -14,7 +14,7 @@ export function originalWordsInPage(): void {
   const world = globalThis as typeof globalThis & { __bysTranslationState?: { blocks: Map<HTMLElement, { output?: HTMLElement; segments: TranslatedText[] }> } };
   if (world.__bysTranslation) return;
   type Piece = { text: string };
-  type Told = { original: string; translation: string; joined?: boolean };
+  type Told = { original: string; translation: string };
 
   const OUTPUT = '[data-bys-translation]';
   const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -22,6 +22,8 @@ export function originalWordsInPage(): void {
   const segmentOf = new WeakMap<Text, TranslatedText>();
   const pageText = new WeakMap<Text, string>();
   const originals = new Map<string, Map<string, Told[]>>();
+
+  const unchanged = (parts: readonly Told[]) => parts.every(p => p.original === p.translation);
 
   const originalText = (node: Text) => { const s = segmentOf.get(node); return s?.translation !== undefined && node.data === s.translation ? s.original : node.data; };
 
@@ -106,41 +108,12 @@ export function originalWordsInPage(): void {
     return { nodes, ours };
   };
 
-  // WHY: a translation is free to hold spaces wherever its language wants them. They go away with it, so that only what parts the pieces in the page itself still does. Written out on one line, a space of ours can look just like one of the page's; then both readings count.
-  type Letter = { at: number; offset: number };
-  type Placed = { before: string; after: string; joined?: boolean };
-  const clearSpaces = (kept: string[][], letters: readonly Letter[], placed: ReadonlyArray<Placed | undefined>) => {
-    const unsure: Letter[] = [];
-    const between = (left: Letter, right: Letter) => {
-      const spaces: Letter[] = [];
-      for (let at = left.at, offset = left.offset + 1; at < right.at || at === right.at && offset < right.offset; offset++) {
-        if (offset >= kept[at]!.length) { at++; offset = -1; continue; }
-        if (/^\s$/.test(kept[at]![offset]!)) spaces.push({ at, offset });
-      }
-      return spaces;
-    };
-    for (let i = 1; i < letters.length; i++) {
-      const left = placed[i - 1], right = placed[i];
-      if (!left && !right) continue;
-      const rest = between(letters[i - 1]!, letters[i]!), found = rest.length;
-      const clear = (space: string, nearRight: boolean) => {
-        const same = rest.filter(s => kept[s.at]![s.offset] === space), gone = nearRight ? same.at(-1) : same[0];
-        if (!gone) return false;
-        kept[gone.at]![gone.offset] = '';
-        rest.splice(rest.indexOf(gone), 1);
-        return true;
-      };
-      if (left === right) { for (const { at, offset } of rest) kept[at]![offset] = ''; continue; }
-      const [first] = rest;
-      const own = [...[...left?.after ?? ''].map(space => ({ space, nearRight: false })), ...[...right?.before ?? ''].reverse().map(space => ({ space, nearRight: true }))];
-      for (const { nearRight } of own.filter(({ space, nearRight }) => !clear(space, nearRight))) clear(' ', nearRight);
-      if (found && !rest.length && letters[i - 1]!.at === letters[i]!.at && !right?.joined) unsure.push(first!);
-    }
-    if (!unsure.length) return [kept];
-    const parted = kept.map(text => [...text]);
-    for (const { at, offset } of unsure) parted[at]![offset] = ' ';
-    return [parted, kept];
-  };
+  // WHY: what parted the original pieces cannot be known from a copy of their translation. These marks show where an original was put back and which letters of ours it stands for, so one copy can be read with the pieces touching, with a space between them, and as the copy itself parts them.
+  const PUT = '\x04', OURS = '\x05', OWN_SPACE = '\x06';
+  const bare = (text: string) => text.replaceAll(PUT, '').replaceAll(OWN_SPACE, ' ');
+  const asCopied = (text: string) => bare(text.replace(/\s*\x05/g, ''));
+  const touching = (texts: readonly string[]) => plain(bare(texts.map(text => text.replace(/\s*[\x04\x05]\s*/g, '')).join('')));
+  const spaced = (texts: readonly string[]) => plain(asCopied(texts.join(' ').replaceAll(PUT, ' \x04')));
 
   // WHY: a page may put our translation back as text of its own, by cloning, by a "Loading" label or by splitting it. Text that was there before the first translation is the page's, whatever it says.
   const copiesIn = (nodes: readonly Text[]) => {
@@ -156,56 +129,66 @@ export function originalWordsInPage(): void {
     const starts = new Map<number, number>();
     let length = 0;
     letters.forEach((l, i) => { starts.set(length, i); length += l.letter.length; });
-    const found: Array<{ from: number; to: number; options: Told[][] }> = [];
+    const found: Array<{ from: number; to: number; options: Array<{ parts: Told[]; repeats: boolean }> }> = [];
     for (const key of [...originals.keys()].filter(k => all.includes(k)).sort((a, b) => b.length - a.length)) {
       const size = [...key].length;
       for (let at = all.indexOf(key); at >= 0; at = all.indexOf(key, at + 1)) {
         const from = starts.get(at);
         if (from === undefined || !letters.slice(from, from + size).every(l => l.free) || found.some(f => f.from < from + size && f.to > from)) continue;
-        found.push({ from, to: from + size, options: [...originals.get(key)!.values()].map(parts => ({ parts, here: raw.includes(parts.map(p => p.translation).join('')) })).sort((a, b) => Number(b.here) - Number(a.here)).map(({ parts }) => parts) });
+        const before = all.slice(0, at), atEnd = from + size === letters.length;
+        const options = [...originals.get(key)!.values()].map(parts => ({ parts, here: raw.includes(parts.map(p => p.translation).join('')), repeats: parts.every(p => before.includes(squash(p.original))) }))
+          // WHY: words left as they were are the page's own, unless they are said twice: then the second time is our line, copied along.
+          .filter(({ parts, repeats }) => !unchanged(parts) || repeats && (before.endsWith(key) || size > 1 && atEnd)).sort((a, b) => Number(b.here) - Number(a.here));
+        if (options.length) found.push({ from, to: from + size, options });
       }
     }
     if (!found.length) {
       const pieces = nodes.map(node => ({ node, s: segmentOf.get(node) })).filter(({ node, s }) => s?.translation !== undefined && node.data.trim() && node.data !== s.original && node.data !== s.translation && s.translation.includes(node.data));
       return pieces.length ? [new Map(pieces.map(({ node, s }) => [node, s!.original]))] : [];
     }
-    const most = Math.max(...found.map(f => f.options.length));
-    return Array.from({ length: most }, (_, choice) => choice).flatMap(choice => {
+    // WHY: two pieces with the same translation need not have the same original, so each takes its own turn; past a few dozen ways they take turns together.
+    const ways = found.reduce((n, f) => n * f.options.length, 1), each = ways <= 32;
+    // WHY: beside the text it translates, a line of ours only repeats it, so one reading leaves it out.
+    return (found.some(f => f.options.some(o => o.repeats)) ? [true, false] : [false]).flatMap(leaveOut => Array.from({ length: each ? ways : Math.max(...found.map(f => f.options.length)) }, (_, choice) => {
       const kept = texts.map(text => [...text].flatMap(c => [c, ...Array<string>(c.length - 1).fill('')]));
-      const placed: Array<Placed | undefined> = letters.map(() => undefined);
+      const put = (text: string) => PUT + text.replace(/\s/g, OWN_SPACE) + PUT;
+      let turn = choice;
       for (const { from, to, options } of found) {
-        const parts = options[Math.min(choice, options.length - 1)]!;
-        // WHY: beside the text it translates, a line of ours only repeats it.
-        const beside = letters.slice(0, from).map(l => l.letter).join('').endsWith(squash(parts.map(p => p.original).join('')));
-        for (const { at, offset } of letters.slice(from, to)) kept[at]![offset] = '';
-        // WHY: each original goes where its own translation begins, so whatever parts the lines in the copy still parts them.
-        let start = from, before = '', last: Placed | undefined;
-        for (const { original, translation, joined } of beside ? [{ original: '', translation: parts.map(p => p.translation).join(''), joined: false }] : parts) {
-          const { at, offset } = letters[Math.min(start, to - 1)]!, size = [...squash(translation)].length;
-          kept[at]![offset] += original;
-          if (size) {
-            last = { before: before + /^\s*/.exec(translation)![0], after: /\s*$/.exec(translation)![0], joined };
-            placed.fill(last, start, start + size);
-            before = '';
-          } else if (last) last.after += translation;
-          else before += translation;
+        const { parts, repeats } = options[turn % options.length]!;
+        if (each) turn = Math.floor(turn / options.length);
+        for (const { at, offset } of letters.slice(from, to)) kept[at]![offset] = OURS;
+        if (leaveOut && repeats) continue;
+        // WHY: each original goes where its own translation begins, so whatever parts the lines in the copy still parts them; one whose translation is empty goes with the next, or the last.
+        let start = from, last = letters[from]!, waiting = '';
+        for (const { original, translation } of parts) {
+          const size = [...squash(translation)].length;
+          if (!size) { if (original.trim() || !translation) waiting += put(original); continue; }
+          last = letters[start]!;
+          kept[last.at]![last.offset] = waiting + put(original);
+          waiting = '';
           start += size;
         }
+        kept[last.at]![last.offset] += waiting;
       }
-      return clearSpaces(kept, letters, placed).map(texts => new Map(nodes.map((node, at) => [node, texts[at]!.join('')])));
-    });
+      return new Map(nodes.map((node, at) => [node, kept[at]!.join('')]));
+    }));
   };
 
   const wordsOf: OriginalWords['wordsOf'] = el => {
     const { nodes, ours: written } = textsIn(el);
     const copies = copiesIn(nodes);
     if (!written && !copies.length) return null;
-    const readings = [...copies.map(copy => (node: Text) => copy.get(node) ?? originalText(node)), originalText];
+    const marked = copies.map(copy => (node: Text) => copy.get(node) ?? originalText(node));
+    const readings = [...marked.map(words => (node: Text) => asCopied(words(node))), originalText];
     const whole = (words: (node: Text) => string) => nodes.map(words).join('');
     const live = (el as HTMLElement).innerText;
     const undrawn = live === undefined || live === el.textContent && !el.checkVisibility() && getComputedStyle(el).display !== 'contents';
     const ours = holdsOurs(readings, OUTPUT);
     const shown = (words: (node: Text) => string) => undrawn ? plain(whole(words)) : joined(piecesOf(el, words, OUTPUT, ours));
+    const guesses = marked.flatMap(words => {
+      const texts = undrawn ? nodes.map(words) : piecesOf(el, words, OUTPUT, ours).filter(p => p !== APART && p !== OPEN && p !== CLOSE).map(p => p.text);
+      return [touching(texts), spaced(texts)];
+    });
     // WHY: read the same way and box by box, the page as it now stands has to give what the browser gives. Where it does not, a guarded word standing anywhere in the control still counts, so nothing passes on a wrong reading.
     const parts = () => {
       if (undrawn || joined(piecesOf(el, node => node.data, '', ours)).normalize('NFKC') === plain(live).normalize('NFKC')) return [];
@@ -213,7 +196,7 @@ export function originalWordsInPage(): void {
       return texts.flatMap((text, at) => [plain(text), plain(texts.slice(at).join(''))]);
     };
     const innerText = shown(readings[0]!);
-    return { innerText, textContent: whole(readings[0]!), others: [...new Set([...readings.slice(1).map(shown), ...parts()])].filter(text => text && text !== innerText) };
+    return { innerText, textContent: whole(readings[0]!), others: [...new Set([...readings.slice(1).map(shown), ...guesses, ...parts()])].filter(text => text && text !== innerText) };
   };
 
   // WHY: a click can land on the line we added; it belongs to the control that line stands in, or to the link it copies.
@@ -227,18 +210,6 @@ export function originalWordsInPage(): void {
     return source;
   };
 
-  // WHY: whether two pieces touch on the page is known only while the originals stand there.
-  const joinedTo = (segments: readonly TranslatedText[]) => {
-    const said = segments.filter(s => squash(s.translation ?? '')), touching = new Set<TranslatedText>();
-    if (!said.slice(1).some((s, i) => /\s$/.test(said[i]!.translation!) || /^\s/.test(s.translation!))) return touching;
-    const place = new Map(said.map((s, i) => [s.node, `\x03${i}\x04`]));
-    let root = said[0]!.node.parentElement;
-    while (root && !said.every(s => root!.contains(s.node))) root = root.parentElement;
-    const text = root ? joined(piecesOf(root, node => place.get(node) ?? '', OUTPUT, () => true)) : '';
-    said.forEach((s, i) => { if (i && text.includes(place.get(said[i - 1]!.node)! + place.get(s.node)!)) touching.add(s); });
-    return touching;
-  };
-
   const record: TranslationRecord = {
     used: false, wordsOf, sourceOf, segmentOf, shownText,
     notePageText: () => {
@@ -250,14 +221,12 @@ export function originalWordsInPage(): void {
       record.used ||= groups.length > 0;
       const note = (parts: Told[]) => {
         const key = squash(parts.map(p => p.translation).join(''));
-        if (!key || parts.map(p => p.translation).join('') === parts.map(p => p.original).join('')) return;
-        originals.set(key, (originals.get(key) ?? new Map<string, Told[]>()).set(parts.map(p => (p.joined ? '\v' : '\f') + p.original).join(''), parts));
+        if (key) originals.set(key, (originals.get(key) ?? new Map<string, Told[]>()).set(parts.map(p => p.original).join('\f'), parts));
       };
       for (const segments of groups) {
-        const touching = joinedTo(segments);
-        const parts = segments.map(s => ({ original: s.original, translation: s.translation ?? '', joined: touching.has(s) }));
-        for (const part of parts) note([{ ...part, joined: false }]);
-        if (parts.length > 1) note(parts);
+        const parts = segments.map(s => ({ original: s.original, translation: s.translation ?? '' }));
+        for (const part of parts) if (!unchanged([part])) note([part]);
+        note(parts);
       }
     },
   };
