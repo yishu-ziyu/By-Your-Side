@@ -2,7 +2,7 @@ import { confirmAction } from "../shared/confirm-action.js";
 import type { AnswerSourceMap } from "../../../shared/answer-source.js";
 import { createMarginalia } from "./marginalia.js";
 import { attachSourceCitations, captureCitationContext, type CitationContext } from "./sonar-citations.js";
-import { attachAnswerSources, sourceTurns, sourcesForAnswer } from "./answer-sources.js";
+import { attachAnswerSources, clearSourceJump, sourceTurns, sourcesForAnswer } from "./answer-sources.js";
 import { factCheckAnswerId, renderFactCheck } from "./fact-check-note.js";
 import { RunOrbActivity, orbStateRuns } from "./run-orb.js";
 import { mountLiveGraph, type LiveGraph } from "./branch-view.js";
@@ -1223,6 +1223,7 @@ function renderConversations(): void {
 
 function resetConversationRender(): void {
   if (inspectChip || inspectTimer) queueInspect(null);
+  clearSourceJump();
   sourceTurns.clear();
   resetFillUndo();
   resetSendConfirmCards();
@@ -6435,6 +6436,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) memoryInline.noteReopenedAsks();
 });
 window.addEventListener("pagehide", () => {
+  clearSourceJump();
   memoryInline.asksUnanswered("panel_closed");
   uiEvent("ui_panel_close", { openMs: Date.now() - panelOpenedAt });
 });

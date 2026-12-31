@@ -1,3 +1,6 @@
+import { observeSourceInput } from "./source-input.js";
+import { prepareSourceVisit, revokeSourceVisit } from "./source-visit.js";
+import type { SourcePage, SourceVisit } from "../shared/source-visit.js";
 import { scrollToSource, sourceInView } from "./source-scroll.js";
 import { isPageInteractionMessage, type PageElementSource } from '../../../shared/protocol.js';
 import { LEAD_COLOR } from '../../../shared/cast.js';
@@ -16,6 +19,7 @@ const SETTLE_MS = 1500;
 type Box = Pick<Element, 'getBoundingClientRect'>;
 
 export function installSonarPinpoint(): void {
+  observeSourceInput();
   let host: HTMLElement | null = null;
   let raf: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,15 +80,20 @@ export function installSonarPinpoint(): void {
     requestAnimationFrame(() => { hostEl.style.opacity = '1'; });
   }
 
-  function reveal(source: PageElementSource, element: HTMLElement, respond: (reply: { ok: boolean; error?: string }) => void): void {
+  function reveal(source: PageElementSource, element: HTMLElement, respond: (reply: { ok: boolean; error?: string; cancelled?: boolean }) => void, visit: SourceVisit): void {
     clear();
     const box = sourceBox(source, element);
-    scrollToSource(element, box, reduced.matches);
+    if (!sourceInView(element, box)) scrollToSource(element, box, reduced.matches, visit.signal);
     let previous = box.getBoundingClientRect();
     let still = 0;
 
     const finish = () => {
       cancelPending = undefined;
+      if (visit.check() !== "ready") {
+        clear();
+        respond({ ok: false, cancelled: true, error: "定位已取消。" });
+        return;
+      }
       let verified = false;
       try { verified = resolveSource(source) === element && sourceInView(element, box); } catch { verified = false; }
       if (!verified) {
@@ -92,6 +101,7 @@ export function installSonarPinpoint(): void {
         respond({ ok: false, error: '原文已变化或不可见，未能定位。' });
         return;
       }
+      visit.stop("located");
       showCircle(box);
       respond({ ok: true });
     };
@@ -172,6 +182,18 @@ export function installSonarPinpoint(): void {
 
     if (message?.type !== 'PINPOINT_DOM_TARGET') return;
 
+    if (message.action === 'revoke') {
+      revokeSourceVisit(message.sourceJump, message.order);
+      respond({ ok: true });
+      return;
+    }
+
+    if (message.action === 'prepare') {
+      const state = prepareSourceVisit(message.sourceJump, message.order, message.url, message.previousJump);
+      respond({ ok: true, state, url: location.href });
+      return;
+    }
+
     if (message.action === 'identity') { respond({ ok: true, ...documentIdentity() });
 
       return; }
@@ -202,6 +224,11 @@ export function installSonarPinpoint(): void {
     }
 
     if (message.action !== 'reveal') return;
+    const visit = (globalThis as SourcePage).bysSourceVisit;
+    if (!visit || visit.id !== message.sourceJump || visit.check() !== "ready") {
+      respond({ ok: false, cancelled: true, error: "定位已取消。" });
+      return;
+    }
     unpeek();
     const element = resolveSource(message.source);
 
@@ -209,7 +236,7 @@ export function installSonarPinpoint(): void {
 
       return; }
 
-    reveal(message.source, element, respond);
+    reveal(message.source, element, respond, visit);
     return true;
   });
   window.addEventListener('pagehide', () => { clear(); unpeek(); });

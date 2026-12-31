@@ -11,7 +11,7 @@ import { type Block, type Card, type CardField, type CardInput, type Cell, type 
 import { escapeHtml as esc } from "../shared/display.js";
 import { keepOpenedImages } from "../shared/answer-html.js";
 import { captureCitationContext, clearFailure, noteFailure } from "./sonar-citations.js";
-import { openCitedSource, peekCitedSource } from "./answer-sources.js";
+import { openCitedSource, peekCitedSource, revealKnownSource } from "./answer-sources.js";
 import { isMiniAppsOn, MINI_APPS_KEY } from "../shared/mini-apps.js";
 import { answerUiNet } from "./answer-ui-net.js";
 import { sketchHtml, sketchNotesHtml } from "./answer-sketch.js";
@@ -336,7 +336,7 @@ async function drawDiagram(figure: HTMLElement): Promise<void> {
   }
 }
 
-function openCite(node: SVGElement): void {
+function openCite(node: SVGElement, event: Event): void {
   const figure = node.closest<HTMLElement>(".gc-diagram");
   const cite = figure && [...figure.querySelectorAll<HTMLElement>(":scope > .gc-cites > li")].find((li) => li.dataset.node === node.dataset.id);
   const quote = figure?.querySelector<HTMLElement>(":scope > .gc-quote");
@@ -360,7 +360,7 @@ function openCite(node: SVGElement): void {
     else link.removeAttribute("href");
   }
 
-  if (url && anchor) void openCitedSource(node, { url, anchor, before: before ?? "", near: near ?? "" });
+  if (url && anchor) void openCitedSource(node, { url, anchor, before: before ?? "", near: near ?? "" }, event);
 }
 
 const VALID_REF_ID = /^[A-Za-z_][\w-]*$/;
@@ -1008,19 +1008,11 @@ async function linkRow(row: HTMLElement): Promise<void> {
   row.title = `到原页看：${result.source.title || tab.title || ""}`.trim();
 }
 
-async function revealRow(row: HTMLElement): Promise<void> {
+async function revealRow(row: HTMLElement, event: Event): Promise<void> {
   const linked = rowSources.get(row);
 
   if (!linked) return;
-  const reply = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: linked.source, tabId: linked.tabId }).catch(() => null);
-
-  if (!reply?.ok) { noteFailure(row, reply?.error ?? "原文已变化，请重新核对。");
-
- return; }
-  clearFailure(row);
-  const tab = await chrome.tabs.get(linked.tabId).catch(() => null);
-
-  if (tab && (tab.windowId !== await targetWindowId() || isPopout)) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+  await revealKnownSource(row, linked.source, linked.tabId, event);
 }
 
 const appStates = new WeakMap<HTMLElement, string>();
@@ -1596,13 +1588,13 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
 
     const row = (event.target as Element).closest<HTMLElement>(".gen-card .gc-linked");
 
-    if (row && event.target === row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void revealRow(row);
+    if (row && event.target === row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void revealRow(row, event);
 
  return; }
 
     if (!node || (event.key !== "Enter" && event.key !== " ")) return;
     event.preventDefault();
-    openCite(node);
+    openCite(node, event);
   });
   root.addEventListener("input", (event) => {
     const el = event.target;
@@ -1643,13 +1635,13 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
   root.addEventListener("click", async (event) => {
     const node = (event.target as Element).closest<SVGElement>(".gc-diagram [data-cited]");
 
-    if (node) { openCite(node);
+    if (node) { openCite(node, event);
 
  return; }
     const original = (event.target as Element).closest<HTMLAnchorElement>(".gc-source-link");
     const selected = original?.closest(".gc-diagram")?.querySelector<SVGElement>("[data-cited].gc-sel");
 
-    if (selected && !event.metaKey && !event.ctrlKey && !event.shiftKey) { event.preventDefault(); openCite(selected);
+    if (selected && !event.metaKey && !event.ctrlKey && !event.shiftKey) { event.preventDefault(); openCite(selected, event);
 
  return; }
     const face = (event.target as Element).closest<HTMLButtonElement>(".gen-card .gc-face, .gen-card .gc-audit-btn");
@@ -1677,7 +1669,7 @@ export function bindAnswerCards(root: HTMLElement, say: (text: string) => boolea
     const button = (event.target as Element).closest<HTMLButtonElement>(".gen-card .gc-btn");
     const row = (event.target as Element).closest<HTMLElement>(".gen-card .gc-linked");
 
-    if (!button && row && !(event.target as Element).closest(".num-cite")) { void revealRow(row);
+    if (!button && row && !(event.target as Element).closest(".num-cite")) { void revealRow(row, event);
 
  return; }
 
@@ -1744,12 +1736,12 @@ function bindProseCites(root: HTMLElement): void {
     if (!hit) return;
     event.preventDefault();
     peekCitedSource(null);
-    void openCitedSource(hit.el, hit);
+    void openCitedSource(hit.el, hit, event);
   });
   root.addEventListener("click", (event) => {
     const hit = proseCiteOf(event.target as Element);
     if (!hit) return;
     peekCitedSource(null);
-    void openCitedSource(hit.el, hit);
+    void openCitedSource(hit.el, hit, event);
   });
 }

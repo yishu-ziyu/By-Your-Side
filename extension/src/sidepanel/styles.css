@@ -2797,6 +2797,15 @@ details.run-steps.done .run-body > details.thinking.narration { display: block; 
 .msg.assistant .answer-source:hover .answer-source-host-text { display: none; }
 .msg.assistant .answer-source:hover .answer-source-host::after { content: attr(data-hover); font-size: var(--fs-micro); color: var(--text-tertiary); }
 .msg.assistant .answer-source:focus-visible, .msg.assistant .answer-sources > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--s-1); }
+.source-retry {
+  position: fixed; z-index: 50; bottom: 96px; left: var(--s-3); right: var(--s-3);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); padding: var(--s-3);
+  border-radius: var(--r); background: var(--content-bg); color: var(--text-primary);
+  border: 1px solid var(--content-border); box-shadow: var(--sh-1); font-size: var(--fs-ui);
+}
+.source-retry button { padding: var(--s-1) var(--s-2); border: 0; font: inherit; border-radius: var(--r-sm); cursor: pointer; background: var(--content-subtle); color: inherit; }
+.source-retry button:first-of-type { margin-left: auto; color: var(--accent); }
+.source-retry button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .source-toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 50; padding: 6px 12px; border-radius: 999px; background: var(--text-primary); color: var(--content-subtle); font-size: var(--fs-meta); box-shadow: 0 4px 14px rgba(0,0,0,.12); pointer-events: none; opacity: 1; transition: opacity var(--d-micro) var(--e-enter), transform var(--d-micro) var(--e-enter); }
 .source-toast.is-leaving { opacity: 0; transform: translate(-50%, var(--s-1)); }
 @starting-style { .source-toast { opacity: 0; transform: translate(-50%, var(--s-1)); } }
