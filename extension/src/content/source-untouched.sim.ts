@@ -71,3 +71,29 @@ test("只换章节号的 replaceState 不打断定位，换页或新增记录仍
     dispose();
   }
 });
+
+test("章节藏在内部滚动框里时先滚出来，再报已定位", async () => {
+  const win = setup();
+  let scrolled = false;
+  const rect = (top: number, height: number) => ({ left: 0, top, width: 400, height, right: 400, bottom: top + height });
+  const box = { parentElement: null, clientTop: 0, clientLeft: 0, clientWidth: 400, clientHeight: 200, getBoundingClientRect: () => rect(0, 200) };
+  const target = {
+    parentElement: box, isConnected: true, clientTop: 0, clientLeft: 0, clientWidth: 400, clientHeight: 40,
+    getClientRects: () => [1], getBoundingClientRect: () => rect(scrolled ? 20 : 500, 40),
+    scrollIntoView() { scrolled = true; },
+  };
+  const at = url + "#late";
+  Object.assign(location, { href: at, hash: "#late" });
+  Object.assign(document, { getElementById: () => target, getElementsByName: () => [], documentElement: {} });
+  Object.assign(globalThis, {
+    innerHeight: 800, innerWidth: 400,
+    getComputedStyle: (el: unknown) => ({ display: "block", position: "static", scrollBehavior: "auto", overflowX: "visible", overflowY: el === box ? "auto" : "visible" }),
+    chrome: { runtime: { sendMessage: async () => ({ ok: true }) } },
+  });
+  const dispose = observeSourceInput();
+  assert.equal(prepareSourceVisit("a", Date.now() + 1, at), "ready");
+  Object.assign(win, { scrollY: 0 });
+  assert.equal(await page.bysSourceVisit!.fragment("#late", false), "located");
+  assert.ok(scrolled, "被内部滚动框挡住的章节应当滚出来");
+  dispose();
+});

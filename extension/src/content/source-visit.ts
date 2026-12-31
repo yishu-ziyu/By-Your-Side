@@ -1,5 +1,6 @@
 import { activeVisit, SOURCE_VISIT_TTL, wallTime, type SourcePage, type VisitResult } from "../shared/source-visit.js";
 import { inputSince } from "./source-input.js";
+import { sourceInView } from "./source-scroll.js";
 
 let revokedThrough = -Infinity;
 let writtenFragment: { id: string; from: string; to: string; entry?: string; at: number } | undefined;
@@ -74,12 +75,16 @@ export function prepareSourceVisit(id: string, order: number, expected: string, 
       if (target?.getClientRects().length) {
         if (waited && (!await confirm() || check() !== "ready")) return result;
         if (!target.isConnected || find() !== target) { stop("missing"); return result; }
-        const rect = target.getBoundingClientRect();
-        if (rect.top < 0 || rect.top >= innerHeight || getComputedStyle(document.documentElement).scrollBehavior === "smooth") {
+        // WHY: 整节可能比屏幕高，只看开头；在屏幕范围内的开头仍可能被内部滚动框挡住。
+        const head = { getBoundingClientRect: () => {
+          const r = target.getBoundingClientRect();
+          return { left: r.left, top: r.top, width: r.width, height: Math.min(r.height, 32) } as DOMRect;
+        } };
+        const shown = () => sourceInView(target as HTMLElement, head);
+        if (!shown() || getComputedStyle(document.documentElement).scrollBehavior === "smooth") {
           target.scrollIntoView({ block: "start", behavior: "instant" });
         }
-        const top = target.getBoundingClientRect().top;
-        stop(top >= 0 && top < innerHeight ? "located" : "missing");
+        stop(shown() ? "located" : "missing");
         break;
       }
       waited = true;
