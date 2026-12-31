@@ -16,6 +16,7 @@ export class FakeText {
   get textContent() { return this.data; }
   get length() { return this.data.length; }
   get isConnected() { return !!this.parentElement; }
+  get parentNode() { return this.parentElement; }
   get previousSibling() { return beside(this, -1); }
   get nextSibling() { return beside(this, 1); }
   contains(other: unknown) { return other === this; }
@@ -61,6 +62,7 @@ export class FakeElement {
     });
   }
   get isContentEditable(): boolean { return this.getAttribute("contenteditable") === "true" || !!this.parentElement?.isContentEditable; }
+  get parentNode() { return this.parentElement; }
   get previousSibling() { return beside(this, -1); }
   get nextSibling() { return beside(this, 1); }
   get children() { return this.childNodes.filter((node): node is FakeElement => node instanceof FakeElement); }
@@ -73,7 +75,7 @@ export class FakeElement {
     if (this.namespaceURI === "svg") return undefined as unknown as string;
     if (!this.drawsText) return this.textContent;
     const read = (el: FakeElement): string => !el.drawsText ? "" : el.childNodes.map(node => node instanceof FakeText ? (el.computed.visibility === "visible" ? node.data : "")
-      : /^(inline|contents)/.test(node.computed.display ?? "") ? read(node) : "\n" + read(node) + "\n").join("");
+      : node.tagName === "WBR" ? "" : /^(inline|contents)/.test(node.computed.display ?? "") ? read(node) : "\n" + read(node) + "\n").join("");
     return read(this).trim();
   }
 
