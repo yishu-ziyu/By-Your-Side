@@ -1520,9 +1520,11 @@ export type MarginaliaMode = 'off' | 'source' | 'ai';
 export interface ViewportSectionUpdate { source: PageElementSource; position: number; viewportHeight: number; index: number; tabId: number }
 
 export type PageInteractionMessage =
+  | { type: 'PINPOINT_DOM_TARGET'; action: 'revoke'; tabId: number; sourceJump: string; order: number }
+  | { type: 'PINPOINT_DOM_TARGET'; action: 'prepare'; tabId: number; url: string; sourceJump: string; order: number; previousJump?: string; documentId?: string }
   | { type: 'PINPOINT_DOM_TARGET'; action: 'identity'; tabId: number; url: string }
   | { type: 'PINPOINT_DOM_TARGET'; action: 'resolve'; query: string; before?: string; near?: string; context?: string[]; strictContext?: boolean; tabId: number; document: string; url: string }
-  | { type: 'PINPOINT_DOM_TARGET'; action: 'reveal'; source: PageElementSource; tabId: number }
+  | { type: 'PINPOINT_DOM_TARGET'; action: 'reveal'; source: PageElementSource; tabId: number; sourceJump: string }
   | { type: 'PINPOINT_DOM_TARGET'; action: 'peek'; source: PageElementSource | null; tabId: number }
   | { type: 'VIEWPORT_ACTIVE_SECTION'; action: 'update'; source: PageElementSource; position: number; viewportHeight: number; index: number }
   | { type: 'VIEWPORT_ACTIVE_SECTION'; action: 'track'; tabId: number; mode: MarginaliaMode }
@@ -1563,7 +1565,9 @@ export function isPageDocumentIdentity(value: unknown): value is PageDocumentIde
 }
 
 function isPinpointMessage(message: Partial<Extract<PageInteractionMessage, { type: 'PINPOINT_DOM_TARGET' }>>, token: (input: unknown) => input is string): boolean {
-  if (message.action === 'reveal') return isPageElementSource(message.source);
+  if (message.action === 'revoke') return token(message.sourceJump) && Number.isFinite(message.order);
+  if (message.action === 'prepare') return (message.documentId === undefined || token(message.documentId)) && token(message.sourceJump) && (message.previousJump === undefined || token(message.previousJump)) && Number.isFinite(message.order) && typeof message.url === 'string' && message.url.length > 0 && message.url.length <= 4000;
+  if (message.action === 'reveal') return isPageElementSource(message.source) && token(message.sourceJump);
 
   if (message.action === 'peek') return message.source === null || isPageElementSource(message.source);
 

@@ -1,3 +1,4 @@
+import { revealKnownSource } from "./answer-sources.js";
 import { isPageElementSource, isPageDocumentIdentity, type PageElementSource } from '../../../shared/protocol.js';
 import type { UserDeliverySourceRef } from '../../../shared/voice.js';
 import {
@@ -149,25 +150,14 @@ export async function attachSourceCitations(
     rest.replaceWith(mark);
     mark.append(rest);
 
-    let busy = false;
-
-    const reveal = async () => {
-      if (busy) return;
-      busy = true;
+    const reveal = (event: Event) => {
       uiEvent('ui_num_cite', { action: 'reveal' });
-
-      try {
-        const reply = await chrome.runtime.sendMessage({ type: 'PINPOINT_DOM_TARGET', action: 'reveal', source, tabId });
-
-        if (reply?.ok) clearFailure(mark);
-        else noteFailure(mark, reply?.error ?? '未能定位原文。');
-      } catch { noteFailure(mark, '来源页面连接已断开，请重新核对。'); }
-      finally { busy = false; }
+      return revealKnownSource(mark, source, tabId, event);
     };
 
-    mark.onclick = () => { clearTimeout(peekTimer); peeking = null; void reveal(); };
+    mark.onclick = ev => { clearTimeout(peekTimer); peeking = null; void reveal(ev); };
     mark.onmouseenter = mark.onfocus = () => peek(source, tabId);
     mark.onmouseleave = mark.onblur = () => peek(null, tabId);
-    mark.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); void reveal(); } };
+    mark.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); void reveal(ev); } };
   }
 }

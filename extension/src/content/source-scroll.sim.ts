@@ -34,3 +34,28 @@ test("原句落在浏览器窗口内但被阅读区截掉时，不能报告定�
   scrollToSource(text, clipped, true);
   assert.equal(sourceInView(text, clipped), false);
 });
+
+test("新定位已接手时即使旧动画的下一帧被调用，也不能再改变位置", () => {
+  const text = h("p", { rect: [0, 2400, 300, 40] });
+  installFakePage(h("body", {}, text));
+  Object.assign(document.documentElement, { scrollHeight: 5000 });
+  let frame: FrameRequestCallback = () => assert.fail("未开始定位");
+  let position = 0;
+  let cancelled = false;
+  Object.assign(globalThis, {
+    requestAnimationFrame: (cb: FrameRequestCallback) => { frame = cb; return 1; },
+    cancelAnimationFrame: () => { cancelled = true; },
+    scrollTo: (options: ScrollToOptions) => { position = options.top!; },
+  });
+  const control = new AbortController();
+  const element = text as unknown as HTMLElement;
+  scrollToSource(element, element, false, control.signal);
+  frame(0);
+  frame(100);
+  assert.ok(position > 0 && position < 2000);
+  control.abort();
+  assert.ok(cancelled);
+  position = 4600;
+  frame(300);
+  assert.equal(position, 4600);
+});

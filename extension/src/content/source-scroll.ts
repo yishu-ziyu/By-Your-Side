@@ -1,3 +1,5 @@
+import { D_EMPH } from "../shared/motion-tokens.js";
+
 type Box = Pick<Element, "getBoundingClientRect">;
 
 function clippingParents(element: HTMLElement, target: Box) {
@@ -34,10 +36,34 @@ export function sourceInView(element: HTMLElement, target: Box): boolean {
   return cx >= left && cx < right && cy >= top && cy < bottom;
 }
 
-export function scrollToSource(element: HTMLElement, target: Box, reduced: boolean): void {
+// WHY: 浏览器原生平滑滚动在取消后仍可能追加一帧，把下一次定位推离目标。
+function moveViewport(top: number, signal: AbortSignal): void {
+  const from = window.scrollY;
+  const delta = Math.max(0, Math.min(top, document.documentElement.scrollHeight - innerHeight)) - from;
+  let started: number | undefined;
+  const stop = () => cancelAnimationFrame(frame);
+  const advance = (time: number) => {
+    if (signal.aborted) return;
+    started ??= time;
+    const t = Math.min(1, (time - started) / D_EMPH);
+    window.scrollTo({ top: from + delta * t * t * (3 - 2 * t), behavior: "instant" });
+    if (t < 1) frame = requestAnimationFrame(advance);
+    else signal.removeEventListener("abort", stop);
+  };
+  let frame = requestAnimationFrame(advance);
+  signal.addEventListener("abort", stop, { once: true });
+}
+
+export function scrollToSource(element: HTMLElement, target: Box, reduced: boolean, signal?: AbortSignal): void {
+  if (signal?.aborted) return;
   const clips = clippingParents(element, target);
   const precise = target !== element && (clips.length > 0 || element.getBoundingClientRect().height > innerHeight / 2);
-  element.scrollIntoView({ behavior: reduced || precise ? "instant" : "smooth", block: "center", inline: "nearest" });
+  const rect = element.getBoundingClientRect();
+  if (signal && !reduced && !precise && !clips.length && rect.left >= 0 && rect.right <= innerWidth) {
+    moveViewport(window.scrollY + rect.top + (rect.height - innerHeight) / 2, signal);
+    return;
+  }
+  element.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
   if (!precise) return;
 
   // WHY: The cited range can be thousands of pixels from the middle of its element. Each scrollport has its own coordinates.

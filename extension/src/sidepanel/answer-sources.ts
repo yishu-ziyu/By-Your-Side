@@ -1,5 +1,6 @@
+import type { SourcePage, SourceRequest, VisitResult } from "../shared/source-visit.js";
 import { AnswerSourceTurns, capturedCite, type AnswerSourceMap } from "../../../shared/answer-source.js";
-import { canonicalPageKey, extractClaimQuotes } from "../../../shared/citation-match.js";
+import { extractClaimQuotes } from "../../../shared/citation-match.js";
 
 export const sourceTurns = new AnswerSourceTurns();
 const answerSources = new WeakMap<HTMLElement, AnswerSourceMap>();
@@ -20,23 +21,120 @@ import { answerPanelSection, refreshAnswerPanel, siteGlyph } from "./answer-acti
 import { createElement as icon, ExternalLink } from "lucide";
 import { bindMotionIcon } from "./motion-icon.js";
 
-async function bringSourceTab(url: string): Promise<{ tab: chrome.tabs.Tab; reused: boolean } | null> {
-  const key = canonicalPageKey(url);
+// WHY: 复用标签必须是同一地址。末尾斜杠可能区分两个文档，普通章节片段才可忽略。
+function sourcePageKey(url: string): string | null {
+  if (!URL.canParse(url)) return null;
+  const page = new URL(url);
+  if (!["http:", "https:"].includes(page.protocol) || page.username || page.password) return null;
+  if (!/^#[/!]/.test(page.hash)) page.hash = "";
+  return page.href;
+}
+
+interface SourceJump {
+  id: string;
+  order: number;
+  previousJump?: string;
+  tabId?: number;
+  windowId?: number;
+  documentId?: string;
+}
+
+let citeJump: SourceJump | undefined;
+let retryNotice: HTMLElement | undefined;
+
+async function ownership(jump: SourceJump, action: SourceRequest["action"]): Promise<boolean> {
+  const { windowId, id, order } = jump;
+  if (!windowId) return false;
+  const reply = await chrome.runtime.sendMessage({ type: "SOURCE_REQUEST", action, windowId, id, order } satisfies SourceRequest).catch(() => null);
+  return reply?.ok === true && jump === citeJump;
+}
+
+function cancelJump(jump?: SourceJump): void {
+  if (jump) void ownership(jump, "cancel");
+}
+
+export function clearSourceJump(): void {
+  cancelJump(citeJump);
+  citeJump = undefined;
+  retryNotice?.remove();
+  retryNotice = undefined;
+}
+
+async function nextJump(event: Event): Promise<SourceJump | null> {
+  // WHY: 面板忙时，网页可能在点击已经发生但处理函数尚未运行时收到用户输入。
+  const clicked = performance.timeOrigin + event.timeStamp;
+  if (citeJump && clicked < citeJump.order) return null;
+  const order = Math.max((citeJump?.order ?? 0) + 0.001, clicked);
+  // WHY: 连点时中间一次可能还在查找标签，只有已向页面发出登记的请求才可能改过地址。
+  const previousJump = citeJump?.tabId ? citeJump.id : citeJump?.previousJump;
+  clearSourceJump();
+  const jump: SourceJump = { id: crypto.randomUUID(), order, previousJump };
+  citeJump = jump;
+  jump.windowId = await targetWindowId();
+  if (jump !== citeJump || !await ownership(jump, "claim")) return null;
+  return jump;
+}
+
+function visitFeedback(result: VisitResult, from: Element, jump: SourceJump, retry: (event: Event) => void): void {
+  if (jump !== citeJump || !from.isConnected) return;
+  if (result === "intervened") { toast("已保留你的阅读位置"); return; }
+  if (result === "located") { toast("已打开来源页"); return; }
+  if (result !== "unknown" && result !== "missing") return;
+  const note = document.createElement("div");
+  note.className = "source-retry";
+  note.setAttribute("role", "status");
+  note.textContent = result === "missing" ? "暂时没找到目标章节" : "已暂停自动跳转，保留当前位置";
+  const go = document.createElement("button");
+  go.type = "button";
+  go.textContent = "定位到原文";
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.textContent = "关闭";
+  dismiss.onclick = () => {
+    if (jump === citeJump) clearSourceJump();
+    note.remove();
+    if (from instanceof HTMLElement) from.focus({ preventScroll: true });
+  };
+  go.onclick = event => {
+    note.remove();
+    if (jump === citeJump && from.isConnected) retry(event);
+  };
+  note.append(go, dismiss);
+  retryNotice?.remove();
+  retryNotice = note;
+  document.body.append(note);
+}
+
+async function bringSourceTab(url: string, jump: SourceJump, retry?: SourceJump): Promise<{ tab: chrome.tabs.Tab; reused: boolean } | null> {
+  const key = sourcePageKey(url);
   if (!key) return null;
-  const targetWindow = await targetWindowId();
+  const targetWindow = jump.windowId;
   const tabs = await chrome.tabs.query({});
-  const open = tabs.filter(tab => tab.id && tab.url && canonicalPageKey(tab.url) === key);
-  const reuse = open.find(tab => tab.active && tab.windowId === targetWindow) ?? open.find(tab => tab.windowId === targetWindow) ?? open[0];
+  if (jump !== citeJump) return null;
+  const open = tabs.filter(tab => tab.id && tab.url && sourcePageKey(tab.url) === key);
+  const reuse = retry ? open.find(tab => tab.id === retry.tabId) : open.find(tab => tab.active && tab.windowId === targetWindow) ?? open.find(tab => tab.windowId === targetWindow) ?? open[0];
+
+  if (retry) {
+    if (!reuse?.id || !retry.documentId) return null;
+    const [match] = await chrome.scripting.executeScript({
+      target: { tabId: reuse.id, documentIds: [retry.documentId] }, injectImmediately: true, func: () => location.href,
+    }).catch(() => []);
+    if (match?.result !== reuse.url) return null;
+    jump.documentId = retry.documentId;
+  }
 
   if (reuse?.id) {
-    const tab = await chrome.tabs.update(reuse.id, { active: true });
+    if (!await ownership(jump, "check")) return null;
+    const tab = reuse.active ? reuse : await chrome.tabs.update(reuse.id, { active: true });
 
+    if (jump !== citeJump || !tab?.url || sourcePageKey(tab.url) !== key) return null;
     if (reuse.windowId !== targetWindow || isPopout) await chrome.windows.update(reuse.windowId, { focused: true }).catch(() => undefined);
 
-    return tab ? { tab, reused: true } : null;
+    return { tab: reuse, reused: true };
   }
 
   const [active] = await chrome.tabs.query({ active: true, windowId: targetWindow ?? chrome.windows.WINDOW_ID_CURRENT });
+  if (jump !== citeJump || !await ownership(jump, "check")) return null;
   const created: chrome.tabs.CreateProperties = { url, active: true };
 
   if (targetWindow) created.windowId = targetWindow;
@@ -47,28 +145,59 @@ async function bringSourceTab(url: string): Promise<{ tab: chrome.tabs.Tab; reus
   return { tab, reused: false };
 }
 
-async function waitForLoad(tabId: number, expectedUrl: string, timeoutMs = 10_000): Promise<chrome.tabs.Tab | null> {
-  const expected = canonicalPageKey(expectedUrl);
-  const matches = (tab: chrome.tabs.Tab | null) => expected && tab?.url && canonicalPageKey(tab.url) === expected ? tab : null;
+// WHY: 页面预先登记本次请求；迟到的脚本只能检查登记结果，不能在抵达时重开一次监听。
+function checkSourceVisit(expected: string, id: string, registered: boolean): VisitResult {
+  if (document.hidden || location.href !== expected) return "stale";
+  const visit = (globalThis as SourcePage).bysSourceVisit;
+  if (!registered || !visit) return "unknown";
+  return visit.id === id ? visit.check() : "stale";
+}
+
+async function waitForLoad(tabId: number, expectedUrl: string, jump: SourceJump, original?: chrome.tabs.Tab, timeoutMs = 10_000): Promise<chrome.tabs.Tab | null | VisitResult> {
+  const expected = sourcePageKey(expectedUrl);
   const deadline = Date.now() + timeoutMs;
+  // WHY: 新标签刚创建时可能仍是空白文档，只在请求的页面真正出现后绑定这次点击。
+  if (!original) {
+    while (jump === citeJump) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab?.active || jump !== citeJump) return null;
+      if (tab.url === expectedUrl) {
+        if (tab.status === "complete" || Date.now() >= deadline) break;
+      } else if (tab.status !== "loading" || tab.pendingUrl !== expectedUrl || Date.now() >= deadline) return null;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+  if (jump !== citeJump) return null;
+  let url = original?.url ?? expectedUrl;
+  jump.tabId = tabId;
+  const registered = await chrome.runtime.sendMessage({
+    type: "PINPOINT_DOM_TARGET", action: "prepare", tabId, url, sourceJump: jump.id, order: jump.order, previousJump: jump.previousJump, documentId: jump.documentId,
+  }).catch(() => null);
+  if (jump !== citeJump || registered?.cancelled || registered?.state === "stale") return "stale";
+  if (registered?.ok && registered.url && sourcePageKey(registered.url) === expected) url = registered.url;
+  const [visit] = await chrome.scripting.executeScript({
+    target: { tabId, ...(jump.documentId && { documentIds: [jump.documentId] }) }, injectImmediately: true, func: checkSourceVisit,
+    args: [url, jump.id, registered?.ok === true],
+  }).catch(() => []);
+  jump.documentId = visit?.documentId;
+  if (visit?.result !== "ready") return visit?.result ?? "unknown";
 
-  while (Date.now() < deadline) {
+  while (jump === citeJump) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-
-    if (!tab) return null;
-
-    if (tab.status === "complete" && tab.url) return matches(tab);
+    if (jump !== citeJump || !tab?.active || tab.url !== url) return null;
+    if ((tab.status === "complete" && tab.url) || Date.now() >= deadline) {
+      return expected && tab.url && sourcePageKey(tab.url) === expected ? tab : null;
+    }
     await new Promise(resolve => setTimeout(resolve, 200));
   }
-
-  return matches(await chrome.tabs.get(tabId).catch(() => null));
+  return null;
 }
 
 function quoteLocatorsFor(url: string, claim: string, sources: AnswerSourceMap): Array<{ query: string; before: string; near: string }> {
-  const targetKey = canonicalPageKey(url);
+  const targetKey = sourcePageKey(url);
   const quotes = extractClaimQuotes(claim);
   if (!quotes.length) return [];
-  const matchingSources = [...sources.values()].filter(source => canonicalPageKey(source.from) === targetKey);
+  const matchingSources = [...sources.values()].filter(source => sourcePageKey(source.from) === targetKey);
   const out: Array<{ query: string; before: string; near: string }> = [];
 
   for (const quote of quotes) {
@@ -90,7 +219,7 @@ function quoteLocatorsFor(url: string, claim: string, sources: AnswerSourceMap):
   return out;
 }
 
-async function pinpointClaim(tabId: number, url: string, claim: string, from: Element): Promise<PageElementSource | null> {
+async function pinpointClaim(tabId: number, url: string, claim: string, jump: SourceJump, from: Element): Promise<PageElementSource | "cancelled" | null> {
   const answer = from.closest<HTMLElement>(".msg.assistant");
   const locators = quoteLocatorsFor(url, claim, answer ? sourcesForAnswer(answer) : sourceTurns.current);
 
@@ -104,63 +233,129 @@ async function pinpointClaim(tabId: number, url: string, claim: string, from: El
   for (const locator of locators) {
     const found = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", ...locator, ...context }).catch(() => null);
 
+    if (jump !== citeJump) return null;
     if (!found?.ok || !isPageElementSource(found.source)) continue;
-    const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: found.source, tabId }).catch(() => null);
+    const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: found.source, tabId, sourceJump: jump.id }).catch(() => null);
 
+    if (shown?.cancelled) return "cancelled";
     if (shown?.ok) return found.source;
   }
 
   return null;
 }
 
-async function openAnswerSource(from: Element, source: UserDeliverySourceRef, claim: string | null): Promise<void> {
+// WHY: 数字与表格引用已经绑定具体标签，不能换成另一张同网址的标签。
+export async function revealKnownSource(from: HTMLElement, source: PageElementSource, tabId: number, event: Event): Promise<void> {
+  const jump = await nextJump(event);
+  if (!jump) return;
+  const current = () => jump === citeJump && from.isConnected;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!current()) return;
+  if (tab?.url !== source.url) { noteFailure(from, "原页面已变化，请重新核对。"); return; }
+  if (!tab.active) {
+    const identity = await captureCitationContext({ tabId, url: source.url });
+    if (!current()) return;
+    if (identity?.document !== source.document) { noteFailure(from, "原页面已变化，请重新核对。"); return; }
+    if (!await ownership(jump, "check")) return;
+    await chrome.tabs.update(tabId, { active: true }).catch(() => null);
+  }
+  const owner = jump.windowId;
+  if (!current() || !await ownership(jump, "check")) return;
+  if (tab.windowId !== owner || isPopout) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+  const ready = await waitForLoad(tabId, source.url, jump, tab);
+  if (!current()) return;
+  if (typeof ready === "string") return visitFeedback(ready, from, jump, e => void revealKnownSource(from, source, tabId, e));
+  if (!ready) { noteFailure(from, "原页面已变化，请重新核对。"); return; }
+  const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source, tabId, sourceJump: jump.id }).catch(() => null);
+  if (!current() || shown?.cancelled) return;
+  if (shown?.ok) clearFailure(from);
+  else { cancelJump(jump); noteFailure(from, shown?.error ?? "未能定位原文。"); }
+}
+
+function openSourceFragment(expected: string, hash: string, reused: boolean, id: string): Promise<VisitResult> | VisitResult {
+  const visit = (globalThis as SourcePage).bysSourceVisit;
+  if (document.hidden || location.href !== expected || visit?.id !== id) return "stale";
+  return visit.fragment(hash, reused);
+}
+
+async function openAnswerSource(from: Element, source: UserDeliverySourceRef, claim: string | null, event: Event, retry?: SourceJump): Promise<void> {
+  const jump = await nextJump(event);
+  if (!jump) return;
   let opened: Awaited<ReturnType<typeof bringSourceTab>>;
+  // WHY: 同页来源共用一条记录，但正文里每个链接可能指向不同章节。
+  const target = new URL(source.url);
+  if (from instanceof HTMLAnchorElement) target.hash = from.hash;
 
-  try { opened = await bringSourceTab(source.url); } catch { opened = null; }
+  try { opened = await bringSourceTab(target.href, jump, retry); } catch { opened = null; }
+  if (jump !== citeJump || !from.isConnected) return;
 
-  if (!opened?.tab.id) { noteFailure(from, "来源页打不开");
+  if (!opened?.tab.id) { noteFailure(from, retry ? "原页面已变化，请重新核对。" : "来源页打不开");
 
  return; }
 
   clearFailure(from);
   const tabId = opened.tab.id;
-  const tab = await waitForLoad(tabId, source.url);
+  const tab = await waitForLoad(tabId, target.href, jump, opened.reused ? opened.tab : undefined);
+  if (jump !== citeJump || !from.isConnected) return;
+  if (typeof tab === "string") {
+    if (tab === "unknown" && !opened.reused && !extractClaimQuotes(claim ?? "").length) {
+      const [visible] = await chrome.scripting.executeScript({
+        target: { tabId }, args: [target.href],
+        func: expected => {
+          if (document.hidden || location.href !== expected) return false;
+          if (!location.hash) return true;
+          const box = document.querySelector(":target")?.getBoundingClientRect();
+          return !!box && box.width > 0 && box.height > 0 && box.top >= 0 && box.top < innerHeight;
+        },
+      }).catch(() => []);
+      if (visible?.result) return visitFeedback("located", from, jump, () => {});
+    }
+    return visitFeedback(tab, from, jump, e => void openAnswerSource(from, source, claim, e, jump));
+  }
   if (!tab) { toast("来源页已变化，未定位原文"); return; }
-  const passage = claim && tab?.url ? await pinpointClaim(tabId, tab.url, claim, from) : null;
+  const passage = claim && tab?.url ? await pinpointClaim(tabId, tab.url, claim, jump, from) : null;
+  if (jump !== citeJump || !from.isConnected) return;
 
+  if (passage === "cancelled") return;
   if (!passage) {
-    if (opened.reused) await chrome.scripting.executeScript({ target: { tabId }, func: () => window.scrollTo({ top: 0 }) }).catch(() => undefined);
-    toast("已打开来源页");
+    if (!tab.url) return;
+    const [navigation] = await chrome.scripting.executeScript({
+      target: { tabId, ...(jump.documentId && { documentIds: [jump.documentId] }) },
+      args: [tab.url, target.hash, opened.reused, jump.id],
+      func: openSourceFragment,
+    }).catch(() => []);
+    visitFeedback(navigation?.result ?? "unknown", from, jump, e => void openAnswerSource(from, source, claim, e, jump));
   }
 }
 
-let citeJump = 0;
+export async function openCitedSource(from: Element, cite: { url: string; anchor: string; before: string; near: string }, event: Event, retry?: SourceJump): Promise<void> {
+  const jump = await nextJump(event);
+  if (!jump) return;
+  const opened = await bringSourceTab(cite.url, jump, retry).catch(() => null);
 
-export async function openCitedSource(from: Element, cite: { url: string; anchor: string; before: string; near: string }): Promise<void> {
-  const jump = ++citeJump;
-  const opened = await bringSourceTab(cite.url).catch(() => null);
+  if (jump !== citeJump || !from.isConnected) return;
 
-  if (jump !== citeJump) return;
-
-  if (!opened?.tab.id) { noteFailure(from, "来源页打不开");
+  if (!opened?.tab.id) { noteFailure(from, retry ? "原页面已变化，请重新核对。" : "来源页打不开");
 
  return; }
 
   const tabId = opened.tab.id;
-  const tab = await waitForLoad(tabId, cite.url);
-  if (jump !== citeJump) return;
+  const tab = await waitForLoad(tabId, cite.url, jump, opened.reused ? opened.tab : undefined);
+  if (jump !== citeJump || !from.isConnected) return;
+  if (typeof tab === "string") return visitFeedback(tab, from, jump, e => void openCitedSource(from, cite, e, jump));
   if (!tab) { toast("来源页已变化，未定位原文"); return; }
 
   for (let left = opened.reused ? 2 : 8; left > 0 && tab?.url; left -= 1) {
     const context = await captureCitationContext({ tabId, url: tab.url });
+    if (jump !== citeJump || !from.isConnected) return;
     const found = context && await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: cite.anchor, before: cite.before, near: cite.near, ...context }).catch(() => null);
 
     if (jump !== citeJump) return;
 
     if (found?.ok && isPageElementSource(found.source)) {
-      const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: found.source, tabId }).catch(() => null);
+      const shown = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "reveal", source: found.source, tabId, sourceJump: jump.id }).catch(() => null);
 
-      if (jump !== citeJump) return;
+      if (jump !== citeJump || shown?.cancelled) return;
       if (shown?.ok) { clearFailure(from);
 
  return; }
@@ -170,7 +365,8 @@ export async function openCitedSource(from: Element, cite: { url: string; anchor
     if (jump !== citeJump) return;
   }
 
-  toast("已打开来源页，没找到这句原文");
+  cancelJump(jump);
+  if (jump === citeJump) toast("已打开来源页，没找到这句原文");
 }
 
 let citePeekTimer: ReturnType<typeof setTimeout> | undefined;
@@ -191,7 +387,7 @@ export function peekCitedSource(cite: { url: string; anchor: string; before: str
     void (async () => {
       const targetWindow = await targetWindowId();
       const [active] = await chrome.tabs.query({ active: true, windowId: targetWindow ?? chrome.windows.WINDOW_ID_CURRENT });
-      if (gen !== citePeekGen || !active?.id || !active.url || canonicalPageKey(active.url) !== canonicalPageKey(cite.url)) return;
+      if (gen !== citePeekGen || !active?.id || !active.url || sourcePageKey(active.url) !== sourcePageKey(cite.url)) return;
       const context = await captureCitationContext({ tabId: active.id, url: active.url });
       if (gen !== citePeekGen || !context) return;
       const found = await chrome.runtime.sendMessage({ type: "PINPOINT_DOM_TARGET", action: "resolve", query: cite.anchor, before: cite.before, near: cite.near, ...context }).catch(() => null);
@@ -221,7 +417,7 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
   const keyed = new Map<string, { source: UserDeliverySourceRef; label: string; host: string; index: number }>();
 
   for (const source of sources) {
-    const key = canonicalPageKey(source.url);
+    const key = sourcePageKey(source.url);
 
     if (key && !keyed.has(key)) keyed.set(key, { source, label: source.title?.trim() || sourceLabel(source.url), host: hostOf(source.url), index: keyed.size + 1 });
   }
@@ -260,7 +456,7 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
 
     if (!source.title?.trim()) { button.classList.add("untitled"); untitled.push({ key, text, where }); }
 
-    button.onclick = () => void openAnswerSource(button, source, null);
+    button.onclick = e => void openAnswerSource(button, source, null, e);
     item.append(button);
     list.append(item);
   }
@@ -279,7 +475,7 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
   if (untitled.length && chrome.tabs?.query) {
     void chrome.tabs.query({}).then((tabs) => {
       for (const row of untitled) {
-        const title = tabs.find((tab) => tab.url && tab.title?.trim() && canonicalPageKey(tab.url) === row.key)?.title?.trim();
+        const title = tabs.find((tab) => tab.url && tab.title?.trim() && sourcePageKey(tab.url) === row.key)?.title?.trim();
 
         if (!title) continue;
         row.text.textContent = title;
@@ -289,10 +485,10 @@ export function attachAnswerSources(answer: HTMLElement, sources: readonly UserD
   }
 
   for (const link of answer.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-    const entry = keyed.get(canonicalPageKey(link.href) ?? "");
+    const entry = keyed.get(sourcePageKey(link.href) ?? "");
 
     if (!entry) continue;
-    link.onclick = (ev) => { ev.preventDefault(); void openAnswerSource(link, entry.source, claimOf(link)); };
+    link.onclick = (ev) => { ev.preventDefault(); void openAnswerSource(link, entry.source, claimOf(link), ev); };
 
     const glyph = siteGlyph(entry.source.url, entry.host);
     glyph.classList.add("source-fav");
