@@ -412,6 +412,7 @@ export function installReading(deps: Dependencies) {
     // WHY: a stop or navigation during cold start must take precedence over a delayed request.
     if (records.get(record.threadId) !== record || record.requestId !== issued || !readingBusy(record)) return {ok: true, record};
     if (!adopted && (!connected || !deps.send({type: 'reading_request', requestId: record.requestId, transcript: record, conversationId: record.modelConversationId}))) {
+      hush(record.threadId);
       Object.assign(turn, {state: 'error', answer: retry && last ? last.answer : '', error: '未连接到助手。内容已保留，连接恢复后可重试。'});
     }
 
@@ -640,6 +641,7 @@ export function installReading(deps: Dependencies) {
     },
     busy: () => !!speaking || !!prefetched || !!runs.size || !!opening.size || [...records.values()].some(readingBusy),
     disconnected() {
+      if (speaking) hush();
       cancelPrefetch();
       opening.clear();
       for (const id of runs.keys()) removeRun(id);

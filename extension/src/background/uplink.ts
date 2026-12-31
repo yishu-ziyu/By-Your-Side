@@ -273,16 +273,17 @@ export class Uplink {
     if (stored[HOST_RECOVERY_KEY] === true && !this.closing) this.wake();
   }
 
+  private catalogApplied = false;
   private readonly readyWaiters = new Set<() => void>();
 
   ready(timeoutMs = 5_000): Promise<boolean> {
     this.wake();
-    if (this.link.phase === "connected") return Promise.resolve(true);
+    if (this.link.phase === "connected" && this.catalogApplied) return Promise.resolve(true);
     return new Promise(resolve => {
       const done = () => {
         clearTimeout(timer);
         this.readyWaiters.delete(done);
-        resolve(this.link.phase === "connected");
+        resolve(this.link.phase === "connected" && this.catalogApplied);
       };
       const timer = setTimeout(done, timeoutMs);
       this.readyWaiters.add(done);
@@ -329,6 +330,7 @@ export class Uplink {
   private teardown(): void {
     const port = this.inprocPort;
     this.link = { phase: "idle" };
+    this.catalogApplied = false;
     if (this.lastPushedConfigPort === port) this.lastPushedConfigPort = null;
     try {
       port?.disconnect();
@@ -416,10 +418,15 @@ export class Uplink {
       this.retryAttempt = 0;
       this.link = { phase: "connected", port };
       this.handlers.onConnState("connected", msg.model);
-      for (const done of this.readyWaiters) done();
+      this.catalogApplied = false;
     }
 
     this.handlers.onServerMessage(msg);
+    // WHY: the greeting precedes the catalog. Resolving earlier creates a new conversation instead of resuming the selected one.
+    if (msg.type === "conversation_list" && this.inprocPort === port && this.link.phase === "connected") {
+      this.catalogApplied = true;
+      for (const done of this.readyWaiters) done();
+    }
   }
 
   private clearReconnectTimer(): void {

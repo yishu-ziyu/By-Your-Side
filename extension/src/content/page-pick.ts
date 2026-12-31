@@ -329,7 +329,7 @@ class PointSession {
   private opening = false;
   private guiding = false;
   private dictateId = "";
-  private dictatePhase: "idle" | "listening" | "transcribing" = "idle";
+  private dictatePhase: "idle" | "starting" | "listening" | "transcribing" = "idle";
   private pttHeld = false;
   private pttCode = pttKeyOf(undefined);
   private stage: Stage = "write";
@@ -683,6 +683,12 @@ class PointSession {
   private toggleDictation(): void {
     this.cancelSetup();
     if (this.stage === "work") return;
+    if (this.dictatePhase === "starting") {
+      this.cancelDictation();
+      this.bubble.setHead(this.bubble.status("麦克风还没就绪，请再试一次"));
+      this.place();
+      return;
+    }
     if (this.dictatePhase === "listening") {
       this.dictatePhase = "transcribing";
       this.bubble.setDictating("transcribing");
@@ -694,9 +700,9 @@ class PointSession {
     if (this.dictatePhase === "transcribing") return;
     if (this.stage === "done") this.restart();
     this.dictateId = randomId();
-    this.dictatePhase = "listening";
-    this.bubble.setDictating("listening");
-    this.bubble.setHead(this.bubble.status("正在听…说完再点麦克风"));
+    this.dictatePhase = "starting";
+    this.bubble.setDictating("starting");
+    this.bubble.setHead(this.bubble.status("正在准备麦克风…"));
     this.bubble.show();
     this.place();
     this.post({ type: "dictate", id: this.dictateId, phase: "start" });
@@ -829,6 +835,9 @@ class PointSession {
     if (message.type === "dictated") {
       if (message.id !== this.dictateId) return;
       if (message.phase === "listening") {
+        if (this.dictatePhase !== "starting") return;
+        this.dictatePhase = "listening";
+        this.bubble.setDictating("listening");
         this.bubble.setHead(this.bubble.status("正在听…说完再点麦克风或松开说话键"));
         this.place();
         return;
@@ -1146,7 +1155,7 @@ class PointSession {
         if (type === "keyup" && this.pttHeld) {
           swallow(event);
           this.pttHeld = false;
-          if (this.dictatePhase === "listening") this.toggleDictation();
+          if (this.dictatePhase === "starting" || this.dictatePhase === "listening") this.toggleDictation();
           return;
         }
       }

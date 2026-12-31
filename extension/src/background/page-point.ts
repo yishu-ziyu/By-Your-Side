@@ -125,6 +125,7 @@ export function installPagePoint(deps: Dependencies) {
     offered.set(port, new Set());
     const context = (): PageContext => ({ tabId, title: port.sender?.tab?.title ?? tab.title ?? "", url: port.sender?.url ?? tab.url ?? "" });
 
+    let starting: { id: string; done: Promise<void> } | undefined;
     const handleDictate = async (message: Extract<PointToBackground, { type: "dictate" }>) => {
       const command: PointDictationCommand = { target: POINT_DICTATION_TARGET, id: message.id, phase: message.phase };
       if (message.phase === "start") {
@@ -235,7 +236,19 @@ export function installPagePoint(deps: Dependencies) {
         return;
       }
 
-      if (message.type === "dictate") { await handleDictate(message); return; }
+      if (message.type === "dictate") {
+        // WHY: a quick stop can arrive before microphone startup. Cancellation must still bypass the wait.
+        if (message.phase === "start") {
+          const pending = { id: message.id, done: handleDictate(message) };
+          starting = pending;
+          try { await pending.done; }
+          finally { if (starting === pending) starting = undefined; }
+        } else {
+          if (message.phase === "stop" && starting?.id === message.id) await starting.done;
+          if (!disconnected) await handleDictate(message);
+        }
+        return;
+      }
 
       if (message.type === "stop") {
         stopped.add(message.requestId);
@@ -297,6 +310,11 @@ export function installPagePoint(deps: Dependencies) {
         return;
       }
 
+      if (deps.ready) {
+        const ready = await deps.ready();
+        if (disconnected || stopped.has(message.requestId) || binding?.requestId !== message.requestId) return;
+        if (!ready) { post(port, { type: "result", requestId: message.requestId, text: "", error: "助手暂时无法连接，请重试。" }); return; }
+      }
       if (message.type === "guide") { await handleGuide(message, conversationId); return; }
 
       // WHY: a conversation that is waiting for the user only stores new requests, so work handed to it would never start.
@@ -333,6 +351,7 @@ export function installPagePoint(deps: Dependencies) {
       for (const [port, requestId] of waitingForModel) post(port, { type: "model_ready", requestId });
       waitingForModel.clear();
     },
+    awaitingModel: () => waitingForModel.size > 0,
     busy: () => !!asks.size || !!runs.size || !!dictating.size,
     disconnected(): void {
       for (const [requestId, port] of asks) post(port, { type: "reply", requestId, state: "error", text: "", error: "助手断线了，这次没答完。稍等再问一次。" });

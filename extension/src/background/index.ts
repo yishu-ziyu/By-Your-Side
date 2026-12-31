@@ -206,7 +206,9 @@ function pageSelection(windowId: number | undefined) {
   return { id, port };
 }
 
-async function conversationForRequest(windowId: number | undefined, selection = pageSelection(windowId)): Promise<string> {
+async function conversationForRequest(windowId: number | undefined, selected?: ReturnType<typeof pageSelection>): Promise<string> {
+  await startupReady;
+  const selection = selected ?? pageSelection(windowId);
   if (!await transport.ready()) throw new Error("助手暂时无法连接，请重试。");
   const { id, port } = selection;
   if (id && knownConversation(id)) return id;
@@ -760,6 +762,10 @@ const pagePoint = installPagePoint({
   stopTask: id => controller(id).stop(),
 });
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[INPROC_CONFIG_KEY]?.newValue && pagePoint.awaitingModel()) transport.wake();
+});
+
 const connector = installConnector({
   ready: () => transport.ready(),
   send: message => transport.sendClientMessage(message),
@@ -1135,12 +1141,14 @@ ensureAskMenu();
 void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 installQuietTabs();
 
-chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
  if (!tab?.id) return;
  const tabId = tab.id;
- const id = await conversationForRequest(tab.windowId).catch(() => null);
- if (!id) return;
- const target = controller(id);
+ const open = (ask: PendingAsk) => {
+  // WHY: opening a side panel needs the menu gesture before a cold agent connection can finish.
+  const panel = chrome.sidePanel.open({ tabId });
+  void Promise.all([panel, conversationForRequest(tab.windowId)]).then(([, id]) => controller(id).deliverAsk(ask)).catch(() => {});
+ };
 
  if (info.menuItemId === TEACH_MENU_ID) {
   const selected = clipSelection(String(info.selectionText ?? ""));
@@ -1152,8 +1160,7 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
    url: tab.url ?? "",
   };
 
-  void chrome.sidePanel.open({ tabId }).catch(() => {});
-  void target.deliverAsk(ask);
+  open(ask);
 
   return;
  }
@@ -1171,8 +1178,7 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
  };
 
  void chrome.tabs.sendMessage(tabId, { type: "ask-open", text }).catch(() => {
-  void chrome.sidePanel.open({ tabId }).catch(() => {});
-  void target.deliverAsk(ask);
+  open(ask);
  });
 });
 
@@ -1321,8 +1327,8 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
 
   const draft = typeof msg.draft === "string" && msg.draft.trim() ? msg.draft.trim().slice(0, 200) : undefined;
   const opened = chrome.sidePanel.open({ tabId: sender.tab.id });
-  void conversationForRequest(sender.tab.windowId).then(id => controller(id)).then(target =>
-    opened.then(() => target.deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" })))
+  void Promise.all([opened, conversationForRequest(sender.tab.windowId)]).then(([, id]) =>
+    controller(id).deliverAsk({ text, ...(draft ? { draft } : {}), tabId: sender.tab!.id!, title: sender.tab!.title ?? "", url: sender.url ?? sender.tab!.url ?? "" }))
    .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false, error: "未能转入侧栏，请重试。" }));
 
   return true;

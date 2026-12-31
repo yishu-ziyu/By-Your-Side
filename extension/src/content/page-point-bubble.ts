@@ -114,7 +114,7 @@ export class PointBubble {
   private panelOpen = false;
   private caret: Range | null = null;
   private busy = false;
-  private dictatePhase: "idle" | "listening" | "transcribing" = "idle";
+  private dictatePhase: "idle" | "starting" | "listening" | "transcribing" = "idle";
   private away = false;
   private spot = "";
   private trailing = false;
@@ -476,7 +476,7 @@ export class PointBubble {
     if (gone.length) this.hooks.dropped(gone);
   }
 
-  setDictating(phase: "idle" | "listening" | "transcribing"): void {
+  setDictating(phase: "idle" | "starting" | "listening" | "transcribing"): void {
     this.dictatePhase = phase;
     this.refresh();
   }
@@ -503,7 +503,7 @@ export class PointBubble {
     this.mic.classList.toggle("listening", this.dictatePhase === "listening");
     this.mic.disabled = this.busy || this.dictatePhase === "transcribing";
     this.mic.replaceChildren(icon(this.dictatePhase === "listening" ? Square : Mic));
-    this.mic.title = this.dictatePhase === "listening" ? "说完再点一下" : this.dictatePhase === "transcribing" ? "正在转文字…" : "说话输入";
+    this.mic.title = this.dictatePhase === "starting" ? "取消听写" : this.dictatePhase === "listening" ? "说完再点一下" : this.dictatePhase === "transcribing" ? "正在转文字…" : "说话输入";
     this.mic.setAttribute("aria-label", this.mic.title);
     this.send.disabled = !this.busy && (!written || this.dictatePhase !== "idle");
     this.send.replaceChildren(icon(this.busy ? Square : ArrowUp));

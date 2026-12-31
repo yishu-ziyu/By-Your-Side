@@ -33,7 +33,7 @@ function channel<T>() {
 
 const ask = { type: "ask", requestId: "q", question: "解释这里", title: "网页", shown: "解释这里", url: "https://a.example/", picks: [], slots: [], images: [], history: [] } as const;
 
-function using(resolve: (window: number, cancelled: () => boolean) => Promise<PageSession>) {
+function using(resolve: (window: number, cancelled: () => boolean) => Promise<PageSession>, ready?: () => Promise<boolean>) {
   const connect = channel<unknown>(), input = channel<PointToBackground>(), close = channel<void>();
   const sent: ClientMessage[] = [], posted: PointFromBackground[] = [], noted: string[] = [];
   let settings = 0;
@@ -42,7 +42,7 @@ function using(resolve: (window: number, cancelled: () => boolean) => Promise<Pa
     tabs: { onRemoved: channel(), onActivated: channel() },
   } });
   const service = installPagePoint({
-    send: msg => { sent.push(msg); return true; }, sessionForPoint: resolve, heldByUser: async () => false,
+    ...(ready ? { ready } : {}), send: msg => { sent.push(msg); return true; }, sessionForPoint: resolve, heldByUser: async () => false,
     openConversation: async () => null, act: async () => true, note: async id => { noted.push(id); }, stopTask: () => {},
   });
   connect.fire({ name: PAGE_POINT_PORT, sender: { id: "ext", frameId: 0, tab: { id: 17, windowId: 7 } },
@@ -101,5 +101,28 @@ test("建会话失败不引导重配模型，在准备中停止提问或关掉�
     if (close) waiting.close(); else waiting.send({ type: "stop", requestId: "q" });
     waiting.service.modelReady();
     assert.equal(waiting.posted.length, 1);
+  }
+});
+
+test("冷启动期间的听写停止排在开始之后，取消则立即生效", async () => {
+  for (const end of ["stop","cancel"] as const) {
+    let release!: (value:boolean) => void;
+    const h = using(async () => ({ kind: "unavailable" }), () => new Promise(r => { release = r; }));
+    const sent: string[] = [];
+    Object.assign(chrome.runtime, { sendMessage: async (msg: {phase:string}) => {
+      sent.push(msg.phase);
+      return {ok:true, text:"听写结果"};
+    } });
+    h.send({type:"dictate",id:"cold",phase:"start"});
+    h.send({type:"dictate",id:"cold",phase:end});
+    await tick();
+    assert.equal(sent.includes("stop"), false);
+    release(true);
+    await tick();
+    if (end === "stop") {
+      assert.deepEqual(sent, ["start","stop"]);
+      assert.ok(h.posted.some(m => m.type === "dictated" && m.phase === "done" && m.text === "听写结果"));
+    } else assert.equal(sent.includes("start"), false);
+    assert.equal(h.service.busy(),false);
   }
 });

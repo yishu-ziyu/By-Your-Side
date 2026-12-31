@@ -778,3 +778,19 @@ test("闲置启动不创建助手页面，首次唤醒合并请求，休眠后�
   idle();
   assert.equal(closed, 1);
 });
+
+test("冷唤醒的网页请求要等到当前端口的会话目录已应用", async () => {
+  const h = createUplinkHarness();
+  const { Uplink } = await import("./uplink.js");
+  const order: string[] = [];
+  const u = new Uplink({ onServerMessage(msg) { order.push(msg.type); }, onConnState() {} });
+  u.start({ defer:true });
+  const opened = u.ready(1000).then(ok => { if (ok) order.push("opened"); });
+  await flushAsync();
+  h.ports[0]!.emit({ type: "hello_ok", version: 1, models: [] });
+  await Promise.resolve();
+  assert.deepEqual(order, ["hello_ok"]);
+  h.ports[0]!.emit({ type: "conversation_list", conversations: [] });
+  await opened;
+  assert.deepEqual(order, ["hello_ok", "conversation_list", "opened"]);
+});
