@@ -22,8 +22,9 @@ export function wallTime(at = performance.now()): number {
   return performance.timeOrigin + at + (Math.abs(slept) < 20 ? 0 : slept);
 }
 
-// WHY: 网页里 id 同名的元素也会出现在这个全局名字上。
+// WHY: 网页里同名的元素或内嵌框也会出现在这个全局名字上，读跨站内嵌框的属性还会抛错；它们不是自有属性。
 export function activeVisit(): SourceVisit | undefined {
+  if (!Object.hasOwn(globalThis, "bysSourceVisit")) return undefined;
   const visit = (globalThis as SourcePage).bysSourceVisit;
   return typeof visit?.stop === "function" ? visit : undefined;
 }
