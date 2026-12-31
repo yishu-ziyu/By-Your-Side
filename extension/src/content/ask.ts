@@ -4,6 +4,7 @@ import { autoUpdate, computePosition, flip, inline, offset, shift, size } from "
 import { plainError } from "../../../shared/user-facing.js";
 import { installGhostHud } from "./ghost-hud.js";
 import { installMarginaliaTracker } from "./marginalia-tracker.js";
+import { onPageChange } from "./page-change.js";
 import { installNudge } from "./nudge.js";
 import { installDemonstrationCapture } from "./demonstration.js";
 import { installBrowseLog } from "./browse-log.js";
@@ -497,8 +498,10 @@ function boot(): void {
 installPageAssist();
   installMarginaliaTracker();
   installGhostHud();
-  installNudge();
-  installBrowseLog(installDemonstrationCapture());
+  const listening = new AbortController();
+  const { signal } = listening;
+  installNudge(signal);
+  installBrowseLog(installDemonstrationCapture(), signal);
   installFloatCard();
   const previous = document.querySelector(`[${HOST}]`);
   previous?.setAttribute(RETIRED, '1');
@@ -583,7 +586,7 @@ installPageAssist();
   const submit = el<HTMLButtonElement>('.send');
   const restore = el('.restore-wrap');
   const error = el('.error');
-  const reader = createReadAloud(root);
+  let reader: ReturnType<typeof createReadAloud> | undefined;
   let barTipTimer: ReturnType<typeof setTimeout> | undefined;
   let barTipTarget: HTMLElement | null = null;
   let snapshot: SelectionSnapshot | null = null;
@@ -1594,6 +1597,12 @@ installPageAssist();
     window.__sideagent?.cursor?.companion?.({ point: pointerPoint(), voice: said, fly, quiet, ...(card ? { avoid: { x: card.x, y: card.y, width: card.width, height: card.height } } : {}) });
   }
 
+  function syncPointerTimer(): void {
+    clearInterval(followTimer);
+    if (companion && !document.hidden) followTimer = setInterval(() => pushPointer(), 300);
+  }
+  document.addEventListener('visibilitychange', syncPointerTimer, { signal });
+
   function endCompanion(): void {
     if (!companion) return;
     companion = false;
@@ -1633,8 +1642,7 @@ installPageAssist();
 
     highlight();
     pushPointer(true);
-    clearInterval(followTimer);
-    followTimer = setInterval(() => pushPointer(), 300);
+    syncPointerTimer();
 
     return true;
   }
@@ -1876,7 +1884,7 @@ installPageAssist();
         hide();
 
         if (current) {
-          await reader.start(current.source.text, current.range);
+          await (reader ??= createReadAloud(root)).start(current.source.text, current.range);
         }
       }
       else if (action === 'close' || action === 'dismiss') {
@@ -1893,7 +1901,7 @@ installPageAssist();
       else if (action === 'speak') {
         const text = (answers[activeTurnIndex] ?? answers.at(-1))?.node.innerText ?? '';
 
-        if (text) await reader.start(text, null);
+        if (text) await (reader ??= createReadAloud(root)).start(text, null);
       }
       else if (action === 'depth') {
         typedDepth = typedDepth === 'fast' ? 'deep' : 'fast';
@@ -2166,8 +2174,6 @@ installPageAssist();
     judge(next);
   }
 
-  const listening = new AbortController();
-  const { signal } = listening;
   const resizes = new ResizeObserver(position);
 
   function retired(): boolean {
@@ -2180,7 +2186,6 @@ installPageAssist();
     listening.abort();
     notes.dispose();
     resizes.disconnect();
-    clearInterval(navigationTimer);
     clearInterval(followTimer);
 
     return true;
@@ -2323,17 +2328,7 @@ installPageAssist();
     sends: event => shouldSendOnKeydown(event, sendShortcut),
   });
 
-  const onNavigateEvent = () => { queueMicrotask(navigation); };
-  const navApi = (window as unknown as {
-    navigation?: {
-      addEventListener?: (type: string, listener: EventListener, options?: AddEventListenerOptions) => void;
-    };
-  }).navigation;
-  window.addEventListener('popstate', navigation, { signal });
-  window.addEventListener('hashchange', navigation, { signal });
-  navApi?.addEventListener?.('navigate', onNavigateEvent, { signal });
-  navApi?.addEventListener?.('currententrychange', navigation, { signal });
-  const navigationTimer = setInterval(navigation, 5000);
+  onPageChange(navigation, signal);
   chrome.runtime.onMessage.addListener(raw => {
     if (retired()) {
       return;

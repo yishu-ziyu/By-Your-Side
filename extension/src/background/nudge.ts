@@ -7,6 +7,7 @@ import { readNudgeLinks } from './nudge-links.js';
 import { installNudgePreparation, storedNudgeOffer } from './nudge-preparation.js';
 
 type Deps = {
+  ready?: () => Promise<boolean>;
   send: (message: ClientMessage) => boolean;
   selected: () => string;
   panelOpen: (windowId: number, tabId: number) => Promise<boolean>;
@@ -76,6 +77,7 @@ export function installNudge(deps: Deps) {
       state.recent = [...recent, { title, url, excerpt: text.slice(0, NUDGE_EXCERPT_LIMIT), seenAt: Date.now() }].slice(-(NUDGE_RECENT_LIMIT + 1));
       if (raw.interacted !== true || state.judged.includes(key) || state.dismissed.includes(key)) return { again: raw.interacted !== true };
       if (Date.now() - state.lastShownAt < NUDGE_COOLDOWN_MS || taskRunningOn(tabId)) return { again: true };
+      if (deps.ready && !await deps.ready()) return { again: true };
       const page = await readNudgeLinks(tabId);
       if (page && pageKey(page.url) !== key) return { again: false };
       const requestId = crypto.randomUUID();
@@ -159,6 +161,7 @@ export function installNudge(deps: Deps) {
         if (Date.now() - offer.at >= NUDGE_PANEL_TTL_MS || !await enabled() || !await pageCurrent(offer)) {
           await consume(offer, false); return { ok: false, reason: 'stale' };
         }
+        if (deps.ready && !await deps.ready()) return { ok: false, reason: 'offline' };
         const valid = await validateMemory(offer);
         if (valid === null) return { ok: false, reason: 'offline' };
         if (!valid) { await consume(offer, false); return { ok: false, reason: 'stale' }; }
@@ -176,6 +179,7 @@ export function installNudge(deps: Deps) {
       const context: PageContext | undefined = tab?.url ? { tabId: offer.tabId, title: tab.title ?? '', url: tab.url } : undefined;
       const said = offer.card.actionLabel + offer.card.sentence + (offer.card.party ? '（' + offer.card.party + '）' : '');
       if (occupied(views.get(offer.conversationId))) return { ok: false, reason: 'busy' };
+      if (deps.ready && !await deps.ready()) return { ok: false, reason: 'offline' };
       if (!await deps.act(offer.conversationId, said + '\n\n' + CARD_REPLY, offer.card, context)) return { ok: false, reason: 'offline' };
       await consume(offer, false);
       return { ok: true };

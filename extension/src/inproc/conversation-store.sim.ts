@@ -66,3 +66,30 @@ test("一次没存上，不耽误后面的保存；读不出来时不拿空列�
   assert.equal(data.get("index"), "原来的列表");
   assert.match(logged.join(), /读取失败：磁盘满了/);
 });
+
+test("会话目录按需读取划词正文，旧页面和新页面的增删互不覆盖", async () => {
+  const { installFakeIndexedDb } = await import("../../../scripts/acceptance/fixtures/fake-indexed-db.js");
+  const { dbs } = installFakeIndexedDb();
+  const open = () => openConversationStore(message => assert.fail(message));
+  await open();
+  const kv = dbs.get("sideagent-conversations")!.get("kv")!;
+  const transcript = { threadId: "t", source: { title: "页", url: "https://example.com", text: "选区", surrounding: "", truncated: false, tabId: 1 }, turns: [] };
+  kv.set("readings", { default: transcript, old: transcript });
+  let reads = 0;
+  const get = kv.get.bind(kv);
+  kv.get = key => {
+    if (key === "readings") reads++;
+    return get(key);
+  };
+  const a = await open(), b = await open();
+  assert.equal(reads, 0, "只看会话列表无需加载所有划词记录");
+  assert.deepEqual(await a.readingFor!("default"), transcript);
+  await a.saveReading("new", { ...transcript, threadId: "new" });
+  await b.forgetReading!("old");
+  assert.equal((await b.readingFor!("new"))?.threadId, "new");
+  assert.equal(await a.readingFor!("old"), undefined);
+  assert.deepEqual(await a.readingFor!("default"), transcript);
+  const fresh = await open();
+  assert.equal((await fresh.readingFor!("new"))?.threadId, "new");
+  assert.equal(await fresh.readingFor!("old"), undefined);
+});

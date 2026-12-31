@@ -40,8 +40,8 @@ test("forget 把一个会话在磁盘上的六份数据全删掉，别的会话�
 
   store.save([{ ...summary("default"), isUntitled: true }, summary("conv-a"), summary("conv-b")]);
   assert.deepEqual(store.load()?.map(s => s.id), ["conv-a", "conv-b"], "默认空首页不进目录");
-  store.saveReading("conv-a", transcript);
-  store.saveReading("conv-b", transcript);
+  await store.saveReading("conv-a", transcript);
+  await store.saveReading("conv-b", transcript);
   store.taskQueue!.save([job("conv-a"), job("conv-b")]);
   await store.taskQueue!.flush!();
   await new Promise(resolve => setImmediate(resolve));

@@ -10,6 +10,7 @@ const TITLE_MAX = 40;
 const RELOAD_DELAY_MS = 300;
 
 interface ConnectorDeps {
+  ready?: () => Promise<boolean>;
   send: (message: ClientMessage) => boolean;
   show: (conversationId: string) => void;
   run: (conversationId: string, text: string) => Promise<boolean>;
@@ -49,16 +50,37 @@ function isTaskRecord(value: unknown): value is TaskRecord {
     && isRunState(r.state);
 }
 
-export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void } {
+export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void; busy: () => boolean } {
   let port: chrome.runtime.Port | null = null;
   let isHydrated = false;
-  const pending = new Map<string, { taskId: string; text: string }>();
+  const pending = new Map<string, { taskId: string; text: string; timer: ReturnType<typeof setTimeout> }>();
+  const finishPending = (id: string) => {
+    const request = pending.get(id);
+    if (!request) return;
+    clearTimeout(request.timer);
+    pending.delete(id);
+    return request;
+  };
   const tasks = new Map<string, TaskRecord>();
   const byConversation = new Map<string, string>();
   const receiveQueue: ServerMessage[] = [];
 
+  const detach = (owner: chrome.runtime.Port, retry: boolean) => {
+    if (port !== owner) return;
+    port = null;
+    for (const id of pending.keys()) finishPending(id);
+    if (retry) void chrome.alarms.create(RETRY_ALARM, { delayInMinutes: 1 });
+  };
+
   const post = (message: ConnectorOutbound) => {
-    try { port?.postMessage(message); } catch { port = null; }
+    const owner = port;
+    if (!owner) return false;
+    try { owner.postMessage(message); return true; }
+    catch {
+      detach(owner, true);
+      owner.disconnect();
+      return false;
+    }
   };
 
   const persist = () => {
@@ -83,13 +105,22 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     persist();
   };
 
-  const start = (taskId: string, text: string) => {
+  const start = async (owner: chrome.runtime.Port, taskId: string, text: string) => {
+    if (port !== owner) return;
     if (tasks.has(taskId) || [...pending.values()].some(p => p.taskId === taskId)) return;
-    const requestId = `connector-${taskId}`;
-    pending.set(requestId, { taskId, text });
-
-    if (!deps.send({ type: "conversation_create", requestId, title: text.slice(0, TITLE_MAX) })) {
-      pending.delete(requestId);
+    // WHY: after a reconnect the same task ID can arrive again while the original creation reply is still in flight.
+    const requestId = `connector-${crypto.randomUUID()}`;
+    const timer = setTimeout(() => {
+      if (finishPending(requestId)) post({ type: "rejected", taskId, reason: "会话创建超时，请重试。" });
+    }, 15_000);
+    const request = { taskId, text, timer };
+    pending.set(requestId, request);
+    const ready = !deps.ready || await deps.ready().catch(() => false);
+    const permitted = !deps.ready || await enabled().catch(() => false);
+    if (port !== owner || pending.get(requestId) !== request) return;
+    if (!permitted) { finishPending(requestId); return; }
+    if (!ready || !deps.send({ type: "conversation_create", requestId, title: text.slice(0, TITLE_MAX) })) {
+      finishPending(requestId);
       post({ type: "rejected", taskId, reason: "By Your Side 还没准备好，请稍后再试" });
     }
   };
@@ -100,7 +131,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     byConversation.set(conversationId, taskId);
     persist();
     deps.show(conversationId);
-    post({ type: "accepted", taskId, conversationId });
+    if (!post({ type: "accepted", taskId, conversationId })) { forget(record); return; }
 
     if (await deps.run(conversationId, text)) return;
     forget(record);
@@ -109,8 +140,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
 
   const applyReceive = (msg: ServerMessage) => {
     if (msg.type === "conversation_created" && msg.requestId && pending.has(msg.requestId)) {
-      const request = pending.get(msg.requestId)!;
-      pending.delete(msg.requestId);
+      const request = finishPending(msg.requestId)!;
       void created(request.taskId, request.text, msg.conversation.id);
 
       return;
@@ -151,18 +181,20 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     }
   })();
 
-  const inbound = (value: unknown) => {
+  const inbound = (owner: chrome.runtime.Port, value: unknown) => {
+    if (port !== owner) return;
     const message = parseConnectorInbound(value);
 
     if (!message) return;
 
     if (message.type === "run") {
-      if (isHydrated) start(message.taskId, message.text);
-      else void hydrated.then(() => start(message.taskId, message.text));
+      if (isHydrated) void start(owner, message.taskId, message.text);
+      else void hydrated.then(() => start(owner, message.taskId, message.text));
       return;
     }
 
     const cancel = () => {
+      if (port !== owner) return;
       const record = tasks.get(message.taskId);
       if (record) {
         // WHY: 停止控制器可能同步发送空闲通知，先记住取消意图才能正确结束这次派发。
@@ -173,7 +205,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
       }
       const waiting = [...pending].find(([, request]) => request.taskId === message.taskId);
       if (!waiting) return;
-      pending.delete(waiting[0]);
+      finishPending(waiting[0]);
       post({ type: "update", taskId: message.taskId, status: "cancelled", answer: "", ended: true });
     };
     if (isHydrated) cancel();
@@ -187,23 +219,30 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
 
  return; }
     const current = port;
-    current.onMessage.addListener(inbound);
+    current.onMessage.addListener(value => inbound(current, value));
     current.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
 
-      if (port === current) port = null;
+      detach(current, true);
     });
     post({ type: "hello", extensionVersion: chrome.runtime.getManifest().version });
   };
 
+  let syncVersion = 0;
   const sync = async () => {
-    if (await enabled()) { connect();
+    const version = ++syncVersion;
+    const allowed = await enabled().catch(() => false);
+    if (version !== syncVersion) return;
+    if (allowed) {
+      connect();
+      if (!port) void chrome.alarms.create(RETRY_ALARM, { delayInMinutes: 1 });
+      return;
+    }
 
- return; }
-
+    void chrome.alarms.clear?.(RETRY_ALARM);
     if (!port) return;
     const current = port;
-    port = null;
+    detach(current, false);
     current.disconnect();
   };
 
@@ -238,10 +277,11 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
   chrome.permissions.onAdded.addListener(() => void sync());
   chrome.permissions.onRemoved.addListener(() => void sync());
   chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === RETRY_ALARM) void sync(); });
-  void chrome.alarms.create(RETRY_ALARM, { periodInMinutes: 1 });
+  void chrome.alarms.clear?.(RETRY_ALARM);
   void sync();
 
   return {
+    busy: () => !!pending.size || !!tasks.size,
     receive(msg) {
       if (isHydrated) applyReceive(msg);
       else receiveQueue.push(msg);

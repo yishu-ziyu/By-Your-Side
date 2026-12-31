@@ -5,7 +5,6 @@ import { INPROC_DOCUMENT, MEMORY_BACKUP_DOWNLOAD_TARGET } from "../inproc/shared
 
 import { BROWSE_ON_KEY } from "../shared/browse-habits.js";
 import { withTimeout } from "./timeout.js";
-import { ensureInprocDocument } from "./inproc-document.js";
 
 const TRIGGER_KEYS = [BROWSE_ON_KEY];
 
@@ -13,11 +12,14 @@ const CHECK_ALARM = "memory-backup-check";
 const RETRY_KEY = "memory_backup_retry";
 const UI_DISABLED_KEY = "memory_backup_ui_disabled";
 
+let prepareDocument: () => Promise<boolean>;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let running: Promise<void> = Promise.resolve();
 
 function arm(at: number): void {
   if (timer) clearTimeout(timer);
+  // WHY: the service worker can stop before a retry timer fires. Only dirty backups need a wakeup.
+  if (chrome.alarms) void chrome.alarms.create(CHECK_ALARM, { when: Math.max(at, Date.now() + 30_000) });
   timer = setTimeout(() => { timer = null; if (memoryBackupTiming(Date.now(), { kind: "timer" }).kind === "run") enqueue(); }, Math.max(0, at - Date.now()));
 }
 
@@ -64,7 +66,7 @@ type DocumentClient = { url: string; postMessage(message: unknown, transfer: Tra
 type WorkerClients = { matchAll(options: { type: "window"; includeUncontrolled: boolean }): Promise<DocumentClient[]> };
 
 async function openBackupBlob(text: string) {
-  await ensureInprocDocument();
+  if (!await prepareDocument()) throw new Error("备份页面尚未就绪。");
   // SAFETY: send the snapshot only to the offscreen document, never to every extension page.
   const { clients } = globalThis as typeof globalThis & { clients: WorkerClients };
   const windows = await clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -189,7 +191,8 @@ async function attemptBackup(): Promise<void> {
   }
 }
 
-export function installMemoryBackup(): void {
+export function installMemoryBackup(prepare: () => Promise<boolean>): void {
+  prepareDocument = prepare;
   if (!chrome.downloads?.download) return;
   running = running.then(async () => {
     await clearOldBackupRecords().catch(() => console.error("旧版备份的下载记录没能清掉，下次启动再试。"));
@@ -198,7 +201,7 @@ export function installMemoryBackup(): void {
     if (await memoryBackupDirty()) { const action = memoryBackupTiming(Date.now(), { kind: "changed" }); if (action.kind === "schedule") arm(action.at); }
   }).catch(() => console.error("记忆恢复或备份状态未能检查，稍后重试。"));
   if (chrome.alarms) {
-    void chrome.alarms.create(CHECK_ALARM, { periodInMinutes: 0.5 });
+    void chrome.alarms.get?.(CHECK_ALARM).then(old => { if (!timer && old?.periodInMinutes) return chrome.alarms.clear(CHECK_ALARM); });
     chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === CHECK_ALARM) enqueue(); });
   }
   chrome.runtime.onStartup.addListener(() => enqueue());

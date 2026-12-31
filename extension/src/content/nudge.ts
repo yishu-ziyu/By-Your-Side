@@ -1,8 +1,7 @@
 import { NUDGE_ACT, NUDGE_AUTO_HIDE_MS, NUDGE_DISMISS, NUDGE_DWELL_MS, NUDGE_KEY, NUDGE_PAGE, NUDGE_SHOW, isNudgeCard, isNudgeOn, isHttpUrl, type NudgeCard, type NudgePageMessage } from '../shared/nudge.js';
 import { OVERLAY_ATTR } from '../shared/overlay.js';
-import { tell } from './alive.js';
-
-const TICK_MS = 1000;
+import { extensionAlive, tell } from './alive.js';
+import { onPageChange } from './page-change.js';
 
 const RESEND_MS = 30_000;
 
@@ -41,9 +40,7 @@ function selectedText(): string {
   return selection.toString().trim().slice(0, 2000);
 }
 
-export function installNudge(): void {
-  if (!isHttpUrl(location.href)) return;
-
+function createCard(release: () => void) {
   const host = document.createElement('div');
   host.setAttribute(OVERLAY_ATTR, 'nudge');
   host.style.cssText = 'all:initial;position:fixed;inset:auto 0 0 auto;z-index:2147483645;pointer-events:none';
@@ -56,7 +53,8 @@ export function installNudge(): void {
   let shown: NudgeCard | null = null;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const hide = () => { clearTimeout(hideTimer); shown = null; host.remove(); };
+  const observer = new MutationObserver(() => { if (shown && !host.isConnected) document.documentElement.append(host); });
+  const hide = () => { clearTimeout(hideTimer); observer.disconnect(); shown = null; host.remove(); release(); };
 
   const armHide = () => { clearTimeout(hideTimer); hideTimer = setTimeout(hide, NUDGE_AUTO_HIDE_MS); };
 
@@ -74,64 +72,112 @@ export function installNudge(): void {
     action.textContent = next.actionLabel;
 
     if (!host.isConnected) document.documentElement.append(host);
+    observer.observe(document.documentElement, { childList: true });
     armHide();
   };
 
-  new MutationObserver(() => { if (shown && !host.isConnected) document.documentElement.append(host); }).observe(document.documentElement, { childList: true });
+  return { show, hide };
+}
 
-  chrome.runtime.onMessage.addListener((message, sender) => {
-    if (sender.id !== chrome.runtime.id || message?.type !== NUDGE_SHOW) return;
-
-    if (isNudgeCard(message.card)) show(message.card);
-  });
-
-  let enabled = false;
+function observePage(signal: AbortSignal, hide: () => void): void {
   let url = location.href;
-  let dwell = 0;
+  let remaining = NUDGE_DWELL_MS;
+  let visibleSince: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let interacted = false;
-  type ReportPhase = "unreported" | "sending" | "view_reported" | "interaction_reported" | "done";
-  let reportState: { phase: ReportPhase; lastSent: number } = { phase: "unreported", lastSent: 0 };
+  type Phase = 'unreported' | 'sending' | 'view_reported' | 'interaction_reported' | 'done';
+  let state: { phase: Phase; lastSent: number } = { phase: 'unreported', lastSent: 0 };
 
-  const markInteracted = () => { interacted = true; };
+  function schedule() {
+    clearTimeout(timer);
+    if (signal.aborted || !extensionAlive()) return;
+    const now = Date.now();
+    if (location.href !== url) {
+      url = location.href;
+      state = { phase: 'unreported', lastSent: 0 };
+      remaining = NUDGE_DWELL_MS;
+      interacted = false;
+      hide();
+    } else if (visibleSince !== undefined) {
+      remaining = Math.max(0, remaining - Math.max(0, now - visibleSince));
+    }
+    visibleSince = document.hidden ? undefined : now;
+    if (document.hidden || state.phase === 'done' || state.phase === 'sending') return;
+    if (state.phase === 'unreported') timer = setTimeout(report, remaining);
+    else if (interacted) {
+      const delay = state.phase === 'view_reported' ? 0 : Math.max(0, state.lastSent + RESEND_MS - now);
+      timer = setTimeout(report, delay);
+    }
+  }
 
-  addEventListener('scroll', markInteracted, { passive: true, capture: true });
-  document.addEventListener('selectionchange', () => { if (selectedText()) interacted = true; });
-
-  const report = () => {
+  function report() {
+    if (signal.aborted || !extensionAlive()) return;
+    if (document.hidden || location.href !== url) return schedule();
     const text = mainText();
-
-    if (text.length < MIN_TEXT_CHARS) { reportState.phase = "done";
-
- return; }
-
+    if (text.length < MIN_TEXT_CHARS) {
+      state.phase = 'done';
+      return;
+    }
     const selection = selectedText();
     const message: NudgePageMessage = { type: NUDGE_PAGE, title: document.title, text, interacted };
-
     if (selection) message.selection = selection;
-    const reporting = reportState;
-    const observed = interacted ? "interaction_reported" : "view_reported";
-    reporting.phase = "sending";
+    const reporting = state;
+    const observed = interacted ? 'interaction_reported' : 'view_reported';
+    reporting.phase = 'sending';
     reporting.lastSent = Date.now();
-    void tell(message).then(reply => { reporting.phase = (reply as { again?: boolean } | undefined)?.again === false ? "done" : observed; });
-  };
+    void tell(message).then(reply => {
+      if (reporting !== state || signal.aborted) return;
+      reporting.phase = (reply as { again?: boolean } | undefined)?.again === false ? 'done' : observed;
+      schedule();
+    });
+  }
 
-  setInterval(() => {
-    if (!enabled) return;
+  function markInteracted(event: Event) {
+    if (interacted || document.hidden || state.phase === 'done') return;
+    if (event.type === 'selectionchange' && !selectedText()) return;
+    interacted = true;
+    schedule();
+  }
 
-    if (location.href !== url) { url = location.href; dwell = 0; interacted = false; reportState = { phase: "unreported", lastSent: 0 }; hide(); }
+  window.addEventListener('scroll', markInteracted, { passive: true, capture: true, signal });
+  document.addEventListener('selectionchange', markInteracted, { signal });
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  onPageChange(schedule, signal);
+  schedule();
+}
 
-    if (document.visibilityState !== 'visible') return;
-    dwell += TICK_MS;
+export function installNudge(signal?: AbortSignal): void {
+  if (!isHttpUrl(location.href)) return;
+  let view: ReturnType<typeof createCard> | undefined;
+  let active: AbortController | undefined;
 
-    if (reportState.phase === "done" || reportState.phase === "sending" || dwell < NUDGE_DWELL_MS) return;
+  chrome.runtime.onMessage.addListener((message, sender) => {
+    if (!active || sender.id !== chrome.runtime.id || message?.type !== NUDGE_SHOW) return;
+    if (isNudgeCard(message.card)) (view ??= createCard(() => { view = undefined; })).show(message.card);
+  });
 
-    if (reportState.phase === "unreported" || (interacted && (reportState.phase === "view_reported" || Date.now() - reportState.lastSent >= RESEND_MS))) report();
-  }, TICK_MS);
+  function disable() {
+    active?.abort();
+    active = undefined;
+    view?.hide();
+    view = undefined;
+  }
 
-  const apply = (on: boolean) => { enabled = on;
+  function apply(on: boolean) {
+    if (!on) return disable();
+    if (active || signal?.aborted) return;
+    active = new AbortController();
+    observePage(active.signal, () => view?.hide());
+  }
 
- if (!enabled) hide(); };
-
-  void chrome.storage.local.get(NUDGE_KEY).then(stored => apply(isNudgeOn(stored[NUDGE_KEY])), () => {});
-  chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && NUDGE_KEY in changes) apply(isNudgeOn(changes[NUDGE_KEY]!.newValue)); });
+  signal?.addEventListener('abort', disable, { once: true });
+  let changed = false;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !(NUDGE_KEY in changes)) return;
+    changed = true;
+    apply(isNudgeOn(changes[NUDGE_KEY]!.newValue));
+  });
+  void chrome.storage.local.get(NUDGE_KEY).then(stored => {
+    if (!changed) apply(isNudgeOn(stored[NUDGE_KEY]));
+  }, () => {});
 }

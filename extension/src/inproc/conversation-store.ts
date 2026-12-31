@@ -23,7 +23,15 @@ function trimQueue(jobs: QueuedTask[]): QueuedTask[] {
   return jobs.filter((job) => !ENDED.includes(job.state) || keep.has(job));
 }
 
-type StoredValue = ConversationSummary[] | Record<string, ReadingTranscript> | QueuedTask[];
+type StoredValue = ConversationSummary[] | QueuedTask[];
+
+// WHY: Older builds store all handoffs under one key. Keep the format, but never retain the whole document in the host.
+async function readReadings(store: IDBObjectStore): Promise<Record<string, unknown>> {
+  const value = await readRequest<unknown>(store.get(READINGS_KEY));
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) throw new Error("划词记录无法读取，原记录已保留。");
+  return value as Record<string, unknown>;
+}
 
 export function validSummaries(value: ConversationSummary[] | undefined): ConversationSummary[] {
   if (!Array.isArray(value)) return [];
@@ -41,23 +49,32 @@ export async function openConversationStore(log: (message: string) => void): Pro
   let usable = false;
   let summaries: ConversationSummary[] = [];
   let queue: readonly unknown[] = [];
-  const readings = new Map<string, ReadingTranscript>();
+  let readingBatch: Promise<Record<string, unknown>> | undefined;
   let followUps: unknown;
   let queueWrite: Promise<void> = Promise.resolve();
 
   try {
-    const [index, stored, queued, pending] = await conversationsDb(false, store => Promise.all([readRequest<ConversationSummary[] | undefined>(store.get(INDEX_KEY)), readRequest<Record<string, ReadingTranscript> | undefined>(store.get(READINGS_KEY)), readRequest<unknown>(store.get(QUEUE_KEY)), readRequest<unknown>(store.get(FOLLOW_UP_KEY))]));
+    const [index, queued, pending] = await conversationsDb(false, store => Promise.all([readRequest<ConversationSummary[] | undefined>(store.get(INDEX_KEY)), readRequest<unknown>(store.get(QUEUE_KEY)), readRequest<unknown>(store.get(FOLLOW_UP_KEY))]));
     followUps = pending;
     usable = true;
     summaries = validSummaries(index);
     if (Array.isArray(queued)) queue = queued;
-
-    for (const [id, transcript] of Object.entries(stored ?? {})) {
-      if (validConversationId(id) && isReadingTranscript(transcript)) readings.set(id, transcript);
-    }
   } catch (error) {
     log(`会话目录读取失败：${error instanceof Error ? error.message : String(error)}`);
   }
+
+  const updateReading = async (id: string, transcript?: ReadingTranscript) => {
+    if (!usable) throw new Error("存储不可用");
+    readingBatch = undefined;
+    // WHY: A newly opened host and its predecessor can overlap. Read and update inside one strict transaction.
+    await conversationsDb(true, async store => {
+      const records = await readReadings(store);
+      if (transcript) Object.defineProperty(records, id, { value: transcript, enumerable: true, configurable: true, writable: true });
+      else if (Object.hasOwn(records, id)) delete records[id];
+      else return;
+      await readRequest(store.put(records, READINGS_KEY));
+    });
+  };
 
   const put = async (key: string, value: StoredValue): Promise<void> => {
     if (!usable) throw new Error("存储不可用");
@@ -77,20 +94,24 @@ export async function openConversationStore(log: (message: string) => void): Pro
     },
     saveReading(id, transcript) {
       if (!validConversationId(id) || !isReadingTranscript(transcript)) throw new Error("Invalid reading handoff");
-      readings.set(id, transcript);
-      write(READINGS_KEY, Object.fromEntries(readings));
+      return updateReading(id, structuredClone(transcript));
     },
-    readingFor: (id) => readings.get(id),
-    async forgetReading(id) {
-      const prior = readings.get(id);
-      if (!prior) return;
-      readings.delete(id);
-      try { await put(READINGS_KEY, Object.fromEntries(readings)); }
-      catch (error) { readings.set(id, prior); throw error; }
+    async readingFor(id) {
+      if (!validConversationId(id)) return undefined;
+      // WHY: Overlapping restores share the read, but a settled snapshot would retain all transcripts.
+      const batch = readingBatch ??= conversationsDb(false, readReadings);
+      try {
+        const records = await batch;
+        const transcript = Object.hasOwn(records, id) ? records[id] : undefined;
+        return isReadingTranscript(transcript) ? transcript : undefined;
+      } finally {
+        if (readingBatch === batch) readingBatch = undefined;
+      }
     },
+    forgetReading: id => updateReading(id),
     async clear() {
       summaries = [];
-      readings.clear();
+      readingBatch = undefined;
       queue = [];
       await queueWrite.catch(() => {});
       await clearConversationsDb();
@@ -102,11 +123,10 @@ export async function openConversationStore(log: (message: string) => void): Pro
     // WHY: 一个会话在磁盘上有六份数据：目录条目、划词记录、排队任务、聊天记录、生成文件、持久化目录。都在这里删，别处不再碰。
     async forget(id) {
       summaries = summaries.filter(summary => summary.id !== id);
-      readings.delete(id);
       await queueWrite.catch(() => {});
       const kept = (queue as QueuedTask[]).filter(job => job.request?.conversationId !== id);
       queue = kept;
-      await Promise.all([put(INDEX_KEY, summaries), put(READINGS_KEY, Object.fromEntries(readings)), put(QUEUE_KEY, kept)]);
+      await Promise.all([put(INDEX_KEY, summaries), updateReading(id), put(QUEUE_KEY, kept)]);
       await deleteSessionLines(id);
       await deleteArtifacts(id);
       if (typeof globalThis.navigator?.storage?.getDirectory === "function") {
