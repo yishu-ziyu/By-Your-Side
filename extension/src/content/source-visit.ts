@@ -1,4 +1,4 @@
-import { SOURCE_VISIT_TTL, type SourcePage, type VisitResult } from "../shared/source-visit.js";
+import { activeVisit, SOURCE_VISIT_TTL, wallTime, type SourcePage, type VisitResult } from "../shared/source-visit.js";
 import { inputSince } from "./source-input.js";
 
 let revokedThrough = -Infinity;
@@ -6,7 +6,7 @@ let writtenFragment: { id: string; from: string; to: string; entry?: string; at:
 const entryId = () => window.navigation?.currentEntry?.id;
 
 export function revokeSourceVisit(id: string, order: number): void {
-  const visit = (globalThis as SourcePage).bysSourceVisit;
+  const visit = activeVisit();
   revokedThrough = Math.max(revokedThrough, order);
   if (visit && (visit.id === id || visit.order < order)) visit.stop("stale");
 }
@@ -14,7 +14,7 @@ export function revokeSourceVisit(id: string, order: number): void {
 // WHY: 同一次点击跨越异步加载、引文匹配和章节补找。文档只允许仍然有效的那一次提交滚动。
 export function prepareSourceVisit(id: string, order: number, expected: string, previousId?: string): VisitResult {
   const page = globalThis as SourcePage;
-  const previous = page.bysSourceVisit;
+  const previous = activeVisit();
   if (document.hidden || order <= revokedThrough || (previous && (previous.order >= order || previous.id === id))) return "stale";
   // WHY: 只承接前一个请求在本次点击之后写入的同一条历史记录，不能用同网址替代原文档。
   const write = writtenFragment;
@@ -34,7 +34,7 @@ export function prepareSourceVisit(id: string, order: number, expected: string, 
     controller.abort(reason);
   };
   const check = (): VisitResult => {
-    if (location.href !== expected || document.hidden || performance.timeOrigin + performance.now() >= deadline) stop("stale");
+    if (location.href !== expected || document.hidden || wallTime() >= deadline) stop("stale");
     return result;
   };
   // WHY: 已发出的脚本和补找章节可能晚于另一个面板的点击，提交前再核对后台当前请求。
@@ -57,7 +57,7 @@ export function prepareSourceVisit(id: string, order: number, expected: string, 
       assigning = true;
       try { location.assign(expected); } finally { assigning = false; }
       if (location.href === expected && !signal.aborted) {
-        writtenFragment = { id, from, to: expected, entry: entryId(), at: performance.timeOrigin + performance.now() };
+        writtenFragment = { id, from, to: expected, entry: entryId(), at: wallTime() };
       }
       if (check() !== "ready") return result;
     }
@@ -92,10 +92,11 @@ export function prepareSourceVisit(id: string, order: number, expected: string, 
     return result;
   };
 
-  page.bysSourceVisit = { id, order, signal, ownsNavigation, stop, check, fragment };
+  const follow = () => { expected = location.href; };
+  page.bysSourceVisit = { id, order, signal, ownsNavigation, stop, check, follow, fragment };
   const coverage = inputSince(order);
   if (coverage !== "ready") { stop(coverage); return result; }
-  const timer = setTimeout(() => stop("stale"), Math.max(0, deadline - performance.timeOrigin - performance.now()));
+  const timer = setTimeout(() => stop("stale"), Math.max(0, deadline - wallTime()));
   signal.onabort = () => clearTimeout(timer);
   return check();
 }

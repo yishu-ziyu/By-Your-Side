@@ -1,4 +1,4 @@
-import { SOURCE_VISIT_TTL, type SourceRequest } from "../shared/source-visit.js";
+import { SOURCE_VISIT_TTL, wallTime, type SourceRequest } from "../shared/source-visit.js";
 
 interface Claim {
   id: string;
@@ -11,7 +11,7 @@ interface Claim {
 // WHY: 同一窗口的侧栏和弹窗共用点击顺序。新点击先撤销旧请求，再查标签和等待页面登记。
 export function sourceRequests(revoke: (tabId: number, id: string, order: number) => void) {
   const latest = new Map<number, Claim>();
-  const now = () => performance.timeOrigin + performance.now();
+  const now = () => wallTime();
   const cancel = (claim: Claim) => {
     if (claim.cancelled) return;
     claim.cancelled = true;

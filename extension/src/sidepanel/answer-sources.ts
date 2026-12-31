@@ -1,4 +1,4 @@
-import type { SourcePage, SourceRequest, VisitResult } from "../shared/source-visit.js";
+import { wallTime, type SourcePage, type SourceRequest, type VisitResult } from "../shared/source-visit.js";
 import { AnswerSourceTurns, capturedCite, type AnswerSourceMap } from "../../../shared/answer-source.js";
 import { extractClaimQuotes } from "../../../shared/citation-match.js";
 
@@ -62,7 +62,7 @@ export function clearSourceJump(): void {
 
 async function nextJump(event: Event): Promise<SourceJump | null> {
   // WHY: 面板忙时，网页可能在点击已经发生但处理函数尚未运行时收到用户输入。
-  const clicked = performance.timeOrigin + event.timeStamp;
+  const clicked = wallTime(event.timeStamp);
   if (citeJump && clicked < citeJump.order) return null;
   const order = Math.max((citeJump?.order ?? 0) + 0.001, clicked);
   // WHY: 连点时中间一次可能还在查找标签，只有已向页面发出登记的请求才可能改过地址。
@@ -157,13 +157,15 @@ async function waitForLoad(tabId: number, expectedUrl: string, jump: SourceJump,
   const expected = sourcePageKey(expectedUrl);
   const deadline = Date.now() + timeoutMs;
   // WHY: 新标签刚创建时可能仍是空白文档，只在请求的页面真正出现后绑定这次点击。
-  if (!original) {
+  // WHY: 连点时第二次复用的标签可能还在加载，这时网页里还没有能登记的脚本。
+  if (!original || original.status === "loading") {
+    const wanted = original?.url || expectedUrl;
     while (jump === citeJump) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
       if (!tab?.active || jump !== citeJump) return null;
-      if (tab.url === expectedUrl) {
+      if (tab.url === wanted) {
         if (tab.status === "complete" || Date.now() >= deadline) break;
-      } else if (tab.status !== "loading" || tab.pendingUrl !== expectedUrl || Date.now() >= deadline) return null;
+      } else if (tab.status !== "loading" || tab.pendingUrl !== wanted || Date.now() >= deadline) return null;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }

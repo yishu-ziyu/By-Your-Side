@@ -7,12 +7,26 @@ export interface SourceVisit {
   ownsNavigation(): boolean;
   check(): VisitResult;
   stop(reason: VisitResult): void;
+  follow(): void;
   fragment(hash: string, reused: boolean): Promise<VisitResult>;
 }
 
 export type SourcePage = typeof globalThis & { bysSourceVisit?: SourceVisit };
 
 export const SOURCE_VISIT_TTL = 16_000;
+
+// WHY: 各上下文的 performance 时钟在电脑睡眠后会彼此错开，跨上下文比较点击和输入的先后只能用系统时间。
+// 平时保留亚毫秒精度，只有和系统时间明显错开时才补上差值。
+export function wallTime(at = performance.now()): number {
+  const slept = Date.now() - (performance.timeOrigin + performance.now());
+  return performance.timeOrigin + at + (Math.abs(slept) < 20 ? 0 : slept);
+}
+
+// WHY: 网页里 id 同名的元素也会出现在这个全局名字上。
+export function activeVisit(): SourceVisit | undefined {
+  const visit = (globalThis as SourcePage).bysSourceVisit;
+  return typeof visit?.stop === "function" ? visit : undefined;
+}
 
 export interface SourceRequest {
   type: "SOURCE_REQUEST";

@@ -77,6 +77,7 @@ test("替换定位、完成和取消后不留下旧的输入监听", () => {
 test("只有上一次定位刚写入的原历史条目可以接续，换页、替换记录和用户接管都应停下", async t => {
   let time = 100;
   t.mock.method(performance, "now", () => ++time);
+  t.mock.method(Date, "now", () => performance.timeOrigin + time);
   for (const scenario of ["own", "replaced", "wrong-id", "intervened", "wrong-page"]) {
     const win = setup();
     const entry = { id: "initial" };
