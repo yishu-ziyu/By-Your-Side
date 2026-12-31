@@ -767,7 +767,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 const connector = installConnector({
-  ready: () => transport.ready(),
+  ready: async () => await transport.ready() && !!helloSnapshot?.model,
   send: message => transport.sendClientMessage(message),
   show: id => {
     const target = panelForWindow(undefined);

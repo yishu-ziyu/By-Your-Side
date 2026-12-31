@@ -126,3 +126,25 @@ test("冷启动期间的听写停止排在开始之后，取消则立即生效",
     assert.equal(h.service.busy(),false);
   }
 });
+
+test("新的听写尚未准备好就取消，也要立即释放前一段录音", async () => {
+  let first = true;
+  let ready!: (value:boolean) => void;
+  const h = using(async () => ({ kind: "unavailable" }), () => {
+    if (first) { first = false; return Promise.resolve(true); }
+    return new Promise(r => { ready = r; });
+  });
+  const sent: string[] = [];
+  Object.assign(chrome.runtime, { sendMessage: async (msg: {phase:string;id:string}) => {
+    sent.push(msg.phase + ":" + msg.id);
+    return { ok: true };
+  } });
+  h.send({type:"dictate",id:"first",phase:"start"});
+  await tick();
+  h.send({type:"dictate",id:"second",phase:"start"});
+  h.send({type:"dictate",id:"second",phase:"cancel"});
+  ready(true);
+  await tick();
+  assert.deepEqual(sent, ["start:first","cancel:first","cancel:second"]);
+  assert.equal(h.service.busy(), false);
+});

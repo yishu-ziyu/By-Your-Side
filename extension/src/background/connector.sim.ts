@@ -193,3 +193,22 @@ test("唤醒过程中关闭连接器或断开原端口，不能在稍后创建�
     assert.equal(connector.busy(), false);
   }
 });
+
+test("连接器创建会话无应答时释放占用并忽略迟到的会话", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = createConnectorHarness();
+  const { installConnector } = await import("./connector.js");
+  let requested = "", ran = false;
+  const connector = installConnector({
+    send: msg => { if (msg.type === "conversation_create") requested = msg.requestId; return true; },
+    show() {}, run: async () => { ran = true; return true; }, stop() {}, busy: () => false,
+  });
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  h.getPort().emit({ type: "run", taskId: "task_cold0003", text: "汇总" });
+  assert.ok(requested && connector.busy());
+  t.mock.timers.tick(15_001);
+  assert.equal(connector.busy(), false);
+  assert.ok(h.getPort().sent.some(msg => (msg as {type:string}).type === "rejected"));
+  connector.receive({ type:"conversation_created", requestId:requested, conversation:{id:"late"} } as never);
+  assert.equal(ran,false);
+});

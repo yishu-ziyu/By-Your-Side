@@ -53,7 +53,14 @@ function isTaskRecord(value: unknown): value is TaskRecord {
 export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMessage) => void; busy: () => boolean } {
   let port: chrome.runtime.Port | null = null;
   let isHydrated = false;
-  const pending = new Map<string, { taskId: string; text: string }>();
+  const pending = new Map<string, { taskId: string; text: string; timer: ReturnType<typeof setTimeout> }>();
+  const finishPending = (id: string) => {
+    const request = pending.get(id);
+    if (!request) return;
+    clearTimeout(request.timer);
+    pending.delete(id);
+    return request;
+  };
   const tasks = new Map<string, TaskRecord>();
   const byConversation = new Map<string, string>();
   const receiveQueue: ServerMessage[] = [];
@@ -61,7 +68,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
   const detach = (owner: chrome.runtime.Port, retry: boolean) => {
     if (port !== owner) return;
     port = null;
-    pending.clear();
+    for (const id of pending.keys()) finishPending(id);
     if (retry) void chrome.alarms.create(RETRY_ALARM, { delayInMinutes: 1 });
   };
 
@@ -103,14 +110,17 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
     if (tasks.has(taskId) || [...pending.values()].some(p => p.taskId === taskId)) return;
     // WHY: after a reconnect the same task ID can arrive again while the original creation reply is still in flight.
     const requestId = `connector-${crypto.randomUUID()}`;
-    const request = { taskId, text };
+    const timer = setTimeout(() => {
+      if (finishPending(requestId)) post({ type: "rejected", taskId, reason: "会话创建超时，请重试。" });
+    }, 15_000);
+    const request = { taskId, text, timer };
     pending.set(requestId, request);
     const ready = !deps.ready || await deps.ready().catch(() => false);
     const permitted = !deps.ready || await enabled().catch(() => false);
     if (port !== owner || pending.get(requestId) !== request) return;
-    if (!permitted) { pending.delete(requestId); return; }
+    if (!permitted) { finishPending(requestId); return; }
     if (!ready || !deps.send({ type: "conversation_create", requestId, title: text.slice(0, TITLE_MAX) })) {
-      pending.delete(requestId);
+      finishPending(requestId);
       post({ type: "rejected", taskId, reason: "By Your Side 还没准备好，请稍后再试" });
     }
   };
@@ -130,8 +140,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
 
   const applyReceive = (msg: ServerMessage) => {
     if (msg.type === "conversation_created" && msg.requestId && pending.has(msg.requestId)) {
-      const request = pending.get(msg.requestId)!;
-      pending.delete(msg.requestId);
+      const request = finishPending(msg.requestId)!;
       void created(request.taskId, request.text, msg.conversation.id);
 
       return;
@@ -196,7 +205,7 @@ export function installConnector(deps: ConnectorDeps): { receive: (msg: ServerMe
       }
       const waiting = [...pending].find(([, request]) => request.taskId === message.taskId);
       if (!waiting) return;
-      pending.delete(waiting[0]);
+      finishPending(waiting[0]);
       post({ type: "update", taskId: message.taskId, status: "cancelled", answer: "", ended: true });
     };
     if (isHydrated) cancel();

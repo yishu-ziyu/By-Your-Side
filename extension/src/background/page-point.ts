@@ -131,6 +131,8 @@ export function installPagePoint(deps: Dependencies) {
       if (message.phase === "start") {
         for (const [id, owner] of dictating) {
           dictating.delete(id);
+          // WHY: the replacement can be cancelled while waking, before it ever reaches the recorder.
+          void chrome.runtime.sendMessage({ target: POINT_DICTATION_TARGET, id, phase: "cancel" } satisfies PointDictationCommand).catch(() => {});
           post(owner, { type: "dictated", id, phase: "error", error: "已在其他位置开始听写。" });
         }
         dictating.set(message.id, port);
