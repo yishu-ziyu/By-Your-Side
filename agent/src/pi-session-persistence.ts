@@ -8,6 +8,7 @@ function customEntries(branch: readonly SessionLogEntry[]): SessionEntry[] {
 
 export class PiSessionPersistence {
   private entries: SessionEntry[] = [];
+  private hadMessages = false;
   private tail: Promise<void> = Promise.resolve();
   private error: unknown;
   private constructor(readonly native: SessionLogPort) {}
@@ -15,10 +16,13 @@ export class PiSessionPersistence {
     const persistence = new PiSessionPersistence(native);
     const branch = await native.findEntriesOnBranch({order:'oldestFirst'});
     persistence.entries = customEntries(branch);
+    const messages = branchMessages(branch);
+    persistence.hadMessages = native.hasMessageEntries?.() ?? messages.length > 0;
 
-    return {persistence, messages:branchMessages(branch)};
+    return {persistence, messages};
   }
   getBranch(): SessionEntry[] { return [...this.entries]; }
+  hasMessageEntries(): boolean { return this.native.hasMessageEntries?.() ?? this.hadMessages; }
   appendCustomEntry(customType: string, data?: Parameters<SessionManager['appendCustomEntry']>[1]): Promise<string> {
     const durable = data === undefined ? undefined : JSON.parse(JSON.stringify(data));
 
@@ -34,6 +38,7 @@ export class PiSessionPersistence {
   }
   appendMessage(message: AgentMessage): Promise<string> {
     const durable: AgentMessage = JSON.parse(JSON.stringify(message));
+    this.hadMessages = true;
 
     return this.enqueue(() => this.native.appendMessage(durable));
   }
@@ -42,6 +47,28 @@ export class PiSessionPersistence {
 
     return this.enqueue(async () => {
       await this.native.replaceMessages(durable);
+      this.hadMessages = durable.length > 0;
+      const branch = await this.native.findEntriesOnBranch({ order: 'oldestFirst' });
+      this.entries = customEntries(branch);
+    });
+  }
+  clearMessages(options?: { bestEffort?: boolean }): Promise<void> {
+    if (options?.bestEffort) {
+      const pending = this.tail.then(async () => {
+        if (this.error || !(this.native.hasMessageEntries?.() ?? this.hadMessages)) return;
+        await this.native.replaceMessages([]);
+        this.hadMessages = false;
+        const branch = await this.native.findEntriesOnBranch({ order: 'oldestFirst' });
+        this.entries = customEntries(branch);
+      });
+      // WHY: 启动期旧副本清理失败不得锁死后续检查点写入，留待下次打开或删消息时重试。
+      this.tail = pending.then(() => {}, () => {});
+      return pending;
+    }
+    return this.enqueue(async () => {
+      if (!(this.native.hasMessageEntries?.() ?? this.hadMessages)) return;
+      await this.native.replaceMessages([]);
+      this.hadMessages = false;
       const branch = await this.native.findEntriesOnBranch({ order: 'oldestFirst' });
       this.entries = customEntries(branch);
     });

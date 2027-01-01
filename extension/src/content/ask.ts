@@ -16,6 +16,7 @@ import { installPushToTalkKeys } from "./ptt.js";
 import { installPagePick } from "./page-pick.js";
 import { copyText } from "../shared/copy-text.js";
 import { PTT_CAPSULE, PTT_LEVEL, PTT_WARM, READING_VOICE, type PttCapsuleAction, type ReadingVoiceMessage } from "../shared/ptt.js";
+import { PTT_LAB_KEY, isLabOn } from "../shared/voice-labs.js";
 import { extensionAlive, tell } from "./alive.js";
 import { createElement as icon, ArrowUp, Square, X, PanelRight, Volume2, Ellipsis, Mic, Copy, Check, Lightbulb, SpellCheck, CircleHelp, BookOpenText, MousePointerClick } from 'lucide';
 import { sanitizeAnswerHtml } from '../shared/answer-html.js';
@@ -2051,6 +2052,7 @@ installPageAssist();
   });
 
   let barEnabled = true;
+  let pttLabEnabled = false;
   let sendShortcut: SendShortcut = DEFAULT_SEND_SHORTCUT;
 
   const applyBarSetting = (off: boolean) => {
@@ -2086,12 +2088,13 @@ installPageAssist();
     }
   };
 
-  void chrome.storage.local.get([SELECTION_BAR_KEY, PLUGINS_KEY, READING_ALOUD_KEY, READING_CARD_SIZE_KEY, SEND_SHORTCUT_KEY]).then(stored => {
+  void chrome.storage.local.get([SELECTION_BAR_KEY, PLUGINS_KEY, READING_ALOUD_KEY, READING_CARD_SIZE_KEY, SEND_SHORTCUT_KEY, PTT_LAB_KEY]).then(stored => {
     applyPlugins(stored[PLUGINS_KEY]);
     applyBarSetting(isSelectionBarOff(stored[SELECTION_BAR_KEY]));
     applyAloudSetting(isReadingAloudOn(stored[READING_ALOUD_KEY]));
     applyCardSize(stored[READING_CARD_SIZE_KEY]);
     sendShortcut = parseSendShortcut(stored[SEND_SHORTCUT_KEY]);
+    pttLabEnabled = isLabOn(stored[PTT_LAB_KEY]);
   }).catch(() => {
   });
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -2107,6 +2110,7 @@ installPageAssist();
     if (area === 'local' && READING_ALOUD_KEY in changes) applyAloudSetting(isReadingAloudOn(changes[READING_ALOUD_KEY]!.newValue));
     if (area === 'local' && READING_CARD_SIZE_KEY in changes) applyCardSize(changes[READING_CARD_SIZE_KEY]!.newValue);
     if (area === 'local' && SEND_SHORTCUT_KEY in changes) sendShortcut = parseSendShortcut(changes[SEND_SHORTCUT_KEY]?.newValue);
+    if (area === 'local' && PTT_LAB_KEY in changes) pttLabEnabled = isLabOn(changes[PTT_LAB_KEY]?.newValue);
   });
 
   function judge(target: SelectionSnapshot): void {
@@ -2135,7 +2139,7 @@ installPageAssist();
   function changedSelection(keyboard = false): void {
     const next = selectionSnapshot();
 
-    if (next) {
+    if (next && pttLabEnabled && !pageMuted && !document.hidden && extensionAlive()) {
       void tell({ type: PTT_WARM });
     }
 

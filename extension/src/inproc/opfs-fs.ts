@@ -6,9 +6,10 @@ export const OPFS_RELEASE_TARGET = "bys-opfs";
 
 type R<T> = Promise<Result<T, FileError>>;
 type WriteOutcome = OpfsWorkerResponse & { interrupted?: true; appendOffset?: number };
+type AppendFingerprint = { byteLength: number; sha256: Uint8Array };
 type WritePayload =
-  | { op: "write"; data: Uint8Array }
-  | { op: "append"; data: Uint8Array }
+  | { op: "write"; data: Uint8Array; transfer?: boolean }
+  | { op: "append"; data: Uint8Array; transfer?: boolean }
   | { op: "truncate"; size: number };
 type WorkerPayload =
   | ({ path: string } & WritePayload)
@@ -27,6 +28,18 @@ const parts = (path: string) => path.split("/").filter(Boolean);
 const normPath = (path: string) => `/${parts(path).join("/")}`;
 const pathsOverlap = (a: string, b: string) => a === "/" || b === "/" || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 const fail = <T>(code: FileError["code"], message: string, path?: string): Result<T, FileError> => err(new FileError(code, message, path));
+
+function transferableBuffer(data: Uint8Array): ArrayBuffer | null {
+  if (!(data.buffer instanceof ArrayBuffer)) return null;
+  if (data.byteLength <= 0 || data.byteOffset !== 0 || data.byteLength !== data.buffer.byteLength) return null;
+  return data.buffer;
+}
+
+async function fingerprintBytes(data: Uint8Array): Promise<AppendFingerprint> {
+  const source = transferableBuffer(data) ?? data.slice().buffer;
+  const digest = await crypto.subtle.digest("SHA-256", source);
+  return { byteLength: data.byteLength, sha256: new Uint8Array(digest) };
+}
 
 function fromDom<T>(error: unknown, path: string): Result<T, FileError> {
   const name = (error as { name?: string })?.name;
@@ -69,13 +82,15 @@ export function createOpfsFileSystem(options: OpfsFileSystemOptions = {}): FileS
     const name = segments.pop()!;
     return (await dir(segments, create)).getFileHandle(name, { create });
   };
-  const confirmsAppend = async (path: string, offset: number, data: Uint8Array): Promise<boolean> => {
+  const confirmsAppend = async (path: string, offset: number, expected: AppendFingerprint): Promise<boolean> => {
     try {
       const saved = await (await file(path, false)).getFile();
-      if (saved.size !== offset + data.byteLength) return false;
+      if (saved.size !== offset + expected.byteLength) return false;
       const suffix = new Uint8Array(await saved.slice(offset).arrayBuffer());
+      if (suffix.byteLength !== expected.byteLength) return false;
+      const actual = new Uint8Array(await crypto.subtle.digest("SHA-256", suffix.buffer));
 
-      return suffix.length === data.length && suffix.every((byte, i) => byte === data[i]);
+      return actual.length === expected.sha256.length && actual.every((byte, i) => byte === expected.sha256[i]);
     } catch {
       return false;
     }
@@ -118,10 +133,23 @@ export function createOpfsFileSystem(options: OpfsFileSystemOptions = {}): FileS
         if (pending.has(id)) failAllPending(`opfs worker: no reply to ${request.op} ${labelPath}`);
       }, timeoutMs);
       pending.set(id, { resolve, timer });
-      const msg: OpfsWorkerRequest = request.op === "append"
-        ? { id, ...request, reportAppendOffset: true }
-        : { id, ...request };
-      worker!.postMessage(msg);
+      let msg: OpfsWorkerRequest;
+      let transfer: Transferable[] | undefined;
+      if (request.op === "append") {
+        const { transfer: canTransfer, ...rest } = request;
+        msg = { id, ...rest, reportAppendOffset: true };
+        const buf = canTransfer ? transferableBuffer(request.data) : null;
+        if (buf) transfer = [buf];
+      } else if (request.op === "write") {
+        const { transfer: canTransfer, ...rest } = request;
+        msg = { id, ...rest };
+        const buf = canTransfer ? transferableBuffer(request.data) : null;
+        if (buf) transfer = [buf];
+      } else {
+        msg = { id, ...request };
+      }
+      if (transfer) worker!.postMessage(msg, transfer);
+      else worker!.postMessage(msg);
     });
   };
   const releaseWorker = async (paths?: string[], all?: true): Promise<void> => {
@@ -132,11 +160,13 @@ export function createOpfsFileSystem(options: OpfsFileSystemOptions = {}): FileS
   const write = (path: string, request: WritePayload): R<void> => {
     const normalized = normPath(path);
     return serial(normalized, async () => {
+      // WHY: transferring the append buffer detaches it in this thread, so hash the bytes beforehand for crash recovery verification.
+      const expected = request.op === "append" ? await fingerprintBytes(request.data) : undefined;
       const response = await postToWorker({ ...request, path: normalized }, normalized);
       if (!response.error) return ok(undefined);
       if (response.interrupted) {
-        if (request.op === "append" && request.data && response.appendOffset !== undefined
-          && await confirmsAppend(normalized, response.appendOffset, request.data)) return ok(undefined);
+        if (expected && response.appendOffset !== undefined
+          && await confirmsAppend(normalized, response.appendOffset, expected)) return ok(undefined);
 
         return fail("unknown", `OPFS write outcome unknown: ${path}. Reopen and verify before retrying.`, path);
       }
@@ -144,7 +174,6 @@ export function createOpfsFileSystem(options: OpfsFileSystemOptions = {}): FileS
       return fromDom(response.error, path);
     });
   };
-  const bytes = (content: string | Uint8Array) => (typeof content === "string" ? textEncoder.encode(content) : content);
   const unsupported = async () => fail<never>("not_supported", "not supported by the OPFS experiment file system");
 
   if (options.registerMessageListener !== false && typeof chrome !== "undefined" && chrome.runtime?.onMessage?.addListener) {
@@ -187,8 +216,13 @@ export function createOpfsFileSystem(options: OpfsFileSystemOptions = {}): FileS
     readTextFile: (path: string): R<string> => serial(path, async () => {
       try { return ok(await (await (await file(path, false)).getFile()).text()); } catch (error) { return fromDom(error, path); }
     }),
-    writeFile: (path: string, content: string | Uint8Array) => write(path, { op: "write", data: bytes(content) }),
-    appendFile: (path: string, content: string | Uint8Array) => write(path, { op: "append", data: typeof content === "string" ? bytes(content) : content.slice() }),
+    // WHY: only transfer freshly allocated buffers owned by opfs-fs so a caller's shared or reused Uint8Array is never detached.
+    writeFile: (path: string, content: string | Uint8Array) =>
+      typeof content === "string"
+        ? write(path, { op: "write", data: textEncoder.encode(content), transfer: true })
+        : write(path, { op: "write", data: content }),
+    appendFile: (path: string, content: string | Uint8Array) =>
+      write(path, { op: "append", data: typeof content === "string" ? textEncoder.encode(content) : content.slice(), transfer: true }),
     truncateFile: (path: string, size: number) => write(path, { op: "truncate", size }),
     flushFile: (path: string): R<void> => serial(path, async () => {
       if (!worker) return ok(undefined);

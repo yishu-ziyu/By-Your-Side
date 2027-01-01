@@ -2,9 +2,14 @@ import { bytesToBase64 } from '../../../shared/bytes.js';
 import { isRecord } from '../../../shared/record.js';
 
 const MIN_IMAGE_CHARS = 128 * 1024;
-const CACHE_CHARS = 32 * 1024 * 1024;
+const CACHE_CHARS = 6 * 1024 * 1024;
 const images = new Map<string, { result: Promise<string>; chars: number }>();
 let retainedChars = 0;
+
+export function clearModelImageCache(): void {
+  images.clear();
+  retainedChars = 0;
+}
 
 async function encode(source: string): Promise<string> {
   const original = await (await fetch(source)).blob();

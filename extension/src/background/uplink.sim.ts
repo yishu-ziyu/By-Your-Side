@@ -794,3 +794,54 @@ test("冷唤醒的网页请求要等到当前端口的会话目录已应用", as
   await opened;
   assert.deepEqual(order, ["hello_ok", "conversation_list", "opened"]);
 });
+
+test("无侧栏且无任务时 15s 快速休眠：主动探测 prepareSleep 并防重开竞态", async t => {
+  const h = createUplinkHarness();
+  const { Uplink } = await import("./uplink.js");
+  let busy = true;
+  let closed = 0;
+  let slept = 0;
+  chrome.offscreen.closeDocument = async () => { closed++; };
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  const uplink = new Uplink({
+    onServerMessage() {},
+    onConnState() {},
+    occupied: () => busy,
+    onSleep() { slept++; },
+  });
+  uplink.start({ defer: true });
+  uplink.wake();
+  await flushAsync();
+  const port = h.ports[0]!;
+  port.emit({ type: "hello_ok", version: 1, models: [] });
+  port.emit({ type: "conversation_list", conversations: [] });
+  await flushAsync();
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  now += 14_000;
+  busy = false;
+  port.emit({ type: "inproc_keepalive", idle: true });
+  assert.equal(closed, 0, "14s must stay warm below 15s threshold");
+
+  uplink.noteIdleHint();
+  assert.equal(port.sent.some((m) => m.type === "inproc_sleep_check"), false);
+  now += 1_000;
+  t.mock.timers.tick(1_000);
+  assert.equal(port.sent.filter((m) => m.type === "inproc_sleep_check").length, 1, "noteIdleHint probes inproc right at 15s");
+
+  busy = true;
+  port.emit({ type: "inproc_keepalive", idle: true });
+  assert.equal(closed, 0, "reopened panel or task arriving mid-probe must abort sleep");
+
+  busy = false;
+  port.emit({ type: "inproc_keepalive", idle: false });
+  assert.equal(closed, 0, "prepareSleep()=false must keep host alive");
+
+  port.emit({ type: "inproc_keepalive", idle: true });
+  t.mock.timers.reset();
+  await flushAsync();
+  assert.equal(closed, 1);
+  assert.equal(slept, 1);
+  assert.equal(port.disconnected, true);
+});

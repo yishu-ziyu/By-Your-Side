@@ -70,8 +70,12 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
   conversations.learnedOperations = options.learnedOperations;
   conversations.siteNotes = options.siteNotes;
 
-  const initial = await conversations.ensureDefault();
-  const activeSession = () => conversations.get(DEFAULT_CONVERSATION_ID)?.runtime.session ?? initial.runtime.session;
+  await conversations.ensureDefault();
+  const activeSession = () => {
+    const entry = conversations.get(DEFAULT_CONVERSATION_ID) ?? conversations.firstOpen();
+    if (!entry) throw new Error("没有可用的会话运行时");
+    return entry.runtime.session;
+  };
 
   voice = new VoiceService(
     id => conversations.getTaskProgress(id),
@@ -137,9 +141,11 @@ export async function startHostCore(options: HostCoreOptions): Promise<HostCore>
       return await conversations.prepareSleep() && !handling && !voice?.busy;
     },
     sendHelloOk(conn) {
-      const session = activeSession();
-      void session.availableModels().then((models) => {
-        conn.send({ type: "hello_ok", version: PROTOCOL_VERSION, model: session.modelName(), models });
+      const entry = conversations.get(DEFAULT_CONVERSATION_ID) ?? conversations.firstOpen();
+      const ready = entry ? Promise.resolve(entry) : conversations.ensureDefault();
+      void ready.then(async (current) => {
+        const models = await current.runtime.session.availableModels();
+        conn.send({ type: "hello_ok", version: PROTOCOL_VERSION, model: current.runtime.session.modelName(), models });
         conn.send({ type: "conversation_list", conversations: conversations.catalog() });
         conversations.replayState((msg) => conn.send(msg), models);
       });

@@ -16,7 +16,7 @@ import { ensureInprocDocument } from "./inproc-document.js";
 
 // WHY: unless the previous host explicitly quiesced, reconnect on worker restart to recover work.
 export const HOST_RECOVERY_KEY = "inproc_recovery_pending";
-const IDLE_MS = 90_000;
+const IDLE_MS = 15_000;
 
 const LIVE_LIST_FRESH_MS = 10 * 60_000;
 
@@ -195,15 +195,58 @@ export class Uplink {
 
   private lastUse = Date.now();
   private closing: Promise<void> | null = null;
+  private idleCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
-  touch(): void { this.lastUse = Date.now(); }
+  touch(): void {
+    this.lastUse = Date.now();
+    this.clearIdleCheckTimer();
+  }
+
+  noteIdleHint(): void {
+    this.scheduleIdleProbe();
+  }
+
+  private clearIdleCheckTimer(): void {
+    if (this.idleCheckTimer === null) return;
+    clearTimeout(this.idleCheckTimer);
+    this.idleCheckTimer = null;
+  }
+
+  private canSleep(port: chrome.runtime.Port): boolean {
+    return this.link.phase === "connected" && this.inprocPort === port && !!this.handlers.occupied
+      && !this.handlers.occupied() && !this.catalogRefreshPending && !this.liveListWaiting.size && !this.readyWaiters.size;
+  }
+
+  private scheduleIdleProbe(): void {
+    this.clearIdleCheckTimer();
+    const port = this.inprocPort;
+    if (!port || !this.canSleep(port)) return;
+    const remaining = Math.max(0, IDLE_MS - (Date.now() - this.lastUse));
+    this.idleCheckTimer = setTimeout(() => {
+      this.idleCheckTimer = null;
+      this.probeIdleSleep();
+    }, remaining);
+  }
+
+  private probeIdleSleep(): void {
+    const port = this.inprocPort;
+    if (!port || !this.canSleep(port)) return;
+    if (Date.now() - this.lastUse < IDLE_MS) {
+      this.scheduleIdleProbe();
+      return;
+    }
+    // WHY: trigger inproc prepareSleep() right at the 15s idle threshold instead of waiting up to INPROC_KEEPALIVE_MS for the next heartbeat.
+    try {
+      port.postMessage({ type: "inproc_sleep_check" });
+    } catch {
+    }
+  }
 
   private sleepIfIdle(port: chrome.runtime.Port): void {
-    if (this.link.phase !== "connected" || this.inprocPort !== port || !this.handlers.occupied
-      || this.handlers.occupied() || this.catalogRefreshPending || this.liveListWaiting.size || this.readyWaiters.size
-      || Date.now() - this.lastUse < IDLE_MS) return;
+    if (!this.canSleep(port) || Date.now() - this.lastUse < IDLE_MS) return;
 
     // WHY: detach before closing so the disconnect callback cannot resurrect a sleeping host.
+    this.clearIdleCheckTimer();
     this.clearReconnectTimer();
     this.teardown();
     this.closing = this.closeIdleHost();
@@ -328,6 +371,7 @@ export class Uplink {
   }
 
   private teardown(): void {
+    this.clearIdleCheckTimer();
     const port = this.inprocPort;
     this.link = { phase: "idle" };
     this.catalogApplied = false;
@@ -426,6 +470,7 @@ export class Uplink {
     if (msg.type === "conversation_list" && this.inprocPort === port && this.link.phase === "connected") {
       this.catalogApplied = true;
       for (const done of this.readyWaiters) done();
+      this.scheduleIdleProbe();
     }
   }
 
@@ -558,7 +603,10 @@ export class Uplink {
     if (this.catalogRefreshPending) return this.catalogRefreshPending;
     if (!force && Date.now() - this.lastCatalogRefreshAt < 30_000) return Promise.resolve();
     this.lastCatalogRefreshAt = Date.now();
-    this.catalogRefreshPending = this.runCatalogRefresh(snapshot).finally(() => { this.catalogRefreshPending = null; });
+    this.catalogRefreshPending = this.runCatalogRefresh(snapshot).finally(() => {
+      this.catalogRefreshPending = null;
+      this.scheduleIdleProbe();
+    });
     return this.catalogRefreshPending;
   }
 

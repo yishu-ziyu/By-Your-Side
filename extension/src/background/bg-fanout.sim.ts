@@ -41,6 +41,7 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
   let localGetNullCalls = 0;
   let localGetCalls = 0;
   let sessionGetCalls = 0;
+  const readHistoryIds: string[] = [];
   let inprocSent: unknown[] = [];
   const inprocState: { port: { onMessage: ReturnType<typeof makeEvent<[unknown]>>; onDisconnect: ReturnType<typeof makeEvent<[]>>; disconnect(): void } | null } = { port: null };
 
@@ -99,6 +100,7 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
         async getKeys() { return Object.keys(localStore); },
         async get(keys: string | string[] | null) {
           localGetCalls += 1;
+          if (typeof keys === "string" && keys.startsWith("history:")) readHistoryIds.push(keys);
           if (keys == null) { localGetNullCalls += 1; return structuredClone(localStore); }
           if (typeof keys === "string") return { [keys]: structuredClone(localStore[keys]) };
           return Object.fromEntries(keys.map((k) => [k, structuredClone(localStore[k])]));
@@ -463,6 +465,103 @@ test("background/index.ts: 懒实例化、双窗口精准路由、全局广播�
     assert.equal(recovered().length,0,"新任务不接收旧交还结果");
     assert.equal(timedOut(),false,"新任务不接收旧超时提示");
     t.mock.timers.reset();
+
+    // WHY: P0 regressions for PTT_WARM gating + 30s throttle, SW controllers LRU=2 eviction, and fast-sleep panel disconnect.
+    const { PTT_WARM } = await import("../shared/ptt.js");
+    const { PTT_LAB_KEY } = await import("../shared/voice-labs.js");
+    const readySpy = t.mock.method(Uplink.prototype, "ready", async () => true);
+    const warmMessages: string[] = [];
+    const sendMessageSpy = t.mock.method(chrome.runtime, "sendMessage", async (msg: { target?: string; phase?: string }) => {
+      if (msg?.target === "inproc-ptt" && msg.phase) warmMessages.push(msg.phase);
+      return { ok: true };
+    });
+    inprocSent = [];
+    localStore[INPROC_VOICE_KEY] = "dict-key";
+    delete localStore[PTT_LAB_KEY];
+    onMessage.fire({ type: PTT_WARM }, { id: "ext-sim", tab: mockTabs[0] }, () => {});
+    await settle();
+    assert.equal(readySpy.mock.callCount(), 0, "PTT_WARM with lab_ptt disabled must never call transport.ready()");
+
+    localStore[PTT_LAB_KEY] = true;
+    localStore[INPROC_VOICE_KEY] = "";
+    onMessage.fire({ type: PTT_WARM }, { id: "ext-sim", tab: mockTabs[0] }, () => {});
+    await settle();
+    assert.equal(readySpy.mock.callCount(), 0, "PTT_WARM with empty dictation key must never call transport.ready()");
+
+    let fakeNow = 500_000;
+    const nowMock = t.mock.method(Date, "now", () => fakeNow);
+    localStore[INPROC_VOICE_KEY] = "dict-key";
+    onMessage.fire({ type: PTT_WARM }, { id: "ext-sim", tab: mockTabs[0] }, () => {});
+    await settle();
+    assert.equal(readySpy.mock.callCount(), 1, "PTT_WARM with lab_ptt=true and key must wake transport once");
+    assert.equal(inprocSent.filter((m: any) => m.type === "warm_up").length, 1);
+    assert.deepEqual(warmMessages, ["warm"]);
+
+    fakeNow += 10_000;
+    onMessage.fire({ type: PTT_WARM }, { id: "ext-sim", tab: mockTabs[0] }, () => {});
+    await settle();
+    assert.equal(readySpy.mock.callCount(), 1, "PTT_WARM must throttle repeat calls within 30s");
+
+    fakeNow += 25_000;
+    onMessage.fire({ type: PTT_WARM }, { id: "ext-sim", tab: mockTabs[0] }, () => {});
+    await settle();
+    assert.equal(readySpy.mock.callCount(), 2, "PTT_WARM may warm again after 30s");
+    nowMock.mock.restore();
+    readySpy.mock.restore();
+    sendMessageSpy.mock.restore();
+
+    for (const id of ["conv-20", "conv-21", "conv-22", "conv-23", "conv-24", "conv-25"]) {
+      localStore[`history:${id}`] = {
+        updatedAt: 10_000,
+        entries: [{ seq: 1, item: { kind: "user", text: `历史-${id}` } }],
+      };
+    }
+    const selectAndSync = async (panel: ReturnType<typeof makePanel>, id: string) => {
+      panel.received.length = 0;
+      panel.onMessage.fire({ kind: "select_conversation", conversationId: id });
+      panel.onMessage.fire({ kind: "sync", conversationId: id, afterSeq: 0 });
+      await settle();
+    };
+    await selectAndSync(panelA, "conv-25");
+    inproc.onMessage.fire({ type: "status", conversationId: "conv-25", state: "running" } satisfies ServerMessage);
+    await settle();
+    for (const id of ["conv-20", "conv-21", "conv-22", "conv-23", "conv-24"]) {
+      await selectAndSync(panelA, id);
+    }
+
+    // WHY: conv-22 and conv-23 are the 2 most recently used idle controllers, conv-25 is running (protected), and conv-20/conv-21 should be LRU-evicted.
+    readHistoryIds.length = 0;
+    await selectAndSync(panelA, "conv-25");
+    assert.equal(readHistoryIds.includes("history:conv-25"), false, "running controller must never be evicted");
+    inproc.onMessage.fire({ type: "status", conversationId: "conv-25", state: "idle" } satisfies ServerMessage);
+    await settle();
+
+    readHistoryIds.length = 0;
+    await selectAndSync(panelA, "conv-23");
+    assert.equal(readHistoryIds.includes("history:conv-23"), false, "recent idle controller within LRU=2 must stay resident");
+
+    readHistoryIds.length = 0;
+    await selectAndSync(panelA, "conv-20");
+    assert.equal(readHistoryIds.includes("history:conv-20"), true, "evicted idle controller must reload persisted history on return");
+    const rebuilt = panelA.received.find((m) => m.kind === "history" && m.replay === true && m.conversationId === "conv-20");
+    assert.ok(rebuilt && rebuilt.kind === "history" && rebuilt.entries.some((e) => e.item.kind === "user" && e.item.text === "历史-conv-20"));
+
+    inprocSent = [];
+    panelA.onMessage.fire({ kind: "client", msg: { type: "conversation_rename", conversationId: "conv-21", title: "新标题" } });
+    await settle();
+    assert.ok(inprocSent.some((m: any) => m.type === "conversation_rename" && m.conversationId === "conv-21" && m.title === "新标题"));
+
+    const touchSpy = t.mock.method(Uplink.prototype, "touch");
+    const idleHintSpy = t.mock.method(Uplink.prototype, "noteIdleHint");
+    panelA.disconnect();
+    assert.equal(touchSpy.mock.callCount(), 0, "closing a sidepanel must not reset idle timer via transport.touch()");
+    assert.equal(idleHintSpy.mock.callCount(), 0, "still one panel connected");
+    panelB.disconnect();
+    assert.equal(touchSpy.mock.callCount(), 0, "closing last sidepanel must not call transport.touch()");
+    assert.equal(idleHintSpy.mock.callCount(), 1, "closing last sidepanel must trigger fast idle sleep probe");
+    touchSpy.mock.restore();
+    idleHintSpy.mock.restore();
+
     assert.ok(localGetNullCalls <= 4, `startup/background index must not call local.get(null) (only uplink reads; got ${localGetNullCalls})`);
   } finally {
     if (prevChrome === undefined) delete (globalThis as Record<string, unknown>).chrome;

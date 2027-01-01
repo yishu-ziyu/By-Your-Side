@@ -43,6 +43,7 @@ interface DurableLoopOptions extends AgentLoopOptions {
 }
 
 const CUSTOM_ENTRY_KIND = "sideagent.custom";
+const MIGRATED_ENTRY_KIND = "sideagent.migrated";
 
 type CustomAppMessage = Extract<AgentMessage, { role: "custom" }>;
 
@@ -73,6 +74,7 @@ export class DurableAgentLoop implements AgentLoop {
   private readonly definitions: Map<string, ToolDefinition>;
   private readonly hooks: ExtensionHost;
   private readonly durableTools: ToolRegistration[];
+  private readonly hasDurableStorage: boolean;
   private messages: AgentMessage[] = [];
   private tools: AgentTool[] = [];
   private active: string[];
@@ -138,6 +140,7 @@ export class DurableAgentLoop implements AgentLoop {
       onError: options.onHookError,
     });
     this.durableTools = options.tools.map(tool => this.wrapTool(tool));
+    this.hasDurableStorage = Boolean(options.openStorage);
     this.rebuildPrompt();
     this.syncTools();
     this.ready = this.open();
@@ -220,7 +223,7 @@ export class DurableAgentLoop implements AgentLoop {
     if (options?.triggerTurn) { await this.submitInput(text); return; }
     await this.writeCustom(appMessage);
     this.messages.push(appMessage);
-    await this.options.persistence?.appendMessage(appMessage);
+    if (!this.hasDurableStorage) await this.options.persistence?.appendMessage(appMessage);
   }
 
   clearQueue(unread?: readonly string[]) {
@@ -289,10 +292,19 @@ export class DurableAgentLoop implements AgentLoop {
 
   dispose(): void {
     this.warming?.abort();
+    this.clearSkippedEnd();
     this.listeners.clear();
     this.observation?.detach();
     this.observation = undefined;
-    void this.harness?.close(ctx);
+    const harness = this.harness;
+    this.harness = undefined;
+    this.conversation = undefined;
+    this.messages = [];
+    this.pendingNext = [];
+    this.lastAssistant = undefined;
+    this.toolCallArgs.clear();
+    this.options.messages = undefined;
+    void harness?.close(ctx);
   }
 
   resume(): Promise<void> { return this.submitInput(CONTINUE_TEXT); }
@@ -455,7 +467,18 @@ export class DurableAgentLoop implements AgentLoop {
     for (const submission of recovered.submissions) await this.harness.abortSubmission(submission.id, ctx);
     if (recovered.tasks.length) await this.harness.waitForIdle(ctx);
     await this.configure();
-    await this.loadTranscript();
+    const hasDurableEntries = await this.loadTranscript();
+    const legacyMessages = this.options.messages;
+    this.options.messages = undefined;
+    if (!hasDurableEntries && legacyMessages?.length) {
+      await this.migrateLegacyMessages(legacyMessages);
+    }
+    // WHY: OPFS 已承载完整消息历史时，清理旧版 IDB SessionLog 残留的 message 行，仅保留 custom 账本并立即瘦身。
+    if (this.hasDurableStorage && this.options.persistence?.hasMessageEntries()) {
+      await this.options.persistence.clearMessages({ bestEffort: true }).catch((error: unknown) => {
+        console.error("[sideagent] 清理旧会话消息副本失败：", error);
+      });
+    }
     await this.attachObserver();
   }
 
@@ -545,40 +568,82 @@ export class DurableAgentLoop implements AgentLoop {
         : { ...this.blankAssistant(), timestamp, content: [{ type: "text", text }] });
     }
     await this.conversation.submit({ type: "write", entry: { kind: "sideagent.history", head: "self", model } }, ctx);
-    await this.options.persistence?.replaceMessages(model as AgentMessage[]);
+    if (this.hasDurableStorage) await this.options.persistence?.clearMessages();
+    else await this.options.persistence?.replaceMessages(model as AgentMessage[]);
     this.messages = model;
     this.contextFit.forgetSent();
     this.runStart = model.length;
     this.lastAssistant = undefined;
   }
 
-  private async loadTranscript(): Promise<void> {
+  private async loadTranscript(): Promise<boolean> {
     const conversation = this.conversation;
-    if (!conversation) return;
+    if (!conversation) return false;
     const loaded: Array<{ id: number; message: AgentMessage }> = [];
     let historyStart = 0;
+    let hasEntries = false;
     let cursor: Parameters<Conversation["entries"]>[2];
     for (let page = 0; page < 20; page += 1) {
       const batch = await conversation.entries({}, 200, cursor, ctx);
       for (const entry of batch.items) {
         if (entry.kind === "sideagent.history") {
+          hasEntries = true;
           historyStart = Math.max(historyStart, entry.id);
           for (const message of entry.model ?? []) if (message.role !== "system") loaded.push({ id: entry.id, message });
           continue;
         }
         if (entry.kind === CUSTOM_ENTRY_KIND) {
           const custom = restoreCustomEntry(entry);
-          if (custom) { loaded.push({ id: entry.id, message: custom }); continue; }
+          if (custom) { hasEntries = true; loaded.push({ id: entry.id, message: custom }); continue; }
         }
-        const message = entry.model?.[0];
-        if (message && message.role !== "system") loaded.push({ id: entry.id, message: withoutRetryMark(message) as AgentMessage });
+        for (const message of entry.model ?? []) {
+          if (message.role !== "system") {
+            hasEntries = true;
+            loaded.push({ id: entry.id, message: withoutRetryMark(message) as AgentMessage });
+          }
+        }
       }
       if (!batch.next) break;
       cursor = batch.next;
     }
     loaded.sort((a, b) => a.id - b.id);
-    if (!loaded.length) return;
+    if (!loaded.length) return hasEntries;
     this.messages = loaded.filter(item => item.id >= historyStart).map(item => item.message);
+    this.runStart = Math.max(0, runFloor(this.messages as Message[], undefined));
+    return hasEntries;
+  }
+
+  private async migrateLegacyMessages(legacyMessages: readonly AgentMessage[]): Promise<void> {
+    const conversation = this.conversation;
+    if (!conversation) return;
+    const migrated: AgentMessage[] = [];
+    let pending: Message[] = [];
+    const flushPending = async () => {
+      if (!pending.length) return;
+      await conversation.submit({ type: "write", entry: { kind: MIGRATED_ENTRY_KIND, model: pending } }, ctx);
+      pending = [];
+    };
+
+    for (const raw of legacyMessages) {
+      if (!raw || typeof raw !== "object" || !("role" in raw)) continue;
+      if (raw.role === "custom") {
+        const custom = raw as CustomAppMessage;
+        if (typeof custom.customType !== "string" || typeof custom.display !== "boolean" || typeof custom.timestamp !== "number"
+          || (typeof custom.content !== "string" && !Array.isArray(custom.content))) continue;
+        await flushPending();
+        await this.writeCustom(custom);
+        migrated.push(custom);
+        continue;
+      }
+      if (raw.role === "user" || raw.role === "assistant" || raw.role === "toolResult") {
+        const message = withoutRetryMark(raw as Message);
+        pending.push(message);
+        migrated.push(message as AgentMessage);
+      }
+    }
+    await flushPending();
+    if (!migrated.length) return;
+    this.messages = migrated;
     this.runStart = Math.max(0, runFloor(this.messages as Message[], undefined));
   }
 
@@ -599,7 +664,7 @@ export class DurableAgentLoop implements AgentLoop {
     for (const message of this.pendingNext.splice(0)) {
       await this.writeCustom(message);
       this.messages.push(message);
-      await this.options.persistence?.appendMessage(message);
+      if (!this.hasDurableStorage) await this.options.persistence?.appendMessage(message);
     }
     await this.configure();
     if (stopped()) throw new RunNotStarted();
@@ -828,7 +893,7 @@ export class DurableAgentLoop implements AgentLoop {
     const previous = this.messages.at(-1);
     if (message.role === "assistant" && previous?.role === "assistant" && previous.stopReason === "error") this.messages.pop();
     this.messages.push(message as AgentMessage);
-    this.options.persistence?.appendMessage(message as AgentMessage);
+    if (!this.hasDurableStorage) this.options.persistence?.appendMessage(message as AgentMessage);
     if (message.role === "assistant") this.emitUnsent(message);
     this.emit({ type: "message_end", message: message as AgentMessage });
     if (message.role === "assistant") this.lastAssistant = message;
