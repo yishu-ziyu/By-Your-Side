@@ -20,6 +20,7 @@ class ScrollDriftError extends Error {
 async function waitForScrollSettle(
   tabId: number,
   initial: ViewportMetrics & { documentId?: string },
+  originalDocumentId?: string,
 ): Promise<ViewportMetrics & { documentId?: string }> {
   const deadline = Date.now() + SCROLL_SETTLE_MAX_MS;
   let latest = initial;
@@ -29,7 +30,9 @@ async function waitForScrollSettle(
     if (remaining <= 0) return latest;
     await new Promise<void>(resolve => setTimeout(resolve, Math.min(SCROLL_SETTLE_STEP_MS, remaining)));
     const next = await queryViewport(tabId);
-    if (initial.documentId && next.documentId && next.documentId !== initial.documentId) return next;
+    if (originalDocumentId && next.documentId !== originalDocumentId) {
+      throw new Error("STALE_DOCUMENT: 截图期间文档被替换，已丢弃旧图，请重新观察。");
+    }
     const stable = next.scrollX === latest.scrollX && next.scrollY === latest.scrollY;
     latest = next;
     if (stable) return latest;
@@ -509,7 +512,7 @@ export async function screenshot(
       tabId: tab.id!, dataUrl, source, preUrl: pre.url ?? "", preViewport: activeViewport,
       verifyForeground: source === "visible-tab", onScreen: source === "visible-tab" || plan?.onScreen === true, cssWidth, cssHeight,
       fullPage: fullPage || undefined, clip: params.clip, scale: params.clip?.scale !== undefined ? undefined : attemptScaleMode,
-      documentId: activeViewport.documentId,
+      documentId: preViewport.documentId ?? activeViewport.documentId,
       origin: region ? { x: region.x, y: region.y } : undefined,
       scroll: region ? { x: activeViewport.scrollX, y: activeViewport.scrollY } : undefined,
       density: source === "visible-tab" ? (dpr * activeViewport.pinch || undefined) : density,
@@ -527,7 +530,7 @@ export async function screenshot(
     } catch (error) {
       if (!(error instanceof ScrollDriftError)) throw error;
       // WHY: 平滑滚动惯性未稳时会触发一次位移；内部短等 1–2 帧自稳（上限 350ms）后重采一次，仅二次仍变动才报错。
-      const settled = await waitForScrollSettle(tab.id, error.postViewport);
+      const settled = await waitForScrollSettle(tab.id, error.postViewport, preViewport.documentId);
       return await captureOnce(settled);
     } finally {
       await curtain(tab.id, false);

@@ -253,3 +253,33 @@ test("页面持续滚动未稳时仅重采一次即如实报错，不无限等�
     chrome.scripting.executeScript = origExec;
   }
 });
+
+test("滚动自稳等待期间若同网址页面刷新导致文档替换，立即抛 STALE_DOCUMENT 且不重采新文档", async () => {
+  const origExec = chrome.scripting.executeScript;
+  Object.assign(page, base, { scrollY: 300 });
+  captures = [];
+  draws = [];
+  await setWorkingTab(1);
+
+  const steps: Array<{ doc: string; y: number }> = [
+    { doc: "d1", y: 300 },
+    { doc: "d1", y: 340 },
+    { doc: "d2", y: 0 },
+  ];
+  let idx = 0;
+
+  chrome.scripting.executeScript = (async ({ args }: { args?: unknown[] }) => {
+    if (args) return [{ documentId: "d1", result: undefined }];
+    const step = steps[Math.min(idx, steps.length - 1)]!;
+    idx += 1;
+    page.scrollY = step.y;
+    return [{ documentId: step.doc, result: { w: page.width, h: page.height, dpr: page.dpr, x: page.scrollX, y: step.y, pinch: page.pinch, pinchX: page.pinchX, pinchY: page.pinchY, seenWidth: page.width, seenHeight: page.height } }];
+  }) as unknown as typeof chrome.scripting.executeScript;
+
+  try {
+    await assert.rejects(screenshot({}), /STALE_DOCUMENT/);
+    assert.equal(captures.length, 1, "自稳期间文档被替换时不得继续重采新文档");
+  } finally {
+    chrome.scripting.executeScript = origExec;
+  }
+});
