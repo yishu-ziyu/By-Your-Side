@@ -244,6 +244,7 @@ export function createSettingsCatalog(): SettingsCatalog {
   let opendesignListings: readonly CustomCatalogModel[] = OPENDESIGN_MODELS;
   let commandCodeListings: readonly CommandCodeListing[] = COMMANDCODE_FALLBACK;
   let antigravityModels: string[] = [];
+  let antigravityImages = false;
   let codexCatalog: CodexCatalog | null = null;
   const liveByProvider = new Map<string, CustomCatalogModel[]>();
 
@@ -299,6 +300,7 @@ export function createSettingsCatalog(): SettingsCatalog {
   function applyAntigravityCatalog(value: unknown): void {
     const parsed = readAntigravityCatalog(value);
     antigravityModels = parsed ? parsed.models.map((m) => m.id) : [];
+    antigravityImages = Boolean(parsed?.images);
   }
 
   function applyCustomCatalog(value: unknown): void {
@@ -341,7 +343,7 @@ export function createSettingsCatalog(): SettingsCatalog {
 
     if (providerId === ANTIGRAVITY_ID) {
       if (!antigravityModels.includes(modelId)) return null;
-      return capabilityModelFromFlags(ANTIGRAVITY_ID, modelId, 1 | 2);
+      return capabilityModelFromFlags(ANTIGRAVITY_ID, modelId, antigravityImages ? 2 : 0);
     }
 
     if (providerId === COMMANDCODE_PROVIDER_ID) {

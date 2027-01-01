@@ -715,6 +715,10 @@ test("settings 轻量目录索引 <30 KB、能力判定与 model-roles 完全一
   catalog.applyAntigravityCatalog({ current: "gemini-pro", images: true, models: [{ id: "gemini-pro", name: "Gemini Pro" }] });
   assert.deepEqual(catalog.providerChoices().find((c) => c.id === "antigravity")?.models, ["gemini-pro"]);
   assert.equal(thinkingProfile(catalog.resolveCapabilityModel({ provider: "antigravity", modelId: "gemini-pro" })!).image, true);
+  catalog.applyAntigravityCatalog({ current: "gemini-text", images: false, models: [{ id: "gemini-text", name: "Gemini Text" }] });
+  assert.equal(thinkingProfile(catalog.resolveCapabilityModel({ provider: "antigravity", modelId: "gemini-text" })!).image, false);
+  catalog.applyAntigravityCatalog({ current: "gemini-default", models: [{ id: "gemini-default", name: "Gemini Default" }] });
+  assert.equal(thinkingProfile(catalog.resolveCapabilityModel({ provider: "antigravity", modelId: "gemini-default" })!).image, false);
 
   // WHY: verify built dist/settings.js never statically imports pi-ai or model-runtime (must stay behind dynamic import).
   const distDir = resolve("extension/dist");
