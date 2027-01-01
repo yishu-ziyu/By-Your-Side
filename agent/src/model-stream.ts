@@ -114,14 +114,12 @@ function messageChars(message: unknown, limit: number): number {
       if (total >= limit) return total;
     }
   }
-  if (record.sections && typeof record.sections === "object") {
+  // WHY: pi-durable 的 system 消息会同时携带已拼好的 content、原始 sections 及 60 KB 静态 toolsAdded；只按 content（无 content 时退回 sections）计一次，且不把固定工具 schema 算成超长对话。
+  if (total === 0 && record.sections && typeof record.sections === "object") {
     for (const value of Object.values(record.sections as Record<string, unknown>)) {
       if (typeof value === "string") total += value.length;
       if (total >= limit) return total;
     }
-  }
-  if (Array.isArray(record.toolsAdded) && record.toolsAdded.length) {
-    try { total += JSON.stringify(record.toolsAdded).length; } catch {  }
   }
   return total;
 }
@@ -129,6 +127,7 @@ function messageChars(message: unknown, limit: number): number {
 export function estimateContextChars(context: unknown, limit = Number.POSITIVE_INFINITY): number {
   if (!context || typeof context !== "object") return 0;
   const record = context as Record<string, unknown>;
+  // WHY: 静态工具 schema 序列化约 46 KB 且每轮固定复用缓存，计入上限会让所有正常短请求都误超 64 KB 而彻底关闭对冲；此处只估算提示词与动态对话消息体积。
   let total = typeof record.systemPrompt === "string" ? record.systemPrompt.length : 0;
   if (total >= limit) return total;
   if (Array.isArray(record.messages)) {
@@ -136,9 +135,6 @@ export function estimateContextChars(context: unknown, limit = Number.POSITIVE_I
       total += messageChars(message, limit - total);
       if (total >= limit) return total;
     }
-  }
-  if (Array.isArray(record.tools) && record.tools.length) {
-    try { total += JSON.stringify(record.tools).length; } catch {  }
   }
   return total;
 }
