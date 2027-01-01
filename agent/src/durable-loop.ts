@@ -44,6 +44,7 @@ interface DurableLoopOptions extends AgentLoopOptions {
 
 const CUSTOM_ENTRY_KIND = "sideagent.custom";
 const MIGRATED_ENTRY_KIND = "sideagent.migrated";
+const MIGRATION_DONE_KIND = "sideagent.migrated.done";
 
 type CustomAppMessage = Extract<AgentMessage, { role: "custom" }>;
 
@@ -53,6 +54,7 @@ type StoredCustomData = {
   display: boolean;
   details?: unknown;
   timestamp: number;
+  migrationReset?: boolean;
 };
 
 class MemoryEntries {
@@ -467,14 +469,16 @@ export class DurableAgentLoop implements AgentLoop {
     for (const submission of recovered.submissions) await this.harness.abortSubmission(submission.id, ctx);
     if (recovered.tasks.length) await this.harness.waitForIdle(ctx);
     await this.configure();
-    const hasDurableEntries = await this.loadTranscript();
+    const { hasEntries: hasDurableEntries, migrationPending } = await this.loadTranscript();
     const legacyMessages = this.options.messages;
     this.options.messages = undefined;
-    if (!hasDurableEntries && legacyMessages?.length) {
+    let migrationComplete = !migrationPending;
+    if ((!hasDurableEntries || migrationPending) && legacyMessages?.length) {
       await this.migrateLegacyMessages(legacyMessages);
+      migrationComplete = true;
     }
-    // WHY: OPFS 已承载完整消息历史时，清理旧版 IDB SessionLog 残留的 message 行，仅保留 custom 账本并立即瘦身。
-    if (this.hasDurableStorage && this.options.persistence?.hasMessageEntries()) {
+    // WHY: 仅确认 OPFS 已承载完整消息或旧迁移已完整提交后，才清理旧版 IDB SessionLog 残留的 message 行。
+    if (migrationComplete && this.hasDurableStorage && this.options.persistence?.hasMessageEntries()) {
       await this.options.persistence.clearMessages({ bestEffort: true }).catch((error: unknown) => {
         console.error("[sideagent] 清理旧会话消息副本失败：", error);
       });
@@ -576,51 +580,78 @@ export class DurableAgentLoop implements AgentLoop {
     this.lastAssistant = undefined;
   }
 
-  private async loadTranscript(): Promise<boolean> {
+  private async loadTranscript(): Promise<{ hasEntries: boolean; migrationPending: boolean }> {
     const conversation = this.conversation;
-    if (!conversation) return false;
-    const loaded: Array<{ id: number; message: AgentMessage }> = [];
-    let historyStart = 0;
-    let hasEntries = false;
+    if (!conversation) return { hasEntries: false, migrationPending: false };
+    const entries: EntryRecord[] = [];
     let cursor: Parameters<Conversation["entries"]>[2];
     for (let page = 0; page < 20; page += 1) {
       const batch = await conversation.entries({}, 200, cursor, ctx);
-      for (const entry of batch.items) {
-        if (entry.kind === "sideagent.history") {
-          hasEntries = true;
-          historyStart = Math.max(historyStart, entry.id);
-          for (const message of entry.model ?? []) if (message.role !== "system") loaded.push({ id: entry.id, message });
-          continue;
-        }
-        if (entry.kind === CUSTOM_ENTRY_KIND) {
-          const custom = restoreCustomEntry(entry);
-          if (custom) { hasEntries = true; loaded.push({ id: entry.id, message: custom }); continue; }
-        }
-        for (const message of entry.model ?? []) {
-          if (message.role !== "system") {
-            hasEntries = true;
-            loaded.push({ id: entry.id, message: withoutRetryMark(message) as AgentMessage });
-          }
-        }
-      }
+      entries.push(...batch.items);
       if (!batch.next) break;
       cursor = batch.next;
     }
-    loaded.sort((a, b) => a.id - b.id);
-    if (!loaded.length) return hasEntries;
+    entries.sort((a, b) => a.id - b.id);
+    const loaded: Array<{ id: number; message: AgentMessage }> = [];
+    let historyStart = 0;
+    let hasEntries = false;
+    let migrationPending = false;
+    for (const entry of entries) {
+      if (entry.kind === "sideagent.history") {
+        hasEntries = true;
+        historyStart = Math.max(historyStart, entry.id);
+        migrationPending = false;
+        for (const message of entry.model ?? []) if (message.role !== "system") loaded.push({ id: entry.id, message });
+        continue;
+      }
+      if (entry.kind === MIGRATION_DONE_KIND) {
+        hasEntries = true;
+        migrationPending = false;
+        continue;
+      }
+      if (entry.kind === MIGRATED_ENTRY_KIND) {
+        const meta = entry.data as { reset?: boolean; complete?: boolean } | undefined;
+        if (meta?.reset) historyStart = Math.max(historyStart, entry.id);
+        migrationPending = meta?.complete !== true;
+        for (const message of entry.model ?? []) {
+          if (message.role !== "system") { hasEntries = true; loaded.push({ id: entry.id, message: withoutRetryMark(message) as AgentMessage }); }
+        }
+        continue;
+      }
+      if (entry.kind === CUSTOM_ENTRY_KIND) {
+        const custom = restoreCustomEntry(entry);
+        if (custom) {
+          if ((entry.data as { migrationReset?: boolean } | undefined)?.migrationReset) {
+            historyStart = Math.max(historyStart, entry.id);
+            migrationPending = true;
+          }
+          hasEntries = true;
+          loaded.push({ id: entry.id, message: custom });
+          continue;
+        }
+      }
+      for (const message of entry.model ?? []) {
+        if (message.role !== "system") {
+          hasEntries = true;
+          loaded.push({ id: entry.id, message: withoutRetryMark(message) as AgentMessage });
+        }
+      }
+    }
+    if (!loaded.length) return { hasEntries, migrationPending };
     this.messages = loaded.filter(item => item.id >= historyStart).map(item => item.message);
     this.runStart = Math.max(0, runFloor(this.messages as Message[], undefined));
-    return hasEntries;
+    return { hasEntries, migrationPending };
   }
 
   private async migrateLegacyMessages(legacyMessages: readonly AgentMessage[]): Promise<void> {
     const conversation = this.conversation;
     if (!conversation) return;
+    const chunks: Array<{ kind: "messages"; messages: Message[] } | { kind: "custom"; message: CustomAppMessage }> = [];
     const migrated: AgentMessage[] = [];
     let pending: Message[] = [];
-    const flushPending = async () => {
+    const flushPending = () => {
       if (!pending.length) return;
-      await conversation.submit({ type: "write", entry: { kind: MIGRATED_ENTRY_KIND, model: pending } }, ctx);
+      chunks.push({ kind: "messages", messages: pending });
       pending = [];
     };
 
@@ -630,8 +661,8 @@ export class DurableAgentLoop implements AgentLoop {
         const custom = raw as CustomAppMessage;
         if (typeof custom.customType !== "string" || typeof custom.display !== "boolean" || typeof custom.timestamp !== "number"
           || (typeof custom.content !== "string" && !Array.isArray(custom.content))) continue;
-        await flushPending();
-        await this.writeCustom(custom);
+        flushPending();
+        chunks.push({ kind: "custom", message: custom });
         migrated.push(custom);
         continue;
       }
@@ -641,8 +672,23 @@ export class DurableAgentLoop implements AgentLoop {
         migrated.push(message as AgentMessage);
       }
     }
-    await flushPending();
-    if (!migrated.length) return;
+    flushPending();
+    if (!chunks.length) return;
+    if (chunks.length === 1 && chunks[0]!.kind === "messages") {
+      await conversation.submit({ type: "write", entry: { kind: MIGRATED_ENTRY_KIND, head: "self", model: chunks[0]!.messages, data: { reset: true, complete: true } } }, ctx);
+    } else {
+      for (const [index, chunk] of chunks.entries()) {
+        if (chunk.kind === "messages") {
+          await conversation.submit({
+            type: "write",
+            entry: { kind: MIGRATED_ENTRY_KIND, ...(index === 0 ? { head: "self" as const } : {}), model: chunk.messages, data: { ...(index === 0 ? { reset: true } : {}), complete: false } },
+          }, ctx);
+        } else {
+          await this.writeCustom(chunk.message, index === 0);
+        }
+      }
+      await conversation.submit({ type: "write", entry: { kind: MIGRATION_DONE_KIND, data: { count: migrated.length } } }, ctx);
+    }
     this.messages = migrated;
     this.runStart = Math.max(0, runFloor(this.messages as Message[], undefined));
   }
@@ -713,19 +759,21 @@ export class DurableAgentLoop implements AgentLoop {
     await this.conversation?.submit({ type: "write", entry: { kind: "pi.user", model: [{ role: "user", content: text, timestamp: Date.now() }] } }, ctx);
   }
 
-  private async writeCustom(message: CustomAppMessage): Promise<void> {
+  private async writeCustom(message: CustomAppMessage, migrationReset = false): Promise<void> {
     const text = customText(message.content);
     const data: StoredCustomData = {
       customType: message.customType,
       content: message.content,
       display: message.display,
       ...(message.details !== undefined ? { details: message.details } : {}),
+      ...(migrationReset ? { migrationReset: true } : {}),
       timestamp: message.timestamp,
     };
     await this.conversation?.submit({
       type: "write",
       entry: {
         kind: CUSTOM_ENTRY_KIND,
+        ...(migrationReset ? { head: "self" as const } : {}),
         ...(text ? { model: [{ role: "user", content: text, timestamp: message.timestamp }] } : {}),
         data: JSON.parse(JSON.stringify(data)),
       },
@@ -803,8 +851,8 @@ export class DurableAgentLoop implements AgentLoop {
     let assistantAppended = false;
     for (const entry of added) {
       for (const end of toolEnds) if (end.entry === entry) this.onToolEnd(end.toolCallId, end.toolName, end.entry);
-      // WHY: Context replacement and custom entries are already reflected in local state by the caller.
-      if (entry.kind === "sideagent.history" || entry.kind === CUSTOM_ENTRY_KIND) continue;
+      // WHY: Context replacement, custom, and migration marker entries are already handled locally.
+      if (entry.kind === "sideagent.history" || entry.kind === CUSTOM_ENTRY_KIND || entry.kind === MIGRATION_DONE_KIND) continue;
       const message = entry.model?.[0];
       if (!message || message.role === "system") continue;
       if (message.role === "assistant") {

@@ -364,6 +364,114 @@ test("P1: 极旧无 OPFS 会话首次打开将 IDB 消息无损迁移进 OPFS �
   await durable.close();
 });
 
+test("P1: 旧会话迁移中途失败或中断时保留 IDB 原件，下次重开完整续迁且零重复", async () => {
+  const { dbs } = installFakeIndexedDb();
+  const { openPiSession } = await loadBundled<{ openPiSession: (id: string) => Promise<SessionLog> }>(
+    "extension/src/inproc/pi-session-idb.ts",
+  );
+  const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
+
+  const legacyLog = await openPiSession("p1-idb-partial-crash");
+  await legacyLog.appendCustomEntry("sideagent-task-results-v1", { marker: "partial-ledger" });
+  await legacyLog.appendMessage({ role: "user", content: "PARTIAL_Q1", timestamp: 100 });
+  await legacyLog.appendMessage({ role: "custom", customType: "reading-handoff", display: false, content: "PARTIAL_CUSTOM", timestamp: 101 });
+  await legacyLog.appendMessage({ role: "user", content: "PARTIAL_Q2", timestamp: 102 });
+
+  const durable = reopenableStorage();
+  let failCustomOnce = true;
+  const flakyStorage = new Proxy(durable.storage, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (prop === "commit" && typeof value === "function") {
+        return async (...args: unknown[]) => {
+          if (failCustomOnce && JSON.stringify(args).includes("sideagent.custom")) {
+            failCustomOnce = false;
+            throw new Error("simulated crash mid-migration");
+          }
+          return (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+        };
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const firstOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-partial-crash"));
+  await assert.rejects(() => DurableAgentLoop.open({
+    models: makeModels(),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: firstOpened.persistence,
+    messages: firstOpened.messages,
+    openStorage: async () => flakyStorage,
+  }), /simulated crash mid-migration/);
+
+  const itemsStore = dbs.get("sideagent-session-data")!.get("items")!;
+  const dumpAfterCrash = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(dumpAfterCrash.includes("PARTIAL_Q1") && dumpAfterCrash.includes("PARTIAL_CUSTOM") && dumpAfterCrash.includes("PARTIAL_Q2"), "迁移中断时绝不可删除 IDB 旧消息");
+
+  const seenContexts: unknown[] = [];
+  const streamSimple = (_m: unknown, context: unknown) => {
+    seenContexts.push(context);
+    const stream = createAssistantMessageEventStream();
+    const reply: AssistantMessage = {
+      role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: 200, stopReason: "stop",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [{ type: "text", text: "RECOVERED_A3" }],
+    };
+    queueMicrotask(() => { stream.push({ type: "start", partial: reply }); stream.push({ type: "done", reason: "stop", message: reply }); stream.end(); });
+    return stream;
+  };
+
+  const retryOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-partial-crash"));
+  assert.equal(retryOpened.messages.length, 3, "中断后重开 IDB 仍保留全部 3 条待迁消息");
+  const recoveredLoop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: retryOpened.persistence,
+    messages: retryOpened.messages,
+    openStorage: async () => durable.storage,
+  });
+  await recoveredLoop.flushPersistence();
+
+  assert.equal(recoveredLoop.agent.state.messages.length, 3, "续迁完成后应完整保留 3 条消息且无重复");
+  const dumpAfterSuccess = JSON.stringify([...itemsStore.entries()]);
+  assert.ok(!dumpAfterSuccess.includes("PARTIAL_Q1") && !dumpAfterSuccess.includes("PARTIAL_Q2"), "完整迁移并写入完成标记后应清理 IDB 旧消息");
+  assert.ok(dumpAfterSuccess.includes("partial-ledger"), "清理后仍保留 IDB custom 账本");
+
+  await recoveredLoop.prompt("FOLLOWUP_Q3");
+  recoveredLoop.dispose();
+  const sentStr = JSON.stringify(seenContexts[0]);
+  assert.equal((sentStr.match(/PARTIAL_Q1/g) ?? []).length, 1, `PARTIAL_Q1 不应因上次半途写入而重复发给模型: ${sentStr}`);
+  assert.ok(sentStr.includes("PARTIAL_CUSTOM") && sentStr.includes("PARTIAL_Q2"), "续迁后模型上下文必须包含全部旧消息");
+
+  const thirdOpened = await PiSessionPersistence.open(await openPiSession("p1-idb-partial-crash"));
+  const thirdLoop = await DurableAgentLoop.open({
+    models: makeModels(model, streamSimple),
+    model,
+    tools: [],
+    systemPrompt: "sys",
+    appendPrompt: () => [],
+    cwd: "/",
+    extensionFactories: [],
+    persistence: thirdOpened.persistence,
+    openStorage: async () => durable.storage,
+  });
+  const thirdStr = JSON.stringify(thirdLoop.agent.state.messages);
+  assert.equal((thirdStr.match(/PARTIAL_Q1/g) ?? []).length, 1, "再次重开不得重复加载上次中断的半途迁移条目");
+  assert.ok(thirdStr.includes("PARTIAL_CUSTOM") && thirdStr.includes("PARTIAL_Q2") && thirdStr.includes("RECOVERED_A3"));
+  thirdLoop.dispose();
+  await durable.close();
+});
+
 test("B1: replaceHistory 优先按消息 timestamp 锚点定位，不误用 fromEnd 截错重复文本", async () => {
   const { DurableAgentLoop } = await loadBundled<typeof import("./durable-loop.js")>("agent/src/durable-loop.ts");
   const storage = new MemoryStorage();
