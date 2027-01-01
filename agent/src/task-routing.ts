@@ -6,7 +6,7 @@ import { parseJsonReply } from './side-judgment.js';
 export interface TaskRoutingStep { action: TaskAction | 'chat' | 'clarify'; taskId: string | null; text: string }
 
 const FAST_QUOTE_OR_SPLIT = /["'“”‘’「」『』，,；;。！？!?\n]/u;
-const FAST_QUESTION_END = /[?？]\s*$/u;
+const FAST_QUESTION = /[?？‽]/u;
 const FAST_PAUSE = /^(?:(?:请|帮我|请你|麻烦)?(?:先)?(?:暂停|先停一下|先暂停)(?:一下|下|吧)?|(?:please\s+)?pause(?:\s+(?:it|this|now))?)$/iu; // WHY: hardcode-ok matches only unambiguous whole-message pause commands when one task is active.
 const FAST_ABORT_BOTH = /^(?:(?:请|帮我|请你|麻烦|把)?(?:这两件|两件|两个|两边)(?:都|全都)?(?:停|停下|停止|停掉|取消|中止)(?:掉|吧|一下)?|(?:stop|cancel|abort)\s+both)$/iu; // WHY: hardcode-ok matches unambiguous stop-both commands only when exactly two tasks are active.
 const FAST_ABORT_ALL = /^(?:(?:请|帮我|请你|麻烦|把)?(?:全部|所有|全都|都)(?:停|停下|停止|停掉|取消|中止)(?:掉|吧|一下)?|(?:stop|cancel|abort)\s+(?:all|everything))$/iu; // WHY: hardcode-ok matches only unambiguous whole-message stop-all commands across active tasks.
@@ -18,8 +18,8 @@ export function fastRouteTaskInput(text: string, catalog: readonly TaskRecord[],
   if (whole) return null;
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 20) return null;
-  const isQuestion = FAST_QUESTION_END.test(trimmed);
-  const core = trimmed.replace(/[。！!？?.]+$/u, '').trim();
+  const isQuestion = FAST_QUESTION.test(trimmed);
+  const core = trimmed.replace(/[。！!？?.‽]+$/u, '').trim();
   if (!core || FAST_QUOTE_OR_SPLIT.test(core)) return null;
 
   const active = catalog.filter(task => !['completed', 'cancelled', 'failed'].includes(task.state));

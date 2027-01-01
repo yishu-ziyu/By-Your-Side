@@ -28,14 +28,17 @@ test('fastRouteTaskInput defers ambiguous, negated, quoted or compound messages 
   const runningAndPaused = [task('t1', 'running'), task('t2', 'paused')];
   const pausedAndInterrupted = [task('t1', 'paused'), task('t2', 'interrupted')];
 
-  for (const text of ['别停', '不要取消', '如果停了会怎样', '停，把图留着', '「停」是什么意思', '先停一下顺便总结', '停？', '取消？', '暂停？', 'stop?', '停了', '取消了', '停止了']) {
+  for (const text of ['别停', '不要取消', '如果停了会怎样', '停，把图留着', '「停」是什么意思', '先停一下顺便总结', '停？', '取消？', '取消？！', '取消?!', '暂停？', '暂停？！', 'stop?', 'stop?!', '停了', '取消了', '停止了']) {
     assert.equal(fastRouteTaskInput(text, oneRunning), null, `should defer: ${text}`);
   }
   assert.equal(fastRouteTaskInput('继续？', [task('t1', 'paused')]), null);
+  assert.equal(fastRouteTaskInput('继续？！', [task('t1', 'paused')]), null);
   assert.equal(fastRouteTaskInput('resume?', [task('t1', 'paused')]), null);
+  assert.equal(fastRouteTaskInput('resume?!', [task('t1', 'paused')]), null);
   assert.equal(fastRouteTaskInput('算了', [task('t1', 'waiting')]), null);
   assert.equal(fastRouteTaskInput('取消', [task('t1', 'waiting')]), null);
   assert.deepEqual(fastRouteTaskInput('进度？', [task('t1', 'waiting')]), [{ action: 'status', taskId: 't1', text: '进度？' }]);
+  assert.deepEqual(fastRouteTaskInput('进度？！', [task('t1', 'waiting')]), [{ action: 'status', taskId: 't1', text: '进度？！' }]);
   assert.equal(fastRouteTaskInput('停', twoRunning), null);
   assert.equal(fastRouteTaskInput('两件都停', tasks), null);
   assert.equal(fastRouteTaskInput('暂停', twoRunning), null);
