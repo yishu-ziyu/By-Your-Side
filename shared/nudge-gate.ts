@@ -54,10 +54,12 @@ export function isExcludedNudgeUrl(rawUrl: string): boolean {
 function isForeignLongPage(text: string): boolean {
   if (text.length < 600) return false;
   const sample = text.slice(0, 2000);
-  const latin = (sample.match(/[A-Za-z]/g) ?? []).length;
+  const letters = (sample.match(/\p{L}/gu) ?? []).length;
+  if (letters < 180) return false;
+  const kanaOrHangul = (sample.match(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) ?? []).length;
+  if (kanaOrHangul >= 25) return true;
   const han = (sample.match(/\p{Script=Han}/gu) ?? []).length;
-  const total = latin + han;
-  return total >= 200 && latin / total >= 0.55 && han / total <= 0.1;
+  return (letters - han) / letters >= 0.55 && han / letters <= 0.15;
 }
 
 function topicTokens(text: string): Set<string> {

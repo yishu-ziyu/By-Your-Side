@@ -23,6 +23,15 @@ test("checkNudgeGate admits concrete opportunity signals matching nudge scenario
   const foreign = checkNudgeGate(ctx("https://blog.example/post/hl", "Heuristic learning replaces neural weights with compact verified code. ".repeat(16)), { canTranslate: true });
   assert.deepEqual(foreign, { allow: true, signal: "foreign_long_page" });
 
+  const russian = checkNudgeGate(ctx("https://blog.example/post/ru", "Эвристическое обучение заменяет веса нейронной сети компактным проверенным кодом. ".repeat(10)), { canTranslate: true });
+  assert.deepEqual(russian, { allow: true, signal: "foreign_long_page" });
+
+  const japanese = checkNudgeGate(ctx("https://blog.example/post/ja", "ヒューリスティック学習では自動評価を使って小さなコードを反復的に改善します。".repeat(20)), { canTranslate: true });
+  assert.deepEqual(japanese, { allow: true, signal: "foreign_long_page" });
+
+  const korean = checkNudgeGate(ctx("https://blog.example/post/ko", "휴리스틱 학습은 자동 평가 환경에서 작은 코드를 반복적으로 개선하는 방식입니다. ".repeat(18)), { canTranslate: true });
+  assert.deepEqual(korean, { allow: true, signal: "foreign_long_page" });
+
   const noTranslate = checkNudgeGate(ctx("https://blog.example/post/hl", "Heuristic learning replaces neural weights with compact verified code. ".repeat(10)), { canTranslate: false });
   assert.equal(noTranslate.allow, false);
 

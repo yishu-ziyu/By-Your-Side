@@ -38,7 +38,7 @@ export function fastRouteTaskInput(text: string, catalog: readonly TaskRecord[],
     return active.length === 1 ? [{ action: 'abort', taskId: active[0]!.id, text }] : null;
   }
   if (FAST_RESUME.test(core)) {
-    return running.length === 0 && paused.length === 1 ? [{ action: 'resume', taskId: paused[0]!.id, text }] : null;
+    return active.length === 1 && paused.length === 1 ? [{ action: 'resume', taskId: paused[0]!.id, text }] : null;
   }
   if (FAST_STATUS.test(core)) {
     return active.length === 1 ? [{ action: 'status', taskId: active[0]!.id, text }] : null;

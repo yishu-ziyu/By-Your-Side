@@ -26,6 +26,7 @@ test('fastRouteTaskInput defers ambiguous, negated, quoted or compound messages 
   const oneRunning = [task('t1', 'running')];
   const twoRunning = [task('t1', 'running'), task('t2', 'running')];
   const runningAndPaused = [task('t1', 'running'), task('t2', 'paused')];
+  const pausedAndInterrupted = [task('t1', 'paused'), task('t2', 'interrupted')];
 
   for (const text of ['别停', '不要取消', '如果停了会怎样', '停，把图留着', '「停」是什么意思', '先停一下顺便总结']) {
     assert.equal(fastRouteTaskInput(text, oneRunning), null, `should defer: ${text}`);
@@ -35,6 +36,7 @@ test('fastRouteTaskInput defers ambiguous, negated, quoted or compound messages 
   assert.equal(fastRouteTaskInput('暂停', twoRunning), null);
   assert.equal(fastRouteTaskInput('继续', oneRunning), null);
   assert.equal(fastRouteTaskInput('继续', runningAndPaused), null);
+  assert.equal(fastRouteTaskInput('继续', pausedAndInterrupted), null);
   assert.equal(fastRouteTaskInput('停', oneRunning, true), null);
   assert.equal(fastRouteTaskInput('停', [task('t1', 'completed')]), null);
 });
