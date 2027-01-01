@@ -15,8 +15,15 @@ const run = (id: number): Message[] => [
   { role: 'toolResult', isError: false, toolName: 'click', toolCallId: `write-${id}`, timestamp: id * 10 + 3, content: [{ type: 'text', text: `完成动作${id}${'写入结果'.repeat(1000)}` }] },
   answer(`本轮已得结论${id}`, id * 10 + 4),
 ];
+const lightRun = (id: number): Message[] => [
+  { role: 'user', timestamp: id * 10, content: `${RUN_CONTEXT_HEADER}\n\nToday is 2026-11-17.\n${JSON.stringify({ task: { runId: `run-${id}`, goal: `原始目标${id}` }, page: { url: `https://site${id}.example/article` } })}` },
+  { role: 'user', timestamp: id * 10 + 1, content: `用户原话${id}\n\n${PAGE_OBSERVATION_MARK}]\n<page-content>${'历史页面'.repeat(300)}</page-content>` },
+  { role: 'toolResult', isError: false, toolName: 'snapshot', toolCallId: `read-${id}`, timestamp: id * 10 + 2, content: [{ type: 'text', text: `精确原文${id}${'页面内容'.repeat(300)}` }, image] },
+  { role: 'toolResult', isError: false, toolName: 'click', toolCallId: `write-${id}`, timestamp: id * 10 + 3, content: [{ type: 'text', text: `完成动作${id}${'写入结果'.repeat(300)}` }] },
+  answer(`本轮已得结论${id}`, id * 10 + 4),
+];
 
-test('已结束运行收拢较早的页面数据和图片，保留最近两轮，并能取回原文与原图', () => {
+test('已结束运行收拢较早的页面数据和图片，按预算保留最近轮次，并能取回原文与原图', () => {
   const messages = [1, 2, 3, 4].flatMap(run);
   const before = JSON.stringify(messages);
   const view = new ContextFit().fit(messages, model, 15);
@@ -33,9 +40,15 @@ test('已结束运行收拢较早的页面数据和图片，保留最近两轮�
   assert.ok(JSON.stringify(view).includes('本轮已得结论1'));
   assert.ok(JSON.stringify(view[0]).includes('原始目标1'));
   assert.ok(JSON.stringify(view[3]).includes('完成动作1'));
-  assert.deepEqual(view.slice(5), messages.slice(5), '最近两轮及当前运行保持完整');
+  assert.ok(!JSON.stringify(view[7]).includes('页面内容'), '两轮前超预算的大轮次也应主动收拢');
+  assert.deepEqual(view.slice(10), messages.slice(10), '预算内的上一轮及当前运行保持完整');
   assert.deepEqual(earlierResultContent(messages, 'earlier:read-1'), [{ type: 'text', text: `精确原文1${'页面内容'.repeat(1000)}` }, image]);
   assert.equal(JSON.stringify(messages), before, '原始记录不得改变');
+
+  const lightMessages = [1, 2, 3, 4].flatMap(lightRun);
+  const lightView = new ContextFit().fit(lightMessages, model, 15);
+  assert.ok(!JSON.stringify(lightView[2]).includes('页面内容'));
+  assert.deepEqual(lightView.slice(5), lightMessages.slice(5), '轻量轮次在预算内保留最近两轮及当前运行');
 });
 
 test('未归档运行在窗口压力下仍保留用户贴图和原话，随机长度下原始记录保持不变', () => {
@@ -75,7 +88,7 @@ test('纯文字模型仍可回读带截图的历史工具结果中的原文', as
 });
 
 test('同一任务连续多轮已有结论时也按已结束轮次收拢，当前运行不受影响', () => {
-  const messages = [1, 2, 3, 4].flatMap(run).map(message => message.role === 'user' && typeof message.content === 'string'
+  const messages = [1, 2, 3, 4].flatMap(lightRun).map(message => message.role === 'user' && typeof message.content === 'string'
     ? { ...message, content: message.content.replace(/run-\d/g, 'same-task') } : message);
   const view = new ContextFit().fit(messages, model, 15);
   assert.ok(!JSON.stringify(view[2]).includes('页面内容'));
@@ -97,8 +110,8 @@ test('同轮内的 [GOAL CHECK] 续做片段不会把首轮观察和截图当作
   assert.ok(JSON.stringify(snap).includes('页面内容'), '同轮核对重试不应裁掉首轮观察');
 });
 
-const fitAll = (fit: ContextFit, runs: number, target: Model<Api>, now: number): Message[] => {
-  const messages = Array.from({ length: runs }, (_, index) => run(index + 1)).flat();
+const fitAll = (fit: ContextFit, runs: number, target: Model<Api>, now: number, build: (id: number) => Message[] = run): Message[] => {
+  const messages = Array.from({ length: runs }, (_, index) => build(index + 1)).flat();
 
   return fit.fit(messages, target, messages.length - 5, undefined, now);
 };
@@ -110,21 +123,21 @@ const sharedPrefix = (before: readonly Message[], after: readonly Message[]): nu
   return same;
 };
 
-test('接连开新任务时，已发过的历史逐字不变；缓存过期、换模型或攒够体量才一次归档', () => {
+test('接连开新任务时，未超预算的历史逐字不变；缓存过期、换模型或攒够体量才一次归档', () => {
   const fit = new ContextFit();
-  let before = fitAll(fit, 1, model, 0);
-  for (let runs = 2; runs <= 6; runs += 1) {
-    const after = fitAll(fit, runs, model, runs * 60_000);
+  let before = fitAll(fit, 1, model, 0, lightRun);
+  for (let runs = 2; runs <= 4; runs += 1) {
+    const after = fitAll(fit, runs, model, runs * 60_000, lightRun);
     assert.equal(sharedPrefix(before, after), before.length, `第 ${runs} 个任务改写了前面的历史`);
     before = after;
   }
-  const expired = fitAll(fit, 7, model, 6 * 60_000 + 16 * 60_000);
+  const expired = fitAll(fit, 5, model, 4 * 60_000 + 16 * 60_000, lightRun);
   assert.ok(!JSON.stringify(expired[2]).includes('页面内容'), '缓存过期后应归档');
-  assert.ok(JSON.stringify(expired[27]).includes('页面内容'), '最近两轮不归档');
-  const next = fitAll(fit, 8, model, 23 * 60_000);
-  assert.equal(sharedPrefix(expired, next), expired.length, '归档之后又重新保持不变');
-  const switched = fitAll(fit, 9, { ...model, id: 'other' } as Model<Api>, 24 * 60_000);
-  assert.ok(!JSON.stringify(switched[27]).includes('页面内容'), '换模型时一次归档到位');
+  assert.ok(JSON.stringify(expired[17]).includes('页面内容'), '轻量最近两轮不归档');
+  const next = fitAll(fit, 6, model, 21 * 60_000, lightRun);
+  assert.equal(sharedPrefix(expired, next), expired.length, '归档之后在预算内又重新保持不变');
+  const switched = fitAll(fit, 7, { ...model, id: 'other' } as Model<Api>, 22 * 60_000, lightRun);
+  assert.ok(!JSON.stringify(switched[17]).includes('页面内容'), '换模型时一次归档到位');
 });
 
 test('历史超过体量时归档，关掉开关则每个任务都归档', () => {
@@ -141,7 +154,7 @@ test('历史超过体量时归档，关掉开关则每个任务都归档', () =>
 });
 
 test('运行说明的 JSON 后面紧跟网站提示时，仍认得出是一次独立任务', () => {
-  const messages = [1, 2, 3, 4].flatMap(run).map(message => message.role === 'user' && typeof message.content === 'string'
+  const messages = [1, 2, 3, 4].flatMap(lightRun).map(message => message.role === 'user' && typeof message.content === 'string'
     ? { ...message, content: `${message.content}# Built-in website methods\nUse {"a":1}` } : message);
   const view = new ContextFit().fit(messages, model, 15);
   assert.ok(!JSON.stringify(view[2]).includes('页面内容'));
@@ -151,14 +164,19 @@ test('运行说明的 JSON 后面紧跟网站提示时，仍认得出是一次�
 test('“页面没变化”只在原文下一轮还看得到时才能说', () => {
   const fit = new ContextFit();
   const page = (id: number) => `用户原话${id}\n\n${PAGE_OBSERVATION_MARK}]`;
-  fitAll(fit, 3, model, 0);
+  fitAll(fit, 3, model, 0, lightRun);
   assert.equal(fit.showsInNextRun(page(3), []), true);
   assert.equal(fit.showsInNextRun(page(2), []), true);
   assert.equal(fit.showsInNextRun(page(1), []), false, '下一轮开始时它已在归档范围内');
   assert.equal(fit.showsInNextRun('从没读过的页面', []), false);
   assert.equal(new ContextFit().showsInNextRun(page(1), []), false, '还没发过任何内容时不能说没变化');
   fit.forgetSent();
-  assert.equal(fit.showsInNextRun(page(3), run(1)), false, '删改历史后按现有记录判断');
+  assert.equal(fit.showsInNextRun(page(3), lightRun(1)), false, '删改历史后按现有记录判断');
+
+  const heavyFit = new ContextFit();
+  fitAll(heavyFit, 3, model, 0, run);
+  assert.equal(heavyFit.showsInNextRun(page(3), []), true, '上一轮在预算内时下一轮仍可见');
+  assert.equal(heavyFit.showsInNextRun(page(2), []), false, '超预算的两轮前观察会在下一轮被收拢，不能误报未变化');
 });
 
 test('抓取结果超过显示上限时，后面的内容能按名字取回', () => {
@@ -176,11 +194,157 @@ test('每个任务都抓了很长的网页时，按实际发出的长度决定�
     ? { ...message, toolName: 'fetch', content: [{ type: 'text', text: '长'.repeat(100_000) }] } : message);
   const fit = new ContextFit();
   const send = (runs: number, now: number) => { const messages = Array.from({ length: runs }, (_, index) => fetched(index + 1)).flat(); return fit.fit(messages, model, messages.length - 5, undefined, now); };
-  let before = send(1, 0);
-  for (let runs = 2; runs <= 5; runs += 1) { const after = send(runs, runs); assert.equal(sharedPrefix(before, after), before.length, `第 ${runs} 个任务`); before = after; }
-  const archived = JSON.stringify(send(6, 60 * 60_000)[2]);
+  const first = send(1, 0);
+  const second = send(2, 1);
+  assert.equal(sharedPrefix(first, second), first.length, '原始抓取超过 10 万字但截断后未超预算，第 2 轮不提前改写前缀');
+  const archived = JSON.stringify(send(3, 2)[2]);
   assert.match(archived, /earlier:read-1/);
   assert.ok(!archived.includes('Showing the first'), '已归档的结果不再说“显示前 16000 字”');
+});
+
+test('大窗口模型多轮重网页会话下，主动收拢已完结轮次使第 5 轮追问体积下降超过 70% 且保护本轮与回读', () => {
+  const heavyRun = (id: number): Message[] => [
+    { role: 'user', timestamp: id * 100, content: `${RUN_CONTEXT_HEADER}\n\n${JSON.stringify({ task: { runId: `heavy-${id}`, goal: `分析网页${id}` }, page: { url: `https://docs${id}.example/spec` } })}` },
+    { role: 'user', timestamp: id * 100 + 1, content: [{ type: 'text', text: `请概括第${id}页重点\n\n${PAGE_OBSERVATION_MARK}]\n<page-content>${`网页正文${id} `.repeat(3_200)}</page-content>` }, image] },
+    { role: 'toolResult', isError: false, toolName: 'snapshot', toolCallId: `snap-${id}`, timestamp: id * 100 + 2, content: [{ type: 'text', text: `证据片段${id}:${'结构详情'.repeat(2_500)}` }, image] },
+    { role: 'toolResult', isError: false, toolName: 'click', toolCallId: `act-${id}`, timestamp: id * 100 + 3, content: [{ type: 'text', text: `已点击确认按钮${id}${'响应体'.repeat(1_000)}` }] },
+    answer(`第${id}页核心结论：关键指标 ${id * 10}%`, id * 100 + 4),
+  ];
+
+  for (const contextWindow of [262_144, 1_048_576]) {
+    const largeModel = { provider: 'fixture', id: `large-${contextWindow}`, contextWindow } as Model<Api>;
+    const fit = new ContextFit();
+    const history: Message[] = [];
+    for (let turn = 1; turn <= 4; turn += 1) {
+      const current = heavyRun(turn);
+      const floor = history.length;
+      history.push(...current);
+      fit.fit(history, largeModel, floor, undefined, turn * 60_000);
+    }
+    const followUpFloor = history.length;
+    const activeObservation = `本轮活动证据:${'当前页数据'.repeat(600)}`;
+    const turn5: Message[] = [
+      { role: 'user', timestamp: 500, content: `${RUN_CONTEXT_HEADER}\n\n${JSON.stringify({ task: { runId: 'heavy-5', goal: '对比前四页结论' } })}` },
+      { role: 'user', timestamp: 501, content: `把前四页核心结论合并成三点\n\n${PAGE_OBSERVATION_MARK}]\n<page-content>${activeObservation}</page-content>` },
+      { role: 'toolResult', isError: false, toolName: 'snapshot', toolCallId: 'snap-5', timestamp: 502, content: [{ type: 'text', text: '本轮实时快照' }, image] },
+    ];
+    const allMessages = [...history, ...turn5];
+    const rawChars = JSON.stringify(allMessages).length;
+    const records: string[] = [];
+    const view = fit.fit(allMessages, largeModel, followUpFloor, rec => records.push(rec.reason), 5 * 60_000);
+    const sentChars = JSON.stringify(view).length;
+    const reduction = 1 - sentChars / rawChars;
+    assert.ok(reduction > 0.7, `window=${contextWindow} 期望第 5 轮体积下降 >70%，实际 ${(reduction * 100).toFixed(1)}% (${rawChars} -> ${sentChars})`);
+    assert.ok(records.includes('completed-runs'));
+    assert.deepEqual(view.slice(followUpFloor), turn5, '第 5 轮当前活跃轮次的页面观察与截图不得被折叠');
+    for (let turn = 1; turn <= 4; turn += 1) {
+      const serialized = JSON.stringify(view);
+      assert.ok(serialized.includes(`请概括第${turn}页重点`), `保留第 ${turn} 轮用户原话`);
+      assert.ok(serialized.includes(`第${turn}页核心结论：关键指标 ${turn * 10}%`), `保留第 ${turn} 轮完整回答`);
+      assert.ok(serialized.includes(`已点击确认按钮${turn}`), `保留第 ${turn} 轮写操作回执`);
+      assert.ok(serialized.includes(`earlier:snap-${turn}`), `第 ${turn} 轮工具结果保持 earlier:* 可回读`);
+      assert.ok(earlierResultContent(allMessages, `earlier:snap-${turn}`)?.some(part => part.type === 'text' && part.text.includes(`证据片段${turn}`)));
+    }
+    assert.equal(fit.showsInNextRun(`请概括第4页重点\n\n${PAGE_OBSERVATION_MARK}]`, allMessages), false);
+  }
+});
+
+test('按真实 DurableAgentLoop 时序调用 fit 时，showsInNextRun 绝不产生悬空指针且正常 2 万字网页保留给下轮同页追问', () => {
+  const makePageTurn = (id: number, pageBody: string): { prompt: Message[]; reply: AssistantMessage } => ({
+    prompt: [
+      { role: 'user', timestamp: id * 100, content: `${RUN_CONTEXT_HEADER}\n\n${JSON.stringify({ task: { runId: `live-${id}`, goal: `第${id}轮` }, page: { url: 'https://example.org/doc' } })}` },
+      { role: 'user', timestamp: id * 100 + 1, content: `第${id}轮提问\n\n${PAGE_OBSERVATION_MARK}]\n<page-content>${pageBody}</page-content>` },
+    ],
+    reply: answer(`第${id}轮回答`, id * 100 + 2),
+  });
+
+  // WHY: 模拟 DurableAgentLoop.request() 在模型生成 assistant(stop) 之前调用 fit([...history]) 的真实时序。
+  const heavyFit = new ContextFit();
+  const heavyHistory: Message[] = [];
+  const t1 = makePageTurn(1, '短'.repeat(200));
+  heavyHistory.push(...t1.prompt);
+  heavyFit.fit([...heavyHistory], model, 0, undefined, 60_000);
+  heavyHistory.push(t1.reply);
+
+  const bigBody = '巨型正文'.repeat(12_500);
+  const t2Heavy = makePageTurn(2, bigBody);
+  const t2Floor = heavyHistory.length;
+  heavyHistory.push(...t2Heavy.prompt);
+  heavyFit.fit([...heavyHistory], model, t2Floor, undefined, 120_000);
+  heavyHistory.push(t2Heavy.reply);
+
+  const heavyMarker = `第2轮提问\n\n${PAGE_OBSERVATION_MARK}]`;
+  assert.equal(heavyFit.showsInNextRun(heavyMarker, heavyHistory), false, '落库后超出预算的上一轮将在下轮被归档，showsInNextRun 必须使用最新 loaded 返回 false');
+  const t3Floor = heavyHistory.length;
+  const heavyNext = [...heavyHistory, { role: 'user' as const, timestamp: 300, content: `${RUN_CONTEXT_HEADER}\n\n${JSON.stringify({ task: { runId: 'live-3', goal: '追问' } })}` }, { role: 'user' as const, timestamp: 301, content: '继续分析' }];
+  const heavyView = heavyFit.fit(heavyNext, model, t3Floor, undefined, 180_000);
+  assert.ok(!JSON.stringify(heavyView).includes('巨型正文'), '下一轮 fit 确实归档了超预算的上一轮，与 showsInNextRun 一致');
+
+  const normalFit = new ContextFit();
+  const normalHistory: Message[] = [];
+  normalHistory.push(...t1.prompt);
+  normalFit.fit([...normalHistory], model, 0, undefined, 60_000);
+  normalHistory.push(t1.reply);
+
+  const normalBody = '常规长文'.repeat(5_000);
+  const t2Normal = makePageTurn(2, normalBody);
+  const normalT2Floor = normalHistory.length;
+  normalHistory.push(...t2Normal.prompt);
+  normalFit.fit([...normalHistory], model, normalT2Floor, undefined, 120_000);
+  normalHistory.push(t2Normal.reply);
+
+  assert.equal(normalFit.showsInNextRun(heavyMarker, normalHistory), true, '单篇 2 万字常规网页应留在最近一轮预算内供同页追问复用');
+  const withCustom = [...normalHistory, { role: 'custom', customType: 'reading-handoff', content: 'note', timestamp: 250 } as unknown as Message];
+  assert.equal(normalFit.showsInNextRun(heavyMarker, withCustom), true, 'loaded 含非 LLM custom 消息时不影响预算与可见性判断');
+  const normalT3Floor = normalHistory.length;
+  const normalNext = [...normalHistory, { role: 'user' as const, timestamp: 300, content: `${RUN_CONTEXT_HEADER}\n\n${JSON.stringify({ task: { runId: 'live-3', goal: '同页追问' } })}` }, { role: 'user' as const, timestamp: 301, content: '总结这一页的第三段' }];
+  const normalView = normalFit.fit(normalNext, model, normalT3Floor, undefined, 180_000);
+  assert.ok(JSON.stringify(normalView).includes('常规长文'), '同页追问下一轮 fit 后，上一轮 2 万字正文保持完整可见，不产生悬空指针');
+
+  const edgeFit = new ContextFit();
+  const edgeTurn = makePageTurn(1, '临界正文'.repeat(7_600));
+  const edgeHistory: Message[] = [...edgeTurn.prompt];
+  edgeFit.fit([...edgeHistory], model, 0, undefined, 60_000);
+  edgeHistory.push(edgeTurn.reply);
+  assert.equal(edgeFit.showsInNextRun(`第1轮提问\n\n${PAGE_OBSERVATION_MARK}]`, edgeHistory), false, '距保留上限不足投影安全余量（3k）时保守返回 false，杜绝边界悬空指针');
+
+  // WHY: 还原 pi-durable 真实结构：forModel 传给 fit() 的每轮内部带一条 ~40k role="system" 消息，而传给 showsInNextRun 的 loaded 不含 system。
+  const systemMsg = (ts: number) => ({ role: 'system', content: 'S'.repeat(40_000), timestamp: ts }) as unknown as Message;
+  const durableFit = new ContextFit();
+  const modelHistory: Message[] = [];
+  const persistedLoaded: Message[] = [];
+
+  modelHistory.push(...t1.prompt, systemMsg(101));
+  persistedLoaded.push(...t1.prompt);
+  durableFit.fit([...modelHistory], model, 0, undefined, 60_000);
+  modelHistory.push(t1.reply);
+  persistedLoaded.push(t1.reply);
+
+  const durableT2Floor = modelHistory.length;
+  modelHistory.push(...t2Normal.prompt, systemMsg(201));
+  persistedLoaded.push(...t2Normal.prompt);
+  durableFit.fit([...modelHistory], model, durableT2Floor, undefined, 120_000);
+  modelHistory.push(t2Normal.reply);
+  persistedLoaded.push(t2Normal.reply);
+
+  assert.equal(durableFit.showsInNextRun(heavyMarker, persistedLoaded), true, '含 40k system 消息时 loaded 长度短于 lastMessages，仍应正确对齐并保留单篇 2 万字网页');
+  const durableT3Floor = modelHistory.length;
+  const durableNext: Message[] = [
+    ...modelHistory,
+    { role: 'user', timestamp: 300, content: `${RUN_CONTEXT_HEADER}\n\n${JSON.stringify({ task: { runId: 'live-3', goal: '同页追问' } })}` },
+    { role: 'user', timestamp: 301, content: '总结这一页的第三段' },
+    systemMsg(302),
+  ];
+  const durableView = durableFit.fit(durableNext, model, durableT3Floor, undefined, 180_000);
+  assert.ok(JSON.stringify(durableView).includes('常规长文'), 'fit() 忽略轮次内 40k system 消息后不得误归档上一轮 2 万字网页');
+
+  const durableHeavyFit = new ContextFit();
+  const heavyModelHistory: Message[] = [...t1.prompt, systemMsg(101), t1.reply, ...t2Heavy.prompt, systemMsg(201)];
+  const heavyPersistedLoaded: Message[] = [...t1.prompt, t1.reply, ...t2Heavy.prompt];
+  durableHeavyFit.fit([...heavyModelHistory], model, 4, undefined, 120_000);
+  heavyModelHistory.push(t2Heavy.reply);
+  heavyPersistedLoaded.push(t2Heavy.reply);
+  assert.equal(durableHeavyFit.showsInNextRun(heavyMarker, heavyPersistedLoaded), false, '即使 lastMessages 含多条 system 消息导致更长，仍须识别 persistedLoaded 中刚落库的超预算轮次并返回 false');
 });
 
 test('连续调用 fit 复用归档与裁剪后的稳定消息引用，且包含嵌套 details 与 image 参数时尺寸与原逻辑一致', () => {

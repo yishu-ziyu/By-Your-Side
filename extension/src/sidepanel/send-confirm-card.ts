@@ -174,15 +174,61 @@ function announce(text: string): void {
   if (region) region.textContent = text;
 }
 
-function fieldText(field: SendConfirmField): string {
-  if ("value" in field) return field.value;
-  if ("picked" in field) return field.picked ?? "未选";
+function isSingleCheckbox(field: SendConfirmField): boolean {
+  if (!("checked" in field)) return false;
   const { name, checked, unchecked, moreChecked, moreUnchecked } = field;
-  if (checked.length + unchecked.length === 1 && !moreChecked && !moreUnchecked && (checked[0] ?? unchecked[0]) === name) return checked.length ? "已勾" : "未勾";
+  return checked.length + unchecked.length === 1 && !moreChecked && !moreUnchecked && (checked[0] ?? unchecked[0]) === name;
+}
+
+function fieldText(field: SendConfirmField): string {
+  if ("value" in field) return field.value === "" && field.changedSinceTakeover ? "已清空" : field.value;
+  if ("picked" in field) return field.picked ?? "未选";
+  const { checked, unchecked, moreChecked, moreUnchecked } = field;
+  if (isSingleCheckbox(field)) return checked.length ? "已勾" : "未勾";
 
   const list = (words: string, names: string[], more = 0) => names.length || more ? `${words}：${names.join("、")}${more ? `${names.length ? "，" : ""}还有 ${more} 项未列出` : ""}` : "";
 
   return [list("已勾", checked, moreChecked), list("未勾", unchecked, moreUnchecked)].filter(Boolean).join("；");
+}
+
+function changedFieldsCount(fields: SendConfirmFields | undefined): number {
+  return fields ? fields.items.filter(item => item.changedSinceTakeover).length : 0;
+}
+
+function fieldDetail(item: SendConfirmField): HTMLElement {
+  const detail = document.createElement("dd");
+  const current = fieldText(item);
+  if (!item.changedSinceTakeover) {
+    detail.textContent = current;
+    return detail;
+  }
+  detail.dataset.changed = "true";
+  const multiCheck = "checked" in item && !isSingleCheckbox(item);
+  if (item.previousValue !== undefined && !multiCheck) {
+    const diff = document.createElement("span");
+    diff.className = "send-confirm-diff";
+    const prev = document.createElement("span");
+    prev.className = "send-confirm-prev";
+    prev.textContent = item.previousValue === "" ? ("picked" in item ? "未选" : "空") : item.previousValue;
+    const arrow = document.createElement("span");
+    arrow.className = "send-confirm-arrow";
+    arrow.setAttribute("aria-hidden", "true");
+    arrow.textContent = "→";
+    const now = document.createElement("span");
+    now.className = "send-confirm-now";
+    now.textContent = current;
+    diff.append(prev, arrow, now);
+    detail.append(diff);
+    return detail;
+  }
+  const now = document.createElement("span");
+  now.className = "send-confirm-now";
+  now.textContent = current;
+  const note = document.createElement("span");
+  note.className = "send-confirm-prev-note";
+  note.textContent = item.previousValue ?? "与填写时不同";
+  detail.append(now, note);
+  return detail;
 }
 
 function fieldList({ items, empty, omitted }: SendConfirmFields): HTMLElement {
@@ -197,7 +243,19 @@ function fieldList({ items, empty, omitted }: SendConfirmFields): HTMLElement {
     list.append(term, detail);
   };
 
-  for (const item of items) row(item.name, fieldText(item));
+  for (const item of items) {
+    if (!item.changedSinceTakeover) {
+      row(item.name, fieldText(item));
+      continue;
+    }
+    const term = document.createElement("dt");
+    term.dataset.changed = "true";
+    const tag = document.createElement("span");
+    tag.className = "send-confirm-changed-tag";
+    tag.textContent = "已变动";
+    term.append(document.createTextNode(item.name), tag);
+    list.append(term, fieldDetail(item));
+  }
   if (empty.length) row("未填", empty.join("、"));
   if (omitted) row("其余", `还有 ${omitted} 栏没有列出，请看网页`);
 
@@ -251,8 +309,17 @@ function paint(card: Card): void {
     el.append(impact);
   }
 
-  if (view.fields) el.append(fieldList(view.fields));
-  else if (copy.quote) {
+  const changedCount = changedFieldsCount(view.fields);
+  if (view.fields) {
+    if (changedCount > 0) {
+      const note = document.createElement("p");
+      note.className = "send-confirm-changed-note";
+      note.setAttribute("role", "note");
+      note.textContent = `有 ${changedCount} 栏在填写后有变动，提交前请核对。`;
+      el.append(note);
+    }
+    el.append(fieldList(view.fields));
+  } else if (copy.quote) {
     const quote = document.createElement("blockquote");
     quote.className = "send-confirm-quote";
     quote.textContent = copy.quote;
@@ -277,7 +344,7 @@ function paint(card: Card): void {
 
     if (!card.announced) {
       card.announced = true;
-      announce(`需要你确认：${copy.headline}`);
+      announce(changedCount > 0 ? `需要你确认：${copy.headline}，有 ${changedCount} 栏在填写后有变动` : `需要你确认：${copy.headline}`);
     }
 
     const tick = () => {

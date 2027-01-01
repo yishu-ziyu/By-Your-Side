@@ -12,7 +12,7 @@ import { ReadingProviderError, ReadingSetupError } from './reading.js';
 import { untranslatedReadingWords, isReadingTranslationRepair } from './reading-translation.js';
 import { AnswerSources } from "./answer-sources.js";
 import { ANSWER_SOURCE_MAX_CHARS, isAnswerSource } from "../../shared/answer-source.js";
-import { pageReading, pageReadScope, IncompletePageSource, type PageReadScope, type PageReading } from './page-reading.js';
+import { isPageIndependentRequest, pageReading, pageReadScope, IncompletePageSource, type PageReadScope, type PageReading } from './page-reading.js';
 import { parseCopyTextRange, type CopyTextRange } from "../../shared/copy-range.js";
 import type { PreparedCopy } from "../../shared/copied-field.js";
 type CopyIntent = { mode: 'preserve' | 'change' | 'consume' | 'unknown' | 'unavailable'; range?: CopyTextRange };
@@ -184,6 +184,7 @@ const POINT_MAIN_JOINS_MS = 3_000;
 const POINT_BACKUP_JOINS_MS = 8_000;
 
 const PRE_OBSERVATION_TIMEOUT_MS = 4_000;
+const PRE_READ_SCOPE_WAIT_MS = 2_500;
 
 const PRE_OBSERVATION_TEXT_MAX = 12_000;
 const PRE_OBSERVATION_MAIN_TEXT_MAX = 30_000;
@@ -564,7 +565,7 @@ export class BrowserAgentSession {
   }
 
   private readonly quoteSources = new AnswerSources();
-  private sourceScope: { key: string; result: Promise<PageReadScope> } | null = null;
+  private sourceScope: { key: string; result: Promise<PageReadScope>; settled: boolean; abort: () => void } | null = null;
   private continuationEnabled: () => boolean = () => false;
   private runPhase: RunPhase = { kind: "normal" };
   private readonly sentQuoteSources = new Set<string>();
@@ -2035,15 +2036,108 @@ return;}
       : this.requestedPageForPrompt(page,"task","mentioned"))));
   }
 
-  private resolveSourceScope(run: string | null): Promise<PageReadScope> {
+  private hasParallelFastScopeModel(): boolean {
+    const fast = this.modelRuntime?.fastModel?.();
+    if (!fast) return false;
+    const main = this.session?.model;
+    // WHY: 仅在存在不与主模型争抢单并发 ProviderGate 槽位的独立快速模型时才对短页面与索引站前置分类，避免单并发主模型反噬首字或队头阻塞。
+    return !main || fast.provider !== main.provider || (fast.id !== main.id && providerConcurrency(main.provider) !== 1);
+  }
+
+  private resolveSourceScopeEntry(run: string | null, signal?: AbortSignal): { result: Promise<PageReadScope>; abort: () => void } {
     const requests = this.currentUserRequirements();
     const key = JSON.stringify([run, requests]);
     if (this.sourceScope?.key !== key) {
-      const host = this.sideHost(), model = this.modelRuntime?.fastModel?.() ?? this.session?.model;
-      const result = host && model ? pageReadScope(host, model, requests).catch(() => 'whole' as const) : Promise.resolve('whole' as const);
-      this.sourceScope = { key, result };
+      if (isPageIndependentRequest(requests)) {
+        this.sourceScope = { key, result: Promise.resolve('none' as const), settled: true, abort: () => {} };
+      } else {
+        const host = this.sideHost(), model = this.modelRuntime?.fastModel?.() ?? this.session?.model;
+        if (!host || !model) {
+          this.sourceScope = { key, result: Promise.resolve('whole' as const), settled: true, abort: () => {} };
+        } else {
+          const scopeController = new AbortController();
+          const onExternalAbort = () => { scopeController.abort(); };
+          if (signal) {
+            if (signal.aborted) scopeController.abort();
+            else signal.addEventListener("abort", onExternalAbort, { once: true });
+          }
+          const entry: { key: string; result: Promise<PageReadScope>; settled: boolean; abort: () => void } = {
+            key,
+            settled: false,
+            abort: () => {
+              if (entry.settled) return;
+              entry.settled = true;
+              scopeController.abort();
+              if (this.sourceScope === entry) this.sourceScope = null;
+            },
+            result: Promise.resolve('whole' as const),
+          };
+          entry.result = pageReadScope(host, model, requests, { signal: scopeController.signal })
+            .catch(() => {
+              if (scopeController.signal.aborted && this.sourceScope === entry) this.sourceScope = null;
+              return 'whole' as const;
+            })
+            .finally(() => {
+              entry.settled = true;
+              if (signal) signal.removeEventListener("abort", onExternalAbort);
+            });
+          this.sourceScope = entry;
+        }
+      }
     }
-    return this.sourceScope.result;
+    return this.sourceScope;
+  }
+
+  private resolveSourceScope(run: string | null, signal?: AbortSignal): Promise<PageReadScope> {
+    return this.resolveSourceScopeEntry(run, signal).result;
+  }
+
+  private canSkipPreObservationByScope(context: PageContext, phase: "task" | "steer", role: PageRole, policy = this.memoReviewScope()): boolean {
+    if (role !== "current" || phase !== "task" || context.selection?.text || this.isSourcePreparationOnly) return false;
+    if (reviewOptions(policy) || this.autoReadLimit(context, policy) !== undefined) return false;
+    return this.currentUserRequirements().some(req => req.trim().length > 0);
+  }
+
+  private recordScopeNone(phase: "task" | "steer", tabId: number, startedAt: number, previewChars: number, totalChars: number | null, fastPath = false): null {
+    this.runTrace.record('page_read_scope', { scope: 'none', tabId, previewChars, totalChars, ...(fastPath ? { fastPath: true } : {}) });
+    this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, chars: 0, mainText: 0, tree: 0, repeat: false, omitted: "scope_none" });
+    return null;
+  }
+
+  private async awaitBoundedScope(scopePromise: Promise<PageReadScope>, signal?: AbortSignal): Promise<PageReadScope | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        scopePromise,
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), PRE_READ_SCOPE_WAIT_MS);
+          if (signal) {
+            if (signal.aborted) { resolve(null); return; }
+            onAbort = () => resolve(null);
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private startPreObservationScope(run: string | null, controller: AbortController, shouldScope: boolean): { promise: Promise<PageReadScope> | null; isEarlyNone: () => boolean; cancel: () => void } {
+    if (!shouldScope || !this.sideHost() || !this.hasParallelFastScopeModel()) {
+      return { promise: null, isEarlyNone: () => false, cancel: () => {} };
+    }
+    let earlyNone = false;
+    const entry = this.resolveSourceScopeEntry(run, controller.signal);
+    void entry.result.then(scope => {
+      if (scope === 'none' && !controller.signal.aborted) {
+        earlyNone = true;
+        controller.abort();
+      }
+    }, () => {});
+    return { promise: entry.result, isEarlyNone: () => earlyNone, cancel: entry.abort };
   }
 
   private wholeSourceUnavailable(preview: PageReading | null, full: PageReading | null, at: { exceedsLimit: boolean; role: PageRole; tabId: number; url: string }): 'empty' | 'prepare' {
@@ -2123,14 +2217,32 @@ return;}
     if (reviewOptions(policy)) return this.readBoundIndex(context,limit,undefined,defer);
     const { tabId, url } = context;
     const epoch = this.controlEpoch, run = this.deliveryRunId(), start = Date.now();
-    const pick = indexFocus(url, this.activeGoal ?? "");
-    const page = await this.rpc.call("page_text", {tabId, siteView:"index", ...(pick ? {pick} : {})}, PRE_OBSERVATION_TIMEOUT_MS)
-      .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
-    if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
-    if (this.autoReadLimit(context) !== undefined) return null;
-    const index = siteSupplement(page, url, undefined);
-    if (!index || page?.tabId !== tabId) return fallback();
-    return defer ? defer(()=>this.presentIndex(context,index,start)) : this.presentIndex(context,index,start);
+    const shouldScope = this.canSkipPreObservationByScope(context, "task", "current", policy);
+    if (shouldScope && isPageIndependentRequest(this.currentUserRequirements())) {
+      return this.recordScopeNone("task", tabId, start, 0, null, true);
+    }
+    const scopeEntry = shouldScope && this.sideHost() && this.hasParallelFastScopeModel()
+      ? this.resolveSourceScopeEntry(run)
+      : null;
+    try {
+      const pick = indexFocus(url, this.activeGoal ?? "");
+      const page = await this.rpc.call("page_text", {tabId, siteView:"index", ...(pick ? {pick} : {})}, PRE_OBSERVATION_TIMEOUT_MS)
+        .catch(() => null) as { tabId?: number; url?: string; sitePreview?: string } | null;
+      if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
+      if (this.autoReadLimit(context) !== undefined) return null;
+      const index = siteSupplement(page, url, undefined);
+      if (!index || page?.tabId !== tabId) return await fallback();
+      if (scopeEntry) {
+        const scope = await this.awaitBoundedScope(scopeEntry.result);
+        if (epoch !== this.controlEpoch || run !== this.deliveryRunId() || this.hold.isHeld()) return null;
+        if (scope === 'none') return this.recordScopeNone("task", tabId, start, index.length, index.length);
+        if (!scope) scopeEntry.abort();
+      }
+      return defer ? defer(()=>this.presentIndex(context,index,start)) : this.presentIndex(context,index,start);
+    } finally {
+      // WHY: 超时放行或提前退出时立即取消后台分类请求，防止残留调用继续占用模型并发槽位。
+      scopeEntry?.abort();
+    }
   }
 
   private async readBoundIndex(context: PageContext, memoRows: number | undefined, role?: PageRole, defer?:DeferPage): Promise<string | null> {
@@ -2183,6 +2295,66 @@ return;}
     return this.readUserPageForPrompt(context,phase,role,defer);
   }
 
+  private async resolveUserPageMain(input: {
+    context: PageContext;
+    phase: "task" | "steer";
+    role: PageRole;
+    run: string | null;
+    startedAt: number;
+    mainRead: { page: Record<string, unknown> | null; matches: (candidate: Record<string, unknown> | null) => boolean };
+    scopePromise: Promise<PageReadScope> | null;
+    cancelScope: () => void;
+    signal: AbortSignal;
+    current: () => boolean;
+    read: (name: "page_text" | "snapshot", params: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
+  }): Promise<{ main: Record<string, unknown> | null; mainLinks: string; wholeRead: boolean } | null> {
+    const { context, phase, role, run, startedAt, mainRead, scopePromise, cancelScope, signal, current, read } = input;
+    const tabId = context.tabId;
+    let main = mainRead.page;
+    let mainLinks = mainTextLinksBlock(main);
+    const preview = pageReading(main);
+    let wholeRead = false;
+    const readablePage = /^(?:https?|file):/i.test(preview?.url ?? context.url ?? '');
+    if (readablePage && (!preview?.text.trim() || preview.totalChars > preview.text.length)) {
+      const scope = await (scopePromise ?? this.resolveSourceScope(run, signal));
+      if (!current()) return null;
+      if (scope === 'none' && role === 'current') {
+        this.recordScopeNone(phase, tabId, startedAt, preview?.text.length ?? 0, preview?.totalChars ?? null);
+        return null;
+      }
+      this.runTrace.record('page_read_scope', { scope, tabId, previewChars: preview?.text.length ?? 0, totalChars: preview?.totalChars ?? null });
+      if (scope === 'whole') {
+        const exceedsLimit = (preview?.totalChars ?? 0) > ANSWER_SOURCE_MAX_CHARS;
+        const readFull = () => read("page_text", { tabId, max: ANSWER_SOURCE_MAX_CHARS });
+        const fullRaw = !exceedsLimit ? await readFull().then(res => res ?? readFull()) : null;
+        const full = mainRead.matches(fullRaw) ? pageReading(fullRaw) : null;
+        if (!current()) return null;
+        if (!full?.text.trim() || full.url !== (preview?.url ?? context.url) || full.totalChars !== full.text.length) {
+          if (this.wholeSourceUnavailable(preview, full, { exceedsLimit, role, tabId, url: context.url }) === 'prepare') this.setSourcePreparation(true);
+          main = null;
+        } else {
+          main = { ...full };
+          mainLinks = mainTextLinksBlock(fullRaw);
+          wholeRead = true;
+          this.runTrace.record('page_source_complete', { tabId, url: full.url, chars: full.text.length });
+        }
+      }
+    } else if (readablePage && scopePromise) {
+      const scope = await this.awaitBoundedScope(scopePromise, signal);
+      if (!current()) return null;
+      if (scope === 'none') {
+        this.recordScopeNone(phase, tabId, startedAt, preview?.text.length ?? 0, preview?.totalChars ?? null);
+        return null;
+      }
+      if (scope) {
+        this.runTrace.record('page_read_scope', { scope, tabId, previewChars: preview?.text.length ?? 0, totalChars: preview?.totalChars ?? null });
+      } else {
+        cancelScope();
+      }
+    }
+    return { main, mainLinks, wholeRead };
+  }
+
   private async readUserPageForPrompt(context: PageContext | undefined, phase: "task" | "steer", role: PageRole = "current", defer?:DeferPage): Promise<string | null> {
     const tabId = context?.tabId;
 
@@ -2194,9 +2366,15 @@ return;}
     const window = windowForPage(this.memoReviewScope(),tabId,context.url);
     const current = () => epoch === this.controlEpoch && run === this.deliveryRunId()
       && !this.hold.isHeld() && this.autoReadLimit(context) === undefined && window === windowForPage(this.memoReviewScope(),tabId,context.url);
+    const readableContext = /^(?:https?|file):/i.test(context.url ?? '');
+    const shouldScope = readableContext && this.canSkipPreObservationByScope(context, phase, role);
+    if (shouldScope && isPageIndependentRequest(this.currentUserRequirements())) {
+      return this.recordScopeNone(phase, tabId, startedAt, 0, null, true);
+    }
 
     const controller = new AbortController();
     this.pageReads.add(controller);
+    let cancelScope: () => void = () => {};
     try {
       const read = async (name:"page_text"|"snapshot", params:Record<string,unknown>) => {
         if (controller.signal.aborted || !current()) return null;
@@ -2205,46 +2383,25 @@ return;}
         if (window !== undefined && (result.tabId !== tabId || result.url !== context.url || !matchesReadLimit(result,window))) return null;
         return result;
       };
+      // WHY: 页面较短时原有逻辑跳过 scope 判断直接塞入整页正文，在具备独立快速模型时提前并发启动分类可在确认无关时立即取消预读并丢弃无关页面。
+      const preScope = this.startPreObservationScope(run, controller, shouldScope);
+      const { promise: scopePromise, isEarlyNone } = preScope;
+      cancelScope = preScope.cancel;
       const freshMain = () => read("page_text", {tabId,max:PRE_OBSERVATION_MAIN_TEXT_MAX,siteView:"preview"});
       const [first, tree] = await Promise.all([
         freshMain().then(res => res ?? freshMain()),
         this.reviewSource(context.url).reviewMemoTextRows ? null : read("snapshot", {tabId}),
       ]);
+      if (isEarlyNone()) return current() ? this.recordScopeNone(phase, tabId, startedAt, 0, null) : null;
       const treeUrl = typeof tree?.url === "string" ? tree.url : undefined;
       const mainRead = await matchingPageSource(tree,first,context.url,freshMain);
+      if (isEarlyNone()) return current() ? this.recordScopeNone(phase, tabId, startedAt, 0, null) : null;
       if (!mainRead || controller.signal.aborted || !current()) return null;
-      let main = mainRead.page;
-      const siteInfo = siteSupplement(main, context.url, treeUrl);
-      let mainLinks = mainTextLinksBlock(main);
-      const preview = pageReading(main);
-      let wholeRead = false;
-      const readablePage = /^(?:https?|file):/i.test(preview?.url ?? context.url ?? '');
+      const siteInfo = siteSupplement(mainRead.page, context.url, treeUrl);
       const treeText = typeof tree?.text === "string" ? tree.text.trim() : "";
-      if (readablePage && (!preview?.text.trim() || preview.totalChars > preview.text.length)) {
-        const scope = await this.resolveSourceScope(run);
-        if(!current())return null;
-        this.runTrace.record('page_read_scope', { scope, tabId, previewChars: preview?.text.length ?? 0, totalChars: preview?.totalChars ?? null });
-        if (scope === 'none' && role === 'current') {
-          this.runTrace.record("pre_observation", { phase, tabId, ms: Date.now() - startedAt, chars: 0, mainText: 0, tree: 0, repeat: false, omitted: "scope_none" });
-          return null;
-        }
-        if (scope === 'whole') {
-          const exceedsLimit = (preview?.totalChars ?? 0) > ANSWER_SOURCE_MAX_CHARS;
-          const readFull = () => read("page_text", {tabId,max:ANSWER_SOURCE_MAX_CHARS});
-          const fullRaw = !exceedsLimit ? await readFull().then(res => res ?? readFull()) : null;
-          const full = mainRead.matches(fullRaw) ? pageReading(fullRaw) : null;
-          if(!current())return null;
-          if (!full?.text.trim() || full.url !== (preview?.url ?? context.url) || full.totalChars !== full.text.length) {
-            if (this.wholeSourceUnavailable(preview, full, { exceedsLimit, role, tabId, url: context.url }) === 'prepare') this.setSourcePreparation(true);
-            main = null;
-          } else {
-            main = {...full};
-            mainLinks = mainTextLinksBlock(fullRaw);
-            wholeRead = true;
-            this.runTrace.record('page_source_complete', { tabId, url: full.url, chars: full.text.length });
-          }
-        }
-      }
+      const resolved = await this.resolveUserPageMain({ context, phase, role, run, startedAt, mainRead, scopePromise, cancelScope, signal: controller.signal, current, read });
+      if (!resolved) return null;
+      const { main, mainLinks, wholeRead } = resolved;
       const text = typeof main?.text === "string" ? main.text.trim() : "";
       const ax = !wholeRead ? treeText : "";
 
@@ -2295,7 +2452,10 @@ return;}
       if (error instanceof IncompletePageSource) throw error;
 
       return null;
-    } finally { this.pageReads.delete(controller); }
+    } finally {
+      cancelScope();
+      this.pageReads.delete(controller);
+    }
   }
 
   steer(text: string, context?: PageContext, attachments?: Attachment[], spoken = false): void {
@@ -2650,14 +2810,16 @@ return;}
     const deep = transcript.depth === 'deep';
     const fast = deep ? undefined : this.modelRuntime?.fastModel?.();
     const main = this.session?.model;
+    const distinctFast = fast && (!main || fast.provider !== main.provider || fast.id !== main.id) ? fast : undefined;
 
-    if (!(fast ?? main) || !this.modelRuntime) throw new ReadingSetupError('model');
+    if (!(distinctFast ?? main) || !this.modelRuntime) throw new ReadingSetupError('model');
 
-    if (fast) {
+    if (distinctFast) {
       let wrote = false;
 
       try {
-        return await this.streamReading(fast, transcript, signal, text => { wrote = true; onText(text); }, trace, requestId);
+        // WHY: 主模型可用时，快速模型失败直接回退主模型再由主模型兜底备用，避免在 fast 与 main 之间多绕一次备用调用。
+        return await this.streamReading(distinctFast, transcript, signal, text => { wrote = true; onText(text); }, trace, requestId, Boolean(main));
       } catch (error) {
         if (wrote || signal.aborted || !main) throw error;
       }

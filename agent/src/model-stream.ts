@@ -58,23 +58,148 @@ export function streamThrough(models: ModelPort, observe: (context: Parameters<S
       toolChoice: mode === "repair" ? "required" : "auto",
       onPayload: async (payload: unknown, selected: Model<Api>) => observedHistory(await options?.onPayload?.(payload, selected) ?? payload),
     } : {};
-    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, mode === "auto" ? hedgeDelay(model) : 0, (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, ...choice, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge, pendingTextRoute);
+    const contextChars = estimateContextChars(context, HEDGE_MAX_CONTEXT_CHARS + 1);
+    const providerCongested = () => (activeStreamsByProvider.get(model.provider) ?? 0) > 1 || models.isProviderBusy?.(model.provider) === true;
+    const initialCongested = (activeStreamsByProvider.get(model.provider) ?? 0) > 0 || models.isProviderBusy?.(model.provider) === true;
+    const delayMs = mode === "auto" ? hedgeDelay(model, { contextChars, queueCongested: initialCongested }) : 0;
+    return withFirstEventDeadline(model, options?.signal, firstEventTimeoutMs ?? firstEventTimeout(model) ?? MODEL_FIRST_EVENT_MS, delayMs, (signal, activity, hedge, onQueued) => models.streamSimple(model as never, context as never, { ...options, ...choice, job: hedge ? "main_hedge" : "main", signal, onProviderStreamEvent: withActivity(activity), onResponse: withResponse(!hedge), ...(onQueued ? { onQueued } : {}) } as never), onCut, onHedge, pendingTextRoute, providerCongested);
   };
 }
 
+export const HEDGE_MAX_CONTEXT_CHARS = 64_000;
+export const HEDGE_DOUBLE_FAIL_BASE_MS = 60_000;
+export const HEDGE_DOUBLE_FAIL_MAX_MS = 16 * 60_000;
 const HEDGE_PATIENT_MS = 10_000;
 const HEDGE_WASTED_BEFORE_PATIENT = 3;
-const wastedHedges = new Map<string, number>();
+const IMAGE_CONTEXT_CHARS = 2_000;
 
-export function noteHedge(model: string, winner: "first" | "hedge" | "none"): void {
-  if (winner === "first") wastedHedges.set(model, (wastedHedges.get(model) ?? 0) + 1);
-  else wastedHedges.delete(model);
+export interface HedgeBackoffState {
+  wasted: number;
+  doubleFailures: number;
+  cooldownUntil: number;
 }
 
-export function hedgeDelay(model: Pick<Model<Api>, "provider" | "id">): number {
-  const wasted = wastedHedges.get(`${model.provider}/${model.id}`) ?? 0;
+export interface HedgeDelayOptions {
+  contextChars?: number;
+  queueCongested?: boolean;
+  now?: number;
+}
 
-  return hedgeAfter(model) ?? (harnessFlag("adaptiveHedge") && wasted >= HEDGE_WASTED_BEFORE_PATIENT ? HEDGE_PATIENT_MS : MODEL_HEDGE_MS);
+const hedgeBackoffs = new Map<string, HedgeBackoffState>();
+const activeStreamsByProvider = new Map<string, number>();
+
+function partChars(part: unknown): number {
+  if (!part || typeof part !== "object") return 0;
+  const record = part as Record<string, unknown>;
+  if (record.type === "text" && typeof record.text === "string") return record.text.length;
+  if (record.type === "thinking" && typeof record.thinking === "string") return record.thinking.length;
+  if (record.type === "image") return IMAGE_CONTEXT_CHARS;
+  if (record.type === "toolCall") {
+    const nameLen = typeof record.name === "string" ? record.name.length : 0;
+    if (record.arguments === undefined) return nameLen;
+    try { return nameLen + JSON.stringify(record.arguments).length; } catch { return nameLen; }
+  }
+  return 0;
+}
+
+function messageChars(message: unknown, limit: number): number {
+  if (!message || typeof message !== "object") return 0;
+  const record = message as Record<string, unknown>;
+  let total = 0;
+  if (typeof record.content === "string") total += record.content.length;
+  else if (Array.isArray(record.content)) {
+    for (const part of record.content) {
+      total += partChars(part);
+      if (total >= limit) return total;
+    }
+  }
+  if (record.sections && typeof record.sections === "object") {
+    for (const value of Object.values(record.sections as Record<string, unknown>)) {
+      if (typeof value === "string") total += value.length;
+      if (total >= limit) return total;
+    }
+  }
+  if (Array.isArray(record.toolsAdded) && record.toolsAdded.length) {
+    try { total += JSON.stringify(record.toolsAdded).length; } catch {  }
+  }
+  return total;
+}
+
+export function estimateContextChars(context: unknown, limit = Number.POSITIVE_INFINITY): number {
+  if (!context || typeof context !== "object") return 0;
+  const record = context as Record<string, unknown>;
+  let total = typeof record.systemPrompt === "string" ? record.systemPrompt.length : 0;
+  if (total >= limit) return total;
+  if (Array.isArray(record.messages)) {
+    for (const message of record.messages) {
+      total += messageChars(message, limit - total);
+      if (total >= limit) return total;
+    }
+  }
+  if (Array.isArray(record.tools) && record.tools.length) {
+    try { total += JSON.stringify(record.tools).length; } catch {  }
+  }
+  return total;
+}
+
+function acquireProviderSlot(provider: string): () => void {
+  activeStreamsByProvider.set(provider, (activeStreamsByProvider.get(provider) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (activeStreamsByProvider.get(provider) ?? 1) - 1;
+    if (next <= 0) activeStreamsByProvider.delete(provider);
+    else activeStreamsByProvider.set(provider, next);
+  };
+}
+
+export function noteHedge(model: string, winner: "first" | "hedge" | "none", now = Date.now()): void {
+  if (winner === "hedge") {
+    hedgeBackoffs.delete(model);
+    return;
+  }
+  const prev = hedgeBackoffs.get(model);
+  if (winner === "first") {
+    hedgeBackoffs.set(model, {
+      wasted: (prev?.wasted ?? 0) + 1,
+      doubleFailures: 0,
+      cooldownUntil: 0,
+    });
+    return;
+  }
+  // WHY: 双方同时超时或失败时必须按次加倍冷却而非清空退避，避免服务异常或拥堵期间持续双发请求雪上加霜。
+  const doubleFailures = (prev?.doubleFailures ?? 0) + 1;
+  const cooldownMs = Math.min(HEDGE_DOUBLE_FAIL_MAX_MS, HEDGE_DOUBLE_FAIL_BASE_MS * 2 ** (doubleFailures - 1));
+  hedgeBackoffs.set(model, {
+    wasted: Math.max((prev?.wasted ?? 0) + 1, HEDGE_WASTED_BEFORE_PATIENT),
+    doubleFailures,
+    cooldownUntil: now + cooldownMs,
+  });
+}
+
+export function hedgeDelay(model: Pick<Model<Api>, "provider" | "id">, options?: HedgeDelayOptions): number {
+  const configured = hedgeAfter(model);
+  if (configured === 0) return 0;
+  if (options?.queueCongested) return 0;
+  if ((options?.contextChars ?? 0) > HEDGE_MAX_CONTEXT_CHARS) return 0;
+  const now = options?.now ?? Date.now();
+  const state = hedgeBackoffs.get(`${model.provider}/${model.id}`);
+  if (state && state.cooldownUntil > now) return 0;
+  const base = configured ?? MODEL_HEDGE_MS;
+  if (harnessFlag("adaptiveHedge") && (state?.wasted ?? 0) >= HEDGE_WASTED_BEFORE_PATIENT) {
+    return configured !== undefined ? base + 2_000 : HEDGE_PATIENT_MS;
+  }
+  return base;
+}
+
+export function hedgeBackoffState(model: string): HedgeBackoffState | undefined {
+  const state = hedgeBackoffs.get(model);
+  return state ? { ...state } : undefined;
+}
+
+export function resetHedgeBackoff(): void {
+  hedgeBackoffs.clear();
 }
 
 export type ModelHedgeRecord =
@@ -89,10 +214,11 @@ function waitForRoute(route: Promise<void>, signal: AbortSignal): Promise<void> 
   });
 }
 
-function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefined, timeoutMs: number, hedgeMs: number, start: (signal: AbortSignal, onProviderStreamEvent: (progress: boolean) => void, hedge: boolean, onQueued?: ModelQueueOptions["onQueued"]) => AssistantMessageEventStream, onCut?: (cut: () => boolean, live: boolean) => void, onHedge?: (record: ModelHedgeRecord) => void, pendingTextRoute?: AgentLoopOptions['pendingTextRoute']): AssistantMessageEventStream {
+function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefined, timeoutMs: number, hedgeMs: number, start: (signal: AbortSignal, onProviderStreamEvent: (progress: boolean) => void, hedge: boolean, onQueued?: ModelQueueOptions["onQueued"]) => AssistantMessageEventStream, onCut?: (cut: () => boolean, live: boolean) => void, onHedge?: (record: ModelHedgeRecord) => void, pendingTextRoute?: AgentLoopOptions['pendingTextRoute'], isCongested?: () => boolean): AssistantMessageEventStream {
   type Attempt = { controller: AbortController; phase: "pending" | "started" | "inactive"; hedge: boolean; held: AssistantMessageEvent[] };
 
   const name = `${model.provider}/${model.id}`;
+  const releaseSlot = acquireProviderSlot(model.provider);
   let sentAt = Date.now();
   const attempts: Attempt[] = [];
   const out = createAssistantMessageEventStream();
@@ -100,6 +226,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
   let wonAt: number | null = null;
   let hedgeError: string | undefined;
   let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+  let wasQueued = false;
   const acceptedMessage = `first response timeout: ${name} accepted the request but sent nothing within ${Math.round(MODEL_STALL_AFTER_START_MS / 1000)} s`;
   const idleMessage = `stream idle timeout: ${name} sent nothing for ${MODEL_STALL_MID_STREAM_MS / 1000} s mid-response`;
   let deadline = { at: sentAt + timeoutMs, message: `first response timeout: ${name} sent nothing within ${Math.round(timeoutMs / 1000)} s` };
@@ -119,6 +246,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
   const finish = () => {
     if (phase === "finished") return;
     phase = "finished";
+    releaseSlot();
     clearTimeout(hedgeTimer);
     clearTimeout(timer);
     clearTimeout(stallTimer);
@@ -206,6 +334,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
       attempt.phase = "inactive";
 
       if (!hedge) {
+        releaseSlot();
         clearTimeout(timer);
         outer?.removeEventListener("abort", cancel);
         throw error;
@@ -242,9 +371,17 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
             continue;
           }
 
-          if (event.type === "error" && othersLive(attempt)) {
+          if (event.type === "error") {
             if (attempt.hedge) hedgeError = event.error.errorMessage;
-            drop(attempt);
+            if (othersLive(attempt)) {
+              drop(attempt);
+              break;
+            }
+            // WHY: 最后一个存活请求也返回错误时不得标记为获胜，保证双败场景正确落入 winner=none 退避路径。
+            phase = "closing";
+            out.push(event);
+            cancel();
+            finish();
             break;
           }
 
@@ -299,14 +436,16 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
     }
   };
 
+  const canHedge = () => hedgeMs > 0 && !wasQueued && !isCongested?.();
+
   const begin = () => {
     if (phase !== "open") return;
     sentAt = Date.now();
     deadline = { at: sentAt + timeoutMs, message: deadline.message };
     arm();
 
-    hedgeTimer = hedgeMs > 0 ? setTimeout(() => {
-      if (winner || phase !== "open" || outer?.aborted || attempts[0]!.phase !== "pending") return;
+    hedgeTimer = canHedge() ? setTimeout(() => {
+      if (winner || phase !== "open" || outer?.aborted || attempts[0]!.phase !== "pending" || !canHedge()) return;
 
       try { onHedge?.({ type: "model_hedge", model: name, hedgeMs }); } catch {  }
       launch(true);
@@ -314,7 +453,7 @@ function withFirstEventDeadline(model: Model<Api>, outer: AbortSignal | undefine
   };
 
   const queue: { sent?: Promise<void> } = {};
-  launch(false, sent => { queue.sent = sent; });
+  launch(false, sent => { queue.sent = sent; wasQueued = true; });
   onCut?.(cutText, true);
 
   if (queue.sent) void queue.sent.then(begin);

@@ -325,3 +325,327 @@ test("换到 ChatGPT 备用连接时不携带原连接的温度和请求头", as
   assert.equal(sent.temperature,undefined);
   assert.equal(sent.headers?.["X-Fixture"],undefined);
 });
+
+test("辅助模型首撞 401 立即熔断、回退主模型→健康备用、单次去重提示且改密钥自动恢复", async (t) => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const prevChrome = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  const alerts: Array<{ type?: string; alert?: unknown }> = [];
+  const queryListeners: Array<(raw: unknown, sender: { id: string; tab?: unknown }, sendResponse: (r: unknown) => void) => unknown> = [];
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      runtime: {
+        id: "ext-sim",
+        sendMessage: async (msg: { type?: string; alert?: unknown }) => { alerts.push(msg); return undefined; },
+        onMessage: { addListener: (fn: (raw: unknown, sender: { id: string; tab?: unknown }, sendResponse: (r: unknown) => void) => unknown) => queryListeners.push(fn) },
+      },
+    },
+  });
+  t.after(() => {
+    if (prevChrome) Object.defineProperty(globalThis, "chrome", prevChrome);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "main-ok" },
+    inception: { type: "api_key", key: "bad-key" },
+    stepfun: { type: "api_key", key: "backup-ok" },
+  });
+
+  const mainCfg = { provider: "kimi-coding", modelId: "kimi-for-coding" };
+  let fastCfg: { provider: string; modelId: string } | null = { provider: "inception", modelId: "mercury-3" };
+  let backupCfg: { provider: string; modelId: string } | null = { provider: "stepfun", modelId: "step-3.7-flash" };
+
+  let fastBehavior: "401" | "ok" = "401";
+  let mainBehavior: "ok" | "503" = "ok";
+  let backupBehavior: "ok" | "404" = "ok";
+  const called: string[] = [];
+
+  const makeReply = (model: { api: string; provider: string; id: string }, text?: string, errorMessage?: string) => ({
+    role: "assistant" as const,
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    timestamp: 1,
+    stopReason: errorMessage ? ("error" as const) : ("stop" as const),
+    ...(errorMessage ? { errorMessage } : {}),
+    content: text ? [{ type: "text" as const, text }] : [],
+    usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+
+  runtime.models.completeSimple = async (model) => {
+    called.push(`${model.provider}/${model.id}`);
+    if (model.provider === "inception") {
+      return fastBehavior === "401"
+        ? makeReply(model, undefined, "401 Unauthorized: invalid API key")
+        : makeReply(model, "fast-ok");
+    }
+    if (model.provider === "kimi-coding") {
+      return mainBehavior === "503"
+        ? makeReply(model, undefined, "503 Service Unavailable")
+        : makeReply(model, "main-ok");
+    }
+    return backupBehavior === "404"
+      ? makeReply(model, undefined, "404 model_not_found")
+      : makeReply(model, "backup-ok");
+  };
+
+  const port = runtime.createCoreModels(() => mainCfg, () => fastCfg, () => backupCfg);
+  const mainModel = runtime.resolveModel(mainCfg);
+  const initialFast = port.fastModel?.();
+  assert.equal(initialFast?.id, "mercury-3");
+
+  // WHY: first auxiliary call hits 401 once, trips breaker, emits one alert, and recovers via main in the same call.
+  const first = await port.completeSimple(initialFast!, { messages: [] }, { job: "memory" } as never);
+  assert.equal(first.stopReason, "stop");
+  assert.deepEqual(called, ["inception/mercury-3", "kimi-coding/kimi-for-coding"]);
+  assert.equal(port.fastModel?.(), undefined, "tripped fastModel() must return undefined so callers auto-fallback to main");
+  assert.equal(alerts.length, 1, "must emit exactly one UI alert on first trip");
+  assert.equal((alerts[0]!.alert as { kind?: string; modelId?: string }).kind, "auth");
+
+  // WHY: subsequent auxiliary tasks (memory/title/goal_check/fact_check/reading_kind) plus stale concurrent callers hit 0 more 401s.
+  for (const job of ["title", "goal_check", "fact_check", "reading_kind"]) {
+    const picked = port.fastModel?.() ?? mainModel;
+    assert.equal(picked.provider, "kimi-coding", `${job} must route directly to main`);
+    const reply = await port.completeSimple(picked, { messages: [] }, { job } as never);
+    assert.equal(reply.stopReason, "stop");
+  }
+  const staleConcurrent = await port.completeSimple(initialFast!, { messages: [] }, { job: "reading_route" } as never);
+  assert.equal(staleConcurrent.stopReason, "stop");
+  assert.equal(called.filter((id) => id === "inception/mercury-3").length, 1, "total mercury-3 calls must remain strictly 1");
+  assert.equal(alerts.length, 1, "no duplicate alert spam");
+
+  // WHY: when main is transiently 503 while fast is tripped, fallback chain continues to healthy backup.
+  mainBehavior = "503";
+  const viaBackup = await port.completeSimple(initialFast!, { messages: [] }, { job: "title" } as never);
+  assert.equal(viaBackup.stopReason, "stop");
+  assert.equal(viaBackup.provider, "stepfun");
+  mainBehavior = "ok";
+
+  // WHY: querying the active alert lets a sidepanel opened after the trip display the single notice.
+  let queried: unknown = null;
+  for (const fn of queryListeners) fn({ type: "inproc_fast_model_alert_query" }, { id: "ext-sim" }, (r) => { queried = r; });
+  assert.equal((queried as { alert?: { modelId?: string } })?.alert?.modelId, "mercury-3");
+
+  // WHY: updating the provider key automatically clears the circuit breaker and dismisses the alert.
+  fastBehavior = "ok";
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "main-ok" },
+    inception: { type: "api_key", key: "fixed-key" },
+    stepfun: { type: "api_key", key: "backup-ok" },
+  });
+  assert.equal(port.fastModel?.()?.id, "mercury-3", "key change must reset circuit breaker");
+  assert.equal(alerts.at(-1)?.alert, null, "key change must broadcast alert clear");
+  const recovered = await port.completeSimple(port.fastModel!()!, { messages: [] }, { job: "memory" } as never);
+  assert.equal(recovered.provider, "inception");
+
+  // WHY: backup hitting permanent 404 also trips backupModel() until reconfigured.
+  mainBehavior = "503";
+  backupBehavior = "404";
+  await port.completeSimple(mainModel, { messages: [] }, {});
+  assert.equal(port.backupModel?.(), undefined, "404 backup must trip backupModel()");
+  backupCfg = { provider: "stepfun", modelId: "step-5" };
+  assert.equal(port.backupModel?.()?.id, "step-5", "changing backup model config resets breaker");
+});
+
+test("streamSimple 遇辅助模型 401 同样立即熔断 fastModel()", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "main-ok" },
+    inception: { type: "api_key", key: "bad-key" },
+  });
+  const mainCfg = { provider: "kimi-coding", modelId: "kimi-for-coding" };
+  const fastCfg = { provider: "inception", modelId: "mercury-3" };
+
+  runtime.models.streamSimple = ((model: { api: string; provider: string; id: string }) => {
+    const reply = {
+      role: "assistant" as const,
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      timestamp: 1,
+      stopReason: "error" as const,
+      errorMessage: "401 Unauthorized",
+      content: [],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    const stream = {
+      async *[Symbol.asyncIterator]() {
+        yield { type: "error", reason: "error", error: reply };
+      },
+      result: async () => reply,
+    };
+    return stream;
+  }) as unknown as typeof runtime.models.streamSimple;
+
+  const port = runtime.createCoreModels(() => mainCfg, () => fastCfg, () => null);
+  const fast = port.fastModel?.();
+  assert.equal(fast?.id, "mercury-3");
+  const s = port.streamSimple(fast!, { messages: [] }, {});
+  const res = await s.result();
+  assert.equal(res.stopReason, "error");
+  assert.equal(port.fastModel?.(), undefined, "streaming 401 on fast model must immediately trip fastModel()");
+});
+
+test("callFallback 在非思考辅助请求回退到思考模型时补齐 2048 thinking headroom 且不重复叠加", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "main-ok" },
+    inception: { type: "api_key", key: "bad-key" },
+  });
+  const mainCfg = { provider: "kimi-coding", modelId: "k3.2-flash" };
+  const fastCfg = { provider: "inception", modelId: "mercury-3" };
+
+  const seen: Array<{ model: string; maxTokens?: number; reasoning?: string }> = [];
+  runtime.models.completeSimple = async (model, _ctx, options) => {
+    seen.push({
+      model: `${model.provider}/${model.id}`,
+      maxTokens: (options as { maxTokens?: number } | undefined)?.maxTokens,
+      reasoning: (options as { reasoning?: string } | undefined)?.reasoning,
+    });
+    if (model.provider === "inception") {
+      return {
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        timestamp: 1,
+        stopReason: "error",
+        errorMessage: "401 Unauthorized: invalid API key",
+        content: [],
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      };
+    }
+    return {
+      role: "assistant",
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      timestamp: 1,
+      stopReason: "stop",
+      content: [{ type: "text", text: "{\"kind\":\"article\"}" }],
+      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+  };
+
+  const port = runtime.createCoreModels(() => mainCfg, () => fastCfg, () => null);
+  const fast = port.fastModel?.();
+  assert.equal(fast?.id, "mercury-3");
+
+  // WHY: non-reasoning caller with tight maxTokens=60 must get +2048 thinking room when falling back to k3.2-flash (lowest="low").
+  const first = await port.completeSimple(fast!, { messages: [] }, { maxTokens: 60, job: "reading_kind" } as never);
+  assert.equal(first.stopReason, "stop");
+  assert.deepEqual(seen.at(-1), { model: "kimi-coding/k3.2-flash", maxTokens: 2108, reasoning: "low" });
+
+  // WHY: caller that already set reasoning (and thus already added thinking room) must not get double-added.
+  const second = await port.completeSimple(fast!, { messages: [] }, { maxTokens: 2108, reasoning: "low", job: "reading_kind" } as never);
+  assert.equal(second.stopReason, "stop");
+  assert.deepEqual(seen.at(-1), { model: "kimi-coding/k3.2-flash", maxTokens: 2108, reasoning: "low" });
+
+  // WHY: omitting maxTokens leaves fallback maxTokens undefined rather than turning it into NaN.
+  const third = await port.completeSimple(fast!, { messages: [] }, { job: "reading_kind" } as never);
+  assert.equal(third.stopReason, "stop");
+  assert.deepEqual(seen.at(-1), { model: "kimi-coding/k3.2-flash", maxTokens: undefined, reasoning: "low" });
+});
+
+test("streamSimple 在 source.result() 抛出 401 reject 时触发熔断、发单次告警且无 unhandled rejection", async (t) => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const prevChrome = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  const alerts: Array<{ type?: string; alert?: unknown }> = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      runtime: {
+        id: "ext-sim",
+        sendMessage: async (msg: { type?: string; alert?: unknown }) => { alerts.push(msg); return undefined; },
+        onMessage: { addListener: () => {} },
+      },
+    },
+  });
+  t.after(() => {
+    process.off("unhandledRejection", onUnhandled);
+    if (prevChrome) Object.defineProperty(globalThis, "chrome", prevChrome);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "main-ok" },
+    inception: { type: "api_key", key: "bad-key" },
+  });
+  const mainCfg = { provider: "kimi-coding", modelId: "kimi-for-coding" };
+  const fastCfg = { provider: "inception", modelId: "mercury-3" };
+
+  runtime.models.streamSimple = (() => ({
+    async *[Symbol.asyncIterator]() {},
+    result: () => Promise.reject(new Error("401 Unauthorized: invalid API key")),
+  })) as unknown as typeof runtime.models.streamSimple;
+
+  const observed: Array<{ model: string; outcome: string }> = [];
+  const basePort = runtime.createCoreModels(() => mainCfg, () => fastCfg, () => null);
+  assert.ok(basePort.observe, "createCoreModels port must provide observe()");
+  const port = basePort.observe({
+    onWait: () => {},
+    onCall: (record) => { observed.push({ model: record.model, outcome: record.outcome }); },
+  });
+
+  const fast = port.fastModel?.();
+  assert.equal(fast?.id, "mercury-3");
+  port.streamSimple(fast!, { messages: [] }, { job: "stream_reject_test" } as never);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(unhandled.length, 0, "rejected stream.result() must never leak as an unhandledRejection");
+  assert.equal(port.fastModel?.(), undefined, "rejected 401 stream must trip fastModel()");
+  assert.equal(alerts.length, 1, "rejected 401 stream must emit one fast-model alert");
+  assert.equal((alerts[0]!.alert as { kind?: string; modelId?: string }).kind, "auth");
+  assert.deepEqual(observed, [{ model: "inception/mercury-3", outcome: "error" }]);
+});
+
+test("内置服务商省略 baseUrl 时关闭并重开辅助或备用模型可正确清除熔断状态", async () => {
+  const { createModelRuntime } = await loadModelRuntime();
+  const runtime = createModelRuntime(() => {});
+  await runtime.credentials.load({
+    "kimi-coding": { type: "api_key", key: "main-ok" },
+    inception: { type: "api_key", key: "k1" },
+  });
+  const mainCfg = { provider: "kimi-coding", modelId: "kimi-for-coding" };
+  let fastCfg: { provider: string; modelId: string } | null = { provider: "inception", modelId: "mercury-3" };
+  let backupCfg: { provider: string; modelId: string } | null = { provider: "inception", modelId: "mercury-3" };
+
+  runtime.models.completeSimple = async (model) => ({
+    role: "assistant",
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    timestamp: 1,
+    stopReason: model.provider === "inception" ? "error" : "stop",
+    errorMessage: model.provider === "inception" ? "401 Unauthorized" : undefined,
+    content: model.provider === "inception" ? [] : [{ type: "text", text: "ok" }],
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+
+  const port = runtime.createCoreModels(() => mainCfg, () => fastCfg, () => backupCfg);
+  const fastBefore = port.fastModel?.();
+  assert.equal(fastBefore?.id, "mercury-3");
+  await port.completeSimple(fastBefore!, { messages: [] });
+  assert.equal(port.fastModel?.(), undefined, "401 后内置辅助模型应熔断");
+  assert.equal(port.backupModel?.(), undefined, "同身份备用模型亦应熔断");
+
+  fastCfg = null;
+  assert.equal(port.fastModel?.(), undefined);
+  fastCfg = { provider: "inception", modelId: "mercury-3" };
+  assert.equal(port.fastModel?.()?.id, "mercury-3", "关闭再重开内置辅助模型应清除原熔断");
+
+  await port.completeSimple(port.backupModel?.()!, { messages: [] });
+  assert.equal(port.backupModel?.(), undefined, "备用模型再次 401 应熔断");
+  backupCfg = null;
+  assert.equal(port.backupModel?.(), undefined);
+  backupCfg = { provider: "inception", modelId: "mercury-3" };
+  assert.equal(port.backupModel?.()?.id, "mercury-3", "关闭再重开内置备用模型同样应清除原熔断");
+});

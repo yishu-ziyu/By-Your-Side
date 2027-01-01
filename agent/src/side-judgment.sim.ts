@@ -40,3 +40,56 @@ test('a short judgment from a model that thinks before answering is not cut off 
     assert.equal(seen.length, 1, 'answered in one request');
   }
 });
+
+test('sideJudgment 遇 401/403/404 永久性鉴权错立即失败不原地重试，503 瞬态错仍重试一次', async () => {
+  const errReply = (errorMessage: string) => ({
+    role: 'assistant', api: 'anthropic-messages', provider: 'inception', model: 'mercury-3', timestamp: Date.now(),
+    content: [], stopReason: 'error', errorMessage,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  }) as unknown as AssistantMessage;
+
+  for (const permanent of ['401 Unauthorized', '403 Forbidden', '404 model_not_found']) {
+    let calls = 0;
+    await assert.rejects(
+      sideJudgment({
+        models: { completeSimple: async () => { calls += 1; return errReply(permanent); } },
+      }, model, {
+        purpose: 'title', systemPrompt: 'Return JSON', content: 'x', maxTokens: 64, timeoutMs: 2000, retry: 'any',
+        parse: text => parseJsonReply(text, isScope).scope,
+      }),
+    );
+    assert.equal(calls, 1, `retry:'any' must not retry permanent error: ${permanent}`);
+  }
+
+  let thrownCalls = 0;
+  await assert.rejects(
+    sideJudgment({
+      models: { completeSimple: async () => { thrownCalls += 1; throw new Error('Invalid API key'); } },
+    }, model, {
+      purpose: 'memory', systemPrompt: 'Return JSON', content: 'x', maxTokens: 64, timeoutMs: 2000, retry: 'any',
+      parse: text => parseJsonReply(text, isScope).scope,
+    }),
+  );
+  assert.equal(thrownCalls, 1, 'thrown permanent auth error must not retry');
+
+  let transientCalls = 0;
+  const recovered = await sideJudgment({
+    models: {
+      completeSimple: async () => {
+        transientCalls += 1;
+        if (transientCalls === 1) return errReply('503 Service Unavailable');
+        return {
+          ...errReply(''),
+          stopReason: 'stop',
+          errorMessage: undefined,
+          content: [{ type: 'text', text: '{"scope":"whole"}' }],
+        } as unknown as AssistantMessage;
+      },
+    },
+  }, model, {
+    purpose: 'goal_check', systemPrompt: 'Return JSON', content: 'x', maxTokens: 64, timeoutMs: 2000, retry: 'any',
+    parse: text => parseJsonReply(text, isScope).scope,
+  });
+  assert.equal(recovered, 'whole');
+  assert.equal(transientCalls, 2, 'transient 503 should still retry once under retry:any');
+});

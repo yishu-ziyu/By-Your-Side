@@ -364,10 +364,16 @@ export type SendConfirmOutcome = "send" | "decline" | "stopped" | "left" | "time
 
 export interface WrittenField { tabId: number; name: string; state: "kept" | "before" | "changed"; undone?: true }
 
-export type SendConfirmField =
+export interface SendConfirmFieldChange {
+  changedSinceTakeover?: true;
+  previousValue?: string;
+}
+
+export type SendConfirmField = SendConfirmFieldChange & (
   | { name: string; value: string }
   | { name: string; picked: string | null }
-  | { name: string; checked: string[]; unchecked: string[]; moreChecked?: number; moreUnchecked?: number };
+  | { name: string; checked: string[]; unchecked: string[]; moreChecked?: number; moreUnchecked?: number }
+);
 
 export interface SendConfirmFields { items: SendConfirmField[]; empty: string[]; omitted?: number }
 
@@ -408,8 +414,10 @@ export function isSendConfirmFields(value: unknown): value is SendConfirmFields 
 
   return confirmNames(empty) && (omitted === undefined || Number.isSafeInteger(omitted)) && Array.isArray(items) && items.length <= CONFIRM_LIST_MAX && items.every(item => {
     if (!item || typeof item !== "object") return false;
-    const { name, value: text, picked, checked, unchecked, moreChecked, moreUnchecked } = item as Record<string, unknown>;
+    const { name, value: text, picked, checked, unchecked, moreChecked, moreUnchecked, changedSinceTakeover, previousValue } = item as Record<string, unknown>;
     if ([moreChecked, moreUnchecked].some(count => count !== undefined && !Number.isSafeInteger(count))) return false;
+    if (changedSinceTakeover !== undefined && changedSinceTakeover !== true) return false;
+    if (previousValue !== undefined && (typeof previousValue !== "string" || previousValue.length > 1024)) return false;
     if (typeof name !== "string" || name.length > 1024) return false;
     if (typeof text === "string") return text.length <= 1024;
     return picked === null || typeof picked === "string" || confirmNames(checked) && confirmNames(unchecked);
