@@ -591,3 +591,27 @@ test("AX scoped target inside an open ShadowRoot collects, translates, and resto
   await restore();
   assert.equal(shadowP.textContent, "Shadow chapter overview inside open shadow root.");
 });
+
+for (const mode of ["bilingual", "translated"] as const) {
+  test(`${mode}: targeting an inline element inside a larger paragraph translates only that inline subtree`, async () => {
+    const selected = h("span", { ...inline, id: "selected" }, "Translate this");
+    const paragraph = h("p", {}, selected, " BUT LEAVE THIS ALONE");
+    installFakePage(h("body", {}, paragraph));
+
+    const { receipt, restore } = await runScopedTranslation(
+      { url: location.href, targets: ["#selected"] },
+      mode,
+      text => `译：${text}`,
+    );
+    assert.equal(receipt.translated, 1);
+    assert.ok(selected.textContent.includes("译：Translate this"));
+    assert.equal(paragraph.textContent.includes("译： BUT LEAVE THIS ALONE"), false);
+    assert.ok(paragraph.textContent.includes("BUT LEAVE THIS ALONE"));
+    if (mode === "translated") {
+      assert.equal(selected.textContent, "译：Translate this");
+      assert.equal(paragraph.textContent, "译：Translate this BUT LEAVE THIS ALONE");
+    }
+    await restore();
+    assert.equal(paragraph.textContent, "Translate this BUT LEAVE THIS ALONE");
+  });
+}

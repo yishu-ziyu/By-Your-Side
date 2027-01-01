@@ -450,9 +450,19 @@ export function translationInPage(
 
     for (const { raw, element: targetEl } of targetEntries) {
       if (targetEl.closest(excluded)) throw new Error(`目标元素 ${raw} 属于输入框或代码区，不在页面上翻译。`);
-      const matched = paragraphs.filter(p => containsAcrossShadow(targetEl, p.element) || p.nodes.some(node => containsAcrossShadow(targetEl, node)));
+      const matched: Array<{ element: HTMLElement; nodes: Text[] }> = [];
+      for (const p of paragraphs) {
+        if (containsAcrossShadow(targetEl, p.element)) {
+          matched.push({ element: p.element, nodes: p.nodes });
+          continue;
+        }
+        const scopedNodes = p.nodes.filter(node => containsAcrossShadow(targetEl, node));
+        if (scopedNodes.length && scopedNodes.some(node => /\p{L}/u.test(original(p.element, node, p.nodes.indexOf(node))))) {
+          matched.push({ element: targetEl as HTMLElement, nodes: scopedNodes });
+        }
+      }
       if (!matched.length) {
-        const isButton = targetEl.matches('button') || [...keptButtons].some(btn => targetEl.contains(btn) || btn.contains(targetEl));
+        const isButton = targetEl.matches('button') || [...keptButtons].some(btn => containsAcrossShadow(targetEl, btn) || containsAcrossShadow(btn, targetEl));
         throw new Error(isButton ? `目标元素 ${raw} 是操作按钮，不在页面上翻译。` : `目标元素 ${raw} 中没有可翻译的文字，未翻译页面。`);
       }
       const usable = matched.filter(({ nodes }) => !tooLarge(nodes));
@@ -567,7 +577,8 @@ export function translationInPage(
     if (current.scope.url !== location.href) throw new Error('原文对应的网址已变化，未写入译文。');
     const groups = new Map<HTMLElement, Text[]>();
     for (const [element, saved] of current.scope.targets) {
-      const nodes = readParagraphs(element).get(element);
+      const byParagraph = readParagraphs(element);
+      const nodes = byParagraph.get(element) ?? (byParagraph.size === 1 ? [...byParagraph.values()][0] : undefined);
       if (!nodes || nodes.length !== saved.length || saved.some((s, i) => s.node !== nodes[i] || original(element, s.node, i) !== s.original)) throw new Error('原文段落已变化，未写入译文。');
       groups.set(element, nodes);
     }
@@ -693,7 +704,12 @@ export function translationInPage(
     const affected = [...current.blocks.values()].filter(b => inScope(b.element) && b.segments.some(s => translations.has(s.id)));
 
     if (translations.size !== command.translations!.length) throw new Error('译文段落标识重复，未写入页面。');
-    const unchanged = affected.filter(b => b.element.isConnected && b.segments.every(s => translations.has(s.id) && s.node.isConnected && b.element.contains(s.node) && s.node.data === (current.mode === 'translated' ? s.translation ?? s.original : s.original) && paragraphOf(s.node) === b.element));
+    const unchanged = affected.filter(b => b.element.isConnected && b.segments.every(s => {
+      if (!translations.has(s.id) || !s.node.isConnected || !b.element.contains(s.node)) return false;
+      if (s.node.data !== (current.mode === 'translated' ? s.translation ?? s.original : s.original)) return false;
+      const owner = paragraphOf(s.node);
+      return owner === b.element || Boolean(owner && current.scope?.targets.has(b.element) && owner.contains(b.element));
+    }));
 
     if (unchanged.length < affected.length) current.dirty = true;
 
